@@ -151,6 +151,7 @@ class Notifier:
             "title": title, "body": body, "subject": subject,
             "time_str": _fulltime(now_ms),
             "start_str": _fulltime(now_ms - (duration_ms or 0)) if event == "up" else _fulltime(now_ms),
+            "duration_ms": duration_ms,
             "recent": recent, "uptime24": uptime24, "url": url,
             "interval": cfg.get("interval"), "retries": cfg.get("retries"),
         }
