@@ -1,0 +1,116 @@
+"""调度器状态机单元测试：不启动主循环，直接驱动 apply_result。"""
+import os
+import sys
+import threading
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil import checker
+from vigil.scheduler import Runtime, Scheduler
+from vigil.storage import Storage
+
+
+class FakeNotifier:
+    def __init__(self):
+        self.sent = []
+
+    def send_state(self, mon, event, message, duration_ms=None):
+        self.sent.append((event, message, duration_ms))
+
+
+def result(ok, status="up", latency=12.0, msg="m"):
+    return checker.CheckResult(ok, status, latency, msg)
+
+
+class SchedulerLogicTest(unittest.TestCase):
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.notifier = FakeNotifier()
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def add_mon(self, retries=2, notify=True):
+        mid = self.storage.add_monitor("m", "http", "http://example.com/",
+                                       {"interval": 60, "retries": retries}, notify=notify)
+        mon = self.storage.get_monitor(mid)
+        self.scheduler.monitors[mid] = mon
+        self.scheduler.runtime[mid] = Runtime(next_run=0)
+        return mon
+
+    def test_retry_threshold(self):
+        mon = self.add_mon(retries=2)
+        mid = mon["id"]
+        self.scheduler.apply_result(mon, result(False, "down", 0, "fail1"))
+        self.assertEqual(self.scheduler.runtime[mid].state, "pending")  # 首检失败未达阈值，保持等待
+        self.assertEqual(len(self.storage.incidents(mid)), 0)
+        self.scheduler.apply_result(mon, result(False, "down", 0, "fail2"))
+        self.assertEqual(self.scheduler.runtime[mid].state, "down")
+        incidents = self.storage.incidents(mid)
+        self.assertEqual(len(incidents), 1)
+        self.assertIsNone(incidents[0]["end_time"])
+        self.assertEqual([e[0] for e in self.notifier.sent], ["down"])
+
+    def test_recovery(self):
+        mon = self.add_mon(retries=1)
+        mid = mon["id"]
+        self.scheduler.apply_result(mon, result(False, "down", 0, "down now"))
+        self.scheduler.apply_result(mon, result(True, "up", 20, "ok"))
+        self.assertEqual(self.scheduler.runtime[mid].state, "up")
+        inc = self.storage.incidents(mid)[0]
+        self.assertIsNotNone(inc["end_time"])
+        events = [e[0] for e in self.notifier.sent]
+        self.assertEqual(events, ["down", "up"])
+        self.assertIsNotNone(self.notifier.sent[1][2])  # 恢复通知带上故障时长
+
+    def test_degraded_is_ok(self):
+        mon = self.add_mon(retries=1)
+        mid = mon["id"]
+        self.scheduler.apply_result(mon, result(True, "degraded", 3000, "slow"))
+        self.assertEqual(self.scheduler.runtime[mid].state, "degraded")
+        self.assertEqual(self.notifier.sent, [])
+        self.assertEqual(len(self.storage.incidents(mid)), 0)
+
+    def test_no_duplicate_incident_or_notify(self):
+        mon = self.add_mon(retries=1)
+        mid = mon["id"]
+        self.scheduler.apply_result(mon, result(False, "down", 0, "x"))
+        self.scheduler.apply_result(mon, result(False, "down", 0, "y"))
+        self.assertEqual(len(self.storage.incidents(mid)), 1)
+        self.assertEqual([e[0] for e in self.notifier.sent], ["down"])
+
+    def test_notify_disabled(self):
+        mon = self.add_mon(retries=1, notify=False)
+        self.scheduler.apply_result(mon, result(False, "down", 0, "x"))
+        self.assertEqual(self.notifier.sent, [])
+        self.assertEqual(self.scheduler.runtime[mon["id"]].state, "down")  # 事件照开
+
+    def test_retries_counted_across_ok_reset(self):
+        mon = self.add_mon(retries=2)
+        mid = mon["id"]
+        self.scheduler.apply_result(mon, result(False, "down", 0, "f1"))
+        self.scheduler.apply_result(mon, result(True, "up", 10, "ok"))  # 成功清零失败计数
+        self.assertEqual(self.scheduler.runtime[mid].fails, 0)
+        self.scheduler.apply_result(mon, result(False, "down", 0, "f1'"))
+        self.assertEqual(self.scheduler.runtime[mid].state, "up")
+
+    def test_reload_creates_and_removes_runtime(self):
+        mid = self.storage.add_monitor("a", "http", "http://a.com/", {"interval": 30})
+        self.scheduler.reload()
+        self.assertIn(mid, self.scheduler.runtime)
+        self.storage.delete_monitor(mid)
+        self.scheduler.reload()
+        self.assertNotIn(mid, self.scheduler.runtime)
+
+    def test_reload_restores_down_state_after_restart(self):
+        mid = self.storage.add_monitor("a", "http", "http://a.com/", {"interval": 30, "retries": 1})
+        self.storage.open_incident(mid, 12345, "重启前就挂了")
+        self.scheduler.reload()
+        self.assertEqual(self.scheduler.runtime[mid].state, "down")
+
+
+if __name__ == "__main__":
+    unittest.main()

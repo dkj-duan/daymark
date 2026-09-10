@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+data/
+.vigil/
+frontend/node_modules/
+data/
+.zcode/
