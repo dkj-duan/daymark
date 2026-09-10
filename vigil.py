@@ -46,7 +46,8 @@ def main():
     os.makedirs(data_dir, exist_ok=True)
 
     storage = Storage(os.path.join(data_dir, "vigil.db"))
-    notifier = Notifier(storage)
+    shown_host = "127.0.0.1" if args.host in ("0.0.0.0", "") else args.host
+    notifier = Notifier(storage, dashboard_url=f"http://{shown_host}:{args.port}")
     stop_event = threading.Event()
     scheduler = Scheduler(storage, notifier, stop_event)
     app = VigilApp(storage, scheduler, notifier, self_port=args.port)
@@ -59,7 +60,6 @@ def main():
         sys.exit(1)
 
     scheduler.start()
-    shown_host = "127.0.0.1" if args.host in ("0.0.0.0", "") else args.host
     url = f"http://{shown_host}:{args.port}"
     log.info("Vigil 哨兵已启动：%s", url)
     log.info("数据目录：%s", data_dir)

@@ -348,7 +348,7 @@ class Api:
     def notify_test(self, match, query, body):
         mon = {"id": 0, "name": "Vigil 测试通知", "type": "http", "target": "-",
                "config": {}, "notify": True, "active": True}
-        results = self.notifier.dispatch(mon, "down", "这是一条测试通知。收到它说明该渠道配置正确。", None)
+        results = self.notifier.dispatch(mon, "test", "这是一条测试通知。收到它说明该渠道配置正确。", None)
         return 200, {"results": results}
 
     # ---------- 密码 ----------
