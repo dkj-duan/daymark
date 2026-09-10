@@ -5,3 +5,4 @@ data/
 frontend/node_modules/
 data/
 .zcode/
+.mimocode/
