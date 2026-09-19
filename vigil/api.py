@@ -954,13 +954,16 @@ class Api:
     def update_install(self, match, query, body):
         """启动静默升级：本应用退出 → 安装包覆盖升级 → 自动重启。"""
         import os
+        import sys
         st = self._update_state
         if st["status"] != "done" or not st["path"] or not os.path.isfile(st["path"]):
             raise ApiError(400, "安装包尚未下载完成")
         from . import updater
-        updater.launch_silent_install(st["path"])
+        # 打包环境 sys.argv[0] 即 Vigil.exe 的绝对路径，升级完成后由升级脚本重启应用
+        app_exe = os.path.abspath(sys.argv[0]) if getattr(sys, "frozen", False) else None
+        updater.launch_silent_install(st["path"], app_exe=app_exe)
         st["status"] = "installing"
-        # 让响应先送达，然后优雅退出；升级完成后安装器自动把应用拉起来
+        # 让响应先送达，然后优雅退出；安装包跑完后升级脚本把应用拉起来
         threading.Timer(0.8, lambda: (self.app_exit_callback or os._exit)(0)).start()
         return 200, {"ok": True}
 

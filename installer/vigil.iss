@@ -6,7 +6,9 @@
 ; 设计要点：
 ; - per-user 安装（无需管理员/UAC），程序装到 %LOCALAPPDATA%\Programs\Vigil
 ; - 用户数据在 %APPDATA%\vigil，安装/升级/卸载均不触碰
-; - AppMutex 检测正在运行的应用，提示关闭后再继续
+; - 应用正在运行时：静默升级（应用内自更新）最多等 30 秒让应用退出；
+;   交互安装立即弹出"重试/取消"提示（不用 AppMutex 指令——它在
+;   /SUPPRESSMSGBOXES 下会默认 Cancel 静默放弃，导致升级无反应）
 ; - 缺 WebView2 运行时（界面渲染依赖）时自动下载安装微软官方引导器
 
 #define AppName "日报助手"
@@ -36,8 +38,6 @@ UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; 正在运行时（含隐藏到托盘）提示用户关闭
-AppMutex={#AppMutexName}
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; \
@@ -73,6 +73,66 @@ const
   WebView2SetupUrl = 'https://go.microsoft.com/fwlink/?linkid=2124701';
   // EdgeUpdate "Clients" 下 WebView2 Runtime 的固定 GUID
   WebView2Key = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+// ---- 等待应用退出（替代 AppMutex 指令）----
+// 静默升级时应用自己会先退出（升级脚本负责等待/关闭），安装器在此最多等 30 秒；
+// 交互安装则立即弹窗让用户退出后重试。
+// 坑：AppMutex 指令在 /SUPPRESSMSGBOXES 下检测到占用会默认 Cancel 静默放弃，
+// 表现为「点升级后无任何反应」，所以改用代码轮询。
+
+procedure Sleep(MS: LongInt);
+  external 'Sleep@kernel32.dll stdcall';
+
+function OpenMutexW(DWAccess: LongInt; BInherit: LongBool; SName: String): LongInt;
+  external 'OpenMutexW@kernel32.dll stdcall';
+
+procedure CloseHandle(H: LongInt);
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function AppIsRunning: Boolean;
+var
+  H: LongInt;
+begin
+  H := OpenMutexW($1F0001, False, '{#AppMutexName}');  // MUTEX_ALL_ACCESS
+  if H <> 0 then
+  begin
+    CloseHandle(H);
+    Result := True;
+  end
+  else
+    Result := False;
+end;
+
+function InitializeSetup(): Boolean;
+var
+  Waited: Integer;
+begin
+  Result := True;
+  if WizardSilent() then
+  begin
+    // 静默升级：等正在运行的应用退出（应用收到升级指令后会自行退出），最多 30 秒
+    Waited := 0;
+    while AppIsRunning and (Waited < 30000) do
+    begin
+      Sleep(500);
+      Waited := Waited + 500;
+    end;
+    if AppIsRunning then
+      Result := False;  // 仍占用：放弃安装（不弹窗）
+    Exit;
+  end;
+  // 交互安装：立即提示
+  while AppIsRunning do
+  begin
+    if MsgBox('检测到 {#AppName} ({#AppNameEn}) 正在运行。' #13#10 +
+              '请先退出应用（含托盘图标），然后点「重试」继续，或点「取消」退出安装。',
+              mbError, MB_RETRYCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
 
 function WebView2Installed: Boolean;
 var

@@ -122,36 +122,59 @@ def _short_path(path: str) -> str:
     return buf.value
 
 
-def launch_silent_install(installer_path: str):
-    """安排静默升级：写一个独立脚本，等本应用退出（2 秒后）再运行安装包。
+def launch_silent_install(installer_path: str, app_exe: str = None):
+    """安排静默升级：写一个独立脚本，等本应用完全退出后再运行安装包并重启应用。
 
-    顺序很关键：安装器启动瞬间会检查 AppMutex，本应用必须先完全退出
-    （释放互斥体）安装才能继续。脚本用 DETACHED_PROCESS 独立运行，
-    不依赖本进程存活。完成后 /RESTARTAPPLICATIONS 自动把应用拉起来。
+    时序要点（都曾踩坑）：
+    - 安装器启动瞬间会检查 AppMutex，应用必须先完全退出（释放互斥体），
+      否则 /SUPPRESSMSGBOXES 下安装器默认按 Cancel 处理，静默放弃（日志 EAbort）；
+    - `timeout` 命令在无控制台的分离进程里会立即失败，延时用 ping 实现；
+    - 安装完成后由 bat 显式重启应用：/RESTARTAPPLICATIONS 依赖 Restart Manager，
+      而"应用先退出"的场景下 RM 没有可重启的对象，靠不住。
+
+    app_exe：当前应用 exe 的绝对路径（打包环境传 sys.argv[0]），用于升级完成后
+    自动重启；传 None（开发模式）则只升级、不等待也不重启。
     """
     import subprocess
     bat = installer_path + "_upgrade.bat"
     log = installer_path + ".log"
 
-    def build_lines(installer: str, log_file: str) -> list:
-        return [
-            "@echo off",
-            "timeout /t 2 /nobreak >nul",
+    def build_lines(installer: str, log_file: str, exe: str) -> list:
+        lines = ["@echo off"]
+        if exe:
+            # 等待应用完全退出（AppMutex 释放），每秒检查一次，最多约 20 次
+            name = os.path.basename(exe)
+            lines += [
+                "set N=0",
+                ":wait",
+                "ping -n 2 127.0.0.1 >nul",
+                f'tasklist /FI "IMAGENAME eq {name}" 2>nul | find /I "{name}" >nul',
+                "if errorlevel 1 goto :run",
+                "set /a N=N+1",
+                "if %N% LSS 20 goto :wait",
+                ":run",
+            ]
+        else:
+            lines.append("ping -n 3 127.0.0.1 >nul")
+        lines.append(
             '"{installer}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART '
-            '/CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /RESTARTAPPLICATIONS '
-            '/LOG="{log_file}"'.format(installer=installer, log_file=log_file),
-            'del "%~f0"',
-        ]
+            '/CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS '
+            '/LOG="{log_file}"'.format(installer=installer, log_file=log_file))
+        if exe:
+            lines.append('start "" "{exe}"'.format(exe=exe))
+        lines.append('del "%~f0"')
+        return lines
 
     # cmd 批处理按 ANSI（中文系统即 GBK）解码；路径含 GBK 外字符时退回 8.3 短路径
     try:
-        data = "\r\n".join(build_lines(installer_path, log)).encode("gbk")
+        data = "\r\n".join(build_lines(installer_path, log, app_exe)).encode("gbk")
     except UnicodeEncodeError:
         installer_short = _short_path(installer_path)
         log_short = _short_path(log)
-        if not installer_short or not log_short:
+        exe_short = _short_path(app_exe) if app_exe else None
+        if not installer_short or not log_short or (app_exe and not exe_short):
             raise ValueError("安装包路径无法用系统 ANSI 编码表示，请将其移到纯 ASCII 路径后重试")
-        data = "\r\n".join(build_lines(installer_short, log_short)).encode("gbk")
+        data = "\r\n".join(build_lines(installer_short, log_short, exe_short)).encode("gbk")
     with open(bat, "wb") as f:
         f.write(data)
     detached = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
