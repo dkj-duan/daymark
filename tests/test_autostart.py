@@ -25,7 +25,8 @@ class AutostartTest(unittest.TestCase):
     def test_command_format(self):
         cmd = autostart._command()
         self.assertIn("--tray", cmd)
-        self.assertIn("--desktop", cmd) if not getattr(sys, "frozen", False) else None
+        if not getattr(sys, "frozen", False):
+            self.assertIn("--desktop", cmd)
         self.assertTrue(cmd.startswith('"'))
 
     def test_unsupported_platform_disabled(self):

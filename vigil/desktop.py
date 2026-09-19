@@ -295,8 +295,6 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
 
     server_holder = {}
 
-    server_holder = {}
-
     def serve():
         app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
         if hotkey:

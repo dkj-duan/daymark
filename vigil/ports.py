@@ -174,8 +174,21 @@ def invalidate_cache() -> None:
         _cache.update(at=0.0, rows=[])
 
 
+def _wait_pid_gone(pid: int, attempts: int = 6, interval: float = 0.15) -> bool:
+    """轮询确认 PID 已不在 LISTEN 列表。成败的唯一事实来源，不依赖命令输出文案。"""
+    for _ in range(attempts):
+        if not any(r["pid"] == pid for r in list_listening_ports(force=True)):
+            return True
+        time.sleep(interval)
+    return False
+
+
 def kill_listening_process(pid: int) -> dict:
-    """结束占用 LISTEN 端口的进程（真正关端口）。"""
+    """结束占用 LISTEN 端口的进程（真正关端口）。
+
+    成败只看命令执行后的重扫结果：PID 不再监听即成功。
+    taskkill 的输出文案（中英文、成功/失败措辞）不做判定依据。
+    """
     if pid <= 0:
         raise ValueError("无效的 PID")
     rows = list_listening_ports(force=True)
@@ -187,39 +200,23 @@ def kill_listening_process(pid: int) -> dict:
     if sys.platform == "win32":
         code, out = _run_ex(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=10.0)
         text = (out or "").strip()
-        lower = text.lower()
-        # 中文 Windows：「成功: 已终止进程…」；英文：SUCCESS: …
-        succeeded = (
-            code == 0
-            or "success" in lower
-            or "成功" in text
-            or "已终止" in text
-            or "not found" in lower
-            or "找不到" in text
-            or "没有找到" in text
-            or "cannot find" in lower
-            or "指定的进程" in text and "不存在" in text
-        )
-        invalidate_cache()
-        if succeeded:
-            # 再扫一次：进程若已消失则确认成功
-            time.sleep(0.15)
-            still = any(r["pid"] == pid for r in list_listening_ports(force=True))
-            if still and code != 0 and "成功" not in text and "success" not in lower:
-                raise RuntimeError(text or "taskkill 失败（可能需要管理员权限）")
+        if _wait_pid_gone(pid):
             return {
                 "ok": True,
                 "pid": pid,
                 "port": hit["port"],
                 "output": text or f"已结束 PID {pid}",
             }
-        raise RuntimeError(text or "taskkill 失败（可能需要管理员权限）")
+        hint = "（可能需要管理员权限）" if code == -1 or not text else ""
+        raise RuntimeError((text or f"taskkill 未能结束进程{hint}").strip())
 
     code, out = _run_ex(["kill", "-9", str(pid)], timeout=5.0)
-    invalidate_cache()
-    return {
-        "ok": True,
-        "pid": pid,
-        "port": hit["port"],
-        "output": (out or "").strip() or "已发送 SIGKILL",
-    }
+    text = (out or "").strip()
+    if code == 0 and _wait_pid_gone(pid):
+        return {
+            "ok": True,
+            "pid": pid,
+            "port": hit["port"],
+            "output": text or "已发送 SIGKILL",
+        }
+    raise RuntimeError(text or "kill 未能结束进程")

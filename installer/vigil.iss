@@ -53,10 +53,12 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
-; 仅勾选"开机自动启动"任务时写入（卸载时自动删除）
+; 仅勾选"开机自动启动"任务时写入（卸载时自动删除）。
+; 命令带 --tray：与应用内"开机自启"开关（vigil/autostart.py）写入的命令保持一致，
+; 避免安装器覆盖后丢失"启动即隐藏到托盘"的行为。
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: string; ValueName: "{#AppNameEn}"; \
-    ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; Tasks: autostart
+    ValueData: """{app}\{#AppExe}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 ; 不带 skipifsilent：静默升级（/VERYSILENT）完成后自动把应用拉起来

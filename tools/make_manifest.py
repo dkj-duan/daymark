@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""生成/更新发布清单 update.json（含安装包 sha256）。
+
+用法：
+    python tools/make_manifest.py dist/VigilSetup-1.0.2.exe --notes "本次更新说明"
+    python tools/make_manifest.py dist/VigilSetup-1.0.3.exe --out update.json
+
+发布流程：
+    1. build_desktop.bat 出安装包；
+    2. 安装包上传 Gitee Release（标签 v<版本>，附件名 VigilSetup-<版本>.exe）；
+    3. 运行本脚本重新生成 update.json（自动算 sha256）；
+    4. 提交推送 update.json —— 应用内「检查更新」即指向新版本。
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+
+REPO = "duan_kangjia/vigil"
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="生成 update.json 发布清单")
+    ap.add_argument("installer", help="安装包路径（VigilSetup-<版本>.exe）")
+    ap.add_argument("--notes", default=None, help="更新说明（缺省沿用旧清单）")
+    ap.add_argument("--url", default=None, help="下载地址（默认按 Gitee Release 约定生成）")
+    ap.add_argument("--out", default=None, help="输出路径（默认仓库根 update.json）")
+    args = ap.parse_args()
+
+    path = args.installer
+    if not os.path.isfile(path):
+        print(f"找不到安装包：{path}", file=sys.stderr)
+        return 1
+    m = re.search(r"VigilSetup-(.+?)\.exe$", os.path.basename(path))
+    if not m:
+        print("文件名应符合 VigilSetup-<版本>.exe", file=sys.stderr)
+        return 1
+    version = m.group(1)
+
+    url = args.url or (
+        f"https://gitee.com/{REPO}/releases/download/v{version}/{os.path.basename(path)}")
+
+    out = args.out or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                   "update.json")
+    notes = args.notes
+    if notes is None and os.path.isfile(out):  # 未指定时沿用旧清单的说明
+        try:
+            with open(out, encoding="utf-8") as f:
+                notes = json.load(f).get("notes", "")
+        except (OSError, ValueError):
+            notes = ""
+
+    manifest = {
+        "version": version,
+        "notes": notes or "",
+        "url": url,
+        "sha256": sha256_file(path),
+    }
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    print(f"已生成 {out}")
+    print(f"  version: {version}")
+    print(f"  url    : {url}")
+    print(f"  sha256 : {manifest['sha256']}")
+    print("提醒：确认 Gitee Release 附件与本文件是同一次构建（哈希一致）。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

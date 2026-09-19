@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 import urllib.request
 
@@ -27,6 +28,11 @@ MANIFEST_FALLBACK_URL = "https://gitee.com/api/v5/repos/duan_kangjia/vigil/conte
 def current_version() -> str:
     from . import __version__
     return __version__
+
+
+def _clean(v) -> str:
+    """清单字段归一化：null/空白 → 空串（避免 str(None)='None' 触发假校验）。"""
+    return "" if v is None else str(v).strip()
 
 
 def _ver_tuple(v: str) -> tuple:
@@ -53,10 +59,10 @@ def fetch_manifest(url: str = None, timeout: int = 10) -> dict:
                     import base64
                     data = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
                 return {
-                    "version": str(data.get("version", "")),
-                    "notes": str(data.get("notes", "")),
-                    "url": str(data.get("url", "")),
-                    "sha256": str(data.get("sha256", "")),
+                    "version": _clean(data.get("version")),
+                    "notes": _clean(data.get("notes")),
+                    "url": _clean(data.get("url")),
+                    "sha256": _clean(data.get("sha256")),
                 }
             except Exception as e:
                 last_err = e
@@ -105,6 +111,17 @@ def download_installer(url: str, dest: str = None, sha256: str = "",
     return dest
 
 
+def _short_path(path: str) -> str:
+    """Windows 8.3 短路径（纯 ASCII），供 cmd 批处理使用；取不到返回空串。"""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+    buf = ctypes.create_unicode_buffer(260)
+    if not ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf)):
+        return ""
+    return buf.value
+
+
 def launch_silent_install(installer_path: str):
     """安排静默升级：写一个独立脚本，等本应用退出（2 秒后）再运行安装包。
 
@@ -115,16 +132,28 @@ def launch_silent_install(installer_path: str):
     import subprocess
     bat = installer_path + "_upgrade.bat"
     log = installer_path + ".log"
-    lines = [
-        "@echo off",
-        "timeout /t 2 /nobreak >nul",
-        '"{installer}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART '
-        '/CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /RESTARTAPPLICATIONS '
-        '/LOG="{log}"'.format(installer=installer_path, log=log),
-        'del "%~f0"',
-    ]
-    with open(bat, "w", encoding="gbk") as f:
-        f.write(chr(10).join(lines))
+
+    def build_lines(installer: str, log_file: str) -> list:
+        return [
+            "@echo off",
+            "timeout /t 2 /nobreak >nul",
+            '"{installer}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART '
+            '/CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /RESTARTAPPLICATIONS '
+            '/LOG="{log_file}"'.format(installer=installer, log_file=log_file),
+            'del "%~f0"',
+        ]
+
+    # cmd 批处理按 ANSI（中文系统即 GBK）解码；路径含 GBK 外字符时退回 8.3 短路径
+    try:
+        data = "\r\n".join(build_lines(installer_path, log)).encode("gbk")
+    except UnicodeEncodeError:
+        installer_short = _short_path(installer_path)
+        log_short = _short_path(log)
+        if not installer_short or not log_short:
+            raise ValueError("安装包路径无法用系统 ANSI 编码表示，请将其移到纯 ASCII 路径后重试")
+        data = "\r\n".join(build_lines(installer_short, log_short)).encode("gbk")
+    with open(bat, "wb") as f:
+        f.write(data)
     detached = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
     subprocess.Popen(["cmd", "/c", bat], creationflags=detached, close_fds=True,
                      cwd=tempfile.gettempdir())

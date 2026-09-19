@@ -101,6 +101,16 @@ build_desktop.bat
 
 要点：per-user 安装无需管理员权限；用户数据在 `%APPDATA%\vigil`，升级/卸载都不动它；老系统缺 WebView2 运行时时安装器会自动引导安装；未签名，首次运行有 SmartScreen 提示。
 
+### 发布新版本（应用内检查更新）
+
+```bash
+# 安装包上传 Gitee Release（标签 v<版本>，附件名 VigilSetup-<版本>.exe）后：
+python tools/make_manifest.py dist/VigilSetup-<版本>.exe --notes "本次更新说明"
+# 生成带 sha256 的 update.json，随仓库提交推送，应用内「检查更新」即指向新版本
+```
+
+清单里的 sha256 用于升级包完整性校验，请确认 Release 附件与本地构建是同一次产物。
+
 ## 前端开发（可选）
 
 只有要改界面时才需要 Node.js ≥ 18：
