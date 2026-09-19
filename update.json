@@ -1,6 +1,6 @@
 {
-  "version": "1.0.2",
-  "notes": "长列表与滚动加载页新增返回顶部按钮（Git 记录/网站/端口/日报）；优化列表滚动体验",
-  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v1.0.2/VigilSetup-1.0.2.exe",
-  "sha256": "67bf6850e1c98c8da9a5103072f5d36fdda25be064c72c1781e3ff334ebc8122"
+  "version": "1.0.3",
+  "notes": "1. 更新链路完整性 + 自启命令统一 + 杀端口重扫验证\n2. 剪贴板历史 —— 自动记录复制内容 + 全局热键呼出 + 双击修饰键热键",
+  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v1.0.3/VigilSetup-1.0.3.exe",
+  "sha256": "ea43a2284ccde5aedd73d218880869587ab4677d633a74379ae07eed4ad2b9d0"
 }
