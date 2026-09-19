@@ -215,13 +215,27 @@ class Notifier:
     # ---------- 邮件 ----------
 
     def _email(self, mail: dict, ctx: dict) -> str:
+        return self._smtp_send(mail, ctx["subject"],
+                               self._email_plain(ctx), self._email_html(ctx))
+
+    def send_custom(self, subject: str, text: str, html_body: str = "") -> str:
+        """发送自定义邮件（日报/周报），复用 SMTP 配置。返回 'ok' 或失败原因。"""
+        mail = self.settings().get("email") or {}
+        if not (mail.get("enabled") and mail.get("to")):
+            return "未启用邮件渠道"
+        if not html_body:
+            html_body = ('<pre style="font-family:system-ui,\'Microsoft YaHei\',sans-serif;'
+                         'white-space:pre-wrap;">' + html.escape(text) + "</pre>")
+        return self._smtp_send(mail, subject, text, html_body)
+
+    def _smtp_send(self, mail: dict, subject: str, text: str, html: str) -> str:
         try:
             msg = MIMEMultipart("alternative")
-            msg["Subject"] = Header(ctx["subject"], "utf-8")
+            msg["Subject"] = Header(subject, "utf-8")
             msg["From"] = mail.get("from") or mail.get("user") or "vigil"
             msg["To"] = mail["to"]
-            msg.attach(MIMEText(self._email_plain(ctx), "plain", "utf-8"))
-            msg.attach(MIMEText(self._email_html(ctx), "html", "utf-8"))
+            msg.attach(MIMEText(text, "plain", "utf-8"))
+            msg.attach(MIMEText(html, "html", "utf-8"))
             host = mail.get("host")
             if not host:
                 return "失败：未配置 SMTP 服务器"

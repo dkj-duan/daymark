@@ -3,10 +3,14 @@
 handle(method, path, query, body) -> (status:int, data:dict)
 参数不合法抛 ApiError，由 HTTP 层转成错误响应。
 """
+import datetime
 import hashlib
 import json
+import os
 import re
 import secrets
+import sqlite3
+import threading
 
 from .checker import check, parse_headers, split_host_port
 from .storage import now_ms
@@ -64,8 +68,28 @@ class Api:
             ("GET", re.compile(r"^/api/settings$"), self.get_settings),
             ("POST", re.compile(r"^/api/settings$"), self.save_settings),
             ("POST", re.compile(r"^/api/notify/test$"), self.notify_test),
+            ("GET", re.compile(r"^/api/report/entries$"), self.report_entries),
+            ("POST", re.compile(r"^/api/report/entries$"), self.report_add_entry),
+            ("PUT", re.compile(r"^/api/report/entries/(\d+)$"), self.report_update_entry),
+            ("DELETE", re.compile(r"^/api/report/entries/(\d+)$"), self.report_del_entry),
+            ("GET", re.compile(r"^/api/report/projects$"), self.report_projects),
+            ("POST", re.compile(r"^/api/report/projects$"), self.report_add_project),
+            ("PUT", re.compile(r"^/api/report/projects/(\d+)$"), self.report_update_project),
+            ("DELETE", re.compile(r"^/api/report/projects/(\d+)$"), self.report_del_project),
+            ("POST", re.compile(r"^/api/report/projects/(\d+)/sync$"), self.report_sync_project),
+            ("GET", re.compile(r"^/api/report/list$"), self.report_list),
+            ("GET", re.compile(r"^/api/report/view$"), self.report_view),
+            ("POST", re.compile(r"^/api/report/generate$"), self.report_generate),
+            ("POST", re.compile(r"^/api/report/send$"), self.report_send),
+            ("GET", re.compile(r"^/api/home$"), self.home),
+            ("GET", re.compile(r"^/api/search$"), self.search),
+            ("GET", re.compile(r"^/api/data-dir$"), self.get_data_dir),
+            ("POST", re.compile(r"^/api/data-dir/move$"), self.move_data_dir),
+            ("POST", re.compile(r"^/api/app/restart$"), self.restart_app),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
+        self.hotkey_listener = None  # 桌面模式注入，保存设置后热重载热键
+        self.restart_callback = None  # 桌面模式注入，支持自动重启
 
     def handle(self, method: str, path: str, query: dict, body: dict):
         for m, pattern, fn in self.routes:
@@ -290,15 +314,23 @@ class Api:
     # ---------- 设置 ----------
 
     def get_settings(self, match, query, body):
+        from . import reports as reports_mod
         notify = json.loads(json.dumps(self.notifier.settings()))  # 深拷贝
         mail = notify.get("email") or {}
         if mail.get("password"):
             mail["has_password"] = True
             mail["password"] = ""
+        report = reports_mod.report_settings(self.storage)
+        llm = dict(report.get("llm") or {})
+        if llm.get("api_key"):
+            llm["has_key"] = True
+            llm["api_key"] = ""
         return 200, {
             "notify": notify,
             "retention_days": self.storage.get_setting("retention_days", 30),
             "ui_password_set": bool(self.storage.get_setting("ui_password_hash")),
+            "report": {**report, "llm": llm},
+            "profile": self.storage.get_setting("profile", {}) or {},
         }
 
     def save_settings(self, match, query, body):
@@ -341,7 +373,47 @@ class Api:
                 self.sessions.clear()
             elif str(body["ui_password"]):
                 self._set_password(str(body["ui_password"]))
+
+        self._save_report_settings(body.get("report"))
+        if isinstance(body.get("profile"), dict):
+            profile = self.storage.get_setting("profile", {}) or {}
+            name = str(body["profile"].get("name") or "").strip()[:30]
+            profile["name"] = name
+            self.storage.set_setting("profile", profile)
+        if self.hotkey_listener:
+            self.hotkey_listener.reload()
         return 200, {"ok": True}
+
+    def _save_report_settings(self, r_in):
+        from . import reports as reports_mod
+        if not isinstance(r_in, dict):
+            return
+        old = reports_mod.report_settings(self.storage)
+        new = dict(old)
+        for k in ("hotkey_enabled", "email_enabled"):
+            if k in r_in:
+                new[k] = bool(r_in[k])
+        for k in ("daily_time", "weekly_time"):
+            if k in r_in:
+                v = str(r_in[k] or "").strip()
+                if not re.fullmatch(r"\d{1,2}:\d{2}", v):
+                    raise ApiError(400, f"{k} 格式应为 HH:MM")
+                new[k] = v
+        if "weekly_day" in r_in:
+            new["weekly_day"] = _clamp_int(r_in["weekly_day"], 0, 6, 5)
+        if "llm" in r_in and isinstance(r_in["llm"], dict):
+            llm = dict(old.get("llm") or {})
+            llm_in = r_in["llm"]
+            for k in ("enabled", "base_url", "model"):
+                if k in llm_in:
+                    llm[k] = llm_in[k]
+            if "api_key" in llm_in:  # 空串/None = 保持不变或清除，同密码掩码约定
+                if llm_in["api_key"] is None:
+                    llm.pop("api_key", None)
+                elif str(llm_in["api_key"]):
+                    llm["api_key"] = str(llm_in["api_key"])
+            new["llm"] = llm
+        self.storage.set_setting("report", new)
 
     # ---------- 通知测试 / 登录 ----------
 
@@ -350,6 +422,302 @@ class Api:
                "config": {}, "notify": True, "active": True}
         results = self.notifier.dispatch(mon, "test", "这是一条测试通知。收到它说明该渠道配置正确。", None)
         return 200, {"results": results}
+
+    # ---------- 日报 / 周报 ----------
+
+    @staticmethod
+    def _day_of(query, body=None, key="day") -> str:
+        v = (query.get(key) or [""])[0] if query else (body or {}).get(key)
+        v = str(v or "").strip()
+        if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise ApiError(400, f"{key} 格式应为 YYYY-MM-DD")
+        return v or datetime.date.today().strftime("%Y-%m-%d")
+
+    def report_entries(self, match, query, body):
+        import datetime as _dt
+        q = (query.get("q") or [""])[0]
+        day = (query.get("day") or [""])[0] or None
+        start_day = (query.get("start_day") or [""])[0] or None
+        end_day = (query.get("end_day") or [""])[0] or None
+        source = (query.get("source") or [""])[0] or None
+        project_id = (query.get("project_id") or [""])[0] or None
+        for name, v in (("day", day), ("start_day", start_day), ("end_day", end_day)):
+            if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+                raise ApiError(400, f"{name} 格式应为 YYYY-MM-DD")
+        page = _clamp_int((query.get("page") or [1])[0], 1, 10000, 1)
+        page_size = _clamp_int((query.get("page_size") or [20])[0], 1, 200, 20)
+        filt = dict(day=day, start_day=start_day, end_day=end_day, source=source,
+                    project_id=int(project_id) if project_id else None,
+                    q=q or None)
+        total = self.storage.count_report_entries(**filt)
+        rows = self.storage.report_entries(
+            order=(query.get("order") or ["desc"])[0],
+            limit=page_size, offset=(page - 1) * page_size, **filt)
+        return 200, {"entries": rows, "total": total, "page": page, "page_size": page_size,
+                     "today": _dt.date.today().strftime("%Y-%m-%d")}
+
+    def report_add_entry(self, match, query, body):
+        content = str(body.get("content") or "").strip()
+        if not content:
+            raise ApiError(400, "内容不能为空")
+        day = self._day_of(None, body)
+        pid = body.get("project_id")
+        if pid is not None:
+            pid = int(pid)
+            if not self.storage.get_report_project(pid):
+                raise ApiError(404, "项目不存在")
+        eid = self.storage.add_report_entry(
+            day=day, content=content[:2000], source="manual",
+            title=str(body.get("title") or "").strip()[:100],
+            tags=",".join(t.strip() for t in (body.get("tags") or []) if str(t).strip())[:200])
+        return 200, {"entry": self.storage.get_report_entry(eid)}
+
+    def report_update_entry(self, match, query, body):
+        eid = int(match.group(1))
+        if not self.storage.get_report_entry(eid):
+            raise ApiError(404, "条目不存在")
+        fields = {}
+        if "content" in body:
+            content = str(body["content"] or "").strip()
+            if not content:
+                raise ApiError(400, "内容不能为空")
+            fields["content"] = content[:2000]
+        if "title" in body:
+            fields["title"] = str(body["title"] or "").strip()[:100]
+        if "tags" in body:
+            fields["tags"] = ",".join(t.strip() for t in (body["tags"] or []) if str(t).strip())[:200]
+        if "day" in body:
+            day = str(body["day"] or "").strip()
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                raise ApiError(400, "day 格式应为 YYYY-MM-DD")
+            fields["day"] = day
+        self.storage.update_report_entry(eid, **fields)
+        return 200, {"entry": self.storage.get_report_entry(eid)}
+
+    def report_del_entry(self, match, query, body):
+        self.storage.delete_report_entry(int(match.group(1)))
+        return 200, {"ok": True}
+
+    def report_projects(self, match, query, body):
+        projects = self.storage.list_report_projects()
+        today = datetime.date.today().strftime("%Y-%m-%d")
+        counts = {}
+        for e in self.storage.report_entries(day=today):
+            if e["source"] == "git" and e["project_id"]:
+                counts[e["project_id"]] = counts.get(e["project_id"], 0) + 1
+        return 200, {"projects": projects, "today_commits": counts}
+
+    def report_add_project(self, match, query, body):
+        path = str(body.get("path") or "").strip().strip('"')
+        if not path:
+            raise ApiError(400, "仓库路径不能为空")
+        if not os.path.isdir(path):
+            raise ApiError(400, f"目录不存在：{path}")
+        if not os.path.exists(os.path.join(path, ".git")):
+            raise ApiError(400, "该目录不是 git 仓库（未找到 .git）")
+        name = str(body.get("name") or "").strip() or os.path.basename(path) or path
+        pid = self.storage.add_report_project(name, path,
+                                              active=bool(body.get("active", True)))
+        return 200, {"project": self.storage.get_report_project(pid)}
+
+    def report_update_project(self, match, query, body):
+        pid = int(match.group(1))
+        if not self.storage.get_report_project(pid):
+            raise ApiError(404, "项目不存在")
+        fields = {}
+        if "name" in body:
+            fields["name"] = str(body["name"] or "").strip() or None
+        if "path" in body:
+            fields["path"] = str(body["path"] or "").strip().strip('"')
+        if "active" in body:
+            fields["active"] = bool(body["active"])
+        if fields.get("name") is None and "name" in fields:
+            fields.pop("name")
+        self.storage.update_report_project(pid, **fields)
+        return 200, {"project": self.storage.get_report_project(pid)}
+
+    def report_del_project(self, match, query, body):
+        self.storage.delete_report_project(int(match.group(1)))
+        return 200, {"ok": True}
+
+    def report_sync_project(self, match, query, body):
+        from . import reports as reports_mod
+        pid = int(match.group(1))
+        project = self.storage.get_report_project(pid)
+        if not project:
+            raise ApiError(404, "项目不存在")
+        added, err = reports_mod.sync_project(self.storage, project)
+        return 200, {"added": added, "error": err,
+                     "project": self.storage.get_report_project(pid)}
+
+    def report_list(self, match, query, body):
+        kind = (query.get("kind") or [None])[0]
+        if kind not in (None, "daily", "weekly"):
+            raise ApiError(400, "kind 必须是 daily/weekly")
+        limit = _clamp_int((query.get("limit") or [50])[0], 1, 200, 50)
+        rows = [{"kind": r["kind"], "period": r["period"], "created_at": r["created_at"]}
+                for r in self.storage.list_reports(kind=kind, limit=limit)]
+        return 200, {"reports": rows}
+
+    def report_view(self, match, query, body):
+        from . import reports as reports_mod
+        kind = (query.get("kind") or ["daily"])[0]
+        if kind not in ("daily", "weekly"):
+            raise ApiError(400, "kind 必须是 daily/weekly")
+        period = self._day_of(query, key="period")
+        saved = self.storage.get_report(kind, period)
+        if saved:
+            return 200, {"kind": kind, "period": period, "md": saved["content_md"],
+                         "exists": True, "source": "saved"}
+        md = reports_mod.build_daily(self.storage, period) if kind == "daily" else \
+            reports_mod.build_weekly(self.storage, datetime.date.fromisoformat(period))
+        return 200, {"kind": kind, "period": period, "md": md,
+                     "exists": False, "source": "template"}
+
+    def report_generate(self, match, query, body):
+        from . import reports as reports_mod
+        kind = str(body.get("kind") or "daily")
+        if kind not in ("daily", "weekly"):
+            raise ApiError(400, "kind 必须是 daily/weekly")
+        period = self._day_of(None, body, key="period")
+        res = reports_mod.generate(self.storage, kind, period)
+        return 200, {"kind": kind, "period": period, **res}
+
+    def report_send(self, match, query, body):
+        from . import reports as reports_mod
+        kind = str(body.get("kind") or "daily")
+        if kind not in ("daily", "weekly"):
+            raise ApiError(400, "kind 必须是 daily/weekly")
+        period = self._day_of(None, body, key="period")
+        rep = self.storage.get_report(kind, period)
+        if not rep:  # 未生成过就先生成再发
+            reports_mod.generate(self.storage, kind, period)
+            rep = self.storage.get_report(kind, period)
+        title = "工作日报" if kind == "daily" else "工作周报"
+        subject = f"【Vigil {title}】{period}"
+        result = self.notifier.send_custom(
+            subject, rep["content_md"],
+            reports_mod.report_email_html(kind, rep["content_md"]))
+        return 200, {"result": result}
+
+    # ---------- 首页聚合 / 全局搜索 ----------
+
+    def home(self, match, query, body):
+        import datetime as _dt
+        today = _dt.date.today()
+        yest = today - _dt.timedelta(days=1)
+        t_s, y_s = today.strftime("%Y-%m-%d"), yest.strftime("%Y-%m-%d")
+
+        manual_today = self.storage.count_report_entries(day=t_s, source="manual")
+        git_today = self.storage.count_report_entries(day=t_s, source="git")
+        git_yest = self.storage.count_report_entries(day=y_s, source="git")
+        manual_yest = self.storage.count_report_entries(day=y_s, source="manual")
+
+        monitors = self.storage.list_monitors()
+        up = down = deg = paused = 0
+        for m in monitors:
+            st = self.scheduler.get_state(m["id"])["state"]
+            if not m["active"] or st == "paused":
+                paused += 1
+            elif st == "down":
+                down += 1
+            elif st == "degraded":
+                deg += 1
+            else:
+                up += 1
+
+        recent = []
+        for e in self.storage.report_entries(order="desc", limit=4):
+            recent.append({
+                "type": "git" if e["source"] == "git" else "entry",
+                "title": e["title"] or e["content"],
+                "sub": e.get("project_name") or ("日报随手记" if e["source"] == "manual" else "Git 提交"),
+                "time": e["created_at"],
+                "day": e["day"],
+            })
+        for i in self.storage.incidents(limit=3):
+            recent.append({
+                "type": "incident",
+                "title": f"网站监听 - {i.get('monitor_name') or i['monitor_id']}",
+                "sub": (i.get("message") or "异常")[:40],
+                "time": i["start_time"],
+            })
+        recent.sort(key=lambda r: r["time"], reverse=True)
+        return 200, {
+            "today": {"manual": manual_today, "git": git_today},
+            "yesterday": {"manual": manual_yest, "git": git_yest},
+            "monitors": {"up": up, "down": down, "degraded": deg, "paused": paused,
+                         "total": len(monitors)},
+            "recent": recent[:6],
+        }
+
+    def search(self, match, query, body):
+        q = str((query.get("q") or [""])[0]).strip()
+        if not q:
+            return 200, {"entries": [], "projects": [], "monitors": []}
+        like = f"%{q}%"
+        entries = self.storage.report_entries(q=q, order="desc", limit=6)
+        projects = [p for p in self.storage.list_report_projects()
+                    if q.lower() in p["name"].lower() or q.lower() in p["path"].lower()][:5]
+        monitors = [m for m in self.storage.list_monitors()
+                    if q.lower() in m["name"].lower() or q.lower() in m["target"].lower()][:5]
+        return 200, {"entries": entries, "projects": projects, "monitors": monitors}
+
+    # ---------- 数据目录迁移 / 应用重启 ----------
+
+    def get_data_dir(self, match, query, body):
+        from .storage import read_data_dir_marker
+        return 200, {
+            "data_dir": os.path.dirname(self.storage.path),
+            "custom": read_data_dir_marker() or "",
+            "can_restart": self.restart_callback is not None,
+        }
+
+    def move_data_dir(self, match, query, body):
+        """把当前数据完整迁移到新文件夹（在线备份，不中断监控）。"""
+        from .storage import write_data_dir_marker
+        target = str(body.get("target") or "").strip().strip('"')
+        if not target:
+            raise ApiError(400, "请选择新的数据文件夹")
+        target = os.path.abspath(target)
+        src_dir = os.path.dirname(self.storage.path)
+        if target == src_dir:
+            raise ApiError(400, "新目录与当前目录相同")
+        if src_dir.startswith(target):
+            raise ApiError(400, "新目录不能是当前数据目录的上级目录")
+        try:
+            os.makedirs(target, exist_ok=True)
+        except OSError as e:
+            raise ApiError(400, f"无法创建目标文件夹：{e}")
+
+        dst_db = os.path.join(target, "vigil.db")
+        if os.path.exists(dst_db):
+            raise ApiError(400, "目标文件夹里已有 vigil.db，请换一个空文件夹")
+        try:
+            self.storage.backup_to(dst_db)
+        except Exception as e:
+            try:
+                os.remove(dst_db)
+            except OSError:
+                pass
+            raise ApiError(500, f"迁移失败：{e}")
+
+        # 校验新库可读且数据完整
+        try:
+            check = sqlite3.connect(dst_db)
+            n = check.execute("SELECT COUNT(*) FROM monitors").fetchone()[0]
+            check.close()
+        except Exception as e:
+            raise ApiError(500, f"迁移校验失败：{e}")
+        write_data_dir_marker(target)
+        return 200, {"ok": True, "target": target, "monitors": n,
+                     "old_dir": src_dir, "can_restart": self.restart_callback is not None}
+
+    def restart_app(self, match, query, body):
+        if not self.restart_callback:
+            raise ApiError(400, "当前运行方式不支持自动重启，请手动重启服务")
+        threading.Timer(0.6, self.restart_callback).start()
+        return 200, {"ok": True}
 
     # ---------- 密码 ----------
 

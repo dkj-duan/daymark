@@ -1,0 +1,9 @@
+# Vigil 桌面模式可选依赖（CLI 模式 python vigil.py 无需安装）
+# 安装：pip install -r requirements-desktop.txt
+pywebview>=5.0        # 原生窗口（Windows 下使用 Edge WebView2）
+pystray>=0.19         # 系统托盘
+Pillow>=10.0          # 程序化生成托盘图标
+# 全局热键在 Windows 上用原生 RegisterHotKey（无需任何库）；
+# 仅 Linux/macOS 需要：keyboard>=0.13
+
+# 打包 exe 还需要：pip install pyinstaller

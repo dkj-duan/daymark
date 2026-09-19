@@ -27,9 +27,10 @@ python vigil.py        # 后端零依赖，直接运行
 | Ping 检查 | 调用系统 ping（尽力而为） |
 | 状态机 | `正常 / 缓慢（超过降级阈值）/ 故障 / 已暂停`，连续失败 N 次才判故障 |
 | 通知 | Windows Toast、Webhook（钉钉/飞书/企业微信/Discord/Slack/通用 JSON）、SMTP 邮件，可按监控开关 |
-| 界面 | 浅色卡片布局：KPI 概览瓷片、监控卡片（状态 / 延迟 / 24h·7d 在线率 / 趋势线）、详情抽屉（延迟曲线 1h·24h·7d、心跳色带、故障历史）、事件时间线 |
-| 状态页 | 公开只读 `/status`（30 秒自动刷新），可直接分享给团队 |
-| 徽章 | `/badge/<id>.svg`、`/badge.svg`（总体），可直接嵌进 README |
+| 界面 | 「日报助手」浅色设计：首页工作台（问候横幅、随手记、周边自动生成、Git 记录、网站监听、今日概览）、日报/Git/监听独立页面、详情抽屉（延迟曲线、心跳色带、故障历史） |
+| 状态徽章 | `/badge/<id>.svg`、`/badge.svg`（总体），可直接嵌进 README |
+| 桌面模式 | 原生窗口 + 托盘常驻（关窗不退出），全局热键速记 |
+| 日报/周报 | 全局热键速记、本地 git 仓库提交自动收集、模板汇总 + 可选 LLM 润色、定时生成 + 邮件发送 |
 | 数据保留 | 心跳历史自动清理（默认 30 天，可配），故障事件永久保留 |
 | 安全 | 默认只监听 127.0.0.1；可在设置里开启访问密码（PBKDF2 + Cookie 会话） |
 
@@ -40,13 +41,14 @@ python vigil.py                  # 打开 http://127.0.0.1:8686
 python vigil.py --port 9000      # 换端口
 python vigil.py --host 0.0.0.0   # 对局域网开放（建议先在设置里开启访问密码）
 python vigil.py --data-dir D:/vigil-data
+python vigil.py --desktop      # 桌面模式：原生窗口 + 托盘常驻 + 全局热键
 ```
+
+桌面模式依赖（可选）：`pip install -r requirements-desktop.txt`；打包单文件 exe：`build_desktop.bat`。
 
 首次进入是空面板：点 **「帮我加几个示例」** 一键体验（会添加 Vigil 自身的 TCP 检查、百度首页，以及一个**故意指向空端口的监控**，等它连续失败两次即可看到完整的故障告警效果——包括桌面 Toast 弹窗）。
 
 ![详情抽屉](docs/screenshot-detail.png)
-
-![公开状态页](docs/screenshot-status.png)
 
 ## 前端开发（可选）
 
@@ -64,7 +66,7 @@ npm run build      # 构建产物输出到 vigil/static/，python vigil.py 直�
 - **盯着你的开发依赖**：数据库、Redis、消息队列、内网网关……挂了立刻知道，而不是等报错堆栈。
 - **盯线上接口**：加关键词检查（比如必须包含 `"code":0`），接口返回 200 但内容异常也能抓到。
 - **盯证书**：HTTPS 监控自动解析证书剩余天数，详情页直接显示，快过期一目了然。
-- **给团队看**：把 `http://你的机器:8686/status` 发到群里；README 里嵌 `![status](http://.../badge/1.svg)`。
+- **给团队看**：README 里嵌 `![status](http://你的机器:8686/badge/1.svg)` 状态徽章。
 
 ## HTTP 监控配置示例
 

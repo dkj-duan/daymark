@@ -10,6 +10,8 @@
 保证恢复通知仍然有效。
 """
 import concurrent.futures
+import datetime
+import re
 import threading
 import time
 import traceback
@@ -24,6 +26,14 @@ def _interval_of(mon: dict) -> float:
         return max(5.0, float(cfg.get("interval", 60)))
     except (TypeError, ValueError):
         return 60.0
+
+
+def _parse_hhmm(value, default_h: int, default_m: int) -> tuple:
+    """"HH:MM" -> (h, m)，非法回落默认值。"""
+    m = re.match(r"^(\d{1,2}):(\d{2})$", str(value or "").strip())
+    if not m:
+        return default_h, default_m
+    return min(23, int(m.group(1))), min(59, int(m.group(2)))
 
 
 def _retries_of(mon: dict) -> int:
@@ -52,6 +62,8 @@ class Scheduler:
     TICK = 0.5          # 主循环步长（秒）
     RELOAD_EVERY = 3.0  # 与数据库配置同步的周期（秒）
     PRUNE_EVERY = 3600  # 心跳保留策略清理周期（秒）
+    REPORT_SYNC_EVERY = 300    # git 提交收集周期（秒）
+    REPORT_CHECK_EVERY = 60    # 报告自动生成时刻检查周期（秒）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         self.storage = storage
@@ -65,6 +77,9 @@ class Scheduler:
         self._lock = threading.RLock()
         self._last_reload = 0.0
         self._last_prune = time.time()
+        self._last_report_sync = time.time()
+        self._last_report_check = time.time()
+        self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
         self._thread = None
 
     # ---------- 生命周期 ----------
@@ -133,6 +148,12 @@ class Scheduler:
                     self._pool.submit(self._run_check, mid)
                 if now - self._last_prune >= self.PRUNE_EVERY:
                     self._prune()
+                if now - self._last_report_sync >= self.REPORT_SYNC_EVERY:
+                    self._last_report_sync = now
+                    self._pool.submit(self._sync_report_projects)
+                if now - self._last_report_check >= self.REPORT_CHECK_EVERY:
+                    self._last_report_check = now
+                    self._pool.submit(self._auto_generate_reports)
             except Exception:
                 traceback.print_exc()
             self.stop_event.wait(self.TICK)
@@ -144,6 +165,67 @@ class Scheduler:
             n = self.storage.prune_heartbeats(now_ms() - days * 86_400_000)
             if n:
                 print(f"[vigil] 已清理 {n} 条过期心跳（保留 {days} 天）")
+        except Exception:
+            traceback.print_exc()
+
+    # ---------- 日报定时任务 ----------
+
+    def _sync_report_projects(self):
+        """收集所有活跃项目的新 git 提交。"""
+        try:
+            from . import reports
+            for name, added, err in reports.sync_all(self.storage):
+                if err:
+                    print(f"[vigil] 项目 {name} 提交收集失败：{err}")
+                elif added:
+                    print(f"[vigil] 项目 {name} 收集 {added} 条新提交")
+        except Exception:
+            traceback.print_exc()
+
+    def _auto_generate_reports(self):
+        """到达配置时刻自动生成日报/周报（可配置邮件发送）。"""
+        try:
+            from . import reports
+            cfg = reports.report_settings(self.storage)
+            now = datetime.datetime.now()
+            today = now.strftime("%Y-%m-%d")
+            jobs = [("daily", today, _parse_hhmm(cfg.get("daily_time"), 22, 0))]
+            week_start = now.date() - datetime.timedelta(days=now.date().weekday())
+            weekly_day = int(cfg.get("weekly_day", 5) or 5)   # 0=周一 ... 6=周日
+            if now.date().weekday() == weekly_day:
+                jobs.append(("weekly", week_start.strftime("%Y-%m-%d"),
+                             _parse_hhmm(cfg.get("weekly_time"), 18, 0)))
+            for kind, period, (hh, mm) in jobs:
+                due_at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                if now < due_at:
+                    continue
+                key = (kind, period, today)
+                if key in self._report_fired:
+                    continue
+                if self.storage.get_report(kind, period):
+                    self._report_fired.add(key)  # 已存在（手动生成过）不再重复生成
+                    continue
+                self._report_fired.add(key)
+                res = reports.generate(self.storage, kind, period)
+                what = "日报" if kind == "daily" else "周报"
+                print(f"[vigil] 已自动生成{what}（{period}，"
+                      f"{'LLM' if res['source'] == 'llm' else '模板'}）")
+                if cfg.get("email_enabled"):
+                    self._send_report_email(kind, period)
+        except Exception:
+            traceback.print_exc()
+
+    def _send_report_email(self, kind: str, period: str):
+        try:
+            from . import reports
+            rep = self.storage.get_report(kind, period)
+            if not rep:
+                return
+            title = "工作日报" if kind == "daily" else "工作周报"
+            subject = f"【Vigil {title}】{period}"
+            res = self.notifier.send_custom(subject, rep["content_md"],
+                                            reports.report_email_html(kind, rep["content_md"]))
+            print(f"[vigil] {title}邮件发送：{res}")
         except Exception:
             traceback.print_exc()
 

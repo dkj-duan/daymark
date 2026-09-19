@@ -1,0 +1,354 @@
+"""日报 / 周报：git 提交收集、报告生成与 LLM 润色。
+
+三个职责：
+- sync_project():  轮询本地 git 仓库的新提交，落到 report_entries（按 commit hash 去重）；
+- build_daily()/build_weekly():  把条目汇总成结构化 Markdown，并附 Vigil 监控概况；
+- llm_polish():  可选调用 OpenAI 兼容接口润色，失败自动回落模板文本。
+
+配置存 settings 表 "report" 键：
+{
+  "hotkey_enabled": true, "hotkey": "ctrl+alt+d",
+  "daily_time": "22:00", "weekly_day": 5, "weekly_time": "18:00",
+  "email_enabled": false,
+  "llm": {"enabled": false, "base_url": "https://api.openai.com/v1",
+          "api_key": "...", "model": "gpt-4o-mini"}
+}
+"""
+import datetime
+import html
+import json
+import os
+import re
+import subprocess
+import traceback
+import urllib.request
+
+GIT_FIELD_SEP = "\x1f"      # git log 字段分隔
+GIT_RECORD_SEP = "\x1e"     # git log 记录分隔
+LLM_TIMEOUT = 30
+
+
+def day_str(d: datetime.date) -> str:
+    return d.strftime("%Y-%m-%d")
+
+
+def today_str() -> str:
+    return day_str(datetime.date.today())
+
+
+def week_start(d: datetime.date) -> datetime.date:
+    """本周周一。"""
+    return d - datetime.timedelta(days=d.weekday())
+
+
+# ---------- report 设置 ----------
+
+def report_settings(storage) -> dict:
+    value = storage.get_setting("report", {})
+    return value if isinstance(value, dict) else {}
+
+
+# ---------- git 收集 ----------
+
+def sync_project(storage, project: dict) -> tuple:
+    """收集一个项目的新提交。首次同步（last_sync=0）拉取全部历史，之后增量。"""
+    path = project["path"]
+    since_ms = int(project.get("last_sync") or 0)
+
+    # %x1e/%x1f：用 git 原生转义输出控制符，避免控制字符进 argv
+    fmt = "%x1e%H%x1f%aI%x1f%s"
+    cmd = ["git", "-C", path, "log", "--all", f"--pretty=format:{fmt}"]
+    if since_ms > 0:  # 增量：只取上次同步之后的提交（去重靠 ref 唯一索引）
+        since = datetime.datetime.fromtimestamp(since_ms / 1000).date()
+        cmd.append(f"--since={day_str(since)} 00:00")
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, timeout=120,
+            creationflags=0x08000000 if os.name == "nt" else 0)
+    except FileNotFoundError:
+        return 0, "未找到 git 命令"
+    except subprocess.TimeoutExpired:
+        return 0, "git log 超时"
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace").strip()
+        return 0, (err or "git 失败")[:200]
+
+    out = (proc.stdout or b"").decode("utf-8", "replace")
+    now_ms = int(datetime.datetime.now().timestamp() * 1000)
+    latest_ms = since_ms
+    added = 0
+    for record in out.split(GIT_RECORD_SEP):
+        if not record.strip():
+            continue
+        parts = record.strip().split(GIT_FIELD_SEP)
+        if len(parts) != 3:
+            continue
+        ref, committed_at, subject = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        try:
+            dt = datetime.datetime.fromisoformat(committed_at)
+            ts = int(dt.timestamp() * 1000)
+        except ValueError:
+            continue
+        day = dt.astimezone().strftime("%Y-%m-%d")
+        if storage.add_report_entry(day=day, content=subject[:200], source="git",
+                                    project_id=project["id"],
+                                    detail=f"{dt.astimezone().strftime('%H:%M')} · {ref[:8]}",
+                                    ref=ref) is not None:
+            added += 1
+        latest_ms = max(latest_ms, ts)
+    if latest_ms > since_ms:
+        storage.update_report_project(project["id"], last_sync=latest_ms + 1)
+    return added, None
+
+
+def sync_all(storage) -> list:
+    """同步所有活跃项目，返回 [(项目名, 新增条数, 错误), ...]。"""
+    results = []
+    for project in storage.list_report_projects():
+        if not project["active"]:
+            continue
+        try:
+            added, err = sync_project(storage, project)
+            results.append((project["name"], added, err))
+        except Exception as e:
+            traceback.print_exc()
+            results.append((project["name"], 0, str(e)))
+    return results
+
+
+# ---------- 报告构建 ----------
+
+def _entry_line(e: dict) -> str:
+    name = e.get("project_name")
+    prefix = f"**{name}**：" if name else ""
+    detail = f" `{e['detail']}`" if e.get("detail") else ""
+    return f"- {prefix}{e['content']}{detail}"
+
+
+def _monitor_section(storage, start_day: str, end_day: str) -> str:
+    """Vigil 自身的监控概况（差异化章节）：期间故障事件与当前在线率。"""
+    try:
+        from .storage import now_ms
+        def _d(day):  # YYYY-MM-DD -> 毫秒（本地时区）
+            return int(datetime.datetime.fromisoformat(day).timestamp() * 1000)
+        incidents = [i for i in storage.incidents(limit=100)
+                     if i["end_time"] is None or i["end_time"] >= _d(start_day)]
+        incidents = [i for i in incidents if i["start_time"] <= _d(end_day) + 86_399_000]
+        up = storage.uptime_map(now_ms() - 86_400_000)
+        monitors = storage.list_monitors()
+        lines = []
+        if incidents:
+            lines.append("| 服务 | 开始 | 持续 | 状态 |")
+            lines.append("| --- | --- | --- | --- |")
+            for i in incidents[:10]:
+                dur = (i["end_time"] or now_ms()) - i["start_time"]
+                h, m = divmod(max(1, dur // 60000), 60)
+                dur_s = f"{h} 小时 {m} 分" if h else f"{m} 分钟"
+                state = "进行中" if i["end_time"] is None else "已恢复"
+                lines.append(f"| {i.get('monitor_name') or i['monitor_id']} "
+                             f"| {datetime.datetime.fromtimestamp(i['start_time']/1000).strftime('%m-%d %H:%M')} "
+                             f"| {dur_s} | {state} |")
+        else:
+            lines.append("期间无故障事件。")
+        if monitors:
+            parts = []
+            for m in monitors:
+                if not m["active"]:
+                    continue
+                v = up.get(m["id"])
+                parts.append(f"{m['name']} {v:.2f}%" if isinstance(v, float) else f"{m['name']} —")
+            lines.append("")
+            lines.append(f"近 24h 在线率：{'、'.join(parts)}")
+        return "## 服务运行情况\n\n" + "\n".join(lines) + "\n"
+    except Exception:
+        traceback.print_exc()
+        return ""
+
+
+def build_daily(storage, day: str) -> str:
+    entries = storage.report_entries(day=day)
+    lines = [f"# 工作日报 · {day}", ""]
+    if entries:
+        manual = [e for e in entries if e["source"] == "manual"]
+        git = [e for e in entries if e["source"] != "manual"]
+        if manual:
+            lines.append("## 今日工作")
+            lines += [_entry_line(e) for e in manual]
+            lines.append("")
+        if git:
+            lines.append("## 代码提交")
+            lines += [_entry_line(e) for e in git]
+            lines.append("")
+        n_proj = len({e["project_id"] for e in git if e["project_id"]})
+        lines.append(f"> 共 {len(manual)} 条工作记录、{len(git)} 个提交"
+                     + (f"，涉及 {n_proj} 个项目" if n_proj else ""))
+    else:
+        lines.append("今日暂无记录。可在 Vigil 面板或用全局热键快速记录。")
+    mon = _monitor_section(storage, day, day)
+    if mon:
+        lines += ["", mon]
+    return "\n".join(lines).strip() + "\n"
+
+
+def build_weekly(storage, start: datetime.date) -> str:
+    """start 为周一。"""
+    end = start + datetime.timedelta(days=6)
+    s_day, e_day = day_str(start), day_str(end)
+    entries = storage.report_entries(start_day=s_day, end_day=e_day)
+    projects = {p["id"]: p["name"] for p in storage.list_report_projects()}
+
+    n_git = sum(1 for e in entries if e["source"] != "manual")
+    n_manual = len(entries) - n_git
+    proj_ids = {e["project_id"] for e in entries if e["project_id"]}
+
+    lines = [f"# 工作周报 · {s_day} ~ {e_day}", "",
+             f"**概览**：{n_manual} 条工作记录 · {n_git} 个提交 · 覆盖 {len(proj_ids)} 个项目", ""]
+    if entries:
+        by_day = {}
+        for e in entries:
+            by_day.setdefault(e["day"], []).append(e)
+        for i in range(7):
+            d = start + datetime.timedelta(days=i)
+            d_s = day_str(d)
+            items = by_day.get(d_s)
+            if not items:
+                continue
+            weekday = "一二三四五六日"[d.weekday()]
+            lines.append(f"## {d_s} 周{weekday}")
+            lines += [_entry_line(e) for e in items]
+            lines.append("")
+    else:
+        lines.append("本周暂无记录。")
+    mon = _monitor_section(storage, s_day, e_day)
+    if mon:
+        lines += [mon]
+    return "\n".join(lines).strip() + "\n"
+
+
+# ---------- LLM 润色 ----------
+
+def llm_polish(md: str, cfg: dict) -> tuple:
+    """调用 OpenAI 兼容接口润色报告。返回 (润色结果|None, 错误|None)。"""
+    if not (cfg and cfg.get("enabled") and cfg.get("api_key")):
+        return None, None
+    base = (cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
+    model = cfg.get("model") or "gpt-4o-mini"
+    payload = json.dumps({
+        "model": model,
+        "messages": [
+            {"role": "system",
+             "content": "你是一个工作汇报助手。把给定的工作记录改写成简洁、专业、"
+                        "条理清晰的中文报告，保留 Markdown 结构与全部事实细节，不要编造内容。"},
+            {"role": "user", "content": md},
+        ],
+        "temperature": 0.3,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/chat/completions", data=payload, method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {cfg['api_key']}"})
+    try:
+        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
+            data = json.loads(resp.read(1_000_000).decode("utf-8"))
+        text = (data.get("choices") or [{}])[0].get("message", {}).get("content")
+        return (text, None) if text else (None, "LLM 返回为空")
+    except Exception as e:
+        return None, str(e)
+
+
+def generate(storage, kind: str, period: str, save: bool = True) -> dict:
+    """生成报告（kind: daily|weekly，period: 日期/周一日期）。返回 {md, source}。"""
+    md = build_daily(storage, period) if kind == "daily" else \
+        build_weekly(storage, datetime.date.fromisoformat(period))
+    source = "template"
+    cfg = report_settings(storage).get("llm") or {}
+    polished, err = llm_polish(md, cfg)
+    if polished:
+        md, source = polished, "llm"
+    elif err:
+        print(f"[vigil] LLM 润色失败，使用模板文本：{err}")
+    if save:
+        storage.save_report(kind, period, md)
+    return {"md": md, "source": source, "llm_error": err}
+
+
+# ---------- 邮件 HTML ----------
+
+def md_to_html(md: str) -> str:
+    """极简 Markdown -> HTML（标题/列表/表格/粗体/行内码），够报告邮件排版用。"""
+    def inline(s: str) -> str:
+        s = html.escape(s)
+        s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+        s = re.sub(r"`(.+?)`", r'<code style="background:#f1f5f9;">\1</code>', s)
+        return s
+
+    out, table_open, list_open = [], False, False
+
+    def close_open():
+        nonlocal table_open, list_open
+        if table_open:
+            out.append("</table>")
+            table_open = False
+        if list_open:
+            out.append("</ul>")
+            list_open = False
+
+    for line in md.splitlines():
+        s = line.strip()
+        if s.startswith("|") and s.endswith("|"):
+            cells = [c.strip() for c in s.strip("|").split("|")]
+            if all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
+                continue  # 表头分隔行
+            if not table_open:
+                close_open()
+                out.append('<table border="0" cellpadding="7" cellspacing="0" '
+                           'style="border-collapse:collapse;border:1px solid #e7ebf1;">')
+                table_open = True
+                out.append('<tr style="background:#f8fafc;">'
+                           + "".join(f"<th style='text-align:left;'>{inline(c)}</th>" for c in cells)
+                           + "</tr>")
+            else:
+                out.append("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in cells) + "</tr>")
+            continue
+        m = re.match(r"^(#{1,6})\s+(.*)$", s)
+        if m:
+            close_open()
+            lvl = min(4, len(m.group(1)) + 1)
+            out.append(f"<h{lvl} style='margin:18px 0 6px;'>{inline(m.group(2))}</h{lvl}>")
+        elif s.startswith("- "):
+            if not list_open:
+                close_open()
+                out.append("<ul style='margin:6px 0;padding-left:22px;'>")
+                list_open = True
+            out.append(f"<li style='margin:3px 0;'>{inline(s[2:])}</li>")
+        elif s.startswith(">"):
+            close_open()
+            out.append(f"<blockquote style='color:#667488;margin:8px 0;'>{inline(s.lstrip('> '))}</blockquote>")
+        elif not s:
+            close_open()
+        else:
+            close_open()
+            out.append(f"<p style='margin:6px 0;'>{inline(s)}</p>")
+    close_open()
+    return "\n".join(out)
+
+
+def report_email_html(kind: str, md: str) -> str:
+    body = md_to_html(md)
+    title = "工作日报" if kind == "daily" else "工作周报"
+    return f"""<!doctype html><html><body style="margin:0;padding:0;background:#f4f6f9;">
+<div style="padding:24px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+<table role="presentation" width="640" cellpadding="0" cellspacing="0"
+       style="max-width:640px;width:100%;background:#ffffff;border:1px solid #e7ebf1;border-radius:12px;
+              overflow:hidden;font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;
+              color:#17212b;font-size:14px;line-height:1.6;">
+  <tr><td style="background:#2563eb;background-image:linear-gradient(135deg,#0ea5e9,#6366f1);padding:14px 24px;">
+    <span style="color:#ffffff;font-size:16px;font-weight:700;">Vigil · {title}</span>
+  </td></tr>
+  <tr><td style="padding:8px 28px 28px;">{body}</td></tr>
+  <tr><td style="padding:12px 24px;background:#f8fafc;border-top:1px solid #e7ebf1;text-align:center;">
+    <span style="color:#98a2b3;font-size:12px;">由 Vigil 哨兵监控自动发送</span>
+  </td></tr>
+</table>
+</td></tr></table></div></body></html>"""

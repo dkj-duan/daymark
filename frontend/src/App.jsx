@@ -1,57 +1,265 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { App as AntApp, Button, Tag, Tooltip, Typography, Space, Empty } from 'antd';
-import { PlusOutlined } from '@ant-design/icons';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { App as AntApp, Badge, Dropdown, Empty, Spin, Tooltip } from 'antd';
+import {
+  BellOutlined, CalendarOutlined, FileTextOutlined, FundProjectionScreenOutlined,
+  GlobalOutlined, HomeOutlined, LeftOutlined, RightOutlined, SettingOutlined, SettingTwoTone,
+  InfoCircleOutlined, EditOutlined, GithubOutlined,
+} from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
-import Dashboard from './Dashboard.jsx';
-import MonitorDrawer from './MonitorDrawer.jsx';
-import MonitorFormModal from './MonitorFormModal.jsx';
-import SettingsModal from './SettingsModal.jsx';
+import { fmtTime } from './util.js';
+import HomePage from './pages/HomePage.jsx';
+import DailyPage from './pages/DailyPage.jsx';
+import GeneratePage from './pages/GeneratePage.jsx';
+import GitPage from './pages/GitPage.jsx';
+import SitesPage from './pages/SitesPage.jsx';
+import SettingsPage from './pages/SettingsPage.jsx';
+import AboutPage from './pages/AboutPage.jsx';
 import Login from './Login.jsx';
 
-function Logo() {
+const PAGES = {
+  home: { hash: '#/', label: '首页', icon: <HomeOutlined /> },
+  daily: { hash: '#/daily', label: '日报', icon: <EditOutlined /> },
+  generate: { hash: '#/generate', label: '周报', icon: <FundProjectionScreenOutlined /> },
+  git: { hash: '#/git', label: 'Git 记录', icon: <GithubOutlined /> },
+  sites: { hash: '#/sites', label: '网站监听', icon: <GlobalOutlined /> },
+};
+
+function BrandMark({ size = 40 }) {
   return (
-    <svg className="brand-logo" viewBox="0 0 32 32">
-      <defs>
-        <linearGradient id="lg-brand" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#38bdf8" />
-          <stop offset="1" stopColor="#818cf8" />
-        </linearGradient>
-      </defs>
-      <rect width="32" height="32" rx="9" fill="url(#lg-brand)" />
-      <polyline
-        points="4,17 10,17 13,9 17,24 20,17 28,17"
-        fill="none" stroke="#071022" strokeWidth="2.8"
-        strokeLinecap="round" strokeLinejoin="round"
-      />
-    </svg>
+    <span className="brand-mark" style={{ width: size, height: size }}>
+      <svg viewBox="0 0 24 24">
+        <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+      </svg>
+    </span>
   );
 }
 
 function parseHash() {
-  const m = location.hash.match(/^#\/m\/(\d+)/);
-  return m ? Number(m[1]) : null;
+  const h = location.hash;
+  const m = h.match(/^#\/m\/(\d+)/);
+  if (m) return { page: 'sites', monitorId: Number(m[1]) };
+  if (h.startsWith('#/daily')) return { page: 'daily' };
+  if (h.startsWith('#/generate') || h.startsWith('#/reports')) return { page: 'generate' };
+  if (h.startsWith('#/git')) return { page: 'git' };
+  if (h.startsWith('#/sites')) return { page: 'sites' };
+  if (h.startsWith('#/settings')) return { page: 'settings' };
+  if (h.startsWith('#/about')) return { page: 'about' };
+  return { page: 'home' };
+}
+
+/* ---------- 侧边栏 ---------- */
+
+function SideNav({ route, profile, go, collapsed, onToggle }) {
+  const name = profile?.name || '本地用户';
+  const navItems = [
+    ...Object.entries(PAGES).map(([key, p]) => ({ key, ...p })),
+    { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },
+    { key: 'about', hash: '#/about', label: '关于', icon: <InfoCircleOutlined /> },
+  ];
+  const item = (it) => {
+    const btn = (
+      <div
+        key={it.key}
+        className={`nav-item${route.page === it.key ? ' active' : ''}`}
+        onClick={() => go(it.hash)}
+      >
+        {it.icon}<span className="nav-label">{it.label}</span>
+      </div>
+    );
+    return collapsed
+      ? <Tooltip key={it.key} title={it.label} placement="right">{btn}</Tooltip>
+      : btn;
+  };
+  return (
+    <aside className={`app-side${collapsed ? ' collapsed' : ''}`}>
+      <div className="nav-brand" onClick={() => go('#/')}>
+        <BrandMark />
+        <div className="brand-text">
+          <div className="brand-name">日报助手</div>
+          <div className="brand-sub">记录每一天的成长</div>
+        </div>
+      </div>
+
+      <div className="nav-group">
+        {navItems.slice(0, 5).map(item)}
+      </div>
+
+      <div className="nav-side-bottom">
+        <div className="nav-group">{navItems.slice(5).map(item)}</div>
+        <div className="side-user" onClick={() => go('#/settings')}>
+          <span className="avatar">{(name[0] || '本').toUpperCase()}</span>
+          <div className="u-info">
+            <div className="u-name">{name}</div>
+            <div className="u-sub">本地存储 · 数据保存在本机</div>
+          </div>
+          <RightOutlined className="chev" style={{ fontSize: 11 }} />
+        </div>
+      </div>
+
+      <span className="side-toggle" onClick={onToggle} title={collapsed ? '展开侧边栏' : '收起侧边栏'}>
+        {collapsed ? <RightOutlined style={{ fontSize: 10 }} /> : <LeftOutlined style={{ fontSize: 10 }} />}
+      </span>
+    </aside>
+  );
+}
+
+/* ---------- 顶栏：搜索 + 日期 + 通知 + 设置 ---------- */
+
+function TopBar({ route, go, incidentCount }) {
+  const { message } = AntApp.useApp();
+  const [q, setQ] = useState('');
+  const [panel, setPanel] = useState(null); // {entries, projects, monitors}
+  const [notices, setNotices] = useState(null);
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+  const now = new Date();
+  const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
+  const dateText = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${week}`;
+
+  const doSearch = useCallback(async (v) => {
+    setQ(v);
+    if (!v.trim()) { setPanel(null); return; }
+    try {
+      const d = await api('GET', `/api/search?q=${encodeURIComponent(v.trim())}`);
+      setPanel(d);
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => {
+    const close = (e) => {
+      if (boxRef.current && !boxRef.current.contains(e.target)) { setPanel(null); setQ(''); }
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, []);
+
+  const loadNotices = useCallback(async () => {
+    try {
+      const [inc, reps] = await Promise.all([
+        api('GET', '/api/incidents?limit=5'),
+        api('GET', '/api/report/list?limit=3'),
+      ]);
+      setNotices({ incidents: inc.incidents, reports: reps.reports });
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => { if (open) loadNotices(); }, [open, loadNotices]);
+
+  const gotoItem = (kind, item) => {
+    setPanel(null); setQ('');
+    if (kind === 'entry') go(`#/daily?day=${item.day}`);
+    else if (kind === 'project') go('#/git');
+    else if (kind === 'monitor') go('#/sites');
+  };
+
+  return (
+    <div className="topbar">
+      <div className="top-search" ref={boxRef}>
+        <input
+          value={q}
+          onChange={(e) => doSearch(e.target.value)}
+          placeholder="搜索日志、项目、网站..."
+        />
+        {panel && (
+          <div className="search-panel">
+            {panel.entries.length === 0 && panel.projects.length === 0 && panel.monitors.length === 0 && (
+              <div className="search-empty">没有找到「{q}」相关内容</div>
+            )}
+            {panel.entries.length > 0 && <div className="search-sec">日报记录</div>}
+            {panel.entries.map((e) => (
+              <div key={`e${e.id}`} className="search-item" onClick={() => gotoItem('entry', e)}>
+                <FileTextOutlined style={{ color: 'var(--green)' }} />
+                <span>{e.title || e.content}</span>
+                <span className="s-sub">{e.day}</span>
+              </div>
+            ))}
+            {panel.projects.length > 0 && <div className="search-sec">Git 项目</div>}
+            {panel.projects.map((p) => (
+              <div key={`p${p.id}`} className="search-item" onClick={() => gotoItem('project', p)}>
+                <GithubOutlined style={{ color: '#24292f' }} />
+                <span>{p.name}</span>
+                <span className="s-sub">{p.path}</span>
+              </div>
+            ))}
+            {panel.monitors.length > 0 && <div className="search-sec">网站监听</div>}
+            {panel.monitors.map((m) => (
+              <div key={`m${m.id}`} className="search-item" onClick={() => gotoItem('monitor', m)}>
+                <GlobalOutlined style={{ color: 'var(--primary)' }} />
+                <span>{m.name}</span>
+                <span className="s-sub">{m.target}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <span className="top-date"><CalendarOutlined /> {dateText}</span>
+
+      <div className="top-actions">
+        <Dropdown
+          trigger={['click']}
+          open={open}
+          onOpenChange={setOpen}
+          dropdownRender={() => (
+            <div className="card" style={{ width: 320, padding: '6px 8px', boxShadow: '0 12px 40px rgba(16,24,40,.14)' }}>
+              <div style={{ padding: '8px 12px 4px', fontWeight: 700, fontSize: 13 }}>系统通知</div>
+              {!notices ? <Spin style={{ display: 'block', margin: '18px auto' }} size="small" /> : (
+                <>
+                  {(notices.incidents || []).slice(0, 4).map((i) => (
+                    <div key={`i${i.id}`} className="search-item" onClick={() => { setOpen(false); go('#/sites'); }}>
+                      <Badge status={i.end_time ? 'success' : 'error'} />
+                      <div>
+                        <div style={{ fontSize: 12.5, fontWeight: 600 }}>网站监听{i.end_time ? '恢复' : '异常'} - {i.monitor_name || `#${i.monitor_id}`}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text3)' }}>{fmtTime(i.start_time)} · {(i.message || '').slice(0, 26)}</div>
+                      </div>
+                    </div>
+                  ))}
+                  {(notices.reports || []).slice(0, 2).map((r) => (
+                    <div key={`r${r.kind}${r.period}`} className="search-item" onClick={() => { setOpen(false); go('#/generate'); }}>
+                      <Badge status="processing" />
+                      <div>
+                        <div style={{ fontSize: 12.5, fontWeight: 600 }}>{r.kind === 'daily' ? '日报' : '周报'}已生成 · {r.period}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text3)' }}>{fmtTime(r.created_at)}</div>
+                      </div>
+                    </div>
+                  ))}
+                  {(notices.incidents || []).length === 0 && (notices.reports || []).length === 0 && (
+                    <div className="search-empty">暂无通知</div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        >
+          <span className="top-ico">
+            <Badge dot={incidentCount > 0} size="small" offset={[2, 4]}>
+              <BellOutlined style={{ fontSize: 16 }} />
+            </Badge>
+          </span>
+        </Dropdown>
+        <span className="top-ico" onClick={() => go('#/settings')}><SettingTwoTone twoToneColor="#4e5969" style={{ fontSize: 16 }} /></span>
+      </div>
+    </div>
+  );
 }
 
 export default function App() {
   const { message } = AntApp.useApp();
   const [authed, setAuthed] = useState(false);
   const [needLogin, setNeedLogin] = useState(false);
-  const [overview, setOverview] = useState(null);
-  const [detailId, setDetailId] = useState(parseHash());
-  const [formOpen, setFormOpen] = useState(false);
-  const [editing, setEditing] = useState(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [route, setRoute] = useState(parseHash());
+  const [profile, setProfile] = useState(null);
+  const [incidentCount, setIncidentCount] = useState(0);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('vigil_side_collapsed') === '1');
+  const toggleSide = useCallback(() => {
+    setCollapsed((v) => {
+      localStorage.setItem('vigil_side_collapsed', v ? '0' : '1');
+      return !v;
+    });
+  }, []);
 
   setUnauthorizedHandler(() => setNeedLogin(true));
 
-  const refresh = useCallback(async () => {
-    try {
-      const d = await api('GET', '/api/overview');
-      setOverview(d);
-    } catch { /* 静默，下轮轮询再试 */ }
-  }, []);
-
-  /* 启动：探测是否需要登录 */
   useEffect(() => {
     (async () => {
       try {
@@ -62,142 +270,63 @@ export default function App() {
     })();
   }, []);
 
-  /* 轮询仪表盘 */
   useEffect(() => {
-    if (!authed) return;
-    refresh();
-    const t = setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-    return () => clearInterval(t);
-  }, [authed, refresh]);
-
-  /* hash 路由：#/m/<id> 打开详情抽屉 */
-  useEffect(() => {
-    const onHash = () => setDetailId(parseHash());
+    const onHash = () => setRoute(parseHash());
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  const openDetail = useCallback((id) => { location.hash = `#/m/${id}`; }, []);
-  const closeDetail = useCallback(() => { location.hash = '#/'; }, []);
-  const openCreate = useCallback(() => { setEditing(null); setFormOpen(true); }, []);
-  const openEdit = useCallback((m) => { setEditing(m); setFormOpen(true); }, []);
-
-  const seedSamples = useCallback(async () => {
+  const refreshProfile = useCallback(async () => {
     try {
-      await api('POST', '/api/seed', {});
-      message.success('已添加示例监控');
-      refresh();
-    } catch (e) { message.error(e.message); }
-  }, [message, refresh]);
+      const d = await api('GET', '/api/settings');
+      setProfile(d.profile || {});
+    } catch { /* ignore */ }
+  }, []);
 
-  const deleteMonitor = useCallback(async (m) => {
-    try {
-      await api('DELETE', `/api/monitors/${m.id}`);
-      message.success('已删除');
-      if (detailId === m.id) closeDetail();
-      refresh();
-    } catch (e) { message.error(e.message); }
-  }, [message, refresh, detailId, closeDetail]);
+  useEffect(() => { if (authed) refreshProfile(); }, [authed, refreshProfile]);
 
-  const togglePause = useCallback(async (m) => {
-    try {
-      await api('POST', `/api/monitors/${m.id}/${m.active ? 'pause' : 'resume'}`);
-      message.success(m.active ? '已暂停' : '已恢复');
-      refresh();
-    } catch (e) { message.error(e.message); }
-  }, [message, refresh]);
+  /* 轮询：故障数（铃铛红点） */
+  useEffect(() => {
+    if (!authed) return;
+    const t = setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const d = await api('GET', '/api/incidents?limit=20');
+        setIncidentCount(d.incidents.filter((i) => !i.end_time).length);
+      } catch { /* ignore */ }
+    }, 8000);
+    return () => clearInterval(t);
+  }, [authed]);
+
+  const go = useCallback((hash) => { location.hash = hash; }, []);
 
   if (needLogin) {
     return <Login onOk={() => { setNeedLogin(false); setAuthed(true); }} />;
   }
 
-  const monitors = overview?.monitors ?? [];
-  const detailMonitor = monitors.find((m) => m.id === detailId) ?? null;
+  const page = route.page;
 
   return (
-    <div style={{ minHeight: '100vh' }}>
-      {/* 顶栏 */}
-      <div
-        className="topbar"
-        style={{
-          position: 'sticky', top: 0, zIndex: 50, display: 'flex', alignItems: 'center', gap: 14,
-          padding: '12px 24px', background: 'rgba(255, 255, 255, .88)', backdropFilter: 'blur(12px)',
-          borderBottom: '1px solid #e7ebf1',
-        }}
-      >
-        <Space size={10}>
-          <Logo />
-          <span className="brand-name">Vigil</span>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>哨兵监控</Typography.Text>
-        </Space>
-        <OverallTag overview={overview} />
-        <div style={{ flex: 1 }} />
-        <Space>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>添加监控</Button>
-          <Button onClick={() => window.open('/status', '_blank')}>状态页</Button>
-          <Button onClick={() => setSettingsOpen(true)}>设置</Button>
-        </Space>
+    <div className="app-shell">
+      <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggle={toggleSide} />
+      <div className="app-main">
+        <TopBar route={route} go={go} incidentCount={incidentCount} />
+        <div className="app-content">
+          <div className={`page${page === 'home' || page === 'git' || page === 'generate' || page === 'daily' ? ' page-fit' : ''}`}>
+            {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
+            {page === 'daily' && <DailyPage initialDay={route.hashDay} />}
+            {page === 'generate' && <GeneratePage />}
+            {page === 'git' && <GitPage />}
+            {page === 'sites' && <SitesPage monitorId={route.monitorId} go={go} />}
+            {page === 'settings' && <SettingsPage profile={profile} onSaved={refreshProfile} />}
+            {page === 'about' && <AboutPage />}
+          </div>
+        </div>
+        <footer className="app-footer">
+          <span className="slogan">坚持记录，未来的你会感谢现在的自己 <b>✦</b></span>
+          <span>本地存储 <span style={{ margin: '0 8px', opacity: .4 }}>|</span> v1.0.0</span>
+        </footer>
       </div>
-
-      {/* 内容 */}
-      <div style={{ maxWidth: 1320, margin: '0 auto', padding: '20px 24px 48px' }}>
-        {!overview ? (
-          <div style={{ padding: 120, textAlign: 'center', color: '#8fa0b8' }}>加载中…</div>
-        ) : monitors.length === 0 ? (
-          <Empty
-            style={{ padding: '110px 0' }}
-            description={
-              <>
-                <Typography.Title level={4} style={{ color: '#e2e8f0' }}>还没有监控目标</Typography.Title>
-                <Typography.Text type="secondary">
-                  支持 HTTP 接口、TCP 端口、Ping；挂了弹 Windows 通知、发 Webhook
-                </Typography.Text>
-              </>
-            }
-          >
-            <Space>
-              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>添加监控</Button>
-              <Button onClick={seedSamples}>帮我加几个示例</Button>
-            </Space>
-          </Empty>
-        ) : (
-          <Dashboard overview={overview} onOpenDetail={openDetail} onEdit={openEdit}
-            onDelete={deleteMonitor} onPause={togglePause} onCheck={refresh} />
-        )}
-      </div>
-
-      {/* 详情抽屉 */}
-      <MonitorDrawer
-        monitorId={detailId}
-        monitor={detailMonitor}
-        onClose={closeDetail}
-        onEdit={openEdit}
-        onDelete={deleteMonitor}
-        onPause={togglePause}
-      />
-
-      {/* 添加 / 编辑监控 */}
-      <MonitorFormModal
-        open={formOpen}
-        editing={editing}
-        onClose={() => setFormOpen(false)}
-        onSaved={() => { setFormOpen(false); refresh(); }}
-      />
-
-      {/* 设置 */}
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
-}
-
-function OverallTag({ overview }) {
-  if (!overview || !overview.monitors.length) return null;
-  const { overall, down_count: down, degraded_count: deg, active_count: active } = overview;
-  if (overall === 'down') {
-    return <Tooltip title={`${down} 个监控故障`}><Tag color="error" style={{ marginInlineStart: 4 }}>● {down} 个故障</Tag></Tooltip>;
-  }
-  if (overall === 'degraded') {
-    return <Tag color="warning" style={{ marginInlineStart: 4 }}>● {deg} 个缓慢</Tag>;
-  }
-  return <Tag color="success" style={{ marginInlineStart: 4 }}>● 全部正常 · {active} 个监控</Tag>;
 }

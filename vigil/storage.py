@@ -6,6 +6,7 @@
 - 线程安全：单连接 + 可重入锁串行化所有访问（本工具读写频率很低，足够）。
 """
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -50,6 +51,41 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS report_projects (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    active     INTEGER NOT NULL DEFAULT 1,
+    last_sync  INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS report_entries (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    day        TEXT NOT NULL,
+    project_id INTEGER,
+    source     TEXT NOT NULL DEFAULT 'manual',
+    title      TEXT NOT NULL DEFAULT '',
+    content    TEXT NOT NULL,
+    tags       TEXT NOT NULL DEFAULT '',
+    detail     TEXT NOT NULL DEFAULT '',
+    ref        TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_entry_day ON report_entries (day);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_entry_ref
+    ON report_entries (project_id, ref) WHERE ref != '';
+
+CREATE TABLE IF NOT EXISTS reports (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    period     TEXT NOT NULL,
+    content_md TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(kind, period)
+);
 """
 
 
@@ -57,19 +93,65 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+# ---------- 数据目录标记（设置里更换数据文件夹后，重启时据此定位） ----------
+
+def data_dir_marker() -> str:
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "vigil", "data_location.txt")
+
+
+def read_data_dir_marker():
+    """标记文件里记录的自定义数据目录；不存在或目录无效返回 None。"""
+    try:
+        with open(data_dir_marker(), encoding="utf-8") as f:
+            path = f.read().strip()
+        return path if path and os.path.isdir(path) else None
+    except OSError:
+        return None
+
+
+def write_data_dir_marker(path: str):
+    marker = data_dir_marker()
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write(path)
+
+
 class Storage:
     def __init__(self, path: str):
+        self.path = os.path.abspath(path)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(SCHEMA)
+        self._migrate()
         self._db.commit()
+
+    def _migrate(self):
+        """轻量迁移：给老库补新列（IF NOT EXISTS 建表只对新建库生效）。"""
+        for col, ddl in (("title", "TEXT NOT NULL DEFAULT ''"),
+                         ("tags", "TEXT NOT NULL DEFAULT ''")):
+            try:
+                self._db.execute(f"ALTER TABLE report_entries ADD COLUMN {col} {ddl}")
+            except sqlite3.OperationalError:
+                pass  # 列已存在
 
     def close(self):
         with self._lock:
             self._db.close()
+
+    def backup_to(self, target_db_path: str):
+        """用 SQLite 在线备份把当前库完整快照到目标路径（迁移数据目录用）。"""
+        with self._lock:
+            dest = sqlite3.connect(target_db_path)
+            try:
+                self._db.backup(dest)
+                dest.execute("PRAGMA journal_mode=WAL")
+                dest.commit()
+            finally:
+                dest.close()
 
     # ---------- 监控 ----------
 
@@ -265,3 +347,195 @@ class Storage:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, json.dumps(value, ensure_ascii=False)))
             self._db.commit()
+
+    # ---------- 日报：项目（本地 git 仓库） ----------
+
+    def add_report_project(self, name: str, path: str, active: bool = True) -> int:
+        t = now_ms()
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO report_projects (name, path, active, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (name, path, 1 if active else 0, t, t))
+            self._db.commit()
+            return cur.lastrowid
+
+    def _report_project_row(self, row) -> dict:
+        return {"id": row["id"], "name": row["name"], "path": row["path"],
+                "active": bool(row["active"]), "last_sync": row["last_sync"],
+                "created_at": row["created_at"], "updated_at": row["updated_at"]}
+
+    def get_report_project(self, pid: int):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM report_projects WHERE id = ?", (pid,)).fetchone()
+        return self._report_project_row(row) if row else None
+
+    def list_report_projects(self):
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM report_projects ORDER BY id").fetchall()
+        return [self._report_project_row(r) for r in rows]
+
+    def update_report_project(self, pid: int, **fields):
+        allowed = {}
+        for key in ("name", "path"):
+            if key in fields:
+                allowed[key] = fields[key]
+        if "active" in fields:
+            allowed["active"] = 1 if fields["active"] else 0
+        if "last_sync" in fields:
+            allowed["last_sync"] = int(fields["last_sync"])
+        if not allowed:
+            return
+        allowed["updated_at"] = now_ms()
+        sets = ", ".join(f"{k} = ?" for k in allowed)
+        with self._lock:
+            self._db.execute(f"UPDATE report_projects SET {sets} WHERE id = ?",
+                             (*allowed.values(), pid))
+            self._db.commit()
+
+    def delete_report_project(self, pid: int):
+        """删除项目；历史条目保留（project_id 悬空，展示时回退名称）。"""
+        with self._lock:
+            self._db.execute("DELETE FROM report_projects WHERE id = ?", (pid,))
+            self._db.commit()
+
+    # ---------- 日报：条目 ----------
+
+    def add_report_entry(self, day: str, content: str, source: str = "manual",
+                         project_id=None, detail: str = "", ref: str = "",
+                         title: str = "", tags: str = ""):
+        """插入一条日报条目。ref 非空时按 (project_id, ref) 去重，重复返回 None。"""
+        with self._lock:
+            try:
+                cur = self._db.execute(
+                    "INSERT INTO report_entries (day, project_id, source, title, content, tags, detail, ref, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (day, project_id, source, title, content, tags, detail, ref, now_ms()))
+                self._db.commit()
+                return cur.lastrowid
+            except sqlite3.IntegrityError:
+                return None
+
+    def update_report_entry(self, eid: int, **fields):
+        allowed = {}
+        for key in ("day", "title", "content", "tags"):
+            if key in fields:
+                allowed[key] = fields[key]
+        if not allowed:
+            return
+        sets = ", ".join(f"{k} = ?" for k in allowed)
+        with self._lock:
+            self._db.execute(f"UPDATE report_entries SET {sets} WHERE id = ?",
+                             (*allowed.values(), eid))
+            self._db.commit()
+
+    def get_report_entry(self, eid: int):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT e.*, p.name AS project_name FROM report_entries e "
+                "LEFT JOIN report_projects p ON p.id = e.project_id WHERE e.id = ?",
+                (eid,)).fetchone()
+        return dict(row) if row else None
+
+    def report_entries(self, day: str = None, start_day: str = None, end_day: str = None,
+                       source: str = None, project_id=None, q: str = None,
+                       order: str = "asc", limit: int = None, offset: int = None):
+        """按日/区间/来源/项目/关键词查条目，附项目名。"""
+        sql = ("SELECT e.*, p.name AS project_name FROM report_entries e "
+               "LEFT JOIN report_projects p ON p.id = e.project_id WHERE 1=1")
+        args = []
+        if day is not None:
+            sql += " AND e.day = ?"
+            args.append(day)
+        if start_day is not None:
+            sql += " AND e.day >= ?"
+            args.append(start_day)
+        if end_day is not None:
+            sql += " AND e.day <= ?"
+            args.append(end_day)
+        if source is not None:
+            sql += " AND e.source = ?"
+            args.append(source)
+        if project_id is not None:
+            sql += " AND e.project_id = ?"
+            args.append(project_id)
+        if q:
+            sql += " AND (e.content LIKE ? OR e.title LIKE ?)"
+            like = f"%{q}%"
+            args += [like, like]
+        sql += " ORDER BY e.day " + ("ASC" if order == "asc" else "DESC") + ", e.created_at " + \
+            ("ASC" if order == "asc" else "DESC") + ", e.id " + ("ASC" if order == "asc" else "DESC")
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
+            if offset:
+                sql += " OFFSET ?"
+                args.append(offset)
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def count_report_entries(self, day: str = None, start_day: str = None, end_day: str = None,
+                             source: str = None, project_id=None, q: str = None) -> int:
+        sql = "SELECT COUNT(*) AS n FROM report_entries WHERE 1=1"
+        args = []
+        if day is not None:
+            sql += " AND day = ?"
+            args.append(day)
+        if start_day is not None:
+            sql += " AND day >= ?"
+            args.append(start_day)
+        if end_day is not None:
+            sql += " AND day <= ?"
+            args.append(end_day)
+        if source is not None:
+            sql += " AND source = ?"
+            args.append(source)
+        if project_id is not None:
+            sql += " AND project_id = ?"
+            args.append(project_id)
+        if q:
+            sql += " AND (content LIKE ? OR title LIKE ?)"
+            like = f"%{q}%"
+            args += [like, like]
+        with self._lock:
+            row = self._db.execute(sql, args).fetchone()
+        return row["n"] if row else 0
+
+    def delete_report_entry(self, eid: int):
+        with self._lock:
+            self._db.execute("DELETE FROM report_entries WHERE id = ?", (eid,))
+            self._db.commit()
+
+    # ---------- 报告（生成结果） ----------
+
+    def save_report(self, kind: str, period: str, content_md: str) -> int:
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO reports (kind, period, content_md, created_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(kind, period) DO UPDATE SET content_md = excluded.content_md, "
+                "created_at = excluded.created_at",
+                (kind, period, content_md, now_ms()))
+            self._db.commit()
+            return cur.lastrowid
+
+    def get_report(self, kind: str, period: str):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM reports WHERE kind = ? AND period = ?",
+                (kind, period)).fetchone()
+        return dict(row) if row else None
+
+    def list_reports(self, kind: str = None, limit: int = 50):
+        sql = "SELECT * FROM reports"
+        args = []
+        if kind is not None:
+            sql += " WHERE kind = ?"
+            args.append(kind)
+        sql += " ORDER BY period DESC LIMIT ?"
+        args.append(limit)
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]

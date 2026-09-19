@@ -8,6 +8,7 @@
     --port 8686        指定端口
     --data-dir PATH    数据目录（默认 ./data）
     --no-browser       启动时不自动打开浏览器
+    --desktop          桌面模式：原生窗口 + 托盘常驻 + 全局热键
 """
 import argparse
 import logging
@@ -28,10 +29,19 @@ def main():
     parser = argparse.ArgumentParser(description="Vigil 哨兵 · 本地服务监控面板")
     parser.add_argument("--host", default="127.0.0.1",
                         help="监听地址（默认 127.0.0.1，对局域网开放用 0.0.0.0）")
-    parser.add_argument("--port", type=int, default=8686, help="监听端口（默认 8686）")
+    parser.add_argument("--port", type=int, default=None,
+                        help="监听端口（默认 8686；桌面模式不指定时自动挑选空闲端口）")
     parser.add_argument("--data-dir", default=None, help="数据目录（默认 ./data）")
     parser.add_argument("--no-browser", action="store_true", help="启动时不打开浏览器")
+    parser.add_argument("--desktop", action="store_true",
+                        help="桌面模式：原生窗口 + 托盘常驻 + 全局热键（需 pip install -r requirements-desktop.txt）")
     args = parser.parse_args()
+
+    if args.desktop:
+        from vigil.desktop import run_desktop
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s",
+                            datefmt="%H:%M:%S")
+        return run_desktop(port=args.port or 0, data_dir=args.data_dir)
 
     try:  # 保证中文日志在各类终端下不乱码
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -44,23 +54,24 @@ def main():
 
     data_dir = args.data_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
     os.makedirs(data_dir, exist_ok=True)
+    port = args.port or 8686
 
     storage = Storage(os.path.join(data_dir, "vigil.db"))
     shown_host = "127.0.0.1" if args.host in ("0.0.0.0", "") else args.host
-    notifier = Notifier(storage, dashboard_url=f"http://{shown_host}:{args.port}")
+    notifier = Notifier(storage, dashboard_url=f"http://{shown_host}:{port}")
     stop_event = threading.Event()
     scheduler = Scheduler(storage, notifier, stop_event)
-    app = VigilApp(storage, scheduler, notifier, self_port=args.port)
+    app = VigilApp(storage, scheduler, notifier, self_port=port)
 
     try:
-        server = VigilServer((args.host, args.port), app)
+        server = VigilServer((args.host, port), app)
     except OSError as e:
         log.error("监听 %s:%s 失败（%s）。换个端口试试：python vigil.py --port %d",
-                  args.host, args.port, e, args.port + 1)
+                  args.host, port, e, port + 1)
         sys.exit(1)
 
     scheduler.start()
-    url = f"http://{shown_host}:{args.port}"
+    url = f"http://{shown_host}:{port}"
     log.info("Vigil 哨兵已启动：%s", url)
     log.info("数据目录：%s", data_dir)
     log.info("按 Ctrl+C 退出。")
@@ -80,4 +91,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)
