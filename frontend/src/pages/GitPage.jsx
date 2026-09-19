@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, DatePicker, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Switch, Tooltip } from 'antd';
+import { App as AntApp, Button, Checkbox, DatePicker, Empty, Input, Modal, Pagination, Select, Space, Switch, Tooltip, Typography } from 'antd';
 import {
   CheckSquareOutlined, CloudUploadOutlined, FileTextOutlined, FolderOpenOutlined,
   GlobalOutlined, SearchOutlined, ThunderboltOutlined,
@@ -93,6 +93,9 @@ function ProjectsCard({ projects, onChanged }) {
   const [counts, setCounts] = useState({});
   const [syncing, setSyncing] = useState({});
   const [addOpen, setAddOpen] = useState(false);
+  const [delTarget, setDelTarget] = useState(null);
+  const [delEntries, setDelEntries] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const loadCounts = useCallback(async () => {
     try {
@@ -122,12 +125,17 @@ function ProjectsCard({ projects, onChanged }) {
     } catch (e) { message.error(e.message); }
   };
 
-  const del = async (p) => {
+  const del = async () => {
+    const p = delTarget;
+    if (!p) return;
+    setDeleting(true);
     try {
-      await api('DELETE', `/api/report/projects/${p.id}`);
-      message.success('已删除（历史记录保留）');
+      await api('DELETE', `/api/report/projects/${p.id}`, { delete_entries: delEntries });
+      message.success(delEntries ? '已删除项目及其 Git 记录' : '已删除项目（历史记录保留）');
+      setDelTarget(null);
       loadCounts();
     } catch (e) { message.error(e.message); }
+    setDeleting(false);
   };
 
   return (
@@ -162,14 +170,29 @@ function ProjectsCard({ projects, onChanged }) {
               <Tooltip title="立即同步">
                 <Button type="text" size="small" icon={<CloudUploadOutlined />} loading={!!syncing[p.id]} onClick={() => sync(p)} />
               </Tooltip>
-              <Popconfirm title="删除项目？历史记录会保留。" onConfirm={() => del(p)}>
-                <Button type="text" size="small" danger>删除</Button>
-              </Popconfirm>
+              <Button type="text" size="small" danger onClick={() => { setDelTarget(p); setDelEntries(false); }}>删除</Button>
             </Space>
           </div>
         ))}
       </div>
       <AddProjectModal open={addOpen} onClose={() => setAddOpen(false)} onAdded={loadCounts} />
+
+      <Modal
+        open={!!delTarget} onCancel={() => setDelTarget(null)} width={460}
+        title={`删除项目「${delTarget?.name ?? ''}」`}
+        okText="删除" okButtonProps={{ danger: true, loading: deleting }} onOk={del}
+      >
+        <Space direction="vertical" size={10} style={{ marginTop: 10, width: '100%' }}>
+          <Checkbox checked={delEntries} onChange={(e) => setDelEntries(e.target.checked)}>
+            同时删除该项目的 Git 提交记录
+          </Checkbox>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {delEntries
+              ? '这些提交记录将永久删除，不可恢复；日报中已生成的文字内容不受影响。'
+              : '默认保留历史记录，条目将显示为「已删除项目」。'}
+          </Typography.Text>
+        </Space>
+      </Modal>
     </div>
   );
 }
@@ -193,7 +216,7 @@ function CommitItem({ c }) {
 }
 
 /* Git 项目记录：项目管理 + 统计 + 按日分组提交 + 分页 */
-export default function GitPage() {
+export default function GitPage({ initialQ }) {
   const { message } = AntApp.useApp();
   const [projects, setProjects] = useState(null);
   const [entries, setEntries] = useState(null);
@@ -201,6 +224,10 @@ export default function GitPage() {
   const [page, setPage] = useState(1);
   const [repo, setRepo] = useState(null);
   const [q, setQ] = useState('');
+  useEffect(() => {
+    if (initialQ !== undefined && initialQ !== q) setQ(initialQ);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialQ]);
   const [range, setRange] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const listRef = useRef(null);

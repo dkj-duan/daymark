@@ -556,8 +556,10 @@ class Api:
         return 200, {"project": self.storage.get_report_project(pid)}
 
     def report_del_project(self, match, query, body):
-        self.storage.delete_report_project(int(match.group(1)))
-        return 200, {"ok": True}
+        pid = int(match.group(1))
+        delete_entries = bool(body.get("delete_entries")) or             (query.get("delete_entries") or ["0"])[0] in ("1", "true")
+        self.storage.delete_report_project(pid, delete_entries=delete_entries)
+        return 200, {"ok": True, "deleted_entries": delete_entries}
 
     def report_sync_project(self, match, query, body):
         from . import reports as reports_mod

@@ -23,6 +23,10 @@ export default function DailyPage({ initialDay }) {
     } catch (e) { message.error(e.message); }
   }, [day, message]);
 
+  useEffect(() => {
+    if (initialDay && initialDay !== day.format('YYYY-MM-DD')) setDay(dayjs(initialDay));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialDay]);
   useEffect(() => { load(); }, [load]);
 
   const del = async (e) => {
@@ -76,7 +80,7 @@ export default function DailyPage({ initialDay }) {
       <div className="fit-none" style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '10px 0 14px' }}>
         <span className="page-title" style={{ margin: 0 }}>日报<span className="sub">快速记录今天的工作与思考</span></span>
         <span style={{ flex: 1 }} />
-        <DatePicker allowClear={false} value={day} onChange={(v) => v && setDay(v)} />
+        <DatePicker allowClear={false} value={day} onChange={(v) => v && setDay(v)} format="YYYY年MM月DD日 dddd" />
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setModal({})}>新增日报</Button>
       </div>
 

@@ -36,11 +36,13 @@ function BrandMark({ size = 40 }) {
 
 function parseHash() {
   const h = location.hash;
-  const m = h.match(/^#\/m\/(\d+)/);
-  if (m) return { page: 'sites', monitorId: Number(m[1]) };
-  if (h.startsWith('#/daily')) return { page: 'daily' };
+  const dm = h.match(/^#\/daily\?day=(\d{4}-\d{2}-\d{2})/);
+  if (h.startsWith('#/daily') || dm) return { page: 'daily', day: dm ? dm[1] : null };
+  const gm = h.match(/^#\/git\?q=([^&]+)/);
+  if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };
   if (h.startsWith('#/generate') || h.startsWith('#/reports')) return { page: 'generate' };
-  if (h.startsWith('#/git')) return { page: 'git' };
+  const mm = h.match(/^#\/m\/(\d+)/);
+  if (mm) return { page: 'sites', monitorId: Number(mm[1]) };
   if (h.startsWith('#/sites')) return { page: 'sites' };
   if (h.startsWith('#/settings')) return { page: 'settings' };
   if (h.startsWith('#/about')) return { page: 'about' };
@@ -105,6 +107,23 @@ function SideNav({ route, profile, go, collapsed, onToggle }) {
 
 /* ---------- 顶栏：搜索 + 日期 + 通知 + 设置 ---------- */
 
+/* 关键词高亮（大小写不敏感，支持多段命中） */
+function Hi({ text, q }) {
+  const s = String(text ?? '');
+  if (!q) return <>{s}</>;
+  const lower = s.toLowerCase(), ql = q.toLowerCase();
+  const parts = [];
+  let i = 0;
+  while (true) {
+    const idx = lower.indexOf(ql, i);
+    if (idx < 0) { if (i < s.length) parts.push({ t: s.slice(i) }); break; }
+    if (idx > i) parts.push({ t: s.slice(i, idx) });
+    parts.push({ t: s.slice(idx, idx + q.length), mark: true });
+    i = idx + q.length;
+  }
+  return <>{parts.map((p, k) => p.mark ? <mark key={k} className="hl">{p.t}</mark> : <span key={k}>{p.t}</span>)}</>;
+}
+
 function TopBar({ route, go, incidentCount }) {
   const { message } = AntApp.useApp();
   const [q, setQ] = useState('');
@@ -146,9 +165,11 @@ function TopBar({ route, go, incidentCount }) {
   useEffect(() => { if (open) loadNotices(); }, [open, loadNotices]);
 
   const gotoItem = (kind, item) => {
-    setPanel(null); setQ('');
+    setPanel(null);
+    const query = q.trim();
+    setQ('');
     if (kind === 'entry') go(`#/daily?day=${item.day}`);
-    else if (kind === 'project') go('#/git');
+    else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
     else if (kind === 'monitor') go('#/sites');
   };
 
@@ -169,7 +190,7 @@ function TopBar({ route, go, incidentCount }) {
             {panel.entries.map((e) => (
               <div key={`e${e.id}`} className="search-item" onClick={() => gotoItem('entry', e)}>
                 <FileTextOutlined style={{ color: 'var(--green)' }} />
-                <span>{e.title || e.content}</span>
+                <span><Hi text={e.title || e.content} q={q} /></span>
                 <span className="s-sub">{e.day}</span>
               </div>
             ))}
@@ -177,16 +198,16 @@ function TopBar({ route, go, incidentCount }) {
             {panel.projects.map((p) => (
               <div key={`p${p.id}`} className="search-item" onClick={() => gotoItem('project', p)}>
                 <GithubOutlined style={{ color: '#24292f' }} />
-                <span>{p.name}</span>
-                <span className="s-sub">{p.path}</span>
+                <span><Hi text={p.name} q={q} /></span>
+                <span className="s-sub"><Hi text={p.path} q={q} /></span>
               </div>
             ))}
             {panel.monitors.length > 0 && <div className="search-sec">网站监听</div>}
             {panel.monitors.map((m) => (
               <div key={`m${m.id}`} className="search-item" onClick={() => gotoItem('monitor', m)}>
                 <GlobalOutlined style={{ color: 'var(--primary)' }} />
-                <span>{m.name}</span>
-                <span className="s-sub">{m.target}</span>
+                <span><Hi text={m.name} q={q} /></span>
+                <span className="s-sub"><Hi text={m.target} q={q} /></span>
               </div>
             ))}
           </div>
@@ -314,9 +335,9 @@ export default function App() {
         <div className="app-content">
           <div className={`page${page === 'home' || page === 'git' || page === 'generate' || page === 'daily' || page === 'sites' ? ' page-fit' : ''}`}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
-            {page === 'daily' && <DailyPage initialDay={route.hashDay} />}
+            {page === 'daily' && <DailyPage initialDay={route.day} />}
             {page === 'generate' && <GeneratePage />}
-            {page === 'git' && <GitPage />}
+            {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && <SettingsPage profile={profile} onSaved={refreshProfile} />}
             {page === 'about' && <AboutPage />}

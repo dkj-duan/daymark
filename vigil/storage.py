@@ -395,11 +395,30 @@ class Storage:
                              (*allowed.values(), pid))
             self._db.commit()
 
-    def delete_report_project(self, pid: int):
-        """删除项目；历史条目保留（project_id 悬空，展示时回退名称）。"""
+    def delete_report_project(self, pid: int, delete_entries: bool = False):
+        """删除项目。delete_entries=True 时连同该项目收集的 Git 提交记录一并删除。"""
         with self._lock:
+            if delete_entries:
+                self._db.execute("DELETE FROM report_entries WHERE project_id = ?", (pid,))
             self._db.execute("DELETE FROM report_projects WHERE id = ?", (pid,))
             self._db.commit()
+
+    def adopt_orphan_git_entry(self, new_project_id: int, ref: str, title: str, tag: str = "开发") -> bool:
+        """删除项目后重加同仓库时，把遗留的同 hash 提交条目认领到新项目下，
+        避免同一提交出现两份。认领时补主题（项目名）与默认标签（仅空值）。"""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id FROM report_entries WHERE source = 'git' AND ref = ? "
+                "AND project_id IS NOT NULL AND project_id NOT IN (SELECT id FROM report_projects) "
+                "LIMIT 1", (ref,)).fetchone()
+            if not row:
+                return False
+            self._db.execute(
+                "UPDATE report_entries SET project_id = ?, "
+                "title = ?, tags = CASE WHEN tags = '' THEN ? ELSE tags END WHERE id = ?",
+                (new_project_id, title[:100], tag, row["id"]))
+            self._db.commit()
+            return True
 
     # ---------- 日报：条目 ----------
 

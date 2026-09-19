@@ -90,8 +90,12 @@ def sync_project(storage, project: dict) -> tuple:
         except ValueError:
             continue
         day = dt.astimezone().strftime("%Y-%m-%d")
+        if storage.adopt_orphan_git_entry(project["id"], ref, project["name"]):
+            latest_ms = max(latest_ms, ts)
+            continue  # 遗留条目已认领到新项目，不算新增
         if storage.add_report_entry(day=day, content=subject[:200], source="git",
                                     project_id=project["id"],
+                                    title=project["name"][:100], tags="开发",
                                     detail=f"{dt.astimezone().strftime('%H:%M')} · {ref[:8]}",
                                     ref=ref) is not None:
             added += 1

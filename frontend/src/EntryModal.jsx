@@ -71,7 +71,7 @@ export default function EntryModal({ state, onClose, onSaved }) {
             <span style={{ color: 'var(--red)' }}>*</span>
             <span style={{ fontSize: 13 }}>日期</span>
           </Space>
-          <DatePicker allowClear={false} value={day} onChange={setDay} />
+          <DatePicker allowClear={false} value={day} onChange={setDay} format="YYYY年MM月DD日 dddd" />
         </Space>
         <Space size={8} style={{ width: '100%' }}>
           <span style={{ color: 'var(--red)' }}>*</span>

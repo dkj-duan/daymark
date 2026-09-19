@@ -213,6 +213,9 @@ body {
 .kv-row2 .k { width: 110px; color: var(--text3); flex: none; }
 .kv-row2 .v { color: var(--text); word-break: break-all; }
 
+
+.search-item mark, .hl { background: #ffe58f; color: inherit; border-radius: 2px; padding: 0 1px; }
+
 /* ---------- 页面通用 ---------- */
 .page { max-width: 1280px; margin: 0 auto; }
 .page-title { font-size: 20px; font-weight: 700; margin: 10px 0 16px; }
