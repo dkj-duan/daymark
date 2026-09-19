@@ -137,6 +137,11 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None) ->
     from vigil.scheduler import Scheduler
     from vigil.storage import Storage
 
+    if os.name == "nt":
+        # 命名互斥体：安装器（Inno Setup AppMutex）靠它检测正在运行的实例
+        import ctypes
+        ctypes.windll.kernel32.CreateMutexW(None, False, "VigilDesktopMutex")
+
     data_dir = data_dir or default_data_dir()
     os.makedirs(data_dir, exist_ok=True)
     lock = SingleInstance(data_dir)

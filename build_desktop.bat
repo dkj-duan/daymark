@@ -1,19 +1,38 @@
-@echo off
-rem Vigil æ¡Œé¢ç«¯æ‰“åŒ…ï¼šå…ˆæ„å»ºå‰ç«¯ï¼Œå†å‡ºå•æ–‡ä»¶ exe
-rem å‰ç½®ï¼špip install -r requirements-desktop.txt pyinstaller
+@echo off
+rem Vigil ×ÀÃæ¶Ë´ò°ü£ºÇ°¶Ë -> µ¥ÎÄ¼ş exe -> Inno Setup °²×°°ü
+rem Ç°ÖÃ£ºpip install pyinstaller -r requirements-desktop.txt
+rem °²×°°ü£¨¿ÉÑ¡£©£º°²×° Inno Setup 6 ¡ª¡ª winget install -e --id JRSoftware.InnoSetup
 cd /d "%~dp0"
 
-echo [1/2] æ„å»ºå‰ç«¯...
+echo [1/3] ¹¹½¨Ç°¶Ë...
 cd frontend && call npm run build || goto :err
 cd ..
 
-echo [2/2] æ‰“åŒ… exe...
+echo [2/3] ´ò°ü exe...
 python -m PyInstaller vigil_desktop.spec --noconfirm || goto :err
 
+for /f %%v in ('python -c "import vigil; print(vigil.__version__)"') do set APPVER=%%v
+
+echo [3/3] ±àÒë°²×°°ü£¨°æ±¾ %APPVER%£©...
+set "ISCC="
+if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
+if not defined ISCC if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if not defined ISCC if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+if not defined ISCC (
+    echo Î´ÕÒµ½ Inno Setup 6£¬ÒÑÌø¹ı°²×°°üÖÆ×÷¡£ÂÌÉ«°æ exe ¼û dist\Vigil.exe
+    echo °²×° Inno Setup ºóÖØĞÂÔËĞĞ±¾½Å±¾¼´¿É³ö°²×°°ü£º
+    echo     winget install -e --id JRSoftware.InnoSetup
+    goto :eof
+)
+"%ISCC%" /DAPP_VERSION=%APPVER% installer\vigil.iss || goto :err
+
 echo.
-echo å®Œæˆï¼šdist\Vigil.exe
+echo Íê³É£º
+echo   ÂÌÉ«°æ dist\Vigil.exe£¨Ãâ°²×°£¬¿Éµ¥¶À·Ö·¢£©
+echo   °²×°°ü dist\VigilSetup-%APPVER%.exe£¨¿ì½İ·½Ê½/Ğ¶ÔØÆ÷/×ÔÆôÑ¡Ïî£©
 goto :eof
 
 :err
-echo æ‰“åŒ…å¤±è´¥ï¼Œè¯·æ£€æŸ¥ä¸Šæ–¹é”™è¯¯ä¿¡æ¯ã€‚
+echo ´ò°üÊ§°Ü£¬Çë¼ì²éÉÏ·½´íÎóĞÅÏ¢¡£
 exit /b 1
+
