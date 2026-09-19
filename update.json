@@ -1,6 +1,6 @@
 {
   "version": "1.0.1",
   "notes": "新增应用自更新：关于页可检查更新并一键升级；LLM 支持 DeepSeek/智谱/千问/MiMo 厂商预设；周报模板；删除项目可选级联删除记录",
-  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v1.0.1/VigilSetup-1.0.1.exe",
+  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/1.0.1/VigilSetup-1.0.1.exe",
   "sha256": "86c9847b50458407c12b971468e47e83f1dcfdb9ede06e1149d004b7c19a3ef5"
 }
