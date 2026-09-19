@@ -1,17 +1,22 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { App as AntApp, Badge, Dropdown, Empty, Spin, Tooltip } from 'antd';
+import { App as AntApp, Badge, Dropdown, Spin, Tooltip } from 'antd';
 import {
-  BellOutlined, CalendarOutlined, FileTextOutlined, FundProjectionScreenOutlined,
+  BellOutlined, BulbFilled, BulbOutlined, CalendarOutlined, FundProjectionScreenOutlined,
   GlobalOutlined, HomeOutlined, LeftOutlined, RightOutlined, SettingOutlined, SettingTwoTone,
-  InfoCircleOutlined, EditOutlined, GithubOutlined,
+  InfoCircleOutlined, EditOutlined, GithubOutlined, SearchOutlined,
+  ApiOutlined,
 } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
 import { fmtTime } from './util.js';
+import { debounce } from './hooks.js';
+import BrandMark from './BrandMark.jsx';
 import HomePage from './pages/HomePage.jsx';
 import DailyPage from './pages/DailyPage.jsx';
 import GeneratePage from './pages/GeneratePage.jsx';
 import GitPage from './pages/GitPage.jsx';
 import SitesPage from './pages/SitesPage.jsx';
+import PortsPage from './pages/PortsPage.jsx';
+import MonitorDetailPage from './pages/MonitorDetailPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import AboutPage from './pages/AboutPage.jsx';
 import Login from './Login.jsx';
@@ -22,17 +27,8 @@ const PAGES = {
   generate: { hash: '#/generate', label: '周报', icon: <FundProjectionScreenOutlined /> },
   git: { hash: '#/git', label: 'Git 记录', icon: <GithubOutlined /> },
   sites: { hash: '#/sites', label: '网站监听', icon: <GlobalOutlined /> },
+  ports: { hash: '#/ports', label: '端口监听', icon: <ApiOutlined /> },
 };
-
-function BrandMark({ size = 40 }) {
-  return (
-    <span className="brand-mark" style={{ width: size, height: size }}>
-      <svg viewBox="0 0 24 24">
-        <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-      </svg>
-    </span>
-  );
-}
 
 function parseHash() {
   const h = location.hash;
@@ -42,8 +38,17 @@ function parseHash() {
   if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };
   if (h.startsWith('#/generate') || h.startsWith('#/reports')) return { page: 'generate' };
   const mm = h.match(/^#\/m\/(\d+)/);
-  if (mm) return { page: 'sites', monitorId: Number(mm[1]) };
+  if (mm) return { page: 'monitor', monitorId: Number(mm[1]) };
   if (h.startsWith('#/sites')) return { page: 'sites' };
+  if (h.startsWith('#/ports')) {
+    const qi = h.indexOf('?');
+    const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
+    return {
+      page: 'ports',
+      q: sp.get('q') || '',
+      pid: sp.get('pid') ? Number(sp.get('pid')) : null,
+    };
+  }
   if (h.startsWith('#/settings')) return { page: 'settings' };
   if (h.startsWith('#/about')) return { page: 'about' };
   return { page: 'home' };
@@ -60,13 +65,15 @@ function SideNav({ route, profile, go, collapsed, onToggle }) {
   ];
   const item = (it) => {
     const btn = (
-      <div
+      <button
+        type="button"
         key={it.key}
         className={`nav-item${route.page === it.key ? ' active' : ''}`}
         onClick={() => go(it.hash)}
+        aria-current={route.page === it.key ? 'page' : undefined}
       >
         {it.icon}<span className="nav-label">{it.label}</span>
-      </div>
+      </button>
     );
     return collapsed
       ? <Tooltip key={it.key} title={it.label} placement="right">{btn}</Tooltip>
@@ -74,40 +81,45 @@ function SideNav({ route, profile, go, collapsed, onToggle }) {
   };
   return (
     <aside className={`app-side${collapsed ? ' collapsed' : ''}`}>
-      <div className="nav-brand" onClick={() => go('#/')}>
+      <button type="button" className="nav-brand" onClick={() => go('#/')}>
         <BrandMark />
         <div className="brand-text">
           <div className="brand-name">日报助手</div>
           <div className="brand-sub">记录每一天的成长</div>
         </div>
-      </div>
+      </button>
 
       <div className="nav-group">
-        {navItems.slice(0, 5).map(item)}
+        {navItems.slice(0, 6).map(item)}
       </div>
 
       <div className="nav-side-bottom">
-        <div className="nav-group">{navItems.slice(5).map(item)}</div>
-        <div className="side-user" onClick={() => go('#/settings')}>
+        <div className="nav-group">{navItems.slice(6).map(item)}</div>
+        <button type="button" className="side-user" onClick={() => go('#/settings')}>
           <span className="avatar">{(name[0] || '本').toUpperCase()}</span>
           <div className="u-info">
             <div className="u-name">{name}</div>
             <div className="u-sub">本地存储 · 数据保存在本机</div>
           </div>
           <RightOutlined className="chev" style={{ fontSize: 11 }} />
-        </div>
+        </button>
       </div>
 
-      <span className="side-toggle" onClick={onToggle} title={collapsed ? '展开侧边栏' : '收起侧边栏'}>
+      <button
+        type="button"
+        className="side-toggle"
+        onClick={onToggle}
+        title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+        aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+      >
         {collapsed ? <RightOutlined style={{ fontSize: 10 }} /> : <LeftOutlined style={{ fontSize: 10 }} />}
-      </span>
+      </button>
     </aside>
   );
 }
 
 /* ---------- 顶栏：搜索 + 日期 + 通知 + 设置 ---------- */
 
-/* 关键词高亮（大小写不敏感，支持多段命中） */
 function Hi({ text, q }) {
   const s = String(text ?? '');
   if (!q) return <>{s}</>;
@@ -124,10 +136,23 @@ function Hi({ text, q }) {
   return <>{parts.map((p, k) => p.mark ? <mark key={k} className="hl">{p.t}</mark> : <span key={k}>{p.t}</span>)}</>;
 }
 
-function TopBar({ route, go, incidentCount }) {
-  const { message } = AntApp.useApp();
+/* 搜索摘要：命中词附近截取，短文全文展示 */
+function searchSnippet(text, q, max = 120) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (s.length <= max) return s;
+  if (!q) return s.slice(0, max) + '…';
+  const idx = s.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return s.slice(0, max) + '…';
+  const pad = Math.max(0, Math.floor((max - q.length) / 2));
+  const start = Math.max(0, idx - pad);
+  const end = Math.min(s.length, start + max);
+  return (start > 0 ? '…' : '') + s.slice(start, end) + (end < s.length ? '…' : '');
+}
+
+function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
   const [q, setQ] = useState('');
-  const [panel, setPanel] = useState(null); // {entries, projects, monitors}
+  const [panel, setPanel] = useState(null);
   const [notices, setNotices] = useState(null);
   const [open, setOpen] = useState(false);
   const boxRef = useRef(null);
@@ -135,14 +160,22 @@ function TopBar({ route, go, incidentCount }) {
   const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
   const dateText = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${week}`;
 
-  const doSearch = useCallback(async (v) => {
-    setQ(v);
+  const runSearch = useCallback(async (v) => {
     if (!v.trim()) { setPanel(null); return; }
     try {
       const d = await api('GET', `/api/search?q=${encodeURIComponent(v.trim())}`);
       setPanel(d);
     } catch { /* ignore */ }
   }, []);
+
+  const debouncedSearch = useRef(debounce((v) => runSearch(v), 280)).current;
+  useEffect(() => () => debouncedSearch.cancel(), [debouncedSearch]);
+
+  const onQueryChange = (v) => {
+    setQ(v);
+    if (!v.trim()) { debouncedSearch.cancel(); setPanel(null); return; }
+    debouncedSearch(v);
+  };
 
   useEffect(() => {
     const close = (e) => {
@@ -171,43 +204,97 @@ function TopBar({ route, go, incidentCount }) {
     if (kind === 'entry') go(`#/daily?day=${item.day}`);
     else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
     else if (kind === 'monitor') go('#/sites');
+    else if (kind === 'port') {
+      const sp = new URLSearchParams();
+      if (item.port != null) sp.set('q', String(item.port));
+      if (item.pid != null) sp.set('pid', String(item.pid));
+      const qs = sp.toString();
+      go(qs ? `#/ports?${qs}` : '#/ports');
+    }
   };
 
   return (
     <div className="topbar">
       <div className="top-search" ref={boxRef}>
+        <SearchOutlined className="search-ico" />
         <input
           value={q}
-          onChange={(e) => doSearch(e.target.value)}
-          placeholder="搜索日志、项目、网站..."
+          onChange={(e) => onQueryChange(e.target.value)}
+          placeholder="搜索日志、项目、网站、端口..."
+          aria-label="全局搜索"
         />
         {panel && (
           <div className="search-panel">
-            {panel.entries.length === 0 && panel.projects.length === 0 && panel.monitors.length === 0 && (
+            {panel.entries.length === 0 && panel.projects.length === 0
+              && panel.monitors.length === 0 && (panel.ports || []).length === 0 && (
               <div className="search-empty">没有找到「{q}」相关内容</div>
             )}
             {panel.entries.length > 0 && <div className="search-sec">日报记录</div>}
-            {panel.entries.map((e) => (
-              <div key={`e${e.id}`} className="search-item" onClick={() => gotoItem('entry', e)}>
-                <FileTextOutlined style={{ color: 'var(--green)' }} />
-                <span><Hi text={e.title || e.content} q={q} /></span>
-                <span className="s-sub">{e.day}</span>
-              </div>
-            ))}
+            {panel.entries.map((e) => {
+              const title = e.title || '（无主题）';
+              const body = searchSnippet(e.content, q);
+              return (
+                <div
+                  key={`e${e.id}`}
+                  className="search-item search-item-entry"
+                  onClick={() => gotoItem('entry', e)}
+                  title="点击打开当日日报"
+                >
+                  <EditOutlined style={{ color: 'var(--primary)', marginTop: 3 }} />
+                  <div className="search-item-body">
+                    <div className="search-item-title">
+                      <span className="si-title"><Hi text={title} q={q} /></span>
+                      <span className="s-sub">{e.day}</span>
+                    </div>
+                    {body && (
+                      <div className="search-item-content">
+                        <Hi text={body} q={q} />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
             {panel.projects.length > 0 && <div className="search-sec">Git 项目</div>}
             {panel.projects.map((p) => (
               <div key={`p${p.id}`} className="search-item" onClick={() => gotoItem('project', p)}>
                 <GithubOutlined style={{ color: '#24292f' }} />
-                <span><Hi text={p.name} q={q} /></span>
-                <span className="s-sub"><Hi text={p.path} q={q} /></span>
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title"><Hi text={p.name} q={q} /></span>
+                  </div>
+                  <div className="search-item-content"><Hi text={p.path} q={q} /></div>
+                </div>
               </div>
             ))}
             {panel.monitors.length > 0 && <div className="search-sec">网站监听</div>}
             {panel.monitors.map((m) => (
               <div key={`m${m.id}`} className="search-item" onClick={() => gotoItem('monitor', m)}>
                 <GlobalOutlined style={{ color: 'var(--primary)' }} />
-                <span><Hi text={m.name} q={q} /></span>
-                <span className="s-sub"><Hi text={m.target} q={q} /></span>
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title"><Hi text={m.name} q={q} /></span>
+                  </div>
+                  <div className="search-item-content"><Hi text={m.target} q={q} /></div>
+                </div>
+              </div>
+            ))}
+            {(panel.ports || []).length > 0 && <div className="search-sec">本机端口</div>}
+            {(panel.ports || []).map((p) => (
+              <div
+                key={`p${p.key || `${p.pid}-${p.port}`}`}
+                className="search-item"
+                onClick={() => gotoItem('port', p)}
+                title="打开端口监听页"
+              >
+                <ApiOutlined style={{ color: 'var(--purple)' }} />
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title">:{p.port} <Hi text={p.process || p.name || ''} q={q} /></span>
+                    <span className="s-sub">PID {p.pid}</span>
+                  </div>
+                  <div className="search-item-content">{p.addr} · LISTEN</div>
+                </div>
               </div>
             ))}
           </div>
@@ -222,16 +309,16 @@ function TopBar({ route, go, incidentCount }) {
           open={open}
           onOpenChange={setOpen}
           dropdownRender={() => (
-            <div className="card" style={{ width: 320, padding: '6px 8px', boxShadow: '0 12px 40px rgba(16,24,40,.14)' }}>
-              <div style={{ padding: '8px 12px 4px', fontWeight: 700, fontSize: 13 }}>系统通知</div>
+            <div className="card notice-panel">
+              <div className="notice-title">系统通知</div>
               {!notices ? <Spin style={{ display: 'block', margin: '18px auto' }} size="small" /> : (
                 <>
                   {(notices.incidents || []).slice(0, 4).map((i) => (
                     <div key={`i${i.id}`} className="search-item" onClick={() => { setOpen(false); go('#/sites'); }}>
                       <Badge status={i.end_time ? 'success' : 'error'} />
                       <div>
-                        <div style={{ fontSize: 12.5, fontWeight: 600 }}>网站监听{i.end_time ? '恢复' : '异常'} - {i.monitor_name || `#${i.monitor_id}`}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text3)' }}>{fmtTime(i.start_time)} · {(i.message || '').slice(0, 26)}</div>
+                        <div className="notice-item-title">网站监听{i.end_time ? '恢复' : '异常'} - {i.monitor_name || `#${i.monitor_id}`}</div>
+                        <div className="notice-item-sub">{fmtTime(i.start_time)} · {(i.message || '').slice(0, 26)}</div>
                       </div>
                     </div>
                   ))}
@@ -239,8 +326,8 @@ function TopBar({ route, go, incidentCount }) {
                     <div key={`r${r.kind}${r.period}`} className="search-item" onClick={() => { setOpen(false); go('#/generate'); }}>
                       <Badge status="processing" />
                       <div>
-                        <div style={{ fontSize: 12.5, fontWeight: 600 }}>{r.kind === 'daily' ? '日报' : '周报'}已生成 · {r.period}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text3)' }}>{fmtTime(r.created_at)}</div>
+                        <div className="notice-item-title">{r.kind === 'daily' ? '日报' : '周报'}已生成 · {r.period}</div>
+                        <div className="notice-item-sub">{fmtTime(r.created_at)}</div>
                       </div>
                     </div>
                   ))}
@@ -252,20 +339,32 @@ function TopBar({ route, go, incidentCount }) {
             </div>
           )}
         >
-          <span className="top-ico">
+          <button type="button" className="top-ico" aria-label="系统通知">
             <Badge dot={incidentCount > 0} size="small" offset={[2, 4]}>
               <BellOutlined style={{ fontSize: 16 }} />
             </Badge>
-          </span>
+          </button>
         </Dropdown>
-        <span className="top-ico" onClick={() => go('#/settings')}><SettingTwoTone twoToneColor="#4e5969" style={{ fontSize: 16 }} /></span>
+        <button
+          type="button"
+          className="top-ico"
+          onClick={onToggleTheme}
+          aria-label={themeMode === 'dark' ? '切换到浅色模式' : '切换到黑夜模式'}
+          title={themeMode === 'dark' ? '浅色模式' : '黑夜模式'}
+        >
+          {themeMode === 'dark'
+            ? <BulbFilled style={{ fontSize: 16, color: '#f5d76e' }} />
+            : <BulbOutlined style={{ fontSize: 16 }} />}
+        </button>
+        <button type="button" className="top-ico" onClick={() => go('#/settings')} aria-label="设置">
+          <SettingTwoTone twoToneColor="#4e5969" style={{ fontSize: 16 }} />
+        </button>
       </div>
     </div>
   );
 }
 
-export default function App() {
-  const { message } = AntApp.useApp();
+export default function App({ themeMode = 'light', onToggleTheme }) {
   const [authed, setAuthed] = useState(false);
   const [needLogin, setNeedLogin] = useState(false);
   const [route, setRoute] = useState(parseHash());
@@ -308,7 +407,6 @@ export default function App() {
 
   useEffect(() => { if (authed) refreshProfile(); }, [authed, refreshProfile]);
 
-  /* 轮询：故障数（铃铛红点） */
   useEffect(() => {
     if (!authed) return;
     const t = setInterval(async () => {
@@ -328,26 +426,43 @@ export default function App() {
   }
 
   const page = route.page;
+  const fit = page === 'home' || page === 'git' || page === 'generate'
+    || page === 'daily' || page === 'sites' || page === 'monitor' || page === 'ports';
 
   return (
     <div className="app-shell">
       <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggle={toggleSide} />
       <div className="app-main">
-        <TopBar route={route} go={go} incidentCount={incidentCount} />
+        <TopBar go={go} incidentCount={incidentCount} themeMode={themeMode} onToggleTheme={onToggleTheme} />
         <div className="app-content">
-          <div className={`page${page === 'home' || page === 'git' || page === 'generate' || page === 'daily' || page === 'sites' ? ' page-fit' : ''}`}>
+          <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'daily' && <DailyPage initialDay={route.day} />}
             {page === 'generate' && <GeneratePage />}
             {page === 'git' && <GitPage initialQ={route.q} />}
-            {page === 'sites' && <SitesPage monitorId={route.monitorId} go={go} />}
-            {page === 'settings' && <SettingsPage profile={profile} onSaved={refreshProfile} />}
+            {page === 'sites' && <SitesPage go={go} />}
+            {page === 'ports' && (
+              <PortsPage initialQ={route.q || ''} selectedPid={route.pid ?? null} />
+            )}
+            {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
+            {page === 'settings' && (
+              <SettingsPage
+                profile={profile}
+                onSaved={refreshProfile}
+                themeMode={themeMode}
+                onToggleTheme={(wantDark) => {
+                  if (!onToggleTheme) return;
+                  const isDark = themeMode === 'dark';
+                  if (isDark !== !!wantDark) onToggleTheme();
+                }}
+              />
+            )}
             {page === 'about' && <AboutPage version={appVersion} />}
           </div>
         </div>
         <footer className="app-footer">
           <span className="slogan">坚持记录，未来的你会感谢现在的自己 <b>✦</b></span>
-          <span>本地存储 <span style={{ margin: '0 8px', opacity: .4 }}>|</span> v{appVersion || '1.0.0'}</span>
+          <span>本地存储 <span className="footer-sep">|</span> v{appVersion || '…'}</span>
         </footer>
       </div>
     </div>

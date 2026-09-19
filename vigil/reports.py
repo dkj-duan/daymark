@@ -55,9 +55,18 @@ def sync_project(storage, project: dict) -> tuple:
     path = project["path"]
     since_ms = int(project.get("last_sync") or 0)
 
-    # %x1e/%x1f：用 git 原生转义输出控制符，避免控制字符进 argv
-    fmt = "%x1e%H%x1f%aI%x1f%s"
+    # %x1e/%x1f：控制符；第 4 段作者名，第 5 段作者邮箱
+    fmt = "%x1e%H%x1f%aI%x1f%s%x1f%an%x1f%ae"
     cmd = ["git", "-C", path, "log", "--all", f"--pretty=format:{fmt}"]
+    # 项目级作者过滤：多人各自 --author（git 语义为 OR）。
+    # --author 是大小写敏感正则：先 re.escape 成字面量，再 --regexp-ignore-case，
+    # 避免用户输入 [ 等元字符导致 git fatal，或大小写不一致静默漏收。
+    from .storage import parse_author_filter
+    author_filters = parse_author_filter(project.get("author_filter"))
+    if author_filters:
+        cmd.append("--regexp-ignore-case")
+        for af_val in author_filters:
+            cmd.append(f"--author={re.escape(af_val)}")
     if since_ms > 0:  # 增量：只取上次同步之后的提交（去重靠 ref 唯一索引）
         since = datetime.datetime.fromtimestamp(since_ms / 1000).date()
         cmd.append(f"--since={day_str(since)} 00:00")
@@ -77,13 +86,26 @@ def sync_project(storage, project: dict) -> tuple:
     now_ms = int(datetime.datetime.now().timestamp() * 1000)
     latest_ms = since_ms
     added = 0
+    af_list = [a.lower() for a in author_filters]
+
+    def _author_match(name: str, email: str) -> bool:
+        if not af_list:
+            return True
+        nl, el = (name or "").lower(), (email or "").lower()
+        return any(a in nl or a in el for a in af_list)
+
     for record in out.split(GIT_RECORD_SEP):
         if not record.strip():
             continue
         parts = record.strip().split(GIT_FIELD_SEP)
-        if len(parts) != 3:
+        if len(parts) < 3:
             continue
         ref, committed_at, subject = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        author_name = parts[3].strip() if len(parts) > 3 else ""
+        author_email = parts[4].strip() if len(parts) > 4 else ""
+        author = author_name or author_email
+        if not _author_match(author_name, author_email):
+            continue
         try:
             dt = datetime.datetime.fromisoformat(committed_at)
             ts = int(dt.timestamp() * 1000)
@@ -91,18 +113,52 @@ def sync_project(storage, project: dict) -> tuple:
             continue
         day = dt.astimezone().strftime("%Y-%m-%d")
         if storage.adopt_orphan_git_entry(project["id"], ref, project["name"]):
+            if author:
+                storage.backfill_entry_author(ref, author, project_id=project["id"])
             latest_ms = max(latest_ms, ts)
             continue  # 遗留条目已认领到新项目，不算新增
         if storage.add_report_entry(day=day, content=subject[:200], source="git",
                                     project_id=project["id"],
                                     title=project["name"][:100], tags="开发",
                                     detail=f"{dt.astimezone().strftime('%H:%M')} · {ref[:8]}",
-                                    ref=ref) is not None:
+                                    ref=ref, author=author[:120]) is not None:
             added += 1
+        elif author:
+            # 已存在：回填历史条目作者
+            storage.backfill_entry_author(ref, author, project_id=project["id"])
         latest_ms = max(latest_ms, ts)
     if latest_ms > since_ms:
         storage.update_report_project(project["id"], last_sync=latest_ms + 1)
     return added, None
+
+
+def list_repo_authors(path: str) -> list:
+    """读取本地 git 仓库的提交作者（name/email），按出现次数降序。失败返回 []。"""
+    fmt = "%an%x1f%ae"
+    cmd = ["git", "-C", path, "log", "--all", f"--pretty=format:{fmt}"]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, timeout=30,
+            creationflags=0x08000000 if os.name == "nt" else 0)
+    except Exception:
+        # FileNotFoundError / TimeoutExpired / OSError / ValueError(NUL 路径) 等一律视为空列表
+        return []
+    if proc.returncode != 0:
+        return []
+    out = (proc.stdout or b"").decode("utf-8", "replace")
+    counts = {}
+    for line in out.splitlines():
+        parts = line.split("\x1f")
+        if len(parts) < 2:
+            continue
+        name, email = parts[0].strip(), parts[1].strip()
+        author = name or email
+        if not author:
+            continue
+        counts[author] = counts.get(author, 0) + 1
+    return sorted(
+        ({"author": a, "n": n, "from_repo": True} for a, n in counts.items()),
+        key=lambda x: (-x["n"], x["author"]))
 
 
 def sync_all(storage) -> list:

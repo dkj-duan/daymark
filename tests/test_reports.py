@@ -12,11 +12,17 @@ from vigil import reports
 from vigil.api import Api, ApiError
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler, _parse_hhmm
-from vigil.storage import Storage
+from vigil.storage import Storage, normalize_author_filter, parse_author_filter
 
 
-def _git(repo, *args, date=None):
+def _git(repo, *args, date=None, author=None):
     env = dict(os.environ)
+    # 环境里可能带 GIT_AUTHOR_*，显式覆盖避免污染测试作者
+    name, email = author or ("tester", "t@t.c")
+    env["GIT_AUTHOR_NAME"] = name
+    env["GIT_AUTHOR_EMAIL"] = email
+    env["GIT_COMMITTER_NAME"] = name
+    env["GIT_COMMITTER_EMAIL"] = email
     if date:
         env["GIT_AUTHOR_DATE"] = date
         env["GIT_COMMITTER_DATE"] = date
@@ -42,28 +48,64 @@ def _make_repo():
     return repo
 
 
+def _commit_as(repo, name, email, msg, date=None):
+    """写入一次变更并以指定作者提交（环境 GIT_AUTHOR_* 可能覆盖本地 config）。"""
+    path = os.path.join(repo, f"chg_{name}_{abs(hash(msg)) % 10**8}.txt")
+    with open(path, "w") as f:
+        f.write(msg)
+    _git(repo, "add", ".", date=date, author=(name, email))
+    return _git(repo, "commit", "-m", msg, date=date, author=(name, email))
+
+
 class StorageReportsTest(unittest.TestCase):
     def setUp(self):
         self.st = Storage(":memory:")
 
     def test_project_crud(self):
-        pid = self.st.add_report_project("官网", "F:/code/site")
+        pid = self.st.add_report_project("官网", "F:/code/site", author_filter=" alice ")
         p = self.st.get_report_project(pid)
         self.assertEqual(p["name"], "官网")
         self.assertTrue(p["active"])
         self.assertEqual(p["last_sync"], 0)
+        self.assertEqual(p["author_filter"], "alice")
 
         self.st.update_report_project(pid, name="官网前端", active=False)
         p = self.st.get_report_project(pid)
         self.assertEqual(p["name"], "官网前端")
         self.assertFalse(p["active"])
+        self.assertEqual(p["author_filter"], "alice")
 
         self.st.update_report_project(pid, last_sync=123)
         self.assertEqual(self.st.get_report_project(pid)["last_sync"], 123)
 
+        self.st.update_report_project(pid, author_filter="bob")
+        self.assertEqual(self.st.get_report_project(pid)["author_filter"], "bob")
+
+        self.st.update_report_project(pid, author_filter="")
+        self.assertEqual(self.st.get_report_project(pid)["author_filter"], "")
+
+        # 未传 author_filter 的字段更新不清空过滤
+        self.st.update_report_project(pid, author_filter="carol")
+        self.st.update_report_project(pid, name="改名")
+        self.assertEqual(self.st.get_report_project(pid)["author_filter"], "carol")
+
         self.st.delete_report_project(pid)
         self.assertIsNone(self.st.get_report_project(pid))
         self.assertEqual(self.st.list_report_projects(), [])
+
+    def test_author_filter_normalize_multi(self):
+        self.assertEqual(normalize_author_filter(None), "")
+        self.assertEqual(normalize_author_filter(""), "")
+        self.assertEqual(normalize_author_filter(["alice", " bob ", "", "alice"]), "alice,bob")
+        self.assertEqual(normalize_author_filter(" alice, bob ,alice "), "alice,bob")
+        self.assertEqual(parse_author_filter("alice,bob"), ["alice", "bob"])
+        self.assertEqual(parse_author_filter(""), [])
+        pid = self.st.add_report_project("多选", "F:/x", author_filter=["a", "b", "a"])
+        self.assertEqual(self.st.get_report_project(pid)["author_filter"], "a,b")
+        self.st.update_report_project(pid, author_filter=["b", "c"])
+        self.assertEqual(self.st.get_report_project(pid)["author_filter"], "b,c")
+        self.st.update_report_project(pid, author_filter=[])
+        self.assertEqual(self.st.get_report_project(pid)["author_filter"], "")
 
     def test_entry_dedup_by_ref(self):
         eid1 = self.st.add_report_entry("2026-09-18", "提交A", source="git",
@@ -124,6 +166,104 @@ class GitSyncTest(unittest.TestCase):
         self.assertEqual(added, 0)
         self.assertTrue(err)
 
+    def test_sync_respects_author_filter(self):
+        """author_filter 只收集匹配上传人的提交。"""
+        _commit_as(self.repo, "alice", "alice@x.com", "feat: alice 的功能")
+        with open(os.path.join(self.repo, "b.txt"), "w") as f:
+            f.write("x")
+        _commit_as(self.repo, "bob", "bob@x.com", "feat: bob 的功能")
+
+        self.st.update_report_project(self.pid, author_filter="alice")
+        project = self.st.get_report_project(self.pid)
+        added, err = reports.sync_project(self.st, project)
+        self.assertIsNone(err)
+        self.assertEqual(added, 1)  # 仅 alice，不含 tester/bob
+        authors = {e["author"] for e in self.st.report_entries()}
+        self.assertIn("alice", authors)
+        self.assertNotIn("bob", authors)
+        contents = {e["content"] for e in self.st.report_entries()}
+        self.assertIn("feat: alice 的功能", contents)
+        self.assertNotIn("feat: bob 的功能", contents)
+        self.assertNotIn("feat: 用户登录接口", contents)
+
+        # 切换过滤 bob 并全量重扫
+        self.st.update_report_project(self.pid, author_filter="bob", last_sync=0)
+        project = self.st.get_report_project(self.pid)
+        added, err = reports.sync_project(self.st, project)
+        self.assertIsNone(err)
+        self.assertEqual(added, 1)
+        contents = {e["content"] for e in self.st.report_entries()}
+        self.assertIn("feat: bob 的功能", contents)
+        authors = {e["author"] for e in self.st.report_entries()}
+        self.assertIn("bob", authors)
+
+    def test_sync_respects_multi_author_filter(self):
+        """多人过滤：选中的都收集，未选中的排除。"""
+        _commit_as(self.repo, "alice", "alice@x.com", "feat: alice 的功能")
+        with open(os.path.join(self.repo, "m1.txt"), "w") as f:
+            f.write("m1")
+        _commit_as(self.repo, "bob", "bob@x.com", "feat: bob 的功能")
+        with open(os.path.join(self.repo, "m2.txt"), "w") as f:
+            f.write("m2")
+        _commit_as(self.repo, "carol", "carol@x.com", "feat: carol 的功能")
+
+        self.st.update_report_project(
+            self.pid, author_filter=["alice", "bob"], last_sync=0)
+        project = self.st.get_report_project(self.pid)
+        added, err = reports.sync_project(self.st, project)
+        self.assertIsNone(err)
+        self.assertEqual(added, 2)
+        contents = {e["content"] for e in self.st.report_entries()}
+        self.assertIn("feat: alice 的功能", contents)
+        self.assertIn("feat: bob 的功能", contents)
+        self.assertNotIn("feat: carol 的功能", contents)
+        self.assertNotIn("feat: 用户登录接口", contents)
+        authors = {e["author"] for e in self.st.report_entries()}
+        self.assertNotIn("carol", authors)
+        self.assertNotIn("tester", authors)
+
+    def test_sync_author_filter_case_and_regex_safe(self):
+        """过滤值大小写不敏感；含正则元字符不导致 git fatal。"""
+        _commit_as(self.repo, "Dev[Core]", "dev@x.com", "feat: 带括号作者")
+        with open(os.path.join(self.repo, "rx.txt"), "w") as f:
+            f.write("rx")
+        _commit_as(self.repo, "other", "o@x.com", "feat: 其他人")
+
+        # 大小写与字面量 [ 都应命中 Dev[Core]
+        self.st.update_report_project(
+            self.pid, author_filter=["dev[core]"], last_sync=0)
+        project = self.st.get_report_project(self.pid)
+        added, err = reports.sync_project(self.st, project)
+        self.assertIsNone(err)
+        contents = {e["content"] for e in self.st.report_entries()}
+        self.assertIn("feat: 带括号作者", contents)
+        self.assertNotIn("feat: 其他人", contents)
+        self.assertGreaterEqual(added, 1)
+
+        # 未闭合 [ 不应让同步返回错误
+        self.st.update_report_project(
+            self.pid, author_filter=["[abc"], last_sync=0)
+        project = self.st.get_report_project(self.pid)
+        added, err = reports.sync_project(self.st, project)
+        self.assertIsNone(err)
+
+    def test_list_repo_authors_invalid_path(self):
+        self.assertEqual(reports.list_repo_authors(tempfile.mkdtemp()), [])
+        self.assertEqual(reports.list_repo_authors("foo\x00bar"), [])
+
+    def test_list_repo_authors(self):
+        _commit_as(self.repo, "alice", "alice@x.com", "feat: a")
+        with open(os.path.join(self.repo, "c.txt"), "w") as f:
+            f.write("c")
+        _commit_as(self.repo, "bob", "bob@x.com", "feat: b")
+        authors = reports.list_repo_authors(self.repo)
+        names = {a["author"] for a in authors}
+        self.assertIn("alice", names)
+        self.assertIn("bob", names)
+        self.assertIn("tester", names)
+        self.assertTrue(all(a.get("from_repo") for a in authors))
+        self.assertEqual(reports.list_repo_authors(tempfile.mkdtemp()), [])
+
     def test_first_sync_pulls_full_history(self):
         """首次同步要收集全部历史（包括很久以前的提交），而不是只回看几天。"""
         old = (datetime.date.today() - datetime.timedelta(days=60)).strftime("%Y-%m-%dT15:00:00")
@@ -176,12 +316,45 @@ class ReportApiTest(unittest.TestCase):
         return self.api.handle(method, path, query or {}, body or {})
 
     def test_full_report_flow(self):
-        s, d = self.call("POST", "/api/report/projects", body={"path": self.repo})
+        s, d = self.call("POST", "/api/report/projects",
+                         body={"path": self.repo, "author_filter": ["tester", "alice"]})
         self.assertEqual(s, 200)
         pid = d["project"]["id"]
+        self.assertEqual(d["project"]["author_filter"], "tester,alice")
 
         s, d = self.call("POST", f"/api/report/projects/{pid}/sync")
         self.assertEqual(d["added"], 2)
+        self.assertEqual(d["project"]["author_filter"], "tester,alice")
+
+        s, d = self.call("PUT", f"/api/report/projects/{pid}",
+                         body={"author_filter": []})
+        self.assertEqual(s, 200)
+        self.assertEqual(d["project"]["author_filter"], "")
+
+        s, d = self.call("PUT", f"/api/report/projects/{pid}",
+                         body={"author_filter": "tester"})
+        self.assertEqual(d["project"]["author_filter"], "tester")
+
+        s, d = self.call("PUT", f"/api/report/projects/{pid}",
+                         body={"author_filter": ["tester", "bob", "tester"]})
+        self.assertEqual(d["project"]["author_filter"], "tester,bob")
+
+        # 缺省键不改动过滤
+        s, d = self.call("PUT", f"/api/report/projects/{pid}", body={"active": True})
+        self.assertEqual(d["project"]["author_filter"], "tester,bob")
+
+        s, d = self.call("GET", "/api/report/authors", query={"path": [self.repo]})
+        self.assertEqual(s, 200)
+        names = {a["author"] for a in d["authors"]}
+        self.assertIn("tester", names)
+
+        # 无效 path（含 NUL）不 500，仓库部分为空
+        s, d = self.call("GET", "/api/report/authors", query={"path": ["foo\x00bar"]})
+        self.assertEqual(s, 200)
+        self.assertIsInstance(d["authors"], list)
+
+        s, d = self.call("GET", "/api/report/authors", query={"path": [tempfile.mkdtemp()]})
+        self.assertEqual(s, 200)
 
         yesterday = (datetime.date.today() - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
         s, d = self.call("POST", "/api/report/entries", body={"content": "写日报测试"})

@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   App as AntApp, Button, Input, InputNumber, Modal, Select,
-  Space, Switch, Typography,
+  Space, Switch, Tooltip,
 } from 'antd';
 import {
-  BellOutlined, DatabaseOutlined, EditOutlined, FolderOpenOutlined,
-  LockOutlined, RobotOutlined, UserOutlined,
+  BellOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, FolderOpenOutlined,
+  LockOutlined, RobotOutlined, SaveOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import { PageLoading } from '../ui.jsx';
+import HotkeyInput from '../HotkeyInput.jsx';
 
 const WEBHOOK_TYPES = [
   { value: 'generic', label: '通用 JSON' },
@@ -18,42 +20,70 @@ const WEBHOOK_TYPES = [
   { value: 'slack', label: 'Slack' },
 ];
 
-function Section({ icon, color, title, children }) {
+const WEEKDAY_OPTIONS = [
+  { value: 0, label: '周一' }, { value: 1, label: '周二' }, { value: 2, label: '周三' },
+  { value: 3, label: '周四' }, { value: 4, label: '周五' }, { value: 5, label: '周六' },
+  { value: 6, label: '周日' },
+];
+
+const SECTIONS = [
+  { key: 'basic', label: '基础设置', icon: <UserOutlined />, desc: '身份、保留策略与启动' },
+  { key: 'data', label: '数据存储', icon: <DatabaseOutlined />, desc: '本地数据库位置' },
+  { key: 'report', label: '日报 / 周报', icon: <EditOutlined />, desc: '热键、定时与模板' },
+  { key: 'llm', label: 'LLM 润色', icon: <RobotOutlined />, desc: '大模型生成与润色' },
+  { key: 'notify', label: '通知', icon: <BellOutlined />, desc: '系统、Webhook 与邮件' },
+  { key: 'security', label: '安全', icon: <LockOutlined />, desc: '访问密码与会话' },
+];
+
+/* 标签在上、控件在下 —— 比左标签更适合复杂表单 */
+function Field({ label, hint, children, wide }) {
   return (
-    <div className="card set-section">
-      <div className="card-head" style={{ paddingBottom: 8 }}>
-        <span className="card-title"><span className={`ico ${color}`}>{icon}</span>{title}</span>
+    <div className={`set-field${wide ? ' wide' : ''}`}>
+      <div className="sf-label">{label}</div>
+      {hint && <div className="sf-hint">{hint}</div>}
+      <div className="sf-control">{children}</div>
+    </div>
+  );
+}
+
+function FieldSwitch({ checked, onChange, disabled, note }) {
+  return (
+    <div className="sf-switch-row">
+      <Switch checked={checked} onChange={onChange} disabled={disabled} />
+      {note && <span className="sf-switch-note">{note}</span>}
+    </div>
+  );
+}
+
+function PanelHead({ icon, color, title, desc }) {
+  return (
+    <div className="set-panel-head">
+      <span className={`ico ${color}`}>{icon}</span>
+      <div>
+        <div className="set-panel-title">{title}</div>
+        <div className="set-panel-desc">{desc}</div>
       </div>
-      <div style={{ paddingTop: 6 }}>{children}</div>
     </div>
   );
 }
 
-function Row({ label, sub, children }) {
-  return (
-    <div className="set-row">
-      <div className="sr-label">{label}{sub && <span className="sub">{sub}</span>}</div>
-      <div className="sr-body">{children}</div>
-    </div>
-  );
-}
-
-export default function SettingsPage({ profile, onSaved }) {
+export default function SettingsPage({ profile, onSaved, themeMode = 'light', onToggleTheme }) {
   const { message, modal } = AntApp.useApp();
   const [s, setS] = useState(null);
+  const [baseline, setBaseline] = useState(null);
+  const [section, setSection] = useState('basic');
   const [mailPass, setMailPass] = useState('');
   const [uiPass, setUiPass] = useState('');
   const [llmKey, setLlmKey] = useState('');
-  const [llmKeyDirty, setLlmKeyDirty] = useState(false); // 换厂商后要求重填 Key
+  const [llmKeyDirty, setLlmKeyDirty] = useState(false);
   const [name, setName] = useState('');
   const [tpl, setTpl] = useState('');
   const [providers, setProviders] = useState([]);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dataDir, setDataDir] = useState(null);
-  const [targetDir, setTargetDir] = useState('');
-  const [moving, setMoving] = useState(false);
   const [pickTarget, setPickTarget] = useState(null);
+  const [moving, setMoving] = useState(false);
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 
   useEffect(() => {
@@ -61,12 +91,32 @@ export default function SettingsPage({ profile, onSaved }) {
       setS(d);
       setName(d.profile?.name || '');
       setTpl(d.report?.weekly_template || '');
+      setBaseline({
+        data: JSON.stringify(d),
+        name: d.profile?.name || '',
+        tpl: d.report?.weekly_template || '',
+      });
     }).catch((e) => message.error(e.message));
     api('GET', '/api/data-dir').then(setDataDir).catch(() => {});
     api('GET', '/api/report/llm/providers').then((d) => setProviders(d.providers)).catch(() => {});
   }, [message]);
 
-  if (!s) return <div style={{ padding: 100, textAlign: 'center', color: '#8fa0b8' }}>加载中…</div>;
+  const dirty = useMemo(() => {
+    if (!s || !baseline) return false;
+    return JSON.stringify(s) !== baseline.data
+      || name !== baseline.name
+      || tpl !== baseline.tpl
+      || !!mailPass || !!uiPass || llmKeyDirty;
+  }, [s, baseline, name, tpl, mailPass, uiPass, llmKey, llmKeyDirty]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onBefore = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', onBefore);
+    return () => window.removeEventListener('beforeunload', onBefore);
+  }, [dirty]);
+
+  if (!s) return <PageLoading minHeight={200} />;
 
   const set = (patch) => setS((old) => ({ ...old, ...patch }));
   const setMail = (patch) => setS((old) => ({ ...old, notify: { ...old.notify, email: { ...old.notify.email, ...patch } } }));
@@ -133,6 +183,15 @@ export default function SettingsPage({ profile, onSaved }) {
       });
       message.success('设置已保存');
       setMailPass(''); setUiPass(''); setLlmKey(''); setLlmKeyDirty(false);
+      const d = await api('GET', '/api/settings');
+      setS(d);
+      setName(d.profile?.name || '');
+      setTpl(d.report?.weekly_template || '');
+      setBaseline({
+        data: JSON.stringify(d),
+        name: d.profile?.name || '',
+        tpl: d.report?.weekly_template || '',
+      });
       onSaved?.();
     } catch (e) { message.error(e.message); }
     setSaving(false);
@@ -163,7 +222,7 @@ export default function SettingsPage({ profile, onSaved }) {
       } else {
         modal.success({
           title: '迁移完成',
-          content: `数据已完整保存到：${r.target}。请手动重启 Vigil 服务后生效（旧目录数据保留作备份）。`,
+          content: `数据已完整保存到：${r.target}。请手动重启服务后生效（旧目录数据保留作备份）。`,
         });
       }
     } catch (e) { message.error(e.message); }
@@ -182,151 +241,293 @@ export default function SettingsPage({ profile, onSaved }) {
     pickFolder();
   };
 
-  return (
-    <div className="settings-page" style={{ margin: '0 auto' }}>
-      <div className="page-title" style={{ display: 'flex', alignItems: 'center' }}>
-        设置
-        <span style={{ flex: 1 }} />
-        <Button type="primary" onClick={doSave} loading={saving}>保存设置</Button>
-      </div>
-
-      <Section icon={<UserOutlined />} color="ico-blue" title="基础设置">
-        <Row label="用户名" sub="用于首页问候语与侧边栏">
-          <Input style={{ width: 240 }} placeholder="怎么称呼你？" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} />
-        </Row>
-        <Row label="心跳保留" sub="超期的监控历史自动清理">
-          <InputNumber min={1} max={3650} value={s.retention_days} onChange={(v) => set({ retention_days: v })} />
-          <span style={{ color: 'var(--text3)', fontSize: 12.5 }}>天</span>
-        </Row>
-        <Row label="开机自启动" sub="登录 Windows 后自动在后台启动，隐藏到托盘">
-          <Switch
+  const renderBasic = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<UserOutlined />} color="ico-blue" title="基础设置" desc="身份、数据保留与开机行为" />
+      <div className="set-grid">
+        <Field label="用户名" hint="显示在首页问候语与侧边栏">
+          <Input placeholder="怎么称呼你？" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} allowClear />
+        </Field>
+        <Field label="心跳保留" hint="超期的监控历史会自动清理">
+          <Space size={8}>
+            <InputNumber min={1} max={3650} value={s.retention_days} onChange={(v) => set({ retention_days: v })} />
+            <span className="sf-unit">天</span>
+          </Space>
+        </Field>
+        <Field label="开机自启动" hint="登录 Windows 后在后台启动并隐藏到托盘" wide>
+          <FieldSwitch
             checked={!!s.autostart?.enabled}
             disabled={s.autostart?.supported === false}
             onChange={(v) => set({ autostart: { ...(s.autostart ?? {}), enabled: v } })}
+            note={s.autostart?.supported === false ? '仅 Windows 支持' : '推荐开启，便于持续监控与定时日报'}
           />
-          {s.autostart?.supported === false && (
-            <span style={{ fontSize: 12, color: 'var(--text3)' }}>仅 Windows 支持</span>
-          )}
-        </Row>
-      </Section>
+        </Field>
+        <Field label="黑夜模式" hint="深色界面；也可在顶栏灯泡按钮一键切换" wide>
+          <FieldSwitch
+            checked={themeMode === 'dark'}
+            onChange={(v) => onToggleTheme?.(v ? 'dark' : 'light')}
+            note={themeMode === 'dark' ? '当前：黑夜' : '当前：纯白浅色'}
+          />
+        </Field>
+      </div>
+    </div>
+  );
 
-      <Section icon={<DatabaseOutlined />} color="ico-cyan" title="数据存储">
-        <Row label="数据文件夹" sub="日报、Git 记录、监控数据都保存在这里">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', flexWrap: 'wrap' }}>
-            <code style={{
-              flex: 1, minWidth: 260, background: '#f7f9fc', border: '1px solid var(--border)',
-              borderRadius: 8, padding: '7px 12px', fontSize: 12, wordBreak: 'break-all',
-            }}>{dataDir?.data_dir || '…'}</code>
+  const renderData = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<DatabaseOutlined />} color="ico-cyan" title="数据存储" desc="日报、Git 记录与监控数据的本地位置" />
+      <div className="set-grid">
+        <Field label="数据文件夹" hint="SQLite 单文件，可整目录备份或迁移到其他磁盘" wide>
+          <div className="path-row">
+            <code className="path-code">{dataDir?.data_dir || '…'}</code>
             <Button icon={<FolderOpenOutlined />} onClick={changeFolder} loading={moving}>更换文件夹</Button>
           </div>
-        </Row>
-        <Row label="更换说明">
-          <span style={{ fontSize: 12, color: 'var(--text3)', lineHeight: 1.7 }}>
-            更换后会把全部数据<b>完整复制到新文件夹</b>并校验，不会丢失任何记录；
-            旧文件夹数据保留作备份。桌面端校验通过后会自动重启生效。
-          </span>
-        </Row>
-      </Section>
+          <div className="sf-note">
+            迁移会把全部数据完整复制到新文件夹并校验；旧目录保留作备份。桌面端校验通过后会自动重启生效。
+          </div>
+        </Field>
+      </div>
+    </div>
+  );
 
-      <Section icon={<EditOutlined />} color="ico-purple" title="日报 / 周报">
-        <Row label="全局热键" sub="任意界面速记一条工作记录">
-          <Switch size="small" checked={report.hotkey_enabled !== false} onChange={(v) => setReport({ hotkey_enabled: v })} />
-          <Input style={{ width: 150 }} placeholder="ctrl+alt+d" value={report.hotkey ?? 'ctrl+alt+d'} onChange={(e) => setReport({ hotkey: e.target.value })} />
-        </Row>
-        <Row label="自动生成" sub="到点自动生成日报/周报，可自动发邮件">
-          <span style={{ fontSize: 12.5, color: 'var(--text3)' }}>每天</span>
-          <Input style={{ width: 90 }} placeholder="22:00" value={report.daily_time ?? '22:00'} onChange={(e) => setReport({ daily_time: e.target.value })} />
-          <span style={{ fontSize: 12.5, color: 'var(--text3)' }}>生成日报；每</span>
-          <Select
-            style={{ width: 100 }} value={report.weekly_day ?? 5}
-            options={[{ value: 0, label: '周一' }, { value: 1, label: '周二' }, { value: 2, label: '周三' },
-              { value: 3, label: '周四' }, { value: 4, label: '周五' }, { value: 5, label: '周六' }, { value: 6, label: '周日' }]}
-            onChange={(v) => setReport({ weekly_day: v })}
-          />
-          <Input style={{ width: 90 }} placeholder="18:00" value={report.weekly_time ?? '18:00'} onChange={(e) => setReport({ weekly_time: e.target.value })} />
-          <span style={{ fontSize: 12.5, color: 'var(--text3)' }}>生成周报</span>
-        </Row>
-        <Row label="邮件推送" sub="生成后自动发送到邮箱（使用下方邮件配置）">
-          <Switch checked={!!report.email_enabled} onChange={(v) => setReport({ email_enabled: v })} />
-        </Row>
-        <Row label="周报模板" sub={'占位符：{{range}} 周期 · {{overview}} 概览 · {{days}} 每日明细 · {{monitor}} 监控概况；留空用默认结构'}>
+  const renderReport = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<EditOutlined />} color="ico-purple" title="日报 / 周报" desc="热键速记、定时生成与模板" />
+      <div className="set-grid">
+        <Field label="全局热键" hint="任意界面召唤速记小窗；点击录制，支持组合键（Ctrl+Alt+D）或单键（F9）">
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+            <Switch
+              size="small"
+              checked={report.hotkey_enabled !== false}
+              onChange={(v) => setReport({ hotkey_enabled: v })}
+            />
+            <HotkeyInput
+              value={report.hotkey ?? 'ctrl+alt+d'}
+              onChange={(v) => setReport({ hotkey: v || 'ctrl+alt+d' })}
+              disabled={report.hotkey_enabled === false}
+              width={260}
+            />
+          </div>
+        </Field>
+        <Field label="生成日报" hint="每天到点自动汇总当日记录">
+          <Space size={8} wrap>
+            <span className="sf-unit">每天</span>
+            <Input style={{ width: 90 }} placeholder="22:00" value={report.daily_time ?? '22:00'} onChange={(e) => setReport({ daily_time: e.target.value })} />
+            <span className="sf-unit">生成</span>
+          </Space>
+        </Field>
+        <Field label="生成周报" hint="按所选星期汇总本周记录">
+          <Space size={8} wrap>
+            <span className="sf-unit">每</span>
+            <Select
+              style={{ width: 100 }} value={report.weekly_day ?? 5}
+              options={WEEKDAY_OPTIONS}
+              onChange={(v) => setReport({ weekly_day: v })}
+            />
+            <Input style={{ width: 90 }} placeholder="18:00" value={report.weekly_time ?? '18:00'} onChange={(e) => setReport({ weekly_time: e.target.value })} />
+          </Space>
+        </Field>
+        <Field label="邮件推送" hint="生成后自动发送（使用「通知」中的邮件配置）">
+          <FieldSwitch checked={!!report.email_enabled} onChange={(v) => setReport({ email_enabled: v })} />
+        </Field>
+        <Field
+          label="周报模板"
+          hint="占位符：{{range}} 周期 · {{overview}} 概览 · {{days}} 每日明细 · {{monitor}} 监控概况；留空用默认结构"
+          wide
+        >
           <Input.TextArea
-            rows={6} style={{ width: '100%', fontFamily: 'Consolas, monospace', fontSize: 12 }}
-            value={tpl} onChange={(e) => setTpl(e.target.value)}
+            rows={7}
+            className="tpl-textarea"
+            value={tpl}
+            onChange={(e) => setTpl(e.target.value)}
             placeholder={'# 工作周报 · {{range}}\n\n**概览**：{{overview}}\n\n{{days}}\n\n{{monitor}}'}
           />
-        </Row>
-      </Section>
+        </Field>
+      </div>
+    </div>
+  );
 
-      <Section icon={<RobotOutlined />} color="ico-blue" title="LLM 智能润色">
-        <Row label="启用" sub="生成日报/周报时用大模型改写，失败自动回落模板">
-          <Switch checked={!!llm.enabled} onChange={(v) => setLlm({ enabled: v })} />
-          <Button onClick={testLlm} loading={testing} disabled={!llm.enabled}>测试连接</Button>
-        </Row>
-        <Row label="模型厂商" sub="均走 OpenAI 兼容协议；切换后请填写对应 API Key">
+  const renderLlm = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<RobotOutlined />} color="ico-blue" title="LLM 智能润色" desc="OpenAI 兼容协议；失败自动回落模板" />
+      <div className="set-grid">
+        <Field label="启用润色" hint="生成日报/周报时用大模型改写措辞">
+          <Space size={12} wrap>
+            <Switch checked={!!llm.enabled} onChange={(v) => setLlm({ enabled: v })} />
+            <Button onClick={testLlm} loading={testing} disabled={!llm.enabled}>测试连接</Button>
+          </Space>
+        </Field>
+        <Field label="模型厂商" hint="切换厂商会自动填入接口地址与模型名，请再填 API Key" wide>
           <Select
-            style={{ width: 220 }} value={llm.provider || 'custom'}
+            style={{ width: 280, maxWidth: '100%' }} value={llm.provider || 'custom'}
             options={providers.map((p) => ({ value: p.id, label: p.label }))}
             onChange={applyPreset}
           />
-        </Row>
-        <Row label="接口配置">
-          <Input style={{ width: 250 }} placeholder="接口地址" value={llm.base_url ?? ''} onChange={(e) => setLlm({ base_url: e.target.value })} />
-          <Input style={{ width: 160 }} placeholder="模型" value={llm.model ?? ''} onChange={(e) => setLlm({ model: e.target.value })} />
+        </Field>
+        <Field label="接口地址" wide>
+          <Input placeholder="https://api.example.com/v1" value={llm.base_url ?? ''} onChange={(e) => setLlm({ base_url: e.target.value })} />
+        </Field>
+        <Field label="模型名">
+          <Input placeholder="模型 ID" value={llm.model ?? ''} onChange={(e) => setLlm({ model: e.target.value })} />
+        </Field>
+        <Field label="API Key" hint={llm.has_key ? '已保存密钥，留空表示不修改' : '密钥仅保存在本机 SQLite'} wide>
           <Input.Password
-            style={{ width: 180 }} placeholder={llm.has_key ? '已设置，留空不改' : 'API Key'}
-            value={llmKey} onChange={(e) => { setLlmKey(e.target.value); setLlmKeyDirty(!!e.target.value); }}
+            placeholder={llm.has_key ? '已设置，留空不改' : 'sk-...'}
+            value={llmKey}
+            onChange={(e) => { setLlmKey(e.target.value); setLlmKeyDirty(!!e.target.value); }}
           />
-        </Row>
-      </Section>
+        </Field>
+      </div>
+    </div>
+  );
 
-      <Section icon={<BellOutlined />} color="ico-orange" title="通知">
-        <Row label="系统通知">
-          <Switch checked={!!s.notify.toast} onChange={(v) => set({ notify: { ...s.notify, toast: v } })} />
-          <span style={{ color: 'var(--text3)', fontSize: 12.5 }}>网站异常时弹 Windows 通知</span>
-        </Row>
-        <Row label="Webhook" sub="钉钉 / 飞书 / 企业微信 / Discord / Slack">
-          <div style={{ width: '100%' }}>
+  const renderNotify = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知" desc="系统通知、Webhook 与 SMTP 邮件" />
+      <div className="set-grid">
+        <Field label="系统通知" hint="网站异常时弹出 Windows 通知" wide>
+          <FieldSwitch checked={!!s.notify.toast} onChange={(v) => set({ notify: { ...s.notify, toast: v } })} />
+        </Field>
+
+        <Field label="Webhook" hint="支持钉钉 / 飞书 / 企业微信 / Discord / Slack" wide>
+          <div className="webhook-list">
             {(s.notify.webhooks ?? []).map((w, idx) => (
-              <Space key={idx} size={8} style={{ display: 'flex', marginBottom: 8 }}>
-                <Select value={w.type} style={{ width: 120 }} options={WEBHOOK_TYPES}
-                  onChange={(v) => set({ notify: { ...s.notify, webhooks: s.notify.webhooks.map((x, i) => i === idx ? { ...x, type: v } : x) } })} />
-                <Input style={{ width: 300 }} placeholder="Webhook 地址" value={w.url}
-                  onChange={(e) => set({ notify: { ...s.notify, webhooks: s.notify.webhooks.map((x, i) => i === idx ? { ...x, url: e.target.value } : x) } })} />
+              <div key={idx} className="webhook-row">
+                <Select
+                  value={w.type}
+                  style={{ width: 120, flex: 'none' }}
+                  options={WEBHOOK_TYPES}
+                  onChange={(v) => set({ notify: { ...s.notify, webhooks: s.notify.webhooks.map((x, i) => i === idx ? { ...x, type: v } : x) } })}
+                />
+                <Input
+                  style={{ flex: 1, minWidth: 180 }}
+                  placeholder="Webhook 地址"
+                  value={w.url}
+                  onChange={(e) => set({ notify: { ...s.notify, webhooks: s.notify.webhooks.map((x, i) => i === idx ? { ...x, url: e.target.value } : x) } })}
+                />
                 <Switch size="small" checked={w.enabled !== false}
                   onChange={(v) => set({ notify: { ...s.notify, webhooks: s.notify.webhooks.map((x, i) => i === idx ? { ...x, enabled: v } : x) } })} />
-                <Button type="text" size="small" icon={<LockOutlined rotate={135} />}
-                  onClick={() => set({ notify: { ...s.notify, webhooks: s.notify.webhooks.filter((_, i) => i !== idx) } })} />
-              </Space>
+                <Tooltip title="删除">
+                  <Button type="text" size="small" danger icon={<DeleteOutlined />}
+                    aria-label="删除 Webhook"
+                    onClick={() => set({ notify: { ...s.notify, webhooks: s.notify.webhooks.filter((_, i) => i !== idx) } })} />
+                </Tooltip>
+              </div>
             ))}
             <Button size="small" onClick={() => set({ notify: { ...s.notify, webhooks: [...(s.notify.webhooks ?? []), { type: 'generic', url: '', enabled: true }] } })}>
               ＋ 添加 Webhook
             </Button>
           </div>
-        </Row>
-        <Row label="邮件通知">
-          <Switch checked={!!mail.enabled} onChange={(v) => setMail({ enabled: v })} />
-          <Input style={{ width: 150 }} placeholder="SMTP 服务器" value={mail.host} onChange={(e) => setMail({ host: e.target.value })} />
-          <InputNumber style={{ width: 80 }} placeholder="端口" value={mail.port ?? 465} onChange={(v) => setMail({ port: v })} />
-          <Input style={{ width: 150 }} placeholder="账号" value={mail.user} onChange={(e) => setMail({ user: e.target.value })} />
-          <Input.Password style={{ width: 150 }} placeholder={mail.has_password ? '已设置，留空不改' : '密码/授权码'} value={mailPass} onChange={(e) => setMailPass(e.target.value)} />
-          <Input style={{ width: 190 }} placeholder="收件人（逗号分隔）" value={mail.to} onChange={(e) => setMail({ to: e.target.value })} />
-        </Row>
-      </Section>
+        </Field>
 
-      <Section icon={<LockOutlined />} color="ico-red" title="安全">
-        <Row label="访问密码" sub="保护本页面（PBKDF2 + Cookie 会话）">
-          <Input.Password style={{ width: 240 }} placeholder={s.ui_password_set ? '已设置，输入新密码修改' : '未设置'} value={uiPass} onChange={(e) => setUiPass(e.target.value)} />
-          {s.ui_password_set && <Button onClick={clearPassword}>清除密码</Button>}
-        </Row>
-      </Section>
-
-      <div style={{ display: 'flex', justifyContent: 'flex-end', paddingBottom: 8 }}>
-        <Space>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>所有数据保存在本机，不会上传</Typography.Text>
-          <Button type="primary" onClick={doSave} loading={saving}>保存设置</Button>
-        </Space>
+        <Field label="启用邮件" hint="告警与报告推送共用下方 SMTP 配置" wide>
+          <FieldSwitch checked={!!mail.enabled} onChange={(v) => setMail({ enabled: v })} />
+        </Field>
+        <Field label="SMTP 服务器">
+          <Input placeholder="smtp.example.com" value={mail.host} onChange={(e) => setMail({ host: e.target.value })} />
+        </Field>
+        <Field label="端口">
+          <InputNumber min={1} max={65535} placeholder="465" value={mail.port ?? 465} onChange={(v) => setMail({ port: v })} />
+        </Field>
+        <Field label="账号">
+          <Input placeholder="user@example.com" value={mail.user} onChange={(e) => setMail({ user: e.target.value })} />
+        </Field>
+        <Field label="密码 / 授权码" hint={mail.has_password ? '已保存，留空不修改' : '仅保存在本机'}>
+          <Input.Password placeholder={mail.has_password ? '已设置，留空不改' : '授权码'} value={mailPass} onChange={(e) => setMailPass(e.target.value)} />
+        </Field>
+        <Field label="收件人" hint="多个地址用逗号分隔" wide>
+          <Input placeholder="a@x.com, b@x.com" value={mail.to} onChange={(e) => setMail({ to: e.target.value })} />
+        </Field>
       </div>
+    </div>
+  );
+
+  const renderSecurity = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<LockOutlined />} color="ico-red" title="安全" desc="打开面板时的访问密码" />
+      <div className="set-grid">
+        <Field
+          label="访问密码"
+          hint="PBKDF2 校验 + Cookie 会话；会话在重启服务后需要重新登录"
+          wide
+        >
+          <Space wrap>
+            <Input.Password
+              style={{ width: 260, maxWidth: '100%' }}
+              placeholder={s.ui_password_set ? '已设置，输入新密码修改' : '未设置'}
+              value={uiPass}
+              onChange={(e) => setUiPass(e.target.value)}
+            />
+            {s.ui_password_set && <Button danger onClick={clearPassword}>清除密码</Button>}
+          </Space>
+        </Field>
+        <Field label="本地数据" hint="所有设置与日报均保存在本机，不会上传云端" wide>
+          <div className="sf-note">邮箱授权码与 API Key 以明文存在本地 SQLite，请勿提交数据目录到公开仓库。</div>
+        </Field>
+      </div>
+    </div>
+  );
+
+  const panels = {
+    basic: renderBasic,
+    data: renderData,
+    report: renderReport,
+    llm: renderLlm,
+    notify: renderNotify,
+    security: renderSecurity,
+  };
+
+  return (
+    <div className="settings-page">
+      <div className="settings-top">
+        <div>
+          <div className="page-title" style={{ margin: 0 }}>设置</div>
+          <div className="settings-top-sub">所有数据保存在本机，不会上传</div>
+        </div>
+        <div className="settings-top-actions">
+          {dirty && <span className="settings-dirty">● 有未保存修改</span>}
+          <Button
+            type="primary"
+            icon={<SaveOutlined />}
+            onClick={doSave}
+            loading={saving}
+            disabled={!dirty && !saving}
+          >
+            保存设置
+          </Button>
+        </div>
+      </div>
+
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="设置分类">
+          {SECTIONS.map((sec) => (
+            <button
+              key={sec.key}
+              type="button"
+              className={`settings-nav-item${section === sec.key ? ' active' : ''}`}
+              onClick={() => setSection(sec.key)}
+              aria-current={section === sec.key ? 'page' : undefined}
+            >
+              <span className="sni-ico">{sec.icon}</span>
+              <span className="sni-text">
+                <span className="sni-label">{sec.label}</span>
+                <span className="sni-desc">{sec.desc}</span>
+              </span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="settings-main page-enter" key={section}>
+          {panels[section]()}
+        </div>
+      </div>
+
+      {dirty && (
+        <div className="settings-savebar" role="region" aria-label="保存栏">
+          <span className="settings-dirty">● 有未保存修改</span>
+          <Button type="primary" icon={<SaveOutlined />} onClick={doSave} loading={saving}>保存设置</Button>
+        </div>
+      )}
 
       <Modal
         open={!!pickTarget} onCancel={() => setPickTarget(null)} width={520}

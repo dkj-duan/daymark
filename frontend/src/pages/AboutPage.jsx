@@ -1,22 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Progress, Space, Typography } from 'antd';
+import { App as AntApp, Button, Collapse, Progress, Space, Typography } from 'antd';
 import { CheckCircleOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
+import BrandMark from '../BrandMark.jsx';
 
-function BrandMark({ size = 56 }) {
-  return (
-    <span className="brand-mark" style={{ width: size, height: size }}>
-      <svg viewBox="0 0 24 24">
-        <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-      </svg>
-    </span>
-  );
-}
-
-/* 关于：版本信息 + 检查更新 + 一键升级（下载 → 静默安装 → 自动重启） */
+/* 关于：版本 + 检查更新 + 一键升级；功能说明默认折叠 */
 export default function AboutPage({ version }) {
   const { message } = AntApp.useApp();
-  const [phase, setPhase] = useState('idle'); // idle/checking/latest/available/downloading/ready/installing
+  const [phase, setPhase] = useState('idle');
   const [info, setInfo] = useState(null);
   const [progress, setProgress] = useState(0);
   const pollRef = useRef(null);
@@ -73,21 +64,23 @@ export default function AboutPage({ version }) {
     }
   };
 
+  const currentVer = info?.current || version || '…';
+
   return (
     <div style={{ maxWidth: 620, margin: '0 auto' }}>
       <div className="card">
         <div className="about-hero">
-          <BrandMark />
+          <BrandMark size={56} />
           <Typography.Title level={3} style={{ margin: 0 }}>日报助手</Typography.Title>
           <Typography.Text type="secondary">记录每一天的成长</Typography.Text>
         </div>
         <div className="kv-row">
           <span className="k">当前版本</span>
-          <span>v{info?.current || version || '…'}</span>
+          <span>v{currentVer}</span>
         </div>
         <div className="kv-row">
           <span className="k">检查更新</span>
-          <Space size={10}>
+          <Space size={10} wrap>
             {phase === 'checking' && <SyncOutlined spin style={{ color: 'var(--primary)' }} />}
             {phase !== 'checking' && (
               <Button icon={<ReloadOutlined />} onClick={check}>检查更新</Button>
@@ -139,10 +132,23 @@ export default function AboutPage({ version }) {
         )}
         <div className="kv-row"><span className="k">定位</span><span>本地优先的日报记录 + Git 提交收集 + 网站监听一体化工具</span></div>
         <div className="kv-row"><span className="k">数据存储</span><span>全部数据保存在本机（SQLite），不上传任何服务器</span></div>
-        <div className="kv-row"><span className="k">日报随手记</span><span>全局热键（默认 Ctrl+Alt+D）随时随地速记，支持主题与标签</span></div>
-        <div className="kv-row"><span className="k">周边自动生成</span><span>基于记录自动汇总日报/周报，可选 LLM 润色、邮件推送</span></div>
-        <div className="kv-row"><span className="k">Git 项目记录</span><span>添加本地仓库路径，每 5 分钟自动收集新提交</span></div>
-        <div className="kv-row"><span className="k">网站监听</span><span>HTTP / TCP / Ping 探测，异常弹系统通知、Webhook、邮件</span></div>
+        <div style={{ borderTop: '1px solid #f4f6fa' }}>
+          <Collapse
+            ghost
+            items={[{
+              key: 'features',
+              label: <span style={{ fontSize: 13, color: 'var(--text2)', padding: '0 4px' }}>功能说明</span>,
+              children: (
+                <div style={{ fontSize: 12.5, color: 'var(--text2)', lineHeight: 1.8, padding: '0 4px 8px' }}>
+                  <div>日报随手记：全局热键（默认 Ctrl+Alt+D）随时速记，支持主题与标签</div>
+                  <div>周边自动生成：基于记录汇总日报/周报，可选 LLM 润色、邮件推送</div>
+                  <div>Git 项目记录：添加本地仓库路径，每 5 分钟自动收集新提交</div>
+                  <div>网站监听：HTTP / TCP / Ping 探测，异常弹系统通知、Webhook、邮件</div>
+                </div>
+              ),
+            }]}
+          />
+        </div>
       </div>
     </div>
   );

@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite';
+import { resolve } from 'path';
 import react from '@vitejs/plugin-react';
 
 // 构建产物直接输出到 Python 服务的静态目录：
 //   npm run build  →  vigil/static/  →  python vigil.py 即可访问
-// 开发时：python vigil.py 起后端，npm run dev 起前端（已代理 /api 等请求）
+// 多页：主应用 index.html + 热键速记 quick.html
 export default defineConfig({
   plugins: [react()],
   base: '/static/',
@@ -11,6 +12,12 @@ export default defineConfig({
     outDir: '../vigil/static',
     emptyOutDir: true,
     chunkSizeWarningLimit: 2000,
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, 'index.html'),
+        quick: resolve(__dirname, 'quick.html'),
+      },
+    },
   },
   server: {
     port: 5173,

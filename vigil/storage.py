@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS report_projects (
     path       TEXT NOT NULL,
     active     INTEGER NOT NULL DEFAULT 1,
     last_sync  INTEGER NOT NULL DEFAULT 0,
+    author_filter TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -72,6 +73,7 @@ CREATE TABLE IF NOT EXISTS report_entries (
     tags       TEXT NOT NULL DEFAULT '',
     detail     TEXT NOT NULL DEFAULT '',
     ref        TEXT NOT NULL DEFAULT '',
+    author     TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entry_day ON report_entries (day);
@@ -91,6 +93,28 @@ CREATE TABLE IF NOT EXISTS reports (
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def normalize_author_filter(value) -> str:
+    """上传人过滤规范化：接受 str（逗号分隔）或 list，返回逗号连接串；空表示不过滤。"""
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple, set)):
+        parts = [str(v).strip() for v in value]
+    else:
+        parts = [p.strip() for p in str(value).split(",")]
+    seen, out = set(), []
+    for p in parts:
+        if p and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return ",".join(out)
+
+
+def parse_author_filter(value) -> list:
+    """author_filter 字符串 → 去重后的作者列表。"""
+    s = normalize_author_filter(value)
+    return s.split(",") if s else []
 
 
 # ---------- 数据目录标记（设置里更换数据文件夹后，重启时据此定位） ----------
@@ -131,8 +155,14 @@ class Storage:
 
     def _migrate(self):
         """轻量迁移：给老库补新列（IF NOT EXISTS 建表只对新建库生效）。"""
+        try:
+            self._db.execute(
+                "ALTER TABLE report_projects ADD COLUMN author_filter TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
         for col, ddl in (("title", "TEXT NOT NULL DEFAULT ''"),
-                         ("tags", "TEXT NOT NULL DEFAULT ''")):
+                         ("tags", "TEXT NOT NULL DEFAULT ''"),
+                         ("author", "TEXT NOT NULL DEFAULT ''")):
             try:
                 self._db.execute(f"ALTER TABLE report_entries ADD COLUMN {col} {ddl}")
             except sqlite3.OperationalError:
@@ -350,19 +380,22 @@ class Storage:
 
     # ---------- 日报：项目（本地 git 仓库） ----------
 
-    def add_report_project(self, name: str, path: str, active: bool = True) -> int:
+    def add_report_project(self, name: str, path: str, active: bool = True,
+                           author_filter=None) -> int:
         t = now_ms()
         with self._lock:
             cur = self._db.execute(
-                "INSERT INTO report_projects (name, path, active, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (name, path, 1 if active else 0, t, t))
+                "INSERT INTO report_projects (name, path, active, author_filter, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, path, 1 if active else 0,
+                 normalize_author_filter(author_filter), t, t))
             self._db.commit()
             return cur.lastrowid
 
     def _report_project_row(self, row) -> dict:
         return {"id": row["id"], "name": row["name"], "path": row["path"],
                 "active": bool(row["active"]), "last_sync": row["last_sync"],
+                "author_filter": row["author_filter"] or "",
                 "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
     def get_report_project(self, pid: int):
@@ -382,6 +415,8 @@ class Storage:
         for key in ("name", "path"):
             if key in fields:
                 allowed[key] = fields[key]
+        if "author_filter" in fields:
+            allowed["author_filter"] = normalize_author_filter(fields["author_filter"])
         if "active" in fields:
             allowed["active"] = 1 if fields["active"] else 0
         if "last_sync" in fields:
@@ -424,18 +459,36 @@ class Storage:
 
     def add_report_entry(self, day: str, content: str, source: str = "manual",
                          project_id=None, detail: str = "", ref: str = "",
-                         title: str = "", tags: str = ""):
+                         title: str = "", tags: str = "", author: str = ""):
         """插入一条日报条目。ref 非空时按 (project_id, ref) 去重，重复返回 None。"""
         with self._lock:
             try:
                 cur = self._db.execute(
-                    "INSERT INTO report_entries (day, project_id, source, title, content, tags, detail, ref, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (day, project_id, source, title, content, tags, detail, ref, now_ms()))
+                    "INSERT INTO report_entries (day, project_id, source, title, content, tags, detail, ref, author, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (day, project_id, source, title, content, tags, detail, ref,
+                     author or "", now_ms()))
                 self._db.commit()
                 return cur.lastrowid
             except sqlite3.IntegrityError:
                 return None
+
+    def backfill_entry_author(self, ref: str, author: str, project_id=None) -> bool:
+        """老数据缺作者时，同步遇到重复 ref 可回填 author。"""
+        if not ref or not author:
+            return False
+        with self._lock:
+            if project_id is None:
+                cur = self._db.execute(
+                    "UPDATE report_entries SET author = ? WHERE ref = ? AND (author = '' OR author IS NULL)",
+                    (author, ref))
+            else:
+                cur = self._db.execute(
+                    "UPDATE report_entries SET author = ? WHERE project_id = ? AND ref = ? "
+                    "AND (author = '' OR author IS NULL)",
+                    (author, project_id, ref))
+            self._db.commit()
+            return bool(cur.rowcount)
 
     def update_report_entry(self, eid: int, **fields):
         allowed = {}
@@ -460,8 +513,9 @@ class Storage:
 
     def report_entries(self, day: str = None, start_day: str = None, end_day: str = None,
                        source: str = None, project_id=None, q: str = None,
+                       author: str = None,
                        order: str = "asc", limit: int = None, offset: int = None):
-        """按日/区间/来源/项目/关键词查条目，附项目名。"""
+        """按日/区间/来源/项目/作者/关键词查条目，附项目名。"""
         sql = ("SELECT e.*, p.name AS project_name FROM report_entries e "
                "LEFT JOIN report_projects p ON p.id = e.project_id WHERE 1=1")
         args = []
@@ -480,10 +534,13 @@ class Storage:
         if project_id is not None:
             sql += " AND e.project_id = ?"
             args.append(project_id)
+        if author is not None and author != "":
+            sql += " AND e.author = ?"
+            args.append(author)
         if q:
-            sql += " AND (e.content LIKE ? OR e.title LIKE ?)"
+            sql += " AND (e.content LIKE ? OR e.title LIKE ? OR e.author LIKE ?)"
             like = f"%{q}%"
-            args += [like, like]
+            args += [like, like, like]
         sql += " ORDER BY e.day " + ("ASC" if order == "asc" else "DESC") + ", e.created_at " + \
             ("ASC" if order == "asc" else "DESC") + ", e.id " + ("ASC" if order == "asc" else "DESC")
         if limit is not None:
@@ -497,7 +554,8 @@ class Storage:
         return [dict(r) for r in rows]
 
     def count_report_entries(self, day: str = None, start_day: str = None, end_day: str = None,
-                             source: str = None, project_id=None, q: str = None) -> int:
+                             source: str = None, project_id=None, q: str = None,
+                             author: str = None) -> int:
         sql = "SELECT COUNT(*) AS n FROM report_entries WHERE 1=1"
         args = []
         if day is not None:
@@ -515,13 +573,26 @@ class Storage:
         if project_id is not None:
             sql += " AND project_id = ?"
             args.append(project_id)
+        if author is not None and author != "":
+            sql += " AND author = ?"
+            args.append(author)
         if q:
-            sql += " AND (content LIKE ? OR title LIKE ?)"
+            sql += " AND (content LIKE ? OR title LIKE ? OR author LIKE ?)"
             like = f"%{q}%"
-            args += [like, like]
+            args += [like, like, like]
         with self._lock:
             row = self._db.execute(sql, args).fetchone()
         return row["n"] if row else 0
+
+    def list_git_authors(self) -> list:
+        """已收集到的 git 作者（上传人）列表。"""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT author, COUNT(*) AS n FROM report_entries "
+                "WHERE source = 'git' AND author != '' "
+                "GROUP BY author ORDER BY n DESC, author ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def delete_report_entry(self, eid: int):
         with self._lock:

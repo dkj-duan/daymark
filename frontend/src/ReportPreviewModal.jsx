@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { App as AntApp, Button, Dropdown, Modal, Space } from 'antd';
 import { CopyOutlined, DownOutlined, FileTextOutlined, MailOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from './api.js';
+import { PageLoading } from './ui.jsx';
 
 /* Markdown 转纯文本（去标记符号，表格按列拼接），供"复制纯文本"用 */
 function mdToPlain(md) {
@@ -132,8 +133,7 @@ export default function ReportPreviewModal({ state, onClose }) {
         </Space>
       }
     >
-      {data ? <Markdown text={data.md} />
-        : <div style={{ padding: 60, textAlign: 'center', color: '#8fa0b8' }}>加载中…</div>}
+      {data ? <Markdown text={data.md} /> : <PageLoading minHeight={100} />}
     </Modal>
   );
 }

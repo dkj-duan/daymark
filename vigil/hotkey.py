@@ -83,12 +83,16 @@ _WIN_MODIFIERS = {"ctrl": 0x0002, "control": 0x0002, "alt": 0x0001,
                   "shift": 0x0004, "win": 0x0008, "super": 0x0008}
 _WIN_SPECIAL = {"space": 0x20, "enter": 0x0D, "return": 0x0D, "tab": 0x09,
                 "esc": 0x1B, "escape": 0x1B, "backspace": 0x08,
-                "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28}
+                "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
+                "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+                "insert": 0x2D, "delete": 0x2E,
+                "`": 0xC0, "-": 0xBD, "=": 0xBB, "[": 0xDB, "]": 0xDD,
+                "\\": 0xDC, ";": 0xBA, "'": 0xDE, ",": 0xBC, ".": 0xBE, "/": 0xBF}
 
 
 def _parse_combo(combo: str) -> tuple:
-    """"ctrl+alt+d" -> (modifiers, virtual_key)，无法解析返回 (0, 0)。"""
-    parts = [p.strip() for p in combo.replace(",", "+").split("+") if p.strip()]
+    """"ctrl+alt+d" / "f9" -> (modifiers, virtual_key)。单键允许 mods=0；失败返回 (0, 0)。"""
+    parts = [p.strip().lower() for p in combo.replace(",", "+").split("+") if p.strip()]
     if not parts:
         return 0, 0
     mods, key = 0, ""
@@ -108,7 +112,7 @@ def _parse_combo(combo: str) -> tuple:
         vk = 0x6F + n
     else:
         vk = _WIN_SPECIAL.get(key, 0)
-    if not mods or not vk:
+    if not vk:
         return 0, 0
     return mods, vk
 
@@ -130,7 +134,8 @@ class _WinHotkeyThread:
 
     @property
     def ok(self) -> bool:
-        return bool(self._mods and self._vk)
+        # 单键（mods=0）与组合键都合法
+        return bool(self._vk)
 
     def start(self) -> bool:
         if not self.ok:

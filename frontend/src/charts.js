@@ -1,5 +1,6 @@
 /* 手写 SVG 图表：sparkline / lineChart / beatStrip。
- * 直接操作传入的 DOM 容器绘制（React 里配合 ref 使用），零图表库依赖。 */
+ * 直接操作传入的 DOM 容器绘制（React 里配合 ref 使用），零图表库依赖。
+ * 主题相关颜色走 CSS class / var，黑夜模式无需重绘。 */
 const NS = 'http://www.w3.org/2000/svg';
 const COLOR = { up: '#16a34a', degraded: '#d97706', down: '#dc2626', pending: '#2563eb' };
 const LINE = '#2e90fa';
@@ -113,7 +114,7 @@ export function lineChart(container, points, opts = {}) {
   for (let i = 0; i <= 4; i++) {
     const v = yMax * i / 4, y = Y(v);
     svg.appendChild(el('line', {
-      x1: padL, x2: w - padR, y1: y, y2: y, stroke: 'rgba(16,24,40,.09)',
+      x1: padL, x2: w - padR, y1: y, y2: y, class: 'chart-grid',
       'stroke-width': 1, 'stroke-dasharray': i === 0 ? 'none' : '3 5',
     }));
     const lbl = el('text', { x: padL - 9, y: y + 3, 'text-anchor': 'end', class: 'axis' });
@@ -140,7 +141,7 @@ export function lineChart(container, points, opts = {}) {
       const x2 = X(points[Math.min(j, points.length - 1)].t);
       svg.appendChild(el('rect', {
         x: x1, y: padT, width: Math.max(x2 - x1, 2), height: h - padT - padB,
-        fill: 'rgba(220,38,38,.06)',
+        class: 'chart-fail-band',
       }));
       i = j;
     } else i++;
@@ -153,8 +154,8 @@ export function lineChart(container, points, opts = {}) {
   svg.appendChild(el('path', { d: `${lineD} L ${xy[xy.length - 1][0].toFixed(1)} ${h - padB} L ${xy[0][0].toFixed(1)} ${h - padB} Z`, fill: `url(#${id})` }));
   svg.appendChild(el('path', { d: lineD, fill: 'none', stroke: LINE, 'stroke-width': 2, 'stroke-linecap': 'round' }));
 
-  const guide = el('line', { y1: padT, y2: h - padB, stroke: 'rgba(16,24,40,.28)', 'stroke-dasharray': '3 4', visibility: 'hidden' });
-  const dot = el('circle', { r: 4.5, fill: LINE, stroke: '#ffffff', 'stroke-width': 2, visibility: 'hidden' });
+  const guide = el('line', { y1: padT, y2: h - padB, class: 'chart-guide', 'stroke-dasharray': '3 4', visibility: 'hidden' });
+  const dot = el('circle', { r: 4.5, fill: LINE, class: 'chart-dot-ring', 'stroke-width': 2, visibility: 'hidden' });
   svg.appendChild(guide);
   svg.appendChild(dot);
   const tip = document.createElement('div');
@@ -178,7 +179,7 @@ export function lineChart(container, points, opts = {}) {
     dot.setAttribute('visibility', 'visible');
     tip.style.display = 'block';
     tip.innerHTML = `${fmtFull(p.t)}<br>${p.s === 0
-      ? '<b style="color:#ef4444">失败</b>'
+      ? '<b class="tip-fail">失败</b>'
       : '<b>' + fmtLat(p.l) + '</b>'}${p.msg ? '<br>' + esc(p.msg).slice(0, 70) : ''}`;
     const tx = Math.min(Math.max(X(p.t) / w * rect.width + 14, 0), Math.max(rect.width - 180, 0));
     tip.style.left = tx + 'px';

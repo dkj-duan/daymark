@@ -69,6 +69,7 @@ class Api:
             ("POST", re.compile(r"^/api/settings$"), self.save_settings),
             ("POST", re.compile(r"^/api/notify/test$"), self.notify_test),
             ("GET", re.compile(r"^/api/report/entries$"), self.report_entries),
+            ("GET", re.compile(r"^/api/report/authors$"), self.report_authors),
             ("POST", re.compile(r"^/api/report/entries$"), self.report_add_entry),
             ("PUT", re.compile(r"^/api/report/entries/(\d+)$"), self.report_update_entry),
             ("DELETE", re.compile(r"^/api/report/entries/(\d+)$"), self.report_del_entry),
@@ -85,6 +86,8 @@ class Api:
             ("POST", re.compile(r"^/api/report/llm/test$"), self.llm_test),
             ("GET", re.compile(r"^/api/home$"), self.home),
             ("GET", re.compile(r"^/api/search$"), self.search),
+            ("GET", re.compile(r"^/api/ports$"), self.list_ports),
+            ("POST", re.compile(r"^/api/ports/kill$"), self.kill_port),
             ("GET", re.compile(r"^/api/data-dir$"), self.get_data_dir),
             ("POST", re.compile(r"^/api/data-dir/move$"), self.move_data_dir),
             ("POST", re.compile(r"^/api/app/restart$"), self.restart_app),
@@ -409,6 +412,15 @@ class Api:
         for k in ("hotkey_enabled", "email_enabled"):
             if k in r_in:
                 new[k] = bool(r_in[k])
+        if "hotkey" in r_in:
+            from .hotkey import _parse_combo
+            combo = str(r_in["hotkey"] or "").strip().lower()
+            if not combo:
+                combo = "ctrl+alt+d"
+            mods, vk = _parse_combo(combo)
+            if not vk:
+                raise ApiError(400, "热键格式无效，请重新录制（组合键或 F1-F24 等）")
+            new["hotkey"] = combo
         for k in ("daily_time", "weekly_time"):
             if k in r_in:
                 v = str(r_in[k] or "").strip()
@@ -467,6 +479,7 @@ class Api:
         end_day = (query.get("end_day") or [""])[0] or None
         source = (query.get("source") or [""])[0] or None
         project_id = (query.get("project_id") or [""])[0] or None
+        author = (query.get("author") or [""])[0] or None
         for name, v in (("day", day), ("start_day", start_day), ("end_day", end_day)):
             if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
                 raise ApiError(400, f"{name} 格式应为 YYYY-MM-DD")
@@ -474,13 +487,34 @@ class Api:
         page_size = _clamp_int((query.get("page_size") or [20])[0], 1, 200, 20)
         filt = dict(day=day, start_day=start_day, end_day=end_day, source=source,
                     project_id=int(project_id) if project_id else None,
-                    q=q or None)
+                    q=q or None, author=author)
         total = self.storage.count_report_entries(**filt)
         rows = self.storage.report_entries(
             order=(query.get("order") or ["desc"])[0],
             limit=page_size, offset=(page - 1) * page_size, **filt)
         return 200, {"entries": rows, "total": total, "page": page, "page_size": page_size,
                      "today": _dt.date.today().strftime("%Y-%m-%d")}
+
+    def report_authors(self, match, query, body):
+        """Git 上传人（作者）列表，供筛选下拉。
+
+        可选 path：合并该本地仓库的提交作者（添加项目时首次同步前也能选到人）。
+        """
+        authors = self.storage.list_git_authors()
+        path = (query.get("path") or [""])[0].strip().strip('"')
+        if path:
+            from .reports import list_repo_authors
+            repo_authors = list_repo_authors(path)
+            by_name = {a["author"]: dict(a) for a in authors}
+            for ra in repo_authors:
+                if ra["author"] in by_name:
+                    by_name[ra["author"]]["from_repo"] = True
+                else:
+                    by_name[ra["author"]] = ra
+            authors = sorted(
+                by_name.values(),
+                key=lambda x: (-int(x.get("n") or 0), x["author"]))
+        return 200, {"authors": authors}
 
     def report_add_entry(self, match, query, body):
         content = str(body.get("content") or "").strip()
@@ -542,8 +576,11 @@ class Api:
         if not os.path.exists(os.path.join(path, ".git")):
             raise ApiError(400, "该目录不是 git 仓库（未找到 .git）")
         name = str(body.get("name") or "").strip() or os.path.basename(path) or path
-        pid = self.storage.add_report_project(name, path,
-                                              active=bool(body.get("active", True)))
+        from .storage import normalize_author_filter
+        author_filter = normalize_author_filter(body.get("author_filter"))
+        pid = self.storage.add_report_project(
+            name, path, active=bool(body.get("active", True)),
+            author_filter=author_filter)
         return 200, {"project": self.storage.get_report_project(pid)}
 
     def report_update_project(self, match, query, body):
@@ -557,6 +594,9 @@ class Api:
             fields["path"] = str(body["path"] or "").strip().strip('"')
         if "active" in body:
             fields["active"] = bool(body["active"])
+        if "author_filter" in body:
+            from .storage import normalize_author_filter
+            fields["author_filter"] = normalize_author_filter(body.get("author_filter"))
         if fields.get("name") is None and "name" in fields:
             fields.pop("name")
         self.storage.update_report_project(pid, **fields)
@@ -680,13 +720,23 @@ class Api:
 
         recent = []
         for e in self.storage.report_entries(order="desc", limit=4):
-            recent.append({
-                "type": "git" if e["source"] == "git" else "entry",
-                "title": e["title"] or e["content"],
-                "sub": e.get("project_name") or ("日报随手记" if e["source"] == "manual" else "Git 提交"),
-                "time": e["created_at"],
-                "day": e["day"],
-            })
+            if e["source"] == "git":
+                # title 字段存的是仓库名，content 才是提交信息
+                recent.append({
+                    "type": "git",
+                    "title": (e["content"] or "Git 提交")[:80],
+                    "sub": e.get("project_name") or e["title"] or "Git",
+                    "time": e["created_at"],
+                    "day": e["day"],
+                })
+            else:
+                recent.append({
+                    "type": "entry",
+                    "title": e["title"] or e["content"],
+                    "sub": "日报随手记",
+                    "time": e["created_at"],
+                    "day": e["day"],
+                })
         for i in self.storage.incidents(limit=3):
             recent.append({
                 "type": "incident",
@@ -713,7 +763,59 @@ class Api:
                     if q.lower() in p["name"].lower() or q.lower() in p["path"].lower()][:5]
         monitors = [m for m in self.storage.list_monitors()
                     if q.lower() in m["name"].lower() or q.lower() in m["target"].lower()][:5]
-        return 200, {"entries": entries, "projects": projects, "monitors": monitors}
+        ports = self._search_ports(q)
+        return 200, {"entries": entries, "projects": projects,
+                     "monitors": monitors, "ports": ports}
+
+    @staticmethod
+    def _search_ports(q: str) -> list:
+        """本机 LISTEN 端口搜索（带缓存，避免每次击键跑 netstat）。"""
+        try:
+            from .ports import list_listening_ports
+        except Exception:
+            return []
+        s = q.strip().lower()
+        if not s:
+            return []
+        out = []
+        try:
+            for r in list_listening_ports(force=False):
+                hay = " ".join(str(x) for x in (
+                    r.get("port"), r.get("addr"), r.get("pid"),
+                    r.get("process") or "", r.get("name") or "",
+                )).lower()
+                if s in hay:
+                    out.append({**r, "kind": "port"})
+                if len(out) >= 6:
+                    break
+        except Exception:
+            return []
+        return out
+
+    def list_ports(self, match, query, body):
+        force = str((query.get("force") or ["0"])[0]).lower() in ("1", "true", "yes")
+        try:
+            from .ports import list_listening_ports
+            rows = list_listening_ports(force=force)
+        except Exception as e:
+            raise ApiError(500, f"扫描端口失败：{e}")
+        return 200, {"ports": rows, "count": len(rows)}
+
+    def kill_port(self, match, query, body):
+        try:
+            pid = int(body.get("pid") or 0)
+        except (TypeError, ValueError):
+            raise ApiError(400, "缺少有效 pid")
+        if pid <= 0:
+            raise ApiError(400, "pid 必须为正整数")
+        try:
+            from .ports import kill_listening_process
+            result = kill_listening_process(pid)
+        except ValueError as e:
+            raise ApiError(400, str(e))
+        except Exception as e:
+            raise ApiError(500, f"关闭端口失败：{e}")
+        return 200, result
 
     # ---------- 数据目录迁移 / 应用重启 ----------
 

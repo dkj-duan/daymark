@@ -1,0 +1,55 @@
+"""关闭端口：中文 taskkill 成功文案不应报错。"""
+import os
+import sys
+import threading
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil.api import Api, ApiError
+from vigil.notify import Notifier
+from vigil.scheduler import Scheduler
+from vigil.storage import Storage
+from vigil.ports import list_listening_ports
+
+
+class KillPortApiTest(unittest.TestCase):
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.notifier = Notifier(self.storage)
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+        self.api = Api(self.storage, self.scheduler, self.notifier, self_port=8686)
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def test_list_ports_endpoint(self):
+        st, data = self.api.handle("GET", "/api/ports", {"force": ["1"]}, {})
+        self.assertEqual(st, 200)
+        self.assertIn("ports", data)
+        self.assertIsInstance(data["ports"], list)
+
+    def test_kill_invalid_pid(self):
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("POST", "/api/ports/kill", {}, {"pid": 0})
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_kill_unknown_pid_not_listen(self):
+        # 不存在于 LISTEN 的 pid：应 400 或 ok 已退出，不抛 500 假失败
+        try:
+            st, data = self.api.handle("POST", "/api/ports/kill", {}, {"pid": 999999999})
+            self.assertEqual(st, 200)
+            self.assertTrue(data.get("ok"))
+        except ApiError as e:
+            self.assertIn(e.status, (400, 500))
+            # 若 500，消息不应像中文成功文案
+            self.assertNotIn("成功", e.message)
+
+    def test_scan_has_rows_on_dev_machine(self):
+        rows = list_listening_ports(force=True)
+        self.assertIsInstance(rows, list)
+
+
+if __name__ == "__main__":
+    unittest.main()

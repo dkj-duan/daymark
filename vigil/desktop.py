@@ -283,7 +283,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                     except Exception:
                         self._win = None
                 self._win = wv.create_window(
-                    "Vigil 速记", self._url, width=460, height=520,
+                    "日报助手 · 速记", self._url, width=480, height=560,
                     resizable=False, on_top=True, js_api=_JsApi())
 
                 def _closed():

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { App as AntApp, Button, DatePicker, Empty, Modal, Popconfirm, Space, Tooltip } from 'antd';
+import { App as AntApp, Button, DatePicker, Modal, Popconfirm, Space, Tooltip } from 'antd';
 import { DeleteOutlined, EditOutlined, FileTextOutlined, PlusOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import EntryModal from '../EntryModal.jsx';
+import { PageLoading, PageEmpty } from '../ui.jsx';
 
 /* 贴纸配色与微倾斜（按条目 id 伪随机分配，视觉自然） */
 const NOTE_COLORS = ['#fff9c4', '#e8f4fd', '#fde8ef', '#e6f7e9', '#f1ecfd', '#fff2e3'];
@@ -40,7 +41,7 @@ export default function DailyPage({ initialDay }) {
 
   const noteCard = (e, i) => {
     const isGit = e.source === 'git';
-    const color = isGit ? '#eef1f6' : NOTE_COLORS[(e.id || i) % NOTE_COLORS.length];
+    const color = isGit ? 'var(--surface-3)' : NOTE_COLORS[(e.id || i) % NOTE_COLORS.length];
     const rot = NOTE_ROTS[(e.id || i) % NOTE_ROTS.length];
     return (
       <div
@@ -85,9 +86,9 @@ export default function DailyPage({ initialDay }) {
       </div>
 
       {entries === null ? (
-        <div style={{ padding: 80, textAlign: 'center', color: '#8fa0b8' }}>加载中…</div>
+        <PageLoading minHeight={160} />
       ) : entries.length === 0 ? (
-        <Empty style={{ padding: '90px 0' }} description="这一天还没有记录，快随手记一条吧" />
+        <PageEmpty description="这一天还没有记录，快随手记一条吧" minHeight={70} />
       ) : (
         <div className="entry-list notes">
           {manual.length > 0 && <div className="entry-day-head">我的记录（{manual.length}）</div>}
@@ -117,8 +118,8 @@ export default function DailyPage({ initialDay }) {
             <Space size={8} wrap style={{ marginBottom: 12 }}>
               <Button size="small" style={{ color: 'var(--primary)', borderColor: '#c9d8f5' }}>{detail.day}</Button>
               {detail.source === 'git'
-                ? <span className="e-tag" style={{ padding: '2px 10px', background: '#eef1f6', borderRadius: 99 }}>Git · {detail.project_name || '已删除项目'}</span>
-                : (detail.tags || '').split(',').filter(Boolean).map((t) => <span key={t} className="e-tag" style={{ padding: '2px 10px', background: '#fff9c4', borderRadius: 99 }}>#{t}</span>)}
+                ? <span className="e-tag" style={{ padding: '2px 10px', background: 'var(--surface-3)', borderRadius: 99 }}>Git · {detail.project_name || '已删除项目'}</span>
+                : (detail.tags || '').split(',').filter(Boolean).map((t) => <span key={t} className="e-tag" style={{ padding: '2px 10px', background: 'var(--orange-bg)', borderRadius: 99 }}>#{t}</span>)}
             </Space>
             <div style={{ fontSize: 13.5, lineHeight: 1.8, whiteSpace: 'pre-wrap', color: 'var(--text2)' }}>
               {detail.content}

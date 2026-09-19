@@ -1,5 +1,20 @@
 /* 格式化与颜色工具 */
 
+export function getStoredTheme() {
+  try {
+    return localStorage.getItem('vigil_theme') === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+export function applyTheme(theme) {
+  const t = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('vigil_theme', t); } catch { /* ignore */ }
+  return t;
+}
+
 export function fmtLatency(l) {
   if (l == null) return '—';
   return l >= 10000 ? (l / 1000).toFixed(1) + ' s' : Math.round(l) + ' ms';

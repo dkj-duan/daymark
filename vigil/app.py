@@ -27,73 +27,45 @@ BADGE_TEXT = {"up": ("UP", "#16a34a"), "degraded": ("SLOW", "#d97706"),
 
 
 def quick_page_html() -> str:
-    """全局热键召唤的速记小窗页面（桌面端 pywebview 加载；保存走 js_api 免鉴权）。"""
-    return """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>Vigil 速记</title>
+    """全局热键速记页：优先后端构建产物 static/quick.html（Ant Design）。"""
+    path = os.path.join(STATIC_DIR, "quick.html")
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            log.warning("读取 quick.html 失败，回退内联页")
+    return _FALLBACK_QUICK_HTML
+
+
+# 构建产物缺失时的兜底（仍可用，样式从简）
+_FALLBACK_QUICK_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>日报助手 · 速记</title>
 <style>
-  html, body { height: 100%; }
-  body { margin: 0; font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-         background: #f6f8fb; overflow: hidden; user-select: none; }
-  .app { display: flex; flex-direction: column; height: 100vh; }
-  header { flex: none; background: linear-gradient(135deg, #3b82f6, #2563eb); color: #fff;
-           padding: 12px 18px; display: flex; align-items: center; gap: 9px;
-           box-shadow: 0 2px 10px rgba(37, 99, 235, .25); }
-  header .logo { width: 26px; height: 26px; border-radius: 8px; background: rgba(255, 255, 255, .22);
-                 display: grid; place-items: center; font-size: 13px; }
-  header b { font-size: 14px; letter-spacing: .5px; }
-  header .sub { font-size: 10.5px; opacity: .82; margin-left: auto; }
-  .body { flex: 1; min-height: 0; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
-  .fld { width: 100%; border: 1px solid #e3e9f2; outline: none; background: #fff;
-         font-family: inherit; font-size: 13px; color: #1d2129; border-radius: 9px;
-         padding: 9px 12px; transition: border-color .15s, box-shadow .15s; user-select: text; }
-  .fld:focus { border-color: #93b4f5; box-shadow: 0 0 0 3px rgba(37, 99, 235, .10); }
-  textarea.fld { flex: 1; min-height: 0; resize: none; font-size: 13.5px; line-height: 1.7; }
-  .tags { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-  .tags .tl { font-size: 11.5px; color: #86909c; margin-right: 2px; }
-  .chip { font-size: 11.5px; padding: 3px 12px; border-radius: 99px; cursor: pointer;
-          background: #fff; border: 1px solid #e3e9f2; color: #4e5969; user-select: none;
-          transition: all .12s; }
-  .chip:hover { border-color: #93b4f5; }
-  .chip.on { background: #eef4ff; border-color: #2563eb; color: #2563eb; font-weight: 600; }
-  footer { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 18px 14px; }
-  .count { font-size: 11px; color: #86909c; margin-right: auto; font-variant-numeric: tabular-nums; }
-  .done { font-size: 12px; color: #16a34a; font-weight: 600; display: none; }
-  .hint { font-size: 11px; color: #9aa5b5; }
-  button { border: none; cursor: pointer; color: #fff; font-family: inherit;
-           background: linear-gradient(135deg, #3b82f6, #2563eb); font-size: 13px;
-           font-weight: 600; padding: 8px 26px; border-radius: 9px; }
-  button:disabled { opacity: .5; cursor: default; }
+  html, body { height: 100%; margin: 0; }
+  body { font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: #f4f6fb; color: #1d2129; overflow: hidden; }
+  .app { height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 14px 16px; background: #fff; border-bottom: 1px solid #e8ecf4; font-weight: 700; }
+  .body { flex: 1; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  input, textarea { font: inherit; border: 1px solid #e8ecf4; border-radius: 10px; padding: 9px 12px; outline: none; }
+  input:focus, textarea:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+  textarea { flex: 1; resize: none; }
+  footer { padding: 12px 16px; display: flex; justify-content: space-between; background: #fff; border-top: 1px solid #e8ecf4; }
+  button { background: #2563eb; color: #fff; border: none; border-radius: 9px; padding: 8px 22px; font-weight: 600; cursor: pointer; }
 </style></head><body><div class="app">
-  <header><span class="logo">📝</span><b>速记</b><span class="sub">记录每一天的成长</span></header>
+  <header>速记</header>
   <div class="body">
-    <input id="title" class="fld" maxlength="100" placeholder="今天的工作主题（可留空）" />
-    <textarea id="t" class="fld" maxlength="2000"
-      placeholder="今天做了什么？记下来…"></textarea>
-    <div class="tags" id="tags">
-      <span class="tl">标签</span>
-      <span class="chip">#开发</span><span class="chip">#需求</span><span class="chip">#bug</span>
-      <span class="chip">#优化</span><span class="chip">#其他</span>
-    </div>
+    <input id="title" maxlength="100" placeholder="今天的工作主题（可留空）" />
+    <textarea id="t" maxlength="2000" placeholder="今天做了什么？记下来…"></textarea>
   </div>
-  <footer>
-    <span class="count" id="c">0/2000</span>
-    <span class="done" id="d">✓ 已记录</span>
-    <span class="hint">Ctrl+Enter 保存 · Esc 关闭</span>
-    <button id="s">保存</button>
-  </footer>
+  <footer><span>Ctrl+Enter 保存 · Esc 关闭</span><button id="s">保存</button></footer>
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-const title = $('title'), t = $('t'), c = $('c'), s = $('s'), d = $('d');
-t.addEventListener('input', () => { c.textContent = t.value.length + '/2000'; });
-document.querySelectorAll('.chip').forEach((chip) => {
-  chip.addEventListener('click', () => chip.classList.toggle('on'));
-});
-const pickedTags = () =>
-  [...document.querySelectorAll('.chip.on')].map((el) => el.textContent.slice(1)).join(',');
+const title = $('title'), t = $('t'), s = $('s');
 function closeWin() {
-  if (window.pywebview && window.pywebview.api && window.pywebview.api.close_quick)
-    window.pywebview.api.close_quick();
+  if (window.pywebview?.api?.close_quick) window.pywebview.api.close_quick();
   else window.close();
 }
 async function save() {
@@ -101,30 +73,24 @@ async function save() {
   if (!content) { t.focus(); return; }
   s.disabled = true;
   try {
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.save_quick) {
-      const ok = await window.pywebview.api.save_quick(title.value.trim(), content, pickedTags());
-      if (!ok) { s.disabled = false; t.focus(); return; }
+    if (window.pywebview?.api?.save_quick) {
+      await window.pywebview.api.save_quick(title.value.trim(), content, '');
     } else {
       const res = await fetch('/api/report/entries', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: title.value.trim(), content, tags: pickedTags().split(',').filter(Boolean) }) });
-      if (!res.ok) throw new Error('http ' + res.status);
+        body: JSON.stringify({ title: title.value.trim(), content, tags: [] }) });
+      if (!res.ok) throw new Error('http');
     }
-    d.style.display = 'inline';
-    title.value = ''; t.value = ''; c.textContent = '0/2000';
-    document.querySelectorAll('.chip.on').forEach((el) => el.classList.remove('on'));
-    setTimeout(closeWin, 600);
-  } catch (e) { alert('保存失败，请重试'); }
+    setTimeout(closeWin, 400);
+  } catch (e) { alert('保存失败'); }
   s.disabled = false;
-  t.focus();
 }
-s.addEventListener('click', save);
+s.onclick = save;
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.key === 'Enter') save();
   if (e.key === 'Escape') closeWin();
 });
-window.addEventListener('pywebviewready', () => title.focus());
-setTimeout(() => title.focus(), 300);
+setTimeout(() => title.focus(), 200);
 </script></body></html>"""
 
 
