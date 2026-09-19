@@ -5,7 +5,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { fmtLatency, fmtAgo, STATE_TEXT } from '../util.js';
-import { PageLoading, PageEmpty, PageError, FreshAt } from '../ui.jsx';
+import { PageLoading, PageEmpty, PageError, FreshAt, BackToTop } from '../ui.jsx';
 import MonitorFormModal from '../MonitorFormModal.jsx';
 
 const SITE_HUES = [230, 20, 160, 260, 190, 320, 45, 110];
@@ -211,6 +211,7 @@ export default function SitesPage({ go }) {
           })}
         </div>
       </div>
+      <BackToTop containerRef={listRef} />
 
       <MonitorFormModal
         open={formOpen}

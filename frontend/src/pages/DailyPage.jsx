@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, DatePicker, Modal, Popconfirm, Space, Tooltip } from 'antd';
 import { DeleteOutlined, EditOutlined, FileTextOutlined, PlusOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import EntryModal from '../EntryModal.jsx';
-import { PageLoading, PageEmpty } from '../ui.jsx';
+import { PageLoading, PageEmpty, BackToTop } from '../ui.jsx';
 
 /* 贴纸配色与微倾斜（按条目 id 伪随机分配，视觉自然） */
 const NOTE_COLORS = ['#fff9c4', '#e8f4fd', '#fde8ef', '#e6f7e9', '#f1ecfd', '#fff2e3'];
@@ -16,6 +16,7 @@ export default function DailyPage({ initialDay }) {
   const [entries, setEntries] = useState(null);
   const [modal, setModal] = useState(null);   // EntryModal state
   const [detail, setDetail] = useState(null); // 查看详情的条目
+  const listRef = useRef(null);
 
   const load = useCallback(async () => {
     try {
@@ -77,7 +78,7 @@ export default function DailyPage({ initialDay }) {
   const git = (entries ?? []).filter((e) => e.source === 'git');
 
   return (
-    <div className="page-screen" style={{ maxWidth: 980, margin: '0 auto' }}>
+    <div className="page-screen has-back-top" style={{ maxWidth: 980, margin: '0 auto' }}>
       <div className="fit-none" style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '10px 0 14px' }}>
         <span className="page-title" style={{ margin: 0 }}>日报<span className="sub">快速记录今天的工作与思考</span></span>
         <span style={{ flex: 1 }} />
@@ -90,13 +91,15 @@ export default function DailyPage({ initialDay }) {
       ) : entries.length === 0 ? (
         <PageEmpty description="这一天还没有记录，快随手记一条吧" minHeight={70} />
       ) : (
-        <div className="entry-list notes">
+        <div className="entry-list notes" ref={listRef}>
           {manual.length > 0 && <div className="entry-day-head">我的记录（{manual.length}）</div>}
           {manual.map(noteCard)}
           {git.length > 0 && <div className="entry-day-head">Git 提交（{git.length}）</div>}
           {git.map(noteCard)}
         </div>
       )}
+
+      <BackToTop containerRef={listRef} />
 
       <EntryModal state={modal} onClose={() => setModal(null)} onSaved={load} />
 

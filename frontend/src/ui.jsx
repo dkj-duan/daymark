@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Empty, Spin } from 'antd';
+import { ArrowUpOutlined } from '@ant-design/icons';
 
 /* 统一的加载 / 空态 / 错误提示，避免各页硬编码颜色与文案 */
 export function PageLoading({ text = '加载中…', minHeight = 120 }) {
@@ -29,6 +30,71 @@ export function PageError({ description = '加载失败，请稍后重试', onRe
         <button type="button" className="link-btn" onClick={onRetry}>重试</button>
       )}
     </div>
+  );
+}
+
+/* 返回顶部：绑定可滚动容器（缺省 .app-content），滚过阈值后浮出 */
+export function BackToTop({ containerRef, threshold = 280, label = '返回顶部' }) {
+  const [visible, setVisible] = useState(false);
+
+  const getTarget = useCallback(() => {
+    if (containerRef?.current) return containerRef.current;
+    return document.querySelector('.app-content') || document.scrollingElement || null;
+  }, [containerRef]);
+
+  const toTop = useCallback(() => {
+    const el = getTarget();
+    if (!el) return;
+    if (el.scrollTo) el.scrollTo({ top: 0, behavior: 'smooth' });
+    else el.scrollTop = 0;
+  }, [getTarget]);
+
+  useEffect(() => {
+    let bound = null;
+    const onScroll = () => {
+      if (bound) setVisible((bound.scrollTop || 0) > threshold);
+    };
+    const tryBind = () => {
+      const next = getTarget();
+      if (next === bound) return !!next;
+      if (bound) bound.removeEventListener('scroll', onScroll);
+      bound = next;
+      if (!bound) return false;
+      bound.addEventListener('scroll', onScroll, { passive: true });
+      onScroll();
+      return true;
+    };
+
+    if (tryBind()) {
+      return () => {
+        if (bound) bound.removeEventListener('scroll', onScroll);
+      };
+    }
+
+    // 列表可能晚于挂载渲染
+    const poll = setInterval(() => {
+      if (tryBind()) clearInterval(poll);
+    }, 200);
+    const stop = setTimeout(() => clearInterval(poll), 8000);
+    return () => {
+      clearInterval(poll);
+      clearTimeout(stop);
+      if (bound) bound.removeEventListener('scroll', onScroll);
+    };
+  }, [getTarget, threshold]);
+
+  if (!visible) return null;
+
+  return (
+    <button
+      type="button"
+      className={`back-to-top${containerRef ? '' : ' fixed'}`}
+      onClick={toTop}
+      aria-label={label}
+      title={label}
+    >
+      <ArrowUpOutlined />
+    </button>
   );
 }
 

@@ -5,7 +5,7 @@ import {
   SearchOutlined, StopOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
-import { PageLoading, PageError, FreshAt } from '../ui.jsx';
+import { PageLoading, PageError, FreshAt, BackToTop } from '../ui.jsx';
 
 /** 行唯一键：同一 PID 可监听多个地址/端口，必须按 地址+端口+PID 选中 */
 function rowKey(r) {
@@ -303,6 +303,7 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
               </div>
             )}
           </div>
+          <BackToTop containerRef={listRef} />
         </section>
 
         <aside className="ports-inspector card" aria-label="监听详情">

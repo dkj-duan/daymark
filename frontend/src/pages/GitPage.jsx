@@ -10,7 +10,7 @@ import {
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { fmtAgo } from '../util.js';
-import { PageLoading, PageEmpty, PageError } from '../ui.jsx';
+import { PageLoading, PageEmpty, PageError, BackToTop } from '../ui.jsx';
 import { useInfiniteScroll } from '../hooks.js';
 
 const PAGE_SIZE = 40;
@@ -719,6 +719,7 @@ export default function GitPage({ initialQ }) {
             </>
           )}
         </div>
+        <BackToTop containerRef={listRef} />
       </div>
     </div>
   );
