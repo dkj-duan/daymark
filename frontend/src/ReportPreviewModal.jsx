@@ -1,7 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { App as AntApp, Button, Modal, Space } from 'antd';
-import { CopyOutlined, FileTextOutlined, MailOutlined, ReloadOutlined } from '@ant-design/icons';
+import { App as AntApp, Button, Dropdown, Modal, Space } from 'antd';
+import { CopyOutlined, DownOutlined, FileTextOutlined, MailOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from './api.js';
+
+/* Markdown 转纯文本（去标记符号，表格按列拼接），供"复制纯文本"用 */
+function mdToPlain(md) {
+  return String(md || '').split('\n').map((line) => {
+    let s = line.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim();
+    if (s.startsWith('|') && s.endsWith('|')) {
+      const cells = s.slice(1, -1).split('|').map((c) => c.trim());
+      if (cells.every((c) => /^:?-{3,}:?$/.test(c))) return '';
+      return cells.join(' | ');
+    }
+    if (s.startsWith('- ')) return '• ' + s.slice(2);
+    if (s.startsWith('> ')) return s.slice(2);
+    return s.replace(/^#{1,6}\s*/, '');
+  }).filter((l) => l !== '').join('\n');
+}
 
 /* 极简 Markdown 渲染（标题/列表/表格/粗体/行内码） */
 export function Markdown({ text }) {
@@ -74,10 +89,11 @@ export default function ReportPreviewModal({ state, onClose }) {
     setBusy(false);
   };
 
-  const doCopy = async () => {
+  const doCopy = async (fmt = 'md') => {
+    if (!data?.md) return;
     try {
-      await navigator.clipboard.writeText(data?.md || '');
-      message.success('已复制到剪贴板');
+      await navigator.clipboard.writeText(fmt === 'plain' ? mdToPlain(data.md) : data.md);
+      message.success(fmt === 'plain' ? '已复制纯文本' : '已复制 Markdown');
     } catch { message.error('复制失败'); }
   };
 
@@ -98,7 +114,17 @@ export default function ReportPreviewModal({ state, onClose }) {
       footer={
         <Space>
           <Button icon={<ReloadOutlined />} onClick={load}>刷新</Button>
-          <Button icon={<CopyOutlined />} onClick={doCopy} disabled={!data}>复制 Markdown</Button>
+          <Dropdown.Button
+            icon={<DownOutlined />}
+            onClick={() => doCopy('md')}
+            disabled={!data}
+            menu={{
+              items: [{ key: 'plain', label: '复制纯文本' }, { key: 'md', label: '复制 Markdown' }],
+              onClick: ({ key }) => doCopy(key),
+            }}
+          >
+            <CopyOutlined /> 复制
+          </Dropdown.Button>
           <Button icon={<MailOutlined />} onClick={doSend} loading={busy}>邮件发送</Button>
           <Button type="primary" icon={<FileTextOutlined />} onClick={doGenerate} loading={busy}>
             {data?.exists ? '重新生成' : '生成保存'}

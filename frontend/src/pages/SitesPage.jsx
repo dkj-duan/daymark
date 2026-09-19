@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { App as AntApp, Button, Popconfirm, Table, Tag, Tooltip } from 'antd';
-import { GlobalOutlined, PlusOutlined } from '@ant-design/icons';
+import { App as AntApp, Button, Empty, Popconfirm, Tooltip } from 'antd';
+import {
+  GlobalOutlined, PauseCircleOutlined, PlayCircleOutlined, PlusOutlined,
+} from '@ant-design/icons';
 import { api } from '../api.js';
 import { fmtLatency, fmtAgo, STATE_TEXT } from '../util.js';
 import MonitorDrawer from '../MonitorDrawer.jsx';
@@ -9,7 +11,7 @@ import MonitorFormModal from '../MonitorFormModal.jsx';
 const SITE_HUES = [230, 20, 160, 260, 190, 320, 45, 110];
 const STATE_COLOR = { up: 'var(--green)', degraded: 'var(--orange)', down: 'var(--red)', paused: 'var(--text3)', pending: 'var(--primary)' };
 
-/* 网站监听：状态瓷片 + 站点表格 + 详情抽屉/编辑 */
+/* 网站监听：状态瓷片 + 站点行列表 + 详情抽屉/编辑 */
 export default function SitesPage({ monitorId, go }) {
   const { message } = AntApp.useApp();
   const [monitors, setMonitors] = useState(null);
@@ -30,7 +32,6 @@ export default function SitesPage({ monitorId, go }) {
     return () => clearInterval(t);
   }, [load]);
 
-  /* hash #/m/<id> 打开详情抽屉 */
   useEffect(() => {
     if (monitorId) setDetailId(monitorId);
   }, [monitorId]);
@@ -65,14 +66,14 @@ export default function SitesPage({ monitorId, go }) {
   });
 
   return (
-    <div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '10px 0 16px' }}>
+    <div className="page-screen">
+      <div className="fit-none" style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '10px 0 14px' }}>
         <span className="page-title" style={{ margin: 0 }}>网站监听<span className="sub">监控网站状态与异常</span></span>
         <span style={{ flex: 1 }} />
         <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); setFormOpen(true); }}>添加网站</Button>
       </div>
 
-      <div className="stat-row">
+      <div className="stat-row fit-none">
         <div className="card stat-cell">
           <span className="sc-ico ico-green"><GlobalOutlined /></span>
           <div><b>{counts.up}</b><span>正常</span></div>
@@ -87,63 +88,48 @@ export default function SitesPage({ monitorId, go }) {
         </div>
       </div>
 
-      <div className="card">
-        <Table
-          rowKey="id" size="middle"
-          loading={monitors === null}
-          dataSource={monitors ?? []}
-          pagination={monitors?.length > 10 ? { pageSize: 10 } : false}
-          onRow={(m) => ({ onClick: () => setDetailId(m.id), style: { cursor: 'pointer' } })}
-          columns={[
-            {
-              title: '网站名称', dataIndex: 'name',
-              render: (name, m) => (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-                  <span className="s-logo" style={{
-                    width: 30, height: 30, borderRadius: 8, display: 'grid', placeItems: 'center',
-                    color: '#fff', fontWeight: 700, fontSize: 12,
-                    background: `hsl(${SITE_HUES[m.id % SITE_HUES.length]} 70% 52%)`,
-                  }}>{(name || '?')[0].toUpperCase()}</span>
-                  <b style={{ fontWeight: 600 }}>{name}</b>
-                  {!m.active && <Tag>已暂停</Tag>}
-                </span>
-              ),
-            },
-            {
-              title: '地址', dataIndex: 'target', ellipsis: true,
-              render: (t) => <span style={{ color: 'var(--text3)', fontSize: 12.5 }}>{t}</span>,
-            },
-            {
-              title: '状态', dataIndex: 'state', width: 110,
-              render: (s) => <span className="state-cell" style={{ color: STATE_COLOR[s] }}>
-                <span className={`dot ${s}`} />{STATE_TEXT[s] || s}
-              </span>,
-            },
-            {
-              title: '响应时间', dataIndex: 'latency', width: 100, align: 'right',
-              render: (l, m) => <span style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--text2)' }}>
-                {m.state === 'down' ? '-' : fmtLatency(l)}
-              </span>,
-            },
-            {
-              title: '最近检查', dataIndex: 'last_check', width: 110, align: 'right',
-              render: (ms) => <span style={{ color: 'var(--text3)', fontSize: 12 }}>{ms ? fmtAgo(ms) : '未检查'}</span>,
-            },
-            {
-              title: '操作', width: 170,
-              render: (_, m) => (
-                <span onClick={(e) => e.stopPropagation()}>
-                  <Button type="link" size="small" onClick={() => setDetailId(m.id)}>详情</Button>
-                  <Button type="link" size="small" onClick={() => { setEditing(m); setFormOpen(true); }}>编辑</Button>
-                  <Button type="link" size="small" onClick={() => togglePause(m)}>{m.active ? '暂停' : '恢复'}</Button>
-                  <Popconfirm title={`删除「${m.name}」？`} onConfirm={() => del(m)}>
-                    <Button type="link" size="small" danger>删除</Button>
-                  </Popconfirm>
-                </span>
-              ),
-            },
-          ]}
-        />
+      <div className="card site-big-list">
+        {monitors === null ? (
+          <div style={{ padding: 60, textAlign: 'center', color: '#8fa0b8' }}>加载中…</div>
+        ) : monitors.length === 0 ? (
+          <Empty style={{ padding: '70px 0' }} description="还没有监听的网站，点右上角「添加网站」开始" />
+        ) : monitors.map((m) => {
+          const hue = SITE_HUES[m.id % SITE_HUES.length];
+          return (
+            <div key={m.id} className="site-big-row" onClick={() => setDetailId(m.id)}>
+              <span className="s-logo" style={{ background: `hsl(${hue} 70% 52%)` }}>
+                {(m.name || '?')[0].toUpperCase()}
+              </span>
+              <div className="s-info">
+                <div className="s-name">
+                  {m.name}
+                  <span className="m-type">{m.type.toUpperCase()}</span>
+                </div>
+                <div className="s-url" title={m.target}>{m.target}</div>
+              </div>
+              <span className="s-state" style={{ color: STATE_COLOR[m.state] }}>
+                <span className={`dot ${m.state}`} />
+                {STATE_TEXT[m.state] || m.state}
+              </span>
+              <span className="s-lat">
+                {m.state === 'down' ? '—' : fmtLatency(m.latency)}
+              </span>
+              <span className="s-check">{m.last_check ? fmtAgo(m.last_check) : '未检查'}</span>
+              <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+                <Button type="text" size="small" onClick={() => setDetailId(m.id)}>详情</Button>
+                <Tooltip title={m.active ? '暂停' : '恢复'}>
+                  <Button type="text" size="small"
+                    icon={m.active ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+                    onClick={() => togglePause(m)} />
+                </Tooltip>
+                <Button type="text" size="small" onClick={() => { setEditing(m); setFormOpen(true); }}>编辑</Button>
+                <Popconfirm title={`删除「${m.name}」？`} onConfirm={() => del(m)}>
+                  <Button type="text" size="small" danger>删除</Button>
+                </Popconfirm>
+              </span>
+            </div>
+          );
+        })}
       </div>
 
       <MonitorDrawer

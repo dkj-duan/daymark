@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { App as AntApp, Button, Empty, Tag } from 'antd';
-import { FileTextOutlined, ReloadOutlined } from '@ant-design/icons';
+import { CopyOutlined, FileTextOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { fmtTime } from '../util.js';
@@ -52,11 +52,20 @@ export default function GeneratePage() {
       <div className="card">
         <div className="card-head">
           <span className="card-title"><span className="ico ico-purple">✦</span>本周周报</span>
+          <span className="tag-soft blue" style={{ fontVariantNumeric: 'tabular-nums' }}>{rangeText}</span>
           <span style={{ flex: 1 }} />
+          <Button
+            icon={<CopyOutlined />} disabled={!md?.md?.trim()}
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(md.md);
+                message.success('周报已复制到剪贴板');
+              } catch { message.error('复制失败'); }
+            }}
+          >
+            复制
+          </Button>
           <Button type="primary" icon={<ReloadOutlined />} loading={busy} onClick={generate}>一键生成</Button>
-        </div>
-        <div style={{ padding: '10px 20px 0', color: 'var(--text3)', fontSize: 12.5, fontVariantNumeric: 'tabular-nums' }}>
-          {rangeText}
         </div>
         {md === null ? (
           <div style={{ padding: 70, textAlign: 'center', color: '#8fa0b8' }}>加载中…</div>
@@ -85,7 +94,7 @@ export default function GeneratePage() {
             <Empty style={{ padding: '40px 0' }} imageStyle={{ height: 70 }} description="还没有生成过周报" />
           ) : records.map((r) => (
             <div key={r.period} className="gen-rec-item" onClick={() => setPreview({ kind: r.kind, period: r.period })}>
-              <span className="gi-ico ico-blue" style={{ width: 34, height: 34, borderRadius: 9 }}><FileTextOutlined /></span>
+              <span className="gi-ico ico-purple" style={{ width: 34, height: 34, borderRadius: 9 }}><FileTextOutlined /></span>
               <div>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>
                   {r.kind === 'weekly' ? '周报' : '日报'} · {r.period}

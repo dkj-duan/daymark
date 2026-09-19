@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, DatePicker, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Switch, Table, Tooltip } from 'antd';
+import { App as AntApp, Button, DatePicker, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Switch, Tooltip } from 'antd';
 import {
   CheckSquareOutlined, CloudUploadOutlined, FileTextOutlined, FolderOpenOutlined,
   GlobalOutlined, SearchOutlined, ThunderboltOutlined,
@@ -9,6 +9,7 @@ import { api } from '../api.js';
 import { fmtAgo } from '../util.js';
 
 const PAGE_SIZE = 10;
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /* 添加项目弹窗：桌面端用原生文件夹选择器，浏览器端手动输入路径 */
 function AddProjectModal({ open, onClose, onAdded }) {
@@ -65,9 +66,7 @@ function AddProjectModal({ open, onClose, onAdded }) {
           <Space size={8} style={{ marginBottom: 8 }}>
             <span style={{ color: 'var(--red)' }}>*</span>
             <span style={{ fontSize: 13 }}>仓库路径</span>
-            {hasPicker && (
-              <Button icon={<FolderOpenOutlined />} onClick={pick}>选择文件夹</Button>
-            )}
+            {hasPicker && <Button icon={<FolderOpenOutlined />} onClick={pick}>选择文件夹</Button>}
           </Space>
           <Input
             placeholder={hasPicker ? '点击「选择文件夹」，或直接粘贴路径' : '本地 git 仓库的绝对路径，如 F:\\work\\my-project'}
@@ -132,7 +131,7 @@ function ProjectsCard({ projects, onChanged }) {
   };
 
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
+    <div className="card" style={{ marginBottom: 14 }}>
       <div className="card-head" style={{ paddingBottom: 10 }}>
         <span className="card-title">
           <span className="ico ico-orange"><GlobalOutlined /></span>监听项目
@@ -140,48 +139,60 @@ function ProjectsCard({ projects, onChanged }) {
         <span style={{ flex: 1 }} />
         <Button type="primary" size="small" icon={<FolderOpenOutlined />} onClick={() => setAddOpen(true)}>添加项目</Button>
       </div>
-      <Table
-        rowKey="id" size="small"
-        loading={projects === null}
-        dataSource={projects ?? []}
-        pagination={false}
-        locale={{ emptyText: <Empty style={{ padding: '20px 0' }} imageStyle={{ height: 60 }} description="还没有监听任何仓库，点右上角「添加项目」开始" /> }}
-        columns={[
-          { title: '项目', dataIndex: 'name', width: 160, render: (n) => <b style={{ fontWeight: 600 }}>{n}</b> },
-          {
-            title: '路径', dataIndex: 'path', ellipsis: true,
-            render: (p) => <span style={{ color: 'var(--text3)', fontSize: 12 }}>{p}</span>,
-          },
-          { title: '今日提交', width: 90, align: 'center', render: (_, p) => counts[p.id] ?? 0 },
-          {
-            title: '最近同步', dataIndex: 'last_sync', width: 100, align: 'center',
-            render: (ms) => <span style={{ color: 'var(--text3)', fontSize: 12 }}>{ms ? fmtAgo(ms) : '未同步'}</span>,
-          },
-          {
-            title: '启用', dataIndex: 'active', width: 70, align: 'center',
-            render: (_, p) => <Switch size="small" checked={p.active} onChange={(v) => toggle(p, v)} />,
-          },
-          {
-            title: '', width: 90,
-            render: (_, p) => (
-              <Space size={2}>
-                <Tooltip title="立即同步">
-                  <Button type="text" size="small" icon={<CloudUploadOutlined />} loading={!!syncing[p.id]} onClick={() => sync(p)} />
-                </Tooltip>
-                <Popconfirm title="删除项目？历史记录会保留。" onConfirm={() => del(p)}>
-                  <Button type="text" size="small" danger>删除</Button>
-                </Popconfirm>
-              </Space>
-            ),
-          },
-        ]}
-      />
+      <div className="proj-list">
+        {(projects ?? []).length === 0 && (
+          <Empty style={{ padding: '22px 0' }} imageStyle={{ height: 60 }} description="还没有监听任何仓库，点右上角「添加项目」开始" />
+        )}
+        {(projects ?? []).map((p) => (
+          <div key={p.id} className="proj-row">
+            <span className="repo-avatar"><GlobalOutlined /></span>
+            <div className="proj-info" style={{ minWidth: 0 }}>
+              <div className="proj-name">
+                {p.name}
+                {!p.active && <span className="e-tag" style={{ marginLeft: 8 }}>已停用</span>}
+              </div>
+              <div className="proj-path" title={p.path}>{p.path}</div>
+            </div>
+            <div className="proj-meta">
+              <span>今日 <b>{counts[p.id] ?? 0}</b> 提交</span>
+              <span>{p.last_sync ? `同步于 ${fmtAgo(p.last_sync)}` : '未同步'}</span>
+            </div>
+            <Switch size="small" checked={p.active} onChange={(v) => toggle(p, v)} />
+            <Space size={2}>
+              <Tooltip title="立即同步">
+                <Button type="text" size="small" icon={<CloudUploadOutlined />} loading={!!syncing[p.id]} onClick={() => sync(p)} />
+              </Tooltip>
+              <Popconfirm title="删除项目？历史记录会保留。" onConfirm={() => del(p)}>
+                <Button type="text" size="small" danger>删除</Button>
+              </Popconfirm>
+            </Space>
+          </div>
+        ))}
+      </div>
       <AddProjectModal open={addOpen} onClose={() => setAddOpen(false)} onAdded={loadCounts} />
     </div>
   );
 }
 
-/* Git 项目记录：项目管理 + 统计 + 筛选 + 提交列表 + 分页 */
+/* 单条提交 */
+function CommitItem({ c }) {
+  return (
+    <div className="commit-item">
+      <span className="repo-avatar"><GlobalOutlined /></span>
+      <div style={{ minWidth: 0 }}>
+        <div className="c-repo">{c.project_name || '已删除项目'}</div>
+        <div className="c-msg">{c.content}<span className="hash">{(c.ref || '').slice(0, 7)}</span></div>
+        <div className="c-meta">
+          <span><i className="avatar-mini" />我</span>
+          <span>{c.detail ? c.detail.split(' · ')[0] : ''}</span>
+        </div>
+      </div>
+      <div className="c-right"><div className="c-hash">{(c.ref || '').slice(0, 7)}</div></div>
+    </div>
+  );
+}
+
+/* Git 项目记录：项目管理 + 统计 + 按日分组提交 + 分页 */
 export default function GitPage() {
   const { message } = AntApp.useApp();
   const [projects, setProjects] = useState(null);
@@ -229,10 +240,18 @@ export default function GitPage() {
     } catch (e) { message.error(e.message); }
   };
 
+  /* 按日分组 */
+  const groups = [];
+  (entries ?? []).forEach((c) => {
+    const last = groups[groups.length - 1];
+    if (last && last.day === c.day) last.items.push(c);
+    else groups.push({ day: c.day, items: [c] });
+  });
+
   return (
     <div className="page-screen">
       <div className="fit-none" style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '10px 0 14px' }}>
-        <span className="page-title" style={{ margin: 0 }}>Git 项目记录<span className="sub">自动追踪本地仓库的每日提交</span></span>
+        <span className="page-title" style={{ margin: 0 }}>Git 记录<span className="sub">自动追踪本地仓库的每日提交</span></span>
         <span style={{ flex: 1 }} />
         <Button icon={<CloudUploadOutlined />} onClick={syncAll} disabled={!projects?.length}>全部同步</Button>
       </div>
@@ -258,26 +277,24 @@ export default function GitPage() {
             placeholder="搜索提交记录" value={q}
             onChange={(e) => { setQ(e.target.value); setPage(1); }}
           />
+          <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text3)' }}>共 {total} 条</span>
         </div>
         <div className="commit-list" ref={listRef}>
           {entries === null ? (
             <div style={{ padding: 60, textAlign: 'center', color: '#8fa0b8' }}>加载中…</div>
           ) : entries.length === 0 ? (
             <Empty style={{ padding: '50px 0' }} description="没有符合条件的提交" />
-          ) : entries.map((c) => (
-            <div key={c.id} className="commit-item">
-              <span className="repo-avatar"><GlobalOutlined /></span>
-              <div style={{ minWidth: 0 }}>
-                <div className="c-repo">{c.project_name || '已删除项目'}</div>
-                <div className="c-msg">{c.content}<span className="hash">{(c.ref || '').slice(0, 7)}</span></div>
-                <div className="c-meta">
-                  <span><i className="avatar-mini" />我</span>
-                  <span>{c.day}{c.detail ? ' · ' + c.detail.split(' · ')[0] : ''}</span>
+          ) : groups.map((g) => {
+            const d = dayjs(g.day);
+            return (
+              <div key={g.day}>
+                <div className="entry-day-head">
+                  {g.day} {WEEKDAYS[d.day()]} · {g.items.length} 条
                 </div>
+                {g.items.map((c) => <CommitItem key={c.id} c={c} />)}
               </div>
-              <div className="c-right"><div className="c-hash">{(c.ref || '').slice(0, 7)}</div></div>
-            </div>
-          ))}
+            );
+          })}
         </div>
         {total > PAGE_SIZE && (
           <div className="fit-none" style={{ display: 'flex', justifyContent: 'center', padding: '6px 0 14px' }}>

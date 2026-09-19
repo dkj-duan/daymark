@@ -190,19 +190,18 @@ def build_daily(storage, day: str) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
-def build_weekly(storage, start: datetime.date) -> str:
-    """start 为周一。"""
+def build_weekly(storage, start: datetime.date, template: str = None) -> str:
+    """start 为周一。支持模板占位符：{{range}} {{overview}} {{days}} {{monitor}}。"""
     end = start + datetime.timedelta(days=6)
     s_day, e_day = day_str(start), day_str(end)
     entries = storage.report_entries(start_day=s_day, end_day=e_day)
-    projects = {p["id"]: p["name"] for p in storage.list_report_projects()}
 
     n_git = sum(1 for e in entries if e["source"] != "manual")
     n_manual = len(entries) - n_git
     proj_ids = {e["project_id"] for e in entries if e["project_id"]}
+    overview = (f"{n_manual} 条工作记录 · {n_git} 个提交 · 覆盖 {len(proj_ids)} 个项目")
 
-    lines = [f"# 工作周报 · {s_day} ~ {e_day}", "",
-             f"**概览**：{n_manual} 条工作记录 · {n_git} 个提交 · 覆盖 {len(proj_ids)} 个项目", ""]
+    day_lines = []
     if entries:
         by_day = {}
         for e in entries:
@@ -214,18 +213,51 @@ def build_weekly(storage, start: datetime.date) -> str:
             if not items:
                 continue
             weekday = "一二三四五六日"[d.weekday()]
-            lines.append(f"## {d_s} 周{weekday}")
-            lines += [_entry_line(e) for e in items]
-            lines.append("")
+            day_lines.append(f"## {d_s} 周{weekday}")
+            day_lines += [_entry_line(e) for e in items]
+            day_lines.append("")
     else:
-        lines.append("本周暂无记录。")
+        day_lines.append("本周暂无记录。")
+    days_md = "\n".join(day_lines).strip()
     mon = _monitor_section(storage, s_day, e_day)
-    if mon:
-        lines += [mon]
-    return "\n".join(lines).strip() + "\n"
+
+    tpl = template if template and template.strip() else DEFAULT_WEEKLY_TEMPLATE
+    out = (tpl
+           .replace("{{range}}", f"{s_day} ~ {e_day}")
+           .replace("{{overview}}", overview)
+           .replace("{{days}}", days_md)
+           .replace("{{monitor}}", (mon or "").strip()))
+    # 模板里没写占位符的章节自动补在末尾，避免丢数据
+    if "{{days}}" not in tpl:
+        out += "\n\n" + days_md
+    if "{{monitor}}" not in tpl and mon:
+        out += "\n\n" + mon.strip()
+    return out.strip() + "\n"
 
 
-# ---------- LLM 润色 ----------
+DEFAULT_WEEKLY_TEMPLATE = """# 工作周报 · {{range}}
+
+**概览**：{{overview}}
+
+{{days}}
+
+{{monitor}}"""
+
+
+# ---------- LLM 多厂商接入（OpenAI 兼容协议） ----------
+
+LLM_PROVIDERS = {
+    "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com",
+                 "model": "deepseek-chat"},
+    "zhipu": {"label": "智谱 GLM", "base_url": "https://open.bigmodel.cn/api/paas/v4",
+              "model": "glm-4-flash"},
+    "qwen": {"label": "通义千问", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+             "model": "qwen-plus"},
+    "mimo": {"label": "小米 MiMo", "base_url": "https://api.xiaomimimo.com/v1",
+             "model": "MiMo-7B-RL"},
+    "custom": {"label": "自定义（OpenAI 兼容）", "base_url": "", "model": ""},
+}
+
 
 def llm_polish(md: str, cfg: dict) -> tuple:
     """调用 OpenAI 兼容接口润色报告。返回 (润色结果|None, 错误|None)。"""
@@ -238,7 +270,8 @@ def llm_polish(md: str, cfg: dict) -> tuple:
         "messages": [
             {"role": "system",
              "content": "你是一个工作汇报助手。把给定的工作记录改写成简洁、专业、"
-                        "条理清晰的中文报告，保留 Markdown 结构与全部事实细节，不要编造内容。"},
+                        "条理清晰的中文报告，保持模板的章节结构与占位内容布局，"
+                        "保留全部事实细节，不要编造内容。"},
             {"role": "user", "content": md},
         ],
         "temperature": 0.3,
@@ -254,6 +287,12 @@ def llm_polish(md: str, cfg: dict) -> tuple:
         return (text, None) if text else (None, "LLM 返回为空")
     except Exception as e:
         return None, str(e)
+
+
+def llm_test(cfg: dict) -> tuple:
+    """测试模型连通性。返回 (回复|None, 错误|None)。"""
+    return llm_polish("连接测试：请只回复两个字：成功",
+                      {**cfg, "enabled": True})
 
 
 def generate(storage, kind: str, period: str, save: bool = True) -> dict:

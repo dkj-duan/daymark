@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import {
   BellOutlined, DatabaseOutlined, EditOutlined, FolderOpenOutlined,
-  LockOutlined, UserOutlined,
+  LockOutlined, RobotOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 
@@ -44,20 +44,26 @@ export default function SettingsPage({ profile, onSaved }) {
   const [mailPass, setMailPass] = useState('');
   const [uiPass, setUiPass] = useState('');
   const [llmKey, setLlmKey] = useState('');
+  const [llmKeyDirty, setLlmKeyDirty] = useState(false); // 换厂商后要求重填 Key
   const [name, setName] = useState('');
+  const [tpl, setTpl] = useState('');
+  const [providers, setProviders] = useState([]);
+  const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [dataDir, setDataDir] = useState(null);        // {data_dir, custom, can_restart}
-  const [targetDir, setTargetDir] = useState('');      // 手动输入的目标路径（浏览器模式）
+  const [dataDir, setDataDir] = useState(null);
+  const [targetDir, setTargetDir] = useState('');
   const [moving, setMoving] = useState(false);
-  const [pickTarget, setPickTarget] = useState(null);  // 浏览器模式的路径输入弹窗
+  const [pickTarget, setPickTarget] = useState(null);
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 
   useEffect(() => {
     api('GET', '/api/settings').then((d) => {
       setS(d);
       setName(d.profile?.name || '');
+      setTpl(d.report?.weekly_template || '');
     }).catch((e) => message.error(e.message));
     api('GET', '/api/data-dir').then(setDataDir).catch(() => {});
+    api('GET', '/api/report/llm/providers').then((d) => setProviders(d.providers)).catch(() => {});
   }, [message]);
 
   if (!s) return <div style={{ padding: 100, textAlign: 'center', color: '#8fa0b8' }}>加载中…</div>;
@@ -68,11 +74,32 @@ export default function SettingsPage({ profile, onSaved }) {
   const setLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
   const mail = s.notify.email ?? {};
   const report = s.report ?? {};
+  const llm = report.llm ?? {};
+
+  const applyPreset = (id) => {
+    const p = providers.find((x) => x.id === id);
+    if (!p) { setLlm({ provider: id }); return; }
+    setLlm({ provider: p.id, base_url: p.base_url, model: p.model });
+    setLlmKey('');
+    setLlmKeyDirty(true);
+    if (p.base_url) message.info(`已填入${p.label}接口信息，请填写该厂商的 API Key`);
+  };
+
+  const testLlm = async () => {
+    setTesting(true);
+    try {
+      const body = { base_url: llm.base_url, model: llm.model };
+      if (llmKey) body.api_key = llmKey;
+      const r = await api('POST', '/api/report/llm/test', body);
+      if (r.ok) message.success(`连接成功 · 模型回复：${r.reply}`);
+      else message.error(`连接失败：${r.error}`);
+    } catch (e) { message.error(e.message); }
+    setTesting(false);
+  };
 
   const doSave = async () => {
     setSaving(true);
     try {
-      const llm = report.llm ?? {};
       await api('POST', '/api/settings', {
         notify: {
           toast: s.notify.toast,
@@ -92,15 +119,19 @@ export default function SettingsPage({ profile, onSaved }) {
           weekly_day: report.weekly_day ?? 5,
           weekly_time: report.weekly_time || '18:00',
           email_enabled: !!report.email_enabled,
+          weekly_template: tpl,
           llm: {
-            enabled: !!llm.enabled, base_url: llm.base_url || '', model: llm.model || '',
-            ...(llmKey ? { api_key: llmKey } : {}),
+            enabled: !!llm.enabled,
+            provider: llm.provider || 'custom',
+            base_url: llm.base_url || '', model: llm.model || '',
+            ...(llmKey ? { api_key: llmKey }
+              : llmKeyDirty ? { api_key: null } : {}),
           },
         },
         ...(uiPass ? { ui_password: uiPass } : {}),
       });
       message.success('设置已保存');
-      setMailPass(''); setUiPass(''); setLlmKey('');
+      setMailPass(''); setUiPass(''); setLlmKey(''); setLlmKeyDirty(false);
       onSaved?.();
     } catch (e) { message.error(e.message); }
     setSaving(false);
@@ -113,8 +144,6 @@ export default function SettingsPage({ profile, onSaved }) {
       setS((old) => ({ ...old, ui_password_set: false }));
     } catch (e) { message.error(e.message); }
   };
-
-  /* ---------- 数据文件夹迁移 ---------- */
 
   const doMove = async (target) => {
     if (!target) { message.warning('请先选择新的数据文件夹'); return; }
@@ -180,7 +209,7 @@ export default function SettingsPage({ profile, onSaved }) {
             <Button icon={<FolderOpenOutlined />} onClick={changeFolder} loading={moving}>更换文件夹</Button>
           </div>
         </Row>
-        <Row label="更换说明" sub="">
+        <Row label="更换说明">
           <span style={{ fontSize: 12, color: 'var(--text3)', lineHeight: 1.7 }}>
             更换后会把全部数据<b>完整复制到新文件夹</b>并校验，不会丢失任何记录；
             旧文件夹数据保留作备份。桌面端校验通过后会自动重启生效。
@@ -188,7 +217,7 @@ export default function SettingsPage({ profile, onSaved }) {
         </Row>
       </Section>
 
-      <Section icon={<EditOutlined />} color="ico-purple" title="日报设置">
+      <Section icon={<EditOutlined />} color="ico-purple" title="日报 / 周报">
         <Row label="全局热键" sub="任意界面速记一条工作记录">
           <Switch size="small" checked={report.hotkey_enabled !== false} onChange={(v) => setReport({ hotkey_enabled: v })} />
           <Input style={{ width: 150 }} placeholder="ctrl+alt+d" value={report.hotkey ?? 'ctrl+alt+d'} onChange={(e) => setReport({ hotkey: e.target.value })} />
@@ -209,11 +238,34 @@ export default function SettingsPage({ profile, onSaved }) {
         <Row label="邮件推送" sub="生成后自动发送到邮箱（使用下方邮件配置）">
           <Switch checked={!!report.email_enabled} onChange={(v) => setReport({ email_enabled: v })} />
         </Row>
-        <Row label="LLM 智能润色" sub="可选；OpenAI 兼容接口，失败自动回落模板">
-          <Switch checked={!!(report.llm ?? {}).enabled} onChange={(v) => setLlm({ enabled: v })} />
-          <Input style={{ width: 210 }} placeholder="API 地址" value={(report.llm ?? {}).base_url ?? ''} onChange={(e) => setLlm({ base_url: e.target.value })} />
-          <Input style={{ width: 140 }} placeholder="模型" value={(report.llm ?? {}).model ?? ''} onChange={(e) => setLlm({ model: e.target.value })} />
-          <Input.Password style={{ width: 170 }} placeholder={(report.llm ?? {}).has_key ? '已设置，留空不改' : 'API Key'} value={llmKey} onChange={(e) => setLlmKey(e.target.value)} />
+        <Row label="周报模板" sub={'占位符：{{range}} 周期 · {{overview}} 概览 · {{days}} 每日明细 · {{monitor}} 监控概况；留空用默认结构'}>
+          <Input.TextArea
+            rows={6} style={{ width: '100%', fontFamily: 'Consolas, monospace', fontSize: 12 }}
+            value={tpl} onChange={(e) => setTpl(e.target.value)}
+            placeholder={'# 工作周报 · {{range}}\n\n**概览**：{{overview}}\n\n{{days}}\n\n{{monitor}}'}
+          />
+        </Row>
+      </Section>
+
+      <Section icon={<RobotOutlined />} color="ico-blue" title="LLM 智能润色">
+        <Row label="启用" sub="生成日报/周报时用大模型改写，失败自动回落模板">
+          <Switch checked={!!llm.enabled} onChange={(v) => setLlm({ enabled: v })} />
+          <Button onClick={testLlm} loading={testing} disabled={!llm.enabled}>测试连接</Button>
+        </Row>
+        <Row label="模型厂商" sub="均走 OpenAI 兼容协议；切换后请填写对应 API Key">
+          <Select
+            style={{ width: 220 }} value={llm.provider || 'custom'}
+            options={providers.map((p) => ({ value: p.id, label: p.label }))}
+            onChange={applyPreset}
+          />
+        </Row>
+        <Row label="接口配置">
+          <Input style={{ width: 250 }} placeholder="接口地址" value={llm.base_url ?? ''} onChange={(e) => setLlm({ base_url: e.target.value })} />
+          <Input style={{ width: 160 }} placeholder="模型" value={llm.model ?? ''} onChange={(e) => setLlm({ model: e.target.value })} />
+          <Input.Password
+            style={{ width: 180 }} placeholder={llm.has_key ? '已设置，留空不改' : 'API Key'}
+            value={llmKey} onChange={(e) => { setLlmKey(e.target.value); setLlmKeyDirty(!!e.target.value); }}
+          />
         </Row>
       </Section>
 
@@ -265,7 +317,6 @@ export default function SettingsPage({ profile, onSaved }) {
         </Space>
       </div>
 
-      {/* 浏览器模式：手动输入目标文件夹 */}
       <Modal
         open={!!pickTarget} onCancel={() => setPickTarget(null)} width={520}
         title="更换数据文件夹"

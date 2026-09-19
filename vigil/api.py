@@ -81,6 +81,8 @@ class Api:
             ("GET", re.compile(r"^/api/report/view$"), self.report_view),
             ("POST", re.compile(r"^/api/report/generate$"), self.report_generate),
             ("POST", re.compile(r"^/api/report/send$"), self.report_send),
+            ("GET", re.compile(r"^/api/report/llm/providers$"), self.llm_providers),
+            ("POST", re.compile(r"^/api/report/llm/test$"), self.llm_test),
             ("GET", re.compile(r"^/api/home$"), self.home),
             ("GET", re.compile(r"^/api/search$"), self.search),
             ("GET", re.compile(r"^/api/data-dir$"), self.get_data_dir),
@@ -401,12 +403,22 @@ class Api:
                 new[k] = v
         if "weekly_day" in r_in:
             new["weekly_day"] = _clamp_int(r_in["weekly_day"], 0, 6, 5)
+        if "weekly_template" in r_in:
+            if r_in["weekly_template"] is None:
+                new["weekly_template"] = ""
+            else:
+                new["weekly_template"] = str(r_in["weekly_template"])[:8000]
         if "llm" in r_in and isinstance(r_in["llm"], dict):
             llm = dict(old.get("llm") or {})
             llm_in = r_in["llm"]
             for k in ("enabled", "base_url", "model"):
                 if k in llm_in:
                     llm[k] = llm_in[k]
+            if "provider" in llm_in:
+                new_provider = str(llm_in["provider"] or "custom").strip()
+                if new_provider not in reports_mod.LLM_PROVIDERS:
+                    raise ApiError(400, "不支持的模型厂商")
+                llm["provider"] = new_provider
             if "api_key" in llm_in:  # 空串/None = 保持不变或清除，同密码掩码约定
                 if llm_in["api_key"] is None:
                     llm.pop("api_key", None)
@@ -599,6 +611,30 @@ class Api:
             subject, rep["content_md"],
             reports_mod.report_email_html(kind, rep["content_md"]))
         return 200, {"result": result}
+
+    def llm_providers(self, match, query, body):
+        from . import reports as reports_mod
+        presets = [{"id": k, **v} for k, v in reports_mod.LLM_PROVIDERS.items()]
+        return 200, {"providers": presets}
+
+    def llm_test(self, match, query, body):
+        """测试模型连通性：body 可带 base_url/model/api_key（留空用已保存配置）。"""
+        from . import reports as reports_mod
+        saved = reports_mod.report_settings(self.storage).get("llm") or {}
+        cfg = {
+            "enabled": True,
+            "base_url": str(body.get("base_url") or "").strip() or saved.get("base_url", ""),
+            "model": str(body.get("model") or "").strip() or saved.get("model", ""),
+            "api_key": str(body.get("api_key") or "").strip() or saved.get("api_key", ""),
+        }
+        if not cfg["base_url"] or not cfg["model"]:
+            raise ApiError(400, "请先填写接口地址与模型")
+        if not cfg["api_key"]:
+            raise ApiError(400, "请先填写 API Key")
+        reply, err = reports_mod.llm_test(cfg)
+        if err:
+            return 200, {"ok": False, "error": err}
+        return 200, {"ok": True, "reply": (reply or "").strip()[:200]}
 
     # ---------- 首页聚合 / 全局搜索 ----------
 

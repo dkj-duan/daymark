@@ -312,7 +312,7 @@ export default function App() {
       <div className="app-main">
         <TopBar route={route} go={go} incidentCount={incidentCount} />
         <div className="app-content">
-          <div className={`page${page === 'home' || page === 'git' || page === 'generate' || page === 'daily' ? ' page-fit' : ''}`}>
+          <div className={`page${page === 'home' || page === 'git' || page === 'generate' || page === 'daily' || page === 'sites' ? ' page-fit' : ''}`}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'daily' && <DailyPage initialDay={route.hashDay} />}
             {page === 'generate' && <GeneratePage />}
