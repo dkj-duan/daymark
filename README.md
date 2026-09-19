@@ -1,54 +1,105 @@
-# Vigil · 哨兵 — 本地服务监控面板
+# Vigil · 日报助手 — 本地优先的日报周报 & 服务监控
 
-一个自托管的服务监控面板（自托管 Uptime Kuma 的精简版）：把你在乎的服务、网站、端口监控起来，挂了弹 Windows 通知、发 Webhook，恢复后自动告诉你。
+记录每一天的成长，盯紧每一个服务。Vigil 是一个跑在你自己电脑上的「日报/周报助手 + 网站监听」一体工具：
 
-后端 **纯 Python 标准库零依赖**，前端 **React 18 + Ant Design 5**（Vite 构建，浅色主题，产物已预构建在 `vigil/static/`）。
+- **写日报不用回忆**：工作内容随手记、Git 仓库提交自动收集，到点自动汇总成日报/周报，可选用大模型润色，一键复制或邮件发送；
+- **顺手盯服务**：把你关心的网站、端口监控起来，挂了弹 Windows 通知、发 Webhook，恢复后自动告诉你；
+- **Windows 桌面端**：原生窗口 + 托盘常驻 + 全局热键速记，还能打包成双击安装的安装包。
+
+后端 **纯 Python 标准库零依赖**，前端 **React 18 + Ant Design 5**，数据 **SQLite 单文件全在本地**，不经过任何第三方。
 
 ```
-python vigil.py        # 后端零依赖，直接运行
+python vigil.py          # 零依赖直接运行，打开 http://127.0.0.1:8686
+python vigil.py --desktop  # 或用桌面模式：原生窗口 + 托盘常驻
 ```
 
-![仪表盘](docs/screenshot-dashboard.png)
+![首页工作台](docs/screenshot-home.png)
 
 ## 为什么是 Vigil
 
-- **后端零依赖**：只用 Python 3.10+ 标准库（SQLite / http.server / asyncio 线程池），没有 pip install。
-- **前端现代栈**：React 18 + Ant Design 5 + Vite。仓库已包含构建产物，**不装 Node 也能直接跑**；要改前端再 `npm install && npm run build`。
-- **数据全在本地**：SQLite 单文件存储（`data/vigil.db`），不经过任何第三方。
-- **告警闭环**：连续失败 N 次才判故障（防抖）→ 记录故障事件 → Windows Toast / 钉钉 / 飞书 / 企业微信 / Discord / Slack / 邮件 → 恢复时再发一条带故障时长的通知。
-- **界面简约、信息明了**：antd 表格一屏看清所有监控的状态/延迟/在线率/趋势，详情走侧滑抽屉。
+- **后端零依赖**：只用 Python 3.10+ 标准库（SQLite / http.server / 线程池），没有 pip install。
+- **数据全在本地**：SQLite 单文件，桌面模式落 `%APPDATA%/vigil`，可随时换目录迁移，不经过任何云。
+- **日报闭环**：随手记 + Git 提交 + 服务运行情况自动汇总；模板为底，LLM 润色失败自动回落，到点自动生成、可自动发信。
+- **告警闭环**：连续失败 N 次才判故障（防抖）→ 记录故障事件 → Windows Toast / Webhook / 邮件 → 恢复时再发一条带故障时长的通知。
+- **桌面体验**：原生窗口、托盘常驻（关窗不退出）、全局热键速记（默认 `Ctrl+Alt+D`）、单实例、端口记忆；一条命令打包安装包。
 
 ## 功能一览
 
 | 能力 | 说明 |
 | --- | --- |
-| HTTP(S) 检查 | 方法 / 请求头 / 请求体、期望状态码（如 `200-299,301`）、响应关键词（可反转）、跟随重定向、忽略自签证书、**TLS 证书剩余天数** |
-| TCP 检查 | `主机:端口` 连通性 |
-| Ping 检查 | 调用系统 ping（尽力而为） |
-| 状态机 | `正常 / 缓慢（超过降级阈值）/ 故障 / 已暂停`，连续失败 N 次才判故障 |
-| 通知 | Windows Toast、Webhook（钉钉/飞书/企业微信/Discord/Slack/通用 JSON）、SMTP 邮件，可按监控开关 |
-| 界面 | 「日报助手」浅色设计：首页工作台（问候横幅、随手记、周边自动生成、Git 记录、网站监听、今日概览）、日报/Git/监听独立页面、详情抽屉（延迟曲线、心跳色带、故障历史） |
+| 日报随手记 | 首页快速记录今天做了什么；全局热键（默认 `Ctrl+Alt+D`）随时召唤速记小窗，支持标签 |
+| Git 提交收集 | 监听本地 git 仓库（桌面端可用原生文件夹选择器），每 5 分钟自动同步，按 commit hash 去重，按天归入日报 |
+| 日报/周报生成 | 到点自动汇总（默认日报 22:00、周报周五 18:00）：工作记录 + 代码提交 + 服务运行情况（故障事件与在线率）；周报支持自定义模板与占位符 |
+| LLM 智能润色 | OpenAI 兼容协议，内置 DeepSeek / 智谱 GLM / 通义千问 / 小米 MiMo / 自定义预设；API Key 掩码保存，连通性一键测试，润色失败自动回落模板 |
+| 邮件推送 | 生成即发信（SMTP，SSL/STARTTLS），内置品牌化 Markdown→HTML 排版 |
+| 网站监听 | HTTP(S)（方法/请求头/请求体、期望状态码段、响应关键词、TLS 证书剩余天数）、TCP、Ping 三种检查 |
+| 状态机 | `正常 / 缓慢（超过降级阈值）/ 故障 / 已暂停`，连续失败 N 次才判故障，重启后故障态不丢 |
+| 通知渠道 | Windows Toast、Webhook（钉钉/飞书/企业微信/Discord/Slack/通用 JSON，最多 10 个）、SMTP 邮件，可按站点开关 |
+| 桌面模式 | 原生窗口 + 托盘常驻、全局热键、单实例、端口记忆、数据目录在线迁移 |
+| 安装包 | `build_desktop.bat` 一键产出绿色版 exe + Inno Setup 安装包（快捷方式/卸载器/可选开机自启） |
 | 状态徽章 | `/badge/<id>.svg`、`/badge.svg`（总体），可直接嵌进 README |
-| 桌面模式 | 原生窗口 + 托盘常驻（关窗不退出），全局热键速记 |
-| 日报/周报 | 全局热键速记、本地 git 仓库提交自动收集、模板汇总 + 可选 LLM 润色、定时生成 + 邮件发送 |
-| 数据保留 | 心跳历史自动清理（默认 30 天，可配），故障事件永久保留 |
 | 安全 | 默认只监听 127.0.0.1；可在设置里开启访问密码（PBKDF2 + Cookie 会话） |
+
+## 界面速览
+
+**日报**：便签卡片按日归档，手动记录与 Git 提交分组展示。
+
+![日报](docs/screenshot-daily.png)
+
+**Git 记录**：本地仓库提交自动收集、按天分组，随手回顾每段代码是什么时候写的。
+
+![Git 记录](docs/screenshot-git.png)
+
+**周报**：本周记录一键汇总成 Markdown，支持复制与生成记录归档。
+
+![周报](docs/screenshot-generate.png)
+
+**网站监听**：HTTP / TCP / Ping 三种检查，正常/缓慢/故障一目了然。
+
+![网站监听](docs/screenshot-sites.png)
+
+**监听详情**：在线率统计、延迟曲线、心跳色带、监控配置。
+
+![监听详情](docs/screenshot-detail.png)
+
+**设置**：基础 / 数据存储 / 日报周报 / LLM 智能润色 / 通知 / 安全，六组设置一目了然。
+
+![设置](docs/screenshot-settings.png)
 
 ## 快速开始
 
 ```bash
-python vigil.py                  # 打开 http://127.0.0.1:8686
-python vigil.py --port 9000      # 换端口
+# CLI 模式（零依赖）：后端 + 自动开浏览器
+python vigil.py
+python vigil.py --port 9000
 python vigil.py --host 0.0.0.0   # 对局域网开放（建议先在设置里开启访问密码）
 python vigil.py --data-dir D:/vigil-data
-python vigil.py --desktop      # 桌面模式：原生窗口 + 托盘常驻 + 全局热键
+
+# 桌面模式：原生窗口 + 托盘常驻 + 全局热键
+pip install -r requirements-desktop.txt
+python vigil.py --desktop        # 等价 python desktop.py
 ```
 
-桌面模式依赖（可选）：`pip install -r requirements-desktop.txt`；打包单文件 exe：`build_desktop.bat`。
+首次进入是空面板：点 **「帮我加几个示例」** 一键添加示例监控（含一个故意指向空端口的监控，等它连续失败两次即可看到完整告警效果）；再到 **Git 记录** 页添加你的本地仓库，提交就会自动进日报。
 
-首次进入是空面板：点 **「帮我加几个示例」** 一键体验（会添加 Vigil 自身的 TCP 检查、百度首页，以及一个**故意指向空端口的监控**，等它连续失败两次即可看到完整的故障告警效果——包括桌面 Toast 弹窗）。
+### 打包 Windows 安装包
 
-![详情抽屉](docs/screenshot-detail.png)
+`build_desktop.bat` 是一条流水线（前端 → PyInstaller → Inno Setup），产出：
+
+| 产物 | 说明 |
+| --- | --- |
+| `dist/Vigil.exe` | 绿色版：免安装，双击即用 |
+| `dist/VigilSetup-<版本>.exe` | 安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
+
+```bash
+# 一次性准备
+pip install pyinstaller -r requirements-desktop.txt
+winget install -e --id JRSoftware.InnoSetup   # 只出绿色版 exe 可跳过这一步
+
+build_desktop.bat
+```
+
+要点：per-user 安装无需管理员权限；用户数据在 `%APPDATA%\vigil`，升级/卸载都不动它；老系统缺 WebView2 运行时时安装器会自动引导安装；未签名，首次运行有 SmartScreen 提示。
 
 ## 前端开发（可选）
 
@@ -63,9 +114,11 @@ npm run build      # 构建产物输出到 vigil/static/，python vigil.py 直�
 
 ## 典型用法
 
+- **给自己写日报**：干活时随手记两条（或用热键速记），代码提交自动收集，晚上 22:00 自动出日报——再也不用周五下午回忆这周干了什么。
+- **周报汇报**：周五 18:00 自动汇总本周记录，一键复制进邮件/文档；接一个 LLM 厂商可以让措辞更像"汇报"。
 - **盯着你的开发依赖**：数据库、Redis、消息队列、内网网关……挂了立刻知道，而不是等报错堆栈。
 - **盯线上接口**：加关键词检查（比如必须包含 `"code":0`），接口返回 200 但内容异常也能抓到。
-- **盯证书**：HTTPS 监控自动解析证书剩余天数，详情页直接显示，快过期一目了然。
+- **盯证书**：HTTPS 监控自动解析证书剩余天数，详情页直接显示。
 - **给团队看**：README 里嵌 `![status](http://你的机器:8686/badge/1.svg)` 状态徽章。
 
 ## HTTP 监控配置示例
@@ -82,58 +135,67 @@ npm run build      # 构建产物输出到 vigil/static/，python vigil.py 直�
 ## REST API
 
 ```
-GET    /api/overview                     # 仪表盘聚合数据
-GET    /api/monitors                     # 监控列表
-POST   /api/monitors                     # 创建（JSON：name/type/target/config）
-PUT    /api/monitors/{id}                # 更新
-DELETE /api/monitors/{id}                # 删除（连同历史）
+# 监控
+GET    /api/overview                        # 仪表盘聚合（状态/延迟/在线率/spark/事件）
+GET|POST /api/monitors                       # 监控列表 / 创建
+PUT|DELETE /api/monitors/{id}                # 更新 / 删除（连同历史）
 POST   /api/monitors/{id}/pause|resume|check
 GET    /api/monitors/{id}/heartbeats?range=1h|24h|7d
-GET    /api/monitors/{id}/beats?limit=100
-GET    /api/incidents?monitor_id=&limit=
-POST   /api/test                         # 只测一次，不落库（表单"测试"按钮）
-GET/POST /api/settings                   # 通知渠道 / 保留天数 / 访问密码
-POST   /api/notify/test                  # 向所有已启用渠道发测试通知
-```
+GET    /api/incidents?monitor_id=&limit=     # 故障事件
+POST   /api/test                             # 只测一次，不落库（表单"测试"按钮）
+POST   /api/seed                             # 一键添加示例监控
 
-示例：
+# 日报 / 周报
+GET|POST /api/report/entries                 # 日报条目（day/source/tags/q 过滤 + 分页）
+PUT|DELETE /api/report/entries/{id}
+GET|POST /api/report/projects                # Git 监听项目
+POST   /api/report/projects/{id}/sync        # 立即同步该仓库提交
+GET    /api/report/list?kind=daily|weekly    # 已生成报告
+GET    /api/report/view?kind=&period=        # 查看报告（无存档则实时渲染草稿）
+POST   /api/report/generate                  # 生成（LLM 润色失败自动回落模板）
+POST   /api/report/send                      # 生成并发送邮件
+GET    /api/report/llm/providers             # LLM 厂商预设
+POST   /api/report/llm/test                  # LLM 连通性测试
 
-```bash
-curl -X POST http://127.0.0.1:8686/api/monitors \
-  -H "Content-Type: application/json" \
-  -d '{"name":"生产网关","type":"http","target":"https://gw.example.com/health",
-       "config":{"interval":30,"expected":"200-299","keyword":"\"code\":0","retries":3}}'
+# 系统
+GET|POST /api/settings                       # 通知/保留天数/访问密码/日报配置/LLM
+POST   /api/notify/test                      # 向所有已启用渠道发测试通知
+GET    /api/home                             # 首页聚合
+GET    /api/search?q=                        # 全局搜索（条目/项目/监控）
+GET|POST /api/data-dir，/api/data-dir/move   # 数据目录查看与在线迁移
+POST   /api/login                            # 访问密码登录（PBKDF2 + Cookie 会话）
 ```
 
 ## 项目结构
 
 ```
-vigil.py                # 入口 CLI（后端零依赖）
+vigil.py                # 入口 CLI（--desktop 进入桌面模式）
+desktop.py              # 桌面端独立入口
 vigil/
-├── storage.py          # SQLite 持久层（监控/心跳/事件/设置，WAL）
+├── storage.py          # SQLite 持久层（监控/心跳/事件/日报/设置，WAL）
 ├── checker.py          # HTTP / TCP / Ping 检查器（超时强制、重定向、证书解析）
-├── scheduler.py        # 调度循环 + 线程池 + 防抖状态机 + 事件与通知触发
+├── scheduler.py        # 调度循环 + 线程池 + 防抖状态机 + 日报/周报定时生成
+├── reports.py          # 日报/周报：Git 收集、模板汇总、LLM 润色、邮件推送
 ├── notify.py           # Windows Toast(PowerShell) / Webhook / SMTP
 ├── api.py              # REST 路由与参数校验
-├── app.py              # HTTP 服务：静态资源 / 会话 / 状态页 / 徽章
-└── static/             # 前端构建产物（React + antd，已预构建，无需 Node）
+├── app.py              # HTTP 服务：静态资源 / 会话 / 徽章
+├── desktop.py          # 桌面模式：pywebview 窗口 + 托盘 + 单实例/端口记忆/数据迁移
+├── hotkey.py           # 全局热键（Windows 原生 RegisterHotKey，纯标准库）
+└── static/             # 前端构建产物（已预构建，无需 Node）
 frontend/               # 前端源码（Vite + React 18 + Ant Design 5）
-├── src/
-│   ├── App.jsx         # 根组件：顶栏 / 登录门 / 轮询 / hash 路由
-│   ├── Dashboard.jsx   # 仪表盘：KPI 概览 + 监控表格 + 事件时间线
-│   ├── MonitorDrawer.jsx   # 详情抽屉：统计 / 延迟曲线 / 心跳带 / 故障历史
-│   ├── MonitorFormModal.jsx # 添加/编辑监控（带连通性测试）
-│   ├── SettingsModal.jsx   # 通知渠道 / 数据保留 / 访问密码
-│   └── charts.js       # 手写 SVG 图表（平滑曲线 / 渐变面积 / 心跳色带）
-└── vite.config.js      # 构建输出到 ../vigil/static，dev 代理 /api
-tests/                  # 47 个单元/集成测试（python -m unittest discover -s tests）
-data/                   # 运行时生成：vigil.db
+└── src/pages/          # 首页 / 日报 / 周报 / Git 记录 / 网站监听 / 设置 / 关于
+installer/vigil.iss     # Inno Setup 安装包脚本
+tools/make_icon.py      # 应用图标生成（assets/vigil.ico）
+build_desktop.bat       # 打包流水线：前端 → 单文件 exe → 安装包
+tests/                  # 69 个单元/集成测试（python -m unittest discover -s tests）
 ```
 
 ## 设计说明（给会读源码的你）
 
 - **防抖状态机**：失败先攒计数（心跳仍如实记录每次失败），达到阈值才切 `down` 并开故障事件；任意一次成功立即恢复并关闭事件。服务重启后如果还有未关闭的故障事件，监控直接以 `down` 态恢复，保证"恢复通知"不丢。
 - **检查并发**：单个调度线程只负责按 `next_run` 到期投递，检查在 12 线程池里执行；`inflight` 集合防止慢目标堆叠。
+- **Git 提交去重**：`git log --all` 首次全量、之后按时间增量，按 commit hash 唯一索引，重复同步不会产生重复条目；每 5 分钟自动同步。
+- **报告双保险**：模板汇总为底，LLM 润色失败（超时/欠费/网络）自动回落模板文本——大模型挂了也不会丢日报。
 - **图表降采样**：7 天原始心跳可能上万点，接口按 300 桶聚合（延迟取均值、状态取最坏）；图表为手写 SVG（平滑贝塞尔 + 渐变面积），不引图表库。
 - **通知隔离**：通知失败永不影响监控主流程，逐渠道返回结果（设置里的"发送测试通知"能直接看每个渠道的成败）。
 
@@ -141,7 +203,8 @@ data/                   # 运行时生成：vigil.db
 
 - Ping 依赖系统 `ping` 命令解析输出，属于尽力而为；精确探测请用 TCP 类型。
 - 访问密码的会话存在内存里，重启服务后需重新登录。
-- 邮箱授权码明文存本地 SQLite（本工具定位是单机自用，请勿把 data 目录提交进仓库）。
+- 邮箱授权码与 LLM API Key 明文存本地 SQLite（本工具定位是单机自用，请勿把数据目录提交进仓库）。
+- Windows 安装包未签名，首次运行会有 SmartScreen 提示（「仍要运行」即可）。
 
 ---
 
