@@ -1,4 +1,4 @@
-; Inno Setup 脚本：把 dist/Vigil.exe 包装成安装包
+﻿; Inno Setup 脚本：把 dist/Vigil.exe 包装成安装包
 ; 编译（构建脚本 build_desktop.bat 会自动调用，也可手动）：
 ;   ISCC.exe /DAPP_VERSION=1.0.0 installer\vigil.iss
 ; 产物：dist/VigilSetup-<版本>.exe
@@ -59,8 +59,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
+; 不带 skipifsilent：静默升级（/VERYSILENT）完成后自动把应用拉起来
 Filename: "{app}\{#AppExe}"; Description: "启动{#AppName}"; \
-    Flags: nowait postinstall skipifsilent
+    Flags: nowait postinstall
 
 [UninstallDelete]
 ; 不删 %APPDATA%\vigil 用户数据（vigil.db / 设置 / 日报），升级重装后依然保留

@@ -88,10 +88,17 @@ class Api:
             ("GET", re.compile(r"^/api/data-dir$"), self.get_data_dir),
             ("POST", re.compile(r"^/api/data-dir/move$"), self.move_data_dir),
             ("POST", re.compile(r"^/api/app/restart$"), self.restart_app),
+            ("GET", re.compile(r"^/api/update/check$"), self.update_check),
+            ("POST", re.compile(r"^/api/update/download$"), self.update_download),
+            ("GET", re.compile(r"^/api/update/progress$"), self.update_progress),
+            ("POST", re.compile(r"^/api/update/install$"), self.update_install),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listener = None  # 桌面模式注入，保存设置后热重载热键
         self.restart_callback = None  # 桌面模式注入，支持自动重启
+        self.app_exit_callback = None  # 桌面模式注入，升级时优雅退出
+        self._update_state = {"status": "idle", "percent": 0,
+                              "downloaded": 0, "total": 0, "error": "", "path": ""}
 
     def handle(self, method: str, path: str, query: dict, body: dict):
         for m, pattern, fn in self.routes:
@@ -753,6 +760,61 @@ class Api:
         if not self.restart_callback:
             raise ApiError(400, "当前运行方式不支持自动重启，请手动重启服务")
         threading.Timer(0.6, self.restart_callback).start()
+        return 200, {"ok": True}
+
+    # ---------- 应用自更新 ----------
+
+    def update_check(self, match, query, body):
+        from . import updater
+        custom_url = (query.get("url") or [""])[0] or None
+        try:
+            info = updater.check_update(custom_url)
+        except Exception as e:
+            return 200, {"ok": False, "error": f"检查更新失败：{e}",
+                         "current": updater.current_version()}
+        return 200, {"ok": True, **info}
+
+    def update_download(self, match, query, body):
+        """后台下载安装包，进度通过 /api/update/progress 轮询。"""
+        import threading
+        from . import updater
+        url = str(body.get("url") or "").strip()
+        if not url:
+            raise ApiError(400, "缺少下载地址（请先检查更新）")
+        sha = str(body.get("sha256") or "").strip()
+
+        def _job():
+            st = self._update_state
+            try:
+                st.update(status="downloading", percent=0, downloaded=0, total=0, error="")
+
+                def on_progress(done, total_size):
+                    st["downloaded"] = done
+                    st["total"] = total_size
+                    st["percent"] = int(done * 100 / total_size) if total_size else 0
+
+                path = updater.download_installer(url, sha256=sha, progress_cb=on_progress)
+                st.update(status="done", percent=100, path=path)
+            except Exception as e:
+                st.update(status="error", error=str(e), percent=0)
+
+        threading.Thread(target=_job, daemon=True).start()
+        return 200, {"ok": True}
+
+    def update_progress(self, match, query, body):
+        return 200, {**self._update_state}
+
+    def update_install(self, match, query, body):
+        """启动静默升级：本应用退出 → 安装包覆盖升级 → 自动重启。"""
+        import os
+        st = self._update_state
+        if st["status"] != "done" or not st["path"] or not os.path.isfile(st["path"]):
+            raise ApiError(400, "安装包尚未下载完成")
+        from . import updater
+        updater.launch_silent_install(st["path"])
+        st["status"] = "installing"
+        # 让响应先送达，然后优雅退出；升级完成后安装器自动把应用拉起来
+        threading.Timer(0.8, lambda: (self.app_exit_callback or os._exit)(0)).start()
         return 200, {"ok": True}
 
     # ---------- 密码 ----------

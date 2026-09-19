@@ -308,6 +308,16 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None) ->
             os.execv(sys.executable, [sys.executable] + sys.argv)
 
         app.api.restart_callback = _do_restart
+
+        def _exit_for_update():
+            """自更新静默升级：先优雅退出，安装器完成覆盖后自动重启。"""
+            stop_event.set()
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        app.api.app_exit_callback = _exit_for_update
         server_holder["s"] = app_mod.VigilServer((host, port), app)
         server_holder["s"].serve_forever()
 
