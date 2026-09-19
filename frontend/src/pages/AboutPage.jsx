@@ -14,7 +14,7 @@ function BrandMark({ size = 56 }) {
 }
 
 /* 关于：版本信息 + 检查更新 + 一键升级（下载 → 静默安装 → 自动重启） */
-export default function AboutPage() {
+export default function AboutPage({ version }) {
   const { message } = AntApp.useApp();
   const [phase, setPhase] = useState('idle'); // idle/checking/latest/available/downloading/ready/installing
   const [info, setInfo] = useState(null);
@@ -83,7 +83,7 @@ export default function AboutPage() {
         </div>
         <div className="kv-row">
           <span className="k">当前版本</span>
-          <span>v{info?.current || '1.0.0'}</span>
+          <span>v{info?.current || version || '…'}</span>
         </div>
         <div className="kv-row">
           <span className="k">检查更新</span>

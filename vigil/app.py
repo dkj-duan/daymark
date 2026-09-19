@@ -7,6 +7,7 @@ import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from . import __version__
 from .api import Api, ApiError
 
 log = logging.getLogger("vigil.web")
@@ -233,7 +234,8 @@ class Handler(BaseHTTPRequestHandler):
     def _api(self, method: str, path: str, query: dict):
         authed = (not self.app.auth_required()) or self.app.is_authed(self.headers)
         if path == "/api/session":
-            return self._send_json(200, {"auth_required": self.app.auth_required(), "authed": authed})
+            return self._send_json(200, {"auth_required": self.app.auth_required(),
+                                         "authed": authed, "version": __version__})
         if not authed and path != "/api/login":
             return self._send_json(401, {"error": "需要登录"})
         try:

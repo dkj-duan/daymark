@@ -225,7 +225,7 @@ export default function GitPage({ initialQ }) {
   const [repo, setRepo] = useState(null);
   const [q, setQ] = useState('');
   useEffect(() => {
-    if (initialQ !== undefined && initialQ !== q) setQ(initialQ);
+    if (initialQ) setQ(initialQ);   // 仅在有搜索词时同步（侧边栏进入为 null，不覆盖）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQ]);
   const [range, setRange] = useState(null);
@@ -238,7 +238,7 @@ export default function GitPage({ initialQ }) {
         source: 'git', order: 'desc', page: String(page), page_size: String(PAGE_SIZE),
       });
       if (repo) params.set('project_id', String(repo));
-      if (q.trim()) params.set('q', q.trim());
+      if (q && q.trim()) params.set('q', q.trim());
       if (range?.[0]) params.set('start_day', range[0].format('YYYY-MM-DD'));
       if (range?.[1]) params.set('end_day', range[1].format('YYYY-MM-DD'));
       const d = await api('GET', `/api/report/entries?${params}`);

@@ -33,6 +33,8 @@ def main():
                         help="监听端口（默认 8686；桌面模式不指定时自动挑选空闲端口）")
     parser.add_argument("--data-dir", default=None, help="数据目录（默认 ./data）")
     parser.add_argument("--no-browser", action="store_true", help="启动时不打开浏览器")
+    parser.add_argument("--tray", action="store_true",
+                        help="随 --desktop 使用：启动后隐藏到托盘（开机自启动用）")
     parser.add_argument("--desktop", action="store_true",
                         help="桌面模式：原生窗口 + 托盘常驻 + 全局热键（需 pip install -r requirements-desktop.txt）")
     args = parser.parse_args()
@@ -41,7 +43,8 @@ def main():
         from vigil.desktop import run_desktop
         logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s",
                             datefmt="%H:%M:%S")
-        return run_desktop(port=args.port or 0, data_dir=args.data_dir)
+        return run_desktop(port=args.port or 0, data_dir=args.data_dir,
+                           start_hidden=args.tray)
 
     try:  # 保证中文日志在各类终端下不乱码
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

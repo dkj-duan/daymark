@@ -112,6 +112,7 @@ export default function SettingsPage({ profile, onSaved }) {
         },
         retention_days: s.retention_days,
         profile: { name: name.trim() },
+        autostart: !!s.autostart?.enabled,
         report: {
           hotkey_enabled: !!report.hotkey_enabled,
           hotkey: report.hotkey || 'ctrl+alt+d',
@@ -196,6 +197,16 @@ export default function SettingsPage({ profile, onSaved }) {
         <Row label="心跳保留" sub="超期的监控历史自动清理">
           <InputNumber min={1} max={3650} value={s.retention_days} onChange={(v) => set({ retention_days: v })} />
           <span style={{ color: 'var(--text3)', fontSize: 12.5 }}>天</span>
+        </Row>
+        <Row label="开机自启动" sub="登录 Windows 后自动在后台启动，隐藏到托盘">
+          <Switch
+            checked={!!s.autostart?.enabled}
+            disabled={s.autostart?.supported === false}
+            onChange={(v) => set({ autostart: { ...(s.autostart ?? {}), enabled: v } })}
+          />
+          {s.autostart?.supported === false && (
+            <span style={{ fontSize: 12, color: 'var(--text3)' }}>仅 Windows 支持</span>
+          )}
         </Row>
       </Section>
 

@@ -271,6 +271,7 @@ export default function App() {
   const [route, setRoute] = useState(parseHash());
   const [profile, setProfile] = useState(null);
   const [incidentCount, setIncidentCount] = useState(0);
+  const [appVersion, setAppVersion] = useState('');
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('vigil_side_collapsed') === '1');
   const toggleSide = useCallback(() => {
     setCollapsed((v) => {
@@ -285,6 +286,7 @@ export default function App() {
     (async () => {
       try {
         const s = await api('GET', '/api/session');
+        if (s.version) setAppVersion(s.version);
         if (s.auth_required && !s.authed) setNeedLogin(true);
         else setAuthed(true);
       } catch { /* 服务器未就绪 */ }
@@ -340,12 +342,12 @@ export default function App() {
             {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && <SettingsPage profile={profile} onSaved={refreshProfile} />}
-            {page === 'about' && <AboutPage />}
+            {page === 'about' && <AboutPage version={appVersion} />}
           </div>
         </div>
         <footer className="app-footer">
           <span className="slogan">坚持记录，未来的你会感谢现在的自己 <b>✦</b></span>
-          <span>本地存储 <span style={{ margin: '0 8px', opacity: .4 }}>|</span> v1.0.0</span>
+          <span>本地存储 <span style={{ margin: '0 8px', opacity: .4 }}>|</span> v{appVersion || '1.0.0'}</span>
         </footer>
       </div>
     </div>

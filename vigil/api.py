@@ -334,12 +334,15 @@ class Api:
         if llm.get("api_key"):
             llm["has_key"] = True
             llm["api_key"] = ""
+        from . import autostart
         return 200, {
             "notify": notify,
             "retention_days": self.storage.get_setting("retention_days", 30),
             "ui_password_set": bool(self.storage.get_setting("ui_password_hash")),
             "report": {**report, "llm": llm},
             "profile": self.storage.get_setting("profile", {}) or {},
+            "autostart": {"enabled": autostart.is_enabled(),
+                          "supported": autostart.supported()},
         }
 
     def save_settings(self, match, query, body):
@@ -384,6 +387,10 @@ class Api:
                 self._set_password(str(body["ui_password"]))
 
         self._save_report_settings(body.get("report"))
+        if "autostart" in body:
+            from . import autostart
+            if autostart.supported():
+                autostart.set_enabled(bool(body["autostart"]))
         if isinstance(body.get("profile"), dict):
             profile = self.storage.get_setting("profile", {}) or {}
             name = str(body["profile"].get("name") or "").strip()[:30]

@@ -128,7 +128,8 @@ def tray_icon_image():
 
 # ---------- 主入口 ----------
 
-def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None) -> int:
+def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
+                start_hidden: bool = False) -> int:
     """桌面模式主流程。返回退出码。"""
     import webbrowser
 
@@ -325,8 +326,11 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None) ->
     threading.Thread(target=serve, name="vigil-http", daemon=True).start()
     log.info("Vigil 桌面端已启动：%s（数据目录 %s）", url, data_dir)
 
+    # --tray / 开机自启动：托盘可用时启动即隐藏到托盘
+    tray_ready = deps["pystray"] is not None and tray_icon_image() is not None
     win = wv.create_window("日报助手", url, width=1280, height=860,
-                           min_size=(980, 640), js_api=_JsApi())
+                           min_size=(980, 640), js_api=_JsApi(),
+                           hidden=bool(start_hidden and tray_ready))
     quitting = []
 
     # 热键弹窗升级为 webview 速记小窗（视觉与主界面一致）

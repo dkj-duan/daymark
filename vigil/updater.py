@@ -21,6 +21,7 @@ import tempfile
 import urllib.request
 
 MANIFEST_URL = "https://gitee.com/duan_kangjia/vigil/raw/master/update.json"
+MANIFEST_FALLBACK_URL = "https://gitee.com/api/v5/repos/duan_kangjia/vigil/contents/update.json"
 
 
 def current_version() -> str:
@@ -36,20 +37,31 @@ def _ver_tuple(v: str) -> tuple:
 
 
 def fetch_manifest(url: str = None, timeout: int = 10) -> dict:
-    url = url or MANIFEST_URL
-    with urllib.request.urlopen(url, timeout=timeout) as r:
-        raw = r.read(65536).decode("utf-8")
-    data = json.loads(raw)
-    # 兼容 Gitee/GitHub contents API 形态（content 为 base64 的清单内容）
-    if isinstance(data, dict) and "content" in data and data.get("encoding") == "base64":
-        import base64
-        data = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
-    return {
-        "version": str(data.get("version", "")),
-        "notes": str(data.get("notes", "")),
-        "url": str(data.get("url", "")),
-        "sha256": str(data.get("sha256", "")),
-    }
+    """拉取更新清单。默认地址失败时自动重试并回退到 Gitee API 端点。"""
+    import time
+    candidates = [url] if url else [MANIFEST_URL, MANIFEST_FALLBACK_URL]
+    last_err = None
+    for u in candidates:
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(u, headers={"User-Agent": "Vigil-Updater"})
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    raw = r.read(65536).decode("utf-8")
+                data = json.loads(raw)
+                # 兼容 Gitee/GitHub contents API 形态（content 为 base64 的清单内容）
+                if isinstance(data, dict) and data.get("encoding") == "base64" and "content" in data:
+                    import base64
+                    data = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
+                return {
+                    "version": str(data.get("version", "")),
+                    "notes": str(data.get("notes", "")),
+                    "url": str(data.get("url", "")),
+                    "sha256": str(data.get("sha256", "")),
+                }
+            except Exception as e:
+                last_err = e
+                time.sleep(0.6)
+    raise last_err or ValueError("更新清单拉取失败")
 
 
 def check_update(url: str = None) -> dict:
@@ -94,17 +106,25 @@ def download_installer(url: str, dest: str = None, sha256: str = "",
 
 
 def launch_silent_install(installer_path: str):
-    """静默运行安装包：覆盖升级，完成后自动重启应用。
+    """安排静默升级：写一个独立脚本，等本应用退出（2 秒后）再运行安装包。
 
-    /CLOSEAPPLICATIONS 借助命名互斥体等待本应用退出；
-    /RESTARTAPPLICATIONS 在升级完成后把应用拉起来。
+    顺序很关键：安装器启动瞬间会检查 AppMutex，本应用必须先完全退出
+    （释放互斥体）安装才能继续。脚本用 DETACHED_PROCESS 独立运行，
+    不依赖本进程存活。完成后 /RESTARTAPPLICATIONS 自动把应用拉起来。
     """
-    flags = 0x00000008  # DETACHED_PROCESS：独立于本进程，退出后安装继续
-    subprocess_args = [
-        installer_path,
-        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
-        "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS",
-    ]
     import subprocess
-    subprocess.Popen(subprocess_args, creationflags=flags,
-                     close_fds=True, cwd=tempfile.gettempdir())
+    bat = installer_path + "_upgrade.bat"
+    log = installer_path + ".log"
+    lines = [
+        "@echo off",
+        "timeout /t 2 /nobreak >nul",
+        '"{installer}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART '
+        '/CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /RESTARTAPPLICATIONS '
+        '/LOG="{log}"'.format(installer=installer_path, log=log),
+        'del "%~f0"',
+    ]
+    with open(bat, "w", encoding="gbk") as f:
+        f.write(chr(10).join(lines))
+    detached = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    subprocess.Popen(["cmd", "/c", bat], creationflags=detached, close_fds=True,
+                     cwd=tempfile.gettempdir())
