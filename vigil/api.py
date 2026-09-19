@@ -95,9 +95,15 @@ class Api:
             ("POST", re.compile(r"^/api/update/download$"), self.update_download),
             ("GET", re.compile(r"^/api/update/progress$"), self.update_progress),
             ("POST", re.compile(r"^/api/update/install$"), self.update_install),
+            ("GET", re.compile(r"^/api/clipboard/list$"), self.clipboard_list),
+            ("POST", re.compile(r"^/api/clipboard/clear$"), self.clipboard_clear),
+            ("POST", re.compile(r"^/api/clipboard/(\d+)/copy$"), self.clipboard_copy),
+            ("POST", re.compile(r"^/api/clipboard/(\d+)/pin$"), self.clipboard_pin),
+            ("DELETE", re.compile(r"^/api/clipboard/(\d+)$"), self.clipboard_delete),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listener = None  # 桌面模式注入，保存设置后热重载热键
+        self.clipboard_hotkey_listener = None  # 剪贴板历史热键（桌面模式注入）
         self.restart_callback = None  # 桌面模式注入，支持自动重启
         self.app_exit_callback = None  # 桌面模式注入，升级时优雅退出
         self._update_state = {"status": "idle", "percent": 0,
@@ -338,6 +344,7 @@ class Api:
             llm["has_key"] = True
             llm["api_key"] = ""
         from . import autostart
+        clip_cfg = self.storage.get_setting("clipboard", {}) or {}
         return 200, {
             "notify": notify,
             "retention_days": self.storage.get_setting("retention_days", 30),
@@ -346,6 +353,12 @@ class Api:
             "profile": self.storage.get_setting("profile", {}) or {},
             "autostart": {"enabled": autostart.is_enabled(),
                           "supported": autostart.supported()},
+            "clipboard": {
+                "enabled": bool(clip_cfg.get("enabled", True)),
+                "hotkey_enabled": bool(clip_cfg.get("hotkey_enabled", True)),
+                "hotkey": str(clip_cfg.get("hotkey") or "ctrl+alt+v"),
+                "keep_days": int(clip_cfg.get("keep_days", 7) or 7),
+            },
         }
 
     def save_settings(self, match, query, body):
@@ -390,6 +403,7 @@ class Api:
                 self._set_password(str(body["ui_password"]))
 
         self._save_report_settings(body.get("report"))
+        self._save_clipboard_settings(body.get("clipboard"))
         if "autostart" in body:
             from . import autostart
             if autostart.supported():
@@ -401,6 +415,8 @@ class Api:
             self.storage.set_setting("profile", profile)
         if self.hotkey_listener:
             self.hotkey_listener.reload()
+        if self.clipboard_hotkey_listener:
+            self.clipboard_hotkey_listener.reload()
         return 200, {"ok": True}
 
     def _save_report_settings(self, r_in):
@@ -413,13 +429,12 @@ class Api:
             if k in r_in:
                 new[k] = bool(r_in[k])
         if "hotkey" in r_in:
-            from .hotkey import _parse_combo
+            from .hotkey import valid_combo
             combo = str(r_in["hotkey"] or "").strip().lower()
             if not combo:
                 combo = "ctrl+alt+d"
-            mods, vk = _parse_combo(combo)
-            if not vk:
-                raise ApiError(400, "热键格式无效，请重新录制（组合键或 F1-F24 等）")
+            if not valid_combo(combo):
+                raise ApiError(400, "热键格式无效（组合键 / F1-F24 单键 / 双击修饰键如 double-ctrl）")
             new["hotkey"] = combo
         for k in ("daily_time", "weekly_time"):
             if k in r_in:
@@ -452,6 +467,27 @@ class Api:
                     llm["api_key"] = str(llm_in["api_key"])
             new["llm"] = llm
         self.storage.set_setting("report", new)
+
+    def _save_clipboard_settings(self, c_in):
+        """剪贴板历史设置：开关 / 热键 / 保留天数。"""
+        if not isinstance(c_in, dict):
+            return
+        old = self.storage.get_setting("clipboard", {}) or {}
+        new = dict(old)
+        for k in ("enabled", "hotkey_enabled"):
+            if k in c_in:
+                new[k] = bool(c_in[k])
+        if "hotkey" in c_in:
+            from .hotkey import valid_combo
+            combo = str(c_in["hotkey"] or "").strip().lower()
+            if not combo:
+                combo = "ctrl+alt+v"
+            if not valid_combo(combo):
+                raise ApiError(400, "热键格式无效（组合键 / F1-F24 单键 / 双击修饰键如 double-ctrl）")
+            new["hotkey"] = combo
+        if "keep_days" in c_in:
+            new["keep_days"] = _clamp_int(c_in["keep_days"], 1, 90, 7)
+        self.storage.set_setting("clipboard", new)
 
     # ---------- 通知测试 / 登录 ----------
 
@@ -927,6 +963,57 @@ class Api:
         # 让响应先送达，然后优雅退出；升级完成后安装器自动把应用拉起来
         threading.Timer(0.8, lambda: (self.app_exit_callback or os._exit)(0)).start()
         return 200, {"ok": True}
+
+    # ---------- 剪贴板历史 ----------
+
+    def _q1(self, query, key: str, default: str = "") -> str:
+        return str((query.get(key) or [default])[0]) if query else default
+
+    def clipboard_list(self, match, query, body):
+        page = _clamp_int(self._q1(query, "page", "1"), 1, 10 ** 9, 1)
+        page_size = _clamp_int(self._q1(query, "page_size", "50"), 1, 200, 50)
+        kind = self._q1(query, "kind")
+        q = self._q1(query, "q").strip()
+        items = self.storage.clipboard_items(
+            kind=kind or None, q=q or None,
+            limit=page_size, offset=(page - 1) * page_size)
+        total = self.storage.count_clipboard_items(kind=kind or None, q=q or None)
+        return 200, {"items": items, "total": total, "page": page, "page_size": page_size}
+
+    def clipboard_copy(self, match, query, body):
+        """把历史条目写回系统剪贴板（图片为 PNG 转发，文件为路径引用）。"""
+        item = self.storage.get_clipboard_item(int(match.group(1)))
+        if not item:
+            raise ApiError(404, "条目不存在或已被清理")
+        from .clipboard import data_dir_of, write_to_clipboard
+        if not write_to_clipboard(item, data_dir_of(self.storage)):
+            raise ApiError(500, "写入剪贴板失败（剪贴板可能被其他程序占用）")
+        return 200, {"ok": True}
+
+    def clipboard_pin(self, match, query, body):
+        cid = int(match.group(1))
+        item = self.storage.get_clipboard_item(cid)
+        if not item:
+            raise ApiError(404, "条目不存在或已被清理")
+        pinned = body.get("pinned")
+        pinned = (not item["pinned"]) if pinned is None else bool(pinned)
+        self.storage.set_clipboard_pinned(cid, pinned)
+        return 200, {"ok": True, "pinned": pinned}
+
+    def clipboard_delete(self, match, query, body):
+        from .clipboard import remove_clipboard_file
+        rel = self.storage.delete_clipboard_item(int(match.group(1)))
+        if rel:
+            remove_clipboard_file(self.storage, rel)
+        return 200, {"ok": True}
+
+    def clipboard_clear(self, match, query, body):
+        from .clipboard import remove_clipboard_file
+        keep_pinned = body.get("keep_pinned", True)
+        files = self.storage.clear_clipboard_items(keep_pinned=bool(keep_pinned))
+        for rel in files:
+            remove_clipboard_file(self.storage, rel)
+        return 200, {"ok": True, "cleared": len(files)}
 
     # ---------- 密码 ----------
 

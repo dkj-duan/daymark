@@ -4,7 +4,7 @@ import {
   BellOutlined, BulbFilled, BulbOutlined, CalendarOutlined, FundProjectionScreenOutlined,
   GlobalOutlined, HomeOutlined, LeftOutlined, RightOutlined, SettingOutlined, SettingTwoTone,
   InfoCircleOutlined, EditOutlined, GithubOutlined, SearchOutlined,
-  ApiOutlined,
+  ApiOutlined, SnippetsOutlined,
 } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
 import { fmtTime } from './util.js';
@@ -16,6 +16,7 @@ import GeneratePage from './pages/GeneratePage.jsx';
 import GitPage from './pages/GitPage.jsx';
 import SitesPage from './pages/SitesPage.jsx';
 import PortsPage from './pages/PortsPage.jsx';
+import ClipboardPage from './pages/ClipboardPage.jsx';
 import MonitorDetailPage from './pages/MonitorDetailPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import AboutPage from './pages/AboutPage.jsx';
@@ -26,6 +27,7 @@ const PAGES = {
   daily: { hash: '#/daily', label: '日报', icon: <EditOutlined /> },
   generate: { hash: '#/generate', label: '周报', icon: <FundProjectionScreenOutlined /> },
   git: { hash: '#/git', label: 'Git 记录', icon: <GithubOutlined /> },
+  clipboard: { hash: '#/clipboard', label: '剪贴板', icon: <SnippetsOutlined /> },
   sites: { hash: '#/sites', label: '网站监听', icon: <GlobalOutlined /> },
   ports: { hash: '#/ports', label: '端口监听', icon: <ApiOutlined /> },
 };
@@ -40,6 +42,7 @@ function parseHash() {
   const mm = h.match(/^#\/m\/(\d+)/);
   if (mm) return { page: 'monitor', monitorId: Number(mm[1]) };
   if (h.startsWith('#/sites')) return { page: 'sites' };
+  if (h.startsWith('#/clipboard')) return { page: 'clipboard' };
   if (h.startsWith('#/ports')) {
     const qi = h.indexOf('?');
     const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
@@ -63,6 +66,7 @@ function SideNav({ route, profile, go, collapsed, onToggle }) {
     { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },
     { key: 'about', hash: '#/about', label: '关于', icon: <InfoCircleOutlined /> },
   ];
+  const mainCount = Object.keys(PAGES).length; // 主导航组放全部功能页，底部组放设置/关于
   const item = (it) => {
     const btn = (
       <button
@@ -90,11 +94,11 @@ function SideNav({ route, profile, go, collapsed, onToggle }) {
       </button>
 
       <div className="nav-group">
-        {navItems.slice(0, 6).map(item)}
+        {navItems.slice(0, mainCount).map(item)}
       </div>
 
       <div className="nav-side-bottom">
-        <div className="nav-group">{navItems.slice(6).map(item)}</div>
+        <div className="nav-group">{navItems.slice(mainCount).map(item)}</div>
         <button type="button" className="side-user" onClick={() => go('#/settings')}>
           <span className="avatar">{(name[0] || '本').toUpperCase()}</span>
           <div className="u-info">
@@ -427,7 +431,8 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   const page = route.page;
   const fit = page === 'home' || page === 'git' || page === 'generate'
-    || page === 'daily' || page === 'sites' || page === 'monitor' || page === 'ports';
+    || page === 'daily' || page === 'sites' || page === 'monitor' || page === 'ports'
+    || page === 'clipboard';
 
   return (
     <div className="app-shell">
@@ -444,6 +449,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'ports' && (
               <PortsPage initialQ={route.q || ''} selectedPid={route.pid ?? null} />
             )}
+            {page === 'clipboard' && <ClipboardPage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

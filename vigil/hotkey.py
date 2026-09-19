@@ -8,6 +8,7 @@ Windows 用原生 RegisterHotKey API（ctypes，纯标准库）——系统级�
 保存的条目 source=manual，与 git 自动收集的条目同表展示。
 """
 import os
+import re
 import threading
 import time
 import traceback
@@ -19,6 +20,14 @@ def _get_hotkey_config(storage) -> tuple:
     cfg = storage.get_setting("report", {}) or {}
     enabled = bool(cfg.get("hotkey_enabled", True))
     combo = str(cfg.get("hotkey", "ctrl+alt+d") or "ctrl+alt+d").strip().lower()
+    return enabled, combo
+
+
+def _clipboard_hotkey_config(storage) -> tuple:
+    """剪贴板历史热键的配置（默认 Ctrl+Alt+V）。"""
+    cfg = storage.get_setting("clipboard", {}) or {}
+    enabled = bool(cfg.get("hotkey_enabled", True))
+    combo = str(cfg.get("hotkey", "ctrl+alt+v") or "ctrl+alt+v").strip().lower()
     return enabled, combo
 
 
@@ -117,6 +126,42 @@ def _parse_combo(combo: str) -> tuple:
     return mods, vk
 
 
+# ---------- 双击修饰键触发（double-ctrl / double-alt / double-shift / double-win） ----------
+#
+# RegisterHotKey 只认组合键，双击检测需要低级键盘钩子（_WinDoubleTapThread）。
+# 只允许修饰键：字母/数字双击（如 "vv"）会在打字时误触发，不允许录制。
+
+_DOUBLE_TAP_RE = re.compile(r"^double[-_](ctrl|control|alt|shift|win|super)$")
+_MOD_VARIANTS = {
+    "ctrl": (0xA2, 0xA3, 0x11),   # Left/Right Control 及通用 VK_CONTROL
+    "alt": (0xA4, 0xA5, 0x12),
+    "shift": (0xA0, 0xA1, 0x10),
+    "win": (0x5B, 0x5C),          # Left/Right Win
+}
+
+
+def is_double_combo(combo: str) -> bool:
+    return bool(_DOUBLE_TAP_RE.match((combo or "").strip().lower()))
+
+
+def double_tap_vks(combo: str) -> tuple:
+    """"double-ctrl" -> 该修饰键的全部虚拟键码（含左右键变体）；非法返回空。"""
+    m = _DOUBLE_TAP_RE.match((combo or "").strip().lower())
+    if not m:
+        return ()
+    name = m.group(1)
+    name = {"control": "ctrl", "super": "win"}.get(name, name)
+    return _MOD_VARIANTS[name]
+
+
+def valid_combo(combo: str) -> bool:
+    """组合键 / F1-F24 等单键 / 双击修饰键三种格式统一校验（保存设置时用）。"""
+    c = (combo or "").strip().lower()
+    if is_double_combo(c):
+        return bool(double_tap_vks(c))
+    return _parse_combo(c)[1] != 0
+
+
 class _WinHotkeyThread:
     """RegisterHotKey + 消息泵，跑在独立线程。"""
 
@@ -171,12 +216,120 @@ class _WinHotkeyThread:
             self._user32.PostThreadMessageW(self._tid, self.WM_QUIT, 0, 0)
 
 
-class HotkeyListener:
-    """注册/重注册全局热键，触发速记弹窗。对外接口与桌面模式约定一致。"""
+class _WinDoubleTapThread:
+    """WH_KEYBOARD_LL 低级键盘钩子：监测同一修饰键在窗口期内"按下-松开-再按下"。
 
-    def __init__(self, storage, popup=None):
+    钩子被动观察（始终 CallNextHookEx，不吞键），只允许修饰键——
+    字母/数字双击会在打字时误触发。要求两次按下之间有松开事件，
+    长按产生的连发（无 keyup）不会触发。
+    """
+
+    WH_KEYBOARD_LL = 13
+    WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
+    WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0104, 0x0105
+    WM_QUIT = 0x0012
+
+    def __init__(self, combo: str, on_fire, window_ms: int = 500):
+        import ctypes
+        self._ct = ctypes
+        self._vks = frozenset(double_tap_vks(combo))
+        self._on_fire = on_fire
+        self._window_ms = window_ms
+        self._tid = None
+        self._failed = False
+        self._proc = None    # 持有钩子回调引用，防止被 GC
+        self._state = None   # None / (vk, 首次按下时刻, 已松开)
+
+    @property
+    def ok(self) -> bool:
+        return bool(self._vks)
+
+    def start(self) -> bool:
+        if not self.ok:
+            return False
+        t = threading.Thread(target=self._run, name="vigil-hotkey-double", daemon=True)
+        t.start()
+        for _ in range(50):
+            if self._tid is not None:
+                break
+            time.sleep(0.02)
+        return self._tid is not None and not self._failed
+
+    def stop(self):
+        if self._tid:
+            self._ct.windll.user32.PostThreadMessageW(self._tid, self.WM_QUIT, 0, 0)
+
+    def _run(self):
+        ct = self._ct
+        from ctypes import wintypes
+        u32 = ct.windll.user32
+        k32 = ct.windll.kernel32
+        self._tid = k32.GetCurrentThreadId()
+
+        LRESULT = ct.c_ssize_t  # wintypes 无 LRESULT，用指针同宽的有符号类型
+        HOOKPROC = ct.WINFUNCTYPE(LRESULT, ct.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+        class KBDLLHOOKSTRUCT(ct.Structure):
+            _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ct.c_size_t)]
+
+        u32.SetWindowsHookExW.restype = ct.c_void_p
+        u32.SetWindowsHookExW.argtypes = [ct.c_int, HOOKPROC, ct.c_void_p, wintypes.DWORD]
+        u32.UnhookWindowsHookEx.argtypes = [ct.c_void_p]
+        u32.CallNextHookEx.restype = LRESULT
+        u32.CallNextHookEx.argtypes = [ct.c_void_p, ct.c_int, wintypes.WPARAM, wintypes.LPARAM]
+
+        def proc(n_code, w_param, l_param):
+            try:
+                if n_code == 0:  # HC_ACTION
+                    kb = ct.cast(l_param, ct.POINTER(KBDLLHOOKSTRUCT)).contents
+                    self._observe(w_param, kb)
+            except Exception:
+                traceback.print_exc()
+            return u32.CallNextHookEx(None, n_code, w_param, l_param)
+
+        self._proc = HOOKPROC(proc)
+        hook = u32.SetWindowsHookExW(self.WH_KEYBOARD_LL, self._proc, None, 0)
+        if not hook:
+            self._failed = True
+            return
+        m = wintypes.MSG()
+        while u32.GetMessageW(ct.byref(m), None, 0, 0) > 0:
+            pass  # 钩子回调经由本线程消息循环投递；WM_QUIT 结束
+        u32.UnhookWindowsHookEx(hook)
+
+    def _observe(self, w_param, kb):
+        down = w_param in (self.WM_KEYDOWN, self.WM_SYSKEYDOWN)
+        up = w_param in (self.WM_KEYUP, self.WM_SYSKEYUP)
+        if not (down or up):
+            return
+        vk, t = kb.vkCode, kb.time
+        if down:
+            if vk in self._vks:
+                st = self._state
+                if st and st[0] == vk and st[2] and (t - st[1]) <= self._window_ms:
+                    self._state = None
+                    threading.Thread(target=self._on_fire, name="vigil-hotkey-fire",
+                                     daemon=True).start()
+                    return
+                self._state = (vk, t, False)
+            else:
+                self._state = None  # 中间按了别的键：重置
+        else:  # keyup
+            st = self._state
+            if st and st[0] == vk:
+                self._state = (vk, st[1], True)  # 标记已松开，等待窗口期内的第二次按下
+
+
+class HotkeyListener:
+    """注册/重注册全局热键，触发弹窗。一个实例对应一个热键；
+    config_fn 决定从哪个设置读取（日报速记 / 剪贴板历史）。"""
+
+    def __init__(self, storage, popup=None, config_fn=None):
         self.storage = storage
         self.popup = popup or QuickEntryPopup(storage)  # 桌面模式注入 webview 弹窗
+        self.config_fn = config_fn or _get_hotkey_config
         self._impl = None       # 当前实现（_WinHotkeyThread 或 keyboard 句柄）
         self._combo = None
         self._lock = threading.Lock()
@@ -192,18 +345,29 @@ class HotkeyListener:
         """按最新设置重新注册（设置保存后调用）。"""
         with self._lock:
             self._unregister()
-            enabled, combo = _get_hotkey_config(self.storage)
+            enabled, combo = self.config_fn(self.storage)
             if not enabled:
                 print("[vigil] 全局热键未启用（设置里可开启）")
                 return
             if os.name == "nt":
-                impl = _WinHotkeyThread(combo, self._fire)
-                if impl.start():
-                    self._impl, self._combo = impl, combo
-                    print(f"[vigil] 全局热键已注册：{combo}")
+                if is_double_combo(combo):
+                    impl = _WinDoubleTapThread(combo, self._fire)
+                    if impl.start():
+                        self._impl, self._combo = impl, combo
+                        print(f"[vigil] 全局热键已注册：{combo}（双击触发）")
+                    else:
+                        print(f"[vigil] 热键 {combo} 注册失败（低级键盘钩子可能被占用）")
                 else:
-                    print(f"[vigil] 热键 {combo} 注册失败（可能被其他程序占用）")
+                    impl = _WinHotkeyThread(combo, self._fire)
+                    if impl.start():
+                        self._impl, self._combo = impl, combo
+                        print(f"[vigil] 全局热键已注册：{combo}")
+                    else:
+                        print(f"[vigil] 热键 {combo} 注册失败（可能被其他程序占用）")
             else:
+                if is_double_combo(combo):
+                    print("[vigil] 双击触发热键暂仅支持 Windows")
+                    return
                 self._register_keyboard_lib(combo)
 
     def _register_keyboard_lib(self, combo):
@@ -224,7 +388,7 @@ class HotkeyListener:
         if not impl:
             return
         try:
-            if isinstance(impl, _WinHotkeyThread):
+            if isinstance(impl, (_WinHotkeyThread, _WinDoubleTapThread)):
                 impl.stop()
             else:
                 impl[1].remove_hotkey(impl[0][1])

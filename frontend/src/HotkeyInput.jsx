@@ -67,6 +67,11 @@ function modsFromToken(token) {
 
 export function prettyHotkey(combo) {
   if (!combo) return '';
+  const dm = String(combo).trim().toLowerCase().match(/^double[-_](ctrl|alt|shift|win)$/);
+  if (dm) {
+    const labels = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', win: 'Win' };
+    return `双击 ${labels[dm[1]]}`;
+  }
   const parts = String(combo).split('+').filter(Boolean);
   const labels = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', win: 'Win' };
   return parts.map((p) => labels[p] || p.toUpperCase()).join(' + ');
@@ -77,13 +82,17 @@ function isModifierOnly(e) {
 }
 
 /**
- * 热键录入：点击后监听键盘，支持 Ctrl+Alt+D 等组合键，也支持 F9 / A 等单键。
- * 值格式与后端一致：小写 + 号连接，如 ctrl+alt+d / f9 / a
+ * 热键录入：点击后监听键盘，支持 Ctrl+Alt+D 等组合键、F9 / A 等单键，
+ * 以及双击修饰键（快速按下-松开-再按下同一个 Ctrl/Alt/Shift/Win，录为 double-ctrl 等）。
+ * 值格式与后端一致：小写 + 号连接，如 ctrl+alt+d / f9 / double-ctrl
  */
+const DOUBLE_WINDOW_MS = 600;
+
 export default function HotkeyInput({ value, onChange, disabled, width = 220 }) {
   const [recording, setRecording] = useState(false);
   const [draft, setDraft] = useState(null); // { mods: [], key: null }
   const boxRef = useRef(null);
+  const tapRef = useRef(null); // { token, downAt, released } 双击检测状态
 
   useEffect(() => {
     if (!recording) return undefined;
@@ -92,12 +101,27 @@ export default function HotkeyInput({ value, onChange, disabled, width = 220 }) 
       e.stopPropagation();
       if (e.repeat) return;
 
-      // 只按修饰键：继续等待主键
+      // 只按修饰键：检查是否构成"双击"，否则继续等待主键
       if (isModifierOnly(e)) {
-        setDraft({ mods: currentMods(e), key: null });
+        const token = MOD_KEYS[e.key] || MOD_KEYS[e.code] || currentMods(e)[0];
+        const now = Date.now();
+        const tap = tapRef.current;
+        if (tap && tap.token === token && tap.released
+            && now - tap.downAt <= DOUBLE_WINDOW_MS) {
+          // 双击修饰键：立即录制（与全局热键的实际触发方式一致）
+          tapRef.current = null;
+          setRecording(false);
+          setDraft(null);
+          onChange?.(`double-${token}`);
+          boxRef.current?.blur();
+          return;
+        }
+        tapRef.current = { token, downAt: now, released: false };
+        setDraft({ mods: [token], key: null });
         return;
       }
 
+      tapRef.current = null;
       const token = keyToken(e);
       if (!token) return;
 
@@ -111,14 +135,17 @@ export default function HotkeyInput({ value, onChange, disabled, width = 220 }) 
     };
 
     const onUp = (e) => {
-      // 修饰键抬起时若正在录且只有修饰键，不提交
-      e.preventDefault?.();
+      // 标记修饰键已松开：双击检测要求两次按下之间有抬起
+      const token = MOD_KEYS[e.key] || MOD_KEYS[e.code];
+      const tap = tapRef.current;
+      if (token && tap && tap.token === token) tap.released = true;
     };
 
     const onBlur = () => {
       // 窗口失焦时结束录制，避免卡在录制态
       setRecording(false);
       setDraft(null);
+      tapRef.current = null;
     };
 
     window.addEventListener('keydown', onDown, true);
@@ -135,12 +162,14 @@ export default function HotkeyInput({ value, onChange, disabled, width = 220 }) 
     if (disabled) return;
     setRecording(true);
     setDraft({ mods: [], key: null });
+    tapRef.current = null;
     boxRef.current?.focus();
   };
 
   const stop = () => {
     setRecording(false);
     setDraft(null);
+    tapRef.current = null;
   };
 
   const clear = (e) => {
@@ -200,8 +229,8 @@ export default function HotkeyInput({ value, onChange, disabled, width = 220 }) 
 
       <div className="hotkey-hint">
         {recording
-          ? '按组合键（Ctrl+Alt+D）或单键（F9），松开前会自动生效'
-          : (value ? `当前 ${prettyHotkey(value)} · 点击重新录制` : '点击方框录入，支持组合键或单键')}
+          ? '按组合键（Ctrl+Alt+D）、单键（F9）或快速双击修饰键（如两下 Ctrl）'
+          : (value ? `当前 ${prettyHotkey(value)} · 点击重新录制` : '点击方框录入，支持组合键 / 单键 / 双击修饰键')}
       </div>
     </div>
   );

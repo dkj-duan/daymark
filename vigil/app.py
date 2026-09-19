@@ -28,14 +28,23 @@ BADGE_TEXT = {"up": ("UP", "#16a34a"), "degraded": ("SLOW", "#d97706"),
 
 def quick_page_html() -> str:
     """全局热键速记页：优先后端构建产物 static/quick.html（Ant Design）。"""
-    path = os.path.join(STATIC_DIR, "quick.html")
+    return _page_html("quick.html", _FALLBACK_QUICK_HTML)
+
+
+def clipboard_page_html() -> str:
+    """剪贴板历史小窗页：优先后端构建产物 static/clipboard.html（Ant Design）。"""
+    return _page_html("clipboard.html", _FALLBACK_CLIPBOARD_HTML)
+
+
+def _page_html(name: str, fallback: str) -> str:
+    path = os.path.join(STATIC_DIR, name)
     if os.path.isfile(path):
         try:
             with open(path, "r", encoding="utf-8") as f:
                 return f.read()
         except OSError:
-            log.warning("读取 quick.html 失败，回退内联页")
-    return _FALLBACK_QUICK_HTML
+            log.warning("读取 %s 失败，回退内联页", name)
+    return fallback
 
 
 # 构建产物缺失时的兜底（仍可用，样式从简）
@@ -91,6 +100,67 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeWin();
 });
 setTimeout(() => title.focus(), 200);
+</script></body></html>"""
+
+
+# 剪贴板小窗兜底页（构建产物缺失时仍可用：列表 + 点击复制 + Esc 关闭）
+_FALLBACK_CLIPBOARD_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>日报助手 · 剪贴板历史</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: #f4f6fb; color: #1d2129; overflow: hidden; }
+  header { padding: 12px 16px; background: #fff; border-bottom: 1px solid #e8ecf4; font-weight: 700; }
+  #list { height: calc(100vh - 94px); overflow-y: auto; padding: 10px 12px; box-sizing: border-box; }
+  .it { padding: 10px 12px; border: 1px solid #e8ecf4; border-radius: 10px; margin-bottom: 8px;
+        cursor: pointer; background: #fff; word-break: break-all; }
+  .it:hover { border-color: #2563eb; }
+  .it .k { font-size: 11px; color: #8a94a6; }
+  footer { padding: 10px 16px; background: #fff; border-top: 1px solid #e8ecf4; font-size: 12px; color: #667488; }
+  input { width: 100%; box-sizing: border-box; font: inherit; border: 1px solid #e8ecf4;
+          border-radius: 10px; padding: 8px 12px; margin: 8px 0 0; outline: none; }
+</style></head><body><div>
+  <header>剪贴板历史</header>
+  <input id="q" placeholder="搜索…" />
+  <div id="list"></div>
+  <footer>点击条目重新复制 · Esc 关闭</footer>
+</div>
+<script>
+const list = document.getElementById('list'), q = document.getElementById('q');
+let timer = null;
+function closeWin() {
+  if (window.pywebview?.api?.close_clipboard) window.pywebview.api.close_clipboard();
+  else window.close();
+}
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+async function load() {
+  const kw = encodeURIComponent(q.value.trim());
+  let items = [];
+  try {
+    const res = await fetch('/api/clipboard/list?page_size=60' + (kw ? '&q=' + kw : ''));
+    if (res.ok) items = (await res.json()).items || [];
+  } catch (e) {}
+  if (!items.length && window.pywebview?.api?.list_clipboard) {
+    const r = await window.pywebview.api.list_clipboard(q.value.trim());
+    items = (r && r.items) || [];
+  }
+  list.innerHTML = items.map(it => {
+    const label = { text: '文本', image: '图片', files: '文件', video: '视频' }[it.kind] || it.kind;
+    const body = it.kind === 'image' ? '<img src="/api/clipboard/image/' + it.id + '.png" style="max-width:100%">'
+      : '<div>' + esc(it.kind === 'files' ? (it.text_preview || '') : (it.content || '').slice(0, 300)) + '</div>';
+    return '<div class="it" data-id="' + it.id + '"><div class="k">' + label + '</div>' + body + '</div>';
+  }).join('') || '<p style="color:#8a94a6">暂无记录</p>';
+}
+list.onclick = async (e) => {
+  const it = e.target.closest('.it');
+  if (!it) return;
+  try { await fetch('/api/clipboard/' + it.dataset.id + '/copy', { method: 'POST' }); } catch (err) {}
+  if (window.pywebview?.api?.copy_clipboard_item) window.pywebview.api.copy_clipboard_item(it.dataset.id);
+  setTimeout(closeWin, 250);
+};
+q.oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeWin(); });
+load();
 </script></body></html>"""
 
 
@@ -179,6 +249,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._badge(int(m.group(1)))
             if path == "/quick":
                 return self._send_html(200, quick_page_html())
+            if path == "/clipboard":
+                return self._send_html(200, clipboard_page_html())
             if path in ("/", "/index.html"):
                 return self._static_file("index.html")
             if path == "/favicon.svg":
@@ -204,6 +276,9 @@ class Handler(BaseHTTPRequestHandler):
                                          "authed": authed, "version": __version__})
         if not authed and path != "/api/login":
             return self._send_json(401, {"error": "需要登录"})
+        m = re.match(r"^/api/clipboard/image/(\d+)\.png$", path)
+        if m and method == "GET":
+            return self._clipboard_image(int(m.group(1)))
         try:
             body = self._read_json() if method in ("POST", "PUT", "DELETE") else {}
             if body is None:
@@ -231,6 +306,25 @@ class Handler(BaseHTTPRequestHandler):
             return json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return None
+
+    # ---------- 剪贴板图片 ----------
+
+    def _clipboard_image(self, cid: int):
+        item = self.app.storage.get_clipboard_item(cid)
+        if not item or item["kind"] != "image" or not item["file"]:
+            return self._send_html(404, "not found")
+        from .clipboard import clipboard_file_abspath
+        full = clipboard_file_abspath(self.app.storage, item["file"])
+        if not full or not os.path.isfile(full):
+            return self._send_html(404, "not found")
+        with open(full, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     # ---------- 徽章 ----------
 

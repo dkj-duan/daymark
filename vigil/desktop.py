@@ -185,6 +185,16 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         hotkey = HotkeyListener(storage)
         hotkey.start()
 
+    # 剪贴板历史：第二个全局热键 + 后台监听（仅 Windows 桌面模式）
+    clip_hotkey, clip_monitor = None, None
+    if os.name == "nt":
+        from vigil.clipboard import ClipboardMonitor
+        from vigil.hotkey import HotkeyListener as _HL, _clipboard_hotkey_config
+        clip_hotkey = HotkeyListener(storage, config_fn=_clipboard_hotkey_config)
+        clip_hotkey.start()
+        clip_monitor = ClipboardMonitor(storage, data_dir, stop_event)
+        clip_monitor.start()
+
     cleanup_done = []
 
     def cleanup(server=None):
@@ -197,6 +207,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         scheduler.stop()
         if hotkey:
             hotkey.stop()
+        if clip_hotkey:
+            clip_hotkey.stop()
         storage.close()
         lock.release()
         log.info("已退出，数据已保存。")
@@ -228,7 +240,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     class _JsApi:
         """暴露给前端 window.pywebview.api 的桌面能力。"""
 
-        _quick_windows = []  # 打开中的速记小窗
+        _quick_windows = []    # 打开中的速记小窗
+        _clip_windows = []     # 打开中的剪贴板小窗
 
         def pick_folder(self):
             """原生文件夹选择对话框，返回绝对路径（取消返回空串）。"""
@@ -264,6 +277,37 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                     pass
             _JsApi._quick_windows.clear()
 
+        # ---------- 剪贴板历史小窗 ----------
+
+        def list_clipboard(self, q="", kind="", limit=60):
+            """小窗读历史（免鉴权，本地进程直读）。"""
+            limit = max(1, min(int(limit or 60), 200))
+            items = self._storage.clipboard_items(
+                kind=(kind or "").strip() or None,
+                q=(q or "").strip() or None, limit=limit)
+            return {"items": items}
+
+        def copy_clipboard_item(self, cid):
+            """小窗点击条目：写回系统剪贴板。返回 {"ok": bool, "error": str}。"""
+            from vigil.clipboard import data_dir_of, write_to_clipboard
+            try:
+                item = self._storage.get_clipboard_item(int(cid))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "无效的条目"}
+            if not item:
+                return {"ok": False, "error": "条目不存在或已被清理"}
+            ok = write_to_clipboard(item, data_dir_of(self._storage))
+            return {"ok": bool(ok), "error": "" if ok else "剪贴板被占用，请重试"}
+
+        def close_clipboard(self):
+            """关闭剪贴板小窗。"""
+            for w in list(_JsApi._clip_windows):
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+            _JsApi._clip_windows.clear()
+
     _JsApi._storage = storage
 
     class _WebviewQuickPopup:
@@ -279,6 +323,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 if self._win is not None:
                     try:  # 已打开：置顶聚焦即可
                         self._win.show()
+                        _force_topmost(self._win)
                         return
                     except Exception:
                         self._win = None
@@ -292,13 +337,72 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                     self._win = None
                 self._win.events.closed += _closed
                 _JsApi._quick_windows.append(self._win)
+                _force_topmost(self._win)
+
+    class _WebviewClipboardPopup:
+        """热键召唤的剪贴板历史小窗：加载 /clipboard 页面，点击条目重新复制。"""
+
+        def __init__(self, url):
+            self._url = url.rstrip("/") + "/clipboard"
+            self._win = None
+            self._lock = threading.Lock()
+
+        def show(self):
+            with self._lock:
+                if self._win is not None:
+                    try:  # 已打开：置顶聚焦即可
+                        self._win.show()
+                        _force_topmost(self._win)
+                        return
+                    except Exception:
+                        self._win = None
+                self._win = wv.create_window(
+                    "日报助手 · 剪贴板历史", self._url, width=460, height=680,
+                    resizable=True, on_top=True, js_api=_JsApi())
+
+                def _closed():
+                    if self._win in _JsApi._clip_windows:
+                        _JsApi._clip_windows.remove(self._win)
+                    self._win = None
+                self._win.events.closed += _closed
+                _JsApi._clip_windows.append(self._win)
+                _force_topmost(self._win)
 
     server_holder = {}
+
+    def _force_topmost(win_target):
+        """强制窗口置顶到桌面最顶层。
+
+        pywebview 的 on_top 在窗口 show/hide 往返后可能失效，这里每次
+        显示都用 SetWindowPos(HWND_TOPMOST) 再压一次；native 句柄在
+        create_window 后异步就绪，轮询等待。
+        """
+
+        def _poll():
+            import ctypes
+            import time as _time
+            u32 = ctypes.windll.user32
+            u32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                         ctypes.c_int, ctypes.c_int,
+                                         ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+            for _ in range(60):  # 最多等 3 秒句柄就绪
+                try:
+                    hwnd = int(win_target.native.Handle)
+                except Exception:
+                    _time.sleep(0.05)
+                    continue
+                # HWND_TOPMOST + NOMOVE|NOSIZE|NOACTIVATE|SHOWWINDOW
+                u32.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(-1),
+                                 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)
+                return
+        threading.Thread(target=_poll, name="vigil-topmost", daemon=True).start()
 
     def serve():
         app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
         if hotkey:
             app.api.hotkey_listener = hotkey  # 设置保存后热重载热键
+        if clip_hotkey:
+            app.api.clipboard_hotkey_listener = clip_hotkey
 
         def _do_restart():
             lock.release()  # 释放单实例锁，避免新进程抢锁失败
@@ -334,6 +438,15 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     # 热键弹窗升级为 webview 速记小窗（视觉与主界面一致）
     if hotkey:
         hotkey.popup = _WebviewQuickPopup(url)
+
+    clip_popup_holder = {"popup": None}
+    if clip_hotkey:
+        clip_popup_holder["popup"] = _WebviewClipboardPopup(url)
+        clip_hotkey.popup = clip_popup_holder["popup"]
+
+    def clip_popup_show():
+        if clip_popup_holder["popup"]:
+            clip_popup_holder["popup"].show()
 
     def on_closing():  # 返回 False 取消关闭 -> 隐藏到托盘
         if quitting:
@@ -371,6 +484,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             tray = pystray.Icon("vigil", image, "日报助手",
                                 menu=pystray.Menu(
                                     pystray.MenuItem("打开面板", open_panel, default=True),
+                                    pystray.MenuItem("剪贴板历史",
+                                                     lambda icon, item: clip_popup_show()),
                                     pystray.MenuItem("退出", quit_app)))
             tray_holder["tray"] = tray
             threading.Thread(target=tray.run, name="vigil-tray", daemon=True).start()

@@ -35,7 +35,8 @@ python vigil.py --desktop  # 或用桌面模式：原生窗口 + 托盘常驻
 | 网站监听 | HTTP(S)（方法/请求头/请求体、期望状态码段、响应关键词、TLS 证书剩余天数）、TCP、Ping 三种检查 |
 | 状态机 | `正常 / 缓慢（超过降级阈值）/ 故障 / 已暂停`，连续失败 N 次才判故障，重启后故障态不丢 |
 | 通知渠道 | Windows Toast、Webhook（钉钉/飞书/企业微信/Discord/Slack/通用 JSON，最多 10 个）、SMTP 邮件，可按站点开关 |
-| 桌面模式 | 原生窗口 + 托盘常驻、全局热键、单实例、端口记忆、数据目录在线迁移 |
+| 桌面模式 | 原生窗口 + 托盘常驻、双全局热键（速记 / 剪贴板历史）、单实例、端口记忆、数据目录在线迁移 |
+| 剪贴板历史 | 桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；`Ctrl+Alt+V` 或双击 Ctrl 呼出小窗点击即再复制；可置顶收藏，默认保留 7 天自动清理 |
 | 安装包 | `build_desktop.bat` 一键产出绿色版 exe + Inno Setup 安装包（快捷方式/卸载器/可选开机自启） |
 | 状态徽章 | `/badge/<id>.svg`、`/badge.svg`（总体），可直接嵌进 README |
 | 安全 | 默认只监听 127.0.0.1；可在设置里开启访问密码（PBKDF2 + Cookie 会话） |
@@ -49,6 +50,10 @@ python vigil.py --desktop  # 或用桌面模式：原生窗口 + 托盘常驻
 **Git 记录**：本地仓库提交自动收集、按天分组，随手回顾每段代码是什么时候写的。
 
 ![Git 记录](docs/screenshot-git.png)
+
+**剪贴板历史**：电脑上复制过的内容自动进历史，热键呼出小窗、点击即再复制。
+
+![剪贴板历史](docs/screenshot-clipboard.png)
 
 **周报**：本周记录一键汇总成 Markdown，支持复制与生成记录归档。
 
@@ -191,13 +196,14 @@ vigil/
 ├── app.py              # HTTP 服务：静态资源 / 会话 / 徽章
 ├── desktop.py          # 桌面模式：pywebview 窗口 + 托盘 + 单实例/端口记忆/数据迁移
 ├── hotkey.py           # 全局热键（Windows 原生 RegisterHotKey，纯标准库）
+├── clipboard.py        # 剪贴板历史：监听线程 + 三类内容捕获 + 写回剪贴板
 └── static/             # 前端构建产物（已预构建，无需 Node）
 frontend/               # 前端源码（Vite + React 18 + Ant Design 5）
-└── src/pages/          # 首页 / 日报 / 周报 / Git 记录 / 网站监听 / 设置 / 关于
+└── src/pages/          # 首页 / 日报 / 周报 / Git 记录 / 剪贴板 / 网站监听 / 设置 / 关于
 installer/vigil.iss     # Inno Setup 安装包脚本
 tools/make_icon.py      # 应用图标生成（assets/vigil.ico）
 build_desktop.bat       # 打包流水线：前端 → 单文件 exe → 安装包
-tests/                  # 69 个单元/集成测试（python -m unittest discover -s tests）
+tests/                  # 126 个单元/集成测试（python -m unittest discover -s tests）
 ```
 
 ## 设计说明（给会读源码的你）

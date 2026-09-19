@@ -88,6 +88,19 @@ CREATE TABLE IF NOT EXISTS reports (
     created_at INTEGER NOT NULL,
     UNIQUE(kind, period)
 );
+
+CREATE TABLE IF NOT EXISTS clipboard_items (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL,              -- text / image / files
+    content      TEXT NOT NULL DEFAULT '',   -- text: 文本内容；files: JSON 路径数组
+    file         TEXT NOT NULL DEFAULT '',   -- image: 数据目录下 PNG 的相对路径
+    text_preview TEXT NOT NULL DEFAULT '',   -- files: 文件名列表（展示/搜索用）
+    size         INTEGER NOT NULL DEFAULT 0, -- 字节数（文本按 UTF-8 计）
+    pinned       INTEGER NOT NULL DEFAULT 0, -- 置顶收藏不参与过期清理
+    hash         TEXT NOT NULL DEFAULT '',   -- 内容指纹（与最近一条去重）
+    created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_clip_time ON clipboard_items (created_at);
 """
 
 
@@ -629,3 +642,122 @@ class Storage:
         with self._lock:
             rows = self._db.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
+
+    # ---------- 剪贴板历史 ----------
+
+    def add_clipboard_item(self, kind: str, content: str, file: str = "",
+                           text_preview: str = "", size: int = 0, hash: str = ""):
+        """插入剪贴板条目；hash 与最近一条相同则只刷新时间戳（去重），返回 None。"""
+        t = now_ms()
+        with self._lock:
+            if hash:
+                row = self._db.execute(
+                    "SELECT hash FROM clipboard_items "
+                    "ORDER BY created_at DESC, id DESC LIMIT 1").fetchone()
+                if row and row["hash"] == hash:
+                    self._db.execute(
+                        "UPDATE clipboard_items SET created_at = ? "
+                        "WHERE id = (SELECT id FROM clipboard_items "
+                        "ORDER BY created_at DESC, id DESC LIMIT 1)", (t,))
+                    self._db.commit()
+                    return None
+            cur = self._db.execute(
+                "INSERT INTO clipboard_items (kind, content, file, text_preview, size, "
+                "pinned, hash, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+                (kind, content, file, text_preview, size, hash, t))
+            self._db.commit()
+            return cur.lastrowid
+
+    def _clipboard_row(self, row) -> dict:
+        return {
+            "id": row["id"], "kind": row["kind"], "content": row["content"],
+            "file": row["file"], "text_preview": row["text_preview"],
+            "size": row["size"], "pinned": bool(row["pinned"]),
+            "created_at": row["created_at"],
+        }
+
+    def get_clipboard_item(self, cid: int):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM clipboard_items WHERE id = ?", (cid,)).fetchone()
+        return self._clipboard_row(row) if row else None
+
+    def clipboard_items(self, kind: str = None, q: str = None,
+                        limit: int = 50, offset: int = 0):
+        sql = "SELECT * FROM clipboard_items WHERE 1=1"
+        args = []
+        if kind:
+            sql += " AND kind = ?"
+            args.append(kind)
+        if q:
+            sql += " AND (content LIKE ? OR text_preview LIKE ?)"
+            like = f"%{q}%"
+            args += [like, like]
+        # 置顶在前，其余按时间倒序
+        sql += " ORDER BY pinned DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
+        args += [limit, offset]
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [self._clipboard_row(r) for r in rows]
+
+    def count_clipboard_items(self, kind: str = None, q: str = None) -> int:
+        sql = "SELECT COUNT(*) AS n FROM clipboard_items WHERE 1=1"
+        args = []
+        if kind:
+            sql += " AND kind = ?"
+            args.append(kind)
+        if q:
+            sql += " AND (content LIKE ? OR text_preview LIKE ?)"
+            like = f"%{q}%"
+            args += [like, like]
+        with self._lock:
+            row = self._db.execute(sql, args).fetchone()
+        return row["n"] if row else 0
+
+    def set_clipboard_pinned(self, cid: int, pinned: bool):
+        with self._lock:
+            self._db.execute("UPDATE clipboard_items SET pinned = ? WHERE id = ?",
+                             (1 if pinned else 0, cid))
+            self._db.commit()
+
+    def delete_clipboard_item(self, cid: int) -> str:
+        """删除条目，返回其图片文件相对路径（供调用方删文件，空串表示无）。"""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT file FROM clipboard_items WHERE id = ?", (cid,)).fetchone()
+            if not row:
+                return ""
+            self._db.execute("DELETE FROM clipboard_items WHERE id = ?", (cid,))
+            self._db.commit()
+        return row["file"] or ""
+
+    def clear_clipboard_items(self, keep_pinned: bool = True) -> list:
+        """清空历史（默认保留置顶），返回被删图片的相对路径列表。"""
+        sql = "DELETE FROM clipboard_items"
+        if keep_pinned:
+            sql += " WHERE pinned = 0"
+        with self._lock:
+            files = [r["file"] for r in self._db.execute(
+                f"SELECT file FROM clipboard_items WHERE file != '' "
+                f"{'AND pinned = 0' if keep_pinned else ''}").fetchall()]
+            self._db.execute(sql)
+            self._db.commit()
+        return files
+
+    def purge_clipboard(self, before: int) -> list:
+        """删除 before（毫秒）之前的非置顶条目，返回被删图片的相对路径列表。"""
+        with self._lock:
+            files = [r["file"] for r in self._db.execute(
+                "SELECT file FROM clipboard_items WHERE created_at < ? AND pinned = 0 "
+                "AND file != ''", (before,)).fetchall()]
+            cur = self._db.execute(
+                "DELETE FROM clipboard_items WHERE created_at < ? AND pinned = 0", (before,))
+            self._db.commit()
+        return files
+
+    def clipboard_files(self) -> list:
+        """库中仍被引用的图片文件相对路径（清理孤儿文件用）。"""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT file FROM clipboard_items WHERE file != ''").fetchall()
+        return [r["file"] for r in rows]

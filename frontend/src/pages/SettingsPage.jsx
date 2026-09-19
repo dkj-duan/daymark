@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import {
   BellOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, FolderOpenOutlined,
-  LockOutlined, RobotOutlined, SaveOutlined, UserOutlined,
+  LockOutlined, RobotOutlined, SaveOutlined, SnippetsOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { PageLoading } from '../ui.jsx';
@@ -30,6 +30,7 @@ const SECTIONS = [
   { key: 'basic', label: '基础设置', icon: <UserOutlined />, desc: '身份、保留策略与启动' },
   { key: 'data', label: '数据存储', icon: <DatabaseOutlined />, desc: '本地数据库位置' },
   { key: 'report', label: '日报 / 周报', icon: <EditOutlined />, desc: '热键、定时与模板' },
+  { key: 'clipboard', label: '剪贴板', icon: <SnippetsOutlined />, desc: '历史监听与热键' },
   { key: 'llm', label: 'LLM 润色', icon: <RobotOutlined />, desc: '大模型生成与润色' },
   { key: 'notify', label: '通知', icon: <BellOutlined />, desc: '系统、Webhook 与邮件' },
   { key: 'security', label: '安全', icon: <LockOutlined />, desc: '访问密码与会话' },
@@ -122,9 +123,11 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
   const setMail = (patch) => setS((old) => ({ ...old, notify: { ...old.notify, email: { ...old.notify.email, ...patch } } }));
   const setReport = (patch) => setS((old) => ({ ...old, report: { ...old.report, ...patch } }));
   const setLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
+  const setClip = (patch) => setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
   const mail = s.notify.email ?? {};
   const report = s.report ?? {};
   const llm = report.llm ?? {};
+  const clip = s.clipboard ?? {};
 
   const applyPreset = (id) => {
     const p = providers.find((x) => x.id === id);
@@ -163,6 +166,12 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
         retention_days: s.retention_days,
         profile: { name: name.trim() },
         autostart: !!s.autostart?.enabled,
+        clipboard: {
+          enabled: clip.enabled !== false,
+          hotkey_enabled: clip.hotkey_enabled !== false,
+          hotkey: clip.hotkey || 'ctrl+alt+v',
+          keep_days: clip.keep_days ?? 7,
+        },
         report: {
           hotkey_enabled: !!report.hotkey_enabled,
           hotkey: report.hotkey || 'ctrl+alt+d',
@@ -294,7 +303,7 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
     <div className="set-panel card">
       <PanelHead icon={<EditOutlined />} color="ico-purple" title="日报 / 周报" desc="热键速记、定时生成与模板" />
       <div className="set-grid">
-        <Field label="全局热键" hint="任意界面召唤速记小窗；点击录制，支持组合键（Ctrl+Alt+D）或单键（F9）">
+        <Field label="全局热键" hint="任意界面召唤速记小窗；支持组合键（Ctrl+Alt+D）、单键（F9）或双击修饰键（录制时快速按两下 Ctrl）">
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
             <Switch
               size="small"
@@ -342,6 +351,52 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
             onChange={(e) => setTpl(e.target.value)}
             placeholder={'# 工作周报 · {{range}}\n\n**概览**：{{overview}}\n\n{{days}}\n\n{{monitor}}'}
           />
+        </Field>
+      </div>
+    </div>
+  );
+
+  const renderClipboard = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<SnippetsOutlined />} color="ico-blue" title="剪贴板历史" desc="自动记录复制过的内容，热键随时呼出" />
+      <div className="set-grid">
+        <Field label="监听剪贴板" hint="桌面模式下自动记录复制过的文字 / 图片 / 文件（仅本机存储）" wide>
+          <FieldSwitch
+            checked={clip.enabled !== false}
+            onChange={(v) => setClip({ enabled: v })}
+            note="文件与视频只记录路径，不复制内容；复制的内容（含密码）保留 7 天，注意隐私"
+          />
+        </Field>
+        <Field label="全局热键" hint="任意界面呼出剪贴板历史小窗，点击条目复制后自动关闭；支持组合键 / 单键 / 双击修饰键（如快速按两下 Ctrl）">
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+            <Switch
+              size="small"
+              checked={clip.hotkey_enabled !== false}
+              onChange={(v) => setClip({ hotkey_enabled: v })}
+            />
+            <HotkeyInput
+              value={clip.hotkey ?? 'ctrl+alt+v'}
+              onChange={(v) => setClip({ hotkey: v || 'ctrl+alt+v' })}
+              disabled={clip.hotkey_enabled === false}
+              width={260}
+            />
+          </div>
+        </Field>
+        <Field label="历史保留" hint="超过天数的非置顶记录连同图片副本自动清理">
+          <Space size={8} wrap>
+            <span className="sf-unit">保留</span>
+            <InputNumber
+              min={1} max={90} style={{ width: 90 }}
+              value={clip.keep_days ?? 7}
+              onChange={(v) => setClip({ keep_days: v })}
+            />
+            <span className="sf-unit">天</span>
+          </Space>
+        </Field>
+        <Field label="提示" hint="浏览器模式不监听；历史页面仍可查看与复制" wide>
+          <div className="sf-note">
+            置顶的条目不会被自动清理；清空历史请在「剪贴板」页面右上角操作。
+          </div>
         </Field>
       </div>
     </div>
@@ -472,6 +527,7 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
     basic: renderBasic,
     data: renderData,
     report: renderReport,
+    clipboard: renderClipboard,
     llm: renderLlm,
     notify: renderNotify,
     security: renderSecurity,
