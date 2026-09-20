@@ -64,6 +64,7 @@ class Api:
             ("GET", re.compile(r"^/api/monitors/(\d+)/heartbeats$"), self.heartbeats),
             ("GET", re.compile(r"^/api/monitors/(\d+)/beats$"), self.beats),
             ("GET", re.compile(r"^/api/incidents$"), self.incidents),
+            ("GET", re.compile(r"^/api/notices$"), self.notices),
             ("POST", re.compile(r"^/api/test$"), self.test_check),
             ("GET", re.compile(r"^/api/settings$"), self.get_settings),
             ("POST", re.compile(r"^/api/settings$"), self.save_settings),
@@ -329,6 +330,16 @@ class Api:
         mid = query.get("monitor_id", [None])[0]
         return 200, {"incidents": self.storage.incidents(
             monitor_id=int(mid) if mid else None, limit=limit)}
+
+    def notices(self, match, query, body):
+        """顶栏「系统通知」面板：监控事件 + 日报周报 + 待办提醒/逾期。"""
+        return 200, {
+            "incidents": self.storage.incidents(limit=5),
+            "reports": [{"kind": r["kind"], "period": r["period"],
+                         "created_at": r["created_at"]}
+                        for r in self.storage.list_reports(limit=3)],
+            "todos": self.storage.todo_notice_items(limit=6),
+        }
 
     # ---------- 测试 ----------
 

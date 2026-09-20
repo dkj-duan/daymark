@@ -213,11 +213,12 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
 
   const loadNotices = useCallback(async () => {
     try {
-      const [inc, reps] = await Promise.all([
-        api('GET', '/api/incidents?limit=5'),
-        api('GET', '/api/report/list?limit=3'),
-      ]);
-      setNotices({ incidents: inc.incidents, reports: reps.reports });
+      const d = await api('GET', '/api/notices');
+      setNotices({
+        incidents: d.incidents || [],
+        reports: d.reports || [],
+        todos: d.todos || [],
+      });
     } catch { /* ignore */ }
   }, []);
 
@@ -382,6 +383,26 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
               <div className="notice-title">系统通知</div>
               {!notices ? <Spin style={{ display: 'block', margin: '18px auto' }} size="small" /> : (
                 <>
+                  {(notices.todos || []).slice(0, 4).map((t) => (
+                    <div key={`t${t.id}`} className="search-item" onClick={() => { setOpen(false); go('#/todo'); }}>
+                      <Badge status="warning" />
+                      <div>
+                        <div className="notice-item-title">待办提醒 - {t.title}</div>
+                        <div className="notice-item-sub">
+                          {(() => {
+                            const ms = t.remind_at || t.due_at;
+                            if (!ms) return '到提醒时间了';
+                            const dd = new Date(ms);
+                            const p2 = (n) => String(n).padStart(2, '0');
+                            const hm = `${p2(dd.getHours())}:${p2(dd.getMinutes())}`;
+                            const overdue = t.due_at && t.due_at < Date.now() && !t.done;
+                            return `${dd.getMonth() + 1}-${dd.getDate()} ${hm}${overdue ? ' · 已逾期' : ''}`;
+                          })()}
+                          {(t.notes ? ` · ${t.notes.slice(0, 20)}` : '')}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                   {(notices.incidents || []).slice(0, 4).map((i) => (
                     <div key={`i${i.id}`} className="search-item" onClick={() => { setOpen(false); go('#/sites'); }}>
                       <Badge status={i.end_time ? 'success' : 'error'} />
@@ -400,8 +421,10 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
                       </div>
                     </div>
                   ))}
-                  {(notices.incidents || []).length === 0 && (notices.reports || []).length === 0 && (
-                    <div className="search-empty">暂无通知</div>
+                  {(notices.incidents || []).length === 0
+                    && (notices.reports || []).length === 0
+                    && (notices.todos || []).length === 0 && (
+                    <div className="notice-empty">暂无通知</div>
                   )}
                 </>
               )}

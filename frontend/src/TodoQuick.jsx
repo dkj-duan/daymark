@@ -1,6 +1,46 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Empty, Spin } from 'antd';
-import { CheckOutlined, ClockCircleOutlined, PlusOutlined } from '@ant-design/icons';
+import { CheckOutlined, ClockCircleOutlined, PlusOutlined, BellOutlined } from '@ant-design/icons';
+
+const PRIORITY = [
+  { v: 0, label: '低' },
+  { v: 1, label: '中' },
+  { v: 2, label: '高' },
+];
+
+function startOfDay(base = new Date()) {
+  const d = new Date(base);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+function atTime(dayOffset, hh, mm) {
+  const d = startOfDay();
+  d.setDate(d.getDate() + dayOffset);
+  d.setHours(hh, mm, 0, 0);
+  return d.getTime();
+}
+
+/** 默认截止：今天 18:00（已过则明天 18:00） */
+function defaultDueMs() {
+  const now = Date.now();
+  let t = atTime(0, 18, 0);
+  if (t <= now) t = atTime(1, 18, 0);
+  return t;
+}
+
+function toLocalInput(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function parseLocalInput(v) {
+  if (!v) return null;
+  const t = new Date(v).getTime();
+  return Number.isFinite(t) ? t : null;
+}
 import BrandMark from './BrandMark.jsx';
 
 function closeWin() {
@@ -49,18 +89,25 @@ async function toggleApi(id) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 
-async function addApi(title) {
+async function addApi(payload) {
+  const body = typeof payload === 'string' ? { title: payload } : payload;
   if (window.pywebview?.api?.todo_add) {
-    const r = await window.pywebview.api.todo_add(title);
+    const r = await window.pywebview.api.todo_add(
+      body.title, body.due_at, body.priority, body.remind_at, body.notes || '',
+    );
     if (!r || !r.ok) throw new Error((r && r.error) || '添加失败');
     return;
   }
   const res = await fetch('/api/todos', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title }),
+    body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try { msg = (await res.json()).error || msg; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
 }
 
 function Row({ it, now, busy, out, onToggle }) {
@@ -99,6 +146,10 @@ export default function TodoQuick() {
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [removingId, setRemovingId] = useState(null);
+  const [dueMs, setDueMs] = useState(() => defaultDueMs());
+  const [priority, setPriority] = useState(1);
+  const [remind, setRemind] = useState(true);
+  const [showOpts, setShowOpts] = useState(true);
   const inputRef = useRef(null);
 
   const load = useCallback(async () => {
@@ -152,9 +203,15 @@ export default function TodoQuick() {
     const v = title.trim();
     if (!v) return;
     try {
-      await addApi(v);
+      const remindAt = remind && dueMs ? Math.max(Date.now(), dueMs - 15 * 60 * 1000) : null;
+      await addApi({
+        title: v,
+        due_at: dueMs,
+        priority,
+        remind_at: remindAt,
+      });
       setTitle('');
-      message.success('已添加');
+      message.success(dueMs ? '已添加（含截止时间）' : '已添加');
       load();
     } catch (e) {
       message.error(e.message || '添加失败');
@@ -183,19 +240,83 @@ export default function TodoQuick() {
         <span className="tqw-esc">Esc 关闭</span>
       </header>
 
-      <div className="tqw-add">
-        <PlusOutlined className="tqw-add-ico" />
-        <input
-          ref={inputRef}
-          value={title}
-          maxLength={200}
-          placeholder="要做什么？回车添加…"
-          onChange={(e) => setTitle(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') add(); }}
-        />
-        <button type="button" className="tqw-add-btn" disabled={!title.trim()} onClick={add}>
-          添加
-        </button>
+      <div className="tqw-compose">
+        <div className="tqw-add">
+          <PlusOutlined className="tqw-add-ico" />
+          <input
+            ref={inputRef}
+            value={title}
+            maxLength={200}
+            placeholder="要做什么？回车添加…"
+            onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) add();
+            }}
+          />
+          <button type="button" className="tqw-add-btn" disabled={!title.trim()} onClick={add}>
+            添加
+          </button>
+        </div>
+
+        <div className="tqw-opts" data-open={showOpts || undefined}>
+          <button
+            type="button"
+            className="tqw-opt-toggle"
+            onClick={() => setShowOpts((v) => !v)}
+            aria-expanded={showOpts}
+          >
+            {showOpts ? '收起选项' : '时间 / 优先级'}
+          </button>
+
+          {showOpts && (
+            <>
+              <div className="tqw-opt-row" role="group" aria-label="快捷截止时间">
+                <button type="button" className={`tqw-chip${dueMs && new Date(dueMs).toDateString() === new Date().toDateString() && new Date(dueMs).getHours() === 18 ? ' on' : ''}`}
+                  onClick={() => setDueMs(atTime(0, 18, 0))}>今天 18:00</button>
+                <button type="button" className={`tqw-chip${dueMs && new Date(dueMs).getDate() === new Date().getDate() + 1 && new Date(dueMs).getHours() === 9 ? ' on' : ''}`}
+                  onClick={() => setDueMs(atTime(1, 9, 0))}>明天 9:00</button>
+                <button type="button" className={`tqw-chip${dueMs && new Date(dueMs).getDate() === new Date().getDate() + 1 && new Date(dueMs).getHours() === 18 ? ' on' : ''}`}
+                  onClick={() => setDueMs(atTime(1, 18, 0))}>明天 18:00</button>
+                <button type="button" className={`tqw-chip${!dueMs ? ' on' : ''}`}
+                  onClick={() => setDueMs(null)}>不定时</button>
+              </div>
+
+              <div className="tqw-opt-row">
+                <label className="tqw-field">
+                  <ClockCircleOutlined />
+                  <input
+                    type="datetime-local"
+                    value={toLocalInput(dueMs)}
+                    onChange={(e) => setDueMs(parseLocalInput(e.target.value))}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className={`tqw-remind${remind && dueMs ? ' on' : ''}`}
+                  disabled={!dueMs}
+                  onClick={() => setRemind((v) => !v)}
+                  title="截止前 15 分钟提醒"
+                >
+                  <BellOutlined /> 提醒
+                </button>
+              </div>
+
+              <div className="tqw-opt-row" role="group" aria-label="优先级">
+                <span className="tqw-opt-label">优先级</span>
+                {PRIORITY.map((p) => (
+                  <button
+                    key={p.v}
+                    type="button"
+                    className={`tqw-pri pri-${p.v}${priority === p.v ? ' on' : ''}`}
+                    onClick={() => setPriority(p.v)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       <main className="tqw-list">

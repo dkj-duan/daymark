@@ -341,11 +341,36 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 "upcoming": self._storage.todos("upcoming", limit=10, day_end=day_end),
             }
 
-        def todo_add(self, title):
+        def todo_add(self, title, due_at=None, priority=1, remind_at=None, notes=""):
+            """快捷添加：支持截止/提醒时间与优先级（热键小窗用）。"""
             title = str(title or "").strip()
             if not title:
                 return {"ok": False, "error": "标题不能为空"}
-            tid = self._storage.add_todo(title[:200], source="quick")
+
+            def _ms(v):
+                if v in (None, "", 0, "0"):
+                    return None
+                try:
+                    n = int(v)
+                    return n if n > 0 else None
+                except (TypeError, ValueError):
+                    return None
+
+            try:
+                pri = int(priority or 1)
+            except (TypeError, ValueError):
+                pri = 1
+            if pri not in (0, 1, 2):
+                pri = 1
+
+            tid = self._storage.add_todo(
+                title[:200],
+                notes=str(notes or "")[:2000],
+                priority=pri,
+                due_at=_ms(due_at),
+                remind_at=_ms(remind_at),
+                source="quick",
+            )
             return {"ok": True, "id": tid}
 
         def todo_toggle(self, tid):

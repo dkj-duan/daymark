@@ -22,7 +22,7 @@ export default function Login({ onOk }) {
 
   return (
     <div className="login-bg">
-      <Card style={{ width: 340, textAlign: 'center' }} styles={{ body: { padding: '32px 28px' } }}>
+      <Card className="login-card" style={{ width: 340, textAlign: 'center' }} styles={{ body: { padding: '32px 28px' } }}>
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           <BrandMark size={52} />
           <Typography.Text strong style={{ fontSize: 18 }}>日报助手</Typography.Text>

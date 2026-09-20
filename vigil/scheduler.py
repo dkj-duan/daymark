@@ -166,7 +166,6 @@ class Scheduler:
     def _check_todo_reminders(self):
         """待办到期提醒：到提醒时间的未完成项走全局通知渠道，并打上已提醒标记。"""
         try:
-            import datetime
             now_ms = int(time.time() * 1000)
             for todo in self.storage.due_todo_reminders(now_ms):
                 title = (todo.get("title") or "待办").strip()
@@ -178,10 +177,18 @@ class Scheduler:
                     when = f"截止时间 {d:%m-%d %H:%M}"
                 else:
                     when = "到提醒时间了"
-                # 通知标题带任务名（_compose 对 todo 事件原样使用 mon.name）
-                fake = {"name": f"待办：{title}", "notify": {}}
+                notes = (todo.get("notes") or "").strip()
+                if notes:
+                    when = f"{when}；{notes[:80]}"
+                # 通知标题带任务名（_compose 对 todo 事件会补「待办提醒」前缀）
+                fake = {"name": title, "notify": {}}
                 try:
-                    self.notifier.send_state(fake, "todo", when)
+                    results = self.notifier.send_state(fake, "todo", when)
+                    ok = any(r == "ok" for _, r in (results or []))
+                    if results and not ok:
+                        print(f"[vigil] 待办提醒「{title}」渠道均未成功：{results}")
+                    elif results:
+                        print(f"[vigil] 待办提醒已发送：{title}")
                 except Exception:
                     traceback.print_exc()
                 self.storage.mark_todo_reminded(todo["id"])

@@ -113,10 +113,16 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(data["overall"], "up")
 
     def test_settings_roundtrip_and_mask(self):
+        # 未配置时系统通知默认开启（待办提醒与网站告警共用）
+        _, data = self.call("GET", "/api/settings")
+        self.assertTrue(data["notify"].get("toast"))
         self.call("POST", "/api/settings", {"notify": {"toast": True}, "retention_days": 15})
         _, data = self.call("GET", "/api/settings")
         self.assertTrue(data["notify"]["toast"])
         self.assertEqual(data["retention_days"], 15)
+        self.call("POST", "/api/settings", {"notify": {"toast": False}})
+        _, data = self.call("GET", "/api/settings")
+        self.assertFalse(data["notify"]["toast"])
         # 邮箱密码：设置后读取被掩码，留空不覆盖
         self.call("POST", "/api/settings", {"notify": {"email": {"enabled": True, "password": "s3cret"}}})
         _, data = self.call("GET", "/api/settings")

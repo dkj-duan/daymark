@@ -167,6 +167,16 @@ class TodoStorageTest(unittest.TestCase):
         self.st.mark_todo_reminded(tid)
         self.assertEqual(self.st.due_todo_reminders(), [])
 
+    def test_todo_notice_items(self):
+        reminded = self.st.add_todo("已提醒", remind_at=_ms(hours=-1), due_at=_ms(hours=2))
+        overdue = self.st.add_todo("已逾期", due_at=_ms(hours=-1))
+        self.st.add_todo("未来", remind_at=_ms(hours=3), due_at=_ms(days=1))
+        done = self.st.add_todo("完成的", remind_at=_ms(hours=-1), due_at=_ms(hours=-1))
+        self.st.mark_todo_reminded(reminded)
+        self.st.toggle_todo(done)
+        items = self.st.todo_notice_items()
+        self.assertEqual({t["id"] for t in items}, {reminded, overdue})
+
     def test_search_todos(self):
         done = self.st.add_todo("完成采购")
         open_ = self.st.add_todo("写采购申请", notes="对比三家供应商")
@@ -187,9 +197,9 @@ class TodoStorageTest(unittest.TestCase):
 class TodoApiTest(unittest.TestCase):
     def setUp(self):
         self.st = Storage(":memory:")
-        notifier = Notifier(self.st)
-        self.scheduler = Scheduler(self.st, notifier, threading.Event())
-        self.api = Api(self.st, self.scheduler, notifier, self_port=8686)
+        self.notifier = Notifier(self.st, dashboard_url="http://127.0.0.1:8686")
+        self.scheduler = Scheduler(self.st, self.notifier, threading.Event())
+        self.api = Api(self.st, self.scheduler, self.notifier, self_port=8686)
 
     def tearDown(self):
         self.scheduler.stop()
@@ -216,6 +226,46 @@ class TodoApiTest(unittest.TestCase):
         self.assertEqual(d["total"], 1)
         self.assertIn("counts", d)
         self.assertEqual(d["counts"]["today"], 1)
+
+    def test_notices_include_todo_reminders(self):
+        self._create(title="到点提醒", remind_at=_ms(hours=-1), due_at=_ms(hours=1))
+        # 调度器扫描一次 → 标记 reminded，再进顶栏通知
+        self.scheduler._check_todo_reminders()
+        status, d = self.api.handle("GET", "/api/notices", {}, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(d["todos"]), 1)
+        self.assertEqual(d["todos"][0]["title"], "到点提醒")
+        self.assertTrue(d["todos"][0]["reminded"])
+
+    def test_todo_reminder_dispatches_channels(self):
+        sent = []
+        self.notifier.dispatch = lambda mon, event, message, duration_ms=None: (
+            sent.append((event, mon.get("name"), message)) or [("toast", "ok")]
+        )
+        self._create(title="开会", remind_at=_ms(minutes=-1), due_at=_ms(hours=2))
+        self.scheduler._check_todo_reminders()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], "todo")
+        self.assertEqual(sent[0][1], "开会")
+        self.assertIn("截止时间", sent[0][2])
+        # 不重复提醒
+        self.scheduler._check_todo_reminders()
+        self.assertEqual(len(sent), 1)
+
+    def test_toast_default_enabled(self):
+        settings = self.notifier.settings()
+        self.assertTrue(settings.get("toast"))
+        title, body = self.notifier._compose({"name": "写周报"}, "todo", "到提醒时间了", None)
+        self.assertIn("写周报", title)
+        self.assertIn("待办提醒", title)
+        self.assertEqual(body, "到提醒时间了")
+        # 邮件模板对 todo 事件不抛 KeyError
+        ctx = self.notifier._build_context({"name": "写周报"}, "todo", "到提醒时间了", None, title, body)
+        self.assertIn("待办提醒", ctx["subject"])
+        self.assertIn("#/todo", self.notifier._email_plain(ctx))
+        html_body = self.notifier._email_html(ctx)
+        self.assertIn("待办提醒", html_body)
+        self.assertIn("写周报", html_body)
 
     def test_create_requires_title(self):
         with self.assertRaises(ApiError) as ctx:

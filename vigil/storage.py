@@ -967,6 +967,20 @@ class Storage:
                 "ORDER BY remind_at ASC LIMIT 20", (now,)).fetchall()
         return [self._todo_row(r) for r in rows]
 
+    def todo_notice_items(self, now: int = None, limit: int = 8) -> list:
+        """应用内「系统通知」面板：已触发提醒或已逾期的未完成待办。"""
+        now = now or now_ms()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM todos WHERE done = 0 AND ("
+                "  (remind_at IS NOT NULL AND remind_at <= ? AND reminded = 1) "
+                "  OR (due_at IS NOT NULL AND due_at < ?)"
+                ") ORDER BY "
+                "CASE WHEN remind_at IS NOT NULL AND reminded = 1 THEN 0 ELSE 1 END, "
+                "COALESCE(remind_at, due_at) ASC LIMIT ?",
+                (now, now, limit)).fetchall()
+        return [self._todo_row(r) for r in rows]
+
     def mark_todo_reminded(self, tid: int):
         with self._lock:
             self._db.execute("UPDATE todos SET reminded = 1 WHERE id = ?", (tid,))

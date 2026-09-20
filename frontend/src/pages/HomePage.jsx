@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { App as AntApp, Button } from 'antd';
 import {
-  CalendarOutlined, CheckOutlined, CheckSquareOutlined, ClockCircleOutlined,
+  CheckOutlined, CheckSquareOutlined, ClockCircleOutlined,
   FileTextOutlined, GlobalOutlined, GithubOutlined, SendOutlined,
-  AlertOutlined, PauseOutlined,
+  AlertOutlined, ExperimentOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -22,13 +22,6 @@ function greeting() {
   if (h < 14) return { text: '中午好', icon: '🌤️' };
   if (h < 18) return { text: '下午好', icon: '🌤️' };
   return { text: '晚上好', icon: '🌙' };
-}
-
-function Delta({ today, yest }) {
-  const d = today - yest;
-  if (d > 0) return <span className="delta-up">较昨日 +{d}</span>;
-  if (d < 0) return <span className="delta-down">较昨日 {d}</span>;
-  return <span className="delta-flat">较昨日持平</span>;
 }
 
 export default function HomePage({ profile, go }) {
@@ -99,35 +92,93 @@ export default function HomePage({ profile, go }) {
   const name = profile?.name || '';
   const todayCount = home.today.manual + home.today.git;
   const m = home.monitors;
+  // 异常优先展示：产品上「谁挂了」比「谁正常」更该先看到
   const siteCounts = [
-    { key: 'up', label: '正常', cls: 'up', icon: <CheckSquareOutlined />, n: m.up ?? 0 },
-    { key: 'degraded', label: '缓慢', cls: 'degraded', icon: <AlertOutlined />, n: m.degraded ?? 0 },
-    { key: 'down', label: '异常', cls: 'down', icon: <AlertOutlined />, n: m.down ?? 0 },
-    { key: 'paused', label: '离线', cls: 'paused', icon: <PauseOutlined />, n: m.paused ?? 0 },
+    { key: 'down', label: '异常', cls: 'down', n: m.down ?? 0 },
+    { key: 'degraded', label: '缓慢', cls: 'degraded', n: m.degraded ?? 0 },
+    { key: 'up', label: '正常', cls: 'up', n: m.up ?? 0 },
+    { key: 'paused', label: '离线', cls: 'paused', n: m.paused ?? 0 },
+  ];
+  const monitorList = [...monitors].sort((a, b) => {
+    const rank = { down: 0, degraded: 1, pending: 2, up: 3, paused: 4 };
+    return (rank[a.state] ?? 9) - (rank[b.state] ?? 9);
+  });
+  const hasAlert = (m.down ?? 0) > 0 || (m.degraded ?? 0) > 0;
+
+  const kpis = [
+    {
+      key: 'record',
+      label: '今日记录',
+      value: todayCount,
+      unit: '条',
+      sub: `手动 ${home.today.manual} · Git ${home.today.git}`,
+      tone: 'blue',
+      icon: <FileTextOutlined />,
+      onClick: () => go('#/daily'),
+    },
+    {
+      key: 'sites',
+      label: '服务状态',
+      value: hasAlert ? (m.down || m.degraded) : (m.up ?? 0),
+      unit: hasAlert ? (m.down ? '异常' : '缓慢') : '正常',
+      sub: `${m.total ?? 0} 个站点 · 正常 ${m.up ?? 0}`,
+      tone: hasAlert ? (m.down ? 'red' : 'orange') : 'green',
+      icon: hasAlert ? <AlertOutlined /> : <GlobalOutlined />,
+      onClick: () => go('#/sites'),
+    },
+    {
+      key: 'todos',
+      label: '今日待办',
+      value: todoCounts ? todoCounts.today : '–',
+      unit: '项',
+      sub: todoCounts
+        ? (todoCounts.overdue ? `逾期 ${todoCounts.overdue} · 完成 ${todoCounts.done}` : `完成 ${todoCounts.done}`)
+        : '加载中',
+      tone: todoCounts?.overdue ? 'red' : 'green',
+      icon: <CheckSquareOutlined />,
+      onClick: () => go('#/todo'),
+    },
+    {
+      key: 'git',
+      label: 'Git 提交',
+      value: home.today.git,
+      unit: '次',
+      sub: `较昨日 ${home.today.git - home.yesterday.git >= 0 ? '+' : ''}${home.today.git - home.yesterday.git}`,
+      tone: 'orange',
+      icon: <GithubOutlined />,
+      onClick: () => go('#/git'),
+    },
   ];
 
   return (
     <div className="home-screen">
       <div className="hero">
         <span className="sun">{g.icon}</span>
-        <div>
+        <div className="hero-greet">
           <h1>{g.text}{name ? `，${name}` : ''}</h1>
-          <div className="quote">「记录工作、总结成长，让每一天都有价值。」</div>
+          <div className="quote">先看状态，再动手记录。</div>
         </div>
-        <svg className="mountains" viewBox="0 0 340 92" preserveAspectRatio="none" aria-hidden="true">
-          <path d="M0 92 L60 38 L110 74 L170 20 L235 70 L290 42 L340 92 Z" fill="#d8e8fd" />
-          <path d="M120 92 L200 34 L260 78 L310 50 L340 92 Z" fill="#c7ddf9" />
-        </svg>
-        <div className="hero-progress">
-          <div className="hp-head">
-            <b>今日已记录</b>
-            <CalendarOutlined style={{ color: 'var(--primary)' }} />
-          </div>
-          <div className="hp-num">{todayCount}<span> 条</span></div>
-          <div className="hp-sub">
-            手动 {home.today.manual} · Git {home.today.git}
-            <FreshAt time={freshAt} />
-          </div>
+        <div className="hero-kpis" role="list" aria-label="今日关键指标">
+          {kpis.map((k) => (
+            <button
+              key={k.key}
+              type="button"
+              className={`hero-kpi tone-${k.tone}`}
+              role="listitem"
+              onClick={k.onClick}
+              title={`前往相关页面`}
+            >
+              <span className="hk-ico">{k.icon}</span>
+              <span className="hk-body">
+                <span className="hk-label">{k.label}</span>
+                <span className="hk-value">
+                  {k.value}<span className="hk-unit">{k.unit}</span>
+                </span>
+                <span className="hk-sub">{k.sub}</span>
+              </span>
+            </button>
+          ))}
+          <FreshAt time={freshAt} />
         </div>
       </div>
 
@@ -243,7 +294,8 @@ export default function HomePage({ profile, go }) {
               </div>
               <div className="site-chips site-chips-4" role="list" aria-label="网站状态统计">
                 {siteCounts.map((s) => (
-                  <div className="site-chip" key={s.key} role="listitem">
+                  <div className={`site-chip${s.n > 0 && (s.key === 'down' || s.key === 'degraded') ? ' is-alert' : ''}`}
+                    key={s.key} role="listitem">
                     <div className="sc-head">
                       <span className={`dot ${s.cls}`} style={{ width: 7, height: 7 }} />
                       <span className="sc-label">{s.label}</span>
@@ -256,10 +308,11 @@ export default function HomePage({ profile, go }) {
                 {monitors.length === 0 && (
                   <div className="empty-hint">还没有监听的网站。到「网站监听」添加一个吧。</div>
                 )}
-                {monitors.slice(0, 3).map((s, i) => {
+                {monitorList.slice(0, 3).map((s, i) => {
                   const hue = SITE_HUES[i % SITE_HUES.length];
                   return (
-                    <div key={s.id} className="site-row" onClick={() => go(`#/m/${s.id}`)}>
+                    <div key={s.id} className={`site-row${s.state === 'down' ? ' is-down' : ''}`}
+                      onClick={() => go(`#/m/${s.id}`)}>
                       <span className="s-logo" style={{ background: `hsl(${hue} 70% 52%)` }}>
                         {(s.name || '?')[0].toUpperCase()}
                       </span>
@@ -281,75 +334,22 @@ export default function HomePage({ profile, go }) {
         </div>
 
         <div className="home-right">
-          <div className="card">
-            <div className="card-head"><span className="card-title">今日概览</span></div>
-            <div style={{ padding: '6px 0 8px' }}>
-              <div className="ov-item">
-                <span className="oi-ico ico-blue"><FileTextOutlined /></span>
-                <div>
-                  <div className="oi-label">日报记录</div>
-                  <div className="oi-num">{home.today.manual}<small>篇</small></div>
-                </div>
-                <span className="oi-delta"><Delta today={home.today.manual} yest={home.yesterday.manual} /></span>
-              </div>
-              <div className="ov-item">
-                <span className="oi-ico ico-orange"><GithubOutlined /></span>
-                <div>
-                  <div className="oi-label">Git 提交</div>
-                  <div className="oi-num">{home.today.git}<small>次</small></div>
-                </div>
-                <span className="oi-delta"><Delta today={home.today.git} yest={home.yesterday.git} /></span>
-              </div>
-              <div className="ov-item">
-                <span className="oi-ico ico-cyan"><GlobalOutlined /></span>
-                <div>
-                  <div className="oi-label">网站监听</div>
-                  <div className="oi-num">
-                    <span style={{ color: 'var(--green)' }}>{m.up}</span>
-                    <small> 正常 </small>
-                    <span style={{ color: m.degraded ? 'var(--orange)' : 'var(--text3)' }}>{m.degraded || 0}</span>
-                    <small> 缓慢 </small>
-                    <span style={{ color: m.down ? 'var(--red)' : 'var(--text3)' }}>{m.down || 0}</span>
-                    <small> 异常</small>
-                  </div>
-                </div>
-                <span className="oi-delta delta-flat">{m.total} 个站点</span>
-              </div>
-              <div className="ov-item">
-                <span className="oi-ico ico-green"><CheckSquareOutlined /></span>
-                <div>
-                  <div className="oi-label">今日待办</div>
-                  <div className="oi-num">
-                    {todoCounts ? todoCounts.today : '-'}<small> 项</small>
-                    {todoCounts && todoCounts.overdue > 0 && (
-                      <span style={{ color: 'var(--red)' }}> · 逾期 {todoCounts.overdue}</span>
-                    )}
-                  </div>
-                </div>
-                <span className="oi-delta delta-flat">
-                  {todoCounts ? `已完成 ${todoCounts.done}` : ''}
-                </span>
-              </div>
-            </div>
-          </div>
-
           <div className="card recent-card">
             <div className="card-head">
-              <span className="card-title">最近记录</span>
+              <span className="card-title"><span className="ico ico-purple"><ExperimentOutlined /></span>最近动态</span>
               <span className="card-link" onClick={() => go('#/daily')}>查看更多 ›</span>
             </div>
             <div className="recent-list">
               {home.recent.length === 0 && (
                 <div className="empty-hint">还没有任何记录</div>
               )}
-              {home.recent.slice(0, 5).map((r, i) => {
+              {home.recent.slice(0, 8).map((r, i) => {
                 const isGit = r.type === 'git';
                 const isIncident = r.type === 'incident';
                 const icon = isGit ? <GithubOutlined style={{ color: 'var(--orange)' }} />
                   : isIncident ? <AlertOutlined style={{ color: 'var(--red)' }} />
                     : <FileTextOutlined style={{ color: 'var(--primary)' }} />;
                 const cls = isGit ? 'ico-orange' : isIncident ? 'ico-red' : 'ico-blue';
-                // Git：主行为仓库名，副行为提交信息（后端已拆开，避免「zhrc - zhrc」）
                 const main = isGit ? (r.sub || 'Git 提交') : r.title;
                 const sub = isGit ? r.title : null;
                 return (
@@ -372,7 +372,6 @@ export default function HomePage({ profile, go }) {
           </div>
         </div>
       </div>
-
     </div>
   );
 }

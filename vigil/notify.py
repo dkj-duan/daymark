@@ -84,14 +84,21 @@ class Notifier:
 
     def settings(self) -> dict:
         value = self.storage.get_setting("notify", {})
-        return value if isinstance(value, dict) else {}
+        if not isinstance(value, dict):
+            value = {}
+        # 系统通知默认开启：待办到点提醒与网站告警共用此渠道
+        if "toast" not in value:
+            value = {**value, "toast": True}
+        return value
 
     def send_state(self, mon: dict, event: str, message: str, duration_ms=None):
-        """监控状态变化时分发通知。event: "down" | "up"。"""
+        """监控/待办状态变化时分发通知。event: "down" | "up" | "todo"。
+        返回各渠道结果列表；异常时返回空列表（通知不该拖垮调用方）。"""
         try:
-            self.dispatch(mon, event, message, duration_ms)
+            return self.dispatch(mon, event, message, duration_ms)
         except Exception:
             traceback.print_exc()
+            return []
 
     def dispatch(self, mon: dict, event: str, message: str, duration_ms=None) -> list:
         """向所有已启用渠道发送，返回 [(渠道名, 结果), ...]。"""
@@ -120,7 +127,8 @@ class Notifier:
         if event == "test":
             return "Vigil 测试通知", "这是一条测试通知。收到它说明该渠道配置正确。"
         if event == "todo":
-            return name, (message or "").strip()
+            title = name if str(name).startswith("待办") else f"待办提醒：{name}"
+            return title, (message or "到提醒时间了").strip()
         if event == "down":
             return f"{name} 已宕机", (message or "检查失败").strip()
         dur = fmt_duration(duration_ms)
@@ -149,7 +157,12 @@ class Notifier:
                 pass
         url = ""
         if self.dashboard_url:
-            url = f"{self.dashboard_url}/#/m/{mid}" if (mid and event != "test") else self.dashboard_url
+            if event == "todo":
+                url = f"{self.dashboard_url}/#/todo"
+            elif mid and event != "test":
+                url = f"{self.dashboard_url}/#/m/{mid}"
+            else:
+                url = self.dashboard_url
         return {
             "event": event, "mon": mon, "message": message,
             "title": title, "body": body, "subject": subject,
@@ -263,6 +276,12 @@ class Notifier:
 
     def _email_plain(self, ctx: dict) -> str:
         lines = [ctx["title"], "", ctx["body"], ""]
+        if ctx["event"] == "todo":
+            lines += [f"提醒时间：{ctx['start_str']}", ""]
+            if ctx["url"]:
+                lines += [f"打开待办：{ctx['url']}", ""]
+            lines.append(f"—— 由 Vigil 待办提醒自动发送 · {ctx['time_str']}")
+            return "\n".join(lines)
         if ctx["event"] != "test":
             mon = ctx["mon"]
             lines += [
@@ -290,9 +309,14 @@ class Notifier:
                      "banner": "故障告警 · 服务不可用"},
             "up": {"color": "#16a34a", "bg": "#ecfdf5", "border": "#a7f3d0",
                    "banner": "服务已恢复"},
+            "todo": {"color": "#7c3aed", "bg": "#f5f3ff", "border": "#ddd6fe",
+                     "banner": "待办提醒"},
             "test": {"color": "#2563eb", "bg": "#eff6ff", "border": "#bfdbfe",
                      "banner": "测试通知"},
-        }[ctx["event"]]
+        }.get(ctx["event"], {
+            "color": "#2563eb", "bg": "#eff6ff", "border": "#bfdbfe",
+            "banner": "通知",
+        })
         mon = ctx["mon"]
         font = "font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;"
 
@@ -307,7 +331,14 @@ class Notifier:
                     f'</tr>')
 
         details = ""
-        if ctx["event"] != "test":
+        if ctx["event"] == "todo":
+            details = (
+                '<div style="font-size:13px;font-weight:700;color:#17212b;margin:0 0 8px;">提醒信息</div>'
+                '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                'style="border:1px solid #e7ebf1;border-radius:8px;background:#ffffff;">'
+                + detail_row("提醒时间", ctx["start_str"])
+                + '</table>')
+        elif ctx["event"] != "test":
             interval = ctx.get("interval")
             retries = ctx.get("retries")
             details = (
@@ -355,18 +386,28 @@ class Notifier:
 
         button = ""
         if ctx["url"]:
-            button = (f'<a href="{e(ctx["url"])}" '
-                      'style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;'
-                      'padding:10px 32px;border-radius:8px;font-size:14px;font-weight:600;">打开监控面板</a>')
+            href = ctx["url"]
+            label = "打开待办" if ctx["event"] == "todo" else "打开监控面板"
+            accent = theme["color"] if ctx["event"] == "todo" else "#2563eb"
+            button = (f'<a href="{e(href)}" '
+                      f'style="display:inline-block;background:{accent};color:#ffffff;text-decoration:none;'
+                      f'padding:10px 32px;border-radius:8px;font-size:14px;font-weight:600;">{label}</a>')
 
+        brand = "Vigil · 待办提醒" if ctx["event"] == "todo" else "Vigil · 哨兵监控"
+        brand_sub = "本地待办" if ctx["event"] == "todo" else "本地服务监控"
+        brand_style = (
+            "background:#7c3aed;background-image:linear-gradient(135deg,#a78bfa,#7c3aed);"
+            if ctx["event"] == "todo"
+            else "background:#2563eb;background-image:linear-gradient(135deg,#0ea5e9,#6366f1);"
+        )
         return f"""<!doctype html><html><body style="margin:0;padding:0;background:#f4f6f9;">
 <div style="margin:0;padding:24px 12px;background:#f4f6f9;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0"
        style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e7ebf1;border-radius:12px;overflow:hidden;{font}">
-  <tr><td style="background:#2563eb;background-image:linear-gradient(135deg,#0ea5e9,#6366f1);padding:14px 24px;">
-    <span style="color:#ffffff;font-size:16px;font-weight:700;">Vigil · 哨兵监控</span>
-    <span style="color:rgba(255,255,255,.75);font-size:12px;">&nbsp;&nbsp;本地服务监控</span>
+  <tr><td style="{brand_style}padding:14px 24px;">
+    <span style="color:#ffffff;font-size:16px;font-weight:700;">{brand}</span>
+    <span style="color:rgba(255,255,255,.75);font-size:12px;">&nbsp;&nbsp;{brand_sub}</span>
   </td></tr>
   <tr><td style="padding:22px 24px 0;">
     <div style="background:{theme['bg']};border:1px solid {theme['border']};border-left:4px solid {theme['color']};
@@ -382,7 +423,7 @@ class Notifier:
   <tr><td style="padding:18px 24px 0;">{details}</td></tr>
   <tr><td style="padding:24px;" align="center">{button}</td></tr>
   <tr><td style="padding:12px 24px;background:#f8fafc;border-top:1px solid #e7ebf1;text-align:center;">
-    <span style="color:#98a2b3;font-size:12px;">此邮件由 Vigil 哨兵监控自动发送 · {ctx['time_str']}</span>
+    <span style="color:#98a2b3;font-size:12px;">此邮件由 {'Vigil 待办提醒' if ctx['event']=='todo' else 'Vigil 哨兵监控'}自动发送 · {ctx['time_str']}</span>
   </td></tr>
 </table>
 </td></tr></table>

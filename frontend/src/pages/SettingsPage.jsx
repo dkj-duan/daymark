@@ -448,7 +448,7 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
     <div className="set-panel card">
       <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知" desc="系统通知、Webhook 与 SMTP 邮件" />
       <div className="set-grid">
-        <Field label="系统通知" hint="网站异常时弹出 Windows 通知" wide>
+        <Field label="系统通知" hint="网站异常与待办到点时弹出 Windows 系统通知（默认开启）" wide>
           <FieldSwitch checked={!!s.notify.toast} onChange={(v) => set({ notify: { ...s.notify, toast: v } })} />
         </Field>
 
@@ -552,7 +552,7 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
         </Field>
         <Field label="提示" hint="待办的完整管理在主界面「待办」页" wide>
           <div className="sf-note">
-            重复任务（每天 / 每周 / 工作日 / 每月）完成时自动滚动到下一次；到期提醒走「通知」分区的渠道配置。
+            重复任务（每天 / 每周 / 工作日 / 每月）完成时自动滚动到下一次；到提醒时间后走「通知」分区的 Windows 系统通知 / Webhook / 邮件，并出现在顶栏系统通知面板。
           </div>
         </Field>
       </div>
