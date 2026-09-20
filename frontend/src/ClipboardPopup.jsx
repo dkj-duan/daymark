@@ -81,8 +81,14 @@ export default function ClipboardPopup() {
   useEffect(() => {
     const focus = () => inputRef.current?.focus?.();
     window.addEventListener('pywebviewready', () => setTimeout(focus, 50));
+    // 窗口被呼出抢到前台时（OS 焦点就绪晚于首次聚焦）重新聚焦搜索框
+    const onFocus = () => setTimeout(focus, 30);
+    window.addEventListener('focus', onFocus);
     const t = setTimeout(focus, 200);
-    return () => clearTimeout(t);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      clearTimeout(t);
+    };
   }, []);
 
   useEffect(() => {

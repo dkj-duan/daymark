@@ -372,31 +372,70 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     server_holder = {}
 
     def _force_topmost(win_target):
-        """强制窗口置顶到桌面最顶层。
+        """热键呼出的小窗：屏幕居中 + 置顶 + 抢到前台键盘焦点。
 
-        pywebview 的 on_top 在窗口 show/hide 往返后可能失效，这里每次
-        显示都用 SetWindowPos(HWND_TOPMOST) 再压一次；native 句柄在
-        create_window 后异步就绪，轮询等待。
+        做三件事（缺一不可）：
+        - 居中：pywebview 的 CenterScreen 只在主屏生效，这里按「鼠标所在
+          显示器的工作区」显式居中，多显示器下窗口出现在正在用的屏幕上；
+        - 置顶：pywebview 的 on_top 在窗口 show/hide 往返后可能失效，每次
+          都用 SetWindowPos(HWND_TOPMOST) 再压一次；
+        - 激活：呼出时焦点通常在别的应用，SetForegroundWindow 有前台锁，
+          用 AttachThreadInput 借前台线程的权限把焦点抢过来——这样输入框
+          不用鼠标点击就能直接打字。
         """
+        import ctypes
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        class POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("rcMonitor", RECT),
+                        ("rcWork", RECT), ("dwFlags", ctypes.c_uint)]
 
         def _poll():
-            import ctypes
-            import time as _time
             u32 = ctypes.windll.user32
-            u32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
-                                         ctypes.c_int, ctypes.c_int,
-                                         ctypes.c_int, ctypes.c_int, ctypes.c_uint]
             for _ in range(60):  # 最多等 3 秒句柄就绪
                 try:
-                    hwnd = int(win_target.native.Handle)
+                    hwnd = ctypes.c_void_p(int(win_target.native.Handle))
                 except Exception:
+                    import time as _time
                     _time.sleep(0.05)
                     continue
-                # HWND_TOPMOST + NOMOVE|NOSIZE|NOACTIVATE|SHOWWINDOW
-                u32.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(-1),
-                                 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)
+                rect = RECT()
+                if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    return
+                # 鼠标所在显示器的工作区（去掉任务栏）
+                pt = POINT()
+                u32.GetCursorPos(ctypes.byref(pt))
+                mon = u32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+                mi = MONITORINFO()
+                mi.cbSize = ctypes.sizeof(MONITORINFO)
+                if not u32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                    return
+                w, h = rect.right - rect.left, rect.bottom - rect.top
+                x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) // 2
+                y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) // 2
+                # HWND_TOPMOST + NOSIZE|NOACTIVATE|SHOWWINDOW，移动到居中位置
+                u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, 0, 0,
+                                 0x0001 | 0x0002 | 0x0010 | 0x0040)
+                # 抢前台：附加到前台线程的输入队列，绕过 SetForegroundWindow 限制
+                fg = u32.GetForegroundWindow()
+                if fg:
+                    pid = ctypes.c_uint(0)
+                    fg_tid = u32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+                    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+                    if fg_tid and fg_tid != cur_tid:
+                        if u32.AttachThreadInput(cur_tid, fg_tid, True):
+                            u32.SetForegroundWindow(hwnd)
+                            u32.AttachThreadInput(cur_tid, fg_tid, False)
+                            return
+                u32.SetForegroundWindow(hwnd)
                 return
-        threading.Thread(target=_poll, name="vigil-topmost", daemon=True).start()
+        threading.Thread(target=_poll, name="vigil-popup-summon", daemon=True).start()
 
     def serve():
         app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)

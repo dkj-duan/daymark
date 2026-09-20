@@ -47,9 +47,13 @@ export default function QuickNote() {
     const focus = () => (contentRef.current || titleRef.current)?.focus?.();
     const onReady = () => setTimeout(focus, 50);
     window.addEventListener('pywebviewready', onReady);
+    // 窗口被呼出抢到前台时（OS 焦点就绪晚于首次聚焦）重新聚焦输入框
+    const onFocus = () => setTimeout(focus, 30);
+    window.addEventListener('focus', onFocus);
     const t = setTimeout(focus, 200);
     return () => {
       window.removeEventListener('pywebviewready', onReady);
+      window.removeEventListener('focus', onFocus);
       clearTimeout(t);
     };
   }, []);
