@@ -1,6 +1,6 @@
 {
-  "version": "1.0.5",
-  "notes": "1. 更新链路完整性 + 自启命令统一 + 杀端口重扫验证\n2. 剪贴板历史 —— 自动记录复制内容 + 全局热键呼出 + 双击修饰键热键\n3. 修复自动升级不重启的问题",
-  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v1.0.5/VigilSetup-1.0.5.exe",
-  "sha256": "725eb37c9459bf97926a0e513cab817419f45c412ceb0b41553ac81bd9af2bf8"
+  "version": "1.0.6",
+  "notes": "升级安装包改为目录模式：启动更快，根除升级时的 Python DLL 报错",
+  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v1.0.6/VigilSetup-1.0.6.exe",
+  "sha256": "4dc0a17afe9e84302c21836c71ef101e68056aec664f91728b8f65ed84c768c2"
 }
