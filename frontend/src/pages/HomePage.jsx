@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { App as AntApp, Button } from 'antd';
 import {
-  CalendarOutlined, CheckSquareOutlined, FileTextOutlined,
-  GlobalOutlined, GithubOutlined, SendOutlined,
+  CalendarOutlined, CheckOutlined, CheckSquareOutlined, ClockCircleOutlined,
+  FileTextOutlined, GlobalOutlined, GithubOutlined, SendOutlined,
   AlertOutlined, PauseOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -81,9 +81,6 @@ export default function HomePage({ profile, go }) {
     } catch (e) { message.error(e.message); }
   };
 
-  // 创建待办统一走完整表单（含截止/提醒/优先级），主页不再提供裸标题快捷添加
-  const addHomeTodo = () => go('#/todo?new=1');
-
   const toggleHomeTodo = async (t) => {
     try {
       await api('POST', `/api/todos/${t.id}/toggle`, {});
@@ -156,18 +153,27 @@ export default function HomePage({ profile, go }) {
 
             <div className="card home-todo-card">
               <div className="card-head">
-                <span className="card-title"><span className="ico ico-green"><CheckSquareOutlined /></span>今日待办</span>
-                <span className="ht-links">
-                  <span className="card-link" onClick={addHomeTodo}>+ 新建</span>
-                  <span className="card-link" onClick={() => go('#/todo')}>管理待办</span>
+                <span className="card-title">
+                  <span className="ico ico-green"><CheckSquareOutlined /></span>今日待办
+                  {todoCounts && todoCounts.today > 0 && (
+                    <span className="ht-head-count">{todoCounts.today}</span>
+                  )}
+                  {todoCounts && todoCounts.overdue > 0 && (
+                    <span className="ht-head-overdue">逾期 {todoCounts.overdue}</span>
+                  )}
                 </span>
+                <span className="card-link" onClick={() => go('#/todo')}>管理待办</span>
               </div>
               <div className="ht-list">
                 {todos.length === 0 && (
-                  <div className="empty-hint">今天没有待办。随手加一件，或到「待办」页规划。</div>
+                  <div className="empty-hint">今天没有待办。到「待办」页规划一天吧。</div>
                 )}
                 {todos.slice(0, 6).map((t) => {
                   const overdue = !t.done && t.due_at && t.due_at < Date.now();
+                  const d = t.due_at ? dayjs(t.due_at) : null;
+                  const dueText = d
+                    ? (d.isSame(dayjs(), 'day') ? `今天 ${d.format('HH:mm')}` : `${d.format('M月D日')} ${d.format('HH:mm')}`)
+                    : '';
                   return (
                     <div key={t.id} className={`ht-row${t.done ? ' done' : ''}`}>
                       <button
@@ -175,13 +181,21 @@ export default function HomePage({ profile, go }) {
                         className="todo-check-btn"
                         aria-label={t.done ? '标记未完成' : '标记完成'}
                         onClick={() => toggleHomeTodo(t)}
-                      />
-                      <span className="ht-title" title={t.title}>{t.title}</span>
-                      {t.due_at && (
-                        <span className={`ht-due${overdue ? ' overdue' : ''}`}>
-                          {overdue ? '已逾期 ' : ''}{dayjs(t.due_at).format('HH:mm')}
-                        </span>
-                      )}
+                      >
+                        {t.done && <CheckOutlined />}
+                      </button>
+                      <div className="ht-body">
+                        <div className="ht-title" title={t.title}>{t.title}</div>
+                        <div className="ht-meta">
+                          {t.priority === 2 && <span className="ht-pri">高</span>}
+                          {t.repeat && <span className="ht-loop">循环</span>}
+                          {t.due_at && (
+                            <span className={`ht-due${overdue ? ' overdue' : ''}`}>
+                              <ClockCircleOutlined /> {overdue ? '已逾期 · ' : ''}{dueText}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   );
                 })}
