@@ -1,6 +1,6 @@
 {
   "version": "1.0.8",
-  "notes": "待办事项：优先级/标签/子任务/截止提醒；到点自动弹 Windows 系统通知并进入顶栏通知面板，可走 Webhook/邮件；全局热键待办小窗（默认 Ctrl+Alt+T）",
+  "notes": "更名「日迹 Daymark」+ 全新图标；设置页收敛为 6 个分区并改为视口内滚动（仅右侧面板滚动）；关于页补 Gitee 仓库与 Releases 链接；头像上传、四路全局热键、Git 提交按作者时间归集",
   "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v1.0.8/VigilSetup-1.0.8.exe",
-  "sha256": "49d96f97721a7778dc3de6ddd6725050f8f07bf0e17029bc7bda804f2ccd924c"
+  "sha256": "7d3948e161c4b6b1b1b7b95293025668693a08a3cecfb448153b8c29a80effe4"
 }
