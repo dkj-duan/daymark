@@ -364,7 +364,7 @@ const VIEWS = [
   { label: '已完成', value: 'done' },
 ];
 
-export default function TodoPage({ initialQ = '' }) {
+export default function TodoPage({ initialQ = '', openNew = false }) {
   const { message, modal } = AntApp.useApp();
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
@@ -433,6 +433,10 @@ export default function TodoPage({ initialQ = '' }) {
   }, [fetchPage]);
 
   useEffect(() => { load(); }, [load]);
+  // 主页「新建」入口（#/todo?new=1）：进入页面直接打开完整新建弹窗
+  useEffect(() => {
+    if (openNew) { setEditing(null); setModalOpen(true); }
+  }, [openNew]);
 
   const loadMore = useCallback(async () => {
     if (loadingMore || pageRef.current * PAGE_SIZE >= total) return;
@@ -545,23 +549,6 @@ export default function TodoPage({ initialQ = '' }) {
     }
   };
 
-  const [quickInput, setQuickInput] = useState('');
-  const [quickSaving, setQuickSaving] = useState(false);
-  const quickAdd = async () => {
-    const v = quickInput.trim();
-    if (!v) return;
-    setQuickSaving(true);
-    try {
-      await api('POST', '/api/todos', { title: v });
-      setQuickInput('');
-      message.success('已添加');
-      load();
-    } catch (e) {
-      message.error(e.message || '添加失败');
-    }
-    setQuickSaving(false);
-  };
-
   // 列表分组：全部/今天视图下按 逾期→今天→即将到来 分组展示
   const groups = useMemo(() => {
     if (view === 'done') return [{ key: 'done', label: '已完成', items: items || [] }];
@@ -654,26 +641,6 @@ export default function TodoPage({ initialQ = '' }) {
       </header>
 
       <div className="clip-body card">
-        <div className="todo-quickadd">
-          <PlusOutlined className="tqa-ico" />
-          <input
-            value={quickInput}
-            maxLength={200}
-            placeholder="添加待办，回车确认…"
-            onChange={(e) => setQuickInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') quickAdd(); }}
-          />
-          <Button
-            type="primary"
-            size="small"
-            disabled={!quickInput.trim()}
-            loading={quickSaving}
-            onClick={quickAdd}
-          >
-            添加
-          </Button>
-        </div>
-
         <div className="clip-toolbar">
           <Input
             allowClear

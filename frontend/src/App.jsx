@@ -38,9 +38,10 @@ function parseHash() {
   const h = location.hash;
   const dm = h.match(/^#\/daily\?day=(\d{4}-\d{2}-\d{2})/);
   if (h.startsWith('#/daily') || dm) return { page: 'daily', day: dm ? dm[1] : null };
-  const tm = h.match(/^#\/todo\?q=([^&]+)/);
   if (h.startsWith('#/todo')) {
-    return { page: 'todo', q: tm ? decodeURIComponent(tm[1]) : '' };
+    const qi = h.indexOf('?');
+    const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
+    return { page: 'todo', q: sp.get('q') || '', openNew: sp.get('new') === '1' };
   }
   const cm2 = h.match(/^#\/clipboard\?q=([^&]+)/);
   if (h.startsWith('#/clipboard')) {
@@ -507,7 +508,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'daily' && <DailyPage initialDay={route.day} />}
-            {page === 'todo' && <TodoPage initialQ={route.q} />}
+            {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} />}
             {page === 'generate' && <GeneratePage />}
             {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage go={go} />}

@@ -1,6 +1,6 @@
 {
   "version": "1.0.8",
-  "notes": "新增待办事项：优先级/标签/子任务/截止提醒，支持重复任务；全局热键呼出待办小窗（默认 Ctrl+Alt+T，可在设置修改）；全局搜索覆盖待办与剪贴板",
+  "notes": "新增待办事项：优先级/标签/子任务/截止提醒，支持重复任务；全局热键呼出待办小窗（默认 Ctrl+Alt+T，可在设置修改）；全局搜索覆盖待办与剪贴板，点击结果带入关键词跳转",
   "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v1.0.8/VigilSetup-1.0.8.exe",
-  "sha256": "cf744c39891a089259aeca5c21be959225ec266656dcd1830e917c6669014587"
+  "sha256": "59d5ae5449c7e244635365a9afba4f91e0f3fac75d08672668740ee8fe2364bd"
 }

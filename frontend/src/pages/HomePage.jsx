@@ -38,7 +38,6 @@ export default function HomePage({ profile, go }) {
   const [gitCommits, setGitCommits] = useState([]);
   const [todos, setTodos] = useState([]);
   const [todoCounts, setTodoCounts] = useState(null);
-  const [homeTodoInput, setHomeTodoInput] = useState('');
   const [quick, setQuick] = useState('');
   const [freshAt, setFreshAt] = useState(null);
   const [loadError, setLoadError] = useState(false);
@@ -82,16 +81,8 @@ export default function HomePage({ profile, go }) {
     } catch (e) { message.error(e.message); }
   };
 
-  const addHomeTodo = async () => {
-    const v = homeTodoInput.trim();
-    if (!v) return;
-    try {
-      await api('POST', '/api/todos', { title: v });
-      setHomeTodoInput('');
-      message.success('已添加');
-      load();
-    } catch (e) { message.error(e.message); }
-  };
+  // 创建待办统一走完整表单（含截止/提醒/优先级），主页不再提供裸标题快捷添加
+  const addHomeTodo = () => go('#/todo?new=1');
 
   const toggleHomeTodo = async (t) => {
     try {
@@ -166,18 +157,10 @@ export default function HomePage({ profile, go }) {
             <div className="card home-todo-card">
               <div className="card-head">
                 <span className="card-title"><span className="ico ico-green"><CheckSquareOutlined /></span>今日待办</span>
-                <span className="card-link" onClick={() => go('#/todo')}>管理待办</span>
-              </div>
-              <div className="ht-add">
-                <input
-                  value={homeTodoInput}
-                  maxLength={200}
-                  placeholder="添加待办，回车确认…"
-                  onChange={(e) => setHomeTodoInput(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') addHomeTodo(); }}
-                />
-                <Button type="primary" size="small"
-                  disabled={!homeTodoInput.trim()} onClick={addHomeTodo}>添加</Button>
+                <span className="ht-links">
+                  <span className="card-link" onClick={addHomeTodo}>+ 新建</span>
+                  <span className="card-link" onClick={() => go('#/todo')}>管理待办</span>
+                </span>
               </div>
               <div className="ht-list">
                 {todos.length === 0 && (
