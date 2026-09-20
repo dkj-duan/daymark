@@ -2,5 +2,5 @@
   "version": "1.0.4",
   "notes": "1. 更新链路完整性 + 自启命令统一 + 杀端口重扫验证\n2. 剪贴板历史 —— 自动记录复制内容 + 全局热键呼出 + 双击修饰键热键\n3. 修复自动升级不重启的问题",
   "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v1.0.4/VigilSetup-1.0.4.exe",
-  "sha256": "e7f548bd89728c77f9022673e456f8588cd87e5e11a1f26adbd8453d84bdb0b1"
+  "sha256": "476ecb4ab52e2823c754727def8319332da8b698660270a696fb35df152aae62"
 }

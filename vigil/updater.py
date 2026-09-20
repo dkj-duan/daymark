@@ -172,6 +172,11 @@ def launch_install(installer_path: str, app_exe: str = None):
         data = "\r\n".join(build_lines(installer_short, exe_short)).encode("gbk")
     with open(bat, "wb") as f:
         f.write(data)
-    detached = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
-    subprocess.Popen(["cmd", "/c", bat], creationflags=detached, close_fds=True,
+    # CREATE_NO_WINDOW（不能用 DETACHED_PROCESS）：cmd 拿到的是"隐藏控制台"，
+    # 脚本里的 ping/tasklist/find 等子命令会继承它，全程不弹窗；
+    # DETACHED_PROCESS 下 cmd 没有控制台，每个子命令都会自己新建一个可见
+    # 窗口，在 Win11 默认终端 Windows Terminal 上表现为反复弹黑窗、留下卡住
+    # 的空窗口。NEW_PROCESS_GROUP 让脚本脱离本进程的 Ctrl+Click 信号组。
+    hidden = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | NEW_PROCESS_GROUP
+    subprocess.Popen(["cmd", "/c", bat], creationflags=hidden, close_fds=True,
                      cwd=tempfile.gettempdir())
