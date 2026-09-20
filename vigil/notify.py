@@ -119,6 +119,8 @@ class Notifier:
         name = mon.get("name") or mon.get("target") or "监控目标"
         if event == "test":
             return "Vigil 测试通知", "这是一条测试通知。收到它说明该渠道配置正确。"
+        if event == "todo":
+            return name, (message or "").strip()
         if event == "down":
             return f"{name} 已宕机", (message or "检查失败").strip()
         dur = fmt_duration(duration_ms)
@@ -132,6 +134,8 @@ class Notifier:
             subject = f"【Vigil 故障告警】{name} 已宕机"
         elif event == "up":
             subject = f"【Vigil 已恢复】{name}（故障持续 {fmt_duration(duration_ms)}）"
+        elif event == "todo":
+            subject = f"【Vigil 待办提醒】{name}"
         else:
             subject = "【Vigil】测试通知 —— 邮件渠道工作正常"
         now_ms = int(time.time() * 1000)

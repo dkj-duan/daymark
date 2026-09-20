@@ -141,6 +141,7 @@ export default function AboutPage({ version }) {
               children: (
                 <div style={{ fontSize: 12.5, color: 'var(--text2)', lineHeight: 1.8, padding: '0 4px 8px' }}>
                   <div>日报随手记：全局热键（默认 Ctrl+Alt+D）随时速记，支持主题与标签</div>
+                  <div>待办事项：优先级 / 标签 / 子任务 / 截止提醒，支持每天、每周等重复任务</div>
                   <div>周边自动生成：基于记录汇总日报/周报，可选 LLM 润色、邮件推送</div>
                   <div>Git 项目记录：添加本地仓库路径，每 5 分钟自动收集新提交</div>
                   <div>网站监听：HTTP / TCP / Ping 探测，异常弹系统通知、Webhook、邮件</div>

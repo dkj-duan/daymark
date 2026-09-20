@@ -5,6 +5,7 @@ import {
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import BrandMark from './BrandMark.jsx';
+import TodoStrip from './TodoStrip.jsx';
 
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 
@@ -121,6 +122,7 @@ export default function ClipboardPopup() {
           </div>
           <span className="cb-kbd">Esc 关闭</span>
         </header>
+        <TodoStrip />
 
         <div className="cb-search">
           <Input

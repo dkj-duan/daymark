@@ -1,0 +1,271 @@
+"""待办模块单测：存储 CRUD / 视图计数 / 重复滚动 / 到期提醒 / API 全流程。"""
+import datetime
+import json
+import os
+import sys
+import threading
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil.api import Api, ApiError
+from vigil.notify import Notifier
+from vigil.scheduler import Scheduler
+from vigil.storage import Storage, next_repeat_due
+
+
+def _day_bounds():
+    now = datetime.datetime.now()
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + datetime.timedelta(days=1)
+    return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+
+
+def _ms(**kw):
+    return int((datetime.datetime.now() + datetime.timedelta(**kw)).timestamp() * 1000)
+
+
+class NextRepeatDueTest(unittest.TestCase):
+    """四种重复规则的滚动计算。"""
+
+    def _dt(self, ms):
+        return datetime.datetime.fromtimestamp(ms / 1000)
+
+    def test_daily_adds_one_day(self):
+        base = _ms(days=3, hours=2)
+        got = self._dt(next_repeat_due("daily", base))
+        want = self._dt(base) + datetime.timedelta(days=1)
+        self.assertEqual(got, want)
+
+    def test_weekly_adds_seven_days(self):
+        base = _ms(days=3)
+        got = self._dt(next_repeat_due("weekly", base))
+        want = self._dt(base) + datetime.timedelta(days=7)
+        self.assertEqual(got, want)
+
+    def test_weekdays_skips_weekend(self):
+        # 找一个周五 10:00 作为基准
+        d = datetime.datetime.now().replace(hour=10, minute=0, second=0, microsecond=0)
+        while d.weekday() != 4:  # 4=周五
+            d += datetime.timedelta(days=1)
+        got = self._dt(next_repeat_due("weekdays", int(d.timestamp() * 1000)))
+        self.assertEqual(got.weekday(), 0)          # 周一
+        self.assertEqual((got - d).days, 3)         # 周五 → 周一
+
+    def test_monthly_clamps_to_month_end(self):
+        d = datetime.datetime(2026, 1, 31, 9, 30)
+        got = self._dt(next_repeat_due("monthly", int(d.timestamp() * 1000)))
+        self.assertEqual((got.year, got.month, got.day), (2026, 2, 28))
+
+    def test_unknown_repeat_returns_base(self):
+        base = _ms(days=1)
+        self.assertEqual(next_repeat_due("", base), base)
+        self.assertEqual(next_repeat_due("yearly", base), base)
+
+
+class TodoStorageTest(unittest.TestCase):
+    def setUp(self):
+        self.st = Storage(":memory:")
+        self.day_start, self.day_end = _day_bounds()
+
+    def tearDown(self):
+        self.st.close()
+
+    def test_add_get_roundtrip(self):
+        tid = self.st.add_todo("写周报", notes="周五前", priority=2, tags="工作,报告",
+                               due_at=_ms(days=1), remind_at=_ms(hours=1),
+                               repeat="weekly",
+                               subtasks=json.dumps(
+                                   [{"id": 1, "title": "汇总", "done": False}],
+                                   ensure_ascii=False))
+        it = self.st.get_todo(tid)
+        self.assertEqual(it["title"], "写周报")
+        self.assertEqual(it["priority"], 2)
+        self.assertEqual(it["repeat"], "weekly")
+        self.assertFalse(it["done"])
+        self.assertIn("汇总", it["subtasks"])
+
+    def test_views_and_counts(self):
+        overdue = self.st.add_todo("逾期件", due_at=_ms(days=-2))
+        today = self.st.add_todo("今天件", due_at=_ms(hours=2))
+        future = self.st.add_todo("未来件", due_at=_ms(days=5))
+        nodue = self.st.add_todo("无截止")
+        done = self.st.add_todo("完成件")
+        self.st.toggle_todo(done)
+
+        de = self.day_end
+        self.assertEqual({t["id"] for t in self.st.todos("today", day_end=de)},
+                         {overdue, today})
+        self.assertEqual({t["id"] for t in self.st.todos("upcoming", day_end=de)},
+                         {future, nodue})
+        self.assertEqual({t["id"] for t in self.st.todos("all", day_end=de)},
+                         {overdue, today, future, nodue})
+        self.assertEqual({t["id"] for t in self.st.todos("done", day_end=de)}, {done})
+        c = self.st.todo_counts(self.day_start, self.day_end)
+        self.assertEqual(c["today"], 2)      # 含逾期
+        self.assertEqual(c["overdue"], 1)
+        self.assertEqual(c["upcoming"], 2)   # 未来 + 无截止
+        self.assertEqual(c["done"], 1)
+
+    def test_order_pinned_then_due(self):
+        late = self.st.add_todo("晚", due_at=_ms(days=3))
+        early = self.st.add_todo("早", due_at=_ms(days=1))
+        self.st.update_todo(late, pinned=True)
+        ids = [t["id"] for t in self.st.todos("all", day_end=self.day_end)]
+        self.assertEqual(ids, [late, early])
+
+    def test_filters(self):
+        a = self.st.add_todo("买牛奶", tags="生活,采购", priority=0)
+        b = self.st.add_todo("买股票", tags="采购", priority=2)
+        self.assertEqual({t["id"] for t in self.st.todos(tag="采购", day_end=self.day_end)},
+                         {a, b})
+        self.assertEqual([t["id"] for t in self.st.todos(tag="股票", day_end=self.day_end)], [])
+        self.assertEqual([t["id"] for t in self.st.todos(q="牛奶", day_end=self.day_end)], [a])
+        self.assertEqual([t["id"] for t in self.st.todos(priority=2, day_end=self.day_end)], [b])
+
+    def test_toggle_done_roundtrip(self):
+        tid = self.st.add_todo("普通件")
+        it = self.st.toggle_todo(tid)
+        self.assertTrue(it["done"])
+        self.assertIsNotNone(it["completed_at"])
+        it = self.st.toggle_todo(tid)
+        self.assertFalse(it["done"])
+        self.assertIsNone(it["completed_at"])
+
+    def test_toggle_repeat_rolls_forward(self):
+        due = _ms(hours=-1)
+        tid = self.st.add_todo("每天背单词", repeat="daily", due_at=due)
+        self.st.mark_todo_reminded(tid)  # 先模拟已提醒
+        it = self.st.toggle_todo(tid)
+        self.assertFalse(it["done"])                       # 不落定为完成
+        self.assertFalse(it["reminded"])                   # 提醒标记重置
+        self.assertGreater(it["due_at"], due)              # 截止滚动到未来
+        self.assertEqual(it["due_at"], next_repeat_due("daily", due))
+
+    def test_update_resets_reminded_on_time_change(self):
+        tid = self.st.add_todo("提醒件", remind_at=_ms(hours=-1))
+        self.st.mark_todo_reminded(tid)
+        self.st.update_todo(tid, remind_at=_ms(hours=1))
+        self.assertFalse(self.st.get_todo(tid)["reminded"])
+
+    def test_delete_and_clear_done(self):
+        a = self.st.add_todo("甲")
+        b = self.st.add_todo("乙")
+        c = self.st.add_todo("丙")
+        self.st.toggle_todo(b)
+        self.st.toggle_todo(c)
+        self.assertTrue(self.st.delete_todo(a))
+        self.assertFalse(self.st.delete_todo(a))
+        self.assertEqual(self.st.clear_done_todos(), 2)
+        self.assertEqual(self.st.count_todos(day_end=self.day_end), 0)
+
+    def test_due_todo_reminders(self):
+        tid = self.st.add_todo("到点件", remind_at=_ms(hours=-2))
+        self.st.add_todo("未到点", remind_at=_ms(hours=2))
+        due = self.st.due_todo_reminders()
+        self.assertEqual([t["id"] for t in due], [tid])
+        self.st.mark_todo_reminded(tid)
+        self.assertEqual(self.st.due_todo_reminders(), [])
+
+
+class TodoApiTest(unittest.TestCase):
+    def setUp(self):
+        self.st = Storage(":memory:")
+        notifier = Notifier(self.st)
+        self.scheduler = Scheduler(self.st, notifier, threading.Event())
+        self.api = Api(self.st, self.scheduler, notifier, self_port=8686)
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.st.close()
+
+    def _create(self, **overrides):
+        body = {"title": "测试待办", "tags": ["工作"], "priority": 2,
+                "due_at": _ms(days=1)}
+        body.update(overrides)
+        return self.api.handle("POST", "/api/todos", {}, body)
+
+    def test_create_and_list(self):
+        _, day_end = _day_bounds()
+        status, d = self._create(notes="备注", repeat="daily",
+                                 due_at=day_end - 3600000)  # 今天 23 点前
+        self.assertEqual(status, 200)
+        item = d["item"]
+        self.assertEqual(item["title"], "测试待办")
+        self.assertEqual(item["priority"], 2)
+        self.assertEqual(item["repeat"], "daily")
+        self.assertEqual(item["tags"], "工作")
+        status, d = self.api.handle("GET", "/api/todos", {"view": ["all"]}, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(d["total"], 1)
+        self.assertIn("counts", d)
+        self.assertEqual(d["counts"]["today"], 1)
+
+    def test_create_requires_title(self):
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("POST", "/api/todos", {}, {"title": "   "})
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_create_validates_fields(self):
+        with self.assertRaises(ApiError):
+            self._create(priority=9)
+        with self.assertRaises(ApiError):
+            self._create(repeat="hourly")
+        with self.assertRaises(ApiError):
+            self._create(subtasks="不是数组")
+        with self.assertRaises(ApiError):
+            self._create(due_at="abc")
+
+    def test_update_404(self):
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("PUT", "/api/todos/999", {}, {"title": "x"})
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_update_partial(self):
+        _, d = self._create()
+        tid = d["item"]["id"]
+        status, d = self.api.handle("PUT", f"/api/todos/{tid}", {},
+                                    {"title": "改标题", "priority": 0,
+                                     "subtasks": [{"id": 1, "title": "子项", "done": True}]})
+        self.assertEqual(status, 200)
+        self.assertEqual(d["item"]["title"], "改标题")
+        self.assertEqual(d["item"]["priority"], 0)
+        subs = json.loads(d["item"]["subtasks"])
+        self.assertEqual(subs, [{"id": 1, "title": "子项", "done": True}])
+
+    def test_toggle_pin_delete_clear(self):
+        _, d = self._create()
+        tid = d["item"]["id"]
+        _, d = self.api.handle("POST", f"/api/todos/{tid}/toggle", {}, {})
+        self.assertTrue(d["item"]["done"])
+        _, d = self.api.handle("GET", "/api/todos", {"view": ["done"]}, {})
+        self.assertEqual(d["total"], 1)
+        _, d = self.api.handle("POST", f"/api/todos/{tid}/pin", {}, {"pinned": True})
+        self.assertTrue(d["item"]["pinned"])
+        self.api.handle("DELETE", f"/api/todos/{tid}", {}, {})
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("DELETE", f"/api/todos/{tid}", {}, {})
+        self.assertEqual(ctx.exception.status, 404)
+
+        _, d1 = self._create(title="完1")
+        _, d2 = self._create(title="完2")
+        self.api.handle("POST", f"/api/todos/{d1['item']['id']}/toggle", {}, {})
+        self.api.handle("POST", f"/api/todos/{d2['item']['id']}/toggle", {}, {})
+        _, d = self.api.handle("POST", "/api/todos/clear-done", {}, {})
+        self.assertEqual(d["removed"], 2)
+
+    def test_todo_today_summary(self):
+        self._create(title="速览件", due_at=_ms(hours=1))
+        _, day_end, = None, None
+        import datetime
+        now = datetime.datetime.now()
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = int((start + datetime.timedelta(days=1)).timestamp() * 1000)
+        s = self.st.todo_today_summary(day_end)
+        self.assertEqual(s["today"], 1)
+        self.assertEqual(s["overdue"], 0)
+        self.assertEqual(s["next"]["title"], "速览件")
+
+
+if __name__ == "__main__":
+    unittest.main()

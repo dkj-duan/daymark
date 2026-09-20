@@ -101,6 +101,27 @@ CREATE TABLE IF NOT EXISTS clipboard_items (
     created_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_clip_time ON clipboard_items (created_at);
+
+CREATE TABLE IF NOT EXISTS todos (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    title        TEXT NOT NULL,              -- 标题
+    notes        TEXT NOT NULL DEFAULT '',   -- 备注
+    subtasks     TEXT NOT NULL DEFAULT '[]', -- 子任务 JSON：[{"id","title","done"}]
+    done         INTEGER NOT NULL DEFAULT 0, -- 0/1 完成（重复任务完成即滚动到下一次）
+    priority     INTEGER NOT NULL DEFAULT 1, -- 0 低 / 1 中 / 2 高
+    tags         TEXT NOT NULL DEFAULT '',   -- 逗号分隔标签
+    due_at       INTEGER,                    -- 截止时间（Unix 毫秒，可空）
+    remind_at    INTEGER,                    -- 提醒时间（可空）
+    reminded     INTEGER NOT NULL DEFAULT 0, -- 已提醒标记（防重复提醒）
+    repeat       TEXT NOT NULL DEFAULT '',   -- '' / daily / weekly / weekdays / monthly
+    pinned       INTEGER NOT NULL DEFAULT 0, -- 置顶
+    source       TEXT NOT NULL DEFAULT 'manual', -- 来源（manual 等）
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    completed_at INTEGER                     -- 完成时间
+);
+CREATE INDEX IF NOT EXISTS idx_todos_done ON todos (done, pinned);
+CREATE INDEX IF NOT EXISTS idx_todos_due ON todos (due_at);
 """
 
 
@@ -761,3 +782,226 @@ class Storage:
             rows = self._db.execute(
                 "SELECT file FROM clipboard_items WHERE file != ''").fetchall()
         return [r["file"] for r in rows]
+
+    # ---------- 待办事项 ----------
+
+    def add_todo(self, title: str, notes: str = "", subtasks: str = "[]",
+                 priority: int = 1, tags: str = "", due_at=None,
+                 remind_at=None, repeat: str = "", pinned: bool = False,
+                 source: str = "manual") -> int:
+        t = now_ms()
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO todos (title, notes, subtasks, priority, tags, due_at, "
+                "remind_at, repeat, pinned, source, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (title, notes or "", subtasks or "[]", int(priority or 1), tags or "",
+                 due_at, remind_at, repeat or "", 1 if pinned else 0, source, t, t))
+            self._db.commit()
+            return cur.lastrowid
+
+    def _todo_row(self, row) -> dict:
+        return {
+            "id": row["id"], "title": row["title"], "notes": row["notes"],
+            "subtasks": row["subtasks"], "done": bool(row["done"]),
+            "priority": row["priority"], "tags": row["tags"],
+            "due_at": row["due_at"], "remind_at": row["remind_at"],
+            "reminded": bool(row["reminded"]), "repeat": row["repeat"],
+            "pinned": bool(row["pinned"]), "source": row["source"],
+            "created_at": row["created_at"], "updated_at": row["updated_at"],
+            "completed_at": row["completed_at"],
+        }
+
+    def get_todo(self, tid: int):
+        with self._lock:
+            row = self._db.execute("SELECT * FROM todos WHERE id = ?", (tid,)).fetchone()
+        return self._todo_row(row) if row else None
+
+    def _todo_filters(self, sql: str, args: list, q: str = None,
+                      priority=None, tag: str = None):
+        if q:
+            sql += " AND (title LIKE ? OR notes LIKE ?)"
+            like = f"%{q}%"
+            args += [like, like]
+        if priority is not None:
+            sql += " AND priority = ?"
+            args.append(int(priority))
+        if tag:
+            # 逗号串精确匹配单个标签：tags='a,b' 时命中 'b' 不误伤 'bc'
+            sql += " AND (',' || tags || ',') LIKE ?"
+            args.append(f"%,{tag},%")
+        return sql, args
+
+    def todos(self, view: str = "all", q: str = None, priority=None,
+              tag: str = None, limit: int = 50, offset: int = 0,
+              day_end: int = 0):
+        """按视图列待办。day_end=明天 0 点的毫秒时间戳（由调用方按本地时区算）。"""
+        sql, args = "SELECT * FROM todos WHERE 1=1", []
+        if view == "done":
+            sql += " AND done = 1"
+        elif view == "today":    # 今天到期（含逾期）
+            sql += " AND done = 0 AND due_at IS NOT NULL AND due_at < ?"
+            args.append(day_end)
+        elif view == "upcoming":  # 未来到期 + 无截止
+            sql += " AND done = 0 AND (due_at IS NULL OR due_at >= ?)"
+            args.append(day_end)
+        else:                     # all：全部未完成
+            sql += " AND done = 0"
+        sql, args = self._todo_filters(sql, args, q, priority, tag)
+        if view == "done":
+            sql += " ORDER BY completed_at DESC, id DESC LIMIT ? OFFSET ?"
+        else:  # 置顶 → 有截止在前按时间升序 → 优先级高在前
+            sql += (" ORDER BY pinned DESC, (due_at IS NULL) ASC, due_at ASC, "
+                    "priority DESC, created_at DESC LIMIT ? OFFSET ?")
+        args += [limit, offset]
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [self._todo_row(r) for r in rows]
+
+    def count_todos(self, view: str = "all", q: str = None, priority=None,
+                    tag: str = None, day_end: int = 0) -> int:
+        sql, args = "SELECT COUNT(*) AS n FROM todos WHERE 1=1", []
+        if view == "done":
+            sql += " AND done = 1"
+        elif view == "today":
+            sql += " AND done = 0 AND due_at IS NOT NULL AND due_at < ?"
+            args.append(day_end)
+        elif view == "upcoming":
+            sql += " AND done = 0 AND (due_at IS NULL OR due_at >= ?)"
+            args.append(day_end)
+        else:
+            sql += " AND done = 0"
+        sql, args = self._todo_filters(sql, args, q, priority, tag)
+        with self._lock:
+            row = self._db.execute(sql, args).fetchone()
+        return row["n"] if row else 0
+
+    def todo_counts(self, day_start: int, day_end: int) -> dict:
+        """首页统计：today 含 overdue；upcoming = 未来到期 + 无截止的未完成。"""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT "
+                " SUM(CASE WHEN done=0 AND due_at IS NOT NULL AND due_at < ? "
+                "     THEN 1 ELSE 0 END) AS today, "
+                " SUM(CASE WHEN done=0 AND due_at IS NOT NULL AND due_at < ? "
+                "     THEN 1 ELSE 0 END) AS overdue, "
+                " SUM(CASE WHEN done=0 AND (due_at IS NULL OR due_at >= ?) "
+                "     THEN 1 ELSE 0 END) AS upcoming, "
+                " SUM(CASE WHEN done=1 THEN 1 ELSE 0 END) AS done "
+                "FROM todos", (day_end, day_start, day_end)).fetchone()
+        return {"today": row["today"] or 0, "overdue": row["overdue"] or 0,
+                "upcoming": row["upcoming"] or 0, "done": row["done"] or 0}
+
+    def update_todo(self, tid: int, **fields):
+        """白名单部分更新；改动截止/提醒时间后重置已提醒标记（重新可提醒）。"""
+        allowed = ("title", "notes", "subtasks", "priority", "tags",
+                   "due_at", "remind_at", "repeat", "pinned")
+        sets, args = [], []
+        for k in allowed:
+            if k not in fields:
+                continue
+            v = fields[k]
+            if k == "pinned":
+                v = 1 if v else 0
+            sets.append(f"{k} = ?")
+            args.append(v)
+        if not sets:
+            return self.get_todo(tid)
+        if "due_at" in fields or "remind_at" in fields:
+            sets.append("reminded = 0")
+        sets.append("updated_at = ?")
+        args.append(now_ms())
+        args.append(tid)
+        with self._lock:
+            self._db.execute(f"UPDATE todos SET {', '.join(sets)} WHERE id = ?", args)
+            self._db.commit()
+        return self.get_todo(tid)
+
+    def toggle_todo(self, tid: int):
+        """切换完成状态。重复任务完成时不落定，而是滚动到下一次截止。"""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM todos WHERE id = ?", (tid,)).fetchone()
+            if not row:
+                return None
+            t = now_ms()
+            if row["repeat"] and not row["done"]:
+                # 重复任务：滚动截止时间，保持未完成并重置提醒
+                base = row["due_at"] or t
+                self._db.execute(
+                    "UPDATE todos SET due_at = ?, done = 0, reminded = 0, "
+                    "completed_at = NULL, updated_at = ? WHERE id = ?",
+                    (next_repeat_due(row["repeat"], base), t, tid))
+            elif row["done"]:
+                self._db.execute(
+                    "UPDATE todos SET done = 0, completed_at = NULL, updated_at = ? "
+                    "WHERE id = ?", (t, tid))
+            else:
+                self._db.execute(
+                    "UPDATE todos SET done = 1, completed_at = ?, reminded = 1, "
+                    "updated_at = ? WHERE id = ?", (t, t, tid))
+            self._db.commit()
+        return self.get_todo(tid)
+
+    def set_todo_pinned(self, tid: int, pinned: bool):
+        return self.update_todo(tid, pinned=pinned)
+
+    def delete_todo(self, tid: int) -> bool:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM todos WHERE id = ?", (tid,))
+            self._db.commit()
+        return cur.rowcount > 0
+
+    def clear_done_todos(self) -> int:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM todos WHERE done = 1")
+            self._db.commit()
+        return cur.rowcount
+
+    def due_todo_reminders(self, now: int = None) -> list:
+        """到提醒时间且尚未提醒过的未完成待办（调度器扫描用）。"""
+        now = now or now_ms()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM todos WHERE done = 0 AND remind_at IS NOT NULL "
+                "AND remind_at <= ? AND reminded = 0 "
+                "ORDER BY remind_at ASC LIMIT 20", (now,)).fetchall()
+        return [self._todo_row(r) for r in rows]
+
+    def mark_todo_reminded(self, tid: int):
+        with self._lock:
+            self._db.execute("UPDATE todos SET reminded = 1 WHERE id = ?", (tid,))
+            self._db.commit()
+
+    def todo_today_summary(self, day_end: int) -> dict:
+        """热键小窗速览：今日数量 / 逾期数量 / 最近一条（截止最早的未完成）。"""
+        counts = self.todo_counts(day_end - 86400000, day_end)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT title, due_at FROM todos WHERE done = 0 AND due_at IS NOT NULL "
+                "ORDER BY due_at ASC LIMIT 1").fetchone()
+        return {
+            "today": counts["today"], "overdue": counts["overdue"],
+            "next": {"title": row["title"], "due_at": row["due_at"]}
+            if row else None,
+        }
+
+
+def next_repeat_due(repeat: str, base_ms: int) -> int:
+    """重复任务的下一次截止时间。base 取原截止时刻（无截止由调用方传当前时刻）。"""
+    import calendar
+    import datetime
+    dt = datetime.datetime.fromtimestamp(base_ms / 1000)
+    if repeat == "daily":
+        dt += datetime.timedelta(days=1)
+    elif repeat == "weekly":
+        dt += datetime.timedelta(days=7)
+    elif repeat == "weekdays":
+        dt += datetime.timedelta(days=1)
+        while dt.weekday() >= 5:  # 5=周六 6=周日
+            dt += datetime.timedelta(days=1)
+    elif repeat == "monthly":
+        y, m = (dt.year + 1, 1) if dt.month == 12 else (dt.year, dt.month + 1)
+        dt = dt.replace(year=y, month=m, day=min(dt.day, calendar.monthrange(y, m)[1]))
+    else:
+        return base_ms
+    return int(dt.timestamp() * 1000)

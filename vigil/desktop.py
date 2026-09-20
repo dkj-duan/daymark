@@ -309,6 +309,17 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                     pass
             _JsApi._clip_windows.clear()
 
+        def todo_today_summary(self):
+            """热键小窗速览：今日待办数量 / 逾期 / 最近一条（免鉴权，本地进程直读）。"""
+            import datetime
+            now = datetime.datetime.now()
+            day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            day_end = day_start + datetime.timedelta(days=1)
+            try:
+                return self._storage.todo_today_summary(int(day_end.timestamp() * 1000))
+            except Exception:
+                return {"today": 0, "overdue": 0, "next": None}
+
     _JsApi._storage = storage
 
     class _WebviewQuickPopup:

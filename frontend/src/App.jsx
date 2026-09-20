@@ -1,10 +1,10 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { App as AntApp, Badge, Dropdown, Spin, Tooltip } from 'antd';
 import {
-  BellOutlined, BulbFilled, BulbOutlined, CalendarOutlined, FundProjectionScreenOutlined,
-  GlobalOutlined, HomeOutlined, LeftOutlined, RightOutlined, SettingOutlined, SettingTwoTone,
-  InfoCircleOutlined, EditOutlined, GithubOutlined, SearchOutlined,
-  ApiOutlined, SnippetsOutlined,
+  BellOutlined, BulbFilled, BulbOutlined, CalendarOutlined, CheckSquareOutlined,
+  FundProjectionScreenOutlined, GlobalOutlined, HomeOutlined, LeftOutlined, RightOutlined,
+  SettingOutlined, SettingTwoTone, InfoCircleOutlined, EditOutlined, GithubOutlined,
+  SearchOutlined, ApiOutlined, SnippetsOutlined,
 } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
 import { fmtTime } from './util.js';
@@ -12,6 +12,7 @@ import { debounce } from './hooks.js';
 import BrandMark from './BrandMark.jsx';
 import HomePage from './pages/HomePage.jsx';
 import DailyPage from './pages/DailyPage.jsx';
+import TodoPage from './pages/TodoPage.jsx';
 import GeneratePage from './pages/GeneratePage.jsx';
 import GitPage from './pages/GitPage.jsx';
 import SitesPage from './pages/SitesPage.jsx';
@@ -25,6 +26,7 @@ import Login from './Login.jsx';
 const PAGES = {
   home: { hash: '#/', label: '首页', icon: <HomeOutlined /> },
   daily: { hash: '#/daily', label: '日报', icon: <EditOutlined /> },
+  todo: { hash: '#/todo', label: '待办', icon: <CheckSquareOutlined /> },
   generate: { hash: '#/generate', label: '周报', icon: <FundProjectionScreenOutlined /> },
   git: { hash: '#/git', label: 'Git 记录', icon: <GithubOutlined /> },
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: <SnippetsOutlined /> },
@@ -36,6 +38,7 @@ function parseHash() {
   const h = location.hash;
   const dm = h.match(/^#\/daily\?day=(\d{4}-\d{2}-\d{2})/);
   if (h.startsWith('#/daily') || dm) return { page: 'daily', day: dm ? dm[1] : null };
+  if (h.startsWith('#/todo')) return { page: 'todo' };
   const gm = h.match(/^#\/git\?q=([^&]+)/);
   if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };
   if (h.startsWith('#/generate') || h.startsWith('#/reports')) return { page: 'generate' };
@@ -432,7 +435,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const page = route.page;
   const fit = page === 'home' || page === 'git' || page === 'generate'
     || page === 'daily' || page === 'sites' || page === 'monitor' || page === 'ports'
-    || page === 'clipboard';
+    || page === 'clipboard' || page === 'todo';
 
   return (
     <div className="app-shell">
@@ -443,6 +446,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'daily' && <DailyPage initialDay={route.day} />}
+            {page === 'todo' && <TodoPage />}
             {page === 'generate' && <GeneratePage />}
             {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage go={go} />}

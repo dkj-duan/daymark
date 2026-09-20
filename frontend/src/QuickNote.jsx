@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Input, Space, Tag, Typography } from 'antd';
 import { EditOutlined, SendOutlined } from '@ant-design/icons';
 import BrandMark from './BrandMark.jsx';
+import TodoStrip from './TodoStrip.jsx';
 
 const PRESET_TAGS = ['开发', '需求', 'bug', '优化', '其他'];
 const MAX = 2000;
@@ -109,6 +110,7 @@ export default function QuickNote() {
           </div>
           <span className="qn-kbd">Esc 关闭</span>
         </header>
+        <TodoStrip />
 
         <main className="qn-body">
           <Input

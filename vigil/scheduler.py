@@ -64,6 +64,7 @@ class Scheduler:
     PRUNE_EVERY = 3600  # 心跳保留策略清理周期（秒）
     REPORT_SYNC_EVERY = 300    # git 提交收集周期（秒）
     REPORT_CHECK_EVERY = 60    # 报告自动生成时刻检查周期（秒）
+    TODO_CHECK_EVERY = 30      # 待办到期提醒检查周期（秒）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         self.storage = storage
@@ -79,6 +80,7 @@ class Scheduler:
         self._last_prune = time.time()
         self._last_report_sync = time.time()
         self._last_report_check = time.time()
+        self._last_todo_check = time.time()
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
         self._thread = None
 
@@ -154,9 +156,37 @@ class Scheduler:
                 if now - self._last_report_check >= self.REPORT_CHECK_EVERY:
                     self._last_report_check = now
                     self._pool.submit(self._auto_generate_reports)
+                if now - self._last_todo_check >= self.TODO_CHECK_EVERY:
+                    self._last_todo_check = now
+                    self._pool.submit(self._check_todo_reminders)
             except Exception:
                 traceback.print_exc()
             self.stop_event.wait(self.TICK)
+
+    def _check_todo_reminders(self):
+        """待办到期提醒：到提醒时间的未完成项走全局通知渠道，并打上已提醒标记。"""
+        try:
+            import datetime
+            now_ms = int(time.time() * 1000)
+            for todo in self.storage.due_todo_reminders(now_ms):
+                title = (todo.get("title") or "待办").strip()
+                due = todo.get("due_at")
+                if due and due < now_ms:
+                    when = "已逾期，请尽快处理"
+                elif due:
+                    d = datetime.datetime.fromtimestamp(due / 1000)
+                    when = f"截止时间 {d:%m-%d %H:%M}"
+                else:
+                    when = "到提醒时间了"
+                # 通知标题带任务名（_compose 对 todo 事件原样使用 mon.name）
+                fake = {"name": f"待办：{title}", "notify": {}}
+                try:
+                    self.notifier.send_state(fake, "todo", when)
+                except Exception:
+                    traceback.print_exc()
+                self.storage.mark_todo_reminded(todo["id"])
+        except Exception:
+            traceback.print_exc()
 
     def _prune(self):
         self._last_prune = time.time()
