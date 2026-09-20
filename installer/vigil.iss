@@ -1,10 +1,13 @@
-﻿; Inno Setup 脚本：把 dist/Vigil.exe 包装成安装包
+﻿; Inno Setup 脚本：把 PyInstaller 目录模式产物 dist/Vigil/ 打成安装包
 ; 编译（构建脚本 build_desktop.bat 会自动调用，也可手动）：
 ;   ISCC.exe /DAPP_VERSION=1.0.0 installer\vigil.iss
 ; 产物：dist/VigilSetup-<版本>.exe
 ;
 ; 设计要点：
 ; - per-user 安装（无需管理员/UAC），程序装到 %LOCALAPPDATA%\Programs\Vigil
+;   （用户改过目录则向导默认填上次路径）
+; - 目录模式分发（Vigil.exe + _internal/）：无运行时解压，启动快，
+;   不会出现 onefile 的「Failed to load Python DLL」升级竞态报错
 ; - 用户数据在 %APPDATA%\vigil，安装/升级/卸载均不触碰
 ; - 应用正在运行时：静默升级（应用内自更新）最多等 30 秒让应用退出，超时
 ;   强杀后继续；交互安装立即弹出"重试/取消"提示（不用 AppMutex 指令——它在
@@ -46,7 +49,8 @@ Name: "autostart"; Description: "开机自动启动{#AppName}（后台监控/定
     GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
-Source: "..\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+; 整个程序目录（Vigil.exe + _internal 运行库），递归打包
+Source: "..\dist\Vigil\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"

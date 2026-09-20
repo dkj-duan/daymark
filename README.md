@@ -37,7 +37,7 @@ python vigil.py --desktop  # 或用桌面模式：原生窗口 + 托盘常驻
 | 通知渠道 | Windows Toast、Webhook（钉钉/飞书/企业微信/Discord/Slack/通用 JSON，最多 10 个）、SMTP 邮件，可按站点开关 |
 | 桌面模式 | 原生窗口 + 托盘常驻、双全局热键（速记 / 剪贴板历史）、单实例、端口记忆、数据目录在线迁移 |
 | 剪贴板历史 | 桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；`Ctrl+Alt+V` 或双击 Ctrl 呼出小窗点击即再复制；可置顶收藏，默认保留 7 天自动清理 |
-| 安装包 | `build_desktop.bat` 一键产出绿色版 exe + Inno Setup 安装包（快捷方式/卸载器/可选开机自启） |
+| 安装包 | `build_desktop.bat` 一键产出 Inno Setup 安装包（快捷方式/卸载器/可选开机自启） |
 | 状态徽章 | `/badge/<id>.svg`、`/badge.svg`（总体），可直接嵌进 README |
 | 安全 | 默认只监听 127.0.0.1；可在设置里开启访问密码（PBKDF2 + Cookie 会话） |
 
@@ -93,13 +93,13 @@ python vigil.py --desktop        # 等价 python desktop.py
 
 | 产物 | 说明 |
 | --- | --- |
-| `dist/Vigil.exe` | 绿色版：免安装，双击即用 |
+| `dist/Vigil/` | 程序目录（Vigil.exe + 运行库），目录模式运行、无临时解压 |
 | `dist/VigilSetup-<版本>.exe` | 安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
 
 ```bash
 # 一次性准备
 pip install pyinstaller -r requirements-desktop.txt
-winget install -e --id JRSoftware.InnoSetup   # 只出绿色版 exe 可跳过这一步
+winget install -e --id JRSoftware.InnoSetup   # 只验证 PyInstaller 产物可跳过这一步
 
 build_desktop.bat
 ```

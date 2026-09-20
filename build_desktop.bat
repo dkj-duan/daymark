@@ -21,7 +21,7 @@ if not defined ISCC if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "IS
 if not defined ISCC if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if not defined ISCC if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
 if not defined ISCC (
-    echo 未找到 Inno Setup 6，已跳过安装包制作。绿色版 exe 见 dist\Vigil.exe
+    echo 未找到 Inno Setup 6，已跳过安装包制作。程序目录见 dist\Vigil\
     echo 安装 Inno Setup 后重新运行本脚本即可出安装包：
     echo     winget install -e --id JRSoftware.InnoSetup
     goto :eof
@@ -30,7 +30,7 @@ if not defined ISCC (
 
 echo.
 echo 完成：
-echo   绿色版 dist\Vigil.exe（免安装，可单独分发）
+echo   程序目录 dist\Vigil\（Vigil.exe + 运行库）
 echo   安装包 dist\VigilSetup-%APPVER%.exe（快捷方式/卸载器/自启选项）
 pause
 goto :eof

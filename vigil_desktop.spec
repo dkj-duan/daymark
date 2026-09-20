@@ -1,9 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：Vigil 桌面端单 exe。
+"""PyInstaller 打包配置：Vigil 桌面端目录模式（onedir）。
 
 用法：
     python -m PyInstaller vigil_desktop.spec --noconfirm
-产物：dist/Vigil.exe（免安装，前端已内嵌）
+产物：dist/Vigil/（Vigil.exe + _internal 运行库，由 Inno Setup 整个打进安装包）
+
+不用单文件（onefile）的原因：onefile 每次启动把运行时解压到 %TEMP%\_MEIxxxx、
+退出再删除，升级重启的瞬间会出现解压目录被提前回收的竞态，弹
+「Failed to load Python DLL」错误；目录模式直接从安装目录运行，无解压、
+启动更快，该类报错根除。
 """
 import os
 import re
@@ -71,10 +76,8 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
     [],
+    exclude_binaries=True,  # onedir：二进制与数据交给下面的 COLLECT 落盘
     name="Vigil",
     version=version_file,
     icon=os.path.join(ROOT, "assets", "vigil.ico"),
@@ -83,11 +86,22 @@ exe = EXE(
     strip=False,
     upx=False,
     upx_exclude=[],
-    runtime_tmpdir=None,
     console=False,       # 无黑窗
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+
+# 目录模式产物：dist/Vigil/{Vigil.exe, _internal/...}，整体进安装包
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="Vigil",
 )
