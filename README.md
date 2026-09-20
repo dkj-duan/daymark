@@ -1,12 +1,14 @@
-# Vigil · 日报助手 — 本地优先的日报周报 & 服务监控
+# 日迹 Daymark — 本地优先的日报周报与个人效率工具
 
-记录每一天的成长，盯紧每一个服务。Vigil 是一个跑在你自己电脑上的「日报/周报助手 + 网站监听」一体工具：
+留下每天的轨迹。日迹（Daymark）是一个跑在你自己电脑上的「日报/周报 + 待办 + Git 项目 + 网站监听」工具：
 
 - **写日报不用回忆**：工作内容随手记、Git 仓库提交自动收集，到点自动汇总成日报/周报，可选用大模型润色，一键复制或邮件发送；
 - **顺手盯服务**：把你关心的网站、端口监控起来，挂了弹 Windows 通知、发 Webhook，恢复后自动告诉你；
 - **Windows 桌面端**：原生窗口 + 托盘常驻 + 全局热键速记，还能打包成双击安装的安装包。
 
 后端 **纯 Python 标准库零依赖**，前端 **React 18 + Ant Design 5**，数据 **SQLite 单文件全在本地**，不经过任何第三方。
+
+> 代码包名与数据目录仍为 `vigil`（兼容已部署数据）；对外展示名为 **日迹 Daymark**。
 
 ```
 python vigil.py          # 零依赖直接运行，打开 http://127.0.0.1:8686
@@ -15,7 +17,7 @@ python vigil.py --desktop  # 或用桌面模式：原生窗口 + 托盘常驻
 
 ![首页工作台](docs/screenshot-home.png)
 
-## 为什么是 Vigil
+## 为什么是日迹
 
 - **后端零依赖**：只用 Python 3.10+ 标准库（SQLite / http.server / 线程池），没有 pip install。
 - **数据全在本地**：SQLite 单文件，桌面模式落 `%APPDATA%/vigil`，可随时换目录迁移，不经过任何云。
@@ -36,7 +38,7 @@ python vigil.py --desktop  # 或用桌面模式：原生窗口 + 托盘常驻
 | 网站监听 | HTTP(S)（方法/请求头/请求体、期望状态码段、响应关键词、TLS 证书剩余天数）、TCP、Ping 三种检查 |
 | 状态机 | `正常 / 缓慢（超过降级阈值）/ 故障 / 已暂停`，连续失败 N 次才判故障，重启后故障态不丢 |
 | 通知渠道 | Windows Toast、Webhook（钉钉/飞书/企业微信/Discord/Slack/通用 JSON，最多 10 个）、SMTP 邮件，可按站点开关 |
-| 桌面模式 | 原生窗口 + 托盘常驻、双全局热键（速记 / 剪贴板历史）、单实例、端口记忆、数据目录在线迁移 |
+| 桌面模式 | 原生窗口 + 托盘常驻、三个功能热键小窗（速记 `Ctrl+Alt+D` / 剪贴板 `Ctrl+Alt+V` / 待办 `Ctrl+Alt+T`，均可在设置中改）、单实例、端口记忆、数据目录在线迁移 |
 | 剪贴板历史 | 桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；`Ctrl+Alt+V` 或双击 Ctrl 呼出小窗点击即再复制；可置顶收藏，默认保留 7 天自动清理 |
 | 安装包 | `build_desktop.bat` 一键产出 Inno Setup 安装包（快捷方式/卸载器/可选开机自启） |
 | 状态徽章 | `/badge/<id>.svg`、`/badge.svg`（总体），可直接嵌进 README |
@@ -48,9 +50,9 @@ python vigil.py --desktop  # 或用桌面模式：原生窗口 + 托盘常驻
 
 ![日报](docs/screenshot-daily.png)
 
-**Git 记录**：本地仓库提交自动收集、按天分组，随手回顾每段代码是什么时候写的。
+**Git 项目**：本地仓库提交自动收集、按天分组，随手回顾每段代码是什么时候写的。
 
-![Git 记录](docs/screenshot-git.png)
+![Git 项目](docs/screenshot-git.png)
 
 **剪贴板历史**：电脑上复制过的内容自动进历史，热键呼出小窗、点击即再复制。
 
@@ -86,7 +88,7 @@ pip install -r requirements-desktop.txt
 python vigil.py --desktop        # 等价 python desktop.py
 ```
 
-首次进入是空面板：点 **「帮我加几个示例」** 一键添加示例监控（含一个故意指向空端口的监控，等它连续失败两次即可看到完整告警效果）；再到 **Git 记录** 页添加你的本地仓库，提交就会自动进日报。
+首次进入是空面板：点 **「帮我加几个示例」** 一键添加示例监控（含一个故意指向空端口的监控，等它连续失败两次即可看到完整告警效果）；再到 **Git 项目** 页添加你的本地仓库，提交就会自动进日报。
 
 ### 打包 Windows 安装包
 
@@ -195,16 +197,16 @@ vigil/
 ├── notify.py           # Windows Toast(PowerShell) / Webhook / SMTP
 ├── api.py              # REST 路由与参数校验
 ├── app.py              # HTTP 服务：静态资源 / 会话 / 徽章
-├── desktop.py          # 桌面模式：pywebview 窗口 + 托盘 + 单实例/端口记忆/数据迁移
-├── hotkey.py           # 全局热键（Windows 原生 RegisterHotKey，纯标准库）
+├── desktop.py          # 桌面模式：pywebview 窗口 + 托盘 + 三功能热键小窗/单实例/端口记忆/数据迁移
+├── hotkey.py           # 全局热键 + 三功能小窗注册表（Windows 原生 RegisterHotKey，纯标准库）
 ├── clipboard.py        # 剪贴板历史：监听线程 + 三类内容捕获 + 写回剪贴板
 └── static/             # 前端构建产物（已预构建，无需 Node）
 frontend/               # 前端源码（Vite + React 18 + Ant Design 5）
-└── src/pages/          # 首页 / 日报 / 周报 / Git 记录 / 剪贴板 / 网站监听 / 设置 / 关于
+└── src/pages/          # 首页 / 日报 / 周报 / 剪贴板 / Git 项目 / 网站监听 / 端口 / 待办 / 设置 / 关于
 installer/vigil.iss     # Inno Setup 安装包脚本
 tools/make_icon.py      # 应用图标生成（assets/vigil.ico）
 build_desktop.bat       # 打包流水线：前端 → 单文件 exe → 安装包
-tests/                  # 126 个单元/集成测试（python -m unittest discover -s tests）
+tests/                  # 单元/集成测试（python -m unittest discover -s tests）
 ```
 
 ## 设计说明（给会读源码的你）

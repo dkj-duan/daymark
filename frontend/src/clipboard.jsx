@@ -7,7 +7,7 @@ import './clipboard-popup.css';
 import ClipboardPopup from './ClipboardPopup.jsx';
 import { getStoredTheme, applyTheme } from './util.js';
 
-document.title = '日报助手 · 剪贴板历史';
+document.title = '日迹 · 剪贴板历史';
 applyTheme(getStoredTheme());
 
 const mode = getStoredTheme();

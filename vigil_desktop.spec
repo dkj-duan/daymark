@@ -40,12 +40,12 @@ VSVersionInfo(
   kids=[
     StringFileInfo([
       StringTable('080404b0', [
-        StringStruct('CompanyName', 'Vigil'),
-        StringStruct('FileDescription', 'Vigil 日报助手'),
+        StringStruct('CompanyName', 'Daymark'),
+        StringStruct('FileDescription', '日迹 Daymark'),
         StringStruct('FileVersion', '{__version__}'),
         StringStruct('InternalName', 'Vigil'),
         StringStruct('OriginalFilename', 'Vigil.exe'),
-        StringStruct('ProductName', 'Vigil 日报助手'),
+        StringStruct('ProductName', '日迹 Daymark'),
         StringStruct('ProductVersion', '{__version__}')
       ])
     ]),
@@ -57,7 +57,11 @@ a = Analysis(
     [os.path.join(ROOT, "desktop.py")],
     pathex=[ROOT],
     binaries=[],
-    datas=[(os.path.join(ROOT, "vigil", "static"), "vigil/static")],
+    datas=[
+        (os.path.join(ROOT, "vigil", "static"), "vigil/static"),
+        (os.path.join(ROOT, "assets", "daymark-icon.png"), "assets"),
+        (os.path.join(ROOT, "assets", "vigil.ico"), "assets"),
+    ],
     hiddenimports=[
         "webview.platforms.edgechromium",  # Windows WebView2 后端
         "pystray._win32",

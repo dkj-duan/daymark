@@ -66,6 +66,66 @@ class ApiTest(unittest.TestCase):
             self.call("POST", "/api/monitors", {"type": "http", "target": "http://x/",
                                                 "config": {"method": "BREW"}})
 
+    def test_add_entry_with_project_id(self):
+        """手动日报条目应能挂到 Git 项目上（project_id 落库）。"""
+        pid = self.storage.add_report_project("demo", "F:/somewhere/demo")
+        status, data = self.call("POST", "/api/report/entries", {
+            "content": "修复登录跳转", "title": "demo", "project_id": pid,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(data["entry"]["project_id"], pid)
+        self.assertEqual(data["entry"]["project_name"], "demo")
+
+    def test_settings_report_hotkey_defaults_enabled(self):
+        """未写入过 report 设置时，接口应返回与后端一致的热键默认（启用）。"""
+        _, data = self.call("GET", "/api/settings")
+        self.assertTrue(data["report"].get("hotkey_enabled", True))
+        self.assertEqual(data["report"].get("hotkey") or "ctrl+alt+d", "ctrl+alt+d")
+
+    def test_profile_avatar_upload_and_delete(self):
+        import base64
+        # 1x1 PNG
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        b64 = base64.b64encode(png).decode("ascii")
+        status, data = self.call("POST", "/api/profile/avatar", {"image": f"data:image/png;base64,{b64}"})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["profile"].get("avatar"))
+        self.assertIn("/api/profile/avatar.png", data["profile"].get("avatar_url", ""))
+        _, settings = self.call("GET", "/api/settings")
+        self.assertIn("avatar_url", settings["profile"])
+        self.assertTrue(settings["profile"]["avatar_url"].startswith("/api/profile/avatar.png"))
+        status, data = self.call("DELETE", "/api/profile/avatar")
+        self.assertEqual(status, 200)
+        self.assertFalse(data["profile"].get("avatar_url"))
+
+    def test_avatar_large_image_converts_webp(self):
+        """体积偏大的原图应落盘为 WebP（有 Pillow 时）。"""
+        import base64
+        import io
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow 不可用")
+        # 800x800 随机像素，PNG 基本不可压，确保超过体积阈值
+        im = Image.frombytes("RGB", (800, 800), os.urandom(800 * 800 * 3))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        raw = buf.getvalue()
+        self.assertGreater(len(raw), 200 * 1024)
+        b64 = base64.b64encode(raw).decode("ascii")
+        status, data = self.call("POST", "/api/profile/avatar", {"image": b64})
+        self.assertEqual(status, 200)
+        self.assertEqual(data.get("format"), "webp")
+        self.assertEqual(data["profile"].get("avatar"), "avatar.webp")
+        path = self.api.avatar_file_path()
+        with open(path, "rb") as f:
+            head = f.read(12)
+        self.assertEqual(head[:4], b"RIFF")
+        self.assertEqual(head[8:12], b"WEBP")
+        self.call("DELETE", "/api/profile/avatar")
+
     def test_update_pause_resume_delete(self):
         _, data = self.call("POST", "/api/monitors", {"type": "tcp", "target": "127.0.0.1:80"})
         mid = data["monitor"]["id"]

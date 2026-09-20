@@ -39,6 +39,56 @@ def _todo_hotkey_config(storage) -> tuple:
     return enabled, combo
 
 
+def _main_hotkey_config(storage) -> tuple:
+    """主面板呼出热键的配置（默认 Ctrl+Alt+H）。"""
+    cfg = storage.get_setting("app", {}) or {}
+    enabled = bool(cfg.get("hotkey_enabled", True))
+    combo = str(cfg.get("hotkey", "ctrl+alt+h") or "ctrl+alt+h").strip().lower()
+    return enabled, combo
+
+
+class HotkeyFeature:
+    """功能热键元数据：设置读取 + 默认热键 + 小窗参数。
+
+    path 为 None 表示「呼出主窗口」而非弹出小窗。
+    """
+
+    __slots__ = ("key", "label", "config_fn", "default_hotkey",
+                 "path", "title", "width", "height", "resizable")
+
+    def __init__(self, key, label, config_fn, default_hotkey,
+                 path, title, width, height, resizable=False):
+        self.key = key
+        self.label = label
+        self.config_fn = config_fn
+        self.default_hotkey = default_hotkey
+        self.path = path
+        self.title = title
+        self.width = width
+        self.height = height
+        self.resizable = resizable
+
+    @property
+    def is_main_panel(self) -> bool:
+        return self.path is None
+
+
+FEATURE_MAIN = HotkeyFeature(
+    "main", "主面板", _main_hotkey_config, "ctrl+alt+h",
+    None, "日迹 Daymark", 0, 0, True)
+FEATURE_QUICK = HotkeyFeature(
+    "quick", "日报速记", _get_hotkey_config, "ctrl+alt+d",
+    "/quick", "日迹 · 速记", 480, 560, False)
+FEATURE_CLIPBOARD = HotkeyFeature(
+    "clipboard", "剪贴板历史", _clipboard_hotkey_config, "ctrl+alt+v",
+    "/clipboard", "日迹 · 剪贴板历史", 460, 680, True)
+FEATURE_TODO = HotkeyFeature(
+    "todo", "今日待办", _todo_hotkey_config, "ctrl+alt+t",
+    "/todo-quick", "日迹 · 待办", 480, 640, True)
+
+FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO)
+
+
 class QuickEntryPopup:
     """置顶速记小窗。每次触发在独立线程里跑一个单窗 mainloop。"""
 
@@ -55,7 +105,7 @@ class QuickEntryPopup:
         try:
             import tkinter as tk
             root = tk.Tk()
-            root.title("Vigil 速记 · 工作日报")
+            root.title("日迹 速记 · 工作日报")
             root.attributes("-topmost", True)
             root.resizable(False, False)
             root.geometry("+{}+{}".format(
@@ -331,23 +381,45 @@ class _WinDoubleTapThread:
 
 
 class HotkeyListener:
-    """注册/重注册全局热键，触发弹窗。一个实例对应一个热键；
-    config_fn 决定从哪个设置读取（日报速记 / 剪贴板历史）。"""
+    """注册/重注册全局热键，触发弹窗。一个实例对应一个功能小窗热键。
 
-    def __init__(self, storage, popup=None, config_fn=None):
+    config_fn / feature 决定从哪份设置读组合键；popup 由桌面端在 start()
+    之前注入（webview 小窗或 tkinter 兜底）。popup 为 None 时触发安全空转，
+    避免剪贴板/待办热键误弹速记窗。
+    """
+
+    def __init__(self, storage, popup=None, config_fn=None, feature=None):
         self.storage = storage
-        self.popup = popup or QuickEntryPopup(storage)  # 桌面模式注入 webview 弹窗
-        self.config_fn = config_fn or _get_hotkey_config
+        self.feature = feature
+        self.popup = popup
+        self.config_fn = config_fn or (feature.config_fn if feature else _get_hotkey_config)
         self._impl = None       # 当前实现（_WinHotkeyThread 或 keyboard 句柄）
         self._combo = None
         self._lock = threading.Lock()
+
+    @property
+    def combo(self):
+        return self._combo
+
+    @property
+    def label(self):
+        return self.feature.label if self.feature else "全局热键"
 
     def start(self):
         self.reload()
 
     def _fire(self):
         """热键触发入口：间接引用当前弹窗，运行中替换弹窗实现也生效。"""
-        self.popup.show()
+        popup = self.popup
+        combo = self._combo or (self.config_fn(self.storage)[1] if self.config_fn else "?")
+        if popup is None:
+            print(f"[vigil] 热键 {combo} 已触发但目标未就绪：{self.label}")
+            return
+        print(f"[vigil] 热键触发：{combo} → {self.label}")
+        try:
+            popup.show()
+        except Exception:
+            traceback.print_exc()
 
     def reload(self):
         """按最新设置重新注册（设置保存后调用）。"""
@@ -362,16 +434,16 @@ class HotkeyListener:
                     impl = _WinDoubleTapThread(combo, self._fire)
                     if impl.start():
                         self._impl, self._combo = impl, combo
-                        print(f"[vigil] 全局热键已注册：{combo}（双击触发）")
+                        print(f"[vigil] 全局热键已注册：{combo}（双击触发）· {self.label}")
                     else:
-                        print(f"[vigil] 热键 {combo} 注册失败（低级键盘钩子可能被占用）")
+                        print(f"[vigil] 热键 {combo} 注册失败（低级键盘钩子可能被占用）· {self.label}")
                 else:
                     impl = _WinHotkeyThread(combo, self._fire)
                     if impl.start():
                         self._impl, self._combo = impl, combo
-                        print(f"[vigil] 全局热键已注册：{combo}")
+                        print(f"[vigil] 全局热键已注册：{combo} · {self.label}")
                     else:
-                        print(f"[vigil] 热键 {combo} 注册失败（可能被其他程序占用）")
+                        print(f"[vigil] 热键 {combo} 注册失败（可能被其他程序占用，或缺少主键）· {self.label}")
             else:
                 if is_double_combo(combo):
                     print("[vigil] 双击触发热键暂仅支持 Windows")

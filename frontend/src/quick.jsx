@@ -7,7 +7,7 @@ import './quick.css';
 import QuickNote from './QuickNote.jsx';
 import { getStoredTheme } from './util.js';
 
-document.title = '日报助手 · 速记';
+document.title = '日迹 · 速记';
 
 const mode = getStoredTheme();
 const isDark = mode === 'dark';

@@ -54,7 +54,7 @@ def _page_html(name: str, fallback: str) -> str:
 
 # 构建产物缺失时的兜底（仍可用，样式从简）
 _FALLBACK_QUICK_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>日报助手 · 速记</title>
+<title>日迹 · 速记</title>
 <style>
   html, body { height: 100%; margin: 0; }
   body { font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -108,7 +108,7 @@ setTimeout(() => title.focus(), 200);
 </script></body></html>"""
 
 _FALLBACK_TODO_QUICK_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>日报助手 · 待办</title>
+<title>日迹 · 待办</title>
 <style>
   html, body { height: 100%; margin: 0; }
   body { font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -197,7 +197,7 @@ load();
 
 # 剪贴板小窗兜底页（构建产物缺失时仍可用：列表 + 点击复制 + Esc 关闭）
 _FALLBACK_CLIPBOARD_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>日报助手 · 剪贴板历史</title>
+<title>日迹 · 剪贴板历史</title>
 <style>
   html, body { height: 100%; margin: 0; }
   body { font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -302,7 +302,7 @@ class VigilServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "Vigil/1.0"
+    server_version = "Daymark/1.0"
 
     @property
     def app(self) -> VigilApp:
@@ -373,6 +373,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/clipboard/image/(\d+)\.png$", path)
         if m and method == "GET":
             return self._clipboard_image(int(m.group(1)))
+        if path == "/api/profile/avatar.png" and method == "GET":
+            return self._profile_avatar()
         try:
             body = self._read_json() if method in ("POST", "PUT", "DELETE") else {}
             if body is None:
@@ -393,7 +395,7 @@ class Handler(BaseHTTPRequestHandler):
             length = 0
         if length <= 0:
             return {}
-        if length > 1_000_000:
+        if length > 28_000_000:
             raise ApiError(413, "请求体太大")
         raw = self.rfile.read(length)
         try:
@@ -417,6 +419,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "image/png")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    # ---------- 头像 ----------
+
+    def _profile_avatar(self):
+        path = self.app.api.avatar_file_path()
+        profile = self.app.storage.get_setting("profile", {}) or {}
+        if not profile.get("avatar") or not os.path.isfile(path):
+            return self._send_html(404, "no avatar")
+        with open(path, "rb") as f:
+            data = f.read()
+        ctype = "image/png"
+        if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            ctype = "image/webp"
+        elif data[:3] == b"\xff\xd8\xff":
+            ctype = "image/jpeg"
+        elif data[:6] in (b"GIF87a", b"GIF89a"):
+            ctype = "image/gif"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=60")
         self.end_headers()
         self.wfile.write(data)
 

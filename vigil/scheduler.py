@@ -259,7 +259,7 @@ class Scheduler:
             if not rep:
                 return
             title = "工作日报" if kind == "daily" else "工作周报"
-            subject = f"【Vigil {title}】{period}"
+            subject = f"【日迹 {title}】{period}"
             res = self.notifier.send_custom(subject, rep["content_md"],
                                             reports.report_email_html(kind, rep["content_md"]))
             print(f"[vigil] {title}邮件发送：{res}")

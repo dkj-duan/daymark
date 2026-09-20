@@ -25,7 +25,7 @@ export default function Login({ onOk }) {
       <Card className="login-card" style={{ width: 340, textAlign: 'center' }} styles={{ body: { padding: '32px 28px' } }}>
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           <BrandMark size={52} />
-          <Typography.Text strong style={{ fontSize: 18 }}>日报助手</Typography.Text>
+          <Typography.Text strong style={{ fontSize: 18 }}>日迹 Daymark</Typography.Text>
           <Typography.Text type="secondary">此面板已开启访问密码</Typography.Text>
           <Input.Password
             placeholder="访问密码"

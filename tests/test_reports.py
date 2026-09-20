@@ -128,6 +128,42 @@ class StorageReportsTest(unittest.TestCase):
         rows = self.st.report_entries(day="2026-09-19")
         self.assertEqual([r["content"] for r in rows], ["周五的工作"])
 
+    def test_git_entries_sort_by_committed_at_desc(self):
+        """Git 提交流：最新日期在最上；同日按提交人时间降序。"""
+        pid = self.st.add_report_project("排序测试", "F:/repo")
+        # 旧日期、时间较晚入库
+        self.st.add_report_entry(
+            "2026-09-10", "旧日期提交", source="git", project_id=pid,
+            ref="old-day", committed_at=5_000_000)
+        # 新日期、时间较早（同日多条时用）
+        self.st.add_report_entry(
+            "2026-09-20", "新日期较早提交", source="git", project_id=pid,
+            ref="new-early", committed_at=8_000_000)
+        self.st.add_report_entry(
+            "2026-09-20", "新日期较晚提交", source="git", project_id=pid,
+            ref="new-late", committed_at=9_000_000)
+        rows = self.st.report_entries(source="git", order="desc")
+        self.assertEqual(
+            [r["content"] for r in rows],
+            ["新日期较晚提交", "新日期较早提交", "旧日期提交"])
+        # 升序时最旧日期在最上
+        rows_asc = self.st.report_entries(source="git", order="asc")
+        self.assertEqual(
+            [r["content"] for r in rows_asc],
+            ["旧日期提交", "新日期较早提交", "新日期较晚提交"])
+
+    def test_projects_sorted_by_last_commit(self):
+        """项目卡片按最近提交时间降序。"""
+        p_old = self.st.add_report_project("旧项目", "F:/old")
+        p_new = self.st.add_report_project("新项目", "F:/new")
+        self.st.add_report_entry("2026-09-01", "旧提交", source="git",
+                                 project_id=p_old, ref="o1", committed_at=1000)
+        self.st.add_report_entry("2026-09-18", "新提交", source="git",
+                                 project_id=p_new, ref="n1", committed_at=9000)
+        names = [p["name"] for p in self.st.list_report_projects()]
+        self.assertEqual(names, ["新项目", "旧项目"])
+        self.assertEqual(self.st.list_report_projects()[0]["last_commit_at"], 9000)
+
     def test_report_upsert(self):
         self.st.save_report("daily", "2026-09-18", "v1")
         self.st.save_report("daily", "2026-09-18", "v2")  # 同 kind+period 覆盖
@@ -295,6 +331,30 @@ class GitSyncTest(unittest.TestCase):
         res = reports.generate(self.st, "weekly", monday.isoformat())
         self.assertEqual(res["source"], "template")
         self.assertEqual(self.st.get_report("weekly", monday.isoformat())["content_md"], res["md"])
+
+    def test_generate_use_llm_false_skips_polish(self):
+        """use_llm=False 时即使设置启用了 LLM 也只出模板文本。"""
+        self.st.set_setting("report", {
+            "llm": {"enabled": True, "api_key": "sk-test",
+                    "base_url": "https://example.invalid/v1", "model": "x"},
+        })
+        monday = datetime.date.today() - datetime.timedelta(days=datetime.date.today().weekday())
+        period = monday.isoformat()
+        res = reports.generate(self.st, "weekly", period, use_llm=False)
+        self.assertEqual(res["source"], "template")
+        self.assertIn("工作周报", res["md"])
+        # API 层透传
+        ApiStorage = type(self.st)
+        from vigil.api import Api
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        import threading
+        api = Api(self.st, Scheduler(self.st, Notifier(self.st), threading.Event()), Notifier(self.st))
+        status, data = api.handle("POST", "/api/report/generate", {}, {
+            "kind": "weekly", "period": period, "use_llm": False,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(data["source"], "template")
 
     def test_md_to_html(self):
         html = reports.md_to_html("# 标题\n\n- **加粗**条目 `code`\n\n| a | b |\n| --- | --- |\n| 1 | 2 |")

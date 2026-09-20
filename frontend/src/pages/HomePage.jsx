@@ -266,7 +266,7 @@ export default function HomePage({ profile, go }) {
               <div className="commit-list">
                 {gitCommits.length === 0 && (
                   <div className="empty-hint">
-                    还没有收集到提交。到「Git 记录」添加本地仓库后自动收集。
+                    还没有收集到提交。到「Git 项目」添加本地仓库后自动收集。
                   </div>
                 )}
                 {gitCommits.map((c) => (

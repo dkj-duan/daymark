@@ -26,13 +26,21 @@ import Login from './Login.jsx';
 const PAGES = {
   home: { hash: '#/', label: '首页', icon: <HomeOutlined /> },
   daily: { hash: '#/daily', label: '日报', icon: <EditOutlined /> },
-  todo: { hash: '#/todo', label: '待办', icon: <CheckSquareOutlined /> },
   generate: { hash: '#/generate', label: '周报', icon: <FundProjectionScreenOutlined /> },
-  git: { hash: '#/git', label: 'Git 记录', icon: <GithubOutlined /> },
+  todo: { hash: '#/todo', label: '待办', icon: <CheckSquareOutlined /> },
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: <SnippetsOutlined /> },
+  git: { hash: '#/git', label: 'Git 项目', icon: <GithubOutlined /> },
   sites: { hash: '#/sites', label: '网站监听', icon: <GlobalOutlined /> },
   ports: { hash: '#/ports', label: '端口监听', icon: <ApiOutlined /> },
 };
+
+/* 主导航：日报/周报相邻，待办紧随周报，剪贴板在 Git 项目之上 */
+const MAIN_NAV_KEYS = ['home', 'daily', 'generate', 'todo', 'clipboard', 'git', 'sites', 'ports'];
+/* 底部组：设置 + 关于 */
+const BOTTOM_NAV_EXTRA = [
+  { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },
+  { key: 'about', hash: '#/about', label: '关于', icon: <InfoCircleOutlined /> },
+];
 
 function parseHash() {
   const h = location.hash;
@@ -71,12 +79,8 @@ function parseHash() {
 
 function SideNav({ route, profile, go, collapsed, onToggle }) {
   const name = profile?.name || '本地用户';
-  const navItems = [
-    ...Object.entries(PAGES).map(([key, p]) => ({ key, ...p })),
-    { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },
-    { key: 'about', hash: '#/about', label: '关于', icon: <InfoCircleOutlined /> },
-  ];
-  const mainCount = Object.keys(PAGES).length; // 主导航组放全部功能页，底部组放设置/关于
+  const mainNav = MAIN_NAV_KEYS.map((key) => ({ key, ...PAGES[key] }));
+  const bottomNav = [...BOTTOM_NAV_EXTRA];
   const item = (it) => {
     const btn = (
       <button
@@ -98,19 +102,25 @@ function SideNav({ route, profile, go, collapsed, onToggle }) {
       <button type="button" className="nav-brand" onClick={() => go('#/')}>
         <BrandMark />
         <div className="brand-text">
-          <div className="brand-name">日报助手</div>
-          <div className="brand-sub">记录每一天的成长</div>
+          <div className="brand-name">日迹</div>
+          <div className="brand-sub">Daymark · 记录每一天</div>
         </div>
       </button>
 
       <div className="nav-group">
-        {navItems.slice(0, mainCount).map(item)}
+        {mainNav.map(item)}
       </div>
 
       <div className="nav-side-bottom">
-        <div className="nav-group">{navItems.slice(mainCount).map(item)}</div>
+        <div className="nav-group">{bottomNav.map(item)}</div>
         <button type="button" className="side-user" onClick={() => go('#/settings')}>
-          <span className="avatar">{(name[0] || '本').toUpperCase()}</span>
+          <span className="avatar">
+            {profile?.avatar_url ? (
+              <img src={profile.avatar_url} alt="" />
+            ) : (
+              (name[0] || '本').toUpperCase()
+            )}
+          </span>
           <div className="u-info">
             <div className="u-name">{name}</div>
             <div className="u-sub">本地存储 · 数据保存在本机</div>
@@ -249,7 +259,7 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
         <input
           value={q}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="搜索日志、待办、剪贴板、项目、网站、端口..."
+          placeholder="搜索日报、待办、剪贴板、Git 项目、网站、端口..."
           aria-label="全局搜索"
         />
         {panel && (
@@ -520,7 +530,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const page = route.page;
   const fit = page === 'home' || page === 'git' || page === 'generate'
     || page === 'daily' || page === 'sites' || page === 'monitor' || page === 'ports'
-    || page === 'clipboard' || page === 'todo';
+    || page === 'clipboard' || page === 'todo' || page === 'settings';
 
   return (
     <div className="app-shell">
@@ -545,10 +555,11 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
                 profile={profile}
                 onSaved={refreshProfile}
                 themeMode={themeMode}
-                onToggleTheme={(wantDark) => {
+                onToggleTheme={(want) => {
                   if (!onToggleTheme) return;
-                  const isDark = themeMode === 'dark';
-                  if (isDark !== !!wantDark) onToggleTheme();
+                  // want 可为 true/false 或 'dark'/'light'；不能用 !!want（'light' 也是真值）
+                  const nextDark = want === true || want === 'dark';
+                  if ((themeMode === 'dark') !== nextDark) onToggleTheme();
                 }}
               />
             )}

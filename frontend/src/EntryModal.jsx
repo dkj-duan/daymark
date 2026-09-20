@@ -103,7 +103,7 @@ export default function EntryModal({ state, onClose, onSaved }) {
         </Space>
         {!editing && (
           <Checkbox checked={alsoGen} onChange={(e) => setAlsoGen(e.target.checked)}>
-            同时生成周边总结
+            同时生成日报总结
           </Checkbox>
         )}
       </Space>

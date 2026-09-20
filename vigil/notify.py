@@ -125,7 +125,7 @@ class Notifier:
     def _compose(self, mon: dict, event: str, message: str, duration_ms):
         name = mon.get("name") or mon.get("target") or "监控目标"
         if event == "test":
-            return "Vigil 测试通知", "这是一条测试通知。收到它说明该渠道配置正确。"
+            return "日迹 测试通知", "这是一条测试通知。收到它说明该渠道配置正确。"
         if event == "todo":
             title = name if str(name).startswith("待办") else f"待办提醒：{name}"
             return title, (message or "到提醒时间了").strip()
@@ -139,13 +139,13 @@ class Notifier:
         name = mon.get("name") or mon.get("target") or "监控目标"
         cfg = mon.get("config") or {}
         if event == "down":
-            subject = f"【Vigil 故障告警】{name} 已宕机"
+            subject = f"【日迹 故障告警】{name} 已宕机"
         elif event == "up":
-            subject = f"【Vigil 已恢复】{name}（故障持续 {fmt_duration(duration_ms)}）"
+            subject = f"【日迹 已恢复】{name}（故障持续 {fmt_duration(duration_ms)}）"
         elif event == "todo":
-            subject = f"【Vigil 待办提醒】{name}"
+            subject = f"【日迹 待办提醒】{name}"
         else:
-            subject = "【Vigil】测试通知 —— 邮件渠道工作正常"
+            subject = "【日迹】测试通知 —— 邮件渠道工作正常"
         now_ms = int(time.time() * 1000)
         recent, uptime24 = [], None
         mid = mon.get("id")
@@ -280,7 +280,7 @@ class Notifier:
             lines += [f"提醒时间：{ctx['start_str']}", ""]
             if ctx["url"]:
                 lines += [f"打开待办：{ctx['url']}", ""]
-            lines.append(f"—— 由 Vigil 待办提醒自动发送 · {ctx['time_str']}")
+            lines.append(f"—— 由 日迹 待办提醒自动发送 · {ctx['time_str']}")
             return "\n".join(lines)
         if ctx["event"] != "test":
             mon = ctx["mon"]
@@ -299,7 +299,7 @@ class Notifier:
                 lines.append(f"  {_hms(b['time'])}  {result}  {lat}  {(b['msg'] or '')[:40]}")
         if ctx["url"]:
             lines += ["", f"监控面板：{ctx['url']}"]
-        lines += ["", f"—— 由 Vigil 哨兵监控自动发送 · {ctx['time_str']}"]
+        lines += ["", f"—— 由 日迹 监控自动发送 · {ctx['time_str']}"]
         return "\n".join(lines)
 
     def _email_html(self, ctx: dict) -> str:
@@ -393,7 +393,7 @@ class Notifier:
                       f'style="display:inline-block;background:{accent};color:#ffffff;text-decoration:none;'
                       f'padding:10px 32px;border-radius:8px;font-size:14px;font-weight:600;">{label}</a>')
 
-        brand = "Vigil · 待办提醒" if ctx["event"] == "todo" else "Vigil · 哨兵监控"
+        brand = "日迹 · 待办提醒" if ctx["event"] == "todo" else "日迹 · 服务监控"
         brand_sub = "本地待办" if ctx["event"] == "todo" else "本地服务监控"
         brand_style = (
             "background:#7c3aed;background-image:linear-gradient(135deg,#a78bfa,#7c3aed);"
@@ -423,7 +423,7 @@ class Notifier:
   <tr><td style="padding:18px 24px 0;">{details}</td></tr>
   <tr><td style="padding:24px;" align="center">{button}</td></tr>
   <tr><td style="padding:12px 24px;background:#f8fafc;border-top:1px solid #e7ebf1;text-align:center;">
-    <span style="color:#98a2b3;font-size:12px;">此邮件由 {'Vigil 待办提醒' if ctx['event']=='todo' else 'Vigil 哨兵监控'}自动发送 · {ctx['time_str']}</span>
+    <span style="color:#98a2b3;font-size:12px;">此邮件由 {'日迹 待办提醒' if ctx['event']=='todo' else '日迹 服务监控'}自动发送 · {ctx['time_str']}</span>
   </td></tr>
 </table>
 </td></tr></table>

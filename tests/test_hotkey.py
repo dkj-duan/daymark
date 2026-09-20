@@ -7,6 +7,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil.hotkey import (
     _parse_combo, is_double_combo, double_tap_vks, valid_combo,
+    FEATURES, FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
+    HotkeyListener,
 )
 
 
@@ -50,6 +52,35 @@ class ValidComboTest(unittest.TestCase):
     def test_invalid(self):
         for c in ("", "xyz", "double", "double-v", "double-abc", "ctrl"):
             self.assertFalse(valid_combo(c), c)
+
+
+class FeatureRegistryTest(unittest.TestCase):
+    """功能热键定义：主面板 + 三个小窗，默认热键与配置彼此独立。"""
+
+    def test_four_features_distinct_hotkeys(self):
+        self.assertEqual(len(FEATURES), 4)
+        combos = {f.default_hotkey for f in FEATURES}
+        self.assertEqual(combos, {
+            "ctrl+alt+h", "ctrl+alt+d", "ctrl+alt+v", "ctrl+alt+t",
+        })
+        self.assertIs(FEATURES[0], FEATURE_MAIN)
+        self.assertTrue(FEATURE_MAIN.is_main_panel)
+        self.assertIsNone(FEATURE_MAIN.path)
+        self.assertIs(FEATURES[1], FEATURE_QUICK)
+        self.assertIs(FEATURES[2], FEATURE_CLIPBOARD)
+        self.assertIs(FEATURES[3], FEATURE_TODO)
+        paths = {f.path for f in FEATURES if not f.is_main_panel}
+        self.assertEqual(paths, {"/quick", "/clipboard", "/todo-quick"})
+
+    def test_fire_without_popup_is_noop(self):
+        class DummyStorage:
+            def get_setting(self, key, default=None):
+                return {"hotkey_enabled": False, "hotkey": "ctrl+alt+h"}
+
+        listener = HotkeyListener(DummyStorage(), popup=None, feature=FEATURE_MAIN)
+        listener.popup = None
+        listener._fire()  # 不应抛异常
+        self.assertEqual(listener.label, "主面板")
 
 
 @unittest.skipIf(os.name != "nt", "仅 Windows")

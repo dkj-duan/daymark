@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { App as AntApp, Button, Dropdown, Modal, Space } from 'antd';
+import { App as AntApp, Button, Dropdown, Modal, Space, Switch, Tooltip } from 'antd';
 import { CopyOutlined, DownOutlined, FileTextOutlined, MailOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from './api.js';
 import { PageLoading } from './ui.jsx';
@@ -65,13 +65,23 @@ export default function ReportPreviewModal({ state, onClose }) {
   const { message } = AntApp.useApp();
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [useLlm, setUseLlm] = useState(true);
+  const [llmReady, setLlmReady] = useState(false);
   const { kind, period } = state || {};
 
   const load = useCallback(async () => {
     if (!state) return;
     setData(null);
     try {
-      setData(await api('GET', `/api/report/view?kind=${kind}&period=${period}`));
+      const [view, settings] = await Promise.all([
+        api('GET', `/api/report/view?kind=${kind}&period=${period}`),
+        api('GET', '/api/settings').catch(() => null),
+      ]);
+      setData(view);
+      const llm = settings?.report?.llm || {};
+      const ready = !!(llm.enabled && (llm.has_key || llm.api_key));
+      setLlmReady(ready);
+      setUseLlm(ready);
     } catch (e) { message.error(e.message); }
   }, [kind, period, message, state]);
 
@@ -83,9 +93,11 @@ export default function ReportPreviewModal({ state, onClose }) {
   const doGenerate = async () => {
     setBusy(true);
     try {
-      const r = await api('POST', '/api/report/generate', { kind, period });
+      const body = { kind, period };
+      if (llmReady) body.use_llm = !!useLlm;
+      const r = await api('POST', '/api/report/generate', body);
       setData({ md: r.md, exists: true, source: r.source });
-      message.success(r.source === 'llm' ? '已生成（LLM 润色）' : '已生成');
+      message.success(r.source === 'llm' ? '已生成（LLM 润色）' : '已生成（模板）');
     } catch (e) { message.error(e.message); }
     setBusy(false);
   };
@@ -113,7 +125,15 @@ export default function ReportPreviewModal({ state, onClose }) {
       open={!!state} onCancel={onClose} width={760}
       title={`${title} · ${period}${data?.exists === false ? '（预览）' : ''}`}
       footer={
-        <Space>
+        <Space wrap>
+          {llmReady && (
+            <Tooltip title="关闭则本次只用模板，不调用大模型">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Switch size="small" checked={useLlm} disabled={busy} onChange={setUseLlm} />
+                <span style={{ fontSize: 12, color: 'var(--text2)' }}>LLM 润色</span>
+              </span>
+            </Tooltip>
+          )}
           <Button icon={<ReloadOutlined />} onClick={load}>刷新</Button>
           <Dropdown.Button
             icon={<DownOutlined />}

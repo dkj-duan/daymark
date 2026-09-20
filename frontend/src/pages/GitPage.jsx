@@ -279,7 +279,7 @@ function ProjectStrip({ projects, activeId, onSelect, onChanged, onRefresh }) {
     setDeleting(true);
     try {
       await api('DELETE', `/api/report/projects/${p.id}`, { delete_entries: delEntries });
-      message.success(delEntries ? '已删除项目及其 Git 记录' : '已删除项目（历史记录保留）');
+      message.success(delEntries ? '已删除项目及其 Git 提交记录' : '已删除项目（历史提交保留）');
       if (activeId === p.id) onSelect(null);
       setDelTarget(null);
       loadCounts();
@@ -616,7 +616,7 @@ export default function GitPage({ initialQ }) {
     <div className="page-screen git-screen">
       <div className="fit-none page-bar">
         <span className="page-title" style={{ margin: 0 }}>
-          Git 记录
+          Git 项目
           <span className="sub">滚动加载 · 无分页</span>
         </span>
         <span style={{ flex: 1 }} />

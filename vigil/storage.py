@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS report_entries (
     detail     TEXT NOT NULL DEFAULT '',
     ref        TEXT NOT NULL DEFAULT '',
     author     TEXT NOT NULL DEFAULT '',
+    committed_at INTEGER NOT NULL DEFAULT 0,  -- git 作者提交时间（Unix ms）；手动记录为 0
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entry_day ON report_entries (day);
@@ -196,7 +197,8 @@ class Storage:
             pass
         for col, ddl in (("title", "TEXT NOT NULL DEFAULT ''"),
                          ("tags", "TEXT NOT NULL DEFAULT ''"),
-                         ("author", "TEXT NOT NULL DEFAULT ''")):
+                         ("author", "TEXT NOT NULL DEFAULT ''"),
+                         ("committed_at", "INTEGER NOT NULL DEFAULT 0")):
             try:
                 self._db.execute(f"ALTER TABLE report_entries ADD COLUMN {col} {ddl}")
             except sqlite3.OperationalError:
@@ -427,10 +429,15 @@ class Storage:
             return cur.lastrowid
 
     def _report_project_row(self, row) -> dict:
-        return {"id": row["id"], "name": row["name"], "path": row["path"],
+        data = {"id": row["id"], "name": row["name"], "path": row["path"],
                 "active": bool(row["active"]), "last_sync": row["last_sync"],
                 "author_filter": row["author_filter"] or "",
                 "created_at": row["created_at"], "updated_at": row["updated_at"]}
+        try:
+            data["last_commit_at"] = int(row["last_commit_at"] or 0)
+        except (IndexError, KeyError, TypeError, ValueError):
+            data["last_commit_at"] = 0
+        return data
 
     def get_report_project(self, pid: int):
         with self._lock:
@@ -439,9 +446,15 @@ class Storage:
         return self._report_project_row(row) if row else None
 
     def list_report_projects(self):
+        """Git 项目列表：按最近一条提交时间降序（无提交的排在后面）。"""
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM report_projects ORDER BY id").fetchall()
+                "SELECT p.*, COALESCE(MAX(COALESCE(NULLIF(e.committed_at, 0), e.created_at)), 0)"
+                " AS last_commit_at"
+                " FROM report_projects p"
+                " LEFT JOIN report_entries e ON e.project_id = p.id AND e.source = 'git'"
+                " GROUP BY p.id"
+                " ORDER BY last_commit_at DESC, p.id DESC").fetchall()
         return [self._report_project_row(r) for r in rows]
 
     def update_report_project(self, pid: int, **fields):
@@ -493,15 +506,25 @@ class Storage:
 
     def add_report_entry(self, day: str, content: str, source: str = "manual",
                          project_id=None, detail: str = "", ref: str = "",
-                         title: str = "", tags: str = "", author: str = ""):
-        """插入一条日报条目。ref 非空时按 (project_id, ref) 去重，重复返回 None。"""
+                         title: str = "", tags: str = "", author: str = "",
+                         committed_at=None):
+        """插入一条日报条目。ref 非空时按 (project_id, ref) 去重，重复返回 None。
+
+        committed_at：git 提交人时间（Unix ms）；缺省/0 时排序回落到 created_at。
+        """
+        try:
+            committed_at = int(committed_at or 0)
+        except (TypeError, ValueError):
+            committed_at = 0
         with self._lock:
             try:
                 cur = self._db.execute(
-                    "INSERT INTO report_entries (day, project_id, source, title, content, tags, detail, ref, author, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO report_entries "
+                    "(day, project_id, source, title, content, tags, detail, ref, author, "
+                    " committed_at, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (day, project_id, source, title, content, tags, detail, ref,
-                     author or "", now_ms()))
+                     author or "", committed_at, now_ms()))
                 self._db.commit()
                 return cur.lastrowid
             except sqlite3.IntegrityError:
@@ -521,6 +544,30 @@ class Storage:
                     "UPDATE report_entries SET author = ? WHERE project_id = ? AND ref = ? "
                     "AND (author = '' OR author IS NULL)",
                     (author, project_id, ref))
+            self._db.commit()
+            return bool(cur.rowcount)
+
+    def backfill_entry_committed_at(self, ref: str, committed_at, project_id=None) -> bool:
+        """老数据缺提交时间时，同步遇到重复 ref 可回填 committed_at。"""
+        if not ref:
+            return False
+        try:
+            committed_at = int(committed_at or 0)
+        except (TypeError, ValueError):
+            return False
+        if committed_at <= 0:
+            return False
+        with self._lock:
+            if project_id is None:
+                cur = self._db.execute(
+                    "UPDATE report_entries SET committed_at = ? WHERE ref = ? "
+                    "AND (committed_at = 0 OR committed_at IS NULL)",
+                    (committed_at, ref))
+            else:
+                cur = self._db.execute(
+                    "UPDATE report_entries SET committed_at = ? WHERE project_id = ? AND ref = ? "
+                    "AND (committed_at = 0 OR committed_at IS NULL)",
+                    (committed_at, project_id, ref))
             self._db.commit()
             return bool(cur.rowcount)
 
@@ -575,8 +622,13 @@ class Storage:
             sql += " AND (e.content LIKE ? OR e.title LIKE ? OR e.author LIKE ?)"
             like = f"%{q}%"
             args += [like, like, like]
-        sql += " ORDER BY e.day " + ("ASC" if order == "asc" else "DESC") + ", e.created_at " + \
-            ("ASC" if order == "asc" else "DESC") + ", e.id " + ("ASC" if order == "asc" else "DESC")
+        # 日期优先：最新日期在最上；同日再按提交/记录时间（git 用 committed_at）
+        direction = "ASC" if order == "asc" else "DESC"
+        sql += (
+            f" ORDER BY e.day {direction}, "
+            f"COALESCE(NULLIF(e.committed_at, 0), e.created_at) {direction}, "
+            f"e.id {direction}"
+        )
         if limit is not None:
             sql += " LIMIT ?"
             args.append(limit)

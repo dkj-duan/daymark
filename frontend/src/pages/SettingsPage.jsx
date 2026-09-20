@@ -1,12 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   App as AntApp, Button, Input, InputNumber, Modal, Select,
   Space, Switch, Tooltip,
 } from 'antd';
 import {
-  BellOutlined, CheckSquareOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined,
-  FolderOpenOutlined, LockOutlined, RobotOutlined, SaveOutlined, SnippetsOutlined,
-  UserOutlined,
+  BellOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined,
+  FolderOpenOutlined, SaveOutlined, SnippetsOutlined,
+  ThunderboltOutlined, UploadOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { PageLoading } from '../ui.jsx';
@@ -28,14 +28,12 @@ const WEEKDAY_OPTIONS = [
 ];
 
 const SECTIONS = [
-  { key: 'basic', label: '基础设置', icon: <UserOutlined />, desc: '身份、保留策略与启动' },
-  { key: 'data', label: '数据存储', icon: <DatabaseOutlined />, desc: '本地数据库位置' },
-  { key: 'report', label: '日报 / 周报', icon: <EditOutlined />, desc: '热键、定时与模板' },
-  { key: 'clipboard', label: '剪贴板', icon: <SnippetsOutlined />, desc: '历史监听与热键' },
-  { key: 'todo', label: '待办', icon: <CheckSquareOutlined />, desc: '热键与速览小窗' },
-  { key: 'llm', label: 'LLM 润色', icon: <RobotOutlined />, desc: '大模型生成与润色' },
-  { key: 'notify', label: '通知', icon: <BellOutlined />, desc: '系统、Webhook 与邮件' },
-  { key: 'security', label: '安全', icon: <LockOutlined />, desc: '访问密码与会话' },
+  { key: 'general', label: '通用', icon: <UserOutlined />, desc: '头像、昵称、外观与开机' },
+  { key: 'hotkeys', label: '全局热键', icon: <ThunderboltOutlined />, desc: '录制或开关即时生效' },
+  { key: 'report', label: '日报 / 周报', icon: <EditOutlined />, desc: '定时生成、模板与 AI 润色' },
+  { key: 'notify', label: '通知与提醒', icon: <BellOutlined />, desc: '系统通知、Webhook 与邮件' },
+  { key: 'clipboard', label: '剪贴板', icon: <SnippetsOutlined />, desc: '历史监听与保留' },
+  { key: 'data', label: '数据与隐私', icon: <DatabaseOutlined />, desc: '存储位置、清理与访问密码' },
 ];
 
 /* 标签在上、控件在下 —— 比左标签更适合复杂表单 */
@@ -70,20 +68,61 @@ function PanelHead({ icon, color, title, desc }) {
   );
 }
 
+/* 合并后的分区内再用小标题切块，避免多个话题混成一张长列表 */
+function GroupHead({ title, desc }) {
+  return (
+    <div className="set-group">
+      <div className="sg-title">{title}</div>
+      {desc && <div className="sg-desc">{desc}</div>}
+    </div>
+  );
+}
+
+function HotkeyRow({ label, hint, enabled, combo, defaultCombo, onEnabled, onCombo, width = 280, busy }) {
+  return (
+    <div className="hotkey-row">
+      <div className="hotkey-row-label">
+        <div className="hotkey-row-title">{label}</div>
+        {hint && <div className="hotkey-row-hint">{hint}</div>}
+      </div>
+      <div className="hotkey-row-ctrl">
+        <Switch
+          size="small"
+          checked={enabled !== false}
+          disabled={busy}
+          onChange={(v) => onEnabled(!!v)}
+        />
+        <HotkeyInput
+          value={combo ?? defaultCombo}
+          onChange={(v) => onCombo(v || defaultCombo)}
+          disabled={enabled === false || busy}
+          width={width}
+        />
+        {busy && <span style={{ fontSize: 12, color: 'var(--text3)' }}>保存中…</span>}
+      </div>
+    </div>
+  );
+}
+
 export default function SettingsPage({ profile, onSaved, themeMode = 'light', onToggleTheme }) {
   const { message, modal } = AntApp.useApp();
   const [s, setS] = useState(null);
   const [baseline, setBaseline] = useState(null);
-  const [section, setSection] = useState('basic');
+  const [section, setSection] = useState('general');
   const [mailPass, setMailPass] = useState('');
   const [uiPass, setUiPass] = useState('');
   const [llmKey, setLlmKey] = useState('');
   const [llmKeyDirty, setLlmKeyDirty] = useState(false);
   const [name, setName] = useState('');
+  const [appCfg, setAppCfg] = useState({ hotkey_enabled: true, hotkey: 'ctrl+alt+h' });
+  const [avatarUrl, setAvatarUrl] = useState('');
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const avatarInputRef = useRef(null);
   const [tpl, setTpl] = useState('');
   const [providers, setProviders] = useState([]);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [hotkeySaving, setHotkeySaving] = useState(false);
   const [dataDir, setDataDir] = useState(null);
   const [pickTarget, setPickTarget] = useState(null);
   const [moving, setMoving] = useState(false);
@@ -93,6 +132,11 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
     api('GET', '/api/settings').then((d) => {
       setS(d);
       setName(d.profile?.name || '');
+      setAvatarUrl(d.profile?.avatar_url || '');
+      setAppCfg({
+        hotkey_enabled: d.app?.hotkey_enabled !== false,
+        hotkey: d.app?.hotkey || 'ctrl+alt+h',
+      });
       setTpl(d.report?.weekly_template || '');
       setBaseline({
         data: JSON.stringify(d),
@@ -122,6 +166,7 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
   if (!s) return <PageLoading minHeight={200} />;
 
   const set = (patch) => setS((old) => ({ ...old, ...patch }));
+  const setApp = (patch) => setAppCfg((old) => ({ ...old, ...patch }));
   const setMail = (patch) => setS((old) => ({ ...old, notify: { ...old.notify, email: { ...old.notify.email, ...patch } } }));
   const setReport = (patch) => setS((old) => ({ ...old, report: { ...old.report, ...patch } }));
   const setLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
@@ -132,6 +177,209 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
   const llm = report.llm ?? {};
   const clip = s.clipboard ?? {};
   const todoCfg = s.todo ?? {};
+
+  /** 热键改动立即写库并热重载（无需再点「保存设置」） */
+  const applyHotkeyChange = async (kind, patch) => {
+    const payload = {};
+    if (kind === 'app') {
+      const next = { ...appCfg, ...patch };
+      setAppCfg(next);
+      payload.app = {
+        hotkey_enabled: next.hotkey_enabled !== false,
+        hotkey: next.hotkey || 'ctrl+alt+h',
+      };
+    } else if (kind === 'report') {
+      const base = s.report || {};
+      const next = { ...base, ...patch };
+      setS((old) => ({ ...old, report: { ...old.report, ...patch } }));
+      payload.report = {
+        hotkey_enabled: next.hotkey_enabled !== false,
+        hotkey: next.hotkey || 'ctrl+alt+d',
+      };
+    } else if (kind === 'clipboard') {
+      const base = s.clipboard || {};
+      const next = { ...base, ...patch };
+      setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
+      payload.clipboard = {
+        hotkey_enabled: next.hotkey_enabled !== false,
+        hotkey: next.hotkey || 'ctrl+alt+v',
+      };
+    } else if (kind === 'todo') {
+      const base = s.todo || {};
+      const next = { ...base, ...patch };
+      setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
+      payload.todo = {
+        hotkey_enabled: next.hotkey_enabled !== false,
+        hotkey: next.hotkey || 'ctrl+alt+t',
+      };
+    }
+    try {
+      setHotkeySaving(true);
+      await api('POST', '/api/settings', payload);
+      message.success('热键已保存并生效');
+      onSaved?.();
+      const d = await api('GET', '/api/settings').catch(() => null);
+      if (d) {
+        setAppCfg({
+          hotkey_enabled: d.app?.hotkey_enabled !== false,
+          hotkey: d.app?.hotkey || 'ctrl+alt+h',
+        });
+        setS((old) => ({
+          ...old,
+          report: d.report ?? old.report,
+          clipboard: d.clipboard ?? old.clipboard,
+          todo: d.todo ?? old.todo,
+          app: d.app ?? old.app,
+        }));
+        setBaseline((b) => (b ? {
+          ...b,
+          data: JSON.stringify({
+            ...d,
+            report: d.report,
+            clipboard: d.clipboard,
+            todo: d.todo,
+            app: d.app,
+          }),
+        } : b));
+      }
+    } catch (e) {
+      message.error(e.message || '热键保存失败');
+    } finally {
+      setHotkeySaving(false);
+    }
+  };
+
+  const readImageAsDataURL = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.readAsDataURL(file);
+  });
+
+  const shrinkAvatar = (dataUrl, preferWebp = false) => new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const side = Math.min(img.width, img.height);
+        const canvas = document.createElement('canvas');
+        canvas.width = 256; canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+        const left = (img.width - side) / 2;
+        const top = (img.height - side) / 2;
+        ctx.drawImage(img, left, top, side, side, 0, 0, 256, 256);
+        const png = canvas.toDataURL('image/png');
+        if (!preferWebp) { resolve(png); return; }
+        try {
+          const webp = canvas.toDataURL('image/webp', 0.85);
+          if (webp && webp.startsWith('data:image/webp') && webp.length < png.length) {
+            resolve(webp);
+            return;
+          }
+        } catch { /* 浏览器不支持 webp 时回落 PNG */ }
+        resolve(png);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+
+  const MAX_AVATAR_MB = 20;
+  const fmtMb = (bytes) => {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))}KB`;
+  };
+  const rejectTooLarge = (bytes) => {
+    message.warning(
+      `图片 ${fmtMb(bytes)} 超过 ${MAX_AVATAR_MB}MB 限制，无法上传，请压缩到 ${MAX_AVATAR_MB}MB 以内后再试`,
+    );
+  };
+
+  const applyAvatarResult = (r) => {
+    const url = r?.profile?.avatar_url || '';
+    setAvatarUrl(url);
+    setS((old) => ({ ...old, profile: { ...(old.profile || {}), ...(r.profile || {}) } }));
+    const fmt = r?.format ? String(r.format).toUpperCase() : '';
+    const kb = r?.bytes != null ? Math.max(1, Math.round(r.bytes / 1024)) : null;
+    message.success(fmt && kb ? `头像已更新（${fmt} · ${kb}KB）` : '头像已更新');
+    onSaved?.();
+  };
+
+  /** 桌面端走原生选图 + 后端读文件；浏览器走隐藏 input */
+  const startAvatarPick = async () => {
+    const bridge = typeof window !== 'undefined' ? window.pywebview?.api : null;
+    if (bridge?.pick_avatar_file && bridge?.upload_avatar_from_path) {
+      setAvatarBusy(true);
+      try {
+        const path = await bridge.pick_avatar_file();
+        if (!path) {
+          setAvatarBusy(false);
+          return; // 用户取消
+        }
+        const r = await bridge.upload_avatar_from_path(path);
+        if (!r?.ok) {
+          const err = r?.error || '上传失败';
+          if (r?.size != null && r?.limit != null) rejectTooLarge(r.size);
+          else message.error(err);
+          setAvatarBusy(false);
+          return;
+        }
+        applyAvatarResult(r);
+      } catch (err) {
+        message.error(err?.message || '上传失败');
+      }
+      setAvatarBusy(false);
+      return;
+    }
+    avatarInputRef.current?.click();
+  };
+
+  const onPickAvatar = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^image\//.test(file.type)) {
+      message.warning('请选择图片文件（PNG / JPEG / WebP）');
+      return;
+    }
+    if (file.size > MAX_AVATAR_MB * 1024 * 1024) {
+      rejectTooLarge(file.size);
+      return;
+    }
+    setAvatarBusy(true);
+    try {
+      const raw = await readImageAsDataURL(file);
+      const image = await shrinkAvatar(raw, file.size > 200 * 1024);
+      const r = await api('POST', '/api/profile/avatar', { image });
+      if (!r?.ok && r?.error) {
+        message.error(r.error);
+        setAvatarBusy(false);
+        return;
+      }
+      applyAvatarResult(r);
+    } catch (err) {
+      const text = String(err.message || '头像上传失败');
+      const m = text.match(/(\d+(?:\.\d+)?)\s*MB/);
+      if (/超过|20MB|图片过大/.test(text) && m) rejectTooLarge(parseFloat(m[1]) * 1024 * 1024);
+      else message.error(text);
+    }
+    setAvatarBusy(false);
+  };
+
+  const removeAvatar = async () => {
+    setAvatarBusy(true);
+    try {
+      const r = await api('DELETE', '/api/profile/avatar');
+      setAvatarUrl('');
+      setS((old) => ({ ...old, profile: { ...(old.profile || {}), name: old.profile?.name || '', avatar_url: '' } }));
+      message.success('已移除头像');
+      onSaved?.();
+    } catch (err) {
+      message.error(err.message || '移除失败');
+    }
+    setAvatarBusy(false);
+  };
 
   const applyPreset = (id) => {
     const p = providers.find((x) => x.id === id);
@@ -170,6 +418,10 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
         retention_days: s.retention_days,
         profile: { name: name.trim() },
         autostart: !!s.autostart?.enabled,
+        app: {
+          hotkey_enabled: appCfg.hotkey_enabled !== false,
+          hotkey: appCfg.hotkey || 'ctrl+alt+h',
+        },
         clipboard: {
           enabled: clip.enabled !== false,
           hotkey_enabled: clip.hotkey_enabled !== false,
@@ -181,7 +433,7 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
           hotkey: todoCfg.hotkey || 'ctrl+alt+t',
         },
         report: {
-          hotkey_enabled: !!report.hotkey_enabled,
+          hotkey_enabled: report.hotkey_enabled !== false,
           hotkey: report.hotkey || 'ctrl+alt+d',
           daily_time: report.daily_time || '22:00',
           weekly_day: report.weekly_day ?? 5,
@@ -203,6 +455,11 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
       const d = await api('GET', '/api/settings');
       setS(d);
       setName(d.profile?.name || '');
+      setAvatarUrl(d.profile?.avatar_url || '');
+      setAppCfg({
+        hotkey_enabled: d.app?.hotkey_enabled !== false,
+        hotkey: d.app?.hotkey || 'ctrl+alt+h',
+      });
       setTpl(d.report?.weekly_template || '');
       setBaseline({
         data: JSON.stringify(d),
@@ -258,18 +515,54 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
     pickFolder();
   };
 
-  const renderBasic = () => (
+  const renderGeneral = () => (
     <div className="set-panel card">
-      <PanelHead icon={<UserOutlined />} color="ico-blue" title="基础设置" desc="身份、数据保留与开机行为" />
+      <PanelHead icon={<UserOutlined />} color="ico-blue" title="通用" desc="身份、外观与开机行为" />
       <div className="set-grid">
+        <Field label="头像" hint="仅保存在本机，展示于侧栏与登录卡片" wide>
+          <div className="profile-avatar-row">
+            <div className={`profile-avatar${avatarUrl ? ' has-img' : ''}`}>
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="头像" />
+              ) : (
+                <span>{(name || '本')[0].toUpperCase()}</span>
+              )}
+            </div>
+            <div className="profile-avatar-actions">
+              <Button
+                icon={<UploadOutlined />}
+                loading={avatarBusy}
+                onClick={startAvatarPick}
+              >
+                上传头像
+              </Button>
+              {avatarUrl && (
+                <Button danger icon={<DeleteOutlined />} loading={avatarBusy} onClick={removeAvatar}>
+                  移除
+                </Button>
+              )}
+              <div className="sf-hint" style={{ marginTop: 6 }}>
+                支持 PNG / JPEG / WebP，最大 20MB；超限会提示且不会上传。过大图片自动转 WebP
+              </div>
+            </div>
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              style={{ display: 'none' }}
+              onChange={onPickAvatar}
+            />
+          </div>
+        </Field>
         <Field label="用户名" hint="显示在首页问候语与侧边栏">
           <Input placeholder="怎么称呼你？" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} allowClear />
         </Field>
-        <Field label="心跳保留" hint="超期的监控历史会自动清理">
-          <Space size={8}>
-            <InputNumber min={1} max={3650} value={s.retention_days} onChange={(v) => set({ retention_days: v })} />
-            <span className="sf-unit">天</span>
-          </Space>
+        <Field label="黑夜模式" hint="深色界面；也可在顶栏灯泡按钮一键切换">
+          <FieldSwitch
+            checked={themeMode === 'dark'}
+            onChange={(v) => onToggleTheme?.(v === true ? 'dark' : 'light')}
+            note={themeMode === 'dark' ? '当前：黑夜' : '当前：纯白浅色'}
+          />
         </Field>
         <Field label="开机自启动" hint="登录 Windows 后在后台启动并隐藏到托盘" wide>
           <FieldSwitch
@@ -279,53 +572,69 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
             note={s.autostart?.supported === false ? '仅 Windows 支持' : '推荐开启，便于持续监控与定时日报'}
           />
         </Field>
-        <Field label="黑夜模式" hint="深色界面；也可在顶栏灯泡按钮一键切换" wide>
-          <FieldSwitch
-            checked={themeMode === 'dark'}
-            onChange={(v) => onToggleTheme?.(v ? 'dark' : 'light')}
-            note={themeMode === 'dark' ? '当前：黑夜' : '当前：纯白浅色'}
-          />
-        </Field>
       </div>
     </div>
   );
 
-  const renderData = () => (
+  const renderHotkeys = () => (
     <div className="set-panel card">
-      <PanelHead icon={<DatabaseOutlined />} color="ico-cyan" title="数据存储" desc="日报、Git 记录与监控数据的本地位置" />
+      <PanelHead icon={<ThunderboltOutlined />} color="ico-green" title="全局热键" desc="任意界面唤起主面板与各功能小窗" />
       <div className="set-grid">
-        <Field label="数据文件夹" hint="SQLite 单文件，可整目录备份或迁移到其他磁盘" wide>
-          <div className="path-row">
-            <code className="path-code">{dataDir?.data_dir || '…'}</code>
-            <Button icon={<FolderOpenOutlined />} onClick={changeFolder} loading={moving}>更换文件夹</Button>
+        <div className="set-field wide">
+          <div className="hotkey-list">
+            <HotkeyRow
+              label="呼出主面板"
+              hint="任意界面显示/置顶日迹主窗口（默认 Ctrl+Alt+H）"
+              enabled={appCfg.hotkey_enabled}
+              combo={appCfg.hotkey}
+              defaultCombo="ctrl+alt+h"
+              busy={hotkeySaving}
+              onEnabled={(v) => applyHotkeyChange('app', { hotkey_enabled: v })}
+              onCombo={(v) => applyHotkeyChange('app', { hotkey: v })}
+            />
+            <HotkeyRow
+              label="日报速记"
+              hint="召唤速记小窗，随手记录今天做了什么"
+              enabled={report.hotkey_enabled}
+              combo={report.hotkey}
+              defaultCombo="ctrl+alt+d"
+              busy={hotkeySaving}
+              onEnabled={(v) => applyHotkeyChange('report', { hotkey_enabled: v })}
+              onCombo={(v) => applyHotkeyChange('report', { hotkey: v })}
+            />
+            <HotkeyRow
+              label="剪贴板历史"
+              hint="呼出剪贴板小窗，点击条目即复制"
+              enabled={clip.hotkey_enabled}
+              combo={clip.hotkey}
+              defaultCombo="ctrl+alt+v"
+              busy={hotkeySaving}
+              onEnabled={(v) => applyHotkeyChange('clipboard', { hotkey_enabled: v })}
+              onCombo={(v) => applyHotkeyChange('clipboard', { hotkey: v })}
+            />
+            <HotkeyRow
+              label="今日待办"
+              hint="呼出待办小窗，快速记录与勾选"
+              enabled={todoCfg.hotkey_enabled}
+              combo={todoCfg.hotkey}
+              defaultCombo="ctrl+alt+t"
+              busy={hotkeySaving}
+              onEnabled={(v) => applyHotkeyChange('todo', { hotkey_enabled: v })}
+              onCombo={(v) => applyHotkeyChange('todo', { hotkey: v })}
+            />
           </div>
           <div className="sf-note">
-            迁移会把全部数据完整复制到新文件夹并校验；旧目录保留作备份。桌面端校验通过后会自动重启生效。
+            支持组合键 / 单键 / 双击修饰键。改动后立即保存并生效，无需点击「保存设置」，重启桌面端也会保留；小窗需在桌面端运行。
           </div>
-        </Field>
+        </div>
       </div>
     </div>
   );
 
   const renderReport = () => (
     <div className="set-panel card">
-      <PanelHead icon={<EditOutlined />} color="ico-purple" title="日报 / 周报" desc="热键速记、定时生成与模板" />
+      <PanelHead icon={<EditOutlined />} color="ico-purple" title="日报 / 周报" desc="定时生成、周报模板与 LLM 润色" />
       <div className="set-grid">
-        <Field label="全局热键" hint="任意界面召唤速记小窗；支持组合键（Ctrl+Alt+D）、单键（F9）或双击修饰键（录制时快速按两下 Ctrl）">
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-            <Switch
-              size="small"
-              checked={report.hotkey_enabled !== false}
-              onChange={(v) => setReport({ hotkey_enabled: v })}
-            />
-            <HotkeyInput
-              value={report.hotkey ?? 'ctrl+alt+d'}
-              onChange={(v) => setReport({ hotkey: v || 'ctrl+alt+d' })}
-              disabled={report.hotkey_enabled === false}
-              width={260}
-            />
-          </div>
-        </Field>
         <Field label="生成日报" hint="每天到点自动汇总当日记录">
           <Space size={8} wrap>
             <span className="sf-unit">每天</span>
@@ -344,12 +653,14 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
             <Input style={{ width: 90 }} placeholder="18:00" value={report.weekly_time ?? '18:00'} onChange={(e) => setReport({ weekly_time: e.target.value })} />
           </Space>
         </Field>
-        <Field label="邮件推送" hint="生成后自动发送（使用「通知」中的邮件配置）">
+        <Field label="邮件推送" hint="生成后自动发送（SMTP 配置见「通知与提醒」）">
           <FieldSwitch checked={!!report.email_enabled} onChange={(v) => setReport({ email_enabled: v })} />
         </Field>
+
+        <GroupHead title="周报模板" desc="留空则使用默认结构" />
         <Field
-          label="周报模板"
-          hint="占位符：{{range}} 周期 · {{overview}} 概览 · {{days}} 每日明细 · {{monitor}} 监控概况；留空用默认结构"
+          label="模板内容"
+          hint="占位符：{{range}} 周期 · {{overview}} 概览 · {{days}} 每日明细 · {{monitor}} 监控概况"
           wide
         >
           <Input.TextArea
@@ -360,80 +671,28 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
             placeholder={'# 工作周报 · {{range}}\n\n**概览**：{{overview}}\n\n{{days}}\n\n{{monitor}}'}
           />
         </Field>
-      </div>
-    </div>
-  );
 
-  const renderClipboard = () => (
-    <div className="set-panel card">
-      <PanelHead icon={<SnippetsOutlined />} color="ico-blue" title="剪贴板历史" desc="自动记录复制过的内容，热键随时呼出" />
-      <div className="set-grid">
-        <Field label="监听剪贴板" hint="桌面模式下自动记录复制过的文字 / 图片 / 文件（仅本机存储）" wide>
-          <FieldSwitch
-            checked={clip.enabled !== false}
-            onChange={(v) => setClip({ enabled: v })}
-            note="文件与视频只记录路径，不复制内容；复制的内容（含密码）保留 7 天，注意隐私"
-          />
-        </Field>
-        <Field label="全局热键" hint="任意界面呼出剪贴板历史小窗，点击条目复制后自动关闭；支持组合键 / 单键 / 双击修饰键（如快速按两下 Ctrl）">
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-            <Switch
-              size="small"
-              checked={clip.hotkey_enabled !== false}
-              onChange={(v) => setClip({ hotkey_enabled: v })}
-            />
-            <HotkeyInput
-              value={clip.hotkey ?? 'ctrl+alt+v'}
-              onChange={(v) => setClip({ hotkey: v || 'ctrl+alt+v' })}
-              disabled={clip.hotkey_enabled === false}
-              width={260}
-            />
-          </div>
-        </Field>
-        <Field label="历史保留" hint="超过天数的非置顶记录连同图片副本自动清理">
-          <Space size={8} wrap>
-            <span className="sf-unit">保留</span>
-            <InputNumber
-              min={1} max={90} style={{ width: 90 }}
-              value={clip.keep_days ?? 7}
-              onChange={(v) => setClip({ keep_days: v })}
-            />
-            <span className="sf-unit">天</span>
-          </Space>
-        </Field>
-        <Field label="提示" hint="浏览器模式不监听；历史页面仍可查看与复制" wide>
-          <div className="sf-note">
-            置顶的条目不会被自动清理；清空历史请在「剪贴板」页面右上角操作。
-          </div>
-        </Field>
-      </div>
-    </div>
-  );
-
-  const renderLlm = () => (
-    <div className="set-panel card">
-      <PanelHead icon={<RobotOutlined />} color="ico-blue" title="LLM 智能润色" desc="OpenAI 兼容协议；失败自动回落模板" />
-      <div className="set-grid">
+        <GroupHead title="LLM 智能润色" desc="OpenAI 兼容协议；调用失败自动回落模板" />
         <Field label="启用润色" hint="生成日报/周报时用大模型改写措辞">
           <Space size={12} wrap>
             <Switch checked={!!llm.enabled} onChange={(v) => setLlm({ enabled: v })} />
             <Button onClick={testLlm} loading={testing} disabled={!llm.enabled}>测试连接</Button>
           </Space>
         </Field>
-        <Field label="模型厂商" hint="切换厂商会自动填入接口地址与模型名，请再填 API Key" wide>
+        <Field label="模型厂商" hint="切换厂商会自动填入接口地址与模型名">
           <Select
-            style={{ width: 280, maxWidth: '100%' }} value={llm.provider || 'custom'}
+            style={{ width: 220, maxWidth: '100%' }} value={llm.provider || 'custom'}
             options={providers.map((p) => ({ value: p.id, label: p.label }))}
             onChange={applyPreset}
           />
         </Field>
-        <Field label="接口地址" wide>
+        <Field label="接口地址" hint="填写该厂商的 API Key 后点「保存设置」生效" wide>
           <Input placeholder="https://api.example.com/v1" value={llm.base_url ?? ''} onChange={(e) => setLlm({ base_url: e.target.value })} />
         </Field>
         <Field label="模型名">
           <Input placeholder="模型 ID" value={llm.model ?? ''} onChange={(e) => setLlm({ model: e.target.value })} />
         </Field>
-        <Field label="API Key" hint={llm.has_key ? '已保存密钥，留空表示不修改' : '密钥仅保存在本机 SQLite'} wide>
+        <Field label="API Key" hint={llm.has_key ? '已保存密钥，留空表示不修改' : '密钥仅保存在本机 SQLite'}>
           <Input.Password
             placeholder={llm.has_key ? '已设置，留空不改' : 'sk-...'}
             value={llmKey}
@@ -446,13 +705,19 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
 
   const renderNotify = () => (
     <div className="set-panel card">
-      <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知" desc="系统通知、Webhook 与 SMTP 邮件" />
+      <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知与提醒" desc="系统通知、Webhook 与 SMTP 邮件" />
       <div className="set-grid">
-        <Field label="系统通知" hint="网站异常与待办到点时弹出 Windows 系统通知（默认开启）" wide>
+        <Field label="系统通知" hint="网站异常、待办到点时弹出 Windows 系统通知，并出现在顶栏通知面板（默认开启）" wide>
           <FieldSwitch checked={!!s.notify.toast} onChange={(v) => set({ notify: { ...s.notify, toast: v } })} />
         </Field>
+        <div className="set-field wide">
+          <div className="sf-note">
+            待办的到点提醒走以上渠道：重复任务（每天 / 每周 / 工作日 / 每月）完成时自动滚动到下一次；待办本身的增删改在「待办」页面完成。
+          </div>
+        </div>
 
-        <Field label="Webhook" hint="支持钉钉 / 飞书 / 企业微信 / Discord / Slack" wide>
+        <GroupHead title="Webhook" desc="支持钉钉 / 飞书 / 企业微信 / Discord / Slack" />
+        <div className="set-field wide">
           <div className="webhook-list">
             {(s.notify.webhooks ?? []).map((w, idx) => (
               <div key={idx} className="webhook-row">
@@ -481,9 +746,10 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
               ＋ 添加 Webhook
             </Button>
           </div>
-        </Field>
+        </div>
 
-        <Field label="启用邮件" hint="告警与报告推送共用下方 SMTP 配置" wide>
+        <GroupHead title="邮件（SMTP）" desc="异常告警与日报/周报推送共用这一套配置" />
+        <Field label="启用邮件" wide>
           <FieldSwitch checked={!!mail.enabled} onChange={(v) => setMail({ enabled: v })} />
         </Field>
         <Field label="SMTP 服务器">
@@ -505,16 +771,60 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
     </div>
   );
 
-  const renderSecurity = () => (
+  const renderClipboard = () => (
     <div className="set-panel card">
-      <PanelHead icon={<LockOutlined />} color="ico-red" title="安全" desc="打开面板时的访问密码" />
+      <PanelHead icon={<SnippetsOutlined />} color="ico-blue" title="剪贴板历史" desc="自动记录复制过的内容（热键见「全局热键」）" />
       <div className="set-grid">
-        <Field
-          label="访问密码"
-          hint="PBKDF2 校验 + Cookie 会话；会话在重启服务后需要重新登录"
-          wide
-        >
-          <Space wrap>
+        <Field label="监听剪贴板" hint="桌面模式下自动记录复制过的文字 / 图片 / 文件（仅本机存储）" wide>
+          <FieldSwitch
+            checked={clip.enabled !== false}
+            onChange={(v) => setClip({ enabled: v })}
+            note="文件与视频只记录路径，不复制内容；复制的内容（含密码）保留 7 天，注意隐私"
+          />
+        </Field>
+        <Field label="历史保留" hint="超过天数的非置顶记录连同图片副本自动清理">
+          <Space size={8} wrap>
+            <span className="sf-unit">保留</span>
+            <InputNumber
+              min={1} max={90} style={{ width: 90 }}
+              value={clip.keep_days ?? 7}
+              onChange={(v) => setClip({ keep_days: v })}
+            />
+            <span className="sf-unit">天</span>
+          </Space>
+        </Field>
+        <div className="set-field wide">
+          <div className="sf-note">
+            浏览器模式不监听，历史页面仍可查看与复制；置顶的条目不会被自动清理，清空历史请在「剪贴板」页面右上角操作。
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderData = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<DatabaseOutlined />} color="ico-cyan" title="数据与隐私" desc="存储位置、历史清理与访问密码" />
+      <div className="set-grid">
+        <Field label="数据文件夹" hint="SQLite 单文件，可整目录备份或迁移到其他磁盘" wide>
+          <div className="path-row">
+            <code className="path-code">{dataDir?.data_dir || '…'}</code>
+            <Button icon={<FolderOpenOutlined />} onClick={changeFolder} loading={moving}>更换文件夹</Button>
+          </div>
+          <div className="sf-note">
+            迁移会把全部数据完整复制到新文件夹并校验；旧目录保留作备份。桌面端校验通过后会自动重启生效。
+          </div>
+        </Field>
+        <Field label="心跳保留" hint="网站/端口监控历史超期自动清理">
+          <Space size={8}>
+            <InputNumber min={1} max={3650} value={s.retention_days} onChange={(v) => set({ retention_days: v })} />
+            <span className="sf-unit">天</span>
+          </Space>
+        </Field>
+
+        <GroupHead title="访问密码" desc="PBKDF2 校验 + Cookie 会话；重启服务后需重新登录" />
+        <div className="set-field wide">
+          <div className="sf-control">
             <Input.Password
               style={{ width: 260, maxWidth: '100%' }}
               placeholder={s.ui_password_set ? '已设置，输入新密码修改' : '未设置'}
@@ -522,52 +832,22 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
               onChange={(e) => setUiPass(e.target.value)}
             />
             {s.ui_password_set && <Button danger onClick={clearPassword}>清除密码</Button>}
-          </Space>
-        </Field>
-        <Field label="本地数据" hint="所有设置与日报均保存在本机，不会上传云端" wide>
-          <div className="sf-note">邮箱授权码与 API Key 以明文存在本地 SQLite，请勿提交数据目录到公开仓库。</div>
-        </Field>
-      </div>
-    </div>
-  );
-
-  const renderTodo = () => (
-    <div className="set-panel card">
-      <PanelHead icon={<CheckSquareOutlined />} color="ico-purple" title="待办事项" desc="热键呼出速览小窗，随手记录与勾选" />
-      <div className="set-grid">
-        <Field label="全局热键" hint="任意界面呼出待办小窗：输入回车快速记录，勾选即完成；支持组合键 / 单键 / 双击修饰键（如快速按两下 Ctrl）">
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-            <Switch
-              size="small"
-              checked={todoCfg.hotkey_enabled !== false}
-              onChange={(v) => setTodoCfg({ hotkey_enabled: v })}
-            />
-            <HotkeyInput
-              value={todoCfg.hotkey ?? 'ctrl+alt+t'}
-              onChange={(v) => setTodoCfg({ hotkey: v || 'ctrl+alt+t' })}
-              disabled={todoCfg.hotkey_enabled === false}
-              width={260}
-            />
           </div>
-        </Field>
-        <Field label="提示" hint="待办的完整管理在主界面「待办」页" wide>
           <div className="sf-note">
-            重复任务（每天 / 每周 / 工作日 / 每月）完成时自动滚动到下一次；到提醒时间后走「通知」分区的 Windows 系统通知 / Webhook / 邮件，并出现在顶栏系统通知面板。
+            所有记录与设置只保存在本机，不会上传云端；但邮箱授权码与 API Key 在本地 SQLite 中是明文，请勿把数据目录提交到公开仓库。
           </div>
-        </Field>
+        </div>
       </div>
     </div>
   );
 
   const panels = {
-    basic: renderBasic,
-    data: renderData,
+    general: renderGeneral,
+    hotkeys: renderHotkeys,
     report: renderReport,
-    clipboard: renderClipboard,
-    todo: renderTodo,
-    llm: renderLlm,
     notify: renderNotify,
-    security: renderSecurity,
+    clipboard: renderClipboard,
+    data: renderData,
   };
 
   return (

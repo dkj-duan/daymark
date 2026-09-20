@@ -115,17 +115,21 @@ def sync_project(storage, project: dict) -> tuple:
         if storage.adopt_orphan_git_entry(project["id"], ref, project["name"]):
             if author:
                 storage.backfill_entry_author(ref, author, project_id=project["id"])
+            storage.backfill_entry_committed_at(ref, ts, project_id=project["id"])
             latest_ms = max(latest_ms, ts)
             continue  # 遗留条目已认领到新项目，不算新增
         if storage.add_report_entry(day=day, content=subject[:200], source="git",
                                     project_id=project["id"],
                                     title=project["name"][:100], tags="开发",
                                     detail=f"{dt.astimezone().strftime('%H:%M')} · {ref[:8]}",
-                                    ref=ref, author=author[:120]) is not None:
+                                    ref=ref, author=author[:120],
+                                    committed_at=ts) is not None:
             added += 1
-        elif author:
-            # 已存在：回填历史条目作者
-            storage.backfill_entry_author(ref, author, project_id=project["id"])
+        else:
+            # 已存在：回填历史条目作者与提交时间（排序键）
+            if author:
+                storage.backfill_entry_author(ref, author, project_id=project["id"])
+            storage.backfill_entry_committed_at(ref, ts, project_id=project["id"])
         latest_ms = max(latest_ms, ts)
     if latest_ms > since_ms:
         storage.update_report_project(project["id"], last_sync=latest_ms + 1)
@@ -243,7 +247,7 @@ def build_daily(storage, day: str) -> str:
         lines.append(f"> 共 {len(manual)} 条工作记录、{len(git)} 个提交"
                      + (f"，涉及 {n_proj} 个项目" if n_proj else ""))
     else:
-        lines.append("今日暂无记录。可在 Vigil 面板或用全局热键快速记录。")
+        lines.append("今日暂无记录。可在日迹面板或用全局热键快速记录。")
     mon = _monitor_section(storage, day, day)
     if mon:
         lines += ["", mon]
@@ -355,12 +359,21 @@ def llm_test(cfg: dict) -> tuple:
                       {**cfg, "enabled": True})
 
 
-def generate(storage, kind: str, period: str, save: bool = True) -> dict:
-    """生成报告（kind: daily|weekly，period: 日期/周一日期）。返回 {md, source}。"""
+def generate(storage, kind: str, period: str, save: bool = True,
+             use_llm=None) -> dict:
+    """生成报告（kind: daily|weekly，period: 日期/周一日期）。返回 {md, source}。
+
+    use_llm：None 跟随设置里的 llm.enabled；False 本次强制不用润色；
+    True 在已配置 api_key 时尝试润色。
+    """
     md = build_daily(storage, period) if kind == "daily" else \
         build_weekly(storage, datetime.date.fromisoformat(period))
     source = "template"
-    cfg = report_settings(storage).get("llm") or {}
+    cfg = dict(report_settings(storage).get("llm") or {})
+    if use_llm is False:
+        cfg["enabled"] = False
+    elif use_llm is True:
+        cfg["enabled"] = True
     polished, err = llm_polish(md, cfg)
     if polished:
         md, source = polished, "llm"
@@ -443,11 +456,11 @@ def report_email_html(kind: str, md: str) -> str:
               overflow:hidden;font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;
               color:#17212b;font-size:14px;line-height:1.6;">
   <tr><td style="background:#2563eb;background-image:linear-gradient(135deg,#0ea5e9,#6366f1);padding:14px 24px;">
-    <span style="color:#ffffff;font-size:16px;font-weight:700;">Vigil · {title}</span>
+    <span style="color:#ffffff;font-size:16px;font-weight:700;">日迹 · {title}</span>
   </td></tr>
   <tr><td style="padding:8px 28px 28px;">{body}</td></tr>
   <tr><td style="padding:12px 24px;background:#f8fafc;border-top:1px solid #e7ebf1;text-align:center;">
-    <span style="color:#98a2b3;font-size:12px;">由 Vigil 哨兵监控自动发送</span>
+    <span style="color:#98a2b3;font-size:12px;">由 日迹 自动发送</span>
   </td></tr>
 </table>
 </td></tr></table></div></body></html>"""

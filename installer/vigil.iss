@@ -14,7 +14,7 @@
 ;   /SUPPRESSMSGBOXES 下会默认 Cancel 静默放弃，导致升级无反应）
 ; - 缺 WebView2 运行时（界面渲染依赖）时自动下载安装微软官方引导器
 
-#define AppName "日报助手"
+#define AppName "日迹 Daymark"
 #define AppNameEn "Vigil"
 #define AppExe "Vigil.exe"
 #define AppMutexName "VigilDesktopMutex"

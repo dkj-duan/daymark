@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vigil 哨兵 —— 本地服务监控面板。
+"""日迹 Daymark —— 本地日报周报与个人效率工具。
 
 零第三方依赖，直接运行：
     python vigil.py
@@ -26,7 +26,7 @@ from vigil.storage import Storage
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Vigil 哨兵 · 本地服务监控面板")
+    parser = argparse.ArgumentParser(description="日迹 Daymark · 本地日报与效率工具")
     parser.add_argument("--host", default="127.0.0.1",
                         help="监听地址（默认 127.0.0.1，对局域网开放用 0.0.0.0）")
     parser.add_argument("--port", type=int, default=None,
@@ -75,7 +75,7 @@ def main():
 
     scheduler.start()
     url = f"http://{shown_host}:{port}"
-    log.info("Vigil 哨兵已启动：%s", url)
+    log.info("日迹 Daymark 已启动：%s", url)
     log.info("数据目录：%s", data_dir)
     log.info("按 Ctrl+C 退出。")
     if not args.no_browser:

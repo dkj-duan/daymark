@@ -7,7 +7,7 @@ import './app.css';
 import TodoQuick from './TodoQuick.jsx';
 import { getStoredTheme, applyTheme } from './util.js';
 
-document.title = '日报助手 · 待办';
+document.title = '日迹 · 待办';
 applyTheme(getStoredTheme());
 
 const mode = getStoredTheme();

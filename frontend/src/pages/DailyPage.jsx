@@ -42,12 +42,13 @@ export default function DailyPage({ initialDay }) {
 
   const noteCard = (e, i) => {
     const isGit = e.source === 'git';
-    const color = isGit ? 'var(--surface-3)' : NOTE_COLORS[(e.id || i) % NOTE_COLORS.length];
+    const color = isGit ? 'var(--note-git)' : NOTE_COLORS[(e.id || i) % NOTE_COLORS.length];
     const rot = NOTE_ROTS[(e.id || i) % NOTE_ROTS.length];
     return (
       <div
         key={e.id}
-        className="note-card"
+        className={`note-card${isGit ? ' is-git' : ''}`}
+        data-source={e.source}
         style={{ '--note': color, '--r': rot + 'deg' }}
         onClick={() => setDetail(e)}
       >

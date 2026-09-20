@@ -11,6 +11,8 @@ const MOD_KEYS = {
   OS: 'win',
 };
 
+const MOD_ORDER = ['ctrl', 'alt', 'shift', 'win'];
+
 /* 浏览器/系统 → 存储用的热键片段 */
 function keyToken(e) {
   const code = e.code || '';
@@ -34,35 +36,31 @@ function keyToken(e) {
   if (k === 'pageup') return 'pageup';
   if (k === 'pagedown') return 'pagedown';
   if (k === 'arrowleft') return 'left';
-  if (k === 'arrowright') return 'right';
   if (k === 'arrowup') return 'up';
+  if (k === 'arrowright') return 'right';
   if (k === 'arrowdown') return 'down';
-  if (k === '-' || k === '-') return '-';
-  if (k === '=' || k === '=') return '=';
-  if (k === '[' || k === '[') return '[';
-  if (k === ']' || k === ']') return ']';
-  if (k === '\\' || k === '\\') return '\\';
-  if (k === ';' || k === ';') return ';';
-  if (k === "'" || k === "'") return "'";
-  if (k === ',' || k === ',') return ',';
-  if (k === '.' || k === '.') return '.';
-  if (k === '/' || k === '/') return '/';
-  if (k === '`' || k === '`') return '`';
+  if (['-', '=', '[', ']', '\\', ';', "'", ',', '.', '/', '`'].includes(k)) return k;
   if (/^[a-z0-9]$/i.test(k)) return k;
   return null;
 }
 
 function currentMods(e) {
-  const m = [];
-  if (e.ctrlKey || e.controlKey) m.push('ctrl');
-  if (e.altKey) m.push('alt');
-  if (e.shiftKey) m.push('shift');
-  if (e.metaKey) m.push('win');
+  const m = new Set();
+  if (e.ctrlKey || e.controlKey) m.add('ctrl');
+  if (e.altKey) m.add('alt');
+  if (e.shiftKey) m.add('shift');
+  if (e.metaKey) m.add('win');
   return m;
 }
 
-function modsFromToken(token) {
-  return MOD_KEYS[token] || null;
+function orderMods(mods) {
+  const set = mods instanceof Set ? mods : new Set(mods || []);
+  return MOD_ORDER.filter((m) => set.has(m));
+}
+
+function modifierTokenFromEvent(e) {
+  return MOD_KEYS[e.key] || MOD_KEYS[e.code]
+    || (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key) ? null : null);
 }
 
 export function prettyHotkey(combo) {
@@ -78,13 +76,26 @@ export function prettyHotkey(combo) {
 }
 
 function isModifierOnly(e) {
-  return MOD_KEYS[e.key] || MOD_KEYS[e.code] || ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key);
+  return !!(MOD_KEYS[e.key] || MOD_KEYS[e.code]
+    || ['Control', 'ControlLeft', 'ControlRight', 'Shift', 'Alt', 'Meta',
+      'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight',
+      'OSLeft', 'OSRight'].includes(e.code)
+    || ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key));
+}
+
+function resolveModifierToken(e) {
+  const code = e.code || '';
+  if (code.startsWith('Control') || e.key === 'Control' || MOD_KEYS[e.key] === 'ctrl') return 'ctrl';
+  if (code.startsWith('Alt') || e.key === 'Alt' || MOD_KEYS[e.key] === 'alt') return 'alt';
+  if (code.startsWith('Shift') || e.key === 'Shift' || MOD_KEYS[e.key] === 'shift') return 'shift';
+  if (code.startsWith('Meta') || code.startsWith('OS') || e.key === 'Meta' || MOD_KEYS[e.key] === 'win') return 'win';
+  return MOD_KEYS[e.key] || MOD_KEYS[e.code] || null;
 }
 
 /**
- * 热键录入：点击后监听键盘，支持 Ctrl+Alt+D 等组合键、F9 / A 等单键，
- * 以及双击修饰键（快速按下-松开-再按下同一个 Ctrl/Alt/Shift/Win，录为 double-ctrl 等）。
- * 值格式与后端一致：小写 + 号连接，如 ctrl+alt+d / f9 / double-ctrl
+ * 热键录入：组合键可叠加修饰键（Ctrl 按住再按 Alt 不会顶掉 Ctrl），
+ * 支持 Ctrl+Alt+D、F9 / A 单键，以及双击修饰键（double-ctrl 等）。
+ * 值格式与后端一致：小写 + 号连接
  */
 const DOUBLE_WINDOW_MS = 600;
 
@@ -92,60 +103,81 @@ export default function HotkeyInput({ value, onChange, disabled, width = 220 }) 
   const [recording, setRecording] = useState(false);
   const [draft, setDraft] = useState(null); // { mods: [], key: null }
   const boxRef = useRef(null);
-  const tapRef = useRef(null); // { token, downAt, released } 双击检测状态
+  const heldModsRef = useRef(new Set());   // 当前按住的修饰键
+  const tapRef = useRef(null);             // 双击检测 { token, downAt, released }
 
   useEffect(() => {
     if (!recording) return undefined;
+
+    const finish = (combo) => {
+      heldModsRef.current.clear();
+      tapRef.current = null;
+      setDraft(null);
+      setRecording(false);
+      onChange?.(combo);
+      boxRef.current?.blur();
+    };
+
     const onDown = (e) => {
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
 
-      // 只按修饰键：检查是否构成"双击"，否则继续等待主键
       if (isModifierOnly(e)) {
-        const token = MOD_KEYS[e.key] || MOD_KEYS[e.code] || currentMods(e)[0];
+        const token = resolveModifierToken(e);
+        if (!token) return;
         const now = Date.now();
+        const held = heldModsRef.current;
         const tap = tapRef.current;
-        if (tap && tap.token === token && tap.released
+
+        // 双击：当前没有其它修饰键按住，且同一键「按下-抬起-再按下」
+        if (held.size === 0 && tap && tap.token === token && tap.released
             && now - tap.downAt <= DOUBLE_WINDOW_MS) {
-          // 双击修饰键：立即录制（与全局热键的实际触发方式一致）
-          tapRef.current = null;
-          setRecording(false);
-          setDraft(null);
-          onChange?.(`double-${token}`);
-          boxRef.current?.blur();
+          finish(`double-${token}`);
           return;
         }
+
+        // 叠加修饰键，不覆盖已按住的
+        held.add(token);
         tapRef.current = { token, downAt: now, released: false };
-        setDraft({ mods: [token], key: null });
+        setDraft({ mods: orderMods(held), key: null });
         return;
       }
 
+      // 非修饰键：主键落下即完成；修饰以事件 + 本地按住集合的并集为准
       tapRef.current = null;
       const token = keyToken(e);
       if (!token) return;
-
-      const mods = currentMods(e);
-      // 主键落下即完成（单键也可）
-      const combo = [...mods, token].join('+');
-      setRecording(false);
-      setDraft(null);
-      onChange?.(combo);
-      boxRef.current?.blur();
+      const fromEvent = currentMods(e);
+      const union = new Set([...fromEvent, ...heldModsRef.current]);
+      const mods = orderMods(union);
+      if (!mods.length) {
+        // 单键（F9 / A 等）
+        finish(token);
+        return;
+      }
+      finish([...mods, token].join('+'));
     };
 
     const onUp = (e) => {
-      // 标记修饰键已松开：双击检测要求两次按下之间有抬起
-      const token = MOD_KEYS[e.key] || MOD_KEYS[e.code];
+      const token = resolveModifierToken(e);
+      if (!token) return;
       const tap = tapRef.current;
-      if (token && tap && tap.token === token) tap.released = true;
+      if (tap && tap.token === token) tap.released = true;
+      // 还按着别的修饰键时，不把这次抬起当成双击序列
+      if (heldModsRef.current.size > 1) tapRef.current = null;
+      heldModsRef.current.delete(token);
+      // 松开后仍显示已录下的修饰键，便于继续按主键
+      if (heldModsRef.current.size) {
+        setDraft({ mods: orderMods(heldModsRef.current), key: null });
+      }
     };
 
     const onBlur = () => {
-      // 窗口失焦时结束录制，避免卡在录制态
-      setRecording(false);
-      setDraft(null);
+      heldModsRef.current.clear();
       tapRef.current = null;
+      setDraft(null);
+      setRecording(false);
     };
 
     window.addEventListener('keydown', onDown, true);
@@ -160,30 +192,24 @@ export default function HotkeyInput({ value, onChange, disabled, width = 220 }) 
 
   const start = () => {
     if (disabled) return;
+    heldModsRef.current = new Set();
+    tapRef.current = null;
     setRecording(true);
     setDraft({ mods: [], key: null });
-    tapRef.current = null;
     boxRef.current?.focus();
   };
 
   const stop = () => {
+    heldModsRef.current = new Set();
+    tapRef.current = null;
     setRecording(false);
     setDraft(null);
-    tapRef.current = null;
-  };
-
-  const clear = (e) => {
-    e.stopPropagation();
-    stop();
-    onChange?.('');
   };
 
   const display = recording
-    ? (draft?.key
-      ? prettyHotkey([...(draft.mods || []), draft.key].join('+'))
-      : (draft?.mods?.length
-        ? `${prettyHotkey(draft.mods.join('+'))} + …`
-        : '请按下按键…'))
+    ? (draft?.mods?.length
+      ? `${prettyHotkey(draft.mods.join('+'))} + …`
+      : '请按下按键…')
     : (value ? prettyHotkey(value) : '未设置');
 
   return (
@@ -197,7 +223,6 @@ export default function HotkeyInput({ value, onChange, disabled, width = 220 }) 
         onClick={start}
         onKeyDown={(e) => {
           if (recording) e.preventDefault();
-          // 键盘用户：Enter/空格也可进入录制
           if (!recording && !disabled && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
             start();
@@ -229,7 +254,7 @@ export default function HotkeyInput({ value, onChange, disabled, width = 220 }) 
 
       <div className="hotkey-hint">
         {recording
-          ? '按组合键（Ctrl+Alt+D）、单键（F9）或快速双击修饰键（如两下 Ctrl）'
+          ? '按住 Ctrl 再按 Alt 再按字母（如 Ctrl+Alt+H）；也可单键 F9，或快速双击 Ctrl'
           : (value ? `当前 ${prettyHotkey(value)} · 点击重新录制` : '点击方框录入，支持组合键 / 单键 / 双击修饰键')}
       </div>
     </div>

@@ -16,7 +16,7 @@ import sys
 import time
 from urllib.parse import urljoin, urlsplit
 
-USER_AGENT = "Vigil/1.0 (+local-uptime-monitor)"
+USER_AGENT = "Daymark/1.0 (+local-work-journal)"
 MAX_BODY_BYTES = 2_000_000  # 读响应体上限，防止大响应撑爆内存
 
 

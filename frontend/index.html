@@ -3,10 +3,189 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="/static/favicon.svg" />
-    <title>日报助手</title>
+    <link rel="icon" href="/static/favicon.png" />
+    <title>日迹 Daymark</title>
+    <style>
+      /* 启动开场 v2：浅色冰蓝底 + 品牌光晕 + 轨迹点，与主界面同色系 */
+      html, body { margin: 0; background: #eef3fb; }
+      #boot-splash {
+        position: fixed; inset: 0; z-index: 99999;
+        display: grid; place-items: center;
+        background:
+          radial-gradient(ellipse 70% 55% at 50% 42%, rgba(255,255,255,.95) 0%, rgba(255,255,255,0) 70%),
+          radial-gradient(ellipse 50% 40% at 18% 20%, rgba(43,166,240,.16), transparent 60%),
+          radial-gradient(ellipse 45% 40% at 82% 78%, rgba(124,92,252,.12), transparent 55%),
+          linear-gradient(180deg, #f3f7fc 0%, #e8eef8 100%);
+        transition: opacity .42s cubic-bezier(.4,0,.2,1), visibility .42s, transform .42s cubic-bezier(.4,0,.2,1);
+      }
+      #boot-splash.is-leave {
+        opacity: 0; visibility: hidden; pointer-events: none;
+        transform: scale(1.015);
+      }
+
+      .boot-stage {
+        position: relative;
+        display: flex; flex-direction: column; align-items: center;
+        width: 280px;
+      }
+
+      /* 光晕环：一次性呼吸，不做持续闪烁 */
+      .boot-halo {
+        position: absolute; top: 18px; left: 50%;
+        width: 148px; height: 148px; margin-left: -74px;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(37,99,235,.18) 0%, rgba(37,99,235,.06) 42%, transparent 70%);
+        animation: bootHalo 1.1s cubic-bezier(.22,.8,.24,1) both;
+        pointer-events: none;
+      }
+
+      .boot-logo-wrap {
+        position: relative;
+        width: 88px; height: 88px; border-radius: 22%;
+        overflow: hidden;
+        background: #fff;
+        box-shadow:
+          0 1px 2px rgba(16,24,40,.04),
+          0 12px 32px rgba(37,99,235,.18),
+          0 0 0 1px rgba(255,255,255,.9);
+        animation: bootLogo .85s cubic-bezier(.16,1,.3,1) both;
+      }
+      .boot-logo {
+        width: 100%; height: 100%; object-fit: cover; display: block;
+      }
+      /* 光扫：一道极轻的高光掠过图标 */
+      .boot-logo-wrap::after {
+        content: "";
+        position: absolute; inset: 0;
+        background: linear-gradient(
+          115deg,
+          transparent 30%,
+          rgba(255,255,255,.55) 48%,
+          transparent 62%
+        );
+        transform: translateX(-120%);
+        animation: bootShine .9s .35s cubic-bezier(.4,0,.2,1) both;
+        pointer-events: none;
+      }
+
+      /* 「每日轨迹」：SVG 描线 + 三个日点 */
+      .boot-trail {
+        width: 168px; height: 36px; margin: 14px 0 2px;
+        overflow: visible;
+      }
+      .boot-trail .trail-path {
+        fill: none;
+        stroke: url(#trailGrad);
+        stroke-width: 2.2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-dasharray: 180;
+        stroke-dashoffset: 180;
+        animation: bootDraw .75s .22s cubic-bezier(.4,0,.2,1) forwards;
+      }
+      .boot-trail .trail-dot {
+        fill: #fff;
+        stroke: #5b8def;
+        stroke-width: 2;
+        opacity: 0;
+        transform-origin: center;
+        transform-box: fill-box;
+      }
+      .boot-trail .trail-dot.d1 { animation: bootDot .35s .55s ease both; }
+      .boot-trail .trail-dot.d2 { animation: bootDot .35s .72s ease both; }
+      .boot-trail .trail-dot.d3 { animation: bootDot .35s .88s ease both; }
+      .boot-trail .trail-dot.core { fill: #2563eb; stroke: #2563eb; }
+
+      .boot-name {
+        margin-top: 6px;
+        font: 700 24px/1.2 system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        color: #1d2129;
+        letter-spacing: .28em;
+        text-indent: .28em; /* 视觉居中：补偿字间距 */
+        animation: bootType .7s .35s cubic-bezier(.16,1,.3,1) both;
+      }
+      .boot-sub {
+        margin-top: 6px;
+        font: 400 12px/1.4 system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        color: #86909c;
+        letter-spacing: .22em;
+        text-indent: .22em;
+        animation: bootType .65s .5s cubic-bezier(.16,1,.3,1) both;
+      }
+
+      @keyframes bootHalo {
+        from { opacity: 0; transform: scale(.72); }
+        60%  { opacity: 1; transform: scale(1.06); }
+        to   { opacity: .85; transform: scale(1); }
+      }
+      @keyframes bootLogo {
+        from { opacity: 0; transform: scale(.88) translateY(10px); }
+        to   { opacity: 1; transform: scale(1) translateY(0); }
+      }
+      @keyframes bootShine {
+        from { transform: translateX(-120%); }
+        to   { transform: translateX(120%); }
+      }
+      @keyframes bootDraw {
+        to { stroke-dashoffset: 0; }
+      }
+      @keyframes bootDot {
+        from { opacity: 0; transform: scale(.4); }
+        to   { opacity: 1; transform: scale(1); }
+      }
+      @keyframes bootType {
+        from { opacity: 0; letter-spacing: .42em; filter: blur(2px); }
+        to   { opacity: 1; letter-spacing: .28em; filter: blur(0); }
+      }
+      .boot-sub { animation-name: bootTypeSub; }
+      @keyframes bootTypeSub {
+        from { opacity: 0; letter-spacing: .36em; }
+        to   { opacity: 1; letter-spacing: .22em; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #boot-splash .boot-halo,
+        #boot-splash .boot-logo-wrap,
+        #boot-splash .boot-logo-wrap::after,
+        #boot-splash .boot-name,
+        #boot-splash .boot-sub,
+        #boot-splash .boot-trail .trail-path,
+        #boot-splash .boot-trail .trail-dot {
+          animation: none !important;
+        }
+        #boot-splash .boot-trail .trail-path { stroke-dashoffset: 0; }
+        #boot-splash .boot-trail .trail-dot { opacity: 1; }
+        #boot-splash .boot-logo-wrap::after { display: none; }
+      }
+    </style>
   </head>
   <body>
+    <div id="boot-splash" aria-hidden="true">
+      <div class="boot-stage">
+        <div class="boot-halo"></div>
+        <div class="boot-logo-wrap">
+          <img class="boot-logo" src="/static/daymark-icon.png" alt="" />
+        </div>
+        <svg class="boot-trail" viewBox="0 0 168 36" aria-hidden="true">
+          <defs>
+            <linearGradient id="trailGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#93c5fd" />
+              <stop offset="55%" stop-color="#5b8def" />
+              <stop offset="100%" stop-color="#7c5cfc" />
+            </linearGradient>
+          </defs>
+          <path
+            class="trail-path"
+            d="M12 28 C 36 28, 48 10, 78 14 S 120 22, 156 8"
+          />
+          <circle class="trail-dot d1" cx="12" cy="28" r="3.2" />
+          <circle class="trail-dot d2" cx="78" cy="14" r="3.6" />
+          <circle class="trail-dot d3 core" cx="156" cy="8" r="4" />
+        </svg>
+        <div class="boot-name">日迹</div>
+        <div class="boot-sub">DAYMARK</div>
+      </div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

@@ -11,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import traceback
 
 from .checker import check, parse_headers, split_host_port
 from .storage import now_ms
@@ -68,6 +69,8 @@ class Api:
             ("POST", re.compile(r"^/api/test$"), self.test_check),
             ("GET", re.compile(r"^/api/settings$"), self.get_settings),
             ("POST", re.compile(r"^/api/settings$"), self.save_settings),
+            ("POST", re.compile(r"^/api/profile/avatar$"), self.upload_avatar),
+            ("DELETE", re.compile(r"^/api/profile/avatar$"), self.delete_avatar),
             ("POST", re.compile(r"^/api/notify/test$"), self.notify_test),
             ("GET", re.compile(r"^/api/report/entries$"), self.report_entries),
             ("GET", re.compile(r"^/api/report/authors$"), self.report_authors),
@@ -110,9 +113,10 @@ class Api:
             ("DELETE", re.compile(r"^/api/todos/(\d+)$"), self.todo_delete),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
-        self.hotkey_listener = None  # 桌面模式注入，保存设置后热重载热键
-        self.clipboard_hotkey_listener = None  # 剪贴板历史热键（桌面模式注入）
-        self.todo_hotkey_listener = None  # 待办热键（桌面模式注入）
+        self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载
+        self.hotkey_listener = None  # 兼容旧注入方式
+        self.clipboard_hotkey_listener = None
+        self.todo_hotkey_listener = None
         self.restart_callback = None  # 桌面模式注入，支持自动重启
         self.app_exit_callback = None  # 桌面模式注入，升级时优雅退出
         self._update_state = {"status": "idle", "percent": 0,
@@ -266,7 +270,7 @@ class Api:
 
     def seed(self, match, query, body):
         samples = [
-            {"name": "Vigil 服务自身 (TCP)", "type": "tcp", "notify": True,
+            {"name": "日迹 服务自身 (TCP)", "type": "tcp", "notify": True,
              "target": f"127.0.0.1:{self.self_port or 8686}", "config": {"interval": 30}},
             {"name": "百度首页", "type": "http", "notify": True,
              "target": "https://www.baidu.com", "config": {"interval": 60}},
@@ -357,7 +361,10 @@ class Api:
         if mail.get("password"):
             mail["has_password"] = True
             mail["password"] = ""
-        report = reports_mod.report_settings(self.storage)
+        report = dict(reports_mod.report_settings(self.storage) or {})
+        if "hotkey_enabled" not in report:
+            report["hotkey_enabled"] = True
+        report.setdefault("hotkey", "ctrl+alt+d")
         llm = dict(report.get("llm") or {})
         if llm.get("api_key"):
             llm["has_key"] = True
@@ -365,12 +372,15 @@ class Api:
         from . import autostart
         clip_cfg = self.storage.get_setting("clipboard", {}) or {}
         todo_cfg = self.storage.get_setting("todo", {}) or {}
+        app_cfg = self.storage.get_setting("app", {}) or {}
+        profile = dict(self.storage.get_setting("profile", {}) or {})
+        profile["avatar_url"] = self._avatar_url(profile)
         return 200, {
             "notify": notify,
             "retention_days": self.storage.get_setting("retention_days", 30),
             "ui_password_set": bool(self.storage.get_setting("ui_password_hash")),
             "report": {**report, "llm": llm},
-            "profile": self.storage.get_setting("profile", {}) or {},
+            "profile": profile,
             "autostart": {"enabled": autostart.is_enabled(),
                           "supported": autostart.supported()},
             "clipboard": {
@@ -382,6 +392,10 @@ class Api:
             "todo": {
                 "hotkey_enabled": bool(todo_cfg.get("hotkey_enabled", True)),
                 "hotkey": str(todo_cfg.get("hotkey") or "ctrl+alt+t"),
+            },
+            "app": {
+                "hotkey_enabled": bool(app_cfg.get("hotkey_enabled", True)),
+                "hotkey": str(app_cfg.get("hotkey") or "ctrl+alt+h"),
             },
         }
 
@@ -429,6 +443,7 @@ class Api:
         self._save_report_settings(body.get("report"))
         self._save_clipboard_settings(body.get("clipboard"))
         self._save_todo_settings(body.get("todo"))
+        self._save_app_settings(body.get("app"))
         if "autostart" in body:
             from . import autostart
             if autostart.supported():
@@ -438,13 +453,170 @@ class Api:
             name = str(body["profile"].get("name") or "").strip()[:30]
             profile["name"] = name
             self.storage.set_setting("profile", profile)
-        if self.hotkey_listener:
-            self.hotkey_listener.reload()
-        if self.clipboard_hotkey_listener:
-            self.clipboard_hotkey_listener.reload()
-        if self.todo_hotkey_listener:
-            self.todo_hotkey_listener.reload()
+        self._reload_hotkey_listeners()
         return 200, {"ok": True}
+
+    def _save_app_settings(self, a_in):
+        """主面板呼出等应用级热键（存 settings.app）。"""
+        if not isinstance(a_in, dict):
+            return
+        old = self.storage.get_setting("app", {}) or {}
+        new = dict(old)
+        if "hotkey_enabled" in a_in:
+            new["hotkey_enabled"] = bool(a_in["hotkey_enabled"])
+        if "hotkey" in a_in:
+            from .hotkey import valid_combo
+            combo = str(a_in["hotkey"] or "").strip().lower()
+            if combo:
+                if not valid_combo(combo):
+                    raise ApiError(400, f"无效热键：{combo}")
+                new["hotkey"] = combo
+        self.storage.set_setting("app", new)
+
+    def _reload_hotkey_listeners(self):
+        seen = set()
+        for listener in list(self.hotkey_listeners or []) + [
+            self.hotkey_listener, self.clipboard_hotkey_listener, self.todo_hotkey_listener
+        ]:
+            if not listener or id(listener) in seen:
+                continue
+            seen.add(id(listener))
+            try:
+                listener.reload()
+            except Exception:
+                traceback.print_exc()
+
+    # ---------- 头像 ----------
+
+    AVATAR_NAMES = ("avatar.png", "avatar.webp", "avatar.jpg", "avatar.jpeg")
+    AVATAR_LARGE_SRC = 200 * 1024
+    AVATAR_LARGE_PNG = 60 * 1024
+    AVATAR_WEBP_Q = 82
+
+    def _avatar_dir(self) -> str:
+        base = os.path.dirname(os.path.abspath(self.storage.path))
+        if base == ":memory:" or not base:
+            base = os.path.join(os.path.expanduser("~"), ".daymark")
+        path = os.path.join(base, "avatars")
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def avatar_file_path(self, profile: dict = None) -> str:
+        if profile is None:
+            profile = self.storage.get_setting("profile", {}) or {}
+        name = str(profile.get("avatar") or "avatar.png")
+        if name not in self.AVATAR_NAMES:
+            name = "avatar.png"
+        return os.path.join(self._avatar_dir(), name)
+
+    def _avatar_url(self, profile: dict) -> str:
+        profile = profile or {}
+        if not profile.get("avatar"):
+            return ""
+        rev = profile.get("avatar_rev") or 0
+        return f"/api/profile/avatar.png?v={rev}"
+
+    @classmethod
+    def _process_avatar_bytes(cls, data: bytes) -> tuple:
+        import io
+        try:
+            from PIL import Image
+        except ImportError:
+            return data, "png"
+        try:
+            im = Image.open(io.BytesIO(data))
+            im = im.convert("RGBA")
+            side = min(im.size)
+            left = (im.width - side) // 2
+            top = (im.height - side) // 2
+            im = im.crop((left, top, left + side, top + side))
+            im = im.resize((256, 256), Image.LANCZOS)
+            png_buf = io.BytesIO()
+            im.save(png_buf, format="PNG")
+            png_data = png_buf.getvalue()
+            need_webp = (
+                len(data) > cls.AVATAR_LARGE_SRC
+                or len(png_data) > cls.AVATAR_LARGE_PNG
+            )
+            if need_webp:
+                try:
+                    if im.mode == "RGBA":
+                        flat = Image.new("RGB", im.size, (255, 255, 255))
+                        flat.paste(im, mask=im.split()[-1])
+                        save_im = flat
+                    else:
+                        save_im = im.convert("RGB")
+                    webp_buf = io.BytesIO()
+                    save_im.save(webp_buf, format="WEBP",
+                                 quality=cls.AVATAR_WEBP_Q, method=6)
+                    webp_data = webp_buf.getvalue()
+                    if webp_data and len(webp_data) < len(png_data):
+                        return webp_data, "webp"
+                except Exception:
+                    pass
+            return png_data, "png"
+        except Exception:
+            return data, "png"
+
+    def _decode_avatar_image(self, raw: str) -> tuple:
+        import base64
+        s = (raw or "").strip()
+        if not s:
+            raise ApiError(400, "请选择头像图片")
+        if "," in s and s.lower().startswith("data:"):
+            s = s.split(",", 1)[1]
+        s = "".join(s.split())
+        try:
+            data = base64.b64decode(s, validate=False)
+        except Exception:
+            raise ApiError(400, "图片数据不是合法的 Base64")
+        if len(data) < 8:
+            raise ApiError(400, "图片数据无效")
+        if len(data) > 20_000_000:
+            raise ApiError(400, "图片过大，请选择 20MB 以内的图片")
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            pass
+        elif data[:3] == b"\xff\xd8\xff":
+            pass
+        elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            pass
+        elif data[:6] in (b"GIF87a", b"GIF89a"):
+            pass
+        else:
+            raise ApiError(400, "仅支持 PNG / JPEG / WebP / GIF 头像")
+        return self._process_avatar_bytes(data)
+
+    def _clear_avatar_files(self):
+        for name in self.AVATAR_NAMES:
+            try:
+                os.remove(os.path.join(self._avatar_dir(), name))
+            except OSError:
+                pass
+
+    def upload_avatar(self, match, query, body):
+        data, ext = self._decode_avatar_image(body.get("image") or body.get("data") or "")
+        self._clear_avatar_files()
+        filename = f"avatar.{ext}"
+        path = os.path.join(self._avatar_dir(), filename)
+        with open(path, "wb") as f:
+            f.write(data)
+        profile = self.storage.get_setting("profile", {}) or {}
+        profile["avatar"] = filename
+        profile["avatar_rev"] = now_ms()
+        profile["avatar_bytes"] = len(data)
+        self.storage.set_setting("profile", profile)
+        profile["avatar_url"] = self._avatar_url(profile)
+        return 200, {"ok": True, "format": ext, "bytes": len(data), "profile": profile}
+
+    def delete_avatar(self, match, query, body):
+        profile = self.storage.get_setting("profile", {}) or {}
+        profile.pop("avatar", None)
+        profile.pop("avatar_rev", None)
+        profile.pop("avatar_bytes", None)
+        self.storage.set_setting("profile", profile)
+        self._clear_avatar_files()
+        profile["avatar_url"] = ""
+        return 200, {"ok": True, "profile": profile}
 
     def _save_report_settings(self, r_in):
         from . import reports as reports_mod
@@ -537,7 +709,7 @@ class Api:
     # ---------- 通知测试 / 登录 ----------
 
     def notify_test(self, match, query, body):
-        mon = {"id": 0, "name": "Vigil 测试通知", "type": "http", "target": "-",
+        mon = {"id": 0, "name": "日迹 测试通知", "type": "http", "target": "-",
                "config": {}, "notify": True, "active": True}
         results = self.notifier.dispatch(mon, "test", "这是一条测试通知。收到它说明该渠道配置正确。", None)
         return 200, {"results": results}
@@ -609,6 +781,7 @@ class Api:
                 raise ApiError(404, "项目不存在")
         eid = self.storage.add_report_entry(
             day=day, content=content[:2000], source="manual",
+            project_id=pid,
             title=str(body.get("title") or "").strip()[:100],
             tags=",".join(t.strip() for t in (body.get("tags") or []) if str(t).strip())[:200])
         return 200, {"entry": self.storage.get_report_entry(eid)}
@@ -729,7 +902,10 @@ class Api:
         if kind not in ("daily", "weekly"):
             raise ApiError(400, "kind 必须是 daily/weekly")
         period = self._day_of(None, body, key="period")
-        res = reports_mod.generate(self.storage, kind, period)
+        use_llm = body.get("use_llm", None)
+        if use_llm is not None:
+            use_llm = bool(use_llm)
+        res = reports_mod.generate(self.storage, kind, period, use_llm=use_llm)
         return 200, {"kind": kind, "period": period, **res}
 
     def report_send(self, match, query, body):
@@ -743,7 +919,7 @@ class Api:
             reports_mod.generate(self.storage, kind, period)
             rep = self.storage.get_report(kind, period)
         title = "工作日报" if kind == "daily" else "工作周报"
-        subject = f"【Vigil {title}】{period}"
+        subject = f"【日迹 {title}】{period}"
         result = self.notifier.send_custom(
             subject, rep["content_md"],
             reports_mod.report_email_html(kind, rep["content_md"]))
