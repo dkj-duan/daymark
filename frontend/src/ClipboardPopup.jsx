@@ -6,8 +6,21 @@ import {
 } from '@ant-design/icons';
 import BrandMark from './BrandMark.jsx';
 import TodoStrip from './TodoStrip.jsx';
+import { useInfiniteScroll } from './hooks.js';
 
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
+
+/* 首屏只取一页，滚到列表底部再续拉 */
+const PAGE = 50;
+
+/* 与主页面同一套类型枚举；value 空串表示「全部」 */
+const KIND_FILTERS = [
+  { value: '', label: '全部' },
+  { value: 'text', label: '文本' },
+  { value: 'image', label: '图片' },
+  { value: 'files', label: '文件' },
+  { value: 'video', label: '视频' },
+];
 
 function timeText(ms) {
   const d = new Date(ms || 0);
@@ -35,14 +48,17 @@ function closeWin() {
   }
 }
 
-async function loadItems(q) {
+async function loadItems(q, kind, page) {
+  const offset = (page - 1) * PAGE;
   // 桌面小窗优先走 pywebview（免鉴权）；浏览器里降级 fetch
   if (window.pywebview?.api?.list_clipboard) {
-    const r = await window.pywebview.api.list_clipboard(q || '', '', 80);
+    const r = await window.pywebview.api.list_clipboard(q || '', kind || '', PAGE, offset);
     return (r && r.items) || [];
   }
-  const kw = encodeURIComponent(q || '');
-  const res = await fetch(`/api/clipboard/list?page=1&page_size=80${kw ? `&q=${kw}` : ''}`);
+  const params = new URLSearchParams({ page: String(page), page_size: String(PAGE) });
+  if (q) params.set('q', q);
+  if (kind) params.set('kind', kind);
+  const res = await fetch(`/api/clipboard/list?${params.toString()}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()).items || [];
 }
@@ -64,20 +80,53 @@ async function copyBack(id) {
 export default function ClipboardPopup() {
   const { message } = AntApp.useApp();
   const [q, setQ] = useState('');
+  const [kind, setKind] = useState('');
   const [items, setItems] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const inputRef = useRef(null);
+  const listRef = useRef(null);
+  const pageRef = useRef(1);
+  const reqRef = useRef(0);
 
-  const load = useCallback(async (kw) => {
+  const load = useCallback(async (kw, k) => {
+    const rid = ++reqRef.current;
+    pageRef.current = 1;
+    setLoadingMore(false);
     try {
-      setItems(await loadItems(kw));
+      const list = await loadItems(kw, k, 1);
+      if (rid !== reqRef.current) return; // 打字/切筛选产生的过期响应直接丢弃
+      setItems(list);
+      setHasMore(list.length === PAGE);
     } catch (e) {
+      if (rid !== reqRef.current) return;
       setItems([]);
+      setHasMore(false);
       message.error(e.message || '读取剪贴板历史失败');
     }
   }, [message]);
 
-  useEffect(() => { load(q.trim()); }, [q, load]);
+  useEffect(() => { load(q.trim(), kind); }, [q, kind, load]);
+
+  const loadMore = useCallback(async () => {
+    const rid = ++reqRef.current;
+    const page = pageRef.current + 1;
+    setLoadingMore(true);
+    try {
+      const list = await loadItems(q.trim(), kind, page);
+      if (rid !== reqRef.current) return;
+      pageRef.current = page;
+      setItems((prev) => [...(prev || []), ...list]);
+      setHasMore(list.length === PAGE);
+    } catch (e) {
+      if (rid === reqRef.current) message.error(e.message || '加载更多失败');
+    } finally {
+      if (rid === reqRef.current) setLoadingMore(false);
+    }
+  }, [q, kind, message]);
+
+  useInfiniteScroll(listRef, { onLoadMore: loadMore, hasMore, loading: loadingMore });
 
   useEffect(() => {
     const focus = () => inputRef.current?.focus?.();
@@ -103,8 +152,8 @@ export default function ClipboardPopup() {
     setCopiedId(it.id);
     try {
       await copyBack(it.id);
-      message.success('已复制，可直接粘贴');
-      setTimeout(closeWin, 300);
+      // 写回已成功，立刻关窗（关窗本身就是反馈），不为动画多等一帧
+      closeWin();
     } catch (e) {
       message.error(e.message || '复制失败');
       setCopiedId(null);
@@ -136,14 +185,30 @@ export default function ClipboardPopup() {
           />
         </div>
 
-        <main className="cb-list">
+        <div className="cb-filters" aria-label="按类型筛选">
+          {KIND_FILTERS.map((f) => (
+            <button
+              key={f.value || 'all'}
+              type="button"
+              aria-pressed={kind === f.value}
+              className={`cb-filter${f.value ? ` cb-filter-${f.value}` : ''}${kind === f.value ? ' active' : ''}`}
+              onClick={() => setKind(f.value)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        <main className="cb-list" ref={listRef}>
           {items === null ? (
             <Spin style={{ display: 'block', margin: '36px auto' }} size="small" />
           ) : items.length === 0 ? (
             <Empty
               imageStyle={{ height: 60 }}
               style={{ padding: '32px 0' }}
-              description={q ? '没有匹配的记录' : '还没有记录：复制任意内容都会出现在这里'}
+              description={q || kind
+                ? '没有匹配的记录'
+                : '还没有记录：复制任意内容都会出现在这里'}
             />
           ) : items.map((it) => (
             <button
@@ -179,6 +244,7 @@ export default function ClipboardPopup() {
               </span>
             </button>
           ))}
+          {loadingMore && <div className="cb-more">加载中…</div>}
         </main>
 
         <footer className="cb-footer">

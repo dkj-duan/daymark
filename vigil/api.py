@@ -1228,7 +1228,8 @@ class Api:
         from .clipboard import data_dir_of, write_to_clipboard
         if not write_to_clipboard(item, data_dir_of(self.storage)):
             raise ApiError(500, "写入剪贴板失败（剪贴板可能被其他程序占用）")
-        return 200, {"ok": True}
+        # 写回时监听被抑制，不会自动刷新位置，这里显式把该条刷到最新
+        return 200, {"ok": True, "created_at": self.storage.touch_clipboard_item(item["id"])}
 
     def clipboard_pin(self, match, query, body):
         cid = int(match.group(1))

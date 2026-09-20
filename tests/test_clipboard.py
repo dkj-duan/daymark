@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -32,13 +33,34 @@ class ClipboardStorageTest(unittest.TestCase):
         self.assertEqual(it["content"], "你好，剪贴板")
         self.assertFalse(it["pinned"])
 
-    def test_dedup_refreshes_latest(self):
-        h = content_hash("text", "same")
-        first = self.st.add_clipboard_item("text", "same", hash=h)
-        second = self.st.add_clipboard_item("text", "same", hash=h)
-        self.assertIsNone(second)  # 相邻重复：只刷新时间戳，不新增
-        self.assertEqual(self.st.count_clipboard_items(), 1)
-        self.assertIsNotNone(first)
+    def test_recopy_moves_existing_to_top(self):
+        """重复复制同一内容不再新增，而是把原条目刷回第一位（含非相邻重复）。"""
+        h_a = content_hash("text", "A")
+        a = self.st.add_clipboard_item("text", "A", hash=h_a)
+        time.sleep(0.002)
+        b = self.st.add_clipboard_item("text", "B", hash=content_hash("text", "B"))
+        time.sleep(0.002)
+        self.assertIsNone(self.st.add_clipboard_item("text", "A", hash=h_a))
+        self.assertEqual(self.st.count_clipboard_items(), 2)
+        self.assertEqual([r["id"] for r in self.st.clipboard_items()], [a, b])
+
+    def test_touch_refreshes_timestamp(self):
+        first = self.st.add_clipboard_item("text", "first")
+        time.sleep(0.002)
+        self.st.add_clipboard_item("text", "second")
+        time.sleep(0.002)
+        t = self.st.touch_clipboard_item(first)
+        rows = self.st.clipboard_items()
+        self.assertEqual(rows[0]["id"], first)
+        self.assertEqual(rows[0]["created_at"], t)
+
+    def test_pinned_stays_above_recopied(self):
+        """置顶是用户显式收藏，重新复制不把它挤下去。"""
+        pin = self.st.add_clipboard_item("text", "pinned")
+        self.st.set_clipboard_pinned(pin, True)
+        other = self.st.add_clipboard_item("text", "other")
+        self.st.touch_clipboard_item(other)
+        self.assertEqual([r["id"] for r in self.st.clipboard_items()], [pin, other])
 
     def test_list_order_and_filter(self):
         self.st.add_clipboard_item("text", "apple")

@@ -12,6 +12,10 @@ import { useInfiniteScroll, debounce } from '../hooks.js';
 const PAGE_SIZE = 50;
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 
+/* 与后端 ORDER BY 保持一致：置顶在前，其余按最近复制时间倒序 */
+const sortItems = (list) => [...list].sort(
+  (a, b) => (b.pinned - a.pinned) || (b.created_at - a.created_at) || (b.id - a.id));
+
 function timeText(ms) {
   const d = new Date(ms || 0);
   const now = new Date();
@@ -224,7 +228,10 @@ export default function ClipboardPage({ initialQ = '' }) {
 
   const copyItem = async (it) => {
     try {
-      await api('POST', `/api/clipboard/${it.id}/copy`, {});
+      const d = await api('POST', `/api/clipboard/${it.id}/copy`, {});
+      // 后端已把该条刷成最新，本地同步重排，省得手动刷新才能看到它回到第一位
+      setItems((prev) => sortItems((prev || []).map(
+        (x) => (x.id === it.id ? { ...x, created_at: d.created_at || Date.now() } : x))));
       message.success('已复制，可直接粘贴');
     } catch (e) {
       // 服务端写剪贴板不可用（非 Windows）时，文本降级浏览器 API
@@ -242,9 +249,8 @@ export default function ClipboardPage({ initialQ = '' }) {
   const pinItem = async (it) => {
     try {
       const d = await api('POST', `/api/clipboard/${it.id}/pin`, { pinned: !it.pinned });
-      setItems((prev) => (prev || [])
-        .map((x) => (x.id === it.id ? { ...x, pinned: !!d.pinned } : x))
-        .sort((a, b) => (b.pinned - a.pinned) || (b.created_at - a.created_at) || (b.id - a.id)));
+      setItems((prev) => sortItems((prev || []).map(
+        (x) => (x.id === it.id ? { ...x, pinned: !!d.pinned } : x))));
       message.success(d.pinned ? '已置顶（不会被自动清理）' : '已取消置顶');
     } catch (e) {
       message.error(e.message || '操作失败');

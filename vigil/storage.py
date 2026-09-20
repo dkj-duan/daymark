@@ -92,13 +92,13 @@ CREATE TABLE IF NOT EXISTS reports (
 
 CREATE TABLE IF NOT EXISTS clipboard_items (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind         TEXT NOT NULL,              -- text / image / files
+    kind         TEXT NOT NULL,              -- text / image / files / video
     content      TEXT NOT NULL DEFAULT '',   -- text: 文本内容；files: JSON 路径数组
     file         TEXT NOT NULL DEFAULT '',   -- image: 数据目录下 PNG 的相对路径
     text_preview TEXT NOT NULL DEFAULT '',   -- files: 文件名列表（展示/搜索用）
     size         INTEGER NOT NULL DEFAULT 0, -- 字节数（文本按 UTF-8 计）
     pinned       INTEGER NOT NULL DEFAULT 0, -- 置顶收藏不参与过期清理
-    hash         TEXT NOT NULL DEFAULT '',   -- 内容指纹（与最近一条去重）
+    hash         TEXT NOT NULL DEFAULT '',   -- 内容指纹（命中历史记录则把该条刷回最前）
     created_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_clip_time ON clipboard_items (created_at);
@@ -720,18 +720,17 @@ class Storage:
 
     def add_clipboard_item(self, kind: str, content: str, file: str = "",
                            text_preview: str = "", size: int = 0, hash: str = ""):
-        """插入剪贴板条目；hash 与最近一条相同则只刷新时间戳（去重），返回 None。"""
+        """插入剪贴板条目；hash 命中历史记录时不新增，只把该条刷回最前，返回 None。"""
         t = now_ms()
         with self._lock:
             if hash:
                 row = self._db.execute(
-                    "SELECT hash FROM clipboard_items "
-                    "ORDER BY created_at DESC, id DESC LIMIT 1").fetchone()
-                if row and row["hash"] == hash:
+                    "SELECT id FROM clipboard_items WHERE hash = ? "
+                    "ORDER BY created_at DESC, id DESC LIMIT 1", (hash,)).fetchone()
+                if row:
                     self._db.execute(
-                        "UPDATE clipboard_items SET created_at = ? "
-                        "WHERE id = (SELECT id FROM clipboard_items "
-                        "ORDER BY created_at DESC, id DESC LIMIT 1)", (t,))
+                        "UPDATE clipboard_items SET created_at = ? WHERE id = ?",
+                        (t, row["id"]))
                     self._db.commit()
                     return None
             cur = self._db.execute(
@@ -740,6 +739,15 @@ class Storage:
                 (kind, content, file, text_preview, size, hash, t))
             self._db.commit()
             return cur.lastrowid
+
+    def touch_clipboard_item(self, cid: int) -> int:
+        """把已有条目刷到最新（点击历史条目重新复制后调用），返回新的时间戳。"""
+        t = now_ms()
+        with self._lock:
+            self._db.execute("UPDATE clipboard_items SET created_at = ? WHERE id = ?",
+                             (t, cid))
+            self._db.commit()
+        return t
 
     def _clipboard_row(self, row) -> dict:
         return {

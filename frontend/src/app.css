@@ -319,6 +319,9 @@ html[data-theme="dark"] .hotkey-row {
 
 /* ---------- 顶栏 ---------- */
 .topbar {
+  /* fadeIn 动画会让顶栏成为层叠上下文，不显式抬 z-index 的话
+     搜索/通知下拉会被内容区里 z-index:1 的卡片盖住 */
+  position: relative; z-index: 70;
   display: flex; align-items: center; gap: 14px;
   padding: 14px 26px 4px;
   animation: fadeIn .4s var(--ease) both;
@@ -2666,29 +2669,12 @@ html[data-theme="dark"] .ports-row-btn.active {
 .todo-row:nth-child(5) { animation-delay: .15s; }
 .todo-row:nth-child(n+6) { animation-delay: .18s; }
 
-/* ---------- 剪贴板列表行 ---------- */
+/* ---------- 剪贴板列表行（效率工具：不做入场动画） ---------- */
 .clip-row {
-  animation: fadeUp .26s var(--ease) both;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
-              transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
-.clip-row:nth-child(1) { animation-delay: .03s; }
-.clip-row:nth-child(2) { animation-delay: .06s; }
-.clip-row:nth-child(3) { animation-delay: .09s; }
-.clip-row:nth-child(4) { animation-delay: .12s; }
-.clip-row:nth-child(5) { animation-delay: .15s; }
-.clip-row:nth-child(n+6) { animation-delay: .18s; }
 .clip-row:hover {
-  transform: translateY(-1px);
   box-shadow: var(--shadow-1);
-}
-.clip-row.copied {
-  animation: copiedFlash 0.45s var(--ease);
-}
-@keyframes copiedFlash {
-  0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, .28); }
-  40% { box-shadow: 0 0 0 4px rgba(37, 99, 235, .14); }
-  100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
 }
 
 /* ---------- 端口行 ---------- */

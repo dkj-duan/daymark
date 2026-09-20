@@ -470,12 +470,13 @@ def _make_js_api_class(storage, api_holder=None):
         def close_quick(self):
             _JsApi._close_feature("quick")
 
-        def list_clipboard(self, q="", kind="", limit=60):
+        def list_clipboard(self, q="", kind="", limit=60, offset=0):
             """小窗读历史（免鉴权，本地进程直读）。"""
             limit = max(1, min(int(limit or 60), 200))
+            offset = max(0, int(offset or 0))
             items = storage.clipboard_items(
                 kind=(kind or "").strip() or None,
-                q=(q or "").strip() or None, limit=limit)
+                q=(q or "").strip() or None, limit=limit, offset=offset)
             return {"items": items}
 
         def copy_clipboard_item(self, cid):
@@ -488,6 +489,9 @@ def _make_js_api_class(storage, api_holder=None):
             if not item:
                 return {"ok": False, "error": "条目不存在或已被清理"}
             ok = write_to_clipboard(item, data_dir_of(storage))
+            if ok:
+                # 写回时监听被抑制，这里显式把该条刷到最新
+                storage.touch_clipboard_item(item["id"])
             return {"ok": bool(ok), "error": "" if ok else "剪贴板被占用，请重试"}
 
         def close_clipboard(self):
