@@ -4,7 +4,7 @@ import {
   Segmented, Select, Tooltip,
 } from 'antd';
 import {
-  CheckSquareOutlined, ClearOutlined, ClockCircleOutlined, DeleteOutlined,
+  CheckOutlined, CheckSquareOutlined, ClearOutlined, ClockCircleOutlined, DeleteOutlined,
   EditOutlined, PlusOutlined, PushpinFilled, PushpinOutlined,
   ReloadOutlined, RightOutlined, SearchOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -82,12 +82,15 @@ function TodoRow({ it, now, expanded, onToggleExpand, onToggle, onPin, onDelete,
   return (
     <div className={`todo-row${it.pinned ? ' pinned' : ''}${it.done ? ' done' : ''}`}>
       <div className="todo-row-main">
-        <Checkbox
-          className="todo-check"
-          checked={!!it.done}
+        <button
+          type="button"
+          className="todo-check-btn"
+          aria-label={it.done ? '标记未完成' : '标记完成'}
           disabled={busy}
-          onChange={() => onToggle(it)}
-        />
+          onClick={() => onToggle(it)}
+        >
+          {it.done && <CheckOutlined />}
+        </button>
         <div className="todo-row-body" onClick={() => onToggleExpand(it.id)} title="点击展开子任务">
           <div className="todo-title-line">
             <span className={`todo-title${it.done ? ' done' : ''}`}>{it.title}</span>
@@ -542,6 +545,44 @@ export default function TodoPage({ initialQ = '' }) {
     }
   };
 
+  const [quickInput, setQuickInput] = useState('');
+  const [quickSaving, setQuickSaving] = useState(false);
+  const quickAdd = async () => {
+    const v = quickInput.trim();
+    if (!v) return;
+    setQuickSaving(true);
+    try {
+      await api('POST', '/api/todos', { title: v });
+      setQuickInput('');
+      message.success('已添加');
+      load();
+    } catch (e) {
+      message.error(e.message || '添加失败');
+    }
+    setQuickSaving(false);
+  };
+
+  // 列表分组：全部/今天视图下按 逾期→今天→即将到来 分组展示
+  const groups = useMemo(() => {
+    if (view === 'done') return [{ key: 'done', label: '已完成', items: items || [] }];
+    if (!items) return [];
+    const dayStart = dayjs().startOf('day').valueOf();
+    const dayEnd = dayjs().add(1, 'day').startOf('day').valueOf();
+    const out = [];
+    const push = (key, label, cls, items2) => {
+      if (items2.length) out.push({ key, label, cls, items: items2 });
+    };
+    if (view === 'upcoming') {
+      push('upcoming', '即将到来', '', items);
+      return out;
+    }
+    push('overdue', '已逾期', 'overdue', items.filter((t) => t.due_at && t.due_at < dayStart));
+    push('today', '今天', 'today', items.filter(
+      (t) => t.due_at && t.due_at >= dayStart && t.due_at < dayEnd));
+    push('upcoming', '稍后 / 无日期', '', items.filter((t) => !t.due_at || t.due_at >= dayEnd));
+    return out;
+  }, [items, view]);
+
   const clearDone = () => {
     modal.confirm({
       title: '清除全部已完成待办？',
@@ -613,6 +654,26 @@ export default function TodoPage({ initialQ = '' }) {
       </header>
 
       <div className="clip-body card">
+        <div className="todo-quickadd">
+          <PlusOutlined className="tqa-ico" />
+          <input
+            value={quickInput}
+            maxLength={200}
+            placeholder="添加待办，回车确认…"
+            onChange={(e) => setQuickInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') quickAdd(); }}
+          />
+          <Button
+            type="primary"
+            size="small"
+            disabled={!quickInput.trim()}
+            loading={quickSaving}
+            onClick={quickAdd}
+          >
+            添加
+          </Button>
+        </div>
+
         <div className="clip-toolbar">
           <Input
             allowClear
@@ -645,7 +706,7 @@ export default function TodoPage({ initialQ = '' }) {
         </div>
 
         <div className="todo-list" ref={listRef}>
-          {items.length === 0 ? (
+          {groups.length === 0 ? (
             <Empty
               style={{ padding: '56px 0' }}
               imageStyle={{ height: 72 }}
@@ -653,29 +714,37 @@ export default function TodoPage({ initialQ = '' }) {
                 ? '没有匹配的待办'
                 : view === 'done'
                   ? '还没有已完成的待办'
-                  : 'great！没有待办。点右上角「新建待办」记一件要做的事。'}
+                  : 'great！没有待办。在上方输入框快速记一件要做的事。'}
             />
-          ) : items.map((it) => (
-            <TodoRow
-              key={it.id}
-              it={it}
-              now={now}
-              busy={busy}
-              expanded={expanded}
-              onToggleExpand={(id) => setExpanded((prev) => {
-                const next = new Set(prev);
-                if (next.has(id)) next.delete(id);
-                else next.add(id);
-                return next;
-              })}
-              onToggle={toggleItem}
-              onPin={pinItem}
-              onDelete={deleteItem}
-              onEdit={(t) => { setEditing(t); setModalOpen(true); }}
-              onSubToggle={onSubToggle}
-              onSubAdd={onSubAdd}
-              onSubDelete={onSubDelete}
-            />
+          ) : groups.map((g) => (
+            <div key={g.key} className="todo-group">
+              <div className={`todo-group-head${g.cls ? ` is-${g.cls}` : ''}`}>
+                <span>{g.label}</span>
+                <b>{g.items.length}</b>
+              </div>
+              {g.items.map((it) => (
+                <TodoRow
+                  key={it.id}
+                  it={it}
+                  now={now}
+                  busy={busy}
+                  expanded={expanded}
+                  onToggleExpand={(id) => setExpanded((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    return next;
+                  })}
+                  onToggle={toggleItem}
+                  onPin={pinItem}
+                  onDelete={deleteItem}
+                  onEdit={(t) => { setEditing(t); setModalOpen(true); }}
+                  onSubToggle={onSubToggle}
+                  onSubAdd={onSubAdd}
+                  onSubDelete={onSubDelete}
+                />
+              ))}
+            </div>
           ))}
           {hasMore && !loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">下拉加载更多…</span></div>}
           {loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">加载中…</span></div>}

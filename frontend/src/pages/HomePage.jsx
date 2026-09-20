@@ -2,15 +2,14 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { App as AntApp, Button } from 'antd';
 import {
   CalendarOutlined, CheckSquareOutlined, FileTextOutlined,
-  GlobalOutlined, GithubOutlined, RightOutlined, SendOutlined,
-  SnippetsOutlined, AlertOutlined, PauseOutlined,
+  GlobalOutlined, GithubOutlined, SendOutlined,
+  AlertOutlined, PauseOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../api.js';
 import { fmtAgo, fmtLatency, STATE_TEXT } from '../util.js';
 import { PageLoading, PageError, FreshAt } from '../ui.jsx';
-import ReportPreviewModal from '../ReportPreviewModal.jsx';
 
 dayjs.extend(isoWeek);
 
@@ -37,21 +36,28 @@ export default function HomePage({ profile, go }) {
   const [home, setHome] = useState(null);
   const [monitors, setMonitors] = useState([]);
   const [gitCommits, setGitCommits] = useState([]);
+  const [todos, setTodos] = useState([]);
+  const [todoCounts, setTodoCounts] = useState(null);
+  const [homeTodoInput, setHomeTodoInput] = useState('');
   const [quick, setQuick] = useState('');
-  const [preview, setPreview] = useState(null);
   const [freshAt, setFreshAt] = useState(null);
   const [loadError, setLoadError] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [h, ov, git] = await Promise.all([
+      const [h, ov, git, td] = await Promise.all([
         api('GET', '/api/home'),
         api('GET', '/api/overview'),
         api('GET', '/api/report/entries?source=git&order=desc&page_size=3'),
+        api('GET', '/api/todos?view=today&page_size=6').catch(() => null),
       ]);
       setHome(h);
       setMonitors(ov.monitors);
       setGitCommits(git.entries);
+      if (td) {
+        setTodos(td.items || []);
+        setTodoCounts(td.counts || null);
+      }
       setFreshAt(Date.now());
       setLoadError(false);
     } catch {
@@ -72,6 +78,25 @@ export default function HomePage({ profile, go }) {
       await api('POST', '/api/report/entries', { content, day: dayjs().format('YYYY-MM-DD') });
       setQuick('');
       message.success('已记录');
+      load();
+    } catch (e) { message.error(e.message); }
+  };
+
+  const addHomeTodo = async () => {
+    const v = homeTodoInput.trim();
+    if (!v) return;
+    try {
+      await api('POST', '/api/todos', { title: v });
+      setHomeTodoInput('');
+      message.success('已添加');
+      load();
+    } catch (e) { message.error(e.message); }
+  };
+
+  const toggleHomeTodo = async (t) => {
+    try {
+      await api('POST', `/api/todos/${t.id}/toggle`, {});
+      if (!t.done && t.repeat) message.success('已完成，已生成下一次待办');
       load();
     } catch (e) { message.error(e.message); }
   };
@@ -138,44 +163,45 @@ export default function HomePage({ profile, go }) {
               </div>
             </div>
 
-            <div className="card">
+            <div className="card home-todo-card">
               <div className="card-head">
-                <span className="card-title"><span className="ico ico-purple"><SnippetsOutlined /></span>周边自动生成</span>
-                <span className="card-link" onClick={() => go('#/generate')}>一键生成</span>
+                <span className="card-title"><span className="ico ico-green"><CheckSquareOutlined /></span>今日待办</span>
+                <span className="card-link" onClick={() => go('#/todo')}>管理待办</span>
               </div>
-              <div className="gen-list">
-                <div className="gen-item" onClick={async () => {
-                  try {
-                    await api('POST', '/api/report/generate', { kind: 'daily', period: dayjs().format('YYYY-MM-DD') });
-                    message.success('今日工作总结已生成');
-                    setPreview({ kind: 'daily', period: dayjs().format('YYYY-MM-DD') });
-                  } catch (e) { message.error(e.message); }
-                }}>
-                  <span className="gi-ico ico-blue"><SnippetsOutlined /></span>
-                  <div>
-                    <div className="gi-title">工作总结</div>
-                    <div className="gi-sub">基于今日记录，自动生成工作总结</div>
-                  </div>
-                  <RightOutlined className="gi-arrow" style={{ fontSize: 11 }} />
-                </div>
-                <div className="gen-item is-soon" aria-disabled="true" onClick={() => message.info('待办事项功能即将上线')}>
-                  <span className="gi-ico ico-green"><CheckSquareOutlined /></span>
-                  <div>
-                    <div className="gi-title">待办事项</div>
-                    <div className="gi-sub">功能开发中，暂不可用</div>
-                  </div>
-                </div>
-                <div className="gen-item" onClick={() => setPreview({
-                  kind: 'weekly',
-                  period: dayjs().startOf('isoWeek').format('YYYY-MM-DD'),
-                })}>
-                  <span className="gi-ico ico-purple"><FileTextOutlined /></span>
-                  <div>
-                    <div className="gi-title">周报预览</div>
-                    <div className="gi-sub">根据本周记录，生成周报草稿</div>
-                  </div>
-                  <RightOutlined className="gi-arrow" style={{ fontSize: 11 }} />
-                </div>
+              <div className="ht-add">
+                <input
+                  value={homeTodoInput}
+                  maxLength={200}
+                  placeholder="添加待办，回车确认…"
+                  onChange={(e) => setHomeTodoInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') addHomeTodo(); }}
+                />
+                <Button type="primary" size="small"
+                  disabled={!homeTodoInput.trim()} onClick={addHomeTodo}>添加</Button>
+              </div>
+              <div className="ht-list">
+                {todos.length === 0 && (
+                  <div className="empty-hint">今天没有待办。随手加一件，或到「待办」页规划。</div>
+                )}
+                {todos.slice(0, 6).map((t) => {
+                  const overdue = !t.done && t.due_at && t.due_at < Date.now();
+                  return (
+                    <div key={t.id} className={`ht-row${t.done ? ' done' : ''}`}>
+                      <button
+                        type="button"
+                        className="todo-check-btn"
+                        aria-label={t.done ? '标记未完成' : '标记完成'}
+                        onClick={() => toggleHomeTodo(t)}
+                      />
+                      <span className="ht-title" title={t.title}>{t.title}</span>
+                      {t.due_at && (
+                        <span className={`ht-due${overdue ? ' overdue' : ''}`}>
+                          {overdue ? '已逾期 ' : ''}{dayjs(t.due_at).format('HH:mm')}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -289,6 +315,21 @@ export default function HomePage({ profile, go }) {
                 </div>
                 <span className="oi-delta delta-flat">{m.total} 个站点</span>
               </div>
+              <div className="ov-item">
+                <span className="oi-ico ico-green"><CheckSquareOutlined /></span>
+                <div>
+                  <div className="oi-label">今日待办</div>
+                  <div className="oi-num">
+                    {todoCounts ? todoCounts.today : '-'}<small> 项</small>
+                    {todoCounts && todoCounts.overdue > 0 && (
+                      <span style={{ color: 'var(--red)' }}> · 逾期 {todoCounts.overdue}</span>
+                    )}
+                  </div>
+                </div>
+                <span className="oi-delta delta-flat">
+                  {todoCounts ? `已完成 ${todoCounts.done}` : ''}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -332,7 +373,6 @@ export default function HomePage({ profile, go }) {
         </div>
       </div>
 
-      <ReportPreviewModal state={preview} onClose={() => { setPreview(null); load(); }} />
     </div>
   );
 }
