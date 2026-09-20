@@ -4,12 +4,13 @@ import {
   BellOutlined, BulbFilled, BulbOutlined, CalendarOutlined, CheckSquareOutlined,
   FundProjectionScreenOutlined, GlobalOutlined, HomeOutlined, LeftOutlined, RightOutlined,
   SettingOutlined, SettingTwoTone, InfoCircleOutlined, EditOutlined, GithubOutlined,
-  SearchOutlined, ApiOutlined, SnippetsOutlined,
+  SearchOutlined, ApiOutlined, SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
 import { fmtTime } from './util.js';
 import { debounce } from './hooks.js';
 import BrandMark from './BrandMark.jsx';
+import CommandPalette from './CommandPalette.jsx';
 import HomePage from './pages/HomePage.jsx';
 import DailyPage from './pages/DailyPage.jsx';
 import TodoPage from './pages/TodoPage.jsx';
@@ -57,7 +58,11 @@ function parseHash() {
   }
   const gm = h.match(/^#\/git\?q=([^&]+)/);
   if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };
-  if (h.startsWith('#/generate') || h.startsWith('#/reports')) return { page: 'generate' };
+  if (h.startsWith('#/generate') || h.startsWith('#/reports')) {
+    const qi = h.indexOf('?');
+    const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
+    return { page: 'generate', refine: sp.get('refine') === '1' };
+  }
   const mm = h.match(/^#\/m\/(\d+)/);
   if (mm) return { page: 'monitor', monitorId: Number(mm[1]) };
   if (h.startsWith('#/sites')) return { page: 'sites' };
@@ -70,7 +75,11 @@ function parseHash() {
       pid: sp.get('pid') ? Number(sp.get('pid')) : null,
     };
   }
-  if (h.startsWith('#/settings')) return { page: 'settings' };
+  if (h.startsWith('#/settings')) {
+    const qi = h.indexOf('?');
+    const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
+    return { page: 'settings', section: sp.get('section') || null };
+  }
   if (h.startsWith('#/about')) return { page: 'about' };
   return { page: 'home' };
 }
@@ -186,7 +195,7 @@ function dueShort(ms, done) {
   return (ms < now.getTime() ? '已逾期 ' : '') + `${day} ${hm}`;
 }
 
-function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
+function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, paletteHint = '' }) {
   const [q, setQ] = useState('');
   const [panel, setPanel] = useState(null);
   const [notices, setNotices] = useState(null);
@@ -223,13 +232,32 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
 
   const loadNotices = useCallback(async () => {
     try {
-      const d = await api('GET', '/api/notices');
-      setNotices({
-        incidents: d.incidents || [],
-        reports: d.reports || [],
-        todos: d.todos || [],
-      });
-    } catch { /* ignore */ }
+      const d = await api('GET', '/api/notices/timeline?limit=30');
+      setNotices({ items: d.items || [] });
+    } catch {
+      try {
+        const d = await api('GET', '/api/notices');
+        const items = [];
+        (d.todos || []).forEach((t) => items.push({
+          id: `todo-${t.id}`, title: `待办 - ${t.title}`,
+          body: t.notes || '', time: t.remind_at || t.due_at,
+          href: '#/todo', status: 'warning',
+        }));
+        (d.incidents || []).forEach((i) => items.push({
+          id: `inc-${i.id}`,
+          title: `网站监听${i.end_time ? '恢复' : '异常'} - ${i.monitor_name || i.monitor_id}`,
+          body: i.message || '', time: i.start_time, href: '#/sites',
+          status: i.end_time ? 'success' : 'error',
+        }));
+        (d.reports || []).forEach((r) => items.push({
+          id: `rep-${r.kind}-${r.period}`,
+          title: `${r.kind === 'daily' ? '日报' : '周报'}已生成 · ${r.period}`,
+          body: '', time: r.created_at, href: '#/generate', status: 'processing',
+        }));
+        items.sort((a, b) => (b.time || 0) - (a.time || 0));
+        setNotices({ items });
+      } catch { /* ignore */ }
+    }
   }, []);
 
   useEffect(() => { if (open) loadNotices(); }, [open, loadNotices]);
@@ -389,51 +417,28 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
           open={open}
           onOpenChange={setOpen}
           dropdownRender={() => (
-            <div className="card notice-panel">
-              <div className="notice-title">系统通知</div>
+            <div className="card notice-panel notice-timeline-panel">
+              <div className="notice-title">通知中心</div>
               {!notices ? <Spin style={{ display: 'block', margin: '18px auto' }} size="small" /> : (
                 <>
-                  {(notices.todos || []).slice(0, 4).map((t) => (
-                    <div key={`t${t.id}`} className="search-item" onClick={() => { setOpen(false); go('#/todo'); }}>
-                      <Badge status="warning" />
-                      <div>
-                        <div className="notice-item-title">待办提醒 - {t.title}</div>
-                        <div className="notice-item-sub">
-                          {(() => {
-                            const ms = t.remind_at || t.due_at;
-                            if (!ms) return '到提醒时间了';
-                            const dd = new Date(ms);
-                            const p2 = (n) => String(n).padStart(2, '0');
-                            const hm = `${p2(dd.getHours())}:${p2(dd.getMinutes())}`;
-                            const overdue = t.due_at && t.due_at < Date.now() && !t.done;
-                            return `${dd.getMonth() + 1}-${dd.getDate()} ${hm}${overdue ? ' · 已逾期' : ''}`;
-                          })()}
-                          {(t.notes ? ` · ${t.notes.slice(0, 20)}` : '')}
-                        </div>
+                  {(notices.items || []).slice(0, 12).map((n) => (
+                    <div
+                      key={n.id}
+                      className="notice-timeline-item"
+                      onClick={() => { setOpen(false); go(n.href || '#/'); }}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { setOpen(false); go(n.href || '#/'); } }}
+                    >
+                      <Badge status={n.status || 'processing'} />
+                      <div className="nt-body">
+                        <div className="notice-item-title">{n.title}</div>
+                        {n.body ? <div className="notice-item-sub">{String(n.body).slice(0, 40)}</div> : null}
+                        <div className="nt-time">{fmtTime(n.time)}</div>
                       </div>
                     </div>
                   ))}
-                  {(notices.incidents || []).slice(0, 4).map((i) => (
-                    <div key={`i${i.id}`} className="search-item" onClick={() => { setOpen(false); go('#/sites'); }}>
-                      <Badge status={i.end_time ? 'success' : 'error'} />
-                      <div>
-                        <div className="notice-item-title">网站监听{i.end_time ? '恢复' : '异常'} - {i.monitor_name || `#${i.monitor_id}`}</div>
-                        <div className="notice-item-sub">{fmtTime(i.start_time)} · {(i.message || '').slice(0, 26)}</div>
-                      </div>
-                    </div>
-                  ))}
-                  {(notices.reports || []).slice(0, 2).map((r) => (
-                    <div key={`r${r.kind}${r.period}`} className="search-item" onClick={() => { setOpen(false); go('#/generate'); }}>
-                      <Badge status="processing" />
-                      <div>
-                        <div className="notice-item-title">{r.kind === 'daily' ? '日报' : '周报'}已生成 · {r.period}</div>
-                        <div className="notice-item-sub">{fmtTime(r.created_at)}</div>
-                      </div>
-                    </div>
-                  ))}
-                  {(notices.incidents || []).length === 0
-                    && (notices.reports || []).length === 0
-                    && (notices.todos || []).length === 0 && (
+                  {(notices.items || []).length === 0 && (
                     <div className="notice-empty">暂无通知</div>
                   )}
                 </>
@@ -441,12 +446,21 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
             </div>
           )}
         >
-          <button type="button" className="top-ico" aria-label="系统通知">
+          <button type="button" className="top-ico" aria-label="通知中心">
             <Badge dot={incidentCount > 0} size="small" offset={[2, 4]}>
               <BellOutlined style={{ fontSize: 16 }} />
             </Badge>
           </button>
         </Dropdown>
+        <button
+          type="button"
+          className="top-ico"
+          onClick={onOpenPalette}
+          aria-label="命令面板"
+          title={`命令面板 ${paletteHint || ''}`}
+        >
+          <ThunderboltOutlined style={{ fontSize: 16 }} />
+        </button>
         <button
           type="button"
           className="top-ico"
@@ -473,6 +487,9 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const [profile, setProfile] = useState(null);
   const [incidentCount, setIncidentCount] = useState(0);
   const [appVersion, setAppVersion] = useState('');
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteHotkey, setPaletteHotkey] = useState('ctrl+k');
+  const [paletteHotkeyOn, setPaletteHotkeyOn] = useState(true);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('vigil_side_collapsed') === '1');
   const toggleSide = useCallback(() => {
     setCollapsed((v) => {
@@ -482,6 +499,42 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   }, []);
 
   setUnauthorizedHandler(() => setNeedLogin(true));
+
+  const matchCombo = useCallback((e, combo) => {
+    const raw = String(combo || 'ctrl+k').trim().toLowerCase();
+    const parts = raw.split('+').map((x) => x.trim()).filter(Boolean);
+    const mods = new Set(parts.filter((p) => ['ctrl', 'alt', 'shift', 'win', 'meta'].includes(p)));
+    const keys = parts.filter((p) => !['ctrl', 'alt', 'shift', 'win', 'meta'].includes(p));
+    if (!keys.length) return false;
+    const wantCtrl = mods.has('ctrl');
+    const wantAlt = mods.has('alt');
+    const wantShift = mods.has('shift');
+    const wantWin = mods.has('win') || mods.has('meta');
+    if (!!e.ctrlKey !== wantCtrl) return false;
+    if (!!e.altKey !== wantAlt) return false;
+    if (!!e.shiftKey !== wantShift) return false;
+    if (!!e.metaKey !== wantWin) return false;
+    const k = String(e.key || '').toLowerCase();
+    return keys.includes(k);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!paletteHotkeyOn) return;
+      if (matchCombo(e, paletteHotkey)) {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [paletteHotkeyOn, paletteHotkey, matchCombo]);
+
+  useEffect(() => {
+    const onOpen = () => setPaletteOpen(true);
+    window.addEventListener('vigil-open-palette', onOpen);
+    return () => window.removeEventListener('vigil-open-palette', onOpen);
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -504,6 +557,9 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     try {
       const d = await api('GET', '/api/settings');
       setProfile(d.profile || {});
+      const app = d.app || {};
+      setPaletteHotkey(app.palette_hotkey || 'ctrl+k');
+      setPaletteHotkeyOn(app.palette_hotkey_enabled !== false);
     } catch { /* ignore */ }
   }, []);
 
@@ -534,15 +590,23 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   return (
     <div className="app-shell">
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} go={go} />
       <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggle={toggleSide} />
       <div className="app-main">
-        <TopBar go={go} incidentCount={incidentCount} themeMode={themeMode} onToggleTheme={onToggleTheme} />
+        <TopBar
+          go={go}
+          incidentCount={incidentCount}
+          themeMode={themeMode}
+          onToggleTheme={onToggleTheme}
+          onOpenPalette={() => setPaletteOpen(true)}
+          paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : '（已关闭）'}
+        />
         <div className="app-content">
           <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'daily' && <DailyPage initialDay={route.day} />}
             {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} />}
-            {page === 'generate' && <GeneratePage />}
+            {page === 'generate' && <GeneratePage openRefine={!!route.refine} />}
             {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage go={go} />}
             {page === 'ports' && (
@@ -555,6 +619,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
                 profile={profile}
                 onSaved={refreshProfile}
                 themeMode={themeMode}
+                initialSection={route.section}
                 onToggleTheme={(want) => {
                   if (!onToggleTheme) return;
                   // want 可为 true/false 或 'dark'/'light'；不能用 !!want（'light' 也是真值）

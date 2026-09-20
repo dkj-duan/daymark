@@ -86,8 +86,10 @@ class TodoStorageTest(unittest.TestCase):
         self.assertIn("汇总", it["subtasks"])
 
     def test_views_and_counts(self):
+        self.day_start, self.day_end = _day_bounds()
         overdue = self.st.add_todo("逾期件", due_at=_ms(days=-2))
-        today = self.st.add_todo("今天件", due_at=_ms(hours=2))
+        # 截止固定在今天 23:00 前，避免跨午夜时「今天」视图不稳定
+        today = self.st.add_todo("今天件", due_at=self.day_end - 3600000)
         future = self.st.add_todo("未来件", due_at=_ms(days=5))
         nodue = self.st.add_todo("无截止")
         done = self.st.add_todo("完成件")
@@ -321,12 +323,11 @@ class TodoApiTest(unittest.TestCase):
         self.assertEqual(d["removed"], 2)
 
     def test_todo_today_summary(self):
-        self._create(title="速览件", due_at=_ms(hours=1))
-        _, day_end, = None, None
         import datetime
         now = datetime.datetime.now()
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = int((start + datetime.timedelta(days=1)).timestamp() * 1000)
+        self._create(title="速览件", due_at=day_end - 3600000)
         s = self.st.todo_today_summary(day_end)
         self.assertEqual(s["today"], 1)
         self.assertEqual(s["overdue"], 0)

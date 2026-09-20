@@ -104,17 +104,24 @@ function HotkeyRow({ label, hint, enabled, combo, defaultCombo, onEnabled, onCom
   );
 }
 
-export default function SettingsPage({ profile, onSaved, themeMode = 'light', onToggleTheme }) {
+export default function SettingsPage({
+  profile, onSaved, themeMode = 'light', onToggleTheme, initialSection = null,
+}) {
   const { message, modal } = AntApp.useApp();
   const [s, setS] = useState(null);
   const [baseline, setBaseline] = useState(null);
-  const [section, setSection] = useState('general');
+  const [section, setSection] = useState(initialSection || 'general');
   const [mailPass, setMailPass] = useState('');
   const [uiPass, setUiPass] = useState('');
   const [llmKey, setLlmKey] = useState('');
   const [llmKeyDirty, setLlmKeyDirty] = useState(false);
   const [name, setName] = useState('');
-  const [appCfg, setAppCfg] = useState({ hotkey_enabled: true, hotkey: 'ctrl+alt+h' });
+  const [appCfg, setAppCfg] = useState({
+    hotkey_enabled: true,
+    hotkey: 'ctrl+alt+h',
+    palette_hotkey_enabled: true,
+    palette_hotkey: 'ctrl+k',
+  });
   const [avatarUrl, setAvatarUrl] = useState('');
   const [avatarBusy, setAvatarBusy] = useState(false);
   const avatarInputRef = useRef(null);
@@ -126,7 +133,12 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
   const [dataDir, setDataDir] = useState(null);
   const [pickTarget, setPickTarget] = useState(null);
   const [moving, setMoving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
+
+  useEffect(() => {
+    if (initialSection) setSection(initialSection);
+  }, [initialSection]);
 
   useEffect(() => {
     api('GET', '/api/settings').then((d) => {
@@ -136,6 +148,8 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
       setAppCfg({
         hotkey_enabled: d.app?.hotkey_enabled !== false,
         hotkey: d.app?.hotkey || 'ctrl+alt+h',
+        palette_hotkey_enabled: d.app?.palette_hotkey_enabled !== false,
+        palette_hotkey: d.app?.palette_hotkey || 'ctrl+k',
       });
       setTpl(d.report?.weekly_template || '');
       setBaseline({
@@ -187,6 +201,8 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
       payload.app = {
         hotkey_enabled: next.hotkey_enabled !== false,
         hotkey: next.hotkey || 'ctrl+alt+h',
+        palette_hotkey_enabled: next.palette_hotkey_enabled !== false,
+        palette_hotkey: next.palette_hotkey || 'ctrl+k',
       };
     } else if (kind === 'report') {
       const base = s.report || {};
@@ -223,6 +239,8 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
         setAppCfg({
           hotkey_enabled: d.app?.hotkey_enabled !== false,
           hotkey: d.app?.hotkey || 'ctrl+alt+h',
+          palette_hotkey_enabled: d.app?.palette_hotkey_enabled !== false,
+          palette_hotkey: d.app?.palette_hotkey || 'ctrl+k',
         });
         setS((old) => ({
           ...old,
@@ -421,6 +439,8 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
         app: {
           hotkey_enabled: appCfg.hotkey_enabled !== false,
           hotkey: appCfg.hotkey || 'ctrl+alt+h',
+          palette_hotkey_enabled: appCfg.palette_hotkey_enabled !== false,
+          palette_hotkey: appCfg.palette_hotkey || 'ctrl+k',
         },
         clipboard: {
           enabled: clip.enabled !== false,
@@ -459,6 +479,8 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
       setAppCfg({
         hotkey_enabled: d.app?.hotkey_enabled !== false,
         hotkey: d.app?.hotkey || 'ctrl+alt+h',
+        palette_hotkey_enabled: d.app?.palette_hotkey_enabled !== false,
+        palette_hotkey: d.app?.palette_hotkey || 'ctrl+k',
       });
       setTpl(d.report?.weekly_template || '');
       setBaseline({
@@ -578,7 +600,7 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
 
   const renderHotkeys = () => (
     <div className="set-panel card">
-      <PanelHead icon={<ThunderboltOutlined />} color="ico-green" title="全局热键" desc="任意界面唤起主面板与各功能小窗" />
+      <PanelHead icon={<ThunderboltOutlined />} color="ico-green" title="全局热键" desc="任意界面唤起主面板、命令面板与各功能小窗" />
       <div className="set-grid">
         <div className="set-field wide">
           <div className="hotkey-list">
@@ -591,6 +613,16 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
               busy={hotkeySaving}
               onEnabled={(v) => applyHotkeyChange('app', { hotkey_enabled: v })}
               onCombo={(v) => applyHotkeyChange('app', { hotkey: v })}
+            />
+            <HotkeyRow
+              label="命令面板"
+              hint="搜索待办/日报/剪贴板并快速跳转（默认 Ctrl+K，窗口内与全局均生效）"
+              enabled={appCfg.palette_hotkey_enabled !== false}
+              combo={appCfg.palette_hotkey || 'ctrl+k'}
+              defaultCombo="ctrl+k"
+              busy={hotkeySaving}
+              onEnabled={(v) => applyHotkeyChange('app', { palette_hotkey_enabled: v })}
+              onCombo={(v) => applyHotkeyChange('app', { palette_hotkey: v })}
             />
             <HotkeyRow
               label="日报速记"
@@ -802,6 +834,26 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
     </div>
   );
 
+  const downloadExport = async (format) => {
+    setExporting(true);
+    try {
+      const d = await api('GET', `/api/export?format=${format}`);
+      const blob = new Blob([d.content], { type: d.content_type || 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = d.filename || `daymark-export.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      message.success(`已导出 ${d.filename}`);
+    } catch (e) {
+      message.error(e.message);
+    }
+    setExporting(false);
+  };
+
   const renderData = () => (
     <div className="set-panel card">
       <PanelHead icon={<DatabaseOutlined />} color="ico-cyan" title="数据与隐私" desc="存储位置、历史清理与访问密码" />
@@ -815,6 +867,21 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
             迁移会把全部数据完整复制到新文件夹并校验；旧目录保留作备份。桌面端校验通过后会自动重启生效。
           </div>
         </Field>
+
+        <Field label="导出归档" hint="把日报、周报、待办、监听配置导出到本地文件，方便备份或迁移" wide>
+          <Space wrap>
+            <Button loading={exporting} onClick={() => downloadExport('json')}>
+              导出 JSON
+            </Button>
+            <Button loading={exporting} onClick={() => downloadExport('md')}>
+              导出 Markdown 摘要
+            </Button>
+          </Space>
+          <div className="sf-note">
+            JSON 含完整业务数据（密钥已脱敏）；Markdown 按日汇总工作记录与待办，便于人工归档。
+          </div>
+        </Field>
+
         <Field label="心跳保留" hint="网站/端口监控历史超期自动清理">
           <Space size={8}>
             <InputNumber min={1} max={3650} value={s.retention_days} onChange={(v) => set({ retention_days: v })} />

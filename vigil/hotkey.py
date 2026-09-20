@@ -39,10 +39,20 @@ def _todo_hotkey_config(storage) -> tuple:
     return enabled, combo
 
 
+def _palette_hotkey_config(storage) -> tuple:
+    """命令面板热键的配置（默认 Ctrl+K，应用内/全局均可改）。"""
+    cfg = storage.get_setting("app", {}) or {}
+    enabled = bool(cfg.get("palette_hotkey_enabled", True))
+    combo = str(cfg.get("palette_hotkey", "ctrl+k") or "ctrl+k").strip().lower()
+    return enabled, combo
+
+
 def _main_hotkey_config(storage) -> tuple:
     """主面板呼出热键的配置（默认 Ctrl+Alt+H）。"""
     cfg = storage.get_setting("app", {}) or {}
     enabled = bool(cfg.get("hotkey_enabled", True))
+    combo = str(cfg.get("hotkey", "ctrl+alt+h") or "ctrl+alt+h").strip().lower()
+    return enabled, combo
     combo = str(cfg.get("hotkey", "ctrl+alt+h") or "ctrl+alt+h").strip().lower()
     return enabled, combo
 
@@ -85,8 +95,12 @@ FEATURE_CLIPBOARD = HotkeyFeature(
 FEATURE_TODO = HotkeyFeature(
     "todo", "今日待办", _todo_hotkey_config, "ctrl+alt+t",
     "/todo-quick", "日迹 · 待办", 480, 640, True)
+FEATURE_PALETTE = HotkeyFeature(
+    "palette", "命令面板", _palette_hotkey_config, "ctrl+k",
+    None, "日迹 Daymark", 0, 0, True)
 
-FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO)
+FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
+            FEATURE_PALETTE)
 
 
 class QuickEntryPopup:

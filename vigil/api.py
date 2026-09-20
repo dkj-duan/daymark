@@ -66,6 +66,9 @@ class Api:
             ("GET", re.compile(r"^/api/monitors/(\d+)/beats$"), self.beats),
             ("GET", re.compile(r"^/api/incidents$"), self.incidents),
             ("GET", re.compile(r"^/api/notices$"), self.notices),
+            ("GET", re.compile(r"^/api/notices/timeline$"), self.notices_timeline),
+            ("GET", re.compile(r"^/api/stats$"), self.stats),
+            ("GET", re.compile(r"^/api/export$"), self.export_data),
             ("POST", re.compile(r"^/api/test$"), self.test_check),
             ("GET", re.compile(r"^/api/settings$"), self.get_settings),
             ("POST", re.compile(r"^/api/settings$"), self.save_settings),
@@ -85,6 +88,8 @@ class Api:
             ("GET", re.compile(r"^/api/report/list$"), self.report_list),
             ("GET", re.compile(r"^/api/report/view$"), self.report_view),
             ("POST", re.compile(r"^/api/report/generate$"), self.report_generate),
+            ("POST", re.compile(r"^/api/report/refine$"), self.report_refine),
+            ("POST", re.compile(r"^/api/report/save$"), self.report_save),
             ("POST", re.compile(r"^/api/report/send$"), self.report_send),
             ("GET", re.compile(r"^/api/report/llm/providers$"), self.llm_providers),
             ("POST", re.compile(r"^/api/report/llm/test$"), self.llm_test),
@@ -345,6 +350,69 @@ class Api:
             "todos": self.storage.todo_notice_items(limit=6),
         }
 
+    def notices_timeline(self, match, query, body):
+        limit = _clamp_int((query.get("limit") or [40])[0], 1, 100, 40)
+        return 200, {"items": self.storage.notice_timeline(limit=limit)}
+
+    def _range_bounds(self, query) -> tuple:
+        import datetime as _dt
+        rng = str((query.get("range") or ["week"])[0]).lower()
+        today = _dt.date.today()
+        if rng == "month":
+            start = today.replace(day=1)
+            end = _dt.date(start.year + (start.month == 12),
+                           1 if start.month == 12 else start.month + 1, 1)
+        elif rng == "day":
+            start, end = today, today + _dt.timedelta(days=1)
+        elif rng == "custom":
+            try:
+                start = _dt.date.fromisoformat(str((query.get("start") or [""])[0]))
+                end = _dt.date.fromisoformat(str((query.get("end") or [""])[0])) + \
+                    _dt.timedelta(days=1)
+            except ValueError:
+                raise ApiError(400, "start/end 需为 YYYY-MM-DD")
+        else:  # week：本周一到今天
+            start = today - _dt.timedelta(days=today.weekday())
+            end = today + _dt.timedelta(days=1)
+        s_ms = int(_dt.datetime.combine(start, _dt.time.min).timestamp() * 1000)
+        e_ms = int(_dt.datetime.combine(end, _dt.time.min).timestamp() * 1000)
+        s_day = start.strftime("%Y-%m-%d")
+        e_day = (end - _dt.timedelta(days=1)).strftime("%Y-%m-%d")
+        return rng, s_ms, e_ms, s_day, e_day
+
+    def stats(self, match, query, body):
+        """周/月回顾统计 + 按天序列，驱动首页回顾卡。"""
+        rng, s_ms, e_ms, s_day, e_day = self._range_bounds(query)
+        summary = self.storage.stats_summary(s_ms, e_ms)
+        series = self.storage.stats_series(s_day, e_day)
+        todos = self.storage.completed_todos_between(s_ms, e_ms, limit=20)
+        return 200, {
+            "range": rng,
+            "start_day": s_day,
+            "end_day": e_day,
+            "summary": summary,
+            "series": series,
+            "completed_todos": [
+                {"id": t["id"], "title": t["title"], "tags": t["tags"],
+                 "completed_at": t["completed_at"]}
+                for t in todos
+            ],
+        }
+
+    def export_data(self, match, query, body):
+        """导出本机数据：json（完整）或 md（人可读摘要）。"""
+        fmt = str((query.get("format") or ["json"])[0]).lower()
+        if fmt == "md":
+            text = self.storage.export_markdown()
+            return 200, {"format": "md", "filename": "daymark-export.md",
+                         "content": text, "content_type": "text/markdown; charset=utf-8"}
+        if fmt != "json":
+            raise ApiError(400, "format 仅支持 json 或 md")
+        data = self.storage.export_bundle()
+        return 200, {"format": "json", "filename": "daymark-export.json",
+                     "content": json.dumps(data, ensure_ascii=False, indent=2),
+                     "content_type": "application/json; charset=utf-8"}
+
     # ---------- 测试 ----------
 
     def test_check(self, match, query, body):
@@ -396,6 +464,8 @@ class Api:
             "app": {
                 "hotkey_enabled": bool(app_cfg.get("hotkey_enabled", True)),
                 "hotkey": str(app_cfg.get("hotkey") or "ctrl+alt+h"),
+                "palette_hotkey_enabled": bool(app_cfg.get("palette_hotkey_enabled", True)),
+                "palette_hotkey": str(app_cfg.get("palette_hotkey") or "ctrl+k"),
             },
         }
 
@@ -457,7 +527,7 @@ class Api:
         return 200, {"ok": True}
 
     def _save_app_settings(self, a_in):
-        """主面板呼出等应用级热键（存 settings.app）。"""
+        """主面板 / 命令面板等应用级热键（存 settings.app）。"""
         if not isinstance(a_in, dict):
             return
         old = self.storage.get_setting("app", {}) or {}
@@ -471,6 +541,19 @@ class Api:
                 if not valid_combo(combo):
                     raise ApiError(400, f"无效热键：{combo}")
                 new["hotkey"] = combo
+        if "palette_hotkey_enabled" in a_in:
+            new["palette_hotkey_enabled"] = bool(a_in["palette_hotkey_enabled"])
+        if "palette_hotkey" in a_in:
+            from .hotkey import valid_combo
+            combo = str(a_in["palette_hotkey"] or "").strip().lower()
+            if combo:
+                if not valid_combo(combo):
+                    raise ApiError(400, f"无效热键：{combo}")
+                # 与主面板热键冲突时拒绝
+                main_combo = str(new.get("hotkey") or "ctrl+alt+h").strip().lower()
+                if combo == main_combo:
+                    raise ApiError(400, "命令面板热键不能与主面板热键相同")
+                new["palette_hotkey"] = combo
         self.storage.set_setting("app", new)
 
     def _reload_hotkey_listeners(self):
@@ -908,6 +991,52 @@ class Api:
         res = reports_mod.generate(self.storage, kind, period, use_llm=use_llm)
         return 200, {"kind": kind, "period": period, **res}
 
+    def report_refine(self, match, query, body):
+        """对话式精修：基于当前报告正文 + 指令生成新稿（不自动覆盖存档）。"""
+        from . import reports as reports_mod
+        kind = str(body.get("kind") or "weekly")
+        if kind not in ("daily", "weekly"):
+            raise ApiError(400, "kind 必须是 daily/weekly")
+        period = self._day_of(None, body, key="period")
+        instruction = str(body.get("instruction") or "").strip()
+        preset = str(body.get("preset") or "").strip()
+        if not instruction and preset in reports_mod.REFINE_PRESETS:
+            instruction = reports_mod.REFINE_PRESETS[preset]
+        if not instruction:
+            raise ApiError(400, "请填写精修要求")
+        md = body.get("md")
+        if not (md or "").strip():
+            saved = self.storage.get_report(kind, period)
+            if saved:
+                md = saved["content_md"]
+            else:
+                md = (reports_mod.build_daily(self.storage, period)
+                      if kind == "daily"
+                      else reports_mod.build_weekly(
+                          self.storage, datetime.date.fromisoformat(period)))
+        history = body.get("history")
+        if not isinstance(history, list):
+            history = []
+        cfg = dict(reports_mod.report_settings(self.storage).get("llm") or {})
+        cfg["enabled"] = True
+        result, err = reports_mod.llm_refine(str(md), instruction, cfg, history)
+        if err and not result:
+            return 200, {"ok": False, "error": err, "md": None}
+        return 200, {"ok": True, "md": result, "source": "llm",
+                     "kind": kind, "period": period}
+
+    def report_save(self, match, query, body):
+        """手动保存报告正文（精修稿应用到存档）。"""
+        kind = str(body.get("kind") or "daily")
+        if kind not in ("daily", "weekly"):
+            raise ApiError(400, "kind 必须是 daily/weekly")
+        period = self._day_of(None, body, key="period")
+        md = str(body.get("md") or "").strip()
+        if not md:
+            raise ApiError(400, "报告内容不能为空")
+        self.storage.save_report(kind, period, md)
+        return 200, {"ok": True, "kind": kind, "period": period, "exists": True}
+
     def report_send(self, match, query, body):
         from . import reports as reports_mod
         kind = str(body.get("kind") or "daily")
@@ -1002,12 +1131,29 @@ class Api:
                 "time": i["start_time"],
             })
         recent.sort(key=lambda r: r["time"], reverse=True)
+        import datetime as _dt
+        today = _dt.date.today()
+        week_start = today - _dt.timedelta(days=today.weekday())
+        w_s = int(_dt.datetime.combine(week_start, _dt.time.min).timestamp() * 1000)
+        w_e = int(_dt.datetime.combine(today + _dt.timedelta(days=1),
+                                       _dt.time.min).timestamp() * 1000)
+        week_stats = self.storage.stats_summary(w_s, w_e)
         return 200, {
             "today": {"manual": manual_today, "git": git_today},
             "yesterday": {"manual": manual_yest, "git": git_yest},
             "monitors": {"up": up, "down": down, "degraded": deg, "paused": paused,
                          "total": len(monitors)},
             "recent": recent[:6],
+            "week": {
+                "entries": week_stats["entries"],
+                "manual": week_stats["manual"],
+                "git": week_stats["git"],
+                "todos_done": week_stats["todos_done"],
+                "incidents": week_stats["incidents"],
+                "projects": week_stats["projects"],
+                "start_day": week_stats["start_day"],
+                "end_day": week_stats["end_day"],
+            },
         }
 
     def search(self, match, query, body):

@@ -55,13 +55,14 @@ class ValidComboTest(unittest.TestCase):
 
 
 class FeatureRegistryTest(unittest.TestCase):
-    """功能热键定义：主面板 + 三个小窗，默认热键与配置彼此独立。"""
+    """功能热键定义：主面板 + 三个小窗 + 命令面板，默认热键与配置彼此独立。"""
 
-    def test_four_features_distinct_hotkeys(self):
-        self.assertEqual(len(FEATURES), 4)
+    def test_features_distinct_hotkeys(self):
+        from vigil.hotkey import FEATURE_PALETTE
+        self.assertEqual(len(FEATURES), 5)
         combos = {f.default_hotkey for f in FEATURES}
         self.assertEqual(combos, {
-            "ctrl+alt+h", "ctrl+alt+d", "ctrl+alt+v", "ctrl+alt+t",
+            "ctrl+alt+h", "ctrl+alt+d", "ctrl+alt+v", "ctrl+alt+t", "ctrl+k",
         })
         self.assertIs(FEATURES[0], FEATURE_MAIN)
         self.assertTrue(FEATURE_MAIN.is_main_panel)
@@ -69,6 +70,9 @@ class FeatureRegistryTest(unittest.TestCase):
         self.assertIs(FEATURES[1], FEATURE_QUICK)
         self.assertIs(FEATURES[2], FEATURE_CLIPBOARD)
         self.assertIs(FEATURES[3], FEATURE_TODO)
+        self.assertIs(FEATURES[4], FEATURE_PALETTE)
+        self.assertEqual(FEATURE_PALETTE.default_hotkey, "ctrl+k")
+        self.assertTrue(FEATURE_PALETTE.is_main_panel)  # 走主窗口 + 前端事件
         paths = {f.path for f in FEATURES if not f.is_main_panel}
         self.assertEqual(paths, {"/quick", "/clipboard", "/todo-quick"})
 

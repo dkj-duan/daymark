@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, DatePicker, Modal, Popconfirm, Space, Tooltip } from 'antd';
-import { DeleteOutlined, EditOutlined, FileTextOutlined, PlusOutlined } from '@ant-design/icons';
+import {
+  CheckSquareOutlined, DeleteOutlined, EditOutlined,
+  FileTextOutlined, PlusOutlined,
+} from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import EntryModal from '../EntryModal.jsx';
@@ -14,14 +17,20 @@ export default function DailyPage({ initialDay }) {
   const { message } = AntApp.useApp();
   const [day, setDay] = useState(initialDay ? dayjs(initialDay) : dayjs());
   const [entries, setEntries] = useState(null);
+  const [doneTodos, setDoneTodos] = useState([]);
   const [modal, setModal] = useState(null);   // EntryModal state
   const [detail, setDetail] = useState(null); // 查看详情的条目
   const listRef = useRef(null);
 
   const load = useCallback(async () => {
+    const dayStr = day.format('YYYY-MM-DD');
     try {
-      const d = await api('GET', `/api/report/entries?day=${day.format('YYYY-MM-DD')}&order=asc&page_size=200`);
+      const [d, st] = await Promise.all([
+        api('GET', `/api/report/entries?day=${dayStr}&order=asc&page_size=200`),
+        api('GET', `/api/stats?range=custom&start=${dayStr}&end=${dayStr}`).catch(() => null),
+      ]);
       setEntries(d.entries);
+      setDoneTodos(st?.completed_todos || []);
     } catch (e) { message.error(e.message); }
   }, [day, message]);
 
@@ -77,6 +86,7 @@ export default function DailyPage({ initialDay }) {
 
   const manual = (entries ?? []).filter((e) => e.source === 'manual');
   const git = (entries ?? []).filter((e) => e.source === 'git');
+  const isEmpty = (entries ?? []).length === 0 && doneTodos.length === 0;
 
   return (
     <div className="page-screen has-back-top" style={{ maxWidth: 980, margin: '0 auto' }}>
@@ -89,10 +99,34 @@ export default function DailyPage({ initialDay }) {
 
       {entries === null ? (
         <PageLoading minHeight={160} />
-      ) : entries.length === 0 ? (
+      ) : isEmpty ? (
         <PageEmpty description="这一天还没有记录，快随手记一条吧" minHeight={70} />
       ) : (
         <div className="entry-list notes" ref={listRef}>
+          {doneTodos.length > 0 && (
+            <>
+              <div className="entry-day-head">完成待办（{doneTodos.length}）</div>
+              {doneTodos.map((t, i) => (
+                <div
+                  key={t.id}
+                  className="note-card is-todo"
+                  style={{ '--note': NOTE_COLORS[i % NOTE_COLORS.length], '--r': (NOTE_ROTS[i % NOTE_ROTS.length] || 0) + 'deg' }}
+                >
+                  <div className="e-head">
+                    <CheckSquareOutlined style={{ color: '#16a34a' }} />
+                    <span className="e-title">{t.title}</span>
+                  </div>
+                  {(t.tags || '').split(',').filter(Boolean).map((tag) => (
+                    <span key={tag} className="e-tag" style={{ marginRight: 6 }}>#{tag}</span>
+                  ))}
+                  <div className="e-foot">
+                    <span className="e-tag" style={{ color: 'var(--green)' }}>待办完成</span>
+                    <span style={{ marginLeft: 'auto' }}>{day.format('MM-DD')}</span>
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
           {manual.length > 0 && <div className="entry-day-head">我的记录（{manual.length}）</div>}
           {manual.map(noteCard)}
           {git.length > 0 && <div className="entry-day-head">Git 提交（{git.length}）</div>}

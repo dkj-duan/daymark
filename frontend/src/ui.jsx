@@ -99,13 +99,17 @@ export function BackToTop({ containerRef, threshold = 280, label = '返回顶部
 }
 
 /* 数据新鲜度：轮询页展示「更新于 …」 */
-export function FreshAt({ time }) {
+export function FreshAt({ time, className = '' }) {
   if (!time) return null;
   const d = new Date(time);
   const p = (n) => String(n).padStart(2, '0');
   return (
-    <span className="fresh-at" title="最近一次数据刷新时间">
+    <span
+      className={`fresh-at${className ? ` ${className}` : ''}`}
+      title="最近一次数据刷新时间"
+    >
       更新于 {p(d.getHours())}:{p(d.getMinutes())}:{p(d.getSeconds())}
     </span>
   );
 }
+

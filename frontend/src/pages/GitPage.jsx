@@ -4,7 +4,7 @@ import {
   Select, Space, Switch, Tooltip, Typography,
 } from 'antd';
 import {
-  CloudUploadOutlined, FolderOpenOutlined, GithubOutlined, PlusOutlined,
+  DeleteOutlined, FolderOpenOutlined, GithubOutlined, PlusOutlined,
   ProjectOutlined, SearchOutlined, SyncOutlined, UserOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -179,8 +179,8 @@ function AddProjectModal({ open, onClose, onAdded }) {
   );
 }
 
-/* 项目筛选条：少时横排，多时搜索 + 折叠滚动 */
-function ProjectStrip({ projects, activeId, onSelect, onChanged, onRefresh }) {
+/* 项目侧栏：竖向列表，条目内联同步/上传人/删除 */
+function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
   const { message } = AntApp.useApp();
   const [counts, setCounts] = useState({});
   const [addOpen, setAddOpen] = useState(false);
@@ -189,14 +189,13 @@ function ProjectStrip({ projects, activeId, onSelect, onChanged, onRefresh }) {
   const [delEntries, setDelEntries] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pq, setPq] = useState('');
-  const [expanded, setExpanded] = useState(false);
   const [authorEdit, setAuthorEdit] = useState(null);
   const [authorEditVal, setAuthorEditVal] = useState([]);
   const [authorEditBusy, setAuthorEditBusy] = useState(false);
   const [editAuthors, setEditAuthors] = useState([]);
 
   const list = projects ?? [];
-  const many = list.length > 6;
+  const expandable = list.length > 4;
   const visible = useMemo(() => {
     const s = pq.trim().toLowerCase();
     if (!s) return list;
@@ -289,20 +288,13 @@ function ProjectStrip({ projects, activeId, onSelect, onChanged, onRefresh }) {
   };
 
   return (
-    <div className={`proj-strip fit-none${many ? ' many' : ''}`}>
-      <div className="proj-strip-bar">
-        <button type="button" className="proj-chip add" onClick={() => setAddOpen(true)}>
+    <aside className="gt-rail">
+      <div className="gt-rail-head">
+        <button type="button" className="gt-add" onClick={() => setAddOpen(true)}>
           <PlusOutlined /> 添加项目
           <span className="proj-n">{list.length}</span>
         </button>
-        <button
-          type="button"
-          className={`proj-chip all${!activeId ? ' on' : ''}`}
-          onClick={() => onSelect(null)}
-        >
-          全部仓库
-        </button>
-        {many && (
+        {expandable && (
           <Input
             allowClear
             size="small"
@@ -313,64 +305,60 @@ function ProjectStrip({ projects, activeId, onSelect, onChanged, onRefresh }) {
             onChange={(e) => setPq(e.target.value)}
           />
         )}
-        <span className="proj-strip-note">
-          点击筛选提交 · 共 {list.length} 个
-          {activeId != null && ' · 已选 1 个'}
-        </span>
-        {many && (
-          <Button
-            type="text"
-            size="small"
-            onClick={() => setExpanded((v) => !v)}
-          >
-            {expanded ? '收起' : '展开'}
-          </Button>
-        )}
       </div>
 
-      <div className={`proj-strip-scroll${expanded ? ' expanded' : ''}${many ? ' multi' : ''}`}>
+      <div className="gt-rail-list">
+        <button
+          type="button"
+          className={`gt-proj all${!activeId ? ' on' : ''}`}
+          onClick={() => onSelect(null)}
+        >
+          <GithubOutlined className="gt-proj-ico" />
+          <span className="gt-proj-name">全部仓库</span>
+          <span className="gt-proj-today">{list.length} 个</span>
+        </button>
+
         {visible.length === 0 && (
-          <span className="proj-chip empty">{list.length === 0 ? '还没有监听仓库' : '没有匹配项目'}</span>
+          <div className="gt-proj empty">{list.length === 0 ? '还没有监听仓库' : '没有匹配项目'}</div>
         )}
         {visible.map((p) => {
           const on = activeId === p.id;
           return (
             <div
               key={p.id}
-              className={`proj-chip${on ? ' on' : ''}${p.active ? '' : ' off'}`}
+              className={`gt-proj${on ? ' on' : ''}${p.active ? '' : ' off'}`}
               onClick={() => onSelect(on ? null : p.id)}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => { if (e.key === 'Enter') onSelect(on ? null : p.id); }}
             >
-              <GithubOutlined className="proj-chip-ico" />
-              <div className="proj-chip-body">
-                <div className="proj-chip-name" title={p.path}>
-                  {p.name}
-                  {!p.active && <span className="proj-chip-off">停</span>}
-                </div>
-                <div className="proj-chip-meta">
-                  <span className="proj-chip-meta-line">
-                    今日 {counts[p.id] ?? 0}
-                    <span> · {p.last_sync ? fmtAgo(p.last_sync) : '未同步'}</span>
-                  </span>
-                  {p.author_filter && (
-                    <Tooltip title={`只同步：${p.author_filter.split(',').filter(Boolean).join('、')}`}>
-                      <span className="proj-author-badge">
-                        ↑ {(() => {
-                          const list = p.author_filter.split(',').filter(Boolean);
-                          if (list.length <= 1) return list[0] || '';
-                          const head = list[0];
-                          return list.join('、').length <= 14
-                            ? list.join('、')
-                            : `${head} +${list.length - 1}`;
-                        })()}
-                      </span>
-                    </Tooltip>
-                  )}
-                </div>
+              <div className="gt-proj-top">
+                <GithubOutlined className="gt-proj-ico" />
+                <span className="gt-proj-name" title={p.path}>{p.name}</span>
+                {!p.active && <span className="gt-proj-off">停</span>}
+                <span className="gt-proj-switch" onClick={(e) => e.stopPropagation()}>
+                  <Tooltip title={p.active ? '停用同步' : '启用同步'}>
+                    <Switch size="small" checked={p.active} onChange={(v) => toggle(p, v)} />
+                  </Tooltip>
+                </span>
               </div>
-              <span className="proj-chip-acts" onClick={(e) => e.stopPropagation()}>
+              <div className="gt-proj-meta">
+                <span>今日 {counts[p.id] ?? 0} · {p.last_sync ? fmtAgo(p.last_sync) : '未同步'}</span>
+              </div>
+              {p.author_filter && (
+                <Tooltip title={`只同步：${p.author_filter.split(',').filter(Boolean).join('、')}`}>
+                  <span className="proj-author-badge">
+                    ↑ {(() => {
+                      const names = p.author_filter.split(',').filter(Boolean);
+                      if (names.length <= 1) return names[0] || '';
+                      return names.join('、').length <= 14
+                        ? names.join('、')
+                        : `${names[0]} +${names.length - 1}`;
+                    })()}
+                  </span>
+                </Tooltip>
+              )}
+              <div className="gt-proj-acts" onClick={(e) => e.stopPropagation()}>
                 <Tooltip title="修改只同步上传人">
                   <button
                     type="button"
@@ -378,11 +366,8 @@ function ProjectStrip({ projects, activeId, onSelect, onChanged, onRefresh }) {
                     onClick={() => openAuthorEdit(p)}
                     aria-label="上传人过滤"
                   >
-                    <UserOutlined />
+                    <UserOutlined /> 上传人
                   </button>
-                </Tooltip>
-                <Tooltip title={p.active ? '停用同步' : '启用同步'}>
-                  <Switch size="small" checked={p.active} onChange={(v) => toggle(p, v)} />
                 </Tooltip>
                 <Tooltip title="立即同步">
                   <button
@@ -392,7 +377,7 @@ function ProjectStrip({ projects, activeId, onSelect, onChanged, onRefresh }) {
                     disabled={!!syncing[p.id]}
                     aria-label="同步"
                   >
-                    <SyncOutlined spin={!!syncing[p.id]} />
+                    <SyncOutlined spin={!!syncing[p.id]} /> 同步
                   </button>
                 </Tooltip>
                 <button
@@ -401,13 +386,15 @@ function ProjectStrip({ projects, activeId, onSelect, onChanged, onRefresh }) {
                   onClick={() => { setDelTarget(p); setDelEntries(false); }}
                   aria-label="删除"
                 >
-                  ×
+                  <DeleteOutlined /> 删除
                 </button>
-              </span>
+              </div>
             </div>
           );
         })}
       </div>
+
+      <div className="gt-rail-foot">点击项目筛选提交 · 共 {list.length} 个</div>
 
       <AddProjectModal
         open={addOpen}
@@ -459,7 +446,7 @@ function ProjectStrip({ projects, activeId, onSelect, onChanged, onRefresh }) {
           </Typography.Text>
         </Space>
       </Modal>
-    </div>
+    </aside>
   );
 }
 
@@ -614,112 +601,112 @@ export default function GitPage({ initialQ }) {
 
   return (
     <div className="page-screen git-screen">
-      <div className="fit-none page-bar">
-        <span className="page-title" style={{ margin: 0 }}>
-          Git 项目
-          <span className="sub">滚动加载 · 无分页</span>
-        </span>
-        <span style={{ flex: 1 }} />
-        <Button icon={<SyncOutlined spin={syncingAll} />} loading={syncingAll}
-          disabled={!projects?.length} onClick={syncAll}>
-          全部同步
-        </Button>
-      </div>
-
-      <ProjectStrip
-        projects={projects}
-        activeId={repo}
-        onSelect={setRepo}
-        onChanged={setProjects}
-        onRefresh={() => setReloadKey((k) => k + 1)}
-      />
-
-      <div className="fit-none git-stat-strip">
-        <div className="git-stat"><b>{stats?.total ?? '—'}</b><span>总提交</span></div>
-        <div className="git-stat"><b>{stats?.today ?? '—'}</b><span>今日</span></div>
-        <div className="git-stat"><b>{stats?.active ?? '—'}</b><span>活跃仓库</span></div>
-        <div className="git-stat"><b>{stats?.projects ?? '—'}</b><span>监听项目</span></div>
-      </div>
-
-      <div className="card commits-card">
-        <div className="commits-toolbar">
-          <span className="commits-toolbar-title">
-            提交记录
-            {activeName && <span className="tag-soft blue" style={{ marginLeft: 8 }}>{activeName}</span>}
-          </span>
-          <Select
-            allowClear
-            style={{ minWidth: 140 }}
-            placeholder="全部仓库"
-            value={repo}
-            onChange={setRepo}
-            options={(projects ?? []).map((p) => ({ value: p.id, label: p.name }))}
-          />
-          <Select
-            allowClear
-            style={{ minWidth: 140 }}
-            placeholder="全部上传人"
-            value={author}
-            onChange={setAuthor}
-            showSearch
-            optionFilterProp="label"
-            options={authors.map((a) => ({ value: a.author, label: `${a.author}（${a.n}）` }))}
-          />
-          <DatePicker.RangePicker
-            value={range}
-            onChange={setRange}
-            style={{ minWidth: 220 }}
-          />
-          <Input
-            allowClear
-            style={{ width: 180 }}
-            prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
-            placeholder="搜索提交"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-          {hasFilter && (
-            <Button type="link" size="small" onClick={() => { setRepo(null); setAuthor(null); setQ(''); setRange(null); }}>
-              清除筛选
-            </Button>
-          )}
-          <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text3)' }}>
-            已加载 <b style={{ color: 'var(--text)' }}>{entries.length}</b> / {total}
-            {author && <span className="tag-soft blue" style={{ marginLeft: 8 }}>{author}</span>}
-          </span>
+      <div className="gt-head">
+        <div className="gt-head-top">
+          <h1>
+            Git 项目
+            <span className="sub">滚动加载 · 自动进日报</span>
+          </h1>
+          <div className="td-head-acts">
+            <button
+              type="button"
+              className="v4-btn ghost sm"
+              disabled={!projects?.length || syncingAll}
+              onClick={syncAll}
+            >
+              <SyncOutlined spin={syncingAll} /> 全部同步
+            </button>
+          </div>
         </div>
+        <div className="gt-stats" aria-label="Git 统计">
+          <div className="gt-stat"><b>{stats?.total ?? '—'}</b><span>总提交</span></div>
+          <div className="gt-stat"><b>{stats?.today ?? '—'}</b><span>今日提交</span></div>
+          <div className="gt-stat"><b>{stats?.active ?? '—'}</b><span>活跃仓库</span></div>
+          <div className="gt-stat"><b>{stats?.projects ?? '—'}</b><span>监听项目</span></div>
+        </div>
+      </div>
 
-        <div className="commit-list git-scroll" ref={listRef}>
-          {entries.length === 0 && loadErr ? (
-            <PageError onRetry={() => fetchPage(1, { append: false })} />
-          ) : entries.length === 0 && loading ? (
-            <PageLoading minHeight={120} />
-          ) : entries.length === 0 ? (
-            <PageEmpty description={hasFilter ? '没有符合条件的提交' : '还没有提交记录'} minHeight={40} />
-          ) : (
-            <>
-              {groups.map((g) => {
-                const d = dayjs(g.day);
-                return (
-                  <div key={g.day} className="commit-day">
-                    <div className="entry-day-head">
-                      <span>{g.day} {WEEKDAYS[d.day()]}</span>
-                      <span className="day-count">{g.items.length} 条</span>
+      <div className="gt-body">
+        <ProjectRail
+          projects={projects}
+          activeId={repo}
+          onSelect={setRepo}
+          onChanged={setProjects}
+          onRefresh={() => setReloadKey((k) => k + 1)}
+        />
+
+        <div className="gt-panel commits-card">
+          <div className="gt-toolbar">
+            <span className="commits-toolbar-title" style={{ fontWeight: 700, color: 'var(--text)', fontSize: 14 }}>
+              提交记录
+              {activeName && <span className="tag-soft blue" style={{ marginLeft: 8 }}>{activeName}</span>}
+            </span>
+            <Select
+              allowClear
+              style={{ minWidth: 150 }}
+              placeholder="全部上传人"
+              value={author}
+              onChange={setAuthor}
+              showSearch
+              optionFilterProp="label"
+              options={authors.map((a) => ({ value: a.author, label: `${a.author}（${a.n}）` }))}
+            />
+            <DatePicker.RangePicker
+              value={range}
+              onChange={setRange}
+              style={{ minWidth: 200 }}
+            />
+            <Input
+              allowClear
+              style={{ width: 160 }}
+              prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+              placeholder="搜索提交"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+            {hasFilter && (
+              <Button type="link" size="small" onClick={() => { setRepo(null); setAuthor(null); setQ(''); setRange(null); }}>
+                清除筛选
+              </Button>
+            )}
+            <span className="gt-toolbar-count">
+              已加载 <b>{entries.length}</b> / {total}
+              {author && <span className="tag-soft blue" style={{ marginLeft: 8 }}>{author}</span>}
+            </span>
+          </div>
+
+          <div className="commit-list git-scroll" ref={listRef}>
+            {entries.length === 0 && loadErr ? (
+              <PageError onRetry={() => fetchPage(1, { append: false })} />
+            ) : entries.length === 0 && loading ? (
+              <PageLoading minHeight={120} />
+            ) : entries.length === 0 ? (
+              <PageEmpty description={hasFilter ? '没有符合条件的提交' : '还没有提交记录'} minHeight={40} />
+            ) : (
+              <>
+                {groups.map((g) => {
+                  const d = dayjs(g.day);
+                  return (
+                    <div key={g.day} className="commit-day">
+                      <div className="entry-day-head">
+                        <span>{g.day} {WEEKDAYS[d.day()]}</span>
+                        <span className="day-count">{g.items.length} 条</span>
+                      </div>
+                      {g.items.map((c) => <CommitRow key={c.id} c={c} />)}
                     </div>
-                    {g.items.map((c) => <CommitRow key={c.id} c={c} />)}
-                  </div>
-                );
-              })}
-              <div className="scroll-load-end">
-                {loading && <span className="scroll-load-text">加载中…</span>}
-                {!loading && !hasMore && entries.length > 0 && (
-                  <span className="scroll-load-text">已加载全部 {total} 条</span>
-                )}
-              </div>
-            </>
-          )}
+                  );
+                })}
+                <div className="scroll-load-end">
+                  {loading && <span className="scroll-load-text">加载中…</span>}
+                  {!loading && !hasMore && entries.length > 0 && (
+                    <span className="scroll-load-text">已加载全部 {total} 条</span>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+          <BackToTop containerRef={listRef} />
         </div>
-        <BackToTop containerRef={listRef} />
       </div>
     </div>
   );

@@ -229,6 +229,26 @@ def _monitor_section(storage, start_day: str, end_day: str) -> str:
         return ""
 
 
+def _completed_todos_section(storage, start_day: str, end_day: str = None) -> str:
+    """区间内完成的待办，写入日报/周报。"""
+    import datetime as _dt
+    end_day = end_day or start_day
+    s = _dt.datetime.strptime(start_day, "%Y-%m-%d")
+    e = _dt.datetime.strptime(end_day, "%Y-%m-%d") + _dt.timedelta(days=1)
+    start_ms = int(s.timestamp() * 1000)
+    end_ms = int(e.timestamp() * 1000)
+    todos = storage.completed_todos_between(start_ms, end_ms)
+    if not todos:
+        return ""
+    lines = ["## 完成待办"]
+    for t in todos:
+        tags = f" `#{t['tags']}`" if t.get("tags") else ""
+        lines.append(f"- {t['title']}{tags}")
+    lines.append("")
+    lines.append(f"> 共完成 {len(todos)} 项待办")
+    return "\n".join(lines) + "\n"
+
+
 def build_daily(storage, day: str) -> str:
     entries = storage.report_entries(day=day)
     lines = [f"# 工作日报 · {day}", ""]
@@ -248,6 +268,9 @@ def build_daily(storage, day: str) -> str:
                      + (f"，涉及 {n_proj} 个项目" if n_proj else ""))
     else:
         lines.append("今日暂无记录。可在日迹面板或用全局热键快速记录。")
+    todo_sec = _completed_todos_section(storage, day)
+    if todo_sec:
+        lines += ["", todo_sec]
     mon = _monitor_section(storage, day, day)
     if mon:
         lines += ["", mon]
@@ -263,7 +286,12 @@ def build_weekly(storage, start: datetime.date, template: str = None) -> str:
     n_git = sum(1 for e in entries if e["source"] != "manual")
     n_manual = len(entries) - n_git
     proj_ids = {e["project_id"] for e in entries if e["project_id"]}
-    overview = (f"{n_manual} 条工作记录 · {n_git} 个提交 · 覆盖 {len(proj_ids)} 个项目")
+    todos = storage.completed_todos_between(
+        int(datetime.datetime.strptime(s_day, "%Y-%m-%d").timestamp() * 1000),
+        int((datetime.datetime.strptime(e_day, "%Y-%m-%d") +
+             datetime.timedelta(days=1)).timestamp() * 1000))
+    overview = (f"{n_manual} 条工作记录 · {n_git} 个提交 · 覆盖 {len(proj_ids)} 个项目"
+                + (f" · 完成 {len(todos)} 项待办" if todos else ""))
 
     day_lines = []
     if entries:
@@ -283,6 +311,9 @@ def build_weekly(storage, start: datetime.date, template: str = None) -> str:
     else:
         day_lines.append("本周暂无记录。")
     days_md = "\n".join(day_lines).strip()
+    todo_sec = _completed_todos_section(storage, s_day, e_day)
+    if todo_sec:
+        days_md = (days_md + "\n\n" + todo_sec.strip()).strip()
     mon = _monitor_section(storage, s_day, e_day)
 
     tpl = template if template and template.strip() else DEFAULT_WEEKLY_TEMPLATE
@@ -357,6 +388,62 @@ def llm_test(cfg: dict) -> tuple:
     """测试模型连通性。返回 (回复|None, 错误|None)。"""
     return llm_polish("连接测试：请只回复两个字：成功",
                       {**cfg, "enabled": True})
+
+
+REFINE_PRESETS = {
+    "compress": "压缩篇幅，保留关键结论与数据，去掉重复表述，仍保持章节结构。",
+    "impact": "补强成果与影响：量化结果、突出推进与交付，语气专业不浮夸。",
+    "split": "按「研发 / 协作 / 问题与风险」重组内容，便于向上汇报。",
+    "polish": "通顺润色，修正口语与错别字，保持全部事实，不编造。",
+}
+
+
+def llm_refine(md: str, instruction: str, cfg: dict, history: list = None) -> tuple:
+    """对话式精修报告。history: [{role, content}]；返回 (结果|None, 错误|None)。"""
+    if not (cfg and cfg.get("enabled") and cfg.get("api_key")):
+        return None, "未配置可用的 LLM，请到设置 → LLM 润色填写"
+    if not (instruction or "").strip():
+        return None, "请填写精修要求"
+    base = (cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
+    model = cfg.get("model") or "gpt-4o-mini"
+    messages = [{
+        "role": "system",
+        "content": "你是日迹 Daymark 的工作汇报助手。根据用户指令改写给定的报告正文。"
+                   "只输出改写后的完整 Markdown 报告，不要解释过程。"
+                   "保留全部真实事实与章节骨架，不要编造未出现的工作。",
+    }]
+    for h in (history or [])[-6:]:
+        role = "assistant" if h.get("role") == "assistant" else "user"
+        content = str(h.get("content") or "")[:8000]
+        if content:
+            messages.append({"role": role, "content": content})
+    messages.append({
+        "role": "user",
+        "content": f"【当前报告】\n{md}\n\n【精修要求】\n{instruction.strip()}",
+    })
+    payload = json.dumps({
+        "model": model,
+        "messages": messages,
+        "temperature": 0.35,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/chat/completions", data=payload, method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {cfg['api_key']}"})
+    try:
+        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
+            data = json.loads(resp.read(2_000_000).decode("utf-8"))
+        text = (data.get("choices") or [{}])[0].get("message", {}).get("content")
+        if not text:
+            return None, "LLM 返回为空"
+        text = text.strip()
+        if text.startswith("```"):
+            text = text.strip("`")
+            if text.startswith("markdown"):
+                text = text[len("markdown"):].lstrip()
+        return text.strip(), None
+    except Exception as e:
+        return None, str(e)
 
 
 def generate(storage, kind: str, period: str, save: bool = True,

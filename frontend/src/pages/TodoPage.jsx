@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
+import { fmtAgo } from '../util.js';
 import { PageLoading, PageError, FreshAt, BackToTop } from '../ui.jsx';
 import { useInfiniteScroll, debounce } from '../hooks.js';
 
@@ -357,11 +358,11 @@ function TodoModal({ open, editing, tags, onOk, onCancel }) {
 
 /* ---------- 待办页 ---------- */
 
-const VIEWS = [
-  { label: '全部', value: 'all' },
-  { label: '今天', value: 'today' },
-  { label: '即将到来', value: 'upcoming' },
-  { label: '已完成', value: 'done' },
+const VIEW_KEYS = [
+  { value: 'all', label: '全部' },
+  { value: 'today', label: '今天' },
+  { value: 'upcoming', label: '即将到来' },
+  { value: 'done', label: '已完成' },
 ];
 
 export default function TodoPage({ initialQ = '', openNew = false }) {
@@ -383,6 +384,8 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
   const [expanded, setExpanded] = useState(() => new Set());
   const [removing, setRemoving] = useState(() => new Set());
   const [now, setNow] = useState(() => Date.now());
+  const [recentDone, setRecentDone] = useState([]);
+  const [week, setWeek] = useState(null);
   const pageRef = useRef(1);
   const reqRef = useRef(0);
   const listRef = useRef(null);
@@ -446,6 +449,22 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
     setLoadingMore(false);
   }, [fetchPage, loadingMore, total]);
 
+  const loadRecentDone = useCallback(async () => {
+    try {
+      const d = await api('GET', '/api/todos?page=1&page_size=6&view=done');
+      setRecentDone(d.items || []);
+    } catch { /* 非关键，侧栏留空即可 */ }
+  }, []);
+
+  const loadWeek = useCallback(async () => {
+    try {
+      const d = await api('GET', '/api/stats?range=week');
+      setWeek({ series: d.series || [], summary: d.summary || {}, start: d.start_day, end: d.end_day });
+    } catch { /* 非关键 */ }
+  }, []);
+
+  useEffect(() => { loadRecentDone(); loadWeek(); }, [loadRecentDone, loadWeek]);
+
   const hasMore = useMemo(() => (items?.length || 0) < total, [items, total]);
   useInfiniteScroll(listRef, { onLoadMore: loadMore, hasMore, loading: loadingMore });
 
@@ -493,6 +512,8 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
           patchItem(it, next);
         }
         refreshCounts();
+        loadRecentDone();
+        loadWeek();
       }, 380);
       if (!it.done && it.repeat) message.success('已完成，已生成下一次待办');
     } catch (e) {
@@ -559,6 +580,20 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
     }
   };
 
+  // 视图切换按钮直接带计数，不再单独放一排统计卡片
+  const viewOptions = useMemo(() => VIEW_KEYS.map((v) => {
+    const n = v.value === 'all' ? counts.today + counts.upcoming : counts[v.value] ?? 0;
+    return {
+      value: v.value,
+      label: (
+        <span>
+          {v.label}
+          <i className={`td-seg-n${v.value === 'today' && counts.overdue ? ' warn' : ''}`}>{n}</i>
+        </span>
+      ),
+    };
+  }), [counts]);
+
   // 列表分组：全部/今天视图下按 逾期→今天→即将到来 分组展示
   const groups = useMemo(() => {
     if (view === 'done') return [{ key: 'done', label: '已完成', items: items || [] }];
@@ -579,6 +614,14 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
     push('upcoming', '稍后 / 无日期', '', items.filter((t) => !t.due_at || t.due_at >= dayEnd));
     return out;
   }, [items, view]);
+
+  const todayKey = dayjs().format('YYYY-MM-DD');  const weekMax = useMemo(
+    () => Math.max(1, ...(week?.series || []).map((s) => s.todos_done)),
+    [week],
+  );
+  const weekDone = week?.summary?.todos_done ?? 0;
+  // counts.overdue 只统计「昨天及更早」到期，今天已过期时间点要取 stats 的实时口径
+  const overdueNow = week?.summary?.todos_overdue ?? counts.overdue;
 
   const clearDone = () => {
     modal.confirm({
@@ -605,132 +648,170 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
 
   return (
     <div className="page-screen todo-screen">
-      <header className="fit-none clip-head">
-        <div className="clip-head-top">
-          <div className="clip-head-title">
-            <span className="clip-head-ico"><CheckSquareOutlined /></span>
-            <h1 className="page-title" style={{ margin: 0 }}>
-              待办
-              <span className="sub">要做什么记下来，到点提醒、完成即滚动，专注每一天</span>
-            </h1>
+      <header className="td-head">
+        <div className="td-head-top">
+          <h1>
+            待办
+            <span className="sub">到点提醒 · 完成即滚动 · 专注每一天</span>
+          </h1>
+          <div className="td-head-acts">
+            <FreshAt time={freshAt} />
+            <button type="button" className="v4-btn ghost sm" onClick={load} disabled={busy}>
+              <ReloadOutlined spin={busy} /> 刷新
+            </button>
+            <button
+              type="button"
+              className="v4-btn ghost sm"
+              disabled={!counts.done}
+              onClick={clearDone}
+            >
+              <ClearOutlined /> 清已完成
+            </button>
+            <button
+              type="button"
+              className="v4-btn primary sm"
+              onClick={() => { setEditing(null); setModalOpen(true); }}
+            >
+              <PlusOutlined /> 新建
+            </button>
           </div>
-          <FreshAt time={freshAt} />
-          <Button icon={<ReloadOutlined spin={busy} />} loading={busy} onClick={load}>
-            刷新
-          </Button>
-          <Button danger icon={<ClearOutlined />} disabled={!counts.done} onClick={clearDone}>
-            清除已完成
-          </Button>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => { setEditing(null); setModalOpen(true); }}
-          >
-            新建待办
-          </Button>
-        </div>
-
-        <div className="clip-metrics todo-grid" aria-label="待办概览">
-          <button type="button" className={`clip-metric todo-metric${view === 'all' ? ' on' : ''}`}
-            onClick={() => setView('all')}>
-            <b>{counts.today + counts.upcoming}</b><span>未完成</span>
-          </button>
-          <button type="button" className={`clip-metric todo-metric${view === 'today' ? ' on' : ''}`}
-            onClick={() => setView('today')}>
-            <b>{counts.today}</b><span>今天（含逾期 {counts.overdue}）</span>
-          </button>
-          <button type="button" className={`clip-metric todo-metric${view === 'upcoming' ? ' on' : ''}`}
-            onClick={() => setView('upcoming')}>
-            <b>{counts.upcoming}</b><span>即将到来</span>
-          </button>
-          <button type="button" className={`clip-metric todo-metric${view === 'done' ? ' on' : ''}`}
-            onClick={() => setView('done')}>
-            <b>{counts.done}</b><span>已完成</span>
-          </button>
         </div>
       </header>
 
-      <div className="clip-body card">
-        <div className="clip-toolbar">
-          <Input
-            allowClear
-            prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
-            placeholder="搜索标题或备注…"
-            value={qInput}
-            onChange={(e) => setQInput(e.target.value)}
-          />
-          <Segmented value={view} onChange={setView} options={VIEWS} />
-          <Select
-            allowClear
-            value={priority === '' ? undefined : priority}
-            onChange={(v) => setPriority(v === undefined ? '' : String(v))}
-            placeholder="优先级"
-            style={{ width: 110 }}
-            options={[
-              { value: 2, label: '仅高' },
-              { value: 1, label: '仅中' },
-              { value: 0, label: '仅低' },
-            ]}
-          />
-          <Select
-            allowClear
-            value={tag || undefined}
-            onChange={(v) => setTag(v || '')}
-            placeholder="标签"
-            style={{ width: 130 }}
-            options={tags.map((t) => ({ value: t, label: `#${t}` }))}
-          />
+      <div className="td-body">
+        <div className="td-panel">
+          <div className="td-toolbar">
+            <Input
+              allowClear
+              prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+              placeholder="搜索标题或备注…"
+              value={qInput}
+              onChange={(e) => setQInput(e.target.value)}
+              style={{ width: 150, maxWidth: '100%' }}
+            />
+            <Segmented value={view} onChange={setView} options={viewOptions} />
+            <Select
+              allowClear
+              value={priority === '' ? undefined : priority}
+              onChange={(v) => setPriority(v === undefined ? '' : String(v))}
+              placeholder="优先级"
+              style={{ width: 88 }}
+              options={[
+                { value: 2, label: '仅高' },
+                { value: 1, label: '仅中' },
+                { value: 0, label: '仅低' },
+              ]}
+            />
+            <Select
+              allowClear
+              value={tag || undefined}
+              onChange={(v) => setTag(v || '')}
+              placeholder="标签"
+              style={{ width: 130 }}
+              options={tags.map((t) => ({ value: t, label: `#${t}` }))}
+            />
+            <span className="td-toolbar-count">
+              <b>{items.length}</b> / {total}
+            </span>
+          </div>
+
+          <div className="todo-list" ref={listRef}>
+            {groups.length === 0 ? (
+              <Empty
+                style={{ padding: '56px 0' }}
+                imageStyle={{ height: 72 }}
+                description={q || priority !== '' || tag
+                  ? '没有匹配的待办'
+                  : view === 'done'
+                    ? '还没有已完成的待办'
+                    : 'great！没有待办。点右上角「新建」记一件要做的事。'}
+              />
+            ) : groups.map((g) => (
+              <div key={g.key} className="todo-group">
+                <div className={`todo-group-head${g.cls ? ` is-${g.cls}` : ''}`}>
+                  <span>{g.label}</span>
+                  <b>{g.items.length}</b>
+                </div>
+                {g.items.map((it) => (
+                  <TodoRow
+                    key={it.id}
+                    it={it}
+                    now={now}
+                    busy={busy}
+                    out={removing.has(it.id)}
+                    expanded={expanded}
+                    onToggleExpand={(id) => setExpanded((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(id)) next.delete(id);
+                      else next.add(id);
+                      return next;
+                    })}
+                    onToggle={toggleItem}
+                    onPin={pinItem}
+                    onDelete={deleteItem}
+                    onEdit={(t) => { setEditing(t); setModalOpen(true); }}
+                    onSubToggle={onSubToggle}
+                    onSubAdd={onSubAdd}
+                    onSubDelete={onSubDelete}
+                  />
+                ))}
+              </div>
+            ))}
+            {hasMore && !loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">下拉加载更多…</span></div>}
+            {loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">加载中…</span></div>}
+            {!hasMore && items.length > 0 && (
+              <div className="scroll-load-end"><span className="scroll-load-text">已显示全部 {items.length} 条</span></div>
+            )}
+          </div>
+
+          <div className="td-foot">
+            <div className="td-foot-trend">
+              <span className="td-foot-label">本周完成</span>
+              <span className="td-bars">
+                {(week?.series || []).map((s) => (
+                  <i
+                    key={s.day}
+                    className={`td-bar${s.todos_done ? ' on' : ''}${s.day === todayKey ? ' today' : ''}`}
+                    style={{ height: `${Math.max(3, Math.round((s.todos_done / weekMax) * 100))}%` }}
+                    title={`${s.day} · 完成 ${s.todos_done} 项`}
+                  />
+                ))}
+              </span>
+              <b className="td-foot-num">{weekDone}</b>
+              <span className="td-foot-unit">项</span>
+            </div>
+            {overdueNow > 0 && (
+              <button type="button" className="td-foot-warn" onClick={() => setView('today')}>
+                <ClockCircleOutlined /> {overdueNow} 项已逾期
+              </button>
+            )}
+            <span className="td-foot-note">
+              累计完成 {counts.done} 条 · 用「清已完成」归档
+            </span>
+          </div>
+          <BackToTop containerRef={listRef} />
         </div>
 
-        <div className="todo-list" ref={listRef}>
-          {groups.length === 0 ? (
-            <Empty
-              style={{ padding: '56px 0' }}
-              imageStyle={{ height: 72 }}
-              description={q || priority !== '' || tag
-                ? '没有匹配的待办'
-                : view === 'done'
-                  ? '还没有已完成的待办'
-                  : 'great！没有待办。在上方输入框快速记一件要做的事。'}
-            />
-          ) : groups.map((g) => (
-            <div key={g.key} className="todo-group">
-              <div className={`todo-group-head${g.cls ? ` is-${g.cls}` : ''}`}>
-                <span>{g.label}</span>
-                <b>{g.items.length}</b>
-              </div>
-              {g.items.map((it) => (
-                <TodoRow
-                  key={it.id}
-                  it={it}
-                  now={now}
-                  busy={busy}
-                  out={removing.has(it.id)}
-                  expanded={expanded}
-                  onToggleExpand={(id) => setExpanded((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(id)) next.delete(id);
-                    else next.add(id);
-                    return next;
-                  })}
-                  onToggle={toggleItem}
-                  onPin={pinItem}
-                  onDelete={deleteItem}
-                  onEdit={(t) => { setEditing(t); setModalOpen(true); }}
-                  onSubToggle={onSubToggle}
-                  onSubAdd={onSubAdd}
-                  onSubDelete={onSubDelete}
-                />
-              ))}
+        <aside className="td-side">
+          <section className="td-side-card td-recent">
+            <div className="td-side-title">
+              <CheckOutlined /> 最近完成
+              {counts.done > 0 && <i className="td-side-n">{counts.done}</i>}
             </div>
-          ))}
-          {hasMore && !loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">下拉加载更多…</span></div>}
-          {loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">加载中…</span></div>}
-          {!hasMore && items.length > 0 && (
-            <div className="scroll-load-end"><span className="scroll-load-text">已显示全部 {items.length} 条</span></div>
-          )}
-        </div>
-        <BackToTop containerRef={listRef} />
+            {recentDone.length === 0 ? (
+              <p className="td-side-hint">完成一条待办后会出现在这里。</p>
+            ) : recentDone.map((t) => (
+              <div key={t.id} className="td-recent-row">
+                <CheckOutlined className="td-recent-ico" />
+                <span className="td-recent-title" title={t.title}>{t.title}</span>
+                {t.completed_at && (
+                  <span className="td-recent-when">{fmtAgo(t.completed_at)}</span>
+                )}
+              </div>
+            ))}
+          </section>
+
+        </aside>
       </div>
 
       <TodoModal

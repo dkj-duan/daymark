@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Button, Dropdown, Switch, Tag, Tooltip } from 'antd';
+import { App as AntApp, Input, Tag, Tooltip } from 'antd';
 import {
-  CopyOutlined, DownOutlined, FileTextOutlined, MailOutlined,
-  ReloadOutlined, RobotOutlined, SnippetsOutlined, SendOutlined,
+  CopyOutlined, FileTextOutlined, HistoryOutlined,
+  MailOutlined, ReloadOutlined, RobotOutlined, SnippetsOutlined, SendOutlined,
+  ThunderboltOutlined, CheckOutlined, CloseOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -27,7 +28,6 @@ function mdToPlain(md) {
   }).filter((l) => l !== '').join('\n');
 }
 
-/* 从周报正文里抠出「概览：N 条工作记录 · M 个提交 · 覆盖 K 个项目」 */
 function parseOverview(mdText) {
   const m = String(mdText || '').match(/概览[：:]\s*([^\n]+)/);
   if (!m) return null;
@@ -36,14 +36,22 @@ function parseOverview(mdText) {
   const entries = text.match(/(\d+)\s*条工作记录/);
   const commits = text.match(/(\d+)\s*个提交/);
   const projects = text.match(/(\d+)\s*个项目/);
+  const todos = text.match(/完成\s*(\d+)\s*项待办/);
   if (entries) chips.push({ key: 'e', label: '工作记录', value: entries[1] });
   if (commits) chips.push({ key: 'c', label: '代码提交', value: commits[1] });
   if (projects) chips.push({ key: 'p', label: '涉及项目', value: projects[1] });
-  return chips.length ? chips : [{ key: 't', label: '概览', value: text, raw: true }];
+  if (todos) chips.push({ key: 'td', label: '完成待办', value: todos[1] });
+  return chips.length ? chips : null;
 }
 
-/* 周报：清晰横幅 + 工具条 + 正文/记录双栏 */
-export default function GeneratePage() {
+const REFINE_PRESETS = [
+  { key: 'compress', label: '压缩篇幅' },
+  { key: 'impact', label: '补强成果' },
+  { key: 'split', label: '研发/协作' },
+  { key: 'polish', label: '通顺润色' },
+];
+
+export default function GeneratePage({ openRefine = false }) {
   const { message } = AntApp.useApp();
   const [records, setRecords] = useState(null);
   const [md, setMd] = useState(null);
@@ -51,6 +59,13 @@ export default function GeneratePage() {
   const [preview, setPreview] = useState(null);
   const [useLlm, setUseLlm] = useState(null);
   const [llmReady, setLlmReady] = useState(false);
+  const [refineOpen, setRefineOpen] = useState(!!openRefine);
+  const [instruction, setInstruction] = useState('');
+  const [preset, setPreset] = useState('');
+  const [refineBusy, setRefineBusy] = useState(false);
+  const [draft, setDraft] = useState(null);
+  const [chat, setChat] = useState([]);
+  const [historyOpen, setHistoryOpen] = useState(true);
 
   const monday = dayjs().startOf('isoWeek');
   const sunday = monday.add(6, 'day');
@@ -58,13 +73,17 @@ export default function GeneratePage() {
   const rangeText = `${period} ~ ${sunday.format('YYYY-MM-DD')}`;
   const dayInWeek = Math.min(7, Math.max(1, dayjs().diff(monday, 'day') + 1));
 
-  const overviewChips = useMemo(() => parseOverview(md?.md), [md]);
+  const displayMd = draft || md?.md;
+  const overviewChips = useMemo(() => parseOverview(displayMd), [displayMd]);
+
   const statusTag = !md ? (
     <span className="tag-soft gray">加载中</span>
+  ) : draft ? (
+    <span className="tag-soft purple">精修草稿</span>
   ) : md.exists ? (
-    <span className="tag-soft green">已生成存档</span>
+    <span className="tag-soft green">已存档</span>
   ) : (
-    <span className="tag-soft blue">预览草稿</span>
+    <span className="tag-soft blue">草稿预览</span>
   );
 
   const load = useCallback(async () => {
@@ -76,6 +95,7 @@ export default function GeneratePage() {
       ]);
       setRecords(list.reports);
       setMd({ md: view.md, exists: view.exists });
+      setDraft(null);
       const llm = settings?.report?.llm || {};
       const ready = !!(llm.enabled && (llm.has_key || llm.api_key));
       setLlmReady(ready);
@@ -84,6 +104,7 @@ export default function GeneratePage() {
   }, [period, message]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (openRefine) setRefineOpen(true); }, [openRefine]);
 
   const generate = async () => {
     setBusy(true);
@@ -92,6 +113,7 @@ export default function GeneratePage() {
       if (useLlm !== null) body.use_llm = !!useLlm;
       const r = await api('POST', '/api/report/generate', body);
       setMd({ md: r.md, exists: true });
+      setDraft(null);
       message.success(r.source === 'llm' ? '周报已生成（LLM 润色）' : '周报已生成（模板）');
       const list = await api('GET', '/api/report/list?kind=weekly');
       setRecords(list.reports);
@@ -100,10 +122,11 @@ export default function GeneratePage() {
   };
 
   const copy = async (fmt = 'md') => {
-    if (!md?.md) return;
+    const text = draft || md?.md;
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(fmt === 'plain' ? mdToPlain(md.md) : md.md);
-      message.success(fmt === 'plain' ? '已复制纯文本' : '周报已复制到剪贴板');
+      await navigator.clipboard.writeText(fmt === 'plain' ? mdToPlain(text) : text);
+      message.success(fmt === 'plain' ? '已复制纯文本' : '已复制到剪贴板');
     } catch { message.error('复制失败'); }
   };
 
@@ -117,143 +140,304 @@ export default function GeneratePage() {
     setBusy(false);
   };
 
+  const runRefine = async (usePreset) => {
+    const text = instruction.trim();
+    if (!text && !usePreset) {
+      message.warning('请填写要求，或点选上方预设');
+      return;
+    }
+    setRefineBusy(true);
+    try {
+      const body = {
+        kind: 'weekly',
+        period,
+        md: draft || md?.md || '',
+        instruction: text,
+        history: chat.slice(-4),
+      };
+      if (usePreset) body.preset = usePreset;
+      const r = await api('POST', '/api/report/refine', body);
+      if (!r.ok) message.error(r.error || '精修失败');
+      else {
+        setDraft(r.md);
+        const label = text || REFINE_PRESETS.find((p) => p.key === usePreset)?.label || '精修';
+        setChat((c) => [...c,
+          { role: 'user', content: label },
+          { role: 'assistant', content: r.md.slice(0, 2000) }]);
+        message.success('精修完成，右侧可预览对比');
+      }
+    } catch (e) { message.error(e.message); }
+    setRefineBusy(false);
+  };
+
+  const applyDraft = async () => {
+    if (!draft) return;
+    setBusy(true);
+    try {
+      await api('POST', '/api/report/save', { kind: 'weekly', period, md: draft });
+      setMd({ md: draft, exists: true });
+      setDraft(null);
+      const list = await api('GET', '/api/report/list?kind=weekly');
+      setRecords(list.reports);
+      message.success('已保存到本周周报');
+    } catch (e) { message.error(e.message); }
+    setBusy(false);
+  };
+
   return (
     <div className="page-screen gen-screen">
-      <div className="gen-banner fit-none">
-        <div className="gen-banner-row">
-          <div className="gen-banner-main">
-            <span className="ico ico-purple gen-banner-ico"><SnippetsOutlined /></span>
-            <div className="gen-banner-text">
-              <div className="gen-banner-title-line">
-                <span className="gen-banner-title">本周周报</span>
-                {statusTag}
-              </div>
-              <div className="gen-banner-range">{rangeText} · 第 {dayInWeek} / 7 天</div>
+      {/* 标题区：信息一行收齐，操作靠右分层 */}
+      <div className="card gen-head">
+        <div className="gen-head-main">
+          <span className="ico ico-purple gen-head-ico"><SnippetsOutlined /></span>
+          <div className="gen-head-text">
+            <div className="gen-head-title-row">
+              <h2 className="gen-head-title">本周周报</h2>
+              {statusTag}
             </div>
-          </div>
-
-          <div className="gen-banner-actions">
-            <Tooltip
-              title={
-                llmReady
-                  ? '开启：本次生成调用大模型润色；关闭：只用模板'
-                  : '尚未配置可用 LLM（设置 → LLM 润色）'
-              }
-            >
-              <span className={`gen-llm-toggle${useLlm && llmReady ? ' on' : ''}`}>
-                <RobotOutlined />
-                <span>LLM 润色</span>
-                <Switch
-                  size="small"
-                  checked={useLlm !== false && llmReady}
-                  disabled={!llmReady || busy}
-                  onChange={(v) => setUseLlm(!!v)}
-                />
-              </span>
-            </Tooltip>
-
-            <Dropdown.Button
-              icon={<DownOutlined />}
-              onClick={() => copy('md')}
-              disabled={!md?.md?.trim() || busy}
-              menu={{
-                items: [
-                  { key: 'md', label: '复制 Markdown' },
-                  { key: 'plain', label: '复制纯文本' },
-                ],
-                onClick: ({ key }) => copy(key),
-              }}
-            >
-              <CopyOutlined /> 复制
-            </Dropdown.Button>
-
-            <Tooltip title="需在设置中配置 SMTP 邮件">
-              <Button icon={<MailOutlined />} loading={busy} disabled={!md?.exists} onClick={sendMail}>
-                邮件
-              </Button>
-            </Tooltip>
-
-            <Button type="primary" icon={<SendOutlined />} loading={busy} onClick={generate}>
-              一键生成
-            </Button>
-
-            <Button icon={<ReloadOutlined />} onClick={load} disabled={busy} aria-label="刷新" />
+            <div className="gen-head-meta">
+              <span className="gen-head-range">{rangeText}</span>
+              <span className="gen-head-sep">·</span>
+              <span>第 {dayInWeek} / 7 天</span>
+              {overviewChips && overviewChips.map((c) => (
+                <span key={c.key} className="gen-kpi-chip" title={c.label}>
+                  <b>{c.value}</b>{c.label}
+                </span>
+              ))}
+            </div>
+            <div className="week-dots gen-head-dots" aria-label="本周进度">
+              {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                <span key={d} className={`week-dot${d <= dayInWeek ? ' on' : ''}`} title={`第 ${d} 天`} />
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="gen-banner-meta">
-          <div className="week-dots" aria-label="本周进度">
-            {[1, 2, 3, 4, 5, 6, 7].map((d) => (
-              <span key={d} className={`week-dot${d <= dayInWeek ? ' on' : ''}`} title={`第 ${d} 天`} />
-            ))}
+        <div className="gen-head-actions">
+          {/* 主操作：一行对齐，同一高度 */}
+          <div className="gen-action-bar primary" role="toolbar" aria-label="周报主操作">
+            <Tooltip title={llmReady ? '生成时用大模型润色' : '未配置 LLM，请到设置填写'}>
+              <button
+                type="button"
+                className={`gen-pill${useLlm && llmReady ? ' on' : ''}`}
+                disabled={!llmReady || busy}
+                onClick={() => setUseLlm((v) => !v)}
+                aria-pressed={!!(useLlm && llmReady)}
+              >
+                <RobotOutlined />
+                <span>LLM</span>
+                <span className="gen-pill-dot" aria-hidden="true" />
+              </button>
+            </Tooltip>
+            <Tooltip title="左侧打开 AI 精修">
+              <button
+                type="button"
+                className={`gen-pill${refineOpen ? ' on purple' : ''}`}
+                onClick={() => setRefineOpen((v) => !v)}
+                aria-pressed={refineOpen}
+              >
+                <ThunderboltOutlined />
+                <span>精修</span>
+              </button>
+            </Tooltip>
+            <button
+              type="button"
+              className="gen-pill solid"
+              disabled={busy}
+              onClick={generate}
+            >
+              <SendOutlined />
+              <span>{busy ? '生成中…' : '生成'}</span>
+            </button>
           </div>
-          <span className="gen-meta-day">第 {dayInWeek} 天 / 共 7 天</span>
-          {overviewChips && overviewChips.map((c) => (
-            c.raw ? (
-              <span key={c.key} className="gen-kpi-chip raw">{c.value}</span>
-            ) : (
-              <span key={c.key} className="gen-kpi-chip">
-                <b>{c.value}</b>{c.label}
-              </span>
-            )
-          ))}
+
+          {/* 次操作：一行小按钮，图标+短文案，全部右对齐 */}
+          <div className="gen-action-bar secondary" role="toolbar" aria-label="周报次操作">
+            <button
+              type="button"
+              className="gen-icon-btn"
+              disabled={!displayMd?.trim() || busy}
+              onClick={() => copy('md')}
+              title="复制 Markdown"
+            >
+              <CopyOutlined />
+              <span>复制</span>
+            </button>
+            <button
+              type="button"
+              className="gen-icon-btn"
+              disabled={!displayMd?.trim() || busy}
+              onClick={() => copy('plain')}
+              title="复制纯文本"
+            >
+              <FileTextOutlined />
+              <span>纯文本</span>
+            </button>
+            <button
+              type="button"
+              className="gen-icon-btn"
+              disabled={!md?.exists || busy}
+              onClick={sendMail}
+              title="发送邮件"
+            >
+              <MailOutlined />
+              <span>邮件</span>
+            </button>
+            <span className="gen-action-div" aria-hidden="true" />
+            <button
+              type="button"
+              className={`gen-icon-btn${historyOpen ? ' on' : ''}`}
+              onClick={() => setHistoryOpen((v) => !v)}
+              title={historyOpen ? '收起生成记录' : '展开生成记录'}
+              aria-pressed={historyOpen}
+            >
+              <HistoryOutlined />
+              <span>记录</span>
+            </button>
+            <button
+              type="button"
+              className="gen-icon-btn"
+              onClick={load}
+              disabled={busy}
+              title="刷新"
+              aria-label="刷新"
+            >
+              <ReloadOutlined />
+            </button>
+          </div>
         </div>
       </div>
 
-      <div className="gen-layout">
-        <div className="card gen-doc">
+      {/* 工作区：精修在左对照正文，记录可收起 */}
+      <div className={`gen-workbench${refineOpen ? ' has-refine' : ''}${!historyOpen ? ' no-history' : ''}`}>
+        {refineOpen && (
+          <aside className="card gen-refine-panel" aria-label="AI 精修">
+            <div className="grp-head">
+              <span className="grp-title">
+                <span className="ico ico-purple"><RobotOutlined /></span>
+                AI 精修
+              </span>
+              <button type="button" className="grp-close" onClick={() => setRefineOpen(false)} aria-label="关闭精修">
+                <CloseOutlined />
+              </button>
+            </div>
+            <p className="grp-hint">
+              {llmReady ? '改写当前周报，结果在右侧预览，确认后保存。' : '请先在设置 → LLM 润色配置模型。'}
+            </p>
+
+            <div className="refine-presets">
+              {REFINE_PRESETS.map((p) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  className={`refine-chip${preset === p.key ? ' on' : ''}`}
+                  onClick={() => setPreset((cur) => (cur === p.key ? '' : p.key))}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <Input.TextArea
+              rows={4}
+              value={instruction}
+              onChange={(e) => setInstruction(e.target.value)}
+              placeholder="例如：简单总结本周重点工作与风险"
+              maxLength={500}
+              className="refine-input"
+            />
+
+            <button
+              type="button"
+              className="gen-pill solid block"
+              disabled={refineBusy || !llmReady}
+              onClick={() => runRefine(preset || undefined)}
+            >
+              <RobotOutlined />
+              <span>{refineBusy ? '精修中…' : '开始精修'}</span>
+            </button>
+
+            <div className="refine-status">
+              {draft ? (
+                <>
+                  <Tag color="purple">草稿就绪</Tag>
+                  <div className="refine-status-actions">
+                    <button type="button" className="gen-pill solid sm" onClick={applyDraft} disabled={busy}>
+                      <CheckOutlined />
+                      <span>保存</span>
+                    </button>
+                    <button type="button" className="gen-icon-btn" onClick={() => copy('md')}>
+                      <CopyOutlined />
+                      <span>复制</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="gen-icon-btn"
+                      onClick={() => { setDraft(null); message.info('已丢弃草稿'); }}
+                    >
+                      <span>丢弃</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <span className="refine-status-empty">
+                  精修结果会直接显示在右侧「周报正文」中
+                </span>
+              )}
+            </div>
+          </aside>
+        )}
+
+        <section className="card gen-doc">
           <div className="gen-doc-head">
             <span className="card-title">
               <span className="ico ico-purple"><FileTextOutlined /></span>
               周报正文
+              {draft && <Tag color="purple" style={{ marginLeft: 8 }}>精修预览</Tag>}
+              {!draft && !md?.exists && md && <Tag color="processing" style={{ marginLeft: 8 }}>草稿</Tag>}
             </span>
-            {!md?.exists && md && (
-              <Tag color="processing" style={{ marginLeft: 10 }}>草稿预览</Tag>
-            )}
-            <span className="gen-doc-hint">提交行末尾为时间与 commit 短哈希</span>
           </div>
-          {md === null ? (
-            <PageLoading minHeight={160} />
+          {md === null && !draft ? (
+            <PageLoading minHeight={200} />
           ) : (
             <div className="md-body gen-doc-body">
-              <Markdown text={md.md} />
+              <Markdown text={displayMd} />
             </div>
           )}
-        </div>
+        </section>
 
-        <div className="card gen-history">
-          <div className="gen-doc-head">
-            <span className="card-title">生成记录</span>
-            <span className="card-link" onClick={load}>刷新</span>
-          </div>
-          <div className="gen-timeline">
-            {records === null ? (
-              <PageLoading minHeight={80} />
-            ) : records.length === 0 ? (
-              <PageEmpty description="还没有生成过周报，点上方「一键生成」" minHeight={28} />
-            ) : records.map((r, i) => (
-              <div
-                key={r.period}
-                className="gen-timeline-item"
-                style={{ animationDelay: `${Math.min(i, 4) * 0.04}s` }}
-                onClick={() => setPreview({ kind: r.kind, period: r.period })}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => { if (e.key === 'Enter') setPreview({ kind: r.kind, period: r.period }); }}
-              >
-                <span className="gt-dot" />
-                <div className="gt-body">
-                  <div className="gt-title">{r.kind === 'weekly' ? '周报' : '日报'} · {r.period}</div>
-                  <div className="gt-meta">生成于 {fmtTime(r.created_at)}</div>
+        {historyOpen && (
+          <aside className="card gen-history">
+            <div className="gen-doc-head">
+              <span className="card-title">生成记录</span>
+              <button type="button" className="card-link" onClick={load}>刷新</button>
+            </div>
+            <div className="gen-timeline">
+              {records === null ? (
+                <PageLoading minHeight={80} />
+              ) : records.length === 0 ? (
+                <PageEmpty description="暂无记录，点右上角「生成」" minHeight={28} />
+              ) : records.map((r, i) => (
+                <div
+                  key={`${r.kind}-${r.period}`}
+                  className="gen-timeline-item"
+                  style={{ animationDelay: `${Math.min(i, 4) * 0.04}s` }}
+                  onClick={() => setPreview({ kind: r.kind, period: r.period })}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => { if (e.key === 'Enter') setPreview({ kind: r.kind, period: r.period }); }}
+                >
+                  <span className="gt-dot" />
+                  <div className="gt-body">
+                    <div className="gt-title">{r.kind === 'weekly' ? '周报' : '日报'} · {r.period}</div>
+                    <div className="gt-meta">{fmtTime(r.created_at)}</div>
+                  </div>
                 </div>
-                <span className="gt-badge">查看</span>
-              </div>
-            ))}
-          </div>
-          <div className="gen-history-foot">
-            点击记录可打开完整预览，并支持重新生成 / 邮件发送
-          </div>
-        </div>
+              ))}
+            </div>
+            <div className="gen-history-foot">点击可预览历史周报</div>
+          </aside>
+        )}
       </div>
 
       <ReportPreviewModal state={preview} onClose={() => { setPreview(null); load(); }} />

@@ -362,6 +362,28 @@ class MainPanelPopup:
             log.exception("热键呼出主面板失败")
 
 
+class PalettePopup(MainPanelPopup):
+    """命令面板：先唤起主窗口，再向前端派发打开事件。"""
+
+    def __init__(self, win_holder, force_topmost, url=""):
+        super().__init__(win_holder, force_topmost, url=url)
+        self.key = "palette"
+        self.label = "命令面板"
+
+    def show(self):
+        super().show()
+        win = (self._win_holder or {}).get("win")
+        if win is None:
+            return
+        js = "window.dispatchEvent(new CustomEvent('vigil-open-palette'))"
+        try:
+            evaluate = getattr(win, "evaluate_js", None)
+            if callable(evaluate):
+                evaluate(js)
+        except Exception:
+            log.exception("命令面板事件派发失败")
+
+
 def _make_js_api_class(storage, api_holder=None):
     """暴露给前端 window.pywebview.api 的桌面能力（闭包绑定 storage）。"""
     if api_holder is None:
@@ -636,7 +658,9 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         if os.name != "nt":
             if feature.key != "quick" or not deps.get("keyboard"):
                 continue
-        if feature.is_main_panel:
+        if feature.key == "palette":
+            popup = PalettePopup(win_holder, _force_topmost, url=url)
+        elif feature.is_main_panel:
             popup = MainPanelPopup(win_holder, _force_topmost, url=url)
         elif use_webview_gui:
             popup = WebviewFeaturePopup(url, feature, _JsApi, _force_topmost)
