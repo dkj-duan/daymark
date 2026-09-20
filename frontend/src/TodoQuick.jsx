@@ -63,10 +63,10 @@ async function addApi(title) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 
-function Row({ it, now, busy, onToggle }) {
+function Row({ it, now, busy, out, onToggle }) {
   const chip = dueChip(it, now);
   return (
-    <div className={`tqw-row${it.done ? ' is-done' : ''}`}>
+    <div className={`tqw-row${it.done ? ' is-done' : ''}${out ? ' is-out' : ''}`}>
       <button
         type="button"
         className="tqw-check"
@@ -98,6 +98,7 @@ export default function TodoQuick() {
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [removingId, setRemovingId] = useState(null);
   const inputRef = useRef(null);
 
   const load = useCallback(async () => {
@@ -137,15 +138,10 @@ export default function TodoQuick() {
     setBusy(true);
     try {
       await toggleApi(it.id);
-      setData((prev) => {
-        if (!prev) return prev;
-        const drop = (arr) => arr.filter((x) => x.id !== it.id);
-        // 勾选完成：从未完成列表移除；取消勾选：放回今天列表
-        return it.done
-          ? { items: [it, ...prev.items], upcoming: prev.upcoming }
-          : { items: drop(prev.items), upcoming: drop(prev.upcoming) };
-      });
-      load(); // 重新拉取，保证分组与滚动后的重复任务准确
+      // 先播退场动画，结束后重新拉取，保证分组与滚动后的重复任务准确
+      setRemovingId(it.id);
+      setTimeout(() => { setRemovingId(null); load(); }, 380);
+      if (!it.done && it.repeat) message.success('已完成，已生成下一次待办');
     } catch (e) {
       message.error(e.message || '操作失败');
     }
@@ -217,13 +213,13 @@ export default function TodoQuick() {
               <span>今日{overdueCount > 0 ? `（逾期 ${overdueCount}）` : ''}</span>
             </div>
             {data.items.map((it) => (
-              <Row key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
+              <Row key={it.id} it={it} now={now} busy={busy} out={removingId === it.id} onToggle={toggle} />
             ))}
             {data.upcoming.length > 0 && (
               <div className="tqw-sec"><span>即将到来</span></div>
             )}
             {data.upcoming.map((it) => (
-              <Row key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
+              <Row key={it.id} it={it} now={now} busy={busy} out={removingId === it.id} onToggle={toggle} />
             ))}
           </>
         )}

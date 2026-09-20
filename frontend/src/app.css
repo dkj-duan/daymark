@@ -405,7 +405,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
   padding: 24px 28px; display: flex; align-items: center; gap: 18px;
   margin-bottom: 16px;
   box-shadow: var(--shadow-1);
-  animation: heroIn .45s var(--ease) both;
+  animation: fadeUp .38s var(--ease) both;
 }
 .hero::before {
   content: "";
@@ -2196,6 +2196,20 @@ html[data-theme="dark"] .ports-row-btn.active {
 }
 /* 首页卡片错落入场 */
 .home-body .card { animation: fadeUp .38s var(--ease) both; }
+/* 卡片错峰入场，节奏统一 */
+.home-col2 .card:nth-child(1) { animation-delay: .05s; }
+.home-col2 .card:nth-child(2) { animation-delay: .11s; }
+.home-row2 .card:nth-child(1) { animation-delay: .15s; }
+.home-row2 .card:nth-child(2) { animation-delay: .19s; }
+.home-right .card:nth-child(1) { animation-delay: .13s; }
+.home-right .card:nth-child(2) { animation-delay: .17s; }
+/* 今日待办行依次浮现 */
+.home-todo-card .ht-row { animation: fadeUp .3s var(--ease) both; }
+.home-todo-card .ht-row:nth-child(1) { animation-delay: .06s; }
+.home-todo-card .ht-row:nth-child(2) { animation-delay: .1s; }
+.home-todo-card .ht-row:nth-child(3) { animation-delay: .14s; }
+.home-todo-card .ht-row:nth-child(4) { animation-delay: .18s; }
+.home-todo-card .ht-row:nth-child(5) { animation-delay: .22s; }
 .home-body .home-col2 > .card:nth-child(1) { animation-delay: .04s; }
 .home-body .home-col2 > .card:nth-child(2) { animation-delay: .08s; }
 .home-body .home-row2 > .card:nth-child(1) { animation-delay: .12s; }
@@ -3125,3 +3139,19 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 
 /* 主页待办卡头部双链接 */
 .ht-links { display: flex; align-items: center; gap: 14px; }
+
+
+/* ---------- 待办勾选完成退场动画（主页/待办页/小窗通用） ---------- */
+@keyframes todoOut {
+  0%   { opacity: 1; max-height: 160px; }
+  35%  { opacity: 1; background: var(--green-bg); transform: none; }
+  100% { opacity: 0; transform: translateX(26px); max-height: 0;
+         padding-top: 0; padding-bottom: 0; border-bottom-color: transparent; }
+}
+.todo-row.is-out, .ht-row.is-out, .tqw-row.is-out {
+  overflow: hidden;
+  pointer-events: none;
+  animation: todoOut .38s var(--ease) forwards;
+}
+/* 待办页分组随视图切换浮现 */
+.todo-group { animation: fadeUp .3s var(--ease) both; }

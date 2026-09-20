@@ -73,14 +73,14 @@ function SubtaskRow({ it, disabled, onToggle, onDelete }) {
 /* ---------- 单条待办 ---------- */
 
 function TodoRow({ it, now, expanded, onToggleExpand, onToggle, onPin, onDelete,
-  onEdit, onSubToggle, onSubAdd, onSubDelete, busy }) {
+  onEdit, onSubToggle, onSubAdd, onSubDelete, busy, out }) {
   const subs = parseSubtasks(it);
   const subDone = subs.filter((s) => s.done).length;
   const open = expanded.has(it.id);
   const due = dueInfo(it, now);
   const pri = PRIORITY[it.priority] || PRIORITY[1];
   return (
-    <div className={`todo-row${it.pinned ? ' pinned' : ''}${it.done ? ' done' : ''}`}>
+    <div className={`todo-row${it.pinned ? ' pinned' : ''}${it.done ? ' done' : ''}${out ? ' is-out' : ''}`}>
       <div className="todo-row-main">
         <button
           type="button"
@@ -381,6 +381,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [expanded, setExpanded] = useState(() => new Set());
+  const [removing, setRemoving] = useState(() => new Set());
   const [now, setNow] = useState(() => Date.now());
   const pageRef = useRef(1);
   const reqRef = useRef(0);
@@ -477,13 +478,22 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
       // （全部/今天/即将到来 只显示未完成；已完成视图只显示完成的）
       const showsDone = view === 'done';
       const leave = next.done !== showsDone;
-      if (leave) {
-        setItems((prev) => (prev || []).filter((x) => x.id !== it.id));
-        setTotal((t) => Math.max(0, t - 1));
-      } else {
-        patchItem(it, next);
-      }
-      refreshCounts();
+      // 先播放退场动画（绿底→右滑淡出→高度收起），动画结束后再更新数据
+      setRemoving((prev) => new Set(prev).add(it.id));
+      setTimeout(() => {
+        setRemoving((prev) => {
+          const n = new Set(prev);
+          n.delete(it.id);
+          return n;
+        });
+        if (leave) {
+          setItems((prev) => (prev || []).filter((x) => x.id !== it.id));
+          setTotal((t) => Math.max(0, t - 1));
+        } else {
+          patchItem(it, next);
+        }
+        refreshCounts();
+      }, 380);
       if (!it.done && it.repeat) message.success('已完成，已生成下一次待办');
     } catch (e) {
       message.error(e.message || '操作失败');
@@ -695,6 +705,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
                   it={it}
                   now={now}
                   busy={busy}
+                  out={removing.has(it.id)}
                   expanded={expanded}
                   onToggleExpand={(id) => setExpanded((prev) => {
                     const next = new Set(prev);

@@ -38,6 +38,7 @@ export default function HomePage({ profile, go }) {
   const [gitCommits, setGitCommits] = useState([]);
   const [todos, setTodos] = useState([]);
   const [todoCounts, setTodoCounts] = useState(null);
+  const [removingTodoId, setRemovingTodoId] = useState(null);
   const [quick, setQuick] = useState('');
   const [freshAt, setFreshAt] = useState(null);
   const [loadError, setLoadError] = useState(false);
@@ -85,7 +86,9 @@ export default function HomePage({ profile, go }) {
     try {
       await api('POST', `/api/todos/${t.id}/toggle`, {});
       if (!t.done && t.repeat) message.success('已完成，已生成下一次待办');
-      load();
+      // 先播退场动画，动画结束后再刷新数据
+      setRemovingTodoId(t.id);
+      setTimeout(() => { setRemovingTodoId(null); load(); }, 380);
     } catch (e) { message.error(e.message); }
   };
 
@@ -175,7 +178,7 @@ export default function HomePage({ profile, go }) {
                     ? (d.isSame(dayjs(), 'day') ? `今天 ${d.format('HH:mm')}` : `${d.format('M月D日')} ${d.format('HH:mm')}`)
                     : '';
                   return (
-                    <div key={t.id} className={`ht-row${t.done ? ' done' : ''}`}>
+                    <div key={t.id} className={`ht-row${t.done ? ' done' : ''}${removingTodoId === t.id ? ' is-out' : ''}`}>
                       <button
                         type="button"
                         className="todo-check-btn"
