@@ -4,8 +4,9 @@ import {
   Space, Switch, Tooltip,
 } from 'antd';
 import {
-  BellOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, FolderOpenOutlined,
-  LockOutlined, RobotOutlined, SaveOutlined, SnippetsOutlined, UserOutlined,
+  BellOutlined, CheckSquareOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined,
+  FolderOpenOutlined, LockOutlined, RobotOutlined, SaveOutlined, SnippetsOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { PageLoading } from '../ui.jsx';
@@ -31,6 +32,7 @@ const SECTIONS = [
   { key: 'data', label: '数据存储', icon: <DatabaseOutlined />, desc: '本地数据库位置' },
   { key: 'report', label: '日报 / 周报', icon: <EditOutlined />, desc: '热键、定时与模板' },
   { key: 'clipboard', label: '剪贴板', icon: <SnippetsOutlined />, desc: '历史监听与热键' },
+  { key: 'todo', label: '待办', icon: <CheckSquareOutlined />, desc: '热键与速览小窗' },
   { key: 'llm', label: 'LLM 润色', icon: <RobotOutlined />, desc: '大模型生成与润色' },
   { key: 'notify', label: '通知', icon: <BellOutlined />, desc: '系统、Webhook 与邮件' },
   { key: 'security', label: '安全', icon: <LockOutlined />, desc: '访问密码与会话' },
@@ -124,10 +126,12 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
   const setReport = (patch) => setS((old) => ({ ...old, report: { ...old.report, ...patch } }));
   const setLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
   const setClip = (patch) => setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
+  const setTodoCfg = (patch) => setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
   const mail = s.notify.email ?? {};
   const report = s.report ?? {};
   const llm = report.llm ?? {};
   const clip = s.clipboard ?? {};
+  const todoCfg = s.todo ?? {};
 
   const applyPreset = (id) => {
     const p = providers.find((x) => x.id === id);
@@ -171,6 +175,10 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
           hotkey_enabled: clip.hotkey_enabled !== false,
           hotkey: clip.hotkey || 'ctrl+alt+v',
           keep_days: clip.keep_days ?? 7,
+        },
+        todo: {
+          hotkey_enabled: todoCfg.hotkey_enabled !== false,
+          hotkey: todoCfg.hotkey || 'ctrl+alt+t',
         },
         report: {
           hotkey_enabled: !!report.hotkey_enabled,
@@ -523,11 +531,40 @@ export default function SettingsPage({ profile, onSaved, themeMode = 'light', on
     </div>
   );
 
+  const renderTodo = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<CheckSquareOutlined />} color="ico-purple" title="待办事项" desc="热键呼出速览小窗，随手记录与勾选" />
+      <div className="set-grid">
+        <Field label="全局热键" hint="任意界面呼出待办小窗：输入回车快速记录，勾选即完成；支持组合键 / 单键 / 双击修饰键（如快速按两下 Ctrl）">
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+            <Switch
+              size="small"
+              checked={todoCfg.hotkey_enabled !== false}
+              onChange={(v) => setTodoCfg({ hotkey_enabled: v })}
+            />
+            <HotkeyInput
+              value={todoCfg.hotkey ?? 'ctrl+alt+t'}
+              onChange={(v) => setTodoCfg({ hotkey: v || 'ctrl+alt+t' })}
+              disabled={todoCfg.hotkey_enabled === false}
+              width={260}
+            />
+          </div>
+        </Field>
+        <Field label="提示" hint="待办的完整管理在主界面「待办」页" wide>
+          <div className="sf-note">
+            重复任务（每天 / 每周 / 工作日 / 每月）完成时自动滚动到下一次；到期提醒走「通知」分区的渠道配置。
+          </div>
+        </Field>
+      </div>
+    </div>
+  );
+
   const panels = {
     basic: renderBasic,
     data: renderData,
     report: renderReport,
     clipboard: renderClipboard,
+    todo: renderTodo,
     llm: renderLlm,
     notify: renderNotify,
     security: renderSecurity,

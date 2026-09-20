@@ -31,6 +31,14 @@ def _clipboard_hotkey_config(storage) -> tuple:
     return enabled, combo
 
 
+def _todo_hotkey_config(storage) -> tuple:
+    """待办速览热键的配置（默认 Ctrl+Alt+T）。"""
+    cfg = storage.get_setting("todo", {}) or {}
+    enabled = bool(cfg.get("hotkey_enabled", True))
+    combo = str(cfg.get("hotkey", "ctrl+alt+t") or "ctrl+alt+t").strip().lower()
+    return enabled, combo
+
+
 class QuickEntryPopup:
     """置顶速记小窗。每次触发在独立线程里跑一个单窗 mainloop。"""
 

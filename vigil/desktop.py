@@ -195,6 +195,13 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         clip_monitor = ClipboardMonitor(storage, data_dir, stop_event)
         clip_monitor.start()
 
+    # 待办速览：第三个全局热键（仅 Windows 桌面模式）
+    todo_hotkey = None
+    if os.name == "nt":
+        from vigil.hotkey import _todo_hotkey_config
+        todo_hotkey = HotkeyListener(storage, config_fn=_todo_hotkey_config)
+        todo_hotkey.start()
+
     cleanup_done = []
     quitting = []  # 真退出标记：升级/托盘退出时置位，on_closing 不再把关闭拦截成隐藏
 
@@ -210,6 +217,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             hotkey.stop()
         if clip_hotkey:
             clip_hotkey.stop()
+        if todo_hotkey:
+            todo_hotkey.stop()
         storage.close()
         lock.release()
         log.info("已退出，数据已保存。")
@@ -243,6 +252,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
 
         _quick_windows = []    # 打开中的速记小窗
         _clip_windows = []     # 打开中的剪贴板小窗
+        _todo_windows = []     # 打开中的待办小窗
 
         def pick_folder(self):
             """原生文件夹选择对话框，返回绝对路径（取消返回空串）。"""
@@ -308,6 +318,44 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 except Exception:
                     pass
             _JsApi._clip_windows.clear()
+
+        # ---------- 待办小窗 ----------
+
+        def close_todo(self):
+            """关闭待办小窗。"""
+            for w in list(_JsApi._todo_windows):
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+            _JsApi._todo_windows.clear()
+
+        def todo_list_today(self):
+            """待办小窗：今日（含逾期）+ 即将到来列表（免鉴权，本地进程直读）。"""
+            import datetime
+            now = datetime.datetime.now()
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            day_end = int((start + datetime.timedelta(days=1)).timestamp() * 1000)
+            return {
+                "items": self._storage.todos("today", limit=50, day_end=day_end),
+                "upcoming": self._storage.todos("upcoming", limit=10, day_end=day_end),
+            }
+
+        def todo_add(self, title):
+            title = str(title or "").strip()
+            if not title:
+                return {"ok": False, "error": "标题不能为空"}
+            tid = self._storage.add_todo(title[:200], source="quick")
+            return {"ok": True, "id": tid}
+
+        def todo_toggle(self, tid):
+            try:
+                item = self._storage.toggle_todo(int(tid))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "无效的待办"}
+            if item is None:
+                return {"ok": False, "error": "待办不存在"}
+            return {"ok": True, "item": item}
 
         def todo_today_summary(self):
             """热键小窗速览：今日待办数量 / 逾期 / 最近一条（免鉴权，本地进程直读）。"""
@@ -378,6 +426,35 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                     self._win = None
                 self._win.events.closed += _closed
                 _JsApi._clip_windows.append(self._win)
+                _force_topmost(self._win)
+
+    class _WebviewTodoPopup:
+        """热键召唤的待办小窗：加载 /todo-quick 页面，快速记录与勾选今日待办。"""
+
+        def __init__(self, url):
+            self._url = url.rstrip("/") + "/todo-quick"
+            self._win = None
+            self._lock = threading.Lock()
+
+        def show(self):
+            with self._lock:
+                if self._win is not None:
+                    try:  # 已打开：置顶聚焦即可
+                        self._win.show()
+                        _force_topmost(self._win)
+                        return
+                    except Exception:
+                        self._win = None
+                self._win = wv.create_window(
+                    "日报助手 · 待办", self._url, width=480, height=640,
+                    resizable=True, on_top=True, js_api=_JsApi())
+
+                def _closed():
+                    if self._win in _JsApi._todo_windows:
+                        _JsApi._todo_windows.remove(self._win)
+                    self._win = None
+                self._win.events.closed += _closed
+                _JsApi._todo_windows.append(self._win)
                 _force_topmost(self._win)
 
     server_holder = {}
@@ -454,6 +531,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             app.api.hotkey_listener = hotkey  # 设置保存后热重载热键
         if clip_hotkey:
             app.api.clipboard_hotkey_listener = clip_hotkey
+        if todo_hotkey:
+            app.api.todo_hotkey_listener = todo_hotkey
 
         def _do_restart():
             lock.release()  # 释放单实例锁，避免新进程抢锁失败
@@ -495,9 +574,18 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         clip_popup_holder["popup"] = _WebviewClipboardPopup(url)
         clip_hotkey.popup = clip_popup_holder["popup"]
 
+    todo_popup_holder = {"popup": None}
+    if todo_hotkey:
+        todo_popup_holder["popup"] = _WebviewTodoPopup(url)
+        todo_hotkey.popup = todo_popup_holder["popup"]
+
     def clip_popup_show():
         if clip_popup_holder["popup"]:
             clip_popup_holder["popup"].show()
+
+    def todo_popup_show():
+        if todo_popup_holder["popup"]:
+            todo_popup_holder["popup"].show()
 
     def on_closing():  # 返回 False 取消关闭 -> 隐藏到托盘
         if quitting:
@@ -537,6 +625,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                                     pystray.MenuItem("打开面板", open_panel, default=True),
                                     pystray.MenuItem("剪贴板历史",
                                                      lambda icon, item: clip_popup_show()),
+                                    pystray.MenuItem("今日待办",
+                                                     lambda icon, item: todo_popup_show()),
                                     pystray.MenuItem("退出", quit_app)))
             tray_holder["tray"] = tray
             threading.Thread(target=tray.run, name="vigil-tray", daemon=True).start()

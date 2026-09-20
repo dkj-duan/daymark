@@ -111,6 +111,7 @@ class Api:
         ]
         self.hotkey_listener = None  # 桌面模式注入，保存设置后热重载热键
         self.clipboard_hotkey_listener = None  # 剪贴板历史热键（桌面模式注入）
+        self.todo_hotkey_listener = None  # 待办热键（桌面模式注入）
         self.restart_callback = None  # 桌面模式注入，支持自动重启
         self.app_exit_callback = None  # 桌面模式注入，升级时优雅退出
         self._update_state = {"status": "idle", "percent": 0,
@@ -352,6 +353,7 @@ class Api:
             llm["api_key"] = ""
         from . import autostart
         clip_cfg = self.storage.get_setting("clipboard", {}) or {}
+        todo_cfg = self.storage.get_setting("todo", {}) or {}
         return 200, {
             "notify": notify,
             "retention_days": self.storage.get_setting("retention_days", 30),
@@ -365,6 +367,10 @@ class Api:
                 "hotkey_enabled": bool(clip_cfg.get("hotkey_enabled", True)),
                 "hotkey": str(clip_cfg.get("hotkey") or "ctrl+alt+v"),
                 "keep_days": int(clip_cfg.get("keep_days", 7) or 7),
+            },
+            "todo": {
+                "hotkey_enabled": bool(todo_cfg.get("hotkey_enabled", True)),
+                "hotkey": str(todo_cfg.get("hotkey") or "ctrl+alt+t"),
             },
         }
 
@@ -411,6 +417,7 @@ class Api:
 
         self._save_report_settings(body.get("report"))
         self._save_clipboard_settings(body.get("clipboard"))
+        self._save_todo_settings(body.get("todo"))
         if "autostart" in body:
             from . import autostart
             if autostart.supported():
@@ -424,6 +431,8 @@ class Api:
             self.hotkey_listener.reload()
         if self.clipboard_hotkey_listener:
             self.clipboard_hotkey_listener.reload()
+        if self.todo_hotkey_listener:
+            self.todo_hotkey_listener.reload()
         return 200, {"ok": True}
 
     def _save_report_settings(self, r_in):
@@ -495,6 +504,24 @@ class Api:
         if "keep_days" in c_in:
             new["keep_days"] = _clamp_int(c_in["keep_days"], 1, 90, 7)
         self.storage.set_setting("clipboard", new)
+
+    def _save_todo_settings(self, t_in):
+        """待办设置：热键开关 / 组合。"""
+        if not isinstance(t_in, dict):
+            return
+        old = self.storage.get_setting("todo", {}) or {}
+        new = dict(old)
+        if "hotkey_enabled" in t_in:
+            new["hotkey_enabled"] = bool(t_in["hotkey_enabled"])
+        if "hotkey" in t_in:
+            from .hotkey import valid_combo
+            combo = str(t_in["hotkey"] or "").strip().lower()
+            if not combo:
+                combo = "ctrl+alt+t"
+            if not valid_combo(combo):
+                raise ApiError(400, "热键格式无效（组合键 / F1-F24 单键 / 双击修饰键如 double-ctrl）")
+            new["hotkey"] = combo
+        self.storage.set_setting("todo", new)
 
     # ---------- 通知测试 / 登录 ----------
 
@@ -799,7 +826,8 @@ class Api:
     def search(self, match, query, body):
         q = str((query.get("q") or [""])[0]).strip()
         if not q:
-            return 200, {"entries": [], "projects": [], "monitors": []}
+            return 200, {"entries": [], "projects": [], "monitors": [],
+                         "todos": [], "clips": []}
         like = f"%{q}%"
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
@@ -807,8 +835,11 @@ class Api:
         monitors = [m for m in self.storage.list_monitors()
                     if q.lower() in m["name"].lower() or q.lower() in m["target"].lower()][:5]
         ports = self._search_ports(q)
+        todos = self.storage.search_todos(q, limit=6)
+        clips = self.storage.clipboard_items(q=q, limit=5)
         return 200, {"entries": entries, "projects": projects,
-                     "monitors": monitors, "ports": ports}
+                     "monitors": monitors, "ports": ports,
+                     "todos": todos, "clips": clips}
 
     @staticmethod
     def _search_ports(q: str) -> list:

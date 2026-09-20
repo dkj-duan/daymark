@@ -157,6 +157,18 @@ function searchSnippet(text, q, max = 120) {
   return (start > 0 ? '…' : '') + s.slice(start, end) + (end < s.length ? '…' : '');
 }
 
+function dueShort(ms, done) {
+  const d = new Date(ms);
+  const now = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  const day = d.toDateString() === now.toDateString()
+    ? '今天'
+    : `${d.getMonth() + 1}-${d.getDate()}`;
+  if (done) return `${day} ${hm} 完成`;
+  return (ms < now.getTime() ? '已逾期 ' : '') + `${day} ${hm}`;
+}
+
 function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
   const [q, setQ] = useState('');
   const [panel, setPanel] = useState(null);
@@ -209,6 +221,8 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
     const query = q.trim();
     setQ('');
     if (kind === 'entry') go(`#/daily?day=${item.day}`);
+    else if (kind === 'todo') go('#/todo');
+    else if (kind === 'clip') go('#/clipboard');
     else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
     else if (kind === 'monitor') go('#/sites');
     else if (kind === 'port') {
@@ -227,13 +241,14 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
         <input
           value={q}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="搜索日志、项目、网站、端口..."
+          placeholder="搜索日志、待办、剪贴板、项目、网站、端口..."
           aria-label="全局搜索"
         />
         {panel && (
           <div className="search-panel">
-            {panel.entries.length === 0 && panel.projects.length === 0
-              && panel.monitors.length === 0 && (panel.ports || []).length === 0 && (
+            {(panel.entries.length === 0 && panel.projects.length === 0
+              && panel.monitors.length === 0 && (panel.ports || []).length === 0
+              && (panel.todos || []).length === 0 && (panel.clips || []).length === 0) && (
               <div className="search-empty">没有找到「{q}」相关内容</div>
             )}
             {panel.entries.length > 0 && <div className="search-sec">日报记录</div>}
@@ -283,6 +298,46 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
                     <span className="si-title"><Hi text={m.name} q={q} /></span>
                   </div>
                   <div className="search-item-content"><Hi text={m.target} q={q} /></div>
+                </div>
+              </div>
+            ))}
+            {(panel.ports || []).length > 0 && <div className="search-sec">本机端口</div>}
+            {(panel.todos || []).length > 0 && <div className="search-sec">待办</div>}
+            {(panel.todos || []).map((t) => (
+              <div
+                key={`t${t.id}`}
+                className="search-item"
+                onClick={() => gotoItem('todo', t)}
+                title="打开待办页"
+              >
+                <CheckSquareOutlined style={{ color: 'var(--purple)', marginTop: 3 }} />
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className={`si-title${t.done ? ' si-done' : ''}`}><Hi text={t.title} q={q} /></span>
+                    {t.due_at && <span className="s-sub">{dueShort(t.due_at, t.done)}</span>}
+                  </div>
+                  {t.notes && <div className="search-item-content"><Hi text={t.notes} q={q} /></div>}
+                </div>
+              </div>
+            ))}
+            {(panel.clips || []).length > 0 && <div className="search-sec">剪贴板</div>}
+            {(panel.clips || []).map((c) => (
+              <div
+                key={`c${c.id}`}
+                className="search-item"
+                onClick={() => gotoItem('clip', c)}
+                title="打开剪贴板页"
+              >
+                <SnippetsOutlined style={{ color: 'var(--cyan)', marginTop: 3 }} />
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title">
+                      <Hi text={(c.kind === 'text' ? c.content : c.text_preview) || ''} q={q} />
+                    </span>
+                    <span className="s-sub">
+                      {c.kind === 'image' ? '图片' : c.kind === 'video' ? '视频' : c.kind === 'files' ? '文件' : '文本'} · {fmtTime(c.created_at)}
+                    </span>
+                  </div>
                 </div>
               </div>
             ))}

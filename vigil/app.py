@@ -36,6 +36,11 @@ def clipboard_page_html() -> str:
     return _page_html("clipboard.html", _FALLBACK_CLIPBOARD_HTML)
 
 
+def todo_quick_page_html() -> str:
+    """待办小窗页：优先后端构建产物 static/todo-quick.html（Ant Design）。"""
+    return _page_html("todo-quick.html", _FALLBACK_TODO_QUICK_HTML)
+
+
 def _page_html(name: str, fallback: str) -> str:
     path = os.path.join(STATIC_DIR, name)
     if os.path.isfile(path):
@@ -100,6 +105,93 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeWin();
 });
 setTimeout(() => title.focus(), 200);
+</script></body></html>"""
+
+_FALLBACK_TODO_QUICK_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>日报助手 · 待办</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: #f4f6fb; color: #1d2129; overflow: hidden; }
+  .app { height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 14px 16px; background: #fff; border-bottom: 1px solid #e8ecf4; font-weight: 700; }
+  .body { flex: 1; overflow: auto; padding: 12px 16px; }
+  input { width: 100%; box-sizing: border-box; font: inherit; border: 1px solid #e8ecf4;
+          border-radius: 10px; padding: 8px 12px; outline: none; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 8px 2px; border-bottom: 1px solid #eef1f6; }
+  .row .t { flex: 1; }
+  .row.done .t { color: #98a2b3; text-decoration: line-through; }
+  .row .due { color: #d97706; font-size: 12px; }
+  .row .due.overdue { color: #dc2626; }
+  label { display: flex; align-items: center; gap: 8px; flex: 1; }
+  footer { padding: 10px 16px; border-top: 1px solid #e8ecf4; color: #667085; font-size: 12px; }
+</style></head><body><div class="app">
+  <header>今日待办</header>
+  <div class="body"><input id="new" placeholder="要做什么？回车添加…" />
+    <div id="list"></div>
+    <div id="up"></div>
+  </div>
+  <footer>勾选完成 · Esc 关闭</footer>
+</div>
+<script>
+const list = document.getElementById('list'), up = document.getElementById('up'),
+      newInput = document.getElementById('new');
+function closeWin() {
+  if (window.pywebview?.api?.close_todo) window.pywebview.api.close_todo();
+  else window.close();
+}
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+function fmt(ms) {
+  const d = new Date(ms || 0), now = new Date();
+  return (d.toDateString() === now.toDateString() ? '今天 ' : (d.getMonth()+1)+'-'+(d.getDate())+' ')
+         + String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+}
+function row(t) {
+  return '<div class="row' + (t.done ? ' done' : '') + '" data-id="' + t.id + '">'
+    + '<label><input type="checkbox" data-toggle="' + t.id + '"' + (t.done ? ' checked' : '') + '/>'
+    + '<span class="t">' + esc(t.title) + '</span></label>'
+    + (t.due_at ? '<span class="due' + (t.due_at < Date.now() && !t.done ? ' overdue' : '') + '">'
+       + fmt(t.due_at) + '</span>' : '')
+    + '</div>';
+}
+async function load() {
+  let items = [], upItems = [];
+  if (window.pywebview?.api?.todo_list_today) {
+    const r = await window.pywebview.api.todo_list_today();
+    items = (r && r.items) || []; upItems = (r && r.upcoming) || [];
+  } else {
+    try {
+      const res = await fetch('/api/todos?view=today&page_size=50');
+      if (res.ok) items = (await res.json()).items || [];
+      const res2 = await fetch('/api/todos?view=upcoming&page_size=10');
+      if (res2.ok) upItems = (await res2.json()).items || [];
+    } catch (e) {}
+  }
+  list.innerHTML = items.map(row).join('') || '<p style="color:#98a2b3">今天没有待办</p>';
+  up.innerHTML = upItems.length ? '<p style="color:#98a2b3;font-size:12px;margin:10px 0 4px">即将到来</p>'
+    + upItems.map(row).join('') : '';
+}
+async function toggle(id) {
+  if (window.pywebview?.api?.todo_toggle) await window.pywebview.api.todo_toggle(id);
+  else await fetch('/api/todos/' + id + '/toggle', { method: 'POST' }).catch(() => {});
+  load();
+}
+newInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && newInput.value.trim()) {
+    const v = newInput.value.trim();
+    if (window.pywebview?.api?.todo_add) window.pywebview.api.todo_add(v);
+    else fetch('/api/todos', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: v }) }).catch(() => {});
+    newInput.value = '';
+    setTimeout(load, 200);
+  }
+});
+document.addEventListener('change', (e) => {
+  const id = e.target.getAttribute && e.target.getAttribute('data-toggle');
+  if (id) toggle(id);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeWin(); });
+load();
 </script></body></html>"""
 
 
@@ -251,6 +343,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_html(200, quick_page_html())
             if path == "/clipboard":
                 return self._send_html(200, clipboard_page_html())
+            if path == "/todo-quick":
+                return self._send_html(200, todo_quick_page_html())
             if path in ("/", "/index.html"):
                 return self._static_file("index.html")
             if path == "/favicon.svg":

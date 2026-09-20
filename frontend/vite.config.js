@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react';
 // 构建产物直接输出到 Python 服务的静态目录：
 //   npm run build  →  vigil/static/  →  python vigil.py 即可访问
 // 多页：主应用 index.html + 热键速记 quick.html + 剪贴板历史 clipboard.html
+//       + 待办小窗 todo-quick.html
 export default defineConfig({
   plugins: [react()],
   base: '/static/',
@@ -17,6 +18,7 @@ export default defineConfig({
         main: resolve(__dirname, 'index.html'),
         quick: resolve(__dirname, 'quick.html'),
         clipboard: resolve(__dirname, 'clipboard.html'),
+        todoQuick: resolve(__dirname, 'todo-quick.html'),
       },
     },
   },

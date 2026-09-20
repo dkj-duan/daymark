@@ -167,6 +167,22 @@ class TodoStorageTest(unittest.TestCase):
         self.st.mark_todo_reminded(tid)
         self.assertEqual(self.st.due_todo_reminders(), [])
 
+    def test_search_todos(self):
+        done = self.st.add_todo("完成采购")
+        open_ = self.st.add_todo("写采购申请", notes="对比三家供应商")
+        self.st.toggle_todo(done)
+        hits = self.st.search_todos("采购")
+        # 未完成在前，已完成在后
+        self.assertEqual([t["id"] for t in hits], [open_, done])
+        self.assertEqual(self.st.search_todos("不存在"), [])
+
+    def test_todo_settings_roundtrip(self):
+        # 设置读写走 settings 表单键（get_settings/save_settings 已覆盖）
+        self.st.set_setting("todo", {"hotkey_enabled": False, "hotkey": "ctrl+shift+t"})
+        cfg = self.st.get_setting("todo", {}) or {}
+        self.assertFalse(cfg.get("hotkey_enabled", True))
+        self.assertEqual(cfg.get("hotkey"), "ctrl+shift+t")
+
 
 class TodoApiTest(unittest.TestCase):
     def setUp(self):

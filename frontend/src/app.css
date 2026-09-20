@@ -2807,3 +2807,52 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   white-space: nowrap;
   color: var(--text2);
 }
+
+/* 待办热键小窗（todo-quick） */
+.tq-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 4px;
+  border-bottom: 1px solid var(--soft-border);
+  min-width: 0;
+}
+.tq-row:last-child { border-bottom: none; }
+.tq-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tq-row.done .tq-title {
+  color: var(--text3);
+  text-decoration: line-through;
+}
+.tq-repeat {
+  flex: none;
+  font-size: 11px;
+  color: var(--purple);
+  background: var(--purple-bg);
+  padding: 2px 7px;
+  border-radius: 99px;
+}
+.tq-due {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text3);
+}
+.tq-due.overdue { color: var(--red); font-weight: 500; }
+.tq-sec {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  color: var(--text3);
+}
+
+/* 全局搜索：已完成待办划线 */
+.search-item .si-title.si-done { text-decoration: line-through; color: var(--text3); }

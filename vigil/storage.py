@@ -985,6 +985,19 @@ class Storage:
             if row else None,
         }
 
+    def search_todos(self, q: str, limit: int = 6) -> list:
+        """全局搜索：标题/备注模糊匹配，未完成在前。"""
+        q = (q or "").strip()
+        if not q:
+            return []
+        like = f"%{q}%"
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM todos WHERE title LIKE ? OR notes LIKE ? "
+                "ORDER BY done ASC, updated_at DESC LIMIT ?",
+                (like, like, limit)).fetchall()
+        return [self._todo_row(r) for r in rows]
+
 
 def next_repeat_due(repeat: str, base_ms: int) -> int:
     """重复任务的下一次截止时间。base 取原截止时刻（无截止由调用方传当前时刻）。"""
