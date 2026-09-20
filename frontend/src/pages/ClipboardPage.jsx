@@ -130,15 +130,15 @@ function ClipRow({ it, expanded, onToggleExpand, onCopy, onPin, onDelete }) {
   );
 }
 
-export default function ClipboardPage() {
+export default function ClipboardPage({ initialQ = '' }) {
   const { message, modal } = AntApp.useApp();
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
   const [stats, setStats] = useState({ text: 0, image: 0, files: 0, video: 0 });
   const [freshAt, setFreshAt] = useState(null);
   const [loadError, setLoadError] = useState(false);
-  const [qInput, setQInput] = useState('');
-  const [q, setQ] = useState('');
+  const [qInput, setQInput] = useState(initialQ);
+  const [q, setQ] = useState(initialQ);
   const [kind, setKind] = useState('');
   const [busy, setBusy] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -159,6 +159,10 @@ export default function ClipboardPage() {
   const debouncedQ = useRef(debounce((v) => setQ(v), 300)).current;
   useEffect(() => () => debouncedQ.cancel(), [debouncedQ]);
   useEffect(() => { debouncedQ(qInput.trim()); }, [qInput, debouncedQ]);
+  // 全局搜索跳转带入关键词（#/clipboard?q=...）
+  useEffect(() => {
+    if (initialQ) { setQInput(initialQ); setQ(initialQ); }
+  }, [initialQ]);
 
   const fetchPage = useCallback(async (page, { reset = false } = {}) => {
     const rid = ++reqRef.current;

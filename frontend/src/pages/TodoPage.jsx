@@ -361,15 +361,15 @@ const VIEWS = [
   { label: '已完成', value: 'done' },
 ];
 
-export default function TodoPage() {
+export default function TodoPage({ initialQ = '' }) {
   const { message, modal } = AntApp.useApp();
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState({ today: 0, overdue: 0, upcoming: 0, done: 0 });
   const [freshAt, setFreshAt] = useState(null);
   const [loadError, setLoadError] = useState(false);
-  const [qInput, setQInput] = useState('');
-  const [q, setQ] = useState('');
+  const [qInput, setQInput] = useState(initialQ);
+  const [q, setQ] = useState(initialQ);
   const [view, setView] = useState('all');
   const [priority, setPriority] = useState('');
   const [tag, setTag] = useState('');
@@ -386,6 +386,10 @@ export default function TodoPage() {
   const debouncedQ = useRef(debounce((v) => setQ(v), 300)).current;
   useEffect(() => () => debouncedQ.cancel(), [debouncedQ]);
   useEffect(() => { debouncedQ(qInput.trim()); }, [qInput, debouncedQ]);
+  // 全局搜索跳转带入关键词（#/todo?q=...）
+  useEffect(() => {
+    if (initialQ) { setQInput(initialQ); setQ(initialQ); }
+  }, [initialQ]);
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 60000); // 逾期态随时间刷新
     return () => clearInterval(t);
@@ -448,16 +452,32 @@ export default function TodoPage() {
     setItems((prev) => (prev || []).map((x) => (x.id === it.id ? { ...x, ...fields } : x)));
   };
 
+  const refreshCounts = useCallback(async () => {
+    // 计数永远是服务端真值：视图桶（今天/逾期/即将到来）依赖本地时区与当前时刻，
+    // 前端自行加减极易算错（如把"明天到期"的完成错算进"今天"）
+    try {
+      const d = await api('GET', '/api/todos?page=1&page_size=1&view=all');
+      if (d.counts) setCounts(d.counts);
+    } catch { /* 非关键，下次刷新会校正 */ }
+  }, []);
+
   const toggleItem = async (it) => {
     try {
       const d = await api('POST', `/api/todos/${it.id}/toggle`, {});
-      const done = d.item?.done;
-      patchItem(it, d.item || {});
-      setCounts((c) => ({ ...c,
-        done: c.done + (done ? 1 : -1),
-        today: c.today + (done ? -1 : 1),
-      }));
-      if (done && it.repeat) message.success('已完成，已生成下一次待办');
+      const next = d.item;
+      if (!next) return;
+      // 视图感知：当前视图不再容纳该条目时将其移出列表
+      // （全部/今天/即将到来 只显示未完成；已完成视图只显示完成的）
+      const showsDone = view === 'done';
+      const leave = next.done !== showsDone;
+      if (leave) {
+        setItems((prev) => (prev || []).filter((x) => x.id !== it.id));
+        setTotal((t) => Math.max(0, t - 1));
+      } else {
+        patchItem(it, next);
+      }
+      refreshCounts();
+      if (!it.done && it.repeat) message.success('已完成，已生成下一次待办');
     } catch (e) {
       message.error(e.message || '操作失败');
     }

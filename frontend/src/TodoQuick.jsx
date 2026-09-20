@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Checkbox, Empty, Input, Spin } from 'antd';
-import { CheckSquareOutlined, ClockCircleOutlined, PlusOutlined } from '@ant-design/icons';
+import { App as AntApp, Empty, Spin } from 'antd';
+import { CheckOutlined, ClockCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import BrandMark from './BrandMark.jsx';
 
 function closeWin() {
@@ -11,14 +11,16 @@ function closeWin() {
   }
 }
 
-function dueText(ms, now) {
-  if (!ms) return '';
-  const d = new Date(ms);
+function dueChip(it, now) {
+  if (!it.due_at) return null;
+  const d = new Date(it.due_at);
   const p = (n) => String(n).padStart(2, '0');
   const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
-  if (d.toDateString() === new Date(now).toDateString()) return `今天 ${hm}`;
-  if (d.toDateString() === new Date(now + 86400000).toDateString()) return `明天 ${hm}`;
-  return `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
+  const sameDay = d.toDateString() === new Date(now).toDateString();
+  const tomorrow = d.toDateString() === new Date(now + 86400000).toDateString();
+  const overdue = !it.done && it.due_at < now;
+  const text = sameDay ? `今天 ${hm}` : tomorrow ? `明天 ${hm}` : `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
+  return { text, overdue };
 }
 
 async function loadAll() {
@@ -61,18 +63,30 @@ async function addApi(title) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 
-function TodoRow({ it, now, busy, onToggle }) {
-  const overdue = !it.done && it.due_at && it.due_at < now;
+function Row({ it, now, busy, onToggle }) {
+  const chip = dueChip(it, now);
   return (
-    <div className={`tq-row${it.done ? ' done' : ''}`}>
-      <Checkbox checked={!!it.done} disabled={busy} onChange={() => onToggle(it)} />
-      <span className="tq-title">{it.title}</span>
-      {it.repeat && <span className="tq-repeat">循环</span>}
-      {it.due_at && (
-        <span className={`tq-due${overdue ? ' overdue' : ''}`}>
-          <ClockCircleOutlined /> {dueText(it.due_at, now)}
-        </span>
-      )}
+    <div className={`tqw-row${it.done ? ' is-done' : ''}`}>
+      <button
+        type="button"
+        className="tqw-check"
+        aria-label={it.done ? '标记未完成' : '标记完成'}
+        disabled={busy}
+        onClick={() => onToggle(it)}
+      >
+        {it.done && <CheckOutlined />}
+      </button>
+      <div className="tqw-row-body">
+        <span className="tqw-row-title">{it.title}</span>
+        <div className="tqw-row-meta">
+          {chip && (
+            <span className={`tqw-due${chip.overdue ? ' is-overdue' : ''}`}>
+              <ClockCircleOutlined /> {chip.overdue ? '逾期 · ' : ''}{chip.text}
+            </span>
+          )}
+          {it.repeat && <span className="tqw-loop">循环</span>}
+        </div>
+      </div>
     </div>
   );
 }
@@ -125,17 +139,13 @@ export default function TodoQuick() {
       await toggleApi(it.id);
       setData((prev) => {
         if (!prev) return prev;
-        const move = (arr) => {
-          const found = arr.find((x) => x.id === it.id);
-          if (!found) return arr;
-          const flipped = { ...found, done: !found.done };
-          // 完成后从列表移除（重复任务滚动到下一次，也会换截止时间）；取消完成则放回今天列表
-          const others = arr.filter((x) => x.id !== it.id);
-          return flipped.done ? others : [flipped, ...others];
-        };
-        return { items: move(prev.items), upcoming: move(prev.upcoming) };
+        const drop = (arr) => arr.filter((x) => x.id !== it.id);
+        // 勾选完成：从未完成列表移除；取消勾选：放回今天列表
+        return it.done
+          ? { items: [it, ...prev.items], upcoming: prev.upcoming }
+          : { items: drop(prev.items), upcoming: drop(prev.upcoming) };
       });
-      if (!it.done && it.repeat) message.success('已完成，已生成下一次待办');
+      load(); // 重新拉取，保证分组与滚动后的重复任务准确
     } catch (e) {
       message.error(e.message || '操作失败');
     }
@@ -155,58 +165,71 @@ export default function TodoQuick() {
     }
   };
 
-  if (data === null) return <Spin style={{ display: 'block', margin: '48px auto' }} size="small" />;
+  const todayCount = data ? data.items.length : 0;
+  const overdueCount = data
+    ? data.items.filter((x) => !x.done && x.due_at && x.due_at < now).length
+    : 0;
 
   return (
-    <div className="cb-root">
-      <div className="cb-shell">
-        <header className="cb-header">
-          <BrandMark size={32} />
-          <div className="cb-brand">
-            <span className="cb-title"><CheckSquareOutlined /> 待办</span>
-            <span className="cb-sub">回车快速记录，勾选即完成</span>
-          </div>
-          <span className="cb-kbd">Esc 关闭</span>
-        </header>
-
-        <div className="cb-search">
-          <Input
-            ref={inputRef}
-            allowClear
-            className="cb-search-input"
-            prefix={<PlusOutlined style={{ color: 'var(--text3)' }} />}
-            placeholder="要做什么？回车添加…"
-            value={title}
-            maxLength={200}
-            onChange={(e) => setTitle(e.target.value)}
-            onPressEnter={add}
-          />
+    <div className="tqw">
+      <header className="tqw-head">
+        <span className="tqw-brand"><BrandMark size={34} /></span>
+        <div className="tqw-head-text">
+          <b>待办</b>
+          <span className="tqw-head-sub">
+            {data
+              ? (todayCount > 0
+                ? <>今日 {todayCount}{overdueCount > 0 && <i className="tqw-overdue-num"> · 逾期 {overdueCount}</i>}</>
+                : '今天没有安排')
+              : '加载中…'}
+          </span>
         </div>
+        <span className="tqw-esc">Esc 关闭</span>
+      </header>
 
-        <main className="cb-list">
-          {data.items.length === 0 && data.upcoming.length === 0 ? (
-            <Empty
-              style={{ padding: '48px 0' }}
-              imageStyle={{ height: 64 }}
-              description="今天没有待办，赞！"
-            />
-          ) : (
-            <>
-              {data.items.map((it) => (
-                <TodoRow key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
-              ))}
-              {data.upcoming.length > 0 && <div className="tq-sec">即将到来</div>}
-              {data.upcoming.map((it) => (
-                <TodoRow key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
-              ))}
-            </>
-          )}
-        </main>
-
-        <footer className="cb-footer">
-          <span className="cb-hint">完成重复任务会自动滚动到下一次</span>
-        </footer>
+      <div className="tqw-add">
+        <PlusOutlined className="tqw-add-ico" />
+        <input
+          ref={inputRef}
+          value={title}
+          maxLength={200}
+          placeholder="要做什么？回车添加…"
+          onChange={(e) => setTitle(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') add(); }}
+        />
+        <button type="button" className="tqw-add-btn" disabled={!title.trim()} onClick={add}>
+          添加
+        </button>
       </div>
+
+      <main className="tqw-list">
+        {data === null ? (
+          <Spin style={{ display: 'block', margin: '48px auto' }} size="small" />
+        ) : todayCount === 0 && data.upcoming.length === 0 ? (
+          <Empty
+            style={{ padding: '52px 0' }}
+            imageStyle={{ height: 64 }}
+            description="今天没有待办，去记录一件想做的事吧"
+          />
+        ) : (
+          <>
+            <div className="tqw-sec">
+              <span>今日{overdueCount > 0 ? `（逾期 ${overdueCount}）` : ''}</span>
+            </div>
+            {data.items.map((it) => (
+              <Row key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
+            ))}
+            {data.upcoming.length > 0 && (
+              <div className="tqw-sec"><span>即将到来</span></div>
+            )}
+            {data.upcoming.map((it) => (
+              <Row key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
+            ))}
+          </>
+        )}
+      </main>
+
+      <footer className="tqw-foot">完成重复任务会自动滚动到下一次</footer>
     </div>
   );
 }

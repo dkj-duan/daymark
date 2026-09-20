@@ -38,14 +38,20 @@ function parseHash() {
   const h = location.hash;
   const dm = h.match(/^#\/daily\?day=(\d{4}-\d{2}-\d{2})/);
   if (h.startsWith('#/daily') || dm) return { page: 'daily', day: dm ? dm[1] : null };
-  if (h.startsWith('#/todo')) return { page: 'todo' };
+  const tm = h.match(/^#\/todo\?q=([^&]+)/);
+  if (h.startsWith('#/todo')) {
+    return { page: 'todo', q: tm ? decodeURIComponent(tm[1]) : '' };
+  }
+  const cm2 = h.match(/^#\/clipboard\?q=([^&]+)/);
+  if (h.startsWith('#/clipboard')) {
+    return { page: 'clipboard', q: cm2 ? decodeURIComponent(cm2[1]) : '' };
+  }
   const gm = h.match(/^#\/git\?q=([^&]+)/);
   if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };
   if (h.startsWith('#/generate') || h.startsWith('#/reports')) return { page: 'generate' };
   const mm = h.match(/^#\/m\/(\d+)/);
   if (mm) return { page: 'monitor', monitorId: Number(mm[1]) };
   if (h.startsWith('#/sites')) return { page: 'sites' };
-  if (h.startsWith('#/clipboard')) return { page: 'clipboard' };
   if (h.startsWith('#/ports')) {
     const qi = h.indexOf('?');
     const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
@@ -221,8 +227,8 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme }) {
     const query = q.trim();
     setQ('');
     if (kind === 'entry') go(`#/daily?day=${item.day}`);
-    else if (kind === 'todo') go('#/todo');
-    else if (kind === 'clip') go('#/clipboard');
+    else if (kind === 'todo') go(query ? `#/todo?q=${encodeURIComponent(query)}` : '#/todo');
+    else if (kind === 'clip') go(query ? `#/clipboard?q=${encodeURIComponent(query)}` : '#/clipboard');
     else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
     else if (kind === 'monitor') go('#/sites');
     else if (kind === 'port') {
@@ -501,14 +507,14 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'daily' && <DailyPage initialDay={route.day} />}
-            {page === 'todo' && <TodoPage />}
+            {page === 'todo' && <TodoPage initialQ={route.q} />}
             {page === 'generate' && <GeneratePage />}
             {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage go={go} />}
             {page === 'ports' && (
               <PortsPage initialQ={route.q || ''} selectedPid={route.pid ?? null} />
             )}
-            {page === 'clipboard' && <ClipboardPage />}
+            {page === 'clipboard' && <ClipboardPage initialQ={route.q} />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

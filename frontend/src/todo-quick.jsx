@@ -1,9 +1,9 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { ConfigProvider, App as AntApp, theme as antdTheme } from 'antd';
+import { App as AntApp, ConfigProvider, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import 'antd/dist/reset.css';
-import './clipboard-popup.css';
+import './app.css';
 import TodoQuick from './TodoQuick.jsx';
 import { getStoredTheme, applyTheme } from './util.js';
 
