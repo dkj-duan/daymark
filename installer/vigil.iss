@@ -52,6 +52,13 @@ Name: "autostart"; Description: "开机自动启动{#AppName}（后台监控/定
 ; 整个程序目录（Vigil.exe + _internal 运行库），递归打包
 Source: "..\dist\Vigil\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+; 品牌更名（原名「日报助手」）遗留的快捷方式：Inno 只删除安装日志里记录过的文件，
+; AppName 变更后旧名快捷方式不会被清理，会残留一个指向已删除旧 exe 的死链接
+Type: files; Name: "{autodesktop}\日报助手.lnk"
+Type: files; Name: "{commondesktop}\日报助手.lnk"
+Type: files; Name: "{autoprograms}\日报助手.lnk"
+
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
