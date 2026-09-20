@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""一键发布：改版本号 → 打包 → 生成更新清单（含 sha256）。版本号自己填。
+
+用法：
+    python tools/release.py 1.0.4
+    python tools/release.py 1.0.4 --notes "修复升级流程"
+    python tools/release.py 1.0.4 --dry-run        # 只打印将执行的步骤，不动任何文件
+
+脚本做三件事（失败即停，版本号新于当前才允许）：
+    1. 把 vigil/__init__.py 的 __version__ 改成指定版本；
+    2. 依次执行前端构建 → PyInstaller 打包 → Inno Setup 编译安装包
+       （与 build_desktop.bat 相同步骤）；
+    3. 调 make_manifest.py 生成 update.json（自动按安装包算 sha256）。
+
+剩下两步必须人工完成，顺序不能反：
+    1. 到 Gitee 发发行版：标签 v<版本>，附件上传 dist/VigilSetup-<版本>.exe；
+    2. 确认附件就位后，再提交并推送 update.json 和版本号改动 ——
+       update.json 一推出去，所有已装应用立刻就能看到新版本并开始下载，
+       附件没传好就会 404。
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INIT_PY = os.path.join(ROOT, "vigil", "__init__.py")
+MANIFEST_PY = os.path.join(ROOT, "tools", "make_manifest.py")
+
+
+def run(cmd, cwd=None):
+    """执行命令，非零退出码即终止脚本。"""
+    printable = " ".join(cmd) if isinstance(cmd, list) else cmd
+    print(f"\n+ {printable}")
+    r = subprocess.run(cmd, cwd=cwd or ROOT, shell=isinstance(cmd, str))
+    if r.returncode != 0:
+        sys.exit(f"✗ 命令失败（退出码 {r.returncode}）：{printable}")
+
+
+def read_current_version() -> str:
+    try:
+        with open(INIT_PY, encoding="utf-8") as f:
+            m = re.search(r'__version__ = "([^"]+)"', f.read())
+    except OSError:
+        sys.exit(f"✗ 读不到 {INIT_PY}")
+    if not m:
+        sys.exit("✗ vigil/__init__.py 中未找到 __version__ 定义")
+    return m.group(1)
+
+
+def set_version(new_ver: str):
+    with open(INIT_PY, encoding="utf-8") as f:
+        src = f.read()
+    src, n = re.subn(r'__version__ = "[^"]+"', f'__version__ = "{new_ver}"', src)
+    if n != 1:
+        sys.exit("✗ vigil/__init__.py 中未找到唯一的 __version__ 定义")
+    with open(INIT_PY, "w", encoding="utf-8", newline="\n") as f:
+        f.write(src)
+    print(f"✓ 版本号已写入 vigil/__init__.py：{new_ver}")
+
+
+def find_iscc() -> str:
+    """按 build_desktop.bat 同样的顺序找 Inno Setup 6。"""
+    candidates = [
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Inno Setup 6\ISCC.exe"),
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    sys.exit("✗ 未找到 Inno Setup 6，请先安装：winget install -e --id JRSoftware.InnoSetup")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="一键发布：改版本 → 打包 → 生成更新清单")
+    ap.add_argument("version", help="新版本号，如 1.0.4")
+    ap.add_argument("--notes", default=None, help="更新说明（缺省沿用旧清单）")
+    ap.add_argument("--dry-run", action="store_true", help="只打印步骤，不执行构建、不改版本号")
+    ap.add_argument("--no-pause", action="store_true", help="结束后不停顿（供脚本调用）")
+    args = ap.parse_args()
+
+    if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
+        sys.exit(f"✗ 版本号格式应为 x.y.z，收到：{args.version}")
+    current = read_current_version()
+    nums = lambda v: tuple(int(x) for x in v.split("."))
+    if nums(args.version) < nums(current):
+        sys.exit(f"✗ 新版本 {args.version} 不能低于当前版本 {current}")
+    if nums(args.version) == nums(current):
+        print(f"⚠ 新版本与当前版本相同（{current}）：适用于同版本重新打包（注意重新生成清单后"
+              " sha256 会变，需替换 Gitee 上的附件）")
+
+    installer = os.path.join(ROOT, "dist", f"VigilSetup-{args.version}.exe")
+    iscc = None if args.dry_run else find_iscc()
+
+    print(f"\n=== 发布 {args.version}（当前 {current}） ===")
+
+    # 1. 版本号
+    if args.dry_run:
+        print(f"[dry] 写入版本号 {args.version} -> vigil/__init__.py")
+    else:
+        set_version(args.version)
+
+    # 2. 打包（与 build_desktop.bat 相同三步）
+    if args.dry_run:
+        print("[dry] cd frontend && npm run build")
+        print("[dry] python -m PyInstaller vigil_desktop.spec --noconfirm")
+        print(f"[dry] ISCC /DAPP_VERSION={args.version} installer/vigil.iss")
+    else:
+        run("npm run build", cwd=os.path.join(ROOT, "frontend"))
+        run([sys.executable, "-m", "PyInstaller", "vigil_desktop.spec", "--noconfirm"])
+        run([iscc, f"/DAPP_VERSION={args.version}", os.path.join("installer", "vigil.iss")])
+        if not os.path.isfile(installer):
+            sys.exit(f"✗ 编译完成但找不到安装包：{installer}")
+
+    # 3. 更新清单（版本号取自安装包文件名，sha256 自动计算）
+    manifest_cmd = [sys.executable, MANIFEST_PY, installer]
+    if args.notes:
+        manifest_cmd += ["--notes", args.notes]
+    if args.dry_run:
+        print(f"[dry] {' '.join(manifest_cmd[1:])}")
+    else:
+        run(manifest_cmd)
+
+    print(f"""
+=== 本地发布步骤完成 ===
+产物：dist\\VigilSetup-{args.version}.exe
+清单：update.json（version={args.version}，已含 sha256）
+
+接下来人工完成（顺序不能反）：
+  1. Gitee 仓库页「发行动作/新建发行版」：标签 v{args.version}，标题随意，
+     附件上传 dist\\VigilSetup-{args.version}.exe；
+  2. 确认附件可下载后，提交并推送改动：vigil/__init__.py + update.json
+     （前端有变化时连同 vigil/static 构建产物一起提交）。
+""")
+    if not args.no_pause and not args.dry_run:
+        try:
+            input("按回车退出...")
+        except EOFError:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
