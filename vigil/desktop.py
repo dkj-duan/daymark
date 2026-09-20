@@ -196,6 +196,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         clip_monitor.start()
 
     cleanup_done = []
+    quitting = []  # 真退出标记：升级/托盘退出时置位，on_closing 不再把关闭拦截成隐藏
 
     def cleanup(server=None):
         if cleanup_done:
@@ -413,7 +414,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         app.api.restart_callback = _do_restart
 
         def _exit_for_update():
-            """自更新静默升级：先优雅退出，安装器完成覆盖后自动重启。"""
+            """自更新：本应用完全退出，升级脚本随后弹出安装向导。"""
+            quitting.append(True)  # 否则 destroy 触发 closing 事件被 on_closing 拦成隐藏
             stop_event.set()
             try:
                 win.destroy()
@@ -433,7 +435,6 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     win = wv.create_window("日报助手", url, width=1280, height=860,
                            min_size=(980, 640), js_api=_JsApi(),
                            hidden=bool(start_hidden and tray_ready))
-    quitting = []
 
     # 热键弹窗升级为 webview 速记小窗（视觉与主界面一致）
     if hotkey:

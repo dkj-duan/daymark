@@ -57,7 +57,7 @@ export default function AboutPage({ version }) {
     setPhase('installing');
     try {
       await api('POST', '/api/update/install', {});
-      message.success('升级包已启动，应用即将退出并自动完成升级…');
+      message.success('应用即将退出，随后弹出安装向导，请按提示完成升级…');
     } catch (e) {
       setPhase('ready');
       message.error(e.message);
@@ -117,17 +117,17 @@ export default function AboutPage({ version }) {
         {phase === 'ready' && (
           <div className="kv-row" style={{ display: 'block' }}>
             <Button type="primary" icon={<SyncOutlined />} onClick={install}>
-              立即安装并重启
+              立即安装
             </Button>
             <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 8 }}>
-              点击后应用将自动退出，完成升级并重新启动，数据不受影响。
+              点击后应用将自动退出并弹出新版安装向导，按提示完成后应用自动启动，数据不受影响。
             </div>
           </div>
         )}
         {phase === 'installing' && (
           <div className="kv-row" style={{ display: 'block' }}>
             <SyncOutlined spin style={{ color: 'var(--primary)', marginRight: 8 }} />
-            正在升级，应用将自动重启…
+            应用即将退出，请留意弹出的安装向导…
           </div>
         )}
         <div className="kv-row"><span className="k">定位</span><span>本地优先的日报记录 + Git 提交收集 + 网站监听一体化工具</span></div>

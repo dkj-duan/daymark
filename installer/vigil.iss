@@ -6,8 +6,8 @@
 ; 设计要点：
 ; - per-user 安装（无需管理员/UAC），程序装到 %LOCALAPPDATA%\Programs\Vigil
 ; - 用户数据在 %APPDATA%\vigil，安装/升级/卸载均不触碰
-; - 应用正在运行时：静默升级（应用内自更新）最多等 30 秒让应用退出；
-;   交互安装立即弹出"重试/取消"提示（不用 AppMutex 指令——它在
+; - 应用正在运行时：静默升级（应用内自更新）最多等 30 秒让应用退出，超时
+;   强杀后继续；交互安装立即弹出"重试/取消"提示（不用 AppMutex 指令——它在
 ;   /SUPPRESSMSGBOXES 下会默认 Cancel 静默放弃，导致升级无反应）
 ; - 缺 WebView2 运行时（界面渲染依赖）时自动下载安装微软官方引导器
 
@@ -61,7 +61,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueData: """{app}\{#AppExe}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-; 不带 skipifsilent：静默升级（/VERYSILENT）完成后自动把应用拉起来
+; 应用内升级改为弹出安装向导，[Run] 段在向导点「完成」后自动拉起新版
 Filename: "{app}\{#AppExe}"; Description: "启动{#AppName}"; \
     Flags: nowait postinstall
 
@@ -106,6 +106,7 @@ end;
 function InitializeSetup(): Boolean;
 var
   Waited: Integer;
+  R: Integer;
 begin
   Result := True;
   if WizardSilent() then
@@ -118,7 +119,16 @@ begin
       Waited := Waited + 500;
     end;
     if AppIsRunning then
-      Result := False;  // 仍占用：放弃安装（不弹窗）
+    begin
+      // 兜底：等待超时进程仍在（旧版本升级链路自身缺陷导致退不出去），
+      // 强制结束后再继续，避免静默升级无声失败
+      Exec(ExpandConstant('{sys}\cmd.exe'),
+           '/C taskkill /F /IM "{#AppExe}"', '', SW_HIDE,
+           ewWaitUntilTerminated, R);
+      Sleep(1000);
+      if AppIsRunning then
+        Result := False;  // 强杀后仍占用：放弃安装（不弹窗）
+    end;
     Exit;
   end;
   // 交互安装：立即提示

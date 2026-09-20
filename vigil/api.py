@@ -952,19 +952,31 @@ class Api:
         return 200, {**self._update_state}
 
     def update_install(self, match, query, body):
-        """启动静默升级：本应用退出 → 安装包覆盖升级 → 自动重启。"""
-        import os
+        """启动升级：本应用退出 → 升级脚本弹出安装向导 → 完成后自动重启。"""
         import sys
         st = self._update_state
         if st["status"] != "done" or not st["path"] or not os.path.isfile(st["path"]):
             raise ApiError(400, "安装包尚未下载完成")
         from . import updater
-        # 打包环境 sys.argv[0] 即 Vigil.exe 的绝对路径，升级完成后由升级脚本重启应用
+        # 打包环境 sys.argv[0] 即 Vigil.exe 的绝对路径；升级脚本等进程消失后弹向导
         app_exe = os.path.abspath(sys.argv[0]) if getattr(sys, "frozen", False) else None
-        updater.launch_silent_install(st["path"], app_exe=app_exe)
+        updater.launch_install(st["path"], app_exe=app_exe)
         st["status"] = "installing"
-        # 让响应先送达，然后优雅退出；安装包跑完后升级脚本把应用拉起来
-        threading.Timer(0.8, lambda: (self.app_exit_callback or os._exit)(0)).start()
+
+        def _shutdown():
+            # 先走优雅退出（销毁窗口、收尾资源）；再兜底强制结束——即使优雅
+            # 路径卡住，进程也一定消失，安装向导才能准时弹出
+            cb = self.app_exit_callback
+            if cb is None:
+                os._exit(0)
+            try:
+                cb()
+            except Exception:
+                os._exit(0)
+            threading.Timer(3.0, lambda: os._exit(0)).start()
+
+        # 让响应先送达再退出
+        threading.Timer(0.8, _shutdown).start()
         return 200, {"ok": True}
 
     # ---------- 剪贴板历史 ----------

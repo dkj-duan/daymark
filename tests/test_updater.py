@@ -115,8 +115,8 @@ class DownloadVerifyTest(unittest.TestCase):
 
 
 @unittest.skipIf(os.name != "nt", "仅 Windows")
-class LaunchSilentInstallTest(unittest.TestCase):
-    """升级脚本生成：等待应用退出 + 显式重启，替代会静默放弃的旧方案。"""
+class LaunchInstallTest(unittest.TestCase):
+    """升级脚本生成：等待应用退出 → 弹出安装向导；重启交给安装器 [Run] 段。"""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -125,30 +125,33 @@ class LaunchSilentInstallTest(unittest.TestCase):
         import unittest.mock as mock
         installer = os.path.join(self.tmp, "VigilSetup-9.9.9.exe")
         with mock.patch("subprocess.Popen"):
-            updater.launch_silent_install(installer, app_exe=app_exe)
+            updater.launch_install(installer, app_exe=app_exe)
         with open(installer + "_upgrade.bat", "rb") as f:
             return f.read().decode("gbk")
 
-    def test_bat_waits_for_exit_then_restarts(self):
+    def test_bat_waits_then_opens_wizard(self):
         text = self._generate(r"C:\Program Files\Vigil\Vigil.exe")
         self.assertIn("ping -n 2 127.0.0.1 >nul", text)          # 无控制台可用 sleep
         self.assertNotIn("timeout ", text)                        # timeout 在分离进程会立即失败
         self.assertIn(":wait", text)
         self.assertIn(":run", text)
         self.assertIn('tasklist /FI "IMAGENAME eq Vigil.exe"', text)
-        self.assertIn("/VERYSILENT", text)
-        self.assertNotIn("RESTARTAPPLICATIONS", text)             # 重启由脚本自己完成
-        self.assertIn('start "" ' + chr(34) + r"C:\Program Files\Vigil\Vigil.exe" + chr(34), text)
+        # 弹出安装向导：不允许静默参数；重启交给安装器 postinstall
+        self.assertNotIn("/VERYSILENT", text)
+        self.assertNotIn("/SILENT", text)
+        self.assertNotIn("start \"\" " + chr(34) + r"C:\Program Files\Vigil\Vigil.exe" + chr(34), text)
+        installer = os.path.join(self.tmp, "VigilSetup-9.9.9.exe")
+        self.assertIn('start "" ' + chr(34) + installer + chr(34), text)
         self.assertIn('del "%~f0"', text)
         # bat 用 CRLF 行尾
         self.assertIn("\r\n", text)
 
-    def test_bat_dev_mode_no_restart(self):
+    def test_bat_dev_mode_no_wait(self):
         text = self._generate(None)
         self.assertNotIn(":wait", text)
         self.assertNotIn("tasklist", text)
-        self.assertNotIn("start \"\"", text)
         self.assertIn("ping -n 3", text)
+        self.assertIn('start "" ', text)
 
     def test_bat_gbk_decodable_and_self_delete(self):
         text = self._generate(r"C:\Program Files\Vigil\Vigil.exe")

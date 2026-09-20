@@ -1,9 +1,10 @@
-"""应用自更新：检查更新清单 → 下载安装包 → 静默升级。
+"""应用自更新：检查更新清单 → 下载安装包 → 弹出安装向导。
 
 流程（像常见桌面软件一样）：
 1. 应用启动/用户点击"检查更新"，拉取 update.json（放在 Gitee 仓库或任意静态地址）；
 2. 有新版本时在关于页一键下载（带进度）；
-3. 下载完成后点"立即安装"，应用退出，安装包以静默模式覆盖升级并自动重启。
+3. 下载完成后点"立即安装"，应用退出，安装向导弹出，按提示覆盖升级；
+   向导完成后由安装器的 [Run] 段自动拉起应用。
 
 update.json 格式：
 {
@@ -122,27 +123,26 @@ def _short_path(path: str) -> str:
     return buf.value
 
 
-def launch_silent_install(installer_path: str, app_exe: str = None):
-    """安排静默升级：写一个独立脚本，等本应用完全退出后再运行安装包并重启应用。
+def launch_install(installer_path: str, app_exe: str = None):
+    """安排升级：写一个独立脚本，等本应用完全退出后弹出安装向导。
 
     时序要点（都曾踩坑）：
-    - 安装器启动瞬间会检查 AppMutex，应用必须先完全退出（释放互斥体），
-      否则 /SUPPRESSMSGBOXES 下安装器默认按 Cancel 处理，静默放弃（日志 EAbort）；
+    - 安装器会检查应用互斥体，应用必须先完全退出，向导才能直接进入安装页，
+      否则交互模式下弹「重试/取消」，用户要手动再点一次；
     - `timeout` 命令在无控制台的分离进程里会立即失败，延时用 ping 实现；
-    - 安装完成后由 bat 显式重启应用：/RESTARTAPPLICATIONS 依赖 Restart Manager，
-      而"应用先退出"的场景下 RM 没有可重启的对象，靠不住。
+    - 安装完成后不在这里重启应用：安装器 [Run] 段的 postinstall 会在用户点
+      「完成」后自动拉起新版，重复 start 会被单实例锁拦下但多余。
 
-    app_exe：当前应用 exe 的绝对路径（打包环境传 sys.argv[0]），用于升级完成后
-    自动重启；传 None（开发模式）则只升级、不等待也不重启。
+    app_exe：当前应用 exe 的绝对路径（打包环境传 sys.argv[0]）；传 None
+    （开发模式）则只延时，不等待应用退出。
     """
     import subprocess
     bat = installer_path + "_upgrade.bat"
-    log = installer_path + ".log"
 
-    def build_lines(installer: str, log_file: str, exe: str) -> list:
+    def build_lines(installer: str, exe: str) -> list:
         lines = ["@echo off"]
         if exe:
-            # 等待应用完全退出（AppMutex 释放），每秒检查一次，最多约 20 次
+            # 等待应用完全退出（互斥体释放），每秒检查一次，最多约 20 次
             name = os.path.basename(exe)
             lines += [
                 "set N=0",
@@ -156,25 +156,20 @@ def launch_silent_install(installer_path: str, app_exe: str = None):
             ]
         else:
             lines.append("ping -n 3 127.0.0.1 >nul")
-        lines.append(
-            '"{installer}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART '
-            '/CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS '
-            '/LOG="{log_file}"'.format(installer=installer, log_file=log_file))
-        if exe:
-            lines.append('start "" "{exe}"'.format(exe=exe))
+        # 不带任何静默参数：弹出完整安装向导，用户点「完成」后安装器自动重启应用
+        lines.append('start "" "{installer}"'.format(installer=installer))
         lines.append('del "%~f0"')
         return lines
 
     # cmd 批处理按 ANSI（中文系统即 GBK）解码；路径含 GBK 外字符时退回 8.3 短路径
     try:
-        data = "\r\n".join(build_lines(installer_path, log, app_exe)).encode("gbk")
+        data = "\r\n".join(build_lines(installer_path, app_exe)).encode("gbk")
     except UnicodeEncodeError:
         installer_short = _short_path(installer_path)
-        log_short = _short_path(log)
         exe_short = _short_path(app_exe) if app_exe else None
-        if not installer_short or not log_short or (app_exe and not exe_short):
+        if not installer_short or (app_exe and not exe_short):
             raise ValueError("安装包路径无法用系统 ANSI 编码表示，请将其移到纯 ASCII 路径后重试")
-        data = "\r\n".join(build_lines(installer_short, log_short, exe_short)).encode("gbk")
+        data = "\r\n".join(build_lines(installer_short, exe_short)).encode("gbk")
     with open(bat, "wb") as f:
         f.write(data)
     detached = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
