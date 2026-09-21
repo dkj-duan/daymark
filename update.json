@@ -1,6 +1,6 @@
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "notes": "更名「日迹 Daymark」+ 全新图标；设置页收敛为 6 个分区并改为视口内滚动（仅右侧面板滚动）；关于页补 Gitee 仓库与 Releases 链接；头像上传、四路全局热键、Git 提交按作者时间归集",
-  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.0.0/VigilSetup-2.0.0.exe",
-  "sha256": "cce7bd4bc026a1a257350351db32a531dbd198e46406fc18a796625b471f3cb0"
+  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.0.1/VigilSetup-2.0.1.exe",
+  "sha256": "01e74e486a70b0ecb95e837be330bfb8222197d76a2224fb74beb8b2b589e654"
 }
