@@ -272,20 +272,45 @@ class MainPanelPopup:
         self.label = "主面板"
 
     @staticmethod
-    def _native_hwnd(win):
-        if win is None:
-            return None
-        for attr in ("native",):
-            native = getattr(win, attr, None)
-            if native is None:
-                continue
-            handle = getattr(native, "Handle", None) or getattr(native, "handle", None)
-            if handle:
+    def _handle_to_int(handle):
+        """pythonnet 的 IntPtr 不能直接 int()，要走 ToInt64/ToInt32。"""
+        try:
+            return int(handle)
+        except (TypeError, ValueError):
+            pass
+        for name in ("ToInt64", "ToInt32"):
+            conv = getattr(handle, name, None)
+            if callable(conv):
                 try:
-                    return int(handle)
-                except (TypeError, ValueError):
+                    return int(conv())
+                except Exception:
                     continue
         return None
+
+    @staticmethod
+    def _native_hwnd(win):
+        """取顶层窗口句柄。
+
+        pythonnet 未必把 WinForms 的 Control.Handle 暴露成属性（这版只有
+        get_Handle() 访问器），两种形态都要试，否则一直拿到 None，
+        Win32 分支就形同虚设。
+        """
+        if win is None:
+            return None
+        native = getattr(win, "native", None)
+        if native is None:
+            return None
+        handle = getattr(native, "Handle", None)
+        if handle is None:
+            getter = getattr(native, "get_Handle", None)
+            if callable(getter):
+                try:
+                    handle = getter()
+                except Exception:
+                    handle = None
+        if not handle:
+            return None
+        return MainPanelPopup._handle_to_int(handle)
 
     @staticmethod
     def _win32_show(hwnd: int) -> bool:
@@ -327,6 +352,35 @@ class MainPanelPopup:
             log.exception("Win32 唤起主面板失败 hwnd=%s", hwnd)
             return False
 
+    @staticmethod
+    def _is_visible(hwnd) -> bool:
+        """窗口可见且非最小化；最小化仍算「没显示」，要走恢复。"""
+        if not hwnd:
+            return False
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            return bool(u32.IsWindowVisible(hwnd)) and not bool(u32.IsIconic(hwnd))
+        except Exception:
+            return False
+
+    def _hide_if_shown(self, win, hwnd) -> bool:
+        """已显示则隐藏，返回是否执行了隐藏。热键线程里优先走 Win32。"""
+        if not self._is_visible(hwnd):
+            return False
+        try:
+            import ctypes
+            ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+            return True
+        except Exception:
+            log.exception("Win32 隐藏主面板失败，回退 pywebview")
+        try:
+            win.hide()
+            return True
+        except Exception:
+            log.exception("隐藏主面板失败")
+            return False
+
     def show(self):
         win = (self._win_holder or {}).get("win")
         log.info("热键触发：呼出主面板 win=%s", "ok" if win else "None")
@@ -343,6 +397,10 @@ class MainPanelPopup:
             return
         hwnd = self._native_hwnd(win)
         log.info("主面板原生句柄 hwnd=%s", hwnd)
+        # 主面板热键是「显示/隐藏」开关；命令面板复用本类，不做开关
+        if self.key == "main" and self._hide_if_shown(win, hwnd):
+            log.info("主面板已显示 → 隐藏")
+            return
         # 1) 优先 Win32（热键线程可靠）
         if hwnd and self._win32_show(hwnd):
             try:

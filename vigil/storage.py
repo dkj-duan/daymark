@@ -1064,6 +1064,9 @@ class Storage:
         import datetime as _dt
         start_d = _dt.datetime.fromtimestamp(start_ms / 1000).strftime("%Y-%m-%d")
         end_d = _dt.datetime.fromtimestamp((end_ms - 1) / 1000).strftime("%Y-%m-%d")
+        # 逾期只能以「现在」为界：回顾本周时区间末还在未来，
+        # 直接用 end_ms 会把今天晚些才到期的待办算成逾期
+        overdue_ms = min(now_ms(), end_ms)
         with self._lock:
             ent = self._db.execute(
                 "SELECT "
@@ -1079,7 +1082,7 @@ class Storage:
                 " SUM(CASE WHEN created_at >= ? AND created_at < ? THEN 1 ELSE 0 END) AS created, "
                 " SUM(CASE WHEN done=0 AND due_at IS NOT NULL AND due_at < ? THEN 1 ELSE 0 END) AS overdue "
                 "FROM todos",
-                (start_ms, end_ms, start_ms, end_ms, end_ms)).fetchone()
+                (start_ms, end_ms, start_ms, end_ms, overdue_ms)).fetchone()
             inc = self._db.execute(
                 "SELECT COUNT(*) AS n FROM incidents WHERE start_time >= ? AND start_time < ?",
                 (start_ms, end_ms)).fetchone()

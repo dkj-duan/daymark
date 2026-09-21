@@ -337,49 +337,41 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
                 <span className="gt-proj-name" title={p.path}>{p.name}</span>
                 {!p.active && <span className="gt-proj-off">停</span>}
                 <span className="gt-proj-switch" onClick={(e) => e.stopPropagation()}>
-                  <Tooltip title={p.active ? '停用同步' : '启用同步'}>
-                    <Switch size="small" checked={p.active} onChange={(v) => toggle(p, v)} />
-                  </Tooltip>
+                  <Switch size="small" checked={p.active} onChange={(v) => toggle(p, v)} />
                 </span>
               </div>
               <div className="gt-proj-meta">
                 <span>今日 {counts[p.id] ?? 0} · {p.last_sync ? fmtAgo(p.last_sync) : '未同步'}</span>
               </div>
               {p.author_filter && (
-                <Tooltip title={`只同步：${p.author_filter.split(',').filter(Boolean).join('、')}`}>
-                  <span className="proj-author-badge">
-                    ↑ {(() => {
-                      const names = p.author_filter.split(',').filter(Boolean);
-                      if (names.length <= 1) return names[0] || '';
-                      return names.join('、').length <= 14
-                        ? names.join('、')
-                        : `${names[0]} +${names.length - 1}`;
-                    })()}
-                  </span>
-                </Tooltip>
+                <span className="proj-author-badge">
+                  ↑ {(() => {
+                    const names = p.author_filter.split(',').filter(Boolean);
+                    if (names.length <= 1) return names[0] || '';
+                    return names.join('、').length <= 14
+                      ? names.join('、')
+                      : `${names[0]} +${names.length - 1}`;
+                  })()}
+                </span>
               )}
               <div className="gt-proj-acts" onClick={(e) => e.stopPropagation()}>
-                <Tooltip title="修改只同步上传人">
-                  <button
-                    type="button"
-                    className="proj-mini"
-                    onClick={() => openAuthorEdit(p)}
-                    aria-label="上传人过滤"
-                  >
-                    <UserOutlined /> 上传人
-                  </button>
-                </Tooltip>
-                <Tooltip title="立即同步">
-                  <button
-                    type="button"
-                    className="proj-mini"
-                    onClick={() => sync(p)}
-                    disabled={!!syncing[p.id]}
-                    aria-label="同步"
-                  >
-                    <SyncOutlined spin={!!syncing[p.id]} /> 同步
-                  </button>
-                </Tooltip>
+                <button
+                  type="button"
+                  className="proj-mini"
+                  onClick={() => openAuthorEdit(p)}
+                  aria-label="上传人过滤"
+                >
+                  <UserOutlined /> 上传人
+                </button>
+                <button
+                  type="button"
+                  className="proj-mini"
+                  onClick={() => sync(p)}
+                  disabled={!!syncing[p.id]}
+                  aria-label="同步"
+                >
+                  <SyncOutlined spin={!!syncing[p.id]} /> 同步
+                </button>
                 <button
                   type="button"
                   className="proj-mini danger"

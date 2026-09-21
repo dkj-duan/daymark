@@ -69,6 +69,7 @@ class Api:
             ("GET", re.compile(r"^/api/notices/timeline$"), self.notices_timeline),
             ("GET", re.compile(r"^/api/stats$"), self.stats),
             ("GET", re.compile(r"^/api/export$"), self.export_data),
+            ("POST", re.compile(r"^/api/export/save$"), self.export_save),
             ("POST", re.compile(r"^/api/test$"), self.test_check),
             ("GET", re.compile(r"^/api/settings$"), self.get_settings),
             ("POST", re.compile(r"^/api/settings$"), self.save_settings),
@@ -399,19 +400,40 @@ class Api:
             ],
         }
 
+    def _export_text(self, fmt):
+        """导出内容 -> (正文, 扩展名, content_type)。json 为完整数据，md 为人读摘要。"""
+        f = str(fmt or "json").lower()
+        if f == "md":
+            return self.storage.export_markdown(), "md", "text/markdown; charset=utf-8"
+        if f != "json":
+            raise ApiError(400, "format 仅支持 json 或 md")
+        return (json.dumps(self.storage.export_bundle(), ensure_ascii=False, indent=2),
+                "json", "application/json; charset=utf-8")
+
     def export_data(self, match, query, body):
         """导出本机数据：json（完整）或 md（人可读摘要）。"""
-        fmt = str((query.get("format") or ["json"])[0]).lower()
-        if fmt == "md":
-            text = self.storage.export_markdown()
-            return 200, {"format": "md", "filename": "daymark-export.md",
-                         "content": text, "content_type": "text/markdown; charset=utf-8"}
-        if fmt != "json":
-            raise ApiError(400, "format 仅支持 json 或 md")
-        data = self.storage.export_bundle()
-        return 200, {"format": "json", "filename": "daymark-export.json",
-                     "content": json.dumps(data, ensure_ascii=False, indent=2),
-                     "content_type": "application/json; charset=utf-8"}
+        text, ext, ctype = self._export_text((query.get("format") or ["json"])[0])
+        return 200, {"format": ext, "filename": f"daymark-export.{ext}",
+                     "content": text, "content_type": ctype}
+
+    def export_save(self, match, query, body):
+        """把导出文件写进用户选定的文件夹（桌面端原生选目录后调用）。
+
+        文件名由服务端生成（daymark-export-<日期>.<ext>），不接受客户端传入
+        文件名，避免越权写任意路径。
+        """
+        text, ext, _ = self._export_text(body.get("format"))
+        target = str(body.get("target_dir") or "").strip().strip('"')
+        if not target or not os.path.isdir(target):
+            raise ApiError(400, "目标文件夹不存在，请重新选择")
+        path = os.path.join(target, f"daymark-export-{datetime.date.today().isoformat()}.{ext}")
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except OSError as e:
+            raise ApiError(500, f"写入失败：{e.strerror or e}") from e
+        return 200, {"ok": True, "path": path,
+                     "bytes": len(text.encode("utf-8"))}
 
     # ---------- 测试 ----------
 

@@ -837,6 +837,14 @@ export default function SettingsPage({
   const downloadExport = async (format) => {
     setExporting(true);
     try {
+      if (hasPicker) {
+        // WebView2 里 <a download> 不会真正落盘：桌面端改为选目录 + 后端写文件
+        const dir = await window.pywebview.api.pick_folder();
+        if (!dir) return;  // 用户取消
+        const r = await api('POST', '/api/export/save', { target_dir: dir, format });
+        message.success(`已导出到 ${r.path}`);
+        return;
+      }
       const d = await api('GET', `/api/export?format=${format}`);
       const blob = new Blob([d.content], { type: d.content_type || 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -850,8 +858,9 @@ export default function SettingsPage({
       message.success(`已导出 ${d.filename}`);
     } catch (e) {
       message.error(e.message);
+    } finally {
+      setExporting(false);
     }
-    setExporting(false);
   };
 
   const renderData = () => (
@@ -868,7 +877,7 @@ export default function SettingsPage({
           </div>
         </Field>
 
-        <Field label="导出归档" hint="把日报、周报、待办、监听配置导出到本地文件，方便备份或迁移" wide>
+        <Field label="导出归档" hint="点击后先选择保存文件夹，日报、周报、待办、监听配置会导出为 daymark-export-日期 文件" wide>
           <Space wrap>
             <Button loading={exporting} onClick={() => downloadExport('json')}>
               导出 JSON
@@ -879,6 +888,7 @@ export default function SettingsPage({
           </Space>
           <div className="sf-note">
             JSON 含完整业务数据（密钥已脱敏）；Markdown 按日汇总工作记录与待办，便于人工归档。
+            桌面端由本机直接写入所选文件夹；浏览器模式走下载，同一天重复导出会覆盖同名文件。
           </div>
         </Field>
 

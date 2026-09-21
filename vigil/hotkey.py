@@ -94,7 +94,9 @@ FEATURE_CLIPBOARD = HotkeyFeature(
     "/clipboard", "日迹 · 剪贴板历史", 460, 680, True)
 FEATURE_TODO = HotkeyFeature(
     "todo", "今日待办", _todo_hotkey_config, "ctrl+alt+t",
-    "/todo-quick", "日迹 · 待办", 480, 640, True)
+    # 560 宽是下限：截止时间用 antd 的日期+时间合并面板，实测 510px，
+    # 距左边 25px 起，480 的窗口会把时分列裁掉
+    "/todo-quick", "日迹 · 待办", 560, 680, True)
 FEATURE_PALETTE = HotkeyFeature(
     "palette", "命令面板", _palette_hotkey_config, "ctrl+k",
     None, "日迹 Daymark", 0, 0, True)

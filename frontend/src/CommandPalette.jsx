@@ -1,10 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquareOutlined, CopyOutlined, EditOutlined, FileTextOutlined,
-  FundProjectionScreenOutlined, GlobalOutlined, HomeOutlined, PlusOutlined,
+  FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HomeOutlined, PlusOutlined,
   RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
+import { Hi, searchSnippet, dueShort } from './search.jsx';
+
+const TYPE_LABEL = {
+  action: '操作', todo: '待办', entry: '日报',
+  project: '项目', monitor: '站点', clip: '剪贴板',
+};
+const CLIP_KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 
 const ACTIONS = [
   { id: 'go-home', title: '打开首页', sub: '工作台', icon: <HomeOutlined />, href: '#/' },
@@ -49,40 +56,49 @@ export default function CommandPalette({ open, onClose, go }) {
       const hit = (s) => String(s || '').toLowerCase().includes(key.toLowerCase());
       for (const t of (d.todos || []).slice(0, 5)) {
         out.push({
-          id: `todo-${t.id}`, type: 'todo', title: t.title,
-          sub: t.done ? '已完成' : '待办', icon: <CheckSquareOutlined />,
+          id: `todo-${t.id}`, type: 'todo', title: t.title, icon: <CheckSquareOutlined />,
+          sub: t.done
+            ? `已完成${t.due_at ? ` · ${dueShort(t.due_at, true)}` : ''}`
+            : t.due_at ? `待办 · ${dueShort(t.due_at)}` : '待办 · 未设截止',
+          detail: t.notes ? searchSnippet(t.notes, key, 90) : '',
           href: `#/todo?q=${encodeURIComponent(t.title)}`,
         });
       }
       for (const e of (d.entries || []).slice(0, 4)) {
         out.push({
-          id: `entry-${e.id}`, type: 'entry',
-          title: e.title || e.content || '日报',
-          sub: `${e.day || ''} · ${e.source === 'git' ? 'Git' : '随手记'}`,
-          icon: <FileTextOutlined />, href: `#/daily?day=${e.day || ''}`,
+          id: `entry-${e.id}`, type: 'entry', icon: <FileTextOutlined />,
+          title: e.title || String(e.content || '').split('\n')[0].slice(0, 40) || '日报',
+          sub: `${e.day || ''} · ${e.source === 'git' ? 'Git 提交' : '随手记'}`,
+          detail: e.title ? searchSnippet(e.content, key, 110) : '',
+          href: `#/daily?day=${e.day || ''}`,
         });
       }
       for (const p of (d.projects || []).slice(0, 3)) {
         out.push({
           id: `proj-${p.id}`, type: 'project', title: p.name,
-          sub: p.path, icon: <EditOutlined />, href: '#/git',
+          sub: 'Git 项目', icon: <GithubOutlined />, detail: p.path,
+          href: `#/git?q=${encodeURIComponent(p.name)}`,
         });
       }
       for (const m of (d.monitors || []).slice(0, 3)) {
         out.push({
           id: `mon-${m.id}`, type: 'monitor', title: m.name || m.target,
-          sub: m.target, icon: <GlobalOutlined />, href: '#/sites',
+          sub: '网站监听', icon: <GlobalOutlined />, detail: m.target,
+          href: '#/sites',
         });
       }
       for (const c of (d.clips || []).slice(0, 3)) {
         out.push({
           id: `clip-${c.id}`, type: 'clip',
-          title: (c.text_preview || c.content || '剪贴板').slice(0, 48),
-          sub: c.kind || 'clipboard', icon: <SnippetsOutlined />, href: '#/clipboard',
+          title: searchSnippet(c.text_preview || c.content || '剪贴板', key, 60),
+          sub: CLIP_KIND_LABEL[c.kind] || '剪贴板',
+          icon: <SnippetsOutlined />,
+          detail: c.kind === 'text' ? searchSnippet(c.content, key, 90) : '',
+          href: '#/clipboard',
         });
       }
       for (const a of ACTIONS) {
-        if (hit(a.title) || hit(a.sub)) out.push({ ...a, type: 'action' });
+        if (hit(a.title) || hit(a.sub)) out.push({ ...a, type: 'action', detail: '' });
       }
       setItems(out.slice(0, 12));
       setActive(0);
@@ -172,10 +188,13 @@ export default function CommandPalette({ open, onClose, go }) {
                 >
                   <span className="cmdk-item-ico">{it.icon}</span>
                   <span className="cmdk-item-body">
-                    <span className="cmdk-item-title">{it.title}</span>
-                    <span className="cmdk-item-sub">{it.sub}</span>
+                    <span className="cmdk-item-title"><Hi text={it.title} q={q.trim()} /></span>
+                    <span className="cmdk-item-sub"><Hi text={it.sub} q={q.trim()} /></span>
+                    {it.detail && (
+                      <span className="cmdk-item-detail"><Hi text={it.detail} q={q.trim()} /></span>
+                    )}
                   </span>
-                  <span className="cmdk-item-type">{it.type === 'action' ? '操作' : it.type}</span>
+                  <span className="cmdk-item-type">{TYPE_LABEL[it.type] || it.type}</span>
                 </button>
               ))}
             </div>

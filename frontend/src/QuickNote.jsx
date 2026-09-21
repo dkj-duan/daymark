@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Input, Space, Tag, Typography } from 'antd';
 import { EditOutlined, SendOutlined } from '@ant-design/icons';
 import BrandMark from './BrandMark.jsx';
-import TodoStrip from './TodoStrip.jsx';
 
 const PRESET_TAGS = ['开发', '需求', 'bug', '优化', '其他'];
 const MAX = 2000;
@@ -77,7 +76,8 @@ export default function QuickNote() {
       setTitle('');
       setContent('');
       setTags([]);
-      setTimeout(closeWin, 500);
+      // 存好即关窗；浏览器模式关不掉时表单已清空，可接着记下一条
+      closeWin();
     } catch (e) {
       message.error(e.message || '保存失败，请重试');
     }
@@ -110,7 +110,6 @@ export default function QuickNote() {
           </div>
           <span className="qn-kbd">Esc 关闭</span>
         </header>
-        <TodoStrip />
 
         <main className="qn-body">
           <Input

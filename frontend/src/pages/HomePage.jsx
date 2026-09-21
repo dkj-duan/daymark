@@ -289,7 +289,7 @@ export default function HomePage({ profile, go }) {
                   <span className="v4-commit-repo">{c.project_name || 'Git'}</span>
                   <span className="v4-commit-msg">{c.content}</span>
                   <span className="v4-commit-meta">
-                    {(c.ref || '').slice(0, 7)} · {fmtAgo(c.created_at)}
+                    {(c.ref || '').slice(0, 7)} · {fmtAgo(c.committed_at || c.created_at)}
                   </span>
                 </button>
               ))}

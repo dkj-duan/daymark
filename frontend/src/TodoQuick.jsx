@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Empty, Spin } from 'antd';
+import { App as AntApp, DatePicker, Empty, Spin } from 'antd';
 import { CheckOutlined, ClockCircleOutlined, PlusOutlined, BellOutlined } from '@ant-design/icons';
+import dayjs from 'dayjs';
 
 const PRIORITY = [
   { v: 0, label: '低' },
@@ -29,18 +30,9 @@ function defaultDueMs() {
   return t;
 }
 
-function toLocalInput(ms) {
-  if (!ms) return '';
-  const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-function parseLocalInput(v) {
-  if (!v) return null;
-  const t = new Date(v).getTime();
-  return Number.isFinite(t) ? t : null;
-}
+/* 小窗里不用原生 datetime-local：它的日历+时分面板约 430px 宽，
+   在 480px 的窗口里会被裁掉一半；改用 antd 的日期时间选择器，
+   日期与时间合在同一个面板里选。 */
 import BrandMark from './BrandMark.jsx';
 
 function closeWin() {
@@ -110,10 +102,10 @@ async function addApi(payload) {
   }
 }
 
-function Row({ it, now, busy, out, onToggle }) {
+function Row({ it, now, busy, onToggle }) {
   const chip = dueChip(it, now);
   return (
-    <div className={`tqw-row${it.done ? ' is-done' : ''}${out ? ' is-out' : ''}`}>
+    <div className={`tqw-row${it.done ? ' is-done' : ''}`}>
       <button
         type="button"
         className="tqw-check"
@@ -145,7 +137,6 @@ export default function TodoQuick() {
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [removingId, setRemovingId] = useState(null);
   const [dueMs, setDueMs] = useState(() => defaultDueMs());
   const [priority, setPriority] = useState(1);
   const [remind, setRemind] = useState(true);
@@ -189,9 +180,8 @@ export default function TodoQuick() {
     setBusy(true);
     try {
       await toggleApi(it.id);
-      // 先播退场动画，结束后重新拉取，保证分组与滚动后的重复任务准确
-      setRemovingId(it.id);
-      setTimeout(() => { setRemovingId(null); load(); }, 380);
+      // 小窗是效率入口：勾完立刻重拉，不播退场动画（重复任务的分组也要即时反映）
+      load();
       if (!it.done && it.repeat) message.success('已完成，已生成下一次待办');
     } catch (e) {
       message.error(e.message || '操作失败');
@@ -282,14 +272,15 @@ export default function TodoQuick() {
               </div>
 
               <div className="tqw-opt-row">
-                <label className="tqw-field">
-                  <ClockCircleOutlined />
-                  <input
-                    type="datetime-local"
-                    value={toLocalInput(dueMs)}
-                    onChange={(e) => setDueMs(parseLocalInput(e.target.value))}
-                  />
-                </label>
+                <DatePicker
+                  size="small"
+                  className="tqw-due-picker"
+                  placeholder="不定时"
+                  format="YYYY-MM-DD HH:mm"
+                  showTime={{ format: 'HH:mm', minuteStep: 15 }}
+                  value={dueMs ? dayjs(dueMs) : null}
+                  onChange={(d) => setDueMs(d ? d.valueOf() : null)}
+                />
                 <button
                   type="button"
                   className={`tqw-remind${remind && dueMs ? ' on' : ''}`}
@@ -334,13 +325,13 @@ export default function TodoQuick() {
               <span>今日{overdueCount > 0 ? `（逾期 ${overdueCount}）` : ''}</span>
             </div>
             {data.items.map((it) => (
-              <Row key={it.id} it={it} now={now} busy={busy} out={removingId === it.id} onToggle={toggle} />
+              <Row key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
             ))}
             {data.upcoming.length > 0 && (
               <div className="tqw-sec"><span>即将到来</span></div>
             )}
             {data.upcoming.map((it) => (
-              <Row key={it.id} it={it} now={now} busy={busy} out={removingId === it.id} onToggle={toggle} />
+              <Row key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
             ))}
           </>
         )}

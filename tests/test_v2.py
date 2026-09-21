@@ -3,6 +3,7 @@ import datetime
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 
@@ -51,6 +52,15 @@ class StatsExportTest(unittest.TestCase):
         self.assertTrue(any(x["day"] == today for x in d["series"]))
         self.assertTrue(any(t["title"] == "完成周报" for t in d["completed_todos"]))
 
+    def test_stats_overdue_clamped_to_now(self):
+        """区间末还在未来时，还没到点的待办不该被算成逾期。"""
+        self.st.add_todo("今晚到期", due_at=_ms(hours=6))
+        s = self.st.stats_summary(_ms(days=-1), _ms(days=6))
+        self.assertEqual(s["todos_overdue"], 0)
+        self.st.add_todo("昨天就该做", due_at=_ms(hours=-30))
+        s = self.st.stats_summary(_ms(days=-1), _ms(days=6))
+        self.assertEqual(s["todos_overdue"], 1)
+
     def test_home_includes_week_stats(self):
         self.st.add_report_entry(day=_day(), content="今日工作")
         status, d = self.api.handle("GET", "/api/home", {}, {})
@@ -74,6 +84,25 @@ class StatsExportTest(unittest.TestCase):
         self.assertIn("买牛奶", d["content"])
         with self.assertRaises(ApiError):
             self.api.handle("GET", "/api/export", {"format": ["csv"]}, {})
+
+    def test_export_save_writes_to_folder(self):
+        """桌面端导出：由后端把文件真正写进用户选定的文件夹。"""
+        self.st.add_todo("买牛奶", notes="全脂")
+        with tempfile.TemporaryDirectory() as d:
+            status, r = self.api.handle("POST", "/api/export/save", {},
+                                        {"target_dir": d, "format": "md"})
+            self.assertEqual(status, 200)
+            expect = f"daymark-export-{datetime.date.today().isoformat()}.md"
+            self.assertEqual(os.path.basename(r["path"]), expect)
+            self.assertTrue(os.path.isfile(r["path"]))
+            with open(r["path"], encoding="utf-8") as f:
+                self.assertIn("买牛奶", f.read())
+        with self.assertRaises(ApiError):
+            self.api.handle("POST", "/api/export/save", {},
+                            {"target_dir": os.path.join(d, "不存在"), "format": "md"})
+        with self.assertRaises(ApiError):
+            self.api.handle("POST", "/api/export/save", {},
+                            {"target_dir": tempfile.gettempdir(), "format": "csv"})
 
     def test_notice_timeline(self):
         mid = self.st.add_monitor("站点", "http", "http://x/", {"interval": 60})

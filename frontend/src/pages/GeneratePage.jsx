@@ -3,7 +3,7 @@ import { App as AntApp, Input, Tag, Tooltip } from 'antd';
 import {
   CopyOutlined, FileTextOutlined, HistoryOutlined,
   MailOutlined, ReloadOutlined, RobotOutlined, SnippetsOutlined, SendOutlined,
-  ThunderboltOutlined, CheckOutlined, CloseOutlined,
+  ThunderboltOutlined, CheckOutlined, CloseOutlined, LeftOutlined, RightOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -52,13 +52,14 @@ const REFINE_PRESETS = [
 ];
 
 export default function GeneratePage({ openRefine = false }) {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const [records, setRecords] = useState(null);
   const [md, setMd] = useState(null);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(null);
-  const [useLlm, setUseLlm] = useState(null);
-  const [llmReady, setLlmReady] = useState(false);
+  const [useLlm, setUseLlm] = useState(false);
+  const [llmCfg, setLlmCfg] = useState(false);
+  const [llmSaving, setLlmSaving] = useState(false);
   const [refineOpen, setRefineOpen] = useState(!!openRefine);
   const [instruction, setInstruction] = useState('');
   const [preset, setPreset] = useState('');
@@ -66,12 +67,18 @@ export default function GeneratePage({ openRefine = false }) {
   const [draft, setDraft] = useState(null);
   const [chat, setChat] = useState([]);
   const [historyOpen, setHistoryOpen] = useState(true);
+  /* 0 = 本周，-1 = 上周……不提供未来周 */
+  const [weekOffset, setWeekOffset] = useState(0);
 
-  const monday = dayjs().startOf('isoWeek');
+  const monday = dayjs().startOf('isoWeek').add(weekOffset, 'week');
   const sunday = monday.add(6, 'day');
   const period = monday.format('YYYY-MM-DD');
+  const isThisWeek = weekOffset === 0;
+  const weekLabel = isThisWeek ? '本周' : weekOffset === -1 ? '上周' : `${-weekOffset} 周前`;
   const rangeText = `${period} ~ ${sunday.format('YYYY-MM-DD')}`;
-  const dayInWeek = Math.min(7, Math.max(1, dayjs().diff(monday, 'day') + 1));
+  const dayInWeek = isThisWeek
+    ? Math.min(7, Math.max(1, dayjs().diff(monday, 'day') + 1))
+    : 7;
 
   const displayMd = draft || md?.md;
   const overviewChips = useMemo(() => parseOverview(displayMd), [displayMd]);
@@ -97,28 +104,53 @@ export default function GeneratePage({ openRefine = false }) {
       setMd({ md: view.md, exists: view.exists });
       setDraft(null);
       const llm = settings?.report?.llm || {};
-      const ready = !!(llm.enabled && (llm.has_key || llm.api_key));
-      setLlmReady(ready);
-      setUseLlm((prev) => (prev === null ? ready : prev));
+      setLlmCfg(!!(llm.has_key || llm.api_key));
+      setUseLlm(!!llm.enabled);
     } catch (e) { message.error(e.message); }
   }, [period, message]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (openRefine) setRefineOpen(true); }, [openRefine]);
 
-  const generate = async () => {
+  /* 与设置页共用 report.llm.enabled：切换即写回，下次进来仍是这个状态 */
+  const toggleLlm = async () => {
+    const next = !useLlm;
+    setUseLlm(next);
+    setLlmSaving(true);
+    try {
+      await api('POST', '/api/settings', { report: { llm: { enabled: next } } });
+    } catch (e) {
+      setUseLlm(!next);
+      message.error(e.message || '保存失败');
+    } finally {
+      setLlmSaving(false);
+    }
+  };
+
+  const doGenerate = async () => {
     setBusy(true);
     try {
-      const body = { kind: 'weekly', period };
-      if (useLlm !== null) body.use_llm = !!useLlm;
-      const r = await api('POST', '/api/report/generate', body);
+      const r = await api('POST', '/api/report/generate', {
+        kind: 'weekly', period, use_llm: !!useLlm,
+      });
       setMd({ md: r.md, exists: true });
       setDraft(null);
-      message.success(r.source === 'llm' ? '周报已生成（LLM 润色）' : '周报已生成（模板）');
+      message.success(r.source === 'llm' ? `${weekLabel}周报已生成（LLM 润色）` : `${weekLabel}周报已生成（模板）`);
       const list = await api('GET', '/api/report/list?kind=weekly');
       setRecords(list.reports);
     } catch (e) { message.error(e.message); }
     setBusy(false);
+  };
+
+  const generate = () => {
+    if (!md?.exists) return doGenerate();
+    modal.confirm({
+      title: `重新生成${weekLabel}周报`,
+      content: `${rangeText} 已有存档，重新生成会用当前记录覆盖它。`,
+      okText: '重新生成',
+      cancelText: '取消',
+      onOk: doGenerate,
+    });
   };
 
   const copy = async (fmt = 'md') => {
@@ -179,7 +211,7 @@ export default function GeneratePage({ openRefine = false }) {
       setDraft(null);
       const list = await api('GET', '/api/report/list?kind=weekly');
       setRecords(list.reports);
-      message.success('已保存到本周周报');
+      message.success(`已保存到${weekLabel}周报`);
     } catch (e) { message.error(e.message); }
     setBusy(false);
   };
@@ -192,13 +224,44 @@ export default function GeneratePage({ openRefine = false }) {
           <span className="ico ico-purple gen-head-ico"><SnippetsOutlined /></span>
           <div className="gen-head-text">
             <div className="gen-head-title-row">
-              <h2 className="gen-head-title">本周周报</h2>
+              <h2 className="gen-head-title">{weekLabel}周报</h2>
+              <div className="gen-week-step" role="group" aria-label="切换周报周期">
+                <button
+                  type="button"
+                  className="gen-step-btn"
+                  onClick={() => setWeekOffset((v) => v - 1)}
+                  title="上一周"
+                  aria-label="上一周"
+                >
+                  <LeftOutlined />
+                </button>
+                {!isThisWeek && (
+                  <button
+                    type="button"
+                    className="gen-step-back"
+                    onClick={() => setWeekOffset(0)}
+                    title="回到本周"
+                  >
+                    回到本周
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="gen-step-btn"
+                  onClick={() => setWeekOffset((v) => Math.min(0, v + 1))}
+                  disabled={isThisWeek}
+                  title="下一周"
+                  aria-label="下一周"
+                >
+                  <RightOutlined />
+                </button>
+              </div>
               {statusTag}
             </div>
             <div className="gen-head-meta">
               <span className="gen-head-range">{rangeText}</span>
               <span className="gen-head-sep">·</span>
-              <span>第 {dayInWeek} / 7 天</span>
+              <span>{isThisWeek ? `第 ${dayInWeek} / 7 天` : '整周已结'}</span>
               {overviewChips && overviewChips.map((c) => (
                 <span key={c.key} className="gen-kpi-chip" title={c.label}>
                   <b>{c.value}</b>{c.label}
@@ -216,13 +279,13 @@ export default function GeneratePage({ openRefine = false }) {
         <div className="gen-head-actions">
           {/* 主操作：一行对齐，同一高度 */}
           <div className="gen-action-bar primary" role="toolbar" aria-label="周报主操作">
-            <Tooltip title={llmReady ? '生成时用大模型润色' : '未配置 LLM，请到设置填写'}>
+            <Tooltip title={llmCfg ? '生成时用大模型润色（与设置里的 LLM 开关同步）' : '未配置模型或密钥，请到设置 → 日报 / 周报填写'}>
               <button
                 type="button"
-                className={`gen-pill${useLlm && llmReady ? ' on' : ''}`}
-                disabled={!llmReady || busy}
-                onClick={() => setUseLlm((v) => !v)}
-                aria-pressed={!!(useLlm && llmReady)}
+                className={`gen-pill${useLlm && llmCfg ? ' on' : ''}`}
+                disabled={!llmCfg || busy || llmSaving}
+                onClick={toggleLlm}
+                aria-pressed={!!(useLlm && llmCfg)}
               >
                 <RobotOutlined />
                 <span>LLM</span>
@@ -322,7 +385,9 @@ export default function GeneratePage({ openRefine = false }) {
               </button>
             </div>
             <p className="grp-hint">
-              {llmReady ? '改写当前周报，结果在右侧预览，确认后保存。' : '请先在设置 → LLM 润色配置模型。'}
+              {!llmCfg ? '请先在设置 → 日报 / 周报配置模型与密钥。'
+                : !useLlm ? '精修同样依赖 LLM 开关，请先打开上方 LLM。'
+                  : '改写当前周报，结果在右侧预览，确认后保存。'}
             </p>
 
             <div className="refine-presets">
@@ -350,7 +415,7 @@ export default function GeneratePage({ openRefine = false }) {
             <button
               type="button"
               className="gen-pill solid block"
-              disabled={refineBusy || !llmReady}
+              disabled={refineBusy || !llmCfg || !useLlm}
               onClick={() => runRefine(preset || undefined)}
             >
               <RobotOutlined />

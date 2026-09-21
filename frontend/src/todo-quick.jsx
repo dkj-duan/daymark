@@ -2,10 +2,15 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App as AntApp, ConfigProvider, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import dayjs from 'dayjs';
+import 'dayjs/locale/zh-cn';
 import 'antd/dist/reset.css';
 import './app.css';
 import TodoQuick from './TodoQuick.jsx';
 import { getStoredTheme, applyTheme } from './util.js';
+
+// 独立入口不继承 main.jsx 的设置；不设语言包，日期面板的月份和星期会是英文
+dayjs.locale('zh-cn');
 
 document.title = '日迹 · 待办';
 applyTheme(getStoredTheme());

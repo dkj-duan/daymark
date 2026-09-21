@@ -58,11 +58,6 @@ body {
   box-shadow:
     0 1px 2px rgba(16, 24, 40, .04),
     0 12px 32px rgba(16, 24, 40, .10);
-  animation: qnIn .32s var(--ease) both;
-}
-@keyframes qnIn {
-  from { opacity: 0; transform: translateY(10px) scale(.985); }
-  to { opacity: 1; transform: none; }
 }
 
 .qn-header {
@@ -188,7 +183,7 @@ body {
   line-height: 22px !important;
   padding: 0 11px !important;
   margin-inline-end: 0 !important;
-  transition: all .15s var(--ease);
+  transition: background-color .15s, border-color .15s, color .15s;
 }
 .qn-chip:not(.ant-tag-checkable-checked):hover {
   border-color: #93b4f5 !important;
@@ -225,13 +220,9 @@ body {
 }
 .qn-footer .ant-btn-primary:hover:not(.ant-btn-disabled) {
   background: var(--primary-hover);
-  transform: translateY(-1px);
-}
-.qn-footer .ant-btn-primary:active:not(.ant-btn-disabled) {
-  transform: scale(.97);
 }
 @media (prefers-reduced-motion: reduce) {
-  .qn-shell, .qn-footer .ant-btn-primary { animation: none !important; transition: none !important; }
+  .qn-chip, .qn-footer .ant-btn-primary { transition: none !important; }
 }
 
 /* antd 消息居中靠上，避免遮住底部按钮 */
