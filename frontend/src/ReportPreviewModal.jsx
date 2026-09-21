@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { App as AntApp, Button, Dropdown, Modal, Space, Switch, Tooltip } from 'antd';
 import { CopyOutlined, DownOutlined, FileTextOutlined, MailOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from './api.js';
+import { Markdown } from './markdown.jsx';
 import { PageLoading } from './ui.jsx';
 
 /* Markdown 转纯文本（去标记符号，表格按列拼接），供"复制纯文本"用 */
@@ -17,47 +18,6 @@ function mdToPlain(md) {
     if (s.startsWith('> ')) return s.slice(2);
     return s.replace(/^#{1,6}\s*/, '');
   }).filter((l) => l !== '').join('\n');
-}
-
-/* 极简 Markdown 渲染（标题/列表/表格/粗体/行内码） */
-export function Markdown({ text }) {
-  if (!text) return null;
-  const inline = (s) => s
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
-    .replace(/`(.+?)`/g, '<code>$1</code>');
-  const lines = String(text).split('\n');
-  const out = [];
-  let list = null;
-  const flushList = () => { if (list) { out.push(<ul key={out.length}>{list}</ul>); list = null; } };
-  for (const raw of lines) {
-    const s = raw.trim();
-    if (s.startsWith('- ')) {
-      list = list || [];
-      list.push(<li key={list.length} dangerouslySetInnerHTML={{ __html: inline(s.slice(2)) }} />);
-      continue;
-    }
-    flushList();
-    const h = s.match(/^(#{1,4})\s+(.*)$/);
-    if (h) {
-      const H = ['h1', 'h2', 'h3', 'h4'][Math.min(3, h[1].length - 1)];
-      out.push(React.createElement(H, { key: out.length, dangerouslySetInnerHTML: { __html: inline(h[2]) } }));
-    } else if (s.startsWith('|') && s.endsWith('|')) {
-      const cells = s.slice(1, -1).split('|').map((c) => c.trim());
-      if (cells.every((c) => /^:?-{3,}:?$/.test(c))) continue;
-      out.push(
-        <table key={out.length}><tbody>
-          <tr>{cells.map((c, i) => <th key={i} dangerouslySetInnerHTML={{ __html: inline(c) }} />)}</tr>
-        </tbody></table>,
-      );
-    } else if (s.startsWith('>')) {
-      out.push(<blockquote key={out.length} dangerouslySetInnerHTML={{ __html: inline(s.replace(/^>\s*/, '')) }} />);
-    } else if (s) {
-      out.push(<p key={out.length} dangerouslySetInnerHTML={{ __html: inline(s) }} />);
-    }
-  }
-  flushList();
-  return <div className="md-view">{out}</div>;
 }
 
 /* 报告预览/生成/发送弹窗：state = {kind, period} | null */

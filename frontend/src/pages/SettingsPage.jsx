@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   App as AntApp, Button, Input, InputNumber, Modal, Select,
-  Space, Switch, Tooltip,
+  Space, Switch, TimePicker, Tooltip,
 } from 'antd';
+import dayjs from 'dayjs';
 import {
   BellOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined,
   FolderOpenOutlined, SaveOutlined, SnippetsOutlined,
@@ -186,11 +187,13 @@ export default function SettingsPage({
   const setLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
   const setClip = (patch) => setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
   const setTodoCfg = (patch) => setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
+  const setDevlog = (patch) => setS((old) => ({ ...old, devlog: { ...(old.devlog ?? {}), ...patch } }));
   const mail = s.notify.email ?? {};
   const report = s.report ?? {};
   const llm = report.llm ?? {};
   const clip = s.clipboard ?? {};
   const todoCfg = s.todo ?? {};
+  const devlog = s.devlog ?? {};
 
   /** 热键改动立即写库并热重载（无需再点「保存设置」） */
   const applyHotkeyChange = async (kind, patch) => {
@@ -451,6 +454,12 @@ export default function SettingsPage({
         todo: {
           hotkey_enabled: todoCfg.hotkey_enabled !== false,
           hotkey: todoCfg.hotkey || 'ctrl+alt+t',
+        },
+        devlog: {
+          enabled: devlog.enabled !== false,
+          time: devlog.time || '18:00:00',
+          auto_generate: !!devlog.auto_generate,
+          prompt: devlog.prompt || '',
         },
         report: {
           hotkey_enabled: report.hotkey_enabled !== false,
@@ -730,6 +739,49 @@ export default function SettingsPage({
             value={llmKey}
             onChange={(e) => { setLlmKey(e.target.value); setLlmKeyDirty(!!e.target.value); }}
           />
+        </Field>
+
+        <GroupHead title="开发日志" desc="按天成文的长篇日志，与日报的短记录分开存放" />
+        <Field label="到点提醒" hint="到点检查当天日志，没写就发一条系统通知（走「通知与提醒」里的渠道）">
+          <Space size={10} wrap>
+            <FieldSwitch checked={devlog.enabled !== false} onChange={(v) => setDevlog({ enabled: v })} />
+            <TimePicker
+              allowClear={false}
+              format="HH:mm:ss"
+              value={dayjs(devlog.time || '18:00:00', 'HH:mm:ss')}
+              onChange={(v) => v && setDevlog({ time: v.format('HH:mm:ss') })}
+            />
+          </Space>
+        </Field>
+        <Field label="自动写草稿" hint="提醒时若当天为空，先用当日记录生成一版再提醒你">
+          <FieldSwitch checked={!!devlog.auto_generate} onChange={(v) => setDevlog({ auto_generate: v })} />
+        </Field>
+        <Field
+          label="AI 总结模板"
+          hint={`留空即用默认模板。占位符：${(devlog.placeholders || []).map((p) => `${p.key}（${p.desc}）`).join(' · ')}`}
+          wide
+        >
+          <div className="devlog-tpl">
+            <Input.TextArea
+              rows={5}
+              className="tpl-textarea"
+              value={devlog.prompt ?? ''}
+              placeholder={devlog.default_prompt ?? ''}
+              onChange={(e) => setDevlog({ prompt: e.target.value })}
+            />
+            <Space size={8} wrap>
+              <Button size="small" disabled={!devlog.prompt} onClick={() => setDevlog({ prompt: '' })}>
+                清空回落默认
+              </Button>
+              <Button size="small" onClick={() => setDevlog({ prompt: devlog.default_prompt || '' })}>
+                把默认模板填入编辑
+              </Button>
+            </Space>
+            <div className="devlog-hard">
+              <span className="dh-label">固定追加的硬约束（不可改）</span>
+              {devlog.hard_rule}
+            </div>
+          </div>
         </Field>
       </div>
     </div>

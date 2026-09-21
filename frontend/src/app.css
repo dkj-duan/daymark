@@ -1076,7 +1076,7 @@ html[data-theme="dark"] .hotkey-row {
 
 /* ---------- 日报贴纸墙 ---------- */
 .entry-list.notes {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   gap: 18px 14px; align-content: start;
 }
 .entry-list.notes .entry-day-head { grid-column: 1 / -1; margin: 6px 0 0; }
@@ -1459,6 +1459,141 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
 .md-view th, .md-view td { border: 1px solid var(--border); padding: 6px 11px; text-align: left; }
 .md-view th { background: var(--soft); }
 .md-view p { margin: 6px 0; }
+.md-view ol { margin: 6px 0; padding-left: 22px; }
+.md-view a { color: var(--primary); }
+.md-view pre {
+  margin: 10px 0; padding: 10px 12px; overflow-x: auto;
+  background: #0f172a; border-radius: 8px;
+}
+.md-view pre code {
+  background: none; border: 0; padding: 0; color: #e2e8f0;
+  font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace; font-size: 12px; line-height: 1.6;
+  white-space: pre;
+}
+.md-view .md-task { list-style: none; margin-left: -18px; display: flex; align-items: flex-start; gap: 7px; }
+.md-view .md-box {
+  flex: none; width: 13px; height: 13px; margin-top: 4px; border-radius: 3px;
+  border: 1.5px solid #c6ccd8; background: var(--surface);
+}
+.md-view .md-box.done { background: var(--primary); border-color: var(--primary); }
+
+/* ---------- 记录页外壳（日报 / 开发日志 / 周报 三合一） ---------- */
+.records-page { gap: 10px; }
+.rec-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.rec-nav { display: flex; align-items: center; gap: 2px; }
+.rec-nav-text { margin: 0 4px; font-size: 13px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.rec-bar-r { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.rec-hint { font-size: 11.5px; color: var(--text3); }
+.rec-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 子页要占满内容区：flex 列里 margin:0 auto 会让子项收缩成 fit-content，
+   贴纸墙因此被压成一列，所以限宽只在独立页时用类名加 */
+.rec-body > * { flex: 1; min-height: 0; width: 100%; }
+.rec-child { max-width: none; }
+.rec-capped { max-width: 980px; margin: 0 auto; }
+.child-bar { display: flex; align-items: center; gap: 10px; margin: 2px 0 10px; }
+.cb-title { font-size: 14px; font-weight: 600; }
+.cb-sub { font-size: 12px; color: var(--text3); }
+.cb-gap { flex: 1; }
+.rec-cal { border: 0; }
+.rec-cal .ant-picker-calendar-mini { padding: 0; }
+.rec-cal .ant-picker-content { height: auto; }
+.rec-cal .ant-picker-calendar-header .ant-radio-group { display: none; }
+.rec-search { margin-bottom: 10px; }
+.rec-hits { display: flex; flex-direction: column; gap: 2px; }
+.rec-hit {
+  width: 100%; display: grid; grid-template-columns: 46px 1fr auto; align-items: center; gap: 8px;
+  padding: 7px 6px; border: 0; border-radius: 8px; background: none; cursor: pointer; text-align: left;
+}
+.rec-hit:hover { background: var(--hover); }
+.rec-hit.active { background: var(--primary-weak); }
+.rec-hit .rh-day { font-size: 12px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.rec-hit .rh-title { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-hit .rh-meta { font-size: 11px; color: var(--text3); }
+.dl-cal-cell { position: relative; display: block; text-align: center; }
+
+/* ---------- 标签页内搜索 ---------- */
+.tab-search { position: relative; flex: none; }
+.child-bar .tab-search { margin-left: 4px; }
+.tab-search-input { width: 216px; }
+.tab-search-panel {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 80;
+  width: 430px; max-width: 76vw; max-height: 60vh; overflow-y: auto;
+  padding: 8px; background: var(--card);
+  border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-3);
+}
+.tab-search.right .tab-search-panel { left: auto; right: 0; }
+.tsp-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 2px 6px 8px; font-size: 12px; color: var(--text3);
+}
+.tsp-head.inline { padding: 6px 2px 8px; }
+.tsp-hint { margin-left: 6px; color: var(--text3); }
+.tsp-exit { border: 0; background: none; cursor: pointer; color: var(--primary); font-size: 12px; }
+.tsp-list { display: flex; flex-direction: column; gap: 1px; }
+.tsp-row {
+  width: 100%; display: grid; grid-template-columns: 46px 1fr auto; align-items: center; gap: 8px;
+  padding: 7px 6px; border: 0; border-radius: 8px; background: none; cursor: pointer; text-align: left;
+}
+.tsp-row:hover { background: var(--hover); }
+.tss-day { font-size: 12px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.tss-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 12.5px; color: var(--text); }
+.tss-sub { font-size: 11.5px; color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tss-tag { font-size: 11px; color: var(--text3); white-space: nowrap; }
+.tsp-empty, .tsp-loading { padding: 14px 8px; font-size: 12.5px; color: var(--text3); text-align: center; }
+/* 全局搜索精准跳进来时描一圈 */
+.focus-hit { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 10px; }
+.dl-dot {
+  position: absolute; left: 50%; bottom: 2px; width: 4px; height: 4px; margin-left: -2px;
+  border-radius: 50%; background: var(--primary);
+}
+.dl-none { padding: 14px 4px; font-size: 12.5px; color: var(--text3); }
+
+/* ---------- 开发日志正文 ---------- */
+.devlog-page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.dl-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.dl-actions-r { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.dl-status { font-size: 12px; color: var(--text3); min-width: 96px; text-align: right; }
+.dl-status.dirty { color: var(--orange); }
+.dl-title {
+  flex: 1; min-width: 200px; border: 0; border-bottom: 1px solid var(--border);
+  padding: 2px 2px 7px; font-size: 17px; font-weight: 600; color: var(--text);
+  background: none; outline: none;
+}
+.dl-title:focus { border-bottom-color: var(--primary); }
+.dl-toolbar { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.dl-toolbar button {
+  width: 28px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 6px; background: none; cursor: pointer;
+  color: var(--text2); font-size: 13px;
+}
+.dl-toolbar button:hover { background: var(--hover); border-color: var(--border); }
+.dl-toolbar .tb-t { font-size: 11px; font-weight: 700; }
+.dl-tools-hint { margin-left: auto; font-size: 11.5px; color: var(--text3); }
+.dl-work { flex: 1; min-height: 0; display: flex; gap: 12px; }
+.dl-edit { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.dl-area {
+  flex: 1; width: 100%; resize: none; padding: 12px 14px; min-height: 0;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+  color: var(--text); font-size: 13.5px; line-height: 1.8; outline: none;
+  font-family: 'Cascadia Mono', Consolas, 'Microsoft YaHei', monospace;
+}
+.dl-area:focus { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-weak); }
+.dl-preview {
+  flex: 1; min-width: 0; overflow-y: auto; padding: 14px 16px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--soft);
+}
+/* 纯预览时正文居中限宽，长行不至于拉满整个屏幕 */
+.dl-preview:only-child { padding: 22px 16px; }
+.dl-doc { max-width: 880px; margin: 0 auto; }
+.dl-preview-empty { color: var(--text3); font-size: 13px; }
+
+/* 设置 → 日报/周报 → 开发日志 */
+.devlog-tpl { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.devlog-hard {
+  padding: 8px 11px; border-radius: 8px; background: var(--soft);
+  border: 1px solid var(--soft-border); color: var(--text2); font-size: 12px; line-height: 1.7;
+}
+.devlog-hard .dh-label { display: block; margin-bottom: 2px; color: var(--text3); font-size: 11.5px; }
 
 /* ---------- 登录页 ---------- */
 .login-bg {

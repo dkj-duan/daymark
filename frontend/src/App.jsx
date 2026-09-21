@@ -1,8 +1,8 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { App as AntApp, Badge, Dropdown, Spin, Tooltip } from 'antd';
 import {
-  BellOutlined, BulbFilled, BulbOutlined, CalendarOutlined, CheckSquareOutlined,
-  FundProjectionScreenOutlined, GlobalOutlined, HomeOutlined, LeftOutlined, RightOutlined,
+  BellOutlined, BookOutlined, BulbFilled, BulbOutlined, CalendarOutlined, CheckSquareOutlined,
+  FileTextOutlined, GlobalOutlined, HomeOutlined, LeftOutlined, ProfileOutlined, RightOutlined,
   SettingOutlined, SettingTwoTone, InfoCircleOutlined, EditOutlined, GithubOutlined,
   SearchOutlined, ApiOutlined, SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -12,9 +12,8 @@ import { debounce } from './hooks.js';
 import BrandMark from './BrandMark.jsx';
 import CommandPalette from './CommandPalette.jsx';
 import HomePage from './pages/HomePage.jsx';
-import DailyPage from './pages/DailyPage.jsx';
+import RecordsPage from './pages/RecordsPage.jsx';
 import TodoPage from './pages/TodoPage.jsx';
-import GeneratePage from './pages/GeneratePage.jsx';
 import GitPage from './pages/GitPage.jsx';
 import SitesPage from './pages/SitesPage.jsx';
 import PortsPage from './pages/PortsPage.jsx';
@@ -27,8 +26,7 @@ import { Hi, searchSnippet, dueShort } from './search.jsx';
 
 const PAGES = {
   home: { hash: '#/', label: '首页', icon: <HomeOutlined /> },
-  daily: { hash: '#/daily', label: '日报', icon: <EditOutlined /> },
-  generate: { hash: '#/generate', label: '周报', icon: <FundProjectionScreenOutlined /> },
+  records: { hash: '#/records', label: '记录', icon: <FileTextOutlined /> },
   todo: { hash: '#/todo', label: '待办', icon: <CheckSquareOutlined /> },
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: <SnippetsOutlined /> },
   git: { hash: '#/git', label: 'Git 项目', icon: <GithubOutlined /> },
@@ -36,8 +34,8 @@ const PAGES = {
   ports: { hash: '#/ports', label: '端口监听', icon: <ApiOutlined /> },
 };
 
-/* 主导航：日报/周报相邻，待办紧随周报，剪贴板在 Git 项目之上 */
-const MAIN_NAV_KEYS = ['home', 'daily', 'generate', 'todo', 'clipboard', 'git', 'sites', 'ports'];
+/* 主导航：日报 / 开发日志 / 周报 合并为一个「记录」页，内部用标签切换 */
+const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'clipboard', 'git', 'sites', 'ports'];
 /* 底部组：设置 + 关于 */
 const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },
@@ -46,8 +44,25 @@ const BOTTOM_NAV_EXTRA = [
 
 function parseHash() {
   const h = location.hash;
-  const dm = h.match(/^#\/daily\?day=(\d{4}-\d{2}-\d{2})/);
-  if (h.startsWith('#/daily') || dm) return { page: 'daily', day: dm ? dm[1] : null };
+  const rm = h.match(/^#\/records(?:\?(.*))?$/);
+  if (rm) {
+    const sp = new URLSearchParams(rm[1] || '');
+    return { page: 'records', tab: sp.get('tab') || null, day: sp.get('day') || null,
+             q: sp.get('q') || null, focus: sp.get('focus') || null };
+  }
+  /* 旧入口（首页卡片 / 命令面板 / 通知时间线）映射到记录页对应标签 */
+  const dm = h.match(/^#\/daily(?:\?(.*))?$/);
+  if (dm) {
+    const sp = new URLSearchParams(dm[1] || '');
+    return { page: 'records', tab: 'daily', day: sp.get('day'), q: sp.get('q'),
+             focus: sp.get('focus') };
+  }
+  const lm = h.match(/^#\/devlog(?:\?(.*))?$/);
+  if (lm) {
+    const sp = new URLSearchParams(lm[1] || '');
+    return { page: 'records', tab: 'devlog', day: sp.get('day'), q: sp.get('q'),
+             focus: sp.get('focus') };
+  }
   if (h.startsWith('#/todo')) {
     const qi = h.indexOf('?');
     const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
@@ -62,7 +77,8 @@ function parseHash() {
   if (h.startsWith('#/generate') || h.startsWith('#/reports')) {
     const qi = h.indexOf('?');
     const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
-    return { page: 'generate', refine: sp.get('refine') === '1' };
+    return { page: 'records', tab: 'weekly', refine: sp.get('refine') === '1',
+             q: sp.get('q'), focus: sp.get('focus') };
   }
   const mm = h.match(/^#\/m\/(\d+)/);
   if (mm) return { page: 'monitor', monitorId: Number(mm[1]) };
@@ -225,7 +241,14 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
     setPanel(null);
     const query = q.trim();
     setQ('');
-    if (kind === 'entry') go(`#/daily?day=${item.day}`);
+    /* 全局搜索点的是具体某条，落地页只要把那天那条摆出来，不再回填搜索框 */
+    const rec = (tab, extra) => {
+      const sp = new URLSearchParams({ tab, ...(extra || {}) });
+      return `#/records?${sp.toString()}`;
+    };
+    if (kind === 'entry') go(rec('daily', { day: item.day, focus: `entry-${item.id}` }));
+    else if (kind === 'devlog') go(rec('devlog', { day: item.day, focus: `devlog-${item.id}` }));
+    else if (kind === 'report') go(rec('weekly', { day: item.period }));
     else if (kind === 'todo') go(query ? `#/todo?q=${encodeURIComponent(query)}` : '#/todo');
     else if (kind === 'clip') go(query ? `#/clipboard?q=${encodeURIComponent(query)}` : '#/clipboard');
     else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
@@ -253,7 +276,8 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
           <div className="search-panel">
             {(panel.entries.length === 0 && panel.projects.length === 0
               && panel.monitors.length === 0 && (panel.ports || []).length === 0
-              && (panel.todos || []).length === 0 && (panel.clips || []).length === 0) && (
+              && (panel.todos || []).length === 0 && (panel.clips || []).length === 0
+              && (panel.devlogs || []).length === 0 && (panel.reports || []).length === 0) && (
               <div className="search-empty">没有找到「{q}」相关内容</div>
             )}
             {panel.entries.length > 0 && <div className="search-sec">日报记录</div>}
@@ -282,6 +306,45 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
                 </div>
               );
             })}
+            {(panel.devlogs || []).length > 0 && <div className="search-sec">开发日志</div>}
+            {(panel.devlogs || []).map((v) => (
+              <div
+                key={`v${v.id}`}
+                className="search-item"
+                onClick={() => gotoItem('devlog', v)}
+                title="点击打开那天的开发日志"
+              >
+                <BookOutlined style={{ color: 'var(--purple)', marginTop: 3 }} />
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title"><Hi text={v.title || '（无标题）'} q={q} /></span>
+                    <span className="s-sub">{v.day} · {v.word_count} 字</span>
+                  </div>
+                  <div className="search-item-content">
+                    <Hi text={searchSnippet(v.excerpt, q)} q={q} />
+                  </div>
+                </div>
+              </div>
+            ))}
+            {(panel.reports || []).length > 0 && <div className="search-sec">报告归档</div>}
+            {(panel.reports || []).map((r) => (
+              <div
+                key={`r${r.kind}-${r.period}`}
+                className="search-item"
+                onClick={() => gotoItem('report', r)}
+                title="点击打开该周期报告"
+              >
+                <ProfileOutlined style={{ color: 'var(--cyan)', marginTop: 3 }} />
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title">{r.kind === 'weekly' ? '周报' : '日报'} · {r.period}</span>
+                  </div>
+                  <div className="search-item-content">
+                    <Hi text={searchSnippet(r.excerpt, q)} q={q} />
+                  </div>
+                </div>
+              </div>
+            ))}
             {panel.projects.length > 0 && <div className="search-sec">Git 项目</div>}
             {panel.projects.map((p) => (
               <div key={`p${p.id}`} className="search-item" onClick={() => gotoItem('project', p)}>
@@ -543,8 +606,8 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   }
 
   const page = route.page;
-  const fit = page === 'home' || page === 'git' || page === 'generate'
-    || page === 'daily' || page === 'sites' || page === 'monitor' || page === 'ports'
+  const fit = page === 'home' || page === 'git' || page === 'records'
+    || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'todo' || page === 'settings';
 
   return (
@@ -563,9 +626,11 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
         <div className="app-content">
           <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
-            {page === 'daily' && <DailyPage initialDay={route.day} />}
+            {page === 'records' && (
+              <RecordsPage tab={route.tab} day={route.day}
+                           focus={route.focus} openRefine={!!route.refine} />
+            )}
             {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} />}
-            {page === 'generate' && <GeneratePage openRefine={!!route.refine} />}
             {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage go={go} />}
             {page === 'ports' && (

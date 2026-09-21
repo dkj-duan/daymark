@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -303,12 +304,17 @@ class VigilServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "Daymark/1.0"
+    SLOW_MS = 800          # 本地服务，慢请求本身就是异常信号
 
     @property
     def app(self) -> VigilApp:
         return self.server.app
 
-    def log_message(self, fmt, *args):  # 安静模式：正常请求不打日志
+    def send_response(self, code, message=None):
+        self._status = code
+        super().send_response(code, message)
+
+    def log_message(self, fmt, *args):  # 正常 2xx 不刷屏；异常/慢请求由 _route 记录
         pass
 
     def do_GET(self):
@@ -326,6 +332,18 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- 路由 ----------
 
     def _route(self, method: str):
+        t0 = time.perf_counter()
+        self._status = 0
+        try:
+            self._dispatch(method)
+        finally:
+            ms = (time.perf_counter() - t0) * 1000
+            code = self._status or 0
+            if code >= 400 or ms >= self.SLOW_MS:
+                log.warning("%s %s → %s（%.0fms）",
+                            method, self.path, code or "无响应", ms)
+
+    def _dispatch(self, method: str):
         try:
             parsed = urlparse(self.path)
             path = unquote(parsed.path)

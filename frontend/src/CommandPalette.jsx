@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CheckSquareOutlined, CopyOutlined, EditOutlined, FileTextOutlined,
+  BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FileTextOutlined,
   FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HomeOutlined, PlusOutlined,
-  RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
+  RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined, ProfileOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
 
 const TYPE_LABEL = {
-  action: '操作', todo: '待办', entry: '日报',
+  action: '操作', todo: '待办', entry: '日报', devlog: '开发日志', report: '报告归档',
   project: '项目', monitor: '站点', clip: '剪贴板',
 };
 const CLIP_KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
@@ -16,6 +16,7 @@ const CLIP_KIND_LABEL = { text: '文本', image: '图片', files: '文件', vide
 const ACTIONS = [
   { id: 'go-home', title: '打开首页', sub: '工作台', icon: <HomeOutlined />, href: '#/' },
   { id: 'go-daily', title: '打开日报', sub: '随手记与 Git', icon: <EditOutlined />, href: '#/daily' },
+  { id: 'go-devlog', title: '打开开发日志', sub: '按天写长文与自动总结', icon: <BookOutlined />, href: '#/devlog' },
   { id: 'go-generate', title: '打开周报', sub: '生成与精修', icon: <FundProjectionScreenOutlined />, href: '#/generate' },
   { id: 'go-todo', title: '打开待办', sub: '任务管理', icon: <CheckSquareOutlined />, href: '#/todo' },
   { id: 'go-clipboard', title: '打开剪贴板', sub: '历史与置顶', icon: <SnippetsOutlined />, href: '#/clipboard' },
@@ -70,7 +71,24 @@ export default function CommandPalette({ open, onClose, go }) {
           title: e.title || String(e.content || '').split('\n')[0].slice(0, 40) || '日报',
           sub: `${e.day || ''} · ${e.source === 'git' ? 'Git 提交' : '随手记'}`,
           detail: e.title ? searchSnippet(e.content, key, 110) : '',
-          href: `#/daily?day=${e.day || ''}`,
+          href: `#/records?tab=daily&day=${e.day || ''}&focus=entry-${e.id}`,
+        });
+      }
+      for (const v of (d.devlogs || []).slice(0, 3)) {
+        out.push({
+          id: `devlog-${v.id}`, type: 'devlog', icon: <BookOutlined />,
+          title: v.title || `${v.day} 开发日志`,
+          sub: `${v.day} · ${v.word_count} 字`,
+          detail: searchSnippet(v.excerpt, key, 110),
+          href: `#/records?tab=devlog&day=${v.day}&focus=devlog-${v.id}`,
+        });
+      }
+      for (const r of (d.reports || []).slice(0, 3)) {
+        out.push({
+          id: `report-${r.kind}-${r.period}`, type: 'report', icon: <ProfileOutlined />,
+          title: `${r.kind === 'weekly' ? '周报' : '日报'} · ${r.period}`,
+          sub: '报告归档', detail: searchSnippet(r.excerpt, key, 110),
+          href: `#/records?tab=weekly&day=${r.period}`,
         });
       }
       for (const p of (d.projects || []).slice(0, 3)) {

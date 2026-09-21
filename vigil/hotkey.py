@@ -7,12 +7,14 @@ Windows 用原生 RegisterHotKey API（ctypes，纯标准库）——系统级�
 触发后弹出置顶的 tkinter 速记小窗：输入一句话、Ctrl+Enter 保存、Esc 关闭。
 保存的条目 source=manual，与 git 自动收集的条目同表展示。
 """
+import logging
 import os
 import re
 import threading
 import time
-import traceback
 from datetime import datetime
+
+log = logging.getLogger("vigil.hotkey")
 
 
 def _get_hotkey_config(storage) -> tuple:
@@ -155,7 +157,7 @@ class QuickEntryPopup:
             root.protocol("WM_DELETE_WINDOW", close)
             root.mainloop()
         except Exception:
-            traceback.print_exc()
+            log.exception("速记小窗 Tk 循环异常")
         finally:
             self._lock.release()
 
@@ -283,7 +285,7 @@ class _WinHotkeyThread:
                 try:
                     self._on_fire()
                 except Exception:
-                    traceback.print_exc()
+                    log.exception("热键消息处理回调异常")
 
     def stop(self):
         if self._tid:
@@ -360,7 +362,7 @@ class _WinDoubleTapThread:
                     kb = ct.cast(l_param, ct.POINTER(KBDLLHOOKSTRUCT)).contents
                     self._observe(w_param, kb)
             except Exception:
-                traceback.print_exc()
+                log.exception("键盘钩子回调异常")
             return u32.CallNextHookEx(None, n_code, w_param, l_param)
 
         self._proc = HOOKPROC(proc)
@@ -429,13 +431,13 @@ class HotkeyListener:
         popup = self.popup
         combo = self._combo or (self.config_fn(self.storage)[1] if self.config_fn else "?")
         if popup is None:
-            print(f"[vigil] 热键 {combo} 已触发但目标未就绪：{self.label}")
+            log.warning("热键 %s 已触发但目标未就绪：%s", combo, self.label)
             return
-        print(f"[vigil] 热键触发：{combo} → {self.label}")
+        log.info("热键触发：%s → %s", combo, self.label)
         try:
             popup.show()
         except Exception:
-            traceback.print_exc()
+            log.exception("热键呼出目标窗口失败：%s", self.label)
 
     def reload(self):
         """按最新设置重新注册（设置保存后调用）。"""
@@ -443,26 +445,26 @@ class HotkeyListener:
             self._unregister()
             enabled, combo = self.config_fn(self.storage)
             if not enabled:
-                print("[vigil] 全局热键未启用（设置里可开启）")
+                log.info("全局热键未启用（设置里可开启）")
                 return
             if os.name == "nt":
                 if is_double_combo(combo):
                     impl = _WinDoubleTapThread(combo, self._fire)
                     if impl.start():
                         self._impl, self._combo = impl, combo
-                        print(f"[vigil] 全局热键已注册：{combo}（双击触发）· {self.label}")
+                        log.info("全局热键已注册：%s（双击触发）· %s", combo, self.label)
                     else:
-                        print(f"[vigil] 热键 {combo} 注册失败（低级键盘钩子可能被占用）· {self.label}")
+                        log.warning("热键 %s 注册失败（低级键盘钩子可能被占用）· %s", combo, self.label)
                 else:
                     impl = _WinHotkeyThread(combo, self._fire)
                     if impl.start():
                         self._impl, self._combo = impl, combo
-                        print(f"[vigil] 全局热键已注册：{combo} · {self.label}")
+                        log.info("全局热键已注册：%s · %s", combo, self.label)
                     else:
-                        print(f"[vigil] 热键 {combo} 注册失败（可能被其他程序占用，或缺少主键）· {self.label}")
+                        log.warning("热键 %s 注册失败（可能被其他程序占用，或缺少主键）· %s", combo, self.label)
             else:
                 if is_double_combo(combo):
-                    print("[vigil] 双击触发热键暂仅支持 Windows")
+                    log.warning("双击触发热键暂仅支持 Windows")
                     return
                 self._register_keyboard_lib(combo)
 
@@ -470,14 +472,14 @@ class HotkeyListener:
         try:
             import keyboard
         except ImportError:
-            print("[vigil] 非 Windows 平台需 pip install keyboard 才能用全局热键")
+            log.warning("非 Windows 平台需 pip install keyboard 才能用全局热键")
             return
         try:
             handle = keyboard.add_hotkey(combo, self._fire)
             self._impl, self._combo = ("keyboard", handle), combo
-            print(f"[vigil] 全局热键已注册：{combo}")
+            log.info("全局热键已注册：%s", combo)
         except Exception as e:
-            print(f"[vigil] 热键 {combo} 注册失败：{e}")
+            log.warning("热键 %s 注册失败：%s", combo, e)
 
     def _unregister(self):
         impl = self._impl
@@ -489,7 +491,7 @@ class HotkeyListener:
             else:
                 impl[1].remove_hotkey(impl[0][1])
         except Exception:
-            pass
+            log.exception("注销热键失败（重载后可能新旧注册冲突）")
         self._impl = None
         self._combo = None
 

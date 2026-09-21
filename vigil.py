@@ -57,6 +57,8 @@ def main():
 
     data_dir = args.data_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
     os.makedirs(data_dir, exist_ok=True)
+    from vigil import vigil_logging
+    log_file = vigil_logging.setup(data_dir)
     port = args.port or 8686
 
     storage = Storage(os.path.join(data_dir, "vigil.db"))
@@ -76,7 +78,7 @@ def main():
     scheduler.start()
     url = f"http://{shown_host}:{port}"
     log.info("日迹 Daymark 已启动：%s", url)
-    log.info("数据目录：%s", data_dir)
+    log.info("数据目录：%s（日志 %s）", data_dir, log_file or "仅 stderr")
     log.info("按 Ctrl+C 退出。")
     if not args.no_browser:
         threading.Timer(0.8, webbrowser.open, (url,)).start()

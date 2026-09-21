@@ -92,7 +92,7 @@ class Notifier:
         return value
 
     def send_state(self, mon: dict, event: str, message: str, duration_ms=None):
-        """监控/待办状态变化时分发通知。event: "down" | "up" | "todo"。
+        """监控/待办/提醒类通知分发。event: "down" | "up" | "todo" | "remind"。
         返回各渠道结果列表；异常时返回空列表（通知不该拖垮调用方）。"""
         try:
             return self.dispatch(mon, event, message, duration_ms)
@@ -129,6 +129,8 @@ class Notifier:
         if event == "todo":
             title = name if str(name).startswith("待办") else f"待办提醒：{name}"
             return title, (message or "到提醒时间了").strip()
+        if event == "remind":
+            return str(name), (message or "该记一笔了").strip()
         if event == "down":
             return f"{name} 已宕机", (message or "检查失败").strip()
         dur = fmt_duration(duration_ms)

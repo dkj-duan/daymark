@@ -11,13 +11,15 @@
 """
 import concurrent.futures
 import datetime
+import logging
 import re
 import threading
 import time
-import traceback
 
 from . import checker
 from .storage import STATUS_DEGRADED, STATUS_DOWN, STATUS_UP, now_ms
+
+log = logging.getLogger("vigil.scheduler")
 
 
 def _interval_of(mon: dict) -> float:
@@ -34,6 +36,14 @@ def _parse_hhmm(value, default_h: int, default_m: int) -> tuple:
     if not m:
         return default_h, default_m
     return min(23, int(m.group(1))), min(59, int(m.group(2)))
+
+
+def _parse_hms(value, default: str = "18:00:00") -> tuple:
+    """"HH:MM" / "HH:MM:SS" -> (h, m, s)，非法回落默认值。"""
+    m = re.match(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$", str(value or "").strip())
+    if not m:
+        return _parse_hms(default)
+    return min(23, int(m.group(1))), min(59, int(m.group(2))), min(59, int(m.group(3) or 0))
 
 
 def _retries_of(mon: dict) -> int:
@@ -65,6 +75,7 @@ class Scheduler:
     REPORT_SYNC_EVERY = 300    # git 提交收集周期（秒）
     REPORT_CHECK_EVERY = 60    # 报告自动生成时刻检查周期（秒）
     TODO_CHECK_EVERY = 30      # 待办到期提醒检查周期（秒）
+    DEVLOG_CHECK_EVERY = 30    # 开发日志提醒时刻检查周期（秒）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         self.storage = storage
@@ -81,7 +92,9 @@ class Scheduler:
         self._last_report_sync = time.time()
         self._last_report_check = time.time()
         self._last_todo_check = time.time()
+        self._last_devlog_check = time.time()
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
+        self._devlog_fired = set()   # 本次运行已提醒过的日期
         self._thread = None
 
     # ---------- 生命周期 ----------
@@ -159,8 +172,11 @@ class Scheduler:
                 if now - self._last_todo_check >= self.TODO_CHECK_EVERY:
                     self._last_todo_check = now
                     self._pool.submit(self._check_todo_reminders)
+                if now - self._last_devlog_check >= self.DEVLOG_CHECK_EVERY:
+                    self._last_devlog_check = now
+                    self._pool.submit(self._check_devlog_reminder)
             except Exception:
-                traceback.print_exc()
+                log.exception("调度循环异常")
             self.stop_event.wait(self.TICK)
 
     def _check_todo_reminders(self):
@@ -186,14 +202,43 @@ class Scheduler:
                     results = self.notifier.send_state(fake, "todo", when)
                     ok = any(r == "ok" for _, r in (results or []))
                     if results and not ok:
-                        print(f"[vigil] 待办提醒「{title}」渠道均未成功：{results}")
+                        log.warning("待办提醒「%s」渠道均未成功：%s", title, results)
                     elif results:
-                        print(f"[vigil] 待办提醒已发送：{title}")
+                        log.info("待办提醒已发送：%s", title)
                 except Exception:
-                    traceback.print_exc()
+                    log.exception("待办提醒处理失败")
                 self.storage.mark_todo_reminded(todo["id"])
         except Exception:
-            traceback.print_exc()
+            log.exception("待办提醒轮次失败")
+
+    def _check_devlog_reminder(self):
+        """到点检查今天的开发日志：没写就提醒，开了自动生成则先落一份草稿。"""
+        try:
+            from . import devlog as devlog_mod
+            cfg = devlog_mod.settings(self.storage)
+            if not cfg["enabled"]:
+                return
+            now = time.localtime()
+            if (now.tm_hour, now.tm_min, now.tm_sec) < _parse_hms(cfg["time"]):
+                return
+            today = time.strftime("%Y-%m-%d", now)
+            if today in self._devlog_fired:
+                return
+            self._devlog_fired.add(today)
+            if not devlog_mod.is_empty(self.storage, today):
+                return
+            source = None
+            if cfg["auto_generate"]:
+                source = devlog_mod.generate(self.storage, today)["source"]
+            body = ("已按今天的记录生成草稿，补充两句就能收工"
+                    if source else "还没写今天的开发日志，抽两分钟记一笔")
+            results = self.notifier.send_state(
+                {"name": f"开发日志 · {today}", "notify": {}}, "remind", body)
+            log.info("开发日志提醒已发送（%s，自动生成=%s）", today, bool(source))
+            if results and not any(r == "ok" for _, r in results):
+                log.warning("开发日志提醒渠道均未成功：%s", results)
+        except Exception:
+            log.exception("开发日志提醒检查失败")
 
     def _prune(self):
         self._last_prune = time.time()
@@ -201,9 +246,9 @@ class Scheduler:
             days = int(self.storage.get_setting("retention_days", 30) or 30)
             n = self.storage.prune_heartbeats(now_ms() - days * 86_400_000)
             if n:
-                print(f"[vigil] 已清理 {n} 条过期心跳（保留 {days} 天）")
+                log.info("已清理 %s 条过期心跳（保留 %s 天）", n, days)
         except Exception:
-            traceback.print_exc()
+            log.exception("心跳清理失败")
 
     # ---------- 日报定时任务 ----------
 
@@ -213,11 +258,11 @@ class Scheduler:
             from . import reports
             for name, added, err in reports.sync_all(self.storage):
                 if err:
-                    print(f"[vigil] 项目 {name} 提交收集失败：{err}")
+                    log.warning("项目 %s 提交收集失败：%s", name, err)
                 elif added:
-                    print(f"[vigil] 项目 {name} 收集 {added} 条新提交")
+                    log.info("项目 %s 收集 %s 条新提交", name, added)
         except Exception:
-            traceback.print_exc()
+            log.exception("Git 提交收集异常")
 
     def _auto_generate_reports(self):
         """到达配置时刻自动生成日报/周报（可配置邮件发送）。"""
@@ -245,12 +290,12 @@ class Scheduler:
                 self._report_fired.add(key)
                 res = reports.generate(self.storage, kind, period)
                 what = "日报" if kind == "daily" else "周报"
-                print(f"[vigil] 已自动生成{what}（{period}，"
-                      f"{'LLM' if res['source'] == 'llm' else '模板'}）")
+                log.info("已自动生成%s（%s，%s）", what, period,
+                         "LLM" if res["source"] == "llm" else "模板")
                 if cfg.get("email_enabled"):
                     self._send_report_email(kind, period)
         except Exception:
-            traceback.print_exc()
+            log.exception("自动生成报告失败")
 
     def _send_report_email(self, kind: str, period: str):
         try:
@@ -262,9 +307,9 @@ class Scheduler:
             subject = f"【日迹 {title}】{period}"
             res = self.notifier.send_custom(subject, rep["content_md"],
                                             reports.report_email_html(kind, rep["content_md"]))
-            print(f"[vigil] {title}邮件发送：{res}")
+            log.info("%s邮件发送：%s", title, res)
         except Exception:
-            traceback.print_exc()
+            log.exception("报告邮件发送失败")
 
     # ---------- 执行检查 ----------
 
@@ -329,7 +374,7 @@ class Scheduler:
         try:
             self.notifier.send_state(mon, event, message, duration_ms)
         except Exception:
-            traceback.print_exc()
+            log.exception("通知发送失败")
 
     # ---------- 对外查询 / 操作 ----------
 

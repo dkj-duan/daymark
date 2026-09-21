@@ -146,6 +146,47 @@ def tray_icon_image():
         return None
 
 
+def _handle_to_int(handle):
+    """pythonnet 的 IntPtr 不能直接 int()，要走 ToInt64/ToInt32。"""
+    try:
+        return int(handle)
+    except (TypeError, ValueError):
+        pass
+    for name in ("ToInt64", "ToInt32"):
+        conv = getattr(handle, name, None)
+        if callable(conv):
+            try:
+                return int(conv())
+            except Exception:
+                continue
+    return None
+
+
+def window_hwnd(win):
+    """取 pywebview 窗口的 Win32 句柄；取不到返回 None。
+
+    pythonnet 未必把 WinForms 的 Control.Handle 暴露成属性（这版只有
+    get_Handle() 访问器），两种形态都要试，否则恒为 None，所有 Win32
+    分支都会形同虚设。
+    """
+    if win is None:
+        return None
+    native = getattr(win, "native", None)
+    if native is None:
+        return None
+    handle = getattr(native, "Handle", None)
+    if handle is None:
+        getter = getattr(native, "get_Handle", None)
+        if callable(getter):
+            try:
+                handle = getter()
+            except Exception:
+                handle = None
+    if not handle:
+        return None
+    return _handle_to_int(handle)
+
+
 def _force_topmost(win_target):
     """热键呼出的小窗：屏幕居中 + 置顶 + 抢到前台键盘焦点。
 
@@ -174,12 +215,16 @@ def _force_topmost(win_target):
 
     def _poll():
         u32 = ctypes.windll.user32
+        # 句柄型返回值必须显式声明 c_void_p，否则 ctypes 按 c_int 截断，
+        # 副屏（句柄常落在 32 位以上）上就会拿到错的 HMONITOR / HWND
+        u32.MonitorFromPoint.restype = ctypes.c_void_p
+        u32.GetForegroundWindow.restype = ctypes.c_void_p
         for _ in range(60):  # 最多等 3 秒句柄就绪
-            try:
-                hwnd = ctypes.c_void_p(int(win_target.native.Handle))
-            except Exception:
+            raw = window_hwnd(win_target)
+            if not raw:
                 _time.sleep(0.05)
                 continue
+            hwnd = ctypes.c_void_p(raw)
             rect = RECT()
             if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
                 return
@@ -188,13 +233,15 @@ def _force_topmost(win_target):
             mon = u32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
             mi = MONITORINFO()
             mi.cbSize = ctypes.sizeof(MONITORINFO)
-            if not u32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            if not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
                 return
             w, h = rect.right - rect.left, rect.bottom - rect.top
             x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) // 2
             y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) // 2
+            # NOSIZE|NOACTIVATE|SHOWWINDOW —— 不能带 SWP_NOMOVE，否则算好的居中
+            # 坐标会被 Windows 忽略，双屏下小窗永远停在创建时那块屏
             u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, 0, 0,
-                             0x0001 | 0x0002 | 0x0010 | 0x0040)
+                             0x0001 | 0x0010 | 0x0040)
             fg = u32.GetForegroundWindow()
             if fg:
                 pid = ctypes.c_uint(0)
@@ -272,47 +319,6 @@ class MainPanelPopup:
         self.label = "主面板"
 
     @staticmethod
-    def _handle_to_int(handle):
-        """pythonnet 的 IntPtr 不能直接 int()，要走 ToInt64/ToInt32。"""
-        try:
-            return int(handle)
-        except (TypeError, ValueError):
-            pass
-        for name in ("ToInt64", "ToInt32"):
-            conv = getattr(handle, name, None)
-            if callable(conv):
-                try:
-                    return int(conv())
-                except Exception:
-                    continue
-        return None
-
-    @staticmethod
-    def _native_hwnd(win):
-        """取顶层窗口句柄。
-
-        pythonnet 未必把 WinForms 的 Control.Handle 暴露成属性（这版只有
-        get_Handle() 访问器），两种形态都要试，否则一直拿到 None，
-        Win32 分支就形同虚设。
-        """
-        if win is None:
-            return None
-        native = getattr(win, "native", None)
-        if native is None:
-            return None
-        handle = getattr(native, "Handle", None)
-        if handle is None:
-            getter = getattr(native, "get_Handle", None)
-            if callable(getter):
-                try:
-                    handle = getter()
-                except Exception:
-                    handle = None
-        if not handle:
-            return None
-        return MainPanelPopup._handle_to_int(handle)
-
-    @staticmethod
     def _win32_show(hwnd: int) -> bool:
         """跨线程把窗口显示到前台。返回是否成功操作了句柄。"""
         import ctypes
@@ -324,9 +330,10 @@ class MainPanelPopup:
                 u32.ShowWindow(hwnd, SW_RESTORE)
             else:
                 u32.ShowWindow(hwnd, SW_SHOW)
-            # HWND_TOPMOST 置顶
+            # HWND_NOTOPMOST：把窗口提到普通窗口最前，同时清掉可能残留的置顶样式
+            # —— 主面板不该永久浮在所有软件上面，只有小窗才需要真置顶
             u32.SetWindowPos(
-                hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0,
+                hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0,
                 0x0001 | 0x0002 | 0x0010 | 0x0040,  # NOSIZE|NOMOVE|NOACTIVATE|SHOWWINDOW
             )
             fg = u32.GetForegroundWindow()
@@ -395,18 +402,15 @@ class MainPanelPopup:
             else:
                 log.warning("主面板窗口尚未创建")
             return
-        hwnd = self._native_hwnd(win)
+        hwnd = window_hwnd(win)
         log.info("主面板原生句柄 hwnd=%s", hwnd)
         # 主面板热键是「显示/隐藏」开关；命令面板复用本类，不做开关
         if self.key == "main" and self._hide_if_shown(win, hwnd):
             log.info("主面板已显示 → 隐藏")
             return
-        # 1) 优先 Win32（热键线程可靠）
+        # 1) 优先 Win32（热键线程可靠）；_win32_show 内部已提前台并抢焦点，
+        #    不再走 _force_topmost —— 那是给小窗用的（居中 + 真置顶）
         if hwnd and self._win32_show(hwnd):
-            try:
-                self._force_topmost(win)
-            except Exception:
-                pass
             return
         # 2) 回退 pywebview API
         try:
@@ -415,7 +419,6 @@ class MainPanelPopup:
             win.show()
             if hasattr(win, "focus"):
                 win.focus()
-            self._force_topmost(win)
         except Exception:
             log.exception("热键呼出主面板失败")
 
@@ -457,7 +460,9 @@ def _make_js_api_class(storage, api_holder=None):
                 try:
                     w.destroy()
                 except Exception:
-                    pass
+                    # 销毁失败会留下"窗口还在但注册表已清空"的孤儿窗，
+                    # 下次热键看起来就是没反应，必须留痕
+                    log.exception("关闭 %s 小窗失败（窗口可能残留）", key)
             cls.feature_windows[key] = []
 
         def pick_folder(self):
@@ -666,6 +671,10 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
 
     data_dir = data_dir or default_data_dir()
     os.makedirs(data_dir, exist_ok=True)
+    # windowed exe 没有 stderr，文件日志是唯一的排查入口；要在拿单实例锁之前挂上，
+    # 否则"已在运行"这条最该留痕的失败只会打到看不见的地方
+    from . import vigil_logging
+    log_file = vigil_logging.setup(data_dir)
     lock = SingleInstance(data_dir)
     if not lock.acquire():
         log.error("日迹 桌面端已在运行（数据目录 %s 被锁定）。", data_dir)
@@ -748,7 +757,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             try:
                 listener.stop()
             except Exception:
-                pass
+                log.exception("退出时注销热键失败（可能残留 Win32 线程）")
         storage.close()
         lock.release()
         log.info("已退出，数据已保存。")
@@ -801,7 +810,10 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             try:
                 win.destroy()
             except Exception:
-                pass
+                # 旧进程赖着不走，安装器就会去覆盖正在运行的 exe —— 这是最难复现的
+                # 升级故障，销毁失败必须强退兜底
+                log.exception("自更新：主窗口销毁失败，1.5 秒后强制退出")
+                threading.Timer(1.5, lambda: os._exit(0)).start()
 
         app.api.app_exit_callback = _exit_for_update
         server_holder["s"] = app_mod.VigilServer((host, port), app)
@@ -809,7 +821,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
 
     scheduler.start()
     threading.Thread(target=serve, name="vigil-http", daemon=True).start()
-    log.info("日迹 桌面端已启动：%s（数据目录 %s）", url, data_dir)
+    log.info("日迹 桌面端已启动：%s（数据目录 %s；日志 %s）",
+             url, data_dir, log_file or "仅 stderr")
 
     tray_ready = deps["pystray"] is not None and tray_icon_image() is not None
     win = wv.create_window("日迹 Daymark", url, width=1280, height=860,

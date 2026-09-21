@@ -10,7 +10,8 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../api.js';
 import { fmtTime } from '../util.js';
 import { PageLoading, PageEmpty } from '../ui.jsx';
-import ReportPreviewModal, { Markdown } from '../ReportPreviewModal.jsx';
+import { Markdown } from '../markdown.jsx';
+import ReportPreviewModal from '../ReportPreviewModal.jsx';
 
 dayjs.extend(isoWeek);
 
@@ -51,7 +52,7 @@ const REFINE_PRESETS = [
   { key: 'polish', label: '通顺润色' },
 ];
 
-export default function GeneratePage({ openRefine = false }) {
+export default function GeneratePage({ openRefine = false, embedded = false, week }) {
   const { message, modal } = AntApp.useApp();
   const [records, setRecords] = useState(null);
   const [md, setMd] = useState(null);
@@ -67,14 +68,15 @@ export default function GeneratePage({ openRefine = false }) {
   const [draft, setDraft] = useState(null);
   const [chat, setChat] = useState([]);
   const [historyOpen, setHistoryOpen] = useState(true);
-  /* 0 = 本周，-1 = 上周……不提供未来周 */
+  /* 0 = 本周，-1 = 上周……不提供未来周；嵌入「记录」页时周期由父级给 */
   const [weekOffset, setWeekOffset] = useState(0);
 
-  const monday = dayjs().startOf('isoWeek').add(weekOffset, 'week');
+  const monday = embedded ? week : dayjs().startOf('isoWeek').add(weekOffset, 'week');
   const sunday = monday.add(6, 'day');
   const period = monday.format('YYYY-MM-DD');
-  const isThisWeek = weekOffset === 0;
-  const weekLabel = isThisWeek ? '本周' : weekOffset === -1 ? '上周' : `${-weekOffset} 周前`;
+  const offsetNow = monday.diff(dayjs().startOf('isoWeek'), 'week');
+  const isThisWeek = offsetNow === 0;
+  const weekLabel = isThisWeek ? '本周' : offsetNow === -1 ? '上周' : `${-offsetNow} 周前`;
   const rangeText = `${period} ~ ${sunday.format('YYYY-MM-DD')}`;
   const dayInWeek = isThisWeek
     ? Math.min(7, Math.max(1, dayjs().diff(monday, 'day') + 1))
@@ -225,6 +227,7 @@ export default function GeneratePage({ openRefine = false }) {
           <div className="gen-head-text">
             <div className="gen-head-title-row">
               <h2 className="gen-head-title">{weekLabel}周报</h2>
+              {!embedded && (
               <div className="gen-week-step" role="group" aria-label="切换周报周期">
                 <button
                   type="button"
@@ -256,6 +259,7 @@ export default function GeneratePage({ openRefine = false }) {
                   <RightOutlined />
                 </button>
               </div>
+              )}
               {statusTag}
             </div>
             <div className="gen-head-meta">

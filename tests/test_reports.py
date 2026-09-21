@@ -323,7 +323,10 @@ class GitSyncTest(unittest.TestCase):
         self.assertIn("整理日报模块", md)
         self.assertIn("服务运行情况", md)  # Vigil 监控概况章节
 
-        monday = datetime.date.today() - datetime.timedelta(days=datetime.date.today().weekday())
+        # 夹具提交固定在「昨天」，周一跑时昨天属于上一周，
+        # 按提交所在周取周一，否则这条断言每周一必挂
+        anchor = datetime.date.today() - datetime.timedelta(days=1)
+        monday = anchor - datetime.timedelta(days=anchor.weekday())
         wmd = reports.build_weekly(self.st, monday)
         self.assertIn("工作周报", wmd)
         self.assertIn("feat: 用户登录接口", wmd)

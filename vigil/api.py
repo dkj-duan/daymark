@@ -94,6 +94,12 @@ class Api:
             ("POST", re.compile(r"^/api/report/send$"), self.report_send),
             ("GET", re.compile(r"^/api/report/llm/providers$"), self.llm_providers),
             ("POST", re.compile(r"^/api/report/llm/test$"), self.llm_test),
+            ("GET", re.compile(r"^/api/devlogs$"), self.devlog_list),
+            ("GET", re.compile(r"^/api/devlog/month$"), self.devlog_month),
+            ("GET", re.compile(r"^/api/devlog$"), self.devlog_get),
+            ("POST", re.compile(r"^/api/devlog$"), self.devlog_save),
+            ("POST", re.compile(r"^/api/devlog/auto$"), self.devlog_auto),
+            ("DELETE", re.compile(r"^/api/devlog/(\d+)$"), self.devlog_delete),
             ("GET", re.compile(r"^/api/home$"), self.home),
             ("GET", re.compile(r"^/api/search$"), self.search),
             ("GET", re.compile(r"^/api/ports$"), self.list_ports),
@@ -446,6 +452,7 @@ class Api:
 
     def get_settings(self, match, query, body):
         from . import reports as reports_mod
+        from . import devlog as devlog_mod
         notify = json.loads(json.dumps(self.notifier.settings()))  # 深拷贝
         mail = notify.get("email") or {}
         if mail.get("password"):
@@ -482,6 +489,12 @@ class Api:
             "todo": {
                 "hotkey_enabled": bool(todo_cfg.get("hotkey_enabled", True)),
                 "hotkey": str(todo_cfg.get("hotkey") or "ctrl+alt+t"),
+            },
+            "devlog": {
+                **devlog_mod.settings(self.storage),
+                "default_prompt": devlog_mod.DEFAULT_PROMPT,
+                "hard_rule": devlog_mod.HARD_RULE,
+                "placeholders": list(devlog_mod.PLACEHOLDERS),
             },
             "app": {
                 "hotkey_enabled": bool(app_cfg.get("hotkey_enabled", True)),
@@ -535,6 +548,7 @@ class Api:
         self._save_report_settings(body.get("report"))
         self._save_clipboard_settings(body.get("clipboard"))
         self._save_todo_settings(body.get("todo"))
+        self._save_devlog_settings(body.get("devlog"))
         self._save_app_settings(body.get("app"))
         if "autostart" in body:
             from . import autostart
@@ -811,6 +825,15 @@ class Api:
             new["hotkey"] = combo
         self.storage.set_setting("todo", new)
 
+    def _save_devlog_settings(self, d_in):
+        """开发日志设置：提醒开关 / 提醒时刻（HH:mm:ss）/ 是否自动生成草稿。"""
+        from . import devlog as devlog_mod
+        patch = devlog_mod.normalize_settings(d_in)
+        if not patch:
+            return
+        new = {**devlog_mod.settings(self.storage), **patch}
+        self.storage.set_setting("devlog", new)
+
     # ---------- 通知测试 / 登录 ----------
 
     def notify_test(self, match, query, body):
@@ -982,8 +1005,10 @@ class Api:
         if kind not in (None, "daily", "weekly"):
             raise ApiError(400, "kind 必须是 daily/weekly")
         limit = _clamp_int((query.get("limit") or [50])[0], 1, 200, 50)
-        rows = [{"kind": r["kind"], "period": r["period"], "created_at": r["created_at"]}
-                for r in self.storage.list_reports(kind=kind, limit=limit)]
+        q = (query.get("q") or [""])[0].strip() or None
+        rows = [{"kind": r["kind"], "period": r["period"], "created_at": r["created_at"],
+                 "excerpt": (r["content_md"] or "")[:220]}
+                for r in self.storage.list_reports(kind=kind, limit=limit, q=q)]
         return 200, {"reports": rows}
 
     def report_view(self, match, query, body):
@@ -1100,6 +1125,72 @@ class Api:
             return 200, {"ok": False, "error": err}
         return 200, {"ok": True, "reply": (reply or "").strip()[:200]}
 
+    # ---------- 开发日志 ----------
+
+    DEVLOG_MAX_CHARS = 200_000
+
+    def devlog_get(self, match, query, body):
+        import datetime as _dt
+        day = self._day_of(query)
+        return 200, {"day": day, "entry": self.storage.get_devlog(day),
+                     "today": _dt.date.today().strftime("%Y-%m-%d")}
+
+    def devlog_list(self, match, query, body):
+        start_day = (query.get("start_day") or [""])[0] or None
+        end_day = (query.get("end_day") or [""])[0] or None
+        for name, v in (("start_day", start_day), ("end_day", end_day)):
+            if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+                raise ApiError(400, f"{name} 格式应为 YYYY-MM-DD")
+        page = _clamp_int((query.get("page") or [1])[0], 1, 10000, 1)
+        page_size = _clamp_int((query.get("page_size") or [20])[0], 1, 200, 20)
+        rows = self.storage.list_devlogs(
+            start_day=start_day, end_day=end_day,
+            q=(query.get("q") or [""])[0] or None,
+            has_content=bool((query.get("has_content") or [""])[0] == "1"),
+            limit=page_size, offset=(page - 1) * page_size)
+        return 200, {"entries": rows, "page": page, "page_size": page_size}
+
+    def devlog_month(self, match, query, body):
+        month = (query.get("month") or [""])[0].strip()
+        if not re.fullmatch(r"\d{4}-\d{2}", month):
+            raise ApiError(400, "month 格式应为 YYYY-MM")
+        return 200, {"month": month, "days": self.storage.devlog_month_days(month)}
+
+    def devlog_save(self, match, query, body):
+        from . import devlog as devlog_mod
+        day = self._day_of(None, body)
+        content = body.get("content")
+        if content is not None:
+            content = str(content)
+            if len(content) > self.DEVLOG_MAX_CHARS:
+                raise ApiError(400, "日志内容过长，请拆分或精简")
+        title = body.get("title")
+        if title is not None:
+            title = str(title).strip()[:120] or devlog_mod.day_title(day)
+        source = body.get("source")
+        row = self.storage.save_devlog(
+            day, title=title, content=content,
+            source=source if source in ("manual", "auto") else None)
+        return 200, {"entry": row}
+
+    def devlog_auto(self, match, query, body):
+        from . import devlog as devlog_mod
+        day = self._day_of(None, body)
+        exist = self.storage.get_devlog(day)
+        if exist and (exist.get("content") or "").strip() and not body.get("overwrite"):
+            raise ApiError(409, "这一天已有日志内容，确认后被自动总结覆盖")
+        use_llm = body.get("use_llm")
+        res = devlog_mod.generate(self.storage, day,
+                                  use_llm=None if use_llm is None else bool(use_llm))
+        return 200, {"entry": self.storage.get_devlog(day),
+                     "md": res["md"], "source": res["source"],
+                     "llm_error": res["llm_error"]}
+
+    def devlog_delete(self, match, query, body):
+        if not self.storage.delete_devlog(int(match.group(1))):
+            raise ApiError(404, "日志不存在")
+        return 200, {"ok": True}
+
     # ---------- 首页聚合 / 全局搜索 ----------
 
     def home(self, match, query, body):
@@ -1182,7 +1273,7 @@ class Api:
         q = str((query.get("q") or [""])[0]).strip()
         if not q:
             return 200, {"entries": [], "projects": [], "monitors": [],
-                         "todos": [], "clips": []}
+                         "todos": [], "clips": [], "devlogs": []}
         like = f"%{q}%"
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
@@ -1192,9 +1283,16 @@ class Api:
         ports = self._search_ports(q)
         todos = self.storage.search_todos(q, limit=6)
         clips = self.storage.clipboard_items(q=q, limit=5)
+        devlogs = self.storage.list_devlogs(q=q, limit=4)
+        reports = [
+            {"kind": r["kind"], "period": r["period"], "created_at": r["created_at"],
+             "excerpt": (r["content_md"] or "")[:220]}
+            for r in self.storage.list_reports(q=q, limit=5)
+        ]
         return 200, {"entries": entries, "projects": projects,
                      "monitors": monitors, "ports": ports,
-                     "todos": todos, "clips": clips}
+                     "todos": todos, "clips": clips,
+                     "devlogs": devlogs, "reports": reports}
 
     @staticmethod
     def _search_ports(q: str) -> list:

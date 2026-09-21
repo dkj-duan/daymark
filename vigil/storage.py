@@ -7,6 +7,7 @@
 """
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -123,6 +124,17 @@ CREATE TABLE IF NOT EXISTS todos (
 );
 CREATE INDEX IF NOT EXISTS idx_todos_done ON todos (done, pinned);
 CREATE INDEX IF NOT EXISTS idx_todos_due ON todos (due_at);
+
+CREATE TABLE IF NOT EXISTS devlogs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    day        TEXT NOT NULL UNIQUE,             -- 一天一篇 YYYY-MM-DD
+    title      TEXT NOT NULL DEFAULT '',
+    content    TEXT NOT NULL DEFAULT '',         -- Markdown 正文
+    source     TEXT NOT NULL DEFAULT 'manual',   -- manual 手写 / auto 自动总结
+    word_count INTEGER NOT NULL DEFAULT 0,       -- 去空白字数（列表展示与"是否写过"判断）
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
 
 
@@ -150,6 +162,22 @@ def parse_author_filter(value) -> list:
     """author_filter 字符串 → 去重后的作者列表。"""
     s = normalize_author_filter(value)
     return s.split(",") if s else []
+
+
+def like_all(cols: tuple, q: str) -> tuple:
+    """多关键词模糊匹配的 SQL 片段：按空格拆词，词之间 AND、词内命中任意列即可。
+
+    这样 "日志 搜索" 能命中「开发日志的搜索功能」，比整串 %q% 更符合
+    随手输两三个词的搜法；SQLite 的 LIKE 对 ASCII 大小写不敏感，中文按字匹配。
+    返回 ("(a LIKE ? OR b LIKE ?) AND (...)", [参数...])，无关键词时返回 ("", [])。
+    """
+    tokens = [t for t in str(q or "").split() if t]
+    if not tokens:
+        return "", []
+    one = "(" + " OR ".join(f"{c} LIKE ?" for c in cols) + ")"
+    conds = " AND ".join([one] * len(tokens))
+    args = [f"%{t}%" for t in tokens for _ in cols]
+    return conds, args
 
 
 # ---------- 数据目录标记（设置里更换数据文件夹后，重启时据此定位） ----------
@@ -618,10 +646,11 @@ class Storage:
         if author is not None and author != "":
             sql += " AND e.author = ?"
             args.append(author)
-        if q:
-            sql += " AND (e.content LIKE ? OR e.title LIKE ? OR e.author LIKE ?)"
-            like = f"%{q}%"
-            args += [like, like, like]
+        cond, cond_args = like_all(
+            ("e.content", "e.title", "e.author", "e.tags", "e.detail"), q)
+        if cond:
+            sql += " AND " + cond
+            args += cond_args
         # 日期优先：最新日期在最上；同日再按提交/记录时间（git 用 committed_at）
         direction = "ASC" if order == "asc" else "DESC"
         sql += (
@@ -662,10 +691,10 @@ class Storage:
         if author is not None and author != "":
             sql += " AND author = ?"
             args.append(author)
-        if q:
-            sql += " AND (content LIKE ? OR title LIKE ? OR author LIKE ?)"
-            like = f"%{q}%"
-            args += [like, like, like]
+        cond, cond_args = like_all(("content", "title", "author", "tags", "detail"), q)
+        if cond:
+            sql += " AND " + cond
+            args += cond_args
         with self._lock:
             row = self._db.execute(sql, args).fetchone()
         return row["n"] if row else 0
@@ -704,16 +733,99 @@ class Storage:
                 (kind, period)).fetchone()
         return dict(row) if row else None
 
-    def list_reports(self, kind: str = None, limit: int = 50):
-        sql = "SELECT * FROM reports"
+    def list_reports(self, kind: str = None, limit: int = 50, q: str = None):
+        sql = "SELECT * FROM reports WHERE 1=1"
         args = []
         if kind is not None:
-            sql += " WHERE kind = ?"
+            sql += " AND kind = ?"
             args.append(kind)
+        cond, cond_args = like_all(("content_md", "period"), q)
+        if cond:
+            sql += " AND " + cond
+            args += cond_args
         sql += " ORDER BY period DESC LIMIT ?"
         args.append(limit)
         with self._lock:
             rows = self._db.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- 开发日志（一天一篇 Markdown） ----------
+
+    def save_devlog(self, day: str, title: str = None, content: str = None,
+                    source: str = None) -> dict:
+        """按天写入开发日志：不传的字段保持原值，空正文不计字数。"""
+        t = now_ms()
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM devlogs WHERE day = ?", (day,)).fetchone()
+            old = dict(row) if row else {}
+            new_title = old.get("title", "") if title is None else str(title)[:120]
+            new_content = old.get("content", "") if content is None else str(content)
+            new_source = old.get("source", "manual") if source is None else source
+            self._db.execute(
+                "INSERT INTO devlogs (day, title, content, source, word_count,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(day) DO UPDATE SET title = excluded.title,"
+                " content = excluded.content, source = excluded.source,"
+                " word_count = excluded.word_count, updated_at = excluded.updated_at",
+                (day, new_title, new_content, new_source,
+                 len(re.sub(r"\s", "", new_content)),
+                 old.get("created_at") or t, t))
+            self._db.commit()
+            row = self._db.execute(
+                "SELECT * FROM devlogs WHERE day = ?", (day,)).fetchone()
+        return dict(row)
+
+    def get_devlog(self, day: str):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM devlogs WHERE day = ?", (day,)).fetchone()
+        return dict(row) if row else None
+
+    def get_devlog_by_id(self, did: int):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM devlogs WHERE id = ?", (did,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_devlog(self, did: int) -> bool:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM devlogs WHERE id = ?", (did,))
+            self._db.commit()
+            return cur.rowcount > 0
+
+    def list_devlogs(self, start_day: str = None, end_day: str = None,
+                     q: str = None, has_content: bool = False,
+                     limit: int = 60, offset: int = 0):
+        """日志列表（不含正文，只给摘要），按日期降序。"""
+        sql = ("SELECT id, day, title, source, word_count, created_at, updated_at,"
+               " substr(content, 1, 160) AS excerpt FROM devlogs WHERE 1=1")
+        args = []
+        if start_day is not None:
+            sql += " AND day >= ?"
+            args.append(start_day)
+        if end_day is not None:
+            sql += " AND day <= ?"
+            args.append(end_day)
+        cond, cond_args = like_all(("title", "content"), q)
+        if cond:
+            sql += " AND " + cond
+            args += cond_args
+        if has_content:
+            sql += " AND word_count > 0"
+        sql += " ORDER BY day DESC LIMIT ? OFFSET ?"
+        args += [limit, offset]
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def devlog_month_days(self, month: str) -> list:
+        """某月（YYYY-MM）写过内容的日期与字数，供月历打点。"""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT day, word_count, title FROM devlogs"
+                " WHERE day LIKE ? AND word_count > 0 ORDER BY day",
+                (f"{month}%",)).fetchall()
         return [dict(r) for r in rows]
 
     # ---------- 剪贴板历史 ----------
@@ -770,10 +882,10 @@ class Storage:
         if kind:
             sql += " AND kind = ?"
             args.append(kind)
-        if q:
-            sql += " AND (content LIKE ? OR text_preview LIKE ?)"
-            like = f"%{q}%"
-            args += [like, like]
+        cond, cond_args = like_all(("content", "text_preview"), q)
+        if cond:
+            sql += " AND " + cond
+            args += cond_args
         # 置顶在前，其余按时间倒序
         sql += " ORDER BY pinned DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
         args += [limit, offset]
@@ -787,10 +899,10 @@ class Storage:
         if kind:
             sql += " AND kind = ?"
             args.append(kind)
-        if q:
-            sql += " AND (content LIKE ? OR text_preview LIKE ?)"
-            like = f"%{q}%"
-            args += [like, like]
+        cond, cond_args = like_all(("content", "text_preview"), q)
+        if cond:
+            sql += " AND " + cond
+            args += cond_args
         with self._lock:
             row = self._db.execute(sql, args).fetchone()
         return row["n"] if row else 0
@@ -879,10 +991,10 @@ class Storage:
 
     def _todo_filters(self, sql: str, args: list, q: str = None,
                       priority=None, tag: str = None):
-        if q:
-            sql += " AND (title LIKE ? OR notes LIKE ?)"
-            like = f"%{q}%"
-            args += [like, like]
+        cond, cond_args = like_all(("title", "notes"), q)
+        if cond:
+            sql += " AND " + cond
+            args += cond_args
         if priority is not None:
             sql += " AND priority = ?"
             args.append(int(priority))
@@ -1224,6 +1336,8 @@ class Storage:
                 "FROM report_projects ORDER BY id").fetchall()]
             incidents = [dict(r) for r in self._db.execute(
                 "SELECT * FROM incidents ORDER BY start_time DESC LIMIT 500").fetchall()]
+            devlogs = [dict(r) for r in self._db.execute(
+                "SELECT * FROM devlogs ORDER BY day").fetchall()]
             notify = self.get_setting("notify", {}) or {}
             if isinstance(notify, dict):
                 mail = dict(notify.get("email") or {})
@@ -1250,6 +1364,7 @@ class Storage:
             "reports": reports,
             "todos": todos,
             "incidents": incidents,
+            "devlogs": devlogs,
             "settings": {
                 "notify": notify,
                 "report": report_cfg,
@@ -1337,12 +1452,12 @@ class Storage:
         q = (q or "").strip()
         if not q:
             return []
-        like = f"%{q}%"
+        cond, cond_args = like_all(("title", "notes"), q)
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM todos WHERE title LIKE ? OR notes LIKE ? "
+                f"SELECT * FROM todos WHERE {cond} "
                 "ORDER BY done ASC, updated_at DESC LIMIT ?",
-                (like, like, limit)).fetchall()
+                (*cond_args, limit)).fetchall()
         return [self._todo_row(r) for r in rows]
 
 
