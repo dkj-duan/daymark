@@ -13,6 +13,7 @@ import BrandMark from './BrandMark.jsx';
 import CommandPalette from './CommandPalette.jsx';
 import HomePage from './pages/HomePage.jsx';
 import RecordsPage from './pages/RecordsPage.jsx';
+import NotesPage from './pages/NotesPage.jsx';
 import TodoPage from './pages/TodoPage.jsx';
 import GitPage from './pages/GitPage.jsx';
 import SitesPage from './pages/SitesPage.jsx';
@@ -27,6 +28,7 @@ import { Hi, searchSnippet, dueShort } from './search.jsx';
 const PAGES = {
   home: { hash: '#/', label: '首页', icon: <HomeOutlined /> },
   records: { hash: '#/records', label: '记录', icon: <FileTextOutlined /> },
+  notes: { hash: '#/notes', label: '笔记', icon: <EditOutlined /> },
   todo: { hash: '#/todo', label: '待办', icon: <CheckSquareOutlined /> },
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: <SnippetsOutlined /> },
   git: { hash: '#/git', label: 'Git 项目', icon: <GithubOutlined /> },
@@ -34,8 +36,8 @@ const PAGES = {
   ports: { hash: '#/ports', label: '端口监听', icon: <ApiOutlined /> },
 };
 
-/* 主导航：日报 / 开发日志 / 周报 合并为一个「记录」页，内部用标签切换 */
-const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'clipboard', 'git', 'sites', 'ports'];
+/* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页 */
+const MAIN_NAV_KEYS = ['home', 'records', 'notes', 'todo', 'clipboard', 'git', 'sites', 'ports'];
 /* 底部组：设置 + 关于 */
 const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },
@@ -47,15 +49,26 @@ function parseHash() {
   const rm = h.match(/^#\/records(?:\?(.*))?$/);
   if (rm) {
     const sp = new URLSearchParams(rm[1] || '');
+    /* 旧链接兼容：笔记曾是记录页的一个标签，重定向到独立笔记页 */
+    if (sp.get('tab') === 'notes') {
+      const fm = (sp.get('focus') || '').match(/^note-([\w\-]{8,64})$/);
+      return { page: 'notes', uid: fm ? fm[1] : null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
+    }
     return { page: 'records', tab: sp.get('tab') || null, day: sp.get('day') || null,
              q: sp.get('q') || null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
   }
-  /* 笔记（记录页第 4 个标签的直达入口） */
-  const nm = h.match(/^#\/notes(?:\?(.*))?$/);
+  /* 笔记（独立菜单页）：#/notes 列表页 · #/notes/<uid> 全屏编辑页 */
+  const nm = h.match(/^#\/notes\/([\w\-]{8,64})(?:\?(.*))?$/);
   if (nm) {
-    const sp = new URLSearchParams(nm[1] || '');
-    return { page: 'records', tab: 'notes', day: null, q: null,
-             focus: sp.get('focus'), hl: sp.get('hl') };
+    const sp = new URLSearchParams(nm[2] || '');
+    return { page: 'notes', uid: nm[1], focus: sp.get('focus') || null, hl: sp.get('hl') || null };
+  }
+  const nl = h.match(/^#\/notes(?:\?(.*))?$/);
+  if (nl) {
+    const sp = new URLSearchParams(nl[1] || '');
+    /* 旧深链 focus=note-<uid>：直接进编辑页 */
+    const fm = (sp.get('focus') || '').match(/^note-([\w\-]{8,64})$/);
+    return { page: 'notes', uid: fm ? fm[1] : null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
   }
   /* 旧入口（首页卡片 / 命令面板 / 通知时间线）映射到记录页对应标签 */
   const dm = h.match(/^#\/daily(?:\?(.*))?$/);
@@ -256,7 +269,11 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
     };
     if (kind === 'entry') go(rec('daily', { day: item.day, focus: `entry-${item.id}` }));
     else if (kind === 'devlog') go(rec('devlog', { day: item.day, focus: `devlog-${item.id}` }));
-    else if (kind === 'note') go(rec('notes', { focus: `note-${item.uid}` }));
+    else if (kind === 'note') {
+      const sp = new URLSearchParams({ focus: `note-${item.uid}` });
+      if (query) sp.set('hl', query);
+      go(`#/notes?${sp.toString()}`);
+    }
     else if (kind === 'report') go(rec('weekly', { day: item.period }));
     else if (kind === 'todo') go(query ? `#/todo?q=${encodeURIComponent(query)}` : '#/todo');
     else if (kind === 'clip') go(query ? `#/clipboard?q=${encodeURIComponent(query)}` : '#/clipboard');
@@ -629,7 +646,15 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     return () => clearInterval(t);
   }, [authed]);
 
-  const go = useCallback((hash) => { location.hash = hash; }, []);
+  /* 页面级导航守卫：笔记等页面有未保存改动时，go() 先问页面再跳 */
+  const navGuardRef = useRef(null);
+  const setPageGuard = useCallback((fn) => { navGuardRef.current = fn; }, []);
+
+  const go = useCallback((hash) => {
+    const guard = navGuardRef.current;
+    if (guard && guard(hash) === false) return;
+    location.hash = hash;
+  }, []);
 
   if (needLogin) {
     return <Login onOk={() => { setNeedLogin(false); setAuthed(true); }} />;
@@ -637,6 +662,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   const page = route.page;
   const fit = page === 'home' || page === 'git' || page === 'records'
+    || page === 'notes'
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'todo' || page === 'settings';
 
@@ -659,6 +685,10 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'records' && (
               <RecordsPage tab={route.tab} day={route.day}
                            focus={route.focus} hl={route.hl} openRefine={!!route.refine} />
+            )}
+            {page === 'notes' && (
+              <NotesPage uid={route.uid} focus={route.focus} hl={route.hl} themeMode={themeMode}
+                         setPageGuard={setPageGuard} go={go} />
             )}
             {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} />}
             {page === 'git' && <GitPage initialQ={route.q} />}

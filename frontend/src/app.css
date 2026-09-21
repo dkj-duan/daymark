@@ -104,6 +104,7 @@ body {
 }
 /* 内容区保留细滚动条，便于发现可滚动区域；弹层内也可见 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #cfd6e4; border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:hover { background: #a8b3c5; background-clip: content-box; border: 2px solid transparent; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -1208,11 +1209,20 @@ html[data-theme="dark"] .hotkey-row {
 }
 .settings-nav {
   align-self: start; max-height: 100%;
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 4px;
   overflow-y: auto; overflow-x: hidden;
   background: var(--card); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 10px;
   box-shadow: var(--shadow-1);
+}
+.settings-nav-group { display: flex; flex-direction: column; gap: 2px; }
+.settings-nav-group + .settings-nav-group {
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid var(--soft-border);
+}
+.sng-label {
+  font-size: 11px; color: var(--text3); letter-spacing: .14em;
+  padding: 0 10px 5px; user-select: none;
 }
 .settings-nav-item {
   display: flex; align-items: flex-start; gap: 10px;
@@ -4727,10 +4737,34 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   }
 }
 
-/* ====== 笔记（记录页第 4 标签）====== */
-.notes-page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
-.notes-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.notes-bar-r { display: flex; align-items: center; gap: 10px; }
+/* ====== 笔记（独立菜单页 · 列表页 + 全屏编辑页）====== */
+.notes-home, .notes-full { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+
+/* ---- 列表页顶栏：标题 / 搜索 / 同步 / 新建 ---- */
+.notes-top { display: flex; align-items: center; gap: 10px; }
+.notes-top-name { font-size: 14px; font-weight: 700; color: var(--text); flex: none; }
+.notes-search {
+  display: flex; align-items: center; gap: 6px; flex: none; width: 260px;
+  border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px;
+  background: var(--surface-2); color: var(--text3);
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast), width var(--dur), background var(--dur-fast);
+}
+.notes-search:focus-within {
+  width: 340px; border-color: var(--primary); background: var(--card);
+  box-shadow: 0 0 0 2px var(--primary-weak);
+}
+.notes-search .ns-ico { font-size: 12px; }
+.notes-search input {
+  flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+  font: inherit; font-size: 12.5px; color: var(--text);
+}
+.notes-search input::placeholder { color: var(--text3); }
+.ns-clear {
+  border: none; background: none; cursor: pointer; color: var(--text3);
+  font-size: 10px; padding: 2px; display: flex; border-radius: 50%;
+}
+.ns-clear:hover { color: var(--text); background: var(--surface-3); }
+.notes-top-r { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 
 .notes-sync-chip {
   display: inline-flex; align-items: center; gap: 6px;
@@ -4739,6 +4773,8 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   cursor: default; white-space: nowrap;
 }
 .notes-sync-chip.on { color: var(--primary); border-color: var(--primary); border-style: solid; background: var(--primary-weak); }
+.notes-sync-chip.clickable { cursor: pointer; transition: color var(--dur-fast), border-color var(--dur-fast), background var(--dur-fast); }
+.notes-sync-chip.clickable:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-weak); }
 .chip-badge {
   display: inline-flex; align-items: center; gap: 2px; margin-left: 2px;
   font-size: 11px; border-radius: 999px; padding: 0 6px; line-height: 16px;
@@ -4750,90 +4786,151 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 .conflict-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 0; }
 .conflict-row .conflict-title { font-weight: 600; }
 
-.rec-body-notes { flex: 1; min-height: 0; display: flex; gap: 12px; }
-
-/* 左列：笔记列表 */
-.notes-list {
-  width: 320px; flex: none; overflow-y: auto;
-  display: flex; flex-direction: column; gap: 8px; padding-right: 2px;
+/* ---- 列表页：筛选行 + 卡片流 ---- */
+.ns-filters { display: flex; align-items: center; gap: 10px; flex: none; }
+.notes-cards {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 10px; align-content: start; padding: 2px 2px 8px;
 }
-.notes-loading, .notes-empty { padding: 40px 0; text-align: center; color: var(--text3); }
-.note-item {
-  text-align: left; border: 1px solid var(--border); border-radius: 12px;
-  background: var(--card); padding: 10px 12px; cursor: pointer;
+.notes-loading, .notes-empty { padding: 48px 0; text-align: center; color: var(--text3); grid-column: 1 / -1; }
+.note-card {
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--card); padding: 12px 14px 10px; cursor: pointer;
+  display: flex; flex-direction: column; gap: 6px; min-height: 96px;
   transition: border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast);
-  font: inherit; color: inherit;
 }
-.note-item:hover { border-color: var(--primary); box-shadow: var(--shadow-2); }
-.note-item.active { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-weak); }
-.note-item.focus-hit { animation: noteRing 1.2s ease 2; }
+.note-card:hover { border-color: var(--primary); box-shadow: var(--shadow-1); }
+.note-card:active { transform: scale(.99); }
+.note-card.focus-hit { animation: noteRing 1.2s ease 2; }
 @keyframes noteRing {
   0%, 100% { box-shadow: none; }
-  50% { box-shadow: 0 0 0 3px var(--primary-weak); border-color: var(--primary); }
+  50% { box-shadow: 0 0 0 3px var(--primary-weak); }
 }
-.ni-title { font-weight: 600; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ni-pin { color: var(--orange); margin-right: 4px; }
-.ni-sub { font-size: 12px; color: var(--text3); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ni-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 11px; color: var(--text3); }
-.ni-att { display: inline-flex; align-items: center; gap: 3px; }
-.ni-tag { margin: 0 !important; font-size: 11px !important; line-height: 16px !important; padding: 0 6px !important; }
+.nc-title {
+  font-weight: 700; font-size: 13.5px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.nc-pin { color: var(--orange); margin-right: 4px; }
+.nc-excerpt {
+  font-size: 12px; color: var(--text3); line-height: 1.55; flex: 1;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-all;
+}
+.nc-foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+.nc-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.nc-tag { margin: 0 !important; font-size: 11px !important; line-height: 16px !important; padding: 0 6px !important; }
+.nc-meta { display: flex; gap: 8px; font-size: 11px; color: var(--text3); white-space: nowrap; flex: none; }
 
-/* 右侧：编辑器 */
-.notes-editor {
-  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px;
-  border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--card); padding: 12px 14px; overflow-y: auto;
-}
-.notes-editor.focus-hit { animation: noteRing 1.2s ease 2; }
-.notes-editor-empty { margin: auto; }
-.ne-head { display: flex; align-items: center; gap: 10px; flex: none; }
-.ne-title {
-  flex: 1; min-width: 0; font: inherit; font-weight: 700; font-size: 16px;
+/* ---- 全屏编辑页：顶栏 / 附件条 / 编辑器 / 状态条 ---- */
+.notes-full { animation: nfEnter .18s ease both; }
+@keyframes nfEnter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.notes-full.focus-hit { animation: noteRing 1.2s ease 2; }
+.nf-top { display: flex; align-items: center; gap: 8px; }
+.nf-title {
+  flex: 1; min-width: 0; font: inherit; font-weight: 700; font-size: 20px;
   border: none; outline: none; background: transparent; color: var(--text);
-  border-bottom: 1px dashed transparent; padding: 4px 0;
+  padding: 2px 0;
 }
-.ne-title:focus { border-bottom-color: var(--primary); }
-.ne-head-r { display: flex; align-items: center; gap: 8px; flex: none; }
-.ne-status { font-size: 12px; color: var(--text3); white-space: nowrap; }
-.ne-status.dirty { color: var(--orange); }
+.nf-title::placeholder { color: var(--text3); opacity: .55; }
+.nf-ops { display: flex; align-items: center; gap: 2px; flex: none; }
 
-/* 附件卡片状态机 */
-.ne-atts { display: flex; gap: 8px; flex-wrap: wrap; flex: none; }
-.att-card {
-  display: flex; align-items: center; gap: 8px;
-  border: 1px solid var(--border); border-radius: 10px; padding: 6px 8px;
-  background: var(--surface-2); max-width: 280px;
+/* 标签行：tags 模式 Select，可选可选可输 */
+.nf-tags-row { display: flex; align-items: center; gap: 6px; min-height: 26px; }
+.nf-tags-row .nft-ico { font-size: 12px; color: var(--text3); flex: none; }
+.nf-tags { flex: 1; min-width: 0; }
+.nf-tags .ant-select-selector { border: none !important; box-shadow: none !important; padding-left: 0 !important; background: transparent !important; }
+.nf-tags .ant-select-selection-placeholder { padding-left: 0 !important; color: var(--text3) !important; }
+
+/* 附件紧凑条：一行圆角 chip */
+.np-atts { display: flex; gap: 6px; flex-wrap: wrap; }
+.np-att {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px 3px 4px;
+  background: var(--surface-2); font-size: 12px; max-width: 100%;
 }
-.att-card.tone-green { border-color: color-mix(in srgb, var(--green) 40%, var(--border)); }
-.att-card.tone-red { border-color: var(--red); }
-.att-thumb {
-  width: 44px; height: 44px; border-radius: 8px; overflow: hidden; flex: none;
-  display: flex; align-items: center; justify-content: center;
-  background: var(--surface-3); cursor: pointer; font-size: 18px; color: var(--text3);
+.np-att.tone-red { border-color: var(--red); }
+.np-att-thumb {
+  width: 22px; height: 22px; border-radius: 50%; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface-3); color: var(--text3); font-size: 12px;
 }
-.att-thumb .ant-image, .att-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.att-info { min-width: 0; flex: 1; }
-.att-name { font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.att-state { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.np-att-thumb[role="button"] { cursor: pointer; }
+.np-att-name {
+  font-weight: 600; color: var(--text); max-width: 180px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.np-att-size { color: var(--text3); font-size: 11px; }
+.np-att-op {
+  border: none; background: none; cursor: pointer; color: var(--text3);
+  font-size: 12px; padding: 2px; display: inline-flex;
+}
+.np-att-op:hover { color: var(--primary); }
+.np-att-op.danger:hover { color: var(--red); }
 .att-badge { font-size: 11px; border-radius: 999px; padding: 0 7px; line-height: 16px; white-space: nowrap; }
 .att-badge.green { color: var(--green); background: var(--green-bg); }
 .att-badge.blue { color: var(--primary); background: var(--primary-weak); }
 .att-badge.red { color: var(--red); background: var(--red-bg); }
 .att-badge.gray { color: var(--text3); background: var(--surface-3); }
-.att-size { font-size: 11px; color: var(--text3); }
 .att-link { border: none; background: none; padding: 0; font-size: 11px; color: var(--primary); cursor: pointer; }
-.att-ops { display: flex; flex-direction: column; gap: 4px; }
-.att-op { border: none; background: none; cursor: pointer; color: var(--text3); font-size: 13px; padding: 2px; }
-.att-op:hover { color: var(--primary); }
-.att-op.danger:hover { color: var(--red); }
 
-.ne-editor { flex: 1; min-height: 320px; display: flex; }
-.ne-vditor, .ne-vditor .vditor { width: 100% !important; border-color: var(--border) !important; }
+/* 底部状态条 */
+.notes-statusbar {
+  width: 100%; max-width: 900px; flex: none;
+  display: flex; align-items: center; gap: 8px;
+  padding: 0 30px 8px; font-size: 12px; color: var(--text3);
+}
+.sb-status { white-space: nowrap; }
+.sb-status.dirty { color: var(--orange); }
+.sb-sep { opacity: .6; }
+.sb-flex { flex: 1; }
+.sb-item { display: inline-flex; align-items: center; gap: 4px; }
 
-@media (max-width: 1100px) {
-  .rec-body-notes { flex-direction: column; overflow-y: auto; }
-  .notes-list { width: 100%; max-height: 220px; }
-  .ne-editor { min-height: 260px; }
+/* 编辑器：滚动由 .ne-editor 这一层接管——vditor IR 的可编辑 pre 自己当滚动容器时，
+   WebView2 不走合成器平滑滚动（每格滚轮瞬移、连续滚动合并丢增量，表现成卡顿）。
+   外层普通容器滚：编辑器跟随内容生长，工具栏 sticky 钉在滚动区顶部。 */
+.ne-editor {
+  flex: 1; min-height: 240px; padding-bottom: 12px; position: relative;
+  display: flex; flex-direction: column;
+  overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+.ne-loading {
+  position: sticky; top: 0; height: 0; z-index: 4;
+  pointer-events: none;
+}
+.ne-loading .ant-spin {
+  position: absolute; left: 50%; top: 120px; transform: translateX(-50%);
+}
+.ne-vditor {
+  /* vditor 会给这个根元素写内联 width:auto/height:auto；内联样式压过普通
+     CSS，必须 !important。另外它是 flex item 且 margin:0 auto——auto 边距
+     会取消交叉轴拉伸导致空笔记缩成内容宽，width 显式 100% 才稳。 */
+  width: 100% !important;
+  max-width: 900px; margin: 0 auto;
+  flex: 1 0 auto; display: flex; flex-direction: column;
+  border: none !important; box-shadow: none !important; background: transparent !important;
+}
+.ne-vditor .vditor {
+  width: 100% !important; border: none !important; height: auto !important;
+  flex: 1 0 auto;
+}
+.ne-vditor pre.vditor-reset {
+  height: auto !important;
+  min-height: max(340px, 100%) !important;  /* 短笔记/空笔记也撑满编辑区 */
+  overflow: visible !important;             /* 滚动交给 .ne-editor */
+}
+.ne-editor .vditor-toolbar {
+  position: sticky; top: 0; z-index: 6;
+  background: var(--card);
+}
+/* 正文图片不拉伸不溢出：小于编辑器宽度的图按原始像素显示，大图等比缩到容器宽内，不出横向滚动条 */
+.ne-vditor .vditor-reset img { max-width: 100%; height: auto; }
+
+@media (max-width: 900px) {
+  .notes-cards { grid-template-columns: 1fr; }
+  .nf-title { font-size: 17px; }
+  .notes-statusbar { max-width: none; padding: 0 16px 8px; }
 }
 
 /* 黑夜模式微调：vditor 内部工具栏跟随主题 */

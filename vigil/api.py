@@ -1708,10 +1708,21 @@ class Api:
         tag = self._q1(query, "tag").strip()
         page = _clamp_int(self._q1(query, "page", "1"), 1, 10 ** 9, 1)
         page_size = _clamp_int(self._q1(query, "page_size", "50"), 1, 200, 50)
-        items = self.storage.notes(view=view, q=q or None, tag=tag or None,
-                                   limit=page_size, offset=(page - 1) * page_size)
+        rows = self.storage.notes(view=view, q=q or None, tag=tag or None,
+                                  limit=page_size, offset=(page - 1) * page_size)
+        file_counts = self.storage.note_file_counts()
+        slim_keys = ("uid", "title", "tags", "pinned", "word_count", "device_id",
+                     "rev", "rev_at", "created_at", "updated_at")
+        # 列表只发摘要与计数，不发全量正文/附件明细（点击时详情接口按需加载），
+        # 100 篇的 payload 从 ~300KB 降到 ~20KB
+        items = []
+        for n in rows:
+            it = {k: n.get(k) for k in slim_keys}
+            it["excerpt"] = (n.get("body") or "")[:160]
+            it["file_count"] = file_counts.get(n["uid"], 0)
+            items.append(it)
         return 200, {
-            "items": [self._note_full(n) for n in items],
+            "items": items,
             "total": self.storage.count_notes(view=view, q=q or None, tag=tag or None),
             "tags": self.storage.note_tags(),
             "blob_states": self.storage.blob_state_counts(),
@@ -1827,8 +1838,7 @@ class Api:
         from . import cloud as cloud_mod
         cfg = sync_mod.settings(self.storage)
         out = {k: cfg[k] for k in ("enabled", "provider", "region", "bucket",
-                                   "prefix", "space_id", "auto_push_minutes",
-                                   "image_pull_max_mb")}
+                                   "prefix", "space_id", "image_pull_max_mb")}
         out["has_ak"] = bool(cfg.get("access_key_id"))
         out["has_sk"] = bool(cfg.get("access_key_secret"))
         out["access_key_id"] = ""
@@ -1838,13 +1848,14 @@ class Api:
 
     def _save_sync_settings(self, s_in):
         from . import sync as sync_mod
+        from . import cloud as cloud_mod
         if not isinstance(s_in, dict):
             return
         old = sync_mod.settings(self.storage)
         new = dict(old)
         if "enabled" in s_in:
             new["enabled"] = bool(s_in["enabled"])
-        if "provider" in s_in and s_in["provider"] in sync_mod.PROVIDERS:
+        if "provider" in s_in and s_in["provider"] in cloud_mod.PROVIDERS:
             new["provider"] = s_in["provider"]
         if "region" in s_in:
             new["region"] = str(s_in["region"] or "").strip()[:64]
@@ -1858,8 +1869,6 @@ class Api:
             if sp and not re.fullmatch(r"[\w\-]{1,40}", sp):
                 raise ApiError(400, "空间 ID 只能包含字母、数字、- 和 _")
             new["space_id"] = sp or "default"
-        if "auto_push_minutes" in s_in:
-            new["auto_push_minutes"] = _clamp_int(s_in["auto_push_minutes"], 1, 1440, 5)
         if "image_pull_max_mb" in s_in:
             new["image_pull_max_mb"] = _clamp_int(s_in["image_pull_max_mb"], 0, 2048, 20)
         # AK/SK：缺键不动、None 清除、非空覆盖（与邮件授权码同一套约定）

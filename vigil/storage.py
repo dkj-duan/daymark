@@ -1719,6 +1719,15 @@ class Storage:
                 args).fetchone()
         return row["n"] if row else 0
 
+    def note_file_counts(self) -> dict:
+        """各笔记的非图片附件数（列表徽标用）：一条聚合查询替代逐篇 N+1。"""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT note_uid, COUNT(*) AS n FROM attachments "
+                "WHERE deleted_at IS NULL AND kind != 'image' "
+                "GROUP BY note_uid").fetchall()
+        return {r["note_uid"]: r["n"] for r in rows}
+
     def note_tags(self, limit: int = 50) -> list:
         """笔记标签清单（带使用数），按使用数降序。"""
         with self._lock:
@@ -1822,7 +1831,8 @@ class Storage:
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM blobs WHERE refs > 0 AND upload_state IN ('local', 'error') "
-                "AND next_at <= ? ORDER BY size ASC", (now_ms(),)).fetchall()
+                "AND download_state = 'present' AND next_at <= ? ORDER BY size ASC",
+                (now_ms(),)).fetchall()
         return [dict(r) for r in rows]
 
     def set_blob_download(self, sha256: str, state: str, error: str = None):
@@ -1845,11 +1855,13 @@ class Storage:
             self._db.commit()
 
     def pending_download_blobs(self, limit: int = 10) -> list:
-        """自动补拉队列：只取 pending（图片小文件）；missing 要用户点了才进 requested。"""
+        """自动补拉队列：pending（图片小文件）+ 到了退避时间的 error（与上传队列
+        同一套自动重试语义）；missing 要用户点了才进 requested。"""
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM blobs WHERE download_state = 'pending' "
-                "ORDER BY size ASC LIMIT ?", (max(1, int(limit)),)).fetchall()
+                "SELECT * FROM blobs WHERE (download_state = 'pending' "
+                "OR (download_state = 'error' AND next_at <= ?)) "
+                "ORDER BY size ASC LIMIT ?", (now_ms(), max(1, int(limit)))).fetchall()
         return [dict(r) for r in rows]
 
     def requested_download_blobs(self, limit: int = 10) -> list:
@@ -1868,14 +1880,20 @@ class Storage:
             return cur.rowcount > 0
 
     def blob_state_counts(self) -> dict:
-        """设置页与笔记页的状态汇总：待传/待拉/已上云的数量与字节。"""
+        """设置页与笔记页的状态汇总：待传/待拉/已上云的数量与字节。
+
+        待上传 = 本机有字节、还没上云（从云端合并来的"只有元数据"的行不算，
+        它们没有字节可传，属于待拉取一侧，否则数字永远清不了零）。
+        待拉取 = 已排队等待下载的（pending/requested；missing 是视频等需手动
+        点拉取的，不算自动队列的债，在附件卡片上单独特效）。"""
         with self._lock:
             r1 = self._db.execute(
                 "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM blobs "
-                "WHERE refs > 0 AND upload_state IN ('local', 'error')").fetchone()
+                "WHERE refs > 0 AND upload_state IN ('local', 'error') "
+                "AND download_state = 'present'").fetchone()
             r2 = self._db.execute(
                 "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM blobs "
-                "WHERE download_state IN ('pending', 'missing', 'requested')").fetchone()
+                "WHERE download_state IN ('pending', 'requested')").fetchone()
             r3 = self._db.execute(
                 "SELECT COUNT(*) AS n FROM blobs WHERE upload_state = 'remote'").fetchone()
             r4 = self._db.execute("SELECT COUNT(*) AS n FROM blobs").fetchone()

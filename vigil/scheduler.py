@@ -296,13 +296,16 @@ class Scheduler:
                 self._sync_pending.discard(kind)
 
     def _check_sync(self):
-        """到点看一眼：该自动推就推；有待补拉的附件就跑下载队列。
-        快照自动推是"推自动、拉手动"——拉取只由用户触发。"""
+        """推/拉全部由用户手动触发；这里只做收尾——
+        1) 手动拉取合并进来的小图（missing）按策略补标 pending，别让它们永远躺着；
+        2) 补拉队列有活（pending / 用户点了「拉取」的 requested）就跑下载队列。"""
         try:
             from . import sync as sync_mod
-            due, _why = sync_mod.should_auto_push(self.storage)
-            if due:
-                self.submit_sync("push")
+            if self.storage.blobs_missing(limit=1):
+                cfg = sync_mod.settings(self.storage)
+                ok, _err = sync_mod.cfg_ready(cfg)
+                if ok:
+                    sync_mod.enqueue_missing_downloads(self.storage, cfg)
             if self.storage.pending_download_blobs(limit=1) \
                     or self.storage.requested_download_blobs(limit=1):
                 self.submit_sync("downloads")

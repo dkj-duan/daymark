@@ -1,18 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  App as AntApp, Alert, Button, Empty, Image, Modal, Segmented, Select,
-  Space, Tag, Tooltip,
+  App as AntApp, Alert, Button, Dropdown, Empty, Modal, Segmented, Select,
+  Space, Spin, Tag, Tooltip,
 } from 'antd';
 import {
-  CloudDownloadOutlined, CloudUploadOutlined, DeleteOutlined,
-  ExclamationCircleFilled, FileOutlined, FolderOpenOutlined, PictureOutlined,
-  PlayCircleOutlined, PlusOutlined, SyncOutlined,
+  ArrowLeftOutlined, CloudDownloadOutlined, CloseOutlined, CloudUploadOutlined,
+  DeleteOutlined, ExclamationCircleFilled, FileOutlined, FolderOpenOutlined,
+  PictureOutlined, PlayCircleOutlined, PlusOutlined, SearchOutlined, SyncOutlined,
+  TagOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { fmtTime } from '../util.js';
-import { Hi, searchSnippet } from '../search.jsx';
+import { Hi } from '../search.jsx';
 import { useFocusScroll } from '../TabSearch.jsx';
+import { debounce } from '../hooks.js';
+import { BackToTop } from '../ui.jsx';
 
 const AUTOSAVE_MS = 1500;
 const VIEWS = [
@@ -20,6 +23,7 @@ const VIEWS = [
   { value: 'today', label: '今天' },
   { value: 'recent7', label: '近7天' },
 ];
+const LIST_HASH = '#/notes';
 
 /* 附件卡片的状态文案与颜色：后端 download_state + upload_state 组合出状态机 */
 function attState(att) {
@@ -36,7 +40,7 @@ function attState(att) {
 }
 
 const KIND_ICON = {
-  image: <PictureOutlined />, video: <PlayCircleOutlined />, file: <FileOutlined />,
+  video: <PlayCircleOutlined />, file: <FileOutlined />,
 };
 /* WebView2 (Chromium) 能直接播的容器/编码有限，播不走的引导去系统播放器 */
 const PLAYABLE = (att) => /\.(mp4|m4v|webm)$/i.test(att.name || '') || att.mime === 'video/mp4' || att.mime === 'video/webm';
@@ -48,11 +52,93 @@ const fmtBytes = (n) => {
   return `${Math.max(1, Math.round(n / 1024))}KB`;
 };
 
+/* 列表卡片：memo 化，列表滚动/悬停预取不重渲染全部卡片 */
+const NoteCard = React.memo(function NoteCard({ n, hit, hl, onOpen, onHover, onLeave }) {
+  return (
+    <article
+      id={`focus-note-${n.uid}`}
+      className={`note-card${hit ? ' focus-hit' : ''}`}
+      onClick={() => onOpen(n.uid)}
+      onMouseEnter={() => onHover(n.uid)}
+      onMouseLeave={() => onLeave(n.uid)}
+    >
+      <div className="nc-title">
+        {n.pinned && <span className="nc-pin">★</span>}
+        <Hi text={n.title || '（无标题）'} q={hl} />
+      </div>
+      {n.excerpt ? (
+        <div className="nc-excerpt"><Hi text={n.excerpt} q={hl} /></div>
+      ) : null}
+      <div className="nc-foot">
+        {(n.tags || '').trim() ? (
+          <div className="nc-tags">
+            {n.tags.split(',').filter(Boolean).slice(0, 3).map((t) => (
+              <Tag key={t} className="nc-tag"><Hi text={t} q={hl} /></Tag>))}
+          </div>
+        ) : <span className="nc-tags" />}
+        <div className="nc-meta">
+          <span>{fmtTime(n.updated_at)}</span>
+          {!!n.word_count && <span>{n.word_count} 字</span>}
+          {!!n.file_count && <span title="图片 / 附件">{n.file_count} 附件</span>}
+        </div>
+      </div>
+    </article>
+  );
+});
+
+/* 云同步 chip（列表工具栏与编辑页顶栏共用）：点击出「立即上传 / 立即拉取」 */
+function SyncChip({ syncInfo, syncBusy, onRun, small = false }) {
+  if (!syncInfo) return null;
+  const on = syncInfo.enabled && syncInfo.configured;
+  const running = syncBusy != null;
+  const percent = syncInfo.progress?.status === 'running'
+    ? Math.max(0, Math.min(100, syncInfo.progress.percent || 0)) : null;
+  return (
+    <Dropdown
+      trigger={['click']}
+      menu={{
+        items: [
+          { key: 'push', icon: <CloudUploadOutlined />, disabled: !on || running,
+            label: `立即上传（待传 ${syncInfo.blob_states?.to_upload ?? 0} 个）` },
+          { key: 'pull', icon: <CloudDownloadOutlined />, disabled: !on || running,
+            label: `立即拉取（待拉 ${syncInfo.blob_states?.to_download ?? 0} 个）` },
+        ],
+        onClick: ({ key }) => onRun(key),
+      }}
+    >
+      <Tooltip title={on
+        ? `最近上传 ${syncInfo.last_push_at ? fmtTime(syncInfo.last_push_at) : '—'} · 最近拉取 ${syncInfo.last_pull_at ? fmtTime(syncInfo.last_pull_at) : '—'} · 点击上传/拉取`
+        : '到 设置 → 云同步 开启后，笔记可在多台设备间同步'}>
+        <span
+          className={`notes-sync-chip${on ? ' on clickable' : ''}${small ? ' small' : ''}`}
+          role="button"
+          aria-label="云同步操作"
+        >
+          <SyncOutlined spin={running} />
+          {running ? `同步 ${percent ?? 0}%`
+            : on ? '云同步' : '未同步'}
+          {syncInfo.blob_states?.to_upload > 0 && !running && (
+            <span className="chip-badge up" title="本机有字节、还没传上云的附件">
+              <CloudUploadOutlined /> {syncInfo.blob_states.to_upload}
+            </span>)}
+          {syncInfo.blob_states?.to_download > 0 && !running && (
+            <span className="chip-badge down" title="已排队等待下载的附件">
+              <CloudDownloadOutlined /> {syncInfo.blob_states.to_download}
+            </span>)}
+        </span>
+      </Tooltip>
+    </Dropdown>
+  );
+}
+
 /**
- * 笔记（「记录」页的第 4 个标签）：vditor 编辑 + 图片/视频附件 + 跨设备同步状态。
- * 切页守卫由 RecordsPage 持有（setGuard），日期导航在本标签隐藏（笔记不按天组织）。
+ * 笔记（独立菜单页，由 NotesPage 包装）：双页面结构——
+ *   #/notes        列表页：搜索 / 筛选 / 卡片流，点击卡片进入编辑页
+ *   #/notes/<uid>  全屏编辑页：返回 + 标题 + 附件 + 编辑器 + 状态条
+ * 编辑器滚动由 .ne-editor 外层容器接管（WebView2 下 vditor 可编辑 pre
+ * 自己滚没有合成器平滑滚动），未保存改动由导航守卫 + 卸载兜底保存保护。
  */
-export default function NotesTab({ focus = null, hl = '', setGuard, onProceed }) {
+export default function NotesTab({ openUid = null, focus = null, hl = '', themeMode = 'light', setGuard, onProceed }) {
   const { message, modal } = AntApp.useApp();
   const [items, setItems] = useState(null);
   const [tags, setTags] = useState([]);
@@ -61,16 +147,21 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
   const [current, setCurrent] = useState(null);      // 当前打开的笔记（含 attachments）
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
+  const [noteTags, setNoteTags] = useState('');      // 当前笔记的标签（逗号串，随自动保存落盘）
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(0);
-  const [ready, setReady] = useState(false);
   const [busyAtt, setBusyAtt] = useState(false);
   const [video, setVideo] = useState(null);          // 正在播放的附件
   const [syncInfo, setSyncInfo] = useState(null);    // /api/sync/status（冲突横幅）
   const [leaving, setLeaving] = useState(false);
+  const [q, setQ] = useState('');                    // 页内搜索（列表标题/正文过滤）
+  const [syncBusy, setSyncBusy] = useState(null);    // 'push' | 'pull'：手动同步进行中
+  const [edReady, setEdReady] = useState(false);     // vditor 初始化完成（决定加载遮罩）
   const editorRef = useRef(null);                    // vditor 实例
   const editorElRef = useRef(null);
+  const cardsRef = useRef(null);                     // 列表滚动容器（返回顶部用）
+  const editorScrollRef = useRef(null);              // 编辑器滚动容器（返回顶部用）
   const editorReadyRef = useRef(false);
   const switchingRef = useRef(false);                // setValue 期间忽略 input
   const timerRef = useRef(null);
@@ -78,82 +169,235 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
   const snapRef = useRef({ title: '', body: '' });
   const curUidRef = useRef(null);
   const fileInputRef = useRef(null);
+  const imgInputRef = useRef(null);
 
   const flushTimer = () => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
   };
   useEffect(() => () => flushTimer(), []);
-  useEffect(() => { snapRef.current = { title, body }; }, [title, body]);
+  useEffect(() => { snapRef.current = { title, body, tags: noteTags }; }, [title, body, noteTags]);
 
   useFocusScroll(focus, [items]);
-  const ring = !!focus && focus === `note-${current?.uid}`;
 
   /* ---------- 列表 ---------- */
 
   const loadList = useCallback(async (opts = {}) => {
     const v = opts.view ?? view;
     const t = opts.tag ?? tag;
+    const kw = opts.q ?? qRef.current;
     try {
-      const q = new URLSearchParams({ view: v, page_size: '100' });
-      if (t) q.set('tag', t);
-      const d = await api('GET', `/api/notes?${q.toString()}`);
+      const sp = new URLSearchParams({ view: v, page_size: '100' });
+      if (t) sp.set('tag', t);
+      if (kw.trim()) sp.set('q', kw.trim());
+      const d = await api('GET', `/api/notes?${sp.toString()}`);
       setItems(d.items || []);
       setTags(d.tags || []);
       return d.items || [];
     } catch (e) { message.error(e.message); return []; }
   }, [view, tag, message]);
 
+  const loadListRef = useRef(loadList);
+  useEffect(() => { loadListRef.current = loadList; }, [loadList]);
+
+  /* 页内搜索：防抖后带 q 重拉列表 */
+  const qRef = useRef('');
+  const runListSearch = useRef(debounce((term) => { loadListRef.current({ q: term }); }, 280)).current;
+  useEffect(() => () => runListSearch.cancel(), [runListSearch]);
+  const onSearch = useCallback((v) => {
+    const s = typeof v === 'string' ? v : v.target.value;
+    setQ(s);
+    qRef.current = s;
+    runListSearch(s);
+  }, [runListSearch]);
+
   const loadSyncInfo = useCallback(async () => {
     try { setSyncInfo(await api('GET', '/api/sync/status')); } catch { /* ignore */ }
   }, []);
 
+  /* 手动上传 / 拉取：触发后轮询进度，结束刷新角标与列表 */
+  const syncPollRef = useRef(null);
+  useEffect(() => () => clearInterval(syncPollRef.current), []);
+  const runSync = useCallback(async (kind) => {
+    if (syncBusy) return;
+    setSyncBusy(kind);
+    clearInterval(syncPollRef.current);
+    try {
+      const r = await api('POST', `/api/sync/${kind}`);
+      if (r.queued === false) {
+        message.info(r.message || '已有同步任务在进行');
+        setSyncBusy(null);
+        return;
+      }
+      message.success(kind === 'push' ? '已开始上传' : '已开始拉取');
+      let ticks = 0;
+      syncPollRef.current = setInterval(async () => {
+        ticks += 1;
+        try {
+          const st = await api('GET', '/api/sync/status');
+          setSyncInfo(st);
+          if (st.progress?.status !== 'running' || ticks > 150) {
+            clearInterval(syncPollRef.current);
+            setSyncBusy(null);
+            if (st.progress?.status === 'done') {
+              message.success(st.progress.message || '同步完成');
+              loadList({});
+            } else if (st.progress?.status === 'error' || st.last_error) {
+              message.error(`同步失败：${st.progress?.message || st.last_error}`);
+            }
+          }
+        } catch { /* ignore */ }
+      }, 2000);
+    } catch (e) {
+      message.error(e.message);
+      setSyncBusy(null);
+    }
+  }, [syncBusy, message, loadList]);
+
   useEffect(() => { loadList(); }, [loadList]);
   useEffect(() => { loadSyncInfo(); }, [loadSyncInfo]);
 
-  /* ---------- 打开 / 自动保存 ---------- */
+  /* ---------- 详情缓存 / 悬停预取 ---------- */
 
   const dirtyRef = useRef(false);
   useEffect(() => { dirtyRef.current = dirty; }, [dirty]);
 
-  const openNote = useCallback(async (uid) => {
-    try {
-      // 上一篇还有没落盘的改动先保存，避免点列表切走时丢内容
-      if (curUidRef.current && curUidRef.current !== uid
-          && (dirtyRef.current || timerRef.current)) {
-        await saveNowRef.current?.();
-      }
-      const d = await api('GET', `/api/notes/${uid}`);
-      const note = d.note;
+  const openSeqRef = useRef(0);
+  const noteCacheRef = useRef(new Map());   // uid -> Promise<note>：悬停预加载，点击秒开
+  const savingPromisesRef = useRef(new Map());   // uid -> 保存中的 Promise：快速切回同一篇时先等落盘
+  const MAX_NOTE_CACHE = 12;
+
+  /* 缓存里的详情承诺统一走这里：超出上限就淘汰最早的，避免长会话里无限攒详情 */
+  const notePromise = useCallback((uid) => {
+    let p = noteCacheRef.current.get(uid);
+    if (p) return p;
+    while (noteCacheRef.current.size >= MAX_NOTE_CACHE) {
+      const oldest = noteCacheRef.current.keys().next().value;
+      noteCacheRef.current.delete(oldest);
+    }
+    p = api('GET', `/api/notes/${uid}`).then((d) => d.note);
+    p.catch(() => noteCacheRef.current.delete(uid));
+    noteCacheRef.current.set(uid, p);
+    return p;
+  }, []);
+
+  /* 悬停停顿 160ms 才预取：滚动时卡片从指针下连续扫过，立即预取会变成
+     一串整篇详情请求（实测一次滚动 13 次 GET），停顿过滤掉"路过"的卡片 */
+  const hoverTimersRef = useRef(new Map());
+  const hoverPrefetch = useCallback((uid) => {
+    if (!uid || noteCacheRef.current.has(uid) || hoverTimersRef.current.has(uid)) return;
+    hoverTimersRef.current.set(uid, setTimeout(() => {
+      hoverTimersRef.current.delete(uid);
+      notePromise(uid);   // 统一走带缓存上限的入口
+    }, 160));
+  }, [notePromise]);
+  const cancelHover = useCallback((uid) => {
+    const t = hoverTimersRef.current.get(uid);
+    if (t) { clearTimeout(t); hoverTimersRef.current.delete(uid); }
+  }, []);
+  useEffect(() => () => {
+    hoverTimersRef.current.forEach((t) => clearTimeout(t));
+    hoverTimersRef.current.clear();
+  }, []);
+
+  /* ---------- 打开笔记（路由驱动）/ 卸载兜底保存 ---------- */
+
+  const onProceedRef = useRef(onProceed);
+  useEffect(() => { onProceedRef.current = onProceed; }, [onProceed]);
+
+  useEffect(() => {
+    if (!openUid) return undefined;
+    let cancelled = false;
+    openSeqRef.current += 1;
+    const seq = openSeqRef.current;
+    (async () => {
+      // 快速切回同一篇时先等在途保存落盘，避免 GET 读到保存前的旧正文
+      const inflight = savingPromisesRef.current.get(openUid);
+      if (inflight) { try { await inflight; } catch { /* 保存失败也继续读 */ } }
+      const note = await notePromise(openUid);
+      if (cancelled || seq !== openSeqRef.current) return;
       setCurrent(note);
       curUidRef.current = note.uid;
       setTitle(note.title || '');
       setBody(note.body || '');
+      setNoteTags(note.tags || '');
       setDirty(false);
       setSavedAt(0);
-      setReady(true);
-    } catch (e) { message.error(e.message); }
-  }, [message]);
+    })().catch((e) => { message.error(e.message); onProceedRef.current?.(LIST_HASH); });
+    return () => { cancelled = true; };
+  }, [openUid, notePromise, message]);
+
+  /* 离开编辑页（返回列表 / 浏览器返回 / 切别的菜单页）兜底：
+     有没落盘的改动就尽力保存——fetch keepalive 能穿过页面卸载。
+     正常返回路径先过守卫弹窗，这里是保险网，不作为主路径。 */
+  useEffect(() => {
+    if (!openUid) return undefined;
+    return () => {
+      const uid = curUidRef.current;
+      if (uid && (dirtyRef.current || timerRef.current)) {
+        const snap = { ...snapRef.current };
+        flushTimer();
+        try {
+          fetch(`/api/notes/${uid}`, {
+            method: 'PUT', keepalive: true,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(snap),
+          }).catch(() => { /* 兜底失败不打扰 */ });
+        } catch { /* ignore */ }
+      }
+    };
+  }, [openUid]);
+
+  /* 离开编辑页（回列表）时必须销毁 vditor 实例：编辑页分支卸载时 .ne-vditor
+     DOM 一起被移除，实例若还活着，再次进入时 initEditor 看到实例存在会跳过，
+     新容器绑不上任何实例——表现成"第二次打开笔记是空的" */
+  useEffect(() => {
+    if (openUid) return undefined;
+    try { editorRef.current?.destroy(); } catch { /* ignore */ }
+    editorRef.current = null;
+    editorReadyRef.current = false;
+    switchingRef.current = false;
+    lastSetRef.current = { uid: null, body: null };
+    setEdReady(false);
+    return undefined;
+  }, [openUid]);
+
+  /* ---------- 自动保存 ---------- */
+
+  const savingCountRef = useRef(0);          // 重叠的后台保存计数
+  const flushRef = useRef(null);             // 上面的 effect 在 flush 定义之前先引用它
 
   const flush = useCallback(async (uid, snapshot) => {
     if (!uid) return false;
     flushTimer();
+    savingCountRef.current += 1;
     setSaving(true);
     let ok = false;
-    try {
-      const r = await api('PUT', `/api/notes/${uid}`, snapshot);
-      setCurrent((old) => (old && old.uid === uid ? { ...old, ...r.note } : old));
-      setDirty(false);
-      setSavedAt(Date.now());
-      ok = true;
-      loadList({});
-    } catch (e) { message.error(`保存失败：${e.message}`); }
-    setSaving(false);
+    const run = (async () => {
+      try {
+        const r = await api('PUT', `/api/notes/${uid}`, snapshot);
+        noteCacheRef.current?.delete(uid);   // 缓存的详情已过期
+        setCurrent((old) => (old && old.uid === uid ? { ...old, ...r.note } : old));
+        // 就地把这一篇合并进列表（标题/摘要/字数/附件数都随 r.note 更新），不整表重拉
+        setItems((old) => (old ? old.map((n) => (n.uid === uid ? { ...n, ...r.note } : n)) : old));
+        if (curUidRef.current === uid) {
+          setDirty(false);
+          setSavedAt(Date.now());
+        }
+        ok = true;
+      } catch (e) { message.error(`保存失败：${e.message}`); }
+    })();
+    savingPromisesRef.current.set(uid, run);
+    try { await run; } finally {
+      savingPromisesRef.current.delete(uid);
+      savingCountRef.current -= 1;
+      setSaving(savingCountRef.current > 0);
+    }
     return ok;
-  }, [message, loadList]);
+  }, [message]);
 
   const saveNow = useCallback(() => flush(curUidRef.current, snapRef.current), [flush]);
   const saveNowRef = useRef(saveNow);
-  useEffect(() => { saveNowRef.current = saveNow; }, [saveNow]);
+  useEffect(() => { saveNowRef.current = saveNow; flushRef.current = flush; }, [saveNow, flush]);
 
   const scheduleSave = useCallback(() => {
     flushTimer();
@@ -163,31 +407,70 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
     }, AUTOSAVE_MS);
   }, [flush]);
 
-  /* 切标签/切页守卫：有未保存改动时先问 */
+  /* ---------- 返回列表 / 导航守卫 ---------- */
+
+  const closeEditor = useCallback(() => {
+    if (dirty || timerRef.current) {
+      targetRef.current = LIST_HASH;
+      setLeaving(true);
+      return;
+    }
+    onProceedRef.current?.(LIST_HASH);
+  }, [dirty]);
+
+  /* 切页守卫：有未保存改动时先问；guard 的 target 是目标 hash 字符串 */
+  const bypassRef = useRef(false);
   useEffect(() => {
     setGuard?.((target) => {
+      if (bypassRef.current) return true;
       if (!dirty && !timerRef.current) return true;
+      if (!openUid) return true;
       targetRef.current = target;
       setLeaving(true);
       return false;
     });
     return () => setGuard?.(null);
-  }, [dirty, setGuard]);
+  }, [dirty, openUid, setGuard]);
 
   const leave = async (save) => {
     const target = targetRef.current;
     targetRef.current = null;
     setLeaving(false);
     if (!target) return;
-    if (save) {
-      const ok = await saveNow();
-      if (!ok) return;
-    } else {
-      flushTimer();
-      setDirty(false);
+    /* 保存/放弃都会把 dirty 压下去，但 effect 重挂前守卫闭包还是旧值，
+       先挂 bypass 再回放导航，避免刚确认完又弹一次 */
+    bypassRef.current = true;
+    try {
+      if (save) {
+        const ok = await saveNow();
+        if (!ok) return;
+      } else {
+        flushTimer();
+        setDirty(false);
+      }
+      onProceed?.(target);
+    } finally {
+      bypassRef.current = false;
     }
-    onProceed?.(target);
   };
+
+  /* Esc 返回列表（编辑页内） */
+  useEffect(() => {
+    if (!openUid) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !video && !leaving) closeEditor();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [openUid, video, leaving, closeEditor]);
+
+  /* 标签增删：走同一条自动保存管道（快照里带 tags，PUT 全量落盘） */
+  const onTagsChange = useCallback((arr) => {
+    const s = (arr || []).map((t) => String(t).trim()).filter(Boolean).join(',');
+    setNoteTags(s);
+    setDirty(true);
+    scheduleSave();
+  }, [scheduleSave]);
 
   /* ---------- vditor 编辑器 ---------- */
 
@@ -205,24 +488,28 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
         await import('vditor/dist/index.css');
       } catch { Vditor = null; }
       if (!Vditor || !editorElRef.current || editorRef.current) return;
-      const dark = document.documentElement.dataset.theme === 'dark';
+      const dark = themeMode === 'dark';
       const inst = new Vditor(editorElRef.current, {
         lang: 'zh_CN',
         mode: 'ir',
-        height: '100%',
+        height: 'auto',   // 跟随内容生长，滚动交给外层 .ne-editor（合成器平滑滚动）
         cache: { enable: false },
         cdn: '/static/vditor',
         theme: dark ? 'dark' : 'classic',
         preview: { theme: { current: dark ? 'dark' : 'light', path: '/static/vditor/dist/css/content-theme' } },
         value: bodyRef.current || '',
-        placeholder: '记下点什么…支持 Markdown，可直接粘贴/拖入图片和视频',
+        placeholder: '记下点什么…支持 Markdown，可直接粘贴/拖入图片',
         toolbar: [
           'headings', 'bold', 'italic', 'strike', '|',
           'list', 'ordered-list', 'check', '|',
           'quote', 'inline-code', 'code', 'link', 'table', '|',
-          'undo', 'redo', '|', 'fullscreen',
+          'undo', 'redo', '|',
+          'fullscreen',
         ],
-        after: () => { editorReadyRef.current = true; },
+        after: () => {
+          editorReadyRef.current = true;
+          setEdReady(true);
+        },
         input: (value) => {
           if (switchingRef.current) return;
           setBody(value);
@@ -230,7 +517,7 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
           scheduleSave();
         },
         upload: {
-          accept: 'image/*,video/*,.mkv,.avi,.flv,.rmvb,.mov',
+          accept: 'image/*',
           multiple: true,
           handler: (files) => {
             filesHandlerRef.current?.(Object.values(files || {}));
@@ -242,21 +529,32 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
     } finally {
       initEditor.busy = false;
     }
-  }, [scheduleSave]);
+  }, [scheduleSave, themeMode]);
 
-  /* 挂载时试一次；选中笔记后编辑区元素出现，再试一次（未初始化才真正执行） */
+  /* 编辑页挂载且选中笔记后初始化（列表页没有编辑器元素，先跳过） */
   useEffect(() => { initEditor(); }, [initEditor]);
   useEffect(() => {
-    if (current) initEditor();
-  }, [current, initEditor]);
+    if (openUid && current) initEditor();
+  }, [openUid, current, initEditor]);
   /* 组件卸载（切到别的标签）时销毁实例，回来后能重新初始化 */
   useEffect(() => () => {
     try { editorRef.current?.destroy(); } catch { /* ignore */ }
     editorRef.current = null;
     editorReadyRef.current = false;
+    setEdReady(false);
   }, []);
 
-  /* 切换笔记时把正文灌进编辑器（编辑器就绪前先短暂等待） */
+  /* 主题切换时编辑器跟随（初始化后 vditor 不会自动跟随） */
+  useEffect(() => {
+    const dark = themeMode === 'dark';
+    try {
+      editorRef.current?.setTheme?.(dark ? 'dark' : 'classic', dark ? 'dark' : 'light');
+    } catch { /* ignore */ }
+  }, [themeMode]);
+
+  /* 换笔记时把正文灌进编辑器（编辑器就绪前先短暂等待）；
+     同 uid 同正文就跳过——避免重复整篇重解析 */
+  const lastSetRef = useRef({ uid: null, body: null });
   useEffect(() => {
     if (!current?.uid) return undefined;
     let cancelled = false;
@@ -264,9 +562,13 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
       if (cancelled) return;
       const inst = editorRef.current;
       if (inst && editorReadyRef.current) {
-        switchingRef.current = true;
-        inst.setValue(bodyRef.current || '');
-        requestAnimationFrame(() => { switchingRef.current = false; });
+        const bodyNow = bodyRef.current || '';
+        if (lastSetRef.current.uid !== current.uid || lastSetRef.current.body !== bodyNow) {
+          lastSetRef.current = { uid: current.uid, body: bodyNow };
+          switchingRef.current = true;
+          inst.setValue(bodyNow);
+          requestAnimationFrame(() => { switchingRef.current = false; });
+        }
       } else if (n < 25) {
         setTimeout(() => trySet(n + 1), 120);
       }
@@ -309,20 +611,31 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
     return data.attachment;
   }, [message]);
 
+  /* 图片是正文的一部分（md 原生嵌入），视频/其他文件才是附件 */
+  const isImageFile = (f) => (f.type || '').startsWith('image/')
+    || /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(f.name || '');
+
   const handleFiles = useCallback(async (files) => {
     if (!files?.length) return;
+    const imgs = files.filter(isImageFile);
+    const rest = files.filter((f) => !isImageFile(f));
     setBusyAtt(true);
-    const done = [];
-    for (const f of files) {
-      try { done.push(await uploadFile(f)); } catch (e) { message.error(`${f.name}：${e.message}`); }
+    const doneImgs = [];
+    const doneAtts = [];
+    for (const f of imgs) {
+      try { doneImgs.push(await uploadFile(f)); } catch (e) { message.error(`${f.name}：${e.message}`); }
+    }
+    for (const f of rest) {
+      try { doneAtts.push(await uploadFile(f)); } catch (e) { message.error(`${f.name}：${e.message}`); }
     }
     setBusyAtt(false);
-    if (done.length) {
+    if (doneImgs.length || doneAtts.length) {
       await refreshCurrent();
       loadList({});
-      done.forEach(insertMarkdownFor);
-      message.success(`已添加 ${done.length} 个附件`);
     }
+    doneImgs.forEach(insertMarkdownFor);
+    if (doneImgs.length) message.success(`已插入 ${doneImgs.length} 张图片`);
+    if (doneAtts.length) message.success(`已添加 ${doneAtts.length} 个附件`);
   }, [uploadFile, refreshCurrent, loadList, insertMarkdownFor, message]);
   useEffect(() => { filesHandlerRef.current = handleFiles; }, [handleFiles]);
 
@@ -376,9 +689,9 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
   const createNote = async () => {
     try {
       const r = await api('POST', '/api/notes', { title: '', body: '' });
-      await loadList({});
-      openNote(r.note.uid);
-      setTimeout(() => editorRef.current?.focus?.(), 200);
+      loadList({});
+      onProceedRef.current?.(`#/notes/${r.note.uid}`);
+      setTimeout(() => editorRef.current?.focus?.(), 800);
     } catch (e) { message.error(e.message); }
   };
 
@@ -392,9 +705,11 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
       onOk: async () => {
         try {
           await api('DELETE', `/api/notes/${current.uid}`);
+          noteCacheRef.current.delete(current.uid);
           flushTimer();
           setCurrent(null); curUidRef.current = null;
-          setTitle(''); setBody(''); setDirty(false);
+          setTitle(''); setBody(''); setNoteTags(''); setDirty(false);
+          onProceedRef.current?.(LIST_HASH);
           loadList({});
           loadSyncInfo();
           message.success('已删除');
@@ -411,219 +726,245 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
       await api('POST', `/api/notes/${uid}/revisions/${rid}/restore`);
       message.success('已恢复旧版本');
       loadSyncInfo();
-      if (curUidRef.current === uid) openNote(uid);
+      onProceedRef.current?.(`#/notes/${uid}`);
     } catch (e) { message.error(e.message); }
   };
 
-  const filtered = items || [];
-  const listHl = hl;
+  /* ---------- 派生 ---------- */
 
-  const openFromFocus = useCallback(() => {
-    if (!focus || !items?.length) return;
-    const uid = String(focus).startsWith('note-') ? String(focus).slice(5) : null;
-    if (uid && items.some((n) => n.uid === uid)) openNote(uid);
-  }, [focus, items, openNote]);
-  useEffect(() => { openFromFocus(); }, [openFromFocus]);
+  const listHl = hl || q.trim();
+  const loadingNote = !!openUid && (!current || current.uid !== openUid || !edReady);
+  /* 附件区：视频/文件全显；图片是正文的一部分默认不显示——
+     但字节没到位（云端仅存/排队/失败）或历史遗留没被正文引用的照显，留拉取入口 */
+  const visibleAtts = (current?.attachments || []).filter((a) => {
+    if (a.kind !== 'image') return true;
+    if (!(a.url && body.includes(a.url))) return true;
+    return a.download_state !== 'present';
+  });
+  const liveCount = body.replace(/\s/g, '').length;
+  const imgCount = (current?.attachments || []).filter((a) => a.kind === 'image').length;
+  const fileAttCount = (current?.attachments || []).filter((a) => a.kind !== 'image').length;
 
   const status = saving ? '保存中…'
     : dirty ? '有改动未保存'
       : savedAt ? `已保存 ${dayjs(savedAt).format('HH:mm:ss')}`
         : current ? '已保存' : '';
 
-  return (
-    <div className="notes-page">
-      <div className="fit-none notes-bar">
-        <Space size={8} wrap>
-          <Button type="primary" size="small" icon={<PlusOutlined />} onClick={createNote}>
-            新建笔记
-          </Button>
+  /* ================= 列表页 ================= */
+  if (!openUid) {
+    return (
+      <div className="notes-home">
+        <div className="fit-none notes-top">
+          <span className="notes-top-name">笔记</span>
+          <div className="notes-search">
+            <SearchOutlined className="ns-ico" />
+            <input
+              value={q}
+              onChange={onSearch}
+              placeholder="搜标题或正文…"
+              aria-label="搜索笔记"
+            />
+            {q && (
+              <button type="button" className="ns-clear" aria-label="清空搜索"
+                      onClick={() => onSearch('')}>
+                <CloseOutlined />
+              </button>
+            )}
+          </div>
+          <div className="notes-top-r">
+            <SyncChip syncInfo={syncInfo} syncBusy={syncBusy} onRun={runSync} />
+            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={createNote}>
+              新建
+            </Button>
+          </div>
+        </div>
+
+        {conflicts.length > 0 && (
+          <Alert
+            className="fit-none notes-conflict"
+            type="warning" showIcon icon={<ExclamationCircleFilled />}
+            message={`同步检测到 ${conflicts.length} 处并发修改，已保留本机旧版本`}
+            description={conflicts.map((c) => (
+              <div key={c.uid} className="conflict-row">
+                <span className="conflict-title">{c.title}</span>
+                <Space size={6}>
+                  <Button size="small" onClick={() => onProceed?.(`#/notes/${c.uid}`)}>打开</Button>
+                  <Button size="small" type="primary" onClick={() => dismissConflict(c.uid, c.revision_id)}>
+                    恢复本机版
+                  </Button>
+                </Space>
+              </div>
+            ))}
+            closable onClose={() => setSyncInfo((s) => ({ ...s, conflicts: [] }))}
+          />
+        )}
+
+        <div className="ns-filters">
           <Segmented size="small" options={VIEWS} value={view}
             onChange={(v) => setView(v)} />
           <Select
-            size="small" allowClear placeholder="标签" style={{ minWidth: 110 }}
+            size="small" allowClear placeholder="标签" style={{ minWidth: 120 }}
             value={tag} onChange={(v) => setTag(v || null)}
             options={tags.map((t) => ({ value: t.tag, label: `${t.tag} (${t.count})` }))}
           />
-        </Space>
-        <div className="notes-bar-r">
-          {syncInfo && (
-            <Tooltip title={syncInfo.configured
-              ? `最近上传 ${syncInfo.last_push_at ? fmtTime(syncInfo.last_push_at) : '—'} · 最近拉取 ${syncInfo.last_pull_at ? fmtTime(syncInfo.last_pull_at) : '—'}`
-              : '到 设置 → 数据与隐私 开启云同步后，笔记可在多台设备间同步'}>
-              <span className={`notes-sync-chip${syncInfo.enabled && syncInfo.configured ? ' on' : ''}`}>
-                <SyncOutlined /> {syncInfo.enabled && syncInfo.configured ? '云同步' : '未同步'}
-                {syncInfo.blob_states?.to_upload > 0 && (
-                  <span className="chip-badge up" title="待上传附件">
-                    <CloudUploadOutlined /> {syncInfo.blob_states.to_upload}
-                  </span>)}
-                {syncInfo.blob_states?.to_download > 0 && (
-                  <span className="chip-badge down" title="待下载附件">
-                    <CloudDownloadOutlined /> {syncInfo.blob_states.to_download}
-                  </span>)}
-              </span>
-            </Tooltip>
+        </div>
+
+        <div className="notes-cards" ref={cardsRef}>
+          {!items && <div className="notes-loading">加载中…</div>}
+          {items && items.length === 0 && (
+            <div className="notes-empty">
+              <Empty description={tag || q.trim() ? '没有匹配的笔记' : '还没有笔记，点右上角「新建」开始'} />
+            </div>
           )}
+          {items && items.map((n) => (
+            <NoteCard key={n.uid} n={n}
+              hit={focus === `note-${n.uid}`}
+              hl={listHl}
+              onOpen={(uid) => onProceed?.(`#/notes/${uid}`)}
+              onHover={hoverPrefetch} onLeave={cancelHover}
+            />
+          ))}
+        </div>
+
+        <input
+          ref={imgInputRef} type="file" multiple hidden
+          accept="image/*"
+          onChange={onPickFiles}
+        />
+        <input
+          ref={fileInputRef} type="file" multiple hidden
+          accept="video/*,.mkv,.avi,.flv,.mov"
+          onChange={onPickFiles}
+        />
+
+        <BackToTop containerRef={cardsRef} />
+      </div>
+    );
+  }
+
+  /* ================= 全屏编辑页 ================= */
+  return (
+    <div className={`notes-full${focus === `note-${openUid}` ? ' focus-hit' : ''}`}>
+      <div className="fit-none nf-top">
+        <Tooltip title="返回列表（Esc）">
+          <Button type="text" size="small" aria-label="返回笔记列表"
+                  icon={<ArrowLeftOutlined />} onClick={closeEditor} />
+        </Tooltip>
+        <input
+          className="nf-title"
+          placeholder="无标题"
+          value={title}
+          maxLength={200}
+          onChange={(e) => { setTitle(e.target.value); setDirty(true); scheduleSave(); }}
+          onBlur={() => { if (dirty) saveNow(); }}
+        />
+        <div className="nf-ops">
+          <Tooltip title="插入图片到正文（也可直接粘贴或拖进编辑区）">
+            <Button type="text" size="small" icon={<PictureOutlined />} loading={busyAtt}
+                    onClick={() => imgInputRef.current?.click()} />
+          </Tooltip>
+          <Tooltip title="上传视频 / 文件附件">
+            <Button type="text" size="small" icon={<FolderOpenOutlined />} loading={busyAtt}
+                    onClick={pickViaNative} />
+          </Tooltip>
+          <SyncChip small syncInfo={syncInfo} syncBusy={syncBusy} onRun={runSync} />
+          <Tooltip title="删除这篇笔记">
+            <Button type="text" size="small" danger icon={<DeleteOutlined />} onClick={doDelete} />
+          </Tooltip>
         </div>
       </div>
 
-      {conflicts.length > 0 && (
-        <Alert
-          className="notes-conflict"
-          type="warning" showIcon icon={<ExclamationCircleFilled />}
-          message={`同步检测到 ${conflicts.length} 处并发修改，已保留本机旧版本`}
-          description={conflicts.map((c) => (
-            <div key={c.uid} className="conflict-row">
-              <span className="conflict-title">{c.title}</span>
-              <Space size={6}>
-                <Button size="small" onClick={() => openNote(c.uid)}>打开</Button>
-                <Button size="small" type="primary" onClick={() => dismissConflict(c.uid, c.revision_id)}>
-                  恢复本机版
-                </Button>
-              </Space>
-            </div>
-          ))}
-          closable onClose={() => setSyncInfo((s) => ({ ...s, conflicts: [] }))}
+      {/* 标签行：tags 模式 Select，可选已有标签也可输入新标签，随自动保存落盘 */}
+      <div className="nf-tags-row">
+        <TagOutlined className="nft-ico" />
+        <Select
+          mode="tags" size="small"
+          placeholder="添加标签，回车确认"
+          value={noteTags ? noteTags.split(',').map((t) => t.trim()).filter(Boolean) : []}
+          onChange={onTagsChange}
+          options={(tags || []).map((t) => ({ value: t.tag, label: t.tag }))}
+          className="nf-tags"
+          tokenSeparators={[',']}
+          aria-label="笔记标签"
         />
+      </div>
+
+      {visibleAtts.length > 0 && (
+        <div className="fit-none np-atts">
+          {visibleAtts.map((att) => {
+            const st = attState(att);
+            const present = att.download_state === 'present';
+            const playable = att.kind === 'video' && PLAYABLE(att);
+            return (
+              <div key={att.id} className={`np-att tone-${st.tone}`}>
+                <span
+                  className="np-att-thumb"
+                  onClick={() => {
+                    if (!present) { doFetchAtt(att); return; }
+                    if (playable) setVideo(att);
+                  }}
+                  role={present && playable ? 'button' : undefined}
+                >
+                  {present ? KIND_ICON[att.kind] || <FileOutlined /> : <CloudDownloadOutlined />}
+                </span>
+                <span className="np-att-name" title={att.name}>{att.name || '附件'}</span>
+                <span className={`att-badge ${st.tone}`}>{st.text}</span>
+                {att.size ? <span className="np-att-size">{fmtBytes(att.size)}</span> : null}
+                {present && att.kind === 'video' && !playable && (
+                  <button
+                    type="button" className="att-link" title="WebView2 播不了这个格式"
+                    onClick={() => {
+                      const bridge = window.pywebview?.api;
+                      if (bridge?.open_note_file) bridge.open_note_file(att.sha256);
+                      else window.open(`${att.url}?download=1&name=${encodeURIComponent(att.name || '')}`);
+                    }}
+                  >系统播放器</button>
+                )}
+                {st.action === 'fetch' && (
+                  <Tooltip title={att.download_state === 'error' ? '重试拉取' : '从云端拉取到本机'}>
+                    <button type="button" className="np-att-op" onClick={() => doFetchAtt(att)}>
+                      <CloudDownloadOutlined />
+                    </button>
+                  </Tooltip>)}
+                <Tooltip title="移除附件">
+                  <button type="button" className="np-att-op danger" onClick={() => doDelAtt(att)}>
+                    <DeleteOutlined />
+                  </button>
+                </Tooltip>
+              </div>
+            );
+          })}
+        </div>
       )}
 
-      <div className="rec-body-notes">
-        <div className="notes-list">
-          {!items && <div className="notes-loading">加载中…</div>}
-          {items && filtered.length === 0 && (
-            <div className="notes-empty">
-              <Empty description={tag ? '这个标签下还没有笔记' : '还没有笔记，点「新建笔记」开始'} />
-            </div>
-          )}
-          {filtered.map((n) => (
-            <button
-              type="button"
-              key={n.uid}
-              className={`note-item${current?.uid === n.uid ? ' active' : ''}${focus === `note-${n.uid}` ? ' focus-hit' : ''}`}
-              onClick={() => openNote(n.uid)}
-            >
-              <div className="ni-title">
-                {n.pinned && <span className="ni-pin">★</span>}
-                <Hi text={n.title || '（无标题）'} q={listHl} />
-              </div>
-              <div className="ni-sub">
-                <Hi text={searchSnippet(n.body, listHl, 60) || '（空）'} q={listHl} />
-              </div>
-              <div className="ni-meta">
-                <span>{dayjs(n.updated_at).format('MM-DD HH:mm')}</span>
-                <span>{n.word_count} 字</span>
-                {(n.attachments || []).length > 0 && (
-                  <span className="ni-att">
-                    <PictureOutlined /> {(n.attachments || []).length}
-                  </span>)}
-                {n.tags && n.tags.split(',').filter(Boolean).slice(0, 2).map((t) => (
-                  <Tag key={t} className="ni-tag"><Hi text={t} q={listHl} /></Tag>))}
-              </div>
-            </button>
-          ))}
-        </div>
+      <div className="ne-editor" ref={editorScrollRef}>
+        {loadingNote && (
+          <div className="ne-loading" aria-label="正在加载笔记">
+            <Spin size="large" />
+          </div>
+        )}
+        <div ref={editorElRef} className="ne-vditor" />
+      </div>
 
-        <div className={`notes-editor${ring ? ' focus-hit' : ''}`}>
-          {!current && (
-            <div className="notes-editor-empty">
-              <Empty description="从左侧选择一篇笔记，或新建一篇" />
-            </div>
-          )}
-          {current && (
-            <>
-              <div className="ne-head">
-                <input
-                  className="ne-title"
-                  placeholder="笔记标题"
-                  value={title}
-                  maxLength={200}
-                  onChange={(e) => { setTitle(e.target.value); setDirty(true); scheduleSave(); }}
-                  onBlur={() => { if (dirty) saveNow(); }}
-                />
-                <div className="ne-head-r">
-                  <span className={`ne-status${dirty ? ' dirty' : ''}`}>{status}</span>
-                  <Tooltip title="插入图片 / 视频（也可直接粘贴或拖进来）">
-                    <Button size="small" icon={<FolderOpenOutlined />} loading={busyAtt}
-                            onClick={pickViaNative}>附件</Button>
-                  </Tooltip>
-                  <Tooltip title="删除这篇笔记">
-                    <Button size="small" danger icon={<DeleteOutlined />} onClick={doDelete} />
-                  </Tooltip>
-                </div>
-              </div>
-              {(current.attachments || []).length > 0 && (
-                <div className="ne-atts">
-                  {current.attachments.map((att) => {
-                    const st = attState(att);
-                    const present = att.download_state === 'present';
-                    const isImg = att.kind === 'image';
-                    const playable = att.kind === 'video' && PLAYABLE(att);
-                    return (
-                      <div key={att.id} className={`att-card tone-${st.tone}`}>
-                        <div
-                          className="att-thumb"
-                          onClick={() => {
-                            if (!present) { doFetchAtt(att); return; }
-                            if (isImg) return;      // Image 组件自己预览
-                            if (playable) setVideo(att);
-                          }}
-                          role={present && (isImg || playable) ? 'button' : undefined}
-                        >
-                          {present && isImg ? (
-                            <Image
-                              src={`${att.url}?name=${encodeURIComponent(att.name || '')}`}
-                              alt={att.name} preview={{ mask: '预览' }} />
-                          ) : (
-                            <span className="att-ico">
-                              {present ? KIND_ICON[att.kind] || <FileOutlined /> : <CloudDownloadOutlined />}
-                            </span>
-                          )}
-                        </div>
-                        <div className="att-info">
-                          <div className="att-name" title={att.name}>{att.name || '附件'}</div>
-                          <div className="att-state">
-                            <span className={`att-badge ${st.tone}`}>{st.text}</span>
-                            {att.size ? <span className="att-size">{fmtBytes(att.size)}</span> : null}
-                            {present && att.kind === 'video' && !playable && (
-                              <button
-                                type="button" className="att-link" title="WebView2 播不了这个格式"
-                                onClick={() => {
-                                  const bridge = window.pywebview?.api;
-                                  if (bridge?.open_note_file) bridge.open_note_file(att.sha256);
-                                  else window.open(`${att.url}?download=1&name=${encodeURIComponent(att.name || '')}`);
-                                }}
-                              >系统播放器打开</button>
-                            )}
-                          </div>
-                        </div>
-                        <div className="att-ops">
-                          {st.action === 'fetch' && (
-                            <Tooltip title={att.download_state === 'error' ? '重试拉取' : '从云端拉取到本机'}>
-                              <button type="button" className="att-op" onClick={() => doFetchAtt(att)}>
-                                <CloudDownloadOutlined />
-                              </button>
-                            </Tooltip>)}
-                          <Tooltip title="移除附件">
-                            <button type="button" className="att-op danger" onClick={() => doDelAtt(att)}>
-                              <DeleteOutlined />
-                            </button>
-                          </Tooltip>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              <div className="ne-editor">
-                <div ref={editorElRef} className="ne-vditor" />
-              </div>
-            </>
-          )}
-        </div>
+      <div className="notes-statusbar">
+        <span className={`sb-status${dirty ? ' dirty' : ''}`}>{status}</span>
+        <span className="sb-sep">·</span>
+        <span>{liveCount} 字</span>
+        <span className="sb-flex" />
+        {imgCount > 0 && (
+          <span className="sb-item" title="正文图片"><PictureOutlined /> {imgCount}</span>)}
+        {fileAttCount > 0 && (
+          <span className="sb-item" title="附件"><FolderOpenOutlined /> {fileAttCount}</span>)}
       </div>
 
       <input
+        ref={imgInputRef} type="file" multiple hidden
+        accept="image/*"
+        onChange={onPickFiles}
+      />
+      <input
         ref={fileInputRef} type="file" multiple hidden
-        accept="image/*,video/*,.mkv,.avi,.flv,.mov"
+        accept="video/*,.mkv,.avi,.flv,.mov"
         onChange={onPickFiles}
       />
 
@@ -651,6 +992,8 @@ export default function NotesTab({ focus = null, hl = '', setGuard, onProceed })
       >
         <p style={{ margin: 0, color: 'var(--text2)' }}>正文还没落盘，先保存再切走吗？</p>
       </Modal>
+
+      <BackToTop containerRef={editorScrollRef} />
     </div>
   );
 }

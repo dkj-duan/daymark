@@ -41,7 +41,6 @@ DEFAULT_SYNC = {
     "bucket": "",
     "prefix": "daymark",
     "space_id": "default",
-    "auto_push_minutes": 5,           # 有改动且距上次 ≥N 分钟自动推快照
     "image_pull_max_mb": 20,          # ≤该大小的图片拉取时自动补；视频/大图手动
 }
 
@@ -55,10 +54,6 @@ def settings(storage) -> dict:
     if not isinstance(raw, dict):
         raw = {}
     out = {**DEFAULT_SYNC, **{k: v for k, v in raw.items() if v is not None}}
-    try:
-        out["auto_push_minutes"] = max(1, min(1440, int(out["auto_push_minutes"])))
-    except (TypeError, ValueError):
-        out["auto_push_minutes"] = 5
     try:
         out["image_pull_max_mb"] = max(0, min(2048, int(out["image_pull_max_mb"])))
     except (TypeError, ValueError):
@@ -260,6 +255,8 @@ def apply_merge(storage, plan: dict) -> tuple:
     return n, infos
 
 
+# ---------- 推 / 拉 ----------
+
 def is_dirty(storage) -> bool:
     """本机是否有没推上去的改动（笔记行或待上传附件）。"""
     last = int(storage.get_sync_state("last_push_at") or 0)
@@ -271,25 +268,6 @@ def is_dirty(storage) -> bool:
             "AND refs > 0").fetchone()
     return r1["n"] > 0 or r2["n"] > 0
 
-
-def should_auto_push(storage) -> tuple:
-    """调度器用：现在是否应该自动推。(是否, 原因)"""
-    cfg = settings(storage)
-    if not cfg.get("enabled"):
-        return False, "云同步未启用"
-    ok, err = cfg_ready(cfg)
-    if not ok:
-        return False, err
-    if not is_dirty(storage):
-        return False, "没有改动"
-    last = int(storage.get_sync_state("last_push_at") or 0)
-    wait = int(cfg["auto_push_minutes"]) * 60_000
-    if last and now_ms() - last < wait:
-        return False, "距上次推送还不久"
-    return True, ""
-
-
-# ---------- 推 / 拉 ----------
 
 def run_push(storage, client, cfg: dict) -> dict:
     set_progress(kind="push", phase="snapshot", percent=5)
@@ -364,11 +342,12 @@ def run_pull(storage, client, cfg: dict) -> dict:
 def enqueue_missing_downloads(storage, cfg: dict):
     """合并后决定自动补拉清单：小图 pending（队列自动拉），视频/大图保持 missing
     等用户点（外网下行 ≈0.5 元/GB，视频是大头，绝不自动拉）。"""
+    limit = int(cfg.get("image_pull_max_mb", 20)) * 1024 * 1024
     for b in storage.blobs_missing():
         from . import notes as notes_mod
-        if b["size"] and b["size"] <= int(cfg.get("image_pull_max_mb", 20)) * 1024 * 1024:
-            from .notes import queue_policy_for
-            if queue_policy_for(storage, b["sha256"], b["size"]) == "pending":
+        if b["size"] and b["size"] <= limit:
+            if notes_mod.queue_policy_for(storage, b["sha256"], b["size"],
+                                          limit_bytes=limit) == "pending":
                 storage.set_blob_download(b["sha256"], "pending")
 
 
@@ -418,6 +397,10 @@ def process_upload_queue(storage, client, cfg: dict) -> dict:
             failed += 1
             log.warning("附件上传失败 %s：%s", b["sha256"][:12], e)
         done = base + (b["size"] or 0)
+    # 队列跑完必须落「完成」态：进度回调最后一跳常停在 99%，不写 done 前端会一直转
+    set_progress(kind="upload", status="done", phase="done", percent=100,
+                 bytes_done=total, bytes_total=max(total, 1),
+                 message=f"上传完成 {uploaded} 个" + (f"，失败 {failed} 个" if failed else ""))
     return {"uploaded": uploaded, "upload_failed": failed}
 
 
@@ -475,6 +458,9 @@ def process_download_queue(storage, client, cfg: dict) -> dict:
             except OSError:
                 pass
         done = base + (b["size"] or 0)
+    set_progress(kind="download", status="done", phase="done", percent=100,
+                 bytes_done=total, bytes_total=max(total, 1),
+                 message=f"补拉完成 {fetched} 个" + (f"，失败 {failed} 个" if failed else ""))
     return {"downloaded": fetched, "download_failed": failed}
 
 

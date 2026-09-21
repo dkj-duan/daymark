@@ -103,32 +103,9 @@ class AttachmentQueueTest(unittest.TestCase):
         self.assertEqual(res.get("uploaded", 0), 0)
         self.assertEqual(self.s.get_blob(blob["sha256"])["upload_state"], "local")
 
-    def test_move_data_dir_copies_notes(self):
-        """换数据目录必须把 notes/ 等子目录带上（老逻辑只迁 DB 是坑）。"""
-        import json
-        import urllib.request
-        n, blob = self._note_with_file(b"keep-me")
-        # 直接调 Api（不发 HTTP）
-        from vigil.api import Api
-        from vigil.notify import Notifier
-        from vigil.scheduler import Scheduler
-        import threading
-        notifier = Notifier(self.s)
-        sched = Scheduler(self.s, notifier, threading.Event())
-        api = Api(self.s, sched, notifier)
-        target = os.path.join(self.d, "moved")
-        os.makedirs(target)
-        req = urllib.request.Request("http://x/api/data-dir/move", method="POST",
-                                     data=json.dumps({"target": target}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        # data-dir/move 会校验 monitor 数；直接调内部更直接
-        status, d = api.move_data_dir(None, {}, {"target": target})
-        self.assertEqual(status, 200)
-        self.assertGreaterEqual(d["copied"].get("notes", 0), 1)
-        self.assertTrue(os.path.isfile(os.path.join(
-            target, "notes", "files", blob["sha256"][:2], blob["sha256"][2:4],
-            os.path.basename(blob["rel_path"]))))
-        sched.stop()
+    # 注意：不要在这里加 move_data_dir 的测试——那个接口会把目标目录写进
+    # %APPDATA%/vigil/data_location.txt 全局标记，跑一次测试就会把用户
+    # 桌面端的下次启动数据目录改写成测试临时目录。
 
 
 if __name__ == "__main__":

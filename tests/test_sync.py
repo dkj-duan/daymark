@@ -14,9 +14,9 @@ from tests.fixture_cloud import MemoryCloud
 from vigil.cloud import CloudError
 from vigil.storage import Storage
 from vigil.sync import (SNAPSHOT_FORMAT, SnapshotError, build_snapshot, cfg_ready,
-                        discover_spaces, device_id, is_dirty, merge_rows,
+                        discover_spaces, device_id, merge_rows,
                         note_content, parse_snapshot, run_once, settings,
-                        should_auto_push, snapshot_bytes)
+                        snapshot_bytes)
 
 
 def mkrow(uid, rev_at, device, title="t", body="b", deleted=None):
@@ -135,7 +135,7 @@ class PushPullTest(unittest.TestCase):
         self.cfg = {"enabled": True, "provider": "oss", "bucket": "bk",
                     "prefix": "daymark", "space_id": "sp1", "region": "oss-cn-x",
                     "access_key_id": "ak", "access_key_secret": "sk",
-                    "auto_push_minutes": 5, "image_pull_max_mb": 20}
+                    "image_pull_max_mb": 20}
         self.a.set_setting("sync", self.cfg)   # run_once 从 storage 读配置
         self.b.set_setting("sync", self.cfg)
 
@@ -145,10 +145,8 @@ class PushPullTest(unittest.TestCase):
 
     def test_push_pull_roundtrip(self):
         n = self.a.add_note(title="A 写的", body="正文", tags="工作")
-        self.assertTrue(is_dirty(self.a))
         res = run_once(self.a, "push", client=self.cloud)
         self.assertEqual(res["notes"], 1)
-        self.assertFalse(is_dirty(self.a))
 
         out = run_once(self.b, "pull", client=self.cloud)
         self.assertEqual(out["applied"], 1)
@@ -250,7 +248,7 @@ class AutoPushGateTest(unittest.TestCase):
 
     def _cfg(self, **over):
         cfg = {"enabled": True, "bucket": "bk", "access_key_id": "a",
-               "access_key_secret": "b", "auto_push_minutes": 5}
+               "access_key_secret": "b"}
         cfg.update(over)
         return cfg
 
@@ -258,18 +256,6 @@ class AutoPushGateTest(unittest.TestCase):
         self.s.set_setting("sync", {"enabled": False, "bucket": ""})
         st = settings(self.s)
         self.assertFalse(st["enabled"])
-        self.assertEqual(st["auto_push_minutes"], 5)   # 缺省回落默认
-
-    def test_gate_sequence(self):
-        from vigil import sync as sync_mod
-        self.s.set_setting("sync", self._cfg())
-        self.assertFalse(sync_mod.should_auto_push(self.s)[0])       # 没改动
-        self.s.add_note(title="新")
-        self.assertTrue(sync_mod.should_auto_push(self.s)[0])        # 有改动,没推过
-        self.s.set_sync_state("last_push_at", sync_mod.now_ms())
-        self.assertFalse(sync_mod.should_auto_push(self.s)[0])       # 刚推过
-        self.s.set_sync_state("last_push_at", sync_mod.now_ms() - 6 * 60_000)
-        self.assertTrue(sync_mod.should_auto_push(self.s)[0])        # 5 分钟到了（仍有未推的附件? 笔记已推...）
 
     def test_cfg_ready(self):
         ok, _ = cfg_ready(self._cfg())

@@ -5,9 +5,9 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import {
-  BellOutlined, CloudDownloadOutlined, CloudServerOutlined, CloudUploadOutlined,
-  DatabaseOutlined, DeleteOutlined, EditOutlined,
-  FolderOpenOutlined, SaveOutlined, SnippetsOutlined,
+  BellOutlined, BookOutlined, BulbOutlined, CloudDownloadOutlined, CloudServerOutlined,
+  CloudUploadOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, FolderOpenOutlined,
+  LockOutlined, MailOutlined, RobotOutlined, SaveOutlined, SnippetsOutlined,
   ThunderboltOutlined, UploadOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
@@ -29,14 +29,30 @@ const WEEKDAY_OPTIONS = [
   { value: 6, label: '周日' },
 ];
 
-const SECTIONS = [
-  { key: 'general', label: '通用', icon: <UserOutlined />, desc: '头像、昵称、外观与开机' },
-  { key: 'hotkeys', label: '全局热键', icon: <ThunderboltOutlined />, desc: '录制或开关即时生效' },
-  { key: 'report', label: '日报 / 周报', icon: <EditOutlined />, desc: '定时生成、模板与 AI 润色' },
-  { key: 'notify', label: '通知与提醒', icon: <BellOutlined />, desc: '系统通知、Webhook 与邮件' },
-  { key: 'clipboard', label: '剪贴板', icon: <SnippetsOutlined />, desc: '历史监听与保留' },
-  { key: 'data', label: '数据与隐私', icon: <DatabaseOutlined />, desc: '存储位置、清理与访问密码' },
+/* 设置分类：先分四大组，组内再细分小类；左侧导航按组渲染 */
+const SECTION_GROUPS = [
+  { label: '通用', items: [
+    { key: 'profile', label: '个人资料', icon: <UserOutlined />, desc: '头像与用户名' },
+    { key: 'appearance', label: '外观与启动', icon: <BulbOutlined />, desc: '黑夜模式、开机自启动' },
+    { key: 'hotkeys', label: '全局热键', icon: <ThunderboltOutlined />, desc: '主面板与快捷小窗' },
+  ]},
+  { label: '记录', items: [
+    { key: 'report', label: '日报 / 周报', icon: <EditOutlined />, desc: '定时生成与周报模板' },
+    { key: 'llm', label: 'AI 润色', icon: <RobotOutlined />, desc: '模型厂商、接口与密钥' },
+    { key: 'devlog', label: '开发日志', icon: <BookOutlined />, desc: '到点提醒与自动草稿' },
+    { key: 'clipboard', label: '剪贴板', icon: <SnippetsOutlined />, desc: '监听与历史保留' },
+  ]},
+  { label: '通知', items: [
+    { key: 'notify', label: '通知渠道', icon: <BellOutlined />, desc: '系统通知与 Webhook' },
+    { key: 'mail', label: '邮件', icon: <MailOutlined />, desc: 'SMTP 发件配置' },
+  ]},
+  { label: '数据', items: [
+    { key: 'sync', label: '云同步', icon: <CloudServerOutlined />, desc: 'OSS 多设备手动同步' },
+    { key: 'data', label: '存储与备份', icon: <DatabaseOutlined />, desc: '数据文件夹、导出与清理' },
+    { key: 'security', label: '安全', icon: <LockOutlined />, desc: '访问密码' },
+  ]},
 ];
+const SECTIONS = SECTION_GROUPS.flatMap((g) => g.items);
 
 /* 标签在上、控件在下 —— 比左标签更适合复杂表单 */
 function Field({ label, hint, children, wide }) {
@@ -112,7 +128,16 @@ export default function SettingsPage({
   const { message, modal } = AntApp.useApp();
   const [s, setS] = useState(null);
   const [baseline, setBaseline] = useState(null);
-  const [section, setSection] = useState(initialSection || 'general');
+  const [section, setSection] = useState(() => {
+    const keys = new Set(SECTIONS.map((x) => x.key));
+    return keys.has(initialSection) ? initialSection : 'profile';
+  });
+
+  /* 深链/切分类后把当前项滚进导航可视区（分组变多后可能折叠在下面） */
+  useEffect(() => {
+    document.querySelector('.settings-nav-item.active')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [section]);
   const [mailPass, setMailPass] = useState('');
   const [uiPass, setUiPass] = useState('');
   const [llmKey, setLlmKey] = useState('');
@@ -232,7 +257,6 @@ export default function SettingsPage({
     bucket: sync.bucket || '',
     prefix: sync.prefix || 'daymark',
     space_id: sync.space_id || 'default',
-    auto_push_minutes: sync.auto_push_minutes ?? 5,
     image_pull_max_mb: sync.image_pull_max_mb ?? 20,
     ...(syncAk ? { access_key_id: syncAk } : syncAkDirty ? { access_key_id: null } : {}),
     ...(syncSk ? { access_key_secret: syncSk } : syncSkDirty ? { access_key_secret: null } : {}),
@@ -660,9 +684,9 @@ export default function SettingsPage({
     pickFolder();
   };
 
-  const renderGeneral = () => (
+  const renderProfile = () => (
     <div className="set-panel card">
-      <PanelHead icon={<UserOutlined />} color="ico-blue" title="通用" desc="身份、外观与开机行为" />
+      <PanelHead icon={<UserOutlined />} color="ico-blue" title="个人资料" desc="头像与用户名，只保存在本机" />
       <div className="set-grid">
         <Field label="头像" hint="仅保存在本机，展示于侧栏与登录卡片" wide>
           <div className="profile-avatar-row">
@@ -702,6 +726,14 @@ export default function SettingsPage({
         <Field label="用户名" hint="显示在首页问候语与侧边栏">
           <Input placeholder="怎么称呼你？" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} allowClear />
         </Field>
+      </div>
+    </div>
+  );
+
+  const renderAppearance = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<BulbOutlined />} color="ico-blue" title="外观与启动" desc="界面主题与系统自启行为" />
+      <div className="set-grid">
         <Field label="黑夜模式" hint="深色界面；也可在顶栏灯泡按钮一键切换">
           <FieldSwitch
             checked={themeMode === 'dark'}
@@ -788,7 +820,7 @@ export default function SettingsPage({
 
   const renderReport = () => (
     <div className="set-panel card">
-      <PanelHead icon={<EditOutlined />} color="ico-purple" title="日报 / 周报" desc="定时生成、周报模板与 LLM 润色" />
+      <PanelHead icon={<EditOutlined />} color="ico-purple" title="日报 / 周报" desc="定时生成与周报模板" />
       <div className="set-grid">
         <Field label="生成日报" hint="每天到点自动汇总当日记录">
           <Space size={8} wrap>
@@ -808,7 +840,7 @@ export default function SettingsPage({
             <Input style={{ width: 90 }} placeholder="18:00" value={report.weekly_time ?? '18:00'} onChange={(e) => setReport({ weekly_time: e.target.value })} />
           </Space>
         </Field>
-        <Field label="邮件推送" hint="生成后自动发送（SMTP 配置见「通知与提醒」）">
+        <Field label="邮件推送" hint="生成后自动发送（SMTP 配置见「邮件」分类）">
           <FieldSwitch checked={!!report.email_enabled} onChange={(v) => setReport({ email_enabled: v })} />
         </Field>
 
@@ -826,8 +858,14 @@ export default function SettingsPage({
             placeholder={'# 工作周报 · {{range}}\n\n**概览**：{{overview}}\n\n{{days}}\n\n{{monitor}}'}
           />
         </Field>
+      </div>
+    </div>
+  );
 
-        <GroupHead title="LLM 智能润色" desc="OpenAI 兼容协议；调用失败自动回落模板" />
+  const renderLlm = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<RobotOutlined />} color="ico-purple" title="AI 润色" desc="OpenAI 兼容协议；调用失败自动回落模板" />
+      <div className="set-grid">
         <Field label="启用润色" hint="生成日报/周报时用大模型改写措辞">
           <Space size={12} wrap>
             <Switch checked={!!llm.enabled} onChange={(v) => setLlm({ enabled: v })} />
@@ -854,9 +892,15 @@ export default function SettingsPage({
             onChange={(e) => { setLlmKey(e.target.value); setLlmKeyDirty(!!e.target.value); }}
           />
         </Field>
+      </div>
+    </div>
+  );
 
-        <GroupHead title="开发日志" desc="按天成文的长篇日志，与日报的短记录分开存放" />
-        <Field label="到点提醒" hint="到点检查当天日志，没写就发一条系统通知（走「通知与提醒」里的渠道）">
+  const renderDevlog = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<BookOutlined />} color="ico-green" title="开发日志" desc="按天成文的长篇日志，与日报的短记录分开存放" />
+      <div className="set-grid">
+        <Field label="到点提醒" hint="到点检查当天日志，没写就发一条系统通知（走「通知渠道」里的配置）">
           <Space size={10} wrap>
             <FieldSwitch checked={devlog.enabled !== false} onChange={(v) => setDevlog({ enabled: v })} />
             <TimePicker
@@ -903,7 +947,7 @@ export default function SettingsPage({
 
   const renderNotify = () => (
     <div className="set-panel card">
-      <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知与提醒" desc="系统通知、Webhook 与 SMTP 邮件" />
+      <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知渠道" desc="系统通知与 Webhook 推送" />
       <div className="set-grid">
         <Field label="系统通知" hint="网站异常、待办到点时弹出 Windows 系统通知，并出现在顶栏通知面板（默认开启）" wide>
           <FieldSwitch checked={!!s.notify.toast} onChange={(v) => set({ notify: { ...s.notify, toast: v } })} />
@@ -945,8 +989,14 @@ export default function SettingsPage({
             </Button>
           </div>
         </div>
+      </div>
+    </div>
+  );
 
-        <GroupHead title="邮件（SMTP）" desc="异常告警与日报/周报推送共用这一套配置" />
+  const renderMail = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<MailOutlined />} color="ico-orange" title="邮件（SMTP）" desc="异常告警与日报/周报推送共用这一套配置" />
+      <div className="set-grid">
         <Field label="启用邮件" wide>
           <FieldSwitch checked={!!mail.enabled} onChange={(v) => setMail({ enabled: v })} />
         </Field>
@@ -1031,7 +1081,7 @@ export default function SettingsPage({
 
   const renderData = () => (
     <div className="set-panel card">
-      <PanelHead icon={<DatabaseOutlined />} color="ico-cyan" title="数据与隐私" desc="存储位置、历史清理与访问密码" />
+      <PanelHead icon={<DatabaseOutlined />} color="ico-cyan" title="存储与备份" desc="数据文件夹、导出归档与历史清理" />
       <div className="set-grid">
         <Field label="数据文件夹" hint="SQLite 单文件，可整目录备份或迁移到其他磁盘" wide>
           <div className="path-row">
@@ -1064,14 +1114,21 @@ export default function SettingsPage({
             <span className="sf-unit">天</span>
           </Space>
         </Field>
+      </div>
+    </div>
+  );
 
-        <GroupHead title="云同步（多设备）" desc="笔记与附件存到你自己的阿里云 OSS 桶，日迹官方不经手数据" />
+  const renderSync = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<CloudServerOutlined />} color="ico-cyan" title="云同步（多设备）" desc="笔记与附件存到你自己的阿里云 OSS 桶，日迹官方不经手数据" />
+      <div className="set-grid">
         <Field label="启用云同步" hint="同一空间的多台设备互相同步笔记；换新电脑填好密钥点「检测云端空间」即可一键恢复" wide>
           <div className="sf-switch-row">
             <Switch checked={!!sync.enabled} onChange={(v) => set({ sync: { ...sync, enabled: v } })} />
             <span className="sf-switch-note">
-              推送自动（有改动且距上次 ≥{sync.auto_push_minutes ?? 5} 分钟）；拉取手动点「立即拉取」。
+              推送与拉取都手动：改完笔记点「立即上传」，别的电脑点「立即拉取」拿最新。
               小图（≤{sync.image_pull_max_mb ?? 20}MB）拉取时自动补，视频在笔记里手动点「拉取」才下载，省下行流量。
+              也可以在笔记页顶栏的「云同步」角标上直接上传 / 拉取。
             </span>
           </div>
         </Field>
@@ -1127,7 +1184,14 @@ export default function SettingsPage({
             清空云端是危险操作，每周自动备份在数据目录 backups/ 里留有 4 份兜底。
           </div>
         </Field>
+      </div>
+    </div>
+  );
 
+  const renderSecurity = () => (
+    <div className="set-panel card">
+      <PanelHead icon={<LockOutlined />} color="ico-red" title="安全" desc="访问密码与会话" />
+      <div className="set-grid">
         <GroupHead title="访问密码" desc="PBKDF2 校验 + Cookie 会话；重启服务后需重新登录" />
         <div className="set-field wide">
           <div className="sf-control">
@@ -1148,12 +1212,18 @@ export default function SettingsPage({
   );
 
   const panels = {
-    general: renderGeneral,
+    profile: renderProfile,
+    appearance: renderAppearance,
     hotkeys: renderHotkeys,
     report: renderReport,
-    notify: renderNotify,
+    llm: renderLlm,
+    devlog: renderDevlog,
     clipboard: renderClipboard,
+    notify: renderNotify,
+    mail: renderMail,
+    sync: renderSync,
     data: renderData,
+    security: renderSecurity,
   };
 
   return (
@@ -1179,20 +1249,25 @@ export default function SettingsPage({
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">
-          {SECTIONS.map((sec) => (
-            <button
-              key={sec.key}
-              type="button"
-              className={`settings-nav-item${section === sec.key ? ' active' : ''}`}
-              onClick={() => setSection(sec.key)}
-              aria-current={section === sec.key ? 'page' : undefined}
-            >
-              <span className="sni-ico">{sec.icon}</span>
-              <span className="sni-text">
-                <span className="sni-label">{sec.label}</span>
-                <span className="sni-desc">{sec.desc}</span>
-              </span>
-            </button>
+          {SECTION_GROUPS.map((group) => (
+            <div key={group.label} className="settings-nav-group">
+              <div className="sng-label">{group.label}</div>
+              {group.items.map((sec) => (
+                <button
+                  key={sec.key}
+                  type="button"
+                  className={`settings-nav-item${section === sec.key ? ' active' : ''}`}
+                  onClick={() => setSection(sec.key)}
+                  aria-current={section === sec.key ? 'page' : undefined}
+                >
+                  <span className="sni-ico">{sec.icon}</span>
+                  <span className="sni-text">
+                    <span className="sni-label">{sec.label}</span>
+                    <span className="sni-desc">{sec.desc}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 

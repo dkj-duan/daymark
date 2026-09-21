@@ -13,6 +13,10 @@ import time
 
 log = logging.getLogger("vigil.cloud")
 
+# oss2 对"探测对象是否存在"这类预期内的 404 也会以 INFO 记 Exception，
+# 噪音吓人且无动作价值；真正的失败由 vigil.sync/vigil.cloud 自己记 warning。
+logging.getLogger("oss2.api").setLevel(logging.WARNING)
+
 PROVIDERS = {
     "oss": {
         "label": "阿里云 OSS",
@@ -152,9 +156,11 @@ class OssClient:
 
     def download_to(self, key: str, local_path: str, progress=None,
                     tmp_dir: str = None):
-        """下载到本地（大文件自动分片并发），完成后由调用方做 sha256 校验再启用。"""
+        """下载到本地（大文件自动分片并发），完成后由调用方做 sha256 校验再启用。
+        注意 oss2 下载的阈值参数叫 multiget_threshold（上传才是 multipart_threshold），
+        传错名字会直接 TypeError，整个补拉队列全挂。"""
         try:
-            kwargs = {"multipart_threshold": self.MULTIPART_THRESHOLD,
+            kwargs = {"multiget_threshold": self.MULTIPART_THRESHOLD,
                       "part_size": self.PART_SIZE, "num_threads": 3}
             if progress:
                 kwargs["progress_callback"] = progress

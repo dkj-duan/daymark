@@ -191,14 +191,15 @@ def attach_to_note(storage, note_uid: str, blob: dict, name: str = "",
         position=position if position is not None else 0)
 
 
-def queue_policy_for(storage, sha256: str, size: int) -> str:
+def queue_policy_for(storage, sha256: str, size: int,
+                     limit_bytes: int = AUTO_IMAGE_PULL_MAX) -> str:
     """同步合并后新 blob 的补拉策略：小图自动 pending，其余（大图/视频/文件）missing 等手动。"""
     with storage._lock:
         row = storage._db.execute(
             "SELECT GROUP_CONCAT(DISTINCT kind) AS kinds FROM attachments "
             "WHERE sha256 = ?", (sha256,)).fetchone()
     kinds = set((row["kinds"] or "").split(",")) if row and row["kinds"] else set()
-    if "image" in kinds and size and size <= AUTO_IMAGE_PULL_MAX:
+    if "image" in kinds and size and size <= limit_bytes:
         return "pending"
     if "image" in kinds:
         return "missing"   # 大图也不自动拉，省下行费
