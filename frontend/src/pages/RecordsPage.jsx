@@ -9,6 +9,7 @@ import { Hi, searchSnippet } from '../search.jsx';
 import DailyPage from './DailyPage.jsx';
 import DevlogPage from './DevlogPage.jsx';
 import GeneratePage from './GeneratePage.jsx';
+import NotesTab from './NotesTab.jsx';
 
 dayjs.extend(isoWeek);
 
@@ -16,12 +17,14 @@ const TABS = [
   { value: 'daily', label: '日报' },
   { value: 'devlog', label: '开发日志' },
   { value: 'weekly', label: '周报' },
+  { value: 'notes', label: '笔记' },
 ];
 const TAB_KEY = 'vigil.records.tab';
 const SEARCH_LABEL = {
   daily: '搜索日报记录',
   devlog: '搜索开发日志',
   weekly: '搜索周报归档',
+  notes: '搜索笔记',
 };
 
 /* 每个标签页的搜索接口与结果字段映射 */
@@ -50,6 +53,17 @@ const SEARCH_SOURCE = {
     row: (r) => ({
       key: `weekly-${r.period}`, day: r.period, focus: null,
       title: `周报 · ${r.period}`, sub: r.excerpt, tag: '归档',
+    }),
+  },
+  notes: {
+    url: (q) => `/api/notes?q=${q}&page_size=60`,
+    rows: (d) => d.items,
+    row: (n) => ({
+      key: `note-${n.uid}`,
+      day: n.updated_at ? String(n.updated_at).slice(0, 10) : '',
+      focus: `note-${n.uid}`,
+      title: n.title || '（无标题）', sub: n.body,
+      tag: (n.tags || '').split(',')[0] || `${n.word_count} 字`,
     }),
   },
 };
@@ -148,6 +162,7 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     setHlTerm(q.trim());          // 关键词只用于描色，搜索框本身清空
     setQ(''); setHits(null);
     setFocusId(it.focus);
+    if (tab === 'notes') { request({ tab }); return; }   // 笔记不按天组织
     request({ tab, day: dayjs(it.day) });
   };
 
@@ -158,18 +173,20 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     <div className="page-screen records-page">
       <div className="fit-none rec-bar">
         <Segmented className="rec-tabs" options={TABS} value={tab} onChange={pickTab} />
-        <div className="rec-nav">
-          <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => step(-1)} aria-label="上一天" />
-          <DatePicker
-            size="small" variant="borderless" allowClear={false} value={day}
-            picker={tab === 'weekly' ? 'week' : 'date'}
-            format={tab === 'weekly' ? 'YYYY-[W]WW' : 'YYYY-MM-DD'}
-            onChange={(v) => v && request({ day: tab === 'weekly' ? mondayOf(v) : v })}
-          />
-          {tab === 'weekly' && <span className="rec-nav-text">{navLabel}</span>}
-          <Button size="small" type="text" icon={<RightOutlined />} onClick={() => step(1)} aria-label="下一天" />
-          {!isNow && <Button size="small" type="link" onClick={backToNow}>{tab === 'weekly' ? '本周' : '今天'}</Button>}
-        </div>
+        {tab !== 'notes' && (
+          <div className="rec-nav">
+            <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => step(-1)} aria-label="上一天" />
+            <DatePicker
+              size="small" variant="borderless" allowClear={false} value={day}
+              picker={tab === 'weekly' ? 'week' : 'date'}
+              format={tab === 'weekly' ? 'YYYY-[W]WW' : 'YYYY-MM-DD'}
+              onChange={(v) => v && request({ day: tab === 'weekly' ? mondayOf(v) : v })}
+            />
+            {tab === 'weekly' && <span className="rec-nav-text">{navLabel}</span>}
+            <Button size="small" type="text" icon={<RightOutlined />} onClick={() => step(1)} aria-label="下一天" />
+            {!isNow && <Button size="small" type="link" onClick={backToNow}>{tab === 'weekly' ? '本周' : '今天'}</Button>}
+          </div>
+        )}
         <div className="rec-bar-r">
           <TabSearch
             q={q}
@@ -203,6 +220,9 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
         )}
         {tab === 'weekly' && (
           <GeneratePage embedded week={week} openRefine={!!openRefine} hl={hlTerm} />
+        )}
+        {tab === 'notes' && (
+          <NotesTab focus={focusId} hl={hlTerm} setGuard={setGuard} onProceed={proceed} />
         )}
       </div>
     </div>

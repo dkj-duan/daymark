@@ -1,0 +1,299 @@
+"""同步核心：merge_rows 纯函数表驱动 + 快照往返 + push/pull 闭环（内存云）。
+
+merge_rows 是全方案唯一"错了会丢用户数据"的地方，测试密度最高。
+"""
+import os
+import sys
+import tempfile
+import threading
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.fixture_cloud import MemoryCloud
+from vigil.cloud import CloudError
+from vigil.storage import Storage
+from vigil.sync import (SNAPSHOT_FORMAT, SnapshotError, build_snapshot, cfg_ready,
+                        discover_spaces, device_id, is_dirty, merge_rows,
+                        note_content, parse_snapshot, run_once, settings,
+                        should_auto_push, snapshot_bytes)
+
+
+def mkrow(uid, rev_at, device, title="t", body="b", deleted=None):
+    return {"uid": uid, "title": title, "body": body, "tags": "", "day": "",
+            "pinned": False, "device_id": device, "rev": 1, "rev_at": rev_at,
+            "created_at": rev_at, "updated_at": rev_at, "deleted_at": deleted}
+
+
+class MergeRowsTest(unittest.TestCase):
+    U = "note-uid-1"
+
+    def test_remote_new_apply(self):
+        loc = mkrow(self.U, 1000, "A")
+        rem = mkrow(self.U, 2000, "B", title="新")
+        plan = merge_rows({"note-uid-1": loc}, [rem])
+        # 两边都是"别的设备"的时间线差异：只按 LWW 走，不算我的并发冲突
+        self.assertEqual(plan["apply"], [rem])
+        self.assertEqual(plan["conflicts"], [])
+        # 但若本地这边是本机自己的写，就要判冲突
+        plan2 = merge_rows({"note-uid-1": mkrow(self.U, 1000, "")}, [rem],
+                           my_device="me")
+        self.assertEqual(len(plan2["conflicts"]), 1)
+
+    def test_remote_older_skip(self):
+        loc = mkrow(self.U, 5000, "", title="本地新")
+        rem = mkrow(self.U, 2000, "B")
+        plan = merge_rows({self.U: loc}, [rem])
+        self.assertEqual(plan["apply"], [])
+        self.assertEqual(plan["skipped"], 1)
+
+    def test_same_device_replay_idempotent(self):
+        row = mkrow(self.U, 1000, "B", title="同样")
+        plan = merge_rows({self.U: dict(row)}, [dict(row)])
+        self.assertEqual(plan["apply"], [])
+        self.assertEqual(plan["skipped"], 1)
+
+    def test_conflict_within_window(self):
+        """跨设备 120s 内互写且内容不同 → 远端落库 + 冲突记录。"""
+        loc = mkrow(self.U, 100_000, "", title="本地版")       # device_id='' = 本机写
+        rem = mkrow(self.U, 160_000, "B", title="远端版")
+        plan = merge_rows({self.U: loc}, [rem])
+        self.assertEqual(len(plan["conflicts"]), 1)
+        self.assertEqual(plan["apply"], [rem])
+        self.assertEqual(plan["conflicts"][0]["local"]["title"], "本地版")
+
+    def test_no_conflict_beyond_window(self):
+        loc = mkrow(self.U, 100_000, "")
+        rem = mkrow(self.U, 100_000 + 121_000, "B", title="远端版")
+        plan = merge_rows({self.U: loc}, [rem])
+        self.assertEqual(plan["conflicts"], [])
+        self.assertEqual(plan["apply"], [rem])
+
+    def test_delete_is_normal_write(self):
+        """远端墓碑更新 → 应用（删除生效）；本地更新的墓碑不被旧写复活。"""
+        loc = mkrow(self.U, 1000, "A", title="在")
+        rem = mkrow(self.U, 2000, "B", deleted=2000)
+        plan = merge_rows({self.U: loc}, [rem])
+        self.assertEqual(plan["apply"], [rem])
+        # 本地墓碑 vs 远端更旧的活写：跳过，不复活
+        loc2 = mkrow(self.U, 5000, "", deleted=5000)
+        rem2 = mkrow(self.U, 2000, "B")
+        plan2 = merge_rows({self.U: loc2}, [rem2])
+        self.assertEqual(plan2["apply"], [])
+
+    def test_conflict_not_for_deleted(self):
+        """一边已删的 LWW 不算并发冲突（删除是明确意图，不用留副本）。"""
+        loc = mkrow(self.U, 100_000, "", deleted=100_000)
+        rem = mkrow(self.U, 130_000, "B")
+        plan = merge_rows({self.U: loc}, [rem])
+        self.assertEqual(plan["conflicts"], [])
+
+    def test_same_device_update_no_conflict(self):
+        loc = mkrow(self.U, 1000, "B", title="旧")
+        rem = mkrow(self.U, 2000, "B", title="新")
+        plan = merge_rows({self.U: loc}, [rem])
+        self.assertEqual(plan["conflicts"], [])
+        self.assertEqual(plan["apply"], [rem])
+
+    def test_content_equality_ignores_meta(self):
+        a = mkrow(self.U, 1000, "")
+        b = mkrow(self.U, 1000, "")
+        b["rev"] = 9
+        self.assertEqual(note_content(a), note_content(b))
+
+
+class SnapshotTest(unittest.TestCase):
+    def test_roundtrip_gzip(self):
+        d = tempfile.mkdtemp()
+        s = Storage(os.path.join(d, "t.db"))
+        s.add_note(title="快", body="内容", tags="x")
+        snap = build_snapshot(s, device_id(s), "default")
+        raw = snapshot_bytes(snap)
+        self.assertTrue(raw[:2] == b"\x1f\x8b")
+        back = parse_snapshot(raw)
+        self.assertEqual(back["format"], SNAPSHOT_FORMAT)
+        self.assertEqual(len(back["notes"]), 1)
+        self.assertEqual(back["notes"][0]["title"], "快")
+
+    def test_reject_newer_format(self):
+        data = snapshot_bytes({"format": SNAPSHOT_FORMAT + 3, "notes": []})
+        with self.assertRaises(SnapshotError):
+            parse_snapshot(data)
+
+    def test_accept_plain_json(self):
+        snap = parse_snapshot(b'{"format": 1, "notes": []}')
+        self.assertEqual(snap["notes"], [])
+
+
+class PushPullTest(unittest.TestCase):
+    def setUp(self):
+        self.dir_a = tempfile.mkdtemp(prefix="a-")
+        self.dir_b = tempfile.mkdtemp(prefix="b-")
+        self.a = Storage(os.path.join(self.dir_a, "vigil.db"))
+        self.b = Storage(os.path.join(self.dir_b, "vigil.db"))
+        self.cloud = MemoryCloud()
+        self.cfg = {"enabled": True, "provider": "oss", "bucket": "bk",
+                    "prefix": "daymark", "space_id": "sp1", "region": "oss-cn-x",
+                    "access_key_id": "ak", "access_key_secret": "sk",
+                    "auto_push_minutes": 5, "image_pull_max_mb": 20}
+        self.a.set_setting("sync", self.cfg)   # run_once 从 storage 读配置
+        self.b.set_setting("sync", self.cfg)
+
+    def tearDown(self):
+        self.a.close()
+        self.b.close()
+
+    def test_push_pull_roundtrip(self):
+        n = self.a.add_note(title="A 写的", body="正文", tags="工作")
+        self.assertTrue(is_dirty(self.a))
+        res = run_once(self.a, "push", client=self.cloud)
+        self.assertEqual(res["notes"], 1)
+        self.assertFalse(is_dirty(self.a))
+
+        out = run_once(self.b, "pull", client=self.cloud)
+        self.assertEqual(out["applied"], 1)
+        got = self.b.get_note(n["uid"])
+        self.assertIsNotNone(got)
+        self.assertEqual(got["title"], "A 写的")
+        # 快照给本机写盖了设备戳：对端知道这篇是谁写的
+        self.assertEqual(got["device_id"], device_id(self.a))
+
+    def test_tombstone_sync(self):
+        n = self.a.add_note(title="要删")
+        run_once(self.a, "push", client=self.cloud)
+        run_once(self.b, "pull", client=self.cloud)
+        self.a.delete_note(n["uid"])
+        run_once(self.a, "push", client=self.cloud)
+        run_once(self.b, "pull", client=self.cloud)
+        self.assertTrue(self.b.get_note(n["uid"])["deleted"])
+        self.assertEqual(self.b.count_notes(), 0)
+
+    def test_attachment_metadata_sync_and_download(self):
+        from vigil import notes as notes_mod
+        n = self.a.add_note(title="带图")
+        data = b"png-bytes" * 10
+        blob, _ = notes_mod.ingest_bytes(self.a, data, "p.png")
+        notes_mod.attach_to_note(self.a, n["uid"], blob, "p.png")
+        run_once(self.a, "push", client=self.cloud)   # 快照 + 附件一起上云
+
+        out = run_once(self.b, "pull", client=self.cloud)
+        self.assertEqual(out["downloaded"], 1)        # 小图自动补拉
+        atts = self.b.note_attachments(n["uid"])
+        self.assertEqual(len(atts), 1)
+        self.assertEqual(atts[0]["kind"], "image")
+        self.assertEqual(atts[0]["download_state"], "present")
+        full = notes_mod.blob_abspath(self.b, self.b.get_blob(atts[0]["sha256"]))
+        with open(full, "rb") as f:
+            self.assertEqual(f.read(), data)
+
+    def test_video_stays_manual(self):
+        from vigil import notes as notes_mod
+        n = self.a.add_note(title="带视频")
+        blob, _ = notes_mod.ingest_bytes(self.a, b"vid" * 10, "c.mp4")
+        notes_mod.attach_to_note(self.a, n["uid"], blob, "c.mp4")
+        run_once(self.a, "push", client=self.cloud)
+        out = run_once(self.b, "pull", client=self.cloud)
+        self.assertEqual(out.get("downloaded", 0), 0)   # 视频不自动拉
+        att = self.b.note_attachments(n["uid"])[0]
+        self.assertEqual(att["download_state"], "missing")
+        sha = att["sha256"]
+        self.assertTrue(self.b.request_blob_download(sha))
+        out2 = run_once(self.b, "downloads", client=self.cloud)
+        self.assertEqual(out2["downloaded"], 1)
+        self.assertEqual(self.b.get_blob(sha)["download_state"], "present")
+
+    def test_same_file_two_devices_upload_once(self):
+        """同图两台各传一次：第二台 HEAD 命中直接跳过，云端只存一份。"""
+        from vigil import notes as notes_mod
+        data = b"same-image" * 5
+        n1 = self.a.add_note(title="A 图")
+        blob_a, _ = notes_mod.ingest_bytes(self.a, data, "x.png")
+        notes_mod.attach_to_note(self.a, n1["uid"], blob_a, "x.png")
+        run_once(self.a, "push", client=self.cloud)
+        run_once(self.b, "pull", client=self.cloud)     # B 下载到位（upload_state 仍 local）
+        n2 = self.b.add_note(title="B 图")
+        self.b.add_attachment(n2["uid"], blob_a["sha256"], kind="image", name="x.png")
+        puts_before = len([c for c in self.cloud.calls if c[0] == "resumable_upload"])
+        run_once(self.b, "push", client=self.cloud)
+        puts = [c for c in self.cloud.calls if c[0] == "resumable_upload"]
+        self.assertEqual(len(puts), puts_before)        # HEAD 命中，没有重传
+        keys = [k for k in self.cloud.store if "/files/" in k]
+        self.assertEqual(len(keys), 1)
+
+    def test_pull_rejects_newer_format(self):
+        dev = "ghost-device"
+        key = f"daymark/sp1/v1/devices/{dev}.json"
+        self.cloud.store[key] = snapshot_bytes(
+            {"format": SNAPSHOT_FORMAT + 1, "notes": []})
+        with self.assertRaises(SnapshotError):
+            run_once(self.b, "pull", client=self.cloud)
+        self.assertIn("升级", self.b.get_sync_state("last_error"))
+
+    def test_push_failure_records_error(self):
+        self.a.add_note(title="x")
+        cloud = MemoryCloud(fail_next=[("put_object", CloudError("云端上传被拒绝 403"))])
+        with self.assertRaises(CloudError):
+            run_once(self.a, "push", client=cloud)
+        self.assertIn("403", self.a.get_sync_state("last_error"))
+        # 恢复后能推上去（断网恢复补齐）
+        res = run_once(self.a, "push", client=MemoryCloud())
+        self.assertEqual(res["notes"], 1)
+
+
+class AutoPushGateTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.s = Storage(os.path.join(self.d, "vigil.db"))
+
+    def tearDown(self):
+        self.s.close()
+
+    def _cfg(self, **over):
+        cfg = {"enabled": True, "bucket": "bk", "access_key_id": "a",
+               "access_key_secret": "b", "auto_push_minutes": 5}
+        cfg.update(over)
+        return cfg
+
+    def test_disabled(self):
+        self.s.set_setting("sync", {"enabled": False, "bucket": ""})
+        st = settings(self.s)
+        self.assertFalse(st["enabled"])
+        self.assertEqual(st["auto_push_minutes"], 5)   # 缺省回落默认
+
+    def test_gate_sequence(self):
+        from vigil import sync as sync_mod
+        self.s.set_setting("sync", self._cfg())
+        self.assertFalse(sync_mod.should_auto_push(self.s)[0])       # 没改动
+        self.s.add_note(title="新")
+        self.assertTrue(sync_mod.should_auto_push(self.s)[0])        # 有改动,没推过
+        self.s.set_sync_state("last_push_at", sync_mod.now_ms())
+        self.assertFalse(sync_mod.should_auto_push(self.s)[0])       # 刚推过
+        self.s.set_sync_state("last_push_at", sync_mod.now_ms() - 6 * 60_000)
+        self.assertTrue(sync_mod.should_auto_push(self.s)[0])        # 5 分钟到了（仍有未推的附件? 笔记已推...）
+
+    def test_cfg_ready(self):
+        ok, _ = cfg_ready(self._cfg())
+        self.assertTrue(ok)
+        ok, err = cfg_ready(self._cfg(bucket=" "))
+        self.assertFalse(ok)
+        self.assertIn("云存储", err)
+        ok, err = cfg_ready(self._cfg(access_key_id=""))
+        self.assertFalse(ok)
+        self.assertIn("AccessKey", err)
+
+
+class DiscoverTest(unittest.TestCase):
+    def test_discover_spaces(self):
+        cloud = MemoryCloud()
+        cloud.store = {
+            "daymark/sp1/v1/meta.json": b"{}",
+            "daymark/sp2/v1/meta.json": b"{}",
+            "daymark/sp1/v1/devices/d.json": b"{}",
+            "other/x.json": b"{}",
+        }
+        spaces = discover_spaces(cloud, {"prefix": "daymark"})
+        self.assertEqual(spaces, ["sp1", "sp2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,7 @@ import os
 import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import __version__
 from .api import Api, ApiError
@@ -393,6 +393,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._clipboard_image(int(m.group(1)))
         if path == "/api/profile/avatar.png" and method == "GET":
             return self._profile_avatar()
+        m = re.match(r"^/api/notes/file/([0-9a-f]{64})$", path)
+        if m and method == "GET":
+            return self._note_file(m.group(1), query)
+        if path == "/api/notes/file" and method == "PUT":
+            return self._note_file_put(query)   # 裸字节流式分支，不走 _read_json
         try:
             body = self._read_json() if method in ("POST", "PUT", "DELETE") else {}
             if body is None:
@@ -439,6 +444,130 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
+
+    # ---------- 笔记附件（流式上传 / Range 下载） ----------
+
+    def _note_file_put(self, query: dict):
+        """笔记附件上传：body 是文件裸字节，1MiB 块流式落盘到 notes/tmp 再交入库。
+        必须自己处理 Content-Length 缺失/超限——keep-alive 下没读完的 body 会
+        打乱下一个请求的解析，表现成偶发 400 或连接挂死。"""
+        from . import notes as notes_mod
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少 Content-Length，无法接收文件"})
+        if length > notes_mod.NOTE_FILE_MAX:
+            self.close_connection = True   # 不读完就关连接，避免残留字节污染后续请求
+            return self._send_json(413, {"error": "文件超过单附件上限 2GB"})
+        import uuid
+        tmp = os.path.join(notes_mod.tmp_dir(self.app.storage),
+                           f"up-{uuid.uuid4().hex}.part")
+        received = 0
+        try:
+            with open(tmp, "wb") as f:
+                while received < length:
+                    block = self.rfile.read(min(1024 * 1024, length - received))
+                    if not block:
+                        raise ConnectionError("客户端中断了上传")
+                    f.write(block)
+                    received += len(block)
+        except (ConnectionError, OSError) as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            self.close_connection = True
+            code = 400 if isinstance(e, ConnectionError) else 500
+            return self._send_json(code, {"error": f"上传接收失败：{e}"})
+        try:
+            status, data = self.app.api.note_file_save(query, tmp)
+        except ApiError as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return self._send_json(e.status, {"error": e.message})
+        except Exception:
+            log.exception("附件入库失败")
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return self._send_json(500, {"error": "附件入库失败"})
+        self._send_json(status, data)
+
+    def _note_file(self, sha: str, query: dict):
+        """笔记附件读取。Range/206 必须实现，否则 WebView2 的 <video> 拖进度条
+        会发 Range 请求拿到 200 全量，表现成"一拖就从头下载"。
+        内容寻址文件可以永久缓存（immutable + ETag=sha），别学剪贴板图的 no-store。"""
+        from . import notes as notes_mod
+        blob = self.app.storage.get_blob(sha)
+        if not blob:
+            return self._send_json(404, {"error": "附件不存在"})
+        full = notes_mod.blob_abspath(self.app.storage, blob["rel_path"])
+        if not full or not os.path.isfile(full):
+            return self._send_json(404, {
+                "error": "文件还没有下载到本机，请在附件卡片上点「拉取」",
+                "download_state": blob["download_state"], "size": blob["size"]})
+        size = os.path.getsize(full)
+
+        if self.headers.get("If-None-Match") == f'"{sha}"':
+            self.send_response(304)
+            self.send_header("ETag", f'"{sha}"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        start, end, partial = 0, size - 1, False
+        rng = re.match(r"bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip())
+        if rng and size > 0:
+            a, b = rng.group(1), rng.group(2)
+            if a:
+                start = int(a)
+                if b:
+                    end = min(int(b), size - 1)
+            elif b:   # bytes=-N：最后 N 字节
+                start = max(0, size - int(b))
+            partial = True
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+        ctype = blob["mime"] or notes_mod.sniff_mime(b"", blob["ext"])
+        name = os.path.basename(str((query.get("name") or [""])[0]))[:120]
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(end - start + 1))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("ETag", f'"{sha}"')
+        self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+        if (query.get("download") or [""])[0] in ("1", "true"):
+            ascii_name = name.encode("ascii", "ignore").decode() or "file"
+            self.send_header(
+                "Content-Disposition",
+                f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''"
+                f"{quote(name)}")
+        self.end_headers()
+        try:
+            with open(full, "rb") as f:
+                f.seek(start)
+                remaining = end - start + 1
+                while remaining > 0:
+                    block = f.read(min(1024 * 1024, remaining))
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    remaining -= len(block)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True   # 播放器拿着够用的分片就走了，属正常
 
     # ---------- 头像 ----------
 

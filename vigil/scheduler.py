@@ -11,7 +11,9 @@
 """
 import concurrent.futures
 import datetime
+import glob
 import logging
+import os
 import re
 import threading
 import time
@@ -76,6 +78,8 @@ class Scheduler:
     REPORT_CHECK_EVERY = 60    # 报告自动生成时刻检查周期（秒）
     TODO_CHECK_EVERY = 30      # 待办到期提醒检查周期（秒）
     DEVLOG_CHECK_EVERY = 30    # 开发日志提醒时刻检查周期（秒）
+    SYNC_CHECK_EVERY = 30      # 云同步检查周期（秒）；自动推快照另有 ≥5 分钟节流
+    BACKUP_CHECK_EVERY = 3600  # 每周全库备份的检查周期（小时级任务每小时看一眼）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         self.storage = storage
@@ -83,6 +87,12 @@ class Scheduler:
         self.stop_event = stop_event
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="vigil-check")
+        # 云同步走独立单线程池：快照/分片都是长任务，绝不挤占探测 worker，
+        # 单 worker + pending 集合天然就是单飞（同一时刻最多一轮同步）
+        self._sync_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="vigil-sync")
+        self._sync_pending = set()
+        self._sync_lock = threading.Lock()
         self.monitors = {}   # id -> monitor dict（数据库缓存）
         self.runtime = {}    # id -> Runtime
         self._inflight = set()
@@ -93,6 +103,8 @@ class Scheduler:
         self._last_report_check = time.time()
         self._last_todo_check = time.time()
         self._last_devlog_check = time.time()
+        self._last_sync_check = time.time()
+        self._last_backup_check = time.time()
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
         self._devlog_fired = set()   # 本次运行已提醒过的日期
         self._thread = None
@@ -106,6 +118,7 @@ class Scheduler:
 
     def stop(self):
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self._sync_pool.shutdown(wait=False, cancel_futures=True)
 
     def refresh_soon(self):
         """监控配置刚被增删改时调用，让主循环立刻同步一次。"""
@@ -175,6 +188,12 @@ class Scheduler:
                 if now - self._last_devlog_check >= self.DEVLOG_CHECK_EVERY:
                     self._last_devlog_check = now
                     self._pool.submit(self._check_devlog_reminder)
+                if now - self._last_sync_check >= self.SYNC_CHECK_EVERY:
+                    self._last_sync_check = now
+                    self._pool.submit(self._check_sync)
+                if now - self._last_backup_check >= self.BACKUP_CHECK_EVERY:
+                    self._last_backup_check = now
+                    self._pool.submit(self._weekly_backup)
             except Exception:
                 log.exception("调度循环异常")
             self.stop_event.wait(self.TICK)
@@ -249,6 +268,70 @@ class Scheduler:
                 log.info("已清理 %s 条过期心跳（保留 %s 天）", n, days)
         except Exception:
             log.exception("心跳清理失败")
+
+    # ---------- 云同步 / 周备份 ----------
+
+    def submit_sync(self, kind: str) -> bool:
+        """提交一轮同步（push/pull/downloads）到单飞线程。
+        返回 False 表示同kind任务已在队列，不重复排队。"""
+        with self._sync_lock:
+            if kind in self._sync_pending:
+                return False
+            self._sync_pending.add(kind)
+        self._sync_pool.submit(self._run_sync_job, kind)
+        return True
+
+    def kick_sync(self):
+        """API 层通知（附件点击拉取等）：下个 tick 立刻做一次同步检查。"""
+        self._last_sync_check = 0.0
+
+    def _run_sync_job(self, kind: str):
+        try:
+            from . import sync as sync_mod
+            sync_mod.run_once(self.storage, kind)
+        except Exception as e:
+            log.warning("同步任务 %s 失败：%s", kind, e)
+        finally:
+            with self._sync_lock:
+                self._sync_pending.discard(kind)
+
+    def _check_sync(self):
+        """到点看一眼：该自动推就推；有待补拉的附件就跑下载队列。
+        快照自动推是"推自动、拉手动"——拉取只由用户触发。"""
+        try:
+            from . import sync as sync_mod
+            due, _why = sync_mod.should_auto_push(self.storage)
+            if due:
+                self.submit_sync("push")
+            if self.storage.pending_download_blobs(limit=1) \
+                    or self.storage.requested_download_blobs(limit=1):
+                self.submit_sync("downloads")
+        except Exception:
+            log.exception("同步检查失败")
+
+    def _weekly_backup(self):
+        """每周一次全库备份到 <data_dir>/backups/，保留最近 4 份。
+        同步冲突/误删的最后一道兜底——一行几十字节的墓碑换不来这个安心。"""
+        try:
+            data_dir = os.path.dirname(os.path.abspath(self.storage.path))
+            bdir = os.path.join(data_dir, "backups")
+            os.makedirs(bdir, exist_ok=True)
+            files = sorted(glob.glob(os.path.join(bdir, "vigil-*.db")),
+                           key=os.path.getmtime)
+            if any(time.time() - os.path.getmtime(f) < 7 * 86400 for f in files):
+                return
+            name = f"vigil-{datetime.datetime.now():%Y%m%d-%H%M%S}.db"
+            self.storage.backup_to(os.path.join(bdir, name))
+            files = sorted(glob.glob(os.path.join(bdir, "vigil-*.db")),
+                           key=os.path.getmtime)
+            for old in files[:-4]:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+            log.info("已创建每周备份 %s", name)
+        except Exception:
+            log.exception("每周备份失败")
 
     # ---------- 日报定时任务 ----------
 

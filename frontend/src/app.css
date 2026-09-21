@@ -4726,3 +4726,115 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
     transition: none !important;
   }
 }
+
+/* ====== 笔记（记录页第 4 标签）====== */
+.notes-page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.notes-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.notes-bar-r { display: flex; align-items: center; gap: 10px; }
+
+.notes-sync-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--text3);
+  border: 1px dashed var(--border); border-radius: 999px; padding: 3px 10px;
+  cursor: default; white-space: nowrap;
+}
+.notes-sync-chip.on { color: var(--primary); border-color: var(--primary); border-style: solid; background: var(--primary-weak); }
+.chip-badge {
+  display: inline-flex; align-items: center; gap: 2px; margin-left: 2px;
+  font-size: 11px; border-radius: 999px; padding: 0 6px; line-height: 16px;
+}
+.chip-badge.up { color: var(--orange); background: var(--orange-bg); }
+.chip-badge.down { color: var(--cyan); background: var(--cyan-bg); }
+
+.notes-conflict { flex: none; }
+.conflict-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 0; }
+.conflict-row .conflict-title { font-weight: 600; }
+
+.rec-body-notes { flex: 1; min-height: 0; display: flex; gap: 12px; }
+
+/* 左列：笔记列表 */
+.notes-list {
+  width: 320px; flex: none; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 8px; padding-right: 2px;
+}
+.notes-loading, .notes-empty { padding: 40px 0; text-align: center; color: var(--text3); }
+.note-item {
+  text-align: left; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--card); padding: 10px 12px; cursor: pointer;
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast);
+  font: inherit; color: inherit;
+}
+.note-item:hover { border-color: var(--primary); box-shadow: var(--shadow-2); }
+.note-item.active { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-weak); }
+.note-item.focus-hit { animation: noteRing 1.2s ease 2; }
+@keyframes noteRing {
+  0%, 100% { box-shadow: none; }
+  50% { box-shadow: 0 0 0 3px var(--primary-weak); border-color: var(--primary); }
+}
+.ni-title { font-weight: 600; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ni-pin { color: var(--orange); margin-right: 4px; }
+.ni-sub { font-size: 12px; color: var(--text3); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ni-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 11px; color: var(--text3); }
+.ni-att { display: inline-flex; align-items: center; gap: 3px; }
+.ni-tag { margin: 0 !important; font-size: 11px !important; line-height: 16px !important; padding: 0 6px !important; }
+
+/* 右侧：编辑器 */
+.notes-editor {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--card); padding: 12px 14px; overflow-y: auto;
+}
+.notes-editor.focus-hit { animation: noteRing 1.2s ease 2; }
+.notes-editor-empty { margin: auto; }
+.ne-head { display: flex; align-items: center; gap: 10px; flex: none; }
+.ne-title {
+  flex: 1; min-width: 0; font: inherit; font-weight: 700; font-size: 16px;
+  border: none; outline: none; background: transparent; color: var(--text);
+  border-bottom: 1px dashed transparent; padding: 4px 0;
+}
+.ne-title:focus { border-bottom-color: var(--primary); }
+.ne-head-r { display: flex; align-items: center; gap: 8px; flex: none; }
+.ne-status { font-size: 12px; color: var(--text3); white-space: nowrap; }
+.ne-status.dirty { color: var(--orange); }
+
+/* 附件卡片状态机 */
+.ne-atts { display: flex; gap: 8px; flex-wrap: wrap; flex: none; }
+.att-card {
+  display: flex; align-items: center; gap: 8px;
+  border: 1px solid var(--border); border-radius: 10px; padding: 6px 8px;
+  background: var(--surface-2); max-width: 280px;
+}
+.att-card.tone-green { border-color: color-mix(in srgb, var(--green) 40%, var(--border)); }
+.att-card.tone-red { border-color: var(--red); }
+.att-thumb {
+  width: 44px; height: 44px; border-radius: 8px; overflow: hidden; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--surface-3); cursor: pointer; font-size: 18px; color: var(--text3);
+}
+.att-thumb .ant-image, .att-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.att-info { min-width: 0; flex: 1; }
+.att-name { font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-state { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.att-badge { font-size: 11px; border-radius: 999px; padding: 0 7px; line-height: 16px; white-space: nowrap; }
+.att-badge.green { color: var(--green); background: var(--green-bg); }
+.att-badge.blue { color: var(--primary); background: var(--primary-weak); }
+.att-badge.red { color: var(--red); background: var(--red-bg); }
+.att-badge.gray { color: var(--text3); background: var(--surface-3); }
+.att-size { font-size: 11px; color: var(--text3); }
+.att-link { border: none; background: none; padding: 0; font-size: 11px; color: var(--primary); cursor: pointer; }
+.att-ops { display: flex; flex-direction: column; gap: 4px; }
+.att-op { border: none; background: none; cursor: pointer; color: var(--text3); font-size: 13px; padding: 2px; }
+.att-op:hover { color: var(--primary); }
+.att-op.danger:hover { color: var(--red); }
+
+.ne-editor { flex: 1; min-height: 320px; display: flex; }
+.ne-vditor, .ne-vditor .vditor { width: 100% !important; border-color: var(--border) !important; }
+
+@media (max-width: 1100px) {
+  .rec-body-notes { flex-direction: column; overflow-y: auto; }
+  .notes-list { width: 100%; max-height: 220px; }
+  .ne-editor { min-height: 260px; }
+}
+
+/* 黑夜模式微调：vditor 内部工具栏跟随主题 */
+html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }

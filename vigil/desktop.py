@@ -648,6 +648,80 @@ def _make_js_api_class(storage, api_holder=None):
             except Exception:
                 return {"today": 0, "overdue": 0, "next": None}
 
+        # ---------- 笔记附件 ----------
+
+        def pick_note_files(self):
+            """原生多选文件对话框（图片/视频/任意文件），取消返回空列表。"""
+            try:
+                import webview as wv
+                win = wv.windows[0] if wv.windows else None
+                if not win:
+                    return []
+                open_dialog = getattr(wv, "OPEN_DIALOG", 10)
+                file_types = (
+                    "媒体文件 (*.png;*.jpg;*.jpeg;*.webp;*.gif;"
+                    "*.mp4;*.mov;*.webm;*.mkv;*.avi;*.m4v)",
+                    "所有文件 (*.*)",
+                )
+                try:
+                    result = win.create_file_dialog(open_dialog, allow_multiple=True,
+                                                    file_types=file_types)
+                except TypeError:
+                    result = win.create_file_dialog(open_dialog)
+                return [str(p) for p in (result or [])]
+            except Exception:
+                log.exception("选择笔记附件失败")
+                return []
+
+        def add_note_files(self, note_uid, paths):
+            """导入本地文件为笔记附件。桥方法跑在 JS 线程上，hash+拷贝一个
+            2GB 视频会把窗口假死——必须起后台线程；前端轮询 /api/notes/<uid>
+            看新附件出现。"""
+            paths = [str(p) for p in (paths or []) if str(p).strip()]
+            if not paths:
+                return {"ok": False, "error": "没有选择文件"}
+            note_uid = str(note_uid or "").strip()
+            note = storage.get_note(note_uid)
+            if not note or note["deleted"]:
+                return {"ok": False, "error": "笔记不存在，先保存笔记再上传"}
+
+            def _work():
+                from vigil import notes as notes_mod
+                done = 0
+                for p in paths:
+                    try:
+                        blob, _ = notes_mod.ingest_path(storage, p)
+                        if storage.attachment_by_sha(note_uid, blob["sha256"]) is None:
+                            notes_mod.attach_to_note(storage, note_uid, blob,
+                                                     os.path.basename(p))
+                        done += 1
+                    except Exception:
+                        log.exception("笔记附件导入失败：%s", p)
+                log.info("笔记附件导入完成 %s/%s", done, len(paths))
+
+            threading.Thread(target=_work, name="vigil-note-files", daemon=True).start()
+            return {"ok": True, "queued": len(paths)}
+
+        def open_note_file(self, sha):
+            """用系统默认程序打开附件。WebView2 里 <a download> 对本地大文件
+            静默不落盘，系统播放器才是播不了 H.265/mkv 时的正解。"""
+            from vigil import notes as notes_mod
+            blob = storage.get_blob(str(sha or ""))
+            if not blob:
+                return {"ok": False, "error": "附件不存在"}
+            full = notes_mod.blob_abspath(storage, blob["rel_path"])
+            if not full or not os.path.isfile(full):
+                return {"ok": False, "error": "文件还没下载到本机，请先拉取"}
+            try:
+                if os.name == "nt":
+                    os.startfile(full)  # noqa: S606
+                else:
+                    import subprocess
+                    subprocess.Popen(["xdg-open", full])  # noqa: S603
+                return {"ok": True}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+
     return _JsApi
 
 

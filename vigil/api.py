@@ -123,6 +123,24 @@ class Api:
             ("POST", re.compile(r"^/api/todos/(\d+)/toggle$"), self.todo_toggle),
             ("POST", re.compile(r"^/api/todos/(\d+)/pin$"), self.todo_pin),
             ("DELETE", re.compile(r"^/api/todos/(\d+)$"), self.todo_delete),
+            ("GET", re.compile(r"^/api/notes/tags$"), self.note_tags_list),
+            ("GET", re.compile(r"^/api/notes$"), self.note_list),
+            ("POST", re.compile(r"^/api/notes$"), self.note_create),
+            ("GET", re.compile(r"^/api/notes/([\w\-]{8,64})$"), self.note_get),
+            ("PUT", re.compile(r"^/api/notes/([\w\-]{8,64})$"), self.note_update),
+            ("DELETE", re.compile(r"^/api/notes/([\w\-]{8,64})$"), self.note_delete),
+            ("GET", re.compile(r"^/api/notes/([\w\-]{8,64})/revisions$"), self.note_rev_list),
+            ("POST", re.compile(r"^/api/notes/([\w\-]{8,64})/revisions/(\d+)/restore$"),
+             self.note_rev_restore),
+            ("POST", re.compile(r"^/api/notes/att/([\w\-]{8,64})/fetch$"), self.note_att_fetch),
+            ("PUT", re.compile(r"^/api/notes/att/([\w\-]{8,64})$"), self.note_att_update),
+            ("DELETE", re.compile(r"^/api/notes/att/([\w\-]{8,64})$"), self.note_att_delete),
+            ("GET", re.compile(r"^/api/sync/status$"), self.sync_status),
+            ("POST", re.compile(r"^/api/sync/push$"), self.sync_push),
+            ("POST", re.compile(r"^/api/sync/pull$"), self.sync_pull),
+            ("GET", re.compile(r"^/api/sync/progress$"), self.sync_progress),
+            ("POST", re.compile(r"^/api/sync/discover$"), self.sync_discover),
+            ("POST", re.compile(r"^/api/sync/clean-cloud$"), self.sync_clean_cloud),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载
@@ -496,6 +514,7 @@ class Api:
                 "hard_rule": devlog_mod.HARD_RULE,
                 "placeholders": list(devlog_mod.PLACEHOLDERS),
             },
+            "sync": self._sync_settings_masked(),
             "app": {
                 "hotkey_enabled": bool(app_cfg.get("hotkey_enabled", True)),
                 "hotkey": str(app_cfg.get("hotkey") or "ctrl+alt+h"),
@@ -550,6 +569,7 @@ class Api:
         self._save_todo_settings(body.get("todo"))
         self._save_devlog_settings(body.get("devlog"))
         self._save_app_settings(body.get("app"))
+        self._save_sync_settings(body.get("sync"))
         if "autostart" in body:
             from . import autostart
             if autostart.supported():
@@ -1273,7 +1293,7 @@ class Api:
         q = str((query.get("q") or [""])[0]).strip()
         if not q:
             return 200, {"entries": [], "projects": [], "monitors": [],
-                         "todos": [], "clips": [], "devlogs": []}
+                         "todos": [], "clips": [], "devlogs": [], "notes": []}
         like = f"%{q}%"
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
@@ -1284,6 +1304,7 @@ class Api:
         todos = self.storage.search_todos(q, limit=6)
         clips = self.storage.clipboard_items(q=q, limit=5)
         devlogs = self.storage.list_devlogs(q=q, limit=4)
+        notes = self.storage.search_notes(q, limit=5)
         reports = [
             {"kind": r["kind"], "period": r["period"], "created_at": r["created_at"],
              "excerpt": (r["content_md"] or "")[:220]}
@@ -1292,7 +1313,7 @@ class Api:
         return 200, {"entries": entries, "projects": projects,
                      "monitors": monitors, "ports": ports,
                      "todos": todos, "clips": clips,
-                     "devlogs": devlogs, "reports": reports}
+                     "devlogs": devlogs, "notes": notes, "reports": reports}
 
     @staticmethod
     def _search_ports(q: str) -> list:
@@ -1390,8 +1411,25 @@ class Api:
             check.close()
         except Exception as e:
             raise ApiError(500, f"迁移校验失败：{e}")
+
+        # 附件类子目录跟着搬：剪贴板图片 / 头像 / 笔记附件 / 周备份。
+        # 老逻辑只迁 DB，剪贴板历史图片会失联；笔记附件落地后这坑更碰不得。
+        import shutil
+        copied = {}
+        for sub in ("clipboard", "avatars", "notes", "backups"):
+            src_sub = os.path.join(src_dir, sub)
+            if not os.path.isdir(src_sub):
+                continue
+            try:
+                shutil.copytree(src_sub, os.path.join(target, sub), dirs_exist_ok=True)
+                copied[sub] = sum(len(files) for _, _, files in
+                                  os.walk(os.path.join(target, sub)))
+            except (OSError, shutil.Error) as e:
+                raise ApiError(500, f"迁移 {sub}/ 文件失败：{e}")
+
         write_data_dir_marker(target)
         return 200, {"ok": True, "target": target, "monitors": n,
+                     "copied": copied,
                      "old_dir": src_dir, "can_restart": self.restart_callback is not None}
 
     def restart_app(self, match, query, body):
@@ -1648,6 +1686,289 @@ class Api:
 
     def todo_clear_done(self, match, query, body):
         return 200, {"ok": True, "removed": self.storage.clear_done_todos()}
+
+    # ---------- 笔记 ----------
+
+    def _note_full(self, note):
+        """笔记 + 附件（带本机文件 url；缺字节时前端按 download_state 出卡片）。"""
+        if not note:
+            return note
+        out = dict(note)
+        atts = []
+        for a in self.storage.note_attachments(note["uid"]):
+            a = dict(a)
+            a["url"] = f"/api/notes/file/{a['sha256']}"
+            atts.append(a)
+        out["attachments"] = atts
+        return out
+
+    def note_list(self, match, query, body):
+        view = self._q1(query, "view", "all")
+        q = self._q1(query, "q").strip()
+        tag = self._q1(query, "tag").strip()
+        page = _clamp_int(self._q1(query, "page", "1"), 1, 10 ** 9, 1)
+        page_size = _clamp_int(self._q1(query, "page_size", "50"), 1, 200, 50)
+        items = self.storage.notes(view=view, q=q or None, tag=tag or None,
+                                   limit=page_size, offset=(page - 1) * page_size)
+        return 200, {
+            "items": [self._note_full(n) for n in items],
+            "total": self.storage.count_notes(view=view, q=q or None, tag=tag or None),
+            "tags": self.storage.note_tags(),
+            "blob_states": self.storage.blob_state_counts(),
+        }
+
+    def note_create(self, match, query, body):
+        note = self.storage.add_note(
+            title=str(body.get("title") or ""),
+            body=str(body.get("body") or ""),
+            tags=body.get("tags") or "",
+            day=str(body.get("day") or ""))
+        return 200, {"note": self._note_full(note)}
+
+    def note_get(self, match, query, body):
+        note = self.storage.get_note(match.group(1))
+        if not note or note["deleted"]:
+            raise ApiError(404, "笔记不存在或已删除")
+        return 200, {"note": self._note_full(note)}
+
+    def note_update(self, match, query, body):
+        uid = match.group(1)
+        note = self.storage.update_note(
+            uid,
+            title=body.get("title") if "title" in body else None,
+            body=body.get("body") if "body" in body else None,
+            tags=body.get("tags") if "tags" in body else None,
+            day=body.get("day") if "day" in body else None,
+            pinned=body.get("pinned") if "pinned" in body else None)
+        if note is None:
+            raise ApiError(404, "笔记不存在")
+        return 200, {"note": self._note_full(note)}
+
+    def note_delete(self, match, query, body):
+        note = self.storage.delete_note(match.group(1))
+        if note is None:
+            raise ApiError(404, "笔记不存在")
+        return 200, {"ok": True, "note": note}
+
+    def note_tags_list(self, match, query, body):
+        return 200, {"tags": self.storage.note_tags()}
+
+    def note_rev_list(self, match, query, body):
+        return 200, {"items": self.storage.note_revisions(match.group(1), limit=20)}
+
+    def note_rev_restore(self, match, query, body):
+        note = self.storage.restore_note_revision(int(match.group(2)))
+        if note is None:
+            raise ApiError(404, "版本不存在")
+        return 200, {"note": self._note_full(note)}
+
+    def note_att_update(self, match, query, body):
+        att = self.storage.update_attachment(
+            match.group(1),
+            caption=body.get("caption") if "caption" in body else None,
+            position=body.get("position") if "position" in body else None)
+        if att is None:
+            raise ApiError(404, "附件不存在")
+        return 200, {"attachment": att}
+
+    def note_att_delete(self, match, query, body):
+        att = self.storage.delete_attachment(match.group(1))
+        if att is None:
+            raise ApiError(404, "附件不存在")
+        return 200, {"ok": True, "attachment": att}
+
+    def note_att_fetch(self, match, query, body):
+        """手动拉取一个远端附件（视频/大图）：入队并立刻唤醒同步线程。"""
+        from . import notes as notes_mod
+        att = self.storage.get_attachment(match.group(1))
+        if not att:
+            raise ApiError(404, "附件不存在")
+        blob = self.storage.get_blob(att["sha256"])
+        if not blob:
+            raise ApiError(404, "找不到附件记录")
+        if not os.path.isfile(notes_mod.blob_abspath(self.storage, blob)):
+            if not self.storage.request_blob_download(att["sha256"]):
+                raise ApiError(400, "附件已在下载队列中")
+        self._kick_sync()
+        return 200, {"ok": True,
+                     "blob": self.storage.get_blob(att["sha256"])}
+
+    def note_file_save(self, query, tmp_path):
+        """app.py 流式接收完附件字节后调用：tmp 归位入库并挂到笔记上。
+        返回 (status, data)。query 取自 parse_qs（值是列表）。"""
+        uid = str((query.get("note") or [""])[0]).strip()
+        name = os.path.basename(str((query.get("name") or [""])[0]))[:255]
+        note = self.storage.get_note(uid)
+        if not note or note["deleted"]:
+            raise ApiError(404, "笔记不存在，先保存笔记再上传附件")
+        from . import notes as notes_mod
+        blob, _created = notes_mod.ingest_tmp(self.storage, tmp_path, name)
+        att = self.storage.attachment_by_sha(uid, blob["sha256"])
+        if att is None:
+            att = notes_mod.attach_to_note(self.storage, uid, blob, name)
+        att = dict(att)
+        att["url"] = f"/api/notes/file/{att['sha256']}"
+        return 200, {"ok": True, "attachment": att,
+                     "blob": {"sha256": blob["sha256"], "size": blob["size"],
+                              "mime": blob["mime"], "ext": blob["ext"]}}
+
+    def _kick_sync(self):
+        """让调度器尽快跑一轮同步（附件点击拉取后不用等下一个周期）。"""
+        try:
+            if self.scheduler is not None and hasattr(self.scheduler, "kick_sync"):
+                self.scheduler.kick_sync()
+        except Exception:
+            traceback.print_exc()
+
+    # ---------- 云同步 ----------
+
+    def _sync_settings_masked(self) -> dict:
+        from . import sync as sync_mod
+        from . import cloud as cloud_mod
+        cfg = sync_mod.settings(self.storage)
+        out = {k: cfg[k] for k in ("enabled", "provider", "region", "bucket",
+                                   "prefix", "space_id", "auto_push_minutes",
+                                   "image_pull_max_mb")}
+        out["has_ak"] = bool(cfg.get("access_key_id"))
+        out["has_sk"] = bool(cfg.get("access_key_secret"))
+        out["access_key_id"] = ""
+        out["access_key_secret"] = ""
+        out["available"] = cloud_mod.sdk_available()
+        return out
+
+    def _save_sync_settings(self, s_in):
+        from . import sync as sync_mod
+        if not isinstance(s_in, dict):
+            return
+        old = sync_mod.settings(self.storage)
+        new = dict(old)
+        if "enabled" in s_in:
+            new["enabled"] = bool(s_in["enabled"])
+        if "provider" in s_in and s_in["provider"] in sync_mod.PROVIDERS:
+            new["provider"] = s_in["provider"]
+        if "region" in s_in:
+            new["region"] = str(s_in["region"] or "").strip()[:64]
+        if "bucket" in s_in:
+            new["bucket"] = str(s_in["bucket"] or "").strip()[:128]
+        if "prefix" in s_in:
+            p = str(s_in["prefix"] or "").strip().strip("/")
+            new["prefix"] = p if re.fullmatch(r"[\w\-/]{1,60}", p or "") else "daymark"
+        if "space_id" in s_in:
+            sp = str(s_in["space_id"] or "").strip().strip("/")
+            if sp and not re.fullmatch(r"[\w\-]{1,40}", sp):
+                raise ApiError(400, "空间 ID 只能包含字母、数字、- 和 _")
+            new["space_id"] = sp or "default"
+        if "auto_push_minutes" in s_in:
+            new["auto_push_minutes"] = _clamp_int(s_in["auto_push_minutes"], 1, 1440, 5)
+        if "image_pull_max_mb" in s_in:
+            new["image_pull_max_mb"] = _clamp_int(s_in["image_pull_max_mb"], 0, 2048, 20)
+        # AK/SK：缺键不动、None 清除、非空覆盖（与邮件授权码同一套约定）
+        for k in ("access_key_id", "access_key_secret"):
+            if k in s_in:
+                v = s_in[k]
+                if v is None:
+                    new.pop(k, None)
+                elif str(v).strip():
+                    new[k] = str(v).strip()
+        self.storage.set_setting("sync", new)
+
+    def _sync_cfg_or_400(self):
+        from . import sync as sync_mod
+        cfg = sync_mod.settings(self.storage)
+        ok, err = sync_mod.cfg_ready(cfg)
+        if not ok:
+            raise ApiError(400, err)
+        return cfg
+
+    def sync_status(self, match, query, body):
+        from . import sync as sync_mod
+        cfg = sync_mod.settings(self.storage)
+        st = lambda k, d=None: self.storage.get_sync_state(k, d)
+        try:
+            conflicts = json.loads(st("conflict_notice", "") or "[]")
+        except ValueError:
+            conflicts = []
+        return 200, {
+            **self._sync_settings_masked(),
+            "device_id": sync_mod.device_id(self.storage),
+            "configured": sync_mod.cfg_ready(cfg)[0],
+            "last_push_at": int(st("last_push_at") or 0),
+            "last_pull_at": int(st("last_pull_at") or 0),
+            "last_push_count": int(st("last_push_count") or 0),
+            "last_pull_count": int(st("last_pull_count") or 0),
+            "last_push_at_cloud": int(st("last_push_at_cloud") or 0),
+            "last_error": st("last_error", ""),
+            "conflicts": conflicts if isinstance(conflicts, list) else [],
+            "progress": sync_mod.get_progress(),
+            "blob_states": self.storage.blob_state_counts(),
+            "dirty": sync_mod.is_dirty(self.storage),
+        }
+
+    def sync_push(self, match, query, body):
+        cfg = self._sync_cfg_or_400()
+        queued = self._submit_sync_job("push")
+        if not queued:
+            return 200, {"ok": True, "queued": False, "message": "已有同步任务在进行"}
+        return 200, {"ok": True, "queued": True}
+
+    def sync_pull(self, match, query, body):
+        cfg = self._sync_cfg_or_400()
+        queued = self._submit_sync_job("pull")
+        if not queued:
+            return 200, {"ok": True, "queued": False, "message": "已有同步任务在进行"}
+        return 200, {"ok": True, "queued": True}
+
+    def sync_progress(self, match, query, body):
+        from . import sync as sync_mod
+        return 200, sync_mod.get_progress()
+
+    def sync_discover(self, match, query, body):
+        """列出云端已有空间（新设备一键恢复的第一步）。凭证可临时传入。"""
+        from . import sync as sync_mod
+        from . import cloud
+        cfg = sync_mod.settings(self.storage)
+        if isinstance(body.get("access_key_id"), str) and body["access_key_id"].strip():
+            cfg["access_key_id"] = body["access_key_id"].strip()
+        if isinstance(body.get("access_key_secret"), str) and body["access_key_secret"].strip():
+            cfg["access_key_secret"] = body["access_key_secret"].strip()
+        for k in ("region", "bucket", "prefix"):
+            if isinstance(body.get(k), str) and body[k].strip():
+                cfg[k] = body[k].strip()
+        ok, err = sync_mod.cfg_ready(cfg)
+        if not ok:
+            raise ApiError(400, err)
+        try:
+            client = cloud.build_client(cfg)
+            spaces = sync_mod.discover_spaces(client, cfg)
+        except cloud.CloudError as e:
+            raise ApiError(400, str(e))
+        except Exception as e:
+            raise ApiError(500, f"连接云端失败：{e}")
+        return 200, {"spaces": spaces}
+
+    def sync_clean_cloud(self, match, query, body):
+        """清空云端（危险）：删除本空间下全部对象。需输入确认词 daymark。
+        只删云端，本机数据不动；误删保护由周备份兜底。"""
+        from . import sync as sync_mod
+        from . import cloud
+        if str(body.get("confirm") or "").strip() != "daymark":
+            raise ApiError(400, "请输入 daymark 确认清空云端")
+        cfg = self._sync_cfg_or_400()
+        try:
+            client = cloud.build_client(cfg)
+        except cloud.CloudError as e:
+            raise ApiError(400, str(e))
+        n = sync_mod.clean_cloud(client, cfg)
+        return 200, {"ok": True, "deleted": n}
+
+    def _submit_sync_job(self, kind: str) -> bool:
+        """交给调度器的单飞同步线程。CLI 直跑模式没有调度器时同步执行。"""
+        runner = getattr(self.scheduler, "submit_sync", None)
+        if runner is not None:
+            return runner(kind)
+        from . import sync as sync_mod
+        sync_mod.run_once(self.storage, kind)
+        return True
 
     # ---------- 密码 ----------
 

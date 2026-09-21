@@ -6,5 +6,5 @@ frontend/node_modules/
 data/
 .zcode/
 .mimocode/
-dist/
-build/
+/dist/
+/build/

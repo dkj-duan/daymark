@@ -135,6 +135,84 @@ CREATE TABLE IF NOT EXISTS devlogs (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+-- 笔记：uid 是跨设备身份（uuid4）。同步按 uid 做 LWW 合并，主键第一天就定死，
+-- SQLite 没法改主键，之后想换身份只能重建表。
+CREATE TABLE IF NOT EXISTS notes (
+    uid        TEXT PRIMARY KEY,
+    title      TEXT NOT NULL DEFAULT '',
+    body       TEXT NOT NULL DEFAULT '',         -- Markdown 正文
+    tags       TEXT NOT NULL DEFAULT '',         -- 逗号分隔
+    day        TEXT NOT NULL DEFAULT '',         -- 归属日 YYYY-MM-DD（可空，笔记不必挂到某天）
+    pinned     INTEGER NOT NULL DEFAULT 0,
+    word_count INTEGER NOT NULL DEFAULT 0,
+    device_id  TEXT NOT NULL DEFAULT '',         -- 最后一次写入来自哪台设备
+    rev        INTEGER NOT NULL DEFAULT 1,
+    rev_at     INTEGER NOT NULL DEFAULT 0,       -- 混合逻辑钟（毫秒）：本机写入单调递增
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted_at INTEGER                            -- 非空即墓碑；参与 LWW 且永不清理
+);
+CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes (updated_at);
+
+-- 附件内容寻址存储：sha256 即身份，同内容全局只有一份
+CREATE TABLE IF NOT EXISTS blobs (
+    sha256         TEXT PRIMARY KEY,
+    size           INTEGER NOT NULL DEFAULT 0,
+    mime           TEXT NOT NULL DEFAULT '',
+    ext            TEXT NOT NULL DEFAULT '',
+    rel_path       TEXT NOT NULL DEFAULT '',     -- 数据目录内相对路径 notes/files/<aa>/<bb>/<sha>.<ext>
+    remote_key     TEXT NOT NULL DEFAULT '',     -- 云端对象键（随 space 变化，上传时刷新）
+    upload_state   TEXT NOT NULL DEFAULT 'local',    -- local / uploading / remote / error
+    download_state TEXT NOT NULL DEFAULT 'present',  -- present / pending / missing / error
+    upload_id      TEXT,                         -- 分片上传断点（oss2 upload_id）
+    part_size      INTEGER,
+    parts_total    INTEGER,
+    attempts       INTEGER NOT NULL DEFAULT 0,   -- 失败次数（指数退避）
+    next_at        INTEGER NOT NULL DEFAULT 0,   -- 下次重试时刻（ms）
+    last_error     TEXT,
+    refs           INTEGER NOT NULL DEFAULT 0,   -- 引用该 blob 的附件数（含墓碑不计）
+    created_at     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS attachments (
+    id         TEXT PRIMARY KEY,
+    note_uid   TEXT NOT NULL,
+    sha256     TEXT NOT NULL,
+    kind       TEXT NOT NULL DEFAULT 'file',     -- image / video / file
+    name       TEXT NOT NULL DEFAULT '',         -- 原始文件名（展示与下载）
+    caption    TEXT NOT NULL DEFAULT '',
+    position   INTEGER NOT NULL DEFAULT 0,
+    device_id  TEXT NOT NULL DEFAULT '',
+    rev_at     INTEGER NOT NULL DEFAULT 0,       -- 附件自己的 LWW 时钟（删除/改名也是一次写）
+    created_at INTEGER NOT NULL DEFAULT 0,
+    deleted_at INTEGER
+);
+-- 同一篇笔记不会挂两个相同内容的附件；合并也按这个键去重
+CREATE UNIQUE INDEX IF NOT EXISTS idx_att_note_sha ON attachments (note_uid, sha256);
+
+-- 冲突或被覆盖前的旧版本快照（每篇上限由写入方维护）
+CREATE TABLE IF NOT EXISTS note_revisions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_uid   TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    body       TEXT NOT NULL DEFAULT '',
+    tags       TEXT NOT NULL DEFAULT '',
+    day        TEXT NOT NULL DEFAULT '',
+    rev        INTEGER NOT NULL DEFAULT 0,
+    rev_at     INTEGER NOT NULL DEFAULT 0,
+    device_id  TEXT NOT NULL DEFAULT '',
+    reason     TEXT NOT NULL DEFAULT '',         -- conflict / overwrite
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_nrev_uid ON note_revisions (note_uid, created_at);
+
+-- 同步游标/设备信息专用键值：刻意不放 settings——set_setting 是整值覆盖，
+-- 设置页保存和后台同步线程写同一个键会互相踩掉
+CREATE TABLE IF NOT EXISTS sync_state (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -1338,6 +1416,12 @@ class Storage:
                 "SELECT * FROM incidents ORDER BY start_time DESC LIMIT 500").fetchall()]
             devlogs = [dict(r) for r in self._db.execute(
                 "SELECT * FROM devlogs ORDER BY day").fetchall()]
+            notes = [self._note_row(r) for r in self._db.execute(
+                "SELECT * FROM notes ORDER BY updated_at DESC").fetchall()]
+            attachments = [dict(r) for r in self._db.execute(
+                "SELECT id, note_uid, sha256, kind, name, caption, position, "
+                "created_at FROM attachments WHERE deleted_at IS NULL "
+                "ORDER BY note_uid, position").fetchall()]
             notify = self.get_setting("notify", {}) or {}
             if isinstance(notify, dict):
                 mail = dict(notify.get("email") or {})
@@ -1365,6 +1449,8 @@ class Storage:
             "todos": todos,
             "incidents": incidents,
             "devlogs": devlogs,
+            "notes": notes,
+            "attachments": attachments,
             "settings": {
                 "notify": notify,
                 "report": report_cfg,
@@ -1459,6 +1545,617 @@ class Storage:
                 "ORDER BY done ASC, updated_at DESC LIMIT ?",
                 (*cond_args, limit)).fetchall()
         return [self._todo_row(r) for r in rows]
+
+    # ---------- 笔记 ----------
+
+    @staticmethod
+    def _note_word_count(body: str) -> int:
+        return len(re.sub(r"\s", "", body or ""))
+
+    @staticmethod
+    def _note_row(row) -> dict:
+        d = dict(row)
+        d["pinned"] = bool(d.get("pinned"))
+        d["deleted"] = d.get("deleted_at") is not None
+        wc = d.get("word_count")
+        if wc is None:
+            d["word_count"] = Storage._note_word_count(d.get("body") or "")
+        return d
+
+    def _hlc_next(self) -> int:
+        """混合逻辑钟：max(当前毫秒, 上次值+1)。本机时钟被 NTP 回拨也不会产生倒退的 rev_at。"""
+        prev = 0
+        try:
+            row = self._db.execute(
+                "SELECT value FROM sync_state WHERE key = 'hlc_last'").fetchone()
+            if row:
+                prev = int(row["value"] or 0)
+        except (sqlite3.Error, ValueError):
+            prev = 0
+        val = max(now_ms(), prev + 1)
+        self._db.execute(
+            "INSERT INTO sync_state (key, value) VALUES ('hlc_last', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(val),))
+        return val
+
+    def sync_device_id(self) -> str:
+        """本机在同步空间的身份：主机名 + 随机尾巴，生成一次永久使用。
+        每次本机写入都盖上它——空 device_id 在 LWW 平局（同一毫秒）裁决里
+        必输给任何非空串，会导致"自己的写在自己的库里被静默丢掉"。"""
+        v = self.get_sync_state("device_id")
+        if v:
+            return v
+        import socket
+        import uuid
+        name = f"{socket.gethostname() or 'device'}-{uuid.uuid4().hex[:6]}"
+        self.set_sync_state("device_id", name)
+        return name
+
+    def add_note(self, title: str = "", body: str = "", tags="", day: str = "",
+                 pinned: bool = False, device_id: str = None, uid=None,
+                 rev=None, rev_at=None, created_at=None, updated_at=None,
+                 deleted_at=None) -> dict:
+        """新建笔记。rev/rev_at/uid/device_id 参数供同步按远端原样落库；
+        本地创建不用传（自动盖本机设备戳）。"""
+        import uuid
+        t = now_ms()
+        if isinstance(tags, (list, tuple)):
+            tags = ",".join(str(x).strip() for x in tags if str(x).strip())
+        note_uid = uid or str(uuid.uuid4())
+        if device_id is None:
+            device_id = self.sync_device_id()
+        with self._lock:
+            if rev_at is None:
+                rev_at = self._hlc_next()
+            self._db.execute(
+                "INSERT INTO notes (uid, title, body, tags, day, pinned, word_count, "
+                "device_id, rev, rev_at, created_at, updated_at, deleted_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (note_uid, (title or "").strip()[:200], body or "",
+                 (tags or "").strip()[:500], (day or "").strip(), 1 if pinned else 0,
+                 self._note_word_count(body or ""), device_id or "",
+                 rev if rev is not None else 1, rev_at,
+                 created_at or t, updated_at or t, deleted_at))
+            self._db.commit()
+        return self.get_note(note_uid)
+
+    def get_note(self, uid: str, row_by: str = "uid"):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM notes WHERE uid = ?", (uid,)).fetchone()
+        return self._note_row(row) if row else None
+
+    def update_note(self, uid: str, title=None, body=None, tags=None,
+                    day=None, pinned=None) -> dict:
+        """本地编辑：rev+1、rev_at 走混合逻辑钟。返回更新后的笔记，不存在返回 None。"""
+        sets, args = [], []
+        if title is not None:
+            sets.append("title = ?")
+            args.append(str(title).strip()[:200])
+        if body is not None:
+            sets.append("body = ?")
+            args.append(str(body))
+            sets.append("word_count = ?")
+            args.append(self._note_word_count(str(body)))
+        if tags is not None:
+            t = ",".join(str(x).strip() for x in tags) if isinstance(tags, (list, tuple)) \
+                else str(tags)
+            sets.append("tags = ?")
+            args.append(t.strip()[:500])
+        if day is not None:
+            sets.append("day = ?")
+            args.append(str(day).strip())
+        if pinned is not None:
+            sets.append("pinned = ?")
+            args.append(1 if pinned else 0)
+        if not sets:
+            return self.get_note(uid)
+        with self._lock:
+            rev_at = self._hlc_next()
+            row = self._db.execute("SELECT rev FROM notes WHERE uid = ?", (uid,)).fetchone()
+            if row is None:
+                return None
+            sets += ["rev = ?", "rev_at = ?", "updated_at = ?", "device_id = ?"]
+            args += [row["rev"] + 1, rev_at, now_ms(), self.sync_device_id()]
+            self._db.execute(f"UPDATE notes SET {', '.join(sets)} WHERE uid = ?",
+                             (*args, uid))
+            self._db.commit()
+        return self.get_note(uid)
+
+    def delete_note(self, uid: str):
+        """删除 = 写墓碑（参与 LWW，同步到哪台都不会复活）。"""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT rev FROM notes WHERE uid = ? AND deleted_at IS NULL", (uid,)).fetchone()
+            if row is None:
+                return None
+            rev_at = self._hlc_next()
+            t = now_ms()
+            self._db.execute(
+                "UPDATE notes SET deleted_at = ?, rev = rev + 1, rev_at = ?, "
+                "updated_at = ?, device_id = ? WHERE uid = ?",
+                (t, rev_at, t, self.sync_device_id(), uid))
+            self._db.commit()
+        return self.get_note(uid)
+
+    def _note_filters(self, view: str, q: str, tag: str, args: list) -> str:
+        conds = []
+        view = view or "all"
+        if view == "today":
+            import datetime as _dt
+            start = int(_dt.datetime.combine(_dt.date.today(),
+                                             _dt.time.min).timestamp() * 1000)
+            conds.append("updated_at >= ?")
+            args.append(start)
+        elif view == "recent7":
+            conds.append("updated_at >= ?")
+            args.append(now_ms() - 7 * 86_400_000)
+        elif view == "tag":
+            conds.append("(',' || tags || ',') LIKE ?")
+            args.append(f"%,{tag},%" if tag else "%")
+        if q:
+            cond, cond_args = like_all(("title", "body", "tags"), q)
+            conds.append(cond)
+            args.extend(cond_args)
+        return (" AND " + " AND ".join(conds)) if conds else ""
+
+    def notes(self, view: str = "all", q: str = None, tag: str = None,
+              limit: int = 50, offset: int = 0) -> list:
+        args: list = []
+        where = self._note_filters(view, q, tag, args)
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT * FROM notes WHERE deleted_at IS NULL{where} "
+                "ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?",
+                (*args, max(1, int(limit)), max(0, int(offset)))).fetchall()
+        return [self._note_row(r) for r in rows]
+
+    def count_notes(self, view: str = "all", q: str = None, tag: str = None) -> int:
+        args: list = []
+        where = self._note_filters(view, q, tag, args)
+        with self._lock:
+            row = self._db.execute(
+                f"SELECT COUNT(*) AS n FROM notes WHERE deleted_at IS NULL{where}",
+                args).fetchone()
+        return row["n"] if row else 0
+
+    def note_tags(self, limit: int = 50) -> list:
+        """笔记标签清单（带使用数），按使用数降序。"""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT tags FROM notes WHERE deleted_at IS NULL AND tags != ''").fetchall()
+        counts: dict = {}
+        for r in rows:
+            for t in str(r["tags"] or "").split(","):
+                t = t.strip()
+                if t:
+                    counts[t] = counts.get(t, 0) + 1
+        out = [{"tag": k, "count": v} for k, v in counts.items()]
+        out.sort(key=lambda x: (-x["count"], x["tag"]))
+        return out[:limit]
+
+    def search_notes(self, q: str, limit: int = 6) -> list:
+        q = (q or "").strip()
+        if not q:
+            return []
+        args: list = []
+        cond, cond_args = like_all(("title", "body", "tags"), q)
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT * FROM notes WHERE deleted_at IS NULL AND {cond} "
+                "ORDER BY updated_at DESC LIMIT ?", (*cond_args, *args, limit)).fetchall()
+        return [self._note_row(r) for r in rows]
+
+    # ---------- 笔记附件 / 内容寻址 blob ----------
+
+    def get_blob(self, sha256: str):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM blobs WHERE sha256 = ?", (sha256,)).fetchone()
+        return dict(row) if row else None
+
+    def ensure_blob(self, sha256: str, size=None, mime="", ext="",
+                    rel_path="", download_state=None):
+        """blob 行不存在则建（同步合并附件可能先于字节到达本机）；
+        已存在则只补空缺的元数据，绝不覆盖本机的上传/下载状态。"""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM blobs WHERE sha256 = ?", (sha256,)).fetchone()
+            if row is None:
+                self._db.execute(
+                    "INSERT INTO blobs (sha256, size, mime, ext, rel_path, download_state, "
+                    "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (sha256, int(size or 0), mime or "", ext or "", rel_path or "",
+                     download_state or "missing", now_ms()))
+                self._db.commit()
+                return self.get_blob(sha256)
+            fixes = {}
+            if not row["size"] and size:
+                fixes["size"] = int(size)
+            if not row["mime"] and mime:
+                fixes["mime"] = mime
+            if not row["ext"] and ext:
+                fixes["ext"] = ext
+            if not row["rel_path"] and rel_path:
+                fixes["rel_path"] = rel_path
+            if fixes:
+                self._db.execute(
+                    f"UPDATE blobs SET {', '.join(k + ' = ?' for k in fixes)} WHERE sha256 = ?",
+                    (*fixes.values(), sha256))
+                self._db.commit()
+                return self.get_blob(sha256)
+            return dict(row)
+
+    def set_blob_upload(self, sha256: str, state: str, error: str = None,
+                        upload_id=None, part_size=None, parts_total=None,
+                        remote_key=None):
+        with self._lock:
+            self._db.execute(
+                "UPDATE blobs SET upload_state = ?, last_error = ?, upload_id = ?, "
+                "part_size = ?, parts_total = ?, attempts = 0, next_at = 0, "
+                "remote_key = COALESCE(?, remote_key) WHERE sha256 = ?",
+                (state, error, upload_id, part_size, parts_total, remote_key, sha256))
+            self._db.commit()
+
+    def blobs_missing(self, limit: int = 500) -> list:
+        """登记了但本地没有字节的 blob（合并远端快照后产生）。"""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM blobs WHERE download_state = 'missing' LIMIT ?",
+                (max(1, int(limit)),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def blob_upload_fail(self, sha256: str, error: str):
+        """上传失败：指数退避（30s 起，翻倍封顶 1h）。"""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT attempts FROM blobs WHERE sha256 = ?", (sha256,)).fetchone()
+            attempts = (row["attempts"] + 1) if row else 1
+            delay = min(30_000 * (2 ** min(attempts - 1, 8)), 3_600_000)
+            self._db.execute(
+                "UPDATE blobs SET upload_state = 'error', last_error = ?, attempts = ?, "
+                "next_at = ? WHERE sha256 = ?", (error[:500], attempts, now_ms() + delay,
+                                                 sha256))
+            self._db.commit()
+
+    def pending_upload_blobs(self) -> list:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM blobs WHERE refs > 0 AND upload_state IN ('local', 'error') "
+                "AND next_at <= ? ORDER BY size ASC", (now_ms(),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_blob_download(self, sha256: str, state: str, error: str = None):
+        with self._lock:
+            self._db.execute(
+                "UPDATE blobs SET download_state = ?, last_error = ? WHERE sha256 = ?",
+                (state, error, sha256))
+            self._db.commit()
+
+    def blob_download_fail(self, sha256: str, error: str):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT attempts FROM blobs WHERE sha256 = ?", (sha256,)).fetchone()
+            attempts = (row["attempts"] + 1) if row else 1
+            delay = min(30_000 * (2 ** min(attempts - 1, 8)), 3_600_000)
+            self._db.execute(
+                "UPDATE blobs SET download_state = 'error', last_error = ?, attempts = ?, "
+                "next_at = ? WHERE sha256 = ?", (error[:500], attempts, now_ms() + delay,
+                                                 sha256))
+            self._db.commit()
+
+    def pending_download_blobs(self, limit: int = 10) -> list:
+        """自动补拉队列：只取 pending（图片小文件）；missing 要用户点了才进 requested。"""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM blobs WHERE download_state = 'pending' "
+                "ORDER BY size ASC LIMIT ?", (max(1, int(limit)),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def requested_download_blobs(self, limit: int = 10) -> list:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM blobs WHERE download_state = 'requested' "
+                "ORDER BY size ASC LIMIT ?", (max(1, int(limit)),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def request_blob_download(self, sha256: str) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE blobs SET download_state = 'pending', next_at = 0 "
+                "WHERE sha256 = ? AND download_state IN ('missing', 'error')", (sha256,))
+            self._db.commit()
+            return cur.rowcount > 0
+
+    def blob_state_counts(self) -> dict:
+        """设置页与笔记页的状态汇总：待传/待拉/已上云的数量与字节。"""
+        with self._lock:
+            r1 = self._db.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM blobs "
+                "WHERE refs > 0 AND upload_state IN ('local', 'error')").fetchone()
+            r2 = self._db.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM blobs "
+                "WHERE download_state IN ('pending', 'missing', 'requested')").fetchone()
+            r3 = self._db.execute(
+                "SELECT COUNT(*) AS n FROM blobs WHERE upload_state = 'remote'").fetchone()
+            r4 = self._db.execute("SELECT COUNT(*) AS n FROM blobs").fetchone()
+        return {"to_upload": r1["n"], "to_upload_bytes": r1["b"],
+                "to_download": r2["n"], "to_download_bytes": r2["b"],
+                "remote_ok": r3["n"], "total": r4["n"]}
+
+    def note_attachments(self, uid: str, include_deleted: bool = False) -> list:
+        """附件列表，联 blob 带上大小与上传/下载状态（前端卡片状态机用）。"""
+        sql = ("SELECT a.*, b.size AS size, b.mime AS mime, "
+               "b.upload_state AS upload_state, b.download_state AS download_state "
+               "FROM attachments a LEFT JOIN blobs b ON b.sha256 = a.sha256 "
+               "WHERE a.note_uid = ?")
+        if not include_deleted:
+            sql += " AND a.deleted_at IS NULL"
+        sql += " ORDER BY a.position ASC, a.created_at ASC"
+        with self._lock:
+            rows = self._db.execute(sql, (uid,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_attachment(self, aid: str):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM attachments WHERE id = ?", (aid,)).fetchone()
+        return dict(row) if row else None
+
+    def attachment_by_sha(self, uid: str, sha256: str):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM attachments WHERE note_uid = ? AND sha256 = ?",
+                (uid, sha256)).fetchone()
+        return dict(row) if row else None
+
+    def _blob_ref(self, sha256: str, delta: int):
+        self._db.execute("UPDATE blobs SET refs = MAX(0, refs + ?) WHERE sha256 = ?",
+                         (delta, sha256))
+
+    def add_attachment(self, note_uid: str, sha256: str, kind: str = "file",
+                       name: str = "", caption: str = "", position: int = 0,
+                       device_id: str = None, aid=None, rev_at=None,
+                       created_at=None) -> dict:
+        """挂附件。同一 (note_uid, sha256) 已存在（含墓碑）时直接返回既有行，refs 不重复加。"""
+        import uuid
+        t = now_ms()
+        if device_id is None:
+            device_id = self.sync_device_id()
+        with self._lock:
+            exist = self._db.execute(
+                "SELECT * FROM attachments WHERE note_uid = ? AND sha256 = ?",
+                (note_uid, sha256)).fetchone()
+            if exist:
+                if exist["deleted_at"] is not None:
+                    # 复活：清墓碑并按一次本地写推进时钟
+                    rev_at = rev_at or self._hlc_next()
+                    self._db.execute(
+                        "UPDATE attachments SET deleted_at = NULL, rev_at = ?, "
+                        "device_id = ? WHERE id = ?", (rev_at, device_id, exist["id"]))
+                    self._blob_ref(sha256, 1)
+                    self._db.commit()
+                    return self.get_attachment(exist["id"])
+                return dict(exist)
+            rev_at = rev_at or self._hlc_next()
+            new_id = aid or str(uuid.uuid4())
+            self._db.execute(
+                "INSERT INTO attachments (id, note_uid, sha256, kind, name, caption, "
+                "position, device_id, rev_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_id, note_uid, sha256, kind or "file",
+                 (name or "")[:255], (caption or "")[:500], int(position or 0),
+                 device_id or "", rev_at, created_at or t))
+            self._blob_ref(sha256, 1)
+            self._db.commit()
+            return self.get_attachment(new_id)
+
+    def update_attachment(self, aid: str, caption=None, position=None):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM attachments WHERE id = ? AND deleted_at IS NULL",
+                (aid,)).fetchone()
+            if row is None:
+                return None
+            sets, args = ["rev_at = ?", "device_id = ?"], [self._hlc_next(),
+                                                           self.sync_device_id()]
+            if caption is not None:
+                sets.insert(0, "caption = ?")
+                args.insert(0, str(caption)[:500])
+            if position is not None:
+                sets.insert(0, "position = ?")
+                args.insert(0, int(position))
+            self._db.execute(f"UPDATE attachments SET {', '.join(sets)} WHERE id = ?",
+                             (*args, aid))
+            self._db.commit()
+        return self.get_attachment(aid)
+
+    def delete_attachment(self, aid: str):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM attachments WHERE id = ? AND deleted_at IS NULL",
+                (aid,)).fetchone()
+            if row is None:
+                return None
+            self._db.execute(
+                "UPDATE attachments SET deleted_at = ?, rev_at = ?, device_id = ? "
+                "WHERE id = ?", (now_ms(), self._hlc_next(), self.sync_device_id(), aid))
+            self._blob_ref(row["sha256"], -1)
+            self._db.commit()
+            return self.get_attachment(aid)
+
+    # ---------- 同步：远端行落库 / 快照读取 / 游标 ----------
+
+    def get_sync_state(self, key: str, default=None):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT value FROM sync_state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_sync_state(self, key: str, value):
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO sync_state (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, str(value)))
+            self._db.commit()
+
+    def apply_remote_note(self, row: dict) -> str:
+        """远端笔记按原样落库（保留它的 rev/rev_at，后续比较才稳定）。
+        返回 'applied'。调用方保证已经过 merge_rows 判定。"""
+        t = row.get("updated_at") or row.get("rev_at") or now_ms()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO notes (uid, title, body, tags, day, pinned, word_count, "
+                "device_id, rev, rev_at, created_at, updated_at, deleted_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(uid) DO UPDATE SET title = excluded.title, "
+                "body = excluded.body, tags = excluded.tags, day = excluded.day, "
+                "pinned = excluded.pinned, word_count = excluded.word_count, "
+                "device_id = excluded.device_id, rev = excluded.rev, "
+                "rev_at = excluded.rev_at, updated_at = excluded.updated_at, "
+                "deleted_at = excluded.deleted_at",
+                (row["uid"], row.get("title") or "", row.get("body") or "",
+                 row.get("tags") or "", row.get("day") or "",
+                 1 if row.get("pinned") else 0, self._note_word_count(row.get("body") or ""),
+                 row.get("device_id") or "", int(row.get("rev") or 1),
+                 int(row.get("rev_at") or 0), int(row.get("created_at") or t), t,
+                 row.get("deleted_at")))
+            self._db.commit()
+        return "applied"
+
+    def apply_remote_attachment(self, row: dict) -> str:
+        """远端附件按 (note_uid, sha256) 键合并，LWW 取 rev_at 新者。"""
+        key_sha = row.get("sha256") or ""
+        note_uid = row.get("note_uid") or ""
+        if not key_sha or not note_uid:
+            return "unchanged"
+        remote_alive = row.get("deleted_at") is None
+        with self._lock:
+            local = self._db.execute(
+                "SELECT * FROM attachments WHERE note_uid = ? AND sha256 = ?",
+                (note_uid, key_sha)).fetchone()
+            if local is None:
+                if not remote_alive:
+                    return "unchanged"  # 远端墓碑、本地从来没有：不必留痕
+                import uuid
+                aid = row.get("id") or str(uuid.uuid4())
+                clash = self._db.execute(
+                    "SELECT 1 FROM attachments WHERE id = ?", (aid,)).fetchone()
+                if clash:
+                    aid = str(uuid.uuid4())  # id 撞了（几乎不可能）换新 id，键才是身份
+                self.ensure_blob(key_sha, size=row.get("size"),
+                                 mime=row.get("mime") or "", ext=row.get("ext") or "")
+                self._db.execute(
+                    "INSERT INTO attachments (id, note_uid, sha256, kind, name, caption, "
+                    "position, device_id, rev_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (aid, note_uid, key_sha, row.get("kind") or "file",
+                     row.get("name") or "", row.get("caption") or "",
+                     int(row.get("position") or 0), row.get("device_id") or "",
+                     int(row.get("rev_at") or 0),
+                     int(row.get("created_at") or now_ms())))
+                self._blob_ref(key_sha, 1)
+                self._db.commit()
+                return "added"
+            if int(row.get("rev_at") or 0) <= int(local["rev_at"] or 0):
+                return "unchanged"
+            # 远端更新：应用内容；活跃状态变化要修 refs
+            if bool(local["deleted_at"] is None) != remote_alive:
+                self._blob_ref(key_sha, 1 if remote_alive else -1)
+            self._db.execute(
+                "UPDATE attachments SET kind = ?, name = ?, caption = ?, position = ?, "
+                "device_id = ?, rev_at = ?, deleted_at = ? WHERE id = ?",
+                (row.get("kind") or "file", row.get("name") or "",
+                 row.get("caption") or "", int(row.get("position") or 0),
+                 row.get("device_id") or "", int(row.get("rev_at") or 0),
+                 row.get("deleted_at"), local["id"]))
+            self.ensure_blob(key_sha, size=row.get("size"))
+            self._db.commit()
+            return "tombstoned" if not remote_alive else "updated"
+
+    def merge_remote_blobs(self, rows: list) -> int:
+        """快照里的 blob 元数据：INSERT OR IGNORE，本机的上传/下载状态不动。"""
+        added = 0
+        with self._lock:
+            for r in rows:
+                sha = r.get("sha256") or ""
+                if not sha:
+                    continue
+                cur = self._db.execute(
+                    "SELECT 1 FROM blobs WHERE sha256 = ?", (sha,)).fetchone()
+                if cur:
+                    continue
+                self._db.execute(
+                    "INSERT INTO blobs (sha256, size, mime, ext, download_state, created_at) "
+                    "VALUES (?, ?, ?, ?, 'missing', ?)",
+                    (sha, int(r.get("size") or 0), r.get("mime") or "",
+                     r.get("ext") or "", now_ms()))
+                added += 1
+            self._db.commit()
+        return added
+
+    def snapshot_rows(self) -> dict:
+        """全量快照行：笔记含墓碑，附件含墓碑，blob 只带元数据。"""
+        with self._lock:
+            notes = [dict(r) for r in self._db.execute(
+                "SELECT uid, title, body, tags, day, pinned, device_id, rev, rev_at, "
+                "created_at, updated_at, deleted_at FROM notes").fetchall()]
+            atts = [dict(r) for r in self._db.execute(
+                "SELECT a.id, a.note_uid, a.sha256, a.kind, a.name, a.caption, "
+                "a.position, a.device_id, a.rev_at, a.created_at, a.deleted_at, "
+                "b.size, b.mime, b.ext FROM attachments a "
+                "LEFT JOIN blobs b ON b.sha256 = a.sha256").fetchall()]
+            blobs = [dict(r) for r in self._db.execute(
+                "SELECT sha256, size, mime, ext FROM blobs").fetchall()]
+        return {"notes": notes, "attachments": atts, "blobs": blobs}
+
+    # ---------- 笔记版本（冲突副本） ----------
+
+    def add_note_revision(self, note: dict, reason: str = "conflict") -> int:
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO note_revisions (note_uid, title, body, tags, day, rev, rev_at, "
+                "device_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (note.get("uid") or "", note.get("title") or "", note.get("body") or "",
+                 note.get("tags") or "", note.get("day") or "",
+                 int(note.get("rev") or 0), int(note.get("rev_at") or 0),
+                 note.get("device_id") or "", reason, now_ms()))
+            # 每篇上限 20 条，超出删最旧
+            self._db.execute(
+                "DELETE FROM note_revisions WHERE note_uid = ? AND id NOT IN ("
+                "SELECT id FROM note_revisions WHERE note_uid = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT 20)",
+                (note.get("uid") or "", note.get("uid") or ""))
+            self._db.commit()
+            return cur.lastrowid
+
+    def note_revisions(self, uid: str, limit: int = 20) -> list:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM note_revisions WHERE note_uid = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT ?",
+                (uid, max(1, int(limit)))).fetchall()
+        return [dict(r) for r in rows]
+
+    def all_note_revisions(self, limit: int = 50) -> list:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM note_revisions ORDER BY created_at DESC, id DESC LIMIT ?",
+                (max(1, int(limit)),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_note_revision(self, rid: int):
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM note_revisions WHERE id = ?", (rid,)).fetchone()
+        return dict(row) if row else None
+
+    def restore_note_revision(self, rid: int):
+        """把旧版本内容恢复为一次新的本地编辑（rev/rev_at 继续走本机时钟）。"""
+        rev = self.get_note_revision(rid)
+        if not rev:
+            return None
+        return self.update_note(rev["note_uid"], title=rev["title"], body=rev["body"],
+                                tags=rev["tags"], day=rev["day"])
 
 
 def next_repeat_due(repeat: str, base_ms: int) -> int:

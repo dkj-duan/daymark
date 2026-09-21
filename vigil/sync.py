@@ -1,0 +1,510 @@
+"""跨设备同步：快照 push / pull + LWW 合并 + 附件上传下载队列。
+
+云上对象布局（每台设备只写自己的那一个对象 → 天然无并发写冲突）：
+  <prefix>/<space_id>/v1/meta.json                     空间元信息 + format 版本
+  <prefix>/<space_id>/v1/devices/<device_id>.json      该设备全量快照（gzip）
+  <prefix>/<space_id>/v1/files/<aa>/<bb>/<sha>         内容寻址附件
+
+全量快照不做增量日志：1000 篇笔记 gzip 后约几百 KB，换掉"日志截断 / 游标回退 /
+事件重放"这一整类事故；新设备填好密钥 LIST 一下就能发现已有空间，不需要扫码。
+
+合并语义（本模块唯一"错了会丢用户数据"的地方，因此 merge_rows 是不碰
+storage 的纯函数，用表驱动测试覆盖）：
+- 胜出 = max((rev_at, device_id))，LWW；rev_at 是混合逻辑钟，本机时钟被
+  NTP 回拨也不会把新写"退回"旧写之前；
+- 跨设备 |Δrev_at| ≤ 120s 且内容不同 → 判并发冲突：远端为准落库，本地版本
+  写进 note_revisions，UI 顶栏提示"已保留旧版本"；
+- 删除是一次普通写（墓碑参与同一 LWW 比较），墓碑永不清理——宁可多存
+  几十字节，也不赌"离线机器复活已删笔记"这类经典坑。
+
+线程纪律：Storage 是单连接全串行，这里持锁期间绝不做网络 I/O；
+hash 阶段完全脱离锁；分片并发出 oss2 自己做。
+"""
+import gzip
+import json
+import logging
+import os
+import threading
+
+from .storage import now_ms
+
+log = logging.getLogger("vigil.sync")
+
+SNAPSHOT_FORMAT = 1
+CONFLICT_WINDOW_MS = 120_000          # 2 分钟内的跨设备互写按"并发冲突"处理
+PROGRESS_STALE_MS = 5 * 60_000
+
+DEFAULT_SYNC = {
+    "enabled": False,
+    "provider": "oss",
+    "region": "oss-cn-hangzhou",
+    "bucket": "",
+    "prefix": "daymark",
+    "space_id": "default",
+    "auto_push_minutes": 5,           # 有改动且距上次 ≥N 分钟自动推快照
+    "image_pull_max_mb": 20,          # ≤该大小的图片拉取时自动补；视频/大图手动
+}
+
+
+class SnapshotError(Exception):
+    """快照不可用（格式过新 / 内容损坏）。"""
+
+
+def settings(storage) -> dict:
+    raw = storage.get_setting("sync", {}) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    out = {**DEFAULT_SYNC, **{k: v for k, v in raw.items() if v is not None}}
+    try:
+        out["auto_push_minutes"] = max(1, min(1440, int(out["auto_push_minutes"])))
+    except (TypeError, ValueError):
+        out["auto_push_minutes"] = 5
+    try:
+        out["image_pull_max_mb"] = max(0, min(2048, int(out["image_pull_max_mb"])))
+    except (TypeError, ValueError):
+        out["image_pull_max_mb"] = 20
+    return out
+
+
+def cfg_ready(cfg: dict) -> tuple:
+    """(是否可用, 缺什么的人话)。"""
+    if not (cfg.get("bucket") or "").strip():
+        return False, "还没有配置云存储：到 设置 → 数据与隐私 → 云同步 填写桶与密钥"
+    if not (cfg.get("access_key_id") or "").strip() \
+            or not (cfg.get("access_key_secret") or "").strip():
+        return False, "缺少 AccessKey：到 设置 → 数据与隐私 → 云同步 填写"
+    return True, ""
+
+
+def device_id(storage) -> str:
+    """本机在同步空间里的身份（实现在 Storage.sync_device_id，写入侧也要盖戳）。"""
+    return storage.sync_device_id()
+
+
+# ---------- 云端对象键 ----------
+
+def root_prefix(cfg: dict) -> str:
+    prefix = (cfg.get("prefix") or "daymark").strip("/")
+    space = (cfg.get("space_id") or "default").strip("/")
+    return f"{prefix}/{space}/v1"
+
+
+def device_key(cfg: dict, device: str) -> str:
+    return f"{root_prefix(cfg)}/devices/{device}.json"
+
+
+def meta_key(cfg: dict) -> str:
+    return f"{root_prefix(cfg)}/meta.json"
+
+
+def file_key(cfg: dict, sha256: str) -> str:
+    return f"{root_prefix(cfg)}/files/{sha256[:2]}/{sha256[2:4]}/{sha256}"
+
+
+def discover_spaces(client, cfg: dict) -> list:
+    """LIST <prefix>/ 找云端已有空间：新设备一键恢复的第一步。"""
+    prefix = (cfg.get("prefix") or "daymark").strip("/") + "/"
+    out = []
+    for d in client.list_dirs(prefix):
+        sp = d[len(prefix):].strip("/")
+        if sp and "/" not in sp:
+            out.append(sp)
+    return sorted(out)
+
+
+def clean_cloud(client, cfg: dict) -> int:
+    """清空本空间云端对象（用户手动确认后才调用）。只删云端，本机不动。"""
+    root = root_prefix(cfg)
+    n = 0
+    for key in client.list_keys(root, limit=100_000):
+        client.delete_object(key)
+        n += 1
+    return n
+
+
+# ---------- 进度（全局单槽：同一时刻只有一轮同步在跑，单飞锁保证） ----------
+
+_PROGRESS = {"kind": "", "status": "idle", "phase": "", "percent": 0,
+             "bytes_done": 0, "bytes_total": 0, "message": "", "updated_at": 0}
+_PROGRESS_LOCK = threading.Lock()
+
+
+def set_progress(kind: str = "", status: str = "running", phase: str = "",
+                 percent: int = 0, bytes_done: int = 0, bytes_total: int = 0,
+                 message: str = ""):
+    with _PROGRESS_LOCK:
+        _PROGRESS.update(kind=kind, status=status, phase=phase,
+                         percent=int(percent or 0), bytes_done=int(bytes_done or 0),
+                         bytes_total=int(bytes_total or 0), message=message,
+                         updated_at=now_ms())
+
+
+def get_progress() -> dict:
+    with _PROGRESS_LOCK:
+        p = dict(_PROGRESS)
+    if p["status"] == "running" and now_ms() - (p["updated_at"] or 0) > PROGRESS_STALE_MS:
+        p["status"] = "stale"   # 卡死的任务别让前端一直转圈
+    return p
+
+
+# ---------- 快照 ----------
+
+def build_snapshot(storage, device: str, space_id: str) -> dict:
+    snap = {"format": SNAPSHOT_FORMAT, "app": "daymark",
+            "device_id": device, "space_id": space_id, "generated_at": now_ms()}
+    snap.update(storage.snapshot_rows())
+    # 本机写（device_id 为空）在快照里盖上设备戳：对端才能判"谁的写"、
+    # LWW 平局才有 tie-break。只改快照不动本库（库里 '' 永远表示"我的写"）。
+    for r in snap["notes"]:
+        if not r.get("device_id"):
+            r["device_id"] = device
+    for a in snap["attachments"]:
+        if not a.get("device_id"):
+            a["device_id"] = device
+    return snap
+
+
+def snapshot_bytes(snap: dict) -> bytes:
+    return gzip.compress(json.dumps(snap, ensure_ascii=False).encode("utf-8"))
+
+
+def parse_snapshot(data: bytes) -> dict:
+    if data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
+    try:
+        snap = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        raise SnapshotError(f"云端快照不是合法 JSON：{e}") from e
+    if not isinstance(snap, dict) or "notes" not in snap:
+        raise SnapshotError("云端快照内容不合法")
+    try:
+        fmt = int(snap.get("format") or 0)
+    except (TypeError, ValueError):
+        fmt = 0
+    if fmt > SNAPSHOT_FORMAT:
+        raise SnapshotError(
+            f"云端快照格式（{fmt}）比本机支持的（{SNAPSHOT_FORMAT}）新，"
+            "请先升级日迹再拉取，否则旧版本会把新字段弄丢")
+    return snap
+
+
+# ---------- 合并（纯函数） ----------
+
+def note_content(row: dict) -> tuple:
+    """参与冲突判定的用户可见内容。"""
+    return (row.get("title") or "", row.get("body") or "", row.get("tags") or "",
+            row.get("day") or "", bool(row.get("pinned")))
+
+
+def _lww_key(row: dict) -> tuple:
+    return (int(row.get("rev_at") or 0), str(row.get("device_id") or ""))
+
+
+def merge_rows(local_by_uid: dict, remote_rows: list, my_device: str = "") -> dict:
+    """LWW 合并计划（纯函数，不碰 storage）。
+
+    my_device：本机在同步空间的设备 ID；device_id 为空串的行也视为本机写
+    （本地编辑会清空 device_id）。冲突只在"本机写 vs 别的设备写"之间判定——
+    两台远端设备的时间线差异会在它们各自的拉取里判，不归我操心。
+
+    返回 {"apply": [远端行]， "conflicts": [{uid, local, remote}], "skipped": n}。
+    调用方（apply_merge）先把冲突的本地版写进 note_revisions，再逐条落远端行。
+    """
+    plan = {"apply": [], "conflicts": [], "skipped": 0}
+    for rem in remote_rows:
+        uid = rem.get("uid")
+        if not uid:
+            continue
+        loc = local_by_uid.get(uid)
+        if loc is None:
+            plan["apply"].append(rem)
+            continue
+        same_state = (note_content(loc) == note_content(rem)
+                      and bool(loc.get("deleted_at")) == bool(rem.get("deleted_at")))
+        if _lww_key(loc) == _lww_key(rem) and same_state:
+            plan["skipped"] += 1          # 同一次写入的两份拷贝：幂等
+            continue
+        if _lww_key(loc) >= _lww_key(rem):
+            plan["skipped"] += 1          # 远端是旧版本
+            continue
+        loc_mine = (loc.get("device_id") or "") in ("", my_device)
+        rem_mine = (rem.get("device_id") or "") == my_device
+        delta = abs(_lww_key(rem)[0] - _lww_key(loc)[0])
+        concurrent = (delta <= CONFLICT_WINDOW_MS
+                      and loc_mine and not rem_mine
+                      and not same_state
+                      and loc.get("deleted_at") is None
+                      and rem.get("deleted_at") is None)
+        if concurrent:
+            plan["conflicts"].append({"uid": uid, "local": loc, "remote": rem})
+        plan["apply"].append(rem)
+    return plan
+
+
+def apply_merge(storage, plan: dict) -> tuple:
+    """把 merge_rows 的计划落库：冲突本地版进 note_revisions，远端行覆盖。
+    返回 (应用行数, 冲突摘要列表)。"""
+    infos = []
+    for c in plan.get("conflicts") or []:
+        rid = storage.add_note_revision(c["local"], reason="conflict")
+        infos.append({
+            "uid": c["uid"],
+            "title": (c["local"].get("title")
+                      or c["remote"].get("title") or "无标题")[:60],
+            "revision_id": rid,
+        })
+    n = 0
+    for row in plan.get("apply") or []:
+        storage.apply_remote_note(row)
+        n += 1
+    return n, infos
+
+
+def is_dirty(storage) -> bool:
+    """本机是否有没推上去的改动（笔记行或待上传附件）。"""
+    last = int(storage.get_sync_state("last_push_at") or 0)
+    with storage._lock:
+        r1 = storage._db.execute(
+            "SELECT COUNT(*) AS n FROM notes WHERE updated_at > ?", (last,)).fetchone()
+        r2 = storage._db.execute(
+            "SELECT COUNT(*) AS n FROM blobs WHERE upload_state IN ('local', 'error') "
+            "AND refs > 0").fetchone()
+    return r1["n"] > 0 or r2["n"] > 0
+
+
+def should_auto_push(storage) -> tuple:
+    """调度器用：现在是否应该自动推。(是否, 原因)"""
+    cfg = settings(storage)
+    if not cfg.get("enabled"):
+        return False, "云同步未启用"
+    ok, err = cfg_ready(cfg)
+    if not ok:
+        return False, err
+    if not is_dirty(storage):
+        return False, "没有改动"
+    last = int(storage.get_sync_state("last_push_at") or 0)
+    wait = int(cfg["auto_push_minutes"]) * 60_000
+    if last and now_ms() - last < wait:
+        return False, "距上次推送还不久"
+    return True, ""
+
+
+# ---------- 推 / 拉 ----------
+
+def run_push(storage, client, cfg: dict) -> dict:
+    set_progress(kind="push", phase="snapshot", percent=5)
+    device = device_id(storage)
+    space = (cfg.get("space_id") or "default").strip("/")
+    snap = build_snapshot(storage, device, space)
+    data = snapshot_bytes(snap)
+    key = device_key(cfg, device)
+    # 对象键只属于本设备：整快照覆盖写，写一半失败下次重来，无需临时对象
+    set_progress(kind="push", phase="upload", percent=30,
+                 bytes_done=len(data), bytes_total=len(data), message=key)
+    client.put_object(key, data)
+    mk = meta_key(cfg)
+    try:
+        if not client.object_exists(mk):
+            client.put_object(mk, json.dumps({
+                "app": "daymark", "space_id": space, "format": SNAPSHOT_FORMAT,
+                "created_at": now_ms(), "creator": device,
+            }, ensure_ascii=False).encode("utf-8"))
+    except Exception as e:      # meta 写失败不影响快照已推上的事实
+        log.warning("meta.json 写入失败：%s", e)
+    t = now_ms()
+    storage.set_sync_state("last_push_at", t)
+    storage.set_sync_state("last_push_count", len(snap["notes"]))
+    storage.set_sync_state("last_push_bytes", len(data))
+    storage.set_sync_state("last_error", "")
+    set_progress(kind="push", status="done", phase="done", percent=100,
+                 bytes_done=len(data), bytes_total=len(data),
+                 message=f"{len(snap['notes'])} 篇笔记 · {len(data)} 字节")
+    log.info("快照已推送：%s（%s 篇，gzip %s 字节）", key, len(snap["notes"]), len(data))
+    return {"notes": len(snap["notes"]), "bytes": len(data), "key": key}
+
+
+def run_pull(storage, client, cfg: dict) -> dict:
+    set_progress(kind="pull", phase="list", percent=2)
+    device = device_id(storage)
+    root = f"{root_prefix(cfg)}/devices"
+    keys = [k for k in client.list_keys(root) if k.endswith(".json")]
+    others = [k for k in keys if os.path.basename(k)[:-len(".json")] != device]
+    applied = conflict_total = att_changed = 0
+    infos_all = []
+    for i, key in enumerate(others):
+        set_progress(kind="pull", phase="download", percent=int(i * 90 / max(len(others), 1)),
+                     message=os.path.basename(key))
+        raw = client.get_object(key)
+        snap = parse_snapshot(raw)   # 格式过新会抛 SnapshotError，本轮中止不落库
+        local = {r["uid"]: r for r in storage.snapshot_rows()["notes"]}
+        plan = merge_rows(local, snap.get("notes") or [], my_device=device)
+        n, infos = apply_merge(storage, plan)
+        applied += n
+        conflict_total += len(infos)
+        infos_all.extend(infos)
+        for a in snap.get("attachments") or []:
+            storage.apply_remote_attachment(a)
+            att_changed += 1
+        storage.merge_remote_blobs(snap.get("blobs") or [])
+    enqueue_missing_downloads(storage, cfg)
+    t = now_ms()
+    storage.set_sync_state("last_pull_at", t)
+    storage.set_sync_state("last_pull_count", applied)
+    storage.set_sync_state("last_error", "")
+    storage.set_sync_state("conflict_notice",
+                           json.dumps(infos_all, ensure_ascii=False) if infos_all else "")
+    set_progress(kind="pull", status="done", phase="done", percent=100,
+                 message=f"合并 {applied} 篇" + (f"，{conflict_total} 处冲突已保留旧版本"
+                                                if conflict_total else ""))
+    log.info("快照拉取完成：%d 台设备，合并 %d 篇，冲突 %d",
+             len(others), applied, conflict_total)
+    return {"devices": len(others), "applied": applied, "conflicts": conflict_total}
+
+
+def enqueue_missing_downloads(storage, cfg: dict):
+    """合并后决定自动补拉清单：小图 pending（队列自动拉），视频/大图保持 missing
+    等用户点（外网下行 ≈0.5 元/GB，视频是大头，绝不自动拉）。"""
+    for b in storage.blobs_missing():
+        from . import notes as notes_mod
+        if b["size"] and b["size"] <= int(cfg.get("image_pull_max_mb", 20)) * 1024 * 1024:
+            from .notes import queue_policy_for
+            if queue_policy_for(storage, b["sha256"], b["size"]) == "pending":
+                storage.set_blob_download(b["sha256"], "pending")
+
+
+# ---------- 附件队列（阶段 2） ----------
+
+def process_upload_queue(storage, client, cfg: dict) -> dict:
+    """把本地 blob 推上云。进度按字节算——按文件数算的话一个 2GB 视频会让
+    进度条冻死。持锁只在小事务里，hash/网络都在锁外。"""
+    from . import notes as notes_mod
+    blobs = storage.pending_upload_blobs()
+    if not blobs:
+        return {}
+    total = sum((b["size"] or 0) for b in blobs)
+    done = 0
+    uploaded = failed = 0
+    store_root = os.path.join(notes_mod.data_dir_of(storage), "notes", ".oss-store")
+    set_progress(kind="upload", phase="files", percent=0,
+                 bytes_done=0, bytes_total=max(total, 1))
+    for b in blobs:
+        full = notes_mod.blob_abspath(storage, b["rel_path"])
+        if not full or not os.path.isfile(full):
+            storage.set_blob_download(b["sha256"], "missing")   # 只有登记没有字节
+            continue
+        key = file_key(cfg, b["sha256"])
+        base = done
+        name = os.path.basename(full)
+
+        def on_prog(bytes_done, _total, base=base, name=name):
+            cur = base + bytes_done
+            set_progress(kind="upload", phase="files",
+                         percent=int(cur * 100 / max(total, 1)),
+                         bytes_done=cur, bytes_total=max(total, 1), message=name)
+
+        storage.set_blob_upload(b["sha256"], "uploading")
+        try:
+            if client.object_exists(key):
+                # 同内容另一台设备已经传过：内容寻址存储只占一份，零流量
+                storage.set_blob_upload(b["sha256"], "remote", remote_key=key)
+                done = base + (b["size"] or 0)
+                continue
+            client.resumable_upload(full, key, progress=on_prog, store_root=store_root)
+            storage.set_blob_upload(b["sha256"], "remote", remote_key=key)
+            uploaded += 1
+            log.info("附件已上云 %s（%s 字节）", b["sha256"][:12], b["size"])
+        except Exception as e:
+            storage.blob_upload_fail(b["sha256"], str(e))
+            failed += 1
+            log.warning("附件上传失败 %s：%s", b["sha256"][:12], e)
+        done = base + (b["size"] or 0)
+    return {"uploaded": uploaded, "upload_failed": failed}
+
+
+def process_download_queue(storage, client, cfg: dict) -> dict:
+    """补拉队列：pending（图片自动）+ requested（用户点了拉取的视频）。
+    写 .part → sha256 校验 → os.replace 启用，坏文件绝不进正式区。"""
+    from . import notes as notes_mod
+    blobs = storage.pending_download_blobs() + storage.requested_download_blobs()
+    if not blobs:
+        return {}
+    total = sum((b["size"] or 0) for b in blobs)
+    done = 0
+    fetched = failed = 0
+    data_dir = notes_mod.data_dir_of(storage)
+    tmp_dir = os.path.join(data_dir, "notes", "tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    set_progress(kind="download", phase="files", percent=0,
+                 bytes_done=0, bytes_total=max(total, 1))
+    for b in blobs:
+        key = file_key(cfg, b["sha256"])
+        rel = notes_mod.blob_rel_path(b["sha256"], b["ext"] or "")
+        full = notes_mod.safe_abspath(data_dir, rel)
+        if not full:
+            storage.blob_download_fail(b["sha256"], "目标路径非法")
+            failed += 1
+            continue
+        tmp = os.path.join(tmp_dir, f"dl-{b['sha256'][:16]}.part")
+        base = done
+        label = f"{b['sha256'][:8]}…（{b['ext'] or 'bin'}）"
+
+        def on_prog(bytes_done, _total, base=base, label=label):
+            cur = base + bytes_done
+            set_progress(kind="download", phase="files",
+                         percent=int(cur * 100 / max(total, 1)),
+                         bytes_done=cur, bytes_total=max(total, 1), message=label)
+
+        storage.set_blob_download(b["sha256"], "downloading")
+        try:
+            client.download_to(key, tmp, progress=on_prog, tmp_dir=tmp_dir)
+            got = notes_mod.hash_file(tmp)
+            if got != b["sha256"]:
+                raise ValueError(f"内容校验不一致（got {got[:12]}…）")
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            os.replace(tmp, full)
+            storage.ensure_blob(b["sha256"], size=b["size"], rel_path=rel)
+            storage.set_blob_download(b["sha256"], "present")
+            fetched += 1
+            log.info("附件已补拉 %s（%s 字节）", b["sha256"][:12], b["size"])
+        except Exception as e:
+            storage.blob_download_fail(b["sha256"], str(e))
+            failed += 1
+            log.warning("附件补拉失败 %s：%s", b["sha256"][:12], e)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        done = base + (b["size"] or 0)
+    return {"downloaded": fetched, "download_failed": failed}
+
+
+def run_once(storage, kind: str, client=None) -> dict:
+    """跑一轮同步（push 或 pull）。client 供测试注入内存实现。"""
+    cfg = settings(storage)
+    ok, err = cfg_ready(cfg)
+    if not ok:
+        raise ValueError(err)
+    if client is None:
+        from . import cloud
+        try:
+            client = cloud.build_client(cfg)
+        except Exception as e:
+            storage.set_sync_state("last_error", str(e))
+            raise
+    try:
+        if kind == "push":
+            res = run_push(storage, client, cfg)
+            res.update(process_upload_queue(storage, client, cfg))
+            return res
+        if kind == "pull":
+            res = run_pull(storage, client, cfg)
+            res.update(process_download_queue(storage, client, cfg))
+            return res
+        if kind == "downloads":
+            # 只跑附件补拉队列（点了"拉取"视频后 kick 过来的场景，不重拉快照）
+            return process_download_queue(storage, client, cfg)
+        raise ValueError(f"未知的同步动作：{kind}")
+    except Exception as e:
+        storage.set_sync_state("last_error", str(e))
+        set_progress(kind=kind, status="error", message=str(e)[:200])
+        raise

@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  App as AntApp, Button, Input, InputNumber, Modal, Select,
+  App as AntApp, Button, Input, InputNumber, Modal, Progress, Select,
   Space, Switch, TimePicker, Tooltip,
 } from 'antd';
 import dayjs from 'dayjs';
 import {
-  BellOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined,
+  BellOutlined, CloudDownloadOutlined, CloudServerOutlined, CloudUploadOutlined,
+  DatabaseOutlined, DeleteOutlined, EditOutlined,
   FolderOpenOutlined, SaveOutlined, SnippetsOutlined,
   ThunderboltOutlined, UploadOutlined, UserOutlined,
 } from '@ant-design/icons';
@@ -116,6 +117,12 @@ export default function SettingsPage({
   const [uiPass, setUiPass] = useState('');
   const [llmKey, setLlmKey] = useState('');
   const [llmKeyDirty, setLlmKeyDirty] = useState(false);
+  const [syncAk, setSyncAk] = useState('');
+  const [syncSk, setSyncSk] = useState('');
+  const [syncAkDirty, setSyncAkDirty] = useState(false);
+  const [syncSkDirty, setSyncSkDirty] = useState(false);
+  const [syncStatus, setSyncStatus] = useState(null);
+  const [syncBusy, setSyncBusy] = useState(null);
   const [name, setName] = useState('');
   const [appCfg, setAppCfg] = useState({
     hotkey_enabled: true,
@@ -168,8 +175,29 @@ export default function SettingsPage({
     return JSON.stringify(s) !== baseline.data
       || name !== baseline.name
       || tpl !== baseline.tpl
-      || !!mailPass || !!uiPass || llmKeyDirty;
-  }, [s, baseline, name, tpl, mailPass, uiPass, llmKey, llmKeyDirty]);
+      || !!mailPass || !!uiPass || llmKeyDirty
+      || syncAkDirty || syncSkDirty;
+  }, [s, baseline, name, tpl, mailPass, uiPass, llmKey, llmKeyDirty, syncAkDirty, syncSkDirty]);
+
+  const loadSyncStatus = useCallback(() => {
+    api('GET', '/api/sync/status').then(setSyncStatus).catch(() => {});
+  }, []);
+
+  useEffect(() => { loadSyncStatus(); }, [loadSyncStatus]);
+
+  /* 同步任务进行中每 2 秒刷一次进度，结束即停 */
+  useEffect(() => {
+    if (syncStatus?.progress?.status !== 'running') return undefined;
+    const t = setInterval(loadSyncStatus, 2000);
+    return () => clearInterval(t);
+  }, [syncStatus?.progress?.status, loadSyncStatus]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onBefore = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', onBefore);
+    return () => window.removeEventListener('beforeunload', onBefore);
+  }, [dirty]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -194,6 +222,90 @@ export default function SettingsPage({
   const clip = s.clipboard ?? {};
   const todoCfg = s.todo ?? {};
   const devlog = s.devlog ?? {};
+  const sync = s.sync ?? {};
+
+  /** 云同步配置 payload：AK/SK 缺键不动、填了覆盖、清空清除 */
+  const buildSyncPayload = () => ({
+    enabled: !!sync.enabled,
+    provider: sync.provider || 'oss',
+    region: sync.region || '',
+    bucket: sync.bucket || '',
+    prefix: sync.prefix || 'daymark',
+    space_id: sync.space_id || 'default',
+    auto_push_minutes: sync.auto_push_minutes ?? 5,
+    image_pull_max_mb: sync.image_pull_max_mb ?? 20,
+    ...(syncAk ? { access_key_id: syncAk } : syncAkDirty ? { access_key_id: null } : {}),
+    ...(syncSk ? { access_key_secret: syncSk } : syncSkDirty ? { access_key_secret: null } : {}),
+  });
+
+  const syncAction = async (kind) => {
+    setSyncBusy(kind);
+    try {
+      await api('POST', '/api/settings', { sync: buildSyncPayload() });
+      setSyncAk(''); setSyncSk(''); setSyncAkDirty(false); setSyncSkDirty(false);
+      const r = await api('POST', `/api/sync/${kind}`);
+      message.success(r.queued === false ? (r.message || '已有任务在进行') :
+        (kind === 'push' ? '已开始上传（可在下方看进度）' : '已开始拉取（可在下方看进度）'));
+      setTimeout(loadSyncStatus, 600);
+    } catch (e) { message.error(e.message); }
+    setSyncBusy(null);
+  };
+
+  const doDiscover = async () => {
+    setSyncBusy('discover');
+    try {
+      await api('POST', '/api/settings', { sync: buildSyncPayload() });
+      const r = await api('POST', '/api/sync/discover', {});
+      const spaces = r.spaces || [];
+      if (!spaces.length) {
+        message.info('云端还没有同步空间：保存配置后点「立即上传」即可创建');
+      } else if (spaces.includes(sync.space_id)) {
+        message.success(`本机空间「${sync.space_id}」在云端已存在，点「立即拉取」即可恢复笔记`);
+      } else {
+        modal.confirm({
+          title: '发现云端空间',
+          content: `云端已有：${spaces.join('、')}。加入「${spaces[0]}」？（会把该空间的笔记合并到本机）`,
+          okText: '加入',
+          onOk: () => {
+            set({ sync: { ...sync, space_id: spaces[0], enabled: true } });
+            message.success('已切换空间，保存设置后点「立即拉取」');
+          },
+        });
+      }
+    } catch (e) { message.error(e.message); }
+    setSyncBusy(null);
+  };
+
+  const doCleanCloud = () => {
+    let word = '';
+    modal.confirm({
+      title: '清空云端（危险操作）',
+      content: (
+        <div>
+          <p style={{ marginTop: 0 }}>
+            将删除云端本空间下的全部对象（快照与附件）。本机数据不受影响，但其他设备将拉不到任何内容，此操作不可恢复。
+          </p>
+          <Input placeholder="输入 daymark 确认" onChange={(e) => { word = e.target.value; }} />
+        </div>
+      ),
+      okText: '清空云端',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        if (word.trim() !== 'daymark') {
+          message.error('确认词不正确，未执行');
+          return Promise.reject(new Error('确认词不正确'));
+        }
+        try {
+          const r = await api('POST', '/api/sync/clean-cloud', { confirm: 'daymark' });
+          message.success(`已删除 ${r.deleted} 个云端对象`);
+          loadSyncStatus();
+        } catch (e) {
+          message.error(e.message);
+          return Promise.reject(e);
+        }
+      },
+    });
+  };
 
   /** 热键改动立即写库并热重载（无需再点「保存设置」） */
   const applyHotkeyChange = async (kind, patch) => {
@@ -461,6 +573,7 @@ export default function SettingsPage({
           auto_generate: !!devlog.auto_generate,
           prompt: devlog.prompt || '',
         },
+        sync: buildSyncPayload(),
         report: {
           hotkey_enabled: report.hotkey_enabled !== false,
           hotkey: report.hotkey || 'ctrl+alt+d',
@@ -481,6 +594,7 @@ export default function SettingsPage({
       });
       message.success('设置已保存');
       setMailPass(''); setUiPass(''); setLlmKey(''); setLlmKeyDirty(false);
+      setSyncAk(''); setSyncSk(''); setSyncAkDirty(false); setSyncSkDirty(false);
       const d = await api('GET', '/api/settings');
       setS(d);
       setName(d.profile?.name || '');
@@ -949,6 +1063,69 @@ export default function SettingsPage({
             <InputNumber min={1} max={3650} value={s.retention_days} onChange={(v) => set({ retention_days: v })} />
             <span className="sf-unit">天</span>
           </Space>
+        </Field>
+
+        <GroupHead title="云同步（多设备）" desc="笔记与附件存到你自己的阿里云 OSS 桶，日迹官方不经手数据" />
+        <Field label="启用云同步" hint="同一空间的多台设备互相同步笔记；换新电脑填好密钥点「检测云端空间」即可一键恢复" wide>
+          <div className="sf-switch-row">
+            <Switch checked={!!sync.enabled} onChange={(v) => set({ sync: { ...sync, enabled: v } })} />
+            <span className="sf-switch-note">
+              推送自动（有改动且距上次 ≥{sync.auto_push_minutes ?? 5} 分钟）；拉取手动点「立即拉取」。
+              小图（≤{sync.image_pull_max_mb ?? 20}MB）拉取时自动补，视频在笔记里手动点「拉取」才下载，省下行流量。
+            </span>
+          </div>
+        </Field>
+        <Field label="阿里云 OSS 配置" hint="建议用 RAM 子账号 AccessKey，只授予 daymark/<空间>/* 前缀的读写权限，别用主账号 AK" wide>
+          <Space wrap size={8}>
+            <Input style={{ width: 180 }} placeholder="Region：oss-cn-hangzhou"
+                   value={sync.region || ''} onChange={(e) => set({ sync: { ...sync, region: e.target.value } })} />
+            <Input style={{ width: 190 }} placeholder="Bucket 名称"
+                   value={sync.bucket || ''} onChange={(e) => set({ sync: { ...sync, bucket: e.target.value } })} />
+            <Input style={{ width: 150 }} placeholder="空间 ID（默认 default）"
+                   value={sync.space_id || ''} onChange={(e) => set({ sync: { ...sync, space_id: e.target.value } })} />
+          </Space>
+          <div style={{ marginTop: 8 }}>
+            <Space wrap size={8}>
+              <Input.Password style={{ width: 230 }} autoComplete="new-password"
+                              placeholder={sync.has_ak ? 'AccessKeyId 已保存，留空不改' : 'AccessKeyId'}
+                              value={syncAk}
+                              onChange={(e) => { setSyncAk(e.target.value); setSyncAkDirty(true); }} />
+              <Input.Password style={{ width: 230 }} autoComplete="new-password"
+                              placeholder={sync.has_sk ? 'AccessKeySecret 已保存，留空不改' : 'AccessKeySecret'}
+                              value={syncSk}
+                              onChange={(e) => { setSyncSk(e.target.value); setSyncSkDirty(true); }} />
+            </Space>
+          </div>
+        </Field>
+        <Field label="同步操作" wide>
+          <Space wrap size={8}>
+            <Button icon={<CloudUploadOutlined />} loading={syncBusy === 'push'} onClick={() => syncAction('push')}>立即上传</Button>
+            <Button icon={<CloudDownloadOutlined />} loading={syncBusy === 'pull'} onClick={() => syncAction('pull')}>立即拉取</Button>
+            <Button icon={<CloudServerOutlined />} loading={syncBusy === 'discover'} onClick={doDiscover}>检测云端空间</Button>
+            <Button danger disabled={!syncStatus?.configured} onClick={doCleanCloud}>清空云端…</Button>
+          </Space>
+          {syncStatus?.progress?.status === 'running' && (
+            <div style={{ marginTop: 10 }}>
+              <Progress percent={syncStatus.progress.percent || 0} size="small"
+                        status="active"
+                        format={(p) => `${p}%`} />
+              <div className="sf-note">
+                {syncStatus.progress.kind === 'upload' ? '上传' : syncStatus.progress.kind === 'download' ? '下载' : '同步'}
+                {' · '}{syncStatus.progress.phase}{' · '}{syncStatus.progress.message}
+              </div>
+            </div>
+          )}
+          <div className="sf-note">
+            {syncStatus?.configured
+              ? `设备 ${syncStatus.device_id} · 最近上传 ${syncStatus.last_push_at ? dayjs(syncStatus.last_push_at).format('MM-DD HH:mm') : '从未'} · 最近拉取 ${syncStatus.last_pull_at ? dayjs(syncStatus.last_pull_at).format('MM-DD HH:mm') : '从未'}`
+              : '还没有配置云存储。凭证只保存在本机，云请求全部由后端发起。'}
+            {syncStatus?.last_error && (
+              <span style={{ color: 'var(--red)' }}>　上次错误：{syncStatus.last_error}</span>)}
+          </div>
+          <div className="sf-note">
+            安全建议：RAM 子账号最小授权；OSS 控制台配一条「7 天未完成分片自动清理」的生命周期规则（未完成分片会一直计费）；
+            清空云端是危险操作，每周自动备份在数据目录 backups/ 里留有 4 份兜底。
+          </div>
         </Field>
 
         <GroupHead title="访问密码" desc="PBKDF2 校验 + Cookie 会话；重启服务后需重新登录" />

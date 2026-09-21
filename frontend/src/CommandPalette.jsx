@@ -9,13 +9,14 @@ import { Hi, searchSnippet, dueShort } from './search.jsx';
 
 const TYPE_LABEL = {
   action: '操作', todo: '待办', entry: '日报', devlog: '开发日志', report: '报告归档',
-  project: '项目', monitor: '站点', clip: '剪贴板',
+  project: '项目', monitor: '站点', clip: '剪贴板', note: '笔记',
 };
 const CLIP_KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 
 const ACTIONS = [
   { id: 'go-home', title: '打开首页', sub: '工作台', icon: <HomeOutlined />, href: '#/' },
   { id: 'go-daily', title: '打开日报', sub: '随手记与 Git', icon: <EditOutlined />, href: '#/daily' },
+  { id: 'go-notes', title: '打开笔记', sub: '图文记录 · 跨设备同步', icon: <FileTextOutlined />, href: '#/notes' },
   { id: 'go-devlog', title: '打开开发日志', sub: '按天写长文与自动总结', icon: <BookOutlined />, href: '#/devlog' },
   { id: 'go-generate', title: '打开周报', sub: '生成与精修', icon: <FundProjectionScreenOutlined />, href: '#/generate' },
   { id: 'go-todo', title: '打开待办', sub: '任务管理', icon: <CheckSquareOutlined />, href: '#/todo' },
@@ -81,6 +82,15 @@ export default function CommandPalette({ open, onClose, go }) {
           sub: `${v.day} · ${v.word_count} 字`,
           detail: searchSnippet(v.excerpt, key, 110),
           href: `#/records?tab=devlog&day=${v.day}&focus=devlog-${v.id}&hl=${encodeURIComponent(key)}`,
+        });
+      }
+      for (const n of (d.notes || []).slice(0, 4)) {
+        out.push({
+          id: `note-${n.uid}`, type: 'note', icon: <FileTextOutlined />,
+          title: n.title || String(n.body || '').split('\n')[0].slice(0, 40) || '笔记',
+          sub: `${n.word_count} 字${(n.tags || '').split(',')[0] ? ` · ${(n.tags || '').split(',')[0]}` : ''}`,
+          detail: n.title ? searchSnippet(n.body, key, 110) : '',
+          href: `#/notes?focus=note-${n.uid}&hl=${encodeURIComponent(key)}`,
         });
       }
       for (const r of (d.reports || []).slice(0, 3)) {

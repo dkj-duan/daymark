@@ -50,6 +50,13 @@ function parseHash() {
     return { page: 'records', tab: sp.get('tab') || null, day: sp.get('day') || null,
              q: sp.get('q') || null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
   }
+  /* 笔记（记录页第 4 个标签的直达入口） */
+  const nm = h.match(/^#\/notes(?:\?(.*))?$/);
+  if (nm) {
+    const sp = new URLSearchParams(nm[1] || '');
+    return { page: 'records', tab: 'notes', day: null, q: null,
+             focus: sp.get('focus'), hl: sp.get('hl') };
+  }
   /* 旧入口（首页卡片 / 命令面板 / 通知时间线）映射到记录页对应标签 */
   const dm = h.match(/^#\/daily(?:\?(.*))?$/);
   if (dm) {
@@ -249,6 +256,7 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
     };
     if (kind === 'entry') go(rec('daily', { day: item.day, focus: `entry-${item.id}` }));
     else if (kind === 'devlog') go(rec('devlog', { day: item.day, focus: `devlog-${item.id}` }));
+    else if (kind === 'note') go(rec('notes', { focus: `note-${item.uid}` }));
     else if (kind === 'report') go(rec('weekly', { day: item.period }));
     else if (kind === 'todo') go(query ? `#/todo?q=${encodeURIComponent(query)}` : '#/todo');
     else if (kind === 'clip') go(query ? `#/clipboard?q=${encodeURIComponent(query)}` : '#/clipboard');
@@ -270,7 +278,7 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
         <input
           value={q}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="搜索日报、待办、剪贴板、Git 项目、网站、端口..."
+          placeholder="搜索笔记、日报、待办、剪贴板、Git 项目、网站、端口..."
           aria-label="全局搜索"
         />
         {panel && (
@@ -278,9 +286,30 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
             {(panel.entries.length === 0 && panel.projects.length === 0
               && panel.monitors.length === 0 && (panel.ports || []).length === 0
               && (panel.todos || []).length === 0 && (panel.clips || []).length === 0
-              && (panel.devlogs || []).length === 0 && (panel.reports || []).length === 0) && (
+              && (panel.devlogs || []).length === 0 && (panel.reports || []).length === 0
+              && (panel.notes || []).length === 0) && (
               <div className="search-empty">没有找到「{q}」相关内容</div>
             )}
+            {(panel.notes || []).length > 0 && <div className="search-sec">笔记</div>}
+            {(panel.notes || []).map((n) => (
+              <div
+                key={`n${n.uid}`}
+                className="search-item"
+                onClick={() => gotoItem('note', n)}
+                title="点击打开这篇笔记"
+              >
+                <EditOutlined style={{ color: 'var(--orange)', marginTop: 3 }} />
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title"><Hi text={n.title || '（无标题）'} q={q} /></span>
+                    <span className="s-sub">{fmtTime(n.updated_at)} · {n.word_count} 字</span>
+                  </div>
+                  <div className="search-item-content">
+                    <Hi text={searchSnippet(n.body, q)} q={q} />
+                  </div>
+                </div>
+              </div>
+            ))}
             {panel.entries.length > 0 && <div className="search-sec">日报记录</div>}
             {panel.entries.map((e) => {
               const title = e.title || '（无主题）';

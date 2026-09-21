@@ -65,6 +65,10 @@ a = Analysis(
     hiddenimports=[
         "webview.platforms.edgechromium",  # Windows WebView2 后端
         "pystray._win32",
+        # 笔记云同步：oss2 在 cloud.py 里按需 import，显式声明防止打包漏掉
+        "oss2",
+        "crcmod",
+        "requests",
     ],
     hookspath=[],
     hooksconfig={},

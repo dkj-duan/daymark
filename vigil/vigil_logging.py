@@ -16,21 +16,35 @@ MAX_BYTES = 5 * 1024 * 1024
 BACKUP_COUNT = 3
 MARKER = "_vigil_file_handler"
 
-# 设置体、通知配置等会被整体打进日志的地方可能带密钥，落盘前统一打码
+# 设置体、通知配置、同步模块日志都可能带密钥，落盘前统一打码。
+# 旧版只认 "key": "value" 的引号形态，access_key_secret=LTAI... 这类无引号
+# 形态完全漏掉——这里重写成三种形态都覆盖：
+#   1) key: value / key=value（值带不带引号都行，JSON、日志行、OSS 签名头通吃）
+#   2) URL 签名参数 ?Signature=...&OSSAccessKeyId=...&SecurityToken=...
+_SECRET_KEYS = r'(?:api_?key|access_key_id|access_key_secret|secret_?key|' \
+               r'security_?token|signature|authorization|credential|password|' \
+               r'passwd|授权码|secret|token|space_id)'
 _SECRET_RE = re.compile(
-    r'(?i)(["\']?(?:api_key|apikey|password|passwd|secret|token|access_key|授权码)'
-    r'["\']?\s*[:=]\s*)(["\'])(.*?)(\2)')
+    r'(?i)(' + _SECRET_KEYS + r'["\']?\s*[:=]\s*)'
+    r'("([^"]*)"|\'([^\']*)\'|[^\s,;}&\]\']+)')
+_URL_SECRET_RE = re.compile(
+    r'(?i)([?&](?:signature|x-oss-signature[^&=]*|ossaccesskeyid|securitytoken|'
+    r'signaturemethod|signatureversion|credential|expires|token)=)[^&\s]+')
 
 
 def redact(text) -> str:
-    """把 key: value 形式的敏感值替换成 ***，保留键名便于排查。"""
+    """把 key: value 形式与 URL 签名参数里的敏感值替换成 ***，保留键名便于排查。"""
     s = str(text)
 
-    def _mask(m):
-        return m.group(1) + m.group(2) + ("***" if m.group(3) else "") + m.group(4)
+    def _mask_kv(m):
+        prefix, raw = m.group(1), m.group(2)
+        if raw[:1] in "\"'" and raw[-1:] == raw[:1]:
+            return f"{prefix}{raw[0]}***{raw[0]}"
+        return f"{prefix}***"
 
     try:
-        return _SECRET_RE.sub(_mask, s)
+        s = _URL_SECRET_RE.sub(r"\1***", s)
+        return _SECRET_RE.sub(_mask_kv, s)
     except Exception:
         return s
 
