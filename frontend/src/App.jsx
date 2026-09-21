@@ -48,20 +48,20 @@ function parseHash() {
   if (rm) {
     const sp = new URLSearchParams(rm[1] || '');
     return { page: 'records', tab: sp.get('tab') || null, day: sp.get('day') || null,
-             q: sp.get('q') || null, focus: sp.get('focus') || null };
+             q: sp.get('q') || null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
   }
   /* 旧入口（首页卡片 / 命令面板 / 通知时间线）映射到记录页对应标签 */
   const dm = h.match(/^#\/daily(?:\?(.*))?$/);
   if (dm) {
     const sp = new URLSearchParams(dm[1] || '');
     return { page: 'records', tab: 'daily', day: sp.get('day'), q: sp.get('q'),
-             focus: sp.get('focus') };
+             focus: sp.get('focus'), hl: sp.get('hl') };
   }
   const lm = h.match(/^#\/devlog(?:\?(.*))?$/);
   if (lm) {
     const sp = new URLSearchParams(lm[1] || '');
     return { page: 'records', tab: 'devlog', day: sp.get('day'), q: sp.get('q'),
-             focus: sp.get('focus') };
+             focus: sp.get('focus'), hl: sp.get('hl') };
   }
   if (h.startsWith('#/todo')) {
     const qi = h.indexOf('?');
@@ -241,9 +241,10 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
     setPanel(null);
     const query = q.trim();
     setQ('');
-    /* 全局搜索点的是具体某条，落地页只要把那天那条摆出来，不再回填搜索框 */
+    /* 全局搜索点的是具体某条：落地页只展示那天那条 + 描出关键词，不回填搜索框 */
     const rec = (tab, extra) => {
       const sp = new URLSearchParams({ tab, ...(extra || {}) });
+      if (query) sp.set('hl', query);
       return `#/records?${sp.toString()}`;
     };
     if (kind === 'entry') go(rec('daily', { day: item.day, focus: `entry-${item.id}` }));
@@ -628,7 +629,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'records' && (
               <RecordsPage tab={route.tab} day={route.day}
-                           focus={route.focus} openRefine={!!route.refine} />
+                           focus={route.focus} hl={route.hl} openRefine={!!route.refine} />
             )}
             {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} />}
             {page === 'git' && <GitPage initialQ={route.q} />}

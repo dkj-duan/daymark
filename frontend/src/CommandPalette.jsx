@@ -71,7 +71,7 @@ export default function CommandPalette({ open, onClose, go }) {
           title: e.title || String(e.content || '').split('\n')[0].slice(0, 40) || '日报',
           sub: `${e.day || ''} · ${e.source === 'git' ? 'Git 提交' : '随手记'}`,
           detail: e.title ? searchSnippet(e.content, key, 110) : '',
-          href: `#/records?tab=daily&day=${e.day || ''}&focus=entry-${e.id}`,
+          href: `#/records?tab=daily&day=${e.day || ''}&focus=entry-${e.id}&hl=${encodeURIComponent(key)}`,
         });
       }
       for (const v of (d.devlogs || []).slice(0, 3)) {
@@ -80,7 +80,7 @@ export default function CommandPalette({ open, onClose, go }) {
           title: v.title || `${v.day} 开发日志`,
           sub: `${v.day} · ${v.word_count} 字`,
           detail: searchSnippet(v.excerpt, key, 110),
-          href: `#/records?tab=devlog&day=${v.day}&focus=devlog-${v.id}`,
+          href: `#/records?tab=devlog&day=${v.day}&focus=devlog-${v.id}&hl=${encodeURIComponent(key)}`,
         });
       }
       for (const r of (d.reports || []).slice(0, 3)) {

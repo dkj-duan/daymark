@@ -21,7 +21,7 @@ const AUTOSAVE_MS = 1500;
  * 开发日志正文（「记录」页的一个标签）。
  * 日期、搜索与切页守卫由 RecordsPage 持有；这里负责编辑与成文。
  */
-export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
+export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl = '' }) {
   const { message, modal } = AntApp.useApp();
   const [entry, setEntry] = useState(null);
   const [title, setTitle] = useState('');
@@ -302,7 +302,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
         {mode !== 'edit' && (
           <div className="dl-preview">
             {content.trim()
-              ? <div className="dl-doc"><Markdown text={content} /></div>
+              ? <div className="dl-doc"><Markdown text={content} q={hl} /></div>
               : <div className="dl-preview-empty">左边写，这里就是渲染后的效果。</div>}
           </div>
         )}

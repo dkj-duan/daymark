@@ -52,7 +52,7 @@ const REFINE_PRESETS = [
   { key: 'polish', label: '通顺润色' },
 ];
 
-export default function GeneratePage({ openRefine = false, embedded = false, week }) {
+export default function GeneratePage({ openRefine = false, embedded = false, week, hl = '' }) {
   const { message, modal } = AntApp.useApp();
   const [records, setRecords] = useState(null);
   const [md, setMd] = useState(null);
@@ -470,7 +470,7 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
             <PageLoading minHeight={200} />
           ) : (
             <div className="md-body gen-doc-body">
-              <Markdown text={displayMd} />
+              <Markdown text={displayMd} q={hl} />
             </div>
           )}
         </section>

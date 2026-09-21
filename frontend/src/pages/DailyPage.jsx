@@ -8,13 +8,15 @@ import dayjs from 'dayjs';
 import { api } from '../api.js';
 import EntryModal from '../EntryModal.jsx';
 import { useFocusScroll } from '../TabSearch.jsx';
+import { Hi } from '../search.jsx';
 import { PageLoading, PageEmpty, BackToTop } from '../ui.jsx';
 
 /* 贴纸配色与微倾斜（按条目 id 伪随机分配，视觉自然） */
 const NOTE_COLORS = ['#fff9c4', '#e8f4fd', '#fde8ef', '#e6f7e9', '#f1ecfd', '#fff2e3'];
 const NOTE_ROTS = [-1.1, 0.9, -0.7, 1.3, -1.4, 0.6];
 
-export default function DailyPage({ initialDay, embedded = false, day: dayProp, focus = null }) {
+export default function DailyPage({ initialDay, embedded = false, day: dayProp,
+                                    focus = null, hl = '' }) {
   const { message } = AntApp.useApp();
   const [ownDay, setOwnDay] = useState(initialDay ? dayjs(initialDay) : dayjs());
   const day = embedded ? dayProp : ownDay;
@@ -78,9 +80,9 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp, 
         </div>
         <div className="e-head">
           <FileTextOutlined style={{ color: isGit ? '#f59e0b' : '#2563eb' }} />
-          <span className="e-title">{e.title || '（无主题）'}</span>
+          <span className="e-title"><Hi text={e.title || '（无主题）'} q={hl} /></span>
         </div>
-        <div className="e-content">{e.content}</div>
+        <div className="e-content"><Hi text={e.content} q={hl} /></div>
         <div className="e-foot">
           {isGit
             ? <span className="e-tag">Git · {e.project_name || '已删除项目'}</span>
@@ -179,7 +181,7 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp, 
                 : (detail.tags || '').split(',').filter(Boolean).map((t) => <span key={t} className="e-tag" style={{ padding: '2px 10px', background: 'var(--orange-bg)', borderRadius: 99 }}>#{t}</span>)}
             </Space>
             <div style={{ fontSize: 13.5, lineHeight: 1.8, whiteSpace: 'pre-wrap', color: 'var(--text2)' }}>
-              {detail.content}
+              <Hi text={detail.content} q={hl} />
             </div>
           </div>
         )}

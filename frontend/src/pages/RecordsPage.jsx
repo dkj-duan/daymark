@@ -57,7 +57,8 @@ const SEARCH_SOURCE = {
 /* 把某天归到它所在周的周一，周报按周导航 */
 const mondayOf = (d) => d.startOf('isoWeek');
 
-export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusProp, openRefine }) {
+export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusProp,
+                                      hl: hlProp, openRefine }) {
   const [tab, setTab] = useState(() => tabProp
     || sessionStorage.getItem(TAB_KEY) || 'daily');
   const [day, setDay] = useState(() => (dayProp ? dayjs(dayProp) : dayjs()));
@@ -65,6 +66,8 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
   const [hits, setHits] = useState(null);
   const [hitBusy, setHitBusy] = useState(false);
   const [focusId, setFocusId] = useState(focusProp || null);
+  /* 只用于正文/列表描色，不回填搜索框 */
+  const [hlTerm, setHlTerm] = useState(hlProp || '');
   const hitTimer = useRef(null);
 
   const week = mondayOf(day);
@@ -78,15 +81,17 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     if (tabProp) setTab(tabProp);
     if (dayProp) setDay(dayjs(dayProp));
     setFocusId(focusProp || null);
-  }, [tabProp, dayProp, focusProp]);
+    setHlTerm(hlProp || '');
+  }, [tabProp, dayProp, focusProp, hlProp]);
 
   /* 标签页与日期同步进 hash，刷新、后退、复制链接都回到同一屏 */
   useEffect(() => {
     const sp = new URLSearchParams({ tab, day: dayKey });
     if (focusId) sp.set('focus', focusId);
+    if (hlTerm) sp.set('hl', hlTerm);
     const hash = `#/records?${sp.toString()}`;
     if (location.hash !== hash) location.replace(hash);
-  }, [tab, dayKey, focusId]);
+  }, [tab, dayKey, focusId, hlTerm]);
 
   /* 高亮只在跳进来那一刻描一圈，之后交还给正常浏览 */
   useFocusScroll(focusId, [dayKey, tab]);
@@ -113,7 +118,7 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
 
   const pickTab = (next) => {
     if (next === tab) return;
-    setQ(''); setHits(null);
+    setQ(''); setHits(null); setHlTerm('');
     request({ tab: next });
   };
   const step = (dir) => request({ day: day.add(dir, tab === 'weekly' ? 'week' : 'day') });
@@ -140,6 +145,7 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
   useEffect(() => { if (q.trim()) runSearch(q); /* eslint-disable-next-line */ }, [tab]);
 
   const pickHit = (it) => {
+    setHlTerm(q.trim());          // 关键词只用于描色，搜索框本身清空
     setQ(''); setHits(null);
     setFocusId(it.focus);
     request({ tab, day: dayjs(it.day) });
@@ -178,7 +184,7 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
               <>
                 <span className="tss-day">{String(it.day).slice(5)}</span>
                 <span className="tss-main">
-                  <Hi text={it.title} q={q} />
+                  <span className="tss-t"><Hi text={it.title} q={q} /></span>
                   <span className="tss-sub"><Hi text={searchSnippet(it.sub, q, 80)} q={q} /></span>
                 </span>
                 <span className="tss-tag">{it.tag}</span>
@@ -190,11 +196,14 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
       </div>
 
       <div className="rec-body">
-        {tab === 'daily' && <DailyPage embedded day={day} focus={focusId} />}
+        {tab === 'daily' && <DailyPage embedded day={day} focus={focusId} hl={hlTerm} />}
         {tab === 'devlog' && (
-          <DevlogPage day={day} setGuard={setGuard} onProceed={proceed} focus={focusId} />
+          <DevlogPage day={day} setGuard={setGuard} onProceed={proceed}
+                      focus={focusId} hl={hlTerm} />
         )}
-        {tab === 'weekly' && <GeneratePage embedded week={week} openRefine={!!openRefine} />}
+        {tab === 'weekly' && (
+          <GeneratePage embedded week={week} openRefine={!!openRefine} hl={hlTerm} />
+        )}
       </div>
     </div>
   );
