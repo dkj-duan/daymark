@@ -208,7 +208,7 @@ export default function TodoQuick() {
     const v = title.trim();
     if (!v) return;
     try {
-      const remindAt = remind && dueMs ? Math.max(Date.now(), dueMs - 15 * 60 * 1000) : null;
+      const remindAt = remind && dueMs ? Math.max(Date.now(), dueMs - 2 * 60 * 60 * 1000) : null;
       await addApi({
         title: v,
         due_at: dueMs,
@@ -301,7 +301,7 @@ export default function TodoQuick() {
                   className={`tqw-remind${remind && dueMs ? ' on' : ''}`}
                   disabled={!dueMs}
                   onClick={() => setRemind((v) => !v)}
-                  title="截止前 15 分钟提醒"
+                  title="截止前 2 小时提醒"
                 >
                   <BellOutlined /> 提醒
                 </button>

@@ -4,9 +4,9 @@ import {
   Segmented, Select, Tooltip,
 } from 'antd';
 import {
-  CheckOutlined, CheckSquareOutlined, ClearOutlined, ClockCircleOutlined, DeleteOutlined,
-  EditOutlined, InfoCircleOutlined, PlusOutlined, PushpinFilled, PushpinOutlined,
-  ReloadOutlined, RightOutlined, SearchOutlined, ThunderboltOutlined,
+  CalendarOutlined, CheckOutlined, ClearOutlined, ClockCircleOutlined,
+  DeleteOutlined, EditOutlined, InfoCircleOutlined, PlusOutlined, PushpinFilled,
+  PushpinOutlined, ReloadOutlined, RightOutlined, SearchOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
@@ -48,6 +48,31 @@ function dueInfo(it, now) {
   return { text, overdue, today };
 }
 
+/* ---------- 截止/提醒默认值与快捷选择（与待办小窗同一套约定） ---------- */
+
+function atHour(day, h) {
+  return dayjs().startOf('day').add(day, 'day').hour(h).minute(0).second(0).millisecond(0);
+}
+
+/* 默认截止：今天 18:00（已过则明天 18:00），保证永远是未来时刻 */
+function defaultDue() {
+  const t = atHour(0, 18);
+  return t.isAfter(dayjs()) ? t : atHour(1, 18);
+}
+
+/* 截止快捷项：只列未来的时刻，过点的自动消失 */
+function duePresets() {
+  const now = dayjs();
+  const list = [{ label: '1 小时后', v: now.add(1, 'hour') }];
+  const today18 = atHour(0, 18);
+  if (today18.isAfter(now)) list.push({ label: '今天 18:00', v: today18 });
+  list.push({ label: '明早 9:00', v: atHour(1, 9) });
+  list.push({ label: '明天 18:00', v: atHour(1, 18) });
+  const toMonday = (8 - now.day()) % 7 || 7;
+  list.push({ label: '下周一 9:00', v: atHour(toMonday, 9) });
+  return list;
+}
+
 /* ---------- 子任务行 ---------- */
 
 function SubtaskRow({ it, disabled, onToggle, onDelete }) {
@@ -80,8 +105,9 @@ function TodoRow({ it, now, expanded, onToggleExpand, onToggle, onPin, onDelete,
   const open = expanded.has(it.id);
   const due = dueInfo(it, now);
   const pri = PRIORITY[it.priority] || PRIORITY[1];
+  const priHigh = !it.done && it.priority === 2;
   return (
-    <div className={`todo-row${it.pinned ? ' pinned' : ''}${it.done ? ' done' : ''}${out ? ' is-out' : ''}`}>
+    <div className={`todo-row${it.pinned ? ' pinned' : ''}${it.done ? ' done' : ''}${priHigh ? ' pri-high' : ''}${out ? ' is-out' : ''}`}>
       <div className="todo-row-main">
         <button
           type="button"
@@ -190,6 +216,8 @@ function TodoModal({ open, editing, tags, onOk, onCancel }) {
   const [priority, setPriority] = useState(1);
   const [due, setDue] = useState(null);
   const [remind, setRemind] = useState(null);
+  /* 提醒跟随截止（默认截止前 2 小时）；手动改过提醒后为 false，不再跟随 */
+  const [remindAuto, setRemindAuto] = useState(true);
   const [repeat, setRepeat] = useState('');
   const [tagList, setTagList] = useState([]);
   const [subs, setSubs] = useState([]);
@@ -202,17 +230,27 @@ function TodoModal({ open, editing, tags, onOk, onCancel }) {
       setTitle(editing.title || '');
       setNotes(editing.notes || '');
       setPriority(editing.priority ?? 1);
-      setDue(editing.due_at ? dayjs(editing.due_at) : null);
-      setRemind(editing.remind_at ? dayjs(editing.remind_at) : null);
+      const du = editing.due_at ? dayjs(editing.due_at) : null;
+      const rd = editing.remind_at ? dayjs(editing.remind_at) : null;
+      setDue(du);
+      setRemind(rd);
+      setRemindAuto(
+        (rd && du && du.diff(rd) === 2 * 60 * 60 * 1000)
+        || (!rd && !du),
+      );
       setRepeat(editing.repeat || '');
       setTagList((editing.tags || '').split(',').filter(Boolean));
       setSubs(parseSubtasks(editing));
     } else {
-      setTitle(''); setNotes(''); setPriority(1); setDue(null);
-      setRemind(null); setRepeat(''); setTagList([]); setSubs([]);
+      setTitle(''); setNotes(''); setPriority(1);
+      setDue(defaultDue()); setRemind(null); setRemindAuto(true);
+      setRepeat(''); setTagList([]); setSubs([]);
     }
     setSubInput('');
   }, [open, editing]);
+
+  /* 实际写入的提醒值：跟随模式 = 截止前 2 小时 */
+  const remindVal = remindAuto && due ? due.subtract(2, 'hour') : remind;
 
   const addSub = () => {
     const v = subInput.trim();
@@ -230,7 +268,7 @@ function TodoModal({ open, editing, tags, onOk, onCancel }) {
         notes: notes.trim(),
         priority,
         due_at: due ? due.valueOf() : null,
-        remind_at: remind ? remind.valueOf() : null,
+        remind_at: remindVal ? remindVal.valueOf() : null,
         repeat,
         tags: tagList.join(','),
         subtasks: subs,
@@ -294,27 +332,78 @@ function TodoModal({ open, editing, tags, onOk, onCancel }) {
             />
           </div>
         </div>
-        <div className="todo-form-grid">
-          <div className="todo-form-item">
-            <label>截止时间</label>
-            <DatePicker
-              showTime={{ format: 'HH:mm' }}
-              format="YYYY-MM-DD HH:mm"
-              value={due}
-              onChange={setDue}
-              style={{ width: '100%' }}
-            />
+        <div className="todo-form-item">
+          <label>截止时间</label>
+          <DatePicker
+            showTime={{ format: 'HH:mm', minuteStep: 15 }}
+            format="YYYY-MM-DD HH:mm"
+            value={due}
+            onChange={setDue}
+            style={{ width: '100%' }}
+            placeholder="不定时"
+          />
+          <div className="td-chips" role="group" aria-label="快捷截止时间">
+            {duePresets().map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                className={`td-chip${due && due.isSame(p.v, 'minute') ? ' on' : ''}`}
+                onClick={() => setDue(p.v)}
+              >
+                {p.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`td-chip${!due ? ' on' : ''}`}
+              onClick={() => { setDue(null); setRemind(null); }}
+            >
+              不定时
+            </button>
           </div>
-          <div className="todo-form-item">
-            <label>提醒时间</label>
-            <DatePicker
-              showTime={{ format: 'HH:mm' }}
-              format="YYYY-MM-DD HH:mm"
-              value={remind}
-              onChange={setRemind}
-              style={{ width: '100%' }}
-              placeholder="不提醒"
-            />
+        </div>
+        <div className="todo-form-item">
+          <label>提醒时间{remindAuto && due && <span className="td-chip-hint"> · 自动跟随截止</span>}</label>
+          <DatePicker
+            showTime={{ format: 'HH:mm', minuteStep: 15 }}
+            format="YYYY-MM-DD HH:mm"
+            value={remindVal}
+            onChange={(d) => { setRemindAuto(false); setRemind(d); }}
+            style={{ width: '100%' }}
+            placeholder="不提醒"
+          />
+          <div className="td-chips" role="group" aria-label="快捷提醒时间">
+            <button
+              type="button"
+              className={`td-chip${remindAuto && due ? ' on' : ''}`}
+              disabled={!due}
+              onClick={() => setRemindAuto(true)}
+            >
+              提前 2 小时
+            </button>
+            <button
+              type="button"
+              className={`td-chip${!remindAuto && remindVal && due && remindVal.isSame(due.subtract(1, 'hour'), 'minute') ? ' on' : ''}`}
+              disabled={!due}
+              onClick={() => { setRemindAuto(false); setRemind(due.subtract(1, 'hour')); }}
+            >
+              提前 1 小时
+            </button>
+            <button
+              type="button"
+              className={`td-chip${!remindAuto && remindVal && due && remindVal.isSame(due.subtract(30, 'minute'), 'minute') ? ' on' : ''}`}
+              disabled={!due}
+              onClick={() => { setRemindAuto(false); setRemind(due.subtract(30, 'minute')); }}
+            >
+              提前 30 分
+            </button>
+            <button
+              type="button"
+              className={`td-chip${!remindAuto && !remindVal ? ' on' : ''}`}
+              onClick={() => { setRemindAuto(false); setRemind(null); }}
+            >
+              不提醒
+            </button>
           </div>
         </div>
         <div className="todo-form-item">
@@ -382,6 +471,27 @@ function DetailSec({ label, children }) {
   );
 }
 
+/* 到期相对时间：已逾期 / 距到期 */
+function dueRelText(dueAt) {
+  const diff = dueAt - Date.now();
+  const abs = Math.abs(diff);
+  const d = Math.floor(abs / 86400000);
+  const h = Math.floor((abs % 86400000) / 3600000);
+  const m = Math.floor((abs % 3600000) / 60000);
+  const txt = d > 0 ? `${d} 天 ${h} 小时` : h > 0 ? `${h} 小时 ${m} 分` : `${m} 分钟`;
+  return diff < 0 ? { cls: 'over', text: `已逾期 ${txt}` } : { cls: 'left', text: `距到期 ${txt}` };
+}
+
+/* 提醒相对截止的提前量标签（整除时才显示，否则只给绝对时间） */
+function leadLabel(remindAt, dueAt) {
+  if (!remindAt || !dueAt) return null;
+  const lead = dueAt - remindAt;
+  if (lead <= 0) return null;
+  if (lead % 3600000 === 0) return `提前 ${lead / 3600000} 小时`;
+  if (lead % 60000 === 0) return `提前 ${lead / 60000} 分钟`;
+  return null;
+}
+
 function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, busy }) {
   if (!it) return null;
   const subs = parseSubtasks(it);
@@ -389,17 +499,20 @@ function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, busy
   const pri = PRIORITY[it.priority] || PRIORITY[1];
   const status = todoStatus(it);
   const fmt = (v) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '—');
+  const rel = it.due_at && !it.done ? dueRelText(it.due_at) : null;
+  const pct = subs.length ? Math.round((subDone / subs.length) * 100) : 0;
+  const tags = (it.tags || '').split(',').filter(Boolean);
+  const parts = [];
+  if (it.due_at) parts.push(rel ? rel.text : (it.done ? `截止 ${fmt(it.due_at)}` : '已过截止'));
+  if (it.remind_at) parts.push(`提醒 ${fmt(it.remind_at)}`);
+  const sub = parts.join(' · ');
+  const lead = leadLabel(it.remind_at, it.due_at);
   return (
     <Drawer
       open
       onClose={onClose}
-      width={440}
-      title={(
-        <span className="todo-detail-head">
-          待办详情
-          <span className={`todo-detail-status ${status.cls}`}>{status.label}</span>
-        </span>
-      )}
+      width={460}
+      title="待办详情"
       footer={(
         <div className="todo-detail-acts">
           <Button
@@ -424,42 +537,41 @@ function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, busy
         </div>
       )}
     >
-      <h2 className={`todo-detail-title${it.done ? ' done' : ''}`}>{it.title}</h2>
+      <div className="tdd-status-row">
+        <span className={`todo-detail-status ${status.cls}`}>{status.label}</span>
+        <span className={`todo-pri ${pri.cls}`}>{pri.label}</span>
+        {it.repeat && <span className="todo-repeat">{REPEAT_LABEL[it.repeat] || it.repeat}</span>}
+        {it.pinned && <span className="tdd-pin"><PushpinFilled /> 置顶</span>}
+      </div>
 
-      <DetailSec label="属性">
-        <div className="kv-rows">
-          <div className="kv-row2"><span className="k">优先级</span><span className={`v todo-pri ${pri.cls}`}>{pri.label}</span></div>
-          <div className="kv-row2"><span className="k">截止时间</span><span className="v">{fmt(it.due_at)}</span></div>
-          {it.remind_at && (
-            <div className="kv-row2"><span className="k">提醒时间</span><span className="v"><ThunderboltOutlined /> {fmt(it.remind_at)}</span></div>
-          )}
-          {it.repeat && (
-            <div className="kv-row2"><span className="k">重复</span><span className="v">{REPEAT_LABEL[it.repeat] || it.repeat}</span></div>
-          )}
-          {it.tags && (
-            <div className="kv-row2">
-              <span className="k">标签</span>
-              <span className="v">
-                {it.tags.split(',').filter(Boolean).map((t) => (
-                  <span className="todo-tag" key={t}>#{t}</span>
-                ))}
-              </span>
-            </div>
-          )}
-          <div className="kv-row2"><span className="k">创建时间</span><span className="v">{fmt(it.created_at)}</span></div>
-          {it.completed_at && (
-            <div className="kv-row2"><span className="k">完成时间</span><span className="v">{fmt(it.completed_at)}</span></div>
-          )}
-          <div className="kv-row2"><span className="k">更新时间</span><span className="v">{fmt(it.updated_at)}</span></div>
+      <h2 className={`tdd-title${it.done ? ' done' : ''}`}>{it.title}</h2>
+
+      <div className={`tdd-due${it.due_at ? '' : ' none'}${status.cls === 'overdue' ? ' over' : ''}`}>
+        <ClockCircleOutlined className="tdd-due-ico" />
+        <div className="tdd-due-main">
+          <b>{it.due_at ? fmt(it.due_at) : '无截止时间'}</b>
+          {sub && <span>{sub}</span>}
         </div>
-      </DetailSec>
+        {lead && (
+          <span className="tdd-remind"><ThunderboltOutlined /> {lead}</span>
+        )}
+      </div>
 
-      <DetailSec label={`备注${it.notes ? '' : '（无）'}`}>
-        {it.notes && <div className="todo-detail-notes">{it.notes}</div>}
-      </DetailSec>
+      {tags.length > 0 && (
+        <div className="tdd-tags">
+          {tags.map((t) => <span className="todo-tag" key={t}>#{t}</span>)}
+        </div>
+      )}
+
+      {it.notes && (
+        <DetailSec label="备注">
+          <div className="todo-detail-notes">{it.notes}</div>
+        </DetailSec>
+      )}
 
       {subs.length > 0 && (
-        <DetailSec label={`子任务（${subDone}/${subs.length}）`}>
+        <DetailSec label={`子任务 ${subDone}/${subs.length}`}>
+          <div className="tdd-progress"><i style={{ width: `${pct}%` }} /></div>
           <div className="todo-detail-subs">
             {subs.map((s) => (
               <div key={s.id} className={`todo-detail-sub${s.done ? ' done' : ''}`}>
@@ -470,6 +582,12 @@ function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, busy
           </div>
         </DetailSec>
       )}
+
+      <div className="tdd-meta">
+        <span>创建 {fmt(it.created_at)}</span>
+        {it.completed_at && <span>完成 {fmt(it.completed_at)}</span>}
+        <span>更新 {fmt(it.updated_at)}</span>
+      </div>
     </Drawer>
   );
 }
@@ -492,6 +610,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
   const [loadError, setLoadError] = useState(false);
   const [qInput, setQInput] = useState(initialQ);
   const [q, setQ] = useState(initialQ);
+  const [qaInput, setQaInput] = useState('');
   const [view, setView] = useState('all');
   const [priority, setPriority] = useState('');
   const [tag, setTag] = useState('');
@@ -708,19 +827,12 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
     }
   };
 
-  // 视图切换按钮直接带计数，不再单独放一排统计卡片
-  const viewOptions = useMemo(() => VIEW_KEYS.map((v) => {
-    const n = v.value === 'all' ? counts.today + counts.upcoming : counts[v.value] ?? 0;
-    return {
-      value: v.value,
-      label: (
-        <span>
-          {v.label}
-          <i className={`td-seg-n${v.value === 'today' && counts.overdue ? ' warn' : ''}`}>{n}</i>
-        </span>
-      ),
-    };
-  }), [counts]);
+  // 左侧视图轨：带计数；「今天」在有逾期时计数标红
+  const viewItems = useMemo(() => VIEW_KEYS.map((v) => ({
+    ...v,
+    n: v.value === 'all' ? counts.today + counts.upcoming : counts[v.value] ?? 0,
+    warn: v.value === 'today' && counts.overdue > 0,
+  })), [counts]);
 
   // 列表分组：全部/今天视图下按 逾期→今天→即将到来 分组展示
   const groups = useMemo(() => {
@@ -743,7 +855,9 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
     return out;
   }, [items, view]);
 
-  const todayKey = dayjs().format('YYYY-MM-DD');  const weekMax = useMemo(
+  const todayKey = dayjs().format('YYYY-MM-DD');
+  const todayDone = week?.series?.find((s) => s.day === todayKey)?.todos_done ?? 0;
+  const weekMax = useMemo(
     () => Math.max(1, ...(week?.series || []).map((s) => s.todos_done)),
     [week],
   );
@@ -771,6 +885,27 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
     });
   };
 
+  /* 快速添加：回车即建，套用与新建弹窗相同的默认截止/提醒 */
+  const quickAdd = async () => {
+    const t = qaInput.trim();
+    if (!t) return;
+    try {
+      const due = defaultDue();
+      await api('POST', '/api/todos', {
+        title: t,
+        due_at: due.valueOf(),
+        remind_at: Math.max(Date.now(), due.subtract(2, 'hour').valueOf()),
+        priority: 1,
+      });
+      setQaInput('');
+      message.success(`已添加 · 截止 ${due.format('M月D日 HH:mm')}`);
+      load();
+      refreshCounts();
+    } catch (e) {
+      message.error(e.message || '添加失败');
+    }
+  };
+
   if (items === null && loadError) return <PageError onRetry={load} />;
   if (items === null) return <PageLoading minHeight={200} />;
 
@@ -795,52 +930,97 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
             >
               <ClearOutlined /> 清已完成
             </button>
-            <button
-              type="button"
-              className="v4-btn primary sm"
-              onClick={() => { setEditing(null); setModalOpen(true); }}
-            >
-              <PlusOutlined /> 新建
-            </button>
           </div>
+        </div>
+        <div className="td-summary-line" aria-label="待办统计">
+          <b>{counts.today + counts.upcoming}</b> 未完成
+          {' · '}
+          <b className={counts.overdue ? 'hot' : ''}>{counts.overdue}</b> 逾期
+          {' · '}
+          <b>{counts.done}</b> 累计完成
         </div>
       </header>
 
       <div className="td-body">
         <div className="td-panel">
-          <div className="td-toolbar">
+          {/* 快速捕捉条：回车即建；默认截止/提醒标在条上，点它开完整表单 */}
+          <div className="td-capture">
             <Input
               allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
-              placeholder="搜索标题或备注…"
-              value={qInput}
-              onChange={(e) => setQInput(e.target.value)}
-              style={{ width: 150, maxWidth: '100%' }}
+              prefix={<PlusOutlined style={{ color: 'var(--primary)' }} />}
+              placeholder="快速添加，回车创建…"
+              value={qaInput}
+              maxLength={200}
+              onChange={(e) => setQaInput(e.target.value)}
+              onPressEnter={quickAdd}
             />
-            <Segmented value={view} onChange={setView} options={viewOptions} />
-            <Select
-              allowClear
-              value={priority === '' ? undefined : priority}
-              onChange={(v) => setPriority(v === undefined ? '' : String(v))}
-              placeholder="优先级"
-              style={{ width: 88 }}
-              options={[
-                { value: 2, label: '仅高' },
-                { value: 1, label: '仅中' },
-                { value: 0, label: '仅低' },
-              ]}
-            />
-            <Select
-              allowClear
-              value={tag || undefined}
-              onChange={(v) => setTag(v || '')}
-              placeholder="标签"
-              style={{ width: 130 }}
-              options={tags.map((t) => ({ value: t, label: `#${t}` }))}
-            />
-            <span className="td-toolbar-count">
-              <b>{items.length}</b> / {total}
-            </span>
+            <button
+              type="button"
+              className="td-capture-def"
+              title="新建默认时间，点此打开「新建待办」修改"
+              onClick={() => { setEditing(null); setModalOpen(true); }}
+            >
+              截止 {defaultDue().format('M月D日 HH:mm')} · 提醒前 2 小时
+            </button>
+            <button
+              type="button"
+              className="v4-btn ghost sm"
+              onClick={() => { setEditing(null); setModalOpen(true); }}
+            >
+              新建待办
+            </button>
+          </div>
+
+          {/* 视图页签 + 筛选：待办自己的横向导航（区别于 Git/端口的侧轨结构） */}
+          <div className="td-tabs">
+            <div className="td-tabs-main" role="tablist" aria-label="待办视图">
+              {viewItems.map((v) => (
+                <button
+                  key={v.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={view === v.value}
+                  className={`td-tab${view === v.value ? ' on' : ''}${v.warn ? ' warn' : ''}`}
+                  onClick={() => setView(v.value)}
+                >
+                  {v.label}
+                  <i className="td-tab-n">{v.n}</i>
+                </button>
+              ))}
+            </div>
+            <div className="td-tabs-filters">
+              <Select
+                allowClear
+                value={priority === '' ? undefined : priority}
+                onChange={(v) => setPriority(v === undefined ? '' : String(v))}
+                placeholder="优先级"
+                style={{ width: 88 }}
+                options={[
+                  { value: 2, label: '仅高' },
+                  { value: 1, label: '仅中' },
+                  { value: 0, label: '仅低' },
+                ]}
+              />
+              <Select
+                allowClear
+                value={tag || undefined}
+                onChange={(v) => setTag(v || '')}
+                placeholder="标签"
+                style={{ width: 130 }}
+                options={tags.map((t) => ({ value: t, label: `#${t}` }))}
+              />
+              <Input
+                allowClear
+                prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+                placeholder="搜索标题或备注…"
+                value={qInput}
+                onChange={(e) => setQInput(e.target.value)}
+                style={{ width: 160, maxWidth: '100%' }}
+              />
+              <span className="td-tabs-count">
+                <b>{items.length}</b> / {total}
+              </span>
+            </div>
           </div>
 
           <div className="todo-list" ref={listRef}>
@@ -852,13 +1032,20 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
                   ? '没有匹配的待办'
                   : view === 'done'
                     ? '还没有已完成的待办'
-                    : 'great！没有待办。点右上角「新建」记一件要做的事。'}
+                    : 'great！没有待办。在上方输入回车创建，或点「新建待办」慢慢填。'}
               />
             ) : groups.map((g) => (
               <div key={g.key} className="todo-group">
                 <div className={`todo-group-head${g.cls ? ` is-${g.cls}` : ''}`}>
-                  <span>{g.label}</span>
+                  <span>
+                    {g.key === 'today' && <CalendarOutlined className="tg-ico" />}
+                    {g.label}
+                    {g.key === 'today' && <i className="tg-day">{dayjs().format('M月D日')}</i>}
+                  </span>
                   <b>{g.items.length}</b>
+                  {g.key === 'today' && todayDone > 0 && (
+                    <i className="tg-today-n">今日已完成 {todayDone}</i>
+                  )}
                 </div>
                 {g.items.map((it) => (
                   <TodoRow
@@ -893,6 +1080,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
             )}
           </div>
 
+          {/* 信息页脚：本周趋势 + 逾期入口 + 最近完成 + 累计 */}
           <div className="td-foot">
             <div className="td-foot-trend">
               <span className="td-foot-label">本周完成</span>
@@ -914,33 +1102,18 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
                 <ClockCircleOutlined /> {overdueNow} 项已逾期
               </button>
             )}
+            {recentDone.slice(0, 2).map((t) => (
+              <span className="td-foot-recent" key={t.id} title={t.title}>
+                <CheckOutlined /> {t.title}
+                {t.completed_at && <i>· {fmtAgo(t.completed_at)}</i>}
+              </span>
+            ))}
             <span className="td-foot-note">
               累计完成 {counts.done} 条 · 用「清已完成」归档
             </span>
           </div>
           <BackToTop containerRef={listRef} />
         </div>
-
-        <aside className="td-side">
-          <section className="td-side-card td-recent">
-            <div className="td-side-title">
-              <CheckOutlined /> 最近完成
-              {counts.done > 0 && <i className="td-side-n">{counts.done}</i>}
-            </div>
-            {recentDone.length === 0 ? (
-              <p className="td-side-hint">完成一条待办后会出现在这里。</p>
-            ) : recentDone.map((t) => (
-              <div key={t.id} className="td-recent-row">
-                <CheckOutlined className="td-recent-ico" />
-                <span className="td-recent-title" title={t.title}>{t.title}</span>
-                {t.completed_at && (
-                  <span className="td-recent-when">{fmtAgo(t.completed_at)}</span>
-                )}
-              </div>
-            ))}
-          </section>
-
-        </aside>
       </div>
 
       <TodoModal

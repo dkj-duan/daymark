@@ -387,62 +387,78 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 }
 .td-head-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-/* 视图切换计数徽标（并排在选择器文字后） */
-.td-seg-n {
-  font-style: normal; margin-left: 5px; font-size: 11px; font-weight: 700;
-  color: var(--text3); font-variant-numeric: tabular-nums;
-}
-.td-seg-n.warn { color: var(--red); }
-
-/* 列表面板 */
+/* ---------- 待办页舞台：全宽单栏（捕捉条 / 视图页签 / 分组列表 / 信息页脚） ---------- */
 .td-body {
   flex: 1; min-height: 0;
-  display: grid; grid-template-columns: minmax(0,1fr) 240px; gap: 12px;
+  display: flex;
 }
-.td-side {
-  min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin;
-  display: flex; flex-direction: column; gap: 12px;
-}
-.td-side-card {
-  flex: none; background: var(--card); border: 1px solid var(--border);
-  border-radius: 16px; box-shadow: var(--shadow-1); padding: 12px 14px;
-}
-.td-side-title {
-  display: flex; align-items: center; gap: 7px;
-  font-size: 13px; font-weight: 750; color: var(--text); margin-bottom: 10px;
-}
-.td-side-title .anticon { color: var(--primary); }
-.td-side-n {
-  font-style: normal; font-size: 11px; font-weight: 700; color: var(--green);
-  background: var(--green-bg); border-radius: 99px; padding: 1px 7px;
-}
-.td-side-hint { margin: 8px 0 0; font-size: 11.5px; color: var(--text3); line-height: 1.5; }
-.td-recent-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 0; border-top: 1px dashed var(--soft-border);
-}
-.td-recent-row:first-of-type { border-top: none; }
-.td-recent-ico { color: var(--green); font-size: 11px; flex: none; }
-.td-recent-title {
-  flex: 1; min-width: 0; font-size: 12.5px; color: var(--text2);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.td-recent-when { flex: none; font-size: 11px; color: var(--text3); }
 
-/* 列表底部：本周完成趋势 + 逾期提醒，吃掉面板空白 */
+/* 快速捕捉条：待办页的主角，回车即建；默认时间做成可点药丸 */
+.td-capture {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 12px 14px; border-bottom: 1px solid var(--soft-border);
+}
+.td-capture .ant-input-affix-wrapper {
+  flex: 1; min-width: 0; height: 38px;
+  border-radius: 12px; border-color: var(--border); background: var(--card);
+}
+.td-capture .ant-input-affix-wrapper:hover,
+.td-capture .ant-input-affix-wrapper-focused { border-color: var(--primary); }
+.td-capture-def {
+  appearance: none; font: inherit; flex: none;
+  font-size: 11.5px; font-weight: 600; color: var(--text2);
+  background: var(--surface-2); border: 1px solid transparent;
+  border-radius: 999px; padding: 6px 12px; cursor: pointer; white-space: nowrap;
+  transition: color var(--dur-fast), border-color var(--dur-fast);
+}
+.td-capture-def:hover { color: var(--primary); border-color: var(--primary); }
+
+/* 视图页签：下划线式横向导航（待办专属，区别于 Git/端口的侧轨） */
+.td-tabs {
+  flex: none; display: flex; align-items: stretch; gap: 12px; flex-wrap: wrap;
+  padding: 0 14px; border-bottom: 1px solid var(--soft-border); background: var(--soft);
+  min-height: 44px;
+}
+.td-tabs-main { display: flex; align-items: stretch; gap: 2px; }
+.td-tab {
+  appearance: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--text3);
+  background: transparent; border: none; border-bottom: 2px solid transparent;
+  padding: 0 10px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+  transition: color var(--dur-fast), border-color var(--dur-fast);
+}
+.td-tab:hover { color: var(--text); }
+.td-tab.on { color: var(--primary); border-bottom-color: var(--primary); }
+.td-tab-n {
+  font-style: normal; font-size: 11px; font-weight: 700; color: var(--text3);
+  background: var(--surface-3); border-radius: 99px; padding: 0 6px;
+  min-width: 17px; height: 15px; display: inline-grid; place-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.td-tab.on .td-tab-n { color: var(--primary); background: var(--card); }
+.td-tab.warn .td-tab-n { color: var(--red); background: var(--red-bg); }
+.td-tabs-filters {
+  margin-left: auto; display: flex; align-items: center; gap: 8px;
+  flex-wrap: wrap; padding: 5px 0;
+}
+.td-tabs-filters .ant-input-affix-wrapper,
+.td-tabs-filters .ant-select-selector {
+  border-radius: 10px !important; border-color: var(--border) !important;
+  background: var(--card) !important;
+}
+.td-tabs-count {
+  font-size: 12px; color: var(--text3); white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.td-tabs-count b { color: var(--text); font-weight: 700; }
+
+/* 信息页脚：本周趋势 + 逾期入口 + 最近完成 + 累计 */
 .td-foot {
-  flex: none; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-  padding: 10px 14px; border-top: 1px solid var(--soft-border); background: var(--soft);
+  flex: none; display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap;
+  padding: 8px 14px; border-top: 1px solid var(--soft-border); background: var(--soft);
 }
 .td-foot-trend { display: flex; align-items: center; gap: 8px; }
 .td-foot-label { font-size: 12px; color: var(--text3); }
-.td-bars { display: flex; align-items: flex-end; gap: 3px; height: 26px; }
-.td-bar {
-  width: 7px; min-height: 3px; border-radius: 3px 3px 1px 1px;
-  background: var(--surface-3); display: block;
-}
-.td-bar.on { background: var(--green); }
-.td-bar.today { background: var(--purple); }
 .td-foot-num { font-size: 15px; font-weight: 800; color: var(--green); font-variant-numeric: tabular-nums; }
 .td-foot-unit { font-size: 11.5px; color: var(--text3); margin-left: -4px; }
 .td-foot-warn {
@@ -451,39 +467,82 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   font-size: 12px; font-weight: 650; display: inline-flex; align-items: center; gap: 5px;
 }
 .td-foot-warn:hover { border-color: var(--red); }
+.td-foot-recent {
+  flex: 0 1 230px; min-width: 120px;
+  display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: 11.5px; color: var(--text2); cursor: default;
+}
+.td-foot-recent .anticon { color: var(--green); font-size: 10px; margin-right: 4px; }
+.td-foot-recent i { font-style: normal; color: var(--text3); margin-left: 4px; }
 .td-foot-note { margin-left: auto; font-size: 11.5px; color: var(--text3); }
+
+/* 本周趋势柱（页脚内） */
+.td-bars { display: flex; align-items: flex-end; gap: 3px; height: 26px; }
+.td-bar {
+  width: 7px; min-height: 3px; border-radius: 3px 3px 1px 1px;
+  background: var(--surface-3); display: block;
+}
+.td-bar.on { background: var(--green); }
+.td-bar.today { background: var(--purple); }
 
 .td-panel, .gt-panel {
   flex: 1; min-height: 0; display: flex; flex-direction: column;
   background: var(--card); border: 1px solid var(--border);
   border-radius: 16px; box-shadow: var(--shadow-1); overflow: hidden;
 }
-.td-toolbar, .gt-toolbar {
+.gt-toolbar {
   flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 12px 14px; border-bottom: 1px solid var(--soft-border);
   background: var(--soft);
 }
-.td-toolbar .ant-input-affix-wrapper,
 .gt-toolbar .ant-input-affix-wrapper {
   border-radius: 10px; border-color: var(--border); background: var(--card);
 }
-.td-toolbar .ant-select-selector,
 .gt-toolbar .ant-select-selector {
   border-radius: 10px !important; border-color: var(--border) !important;
   background: var(--card) !important;
 }
-.td-toolbar .ant-segmented {
-  background: var(--surface-2); border-radius: 10px; padding: 3px;
-}
-.td-toolbar .ant-segmented-item-selected {
-  background: var(--card) !important; box-shadow: var(--shadow-1);
-  border-radius: 8px; color: var(--primary) !important; font-weight: 600;
-}
-.td-toolbar-count, .gt-toolbar-count {
+.gt-toolbar-count {
   margin-left: auto; font-size: 12px; color: var(--text3);
   font-variant-numeric: tabular-nums;
 }
-.td-toolbar-count b, .gt-toolbar-count b { color: var(--text); font-weight: 700; }
+.gt-toolbar-count b { color: var(--text); font-weight: 700; }
+
+/* 页头统计摘要行（与 Git/端口页同款一行文字） */
+.td-summary-line {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--text3);
+  padding-left: 2px;
+}
+.td-summary-line b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text2);
+}
+.td-summary-line b.hot { color: var(--red); }
+
+/* 新建/编辑弹窗：截止与提醒的快捷时间选择 */
+.td-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.td-chip {
+  appearance: none; font: inherit;
+  font-size: 11.5px; font-weight: 600;
+  border: 1px solid var(--border); background: var(--card); color: var(--text2);
+  border-radius: 999px; padding: 2px 10px; cursor: pointer;
+  transition: border-color var(--dur-fast), color var(--dur-fast), background var(--dur-fast);
+}
+.td-chip:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+.td-chip.on {
+  background: var(--primary-weak); color: var(--primary);
+  border-color: rgba(37, 99, 235, .35);
+  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.td-chip:disabled { opacity: .45; cursor: not-allowed; }
+.td-chip-hint { font-weight: 500; color: var(--text3); }
 
 /* 待办列表 */
 .todo-list {
@@ -493,6 +552,16 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 .todo-group-head {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 8px 6px; font-size: 12px; font-weight: 700; color: var(--text3);
+  /* 粘性日期头：滚动时始终看得见时间锚点 */
+  position: sticky; top: 0; z-index: 3;
+  background: var(--card);
+  box-shadow: 0 1px 0 var(--soft-border);
+}
+.todo-group-head .tg-ico { color: var(--primary); font-size: 12px; margin-right: 2px; }
+.todo-group-head .tg-day { font-style: normal; font-weight: 500; color: var(--text3); font-size: 11.5px; }
+.todo-group-head .tg-today-n {
+  margin-left: auto; font-style: normal; font-weight: 600;
+  color: var(--green); font-size: 11.5px;
 }
 .todo-group-head b {
   color: var(--text2); background: var(--surface-2);
@@ -511,6 +580,8 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 .todo-row + .todo-row { margin-top: 2px; }
 .todo-row:hover { background: var(--hover); border-color: var(--soft-border); }
 .todo-row.pinned { background: var(--primary-weak); border-color: rgba(37,99,235,.08); }
+/* 高优先级未完成：左缘一道红条，扫视即见 */
+.todo-row.pri-high { box-shadow: inset 3px 0 0 var(--red); }
 .todo-row.done { opacity: .72; }
 .todo-check-btn {
   width: 22px; height: 22px; border-radius: 8px; flex: none; margin-top: 2px;
@@ -567,8 +638,6 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 .todo-row-acts .ant-btn:hover { color: var(--primary); }
 
 @media (max-width: 1180px) {
-  .td-body { grid-template-columns: minmax(0,1fr); }
-  .td-side { display: none; }
   .gt-body { grid-template-columns: minmax(0,1fr); }
   .gt-rail { max-height: 260px; }
 }
@@ -580,17 +649,80 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   .app-content:has(.git-screen) { overflow: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .todo-row, .commit-row, .td-seg-n, .gt-proj, .v4-bar-fill {
+  .todo-row, .commit-row, .td-tab, .gt-proj, .v4-bar-fill {
     transition: none !important;
   }
 }
 
-/* ---------- 待办详情抽屉 ---------- */
-.todo-detail-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
+/* ---------- 待办详情抽屉（重构：状态行 + 到期卡片 + 进度 + 元信息） ---------- */
+.tdd-status-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-bottom: 10px;
 }
+.tdd-status-row .todo-pri,
+.tdd-status-row .todo-repeat {
+  font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 99px;
+}
+.tdd-pin {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 600; color: var(--primary);
+  background: var(--primary-weak); border-radius: 99px; padding: 2px 9px;
+}
+.tdd-pin .anticon { font-size: 11px; }
+
+.tdd-title {
+  margin: 0 0 14px;
+  font-size: 18px;
+  font-weight: 750;
+  line-height: 1.5;
+  color: var(--text);
+  word-break: break-word;
+}
+.tdd-title.done { color: var(--text3); text-decoration: line-through; font-weight: 600; }
+
+/* 到期卡片：主时间 + 相对时间/提醒 + 提前量药丸 */
+.tdd-due {
+  display: flex; align-items: center; gap: 11px;
+  padding: 12px 14px; border-radius: 12px;
+  background: var(--primary-weak); margin-bottom: 14px;
+}
+.tdd-due.over { background: var(--red-bg); }
+.tdd-due.none { background: var(--surface-2); }
+.tdd-due-ico { font-size: 18px; color: var(--primary); flex: none; }
+.tdd-due.over .tdd-due-ico { color: var(--red); }
+.tdd-due.none .tdd-due-ico { color: var(--text3); }
+.tdd-due-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.tdd-due-main b {
+  font-size: 15px; font-weight: 750; color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.tdd-due.over .tdd-due-main b { color: var(--red); }
+.tdd-due-main span { font-size: 11.5px; color: var(--text3); }
+.tdd-remind {
+  flex: none; display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 650; color: var(--cyan);
+  background: var(--card); border: 1px solid var(--soft-border);
+  border-radius: 999px; padding: 3px 9px;
+}
+.tdd-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 14px; }
+
+/* 子任务完成度细条 */
+.tdd-progress {
+  height: 6px; border-radius: 99px; background: var(--surface-3);
+  overflow: hidden; margin-bottom: 8px;
+}
+.tdd-progress i {
+  display: block; height: 100%; border-radius: 99px; background: var(--green);
+  transition: width .3s var(--ease);
+}
+
+/* 底部元信息单行 */
+.tdd-meta {
+  display: flex; flex-wrap: wrap; gap: 4px 14px;
+  font-size: 11.5px; color: var(--text3);
+  padding-top: 12px; border-top: 1px dashed var(--soft-border);
+}
+
 .todo-detail-status {
   font-size: 11px;
   font-weight: 600;
@@ -601,16 +733,6 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 .todo-detail-status.done { color: var(--green); background: var(--green-bg); }
 .todo-detail-status.overdue { color: var(--red); background: var(--red-bg); }
 .todo-detail-status.doing { color: var(--primary); background: var(--primary-weak); }
-
-.todo-detail-title {
-  margin: 0 0 16px;
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1.5;
-  color: var(--text);
-  word-break: break-word;
-}
-.todo-detail-title.done { color: var(--text3); text-decoration: line-through; }
 
 .todo-detail-sec { margin-bottom: 20px; }
 .todo-detail-sec .tds-label {
