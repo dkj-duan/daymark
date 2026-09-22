@@ -1,15 +1,12 @@
-/* 日迹 · 端口：主从双栏布局与右侧检查器 */
+/* 日迹 · 端口监听：端口优先列表 + 右侧检查器 */
 
-/* 端口：主从双栏由 PortsPage 独立样式块维护（见文件后部 ports-* 新布局） */
-
-/* ---------- 端口监听页：主从双栏（完整重构） ---------- */
 .ports-screen { gap: 0; }
 
 .ports-head {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-bottom: 14px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 .ports-head-top {
   display: flex;
@@ -38,35 +35,34 @@
 .ports-head-top .page-title { margin: 0; font-size: 18px; }
 .ports-head-top .page-title .sub { display: inline; }
 
-.ports-metrics {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-.ports-metric {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 12px 16px;
+.ports-summary {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-  box-shadow: var(--shadow-1);
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
-.ports-metric b {
-  font-size: 22px;
+.ports-sum-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
+  min-width: 0;
+}
+.ports-sum-item b {
+  font-size: 13px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  line-height: 1;
   color: var(--text);
-  letter-spacing: -.02em;
+  line-height: 1.2;
 }
-.ports-metric span {
-  font-size: 12px;
+.ports-sum-item span {
+  font-size: 11.5px;
   color: var(--text3);
 }
-.ports-metric.muted b { color: var(--text2); font-size: 18px; }
+.ports-sum-item.muted b { color: var(--text2); font-size: 12.5px; }
 
 .ports-body {
   flex: 1;
@@ -75,21 +71,6 @@
   grid-template-columns: minmax(0, 1fr) 320px;
   gap: 14px;
   align-items: stretch;
-}
-@media (max-width: 1100px) {
-  .ports-body { grid-template-columns: 1fr; }
-  .ports-inspector { min-height: 280px; }
-}
-@media (max-width: 720px) {
-  .ports-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ports-col-head,
-  .ports-row-btn {
-    grid-template-columns: 64px minmax(0, 1fr) !important;
-  }
-  .ports-col-addr,
-  .ports-col-pid,
-  .ports-col-head span:nth-child(3),
-  .ports-col-head span:nth-child(4) { display: none !important; }
 }
 
 .ports-list-pane {
@@ -113,12 +94,13 @@
 .ports-list-toolbar .ant-input-affix-wrapper {
   flex: 1;
   min-width: 160px;
-  max-width: 320px;
+  max-width: 300px;
 }
+
 .ports-col-head {
   flex: none;
   display: grid;
-  grid-template-columns: 78px minmax(0, 1.4fr) minmax(0, 1.2fr) 88px;
+  grid-template-columns: 84px minmax(0, 1.3fr) minmax(0, 1.2fr) 80px;
   gap: 10px;
   padding: 8px 16px;
   font-size: 11.5px;
@@ -126,7 +108,6 @@
   color: var(--text3);
   background: var(--soft);
   border-bottom: 1px solid var(--border);
-  text-transform: none;
   letter-spacing: .02em;
 }
 .ports-list {
@@ -140,11 +121,11 @@
 .ports-row-btn {
   width: 100%;
   display: grid;
-  grid-template-columns: 78px minmax(0, 1.4fr) minmax(0, 1.2fr) 88px;
+  grid-template-columns: 84px minmax(0, 1.3fr) minmax(0, 1.2fr) 80px;
   gap: 10px;
   align-items: center;
   margin: 0;
-  padding: 10px 10px;
+  padding: 10px;
   border: 1px solid transparent;
   border-radius: 10px;
   background: transparent;
@@ -167,15 +148,17 @@
   border-color: rgba(37, 99, 235, .35);
   box-shadow: inset 3px 0 0 var(--primary);
 }
+
 .ports-col-port {
   font-family: Consolas, "SF Mono", Menlo, monospace;
-  font-size: 15px;
+  font-size: 16.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--primary);
   letter-spacing: -.02em;
 }
 .ports-row-btn.active .ports-col-port { color: var(--primary-hover); }
+
 .ports-col-proc {
   display: flex;
   align-items: center;
@@ -190,13 +173,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .ports-col-addr {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.ports-col-addr code {
+.ports-addr-chip {
   font-family: Consolas, monospace;
   font-size: 12px;
   color: var(--text2);
@@ -223,6 +207,7 @@
 .ports-kind-all { color: var(--primary); background: var(--primary-weak); border-color: transparent; }
 .ports-kind-loop { color: var(--text2); }
 .ports-kind-lan { color: var(--cyan); background: var(--cyan-bg); border-color: transparent; }
+
 .ports-col-pid {
   font-family: Consolas, monospace;
   font-size: 12.5px;
@@ -246,7 +231,7 @@
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 28px 22px;
+  padding: 24px 20px;
   gap: 8px;
   color: var(--text3);
 }
@@ -259,7 +244,7 @@
   font-size: 20px;
   background: var(--surface-3);
   color: var(--text3);
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 .ports-insp-empty-title {
   font-size: 14px;
@@ -269,13 +254,53 @@
 .ports-insp-empty-sub {
   font-size: 12.5px;
   line-height: 1.6;
-  max-width: 220px;
+  max-width: 240px;
+}
+
+.ports-quick {
+  width: 100%;
+  max-width: 260px;
+  margin-top: 10px;
+  text-align: left;
+}
+.ports-quick-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text3);
+  margin-bottom: 8px;
+  text-align: center;
+}
+.ports-quick-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+}
+.ports-quick-chip {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text2);
+  border-radius: 99px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-family: Consolas, monospace;
+  cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.ports-quick-chip:hover {
+  background: var(--primary-weak);
+  border-color: transparent;
+  color: var(--primary);
+}
+.ports-quick-chip:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 
 .ports-insp-body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   padding: 16px;
   min-height: 0;
   overflow-y: auto;
@@ -379,7 +404,7 @@
 
 .ports-siblings {
   border-top: 1px solid var(--border);
-  padding-top: 14px;
+  padding-top: 12px;
 }
 .ports-siblings-title {
   display: flex;
@@ -398,15 +423,14 @@
 }
 .ports-siblings-list {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .ports-sib {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 10px;
+  gap: 6px;
+  padding: 6px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -427,15 +451,15 @@
   font-family: Consolas, monospace;
   font-size: 13px;
   color: var(--primary);
-  min-width: 42px;
 }
 .ports-sib code {
   font-family: Consolas, monospace;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 120px;
 }
 
 .ports-insp-note {
@@ -449,7 +473,24 @@
   padding: 8px 10px;
 }
 
-html[data-theme="dark"] .ports-col-addr code,
+@media (max-width: 1100px) {
+  .ports-body { grid-template-columns: 1fr; }
+  .ports-inspector { min-height: 280px; }
+}
+@media (max-width: 720px) {
+  .ports-summary { gap: 6px; }
+  .ports-col-head,
+  .ports-row-btn {
+    grid-template-columns: 72px minmax(0, 1fr) !important;
+  }
+  .ports-col-addr,
+  .ports-col-pid,
+  .ports-col-head span:nth-child(3),
+  .ports-col-head span:nth-child(4) { display: none !important; }
+  .ports-list-toolbar .ant-segmented { width: 100%; }
+}
+
+html[data-theme="dark"] .ports-addr-chip,
 html[data-theme="dark"] .ports-insp-sub code {
   background: var(--surface-3);
   color: var(--text2);
@@ -464,4 +505,8 @@ html[data-theme="dark"] .ports-sib {
 }
 html[data-theme="dark"] .ports-row-btn.active {
   box-shadow: inset 3px 0 0 var(--primary);
+}
+html[data-theme="dark"] .ports-quick-chip {
+  background: var(--surface);
+  border-color: var(--border);
 }
