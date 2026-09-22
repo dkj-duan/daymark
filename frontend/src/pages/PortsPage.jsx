@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, Empty, Input, Segmented, Tooltip, Typography } from 'antd';
+import { App as AntApp, Button, Empty, Input, Select, Tooltip, Typography } from 'antd';
 import {
   ApiOutlined, CopyOutlined, DesktopOutlined, ReloadOutlined,
   SearchOutlined, StopOutlined,
@@ -19,11 +19,17 @@ function addrKind(addr) {
   return { label: '指定地址', tone: 'lan' };
 }
 
-const KIND_FILTERS = [
+const KIND_OPTIONS = [
   { label: '全部', value: 'all' },
   { label: '全部网卡', value: 'net' },
   { label: '本机回环', value: 'loop' },
-  { label: '指定', value: 'lan' },
+  { label: '指定地址', value: 'lan' },
+];
+
+const SORT_OPTIONS = [
+  { label: '端口', value: 'port' },
+  { label: '进程', value: 'proc' },
+  { label: 'PID', value: 'pid' },
 ];
 
 /** 空检查器快捷入口：只写入搜索框，纯前端过滤 */
@@ -57,8 +63,7 @@ function matchKind(row, kindFilter) {
 }
 
 /**
- * 端口监听：端口优先列表 + 右侧检查器
- * 左：大号端口扫描列表；右：详情 / 同进程端口 / 复制与关闭
+ * 端口监听 · 极简扫读：大号端口 + 色点类型，详情/关闭在右侧检查器
  */
 export default function PortsPage({ initialQ = '', selectedPid = null }) {
   const { message, modal } = AntApp.useApp();
@@ -152,6 +157,8 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
     };
   }, [rows, filtered.length]);
 
+  const filterActive = Boolean(q.trim()) || kindFilter !== 'all';
+
   const killPort = (row) => {
     const label = `${row.addr}:${row.port}`;
     modal.confirm({
@@ -212,7 +219,7 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
   if (rows === null && loadError) return <PageError onRetry={() => load(true)} />;
   if (rows === null) return <PageLoading minHeight={200} />;
 
-  const showClearFilter = filtered.length === 0 && (q.trim() || kindFilter !== 'all');
+  const showClearFilter = filtered.length === 0 && filterActive;
 
   return (
     <div className="page-screen ports-screen">
@@ -223,7 +230,7 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
             <div>
               <h1 className="page-title" style={{ margin: 0 }}>
                 端口监听
-                <span className="sub">本机 TCP LISTEN · 按行选中，详情在右侧处理</span>
+                <span className="sub">本机 TCP LISTEN · 点选行，操作在右侧</span>
               </h1>
             </div>
           </div>
@@ -237,24 +244,10 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
           </Button>
         </div>
 
-        <div className="ports-summary" aria-label="监听概览">
-          <div className="ports-sum-item">
-            <b>{stats.ports}</b>
-            <span>端口</span>
-          </div>
-          <div className="ports-sum-item">
-            <b>{stats.total}</b>
-            <span>监听</span>
-          </div>
-          <div className="ports-sum-item">
-            <b>{stats.pids}</b>
-            <span>进程</span>
-          </div>
-          {(q.trim() || kindFilter !== 'all') && (
-            <div className="ports-sum-item muted">
-              <b>{stats.filtered}</b>
-              <span>筛选</span>
-            </div>
+        <div className="ports-summary-line" aria-label="监听概览">
+          <b>{stats.ports}</b> 端口 · <b>{stats.total}</b> 监听 · <b>{stats.pids}</b> 进程
+          {filterActive && (
+            <span className="ports-summary-filter"> · {stats.filtered} 筛选</span>
           )}
         </div>
       </header>
@@ -269,25 +262,31 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
-            <Segmented
-              size="small"
-              value={kindFilter}
-              onChange={setKindFilter}
-              options={KIND_FILTERS}
-            />
-            <Segmented
-              size="small"
-              value={sortMode}
-              onChange={setSortMode}
-              options={[
-                { label: '端口', value: 'port' },
-                { label: '进程', value: 'proc' },
-                { label: 'PID', value: 'pid' },
-              ]}
-            />
+            <label className="ports-tool">
+              <span>范围</span>
+              <Select
+                size="small"
+                value={kindFilter}
+                onChange={setKindFilter}
+                options={KIND_OPTIONS}
+                popupMatchSelectWidth
+                style={{ minWidth: 104 }}
+              />
+            </label>
+            <label className="ports-tool">
+              <span>排序</span>
+              <Select
+                size="small"
+                value={sortMode}
+                onChange={setSortMode}
+                options={SORT_OPTIONS}
+                popupMatchSelectWidth
+                style={{ minWidth: 84 }}
+              />
+            </label>
             {selKey && (
-              <Button size="small" type="text" onClick={() => setSelKey(null)}>
-                取消选中
+              <Button size="small" type="text" className="ports-clear-sel" onClick={() => setSelKey(null)}>
+                取消
               </Button>
             )}
           </div>
@@ -305,7 +304,7 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
                 style={{ padding: '48px 0' }}
                 description={(
                   <span>
-                    {q.trim() || kindFilter !== 'all' ? '没有匹配的监听端口' : '没有发现 TCP LISTEN 端口'}
+                    {filterActive ? '没有匹配的监听端口' : '没有发现 TCP LISTEN 端口'}
                     {showClearFilter && (
                       <>
                         {' · '}
@@ -333,15 +332,15 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
                   className={`ports-row-btn${active ? ' active' : ''}`}
                   onClick={() => setSelKey(active ? null : key)}
                   aria-pressed={active}
+                  title={`${kind.label} · PID ${r.pid}`}
                 >
                   <span className="ports-col-port">{r.port}</span>
                   <span className="ports-col-proc">
-                    <DesktopOutlined className="ports-proc-ico" />
+                    <i className={`ports-dot ports-dot-${kind.tone}`} aria-hidden="true" />
                     <span className="ports-proc-name">{r.process || r.name || '未知进程'}</span>
                   </span>
                   <span className="ports-col-addr">
-                    <code className="ports-addr-chip">{r.addr}</code>
-                    <em className={`ports-kind ports-kind-${kind.tone}`}>{kind.label}</em>
+                    <code className="ports-addr-text">{r.addr}</code>
                   </span>
                   <span className="ports-col-pid">{r.pid}</span>
                 </button>
@@ -388,6 +387,8 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
                 <div className="ports-insp-meta">
                   <div className="ports-insp-proc">{selected.process || selected.name || '未知进程'}</div>
                   <div className="ports-insp-sub">
+                    <i className={`ports-dot ports-dot-${addrKind(selected.addr).tone}`} aria-hidden="true" />
+                    {' '}
                     {addrKind(selected.addr).label}
                     {' · '}
                     <code>{selected.addr}:{selected.port}</code>
