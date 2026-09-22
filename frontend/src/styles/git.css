@@ -3,13 +3,14 @@
 /* Git 项目侧栏 */
 .gt-body {
   flex: 1; min-height: 0;
-  display: grid; grid-template-columns: 246px minmax(0,1fr); gap: 12px;
+  display: grid; grid-template-columns: 228px minmax(0,1fr); gap: 12px;
 }
 .gt-rail {
   min-height: 0; display: flex; flex-direction: column; gap: 8px;
   background: var(--card); border: 1px solid var(--border);
   border-radius: 16px; box-shadow: var(--shadow-1); padding: 10px; overflow: hidden;
 }
+
 .gt-rail-head { flex: none; display: flex; flex-direction: column; gap: 8px; }
 .gt-rail-head .proj-filter { width: 100%; }
 .gt-add {
@@ -24,44 +25,75 @@
   scrollbar-width: thin; display: flex; flex-direction: column; gap: 6px;
   margin: 0 -4px; padding: 0 4px;
 }
-.gt-rail-foot { flex: none; font-size: 11.5px; color: var(--text3); text-align: center; }
 .gt-proj {
   appearance: none; width: 100%; text-align: left; font: inherit;
-  flex: none; border: 1px solid var(--border); background: var(--card);
-  border-radius: 12px; padding: 8px 10px; cursor: pointer; min-width: 0;
-  transition: border-color .15s, background .15s, box-shadow .15s;
+  flex: none; border: 1px solid transparent; background: transparent;
+  border-radius: 10px; padding: 7px 8px; cursor: pointer; min-width: 0;
+  transition: background var(--dur-fast), border-color var(--dur-fast);
 }
-.gt-proj:hover { border-color: var(--primary); background: var(--hover); }
+.gt-proj:hover { background: var(--hover); border-color: var(--soft-border); }
 .gt-proj.on {
-  border-color: var(--primary); background: var(--primary-weak);
-  box-shadow: inset 0 0 0 1px rgba(37,99,235,.18);
+  background: var(--primary-weak); border-color: rgba(37, 99, 235, .3);
+  border-color: color-mix(in srgb, var(--primary) 32%, transparent);
 }
-.gt-proj.off { opacity: .62; }
+.gt-proj.off { opacity: .55; }
 .gt-proj.all { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .gt-proj.empty {
   cursor: default; color: var(--text3); font-size: 12.5px; text-align: center;
-  border-style: dashed; background: transparent;
+  border-style: dashed; background: transparent; border-color: var(--border);
 }
 .gt-proj.empty:hover { border-color: var(--border); background: transparent; }
 .gt-proj-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.gt-proj-ico { font-size: 15px; color: var(--text2); flex: none; }
+.gt-proj-dot {
+  width: 6px; height: 6px; border-radius: 50%; flex: none;
+  background: var(--surface-3);
+}
+.gt-proj-dot.hot { background: var(--primary); box-shadow: 0 0 0 3px var(--primary-weak); }
+.gt-proj-ico { font-size: 14px; color: var(--text3); flex: none; }
 .gt-proj.on .gt-proj-ico { color: var(--primary); }
 .gt-proj-name {
-  flex: 1; min-width: 0; font-size: 13px; font-weight: 700; color: var(--text);
+  flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--text);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.gt-proj-today { margin-left: auto; flex: none; font-size: 11px; color: var(--text3); font-weight: 500; }
+.gt-proj-today {
+  flex: none; font-size: 11px; font-weight: 700; color: var(--primary);
+  background: var(--primary-weak); border-radius: 999px; min-width: 18px;
+  height: 16px; padding: 0 5px; display: inline-grid; place-items: center;
+  font-variant-numeric: tabular-nums;
+}
 .gt-proj-off {
   flex: none; font-size: 10px; background: var(--surface-3); color: var(--text3);
   border-radius: 4px; padding: 0 4px;
 }
-.gt-proj-switch { flex: none; display: inline-flex; }
-.gt-proj-meta { margin-top: 3px; padding-left: 22px; font-size: 11.5px; color: var(--text3); }
-/* 操作区常驻显示：三个按钮等宽平铺一行，不换行不折叠 */
-.gt-proj-acts {
-  display: flex; gap: 4px; padding-left: 22px; margin-top: 7px;
+.gt-proj-switch {
+  flex: none; display: inline-flex;
+  opacity: 0; transition: opacity var(--dur-fast);
 }
-.gt-proj-acts > * { flex: 1 1 0; min-width: 0; justify-content: center; }
+.gt-proj:hover .gt-proj-switch,
+.gt-proj.on .gt-proj-switch { opacity: 1; }
+.gt-proj:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+/* 底部固定操作面板：列表行等高不展开，切换选中只换这里的内容，列表零跳动 */
+.gt-rail-panel {
+  flex: none; min-height: 64px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px; margin-top: 2px;
+  display: flex; flex-direction: column; gap: 7px; justify-content: center;
+}
+.gt-rail-panel-hint { font-size: 11.5px; color: var(--text3); text-align: center; }
+.gt-rail-panel-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gt-rail-panel-name {
+  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 700; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.gt-rail-panel-top .proj-author-badge { flex: 0 1 auto; min-width: 0; margin: 0; }
+.gt-rail-panel-meta {
+  flex: none; font-size: 11px; color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.gt-rail-panel .gt-proj-acts { flex-wrap: nowrap; }
+.gt-rail-panel .gt-proj-acts > * { flex: 1 1 0; }
+.gt-proj-acts { display: flex; gap: 4px; flex-wrap: wrap; }
+.gt-proj-acts > * { flex: 0 1 auto; }
 .proj-n {
   display: inline-grid; place-items: center;
   min-width: 20px; height: 18px; padding: 0 6px;
@@ -69,7 +101,7 @@
   font-size: 11px; font-weight: 700;
 }
 .proj-author-badge {
-  display: inline-block; max-width: 100%; margin: 5px 0 0 22px;
+  display: inline-block; max-width: 100%;
   padding: 1px 8px; border-radius: 999px;
   background: var(--primary-weak); color: var(--primary);
   font-size: 11px; font-weight: 600; line-height: 1.4;
@@ -267,23 +299,19 @@
   .git-stat-strip { grid-template-columns: repeat(2, 1fr); }
 }
 
-/* Git 页 */
-.gt-stats {
-  flex: none; display: grid; grid-template-columns: repeat(4, minmax(0,1fr));
-  gap: 8px;
+/* Git 页：标题下一行纯文字统计 */
+.gt-summary-line {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--text3);
+  padding-left: 2px;
 }
-.gt-stat {
-  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-  padding: 7px 12px; box-shadow: var(--shadow-1);
-  display: flex; align-items: baseline; gap: 8px;
+.gt-summary-line b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text2);
 }
-.gt-stat b {
-  font-size: 17px; font-weight: 800; color: var(--text);
-  font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.2;
-}
-.gt-stat span { font-size: 12px; color: var(--text3); }
-.gt-stat:first-child b { color: var(--primary); }
-.gt-stat:nth-child(2) b { color: var(--orange); }
+.gt-summary-line b.hot { color: var(--primary); }
 
 .commits-card, .gt-panel {
   flex: 1; min-height: 0; display: flex; flex-direction: column;
@@ -305,19 +333,25 @@
 }
 .commit-row {
   display: flex; gap: 10px; align-items: flex-start;
-  padding: 10px 8px; border-radius: 10px;
-  transition: background .15s ease;
+  padding: 8px 8px; border-radius: 10px;
+  transition: background var(--dur-fast) var(--ease);
 }
 /* 提交列表按无限滚动累积：视口外的行不渲染，滚动才不会越翻越卡 */
-.commit-row { content-visibility: auto; contain-intrinsic-size: auto 56px; }
+.commit-row { content-visibility: auto; contain-intrinsic-size: auto 52px; }
 .commit-row:hover { background: var(--hover); }
 .commit-dot {
-  width: 8px; height: 8px; border-radius: 50%; background: var(--primary);
-  margin-top: 6px; flex: none; box-shadow: 0 0 0 3px var(--primary-weak);
+  width: 8px; height: 8px; border-radius: 50%; background: var(--text3);
+  margin-top: 6px; flex: none;
 }
+.commit-dot-feat { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg); }
+.commit-dot-fix { background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); }
+.commit-dot-style { background: var(--purple); box-shadow: 0 0 0 3px var(--purple-bg); }
+.commit-dot-docs { background: var(--cyan); box-shadow: 0 0 0 3px var(--cyan-bg); }
+.commit-dot-chore { background: var(--orange); box-shadow: 0 0 0 3px var(--orange-bg); }
+.commit-dot-other { background: var(--text3); box-shadow: 0 0 0 3px var(--surface-3); }
 .commit-main { min-width: 0; flex: 1; }
 .commit-msg {
-  font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.45;
+  font-size: 13.5px; font-weight: 550; color: var(--text); line-height: 1.4;
   word-break: break-word;
 }
 .commit-sub {
@@ -329,7 +363,10 @@
   font-family: ui-monospace, Consolas, monospace; font-size: 11px;
   background: var(--surface-2); border: 1px solid var(--soft-border);
   border-radius: 6px; padding: 1px 6px; color: var(--text2);
+  cursor: pointer; transition: border-color var(--dur-fast), color var(--dur-fast);
 }
+.c-hash-pill:hover { border-color: var(--primary); color: var(--primary); }
+.c-hash-pill:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .scroll-load-end {
   padding: 12px; text-align: center;
 }

@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import {
   DeleteOutlined, FolderOpenOutlined, GithubOutlined, PlusOutlined,
-  ProjectOutlined, SearchOutlined, SyncOutlined, UserOutlined,
+  SearchOutlined, SyncOutlined, UserOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
@@ -179,7 +179,28 @@ function AddProjectModal({ open, onClose, onAdded }) {
   );
 }
 
-/* 项目侧栏：竖向列表，条目内联同步/上传人/删除 */
+/* 按 conventional 前缀给提交色点；未知类型用灰 */
+function commitTone(msg) {
+  const s = String(msg || '').toLowerCase();
+  if (s.startsWith('feat') || s.startsWith('add')) return 'feat';
+  if (s.startsWith('fix') || s.startsWith('bug')) return 'fix';
+  if (s.startsWith('style') || s.startsWith('refactor') || s.startsWith('perf')) return 'style';
+  if (s.startsWith('docs') || s.startsWith('doc')) return 'docs';
+  if (s.startsWith('test') || s.startsWith('chore') || s.startsWith('build') || s.startsWith('ci')) return 'chore';
+  return 'other';
+}
+
+/* 作者过滤串 → 展示名（过长折叠为「首人 +N」） */
+function fmtAuthorNames(filter) {
+  if (!filter) return '';
+  const names = filter.split(',').filter(Boolean);
+  if (names.length <= 1) return names[0] || '';
+  return names.join('、').length <= 14
+    ? names.join('、')
+    : `${names[0]} +${names.length - 1}`;
+}
+
+/* 项目侧栏：等高单行条目（切换选中不动布局）+ 底部固定操作面板 */
 function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
   const { message } = AntApp.useApp();
   const [counts, setCounts] = useState({});
@@ -203,6 +224,9 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
       p.name.toLowerCase().includes(s) || (p.path || '').toLowerCase().includes(s)
     ));
   }, [list, pq]);
+  /* 底部操作面板跟随选中项；用全量 list 找，不受筛选影响 */
+  const sel = list.find((p) => p.id === activeId) || null;
+  const selAuthorNames = fmtAuthorNames(sel?.author_filter);
 
   const loadCounts = useCallback(async () => {
     try {
@@ -323,70 +347,83 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
         )}
         {visible.map((p) => {
           const on = activeId === p.id;
+          const today = counts[p.id] ?? 0;
           return (
             <div
               key={p.id}
               className={`gt-proj${on ? ' on' : ''}${p.active ? '' : ' off'}`}
-              onClick={() => onSelect(on ? null : p.id)}
               role="button"
+              aria-pressed={on}
               tabIndex={0}
+              onClick={() => onSelect(on ? null : p.id)}
               onKeyDown={(e) => { if (e.key === 'Enter') onSelect(on ? null : p.id); }}
             >
               <div className="gt-proj-top">
+                <i className={`gt-proj-dot${today > 0 ? ' hot' : ''}`} aria-hidden="true" />
                 <GithubOutlined className="gt-proj-ico" />
                 <span className="gt-proj-name" title={p.path}>{p.name}</span>
                 {!p.active && <span className="gt-proj-off">停</span>}
-                <span className="gt-proj-switch" onClick={(e) => e.stopPropagation()}>
+                {today > 0 && (
+                  <span className="gt-proj-today" title={`今日 ${today} 条提交`}>{today}</span>
+                )}
+                <span
+                  className="gt-proj-switch"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   <Switch size="small" checked={p.active} onChange={(v) => toggle(p, v)} />
                 </span>
-              </div>
-              <div className="gt-proj-meta">
-                <span>今日 {counts[p.id] ?? 0} · {p.last_sync ? fmtAgo(p.last_sync) : '未同步'}</span>
-              </div>
-              {p.author_filter && (
-                <span className="proj-author-badge">
-                  ↑ {(() => {
-                    const names = p.author_filter.split(',').filter(Boolean);
-                    if (names.length <= 1) return names[0] || '';
-                    return names.join('、').length <= 14
-                      ? names.join('、')
-                      : `${names[0]} +${names.length - 1}`;
-                  })()}
-                </span>
-              )}
-              <div className="gt-proj-acts" onClick={(e) => e.stopPropagation()}>
-                <button
-                  type="button"
-                  className="proj-mini"
-                  onClick={() => openAuthorEdit(p)}
-                  aria-label="上传人过滤"
-                >
-                  <UserOutlined /> 上传人
-                </button>
-                <button
-                  type="button"
-                  className="proj-mini"
-                  onClick={() => sync(p)}
-                  disabled={!!syncing[p.id]}
-                  aria-label="同步"
-                >
-                  <SyncOutlined spin={!!syncing[p.id]} /> 同步
-                </button>
-                <button
-                  type="button"
-                  className="proj-mini danger"
-                  onClick={() => { setDelTarget(p); setDelEntries(false); }}
-                  aria-label="删除"
-                >
-                  <DeleteOutlined /> 删除
-                </button>
               </div>
             </div>
           );
         })}
       </div>
 
-      <div className="gt-rail-foot">点击项目筛选提交 · 共 {list.length} 个</div>
+      <div className={`gt-rail-panel${sel ? '' : ' empty'}`}>
+        {sel ? (
+          <>
+            <div className="gt-rail-panel-top">
+              <span className="gt-rail-panel-name" title={sel.path}>{sel.name}</span>
+              {selAuthorNames && (
+                <Tooltip title={sel.author_filter}>
+                  <span className="proj-author-badge">↑ {selAuthorNames}</span>
+                </Tooltip>
+              )}
+              <span className="gt-rail-panel-meta">
+                {sel.last_sync ? fmtAgo(sel.last_sync) : '未同步'}
+              </span>
+            </div>
+            <div className="gt-proj-acts">
+              <button
+                type="button"
+                className="proj-mini"
+                onClick={() => openAuthorEdit(sel)}
+                aria-label="上传人过滤"
+              >
+                <UserOutlined /> 上传人
+              </button>
+              <button
+                type="button"
+                className="proj-mini"
+                onClick={() => sync(sel)}
+                disabled={!!syncing[sel.id]}
+                aria-label="同步"
+              >
+                <SyncOutlined spin={!!syncing[sel.id]} /> 同步
+              </button>
+              <button
+                type="button"
+                className="proj-mini danger"
+                onClick={() => { setDelTarget(sel); setDelEntries(false); }}
+                aria-label="删除"
+              >
+                <DeleteOutlined /> 删除
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="gt-rail-panel-hint">点击项目筛选提交 · 共 {list.length} 个</div>
+        )}
+      </div>
 
       <AddProjectModal
         open={addOpen}
@@ -443,12 +480,22 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
 }
 
 function CommitRow({ c }) {
+  const { message } = AntApp.useApp();
   const hash = (c.ref || '').slice(0, 7);
   const time = c.detail ? c.detail.split(' · ')[0] : '';
   const author = (c.author || '').trim();
+  const tone = commitTone(c.content);
+  const copySha = async () => {
+    if (!c.ref) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(c.ref);
+      message.success(`已复制完整 SHA ${hash}…`);
+    } catch { message.warning('复制失败，请手动选择 SHA'); }
+  };
   return (
     <div className="commit-row">
-      <span className="commit-dot" />
+      <span className={`commit-dot commit-dot-${tone}`} />
       <div className="commit-main">
         <div className="commit-msg">{c.content}</div>
         <div className="commit-sub">
@@ -459,7 +506,18 @@ function CommitRow({ c }) {
             </Tooltip>
           )}
           {time && <span>{time}</span>}
-          {hash && <code className="c-hash-pill">{hash}</code>}
+          {hash && (
+            <code
+              className="c-hash-pill"
+              role="button"
+              tabIndex={0}
+              title="点击复制完整 SHA"
+              onClick={copySha}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copySha(); } }}
+            >
+              {hash}
+            </code>
+          )}
         </div>
       </div>
     </div>
@@ -610,11 +668,14 @@ export default function GitPage({ initialQ }) {
             </button>
           </div>
         </div>
-        <div className="gt-stats" aria-label="Git 统计">
-          <div className="gt-stat"><b>{stats?.total ?? '—'}</b><span>总提交</span></div>
-          <div className="gt-stat"><b>{stats?.today ?? '—'}</b><span>今日提交</span></div>
-          <div className="gt-stat"><b>{stats?.active ?? '—'}</b><span>活跃仓库</span></div>
-          <div className="gt-stat"><b>{stats?.projects ?? '—'}</b><span>监听项目</span></div>
+        <div className="gt-summary-line" aria-label="Git 统计">
+          <b>{stats?.total ?? '—'}</b> 总提交
+          {' · '}
+          <b className={stats?.today ? 'hot' : ''}>{stats?.today ?? '—'}</b> 今日
+          {' · '}
+          <b>{stats?.active ?? '—'}</b> 活跃
+          {' · '}
+          <b>{stats?.projects ?? '—'}</b> 监听
         </div>
       </div>
 
