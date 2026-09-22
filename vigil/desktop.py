@@ -228,6 +228,76 @@ def window_hwnd(win):
     return _handle_to_int(handle)
 
 
+_FOCUS_INPUT_JS = (
+    "(function(){var d=document;"
+    "var e=d.querySelector('textarea')"
+    "||d.querySelector('input[type=\"text\"],input[type=\"search\"],input:not([type])');"
+    "if(e&&e.focus&&e!==d.activeElement){try{e.focus();}catch(x){}}})()"
+)
+
+
+def _focus_page_input(win):
+    """把小窗页面的 DOM 焦点钉到主输入框；失败只记日志。
+
+    页面自己也监听 window focus 来聚焦，但 WebView2 隐藏/复用后浏览器控件
+    有时拿不回键盘焦点（DOM 的 focus 事件根本不来），打字就"掉进虚空"。
+    element.focus() 会把键盘焦点拉回 WebView，是第二道保险；只聚焦不改内容。
+    """
+    try:
+        win.evaluate_js(_FOCUS_INPUT_JS)
+    except Exception:
+        log.debug("小窗输入框聚焦失败", exc_info=True)
+
+
+def _steal_foreground(raw, u32=None, k32=None, sleep=None, attempts=6):
+    """把窗口抢到前台并拿到键盘焦点，返回是否确认抢到（u32/k32 可注入假件单测）。
+
+    SetForegroundWindow 受前台锁限制，静默失败是常态——窗口弹出来了，但
+    打字还落在原来的程序上。逐轮组合三种手段，并读回 GetForegroundWindow 校验：
+    - AttachThreadInput 借前台线程的输入队列后 SetForegroundWindow（常规绕锁）；
+    - 前两轮不动键盘，之后每轮先模拟一次 Alt 敲击（让本线程拿到"最近输入"
+      资格，对全屏程序/游戏在前台时尤其有效）；
+    - 一轮内仍不成用 SwitchToThisWindow 兜底（未公开 API，Win10/11 一直有效）。
+    校验加重试是因为热键按下瞬间用户往往还压着修饰键，前台切换会被输入系统
+    压住一小会儿——"一次不成"是常态而不是意外。
+    """
+    import ctypes
+    import time as _time
+    if u32 is None:
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        # 句柄型返回值显式声明 c_void_p，否则 ctypes 按 c_int 截断
+        u32.GetForegroundWindow.restype = ctypes.c_void_p
+    sleep = sleep or _time.sleep
+    hwnd = ctypes.c_void_p(raw)
+
+    for i in range(max(1, attempts)):
+        fg = u32.GetForegroundWindow()
+        if fg == raw:
+            return True
+        fg_tid = u32.GetWindowThreadProcessId(ctypes.c_void_p(fg), None) if fg else 0
+        cur_tid = k32.GetCurrentThreadId()
+        attached = bool(fg_tid and fg_tid != cur_tid
+                        and u32.AttachThreadInput(cur_tid, fg_tid, True))
+        try:
+            if i >= 2:
+                u32.keybd_event(0x12, 0, 0, 0)       # VK_MENU 按下
+                u32.keybd_event(0x12, 0, 0x0002, 0)  # KEYEVENTF_KEYUP 抬起
+            u32.SetForegroundWindow(hwnd)
+            u32.BringWindowToTop(hwnd)
+        finally:
+            if attached:
+                u32.AttachThreadInput(cur_tid, fg_tid, False)
+        if u32.GetForegroundWindow() == raw:
+            return True
+        u32.SwitchToThisWindow(hwnd, True)
+        if u32.GetForegroundWindow() == raw:
+            return True
+        if i + 1 < attempts:
+            sleep(0.03)
+    return False
+
+
 def _force_topmost(win_target):
     """热键呼出的小窗：屏幕居中 + 置顶 + 抢到前台键盘焦点。
 
@@ -236,9 +306,10 @@ def _force_topmost(win_target):
       显示器的工作区」显式居中，多显示器下窗口出现在正在用的屏幕上；
     - 置顶：pywebview 的 on_top 在窗口 show/hide 往返后可能失效，每次
       都用 SetWindowPos(HWND_TOPMOST) 再压一次；
-    - 激活：呼出时焦点通常在别的应用，SetForegroundWindow 有前台锁，
-      用 AttachThreadInput 借前台线程的权限把焦点抢过来——这样输入框
-      不用鼠标点击就能直接打字。
+    - 激活：呼出时焦点通常在别的应用，交给 _steal_foreground 抢前台键盘
+      焦点（前台锁下 SetForegroundWindow 静默失败是常态，它带校验与重试），
+      再由 _focus_page_input 把 DOM 焦点钉到输入框——这样输入框不用鼠标
+      点击就能直接打字。
     """
     import ctypes
     import time as _time
@@ -259,7 +330,6 @@ def _force_topmost(win_target):
         # 句柄型返回值必须显式声明 c_void_p，否则 ctypes 按 c_int 截断，
         # 副屏（句柄常落在 32 位以上）上就会拿到错的 HMONITOR / HWND
         u32.MonitorFromPoint.restype = ctypes.c_void_p
-        u32.GetForegroundWindow.restype = ctypes.c_void_p
         for _ in range(60):  # 最多等 3 秒句柄就绪
             raw = window_hwnd(win_target)
             if not raw:
@@ -279,21 +349,16 @@ def _force_topmost(win_target):
             w, h = rect.right - rect.left, rect.bottom - rect.top
             x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) // 2
             y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) // 2
-            # NOSIZE|NOACTIVATE|SHOWWINDOW —— 不能带 SWP_NOMOVE，否则算好的居中
-            # 坐标会被 Windows 忽略，双屏下小窗永远停在创建时那块屏
+            # NOSIZE|SHOWWINDOW —— 不能带 SWP_NOMOVE，否则算好的居中坐标会被
+            # Windows 忽略，双屏下小窗永远停在创建时那块屏；也不要 NOACTIVATE：
+            # 热键小窗就是要抢激活，显示时顺手激活比事后补更可靠
             u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, 0, 0,
-                             0x0001 | 0x0010 | 0x0040)
-            fg = u32.GetForegroundWindow()
-            if fg:
-                pid = ctypes.c_uint(0)
-                fg_tid = u32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
-                cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
-                if fg_tid and fg_tid != cur_tid:
-                    if u32.AttachThreadInput(cur_tid, fg_tid, True):
-                        u32.SetForegroundWindow(hwnd)
-                        u32.AttachThreadInput(cur_tid, fg_tid, False)
-                        return
-            u32.SetForegroundWindow(hwnd)
+                             0x0001 | 0x0040)
+            # 前台锁下 SetForegroundWindow 静默失败是常态（窗口弹出来了、打字还
+            # 落在别的程序上），必须校验重试，见 _steal_foreground
+            if not _steal_foreground(raw):
+                log.debug("小窗未抢到前台焦点（前台可能被高权限/全屏程序锁住）")
+            _focus_page_input(win_target)  # DOM 焦点再钉一次输入框
             return
 
     threading.Thread(target=_poll, name="vigil-popup-summon", daemon=True).start()
@@ -446,7 +511,6 @@ class MainPanelPopup:
         """跨线程把窗口显示到前台。返回是否成功操作了句柄。"""
         import ctypes
         u32 = ctypes.windll.user32
-        k32 = ctypes.windll.kernel32
         SW_SHOW = 5
 
         class _PT(ctypes.Structure):
@@ -484,24 +548,10 @@ class MainPanelPopup:
                 hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0,
                 0x0001 | 0x0002 | 0x0010 | 0x0040,  # NOSIZE|NOMOVE|NOACTIVATE|SHOWWINDOW
             )
-            fg = u32.GetForegroundWindow()
-            if fg and int(fg) != hwnd:
-                pid = ctypes.c_uint(0)
-                fg_tid = u32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
-                cur_tid = k32.GetCurrentThreadId()
-                if fg_tid and fg_tid != cur_tid:
-                    if u32.AttachThreadInput(cur_tid, fg_tid, True):
-                        try:
-                            u32.SetForegroundWindow(hwnd)
-                        finally:
-                            u32.AttachThreadInput(cur_tid, fg_tid, False)
-                    else:
-                        u32.SetForegroundWindow(hwnd)
-                else:
-                    u32.SetForegroundWindow(hwnd)
-            else:
-                u32.SetForegroundWindow(hwnd)
-            u32.BringWindowToTop(hwnd)
+            # 抢前台 + 键盘焦点：前台锁下一次 SetForegroundWindow 经常静默失败
+            # （表现为主面板弹出来了、打字还落在别的程序），校验重试见 _steal_foreground
+            if not _steal_foreground(hwnd):
+                log.debug("主面板未抢到前台焦点（前台可能被高权限/全屏程序锁住）")
             return True
         except Exception:
             log.exception("Win32 唤起主面板失败 hwnd=%s", hwnd)

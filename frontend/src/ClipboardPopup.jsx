@@ -114,12 +114,15 @@ export default function ClipboardPopup() {
       // copiedId 是"点一下就锁住整列"的闸门，只在失败时清过；复用它不重置
       // 的话第二次点击全被吞掉——看起来就是"只有第一次能复制"
       setCopiedId(null);
+      // 搜索框按"新窗口"语义：上次的搜索词不能残留。q 变化会让上面的 [q] 效果
+      // 再载一次列表（请求带序号、后到赢），与这里补的这一次重复也无害
+      setQ('');
       if (listRef.current) listRef.current.scrollTop = 0;   // 回到最新一条，别停在上次的位置
-      load(q.trim(), kind);
+      load('', kind);
     };
     window.addEventListener('vigil-reshow', onReshow);
     return () => window.removeEventListener('vigil-reshow', onReshow);
-  }, [load, q, kind]);
+  }, [load, kind]);
 
   const loadMore = useCallback(async () => {
     const rid = ++reqRef.current;
