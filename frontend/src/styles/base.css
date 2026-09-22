@@ -6,8 +6,8 @@
 
 /* 主界面入场：在 boot-splash 淡出后轻轻浮现（克制，无位移夸张） */
 .app-shell {
-  animation: appShellIn .4s ease both;
-  animation-delay: 1.25s;
+  animation: appShellIn .5s ease both;
+  animation-delay: 1.9s;
 }
 @keyframes appShellIn {
   from { opacity: 0; }

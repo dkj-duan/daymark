@@ -162,6 +162,47 @@ def _handle_to_int(handle):
     return None
 
 
+def _center_xy(width: int, height: int):
+    """主窗口在鼠标所在显示器工作区居中的左上角坐标；失败返回 (None, None)。
+
+    pywebview 不传 x/y 时 Windows 会用级联默认位置，启动看起来“没居中”；
+    这里在 create_window 前算好坐标，与小窗 _force_topmost 的居中口径一致。
+    """
+    if os.name != "nt":
+        return None, None
+    import ctypes
+
+    class RECT(ctypes.Structure):
+        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                    ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_uint), ("rcMonitor", RECT),
+                    ("rcWork", RECT), ("dwFlags", ctypes.c_uint)]
+
+    try:
+        u32 = ctypes.windll.user32
+        # 句柄型返回值显式声明 c_void_p，避免 ctypes 按 c_int 截断
+        u32.MonitorFromPoint.restype = ctypes.c_void_p
+        pt = POINT()
+        u32.GetCursorPos(ctypes.byref(pt))
+        mon = u32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
+            return None, None
+        work = mi.rcWork
+        x = work.left + ((work.right - work.left) - width) // 2
+        y = work.top + ((work.bottom - work.top) - height) // 2
+        return x, y
+    except Exception:
+        log.debug("计算主窗口居中坐标失败", exc_info=True)
+        return None, None
+
+
 def window_hwnd(win):
     """取 pywebview 窗口的 Win32 句柄；取不到返回 None。
 
@@ -401,15 +442,40 @@ class MainPanelPopup:
         self.label = "主面板"
 
     @staticmethod
-    def _win32_show(hwnd: int) -> bool:
+    def _win32_show(win_target, hwnd: int) -> bool:
         """跨线程把窗口显示到前台。返回是否成功操作了句柄。"""
         import ctypes
         u32 = ctypes.windll.user32
         k32 = ctypes.windll.kernel32
-        SW_RESTORE, SW_SHOW, SW_MINIMIZE = 9, 5, 6
+        SW_SHOW = 5
+
+        class _PT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        class _RC(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        class WINDOWPLACEMENT(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_uint), ("flags", ctypes.c_uint),
+                        ("showCmd", ctypes.c_uint),
+                        ("ptMinPosition", _PT), ("ptMaxPosition", _PT),
+                        ("rcNormalPosition", _RC)]
+
         try:
             if u32.IsIconic(hwnd):
-                u32.ShowWindow(hwnd, SW_RESTORE)
+                # 不能跨线程 ShowWindow(SW_RESTORE)：窗框恢复了，但 WebView2
+                # 在最小化期间暂停合成出帧，不会自行恢复，内容区就是一片白
+                # （实测 RedrawWindow 无效，只有真实 resize 能唤醒）。走
+                # restore()/maximize() 把 WindowState 改动经 Invoke 丢回 UI
+                # 线程执行，等价于点任务栏恢复，WebView2 正常出帧。
+                wp = WINDOWPLACEMENT()
+                wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+                to_maximized = bool(u32.GetWindowPlacement(hwnd, ctypes.byref(wp))) \
+                    and bool(wp.flags & 0x2)  # WPF_RESTORETOMAXIMIZED：最小化前是最大化
+                win_target.restore()
+                if to_maximized:
+                    win_target.maximize()
             else:
                 u32.ShowWindow(hwnd, SW_SHOW)
             # HWND_NOTOPMOST：把窗口提到普通窗口最前，同时清掉可能残留的置顶样式
@@ -492,7 +558,7 @@ class MainPanelPopup:
             return
         # 1) 优先 Win32（热键线程可靠）；_win32_show 内部已提前台并抢焦点，
         #    不再走 _force_topmost —— 那是给小窗用的（居中 + 真置顶）
-        if hwnd and self._win32_show(hwnd):
+        if hwnd and self._win32_show(win, hwnd):
             return
         # 2) 回退 pywebview API
         try:
@@ -845,6 +911,13 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         return 1
 
     storage = Storage(os.path.join(data_dir, "vigil.db"))
+    # 旧版自启命令带 --tray（隐藏启动）：若开关仍开着，按当前格式重写为打开主窗口
+    try:
+        from . import autostart
+        if autostart.is_enabled():
+            autostart.set_enabled(True)
+    except Exception:
+        log.debug("刷新开机自启命令失败", exc_info=True)
     # 端口：记住上次使用的，重启后窗口地址不变；被占用才换新的
     port_file = os.path.join(data_dir, "port.txt")
     preferred = 0
@@ -916,7 +989,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         hwnd = window_hwnd(w) if w is not None else None
         if hwnd:
             try:
-                MainPanelPopup._win32_show(hwnd)
+                MainPanelPopup._win32_show(w, hwnd)
             except Exception:
                 log.exception("唤回主面板失败")
 
@@ -1010,9 +1083,16 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
              url, data_dir, log_file or "仅 stderr")
 
     tray_ready = deps["pystray"] is not None and tray_icon_image() is not None
-    win = wv.create_window("日迹 Daymark", url, width=1280, height=860,
+    # 启动时在屏幕工作区居中：不传 x/y 时 Windows 会给级联默认位置
+    main_w, main_h = 1280, 860
+    cx, cy = _center_xy(main_w, main_h)
+    pos = {}
+    if cx is not None and cy is not None:
+        pos = {"x": cx, "y": cy}
+    win = wv.create_window("日迹 Daymark", url, width=main_w, height=main_h,
                            min_size=(980, 640), js_api=_JsApi(),
-                           hidden=bool(start_hidden and tray_ready))
+                           hidden=bool(start_hidden and tray_ready),
+                           **pos)
     win_holder["win"] = win
     log.info("主窗口已创建，功能热键可呼出主面板")
     for f, l in zip(FEATURES, hotkey_listeners):

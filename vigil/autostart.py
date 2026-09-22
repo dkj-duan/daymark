@@ -15,14 +15,14 @@ def supported() -> bool:
 
 
 def _command() -> str:
-    """自启动命令。启动即隐藏到托盘（--tray），保持监控常驻。"""
+    """自启动命令。默认直接打开主窗口（不带 --tray），开机即可进入界面。"""
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}" --tray'
+        return f'"{sys.executable}"'
     app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     desktop_py = os.path.join(app_dir, "desktop.py")
     pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     py = pythonw if os.path.isfile(pythonw) else sys.executable
-    return f'"{py}" "{desktop_py}" --desktop --tray'
+    return f'"{py}" "{desktop_py}" --desktop'
 
 
 def is_enabled(value_name: str = _VALUE_NAME) -> bool:

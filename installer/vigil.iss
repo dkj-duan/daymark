@@ -1,4 +1,4 @@
-﻿; Inno Setup 脚本：把 PyInstaller 目录模式产物 dist/Vigil/ 打成安装包
+; Inno Setup 脚本：把 PyInstaller 目录模式产物 dist/Vigil/ 打成安装包
 ; 编译（构建脚本 build_desktop.bat 会自动调用，也可手动）：
 ;   ISCC.exe /DAPP_VERSION=1.0.0 installer\vigil.iss
 ; 产物：dist/VigilSetup-<版本>.exe
@@ -36,6 +36,7 @@ DisableProgramGroupPage=yes
 AllowNoIcons=yes
 OutputDir=..\dist
 OutputBaseFilename=VigilSetup-{#APP_VERSION}
+; 安装包自身图标 + 卸载项图标（与 exe / 快捷方式同源 assets\vigil.ico）
 SetupIconFile=..\assets\vigil.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/max
@@ -45,7 +46,7 @@ WizardStyle=modern
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; \
     GroupDescription: "附加任务:"
-Name: "autostart"; Description: "开机自动启动{#AppName}（后台监控/定时日报需要常驻）(&S)"; \
+Name: "autostart"; Description: "开机自动启动{#AppName}并打开主窗口(&S)"; \
     GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
@@ -60,16 +61,20 @@ Type: files; Name: "{commondesktop}\日报助手.lnk"
 Type: files; Name: "{autoprograms}\日报助手.lnk"
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+; IconFilename 显式指向 exe：快捷方式图标与 Vigil.exe 内嵌图标（assets/vigil.ico，由
+; PyInstaller 写入）绑定。升级/重装后 exe 更新，新旧快捷方式都会显示新图标，
+; 避免 Windows 从「安装器 SetupIconFile」或陈旧缓存取错图。
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; \
+    IconFilename: "{app}\{#AppExe}"; IconIndex: 0; WorkingDir: "{app}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; \
+    IconFilename: "{app}\{#AppExe}"; IconIndex: 0; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
 ; 仅勾选"开机自动启动"任务时写入（卸载时自动删除）。
-; 命令带 --tray：与应用内"开机自启"开关（vigil/autostart.py）写入的命令保持一致，
-; 避免安装器覆盖后丢失"启动即隐藏到托盘"的行为。
+; 不带 --tray：与应用内"开机自启"开关（vigil/autostart.py）一致，开机默认打开主窗口。
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: string; ValueName: "{#AppNameEn}"; \
-    ValueData: """{app}\{#AppExe}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
+    ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 ; 应用内升级改为弹出安装向导，[Run] 段在向导点「完成」后自动拉起新版

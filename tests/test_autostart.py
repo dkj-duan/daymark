@@ -24,7 +24,8 @@ class AutostartTest(unittest.TestCase):
 
     def test_command_format(self):
         cmd = autostart._command()
-        self.assertIn("--tray", cmd)
+        # 开机自启默认打开主窗口，不带 --tray
+        self.assertNotIn("--tray", cmd)
         if not getattr(sys, "frozen", False):
             self.assertIn("--desktop", cmd)
         self.assertTrue(cmd.startswith('"'))

@@ -1,162 +1,318 @@
 # 日迹 Daymark — 本地优先的日报周报与个人效率工具
 
-留下每天的轨迹。日迹（Daymark）是一个跑在你自己电脑上的「日报/周报 + 待办 + Git 项目 + 网站监听」工具：
+留下每天的轨迹。日迹（Daymark）是一个跑在你自己电脑上的「日报/周报 + 笔记 + 待办 + Git 项目 + 剪贴板 + 网站监听」工具：
 
 - **写日报不用回忆**：工作内容随手记、Git 仓库提交自动收集，到点自动汇总成日报/周报，可选用大模型润色，一键复制或邮件发送；
-- **顺手盯服务**：把你关心的网站、端口监控起来，挂了弹 Windows 通知、发 Webhook，恢复后自动告诉你；
-- **Windows 桌面端**：原生窗口 + 托盘常驻 + 全局热键速记，还能打包成双击安装的安装包。
+- **笔记跨设备**：vditor 所见即所得 Markdown，图片/视频附件内容寻址去重，经你自己的阿里云 OSS 桶同步到所有设备；
+- **顺手盯服务**：把你关心的网站、端口监控起来，挂了弹桌面提醒、发 Webhook，恢复后自动告诉你；
+- **Windows 桌面端**：原生窗口 + 托盘常驻 + 全局热键速记/呼出，应用内自更新，还能打包成双击安装的安装包。
 
 后端 **纯 Python 标准库零依赖**，前端 **React 18 + Ant Design 5**，数据 **SQLite 单文件全在本地**，不经过任何第三方。
 
 > 代码包名与数据目录仍为 `vigil`（兼容已部署数据）；对外展示名为 **日迹 Daymark**。
 
+```bash
+python vigil.py            # 零依赖直接运行，打开 http://127.0.0.1:8686
+python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局热键
 ```
-python vigil.py          # 零依赖直接运行，打开 http://127.0.0.1:8686
-python vigil.py --desktop  # 或用桌面模式：原生窗口 + 托盘常驻
-```
 
-![首页工作台](docs/screenshot-home.png)
+![首页工作台](docs/screenshots/home.png)
 
-## 为什么是日迹
+## 目录
 
-- **后端零依赖**：只用 Python 3.10+ 标准库（SQLite / http.server / 线程池），没有 pip install。
-- **数据全在本地**：SQLite 单文件，桌面模式落 `%APPDATA%/vigil`，可随时换目录迁移，不经过任何云。
-- **日报闭环**：随手记 + Git 提交 + 服务运行情况自动汇总；模板为底，LLM 润色失败自动回落，到点自动生成、可自动发信。
-- **告警闭环**：连续失败 N 次才判故障（防抖）→ 记录故障事件 → Windows Toast / Webhook / 邮件 → 恢复时再发一条带故障时长的通知。
-- **桌面体验**：原生窗口、托盘常驻（关窗不退出）、全局热键速记（默认 `Ctrl+Alt+D`）、单实例、端口记忆；一条命令打包安装包。
+- [功能总览](#功能总览)
+- [界面速览](#界面速览)
+- [本地启动](#本地启动)
+- [调试](#调试)
+- [打包与发布](#打包与发布)
+- [REST API](#rest-api)
+- [项目结构](#项目结构)
+- [设计说明](#设计说明)
+- [已知边界](#已知边界)
 
-## 功能一览
+## 功能总览
 
-| 能力 | 说明 |
+### 记录与报告
+
+- **日报随手记**：首页快速记录今天做了什么，支持标题与标签；全局热键（默认 `Ctrl+Alt+D`）随时召唤速记小窗。
+- **日报/周报自动生成**：到点自动汇总工作记录 + Git 提交 + 服务运行情况（故障事件与在线率）。默认日报每天 22:00、周报周六 18:00，可在设置里改成周一～周日任意一天与任意时刻；周报支持自定义模板与占位符。
+- **开发日志**：按天成文的长篇 Markdown 日志（`今日完成 / 进行中 / 问题与风险 / 明日计划` 四段结构），一键从当天的工作记录、Git 提交、完成待办里生成结构化草稿，配置了 LLM 再润色成文（失败自动回落模板），每天到点提醒补写。
+- **Git 提交收集**：监听本地 git 仓库（桌面端可用原生文件夹选择器），每 5 分钟自动同步，按 commit hash 去重，按天归入日报；支持按上传人过滤。
+- **AI 对话精修**：周报页支持预设指令（压缩/补成果/拆结构/润色）与自定义要求，确认后保存到存档。
+- **LLM 智能润色**：OpenAI 兼容协议，内置 DeepSeek / 智谱 GLM / 通义千问 / 小米 MiMo / 自定义预设；API Key 掩码保存，连通性一键测试，润色失败自动回落模板——大模型挂了也不会丢日报。
+- **邮件推送**：生成即发信（SMTP，SSL/STARTTLS），内置品牌化 Markdown→HTML 排版。
+
+### 笔记与知识
+
+- **Markdown 笔记**：vditor 所见即所得编辑、1.5 秒自动保存、标签筛选、全文搜索（命中词描色跳转）。
+- **图片/视频附件**：粘贴/拖入/原生选文件皆可，流式 sha256 内容寻址存储（同图多设备只占云端一份）；视频用系统播放器直接打开，绕开浏览器解码问题。
+- **版本历史**：并发编辑自动保留冲突副本，每篇可查最近 20 条修订并一键恢复。
+- **云同步**：附件与笔记经你自己的阿里云 OSS 桶跨设备同步——推自动（有改动 ≥5 分钟）、拉手动，小图自动补拉、视频点「拉取」才下载（省流量费）；每周全库备份兜底。
+
+### 待办与提醒
+
+- **待办事项**：优先级 / 标签 / 置顶 / 子任务 / 截止时间，按「已逾期 / 今天 / 稍后」分组；支持每天 / 每周 / 工作日 / 每月重复（完成即滚动到下一次）；完成项自动写入日报/周报。
+- **到点提醒**：Windows 桌面右上角弹提醒卡片（不抢键盘焦点），未装桌面端时回退系统 Toast，并可走 Webhook、邮件。
+
+### 效率工具
+
+- **剪贴板历史**：桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；热键（默认 `Ctrl+Alt+V` 或双击 Ctrl）呼出小窗，点击即再复制；可置顶收藏，默认保留 7 天自动清理。
+- **命令面板**：`Ctrl+K` 或顶栏闪电按钮，全局搜索待办/日报/笔记/剪贴板/Git/网站/端口，直达页面与操作。
+- **端口监听**：本机 TCP LISTEN 一键扫描（netstat），搜索端口/进程/PID，二次确认后结束占用进程——"8080 被谁占了"再也不用翻任务管理器。
+
+### 网站监听
+
+- **三种检查**：HTTP(S)（方法/请求头/请求体、期望状态码段、响应关键词、TLS 证书剩余天数）、TCP、Ping。
+- **状态机**：`正常 / 缓慢（超过降级阈值）/ 故障 / 已暂停`，连续失败 N 次才判故障（防抖），重启后故障态不丢。
+- **告警闭环**：判故障 → 记录故障事件 → Windows Toast / 桌面卡片 / Webhook / 邮件 → 恢复时再发一条带故障时长的通知。
+- **通知渠道**：Webhook（钉钉/飞书/企业微信/Discord/Slack/通用 JSON，最多 10 个）、SMTP 邮件，可按站点开关；逐渠道返回发送结果。
+- **状态徽章**：`/badge/<id>.svg`、`/badge.svg`（总体），可直接嵌进 README。
+
+### 桌面端
+
+- **原生窗口**：pywebview + Edge WebView2 渲染，单实例、端口记忆（重启后窗口地址不变）。
+- **托盘常驻**：关闭窗口 = 隐藏到托盘，监控继续；托盘菜单直达各功能小窗与退出。
+- **全局热键**（均可在设置中改，支持双击修饰键如 `double-ctrl`）：
+
+| 热键 | 功能 |
 | --- | --- |
-| 日报随手记 | 首页快速记录今天做了什么；全局热键（默认 `Ctrl+Alt+D`）随时召唤速记小窗，支持标签 |
-| 待办事项 | 完整待办管理：优先级 / 标签 / 置顶 / 子任务 / 截止时间，到点自动弹 Windows 系统通知，并可走 Webhook、邮件；支持每天 / 每周 / 工作日 / 每月重复（完成即滚动到下一次），热键小窗顶部显示今日概览；完成项自动写入日报/周报 |
-| 周月回顾 | 首页「本周回顾」统计工作记录 / Git 提交 / 完成待办 / 故障事件，并按天展示活跃度曲线 |
-| 导出归档 | 设置中一键导出 JSON（完整业务数据，密钥脱敏）或 Markdown 摘要，便于本地备份 |
-| 命令面板 | `Ctrl+K` 或顶栏闪电按钮：搜索待办/日报/笔记/剪贴板/项目，并快速跳转页面与操作 |
-| 笔记与云同步 | 「记录」页的笔记标签：vditor 所见即所得 Markdown 编辑、1.5 秒自动保存、图片/视频附件（粘贴/拖入/原生选文件，内容寻址去重）。附件经你自己的阿里云 OSS 桶跨设备同步：推自动（有改动 ≥5 分钟）、拉手动，小图自动补拉、视频点「拉取」才下载；并发编辑自动保留冲突副本，每周全库备份兜底 |
-| 通知中心 | 顶栏时间线：网站异常/恢复、日报周报生成、待办提醒与逾期，点击直达相关页面 |
-| AI 对话精修 | 周报页支持预设指令（压缩/补成果/拆结构/润色）与自定义要求，确认后保存到存档 |
-| Git 提交收集 | 监听本地 git 仓库（桌面端可用原生文件夹选择器），每 5 分钟自动同步，按 commit hash 去重，按天归入日报 |
-| 日报/周报生成 | 到点自动汇总（默认日报 22:00、周报周六 18:00，可在设置中改为周一～周日任意一天）：工作记录 + 代码提交 + 服务运行情况（故障事件与在线率）；周报支持自定义模板与占位符 |
-| LLM 智能润色 | OpenAI 兼容协议，内置 DeepSeek / 智谱 GLM / 通义千问 / 小米 MiMo / 自定义预设；API Key 掩码保存，连通性一键测试，润色失败自动回落模板 |
-| 邮件推送 | 生成即发信（SMTP，SSL/STARTTLS），内置品牌化 Markdown→HTML 排版 |
-| 网站监听 | HTTP(S)（方法/请求头/请求体、期望状态码段、响应关键词、TLS 证书剩余天数）、TCP、Ping 三种检查 |
-| 状态机 | `正常 / 缓慢（超过降级阈值）/ 故障 / 已暂停`，连续失败 N 次才判故障，重启后故障态不丢 |
-| 通知渠道 | Windows Toast、Webhook（钉钉/飞书/企业微信/Discord/Slack/通用 JSON，最多 10 个）、SMTP 邮件，可按站点开关 |
-| 桌面模式 | 原生窗口 + 托盘常驻、三个功能热键小窗（速记 `Ctrl+Alt+D` / 剪贴板 `Ctrl+Alt+V` / 待办 `Ctrl+Alt+T`，均可在设置中改）、单实例、端口记忆、数据目录在线迁移 |
-| 剪贴板历史 | 桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；`Ctrl+Alt+V` 或双击 Ctrl 呼出小窗点击即再复制；可置顶收藏，默认保留 7 天自动清理 |
-| 安装包 | `build_desktop.bat` 一键产出 Inno Setup 安装包（快捷方式/卸载器/可选开机自启） |
-| 状态徽章 | `/badge/<id>.svg`、`/badge.svg`（总体），可直接嵌进 README |
-| 安全 | 默认只监听 127.0.0.1；可在设置里开启访问密码（PBKDF2 + Cookie 会话） |
+| `Ctrl+Alt+H` | 呼出 / 隐藏主面板 |
+| `Ctrl+Alt+D` | 日报速记小窗 |
+| `Ctrl+Alt+V` | 剪贴板历史小窗 |
+| `Ctrl+Alt+T` | 今日待办小窗 |
+| `Ctrl+K` | 命令面板 |
+
+- **应用内自更新**：启动时检查 update.json，有新版在「关于」页一键下载（带进度条、sha256 校验），点「立即安装」退出并拉起安装向导。
+- **开机自启**：设置里开关，写 HKCU Run 注册表键（默认打开主窗口），与安装器选项互通。
+- **安装包**：`build_desktop.bat` 一键产出 Inno Setup 安装包（快捷方式/卸载器/可选开机自启，per-user 免管理员）。
+
+### 数据与安全
+
+- **导出归档**：设置中一键导出 JSON（完整业务数据，密钥脱敏）或 Markdown 摘要。
+- **数据目录在线迁移**：设置里更换数据目录，数据自动搬过去。
+- **安全**：默认只监听 `127.0.0.1`；对局域网开放时建议开启访问密码（PBKDF2 + Cookie 会话）。
 
 ## 界面速览
 
-**日报**：便签卡片按日归档，手动记录与 Git 提交分组展示。
+**记录 · 日报**：便签卡片按日归档，手动记录与 Git 提交分组展示，右上角切换「开发日志 / 周报」。
 
-![日报](docs/screenshot-daily.png)
+![日报](docs/screenshots/daily.png)
+
+**记录 · 开发日志**：从当天素材一键成文，四段结构，LLM 可润色。
+
+![开发日志](docs/screenshots/devlog.png)
+
+**记录 · 周报**：本周记录一键汇总成 Markdown，AI 精修、复制、纯文本、邮件一站直达。
+
+![周报](docs/screenshots/generate.png)
+
+**笔记**：卡片列表 + 全屏编辑双页结构，vditor 所见即所得，标签与自动保存。
+
+![笔记列表](docs/screenshots/notes.png)
+
+![笔记编辑](docs/screenshots/notes-editor.png)
+
+**待办**：已逾期 / 今天 / 稍后分组，优先级、标签、重复规则一目了然。
+
+![待办](docs/screenshots/todo.png)
+
+**剪贴板历史**：复制过的内容自动进历史，点击即再复制。
+
+![剪贴板历史](docs/screenshots/clipboard.png)
+
+**剪贴板小窗**：`Ctrl+Alt+V` 或双击 Ctrl 呼出的热键小窗（460×680，置顶显示）。
+
+![剪贴板小窗](docs/screenshots/clipboard-popup.png)
 
 **Git 项目**：本地仓库提交自动收集、按天分组，随手回顾每段代码是什么时候写的。
 
-![Git 项目](docs/screenshot-git.png)
-
-**剪贴板历史**：电脑上复制过的内容自动进历史，热键呼出小窗、点击即再复制。
-
-![剪贴板历史](docs/screenshot-clipboard.png)
-
-**周报**：本周记录一键汇总成 Markdown，支持复制与生成记录归档。
-
-![周报](docs/screenshot-generate.png)
+![Git 项目](docs/screenshots/git.png)
 
 **网站监听**：HTTP / TCP / Ping 三种检查，正常/缓慢/故障一目了然。
 
-![网站监听](docs/screenshot-sites.png)
+![网站监听](docs/screenshots/sites.png)
 
 **监听详情**：在线率统计、延迟曲线、心跳色带、监控配置。
 
-![监听详情](docs/screenshot-detail.png)
+![监听详情](docs/screenshots/detail.png)
 
-**设置**：基础 / 数据存储 / 日报周报 / LLM 智能润色 / 通知 / 安全，六组设置一目了然。
+**端口监听**：本机 TCP LISTEN 全量扫描，找到占用端口的进程并结束它。
 
-![设置](docs/screenshot-settings.png)
+![端口监听](docs/screenshots/ports.png)
 
-## 快速开始
+**设置**：个人资料 / 外观 / 全局热键 / 日报周报 / AI 润色 / 开发日志 / 剪贴板 / 通知渠道 / 邮件 / 数据存储 / 安全，分组管理。
+
+![设置](docs/screenshots/settings.png)
+
+## 本地启动
+
+### 环境要求
+
+| 场景 | 要求 |
+| --- | --- |
+| CLI 模式（浏览器使用） | Python 3.10+，**零第三方依赖** |
+| 前端开发 | Node.js ≥ 18（只在改界面时需要） |
+| 桌面模式 | 上面的 Python + `pip install -r requirements-desktop.txt`（pywebview / pystray / Pillow / oss2） |
+| 打包安装包 | 再加 pyinstaller 与 Inno Setup 6（见[打包与发布](#打包与发布)） |
+
+桌面模式渲染依赖 **Edge WebView2 运行时**（Win10/11 一般自带；没有时安装器会自动引导安装）。
+
+### CLI 模式（零依赖）
 
 ```bash
-# CLI 模式（零依赖）：后端 + 自动开浏览器
-python vigil.py
-python vigil.py --port 9000
-python vigil.py --host 0.0.0.0   # 对局域网开放（建议先在设置里开启访问密码）
-python vigil.py --data-dir D:/vigil-data
-
-# 桌面模式：原生窗口 + 托盘常驻 + 全局热键
-pip install -r requirements-desktop.txt
-python vigil.py --desktop        # 等价 python desktop.py
+python vigil.py                    # 默认 127.0.0.1:8686，自动开浏览器
+python vigil.py --port 9000        # 指定端口
+python vigil.py --host 0.0.0.0     # 对局域网开放（建议先在设置里开启访问密码）
+python vigil.py --data-dir D:/vigil-data   # 指定数据目录（默认 ./data）
+python vigil.py --no-browser       # 启动时不自动打开浏览器
 ```
 
 首次进入是空面板：点 **「帮我加几个示例」** 一键添加示例监控（含一个故意指向空端口的监控，等它连续失败两次即可看到完整告警效果）；再到 **Git 项目** 页添加你的本地仓库，提交就会自动进日报。
 
-### 打包 Windows 安装包
+### 前端开发模式（热更新）
 
-`build_desktop.bat` 是一条流水线（前端 → PyInstaller → Inno Setup），产出：
+前端是 Vite 多页应用（主应用 + 速记/剪贴板/待办/提醒四个热键小窗页）：
+
+```bash
+# 终端 1：后端 API（8686）
+python vigil.py
+
+# 终端 2：前端开发服务器（5173，/api /status /badge 已代理到 8686）
+cd frontend
+npm install
+npm run dev
+```
+
+浏览器打开 <http://localhost:5173> 即可边改边看，React 热更新，DevTools 随便用。
+
+> `npm run build` 会把产物直接输出到 `vigil/static/`，`python vigil.py` 立即生效——仓库里已预构建，纯后端使用不需要 Node。
+
+### 桌面模式（原生窗口 + 托盘 + 热键）
+
+```bash
+pip install -r requirements-desktop.txt
+
+python desktop.py            # 独立入口，等价于 python vigil.py --desktop
+python vigil.py --desktop    # 同上
+python desktop.py --tray     # 启动即隐藏到托盘（可选；开机自启默认打开主窗口）
+```
+
+数据目录默认 `%APPDATA%/vigil`（旧版数据在程序目录 `data/` 下会自动迁移）；在设置里更换过目录则读 `%APPDATA%\vigil\data_location.txt` 标记。
+
+桌面端行为要点：
+
+- **关闭窗口 = 隐藏到托盘**，监控/提醒继续跑；托盘菜单「退出」才真正停止；
+- **端口自动挑选并记忆**在数据目录 `port.txt`，重启后窗口地址不变；
+- **单实例锁**：数据目录下 `desktop.lock`，重复启动直接退出（Inno Setup 安装器也靠命名互斥体检测运行中实例）。
+
+### 数据都在哪
+
+```
+<data-dir>/
+├── vigil.db          # 全部业务数据（SQLite，WAL 模式）
+├── port.txt          # 桌面端记住的端口
+├── desktop.lock      # 单实例锁
+├── logs/vigil.log    # 运行日志
+├── clipboard/        # 剪贴板图片
+└── notes/files/      # 笔记附件（按 sha256 内容寻址）
+```
+
+## 调试
+
+### 日志
+
+所有运行日志落在 **数据目录 `logs/vigil.log`**（同时输出到 stderr）。打包成 windowed exe 后没有控制台，这个文件是唯一的排查入口——桌面端启动日志会直接打印它的位置：
+
+```
+grep "热键\|桌面\|ERROR" /d/软件/Vigil/data/logs/vigil.log
+```
+
+### 前端调试
+
+1. **浏览器调试（推荐）**：桌面端本质是本地 HTTP 服务 + WebView2，桌面端跑起来后直接用浏览器打开 `http://127.0.0.1:<端口>`（端口看数据目录 `port.txt`），就是同一个界面，浏览器 DevTools 全套可用。开发模式走 [5173 热更新](#前端开发模式热更新)。
+2. **WebView2 内调试**：把 `vigil/desktop.py` 末尾的 `wv.start(gui=None)` 临时改成 `wv.start(gui=None, debug=True)`，pywebview 会启用 WebView2 DevTools（窗口内右键 → 检查）。
+3. **热键小窗页面**也是普通 Vite 入口（`quick.html` / `clipboard.html` / `todo-quick.html` / `notify.html`），浏览器直接访问 `/static/clipboard.html` 即可调（数据自动降级走 HTTP 接口）。
+
+### 后端调试
+
+- 纯标准库 HTTP 服务（`http.server` 线程池），直接在 `vigil/api.py` 的 `Api.handle` 打断点/加日志即可；路由表在 `Api.__init__` 里集中注册。
+- 调度器、通知、同步都在后台线程，日志里按 `vigil.scheduler` / `vigil.notify` / `vigil.sync` 等 logger 名过滤。
+
+### 跑测试
+
+标准库 unittest，无需装任何东西：
+
+```bash
+python -m unittest discover -s tests        # 全量
+python -m unittest tests.test_storage       # 单模块
+python -m unittest tests.test_sync_two_way  # 双向同步合并语义
+```
+
+测试自带 HTTP/云存储 fixture，全部跑临时目录，**不会碰你的真实数据目录**。
+
+### 已知的坑
+
+- **构建前端必须用 `npm run build`**，不要直接 `npx vite build`——vite 的 `emptyOutDir` 会先清空 `vigil/static/`，把预置的 vditor 静态资源一起清掉；`npm run build` 里的 `copy-vditor.mjs` 负责把它恢复回来。
+- **测试别碰全局状态**：写测试时一律用 fixture 临时目录，不要读写真实数据目录/注册表标记（有过血泪教训）。
+- 热键没反应先看日志里有没有「热键注册失败（可能被其他程序占用）」——`RegisterHotKey` 是系统级注册，被别的软件占了就注册不上，换个组合键即可。
+- 改了热键/设置不生效：设置保存后会热重载热键监听，若仍旧，看日志确认新组合键是否注册成功。
+
+## 打包与发布
+
+### 一条流水线打包 Windows 安装包
+
+前置（一次性）：
+
+```bash
+pip install pyinstaller -r requirements-desktop.txt
+winget install -e --id JRSoftware.InnoSetup   # 只验证 PyInstaller 产物可跳过
+```
+
+然后：
+
+```bash
+build_desktop.bat
+```
+
+它是三步流水线，失败即停：
+
+1. `cd frontend && npm run build` — 构建前端到 `vigil/static/`；
+2. `python -m PyInstaller vigil_desktop.spec --noconfirm` — 打包程序目录；
+3. 自动找 Inno Setup 6 的 `ISCC.exe` 编译安装包（找不到会跳过并提示）。
 
 | 产物 | 说明 |
 | --- | --- |
 | `dist/Vigil/` | 程序目录（Vigil.exe + 运行库），目录模式运行、无临时解压 |
 | `dist/VigilSetup-<版本>.exe` | 安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
 
-```bash
-# 一次性准备
-pip install pyinstaller -r requirements-desktop.txt
-winget install -e --id JRSoftware.InnoSetup   # 只验证 PyInstaller 产物可跳过这一步
+版本号取自 `vigil/__init__.py` 的 `__version__`（当前 2.0.3）。
 
-build_desktop.bat
-```
-
-要点：per-user 安装无需管理员权限；用户数据在 `%APPDATA%\vigil`，升级/卸载都不动它；老系统缺 WebView2 运行时时安装器会自动引导安装；未签名，首次运行有 SmartScreen 提示。
+安装包要点：per-user 安装无需管理员权限；用户数据在 `%APPDATA%\vigil`，升级/卸载都不动它；老系统缺 WebView2 运行时时安装器自动下载微软官方引导器；未签名，首次运行有 SmartScreen 提示（「仍要运行」即可）。
 
 ### 发布新版本（应用内检查更新）
 
+推荐一条命令（改版本号 → 打包 → 生成 update.json）：
+
 ```bash
-# 安装包上传 Gitee Release（标签 v<版本>，附件名 VigilSetup-<版本>.exe）后：
+python tools/release.py 2.0.4 --notes "修复xxx，新增yyy"
+python tools/release.py 2.0.4 --dry-run   # 只打印将执行的步骤
+```
+
+手动等价流程：
+
+```bash
+# 1. 改 vigil/__init__.py 的 __version__，然后跑 build_desktop.bat
+# 2. 生成带 sha256 的 update.json
 python tools/make_manifest.py dist/VigilSetup-<版本>.exe --notes "本次更新说明"
-# 生成带 sha256 的 update.json，随仓库提交推送，应用内「检查更新」即指向新版本
+# 3. Gitee 发发行版：标签 v<版本>，附件上传 dist/VigilSetup-<版本>.exe
+# 4. 确认附件就位后，提交并推送 update.json 与版本号改动
 ```
 
-清单里的 sha256 用于升级包完整性校验，请确认 Release 附件与本地构建是同一次产物。
-
-## 前端开发（可选）
-
-只有要改界面时才需要 Node.js ≥ 18：
-
-```bash
-cd frontend
-npm install        # 安装依赖（React / antd / Vite）
-npm run dev        # 开发模式：http://localhost:5173，已代理 /api 到 8686
-npm run build      # 构建产物输出到 vigil/static/，python vigil.py 直接生效
-```
-
-## 典型用法
-
-- **给自己写日报**：干活时随手记两条（或用热键速记），代码提交自动收集，晚上 22:00 自动出日报——再也不用周五下午回忆这周干了什么。
-- **周报汇报**：周五 18:00 自动汇总本周记录，一键复制进邮件/文档；接一个 LLM 厂商可以让措辞更像"汇报"。
-- **盯着你的开发依赖**：数据库、Redis、消息队列、内网网关……挂了立刻知道，而不是等报错堆栈。
-- **盯线上接口**：加关键词检查（比如必须包含 `"code":0`），接口返回 200 但内容异常也能抓到。
-- **盯证书**：HTTPS 监控自动解析证书剩余天数，详情页直接显示。
-- **给团队看**：README 里嵌 `![status](http://你的机器:8686/badge/1.svg)` 状态徽章。
-
-## HTTP 监控配置示例
-
-| 字段 | 示例值 | 说明 |
-| --- | --- | --- |
-| 目标 | `https://api.example.com/health` | 不带协议会自动补 `http://` |
-| 请求方法 | `POST` | 带 Body 时自动补 `Content-Type: application/json` |
-| 期望状态码 | `200-299` | 支持逗号分隔多段：`200-299,301`；`any` 放行全部 |
-| 响应关键词 | `"status":"ok"` | 响应体里必须包含（反转则变成"包含即故障"） |
-| 降级阈值 | `1500` ms | 超过算"缓慢"（黄色），仍算在线 |
-| 连续失败几次判故障 | `2` | 防抖，避免网络抖动误报 |
+> 顺序不能反：update.json 一推出去，所有已装应用立刻能看到新版本并开始下载，附件没传好就是 404。清单里的 sha256 用于升级包完整性校验，请确认 Release 附件与本地构建是同一次产物。
 
 ## REST API
+
+所有接口 JSON 进出，`Api.handle(method, path, query, body)` 集中分发：
 
 ```
 # 监控
@@ -168,65 +324,99 @@ GET    /api/monitors/{id}/heartbeats?range=1h|24h|7d
 GET    /api/incidents?monitor_id=&limit=     # 故障事件
 POST   /api/test                             # 只测一次，不落库（表单"测试"按钮）
 POST   /api/seed                             # 一键添加示例监控
+GET    /badge/<id>.svg · /badge.svg          # 状态徽章
 
-# 日报 / 周报
+# 日报 / 周报 / 开发日志
 GET|POST /api/report/entries                 # 日报条目（day/source/tags/q 过滤 + 分页）
 PUT|DELETE /api/report/entries/{id}
 GET|POST /api/report/projects                # Git 监听项目
 POST   /api/report/projects/{id}/sync        # 立即同步该仓库提交
 GET    /api/report/list?kind=daily|weekly    # 已生成报告
 GET    /api/report/view?kind=&period=        # 查看报告（无存档则实时渲染草稿）
-POST   /api/report/generate                  # 生成（LLM 润色失败自动回落模板）
-POST   /api/report/send                      # 生成并发送邮件
+POST   /api/report/generate|refine|save|send
 GET    /api/report/llm/providers             # LLM 厂商预设
 POST   /api/report/llm/test                  # LLM 连通性测试
+GET|POST /api/devlog · POST /api/devlog/auto # 开发日志读写 / 一键成文
+GET    /api/devlog/month                     # 按月归档
+
+# 笔记 / 同步
+GET|POST /api/notes · GET|PUT|DELETE /api/notes/{uid}
+GET    /api/notes/{uid}/revisions            # 版本历史
+POST   /api/notes/{uid}/revisions/{rev}/restore
+GET|POST /api/notes/tags                     # 标签
+POST   /api/notes/att/{uid}/fetch            # 拉取云端附件
+GET    /api/notes/blobs/orphans · POST .../purge
+GET|POST /api/sync/status|push|pull|discover|clean-cloud · GET /api/sync/progress
+
+# 待办 / 剪贴板 / 端口
+GET|POST /api/todos · PUT|DELETE /api/todos/{id}
+POST   /api/todos/{id}/toggle|pin · POST /api/todos/clear-done
+GET    /api/clipboard/list · POST /api/clipboard/clear
+POST   /api/clipboard/{id}/copy|pin · DELETE /api/clipboard/{id}
+GET    /api/ports · POST /api/ports/kill     # 端口扫描 / 结束进程
 
 # 系统
-GET|POST /api/settings                       # 通知/保留天数/访问密码/日报配置/LLM
+GET|POST /api/settings                       # 全部设置
+GET|POST /api/home · GET /api/search?q=      # 首页聚合 / 全局搜索
+GET    /api/notices/timeline                 # 通知中心时间线
+GET|POST /api/data-dir · POST /api/data-dir/move   # 数据目录查看与在线迁移
+POST   /api/app/restart                      # 应用重启
+GET    /api/update/check|progress · POST /api/update/download|install
+POST   /api/profile/avatar · DELETE ...      # 头像上传/删除
+GET|POST /api/export · POST /api/export/save # 导出 JSON / Markdown
 POST   /api/notify/test                      # 向所有已启用渠道发测试通知
-GET    /api/home                             # 首页聚合
-GET    /api/search?q=                        # 全局搜索（条目/项目/监控）
-GET|POST /api/data-dir，/api/data-dir/move   # 数据目录查看与在线迁移
 POST   /api/login                            # 访问密码登录（PBKDF2 + Cookie 会话）
 ```
 
 ## 项目结构
 
 ```
-vigil.py                # 入口 CLI（--desktop 进入桌面模式）
+vigil.py                # CLI 入口（--desktop 进入桌面模式）
 desktop.py              # 桌面端独立入口
 vigil/
-├── storage.py          # SQLite 持久层（监控/心跳/事件/日报/笔记/附件/同步游标，WAL）
+├── __init__.py         # 版本号 __version__
+├── storage.py          # SQLite 持久层（监控/心跳/事件/日报/笔记/附件/剪贴板/待办/同步游标，WAL）
 ├── checker.py          # HTTP / TCP / Ping 检查器（超时强制、重定向、证书解析）
-├── scheduler.py        # 调度循环 + 线程池 + 防抖状态机 + 日报/周报定时生成 + 同步单飞线程 + 每周备份
+├── scheduler.py        # 调度循环 + 线程池 + 防抖状态机 + 报告定时生成 + 同步单飞线程 + 每周备份
 ├── reports.py          # 日报/周报：Git 收集、模板汇总、LLM 润色、邮件推送
+├── devlog.py           # 开发日志：素材成文、LLM 润色、到点提醒
 ├── notes.py            # 笔记附件摄取：流式 sha256、魔数嗅探、内容寻址存储（notes/files/）
 ├── cloud.py            # 云对象存储薄封装（oss2）+ provider 注册表 + 错误翻译
-├── sync.py             # 跨设备同步：gzip 快照 push/pull、LWW 合并（纯函数）、附件上传/下载队列
-├── notify.py           # Windows Toast(PowerShell) / Webhook / SMTP
+├── sync.py             # 跨设备同步：gzip 快照 push/pull、LWW 合并（纯函数）、附件队列
+├── notify.py           # Windows Toast(PowerShell) / Webhook / SMTP 分发
+├── desktop_popup.py    # 桌面提醒弹窗：右上角卡片堆叠（不抢焦点，10 秒自毁）
+├── clipboard.py        # 剪贴板历史：监听线程 + 三类内容捕获 + 写回剪贴板
+├── ports.py            # 本机 TCP LISTEN 扫描 + 结束占用进程（netstat/taskkill）
+├── hotkey.py           # 全局热键（Windows 原生 RegisterHotKey，纯标准库）+ 功能小窗注册表
+├── desktop.py          # 桌面模式装配：pywebview 窗口 + 托盘 + 热键小窗 + 单实例 + 端口记忆
+├── autostart.py        # 开机自启（HKCU Run 注册表键）
+├── updater.py          # 应用自更新：检查 update.json → 下载（sha256 校验）→ 安装向导
 ├── api.py              # REST 路由与参数校验
 ├── app.py              # HTTP 服务：静态资源 / 会话 / 徽章
-├── desktop.py          # 桌面模式：pywebview 窗口 + 托盘 + 三功能热键小窗/单实例/端口记忆/数据迁移
-├── hotkey.py           # 全局热键 + 三功能小窗注册表（Windows 原生 RegisterHotKey，纯标准库）
-├── clipboard.py        # 剪贴板历史：监听线程 + 三类内容捕获 + 写回剪贴板
 └── static/             # 前端构建产物（已预构建，无需 Node）
 frontend/               # 前端源码（Vite + React 18 + Ant Design 5）
-└── src/pages/          # 首页 / 日报 / 周报 / 剪贴板 / Git 项目 / 网站监听 / 端口 / 待办 / 设置 / 关于
-installer/vigil.iss     # Inno Setup 安装包脚本
-tools/make_icon.py      # 应用图标生成（assets/vigil.ico）
-build_desktop.bat       # 打包流水线：前端 → 单文件 exe → 安装包
-tests/                  # 单元/集成测试（python -m unittest discover -s tests）
+├── index.html          # 主应用（首页/记录/笔记/待办/剪贴板/Git/监听/端口/设置）
+├── quick|clipboard|todo-quick|notify.html  # 四个热键小窗 / 提醒卡片入口
+└── src/pages/          # 对应页面组件
+installer/vigil.iss     # Inno Setup 安装包脚本（含 WebView2 引导安装）
+tools/
+├── release.py          # 一键发布：改版本号 → 打包 → 生成 update.json
+├── make_manifest.py    # 生成带 sha256 的 update.json
+└── make_icon.py        # 应用图标生成（assets/vigil.ico）
+build_desktop.bat       # 打包流水线：前端 → PyInstaller → Inno Setup
+tests/                  # 单元/集成测试（unittest，自带 fixture，跑临时目录）
 ```
 
 ## 设计说明（给会读源码的你）
 
 - **防抖状态机**：失败先攒计数（心跳仍如实记录每次失败），达到阈值才切 `down` 并开故障事件；任意一次成功立即恢复并关闭事件。服务重启后如果还有未关闭的故障事件，监控直接以 `down` 态恢复，保证"恢复通知"不丢。
 - **检查并发**：单个调度线程只负责按 `next_run` 到期投递，检查在 12 线程池里执行；`inflight` 集合防止慢目标堆叠。
-- **Git 提交去重**：`git log --all` 首次全量、之后按时间增量，按 commit hash 唯一索引，重复同步不会产生重复条目；每 5 分钟自动同步。
-- **报告双保险**：模板汇总为底，LLM 润色失败（超时/欠费/网络）自动回落模板文本——大模型挂了也不会丢日报。
+- **Git 提交去重**：`git log --all` 首次全量、之后按时间增量，按 commit hash 唯一索引，重复同步不会产生重复条目。
+- **报告双保险**：模板汇总为底，LLM 润色失败（超时/欠费/网络）自动回落模板文本。
 - **图表降采样**：7 天原始心跳可能上万点，接口按 300 桶聚合（延迟取均值、状态取最坏）；图表为手写 SVG（平滑贝塞尔 + 渐变面积），不引图表库。
 - **通知隔离**：通知失败永不影响监控主流程，逐渠道返回结果（设置里的"发送测试通知"能直接看每个渠道的成败）。
-- **笔记同步的合并语义**：每台设备只写自己那一个云端快照对象（无并发写冲突），全量 gzip 快照不做增量日志；合并胜出 = `max(rev_at, device_id)`（LWW），`rev_at` 是混合逻辑钟，本机时钟回拨不会倒退；跨设备 2 分钟内的互写判并发冲突，本地被覆盖的版本进 `note_revisions`（每篇 20 条）可恢复；删除是墓碑且永不清理。`merge_rows` 是不碰 storage 的纯函数，表驱动测试覆盖。附件内容寻址（sha256），同图两台各传一次只占云端一份；未完成分片靠退避重试 + 控制台生命周期规则兜底。
+- **桌面小窗隐藏复用**：pywebview 的 destroy 会连 WebView2 控制器一起拆掉，下次呼出要全额重建（进程 + 渲染 + 首帧）——小窗关闭走"隐藏"，超时才真销毁；最小化的主面板唤回必须走 UI 线程恢复 `WindowState`，跨线程 `ShowWindow(SW_RESTORE)` 只能恢复窗框，WebView2 已停帧，出来就是白屏。
+- **笔记同步的合并语义**：每台设备只写自己那一个云端快照对象（无并发写冲突），全量 gzip 快照不做增量日志；合并胜出 = `max(rev_at, device_id)`（LWW），`rev_at` 是混合逻辑钟，本机时钟回拨不会倒退；跨设备 2 分钟内的互写判并发冲突，本地被覆盖的版本进 `note_revisions`（每篇 20 条）可恢复；删除是墓碑且永不清理。`merge_rows` 是不碰 storage 的纯函数，表驱动测试覆盖。附件内容寻址（sha256），同图两台各传一次只占云端一份。
 
 ## 已知边界
 

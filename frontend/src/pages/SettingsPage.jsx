@@ -749,12 +749,12 @@ export default function SettingsPage({
             note={themeMode === 'dark' ? '当前：黑夜' : '当前：纯白浅色'}
           />
         </Field>
-        <Field label="开机自启动" hint="登录 Windows 后在后台启动并隐藏到托盘" wide>
+        <Field label="开机自启动" hint="登录 Windows 后自动启动并打开项目主窗口" wide>
           <FieldSwitch
             checked={!!s.autostart?.enabled}
             disabled={s.autostart?.supported === false}
             onChange={(v) => set({ autostart: { ...(s.autostart ?? {}), enabled: v } })}
-            note={s.autostart?.supported === false ? '仅 Windows 支持' : '推荐开启，便于持续监控与定时日报'}
+            note={s.autostart?.supported === false ? '仅 Windows 支持' : '推荐开启，开机即可进入工作台'}
           />
         </Field>
       </div>

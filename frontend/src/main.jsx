@@ -22,13 +22,13 @@ window.addEventListener('unhandledrejection', (e) => showFatal(String(e.reason?.
 
 applyTheme(getStoredTheme());
 
-/* 启动开场：等首屏挂载后优雅淡出 boot-splash */
-function dismissBootSplash(delay = 1350) {
+/* 开屏「落痕」：墨线画完、蓝点落章、字标就位后交还 */
+function dismissBootSplash(delay = 1950) {
   const el = document.getElementById('boot-splash');
   if (!el) return;
   const hide = () => {
     el.classList.add('is-leave');
-    window.setTimeout(() => { el.remove(); }, 480);
+    window.setTimeout(() => { el.remove(); }, 560);
   };
   window.setTimeout(hide, delay);
 }
@@ -64,5 +64,5 @@ function Root() {
 }
 
 createRoot(document.getElementById('root')).render(<Root />);
-dismissBootSplash(1350);
+dismissBootSplash(1750);
 

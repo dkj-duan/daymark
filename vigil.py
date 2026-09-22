@@ -34,7 +34,7 @@ def main():
     parser.add_argument("--data-dir", default=None, help="数据目录（默认 ./data）")
     parser.add_argument("--no-browser", action="store_true", help="启动时不打开浏览器")
     parser.add_argument("--tray", action="store_true",
-                        help="随 --desktop 使用：启动后隐藏到托盘（开机自启动用）")
+                        help="随 --desktop 使用：启动后隐藏到托盘（可选；开机自启默认打开主窗口）")
     parser.add_argument("--desktop", action="store_true",
                         help="桌面模式：原生窗口 + 托盘常驻 + 全局热键（需 pip install -r requirements-desktop.txt）")
     args = parser.parse_args()
