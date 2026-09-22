@@ -1,0 +1,334 @@
+/* 日迹 · Git：项目侧栏、提交行/列表、统计条、Git 页 */
+
+/* Git 项目侧栏 */
+.gt-body {
+  flex: 1; min-height: 0;
+  display: grid; grid-template-columns: 246px minmax(0,1fr); gap: 12px;
+}
+.gt-rail {
+  min-height: 0; display: flex; flex-direction: column; gap: 8px;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 16px; box-shadow: var(--shadow-1); padding: 10px; overflow: hidden;
+}
+.gt-rail-head { flex: none; display: flex; flex-direction: column; gap: 8px; }
+.gt-rail-head .proj-filter { width: 100%; }
+.gt-add {
+  appearance: none; border: 1px dashed var(--border); background: var(--soft);
+  color: var(--primary); font-weight: 600; font-size: 13px; cursor: pointer;
+  border-radius: 11px; padding: 8px 10px;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+}
+.gt-add:hover { background: var(--primary-weak); border-color: var(--primary); }
+.gt-rail-list {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin; display: flex; flex-direction: column; gap: 6px;
+  margin: 0 -4px; padding: 0 4px;
+}
+.gt-rail-foot { flex: none; font-size: 11.5px; color: var(--text3); text-align: center; }
+.gt-proj {
+  appearance: none; width: 100%; text-align: left; font: inherit;
+  flex: none; border: 1px solid var(--border); background: var(--card);
+  border-radius: 12px; padding: 8px 10px; cursor: pointer; min-width: 0;
+  transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.gt-proj:hover { border-color: var(--primary); background: var(--hover); }
+.gt-proj.on {
+  border-color: var(--primary); background: var(--primary-weak);
+  box-shadow: inset 0 0 0 1px rgba(37,99,235,.18);
+}
+.gt-proj.off { opacity: .62; }
+.gt-proj.all { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.gt-proj.empty {
+  cursor: default; color: var(--text3); font-size: 12.5px; text-align: center;
+  border-style: dashed; background: transparent;
+}
+.gt-proj.empty:hover { border-color: var(--border); background: transparent; }
+.gt-proj-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.gt-proj-ico { font-size: 15px; color: var(--text2); flex: none; }
+.gt-proj.on .gt-proj-ico { color: var(--primary); }
+.gt-proj-name {
+  flex: 1; min-width: 0; font-size: 13px; font-weight: 700; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.gt-proj-today { margin-left: auto; flex: none; font-size: 11px; color: var(--text3); font-weight: 500; }
+.gt-proj-off {
+  flex: none; font-size: 10px; background: var(--surface-3); color: var(--text3);
+  border-radius: 4px; padding: 0 4px;
+}
+.gt-proj-switch { flex: none; display: inline-flex; }
+.gt-proj-meta { margin-top: 3px; padding-left: 22px; font-size: 11.5px; color: var(--text3); }
+/* 操作区常驻显示：三个按钮等宽平铺一行，不换行不折叠 */
+.gt-proj-acts {
+  display: flex; gap: 4px; padding-left: 22px; margin-top: 7px;
+}
+.gt-proj-acts > * { flex: 1 1 0; min-width: 0; justify-content: center; }
+.proj-n {
+  display: inline-grid; place-items: center;
+  min-width: 20px; height: 18px; padding: 0 6px;
+  border-radius: 999px; background: var(--primary-weak); color: var(--primary);
+  font-size: 11px; font-weight: 700;
+}
+.proj-author-badge {
+  display: inline-block; max-width: 100%; margin: 5px 0 0 22px;
+  padding: 1px 8px; border-radius: 999px;
+  background: var(--primary-weak); color: var(--primary);
+  font-size: 11px; font-weight: 600; line-height: 1.4;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.proj-mini {
+  appearance: none; border: 1px solid var(--border); background: var(--card);
+  color: var(--text2); cursor: pointer; font-size: 11px;
+  border-radius: 7px; padding: 2px 4px; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+}
+.proj-mini .anticon { font-size: 11px; }
+.proj-mini:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+.proj-mini:disabled { opacity: .5; cursor: not-allowed; }
+.proj-mini.danger:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
+
+/* Git 提交行（更紧凑） */
+.commit-row {
+  display: flex;
+  gap: 12px;
+  padding: 10px 8px;
+  border-radius: 10px;
+}
+.commit-row:hover { background: var(--hover); }
+.commit-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--primary); margin-top: 6px; flex: none;
+  box-shadow: 0 0 0 3px var(--primary-weak);
+}
+.commit-main { flex: 1; min-width: 0; }
+.commit-msg {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.45;
+}
+.commit-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text3);
+  align-items: center;
+}
+.commit-repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--text2);
+}
+.commit-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--primary-weak);
+  border-radius: 999px;
+  padding: 1px 8px 1px 4px;
+  font-size: 11.5px;
+  max-width: 160px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.commit-author .avatar-mini {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #60a5fa, #7c5cfc);
+  display: inline-block;
+  flex: none;
+}
+
+/* ---------- Git 旧统计条兼容 ---------- */
+.git-stat-strip {
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  gap: 10px; margin-bottom: 14px;
+  flex: none;
+}
+
+/* ---------- Git 项目记录 ---------- */
+.stat-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+.stat-row.cols-3 { grid-template-columns: repeat(3, 1fr); }
+.stat-row.cols-4 { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 860px) {
+  .stat-row, .stat-row.cols-3, .stat-row.cols-4 { grid-template-columns: repeat(2, 1fr); }
+}
+.stat-cell {
+  padding: 14px 18px; display: flex; align-items: center; gap: 13px;
+  transition: transform .2s var(--ease), box-shadow .2s var(--ease), border-color .2s;
+}
+.stat-cell:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-2);
+  border-color: var(--border);
+}
+.stat-cell .sc-ico { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; font-size: 16px; flex: none; }
+.stat-cell b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.stat-cell span { font-size: 11.5px; color: var(--text3); }
+
+/* ---------- Git 项目行 ---------- */
+.proj-list {
+  padding: 4px 12px 10px;
+  max-height: 232px;      /* 约 3 行项目，再多在卡片内滚动，不挤压提交记录 */
+  overflow-y: auto; overflow-x: hidden;
+}
+.proj-row {
+  display: flex; align-items: center; gap: 13px; padding: 11px 8px; border-radius: 10px;
+  transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+  animation: fadeUp .26s var(--ease) both;
+}
+.proj-row:nth-child(1) { animation-delay: .03s; }
+.proj-row:nth-child(2) { animation-delay: .07s; }
+.proj-row:nth-child(3) { animation-delay: .11s; }
+.proj-row:nth-child(n+4) { animation-delay: .14s; }
+.proj-row:hover { background: var(--hover); transform: translateX(2px); }
+.proj-row + .proj-row { border-top: 1px solid var(--border); }
+.proj-row .repo-avatar {
+  width: 36px; height: 36px; border-radius: 10px; background: #24292f; color: #fff;
+  display: grid; place-items: center; font-size: 15px; flex: none;
+}
+.proj-name { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; }
+.proj-path {
+  font-size: 12px; color: var(--text3); max-width: 420px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.proj-meta { margin-left: auto; display: flex; gap: 18px; font-size: 12px; color: var(--text3); }
+.proj-meta b { color: var(--text); font-variant-numeric: tabular-nums; }
+
+/* ---------- Git 页 ---------- */
+.projects-card { overflow: hidden; }
+.projects-head { padding-bottom: 10px !important; }
+.proj-count {
+  display: inline-grid; place-items: center;
+  min-width: 22px; height: 20px; padding: 0 6px;
+  border-radius: 99px; background: var(--orange-bg); color: var(--orange);
+  font-size: 11.5px; font-weight: 700; margin-left: 4px;
+}
+.proj-list-wide { max-height: none; padding: 0 12px 12px; }
+.proj-row-card {
+  border-radius: 10px; border: 1px solid transparent;
+  background: var(--soft);
+}
+.proj-row-card:hover { background: var(--hover); border-color: var(--border); }
+.git-stat-strip {
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  gap: 10px; margin-bottom: 14px;
+  flex: none;
+}
+.git-stat {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 12px; padding: 12px 16px;
+  display: flex; align-items: baseline; gap: 8px;
+  animation: fadeUp .32s var(--ease) both;
+}
+.git-stat:nth-child(1) { animation-delay: .03s; }
+.git-stat:nth-child(2) { animation-delay: .07s; }
+.git-stat:nth-child(3) { animation-delay: .11s; }
+.git-stat:nth-child(4) { animation-delay: .15s; }
+.git-stat b { font-size: 20px; font-variant-numeric: tabular-nums; line-height: 1; }
+.git-stat span { font-size: 12px; color: var(--text3); }
+.commits-toolbar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 16px; border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.commits-toolbar-title { font-size: 13.5px; font-weight: 700; }
+.commits-timeline { padding: 4px 8px 8px; }
+.commit-day { animation: fadeUp .28s var(--ease) both; }
+.day-count {
+  margin-left: auto; font-weight: 500; color: var(--text3);
+  font-size: 12px;
+}
+.entry-day-head { display: flex; align-items: center; gap: 8px; width: 100%; }
+.commit-item-tl .commit-body { flex: 1; min-width: 0; }
+.commit-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.commit-top .c-repo { font-size: 13px; font-weight: 700; }
+.c-time { font-size: 11.5px; color: var(--text3); }
+.c-hash-pill {
+  font-family: Consolas, monospace; font-size: 11.5px;
+  background: var(--surface-2); color: var(--text2);
+  border-radius: 6px; padding: 1px 7px;
+}
+.commits-pager {
+  display: flex; justify-content: center; padding: 8px 0 14px;
+}
+.set-field-lbl {
+  font-size: 13px; font-weight: 600; margin-bottom: 6px;
+  display: flex; align-items: center;
+}
+@media (max-width: 860px) {
+  .git-stat-strip { grid-template-columns: repeat(2, 1fr); }
+}
+
+/* Git 页 */
+.gt-stats {
+  flex: none; display: grid; grid-template-columns: repeat(4, minmax(0,1fr));
+  gap: 8px;
+}
+.gt-stat {
+  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+  padding: 7px 12px; box-shadow: var(--shadow-1);
+  display: flex; align-items: baseline; gap: 8px;
+}
+.gt-stat b {
+  font-size: 17px; font-weight: 800; color: var(--text);
+  font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.2;
+}
+.gt-stat span { font-size: 12px; color: var(--text3); }
+.gt-stat:first-child b { color: var(--primary); }
+.gt-stat:nth-child(2) b { color: var(--orange); }
+
+.commits-card, .gt-panel {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 16px; box-shadow: var(--shadow-1); overflow: hidden;
+}
+.commit-list, .git-scroll {
+  flex: 1; min-height: 0; overflow: auto; padding: 8px 12px 14px;
+  scrollbar-width: thin;
+}
+.commit-day + .commit-day { margin-top: 6px; }
+.entry-day-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 6px; font-size: 12.5px; font-weight: 700; color: var(--text2);
+}
+.entry-day-head .day-count {
+  font-weight: 600; color: var(--text3); font-size: 11.5px;
+  background: var(--surface-2); border-radius: 99px; padding: 1px 8px;
+}
+.commit-row {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 10px 8px; border-radius: 10px;
+  transition: background .15s ease;
+}
+.commit-row:hover { background: var(--hover); }
+.commit-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--primary);
+  margin-top: 6px; flex: none; box-shadow: 0 0 0 3px var(--primary-weak);
+}
+.commit-main { min-width: 0; flex: 1; }
+.commit-msg {
+  font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.45;
+  word-break: break-word;
+}
+.commit-sub {
+  margin-top: 4px; display: flex; flex-wrap: wrap; gap: 8px 12px;
+  font-size: 11.5px; color: var(--text3); align-items: center;
+}
+.commit-repo { color: var(--text2); font-weight: 600; }
+.c-hash-pill {
+  font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+  background: var(--surface-2); border: 1px solid var(--soft-border);
+  border-radius: 6px; padding: 1px 6px; color: var(--text2);
+}
+.scroll-load-end {
+  padding: 12px; text-align: center;
+}
+.scroll-load-text { font-size: 12px; color: var(--text3); }

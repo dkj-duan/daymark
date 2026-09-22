@@ -6,7 +6,7 @@ import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
 dayjs.locale('zh-cn');
 import 'antd/dist/reset.css';
-import './app.css';
+import './styles/index.css';
 import App from './App.jsx';
 import { applyTheme, getStoredTheme } from './util.js';
 

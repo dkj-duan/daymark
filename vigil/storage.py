@@ -1690,9 +1690,10 @@ class Storage:
         elif view == "recent7":
             conds.append("updated_at >= ?")
             args.append(now_ms() - 7 * 86_400_000)
-        elif view == "tag":
+        if tag:
+            # 标签独立于 view 生效：任意视图（全部/今天/近7天）下都可叠加标签筛选
             conds.append("(',' || tags || ',') LIKE ?")
-            args.append(f"%,{tag},%" if tag else "%")
+            args.append(f"%,{tag},%")
         if q:
             cond, cond_args = like_all(("title", "body", "tags"), q)
             conds.append(cond)

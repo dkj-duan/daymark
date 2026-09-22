@@ -1,0 +1,42 @@
+/* 桌面提醒弹窗页（notify.html 独立入口，不加载主应用样式）：
+   窗口无边框、尺寸由 Python 端按卡片实际高度精确贴合。
+   antd 的 cssinjs 样式注入在打包样式之后（width:max-content、right:24px 等
+   会盖掉同名规则），这里必须用 !important 压回去：通知容器锚定窗口左上、
+   铺满整窗，背景色与主题底色一致，不露白边。 */
+
+html, body, #root {
+  margin: 0;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.ant-notification {
+  position: fixed !important;
+  left: 0 !important;
+  top: 0 !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.ant-notification .ant-notification-notice {
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
+  border-radius: 10px;
+  box-shadow: none;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+/* 正文最多三行，超出省略：高度由内容决定，长文本不能无限撑高 */
+.ant-notification .ant-notification-notice-description {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}

@@ -231,7 +231,16 @@ export default function ClipboardPopup() {
                     loading="lazy"
                   />
                 ) : it.kind === 'files' || it.kind === 'video' ? (
-                  <span className="cb-text">{(it.text_preview || '').split('\n').slice(0, 3).join('；')}</span>
+                  it.file ? (
+                    <img
+                      className="cb-thumb"
+                      src={`/api/clipboard/image/${it.id}.png`}
+                      alt="图片预览"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <span className="cb-text">{(it.text_preview || '').split('\n').slice(0, 3).join('；')}</span>
+                  )
                 ) : (
                   <span className="cb-text">{String(it.content || '').slice(0, 200)}</span>
                 )}

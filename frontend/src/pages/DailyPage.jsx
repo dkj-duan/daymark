@@ -137,6 +137,7 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
                     <CheckSquareOutlined style={{ color: '#16a34a' }} />
                     <span className="e-title">{t.title}</span>
                   </div>
+                  {t.notes && <div className="e-content">{t.notes}</div>}
                   {(t.tags || '').split(',').filter(Boolean).map((tag) => (
                     <span key={tag} className="e-tag" style={{ marginRight: 6 }}>#{tag}</span>
                   ))}

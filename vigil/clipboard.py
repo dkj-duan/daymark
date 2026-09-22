@@ -195,6 +195,36 @@ def hdrop_bytes(paths: list) -> bytes:
     return header + wide.encode("utf-16-le")
 
 
+_THUMB_MAX = 480                      # 预览图最长边（px）
+_THUMB_SRC_MAX = 50 * 1024 * 1024     # 源图片超过 50MB 不生成预览（罕见）
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
+
+
+def _make_thumb(data_dir: str, src_path: str) -> str:
+    """为图片文件生成小预览图（PNG，最长边 480px），返回数据目录内相对路径；
+    失败返回空串。同名同改动时间的源文件复用同一张预览，避免磁盘无限涨。"""
+    try:
+        import hashlib
+        from PIL import Image
+        st = os.stat(src_path)
+        key = hashlib.sha1(
+            f"{os.path.abspath(src_path).lower()}|{st.st_size}|{st.st_mtime_ns}".encode()
+        ).hexdigest()[:16]
+        sub = os.path.join(data_dir, "clipboard")
+        os.makedirs(sub, exist_ok=True)
+        rel = f"clipboard/thumb-{key}.png"
+        full = os.path.join(data_dir, rel)
+        if os.path.isfile(full):
+            return rel
+        with Image.open(src_path) as im:
+            im.thumbnail((_THUMB_MAX, _THUMB_MAX))
+            im.save(full, "PNG")
+        return rel
+    except Exception:
+        log.exception("剪贴板图片预览生成失败")
+        return ""
+
+
 def dib_bytes_from_png(png_path: str) -> bytes:
     """PNG -> CF_DIB 字节串（40 字节 BITMAPINFOHEADER + 自下而上 BGR(A) 像素，行 4 字节对齐）。"""
     import struct
@@ -206,12 +236,13 @@ def dib_bytes_from_png(png_path: str) -> bytes:
     bpp = 4 if img.mode == "RGBA" else 3
     row = w * bpp
     pixels = img.tobytes()
-    if bpp == 4:
-        def pack_row(r):
-            return bytes((r[i + 2], r[i + 1], r[i], r[i + 3]) for i in range(0, row, 4))
-    else:
-        def pack_row(r):
-            return bytes((r[i + 2], r[i + 1], r[i]) for i in range(0, row, 3))
+
+    def pack_row(r):
+        # RGBA->BGRA / RGB->BGR：切片交换 R 与 B（bytes(生成器产出 tuple) 会直接 TypeError）
+        b = bytearray(r)
+        b[0::bpp], b[2::bpp] = r[2::bpp], r[0::bpp]
+        return bytes(b)
+
     stride = (row + 3) // 4 * 4
     pad = b"\x00" * (stride - row)
     out = bytearray()
@@ -381,14 +412,23 @@ class ClipboardMonitor:
         if not paths:
             return
         total = 0
+        thumb = ""
         for p in paths:
             try:
-                total += os.path.getsize(p) if os.path.isfile(p) else 0
+                if not os.path.isfile(p):
+                    continue
+                total += os.path.getsize(p)
+                # 复制的是图片文件时顺手生成预览图：历史列表里能直接看到内容，
+                # 不用再靠文件路径猜（thumb 记在 file 字段，随条目一起清理）
+                if not thumb and os.path.splitext(p)[1].lower() in _IMAGE_EXTS \
+                        and os.path.getsize(p) <= _THUMB_SRC_MAX:
+                    thumb = _make_thumb(self.data_dir, p)
             except OSError:
                 pass
         norm = json.dumps(paths, ensure_ascii=False)
         self.storage.add_clipboard_item(
             classify_files(paths), norm,
+            file=thumb,
             text_preview="\n".join(os.path.basename(p) for p in paths)[:300],
             size=total, hash=content_hash(classify_files(paths), norm.lower()))
 

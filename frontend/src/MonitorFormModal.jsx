@@ -244,7 +244,7 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
             </Form.Item>
           </Col>
           <Col span={14}>
-            <span style={{ fontSize: 12, color: 'var(--text3)' }}>状态变化时弹系统通知、发 Webhook / 邮件</span>
+            <span style={{ fontSize: 12, color: 'var(--text3)' }}>状态变化时弹桌面提醒、发 Webhook / 邮件</span>
           </Col>
         </Row>
 

@@ -18,6 +18,9 @@ log = logging.getLogger("vigil.notes")
 NOTE_FILE_MAX = 2 * 1024 * 1024 * 1024        # 单附件上限 2GiB（流量费的大头由拉取侧控制）
 AUTO_IMAGE_PULL_MAX = 20 * 1024 * 1024        # 图片自动补拉上限，超过/视频都要手动
 HASH_CHUNK = 4 * 1024 * 1024
+WEBP_MIN_BYTES = 512 * 1024                   # 大图阈值：超过才默认转 WebP，小图转了没收益
+WEBP_MAX_BYTES = 64 * 1024 * 1024             # 超大图解码占内存，罕见，不转
+WEBP_QUALITY = 75                             # 有损压缩质量；尺寸像素一律保持原图不变
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico", ".avif"}
 
@@ -114,10 +117,71 @@ def tmp_dir(storage) -> str:
     return d
 
 
+def md_excerpt(body: str, limit: int = 160) -> str:
+    """正文摘要：剥掉 Markdown 语法记号（#/列表/粗体/行内码/链接/表格…），
+    卡片上展示纯文本；剥完为空（如整篇是代码块）就回退原文截断。"""
+    s = str(body or "")
+    s = re.sub(r"```.*?```", " ", s, flags=re.S)           # 围栏代码块整体跳过
+    s = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", s)            # 图片
+    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)         # 链接只留文字
+    s = re.sub(r"^[ \t]*#{1,6}[ \t]+", "", s, flags=re.M)  # 标题
+    s = re.sub(r"^[ \t]*[-*+][ \t]+", "", s, flags=re.M)   # 无序列表
+    s = re.sub(r"^[ \t]*\d+[.)][ \t]+", "", s, flags=re.M)  # 有序列表
+    s = re.sub(r"^[ \t]*>[ \t]?", "", s, flags=re.M)       # 引用
+    s = re.sub(r"^[ \t]*[-*_]{3,}[ \t]*$", "", s, flags=re.M)  # 分隔线
+    s = re.sub(r"^\s*\|[-: |]+\|\s*$", "", s, flags=re.M)  # 表格分隔行
+    s = s.replace("|", " ")
+    s = re.sub(r"\*\*([^*]*)\*\*", r"\1", s)               # 粗体
+    s = re.sub(r"\*([^*\n]+)\*", r"\1", s)                 # 斜体
+    s = re.sub(r"`([^`]*)`", r"\1", s)                     # 行内码
+    s = re.sub(r"[ \t]+", " ", s)
+    s = re.sub(r"\n{2,}", "\n", s).strip()
+    return s[:limit] or str(body or "")[:limit]
+
+
+def _webp_eligible(path: str, name: str = "") -> bool:
+    """大图转 WebP 的门槛：PNG/JPG 且体积在阈值内。
+    GIF（可能动图，转了会丢帧）、WebP（已是目标格式）及其余类型不动。"""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return False
+    if not (WEBP_MIN_BYTES <= size <= WEBP_MAX_BYTES):
+        return False
+    with open(path, "rb") as f:
+        mime = sniff_mime(f.read(64), name)
+    return mime in ("image/png", "image/jpeg")
+
+
+def _convert_webp_inplace(tmp_path: str, name: str) -> str:
+    """把 tmp 里的 PNG/JPG 转成 WebP：**只压体积，尺寸像素保持原图不变**。
+    转换产物先写兄弟临时文件、成功才 replace 回去；任何失败保留原字节原样。
+    返回（可能更新扩展名的）文件名。"""
+    from PIL import Image
+    out = f"{tmp_path}.webp"
+    try:
+        with Image.open(tmp_path) as im:
+            kw = {"exif": im.info["exif"]} if im.info.get("exif") else {}
+            im.save(out, "WEBP", quality=WEBP_QUALITY, method=6, **kw)  # method=6 最优压缩
+        os.replace(out, tmp_path)
+    except Exception:
+        log.exception("图片转 WebP 失败，保留原图：%s", name)
+        try:
+            if os.path.isfile(out):
+                os.remove(out)
+        except OSError:
+            pass
+        return name
+    root, _ = os.path.splitext(name or "")
+    return f"{root or 'image'}.webp"
+
+
 def ingest_tmp(storage, tmp_path: str, name: str = "") -> tuple:
     """把 app.py 流式落盘的临时文件收进库：hash -> 去重 -> os.replace 归位。
     返回 (blob_dict, created)。tmp 是服务自己写的临时文件，replace 搬走没有副作用。"""
     name = os.path.basename(str(name or ""))[:255]
+    if _webp_eligible(tmp_path, name):    # 大图默认转 WebP：tmp 是服务自己的文件，可改写
+        name = _convert_webp_inplace(tmp_path, name)
     size = os.path.getsize(tmp_path)
     sha = hash_file(tmp_path)
     exist = storage.get_blob(sha)
@@ -164,6 +228,13 @@ def ingest_path(storage, path: str, name: str = None) -> tuple:
     size = os.path.getsize(path)
     if size > NOTE_FILE_MAX:
         raise ValueError(f"文件 {size / (1024**3):.2f}GB 超过单附件上限 2GB")
+    if _webp_eligible(path, name):
+        # 大图转 WebP：复制到服务自己的 tmp 上转换再走统一管道，用户原文件一个字节不动
+        import uuid
+        tmp = os.path.join(tmp_dir(storage), f"cv-{uuid.uuid4().hex}.part")
+        shutil.copyfile(path, tmp)
+        name = _convert_webp_inplace(tmp, name)
+        return ingest_tmp(storage, tmp, name)
     sha = hash_file(path)
     exist = storage.get_blob(sha)
     ext = sanitize_ext(ext_of(name))

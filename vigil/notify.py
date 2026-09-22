@@ -76,9 +76,12 @@ def _fulltime(ms) -> str:
 
 
 class Notifier:
-    def __init__(self, storage, dashboard_url: str = ""):
+    def __init__(self, storage, dashboard_url: str = "", desktop_popup=None):
         self.storage = storage
         self.dashboard_url = dashboard_url.rstrip("/")
+        # 桌面右上角弹窗回调，由 desktop.py 注入：(title, body, link) -> bool。
+        # CLI/浏览器模式没有 GUI 层，保持 None，dispatch 自动回退 PowerShell Toast。
+        self.desktop_popup = desktop_popup
 
     # ---------- 对外入口 ----------
 
@@ -86,7 +89,10 @@ class Notifier:
         value = self.storage.get_setting("notify", {})
         if not isinstance(value, dict):
             value = {}
-        # 系统通知默认开启：待办到点提醒与网站告警共用此渠道
+        # 桌面提醒弹窗默认开启（右上角自绘卡片）；toast 是弹窗不可用时的兜底渠道，
+        # 默认同为开启，行为对老用户不变
+        if "desktop_popup" not in value:
+            value = {**value, "desktop_popup": True}
         if "toast" not in value:
             value = {**value, "toast": True}
         return value
@@ -106,7 +112,16 @@ class Notifier:
         title, body = self._compose(mon, event, message, duration_ms)
         ctx = self._build_context(mon, event, message, duration_ms, title, body)
         results = []
-        if s.get("toast"):
+        # 本机通知：优先右上角桌面弹窗；弹窗关闭/不可用/失败时回退系统 Toast
+        popup_ok = False
+        if s.get("desktop_popup", True) and callable(self.desktop_popup):
+            try:
+                popup_ok = self.desktop_popup(title, body, ctx.get("url", "")) is not False
+            except Exception:
+                traceback.print_exc()
+        if popup_ok:
+            results.append(("popup", "ok"))
+        elif s.get("toast"):
             results.append(("toast", self._toast(title, body)))
         for wh in s.get("webhooks") or []:
             if wh.get("enabled", True) and wh.get("url"):

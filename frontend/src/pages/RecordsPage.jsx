@@ -107,10 +107,21 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
   /* 切走前问一下当前标签页（开发日志有未保存正文时会拦下来） */
   const guardRef = useRef(null);
   const setGuard = useCallback((fn) => { guardRef.current = fn; }, []);
+  /* 周报按周锚定周一，但「天」视图的日期要单独记账：
+     切去周报前记住，切回来还原，否则日期会停在周一 */
+  const dayRef = useRef(day);
+  dayRef.current = day;
+  const lastDayRef = useRef(null);
   const proceed = useCallback((target) => {
     if (target.tab) {
       setTab(target.tab);
-      if (target.tab === 'weekly') setDay((d) => mondayOf(d));
+      if (target.tab === 'weekly') {
+        lastDayRef.current = dayRef.current;
+        setDay((d) => mondayOf(d));
+      } else if (lastDayRef.current) {
+        setDay(lastDayRef.current);
+        lastDayRef.current = null;
+      }
     }
     if (target.day) setDay(target.day);
   }, []);

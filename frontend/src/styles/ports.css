@@ -1,0 +1,467 @@
+/* 日迹 · 端口：主从双栏布局与右侧检查器 */
+
+/* 端口：主从双栏由 PortsPage 独立样式块维护（见文件后部 ports-* 新布局） */
+
+/* ---------- 端口监听页：主从双栏（完整重构） ---------- */
+.ports-screen { gap: 0; }
+
+.ports-head {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.ports-head-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ports-head-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+.ports-head-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  background: var(--primary-weak);
+  color: var(--primary);
+  flex: none;
+}
+.ports-head-top .page-title { margin: 0; font-size: 18px; }
+.ports-head-top .page-title .sub { display: inline; }
+
+.ports-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.ports-metric {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  box-shadow: var(--shadow-1);
+}
+.ports-metric b {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--text);
+  letter-spacing: -.02em;
+}
+.ports-metric span {
+  font-size: 12px;
+  color: var(--text3);
+}
+.ports-metric.muted b { color: var(--text2); font-size: 18px; }
+
+.ports-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 14px;
+  align-items: stretch;
+}
+@media (max-width: 1100px) {
+  .ports-body { grid-template-columns: 1fr; }
+  .ports-inspector { min-height: 280px; }
+}
+@media (max-width: 720px) {
+  .ports-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ports-col-head,
+  .ports-row-btn {
+    grid-template-columns: 64px minmax(0, 1fr) !important;
+  }
+  .ports-col-addr,
+  .ports-col-pid,
+  .ports-col-head span:nth-child(3),
+  .ports-col-head span:nth-child(4) { display: none !important; }
+}
+
+.ports-list-pane {
+  position: relative;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.ports-list-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.ports-list-toolbar .ant-input,
+.ports-list-toolbar .ant-input-affix-wrapper {
+  flex: 1;
+  min-width: 160px;
+  max-width: 320px;
+}
+.ports-col-head {
+  flex: none;
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1.4fr) minmax(0, 1.2fr) 88px;
+  gap: 10px;
+  padding: 8px 16px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text3);
+  background: var(--soft);
+  border-bottom: 1px solid var(--border);
+  text-transform: none;
+  letter-spacing: .02em;
+}
+.ports-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px;
+}
+
+.ports-row-btn {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1.4fr) minmax(0, 1.2fr) 88px;
+  gap: 10px;
+  align-items: center;
+  margin: 0;
+  padding: 10px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background .12s, border-color .12s, box-shadow .12s;
+}
+.ports-row-btn:hover {
+  background: var(--hover);
+  border-color: var(--soft-border);
+}
+.ports-row-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.ports-row-btn.active {
+  background: var(--primary-weak);
+  border-color: rgba(37, 99, 235, .35);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+.ports-col-port {
+  font-family: Consolas, "SF Mono", Menlo, monospace;
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--primary);
+  letter-spacing: -.02em;
+}
+.ports-row-btn.active .ports-col-port { color: var(--primary-hover); }
+.ports-col-proc {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ports-proc-ico { color: var(--text3); flex: none; font-size: 13px; }
+.ports-proc-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ports-col-addr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ports-col-addr code {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  color: var(--text2);
+  background: var(--surface-3);
+  border-radius: 6px;
+  padding: 1px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.ports-kind {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text3);
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
+  border-radius: 99px;
+  padding: 0 7px;
+  line-height: 1.5;
+  flex: none;
+}
+.ports-kind-all { color: var(--primary); background: var(--primary-weak); border-color: transparent; }
+.ports-kind-loop { color: var(--text2); }
+.ports-kind-lan { color: var(--cyan); background: var(--cyan-bg); border-color: transparent; }
+.ports-col-pid {
+  font-family: Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* 右侧检查器 */
+.ports-inspector {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.ports-insp-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 28px 22px;
+  gap: 8px;
+  color: var(--text3);
+}
+.ports-insp-empty-ico {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  background: var(--surface-3);
+  color: var(--text3);
+  margin-bottom: 4px;
+}
+.ports-insp-empty-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text2);
+}
+.ports-insp-empty-sub {
+  font-size: 12.5px;
+  line-height: 1.6;
+  max-width: 220px;
+}
+
+.ports-insp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.ports-insp-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.ports-insp-port {
+  width: 64px;
+  height: 64px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-family: Consolas, monospace;
+  font-size: 20px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  background: var(--primary-weak);
+  color: var(--primary);
+  flex: none;
+  letter-spacing: -.03em;
+}
+.ports-insp-meta { min-width: 0; }
+.ports-insp-proc {
+  font-size: 14.5px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ports-insp-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text3);
+  word-break: break-all;
+}
+.ports-insp-sub code {
+  font-family: Consolas, monospace;
+  background: var(--surface-3);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.ports-insp-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.ports-insp-grid > div {
+  background: var(--soft);
+  border: 1px solid var(--soft-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+.ports-insp-grid dt {
+  font-size: 11px;
+  color: var(--text3);
+  margin: 0 0 4px;
+}
+.ports-insp-grid dd {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ports-insp-grid code {
+  font-family: Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.ports-insp-actions {
+  display: flex;
+  gap: 8px;
+}
+.ports-insp-actions .ant-btn { flex: 1; }
+
+.port-kill-btn.ant-btn {
+  color: var(--text2);
+  border-color: var(--border);
+  background: var(--surface);
+  box-shadow: none;
+}
+.port-kill-btn.ant-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--hover);
+}
+.port-kill-btn.ant-btn:active:not(:disabled) {
+  background: var(--surface-3);
+}
+.port-kill-btn.ant-btn .anticon { color: var(--text3); }
+.port-kill-btn.ant-btn:hover:not(:disabled) .anticon { color: var(--text2); }
+
+.ports-siblings {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.ports-siblings-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text2);
+  margin-bottom: 8px;
+}
+.ports-siblings-title span {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text3);
+}
+.ports-siblings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ports-sib {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  font: inherit;
+  color: var(--text);
+  transition: background .12s, border-color .12s;
+}
+.ports-sib:hover {
+  background: var(--hover);
+  border-color: var(--border);
+}
+.ports-sib:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.ports-sib b {
+  font-family: Consolas, monospace;
+  font-size: 13px;
+  color: var(--primary);
+  min-width: 42px;
+}
+.ports-sib code {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  color: var(--text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ports-insp-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text3);
+  background: var(--orange-bg);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+html[data-theme="dark"] .ports-col-addr code,
+html[data-theme="dark"] .ports-insp-sub code {
+  background: var(--surface-3);
+  color: var(--text2);
+}
+html[data-theme="dark"] .ports-insp-grid > div {
+  background: var(--surface-2);
+  border-color: var(--soft-border);
+}
+html[data-theme="dark"] .ports-sib {
+  background: var(--surface);
+  border-color: var(--border);
+}
+html[data-theme="dark"] .ports-row-btn.active {
+  box-shadow: inset 3px 0 0 var(--primary);
+}

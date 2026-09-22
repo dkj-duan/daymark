@@ -37,7 +37,7 @@ const PAGES = {
 };
 
 /* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页 */
-const MAIN_NAV_KEYS = ['home', 'records', 'notes', 'todo', 'clipboard', 'git', 'sites', 'ports'];
+const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'git', 'sites', 'ports'];
 /* 底部组：设置 + 关于 */
 const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },

@@ -177,7 +177,15 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   useEffect(() => () => flushTimer(), []);
   useEffect(() => { snapRef.current = { title, body, tags: noteTags }; }, [title, body, noteTags]);
 
-  useFocusScroll(focus, [items]);
+  /* 全局搜索跳转的描边只亮 6 秒：focus 来自 URL 参数不自动变化，得本地清掉 */
+  const [focusNow, setFocusNow] = useState(focus);
+  useEffect(() => { setFocusNow(focus); }, [focus]);
+  useEffect(() => {
+    if (!focusNow) return undefined;
+    const t = setTimeout(() => setFocusNow(null), 6000);
+    return () => clearTimeout(t);
+  }, [focusNow]);
+  useFocusScroll(focusNow, [items]);
 
   /* ---------- 列表 ---------- */
 
@@ -198,6 +206,13 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
 
   const loadListRef = useRef(loadList);
   useEffect(() => { loadListRef.current = loadList; }, [loadList]);
+
+  /* 从全屏编辑页返回列表：标题/摘要/字数可能已随自动保存变化，重拉一遍 */
+  const prevOpenRef = useRef(openUid);
+  useEffect(() => {
+    if (prevOpenRef.current && !openUid) loadListRef.current({});
+    prevOpenRef.current = openUid;
+  }, [openUid]);
 
   /* 页内搜索：防抖后带 q 重拉列表 */
   const qRef = useRef('');
@@ -599,13 +614,13 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     insertToEditor(`\n![${att.name || '图片'}](${url})\n`);
   }, []);
 
-  const uploadFile = useCallback(async (file) => {
+  const uploadFile = useCallback(async (file, buf) => {
     const uid = curUidRef.current;
     if (!uid) { message.warning('先选择一篇笔记'); return null; }
-    const buf = await file.arrayBuffer();
+    const buffer = buf ?? await file.arrayBuffer();
     const res = await fetch(
       `/api/notes/file?note=${encodeURIComponent(uid)}&name=${encodeURIComponent(file.name)}`,
-      { method: 'PUT', body: buf });
+      { method: 'PUT', body: buffer });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data.attachment;
@@ -617,16 +632,31 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
 
   const handleFiles = useCallback(async (files) => {
     if (!files?.length) return;
-    const imgs = files.filter(isImageFile);
-    const rest = files.filter((f) => !isImageFile(f));
     setBusyAtt(true);
+    const imgs = [];
+    const rest = [];
+    // 同一次粘贴里浏览器可能把同一位图以多个条目暴露（截图/剪贴板回写的位图常见），
+    // 按内容 sha256 去重，否则一张图会被插入两遍
+    const seen = new Set();
+    for (const f of files) {
+      try {
+        const buf = await f.arrayBuffer();
+        const digest = await crypto.subtle.digest('SHA-256', buf);
+        const key = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        (isImageFile(f) ? imgs : rest).push({ file: f, buf });
+      } catch (e) {
+        message.error(`${f.name}：${e.message}`);
+      }
+    }
     const doneImgs = [];
     const doneAtts = [];
-    for (const f of imgs) {
-      try { doneImgs.push(await uploadFile(f)); } catch (e) { message.error(`${f.name}：${e.message}`); }
+    for (const it of imgs) {
+      try { doneImgs.push(await uploadFile(it.file, it.buf)); } catch (e) { message.error(`${it.file.name}：${e.message}`); }
     }
-    for (const f of rest) {
-      try { doneAtts.push(await uploadFile(f)); } catch (e) { message.error(`${f.name}：${e.message}`); }
+    for (const it of rest) {
+      try { doneAtts.push(await uploadFile(it.file, it.buf)); } catch (e) { message.error(`${it.file.name}：${e.message}`); }
     }
     setBusyAtt(false);
     if (doneImgs.length || doneAtts.length) {
@@ -818,7 +848,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
           )}
           {items && items.map((n) => (
             <NoteCard key={n.uid} n={n}
-              hit={focus === `note-${n.uid}`}
+              hit={focusNow === `note-${n.uid}`}
               hl={listHl}
               onOpen={(uid) => onProceed?.(`#/notes/${uid}`)}
               onHover={hoverPrefetch} onLeave={cancelHover}
@@ -844,7 +874,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
 
   /* ================= 全屏编辑页 ================= */
   return (
-    <div className={`notes-full${focus === `note-${openUid}` ? ' focus-hit' : ''}`}>
+    <div className={`notes-full${focusNow === `note-${openUid}` ? ' focus-hit' : ''}`}>
       <div className="fit-none nf-top">
         <Tooltip title="返回列表（Esc）">
           <Button type="text" size="small" aria-label="返回笔记列表"

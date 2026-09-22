@@ -43,7 +43,7 @@ const SECTION_GROUPS = [
     { key: 'clipboard', label: '剪贴板', icon: <SnippetsOutlined />, desc: '监听与历史保留' },
   ]},
   { label: '通知', items: [
-    { key: 'notify', label: '通知渠道', icon: <BellOutlined />, desc: '系统通知与 Webhook' },
+    { key: 'notify', label: '通知渠道', icon: <BellOutlined />, desc: '桌面提醒弹窗与 Webhook' },
     { key: 'mail', label: '邮件', icon: <MailOutlined />, desc: 'SMTP 发件配置' },
   ]},
   { label: '数据', items: [
@@ -565,6 +565,7 @@ export default function SettingsPage({
       await api('POST', '/api/settings', {
         notify: {
           toast: s.notify.toast,
+          desktop_popup: s.notify.desktop_popup !== false,
           webhooks: s.notify.webhooks,
           email: {
             enabled: mail.enabled, host: mail.host, port: mail.port, ssl: mail.ssl,
@@ -900,7 +901,7 @@ export default function SettingsPage({
     <div className="set-panel card">
       <PanelHead icon={<BookOutlined />} color="ico-green" title="开发日志" desc="按天成文的长篇日志，与日报的短记录分开存放" />
       <div className="set-grid">
-        <Field label="到点提醒" hint="到点检查当天日志，没写就发一条系统通知（走「通知渠道」里的配置）">
+        <Field label="到点提醒" hint="到点检查当天日志，没写就发一条提醒（走「通知渠道」里的配置）">
           <Space size={10} wrap>
             <FieldSwitch checked={devlog.enabled !== false} onChange={(v) => setDevlog({ enabled: v })} />
             <TimePicker
@@ -947,10 +948,10 @@ export default function SettingsPage({
 
   const renderNotify = () => (
     <div className="set-panel card">
-      <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知渠道" desc="系统通知与 Webhook 推送" />
+      <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知渠道" desc="桌面提醒弹窗与 Webhook 推送" />
       <div className="set-grid">
-        <Field label="系统通知" hint="网站异常、待办到点时弹出 Windows 系统通知，并出现在顶栏通知面板（默认开启）" wide>
-          <FieldSwitch checked={!!s.notify.toast} onChange={(v) => set({ notify: { ...s.notify, toast: v } })} />
+        <Field label="桌面提醒弹窗" hint="待办到点、开发日志、监控异常时在桌面右上角弹出提醒卡片，10 秒自动消失，点击可跳到对应页面（默认开启）" wide>
+          <FieldSwitch checked={s.notify.desktop_popup !== false} onChange={(v) => set({ notify: { ...s.notify, desktop_popup: v } })} />
         </Field>
         <div className="set-field wide">
           <div className="sf-note">

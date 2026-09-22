@@ -114,6 +114,17 @@ def _risk_lines(storage, day: str) -> list:
     return lines
 
 
+def _todo_line(t: str, notes: str = "") -> list:
+    """待办拼成草稿条目：标题一行，备注正文缩进续在下面（与日报同一排版）。"""
+    lines = [f"- {t}"]
+    notes = (notes or "").strip()
+    if notes:
+        if len(notes) > 500:
+            notes = notes[:500].rstrip() + "…"
+        lines += [f"  {ln}".rstrip() for ln in notes.splitlines()]
+    return lines
+
+
 def facts(storage, day: str) -> dict:
     """{章节: [条目]} —— 当天可汇总进日志的事实。"""
     from . import reports
@@ -123,14 +134,19 @@ def facts(storage, day: str) -> dict:
     # 进行中 = 今天到期或已逾期但没做完；明日计划 = 明天及以后到期（含未定时间）
     overdue = storage.todos(view="today", day_end=day_end, limit=20)
     upcoming = storage.todos(view="upcoming", day_end=day_end, limit=20)
+    done_lines: list = []
+    for t in done:
+        done_lines += _todo_line(f"完成待办：{t['title']}", t.get("notes"))
+    plan_lines: list = []
+    for t in upcoming[:10]:
+        plan_lines += _todo_line(t["title"], t.get("notes"))
     return {
-        "今日完成": [reports._entry_line(e) for e in entries] + [
-            f"- 完成待办：{t['title']}" for t in done],
+        "今日完成": [reports._entry_line(e) for e in entries] + done_lines,
         "进行中": [f"- {t['title']}" + (f"：{(t.get('notes') or '').strip()}"
                   if (t.get("notes") or "").strip() else "")
                   for t in overdue],
         "问题与风险": _risk_lines(storage, day),
-        "明日计划": [f"- {t['title']}" for t in upcoming[:10]],
+        "明日计划": plan_lines,
     }
 
 

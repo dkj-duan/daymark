@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  App as AntApp, Button, Checkbox, DatePicker, Empty, Input, Modal, Popconfirm,
+  App as AntApp, Button, Checkbox, DatePicker, Drawer, Empty, Input, Modal, Popconfirm,
   Segmented, Select, Tooltip,
 } from 'antd';
 import {
   CheckOutlined, CheckSquareOutlined, ClearOutlined, ClockCircleOutlined, DeleteOutlined,
-  EditOutlined, PlusOutlined, PushpinFilled, PushpinOutlined,
+  EditOutlined, InfoCircleOutlined, PlusOutlined, PushpinFilled, PushpinOutlined,
   ReloadOutlined, RightOutlined, SearchOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -74,7 +74,7 @@ function SubtaskRow({ it, disabled, onToggle, onDelete }) {
 /* ---------- 单条待办 ---------- */
 
 function TodoRow({ it, now, expanded, onToggleExpand, onToggle, onPin, onDelete,
-  onEdit, onSubToggle, onSubAdd, onSubDelete, busy, out }) {
+  onEdit, onDetail, onSubToggle, onSubAdd, onSubDelete, busy, out }) {
   const subs = parseSubtasks(it);
   const subDone = subs.filter((s) => s.done).length;
   const open = expanded.has(it.id);
@@ -94,7 +94,13 @@ function TodoRow({ it, now, expanded, onToggleExpand, onToggle, onPin, onDelete,
         </button>
         <div className="todo-row-body" onClick={() => onToggleExpand(it.id)} title="点击展开子任务">
           <div className="todo-title-line">
-            <span className={`todo-title${it.done ? ' done' : ''}`}>{it.title}</span>
+            <span
+              className={`todo-title${it.done ? ' done' : ''}`}
+              title="点击查看详情"
+              onClick={(e) => { e.stopPropagation(); onDetail(it); }}
+            >
+              {it.title}
+            </span>
             {it.priority !== 1 && (
               <span className={`todo-pri ${pri.cls}`}>{pri.label}</span>
             )}
@@ -157,6 +163,9 @@ function TodoRow({ it, now, expanded, onToggleExpand, onToggle, onPin, onDelete,
         </Tooltip>
         <Tooltip title="编辑">
           <Button size="small" type="text" icon={<EditOutlined />} onClick={() => onEdit(it)} />
+        </Tooltip>
+        <Tooltip title="详情">
+          <Button size="small" type="text" icon={<InfoCircleOutlined />} onClick={() => onDetail(it)} />
         </Tooltip>
         <Popconfirm
           title="删除这条待办？"
@@ -356,6 +365,115 @@ function TodoModal({ open, editing, tags, onOk, onCancel }) {
   );
 }
 
+/* ---------- 待办详情抽屉 ---------- */
+
+function todoStatus(it) {
+  if (it.done) return { label: '已完成', cls: 'done' };
+  if (it.due_at && it.due_at < Date.now()) return { label: '已逾期', cls: 'overdue' };
+  return { label: '进行中', cls: 'doing' };
+}
+
+function DetailSec({ label, children }) {
+  return (
+    <div className="todo-detail-sec">
+      <div className="tds-label">{label}</div>
+      {children}
+    </div>
+  );
+}
+
+function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, busy }) {
+  if (!it) return null;
+  const subs = parseSubtasks(it);
+  const subDone = subs.filter((s) => s.done).length;
+  const pri = PRIORITY[it.priority] || PRIORITY[1];
+  const status = todoStatus(it);
+  const fmt = (v) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '—');
+  return (
+    <Drawer
+      open
+      onClose={onClose}
+      width={440}
+      title={(
+        <span className="todo-detail-head">
+          待办详情
+          <span className={`todo-detail-status ${status.cls}`}>{status.label}</span>
+        </span>
+      )}
+      footer={(
+        <div className="todo-detail-acts">
+          <Button
+            type={it.done ? 'default' : 'primary'}
+            icon={<CheckOutlined />}
+            disabled={busy}
+            onClick={() => onToggle(it)}
+          >
+            {it.done ? '标记未完成' : '完成'}
+          </Button>
+          <Button icon={<EditOutlined />} onClick={() => onEdit(it)}>编辑</Button>
+          <Button
+            icon={it.pinned ? <PushpinFilled style={{ color: 'var(--primary)' }} /> : <PushpinOutlined />}
+            disabled={busy}
+            onClick={() => onPin(it)}
+          >
+            {it.pinned ? '取消置顶' : '置顶'}
+          </Button>
+          <Popconfirm title="删除这条待办？" okText="删除" cancelText="取消" onConfirm={() => onDelete(it)}>
+            <Button danger icon={<DeleteOutlined />}>删除</Button>
+          </Popconfirm>
+        </div>
+      )}
+    >
+      <h2 className={`todo-detail-title${it.done ? ' done' : ''}`}>{it.title}</h2>
+
+      <DetailSec label="属性">
+        <div className="kv-rows">
+          <div className="kv-row2"><span className="k">优先级</span><span className={`v todo-pri ${pri.cls}`}>{pri.label}</span></div>
+          <div className="kv-row2"><span className="k">截止时间</span><span className="v">{fmt(it.due_at)}</span></div>
+          {it.remind_at && (
+            <div className="kv-row2"><span className="k">提醒时间</span><span className="v"><ThunderboltOutlined /> {fmt(it.remind_at)}</span></div>
+          )}
+          {it.repeat && (
+            <div className="kv-row2"><span className="k">重复</span><span className="v">{REPEAT_LABEL[it.repeat] || it.repeat}</span></div>
+          )}
+          {it.tags && (
+            <div className="kv-row2">
+              <span className="k">标签</span>
+              <span className="v">
+                {it.tags.split(',').filter(Boolean).map((t) => (
+                  <span className="todo-tag" key={t}>#{t}</span>
+                ))}
+              </span>
+            </div>
+          )}
+          <div className="kv-row2"><span className="k">创建时间</span><span className="v">{fmt(it.created_at)}</span></div>
+          {it.completed_at && (
+            <div className="kv-row2"><span className="k">完成时间</span><span className="v">{fmt(it.completed_at)}</span></div>
+          )}
+          <div className="kv-row2"><span className="k">更新时间</span><span className="v">{fmt(it.updated_at)}</span></div>
+        </div>
+      </DetailSec>
+
+      <DetailSec label={`备注${it.notes ? '' : '（无）'}`}>
+        {it.notes && <div className="todo-detail-notes">{it.notes}</div>}
+      </DetailSec>
+
+      {subs.length > 0 && (
+        <DetailSec label={`子任务（${subDone}/${subs.length}）`}>
+          <div className="todo-detail-subs">
+            {subs.map((s) => (
+              <div key={s.id} className={`todo-detail-sub${s.done ? ' done' : ''}`}>
+                <CheckOutlined className="tds-ico" />
+                <span className="tds-title">{s.title}</span>
+              </div>
+            ))}
+          </div>
+        </DetailSec>
+      )}
+    </Drawer>
+  );
+}
+
 /* ---------- 待办页 ---------- */
 
 const VIEW_KEYS = [
@@ -381,6 +499,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [detailId, setDetailId] = useState(null);
   const [expanded, setExpanded] = useState(() => new Set());
   const [removing, setRemoving] = useState(() => new Set());
   const [now, setNow] = useState(() => Date.now());
@@ -467,6 +586,15 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
 
   const hasMore = useMemo(() => (items?.length || 0) < total, [items, total]);
   useInfiniteScroll(listRef, { onLoadMore: loadMore, hasMore, loading: loadingMore });
+
+  // 详情抽屉：数据实时取自列表（完成/编辑后抽屉内容同步刷新；条目没了就关）
+  const detail = useMemo(
+    () => (detailId == null ? null : (items || []).find((x) => x.id === detailId) || null),
+    [detailId, items],
+  );
+  useEffect(() => {
+    if (detailId != null && !detail) setDetailId(null);
+  }, [detailId, detail]);
 
   const tags = useMemo(() => {
     const set = new Set();
@@ -750,6 +878,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
                     onPin={pinItem}
                     onDelete={deleteItem}
                     onEdit={(t) => { setEditing(t); setModalOpen(true); }}
+                    onDetail={(t) => setDetailId(t.id)}
                     onSubToggle={onSubToggle}
                     onSubAdd={onSubAdd}
                     onSubDelete={onSubDelete}
@@ -820,6 +949,16 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
         tags={tags}
         onOk={submitModal}
         onCancel={() => { setModalOpen(false); setEditing(null); }}
+      />
+
+      <TodoDetailDrawer
+        it={detail}
+        onClose={() => setDetailId(null)}
+        onToggle={toggleItem}
+        onEdit={(t) => { setEditing(t); setModalOpen(true); }}
+        onDelete={deleteItem}
+        onPin={pinItem}
+        busy={busy}
       />
     </div>
   );

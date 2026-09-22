@@ -5,7 +5,7 @@ import zhCN from 'antd/locale/zh_CN';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
 import 'antd/dist/reset.css';
-import './app.css';
+import './styles/todo-quick.css';
 import TodoQuick from './TodoQuick.jsx';
 import { getStoredTheme, applyTheme } from './util.js';
 

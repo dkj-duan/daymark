@@ -110,3 +110,96 @@ class AttachmentQueueTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------- 大图默认转 WebP（尺寸保持原图不变） ----------
+
+try:
+    import io
+    from PIL import Image as _PILImage
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
+_TH = 512 * 1024  # 与 WEBP_MIN_BYTES 对齐的阈值
+
+
+def _png(w=1400, h=900):
+    im = _PILImage.effect_noise((w, h), 64)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    data = buf.getvalue()
+    return data + b"\0" * max(0, _TH + 1024 - len(data))  # 不足阈值补零越过门槛
+
+
+def _jpeg():
+    im = _PILImage.effect_noise((1400, 900), 64)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=95)
+    data = buf.getvalue()
+    return data + b"\0" * max(0, _TH + 1024 - len(data))
+
+
+@unittest.skipUnless(HAS_PIL, "需要 Pillow")
+class WebpConvertTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.s = Storage(os.path.join(self.d, "vigil.db"))
+
+    def tearDown(self):
+        self.s.close()
+
+    def _blob_path(self, blob):
+        return notes_mod.safe_abspath(notes_mod.data_dir_of(self.s), blob["rel_path"])
+
+    def test_large_png_converts_keeps_dimensions(self):
+        raw = _png()
+        blob, created = notes_mod.ingest_bytes(self.s, raw, "照片.png")
+        self.assertTrue(created)
+        self.assertEqual(blob["mime"], "image/webp")
+        self.assertEqual(blob["ext"], ".webp")
+        self.assertLess(blob["size"], len(raw))          # 体积确实变小
+        with _PILImage.open(self._blob_path(blob)) as im:
+            self.assertEqual(im.size, (1400, 900))       # 尺寸像素与原图一致
+            self.assertEqual(im.format, "WEBP")
+
+    def test_large_jpeg_converts(self):
+        blob, _ = notes_mod.ingest_bytes(self.s, _jpeg(), "p.jpg")
+        self.assertEqual(blob["mime"], "image/webp")
+        self.assertEqual(blob["ext"], ".webp")
+
+    def test_small_png_untouched(self):
+        im = _PILImage.new("RGB", (64, 64), (200, 30, 30))
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        blob, _ = notes_mod.ingest_bytes(self.s, buf.getvalue(), "small.png")
+        self.assertEqual(blob["mime"], "image/png")
+        self.assertEqual(blob["ext"], ".png")
+
+    def test_gif_untouched(self):
+        im = _PILImage.new("P", (800, 600))
+        buf = io.BytesIO()
+        im.save(buf, "GIF")
+        data = buf.getvalue() + b"\0" * (_TH + 1024)
+        blob, _ = notes_mod.ingest_bytes(self.s, data, "ani.gif")
+        self.assertEqual(blob["mime"], "image/gif")      # 动图不转，避免丢帧
+        self.assertEqual(blob["ext"], ".gif")
+
+    def test_corrupt_large_png_falls_back_to_original(self):
+        raw = b"\x89PNG\r\n\x1a\n" + os.urandom(_TH + 1024)  # 头合法、身体是垃圾
+        blob, _ = notes_mod.ingest_bytes(self.s, raw, "bad.png")
+        self.assertEqual(blob["mime"], "image/png")      # 转换失败回退原图
+        self.assertEqual(blob["ext"], ".png")
+        with open(self._blob_path(blob), "rb") as f:
+            self.assertEqual(f.read(), raw)              # 字节原样保留
+
+    def test_ingest_path_converts_keeps_user_file(self):
+        src = os.path.join(self.d, "src.png")
+        raw = _png()
+        with open(src, "wb") as f:
+            f.write(raw)
+        blob, _ = notes_mod.ingest_path(self.s, src, "设计稿.png")
+        self.assertEqual(blob["mime"], "image/webp")     # 入库的是转换产物
+        self.assertEqual(blob["ext"], ".webp")
+        with open(src, "rb") as f:
+            self.assertEqual(f.read(), raw)              # 用户原始文件一个字节不动

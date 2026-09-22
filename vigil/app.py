@@ -430,7 +430,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _clipboard_image(self, cid: int):
         item = self.app.storage.get_clipboard_item(cid)
-        if not item or item["kind"] != "image" or not item["file"]:
+        # kind=image 是捕获的图片副本；files/video 条目的 file 字段是图片文件的预览图
+        if not item or not item["file"]:
             return self._send_html(404, "not found")
         from .clipboard import clipboard_file_abspath
         full = clipboard_file_abspath(self.app.storage, item["file"])
@@ -632,7 +633,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type",
                          CONTENT_TYPES.get(ext, "application/octet-stream"))
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
+        if ext == ".html":
+            # 页面入口绝不缓存：发版后 WebView2/浏览器必须拿到新 HTML，
+            # 否则会引用旧的 hash 资源，用户看到的就是"改了没生效"
+            self.send_header("Cache-Control", "no-store")
+        else:
+            # 带 hash 的构建产物可长期缓存；未带 hash 的其它静态文件每次校验
+            self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(data)
 

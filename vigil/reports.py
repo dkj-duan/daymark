@@ -244,6 +244,14 @@ def _completed_todos_section(storage, start_day: str, end_day: str = None) -> st
     for t in todos:
         tags = f" `#{t['tags']}`" if t.get("tags") else ""
         lines.append(f"- {t['title']}{tags}")
+        notes = str(t.get("notes") or "").strip()
+        if notes:
+            # 备注正文缩进续在同一列表项下（markdown 换行仍属该条待办），
+            # 不是只写标题；超长截断，日报不被单条待办淹没
+            if len(notes) > 500:
+                notes = notes[:500].rstrip() + "…"
+            for ln in notes.splitlines():
+                lines.append(f"  {ln}".rstrip())
     lines.append("")
     lines.append(f"> 共完成 {len(todos)} 项待办")
     return "\n".join(lines) + "\n"

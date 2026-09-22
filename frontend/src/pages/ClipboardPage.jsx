@@ -44,91 +44,81 @@ function fileNames(it) {
 
 const TEXT_COLLAPSE_CHARS = 280;
 
-/** 单条剪贴板历史：左侧类型图标，中间内容（图片为完整分辨率），右侧操作 */
+/** 单条剪贴板历史：网格卡片，图片封顶裁切、文本限行，悬停浮出操作 */
 function ClipRow({ it, expanded, onToggleExpand, onCopy, onPin, onDelete }) {
   const label = KIND_LABEL[it.kind] || it.kind;
   const longText = it.kind === 'text' && String(it.content || '').length > TEXT_COLLAPSE_CHARS;
   const isOpen = expanded.has(it.id);
+  const kindIcon = it.kind === 'image' ? <PictureOutlined />
+    : it.kind === 'video' ? <VideoCameraOutlined />
+      : it.kind === 'files' ? <FileOutlined /> : <FileTextOutlined />;
   return (
-    <div className={`clip-row${it.pinned ? ' pinned' : ''}`} data-id={it.id}>
-      <div className="clip-row-main" onClick={() => onCopy(it)} title="点击复制">
-        <span className={`clip-kind clip-kind-${it.kind}`}>
-          {it.kind === 'image'
-            ? <PictureOutlined />
-            : it.kind === 'video' ? <VideoCameraOutlined />
-              : it.kind === 'files' ? <FileOutlined /> : <FileTextOutlined />}
-        </span>
-        <div className="clip-row-body">
-          {it.kind === 'image' ? (
-            <div className="clip-img-wrap" onClick={(e) => e.stopPropagation()}>
-              <Image
-                className="clip-img"
-                src={`/api/clipboard/image/${it.id}.png`}
-                alt="剪贴板图片"
-                preview={{ mask: <span className="clip-preview-mask">查看大图</span> }}
-              />
-            </div>
-          ) : it.kind === 'files' || it.kind === 'video' ? (
-            <div className="clip-files">
-              {fileNames(it).slice(0, 4).map((p, i) => (
-                <div className="clip-file" key={i}><code>{p}</code></div>
-              ))}
-              {fileNames(it).length > 4 && (
-                <div className="clip-file more">… 共 {fileNames(it).length} 个</div>
-              )}
-            </div>
-          ) : (
-            <div
-              className={`clip-text${longText && !isOpen ? ' collapsed' : ''}`}
-            >
-              {it.content}
-            </div>
-          )}
-          <div className="clip-row-meta">
-            <span className="clip-tag">{label}</span>
-            {it.pinned && <span className="clip-tag pin">置顶</span>}
-            <span>{timeText(it.created_at)}</span>
-            {sizeText(it.size) && <span>· {sizeText(it.size)}</span>}
-            {longText && (
-              <button
-                type="button"
-                className="clip-expand link-btn"
-                onClick={(e) => { e.stopPropagation(); onToggleExpand(it.id); }}
-              >
-                {isOpen ? '收起' : '展开全文'}
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-      <div className="clip-row-acts">
+    <div className={`clip-row${it.pinned ? ' pinned' : ''}${isOpen ? ' expanded' : ''}`} data-id={it.id}>
+      <div className="clip-row-acts" onClick={(e) => e.stopPropagation()}>
         <Tooltip title="复制到剪贴板">
-          <Button
-            size="small"
-            type="text"
-            icon={<CopyOutlined />}
-            onClick={(e) => { e.stopPropagation(); onCopy(it); }}
-          />
+          <Button size="small" type="text" icon={<SnippetsOutlined />} onClick={() => onCopy(it)} />
         </Tooltip>
-        <Tooltip title={it.pinned ? '取消置顶' : '置顶收藏（不自动清理）'}>
+        <Tooltip title={it.pinned ? '取消置顶' : '置顶'}>
           <Button
             size="small"
             type="text"
             icon={it.pinned ? <PushpinFilled style={{ color: 'var(--primary)' }} /> : <PushpinOutlined />}
-            onClick={(e) => { e.stopPropagation(); onPin(it); }}
+            onClick={() => onPin(it)}
           />
         </Tooltip>
-        <Popconfirm
-          title="删除这条记录？"
-          okText="删除"
-          cancelText="取消"
-          onConfirm={() => onDelete(it)}
-        >
+        <Popconfirm title="删除这条记录？" okText="删除" cancelText="取消" onConfirm={() => onDelete(it)}>
           <Tooltip title="删除">
-            <Button size="small" type="text" danger icon={<DeleteOutlined />}
-              onClick={(e) => e.stopPropagation()} />
+            <Button size="small" type="text" danger icon={<DeleteOutlined />} />
           </Tooltip>
         </Popconfirm>
+      </div>
+      <div className="clip-row-main" onClick={() => onCopy(it)} title="点击复制">
+        {it.kind === 'image' ? (
+          <div className="clip-img-wrap" onClick={(e) => e.stopPropagation()}>
+            <Image
+              className="clip-img"
+              src={`/api/clipboard/image/${it.id}.png`}
+              alt="剪贴板图片"
+              preview={{ mask: <span className="clip-preview-mask">查看大图</span> }}
+            />
+          </div>
+        ) : it.kind === 'files' || it.kind === 'video' ? (
+          <div className="clip-files">
+            {it.file && (
+              <div className="clip-img-wrap" onClick={(e) => e.stopPropagation()}>
+                <Image
+                  className="clip-img"
+                  src={`/api/clipboard/image/${it.id}.png`}
+                  alt="图片预览"
+                  preview={{ mask: <span className="clip-preview-mask">查看大图</span> }}
+                />
+              </div>
+            )}
+            {fileNames(it).slice(0, 2).map((p, i) => (
+              <div className="clip-file" key={i}><code>{p}</code></div>
+            ))}
+            {fileNames(it).length > 2 && (
+              <div className="clip-file more">… 共 {fileNames(it).length} 个文件</div>
+            )}
+          </div>
+        ) : (
+          <div className="clip-text">{it.content}</div>
+        )}
+      </div>
+      <div className="clip-row-meta">
+        <span className="clip-tag">{kindIcon} {label}</span>
+        {it.pinned && <span className="clip-tag pin">置顶</span>}
+        <span>{timeText(it.created_at)}</span>
+        {sizeText(it.size) && <span>· {sizeText(it.size)}</span>}
+        {longText && (
+          <button
+            type="button"
+            className="clip-expand link-btn"
+            onClick={(e) => { e.stopPropagation(); onToggleExpand(it.id); }}
+          >
+            {isOpen ? '收起' : '展开全文'}
+          </button>
+        )}
       </div>
     </div>
   );

@@ -39,7 +39,9 @@ export function Markdown({ text, q }) {
     const s = raw.trim();
     const task = s.match(/^[-*]\s+\[( |x|X)\]\s+(.*)$/);
     if (task) {
-      list = list || []; ordered = null;
+      // 列表类型切换时必须先落地旧缓冲，直接置 null 会把已收集的 <li> 整段丢掉
+      if (ordered) { out.push(<ol key={out.length}>{ordered}</ol>); ordered = null; }
+      list = list || [];
       list.push(<li key={list.length} className="md-task">
         <span className={task[1] === ' ' ? 'md-box' : 'md-box done'} />
         <span dangerouslySetInnerHTML={{ __html: inline(task[2], q) }} />
@@ -47,13 +49,15 @@ export function Markdown({ text, q }) {
       continue;
     }
     if (s.startsWith('- ') || s.startsWith('* ')) {
-      list = list || []; ordered = null;
+      if (ordered) { out.push(<ol key={out.length}>{ordered}</ol>); ordered = null; }
+      list = list || [];
       list.push(<li key={list.length} dangerouslySetInnerHTML={{ __html: inline(s.slice(2), q) }} />);
       continue;
     }
     const oli = s.match(/^\d+[.)]\s+(.*)$/);
     if (oli) {
-      ordered = ordered || []; list = null;
+      if (list) { out.push(<ul key={out.length}>{list}</ul>); list = null; }
+      ordered = ordered || [];
       ordered.push(<li key={ordered.length} dangerouslySetInnerHTML={{ __html: inline(oli[1], q) }} />);
       continue;
     }

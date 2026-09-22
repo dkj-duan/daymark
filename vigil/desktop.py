@@ -816,6 +816,20 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         log.info("功能热键已准备：%s → %s（默认 %s）",
                  feature.label, listener.combo or "未注册", feature.default_hotkey)
 
+    # 桌面提醒弹窗：提醒触发时在屏幕右上角弹卡片（弹窗不可用时 Notifier 自行回退系统 Toast）
+    def _focus_main_panel():
+        w = win_holder.get("win")
+        hwnd = window_hwnd(w) if w is not None else None
+        if hwnd:
+            try:
+                MainPanelPopup._win32_show(hwnd)
+            except Exception:
+                log.exception("唤回主面板失败")
+
+    from .desktop_popup import DesktopPopupManager
+    notifier.desktop_popup = DesktopPopupManager(
+        url, win_holder, focus_main=_focus_main_panel).notify
+
     cleanup_done = []
     quitting = []  # 真退出标记：升级/托盘退出时置位，on_closing 不再把关闭拦截成隐藏
 

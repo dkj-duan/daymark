@@ -18,7 +18,7 @@ const FEATURES = [
   ['Git 项目记录', '添加本地仓库路径，每 5 分钟自动收集新提交并归入当日日报'],
   ['网站与端口监听', 'HTTP / TCP / Ping 探测，端口占用可视，异常自动告警'],
   ['全局热键小窗', '主面板 Ctrl+Alt+H · 速记 Ctrl+Alt+D · 剪贴板 Ctrl+Alt+V · 待办 Ctrl+Alt+T'],
-  ['通知渠道', 'Windows 系统通知、钉钉/飞书/企业微信/Discord/Slack Webhook、SMTP 邮件'],
+  ['通知渠道', '桌面右上角提醒弹窗、钉钉/飞书/企业微信/Discord/Slack Webhook、SMTP 邮件'],
 ];
 
 /* 关于：版本与更新 / 项目信息 / 功能说明，三块分开展示 */

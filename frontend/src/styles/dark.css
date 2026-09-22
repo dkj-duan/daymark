@@ -1,0 +1,284 @@
+/* 日迹 · 黑夜模式：覆盖硬编码浅色表面与细节补强（须保持在其覆盖段附近的引入顺序） */
+
+/* ========== 黑夜模式：覆盖硬编码浅色表面 ========== */
+html[data-theme="dark"] body { background: var(--bg); color: var(--text); }
+
+html[data-theme="dark"] .side-toggle {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text3);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .4);
+}
+html[data-theme="dark"] .side-user:hover {
+  background: var(--hover);
+  border-color: var(--border);
+}
+html[data-theme="dark"] .top-search { background: transparent; }
+html[data-theme="dark"] .top-search input {
+  background: var(--surface-2) !important;
+  border-radius: 19px !important;
+  border-color: transparent !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .top-search input:focus {
+  background: var(--surface) !important;
+  border-radius: 19px !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, .28);
+}
+html[data-theme="dark"] .top-search input:focus { background: var(--surface); }
+html[data-theme="dark"] .top-ico:hover { background: var(--surface-2); }
+html[data-theme="dark"] .search-panel { background: var(--card); border-color: var(--border); }
+html[data-theme="dark"] .search-item:hover { background: var(--hover); }
+html[data-theme="dark"] .card {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-theme="dark"] .card:hover { border-color: var(--border); }
+html[data-theme="dark"] .search-item mark,
+html[data-theme="dark"] .hl { background: #3d3410; color: var(--text); }
+html[data-theme="dark"] .tag-soft.gray {
+  color: var(--text3);
+  background: var(--surface-3);
+}
+html[data-theme="dark"] .nav-item.active {
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+html[data-theme="dark"] .settings-nav-item { background: var(--surface-3); color: var(--text2); }
+html[data-theme="dark"] .settings-nav-item:hover { background: var(--hover); }
+html[data-theme="dark"] .settings-nav-item.active {
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+html[data-theme="dark"] .proj-mini:hover { background: var(--surface-2); }
+html[data-theme="dark"] .commit-row:hover { background: var(--hover); }
+html[data-theme="dark"] .port-addr,
+html[data-theme="dark"] .ports-col-addr code { background: var(--surface-3); }
+html[data-theme="dark"] .metric { background: var(--surface-2); }
+html[data-theme="dark"] .site-card-actions { border-top-color: var(--border); }
+html[data-theme="dark"] .kv-row,
+html[data-theme="dark"] .kv-row2,
+html[data-theme="dark"] .ov-item + .ov-item,
+html[data-theme="dark"] .proj-row + .proj-row,
+html[data-theme="dark"] .site-big-row + .site-big-row {
+  border-top-color: var(--border);
+}
+html[data-theme="dark"] .set-field input,
+html[data-theme="dark"] .set-field textarea,
+html[data-theme="dark"] .ant-input,
+html[data-theme="dark"] .ant-input-affix-wrapper,
+html[data-theme="dark"] .ant-select-selector,
+html[data-theme="dark"] .ant-picker {
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] .ant-input::placeholder,
+html[data-theme="dark"] .ant-select-selection-placeholder {
+  color: var(--text3) !important;
+}
+html[data-theme="dark"] .ant-modal-content,
+html[data-theme="dark"] .ant-modal-header,
+html[data-theme="dark"] .ant-dropdown-menu,
+html[data-theme="dark"] .ant-select-dropdown {
+  background: var(--card) !important;
+  color: var(--text) !important;
+}
+html[data-theme="dark"] mark { color: inherit; }
+html[data-theme="dark"] .ant-btn-default:not(.port-kill-btn) {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text2);
+}
+html[data-theme="dark"] .ant-btn-default:not(.port-kill-btn):hover:not(:disabled) {
+  border-color: var(--border);
+  color: var(--text);
+  background: var(--hover);
+}
+html[data-theme="dark"] .top-date { color: var(--text2); }
+html[data-theme="dark"] .app-footer { color: var(--text3); }
+html[data-theme="dark"] .page-title .sub { color: var(--text3); }
+html[data-theme="dark"] .quick-area textarea { background: var(--surface); color: var(--text); }
+html[data-theme="dark"] .hotkey-capture { background: var(--surface-2); border-color: var(--border); }
+html[data-theme="dark"] .hotkey-capture:hover:not(.disabled) {
+  background: var(--surface);
+  border-color: var(--border);
+}
+html[data-theme="dark"] .path-code { background: var(--surface-2); color: var(--text); }
+html[data-theme="dark"] .set-field-lbl,
+html[data-theme="dark"] .sf-label { color: var(--text2); }
+html[data-theme="dark"] .sf-hint,
+html[data-theme="dark"] .sf-note { color: var(--text3); }
+html[data-theme="dark"] .ant-btn-dangerous {
+  background: var(--red-bg);
+  border-color: transparent;
+  color: var(--red);
+}
+html[data-theme="dark"] .ant-btn-dangerous:hover:not(:disabled) {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+}
+html[data-theme="dark"] .ant-btn-primary {
+  background: var(--primary);
+}
+html[data-theme="dark"] .ant-btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+html[data-theme="dark"] ::selection {
+  background: rgba(59, 130, 246, .35);
+}
+html[data-theme="dark"] .commits-toolbar { border-bottom-color: var(--border); }
+html[data-theme="dark"] .set-panel,
+html[data-theme="dark"] .settings-main { color: var(--text); }
+html[data-theme="dark"] .stat-cell:hover { border-color: var(--border); }
+html[data-theme="dark"] .settings-nav-item.active .sni-desc { color: #93b4e8; }
+html[data-theme="dark"] svg text.axis { fill: var(--text2); }
+html[data-theme="dark"] .chart-tip {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+}
+html[data-theme="dark"] .md-metric-k,
+html[data-theme="dark"] .md-hero-meta,
+html[data-theme="dark"] .md-panel-extra,
+html[data-theme="dark"] .md-kv span,
+html[data-theme="dark"] .md-top-tip,
+html[data-theme="dark"] .md-foot { color: var(--text2); }
+html[data-theme="dark"] .cell-target { color: var(--text2); }
+html[data-theme="dark"] .md-view code { border-color: var(--border); }
+html[data-theme="dark"] .md-view blockquote { border-left-color: var(--border); }
+
+/* ========== 黑夜模式细节补强 ========== */
+/* 日报贴纸：彩色便签保留「纸感」深色字；Git 卡用浅字 + 深纸面 */
+html[data-theme="dark"] .note-card {
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .4), 0 1px 2px rgba(0, 0, 0, .25);
+  border: 1px solid rgba(255, 255, 255, .04);
+}
+html[data-theme="dark"] .note-card .e-title {
+  color: var(--note-title);
+  font-weight: 700;
+}
+html[data-theme="dark"] .note-card .e-content {
+  color: var(--note-body);
+  font-weight: 500;
+}
+html[data-theme="dark"] .note-card .e-foot { color: var(--note-meta); }
+html[data-theme="dark"] .note-card.is-git {
+  --note-title: #e8eef8;
+  --note-body: #c5cedc;
+  --note-meta: #9aa6b8;
+  --note-tag-bg: rgba(255, 255, 255, .08);
+  --note-tag-fg: #b6c2d4;
+  background: #2a3140;
+  border-color: #343c4d;
+}
+html[data-theme="dark"] .note-card.is-git .e-tag {
+  border-color: rgba(255, 255, 255, .06);
+}
+html[data-theme="dark"] .note-card:hover {
+  box-shadow: 0 16px 32px rgba(0, 0, 0, .5);
+}
+/* 彩色便签在暗色下略提亮，保证标题正文可读 */
+html[data-theme="dark"] .note-card[data-source="manual"] {
+  --note-title: #1f2a3a;
+  --note-body: #3d4d63;
+  --note-meta: #66788f;
+  filter: saturate(.92) brightness(.97);
+}
+
+/* 全局搜索：暗色下始终圆角胶囊 */
+html[data-theme="dark"] .top-search,
+html[data-theme="dark"] .top-search input {
+  border-radius: 19px !important;
+}
+html[data-theme="dark"] .search-sec { color: var(--text3); }
+html[data-theme="dark"] .search-item-title { color: var(--text); }
+html[data-theme="dark"] .search-item-content,
+html[data-theme="dark"] .search-item .s-sub { color: var(--text3); }
+html[data-theme="dark"] .search-empty { color: var(--text3); }
+
+/* 周报横幅 / KPI / 进度点 */
+html[data-theme="dark"] .gen-banner {
+  background: var(--banner-bg);
+  border-color: var(--banner-border);
+}
+html[data-theme="dark"] .gen-kpi-chip {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text2);
+}
+html[data-theme="dark"] .gen-kpi-chip b { color: var(--text); }
+html[data-theme="dark"] .gen-llm-toggle {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text2);
+}
+html[data-theme="dark"] .gen-llm-toggle.on {
+  background: var(--purple-bg);
+  color: var(--purple);
+  border-color: transparent;
+}
+html[data-theme="dark"] .gen-doc-hint,
+html[data-theme="dark"] .gen-history-foot,
+html[data-theme="dark"] .gen-banner-range,
+html[data-theme="dark"] .gen-meta-day { color: var(--text3); }
+html[data-theme="dark"] .week-dot { background: var(--surface-3); }
+html[data-theme="dark"] .week-dot.on {
+  background: var(--purple);
+  box-shadow: 0 0 0 3px rgba(167, 139, 250, .2);
+}
+
+/* 品牌标阴影、空态、快捷输入 */
+html[data-theme="dark"] .brand-mark {
+  box-shadow: 0 5px 14px rgba(0, 0, 0, .35);
+}
+html[data-theme="dark"] .empty-hint { color: var(--text3); }
+html[data-theme="dark"] .quick-area textarea:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, .15);
+}
+
+/* 列表分隔 / 徽章 */
+html[data-theme="dark"] .entry-day-head { color: var(--text2); }
+html[data-theme="dark"] .e-tag {
+  background: var(--surface-3);
+  color: var(--text2);
+  border-color: var(--border);
+}
+html[data-theme="dark"] .gt-badge {
+  background: var(--primary-weak);
+  color: var(--primary-hover);
+}
+html[data-theme="dark"] .gt-dot {
+  box-shadow: 0 0 0 3px rgba(167, 139, 250, .2);
+}
+
+/* 通知铃铛未读点、侧栏品牌区 */
+html[data-theme="dark"] .nav-brand:hover .brand-mark { box-shadow: 0 8px 20px rgba(0, 0, 0, .4); }
+html[data-theme="dark"] .app-side { background: var(--sidebar-bg); border-right-color: var(--border); }
+
+/* 剪贴板页统计卡 */
+html[data-theme="dark"] .clip-metrics,
+html[data-theme="dark"] .todo-grid { color: var(--text); }
+
+/* 输入框：统一圆角，避免 antd 暗色覆盖成直角 */
+html[data-theme="dark"] .ant-input,
+html[data-theme="dark"] .ant-input-affix-wrapper,
+html[data-theme="dark"] .ant-select-selector,
+html[data-theme="dark"] .ant-picker {
+  border-radius: 10px !important;
+}
+html[data-theme="dark"] .ant-input-affix-wrapper:hover,
+html[data-theme="dark"] .ant-input:hover,
+html[data-theme="dark"] .ant-select-selector:hover {
+  border-color: #3d4a5c !important;
+}
+html[data-theme="dark"] .ant-input-affix-wrapper:focus,
+html[data-theme="dark"] .ant-input-affix-wrapper-focused,
+html[data-theme="dark"] .ant-input:focus {
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, .18) !important;
+}

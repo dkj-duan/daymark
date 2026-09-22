@@ -418,8 +418,8 @@ class Api:
             "summary": summary,
             "series": series,
             "completed_todos": [
-                {"id": t["id"], "title": t["title"], "tags": t["tags"],
-                 "completed_at": t["completed_at"]}
+                {"id": t["id"], "title": t["title"], "notes": t["notes"],
+                 "tags": t["tags"], "completed_at": t["completed_at"]}
                 for t in todos
             ],
         }
@@ -529,6 +529,8 @@ class Api:
         n = body.get("notify") or {}
         if "toast" in n:
             new["toast"] = bool(n["toast"])
+        if "desktop_popup" in n:
+            new["desktop_popup"] = bool(n["desktop_popup"])
         if "webhooks" in n and isinstance(n["webhooks"], list):
             webhooks = []
             for w in n["webhooks"][:10]:
@@ -1718,7 +1720,8 @@ class Api:
         items = []
         for n in rows:
             it = {k: n.get(k) for k in slim_keys}
-            it["excerpt"] = (n.get("body") or "")[:160]
+            from . import notes as notes_mod
+            it["excerpt"] = notes_mod.md_excerpt(n.get("body"), 160)
             it["file_count"] = file_counts.get(n["uid"], 0)
             items.append(it)
         return 200, {
