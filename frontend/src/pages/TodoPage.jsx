@@ -643,7 +643,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
         loadRecentDone();
         loadWeek();
       }, 380);
-      if (!it.done && it.repeat) message.success('已完成，已生成下一次待办');
+      if (!it.done && it.repeat) message.success('已完成，该条已滚动到下一次');
     } catch (e) {
       message.error(e.message || '操作失败');
     }

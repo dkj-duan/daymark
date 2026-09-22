@@ -30,9 +30,16 @@ VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv",
 
 
 def classify_files(paths: list) -> str:
-    """文件选择分类：含视频扩展名 -> video，否则 files。"""
-    for p in paths:
-        if os.path.splitext(str(p))[1].lower() in VIDEO_EXTS:
+    """文件选择分类：全是图片 -> image；含视频扩展名 -> video；否则 files。
+
+    图片文件不论多大都算 image（预览图是另一回事，生成失败也不改分类）；
+    混合复制（图片+文档）仍归 files，避免一张卡片里语义打架。
+    """
+    exts = [os.path.splitext(str(p))[1].lower() for p in paths]
+    if exts and all(e in _IMAGE_EXTS for e in exts):
+        return "image"
+    for e in exts:
+        if e in VIDEO_EXTS:
             return "video"
     return "files"
 
@@ -259,9 +266,11 @@ def _set_clip_data(user32, kernel32, ctypes, fmt, data: bytes) -> bool:
     if not h:
         return False
     p = kernel32.GlobalLock(h)
-    if p:
-        ctypes.memmove(p, data, len(data))
-        kernel32.GlobalUnlock(h)
+    if not p:
+        kernel32.GlobalFree(h)
+        return False
+    ctypes.memmove(p, data, len(data))
+    kernel32.GlobalUnlock(h)
     if not user32.SetClipboardData(fmt, h):
         kernel32.GlobalFree(h)
         return False
@@ -273,28 +282,40 @@ def _png_format_id() -> int:
     return int(ctypes.windll.user32.RegisterClipboardFormatW("PNG"))
 
 
+def _path_payload(item: dict):
+    """条目是"文件型"（content 为 JSON 路径数组）就返回路径列表，否则 None。
+
+    回写方式由载荷决定而不是由分类决定：图片文件现在归为 image，但粘贴时
+    必须仍是 CF_HDROP 文件列表（拖给资源管理器/微信的是文件），不能退化成
+    把预览位图贴上去。
+    """
+    try:
+        paths = json.loads(item.get("content") or "")
+    except ValueError:
+        return None
+    if isinstance(paths, list) and paths and all(str(p).strip() for p in paths):
+        return [str(p) for p in paths]
+    return None
+
+
 def write_to_clipboard(item: dict, data_dir: str = None) -> bool:
     """把历史条目写回系统剪贴板。成功后抑制监听一次（避免把刚复制的内容再记一遍）。"""
     import ctypes
     u, k = _win()
     kind = item.get("kind")
+    paths = _path_payload(item)
 
-    if kind == "text":
+    if paths is not None:
+        payload = hdrop_bytes(paths)
+    elif kind == "text":
         payload = (item.get("content") or "").encode("utf-16-le") + b"\x00\x00"
-    elif kind in ("files", "video"):  # 视频同样是路径引用，写回方式与文件一致
-        try:
-            paths = json.loads(item.get("content") or "[]")
-        except ValueError:
-            return False
-        if not isinstance(paths, list) or not paths:
-            return False
-        payload = hdrop_bytes([str(p) for p in paths])
     elif kind == "image":
         rel = item.get("file") or ""
         full = os.path.join(data_dir, rel) if data_dir else rel
         if not rel or not os.path.isfile(full):
             return False
-        payload = open(full, "rb").read()
+        with open(full, "rb") as f:
+            payload = f.read()
     else:
         return False
 
@@ -303,13 +324,16 @@ def write_to_clipboard(item: dict, data_dir: str = None) -> bool:
         mon.suppress_next()
 
     if not _open_clipboard():
+        # 剪贴板被别的进程占着，一次都没写：撤掉抑制，否则用户下一次真复制会被静默吞掉
+        if mon:
+            mon.cancel_suppress()
         return False
     try:
         u.EmptyClipboard()
-        if kind == "text":
-            ok = _set_clip_data(u, k, ctypes, CF_UNICODETEXT, payload)
-        elif kind in ("files", "video"):
+        if paths is not None:
             ok = _set_clip_data(u, k, ctypes, CF_HDROP, payload)
+        elif kind == "text":
+            ok = _set_clip_data(u, k, ctypes, CF_UNICODETEXT, payload)
         else:
             ok = _set_clip_data(u, k, ctypes, _png_format_id(), payload)
             try:
@@ -353,6 +377,10 @@ class ClipboardMonitor:
     def suppress_next(self):
         """抑制下一次变化（用于自身写回剪贴板后不重复入库）。"""
         self._suppress.set()
+
+    def cancel_suppress(self):
+        """写回没成功时撤销抑制，别把用户下一次真实复制吞掉。"""
+        self._suppress.clear()
 
     def start(self):
         global _active_monitor
@@ -426,11 +454,12 @@ class ClipboardMonitor:
             except OSError:
                 pass
         norm = json.dumps(paths, ensure_ascii=False)
+        kind = classify_files(paths)
         self.storage.add_clipboard_item(
-            classify_files(paths), norm,
+            kind, norm,
             file=thumb,
             text_preview="\n".join(os.path.basename(p) for p in paths)[:300],
-            size=total, hash=content_hash(classify_files(paths), norm.lower()))
+            size=total, hash=content_hash(kind, norm.lower()))
 
     def _store_image(self) -> bool:
         got = _capture_image_png(self.data_dir)

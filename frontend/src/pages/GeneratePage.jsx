@@ -30,7 +30,8 @@ function mdToPlain(md) {
 }
 
 function parseOverview(mdText) {
-  const m = String(mdText || '').match(/概览[：:]\s*([^\n]+)/);
+  // 模板里是「**概览**：」，粗体记号夹在词与冒号之间，正则必须容下它
+  const m = String(mdText || '').match(/概览\**[：:]\s*([^\n]+)/);
   if (!m) return null;
   const text = m[1].trim();
   const chips = [];

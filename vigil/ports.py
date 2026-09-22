@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -14,6 +15,16 @@ import time
 _lock = threading.Lock()
 _cache: dict = {"at": 0.0, "rows": []}
 CACHE_TTL = 8.0  # 秒，避免全局搜索每次击键都跑 netstat
+
+
+def _decode(raw) -> str:
+    """netstat/tasklist/taskkill 的输出：中文系统是 GBK，硬按 utf-8 解会得到乱码。"""
+    if not isinstance(raw, bytes):
+        return str(raw)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gbk", "replace")
 
 
 def _run(args, timeout=8.0) -> str:
@@ -35,16 +46,10 @@ def _run_ex(args, timeout=8.0) -> tuple[int, str]:
     raw = proc.stdout or b""
     if not raw and proc.stderr:
         raw = proc.stderr
-    if isinstance(raw, bytes):
-        text = raw.decode("utf-8", "replace")
-    else:
-        text = str(raw)
-    # 中文系统 taskkill 成功文案在 stdout；编码失败时也看 stderr
+    text = _decode(raw)
+    # 中文系统 taskkill 成功文案在 stdout；stdout 空时再看 stderr
     if not text and proc.stderr:
-        if isinstance(proc.stderr, bytes):
-            text = proc.stderr.decode("utf-8", "replace")
-        else:
-            text = str(proc.stderr)
+        text = _decode(proc.stderr)
     return int(proc.returncode or 0), text
 
 
@@ -191,6 +196,9 @@ def kill_listening_process(pid: int) -> dict:
     """
     if pid <= 0:
         raise ValueError("无效的 PID")
+    if pid == os.getpid():
+        # 端口页列的是本机全部 LISTEN 进程，日迹自己也在里面——别让自己一枪打死自己
+        raise ValueError("不能结束日迹自己的进程")
     rows = list_listening_ports(force=True)
     hit = next((r for r in rows if r["pid"] == pid), None)
     if not hit:

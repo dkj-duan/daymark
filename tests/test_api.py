@@ -209,6 +209,36 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("token", data)
 
+    def test_search_empty_query_shape(self):
+        """空查询也要回齐九个分组：前端按固定键渲染，少一个就整块崩。"""
+        status, data = self.call("GET", "/api/search", query={"q": [""]})
+        self.assertEqual(status, 200)
+        for k in ("entries", "projects", "monitors", "ports", "todos",
+                  "clips", "devlogs", "notes", "reports"):
+            self.assertIn(k, data)
+            self.assertIsInstance(data[k], list)
+
+    def test_downsample_keeps_all_up_buckets_up(self):
+        """降采样取桶内最坏状态：全 up 的桶不能因为哨兵值被标成"缓慢"。"""
+        from vigil.storage import STATUS_UP
+        rows = [{"time": 1000 + i * 100, "latency": 10.0, "status": STATUS_UP, "msg": ""}
+                for i in range(400)]
+        points = self.api._downsample(rows, 300)
+        self.assertTrue(points)
+        self.assertEqual({p["s"] for p in points}, {STATUS_UP})
+        self.assertLess(len(points), len(rows), "400 点应被压到 300 桶")
+
+    def test_invalid_numeric_body_is_400_not_500(self):
+        """脏参数该 400：project_id / 子任务 id 之前直接 int() 抛 ValueError → 500。"""
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", "/api/report/entries",
+                      {"content": "x", "project_id": "abc"})
+        self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", "/api/todos",
+                      {"title": "t", "subtasks": [{"id": "abc", "title": "s"}]})
+        self.assertEqual(ctx.exception.status, 400)
+
     def test_unknown_route(self):
         with self.assertRaises(ApiError) as cm:
             self.call("GET", "/api/nothing")

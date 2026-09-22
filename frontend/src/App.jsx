@@ -204,7 +204,9 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
     if (!v.trim()) { setPanel(null); return; }
     try {
       const d = await api('GET', `/api/search?q=${encodeURIComponent(v.trim())}`);
-      setPanel(d);
+      // 后端少回任何一组都不该让面板渲染时 .length 崩掉，这里统一补齐
+      setPanel({ entries: [], projects: [], monitors: [], ports: [], todos: [],
+                 clips: [], devlogs: [], notes: [], reports: [], ...d });
     } catch { /* ignore */ }
   }, []);
 
@@ -416,7 +418,6 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
                 </div>
               </div>
             ))}
-            {(panel.ports || []).length > 0 && <div className="search-sec">本机端口</div>}
             {(panel.todos || []).length > 0 && <div className="search-sec">待办</div>}
             {(panel.todos || []).map((t) => (
               <div

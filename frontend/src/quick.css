@@ -227,3 +227,41 @@ body {
 
 /* antd 消息居中靠上，避免遮住底部按钮 */
 .ant-message { top: 12px !important; }
+
+/* 暗色：变量取主应用同一套色值，再覆盖 quick.css 里写死的浅色底与渐变 */
+html[data-theme="dark"] {
+  --bg: #0f1115;
+  --card: #171a21;
+  --border: #2a2f3a;
+  --text: #e8eaed;
+  --text2: #b0b6c1;
+  --text3: #7d8590;
+  --primary: #3b82f6;
+  --primary-hover: #60a5fa;
+  --primary-weak: #1a2740;
+  color-scheme: dark;
+}
+html[data-theme="dark"] .qn-root {
+  background:
+    radial-gradient(480px 160px at 50% -20%, rgba(59, 130, 246, .18), transparent 70%),
+    linear-gradient(180deg, #12151c 0%, #0f1115 42%, #0c0e13 100%);
+}
+html[data-theme="dark"] .qn-shell {
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 12px 32px rgba(0, 0, 0, .45);
+}
+html[data-theme="dark"] .qn-header {
+  background: linear-gradient(180deg, rgba(26, 30, 39, .95), rgba(23, 26, 33, .6));
+}
+html[data-theme="dark"] .qn-kbd,
+html[data-theme="dark"] .qn-editor,
+html[data-theme="dark"] .qn-footer { background: var(--card); }
+html[data-theme="dark"] .qn-input.ant-input-affix-wrapper { background: #1e222b !important; }
+html[data-theme="dark"] .qn-input.ant-input-affix-wrapper:hover { background: #262b36 !important; }
+html[data-theme="dark"] .qn-input.ant-input-affix-wrapper-focused { background: #1e222b !important; }
+html[data-theme="dark"] .qn-textarea::placeholder { color: #5f6773; }
+html[data-theme="dark"] .qn-chip { background: #1e222b !important; }
+html[data-theme="dark"] .qn-chip:not(.ant-tag-checkable-checked):hover {
+  border-color: var(--primary) !important;
+  background: var(--primary-weak) !important;
+}

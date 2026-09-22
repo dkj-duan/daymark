@@ -111,6 +111,32 @@ def blob_abspath(storage, rel_or_blob) -> str:
     return safe_abspath(data_dir_of(storage), rel)
 
 
+def orphan_stats(storage) -> dict:
+    """本机未引用附件的数量与体积，供设置页展示。"""
+    rows = storage.unreferenced_blobs()
+    return {"count": len(rows), "bytes": sum(int(r["size"] or 0) for r in rows)}
+
+
+def purge_orphans(storage) -> dict:
+    """清掉本机 refs 归零的附件字节与 blob 行——只动本机，云端对象一个不碰。
+
+    同一份内容日后从别的设备同步回来时 ensure_blob 会重新建行，远端键由
+    sha256 推出来，不依赖这里被删掉的行，所以清完不会让云端变成孤儿。
+    """
+    freed, removed = 0, []
+    for r in storage.unreferenced_blobs():
+        path = blob_abspath(storage, r)
+        try:
+            if path and os.path.isfile(path):
+                freed += os.path.getsize(path)
+                os.remove(path)
+        except OSError:
+            log.exception("删除未引用附件失败：%s", path)
+            continue          # 文件没删成就别把行也删了，否则下次再也扫不到
+        removed.append(r["sha256"])
+    return {"count": storage.delete_blobs(removed), "bytes": freed}
+
+
 def tmp_dir(storage) -> str:
     d = os.path.join(data_dir_of(storage), "notes", "tmp")
     os.makedirs(d, exist_ok=True)

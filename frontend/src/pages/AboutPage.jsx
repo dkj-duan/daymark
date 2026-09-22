@@ -46,6 +46,7 @@ export default function AboutPage({ version }) {
   const download = async () => {
     setPhase('downloading');
     setProgress(0);
+    clearInterval(pollRef.current);   // 重复点下载会再起一个轮询，先掐掉旧的
     try {
       await api('POST', '/api/update/download',
         { url: info.url, sha256: info.sha256 || undefined });

@@ -108,6 +108,19 @@ export default function ClipboardPopup() {
 
   useEffect(() => { load(q.trim(), kind); }, [q, kind, load]);
 
+  // 窗口关闭改成隐藏复用：组件不再重新挂载，呼出时要自己复位状态
+  useEffect(() => {
+    const onReshow = () => {
+      // copiedId 是"点一下就锁住整列"的闸门，只在失败时清过；复用它不重置
+      // 的话第二次点击全被吞掉——看起来就是"只有第一次能复制"
+      setCopiedId(null);
+      if (listRef.current) listRef.current.scrollTop = 0;   // 回到最新一条，别停在上次的位置
+      load(q.trim(), kind);
+    };
+    window.addEventListener('vigil-reshow', onReshow);
+    return () => window.removeEventListener('vigil-reshow', onReshow);
+  }, [load, q, kind]);
+
   const loadMore = useCallback(async () => {
     const rid = ++reqRef.current;
     const page = pageRef.current + 1;
@@ -129,12 +142,14 @@ export default function ClipboardPopup() {
 
   useEffect(() => {
     const focus = () => inputRef.current?.focus?.();
-    window.addEventListener('pywebviewready', () => setTimeout(focus, 50));
+    const onReady = () => setTimeout(focus, 50);
+    window.addEventListener('pywebviewready', onReady);
     // 窗口被呼出抢到前台时（OS 焦点就绪晚于首次聚焦）重新聚焦搜索框
     const onFocus = () => setTimeout(focus, 30);
     window.addEventListener('focus', onFocus);
     const t = setTimeout(focus, 200);
     return () => {
+      window.removeEventListener('pywebviewready', onReady);
       window.removeEventListener('focus', onFocus);
       clearTimeout(t);
     };
@@ -153,6 +168,7 @@ export default function ClipboardPopup() {
       await copyBack(it.id);
       // 写回已成功，立刻关窗（关窗本身就是反馈），不为动画多等一帧
       closeWin();
+      setCopiedId(null);   // 关不掉窗（浏览器模式）时也不能把点击永久锁死
     } catch (e) {
       message.error(e.message || '复制失败');
       setCopiedId(null);
@@ -223,14 +239,14 @@ export default function ClipboardPopup() {
                     : it.kind === 'files' ? <FileOutlined /> : <FileTextOutlined />}
               </span>
               <span className="cb-item-body">
-                {it.kind === 'image' ? (
+                {it.kind === 'image' && it.file ? (
                   <img
                     className="cb-thumb"
                     src={`/api/clipboard/image/${it.id}.png`}
                     alt="图片"
                     loading="lazy"
                   />
-                ) : it.kind === 'files' || it.kind === 'video' ? (
+                ) : it.kind === 'files' || it.kind === 'video' || it.kind === 'image' ? (
                   it.file ? (
                     <img
                       className="cb-thumb"

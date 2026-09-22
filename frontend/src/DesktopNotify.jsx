@@ -23,6 +23,24 @@ function q(name) {
   return new URLSearchParams(window.location.search).get(name) || '';
 }
 
+/* 卡片必须铺满整窗：Python 端按"窗口=卡片"的尺寸贴合，露白就是窗口比卡片宽。
+   这里用内联样式强制铺满——antd 的 cssinjs 在运行时注入 <style>，打包 CSS 里
+   的 !important 有时压不住（注入顺序/缓存都可能变），内联样式则稳赢。 */
+function forceFill() {
+  const box = document.querySelector('.ant-notification');
+  const notice = document.querySelector('.ant-notification-notice');
+  if (!box || !notice) return false;
+  Object.assign(box.style, {
+    position: 'fixed', left: '0', top: '0', right: 'auto', bottom: 'auto',
+    width: '100%', maxWidth: 'none', margin: '0', padding: '0',
+  });
+  Object.assign(notice.style, {
+    width: '100%', maxWidth: 'none', margin: '0',
+    boxShadow: 'none', border: '1px solid var(--border)', borderRadius: '10px',
+  });
+  return true;
+}
+
 function callApi(name) {
   const api = window.pywebview?.api;
   if (api && typeof api[name] === 'function') {
@@ -56,6 +74,13 @@ export default function DesktopNotify() {
         onClose: () => callApi('dismiss'),
         style: { cursor: 'pointer' },
       });
+      // 等 antd 把节点挂上来再铺满；量尺寸的 Python 端在等同一批节点
+      let tries = 0;
+      const tick = () => {
+        if (forceFill() || ++tries > 30) return;
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
     };
 
     if (window.pywebview?.api) {

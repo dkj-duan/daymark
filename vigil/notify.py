@@ -46,8 +46,14 @@ $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
 """
 
 
+# XML 1.0 不接受 \x00-\x08 / \x0b\x0c / \x0e-\x1f：混进标题或正文会让整条
+# Toast 的 LoadXml 抛错，通知静默消失，所以先把这些字符丢掉（\t\n\r 是合法的）
+_XML_BAD = {c: None for c in range(32) if c not in (9, 10, 13)}
+
+
 def _xml_escape(s: str) -> str:
-    return (str(s).replace("&", "&amp;").replace("<", "&lt;")
+    s = str(s).translate(_XML_BAD)
+    return (s.replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;").replace('"', "&quot;").replace("'", "&apos;"))
 
 

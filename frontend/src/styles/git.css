@@ -308,6 +308,8 @@
   padding: 10px 8px; border-radius: 10px;
   transition: background .15s ease;
 }
+/* 提交列表按无限滚动累积：视口外的行不渲染，滚动才不会越翻越卡 */
+.commit-row { content-visibility: auto; contain-intrinsic-size: auto 56px; }
 .commit-row:hover { background: var(--hover); }
 .commit-dot {
   width: 8px; height: 8px; border-radius: 50%; background: var(--primary);

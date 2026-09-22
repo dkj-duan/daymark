@@ -260,10 +260,6 @@ html[data-theme="dark"] .gt-dot {
 html[data-theme="dark"] .nav-brand:hover .brand-mark { box-shadow: 0 8px 20px rgba(0, 0, 0, .4); }
 html[data-theme="dark"] .app-side { background: var(--sidebar-bg); border-right-color: var(--border); }
 
-/* 剪贴板页统计卡 */
-html[data-theme="dark"] .clip-metrics,
-html[data-theme="dark"] .todo-grid { color: var(--text); }
-
 /* 输入框：统一圆角，避免 antd 暗色覆盖成直角 */
 html[data-theme="dark"] .ant-input,
 html[data-theme="dark"] .ant-input-affix-wrapper,

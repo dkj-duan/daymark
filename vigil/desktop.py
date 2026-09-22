@@ -259,7 +259,15 @@ def _force_topmost(win_target):
 
 
 class WebviewFeaturePopup:
-    """三功能共用的热键小窗：按 HotkeyFeature 打开对应页面。"""
+    """三功能共用的热键小窗：按 HotkeyFeature 打开对应页面。
+
+    关闭走"隐藏复用"而不是销毁：pywebview 的 destroy 会连 WebView2 控制器
+    一起拆掉，下次呼出要全额重建（进程 + 渲染 + 首帧），那才是小窗慢的根源。
+    隐藏后 HIDE_TTL 秒内再按热键几乎零等待；超时才真销毁，避免三个窗口
+    长期占着内存。复用时必须给页面派发 vigil-reshow，让它自己刷新数据。
+    """
+
+    HIDE_TTL = 600.0
 
     def __init__(self, base_url, feature, js_api_factory, force_topmost):
         self._url = base_url.rstrip("/") + feature.path
@@ -268,6 +276,8 @@ class WebviewFeaturePopup:
         self._force_topmost = force_topmost
         self._win = None
         self._lock = threading.Lock()
+        self._idle = None
+        self._force_close = False
 
     @property
     def key(self):
@@ -282,26 +292,98 @@ class WebviewFeaturePopup:
         feat = self._feature
         with self._lock:
             if self._win is not None:
-                try:  # 已打开：置顶聚焦即可
-                    self._win.show()
-                    self._force_topmost(self._win)
-                    return
+                win = self._win
+                self._cancel_idle_locked()
+                try:  # 已打开/藏着：ShowWindow 由 _force_topmost 兜底，跨线程更可靠
+                    win.show()
                 except Exception:
-                    self._win = None
+                    pass
+                self._force_topmost(win)
+                self._notify_reshow(win)
+                return
             windows_registry = self._js_api_factory.feature_windows
-            self._win = wv.create_window(
+            self._force_close = False   # 新建的窗口要重新拦截 X（上一次的销毁标记不能带过来）
+            win = wv.create_window(
                 feat.title, self._url, width=feat.width, height=feat.height,
                 resizable=feat.resizable, on_top=True,
                 js_api=self._js_api_factory())
+            self._win = win
 
+            # 闭包必须捕获这一个窗口：热键连按时旧窗的 closed 若读 self._win，
+            # 会把刚建好的新窗引用抹掉，导致后续 show/destroy 找不到它
             def _closed():
                 wins = windows_registry.get(feat.key, [])
-                if self._win in wins:
-                    wins.remove(self._win)
-                self._win = None
-            self._win.events.closed += _closed
-            windows_registry.setdefault(feat.key, []).append(self._win)
-            self._force_topmost(self._win)
+                if win in wins:
+                    wins.remove(win)
+                if self._win is win:
+                    self._win = None
+            win.events.closed += _closed
+
+            def _closing(_event=None):
+                # 点标题栏 X 与前端 close_* 走同一条路：隐藏而不是销毁。
+                # 程序化销毁（退出、_close_feature）会先置 _force_close 放行。
+                if self._force_close:
+                    return None
+                self.hide()
+                return False
+            win.events.closing += _closing
+
+            windows_registry.setdefault(feat.key, []).append(win)
+            self._force_topmost(win)
+
+    def hide(self) -> bool:
+        """隐藏当前窗口并起超时销毁；没有窗口可隐藏时返回 False。"""
+        with self._lock:
+            win = self._win
+            if win is None:
+                return False
+            try:
+                win.hide()
+            except Exception:
+                log.exception("隐藏 %s 小窗失败", self.key)
+                return False
+            self._arm_idle_locked(win)
+            return True
+
+    def destroy(self):
+        """真正销毁（退出或超时回收时用）。"""
+        with self._lock:
+            win = self._win
+            self._force_close = True
+            self._cancel_idle_locked()
+        if win is None:
+            return
+        try:
+            win.destroy()
+        except Exception:
+            log.exception("销毁 %s 小窗失败", self.key)
+
+    def _arm_idle_locked(self, win):
+        self._cancel_idle_locked()
+        timer = threading.Timer(self.HIDE_TTL, self._reclaim, (win,))
+        timer.daemon = True
+        self._idle = timer
+        timer.start()
+
+    def _cancel_idle_locked(self):
+        if self._idle is not None:
+            self._idle.cancel()
+            self._idle = None
+
+    def _reclaim(self, win):
+        with self._lock:
+            if self._win is not win or self._idle is None:
+                return          # 期间又被呼出了，不回收
+            self._idle = None
+        self.destroy()
+
+    @staticmethod
+    def _notify_reshow(win):
+        try:
+            win.evaluate_js(
+                "window.dispatchEvent(new Event('vigil-reshow'))")
+        except Exception:
+            log.debug("小窗 vigil-reshow 派发失败", exc_info=True)
 
 
 class MainPanelPopup:
@@ -452,6 +534,14 @@ def _make_js_api_class(storage, api_holder=None):
 
     class _JsApi:
         feature_windows = {}  # feature.key -> [打开中的窗口]
+        popups = {}           # feature.key -> WebviewFeaturePopup（run_desktop 注入）
+
+        @classmethod
+        def _dismiss_feature(cls, key):
+            """小窗的"关闭"= 隐藏复用；没有 popup 句柄时才退回真销毁。"""
+            popup = cls.popups.get(key)
+            if popup is None or not popup.hide():
+                cls._close_feature(key)
 
         @classmethod
         def _close_feature(cls, key):
@@ -553,7 +643,7 @@ def _make_js_api_class(storage, api_holder=None):
             return True
 
         def close_quick(self):
-            _JsApi._close_feature("quick")
+            _JsApi._dismiss_feature("quick")
 
         def list_clipboard(self, q="", kind="", limit=60, offset=0):
             """小窗读历史（免鉴权，本地进程直读）。"""
@@ -580,10 +670,10 @@ def _make_js_api_class(storage, api_holder=None):
             return {"ok": bool(ok), "error": "" if ok else "剪贴板被占用，请重试"}
 
         def close_clipboard(self):
-            _JsApi._close_feature("clipboard")
+            _JsApi._dismiss_feature("clipboard")
 
         def close_todo(self):
-            _JsApi._close_feature("todo")
+            _JsApi._dismiss_feature("todo")
 
         def todo_list_today(self):
             """待办小窗：今日（含逾期）+ 即将到来列表（免鉴权，本地进程直读）。"""
@@ -816,6 +906,10 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         log.info("功能热键已准备：%s → %s（默认 %s）",
                  feature.label, listener.combo or "未注册", feature.default_hotkey)
 
+    # 让小窗的 close_* 能走"隐藏复用"而不是销毁（见 _JsApi._dismiss_feature）
+    _JsApi.popups = {k: p for k, p in feature_popups.items()
+                     if isinstance(p, WebviewFeaturePopup)}
+
     # 桌面提醒弹窗：提醒触发时在屏幕右上角弹卡片（弹窗不可用时 Notifier 自行回退系统 Toast）
     def _focus_main_panel():
         w = win_holder.get("win")
@@ -838,6 +932,9 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             return
         cleanup_done.append(True)
         stop_event.set()
+        for popup in feature_popups.values():
+            if isinstance(popup, WebviewFeaturePopup):
+                popup.destroy()   # 退出要真销毁：别让"关闭=隐藏"的拦截卡住收尾
         if server is not None:
             server.shutdown()
         scheduler.stop()

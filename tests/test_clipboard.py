@@ -99,6 +99,53 @@ class ClipboardStorageTest(unittest.TestCase):
             "files", json.dumps(paths), text_preview="a\nb.mp4", size=123)
         self.assertEqual(json.loads(self.st.get_clipboard_item(cid)["content"]), paths)
 
+    def test_classify_image_files_regardless_of_size(self):
+        """图片文件不论多大都归 image；混合复制仍归 files，视频仍归 video。"""
+        self.assertEqual(classify_files(["C:/a/big.png", "D:/b/x.JPG"]), "image")
+        self.assertEqual(classify_files(["C:/a/shot.webp"]), "image")
+        self.assertEqual(classify_files(["C:/a/x.png", "C:/b/y.pdf"]), "files")
+        self.assertEqual(classify_files(["C:/a/clip.mp4"]), "video")
+        self.assertEqual(classify_files([]), "files")
+
+    def test_path_payload_decides_writeback(self):
+        """回写方式看载荷：图片文件仍按文件粘贴，截图位图才走 PNG/DIB。"""
+        from vigil.clipboard import _path_payload
+        item = {"kind": "image", "content": json.dumps(["C:/a/x.png"]),
+                "file": "clipboard/thumb-1.png"}
+        self.assertEqual(_path_payload(item), ["C:/a/x.png"])
+        self.assertIsNone(_path_payload(
+            {"kind": "image", "content": "", "file": "clipboard/clip_1.png"}),
+            "截图条目 content 为空，不能误判成文件型")
+        self.assertIsNone(_path_payload({"kind": "text", "content": "普通文本"}))
+
+    def test_backfill_reclassifies_old_image_file_rows(self):
+        """旧规则写下的"纯图片=files"行，升级后启动时重分类为 image 并重算 hash。"""
+        import tempfile
+        path = os.path.join(tempfile.mkdtemp(), "t.db")
+        st = Storage(path)
+        norm = json.dumps(["C:/pics/old.png"], ensure_ascii=False)
+        st.add_clipboard_item("files", norm, text_preview="old.png",
+                              size=10, hash=content_hash("files", norm.lower()))
+        st.set_setting("clipboard_kind_v2", None)   # 模拟没跑过这次迁移的老库
+        st.close()
+
+        st = Storage(path)
+        row = st.get_clipboard_item(st.clipboard_items()[0]["id"])
+        self.assertEqual(row["kind"], "image", "纯图片行应重分类为 image")
+        # hash 不对外暴露（_clipboard_row 过滤），直接查列验证是否一起重算
+        h = st._db.execute("SELECT hash FROM clipboard_items WHERE id = ?",
+                           (row["id"],)).fetchone()["hash"]
+        self.assertEqual(h, content_hash("image", norm.lower()),
+                         "hash 必须一起重算，否则同内容再复制会去重失败")
+        mixed = json.dumps(["C:/a.png", "C:/b.pdf"], ensure_ascii=False)
+        st.add_clipboard_item("files", mixed, text_preview="a\nb.pdf", size=1)
+        st.close()
+
+        st = Storage(path)   # 迁移标记已置位：新写入的行不再被改动
+        kinds = [r["kind"] for r in st.clipboard_items()]
+        self.assertIn("files", kinds, "混合复制不受回填影响")
+        st.close()
+
 
 class ClipboardApiTest(unittest.TestCase):
     def setUp(self):
@@ -172,8 +219,13 @@ class ClassifyFilesTest(unittest.TestCase):
             self.assertEqual(classify_files(["D:" + chr(92) + name]), "video", name)
 
     def test_non_video(self):
-        for name in ("doc.docx", "img.png", "song.mp3", "noext", "archive.zip"):
+        for name in ("doc.docx", "song.mp3", "noext", "archive.zip"):
             self.assertEqual(classify_files(["D:" + chr(92) + name]), "files", name)
+
+    def test_image_files_are_image(self):
+        """图片文件不论大小都归 image（分类只看扩展名，不看体积）。"""
+        for name in ("img.png", "shot.JPG", "pic.webp", "scan.bmp", "huge.tif"):
+            self.assertEqual(classify_files(["D:" + chr(92) + name]), "image", name)
 
     def test_mixed_selection_is_video(self):
         paths = ["D:" + chr(92) + "readme.txt", "D:" + chr(92) + "film.mp4"]

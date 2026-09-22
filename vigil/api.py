@@ -44,6 +44,9 @@ def _clamp_int(value, lo, hi, default):
 # 状态的"严重程度"，用于降采样时取桶内最坏状态（down 最坏，up 最好）
 _SEVERITY = {0: 0, 2: 1, 1: 2}
 
+# 会话滑动有效期：连续 30 天没再用才要求重新输密码，天天用的人永远不会被踢下线
+SESSION_TTL_MS = 30 * 24 * 3600 * 1000
+
 
 class Api:
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
@@ -51,7 +54,7 @@ class Api:
         self.scheduler = scheduler
         self.notifier = notifier
         self.self_port = self_port
-        self.sessions = set()  # 简单内存会话（重启需重新登录，本工具可接受）
+        self.sessions = {}  # token -> 最近一次使用时间（毫秒）；重启需重新登录
         self.routes = [
             ("GET", re.compile(r"^/api/overview$"), self.overview),
             ("POST", re.compile(r"^/api/seed$"), self.seed),
@@ -124,6 +127,8 @@ class Api:
             ("POST", re.compile(r"^/api/todos/(\d+)/pin$"), self.todo_pin),
             ("DELETE", re.compile(r"^/api/todos/(\d+)$"), self.todo_delete),
             ("GET", re.compile(r"^/api/notes/tags$"), self.note_tags_list),
+            ("GET", re.compile(r"^/api/notes/blobs/orphans$"), self.note_orphan_stats),
+            ("POST", re.compile(r"^/api/notes/blobs/purge$"), self.note_orphan_purge),
             ("GET", re.compile(r"^/api/notes$"), self.note_list),
             ("POST", re.compile(r"^/api/notes$"), self.note_create),
             ("GET", re.compile(r"^/api/notes/([\w\-]{8,64})$"), self.note_get),
@@ -151,6 +156,9 @@ class Api:
         self.app_exit_callback = None  # 桌面模式注入，升级时优雅退出
         self._update_state = {"status": "idle", "percent": 0,
                               "downloaded": 0, "total": 0, "error": "", "path": ""}
+        # 上一次 /api/update/check 从清单里读到的下载地址与校验和：
+        # 下载只认这两个值，客户端传什么都不作数（防被指到别处的 exe）
+        self._update_target = {"url": "", "sha256": ""}
 
     def handle(self, method: str, path: str, query: dict, body: dict):
         for m, pattern, fn in self.routes:
@@ -339,7 +347,9 @@ class Api:
         for r in rows:
             idx = int((r["time"] - t0) / width)
             if idx not in acc:
-                acc[idx] = {"t": t0 + idx * width, "sum": 0.0, "n": 0, "worst": 2, "msg": r["msg"]}
+                # 用首行状态起种：写死成 2（degraded）会让整桶都是 up 的区间显示成"缓慢"
+                acc[idx] = {"t": t0 + idx * width, "sum": 0.0, "n": 0,
+                            "worst": r["status"], "msg": r["msg"]}
                 order.append(idx)
             a = acc[idx]
             if r["status"] != 0:
@@ -537,6 +547,10 @@ class Api:
                 url = str(w.get("url") or "").strip()
                 if not url:
                     continue
+                if not url.lower().startswith(("http://", "https://")):
+                    # 告警发信会直接 urlopen 这个地址：限死 http/https，
+                    # 免得填成 file:// 之类把本机文件读出去
+                    raise ApiError(400, f"Webhook 地址必须以 http:// 或 https:// 开头：{url[:60]}")
                 webhooks.append({"type": w.get("type") or "generic", "url": url,
                                  "enabled": bool(w.get("enabled", True))})
             new["webhooks"] = webhooks
@@ -926,7 +940,10 @@ class Api:
         day = self._day_of(None, body)
         pid = body.get("project_id")
         if pid is not None:
-            pid = int(pid)
+            try:
+                pid = int(pid)
+            except (TypeError, ValueError):
+                raise ApiError(400, "project_id 无效")
             if not self.storage.get_report_project(pid):
                 raise ApiError(404, "项目不存在")
         eid = self.storage.add_report_entry(
@@ -1294,9 +1311,10 @@ class Api:
     def search(self, match, query, body):
         q = str((query.get("q") or [""])[0]).strip()
         if not q:
-            return 200, {"entries": [], "projects": [], "monitors": [],
-                         "todos": [], "clips": [], "devlogs": [], "notes": []}
-        like = f"%{q}%"
+            # 空查询也要回齐所有分组，前端按固定键渲染，少一个就会整块崩
+            return 200, {"entries": [], "projects": [], "monitors": [], "ports": [],
+                         "todos": [], "clips": [], "devlogs": [], "notes": [],
+                         "reports": []}
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
                     if q.lower() in p["name"].lower() or q.lower() in p["path"].lower()][:5]
@@ -1448,18 +1466,28 @@ class Api:
         try:
             info = updater.check_update(custom_url)
         except Exception as e:
+            self._update_target = {"url": "", "sha256": ""}
             return 200, {"ok": False, "error": f"检查更新失败：{e}",
                          "current": updater.current_version()}
+        self._update_target = {"url": str(info.get("url") or ""),
+                               "sha256": str(info.get("sha256") or "")}
         return 200, {"ok": True, **info}
 
     def update_download(self, match, query, body):
-        """后台下载安装包，进度通过 /api/update/progress 轮询。"""
+        """后台下载安装包，进度通过 /api/update/progress 轮询。
+
+        地址与 sha256 一律以服务端刚检查过的清单为准：清单没给校验和就拒绝下载，
+        客户端传来的 url 只用来做一致性校验，不接受另指地址。
+        """
         import threading
         from . import updater
-        url = str(body.get("url") or "").strip()
-        if not url:
-            raise ApiError(400, "缺少下载地址（请先检查更新）")
-        sha = str(body.get("sha256") or "").strip()
+        url = str(self._update_target.get("url") or "").strip()
+        sha = str(self._update_target.get("sha256") or "").strip()
+        if not url or not sha:
+            raise ApiError(400, "请先检查更新（更新清单里没有可用的下载地址或 sha256）")
+        want_url = str(body.get("url") or "").strip()
+        if want_url and want_url != url:
+            raise ApiError(400, "下载地址与更新清单不一致，已拒绝")
 
         def _job():
             st = self._update_state
@@ -1596,7 +1624,11 @@ class Api:
                 st = str(s.get("title") or "").strip()
                 if not st:
                     continue
-                clean.append({"id": int(s.get("id") or 0), "title": st[:200],
+                try:
+                    sid = int(s.get("id") or 0)
+                except (TypeError, ValueError):
+                    raise ApiError(400, "子任务 id 无效")
+                clean.append({"id": sid, "title": st[:200],
                               "done": bool(s.get("done"))})
             out["subtasks"] = json.dumps(clean, ensure_ascii=False)
         if "priority" in body:
@@ -1771,10 +1803,23 @@ class Api:
         return 200, {"items": self.storage.note_revisions(match.group(1), limit=20)}
 
     def note_rev_restore(self, match, query, body):
-        note = self.storage.restore_note_revision(int(match.group(2)))
+        uid, rid = match.group(1), int(match.group(2))
+        rev = self.storage.get_note_revision(rid)
+        if not rev or rev["note_uid"] != uid:
+            raise ApiError(404, "版本不存在")
+        note = self.storage.restore_note_revision(rid)
         if note is None:
             raise ApiError(404, "版本不存在")
         return 200, {"note": self._note_full(note)}
+
+    def note_orphan_stats(self, match, query, body):
+        from . import notes as notes_mod
+        return 200, notes_mod.orphan_stats(self.storage)
+
+    def note_orphan_purge(self, match, query, body):
+        """清理本机未引用的附件字节（云端不动）；由设置页显式点一下才执行。"""
+        from . import notes as notes_mod
+        return 200, notes_mod.purge_orphans(self.storage)
 
     def note_att_update(self, match, query, body):
         att = self.storage.update_attachment(
@@ -2000,10 +2045,24 @@ class Api:
                                    bytes.fromhex(salt), 200_000).hex()
         return secrets.compare_digest(calc, digest)
 
+    def session_touch(self, token: str) -> bool:
+        """校验会话并顺延有效期：常用的人永远不会被踢，长期不用的才需要重登。"""
+        from .storage import now_ms
+        seen = self.sessions.get(token)
+        if seen is None or now_ms() - seen > SESSION_TTL_MS:
+            self.sessions.pop(token, None)
+            return False
+        self.sessions[token] = now_ms()
+        if len(self.sessions) > 50:      # 顺手清掉过期项，避免无限增长
+            self.sessions = {k: v for k, v in self.sessions.items()
+                             if now_ms() - v <= SESSION_TTL_MS}
+        return True
+
     def login(self, match, query, body):
         password = str(body.get("password") or "")
         if not self.verify_password(password):
             raise ApiError(401, "密码错误")
         token = secrets.token_urlsafe(32)
-        self.sessions.add(token)
+        from .storage import now_ms
+        self.sessions[token] = now_ms()
         return 200, {"token": token}

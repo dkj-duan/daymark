@@ -168,6 +168,8 @@ export default function SettingsPage({
   const [moving, setMoving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
+  const [orphans, setOrphans] = useState({ count: 0, bytes: 0 });
+  const [purging, setPurging] = useState(false);
 
   useEffect(() => {
     if (initialSection) setSection(initialSection);
@@ -209,6 +211,11 @@ export default function SettingsPage({
   }, []);
 
   useEffect(() => { loadSyncStatus(); }, [loadSyncStatus]);
+
+  const loadOrphans = useCallback(async () => {
+    try { setOrphans(await api('GET', '/api/notes/blobs/orphans')); } catch { /* 读不到就按 0 显示 */ }
+  }, []);
+  useEffect(() => { loadOrphans(); }, [loadOrphans]);
 
   /* 同步任务进行中每 2 秒刷一次进度，结束即停 */
   useEffect(() => {
@@ -1114,6 +1121,32 @@ export default function SettingsPage({
             <InputNumber min={1} max={3650} value={s.retention_days} onChange={(v) => set({ retention_days: v })} />
             <span className="sf-unit">天</span>
           </Space>
+        </Field>
+
+        <Field label="本机附件回收" hint="笔记或附件删掉后，本机磁盘上没人引用的图片/视频不会自动消失" wide>
+          <Space wrap>
+            <Button disabled={!orphans.count} loading={purging} onClick={() => modal.confirm({
+              title: orphans.count ? `清理 ${orphans.count} 个未引用附件？` : '没有需要清理的附件',
+              content: `只删本机磁盘上已无笔记引用的附件文件（约 ${fmtMb(orphans.bytes)}）。`
+                + '云端对象与其他设备不受影响；同一附件若之后从别的设备同步回来，会重新下载。',
+              okText: '清理',
+              cancelText: '取消',
+              onOk: async () => {
+                setPurging(true);
+                try {
+                  const r = await api('POST', '/api/notes/blobs/purge', {});
+                  message.success(`已释放 ${fmtMb(r.bytes || 0)}`);
+                  loadOrphans();
+                } catch (e) { message.error(e.message); } finally { setPurging(false); }
+              },
+            })}>清理未引用附件</Button>
+            <span className="sf-unit">
+              {orphans.count ? `${orphans.count} 个 · ${fmtMb(orphans.bytes)}` : '没有未引用的附件'}
+            </span>
+          </Space>
+          <div className="sf-note">
+            回收只在本机执行，点一次清一次；正在被笔记引用的附件不会被删。
+          </div>
         </Field>
       </div>
     </div>

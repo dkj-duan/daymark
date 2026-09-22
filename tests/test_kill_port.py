@@ -30,6 +30,13 @@ class KillPortApiTest(unittest.TestCase):
         self.assertIn("ports", data)
         self.assertIsInstance(data["ports"], list)
 
+    def test_kill_own_pid_refused(self):
+        """端口页列的是本机全部 LISTEN 进程，日迹自己也在里面：必须拒杀自身。"""
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("POST", "/api/ports/kill", {}, {"pid": os.getpid()})
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertIn("日迹", ctx.exception.message)
+
     def test_kill_invalid_pid(self):
         with self.assertRaises(ApiError) as ctx:
             self.api.handle("POST", "/api/ports/kill", {}, {"pid": 0})

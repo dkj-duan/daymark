@@ -58,6 +58,18 @@ export default function QuickNote() {
     };
   }, []);
 
+  // 窗口关闭改成隐藏复用：重新呼出时按"新窗口"的语义清空并聚焦
+  useEffect(() => {
+    const onReshow = () => {
+      setTitle('');
+      setContent('');
+      setTags([]);
+      setTimeout(() => (contentRef.current || titleRef.current)?.focus?.(), 30);
+    };
+    window.addEventListener('vigil-reshow', onReshow);
+    return () => window.removeEventListener('vigil-reshow', onReshow);
+  }, []);
+
   const toggleTag = (t) => {
     setTags((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]));
   };

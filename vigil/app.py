@@ -289,7 +289,7 @@ class VigilApp:
     def is_authed(self, headers) -> bool:
         cookies = headers.get("Cookie") or ""
         m = re.search(r"vigil_session=([A-Za-z0-9_\-]+)", cookies)
-        return bool(m and m.group(1) in self.api.sessions)
+        return bool(m and self.api.session_touch(m.group(1)))
 
 
 class VigilServer(ThreadingHTTPServer):
@@ -381,7 +381,31 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- API ----------
 
+    def _cross_site(self) -> bool:
+        """这个写请求是不是别的网页发过来的（本机端口被 drive-by 网页 POST 是真实风险）。
+
+        只采信浏览器必带、而非浏览器客户端不会带错的信号：Sec-Fetch-Site 明确
+        cross-site，或 Origin/Referer 的 host 与本机 Host 不一致，或来源是
+        file:// 这类不透明源（Origin: null）。这些头都不带（curl、命令行）一律
+        放行，避免误伤桌面端与脚本。
+        """
+        if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            return True
+        host = (self.headers.get("Host") or "").strip().lower()
+        for name in ("Origin", "Referer"):
+            v = (self.headers.get(name) or "").strip().lower()
+            if not v:
+                continue
+            if v == "null":
+                return True
+            netloc = (urlparse(v).netloc or "").lower()
+            if netloc and host and netloc != host:
+                return True
+        return False
+
     def _api(self, method: str, path: str, query: dict):
+        if method != "GET" and self._cross_site():
+            return self._send_json(403, {"error": "跨站请求被拒绝"})
         authed = (not self.app.auth_required()) or self.app.is_authed(self.headers)
         if path == "/api/session":
             return self._send_json(200, {"auth_required": self.app.auth_required(),
@@ -419,6 +443,8 @@ class Handler(BaseHTTPRequestHandler):
         if length <= 0:
             return {}
         if length > 28_000_000:
+            # 不读完这些字节就回 413，必须断链，否则残留体会被当成下一条 keep-alive 请求
+            self.close_connection = True
             raise ApiError(413, "请求体太大")
         raw = self.rfile.read(length)
         try:

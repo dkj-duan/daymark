@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, Empty, Image, Input, Popconfirm, Segmented, Tooltip } from 'antd';
+import { App as AntApp, Button, Empty, Image, Input, Modal, Popconfirm, Tooltip } from 'antd';
 import {
   ClearOutlined, CopyOutlined, DeleteOutlined, FileOutlined, FileTextOutlined,
   PictureOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SearchOutlined,
@@ -11,6 +11,8 @@ import { useInfiniteScroll, debounce } from '../hooks.js';
 
 const PAGE_SIZE = 50;
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
+/* 超过这个长度才给"全文"入口：短文本在卡片里已经能看完 */
+const READER_MIN_CHARS = 120;
 
 /* 与后端 ORDER BY 保持一致：置顶在前，其余按最近复制时间倒序 */
 const sortItems = (list) => [...list].sort(
@@ -42,19 +44,52 @@ function fileNames(it) {
   }
 }
 
-const TEXT_COLLAPSE_CHARS = 280;
+/* 卡片上只露文件名，完整路径放 tooltip：下载件的哈希全路径对用户没有信息量 */
+const baseName = (p) => String(p).split(/[\\/]/).pop() || String(p);
 
-/** 单条剪贴板历史：网格卡片，图片封顶裁切、文本限行，悬停浮出操作 */
-function ClipRow({ it, expanded, onToggleExpand, onCopy, onPin, onDelete }) {
-  const label = KIND_LABEL[it.kind] || it.kind;
-  const longText = it.kind === 'text' && String(it.content || '').length > TEXT_COLLAPSE_CHARS;
-  const isOpen = expanded.has(it.id);
-  const kindIcon = it.kind === 'image' ? <PictureOutlined />
-    : it.kind === 'video' ? <VideoCameraOutlined />
-      : it.kind === 'files' ? <FileOutlined /> : <FileTextOutlined />;
+function dayLabel(ms) {
+  const d = new Date(ms || 0);
+  const now = new Date();
+  const startOf = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((startOf(now) - startOf(d)) / 86400000);
+  if (diff === 0) return '今天';
+  if (diff === 1) return '昨天';
+  const p = (n) => String(n).padStart(2, '0');
+  const wd = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+  return d.getFullYear() === now.getFullYear()
+    ? `${p(d.getMonth() + 1)}-${p(d.getDate())} ${wd}`
+    : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function kindIcon(kind) {
+  if (kind === 'image') return <PictureOutlined />;
+  if (kind === 'video') return <VideoCameraOutlined />;
+  if (kind === 'files') return <FileOutlined />;
+  return <FileTextOutlined />;
+}
+
+/* 取目录部分：文件名已经在主行露出，副行给文件夹上下文 */
+const dirName = (p) => {
+  const base = baseName(p);
+  const dir = String(p).slice(0, String(p).length - base.length).replace(/[\\/]+$/, '');
+  return dir;
+};
+
+/**
+ * 单条剪贴板记录：一行一条——左缩略图 / 中内容 / 右元信息。
+ * 文本直接两行预览当主内容；图片文件露文件名 + 文件夹；位图截图露尺寸。
+ */
+function ClipCard({ it, onCopy, onPin, onDelete, onRead }) {
+  const names = fileNames(it);
+  const thumb = !!it.file;
+  const isText = it.kind === 'text';
+  const longText = isText && String(it.content || '').length > READER_MIN_CHARS;
+  const primary = isText
+    ? null
+    : (names[0] ? baseName(names[0]) : (it.text_preview || KIND_LABEL[it.kind]));
   return (
-    <div className={`clip-row${it.pinned ? ' pinned' : ''}${isOpen ? ' expanded' : ''}`} data-id={it.id}>
-      <div className="clip-row-acts" onClick={(e) => e.stopPropagation()}>
+    <div className={`clip-card${it.pinned ? ' pinned' : ''}`} data-id={it.id}>
+      <div className="clip-acts" onClick={(e) => e.stopPropagation()}>
         <Tooltip title="复制到剪贴板">
           <Button size="small" type="text" icon={<SnippetsOutlined />} onClick={() => onCopy(it)} />
         </Tooltip>
@@ -72,51 +107,48 @@ function ClipRow({ it, expanded, onToggleExpand, onCopy, onPin, onDelete }) {
           </Tooltip>
         </Popconfirm>
       </div>
-      <div className="clip-row-main" onClick={() => onCopy(it)} title="点击复制">
-        {it.kind === 'image' ? (
-          <div className="clip-img-wrap" onClick={(e) => e.stopPropagation()}>
-            <Image
-              className="clip-img"
-              src={`/api/clipboard/image/${it.id}.png`}
-              alt="剪贴板图片"
-              preview={{ mask: <span className="clip-preview-mask">查看大图</span> }}
-            />
-          </div>
-        ) : it.kind === 'files' || it.kind === 'video' ? (
-          <div className="clip-files">
-            {it.file && (
-              <div className="clip-img-wrap" onClick={(e) => e.stopPropagation()}>
-                <Image
-                  className="clip-img"
-                  src={`/api/clipboard/image/${it.id}.png`}
-                  alt="图片预览"
-                  preview={{ mask: <span className="clip-preview-mask">查看大图</span> }}
-                />
-              </div>
-            )}
-            {fileNames(it).slice(0, 2).map((p, i) => (
-              <div className="clip-file" key={i}><code>{p}</code></div>
-            ))}
-            {fileNames(it).length > 2 && (
-              <div className="clip-file more">… 共 {fileNames(it).length} 个文件</div>
-            )}
-          </div>
+
+      {thumb ? (
+        <div className="clip-media" onClick={(e) => e.stopPropagation()}>
+          <Image
+            src={`/api/clipboard/image/${it.id}.png`}
+            alt={it.kind === 'image' ? '剪贴板图片' : '图片预览'}
+            preview={{ mask: <span className="clip-preview-mask">查看大图</span> }}
+          />
+        </div>
+      ) : !isText ? (
+        <div className="clip-media clip-ph">{kindIcon(it.kind)}</div>
+      ) : null}
+
+      <div className="clip-card-main" onClick={() => onCopy(it)} title="点击复制">
+        {isText ? (
+          <div className="clip-textzone">{it.content}</div>
         ) : (
-          <div className="clip-text">{it.content}</div>
+          <div className="clip-name" title={names.join('\n') || undefined}>
+            {primary}
+            {names.length > 1 && <em> 等 {names.length} 个文件</em>}
+          </div>
+        )}
+        {!isText && names.length > 0 && (
+          <div className="clip-sub" title={names.join('\n')}>
+            {names.length > 1 ? names.slice(0, 2).map(baseName).join('、') : dirName(names[0])}
+          </div>
         )}
       </div>
-      <div className="clip-row-meta">
-        <span className="clip-tag">{kindIcon} {label}</span>
-        {it.pinned && <span className="clip-tag pin">置顶</span>}
-        <span>{timeText(it.created_at)}</span>
-        {sizeText(it.size) && <span>· {sizeText(it.size)}</span>}
+
+      <div className="clip-meta">
+        <span className={`clip-dot clip-dot-${it.kind}`} aria-hidden="true" />
+        <span className="clip-meta-kind">{KIND_LABEL[it.kind] || it.kind}</span>
+        <span className="clip-meta-time">{timeText(it.created_at)}</span>
+        {sizeText(it.size) && <span className="clip-meta-size">{sizeText(it.size)}</span>}
+        {it.pinned && <span className="clip-pin">置顶</span>}
         {longText && (
           <button
             type="button"
-            className="clip-expand link-btn"
-            onClick={(e) => { e.stopPropagation(); onToggleExpand(it.id); }}
+            className="clip-read"
+            onClick={(e) => { e.stopPropagation(); onRead(it); }}
           >
-            {isOpen ? '收起' : '展开全文'}
+            全文
           </button>
         )}
       </div>
@@ -136,19 +168,10 @@ export default function ClipboardPage({ initialQ = '' }) {
   const [kind, setKind] = useState('');
   const [busy, setBusy] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [reader, setReader] = useState(null);
   const pageRef = useRef(1);
   const reqRef = useRef(0);
   const listRef = useRef(null);
-  const [expanded, setExpanded] = useState(() => new Set());
-
-  const toggleExpand = useCallback((id) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
 
   const debouncedQ = useRef(debounce((v) => setQ(v), 300)).current;
   useEffect(() => () => debouncedQ.cancel(), [debouncedQ]);
@@ -216,6 +239,31 @@ export default function ClipboardPage({ initialQ = '' }) {
   const hasMore = useMemo(() => (items?.length || 0) < total, [items, total]);
   useInfiniteScroll(listRef, { onLoadMore: loadMore, hasMore, loading: loadingMore });
 
+  /* 所有 useMemo 必须在提前 return 之前：首屏 items 为 null 时若少跑一个钩子，
+     数据到达后再次渲染就会触发 React #310（钩子数量不一致） */
+  const shown = useMemo(
+    () => (items || []).filter((it) => !kind || it.kind === kind),
+    [items, kind],
+  );
+
+  /* 置顶单独成组放最前，其余按天分组：剪贴板天然是时间流，分组比一堵平铺卡片好扫读 */
+  const sections = useMemo(() => {
+    const out = [];
+    const pinned = shown.filter((x) => x.pinned);
+    if (pinned.length) out.push({ key: 'pinned', label: '置顶', items: pinned });
+    let cur = null;
+    for (const it of shown) {
+      if (it.pinned) continue;
+      const label = dayLabel(it.created_at);
+      if (!cur || cur.label !== label) {
+        cur = { key: label, label, items: [] };
+        out.push(cur);
+      }
+      cur.items.push(it);
+    }
+    return out;
+  }, [shown]);
+
   const copyItem = async (it) => {
     try {
       const d = await api('POST', `/api/clipboard/${it.id}/copy`, {});
@@ -281,49 +329,33 @@ export default function ClipboardPage({ initialQ = '' }) {
   if (items === null && loadError) return <PageError onRetry={load} />;
   if (items === null) return <PageLoading minHeight={200} />;
 
-  const shown = items.filter((it) => !kind || it.kind === kind);
+  const pinnedCount = items.filter((it) => it.pinned).length;
+
+  const pills = [
+    { v: '', label: '全部', n: total },
+    { v: 'text', label: '文本', n: stats.text },
+    { v: 'image', label: '图片', n: stats.image },
+    { v: 'files', label: '文件', n: stats.files },
+    { v: 'video', label: '视频', n: stats.video },
+  ];
 
   return (
     <div className="page-screen clipboard-screen">
-      <header className="fit-none clip-head">
-        <div className="clip-head-top">
-          <div className="clip-head-title">
-            <span className="clip-head-ico"><SnippetsOutlined /></span>
-            <h1 className="page-title" style={{ margin: 0 }}>
-              剪贴板
-              <span className="sub">电脑上复制过的文字 / 图片 / 文件，点一下就能再复制</span>
-            </h1>
+      <header className="clip-head">
+        <div className="clip-head-title">
+          <span className="clip-head-ico"><SnippetsOutlined /></span>
+          <div className="clip-head-text">
+            <h1 className="page-title">剪贴板</h1>
+            <span className="clip-head-sub">
+              共 {total} 条{pinnedCount ? ` · 置顶 ${pinnedCount}` : ''}
+              <i>复制过的文字 / 图片 / 文件，点一下就能再复制</i>
+            </span>
           </div>
-          <FreshAt time={freshAt} />
-          <Button icon={<ReloadOutlined spin={busy} />} loading={busy} onClick={load}>
-            刷新
-          </Button>
-          <Button danger icon={<ClearOutlined />} onClick={clearAll}>
-            清空历史
-          </Button>
         </div>
-
-        <div className="clip-metrics" aria-label="剪贴板概览">
-          <div className="clip-metric">
-            <b>{total}</b>
-            <span>全部记录</span>
-          </div>
-          <div className="clip-metric">
-            <b>{stats.text}</b>
-            <span>文本</span>
-          </div>
-          <div className="clip-metric">
-            <b>{stats.image}</b>
-            <span>图片</span>
-          </div>
-          <div className="clip-metric">
-            <b>{stats.files}</b>
-            <span>文件</span>
-          </div>
-          <div className="clip-metric">
-            <b>{stats.video}</b>
-            <span>视频</span>
-          </div>
+        <div className="clip-head-acts">
+          <FreshAt time={freshAt} />
+          <Button icon={<ReloadOutlined spin={busy} />} loading={busy} onClick={load}>刷新</Button>
+          <Button type="text" danger icon={<ClearOutlined />} onClick={clearAll}>清空历史</Button>
         </div>
       </header>
 
@@ -336,17 +368,23 @@ export default function ClipboardPage({ initialQ = '' }) {
             value={qInput}
             onChange={(e) => setQInput(e.target.value)}
           />
-          <Segmented
-            value={kind || 'all'}
-            onChange={(v) => setKind(v === 'all' ? '' : v)}
-            options={[
-              { label: '全部', value: 'all' },
-              { label: '文本', value: 'text' },
-              { label: '图片', value: 'image' },
-              { label: '文件', value: 'files' },
-              { label: '视频', value: 'video' },
-            ]}
-          />
+          {/* 计数并进筛选：原来那排统计卡和筛选说的是同一件事，留一个就够 */}
+          <div className="clip-pills" role="tablist" aria-label="按类型筛选">
+            {pills.map((p) => (
+              <button
+                key={p.v || 'all'}
+                type="button"
+                role="tab"
+                aria-selected={kind === p.v}
+                className={`clip-pill${kind === p.v ? ' active' : ''}${!q && p.n === 0 && p.v ? ' zero' : ''}`}
+                onClick={() => setKind(p.v)}
+              >
+                {p.label}
+                {!q && <b>{p.n}</b>}
+              </button>
+            ))}
+          </div>
+          {q && <span className="clip-match">{total} 条匹配</span>}
         </div>
 
         <div className="clip-list" ref={listRef}>
@@ -358,16 +396,24 @@ export default function ClipboardPage({ initialQ = '' }) {
                 ? '没有匹配的记录'
                 : '还没有记录。复制任意文字、图片或文件，就会自动出现在这里（桌面模式）。'}
             />
-          ) : shown.map((it) => (
-            <ClipRow
-              key={it.id}
-              it={it}
-              expanded={expanded}
-              onToggleExpand={toggleExpand}
-              onCopy={copyItem}
-              onPin={pinItem}
-              onDelete={deleteItem}
-            />
+          ) : sections.map((sec) => (
+            <React.Fragment key={sec.key}>
+              <div className="clip-day">
+                <span className="clip-day-label">{sec.label}</span>
+                <span className="clip-day-count">{sec.items.length}</span>
+                <span className="clip-day-line" aria-hidden="true" />
+              </div>
+              {sec.items.map((it) => (
+                <ClipCard
+                  key={it.id}
+                  it={it}
+                  onCopy={copyItem}
+                  onPin={pinItem}
+                  onDelete={deleteItem}
+                  onRead={setReader}
+                />
+              ))}
+            </React.Fragment>
           ))}
           {hasMore && !loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">下拉加载更多…</span></div>}
           {loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">加载中…</span></div>}
@@ -377,6 +423,21 @@ export default function ClipboardPage({ initialQ = '' }) {
         </div>
         <BackToTop containerRef={listRef} />
       </div>
+
+      <Modal
+        open={!!reader}
+        title={reader ? `${KIND_LABEL[reader.kind] || '文本'} · ${timeText(reader.created_at)}` : ''}
+        width={680}
+        onCancel={() => setReader(null)}
+        footer={[
+          <Button key="close" onClick={() => setReader(null)}>关闭</Button>,
+          <Button key="copy" type="primary" icon={<CopyOutlined />} onClick={() => copyItem(reader)}>
+            复制
+          </Button>,
+        ]}
+      >
+        <pre className="clip-reader">{reader?.content}</pre>
+      </Modal>
     </div>
   );
 }

@@ -78,7 +78,8 @@ class Scheduler:
     REPORT_CHECK_EVERY = 60    # 报告自动生成时刻检查周期（秒）
     TODO_CHECK_EVERY = 30      # 待办到期提醒检查周期（秒）
     DEVLOG_CHECK_EVERY = 30    # 开发日志提醒时刻检查周期（秒）
-    SYNC_CHECK_EVERY = 30      # 云同步检查周期（秒）；自动推快照另有 ≥5 分钟节流
+    SYNC_CHECK_EVERY = 30      # 云同步收尾检查周期（秒）：补标 missing 小图、跑下载队列；
+                               # 推/拉快照本身仍由用户在设置页手动触发
     BACKUP_CHECK_EVERY = 3600  # 每周全库备份的检查周期（小时级任务每小时看一眼）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
@@ -370,18 +371,40 @@ class Scheduler:
                 key = (kind, period, today)
                 if key in self._report_fired:
                     continue
-                if self.storage.get_report(kind, period):
-                    self._report_fired.add(key)  # 已存在（手动生成过）不再重复生成
-                    continue
-                self._report_fired.add(key)
-                res = reports.generate(self.storage, kind, period)
                 what = "日报" if kind == "daily" else "周报"
-                log.info("已自动生成%s（%s，%s）", what, period,
-                         "LLM" if res["source"] == "llm" else "模板")
-                if cfg.get("email_enabled"):
+                if self.storage.get_report(kind, period):
+                    # 已存在（多半是白天手动生成过）就不再覆盖正文，但到点仍要按设置发信，
+                    # 否则"自动生成并发送"在手动生成过的日子里会静默不发这封信
+                    log.info("%s已存在，跳过生成只发信（%s）", what, period)
+                else:
+                    res = reports.generate(self.storage, kind, period)
+                    log.info("已自动生成%s（%s，%s）", what, period,
+                             "LLM" if res["source"] == "llm" else "模板")
+                self._report_fired.add(key)
+                if cfg.get("email_enabled") and not self._mail_already_sent(kind, period):
                     self._send_report_email(kind, period)
+                    self._mark_mail_sent(kind, period)
         except Exception:
             log.exception("自动生成报告失败")
+
+    def _mail_key(self, kind: str, period: str) -> str:
+        return f"{kind}:{period}"
+
+    def _mail_flags(self) -> dict:
+        flags = self.storage.get_setting("report_mail_fired", {})
+        return flags if isinstance(flags, dict) else {}
+
+    def _mail_already_sent(self, kind: str, period: str) -> bool:
+        """发信去重写进设置：进程重启（自动升级、换数据目录）不该重寄同一封信。"""
+        return bool(self._mail_flags().get(self._mail_key(kind, period)))
+
+    def _mark_mail_sent(self, kind: str, period: str):
+        flags = self._mail_flags()
+        flags[self._mail_key(kind, period)] = now_ms()
+        # 只留最近 20 条，防这个键无限膨胀
+        self.storage.set_setting(
+            "report_mail_fired",
+            dict(sorted(flags.items(), key=lambda kv: kv[1])[-20:]))
 
     def _send_report_email(self, kind: str, period: str):
         try:

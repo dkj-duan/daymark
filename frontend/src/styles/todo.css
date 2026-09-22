@@ -1,19 +1,6 @@
 /* 日迹 · 待办：待办页、主页待办卡、勾选反馈动画、响应式兜底 */
 
 /* ---------- 待办事项 ---------- */
-.clip-metrics.todo-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-button.clip-metric {
-  cursor: pointer;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
-}
-button.clip-metric:hover { border-color: var(--primary); }
-button.clip-metric.on {
-  border-color: var(--primary);
-  box-shadow: inset 0 0 0 1px var(--primary);
-}
 .todo-metric b.overdue-num { color: var(--red); }
 
 .todo-list { min-height: 120px; }
@@ -26,6 +13,8 @@ button.clip-metric.on {
   transition: background 0.15s var(--ease);
 }
 .todo-row:hover { background: var(--hover); }
+/* 无限滚动会让列表一直变长：视口外的行跳过渲染，滚到近处才画 */
+.todo-row { content-visibility: auto; contain-intrinsic-size: auto 60px; }
 .todo-row:last-child { border-bottom: none; }
 .todo-row.pinned { background: var(--soft); }
 .todo-row.pinned:hover { background: var(--hover); }
@@ -183,7 +172,6 @@ button.clip-metric.on {
 html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 
 @media (max-width: 720px) {
-  .clip-metrics.todo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .todo-row-acts { opacity: 1; flex-direction: row; }
 }
 

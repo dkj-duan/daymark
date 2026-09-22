@@ -77,6 +77,50 @@ class NoteStorageTest(unittest.TestCase):
         self.assertEqual(restored["title"], "v24")
         self.assertEqual(restored["rev"], 2)   # 恢复是一次新的本机写
 
+    def test_delete_note_releases_refs_and_purge_frees_disk(self):
+        """删笔记要递减附件 refs；设置页的"清理未引用附件"要能把本机字节放掉。"""
+        n = self.s.add_note(title="带图")
+        data = b"PNGDATA" * 10
+        blob, _ = notes_mod.ingest_bytes(self.s, data, "a.png")
+        self.s.add_attachment(n["uid"], blob["sha256"], kind="image")
+        self.assertEqual(self.s.get_blob(blob["sha256"])["refs"], 1)
+        path = notes_mod.blob_abspath(self.s, self.s.get_blob(blob["sha256"]))
+        self.assertTrue(os.path.isfile(path))
+
+        self.s.delete_note(n["uid"])
+        self.assertEqual(self.s.get_blob(blob["sha256"])["refs"], 0, "删笔记必须递减 refs")
+        self.assertEqual(self.s.note_attachments(n["uid"]), [], "附件跟着笔记进墓碑")
+        self.assertEqual(notes_mod.orphan_stats(self.s),
+                         {"count": 1, "bytes": len(data)})
+
+        r = notes_mod.purge_orphans(self.s)
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(r["bytes"], len(data))
+        self.assertIsNone(self.s.get_blob(blob["sha256"]), "清完不该留孤儿行")
+        self.assertFalse(os.path.isfile(path), "本机字节要真的删掉")
+        self.assertEqual(notes_mod.orphan_stats(self.s), {"count": 0, "bytes": 0})
+
+    def test_purge_keeps_referenced_and_survives_resync(self):
+        """还在用的附件一个字节都不能动；同名内容从别的设备同步回来要能重建行。"""
+        keep = self.s.add_note(title="还在用")
+        kb, _ = notes_mod.ingest_bytes(self.s, b"keep-me", "k.png")
+        self.s.add_attachment(keep["uid"], kb["sha256"])
+        gone = self.s.add_note(title="要删")
+        gb, _ = notes_mod.ingest_bytes(self.s, b"gone-gone", "g.png")
+        self.s.add_attachment(gone["uid"], gb["sha256"])
+        self.s.delete_note(gone["uid"])
+
+        r = notes_mod.purge_orphans(self.s)
+        self.assertEqual(r["count"], 1)
+        self.assertIsNotNone(self.s.get_blob(kb["sha256"]), "被引用的附件不能删")
+        self.assertTrue(os.path.isfile(notes_mod.blob_abspath(self.s, self.s.get_blob(kb["sha256"]))))
+
+        # 云端又同步回这篇附件：ensure_blob 重新建行，字节按 sha 路径重新落
+        self.s.ensure_blob(gb["sha256"], size=len(b"gone-gone"), ext=".png",
+                           rel_path=notes_mod.blob_rel_path(gb["sha256"], ".png"))
+        self.s.add_attachment(keep["uid"], gb["sha256"])
+        self.assertEqual(self.s.get_blob(gb["sha256"])["refs"], 1)
+
     def test_attachment_refs_and_unique(self):
         n = self.s.add_note(title="n")
         data = b"same"
@@ -115,6 +159,22 @@ class NoteApiTest(unittest.TestCase):
 
     def call(self, method, path, body=None, query=None):
         return self.api.handle(method, path, query or {}, body or {})
+
+    def test_restore_revision_requires_matching_uid(self):
+        """恢复版本只认自己笔记的历史：路径里的 uid 与 rev 所属不符要 404。"""
+        _, a = self.call("POST", "/api/notes", {"title": "A", "body": "a0"})
+        _, b = self.call("POST", "/api/notes", {"title": "B", "body": "b0"})
+        uid_a, uid_b = a["note"]["uid"], b["note"]["uid"]
+        rev_id = self.storage.add_note_revision(
+            {"uid": uid_a, "title": "A", "body": "a1"}, reason="conflict")
+
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", f"/api/notes/{uid_b}/revisions/{rev_id}/restore")
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(self.call("GET", f"/api/notes/{uid_b}")[1]["note"]["body"], "b0")
+
+        _, d = self.call("POST", f"/api/notes/{uid_a}/revisions/{rev_id}/restore")
+        self.assertEqual(d["note"]["body"], "a1")
 
     def test_note_crud_flow(self):
         _, d = self.call("POST", "/api/notes", {"title": "会议", "body": "要点",

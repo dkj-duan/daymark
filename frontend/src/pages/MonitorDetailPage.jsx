@@ -118,11 +118,15 @@ export default function MonitorDetailPage({ monitorId, go }) {
     hb?.points ?? [],
   );
 
+  const recheckTimer = useRef(null);
+  useEffect(() => () => clearTimeout(recheckTimer.current), []);
+
   const forceCheck = useCallback(async () => {
     try {
       await api('POST', `/api/monitors/${monitorId}/check`);
       message.success('已发起检查，稍候看结果');
-      setTimeout(load, 1200);
+      // 不记句柄的话：1.2s 内切到别的监控页，这个旧 load 会把上一个监控的数据盖进来
+      recheckTimer.current = setTimeout(load, 1200);
     } catch (e) { message.error(e.message); }
   }, [monitorId, message, load]);
 

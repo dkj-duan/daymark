@@ -360,14 +360,6 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
 .todo-row:nth-child(5) { animation-delay: .15s; }
 .todo-row:nth-child(n+6) { animation-delay: .18s; }
 
-/* ---------- 剪贴板列表行（效率工具：不做入场动画） ---------- */
-.clip-row {
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
-}
-.clip-row:hover {
-  box-shadow: var(--shadow-1);
-}
-
 /* ---------- 端口行 ---------- */
 .ports-row-btn {
   animation: fadeUp .24s var(--ease) both;
@@ -423,7 +415,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
     scroll-behavior: auto !important;
   }
   .hero .sun, .hero .mountains, .dot.degraded, .dot.down,
-  .hotkey-dot, .todo-check-btn.checked, .clip-row.copied {
+  .hotkey-dot, .todo-check-btn.checked {
     animation: none !important;
   }
 }

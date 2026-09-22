@@ -108,5 +108,44 @@ class DesktopPopupManagerTest(unittest.TestCase):
         self.assertTrue(m.notify("标题", "正文", ""))
 
 
+    def test_stack_layout_closes_gap_after_middle_closes(self):
+        """关掉中间那张，下面的必须立刻补位——不能屏幕上留个空洞。"""
+        from vigil.desktop_popup import GAP, MARGIN, stack_layout
+
+        work = (1920, 0)
+        plan = [("a", 400, 120, work), ("b", 400, 120, work), ("c", 400, 120, work)]
+        ys = {i: y for i, _, y, _, _ in stack_layout(plan)}
+        self.assertEqual(ys["a"], MARGIN)
+        self.assertEqual(ys["b"], MARGIN + 120 + GAP)
+        self.assertEqual(ys["c"], MARGIN + 2 * (120 + GAP))
+        self.assertEqual(stack_layout(plan)[0][1], 1920 - 400 - MARGIN)
+
+        after = {i: y for i, _, y, _, _ in stack_layout(plan[1:])}
+        self.assertEqual(after["b"], MARGIN)
+        self.assertEqual(after["c"], MARGIN + 120 + GAP)
+
+    def test_stack_layout_skips_unmeasured_and_groups_by_monitor(self):
+        from vigil.desktop_popup import GAP, MARGIN, stack_layout
+
+        w1, w2 = (1920, 0), (1280, 100)
+        out = stack_layout([("a", 400, 90, w1), ("b", 0, 0, w1), ("c", 400, 60, w2)])
+        placed = {i: (x, y) for i, x, y, _, _ in out}
+        self.assertNotIn("b", placed, "还没量好尺寸的先跳过，别按默认高度占位")
+        self.assertEqual(placed["a"], (1920 - 400 - MARGIN, MARGIN))
+        self.assertEqual(placed["c"], (1280 - 400 - MARGIN, 100 + MARGIN),
+                         "另一块显示器的工作区要独立起算")
+
+    def test_close_relayouts_remaining(self):
+        from vigil.desktop_popup import DesktopPopupManager
+
+        m = DesktopPopupManager("http://127.0.0.1:1", {}, focus_main=None)
+        m._popups = [{"id": "notify-1", "win": None, "link": "", "timer": None}]
+        moved = []
+        m._relayout = lambda: moved.append("relayout")
+        m.close("notify-1")
+        self.assertEqual(moved, ["relayout"])
+        self.assertEqual(m._popups, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -56,6 +56,14 @@ class DevlogBase(unittest.TestCase):
 
 
 class StorageTest(DevlogBase):
+    def test_list_excerpt_strips_markdown(self):
+        """列表摘要与笔记卡片同口径：不该把 # / | 这类记号漏到卡片上。"""
+        self.st.save_devlog(self.today, title="周一", content="# 上线\n- 打通同步\n")
+        row = self.st.list_devlogs()[0]
+        self.assertIn("上线", row["excerpt"])
+        self.assertNotIn("#", row["excerpt"])
+        self.assertNotIn("- ", row["excerpt"])
+
     def test_upsert_keeps_untouched_fields(self):
         first = self.st.save_devlog(self.today, title="周一", content="正文一二三", source="auto")
         self.assertEqual(first["word_count"], 5)

@@ -173,6 +173,41 @@ class StorageReportsTest(unittest.TestCase):
         self.assertEqual(len(self.st.list_reports()), 2)
 
 
+    def test_weekly_template_from_settings_is_used(self):
+        """设置页保存的周报模板必须真正生效：调用方没人传 template 时也要读到设置。"""
+        anchor = datetime.date.today()
+        monday = anchor - datetime.timedelta(days=anchor.weekday())
+        self.st.set_setting("report", {"weekly_template": "自定义抬头\n{{days}}\n自定义结尾"})
+        md = reports.build_weekly(self.st, monday)
+        self.assertIn("自定义抬头", md)
+        self.assertIn("自定义结尾", md)
+        self.assertNotIn("工作周报", md, "有自定义模板时不该回落内置模板")
+
+        # 显式传参优先于设置
+        md2 = reports.build_weekly(self.st, monday, template="传参优先 {{range}}")
+        self.assertIn("传参优先", md2)
+        self.assertNotIn("自定义抬头", md2)
+
+        # 模板清空 → 回落内置
+        self.st.set_setting("report", {"weekly_template": "   "})
+        self.assertIn("工作周报", reports.build_weekly(self.st, monday))
+
+        # 走 generate 的自动链路同样生效（调度器就是这么调的）
+        self.st.set_setting("report", {"weekly_template": "生成链路 {{range}}",
+                                       "llm": {"enabled": False}})
+        self.assertIn("生成链路", reports.generate(self.st, "weekly", monday.isoformat())["md"])
+
+    def test_search_treats_like_wildcards_literally(self):
+        """搜 "100%" 要按字面匹配：LIKE 的通配符不转义会连带命中无关条目。"""
+        day = datetime.date.today().isoformat()
+        self.st.add_report_entry(day=day, content="完成度 100% 上线")
+        self.st.add_report_entry(day=day, content="完成度 未知 上线")
+        hits = self.st.report_entries(start_day=day, end_day=day, q="100%")
+        self.assertEqual(len(hits), 1)
+        self.assertIn("100%", hits[0]["content"])
+        self.assertEqual(len(self.st.report_entries(start_day=day, end_day=day, q="a_b")), 0)
+
+
 class GitSyncTest(unittest.TestCase):
     def setUp(self):
         self.st = Storage(":memory:")

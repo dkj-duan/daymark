@@ -6,6 +6,7 @@
 - 线程安全：单连接 + 可重入锁串行化所有访问（本工具读写频率很低，足够）。
 """
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -242,19 +243,26 @@ def parse_author_filter(value) -> list:
     return s.split(",") if s else []
 
 
+def _like_token(tok: str) -> str:
+    """把搜索词里的 LIKE 通配符转义掉：搜 "100%" / "a_b" 要按字面匹配，
+    否则会命中一堆不相关的条目，前端按原词高亮还什么都标不出来。"""
+    return tok.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def like_all(cols: tuple, q: str) -> tuple:
     """多关键词模糊匹配的 SQL 片段：按空格拆词，词之间 AND、词内命中任意列即可。
 
     这样 "日志 搜索" 能命中「开发日志的搜索功能」，比整串 %q% 更符合
     随手输两三个词的搜法；SQLite 的 LIKE 对 ASCII 大小写不敏感，中文按字匹配。
-    返回 ("(a LIKE ? OR b LIKE ?) AND (...)", [参数...])，无关键词时返回 ("", [])。
+    返回 ("(a LIKE ? ESCAPE '\\' OR b LIKE ? ESCAPE '\\') AND (...)", [参数...])，
+    无关键词时返回 ("", [])。
     """
     tokens = [t for t in str(q or "").split() if t]
     if not tokens:
         return "", []
-    one = "(" + " OR ".join(f"{c} LIKE ?" for c in cols) + ")"
+    one = "(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in cols) + ")"
     conds = " AND ".join([one] * len(tokens))
-    args = [f"%{t}%" for t in tokens for _ in cols]
+    args = [f"%{_like_token(t)}%" for t in tokens for _ in cols]
     return conds, args
 
 
@@ -309,6 +317,42 @@ class Storage:
                 self._db.execute(f"ALTER TABLE report_entries ADD COLUMN {col} {ddl}")
             except sqlite3.OperationalError:
                 pass  # 列已存在
+        self._backfill_clipboard_image_kind()
+
+    def _backfill_clipboard_image_kind(self):
+        """一次性：把旧规则写成 files 的纯图片条目重分类为 image，并重算 hash。
+
+        分类规则改成"图片文件不论大小都算 image"后，老行若不回填，筛选/计数
+        会一直按旧分类显示；hash 里带 kind，不一起重算的话同内容再复制一次
+        会去重失败、插出重复条目。用设置标记保证只跑一遍。
+        """
+        if self.get_setting("clipboard_kind_v2"):
+            return
+        from .clipboard import classify_files, content_hash
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT id, kind, content FROM clipboard_items WHERE kind = 'files'").fetchall()
+                for r in rows:
+                    try:
+                        paths = json.loads(r["content"] or "[]")
+                    except ValueError:
+                        continue
+                    if not isinstance(paths, list) or not paths:
+                        continue
+                    kind = classify_files(paths)
+                    if kind == r["kind"]:
+                        continue
+                    norm = json.dumps(paths, ensure_ascii=False)
+                    self._db.execute(
+                        "UPDATE clipboard_items SET kind = ?, hash = ? WHERE id = ?",
+                        (kind, content_hash(kind, norm.lower()), r["id"]))
+                self.set_setting("clipboard_kind_v2", True)
+                self._db.commit()
+        except Exception:
+            # 回填只是展示口径修正，任何意外都不能把启动拖垮；下次启动还会再试
+            logging.getLogger("vigil.storage").exception(
+                "剪贴板图片分类回填失败，跳过（不影响启动）")
 
     def close(self):
         with self._lock:
@@ -877,7 +921,7 @@ class Storage:
                      limit: int = 60, offset: int = 0):
         """日志列表（不含正文，只给摘要），按日期降序。"""
         sql = ("SELECT id, day, title, source, word_count, created_at, updated_at,"
-               " substr(content, 1, 160) AS excerpt FROM devlogs WHERE 1=1")
+               " substr(content, 1, 400) AS excerpt FROM devlogs WHERE 1=1")
         args = []
         if start_day is not None:
             sql += " AND day >= ?"
@@ -895,7 +939,13 @@ class Storage:
         args += [limit, offset]
         with self._lock:
             rows = self._db.execute(sql, args).fetchall()
-        return [dict(r) for r in rows]
+        from .notes import md_excerpt   # 与笔记卡片同口径：摘要里不带 # / | 等记号
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["excerpt"] = md_excerpt(d.get("excerpt") or "", 160)
+            out.append(d)
+        return out
 
     def devlog_month_days(self, month: str) -> list:
         """某月（YYYY-MM）写过内容的日期与字数，供月历打点。"""
@@ -1675,6 +1725,18 @@ class Storage:
                 "UPDATE notes SET deleted_at = ?, rev = rev + 1, rev_at = ?, "
                 "updated_at = ?, device_id = ? WHERE uid = ?",
                 (t, rev_at, t, self.sync_device_id(), uid))
+            # 附件跟着笔记一起走：不递减 refs 的话这些字节永远被当作还在用，回收不掉
+            atts = self._db.execute(
+                "SELECT sha256 FROM attachments "
+                "WHERE note_uid = ? AND deleted_at IS NULL", (uid,)).fetchall()
+            if atts:
+                att_rev = self._hlc_next()
+                self._db.execute(
+                    "UPDATE attachments SET deleted_at = ?, rev_at = ?, device_id = ? "
+                    "WHERE note_uid = ? AND deleted_at IS NULL",
+                    (t, att_rev, self.sync_device_id(), uid))
+                for a in atts:
+                    self._blob_ref(a["sha256"], -1)
             self._db.commit()
         return self.get_note(uid)
 
@@ -1856,8 +1918,8 @@ class Storage:
             self._db.commit()
 
     def pending_download_blobs(self, limit: int = 10) -> list:
-        """自动补拉队列：pending（图片小文件）+ 到了退避时间的 error（与上传队列
-        同一套自动重试语义）；missing 要用户点了才进 requested。"""
+        """自动补拉队列：pending（图片小文件，也包含用户点了「拉取」的大图/视频）
+        + 到了退避时间的 error（与上传队列同一套自动重试语义）。"""
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM blobs WHERE (download_state = 'pending' "
@@ -1866,6 +1928,9 @@ class Storage:
         return [dict(r) for r in rows]
 
     def requested_download_blobs(self, limit: int = 10) -> list:
+        """历史遗留状态：8556c9b 之前用户点「拉取」写的是 requested，现在的
+        request_blob_download 只置 pending。老库里可能还留着 requested 行，
+        这个查询得继续跟着下载队列跑，别当死代码删。"""
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM blobs WHERE download_state = 'requested' "
@@ -1901,6 +1966,23 @@ class Storage:
         return {"to_upload": r1["n"], "to_upload_bytes": r1["b"],
                 "to_download": r2["n"], "to_download_bytes": r2["b"],
                 "remote_ok": r3["n"], "total": r4["n"]}
+
+    def unreferenced_blobs(self) -> list:
+        """refs 归零的 blob：附件或笔记删掉后留下的、还占着本机磁盘的孤儿。"""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT sha256, size, rel_path FROM blobs "
+                "WHERE refs <= 0 AND rel_path <> '' ORDER BY size DESC").fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_blobs(self, shas: list) -> int:
+        if not shas:
+            return 0
+        with self._lock:
+            self._db.executemany("DELETE FROM blobs WHERE sha256 = ?",
+                                 [(s,) for s in shas])
+            self._db.commit()
+        return len(shas)
 
     def note_attachments(self, uid: str, include_deleted: bool = False) -> list:
         """附件列表，联 blob 带上大小与上传/下载状态（前端卡片状态机用）。"""

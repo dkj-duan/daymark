@@ -142,6 +142,7 @@ export default function TodoQuick() {
   const [remind, setRemind] = useState(true);
   const [showOpts, setShowOpts] = useState(true);
   const inputRef = useRef(null);
+  const listRef = useRef(null);
 
   const load = useCallback(async () => {
     try {
@@ -153,6 +154,17 @@ export default function TodoQuick() {
   }, [message]);
 
   useEffect(() => { load(); }, [load]);
+
+  // 窗口关闭改成隐藏复用：组件不再重新挂载，呼出时要自己复位
+  useEffect(() => {
+    const onReshow = () => {
+      setTitle('');                                    // 与销毁重建一致：上次没发的草稿不留
+      if (listRef.current) listRef.current.scrollTop = 0;
+      load();                                          // 勾掉/新加的待办要立刻看见
+    };
+    window.addEventListener('vigil-reshow', onReshow);
+    return () => window.removeEventListener('vigil-reshow', onReshow);
+  }, [load]);
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 60000);
     return () => clearInterval(t);
@@ -160,11 +172,14 @@ export default function TodoQuick() {
 
   useEffect(() => {
     const focus = () => inputRef.current?.focus?.();
-    window.addEventListener('pywebviewready', () => setTimeout(focus, 50));
+    const onReady = () => setTimeout(focus, 50);
+    window.addEventListener('pywebviewready', onReady);
+    // 窗口被呼出抢到前台时（OS 焦点就绪晚于首次聚焦）重新聚焦搜索框
     const onFocus = () => setTimeout(focus, 30);
     window.addEventListener('focus', onFocus);
     const t = setTimeout(focus, 200);
     return () => {
+      window.removeEventListener('pywebviewready', onReady);
       window.removeEventListener('focus', onFocus);
       clearTimeout(t);
     };
@@ -310,7 +325,7 @@ export default function TodoQuick() {
         </div>
       </div>
 
-      <main className="tqw-list">
+      <main className="tqw-list" ref={listRef}>
         {data === null ? (
           <Spin style={{ display: 'block', margin: '48px auto' }} size="small" />
         ) : todayCount === 0 && data.upcoming.length === 0 ? (

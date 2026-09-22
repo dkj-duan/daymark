@@ -26,6 +26,27 @@ MAX_STACK = 4         # 同时最多几张卡片
 AUTO_CLOSE_SECS = 10.0
 
 
+def stack_layout(plan: list, margin: int = MARGIN, gap: int = GAP) -> list:
+    """把 [(id, 宽, 高, (工作区右, 工作区上))] 按顺序排成各自右上角的一列。
+
+    纯函数，便于单测。整列重算而不是只摆新来的那张，才能保证关闭/淘汰后
+    下面的卡片立刻补位；尺寸还没量出来（渲染中）的条目直接跳过，它自己
+    量完会再触发一次重排。跨屏时按各自工作区分组堆叠。
+    返回 [(id, x, y, 宽, 高)]。
+    """
+    used: dict = {}
+    out = []
+    for popup_id, w, h, work in plan:
+        if not w or not h or not work:
+            continue
+        right, top = work
+        offset = used.get(work, 0)
+        used[work] = offset + h + gap
+        out.append((popup_id, int(right - w - margin), int(top + margin + offset),
+                    int(w), int(h)))
+    return out
+
+
 class NotifyPopupApi:
     """每张弹窗窗口各自的 js_api：前端点击/关闭时经 window.pywebview.api 调到这里。"""
 
@@ -63,6 +84,11 @@ class DesktopPopupManager:
     def close(self, popup_id):
         with self._lock:
             self._close_locked(popup_id)
+        self._relayout()   # 下面那张立刻补上来，别在屏幕上留空洞
+
+    def _find(self, popup_id):
+        """不加锁的查找，供已持锁或需要避免重入的地方使用（_lock 非可重入）。"""
+        return next((e for e in self._popups if e["id"] == popup_id), None)
 
     def activate(self, popup_id):
         """点击卡片：关掉自己，唤回主面板并跳到对应页面。"""
@@ -128,25 +154,33 @@ class DesktopPopupManager:
             return ""
 
     def _content_metrics(self, win, timeout_secs=4.0):
-        """等 antd 卡片渲染完，量卡片高度与 devicePixelRatio。量不到返回 (None, 1)。"""
+        """等 antd 卡片渲染完，量卡片的高/宽与 devicePixelRatio。量不到返回 (None, 1, None)。
+
+        宽度也要量：窗口尺寸必须贴着卡片走，卡片比窗口窄就会露出窗底白边
+        （前端已用内联样式强制铺满，这里是第二道保险）。
+        """
         import time as _time
         deadline = _time.time() + timeout_secs
         while _time.time() < deadline:
             if not [e for e in self._popups if e.get("win") is win]:
-                return None, 1  # 窗口已被关掉
+                return None, 1, None  # 窗口已被关掉
             try:
                 raw = win.evaluate_js(
                     "(function(){var n=document.querySelector('.ant-notification-notice');"
-                    "return n ? Math.ceil(n.getBoundingClientRect().height)"
-                    " + '|' + window.devicePixelRatio : '';})()")
-                if raw and "|" in str(raw):
-                    h, dpr = str(raw).split("|", 1)
+                    "if(!n)return '';"
+                    "var r=n.getBoundingClientRect();"
+                    "return Math.ceil(r.height) + '|' + window.devicePixelRatio"
+                    " + '|' + Math.ceil(r.width);})()")
+                if raw and str(raw).count("|") == 2:
+                    h, dpr, w = str(raw).split("|")
                     if h.isdigit() and int(h) > 0:
-                        return int(h) + 2, float(dpr or 1)  # +2：边框余量
+                        # +2：边框余量
+                        return (int(h) + 2, float(dpr or 1),
+                                int(w) + 2 if w.isdigit() and int(w) > 0 else None)
             except Exception:
                 pass
             _time.sleep(0.1)
-        return None, 1
+        return None, 1, None
 
     def _place(self, popup_id):
         """等句柄就绪后把窗口摆到鼠标所在显示器工作区右上角（Win32，不抢焦点）。
@@ -189,7 +223,7 @@ class DesktopPopupManager:
             # 等卡片渲染完，把窗口精确缩到卡片高度：固定高度会在卡片下方留
             # 一大块空白；pywebview 的 resize() 对无边框窗口会多加标题栏高度，
             # 所以这里直接用 SetWindowPos 设物理像素（高 × devicePixelRatio）
-            height_css, dpr = self._content_metrics(win)
+            height_css, dpr, width_css = self._content_metrics(win)
             if self._entry(popup_id) is None:
                 return
             rect = RECT()
@@ -202,16 +236,19 @@ class DesktopPopupManager:
             mi.cbSize = ctypes.sizeof(MONITORINFO)
             if not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
                 return
-            index = self._index_of(popup_id)
-            if index < 0:
+            if self._entry(popup_id) is None:
                 return
-            w = int(POPUP_WIDTH * dpr)
+            # 宽也贴卡片：卡片铺满时量到的就是视口宽（不变），万一没铺满也不会露白边
+            w = int((width_css or POPUP_WIDTH) * dpr)
             h = int(height_css * dpr) if height_css else rect.bottom - rect.top
-            x = mi.rcWork.right - w - MARGIN
-            y = mi.rcWork.top + MARGIN + index * (h + GAP)
-            # 趁窗口还藏着先摆好位 + 设尺寸 + 压 TOPMOST（NOACTIVATE，不碰可见性）
-            u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, w, h,
-                             0x0010)  # NOACTIVATE
+            with self._lock:
+                e = self._find(popup_id)
+                if e is None:
+                    return
+                e["w"], e["h"] = w, h
+                e["work"] = (mi.rcWork.right, mi.rcWork.top)
+            # 趁窗口还藏着把整列重排（含这张）：位置/尺寸都定好，show() 时才不闪跳
+            self._relayout()
             if self._entry(popup_id) is None:
                 return  # 摆位期间被关掉
             fg = u32.GetForegroundWindow()
@@ -237,18 +274,33 @@ class DesktopPopupManager:
 
     def _entry(self, popup_id):
         with self._lock:
-            return next((e for e in self._popups if e["id"] == popup_id), None)
+            return self._find(popup_id)
+
+    def _relayout(self):
+        """按当前顺序把整列卡片重排到工作区右上角。
+
+        新卡片插入、旧卡片关闭都要重跑：每张只在自己那一次摆位的话，
+        关掉中间那张会在屏幕上留一个空洞，淘汰最旧那张则整列错位重叠。
+        """
+        import ctypes
+
+        from .desktop import window_hwnd
+        u32 = ctypes.windll.user32
+        with self._lock:
+            plan = [(e["id"], e.get("w"), e.get("h"), e.get("work")) for e in self._popups]
+        for popup_id, x, y, w, h in stack_layout(plan):
+            win = self._win_of(popup_id)
+            if win is None:
+                continue
+            raw = window_hwnd(win)
+            if not raw:
+                continue
+            # NOACTIVATE：重排绝不抢焦点；HWND_TOPMOST 保持压过全屏程序
+            u32.SetWindowPos(ctypes.c_void_p(raw), ctypes.c_void_p(-1), x, y, w, h, 0x0010)
 
     def _win_of(self, popup_id):
         entry = self._entry(popup_id)
         return entry["win"] if entry else None
-
-    def _index_of(self, popup_id):
-        with self._lock:
-            for i, e in enumerate(self._popups):
-                if e["id"] == popup_id:
-                    return i
-            return -1
 
     def _close_locked(self, popup_id):
         entry = next((e for e in self._popups if e["id"] == popup_id), None)

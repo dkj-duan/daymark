@@ -286,7 +286,8 @@ def build_daily(storage, day: str) -> str:
 
 
 def build_weekly(storage, start: datetime.date, template: str = None) -> str:
-    """start 为周一。支持模板占位符：{{range}} {{overview}} {{days}} {{monitor}}。"""
+    """start 为周一。支持模板占位符：{{range}} {{overview}} {{days}} {{monitor}}。
+    template 为空时回落到设置里保存的 weekly_template，再回落到内置模板。"""
     end = start + datetime.timedelta(days=6)
     s_day, e_day = day_str(start), day_str(end)
     entries = storage.report_entries(start_day=s_day, end_day=e_day)
@@ -324,7 +325,9 @@ def build_weekly(storage, start: datetime.date, template: str = None) -> str:
         days_md = (days_md + "\n\n" + todo_sec.strip()).strip()
     mon = _monitor_section(storage, s_day, e_day)
 
-    tpl = template if template and template.strip() else DEFAULT_WEEKLY_TEMPLATE
+    tpl = (template or "").strip() or str(
+        report_settings(storage).get("weekly_template") or "").strip() \
+        or DEFAULT_WEEKLY_TEMPLATE
     out = (tpl
            .replace("{{range}}", f"{s_day} ~ {e_day}")
            .replace("{{overview}}", overview)

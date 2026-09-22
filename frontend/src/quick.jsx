@@ -5,11 +5,14 @@ import zhCN from 'antd/locale/zh_CN';
 import 'antd/dist/reset.css';
 import './quick.css';
 import QuickNote from './QuickNote.jsx';
-import { getStoredTheme } from './util.js';
+import { getStoredTheme, applyTheme } from './util.js';
 
 document.title = '日迹 · 速记';
 
+// 不设 html[data-theme] 的话 quick.css 里那套变量永远停在浅色，
+// 暗色下就成了"antd 组件黑底 + 小窗白底"的花脸
 const mode = getStoredTheme();
+applyTheme(mode);
 const isDark = mode === 'dark';
 
 createRoot(document.getElementById('root')).render(
