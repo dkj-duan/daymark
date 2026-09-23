@@ -78,6 +78,7 @@ class Api:
             ("POST", re.compile(r"^/api/settings$"), self.save_settings),
             ("POST", re.compile(r"^/api/profile/avatar$"), self.upload_avatar),
             ("DELETE", re.compile(r"^/api/profile/avatar$"), self.delete_avatar),
+            ("POST", re.compile(r"^/api/images/process$"), self.images_process),
             ("POST", re.compile(r"^/api/notify/test$"), self.notify_test),
             ("GET", re.compile(r"^/api/report/entries$"), self.report_entries),
             ("GET", re.compile(r"^/api/report/authors$"), self.report_authors),
@@ -757,6 +758,14 @@ class Api:
                 os.remove(os.path.join(self._avatar_dir(), name))
             except OSError:
                 pass
+
+    def images_process(self, match, query, body):
+        """批量图片处理：缩放/转格式/压缩/去 EXIF/水印 → ZIP 或另存目录。"""
+        from . import image_tools
+        try:
+            return 200, image_tools.run(body)
+        except image_tools.ImageToolsError as e:
+            raise ApiError(e.status, e.message) from e
 
     def upload_avatar(self, match, query, body):
         data, ext = self._decode_avatar_image(body.get("image") or body.get("data") or "")

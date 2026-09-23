@@ -348,12 +348,13 @@ POST   /api/notes/att/{uid}/fetch            # 拉取云端附件
 GET    /api/notes/blobs/orphans · POST .../purge
 GET|POST /api/sync/status|push|pull|discover|clean-cloud · GET /api/sync/progress
 
-# 待办 / 剪贴板 / 端口
+# 待办 / 剪贴板 / 端口 / 图片
 GET|POST /api/todos · PUT|DELETE /api/todos/{id}
 POST   /api/todos/{id}/toggle|pin · POST /api/todos/clear-done
 GET    /api/clipboard/list · POST /api/clipboard/clear
 POST   /api/clipboard/{id}/copy|pin · DELETE /api/clipboard/{id}
 GET    /api/ports · POST /api/ports/kill     # 端口扫描 / 结束进程
+POST   /api/images/process                   # 批量图片：缩放/转格式/压缩/去EXIF/水印 → ZIP 或另存目录
 
 # 系统
 GET|POST /api/settings                       # 全部设置
