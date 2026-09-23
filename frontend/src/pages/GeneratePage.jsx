@@ -12,6 +12,8 @@ import { fmtTime } from '../util.js';
 import { PageLoading, PageEmpty } from '../ui.jsx';
 import { Markdown } from '../markdown.jsx';
 import ReportPreviewModal from '../ReportPreviewModal.jsx';
+import ReportDiffConfirm from '../ReportDiffConfirm.jsx';
+import AiProgress from '../AiProgress.jsx';
 
 dayjs.extend(isoWeek);
 
@@ -58,6 +60,8 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
   const [records, setRecords] = useState(null);
   const [md, setMd] = useState(null);
   const [busy, setBusy] = useState(false);
+  /* 仅「生成」调用期间为 true：进度覆盖层只盖生成，不盖确认保存等快操作 */
+  const [generating, setGenerating] = useState(false);
   const [preview, setPreview] = useState(null);
   const [useLlm, setUseLlm] = useState(false);
   const [llmCfg, setLlmCfg] = useState(false);
@@ -67,8 +71,11 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
   const [preset, setPreset] = useState('');
   const [refineBusy, setRefineBusy] = useState(false);
   const [draft, setDraft] = useState(null);
+  const [showDiff, setShowDiff] = useState(true);
   const [chat, setChat] = useState([]);
   const [historyOpen, setHistoryOpen] = useState(true);
+  /* LLM 生成后的 Diff 确认：确认才落库 */
+  const [diffConfirm, setDiffConfirm] = useState(null);
   /* 0 = 本周，-1 = 上周……不提供未来周；嵌入「记录」页时周期由父级给 */
   const [weekOffset, setWeekOffset] = useState(0);
 
@@ -106,6 +113,7 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
       setRecords(list.reports);
       setMd({ md: view.md, exists: view.exists });
       setDraft(null);
+      setShowDiff(true);
       const llm = settings?.report?.llm || {};
       setLlmCfg(!!(llm.has_key || llm.api_key));
       setUseLlm(!!llm.enabled);
@@ -132,13 +140,41 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
 
   const doGenerate = async () => {
     setBusy(true);
+    setGenerating(true);
     try {
       const r = await api('POST', '/api/report/generate', {
         kind: 'weekly', period, use_llm: !!useLlm,
+        /* LLM 开着先出稿不落库，Diff 确认后再 /save */
+        preview: !!useLlm,
       });
+      if (r.preview && r.source === 'llm' && r.template_md && r.md !== r.template_md) {
+        setDiffConfirm({ polished: r.md, template: r.template_md, llmError: r.llm_error });
+        message.info('已生成润色稿，对比确认后再保存');
+        return;
+      }
+      if (r.preview) {
+        await api('POST', '/api/report/save', { kind: 'weekly', period, md: r.md });
+      }
       setMd({ md: r.md, exists: true });
       setDraft(null);
       message.success(r.source === 'llm' ? `${weekLabel}周报已生成（LLM 润色）` : `${weekLabel}周报已生成（模板）`);
+      if (r.llm_error) message.warning(`LLM：${r.llm_error}`);
+      const list = await api('GET', '/api/report/list?kind=weekly');
+      setRecords(list.reports);
+    } catch (e) { message.error(e.message); }
+    finally { setBusy(false); setGenerating(false); }
+  };
+
+  const confirmDiff = async (usePolished) => {
+    if (!diffConfirm) return;
+    const text = usePolished ? diffConfirm.polished : diffConfirm.template;
+    setBusy(true);
+    try {
+      await api('POST', '/api/report/save', { kind: 'weekly', period, md: text });
+      setMd({ md: text, exists: true });
+      setDraft(null);
+      setDiffConfirm(null);
+      message.success(usePolished ? `已保存润色稿到${weekLabel}周报` : `已保存模板稿到${weekLabel}周报`);
       const list = await api('GET', '/api/report/list?kind=weekly');
       setRecords(list.reports);
     } catch (e) { message.error(e.message); }
@@ -152,7 +188,9 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
       content: `${rangeText} 已有存档，重新生成会用当前记录覆盖它。`,
       okText: '重新生成',
       cancelText: '取消',
-      onOk: doGenerate,
+      /* 不要返 doGenerate 的 promise：antd 会等 LLM 生成完才关窗，
+         和进度覆盖层叠两层；确认即关，等待反馈交给 AiProgress */
+      onOk: () => { doGenerate(); },
     });
   };
 
@@ -195,11 +233,12 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
       if (!r.ok) message.error(r.error || '精修失败');
       else {
         setDraft(r.md);
+        setShowDiff(true);
         const label = text || REFINE_PRESETS.find((p) => p.key === usePreset)?.label || '精修';
         setChat((c) => [...c,
           { role: 'user', content: label },
           { role: 'assistant', content: r.md.slice(0, 2000) }]);
-        message.success('精修完成，右侧可预览对比');
+        message.success('精修草稿已就绪，确认对比后再点「确认保存」');
       }
     } catch (e) { message.error(e.message); }
     setRefineBusy(false);
@@ -428,13 +467,18 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
             </button>
 
             <div className="refine-status">
-              {draft ? (
+              {refineBusy ? (
+                <AiProgress variant="compact" />
+              ) : draft ? (
                 <>
-                  <Tag color="purple">草稿就绪</Tag>
+                  <Tag color="purple">草稿就绪（未保存）</Tag>
                   <div className="refine-status-actions">
                     <button type="button" className="gen-pill solid sm" onClick={applyDraft} disabled={busy}>
                       <CheckOutlined />
-                      <span>保存</span>
+                      <span>确认保存</span>
+                    </button>
+                    <button type="button" className="gen-icon-btn" onClick={() => setShowDiff((v) => !v)}>
+                      <span>{showDiff ? '只看草稿' : '对比原文'}</span>
                     </button>
                     <button type="button" className="gen-icon-btn" onClick={() => copy('md')}>
                       <CopyOutlined />
@@ -443,7 +487,7 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
                     <button
                       type="button"
                       className="gen-icon-btn"
-                      onClick={() => { setDraft(null); message.info('已丢弃草稿'); }}
+                      onClick={() => { setDraft(null); setShowDiff(true); message.info('已丢弃草稿，恢复原文'); }}
                     >
                       <span>丢弃</span>
                     </button>
@@ -451,7 +495,7 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
                 </>
               ) : (
                 <span className="refine-status-empty">
-                  精修结果会直接显示在右侧「周报正文」中
+                  精修结果先出草稿，对比原文确认后再点「确认保存」
                 </span>
               )}
             </div>
@@ -466,14 +510,35 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
               {draft && <Tag color="purple" style={{ marginLeft: 8 }}>精修预览</Tag>}
               {!draft && !md?.exists && md && <Tag color="processing" style={{ marginLeft: 8 }}>草稿</Tag>}
             </span>
+            {draft && (
+              <button type="button" className="card-link" onClick={() => setShowDiff((v) => !v)}>
+                {showDiff ? '只看草稿' : '对比原文'}
+              </button>
+            )}
           </div>
           {md === null && !draft ? (
             <PageLoading minHeight={200} />
+          ) : draft && showDiff ? (
+            <div className="gen-diff-split">
+              <div className="gen-diff-pane">
+                <div className="gen-diff-pane-label">原文（存档/模板）</div>
+                <div className="md-body gen-diff-pane-body">
+                  <Markdown text={md?.md || ''} q={hl} />
+                </div>
+              </div>
+              <div className="gen-diff-pane gen-diff-pane-draft">
+                <div className="gen-diff-pane-label">精修草稿（未保存）</div>
+                <div className="md-body gen-diff-pane-body">
+                  <Markdown text={draft} q={hl} />
+                </div>
+              </div>
+            </div>
           ) : (
             <div className="md-body gen-doc-body">
               <Markdown text={displayMd} q={hl} />
             </div>
           )}
+          {generating && <AiProgress title="正在生成周报" />}
         </section>
 
         {historyOpen && (
@@ -511,6 +576,18 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
       </div>
 
       <ReportPreviewModal state={preview} onClose={() => { setPreview(null); load(); }} />
+
+      <ReportDiffConfirm
+        open={!!diffConfirm}
+        title={`润色对比 · ${weekLabel}周报（确认后才保存）`}
+        template={diffConfirm?.template}
+        polished={diffConfirm?.polished}
+        llmError={diffConfirm?.llmError}
+        busy={busy}
+        onSavePolished={() => confirmDiff(true)}
+        onSaveTemplate={() => confirmDiff(false)}
+        onCancel={() => { setDiffConfirm(null); message.info('已取消，未保存'); }}
+      />
     </div>
   );
 }

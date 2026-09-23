@@ -618,6 +618,15 @@ export default function SettingsPage({
             enabled: !!llm.enabled,
             provider: llm.provider || 'custom',
             base_url: llm.base_url || '', model: llm.model || '',
+            persona_role: llm.persona_role || '',
+            persona_audience: llm.persona_audience || '',
+            persona_style: llm.persona_style || '',
+            system_extra: llm.system_extra || '',
+            examples: llm.examples || '',
+            temperature: llm.temperature ?? 0.3,
+            max_tokens: llm.max_tokens ?? 4096,
+            timeout_sec: llm.timeout_sec ?? 30,
+            segmented: !!llm.segmented,
             ...(llmKey ? { api_key: llmKey }
               : llmKeyDirty ? { api_key: null } : {}),
           },
@@ -899,6 +908,36 @@ export default function SettingsPage({
             value={llmKey}
             onChange={(e) => { setLlmKey(e.target.value); setLlmKeyDirty(!!e.target.value); }}
           />
+        </Field>
+        <Field label="作者角色" hint="写进 system，例如：后端工程师 / 产品经理">
+          <Input placeholder="后端工程师" maxLength={80} value={llm.persona_role ?? ''} onChange={(e) => setLlm({ persona_role: e.target.value })} />
+        </Field>
+        <Field label="汇报对象" hint="写进 system，例如：技术负责人 / 部门主管">
+          <Input placeholder="技术负责人" maxLength={80} value={llm.persona_audience ?? ''} onChange={(e) => setLlm({ persona_audience: e.target.value })} />
+        </Field>
+        <Field label="文风要求" hint="例如：简报体、少形容词、每条带结果" wide>
+          <Input placeholder="简报体：结论先行，少形容词，每条带结果" maxLength={200} value={llm.persona_style ?? ''} onChange={(e) => setLlm({ persona_style: e.target.value })} />
+        </Field>
+        <Field label="自定义附加要求" hint="追加到 system 末尾（在硬约束之前）" wide>
+          <Input.TextArea rows={3} className="tpl-textarea" maxLength={2000} value={llm.system_extra ?? ''} onChange={(e) => setLlm({ system_extra: e.target.value })} placeholder="例如：风险单独成节；不要 emoji" />
+        </Field>
+        <Field label="Few-shot 参考样例" hint="粘贴 1 篇你觉得好的周报，模型会对照结构与语气学（不照抄事实）" wide>
+          <Input.TextArea rows={5} className="tpl-textarea" maxLength={8000} value={llm.examples ?? ''} onChange={(e) => setLlm({ examples: e.target.value })} placeholder={'# 工作周报 · 2026-01-05 ~ 2026-01-11\n\n**概览**：…\n\n## 2026-01-06 周二\n- **项目**：…'} />
+        </Field>
+        <Field label="温度" hint="0 更稳、1 更活；报告建议 0.2～0.4">
+          <Space size={8} wrap>
+            <InputNumber min={0} max={1.5} step={0.1} value={llm.temperature ?? 0.3} onChange={(v) => setLlm({ temperature: v ?? 0.3 })} />
+            <span style={{ fontSize: 12, color: 'var(--text3)' }}>0 ~ 1.5</span>
+          </Space>
+        </Field>
+        <Field label="Max Tokens" hint="单次回复上限">
+          <InputNumber min={256} max={16000} step={256} value={llm.max_tokens ?? 4096} onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
+        </Field>
+        <Field label="超时（秒）" hint="超时自动回落模板">
+          <InputNumber min={5} max={120} value={llm.timeout_sec ?? 30} onChange={(v) => setLlm({ timeout_sec: v ?? 30 })} />
+        </Field>
+        <Field label="周报分段润色" hint="按 ## 章节分块润色，单段失败保留原文，更稳">
+          <FieldSwitch checked={!!llm.segmented} onChange={(v) => setLlm({ segmented: v })} />
         </Field>
       </div>
     </div>

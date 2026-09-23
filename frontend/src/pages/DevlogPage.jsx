@@ -9,6 +9,8 @@ import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { Markdown } from '../markdown.jsx';
 import { useFocusScroll } from '../TabSearch.jsx';
+import ReportDiffConfirm from '../ReportDiffConfirm.jsx';
+import AiProgress from '../AiProgress.jsx';
 
 const MODES = [
   { value: 'edit', label: '编辑' },
@@ -36,6 +38,10 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
   const [useLlm, setUseLlm] = useState(false);
   const [llmSaving, setLlmSaving] = useState(false);
   const [leaving, setLeaving] = useState(false);   // 有未保存改动，正在问用户怎么处理
+  /* LLM 成文后的 Diff 确认：确认才落库 */
+  const [diffConfirm, setDiffConfirm] = useState(null);
+  /* 仅「一键总结」调用期间为 true：进度覆盖层只盖成文，不盖确认保存 */
+  const [generating, setGenerating] = useState(false);
   const areaRef = useRef(null);
   const timerRef = useRef(null);
   const targetRef = useRef(null);                 // 被守卫拦下的跳转目标 {day|tab}
@@ -174,18 +180,55 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
     }
   };
 
+  const applyGenerated = (r, entry, silent = false) => {
+    flushTimer();
+    setEntry(entry || r.entry || null);
+    setTitle(entry?.title || r.entry?.title || r.title || title);
+    setContent(r.md || '');
+    setDirty(false);
+    setSavedAt(Date.now());
+    if (silent) return;
+    message.success(r.source === 'llm' ? '已生成（LLM 成文）' : '已生成草稿（模板拼装）');
+    if (r.llm_error) message.warning(`LLM 成文未采用：${r.llm_error}`);
+  };
+
   const doAuto = async (overwrite) => {
     setBusy(true);
+    setGenerating(true);
     try {
+      /* LLM 开着先出稿不落库，Diff 确认后再 /api/devlog 保存 */
       const r = await api('POST', '/api/devlog/auto',
-                          { day: dayKey, overwrite, use_llm: useLlm });
-      setEntry(r.entry || null);
-      setTitle(r.entry?.title || title);
-      setContent(r.md || '');
-      setDirty(false);
-      setSavedAt(Date.now());
-      message.success(r.source === 'llm' ? '已生成（LLM 成文）' : '已生成草稿（模板拼装）');
-      if (r.llm_error) message.warning(`LLM 成文未采用：${r.llm_error}`);
+                          { day: dayKey, overwrite, use_llm: useLlm,
+                            preview: !!useLlm });
+      if (r.preview && r.source === 'llm' && r.template_md && r.md !== r.template_md) {
+        setDiffConfirm({ polished: r.md, template: r.template_md, llmError: r.llm_error, title: r.title });
+        message.info('已生成日志稿，对比确认后再保存');
+        return;
+      }
+      if (r.preview) {
+        const s = await api('POST', '/api/devlog', {
+          day: dayKey, title: r.title, content: r.md, source: 'auto',
+        });
+        applyGenerated(r, s.entry);
+      } else {
+        applyGenerated(r);
+      }
+    } catch (e) { message.error(e.message); }
+    finally { setBusy(false); setGenerating(false); }
+  };
+
+  const confirmDiff = async (usePolished) => {
+    if (!diffConfirm) return;
+    const text = usePolished ? diffConfirm.polished : diffConfirm.template;
+    setBusy(true);
+    try {
+      const s = await api('POST', '/api/devlog', {
+        day: dayKey, title: diffConfirm.title, content: text, source: 'auto',
+      });
+      setDiffConfirm(null);
+      applyGenerated(
+        { md: text, source: usePolished ? 'llm' : 'template' }, s.entry, true);
+      message.success(usePolished ? '已保存润色稿' : '已保存模板稿');
     } catch (e) { message.error(e.message); }
     setBusy(false);
   };
@@ -198,7 +241,9 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
       okText: '覆盖生成',
       cancelText: '取消',
       okButtonProps: { danger: true },
-      onOk: () => doAuto(true),
+      /* 不要把 doAuto 的 promise 返给 antd：否则弹窗会等 LLM 生成完才关，
+         和进度覆盖层叠两层；确认即关，等待反馈交给 AiProgress */
+      onOk: () => { doAuto(true); },
     });
   };
 
@@ -306,6 +351,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
               : <div className="dl-preview-empty">左边写，这里就是渲染后的效果。</div>}
           </div>
         )}
+        {generating && <AiProgress title="正在生成开发日志" />}
       </div>
 
       <Modal
@@ -322,6 +368,18 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
           {dayKey} 的正文还有改动，先保存再切走吗？
         </p>
       </Modal>
+
+      <ReportDiffConfirm
+        open={!!diffConfirm}
+        title={`润色对比 · ${dayKey} 开发日志（确认后才保存）`}
+        template={diffConfirm?.template}
+        polished={diffConfirm?.polished}
+        llmError={diffConfirm?.llmError}
+        busy={busy}
+        onSavePolished={() => confirmDiff(true)}
+        onSaveTemplate={() => confirmDiff(false)}
+        onCancel={() => { setDiffConfirm(null); message.info('已取消，未保存'); }}
+      />
     </div>
   );
 }

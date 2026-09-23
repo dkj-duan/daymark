@@ -123,6 +123,20 @@ class ApiTest(DevlogBase):
                                body={"day": self.today, "overwrite": True})
         self.assertEqual(status2, 200)
 
+    def test_auto_preview_does_not_save(self):
+        """preview=true 先出稿不落库，template_md 供 Diff；普通生成才落库。"""
+        self.st.add_report_entry(day=self.today, content="写了个接口", source="manual")
+        status, r = self.call("POST", "/api/devlog/auto",
+                              body={"day": self.today, "preview": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(r["preview"])
+        self.assertIn("template_md", r)
+        self.assertIn("写了个接口", r["md"])
+        self.assertIsNone(self.st.get_devlog(self.today), "preview 不应落库")
+        status, r2 = self.call("POST", "/api/devlog/auto", body={"day": self.today})
+        self.assertEqual(status, 200)
+        self.assertIsNotNone(self.st.get_devlog(self.today))
+
     def test_month_param_validated(self):
         with self.assertRaises(ApiError):
             self.call("GET", "/api/devlog/month", {"month": ["2026-09-21"]})
@@ -257,6 +271,23 @@ class GenerateLlmTest(DevlogBase):
         self.assertEqual(res["source"], "template")
         self.assertIn("四段结构", res["llm_error"])
         self.assertIn("## 今日完成", res["md"])
+        self.assertIn("template_md", res, "Diff 确认需要模板原文")
+
+    def test_structure_retry_once_with_fix_note(self):
+        """首稿丢结构 → 带纠错提示重试一次，重试通过则采用。"""
+        good = ("## 今日完成\n\n- 真实的一条工作\n\n## 进行中\n\n- 无\n\n"
+                "## 问题与风险\n\n- 无\n\n## 明日计划\n\n- 无\n")
+        seen = []
+
+        def fake(md, instruction, cfg, history=None):
+            seen.append(instruction)
+            return (good, None) if len(seen) > 1 else ("随便写点别的", None)
+
+        reports.llm_refine = fake
+        res = devlog.generate(self.st, self.today)
+        self.assertEqual(res["source"], "llm")
+        self.assertEqual(len(seen), 2)
+        self.assertIn("纠错", seen[1], "重试必须带上结构纠错提示")
 
     def test_llm_error_falls_back(self):
         reports.llm_refine = lambda md, ins, cfg, history=None: (None, "429 Too Many Requests")

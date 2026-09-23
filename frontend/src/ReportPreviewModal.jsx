@@ -4,6 +4,8 @@ import { CopyOutlined, DownOutlined, FileTextOutlined, MailOutlined, ReloadOutli
 import { api } from './api.js';
 import { Markdown } from './markdown.jsx';
 import { PageLoading } from './ui.jsx';
+import ReportDiffConfirm from './ReportDiffConfirm.jsx';
+import AiProgress from './AiProgress.jsx';
 
 /* Markdown 转纯文本（去标记符号，表格按列拼接），供"复制纯文本"用 */
 function mdToPlain(md) {
@@ -27,6 +29,10 @@ export default function ReportPreviewModal({ state, onClose }) {
   const [busy, setBusy] = useState(false);
   const [useLlm, setUseLlm] = useState(true);
   const [llmReady, setLlmReady] = useState(false);
+  /* LLM 生成后的 Diff 确认：确认才落库 */
+  const [diffConfirm, setDiffConfirm] = useState(null);
+  /* 仅生成调用期间为 true：进度覆盖层不盖发送/复制等快操作 */
+  const [genBusy, setGenBusy] = useState(false);
   const { kind, period } = state || {};
 
   const load = useCallback(async () => {
@@ -52,12 +58,37 @@ export default function ReportPreviewModal({ state, onClose }) {
 
   const doGenerate = async () => {
     setBusy(true);
+    setGenBusy(true);
     try {
       const body = { kind, period };
       if (llmReady) body.use_llm = !!useLlm;
+      /* 周报 + LLM 开着：先出稿不落库，Diff 确认后再 /save（日报固定走模板） */
+      if (kind === 'weekly' && llmReady && useLlm) body.preview = true;
       const r = await api('POST', '/api/report/generate', body);
+      if (r.preview && r.source === 'llm' && r.template_md && r.md !== r.template_md) {
+        setDiffConfirm({ polished: r.md, template: r.template_md, llmError: r.llm_error });
+        message.info('已生成润色稿，对比确认后再保存');
+        return;
+      }
+      if (r.preview) {
+        await api('POST', '/api/report/save', { kind, period, md: r.md });
+      }
       setData({ md: r.md, exists: true, source: r.source });
       message.success(r.source === 'llm' ? '已生成（LLM 润色）' : '已生成（模板）');
+      if (r.llm_error) message.warning(`LLM：${r.llm_error}`);
+    } catch (e) { message.error(e.message); }
+    finally { setBusy(false); setGenBusy(false); }
+  };
+
+  const confirmDiff = async (usePolished) => {
+    if (!diffConfirm) return;
+    const text = usePolished ? diffConfirm.polished : diffConfirm.template;
+    setBusy(true);
+    try {
+      await api('POST', '/api/report/save', { kind, period, md: text });
+      setData({ md: text, exists: true, source: usePolished ? 'llm' : 'template' });
+      setDiffConfirm(null);
+      message.success(usePolished ? '已保存润色稿' : '已保存模板稿');
     } catch (e) { message.error(e.message); }
     setBusy(false);
   };
@@ -86,7 +117,7 @@ export default function ReportPreviewModal({ state, onClose }) {
       title={`${title} · ${period}${data?.exists === false ? '（预览）' : ''}`}
       footer={
         <Space wrap>
-          {llmReady && (
+          {llmReady && kind !== 'daily' && (
             <Tooltip title="关闭则本次只用模板，不调用大模型">
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <Switch size="small" checked={useLlm} disabled={busy} onChange={setUseLlm} />
@@ -113,7 +144,22 @@ export default function ReportPreviewModal({ state, onClose }) {
         </Space>
       }
     >
-      {data ? <Markdown text={data.md} /> : <PageLoading minHeight={100} />}
+      <div style={{ position: 'relative', minHeight: 160 }}>
+        {data ? <Markdown text={data.md} /> : <PageLoading minHeight={100} />}
+        {genBusy && <AiProgress title={`正在生成${kind === 'daily' ? '日报' : '周报'}`} />}
+      </div>
+
+      <ReportDiffConfirm
+        open={!!diffConfirm}
+        title={`润色对比 · ${kind === 'daily' ? '日报' : '周报'} ${period}（确认后才保存）`}
+        template={diffConfirm?.template}
+        polished={diffConfirm?.polished}
+        llmError={diffConfirm?.llmError}
+        busy={busy}
+        onSavePolished={() => confirmDiff(true)}
+        onSaveTemplate={() => confirmDiff(false)}
+        onCancel={() => { setDiffConfirm(null); message.info('已取消，未保存'); }}
+      />
     </Modal>
   );
 }

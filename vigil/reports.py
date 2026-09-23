@@ -20,7 +20,9 @@ import json
 import os
 import re
 import subprocess
+import time
 import traceback
+import urllib.error
 import urllib.request
 
 GIT_FIELD_SEP = "\x1f"      # git log 字段分隔
@@ -361,44 +363,265 @@ LLM_PROVIDERS = {
              "model": "qwen-plus"},
     "mimo": {"label": "小米 MiMo", "base_url": "https://api.xiaomimimo.com/v1",
              "model": "MiMo-7B-RL"},
+    "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1",
+               "model": "gpt-4o-mini"},
+    "moonshot": {"label": "Kimi（月之暗面）", "base_url": "https://api.moonshot.cn/v1",
+                 "model": "moonshot-v1-8k"},
+    "doubao": {"label": "豆包（火山方舟）", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+               "model": ""},
+    "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1",
+                   "model": ""},
+    "siliconflow": {"label": "硅基流动", "base_url": "https://api.siliconflow.cn/v1",
+                    "model": ""},
     "custom": {"label": "自定义（OpenAI 兼容）", "base_url": "", "model": ""},
 }
 
+# 与 devlog.HARD_RULE 同口径：报告润色同样禁止编造
+HARD_RULE = (
+    "【硬约束】只能使用素材中出现的事实：不得虚构、推测或补全素材里没有的工作、"
+    "时间、数字、项目名、人名、进度与结论；不得夸大完成度（素材里没写「完成」就"
+    "不能写「完成」）。拿不准的信息一律不写。"
+)
 
-def llm_polish(md: str, cfg: dict) -> tuple:
-    """调用 OpenAI 兼容接口润色报告。返回 (润色结果|None, 错误|None)。"""
-    if not (cfg and cfg.get("enabled") and cfg.get("api_key")):
-        return None, None
+# 三套 system：weekly（周报润色）/ refine（精修与开发日志成文）/ test（连通测试）。
+# 日报固定走模板，不进 LLM。
+_SYSTEM_BASE = {
+    "weekly": (
+        "你是工作汇报助手。把给定的周报草稿改写成结构清晰、便于向上汇报的中文周报。"
+        "保持模板章节骨架与全部事实；同一天的零散条目可合并归纳，但不得新增事实。"
+        "不要输出模板与素材里没有的板块（例如「下周计划」「本周目标」），"
+        "素材没写的部分不要发明小节，宁可不写。"
+        "只输出完整 Markdown 正文，不要解释过程。"
+    ),
+    "refine": (
+        "你是日迹 Daymark 的工作汇报助手。根据用户指令改写给定的报告正文。"
+        "只输出改写后的完整 Markdown 报告，不要解释过程、不要前后缀说明。"
+        "保留真实事实，不要编造未出现的工作；除非指令明确要求，否则保持章节结构。"
+    ),
+    "test": "你是连接测试助手。只回复两个字：成功",
+}
+
+
+def _clamp_cfg_num(value, lo, hi, default):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, v))
+
+
+def llm_params(cfg: dict) -> dict:
+    """从设置里取可调调用参数（带默认与钳制）。"""
+    cfg = cfg or {}
+    return {
+        "temperature": _clamp_cfg_num(cfg.get("temperature"), 0.0, 1.5, 0.3),
+        "max_tokens": int(_clamp_cfg_num(cfg.get("max_tokens"), 256, 16000, 4096)),
+        "timeout": int(_clamp_cfg_num(cfg.get("timeout_sec"), 5, 120, LLM_TIMEOUT)),
+    }
+
+
+def build_system(kind: str, cfg: dict) -> str:
+    """按场景 + 用户画像拼 system prompt。kind: weekly|refine|test。"""
+    cfg = cfg or {}
+    parts = [_SYSTEM_BASE.get(kind, _SYSTEM_BASE["weekly"])]
+    role = str(cfg.get("persona_role") or "").strip()[:80]
+    audience = str(cfg.get("persona_audience") or "").strip()[:80]
+    style = str(cfg.get("persona_style") or "").strip()[:200]
+    if role:
+        parts.append(f"作者角色：{role}")
+    if audience:
+        parts.append(f"汇报对象：{audience}")
+    if style:
+        parts.append(f"文风要求：{style}")
+    extra = str(cfg.get("system_extra") or "").strip()[:2000]
+    if extra:
+        parts.append(f"附加要求：{extra}")
+    if kind != "test":
+        parts.append(HARD_RULE)
+    return "\n".join(parts)
+
+
+def strip_code_fence(text: str) -> str:
+    """稳妥剥掉模型包的 ```markdown 围栏（不能用 str.strip('`')，会啃掉正文反引号）。"""
+    text = (text or "").strip()
+    m = re.match(r"^```([A-Za-z0-9_+-]*)[ \t]*\r?\n", text)
+    if not m:
+        return text
+    body = text[m.end():]
+    # 只剥最后一处闭合围栏，避免正文里的 ``` 被误伤
+    end = body.rfind("```")
+    if end >= 0:
+        body = body[:end]
+    return body.strip("\r\n").strip()
+
+
+def keeps_report_structure(template: str, result: str) -> bool:
+    """润色结果必须保住模板骨架：H1 + 足够多的 ## 章节，且不能短得离谱。"""
+    if not result or not result.strip():
+        return False
+    t = (template or "").strip()
+    r = result.strip()
+    if not t:
+        return len(r) >= 20
+    t_h1 = re.search(r"^#\s+(.+)$", t, re.M)
+    if t_h1:
+        title = t_h1.group(1).strip()
+        # 标题允许改写措辞，但日期/主关键词应还在
+        date_m = re.search(r"\d{4}-\d{2}-\d{2}", title)
+        if date_m and date_m.group(0) not in r:
+            return False
+        if not date_m and title and title not in r and len(title) >= 4:
+            # 主标题完全消失且无日期锚点 → 大概率跑偏
+            head = r.splitlines()[0] if r.splitlines() else ""
+            if not head.startswith("#"):
+                return False
+    t_secs = re.findall(r"^##\s+(.+)$", t, re.M)
+    if t_secs:
+        # 必须仍是行首标题（##~######）：粘在上一行行尾的「假标题」不算保留
+        r_heads = [m.group(1) for m in re.finditer(r"^#{2,6}\s+(.+)$", r, re.M)]
+        kept = sum(1 for s in t_secs
+                   if s.strip() and any(s.strip() in h for h in r_heads))
+        need = max(1, int(len(t_secs) * 0.7))
+        if kept < need:
+            return False
+    if len(r) < max(40, int(len(t) * 0.25)):
+        return False
+    return True
+
+
+def _retryable(err: Exception) -> bool:
+    if isinstance(err, urllib.error.HTTPError):
+        return err.code in (408, 425, 429, 500, 502, 503, 504)
+    if isinstance(err, (TimeoutError, ConnectionError, urllib.error.URLError)):
+        return True
+    msg = str(err).lower()
+    return "timed out" in msg or "timeout" in msg or "temporarily" in msg
+
+
+def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) -> tuple:
+    """统一 OpenAI 兼容调用。返回 (文本|None, 错误|None)。瞬时失败自动重试一次。"""
+    if not (cfg and cfg.get("api_key")):
+        return None, "未配置 API Key"
     base = (cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
     model = cfg.get("model") or "gpt-4o-mini"
+    params = llm_params(cfg)
+    if temperature is not None:
+        params["temperature"] = _clamp_cfg_num(temperature, 0.0, 1.5, params["temperature"])
+    if max_tokens is not None:
+        params["max_tokens"] = int(_clamp_cfg_num(max_tokens, 256, 16000, params["max_tokens"]))
     payload = json.dumps({
         "model": model,
-        "messages": [
-            {"role": "system",
-             "content": "你是一个工作汇报助手。把给定的工作记录改写成简洁、专业、"
-                        "条理清晰的中文报告，保持模板的章节结构与占位内容布局，"
-                        "保留全部事实细节，不要编造内容。"},
-            {"role": "user", "content": md},
-        ],
-        "temperature": 0.3,
+        "messages": messages,
+        "temperature": params["temperature"],
+        "max_tokens": params["max_tokens"],
     }).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base}/chat/completions", data=payload, method="POST",
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {cfg['api_key']}"})
-    try:
-        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
-            data = json.loads(resp.read(1_000_000).decode("utf-8"))
-        text = (data.get("choices") or [{}])[0].get("message", {}).get("content")
-        return (text, None) if text else (None, "LLM 返回为空")
-    except Exception as e:
-        return None, str(e)
+    last_err = None
+    for attempt in range(2):
+        req = urllib.request.Request(
+            f"{base}/chat/completions", data=payload, method="POST",
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {cfg['api_key']}"})
+        try:
+            with urllib.request.urlopen(req, timeout=params["timeout"]) as resp:
+                data = json.loads(resp.read(2_000_000).decode("utf-8"))
+            text = (data.get("choices") or [{}])[0].get("message", {}).get("content")
+            if not text:
+                return None, "LLM 返回为空"
+            return strip_code_fence(text), None
+        except Exception as e:
+            last_err = e
+            if attempt == 0 and _retryable(e):
+                time.sleep(0.8)
+                continue
+            break
+    return None, str(last_err) if last_err else "LLM 调用失败"
+
+
+def _few_shot_block(cfg: dict) -> str:
+    """设置里的参考样例 → user 消息前缀（few-shot 比空描述有效得多）。"""
+    ex = str((cfg or {}).get("examples") or "").strip()[:8000]
+    if not ex:
+        return ""
+    return f"【参考范例（只学结构与语气，禁止照抄事实）】\n{ex}\n\n"
+
+
+def _split_segments(md: str) -> list:
+    """按 ## 切段；无正文段时返回整篇。"""
+    lines = md.splitlines(keepends=True)
+    segs, cur = [], []
+    for line in lines:
+        if line.startswith("## ") and cur and any(x.strip() for x in cur):
+            segs.append("".join(cur))
+            cur = [line]
+        else:
+            cur.append(line)
+    if cur:
+        segs.append("".join(cur))
+    return segs or [md]
+
+
+def _polish_once(md: str, system: str, cfg: dict, note: str = "") -> tuple:
+    user = f"{_few_shot_block(cfg)}【当前报告】\n{md}{note}"
+    return llm_call(
+        [{"role": "system", "content": system},
+         {"role": "user", "content": user}],
+        cfg, temperature=_clamp_cfg_num(cfg.get("temperature"), 0.0, 1.5, 0.3),
+    )
+
+
+# 结构校验没过时追加的纠错提示，带它重试一次再失败才回落模板
+_STRUCT_FIX_NOTE = (
+    "\n\n【纠错】上一稿未通过结构校验：丢了模板的日期标题、## 章节或篇幅缩水太多。"
+    "请重新输出完整 Markdown：原样保留模板的 H1 标题和全部 ## 章节标题，"
+    "只润色章节内的文字。"
+)
+
+
+def llm_polish(md: str, cfg: dict, kind: str = "weekly") -> tuple:
+    """润色报告。返回 (润色结果|None, 错误|None)；未启用时 (None, None)。
+    结构校验没过会带纠错提示重试一次，仍失败返回 (None, 错误) 让调用方回落模板。"""
+    if not (cfg and cfg.get("enabled") and cfg.get("api_key")):
+        return None, None
+    if kind == "daily":
+        return None, None  # 日报固定走模板，不进 LLM
+    system = build_system(kind if kind in _SYSTEM_BASE else "weekly", cfg)
+    # 分段润色：周报按 ## 拆开，单段失败保留原文，整体更稳
+    if cfg.get("segmented") and kind == "weekly" and len(md) > 1200:
+        segs = _split_segments(md)
+        if len(segs) >= 3:
+            out_parts, any_ok, first_err = [], False, None
+            for seg in segs:
+                polished, err = _polish_once(seg, system, cfg)
+                if polished and keeps_report_structure(seg, polished):
+                    out_parts.append(polished)
+                    any_ok = True
+                else:
+                    first_err = first_err or err
+                    out_parts.append(seg)
+            if any_ok:
+                # 每段已被 strip 掉尾换行，必须补分隔再拼，否则下一段的 ##
+                # 粘在上一行行尾，Markdown 不再当标题，内容会塌进上一个标题里
+                return "\n\n".join(p.strip() for p in out_parts), None
+            return None, first_err or "分段润色均未通过结构校验"
+    text, err = _polish_once(md, system, cfg)
+    if err or not text:
+        return None, err
+    if keeps_report_structure(md, text):
+        return text, None
+    retry, rerr = _polish_once(md, system, cfg, note=_STRUCT_FIX_NOTE)
+    if retry and keeps_report_structure(md, retry):
+        return retry, None
+    return None, rerr or "两次润色均未通过结构校验"
 
 
 def llm_test(cfg: dict) -> tuple:
     """测试模型连通性。返回 (回复|None, 错误|None)。"""
-    return llm_polish("连接测试：请只回复两个字：成功",
-                      {**cfg, "enabled": True})
+    system = build_system("test", cfg)
+    return llm_call(
+        [{"role": "system", "content": system},
+         {"role": "user", "content": "连接测试：请只回复两个字：成功"}],
+        {**cfg, "enabled": True}, temperature=0.0, max_tokens=32,
+    )
 
 
 REFINE_PRESETS = {
@@ -415,71 +638,61 @@ def llm_refine(md: str, instruction: str, cfg: dict, history: list = None) -> tu
         return None, "未配置可用的 LLM，请到设置 → LLM 润色填写"
     if not (instruction or "").strip():
         return None, "请填写精修要求"
-    base = (cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
-    model = cfg.get("model") or "gpt-4o-mini"
-    messages = [{
-        "role": "system",
-        "content": "你是日迹 Daymark 的工作汇报助手。根据用户指令改写给定的报告正文。"
-                   "只输出改写后的完整 Markdown 报告，不要解释过程。"
-                   "保留全部真实事实与章节骨架，不要编造未出现的工作。",
-    }]
+    system = build_system("refine", cfg)
+    messages = [{"role": "system", "content": system}]
     for h in (history or [])[-6:]:
         role = "assistant" if h.get("role") == "assistant" else "user"
         content = str(h.get("content") or "")[:8000]
         if content:
             messages.append({"role": role, "content": content})
-    messages.append({
-        "role": "user",
-        "content": f"【当前报告】\n{md}\n\n【精修要求】\n{instruction.strip()}",
-    })
-    payload = json.dumps({
-        "model": model,
-        "messages": messages,
-        "temperature": 0.35,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base}/chat/completions", data=payload, method="POST",
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {cfg['api_key']}"})
-    try:
-        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT) as resp:
-            data = json.loads(resp.read(2_000_000).decode("utf-8"))
-        text = (data.get("choices") or [{}])[0].get("message", {}).get("content")
-        if not text:
-            return None, "LLM 返回为空"
-        text = text.strip()
-        if text.startswith("```"):
-            text = text.strip("`")
-            if text.startswith("markdown"):
-                text = text[len("markdown"):].lstrip()
-        return text.strip(), None
-    except Exception as e:
-        return None, str(e)
+    body = f"{_few_shot_block(cfg)}【当前报告】\n{md}\n\n【精修要求】\n{instruction.strip()}"
+    messages.append({"role": "user", "content": body})
+    # 精修预设允许改结构（如「拆结构」），温度略高一点
+    text, err = llm_call(messages, cfg, temperature=0.35)
+    if err:
+        return None, err
+    text = (text or "").strip()
+    if not text:
+        return None, "LLM 返回为空"
+    return text, None
 
 
 def generate(storage, kind: str, period: str, save: bool = True,
              use_llm=None) -> dict:
-    """生成报告（kind: daily|weekly，period: 日期/周一日期）。返回 {md, source}。
+    """生成报告（kind: daily|weekly，period: 日期/周一日期）。
+
+    返回 {md, template_md, source, llm_error}。
+    - template_md：模板原文，供前端 Diff 对比；
+    - source：template | llm；结构校验失败自动回落 template；
+    - save=False 时不落库（预览确认流）。
+    - 日报（daily）固定走模板，不进 LLM；润色只用于周报。
 
     use_llm：None 跟随设置里的 llm.enabled；False 本次强制不用润色；
     True 在已配置 api_key 时尝试润色。
     """
-    md = build_daily(storage, period) if kind == "daily" else \
+    template_md = build_daily(storage, period) if kind == "daily" else \
         build_weekly(storage, datetime.date.fromisoformat(period))
+    md = template_md
     source = "template"
+    err = None
     cfg = dict(report_settings(storage).get("llm") or {})
     if use_llm is False:
         cfg["enabled"] = False
     elif use_llm is True:
         cfg["enabled"] = True
-    polished, err = llm_polish(md, cfg)
-    if polished:
-        md, source = polished, "llm"
-    elif err:
-        print(f"[vigil] LLM 润色失败，使用模板文本：{err}")
+    if kind == "daily":
+        cfg["enabled"] = False  # 日报固定走模板，不进 LLM
+    if cfg.get("enabled") and cfg.get("api_key"):
+        polished, err = llm_polish(template_md, cfg, kind=kind)
+        if polished and keeps_report_structure(template_md, polished):
+            md, source = polished, "llm"
+        else:
+            err = err or "LLM 输出未通过结构校验，已使用模板"
+            print(f"[vigil] LLM 润色失败，使用模板文本：{err}")
     if save:
         storage.save_report(kind, period, md)
-    return {"md": md, "source": source, "llm_error": err}
+    return {"md": md, "template_md": template_md, "source": source,
+            "llm_error": err}
 
 
 # ---------- 邮件 HTML ----------

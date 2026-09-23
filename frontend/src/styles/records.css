@@ -254,7 +254,7 @@
 .dl-toolbar button:hover { background: var(--hover); border-color: var(--border); }
 .dl-toolbar .tb-t { font-size: 11px; font-weight: 700; }
 .dl-tools-hint { margin-left: auto; font-size: 11.5px; color: var(--text3); }
-.dl-work { flex: 1; min-height: 0; display: flex; gap: 12px; }
+.dl-work { flex: 1; min-height: 0; display: flex; gap: 12px; position: relative; }
 .dl-edit { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .dl-area {
   flex: 1; width: 100%; resize: none; padding: 12px 14px; min-height: 0;
@@ -565,6 +565,108 @@
   .gen-action-bar { justify-content: flex-start; flex-wrap: wrap; }
   .gen-history { max-height: 260px; }
 }
+
+/* LLM 生成 Diff 确认：左右对照，确认后才落库 */
+.gen-diff-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
+  min-height: 0; max-height: min(62vh, 560px);
+}
+.gen-diff-col {
+  min-width: 0; display: flex; flex-direction: column;
+  border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+  background: var(--surface-2);
+}
+.gen-diff-label {
+  flex: none; padding: 8px 12px; font-size: 12px; font-weight: 650;
+  color: var(--text2); border-bottom: 1px solid var(--border);
+  background: var(--surface-3);
+}
+.gen-diff-label-llm { color: var(--purple); }
+.gen-diff-body {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px 14px;
+}
+.gen-diff-warn {
+  margin-top: 10px; font-size: 12px; color: #d97706;
+  background: rgba(217, 119, 6, 0.08); border-radius: 8px; padding: 6px 10px;
+}
+@media (max-width: 800px) {
+  .gen-diff-grid { grid-template-columns: 1fr; max-height: none; }
+}
+
+/* 精修草稿 vs 原文：正文区左右分栏对比 */
+.gen-diff-split {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0;
+  flex: 1; min-height: 0; overflow: hidden;
+}
+.gen-diff-pane {
+  min-width: 0; display: flex; flex-direction: column;
+  border-right: 1px solid var(--border); min-height: 0;
+}
+.gen-diff-pane:last-child { border-right: none; }
+.gen-diff-pane-draft { background: rgba(124, 58, 237, 0.04); }
+.gen-diff-pane-label {
+  flex: none; padding: 8px 14px; font-size: 12px; font-weight: 650;
+  color: var(--text2); border-bottom: 1px solid var(--border);
+}
+.gen-diff-pane-draft .gen-diff-pane-label { color: var(--purple); }
+.gen-diff-pane-body {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 10px 16px 16px;
+}
+@media (max-width: 900px) {
+  .gen-diff-split { grid-template-columns: 1fr; overflow-y: auto; }
+  .gen-diff-pane { border-right: none; border-bottom: 1px solid var(--border); max-height: 320px; }
+}
+
+/* AI 生成进度：阻塞请求没有真实百分比，用阶段文案 + 已用时 + 循环条让等待可见 */
+.gen-doc { position: relative; }  /* 进度覆盖层锚点（.gen-doc 有多处同名规则，追加在此） */
+.ai-progress {
+  position: absolute; inset: 0; z-index: 6;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.22);
+  /* 身后正文虚化退后，不再和卡片抢注意力 */
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  animation: aiProgressFade 0.16s ease;
+}
+.ai-progress-card {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  min-width: 300px; max-width: min(85%, 440px);
+  padding: 18px 22px; border-radius: 14px;
+  background: var(--surface, #fff); border: 1px solid var(--border);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18);
+  animation: aiProgressPop 0.18s ease;
+}
+.ai-progress-title {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 14px; font-weight: 650; color: var(--text);
+}
+.ai-progress-title .anticon { color: var(--primary); }
+.ai-progress-stage {
+  font-size: 12.5px; color: var(--text2); text-align: center; line-height: 1.6;
+  min-height: 20px;  /* 阶段文案切换时卡片高度不跳 */
+}
+@keyframes aiProgressFade { from { opacity: 0; } }
+@keyframes aiProgressPop {
+  from { opacity: 0; transform: translateY(6px) scale(0.97); }
+}
+.ai-progress-time { font-size: 12px; color: var(--text3); font-variant-numeric: tabular-nums; }
+.ai-progress-time.is-slow { color: #d97706; }  /* 超 30 秒：提示等待已久，属正常范围之外 */
+.ai-progress-bar {
+  position: relative; width: 100%; height: 4px; border-radius: 99px;
+  background: var(--surface-3); overflow: hidden;
+}
+.ai-progress-bar::after {
+  content: ''; position: absolute; top: 0; left: -40%;
+  width: 40%; height: 100%; border-radius: 99px;
+  background: var(--primary);
+  animation: aiProgressSlide 1.1s ease-in-out infinite;
+}
+@keyframes aiProgressSlide { 0% { left: -40%; } 60%, 100% { left: 100%; } }
+.ai-progress-compact {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 12.5px; color: var(--text2); line-height: 1.5;
+}
+.ai-progress-compact .ai-progress-time { color: var(--text3); }
 
 /* 日报：完成待办（卡片直接进贴纸墙网格，不再单独套容器） */
 .note-card.is-todo { --note: var(--green-bg); border-left: 3px solid var(--green); }

@@ -494,6 +494,16 @@ class Api:
         if llm.get("api_key"):
             llm["has_key"] = True
             llm["api_key"] = ""
+        # 前端表单默认值（未存过设置的字段给稳定初值）
+        llm.setdefault("temperature", 0.3)
+        llm.setdefault("max_tokens", 4096)
+        llm.setdefault("timeout_sec", 30)
+        llm.setdefault("segmented", False)
+        llm.setdefault("persona_role", "")
+        llm.setdefault("persona_audience", "")
+        llm.setdefault("persona_style", "")
+        llm.setdefault("system_extra", "")
+        llm.setdefault("examples", "")
         from . import autostart
         clip_cfg = self.storage.get_setting("clipboard", {}) or {}
         todo_cfg = self.storage.get_setting("todo", {}) or {}
@@ -809,6 +819,22 @@ class Api:
             for k in ("enabled", "base_url", "model"):
                 if k in llm_in:
                     llm[k] = llm_in[k]
+            # 画像 / 可调参数：空串表示清除该字段
+            for k in ("persona_role", "persona_audience", "persona_style",
+                      "system_extra", "examples"):
+                if k in llm_in:
+                    if llm_in[k] is None:
+                        llm.pop(k, None)
+                    else:
+                        llm[k] = str(llm_in[k]).strip()[:8000]
+            if "temperature" in llm_in and llm_in["temperature"] is not None:
+                llm["temperature"] = _clamp(llm_in["temperature"], 0.0, 1.5, 0.3)
+            if "max_tokens" in llm_in and llm_in["max_tokens"] is not None:
+                llm["max_tokens"] = _clamp_int(llm_in["max_tokens"], 256, 16000, 4096)
+            if "timeout_sec" in llm_in and llm_in["timeout_sec"] is not None:
+                llm["timeout_sec"] = _clamp_int(llm_in["timeout_sec"], 5, 120, 30)
+            if "segmented" in llm_in:
+                llm["segmented"] = bool(llm_in["segmented"])
             if "provider" in llm_in:
                 new_provider = str(llm_in["provider"] or "custom").strip()
                 if new_provider not in reports_mod.LLM_PROVIDERS:
@@ -1074,8 +1100,11 @@ class Api:
         use_llm = body.get("use_llm", None)
         if use_llm is not None:
             use_llm = bool(use_llm)
-        res = reports_mod.generate(self.storage, kind, period, use_llm=use_llm)
-        return 200, {"kind": kind, "period": period, **res}
+        # preview：先出稿不落库，前端 Diff 确认后再 /api/report/save
+        preview = bool(body.get("preview"))
+        res = reports_mod.generate(self.storage, kind, period,
+                                   save=not preview, use_llm=use_llm)
+        return 200, {"kind": kind, "period": period, "preview": preview, **res}
 
     def report_refine(self, match, query, body):
         """对话式精修：基于当前报告正文 + 指令生成新稿（不自动覆盖存档）。"""
@@ -1108,6 +1137,10 @@ class Api:
         result, err = reports_mod.llm_refine(str(md), instruction, cfg, history)
         if err and not result:
             return 200, {"ok": False, "error": err, "md": None}
+        # 精修允许改章节（如「拆结构」），只拦空稿/严重跑短
+        if result and len(result.strip()) < max(40, int(len(str(md).strip()) * 0.2)):
+            return 200, {"ok": False, "error": "精修结果过短，可能跑偏，已丢弃",
+                         "md": None}
         return 200, {"ok": True, "md": result, "source": "llm",
                      "kind": kind, "period": period}
 
@@ -1219,11 +1252,15 @@ class Api:
         if exist and (exist.get("content") or "").strip() and not body.get("overwrite"):
             raise ApiError(409, "这一天已有日志内容，确认后被自动总结覆盖")
         use_llm = body.get("use_llm")
+        # preview：先出稿不落库，前端 Diff 确认后再 POST /api/devlog 保存
+        preview = bool(body.get("preview"))
         res = devlog_mod.generate(self.storage, day,
-                                  use_llm=None if use_llm is None else bool(use_llm))
+                                  use_llm=None if use_llm is None else bool(use_llm),
+                                  save=not preview)
         return 200, {"entry": self.storage.get_devlog(day),
-                     "md": res["md"], "source": res["source"],
-                     "llm_error": res["llm_error"]}
+                     "md": res["md"], "template_md": res["template_md"],
+                     "source": res["source"], "preview": preview,
+                     "title": res["title"], "llm_error": res["llm_error"]}
 
     def devlog_delete(self, match, query, body):
         if not self.storage.delete_devlog(int(match.group(1))):

@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -11,7 +12,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil.api import Api, ApiError
 from vigil.notify import Notifier
-from vigil.reports import REFINE_PRESETS, build_daily, build_weekly, llm_refine
+from vigil import reports
+from vigil.reports import (
+    REFINE_PRESETS, build_daily, build_system, build_weekly,
+    keeps_report_structure, llm_refine, strip_code_fence,
+)
 from vigil.scheduler import Scheduler
 from vigil.storage import Storage
 
@@ -190,6 +195,190 @@ class RefineApiTest(unittest.TestCase):
         })
         self.assertIsNone(md)
         self.assertTrue(err)
+
+
+class LlmPromptTest(unittest.TestCase):
+    def test_strip_code_fence(self):
+        self.assertEqual(strip_code_fence("```markdown\n# hi\n```"), "# hi")
+        self.assertEqual(strip_code_fence("# plain"), "# plain")
+        self.assertEqual(strip_code_fence("```\ntext with `code`\n```"),
+                         "text with `code`")
+
+    def test_build_system_includes_persona_and_hard_rule(self):
+        sys_text = build_system("weekly", {
+            "persona_role": "后端工程师",
+            "persona_audience": "技术负责人",
+            "persona_style": "简报体",
+            "system_extra": "风险单独成节",
+        })
+        self.assertIn("作者角色：后端工程师", sys_text)
+        self.assertIn("汇报对象：技术负责人", sys_text)
+        self.assertIn("文风要求：简报体", sys_text)
+        self.assertIn("风险单独成节", sys_text)
+        self.assertIn("硬约束", sys_text)
+
+    def test_build_system_test_skips_hard_rule(self):
+        self.assertNotIn("硬约束", build_system("test", {}))
+
+    def test_keeps_report_structure(self):
+        tpl = "# 工作日报 · 2026-01-01\n\n## 今日工作\n- a\n"
+        self.assertTrue(keeps_report_structure(
+            tpl, "# 工作日报 · 2026-01-01\n\n## 今日工作\n- a polished\n"))
+        self.assertFalse(keeps_report_structure(tpl, "随便写点"))
+        self.assertFalse(keeps_report_structure(tpl, ""))
+
+    def test_keeps_report_structure_rejects_glued_heading(self):
+        """## 粘在上一行行尾 = 假标题：章节内容其实塌进了前一个标题，必须判失败。"""
+        tpl = ("# 工作周报 · 2026-09-21 ~ 2026-09-27\n\n## 2026-09-21 周一\n- a\n\n"
+               "## 2026-09-22 周二\n- b\n\n## 2026-09-23 周三\n- c\n")
+        glued = ("# 工作周报 · 2026-09-21 ~ 2026-09-27\n\n"
+                 "## 下周计划\n素材未提供。## 2026-09-21 周一\n- a\n"
+                 "x## 2026-09-22 周二\n- b\nx## 2026-09-23 周三\n- c\n")
+        self.assertFalse(keeps_report_structure(tpl, glued),
+                         "行尾粘连的 ## 不该被当成保留了章节")
+
+    def test_segmented_polish_join_keeps_heading_newlines(self):
+        """分段润色拼接必须保留段间换行：粘连会让本周内容塌进 LLM 发明的标题里。"""
+        parts = ["# 工作周报 · 2026-09-21 ~ 2026-09-27\n\n**概览**：25 个提交\n"]
+        for i, wd in enumerate("一二三四五六日", start=21):
+            body = "\n".join(
+                f"- **vigil**：第{i}天的第{k}条提交记录，这里把内容写得足够长以越过分段门槛。"
+                for k in range(6))
+            parts.append(f"## 2026-09-{i} 周{wd}\n{body}\n")
+        md = "\n".join(parts)
+        self.assertGreater(len(md), 1200)
+        segs = reports._split_segments(md)
+        self.assertGreaterEqual(len(segs), 3)
+        orig = reports.llm_call
+
+        # 模拟模型：每段原样返回（真实 llm_call 会 strip 掉尾换行）
+        reports.llm_call = lambda messages, cfg, **kw: (
+            strip_code_fence(messages[1]["content"].split("【当前报告】\n", 1)[1]), None)
+        cfg = {"enabled": True, "api_key": "sk", "segmented": True}
+        try:
+            text, err = reports.llm_polish(md, cfg, kind="weekly")
+        finally:
+            reports.llm_call = orig
+        self.assertIsNone(err)
+        bad = re.findall(r"[^\n]## \S", text)
+        self.assertEqual(bad, [], "拼接后不该出现行尾粘连的 ## 标题")
+        self.assertTrue(keeps_report_structure(md, text))
+
+    def test_weekly_system_forbids_invented_sections(self):
+        """prompt 要明确禁止发明「下周计划」这类模板没有的板块。"""
+        self.assertIn("下周计划", build_system("weekly", {}))
+        self.assertIn("不要输出", build_system("weekly", {}))
+
+    def test_polish_retries_once_on_structure_fail(self):
+        """首稿跑偏 → 带纠错提示重试一次；重试通过则采用。"""
+        tpl = ("# 工作周报 · 2026-01-05 ~ 2026-01-11\n\n## 本周概览\n- a\n\n"
+               "## 2026-01-06 周二\n- **项目**：登录接口联调完成，压测通过。\n")
+        good = tpl.replace("- a", "- 概览已补齐，本周共 3 个提交推进。")
+        calls = []
+        orig = reports.llm_call
+
+        def fake(messages, cfg, **kw):
+            calls.append(messages[1]["content"])
+            return (good, None) if len(calls) > 1 else ("完全不相干的内容", None)
+
+        reports.llm_call = fake
+        try:
+            text, err = reports.llm_polish(
+                tpl, {"enabled": True, "api_key": "sk"}, kind="weekly")
+        finally:
+            reports.llm_call = orig
+        self.assertIsNone(err)
+        self.assertEqual(text, good)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("纠错", calls[1], "重试必须带上结构纠错提示")
+
+    def test_polish_gives_up_after_double_structure_fail(self):
+        """两次都跑偏 → 返回 (None, 错误)，由 generate 回落模板。"""
+        tpl = "# 工作周报 · 2026-01-05\n\n## 本周概览\n- a\n"
+        orig = reports.llm_call
+        reports.llm_call = lambda messages, cfg, **kw: ("不相干", None)
+        try:
+            text, err = reports.llm_polish(
+                tpl, {"enabled": True, "api_key": "sk"}, kind="weekly")
+        finally:
+            reports.llm_call = orig
+        self.assertIsNone(text)
+        self.assertTrue(err)
+
+    def test_daily_generate_never_calls_llm(self):
+        """日报固定走模板：即使 LLM 全开也一次都不该调用。"""
+        st = Storage(":memory:")
+        st.set_setting("report", {"llm": {
+            "enabled": True, "api_key": "sk-test",
+            "base_url": "https://example.invalid/v1", "model": "x"}})
+        orig = reports.llm_call
+
+        def boom(*a, **k):
+            raise AssertionError("日报生成不该调用 LLM")
+
+        reports.llm_call = boom
+        try:
+            res = reports.generate(st, "daily", _day())
+        finally:
+            reports.llm_call = orig
+            st.close()
+        self.assertEqual(res["source"], "template")
+        self.assertIsNone(res["llm_error"])
+        self.assertEqual(res["md"], res["template_md"])
+
+    def test_settings_llm_persona_roundtrip(self):
+        st = Storage(":memory:")
+        notifier = Notifier(st)
+        sched = Scheduler(st, notifier, threading.Event())
+        api = Api(st, sched, notifier, self_port=8686)
+        status, _ = api.handle("POST", "/api/settings", {}, {
+            "report": {"llm": {
+                "persona_role": "后端", "temperature": 0.45,
+                "max_tokens": 2048, "segmented": True,
+                "examples": "# 样例\n- 一条",
+            }},
+        })
+        self.assertEqual(status, 200)
+        _, d = api.handle("GET", "/api/settings", {}, {})
+        llm = d["report"]["llm"]
+        self.assertEqual(llm["persona_role"], "后端")
+        self.assertEqual(llm["temperature"], 0.45)
+        self.assertEqual(llm["max_tokens"], 2048)
+        self.assertTrue(llm["segmented"])
+        self.assertIn("样例", llm["examples"])
+        api.handle("POST", "/api/settings", {}, {
+            "report": {"llm": {"temperature": 99, "max_tokens": 1}},
+        })
+        _, d = api.handle("GET", "/api/settings", {}, {})
+        llm = d["report"]["llm"]
+        self.assertEqual(llm["temperature"], 1.5)
+        self.assertEqual(llm["max_tokens"], 256)
+        sched.stop()
+        st.close()
+
+    def test_generate_preview_does_not_save(self):
+        st = Storage(":memory:")
+        notifier = Notifier(st)
+        sched = Scheduler(st, notifier, threading.Event())
+        api = Api(st, sched, notifier, self_port=8686)
+        monday = datetime.date.today() - datetime.timedelta(
+            days=datetime.date.today().weekday())
+        period = monday.isoformat()
+        status, d = api.handle("POST", "/api/report/generate", {}, {
+            "kind": "weekly", "period": period, "use_llm": False,
+            "preview": True,
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(d["preview"])
+        self.assertIn("template_md", d)
+        self.assertIsNone(st.get_report("weekly", period), "preview 不应落库")
+        status, d = api.handle("POST", "/api/report/generate", {}, {
+            "kind": "weekly", "period": period, "use_llm": False,
+        })
+        self.assertEqual(status, 200)
+        self.assertIsNotNone(st.get_report("weekly", period))
+        sched.stop()
+        st.close()
 
 
 if __name__ == "__main__":

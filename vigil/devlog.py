@@ -169,14 +169,24 @@ def _keeps_structure(md: str) -> bool:
     return all(f"## {name}" in md for name in SECTIONS)
 
 
+# 结构校验没过时追加的纠错提示，带它重试一次再失败才回落模板
+_STRUCT_FIX_NOTE = (
+    "【纠错】上一稿丢失了规定的四段结构：必须包含「## 今日完成」「## 进行中」"
+    "「## 问题与风险」「## 明日计划」四个标题，缺内容的章节写「- 无」。"
+    "请重新输出完整日志。"
+)
+
+
 def generate(storage, day: str, use_llm=None, save: bool = True) -> dict:
-    """生成开发日志草稿。返回 {md, source, title, llm_error}。
+    """生成开发日志草稿。返回 {md, template_md, source, title, llm_error}。
 
     use_llm：None 跟随设置里的 report.llm.enabled，True/False 本次强制。
-    LLM 只负责成文：跑偏（丢章节）或调用失败都回落模板文本，不阻断保存。
+    LLM 只负责成文：跑偏（丢章节）先带纠错提示重试一次，仍跑偏或调用失败
+    都回落模板文本，不阻断保存。template_md 供前端 Diff 确认。
     """
     from . import reports
-    md = build_draft(storage, day)
+    template_md = build_draft(storage, day)
+    md = template_md
     source, err = "template", None
     cfg = dict(reports.report_settings(storage).get("llm") or {})
     if use_llm is False:
@@ -186,6 +196,9 @@ def generate(storage, day: str, use_llm=None, save: bool = True) -> dict:
     if cfg.get("enabled") and cfg.get("api_key"):
         instruction = build_instruction(settings(storage).get("prompt"), day)
         polished, err = reports.llm_refine(md, instruction, cfg)
+        if polished and not _keeps_structure(polished):
+            polished, err = reports.llm_refine(
+                md, f"{instruction}\n{_STRUCT_FIX_NOTE}", cfg)
         if polished and _keeps_structure(polished):
             md, source = polished, "llm"
         else:
@@ -193,4 +206,5 @@ def generate(storage, day: str, use_llm=None, save: bool = True) -> dict:
             log.warning("开发日志 LLM 成文不可用，使用模板：%s", err)
     if save:
         storage.save_devlog(day, title=day_title(day), content=md, source="auto")
-    return {"md": md, "source": source, "title": day_title(day), "llm_error": err}
+    return {"md": md, "template_md": template_md, "source": source,
+            "title": day_title(day), "llm_error": err}
