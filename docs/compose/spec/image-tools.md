@@ -146,6 +146,21 @@ commits: 9f7b145..9f7b145
 - **保存体验（T18）**：成功角标改为圆形对勾；`targetDir` 记入 localStorage + `settings.images.output_dir`；另存成功后调用桌面 `open_path` 打开输出目录。
 - 纯前端实现，不新增后端接口（413 例外：`app.py` `_read_json` 上限）。
 
+### 架构：API 按域拆分（T19）
+
+为后续视频处理等功能留扩展点，原 `api.py`（~2150 行）拆为 **Mixin 域模块**，`Api` 只保留路由表与 `handle()`：
+
+| 模块 | 职责 |
+|------|------|
+| `api_common.py` | `ApiError`、常量、clamp |
+| `api_monitor.py` | 监控/概览/统计/导出/探测 |
+| `api_settings.py` | 设置/头像/图片/通知/各域设置保存 |
+| `api_report.py` / `api_devlog.py` | 报告与开发日志 |
+| `api_home.py` / `api_app.py` | 首页搜索端口 / 数据目录升级 |
+| `api_clipboard.py` / `api_todo.py` / `api_notes.py` / `api_sync.py` / `api_auth.py` | 各功能域 |
+
+对外契约不变：`from vigil.api import Api, ApiError, SESSION_TTL_MS`。全量测试 **383 OK**。
+
 ### 测试边界
 
 在既有 `tests/test_image_tools.py` 上追加：
@@ -197,3 +212,4 @@ commits: 9f7b145..9f7b145
 - [x] T16: 图片水印按原分辨率缩放 — acceptance: `scale_self` 100%=水印原像素；预览与提交一致；`test_image_watermark_scale_self_original_size` 通过 (covers: S2)
 - [x] T17: 处理/保存全屏动画 + 修复 413 — acceptance: busy 全屏动画（处理中/保存中）；`_read_json` 上限 400MB；底栏按钮美化；`npm run check`/`build` 通过 (covers: S2)
 - [x] T18: 成功角标 + 记忆保存目录 + 打开文件夹 — acceptance: 圆形对勾角标；`settings.images.output_dir` + localStorage 恢复；另存成功调用 `open_path`；`npm run check`/`build` 通过 (covers: S2)
+- [x] T19: API 按域拆分（Mixin） — acceptance: `api.py` 收成门面 + 11 个域模块；`from vigil.api import Api` 不变；全量 383 OK (covers: S2)
