@@ -762,10 +762,45 @@ class Api:
     def images_process(self, match, query, body):
         """批量图片处理：缩放/转格式/压缩/去 EXIF/水印 → ZIP 或另存目录。"""
         from . import image_tools
+        body = dict(body or {})
+        if str(body.get("delivery") or "") == "folder":
+            t = str(body.get("target_dir") or "").strip().strip('"')
+            if not t:
+                # 留空 → 默认 <data_dir>/images
+                body["target_dir"] = self.images_default_output_dir()
+            elif not os.path.isdir(t) and self._path_under_data_dir(t):
+                # 数据目录下尚不存在的子目录（如 images/）自动创建
+                try:
+                    os.makedirs(t, exist_ok=True)
+                except OSError:
+                    pass
         try:
             return 200, image_tools.run(body)
         except image_tools.ImageToolsError as e:
             raise ApiError(e.status, e.message) from e
+
+    def images_data_base_dir(self) -> str:
+        path = getattr(self.storage, "path", "") or ""
+        sp = str(path)
+        if sp == ":memory:" or sp.endswith(os.sep + ":memory:") or sp.endswith("/:memory:"):
+            return os.path.join(os.path.expanduser("~"), ".daymark")
+        return os.path.dirname(os.path.abspath(path)) or os.path.join(
+            os.path.expanduser("~"), ".daymark")
+
+    def _path_under_data_dir(self, target: str) -> bool:
+        base = os.path.abspath(self.images_data_base_dir())
+        path = os.path.abspath(target)
+        try:
+            rel = os.path.relpath(path, base)
+        except ValueError:
+            return False
+        return rel != "." and not rel.startswith("..") and not os.path.isabs(rel)
+
+    def images_default_output_dir(self) -> str:
+        """图片另存默认目录：<data_dir>/images（与 clipboard/notes 同级）。"""
+        out = os.path.join(self.images_data_base_dir(), "images")
+        os.makedirs(out, exist_ok=True)
+        return out
 
     def upload_avatar(self, match, query, body):
         data, ext = self._decode_avatar_image(body.get("image") or body.get("data") or "")

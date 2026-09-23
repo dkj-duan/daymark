@@ -1,4 +1,4 @@
-"""批量图片处理管线：缩放 / 转格式 / 压缩 / 去 EXIF / 水印（可选 Pillow）。"""
+"""批量图片处理管线：缩放 / 转格式 / 压缩 / 去 EXIF / 水印 / 裁剪旋转等（可选 Pillow）。"""
 from __future__ import annotations
 
 import base64
@@ -12,6 +12,8 @@ MAX_FILES = 50
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_TOTAL_BYTES = 200 * 1024 * 1024
 OUTPUT_FORMATS = ("keep", "png", "jpeg", "webp")
+FLIPS = ("horizontal", "vertical", "both")
+MERGE_TOOLS = ("merge_image", "merge_pdf", "merge_gif")
 POSITIONS = (
     "top-left", "top-center", "top-right",
     "middle-left", "center", "middle-right",
@@ -219,6 +221,145 @@ def _resize(im, resize_cfg: dict):
     return im.resize((nw, nh), Image.LANCZOS)
 
 
+def _parse_color(value, default=(255, 255, 255, 255)):
+    s = str(value or "").strip()
+    if not s:
+        return default
+    if s.startswith("#"):
+        h = s[1:]
+        if len(h) == 3:
+            h = "".join(c * 2 for c in h)
+        if len(h) == 6:
+            h += "ff"
+        if len(h) == 8:
+            try:
+                return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4, 6))
+            except ValueError:
+                return default
+    return default
+
+
+def _apply_crop(im, crop_cfg: dict):
+    if not crop_cfg:
+        return im
+    try:
+        x = int(crop_cfg.get("x", 0))
+        y = int(crop_cfg.get("y", 0))
+        w = int(crop_cfg.get("w", 0))
+        h = int(crop_cfg.get("h", 0))
+    except (TypeError, ValueError) as e:
+        raise ImageToolsError(400, "裁剪区域无效") from e
+    if x < 0 or y < 0 or w < 1 or h < 1:
+        raise ImageToolsError(400, "裁剪区域无效")
+    if x + w > im.width or y + h > im.height:
+        raise ImageToolsError(400, "裁剪区域超出图片范围")
+    return im.crop((x, y, x + w, y + h))
+
+
+def _apply_rotate(im, degrees: float):
+    from PIL import Image
+    try:
+        deg = float(degrees)
+    except (TypeError, ValueError) as e:
+        raise ImageToolsError(400, "旋转角度无效") from e
+    if deg == 0:
+        return im
+    # 约定：正角度 = 顺时针（与前端 CSS rotate / 「右转」一致）；Pillow 正角度为逆时针，故取负
+    angle = -deg
+    if im.mode in ("RGBA", "LA", "P"):
+        base = im.convert("RGBA")
+        return base.rotate(angle, resample=Image.BICUBIC, expand=True)
+    return im.rotate(angle, resample=Image.BICUBIC, expand=True)
+
+
+def _apply_flip(im, flip: str):
+    from PIL import Image
+    mode = str(flip or "").lower()
+    if mode not in FLIPS:
+        if mode in ("", "none", "false"):
+            return im
+        raise ImageToolsError(400, "翻转方向必须是 horizontal/vertical/both")
+    if mode in ("horizontal", "both"):
+        im = im.transpose(Image.FLIP_LEFT_RIGHT)
+    if mode in ("vertical", "both"):
+        im = im.transpose(Image.FLIP_TOP_BOTTOM)
+    return im
+
+
+def _apply_rounded(im, rounded_cfg: dict):
+    from PIL import Image, ImageDraw
+    if not rounded_cfg:
+        return im
+    try:
+        radius = int(rounded_cfg.get("radius") or 0)
+    except (TypeError, ValueError) as e:
+        raise ImageToolsError(400, "圆角半径无效") from e
+    if radius <= 0:
+        return im
+    rgba = im.convert("RGBA")
+    w, h = rgba.size
+    r = min(radius, w // 2, h // 2)
+    if r <= 0:
+        return rgba
+    mask = Image.new("L", (w, h), 0)
+    draw = ImageDraw.Draw(mask)
+    draw.rounded_rectangle((0, 0, w - 1, h - 1), radius=r, fill=255)
+    rgba.putalpha(mask)
+    return rgba
+
+
+def _apply_pad(im, pad_cfg: dict):
+    from PIL import Image
+    if not pad_cfg:
+        return im
+    try:
+        tw = int(pad_cfg.get("width") or 0)
+        th = int(pad_cfg.get("height") or 0)
+    except (TypeError, ValueError) as e:
+        raise ImageToolsError(400, "补边尺寸无效") from e
+    if tw < 1 or th < 1:
+        raise ImageToolsError(400, "补边尺寸无效")
+    fit = str(pad_cfg.get("fit") or "contain")
+    align = str(pad_cfg.get("align") or "center")
+    bg = _parse_color(pad_cfg.get("background"), (255, 255, 255, 255))
+    canvas = Image.new("RGBA", (tw, th), bg)
+    src = im.convert("RGBA")
+    if fit == "stretch":
+        placed = src.resize((tw, th), Image.LANCZOS)
+    elif fit == "cover":
+        scale = max(tw / src.width, th / src.height)
+        nw, nh = max(1, int(src.width * scale)), max(1, int(src.height * scale))
+        resized = src.resize((nw, nh), Image.LANCZOS)
+        left = max(0, (nw - tw) // 2)
+        top = max(0, (nh - th) // 2)
+        placed = resized.crop((left, top, left + tw, top + th))
+    else:  # contain
+        scale = min(tw / src.width, th / src.height)
+        nw, nh = max(1, int(src.width * scale)), max(1, int(src.height * scale))
+        placed = src.resize((nw, nh), Image.LANCZOS)
+    pw, ph = placed.size
+    if align == "top-left":
+        x, y = 0, 0
+    elif align == "top-right":
+        x, y = tw - pw, 0
+    elif align == "bottom-left":
+        x, y = 0, th - ph
+    elif align == "bottom-right":
+        x, y = tw - pw, th - ph
+    elif align.startswith("top"):
+        x, y = (tw - pw) // 2, 0
+    elif align.startswith("bottom"):
+        x, y = (tw - pw) // 2, th - ph
+    elif align.endswith("left"):
+        x, y = 0, (th - ph) // 2
+    elif align.endswith("right"):
+        x, y = tw - pw, (th - ph) // 2
+    else:
+        x, y = (tw - pw) // 2, (th - ph) // 2
+    canvas.paste(placed, (max(0, x), max(0, y)), placed)
+    return canvas
+
+
 def _target_format(im, fmt: str, original_format: str | None) -> str:
     fmt = fmt if fmt in OUTPUT_FORMATS else "keep"
     if fmt != "keep":
@@ -261,20 +402,25 @@ def _save_image(im, fmt: str, quality: int, exif: bytes = b"") -> bytes:
     return data
 
 
-def process_one(data: bytes, name: str, options: dict) -> tuple[str, bytes]:
-    """处理单张图，返回 (输出文件名, 字节)。"""
+def _open_image(data: bytes):
     from PIL import Image
-    options = options or {}
     try:
         im = Image.open(io.BytesIO(data))
         im.load()
     except Exception as e:
         raise ImageToolsError(422, "无法识别的图片") from e
-    # GIF first frame only
     if getattr(im, "format", None) == "GIF":
         im.seek(0)
+    return im
+
+
+def process_one(data: bytes, name: str, options: dict) -> tuple[str, bytes]:
+    """处理单张图，返回 (输出文件名, 字节)。"""
+    from PIL import Image  # noqa: F401
+    options = options or {}
+    im = _open_image(data)
     original_format = im.format
-    # 默认 strip_exif=True：copy() 只留像素，不带元数据；关闭时再挂回原 EXIF
+    # 默认 strip_exif=True：copy() 只留像素；关闭时挂回原 EXIF
     strip_exif = options.get("strip_exif", True)
     if strip_exif is None:
         strip_exif = True
@@ -284,9 +430,19 @@ def process_one(data: bytes, name: str, options: dict) -> tuple[str, bytes]:
         if isinstance(raw_exif, bytes):
             exif = raw_exif
     pixels = im.copy()
+    pixels = _apply_crop(pixels, options.get("crop") or {})
+    if options.get("rotate") is not None and options.get("rotate") != "":
+        pixels = _apply_rotate(pixels, options.get("rotate"))
+    if options.get("flip"):
+        pixels = _apply_flip(pixels, options.get("flip"))
     pixels = _resize(pixels, options.get("resize") or {})
+    pixels = _apply_pad(pixels, options.get("pad") or {})
+    pixels = _apply_rounded(pixels, options.get("rounded") or {})
     pixels = _apply_watermark(pixels, options.get("watermark") or {})
+    # 圆角输出需透明：强制 png/webp，除非用户显式指定 webp
     fmt = _target_format(pixels, str(options.get("format") or "keep"), original_format)
+    if (options.get("rounded") or {}).get("radius") and fmt == "jpeg":
+        fmt = "png"
     quality = options.get("quality", 85)
     try:
         quality = int(quality)
@@ -295,6 +451,157 @@ def process_one(data: bytes, name: str, options: dict) -> tuple[str, bytes]:
     quality = max(1, min(100, quality))
     out_bytes = _save_image(pixels, fmt, quality, exif=exif)
     return safe_output_name(name, fmt), out_bytes
+
+
+def _merge_meta(options: dict) -> dict:
+    tool = str(options.get("tool") or "")
+    merge = options.get("merge") or {}
+    if not isinstance(merge, dict):
+        raise ImageToolsError(400, "合并参数无效")
+    if tool in MERGE_TOOLS:
+        kind = tool.split("_", 1)[1]  # image | pdf | gif
+    elif merge.get("kind") in ("image", "pdf", "gif"):
+        kind = str(merge.get("kind"))
+    elif options.get("merge"):
+        kind = "image"
+    else:
+        kind = ""
+
+    def _int(v, default, lo, hi, label):
+        try:
+            n = int(v) if v is not None and v != "" else default
+        except (TypeError, ValueError) as e:
+            raise ImageToolsError(400, f"{label}无效") from e
+        return max(lo, min(hi, n))
+
+    return {
+        "kind": kind,
+        "direction": str(merge.get("direction") or "vertical"),
+        "gap": _int(merge.get("gap"), 0, 0, 64, "间距"),
+        "background": _parse_color(merge.get("background"), (255, 255, 255, 255)),
+        "delay_ms": _int(merge.get("delay_ms"), 120, 20, 5000, "帧间隔"),
+        "format": str(options.get("format") or "keep"),
+        "quality": _int(options.get("quality"), 85, 1, 100, "质量"),
+    }
+
+
+def _merge_images(ims: list, meta: dict) -> tuple[str, bytes]:
+    from PIL import Image
+    kind = meta["kind"]
+    rgba_list = [im.convert("RGBA") for im in ims]
+    if kind == "pdf":
+        # Pillow multi-page PDF
+        pages = []
+        for im in rgba_list:
+            # flatten to RGB white for PDF compatibility
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            bg.paste(im, mask=im.split()[-1])
+            pages.append(bg)
+        buf = io.BytesIO()
+        pages[0].save(buf, format="PDF", save_all=True, append_images=pages[1:])
+        return "merged.pdf", buf.getvalue()
+    if kind == "gif":
+        frames = [im.convert("P", palette=Image.ADAPTIVE) if im.mode != "P" else im for im in rgba_list]
+        # keep RGBA-like via palette; ensure size match not required for GIF disposal
+        buf = io.BytesIO()
+        frames[0].save(
+            buf, format="GIF", save_all=True, append_images=frames[1:],
+            duration=meta["delay_ms"], loop=0, disposal=2,
+        )
+        return "merged.gif", buf.getvalue()
+    # image
+    direction = "horizontal" if meta["direction"] == "horizontal" else "vertical"
+    gap = meta["gap"]
+    bg = meta["background"]
+    if direction == "vertical":
+        width = max(im.width for im in rgba_list)
+        height = sum(im.height for im in rgba_list) + gap * (len(rgba_list) - 1)
+        canvas = Image.new("RGBA", (width, height), bg)
+        y = 0
+        for im in rgba_list:
+            x = (width - im.width) // 2
+            canvas.paste(im, (x, y), im)
+            y += im.height + gap
+    else:
+        height = max(im.height for im in rgba_list)
+        width = sum(im.width for im in rgba_list) + gap * (len(rgba_list) - 1)
+        canvas = Image.new("RGBA", (width, height), bg)
+        x = 0
+        for im in rgba_list:
+            yy = (height - im.height) // 2
+            canvas.paste(im, (x, yy), im)
+            x += im.width + gap
+    fmt = meta["format"]
+    if fmt == "keep":
+        fmt = "jpeg" if bg[3] == 255 else "png"
+    if fmt == "jpeg":
+        out_fmt = "jpeg"
+    elif fmt == "webp":
+        out_fmt = "webp"
+    else:
+        out_fmt = "png"
+    out_bytes = _save_image(canvas, out_fmt, meta["quality"])
+    ext = {"jpeg": "jpg", "webp": "webp"}.get(out_fmt, "png")
+    return f"merged.{ext}", out_bytes
+
+
+def process_batch(files: list[tuple[str, bytes]], options: dict) -> tuple[list[tuple[str, bytes]], list[dict]]:
+    outs: list[tuple[str, bytes]] = []
+    failed: list[dict] = []
+    meta = _merge_meta(options)
+    # 请求级参数错误（裁剪越界等 400）不得被收集成 per-file 422
+    crop_cfg = options.get("crop") or {}
+    if not meta["kind"] and crop_cfg and files:
+        try:
+            preview = _open_image(files[0][1])
+            _apply_crop(preview, crop_cfg)
+        except ImageToolsError as e:
+            if e.status == 400:
+                raise
+            # 无法识别的首图走 per-file 路径
+    if meta["kind"]:
+        # merge path: decode all, one output; bad files reported but merge uses good ones
+        good = []
+        for name, data in files:
+            try:
+                good.append(_open_image(data))
+            except ImageToolsError as e:
+                failed.append({"name": name, "error": e.message})
+            except Exception as e:
+                failed.append({"name": name, "error": str(e) or "处理失败"})
+        if not good:
+            raise ImageToolsError(422, f"全部 {len(failed)} 张图片处理失败：{failed[0]['error']}")
+        # apply single-image ops then merge? Spec: merge is its own tool — only merge options
+        try:
+            out_name, out_bytes = _merge_images(good, meta)
+            outs.append((out_name, out_bytes))
+        except ImageToolsError as e:
+            raise e
+        except Exception as e:
+            raise ImageToolsError(422, f"合并失败：{e}") from e
+        return outs, failed
+
+    for name, data in files:
+        try:
+            out_name, out_bytes = process_one(data, name, options)
+            # unique names within batch
+            if any(out_name == n for n, _ in outs):
+                stem, ext = os.path.splitext(out_name)
+                k = 2
+                while any(out_name == n for n, _ in outs):
+                    out_name = f"{stem}-{k}{ext}"
+                    k += 1
+            outs.append((out_name, out_bytes))
+        except ImageToolsError as e:
+            # 请求级校验（裁剪越界 / 区域无效等）立即上抛 400
+            if e.status == 400:
+                raise
+            failed.append({"name": name, "error": e.message})
+        except Exception as e:
+            failed.append({"name": name, "error": str(e) or "处理失败"})
+    if files and not outs and failed:
+        raise ImageToolsError(422, f"全部 {len(failed)} 张图片处理失败：{failed[0]['error']}")
+    return outs, failed
 
 
 def validate_request(body: dict) -> tuple[list, dict, str, str]:
@@ -309,6 +616,24 @@ def validate_request(body: dict) -> tuple[list, dict, str, str]:
     fmt = options.get("format", "keep")
     if fmt not in OUTPUT_FORMATS:
         raise ImageToolsError(400, f"输出格式必须是 {'/'.join(OUTPUT_FORMATS)}")
+    if options.get("flip") and str(options.get("flip")).lower() not in FLIPS:
+        raise ImageToolsError(400, "翻转方向必须是 horizontal/vertical/both")
+    if options.get("rotate") is not None and options.get("rotate") != "":
+        try:
+            float(options.get("rotate"))
+        except (TypeError, ValueError) as e:
+            raise ImageToolsError(400, "旋转角度无效") from e
+    crop = options.get("crop")
+    if crop:
+        if not isinstance(crop, dict):
+            raise ImageToolsError(400, "裁剪区域无效")
+        try:
+            x, y = int(crop.get("x", 0)), int(crop.get("y", 0))
+            w, h = int(crop.get("w", 0)), int(crop.get("h", 0))
+        except (TypeError, ValueError) as e:
+            raise ImageToolsError(400, "裁剪区域无效") from e
+        if x < 0 or y < 0 or w < 1 or h < 1:
+            raise ImageToolsError(400, "裁剪区域无效")
     delivery = str(body.get("delivery") or "zip")
     if delivery not in ("zip", "folder"):
         raise ImageToolsError(400, "交付方式必须是 zip 或 folder")
@@ -345,29 +670,6 @@ def validate_watermark_image(options: dict) -> None:
         mark.load()
     except Exception as e:
         raise ImageToolsError(400, "水印图片无法识别") from e
-
-
-def process_batch(files: list[tuple[str, bytes]], options: dict) -> tuple[list[tuple[str, bytes]], list[dict]]:
-    outs: list[tuple[str, bytes]] = []
-    failed: list[dict] = []
-    for name, data in files:
-        try:
-            out_name, out_bytes = process_one(data, name, options)
-            # unique names within batch
-            if any(out_name == n for n, _ in outs):
-                stem, ext = os.path.splitext(out_name)
-                k = 2
-                while any(out_name == n for n, _ in outs):
-                    out_name = f"{stem}-{k}{ext}"
-                    k += 1
-            outs.append((out_name, out_bytes))
-        except ImageToolsError as e:
-            failed.append({"name": name, "error": e.message})
-        except Exception as e:
-            failed.append({"name": name, "error": str(e) or "处理失败"})
-    if files and not outs and failed:
-        raise ImageToolsError(422, f"全部 {len(failed)} 张图片处理失败：{failed[0]['error']}")
-    return outs, failed
 
 
 def build_zip(outputs: list[tuple[str, bytes]]) -> tuple[str, bytes]:

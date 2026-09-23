@@ -144,6 +144,120 @@ class ImageToolsPipelineTest(unittest.TestCase):
         self.assertNotIn("/", image_tools.safe_output_name("a/b/c.png", "png"))
         self.assertTrue(image_tools.safe_output_name("ok.png", "jpeg").endswith(".jpg"))
 
+    def test_crop_region(self):
+        src = _png_bytes(100, 50)
+        _, out = image_tools.process_one(src, "c.png", {
+            "crop": {"x": 10, "y": 10, "w": 40, "h": 20},
+        })
+        im = Image.open(io.BytesIO(out))
+        self.assertEqual(im.size, (40, 20))
+
+    def test_crop_out_of_bounds_is_400(self):
+        src = _png_bytes(20, 20)
+        with self.assertRaises(image_tools.ImageToolsError) as ctx:
+            image_tools.process_one(src, "c.png", {
+                "crop": {"x": 10, "y": 10, "w": 50, "h": 50},
+            })
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_crop_oob_via_api_is_400_not_422(self):
+        """HTTP 契约：裁剪越界必须是 400，不能被 batch 收成 422。"""
+        storage = Storage(":memory:")
+        notifier = Notifier(storage)
+        scheduler = Scheduler(storage, notifier, threading.Event())
+        api = Api(storage, scheduler, notifier, self_port=8686)
+        try:
+            with self.assertRaises(ApiError) as ctx:
+                api.handle("POST", "/api/images/process", {}, {
+                    "files": [{"name": "a.png", "data": _b64(_png_bytes(20, 20))}],
+                    "options": {"crop": {"x": 10, "y": 10, "w": 50, "h": 50}},
+                    "delivery": "zip",
+                })
+            self.assertEqual(ctx.exception.status, 400)
+        finally:
+            scheduler.stop()
+            storage.close()
+
+    def test_merge_gap_invalid_is_400(self):
+        with self.assertRaises(image_tools.ImageToolsError) as ctx:
+            image_tools._merge_meta({"tool": "merge_image", "merge": {"gap": "abc"}})
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_rotate_90_swaps_wh(self):
+        src = _png_bytes(40, 20)
+        _, out = image_tools.process_one(src, "r.png", {"rotate": 90})
+        im = Image.open(io.BytesIO(out))
+        # expand=True on 90° → (20, 40)
+        self.assertEqual(im.size, (20, 40))
+
+    def test_rotate_90_is_clockwise(self):
+        """正角度 = 顺时针（与 CSS/右转按钮一致）：右半红 → 下半红。"""
+        im = Image.new("RGB", (40, 40), (0, 0, 255))
+        for x in range(20, 40):
+            for y in range(40):
+                im.putpixel((x, y), (255, 0, 0))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        _, out = image_tools.process_one(buf.getvalue(), "r.png", {"rotate": 90})
+        result = Image.open(io.BytesIO(out)).convert("RGB")
+        w, h = result.size
+        self.assertEqual((w, h), (40, 40))
+        # CW 90: original right (red) → bottom
+        self.assertEqual(result.getpixel((w // 2, h - 2)), (255, 0, 0))
+        self.assertEqual(result.getpixel((w // 2, 1)), (0, 0, 255))
+
+    def test_flip_horizontal_mirrors(self):
+        # left red, right blue
+        im = Image.new("RGB", (40, 10), (255, 0, 0))
+        for x in range(20, 40):
+            for y in range(10):
+                im.putpixel((x, y), (0, 0, 255))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        _, out = image_tools.process_one(buf.getvalue(), "f.png", {"flip": "horizontal"})
+        result = Image.open(io.BytesIO(out)).convert("RGB")
+        self.assertEqual(result.getpixel((0, 5)), (0, 0, 255))
+        self.assertEqual(result.getpixel((39, 5)), (255, 0, 0))
+
+    def test_rounded_corner_transparent(self):
+        src = _png_bytes(80, 80, (255, 0, 0, 255))
+        _, out = image_tools.process_one(src, "r.png", {
+            "rounded": {"radius": 20},
+            "format": "png",
+        })
+        im = Image.open(io.BytesIO(out)).convert("RGBA")
+        # corner pixel should be transparent-ish
+        self.assertLess(im.getpixel((0, 0))[3], 200)
+        # center opaque
+        self.assertEqual(im.getpixel((40, 40))[3], 255)
+
+    def test_pad_contain_letterbox(self):
+        src = _png_bytes(40, 40, (10, 20, 30, 255))
+        _, out = image_tools.process_one(src, "p.png", {
+            "pad": {"width": 80, "height": 60, "background": "#ffffff", "fit": "contain"},
+            "format": "png",
+        })
+        im = Image.open(io.BytesIO(out)).convert("RGB")
+        self.assertEqual(im.size, (80, 60))
+        # corner is white letterbox
+        self.assertEqual(im.getpixel((0, 0)), (255, 255, 255))
+
+    def test_invalid_flip_and_rotate_is_400(self):
+        with self.assertRaises(image_tools.ImageToolsError) as ctx:
+            image_tools.validate_request({
+                "files": [{"name": "a.png", "data": _b64(_png_bytes(8, 8))}],
+                "options": {"flip": "diagonal"},
+                "delivery": "zip",
+            })
+        self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(image_tools.ImageToolsError) as ctx:
+            image_tools.validate_request({
+                "files": [{"name": "a.png", "data": _b64(_png_bytes(8, 8))}],
+                "options": {"rotate": "abc"},
+                "delivery": "zip",
+            })
+        self.assertEqual(ctx.exception.status, 400)
+
 
 @unittest.skipUnless(HAS_PIL, "需要 Pillow")
 class ImageToolsApiTest(unittest.TestCase):
@@ -196,13 +310,59 @@ class ImageToolsApiTest(unittest.TestCase):
             self.assertGreater(d["saved_bytes"], 0)
 
     def test_folder_invalid_target(self):
+        # data_dir 外且父目录不存在：不得自动创建 → 400
+        bad = os.path.join(tempfile.gettempdir(), f"vigil-no-such-{os.getpid()}", "child")
         with self.assertRaises(ApiError) as ctx:
             self.call("POST", "/api/images/process", {
                 "files": self._files(_png_bytes(8, 8)),
                 "delivery": "folder",
-                "target_dir": os.path.join(tempfile.gettempdir(), "no-such-dir-xyz"),
+                "target_dir": bad,
             })
         self.assertEqual(ctx.exception.status, 400)
+
+    def test_folder_default_to_data_dir_images(self):
+        """留空 target_dir → 写入 <data_dir>/images/daymark-images-*。"""
+        with tempfile.TemporaryDirectory() as td:
+            storage = Storage(os.path.join(td, "vigil.db"))
+            notifier = Notifier(storage)
+            scheduler = Scheduler(storage, notifier, threading.Event())
+            api = Api(storage, scheduler, notifier, self_port=8686)
+            try:
+                status, d = api.handle("POST", "/api/images/process", {}, {
+                    "files": [{"name": "a.png", "data": _b64(_png_bytes(12, 12))}],
+                    "options": {"format": "png"},
+                    "delivery": "folder",
+                })
+                self.assertEqual(status, 200)
+                self.assertTrue(d["path"].startswith(os.path.join(td, "images")))
+                self.assertTrue(os.path.isdir(d["path"]))
+                self.assertTrue(os.listdir(d["path"]))
+            finally:
+                scheduler.stop()
+                storage.close()
+
+    def test_folder_creates_images_subdir_under_data_dir(self):
+        """显式传入尚不存在的 <data_dir>/images 时应自动创建。"""
+        with tempfile.TemporaryDirectory() as td:
+            storage = Storage(os.path.join(td, "vigil.db"))
+            notifier = Notifier(storage)
+            scheduler = Scheduler(storage, notifier, threading.Event())
+            api = Api(storage, scheduler, notifier, self_port=8686)
+            images_dir = os.path.join(td, "images")
+            self.assertFalse(os.path.isdir(images_dir))
+            try:
+                status, d = api.handle("POST", "/api/images/process", {}, {
+                    "files": [{"name": "a.png", "data": _b64(_png_bytes(8, 8))}],
+                    "options": {"format": "png"},
+                    "delivery": "folder",
+                    "target_dir": images_dir,
+                })
+                self.assertEqual(status, 200)
+                self.assertTrue(os.path.isdir(images_dir))
+                self.assertTrue(d["path"].startswith(images_dir))
+            finally:
+                scheduler.stop()
+                storage.close()
 
     def test_partial_failure(self):
         status, d = self.call("POST", "/api/images/process", {
@@ -282,6 +442,52 @@ class ImageToolsApiTest(unittest.TestCase):
         with self.assertRaises(ApiError) as ctx:
             self.call("POST", "/api/images/nope", {})
         self.assertEqual(ctx.exception.status, 404)
+
+    def test_merge_image_vertical(self):
+        status, d = self.call("POST", "/api/images/process", {
+            "files": self._files(_png_bytes(30, 20), _png_bytes(30, 40)),
+            "options": {
+                "tool": "merge_image",
+                "merge": {"direction": "vertical", "gap": 5, "background": "#ffffff"},
+                "format": "png",
+            },
+            "delivery": "zip",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(d["count"], 1)
+        raw = base64.b64decode(d["zip"])
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = zf.namelist()
+            self.assertEqual(len(names), 1)
+            im = Image.open(io.BytesIO(zf.read(names[0])))
+            self.assertEqual(im.size, (30, 20 + 40 + 5))
+
+    def test_merge_pdf(self):
+        status, d = self.call("POST", "/api/images/process", {
+            "files": self._files(_png_bytes(20, 20), _white_png(20, 30)),
+            "options": {"tool": "merge_pdf", "merge": {}},
+            "delivery": "zip",
+        })
+        self.assertEqual(status, 200)
+        raw = base64.b64decode(d["zip"])
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            data = zf.read(zf.namelist()[0])
+            self.assertTrue(data.startswith(b"%PDF"))
+            self.assertTrue(zf.namelist()[0].endswith(".pdf"))
+
+    def test_merge_gif(self):
+        status, d = self.call("POST", "/api/images/process", {
+            "files": self._files(_png_bytes(16, 16), _png_bytes(16, 16, (0, 255, 0, 255))),
+            "options": {"tool": "merge_gif", "merge": {"delay_ms": 80}},
+            "delivery": "zip",
+        })
+        self.assertEqual(status, 200)
+        raw = base64.b64decode(d["zip"])
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            data = zf.read(zf.namelist()[0])
+            self.assertTrue(data[:6] in (b"GIF89a", b"GIF87a"))
+            im = Image.open(io.BytesIO(data))
+            self.assertEqual(im.format, "GIF")
 
 
 if __name__ == "__main__":

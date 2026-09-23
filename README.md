@@ -214,6 +214,7 @@ python desktop.py --tray     # 启动即隐藏到托盘（可选；开机自启�
 ├── desktop.lock      # 单实例锁
 ├── logs/vigil.log    # 运行日志
 ├── clipboard/        # 剪贴板图片
+├── images/           # 图片处理另存（默认 daymark-images-日期/）
 └── notes/files/      # 笔记附件（按 sha256 内容寻址）
 ```
 
@@ -354,7 +355,7 @@ POST   /api/todos/{id}/toggle|pin · POST /api/todos/clear-done
 GET    /api/clipboard/list · POST /api/clipboard/clear
 POST   /api/clipboard/{id}/copy|pin · DELETE /api/clipboard/{id}
 GET    /api/ports · POST /api/ports/kill     # 端口扫描 / 结束进程
-POST   /api/images/process                   # 批量图片：缩放/转格式/压缩/去EXIF/水印 → ZIP 或另存目录
+POST   /api/images/process                   # 批量图片：压缩/转格式/缩放/水印/裁剪/旋转/翻转/圆角/补边/合并 → ZIP 或另存目录
 
 # 系统
 GET|POST /api/settings                       # 全部设置
