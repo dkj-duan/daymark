@@ -88,6 +88,22 @@ def _load_font(size: int):
         return ImageFont.load_default()
 
 
+def _wm_place(wm: dict, canvas_w: int, canvas_h: int, box_w: int, box_h: int, default_pos: str = "bottom-right"):
+    """优先使用显式 x,y 像素坐标（拖拽定位）；否则回落 position 预设。"""
+    if wm.get("x") is not None and wm.get("y") is not None:
+        try:
+            x = int(wm.get("x"))
+            y = int(wm.get("y"))
+        except (TypeError, ValueError):
+            return _position_xy(str(wm.get("position") or default_pos),
+                                canvas_w, canvas_h, box_w, box_h)
+        x = max(0, min(x, max(0, canvas_w - box_w)))
+        y = max(0, min(y, max(0, canvas_h - box_h)))
+        return x, y
+    return _position_xy(str(wm.get("position") or default_pos),
+                        canvas_w, canvas_h, box_w, box_h)
+
+
 def _position_xy(pos: str, canvas_w: int, canvas_h: int, box_w: int, box_h: int, margin: int = 8):
     pos = pos if pos in POSITIONS else "bottom-right"
     if pos == "center":
@@ -128,8 +144,7 @@ def _apply_text_watermark(im, wm: dict):
         return im
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
-    x, y = _position_xy(str(wm.get("position") or "bottom-right"),
-                        im.width, im.height, tw, th)
+    x, y = _wm_place(wm, im.width, im.height, tw, th)
     # draw with alpha
     alpha = int(round(255 * opacity))
     # shift by bbox origin for fonts with non-zero bearing
@@ -157,20 +172,32 @@ def _apply_image_watermark(im, wm: dict):
     except Exception as e:
         raise ImageToolsError(400, "水印图片无法识别") from e
     mark = mark.convert("RGBA")
-    scale = float(wm.get("scale") or 0.2)
-    scale = max(0.01, min(1.0, scale))
-    target_w = max(1, int(im.width * scale))
-    if target_w != mark.width:
-        ratio = target_w / mark.width
-        target_h = max(1, int(mark.height * ratio))
-        mark = mark.resize((target_w, target_h), Image.LANCZOS)
+    # scale_self：相对水印自身原分辨率（1.0 = 原图 100%）
+    # scale：旧语义，相对主图宽度（兼容）
+    if wm.get("scale_self") is not None:
+        try:
+            s_self = float(wm.get("scale_self") or 1.0)
+        except (TypeError, ValueError) as e:
+            raise ImageToolsError(400, "水印缩放无效") from e
+        s_self = max(0.05, min(4.0, s_self))
+        target_w = max(1, int(round(mark.width * s_self)))
+        target_h = max(1, int(round(mark.height * s_self)))
+        if (target_w, target_h) != mark.size:
+            mark = mark.resize((target_w, target_h), Image.LANCZOS)
+    else:
+        scale = float(wm.get("scale") or 0.2)
+        scale = max(0.01, min(1.0, scale))
+        target_w = max(1, int(im.width * scale))
+        if target_w != mark.width:
+            ratio = target_w / mark.width
+            target_h = max(1, int(mark.height * ratio))
+            mark = mark.resize((target_w, target_h), Image.LANCZOS)
     opacity = float(wm.get("opacity", 0.8))
     opacity = max(0.0, min(1.0, opacity))
     if opacity < 1.0:
         alpha = mark.getchannel("A").point(lambda a: int(a * opacity))
         mark.putalpha(alpha)
-    x, y = _position_xy(str(wm.get("position") or "bottom-right"),
-                        im.width, im.height, mark.width, mark.height)
+    x, y = _wm_place(wm, im.width, im.height, mark.width, mark.height)
     base = im.convert("RGBA")
     base.paste(mark, (x, y), mark)
     return base
@@ -312,6 +339,32 @@ def _apply_pad(im, pad_cfg: dict):
     from PIL import Image
     if not pad_cfg:
         return im
+    bg = _parse_color(pad_cfg.get("background"), (255, 255, 255, 255))
+    src = im.convert("RGBA")
+
+    # 四边外边距模式：原图不缩放，上下左右直接补边
+    margins = pad_cfg.get("margins")
+    if isinstance(margins, dict):
+        def _m(key):
+            try:
+                v = int(margins.get(key) or 0)
+            except (TypeError, ValueError) as e:
+                raise ImageToolsError(400, "边距无效") from e
+            if v < 0:
+                raise ImageToolsError(400, "边距不能为负")
+            return v
+        left = _m("left")
+        right = _m("right")
+        top = _m("top")
+        bottom = _m("bottom")
+        tw = src.width + left + right
+        th = src.height + top + bottom
+        if tw < 1 or th < 1:
+            raise ImageToolsError(400, "补边尺寸无效")
+        canvas = Image.new("RGBA", (tw, th), bg)
+        canvas.paste(src, (left, top), src)
+        return canvas
+
     try:
         tw = int(pad_cfg.get("width") or 0)
         th = int(pad_cfg.get("height") or 0)
@@ -321,9 +374,7 @@ def _apply_pad(im, pad_cfg: dict):
         raise ImageToolsError(400, "补边尺寸无效")
     fit = str(pad_cfg.get("fit") or "contain")
     align = str(pad_cfg.get("align") or "center")
-    bg = _parse_color(pad_cfg.get("background"), (255, 255, 255, 255))
     canvas = Image.new("RGBA", (tw, th), bg)
-    src = im.convert("RGBA")
     if fit == "stretch":
         placed = src.resize((tw, th), Image.LANCZOS)
     elif fit == "cover":
@@ -333,10 +384,18 @@ def _apply_pad(im, pad_cfg: dict):
         left = max(0, (nw - tw) // 2)
         top = max(0, (nh - th) // 2)
         placed = resized.crop((left, top, left + tw, top + th))
-    else:  # contain
-        scale = min(tw / src.width, th / src.height)
-        nw, nh = max(1, int(src.width * scale)), max(1, int(src.height * scale))
-        placed = src.resize((nw, nh), Image.LANCZOS)
+    else:  # contain → 上下左右始终留外边距（图不贴边、不上采样）
+        # 每边至少留 max(2, 短边/40) 像素背景
+        m = max(2, min(tw, th) // 40)
+        avail_w = max(1, tw - 2 * m)
+        avail_h = max(1, th - 2 * m)
+        scale = min(1.0, avail_w / src.width, avail_h / src.height)
+        if scale >= 1.0:
+            placed = src
+        else:
+            nw = max(1, int(round(src.width * scale)))
+            nh = max(1, int(round(src.height * scale)))
+            placed = src.resize((nw, nh), Image.LANCZOS)
     pw, ph = placed.size
     if align == "top-left":
         x, y = 0, 0
@@ -501,35 +560,53 @@ def _merge_images(ims: list, meta: dict) -> tuple[str, bytes]:
         pages[0].save(buf, format="PDF", save_all=True, append_images=pages[1:])
         return "merged.pdf", buf.getvalue()
     if kind == "gif":
-        frames = [im.convert("P", palette=Image.ADAPTIVE) if im.mode != "P" else im for im in rgba_list]
-        # keep RGBA-like via palette; ensure size match not required for GIF disposal
+        # GIF 逻辑屏必须统一：所有帧放到 max 宽×max 高画布并居中，
+        # 否则后续不同尺寸帧在播放器里会错位/缩成角标小图
+        cw = max(im.width for im in rgba_list)
+        ch = max(im.height for im in rgba_list)
+        gif_bg = meta["background"]
+        frames = []
+        for im in rgba_list:
+            canvas = Image.new("RGBA", (cw, ch), gif_bg)
+            canvas.paste(im, ((cw - im.width) // 2, (ch - im.height) // 2), im)
+            frames.append(canvas.convert("P", palette=Image.ADAPTIVE))
         buf = io.BytesIO()
         frames[0].save(
             buf, format="GIF", save_all=True, append_images=frames[1:],
             duration=meta["delay_ms"], loop=0, disposal=2,
         )
         return "merged.gif", buf.getvalue()
-    # image
+    # image：等比对齐公共边（横拼统一高、竖拼统一宽）
     direction = "horizontal" if meta["direction"] == "horizontal" else "vertical"
     gap = meta["gap"]
     bg = meta["background"]
     if direction == "vertical":
-        width = max(im.width for im in rgba_list)
-        height = sum(im.height for im in rgba_list) + gap * (len(rgba_list) - 1)
-        canvas = Image.new("RGBA", (width, height), bg)
-        y = 0
+        target_w = max(im.width for im in rgba_list)
+        scaled = []
         for im in rgba_list:
-            x = (width - im.width) // 2
-            canvas.paste(im, (x, y), im)
+            if im.width != target_w:
+                nh = max(1, round(im.height * target_w / im.width))
+                im = im.resize((target_w, nh), Image.LANCZOS)
+            scaled.append(im)
+        height = sum(im.height for im in scaled) + gap * (len(scaled) - 1)
+        canvas = Image.new("RGBA", (target_w, height), bg)
+        y = 0
+        for im in scaled:
+            canvas.paste(im, (0, y), im)
             y += im.height + gap
     else:
-        height = max(im.height for im in rgba_list)
-        width = sum(im.width for im in rgba_list) + gap * (len(rgba_list) - 1)
-        canvas = Image.new("RGBA", (width, height), bg)
-        x = 0
+        target_h = max(im.height for im in rgba_list)
+        scaled = []
         for im in rgba_list:
-            yy = (height - im.height) // 2
-            canvas.paste(im, (x, yy), im)
+            if im.height != target_h:
+                nw = max(1, round(im.width * target_h / im.height))
+                im = im.resize((nw, target_h), Image.LANCZOS)
+            scaled.append(im)
+        width = sum(im.width for im in scaled) + gap * (len(scaled) - 1)
+        canvas = Image.new("RGBA", (width, target_h), bg)
+        x = 0
+        for im in scaled:
+            canvas.paste(im, (x, 0), im)
             x += im.width + gap
     fmt = meta["format"]
     if fmt == "keep":

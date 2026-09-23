@@ -442,10 +442,12 @@ class Handler(BaseHTTPRequestHandler):
             length = 0
         if length <= 0:
             return {}
-        if length > 28_000_000:
+        # 本机批处理图片：base64 后可达数百 MB（上限对齐 image_tools.MAX_TOTAL 展开）
+        # 28MB 会导致多图 413；本地服务可放开
+        if length > 400_000_000:
             # 不读完这些字节就回 413，必须断链，否则残留体会被当成下一条 keep-alive 请求
             self.close_connection = True
-            raise ApiError(413, "请求体太大")
+            raise ApiError(413, "请求体太大（单次建议 ≤200MB 原图）")
         raw = self.rfile.read(length)
         try:
             return json.loads(raw.decode("utf-8"))

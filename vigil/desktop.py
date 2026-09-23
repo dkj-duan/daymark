@@ -684,6 +684,32 @@ def _make_js_api_class(storage, api_holder=None):
                 log.exception("文件夹选择失败")
                 return ""
 
+        def open_path(self, path):
+            """在系统资源管理器中打开目录；若为文件则定位到该文件。"""
+            import subprocess
+            p = str(path or "").strip().strip('"')
+            if not p:
+                return {"ok": False, "error": "路径为空"}
+            p = os.path.abspath(os.path.expanduser(p))
+            try:
+                if os.name == "nt":
+                    if os.path.isdir(p):
+                        os.startfile(p)  # noqa: S606
+                    else:
+                        # 选中文件所在文件夹
+                        folder = os.path.dirname(p) if os.path.isfile(p) else p
+                        if os.path.isdir(folder):
+                            subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])  # noqa: S603
+                        else:
+                            return {"ok": False, "error": "路径不存在"}
+                else:
+                    target = p if os.path.isdir(p) else os.path.dirname(p)
+                    subprocess.Popen(["xdg-open", target])  # noqa: S603
+                return {"ok": True, "path": p}
+            except Exception as e:
+                log.exception("打开路径失败: %s", p)
+                return {"ok": False, "error": str(e)}
+
         def pick_avatar_file(self):
             """原生图片选择对话框，返回绝对路径（取消返回空串）。"""
             try:

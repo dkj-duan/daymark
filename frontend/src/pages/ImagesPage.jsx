@@ -8,7 +8,7 @@ import {
   DragOutlined, FolderOpenOutlined, FormatPainterOutlined, PictureOutlined,
   PlayCircleOutlined, RotateLeftOutlined, RotateRightOutlined, ScissorOutlined,
   SwapOutlined, ThunderboltOutlined, FileImageOutlined, FilePdfOutlined,
-  GiftOutlined, DownloadOutlined, PlusOutlined, StopOutlined,
+  GiftOutlined, DownloadOutlined, PlusOutlined, StopOutlined, CheckOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import '../styles/images.css';
@@ -23,10 +23,8 @@ const TOOL_GROUPS = [
     items: [
       { key: 'compress', label: '图片压缩', icon: <CompressOutlined /> },
       { key: 'format', label: '格式转换', icon: <FormatPainterOutlined /> },
-      { key: 'resize', label: '修改尺寸', icon: <ColumnHeightOutlined /> },
-      { key: 'crop', label: '裁剪', icon: <ScissorOutlined /> },
-      { key: 'rotate', label: '旋转', icon: <RotateRightOutlined /> },
-      { key: 'flip', label: '翻转', icon: <SwapOutlined /> },
+      { key: 'resize', label: '修改尺寸', icon: <ColumnHeightOutlined /> }, // 等比缩放像素
+      { key: 'transform', label: '变换', icon: <ScissorOutlined /> },
       { key: 'watermark', label: '添加水印', icon: <PictureOutlined /> },
       { key: 'rounded', label: '添加圆角', icon: <ThunderboltOutlined /> },
       { key: 'pad', label: '补边留白', icon: <DragOutlined /> },
@@ -76,6 +74,44 @@ const CROP_RATIOS = [
   { key: '16:9', label: '16:9', value: 16 / 9 },
   { key: '9:16', label: '9:16', value: 9 / 16 },
 ];
+const COLOR_SWATCHES = [
+  '#ffffff', '#f5f5f5', '#e0e0e0', '#9e9e9e', '#424242', '#000000',
+  '#ffeb3b', '#ff9800', '#f44336', '#e91e63', '#9c27b0', '#3f51b5',
+  '#2196f3', '#00bcd4', '#4caf50', '#8bc34a', '#795548', '#607d8b',
+];
+
+function ColorField({ label, value, onChange }) {
+  return (
+    <div className="img-color-field">
+      <div className="img-color-label">
+        <span>{label}</span>
+        <i className="cur" style={{ background: value }} title={value} />
+      </div>
+      <div className="img-color-swatches" role="radiogroup" aria-label={label}>
+        {COLOR_SWATCHES.map((c) => (
+          <button
+            key={c}
+            type="button"
+            role="radio"
+            aria-checked={(value || '').toLowerCase() === c}
+            className={`img-swatch${(value || '').toLowerCase() === c ? ' on' : ''}`}
+            style={{ background: c }}
+            onClick={() => onChange(c)}
+            title={c}
+          />
+        ))}
+        <label className="img-swatch custom" style={{ background: value || '#ccc' }} title="自定义颜色">
+          <input
+            type="color"
+            value={value || '#ffffff'}
+            onChange={(e) => onChange(e.target.value)}
+            aria-label="自定义颜色"
+          />
+        </label>
+      </div>
+    </div>
+  );
+}
 
 const PRESETS = {
   compress: [
@@ -100,9 +136,9 @@ const PRESETS = {
     { label: '大 32', apply: { radius: 32 } },
   ],
   pad: [
-    { label: '1:1 800', apply: { padW: 800, padH: 800 } },
-    { label: '16:9 1920', apply: { padW: 1920, padH: 1080 } },
-    { label: 'A4 横', apply: { padW: 1123, padH: 794 } },
+    { label: '均匀 40', apply: { padT: 40, padB: 40, padL: 40, padR: 40 } },
+    { label: '均匀 80', apply: { padT: 80, padB: 80, padL: 80, padR: 80 } },
+    { label: '上下 60 左右 20', apply: { padT: 60, padB: 60, padL: 20, padR: 20 } },
   ],
   merge_image: [
     { label: '纵向', apply: { mergeDir: 'vertical' } },
@@ -165,22 +201,40 @@ export default function ImagesPage() {
   const inputRef = useRef(null);
   const wmFileRef = useRef(null);
   const imgRef = useRef(null);
+  const layerRef = useRef(null);
+  const stageRef = useRef(null);
+  const [stageBox, setStageBox] = useState({ w: 0, h: 0 });
+  const [mergeNats, setMergeNats] = useState({});
+  const [roundScale, setRoundScale] = useState(1);
 
   const [tool, setTool] = useState('compress');
   const [items, setItems] = useState([]);
   const [activeKey, setActiveKey] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState('处理中');
   const [dragOver, setDragOver] = useState(false);
   const [targetDir, setTargetDir] = useState('');
   const [dataDir, setDataDir] = useState('');
   const [lastResult, setLastResult] = useState(null); // { count, path?, failed }
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 
-  // 默认保存到应用数据目录
+  // 默认保存到应用数据目录；优先恢复记忆的输出目录
   useEffect(() => {
-    api('GET', '/api/data-dir')
+    const remembered = (() => {
+      try { return localStorage.getItem('vigil_images_outdir') || ''; } catch { return ''; }
+    })();
+    if (remembered) setTargetDir(remembered);
+    api('GET', '/api/settings')
       .then((d) => {
-        const base = d?.data_dir || '';
+        const saved = d?.images?.output_dir;
+        if (saved && !remembered) setTargetDir(saved);
+        if (d?.data_dir || true) {
+          return api('GET', '/api/data-dir');
+        }
+        return null;
+      })
+      .then((dd) => {
+        const base = dd?.data_dir || '';
         if (base) {
           setDataDir(base);
           setTargetDir((prev) => prev || `${base}/images`);
@@ -188,6 +242,17 @@ export default function ImagesPage() {
       })
       .catch(() => { /* 稍后手动填 */ });
   }, []);
+
+  // 记忆保存目录（localStorage + 服务端 settings）
+  useEffect(() => {
+    const dir = (targetDir || '').trim();
+    if (!dir) return undefined;
+    try { localStorage.setItem('vigil_images_outdir', dir); } catch { /* ignore */ }
+    const t = setTimeout(() => {
+      api('POST', '/api/settings', { images: { output_dir: dir } }).catch(() => { /* ignore */ });
+    }, 400);
+    return () => clearTimeout(t);
+  }, [targetDir]);
 
   // params
   const [quality, setQuality] = useState(80);
@@ -197,21 +262,30 @@ export default function ImagesPage() {
   const [resizeValue, setResizeValue] = useState(1920);
   const [noUpscale, setNoUpscale] = useState(true);
   const [wmText, setWmText] = useState('');
-  const [wmPos, setWmPos] = useState('bottom-right');
+  const [wmPos, setWmPos] = useState('bottom-right'); // 回落预设
+  // 拖拽定位：相对原图的百分比（左上角）
+  const [wmX, setWmX] = useState(62);
+  const [wmY, setWmY] = useState(72);
   const [wmOpacity, setWmOpacity] = useState(45);
   const [wmFontSize, setWmFontSize] = useState(32);
   const [wmImage, setWmImage] = useState(null);
-  const [wmScale, setWmScale] = useState(20);
+  const [wmImgNat, setWmImgNat] = useState({ w: 0, h: 0 });
+  // 相对水印原图分辨率：100% = 原图原始像素
+  const [wmScale, setWmScale] = useState(100);
   const [crop, setCrop] = useState({ x: 0, y: 0, w: 0, h: 0 });
   const [cropRatio, setCropRatio] = useState('free');
   const [imgNat, setImgNat] = useState({ w: 0, h: 0 });
   const [rotate, setRotate] = useState(0);
-  const [flip, setFlip] = useState('horizontal');
+  const [flip, setFlip] = useState(null);
   const [radius, setRadius] = useState(16);
-  const [padW, setPadW] = useState(800);
-  const [padH, setPadH] = useState(600);
+  // 四边外边距（px），原图不缩放
+  const [padT, setPadT] = useState(40);
+  const [padB, setPadB] = useState(40);
+  const [padL, setPadL] = useState(40);
+  const [padR, setPadR] = useState(40);
   const [padBg, setPadBg] = useState('#ffffff');
-  const [padFit, setPadFit] = useState('contain');
+  const padW = (imgNat?.w || 0) + padL + padR;
+  const padH = (imgNat?.h || 0) + padT + padB;
   const [mergeDir, setMergeDir] = useState('vertical');
   const [mergeGap, setMergeGap] = useState(8);
   const [mergeBg, setMergeBg] = useState('#ffffff');
@@ -231,11 +305,169 @@ export default function ImagesPage() {
     if (a.resizeMode) setResizeMode(a.resizeMode);
     if (a.resizeValue != null) setResizeValue(a.resizeValue);
     if (a.radius != null) setRadius(a.radius);
-    if (a.padW != null) setPadW(a.padW);
-    if (a.padH != null) setPadH(a.padH);
+    if (a.padT != null) setPadT(a.padT);
+    if (a.padB != null) setPadB(a.padB);
+    if (a.padL != null) setPadL(a.padL);
+    if (a.padR != null) setPadR(a.padR);
     if (a.mergeDir) setMergeDir(a.mergeDir);
     message.success(`已应用预设：${p.label}`);
   };
+
+  const setWMFontSizeSafe = (v) => setWmFontSize(Number(v) || 32);
+
+  useEffect(() => {
+    if (!isMerge) return undefined;
+    let cancelled = false;
+    const next = {};
+    let pending = items.length;
+    if (!pending) {
+      setMergeNats({});
+      return undefined;
+    }
+    items.forEach((it) => {
+      const im = new Image();
+      im.onload = () => {
+        if (cancelled) return;
+        next[it.key] = { w: im.naturalWidth, h: im.naturalHeight };
+        pending -= 1;
+        if (pending <= 0) setMergeNats({ ...next });
+      };
+      im.onerror = () => {
+        if (cancelled) return;
+        pending -= 1;
+        if (pending <= 0) setMergeNats({ ...next });
+      };
+      im.src = it.url;
+    });
+    return () => { cancelled = true; };
+  }, [isMerge, items]);
+
+  const mergeLayout = useMemo(() => {
+    if (!isMerge || !items.length) return null;
+    const sizes = items.map((it) => mergeNats[it.key] || null);
+    if (sizes.some((s) => !s || !s.w || !s.h)) return null;
+    const isImageMerge = tool === 'merge_image';
+    const dir = isImageMerge ? mergeDir : 'vertical';
+    const gap = isImageMerge ? Math.max(0, Number(mergeGap) || 0) : 0;
+    let canvasW;
+    let canvasH;
+    let cellPos;
+    if (dir === 'horizontal') {
+      const targetH = Math.max(...sizes.map((s) => s.h));
+      const scaled = sizes.map((s) => ({
+        w: Math.max(1, Math.round(s.w * targetH / s.h)),
+        h: targetH,
+      }));
+      canvasW = scaled.reduce((s, x) => s + x.w, 0) + gap * (scaled.length - 1);
+      canvasH = targetH;
+      let x = 0;
+      cellPos = scaled.map((s) => {
+        const pos = { x, y: 0, w: s.w, h: s.h };
+        x += s.w + gap;
+        return pos;
+      });
+    } else if (tool === 'merge_gif') {
+      const tw = Math.max(...sizes.map((s) => s.w));
+      const th = Math.max(...sizes.map((s) => s.h));
+      canvasW = tw;
+      canvasH = th * sizes.length;
+      cellPos = sizes.map((s, i) => ({
+        x: Math.floor((tw - s.w) / 2),
+        y: i * th + Math.floor((th - s.h) / 2),
+        w: s.w,
+        h: s.h,
+        frameY: i * th,
+        frameW: tw,
+        frameH: th,
+      }));
+    } else {
+      const targetW = Math.max(...sizes.map((s) => s.w));
+      const scaled = sizes.map((s) => ({
+        w: targetW,
+        h: Math.max(1, Math.round(s.h * targetW / s.w)),
+      }));
+      canvasH = scaled.reduce((s, x) => s + x.h, 0) + gap * (scaled.length - 1);
+      canvasW = targetW;
+      let y = 0;
+      cellPos = scaled.map((s) => {
+        const pos = { x: 0, y, w: s.w, h: s.h };
+        y += s.h + gap;
+        return pos;
+      });
+    }
+    const maxW = Math.max(120, (stageBox.w || 720) - 2);
+    const maxH = Math.max(120, (stageBox.h || 520) - 2);
+    const scale = Math.min(maxW / canvasW, maxH / canvasH, 1);
+    return {
+      dir,
+      gap,
+      isImageMerge,
+      canvasW,
+      canvasH,
+      scale,
+      bg: isImageMerge ? mergeBg : '#ffffff',
+      cells: cellPos,
+    };
+  }, [isMerge, tool, items, mergeNats, mergeDir, mergeGap, mergeBg, stageBox]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return undefined;
+    const sync = () => {
+      const cs = window.getComputedStyle(el);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      const w = Math.max(80, el.clientWidth - padX);
+      const h = Math.max(80, el.clientHeight - padY);
+      setStageBox((prev) => (
+        Math.abs(prev.w - w) < 1 && Math.abs(prev.h - h) < 1 ? prev : { w, h }
+      ));
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    window.addEventListener('resize', sync);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, []);
+
+  const isPartialCrop = () => {
+    if (crop.w < 1 || crop.h < 1 || !imgNat.w) return false;
+    return !(crop.x <= 0 && crop.y <= 0 && crop.w >= imgNat.w && crop.h >= imgNat.h);
+  };
+
+  const singleFit = useMemo(() => {
+    if (!stageBox.w || !stageBox.h || !imgNat.w || !imgNat.h) {
+      return { w: null, h: null };
+    }
+    const rot = ((Number(rotate) % 360) + 360) % 360;
+    const swap = tool === 'transform' && (rot === 90 || rot === 270);
+    const availW = swap ? stageBox.h : stageBox.w;
+    const availH = swap ? stageBox.w : stageBox.h;
+    const scale = Math.min(availW / imgNat.w, availH / imgNat.h);
+    return {
+      w: Math.max(1, Math.floor(imgNat.w * scale)),
+      h: Math.max(1, Math.floor(imgNat.h * scale)),
+    };
+  }, [stageBox, imgNat, rotate, tool]);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (!el || tool !== 'rounded') return undefined;
+    const sync = () => {
+      if (el.naturalWidth) setRoundScale(el.clientWidth / el.naturalWidth);
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    window.addEventListener('resize', sync);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, [tool, active?.key, radius, imgNat.w]);
 
   const addFiles = useCallback(async (fileList) => {
     const next = [];
@@ -334,43 +566,53 @@ export default function ImagesPage() {
           ? {
             content: wmText.trim(),
             position: wmPos,
-            opacity: wmOpacity / 100,
+            x: Math.round((wmX / 100) * (imgNat.w || 1)),
+            y: Math.round((wmY / 100) * (imgNat.h || 1)),
+            opacity: Math.max(0.05, wmOpacity / 100),
             font_size: Number(wmFontSize) || 32,
           }
           : {},
         image: wmImage
           ? {
             data: wmImage.data,
-            scale: wmScale / 100,
+            scale_self: wmScale / 100,
             position: wmPos,
+            x: Math.round((wmX / 100) * (imgNat.w || 1)),
+            y: Math.round((wmY / 100) * (imgNat.h || 1)),
             opacity: 0.85,
           }
           : {},
       };
+      // 水印默认 PNG，避免 JPEG 底色影响白字可见性
+      options.format = 'png';
     }
-    if (tool === 'crop' && crop.w >= 1 && crop.h >= 1) {
-      options.crop = {
-        x: Math.round(crop.x),
-        y: Math.round(crop.y),
-        w: Math.round(crop.w),
-        h: Math.round(crop.h),
-      };
+    if (tool === 'transform') {
+      if (isPartialCrop()) {
+        options.crop = {
+          x: Math.round(crop.x),
+          y: Math.round(crop.y),
+          w: Math.round(crop.w),
+          h: Math.round(crop.h),
+        };
+      }
+      if (rotate) options.rotate = Number(rotate);
+      if (flip) options.flip = flip;
     }
-    if (tool === 'rotate') options.rotate = Number(rotate);
-    if (tool === 'flip') options.flip = flip;
     if (tool === 'rounded') {
       options.rounded = { radius: Number(radius) || 0 };
       options.format = (format === 'webp') ? 'webp' : 'png';
     }
     if (tool === 'pad') {
       options.pad = {
-        width: Number(padW),
-        height: Number(padH),
+        margins: {
+          top: Number(padT) || 0,
+          bottom: Number(padB) || 0,
+          left: Number(padL) || 0,
+          right: Number(padR) || 0,
+        },
         background: padBg,
-        fit: padFit,
-        align: 'center',
       };
-      options.format = (format === 'jpeg') ? 'jpeg' : (format === 'webp' ? 'webp' : 'png');
+      options.format = 'png';
     }
     if (isMerge) {
       options.merge = {
@@ -411,11 +653,8 @@ export default function ImagesPage() {
         // 浏览器模式需绝对路径，由用户填写；有值才校验格式提示
       }
     }
-    if (tool === 'crop' && (crop.w < 1 || crop.h < 1)) {
-      message.warning('请在预览图上框选裁剪区域');
-      return;
-    }
     setBusy(true);
+    setBusyLabel(delivery === 'folder' ? '保存中…' : '处理中…');
     setLastResult(null);
     setItems((prev) => prev.map((it) => ({ ...it, status: 'pending', error: '' })));
     try {
@@ -450,11 +689,20 @@ export default function ImagesPage() {
       if (delivery === 'zip' && d.zip && d.filename) {
         downloadBlob(base64ToBlob(d.zip, 'application/zip'), d.filename);
       }
+      // 另存成功：默认打开所在文件夹
+      if (delivery === 'folder' && d.path && window.pywebview?.api?.open_path) {
+        try {
+          window.pywebview.api.open_path(d.path);
+        } catch { /* 用户可手动打开 */ }
+      }
+      setBusyLabel(delivery === 'folder' ? '已保存' : '处理完成');
     } catch (e) {
       message.error(e.message);
+      setBusyLabel('失败');
       setItems((prev) => prev.map((it) => ({ ...it, status: 'fail', error: e.message })));
     } finally {
-      setBusy(false);
+      // 稍留完成态再关闭动画
+      setTimeout(() => setBusy(false), 420);
     }
   };
 
@@ -470,34 +718,101 @@ export default function ImagesPage() {
   const onWmFile = async (file) => {
     try {
       const data = await fileToBase64(file);
-      setWmImage({ name: file.name, data });
+      const url = URL.createObjectURL(file);
+      setWmImage({ name: file.name, data, url });
+      setWmScale(100); // 默认原分辨率
+      // 读取水印原图分辨率
+      const probe = new Image();
+      probe.onload = () => setWmImgNat({ w: probe.naturalWidth, h: probe.naturalHeight });
+      probe.src = url;
     } catch (e) {
       message.error(e.message);
     }
   };
 
+  /* ---------- watermark drag / resize ---------- */
+  const wmDrag = useRef(null);
+
+  const beginWmDrag = (mode) => (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const layer = layerRef.current;
+    if (!layer || !imgNat.w || !imgNat.h) return;
+    const rect = layer.getBoundingClientRect();
+    wmDrag.current = {
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: wmX,
+      originY: wmY,
+      originScale: wmScale,
+      originFont: wmFontSize,
+      rectW: rect.width || 1,
+      rectH: rect.height || 1,
+    };
+    const onMove = (ev) => {
+      const d = wmDrag.current;
+      if (!d) return;
+      const dx = ((ev.clientX - d.startX) / d.rectW) * 100;
+      const dy = ((ev.clientY - d.startY) / d.rectH) * 100;
+      if (d.mode === 'move') {
+        setWmX(Math.max(0, Math.min(96, d.originX + dx)));
+        setWmY(Math.max(0, Math.min(96, d.originY + dy)));
+      } else {
+        const delta = (dx + dy) / 2;
+        if (wmImage) {
+          setWmScale(Math.max(10, Math.min(300, Math.round(d.originScale + delta))));
+        } else {
+          const pxPerPct = imgNat.w / 100;
+          setWmFontSize(Math.max(8, Math.min(400, Math.round(d.originFont + delta * pxPerPct))));
+        }
+      }
+    };
+    const onUp = () => {
+      wmDrag.current = null;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   const nudgeRotate = (delta) => {
     setRotate((r) => ((Number(r) + delta) % 360 + 360) % 360);
-    // 裁剪依赖未旋转坐标系，点旋转时切到旋转工具便于确认
-    if (tool !== 'rotate') setTool('rotate');
+    if (tool !== 'transform') setTool('transform');
   };
 
   const quickFlip = (mode) => {
-    setFlip(mode);
-    if (tool !== 'flip') setTool('flip');
+    setFlip((cur) => (cur === mode ? null : mode));
+    if (tool !== 'transform') setTool('transform');
   };
 
   /* ---------- crop drag ---------- */
   const cropDrag = useRef(null);
 
   const stagePoint = (e) => {
-    const el = imgRef.current;
-    if (!el) return null;
-    const rect = el.getBoundingClientRect();
-    const scaleX = imgNat.w / rect.width;
-    const scaleY = imgNat.h / rect.height;
-    const x = (e.clientX - rect.left) * scaleX;
-    const y = (e.clientY - rect.top) * scaleY;
+    const layer = layerRef.current;
+    if (!layer || !imgNat.w) return null;
+    const rad = (Number(rotate) * Math.PI) / 180;
+    const sx = flip === 'horizontal' || flip === 'both' ? -1 : 1;
+    const sy = flip === 'vertical' || flip === 'both' ? -1 : 1;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const ma = sx * cos;
+    const mb = sy * sin;
+    const mc = -sx * sin;
+    const md = sy * cos;
+    const det = ma * md - mb * mc;
+    if (!det) return null;
+    const rect = layer.getBoundingClientRect();
+    const vx = e.clientX - (rect.left + rect.width / 2);
+    const vy = e.clientY - (rect.top + rect.height / 2);
+    const ix = (md * vx - mc * vy) / det;
+    const iy = (-mb * vx + ma * vy) / det;
+    const lw = layer.offsetWidth || 1;
+    const lh = layer.offsetHeight || 1;
+    const x = ((ix + lw / 2) / lw) * imgNat.w;
+    const y = ((iy + lh / 2) / lh) * imgNat.h;
     return {
       x: Math.max(0, Math.min(imgNat.w, x)),
       y: Math.max(0, Math.min(imgNat.h, y)),
@@ -625,7 +940,7 @@ export default function ImagesPage() {
   const beginDrag = (mode) => (e) => {
     e.stopPropagation();
     e.preventDefault();
-    if (tool !== 'crop' || !imgNat.w) return;
+    if (tool !== 'transform' || !imgNat.w) return;
     const p = stagePoint(e);
     if (!p) return;
     cropDrag.current = { mode, startX: p.x, startY: p.y, origin: { ...crop } };
@@ -681,7 +996,7 @@ export default function ImagesPage() {
     const onKey = (e) => {
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
-      if (e.key === 'Escape' && tool === 'crop') {
+      if (e.key === 'Escape' && tool === 'transform') {
         resetCrop();
         return;
       }
@@ -690,7 +1005,7 @@ export default function ImagesPage() {
         runProcess('zip');
         return;
       }
-      if (tool !== 'crop' || !imgNat.w) return;
+      if (tool !== 'transform' || !imgNat.w) return;
       const step = e.shiftKey ? 16 : 4;
       const moves = {
         ArrowLeft: [-step, 0],
@@ -716,14 +1031,12 @@ export default function ImagesPage() {
   }, [tool, crop, imgNat, busy, items.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const previewTransform = useMemo(() => {
+    if (tool !== 'transform') return '';
     let t = '';
-    // 裁剪时保持未旋转坐标系，避免选框与像素错位
-    if (tool !== 'crop' && rotate) t += ` rotate(${rotate}deg)`;
-    if (tool === 'flip') {
-      if (flip === 'horizontal') t += ' scaleX(-1)';
-      else if (flip === 'vertical') t += ' scaleY(-1)';
-      else t += ' scale(-1, -1)';
-    }
+    if (flip === 'horizontal') t += 'scaleX(-1) ';
+    else if (flip === 'vertical') t += 'scaleY(-1) ';
+    else if (flip === 'both') t += 'scale(-1, -1) ';
+    if (rotate) t += `rotate(${rotate}deg)`;
     return t.trim();
   }, [tool, rotate, flip]);
 
@@ -731,11 +1044,13 @@ export default function ImagesPage() {
     transform: previewTransform || 'none',
     transformOrigin: 'center center',
     transition: 'transform .2s ease',
-    borderRadius: tool === 'rounded' ? `${Math.min(radius, 60)}px` : undefined,
+    borderRadius: tool === 'rounded' && imgNat.w
+      ? `${Math.min(radius, Math.floor(imgNat.w / 2), Math.floor(imgNat.h / 2)) * roundScale}px`
+      : undefined,
   };
 
   const cropBoxStyle = () => {
-    if (!imgNat.w || !active || tool !== 'crop' || crop.w < 1) return null;
+    if (!imgNat.w || !active || tool !== 'transform' || crop.w < 1) return null;
     return {
       left: `${(crop.x / imgNat.w) * 100}%`,
       top: `${(crop.y / imgNat.h) * 100}%`,
@@ -842,18 +1157,17 @@ export default function ImagesPage() {
               </div>
             </div>
             <div className="img-tools-field">
-              <div className="img-tools-field-label">数值</div>
-              <InputNumber
-                size="small"
+              <div className="img-tools-field-label"><span>数值</span><b>{resizeValue}{resizeMode === 'percent' ? '%' : 'px'}</b></div>
+              <Slider
                 min={1}
-                max={resizeMode === 'percent' ? 200 : 10000}
+                max={resizeMode === 'percent' ? 200 : 4096}
+                step={resizeMode === 'percent' ? 1 : 16}
                 value={resizeValue}
-                onChange={(v) => setResizeValue(v ?? 0)}
-                style={{ width: '100%' }}
-                addonAfter={resizeMode === 'percent' ? '%' : 'px'}
+                onChange={(v) => setResizeValue(v ?? 100)}
               />
             </div>
             <Checkbox checked={noUpscale} onChange={(e) => setNoUpscale(e.target.checked)}>不放大</Checkbox>
+            <div className="img-tools-hint">按比例缩放整张图（改像素大小）；裁剪/旋转请用「变换」</div>
             {imgNat.w > 0 && (
               <div className="img-tools-hint">
                 {imgNat.w}×{imgNat.h}
@@ -893,45 +1207,35 @@ export default function ImagesPage() {
             </div>
             {wmImage && (
               <div className="img-tools-field">
-                <div className="img-tools-field-label"><span>图片缩放</span><b>{wmScale}%</b></div>
-                <Slider min={5} max={80} value={wmScale} onChange={setWmScale} />
+                <div className="img-tools-field-label">
+                  <span>原图缩放</span>
+                  <b>{wmScale}%</b>
+                  {wmImgNat.w ? <i className="tag">{wmImgNat.w}×{wmImgNat.h}</i> : null}
+                </div>
+                <Slider min={10} max={300} value={wmScale} onChange={setWmScale} />
+                <div className="img-tools-hint">100% = 水印文件原始分辨率；按自身像素缩放，不按主图比例</div>
               </div>
             )}
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">位置</div>
-              <div className="img-tools-pos-grid" role="radiogroup" aria-label="水印位置">
-                {POSITIONS.map((p) => (
-                  <button
-                    key={p.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={wmPos === p.value}
-                    title={p.label}
-                    className={`img-tools-pos-cell${wmPos === p.value ? ' on' : ''}`}
-                    onClick={() => setWmPos(p.value)}
-                  >
-                    <span className="dot" />
-                    <span className="lab">{p.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
             <div className="img-tools-field">
               <div className="img-tools-field-label"><span>透明度</span><b>{wmOpacity}%</b></div>
               <Slider min={5} max={100} value={wmOpacity} onChange={setWmOpacity} />
             </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">字号</div>
-              <InputNumber size="small" min={8} max={200} value={wmFontSize} onChange={(v) => setWmFontSize(v ?? 32)} style={{ width: '100%' }} />
+            {wmText.trim() && !wmImage && (
+              <div className="img-tools-field">
+                <div className="img-tools-field-label"><span>字号</span><b>{wmFontSize}px</b></div>
+                <Slider min={8} max={200} value={wmFontSize} onChange={setWMFontSizeSafe} />
+              </div>
+            )}
+            <div className="img-tools-hint">
+              在预览上<b>拖动</b>水印改位置 · 拖右下角<b>缩放</b>大小
             </div>
           </>
         );
-      case 'crop':
+      case 'transform':
         return (
           <>
-            <h4>裁剪 <span className="tag">框选</span></h4>
             <div className="img-tools-field">
-              <div className="img-tools-field-label">比例</div>
+              <div className="img-tools-field-label">裁剪比例</div>
               <div className="img-tools-ratio-row">
                 {CROP_RATIOS.map((r) => (
                   <button
@@ -953,51 +1257,43 @@ export default function ImagesPage() {
                 <InputNumber size="small" min={1} value={Math.round(crop.w)} onChange={(v) => setCrop((c) => ({ ...c, w: v ?? 1 }))} style={{ width: '25%' }} />
                 <InputNumber size="small" min={1} value={Math.round(crop.h)} onChange={(v) => setCrop((c) => ({ ...c, h: v ?? 1 }))} style={{ width: '25%' }} />
               </Space.Compact>
-              <div className="img-tools-hint">x / y / 宽 / 高</div>
             </div>
-            <Space.Compact style={{ width: '100%' }}>
-              <Button size="small" style={{ width: '50%' }} onClick={centerCrop} disabled={!imgNat.w}>居中</Button>
-              <Button size="small" style={{ width: '50%' }} onClick={resetCrop} disabled={!imgNat.w}>全图</Button>
-            </Space.Compact>
-            <div className="img-tools-hint">
-              拖拽框选 · 角点缩放 · 方向键微调（Shift×4）· Esc 全图 · Enter 处理
-            </div>
-          </>
-        );
-      case 'rotate':
-        return (
-          <>
-            <h4>旋转 <span className="tag">{rotate}°</span></h4>
             <Space.Compact style={{ width: '100%' }}>
               <Button size="small" style={{ width: '33%' }} icon={<RotateLeftOutlined />} onClick={() => nudgeRotate(-90)}>左转</Button>
               <Button size="small" style={{ width: '33%' }} icon={<RotateRightOutlined />} onClick={() => nudgeRotate(90)}>右转</Button>
-              <Button size="small" style={{ width: '34%' }} onClick={() => { setRotate(0); setTool('rotate'); }}>复位</Button>
+              <Button
+                size="small"
+                style={{ width: '34%' }}
+                onClick={() => { setRotate(0); setFlip(null); resetCrop(); }}
+              >
+                复位
+              </Button>
             </Space.Compact>
             <div className="img-tools-field">
               <div className="img-tools-field-label"><span>角度</span><b>{rotate}°</b></div>
               <Slider min={0} max={359} value={rotate} onChange={setRotate} />
             </div>
-          </>
-        );
-      case 'flip':
-        return (
-          <>
-            <h4>翻转</h4>
-            <div className="img-tools-chip-row">
-              {[
-                { v: 'horizontal', l: '水平' },
-                { v: 'vertical', l: '垂直' },
-                { v: 'both', l: '双向' },
-              ].map((o) => (
-                <button
-                  key={o.v}
-                  type="button"
-                  className={`img-tools-chip${flip === o.v ? ' on' : ''}`}
-                  onClick={() => setFlip(o.v)}
-                >
-                  {o.l}
-                </button>
-              ))}
+            <div className="img-tools-field">
+              <div className="img-tools-field-label">翻转</div>
+              <div className="img-tools-chip-row">
+                {[
+                  { v: 'horizontal', l: '水平' },
+                  { v: 'vertical', l: '垂直' },
+                  { v: 'both', l: '双向' },
+                ].map((o) => (
+                  <button
+                    key={o.v}
+                    type="button"
+                    className={`img-tools-chip${flip === o.v ? ' on' : ''}`}
+                    onClick={() => setFlip((cur) => (cur === o.v ? null : o.v))}
+                  >
+                    {o.l}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="img-tools-hint">
+              裁剪/旋转/翻转（不改缩放）· 与「修改尺寸」分工不同 · Enter 处理
             </div>
           </>
         );
@@ -1015,34 +1311,25 @@ export default function ImagesPage() {
       case 'pad':
         return (
           <>
-            <h4>补边留白</h4>
-            <Space.Compact style={{ width: '100%' }}>
-              <InputNumber size="small" min={1} value={padW} onChange={(v) => setPadW(v ?? 1)} style={{ width: '50%' }} addonAfter="宽" />
-              <InputNumber size="small" min={1} value={padH} onChange={(v) => setPadH(v ?? 1)} style={{ width: '50%' }} addonAfter="高" />
-            </Space.Compact>
             <div className="img-tools-field">
-              <div className="img-tools-field-label">背景色</div>
-              <input
-                type="color"
-                value={padBg}
-                onChange={(e) => setPadBg(e.target.value)}
-                style={{ width: '100%', height: 32, border: 'none', background: 'transparent', cursor: 'pointer' }}
-              />
+              <div className="img-tools-field-label"><span>上边距</span><b>{padT}px</b></div>
+              <Slider min={0} max={400} step={4} value={padT} onChange={(v) => setPadT(v ?? 0)} />
             </div>
             <div className="img-tools-field">
-              <div className="img-tools-field-label">适配</div>
-              <div className="img-tools-chip-row">
-                {PAD_FITS.map((o) => (
-                  <button
-                    key={o.value}
-                    type="button"
-                    className={`img-tools-chip${padFit === o.value ? ' on' : ''}`}
-                    onClick={() => setPadFit(o.value)}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </div>
+              <div className="img-tools-field-label"><span>下边距</span><b>{padB}px</b></div>
+              <Slider min={0} max={400} step={4} value={padB} onChange={(v) => setPadB(v ?? 0)} />
+            </div>
+            <div className="img-tools-field">
+              <div className="img-tools-field-label"><span>左边距</span><b>{padL}px</b></div>
+              <Slider min={0} max={400} step={4} value={padL} onChange={(v) => setPadL(v ?? 0)} />
+            </div>
+            <div className="img-tools-field">
+              <div className="img-tools-field-label"><span>右边距</span><b>{padR}px</b></div>
+              <Slider min={0} max={400} step={4} value={padR} onChange={(v) => setPadR(v ?? 0)} />
+            </div>
+            <ColorField label="背景色" value={padBg} onChange={setPadBg} />
+            <div className="img-tools-hint">
+              原图不缩放 · 输出 {imgNat.w ? imgNat.w + padL + padR : '?'}×{imgNat.h ? imgNat.h + padT + padB : '?'}px · 四边直接补外边距
             </div>
           </>
         );
@@ -1074,15 +1361,7 @@ export default function ImagesPage() {
                   <div className="img-tools-field-label"><span>间距</span><b>{mergeGap}px</b></div>
                   <Slider min={0} max={40} value={mergeGap} onChange={setMergeGap} />
                 </div>
-                <div className="img-tools-field">
-                  <div className="img-tools-field-label">背景色</div>
-                  <input
-                    type="color"
-                    value={mergeBg}
-                    onChange={(e) => setMergeBg(e.target.value)}
-                    style={{ width: '100%', height: 32, border: 'none', background: 'transparent', cursor: 'pointer' }}
-                  />
-                </div>
+                <ColorField label="背景色" value={mergeBg} onChange={setMergeBg} />
               </>
             )}
             {tool === 'merge_gif' && (
@@ -1091,7 +1370,7 @@ export default function ImagesPage() {
                 <Slider min={40} max={1000} step={10} value={mergeDelay} onChange={setMergeDelay} />
               </div>
             )}
-            <div className="img-tools-hint">按列表顺序合并为 1 个输出。</div>
+            <div className="img-tools-hint">按列表顺序合并为 1 个输出；等比对齐到公共边（横拼等高、竖拼等宽）。</div>
           </>
         );
       default:
@@ -1101,68 +1380,28 @@ export default function ImagesPage() {
 
   return (
     <div className="img-tools-screen">
-      {/* 顶栏 */}
-      <header className="img-tools-top">
-        <div className="title">
-          <span className="ico"><PictureOutlined /></span>
-          图片处理
+      {busy && (
+        <div className="img-busy-overlay" role="status" aria-live="polite">
+          <div className="img-busy-card">
+            <div className="img-busy-ring" aria-hidden="true">
+              <i /><i /><i />
+            </div>
+            <div className="img-busy-label">{busyLabel}</div>
+            <div className="img-busy-sub">
+              {busyLabel.startsWith('保存') || busyLabel === '已保存'
+                ? '正在写入目标目录…'
+                : busyLabel === '处理完成'
+                  ? '已完成'
+                  : busyLabel === '失败'
+                    ? '处理失败'
+                    : '正在处理图片，请稍候…'}
+            </div>
+            <div className="img-busy-bar"><span /></div>
+          </div>
         </div>
-        <span className="count">{items.length}/{MAX_FILES} 张</span>
-        <div className="spacer" />
-        {renderPresets()}
-        <Button
-          size="small"
-          type="primary"
-          ghost
-          icon={<PlusOutlined />}
-          onClick={() => inputRef.current?.click()}
-        >
-          添加图片
-        </Button>
-        <Button
-          size="small"
-          icon={<ClearOutlined />}
-          disabled={!items.length}
-          onClick={clearAll}
-        >
-          清空
-        </Button>
-        <input
-          ref={inputRef}
-          type="file"
-          accept={ACCEPT}
-          multiple
-          style={{ display: 'none' }}
-          onChange={(e) => {
-            addFiles(e.target.files);
-            e.target.value = '';
-          }}
-        />
-      </header>
-
-      <div className="img-tools-body">
-        {/* 左：工具栏 */}
-        <nav className="img-tools-rail" aria-label="图片工具">
-          {TOOL_GROUPS.map((g, gi) => (
-            <React.Fragment key={g.title}>
-              {gi > 0 && <div className="img-tools-rail-sep" />}
-              <div className="img-tools-rail-sec">{g.title}</div>
-              {g.items.map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  className={`img-tools-rail-btn${tool === t.key ? ' active' : ''}`}
-                  onClick={() => setTool(t.key)}
-                >
-                  <span className="ico">{t.icon}</span>
-                  <span>{t.label}</span>
-                </button>
-              ))}
-            </React.Fragment>
-          ))}
-        </nav>
-
-        {/* 中：预览 */}
+      )}
+      <div className="img-tools-main">
+        {/* 全屏预览 */}
         <section
           className="img-tools-preview"
           onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
@@ -1173,44 +1412,10 @@ export default function ImagesPage() {
             addFiles(e.dataTransfer.files);
           }}
         >
-          <div className="img-tools-preview-toolbar">
-            <Button
-              size="small"
-              type={tool === 'crop' ? 'primary' : 'default'}
-              icon={<ScissorOutlined />}
-              onClick={() => setTool('crop')}
-            >
-              裁剪
-            </Button>
-            <span className="sep" />
-            <Button size="small" icon={<RotateLeftOutlined />} title="左转 90°" onClick={() => nudgeRotate(-90)} />
-            <Button size="small" icon={<RotateRightOutlined />} title="右转 90°" onClick={() => nudgeRotate(90)} />
-            <Button
-              size="small"
-              icon={<SwapOutlined />}
-              title="水平翻转"
-              onClick={() => quickFlip('horizontal')}
-            />
-            <span className="sep" />
-            <Button
-              size="small"
-              disabled={!active}
-              onClick={() => {
-                if (tool === 'rotate') setRotate(0);
-                if (tool === 'flip') setFlip('horizontal');
-                if (tool === 'crop') resetCrop();
-              }}
-            >
-              复位
-            </Button>
-            <span className="hint">
-              {toolMeta?.label}
-              {tool === 'crop' && crop.w >= 1 ? ` · ${Math.round(crop.w)}×${Math.round(crop.h)}` : ''}
-              {tool === 'rotate' && rotate ? ` · ${rotate}°` : ''}
-            </span>
-          </div>
-
-          <div className={`img-tools-preview-stage${dragOver ? ' drag-over' : ''}`}>
+          <div
+            ref={stageRef}
+            className={`img-tools-preview-stage${dragOver ? ' drag-over' : ''}`}
+          >
             {!active ? (
               <div className="img-tools-drop" onClick={() => inputRef.current?.click()}>
                 <div className="title">拖放图片到这里</div>
@@ -1226,40 +1431,212 @@ export default function ImagesPage() {
                 </Button>
                 <div className="sub">PNG / JPEG / WebP / GIF · 最多 {MAX_FILES} 张</div>
               </div>
-            ) : (
+            ) : isMerge && mergeLayout ? (
               <>
                 <div
-                  className={`img-tools-canvas-wrap${tool === 'pad' ? ' pad-preview' : ''}`}
-                  style={{ background: tool === 'pad' ? padBg : undefined }}
-                  onMouseDown={tool === 'crop' ? beginDrag('new') : undefined}
+                  className="img-tools-merge-preview"
+                  style={{
+                    width: `${Math.round(mergeLayout.canvasW * mergeLayout.scale)}px`,
+                    height: `${Math.round(mergeLayout.canvasH * mergeLayout.scale)}px`,
+                    background: mergeLayout.bg,
+                    padding: 0,
+                    position: 'relative',
+                    overflow: 'hidden',
+                  }}
                 >
-                  <img
-                    ref={imgRef}
-                    src={active.url}
-                    alt={active.name}
-                    style={previewStyle}
-                    draggable={false}
-                    onLoad={(e) => {
-                      setImgNat({ w: e.target.naturalWidth, h: e.target.naturalHeight });
-                    }}
-                  />
-                  {tool === 'crop' && cropBoxStyle() && (
-                    <div
-                      className="img-tools-crop-box"
-                      style={cropBoxStyle()}
-                      onMouseDown={beginDrag('move')}
-                    >
-                      <span className="img-tools-crop-size">
-                        {Math.round(crop.w)}×{Math.round(crop.h)}
-                      </span>
-                      <span className="handle nw" onMouseDown={beginDrag('nw')} />
-                      <span className="handle ne" onMouseDown={beginDrag('ne')} />
-                      <span className="handle sw" onMouseDown={beginDrag('sw')} />
-                      <span className="handle se" onMouseDown={beginDrag('se')} />
-                    </div>
-                  )}
+                  {items.map((it, i) => {
+                    const cell = mergeLayout.cells[i];
+                    const nat = mergeNats[it.key];
+                    if (!cell || !nat) return null;
+                    return (
+                      <React.Fragment key={it.key}>
+                        {tool === 'merge_gif' && cell.frameH != null && (
+                          <div
+                            className="img-tools-merge-frame"
+                            style={{
+                              position: 'absolute',
+                              left: 0,
+                              top: `${cell.frameY * mergeLayout.scale}px`,
+                              width: `${cell.frameW * mergeLayout.scale}px`,
+                              height: `${cell.frameH * mergeLayout.scale}px`,
+                              background: mergeLayout.bg,
+                              boxSizing: 'border-box',
+                              borderTop: i > 0 ? '1px solid var(--border)' : undefined,
+                            }}
+                          />
+                        )}
+                        <div
+                          className="img-tools-merge-cell"
+                          style={{
+                            position: 'absolute',
+                            left: `${cell.x * mergeLayout.scale}px`,
+                            top: `${cell.y * mergeLayout.scale}px`,
+                            width: `${cell.w * mergeLayout.scale}px`,
+                            height: `${cell.h * mergeLayout.scale}px`,
+                          }}
+                        >
+                          <img
+                            src={it.url}
+                            alt={it.name}
+                            draggable={false}
+                            style={{ width: '100%', height: '100%', display: 'block' }}
+                          />
+                          {tool !== 'merge_image' && (
+                            <span className="img-tools-merge-badge">
+                              {tool === 'merge_pdf' ? `页 ${i + 1}/${items.length}` : `帧 ${i + 1}/${items.length}`}
+                            </span>
+                          )}
+                        </div>
+                      </React.Fragment>
+                    );
+                  })}
                 </div>
-                {/* 悬浮快捷 */}
+                <div className="img-tools-merge-note">
+                  {mergeLayout.isImageMerge
+                    ? `输出 ${mergeLayout.canvasW}×${mergeLayout.canvasH}px · ${items.length} 张`
+                    : tool === 'merge_gif'
+                      ? `每帧 ${mergeLayout.cells[0]?.frameW || 0}×${mergeLayout.cells[0]?.frameH || 0}px · ${items.length} 帧`
+                      : `${items.length} 页 · 按序示意`}
+                </div>
+                <div className="img-tools-float" role="toolbar" aria-label="预览快捷操作">
+                  <button type="button" title="开始处理 (Enter)" onClick={() => runProcess('zip')}>
+                    <PlayCircleOutlined />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                {tool === 'pad' ? (
+                  (() => {
+                    // 显示比例：整画布（原图+四边距）缩到 stage
+                    const outW = (imgNat.w || 0) + padL + padR;
+                    const outH = (imgNat.h || 0) + padT + padB;
+                    const availW = stageBox.w || 720;
+                    const availH = stageBox.h || 520;
+                    const s = outW && outH ? Math.min(availW / outW, availH / outH, 1) : 1;
+                    return (
+                      <div
+                        className="img-tools-pad-frame"
+                        style={{
+                          width: outW ? `${Math.round(outW * s)}px` : undefined,
+                          height: outH ? `${Math.round(outH * s)}px` : undefined,
+                          maxWidth: '100%',
+                          maxHeight: '100%',
+                          background: padBg,
+                          boxSizing: 'border-box',
+                          padding: `${Math.round(padT * s)}px ${Math.round(padR * s)}px ${Math.round(padB * s)}px ${Math.round(padL * s)}px`,
+                        }}
+                      >
+                        <img
+                          ref={imgRef}
+                          src={active.url}
+                          alt={active.name}
+                          draggable={false}
+                          style={{ width: '100%', height: '100%', objectFit: 'fill', display: 'block' }}
+                          onLoad={(e) => {
+                            setImgNat({ w: e.target.naturalWidth, h: e.target.naturalHeight });
+                          }}
+                        />
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <div
+                    className="img-tools-canvas-wrap"
+                    style={{
+                      width: singleFit.w ? `${singleFit.w}px` : undefined,
+                      height: singleFit.h ? `${singleFit.h}px` : undefined,
+                      maxWidth: '100%',
+                      maxHeight: '100%',
+                    }}
+                  >
+                    <div
+                      ref={layerRef}
+                      className="img-tools-transform-layer"
+                      style={{
+                        ...(tool === 'transform' ? previewStyle : {}),
+                        width: singleFit.w ? `${singleFit.w}px` : undefined,
+                        height: singleFit.h ? `${singleFit.h}px` : undefined,
+                      }}
+                      onMouseDown={tool === 'transform' ? beginDrag('new') : undefined}
+                    >
+                      <img
+                        ref={imgRef}
+                        src={active.url}
+                        alt={active.name}
+                        draggable={false}
+                        style={{
+                          width: singleFit.w ? `${singleFit.w}px` : undefined,
+                          height: singleFit.h ? `${singleFit.h}px` : undefined,
+                          maxWidth: '100%',
+                          maxHeight: '100%',
+                          objectFit: 'contain',
+                          ...(tool === 'rounded' ? { borderRadius: previewStyle.borderRadius } : {}),
+                        }}
+                        onLoad={(e) => {
+                          const el = e.target;
+                          setImgNat({ w: el.naturalWidth, h: el.naturalHeight });
+                          if (el.naturalWidth) setRoundScale(el.clientWidth / el.naturalWidth);
+                        }}
+                      />
+                      {tool === 'watermark' && (wmText.trim() || wmImage) && (
+                        <div
+                          className="img-wm-overlay"
+                          style={{ left: `${wmX}%`, top: `${wmY}%` }}
+                          onMouseDown={beginWmDrag('move')}
+                          title="拖动移动"
+                        >
+                          {wmText.trim() && (
+                            <span
+                              className="wm-text"
+                              style={{
+                                opacity: Math.max(0.2, wmOpacity / 100),
+                                fontSize: `${Math.max(12, Math.round(wmFontSize * ((singleFit.w || imgNat.w || 1) / Math.max(imgNat.w || 1, 1))))}px`,
+                              }}
+                            >
+                              {wmText}
+                            </span>
+                          )}
+                          {wmImage && (
+                            <img
+                              className="wm-img"
+                              src={wmImage.url || (wmImage.data ? `data:image/png;base64,${wmImage.data}` : undefined)}
+                              alt=""
+                              style={
+                                wmImgNat.w && imgNat.w && singleFit.w
+                                  ? {
+                                    width: `${Math.max(4, Math.round(wmImgNat.w * (wmScale / 100) * (singleFit.w / imgNat.w)))}px`,
+                                    height: 'auto',
+                                  }
+                                  : { width: `${wmScale}%`, maxWidth: '80%' }
+                              }
+                            />
+                          )}
+                          <span
+                            className="wm-resize"
+                            onMouseDown={beginWmDrag('resize')}
+                            title="拖动缩放"
+                          />
+                        </div>
+                      )}
+                      {tool === 'transform' && cropBoxStyle() && (
+                        <div
+                          className="img-tools-crop-box"
+                          style={cropBoxStyle()}
+                          onMouseDown={beginDrag('move')}
+                        >
+                          <span className="img-tools-crop-size">
+                            {Math.round(crop.w)}×{Math.round(crop.h)}
+                          </span>
+                          <span className="handle nw" onMouseDown={beginDrag('nw')} />
+                          <span className="handle ne" onMouseDown={beginDrag('ne')} />
+                          <span className="handle sw" onMouseDown={beginDrag('sw')} />
+                          <span className="handle se" onMouseDown={beginDrag('se')} />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div className="img-tools-float" role="toolbar" aria-label="预览快捷操作">
                   <button type="button" title="左转 90°" onClick={() => nudgeRotate(-90)}>
                     <RotateLeftOutlined />
@@ -1270,16 +1647,16 @@ export default function ImagesPage() {
                   <button
                     type="button"
                     title="水平翻转"
-                    className={tool === 'flip' && flip === 'horizontal' ? 'on' : ''}
+                    className={tool === 'transform' && flip === 'horizontal' ? 'on' : ''}
                     onClick={() => quickFlip('horizontal')}
                   >
                     <SwapOutlined />
                   </button>
                   <button
                     type="button"
-                    title="裁剪"
-                    className={tool === 'crop' ? 'on' : ''}
-                    onClick={() => setTool('crop')}
+                    title="变换"
+                    className={tool === 'transform' ? 'on' : ''}
+                    onClick={() => setTool('transform')}
                   >
                     <ScissorOutlined />
                   </button>
@@ -1315,86 +1692,108 @@ export default function ImagesPage() {
                 >
                   ×
                 </span>
-                {it.status === 'ok' && <span className="badge ok">✓</span>}
-                {it.status === 'fail' && <span className="badge fail">✗</span>}
+                {it.status === 'ok' && (
+                  <span className="badge ok" title="已完成" aria-label="已完成">
+                    <CheckOutlined />
+                  </span>
+                )}
+                {it.status === 'fail' && <span className="badge fail" title="失败">!</span>}
               </button>
             ))}
           </div>
         </section>
 
-        {/* 右：参数 */}
-        <aside className="img-tools-params">
-          {renderParams()}
-
-          {lastResult && (
-            <div className="img-tools-done">
-              <span>
-                完成 {lastResult.count} 个
+        {/* 底部参数坞 */}
+        <aside className="img-tools-dock">
+          <div className="img-tools-dock-top">
+            <div className="title">
+              <span className="ico"><PictureOutlined /></span>
+              图片处理
+            </div>
+            <span className="count">{items.length}/{MAX_FILES}</span>
+            <div className="spacer" />
+            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => inputRef.current?.click()}>
+              添加
+            </Button>
+            <Button size="small" icon={<ClearOutlined />} disabled={!items.length} onClick={clearAll}>
+              清空
+            </Button>
+            <input
+              ref={inputRef}
+              type="file"
+              accept={ACCEPT}
+              multiple
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                addFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+          </div>
+          <div className="img-tools-toolbar" role="tablist" aria-label="工具">
+            {TOOL_GROUPS.map((g) => (
+              <React.Fragment key={g.title}>
+                {g.title === '合并' && <span className="tool-sep" />}
+                <div className="tool-group-label">{g.title}</div>
+                {g.items.map((tb) => (
+                  <button
+                    key={tb.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={tool === tb.key}
+                    className={`img-tool-tab${tool === tb.key ? ' active' : ''}`}
+                    onClick={() => setTool(tb.key)}
+                    title={tb.label}
+                  >
+                    {tb.icon}
+                    <span>{tb.label}</span>
+                  </button>
+                ))}
+              </React.Fragment>
+            ))}
+          </div>
+          <div className="img-tools-dock-head">
+            <span className="dock-tool">{toolMeta?.label}</span>
+            {activePreset.length > 0 && renderPresets()}
+            <div className="spacer" />
+            {lastResult && (
+              <span className="dock-done">
+                完成 {lastResult.count}
                 {lastResult.failed ? ` · 失败 ${lastResult.failed}` : ''}
+                <Button size="small" type="link" onClick={resetStatuses}>继续</Button>
               </span>
-              <Button size="small" type="link" onClick={resetStatuses}>
-                继续下一批
+            )}
+            <span className="dock-status">
+              {okCount > 0 && <Text type="success">{okCount} 成功 </Text>}
+              {failCount > 0 && <Text type="danger">{failCount} 失败</Text>}
+              {!okCount && !failCount && <Text type="secondary">{items.length} 张待处理</Text>}
+            </span>
+          </div>
+          <div className="img-tools-dock-body">{renderParams()}</div>
+          <div className="img-tools-dock-foot">
+            <div className="img-tools-folder">
+              <Input
+                size="small"
+                placeholder={dataDir ? `${dataDir}/images` : '默认数据目录/images'}
+                value={targetDir}
+                onChange={(e) => setTargetDir(e.target.value)}
+                style={{ width: '100%' }}
+                title={dataDir ? `数据目录：${dataDir}` : '默认保存到软件数据目录'}
+              />
+              <Button size="small" icon={<FolderOpenOutlined />} onClick={pickFolder} title="选择文件夹（留空则存数据目录）" />
+            </div>
+            <div className="dock-actions">
+              <Button size="small" icon={<DownloadOutlined />} loading={busy} disabled={!items.length} onClick={() => runProcess('folder')}>
+                另存
+              </Button>
+              <Button type="primary" icon={busy ? <StopOutlined /> : <PlayCircleOutlined />} loading={busy} disabled={!items.length} onClick={() => runProcess('zip')}>
+                开始处理
               </Button>
             </div>
-          )}
-
-          <div className="img-tools-status">
-            <div className="img-tools-status-head">
-              <span>状态</span>
-              <span>
-                {okCount > 0 && <Text type="success">{okCount} 成功 </Text>}
-                {failCount > 0 && <Text type="danger">{failCount} 失败</Text>}
-                {!okCount && !failCount && <Text type="secondary">待处理</Text>}
-              </span>
-            </div>
-            <div className="img-tools-hint">
-              Enter 开始处理 · 在预览上可快捷旋转/翻转/裁剪
-            </div>
+            <div className="dock-hint">Enter 开始处理 · 预览可转/翻/裁</div>
           </div>
         </aside>
       </div>
-
-      {/* 底栏 */}
-      <footer className="img-tools-bottom">
-        <span className="meta">
-          当前工具 <b>{toolMeta?.label}</b>
-        </span>
-        <span className="meta">
-          <b>{items.length}</b> 张
-          {okCount > 0 ? ` · ${okCount} 成功` : ''}
-          {failCount > 0 ? ` · ${failCount} 失败` : ''}
-        </span>
-        <div className="spacer" />
-        <div className="img-tools-folder">
-          <Input
-            size="small"
-            placeholder={dataDir ? `${dataDir}/images` : '默认数据目录/images'}
-            value={targetDir}
-            onChange={(e) => setTargetDir(e.target.value)}
-            style={{ width: 200 }}
-            title={dataDir ? `数据目录：${dataDir}` : '默认保存到软件数据目录'}
-          />
-          <Button size="small" icon={<FolderOpenOutlined />} onClick={pickFolder} title="选择文件夹（留空则存数据目录）" />
-        </div>
-        <Button
-          size="small"
-          icon={<DownloadOutlined />}
-          loading={busy}
-          disabled={!items.length}
-          onClick={() => runProcess('folder')}
-        >
-          另存
-        </Button>
-        <Button
-          type="primary"
-          icon={busy ? <StopOutlined /> : <PlayCircleOutlined />}
-          loading={busy}
-          disabled={!items.length}
-          onClick={() => runProcess('zip')}
-        >
-          开始处理
-        </Button>
-      </footer>
     </div>
   );
 }

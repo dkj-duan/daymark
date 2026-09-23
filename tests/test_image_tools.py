@@ -116,6 +116,31 @@ class ImageToolsPipelineTest(unittest.TestCase):
         pixels = list(im.getdata())
         self.assertTrue(any(p != (255, 255, 255) for p in pixels))
 
+    def test_text_watermark_xy_pixels(self):
+        """拖拽定位：显式 x,y 像素优先于 position 预设。"""
+        src = _white_png(200, 100)
+        _, out = image_tools.process_one(src, "w.png", {
+            "format": "png",
+            "watermark": {
+                "enabled": True,
+                "text": {
+                    "content": "X",
+                    "x": 10,
+                    "y": 10,
+                    "opacity": 1.0,
+                    "font_size": 24,
+                    # 故意给错误预设，x,y 应优先
+                    "position": "bottom-right",
+                },
+            },
+        })
+        im = Image.open(io.BytesIO(out)).convert("RGB")
+        # (10,10) 附近应有非白像素（字形）
+        region = [im.getpixel((x, y)) for x in range(8, 40) for y in range(8, 40)]
+        self.assertTrue(any(p != (255, 255, 255) for p in region))
+        # 右下角仍应是纯白（未按 bottom-right 画）
+        self.assertEqual(im.getpixel((190, 90)), (255, 255, 255))
+
     def test_image_watermark_changes_corner(self):
         src = _white_png(200, 100)
         mark = Image.new("RGBA", (40, 40), (255, 0, 0, 255))
@@ -138,6 +163,33 @@ class ImageToolsPipelineTest(unittest.TestCase):
         w, h = im.size
         corner = [im.getpixel((x, y)) for x in range(w - 20, w) for y in range(h - 20, h)]
         self.assertTrue(any(r > 200 and g < 80 and b < 80 for r, g, b in corner))
+
+    def test_image_watermark_scale_self_original_size(self):
+        """scale_self=1.0：按水印原分辨率贴入，不按主图比例缩放。"""
+        src = _white_png(400, 300)
+        mark = Image.new("RGBA", (50, 40), (0, 200, 0, 255))
+        mb = io.BytesIO()
+        mark.save(mb, format="PNG")
+        _, out = image_tools.process_one(src, "w.png", {
+            "format": "png",
+            "watermark": {
+                "enabled": True,
+                "image": {
+                    "data": _b64(mb.getvalue()),
+                    "scale_self": 1.0,
+                    "x": 10,
+                    "y": 20,
+                    "opacity": 1.0,
+                },
+            },
+        })
+        im = Image.open(io.BytesIO(out)).convert("RGB")
+        self.assertEqual(im.size, (400, 300))
+        # 原分辨率 50x40 贴在 (10,20)
+        self.assertEqual(im.getpixel((10, 20)), (0, 200, 0))
+        self.assertEqual(im.getpixel((59, 59)), (0, 200, 0))  # 10+49, 20+39
+        # 超出 50x40 范围应是白底（未按主图 20% 拉成 80px）
+        self.assertEqual(im.getpixel((60, 20)), (255, 255, 255))
 
     def test_safe_output_name_blocks_traversal(self):
         self.assertNotIn("..", image_tools.safe_output_name("../../etc/passwd", "png"))
@@ -242,6 +294,66 @@ class ImageToolsPipelineTest(unittest.TestCase):
         # corner is white letterbox
         self.assertEqual(im.getpixel((0, 0)), (255, 255, 255))
 
+    def test_pad_four_side_outer_margin(self):
+        """contain = 四周始终留外边距：图不贴边、不上采样。"""
+        # 40x40 放入 80x60：每边至少 max(2, 60//40)=2px，原尺寸可放下 → 左右20、上下10
+        src = _png_bytes(40, 40, (10, 20, 30, 255))
+        _, out = image_tools.process_one(src, "p.png", {
+            "pad": {"width": 80, "height": 60, "background": "#ffffff", "fit": "contain"},
+            "format": "png",
+        })
+        im = Image.open(io.BytesIO(out)).convert("RGB")
+        self.assertEqual(im.size, (80, 60))
+        # 四边中点都是补边背景
+        self.assertEqual(im.getpixel((40, 0)), (255, 255, 255))   # 上
+        self.assertEqual(im.getpixel((40, 59)), (255, 255, 255))  # 下
+        self.assertEqual(im.getpixel((0, 30)), (255, 255, 255))   # 左
+        self.assertEqual(im.getpixel((79, 30)), (255, 255, 255))  # 右
+        # 中心是原图内容
+        self.assertEqual(im.getpixel((40, 30)), (10, 20, 30))
+        # 内容区 40x40：x=20..59, y=10..49
+        self.assertEqual(im.getpixel((20, 10)), (10, 20, 30))
+        self.assertEqual(im.getpixel((59, 49)), (10, 20, 30))
+
+    def test_pad_oversize_keeps_margin_all_sides(self):
+        """图大于画布时缩小后四边仍不贴边。"""
+        # 200x300 → 100x100：每边至少 max(2, 100//40)=2px
+        src = _png_bytes(200, 300, (10, 20, 30, 255))
+        _, out = image_tools.process_one(src, "p.png", {
+            "pad": {"width": 100, "height": 100, "background": "#ffffff", "fit": "contain"},
+            "format": "png",
+        })
+        im = Image.open(io.BytesIO(out)).convert("RGB")
+        self.assertEqual(im.size, (100, 100))
+        self.assertEqual(im.getpixel((50, 0)), (255, 255, 255))
+        self.assertEqual(im.getpixel((50, 99)), (255, 255, 255))
+        self.assertEqual(im.getpixel((0, 50)), (255, 255, 255))
+        self.assertEqual(im.getpixel((99, 50)), (255, 255, 255))
+        # 中心是内容
+        self.assertEqual(im.getpixel((50, 50)), (10, 20, 30))
+
+    def test_pad_four_margins_mode(self):
+        """margins 模式：原图不缩放，上下左右直接加外边距。"""
+        src = _png_bytes(40, 30, (10, 20, 30, 255))
+        _, out = image_tools.process_one(src, "p.png", {
+            "pad": {
+                "margins": {"top": 10, "bottom": 20, "left": 5, "right": 15},
+                "background": "#ffffff",
+            },
+            "format": "png",
+        })
+        im = Image.open(io.BytesIO(out)).convert("RGB")
+        self.assertEqual(im.size, (40 + 5 + 15, 30 + 10 + 20))  # 60 x 60
+        # 四边中点是背景
+        self.assertEqual(im.getpixel((30, 0)), (255, 255, 255))    # 上 10px
+        self.assertEqual(im.getpixel((30, 59)), (255, 255, 255))   # 下 20px
+        self.assertEqual(im.getpixel((0, 30)), (255, 255, 255))    # 左 5px
+        self.assertEqual(im.getpixel((59, 30)), (255, 255, 255))   # 右 15px
+        # 原图左上角在 (5,10)
+        self.assertEqual(im.getpixel((5, 10)), (10, 20, 30))
+        # 原图右下角在 (5+39, 10+29)=(44,39)
+        self.assertEqual(im.getpixel((44, 39)), (10, 20, 30))
+
     def test_invalid_flip_and_rotate_is_400(self):
         with self.assertRaises(image_tools.ImageToolsError) as ctx:
             image_tools.validate_request({
@@ -257,6 +369,27 @@ class ImageToolsPipelineTest(unittest.TestCase):
                 "delivery": "zip",
             })
         self.assertEqual(ctx.exception.status, 400)
+
+    def test_transform_crop_rotate_flip_together(self):
+        """前端「变换」一次提交 crop+rotate+flip：管线按 crop → rotate → flip。"""
+        # 80x40：左红右蓝；裁左半 40x40 → 右转 90 → 水平翻转
+        im = Image.new("RGB", (80, 40), (255, 0, 0))
+        for x in range(40, 80):
+            for y in range(40):
+                im.putpixel((x, y), (0, 0, 255))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        _, out = image_tools.process_one(buf.getvalue(), "t.png", {
+            "tool": "transform",
+            "crop": {"x": 0, "y": 0, "w": 40, "h": 40},
+            "rotate": 90,
+            "flip": "horizontal",
+        })
+        result = Image.open(io.BytesIO(out)).convert("RGB")
+        self.assertEqual(result.size, (40, 40))
+        # crop 全红 → rotate CW90 仍全红；flip 不改变纯色
+        self.assertEqual(result.getpixel((20, 20)), (255, 0, 0))
+        self.assertEqual(result.getpixel((0, 0)), (255, 0, 0))
 
 
 @unittest.skipUnless(HAS_PIL, "需要 Pillow")
@@ -462,6 +595,24 @@ class ImageToolsApiTest(unittest.TestCase):
             im = Image.open(io.BytesIO(zf.read(names[0])))
             self.assertEqual(im.size, (30, 20 + 40 + 5))
 
+    def test_merge_image_horizontal_equalizes_height(self):
+        """横拼等比对齐公共边：缩到同一高度，不补背景条。"""
+        # 100x50 与 40x80 → 高 80：第一张变 160x80
+        status, d = self.call("POST", "/api/images/process", {
+            "files": self._files(_png_bytes(100, 50), _png_bytes(40, 80)),
+            "options": {
+                "tool": "merge_image",
+                "merge": {"direction": "horizontal", "gap": 0, "background": "#ffffff"},
+                "format": "png",
+            },
+            "delivery": "zip",
+        })
+        self.assertEqual(status, 200)
+        raw = base64.b64decode(d["zip"])
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            im = Image.open(io.BytesIO(zf.read(zf.namelist()[0])))
+            self.assertEqual(im.size, (160 + 40, 80))
+
     def test_merge_pdf(self):
         status, d = self.call("POST", "/api/images/process", {
             "files": self._files(_png_bytes(20, 20), _white_png(20, 30)),
@@ -488,6 +639,33 @@ class ImageToolsApiTest(unittest.TestCase):
             self.assertTrue(data[:6] in (b"GIF89a", b"GIF87a"))
             im = Image.open(io.BytesIO(data))
             self.assertEqual(im.format, "GIF")
+
+    def test_merge_gif_unifies_frame_size(self):
+        """不同尺寸帧合并 GIF：统一到 max 画布，后续帧不得缩成角标小图。"""
+        status, d = self.call("POST", "/api/images/process", {
+            "files": self._files(
+                _png_bytes(40, 30, (255, 0, 0, 255)),
+                _png_bytes(80, 120, (0, 0, 255, 255)),
+            ),
+            "options": {"tool": "merge_gif", "merge": {"delay_ms": 50, "background": "#ffffff"}},
+            "delivery": "zip",
+        })
+        self.assertEqual(status, 200)
+        raw = base64.b64decode(d["zip"])
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            data = zf.read(zf.namelist()[0])
+            im = Image.open(io.BytesIO(data))
+            self.assertEqual(im.format, "GIF")
+            # 逻辑屏 = max 宽 × max 高
+            self.assertEqual(im.size, (80, 120))
+            n = getattr(im, "n_frames", 1)
+            self.assertEqual(n, 2)
+            sizes = []
+            for i in range(n):
+                im.seek(i)
+                sizes.append(im.size)
+            # 每一帧都必须是同一逻辑屏尺寸
+            self.assertEqual(sizes, [(80, 120), (80, 120)])
 
 
 if __name__ == "__main__":

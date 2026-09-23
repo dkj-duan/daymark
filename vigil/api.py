@@ -542,6 +542,9 @@ class Api:
                 "palette_hotkey_enabled": bool(app_cfg.get("palette_hotkey_enabled", True)),
                 "palette_hotkey": str(app_cfg.get("palette_hotkey") or "ctrl+k"),
             },
+            "images": {
+                "output_dir": str((self.storage.get_setting("images", {}) or {}).get("output_dir") or ""),
+            },
         }
 
     def save_settings(self, match, query, body):
@@ -597,6 +600,11 @@ class Api:
         self._save_devlog_settings(body.get("devlog"))
         self._save_app_settings(body.get("app"))
         self._save_sync_settings(body.get("sync"))
+        if isinstance(body.get("images"), dict):
+            img_cfg = self.storage.get_setting("images", {}) or {}
+            if "output_dir" in body["images"]:
+                img_cfg["output_dir"] = str(body["images"].get("output_dir") or "").strip()[:500]
+            self.storage.set_setting("images", img_cfg)
         if "autostart" in body:
             from . import autostart
             if autostart.supported():
