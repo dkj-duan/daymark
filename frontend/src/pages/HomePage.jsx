@@ -3,19 +3,29 @@ import { App as AntApp } from 'antd';
 import {
   ArrowRightOutlined, CheckOutlined, CheckSquareOutlined,
   ClockCircleOutlined, FileTextOutlined, FundProjectionScreenOutlined,
-  GlobalOutlined, GithubOutlined, PlusOutlined, SendOutlined,
+  GithubOutlined, PlusOutlined, SendOutlined,
   SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../api.js';
-import { fmtAgo, fmtLatency, STATE_TEXT } from '../util.js';
+import { fmtAgo } from '../util.js';
 import { PageLoading, PageError } from '../ui.jsx';
 
 dayjs.extend(isoWeek);
 
 const WEEKDAY_CN = ['日', '一', '二', '三', '四', '五', '六'];
 const SITE_HUES = [228, 24, 168, 266, 196, 322, 42, 108];
+
+function atHour(day, h) {
+  return dayjs().startOf('day').add(day, 'day').hour(h).minute(0).second(0).millisecond(0);
+}
+
+/* 默认截止：今天 18:00（已过则明天 18:00），与待办页快速添加同一套约定 */
+function defaultDue() {
+  const t = atHour(0, 18);
+  return t.isAfter(dayjs()) ? t : atHour(1, 18);
+}
 
 function greetingOf() {
   const h = new Date().getHours();
@@ -29,11 +39,12 @@ function greetingOf() {
 export default function HomePage({ profile, go }) {
   const { message } = AntApp.useApp();
   const [home, setHome] = useState(null);
-  const [monitors, setMonitors] = useState([]);
   const [gitCommits, setGitCommits] = useState([]);
+  const [dailyEntries, setDailyEntries] = useState([]);
   const [todos, setTodos] = useState([]);
   const [todoCounts, setTodoCounts] = useState(null);
   const [removingTodoId, setRemovingTodoId] = useState(null);
+  const [qaInput, setQaInput] = useState('');
   const [quick, setQuick] = useState('');
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -45,16 +56,16 @@ export default function HomePage({ profile, go }) {
 
   const load = useCallback(async () => {
     try {
-      const [h, ov, git, td, st] = await Promise.all([
+      const [h, git, td, st, de] = await Promise.all([
         api('GET', '/api/home'),
-        api('GET', '/api/overview'),
-        api('GET', '/api/report/entries?source=git&order=desc&page_size=12'),
+        api('GET', '/api/report/entries?source=git&order=desc&page_size=8'),
         api('GET', '/api/todos?view=today&page_size=5').catch(() => null),
         api('GET', '/api/stats?range=week').catch(() => null),
+        api('GET', '/api/report/entries?source=manual&order=desc&page_size=4').catch(() => null),
       ]);
       setHome(h);
-      setMonitors(ov.monitors);
       setGitCommits(git.entries);
+      if (de) setDailyEntries(de.entries || []);
       if (td) {
         setTodos(td.items || []);
         setTodoCounts(td.counts || null);
@@ -79,6 +90,7 @@ export default function HomePage({ profile, go }) {
     setSaving(true);
     try {
       await api('POST', '/api/report/entries', {
+        title: content.slice(0, 100),
         content,
         day: now.format('YYYY-MM-DD'),
       });
@@ -87,6 +99,24 @@ export default function HomePage({ profile, go }) {
       load();
     } catch (e) { message.error(e.message); }
     setSaving(false);
+  };
+
+  /* 快捷添加待办：回车即建，不跳转待办页；默认截止/提醒与待办页一致 */
+  const quickAddTodo = async () => {
+    const t = qaInput.trim();
+    if (!t) return;
+    try {
+      const due = defaultDue();
+      await api('POST', '/api/todos', {
+        title: t,
+        due_at: due.valueOf(),
+        remind_at: Math.max(Date.now(), due.subtract(2, 'hour').valueOf()),
+        priority: 1,
+      });
+      setQaInput('');
+      message.success(`已添加 · 截止 ${due.format('M月D日 HH:mm')}`);
+      load();
+    } catch (e) { message.error(e.message || '添加失败'); }
   };
 
   const toggleTodo = async (t) => {
@@ -117,10 +147,7 @@ export default function HomePage({ profile, go }) {
   const hasAlert = (m.down ?? 0) > 0 || (m.degraded ?? 0) > 0;
   const overdue = todoCounts?.overdue ?? 0;
   const todoToday = todoCounts?.today ?? 0;
-  const monitorList = useMemo(() => [...monitors].sort((a, b) => {
-    const rank = { down: 0, degraded: 1, pending: 2, up: 3, paused: 4 };
-    return (rank[a.state] ?? 9) - (rank[b.state] ?? 9);
-  }), [monitors]);
+  const incidentsWeek = week.incidents ?? 0;
 
   if (!home && loadError) return <PageError onRetry={load} />;
   if (!home) return <PageLoading minHeight={240} />;
@@ -140,7 +167,7 @@ export default function HomePage({ profile, go }) {
           : '从记一笔开始今天';
 
   return (
-    <div className={`home-screen home-v4${ready ? ' is-ready' : ''}`} data-ready={ready ? '1' : '0'}>
+    <div className={`home-v4${ready ? ' is-ready' : ''}`} data-ready={ready ? '1' : '0'}>
       {/* 顶栏：日期徽章 + 问候 + 主操作 */}
       <header className="v4-head enter" style={{ '--d': '0ms' }}>
         <div className="v4-date">
@@ -171,10 +198,6 @@ export default function HomePage({ profile, go }) {
         </div>
 
         <div className="v4-head-acts">
-          <button type="button" className="v4-btn ghost" onClick={() => go('#/todo?new=1')}>
-            <PlusOutlined />
-            <span>待办</span>
-          </button>
           <button type="button" className="v4-btn ghost" onClick={() => go('#/generate')}>
             <FundProjectionScreenOutlined />
             <span>周报</span>
@@ -201,6 +224,9 @@ export default function HomePage({ profile, go }) {
           placeholder="随手记一笔今天的工作，回车保存…"
           maxLength={2000}
         />
+        <span className="v4-capture-hint">
+          {todayCount > 0 ? `今日已记 ${todayCount} 条` : '今天还没记录'}
+        </span>
         <button
           type="button"
           className="v4-btn primary sm"
@@ -211,30 +237,27 @@ export default function HomePage({ profile, go }) {
         </button>
       </div>
 
-      {/* 一屏主体：左侧轨迹+提交填满，右侧行动区 */}
+      {/* 一屏主体：左侧轨迹+提交两面板，右侧待办+状态/快捷合并面板 */}
       <div className="v4-body">
-        <section className="v4-panel v4-track enter" style={{ '--d': '100ms' }}>
-          <div className="v4-panel-head">
-            <div>
-              <h2>本周轨迹</h2>
-              <p>
-                {stats?.start_day || monday.format('MM-DD')} ~ {stats?.end_day || now.format('MM-DD')}
-                <span className="v4-greet-sep"> · </span>
-                记录 {week.entries ?? 0} · 提交 {week.git ?? 0} · 完成 {week.todos_done ?? 0}
-              </p>
+        <div className="v4-main">
+          <section className="v4-panel v4-track enter" style={{ '--d': '100ms' }}>
+            <div className="v4-panel-head">
+              <div>
+                <h2>本周轨迹</h2>
+                <p>{stats?.start_day || monday.format('MM-DD')} ~ {stats?.end_day || now.format('MM-DD')}</p>
+              </div>
+              <button type="button" className="v4-link" onClick={() => go('#/generate')}>
+                周报 <ArrowRightOutlined />
+              </button>
             </div>
-            <button type="button" className="v4-link" onClick={() => go('#/generate')}>
-              周报 <ArrowRightOutlined />
-            </button>
-          </div>
 
-          <div className="v4-track-main">
             <div className="v4-chart" aria-label="本周活跃度">
               {weekSeries.map((d, i) => {
+                const future = i + 1 > weekOfDay;
                 const n = d.entries + d.todos_done;
-                const h = Math.max(n ? 14 : 6, Math.round((n / maxBar) * 100));
+                const h = future ? 0 : Math.max(n ? 14 : 6, Math.round((n / maxBar) * 100));
                 return (
-                  <div key={d.day} className="v4-bar" title={`${d.day} · ${n}`}>
+                  <div key={d.day} className={`v4-bar${future ? ' future' : ''}`} title={`${d.day} · ${n}`}>
                     <span className="v4-bar-val">{n || ''}</span>
                     <div className="v4-bar-well">
                       <div
@@ -249,26 +272,13 @@ export default function HomePage({ profile, go }) {
                 );
               })}
             </div>
+          </section>
 
-            <div className="v4-track-side">
-              {[
-                { k: 'e', label: '工作记录', value: week.entries ?? 0, tone: 'blue' },
-                { k: 'g', label: 'Git 提交', value: week.git ?? 0, tone: 'orange' },
-                { k: 't', label: '完成待办', value: week.todos_done ?? 0, tone: 'green' },
-                { k: 'i', label: '故障事件', value: week.incidents ?? 0, tone: (week.incidents ?? 0) ? 'red' : 'mute' },
-              ].map((x) => (
-                <div key={x.k} className={`v4-kpi ${x.tone}`}>
-                  <b>{x.value}</b>
-                  <span>{x.label}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* 提交流填满左栏剩余高度，消除空白 */}
-          <div className="v4-track-commits">
-            <div className="v4-track-commits-head">
-              <h3><GithubOutlined /> 最近提交</h3>
+          <section className="v4-panel v4-commits enter" style={{ '--d': '140ms' }}>
+            <div className="v4-panel-head">
+              <div>
+                <h2><GithubOutlined /> 最近提交</h2>
+              </div>
               <button type="button" className="v4-link" onClick={() => go('#/git')}>
                 Git 项目 <ArrowRightOutlined />
               </button>
@@ -279,7 +289,7 @@ export default function HomePage({ profile, go }) {
                   <PlusOutlined />
                   <span>添加本地仓库，提交会自动进日报</span>
                 </button>
-              ) : gitCommits.map((c) => (
+              ) : gitCommits.slice(0, 5).map((c) => (
                 <button
                   key={c.id}
                   type="button"
@@ -294,11 +304,16 @@ export default function HomePage({ profile, go }) {
                 </button>
               ))}
             </div>
-          </div>
-        </section>
+            {gitCommits.length > 5 && (
+              <button type="button" className="v4-commits-more v4-link" onClick={() => go('#/git')}>
+                查看全部 {gitCommits.length} 条 <ArrowRightOutlined />
+              </button>
+            )}
+          </section>
+        </div>
 
         <div className="v4-side">
-          <section className={`v4-panel v4-todo enter${overdue ? ' warn' : ''}`} style={{ '--d': '140ms' }}>
+          <section className={`v4-panel v4-todo enter${overdue ? ' warn' : ''}`} style={{ '--d': '180ms' }}>
             <div className="v4-panel-head">
               <div>
                 <h2>
@@ -314,10 +329,7 @@ export default function HomePage({ profile, go }) {
             </div>
             <div className="v4-todo-list">
               {todos.length === 0 ? (
-                <button type="button" className="v4-empty-cta" onClick={() => go('#/todo?new=1')}>
-                  <PlusOutlined />
-                  <span>今天还没有待办，新建一条</span>
-                </button>
+                <div className="v4-todo-empty">今天还没有待办</div>
               ) : todos.map((t) => {
                 const isOverdue = !t.done && t.due_at && t.due_at < Date.now();
                 const d = t.due_at ? dayjs(t.due_at) : null;
@@ -350,60 +362,85 @@ export default function HomePage({ profile, go }) {
                 );
               })}
             </div>
+            <div
+              className="v4-todo-quick"
+              title={`默认截止 ${defaultDue().format('M月D日 HH:mm')} · 提醒前 2 小时`}
+            >
+              <PlusOutlined />
+              <input
+                value={qaInput}
+                onChange={(e) => setQaInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    quickAddTodo();
+                  }
+                }}
+                placeholder="快速添加，回车创建…"
+                maxLength={200}
+              />
+            </div>
           </section>
 
-          <section className="v4-panel v4-mix enter" style={{ '--d': '180ms' }}>
-            <div className="v4-mix-row">
-              <div className="v4-mix-label">
-                <GlobalOutlined />
-                <span>服务</span>
-              </div>
-              <button type="button" className="v4-mix-val" onClick={() => go('#/sites')}>
+          <section className="v4-panel v4-sum enter" style={{ '--d': '220ms' }}>
+            <div className="v4-sum-chips">
+              <button type="button" className="v4-sum-chip" onClick={() => go('#/sites')}>
+                <span className="k">服务</span>
                 <strong className={hasAlert ? 'bad' : 'ok'}>
                   {hasAlert ? `${m.down || 0} 异常` : `${m.up ?? 0}/${m.total ?? 0}`}
                 </strong>
-                <span>{hasAlert ? '立即查看' : STATE_TEXT[monitorList[0]?.state] || '正常'}</span>
               </button>
-            </div>
-            <div className="v4-mix-row">
-              <div className="v4-mix-label">
-                <GithubOutlined />
-                <span>提交</span>
-              </div>
-              <button type="button" className="v4-mix-val" onClick={() => go('#/git')}>
-                <strong className="c-orange">{gitCommits.length ? (gitCommits[0].project_name || 'Git') : '—'}</strong>
-                <span>
-                  {gitCommits[0]?.content
-                    ? gitCommits[0].content.slice(0, 18)
-                    : '暂无收集'}
-                </span>
-              </button>
-            </div>
-            <div className="v4-mix-row">
-              <div className="v4-mix-label">
-                <SnippetsOutlined />
-                <span>今日</span>
-              </div>
-              <button type="button" className="v4-mix-val" onClick={() => go('#/daily')}>
+              <button type="button" className="v4-sum-chip" onClick={() => go('#/daily')}>
+                <span className="k">日报</span>
                 <strong className="c-blue">{todayCount}</strong>
-                <span>条日报 · 手动 {home.today.manual}</span>
+              </button>
+              <button type="button" className="v4-sum-chip" onClick={() => go('#/sites')}>
+                <span className="k">故障</span>
+                <strong className={incidentsWeek ? 'bad' : ''}>{incidentsWeek}</strong>
+              </button>
+              <button type="button" className="v4-sum-chip" onClick={() => go('#/git')}>
+                <span className="k">提交</span>
+                <strong className="c-orange">{gitCommits.length ? (gitCommits[0].project_name || 'Git') : '—'}</strong>
               </button>
             </div>
-          </section>
-
-          <section className="v4-panel v4-foot enter" style={{ '--d': '220ms' }}>
-            <button type="button" className="v4-quick" onClick={() => go('#/clipboard')}>
-              <SnippetsOutlined />
-              <span>剪贴板</span>
-            </button>
-            <button type="button" className="v4-quick" onClick={() => go('#/sites')}>
-              <ThunderboltOutlined />
-              <span>监听</span>
-            </button>
-            <button type="button" className="v4-quick" onClick={() => go('#/generate')}>
-              <FundProjectionScreenOutlined />
-              <span>生成周报</span>
-            </button>
+            <div className="v4-sum-log">
+              <div className="v4-sum-log-title">
+                <FileTextOutlined />
+                <span>日报记录</span>
+                <button type="button" className="v4-link" onClick={() => go('#/daily')}>
+                  <ArrowRightOutlined />
+                </button>
+              </div>
+              <div className="v4-sum-log-list">
+                {dailyEntries.length === 0 ? (
+                  <div className="v4-sum-log-empty">今天还没有记录</div>
+                ) : dailyEntries.map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    className="v4-sum-log-row"
+                    onClick={() => go('#/daily')}
+                  >
+                    <span className="v4-sum-log-text">{e.title || e.content}</span>
+                    <span className="v4-sum-log-time">{fmtAgo(e.created_at)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="v4-quick-row">
+              <button type="button" className="v4-quick" onClick={() => go('#/clipboard')}>
+                <SnippetsOutlined />
+                <span>剪贴板</span>
+              </button>
+              <button type="button" className="v4-quick" onClick={() => go('#/sites')}>
+                <ThunderboltOutlined />
+                <span>监听</span>
+              </button>
+              <button type="button" className="v4-quick" onClick={() => go('#/generate')}>
+                <FundProjectionScreenOutlined />
+                <span>生成周报</span>
+              </button>
+            </div>
           </section>
         </div>
       </div>

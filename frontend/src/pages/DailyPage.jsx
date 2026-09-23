@@ -82,7 +82,9 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
           <FileTextOutlined style={{ color: isGit ? '#f59e0b' : '#2563eb' }} />
           <span className="e-title"><Hi text={e.title || '（无主题）'} q={hl} /></span>
         </div>
-        <div className="e-content"><Hi text={e.content} q={hl} /></div>
+        {e.content && e.content !== e.title && (
+          <div className="e-content"><Hi text={e.content} q={hl} /></div>
+        )}
         <div className="e-foot">
           {isGit
             ? <span className="e-tag">Git · {e.project_name || '已删除项目'}</span>
