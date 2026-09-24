@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  App as AntApp, Button, Checkbox, Input, InputNumber, Slider, Space,
+  App as AntApp, Button, Checkbox, Input, Slider, Space,
   Typography,
 } from 'antd';
 import {
@@ -8,7 +8,7 @@ import {
   DragOutlined, FolderOpenOutlined, FormatPainterOutlined, PictureOutlined,
   PlayCircleOutlined, RotateLeftOutlined, RotateRightOutlined, ScissorOutlined,
   SwapOutlined, ThunderboltOutlined, FileImageOutlined, FilePdfOutlined,
-  GiftOutlined, DownloadOutlined, PlusOutlined, StopOutlined, CheckOutlined,
+  GiftOutlined, PlusOutlined, StopOutlined, CheckOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import '../styles/images.css';
@@ -641,20 +641,15 @@ export default function ImagesPage() {
     });
   }, []);
 
-  const runProcess = async (delivery) => {
+  const runProcess = async (delivery = 'folder') => {
     if (!items.length) {
       message.warning('请先添加图片');
       return;
     }
-    if (delivery === 'folder') {
-      const dir = (targetDir || '').trim();
-      // 留空 = 后端默认写入数据目录 images/
-      if (dir && !hasPicker) {
-        // 浏览器模式需绝对路径，由用户填写；有值才校验格式提示
-      }
-    }
+    // 统一：处理成功即写入目标目录并打开文件夹（取消「另存」）
+    const mode = delivery === 'zip' ? 'zip' : 'folder';
     setBusy(true);
-    setBusyLabel(delivery === 'folder' ? '保存中…' : '处理中…');
+    setBusyLabel(mode === 'folder' ? '保存中…' : '处理中…');
     setLastResult(null);
     setItems((prev) => prev.map((it) => ({ ...it, status: 'pending', error: '' })));
     try {
@@ -662,11 +657,10 @@ export default function ImagesPage() {
       const body = {
         files,
         options: buildOptions(),
-        delivery,
+        delivery: mode,
       };
-      if (delivery === 'folder') {
+      if (mode === 'folder') {
         const dir = (targetDir || '').trim();
-        // 空路径交给后端回落到数据目录
         if (dir) body.target_dir = dir;
       }
       const d = await api('POST', '/api/images/process', body);
@@ -679,29 +673,28 @@ export default function ImagesPage() {
       });
       if (d.failed?.length) {
         message.warning(
-          delivery === 'folder'
+          mode === 'folder'
             ? `${d.count} 个结果 → ${d.path}，${d.failed.length} 张失败`
             : `${d.count} 个结果，${d.failed.length} 张失败：${d.failed[0].error}`,
         );
       } else {
-        message.success(delivery === 'folder' ? `已保存到 ${d.path}` : `已处理 ${d.count} 个结果`);
+        message.success(mode === 'folder' ? `已保存到 ${d.path}` : `已处理 ${d.count} 个结果`);
       }
-      if (delivery === 'zip' && d.zip && d.filename) {
+      if (mode === 'zip' && d.zip && d.filename) {
         downloadBlob(base64ToBlob(d.zip, 'application/zip'), d.filename);
       }
-      // 另存成功：默认打开所在文件夹
-      if (delivery === 'folder' && d.path && window.pywebview?.api?.open_path) {
+      // 成功后自动打开所在文件夹
+      if (mode === 'folder' && d.path && window.pywebview?.api?.open_path) {
         try {
           window.pywebview.api.open_path(d.path);
         } catch { /* 用户可手动打开 */ }
       }
-      setBusyLabel(delivery === 'folder' ? '已保存' : '处理完成');
+      setBusyLabel(mode === 'folder' ? '已保存' : '处理完成');
     } catch (e) {
       message.error(e.message);
       setBusyLabel('失败');
       setItems((prev) => prev.map((it) => ({ ...it, status: 'fail', error: e.message })));
     } finally {
-      // 稍留完成态再关闭动画
       setTimeout(() => setBusy(false), 420);
     }
   };
@@ -1002,7 +995,7 @@ export default function ImagesPage() {
       }
       if (e.key === 'Enter' && !busy && items.length) {
         e.preventDefault();
-        runProcess('zip');
+        runProcess('folder');
         return;
       }
       if (tool !== 'transform' || !imgNat.w) return;
@@ -1057,6 +1050,31 @@ export default function ImagesPage() {
       width: `${(crop.w / imgNat.w) * 100}%`,
       height: `${(crop.h / imgNat.h) * 100}%`,
     };
+  };
+
+  const formatBytes = (n) => {
+    const b = Number(n) || 0;
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 ** 3)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+    return `${b} B`;
+  };
+
+  const renderMetaBar = () => {
+    if (!active || !imgNat.w) return null;
+    const ext = (active.name || '').split('.').pop()?.toUpperCase() || '';
+    const items = [`${imgNat.w}×${imgNat.h}`];
+    if (active.size) items.push(formatBytes(active.size));
+    if (ext && ext !== active.name.toUpperCase()) items.push(ext);
+    if (rotate) items.push(`旋转 ${rotate}°`);
+    return (
+      <div className="img-meta-bar" title={active.name}>
+        <span className="img-meta-name">{active.name}</span>
+        {items.map((x) => (
+          <span key={x} className="img-meta-chip">{x}</span>
+        ))}
+      </div>
+    );
   };
 
   const renderPresets = () => {
@@ -1250,13 +1268,14 @@ export default function ImagesPage() {
               </div>
             </div>
             <div className="img-tools-field">
-              <div className="img-tools-field-label">区域（原图像素）</div>
-              <Space.Compact>
-                <InputNumber size="small" value={Math.round(crop.x)} onChange={(v) => setCrop((c) => ({ ...c, x: v ?? 0 }))} style={{ width: '25%' }} />
-                <InputNumber size="small" value={Math.round(crop.y)} onChange={(v) => setCrop((c) => ({ ...c, y: v ?? 0 }))} style={{ width: '25%' }} />
-                <InputNumber size="small" min={1} value={Math.round(crop.w)} onChange={(v) => setCrop((c) => ({ ...c, w: v ?? 1 }))} style={{ width: '25%' }} />
-                <InputNumber size="small" min={1} value={Math.round(crop.h)} onChange={(v) => setCrop((c) => ({ ...c, h: v ?? 1 }))} style={{ width: '25%' }} />
-              </Space.Compact>
+              <div className="img-tools-field-label">
+                <span>区域（原图像素）</span>
+                <b>{Math.round(crop.w)}×{Math.round(crop.h)}</b>
+              </div>
+              <div className="img-tools-hint">
+                x={Math.round(crop.x)} y={Math.round(crop.y)}
+                {imgNat.w ? ` · 源 ${imgNat.w}×${imgNat.h}` : ''} · 在预览上拖拽调整
+              </div>
             </div>
             <Space.Compact style={{ width: '100%' }}>
               <Button size="small" style={{ width: '33%' }} icon={<RotateLeftOutlined />} onClick={() => nudgeRotate(-90)}>左转</Button>
@@ -1499,7 +1518,7 @@ export default function ImagesPage() {
                       : `${items.length} 页 · 按序示意`}
                 </div>
                 <div className="img-tools-float" role="toolbar" aria-label="预览快捷操作">
-                  <button type="button" title="开始处理 (Enter)" onClick={() => runProcess('zip')}>
+                  <button type="button" title="开始处理 (Enter)" onClick={() => runProcess('folder')}>
                     <PlayCircleOutlined />
                   </button>
                 </div>
@@ -1660,12 +1679,13 @@ export default function ImagesPage() {
                   >
                     <ScissorOutlined />
                   </button>
-                  <button type="button" title="开始处理 (Enter)" onClick={() => runProcess('zip')}>
+                  <button type="button" title="开始处理 (Enter)" onClick={() => runProcess('folder')}>
                     <PlayCircleOutlined />
                   </button>
                 </div>
               </>
             )}
+            {renderMetaBar()}
           </div>
 
           <div className="img-tools-thumbs">
@@ -1783,14 +1803,18 @@ export default function ImagesPage() {
               <Button size="small" icon={<FolderOpenOutlined />} onClick={pickFolder} title="选择文件夹（留空则存数据目录）" />
             </div>
             <div className="dock-actions">
-              <Button size="small" icon={<DownloadOutlined />} loading={busy} disabled={!items.length} onClick={() => runProcess('folder')}>
-                另存
-              </Button>
-              <Button type="primary" icon={busy ? <StopOutlined /> : <PlayCircleOutlined />} loading={busy} disabled={!items.length} onClick={() => runProcess('zip')}>
+              <Button
+                type="primary"
+                block
+                icon={busy ? <StopOutlined /> : <PlayCircleOutlined />}
+                loading={busy}
+                disabled={!items.length}
+                onClick={() => runProcess('folder')}
+              >
                 开始处理
               </Button>
             </div>
-            <div className="dock-hint">Enter 开始处理 · 预览可转/翻/裁</div>
+            <div className="dock-hint">保存到上方目录 · 完成后自动打开文件夹</div>
           </div>
         </aside>
       </div>

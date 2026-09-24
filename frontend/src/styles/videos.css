@@ -1,0 +1,828 @@
+/* 日迹 · 视频处理 · 全屏预览为主：大预览 + 右侧浮空坞 + 底部列表 */
+
+.vid-tools-screen {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  gap: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+/* ---------- FFmpeg 条（仅未就绪/安装/自定义路径时显示） ---------- */
+.vid-tools-ffbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--orange, #d97706) 8%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--orange, #d97706) 35%, var(--border));
+  border-radius: var(--radius);
+  margin: 8px 10px 0;
+  font-size: 12.5px;
+}
+.vid-tools-ffbar-tip { color: var(--orange, #d97706); flex: 1; min-width: 180px; }
+.vid-tools-ffbar-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+/* ---------- main：占满剩余视口，右侧工具浮空 ---------- */
+.vid-tools-main {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: block;
+}
+
+/* ---------- 全屏预览 stage ---------- */
+.vid-tools-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  overflow: hidden;
+}
+.vid-tools-preview-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px calc(min(320px, 34vw) + 24px) 88px 16px;
+  background:
+    linear-gradient(45deg, var(--border) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--border) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--border) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--border) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  background-color: var(--bg, #f7f8fa);
+  overflow: hidden;
+}
+.vid-tools-preview-stage.drag-over {
+  outline: 2px dashed var(--primary);
+  outline-offset: -6px;
+}
+.vid-tools-preview-stage > * {
+  box-sizing: border-box;
+}
+
+/* 空态拖放区（对齐图片） */
+.vid-tools-drop {
+  text-align: center;
+  padding: 36px 28px;
+  background: var(--card);
+  border: 1.5px dashed var(--border);
+  border-radius: 14px;
+  cursor: pointer;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--text3);
+  transition: border-color .15s, box-shadow .15s;
+}
+.vid-tools-drop:hover {
+  border-color: var(--primary);
+  box-shadow: 0 4px 20px rgba(22, 119, 255, .08);
+}
+.vid-tools-drop .title {
+  font-size: 15px;
+  color: var(--text2);
+  font-weight: 600;
+  margin: 0;
+}
+.vid-tools-drop .sub {
+  font-size: 12px;
+  color: var(--text3);
+  margin: 0;
+}
+
+/* 视频画布 */
+.vid-tools-canvas-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  max-height: 100%;
+  line-height: 0;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .14);
+  border-radius: 4px;
+  overflow: visible;
+}
+.vid-tools-transform-layer {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+  transform-origin: center center;
+  transition: transform .2s ease;
+}
+.vid-tools-canvas-wrap video {
+  display: block;
+  max-width: 100%;
+  max-height: min(52vh, 480px);
+  width: auto;
+  height: auto;
+  background: #000;
+  object-fit: contain;
+  border-radius: 4px;
+  transition: max-width .15s ease, transform .2s ease;
+}
+
+/* 打开视频后的信息条 */
+.vid-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: min(720px, calc(100% - 8px));
+  padding: 6px 12px;
+  background: rgba(255, 255, 255, .88);
+  backdrop-filter: blur(6px);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text2);
+  z-index: 4;
+}
+.vid-meta-name {
+  font-weight: 600;
+  color: var(--text);
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.vid-meta-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg, #f0f2f5);
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+/* 修改尺寸：输出画布 + letterbox 预览 */
+.vid-resize-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--bg, #fafbfc);
+}
+.vid-resize-canvas {
+  position: relative;
+  max-width: 100%;
+  min-height: 48px;
+  margin: 0 auto;
+  background: #000;
+  border: 1.5px solid var(--primary);
+  border-radius: 4px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.vid-resize-content {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  background: linear-gradient(135deg, #3b82f6 0%, #60a5fa 50%, #93c5fd 100%);
+  border-radius: 2px;
+  opacity: 0.92;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2) inset;
+}
+.vid-resize-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.vid-resize-text .from {
+  color: var(--text3);
+}
+.vid-resize-text .arrow {
+  color: var(--text3);
+}
+.vid-resize-text b {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+/* 画面裁剪框（与图片一致） */
+.vid-tools-crop-box {
+  position: absolute;
+  border: 1.5px solid var(--primary);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, .4);
+  cursor: move;
+  box-sizing: border-box;
+  z-index: 6;
+}
+.vid-tools-crop-box .handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  border: 2px solid var(--primary);
+  border-radius: 3px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .25);
+}
+.vid-tools-crop-box .handle.nw { top: -7px; left: -7px; cursor: nwse-resize; }
+.vid-tools-crop-box .handle.ne { top: -7px; right: -7px; cursor: nesw-resize; }
+.vid-tools-crop-box .handle.sw { bottom: -7px; left: -7px; cursor: nesw-resize; }
+.vid-tools-crop-box .handle.se { bottom: -7px; right: -7px; cursor: nwse-resize; }
+.vid-tools-crop-box::before,
+.vid-tools-crop-box::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  opacity: .35;
+}
+.vid-tools-crop-box::before {
+  left: 33.33%; right: 33.33%;
+  top: 0; bottom: 0;
+  border-left: 1px dashed #fff;
+  border-right: 1px dashed #fff;
+}
+.vid-tools-crop-box::after {
+  top: 33.33%; bottom: 33.33%;
+  left: 0; right: 0;
+  border-top: 1px dashed #fff;
+  border-bottom: 1px dashed #fff;
+}
+.vid-tools-crop-size {
+  position: absolute;
+  left: 0;
+  top: -24px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  font-family: inherit;
+}
+
+/* ---------- 时间轴（截取 / 封面帧） ---------- */
+.vid-timeline {
+  flex: none;
+  width: min(720px, 100%);
+  max-width: calc(100% - 8px);
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 4;
+}
+.vid-timeline-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  padding: 0 2px;
+}
+.vid-filmstrip {
+  position: relative;
+  display: flex;
+  height: 56px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border);
+  user-select: none;
+  cursor: crosshair;
+}
+.vid-filmstrip-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--text3);
+  background: var(--bg, #f7f8fa);
+  z-index: 1;
+}
+.vid-frame {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  padding: 0;
+  background-size: cover;
+  background-position: center;
+  background-color: #111;
+  cursor: pointer;
+  opacity: .88;
+  transition: opacity .12s, box-shadow .12s;
+}
+.vid-frame:hover { opacity: 1; }
+.vid-frame.on {
+  opacity: 1;
+  box-shadow: inset 0 0 0 2px var(--primary);
+  z-index: 2;
+}
+.vid-trim-range {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(37, 99, 235, .35);
+  border-left: 3px solid var(--primary);
+  border-right: 3px solid var(--primary);
+  cursor: grab;
+  z-index: 3;
+  min-width: 8px;
+}
+.vid-trim-range:active { cursor: grabbing; }
+.vid-trim-range .handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  cursor: ew-resize;
+  background: var(--primary);
+}
+.vid-trim-range .handle.l { left: -6px; border-radius: 4px 0 0 4px; }
+.vid-trim-range .handle.r { right: -6px; border-radius: 0 4px 4px 0; }
+.vid-trim-range .handle::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 16px;
+  border-left: 1px solid #fff;
+  border-right: 1px solid #fff;
+  opacity: .9;
+}
+.vid-trim-dur {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(20, 24, 32, .78);
+  color: #fff;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- 底部源列表（对齐图片 thumbs） ---------- */
+.vid-tools-thumbs {
+  position: absolute;
+  left: 12px;
+  right: calc(min(320px, 34vw) + 20px);
+  bottom: 8px;
+  z-index: 15;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  overflow-x: auto;
+  min-height: 56px;
+  max-height: 64px;
+  background: rgba(255, 255, 255, .72);
+  backdrop-filter: blur(6px);
+  border-radius: 10px;
+}
+.vid-tools-thumb {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 160px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background: var(--card);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color .12s, transform .12s;
+}
+.vid-tools-thumb:hover { transform: translateY(-1px); }
+.vid-tools-thumb.active {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-weak);
+}
+.vid-tools-thumb .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.vid-tools-thumb .rm {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 0 6px 0 6px;
+  background: rgba(0, 0, 0, .45);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  padding: 0;
+}
+.vid-tools-thumb:hover .rm { opacity: 1; }
+.vid-tools-row-result {
+  flex: none;
+  font-size: 12px;
+  color: var(--green, #16a34a);
+  padding: 4px 8px;
+  background: rgba(255, 255, 255, .85);
+  border-radius: 6px;
+}
+
+/* ---------- 右侧浮空工具坞（对齐图片 dock） ---------- */
+.vid-tools-dock {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+  width: min(320px, 34vw);
+  z-index: 30;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .18);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.vid-tools-dock-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.vid-tools-dock-top .title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 13px;
+}
+.vid-tools-dock-top .title .ico {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--primary-weak);
+  color: var(--primary);
+  font-size: 12px;
+}
+.vid-tools-dock-top .count {
+  font-size: 11px;
+  color: var(--text3);
+}
+.vid-tools-dock-top .spacer { flex: 1; }
+.vid-tools-dock-top .warn {
+  width: 100%;
+  font-size: 12px;
+  color: var(--orange, #d97706);
+}
+.vid-tools-dock-top .ff-ok {
+  font-size: 12px;
+}
+
+/* 工具 tab（对齐图片 toolbar） */
+.vid-tools-toolbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  max-height: 150px;
+  overflow: auto;
+}
+.vid-tools-toolbar .tool-sep {
+  width: 100%;
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
+.vid-tools-toolbar .tool-group-label {
+  width: 100%;
+  font-size: 10px;
+  color: var(--text3);
+  letter-spacing: .04em;
+  margin-top: 2px;
+}
+.vid-tool-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text2);
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.3;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.vid-tool-tab:hover {
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+.vid-tool-tab.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(22, 119, 255, .25);
+}
+
+/* 当前工具 + 预设 */
+.vid-tools-dock-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+  background: var(--bg, #fafbfc);
+}
+.vid-tools-dock-head .dock-tool {
+  font-weight: 700;
+  font-size: 13px;
+}
+.vid-tools-dock-head .spacer { flex: 1; }
+.vid-tools-dock-head .dock-status { font-size: 12px; color: var(--text3); }
+
+.vid-tools-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vid-tools-presets .lab {
+  font-size: 12px;
+  color: var(--text3);
+  margin-right: 2px;
+}
+
+.vid-tools-dock-body {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+.vid-tools-dock-body > h4 { display: none; }
+
+.vid-tools-field { display: flex; flex-direction: column; gap: 6px; }
+.vid-tools-field-label {
+  font-size: 12px;
+  color: var(--text3);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.vid-tools-field-label b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.vid-tools-hint {
+  font-size: 11.5px;
+  color: var(--text3);
+  line-height: 1.45;
+}
+.vid-tools-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vid-tools-chip {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg, #f7f8fa);
+  color: var(--text2);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all .15s;
+  line-height: 1.4;
+}
+.vid-tools-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-weak);
+}
+.vid-tools-chip.on {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+  font-weight: 600;
+}
+
+.vid-tools-dock-foot {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: 12px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, var(--bg, #fafbfc) 18%);
+}
+.vid-tools-folder {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+}
+.vid-tools-folder .ant-input {
+  border-radius: 10px;
+  font-size: 12px;
+}
+.vid-tools-folder .ant-btn {
+  border-radius: 10px;
+  flex: none;
+}
+.vid-tools-dock-foot .dock-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vid-tools-dock-foot .dock-actions .ant-btn {
+  height: 38px;
+  border-radius: 12px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  box-shadow: 0 2px 8px rgba(16, 24, 40, .06);
+  transition: transform .15s, box-shadow .15s, background .15s;
+}
+.vid-tools-dock-foot .dock-actions .ant-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(16, 24, 40, .12);
+}
+.vid-tools-dock-foot .dock-actions .ant-btn-primary {
+  background: linear-gradient(135deg, var(--primary) 0%, #1d4ed8 100%);
+  border: none;
+}
+.vid-tools-dock-foot .dock-actions .ant-btn-primary:disabled {
+  opacity: .55;
+}
+.vid-tools-dock-foot .dock-hint {
+  font-size: 11px;
+  color: var(--text3);
+  text-align: center;
+}
+
+/* 进度条 */
+.vid-tools-progress {
+  height: 6px;
+  background: var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.vid-tools-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transition: width .4s;
+}
+
+/* 处理全屏动画（对齐图片处理） */
+.vid-busy-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 18, 26, .42);
+  backdrop-filter: blur(10px) saturate(1.2);
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
+  animation: vidBusyIn .28s ease both;
+}
+.vid-busy-card {
+  min-width: min(320px, 86vw);
+  padding: 28px 32px 24px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, .96);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .28), 0 0 0 1px rgba(255, 255, 255, .5) inset;
+  text-align: center;
+  animation: vidBusyPop .36s cubic-bezier(.16, 1, .3, 1) both;
+}
+html[data-theme="dark"] .vid-busy-card {
+  background: rgba(23, 26, 33, .97);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .06) inset;
+}
+.vid-busy-ring {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 14px;
+}
+.vid-busy-ring i {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  border-top-color: var(--primary);
+  animation: vidSpin .9s linear infinite;
+}
+.vid-busy-ring i:nth-child(2) {
+  inset: 7px;
+  border-top-color: #60a5fa;
+  animation-duration: 1.25s;
+  animation-direction: reverse;
+}
+.vid-busy-ring i:nth-child(3) {
+  inset: 14px;
+  border-top-color: #93c5fd;
+  animation-duration: 1.6s;
+}
+.vid-busy-label {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: .04em;
+}
+.vid-busy-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text3);
+}
+.vid-busy-bar {
+  margin-top: 16px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border, #e5e7eb);
+  overflow: hidden;
+}
+.vid-busy-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--primary), #60a5fa);
+  transition: width .35s ease;
+}
+@keyframes vidBusyIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes vidBusyPop {
+  from { opacity: 0; transform: scale(.92) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes vidSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* 兼容旧类名（若仍有引用） */
+.vid-tools-top,
+.vid-tools-bottom,
+.vid-tools-rail,
+.vid-tools-list,
+.vid-tools-row { display: none; }
+
+@media (max-width: 720px) {
+  .vid-tools-dock {
+    width: min(280px, 92vw);
+  }
+  .vid-tools-preview-stage {
+    padding-right: calc(min(280px, 92vw) + 20px);
+  }
+}

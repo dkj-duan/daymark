@@ -96,6 +96,10 @@ class SettingsApiMixin:
             "images": {
                 "output_dir": str((self.storage.get_setting("images", {}) or {}).get("output_dir") or ""),
             },
+            "videos": {
+                "ffmpeg_path": str((self.storage.get_setting("videos", {}) or {}).get("ffmpeg_path") or ""),
+                "output_dir": str((self.storage.get_setting("videos", {}) or {}).get("output_dir") or ""),
+            },
         }
 
     def save_settings(self, match, query, body):
@@ -156,6 +160,15 @@ class SettingsApiMixin:
             if "output_dir" in body["images"]:
                 img_cfg["output_dir"] = str(body["images"].get("output_dir") or "").strip()[:500]
             self.storage.set_setting("images", img_cfg)
+        if isinstance(body.get("videos"), dict):
+            vid_cfg = self.storage.get_setting("videos", {}) or {}
+            if "ffmpeg_path" in body["videos"]:
+                vid_cfg["ffmpeg_path"] = str(body["videos"].get("ffmpeg_path") or "").strip()[:500]
+                from . import video_tools
+                video_tools.set_ffmpeg_override(vid_cfg["ffmpeg_path"])
+            if "output_dir" in body["videos"]:
+                vid_cfg["output_dir"] = str(body["videos"].get("output_dir") or "").strip()[:500]
+            self.storage.set_setting("videos", vid_cfg)
         if "autostart" in body:
             from . import autostart
             if autostart.supported():

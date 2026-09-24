@@ -4,7 +4,7 @@ import {
   BellOutlined, BookOutlined, BulbFilled, BulbOutlined, CalendarOutlined, CheckSquareOutlined,
   FileTextOutlined, GlobalOutlined, HomeOutlined, LeftOutlined, PictureOutlined, ProfileOutlined,
   RightOutlined, SettingOutlined, SettingTwoTone, InfoCircleOutlined, EditOutlined, GithubOutlined,
-  SearchOutlined, ApiOutlined, SnippetsOutlined, ThunderboltOutlined,
+  SearchOutlined, ApiOutlined, SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
 import { fmtTime } from './util.js';
@@ -20,6 +20,7 @@ import SitesPage from './pages/SitesPage.jsx';
 import PortsPage from './pages/PortsPage.jsx';
 import ClipboardPage from './pages/ClipboardPage.jsx';
 import ImagesPage from './pages/ImagesPage.jsx';
+import VideosPage from './pages/VideosPage.jsx';
 import MonitorDetailPage from './pages/MonitorDetailPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import AboutPage from './pages/AboutPage.jsx';
@@ -33,13 +34,14 @@ const PAGES = {
   todo: { hash: '#/todo', label: '待办', icon: <CheckSquareOutlined /> },
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: <SnippetsOutlined /> },
   images: { hash: '#/images', label: '图片处理', icon: <PictureOutlined /> },
+  videos: { hash: '#/videos', label: '视频处理', icon: <VideoCameraOutlined /> },
   git: { hash: '#/git', label: 'Git 项目', icon: <GithubOutlined /> },
   sites: { hash: '#/sites', label: '网站监听', icon: <GlobalOutlined /> },
   ports: { hash: '#/ports', label: '端口监听', icon: <ApiOutlined /> },
 };
 
 /* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页 */
-const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'images', 'git', 'sites', 'ports'];
+const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'images', 'videos', 'git', 'sites', 'ports'];
 /* 底部组：设置 + 关于 */
 const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },
@@ -95,6 +97,7 @@ function parseHash() {
     return { page: 'clipboard', q: cm2 ? decodeURIComponent(cm2[1]) : '' };
   }
   if (h.startsWith('#/images')) return { page: 'images' };
+  if (h.startsWith('#/videos')) return { page: 'videos' };
   const gm = h.match(/^#\/git\?q=([^&]+)/);
   if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };
   if (h.startsWith('#/generate') || h.startsWith('#/reports')) {
@@ -668,7 +671,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const fit = page === 'home' || page === 'git' || page === 'records'
     || page === 'notes'
     || page === 'sites' || page === 'monitor' || page === 'ports'
-    || page === 'clipboard' || page === 'images' || page === 'todo' || page === 'settings';
+    || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings';
 
   return (
     <div className="app-shell">
@@ -702,6 +705,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             )}
             {page === 'clipboard' && <ClipboardPage initialQ={route.q} />}
             {page === 'images' && <ImagesPage />}
+            {page === 'videos' && <VideosPage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

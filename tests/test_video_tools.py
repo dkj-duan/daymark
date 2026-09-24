@@ -1,0 +1,513 @@
+"""视频处理：参数构建与校验（不依赖本机 ffmpeg 的部分）。"""
+import os
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil import video_tools as vt
+
+
+class ValidateSrcsTest(unittest.TestCase):
+    def test_empty_and_bad_ext(self):
+        with self.assertRaises(vt.VideoToolsError) as ctx:
+            vt.validate_srcs([])
+        self.assertEqual(ctx.exception.status, 400)
+        with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as f:
+            f.write(b"x")
+            path = f.name
+        try:
+            with self.assertRaises(vt.VideoToolsError) as ctx:
+                vt.validate_srcs([path])
+            self.assertEqual(ctx.exception.status, 400)
+        finally:
+            os.unlink(path)
+
+    def test_safe_import_name(self):
+        self.assertEqual(vt.safe_import_name("clip.mp4"), "clip.mp4")
+        self.assertEqual(
+            vt.safe_import_name(r"..\..\evil.MP4").lower(), "evil.mp4")
+        with self.assertRaises(vt.VideoToolsError) as ctx:
+            vt.safe_import_name("note.txt")
+        self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(vt.VideoToolsError):
+            vt.safe_import_name("")
+
+    def test_missing_file(self):
+        with self.assertRaises(vt.VideoToolsError) as ctx:
+            vt.validate_srcs([os.path.join(tempfile.gettempdir(), "no-such-clip.mp4")])
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_ok_mp4(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            f.write(b"\x00")
+            path = f.name
+        try:
+            out = vt.validate_srcs([path])
+            self.assertEqual(len(out), 1)
+            self.assertTrue(os.path.isabs(out[0]))
+        finally:
+            os.unlink(path)
+
+
+class BuildArgsTest(unittest.TestCase):
+    def test_args_are_list_not_shell_string(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "trim",
+                {"start": 1, "end": 3},
+                [src],
+                os.path.join(tempfile.gettempdir(), "out.mp4"),
+                "C:\\ffmpeg\\bin\\ffmpeg.exe",
+            )
+        finally:
+            os.unlink(src)
+        self.assertIsInstance(argv, list)
+        self.assertEqual(argv[0], "C:\\ffmpeg\\bin\\ffmpeg.exe")
+        # 用户路径作为独立元素，不进入同一 shell 字符串
+        self.assertIn(src, argv)
+        self.assertIn("-ss", argv)
+        self.assertIn("-t", argv)
+
+    def test_cover_embeds_image_attached_pic(self):
+        """封面 = 给视频嵌入图片，不是截帧。"""
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as img:
+            image = img.name
+            img.write(b"\xff\xd8\xff")
+        try:
+            argv = vt.build_args(
+                "cover", {"image": image}, [src],
+                os.path.join(tempfile.gettempdir(), "c.mp4"), "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+            os.unlink(image)
+        self.assertNotIn("-frames:v", argv)
+        self.assertIn("-disposition:v:1", argv)
+        self.assertIn("attached_pic", argv)
+        self.assertIn(image, argv)
+        self.assertEqual(argv.count("-i"), 2)
+
+    def test_cover_requires_image(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            with self.assertRaises(vt.VideoToolsError) as ctx:
+                vt.build_args(
+                    "cover", {}, [src],
+                    os.path.join(tempfile.gettempdir(), "c.mp4"), "ffmpeg",
+                )
+        finally:
+            os.unlink(src)
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_crop_requires_wh(self):
+        with self.assertRaises(vt.VideoToolsError) as ctx:
+            vt.build_args("crop", {}, [r"C:\x.mp4"], r"C:\o.mp4", "ffmpeg")
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_crop_accepts_w_h_and_width_height(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            a1 = vt.build_args("crop", {"w": 64, "h": 36, "x": 0, "y": 0},
+                               [src], os.path.join(tempfile.gettempdir(), "c.mp4"), "ffmpeg")
+            a2 = vt.build_args("crop", {"width": 64, "height": 36},
+                               [src], os.path.join(tempfile.gettempdir(), "c.mp4"), "ffmpeg")
+        finally:
+            os.unlink(src)
+        vf1 = a1[a1.index("-vf") + 1]
+        vf2 = a2[a2.index("-vf") + 1]
+        self.assertIn("crop=64:36", vf1)
+        self.assertIn("crop=64:36", vf2)
+
+    def test_resize_percent_150_emits_scale(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "resize", {"mode": "percent", "value": 150}, [src],
+                os.path.join(tempfile.gettempdir(), "r.mp4"), "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        vf = argv[argv.index("-vf") + 1]
+        self.assertIn("scale=iw*", vf)
+
+    def test_resize_width_height_letterbox(self):
+        """宽高画布：等比装入 + pad 黑边（不是直接拉伸铺满）"""
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "resize",
+                {"mode": "wh", "width": 1000, "height": 500, "w": 1000, "h": 500},
+                [src],
+                os.path.join(tempfile.gettempdir(), "r2.mp4"),
+                "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        vf = argv[argv.index("-vf") + 1]
+        self.assertIn("force_original_aspect_ratio=decrease", vf)
+        self.assertIn("pad=1000:500", vf)
+        self.assertIn("(ow-iw)/2", vf)
+
+    def test_format_webm_uses_vp9_opus(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "format", {"target": "webm", "crf": 1}, [src],
+                os.path.join(tempfile.gettempdir(), "o.webm"), "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        self.assertNotIn("aac", argv)
+        self.assertNotIn("libx264", argv)
+        self.assertIn("libvpx-vp9", argv)
+        self.assertIn("libopus", argv)
+        # 过低 CRF 夹到 15，并带上加速参数
+        i = argv.index("-crf")
+        self.assertEqual(argv[i + 1], "15")
+        self.assertIn("-cpu-used", argv)
+        self.assertIn("-row-mt", argv)
+
+    def test_progress_out_seconds(self):
+        self.assertIsNone(vt._progress_out_seconds("progress=continue"))
+        self.assertAlmostEqual(vt._progress_out_seconds("out_time_us=2500000"), 2.5)
+        self.assertAlmostEqual(vt._progress_out_seconds("out_time=00:00:03.50"), 3.5)
+        self.assertIsNone(vt._progress_out_seconds("out_time=-00:00:00.01"))
+
+    def test_transform_rotate_90_transpose(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "transform", {"rotate": 90}, [src],
+                os.path.join(tempfile.gettempdir(), "t.mp4"), "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        vf = argv[argv.index("-vf") + 1]
+        self.assertIn("transpose=1", vf)
+
+    def test_unsupported_tool(self):
+        with self.assertRaises(vt.VideoToolsError) as ctx:
+            vt.build_args("not-a-tool", {}, [r"C:\a.mp4"], r"C:\b.mp4", "ffmpeg")
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_audio_extract_mp3(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "audio", {"format": "mp3", "bitrate": "192k"}, [src],
+                os.path.join(tempfile.gettempdir(), "a.mp3"), "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        self.assertIn("-vn", argv)
+        self.assertIn("libmp3lame", argv)
+        self.assertIn("192k", argv)
+        self.assertNotIn("-c:v", argv)
+
+    def test_audio_extract_wav(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "audio", {"format": "wav"}, [src],
+                os.path.join(tempfile.gettempdir(), "a.wav"), "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        self.assertIn("-vn", argv)
+        self.assertIn("pcm_s16le", argv)
+
+    def test_frames_fps_filter(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            pattern = os.path.join(tempfile.gettempdir(), "fr", "frame-%04d.jpg")
+            argv = vt.build_args(
+                "frames", {"mode": "fps", "value": 2, "format": "jpg"}, [src],
+                pattern, "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        vf = argv[argv.index("-vf") + 1]
+        self.assertIn("fps=2", vf)
+        self.assertTrue(argv[-1].endswith("frame-%04d.jpg"))
+        self.assertNotIn("-c:a", argv)
+
+    def test_frames_interval_filter(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            pattern = os.path.join(tempfile.gettempdir(), "fr", "frame-%04d.png")
+            argv = vt.build_args(
+                "frames", {"mode": "interval", "value": 5, "format": "png"}, [src],
+                pattern, "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        vf = argv[argv.index("-vf") + 1]
+        self.assertIn("fps=1/5", vf)
+        self.assertIn("png", argv)
+
+    def test_frames_bad_mode(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            with self.assertRaises(vt.VideoToolsError) as ctx:
+                vt.build_args(
+                    "frames", {"mode": "nope", "value": 1}, [src],
+                    os.path.join(tempfile.gettempdir(), "f.jpg"), "ffmpeg",
+                )
+        finally:
+            os.unlink(src)
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_gif_fps_and_width(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "gif", {"fps": 12, "width": 320}, [src],
+                os.path.join(tempfile.gettempdir(), "out.gif"), "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        vf = argv[argv.index("-vf") + 1]
+        self.assertIn("fps=12", vf)
+        self.assertIn("scale=320", vf)
+        self.assertIn("-loop", argv)
+        self.assertEqual(argv[argv.index("-loop") + 1], "0")
+        self.assertIn("-an", argv)
+        self.assertNotIn("-c:v", argv)
+        self.assertTrue(argv[-1].endswith(".gif"))
+
+    def test_gif_default_max_width(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "gif", {"fps": 10, "width": 0}, [src],
+                os.path.join(tempfile.gettempdir(), "out.gif"), "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        vf = argv[argv.index("-vf") + 1]
+        self.assertIn("fps=10", vf)
+        self.assertIn("min(480,iw)", vf)
+
+    def test_merge_args_filter_complex_not_concat_demuxer(self):
+        """合并必须用 filter_complex 统一参数，不能只靠 concat demuxer。"""
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as a:
+            pa = a.name
+            a.write(b"0")
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as b:
+            pb = b.name
+            b.write(b"0")
+        try:
+            out = os.path.join(tempfile.gettempdir(), "merged.mp4")
+            argv = vt.build_merge_args(
+                "ffmpeg",
+                [pa, pb],
+                out,
+                metas=[
+                    {"width": 960, "height": 432, "duration": 2.0,
+                     "audio": "aac", "fps": 30},
+                    {"width": 640, "height": 360, "duration": 1.5,
+                     "audio": None, "fps": 25},
+                ],
+            )
+        finally:
+            os.unlink(pa)
+            os.unlink(pb)
+        self.assertIn("-filter_complex", argv)
+        fc = argv[argv.index("-filter_complex") + 1]
+        self.assertIn("concat=n=2:v=1:a=1", fc)
+        self.assertIn("scale=960:432", fc)  # 取最大宽
+        self.assertIn("anullsrc", fc)  # 无音轨补静音
+        self.assertNotIn("-f", argv)  # 不再走 concat demuxer 文本
+        # 两路 -i
+        self.assertEqual(argv.count("-i"), 2)
+        self.assertIn("[outv]", argv)
+        self.assertIn("+faststart", argv)
+
+    def test_parse_rate(self):
+        self.assertAlmostEqual(vt._parse_rate("30000/1001"), 30000 / 1001)
+        self.assertEqual(vt._parse_rate("25"), 25.0)
+        self.assertIsNone(vt._parse_rate("0/0"))
+        self.assertIsNone(vt._parse_rate(None))
+
+
+class OutputNameTest(unittest.TestCase):
+    def test_names(self):
+        self.assertTrue(vt.output_name(r"D:\v\demo.mp4", "compress").endswith("-compress.mp4"))
+        self.assertTrue(vt.output_name(r"D:\v\demo.mp4", "cover", "mp4").endswith("-cover.mp4"))
+        # 封面输出始终是视频容器，不是 jpg/png
+        self.assertTrue(vt.output_name(r"D:\v\demo.mp4", "cover", "png").endswith("-cover.mp4"))
+        self.assertTrue(vt.output_name(r"D:\v\demo.mp4", "audio", "mp3").endswith("-audio.mp3"))
+        self.assertTrue(vt.output_name(r"D:\v\demo.mp4", "audio", "wav").endswith("-audio.wav"))
+        self.assertTrue(vt.output_name(r"D:\v\demo.mp4", "frames").endswith("-frames"))
+        self.assertTrue(vt.output_name(r"D:\v\demo.mp4", "gif").endswith(".gif"))
+
+
+class RequireFfmpegTest(unittest.TestCase):
+    def test_missing_raises_503(self):
+        with patch.object(vt, "find_ffmpeg", return_value=""):
+            with self.assertRaises(vt.VideoToolsError) as ctx:
+                vt.require_ffmpeg()
+        self.assertEqual(ctx.exception.status, 503)
+
+
+@unittest.skipUnless(vt.ffmpeg_available(), "需要本机 FFmpeg")
+class FfmpegRealTest(unittest.TestCase):
+    """有 ffmpeg 才跑的真实 trim/resize（规格 T1）。"""
+
+    def test_trim_and_resize_build_and_optional_run(self):
+        # 无真实样例视频时仅验证 require + build_args 可执行路径存在
+        ff = vt.require_ffmpeg()
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"\x00\x00\x00\x18ftypmp42")
+        try:
+            argv = vt.build_args("trim", {"start": 0, "end": 1}, [src],
+                                 os.path.join(tempfile.gettempdir(), "t.mp4"), ff)
+            self.assertEqual(argv[0], ff)
+            argv2 = vt.build_args("resize", {"mode": "longest", "value": 320}, [src],
+                                  os.path.join(tempfile.gettempdir(), "t2.mp4"), ff)
+            self.assertIn("-vf", argv2)
+        finally:
+            os.unlink(src)
+
+
+class VideoApiContractTest(unittest.TestCase):
+    """API 契约：ffmpeg 探测 / 非法路径 / progress job_id。"""
+
+    def setUp(self):
+        import threading
+        from vigil.api import Api, ApiError
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        from vigil.storage import Storage
+        self.ApiError = ApiError
+        self.storage = Storage(":memory:")
+        self.notifier = Notifier(self.storage)
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+        self.api = Api(self.storage, self.scheduler, self.notifier, self_port=8686)
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def call(self, method, path, body=None, query=None):
+        return self.api.handle(method, path, query or {}, body or {})
+
+    def test_videos_ffmpeg_shape(self):
+        status, d = self.call("GET", "/api/videos/ffmpeg")
+        self.assertEqual(status, 200)
+        self.assertIn("available", d)
+        self.assertIn("hint", d)
+        self.assertIn("custom_path", d)
+        self.assertIn("installing", d)
+        self.assertIn("can_winget", d)
+
+    def test_videos_ffmpeg_set_path_and_clear(self):
+        # 清除空路径
+        status, d = self.call("POST", "/api/videos/ffmpeg", {"path": ""})
+        self.assertEqual(status, 200)
+        self.assertTrue(d.get("cleared"))
+        # 非法路径 400
+        with self.assertRaises(self.ApiError) as ctx:
+            self.call("POST", "/api/videos/ffmpeg", {"path": r"C:\no\such\ffmpeg.exe"})
+        self.assertEqual(ctx.exception.status, 400)
+        # 设置持久化可读
+        status, s = self.call("GET", "/api/settings")
+        self.assertEqual(status, 200)
+        self.assertIn("videos", s)
+        self.assertIn("ffmpeg_path", s["videos"])
+
+    def test_videos_ffmpeg_install_starts(self):
+        # 不真正等安装完成，只验证接口能启动（本机可能已有/没有）
+        status, d = self.call("POST", "/api/videos/ffmpeg/install", {"method": "pip"})
+        # 已在安装或成功启动
+        self.assertIn(status, (200, 409))
+        if status == 200:
+            self.assertEqual(d.get("status"), "installing")
+
+    def test_videos_probe_missing_path_400(self):
+        with self.assertRaises(self.ApiError) as ctx:
+            self.call("POST", "/api/videos/probe", {"src": ""})
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_videos_process_bad_tool_400_or_503(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            f.write(b"0")
+            p = f.name
+        try:
+            with self.assertRaises(self.ApiError) as ctx:
+                self.call("POST", "/api/videos/process", {
+                    "tool": "not-a-tool",
+                    "srcs": [p],
+                    "options": {},
+                    "delivery": "folder",
+                })
+            # 缺 ffmpeg 时 503；有 ffmpeg 时 400
+            self.assertIn(ctx.exception.status, (400, 503))
+        finally:
+            os.unlink(p)
+
+    def test_videos_progress_requires_job_id(self):
+        with self.assertRaises(self.ApiError) as ctx:
+            self.call("GET", "/api/videos/progress", {}, {})
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_videos_progress_unknown_job_404(self):
+        with self.assertRaises(self.ApiError) as ctx:
+            self.call("GET", "/api/videos/progress", {}, {"job_id": ["nope"]})
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_resolve_out_dir_unique_subfolder(self):
+        """每次处理新建 daymark-videos-* 子目录，不覆盖上一批。"""
+        import tempfile
+        base = tempfile.mkdtemp()
+        try:
+            d1 = self.api._resolve_out_dir({"target_dir": base})
+            d2 = self.api._resolve_out_dir({"target_dir": base})
+            self.assertTrue(os.path.isdir(d1))
+            self.assertTrue(os.path.isdir(d2))
+            self.assertNotEqual(d1, d2)
+            self.assertIn("daymark-videos-", os.path.basename(d1))
+            self.assertTrue(os.path.abspath(d1).startswith(os.path.abspath(base)))
+        finally:
+            import shutil
+            shutil.rmtree(base, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

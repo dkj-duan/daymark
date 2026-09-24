@@ -30,6 +30,7 @@ from .api_report import ReportApiMixin
 from .api_settings import SettingsApiMixin
 from .api_sync import SyncApiMixin
 from .api_todo import TodoApiMixin
+from .api_video import VideoApiMixin
 
 # 保持 from vigil.api import ApiError / SESSION_TTL_MS 可用
 __all__ = [
@@ -54,6 +55,7 @@ class Api(
     NotesApiMixin,
     SyncApiMixin,
     AuthApiMixin,
+    VideoApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
         self.storage = storage
@@ -85,6 +87,12 @@ class Api(
             ("POST", re.compile(r"^/api/profile/avatar$"), self.upload_avatar),
             ("DELETE", re.compile(r"^/api/profile/avatar$"), self.delete_avatar),
             ("POST", re.compile(r"^/api/images/process$"), self.images_process),
+            ("GET", re.compile(r"^/api/videos/ffmpeg$"), self.videos_ffmpeg),
+            ("POST", re.compile(r"^/api/videos/ffmpeg$"), self.videos_ffmpeg_set_path),
+            ("POST", re.compile(r"^/api/videos/ffmpeg/install$"), self.videos_ffmpeg_install),
+            ("POST", re.compile(r"^/api/videos/probe$"), self.videos_probe),
+            ("POST", re.compile(r"^/api/videos/process$"), self.videos_process),
+            ("GET", re.compile(r"^/api/videos/progress$"), self.videos_progress),
             ("POST", re.compile(r"^/api/notify/test$"), self.notify_test),
             ("GET", re.compile(r"^/api/report/entries$"), self.report_entries),
             ("GET", re.compile(r"^/api/report/authors$"), self.report_authors),

@@ -87,6 +87,18 @@ class SingleInstance:
             self._fh = None
 
 
+def _file_dialog_kind(wv, folder: bool = False):
+    """pywebview 对话框常量：优先新 API FileDialog.*，回退旧 OPEN_DIALOG/FOLDER_DIALOG。"""
+    fd = getattr(wv, "FileDialog", None)
+    if folder:
+        if fd is not None and hasattr(fd, "FOLDER"):
+            return fd.FOLDER
+        return getattr(wv, "FOLDER_DIALOG", 2)
+    if fd is not None and hasattr(fd, "OPEN"):
+        return fd.OPEN
+    return getattr(wv, "OPEN_DIALOG", 10)
+
+
 def port_in_use(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.3)
@@ -711,7 +723,8 @@ def _make_js_api_class(storage, api_holder=None):
                 win = wv.windows[0] if wv.windows else None
                 if not win:
                     return ""
-                result = win.create_file_dialog(wv.FOLDER_DIALOG)
+                kind = _file_dialog_kind(wv, folder=True)
+                result = win.create_file_dialog(kind)
                 return result[0] if result else ""
             except Exception:
                 log.exception("文件夹选择失败")
@@ -750,7 +763,7 @@ def _make_js_api_class(storage, api_holder=None):
                 win = wv.windows[0] if wv.windows else None
                 if not win:
                     return ""
-                open_dialog = getattr(wv, "OPEN_DIALOG", 10)
+                open_dialog = _file_dialog_kind(wv)
                 file_types = (
                     "图片 (*.png;*.jpg;*.jpeg;*.webp;*.gif)",
                     "所有文件 (*.*)",
@@ -762,6 +775,27 @@ def _make_js_api_class(storage, api_holder=None):
                 return result[0] if result else ""
             except Exception:
                 log.exception("选择头像图片失败")
+                return ""
+
+        def pick_ffmpeg_file(self):
+            """选择本地 ffmpeg 可执行文件。"""
+            try:
+                import webview as wv
+                win = wv.windows[0] if wv.windows else None
+                if not win:
+                    return ""
+                open_dialog = _file_dialog_kind(wv)
+                file_types = (
+                    "FFmpeg (ffmpeg.exe;ffmpeg)",
+                    "所有文件 (*.*)",
+                )
+                try:
+                    result = win.create_file_dialog(open_dialog, file_types=file_types)
+                except TypeError:
+                    result = win.create_file_dialog(open_dialog)
+                return result[0] if result else ""
+            except Exception:
+                log.exception("选择 FFmpeg 失败")
                 return ""
 
         def upload_avatar_from_path(self, path):
@@ -923,7 +957,7 @@ def _make_js_api_class(storage, api_holder=None):
                 win = wv.windows[0] if wv.windows else None
                 if not win:
                     return []
-                open_dialog = getattr(wv, "OPEN_DIALOG", 10)
+                open_dialog = _file_dialog_kind(wv)
                 file_types = (
                     "视频文件 (*.mp4;*.mov;*.webm;*.mkv;*.avi;*.m4v)",
                     "所有文件 (*.*)",

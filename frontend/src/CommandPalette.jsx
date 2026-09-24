@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FileTextOutlined,
-  FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HomeOutlined, PlusOutlined,
-  RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined, ProfileOutlined,
+  FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HomeOutlined, PictureOutlined,
+  PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
+  ProfileOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
@@ -21,6 +22,9 @@ const ACTIONS = [
   { id: 'go-generate', title: '打开周报', sub: '生成与精修', icon: <FundProjectionScreenOutlined />, href: '#/generate' },
   { id: 'go-todo', title: '打开待办', sub: '任务管理', icon: <CheckSquareOutlined />, href: '#/todo' },
   { id: 'go-clipboard', title: '打开剪贴板', sub: '历史与置顶', icon: <SnippetsOutlined />, href: '#/clipboard' },
+  { id: 'go-images', title: '打开图片处理', sub: '压缩 / 变换 / 水印 / 合并', icon: <PictureOutlined />, href: '#/images' },
+  { id: 'go-videos', title: '打开视频处理', sub: '压缩 / 裁剪 / 转码 / GIF', icon: <VideoCameraOutlined />, href: '#/videos' },
+  { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
   { id: 'go-sites', title: '打开网站监听', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
   { id: 'new-todo', title: '新建待办', sub: '跳转到待办并打开表单', icon: <PlusOutlined />, href: '#/todo?new=1' },
   { id: 'new-note', title: '速记今日工作', sub: '回到首页随手记', icon: <FileTextOutlined />, href: '#/' },
@@ -48,7 +52,7 @@ export default function CommandPalette({ open, onClose, go }) {
   const runSearch = useCallback(async (text) => {
     const key = text.trim();
     if (!key) {
-      setItems(ACTIONS.slice(0, 8).map((a) => ({ ...a, type: 'action' })));
+      setItems(ACTIONS.slice(0, 12).map((a) => ({ ...a, type: 'action' })));
       return;
     }
     setLoading(true);
@@ -128,7 +132,7 @@ export default function CommandPalette({ open, onClose, go }) {
       for (const a of ACTIONS) {
         if (hit(a.title) || hit(a.sub)) out.push({ ...a, type: 'action', detail: '' });
       }
-      setItems(out.slice(0, 12));
+      setItems(out.slice(0, 16));
       setActive(0);
     } catch {
       setItems(ACTIONS.filter((a) => a.title.includes(key) || a.sub.includes(key))
@@ -193,7 +197,7 @@ export default function CommandPalette({ open, onClose, go }) {
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索待办、日报、剪贴板…或输入操作"
+            placeholder="搜索待办、日报、剪贴板…或打开图片 / 视频 / Git"
             aria-label="命令面板搜索"
           />
           <kbd className="cmdk-kbd">Esc</kbd>
@@ -201,7 +205,7 @@ export default function CommandPalette({ open, onClose, go }) {
         <div className="cmdk-list" ref={listRef}>
           {loading && <div className="cmdk-empty">搜索中…</div>}
           {!loading && items.length === 0 && (
-            <div className="cmdk-empty">没有匹配结果。试试「周报」「待办」或页面名。</div>
+            <div className="cmdk-empty">没有匹配结果。试试「图片」「视频」「Git」或「周报」。</div>
           )}
           {!loading && groups.map(([label, list]) => (
             <div key={label}>

@@ -3,8 +3,8 @@ import { App as AntApp } from 'antd';
 import {
   ArrowRightOutlined, CheckOutlined, CheckSquareOutlined,
   ClockCircleOutlined, FileTextOutlined, FundProjectionScreenOutlined,
-  GithubOutlined, PlusOutlined, SendOutlined,
-  SnippetsOutlined, ThunderboltOutlined,
+  GithubOutlined, PictureOutlined, PlusOutlined, SendOutlined,
+  SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -428,6 +428,18 @@ export default function HomePage({ profile, go }) {
               </div>
             </div>
             <div className="v4-quick-row">
+              <button type="button" className="v4-quick" onClick={() => go('#/images')}>
+                <PictureOutlined />
+                <span>图片</span>
+              </button>
+              <button type="button" className="v4-quick" onClick={() => go('#/videos')}>
+                <VideoCameraOutlined />
+                <span>视频</span>
+              </button>
+              <button type="button" className="v4-quick" onClick={() => go('#/git')}>
+                <GithubOutlined />
+                <span>Git</span>
+              </button>
               <button type="button" className="v4-quick" onClick={() => go('#/clipboard')}>
                 <SnippetsOutlined />
                 <span>剪贴板</span>
@@ -435,10 +447,6 @@ export default function HomePage({ profile, go }) {
               <button type="button" className="v4-quick" onClick={() => go('#/sites')}>
                 <ThunderboltOutlined />
                 <span>监听</span>
-              </button>
-              <button type="button" className="v4-quick" onClick={() => go('#/generate')}>
-                <FundProjectionScreenOutlined />
-                <span>生成周报</span>
               </button>
             </div>
           </section>

@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -334,20 +335,38 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method: str):
         t0 = time.perf_counter()
         self._status = 0
+        self._client_abort = False
         try:
             self._dispatch(method)
         finally:
             ms = (time.perf_counter() - t0) * 1000
             code = self._status or 0
+            # 客户端主动掐断（视频拖进度/换源）不是服务错误，不进 WARNING
+            if getattr(self, "_client_abort", False):
+                return
             if code >= 400 or ms >= self.SLOW_MS:
                 log.warning("%s %s → %s（%.0fms）",
                             method, self.path, code or "无响应", ms)
+
+    @staticmethod
+    def _is_client_abort(exc: BaseException) -> bool:
+        """播放器/浏览器中途掐连接：BrokenPipe/Reset/Abort、Windows 10053/10054。"""
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return True
+        if isinstance(exc, OSError):
+            winerror = getattr(exc, "winerror", None)
+            if winerror in (10053, 10054, 10058, 10038):
+                return True
+            # ConnectionError 覆盖 abort/reset
+            if isinstance(exc, ConnectionError):
+                return True
+        return False
 
     def _dispatch(self, method: str):
         try:
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
-            query = parse_qs(parsed.query)
+            query = parse_qs(parsed.query, keep_blank_values=True)
             if path.startswith("/api/"):
                 return self._api(method, path, query)
             if method != "GET":
@@ -370,13 +389,17 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/static/"):
                 return self._static_file(path[len("/static/"):])
             self._send_html(404, "<h1>404 Not Found</h1>")
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        except Exception:
+        except Exception as e:
+            if self._is_client_abort(e):
+                self._client_abort = True
+                self.close_connection = True
+                log.debug("客户端中断连接（预期内）: %s %s", method, getattr(self, "path", ""))
+                return
             log.exception("处理请求失败: %s %s", method, self.path)
             try:
                 self._send_json(500, {"error": "服务器内部错误"})
             except Exception:
+                self.close_connection = True
                 pass
 
     # ---------- API ----------
@@ -422,6 +445,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._note_file(m.group(1), query)
         if path == "/api/notes/file" and method == "PUT":
             return self._note_file_put(query)   # 裸字节流式分支，不走 _read_json
+        # 本地视频预览：按绝对路径流式返回（含 Range，WebView2 拖进度条需要）
+        if path == "/api/videos/file" and method == "GET":
+            return self._video_file(query)
+        # 拖放导入：WebView2 不暴露 file.path，整文件流到系统临时目录（不污染 videos/）
+        if path == "/api/videos/import" and method == "POST":
+            return self._video_import(query)
         try:
             body = self._read_json() if method in ("POST", "PUT", "DELETE") else {}
             if body is None:
@@ -475,6 +504,68 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     # ---------- 笔记附件（流式上传 / Range 下载） ----------
+
+    def _video_import(self, query: dict):
+        """POST /api/videos/import?name=clip.mp4 — body 为裸字节，流式落盘。
+        桌面拖放拿不到绝对路径时，前端把 File 传到本机服务换回 path。
+        写入系统临时目录，避免在输出 videos/ 下留下 _import。"""
+        from . import video_tools
+        name = (query.get("name") or [""])[0]
+        try:
+            safe = video_tools.safe_import_name(name)
+        except video_tools.VideoToolsError as e:
+            # body 可能已在途，不读完必须断链
+            self.close_connection = True
+            return self._send_json(e.status, {"error": e.message})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少 Content-Length，无法接收文件"})
+        if length > video_tools.VIDEO_IMPORT_MAX:
+            self.close_connection = True
+            gb = video_tools.VIDEO_IMPORT_MAX // (1024 ** 3)
+            return self._send_json(413, {"error": f"视频超过导入上限 {gb}GB"})
+        out_dir = os.path.join(tempfile.gettempdir(), "vigil-import")
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except OSError as e:
+            self.close_connection = True
+            return self._send_json(500, {"error": f"无法创建导入目录：{e}"})
+        stem, ext = os.path.splitext(safe)
+        final = os.path.join(out_dir, safe)
+        n = 1
+        while os.path.exists(final):
+            final = os.path.join(out_dir, f"{stem}-{n}{ext}")
+            n += 1
+        part = f"{final}.part"
+        received = 0
+        try:
+            with open(part, "wb") as f:
+                while received < length:
+                    block = self.rfile.read(min(1024 * 1024, length - received))
+                    if not block:
+                        raise ConnectionError("客户端中断了上传")
+                    f.write(block)
+                    received += len(block)
+            os.replace(part, final)
+        except (ConnectionError, OSError) as e:
+            try:
+                if os.path.isfile(part):
+                    os.remove(part)
+            except OSError:
+                pass
+            self.close_connection = True
+            code = 400 if isinstance(e, ConnectionError) else 500
+            return self._send_json(code, {"error": f"导入接收失败：{e}"})
+        return self._send_json(200, {
+            "ok": True,
+            "path": final,
+            "name": os.path.basename(final),
+            "bytes": received,
+        })
 
     def _note_file_put(self, query: dict):
         """笔记附件上传：body 是文件裸字节，1MiB 块流式落盘到 notes/tmp 再交入库。
@@ -595,8 +686,97 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(block)
                     remaining -= len(block)
-        except (BrokenPipeError, ConnectionResetError):
-            self.close_connection = True   # 播放器拿着够用的分片就走了，属正常
+        except Exception as e:
+            if self._is_client_abort(e):
+                self._client_abort = True
+                self.close_connection = True   # 播放器拿着够用的分片就走了，属正常
+                return
+            raise
+
+    _VIDEO_MIME = {
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".mkv": "video/x-matroska",
+        ".avi": "video/x-msvideo",
+        ".ts": "video/mp2t",
+        ".flv": "video/x-flv",
+        ".wmv": "video/x-ms-wmv",
+        # 封面图预览复用同一路径流（Range 对图片无害）
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".bmp": "image/bmp",
+    }
+
+    def _video_file(self, query: dict):
+        """按本地绝对路径流式返回视频/封面图（Range/206）。"""
+        raw = str((query.get("path") or [""])[0] or "").strip().strip('"')
+        if not raw:
+            return self._send_json(400, {"error": "缺少 path"})
+        full = os.path.abspath(os.path.expanduser(raw))
+        if not os.path.isfile(full):
+            return self._send_json(404, {"error": "文件不存在"})
+        ext = os.path.splitext(full)[1].lower()
+        if ext not in self._VIDEO_MIME:
+            return self._send_json(400, {"error": f"不支持的视频格式：{ext or '无扩展名'}"})
+        size = os.path.getsize(full)
+        if size <= 0:
+            return self._send_json(422, {"error": "视频文件为空"})
+
+        start, end, partial = 0, size - 1, False
+        range_hdr = (self.headers.get("Range") or "").strip()
+        if range_hdr:
+            rng = re.match(r"bytes=(\d*)-(\d*)$", range_hdr)
+            if not rng:
+                return self._send_json(400, {"error": "无效的 Range 请求"})
+            a, b = rng.group(1), rng.group(2)
+            try:
+                if a:
+                    start = int(a)
+                    if b:
+                        end = min(int(b), size - 1)
+                elif b:
+                    start = max(0, size - int(b))
+            except ValueError:
+                return self._send_json(400, {"error": "无效的 Range 请求"})
+            partial = True
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", self._VIDEO_MIME[ext])
+        self.send_header("Content-Length", str(end - start + 1))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Accept-Ranges", "bytes")
+        # 本地路径会变（换文件/重命名），不要长缓存
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            with open(full, "rb") as f:
+                f.seek(start)
+                remaining = end - start + 1
+                while remaining > 0:
+                    block = f.read(min(1024 * 1024, remaining))
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    remaining -= len(block)
+        except Exception as e:
+            # 播放器拖进度/关预览会掐连接（WinError 10053 等）——预期行为
+            if self._is_client_abort(e):
+                self._client_abort = True
+                self.close_connection = True
+                return
+            raise
 
     # ---------- 头像 ----------
 

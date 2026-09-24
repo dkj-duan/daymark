@@ -56,6 +56,8 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 
 ### 效率工具
 
+- **图片处理**：本地批量压缩/转格式/缩放/水印/变换/合并，ZIP 或另存数据目录。
+- **视频处理**（需 FFmpeg）：压缩、时长/画面裁剪、转格式、改尺寸、旋转翻转、封面、合并；路径输入不走 base64。
 - **剪贴板历史**：桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；热键（默认 `Ctrl+Alt+V` 或双击 Ctrl）呼出小窗，点击即再复制；可置顶收藏，默认保留 7 天自动清理。
 - **命令面板**：`Ctrl+K` 或顶栏闪电按钮，全局搜索待办/日报/笔记/剪贴板/Git/网站/端口，直达页面与操作。
 - **端口监听**：本机 TCP LISTEN 一键扫描（netstat），搜索端口/进程/PID，二次确认后结束占用进程——"8080 被谁占了"再也不用翻任务管理器。
@@ -150,9 +152,10 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 
 | 场景 | 要求 |
 | --- | --- |
-| CLI 模式（浏览器使用） | Python 3.10+，**零第三方依赖** |
+| CLI 模式（浏览器使用） | Python 3.10+，核心**尽量零第三方依赖** |
 | 前端开发 | Node.js ≥ 18（只在改界面时需要） |
 | 桌面模式 | 上面的 Python + `pip install -r requirements-desktop.txt`（pywebview / pystray / Pillow / oss2） |
+| 视频处理（可选） | 系统 **FFmpeg**（PATH 或 imageio-ffmpeg）；无则页内引导 |
 | 打包安装包 | 再加 pyinstaller 与 Inno Setup 6（见[打包与发布](#打包与发布)） |
 
 桌面模式渲染依赖 **Edge WebView2 运行时**（Win10/11 一般自带；没有时安装器会自动引导安装）。
@@ -215,6 +218,7 @@ python desktop.py --tray     # 启动即隐藏到托盘（可选；开机自启�
 ├── logs/vigil.log    # 运行日志
 ├── clipboard/        # 剪贴板图片
 ├── images/           # 图片处理另存（默认 daymark-images-日期/）
+├── videos/           # 视频处理另存（需 FFmpeg）
 └── notes/files/      # 笔记附件（按 sha256 内容寻址）
 ```
 
@@ -349,13 +353,16 @@ POST   /api/notes/att/{uid}/fetch            # 拉取云端附件
 GET    /api/notes/blobs/orphans · POST .../purge
 GET|POST /api/sync/status|push|pull|discover|clean-cloud · GET /api/sync/progress
 
-# 待办 / 剪贴板 / 端口 / 图片
+# 待办 / 剪贴板 / 端口 / 图片 / 视频
 GET|POST /api/todos · PUT|DELETE /api/todos/{id}
 POST   /api/todos/{id}/toggle|pin · POST /api/todos/clear-done
 GET    /api/clipboard/list · POST /api/clipboard/clear
 POST   /api/clipboard/{id}/copy|pin · DELETE /api/clipboard/{id}
 GET    /api/ports · POST /api/ports/kill     # 端口扫描 / 结束进程
-POST   /api/images/process                   # 批量图片：压缩/转格式/缩放/水印/裁剪/旋转/翻转/圆角/补边/合并 → ZIP 或另存目录
+POST   /api/images/process                   # 批量图片：压缩/转格式/缩放/水印/变换/合并 → ZIP 或另存
+GET    /api/videos/ffmpeg                    # FFmpeg 探测
+POST   /api/videos/probe · POST /api/videos/process  # 视频路径处理（需 FFmpeg）
+GET    /api/videos/progress                  # MVP 占位（同步任务）
 
 # 系统
 GET|POST /api/settings                       # 全部设置
@@ -393,7 +400,9 @@ vigil/
 ├── desktop.py          # 桌面模式装配：pywebview 窗口 + 托盘 + 热键小窗 + 单实例 + 端口记忆
 ├── autostart.py        # 开机自启（HKCU Run 注册表键）
 ├── updater.py          # 应用自更新：检查 update.json → 下载（sha256 校验）→ 安装向导
-├── api.py              # REST 路由与参数校验
+├── api.py              # REST 路由门面（域实现在 api_*.py Mixin）
+├── video_tools.py      # 视频处理：FFmpeg 探测与参数构建（可选外部依赖）
+├── image_tools.py      # 图片处理管线（Pillow）
 ├── app.py              # HTTP 服务：静态资源 / 会话 / 徽章
 └── static/             # 前端构建产物（已预构建，无需 Node）
 frontend/               # 前端源码（Vite + React 18 + Ant Design 5）
