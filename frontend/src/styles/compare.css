@@ -257,6 +257,23 @@
   background: rgba(37, 99, 235, 0.08);
   border: 1px dashed rgba(37, 99, 235, 0.4);
 }
+.cmp-reopen {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(22, 163, 74, 0.08);
+  border: 1px dashed rgba(22, 163, 74, 0.4);
+}
+
+/* 结果弹窗：内容充满弹窗体，内部各自滚动 */
+.cmp-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+}
+.cmp-modal .cmp-bar { flex: none; }
+.cmp-modal .cmp-result-body { flex: 1; min-height: 0; }
 
 /* ---------- 文本 diff 网格 ---------- */
 .cmp-grid {

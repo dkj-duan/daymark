@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Input } from 'antd';
+import { App as AntApp, Button, Input, Modal } from 'antd';
 import {
   FileTextOutlined, PictureOutlined, SwapOutlined, ArrowUpOutlined, ArrowDownOutlined,
-  FolderOpenOutlined, ClearOutlined, DiffOutlined,
+  FolderOpenOutlined, ClearOutlined, DiffOutlined, CloseOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import '../styles/compare.css';
@@ -424,6 +424,7 @@ export default function ComparePage() {
   const [srcB, setSrcB] = useState({ text: '', path: '', name: '' });
   const [textResult, setTextResult] = useState(null);
   const [imgResult, setImgResult] = useState(null);
+  const [resultOpen, setResultOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [pdfMissing, setPdfMissing] = useState(false);
   const [installingPdf, setInstallingPdf] = useState(false);
@@ -482,6 +483,7 @@ export default function ComparePage() {
         setPdfMissing(false);
         setTextResult(d);
         setImgResult(null);
+        setResultOpen(true);
         if (d.same) message.success('两份内容完全相同');
       } catch (e) {
         if (/pymupdf/i.test(e.message || '')) setPdfMissing(true);
@@ -498,6 +500,7 @@ export default function ComparePage() {
         });
         setImgResult(d);
         setTextResult(null);
+        setResultOpen(true);
       } catch (e) {
         message.error(e.message);
       } finally {
@@ -603,8 +606,34 @@ export default function ComparePage() {
         </div>
       )}
 
-      {textResult && renderTextKind()}
-      {imgResult && <ImageResult result={imgResult} />}
+      {(textResult || imgResult) && !resultOpen && (
+        <div className="cmp-reopen">
+          <span className="chip ok">已生成对比结果</span>
+          <Button type="primary" size="small" onClick={() => setResultOpen(true)}>
+            查看结果
+          </Button>
+        </div>
+      )}
+
+      <Modal
+        className="cmp-modal"
+        open={resultOpen}
+        onCancel={() => setResultOpen(false)}
+        footer={null}
+        width="96vw"
+        centered
+        closeIcon={<CloseOutlined />}
+        styles={{ body: {
+          height: '84vh',
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        } }}
+      >
+        {textResult && renderTextKind()}
+        {imgResult && <ImageResult result={imgResult} />}
+      </Modal>
     </div>
   );
 }
