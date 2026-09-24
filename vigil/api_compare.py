@@ -58,6 +58,10 @@ class CompareApiMixin:
                 raise ApiError(400, f"不支持的图片格式：{ext or '（无扩展名）'}")
             paths.append(p)
         try:
-            return 200, compare.diff_images(paths[0], paths[1], self._compare_base_dir())
+            res = compare.diff_images(paths[0], paths[1], self._compare_base_dir())
         except compare.CompareError as e:
             raise ApiError(e.status, e.message) from e
+        # 前端三视图要回显原图：把两个源路径带回给响应
+        res["left"] = {"path": paths[0]}
+        res["right"] = {"path": paths[1]}
+        return 200, res

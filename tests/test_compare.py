@@ -254,6 +254,28 @@ class CompareApiContractTest(unittest.TestCase):
                 "right": {"path": os.path.join(self.tmp, "gone2.png")},
             })
 
+    def test_image_200_response_has_full_shape(self):
+        """前端契约：200 响应必须带 left/right 原图路径与全部渲染字段——
+        缺任何一个，图片对比页会直接 TypeError 白屏。"""
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("需要 Pillow")
+        a = os.path.join(self.tmp, "a.png")
+        b = os.path.join(self.tmp, "b.png")
+        Image.new("RGB", (40, 30), (200, 0, 0)).save(a)
+        Image.new("RGB", (40, 30), (200, 0, 0)).save(b)
+        code, d = self.api.compare_image(None, {}, {
+            "left": {"path": a}, "right": {"path": b},
+        })
+        self.assertEqual(code, 200)
+        for key in ("same_size", "size_a", "size_b", "identical",
+                    "changed_ratio", "diff_url", "left", "right"):
+            self.assertIn(key, d, f"响应缺少字段：{key}")
+        self.assertEqual(d["left"]["path"], a)
+        self.assertEqual(d["right"]["path"], b)
+        self.assertTrue(d["identical"])
+
     def test_text_with_path_200(self):
         p = os.path.join(self.tmp, "a.txt")
         with open(p, "w", encoding="utf-8") as f:
