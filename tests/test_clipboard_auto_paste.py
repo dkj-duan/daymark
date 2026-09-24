@@ -125,8 +125,10 @@ class ClipboardAutoPasteTest(unittest.TestCase):
         popup.mark_copied()
 
         pasted = []
-        import vigil.desktop as desktop_mod
-        original_restore = desktop_mod._restore_focus_and_paste
+        # hide() 在 desktop_feature_windows 里定义，晚绑定查的是定义模块的全局，
+        # patch 必须打在它身上（patch vigil.desktop 的 re-export 名不生效）
+        import vigil.desktop_feature_windows as popup_mod
+        original_restore = popup_mod._restore_focus_and_paste
         done = threading.Event()
 
         def fake_restore(hwnd):
@@ -134,12 +136,12 @@ class ClipboardAutoPasteTest(unittest.TestCase):
             done.set()
             return True
 
-        desktop_mod._restore_focus_and_paste = fake_restore
+        popup_mod._restore_focus_and_paste = fake_restore
         try:
             self.assertTrue(popup.hide())
             self.assertTrue(done.wait(1.0), "复制关窗后要触发一次自动粘贴")
         finally:
-            desktop_mod._restore_focus_and_paste = original_restore
+            popup_mod._restore_focus_and_paste = original_restore
 
         self.assertEqual(pasted, [0xABCD])
         self.assertTrue(win.hidden)
@@ -151,20 +153,20 @@ class ClipboardAutoPasteTest(unittest.TestCase):
         popup._win = win
         popup._prev_hwnd = 0xABCD
 
-        import vigil.desktop as desktop_mod
-        original = desktop_mod._restore_focus_and_paste
+        import vigil.desktop_feature_windows as popup_mod
+        original = popup_mod._restore_focus_and_paste
         called = []
 
         def fake_restore(hwnd):
             called.append(hwnd)
             return True
 
-        desktop_mod._restore_focus_and_paste = fake_restore
+        popup_mod._restore_focus_and_paste = fake_restore
         try:
             self.assertTrue(popup.hide())
             threading.Event().wait(0.05)
         finally:
-            desktop_mod._restore_focus_and_paste = original
+            popup_mod._restore_focus_and_paste = original
 
         self.assertEqual(called, [], "Esc/直接关窗且没复制过，不该自动粘贴")
 

@@ -1,0 +1,361 @@
+"""暴露给前端 window.pywebview.api 的桌面能力桥（_make_js_api_class）。
+
+闭包绑定 storage 直读本地库（免鉴权）；api_holder 由 run_desktop 在
+serve 线程就绪后填入，头像上传等走完整 API 的能力经它取。
+"""
+import logging
+import os
+import threading
+
+log = logging.getLogger("vigil.desktop")
+
+
+def _file_dialog_kind(wv, folder: bool = False):
+    """pywebview 对话框常量：优先新 API FileDialog.*，回退旧 OPEN_DIALOG/FOLDER_DIALOG。"""
+    fd = getattr(wv, "FileDialog", None)
+    if folder:
+        if fd is not None and hasattr(fd, "FOLDER"):
+            return fd.FOLDER
+        return getattr(wv, "FOLDER_DIALOG", 2)
+    if fd is not None and hasattr(fd, "OPEN"):
+        return fd.OPEN
+    return getattr(wv, "OPEN_DIALOG", 10)
+
+
+def _make_js_api_class(storage, api_holder=None):
+    """暴露给前端 window.pywebview.api 的桌面能力（闭包绑定 storage）。"""
+    if api_holder is None:
+        api_holder = {}
+
+    class _JsApi:
+        feature_windows = {}  # feature.key -> [打开中的窗口]
+        popups = {}           # feature.key -> WebviewFeaturePopup（run_desktop 注入）
+
+        @classmethod
+        def _dismiss_feature(cls, key):
+            """小窗的"关闭"= 隐藏复用；没有 popup 句柄时才退回真销毁。"""
+            popup = cls.popups.get(key)
+            if popup is None or not popup.hide():
+                cls._close_feature(key)
+
+        @classmethod
+        def _close_feature(cls, key):
+            wins = list(cls.feature_windows.get(key, []))
+            for w in wins:
+                try:
+                    w.destroy()
+                except Exception:
+                    # 销毁失败会留下"窗口还在但注册表已清空"的孤儿窗，
+                    # 下次热键看起来就是没反应，必须留痕
+                    log.exception("关闭 %s 小窗失败（窗口可能残留）", key)
+            cls.feature_windows[key] = []
+
+        def pick_folder(self):
+            """原生文件夹选择对话框，返回绝对路径（取消返回空串）。"""
+            try:
+                import webview as wv
+                win = wv.windows[0] if wv.windows else None
+                if not win:
+                    return ""
+                kind = _file_dialog_kind(wv, folder=True)
+                result = win.create_file_dialog(kind)
+                return result[0] if result else ""
+            except Exception:
+                log.exception("文件夹选择失败")
+                return ""
+
+        def open_path(self, path):
+            """在系统资源管理器中打开目录；若为文件则定位到该文件。"""
+            import subprocess
+            p = str(path or "").strip().strip('"')
+            if not p:
+                return {"ok": False, "error": "路径为空"}
+            p = os.path.abspath(os.path.expanduser(p))
+            try:
+                if os.name == "nt":
+                    if os.path.isdir(p):
+                        os.startfile(p)  # noqa: S606
+                    else:
+                        # 选中文件所在文件夹
+                        folder = os.path.dirname(p) if os.path.isfile(p) else p
+                        if os.path.isdir(folder):
+                            subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])  # noqa: S603
+                        else:
+                            return {"ok": False, "error": "路径不存在"}
+                else:
+                    target = p if os.path.isdir(p) else os.path.dirname(p)
+                    subprocess.Popen(["xdg-open", target])  # noqa: S603
+                return {"ok": True, "path": p}
+            except Exception as e:
+                log.exception("打开路径失败: %s", p)
+                return {"ok": False, "error": str(e)}
+
+        def pick_avatar_file(self):
+            """原生图片选择对话框，返回绝对路径（取消返回空串）。"""
+            try:
+                import webview as wv
+                win = wv.windows[0] if wv.windows else None
+                if not win:
+                    return ""
+                open_dialog = _file_dialog_kind(wv)
+                file_types = (
+                    "图片 (*.png;*.jpg;*.jpeg;*.webp;*.gif)",
+                    "所有文件 (*.*)",
+                )
+                try:
+                    result = win.create_file_dialog(open_dialog, file_types=file_types)
+                except TypeError:
+                    result = win.create_file_dialog(open_dialog)
+                return result[0] if result else ""
+            except Exception:
+                log.exception("选择头像图片失败")
+                return ""
+
+        def pick_ffmpeg_file(self):
+            """选择本地 ffmpeg 可执行文件。"""
+            try:
+                import webview as wv
+                win = wv.windows[0] if wv.windows else None
+                if not win:
+                    return ""
+                open_dialog = _file_dialog_kind(wv)
+                file_types = (
+                    "FFmpeg (ffmpeg.exe;ffmpeg)",
+                    "所有文件 (*.*)",
+                )
+                try:
+                    result = win.create_file_dialog(open_dialog, file_types=file_types)
+                except TypeError:
+                    result = win.create_file_dialog(open_dialog)
+                return result[0] if result else ""
+            except Exception:
+                log.exception("选择 FFmpeg 失败")
+                return ""
+
+        def upload_avatar_from_path(self, path):
+            """桌面端上传头像：读本地文件并走 API（超过 20MB 直接拒绝）。"""
+            import base64
+            path = str(path or "").strip()
+            if not path or not os.path.isfile(path):
+                return {"ok": False, "error": "未选择文件或文件不存在"}
+            max_bytes = 20 * 1024 * 1024
+            try:
+                size = os.path.getsize(path)
+            except OSError as e:
+                return {"ok": False, "error": f"无法读取文件：{e}"}
+            if size > max_bytes:
+                mb = size / (1024 * 1024)
+                return {
+                    "ok": False,
+                    "error": f"图片 {mb:.1f}MB 超过 20MB 限制，无法上传，请压缩后再试",
+                    "size": size,
+                    "limit": max_bytes,
+                }
+            api = (api_holder or {}).get("api")
+            if api is None:
+                return {"ok": False, "error": "服务尚未就绪，请稍后重试"}
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read()
+            except OSError as e:
+                return {"ok": False, "error": f"读取图片失败：{e}"}
+            try:
+                status, data = api.handle(
+                    "POST", "/api/profile/avatar", {},
+                    {"image": base64.b64encode(raw).decode("ascii")},
+                )
+            except Exception as e:
+                log.exception("桌面端头像上传失败")
+                return {"ok": False, "error": str(e) or "上传失败"}
+            if status != 200 or not isinstance(data, dict):
+                err = data.get("error") if isinstance(data, dict) else None
+                return {"ok": False, "error": err or "上传失败"}
+            return {"ok": True, **data}
+
+        def save_quick(self, title, content, tags=""):
+            """速记小窗保存条目（免鉴权，写库由本地进程完成）。"""
+            from datetime import datetime
+            content = (content or "").strip()
+            if not content:
+                return False
+            storage.add_report_entry(
+                day=datetime.now().strftime("%Y-%m-%d"),
+                content=content[:2000], source="manual",
+                title=(title or "").strip()[:100],
+                tags=(tags or "").strip()[:200])
+            return True
+
+        def close_quick(self):
+            _JsApi._dismiss_feature("quick")
+
+        def list_clipboard(self, q="", kind="", limit=60, offset=0):
+            """小窗读历史（免鉴权，本地进程直读）。"""
+            limit = max(1, min(int(limit or 60), 200))
+            offset = max(0, int(offset or 0))
+            items = storage.clipboard_items(
+                kind=(kind or "").strip() or None,
+                q=(q or "").strip() or None, limit=limit, offset=offset)
+            return {"items": items}
+
+        def copy_clipboard_item(self, cid):
+            """小窗点击条目：写回系统剪贴板。返回 {"ok": bool, "error": str}。"""
+            from vigil.clipboard import data_dir_of, write_to_clipboard
+            try:
+                item = storage.get_clipboard_item(int(cid))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "无效的条目"}
+            if not item:
+                return {"ok": False, "error": "条目不存在或已被清理"}
+            ok = write_to_clipboard(item, data_dir_of(storage))
+            if ok:
+                # 写回时监听被抑制，这里显式把该条刷到最新
+                storage.touch_clipboard_item(item["id"])
+                popup = type(self).popups.get("clipboard")
+                if popup is not None:
+                    popup.mark_copied()  # 关窗时自动粘回呼出前的窗口
+            return {"ok": bool(ok), "error": "" if ok else "剪贴板被占用，请重试"}
+
+        def close_clipboard(self):
+            _JsApi._dismiss_feature("clipboard")
+
+        def close_todo(self):
+            _JsApi._dismiss_feature("todo")
+
+        def todo_list_today(self):
+            """待办小窗：今日（含逾期）+ 即将到来列表（免鉴权，本地进程直读）。"""
+            import datetime
+            now = datetime.datetime.now()
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            day_end = int((start + datetime.timedelta(days=1)).timestamp() * 1000)
+            return {
+                "items": storage.todos("today", limit=50, day_end=day_end),
+                "upcoming": storage.todos("upcoming", limit=10, day_end=day_end),
+            }
+
+        def todo_add(self, title, due_at=None, priority=1, remind_at=None, notes=""):
+            """快捷添加：支持截止/提醒时间与优先级（热键小窗用）。"""
+            title = str(title or "").strip()
+            if not title:
+                return {"ok": False, "error": "标题不能为空"}
+
+            def _ms(v):
+                if v in (None, "", 0, "0"):
+                    return None
+                try:
+                    n = int(v)
+                    return n if n > 0 else None
+                except (TypeError, ValueError):
+                    return None
+
+            try:
+                pri = int(priority or 1)
+            except (TypeError, ValueError):
+                pri = 1
+            if pri not in (0, 1, 2):
+                pri = 1
+
+            tid = storage.add_todo(
+                title[:200],
+                notes=str(notes or "")[:2000],
+                priority=pri,
+                due_at=_ms(due_at),
+                remind_at=_ms(remind_at),
+                source="quick",
+            )
+            return {"ok": True, "id": tid}
+
+        def todo_toggle(self, tid):
+            try:
+                item = storage.toggle_todo(int(tid))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "无效的待办"}
+            if item is None:
+                return {"ok": False, "error": "待办不存在"}
+            return {"ok": True, "item": item}
+
+        def todo_today_summary(self):
+            """热键小窗速览：今日待办数量 / 逾期 / 最近一条（免鉴权，本地进程直读）。"""
+            import datetime
+            now = datetime.datetime.now()
+            day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            day_end = day_start + datetime.timedelta(days=1)
+            try:
+                return storage.todo_today_summary(int(day_end.timestamp() * 1000))
+            except Exception:
+                return {"today": 0, "overdue": 0, "next": None}
+
+        # ---------- 笔记附件 ----------
+
+        def pick_note_files(self):
+            """原生多选文件对话框（视频/任意文件）。图片走正文「图片」按钮或
+            直接粘贴/拖入，以 Markdown 原生嵌入，不再从附件入口进来。"""
+            try:
+                import webview as wv
+                win = wv.windows[0] if wv.windows else None
+                if not win:
+                    return []
+                open_dialog = _file_dialog_kind(wv)
+                file_types = (
+                    "视频文件 (*.mp4;*.mov;*.webm;*.mkv;*.avi;*.m4v)",
+                    "所有文件 (*.*)",
+                )
+                try:
+                    result = win.create_file_dialog(open_dialog, allow_multiple=True,
+                                                    file_types=file_types)
+                except TypeError:
+                    result = win.create_file_dialog(open_dialog)
+                return [str(p) for p in (result or [])]
+            except Exception:
+                log.exception("选择笔记附件失败")
+                return []
+
+        def add_note_files(self, note_uid, paths):
+            """导入本地文件为笔记附件。桥方法跑在 JS 线程上，hash+拷贝一个
+            2GB 视频会把窗口假死——必须起后台线程；前端轮询 /api/notes/<uid>
+            看新附件出现。"""
+            paths = [str(p) for p in (paths or []) if str(p).strip()]
+            if not paths:
+                return {"ok": False, "error": "没有选择文件"}
+            note_uid = str(note_uid or "").strip()
+            note = storage.get_note(note_uid)
+            if not note or note["deleted"]:
+                return {"ok": False, "error": "笔记不存在，先保存笔记再上传"}
+
+            def _work():
+                from vigil import notes as notes_mod
+                done = 0
+                for p in paths:
+                    try:
+                        blob, _ = notes_mod.ingest_path(storage, p)
+                        if storage.attachment_by_sha(note_uid, blob["sha256"]) is None:
+                            notes_mod.attach_to_note(storage, note_uid, blob,
+                                                     os.path.basename(p))
+                        done += 1
+                    except Exception:
+                        log.exception("笔记附件导入失败：%s", p)
+                log.info("笔记附件导入完成 %s/%s", done, len(paths))
+
+            threading.Thread(target=_work, name="vigil-note-files", daemon=True).start()
+            return {"ok": True, "queued": len(paths)}
+
+        def open_note_file(self, sha):
+            """用系统默认程序打开附件。WebView2 里 <a download> 对本地大文件
+            静默不落盘，系统播放器才是播不了 H.265/mkv 时的正解。"""
+            from vigil import notes as notes_mod
+            blob = storage.get_blob(str(sha or ""))
+            if not blob:
+                return {"ok": False, "error": "附件不存在"}
+            full = notes_mod.blob_abspath(storage, blob["rel_path"])
+            if not full or not os.path.isfile(full):
+                return {"ok": False, "error": "文件还没下载到本机，请先拉取"}
+            try:
+                if os.name == "nt":
+                    os.startfile(full)  # noqa: S606
+                else:
+                    import subprocess
+                    subprocess.Popen(["xdg-open", full])  # noqa: S603
+                return {"ok": True}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+
+    return _JsApi

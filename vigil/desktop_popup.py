@@ -204,7 +204,7 @@ class DesktopPopupManager:
             _fields_ = [("cbSize", ctypes.c_uint), ("rcMonitor", RECT),
                         ("rcWork", RECT), ("dwFlags", ctypes.c_uint)]
 
-        from .desktop import window_hwnd  # 函数级导入：desktop 只在 run_desktop 里 import 本模块
+        from .desktop_win32 import window_hwnd
         u32 = ctypes.windll.user32
         # 句柄型返回值必须显式声明 c_void_p，否则 ctypes 按 c_int 截断（同 _force_topmost）
         u32.MonitorFromPoint.restype = ctypes.c_void_p
@@ -284,7 +284,7 @@ class DesktopPopupManager:
         """
         import ctypes
 
-        from .desktop import window_hwnd
+        from .desktop_win32 import window_hwnd
         u32 = ctypes.windll.user32
         with self._lock:
             plan = [(e["id"], e.get("w"), e.get("h"), e.get("work")) for e in self._popups]

@@ -1,0 +1,291 @@
+"""桌面端 Win32 辅助：句柄读取、前台抢焦点、置顶居中、关窗自动粘贴。
+
+涉及 user32/kernel32 的函数都留了 u32/k32/sleep 注入参数，供单元测试打假件。
+"""
+import logging
+import os
+import threading
+
+log = logging.getLogger("vigil.desktop")
+
+
+def _handle_to_int(handle):
+    """pythonnet 的 IntPtr 不能直接 int()，要走 ToInt64/ToInt32。"""
+    try:
+        return int(handle)
+    except (TypeError, ValueError):
+        pass
+    for name in ("ToInt64", "ToInt32"):
+        conv = getattr(handle, name, None)
+        if callable(conv):
+            try:
+                return int(conv())
+            except Exception:
+                continue
+    return None
+
+
+def _center_xy(width: int, height: int):
+    """主窗口在鼠标所在显示器工作区居中的左上角坐标；失败返回 (None, None)。
+
+    pywebview 不传 x/y 时 Windows 会用级联默认位置，启动看起来“没居中”；
+    这里在 create_window 前算好坐标，与小窗 _force_topmost 的居中口径一致。
+    """
+    if os.name != "nt":
+        return None, None
+    import ctypes
+
+    class RECT(ctypes.Structure):
+        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                    ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_uint), ("rcMonitor", RECT),
+                    ("rcWork", RECT), ("dwFlags", ctypes.c_uint)]
+
+    try:
+        u32 = ctypes.windll.user32
+        # 句柄型返回值显式声明 c_void_p，避免 ctypes 按 c_int 截断
+        u32.MonitorFromPoint.restype = ctypes.c_void_p
+        pt = POINT()
+        u32.GetCursorPos(ctypes.byref(pt))
+        mon = u32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
+            return None, None
+        work = mi.rcWork
+        x = work.left + ((work.right - work.left) - width) // 2
+        y = work.top + ((work.bottom - work.top) - height) // 2
+        return x, y
+    except Exception:
+        log.debug("计算主窗口居中坐标失败", exc_info=True)
+        return None, None
+
+
+def window_hwnd(win):
+    """取 pywebview 窗口的 Win32 句柄；取不到返回 None。
+
+    pythonnet 未必把 WinForms 的 Control.Handle 暴露成属性（这版只有
+    get_Handle() 访问器），两种形态都要试，否则恒为 None，所有 Win32
+    分支都会形同虚设。
+    """
+    if win is None:
+        return None
+    native = getattr(win, "native", None)
+    if native is None:
+        return None
+    handle = getattr(native, "Handle", None)
+    if handle is None:
+        getter = getattr(native, "get_Handle", None)
+        if callable(getter):
+            try:
+                handle = getter()
+            except Exception:
+                handle = None
+    if not handle:
+        return None
+    return _handle_to_int(handle)
+
+
+_FOCUS_INPUT_JS = (
+    "(function(){var d=document;"
+    "var e=d.querySelector('textarea')"
+    "||d.querySelector('input[type=\"text\"],input[type=\"search\"],input:not([type])');"
+    "if(e&&e.focus&&e!==d.activeElement){try{e.focus();}catch(x){}}})()"
+)
+
+
+def _focus_page_input(win):
+    """把小窗页面的 DOM 焦点钉到主输入框；失败只记日志。
+
+    页面自己也监听 window focus 来聚焦，但 WebView2 隐藏/复用后浏览器控件
+    有时拿不回键盘焦点（DOM 的 focus 事件根本不来），打字就"掉进虚空"。
+    element.focus() 会把键盘焦点拉回 WebView，是第二道保险；只聚焦不改内容。
+    """
+    try:
+        win.evaluate_js(_FOCUS_INPUT_JS)
+    except Exception:
+        log.debug("小窗输入框聚焦失败", exc_info=True)
+
+
+def _foreground_hwnd():
+    """当前前台窗口句柄；非 Windows / 失败返回 None。"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        u32.GetForegroundWindow.restype = ctypes.c_void_p
+        raw = u32.GetForegroundWindow()
+        return int(raw) if raw else None
+    except Exception:
+        log.debug("读取前台窗口句柄失败", exc_info=True)
+        return None
+
+
+def _send_ctrl_v(u32=None, sleep=None) -> bool:
+    """向前台窗口发一次 Ctrl+V；u32/sleep 可注入假件单测。"""
+    import time as _time
+    if u32 is None:
+        if os.name != "nt":
+            return False
+        import ctypes
+        u32 = ctypes.windll.user32
+    sleep = sleep or _time.sleep
+    VK_CONTROL, VK_V, KEYUP = 0x11, 0x56, 0x0002
+    try:
+        u32.keybd_event(VK_CONTROL, 0, 0, 0)
+        u32.keybd_event(VK_V, 0, 0, 0)
+        u32.keybd_event(VK_V, 0, KEYUP, 0)
+        u32.keybd_event(VK_CONTROL, 0, KEYUP, 0)
+        return True
+    except Exception:
+        log.debug("发送 Ctrl+V 失败", exc_info=True)
+        return False
+
+
+def _restore_focus_and_paste(hwnd, *, steal=None, send=None, sleep=None) -> bool:
+    """把焦点还给呼出小窗前的窗口，再发一次 Ctrl+V。
+
+    剪贴板历史的主路径是：点条目 → 写回系统剪贴板 → 关窗 → 粘回原输入处。
+    没有这一步用户还要自己按一次 Ctrl+V，省不掉那次操作。抢前台失败时
+    绝不能盲发按键——会把内容粘进错误的窗口。
+    """
+    import time as _time
+    if os.name != "nt" or not hwnd:
+        return False
+    steal = steal or _steal_foreground
+    send = send or _send_ctrl_v
+    sleep = sleep or _time.sleep
+    try:
+        if not steal(hwnd):
+            log.debug("自动粘贴跳过：焦点交不回 hwnd=%s", hwnd)
+            return False
+        # hide 之后窗口系统要一拍才把键盘焦点真正交出去，立刻发键会丢进虚空
+        sleep(0.05)
+        ok = bool(send())
+        if ok:
+            log.debug("已自动粘贴回 hwnd=%s", hwnd)
+        return ok
+    except Exception:
+        log.debug("自动粘贴失败", exc_info=True)
+        return False
+
+
+def _steal_foreground(raw, u32=None, k32=None, sleep=None, attempts=6):
+    """把窗口抢到前台并拿到键盘焦点，返回是否确认抢到（u32/k32 可注入假件单测）。
+
+    SetForegroundWindow 受前台锁限制，静默失败是常态——窗口弹出来了，但
+    打字还落在原来的程序上。逐轮组合三种手段，并读回 GetForegroundWindow 校验：
+    - AttachThreadInput 借前台线程的输入队列后 SetForegroundWindow（常规绕锁）；
+    - 前两轮不动键盘，之后每轮先模拟一次 Alt 敲击（让本线程拿到"最近输入"
+      资格，对全屏程序/游戏在前台时尤其有效）；
+    - 一轮内仍不成用 SwitchToThisWindow 兜底（未公开 API，Win10/11 一直有效）。
+    校验加重试是因为热键按下瞬间用户往往还压着修饰键，前台切换会被输入系统
+    压住一小会儿——"一次不成"是常态而不是意外。
+    """
+    import ctypes
+    import time as _time
+    if u32 is None:
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        # 句柄型返回值显式声明 c_void_p，否则 ctypes 按 c_int 截断
+        u32.GetForegroundWindow.restype = ctypes.c_void_p
+    sleep = sleep or _time.sleep
+    hwnd = ctypes.c_void_p(raw)
+
+    for i in range(max(1, attempts)):
+        fg = u32.GetForegroundWindow()
+        if fg == raw:
+            return True
+        fg_tid = u32.GetWindowThreadProcessId(ctypes.c_void_p(fg), None) if fg else 0
+        cur_tid = k32.GetCurrentThreadId()
+        attached = bool(fg_tid and fg_tid != cur_tid
+                        and u32.AttachThreadInput(cur_tid, fg_tid, True))
+        try:
+            if i >= 2:
+                u32.keybd_event(0x12, 0, 0, 0)       # VK_MENU 按下
+                u32.keybd_event(0x12, 0, 0x0002, 0)  # KEYEVENTF_KEYUP 抬起
+            u32.SetForegroundWindow(hwnd)
+            u32.BringWindowToTop(hwnd)
+        finally:
+            if attached:
+                u32.AttachThreadInput(cur_tid, fg_tid, False)
+        if u32.GetForegroundWindow() == raw:
+            return True
+        u32.SwitchToThisWindow(hwnd, True)
+        if u32.GetForegroundWindow() == raw:
+            return True
+        if i + 1 < attempts:
+            sleep(0.03)
+    return False
+
+
+def _force_topmost(win_target):
+    """热键呼出的小窗：屏幕居中 + 置顶 + 抢到前台键盘焦点。
+
+    做三件事（缺一不可）：
+    - 居中：pywebview 的 CenterScreen 只在主屏生效，这里按「鼠标所在
+      显示器的工作区」显式居中，多显示器下窗口出现在正在用的屏幕上；
+    - 置顶：pywebview 的 on_top 在窗口 show/hide 往返后可能失效，每次
+      都用 SetWindowPos(HWND_TOPMOST) 再压一次；
+    - 激活：呼出时焦点通常在别的应用，交给 _steal_foreground 抢前台键盘
+      焦点（前台锁下 SetForegroundWindow 静默失败是常态，它带校验与重试），
+      再由 _focus_page_input 把 DOM 焦点钉到输入框——这样输入框不用鼠标
+      点击就能直接打字。
+    """
+    import ctypes
+    import time as _time
+
+    class RECT(ctypes.Structure):
+        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                    ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_uint), ("rcMonitor", RECT),
+                    ("rcWork", RECT), ("dwFlags", ctypes.c_uint)]
+
+    def _poll():
+        u32 = ctypes.windll.user32
+        # 句柄型返回值必须显式声明 c_void_p，否则 ctypes 按 c_int 截断，
+        # 副屏（句柄常落在 32 位以上）上就会拿到错的 HMONITOR / HWND
+        u32.MonitorFromPoint.restype = ctypes.c_void_p
+        for _ in range(60):  # 最多等 3 秒句柄就绪
+            raw = window_hwnd(win_target)
+            if not raw:
+                _time.sleep(0.05)
+                continue
+            hwnd = ctypes.c_void_p(raw)
+            rect = RECT()
+            if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return
+            pt = POINT()
+            u32.GetCursorPos(ctypes.byref(pt))
+            mon = u32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
+                return
+            w, h = rect.right - rect.left, rect.bottom - rect.top
+            x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) // 2
+            y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) // 2
+            # NOSIZE|SHOWWINDOW —— 不能带 SWP_NOMOVE，否则算好的居中坐标会被
+            # Windows 忽略，双屏下小窗永远停在创建时那块屏；也不要 NOACTIVATE：
+            # 热键小窗就是要抢激活，显示时顺手激活比事后补更可靠
+            u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, 0, 0,
+                             0x0001 | 0x0040)
+            # 前台锁下 SetForegroundWindow 静默失败是常态（窗口弹出来了、打字还
+            # 落在别的程序上），必须校验重试，见 _steal_foreground
+            if not _steal_foreground(raw):
+                log.debug("小窗未抢到前台焦点（前台可能被高权限/全屏程序锁住）")
+            _focus_page_input(win_target)  # DOM 焦点再钉一次输入框
+            return
+
+    threading.Thread(target=_poll, name="vigil-popup-summon", daemon=True).start()
