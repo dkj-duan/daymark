@@ -584,5 +584,40 @@ class RunInstallMirrorTest(unittest.TestCase):
         self.assertEqual(calls[0][0], "py")
 
 
+    def test_pip_binary_copied_into_data_dir(self):
+        """pip 装完要把 ffmpeg.exe 复制进数据目录——路径不跟着 Python 环境走。"""
+        import shutil as _sh
+        src = os.path.join(tempfile.mkdtemp(), "ffmpeg.exe")
+        with open(src, "wb") as f:
+            f.write(b"fake-bytes")
+        data_dir = tempfile.mkdtemp()
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(list(args))
+
+            class R:
+                returncode = 0
+                stdout = "ok"
+                stderr = ""
+            return R()
+
+        def fake_find(custom=""):
+            return src if calls else ""
+
+        try:
+            with patch.object(vt, "find_ffmpeg", side_effect=fake_find), \
+                    patch.object(vt.subprocess, "run", side_effect=fake_run):
+                res = vt.run_install("pip", data_dir=data_dir)
+            dest = os.path.join(data_dir, "bin", "ffmpeg.exe")
+            self.assertTrue(os.path.isfile(dest))
+            self.assertEqual(res["path"], dest)
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"fake-bytes")
+        finally:
+            _sh.rmtree(os.path.dirname(src), ignore_errors=True)
+            _sh.rmtree(data_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

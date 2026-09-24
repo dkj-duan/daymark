@@ -135,7 +135,10 @@ class VideoApiMixin:
 
         def _worker():
             try:
-                result = video_tools.run_install(method)
+                # 数据目录传给安装器：pip 装完把 ffmpeg.exe 复制进 <data_dir>/bin，
+                # 路径覆盖也指向它——不跟着 Python 环境走，升级/卸载包都不影响
+                data_dir = os.path.dirname(os.path.abspath(self.storage.path))
+                result = video_tools.run_install(method, data_dir=data_dir)
                 with _INSTALL_LOCK:
                     _INSTALL.update({
                         "status": "done" if result.get("ok") else "error",
@@ -147,7 +150,8 @@ class VideoApiMixin:
                         "path": result.get("path") or "",
                     })
                 if result.get("ok") and result.get("path"):
-                    # winget 装完存 PATH，pip 的 imageio 路径也可写入 override 便于下次
+                    # winget 装完在系统 PATH 里；pip/数据目录这份写进设置覆盖，
+                    # 换了 Python 环境也能直接找到
                     if result.get("method") == "pip":
                         self._videos_save_ffmpeg_path(result["path"])
             except Exception as e:

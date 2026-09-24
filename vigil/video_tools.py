@@ -182,13 +182,17 @@ def validate_ffmpeg_path(path: str) -> str:
     return p
 
 
-def run_install(method: str = "auto") -> dict:
+def run_install(method: str = "auto", data_dir: str = "") -> dict:
     """自动安装 FFmpeg。返回 {ok, path, log, version}。
 
     auto 顺序：pip imageio-ffmpeg（约 30MB，国内走镜像源）→ winget 完整构建
     （gyan.dev/GitHub 下载，国内网络经常失败，只当兜底）。pip 成功率远高于
     winget 的原因：镜像源在国内可达，wheel 里自带 ffmpeg 二进制，装完即用。
     method 报告的是实际成功的那条路，供 API 层决定是否把路径写进设置覆盖。
+
+    pip 装的二进制住在 Python 的 site-packages 里，跟着解释器环境走；给了
+    data_dir 就把它复制一份到 <data_dir>/bin/ffmpeg.exe 并作为 path 返回，
+    设置覆盖指向数据目录这份——之后升级/卸载 Python 包都不影响应用用。
     """
     import sys
     method = str(method or "auto").lower()
@@ -198,11 +202,11 @@ def run_install(method: str = "auto") -> dict:
         return {"ok": True, "method": "skip", "path": existing,
                 "log": "已检测到 FFmpeg，无需安装", "version": ffmpeg_version(existing)}
 
-    def _winget() -> bool:
+    def _winget() -> str:
         w = shutil.which("winget") or shutil.which("winget.exe")
         if not w:
             logs.append("未找到 winget")
-            return False
+            return ""
         logs.append("winget install Gyan.FFmpeg …（下载源在海外，失败属预期，等 pip 镜像兜底）")
         try:
             r = subprocess.run(
@@ -215,11 +219,11 @@ def run_install(method: str = "auto") -> dict:
             )
             logs.append((r.stdout or r.stderr or "")[-600:])
             if r.returncode == 0 or find_ffmpeg():
-                return True
+                return find_ffmpeg()
             logs.append(f"winget exit {r.returncode}")
         except Exception as e:
             logs.append(f"winget 失败：{e}")
-        return False
+        return ""
 
     def _pip_runners() -> list:
         """pip 的解释器候选。打包成 exe 后 sys.executable 是 Vigil.exe，
@@ -233,7 +237,7 @@ def run_install(method: str = "auto") -> dict:
                 out.append(cmd)
         return out
 
-    def _pip() -> bool:
+    def _pip() -> str:
         # 镜像优先：国内网络默认源经常超时，清华/阿里云几乎总可达；
         # 海外网络访问镜像同样可用，所以镜像放前面没有代价。
         # 用户显式配置过 PIP_INDEX_URL（私有源/自建代理）时先尊重它——
@@ -264,19 +268,36 @@ def run_install(method: str = "auto") -> dict:
                     except Exception as e:
                         logs.append(f"pip 失败（{label}）：{e}")
                         continue
-                    if find_ffmpeg():
-                        return True
-        return False
+                    found = find_ffmpeg()
+                    if found:
+                        return found
+        return ""
 
-    ok = False
     used = ""
+    got = ""
     if method in ("auto", "pip"):
-        ok = _pip()
-        used = "pip" if ok else ""
-    if not ok and method in ("auto", "winget"):
-        ok = _winget()
-        used = "winget" if ok else ""
-    path = find_ffmpeg()
+        got = _pip()
+        used = "pip" if got else ""
+    if not got and method in ("auto", "winget"):
+        got = _winget()
+        used = "winget" if got else ""
+
+    if got and data_dir:
+        try:
+            bin_dir = os.path.join(data_dir, "bin")
+            os.makedirs(bin_dir, exist_ok=True)
+            dest = os.path.join(bin_dir, "ffmpeg.exe")
+            if not (os.path.isfile(dest)
+                    and os.path.getsize(dest) == os.path.getsize(got)):
+                shutil.copy2(got, dest)
+            if os.path.isfile(dest):
+                logs.append(f"已复制到数据目录：{dest}")
+                got = dest
+        except OSError as e:
+            # 复制失败不致命：继续用 site-packages 里那份
+            logs.append(f"复制到数据目录失败（继续用 {got}）：{e}")
+
+    path = got or find_ffmpeg()
     return {
         "ok": bool(path),
         "method": used or method,
