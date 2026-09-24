@@ -23,7 +23,7 @@ IMPORT_EXTS = VIDEO_EXTS + IMAGE_EXTS
 VIDEO_IMPORT_MAX = 8 * 1024 * 1024 * 1024
 MVP_TOOLS = (
     "compress", "trim", "crop", "format", "resize", "transform", "cover", "merge",
-    "audio", "frames", "gif",
+    "audio", "frames", "gif", "edit",
 )
 FORMATS = ("mp4", "mov", "webm", "mkv", "avi")
 AUDIO_FORMATS = ("mp3", "m4a", "wav", "opus", "aac", "flac")
@@ -1152,6 +1152,213 @@ def process_merge(options: dict, srcs: list[str], out_dir: str, progress_cb=None
     }
 
 
+def validate_edit_segments(options: dict) -> list[dict]:
+    """剪辑片段校验：[{src,start,end}]，start<end 且时长 ≥0.1s。"""
+    segs = (options or {}).get("segments")
+    if not isinstance(segs, list) or not segs:
+        raise VideoToolsError(400, "剪辑需要至少一个片段（segments）")
+    if len(segs) > 100:
+        raise VideoToolsError(400, "片段最多 100 段")
+    out = []
+    for s in segs:
+        if not isinstance(s, dict):
+            raise VideoToolsError(400, "片段格式无效")
+        src = str(s.get("src") or "").strip().strip('"')
+        if not src:
+            raise VideoToolsError(400, "片段缺少视频路径")
+        src = validate_srcs([src])[0]
+        try:
+            start = float(s.get("start") or 0)
+            end = float(s.get("end") or 0)
+        except (TypeError, ValueError):
+            raise VideoToolsError(400, "片段起止时间无效")
+        if start < 0:
+            start = 0
+        if end - start < 0.1:
+            raise VideoToolsError(400, f"片段时长过短（{end - start:.2f}s）：{os.path.basename(src)}")
+        out.append({"src": src, "start": start, "end": end})
+    return out
+
+
+def _segments_uniform(segments: list[dict], metas: dict) -> bool:
+    """快速模式（-c copy 拼接）要求所有段的源编码参数一致：
+    同一文件天然一致；不同文件则比较 分辨率/fps/编码/有无音轨。"""
+    srcs = {s["src"] for s in segments}
+    if len(srcs) == 1:
+        return True
+    keys = set()
+    for s in segments:
+        m = metas[s["src"]] or {}
+        keys.add((
+            m.get("width"), m.get("height"),
+            round(float(m.get("fps") or 0), 1), m.get("video"),
+            bool(m.get("audio")),
+        ))
+    return len(keys) == 1
+
+
+def build_edit_args(
+    ffmpeg: str,
+    segments: list[dict],
+    metas: dict,
+    out_path: str,
+) -> list[str]:
+    """精确剪辑：逐段 trim/atrim 后进拼接引擎（统一分辨率/fps/黑边/静音垫底）。
+    每段一个独立 -i 输入（同一文件出现多次也各占一路），滤镜序：
+    trim → 统一画布 → concat。"""
+    if not segments:
+        raise VideoToolsError(400, "剪辑需要至少一个片段")
+    widths = [int((metas[s["src"]] or {}).get("width") or 0) for s in segments]
+    heights = [int((metas[s["src"]] or {}).get("height") or 0) for s in segments]
+    w = max([x for x in widths if x > 0], default=1280)
+    h = max([x for x in heights if x > 0], default=720)
+    w += w % 2
+    h += h % 2
+    fps = 30.0
+    for s in segments:
+        try:
+            fr = float((metas[s["src"]] or {}).get("fps") or 0)
+            if 1 <= fr <= 120:
+                fps = fr
+                break
+        except (TypeError, ValueError):
+            pass
+
+    args = [ffmpeg, "-y", "-hide_banner", "-nostdin", "-fflags", "+genpts"]
+    for s in segments:
+        args += ["-i", s["src"]]
+
+    fc: list[str] = []
+    n = len(segments)
+    for i, s in enumerate(segments):
+        m = metas[s["src"]] or {}
+        dur = s["end"] - s["start"]
+        fc.append(
+            f"[{i}:v]trim=start={s['start']:.3f}:end={s['end']:.3f},setpts=PTS-STARTPTS,"
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+            f"fps={fps:.6g},format=yuv420p,setsar=1[v{i}]"
+        )
+        if m.get("audio"):
+            fc.append(
+                f"[{i}:a]atrim=start={s['start']:.3f}:end={s['end']:.3f},asetpts=PTS-STARTPTS,"
+                f"aresample=44100,"
+                f"apad=whole_dur={dur:.3f},atrim=duration={dur:.3f},asetpts=PTS-STARTPTS[a{i}]"
+            )
+        else:
+            fc.append(
+                f"anullsrc=channel_layout=stereo:sample_rate=44100,"
+                f"atrim=duration={dur:.3f},asetpts=PTS-STARTPTS[a{i}]"
+            )
+    ins = "".join(f"[v{i}][a{i}]" for i in range(n))
+    fc.append(f"{ins}concat=n={n}:v=1:a=1[outv][outa]")
+
+    args += [
+        "-filter_complex", ";".join(fc),
+        "-map", "[outv]", "-map", "[outa]",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+        out_path,
+    ]
+    return args
+
+
+def process_edit(options: dict, out_dir: str, progress_cb=None) -> dict:
+    """剪辑导出：多段 {src,start,end} 按序拼接成片。
+
+    mode=fast   同源/参数一致：逐段 -ss/-t -c copy（关键帧对齐）+ concat
+                demuxer 无损拼接，秒级完成；
+    mode=precise 逐段重编码统一画布（build_edit_args），精确到帧；
+    mode=auto   先试 fast，参数不一致自动转 precise 并在结果里带 notice。
+    """
+    ffmpeg = require_ffmpeg()
+    segments = validate_edit_segments(options)
+    mode = str((options or {}).get("mode") or "auto").strip().lower()
+    if mode not in ("fast", "precise", "auto"):
+        raise VideoToolsError(400, "mode 必须是 auto / fast / precise")
+
+    unique_srcs = list(dict.fromkeys(s["src"] for s in segments))
+    metas = {p: ffprobe_meta(p) for p in unique_srcs}
+    notice = ""
+    if mode in ("fast", "auto"):
+        if _segments_uniform(segments, metas):
+            mode = "fast"
+        else:
+            mode = "precise"
+            notice = "素材编码参数不一致，已自动改用精确模式（重编码）"
+
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = date.today().strftime("%Y%m%d")
+    out_path = os.path.join(out_dir, f"edited-{stamp}-{int(time.time())}.mp4")
+    total = sum(s["end"] - s["start"] for s in segments)
+    n = len(segments)
+
+    if mode == "fast":
+        work_dir = os.path.join(out_dir, ".seg-tmp")
+        os.makedirs(work_dir, exist_ok=True)
+        try:
+            seg_paths = []
+            for i, s in enumerate(segments):
+                p = os.path.join(work_dir, f"seg{i:03d}.mp4")
+                argv = [
+                    ffmpeg, "-y", "-hide_banner", "-nostdin",
+                    "-ss", f"{s['start']:.3f}", "-i", s["src"],
+                    "-t", f"{s['end'] - s['start']:.3f}",
+                    "-c", "copy", "-avoid_negative_ts", "make_zero",
+                    p,
+                ]
+
+                def _seg_prog(frac, _i=i):
+                    if progress_cb:
+                        progress_cb(_i, n, frac)
+
+                run_ffmpeg(argv, timeout=600, progress_cb=_seg_prog,
+                           duration=s["end"] - s["start"])
+                seg_paths.append(p)
+            list_file = os.path.join(work_dir, "concat.txt")
+            write_concat_list(seg_paths, list_file)
+            if progress_cb:
+                progress_cb(n, n, 0.5)
+            run_ffmpeg([
+                ffmpeg, "-y", "-hide_banner", "-nostdin",
+                "-f", "concat", "-safe", "0", "-i", list_file,
+                "-c", "copy", "-movflags", "+faststart",
+                out_path,
+            ], timeout=600)
+            if progress_cb:
+                progress_cb(n, n, 1.0)
+        finally:
+            import shutil
+            shutil.rmtree(work_dir, ignore_errors=True)
+    else:
+        argv = build_edit_args(ffmpeg, segments, metas, out_path)
+        run_ffmpeg(
+            argv,
+            timeout=int((options or {}).get("timeout_sec") or 7200),
+            progress_cb=lambda frac: progress_cb and progress_cb(0, 1, frac),
+            duration=total,
+        )
+
+    if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
+        raise VideoToolsError(422, "剪辑输出文件为空")
+    meta = ffprobe_meta(out_path)
+    if not meta.get("width"):
+        raise VideoToolsError(422, "剪辑结果无法解析（编码失败或无视频流）")
+    return {
+        "name": os.path.basename(out_path),
+        "path": out_path,
+        "bytes": os.path.getsize(out_path),
+        "tool": "edit",
+        "mode": mode,
+        "segments": len(segments),
+        "notice": notice,
+        "srcs": unique_srcs,
+        **meta,
+    }
+
+
 def run(
     tool: str,
     options: dict,
@@ -1166,6 +1373,13 @@ def run(
     options = options or {}
     if tool not in MVP_TOOLS:
         raise VideoToolsError(400, f"暂不支持的工具：{tool}")
+    if tool == "edit":
+        # process_edit 按 (i, n, frac) 三参回调，与 videos_process 的 on_progress 对齐
+        results = [process_edit(options, out_dir, progress_cb=progress_cb)]
+        return {
+            "ok": True, "tool": tool, "count": 1, "failed": [],
+            "results": results, "path": out_dir,
+        }
     if tool == "merge":
         def _merge_prog(frac):
             if progress_cb:

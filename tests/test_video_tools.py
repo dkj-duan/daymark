@@ -680,5 +680,144 @@ class FfprobeFallbackTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class EditToolTest(unittest.TestCase):
+    """剪辑工具：片段校验 / 模式判定 / 滤镜链（纯函数部分）。"""
+
+    def _seg(self, src="a.mp4", start=1.0, end=4.0):
+        return {"src": src, "start": start, "end": end}
+
+    def test_validate_segments(self):
+        src = os.path.join(tempfile.gettempdir(), "no-such-clip.mp4")
+        if os.path.exists(src):
+            os.unlink(src)
+        with self.assertRaises(vt.VideoToolsError) as ctx:
+            vt.validate_edit_segments({"segments": []})
+        self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(vt.VideoToolsError):
+            vt.validate_edit_segments({"segments": [self._seg(src=src)]})  # 路径不存在
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            f.write(b"x")
+            real = f.name
+        try:
+            with self.assertRaises(vt.VideoToolsError):
+                vt.validate_edit_segments(
+                    {"segments": [self._seg(src=real, start=1, end=1.05)]})  # 时长过短
+            segs = vt.validate_edit_segments(
+                {"segments": [self._seg(src=real, start=-3, end=4)]})
+            self.assertEqual(segs[0]["start"], 0)  # 负起点收拢到 0
+        finally:
+            os.unlink(real)
+
+    def test_segments_uniform(self):
+        segs_same = [self._seg("a.mp4"), self._seg("a.mp4", 5, 8)]
+        self.assertTrue(vt._segments_uniform(segs_same, {}))
+        meta_a = {"width": 1920, "height": 1080, "fps": 30.0, "video": "h264", "audio": "aac"}
+        meta_b = {"width": 1280, "height": 720, "fps": 30.0, "video": "h264", "audio": "aac"}
+        metas = {"a.mp4": meta_a, "b.mp4": meta_b}
+        self.assertFalse(vt._segments_uniform(
+            [self._seg("a.mp4"), self._seg("b.mp4")], metas))
+        metas2 = {"a.mp4": meta_a, "b.mp4": dict(meta_a)}
+        self.assertTrue(vt._segments_uniform(
+            [self._seg("a.mp4"), self._seg("b.mp4")], metas2))
+
+    def test_build_edit_args_filter_chain(self):
+        metas = {
+            "a.mp4": {"width": 1920, "height": 1080, "fps": 30.0, "video": "h264", "audio": "aac"},
+            "b.mp4": {"width": 640, "height": 480, "fps": 0, "video": "h264", "audio": None},
+        }
+        segs = [self._seg("a.mp4", 1, 4), self._seg("b.mp4", 0, 2.5)]
+        argv = vt.build_edit_args("ffmpeg", segs, metas, "out.mp4")
+        self.assertEqual(argv.count("-i"), 2)
+        fc = argv[argv.index("-filter_complex") + 1]
+        self.assertIn("[0:v]trim=start=1.000:end=4.000,setpts=PTS-STARTPTS", fc)
+        self.assertIn("[0:a]atrim=start=1.000:end=4.000", fc)
+        # 无音轨的第 2 段垫静音，拼接 2 路
+        self.assertIn("anullsrc=channel_layout=stereo:sample_rate=44100", fc)
+        self.assertIn("concat=n=2:v=1:a=1[outv][outa]", fc)
+        self.assertNotIn("atrim=start", fc.split("[1:v]")[1].split("[1:a]")[0])  # 视频链无 atrim
+
+    def test_process_edit_rejects_bad_mode(self):
+        with self.assertRaises(vt.VideoToolsError) as ctx:
+            # 不需要真 ffmpeg：segments 校验先于 mode 校验，用不存在的路径让其先过
+            vt.process_edit({"mode": "wat", "segments": []}, tempfile.gettempdir())
+        self.assertEqual(ctx.exception.status, 400)
+
+
+@unittest.skipUnless(vt.ffmpeg_available(), "需要本机 FFmpeg")
+class EditRealTest(unittest.TestCase):
+    """真实剪辑导出：fast 与 precise 双模式。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        import subprocess
+        cls.tmp = tempfile.mkdtemp()
+        cls.src = os.path.join(cls.tmp, "src.mp4")
+        ff = vt.require_ffmpeg()
+        subprocess.run(
+            [ff, "-y", "-hide_banner",
+             "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=10",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+             "-shortest", "-c:v", "libx264", "-preset", "ultrafast",
+             "-g", "15",  # 每秒一个关键帧：无损剪切按关键帧对齐，模拟真实录屏
+             "-c:a", "aac", "-shortest", cls.src],
+            capture_output=True, timeout=120)
+        assert os.path.isfile(cls.src)
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_fast_and_precise_cut(self):
+        import shutil as _sh
+        out_dir = tempfile.mkdtemp()
+        segs = [self._mk(0.5, 3.5), self._mk(5.0, 8.0)]
+        try:
+            res = vt.process_edit(
+                {"mode": "fast", "segments": segs}, out_dir)
+            self.assertEqual(res["mode"], "fast")
+            self.assertEqual(res["segments"], 2)
+            # 无损剪切按关键帧对齐，时长允许膨胀
+            self.assertTrue(5.5 <= (res.get("duration") or 0) <= 8.5)
+            self.assertTrue(res.get("audio"))
+
+            out_dir2 = tempfile.mkdtemp()
+            try:
+                res2 = vt.process_edit(
+                    {"mode": "precise", "segments": segs}, out_dir2)
+                self.assertEqual(res2["mode"], "precise")
+                self.assertAlmostEqual(res2.get("duration") or 0, 6.0, delta=0.3)
+            finally:
+                _sh.rmtree(out_dir2, ignore_errors=True)
+        finally:
+            _sh.rmtree(out_dir, ignore_errors=True)
+
+    def test_auto_cross_source_falls_back_to_precise(self):
+        """跨源参数不一致：auto 自动转 precise 并带 notice。"""
+        import shutil as _sh
+        import subprocess
+        src2 = os.path.join(self.tmp, "src2.mp4")
+        ff = vt.require_ffmpeg()
+        subprocess.run(
+            [ff, "-y", "-hide_banner",
+             "-f", "lavfi", "-i", "testsrc=size=640x480:rate=30:duration=5",
+             "-c:v", "libx264", "-preset", "ultrafast", src2],
+            capture_output=True, timeout=120)
+        out_dir = tempfile.mkdtemp()
+        try:
+            res = vt.process_edit(
+                {"mode": "auto", "segments": [self._mk(0.5, 3.0),
+                                              {"src": src2, "start": 0, "end": 2}]},
+                out_dir)
+            self.assertEqual(res["mode"], "precise")
+            self.assertTrue(res.get("notice"))
+        finally:
+            _sh.rmtree(out_dir, ignore_errors=True)
+
+    def _mk(self, start, end):
+        return {"src": self.src, "start": start, "end": end}
+
+
 if __name__ == "__main__":
     unittest.main()

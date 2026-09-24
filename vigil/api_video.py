@@ -210,7 +210,6 @@ class VideoApiMixin:
         body = body or {}
         self._videos_sync_ffmpeg_override()
         tool = str(body.get("tool") or "").strip()
-        srcs = body.get("srcs")
         options = body.get("options") or {}
         if not isinstance(options, dict):
             raise ApiError(400, "处理参数无效")
@@ -218,7 +217,11 @@ class VideoApiMixin:
         if delivery not in ("folder",):
             raise ApiError(400, "视频仅支持另存到文件夹（delivery=folder）")
         try:
-            paths = video_tools.validate_srcs(srcs or [])
+            if tool == "edit":
+                # 剪辑：素材来自 options.segments，不走 srcs 校验
+                paths = [s["src"] for s in video_tools.validate_edit_segments(options)]
+            else:
+                paths = video_tools.validate_srcs(body.get("srcs") or [])
             video_tools.require_ffmpeg()
             if tool not in video_tools.MVP_TOOLS:
                 raise video_tools.VideoToolsError(400, f"暂不支持的工具：{tool}")
@@ -271,6 +274,89 @@ class VideoApiMixin:
             "percent": 5,
             "async": True,
             "path": out_dir,
+        }
+
+    def _thumbs_base(self) -> str:
+        """缩略图缓存根目录：<data_dir>/tmp/thumbs/。"""
+        data_dir = os.path.dirname(os.path.abspath(self.storage.path))
+        return os.path.join(data_dir, "tmp", "thumbs")
+
+    @staticmethod
+    def _thumbs_hash(src: str) -> str:
+        import hashlib
+        try:
+            st = os.stat(src)
+            key = f"{os.path.abspath(src)}|{st.st_size}|{st.st_mtime}"
+        except OSError:
+            key = f"{os.path.abspath(src)}|?"
+        return hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:16]
+
+    def videos_thumbs(self, match, query, body):
+        """时间线缩略图条：按时长均匀抽 N 张小图，落盘缓存按源文件指纹命中。
+
+        逐张 -ss 快速 seek 抽帧（整片解码 10GB 录屏要几分钟，seek 每张亚秒级）。
+        顺带惰性清理 7 天未访问的旧缓存目录。"""
+        body = body or {}
+        try:
+            src = video_tools.validate_srcs([str(body.get("src") or "").strip()])[0]
+        except video_tools.VideoToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        try:
+            count = int(body.get("count") or 12)
+        except (TypeError, ValueError):
+            count = 12
+        count = max(4, min(40, count))
+        self._videos_sync_ffmpeg_override()
+        ffmpeg = video_tools.require_ffmpeg()
+        meta = video_tools.ffprobe_meta(src)
+        duration = float(meta.get("duration") or 0)
+        h = self._thumbs_hash(src)
+        base = self._thumbs_base()
+        thumb_dir = os.path.join(base, h)
+        expected = [f"t{i:03d}.jpg" for i in range(1, count + 1)]
+        missing = [n for n in expected
+                   if not os.path.isfile(os.path.join(thumb_dir, n))]
+        if missing and duration > 0:
+            os.makedirs(thumb_dir, exist_ok=True)
+            step = duration / count
+            for idx, name in enumerate(missing):
+                seq = int(name[1:4])
+                at = min(max(step * (seq - 0.5), 0.0), max(duration - 0.05, 0))
+                try:
+                    video_tools.run_ffmpeg([
+                        ffmpeg, "-y", "-hide_banner", "-nostdin",
+                        "-ss", f"{at:.3f}", "-i", src,
+                        "-frames:v", "1",
+                        "-vf", "scale=160:-2",
+                        "-q:v", "6",
+                        os.path.join(thumb_dir, name),
+                    ], timeout=60)
+                except video_tools.VideoToolsError:
+                    continue  # 个别 seek 点抽不到（片尾/坏帧）不致命
+        # 惰性清理：7 天未访问的缓存目录
+        try:
+            import shutil
+            import time as _time
+            now = _time.time()
+            for name in os.listdir(base or "."):
+                d = os.path.join(base, name)
+                if os.path.isdir(d) and now - os.path.getmtime(d) > 7 * 86400:
+                    shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+        thumbs = [f"/api/videos/thumbs/file/{h}/{n}"
+                  for n in expected
+                  if os.path.isfile(os.path.join(thumb_dir, n))]
+        return 200, {
+            "ok": bool(thumbs),
+            "hash": h,
+            "duration": duration,
+            "width": meta.get("width"),
+            "height": meta.get("height"),
+            "audio": meta.get("audio"),
+            "video": meta.get("video"),
+            "count": len(thumbs),
+            "thumbs": thumbs,
         }
 
     def videos_progress(self, match, query, body):
