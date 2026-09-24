@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { App as AntApp, Button, Input } from 'antd';
 import {
   FileTextOutlined, PictureOutlined, SwapOutlined, ArrowUpOutlined, ArrowDownOutlined,
@@ -97,20 +97,21 @@ function TextResult({ result }) {
   };
 
   return (
-    <div className="cmp-result">
-      <div className="cmp-bar">
+    <section className="cmp-result">
+      <div className="cmp-result-head">
+        <span className="cmp-result-title">对比结果</span>
         <span className={`chip add`}>+{result.stats.added} 新增</span>
-        <span className="chip del">−{result.stats.removed} 删除</span>
-        <span className="chip mod">~{result.stats.changed} 修改</span>
-        <div className="spacer" />
+        <span className={`chip del`}>−{result.stats.removed} 删除</span>
+        <span className={`chip mod`}>~{result.stats.changed} 修改</span>
         {result.same && <span className="chip ok">两份内容完全相同</span>}
-        <Button size="small" icon={<ArrowUpOutlined />} disabled={!changes.length}
-          onClick={() => goto(navIdx - 1)} />
+        <div className="spacer" />
         <span className="cmp-nav-num">
           {changes.length ? `${navIdx + 1}/${changes.length}` : '0/0'}
         </span>
+        <Button size="small" icon={<ArrowUpOutlined />} disabled={!changes.length}
+          onClick={() => goto(navIdx - 1)} title="上一处变更" />
         <Button size="small" icon={<ArrowDownOutlined />} disabled={!changes.length}
-          onClick={() => goto(navIdx + 1)} />
+          onClick={() => goto(navIdx + 1)} title="下一处变更" />
         <Button size="small" onClick={() => setOnlyChanges((v) => !v)}>
           {onlyChanges ? '显示全部' : '只看差异'}
         </Button>
@@ -131,7 +132,7 @@ function TextResult({ result }) {
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -147,8 +148,9 @@ function ImageResult({ result }) {
   ];
 
   return (
-    <div className="cmp-result">
-      <div className="cmp-bar">
+    <section className="cmp-result">
+      <div className="cmp-result-head">
+        <span className="cmp-result-title">对比结果</span>
         {result.identical ? <span className="chip ok">两张图完全相同</span> : null}
         <span className="chip">
           A：{result.size_a[0]}×{result.size_a[1]}
@@ -177,8 +179,8 @@ function ImageResult({ result }) {
       )}
       {view === 'side' && (
         <div className="cmp-img-side">
-          <img src={fileUrl(result.left.path)} alt="A" />
-          <img src={fileUrl(result.right.path)} alt="B" />
+          <figure><img src={fileUrl(result.left.path)} alt="A" /><figcaption>A</figcaption></figure>
+          <figure><img src={fileUrl(result.right.path)} alt="B" /><figcaption>B</figcaption></figure>
         </div>
       )}
       {view === 'diff' && canDiff && (
@@ -212,7 +214,7 @@ function ImageResult({ result }) {
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -249,6 +251,13 @@ export default function ComparePage() {
   const clearSide = (side) => {
     const empty = { text: '', path: '', name: '' };
     (side === 'A' ? setSrcA : setSrcB)(empty);
+  };
+
+  const clearAll = () => {
+    setSrcA({ text: '', path: '', name: '' });
+    setSrcB({ text: '', path: '', name: '' });
+    setTextResult(null);
+    setImgResult(null);
   };
 
   const run = async () => {
@@ -296,10 +305,10 @@ export default function ComparePage() {
         <div className="spacer" />
         {mode === 'text' && (
           <Button size="small" type="text" icon={<FileTextOutlined />}
-            onClick={() => pickFile(side)} title="载入本地文件">载入文件</Button>
+            onClick={() => pickFile(side)}>载入文件</Button>
         )}
         {mode === 'image' && (
-          <Button size="small" type="primary" icon={<FolderOpenOutlined />}
+          <Button size="small" type="text" icon={<FolderOpenOutlined />}
             onClick={() => pickFile(side)}>选择图片</Button>
         )}
         <Button size="small" type="text" icon={<ClearOutlined />}
@@ -313,14 +322,14 @@ export default function ComparePage() {
           onChange={(e) => setSrc((prev) => ({ ...prev, text: e.target.value }))}
           variant="borderless"
           className="cmp-textarea"
-          autoSize={{ minRows: 6, maxRows: 10 }}
+          rows={9}
         />
       ) : (
         <div className={`cmp-img-slot${src.path ? ' has' : ''}`}
           onClick={() => !src.path && pickFile(side)}>
           {src.path
             ? <img src={fileUrl(src.path)} alt={src.name} />
-            : <DiffOutlined style={{ fontSize: 34, opacity: 0.35 }} />}
+            : <span className="cmp-img-slot-empty"><DiffOutlined /> 点击选择图片</span>}
         </div>
       )}
     </div>
@@ -328,31 +337,41 @@ export default function ComparePage() {
 
   return (
     <div className="page-compare">
-      <div className="cmp-top">
+      <div className="cmp-topbar">
         <div className="cmp-modes">
           <button type="button" className={`cmp-mode${mode === 'text' ? ' on' : ''}`}
             onClick={() => setMode('text')}>
-            <FileTextOutlined /> 文本对比
+            <FileTextOutlined /> 文本
           </button>
           <button type="button" className={`cmp-mode${mode === 'image' ? ' on' : ''}`}
             onClick={() => setMode('image')}>
-            <PictureOutlined /> 图片对比
+            <PictureOutlined /> 图片
           </button>
         </div>
+        <span className="cmp-subtitle">
+          支持文本、代码与 docx / xlsx / pptx / pdf（自动抽取内容）；图片支持 png / jpg / webp / gif / bmp
+        </span>
         <div className="spacer" />
-        <Button icon={<SwapOutlined />} onClick={swap} title="交换 A / B">交换</Button>
-        <Button type="primary" icon={<DiffOutlined />} loading={loading} onClick={run}>
+        <Button icon={<ClearOutlined />} onClick={clearAll}>清空</Button>
+      </div>
+
+      <div className="cmp-sources">
+        {srcCard('A', srcA, setSrcA)}
+        <div className="cmp-swap-wrap">
+          <button type="button" className="cmp-swap" title="交换 A / B" onClick={swap}>
+            <SwapOutlined />
+          </button>
+        </div>
+        {srcCard('B', srcB, setSrcB)}
+      </div>
+
+      <div className="cmp-actions">
+        <Button type="primary" size="large" icon={<DiffOutlined />}
+          loading={loading} onClick={run}>
           开始对比
         </Button>
       </div>
-      <div className="cmp-sources">
-        <div className="cmp-hint">
-          文本模式支持任意文本、代码文件与 docx / xlsx / pptx / pdf（自动抽取内容后逐行对比）；
-          图片模式支持 png / jpg / webp / gif / bmp。
-        </div>
-        {srcCard('A', srcA, setSrcA)}
-        {srcCard('B', srcB, setSrcB)}
-      </div>
+
       {textResult && <TextResult result={textResult} />}
       {imgResult && <ImageResult result={imgResult} />}
     </div>
