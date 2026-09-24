@@ -139,6 +139,7 @@ class Api(
             ("POST", re.compile(r"^/api/todos$"), self.todo_create),
             ("PUT", re.compile(r"^/api/todos/(\d+)$"), self.todo_update),
             ("POST", re.compile(r"^/api/todos/(\d+)/toggle$"), self.todo_toggle),
+            ("POST", re.compile(r"^/api/todos/(\d+)/end-repeat$"), self.todo_end_repeat),
             ("POST", re.compile(r"^/api/todos/(\d+)/pin$"), self.todo_pin),
             ("DELETE", re.compile(r"^/api/todos/(\d+)$"), self.todo_delete),
             ("GET", re.compile(r"^/api/notes/tags$"), self.note_tags_list),

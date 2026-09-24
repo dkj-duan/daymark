@@ -294,6 +294,70 @@ def _focus_page_input(win):
         log.debug("小窗输入框聚焦失败", exc_info=True)
 
 
+def _foreground_hwnd():
+    """当前前台窗口句柄；非 Windows / 失败返回 None。"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        u32.GetForegroundWindow.restype = ctypes.c_void_p
+        raw = u32.GetForegroundWindow()
+        return int(raw) if raw else None
+    except Exception:
+        log.debug("读取前台窗口句柄失败", exc_info=True)
+        return None
+
+
+def _send_ctrl_v(u32=None, sleep=None) -> bool:
+    """向前台窗口发一次 Ctrl+V；u32/sleep 可注入假件单测。"""
+    import time as _time
+    if u32 is None:
+        if os.name != "nt":
+            return False
+        import ctypes
+        u32 = ctypes.windll.user32
+    sleep = sleep or _time.sleep
+    VK_CONTROL, VK_V, KEYUP = 0x11, 0x56, 0x0002
+    try:
+        u32.keybd_event(VK_CONTROL, 0, 0, 0)
+        u32.keybd_event(VK_V, 0, 0, 0)
+        u32.keybd_event(VK_V, 0, KEYUP, 0)
+        u32.keybd_event(VK_CONTROL, 0, KEYUP, 0)
+        return True
+    except Exception:
+        log.debug("发送 Ctrl+V 失败", exc_info=True)
+        return False
+
+
+def _restore_focus_and_paste(hwnd, *, steal=None, send=None, sleep=None) -> bool:
+    """把焦点还给呼出小窗前的窗口，再发一次 Ctrl+V。
+
+    剪贴板历史的主路径是：点条目 → 写回系统剪贴板 → 关窗 → 粘回原输入处。
+    没有这一步用户还要自己按一次 Ctrl+V，省不掉那次操作。抢前台失败时
+    绝不能盲发按键——会把内容粘进错误的窗口。
+    """
+    import time as _time
+    if os.name != "nt" or not hwnd:
+        return False
+    steal = steal or _steal_foreground
+    send = send or _send_ctrl_v
+    sleep = sleep or _time.sleep
+    try:
+        if not steal(hwnd):
+            log.debug("自动粘贴跳过：焦点交不回 hwnd=%s", hwnd)
+            return False
+        # hide 之后窗口系统要一拍才把键盘焦点真正交出去，立刻发键会丢进虚空
+        sleep(0.05)
+        ok = bool(send())
+        if ok:
+            log.debug("已自动粘贴回 hwnd=%s", hwnd)
+        return ok
+    except Exception:
+        log.debug("自动粘贴失败", exc_info=True)
+        return False
+
+
 def _steal_foreground(raw, u32=None, k32=None, sleep=None, attempts=6):
     """把窗口抢到前台并拿到键盘焦点，返回是否确认抢到（u32/k32 可注入假件单测）。
 
@@ -429,6 +493,9 @@ class WebviewFeaturePopup:
         self._lock = threading.Lock()
         self._idle = None
         self._force_close = False
+        # 剪贴板小窗：呼出前记下用户所在窗口；点条目复制后关窗时粘回去
+        self._prev_hwnd = None
+        self._pending_paste = False
 
     @property
     def key(self):
@@ -438,10 +505,22 @@ class WebviewFeaturePopup:
     def label(self):
         return self._feature.label
 
+    def mark_copied(self):
+        """前端点条目写回剪贴板成功后打标；仅剪贴板小窗关窗时自动粘贴。"""
+        if self._feature.key == "clipboard":
+            self._pending_paste = True
+
     def show(self):
         import webview as wv
         feat = self._feature
+        # 抢前台之前记下"用户刚才在哪个窗口"——关窗粘贴要还回去
+        cur_fg = _foreground_hwnd()
+        own = window_hwnd(self._win) if self._win is not None else None
         with self._lock:
+            if cur_fg and cur_fg != own:
+                self._prev_hwnd = cur_fg
+            # 每次呼出是新一轮，上次的复制标记不能带过来（Esc 关窗不该粘贴）
+            self._pending_paste = False
             if self._win is not None:
                 win = self._win
                 self._cancel_idle_locked()
@@ -483,24 +562,36 @@ class WebviewFeaturePopup:
             self._force_topmost(win)
 
     def hide(self) -> bool:
-        """隐藏当前窗口并起超时销毁；没有窗口可隐藏时返回 False。"""
+        """隐藏当前窗口并起超时销毁；没有窗口可隐藏时返回 False。
+
+        剪贴板小窗若刚复制过，隐藏成功后在后台线程把焦点还给原窗口并
+        发一次 Ctrl+V，省掉用户再按一次粘贴。
+        """
         with self._lock:
             win = self._win
             if win is None:
                 return False
+            do_paste = bool(self._pending_paste) and self._feature.key == "clipboard"
+            prev = self._prev_hwnd
+            self._pending_paste = False
             try:
                 win.hide()
             except Exception:
                 log.exception("隐藏 %s 小窗失败", self.key)
                 return False
             self._arm_idle_locked(win)
-            return True
+        if do_paste:
+            threading.Thread(
+                target=_restore_focus_and_paste, args=(prev,),
+                name="vigil-clipboard-paste", daemon=True).start()
+        return True
 
     def destroy(self):
         """真正销毁（退出或超时回收时用）。"""
         with self._lock:
             win = self._win
             self._force_close = True
+            self._pending_paste = False
             self._cancel_idle_locked()
         if win is None:
             return
@@ -876,6 +967,9 @@ def _make_js_api_class(storage, api_holder=None):
             if ok:
                 # 写回时监听被抑制，这里显式把该条刷到最新
                 storage.touch_clipboard_item(item["id"])
+                popup = type(self).popups.get("clipboard")
+                if popup is not None:
+                    popup.mark_copied()  # 关窗时自动粘回呼出前的窗口
             return {"ok": bool(ok), "error": "" if ok else "剪贴板被占用，请重试"}
 
         def close_clipboard(self):

@@ -185,7 +185,7 @@ export default function ClipboardPopup() {
           <BrandMark size={32} />
           <div className="cb-brand">
             <span className="cb-title">剪贴板历史</span>
-            <span className="cb-sub">点击条目重新复制</span>
+            <span className="cb-sub">点击条目复制并粘回原窗口</span>
           </div>
           <span className="cb-kbd">Esc 关闭</span>
         </header>
@@ -274,7 +274,7 @@ export default function ClipboardPopup() {
         </main>
 
         <footer className="cb-footer">
-          <span className="cb-hint">↑ 选择后粘贴即可 · 记录保留 7 天</span>
+          <span className="cb-hint">↑ 点击即复制并自动粘贴 · 记录保留 7 天</span>
         </footer>
       </div>
     </div>

@@ -217,7 +217,7 @@ _FALLBACK_CLIPBOARD_HTML = """<!doctype html><html lang="zh-CN"><head><meta char
   <header>剪贴板历史</header>
   <input id="q" placeholder="搜索…" />
   <div id="list"></div>
-  <footer>点击条目重新复制 · Esc 关闭</footer>
+  <footer>点击条目复制并粘回原窗口 · Esc 关闭</footer>
 </div>
 <script>
 const list = document.getElementById('list'), q = document.getElementById('q');
@@ -248,9 +248,16 @@ async function load() {
 list.onclick = async (e) => {
   const it = e.target.closest('.it');
   if (!it) return;
-  try { await fetch('/api/clipboard/' + it.dataset.id + '/copy', { method: 'POST' }); } catch (err) {}
-  if (window.pywebview?.api?.copy_clipboard_item) window.pywebview.api.copy_clipboard_item(it.dataset.id);
-  setTimeout(closeWin, 250);
+  // 必须等写回完成再关窗：mark_copied 在 copy_clipboard_item 成功路径上，
+  // 提前 hide 会丢掉"关窗自动粘贴"标记
+  try {
+    if (window.pywebview?.api?.copy_clipboard_item) {
+      await window.pywebview.api.copy_clipboard_item(it.dataset.id);
+    } else {
+      await fetch('/api/clipboard/' + it.dataset.id + '/copy', { method: 'POST' });
+    }
+  } catch (err) {}
+  closeWin();
 };
 q.oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeWin(); });

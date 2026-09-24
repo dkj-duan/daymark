@@ -97,7 +97,27 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
 
   const manual = (entries ?? []).filter((e) => e.source === 'manual');
   const git = (entries ?? []).filter((e) => e.source === 'git');
-  const isEmpty = (entries ?? []).length === 0 && doneTodos.length === 0;
+  /* 待办自动写入（含重复滚动）：只进「完成待办」，不进「我的记录」 */
+  const todoFromEntries = (entries ?? []).filter((e) => e.source === 'todo');
+  const todoCards = [
+    ...doneTodos.map((t) => ({
+      id: `done-${t.id}`,
+      title: t.title,
+      content: t.notes || '',
+      tags: t.tags || '',
+      source: 'todo',
+      day: day.format('YYYY-MM-DD'),
+    })),
+    ...todoFromEntries.map((e) => ({
+      id: e.id,
+      title: e.title,
+      content: e.content || '',
+      tags: e.tags || '',
+      source: 'todo',
+      day: e.day,
+    })),
+  ];
+  const isEmpty = (entries ?? []).length === 0 && todoCards.length === 0;
 
   return (
     <div className={`page-screen has-back-top${embedded ? ' rec-child' : ' rec-capped'}`}>
@@ -126,10 +146,10 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
         <PageEmpty description="这一天还没有记录，快随手记一条吧" minHeight={70} />
       ) : (
         <div className="entry-list notes" ref={listRef}>
-          {doneTodos.length > 0 && (
+          {todoCards.length > 0 && (
             <>
-              <div className="entry-day-head">完成待办（{doneTodos.length}）</div>
-              {doneTodos.map((t, i) => (
+              <div className="entry-day-head">完成待办（{todoCards.length}）</div>
+              {todoCards.map((t, i) => (
                 <div
                   key={t.id}
                   className="note-card is-todo"
@@ -139,13 +159,15 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
                     <CheckSquareOutlined style={{ color: '#16a34a' }} />
                     <span className="e-title">{t.title}</span>
                   </div>
-                  {t.notes && <div className="e-content">{t.notes}</div>}
+                  {t.content && t.content !== t.title && (
+                    <div className="e-content">{t.content}</div>
+                  )}
                   {(t.tags || '').split(',').filter(Boolean).map((tag) => (
                     <span key={tag} className="e-tag" style={{ marginRight: 6 }}>#{tag}</span>
                   ))}
                   <div className="e-foot">
                     <span className="e-tag" style={{ color: 'var(--green)' }}>待办完成</span>
-                    <span style={{ marginLeft: 'auto' }}>{day.format('MM-DD')}</span>
+                    <span style={{ marginLeft: 'auto' }}>{(t.day || '').slice(5)}</span>
                   </div>
                 </div>
               ))}

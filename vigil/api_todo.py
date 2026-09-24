@@ -140,6 +140,13 @@ class TodoApiMixin:
             raise ApiError(404, "待办不存在或已被删除")
         return 200, {"item": item}
 
+    def todo_end_repeat(self, match, query, body):
+        """结束重复任务：清除 repeat 并标记完成，不再滚动。"""
+        item = self.storage.end_todo_repeat(int(match.group(1)))
+        if not item:
+            raise ApiError(404, "待办不存在或已被删除")
+        return 200, {"item": item}
+
     def todo_pin(self, match, query, body):
         tid = int(match.group(1))
         item = self.storage.get_todo(tid)

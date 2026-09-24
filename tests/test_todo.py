@@ -136,13 +136,63 @@ class TodoStorageTest(unittest.TestCase):
 
     def test_toggle_repeat_rolls_forward(self):
         due = _ms(hours=-1)
-        tid = self.st.add_todo("每天背单词", repeat="daily", due_at=due)
+        remind = _ms(hours=-3)
+        tid = self.st.add_todo("每天背单词", repeat="daily", due_at=due, remind_at=remind)
         self.st.mark_todo_reminded(tid)  # 先模拟已提醒
         it = self.st.toggle_todo(tid)
         self.assertFalse(it["done"])                       # 不落定为完成
         self.assertFalse(it["reminded"])                   # 提醒标记重置
         self.assertGreater(it["due_at"], due)              # 截止滚动到未来
         self.assertEqual(it["due_at"], next_repeat_due("daily", due))
+        # 提醒也必须一起滚动
+        self.assertEqual(it["remind_at"], next_repeat_due("daily", remind))
+        self.assertGreater(it["remind_at"], remind)
+
+    def test_toggle_repeat_writes_todo_source_not_manual(self):
+        tid = self.st.add_todo("重复写日报", repeat="daily",
+                               due_at=_ms(hours=-1), notes="写周报草稿")
+        self.st.toggle_todo(tid)
+        day = datetime.datetime.now().strftime("%Y-%m-%d")
+        entries = self.st.report_entries(day=day)
+        hits = [e for e in entries if (e.get("title") or "") == "重复写日报"]
+        self.assertTrue(hits, "重复任务完成应写入当日日报")
+        self.assertEqual(hits[0]["source"], "todo", "不能进「我的记录」")
+        # 备注同步到 content，便于日报展示
+        self.assertIn("写周报草稿", hits[0].get("content") or "")
+
+    def test_normal_toggle_does_not_duplicate_manual_entry(self):
+        """普通完成只靠 todos 表进「完成待办」，不写 manual 条目。"""
+        tid = self.st.add_todo("普通任务", notes="备注内容")
+        self.st.toggle_todo(tid)
+        day = datetime.datetime.now().strftime("%Y-%m-%d")
+        entries = self.st.report_entries(day=day)
+        hits = [e for e in entries if (e.get("title") or "") == "普通任务"]
+        self.assertEqual(hits, [], "普通待办不应再写「我的记录」")
+        done = self.st.completed_todos_between(
+            int(datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000),
+            int((datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+                 + datetime.timedelta(days=1)).timestamp() * 1000),
+        )
+        self.assertTrue(any(t["id"] == tid for t in done))
+        self.assertEqual(done[0]["notes"], "备注内容")
+
+    def test_end_repeat_stops_and_completes(self):
+        tid = self.st.add_todo("停止循环", repeat="weekly", due_at=_ms(days=1), notes="最终说明")
+        it = self.st.end_todo_repeat(tid)
+        self.assertEqual(it["repeat"], "")
+        self.assertTrue(it["done"])
+        self.assertIsNotNone(it["completed_at"])
+        # 进 completed_todos 即可，不写 manual
+        day = datetime.datetime.now().strftime("%Y-%m-%d")
+        entries = self.st.report_entries(day=day)
+        hits = [e for e in entries if (e.get("title") or "") == "停止循环"]
+        self.assertEqual(hits, [])
+        done = self.st.completed_todos_between(
+            int(datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000),
+            int((datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+                 + datetime.timedelta(days=1)).timestamp() * 1000),
+        )
+        self.assertTrue(any(t["id"] == tid and t["notes"] == "最终说明" for t in done))
 
     def test_update_resets_reminded_on_time_change(self):
         tid = self.st.add_todo("提醒件", remind_at=_ms(hours=-1))

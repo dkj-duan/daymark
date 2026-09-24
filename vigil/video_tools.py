@@ -50,6 +50,17 @@ def get_ffmpeg_override() -> str:
     return _FFMPEG_OVERRIDE
 
 
+# Windows 打包 exe 后 spawn ffmpeg/ffprobe 会闪黑控制台；统一 CREATE_NO_WINDOW
+CREATE_NO_WINDOW = 0x08000000
+
+
+def _child_kwargs() -> dict:
+    """subprocess 公共 kwargs：Windows 不弹控制台。"""
+    if os.name == "nt":
+        return {"creationflags": CREATE_NO_WINDOW}
+    return {}
+
+
 def find_ffmpeg(custom: str = "") -> str:
     """优先显式参数 → 设置覆盖 → PATH → 常见位置 → winget → imageio_ffmpeg。"""
     for cand in (custom, _FFMPEG_OVERRIDE):
@@ -134,6 +145,7 @@ def ffmpeg_version(path: str = "") -> str:
             timeout=8,
             encoding="utf-8",
             errors="replace",
+            **_child_kwargs(),
         )
         line = (out.stdout or out.stderr or "").splitlines()
         return line[0] if line else ""
@@ -159,6 +171,7 @@ def validate_ffmpeg_path(path: str) -> str:
             timeout=8,
             encoding="utf-8",
             errors="replace",
+            **_child_kwargs(),
         )
         if r.returncode != 0:
             raise VideoToolsError(400, "该文件无法作为 FFmpeg 运行")
@@ -192,6 +205,7 @@ def run_install(method: str = "auto") -> dict:
                  "--disable-interactivity"],
                 capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=600,
+                **_child_kwargs(),
             )
             logs.append((r.stdout or r.stderr or "")[-600:])
             if r.returncode == 0 or find_ffmpeg():
@@ -211,6 +225,7 @@ def run_install(method: str = "auto") -> dict:
                 r = subprocess.run(
                     args, capture_output=True, text=True,
                     encoding="utf-8", errors="replace", timeout=300,
+                    **_child_kwargs(),
                 )
                 logs.append((r.stdout or r.stderr or "")[-400:])
             except Exception as e:
@@ -741,6 +756,7 @@ def run_ffmpeg(
             text=True,
             encoding="utf-8",
             errors="replace",
+            **_child_kwargs(),
         )
     except FileNotFoundError as e:
         raise VideoToolsError(503, "FFmpeg 不可用") from e
@@ -821,6 +837,7 @@ def ffprobe_meta(src: str) -> dict:
             encoding="utf-8",
             errors="replace",
             timeout=15,
+            **_child_kwargs(),
         )
         import json
         data = json.loads(r.stdout or "{}")

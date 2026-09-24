@@ -262,23 +262,59 @@ def _completed_todos_section(storage, start_day: str, end_day: str = None) -> st
 def build_daily(storage, day: str) -> str:
     entries = storage.report_entries(day=day)
     lines = [f"# 工作日报 · {day}", ""]
-    if entries:
-        manual = [e for e in entries if e["source"] == "manual"]
-        git = [e for e in entries if e["source"] != "manual"]
-        if manual:
-            lines.append("## 今日工作")
-            lines += [_entry_line(e) for e in manual]
-            lines.append("")
-        if git:
-            lines.append("## 代码提交")
-            lines += [_entry_line(e) for e in git]
-            lines.append("")
+    manual = [e for e in entries if e["source"] == "manual"]
+    git = [e for e in entries if e["source"] == "git"]
+    # 待办自动写入（source=todo，含重复任务滚动）不进「今日工作 / 代码提交」
+    todo_entries = [e for e in entries if e["source"] == "todo"]
+    if manual:
+        lines.append("## 今日工作")
+        lines += [_entry_line(e) for e in manual]
+        lines.append("")
+    if git:
+        lines.append("## 代码提交")
+        lines += [_entry_line(e) for e in git]
+        lines.append("")
+    if manual or git:
         n_proj = len({e["project_id"] for e in git if e["project_id"]})
         lines.append(f"> 共 {len(manual)} 条工作记录、{len(git)} 个提交"
                      + (f"，涉及 {n_proj} 个项目" if n_proj else ""))
-    else:
+    elif not todo_entries:
         lines.append("今日暂无记录。可在日迹面板或用全局热键快速记录。")
     todo_sec = _completed_todos_section(storage, day)
+    # 重复任务滚动只有 report 条目（done 仍为 0），补进完成待办正文
+    if todo_entries:
+        extra = []
+        if not todo_sec:
+            extra.append("## 完成待办")
+        for e in todo_entries:
+            tags = f" `#{e['tags']}`" if e.get("tags") else ""
+            extra.append(f"- {e.get('title') or e.get('content') or ''}{tags}")
+            notes = str(e.get("content") or "").strip()
+            if notes and notes != (e.get("title") or ""):
+                if len(notes) > 500:
+                    notes = notes[:500].rstrip() + "…"
+                for ln in notes.splitlines():
+                    extra.append(f"  {ln}".rstrip())
+        if not todo_sec:
+            extra.append("")
+            extra.append(f"> 共完成 {len(todo_entries)} 项待办")
+            todo_sec = "\n".join(extra) + "\n"
+        else:
+            # 已有 completed_todos 段：追加重复任务行（避免重复计标题）
+            body = todo_sec.rstrip("\n")
+            add_lines = []
+            for e in todo_entries:
+                title = e.get("title") or ""
+                if title and title in body:
+                    continue
+                tags = f" `#{e['tags']}`" if e.get("tags") else ""
+                add_lines.append(f"- {title}{tags}")
+                notes = str(e.get("content") or "").strip()
+                if notes and notes != title:
+                    for ln in notes.splitlines()[:8]:
+                        add_lines.append(f"  {ln}".rstrip())
+            if add_lines:
+                todo_sec = body + "\n" + "\n".join(add_lines) + "\n"
     if todo_sec:
         lines += ["", todo_sec]
     mon = _monitor_section(storage, day, day)
@@ -294,20 +330,24 @@ def build_weekly(storage, start: datetime.date, template: str = None) -> str:
     s_day, e_day = day_str(start), day_str(end)
     entries = storage.report_entries(start_day=s_day, end_day=e_day)
 
-    n_git = sum(1 for e in entries if e["source"] != "manual")
-    n_manual = len(entries) - n_git
-    proj_ids = {e["project_id"] for e in entries if e["project_id"]}
+    n_git = sum(1 for e in entries if e["source"] == "git")
+    n_manual = sum(1 for e in entries if e["source"] == "manual")
+    n_todo_e = sum(1 for e in entries if e["source"] == "todo")
+    proj_ids = {e["project_id"] for e in entries if e["project_id"] and e["source"] == "git"}
     todos = storage.completed_todos_between(
         int(datetime.datetime.strptime(s_day, "%Y-%m-%d").timestamp() * 1000),
         int((datetime.datetime.strptime(e_day, "%Y-%m-%d") +
              datetime.timedelta(days=1)).timestamp() * 1000))
     overview = (f"{n_manual} 条工作记录 · {n_git} 个提交 · 覆盖 {len(proj_ids)} 个项目"
-                + (f" · 完成 {len(todos)} 项待办" if todos else ""))
+                + (f" · 完成 {len(todos) + n_todo_e} 项待办" if (todos or n_todo_e) else ""))
 
     day_lines = []
     if entries:
         by_day = {}
         for e in entries:
+            # 待办自动条目不进逐日「工作记录」列表，只进完成待办段
+            if e["source"] == "todo":
+                continue
             by_day.setdefault(e["day"], []).append(e)
         for i in range(7):
             d = start + datetime.timedelta(days=i)

@@ -6,7 +6,8 @@ import {
 import {
   CalendarOutlined, CheckOutlined, ClearOutlined, ClockCircleOutlined,
   DeleteOutlined, EditOutlined, InfoCircleOutlined, PlusOutlined, PushpinFilled,
-  PushpinOutlined, ReloadOutlined, RightOutlined, SearchOutlined, ThunderboltOutlined,
+  PushpinOutlined, ReloadOutlined, RightOutlined, SearchOutlined, StopOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
@@ -99,7 +100,7 @@ function SubtaskRow({ it, disabled, onToggle, onDelete }) {
 /* ---------- 单条待办 ---------- */
 
 function TodoRow({ it, now, expanded, onToggleExpand, onToggle, onPin, onDelete,
-  onEdit, onDetail, onSubToggle, onSubAdd, onSubDelete, busy, out }) {
+  onEdit, onDetail, onSubToggle, onSubAdd, onSubDelete, onEndRepeat, busy, out }) {
   const subs = parseSubtasks(it);
   const subDone = subs.filter((s) => s.done).length;
   const open = expanded.has(it.id);
@@ -193,6 +194,19 @@ function TodoRow({ it, now, expanded, onToggleExpand, onToggle, onPin, onDelete,
         <Tooltip title="详情">
           <Button size="small" type="text" icon={<InfoCircleOutlined />} onClick={() => onDetail(it)} />
         </Tooltip>
+        {it.repeat && !it.done && (
+          <Popconfirm
+            title="结束这个重复任务？"
+            content="将标记为已完成并停止重复，不会删除记录。"
+            okText="结束重复"
+            cancelText="取消"
+            onConfirm={() => onEndRepeat(it)}
+          >
+            <Tooltip title="结束重复">
+              <Button size="small" type="text" icon={<StopOutlined />} disabled={busy} />
+            </Tooltip>
+          </Popconfirm>
+        )}
         <Popconfirm
           title="删除这条待办？"
           okText="删除"
@@ -492,7 +506,7 @@ function leadLabel(remindAt, dueAt) {
   return null;
 }
 
-function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, busy }) {
+function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, onEndRepeat, busy }) {
   if (!it) return null;
   const subs = parseSubtasks(it);
   const subDone = subs.filter((s) => s.done).length;
@@ -524,6 +538,17 @@ function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, busy
             {it.done ? '标记未完成' : '完成'}
           </Button>
           <Button icon={<EditOutlined />} onClick={() => onEdit(it)}>编辑</Button>
+          {it.repeat && !it.done && (
+            <Popconfirm
+              title="结束这个重复任务？"
+              content="将标记为已完成并停止重复，不会删除记录。"
+              okText="结束重复"
+              cancelText="取消"
+              onConfirm={() => onEndRepeat(it)}
+            >
+              <Button icon={<StopOutlined />} disabled={busy}>结束重复</Button>
+            </Popconfirm>
+          )}
           <Button
             icon={it.pinned ? <PushpinFilled style={{ color: 'var(--primary)' }} /> : <PushpinOutlined />}
             disabled={busy}
@@ -786,6 +811,23 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
       message.success('已删除');
     } catch (e) {
       message.error(e.message || '删除失败');
+    }
+  };
+
+  const endRepeatItem = async (it) => {
+    try {
+      const d = await api('POST', `/api/todos/${it.id}/end-repeat`, {});
+      const next = d.item;
+      if (next) {
+        patchItem(it, next);
+        message.success('已结束重复，该条标记为完成');
+      }
+      refreshCounts();
+      loadRecentDone();
+      load();
+      if (detailId === it.id) setDetailId(null);
+    } catch (e) {
+      message.error(e.message || '操作失败');
     }
   };
 
@@ -1069,6 +1111,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
                     onSubToggle={onSubToggle}
                     onSubAdd={onSubAdd}
                     onSubDelete={onSubDelete}
+                    onEndRepeat={endRepeatItem}
                   />
                 ))}
               </div>
@@ -1131,6 +1174,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
         onEdit={(t) => { setEditing(t); setModalOpen(true); }}
         onDelete={deleteItem}
         onPin={pinItem}
+        onEndRepeat={endRepeatItem}
         busy={busy}
       />
     </div>

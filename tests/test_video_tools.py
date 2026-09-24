@@ -384,6 +384,13 @@ class RequireFfmpegTest(unittest.TestCase):
                 vt.require_ffmpeg()
         self.assertEqual(ctx.exception.status, 503)
 
+    def test_child_kwargs_no_window_on_nt(self):
+        """打包 exe 后 spawn ffmpeg 必须 CREATE_NO_WINDOW，否则闪黑窗。"""
+        if os.name != "nt":
+            self.skipTest("仅 Windows")
+        kw = vt._child_kwargs()
+        self.assertEqual(kw.get("creationflags"), 0x08000000)
+
 
 @unittest.skipUnless(vt.ffmpeg_available(), "需要本机 FFmpeg")
 class FfmpegRealTest(unittest.TestCase):

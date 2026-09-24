@@ -1225,20 +1225,62 @@ class Storage:
                 return None
             t = now_ms()
             if row["repeat"] and not row["done"]:
-                # 重复任务：滚动截止时间，保持未完成并重置提醒
+                # 重复任务：滚动截止 + 提醒，保持未完成并重置提醒标记
                 base = row["due_at"] or t
+                next_due = next_repeat_due(row["repeat"], base)
+                next_remind = None
+                if row["remind_at"]:
+                    next_remind = next_repeat_due(row["repeat"], row["remind_at"])
                 self._db.execute(
-                    "UPDATE todos SET due_at = ?, done = 0, reminded = 0, "
+                    "UPDATE todos SET due_at = ?, remind_at = ?, done = 0, reminded = 0, "
                     "completed_at = NULL, updated_at = ? WHERE id = ?",
-                    (next_repeat_due(row["repeat"], base), t, tid))
+                    (next_due, next_remind, t, tid))
+                # 重复滚动：completed_at 为空进不了「完成待办」，用 source=todo 条目补日报
+                self._log_todo_report_locked(row, t)
             elif row["done"]:
                 self._db.execute(
                     "UPDATE todos SET done = 0, completed_at = NULL, updated_at = ? "
                     "WHERE id = ?", (t, tid))
             else:
+                # 普通完成：只靠 todos 表进「完成待办」，不写 manual 条目（避免双显）
                 self._db.execute(
                     "UPDATE todos SET done = 1, completed_at = ?, reminded = 1, "
                     "updated_at = ? WHERE id = ?", (t, t, tid))
+            self._db.commit()
+        return self.get_todo(tid)
+
+    def _log_todo_report_locked(self, row, at_ms: int) -> None:
+        """重复任务本次完成写入日报（source=todo，不进「我的记录」）。
+        备注放 content，便于日报卡片直接展示。调用方须已持有 self._lock。"""
+        import datetime
+        day = datetime.datetime.fromtimestamp(at_ms / 1000).strftime("%Y-%m-%d")
+        title = row["title"] or ""
+        notes = (row["notes"] or "").strip()
+        content = notes if notes else title
+        try:
+            self._db.execute(
+                "INSERT INTO report_entries "
+                "(day, project_id, source, title, content, tags, detail, ref, author, "
+                " committed_at, created_at) "
+                "VALUES (?, NULL, 'todo', ?, ?, ?, ?, ?, '', 0, ?)",
+                (day, title, content,
+                 row["tags"] or "", notes,
+                 f"todo-{row['id']}-{at_ms}", at_ms))
+        except sqlite3.IntegrityError:
+            pass
+
+    def end_todo_repeat(self, tid: int):
+        """结束重复：清除规则并标记完成，不再滚动。"""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM todos WHERE id = ?", (tid,)).fetchone()
+            if not row:
+                return None
+            t = now_ms()
+            self._db.execute(
+                "UPDATE todos SET repeat = '', done = 1, completed_at = ?, "
+                "reminded = 1, updated_at = ? WHERE id = ?",
+                (t, t, tid))
+            # done=1 + completed_at 已进「完成待办」，不写 manual 条目
             self._db.commit()
         return self.get_todo(tid)
 
