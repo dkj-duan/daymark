@@ -428,6 +428,51 @@ export default function ComparePage() {
   const [loading, setLoading] = useState(false);
   const [pdfMissing, setPdfMissing] = useState(false);
   const [installingPdf, setInstallingPdf] = useState(false);
+  const [dragSide, setDragSide] = useState(null);
+
+  const uploadFile = async (file) => {
+    const res = await fetch(`/api/compare/upload?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST', body: file,
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.path) throw new Error(d.error || '上传失败');
+    return d.path;
+  };
+
+  const applyDroppedFile = async (side, file) => {
+    const set = side === 'A' ? setSrcA : setSrcB;
+    const name = file.name || 'file';
+    const dot = name.lastIndexOf('.');
+    const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+    try {
+      if (mode === 'image') {
+        if (!['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'].includes(ext)) {
+          message.warning('请拖入图片文件（png / jpg / webp / gif / bmp）');
+          return;
+        }
+        const path = await uploadFile(file);
+        set({ text: '', path, name });
+        return;
+      }
+      const docExts = ['.docx', '.xlsx', '.pptx', '.pdf'];
+      const textExts = ['.txt', '.md', '.log', '.json', '.xml', '.csv', '.yml',
+        '.yaml', '.ini', '.html', '.css', '.js', '.py'];
+      if (docExts.includes(ext)) {
+        const path = await uploadFile(file);
+        set({ text: '', path, name });
+        return;
+      }
+      if (textExts.includes(ext) || (file.type || '').startsWith('text/')) {
+        const reader = new FileReader();
+        reader.onload = () => set({ text: String(reader.result || ''), path: '', name });
+        reader.readAsText(file, 'utf-8');
+        return;
+      }
+      message.warning('不支持的文件类型');
+    } catch (e) {
+      message.error(e.message);
+    }
+  };
 
   const installPdf = async (retry) => {
     setInstallingPdf(true);
@@ -520,11 +565,21 @@ export default function ComparePage() {
   };
 
   const srcCard = (side, src, setSrc) => (
-    <div className="cmp-card">
+    <div
+      className={`cmp-card${dragSide === side ? ' drag' : ''}`}
+      onDragOver={(e) => { e.preventDefault(); setDragSide(side); }}
+      onDragLeave={() => setDragSide((s) => (s === side ? null : s))}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragSide(null);
+        const f = e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) applyDroppedFile(side, f);
+      }}
+    >
       <div className="cmp-card-head">
         <span className="cmp-tag">{side}</span>
         <span className="cmp-name" title={src.path || ''}>
-          {src.path ? src.name : (mode === 'text' ? '粘贴文本' : '点击选择图片')}
+          {src.path ? src.name : (mode === 'text' ? '粘贴文本' : '点击选择或拖入图片')}
         </span>
         <div className="spacer" />
         {mode === 'text' && (
@@ -541,19 +596,20 @@ export default function ComparePage() {
       {mode === 'text' ? (
         <Input.TextArea
           value={src.path ? undefined : src.text}
-          placeholder={src.path ? `将对比文件：${src.name}` : '在此粘贴内容…'}
+          placeholder={src.path
+            ? `将对比文件：${src.name}`
+            : '在此粘贴内容，或直接把文件拖进这张卡片…'}
           disabled={!!src.path}
           onChange={(e) => setSrc((prev) => ({ ...prev, text: e.target.value }))}
           variant="borderless"
           className="cmp-textarea"
-          rows={8}
         />
       ) : (
         <div className={`cmp-img-slot${src.path ? ' has' : ''}`}
           onClick={() => !src.path && pickFile(side)}>
           {src.path
             ? <img src={fileUrl(src.path)} alt={src.name} />
-            : <span className="cmp-img-slot-empty"><DiffOutlined /> 点击选择图片</span>}
+            : <span className="cmp-img-slot-empty"><DiffOutlined /> 点击选择，或把图片拖到这里</span>}
         </div>
       )}
     </div>

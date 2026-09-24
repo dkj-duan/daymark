@@ -60,12 +60,14 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
 }
 
-/* ---------- 源卡片：A [swap] B ---------- */
+/* ---------- 源卡片：A [swap] B，撑满剩余高度 ---------- */
 .cmp-sources {
   display: grid;
   grid-template-columns: 1fr 44px 1fr;
   gap: 10px;
   align-items: stretch;
+  flex: 1;
+  min-height: 240px;
 }
 @media (max-width: 860px) {
   .cmp-sources { grid-template-columns: 1fr; }
@@ -79,8 +81,16 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  min-height: 0;
   background: rgba(128, 128, 128, 0.04);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.cmp-card.drag {
+  border-color: var(--ant-color-primary, #2563eb);
+  border-style: dashed;
+  border-width: 2px;
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
 }
 .cmp-card-head {
   display: flex;
@@ -89,6 +99,7 @@
   padding: 8px 10px;
   border-bottom: 1px solid rgba(128, 128, 128, 0.14);
   background: rgba(128, 128, 128, 0.05);
+  flex: none;
 }
 .cmp-tag {
   font-weight: 700;
@@ -112,17 +123,22 @@
   white-space: nowrap;
 }
 .cmp-textarea {
+  flex: 1;
+  min-height: 0;
+  height: auto !important;
+  resize: none;
+  overflow: auto;
   font-family: ui-monospace, Consolas, "Courier New", monospace !important;
   font-size: 13px;
   line-height: 1.6;
-  min-height: 0;
 }
 .cmp-card .ant-input {
   font-family: ui-monospace, Consolas, "Courier New", monospace !important;
 }
 
 .cmp-img-slot {
-  height: 240px;
+  flex: 1;
+  min-height: 140px;
   display: flex;
   align-items: center;
   justify-content: center;

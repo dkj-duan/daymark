@@ -462,6 +462,9 @@ class Handler(BaseHTTPRequestHandler):
         # 拖放导入：WebView2 不暴露 file.path，整文件流到系统临时目录（不污染 videos/）
         if path == "/api/videos/import" and method == "POST":
             return self._video_import(query)
+        # 对比页拖放上传：把前端拿不到路径的文件落盘换回路径
+        if path == "/api/compare/upload" and method == "POST":
+            return self._compare_upload(query)
         try:
             body = self._read_json() if method in ("POST", "PUT", "DELETE") else {}
             if body is None:
@@ -828,6 +831,55 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "private, max-age=86400")
         self.end_headers()
         self.wfile.write(data)
+
+    # ---------- 对比差异图 ----------
+
+    _UPLOAD_EXTS = {
+        ".txt", ".md", ".log", ".json", ".xml", ".csv", ".yml", ".yaml", ".ini",
+        ".html", ".css", ".js", ".py",
+        ".docx", ".xlsx", ".pptx", ".pdf",
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
+    }
+
+    def _compare_upload(self, query: dict):
+        """拖放上传：WebView2 的 drop 事件拿不到文件路径，前端把文件字节
+        流上来，落盘到数据目录换回路径供对比使用。"""
+        import uuid as _uuid
+        name = os.path.basename(str((query.get("name") or [""])[0]).replace("\\", "/")).strip()
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in self._UPLOAD_EXTS:
+            return self._send_json(400, {"error": f"不支持的文件类型：{ext or '（无扩展名）'}"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少 Content-Length"})
+        if length > 200 * 1024 * 1024:
+            self.close_connection = True
+            return self._send_json(413, {"error": "文件超过 200MB"})
+        data_dir = os.path.dirname(os.path.abspath(self.app.storage.path))
+        updir = os.path.join(data_dir, "tmp", "compare", "uploads")
+        os.makedirs(updir, exist_ok=True)
+        final = os.path.join(updir, f"{_uuid.uuid4().hex[:12]}-{name}")
+        received = 0
+        try:
+            with open(final, "wb") as f:
+                while received < length:
+                    block = self.rfile.read(min(1024 * 1024, length - received))
+                    if not block:
+                        raise ConnectionError("客户端中断了上传")
+                    f.write(block)
+                    received += len(block)
+        except (ConnectionError, OSError) as e:
+            self.close_connection = True
+            try:
+                os.remove(final)
+            except OSError:
+                pass
+            return self._send_json(400, {"error": f"上传接收失败：{e}"})
+        self._send_json(200, {"ok": True, "path": final, "name": name})
 
     # ---------- 头像 ----------
 
