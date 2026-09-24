@@ -778,6 +778,25 @@ class EditToolTest(unittest.TestCase):
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_build_edit_args_xfade_chain(self):
+        metas = {"a.mp4": {"width": 1920, "height": 1080, "fps": 30.0, "video": "h264", "audio": "aac"}}
+        segs = [self._seg("a.mp4", 0, 4), self._seg("a.mp4", 4, 9)]  # 4s + 5s
+        argv = vt.build_edit_args("ffmpeg", segs, metas, "out.mp4", fade=1.0)
+        fc = argv[argv.index("-filter_complex") + 1]
+        # offset = 前段累积时长 - fade：4 - 1 = 3
+        self.assertIn("xfade=transition=fade:duration=1.000:offset=3.000", fc)
+        self.assertIn("acrossfade=d=1.000", fc)
+        self.assertNotIn("concat=", fc)
+        # fade=0 → 走 concat，不出 xfade
+        argv2 = vt.build_edit_args("ffmpeg", segs, metas, "out.mp4")
+        self.assertNotIn("xfade=", argv2[argv2.index("-filter_complex") + 1])
+
+    def test_validate_edit_transition(self):
+        self.assertEqual(vt.validate_edit_transition({}), 0.0)
+        self.assertEqual(vt.validate_edit_transition({"transition": {"fade": 0}}), 0.0)
+        self.assertEqual(vt.validate_edit_transition({"transition": {"fade": 5}}), 2.0)
+        self.assertEqual(vt.validate_edit_transition({"transition": {"fade": 0.5}}), 0.5)
+
     def test_process_edit_rejects_bad_mode(self):
         with self.assertRaises(vt.VideoToolsError) as ctx:
             # 不需要真 ffmpeg：segments 校验先于 mode 校验，用不存在的路径让其先过
@@ -854,6 +873,19 @@ class EditRealTest(unittest.TestCase):
                 out_dir)
             self.assertEqual(res["mode"], "precise")
             self.assertTrue(res.get("notice"))
+        finally:
+            _sh.rmtree(out_dir, ignore_errors=True)
+
+    def test_fade_transition_precise(self):
+        """转场：总时长 = 两段之和 - 重叠；且自动升级精确模式。"""
+        import shutil as _sh
+        out_dir = tempfile.mkdtemp()
+        segs = [self._mk(0.0, 4.0), self._mk(4.0, 9.0)]
+        try:
+            res = vt.process_edit(
+                {"mode": "auto", "transition": {"fade": 0.5}, "segments": segs}, out_dir)
+            self.assertEqual(res["mode"], "precise")
+            self.assertAlmostEqual(res.get("duration") or 0, 8.5, delta=0.4)
         finally:
             _sh.rmtree(out_dir, ignore_errors=True)
 

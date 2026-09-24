@@ -1262,6 +1262,20 @@ def validate_edit_extras(options: dict) -> tuple:
     return bgm, title
 
 
+def validate_edit_transition(options: dict) -> float:
+    """转场时长：0/缺省 = 关闭；设置后限 0.2–2s。仅精确模式可用。"""
+    tr = (options or {}).get("transition") or {}
+    if not isinstance(tr, dict):
+        return 0.0
+    try:
+        d = float(tr.get("fade") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if d <= 0:
+        return 0.0
+    return max(0.2, min(2.0, d))
+
+
 def build_edit_args(
     ffmpeg: str,
     segments: list[dict],
@@ -1269,6 +1283,7 @@ def build_edit_args(
     out_path: str,
     title: dict | None = None,
     bgm: dict | None = None,
+    fade: float = 0.0,
 ) -> list[str]:
     """精确剪辑：逐段 trim/atrim 后进拼接引擎（统一分辨率/fps/黑边/静音垫底）。
     每段一个独立 -i 输入（同一文件出现多次也各占一路），滤镜序：
@@ -1318,9 +1333,25 @@ def build_edit_args(
                 f"atrim=duration={dur:.3f},asetpts=PTS-STARTPTS[a{i}]"
             )
     ins = "".join(f"[v{i}][a{i}]" for i in range(n))
-    fc.append(f"{ins}concat=n={n}:v=1:a=1[catv][cata]")
-
     total = sum(s["end"] - s["start"] for s in segments)
+    if fade > 0 and n >= 2:
+        # xfade/acrossfade 链式淡入淡出：相邻段重叠 fade 秒，总时长相应缩短；
+        # 段过短时收拢 fade（保持至少 20% 段长不重叠）
+        d = min(fade, min(s["end"] - s["start"] for s in segments) * 0.8)
+        prev_v, prev_a = "[v0]", "[a0]"  # 从归一化链的输出起接（不是原始输入）
+        cum = segments[0]["end"] - segments[0]["start"]
+        for i in range(1, n):
+            offset = max(0.0, cum - d)
+            outv = f"[vx{i}]" if i < n - 1 else "[catv]"
+            outa = f"[ax{i}]" if i < n - 1 else "[cata]"
+            fc.append(f"{prev_v}[v{i}]xfade=transition=fade:duration={d:.3f}"
+                      f":offset={offset:.3f}{outv}")
+            fc.append(f"{prev_a}[a{i}]acrossfade=d={d:.3f}{outa}")
+            cum = offset + (segments[i]["end"] - segments[i]["start"])
+            prev_v, prev_a = outv, outa
+        total = cum
+    else:
+        fc.append(f"{ins}concat=n={n}:v=1:a=1[catv][cata]")
     vlabel, alabel = "[catv]", "[cata]"
     # 文字标题：drawtext 在拼接后的画面上叠加（中文走本地微软雅黑）
     if title and title.get("text"):
@@ -1386,14 +1417,17 @@ def process_edit(options: dict, out_dir: str, progress_cb=None) -> dict:
     unique_srcs = list(dict.fromkeys(s["src"] for s in segments))
     metas = {p: ffprobe_meta(p) for p in unique_srcs}
     bgm, title = validate_edit_extras(options)
+    fade = validate_edit_transition(options)
     notice = ""
     if mode in ("fast", "auto"):
-        wants_reencode = bool(bgm or title)
+        wants_reencode = bool(bgm or title or (fade > 0 and len(segments) >= 2))
         if _segments_uniform(segments, metas) and not wants_reencode:
             mode = "fast"
         else:
             mode = "precise"
-            if wants_reencode:
+            if fade > 0 and len(segments) >= 2:
+                notice = "转场需要重编码，已改用精确模式"
+            elif wants_reencode:
                 notice = "BGM/文字标题需要重编码，已改用精确模式"
             else:
                 notice = "素材编码参数不一致，已自动改用精确模式（重编码）"
@@ -1443,7 +1477,7 @@ def process_edit(options: dict, out_dir: str, progress_cb=None) -> dict:
             shutil.rmtree(work_dir, ignore_errors=True)
     else:
         argv = build_edit_args(ffmpeg, segments, metas, out_path,
-                               title=title, bgm=bgm)
+                               title=title, bgm=bgm, fade=fade)
         run_ffmpeg(
             argv,
             timeout=int((options or {}).get("timeout_sec") or 7200),

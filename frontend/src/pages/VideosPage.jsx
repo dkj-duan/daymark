@@ -150,6 +150,7 @@ export default function VideosPage() {
   const [editMode, setEditMode] = useState('auto'); // auto / fast / precise
   const [bgmCfg, setBgmCfg] = useState({ path: '', volume: 0.8, keep_original: true, fade_out: false });
   const [titleCfg, setTitleCfg] = useState({ text: '', start: 0, end: 0, size: 48, color: 'white' });
+  const [fadeDur, setFadeDur] = useState(0); // 转场时长（0=关闭，仅精确模式）
   const [crop, setCrop] = useState({ x: 0, y: 0, w: 0, h: 0 });
   const [cropRatio, setCropRatio] = useState('free');
   const [fmt, setFmt] = useState('mp4');
@@ -506,6 +507,7 @@ export default function VideosPage() {
       options.segments = usable.map(({ src, start, end }) => ({ src, start, end }));
       if (bgmCfg.path.trim()) options.bgm = { ...bgmCfg, path: bgmCfg.path.trim() };
       if (titleCfg.text.trim()) options.title = { ...titleCfg, text: titleCfg.text.trim() };
+      if (fadeDur > 0 && usable.length >= 2) options.transition = { fade: fadeDur };
     } else if (tool === 'crop') {
       const w = Math.round(crop.w);
       const h = Math.round(crop.h);
@@ -1095,6 +1097,15 @@ export default function VideosPage() {
               <div className="vid-tools-hint">
                 快速无损按关键帧对齐（秒级完成，边界可能差零点几秒）；精确重编码到帧级边界（慢）。
                 跨源素材参数不一致时，自动模式会改用精确并提示。
+              </div>
+            </div>
+            <div className="vid-tools-field">
+              <div className="vid-tools-field-label">
+                <span>转场（相邻段淡入淡出）</span><b>{fadeDur > 0 ? `${fadeDur.toFixed(1)}s` : '关闭'}</b>
+              </div>
+              <Slider min={0} max={2} step={0.1} value={fadeDur} onChange={setFadeDur} />
+              <div className="vid-tools-hint">
+                仅精确模式生效（开启后导出自动重编码）；相邻两段重叠转场，总时长相应缩短。
               </div>
             </div>
             <div className="vid-tools-field">
