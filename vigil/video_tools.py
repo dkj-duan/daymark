@@ -870,8 +870,52 @@ def run_ffmpeg(
         raise VideoToolsError(422, f"处理失败：{msg}")
 
 
+def _parse_ffmpeg_info(text: str, out: dict) -> None:
+    """解析 `ffmpeg -i` 的 stderr（纯函数便于测试）：时长/编码/分辨率/fps/音轨。"""
+    m = re.search(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)", text)
+    if m and out.get("duration") is None:
+        h, mi, s = m.groups()
+        out["duration"] = int(h) * 3600 + int(mi) * 60 + float(s)
+    for line in text.splitlines():
+        if " Video: " in line and out.get("width") is None:
+            out["video"] = re.split(r"[ (,]", line.split("Video:", 1)[1].strip(), 1)[0] or None
+            mres = re.search(r"(\d{2,5})x(\d{2,5})", line)
+            if mres:
+                out["width"], out["height"] = int(mres.group(1)), int(mres.group(2))
+            mfps = re.search(r"([\d.]+)\s*fps", line)
+            if mfps and out.get("fps") is None:
+                try:
+                    out["fps"] = float(mfps.group(1))
+                except ValueError:
+                    pass
+        elif " Audio: " in line and out.get("audio") is None:
+            out["audio"] = re.split(r"[ (,]", line.split("Audio:", 1)[1].strip(), 1)[0] or None
+
+
+def _ffmpeg_info_meta(src: str, out: dict) -> None:
+    """无 ffprobe 的兜底探测：imageio-ffmpeg 只带 ffmpeg 不带 ffprobe，
+    而 `ffmpeg -i` 的 stderr 里有同样的流信息。"""
+    ff = find_ffmpeg()
+    if not ff:
+        return
+    try:
+        r = subprocess.run(
+            [ff, "-hide_banner", "-i", src],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            **_child_kwargs(),
+        )
+    except Exception:
+        return
+    _parse_ffmpeg_info(r.stderr or "", out)
+
+
 def ffprobe_meta(src: str) -> dict:
-    """时长/分辨率/编码/音轨/帧率/体积；无 ffprobe 时仍返回 size。"""
+    """时长/分辨率/编码/音轨/帧率/体积。ffprobe 缺失或失败时用 ffmpeg -i 兜底，
+    否则 imageio-ffmpeg 这类只带 ffmpeg 的安装方式会让"有没有音轨"永远测不准。"""
     out = {
         "duration": None, "width": None, "height": None,
         "video": None, "audio": None, "size": 0, "fps": None,
@@ -882,6 +926,7 @@ def ffprobe_meta(src: str) -> dict:
         pass
     fp = find_ffprobe()
     if not fp:
+        _ffmpeg_info_meta(src, out)
         return out
     try:
         r = subprocess.run(
@@ -899,6 +944,7 @@ def ffprobe_meta(src: str) -> dict:
         import json
         data = json.loads(r.stdout or "{}")
     except Exception:
+        _ffmpeg_info_meta(src, out)
         return out
     try:
         if (data.get("format") or {}).get("duration"):

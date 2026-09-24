@@ -619,5 +619,66 @@ class RunInstallMirrorTest(unittest.TestCase):
             _sh.rmtree(data_dir, ignore_errors=True)
 
 
+class FfmpegInfoParseTest(unittest.TestCase):
+    """无 ffprobe 的兜底：解析 `ffmpeg -i` 的 stderr（纯函数）。"""
+
+    def test_parse_video_with_audio(self):
+        text = (
+            "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'x.mp4':\n"
+            "  Duration: 00:00:09.62, start: 0.000000, bitrate: 10410 kb/s\n"
+            "    Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661),"
+            " yuv420p(tv, bt709), 1920x1080 [SAR 1:1 DAR 16:9], 30.11 fps (default)\n"
+            "    Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D),"
+            " 48000 Hz, stereo, fltp, 131 kb/s (default)\n"
+        )
+        out = {"duration": None, "width": None, "height": None,
+               "video": None, "audio": None, "size": 0, "fps": None}
+        vt._parse_ffmpeg_info(text, out)
+        self.assertAlmostEqual(out["duration"], 9.62)
+        self.assertEqual(out["width"], 1920)
+        self.assertEqual(out["height"], 1080)
+        self.assertEqual(out["video"], "h264")
+        self.assertEqual(out["audio"], "aac")
+        self.assertAlmostEqual(out["fps"], 30.11)
+
+    def test_parse_video_without_audio(self):
+        text = (
+            "  Duration: 00:00:05.00, start: 0.000000\n"
+            "    Stream #0:0(und): Video: h264 (avc1), yuv420p, 640x360, 24 fps\n"
+        )
+        out = {"duration": None, "width": None, "height": None,
+               "video": None, "audio": None, "size": 0, "fps": None}
+        vt._parse_ffmpeg_info(text, out)
+        self.assertIsNone(out["audio"])
+        self.assertAlmostEqual(out["duration"], 5.0)
+        self.assertEqual(out["width"], 640)
+
+
+@unittest.skipUnless(vt.ffmpeg_available(), "需要本机 FFmpeg")
+class FfprobeFallbackTest(unittest.TestCase):
+    """ffprobe 缺失（imageio-ffmpeg 只带 ffmpeg）时，音轨判定不能误报。"""
+
+    def test_audio_detected_without_ffprobe(self):
+        import shutil
+        import subprocess
+        tmp = tempfile.mkdtemp()
+        src = os.path.join(tmp, "with-audio.mp4")
+        ff = vt.require_ffmpeg()
+        subprocess.run(
+            [ff, "-f", "lavfi", "-i", "color=c=black:s=64x64:d=1",
+             "-f", "lavfi", "-i", "sine=frequency=440:d=1",
+             "-shortest", "-y", src],
+            capture_output=True, timeout=30)
+        try:
+            with patch.object(vt, "find_ffprobe", return_value=""):
+                meta = vt.ffprobe_meta(src)
+            self.assertTrue(meta["audio"], "无 ffprobe 时应从 ffmpeg -i 解析出音轨")
+            self.assertTrue(meta["duration"] and meta["duration"] > 0)
+            self.assertEqual(meta["width"], 64)
+            self.assertEqual(meta["audio"], "aac")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
