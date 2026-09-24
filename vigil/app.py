@@ -455,8 +455,8 @@ class Handler(BaseHTTPRequestHandler):
         # 本地视频预览：按绝对路径流式返回（含 Range，WebView2 拖进度条需要）
         if path == "/api/videos/file" and method == "GET":
             return self._video_file(query)
-        # 对比差异热区图（compare.diff_images 落盘缓存）
-        m = re.match(r"^/api/compare/file/([0-9a-f]{16})/(diff)\.png$", path)
+        # 对比差异图 / PDF 页渲染图（compare 落盘缓存）
+        m = re.match(r"^/api/compare/file/([0-9a-f]{16})/(\w+)\.png$", path)
         if m and method == "GET":
             return self._compare_file(m.group(1), m.group(2))
         # 拖放导入：WebView2 不暴露 file.path，整文件流到系统临时目录（不污染 videos/）
@@ -721,6 +721,26 @@ class Handler(BaseHTTPRequestHandler):
         ".webp": "image/webp",
         ".gif": "image/gif",
         ".bmp": "image/bmp",
+        # 音频（剪辑 BGM 预览）
+        ".mp3": "audio/mpeg",
+        ".m4a": "audio/mp4",
+        ".wav": "audio/wav",
+        ".aac": "audio/aac",
+        ".flac": "audio/flac",
+        ".opus": "audio/ogg",
+        ".ogg": "audio/ogg",
+        ".wma": "audio/x-ms-wma",
+        # 文档（对比页预览：docx-preview 直接取 URL 渲染）
+        ".pdf": "application/pdf",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".txt": "text/plain; charset=utf-8",
+        ".md": "text/plain; charset=utf-8",
+        ".csv": "text/plain; charset=utf-8",
+        ".log": "text/plain; charset=utf-8",
+        ".json": "application/json",
+        ".xml": "text/xml; charset=utf-8",
     }
 
     def _video_file(self, query: dict):

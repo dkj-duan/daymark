@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Input } from 'antd';
 import {
   FileTextOutlined, PictureOutlined, SwapOutlined, ArrowUpOutlined, ArrowDownOutlined,
@@ -23,7 +23,7 @@ function Tx({ text, segs }) {
 /* 相同行块：超过 8 行默认折叠（保留首 3 尾 1） */
 function EqualBlock({ left, right }) {
   const [open, setOpen] = useState(false);
-  const rows = left;  // equal 块左右行数一致
+  const rows = left;
   const collapsible = rows.length > 8;
   const hidden = collapsible && !open ? rows.length - 4 : 0;
   const shown = collapsible && !open
@@ -97,12 +97,11 @@ function TextResult({ result }) {
   };
 
   return (
-    <section className="cmp-result">
-      <div className="cmp-result-head">
-        <span className="cmp-result-title">对比结果</span>
-        <span className={`chip add`}>+{result.stats.added} 新增</span>
-        <span className={`chip del`}>−{result.stats.removed} 删除</span>
-        <span className={`chip mod`}>~{result.stats.changed} 修改</span>
+    <>
+      <div className="cmp-bar">
+        <span className="chip add">+{result.stats.added} 新增</span>
+        <span className="chip del">−{result.stats.removed} 删除</span>
+        <span className="chip mod">~{result.stats.changed} 修改</span>
         {result.same && <span className="chip ok">两份内容完全相同</span>}
         <div className="spacer" />
         <span className="cmp-nav-num">
@@ -132,15 +131,226 @@ function TextResult({ result }) {
           );
         })}
       </div>
-    </section>
+    </>
+  );
+}
+
+/* ---------- xlsx 网格对比 ---------- */
+function GridResult({ result }) {
+  const [sheetIdx, setSheetIdx] = useState(0);
+  const sheet = result.sheets[sheetIdx];
+  const cols = Math.max(sheet.cols, 1);
+  const letters = Array.from({ length: cols }, (_, i) => {
+    let s = '';
+    let n = i + 1;
+    while (n) {
+      n -= 1;
+      s = String.fromCharCode(65 + (n % 26)) + s;
+      n = Math.floor(n / 26);
+    }
+    return s;
+  });
+  const template = `44px repeat(${cols}, minmax(64px, 1fr)) 16px 44px repeat(${cols}, minmax(64px, 1fr))`;
+
+  const cell = (v, cls, j, row) => (
+    <div key={`${row.t}-${row.nl ?? 'x'}-${row.nr ?? 'y'}-${j}`}
+      className={`cmp-xcell ${cls}`} title={v ?? ''}>
+      {v ?? ''}
+    </div>
+  );
+
+  return (
+    <>
+      <div className="cmp-bar">
+        <span className="chip add">+{result.stats.added} 行新增</span>
+        <span className="chip del">−{result.stats.removed} 行删除</span>
+        <span className="chip mod">~{result.stats.changed} 行修改</span>
+        {result.same && <span className="chip ok">两份内容完全相同</span>}
+        <div className="spacer" />
+        {result.sheets.map((s, i) => (
+          <button key={s.name} type="button"
+            className={`chip btn${i === sheetIdx ? ' on' : ''}`}
+            onClick={() => setSheetIdx(i)}>
+            {s.name}
+          </button>
+        ))}
+      </div>
+      <div className="cmp-result-body">
+        <div className="cmp-xgrid" style={{ gridTemplateColumns: template }}>
+          <div className="cmp-xhead corner">行</div>
+          {letters.map((l, i) => <div key={`ha${i}`} className="cmp-xhead">{l}</div>)}
+          <div className="cmp-xgut-head" />
+          <div className="cmp-xhead corner">行</div>
+          {letters.map((l, i) => <div key={`hb${i}`} className="cmp-xhead">{l}</div>)}
+          {sheet.rows.map((row, ri) => {
+            const w = Math.max(cols, (row.l || row.r || []).length);
+            const cl = row.l || [];
+            const cr = row.r || [];
+            const d = row.d || [];
+            const side = (arr, isLeft, k) => {
+              if (row.t === 'del' && isLeft) return cell(arr[k], 'x-del', k, row);
+              if (row.t === 'add' && !isLeft) return cell(arr[k], 'x-add', k, row);
+              if (row.t === 'mod' && arr) {
+                return cell(arr[k], d[k] ? 'x-mod' : '', k, row);
+              }
+              return cell('', 'x-void', k, row);
+            };
+            return (
+              <React.Fragment key={ri}>
+                <div className={`cmp-xnum ${row.t}`}>{row.nl ?? ''}</div>
+                {Array.from({ length: cols }, (_, k) => side(cl, true, k))}
+                <div className="cmp-xgut" />
+                <div className={`cmp-xnum ${row.t}`}>{row.nr ?? ''}</div>
+                {Array.from({ length: cols }, (_, k) => side(cr, false, k))}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* ---------- docx 预览对比（docx-preview 渲染原文 + 块级描色） ---------- */
+function DocxResult({ result, pathA, pathB }) {
+  const { message } = AntApp.useApp();
+  const [view, setView] = useState('preview');
+  const [overlayDone, setOverlayDone] = useState(null);
+  const leftRef = useRef(null);
+  const rightRef = useRef(null);
+  const syncing = useRef(false);
+
+  useEffect(() => {
+    if (view !== 'preview') return undefined;
+    let alive = true;
+    (async () => {
+      try {
+        const { renderAsync } = await import('docx-preview');
+        const le = leftRef.current;
+        const re = rightRef.current;
+        if (!le || !re) return;
+        le.innerHTML = '';
+        re.innerHTML = '';
+        await renderAsync(fileUrl(pathA), le);
+        await renderAsync(fileUrl(pathB), re);
+        if (!alive) return;
+        const apply = (el, items) => {
+          const sec = el.querySelector('.docx-wrapper > section')
+            || el.querySelector('section') || el;
+          const blocks = [...sec.children].filter(
+            (n) => n.tagName === 'P' || n.tagName === 'TABLE');
+          if (blocks.length !== items.length) return false; // 结构对不上就不描色
+          blocks.forEach((node, i) => {
+            const st = items[i].status;
+            if (st === 'mod') node.classList.add('cmp-docx-mod');
+            if (st === 'del') node.classList.add('cmp-docx-del');
+            if (st === 'add') node.classList.add('cmp-docx-add');
+          });
+          return true;
+        };
+        const a = apply(le, result.left);
+        const b = apply(re, result.right);
+        setOverlayDone(a && b);
+      } catch (e) {
+        message.error(`文档预览渲染失败：${e.message || e}`);
+      }
+    })();
+    return () => { alive = false; };
+  }, [view, pathA, pathB, result, message]);
+
+  const syncScroll = (from, to) => () => {
+    if (syncing.current) return;
+    syncing.current = true;
+    to.scrollTop = from.scrollTop;
+    requestAnimationFrame(() => { syncing.current = false; });
+  };
+
+  return (
+    <>
+      <div className="cmp-bar">
+        <span className="chip add">+{result.stats.added} 新增</span>
+        <span className="chip del">−{result.stats.removed} 删除</span>
+        <span className="chip mod">~{result.stats.changed} 修改</span>
+        {result.same && <span className="chip ok">两份内容完全相同</span>}
+        <div className="spacer" />
+        {overlayDone === false && (
+          <span className="chip">文档结构特殊，改动描色不可用（预览仍可查看）</span>
+        )}
+        <button type="button" className={`chip btn${view === 'preview' ? ' on' : ''}`}
+          onClick={() => setView('preview')}>原文预览</button>
+        <button type="button" className={`chip btn${view === 'lines' ? ' on' : ''}`}
+          onClick={() => setView('lines')}>逐行对比</button>
+      </div>
+      {view === 'preview' ? (
+        <div className="cmp-docx-panes">
+          <div className="cmp-docx-pane" ref={leftRef}
+            onScroll={syncScroll(leftRef.current, rightRef.current)} />
+          <div className="cmp-docx-pane" ref={rightRef}
+            onScroll={syncScroll(rightRef.current, leftRef.current)} />
+        </div>
+      ) : (
+        <div className="cmp-result-body">
+          <TextResult result={result.text} />
+        </div>
+      )}
+    </>
+  );
+}
+
+/* ---------- pdf：逐页预览 + 逐行文本 ---------- */
+function PdfResult({ result }) {
+  const [view, setView] = useState('pages');
+  const changedPages = result.pages.filter((p) => !p.same).length;
+
+  return (
+    <>
+      <div className="cmp-bar">
+        <span className="chip">{result.pages.length} 页</span>
+        <span className={`chip ${changedPages ? 'mod' : 'ok'}`}>
+          {changedPages ? `${changedPages} 页有差异` : '全部页面一致'}
+        </span>
+        <div className="spacer" />
+        <button type="button" className={`chip btn${view === 'pages' ? ' on' : ''}`}
+          onClick={() => setView('pages')}>页面预览</button>
+        <button type="button" className={`chip btn${view === 'lines' ? ' on' : ''}`}
+          onClick={() => setView('lines')}>逐行对比</button>
+      </div>
+      <div className="cmp-result-body">
+        {view === 'pages' ? (
+          <div className="cmp-pdf-pages">
+            {result.pages.map((p) => (
+              <div key={p.n} className="cmp-pdf-row">
+                <div className="cmp-pdf-tag">
+                  <span className={`chip ${p.same ? 'ok' : 'mod'}`}>
+                    第 {p.n} 页{p.same ? '' : ' · 有差异'}
+                  </span>
+                </div>
+                <div className="cmp-pdf-imgs">
+                  <figure>
+                    {p.a ? <img src={p.a} alt={`A 第${p.n}页`} /> : <span className="cmp-void">此页不存在</span>}
+                    <figcaption>A</figcaption>
+                  </figure>
+                  <figure>
+                    {p.b ? <img src={p.b} alt={`B 第${p.n}页`} /> : <span className="cmp-void">此页不存在</span>}
+                    <figcaption>B</figcaption>
+                  </figure>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <TextResult result={result.text} />
+        )}
+      </div>
+    </>
   );
 }
 
 /* ---------- 图片对比 ---------- */
 function ImageResult({ result }) {
   const [view, setView] = useState('side');
-  const [blend, setBlend] = useState(50);   // 滑动对比：左右分界位置
-  const [fade, setFade] = useState(50);     // 淡化对比：A 图叠加不透明度
+  const [blend, setBlend] = useState(50);
+  const [fade, setFade] = useState(50);
   const canDiff = result.same_size && result.diff_url;
   const VIEWS = [
     ['blend', '滑动对比'], ['fade', '淡化对比'],
@@ -149,15 +359,10 @@ function ImageResult({ result }) {
 
   return (
     <section className="cmp-result">
-      <div className="cmp-result-head">
-        <span className="cmp-result-title">对比结果</span>
+      <div className="cmp-bar">
         {result.identical ? <span className="chip ok">两张图完全相同</span> : null}
-        <span className="chip">
-          A：{result.size_a[0]}×{result.size_a[1]}
-        </span>
-        <span className="chip">
-          B：{result.size_b[0]}×{result.size_b[1]}
-        </span>
+        <span className="chip">A：{result.size_a[0]}×{result.size_a[1]}</span>
+        <span className="chip">B：{result.size_b[0]}×{result.size_b[1]}</span>
         {result.changed_ratio != null && (
           <span className={`chip ${result.changed_ratio > 0 ? 'mod' : 'ok'}`}>
             差异像素 {(result.changed_ratio * 100).toFixed(2)}%
@@ -167,53 +372,46 @@ function ImageResult({ result }) {
         {canDiff && VIEWS.map(([v, label]) => (
           <button key={v} type="button"
             className={`chip btn${view === v ? ' on' : ''}`}
-            onClick={() => setView(v)}>
-            {label}
-          </button>
+            onClick={() => setView(v)}>{label}</button>
         ))}
       </div>
-      {!result.same_size && (
-        <div className="cmp-warn">
-          两张图片尺寸不同，无法逐像素对比，仅支持并排查看。
-        </div>
-      )}
-      {view === 'side' && (
-        <div className="cmp-img-side">
-          <figure><img src={fileUrl(result.left.path)} alt="A" /><figcaption>A</figcaption></figure>
-          <figure><img src={fileUrl(result.right.path)} alt="B" /><figcaption>B</figcaption></figure>
-        </div>
-      )}
-      {view === 'diff' && canDiff && (
-        <div className="cmp-img-one">
-          <img src={result.diff_url} alt="差异热区" />
-        </div>
-      )}
-      {view === 'blend' && canDiff && (
-        <div className="cmp-blend">
-          <div className="cmp-blend-view">
-            <img src={fileUrl(result.right.path)} alt="B" />
-            <img src={fileUrl(result.left.path)} alt="A"
-              style={{ clipPath: `inset(0 ${100 - blend}% 0 0)` }} />
-            <div className="cmp-blend-line" style={{ left: `${blend}%` }} />
+      <div className="cmp-result-body">
+        {!result.same_size && (
+          <div className="cmp-warn">两张图片尺寸不同，无法逐像素对比，仅支持并排查看。</div>
+        )}
+        {view === 'side' && (
+          <div className="cmp-img-side">
+            <figure><img src={fileUrl(result.left.path)} alt="A" /><figcaption>A</figcaption></figure>
+            <figure><img src={fileUrl(result.right.path)} alt="B" /><figcaption>B</figcaption></figure>
           </div>
-          <input type="range" min={0} max={100} value={blend}
-            onChange={(e) => setBlend(Number(e.target.value))} />
-        </div>
-      )}
-      {view === 'fade' && canDiff && (
-        <div className="cmp-blend">
-          <div className="cmp-blend-view">
-            <img src={fileUrl(result.right.path)} alt="B" />
-            <img src={fileUrl(result.left.path)} alt="A"
-              style={{ opacity: fade / 100 }} />
+        )}
+        {view === 'diff' && canDiff && (
+          <div className="cmp-img-one"><img src={result.diff_url} alt="差异热区" /></div>
+        )}
+        {view === 'blend' && canDiff && (
+          <div className="cmp-blend">
+            <div className="cmp-blend-view">
+              <img src={fileUrl(result.right.path)} alt="B" />
+              <img src={fileUrl(result.left.path)} alt="A"
+                style={{ clipPath: `inset(0 ${100 - blend}% 0 0)` }} />
+              <div className="cmp-blend-line" style={{ left: `${blend}%` }} />
+            </div>
+            <input type="range" min={0} max={100} value={blend}
+              onChange={(e) => setBlend(Number(e.target.value))} />
           </div>
-          <input type="range" min={0} max={100} value={fade}
-            onChange={(e) => setFade(Number(e.target.value))} />
-          <div className="cmp-hint">
-            拖动滑块调整 A 图（原图）叠加不透明度：0% 只看 B（新图），100% 只看 A（原图）。
+        )}
+        {view === 'fade' && canDiff && (
+          <div className="cmp-blend">
+            <div className="cmp-blend-view">
+              <img src={fileUrl(result.right.path)} alt="B" />
+              <img src={fileUrl(result.left.path)} alt="A" style={{ opacity: fade / 100 }} />
+            </div>
+            <input type="range" min={0} max={100} value={fade}
+              onChange={(e) => setFade(Number(e.target.value))} />
+            <div className="cmp-hint">拖动滑块调整 A 图（原图）叠加不透明度。</div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </section>
   );
 }
@@ -258,21 +456,12 @@ export default function ComparePage() {
     if (!p) return;
     const patch = { path: p, name: baseName(p) };
     (side === 'A' ? setSrcA : setSrcB)((prev) => ({
-      ...prev, ...patch,
-      text: mode === 'text' ? '' : prev.text,
+      ...prev, ...patch, text: mode === 'text' ? '' : prev.text,
     }));
   };
 
-  const swap = () => {
-    setSrcA(srcB);
-    setSrcB(srcA);
-  };
-
-  const clearSide = (side) => {
-    const empty = { text: '', path: '', name: '' };
-    (side === 'A' ? setSrcA : setSrcB)(empty);
-  };
-
+  const swap = () => { setSrcA(srcB); setSrcB(srcA); };
+  const clearSide = (side) => (side === 'A' ? setSrcA : setSrcB)({ text: '', path: '', name: '' });
   const clearAll = () => {
     setSrcA({ text: '', path: '', name: '' });
     setSrcB({ text: '', path: '', name: '' });
@@ -295,9 +484,7 @@ export default function ComparePage() {
         setImgResult(null);
         if (d.same) message.success('两份内容完全相同');
       } catch (e) {
-        if (/pymupdf/i.test(e.message || '')) {
-          setPdfMissing(true);
-        }
+        if (/pymupdf/i.test(e.message || '')) setPdfMissing(true);
         message.error(e.message);
       } finally {
         setLoading(false);
@@ -317,6 +504,16 @@ export default function ComparePage() {
         setLoading(false);
       }
     }
+  };
+
+  const renderTextKind = () => {
+    if (!textResult) return null;
+    if (textResult.type === 'grid') return <GridResult result={textResult} />;
+    if (textResult.type === 'docx') {
+      return <DocxResult result={textResult} pathA={srcA.path} pathB={srcB.path} />;
+    }
+    if (textResult.type === 'pdf') return <PdfResult result={textResult} />;
+    return <TextResult result={textResult} />;
   };
 
   const srcCard = (side, src, setSrc) => (
@@ -346,7 +543,7 @@ export default function ComparePage() {
           onChange={(e) => setSrc((prev) => ({ ...prev, text: e.target.value }))}
           variant="borderless"
           className="cmp-textarea"
-          rows={9}
+          rows={8}
         />
       ) : (
         <div className={`cmp-img-slot${src.path ? ' has' : ''}`}
@@ -398,16 +595,15 @@ export default function ComparePage() {
 
       {pdfMissing && (
         <div className="cmp-pdf-install">
-          <span>
-            对比 PDF 需要安装 PyMuPDF 组件（约 20MB，走国内镜像，无需任何代理）。
-          </span>
+          <span>对比 PDF 需要安装 PyMuPDF 组件（约 20MB，走国内镜像，无需任何代理）。</span>
           <Button type="primary" size="small" loading={installingPdf}
             onClick={() => installPdf(true)}>
             一键安装 PDF 支持
           </Button>
         </div>
       )}
-      {textResult && <TextResult result={textResult} />}
+
+      {textResult && renderTextKind()}
       {imgResult && <ImageResult result={imgResult} />}
     </div>
   );

@@ -209,25 +209,89 @@ def extract_pptx_text(path: str) -> str:
         raise CompareError(400, f"无法解析 pptx（不是有效文件）：{e}") from e
 
 
-def _xlsx_cells_stdlib(path: str) -> list[tuple[str, list[list[str]]]]:
-    """标准库解析 xlsx：sharedStrings + 每个 sheet 的行列。"""
-    import html
+def extract_xlsx_text(path: str) -> str:
+    """xlsx → 行文本（标准库 diff 通道）：每表 `══ 表名 ══` + `值 | 值` 行。"""
+    lines: list[str] = []
+    try:
+        for name, rows in _xlsx_sheets(path):
+            lines.append(f"══ {name} ══")
+            lines.extend(" | ".join(cells) for _, cells in rows)
+    except (zipfile.BadZipFile, ET.ParseError) as e:
+        raise CompareError(400, f"无法解析 xlsx（损坏或加密）：{e}") from e
+    if not lines:
+        raise CompareError(400, "xlsx 中没有工作表")
+    return "\n".join(lines)
+
+
+def _xlsx_sheets(path: str) -> list[tuple[str, list[tuple[int, list[str]]]]]:
+    """每个工作表 → (表名, [(原始行号, [单元格文本])])。保留真实行号，
+    跳过全空行；优先 openpyxl，未装/解析失败用标准库兜底（表名取自 workbook.xml）。"""
+    try:
+        import openpyxl
+    except ImportError:
+        openpyxl = None
+    if openpyxl is not None:
+        try:
+            wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+            out = []
+            for ws in wb.worksheets:
+                rows = []
+                for i, row in enumerate(ws.iter_rows(values_only=True), 1):
+                    cells = ["" if v is None else str(v) for v in row]
+                    while cells and cells[-1] == "":
+                        cells.pop()
+                    if any(c != "" for c in cells):
+                        rows.append((i, cells))
+                out.append((ws.title, rows))
+            wb.close()
+            return out
+        except Exception:
+            pass  # 损坏/加密等：落标准库兜底
     with zipfile.ZipFile(path) as zf:
+        names = zf.namelist()
         shared: list[str] = []
-        if "xl/sharedStrings.xml" in zf.namelist():
+        if "xl/sharedStrings.xml" in names:
             root = _xml(_zip_read(zf, "xl/sharedStrings.xml"))
             for si in root:
                 shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
-        sheet_names = sorted(
-            (n for n in zf.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)),
-            key=lambda n: int(re.search(r"(\d+)", n).group(1)))
-        sheets = []
-        for name in sheet_names:
+        # 工作表显示名在 workbook.xml，实际内容按 rels 映射到 worksheets/sheetN.xml
+        rels: dict[str, str] = {}
+        if "xl/_rels/workbook.xml.rels" in names:
+            rroot = _xml(_zip_read(zf, "xl/_rels/workbook.xml.rels"))
+            for rel in rroot:
+                target = (rel.get("Target") or "").lstrip("/")
+                if not target.startswith("xl/"):
+                    target = "xl/" + target
+                rels[rel.get("Id")] = target
+        wb_root = None
+        if "xl/workbook.xml" in names:
+            try:
+                wb_root = _xml(_zip_read(zf, "xl/workbook.xml"))
+            except ET.ParseError:
+                wb_root = None
+        sheet_files = []
+        if wb_root is not None:
+            for sh in wb_root.iter():
+                if sh.tag.endswith("}sheet"):
+                    rid = sh.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+                    target = rels.get(rid)
+                    if target and target in names:
+                        sheet_files.append((sh.get("name") or target, target))
+        if not sheet_files:  # 极简包：rels/workbook 缺失时按编号扫描
+            sheet_files = [(f"Sheet{i + 1}", n) for i, n in enumerate(sorted(
+                (n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)),
+                key=lambda n: int(re.search(r"(\d+)", n).group(1))))]
+        out = []
+        for display, name in sheet_files:
             root = _xml(_zip_read(zf, name))
-            grid: list[list[str]] = []
+            rows = []
             for row in root.iter():
                 if not row.tag.endswith("}row"):
                     continue
+                try:
+                    rnum = int(row.get("r") or 0)
+                except ValueError:
+                    rnum = 0
                 cells: dict[int, str] = {}
                 for c in row:
                     if not c.tag.endswith("}c"):
@@ -242,63 +306,199 @@ def _xlsx_cells_stdlib(path: str) -> list[tuple[str, list[list[str]]]]:
                     val = ""
                     v = c.find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}v")
                     if t == "s" and v is not None:
-                        idx = int(v.text or 0)
-                        val = shared[idx] if idx < len(shared) else ""
+                        sidx = int(v.text or 0)
+                        val = shared[sidx] if sidx < len(shared) else ""
                     elif t == "inlineStr":
-                        val = "".join(x.text or "" for x in c.iter()
-                                      if x.tag.endswith("}t"))
+                        val = "".join(x.text or "" for x in c.iter() if x.tag.endswith("}t"))
                     elif v is not None:
                         val = v.text or ""
-                    cells[col_idx] = html.unescape(val)
-                if cells:
-                    width = max(cells) + 1
-                    grid.append([cells.get(i, "") for i in range(width)])
-            sheets.append((name, grid))
-        return sheets
+                    cells[col_idx] = val
+                if not cells:
+                    continue
+                width = max(cells) + 1
+                vals = [cells.get(i, "") for i in range(width)]
+                while vals and vals[-1] == "":
+                    vals.pop()
+                if any(v != "" for v in vals):
+                    rows.append((rnum, vals))
+            out.append((display, rows))
+        return out
 
 
-def extract_xlsx_text(path: str) -> str:
-    """xlsx → 行文本：优先 openpyxl（值+公式标记），无则标准库兜底。
-    单元格行按 `值 | 值 | 值` 串联，进 diff 后即得"哪行哪格"变了。"""
-    lines: list[str] = []
+def col_letter(idx0: int) -> str:
+    """0 → A，1 → B …（表格列头用）。"""
+    s = ""
+    idx0 += 1
+    while idx0:
+        idx0, r = divmod(idx0 - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def diff_xlsx(left_path: str, right_path: str) -> dict:
+    """表格网格对比：按工作表名配对，行用内容签名 LCS 对齐；
+    对齐行逐格比较 → 变更列精确描色；整行增删单独标记。"""
+    ls = _xlsx_sheets(left_path)
+    rs = _xlsx_sheets(right_path)
+    lmap, rmap = dict(ls), dict(rs)
+    names = [n for n, _ in ls] + [n for n, _ in rs if n not in lmap]
+    sheets = []
+    stats = {"added": 0, "removed": 0, "changed": 0}
+
+    def emit_rows(rows_out, cols, L, R, i1, i2, j1, j2):
+        pairs = max(i2 - i1, j2 - j1)
+        for k in range(pairs):
+            a = L[i1 + k] if i1 + k < i2 else None
+            b = R[j1 + k] if j1 + k < j2 else None
+            if a and b:
+                if a[1] == b[1]:
+                    rows_out.append({"t": "eq", "nl": a[0], "nr": b[0], "l": a[1]})
+                else:
+                    w = max(len(a[1]), len(b[1]), 1)
+                    d = [(a[1][i] if i < len(a[1]) else "")
+                         != (b[1][i] if i < len(b[1]) else "") for i in range(w)]
+                    rows_out.append({"t": "mod", "nl": a[0], "nr": b[0],
+                                     "l": a[1], "r": b[1], "d": d})
+                    stats["changed"] += 1
+            elif a:
+                rows_out.append({"t": "del", "nl": a[0], "l": a[1]})
+                stats["removed"] += 1
+            else:
+                rows_out.append({"t": "add", "nr": b[0], "r": b[1]})
+                stats["added"] += 1
+        _ = cols
+
+    for name in names:
+        L = lmap.get(name) or []
+        R = rmap.get(name) or []
+        cols = max([len(c) for _, c in L + R] or [0])
+        rows_out: list[dict] = []
+        if not L or not R:
+            for rn, cells in (R if not L else L):
+                t = "add" if not L else "del"
+                item = {"t": t}
+                if t == "add":
+                    item.update({"nr": rn, "r": cells})
+                else:
+                    item.update({"nl": rn, "l": cells})
+                rows_out.append(item)
+                if t == "add":
+                    stats["added"] += 1
+                else:
+                    stats["removed"] += 1
+        else:
+            sm = difflib.SequenceMatcher(
+                None, [tuple(c) for _, c in L], [tuple(c) for _, c in R],
+                autojunk=False)
+            for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                emit_rows(rows_out, cols, L, R, i1, i2, j1, j2)
+        sheets.append({"name": name, "cols": cols, "rows": rows_out})
+    same = not (stats["added"] or stats["removed"] or stats["changed"])
+    return {"type": "grid", "sheets": sheets, "stats": stats, "same": same}
+
+
+def docx_blocks(path: str) -> list[tuple[str, str]]:
+    """docx 正文块序列（与渲染顺序一致）：(kind, text)，kind: p / table。"""
     try:
-        import openpyxl  # noqa: F401
-        has_openpyxl = True
-    except ImportError:
-        has_openpyxl = False
+        with zipfile.ZipFile(path) as zf:
+            root = _xml(_zip_read(zf, "word/document.xml"))
+    except (zipfile.BadZipFile, KeyError) as e:
+        raise CompareError(400, f"无法解析 docx（文件损坏或不是有效 Word 文档）：{e}") from e
+    body = root.find(f"{_W_NS}body")
+    if body is None:
+        raise CompareError(400, "docx 缺少正文（document.xml 无 body）")
+    blocks: list[tuple[str, str]] = []
 
-    if has_openpyxl:
-        try:
-            import openpyxl
-            wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
-            for ws in wb.worksheets:
-                lines.append(f"══ 工作表：{ws.title} ══")
-                for row in ws.iter_rows(values_only=True):
-                    if any(v is not None and str(v) != "" for v in row):
-                        lines.append(" | ".join("" if v is None else str(v) for v in row))
-            wb.close()
-            if lines:
-                return "\n".join(lines)
-        except Exception:
-            lines = []  # openpyxl 失败（损坏/加密）→ 落到标准库兜底
+    def para_text(p) -> str:
+        return "".join(t.text or "" for t in p.iter(f"{_W_NS}t"))
 
+    def walk(el):
+        for child in el:
+            tag = child.tag
+            if tag == f"{_W_NS}p":
+                blocks.append(("p", para_text(child)))
+            elif tag == f"{_W_NS}tbl":
+                rows = []
+                for tr in child.iter(f"{_W_NS}tr"):
+                    cells = []
+                    for tc in tr.findall(f"{_W_NS}tc"):
+                        cells.append(" ".join(
+                            para_text(p) for p in tc.iter(f"{_W_NS}p")).strip())
+                    rows.append("| " + " | ".join(cells) + " |")
+                blocks.append(("table", "\n".join(rows)))
+            else:
+                walk(child)
+
+    walk(body)
+    return blocks
+
+
+def diff_docx(left_path: str, right_path: str) -> dict:
+    """docx 块级对齐：给前端文档预览做改动描色（same/mod/del/add）。"""
+    lb = docx_blocks(left_path)
+    rb = docx_blocks(right_path)
+    sm = difflib.SequenceMatcher(None, [t for _, t in lb], [t for _, t in rb],
+                                 autojunk=False)
+    left_items = [{"status": "same", "text": t} for _, t in lb]
+    right_items = [{"status": "same", "text": t} for _, t in rb]
+    stats = {"added": 0, "removed": 0, "changed": 0}
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        pairs = max(i2 - i1, j2 - j1)
+        for k in range(pairs):
+            a = i1 + k < i2
+            b = j1 + k < j2
+            if a and b:
+                left_items[i1 + k]["status"] = "mod"
+                right_items[j1 + k]["status"] = "mod"
+                stats["changed"] += 1
+            elif a:
+                left_items[i1 + k]["status"] = "del"
+                stats["removed"] += 1
+            else:
+                right_items[j1 + k]["status"] = "add"
+                stats["added"] += 1
+    same = not (stats["added"] or stats["removed"] or stats["changed"])
+    return {"left": left_items, "right": right_items, "stats": stats, "same": same}
+
+
+def pdf_pages_preview(left_path: str, right_path: str, base_dir: str) -> dict:
+    """PDF 逐页渲染成位图（预览用），并给出每页文本是否一致。"""
+    fitz_mod = _pdf_module()
+    key = cache_key(left_path, right_path)
+    out_dir = os.path.join(base_dir, key)
+    os.makedirs(out_dir, exist_ok=True)
     try:
-        sheets = _xlsx_cells_stdlib(path)
-    except (zipfile.BadZipFile, ET.ParseError) as e:
-        raise CompareError(400, f"无法解析 xlsx（损坏或加密）：{e}") from e
-    if not sheets:
-        raise CompareError(400, "xlsx 中没有工作表")
-    for name, grid in sheets:
-        lines.append(f"══ {name} ══")
-        for row in grid:
-            if any(c != "" for c in row):
-                lines.append(" | ".join(row))
-    return "\n".join(lines)
+        dl = fitz_mod.open(left_path)
+        dr = fitz_mod.open(right_path)
+    except Exception as e:
+        raise CompareError(400, f"无法打开 PDF：{e}") from e
+    zoom = fitz_mod.Matrix(1.6, 1.6)
+    pages = []
+    for i in range(max(len(dl), len(dr))):
+        a_url = b_url = None
+        same = False
+        tl = dl[i].get_text() if i < len(dl) else None
+        tr = dr[i].get_text() if i < len(dr) else None
+        if i < len(dl):
+            dl[i].get_pixmap(matrix=zoom).save(
+                os.path.join(out_dir, f"p{i + 1}-a.png"))
+            a_url = f"/api/compare/file/{key}/p{i + 1}-a.png"
+        if i < len(dr):
+            dr[i].get_pixmap(matrix=zoom).save(
+                os.path.join(out_dir, f"p{i + 1}-b.png"))
+            b_url = f"/api/compare/file/{key}/p{i + 1}-b.png"
+        if tl is not None and tr is not None:
+            same = tl == tr
+        pages.append({"n": i + 1, "a": a_url, "b": b_url, "same": same})
+    dl.close()
+    dr.close()
+    return {"key": key, "pages": pages}
 
 
-def extract_pdf_text(path: str) -> str:
-    """pdf → 行文本：PyMuPDF 按页抽取（可选依赖，未装时明确引导）。"""
-    try:  # 新版包名 pymupdf；旧版/兼容别名 fitz
+def _pdf_module():
+    try:
         import pymupdf as fitz_mod
     except ImportError:
         try:
@@ -308,6 +508,12 @@ def extract_pdf_text(path: str) -> str:
                 400,
                 "对比 PDF 需要安装 PyMuPDF：pip install pymupdf"
                 "（装好后无需重启页面即可重试）") from e
+    return fitz_mod
+
+
+def extract_pdf_text(path: str) -> str:
+    """pdf → 行文本：PyMuPDF 按页抽取（可选依赖，未装时明确引导）。"""
+    fitz_mod = _pdf_module()
     try:
         doc = fitz_mod.open(path)
     except Exception as e:

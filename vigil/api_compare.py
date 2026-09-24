@@ -48,14 +48,45 @@ class CompareApiMixin:
         }
 
     def compare_text(self, match, query, body):
-        """文本/粘贴对比：两个源各自是 {text} 或 {path}。"""
+        """对比总入口：按双侧文件扩展名路由到 结构化/文档/纯文本 通道。
+        返回的 type 决定前端渲染器：text / grid / docx / pdf。"""
         body = body or {}
-        left = self._compare_content(body.get("left"))
-        right = self._compare_content(body.get("right"))
-        if not left.strip() and not right.strip():
+        left = body.get("left") or {}
+        right = body.get("right") or {}
+        lp = str(left.get("path") or "").strip().strip('"') if isinstance(left, dict) else ""
+        rp = str(right.get("path") or "").strip().strip('"') if isinstance(right, dict) else ""
+
+        if lp and rp:
+            la, ra = os.path.abspath(os.path.expanduser(lp)), os.path.abspath(os.path.expanduser(rp))
+            el, er = os.path.splitext(la)[1].lower(), os.path.splitext(ra)[1].lower()
+            try:
+                if el == er == ".xlsx":
+                    return 200, compare.diff_xlsx(la, ra)
+                if el == er == ".docx":
+                    res = compare.diff_docx(la, ra)
+                    res["type"] = "docx"
+                    res["text"] = compare.diff_text(
+                        compare.extract_docx_text(la), compare.extract_docx_text(ra))
+                    res["stats"] = res["text"]["stats"]
+                    res["same"] = res["text"]["same"]
+                    return 200, res
+                if el == er == ".pdf":
+                    res = compare.pdf_pages_preview(la, ra, self._compare_base_dir())
+                    res["type"] = "pdf"
+                    res["text"] = compare.diff_text(
+                        compare.extract_pdf_text(la), compare.extract_pdf_text(ra))
+                    res["stats"] = res["text"]["stats"]
+                    res["same"] = res["text"]["same"]
+                    return 200, res
+            except compare.CompareError as e:
+                raise ApiError(e.status, e.message) from e
+
+        lt = self._compare_content(left)
+        rt = self._compare_content(right)
+        if not lt.strip() and not rt.strip():
             raise ApiError(400, "两侧内容都为空")
         try:
-            return 200, compare.diff_text(left, right)
+            return 200, compare.diff_text(lt, rt)
         except compare.CompareError as e:
             raise ApiError(e.status, e.message) from e
 
