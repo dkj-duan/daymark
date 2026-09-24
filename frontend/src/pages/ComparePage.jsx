@@ -231,8 +231,17 @@ function DocxResult({ result, pathA, pathB }) {
         if (!le || !re) return;
         le.innerHTML = '';
         re.innerHTML = '';
-        await renderAsync(fileUrl(pathA), le);
-        await renderAsync(fileUrl(pathB), re);
+        // docx-preview 0.4 的 renderAsync 对字符串不做 fetch（当 base64 解析会报
+        // "is this a zip file"），必须先取成 ArrayBuffer 再交给它
+        const loadBuf = async (p) => {
+          const res = await fetch(fileUrl(p));
+          if (!res.ok) throw new Error(`取文件失败（HTTP ${res.status}）`);
+          return res.arrayBuffer();
+        };
+        const [bufA, bufB] = await Promise.all([loadBuf(pathA), loadBuf(pathB)]);
+        if (!alive) return;
+        await renderAsync(bufA, le);
+        await renderAsync(bufB, re);
         if (!alive) return;
         const apply = (el, items) => {
           const sec = el.querySelector('.docx-wrapper > section')
