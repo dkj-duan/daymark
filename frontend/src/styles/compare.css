@@ -1,4 +1,4 @@
-/* ---------- 对比页 ---------- */
+/* ---------- 对比页 · 全屏两态工作台 ---------- */
 /* 页面固定高度：全局滚动条消灭，只有内部区域滚动 */
 .app-content:has(.page-compare) { overflow: hidden; }
 .page-compare {
@@ -13,11 +13,20 @@
 }
 .page-compare .spacer { flex: 1; }
 
-/* ---------- 顶栏：模式切换 + 清空 ---------- */
+/* 轻量状态过渡（输入态 ⇄ 结果态） */
+@keyframes cmp-fade {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.cmp-topbar,
+.cmp-result { animation: cmp-fade 0.18s ease; }
+
+/* ---------- 输入态顶栏：模式切换 + 清空 ---------- */
 .cmp-topbar {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex: none;
 }
 .cmp-subtitle {
   font-size: 12px;
@@ -60,7 +69,7 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
 }
 
-/* ---------- 源卡片：A [swap] B，撑满剩余高度 ---------- */
+/* ---------- 输入态源卡片：A [swap] B，撑满剩余高度 ---------- */
 .cmp-sources {
   display: grid;
   grid-template-columns: 1fr 44px 1fr;
@@ -101,7 +110,8 @@
   background: rgba(128, 128, 128, 0.05);
   flex: none;
 }
-.cmp-tag {
+/* A/B 徽章：显式 side class（不再依赖 :last-child 推断） */
+.cmp-badge {
   font-weight: 700;
   font-size: 12px;
   width: 22px;
@@ -114,7 +124,7 @@
   background: var(--ant-color-primary, #2563eb);
   flex: none;
 }
-.cmp-card:last-child .cmp-tag { background: #16a34a; }
+.cmp-card.side-b .cmp-badge { background: #16a34a; }
 .cmp-name {
   font-size: 12px;
   opacity: 0.72;
@@ -136,6 +146,53 @@
   font-family: ui-monospace, Consolas, "Courier New", monospace !important;
 }
 
+/* 空态大号上传热区：显眼、可点、可拖 */
+.cmp-upload {
+  flex: 1;
+  min-height: 170px;
+  margin: 12px;
+  border: 2px dashed rgba(37, 99, 235, 0.35);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  color: inherit;
+  transition: border-color 0.15s, background 0.15s;
+}
+.cmp-upload:hover {
+  border-color: var(--ant-color-primary, #2563eb);
+  background: rgba(37, 99, 235, 0.05);
+}
+.cmp-upload .icon {
+  font-size: 40px;
+  color: var(--ant-color-primary, #2563eb);
+  opacity: 0.8;
+}
+.cmp-upload .t1 { font-size: 14px; font-weight: 600; }
+.cmp-upload .t2 { font-size: 12px; opacity: 0.55; }
+
+/* 已载入文件的紧凑面板 */
+.cmp-loaded {
+  flex: 1;
+  min-height: 140px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 20px;
+}
+.cmp-loaded .icon {
+  font-size: 36px;
+  color: var(--ant-color-primary, #2563eb);
+  opacity: 0.75;
+}
+.cmp-loaded .fn { font-size: 14px; font-weight: 600; word-break: break-all; }
+.cmp-loaded .sub { font-size: 12px; opacity: 0.6; margin-top: 5px; }
+
+/* 图片空态大热区 */
 .cmp-img-slot {
   flex: 1;
   min-height: 140px;
@@ -156,10 +213,26 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-size: 13px;
-  opacity: 0.45;
+  opacity: 0.55;
 }
+.cmp-drop-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 1px dashed rgba(128, 128, 128, 0.45);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  transition: border-color 0.15s, color 0.15s;
+}
+.cmp-card.drag .cmp-drop-icon {
+  border-color: var(--ant-color-primary, #2563eb);
+  color: var(--ant-color-primary, #2563eb);
+}
+.cmp-drop-sub { font-size: 12px; opacity: 0.75; }
 
 /* A/B 中间的圆形交换键 */
 .cmp-swap-wrap {
@@ -189,20 +262,46 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
 }
 
-/* ---------- 主操作行 ---------- */
+/* ---------- 输入态主操作行 ---------- */
 .cmp-actions {
   display: flex;
   justify-content: center;
+  align-items: center;
+  gap: 10px;
   padding: 2px 0;
+  flex: none;
 }
 
-/* ---------- 结果 ---------- */
+/* ---------- 结果态：容器与统一工具栏 ---------- */
 .cmp-result {
   display: flex;
   flex-direction: column;
   gap: 10px;
   flex: 1;
   min-height: 0;
+}
+.cmp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid rgba(128, 128, 128, 0.18);
+  border-radius: 12px;
+  background: rgba(128, 128, 128, 0.06);
+}
+/* docx/pdf 逐行模式的内嵌条：视觉降级，无返回/标题 */
+.cmp-toolbar.embedded {
+  padding: 6px 8px;
+  border-style: dashed;
+  background: transparent;
+}
+.cmp-back { flex: none; }
+.cmp-toolbar-title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .cmp-result-body {
   flex: 1;
@@ -212,24 +311,15 @@
   flex-direction: column;
   gap: 10px;
 }
-.cmp-result-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.cmp-result-title {
-  font-size: 14px;
-  font-weight: 600;
-  margin-right: 4px;
-}
 .cmp-nav-num {
   font-size: 12px;
   min-width: 44px;
   text-align: center;
   opacity: 0.75;
 }
-.chip {
+
+/* ---------- chips：统计组 + 可切换按钮组 ---------- */
+.cmp-chip {
   font-size: 12px;
   padding: 3px 10px;
   border-radius: 999px;
@@ -237,8 +327,9 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
 }
-.chip.btn {
+.cmp-chip.btn {
   cursor: pointer;
   border: none;
   font: inherit;
@@ -246,15 +337,18 @@
   color: inherit;
   transition: background 0.15s, color 0.15s;
 }
-.chip.btn.on {
+.cmp-chip.btn:hover { background: rgba(128, 128, 128, 0.2); }
+.cmp-chip.btn.on {
   background: var(--ant-color-primary, #2563eb);
   color: #fff;
   font-weight: 600;
 }
-.chip.add { background: rgba(22, 163, 74, 0.14); color: #15803d; }
-.chip.del { background: rgba(220, 38, 38, 0.13); color: #b91c1c; }
-.chip.mod { background: rgba(217, 119, 6, 0.15); color: #b45309; }
-.chip.ok  { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+.cmp-chip.btn.on:hover { background: var(--ant-color-primary, #2563eb); }
+.cmp-chip.add { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+.cmp-chip.del { background: rgba(220, 38, 38, 0.13); color: #b91c1c; }
+.cmp-chip.mod { background: rgba(217, 119, 6, 0.15); color: #b45309; }
+.cmp-chip.ok  { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+
 .cmp-warn {
   font-size: 13px;
   padding: 10px 14px;
@@ -272,24 +366,8 @@
   border-radius: 10px;
   background: rgba(37, 99, 235, 0.08);
   border: 1px dashed rgba(37, 99, 235, 0.4);
+  flex: none;
 }
-.cmp-reopen {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: rgba(22, 163, 74, 0.08);
-  border: 1px dashed rgba(22, 163, 74, 0.4);
-}
-
-/* 结果弹窗：内容充满弹窗体，内部各自滚动 */
-.cmp-modal .ant-modal-content {
-  display: flex;
-  flex-direction: column;
-}
-.cmp-modal .cmp-bar { flex: none; }
-.cmp-modal .cmp-result-body { flex: 1; min-height: 0; }
 
 /* ---------- 文本 diff 网格 ---------- */
 .cmp-grid {
@@ -319,7 +397,10 @@
   font-weight: 600;
   opacity: 0.85;
   border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+  white-space: nowrap;
 }
+.cmp-head.ha { grid-column: 1 / 3; }
+.cmp-head.hb { grid-column: 3 / 5; }
 .cmp-ln {
   text-align: right;
   padding: 0 8px;
