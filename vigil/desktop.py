@@ -93,13 +93,46 @@ def port_in_use(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def can_bind(port: int, host: str = "127.0.0.1") -> bool:
+    """能否在 host:port 上真正 bind。
+
+    比 connect 探测可靠：Windows 排除端口段（Hyper-V/WSL）connect 连不上，
+    但 bind 会抛 PermissionError [WinError 10013]；已被 listen 的端口则是 10048。
+    """
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        excl = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if excl is not None:
+            try:
+                s.setsockopt(socket.SOL_SOCKET, excl, 1)
+            except OSError:
+                pass
+        s.bind((host, int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
 def free_port(preferred: int = 0) -> int:
-    """优先复用上次使用的端口（重启后窗口 URL 不变），被占用则另挑。"""
-    if preferred and preferred > 0 and not port_in_use(preferred):
+    """优先复用上次使用的端口（重启后窗口 URL 不变），能真正 bind 才采用。"""
+    if preferred and preferred > 0 and can_bind(preferred):
         return preferred
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def _persist_port(port_file: str, port: int) -> None:
+    try:
+        with open(port_file, "w", encoding="utf-8") as f:
+            f.write(str(port))
+    except OSError:
+        pass
 
 
 # ---------- 托盘图标 ----------
@@ -1099,13 +1132,27 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     if not use_webview_gui:
         # ---------- 降级：无 GUI 依赖，等同 CLI ----------
         log.warning("未安装 pywebview，降级为浏览器模式。")
-        app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
         try:
+            app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
             server = app_mod.VigilServer((host, port), app)
         except OSError as e:
-            log.error("监听失败：%s", e)
-            cleanup()
-            return 1
+            new_port = free_port(0)
+            log.warning("绑定 %s:%s 失败（%s），改用端口 %s", host, port, e, new_port)
+            port = new_port
+            try:
+                with open(port_file, "w", encoding="utf-8") as f:
+                    f.write(str(port))
+            except OSError:
+                pass
+            url = f"http://{host}:{port}"
+            notifier.dashboard_url = url
+            try:
+                app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
+                server = app_mod.VigilServer((host, port), app)
+            except OSError as e2:
+                log.error("监听失败：%s", e2)
+                cleanup()
+                return 1
         app.api.hotkey_listeners = hotkey_listeners
         api_holder["api"] = app.api
         scheduler.start()
@@ -1125,6 +1172,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     server_holder = {}
 
     def serve():
+        nonlocal port, url
         app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
         app.api.hotkey_listeners = hotkey_listeners  # 设置保存后热重载
         api_holder["api"] = app.api
@@ -1150,8 +1198,34 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 threading.Timer(1.5, lambda: os._exit(0)).start()
 
         app.api.app_exit_callback = _exit_for_update
-        server_holder["s"] = app_mod.VigilServer((host, port), app)
-        server_holder["s"].serve_forever()
+        try:
+            server = app_mod.VigilServer((host, port), app)
+        except OSError as e:
+            # free_port 到 bind 之间端口被抢 / 排除段竞态：换端口重试一次
+            new_port = free_port(0)
+            log.warning("绑定 %s:%s 失败（%s），改用端口 %s", host, port, e, new_port)
+            port = new_port
+            url = f"http://{host}:{port}"
+            try:
+                with open(port_file, "w", encoding="utf-8") as f:
+                    f.write(str(port))
+            except OSError:
+                pass
+            notifier.dashboard_url = url
+            app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
+            app.api.hotkey_listeners = hotkey_listeners
+            api_holder["api"] = app.api
+            app.api.restart_callback = _do_restart
+            app.api.app_exit_callback = _exit_for_update
+            server = app_mod.VigilServer((host, port), app)
+            w = win_holder.get("win")
+            if w is not None:
+                try:
+                    w.load_url(url)
+                except Exception:
+                    log.exception("切换端口后刷新窗口失败，请手动打开 %s", url)
+        server_holder["s"] = server
+        server.serve_forever()
 
     scheduler.start()
     threading.Thread(target=serve, name="vigil-http", daemon=True).start()
