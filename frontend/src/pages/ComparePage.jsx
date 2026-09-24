@@ -138,8 +138,13 @@ function TextResult({ result }) {
 /* ---------- 图片对比 ---------- */
 function ImageResult({ result }) {
   const [view, setView] = useState('side');
-  const [blend, setBlend] = useState(50);
+  const [blend, setBlend] = useState(50);   // 滑动对比：左右分界位置
+  const [fade, setFade] = useState(50);     // 淡化对比：A 图叠加不透明度
   const canDiff = result.same_size && result.diff_url;
+  const VIEWS = [
+    ['blend', '滑动对比'], ['fade', '淡化对比'],
+    ['side', '左右对比'], ['diff', '差异高亮'],
+  ];
 
   return (
     <div className="cmp-result">
@@ -157,11 +162,11 @@ function ImageResult({ result }) {
           </span>
         )}
         <div className="spacer" />
-        {canDiff && ['side', 'diff', 'blend'].map((v) => (
+        {canDiff && VIEWS.map(([v, label]) => (
           <button key={v} type="button"
             className={`chip btn${view === v ? ' on' : ''}`}
             onClick={() => setView(v)}>
-            {{ side: '并排', diff: '差异热区', blend: '滑块混合' }[v]}
+            {label}
           </button>
         ))}
       </div>
@@ -191,6 +196,20 @@ function ImageResult({ result }) {
           </div>
           <input type="range" min={0} max={100} value={blend}
             onChange={(e) => setBlend(Number(e.target.value))} />
+        </div>
+      )}
+      {view === 'fade' && canDiff && (
+        <div className="cmp-blend">
+          <div className="cmp-blend-view">
+            <img src={fileUrl(result.right.path)} alt="B" />
+            <img src={fileUrl(result.left.path)} alt="A"
+              style={{ opacity: fade / 100 }} />
+          </div>
+          <input type="range" min={0} max={100} value={fade}
+            onChange={(e) => setFade(Number(e.target.value))} />
+          <div className="cmp-hint">
+            拖动滑块调整 A 图（原图）叠加不透明度：0% 只看 B（新图），100% 只看 A（原图）。
+          </div>
         </div>
       )}
     </div>
