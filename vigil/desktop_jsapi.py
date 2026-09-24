@@ -51,9 +51,11 @@ def _make_js_api_class(storage, api_holder=None):
             cls.feature_windows[key] = []
 
         def _pick_paths(self, what="文件", file_types=(), folder=False,
-                        multiple=False):
+                        multiple=False, start_dir=""):
             """原生文件/文件夹对话框样板：pywebview 新旧签名不一，TypeError
-            回退旧签名。返回路径列表（取消/无窗口/失败返回空列表）。"""
+            回退旧签名。start_dir 指定初始目录——不传的话 Windows 会落在
+            "上次访问过的文件夹"，用户经常被这行为迷惑。返回路径列表
+            （取消/无窗口/失败返回空列表）。"""
             try:
                 import webview as wv
                 win = wv.windows[0] if wv.windows else None
@@ -61,6 +63,8 @@ def _make_js_api_class(storage, api_holder=None):
                     return []
                 kind = _file_dialog_kind(wv, folder=folder)
                 kwargs = {}
+                if start_dir:
+                    kwargs["directory"] = start_dir   # 老版不认识该参数会 TypeError，走兜底
                 if file_types:
                     kwargs["file_types"] = file_types
                 if multiple:
@@ -78,9 +82,10 @@ def _make_js_api_class(storage, api_holder=None):
                 log.exception("选择%s失败", what)
                 return []
 
-        def pick_folder(self):
+        def pick_folder(self, start_dir=""):
             """原生文件夹选择对话框，返回绝对路径（取消返回空串）。"""
-            paths = self._pick_paths(what="文件夹", folder=True)
+            paths = self._pick_paths(what="文件夹", folder=True,
+                                     start_dir=str(start_dir or "").strip())
             return paths[0] if paths else ""
 
         def open_path(self, path):
@@ -117,9 +122,16 @@ def _make_js_api_class(storage, api_holder=None):
                             "所有文件 (*.*)"))
             return paths[0] if paths else ""
 
-        def pick_ffmpeg_file(self):
-            """选择本地 ffmpeg 可执行文件。"""
-            paths = self._pick_paths(what="FFmpeg", file_types=("FFmpeg (*.exe)",))  # 过滤器必须 *.ext 形式
+        def pick_ffmpeg_file(self, start_dir=""):
+            """选择本地 ffmpeg 可执行文件。start_dir 传当前 ffmpeg 的完整路径时，
+            对话框直接落在它所在目录（Windows 默认落在上次访问的文件夹）。"""
+            start = str(start_dir or "").strip()
+            if start and os.path.isfile(start):
+                start = os.path.dirname(start)
+            elif start and not os.path.isdir(start):
+                start = ""
+            paths = self._pick_paths(what="FFmpeg", start_dir=start,
+                                     file_types=("FFmpeg (*.exe)",))  # 过滤器必须 *.ext 形式
             return paths[0] if paths else ""
 
         def upload_avatar_from_path(self, path):

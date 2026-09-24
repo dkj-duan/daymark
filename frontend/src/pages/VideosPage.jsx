@@ -220,7 +220,8 @@ export default function VideosPage() {
   const pickFfmpegLocal = async () => {
     const apiObj = window.pywebview?.api;
     if (apiObj?.pick_ffmpeg_file) {
-      const p = await apiObj.pick_ffmpeg_file();
+      // 传当前 ffmpeg 路径，对话框直接落在它所在目录（默认会落到上次访问的文件夹）
+      const p = await apiObj.pick_ffmpeg_file(ffmpeg?.path || '');
       if (p) {
         setFfPathDraft(p);
         await saveFfmpegPath(p);
@@ -323,7 +324,8 @@ export default function VideosPage() {
 
   const pickFolder = async () => {
     if (hasPicker) {
-      const dir = await window.pywebview.api.pick_folder();
+      // 传当前输出目录，文件夹对话框从它开始而不是上次访问的位置
+      const dir = await window.pywebview.api.pick_folder(targetDir || '');
       if (dir) setTargetDir(dir);
       return;
     }
