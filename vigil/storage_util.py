@@ -1,0 +1,98 @@
+"""存储层纯函数工具：时间戳、LIKE 搜索片段、作者过滤、重复规则、数据目录标记。"""
+import os
+import time
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def normalize_author_filter(value) -> str:
+    """上传人过滤规范化：接受 str（逗号分隔）或 list，返回逗号连接串；空表示不过滤。"""
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple, set)):
+        parts = [str(v).strip() for v in value]
+    else:
+        parts = [p.strip() for p in str(value).split(",")]
+    seen, out = set(), []
+    for p in parts:
+        if p and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return ",".join(out)
+
+
+def parse_author_filter(value) -> list:
+    """author_filter 字符串 → 去重后的作者列表。"""
+    s = normalize_author_filter(value)
+    return s.split(",") if s else []
+
+
+def _like_token(tok: str) -> str:
+    """把搜索词里的 LIKE 通配符转义掉：搜 "100%" / "a_b" 要按字面匹配，
+    否则会命中一堆不相关的条目，前端按原词高亮还什么都标不出来。"""
+    return tok.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def like_all(cols: tuple, q: str) -> tuple:
+    """多关键词模糊匹配的 SQL 片段：按空格拆词，词之间 AND、词内命中任意列即可。
+
+    这样 "日志 搜索" 能命中「开发日志的搜索功能」，比整串 %q% 更符合
+    随手输两三个词的搜法；SQLite 的 LIKE 对 ASCII 大小写不敏感，中文按字匹配。
+    返回 ("(a LIKE ? ESCAPE '\\' OR b LIKE ? ESCAPE '\\') AND (...)", [参数...])，
+    无关键词时返回 ("", [])。
+    """
+    tokens = [t for t in str(q or "").split() if t]
+    if not tokens:
+        return "", []
+    one = "(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in cols) + ")"
+    conds = " AND ".join([one] * len(tokens))
+    args = [f"%{_like_token(t)}%" for t in tokens for _ in cols]
+    return conds, args
+
+
+# ---------- 数据目录标记（设置里更换数据文件夹后，重启时据此定位） ----------
+
+def data_dir_marker() -> str:
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "vigil", "data_location.txt")
+
+
+def read_data_dir_marker():
+    """标记文件里记录的自定义数据目录；不存在或目录无效返回 None。"""
+    try:
+        with open(data_dir_marker(), encoding="utf-8") as f:
+            path = f.read().strip()
+        return path if path and os.path.isdir(path) else None
+    except OSError:
+        return None
+
+
+def write_data_dir_marker(path: str):
+    marker = data_dir_marker()
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write(path)
+
+
+
+def next_repeat_due(repeat: str, base_ms: int) -> int:
+    """重复任务的下一次截止时间。base 取原截止时刻（无截止由调用方传当前时刻）。"""
+    import calendar
+    import datetime
+    dt = datetime.datetime.fromtimestamp(base_ms / 1000)
+    if repeat == "daily":
+        dt += datetime.timedelta(days=1)
+    elif repeat == "weekly":
+        dt += datetime.timedelta(days=7)
+    elif repeat == "weekdays":
+        dt += datetime.timedelta(days=1)
+        while dt.weekday() >= 5:  # 5=周六 6=周日
+            dt += datetime.timedelta(days=1)
+    elif repeat == "monthly":
+        y, m = (dt.year + 1, 1) if dt.month == 12 else (dt.year, dt.month + 1)
+        dt = dt.replace(year=y, month=m, day=min(dt.day, calendar.monthrange(y, m)[1]))
+    else:
+        return base_ms
+    return int(dt.timestamp() * 1000)
