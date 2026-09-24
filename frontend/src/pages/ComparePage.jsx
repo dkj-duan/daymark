@@ -597,9 +597,9 @@ export default function ComparePage() {
         <Input.TextArea
           value={src.path ? undefined : src.text}
           placeholder={src.path
-            ? `将对比文件：${src.name}`
+            ? `将对比文件：${src.name}（拖入新文件可直接替换）`
             : '在此粘贴内容，或直接把文件拖进这张卡片…'}
-          disabled={!!src.path}
+          readOnly={!!src.path}
           onChange={(e) => setSrc((prev) => ({ ...prev, text: e.target.value }))}
           variant="borderless"
           className="cmp-textarea"
