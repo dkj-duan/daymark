@@ -68,7 +68,10 @@ def _make_js_api_class(storage, api_holder=None):
                 try:
                     result = (win.create_file_dialog(kind, **kwargs) if kwargs
                               else win.create_file_dialog(kind))
-                except TypeError:
+                except (TypeError, ValueError):
+                    # TypeError：旧版 pywebview 不认识 file_types/allow_multiple；
+                    # ValueError：过滤器格式非法（pywebview 要求 '描述 (*.a;*.b)'）。
+                    # 任一情况都退回无过滤对话框（所有文件），别让按钮整个失效
                     result = win.create_file_dialog(kind)
                 return [str(p) for p in (result or [])]
             except Exception:
@@ -116,9 +119,7 @@ def _make_js_api_class(storage, api_holder=None):
 
         def pick_ffmpeg_file(self):
             """选择本地 ffmpeg 可执行文件。"""
-            paths = self._pick_paths(
-                what="FFmpeg",
-                file_types=("FFmpeg (ffmpeg.exe;ffmpeg)", "所有文件 (*.*)"))
+            paths = self._pick_paths(what="FFmpeg", file_types=("FFmpeg (*.exe)",))  # 过滤器必须 *.ext 形式
             return paths[0] if paths else ""
 
         def upload_avatar_from_path(self, path):

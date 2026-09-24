@@ -89,5 +89,32 @@ class RunDesktopReferencesTest(unittest.TestCase):
                             f"vigil.desktop 缺少历史导出名：{name}")
 
 
+class FileDialogFiltersTest(unittest.TestCase):
+    """文件对话框过滤器格式回归。
+
+    pywebview 要求过滤器形如 '描述 (*.a;*.b)'（每项必须 * 开头），格式非法
+    会让整个对话框抛 ValueError——FFmpeg 的「浏览」按钮曾因
+    'FFmpeg (ffmpeg.exe;ffmpeg)' 这个写法从来就点不出对话框。
+    """
+
+    def test_all_file_types_match_pywebview_format(self):
+        import re
+
+        import vigil.desktop_jsapi
+
+        source = Path(vigil.desktop_jsapi.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        filters = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg == "file_types":
+                        filters.extend(ast.literal_eval(kw.value))
+        self.assertTrue(filters, "没有收集到任何 file_types 过滤器，测试目标可能已变")
+        valid = re.compile(r"^([\w ]+)\((\*(?:\.(?:\w+|\*))*(?:;\*(?:\.(?:\w+|\*))*)*)\)$")
+        for f in filters:
+            self.assertRegex(f, valid, f"过滤器格式非法（pywebview 会抛 ValueError）：{f}")
+
+
 if __name__ == "__main__":
     unittest.main()
