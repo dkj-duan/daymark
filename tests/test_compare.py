@@ -289,5 +289,78 @@ class CompareApiContractTest(unittest.TestCase):
         self.assertEqual(rep["left"][0][2], [["你好", "eq"], ["世界", "del"]])
 
 
+class CompareFileRouteTest(unittest.TestCase):
+    """对比缓存文件路由：名字含连字符（p1-a.png）曾因 \w+ 不含 - 全部 404。"""
+
+    def test_regex_matches_hyphenated_names(self):
+        import re
+        from vigil.app import COMPARE_FILE_RE
+        self.assertIsNotNone(
+            COMPARE_FILE_RE.match('/api/compare/file/0123456789abcdef/p1-a.png'))
+        self.assertIsNotNone(
+            COMPARE_FILE_RE.match('/api/compare/file/0123456789abcdef/diff.png'))
+        self.assertIsNone(
+            COMPARE_FILE_RE.match('/api/compare/file/zz/../../etc/passwd.png'))
+
+
+@unittest.skipUnless(_HAS_PIL and importlib.util.find_spec("fitz") is not None,
+                     "需要 Pillow 与 PyMuPDF")
+class PdfHttpRoundTripTest(unittest.TestCase):
+    """端到端：跑真实 HTTP 服务，验证对比响应里的页面图片 URL 能取到 PNG。"""
+
+    def test_pdf_page_images_served(self):
+        import shutil
+        import threading
+        import urllib.request
+        import json as json_mod
+        from vigil.storage import Storage
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        from vigil.app import VigilApp, VigilServer
+
+        tmp = tempfile.mkdtemp()
+        import pymupdf
+        a = os.path.join(tmp, "a.pdf")
+        b = os.path.join(tmp, "b.pdf")
+        doc = pymupdf.open()
+        doc.new_page().insert_text((72, 72), "page one v1")
+        doc.save(a)
+        doc.close()
+        doc = pymupdf.open()
+        doc.new_page().insert_text((72, 72), "page one v2")
+        doc.new_page().insert_text((72, 72), "page two")
+        doc.save(b)
+        doc.close()
+
+        storage = Storage(os.path.join(tmp, "t.db"))
+        stop = threading.Event()
+        scheduler = Scheduler(storage, Notifier(storage), stop)
+        app = VigilApp(storage, scheduler, scheduler.notifier)
+        server = VigilServer(("127.0.0.1", 0), app)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            body = json_mod.dumps({
+                "left": {"path": a}, "right": {"path": b},
+            }).encode()
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/compare/text", data=body,
+                headers={"Content-Type": "application/json"})
+            d = json_mod.loads(urllib.request.urlopen(req, timeout=30).read())
+            self.assertEqual(d["type"], "pdf")
+            self.assertEqual(len(d["pages"]), 2)
+            url = f"http://127.0.0.1:{port}{d['pages'][0]['a']}"
+            img = urllib.request.urlopen(url, timeout=30)
+            self.assertEqual(img.status, 200)
+            self.assertEqual(img.headers.get("Content-Type"), "image/png")
+            self.assertTrue(img.read(4).startswith(b"\x89PNG"))
+        finally:
+            stop.set()
+            scheduler.stop()
+            storage.close()
+            server.shutdown()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

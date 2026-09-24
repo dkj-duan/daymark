@@ -27,6 +27,9 @@ BADGE_TEXT = {"up": ("UP", "#16a34a"), "degraded": ("SLOW", "#d97706"),
               "down": ("DOWN", "#dc2626"), "paused": ("PAUSED", "#64748b"),
               "pending": ("INIT", "#2563eb")}
 
+# 对比缓存文件路由：diff.png / p1-a.png / p12-b.png 这类名字（含连字符）
+COMPARE_FILE_RE = re.compile(r"^/api/compare/file/([0-9a-f]{16})/([A-Za-z0-9_-]+)\.png$")
+
 
 def quick_page_html() -> str:
     """全局热键速记页：优先后端构建产物 static/quick.html（Ant Design）。"""
@@ -456,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/videos/file" and method == "GET":
             return self._video_file(query)
         # 对比差异图 / PDF 页渲染图（compare 落盘缓存）
-        m = re.match(r"^/api/compare/file/([0-9a-f]{16})/(\w+)\.png$", path)
+        m = COMPARE_FILE_RE.match(path)
         if m and method == "GET":
             return self._compare_file(m.group(1), m.group(2))
         # 拖放导入：WebView2 不暴露 file.path，整文件流到系统临时目录（不污染 videos/）
