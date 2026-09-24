@@ -455,6 +455,10 @@ class Handler(BaseHTTPRequestHandler):
         # 本地视频预览：按绝对路径流式返回（含 Range，WebView2 拖进度条需要）
         if path == "/api/videos/file" and method == "GET":
             return self._video_file(query)
+        # 对比差异热区图（compare.diff_images 落盘缓存）
+        m = re.match(r"^/api/compare/file/([0-9a-f]{16})/(diff)\.png$", path)
+        if m and method == "GET":
+            return self._compare_file(m.group(1), m.group(2))
         # 拖放导入：WebView2 不暴露 file.path，整文件流到系统临时目录（不污染 videos/）
         if path == "/api/videos/import" and method == "POST":
             return self._video_import(query)
@@ -784,6 +788,26 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             raise
+
+    # ---------- 对比差异图 ----------
+
+    def _compare_file(self, h: str, name: str):
+        """对比差异图：hash 限 16 位十六进制、文件名白名单，无路径穿越面。"""
+        compare_base = os.path.join(
+            os.path.dirname(os.path.abspath(self.app.storage.path)), "tmp", "compare")
+        full = os.path.abspath(os.path.join(compare_base, h, f"{name}.png"))
+        if not full.startswith(os.path.abspath(compare_base) + os.sep):
+            return self._send_html(404, "not found")
+        if not os.path.isfile(full):
+            return self._send_html(404, "not found")
+        with open(full, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        self.wfile.write(data)
 
     # ---------- 头像 ----------
 

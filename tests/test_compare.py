@@ -1,0 +1,182 @@
+"""对比引擎：文本 diff IR 与图片像素对比。"""
+import importlib.util
+import os
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil import compare as cmp_mod
+
+_HAS_PIL = importlib.util.find_spec("PIL") is not None
+
+
+class DiffTextTest(unittest.TestCase):
+    def test_identical(self):
+        r = cmp_mod.diff_text("a\nb\nc", "a\nb\nc")
+        self.assertTrue(r["same"])
+        self.assertEqual(r["stats"], {"added": 0, "removed": 0, "changed": 0})
+        self.assertTrue(all(b["type"] == "equal" for b in r["blocks"]))
+
+    def test_insert_and_delete(self):
+        r = cmp_mod.diff_text("a\nb\nc", "a\nx\nc")
+        # 一处 replace：b → x
+        self.assertEqual(r["stats"]["changed"], 1)
+        rep = next(b for b in r["blocks"] if b["type"] == "replace")
+        self.assertEqual(rep["left"][0][1], "b")
+        self.assertEqual(rep["right"][0][1], "x")
+
+        r2 = cmp_mod.diff_text("a\nb", "a\nb\nc\nd")
+        self.assertEqual(r2["stats"]["added"], 2)
+        ins = next(b for b in r2["blocks"] if b["type"] == "insert")
+        self.assertEqual([row[1] for row in ins["right"]], ["c", "d"])
+
+        r3 = cmp_mod.diff_text("a\nb\nc\nd", "a\nb")
+        self.assertEqual(r3["stats"]["removed"], 2)
+
+    def test_replace_inline_char_segments_cjk(self):
+        """行内字符级高亮：中文按字符切，等前缀/后缀不带标色。"""
+        r = cmp_mod.diff_text("你好世界", "你好vigil")
+        rep = next(b for b in r["blocks"] if b["type"] == "replace")
+        _, _, a_segs = rep["left"][0]
+        _, _, b_segs = rep["right"][0]
+        self.assertEqual(a_segs, [["你好", "eq"], ["世界", "del"]])
+        self.assertEqual(b_segs, [["你好", "eq"], ["vigil", "add"]])
+
+    def test_replace_with_unequal_lines_degrades_to_pure_add_del(self):
+        # 1 行对 2 行：difflib 给出 replace(b → x,y)，多出的行退化为纯新增（segs=None）
+        r = cmp_mod.diff_text("a\nb\nc", "a\nx\ny\nc")
+        rep = next(b for b in r["blocks"] if b["type"] == "replace")
+        self.assertEqual(len(rep["left"]), 1)
+        self.assertEqual(len(rep["right"]), 2)
+        self.assertEqual(rep["left"][0][1], "b")
+        self.assertEqual(rep["right"][0][1], "x")
+        self.assertIsNone(rep["right"][1][2])   # 纯新增行无行内分段
+        self.assertEqual(r["stats"]["changed"], 1)
+        self.assertEqual(r["stats"]["added"], 1)
+
+    def test_oversize_rejected(self):
+        big = "x" * (cmp_mod.MAX_TEXT_CHARS + 1)
+        with self.assertRaises(cmp_mod.CompareError) as ctx:
+            cmp_mod.diff_text(big, "a")
+        self.assertEqual(ctx.exception.status, 400)
+        many = "\n".join(["x"] * (cmp_mod.MAX_TEXT_LINES + 1))
+        with self.assertRaises(cmp_mod.CompareError):
+            cmp_mod.diff_text(many, "a")
+
+
+class ReadTextFileTest(unittest.TestCase):
+    def test_utf8_and_gbk(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            u8 = os.path.join(tmp, "u8.txt")
+            with open(u8, "w", encoding="utf-8") as f:
+                f.write("中文内容")
+            self.assertEqual(cmp_mod.read_text_file(u8), "中文内容")
+            gk = os.path.join(tmp, "gbk.txt")
+            with open(gk, "w", encoding="gbk") as f:
+                f.write("中文内容")
+            self.assertEqual(cmp_mod.read_text_file(gk), "中文内容")
+            with self.assertRaises(cmp_mod.CompareError) as ctx:
+                cmp_mod.read_text_file(os.path.join(tmp, "gone.txt"))
+            self.assertEqual(ctx.exception.status, 400)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipUnless(_HAS_PIL, "需要 Pillow")
+class DiffImagesTest(unittest.TestCase):
+    def _make(self, path, color, size=(60, 40)):
+        from PIL import Image
+        Image.new("RGB", size, color).save(path)
+
+    def test_identical_and_diff_and_size_mismatch(self):
+        import shutil
+        tmp = tempfile.mkdtemp()
+        try:
+            a = os.path.join(tmp, "a.png")
+            b = os.path.join(tmp, "b.png")
+            c = os.path.join(tmp, "c.png")
+            self._make(a, (255, 0, 0))
+            self._make(b, (255, 0, 0))
+            self._make(c, (0, 0, 255))
+            base = os.path.join(tmp, "cache")
+
+            r1 = cmp_mod.diff_images(a, b, base)
+            self.assertTrue(r1["same_size"])
+            self.assertTrue(r1["identical"])
+            self.assertIsNone(r1["diff_url"])
+
+            r2 = cmp_mod.diff_images(a, c, base)
+            self.assertEqual(r2["changed_ratio"], 1.0)
+            self.assertTrue(r2["diff_url"])
+            from vigil.storage import Storage
+            import sqlite3
+            # diff.png 落盘且可从 URL 结构还原路径
+            png = os.path.join(base, r2["diff_url"].split("/")[-2], "diff.png")
+            self.assertTrue(os.path.isfile(png))
+            self.assertTrue(os.path.getsize(png) > 0)
+
+            self._make(os.path.join(tmp, "d.png"), (255, 0, 0), size=(30, 20))
+            r3 = cmp_mod.diff_images(a, os.path.join(tmp, "d.png"), base)
+            self.assertFalse(r3["same_size"])
+            self.assertIsNone(r3["changed_ratio"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class CompareApiContractTest(unittest.TestCase):
+    """API 契约：空内容 400 / 文件缺失 400 / 正常路径 200。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import threading
+        import tempfile as tf
+        from vigil.storage import Storage
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        from vigil.app import VigilApp
+        cls.tmp = tf.mkdtemp()
+        cls.storage = Storage(os.path.join(cls.tmp, "t.db"))
+        cls.stop = threading.Event()
+        cls.scheduler = Scheduler(cls.storage, Notifier(cls.storage), cls.stop)
+        cls.api = VigilApp(cls.storage, cls.scheduler, cls.scheduler.notifier).api
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        cls.stop.set()
+        cls.scheduler.stop()
+        cls.storage.close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_text_both_empty_400(self):
+        with self.assertRaises(Exception) as ctx:
+            self.api.compare_text(None, {}, {"left": {"text": ""}, "right": {"text": ""}})
+        self.assertIn("400", str(getattr(ctx.exception, "status", ctx.exception)))
+
+    def test_image_missing_file_400(self):
+        with self.assertRaises(Exception):
+            self.api.compare_image(None, {}, {
+                "left": {"path": os.path.join(self.tmp, "gone.png")},
+                "right": {"path": os.path.join(self.tmp, "gone2.png")},
+            })
+
+    def test_text_with_path_200(self):
+        p = os.path.join(self.tmp, "a.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("你好世界")
+        code, d = self.api.compare_text(None, {}, {
+            "left": {"path": p}, "right": {"text": "你好vigil"},
+        })
+        self.assertEqual(code, 200)
+        self.assertFalse(d["same"])
+        rep = next(b for b in d["blocks"] if b["type"] == "replace")
+        self.assertEqual(rep["left"][0][2], [["你好", "eq"], ["世界", "del"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

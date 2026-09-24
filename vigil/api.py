@@ -22,6 +22,7 @@ from .api_common import (
 from .api_auth import AuthApiMixin
 from .api_app import AppApiMixin
 from .api_clipboard import ClipboardApiMixin
+from .api_compare import CompareApiMixin
 from .api_devlog import DevlogApiMixin
 from .api_home import HomeApiMixin
 from .api_monitor import MonitorApiMixin
@@ -51,6 +52,7 @@ class Api(
     HomeApiMixin,
     AppApiMixin,
     ClipboardApiMixin,
+    CompareApiMixin,
     TodoApiMixin,
     NotesApiMixin,
     SyncApiMixin,
@@ -162,6 +164,8 @@ class Api(
             ("GET", re.compile(r"^/api/sync/progress$"), self.sync_progress),
             ("POST", re.compile(r"^/api/sync/discover$"), self.sync_discover),
             ("POST", re.compile(r"^/api/sync/clean-cloud$"), self.sync_clean_cloud),
+            ("POST", re.compile(r"^/api/compare/text$"), self.compare_text),
+            ("POST", re.compile(r"^/api/compare/image$"), self.compare_image),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载

@@ -5,6 +5,7 @@ import {
   FileTextOutlined, GlobalOutlined, HomeOutlined, LeftOutlined, PictureOutlined, ProfileOutlined,
   RightOutlined, SettingOutlined, SettingTwoTone, InfoCircleOutlined, EditOutlined, GithubOutlined,
   SearchOutlined, ApiOutlined, SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
+  DiffOutlined,
 } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
 import { fmtTime } from './util.js';
@@ -24,6 +25,7 @@ import VideosPage from './pages/VideosPage.jsx';
 import MonitorDetailPage from './pages/MonitorDetailPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import AboutPage from './pages/AboutPage.jsx';
+import ComparePage from './pages/ComparePage.jsx';
 import Login from './Login.jsx';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
 
@@ -35,13 +37,14 @@ const PAGES = {
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: <SnippetsOutlined /> },
   images: { hash: '#/images', label: '图片处理', icon: <PictureOutlined /> },
   videos: { hash: '#/videos', label: '视频处理', icon: <VideoCameraOutlined /> },
+  compare: { hash: '#/compare', label: '对比', icon: <DiffOutlined /> },
   git: { hash: '#/git', label: 'Git 项目', icon: <GithubOutlined /> },
   sites: { hash: '#/sites', label: '网站监听', icon: <GlobalOutlined /> },
   ports: { hash: '#/ports', label: '端口监听', icon: <ApiOutlined /> },
 };
 
 /* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页 */
-const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'images', 'videos', 'git', 'sites', 'ports'];
+const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'images', 'videos', 'compare', 'git', 'sites', 'ports'];
 /* 底部组：设置 + 关于 */
 const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },
@@ -96,6 +99,7 @@ function parseHash() {
   if (h.startsWith('#/clipboard')) {
     return { page: 'clipboard', q: cm2 ? decodeURIComponent(cm2[1]) : '' };
   }
+  if (h.startsWith('#/compare')) return { page: 'compare' };
   if (h.startsWith('#/images')) return { page: 'images' };
   if (h.startsWith('#/videos')) return { page: 'videos' };
   const gm = h.match(/^#\/git\?q=([^&]+)/);
@@ -671,7 +675,8 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const fit = page === 'home' || page === 'git' || page === 'records'
     || page === 'notes'
     || page === 'sites' || page === 'monitor' || page === 'ports'
-    || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings';
+    || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
+    || page === 'compare';
 
   return (
     <div className="app-shell">
@@ -706,6 +711,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'clipboard' && <ClipboardPage initialQ={route.q} />}
             {page === 'images' && <ImagesPage />}
             {page === 'videos' && <VideosPage />}
+            {page === 'compare' && <ComparePage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

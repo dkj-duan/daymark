@@ -60,6 +60,7 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 - **视频处理**（需 FFmpeg）：压缩、时长/画面裁剪、转格式、改尺寸、旋转翻转、封面、合并；路径输入不走 base64。
 - **剪贴板历史**：桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；热键（默认 `Ctrl+Alt+V` 或双击 Ctrl）呼出小窗，点击即再复制并关窗后自动粘回原输入处；可置顶收藏，默认保留 7 天自动清理。
 - **命令面板**：`Ctrl+K` 或顶栏闪电按钮，全局搜索待办/日报/笔记/剪贴板/Git/网站/端口，直达页面与操作。
+- **内容对比**：文本/粘贴对比（行级对齐 + 行内字符级高亮、变更导航、相同行折叠、只看差异），图片对比（并排 / 差异热区 / 滑块混合三视图、差异像素占比）；对比引擎纯标准库，中文按字符精确高亮。
 - **端口监听**：本机 TCP LISTEN 一键扫描（netstat），搜索端口/进程/PID，二次确认后结束占用进程——"8080 被谁占了"再也不用翻任务管理器。
 
 ### 网站监听
@@ -365,6 +366,11 @@ GET    /api/videos/ffmpeg                    # FFmpeg 探测
 POST   /api/videos/probe · POST /api/videos/process  # 视频路径处理（需 FFmpeg）
 GET    /api/videos/progress                  # MVP 占位（同步任务）
 
+# 内容对比
+POST   /api/compare/text                     # 文本 diff（{text} 或 {path} 两种源）
+POST   /api/compare/image                    # 图片像素 diff（{path} × 2）
+GET    /api/compare/file/<hash>/diff.png     # 差异热区图（落盘缓存）
+
 # 系统
 GET|POST /api/settings                       # 全部设置
 GET|POST /api/home · GET /api/search?q=      # 首页聚合 / 全局搜索
@@ -411,6 +417,7 @@ vigil/
 ├── api.py              # REST 路由门面（域实现在 api_*.py Mixin）
 ├── video_tools.py      # 视频处理：FFmpeg 探测与参数构建（可选外部依赖）
 ├── image_tools.py      # 图片处理管线（Pillow）
+├── compare.py          # 对比引擎：文本行级+行内字符级 diff、图片像素差分（纯标准库）
 ├── app.py              # HTTP 服务：静态资源 / 会话 / 徽章
 └── static/             # 前端构建产物（已预构建，无需 Node）
 frontend/               # 前端源码（Vite + React 18 + Ant Design 5）

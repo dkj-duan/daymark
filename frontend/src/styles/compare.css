@@ -1,0 +1,280 @@
+/* ---------- 对比页 ---------- */
+.page-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 1280px;
+  margin: 0 auto;
+}
+
+.cmp-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cmp-top .spacer, .cmp-bar .spacer, .cmp-card-head .spacer { flex: 1; }
+
+.cmp-modes {
+  display: flex;
+  gap: 6px;
+  background: rgba(128, 128, 128, 0.08);
+  border-radius: 10px;
+  padding: 4px;
+}
+.cmp-mode {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 6px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.72;
+}
+.cmp-mode.on {
+  background: var(--ant-color-primary, #2563eb);
+  color: #fff;
+  opacity: 1;
+  font-weight: 600;
+}
+
+/* ---------- 源卡片 ---------- */
+.cmp-sources {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+@media (max-width: 860px) {
+  .cmp-sources { grid-template-columns: 1fr; }
+}
+.cmp-card {
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: rgba(128, 128, 128, 0.04);
+}
+.cmp-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.14);
+}
+.cmp-tag {
+  font-weight: 700;
+  font-size: 12px;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: #fff;
+  background: var(--ant-color-primary, #2563eb);
+}
+.cmp-card:last-child .cmp-tag { background: #16a34a; }
+.cmp-name {
+  font-size: 12px;
+  opacity: 0.72;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmp-textarea {
+  font-family: ui-monospace, Consolas, "Courier New", monospace !important;
+  font-size: 13px;
+  line-height: 1.6;
+  min-height: 130px;
+  resize: vertical;
+}
+
+.cmp-img-slot {
+  min-height: 150px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: inherit;
+}
+.cmp-img-slot.has { cursor: default; }
+.cmp-img-slot img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  display: block;
+}
+
+/* ---------- 结果公共 ---------- */
+.cmp-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cmp-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cmp-nav-num {
+  font-size: 12px;
+  min-width: 44px;
+  text-align: center;
+  opacity: 0.75;
+}
+.chip {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.12);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chip.btn { cursor: pointer; border: none; font: inherit; font-size: 12px; color: inherit; }
+.chip.btn.on {
+  background: var(--ant-color-primary, #2563eb);
+  color: #fff;
+  font-weight: 600;
+}
+.chip.add { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+.chip.del { background: rgba(220, 38, 38, 0.13); color: #b91c1c; }
+.chip.mod { background: rgba(217, 119, 6, 0.15); color: #b45309; }
+.chip.ok  { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+.cmp-warn {
+  font-size: 13px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(217, 119, 6, 0.1);
+  color: #b45309;
+}
+
+/* ---------- 文本 diff 网格 ---------- */
+.cmp-grid {
+  display: grid;
+  grid-template-columns: 46px 1fr 46px 1fr;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  border-radius: 12px;
+  overflow: auto;
+  max-height: calc(100vh - 320px);
+  min-height: 120px;
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 13px;
+  line-height: 1.65;
+  align-items: stretch;
+}
+.cmp-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: rgba(128, 128, 128, 0.12);
+  backdrop-filter: blur(4px);
+  padding: 6px 10px;
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.85;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+}
+.cmp-ln {
+  text-align: right;
+  padding: 0 8px;
+  user-select: none;
+  opacity: 0.45;
+  border-right: 1px solid rgba(128, 128, 128, 0.14);
+  white-space: nowrap;
+}
+.cmp-tx {
+  padding: 0 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  min-width: 0;
+}
+.cmp-tx.eq, .cmp-ln.eq { background: transparent; }
+.cmp-tx.delete, .cmp-ln.delete { background: rgba(220, 38, 38, 0.08); }
+.cmp-tx.insert, .cmp-ln.insert { background: rgba(22, 163, 74, 0.09); }
+.cmp-tx.replace, .cmp-ln.replace { background: rgba(217, 119, 6, 0.07); }
+.cmp-tx.void, .cmp-ln.void {
+  background: repeating-linear-gradient(
+    135deg,
+    rgba(128, 128, 128, 0.05),
+    rgba(128, 128, 128, 0.05) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+}
+
+/* 行内字符级高亮 */
+.cmp-grid mark {
+  border-radius: 3px;
+  padding: 0 1px;
+  color: inherit;
+}
+mark.cmp-del { background: rgba(220, 38, 38, 0.32); }
+mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
+
+.cmp-fold {
+  grid-column: 1 / -1;
+  border: none;
+  background: rgba(128, 128, 128, 0.07);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-family: system-ui, sans-serif;
+  padding: 4px;
+  cursor: pointer;
+  opacity: 0.75;
+}
+.cmp-fold:hover { opacity: 1; background: rgba(128, 128, 128, 0.12); }
+.cmp-change { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.cmp-change.flash { animation: cmp-flash 1.2s ease; }
+@keyframes cmp-flash {
+  0% { filter: brightness(1.35); }
+  100% { filter: none; }
+}
+
+/* ---------- 图片结果 ---------- */
+.cmp-img-side {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.cmp-img-side img, .cmp-img-one img {
+  width: 100%;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  border-radius: 10px;
+  object-fit: contain;
+  background: rgba(128, 128, 128, 0.05);
+}
+.cmp-blend { display: flex; flex-direction: column; gap: 8px; }
+.cmp-blend-view {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+}
+.cmp-blend-view img {
+  width: 100%;
+  display: block;
+}
+.cmp-blend-view img:first-child { position: relative; }
+.cmp-blend-view img + img {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+.cmp-blend-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #fff;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+.cmp-blend input[type="range"] { width: 100%; }

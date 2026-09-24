@@ -122,6 +122,26 @@ def _make_js_api_class(storage, api_holder=None):
                             "所有文件 (*.*)"))
             return paths[0] if paths else ""
 
+        def pick_compare_file(self, kind="all", start_dir=""):
+            """对比页选文件：kind = text / image / all。"""
+            start = str(start_dir or "").strip()
+            if start and os.path.isfile(start):
+                start = os.path.dirname(start)
+            elif start and not os.path.isdir(start):
+                start = ""
+            filters = {
+                "image": ("图片 (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)",),
+                "text": (
+                    "文本 (*.txt;*.md;*.log;*.json;*.xml;*.csv;*.yml;*.yaml;*.ini;*.html;*.css;*.js;*.py)",
+                    "所有文件 (*.*)",
+                ),
+                "all": ("所有文件 (*.*)",),
+            }
+            paths = self._pick_paths(what="文件", start_dir=start,
+                                     file_types=filters.get(str(kind) or "all",
+                                                           filters["all"]))
+            return paths[0] if paths else ""
+
         def pick_ffmpeg_file(self, start_dir=""):
             """选择本地 ffmpeg 可执行文件。start_dir 传当前 ffmpeg 的完整路径时，
             对话框直接落在它所在目录（Windows 默认落在上次访问的文件夹）。"""

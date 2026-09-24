@@ -104,15 +104,17 @@ class FileDialogFiltersTest(unittest.TestCase):
 
         source = Path(vigil.desktop_jsapi.__file__).read_text(encoding="utf-8")
         tree = ast.parse(source)
-        filters = []
+        # 不按 file_types 关键字定位（可能经变量/字典中转），直接扫描模块内
+        # 所有形如 "描述 (含 * 的模式串)" 的字符串常量——那就是过滤器
+        candidates = []
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                for kw in node.keywords:
-                    if kw.arg == "file_types":
-                        filters.extend(ast.literal_eval(kw.value))
-        self.assertTrue(filters, "没有收集到任何 file_types 过滤器，测试目标可能已变")
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                s = node.value
+                if "(" in s and "*." in s and ")" in s and "\n" not in s:
+                    candidates.append(s)
+        self.assertTrue(candidates, "没有收集到任何过滤器样式的字符串，测试目标可能已变")
         valid = re.compile(r"^([\w ]+)\((\*(?:\.(?:\w+|\*))*(?:;\*(?:\.(?:\w+|\*))*)*)\)$")
-        for f in filters:
+        for f in candidates:
             self.assertRegex(f, valid, f"过滤器格式非法（pywebview 会抛 ValueError）：{f}")
 
 
