@@ -8,8 +8,7 @@ import {
   ColumnHeightOutlined, FormatPainterOutlined, CompressOutlined,
   SwapOutlined, PictureOutlined, FileImageOutlined, CloudDownloadOutlined,
   CheckCircleOutlined, ReloadOutlined, AudioOutlined, CameraOutlined,
-  GiftOutlined, EditOutlined, ArrowUpOutlined, ArrowDownOutlined,
-  DeleteOutlined,
+  GiftOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import '../styles/videos.css';
@@ -19,7 +18,6 @@ const ACCEPT = '.mp4,.mov,.webm,.mkv,.avi,.m4v,video/*';
 const FRAME_COUNT = 12;
 
 const TOOLS = [
-  { key: 'edit', label: '剪辑', icon: <EditOutlined /> },
   { key: 'compress', label: '视频压缩', icon: <CompressOutlined /> },
   { key: 'trim', label: '时长截取', icon: <ScissorOutlined /> },
   { key: 'crop', label: '画面裁剪', icon: <PictureOutlined /> },
@@ -145,12 +143,6 @@ export default function VideosPage() {
   const [maxH, setMaxH] = useState(0);
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
-  // 剪辑模式：片段决策列表（EDL）——预览选区采集、导出拼接的唯一数据源
-  const [segments, setSegments] = useState([]); // [{id, src, start, end}]
-  const [editMode, setEditMode] = useState('auto'); // auto / fast / precise
-  const [bgmCfg, setBgmCfg] = useState({ path: '', volume: 0.8, keep_original: true, fade_out: false });
-  const [titleCfg, setTitleCfg] = useState({ text: '', start: 0, end: 0, size: 48, color: 'white' });
-  const [fadeDur, setFadeDur] = useState(0); // 转场时长（0=关闭，仅精确模式）
   const [crop, setCrop] = useState({ x: 0, y: 0, w: 0, h: 0 });
   const [cropRatio, setCropRatio] = useState('free');
   const [fmt, setFmt] = useState('mp4');
@@ -448,8 +440,6 @@ export default function VideosPage() {
     }
     if (tool === 'trim' && trimEnd <= 0) setTrimEnd(d || 10);
     if (tool === 'trim' && trimStart > 0 && trimEnd <= trimStart) setTrimEnd(d || 10);
-    if (tool === 'edit' && trimEnd <= 0) setTrimEnd(d || 10);
-    if (tool === 'edit' && trimStart > 0 && trimEnd <= trimStart) setTrimEnd(d || 10);
     if (tool === 'crop' && (!crop.w || crop.w >= vidW)) {
       setCrop({ x: 0, y: 0, w: v.videoWidth || 0, h: v.videoHeight || 0 });
     }
@@ -491,23 +481,6 @@ export default function VideosPage() {
       if (!(options.end > options.start)) {
         throw new Error('结束时间需大于开始时间');
       }
-    } else if (tool === 'edit') {
-      if (!segments.length) {
-        throw new Error('请先在时间轴上调出选区，点「加入片段」');
-      }
-      const srcSet = new Set(srcs);
-      const usable = segments.filter((s) => srcSet.has(s.src));
-      if (!usable.length) {
-        throw new Error('片段引用的源视频已被移除，请重新截取');
-      }
-      if (usable.length < segments.length) {
-        message.warning(`${segments.length - usable.length} 个片段的源视频已被移除，已跳过`);
-      }
-      options.mode = editMode;
-      options.segments = usable.map(({ src, start, end }) => ({ src, start, end }));
-      if (bgmCfg.path.trim()) options.bgm = { ...bgmCfg, path: bgmCfg.path.trim() };
-      if (titleCfg.text.trim()) options.title = { ...titleCfg, text: titleCfg.text.trim() };
-      if (fadeDur > 0 && usable.length >= 2) options.transition = { fade: fadeDur };
     } else if (tool === 'crop') {
       const w = Math.round(crop.w);
       const h = Math.round(crop.h);
@@ -712,56 +685,6 @@ export default function VideosPage() {
     if (!duration) return;
     setTrimStart(duration * fracA);
     setTrimEnd(duration * fracB);
-  };
-
-  /* ---------- 剪辑：片段决策列表操作 ---------- */
-  const addSegment = () => {
-    const a = Number(trimStart) || 0;
-    const b = Number(trimEnd) || 0;
-    if (!active) {
-      message.warning('请先添加视频');
-      return;
-    }
-    if (!(b > a) || b - a < 0.1) {
-      message.warning('选区时长过短（至少 0.1s）');
-      return;
-    }
-    setSegments((prev) => [
-      ...prev,
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        src: active, start: a, end: b,
-      },
-    ]);
-    message.success(`已加入片段 ${fmtTime(a)} – ${fmtTime(b)}（${(b - a).toFixed(1)}s）`);
-  };
-
-  const moveSegment = (i, dir) => setSegments((prev) => {
-    const j = i + dir;
-    if (j < 0 || j >= prev.length) return prev;
-    const next = [...prev];
-    [next[i], next[j]] = [next[j], next[i]];
-    return next;
-  });
-
-  const delSegment = (i) => setSegments((prev) => prev.filter((_, idx) => idx !== i));
-
-  const nudgeSegment = (i, field, delta) => setSegments((prev) => prev.map((s, idx) => {
-    if (idx !== i) return s;
-    const v = Math.max(0, (s[field] || 0) + delta);
-    const next = { ...s, [field]: v };
-    if (next.end - next.start < 0.1) return s; // 越界调整直接忽略
-    return next;
-  }));
-
-  const pickBgmFile = async () => {
-    const apiObj = window.pywebview?.api;
-    if (apiObj?.pick_audio_file) {
-      const p = await apiObj.pick_audio_file(bgmCfg.path || '');
-      if (p) setBgmCfg((prev) => ({ ...prev, path: p }));
-      return;
-    }
-    message.info('浏览器模式请粘贴音频文件完整路径');
   };
 
   /* ---------- crop drag on video layer ---------- */
@@ -1020,142 +943,6 @@ export default function VideosPage() {
               <div className="vid-tools-field-label"><span>终点</span><b>{fmtTime(trimEnd)}</b></div>
               <Slider min={0} max={Math.max(1, duration)} step={0.1} value={trimEnd}
                 onChange={(v) => setTrimEnd(Math.max(v, trimStart + 0.1))} />
-            </div>
-          </>
-        );
-      case 'edit':
-        return (
-          <>
-            <h4>剪辑</h4>
-            <div className="vid-tools-hint">
-              ① 下方时间轴调出一段选区 → ② 点「加入片段」→ ③ 继续调下一段；
-              片段可排序/微调，按顺序拼接导出。当前选区
-              {' '}<b>{fmtTime(trimStart)}</b> – <b>{fmtTime(trimEnd)}</b>
-              {' '}（{Math.max(0, trimEnd - trimStart).toFixed(1)}s）
-            </div>
-            <div className="vid-tools-field">
-              <div className="vid-tools-field-label"><span>选区（当前视频）</span></div>
-              <Slider min={0} max={Math.max(1, duration)} step={0.1} value={trimStart}
-                onChange={(v) => setTrimStart(Math.min(v, trimEnd - 0.1))} />
-              <Slider min={0} max={Math.max(1, duration)} step={0.1} value={trimEnd}
-                onChange={(v) => setTrimEnd(Math.max(v, trimStart + 0.1))} />
-              <div className="vid-tools-chip-row">
-                <button type="button" className="vid-tools-chip" onClick={() => setTrimPreset(0, 0.25)}>前 25%</button>
-                <button type="button" className="vid-tools-chip" onClick={() => setTrimPreset(0.25, 0.5)}>中段</button>
-                <button type="button" className="vid-tools-chip" onClick={() => setTrimPreset(0.75, 1)}>后 25%</button>
-                <button type="button" className="vid-tools-chip on" onClick={addSegment}>
-                  <PlusOutlined /> 加入片段
-                </button>
-              </div>
-            </div>
-            <div className="vid-tools-field">
-              <div className="vid-tools-field-label"><span>片段序列（{segments.length}）</span></div>
-              {segments.length === 0 && (
-                <div className="vid-tools-hint">还没有片段。选中左侧视频后，用选区「加入片段」。</div>
-              )}
-              {segments.map((s, i) => (
-                <div key={s.id} className="vid-tools-field" style={{ marginBottom: 8 }}>
-                  <div className="vid-tools-chip-row" style={{ alignItems: 'center', flexWrap: 'nowrap' }}>
-                    <span className="vid-tools-chip on" style={{ minWidth: 24, textAlign: 'center' }}>{i + 1}</span>
-                    <span title={s.src}
-                      style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>
-                      {baseName(s.src)}
-                    </span>
-                    <span style={{ fontSize: 12, color: 'var(--text3)' }}>
-                      {fmtTime(s.start)}–{fmtTime(s.end)}（{(s.end - s.start).toFixed(1)}s）
-                    </span>
-                    <Button size="small" type="text" icon={<ArrowUpOutlined />} disabled={i === 0}
-                      onClick={() => moveSegment(i, -1)} />
-                    <Button size="small" type="text" icon={<ArrowDownOutlined />}
-                      disabled={i === segments.length - 1}
-                      onClick={() => moveSegment(i, 1)} />
-                    <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                      onClick={() => delSegment(i)} />
-                  </div>
-                  <div className="vid-tools-chip-row" style={{ marginTop: 4 }}>
-                    <button type="button" className="vid-tools-chip"
-                      onClick={() => nudgeSegment(i, 'start', -0.1)}>起 −0.1</button>
-                    <button type="button" className="vid-tools-chip"
-                      onClick={() => nudgeSegment(i, 'start', 0.1)}>起 +0.1</button>
-                    <button type="button" className="vid-tools-chip"
-                      onClick={() => nudgeSegment(i, 'end', -0.1)}>止 −0.1</button>
-                    <button type="button" className="vid-tools-chip"
-                      onClick={() => nudgeSegment(i, 'end', 0.1)}>止 +0.1</button>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="vid-tools-field">
-              <div className="vid-tools-field-label"><span>导出模式</span></div>
-              <div className="vid-tools-chip-row">
-                {[['auto', '自动'], ['fast', '快速无损'], ['precise', '精确']].map(([k, label]) => (
-                  <button key={k} type="button"
-                    className={`vid-tools-chip${editMode === k ? ' on' : ''}`}
-                    onClick={() => setEditMode(k)}>{label}</button>
-                ))}
-              </div>
-              <div className="vid-tools-hint">
-                快速无损按关键帧对齐（秒级完成，边界可能差零点几秒）；精确重编码到帧级边界（慢）。
-                跨源素材参数不一致时，自动模式会改用精确并提示。
-              </div>
-            </div>
-            <div className="vid-tools-field">
-              <div className="vid-tools-field-label">
-                <span>转场（相邻段淡入淡出）</span><b>{fadeDur > 0 ? `${fadeDur.toFixed(1)}s` : '关闭'}</b>
-              </div>
-              <Slider min={0} max={2} step={0.1} value={fadeDur} onChange={setFadeDur} />
-              <div className="vid-tools-hint">
-                仅精确模式生效（开启后导出自动重编码）；相邻两段重叠转场，总时长相应缩短。
-              </div>
-            </div>
-            <div className="vid-tools-field">
-              <div className="vid-tools-field-label"><span>BGM 配乐（可选）</span></div>
-              <Space.Compact style={{ width: '100%' }}>
-                <Input size="small" placeholder="音频文件路径（mp3 / m4a / wav…）"
-                  value={bgmCfg.path}
-                  onChange={(e) => setBgmCfg((prev) => ({ ...prev, path: e.target.value }))} />
-                <Button size="small" icon={<FolderOpenOutlined />} onClick={pickBgmFile}>浏览</Button>
-              </Space.Compact>
-              <div className="vid-tools-field-label"><span>音量</span><b>{bgmCfg.volume.toFixed(2)}</b></div>
-              <Slider min={0} max={1.5} step={0.05} value={bgmCfg.volume}
-                onChange={(v) => setBgmCfg((prev) => ({ ...prev, volume: v }))} />
-              <div className="vid-tools-chip-row">
-                <button type="button" className={`vid-tools-chip${bgmCfg.keep_original ? ' on' : ''}`}
-                  onClick={() => setBgmCfg((prev) => ({ ...prev, keep_original: !prev.keep_original }))}>
-                  {bgmCfg.keep_original ? '✓ 保留原声' : '替换原声'}
-                </button>
-                <button type="button" className={`vid-tools-chip${bgmCfg.fade_out ? ' on' : ''}`}
-                  onClick={() => setBgmCfg((prev) => ({ ...prev, fade_out: !prev.fade_out }))}>
-                  {bgmCfg.fade_out ? '✓ 片尾淡出' : '片尾淡出'}
-                </button>
-              </div>
-              {bgmCfg.path.trim() && (
-                <audio controls style={{ width: '100%', marginTop: 6 }}
-                  src={`/api/videos/file?path=${encodeURIComponent(bgmCfg.path.trim())}`} />
-              )}
-            </div>
-            <div className="vid-tools-field">
-              <div className="vid-tools-field-label"><span>文字标题（可选，默认全程居中）</span></div>
-              <Input size="small" maxLength={200} placeholder="标题文字"
-                value={titleCfg.text}
-                onChange={(e) => setTitleCfg((prev) => ({ ...prev, text: e.target.value }))} />
-              {titleCfg.text.trim() && (
-                <>
-                  <div className="vid-tools-field-label"><span>字号</span><b>{titleCfg.size}</b></div>
-                  <Slider min={12} max={160} step={2} value={titleCfg.size}
-                    onChange={(v) => setTitleCfg((prev) => ({ ...prev, size: v }))} />
-                  <div className="vid-tools-chip-row">
-                    {['white', 'black', 'yellow', 'red', 'cyan', 'green'].map((c) => (
-                      <button key={c} type="button"
-                        className={`vid-tools-chip${titleCfg.color === c ? ' on' : ''}`}
-                        onClick={() => setTitleCfg((prev) => ({ ...prev, color: c }))}>{c}</button>
-                    ))}
-                  </div>
-                </>
-              )}
-              <div className="vid-tools-hint">
-                标题与 BGM 导出时自动走精确模式（重编码）；预览为近似效果，以成片为准。
-              </div>
             </div>
           </>
         );
@@ -1563,7 +1350,7 @@ export default function VideosPage() {
     }
   };
 
-  const showFilmstrip = tool === 'trim' || tool === 'edit';
+  const showFilmstrip = tool === 'trim';
   const trimLeft = duration ? (trimStart / duration) * 100 : 0;
   const trimWidth = duration ? Math.max(0.5, ((trimEnd - trimStart) / duration) * 100) : 0;
   const toolMeta = TOOLS.find((t) => t.key === tool);
@@ -1676,17 +1463,6 @@ export default function VideosPage() {
                           : {}),
                       }}
                     />
-                    {tool === 'edit' && titleCfg.text.trim() && (
-                      <div style={{ position: 'absolute', inset: 0, display: 'flex',
-                        alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
-                        <span style={{
-                          color: titleCfg.color,
-                          fontSize: `${Math.max(14, Math.round(titleCfg.size / 3))}px`,
-                          fontWeight: 600,
-                          textShadow: '0 1px 4px rgba(0,0,0,.55)',
-                        }}>{titleCfg.text}</span>
-                      </div>
-                    )}
                     {tool === 'crop' && cropBoxStyle() && (
                       <div
                         className="vid-tools-crop-box"
@@ -1802,7 +1578,7 @@ export default function VideosPage() {
               size="small"
               icon={<ClearOutlined />}
               disabled={!srcs.length}
-                onClick={() => { setSrcs([]); setResults([]); setActiveIdx(0); setSegments([]); }}
+              onClick={() => { setSrcs([]); setResults([]); setActiveIdx(0); }}
             >
               清空
             </Button>

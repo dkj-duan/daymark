@@ -455,10 +455,6 @@ class Handler(BaseHTTPRequestHandler):
         # 本地视频预览：按绝对路径流式返回（含 Range，WebView2 拖进度条需要）
         if path == "/api/videos/file" and method == "GET":
             return self._video_file(query)
-        # 时间线缩略图（api_video.videos_thumbs 落盘缓存）
-        m = re.match(r"^/api/videos/thumbs/file/([0-9a-f]{16})/(t\d{3})\.jpg$", path)
-        if m and method == "GET":
-            return self._thumbs_file(m.group(1), m.group(2))
         # 拖放导入：WebView2 不暴露 file.path，整文件流到系统临时目录（不污染 videos/）
         if path == "/api/videos/import" and method == "POST":
             return self._video_import(query)
@@ -721,15 +717,6 @@ class Handler(BaseHTTPRequestHandler):
         ".webp": "image/webp",
         ".gif": "image/gif",
         ".bmp": "image/bmp",
-        # 音频（剪辑 BGM 预览）
-        ".mp3": "audio/mpeg",
-        ".m4a": "audio/mp4",
-        ".wav": "audio/wav",
-        ".aac": "audio/aac",
-        ".flac": "audio/flac",
-        ".opus": "audio/ogg",
-        ".ogg": "audio/ogg",
-        ".wma": "audio/x-ms-wma",
     }
 
     def _video_file(self, query: dict):
@@ -799,25 +786,6 @@ class Handler(BaseHTTPRequestHandler):
             raise
 
     # ---------- 头像 ----------
-
-    def _thumbs_file(self, h: str, name: str):
-        """时间线缩略图：正则已把 hash 限定为 16 位十六进制、文件名 t###，
-        无路径穿越面。缩略图内容不变，长缓存。"""
-        thumbs_base = os.path.join(
-            os.path.dirname(os.path.abspath(self.app.storage.path)), "tmp", "thumbs")
-        full = os.path.abspath(os.path.join(thumbs_base, h, f"{name}.jpg"))
-        if not full.startswith(os.path.abspath(thumbs_base) + os.sep):
-            return self._send_html(404, "not found")
-        if not os.path.isfile(full):
-            return self._send_html(404, "not found")
-        with open(full, "rb") as f:
-            data = f.read()
-        self.send_response(200)
-        self.send_header("Content-Type", "image/jpeg")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "private, max-age=86400")
-        self.end_headers()
-        self.wfile.write(data)
 
     def _profile_avatar(self):
         path = self.app.api.avatar_file_path()

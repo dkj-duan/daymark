@@ -92,7 +92,6 @@ class Api(
             ("POST", re.compile(r"^/api/videos/ffmpeg/install$"), self.videos_ffmpeg_install),
             ("POST", re.compile(r"^/api/videos/probe$"), self.videos_probe),
             ("POST", re.compile(r"^/api/videos/process$"), self.videos_process),
-            ("POST", re.compile(r"^/api/videos/thumbs$"), self.videos_thumbs),
             ("GET", re.compile(r"^/api/videos/progress$"), self.videos_progress),
             ("POST", re.compile(r"^/api/notify/test$"), self.notify_test),
             ("GET", re.compile(r"^/api/report/entries$"), self.report_entries),

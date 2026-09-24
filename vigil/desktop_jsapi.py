@@ -122,18 +122,6 @@ def _make_js_api_class(storage, api_holder=None):
                             "所有文件 (*.*)"))
             return paths[0] if paths else ""
 
-        def pick_audio_file(self, start_dir=""):
-            """选择音频文件（剪辑 BGM）。start_dir 传当前目录或文件路径。"""
-            start = str(start_dir or "").strip()
-            if start and os.path.isfile(start):
-                start = os.path.dirname(start)
-            elif start and not os.path.isdir(start):
-                start = ""
-            paths = self._pick_paths(
-                what="音频", start_dir=start,
-                file_types=("音频 (*.mp3;*.m4a;*.wav;*.aac;*.flac;*.opus;*.ogg;*.wma)",))
-            return paths[0] if paths else ""
-
         def pick_ffmpeg_file(self, start_dir=""):
             """选择本地 ffmpeg 可执行文件。start_dir 传当前 ffmpeg 的完整路径时，
             对话框直接落在它所在目录（Windows 默认落在上次访问的文件夹）。"""
