@@ -516,5 +516,73 @@ class VideoApiContractTest(unittest.TestCase):
             shutil.rmtree(base, ignore_errors=True)
 
 
+class RunInstallMirrorTest(unittest.TestCase):
+    """一键安装的国内网络可靠性：pip 镜像源优先，winget 只当兜底。"""
+
+    def _run_install(self, method, env_index_url=None, frozen=False,
+                     need_mirror=False):
+        """跑 run_install，拦截 subprocess 与 find_ffmpeg，返回 (结果, 命令列表)。
+
+        need_mirror=True 模拟"前面的源都装不上、直到带 -i 镜像的那次才成功"。
+        """
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(list(args))
+
+            class R:
+                returncode = 0
+                stdout = "ok"
+                stderr = ""
+            return R()
+
+        def fake_find(custom=""):
+            if not calls:
+                return ""    # 开头的"已装检测"没有
+            if need_mirror and not any("-i" in c for c in calls):
+                return ""    # 无镜像的源都失败，逼出镜像链
+            return os.path.join("C:", "fake", "ffmpeg.exe")
+
+        with patch.object(vt, "find_ffmpeg", side_effect=fake_find), \
+                patch.object(vt.subprocess, "run", side_effect=fake_run), \
+                patch.dict(os.environ, {}, clear=False):
+            if env_index_url:
+                os.environ["PIP_INDEX_URL"] = env_index_url
+            else:
+                os.environ.pop("PIP_INDEX_URL", None)
+            if frozen:
+                with patch.object(sys, "frozen", True, create=True):
+                    res = vt.run_install(method)
+            else:
+                res = vt.run_install(method)
+        return res, calls
+
+    def test_auto_prefers_pip_with_domestic_mirror(self):
+        res, calls = self._run_install("auto")
+        self.assertTrue(res["ok"])
+        # 报告实际成功的路径：API 层靠它决定是否把路径写进设置覆盖
+        self.assertEqual(res["method"], "pip")
+        # 第一条就是带清华镜像的 pip；镜像可达时 winget 根本不会被碰
+        first = calls[0]
+        self.assertIn("-i", first)
+        self.assertIn("tsinghua", first[first.index("-i") + 1])
+        self.assertIn("imageio-ffmpeg", first)
+        self.assertTrue(all("winget" not in c for c in calls))
+
+    def test_pip_respects_pip_index_url_before_mirrors(self):
+        res, calls = self._run_install("pip", env_index_url="https://example.invalid/simple",
+                                       need_mirror=True)
+        self.assertTrue(res["ok"])
+        self.assertNotIn("-i", calls[0])   # 不传 -i，pip 自己读环境里的私有源
+        mirror_call = next(c for c in calls if "-i" in c)
+        self.assertIn("tsinghua", mirror_call[mirror_call.index("-i") + 1])
+
+    def test_frozen_exe_falls_back_to_system_python(self):
+        """打包成 exe 后 sys.executable 不是 python，必须退回系统 python 跑 pip。"""
+        res, calls = self._run_install("pip", frozen=True)
+        self.assertTrue(res["ok"])
+        self.assertEqual(calls[0][0], "py")
+
+
 if __name__ == "__main__":
     unittest.main()

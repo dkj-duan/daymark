@@ -183,7 +183,13 @@ def validate_ffmpeg_path(path: str) -> str:
 
 
 def run_install(method: str = "auto") -> dict:
-    """自动安装 FFmpeg：winget → 或 pip imageio-ffmpeg。返回 {ok, path, log, version}。"""
+    """自动安装 FFmpeg。返回 {ok, path, log, version}。
+
+    auto 顺序：pip imageio-ffmpeg（约 30MB，国内走镜像源）→ winget 完整构建
+    （gyan.dev/GitHub 下载，国内网络经常失败，只当兜底）。pip 成功率远高于
+    winget 的原因：镜像源在国内可达，wheel 里自带 ffmpeg 二进制，装完即用。
+    method 报告的是实际成功的那条路，供 API 层决定是否把路径写进设置覆盖。
+    """
     import sys
     method = str(method or "auto").lower()
     logs: list[str] = []
@@ -197,7 +203,7 @@ def run_install(method: str = "auto") -> dict:
         if not w:
             logs.append("未找到 winget")
             return False
-        logs.append("winget install Gyan.FFmpeg …")
+        logs.append("winget install Gyan.FFmpeg …（下载源在海外，失败属预期，等 pip 镜像兜底）")
         try:
             r = subprocess.run(
                 [w, "install", "--id", "Gyan.FFmpeg", "-e",
@@ -215,35 +221,65 @@ def run_install(method: str = "auto") -> dict:
             logs.append(f"winget 失败：{e}")
         return False
 
+    def _pip_runners() -> list:
+        """pip 的解释器候选。打包成 exe 后 sys.executable 是 Vigil.exe，
+        「Vigil.exe -m pip」只会跑起自己——必须退回系统里的 python。"""
+        import sys
+        if not getattr(sys, "frozen", False):
+            return [[sys.executable]]
+        out = []
+        for cmd in (["py", "-3"], ["python"]):
+            if shutil.which(cmd[0]):
+                out.append(cmd)
+        return out
+
     def _pip() -> bool:
-        logs.append("pip install imageio-ffmpeg …")
-        for args in (
-            [sys.executable, "-m", "pip", "install", "--user", "imageio-ffmpeg"],
-            [sys.executable, "-m", "pip", "install", "imageio-ffmpeg"],
-        ):
-            try:
-                r = subprocess.run(
-                    args, capture_output=True, text=True,
-                    encoding="utf-8", errors="replace", timeout=300,
-                    **_child_kwargs(),
-                )
-                logs.append((r.stdout or r.stderr or "")[-400:])
-            except Exception as e:
-                logs.append(f"pip 失败：{e}")
-                continue
-            if find_ffmpeg():
-                return True
+        # 镜像优先：国内网络默认源经常超时，清华/阿里云几乎总可达；
+        # 海外网络访问镜像同样可用，所以镜像放前面没有代价。
+        # 用户显式配置过 PIP_INDEX_URL（私有源/自建代理）时先尊重它——
+        # 不传 -i 让 pip 自己读环境，标签也单独标出。
+        indexes: list = []
+        if os.environ.get("PIP_INDEX_URL"):
+            indexes.append(("PIP_INDEX_URL", None))
+        indexes += [
+            ("清华镜像", "https://pypi.tuna.tsinghua.edu.cn/simple"),
+            ("阿里云镜像", "https://mirrors.aliyun.com/pypi/simple/"),
+            ("官方源", None),   # 兜底
+        ]
+        for runner in _pip_runners():
+            for label, idx in indexes:
+                for extra in (["--user"], []):
+                    args = runner + ["-m", "pip", "install", "imageio-ffmpeg",
+                                     "--timeout", "30", "--retries", "1"] + extra
+                    if idx:
+                        args += ["-i", idx]
+                    logs.append(f"pip install imageio-ffmpeg（{label}{' --user' if extra else ''}）…")
+                    try:
+                        r = subprocess.run(
+                            args, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=300,
+                            **_child_kwargs(),
+                        )
+                        logs.append((r.stdout or r.stderr or "")[-400:])
+                    except Exception as e:
+                        logs.append(f"pip 失败（{label}）：{e}")
+                        continue
+                    if find_ffmpeg():
+                        return True
         return False
 
     ok = False
-    if method in ("auto", "winget"):
-        ok = _winget()
-    if not ok and method in ("auto", "pip"):
+    used = ""
+    if method in ("auto", "pip"):
         ok = _pip()
+        used = "pip" if ok else ""
+    if not ok and method in ("auto", "winget"):
+        ok = _winget()
+        used = "winget" if ok else ""
     path = find_ffmpeg()
     return {
         "ok": bool(path),
-        "method": method,
+        "method": used or method,
         "path": path,
         "log": "\n".join(logs)[-2000:],
         "version": ffmpeg_version(path) if path else "",

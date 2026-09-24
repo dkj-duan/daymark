@@ -155,7 +155,7 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 | CLI 模式（浏览器使用） | Python 3.10+，核心**尽量零第三方依赖** |
 | 前端开发 | Node.js ≥ 18（只在改界面时需要） |
 | 桌面模式 | 上面的 Python + `pip install -r requirements-desktop.txt`（pywebview / pystray / Pillow / oss2） |
-| 视频处理（可选） | 系统 **FFmpeg**（PATH 或 imageio-ffmpeg）；无则页内引导 |
+| 视频处理（可选） | 系统 **FFmpeg**（PATH 或 imageio-ffmpeg）；无则页内引导，一键安装自动走国内 pip 镜像（清华/阿里云），无需代理 |
 | 打包安装包 | 再加 pyinstaller 与 Inno Setup 6（见[打包与发布](#打包与发布)） |
 
 桌面模式渲染依赖 **Edge WebView2 运行时**（Win10/11 一般自带；没有时安装器会自动引导安装）。
