@@ -327,6 +327,10 @@ export default function ComparePage() {
         </Button>
       </div>
       <div className="cmp-sources">
+        <div className="cmp-hint">
+          文本模式支持任意文本、代码文件与 docx / xlsx / pptx / pdf（自动抽取内容后逐行对比）；
+          图片模式支持 png / jpg / webp / gif / bmp。
+        </div>
         {srcCard('A', srcA, setSrcA)}
         {srcCard('B', srcB, setSrcB)}
       </div>

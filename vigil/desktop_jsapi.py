@@ -132,7 +132,7 @@ def _make_js_api_class(storage, api_holder=None):
             filters = {
                 "image": ("图片 (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)",),
                 "text": (
-                    "文本 (*.txt;*.md;*.log;*.json;*.xml;*.csv;*.yml;*.yaml;*.ini;*.html;*.css;*.js;*.py)",
+                    "文本与文档 (*.txt;*.md;*.log;*.json;*.xml;*.csv;*.yml;*.yaml;*.ini;*.html;*.css;*.js;*.py;*.docx;*.xlsx;*.pptx;*.pdf)",
                     "所有文件 (*.*)",
                 ),
                 "all": ("所有文件 (*.*)",),

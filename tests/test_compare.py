@@ -128,6 +128,95 @@ class DiffImagesTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class DocxExtractorTest(unittest.TestCase):
+    """OOXML 解析（纯标准库）：手工构造最小 docx/pptx/xlsx 夹具。"""
+
+    def _write_zip(self, path, entries):
+        import zipfile
+        with zipfile.ZipFile(path, "w") as zf:
+            for name, data in entries.items():
+                zf.writestr(name, data)
+
+    def test_extract_docx(self):
+        import zipfile
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "a.docx")
+            with zipfile.ZipFile(p, "w") as zf:
+                zf.writestr("word/document.xml", (
+                    '<?xml version="1.0"?><w:document '
+                    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    '<w:body><w:p><w:r><w:t>第一段</w:t></w:r></w:p>'
+                    '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc>'
+                    '<w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+                    '</w:body></w:document>'))
+            text = cmp_mod.extract_docx_text(p)
+            self.assertIn("第一段", text)
+            self.assertIn("| A1 | B1 |", text)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_extract_pptx(self):
+        import zipfile
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "a.pptx")
+            with zipfile.ZipFile(p, "w") as zf:
+                zf.writestr("ppt/slides/slide2.xml", (
+                    '<?xml version="1.0"?><p:sld '
+                    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                    '<a:txBody><a:p><a:r><a:t>第二页文字</a:t></a:r></a:p></a:txBody></p:sld>'))
+                zf.writestr("ppt/slides/slide1.xml", (
+                    '<?xml version="1.0"?><p:sld '
+                    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                    '<a:txBody><a:p><a:r><a:t>第一页文字</a:t></a:r></a:p></a:txBody></p:sld>'))
+            text = cmp_mod.extract_pptx_text(p)
+            # 按 slide 编号排序而不是字典序（slide10 应排在 slide2 后）
+            self.assertLess(text.index("第一页文字"), text.index("第二页文字"))
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_extract_xlsx_stdlib(self):
+        import zipfile
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "a.xlsx")
+            with zipfile.ZipFile(p, "w") as zf:
+                zf.writestr("xl/sharedStrings.xml", (
+                    '<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    'count="2" uniqueCount="2"><si><t>名称</t></si><si><t>苹果</t></si></sst>'))
+                zf.writestr("xl/worksheets/sheet1.xml", (
+                    '<?xml version="1.0"?><worksheet '
+                    'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<sheetData>'
+                    '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+                    '<row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>3.5</v></c></row>'
+                    '</sheetData></worksheet>'))
+            text = cmp_mod.extract_xlsx_text(p)
+            self.assertIn("名称 | 苹果", text)
+            self.assertIn("1 | 3.5", text)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_unsupported_ext_message(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "a.exe")
+            with open(p, "wb") as f:
+                f.write(b"MZ")
+            with self.assertRaises(cmp_mod.CompareError) as ctx:
+                cmp_mod.read_text_file(p)
+            self.assertIn("暂不支持", ctx.exception.message)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class CompareApiContractTest(unittest.TestCase):
     """API 契约：空内容 400 / 文件缺失 400 / 正常路径 200。"""
 

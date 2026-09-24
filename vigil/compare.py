@@ -9,11 +9,22 @@ diff 引擎只认 IR；加新格式 = 只写一个解析函数，不动本文件
 import difflib
 import hashlib
 import os
+import re
+import zipfile
+import xml.etree.ElementTree as ET
 
 MAX_TEXT_CHARS = 2_000_000     # 单侧字符上限（约一本小说）
 MAX_TEXT_LINES = 50_000        # 单侧行数上限
 MAX_INLINE_CHARS = 300         # 超过此长度的行不做行内高亮（性能与可读性）
 DIFF_PIXEL_THRESHOLD = 24      # 灰度差超过该值才算"变化"（抗压缩噪声）
+
+# 文本类可解析扩展名（含 OOXML；各自走 extract_* 抽成行文本再进 diff）
+DOC_EXTS = {
+    ".txt", ".md", ".log", ".json", ".xml", ".csv", ".yml", ".yaml", ".ini",
+    ".html", ".htm", ".css", ".js", ".py", ".ts", ".jsx", ".tsx", ".java",
+    ".c", ".cpp", ".h", ".go", ".rs", ".sql", ".sh", ".bat", ".toml",
+    ".docx", ".xlsx", ".pptx", ".pdf",
+}
 
 
 class CompareError(Exception):
@@ -99,8 +110,19 @@ def diff_text(left: str, right: str) -> dict:
 
 
 def read_text_file(path: str) -> str:
-    """读本地文本文件：utf-8-sig → utf-8 → gbk 逐级尝试，最后容错替换。
-    中文环境常见的 GBK 导出文件也能直接比。"""
+    """读本地文本文件：按扩展名分发到格式解析器；纯文本 utf-8-sig → utf-8
+    → gbk 逐级尝试（中文环境常见的 GBK 导出文件也能直接比）。"""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".docx":
+        return extract_docx_text(path)
+    if ext == ".pptx":
+        return extract_pptx_text(path)
+    if ext == ".xlsx":
+        return extract_xlsx_text(path)
+    if ext == ".pdf":
+        return extract_pdf_text(path)
+    if ext and ext not in DOC_EXTS:
+        raise CompareError(400, f"暂不支持对比 {ext} 文件（支持文本/图片/docx/xlsx/pptx/pdf）")
     try:
         size = os.path.getsize(path)
     except OSError as e:
@@ -115,6 +137,185 @@ def read_text_file(path: str) -> str:
         except UnicodeDecodeError:
             continue
     return raw.decode("utf-8", "replace")
+
+
+# ---------- OOXML 解析（纯标准库：zipfile + ElementTree，零新依赖） ----------
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+
+
+def _zip_read(zf: zipfile.ZipFile, name: str) -> bytes:
+    return zf.read(name)
+
+
+def _xml(xml_bytes: bytes):
+    return ET.fromstring(xml_bytes)
+
+
+def extract_docx_text(path: str) -> str:
+    """docx → 行文本：段落逐行；表格按 `行内单元格 | 单元格` 抽成行。"""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            root = _xml(_zip_read(zf, "word/document.xml"))
+    except (zipfile.BadZipFile, KeyError) as e:
+        raise CompareError(400, f"无法解析 docx（文件损坏或不是有效 Word 文档）：{e}") from e
+    body = root.find(f"{_W_NS}body")
+    if body is None:
+        raise CompareError(400, "docx 缺少正文（document.xml 无 body）")
+    lines: list[str] = []
+
+    def para_text(p) -> str:
+        return "".join(t.text or "" for t in p.iter(f"{_W_NS}t"))
+
+    def walk(el):
+        for child in el:
+            tag = child.tag
+            if tag == f"{_W_NS}p":
+                lines.append(para_text(child))
+            elif tag == f"{_W_NS}tbl":
+                for tr in child.iter(f"{_W_NS}tr"):
+                    cells = []
+                    for tc in tr.findall(f"{_W_NS}tc"):
+                        cells.append(" ".join(
+                            para_text(p) for p in tc.iter(f"{_W_NS}p")).strip())
+                    lines.append("| " + " | ".join(cells) + " |")
+            else:
+                walk(child)
+
+    walk(body)
+    return "\n".join(lines)
+
+
+def extract_pptx_text(path: str) -> str:
+    """pptx → 行文本：按页分节，抽出每页文本框内容。"""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            slide_names = sorted(
+                (n for n in zf.namelist()
+                 if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                key=lambda n: int(re.search(r"(\d+)", n).group(1)))
+            if not slide_names:
+                raise CompareError(400, "pptx 中没有幻灯片页")
+            lines: list[str] = []
+            for idx, name in enumerate(slide_names, 1):
+                lines.append(f"══ 第 {idx} 页 ══")
+                root = _xml(_zip_read(zf, name))
+                for t in root.iter(f"{_A_NS}t"):
+                    if t.text and t.text.strip():
+                        lines.append(t.text)
+            return "\n".join(lines)
+    except zipfile.BadZipFile as e:
+        raise CompareError(400, f"无法解析 pptx（不是有效文件）：{e}") from e
+
+
+def _xlsx_cells_stdlib(path: str) -> list[tuple[str, list[list[str]]]]:
+    """标准库解析 xlsx：sharedStrings + 每个 sheet 的行列。"""
+    import html
+    with zipfile.ZipFile(path) as zf:
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            root = _xml(_zip_read(zf, "xl/sharedStrings.xml"))
+            for si in root:
+                shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
+        sheet_names = sorted(
+            (n for n in zf.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)),
+            key=lambda n: int(re.search(r"(\d+)", n).group(1)))
+        sheets = []
+        for name in sheet_names:
+            root = _xml(_zip_read(zf, name))
+            grid: list[list[str]] = []
+            for row in root.iter():
+                if not row.tag.endswith("}row"):
+                    continue
+                cells: dict[int, str] = {}
+                for c in row:
+                    if not c.tag.endswith("}c"):
+                        continue
+                    ref = c.get("r") or ""
+                    col = re.match(r"[A-Z]+", ref).group(0) if ref else ""
+                    col_idx = 0
+                    for ch in col:
+                        col_idx = col_idx * 26 + (ord(ch) - 64)
+                    col_idx = max(0, col_idx - 1)
+                    t = c.get("t")
+                    val = ""
+                    v = c.find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}v")
+                    if t == "s" and v is not None:
+                        idx = int(v.text or 0)
+                        val = shared[idx] if idx < len(shared) else ""
+                    elif t == "inlineStr":
+                        val = "".join(x.text or "" for x in c.iter()
+                                      if x.tag.endswith("}t"))
+                    elif v is not None:
+                        val = v.text or ""
+                    cells[col_idx] = html.unescape(val)
+                if cells:
+                    width = max(cells) + 1
+                    grid.append([cells.get(i, "") for i in range(width)])
+            sheets.append((name, grid))
+        return sheets
+
+
+def extract_xlsx_text(path: str) -> str:
+    """xlsx → 行文本：优先 openpyxl（值+公式标记），无则标准库兜底。
+    单元格行按 `值 | 值 | 值` 串联，进 diff 后即得"哪行哪格"变了。"""
+    lines: list[str] = []
+    try:
+        import openpyxl  # noqa: F401
+        has_openpyxl = True
+    except ImportError:
+        has_openpyxl = False
+
+    if has_openpyxl:
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+            for ws in wb.worksheets:
+                lines.append(f"══ 工作表：{ws.title} ══")
+                for row in ws.iter_rows(values_only=True):
+                    if any(v is not None and str(v) != "" for v in row):
+                        lines.append(" | ".join("" if v is None else str(v) for v in row))
+            wb.close()
+            if lines:
+                return "\n".join(lines)
+        except Exception:
+            lines = []  # openpyxl 失败（损坏/加密）→ 落到标准库兜底
+
+    try:
+        sheets = _xlsx_cells_stdlib(path)
+    except (zipfile.BadZipFile, ET.ParseError) as e:
+        raise CompareError(400, f"无法解析 xlsx（损坏或加密）：{e}") from e
+    if not sheets:
+        raise CompareError(400, "xlsx 中没有工作表")
+    for name, grid in sheets:
+        lines.append(f"══ {name} ══")
+        for row in grid:
+            if any(c != "" for c in row):
+                lines.append(" | ".join(row))
+    return "\n".join(lines)
+
+
+def extract_pdf_text(path: str) -> str:
+    """pdf → 行文本：PyMuPDF 按页抽取（可选依赖，未装时明确引导）。"""
+    try:
+        import fitz  # PyMuPDF
+    except ImportError as e:
+        raise CompareError(
+            400,
+            "对比 PDF 需要安装 PyMuPDF：pip install pymupdf"
+            "（装好后无需重启页面即可重试）") from e
+    try:
+        doc = fitz.open(path)
+    except Exception as e:
+        raise CompareError(400, f"无法打开 PDF：{e}") from e
+    lines: list[str] = []
+    for i, page in enumerate(doc, 1):
+        lines.append(f"══ 第 {i} 页 ══")
+        text = page.get_text("text") or ""
+        lines.extend(text.splitlines())
+    doc.close()
+    return "\n".join(lines)
 
 
 def cache_key(*paths: str) -> str:
