@@ -1379,7 +1379,9 @@ export default function VideosPage() {
           </div>
         </div>
       )}
-      {(!ffmpeg?.available || installing) && (
+      {/* ffmpeg 为 null 表示探测未回来：此时不能渲染横幅，否则已装好 FFmpeg
+          的机器每次进页都会闪一下安装条（探测返回 available 后又立刻撤掉） */}
+      {((ffmpeg && !ffmpeg.available) || installing) && (
         <div className="vid-tools-ffbar">
           {!ffmpeg?.available && !installing && (
             <span className="vid-tools-ffbar-tip">
