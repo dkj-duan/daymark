@@ -733,8 +733,50 @@ class EditToolTest(unittest.TestCase):
         self.assertIn("[0:a]atrim=start=1.000:end=4.000", fc)
         # 无音轨的第 2 段垫静音，拼接 2 路
         self.assertIn("anullsrc=channel_layout=stereo:sample_rate=44100", fc)
-        self.assertIn("concat=n=2:v=1:a=1[outv][outa]", fc)
+        self.assertIn("concat=n=2:v=1:a=1[catv][cata]", fc)
         self.assertNotIn("atrim=start", fc.split("[1:v]")[1].split("[1:a]")[0])  # 视频链无 atrim
+
+    def test_build_edit_args_title_and_bgm(self):
+        metas = {"a.mp4": {"width": 1920, "height": 1080, "fps": 30.0, "video": "h264", "audio": "aac"}}
+        segs = [self._seg("a.mp4", 1, 4)]
+        argv = vt.build_edit_args("ffmpeg", segs, metas, "out.mp4",
+                                  title={"text": "标题:测试'引号'100%", "size": 64,
+                                         "color": "yellow", "start": 0, "end": 0,
+                                         "fontfile": "C:/Windows/Fonts/msyh.ttc"},
+                                  bgm={"path": "a.mp4", "volume": 0.6,
+                                       "keep_original": True, "fade_out": True})
+        fc = argv[argv.index("-filter_complex") + 1]
+        self.assertIn("drawtext=", fc)
+        self.assertIn("text='标题\\:测试\\'引号\\'100\\%'", fc)   # 滤镜值转义
+        self.assertIn("fontfile='C\\:/Windows/Fonts/msyh.ttc'", fc)
+        self.assertIn("amix=inputs=2:duration=first:normalize=0", fc)
+        self.assertIn("afade=t=out", fc)
+        self.assertIn("-stream_loop", argv)
+
+    def test_validate_edit_extras(self):
+        bgm, title = vt.validate_edit_extras({"bgm": {"path": ""}, "title": {"text": ""}})
+        self.assertIsNone(bgm)
+        self.assertIsNone(title)
+        tmp = tempfile.mkdtemp()
+        try:
+            audio = os.path.join(tmp, "bgm.mp3")
+            with open(audio, "wb") as f:
+                f.write(b"x")
+            bgm, title = vt.validate_edit_extras({
+                "bgm": {"path": audio, "volume": 9, "keep_original": False},
+                "title": {"text": "  你好  ", "size": 999, "color": "pink"},
+            })
+            self.assertEqual(bgm["volume"], 2.0)          # 上限收拢
+            self.assertIs(bgm["keep_original"], False)
+            self.assertEqual(title["text"], "你好")
+            self.assertEqual(title["size"], 200)           # 上限收拢
+            self.assertEqual(title["color"], "white")      # 非法色回落
+            self.assertTrue(title.get("fontfile"))         # Windows 测试机必有中文字体
+            with self.assertRaises(vt.VideoToolsError):
+                vt.validate_edit_extras({"bgm": {"path": os.path.join(tmp, "gone.mp3")}})
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_process_edit_rejects_bad_mode(self):
         with self.assertRaises(vt.VideoToolsError) as ctx:

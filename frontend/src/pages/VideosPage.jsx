@@ -148,6 +148,8 @@ export default function VideosPage() {
   // 剪辑模式：片段决策列表（EDL）——预览选区采集、导出拼接的唯一数据源
   const [segments, setSegments] = useState([]); // [{id, src, start, end}]
   const [editMode, setEditMode] = useState('auto'); // auto / fast / precise
+  const [bgmCfg, setBgmCfg] = useState({ path: '', volume: 0.8, keep_original: true, fade_out: false });
+  const [titleCfg, setTitleCfg] = useState({ text: '', start: 0, end: 0, size: 48, color: 'white' });
   const [crop, setCrop] = useState({ x: 0, y: 0, w: 0, h: 0 });
   const [cropRatio, setCropRatio] = useState('free');
   const [fmt, setFmt] = useState('mp4');
@@ -502,6 +504,8 @@ export default function VideosPage() {
       }
       options.mode = editMode;
       options.segments = usable.map(({ src, start, end }) => ({ src, start, end }));
+      if (bgmCfg.path.trim()) options.bgm = { ...bgmCfg, path: bgmCfg.path.trim() };
+      if (titleCfg.text.trim()) options.title = { ...titleCfg, text: titleCfg.text.trim() };
     } else if (tool === 'crop') {
       const w = Math.round(crop.w);
       const h = Math.round(crop.h);
@@ -747,6 +751,16 @@ export default function VideosPage() {
     if (next.end - next.start < 0.1) return s; // 越界调整直接忽略
     return next;
   }));
+
+  const pickBgmFile = async () => {
+    const apiObj = window.pywebview?.api;
+    if (apiObj?.pick_audio_file) {
+      const p = await apiObj.pick_audio_file(bgmCfg.path || '');
+      if (p) setBgmCfg((prev) => ({ ...prev, path: p }));
+      return;
+    }
+    message.info('浏览器模式请粘贴音频文件完整路径');
+  };
 
   /* ---------- crop drag on video layer ---------- */
   const cropDrag = useRef(null);
@@ -1081,6 +1095,55 @@ export default function VideosPage() {
               <div className="vid-tools-hint">
                 快速无损按关键帧对齐（秒级完成，边界可能差零点几秒）；精确重编码到帧级边界（慢）。
                 跨源素材参数不一致时，自动模式会改用精确并提示。
+              </div>
+            </div>
+            <div className="vid-tools-field">
+              <div className="vid-tools-field-label"><span>BGM 配乐（可选）</span></div>
+              <Space.Compact style={{ width: '100%' }}>
+                <Input size="small" placeholder="音频文件路径（mp3 / m4a / wav…）"
+                  value={bgmCfg.path}
+                  onChange={(e) => setBgmCfg((prev) => ({ ...prev, path: e.target.value }))} />
+                <Button size="small" icon={<FolderOpenOutlined />} onClick={pickBgmFile}>浏览</Button>
+              </Space.Compact>
+              <div className="vid-tools-field-label"><span>音量</span><b>{bgmCfg.volume.toFixed(2)}</b></div>
+              <Slider min={0} max={1.5} step={0.05} value={bgmCfg.volume}
+                onChange={(v) => setBgmCfg((prev) => ({ ...prev, volume: v }))} />
+              <div className="vid-tools-chip-row">
+                <button type="button" className={`vid-tools-chip${bgmCfg.keep_original ? ' on' : ''}`}
+                  onClick={() => setBgmCfg((prev) => ({ ...prev, keep_original: !prev.keep_original }))}>
+                  {bgmCfg.keep_original ? '✓ 保留原声' : '替换原声'}
+                </button>
+                <button type="button" className={`vid-tools-chip${bgmCfg.fade_out ? ' on' : ''}`}
+                  onClick={() => setBgmCfg((prev) => ({ ...prev, fade_out: !prev.fade_out }))}>
+                  {bgmCfg.fade_out ? '✓ 片尾淡出' : '片尾淡出'}
+                </button>
+              </div>
+              {bgmCfg.path.trim() && (
+                <audio controls style={{ width: '100%', marginTop: 6 }}
+                  src={`/api/videos/file?path=${encodeURIComponent(bgmCfg.path.trim())}`} />
+              )}
+            </div>
+            <div className="vid-tools-field">
+              <div className="vid-tools-field-label"><span>文字标题（可选，默认全程居中）</span></div>
+              <Input size="small" maxLength={200} placeholder="标题文字"
+                value={titleCfg.text}
+                onChange={(e) => setTitleCfg((prev) => ({ ...prev, text: e.target.value }))} />
+              {titleCfg.text.trim() && (
+                <>
+                  <div className="vid-tools-field-label"><span>字号</span><b>{titleCfg.size}</b></div>
+                  <Slider min={12} max={160} step={2} value={titleCfg.size}
+                    onChange={(v) => setTitleCfg((prev) => ({ ...prev, size: v }))} />
+                  <div className="vid-tools-chip-row">
+                    {['white', 'black', 'yellow', 'red', 'cyan', 'green'].map((c) => (
+                      <button key={c} type="button"
+                        className={`vid-tools-chip${titleCfg.color === c ? ' on' : ''}`}
+                        onClick={() => setTitleCfg((prev) => ({ ...prev, color: c }))}>{c}</button>
+                    ))}
+                  </div>
+                </>
+              )}
+              <div className="vid-tools-hint">
+                标题与 BGM 导出时自动走精确模式（重编码）；预览为近似效果，以成片为准。
               </div>
             </div>
           </>
@@ -1602,6 +1665,17 @@ export default function VideosPage() {
                           : {}),
                       }}
                     />
+                    {tool === 'edit' && titleCfg.text.trim() && (
+                      <div style={{ position: 'absolute', inset: 0, display: 'flex',
+                        alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
+                        <span style={{
+                          color: titleCfg.color,
+                          fontSize: `${Math.max(14, Math.round(titleCfg.size / 3))}px`,
+                          fontWeight: 600,
+                          textShadow: '0 1px 4px rgba(0,0,0,.55)',
+                        }}>{titleCfg.text}</span>
+                      </div>
+                    )}
                     {tool === 'crop' && cropBoxStyle() && (
                       <div
                         className="vid-tools-crop-box"

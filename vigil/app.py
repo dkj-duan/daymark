@@ -721,6 +721,15 @@ class Handler(BaseHTTPRequestHandler):
         ".webp": "image/webp",
         ".gif": "image/gif",
         ".bmp": "image/bmp",
+        # 音频（剪辑 BGM 预览）
+        ".mp3": "audio/mpeg",
+        ".m4a": "audio/mp4",
+        ".wav": "audio/wav",
+        ".aac": "audio/aac",
+        ".flac": "audio/flac",
+        ".opus": "audio/ogg",
+        ".ogg": "audio/ogg",
+        ".wma": "audio/x-ms-wma",
     }
 
     def _video_file(self, query: dict):

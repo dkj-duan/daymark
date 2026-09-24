@@ -1197,11 +1197,78 @@ def _segments_uniform(segments: list[dict], metas: dict) -> bool:
     return len(keys) == 1
 
 
+TITLE_COLORS = ("white", "black", "yellow", "red", "orange", "cyan", "green")
+BGM_EXTS = (".mp3", ".m4a", ".wav", ".aac", ".flac", ".opus", ".ogg", ".wma")
+
+
+def _title_fontfile() -> str:
+    """中文标题字体：微软雅黑优先，黑体/宋体兜底；都没有则明确报错不静默。"""
+    for name in ("msyh.ttc", "msyhbd.ttc", "simhei.ttf", "simsun.ttc"):
+        p = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", name)
+        if os.path.isfile(p):
+            return p
+    raise VideoToolsError(400, "未找到中文字体（微软雅黑/黑体），无法渲染标题文字")
+
+
+def _drawtext_escape(text: str) -> str:
+    """drawtext 滤镜值转义：反斜杠/冒号/单引号/百分号。"""
+    return (str(text)
+            .replace("\\", "\\\\")
+            .replace(":", "\\:")
+            .replace("'", "\\'")
+            .replace("%", "\\%"))
+
+
+def validate_edit_extras(options: dict) -> tuple:
+    """校验并归一化 bgm / title 配置，返回 (bgm, title)。"""
+    bgm_in = (options or {}).get("bgm") or {}
+    bgm = None
+    if isinstance(bgm_in, dict) and str(bgm_in.get("path") or "").strip():
+        p = os.path.abspath(os.path.expanduser(str(bgm_in["path"]).strip().strip('"')))
+        if not os.path.isfile(p):
+            raise VideoToolsError(400, f"BGM 文件不存在：{p}")
+        if os.path.splitext(p)[1].lower() not in BGM_EXTS:
+            raise VideoToolsError(400, f"不支持的音频格式：{os.path.splitext(p)[1]}")
+        try:
+            vol = float(bgm_in.get("volume") if bgm_in.get("volume") is not None else 0.8)
+        except (TypeError, ValueError):
+            vol = 0.8
+        bgm = {
+            "path": p,
+            "volume": max(0.0, min(2.0, vol)),
+            "keep_original": bool(bgm_in.get("keep_original", True)),
+            "fade_out": bool(bgm_in.get("fade_out", False)),
+        }
+    title_in = (options or {}).get("title") or {}
+    title = None
+    if isinstance(title_in, dict) and str(title_in.get("text") or "").strip():
+        try:
+            size = int(title_in.get("size") or 48)
+        except (TypeError, ValueError):
+            size = 48
+        color = str(title_in.get("color") or "white").strip().lower()
+        if color not in TITLE_COLORS:
+            color = "white"
+        title = {
+            "text": str(title_in["text"]).strip()[:200],
+            "start": max(0.0, float(title_in.get("start") or 0) or 0),
+            "end": max(0.0, float(title_in.get("end") or 0) or 0),
+            "size": max(12, min(200, size)),
+            "color": color,
+        }
+        fontfile = _title_fontfile()
+        if fontfile:
+            title["fontfile"] = fontfile
+    return bgm, title
+
+
 def build_edit_args(
     ffmpeg: str,
     segments: list[dict],
     metas: dict,
     out_path: str,
+    title: dict | None = None,
+    bgm: dict | None = None,
 ) -> list[str]:
     """精确剪辑：逐段 trim/atrim 后进拼接引擎（统一分辨率/fps/黑边/静音垫底）。
     每段一个独立 -i 输入（同一文件出现多次也各占一路），滤镜序：
@@ -1251,11 +1318,48 @@ def build_edit_args(
                 f"atrim=duration={dur:.3f},asetpts=PTS-STARTPTS[a{i}]"
             )
     ins = "".join(f"[v{i}][a{i}]" for i in range(n))
-    fc.append(f"{ins}concat=n={n}:v=1:a=1[outv][outa]")
+    fc.append(f"{ins}concat=n={n}:v=1:a=1[catv][cata]")
+
+    total = sum(s["end"] - s["start"] for s in segments)
+    vlabel, alabel = "[catv]", "[cata]"
+    # 文字标题：drawtext 在拼接后的画面上叠加（中文走本地微软雅黑）
+    if title and title.get("text"):
+        font = str(title["fontfile"]).replace("\\", "/").replace(":", "\\:")
+        enable = "1"
+        if float(title.get("end") or 0) > float(title.get("start") or 0):
+            enable = f"between(t,{float(title['start']):.2f},{float(title['end']):.2f})"
+        fc.append(
+            f"{vlabel}drawtext=fontfile='{font}':text='{_drawtext_escape(title['text'])}'"
+            f":fontsize={int(title['size'])}:fontcolor={title['color']}"
+            f":x=(w-text_w)/2:y=(h-text_h)/2:enable='{enable}'[vtxt]"
+        )
+        vlabel = "[vtxt]"
+    # BGM：循环输入截到片长；可保留原声（原声不压低，BGM 用音量平衡）或完全替换
+    if bgm and bgm.get("path"):
+        args += ["-stream_loop", "-1", "-i", bgm["path"]]
+        bgm_idx = n
+        fade = total > 2.5 and bgm.get("fade_out")
+        fc.append(f"[{bgm_idx}:a]volume={float(bgm['volume']):.2f}[bgmv]")
+        if bgm.get("keep_original"):
+            fc.append(
+                f"[cata]volume=1.0[orig];"
+                f"[bgmv]atrim=duration={total:.3f}[bgmc];"
+                f"[orig][bgmc]amix=inputs=2:duration=first:normalize=0[aout]"
+            )
+        else:
+            fc.append(
+                f"[bgmv]atrim=duration={total:.3f},asetpts=PTS-STARTPTS[bgmc];"
+                f"[bgmc]anull[aout]"
+            )
+        if fade:
+            fc.append(f"[aout]afade=t=out:st={total - 1.5:.3f}:d=1.5[afout]")
+            alabel = "[afout]"
+        else:
+            alabel = "[aout]"
 
     args += [
         "-filter_complex", ";".join(fc),
-        "-map", "[outv]", "-map", "[outa]",
+        "-map", vlabel, "-map", alabel,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k",
@@ -1281,13 +1385,18 @@ def process_edit(options: dict, out_dir: str, progress_cb=None) -> dict:
 
     unique_srcs = list(dict.fromkeys(s["src"] for s in segments))
     metas = {p: ffprobe_meta(p) for p in unique_srcs}
+    bgm, title = validate_edit_extras(options)
     notice = ""
     if mode in ("fast", "auto"):
-        if _segments_uniform(segments, metas):
+        wants_reencode = bool(bgm or title)
+        if _segments_uniform(segments, metas) and not wants_reencode:
             mode = "fast"
         else:
             mode = "precise"
-            notice = "素材编码参数不一致，已自动改用精确模式（重编码）"
+            if wants_reencode:
+                notice = "BGM/文字标题需要重编码，已改用精确模式"
+            else:
+                notice = "素材编码参数不一致，已自动改用精确模式（重编码）"
 
     os.makedirs(out_dir, exist_ok=True)
     stamp = date.today().strftime("%Y%m%d")
@@ -1333,7 +1442,8 @@ def process_edit(options: dict, out_dir: str, progress_cb=None) -> dict:
             import shutil
             shutil.rmtree(work_dir, ignore_errors=True)
     else:
-        argv = build_edit_args(ffmpeg, segments, metas, out_path)
+        argv = build_edit_args(ffmpeg, segments, metas, out_path,
+                               title=title, bgm=bgm)
         run_ffmpeg(
             argv,
             timeout=int((options or {}).get("timeout_sec") or 7200),
