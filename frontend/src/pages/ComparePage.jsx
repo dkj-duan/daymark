@@ -227,6 +227,26 @@ export default function ComparePage() {
   const [textResult, setTextResult] = useState(null);
   const [imgResult, setImgResult] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [pdfMissing, setPdfMissing] = useState(false);
+  const [installingPdf, setInstallingPdf] = useState(false);
+
+  const installPdf = async (retry) => {
+    setInstallingPdf(true);
+    try {
+      const d = await api('POST', '/api/compare/install-pdf', {});
+      if (d.ok) {
+        message.success(d.message || 'PDF 支持安装成功');
+        setPdfMissing(false);
+        if (retry) await run();
+      } else {
+        message.error(d.message || '安装失败');
+      }
+    } catch (e) {
+      message.error(e.message);
+    } finally {
+      setInstallingPdf(false);
+    }
+  };
 
   const pickFile = async (side) => {
     const apiObj = window.pywebview?.api;
@@ -270,10 +290,14 @@ export default function ComparePage() {
           left: srcA.path ? { path: srcA.path } : { text: srcA.text },
           right: srcB.path ? { path: srcB.path } : { text: srcB.text },
         });
+        setPdfMissing(false);
         setTextResult(d);
         setImgResult(null);
         if (d.same) message.success('两份内容完全相同');
       } catch (e) {
+        if (/pymupdf/i.test(e.message || '')) {
+          setPdfMissing(true);
+        }
         message.error(e.message);
       } finally {
         setLoading(false);
@@ -372,6 +396,17 @@ export default function ComparePage() {
         </Button>
       </div>
 
+      {pdfMissing && (
+        <div className="cmp-pdf-install">
+          <span>
+            对比 PDF 需要安装 PyMuPDF 组件（约 20MB，走国内镜像，无需任何代理）。
+          </span>
+          <Button type="primary" size="small" loading={installingPdf}
+            onClick={() => installPdf(true)}>
+            一键安装 PDF 支持
+          </Button>
+        </div>
+      )}
       {textResult && <TextResult result={textResult} />}
       {imgResult && <ImageResult result={imgResult} />}
     </div>

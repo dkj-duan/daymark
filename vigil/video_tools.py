@@ -225,52 +225,18 @@ def run_install(method: str = "auto", data_dir: str = "") -> dict:
             logs.append(f"winget 失败：{e}")
         return ""
 
-    def _pip_runners() -> list:
-        """pip 的解释器候选。打包成 exe 后 sys.executable 是 Vigil.exe，
-        「Vigil.exe -m pip」只会跑起自己——必须退回系统里的 python。"""
-        import sys
-        if not getattr(sys, "frozen", False):
-            return [[sys.executable]]
-        out = []
-        for cmd in (["py", "-3"], ["python"]):
-            if shutil.which(cmd[0]):
-                out.append(cmd)
-        return out
-
     def _pip() -> str:
-        # 镜像优先：国内网络默认源经常超时，清华/阿里云几乎总可达；
-        # 海外网络访问镜像同样可用，所以镜像放前面没有代价。
-        # 用户显式配置过 PIP_INDEX_URL（私有源/自建代理）时先尊重它——
-        # 不传 -i 让 pip 自己读环境，标签也单独标出。
-        indexes: list = []
-        if os.environ.get("PIP_INDEX_URL"):
-            indexes.append(("PIP_INDEX_URL", None))
-        indexes += [
-            ("清华镜像", "https://pypi.tuna.tsinghua.edu.cn/simple"),
-            ("阿里云镜像", "https://mirrors.aliyun.com/pypi/simple/"),
-            ("官方源", None),   # 兜底
-        ]
-        for runner in _pip_runners():
-            for label, idx in indexes:
-                for extra in (["--user"], []):
-                    args = runner + ["-m", "pip", "install", "imageio-ffmpeg",
-                                     "--timeout", "30", "--retries", "1"] + extra
-                    if idx:
-                        args += ["-i", idx]
-                    logs.append(f"pip install imageio-ffmpeg（{label}{' --user' if extra else ''}）…")
-                    try:
-                        r = subprocess.run(
-                            args, capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", timeout=300,
-                            **_child_kwargs(),
-                        )
-                        logs.append((r.stdout or r.stderr or "")[-400:])
-                    except Exception as e:
-                        logs.append(f"pip 失败（{label}）：{e}")
-                        continue
-                    found = find_ffmpeg()
-                    if found:
-                        return found
+        """镜像链安装 imageio-ffmpeg（公共逻辑在 deps.pip_install），
+        每轮成功与否以 ffmpeg 二进制是否出现为准。"""
+        from . import deps
+        found = {"path": ""}
+
+        def _check():
+            found["path"] = find_ffmpeg()
+            return bool(found["path"])
+
+        if deps.pip_install("imageio-ffmpeg", check=_check, on_log=logs.append):
+            return found["path"]
         return ""
 
     used = ""

@@ -29,6 +29,24 @@ class CompareApiMixin:
                 raise ApiError(e.status, e.message) from e
         return str(value.get("text") or "")
 
+    def compare_install_pdf(self, match, query, body):
+        """一键安装 PDF 对比支持（PyMuPDF，走国内镜像链，约 1-3 分钟）。
+        已就绪时直接返回。装完无需重启：下次对比时按需 import 即可生效。"""
+        import importlib.util
+        if importlib.util.find_spec("fitz"):
+            return 200, {"ok": True, "message": "PDF 支持已就绪"}
+        from . import deps
+        log: list[str] = []
+        ok = deps.pip_install(
+            "pymupdf",
+            check=lambda: importlib.util.find_spec("fitz") is not None,
+            on_log=log.append)
+        return 200, {
+            "ok": ok,
+            "log": "\n".join(log)[-2000:],
+            "message": "PDF 支持安装成功" if ok else "安装失败，请手动执行：pip install pymupdf",
+        }
+
     def compare_text(self, match, query, body):
         """文本/粘贴对比：两个源各自是 {text} 或 {path}。"""
         body = body or {}

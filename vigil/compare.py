@@ -298,15 +298,18 @@ def extract_xlsx_text(path: str) -> str:
 
 def extract_pdf_text(path: str) -> str:
     """pdf → 行文本：PyMuPDF 按页抽取（可选依赖，未装时明确引导）。"""
+    try:  # 新版包名 pymupdf；旧版/兼容别名 fitz
+        import pymupdf as fitz_mod
+    except ImportError:
+        try:
+            import fitz as fitz_mod
+        except ImportError as e:
+            raise CompareError(
+                400,
+                "对比 PDF 需要安装 PyMuPDF：pip install pymupdf"
+                "（装好后无需重启页面即可重试）") from e
     try:
-        import fitz  # PyMuPDF
-    except ImportError as e:
-        raise CompareError(
-            400,
-            "对比 PDF 需要安装 PyMuPDF：pip install pymupdf"
-            "（装好后无需重启页面即可重试）") from e
-    try:
-        doc = fitz.open(path)
+        doc = fitz_mod.open(path)
     except Exception as e:
         raise CompareError(400, f"无法打开 PDF：{e}") from e
     lines: list[str] = []

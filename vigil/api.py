@@ -166,6 +166,7 @@ class Api(
             ("POST", re.compile(r"^/api/sync/clean-cloud$"), self.sync_clean_cloud),
             ("POST", re.compile(r"^/api/compare/text$"), self.compare_text),
             ("POST", re.compile(r"^/api/compare/image$"), self.compare_image),
+            ("POST", re.compile(r"^/api/compare/install-pdf$"), self.compare_install_pdf),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载
