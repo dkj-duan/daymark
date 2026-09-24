@@ -1615,7 +1615,7 @@ export default function VideosPage() {
 
           <div className="vid-tools-toolbar" role="tablist" aria-label="视频工具">
             <div className="tool-group-label">编辑</div>
-            {TOOLS.filter((t) => !['merge', 'audio', 'frames'].includes(t.key)).map((tb) => (
+            {TOOLS.filter((t) => !['merge', 'audio', 'frames', 'gif'].includes(t.key)).map((tb) => (
               <button
                 key={tb.key}
                 type="button"
