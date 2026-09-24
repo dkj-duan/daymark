@@ -8,3 +8,9 @@ data/
 .mimocode/
 /dist/
 /build/
+
+# 本地工具产物
+.tmp-splash/
+.playwright-cli/
+frontend/vite.log
+.zcodeignore
