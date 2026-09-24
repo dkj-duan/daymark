@@ -18,6 +18,7 @@ from .storage_stats import StatsStorageMixin
 from .storage_sync import SyncStorageMixin
 from .storage_schema import SCHEMA
 from .storage_todo import TodoStorageMixin
+from .storage_util import now_ms
 
 
 class Storage(
@@ -108,6 +109,48 @@ class Storage(
             finally:
                 dest.close()
 
+
+    # ---------- 读写样板 ----------
+    # 单条写用 _execute（自带锁与提交），读路径用 _fetch_one/_fetch_all
+    # （锁内取行、锁外做行转换），白名单部分更新用 _patch_row。
+    # 多语句事务仍手写 with self._lock，保证多条语句同事务提交。
+
+    def _execute(self, sql: str, args=()):
+        """单条写语句：持锁执行并提交，返回 cursor。"""
+        with self._lock:
+            cur = self._db.execute(sql, args)
+            self._db.commit()
+            return cur
+
+    def _fetch_one(self, sql: str, args=(), mapper=dict):
+        with self._lock:
+            row = self._db.execute(sql, args).fetchone()
+        return mapper(row) if row else None
+
+    def _fetch_all(self, sql: str, args=(), mapper=dict):
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [mapper(r) for r in rows]
+
+    def _patch_row(self, table: str, row_id: int, fields: dict,
+                   transforms: dict, touch: str = "") -> bool:
+        """白名单部分更新骨架：只收 fields 里出现在 transforms 的键；
+        transform 为 None 表示原样入库；touch 给列名时顺带盖该列（updated_at）。
+        返回是否有可写改动。"""
+        sets, args = [], []
+        for key, trans in transforms.items():
+            if key not in fields:
+                continue
+            sets.append(f"{key} = ?")
+            args.append(trans(fields[key]) if trans else fields[key])
+        if not sets:
+            return False
+        if touch:
+            sets.append(f"{touch} = ?")
+            args.append(now_ms())
+        args.append(row_id)
+        self._execute(f"UPDATE {table} SET {', '.join(sets)} WHERE id = ?", args)
+        return True
 
     # ---------- 设置 ----------
 

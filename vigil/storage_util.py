@@ -29,6 +29,11 @@ def parse_author_filter(value) -> list:
     return s.split(",") if s else []
 
 
+def bool_int(v) -> int:
+    """布尔 → SQLite 整数列（0/1），白名单更新 _patch_row 的常用 transform。"""
+    return 1 if v else 0
+
+
 def _like_token(tok: str) -> str:
     """把搜索词里的 LIKE 通配符转义掉：搜 "100%" / "a_b" 要按字面匹配，
     否则会命中一堆不相关的条目，前端按原词高亮还什么都标不出来。"""

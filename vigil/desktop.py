@@ -134,11 +134,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     except (OSError, ValueError):
         pass
     port = port or free_port(preferred)
-    try:
-        with open(port_file, "w", encoding="utf-8") as f:
-            f.write(str(port))
-    except OSError:
-        pass
+    _persist_port(port_file, port)
     notifier = Notifier(storage, dashboard_url=f"http://{host}:{port}")
     stop_event = threading.Event()
     scheduler = Scheduler(storage, notifier, stop_event)
@@ -237,11 +233,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             new_port = free_port(0)
             log.warning("绑定 %s:%s 失败（%s），改用端口 %s", host, port, e, new_port)
             port = new_port
-            try:
-                with open(port_file, "w", encoding="utf-8") as f:
-                    f.write(str(port))
-            except OSError:
-                pass
+            _persist_port(port_file, port)
             url = f"http://{host}:{port}"
             notifier.dashboard_url = url
             try:
@@ -304,11 +296,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             log.warning("绑定 %s:%s 失败（%s），改用端口 %s", host, port, e, new_port)
             port = new_port
             url = f"http://{host}:{port}"
-            try:
-                with open(port_file, "w", encoding="utf-8") as f:
-                    f.write(str(port))
-            except OSError:
-                pass
+            _persist_port(port_file, port)
             notifier.dashboard_url = url
             app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
             app.api.hotkey_listeners = hotkey_listeners

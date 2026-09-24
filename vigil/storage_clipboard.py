@@ -30,10 +30,7 @@ class ClipboardStorageMixin:
     def touch_clipboard_item(self, cid: int) -> int:
         """把已有条目刷到最新（点击历史条目重新复制后调用），返回新的时间戳。"""
         t = now_ms()
-        with self._lock:
-            self._db.execute("UPDATE clipboard_items SET created_at = ? WHERE id = ?",
-                             (t, cid))
-            self._db.commit()
+        self._execute("UPDATE clipboard_items SET created_at = ? WHERE id = ?", (t, cid))
         return t
 
     def _clipboard_row(self, row) -> dict:
@@ -45,10 +42,8 @@ class ClipboardStorageMixin:
         }
 
     def get_clipboard_item(self, cid: int):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM clipboard_items WHERE id = ?", (cid,)).fetchone()
-        return self._clipboard_row(row) if row else None
+        return self._fetch_one("SELECT * FROM clipboard_items WHERE id = ?",
+                               (cid,), self._clipboard_row)
 
     def clipboard_items(self, kind: str = None, q: str = None,
                         limit: int = 50, offset: int = 0):
@@ -64,9 +59,7 @@ class ClipboardStorageMixin:
         # 置顶在前，其余按时间倒序
         sql += " ORDER BY pinned DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
         args += [limit, offset]
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
-        return [self._clipboard_row(r) for r in rows]
+        return self._fetch_all(sql, args, self._clipboard_row)
 
     def count_clipboard_items(self, kind: str = None, q: str = None) -> int:
         sql = "SELECT COUNT(*) AS n FROM clipboard_items WHERE 1=1"
@@ -78,15 +71,12 @@ class ClipboardStorageMixin:
         if cond:
             sql += " AND " + cond
             args += cond_args
-        with self._lock:
-            row = self._db.execute(sql, args).fetchone()
+        row = self._fetch_one(sql, args)
         return row["n"] if row else 0
 
     def set_clipboard_pinned(self, cid: int, pinned: bool):
-        with self._lock:
-            self._db.execute("UPDATE clipboard_items SET pinned = ? WHERE id = ?",
-                             (1 if pinned else 0, cid))
-            self._db.commit()
+        self._execute("UPDATE clipboard_items SET pinned = ? WHERE id = ?",
+                      (1 if pinned else 0, cid))
 
     def delete_clipboard_item(self, cid: int) -> str:
         """删除条目，返回其图片文件相对路径（供调用方删文件，空串表示无）。"""
@@ -125,8 +115,7 @@ class ClipboardStorageMixin:
 
     def clipboard_files(self) -> list:
         """库中仍被引用的图片文件相对路径（清理孤儿文件用）。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT file FROM clipboard_items WHERE file != ''").fetchall()
-        return [r["file"] for r in rows]
+        return self._fetch_all(
+            "SELECT file FROM clipboard_items WHERE file != ''",
+            mapper=lambda r: r["file"])
 

@@ -6,10 +6,7 @@ class BlobStorageMixin:
     # ---------- 笔记附件 / 内容寻址 blob ----------
 
     def get_blob(self, sha256: str):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM blobs WHERE sha256 = ?", (sha256,)).fetchone()
-        return dict(row) if row else None
+        return self._fetch_one("SELECT * FROM blobs WHERE sha256 = ?", (sha256,))
 
     def ensure_blob(self, sha256: str, size=None, mime="", ext="",
                     rel_path="", download_state=None):
@@ -46,21 +43,17 @@ class BlobStorageMixin:
     def set_blob_upload(self, sha256: str, state: str, error: str = None,
                         upload_id=None, part_size=None, parts_total=None,
                         remote_key=None):
-        with self._lock:
-            self._db.execute(
-                "UPDATE blobs SET upload_state = ?, last_error = ?, upload_id = ?, "
-                "part_size = ?, parts_total = ?, attempts = 0, next_at = 0, "
-                "remote_key = COALESCE(?, remote_key) WHERE sha256 = ?",
-                (state, error, upload_id, part_size, parts_total, remote_key, sha256))
-            self._db.commit()
+        self._execute(
+            "UPDATE blobs SET upload_state = ?, last_error = ?, upload_id = ?, "
+            "part_size = ?, parts_total = ?, attempts = 0, next_at = 0, "
+            "remote_key = COALESCE(?, remote_key) WHERE sha256 = ?",
+            (state, error, upload_id, part_size, parts_total, remote_key, sha256))
 
     def blobs_missing(self, limit: int = 500) -> list:
         """登记了但本地没有字节的 blob（合并远端快照后产生）。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM blobs WHERE download_state = 'missing' LIMIT ?",
-                (max(1, int(limit)),)).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT * FROM blobs WHERE download_state = 'missing' LIMIT ?",
+            (max(1, int(limit)),))
 
     def blob_upload_fail(self, sha256: str, error: str):
         """上传失败：指数退避（30s 起，翻倍封顶 1h）。"""
@@ -76,19 +69,14 @@ class BlobStorageMixin:
             self._db.commit()
 
     def pending_upload_blobs(self) -> list:
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM blobs WHERE refs > 0 AND upload_state IN ('local', 'error') "
-                "AND download_state = 'present' AND next_at <= ? ORDER BY size ASC",
-                (now_ms(),)).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT * FROM blobs WHERE refs > 0 AND upload_state IN ('local', 'error') "
+            "AND download_state = 'present' AND next_at <= ? ORDER BY size ASC",
+            (now_ms(),))
 
     def set_blob_download(self, sha256: str, state: str, error: str = None):
-        with self._lock:
-            self._db.execute(
-                "UPDATE blobs SET download_state = ?, last_error = ? WHERE sha256 = ?",
-                (state, error, sha256))
-            self._db.commit()
+        self._execute("UPDATE blobs SET download_state = ?, last_error = ? WHERE sha256 = ?",
+                      (state, error, sha256))
 
     def blob_download_fail(self, sha256: str, error: str):
         with self._lock:
@@ -105,30 +93,24 @@ class BlobStorageMixin:
     def pending_download_blobs(self, limit: int = 10) -> list:
         """自动补拉队列：pending（图片小文件，也包含用户点了「拉取」的大图/视频）
         + 到了退避时间的 error（与上传队列同一套自动重试语义）。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM blobs WHERE (download_state = 'pending' "
-                "OR (download_state = 'error' AND next_at <= ?)) "
-                "ORDER BY size ASC LIMIT ?", (now_ms(), max(1, int(limit)))).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT * FROM blobs WHERE (download_state = 'pending' "
+            "OR (download_state = 'error' AND next_at <= ?)) "
+            "ORDER BY size ASC LIMIT ?", (now_ms(), max(1, int(limit))))
 
     def requested_download_blobs(self, limit: int = 10) -> list:
         """历史遗留状态：8556c9b 之前用户点「拉取」写的是 requested，现在的
         request_blob_download 只置 pending。老库里可能还留着 requested 行，
         这个查询得继续跟着下载队列跑，别当死代码删。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM blobs WHERE download_state = 'requested' "
-                "ORDER BY size ASC LIMIT ?", (max(1, int(limit)),)).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT * FROM blobs WHERE download_state = 'requested' "
+            "ORDER BY size ASC LIMIT ?", (max(1, int(limit)),))
 
     def request_blob_download(self, sha256: str) -> bool:
-        with self._lock:
-            cur = self._db.execute(
-                "UPDATE blobs SET download_state = 'pending', next_at = 0 "
-                "WHERE sha256 = ? AND download_state IN ('missing', 'error')", (sha256,))
-            self._db.commit()
-            return cur.rowcount > 0
+        cur = self._execute(
+            "UPDATE blobs SET download_state = 'pending', next_at = 0 "
+            "WHERE sha256 = ? AND download_state IN ('missing', 'error')", (sha256,))
+        return cur.rowcount > 0
 
     def blob_state_counts(self) -> dict:
         """设置页与笔记页的状态汇总：待传/待拉/已上云的数量与字节。
@@ -154,11 +136,9 @@ class BlobStorageMixin:
 
     def unreferenced_blobs(self) -> list:
         """refs 归零的 blob：附件或笔记删掉后留下的、还占着本机磁盘的孤儿。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT sha256, size, rel_path FROM blobs "
-                "WHERE refs <= 0 AND rel_path <> '' ORDER BY size DESC").fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT sha256, size, rel_path FROM blobs "
+            "WHERE refs <= 0 AND rel_path <> '' ORDER BY size DESC")
 
     def delete_blobs(self, shas: list) -> int:
         if not shas:
@@ -178,22 +158,14 @@ class BlobStorageMixin:
         if not include_deleted:
             sql += " AND a.deleted_at IS NULL"
         sql += " ORDER BY a.position ASC, a.created_at ASC"
-        with self._lock:
-            rows = self._db.execute(sql, (uid,)).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(sql, (uid,))
 
     def get_attachment(self, aid: str):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM attachments WHERE id = ?", (aid,)).fetchone()
-        return dict(row) if row else None
+        return self._fetch_one("SELECT * FROM attachments WHERE id = ?", (aid,))
 
     def attachment_by_sha(self, uid: str, sha256: str):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM attachments WHERE note_uid = ? AND sha256 = ?",
-                (uid, sha256)).fetchone()
-        return dict(row) if row else None
+        return self._fetch_one(
+            "SELECT * FROM attachments WHERE note_uid = ? AND sha256 = ?", (uid, sha256))
 
     def _blob_ref(self, sha256: str, delta: int):
         self._db.execute("UPDATE blobs SET refs = MAX(0, refs + ?) WHERE sha256 = ?",

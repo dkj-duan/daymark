@@ -16,15 +16,13 @@ class TodoStorageMixin:
                  remind_at=None, repeat: str = "", pinned: bool = False,
                  source: str = "manual") -> int:
         t = now_ms()
-        with self._lock:
-            cur = self._db.execute(
-                "INSERT INTO todos (title, notes, subtasks, priority, tags, due_at, "
-                "remind_at, repeat, pinned, source, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (title, notes or "", subtasks or "[]", int(priority or 1), tags or "",
-                 due_at, remind_at, repeat or "", 1 if pinned else 0, source, t, t))
-            self._db.commit()
-            return cur.lastrowid
+        cur = self._execute(
+            "INSERT INTO todos (title, notes, subtasks, priority, tags, due_at, "
+            "remind_at, repeat, pinned, source, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title, notes or "", subtasks or "[]", int(priority or 1), tags or "",
+             due_at, remind_at, repeat or "", 1 if pinned else 0, source, t, t))
+        return cur.lastrowid
 
     def _todo_row(self, row) -> dict:
         return {
@@ -39,9 +37,8 @@ class TodoStorageMixin:
         }
 
     def get_todo(self, tid: int):
-        with self._lock:
-            row = self._db.execute("SELECT * FROM todos WHERE id = ?", (tid,)).fetchone()
-        return self._todo_row(row) if row else None
+        return self._fetch_one("SELECT * FROM todos WHERE id = ?",
+                               (tid,), self._todo_row)
 
     def _todo_filters(self, sql: str, args: list, q: str = None,
                       priority=None, tag: str = None):
@@ -80,9 +77,7 @@ class TodoStorageMixin:
             sql += (" ORDER BY pinned DESC, (due_at IS NULL) ASC, due_at ASC, "
                     "priority DESC, created_at DESC LIMIT ? OFFSET ?")
         args += [limit, offset]
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
-        return [self._todo_row(r) for r in rows]
+        return self._fetch_all(sql, args, self._todo_row)
 
     def count_todos(self, view: str = "all", q: str = None, priority=None,
                     tag: str = None, day_end: int = 0) -> int:
@@ -98,23 +93,21 @@ class TodoStorageMixin:
         else:
             sql += " AND done = 0"
         sql, args = self._todo_filters(sql, args, q, priority, tag)
-        with self._lock:
-            row = self._db.execute(sql, args).fetchone()
+        row = self._fetch_one(sql, args)
         return row["n"] if row else 0
 
     def todo_counts(self, day_start: int, day_end: int) -> dict:
         """首页统计：today 含 overdue；upcoming = 未来到期 + 无截止的未完成。"""
-        with self._lock:
-            row = self._db.execute(
-                "SELECT "
-                " SUM(CASE WHEN done=0 AND due_at IS NOT NULL AND due_at < ? "
-                "     THEN 1 ELSE 0 END) AS today, "
-                " SUM(CASE WHEN done=0 AND due_at IS NOT NULL AND due_at < ? "
-                "     THEN 1 ELSE 0 END) AS overdue, "
-                " SUM(CASE WHEN done=0 AND (due_at IS NULL OR due_at >= ?) "
-                "     THEN 1 ELSE 0 END) AS upcoming, "
-                " SUM(CASE WHEN done=1 THEN 1 ELSE 0 END) AS done "
-                "FROM todos", (day_end, day_start, day_end)).fetchone()
+        row = self._fetch_one(
+            "SELECT "
+            " SUM(CASE WHEN done=0 AND due_at IS NOT NULL AND due_at < ? "
+            "     THEN 1 ELSE 0 END) AS today, "
+            " SUM(CASE WHEN done=0 AND due_at IS NOT NULL AND due_at < ? "
+            "     THEN 1 ELSE 0 END) AS overdue, "
+            " SUM(CASE WHEN done=0 AND (due_at IS NULL OR due_at >= ?) "
+            "     THEN 1 ELSE 0 END) AS upcoming, "
+            " SUM(CASE WHEN done=1 THEN 1 ELSE 0 END) AS done "
+            "FROM todos", (day_end, day_start, day_end))
         return {"today": row["today"] or 0, "overdue": row["overdue"] or 0,
                 "upcoming": row["upcoming"] or 0, "done": row["done"] or 0}
 
@@ -214,50 +207,36 @@ class TodoStorageMixin:
         return self.update_todo(tid, pinned=pinned)
 
     def delete_todo(self, tid: int) -> bool:
-        with self._lock:
-            cur = self._db.execute("DELETE FROM todos WHERE id = ?", (tid,))
-            self._db.commit()
-        return cur.rowcount > 0
+        return self._execute("DELETE FROM todos WHERE id = ?", (tid,)).rowcount > 0
 
     def clear_done_todos(self) -> int:
-        with self._lock:
-            cur = self._db.execute("DELETE FROM todos WHERE done = 1")
-            self._db.commit()
-        return cur.rowcount
+        return self._execute("DELETE FROM todos WHERE done = 1").rowcount
 
     def due_todo_reminders(self, now: int = None) -> list:
         """到提醒时间且尚未提醒过的未完成待办（调度器扫描用）。"""
         now = now or now_ms()
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM todos WHERE done = 0 AND remind_at IS NOT NULL "
-                "AND remind_at <= ? AND reminded = 0 "
-                "ORDER BY remind_at ASC LIMIT 20", (now,)).fetchall()
-        return [self._todo_row(r) for r in rows]
+        return self._fetch_all(
+            "SELECT * FROM todos WHERE done = 0 AND remind_at IS NOT NULL "
+            "AND remind_at <= ? AND reminded = 0 "
+            "ORDER BY remind_at ASC LIMIT 20", (now,), self._todo_row)
 
     def todo_notice_items(self, now: int = None, limit: int = 8) -> list:
         """应用内「系统通知」面板：已触发提醒或已逾期的未完成待办。"""
         now = now or now_ms()
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM todos WHERE done = 0 AND ("
-                "  (remind_at IS NOT NULL AND remind_at <= ? AND reminded = 1) "
-                "  OR (due_at IS NOT NULL AND due_at < ?)"
-                ") ORDER BY "
-                "CASE WHEN remind_at IS NOT NULL AND reminded = 1 THEN 0 ELSE 1 END, "
-                "COALESCE(remind_at, due_at) ASC LIMIT ?",
-                (now, now, limit)).fetchall()
-        return [self._todo_row(r) for r in rows]
+        return self._fetch_all(
+            "SELECT * FROM todos WHERE done = 0 AND ("
+            "  (remind_at IS NOT NULL AND remind_at <= ? AND reminded = 1) "
+            "  OR (due_at IS NOT NULL AND due_at < ?)"
+            ") ORDER BY "
+            "CASE WHEN remind_at IS NOT NULL AND reminded = 1 THEN 0 ELSE 1 END, "
+            "COALESCE(remind_at, due_at) ASC LIMIT ?", (now, now, limit), self._todo_row)
 
     def completed_todos_between(self, start_ms: int, end_ms: int, limit: int = 100) -> list:
         """区间内完成的待办（按完成时间升序），用于回顾统计与日报汇总。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM todos WHERE done = 1 AND completed_at IS NOT NULL "
-                "AND completed_at >= ? AND completed_at < ? "
-                "ORDER BY completed_at ASC LIMIT ?",
-                (start_ms, end_ms, limit)).fetchall()
-        return [self._todo_row(r) for r in rows]
+        return self._fetch_all(
+            "SELECT * FROM todos WHERE done = 1 AND completed_at IS NOT NULL "
+            "AND completed_at >= ? AND completed_at < ? "
+            "ORDER BY completed_at ASC LIMIT ?", (start_ms, end_ms, limit), self._todo_row)
 
     def todo_day_bounds(self, day: str) -> tuple:
         """本地日 'YYYY-MM-DD' → (day_start_ms, next_day_start_ms)。"""
@@ -269,17 +248,14 @@ class TodoStorageMixin:
 
 
     def mark_todo_reminded(self, tid: int):
-        with self._lock:
-            self._db.execute("UPDATE todos SET reminded = 1 WHERE id = ?", (tid,))
-            self._db.commit()
+        self._execute("UPDATE todos SET reminded = 1 WHERE id = ?", (tid,))
 
     def todo_today_summary(self, day_end: int) -> dict:
         """热键小窗速览：今日数量 / 逾期数量 / 最近一条（截止最早的未完成）。"""
         counts = self.todo_counts(day_end - 86400000, day_end)
-        with self._lock:
-            row = self._db.execute(
-                "SELECT title, due_at FROM todos WHERE done = 0 AND due_at IS NOT NULL "
-                "ORDER BY due_at ASC LIMIT 1").fetchone()
+        row = self._fetch_one(
+            "SELECT title, due_at FROM todos WHERE done = 0 AND due_at IS NOT NULL "
+            "ORDER BY due_at ASC LIMIT 1")
         return {
             "today": counts["today"], "overdue": counts["overdue"],
             "next": {"title": row["title"], "due_at": row["due_at"]}
@@ -292,10 +268,8 @@ class TodoStorageMixin:
         if not q:
             return []
         cond, cond_args = like_all(("title", "notes"), q)
-        with self._lock:
-            rows = self._db.execute(
-                f"SELECT * FROM todos WHERE {cond} "
-                "ORDER BY done ASC, updated_at DESC LIMIT ?",
-                (*cond_args, limit)).fetchall()
-        return [self._todo_row(r) for r in rows]
+        return self._fetch_all(
+            f"SELECT * FROM todos WHERE {cond} "
+            "ORDER BY done ASC, updated_at DESC LIMIT ?",
+            (*cond_args, limit), self._todo_row)
 

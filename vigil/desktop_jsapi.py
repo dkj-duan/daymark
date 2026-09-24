@@ -50,19 +50,35 @@ def _make_js_api_class(storage, api_holder=None):
                     log.exception("关闭 %s 小窗失败（窗口可能残留）", key)
             cls.feature_windows[key] = []
 
-        def pick_folder(self):
-            """原生文件夹选择对话框，返回绝对路径（取消返回空串）。"""
+        def _pick_paths(self, what="文件", file_types=(), folder=False,
+                        multiple=False):
+            """原生文件/文件夹对话框样板：pywebview 新旧签名不一，TypeError
+            回退旧签名。返回路径列表（取消/无窗口/失败返回空列表）。"""
             try:
                 import webview as wv
                 win = wv.windows[0] if wv.windows else None
                 if not win:
-                    return ""
-                kind = _file_dialog_kind(wv, folder=True)
-                result = win.create_file_dialog(kind)
-                return result[0] if result else ""
+                    return []
+                kind = _file_dialog_kind(wv, folder=folder)
+                kwargs = {}
+                if file_types:
+                    kwargs["file_types"] = file_types
+                if multiple:
+                    kwargs["allow_multiple"] = True
+                try:
+                    result = (win.create_file_dialog(kind, **kwargs) if kwargs
+                              else win.create_file_dialog(kind))
+                except TypeError:
+                    result = win.create_file_dialog(kind)
+                return [str(p) for p in (result or [])]
             except Exception:
-                log.exception("文件夹选择失败")
-                return ""
+                log.exception("选择%s失败", what)
+                return []
+
+        def pick_folder(self):
+            """原生文件夹选择对话框，返回绝对路径（取消返回空串）。"""
+            paths = self._pick_paths(what="文件夹", folder=True)
+            return paths[0] if paths else ""
 
         def open_path(self, path):
             """在系统资源管理器中打开目录；若为文件则定位到该文件。"""
@@ -92,45 +108,18 @@ def _make_js_api_class(storage, api_holder=None):
 
         def pick_avatar_file(self):
             """原生图片选择对话框，返回绝对路径（取消返回空串）。"""
-            try:
-                import webview as wv
-                win = wv.windows[0] if wv.windows else None
-                if not win:
-                    return ""
-                open_dialog = _file_dialog_kind(wv)
-                file_types = (
-                    "图片 (*.png;*.jpg;*.jpeg;*.webp;*.gif)",
-                    "所有文件 (*.*)",
-                )
-                try:
-                    result = win.create_file_dialog(open_dialog, file_types=file_types)
-                except TypeError:
-                    result = win.create_file_dialog(open_dialog)
-                return result[0] if result else ""
-            except Exception:
-                log.exception("选择头像图片失败")
-                return ""
+            paths = self._pick_paths(
+                what="头像图片",
+                file_types=("图片 (*.png;*.jpg;*.jpeg;*.webp;*.gif)",
+                            "所有文件 (*.*)"))
+            return paths[0] if paths else ""
 
         def pick_ffmpeg_file(self):
             """选择本地 ffmpeg 可执行文件。"""
-            try:
-                import webview as wv
-                win = wv.windows[0] if wv.windows else None
-                if not win:
-                    return ""
-                open_dialog = _file_dialog_kind(wv)
-                file_types = (
-                    "FFmpeg (ffmpeg.exe;ffmpeg)",
-                    "所有文件 (*.*)",
-                )
-                try:
-                    result = win.create_file_dialog(open_dialog, file_types=file_types)
-                except TypeError:
-                    result = win.create_file_dialog(open_dialog)
-                return result[0] if result else ""
-            except Exception:
-                log.exception("选择 FFmpeg 失败")
-                return ""
+            paths = self._pick_paths(
+                what="FFmpeg",
+                file_types=("FFmpeg (ffmpeg.exe;ffmpeg)", "所有文件 (*.*)"))
+            return paths[0] if paths else ""
 
         def upload_avatar_from_path(self, path):
             """桌面端上传头像：读本地文件并走 API（超过 20MB 直接拒绝）。"""
@@ -289,25 +278,10 @@ def _make_js_api_class(storage, api_holder=None):
         def pick_note_files(self):
             """原生多选文件对话框（视频/任意文件）。图片走正文「图片」按钮或
             直接粘贴/拖入，以 Markdown 原生嵌入，不再从附件入口进来。"""
-            try:
-                import webview as wv
-                win = wv.windows[0] if wv.windows else None
-                if not win:
-                    return []
-                open_dialog = _file_dialog_kind(wv)
-                file_types = (
-                    "视频文件 (*.mp4;*.mov;*.webm;*.mkv;*.avi;*.m4v)",
-                    "所有文件 (*.*)",
-                )
-                try:
-                    result = win.create_file_dialog(open_dialog, allow_multiple=True,
-                                                    file_types=file_types)
-                except TypeError:
-                    result = win.create_file_dialog(open_dialog)
-                return [str(p) for p in (result or [])]
-            except Exception:
-                log.exception("选择笔记附件失败")
-                return []
+            return self._pick_paths(
+                what="笔记附件", multiple=True,
+                file_types=("视频文件 (*.mp4;*.mov;*.webm;*.mkv;*.avi;*.m4v)",
+                            "所有文件 (*.*)"))
 
         def add_note_files(self, note_uid, paths):
             """导入本地文件为笔记附件。桥方法跑在 JS 线程上，hash+拷贝一个

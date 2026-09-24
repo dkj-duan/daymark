@@ -2,7 +2,7 @@
 import re
 import sqlite3
 
-from .storage_util import like_all, normalize_author_filter, now_ms
+from .storage_util import bool_int, like_all, normalize_author_filter, now_ms
 
 
 class ReportStorageMixin:
@@ -11,14 +11,12 @@ class ReportStorageMixin:
     def add_report_project(self, name: str, path: str, active: bool = True,
                            author_filter=None) -> int:
         t = now_ms()
-        with self._lock:
-            cur = self._db.execute(
-                "INSERT INTO report_projects (name, path, active, author_filter, "
-                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (name, path, 1 if active else 0,
-                 normalize_author_filter(author_filter), t, t))
-            self._db.commit()
-            return cur.lastrowid
+        cur = self._execute(
+            "INSERT INTO report_projects (name, path, active, author_filter, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (name, path, 1 if active else 0,
+             normalize_author_filter(author_filter), t, t))
+        return cur.lastrowid
 
     def _report_project_row(self, row) -> dict:
         data = {"id": row["id"], "name": row["name"], "path": row["path"],
@@ -32,42 +30,26 @@ class ReportStorageMixin:
         return data
 
     def get_report_project(self, pid: int):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM report_projects WHERE id = ?", (pid,)).fetchone()
-        return self._report_project_row(row) if row else None
+        return self._fetch_one("SELECT * FROM report_projects WHERE id = ?",
+                               (pid,), self._report_project_row)
 
     def list_report_projects(self):
         """Git 项目列表：按最近一条提交时间降序（无提交的排在后面）。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT p.*, COALESCE(MAX(COALESCE(NULLIF(e.committed_at, 0), e.created_at)), 0)"
-                " AS last_commit_at"
-                " FROM report_projects p"
-                " LEFT JOIN report_entries e ON e.project_id = p.id AND e.source = 'git'"
-                " GROUP BY p.id"
-                " ORDER BY last_commit_at DESC, p.id DESC").fetchall()
-        return [self._report_project_row(r) for r in rows]
+        return self._fetch_all(
+            "SELECT p.*, COALESCE(MAX(COALESCE(NULLIF(e.committed_at, 0), e.created_at)), 0)"
+            " AS last_commit_at"
+            " FROM report_projects p"
+            " LEFT JOIN report_entries e ON e.project_id = p.id AND e.source = 'git'"
+            " GROUP BY p.id"
+            " ORDER BY last_commit_at DESC, p.id DESC", mapper=self._report_project_row)
 
     def update_report_project(self, pid: int, **fields):
-        allowed = {}
-        for key in ("name", "path"):
-            if key in fields:
-                allowed[key] = fields[key]
-        if "author_filter" in fields:
-            allowed["author_filter"] = normalize_author_filter(fields["author_filter"])
-        if "active" in fields:
-            allowed["active"] = 1 if fields["active"] else 0
-        if "last_sync" in fields:
-            allowed["last_sync"] = int(fields["last_sync"])
-        if not allowed:
-            return
-        allowed["updated_at"] = now_ms()
-        sets = ", ".join(f"{k} = ?" for k in allowed)
-        with self._lock:
-            self._db.execute(f"UPDATE report_projects SET {sets} WHERE id = ?",
-                             (*allowed.values(), pid))
-            self._db.commit()
+        self._patch_row(
+            "report_projects", pid, fields,
+            {"name": None, "path": None,
+             "author_filter": normalize_author_filter,
+             "active": bool_int, "last_sync": int},
+            touch="updated_at")
 
     def delete_report_project(self, pid: int, delete_entries: bool = False):
         """删除项目。delete_entries=True 时连同该项目收集的 Git 提交记录一并删除。"""
@@ -108,36 +90,32 @@ class ReportStorageMixin:
             committed_at = int(committed_at or 0)
         except (TypeError, ValueError):
             committed_at = 0
-        with self._lock:
-            try:
-                cur = self._db.execute(
-                    "INSERT INTO report_entries "
-                    "(day, project_id, source, title, content, tags, detail, ref, author, "
-                    " committed_at, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (day, project_id, source, title, content, tags, detail, ref,
-                     author or "", committed_at, now_ms()))
-                self._db.commit()
-                return cur.lastrowid
-            except sqlite3.IntegrityError:
-                return None
+        try:
+            cur = self._execute(
+                "INSERT INTO report_entries "
+                "(day, project_id, source, title, content, tags, detail, ref, author, "
+                " committed_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (day, project_id, source, title, content, tags, detail, ref,
+                 author or "", committed_at, now_ms()))
+            return cur.lastrowid
+        except sqlite3.IntegrityError:
+            return None
 
     def backfill_entry_author(self, ref: str, author: str, project_id=None) -> bool:
         """老数据缺作者时，同步遇到重复 ref 可回填 author。"""
         if not ref or not author:
             return False
-        with self._lock:
-            if project_id is None:
-                cur = self._db.execute(
-                    "UPDATE report_entries SET author = ? WHERE ref = ? AND (author = '' OR author IS NULL)",
-                    (author, ref))
-            else:
-                cur = self._db.execute(
-                    "UPDATE report_entries SET author = ? WHERE project_id = ? AND ref = ? "
-                    "AND (author = '' OR author IS NULL)",
-                    (author, project_id, ref))
-            self._db.commit()
-            return bool(cur.rowcount)
+        if project_id is None:
+            cur = self._execute(
+                "UPDATE report_entries SET author = ? WHERE ref = ? AND (author = '' OR author IS NULL)",
+                (author, ref))
+        else:
+            cur = self._execute(
+                "UPDATE report_entries SET author = ? WHERE project_id = ? AND ref = ? "
+                "AND (author = '' OR author IS NULL)",
+                (author, project_id, ref))
+        return bool(cur.rowcount)
 
     def backfill_entry_committed_at(self, ref: str, committed_at, project_id=None) -> bool:
         """老数据缺提交时间时，同步遇到重复 ref 可回填 committed_at。"""
@@ -149,40 +127,27 @@ class ReportStorageMixin:
             return False
         if committed_at <= 0:
             return False
-        with self._lock:
-            if project_id is None:
-                cur = self._db.execute(
-                    "UPDATE report_entries SET committed_at = ? WHERE ref = ? "
-                    "AND (committed_at = 0 OR committed_at IS NULL)",
-                    (committed_at, ref))
-            else:
-                cur = self._db.execute(
-                    "UPDATE report_entries SET committed_at = ? WHERE project_id = ? AND ref = ? "
-                    "AND (committed_at = 0 OR committed_at IS NULL)",
-                    (committed_at, project_id, ref))
-            self._db.commit()
-            return bool(cur.rowcount)
+        if project_id is None:
+            cur = self._execute(
+                "UPDATE report_entries SET committed_at = ? WHERE ref = ? "
+                "AND (committed_at = 0 OR committed_at IS NULL)",
+                (committed_at, ref))
+        else:
+            cur = self._execute(
+                "UPDATE report_entries SET committed_at = ? WHERE project_id = ? AND ref = ? "
+                "AND (committed_at = 0 OR committed_at IS NULL)",
+                (committed_at, project_id, ref))
+        return bool(cur.rowcount)
 
     def update_report_entry(self, eid: int, **fields):
-        allowed = {}
-        for key in ("day", "title", "content", "tags"):
-            if key in fields:
-                allowed[key] = fields[key]
-        if not allowed:
-            return
-        sets = ", ".join(f"{k} = ?" for k in allowed)
-        with self._lock:
-            self._db.execute(f"UPDATE report_entries SET {sets} WHERE id = ?",
-                             (*allowed.values(), eid))
-            self._db.commit()
+        self._patch_row(
+            "report_entries", eid, fields,
+            {"day": None, "title": None, "content": None, "tags": None})
 
     def get_report_entry(self, eid: int):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT e.*, p.name AS project_name FROM report_entries e "
-                "LEFT JOIN report_projects p ON p.id = e.project_id WHERE e.id = ?",
-                (eid,)).fetchone()
-        return dict(row) if row else None
+        return self._fetch_one(
+            "SELECT e.*, p.name AS project_name FROM report_entries e "
+            "LEFT JOIN report_projects p ON p.id = e.project_id WHERE e.id = ?", (eid,))
 
     def report_entries(self, day: str = None, start_day: str = None, end_day: str = None,
                        source: str = None, project_id=None, q: str = None,
@@ -228,9 +193,7 @@ class ReportStorageMixin:
             if offset:
                 sql += " OFFSET ?"
                 args.append(offset)
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(sql, args)
 
     def count_report_entries(self, day: str = None, start_day: str = None, end_day: str = None,
                              source: str = None, project_id=None, q: str = None,
@@ -259,43 +222,32 @@ class ReportStorageMixin:
         if cond:
             sql += " AND " + cond
             args += cond_args
-        with self._lock:
-            row = self._db.execute(sql, args).fetchone()
+        row = self._fetch_one(sql, args)
         return row["n"] if row else 0
 
     def list_git_authors(self) -> list:
         """已收集到的 git 作者（上传人）列表。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT author, COUNT(*) AS n FROM report_entries "
-                "WHERE source = 'git' AND author != '' "
-                "GROUP BY author ORDER BY n DESC, author ASC"
-            ).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT author, COUNT(*) AS n FROM report_entries "
+            "WHERE source = 'git' AND author != '' "
+            "GROUP BY author ORDER BY n DESC, author ASC")
 
     def delete_report_entry(self, eid: int):
-        with self._lock:
-            self._db.execute("DELETE FROM report_entries WHERE id = ?", (eid,))
-            self._db.commit()
+        self._execute("DELETE FROM report_entries WHERE id = ?", (eid,))
 
     # ---------- 报告（生成结果） ----------
 
     def save_report(self, kind: str, period: str, content_md: str) -> int:
-        with self._lock:
-            cur = self._db.execute(
-                "INSERT INTO reports (kind, period, content_md, created_at) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(kind, period) DO UPDATE SET content_md = excluded.content_md, "
-                "created_at = excluded.created_at",
-                (kind, period, content_md, now_ms()))
-            self._db.commit()
-            return cur.lastrowid
+        cur = self._execute(
+            "INSERT INTO reports (kind, period, content_md, created_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(kind, period) DO UPDATE SET content_md = excluded.content_md, "
+            "created_at = excluded.created_at",
+            (kind, period, content_md, now_ms()))
+        return cur.lastrowid
 
     def get_report(self, kind: str, period: str):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM reports WHERE kind = ? AND period = ?",
-                (kind, period)).fetchone()
-        return dict(row) if row else None
+        return self._fetch_one("SELECT * FROM reports WHERE kind = ? AND period = ?",
+                               (kind, period))
 
     def list_reports(self, kind: str = None, limit: int = 50, q: str = None):
         sql = "SELECT * FROM reports WHERE 1=1"
@@ -309,9 +261,7 @@ class ReportStorageMixin:
             args += cond_args
         sql += " ORDER BY period DESC LIMIT ?"
         args.append(limit)
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(sql, args)
 
     # ---------- 开发日志（一天一篇 Markdown） ----------
 
@@ -341,22 +291,13 @@ class ReportStorageMixin:
         return dict(row)
 
     def get_devlog(self, day: str):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM devlogs WHERE day = ?", (day,)).fetchone()
-        return dict(row) if row else None
+        return self._fetch_one("SELECT * FROM devlogs WHERE day = ?", (day,))
 
     def get_devlog_by_id(self, did: int):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM devlogs WHERE id = ?", (did,)).fetchone()
-        return dict(row) if row else None
+        return self._fetch_one("SELECT * FROM devlogs WHERE id = ?", (did,))
 
     def delete_devlog(self, did: int) -> bool:
-        with self._lock:
-            cur = self._db.execute("DELETE FROM devlogs WHERE id = ?", (did,))
-            self._db.commit()
-            return cur.rowcount > 0
+        return self._execute("DELETE FROM devlogs WHERE id = ?", (did,)).rowcount > 0
 
     def list_devlogs(self, start_day: str = None, end_day: str = None,
                      q: str = None, has_content: bool = False,
@@ -379,22 +320,15 @@ class ReportStorageMixin:
             sql += " AND word_count > 0"
         sql += " ORDER BY day DESC LIMIT ? OFFSET ?"
         args += [limit, offset]
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
+        rows = self._fetch_all(sql, args)
         from .notes import md_excerpt   # 与笔记卡片同口径：摘要里不带 # / | 等记号
-        out = []
-        for r in rows:
-            d = dict(r)
+        for d in rows:
             d["excerpt"] = md_excerpt(d.get("excerpt") or "", 160)
-            out.append(d)
-        return out
+        return rows
 
     def devlog_month_days(self, month: str) -> list:
         """某月（YYYY-MM）写过内容的日期与字数，供月历打点。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT day, word_count, title FROM devlogs"
-                " WHERE day LIKE ? AND word_count > 0 ORDER BY day",
-                (f"{month}%",)).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT day, word_count, title FROM devlogs"
+            " WHERE day LIKE ? AND word_count > 0 ORDER BY day", (f"{month}%",))
 

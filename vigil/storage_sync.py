@@ -2,6 +2,8 @@
 
 _hlc_next / sync_device_id 是同步语义（被 notes/blobs 域经 self 调用），归本域。
 """
+import sqlite3
+
 from .storage_util import now_ms
 
 
@@ -39,41 +41,36 @@ class SyncStorageMixin:
     # ---------- 同步：远端行落库 / 快照读取 / 游标 ----------
 
     def get_sync_state(self, key: str, default=None):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT value FROM sync_state WHERE key = ?", (key,)).fetchone()
-        return row["value"] if row else default
+        v = self._fetch_one("SELECT value FROM sync_state WHERE key = ?", (key,),
+                            lambda r: r["value"])
+        return v if v is not None else default
 
     def set_sync_state(self, key: str, value):
-        with self._lock:
-            self._db.execute(
-                "INSERT INTO sync_state (key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, str(value)))
-            self._db.commit()
+        self._execute(
+            "INSERT INTO sync_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)))
 
     def apply_remote_note(self, row: dict) -> str:
         """远端笔记按原样落库（保留它的 rev/rev_at，后续比较才稳定）。
         返回 'applied'。调用方保证已经过 merge_rows 判定。"""
         t = row.get("updated_at") or row.get("rev_at") or now_ms()
-        with self._lock:
-            self._db.execute(
-                "INSERT INTO notes (uid, title, body, tags, day, pinned, word_count, "
-                "device_id, rev, rev_at, created_at, updated_at, deleted_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(uid) DO UPDATE SET title = excluded.title, "
-                "body = excluded.body, tags = excluded.tags, day = excluded.day, "
-                "pinned = excluded.pinned, word_count = excluded.word_count, "
-                "device_id = excluded.device_id, rev = excluded.rev, "
-                "rev_at = excluded.rev_at, updated_at = excluded.updated_at, "
-                "deleted_at = excluded.deleted_at",
-                (row["uid"], row.get("title") or "", row.get("body") or "",
-                 row.get("tags") or "", row.get("day") or "",
-                 1 if row.get("pinned") else 0, self._note_word_count(row.get("body") or ""),
-                 row.get("device_id") or "", int(row.get("rev") or 1),
-                 int(row.get("rev_at") or 0), int(row.get("created_at") or t), t,
-                 row.get("deleted_at")))
-            self._db.commit()
+        self._execute(
+            "INSERT INTO notes (uid, title, body, tags, day, pinned, word_count, "
+            "device_id, rev, rev_at, created_at, updated_at, deleted_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(uid) DO UPDATE SET title = excluded.title, "
+            "body = excluded.body, tags = excluded.tags, day = excluded.day, "
+            "pinned = excluded.pinned, word_count = excluded.word_count, "
+            "device_id = excluded.device_id, rev = excluded.rev, "
+            "rev_at = excluded.rev_at, updated_at = excluded.updated_at, "
+            "deleted_at = excluded.deleted_at",
+            (row["uid"], row.get("title") or "", row.get("body") or "",
+             row.get("tags") or "", row.get("day") or "",
+             1 if row.get("pinned") else 0, self._note_word_count(row.get("body") or ""),
+             row.get("device_id") or "", int(row.get("rev") or 1),
+             int(row.get("rev_at") or 0), int(row.get("created_at") or t), t,
+             row.get("deleted_at")))
         return "applied"
 
     def apply_remote_attachment(self, row: dict) -> str:

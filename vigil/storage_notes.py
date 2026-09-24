@@ -50,10 +50,8 @@ class NotesStorageMixin:
         return self.get_note(note_uid)
 
     def get_note(self, uid: str, row_by: str = "uid"):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM notes WHERE uid = ?", (uid,)).fetchone()
-        return self._note_row(row) if row else None
+        return self._fetch_one("SELECT * FROM notes WHERE uid = ?",
+                               (uid,), self._note_row)
 
     def update_note(self, uid: str, title=None, body=None, tags=None,
                     day=None, pinned=None) -> dict:
@@ -146,36 +144,30 @@ class NotesStorageMixin:
               limit: int = 50, offset: int = 0) -> list:
         args: list = []
         where = self._note_filters(view, q, tag, args)
-        with self._lock:
-            rows = self._db.execute(
-                f"SELECT * FROM notes WHERE deleted_at IS NULL{where} "
-                "ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?",
-                (*args, max(1, int(limit)), max(0, int(offset)))).fetchall()
-        return [self._note_row(r) for r in rows]
+        return self._fetch_all(
+            f"SELECT * FROM notes WHERE deleted_at IS NULL{where} "
+            "ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?",
+            (*args, max(1, int(limit)), max(0, int(offset))), self._note_row)
 
     def count_notes(self, view: str = "all", q: str = None, tag: str = None) -> int:
         args: list = []
         where = self._note_filters(view, q, tag, args)
-        with self._lock:
-            row = self._db.execute(
-                f"SELECT COUNT(*) AS n FROM notes WHERE deleted_at IS NULL{where}",
-                args).fetchone()
+        row = self._fetch_one(
+            f"SELECT COUNT(*) AS n FROM notes WHERE deleted_at IS NULL{where}", args)
         return row["n"] if row else 0
 
     def note_file_counts(self) -> dict:
         """各笔记的非图片附件数（列表徽标用）：一条聚合查询替代逐篇 N+1。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT note_uid, COUNT(*) AS n FROM attachments "
-                "WHERE deleted_at IS NULL AND kind != 'image' "
-                "GROUP BY note_uid").fetchall()
+        rows = self._fetch_all(
+            "SELECT note_uid, COUNT(*) AS n FROM attachments "
+            "WHERE deleted_at IS NULL AND kind != 'image' "
+            "GROUP BY note_uid")
         return {r["note_uid"]: r["n"] for r in rows}
 
     def note_tags(self, limit: int = 50) -> list:
         """笔记标签清单（带使用数），按使用数降序。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT tags FROM notes WHERE deleted_at IS NULL AND tags != ''").fetchall()
+        rows = self._fetch_all(
+            "SELECT tags FROM notes WHERE deleted_at IS NULL AND tags != ''")
         counts: dict = {}
         for r in rows:
             for t in str(r["tags"] or "").split(","):
@@ -192,11 +184,9 @@ class NotesStorageMixin:
             return []
         args: list = []
         cond, cond_args = like_all(("title", "body", "tags"), q)
-        with self._lock:
-            rows = self._db.execute(
-                f"SELECT * FROM notes WHERE deleted_at IS NULL AND {cond} "
-                "ORDER BY updated_at DESC LIMIT ?", (*cond_args, *args, limit)).fetchall()
-        return [self._note_row(r) for r in rows]
+        return self._fetch_all(
+            f"SELECT * FROM notes WHERE deleted_at IS NULL AND {cond} "
+            "ORDER BY updated_at DESC LIMIT ?", (*cond_args, *args, limit), self._note_row)
 
 
     # ---------- 笔记版本（冲突副本） ----------
@@ -220,25 +210,17 @@ class NotesStorageMixin:
             return cur.lastrowid
 
     def note_revisions(self, uid: str, limit: int = 20) -> list:
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM note_revisions WHERE note_uid = ? "
-                "ORDER BY created_at DESC, id DESC LIMIT ?",
-                (uid, max(1, int(limit)))).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT * FROM note_revisions WHERE note_uid = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT ?", (uid, max(1, int(limit))))
 
     def all_note_revisions(self, limit: int = 50) -> list:
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM note_revisions ORDER BY created_at DESC, id DESC LIMIT ?",
-                (max(1, int(limit)),)).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT * FROM note_revisions ORDER BY created_at DESC, id DESC LIMIT ?",
+            (max(1, int(limit)),))
 
     def get_note_revision(self, rid: int):
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM note_revisions WHERE id = ?", (rid,)).fetchone()
-        return dict(row) if row else None
+        return self._fetch_one("SELECT * FROM note_revisions WHERE id = ?", (rid,))
 
     def restore_note_revision(self, rid: int):
         """把旧版本内容恢复为一次新的本地编辑（rev/rev_at 继续走本机时钟）。"""

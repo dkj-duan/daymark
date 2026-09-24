@@ -384,7 +384,9 @@ vigil.py                # CLI 入口（--desktop 进入桌面模式）
 desktop.py              # 桌面端独立入口
 vigil/
 ├── __init__.py         # 版本号 __version__
-├── storage.py          # SQLite 持久层（监控/心跳/事件/日报/笔记/附件/剪贴板/待办/同步游标，WAL）
+├── storage.py          # SQLite 持久层门面（域实现在 storage_*.py Mixin，WAL）
+├── storage_*.py        # 持久层按域拆分：schema/util 基础件 + core 组合 +
+│                       #   monitor/report/clipboard/todo/stats/notes/blobs/sync 域 Mixin
 ├── checker.py          # HTTP / TCP / Ping 检查器（超时强制、重定向、证书解析）
 ├── scheduler.py        # 调度循环 + 线程池 + 防抖状态机 + 报告定时生成 + 同步单飞线程 + 每周备份
 ├── reports.py          # 日报/周报：Git 收集、模板汇总、LLM 润色、邮件推送
@@ -397,7 +399,12 @@ vigil/
 ├── clipboard.py        # 剪贴板历史：监听线程 + 三类内容捕获 + 写回剪贴板
 ├── ports.py            # 本机 TCP LISTEN 扫描 + 结束占用进程（netstat/taskkill）
 ├── hotkey.py           # 全局热键（Windows 原生 RegisterHotKey，纯标准库）+ 功能小窗注册表
-├── desktop.py          # 桌面模式装配：pywebview 窗口 + 托盘 + 热键小窗 + 单实例 + 端口记忆
+├── desktop.py          # 桌面模式装配门面：run_desktop 主流程 + 托盘图标 +
+│                       #   re-export 历史导入路径
+├── desktop_runtime.py  # 桌面基座：数据目录定位、单实例锁、端口挑选（无 GUI 依赖）
+├── desktop_win32.py    # Win32 辅助：句柄、前台抢焦点、置顶居中、关窗自动粘贴
+├── desktop_feature_windows.py  # 热键小窗与主面板唤起（隐藏复用状态机）
+├── desktop_jsapi.py    # window.pywebview.api 桥：速记/剪贴板/待办/附件/对话框
 ├── autostart.py        # 开机自启（HKCU Run 注册表键）
 ├── updater.py          # 应用自更新：检查 update.json → 下载（sha256 校验）→ 安装向导
 ├── api.py              # REST 路由门面（域实现在 api_*.py Mixin）

@@ -1,7 +1,7 @@
 """监控/心跳/故障事件的存取 Mixin，由 storage_core.Storage 组合。"""
 import json
 
-from .storage_util import now_ms
+from .storage_util import bool_int, now_ms
 
 
 class MonitorStorageMixin:
@@ -23,34 +23,21 @@ class MonitorStorageMixin:
     def add_monitor(self, name: str, mtype: str, target: str, config: dict,
                     notify: bool = True, active: bool = True) -> int:
         t = now_ms()
-        with self._lock:
-            cur = self._db.execute(
-                "INSERT INTO monitors (name, type, target, config, notify, active, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (name, mtype, target, json.dumps(config, ensure_ascii=False),
-                 1 if notify else 0, 1 if active else 0, t, t))
-            self._db.commit()
-            return cur.lastrowid
+        cur = self._execute(
+            "INSERT INTO monitors (name, type, target, config, notify, active, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (name, mtype, target, json.dumps(config, ensure_ascii=False),
+             1 if notify else 0, 1 if active else 0, t, t))
+        return cur.lastrowid
 
     def update_monitor(self, monitor_id: int, **fields):
         """按传入的字段更新监控，config 传 dict 自动序列化。"""
-        allowed = {}
-        for key in ("name", "type", "target"):
-            if key in fields:
-                allowed[key] = fields[key]
-        if "config" in fields:
-            allowed["config"] = json.dumps(fields["config"], ensure_ascii=False)
-        for key in ("notify", "active"):
-            if key in fields:
-                allowed[key] = 1 if fields[key] else 0
-        if not allowed:
-            return
-        allowed["updated_at"] = now_ms()
-        sets = ", ".join(f"{k} = ?" for k in allowed)
-        with self._lock:
-            self._db.execute(f"UPDATE monitors SET {sets} WHERE id = ?",
-                             (*allowed.values(), monitor_id))
-            self._db.commit()
+        self._patch_row(
+            "monitors", monitor_id, fields,
+            {"name": None, "type": None, "target": None,
+             "config": lambda v: json.dumps(v, ensure_ascii=False),
+             "notify": bool_int, "active": bool_int},
+            touch="updated_at")
 
     def delete_monitor(self, monitor_id: int):
         with self._lock:
@@ -60,24 +47,20 @@ class MonitorStorageMixin:
             self._db.commit()
 
     def get_monitor(self, monitor_id: int):
-        with self._lock:
-            row = self._db.execute("SELECT * FROM monitors WHERE id = ?", (monitor_id,)).fetchone()
-        return self._row_to_monitor(row) if row else None
+        return self._fetch_one("SELECT * FROM monitors WHERE id = ?",
+                               (monitor_id,), self._row_to_monitor)
 
     def list_monitors(self):
-        with self._lock:
-            rows = self._db.execute("SELECT * FROM monitors ORDER BY id").fetchall()
-        return [self._row_to_monitor(r) for r in rows]
+        return self._fetch_all("SELECT * FROM monitors ORDER BY id",
+                               mapper=self._row_to_monitor)
 
     # ---------- 心跳 ----------
 
     def insert_heartbeat(self, monitor_id: int, time_ms: int, status: int,
                          latency: float, msg: str = ""):
-        with self._lock:
-            self._db.execute(
-                "INSERT INTO heartbeats (monitor_id, time, status, latency, msg) VALUES (?, ?, ?, ?, ?)",
-                (monitor_id, time_ms, status, latency, msg))
-            self._db.commit()
+        self._execute(
+            "INSERT INTO heartbeats (monitor_id, time, status, latency, msg) VALUES (?, ?, ?, ?, ?)",
+            (monitor_id, time_ms, status, latency, msg))
 
     def get_heartbeats(self, monitor_id: int, since: int = None, until: int = None,
                        limit: int = None):
@@ -93,58 +76,47 @@ class MonitorStorageMixin:
         if limit:
             sql += " LIMIT ?"
             args.append(limit)
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(sql, args)
 
     def recent_beats(self, monitor_id: int, n: int = 100):
         """最近 n 条心跳，按时间升序返回。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT time, status, latency, msg FROM ("
-                "  SELECT time, status, latency, msg FROM heartbeats"
-                "  WHERE monitor_id = ? ORDER BY time DESC LIMIT ?"
-                ") ORDER BY time ASC", (monitor_id, n)).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(
+            "SELECT time, status, latency, msg FROM ("
+            "  SELECT time, status, latency, msg FROM heartbeats"
+            "  WHERE monitor_id = ? ORDER BY time DESC LIMIT ?"
+            ") ORDER BY time ASC", (monitor_id, n))
 
     def recent_beats_all(self, n: int = 30):
         """所有监控各自最近 n 条心跳（用窗口函数一次查完），按监控分组、组内升序。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT monitor_id, time, status, latency, msg FROM ("
-                "  SELECT monitor_id, time, status, latency, msg,"
-                "         ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY time DESC) AS rn"
-                "  FROM heartbeats"
-                ") WHERE rn <= ? ORDER BY monitor_id, time ASC", (n,)).fetchall()
+        rows = self._fetch_all(
+            "SELECT monitor_id, time, status, latency, msg FROM ("
+            "  SELECT monitor_id, time, status, latency, msg,"
+            "         ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY time DESC) AS rn"
+            "  FROM heartbeats"
+            ") WHERE rn <= ? ORDER BY monitor_id, time ASC", (n,))
         grouped = {}
         for r in rows:
-            grouped.setdefault(r["monitor_id"], []).append(dict(r))
+            grouped.setdefault(r["monitor_id"], []).append(r)
         return grouped
 
     def uptime_map(self, since: int):
         """时间窗口内各监控的在线率（降级也算在线），{monitor_id: 百分数}。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT monitor_id,"
-                "       100.0 * SUM(CASE WHEN status != 0 THEN 1 ELSE 0 END) / COUNT(*) AS pct"
-                " FROM heartbeats WHERE time >= ? GROUP BY monitor_id", (since,)).fetchall()
+        rows = self._fetch_all(
+            "SELECT monitor_id,"
+            "       100.0 * SUM(CASE WHEN status != 0 THEN 1 ELSE 0 END) / COUNT(*) AS pct"
+            " FROM heartbeats WHERE time >= ? GROUP BY monitor_id", (since,))
         return {r["monitor_id"]: round(r["pct"], 3) for r in rows}
 
     def prune_heartbeats(self, before: int) -> int:
-        with self._lock:
-            cur = self._db.execute("DELETE FROM heartbeats WHERE time < ?", (before,))
-            self._db.commit()
-            return cur.rowcount or 0
+        return self._execute("DELETE FROM heartbeats WHERE time < ?", (before,)).rowcount or 0
 
     # ---------- 故障事件 ----------
 
     def open_incident(self, monitor_id: int, time_ms: int, message: str) -> int:
-        with self._lock:
-            cur = self._db.execute(
-                "INSERT INTO incidents (monitor_id, start_time, message) VALUES (?, ?, ?)",
-                (monitor_id, time_ms, message))
-            self._db.commit()
-            return cur.lastrowid
+        cur = self._execute(
+            "INSERT INTO incidents (monitor_id, start_time, message) VALUES (?, ?, ?)",
+            (monitor_id, time_ms, message))
+        return cur.lastrowid
 
     def close_incidents(self, monitor_id: int, time_ms: int):
         """关闭该监控所有进行中的故障，返回从最早开始到关闭的持续毫秒数；无进行中故障返回 None。"""
@@ -162,9 +134,8 @@ class MonitorStorageMixin:
 
     def open_incident_map(self):
         """当前进行中的故障 {monitor_id: start_time}（用于重启后恢复状态机）。"""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT monitor_id, start_time FROM incidents WHERE end_time IS NULL").fetchall()
+        rows = self._fetch_all(
+            "SELECT monitor_id, start_time FROM incidents WHERE end_time IS NULL")
         return {r["monitor_id"]: r["start_time"] for r in rows}
 
     def incidents(self, monitor_id: int = None, limit: int = 50):
@@ -176,7 +147,5 @@ class MonitorStorageMixin:
             args.append(monitor_id)
         sql += " ORDER BY i.start_time DESC LIMIT ?"
         args.append(limit)
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
-        return [dict(r) for r in rows]
+        return self._fetch_all(sql, args)
 
