@@ -22,6 +22,7 @@ from .desktop_feature_windows import MainPanelPopup, PalettePopup, WebviewFeatur
 from .desktop_jsapi import _file_dialog_kind, _make_js_api_class
 from .desktop_runtime import (
     SingleInstance,
+    _persist_port,
     app_base_dir,
     can_bind,
     default_data_dir,
