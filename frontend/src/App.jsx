@@ -1,11 +1,11 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { App as AntApp, Badge, Dropdown, Spin, Tooltip } from 'antd';
+import { App as AntApp, Badge, Button, Dropdown, Spin, Tooltip } from 'antd';
 import {
   BellOutlined, BookOutlined, BulbFilled, BulbOutlined, CalendarOutlined, CheckSquareOutlined,
   FileTextOutlined, GlobalOutlined, HomeOutlined, LeftOutlined, PictureOutlined, ProfileOutlined,
   RightOutlined, SettingOutlined, SettingTwoTone, InfoCircleOutlined, EditOutlined, GithubOutlined,
   SearchOutlined, ApiOutlined, SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
-  DiffOutlined,
+  DiffOutlined, ToolOutlined, ArrowLeftOutlined,
 } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
 import { fmtTime } from './util.js';
@@ -26,6 +26,7 @@ import MonitorDetailPage from './pages/MonitorDetailPage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import AboutPage from './pages/AboutPage.jsx';
 import ComparePage from './pages/ComparePage.jsx';
+import ToolboxPage from './pages/ToolboxPage.jsx';
 import Login from './Login.jsx';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
 
@@ -37,14 +38,16 @@ const PAGES = {
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: <SnippetsOutlined /> },
   images: { hash: '#/images', label: '图片处理', icon: <PictureOutlined /> },
   videos: { hash: '#/videos', label: '视频处理', icon: <VideoCameraOutlined /> },
-  compare: { hash: '#/compare', label: '对比', icon: <DiffOutlined /> },
+  compare: { hash: '#/compare', label: '内容对比', icon: <DiffOutlined /> },
+  toolbox: { hash: '#/toolbox', label: '工具箱', icon: <ToolOutlined /> },
   git: { hash: '#/git', label: 'Git 项目', icon: <GithubOutlined /> },
   sites: { hash: '#/sites', label: '网站监听', icon: <GlobalOutlined /> },
   ports: { hash: '#/ports', label: '端口监听', icon: <ApiOutlined /> },
 };
 
-/* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页 */
-const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'images', 'videos', 'compare', 'git', 'sites', 'ports'];
+/* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页；
+   低频工具收进「工具箱」独立页，控制菜单长度 */
+const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'toolbox', 'git', 'sites'];
 /* 底部组：设置 + 关于 */
 const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: <SettingOutlined /> },
@@ -52,6 +55,13 @@ const BOTTOM_NAV_EXTRA = [
 ];
 
 function parseHash() {
+  const base = parseHashRoute();
+  // 从工具箱进入的工具页带 ?from=toolbox：工具页顶部显示返回按钮
+  const from = /[?&]from=toolbox/.test(location.hash) ? 'toolbox' : null;
+  return from ? { ...base, from } : base;
+}
+
+function parseHashRoute() {
   const h = location.hash;
   const rm = h.match(/^#\/records(?:\?(.*))?$/);
   if (rm) {
@@ -100,6 +110,7 @@ function parseHash() {
     return { page: 'clipboard', q: cm2 ? decodeURIComponent(cm2[1]) : '' };
   }
   if (h.startsWith('#/compare')) return { page: 'compare' };
+  if (h.startsWith('#/toolbox')) return { page: 'toolbox' };
   if (h.startsWith('#/images')) return { page: 'images' };
   if (h.startsWith('#/videos')) return { page: 'videos' };
   const gm = h.match(/^#\/git\?q=([^&]+)/);
@@ -560,6 +571,8 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
   );
 }
 
+const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports'];
+
 export default function App({ themeMode = 'light', onToggleTheme }) {
   const [authed, setAuthed] = useState(false);
   const [needLogin, setNeedLogin] = useState(false);
@@ -667,6 +680,21 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     location.hash = hash;
   }, []);
 
+  /* 从工具箱进入的工具页：Esc 返回工具箱。
+     页面内部想先消费 Esc 的（如对比页返回输入态）调用 e.preventDefault()，
+     这里只在未被消费时兜底。 */
+  const escBack = route.from === 'toolbox' && TOOLBOX_TOOLS.includes(route.page);
+  useEffect(() => {
+    if (!escBack) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      go('#/toolbox');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [escBack, go]);
+
   if (needLogin) {
     return <Login onOk={() => { setNeedLogin(false); setAuthed(true); }} />;
   }
@@ -676,7 +704,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'notes'
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
-    || page === 'compare';
+    || page === 'compare' || page === 'toolbox';
 
   return (
     <div className="app-shell">
@@ -693,6 +721,14 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
         />
         <div className="app-content">
           <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
+            {TOOLBOX_TOOLS.includes(page) && route.from === 'toolbox' && (
+              <div className="tb-backbar">
+                <Button size="small" icon={<ArrowLeftOutlined />}
+                  onClick={() => go('#/toolbox')}>
+                  返回工具箱
+                </Button>
+              </div>
+            )}
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'records' && (
               <RecordsPage tab={route.tab} day={route.day}
@@ -712,6 +748,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'images' && <ImagesPage />}
             {page === 'videos' && <VideosPage />}
             {page === 'compare' && <ComparePage />}
+            {page === 'toolbox' && <ToolboxPage go={go} />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

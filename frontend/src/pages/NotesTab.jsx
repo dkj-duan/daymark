@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import {
   ArrowLeftOutlined, CloudDownloadOutlined, CloseOutlined, CloudUploadOutlined,
-  DeleteOutlined, ExclamationCircleFilled, FileOutlined, FolderOpenOutlined,
+  DeleteOutlined, DownloadOutlined, ExclamationCircleFilled, FileOutlined, FolderOpenOutlined,
   PictureOutlined, PlayCircleOutlined, PlusOutlined, SearchOutlined, SyncOutlined,
   TagOutlined,
 } from '@ant-design/icons';
@@ -954,6 +954,14 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
                   <Tooltip title={att.download_state === 'error' ? '重试拉取' : '从云端拉取到本机'}>
                     <button type="button" className="np-att-op" onClick={() => doFetchAtt(att)}>
                       <CloudDownloadOutlined />
+                    </button>
+                  </Tooltip>)}
+                {present && (
+                  <Tooltip title="下载到本地">
+                    <button type="button" className="np-att-op"
+                      onClick={() => window.open(
+                        `${att.url}?download=1&name=${encodeURIComponent(att.name || '')}`)}>
+                      <DownloadOutlined />
                     </button>
                   </Tooltip>)}
                 <Tooltip title="移除附件">
