@@ -61,7 +61,7 @@ _datas = [
     (os.path.join(ROOT, "assets", "daymark-icon.png"), "assets"),
     (os.path.join(ROOT, "assets", "vigil.ico"), "assets"),
 ]
-for _model in ("lama_fp32.onnx", "realesrgan_x4.onnx"):
+for _model in ("lama_fp32.onnx", "realesrgan_x4.onnx", "u2net_human_seg.onnx"):
     _mp = os.path.join(ROOT, "models", _model)
     if os.path.isfile(_mp):
         _datas.append((_mp, "."))

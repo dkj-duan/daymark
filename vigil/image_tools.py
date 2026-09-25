@@ -847,6 +847,12 @@ def lama_available() -> bool:
     return lama.available()
 
 
+def cutout_available() -> bool:
+    """人像抠图（U²-Net 人像分割）：需要 onnxruntime 与模型文件。"""
+    from . import cutout
+    return cutout.available()
+
+
 def shiftmap_available() -> bool:
     """纹理修补（shiftmap）需要 contrib 版 OpenCV（xphoto 模块）。"""
     try:
@@ -1099,6 +1105,34 @@ def restore_damage_mask(arr: "object", sensitivity: int = 28) -> "object":
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     mask = cv2.dilate(mask, np.ones((5, 5), np.uint8), iterations=1)
     return mask
+
+
+def process_cutout(files: list[tuple[str, bytes]]) -> tuple[list, list]:
+    """人像抠图：自动识别人物主体，输出透明背景 PNG。批量逐张检测。"""
+    import numpy as np
+    from . import cutout
+    if not cutout.available():
+        raise ImageToolsError(
+            503, "人像抠图引擎未就绪（需 onnxruntime 与模型文件）")
+    outputs, failed = [], []
+    for i, (name, data) in enumerate(files):
+        try:
+            from PIL import Image
+            arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+            rgba = cutout.cutout(arr)
+            stem = os.path.splitext(os.path.basename(name))[0]
+            buf = io.BytesIO()
+            Image.fromarray(rgba, "RGBA").save(buf, "PNG")
+            outputs.append((f"{stem}-cutout.png", buf.getvalue()))
+        except ImageToolsError as e:
+            if e.status and i == 0:
+                raise
+            failed.append({"name": os.path.basename(name), "error": e.message})
+        except Exception as e:
+            failed.append({"name": os.path.basename(name), "error": str(e) or "抠图失败"})
+    if not outputs and failed:
+        raise ImageToolsError(422, f"全部失败：{failed[0]['error']}")
+    return outputs, failed
 
 
 def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> tuple[list, list]:

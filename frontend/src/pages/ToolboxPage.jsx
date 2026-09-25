@@ -10,7 +10,7 @@ const TOOLS = [
     icon: <PictureOutlined />,
     tone: 'blue',
     title: '图片处理',
-    desc: '批量压缩、转格式、缩放、水印、合并；AI 去水印、物体消除、旧照修复',
+    desc: '批量压缩、转格式、水印、合并；AI 去水印、物体消除、旧照修复、人像抠图',
   },
   {
     hash: '#/videos',

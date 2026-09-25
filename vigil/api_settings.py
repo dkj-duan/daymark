@@ -374,6 +374,26 @@ class SettingsApiMixin:
             ],
         }
 
+    def images_cutout(self, match, query, body):
+        """人像抠图：自动识别人物，输出透明背景 PNG（处理与保存分离）。"""
+        import base64
+        from . import image_tools
+        body = dict(body or {})
+        files, _options, _delivery, _target_dir = image_tools.validate_request(body)
+        try:
+            outputs, failed = image_tools.process_cutout(files)
+        except image_tools.ImageToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, {
+            "ok": True,
+            "count": len(outputs),
+            "failed": failed,
+            "results": [
+                {"name": name, "data": base64.b64encode(data).decode("ascii")}
+                for name, data in outputs
+            ],
+        }
+
     def images_save_results(self, match, query, body):
         """保存 AI 工具的处理结果到目录（处理与保存分离的保存端点）。
         空目录默认数据目录/images；写入 daymark-images-日期 子目录防覆盖。"""
@@ -417,6 +437,7 @@ class SettingsApiMixin:
             "available": image_tools.cv2_available(),
             "shiftmap": image_tools.shiftmap_available(),
             "lama": image_tools.lama_available(),
+            "cutout": image_tools.cutout_available(),
         }
 
     def images_cv_install(self, match, query, body):

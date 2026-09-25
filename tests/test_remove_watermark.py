@@ -199,6 +199,16 @@ class RemoveWatermarkTest(unittest.TestCase):
         self.assertEqual(out.shape, arr.shape)
         self.assertEqual(out.dtype, np.uint8)
 
+    def test_cutout_smoke(self):
+        """人像抠图冒烟：RGBA 输出、尺寸不变。"""
+        from vigil import cutout
+        if not cutout.available():
+            self.skipTest("需要 onnxruntime 与人像分割模型")
+        img = _gradient(120, 180)
+        rgba = cutout.cutout(img)
+        self.assertEqual(rgba.shape, (120, 180, 4))
+        self.assertEqual(rgba.dtype, np.uint8)
+
     def test_restore_auto_detects_damage(self):
         """旧照修复自动模式：合成一张带划痕+污渍的"旧照"，自动检测并修复；
         亮划痕区域必须被重建（与带损图明显不同），输出尺寸不变。"""

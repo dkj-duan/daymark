@@ -9,7 +9,7 @@ import {
   PlayCircleOutlined, RotateLeftOutlined, RotateRightOutlined, ScissorOutlined,
   SwapOutlined, ThunderboltOutlined, FileImageOutlined, FilePdfOutlined,
   GiftOutlined, PlusOutlined, StopOutlined, CheckOutlined, HighlightOutlined,
-  UndoOutlined, EditOutlined,
+  UndoOutlined, EditOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import '../styles/images.css';
@@ -25,6 +25,7 @@ const TOOL_GROUPS = [
       { key: 'nowm', label: 'AI 去水印', icon: <HighlightOutlined /> },
       { key: 'object', label: '物体消除', icon: <EditOutlined /> },
       { key: 'restore', label: '旧照修复', icon: <FileImageOutlined /> },
+      { key: 'cutout', label: '人像抠图', icon: <UserOutlined /> },
     ],
   },
   {
@@ -50,7 +51,7 @@ const TOOL_GROUPS = [
 ];
 const TOOLS = TOOL_GROUPS.flatMap((g) => g.items);
 /* AI 工具：处理与保存分离（先预览，用户点「保存」才落盘） */
-const AI_TOOLS = ['nowm', 'object', 'restore'];
+const AI_TOOLS = ['nowm', 'object', 'restore', 'cutout'];
 
 const POSITIONS = [
   { value: 'top-left', label: '左上' },
@@ -236,6 +237,7 @@ export default function ImagesPage() {
   const [cvReady, setCvReady] = useState(null);
   const [cvShiftmap, setCvShiftmap] = useState(false);
   const [cvLama, setCvLama] = useState(false);
+  const [cvCutout, setCvCutout] = useState(false);
   const [savingResults, setSavingResults] = useState(false);
   // 旧照修复：损伤灵敏度；AI 处理后与原图滑动对比
   const [restoreSens, setRestoreSens] = useState(28);
@@ -364,6 +366,7 @@ export default function ImagesPage() {
       setCvReady(!!d?.available);
       setCvShiftmap(!!d?.shiftmap);
       setCvLama(!!d?.lama);
+      setCvCutout(!!d?.cutout);
       if (!d?.lama) setNowmAlgo((a) => (a === 'lama' ? (d?.shiftmap ? 'shiftmap' : 'telea') : a));
     }).catch(() => { if (alive) setCvReady(false); });
     return () => { alive = false; };
@@ -427,7 +430,7 @@ export default function ImagesPage() {
     window.addEventListener('mouseup', onUp);
   };
 
-  const AI_LABELS = { nowm: '去水印中…', object: '消除中…', restore: '修复中…' };
+  const AI_LABELS = { nowm: '去水印中…', object: '消除中…', restore: '修复中…', cutout: '抠图中…' };
 
   /* AI 工具统一入口：处理与保存分离——结果先在页面预览（未保存状态），
      用户点「保存」调 /api/images/save-results 才写入目录 */
@@ -436,11 +439,12 @@ export default function ImagesPage() {
     if (!cvReady) { message.warning('AI 引擎未就绪，请先安装'); return; }
     const isNowm = kind === 'nowm';
     const isAuto = kind === 'restore';
+    const isCutout = kind === 'cutout';
     if (isNowm && !nowmAreas.length) {
       message.warning('请先在预览图上拖拽框选水印区域');
       return;
     }
-    if (!isNowm && !isAuto && !eraseStrokes.length) {
+    if (!isNowm && !isAuto && !isCutout && !eraseStrokes.length) {
       message.warning('请先在预览图上涂抹要处理的区域');
       return;
     }
@@ -452,9 +456,10 @@ export default function ImagesPage() {
     setBusy(true);
     setBusyLabel(AI_LABELS[kind] || 'AI 处理中…');
     try {
-      const d = await api('POST', '/api/images/remove-watermark', {
+      const endpoint = isCutout ? '/api/images/cutout' : '/api/images/remove-watermark';
+      const d = await api('POST', endpoint, {
         files: items.map((it) => ({ name: it.name, data: it.data })),
-        options,
+        ...(isCutout ? {} : { options }),
       });
       const results = (d.results || []).map((r, i) => ({
         key: `${kind}-${Date.now()}-${i}`,
@@ -1661,6 +1666,17 @@ export default function ImagesPage() {
                   <ClearOutlined /> 全部清除
                 </button>
               </div>
+            </div>
+          </>
+        );
+      case 'cutout':
+        return (
+          <>
+            <h4>人像抠图</h4>
+            <div className="img-tools-hint">
+              <b>无需涂抹</b>：自动识别画面中的人物主体，<b>背景变透明</b>输出 PNG
+              （透明区域显示为棋盘格）。可继续添加纯色背景或用于其他设计。
+              批量处理时逐张检测人物。
             </div>
           </>
         );
