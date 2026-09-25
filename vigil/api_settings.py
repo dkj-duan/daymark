@@ -415,17 +415,16 @@ class SettingsApiMixin:
         from . import cutout as cutout_mod
         body = dict(body or {})
         files = body.get("files")
-        if not isinstance(files, list) or not files:
+        if not isinstance(files, list) or not files or not isinstance(files[0], dict):
             raise ApiError(400, "请先添加图片")
         try:
-            data = image_tools.validate_srcs(
-                [str((files[0] or {}).get("data") or "")])[0]
+            data = image_tools.decode_base64_image(
+                str(files[0].get("data") or ""))
         except image_tools.ImageToolsError as e:
             raise ApiError(e.status, e.message) from e
         try:
             from PIL import Image
-            arr = np.array(Image.open(io.BytesIO(
-                base64.b64decode(data))).convert("RGB"))
+            arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
             alpha = cutout_mod.alpha_only(arr)
         except image_tools.ImageToolsError as e:
             raise ApiError(e.status, e.message) from e
