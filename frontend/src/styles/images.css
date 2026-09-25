@@ -1202,3 +1202,14 @@ html[data-theme="dark"] .img-busy-card {
 .img-ai-compare-wrap input[type="range"] {
   width: min(100%, 520px);
 }
+
+/* 画笔圆圈光标：直径随画笔大小与预览缩放变化 */
+.img-brush-circle {
+  position: absolute;
+  border: 1.5px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  border-radius: 50%;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+}

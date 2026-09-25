@@ -248,6 +248,7 @@ export default function ImagesPage() {
   const [eraseErase, setEraseErase] = useState(false); // 橡皮模式
   const eraseDrawRef = useRef(null);
   const eraseCanvasRef = useRef(null);
+  const brushCircleRef = useRef(null);
   const [installingCv, setInstallingCv] = useState(false);
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 
@@ -588,7 +589,19 @@ export default function ImagesPage() {
     redrawEraseDisplay([...eraseStrokes, eraseDrawRef.current]);
   };
 
+  const moveBrushCircle = (e) => {
+    const cv = eraseCanvasRef.current;
+    const circle = brushCircleRef.current;
+    if (!cv || !circle) return;
+    const r = cv.getBoundingClientRect();
+    if (!r.width) return;
+    circle.style.left = `${e.clientX - r.left}px`;
+    circle.style.top = `${e.clientY - r.top}px`;
+    circle.style.display = busy ? 'none' : 'block';
+  };
+
   const moveErasePaint = (e) => {
+    moveBrushCircle(e);
     const s = eraseDrawRef.current;
     if (!s) return;
     const p = erasePos(e);
@@ -602,6 +615,7 @@ export default function ImagesPage() {
     if (!s) return;
     eraseDrawRef.current = null;
     setEraseStrokes((prev) => [...prev, s]);
+    if (brushCircleRef.current) brushCircleRef.current.style.display = 'none';
   };
 
   useEffect(() => {
@@ -1995,6 +2009,8 @@ export default function ImagesPage() {
                   })()
                 ) : compareActive && aiCompareInfo ? (
                   <div className="img-ai-compare-wrap">
+                    <input type="range" min={0} max={100} value={aiComparePos}
+                      onChange={(e) => setAiComparePos(Number(e.target.value))} />
                     <div className="img-ai-compare"
                       style={{
                         width: singleFit.w ? `${singleFit.w}px` : undefined,
@@ -2008,8 +2024,6 @@ export default function ImagesPage() {
                         }} />
                       <div className="img-ai-divider" style={{ left: `${aiComparePos}%` }} />
                     </div>
-                    <input type="range" min={0} max={100} value={aiComparePos}
-                      onChange={(e) => setAiComparePos(Number(e.target.value))} />
                   </div>
                 ) : (
                   <div
@@ -2073,23 +2087,32 @@ export default function ImagesPage() {
                           </>
                         );
                       })()}
-                      {tool === 'object' && imgNat.w > 0 && singleFit.w > 0 && (
-                        <canvas
-                          ref={eraseCanvasRef}
-                          width={imgNat.w}
-                          height={imgNat.h}
-                          style={{
-                            position: 'absolute', left: 0, top: 0,
-                            width: `${singleFit.w}px`, height: `${singleFit.h}px`,
-                            cursor: busy ? 'wait' : 'crosshair',
-                            touchAction: 'none',
-                          }}
-                          onPointerDown={beginErasePaint}
-                          onPointerMove={moveErasePaint}
-                          onPointerUp={endErasePaint}
-                          onPointerLeave={endErasePaint}
-                        />
-                      )}
+                      {tool === 'object' && imgNat.w > 0 && singleFit.w > 0 && (() => {
+                        const k = singleFit.w / imgNat.w;   // 原图 px → 显示 px
+                        return (
+                          <>
+                            <canvas
+                              ref={eraseCanvasRef}
+                              width={imgNat.w}
+                              height={imgNat.h}
+                              style={{
+                                position: 'absolute', left: 0, top: 0,
+                                width: `${singleFit.w}px`, height: `${singleFit.h}px`,
+                                cursor: busy ? 'wait' : 'none',
+                                touchAction: 'none',
+                              }}
+                              onPointerDown={beginErasePaint}
+                              onPointerMove={moveErasePaint}
+                              onPointerUp={endErasePaint}
+                              onPointerLeave={endErasePaint}
+                            />
+                            <div ref={brushCircleRef} className="img-brush-circle"
+                              style={{ width: Math.max(6, eraseSize * k),
+                                       height: Math.max(6, eraseSize * k),
+                                       display: 'none' }} />
+                          </>
+                        );
+                      })()}
                       {tool === 'watermark' && (wmText.trim() || wmImage) && (
                         <div
                           className="img-wm-overlay"
