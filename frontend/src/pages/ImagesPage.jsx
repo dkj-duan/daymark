@@ -566,7 +566,7 @@ export default function ImagesPage() {
   };
 
   const beginErasePaint = (e) => {
-    if (tool !== 'erase' || busy || !imgNat.w) return;
+    if ((tool !== 'object' && tool !== 'restore') || busy || !imgNat.w) return;
     e.preventDefault();
     const p = erasePos(e);
     if (!p) return;
@@ -734,7 +734,7 @@ export default function ImagesPage() {
   // 必须在 singleFit 声明之后：依赖数组每次渲染都会求值，放在它前面就是
   // TDZ 崩溃（"Cannot access before initialization" 实测教训）。
   useEffect(() => {
-    if (tool !== 'erase') return;
+    if (tool !== 'object' && tool !== 'restore') return;
     redrawEraseDisplay([...eraseStrokes, ...(eraseDrawRef.current
       ? [eraseDrawRef.current] : [])]);
   }, [tool, eraseStrokes, singleFit.w, singleFit.h, imgNat.w]);
