@@ -92,6 +92,7 @@ class Api(
             ("POST", re.compile(r"^/api/images/remove-watermark$"), self.images_remove_watermark),
             ("POST", re.compile(r"^/api/images/save-results$"), self.images_save_results),
             ("POST", re.compile(r"^/api/images/cutout$"), self.images_cutout),
+            ("POST", re.compile(r"^/api/images/cutout-preview$"), self.images_cutout_preview),
             ("GET", re.compile(r"^/api/images/cv$"), self.images_cv_status),
             ("POST", re.compile(r"^/api/images/cv/install$"), self.images_cv_install),
             ("GET", re.compile(r"^/api/videos/ffmpeg$"), self.videos_ffmpeg),

@@ -799,7 +799,7 @@ html[data-theme="dark"] .img-busy-card {
 .img-tools-float {
   position: absolute;
   left: calc(50% - min(160px, 17vw));
-  bottom: 78px;
+  bottom: 110px;   /* 文件名条 bottom:72px 高约 28px，悬浮条抬到其上方避免重叠 */
   transform: translateX(-50%);
   z-index: 16;
   display: flex;

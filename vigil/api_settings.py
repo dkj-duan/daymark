@@ -375,13 +375,22 @@ class SettingsApiMixin:
         }
 
     def images_cutout(self, match, query, body):
-        """人像抠图：自动识别人物，输出透明背景 PNG（处理与保存分离）。"""
+        """人像抠图：自动识别人物，输出透明背景 PNG（处理与保存分离）。
+
+        options.strokes 为前端手动补充的笔画（点数组，原图像素坐标）——
+        逐张图：AI alpha ∪ 手动笔画 = 最终保留区。"""
         import base64
         from . import image_tools
         body = dict(body or {})
-        files, _options, _delivery, _target_dir = image_tools.validate_request(body)
+        options = body.get("options") or {}
+        if not isinstance(options, dict):
+            raise ApiError(400, "处理参数无效")
+        strokes = options.get("strokes")
+        if strokes is not None and not isinstance(strokes, list):
+            raise ApiError(400, "笔画参数无效")
         try:
-            outputs, failed = image_tools.process_cutout(files)
+            files, _o, _dl, _td = image_tools.validate_request(body)
+            outputs, failed = image_tools.process_cutout(files, strokes)
         except image_tools.ImageToolsError as e:
             raise ApiError(e.status, e.message) from e
         return 200, {
@@ -392,6 +401,36 @@ class SettingsApiMixin:
                 {"name": name, "data": base64.b64encode(data).decode("ascii")}
                 for name, data in outputs
             ],
+        }
+
+    def images_cutout_preview(self, match, query, body):
+        """人像分割预览：单图 U²-Net alpha 掩膜（base64 PNG），
+        供前端进入工具时叠加显示自动识别的区域。"""
+        import base64
+        import io
+        import cv2
+        from . import image_tools
+        from . import cutout as cutout_mod
+        body = dict(body or {})
+        files = body.get("files")
+        if not isinstance(files, list) or not files:
+            raise ApiError(400, "请先添加图片")
+        try:
+            data = image_tools.validate_srcs(
+                [str((files[0] or {}).get("data") or "")])[0]
+        except image_tools.ImageToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        try:
+            from PIL import Image
+            arr = np.array(Image.open(io.BytesIO(
+                base64.b64decode(data))).convert("RGB"))
+            alpha = cutout_mod.alpha_only(arr)
+        except image_tools.ImageToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        ok, png = cv2.imencode(".png", alpha)
+        return 200, {
+            "ok": bool(ok),
+            "alpha_png": base64.b64encode(png.tobytes()).decode("ascii"),
         }
 
     def images_save_results(self, match, query, body):

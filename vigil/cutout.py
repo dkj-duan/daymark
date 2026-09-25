@@ -10,6 +10,8 @@
 """
 import os
 
+import numpy as np
+
 _MODEL_NAME = "u2net_human_seg.onnx"
 _sess_obj = None
 
@@ -64,10 +66,8 @@ def _session(data_dir: str = ""):
     return _sess_obj
 
 
-def cutout(arr_rgb, data_dir: str = ""):
-    """人像抠图：RGB ndarray → 带透明背景的 RGBA ndarray。
-
-    识别画面中的人物主体，背景透明化；alpha 边缘轻度平滑消除锯齿。"""
+def _infer_matte(arr_rgb):
+    """U²-Net 推理：RGB ndarray → 0-1 alpha mat（原图尺寸，已平滑去噪）。"""
     import numpy as np
     import cv2
     from PIL import Image
@@ -78,14 +78,27 @@ def cutout(arr_rgb, data_dir: str = ""):
     x = (x - np.array(_MEAN, dtype=np.float32)) / np.array(_STD, dtype=np.float32)
     x = x.transpose(2, 0, 1)[None]
 
-    outs = _session(data_dir).run(None, {"input.1": x})
+    outs = _session().run(None, {"input.1": x})
     # 取第一张（最精细）显著图
     d1 = outs[0][0, 0]
     d1 = np.clip(d1, 0, 1)
     matte = cv2.resize(d1, (w, h), interpolation=cv2.INTER_LINEAR)
-    # 轻度高斯平滑边缘 + 压掉背景弱噪声
     matte = cv2.GaussianBlur(matte, (3, 3), 0)
     matte[matte < 0.08] = 0
+    return matte
 
+
+def cutout(arr_rgb, data_dir: str = ""):
+    """人像抠图：RGB ndarray → 带透明背景的 RGBA ndarray。
+
+    识别画面中的人物主体，背景透明化；alpha 边缘轻度平滑消除锯齿。"""
+    matte = _infer_matte(arr_rgb)
     rgba = np.dstack([arr_rgb, (matte * 255).astype(np.uint8)])
     return rgba.astype(np.uint8)
+
+
+def alpha_only(arr_rgb, data_dir: str = "") -> "object":
+    """只返回人物 alpha 掩膜（0-255 uint8，原图尺寸），供前端预览与手动补充。"""
+    import numpy as np
+    matte = _infer_matte(arr_rgb)
+    return (matte * 255).astype(np.uint8)

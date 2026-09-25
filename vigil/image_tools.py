@@ -1107,19 +1107,40 @@ def restore_damage_mask(arr: "object", sensitivity: int = 28) -> "object":
     return mask
 
 
-def process_cutout(files: list[tuple[str, bytes]]) -> tuple[list, list]:
-    """人像抠图：自动识别人物主体，输出透明背景 PNG。批量逐张检测。"""
+def process_cutout(files: list[tuple[str, bytes]], strokes: list = None) -> tuple[list, list]:
+    """人像抠图：自动识别人物主体，输出透明背景 PNG。批量逐张检测。
+
+    strokes：前端手动补充的笔画（[{points:[[x,y],...], size:40}]，原图
+    像素坐标）——逐张图：AI alpha ∪ 手动笔画 = 最终保留区（AI 漏抠的
+    部分手动补上，例如半透明裙摆、手臂边缘）。"""
     import numpy as np
+    import cv2
     from . import cutout
     if not cutout.available():
         raise ImageToolsError(
             503, "人像抠图引擎未就绪（需 onnxruntime 与模型文件）")
+    strokes = strokes or []
     outputs, failed = [], []
     for i, (name, data) in enumerate(files):
         try:
             from PIL import Image
             arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
             rgba = cutout.cutout(arr)
+            if strokes:
+                h, w = rgba.shape[:2]
+                sm = np.zeros((h, w), np.uint8)
+                for s in strokes:
+                    pts = s.get("points") or []
+                    size = max(2, int(s.get("size") or 40))
+                    for j, (px, py) in enumerate(pts):
+                        if 0 <= px < w and 0 <= py < h:
+                            cv2.circle(sm, (int(px), int(py)), size // 2, 255, -1)
+                        if j > 0:
+                            cv2.line(sm, (int(pts[j-1][0]), int(pts[j-1][1])),
+                                     (int(px), int(py)), 255, size, cv2.LINE_AA)
+                a = rgba[:, :, 3]
+                a[sm > 0] = 255   # 手动涂到的区域强制保留
+                rgba[:, :, 3] = a
             stem = os.path.splitext(os.path.basename(name))[0]
             buf = io.BytesIO()
             Image.fromarray(rgba, "RGBA").save(buf, "PNG")
