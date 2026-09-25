@@ -1667,8 +1667,8 @@ export default function ImagesPage() {
           <>
             <h4>旧照修复</h4>
             <div className="img-tools-hint">
-              <b>无需涂抹</b>：自动检测照片上的划痕、折痕、污渍、霉点并 AI 重建完好画面，
-              整张照片一次修复。批量处理时每张图各自检测损伤。
+              <b>无需涂抹</b>：自动检测照片上的划痕、折痕、污渍、霉点并 AI 重建，
+              再对整张照片做 AI 去噪清晰化。批量处理时每张图各自检测损伤。
             </div>
             {renderEngineChips()}
             <div className="img-tools-field">

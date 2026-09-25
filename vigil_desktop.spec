@@ -61,11 +61,12 @@ _datas = [
     (os.path.join(ROOT, "assets", "daymark-icon.png"), "assets"),
     (os.path.join(ROOT, "assets", "vigil.ico"), "assets"),
 ]
-_lama_model = os.path.join(ROOT, "models", "lama_fp32.onnx")
-if os.path.isfile(_lama_model):
-    _datas.append((_lama_model, "."))
-else:
-    print("[spec] 警告：models/lama_fp32.onnx 不存在，安装包将不含 AI 修补")
+for _model in ("lama_fp32.onnx", "realesrgan_x4.onnx"):
+    _mp = os.path.join(ROOT, "models", _model)
+    if os.path.isfile(_mp):
+        _datas.append((_mp, "."))
+    else:
+        print(f"[spec] 警告：models/{_model} 不存在，安装包将不含对应 AI 能力")
 
 a = Analysis(
     [os.path.join(ROOT, "desktop.py")],

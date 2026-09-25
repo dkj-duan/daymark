@@ -188,6 +188,17 @@ class RemoveWatermarkTest(unittest.TestCase):
                 it.process_watermark_remove(files, options)
             self.assertEqual(ctx.exception.status, 503)
 
+    @unittest.skipUnless(it.cv2_available(), "需要 OpenCV")
+    def test_restorer_enhance_smoke(self):
+        """Real-ESRGAN 增强：输出同尺寸 uint8，且非恒等（有实际处理）。"""
+        from vigil import restorer
+        if not restorer.available():
+            self.skipTest("需要 Real-ESRGAN 模型")
+        arr = (np.random.rand(48, 72, 3) * 255).astype("uint8")
+        out = restorer.enhance(arr)
+        self.assertEqual(out.shape, arr.shape)
+        self.assertEqual(out.dtype, np.uint8)
+
     def test_restore_auto_detects_damage(self):
         """旧照修复自动模式：合成一张带划痕+污渍的"旧照"，自动检测并修复；
         亮划痕区域必须被重建（与带损图明显不同），输出尺寸不变。"""

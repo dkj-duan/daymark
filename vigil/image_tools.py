@@ -973,7 +973,7 @@ def tighten_rect_mask(arr, mask, rects):
 
 
 def remove_watermark_one(arr, mask, algo: str, radius: int,
-                         sharpen: int = 0) -> tuple[str, bytes]:
+                         sharpen: int = 0, enhance=None) -> tuple[str, bytes]:
     """单张去水印（arr 为 RGB ndarray）：cv2 inpaint → PNG 字节。
 
     只对掩膜外扩 32px 的包围盒区域做修补（小区域全分辨率计算，比整图
@@ -1064,9 +1064,12 @@ def remove_watermark_one(arr, mask, algo: str, radius: int,
         + inpainted.astype(np.float32) * alpha
     arr[y0:y1, x0:x1] = np.clip(blended.round(), 0, 255).astype(np.uint8)
 
+    if enhance is not None:
+        # Real-ESRGAN 去噪+清晰化（输出缩回原尺寸），已含锐化效果
+        arr = enhance(arr)
     im = Image.fromarray(arr)
-    if sharpen > 0:
-        # 锐化增强：修补偿回的内容偏软（512 推理放大），整图 UnsharpMask 补清晰度
+    if sharpen > 0 and enhance is None:
+        # 未走 ESRGAN 时用 UnsharpMask 锐化回退；走了则不再叠加
         im = im.filter(ImageFilter.UnsharpMask(radius=2, percent=int(sharpen),
                                                threshold=3))
     buf = io.BytesIO()
@@ -1123,6 +1126,10 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
         except (TypeError, ValueError):
             sharpen = 80
         sharpen = max(0, min(150, sharpen))
+        from . import restorer
+        restorer_enhance = (restorer.enhance if restorer.available() else None)
+        if not restorer_enhance:
+            pass  # 无 ESRGAN：保留 UnsharpMask 锐化回退
         outputs, failed = [], []
         for i, (name, data) in enumerate(files):
             try:
@@ -1132,8 +1139,10 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
                 if frac <= 0.0005 and sharpen <= 0:
                     raise ImageToolsError(
                         400, "未检测到明显的划痕或污渍，这张照片不需要修复")
+                # 两段式：LaMa 修损伤 → Real-ESRGAN 去噪清晰化（缺模型回退锐化）
                 _out_name, out_data = remove_watermark_one(
-                    arr, mask, algo, 4, sharpen=sharpen)
+                    arr, mask, algo, 4, sharpen=sharpen,
+                    enhance=restorer_enhance)
                 stem = os.path.splitext(os.path.basename(name))[0]
                 outputs.append((f"{stem}-restored.png", out_data))
             except ImageToolsError as e:
