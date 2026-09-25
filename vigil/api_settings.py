@@ -471,14 +471,71 @@ class SettingsApiMixin:
                      "path": dest, "saved_bytes": saved}
 
     def images_cv_status(self, match, query, body):
-        """去水印引擎可用性：OpenCV（shiftmap）与 LaMa AI（模型+onnxruntime）。"""
+        """去水印/旧照修复引擎可用性：OpenCV、LaMa、上色、清晰化。"""
         from . import image_tools
+        from . import colorizer as colorizer_mod
+        from . import restorer as restorer_mod
+        from . import face_restorer as face_mod
         return 200, {
             "available": image_tools.cv2_available(),
             "shiftmap": image_tools.shiftmap_available(),
             "lama": image_tools.lama_available(),
             "cutout": image_tools.cutout_available(),
+            "restore": image_tools.lama_available() or image_tools.cv2_available(),
+            "colorize": colorizer_mod.available(),
+            "colorize_heuristic": True,  # 无 ONNX 时仍有启发式上色
+            "enhance": restorer_mod.available(),
+            "face": face_mod.available(),
+            "colorize_dl": colorizer_mod.download_state(),
         }
+
+    def images_colorize_manifest(self, match, query, body):
+        """查询上色模型清单（下载地址/校验/来源）。query.manifest_url 可选。"""
+        from . import colorizer as colorizer_mod
+        url = self._q1(query, "manifest_url", "").strip()
+        try:
+            m = colorizer_mod.fetch_manifest(url)
+        except Exception as e:
+            raise ApiError(502, str(e)) from e
+        return 200, {"ok": True, "manifest": m,
+                     "installed": colorizer_mod.available(),
+                     "download": colorizer_mod.download_state()}
+
+    def images_colorize_download(self, match, query, body):
+        """应用内下载上色模型（后台线程 + 进度轮询）。
+
+        body.url / body.sha256 可选：自定义直链（用户粘贴）；
+        缺省走 colorize.manifest.json。重复点击仅当空闲/失败时启动。"""
+        import threading
+        from . import colorizer as colorizer_mod
+        body = dict(body or {})
+        st = colorizer_mod.download_state()
+        if st.get("status") == "downloading":
+            return 200, {"ok": True, "started": False,
+                         "message": "已在下载中", "download": st}
+        if colorizer_mod.available() and not body.get("force"):
+            return 200, {"ok": True, "started": False,
+                         "message": "上色模型已就绪", "download": st}
+        url = str(body.get("url") or "").strip()
+        sha = str(body.get("sha256") or "").strip()
+        data_dir = self.images_data_base_dir()
+
+        def _work():
+            try:
+                colorizer_mod.download_model(url, sha, data_dir=data_dir)
+            except Exception:
+                pass  # 状态里已有 error
+
+        t = threading.Thread(target=_work, daemon=True)
+        t.start()
+        return 200, {"ok": True, "started": True,
+                     "message": "开始下载上色模型…",
+                     "download": colorizer_mod.download_state()}
+
+    def images_colorize_progress(self, match, query, body):
+        from . import colorizer as colorizer_mod
+        return 200, {"ok": True, "download": colorizer_mod.download_state(),
+                     "installed": colorizer_mod.available()}
 
     def images_cv_install(self, match, query, body):
         """一键安装去水印依赖（contrib 版 OpenCV + onnxruntime，国内镜像链）。

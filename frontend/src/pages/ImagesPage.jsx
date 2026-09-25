@@ -1,237 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  App as AntApp, Button, Checkbox, Input, Slider, Space,
-  Typography,
+  App as AntApp, Button, Input, Typography,
 } from 'antd';
 import {
-  ClearOutlined, ColumnHeightOutlined, CompressOutlined, DeleteOutlined,
-  DragOutlined, FolderOpenOutlined, FormatPainterOutlined, PictureOutlined,
-  PlayCircleOutlined, RotateLeftOutlined, RotateRightOutlined, ScissorOutlined,
-  SwapOutlined, ThunderboltOutlined, FileImageOutlined, FilePdfOutlined,
-  GiftOutlined, PlusOutlined, StopOutlined, CheckOutlined, HighlightOutlined,
-  UndoOutlined, EditOutlined, UserOutlined,
+  ClearOutlined,
+  FolderOpenOutlined, PictureOutlined,
+  PlayCircleOutlined, RedoOutlined, RotateLeftOutlined,
+  SwapOutlined, PlusOutlined, StopOutlined, CheckOutlined, UndoOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import ImageCompare from '../ImageCompare.jsx';
 import '../styles/images.css';
+import {
+  AI_LABELS, AI_TOOLS, ACCEPT, MAX_FILES, PRESETS, TOOLS, TOOL_GROUPS,
+} from './images/constants.jsx';
+import {
+  base64ToBlob, downloadBlob, fileToBase64, tintAlphaPng,
+} from './images/utils/fileUtils.js';
+import {
+  applyCorner, applyMove, applyPresetToCrop, constrainByRatio, getRatioValue,
+} from './images/utils/cropUtils.js';
+import { replayStrokes } from './images/utils/brushUtils.js';
+import BusyOverlay from './images/components/BusyOverlay.jsx';
+import MetaBar from './images/components/MetaBar.jsx';
+import PresetsBar from './images/components/PresetsBar.jsx';
+import ParamsPanel from './images/params/index.jsx';
 
 const { Text } = Typography;
-const MAX_FILES = 50;
-const ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif';
-
-// 抠图预览：后端灰度 alpha 掩膜（白=人物）→ 半透明蓝色叠加层。
-// 浏览器 mask-image 认 alpha 通道不认灰度，必须在 canvas 里逐像素转成 RGBA。
-const tintAlphaPng = (b64) => new Promise((resolve, reject) => {
-  const im = new Image();
-  im.onload = () => {
-    try {
-      const cv = document.createElement('canvas');
-      cv.width = im.naturalWidth;
-      cv.height = im.naturalHeight;
-      const ctx = cv.getContext('2d');
-      ctx.drawImage(im, 0, 0);
-      const d = ctx.getImageData(0, 0, cv.width, cv.height);
-      const px = d.data;
-      for (let i = 0; i < px.length; i += 4) {
-        const g = px[i]; // 灰度图 RGB 相等，取 R 作掩膜强度
-        px[i] = 37; px[i + 1] = 99; px[i + 2] = 235;
-        px[i + 3] = Math.round((g / 255) * 140); // 峰值约 55% 不透明
-      }
-      ctx.putImageData(d, 0, 0);
-      resolve(cv.toDataURL('image/png'));
-    } catch (err) {
-      reject(err);
-    }
-  };
-  im.onerror = () => reject(new Error('掩膜加载失败'));
-  im.src = `data:image/png;base64,${b64}`;
-});
-
-const TOOL_GROUPS = [
-  {
-    title: 'AI 增强',
-    items: [
-      { key: 'nowm', label: 'AI 去水印', icon: <HighlightOutlined /> },
-      { key: 'object', label: '物体消除', icon: <EditOutlined /> },
-      { key: 'restore', label: '旧照修复', icon: <FileImageOutlined /> },
-      { key: 'cutout', label: '人像抠图', icon: <UserOutlined /> },
-    ],
-  },
-  {
-    title: '编辑',
-    items: [
-      { key: 'compress', label: '图片压缩', icon: <CompressOutlined /> },
-      { key: 'format', label: '格式转换', icon: <FormatPainterOutlined /> },
-      { key: 'resize', label: '修改尺寸', icon: <ColumnHeightOutlined /> }, // 等比缩放像素
-      { key: 'transform', label: '变换', icon: <ScissorOutlined /> },
-      { key: 'watermark', label: '添加水印', icon: <PictureOutlined /> },
-      { key: 'rounded', label: '添加圆角', icon: <ThunderboltOutlined /> },
-      { key: 'pad', label: '补边留白', icon: <DragOutlined /> },
-    ],
-  },
-  {
-    title: '合并',
-    items: [
-      { key: 'merge_image', label: '合并为图片', icon: <FileImageOutlined /> },
-      { key: 'merge_pdf', label: '合并为 PDF', icon: <FilePdfOutlined /> },
-      { key: 'merge_gif', label: '合并为 GIF', icon: <GiftOutlined /> },
-    ],
-  },
-];
-const TOOLS = TOOL_GROUPS.flatMap((g) => g.items);
-/* AI 工具：处理与保存分离（先预览，用户点「保存」才落盘） */
-const AI_TOOLS = ['nowm', 'object', 'restore', 'cutout'];
-
-const POSITIONS = [
-  { value: 'top-left', label: '左上' },
-  { value: 'top-center', label: '上中' },
-  { value: 'top-right', label: '右上' },
-  { value: 'middle-left', label: '左中' },
-  { value: 'center', label: '居中' },
-  { value: 'middle-right', label: '右中' },
-  { value: 'bottom-left', label: '左下' },
-  { value: 'bottom-center', label: '下中' },
-  { value: 'bottom-right', label: '右下' },
-];
-const FORMAT_CHIPS = [
-  { value: 'png', label: 'PNG' },
-  { value: 'jpeg', label: 'JPEG' },
-  { value: 'webp', label: 'WebP' },
-];
-const RESIZE_MODES = [
-  { value: 'longest', label: '最长边' },
-  { value: 'percent', label: '百分比' },
-];
-const PAD_FITS = [
-  { value: 'contain', label: '完整放入' },
-  { value: 'cover', label: '铺满裁切' },
-  { value: 'stretch', label: '拉伸填满' },
-];
-const CROP_RATIOS = [
-  { key: 'free', label: '自由', value: null },
-  { key: '1:1', label: '1:1', value: 1 },
-  { key: '4:3', label: '4:3', value: 4 / 3 },
-  { key: '3:4', label: '3:4', value: 3 / 4 },
-  { key: '16:9', label: '16:9', value: 16 / 9 },
-  { key: '9:16', label: '9:16', value: 9 / 16 },
-];
-const COLOR_SWATCHES = [
-  '#ffffff', '#f5f5f5', '#e0e0e0', '#9e9e9e', '#424242', '#000000',
-  '#ffeb3b', '#ff9800', '#f44336', '#e91e63', '#9c27b0', '#3f51b5',
-  '#2196f3', '#00bcd4', '#4caf50', '#8bc34a', '#795548', '#607d8b',
-];
-
-function ColorField({ label, value, onChange }) {
-  return (
-    <div className="img-color-field">
-      <div className="img-color-label">
-        <span>{label}</span>
-        <i className="cur" style={{ background: value }} title={value} />
-      </div>
-      <div className="img-color-swatches" role="radiogroup" aria-label={label}>
-        {COLOR_SWATCHES.map((c) => (
-          <button
-            key={c}
-            type="button"
-            role="radio"
-            aria-checked={(value || '').toLowerCase() === c}
-            className={`img-swatch${(value || '').toLowerCase() === c ? ' on' : ''}`}
-            style={{ background: c }}
-            onClick={() => onChange(c)}
-            title={c}
-          />
-        ))}
-        <label className="img-swatch custom" style={{ background: value || '#ccc' }} title="自定义颜色">
-          <input
-            type="color"
-            value={value || '#ffffff'}
-            onChange={(e) => onChange(e.target.value)}
-            aria-label="自定义颜色"
-          />
-        </label>
-      </div>
-    </div>
-  );
-}
-
-const PRESETS = {
-  compress: [
-    { label: '轻量 80', apply: { quality: 80, format: 'jpeg' } },
-    { label: '标准 60', apply: { quality: 60, format: 'jpeg' } },
-    { label: '极限 40', apply: { quality: 40, format: 'jpeg' } },
-  ],
-  format: [
-    { label: '→ PNG', apply: { format: 'png' } },
-    { label: '→ JPEG', apply: { format: 'jpeg', quality: 85 } },
-    { label: '→ WebP', apply: { format: 'webp', quality: 85 } },
-  ],
-  resize: [
-    { label: '50%', apply: { resizeMode: 'percent', resizeValue: 50 } },
-    { label: '最长边 1080', apply: { resizeMode: 'longest', resizeValue: 1080 } },
-    { label: '最长边 1920', apply: { resizeMode: 'longest', resizeValue: 1920 } },
-    { label: '头像 500', apply: { resizeMode: 'longest', resizeValue: 500 } },
-  ],
-  rounded: [
-    { label: '小 8', apply: { radius: 8 } },
-    { label: '中 16', apply: { radius: 16 } },
-    { label: '大 32', apply: { radius: 32 } },
-  ],
-  pad: [
-    { label: '均匀 40', apply: { padT: 40, padB: 40, padL: 40, padR: 40 } },
-    { label: '均匀 80', apply: { padT: 80, padB: 80, padL: 80, padR: 80 } },
-    { label: '上下 60 左右 20', apply: { padT: 60, padB: 60, padL: 20, padR: 20 } },
-  ],
-  merge_image: [
-    { label: '纵向', apply: { mergeDir: 'vertical' } },
-    { label: '横向', apply: { mergeDir: 'horizontal' } },
-  ],
-};
-
-function fileToBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const v = String(reader.result || '');
-      resolve(v.includes(',') ? v.split(',')[1] : v);
-    };
-    reader.onerror = () => reject(new Error('读取文件失败'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function base64ToBlob(b64, type = 'application/octet-stream') {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type });
-}
-
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-function applyPresetToCrop(ratio, nat, current) {
-  if (!ratio || !nat.w || !nat.h) return { x: 0, y: 0, w: nat.w, h: nat.h };
-  // 最大内接比例矩形，居中
-  let w = nat.w;
-  let h = Math.round(w / ratio);
-  if (h > nat.h) {
-    h = nat.h;
-    w = Math.round(h * ratio);
-  }
-  return {
-    x: Math.round((nat.w - w) / 2),
-    y: Math.round((nat.h - h) / 2),
-    w,
-    h,
-  };
-}
 
 /**
  * 图片处理：顶栏预设 + 左工具 + 中大预览（悬浮快捷）+ 右参数 + 底操作
@@ -239,7 +34,6 @@ function applyPresetToCrop(ratio, nat, current) {
 export default function ImagesPage() {
   const { message } = AntApp.useApp();
   const inputRef = useRef(null);
-  const wmFileRef = useRef(null);
   const imgRef = useRef(null);
   const layerRef = useRef(null);
   const stageRef = useRef(null);
@@ -250,6 +44,10 @@ export default function ImagesPage() {
   const [tool, setTool] = useState('compress');
   const [items, setItems] = useState([]);
   const [activeKey, setActiveKey] = useState(null);
+  /* 操作历史：图片列表 + 笔画/框选 + AI 结果，支持整体撤回/重做 */
+  const histRef = useRef({ stack: [], idx: -1 });
+  const [histTick, setHistTick] = useState(0); // 触发按钮可用态刷新
+  const stateRef = useRef({});
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('处理中');
   const [dragOver, setDragOver] = useState(false);
@@ -266,12 +64,17 @@ export default function ImagesPage() {
   const [cvShiftmap, setCvShiftmap] = useState(false);
   const [cvLama, setCvLama] = useState(false);
   const [cvCutout, setCvCutout] = useState(false);
+  const [cvColorize, setCvColorize] = useState(true);
+  const [cvEnhance, setCvEnhance] = useState(true);
+  const [cvFace, setCvFace] = useState(true);
   // 抠图预览：自动识别掩膜的着色叠加层与识别状态
   const [cutoutAlpha, setCutoutAlpha] = useState('');
   const [cutoutAlphaState, setCutoutAlphaState] = useState('idle'); // idle|loading|ok|fail
   const [savingResults, setSavingResults] = useState(false);
   // 旧照修复：损伤灵敏度；AI 处理后与原图滑动对比
   const [restoreSens, setRestoreSens] = useState(28);
+  const [restoreMode, setRestoreMode] = useState('standard');
+  const [restoreFace, setRestoreFace] = useState(true);
   const [aiCompareMap, setAiCompareMap] = useState([]); // [{key, originalUrl}]
   const [compareOn, setCompareOn] = useState(true);
   const [aiComparePos, setAiComparePos] = useState(50);
@@ -356,8 +159,6 @@ export default function ImagesPage() {
   const [padL, setPadL] = useState(40);
   const [padR, setPadR] = useState(40);
   const [padBg, setPadBg] = useState('#ffffff');
-  const padW = (imgNat?.w || 0) + padL + padR;
-  const padH = (imgNat?.h || 0) + padT + padB;
   const [mergeDir, setMergeDir] = useState('vertical');
   const [mergeGap, setMergeGap] = useState(8);
   const [mergeBg, setMergeBg] = useState('#ffffff');
@@ -366,6 +167,66 @@ export default function ImagesPage() {
   const active = useMemo(() => items.find((x) => x.key === activeKey) || items[0] || null, [items, activeKey]);
   const isMerge = tool.startsWith('merge_');
   const isBrushTool = tool === 'object' || tool === 'cutout'; // 共用画笔涂抹机制
+
+  // 始终持有最新工作区，供历史快照在异步回调里安全读取
+  stateRef.current = {
+    items, activeKey, eraseStrokes, nowmAreas, aiCompareMap, lastResult, compareOn,
+  };
+
+  /* 将当前工作区快照压入历史（图片 + 笔画 + AI 结果） */
+  const commitHistory = useCallback((snap) => {
+    const next = snap || { ...stateRef.current };
+    const h = histRef.current;
+    h.stack = h.stack.slice(0, h.idx + 1);
+    h.stack.push(next);
+    if (h.stack.length > 20) {
+      h.stack.splice(0, h.stack.length - 20);
+    }
+    h.idx = h.stack.length - 1;
+    setHistTick((t) => t + 1);
+  }, []);
+
+  /* 初始空历史，保证「处理前」至少有一步可回（须在 commitHistory 定义之后） */
+  useEffect(() => {
+    if (histRef.current.idx < 0) {
+      commitHistory({
+        items: [], activeKey: null, eraseStrokes: [], nowmAreas: [],
+        aiCompareMap: [], lastResult: null, compareOn: false,
+      });
+    }
+  }, [commitHistory]);
+
+  const applySnap = (snap) => {
+    setItems(snap.items || []);
+    setActiveKey(snap.activeKey ?? (snap.items?.[0]?.key || null));
+    setEraseStrokes(snap.eraseStrokes || []);
+    setNowmAreas(snap.nowmAreas || []);
+    setAiCompareMap(snap.aiCompareMap || []);
+    setLastResult(snap.lastResult ?? null);
+    setCompareOn(!!snap.compareOn);
+  };
+
+  const canUndoHist = histRef.current.idx > 0;
+  const canRedoHist = histRef.current.idx >= 0
+    && histRef.current.idx < histRef.current.stack.length - 1;
+
+  const undoHistory = () => {
+    const h = histRef.current;
+    if (h.idx <= 0) return false;
+    h.idx -= 1;
+    applySnap(h.stack[h.idx]);
+    setHistTick((t) => t + 1);
+    return true;
+  };
+
+  const redoHistory = () => {
+    const h = histRef.current;
+    if (h.idx < 0 || h.idx >= h.stack.length - 1) return false;
+    h.idx += 1;
+    applySnap(h.stack[h.idx]);
+    setHistTick((t) => t + 1);
+    return true;
+  };
   const toolMeta = TOOLS.find((t) => t.key === tool);
   const okCount = items.filter((x) => x.status === 'ok').length;
   const failCount = items.filter((x) => x.status === 'fail').length;
@@ -399,9 +260,22 @@ export default function ImagesPage() {
       setCvShiftmap(!!d?.shiftmap);
       setCvLama(!!d?.lama);
       setCvCutout(!!d?.cutout);
+      setCvColorize(d?.colorize !== false);
+      setCvEnhance(d?.enhance !== false);
+      setCvFace(d?.face !== false);
       if (!d?.lama) setNowmAlgo((a) => (a === 'lama' ? (d?.shiftmap ? 'shiftmap' : 'telea') : a));
     }).catch(() => { if (alive) setCvReady(false); });
-    return () => { alive = false; };
+    const onRefresh = () => {
+      api('GET', '/api/images/cv').then((d) => {
+        setCvColorize(d?.colorize !== false);
+        setCvEnhance(d?.enhance !== false);
+      }).catch(() => {});
+    };
+    window.addEventListener('vigil-cv-refresh', onRefresh);
+    return () => {
+      alive = false;
+      window.removeEventListener('vigil-cv-refresh', onRefresh);
+    };
   }, [tool]);
 
   useEffect(() => {
@@ -411,7 +285,7 @@ export default function ImagesPage() {
     setCutoutAlphaState('idle');
   }, [activeKey, tool]);
 
-  // 抠图：进入工具或换图后自动跑一次人像分割，蓝色叠加显示识别区域。
+  // 抠图：进入工具或换图后自动跑一次人像分割，绿色叠加显示识别区域（与画笔同色）。
   // 结果图（cutout- 前缀 key）不再二次识别。
   useEffect(() => {
     if (tool !== 'cutout' || !active?.data || !cvCutout || busy
@@ -491,8 +365,6 @@ export default function ImagesPage() {
     window.addEventListener('mouseup', onUp);
   };
 
-  const AI_LABELS = { nowm: '去水印中…', object: '消除中…', restore: '修复中…', cutout: '抠图中…' };
-
   /* AI 工具统一入口：处理与保存分离——结果先在页面预览（未保存状态），
      用户点「保存」调 /api/images/save-results 才写入目录 */
   const runAi = async (kind) => {
@@ -515,7 +387,8 @@ export default function ImagesPage() {
     }
     const preItems = items;
     const options = isAuto
-      ? { algo: nowmAlgo, auto: true, sensitivity: restoreSens }
+      ? { algo: nowmAlgo, auto: true, sensitivity: restoreSens,
+          mode: restoreMode || 'standard', face: restoreFace !== false }
       : { algo: nowmAlgo, radius: nowmRadius, tighten: isNowm,
           areas: isNowm ? nowmAreas : [{ type: 'stroke', png: exportEraseMaskPng() }] };
     // 抠图：笔画为"追加保留区"（原图像素点数组），与 AI 识别区域取并集
@@ -549,9 +422,24 @@ export default function ImagesPage() {
       setAiCompareMap(results.map((r, i) => ({
         key: r.key, originalUrl: preItems[i]?.url || '',
       })));
-      setCompareOn(true);
+      // 默认停在结果图，对比用预览角标切换（避免一出来就被对比占满）
+      setCompareOn(false);
       setLastResult({ count: d.count, path: null,
                       failed: d.failed?.length || 0, saved: false });
+      // 处理结果进入历史，Ctrl+Z 可退回处理前
+      queueMicrotask(() => commitHistory({
+        ...stateRef.current,
+        items: results,
+        activeKey: results[0]?.key || null,
+        eraseStrokes: [],
+        nowmAreas: [],
+        aiCompareMap: results.map((r, i) => ({
+          key: r.key, originalUrl: preItems[i]?.url || '',
+        })),
+        compareOn: false,
+        lastResult: { count: d.count, path: null,
+                      failed: d.failed?.length || 0, saved: false },
+      }));
       if (d.failed?.length) {
         message.warning(`${d.count} 张已处理，${d.failed.length} 张失败：${d.failed[0].error}`);
       } else {
@@ -586,52 +474,12 @@ export default function ImagesPage() {
     }
   };
 
-  /* ---------- AI 消除 / 抠图补充：画笔涂抹掩膜 → LaMa 重建 / U²-Net 并集 ---------- */
-  // 掩膜画布（原图分辨率）上的通用笔画重放：display=半透明红（消除）/绿（抠图保留），
-  // mask=黑白（仅消除工具用）
-  const replayStrokes = (ctx, strokes, mode) => {
-    const paint = mode === 'mask' ? '#ffffff'
-      : (tool === 'cutout' ? 'rgba(82,196,26,0.55)' : 'rgba(255,59,48,0.55)');
-    const erase = mode === 'mask' ? '#000000' : null;
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    if (mode === 'mask') {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    }
-    for (const s of strokes) {
-      if (!s.points.length) continue;
-      ctx.globalCompositeOperation = 'source-over';
-      if (mode === 'display' && s.erase) {
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.strokeStyle = 'rgba(0,0,0,1)';
-      } else {
-        ctx.strokeStyle = s.erase ? erase : paint;
-      }
-      ctx.lineWidth = s.size;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(s.points[0][0], s.points[0][1]);
-      for (let i = 1; i < s.points.length; i += 1) {
-        ctx.lineTo(s.points[i][0], s.points[i][1]);
-      }
-      if (s.points.length === 1) {
-        // 单点点击也要留下圆点
-        ctx.arc(s.points[0][0], s.points[0][1], s.size / 2, 0, Math.PI * 2);
-        ctx.fillStyle = ctx.strokeStyle;
-        ctx.fill();
-      } else {
-        ctx.stroke();
-      }
-    }
-    ctx.globalCompositeOperation = 'source-over';
-  };
-
+  /* ---------- AI 消除 / 抠图补充：画笔涂抹掩膜 ---------- */
   const redrawEraseDisplay = (strokes) => {
     const cv = eraseCanvasRef.current;
     if (!cv) return;
     const ctx = cv.getContext('2d');
-    replayStrokes(ctx, strokes, 'display');
+    replayStrokes(ctx, strokes, 'display', tool);
   };
 
   // 掩膜导出：白=消除区，黑=保留（原图分辨率 PNG base64）
@@ -643,7 +491,7 @@ export default function ImagesPage() {
     off.height = cv.height;
     const ctx = off.getContext('2d');
     replayStrokes(ctx, [...eraseStrokes, ...(eraseDrawRef.current
-      ? [eraseDrawRef.current] : [])], 'mask');
+      ? [eraseDrawRef.current] : [])], 'mask', tool);
     return off.toDataURL('image/png').split(',')[1] || '';
   };
 
@@ -696,6 +544,10 @@ export default function ImagesPage() {
     eraseDrawRef.current = null;
     setEraseStrokes((prev) => [...prev, s]);
     if (brushCircleRef.current) brushCircleRef.current.style.display = 'none';
+    queueMicrotask(() => commitHistory({
+      ...stateRef.current,
+      eraseStrokes: [...stateRef.current.eraseStrokes, s],
+    }));
   };
 
   useEffect(() => {
@@ -887,8 +739,16 @@ export default function ImagesPage() {
         return merged;
       });
       setLastResult(null);
+      queueMicrotask(() => commitHistory({
+        ...stateRef.current,
+        lastResult: null,
+        eraseStrokes: [],
+        nowmAreas: [],
+        aiCompareMap: [],
+        compareOn: false,
+      }));
     }
-  }, [items.length, message, activeKey]);
+  }, [items.length, message, activeKey, commitHistory]);
 
   const removeItem = (key) => {
     setItems((prev) => {
@@ -898,6 +758,7 @@ export default function ImagesPage() {
       if (activeKey === key) setActiveKey(rest[0]?.key || null);
       return rest;
     });
+    queueMicrotask(() => commitHistory({ ...stateRef.current }));
   };
 
   const clearAll = () => {
@@ -905,6 +766,11 @@ export default function ImagesPage() {
     setItems([]);
     setActiveKey(null);
     setLastResult(null);
+    commitHistory({
+      ...stateRef.current,
+      items: [], activeKey: null, lastResult: null,
+      eraseStrokes: [], nowmAreas: [], aiCompareMap: [], compareOn: false,
+    });
   };
 
   const resetStatuses = () => {
@@ -923,7 +789,7 @@ export default function ImagesPage() {
     im.onload = () => {
       const nat = { w: im.naturalWidth, h: im.naturalHeight };
       setImgNat(nat);
-      const ratio = CROP_RATIOS.find((r) => r.key === cropRatio)?.value;
+      const ratio = getRatioValue(cropRatio);
       setCrop(ratio
         ? applyPresetToCrop(ratio, nat, null)
         : { x: 0, y: 0, w: nat.w, h: nat.h });
@@ -1201,124 +1067,6 @@ export default function ImagesPage() {
     };
   };
 
-  const constrainByRatio = (x0, y0, x1, y1) => {
-    const ratio = CROP_RATIOS.find((r) => r.key === cropRatio)?.value;
-    let x = Math.min(x0, x1);
-    let y = Math.min(y0, y1);
-    let w = Math.abs(x1 - x0);
-    let h = Math.abs(y1 - y0);
-    if (ratio) {
-      // adjust h from w (or vice versa) keeping anchor at start
-      if (w / Math.max(h, 1) > ratio) {
-        h = Math.max(1, w / ratio);
-      } else {
-        w = Math.max(1, h * ratio);
-      }
-      // clamp to image from anchor
-      const ax = x0 <= x1 ? x0 : x0 - w;
-      const ay = y0 <= y1 ? y0 : y0 - h;
-      // recompute with direction
-      const dirX = x1 >= x0 ? 1 : -1;
-      const dirY = y1 >= y0 ? 1 : -1;
-      w = Math.min(w, dirX > 0 ? imgNat.w - x0 : x0);
-      h = w / ratio;
-      if (dirY > 0) h = Math.min(h, imgNat.h - y0);
-      else h = Math.min(h, y0);
-      w = h * ratio;
-      if (dirX > 0) w = Math.min(w, imgNat.w - x0);
-      else w = Math.min(w, x0);
-      x = dirX > 0 ? x0 : x0 - w;
-      y = dirY > 0 ? y0 : y0 - h;
-      return { x: Math.max(0, x), y: Math.max(0, y), w, h };
-    }
-    x = Math.max(0, Math.min(imgNat.w, x));
-    y = Math.max(0, Math.min(imgNat.h, y));
-    w = Math.min(w, imgNat.w - x);
-    h = Math.min(h, imgNat.h - y);
-    return { x, y, w: Math.max(1, w), h: Math.max(1, h) };
-  };
-
-  const applyMove = (origin, q, startX, startY) => {
-    const nx = Math.max(0, Math.min(imgNat.w - origin.w, origin.x + (q.x - startX)));
-    const ny = Math.max(0, Math.min(imgNat.h - origin.h, origin.y + (q.y - startY)));
-    return { ...origin, x: nx, y: ny };
-  };
-
-  const applyCorner = (mode, origin, q, startX, startY) => {
-    if (mode === 'se') {
-      let w = Math.max(1, Math.min(imgNat.w - origin.x, origin.w + (q.x - startX)));
-      let h = Math.max(1, Math.min(imgNat.h - origin.y, origin.h + (q.y - startY)));
-      const ratio = CROP_RATIOS.find((r) => r.key === cropRatio)?.value;
-      if (ratio) {
-        h = w / ratio;
-        if (origin.y + h > imgNat.h) {
-          h = imgNat.h - origin.y;
-          w = h * ratio;
-        }
-        w = Math.min(w, imgNat.w - origin.x);
-        h = w / ratio;
-      }
-      return { ...origin, w, h };
-    }
-    if (mode === 'nw') {
-      const right = origin.x + origin.w;
-      const bottom = origin.y + origin.h;
-      let x = Math.max(0, Math.min(right - 1, q.x));
-      let y = Math.max(0, Math.min(bottom - 1, q.y));
-      let w = right - x;
-      let h = bottom - y;
-      const ratio = CROP_RATIOS.find((r) => r.key === cropRatio)?.value;
-      if (ratio) {
-        h = w / ratio;
-        if (bottom - h < 0) {
-          h = bottom;
-          w = h * ratio;
-        }
-        x = right - w;
-        y = bottom - h;
-      }
-      return { x, y, w, h };
-    }
-    if (mode === 'ne') {
-      const left = origin.x;
-      const bottom = origin.y + origin.h;
-      const right = Math.min(imgNat.w, origin.w + (q.x - startX) + left);
-      let y = Math.max(0, Math.min(bottom - 1, q.y));
-      let w = Math.max(1, right - left);
-      let h = bottom - y;
-      const ratio = CROP_RATIOS.find((r) => r.key === cropRatio)?.value;
-      if (ratio) {
-        h = w / ratio;
-        y = bottom - h;
-        if (y < 0) {
-          y = 0;
-          h = bottom;
-          w = h * ratio;
-        }
-      }
-      return { x: left, y, w, h };
-    }
-    if (mode === 'sw') {
-      const right = origin.x + origin.w;
-      const top = origin.y;
-      let x = Math.max(0, Math.min(right - 1, q.x));
-      const bottom = Math.min(imgNat.h, origin.h + (q.y - startY) + top);
-      let w = right - x;
-      let h = Math.max(1, bottom - top);
-      const ratio = CROP_RATIOS.find((r) => r.key === cropRatio)?.value;
-      if (ratio) {
-        h = w / ratio;
-        if (top + h > imgNat.h) {
-          h = imgNat.h - top;
-          w = h * ratio;
-        }
-        x = right - w;
-      }
-      return { x, y: top, w, h };
-    }
-    return origin;
-  };
-
   const beginDrag = (mode) => (e) => {
     e.stopPropagation();
     e.preventDefault();
@@ -1333,12 +1081,13 @@ export default function ImagesPage() {
       const q = stagePoint(ev);
       if (!q || !cropDrag.current) return;
       const d = cropDrag.current;
+      const ratio = getRatioValue(cropRatio);
       if (d.mode === 'new') {
-        setCrop(constrainByRatio(d.startX, d.startY, q.x, q.y));
+        setCrop(constrainByRatio(d.startX, d.startY, q.x, q.y, imgNat, ratio));
       } else if (d.mode === 'move') {
-        setCrop(applyMove(d.origin, q, d.startX, d.startY));
+        setCrop(applyMove(d.origin, q, d.startX, d.startY, imgNat));
       } else {
-        setCrop(applyCorner(d.mode, d.origin, q, d.startX, d.startY));
+        setCrop(applyCorner(d.mode, d.origin, q, d.startX, d.startY, imgNat, ratio));
       }
     };
     const onUp = () => {
@@ -1351,7 +1100,7 @@ export default function ImagesPage() {
   };
 
   const resetCrop = () => {
-    const ratio = CROP_RATIOS.find((r) => r.key === cropRatio)?.value;
+    const ratio = getRatioValue(cropRatio);
     setCrop(ratio
       ? applyPresetToCrop(ratio, imgNat, null)
       : { x: 0, y: 0, w: imgNat.w, h: imgNat.h });
@@ -1359,7 +1108,7 @@ export default function ImagesPage() {
 
   const setRatio = (key) => {
     setCropRatio(key);
-    const ratio = CROP_RATIOS.find((r) => r.key === key)?.value;
+    const ratio = getRatioValue(key);
     if (imgNat.w) {
       setCrop(ratio
         ? applyPresetToCrop(ratio, imgNat, null)
@@ -1368,16 +1117,47 @@ export default function ImagesPage() {
   };
 
   const centerCrop = () => {
-    const ratio = CROP_RATIOS.find((r) => r.key === cropRatio)?.value;
+    const ratio = getRatioValue(cropRatio);
     if (!imgNat.w) return;
     setCrop(applyPresetToCrop(ratio || (crop.w / Math.max(crop.h, 1)), imgNat, crop));
   };
 
-  // keyboard: crop nudge / reset / process
+  /* 撤销：优先回退上一步工作区（含处理结果/图片）；无历史时退笔画 */
+  const undoLast = useCallback(() => {
+    if (histRef.current.idx > 0) {
+      undoHistory();
+      return;
+    }
+    if (isBrushTool && eraseStrokes.length) {
+      setEraseStrokes((prev) => prev.slice(0, -1));
+      return;
+    }
+    if (tool === 'nowm' && nowmAreas.length) {
+      setNowmAreas((prev) => prev.slice(0, -1));
+      return;
+    }
+    if (tool === 'transform') {
+      resetCrop();
+    }
+  }, [isBrushTool, eraseStrokes, tool, nowmAreas, resetCrop]);
+
+  // keyboard: undo / crop nudge / reset / process
   useEffect(() => {
     const onKey = (e) => {
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && (e.key === 'z' || e.key === 'Z')) {
+        e.preventDefault();
+        if (e.shiftKey) redoHistory();
+        else undoLast();
+        return;
+      }
+      if (mod && (e.key === 'y' || e.key === 'Y')) {
+        e.preventDefault();
+        redoHistory();
+        return;
+      }
       if (e.key === 'Escape' && tool === 'transform') {
         resetCrop();
         return;
@@ -1441,50 +1221,6 @@ export default function ImagesPage() {
     };
   };
 
-  const formatBytes = (n) => {
-    const b = Number(n) || 0;
-    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 ** 3)).toFixed(2)} GB`;
-    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
-    if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
-    return `${b} B`;
-  };
-
-  const renderMetaBar = () => {
-    if (!active || !imgNat.w) return null;
-    const ext = (active.name || '').split('.').pop()?.toUpperCase() || '';
-    const items = [`${imgNat.w}×${imgNat.h}`];
-    if (active.size) items.push(formatBytes(active.size));
-    if (ext && ext !== active.name.toUpperCase()) items.push(ext);
-    if (rotate) items.push(`旋转 ${rotate}°`);
-    return (
-      <div className="img-meta-bar" title={active.name}>
-        <span className="img-meta-name">{active.name}</span>
-        {items.map((x) => (
-          <span key={x} className="img-meta-chip">{x}</span>
-        ))}
-      </div>
-    );
-  };
-
-  const renderPresets = () => {
-    if (!activePreset.length) return null;
-    return (
-      <div className="img-tools-presets">
-        <span className="lab">预设</span>
-        {activePreset.map((p) => (
-          <button
-            key={p.label}
-            type="button"
-            className="img-tools-chip"
-            onClick={() => applyPreset(p)}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-    );
-  };
-
   // 当前激活结果对应的原图（AI 处理后可滑动对比）
   const aiCompareInfo = useMemo(() => {
     if (!active) return null;
@@ -1494,483 +1230,55 @@ export default function ImagesPage() {
 
   const compareActive = AI_TOOLS.includes(tool) && compareOn && !!aiCompareInfo && !busy;
 
-  const renderBrushControls = ({ eraser = true } = {}) => (
-    <>
-      <div className="img-tools-field">
-        <div className="img-tools-field-label"><span>画笔大小</span><b>{eraseSize}px</b></div>
-        <Slider min={8} max={150} value={eraseSize}
-          onChange={(v) => setEraseSize(Number(v))} />
-      </div>
-      <div className="img-tools-field">
-        <div className="img-tools-field-label">
-          <span>{tool === 'cutout' ? '补充笔画' : '掩膜笔画'}</span><b>{eraseStrokes.length} 笔</b>
-        </div>
-        <div className="img-tools-chip-row">
-          {eraser && (
-            <>
-              <button type="button"
-                className={`img-tools-chip${!eraseErase ? ' on' : ''}`}
-                onClick={() => setEraseErase(false)}>涂抹</button>
-              <button type="button"
-                className={`img-tools-chip${eraseErase ? ' on' : ''}`}
-                onClick={() => setEraseErase(true)}>橡皮擦</button>
-            </>
-          )}
-          <button type="button" className="img-tools-chip" disabled={!eraseStrokes.length}
-            onClick={() => setEraseStrokes((prev) => prev.slice(0, -1))}>
-            <UndoOutlined /> 撤销
-          </button>
-          <button type="button" className="img-tools-chip" disabled={!eraseStrokes.length}
-            onClick={() => setEraseStrokes([])}>
-            <ClearOutlined /> 清除
-          </button>
-        </div>
-      </div>
-    </>
-  );
-
-  const renderEngineChips = () => (
-    <div className="img-tools-field">
-      <div className="img-tools-field-label"><span>修补算法</span></div>
-      <div className="img-tools-chip-row">
-        {cvLama && (
-          <button type="button"
-            className={`img-tools-chip${nowmAlgo === 'lama' ? ' on' : ''}`}
-            onClick={() => setNowmAlgo('lama')}>AI 修补（最佳）</button>
-        )}
-        {cvShiftmap && (
-          <button type="button"
-            className={`img-tools-chip${nowmAlgo === 'shiftmap' ? ' on' : ''}`}
-            onClick={() => setNowmAlgo('shiftmap')}>纹理修补</button>
-        )}
-        <button type="button"
-          className={`img-tools-chip${nowmAlgo === 'telea' ? ' on' : ''}`}
-          onClick={() => setNowmAlgo('telea')}>Telea（快）</button>
-        <button type="button"
-          className={`img-tools-chip${nowmAlgo === 'ns' ? ' on' : ''}`}
-          onClick={() => setNowmAlgo('ns')}>Navier-Stokes</button>
-      </div>
-    </div>
-  );
-
-  const renderParams = () => {
-    switch (tool) {
-      case 'compress':
-        return (
-          <>
-            <h4>图片压缩 <span className="tag">质量</span></h4>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>压缩质量</span><b>{quality}</b></div>
-              <Slider min={1} max={100} value={quality} onChange={setQuality} />
-              <div className="img-tools-hint">值越高越清晰，文件也越大</div>
-            </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">输出格式</div>
-              <div className="img-tools-chip-row">
-                {FORMAT_CHIPS.map((o) => (
-                  <button
-                    key={o.value}
-                    type="button"
-                    className={`img-tools-chip${(format === 'keep' ? 'jpeg' : format) === o.value ? ' on' : ''}`}
-                    onClick={() => setFormat(o.value)}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <Checkbox checked={stripExif} onChange={(e) => setStripExif(e.target.checked)}>去除 EXIF</Checkbox>
-          </>
-        );
-      case 'format':
-        return (
-          <>
-            <h4>格式转换</h4>
-            <div className="img-tools-chip-row">
-              {FORMAT_CHIPS.map((o) => (
-                <button
-                  key={o.value}
-                  type="button"
-                  className={`img-tools-chip${format === o.value ? ' on' : ''}`}
-                  onClick={() => setFormat(o.value)}
-                >
-                  {o.label}
-                </button>
-              ))}
-              <button
-                type="button"
-                className={`img-tools-chip${format === 'keep' ? ' on' : ''}`}
-                onClick={() => setFormat('keep')}
-              >
-                保持原格式
-              </button>
-            </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>质量</span><b>{quality}</b></div>
-              <Slider min={1} max={100} value={quality} onChange={setQuality} />
-            </div>
-            <Checkbox checked={stripExif} onChange={(e) => setStripExif(e.target.checked)}>去除 EXIF</Checkbox>
-          </>
-        );
-      case 'resize':
-        return (
-          <>
-            <h4>修改尺寸</h4>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">方式</div>
-              <div className="img-tools-chip-row">
-                {RESIZE_MODES.map((o) => (
-                  <button
-                    key={o.value}
-                    type="button"
-                    className={`img-tools-chip${resizeMode === o.value ? ' on' : ''}`}
-                    onClick={() => setResizeMode(o.value)}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>数值</span><b>{resizeValue}{resizeMode === 'percent' ? '%' : 'px'}</b></div>
-              <Slider
-                min={1}
-                max={resizeMode === 'percent' ? 200 : 4096}
-                step={resizeMode === 'percent' ? 1 : 16}
-                value={resizeValue}
-                onChange={(v) => setResizeValue(v ?? 100)}
-              />
-            </div>
-            <Checkbox checked={noUpscale} onChange={(e) => setNoUpscale(e.target.checked)}>不放大</Checkbox>
-            <div className="img-tools-hint">按比例缩放整张图（改像素大小）；裁剪/旋转请用「变换」</div>
-            {imgNat.w > 0 && (
-              <div className="img-tools-hint">
-                {imgNat.w}×{imgNat.h}
-                {resizeMode === 'percent'
-                  ? ` → ${Math.round(imgNat.w * resizeValue / 100)}×${Math.round(imgNat.h * resizeValue / 100)}`
-                  : ` → 最长边 ${resizeValue}`}
-              </div>
-            )}
-          </>
-        );
-      case 'watermark':
-        return (
-          <>
-            <h4>添加水印</h4>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">文字</div>
-              <Input size="small" placeholder="水印文字" value={wmText} onChange={(e) => setWmText(e.target.value)} maxLength={80} />
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <Button size="small" onClick={() => wmFileRef.current?.click()}>
-                {wmImage ? '更换图片' : '图片水印'}
-              </Button>
-              <input
-                ref={wmFileRef}
-                type="file"
-                accept="image/png,image/webp,image/jpeg"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) onWmFile(f);
-                  e.target.value = '';
-                }}
-              />
-              {wmImage && (
-                <Button size="small" type="text" danger onClick={() => setWmImage(null)}>移除</Button>
-              )}
-            </div>
-            {wmImage && (
-              <div className="img-tools-field">
-                <div className="img-tools-field-label">
-                  <span>原图缩放</span>
-                  <b>{wmScale}%</b>
-                  {wmImgNat.w ? <i className="tag">{wmImgNat.w}×{wmImgNat.h}</i> : null}
-                </div>
-                <Slider min={10} max={300} value={wmScale} onChange={setWmScale} />
-                <div className="img-tools-hint">100% = 水印文件原始分辨率；按自身像素缩放，不按主图比例</div>
-              </div>
-            )}
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>透明度</span><b>{wmOpacity}%</b></div>
-              <Slider min={5} max={100} value={wmOpacity} onChange={setWmOpacity} />
-            </div>
-            {wmText.trim() && !wmImage && (
-              <div className="img-tools-field">
-                <div className="img-tools-field-label"><span>字号</span><b>{wmFontSize}px</b></div>
-                <Slider min={8} max={200} value={wmFontSize} onChange={setWMFontSizeSafe} />
-              </div>
-            )}
-            <div className="img-tools-hint">
-              在预览上<b>拖动</b>水印改位置 · 拖右下角<b>缩放</b>大小
-            </div>
-          </>
-        );
-      case 'nowm':
-        return (
-          <>
-            <h4>去水印</h4>
-            <div className="img-tools-hint">
-              在预览图上<b>拖拽框选</b>水印区域（可框多个），点「开始处理」用修补算法填掉水印。
-              适合<b>小面积</b>水印；框选略大于水印笔画效果最佳。
-            </div>
-            {cvReady === false && (
-              <div className="img-tools-hint" style={{
-                padding: '8px 10px', borderRadius: 8,
-                background: 'rgba(37,99,235,.08)', border: '1px dashed rgba(37,99,235,.4)',
-              }}>
-                去水印引擎（OpenCV，约 40MB）未安装。
-                <Button size="small" type="primary" style={{ marginLeft: 8 }}
-                  loading={installingCv} onClick={installCv}>
-                  一键安装
-                </Button>
-              </div>
-            )}
-            {renderEngineChips()}
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>修补半径</span><b>{nowmRadius}px</b></div>
-              <Slider min={2} max={20} value={nowmRadius} onChange={(v) => setNowmRadius(Number(v))} />
-            </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">
-                <span>已框选区域</span><b>{nowmAreas.length} 个</b>
-              </div>
-              <div className="img-tools-chip-row">
-                <button type="button" className="img-tools-chip" disabled={!nowmAreas.length}
-                  onClick={() => setNowmAreas((prev) => prev.slice(0, -1))}>
-                  <UndoOutlined /> 撤销上一个
-                </button>
-                <button type="button" className="img-tools-chip" disabled={!nowmAreas.length}
-                  onClick={() => setNowmAreas([])}>
-                  <ClearOutlined /> 全部清除
-                </button>
-              </div>
-            </div>
-          </>
-        );
-      case 'cutout':
-        return (
-          <>
-            <h4>人像抠图</h4>
-            <div className="img-tools-hint">
-              自动识别画面中的人物（<b>蓝色区域</b>），背景透明输出 PNG。
-              AI 漏掉的部分用<b>画笔涂绿</b>追加；多涂了用「撤销 / 清除」重来。
-              批量处理时逐张检测人物，笔画套用到所有同尺寸图片。
-            </div>
-            {cutoutAlphaState === 'loading' && (
-              <div className="img-tools-hint">正在识别画面中的人物…</div>
-            )}
-            {cutoutAlphaState === 'fail' && (
-              <div className="img-tools-hint">
-                自动识别失败（人物不明显或模型未就绪），可直接用画笔涂抹要保留的区域。
-              </div>
-            )}
-            {renderBrushControls({ eraser: false })}
-          </>
-        );
-      case 'object':
-        return (
-          <>
-            <h4>物体消除</h4>
-            <div className="img-tools-hint">
-              涂抹要消除的内容——<b>路人、杂物、电线、铁丝网、反光块、贴纸</b>——AI 重建背后的背景。
-              批量处理时掩膜会套用到<b>所有同尺寸图片</b>的相同位置。
-            </div>
-            {renderEngineChips()}
-            {renderBrushControls()}
-          </>
-        );
-      case 'restore':
-        return (
-          <>
-            <h4>旧照修复</h4>
-            <div className="img-tools-hint">
-              <b>无需涂抹</b>：自动检测照片上的划痕、折痕、污渍、霉点并 AI 重建，
-              再对整张照片做 AI 去噪清晰化。批量处理时每张图各自检测损伤。
-            </div>
-            {renderEngineChips()}
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">
-                <span>损伤灵敏度</span><b>{restoreSens}</b>
-              </div>
-              <Slider min={12} max={50} value={restoreSens}
-                onChange={(v) => setRestoreSens(Number(v))} />
-              <div className="img-tools-hint">
-                越高抓得越多（可能误修纹理），越低只修明显划痕；修过头就调低。
-              </div>
-            </div>
-          </>
-        );
-      case 'transform':
-        return (
-          <>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">裁剪比例</div>
-              <div className="img-tools-ratio-row">
-                {CROP_RATIOS.map((r) => (
-                  <button
-                    key={r.key}
-                    type="button"
-                    className={`img-tools-chip${cropRatio === r.key ? ' on' : ''}`}
-                    onClick={() => setRatio(r.key)}
-                  >
-                    {r.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">
-                <span>区域（原图像素）</span>
-                <b>{Math.round(crop.w)}×{Math.round(crop.h)}</b>
-              </div>
-              <div className="img-tools-hint">
-                x={Math.round(crop.x)} y={Math.round(crop.y)}
-                {imgNat.w ? ` · 源 ${imgNat.w}×${imgNat.h}` : ''} · 在预览上拖拽调整
-              </div>
-            </div>
-            <Space.Compact style={{ width: '100%' }}>
-              <Button size="small" style={{ width: '33%' }} icon={<RotateLeftOutlined />} onClick={() => nudgeRotate(-90)}>左转</Button>
-              <Button size="small" style={{ width: '33%' }} icon={<RotateRightOutlined />} onClick={() => nudgeRotate(90)}>右转</Button>
-              <Button
-                size="small"
-                style={{ width: '34%' }}
-                onClick={() => { setRotate(0); setFlip(null); resetCrop(); }}
-              >
-                复位
-              </Button>
-            </Space.Compact>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>角度</span><b>{rotate}°</b></div>
-              <Slider min={0} max={359} value={rotate} onChange={setRotate} />
-            </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label">翻转</div>
-              <div className="img-tools-chip-row">
-                {[
-                  { v: 'horizontal', l: '水平' },
-                  { v: 'vertical', l: '垂直' },
-                  { v: 'both', l: '双向' },
-                ].map((o) => (
-                  <button
-                    key={o.v}
-                    type="button"
-                    className={`img-tools-chip${flip === o.v ? ' on' : ''}`}
-                    onClick={() => setFlip((cur) => (cur === o.v ? null : o.v))}
-                  >
-                    {o.l}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="img-tools-hint">
-              裁剪/旋转/翻转（不改缩放）· 与「修改尺寸」分工不同 · Enter 处理
-            </div>
-          </>
-        );
-      case 'rounded':
-        return (
-          <>
-            <h4>添加圆角</h4>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>圆角半径</span><b>{radius}px</b></div>
-              <Slider min={0} max={80} value={radius} onChange={setRadius} />
-              <div className="img-tools-hint">输出 PNG/WebP 保留透明角</div>
-            </div>
-          </>
-        );
-      case 'pad':
-        return (
-          <>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>上边距</span><b>{padT}px</b></div>
-              <Slider min={0} max={400} step={4} value={padT} onChange={(v) => setPadT(v ?? 0)} />
-            </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>下边距</span><b>{padB}px</b></div>
-              <Slider min={0} max={400} step={4} value={padB} onChange={(v) => setPadB(v ?? 0)} />
-            </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>左边距</span><b>{padL}px</b></div>
-              <Slider min={0} max={400} step={4} value={padL} onChange={(v) => setPadL(v ?? 0)} />
-            </div>
-            <div className="img-tools-field">
-              <div className="img-tools-field-label"><span>右边距</span><b>{padR}px</b></div>
-              <Slider min={0} max={400} step={4} value={padR} onChange={(v) => setPadR(v ?? 0)} />
-            </div>
-            <ColorField label="背景色" value={padBg} onChange={setPadBg} />
-            <div className="img-tools-hint">
-              原图不缩放 · 输出 {imgNat.w ? imgNat.w + padL + padR : '?'}×{imgNat.h ? imgNat.h + padT + padB : '?'}px · 四边直接补外边距
-            </div>
-          </>
-        );
-      case 'merge_image':
-      case 'merge_pdf':
-      case 'merge_gif':
-        return (
-          <>
-            <h4>{toolMeta?.label}</h4>
-            {tool === 'merge_image' && (
-              <>
-                <div className="img-tools-chip-row">
-                  <button
-                    type="button"
-                    className={`img-tools-chip${mergeDir === 'vertical' ? ' on' : ''}`}
-                    onClick={() => setMergeDir('vertical')}
-                  >
-                    纵向
-                  </button>
-                  <button
-                    type="button"
-                    className={`img-tools-chip${mergeDir === 'horizontal' ? ' on' : ''}`}
-                    onClick={() => setMergeDir('horizontal')}
-                  >
-                    横向
-                  </button>
-                </div>
-                <div className="img-tools-field">
-                  <div className="img-tools-field-label"><span>间距</span><b>{mergeGap}px</b></div>
-                  <Slider min={0} max={40} value={mergeGap} onChange={setMergeGap} />
-                </div>
-                <ColorField label="背景色" value={mergeBg} onChange={setMergeBg} />
-              </>
-            )}
-            {tool === 'merge_gif' && (
-              <div className="img-tools-field">
-                <div className="img-tools-field-label"><span>帧间隔</span><b>{mergeDelay}ms</b></div>
-                <Slider min={40} max={1000} step={10} value={mergeDelay} onChange={setMergeDelay} />
-              </div>
-            )}
-            <div className="img-tools-hint">按列表顺序合并为 1 个输出；等比对齐到公共边（横拼等高、竖拼等宽）。</div>
-          </>
-        );
-      default:
-        return null;
-    }
+  const paramsProps = {
+    tool,
+    toolMeta,
+    quality, setQuality,
+    format, setFormat,
+    stripExif, setStripExif,
+    resizeMode, setResizeMode,
+    resizeValue, setResizeValue,
+    noUpscale, setNoUpscale,
+    imgNat,
+    wmText, setWmText,
+    wmImage, setWmImage,
+    wmScale, setWmScale,
+    wmImgNat,
+    wmOpacity, setWmOpacity,
+    wmFontSize, setWMFontSizeSafe,
+    onWmFile,
+    cvReady, installingCv, installCv,
+    cvLama, cvShiftmap, nowmAlgo, setNowmAlgo,
+    nowmRadius, setNowmRadius,
+    nowmAreas, setNowmAreas,
+    cutoutAlphaState,
+    eraseSize, setEraseSize,
+    eraseStrokes, setEraseStrokes,
+    eraseErase, setEraseErase,
+    restoreSens, setRestoreSens,
+    restoreMode, setRestoreMode,
+    restoreFace, setRestoreFace,
+    colorizeOn: cvColorize,
+    enhanceOn: cvEnhance,
+    faceOn: cvFace,
+    cropRatio, setRatio,
+    crop,
+    rotate, setRotate,
+    flip, setFlip,
+    nudgeRotate, resetCrop,
+    radius, setRadius,
+    padT, setPadT, padB, setPadB,
+    padL, setPadL, padR, setPadR,
+    padBg, setPadBg,
+    mergeDir, setMergeDir,
+    mergeGap, setMergeGap,
+    mergeBg, setMergeBg,
+    mergeDelay, setMergeDelay,
   };
 
   return (
     <div className="img-tools-screen">
-      {busy && (
-        <div className="img-busy-overlay" role="status" aria-live="polite">
-          <div className="img-busy-card">
-            <div className="img-busy-ring" aria-hidden="true">
-              <i /><i /><i />
-            </div>
-            <div className="img-busy-label">{busyLabel}</div>
-            <div className="img-busy-sub">
-              {busyLabel.startsWith('保存') || busyLabel === '已保存'
-                ? '正在写入目标目录…'
-                : busyLabel === '处理完成'
-                  ? '已完成'
-                  : busyLabel === '失败'
-                    ? '处理失败'
-                    : '正在处理图片，请稍候…'}
-            </div>
-            <div className="img-busy-bar"><span /></div>
-          </div>
-        </div>
-      )}
+      <BusyOverlay busy={busy} busyLabel={busyLabel} />
       <div className="img-tools-main">
         {/* 全屏预览 */}
         <section
@@ -2112,21 +1420,23 @@ export default function ImagesPage() {
                     );
                   })()
                 ) : compareActive && aiCompareInfo ? (
-                  <div className="img-ai-compare-wrap">
-                    <input type="range" min={0} max={100} value={aiComparePos}
-                      onChange={(e) => setAiComparePos(Number(e.target.value))} />
-                    <div className="img-ai-compare"
+                  <div className="img-ai-compare-shell">
+                    <ImageCompare
+                      leftUrl={aiCompareInfo.originalUrl}
+                      rightUrl={active.url}
+                      pos={aiComparePos}
+                      onPosChange={setAiComparePos}
+                      leftAlt="原图"
+                      rightAlt="处理结果"
                       style={{
                         width: singleFit.w ? `${singleFit.w}px` : undefined,
                         height: singleFit.h ? `${singleFit.h}px` : undefined,
                         maxWidth: '100%', maxHeight: '100%',
-                      }}>
-                      <img src={active.url} alt="处理结果" draggable={false} />
-                      <img src={aiCompareInfo.originalUrl} alt="原图" draggable={false}
-                        style={{
-                          clipPath: `inset(0 ${100 - aiComparePos}% 0 0)`,
-                        }} />
-                      <div className="img-ai-divider" style={{ left: `${aiComparePos}%` }} />
+                      }}
+                    />
+                    <div className="img-compare-chip" role="toolbar">
+                      <button type="button" className="on">对比</button>
+                      <button type="button" onClick={() => setCompareOn(false)}>看结果</button>
                     </div>
                   </div>
                 ) : (
@@ -2142,14 +1452,11 @@ export default function ImagesPage() {
                     <div
                       ref={layerRef}
                       className="img-tools-transform-layer"
-                      style={{
-                        ...(tool === 'transform' ? previewStyle : {}),
-                        width: singleFit.w ? `${singleFit.w}px` : undefined,
-                        height: singleFit.h ? `${singleFit.h}px` : undefined,
-                      }}
                       onMouseDown={tool === 'transform' ? beginDrag('new')
                         : tool === 'nowm' ? beginNowmDrag : undefined}
-                      style={{ position: 'relative', cursor: tool === 'nowm' ? 'crosshair' : undefined,
+                      style={{
+                        position: 'relative',
+                        cursor: tool === 'nowm' ? 'crosshair' : undefined,
                         ...(tool === 'transform' ? previewStyle : {}),
                         width: singleFit.w ? `${singleFit.w}px` : undefined,
                         height: singleFit.h ? `${singleFit.h}px` : undefined,
@@ -2197,13 +1504,13 @@ export default function ImagesPage() {
                           <>
                             {tool === 'cutout' && cutoutAlpha && (
                               <img
+                                className="img-mask-overlay"
                                 src={cutoutAlpha}
                                 alt=""
                                 draggable={false}
                                 style={{
                                   position: 'absolute', left: 0, top: 0,
                                   width: `${singleFit.w}px`, height: `${singleFit.h}px`,
-                                  pointerEvents: 'none',
                                 }}
                               />
                             )}
@@ -2287,43 +1594,63 @@ export default function ImagesPage() {
                     </div>
                   </div>
                 )}
-                <div className="img-tools-float" role="toolbar" aria-label="预览快捷操作">
-                  <button type="button" title="左转 90°" onClick={() => nudgeRotate(-90)}>
-                    <RotateLeftOutlined />
-                  </button>
-                  <button type="button" title="右转 90°" onClick={() => nudgeRotate(90)}>
-                    <RotateRightOutlined />
-                  </button>
-                  <button
-                    type="button"
-                    title="水平翻转"
-                    className={tool === 'transform' && flip === 'horizontal' ? 'on' : ''}
-                    onClick={() => quickFlip('horizontal')}
-                  >
-                    <SwapOutlined />
-                  </button>
-                  <button
-                    type="button"
-                    title="变换"
-                    className={tool === 'transform' ? 'on' : ''}
-                    onClick={() => setTool('transform')}
-                  >
-                    <ScissorOutlined />
-                  </button>
-                  <button type="button" title="开始处理 (Enter)" onClick={runCurrent}>
-                    <PlayCircleOutlined />
-                  </button>
-                </div>
               </>
             )}
-            {renderMetaBar()}
+            <MetaBar active={active} imgNat={imgNat} rotate={rotate} />
           </div>
 
           <div className="img-tools-thumbs">
-            <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => inputRef.current?.click()}>
-              添加
-            </Button>
-            {items.map((it) => (
+            <div className="img-quick-acts" role="toolbar" aria-label="快捷操作">
+                    <button
+                      type="button"
+                      title="撤销 (Ctrl+Z)"
+                      disabled={!canUndoHist && !(isBrushTool ? eraseStrokes.length : nowmAreas.length)}
+                      onClick={undoLast}
+                    >
+                      <UndoOutlined />
+                    </button>
+                    <button
+                      type="button"
+                      title="重做 (Ctrl+Shift+Z)"
+                      disabled={!canRedoHist}
+                      onClick={redoHistory}
+                    >
+                      <RedoOutlined />
+                    </button>
+                    {(isBrushTool || tool === 'nowm') && (
+                      <button
+                        type="button"
+                        title={isBrushTool ? '清除全部笔画' : '清除全部框选'}
+                        disabled={!(isBrushTool ? eraseStrokes.length : nowmAreas.length)}
+                        onClick={() => {
+                          if (isBrushTool) setEraseStrokes([]);
+                          else setNowmAreas([]);
+                          queueMicrotask(() => commitHistory({
+                            ...stateRef.current,
+                            eraseStrokes: isBrushTool ? [] : stateRef.current.eraseStrokes,
+                            nowmAreas: isBrushTool ? stateRef.current.nowmAreas : [],
+                          }));
+                        }}
+                      >
+                        <ClearOutlined />
+                      </button>
+                    )}
+                    {aiCompareMap.length > 0 && (
+                      <button
+                        type="button"
+                        className={`wide${compareOn ? ' on' : ''}`}
+                        title="对比原图"
+                        onClick={() => setCompareOn((v) => !v)}
+                      >
+                        {compareOn ? '看结果' : '对比'}
+                      </button>
+                    )}
+                    <span className="sep" />
+                    <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => inputRef.current?.click()}>
+                      添加
+                    </Button>
+                  </div>
+                  {items.map((it) => (
               <button
                 key={it.key}
                 type="button"
@@ -2385,14 +1712,20 @@ export default function ImagesPage() {
             {TOOL_GROUPS.map((g) => (
               <React.Fragment key={g.title}>
                 {g.title === '合并' && <span className="tool-sep" />}
-                <div className="tool-group-label">{g.title}</div>
+                <div
+                  className={`tool-group-label${g.title === 'AI 增强' ? ' g-ai' : ''}`}
+                >
+                  {g.title}
+                </div>
                 {g.items.map((tb) => (
                   <button
                     key={tb.key}
                     type="button"
                     role="tab"
                     aria-selected={tool === tb.key}
-                    className={`img-tool-tab${tool === tb.key ? ' active' : ''}`}
+                    className={`img-tool-tab${tool === tb.key ? ' active' : ''}${
+                      g.title === 'AI 增强' ? ' group-ai' : ''
+                    }`}
                     onClick={() => setTool(tb.key)}
                     title={tb.label}
                   >
@@ -2405,34 +1738,55 @@ export default function ImagesPage() {
           </div>
           <div className="img-tools-dock-head">
             <span className="dock-tool">{toolMeta?.label}</span>
-            {activePreset.length > 0 && renderPresets()}
+            {activePreset.length > 0 && (
+              <PresetsBar activePreset={activePreset} applyPreset={applyPreset} />
+            )}
             <div className="spacer" />
-            {lastResult && (
-              <span className="dock-done">
-                完成 {lastResult.count}
-                {lastResult.failed ? ` · 失败 ${lastResult.failed}` : ''}
-                {lastResult.saved === false && (
+            <span className="dock-status">
+              {lastResult
+                ? (
                   <>
-                    <span className="dock-unsaved">未保存</span>
-                    <Button size="small" type="primary" loading={savingResults}
-                      onClick={saveAiResults}>保存</Button>
+                    完成 <b>{lastResult.count}</b>
+                    {lastResult.failed ? <em className="fail"> · 失败 {lastResult.failed}</em> : null}
+                    {lastResult.saved === false && <em className="unsaved">未保存</em>}
+                    {lastResult.saved === true && <em className="saved">已保存</em>}
+                  </>
+                )
+                : (
+                  <>
+                    {okCount > 0 && <span className="ok">{okCount} 成功</span>}
+                    {failCount > 0 && <span className="fail">{failCount} 失败</span>}
+                    {!okCount && !failCount && <span className="muted">{items.length} 张待处理</span>}
                   </>
                 )}
-                {aiCompareMap.length > 0 && (
-                  <Button size="small" onClick={() => setCompareOn((v) => !v)}>
-                    {compareOn ? '关闭对比' : '对比原图'}
-                  </Button>
-                )}
-                <Button size="small" type="link" onClick={resetStatuses}>继续</Button>
-              </span>
-            )}
-            <span className="dock-status">
-              {okCount > 0 && <Text type="success">{okCount} 成功 </Text>}
-              {failCount > 0 && <Text type="danger">{failCount} 失败</Text>}
-              {!okCount && !failCount && <Text type="secondary">{items.length} 张待处理</Text>}
             </span>
           </div>
-          <div className="img-tools-dock-body">{renderParams()}</div>
+          {lastResult && (
+            <div className="img-result-bar">
+              <span className="sum">
+                处理完成
+              </span>
+              <div className="acts">
+                {lastResult.saved === false && (
+                  <Button size="small" type="primary" loading={savingResults}
+                    onClick={saveAiResults}>
+                    保存
+                  </Button>
+                )}
+                {aiCompareMap.length > 0 && (
+                  <Button size="small" type={compareOn ? 'default' : 'primary'}
+                    ghost={!compareOn}
+                    onClick={() => setCompareOn((v) => !v)}>
+                    {compareOn ? '看结果' : '对比原图'}
+                  </Button>
+                )}
+                <Button size="small" type="link" onClick={resetStatuses}>
+                  继续
+                </Button>
+              </div>
+            </div>
+          )}
+          <div className="img-tools-dock-body"><ParamsPanel {...paramsProps} /></div>
           <div className="img-tools-dock-foot">
             <div className="img-tools-folder">
               <Input

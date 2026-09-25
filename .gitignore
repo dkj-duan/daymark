@@ -16,4 +16,8 @@ frontend/vite.log
 .zcodeignore
 
 # AI 修补模型（208MB，超 Gitee 单文件限制，不入库；打包前放 models/ 即可）
-models/
+# AI 模型权重体积大（超 Gitee 单文件限制），不入库；打包前放 models/*.onnx 即可。
+# 协议/清单必须入库，保证再分发合规。
+models/*.onnx
+models/*.onnx.partial
+models/*.SOURCE.txt

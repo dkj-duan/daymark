@@ -1,0 +1,8 @@
+{
+  "url": "https://hf-mirror.com/Diogo122333/ddcolor-512-fp16/resolve/main/ddcolor-512-fp16.onnx",
+  "sha256": "1c90dd0a2f18a3ac3926373eeb8679e830b7fe2fe8aa41bfc4d59f95515459ec",
+  "size": 456540318,
+  "source": "https://github.com/piddnad/DDColor",
+  "license": "Apache-2.0",
+  "notes": "DDColor 512 ONNX（社区导出）。models/colorize.onnx 随安装包分发；缺失时应用内也可按此清单下载。"
+}

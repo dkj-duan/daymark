@@ -53,20 +53,30 @@ VSVersionInfo(
   ]
 )""")
 
-# 去水印 AI 模型（lama_fp32.onnx，约 208MB）：存在才打进安装包——
+# 去水印/旧照修复/抠图 AI 模型（models/*.onnx）与协议文件：存在才打进安装包——
 # 模型不入 git（超 Gitee 单文件限制），发布前放 <repo>/models/ 即可。
-# 缺失时打包照常成功，应用内去水印自动回退 shiftmap 并提示。
+# 缺失时打包照常成功，对应 AI 能力自动降级并提示。
+# *.LICENSE / NOTICE.md 必须随包，满足第三方开源模型再分发署名要求。
 _datas = [
     (os.path.join(ROOT, "vigil", "static"), "vigil/static"),
     (os.path.join(ROOT, "assets", "daymark-icon.png"), "assets"),
     (os.path.join(ROOT, "assets", "vigil.ico"), "assets"),
 ]
-for _model in ("lama_fp32.onnx", "realesrgan_x4.onnx", "u2net_human_seg.onnx"):
+for _model in ("lama_fp32.onnx", "realesrgan_x4.onnx", "u2net_human_seg.onnx",
+               "colorize.onnx", "gfpgan_v1.4.onnx", "yunet_face.onnx"):
     _mp = os.path.join(ROOT, "models", _model)
     if os.path.isfile(_mp):
         _datas.append((_mp, "."))
+    elif _model == "colorize.onnx":
+        print(f"[spec] 提示：models/{_model} 不存在，安装包不含上色能力")
     else:
         print(f"[spec] 警告：models/{_model} 不存在，安装包将不含对应 AI 能力")
+# 第三方协议与说明（与权重同级分发，法律上必须带上）
+_models_dir = os.path.join(ROOT, "models")
+if os.path.isdir(_models_dir):
+    for _name in os.listdir(_models_dir):
+        if _name.endswith(".LICENSE") or _name in ("NOTICE.md", "LICENSE"):
+            _datas.append((os.path.join(_models_dir, _name), "."))
 
 a = Analysis(
     [os.path.join(ROOT, "desktop.py")],

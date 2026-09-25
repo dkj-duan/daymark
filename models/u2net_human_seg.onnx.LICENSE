@@ -1,0 +1,23 @@
+Apache License 2.0
+
+Copyright 2020 Xuebin Qin (U^2-Net)
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+---
+
+模型文件：u2net_human_seg.onnx
+来源仓库：https://github.com/xuebinqin/U-2-Net
+本产品用途：人像抠图主体分割。
+再分发：可随本开源软件一并分发，须保留本声明与 Apache-2.0 全文。
+完整协议文本见 Apache License 2.0（https://www.apache.org/licenses/LICENSE-2.0）。

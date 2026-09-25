@@ -1160,7 +1160,11 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
     """AI 消除/旧照修复共用的处理入口。
 
     - options.auto=true（旧照修复）：不接收选区，逐张自动检测损伤
-      （划痕/折痕/污渍/霉点）生成掩膜并重建，灵敏度取 options.sensitivity；
+      （划痕/折痕/污渍/霉点）生成掩膜并重建；随后按 options.mode 走增强：
+        light    修补 + 清晰化（保持原色调）
+        standard 修补 + 上色 + 清晰化（默认；灰度/棕调图才会真正上色）
+        color    强制上色 + 清晰化（跳过损伤检测，适合已干净的黑白照）
+      灵敏度 options.sensitivity，锐化 options.sharpen（无 ESRGAN 时用）。
     - 默认（去水印/物体消除）：首图上取的选区套用到全部图——相同坐标仅对
       同尺寸图有意义，尺寸不同的图明确失败（提示单独处理），不做静默错位修补。"""
     require_opencv()
@@ -1171,6 +1175,11 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
         algo = str((options or {}).get("algo") or "lama").lower()
         if algo not in INPAINT_ALGOS:
             raise ImageToolsError(400, f"未知修补算法：{algo}")
+        mode = str((options or {}).get("mode") or "standard").lower()
+        if mode not in ("light", "standard", "color"):
+            raise ImageToolsError(400, f"未知修复模式：{mode}")
+        do_repair = mode != "color"
+        do_color = mode in ("standard", "color")
         try:
             sensitivity = int((options or {}).get("sensitivity") or 28)
         except (TypeError, ValueError):
@@ -1182,24 +1191,66 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
             sharpen = 80
         sharpen = max(0, min(150, sharpen))
         from . import restorer
+        from . import colorizer
+        from . import face_restorer
         restorer_enhance = (restorer.enhance if restorer.available() else None)
-        if not restorer_enhance:
-            pass  # 无 ESRGAN：保留 UnsharpMask 锐化回退
+        colorize_fn = (colorizer.colorize if do_color else None)
+        # 人脸修复：standard / color 默认开启；light 不开（保持原色调可关）
+        do_face = bool((options or {}).get("face", mode != "light"))
+        face_fn = (face_restorer.enhance_faces
+                   if (do_face and face_restorer.available()) else None)
         outputs, failed = [], []
         for i, (name, data) in enumerate(files):
             try:
                 arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
-                mask = restore_damage_mask(arr, sensitivity)
-                frac = float((mask > 0).mean())
-                if frac <= 0.0005 and sharpen <= 0:
-                    raise ImageToolsError(
-                        400, "未检测到明显的划痕或污渍，这张照片不需要修复")
-                # 两段式：LaMa 修损伤 → Real-ESRGAN 去噪清晰化（缺模型回退锐化）
-                _out_name, out_data = remove_watermark_one(
-                    arr, mask, algo, 4, sharpen=sharpen,
-                    enhance=restorer_enhance)
+                if do_repair:
+                    mask = restore_damage_mask(arr, sensitivity)
+                    frac = float((mask > 0).mean())
+                    # 无事可做：没损伤、不锐化、且不需要/不能上色时明确报错
+                    if frac <= 0.0005 and sharpen <= 0 and mode != "color":
+                        need_color = False
+                        if colorize_fn:
+                            try:
+                                from . import colorizer as _cz
+                                need_color = bool(_cz._is_grayish(arr))
+                            except Exception:
+                                need_color = False
+                        if not need_color:
+                            raise ImageToolsError(
+                                400, "未检测到明显的划痕或污渍，这张照片不需要修复")
+                    # 修补：LaMa 修损伤（无选区时跳过修补只做后续增强）
+                    if frac > 0.0005:
+                        _out_name, repaired = remove_watermark_one(
+                            arr, mask, algo, 4, sharpen=0, enhance=None)
+                        arr = np.array(Image.open(
+                            io.BytesIO(repaired)).convert("RGB"))
+                # 上色：灰度/棕调注入色度（ONNX 或启发式；彩色图自动跳过）
+                if colorize_fn:
+                    arr = colorize_fn(arr)
+                # 清晰化：Real-ESRGAN 去噪细节重建；缺模型时锐化回退
                 stem = os.path.splitext(os.path.basename(name))[0]
-                outputs.append((f"{stem}-restored.png", out_data))
+                if restorer_enhance:
+                    out_arr = restorer_enhance(arr)
+                else:
+                    from PIL import ImageFilter
+                    im = Image.fromarray(arr)
+                    if sharpen > 0:
+                        im = im.filter(ImageFilter.UnsharpMask(
+                            radius=2, percent=int(sharpen), threshold=3))
+                    out_arr = np.array(im)
+                # 人脸修复：放在超分之后，避免再次被全图增强糊掉
+                if face_fn:
+                    try:
+                        out_arr = face_fn(out_arr)
+                    except Exception:
+                        pass  # 人脸失败不拖垮整张修复
+                im = Image.fromarray(out_arr)
+                buf = io.BytesIO()
+                im.save(buf, "PNG")
+                out_data = buf.getvalue()
+                suffix = {"light": "restore", "standard": "restored",
+                          "color": "colorized"}[mode]
+                outputs.append((f"{stem}-{suffix}.png", out_data))
             except ImageToolsError as e:
                 if e.status == 400 and i == 0:
                     raise

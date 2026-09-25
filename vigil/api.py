@@ -10,7 +10,6 @@ import re
 
 from .api_common import (
     ApiError,
-    ApiError,
     MONITOR_TYPES,
     HTTP_METHODS,
     RANGES,
@@ -95,6 +94,9 @@ class Api(
             ("POST", re.compile(r"^/api/images/cutout-preview$"), self.images_cutout_preview),
             ("GET", re.compile(r"^/api/images/cv$"), self.images_cv_status),
             ("POST", re.compile(r"^/api/images/cv/install$"), self.images_cv_install),
+            ("GET", re.compile(r"^/api/images/colorize/manifest$"), self.images_colorize_manifest),
+            ("POST", re.compile(r"^/api/images/colorize/download$"), self.images_colorize_download),
+            ("GET", re.compile(r"^/api/images/colorize/progress$"), self.images_colorize_progress),
             ("GET", re.compile(r"^/api/videos/ffmpeg$"), self.videos_ffmpeg),
             ("POST", re.compile(r"^/api/videos/ffmpeg$"), self.videos_ffmpeg_set_path),
             ("POST", re.compile(r"^/api/videos/ffmpeg/install$"), self.videos_ffmpeg_install),

@@ -8,6 +8,7 @@ dayjs.locale('zh-cn');
 import 'antd/dist/reset.css';
 import './styles/index.css';
 import App from './App.jsx';
+import ErrorBoundary from './ErrorBoundary.jsx';
 import { applyTheme, getStoredTheme } from './util.js';
 
 /* 致命错误兜底：React 挂载失败时把错误显示出来而不是白屏 */
@@ -57,7 +58,9 @@ function Root() {
       }}
     >
       <AntApp>
-        <App themeMode={mode} onToggleTheme={toggle} />
+        <ErrorBoundary>
+          <App themeMode={mode} onToggleTheme={toggle} />
+        </ErrorBoundary>
       </AntApp>
     </ConfigProvider>
   );

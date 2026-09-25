@@ -1,0 +1,25 @@
+Apache License 2.0
+
+Copyright 2021 Tencent ARC Lab (GFPGAN)
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+---
+
+模型文件：gfpgan_v1.4.onnx
+来源仓库：https://github.com/TencentARC/GFPGAN
+ONNX 权重：Hugging Face Meeperomi/GFPGANv1.4-onnx（社区导出）
+sha256：cd7311b8d9e13cdb1e208b12363182da58c7bf45e26d1aa67bbeac4751aae92e
+
+本产品用途：旧照修复的人脸细节增强（生成式结果）。
+再分发：开源免费软件可分发，须保留本声明与 Apache-2.0 全文。

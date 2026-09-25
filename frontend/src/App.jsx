@@ -28,6 +28,7 @@ import AboutPage from './pages/AboutPage.jsx';
 import ComparePage from './pages/ComparePage.jsx';
 import ToolboxPage from './pages/ToolboxPage.jsx';
 import Login from './Login.jsx';
+import ErrorBoundary from './ErrorBoundary.jsx';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
 
 const PAGES = {
@@ -721,6 +722,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
         />
         <div className="app-content">
           <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
+            <ErrorBoundary key={page}>
             {TOOLBOX_TOOLS.includes(page) && route.from === 'toolbox' && (
               <div className="tb-backbar">
                 <Button size="small" icon={<ArrowLeftOutlined />}
@@ -765,6 +767,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
               />
             )}
             {page === 'about' && <AboutPage version={appVersion} />}
+            </ErrorBoundary>
           </div>
         </div>
         <footer className="app-footer">

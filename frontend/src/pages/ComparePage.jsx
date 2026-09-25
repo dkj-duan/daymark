@@ -5,7 +5,9 @@ import {
   ArrowLeftOutlined, FolderOpenOutlined, ClearOutlined, DiffOutlined, InboxOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import ImageCompare from '../ImageCompare.jsx';
 import '../styles/compare.css';
+import '../styles/images.css';
 
 const fileUrl = (p) => `/api/videos/file?path=${encodeURIComponent(p)}`;
 const baseName = (p) => String(p || '').split(/[\\/]/).pop();
@@ -370,7 +372,7 @@ function PdfResult({ result, onBack }) {
 
 /* ---------- 图片对比 ---------- */
 function ImageResult({ result, onBack }) {
-  const [view, setView] = useState('side');
+  const [view, setView] = useState('blend');
   const [blend, setBlend] = useState(50);
   const [fade, setFade] = useState(50);
   const canDiff = result.same_size && result.diff_url;
@@ -378,6 +380,18 @@ function ImageResult({ result, onBack }) {
     ['blend', '滑动对比'], ['fade', '淡化对比'],
     ['side', '左右对比'], ['diff', '差异高亮'],
   ];
+
+  /* 淡化对比：在图上左右拖动调整 A 图不透明度（替代滑条） */
+  const fadeBoxRef = useRef(null);
+  const fadeDrag = useRef(false);
+  const setFadeFromX = (clientX) => {
+    const el = fadeBoxRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (!r.width) return;
+    const p = ((clientX - r.left) / r.width) * 100;
+    setFade(Math.min(100, Math.max(0, Math.round(p * 10) / 10)));
+  };
 
   return (
     <section className="cmp-result">
@@ -411,26 +425,36 @@ function ImageResult({ result, onBack }) {
           <div className="cmp-img-one"><img src={result.diff_url} alt="差异热区" /></div>
         )}
         {view === 'blend' && canDiff && (
-          <div className="cmp-blend">
-            <div className="cmp-blend-view">
-              <img src={fileUrl(result.right.path)} alt="B" />
-              <img src={fileUrl(result.left.path)} alt="A"
-                style={{ clipPath: `inset(0 ${100 - blend}% 0 0)` }} />
-              <div className="cmp-blend-line" style={{ left: `${blend}%` }} />
-            </div>
-            <input type="range" min={0} max={100} value={blend}
-              onChange={(e) => setBlend(Number(e.target.value))} />
-          </div>
+          <ImageCompare
+            leftUrl={fileUrl(result.left.path)}
+            rightUrl={fileUrl(result.right.path)}
+            pos={blend}
+            onPosChange={setBlend}
+            leftAlt="A"
+            rightAlt="B"
+            style={{ width: '100%' }}
+          />
         )}
         {view === 'fade' && canDiff && (
-          <div className="cmp-blend">
-            <div className="cmp-blend-view">
-              <img src={fileUrl(result.right.path)} alt="B" />
-              <img src={fileUrl(result.left.path)} alt="A" style={{ opacity: fade / 100 }} />
-            </div>
-            <input type="range" min={0} max={100} value={fade}
-              onChange={(e) => setFade(Number(e.target.value))} />
-            <div className="cmp-hint">拖动滑块调整 A 图（原图）叠加不透明度。</div>
+          <div
+            ref={fadeBoxRef}
+            className="cmp-blend-view cmp-fade-drag"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              fadeDrag.current = true;
+              try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+              setFadeFromX(e.clientX);
+            }}
+            onPointerMove={(e) => { if (fadeDrag.current) setFadeFromX(e.clientX); }}
+            onPointerUp={(e) => {
+              fadeDrag.current = false;
+              try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+            }}
+            onPointerCancel={() => { fadeDrag.current = false; }}
+          >
+            <img src={fileUrl(result.right.path)} alt="B" />
+            <img src={fileUrl(result.left.path)} alt="A" style={{ opacity: fade / 100 }} />
+            <div className="cmp-fade-bar" style={{ width: `${fade}%` }} />
           </div>
         )}
       </div>

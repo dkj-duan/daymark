@@ -235,25 +235,44 @@ class RemoveWatermarkTest(unittest.TestCase):
 
     def test_restore_no_damage_sharpen_only(self):
         """干净图片（纯平滑渐变，无任何损伤）：开锐化 → 输出锐化结果；
-        锐化为 0 时才报"未检测到损伤"。锐化效果用带边缘的图验证。"""
+        light 模式锐化为 0 时才报"未检测到损伤"。锐化效果用带边缘的图验证。"""
         # A. 无损伤 + 锐化 80：成功，且方块边缘更"硬"（用带边缘的图）
         img = _gradient(300, 400)
         img[120:180, 150:250] = (40, 40, 40)   # 深色方块：提供真实边缘
         outputs, failed = it.process_watermark_remove(
             [("clean.png", _png_bytes(img))],
-            {"algo": "lama", "auto": True, "sensitivity": 28, "sharpen": 80})
+            {"algo": "lama", "auto": True, "sensitivity": 28, "sharpen": 80,
+             "mode": "light"})
         self.assertEqual(failed, [])
         out = np.array(Image.open(io.BytesIO(outputs[0][1])).convert("RGB"))
         grad_out = abs(float(out[150, 148].mean()) - float(out[150, 152].mean()))
         grad_in = abs(float(img[150, 148].mean()) - float(img[150, 152].mean()))
         self.assertGreater(grad_out, grad_in, "锐化未生效")
 
-        # B. 无损伤 + 锐化 0 → 明确报"未检测到损伤"
+        # B. light + 无损伤 + 锐化 0 → 明确报"未检测到损伤"
         with self.assertRaises(it.ImageToolsError) as ctx:
             it.process_watermark_remove(
                 [("clean.png", _png_bytes(_gradient(300, 400)))],
-                {"algo": "lama", "auto": True, "sensitivity": 28, "sharpen": 0})
+                {"algo": "lama", "auto": True, "sensitivity": 28, "sharpen": 0,
+                 "mode": "light"})
         self.assertIn("未检测到", ctx.exception.message)
+
+    def test_restore_mode_color_on_gray(self):
+        """standard/color 模式：干净灰图不报错，且色度被抬升（上色生效）。"""
+        h, w = 120, 160
+        img = np.zeros((h, w, 3), np.uint8)
+        for y in range(h):
+            img[y, :] = (80 + y, 80 + y, 80 + y)  # 真灰度
+        for mode in ("standard", "color"):
+            outputs, failed = it.process_watermark_remove(
+                [("g.png", _png_bytes(img))],
+                {"algo": "lama", "auto": True, "sensitivity": 28, "sharpen": 0,
+                 "mode": mode})
+            self.assertEqual(failed, [], mode)
+            out = np.array(Image.open(io.BytesIO(outputs[0][1])).convert("RGB"))
+            in_ch = float(img[:, :, 0].astype(float).mean() - img[:, :, 2].astype(float).mean())
+            out_ch = float(out[:, :, 0].astype(float).mean() - out[:, :, 2].astype(float).mean())
+            self.assertGreater(abs(out_ch), abs(in_ch) + 0.5, f"{mode} 未产生色度变化")
 
     def test_multi_image_same_size(self):
         img = _gradient(200, 300)

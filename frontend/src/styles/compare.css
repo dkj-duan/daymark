@@ -648,6 +648,25 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   pointer-events: none;
 }
 .cmp-blend input[type="range"] { width: 100%; }
+/* 淡化对比：在图上左右拖动调透明度 */
+.cmp-fade-drag {
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.cmp-fade-drag img {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.cmp-fade-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--primary, #2563eb);
+  pointer-events: none;
+}
 .cmp-hint {
   font-size: 12px;
   opacity: 0.6;
