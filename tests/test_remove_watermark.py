@@ -188,6 +188,40 @@ class RemoveWatermarkTest(unittest.TestCase):
                 it.process_watermark_remove(files, options)
             self.assertEqual(ctx.exception.status, 503)
 
+    def test_restore_auto_detects_damage(self):
+        """旧照修复自动模式：合成一张带划痕+污渍的"旧照"，自动检测并修复；
+        亮划痕区域必须被重建（与带损图明显不同），输出尺寸不变。"""
+        img = _gradient(400, 600)
+        img = np.array(__import__("cv2").GaussianBlur(img, (0, 0), 1.5))
+        scratch_y, scratch_x = 150, 40
+        for t in range(200):
+            img[scratch_y + t, scratch_x + t] = (250, 250, 250)
+        cv2 = __import__("cv2")
+        wm = img.copy()
+        cv2.circle(wm, (420, 280), 22, (60, 55, 50), -1)
+        files = [("old.png", _png_bytes(wm))]
+        options = {"algo": "telea", "auto": True, "sensitivity": 28}
+        outputs, failed = it.process_watermark_remove(files, options)
+        self.assertEqual(failed, [])
+        name, data = outputs[0]
+        self.assertTrue(name.endswith("-restored.png"))
+        out = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+        self.assertEqual(out.shape, img.shape)
+        # 划痕中点：带损图是白色(≈250)，修复后应显著偏离白色
+        scratch_px = out[scratch_y + 100, scratch_x + 100].astype(float)
+        self.assertLess(float(scratch_px.mean()), 200.0,
+                        f"划痕未被修复：{scratch_px}")
+
+    def test_restore_no_damage_reports(self):
+        """干净图片（无损伤）：自动检测不到掩膜 → 明确 400，不产白板。"""
+        img = _gradient(300, 400)
+        img = np.array(__import__("cv2").GaussianBlur(img, (0, 0), 2))
+        files = [("clean.png", _png_bytes(img))]
+        options = {"algo": "lama", "auto": True, "sensitivity": 28}
+        with self.assertRaises(it.ImageToolsError) as ctx:
+            it.process_watermark_remove(files, options)
+        self.assertIn("未检测到", ctx.exception.message)
+
     def test_multi_image_same_size(self):
         img = _gradient(200, 300)
         wm, mask = _stamp(img, scale=1.0)

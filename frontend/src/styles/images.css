@@ -1163,3 +1163,42 @@ html[data-theme="dark"] .img-busy-card {
   padding: 2px 8px;
   border-radius: 999px;
 }
+
+/* AI 处理后与原图的滑动对比 */
+.img-ai-compare-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  max-width: 100%;
+}
+.img-ai-compare {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  background: rgba(128, 128, 128, 0.05);
+}
+.img-ai-compare img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.img-ai-compare img + img {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+.img-ai-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #fff;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+.img-ai-compare-wrap input[type="range"] {
+  width: min(100%, 520px);
+}

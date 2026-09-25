@@ -237,6 +237,11 @@ export default function ImagesPage() {
   const [cvShiftmap, setCvShiftmap] = useState(false);
   const [cvLama, setCvLama] = useState(false);
   const [savingResults, setSavingResults] = useState(false);
+  // 旧照修复：损伤灵敏度；AI 处理后与原图滑动对比
+  const [restoreSens, setRestoreSens] = useState(28);
+  const [aiCompareMap, setAiCompareMap] = useState([]); // [{key, originalUrl}]
+  const [compareOn, setCompareOn] = useState(true);
+  const [aiComparePos, setAiComparePos] = useState(50);
   // AI 消除：画笔笔画（原图像素坐标），掩膜画布即涂即显
   const [eraseStrokes, setEraseStrokes] = useState([]); // {points, erase, size}
   const [eraseSize, setEraseSize] = useState(40);
@@ -429,23 +434,26 @@ export default function ImagesPage() {
     if (!items.length) { message.warning('请先添加图片'); return; }
     if (!cvReady) { message.warning('AI 引擎未就绪，请先安装'); return; }
     const isNowm = kind === 'nowm';
+    const isAuto = kind === 'restore';
     if (isNowm && !nowmAreas.length) {
       message.warning('请先在预览图上拖拽框选水印区域');
       return;
     }
-    if (!isNowm && !eraseStrokes.length) {
+    if (!isNowm && !isAuto && !eraseStrokes.length) {
       message.warning('请先在预览图上涂抹要处理的区域');
       return;
     }
-    const areas = isNowm
-      ? nowmAreas
-      : [{ type: 'stroke', png: exportEraseMaskPng() }];
+    const preItems = items;
+    const options = isAuto
+      ? { algo: nowmAlgo, auto: true, sensitivity: restoreSens }
+      : { algo: nowmAlgo, radius: nowmRadius, tighten: isNowm,
+          areas: isNowm ? nowmAreas : [{ type: 'stroke', png: exportEraseMaskPng() }] };
     setBusy(true);
     setBusyLabel(AI_LABELS[kind] || 'AI 处理中…');
     try {
       const d = await api('POST', '/api/images/remove-watermark', {
         files: items.map((it) => ({ name: it.name, data: it.data })),
-        options: { algo: nowmAlgo, radius: nowmRadius, tighten: isNowm, areas },
+        options,
       });
       const results = (d.results || []).map((r, i) => ({
         key: `${kind}-${Date.now()}-${i}`,
@@ -458,6 +466,11 @@ export default function ImagesPage() {
       setActiveKey(results[0]?.key || null);
       setNowmAreas([]);
       setEraseStrokes([]);
+      // 结果与原图按序配对，供滑动对比
+      setAiCompareMap(results.map((r, i) => ({
+        key: r.key, originalUrl: preItems[i]?.url || '',
+      })));
+      setCompareOn(true);
       setLastResult({ count: d.count, path: null,
                       failed: d.failed?.length || 0, saved: false });
       if (d.failed?.length) {
@@ -566,7 +579,7 @@ export default function ImagesPage() {
   };
 
   const beginErasePaint = (e) => {
-    if ((tool !== 'object' && tool !== 'restore') || busy || !imgNat.w) return;
+    if (tool !== 'object' || busy || !imgNat.w) return;
     e.preventDefault();
     const p = erasePos(e);
     if (!p) return;
@@ -734,7 +747,7 @@ export default function ImagesPage() {
   // 必须在 singleFit 声明之后：依赖数组每次渲染都会求值，放在它前面就是
   // TDZ 崩溃（"Cannot access before initialization" 实测教训）。
   useEffect(() => {
-    if (tool !== 'object' && tool !== 'restore') return;
+    if (tool !== 'object') return;
     redrawEraseDisplay([...eraseStrokes, ...(eraseDrawRef.current
       ? [eraseDrawRef.current] : [])]);
   }, [tool, eraseStrokes, singleFit.w, singleFit.h, imgNat.w]);
@@ -1378,6 +1391,15 @@ export default function ImagesPage() {
     );
   };
 
+  // 当前激活结果对应的原图（AI 处理后可滑动对比）
+  const aiCompareInfo = useMemo(() => {
+    if (!active) return null;
+    const hit = aiCompareMap.find((m) => m.key === active.key);
+    return hit && hit.originalUrl ? { originalUrl: hit.originalUrl } : null;
+  }, [active, aiCompareMap]);
+
+  const compareActive = AI_TOOLS.includes(tool) && compareOn && !!aiCompareInfo && !busy;
+
   const renderBrushControls = () => (
     <>
       <div className="img-tools-field">
@@ -1629,22 +1651,38 @@ export default function ImagesPage() {
           </>
         );
       case 'object':
-      case 'restore': {
-        const isRestore = tool === 'restore';
         return (
           <>
-            <h4>{isRestore ? '旧照修复' : '物体消除'}</h4>
+            <h4>物体消除</h4>
             <div className="img-tools-hint">
-              {isRestore
-                ? <>涂抹旧照片上的<b>划痕、折痕、污渍、霉点</b>，AI 重塑完好画面；小笔刷细涂更精准。</>
-                : <>涂抹要消除的内容——<b>路人、杂物、电线、铁丝网、反光块、贴纸</b>——AI 重建背后的背景。</>}
-              {' '}批量处理时掩膜会套用到<b>所有同尺寸图片</b>的相同位置。
+              涂抹要消除的内容——<b>路人、杂物、电线、铁丝网、反光块、贴纸</b>——AI 重建背后的背景。
+              批量处理时掩膜会套用到<b>所有同尺寸图片</b>的相同位置。
             </div>
             {renderEngineChips()}
             {renderBrushControls()}
           </>
         );
-      }
+      case 'restore':
+        return (
+          <>
+            <h4>旧照修复</h4>
+            <div className="img-tools-hint">
+              <b>无需涂抹</b>：自动检测照片上的划痕、折痕、污渍、霉点并 AI 重建完好画面，
+              整张照片一次修复。批量处理时每张图各自检测损伤。
+            </div>
+            {renderEngineChips()}
+            <div className="img-tools-field">
+              <div className="img-tools-field-label">
+                <span>损伤灵敏度</span><b>{restoreSens}</b>
+              </div>
+              <Slider min={12} max={50} value={restoreSens}
+                onChange={(v) => setRestoreSens(Number(v))} />
+              <div className="img-tools-hint">
+                越高抓得越多（可能误修纹理），越低只修明显划痕；修过头就调低。
+              </div>
+            </div>
+          </>
+        );
       case 'transform':
         return (
           <>
@@ -1955,6 +1993,24 @@ export default function ImagesPage() {
                       </div>
                     );
                   })()
+                ) : compareActive && aiCompareInfo ? (
+                  <div className="img-ai-compare-wrap">
+                    <div className="img-ai-compare"
+                      style={{
+                        width: singleFit.w ? `${singleFit.w}px` : undefined,
+                        height: singleFit.h ? `${singleFit.h}px` : undefined,
+                        maxWidth: '100%', maxHeight: '100%',
+                      }}>
+                      <img src={active.url} alt="处理结果" draggable={false} />
+                      <img src={aiCompareInfo.originalUrl} alt="原图" draggable={false}
+                        style={{
+                          clipPath: `inset(0 ${100 - aiComparePos}% 0 0)`,
+                        }} />
+                      <div className="img-ai-divider" style={{ left: `${aiComparePos}%` }} />
+                    </div>
+                    <input type="range" min={0} max={100} value={aiComparePos}
+                      onChange={(e) => setAiComparePos(Number(e.target.value))} />
+                  </div>
                 ) : (
                   <div
                     className="img-tools-canvas-wrap"
@@ -2017,7 +2073,7 @@ export default function ImagesPage() {
                           </>
                         );
                       })()}
-                      {(tool === 'object' || tool === 'restore') && imgNat.w > 0 && singleFit.w > 0 && (
+                      {tool === 'object' && imgNat.w > 0 && singleFit.w > 0 && (
                         <canvas
                           ref={eraseCanvasRef}
                           width={imgNat.w}
@@ -2222,6 +2278,11 @@ export default function ImagesPage() {
                     <Button size="small" type="primary" loading={savingResults}
                       onClick={saveAiResults}>保存</Button>
                   </>
+                )}
+                {aiCompareMap.length > 0 && (
+                  <Button size="small" onClick={() => setCompareOn((v) => !v)}>
+                    {compareOn ? '关闭对比' : '对比原图'}
+                  </Button>
                 )}
                 <Button size="small" type="link" onClick={resetStatuses}>继续</Button>
               </span>

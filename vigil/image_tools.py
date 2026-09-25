@@ -1059,9 +1059,65 @@ def remove_watermark_one(arr, mask, algo: str, radius: int) -> tuple[str, bytes]
     return f"nowm-{int(radius)}-{algo}.png", buf.getvalue()
 
 
+def auto_damage_mask(arr: "object", sensitivity: int = 28) -> "object":
+    """旧照修复的自动损伤检测：与 31px 中值背景偏离明显的像素 = 划痕/
+    折痕/污渍/霉点候选，闭运算连片后外扩，交给修补引擎重建。
+    sensitivity 为灰度离群阈值（越小抓得越多）。"""
+    import numpy as np
+    import cv2
+    gray = arr.mean(axis=2).astype(np.uint8)
+    bg = cv2.medianBlur(gray, 31)
+    diff = cv2.absdiff(gray, bg)
+    th = max(8, int(sensitivity))
+    mask = (diff > th).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    mask = cv2.dilate(mask, np.ones((7, 7), np.uint8), iterations=1)
+    return mask
+
+
 def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> tuple[list, list]:
-    """批量去水印：首图上取的选区套用到全部图——相同坐标仅对同尺寸图有意义，
-    尺寸不同的图明确失败（提示单独处理），不做静默错位修补。"""
+    """AI 消除/旧照修复共用的处理入口。
+
+    - options.auto=true（旧照修复）：不接收选区，逐张自动检测损伤
+      （划痕/折痕/污渍/霉点）生成掩膜并重建，灵敏度取 options.sensitivity；
+    - 默认（去水印/物体消除）：首图上取的选区套用到全部图——相同坐标仅对
+      同尺寸图有意义，尺寸不同的图明确失败（提示单独处理），不做静默错位修补。"""
+    require_opencv()
+    import numpy as np
+    from PIL import Image
+    auto_mode = bool((options or {}).get("auto"))
+    if auto_mode:
+        algo = str((options or {}).get("algo") or "lama").lower()
+        if algo not in INPAINT_ALGOS:
+            raise ImageToolsError(400, f"未知修补算法：{algo}")
+        try:
+            sensitivity = int((options or {}).get("sensitivity") or 28)
+        except (TypeError, ValueError):
+            sensitivity = 28
+        outputs, failed = [], []
+        for i, (name, data) in enumerate(files):
+            try:
+                arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+                mask = auto_damage_mask(arr, sensitivity)
+                frac = float((mask > 0).mean())
+                if frac <= 0.0005:
+                    raise ImageToolsError(
+                        400, "未检测到明显的划痕或污渍，这张照片不需要修复")
+                if frac > INPAINT_MASK_MAX_FRACTION:
+                    raise ImageToolsError(
+                        400, "检测到的损伤范围过大（画面 60% 以上），"
+                             "请调低灵敏度后重试")
+                _out_name, out_data = remove_watermark_one(arr, mask, algo, 4)
+                stem = os.path.splitext(os.path.basename(name))[0]
+                outputs.append((f"{stem}-restored.png", out_data))
+            except ImageToolsError as e:
+                if e.status == 400 and i == 0:
+                    raise
+                failed.append({"name": os.path.basename(name), "error": e.message})
+        if not outputs and failed:
+            raise ImageToolsError(422, f"全部失败：{failed[0]['error']}")
+        return outputs, failed
+
     require_opencv()
     import numpy as np
     from PIL import Image
