@@ -972,7 +972,8 @@ def tighten_rect_mask(arr, mask, rects):
     return refined if tightened else mask
 
 
-def remove_watermark_one(arr, mask, algo: str, radius: int) -> tuple[str, bytes]:
+def remove_watermark_one(arr, mask, algo: str, radius: int,
+                         sharpen: int = 0) -> tuple[str, bytes]:
     """单张去水印（arr 为 RGB ndarray）：cv2 inpaint → PNG 字节。
 
     只对掩膜外扩 32px 的包围盒区域做修补（小区域全分辨率计算，比整图
@@ -980,11 +981,21 @@ def remove_watermark_one(arr, mask, algo: str, radius: int) -> tuple[str, bytes]
     涂抹选区的规则硬边。输出分辨率永远等于输入。"""
     import numpy as np
     import cv2
-    from PIL import Image
+    from PIL import Image, ImageFilter
     h, w = arr.shape[:2]
     frac = float((mask > 0).mean())
-    if frac <= 0:
+    if frac <= 0 and sharpen <= 0:
+        # 掩膜为空且无锐化：纯无操作，直接报错
         raise ImageToolsError(400, "掩膜为空：请框选或涂抹水印区域")
+    if frac <= 0:
+        # 无损伤但要求锐化：跳过修补，只做整图增强
+        im = Image.fromarray(arr)
+        if sharpen > 0:
+            im = im.filter(ImageFilter.UnsharpMask(radius=2, percent=int(sharpen),
+                                                   threshold=3))
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return f"nowm-{int(radius)}-{algo}.png", buf.getvalue()
     if frac > INPAINT_MASK_MAX_FRACTION:
         raise ImageToolsError(400, "选区超过画面 60%，疑似误操作；请缩小选区")
 
@@ -1054,24 +1065,36 @@ def remove_watermark_one(arr, mask, algo: str, radius: int) -> tuple[str, bytes]
     arr[y0:y1, x0:x1] = np.clip(blended.round(), 0, 255).astype(np.uint8)
 
     im = Image.fromarray(arr)
+    if sharpen > 0:
+        # 锐化增强：修补偿回的内容偏软（512 推理放大），整图 UnsharpMask 补清晰度
+        im = im.filter(ImageFilter.UnsharpMask(radius=2, percent=int(sharpen),
+                                               threshold=3))
     buf = io.BytesIO()
     im.save(buf, "PNG")
     return f"nowm-{int(radius)}-{algo}.png", buf.getvalue()
 
 
-def auto_damage_mask(arr: "object", sensitivity: int = 28) -> "object":
-    """旧照修复的自动损伤检测：与 31px 中值背景偏离明显的像素 = 划痕/
-    折痕/污渍/霉点候选，闭运算连片后外扩，交给修补引擎重建。
-    sensitivity 为灰度离群阈值（越小抓得越多）。"""
+def restore_damage_mask(arr: "object", sensitivity: int = 28) -> "object":
+    """旧照修复的自动损伤检测（细损伤专用）：白帽/黑帽形态学只提取
+    "比背景细且亮/暗"的结构——亮划痕、暗折痕、霉点——大面积纹理与物体
+    天然被忽略（这正是中值离差方案误伤游戏截图纹理的根因）。
+    sensitivity 为灰度离群阈值，越大越保守。超过 4000px² 的连通域视为
+    物体而非损伤，剔除。"""
     import numpy as np
     import cv2
     gray = arr.mean(axis=2).astype(np.uint8)
-    bg = cv2.medianBlur(gray, 31)
-    diff = cv2.absdiff(gray, bg)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+    wth = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel)    # 亮损伤
+    bth = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel)  # 暗损伤
     th = max(8, int(sensitivity))
-    mask = (diff > th).astype(np.uint8) * 255
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
-    mask = cv2.dilate(mask, np.ones((7, 7), np.uint8), iterations=1)
+    mask = ((wth > th) | (bth > th)).astype(np.uint8) * 255
+    # 大连通域 = 物体/纹理，不是损伤
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    for i in range(1, n):
+        if stats[i, cv2.CC_STAT_AREA] > 4000:
+            mask[lab == i] = 0
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    mask = cv2.dilate(mask, np.ones((5, 5), np.uint8), iterations=1)
     return mask
 
 
@@ -1094,20 +1117,23 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
             sensitivity = int((options or {}).get("sensitivity") or 28)
         except (TypeError, ValueError):
             sensitivity = 28
+        try:
+            sharpen = int((options or {}).get("sharpen") if
+                          (options or {}).get("sharpen") is not None else 80)
+        except (TypeError, ValueError):
+            sharpen = 80
+        sharpen = max(0, min(150, sharpen))
         outputs, failed = [], []
         for i, (name, data) in enumerate(files):
             try:
                 arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
-                mask = auto_damage_mask(arr, sensitivity)
+                mask = restore_damage_mask(arr, sensitivity)
                 frac = float((mask > 0).mean())
-                if frac <= 0.0005:
+                if frac <= 0.0005 and sharpen <= 0:
                     raise ImageToolsError(
                         400, "未检测到明显的划痕或污渍，这张照片不需要修复")
-                if frac > INPAINT_MASK_MAX_FRACTION:
-                    raise ImageToolsError(
-                        400, "检测到的损伤范围过大（画面 60% 以上），"
-                             "请调低灵敏度后重试")
-                _out_name, out_data = remove_watermark_one(arr, mask, algo, 4)
+                _out_name, out_data = remove_watermark_one(
+                    arr, mask, algo, 4, sharpen=sharpen)
                 stem = os.path.splitext(os.path.basename(name))[0]
                 outputs.append((f"{stem}-restored.png", out_data))
             except ImageToolsError as e:

@@ -212,14 +212,26 @@ class RemoveWatermarkTest(unittest.TestCase):
         self.assertLess(float(scratch_px.mean()), 200.0,
                         f"划痕未被修复：{scratch_px}")
 
-    def test_restore_no_damage_reports(self):
-        """干净图片（无损伤）：自动检测不到掩膜 → 明确 400，不产白板。"""
+    def test_restore_no_damage_sharpen_only(self):
+        """干净图片（纯平滑渐变，无任何损伤）：开锐化 → 输出锐化结果；
+        锐化为 0 时才报"未检测到损伤"。锐化效果用带边缘的图验证。"""
+        # A. 无损伤 + 锐化 80：成功，且方块边缘更"硬"（用带边缘的图）
         img = _gradient(300, 400)
-        img = np.array(__import__("cv2").GaussianBlur(img, (0, 0), 2))
-        files = [("clean.png", _png_bytes(img))]
-        options = {"algo": "lama", "auto": True, "sensitivity": 28}
+        img[120:180, 150:250] = (40, 40, 40)   # 深色方块：提供真实边缘
+        outputs, failed = it.process_watermark_remove(
+            [("clean.png", _png_bytes(img))],
+            {"algo": "lama", "auto": True, "sensitivity": 28, "sharpen": 80})
+        self.assertEqual(failed, [])
+        out = np.array(Image.open(io.BytesIO(outputs[0][1])).convert("RGB"))
+        grad_out = abs(float(out[150, 148].mean()) - float(out[150, 152].mean()))
+        grad_in = abs(float(img[150, 148].mean()) - float(img[150, 152].mean()))
+        self.assertGreater(grad_out, grad_in, "锐化未生效")
+
+        # B. 无损伤 + 锐化 0 → 明确报"未检测到损伤"
         with self.assertRaises(it.ImageToolsError) as ctx:
-            it.process_watermark_remove(files, options)
+            it.process_watermark_remove(
+                [("clean.png", _png_bytes(_gradient(300, 400)))],
+                {"algo": "lama", "auto": True, "sensitivity": 28, "sharpen": 0})
         self.assertIn("未检测到", ctx.exception.message)
 
     def test_multi_image_same_size(self):
