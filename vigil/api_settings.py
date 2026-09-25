@@ -409,6 +409,8 @@ class SettingsApiMixin:
         import base64
         import io
         import cv2
+        import numpy as np
+
         from . import image_tools
         from . import cutout as cutout_mod
         body = dict(body or {})

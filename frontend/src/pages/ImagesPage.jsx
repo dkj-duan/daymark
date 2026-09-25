@@ -18,6 +18,34 @@ const { Text } = Typography;
 const MAX_FILES = 50;
 const ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif';
 
+// 抠图预览：后端灰度 alpha 掩膜（白=人物）→ 半透明蓝色叠加层。
+// 浏览器 mask-image 认 alpha 通道不认灰度，必须在 canvas 里逐像素转成 RGBA。
+const tintAlphaPng = (b64) => new Promise((resolve, reject) => {
+  const im = new Image();
+  im.onload = () => {
+    try {
+      const cv = document.createElement('canvas');
+      cv.width = im.naturalWidth;
+      cv.height = im.naturalHeight;
+      const ctx = cv.getContext('2d');
+      ctx.drawImage(im, 0, 0);
+      const d = ctx.getImageData(0, 0, cv.width, cv.height);
+      const px = d.data;
+      for (let i = 0; i < px.length; i += 4) {
+        const g = px[i]; // 灰度图 RGB 相等，取 R 作掩膜强度
+        px[i] = 37; px[i + 1] = 99; px[i + 2] = 235;
+        px[i + 3] = Math.round((g / 255) * 140); // 峰值约 55% 不透明
+      }
+      ctx.putImageData(d, 0, 0);
+      resolve(cv.toDataURL('image/png'));
+    } catch (err) {
+      reject(err);
+    }
+  };
+  im.onerror = () => reject(new Error('掩膜加载失败'));
+  im.src = `data:image/png;base64,${b64}`;
+});
+
 const TOOL_GROUPS = [
   {
     title: 'AI 增强',
@@ -238,6 +266,9 @@ export default function ImagesPage() {
   const [cvShiftmap, setCvShiftmap] = useState(false);
   const [cvLama, setCvLama] = useState(false);
   const [cvCutout, setCvCutout] = useState(false);
+  // 抠图预览：自动识别掩膜的着色叠加层与识别状态
+  const [cutoutAlpha, setCutoutAlpha] = useState('');
+  const [cutoutAlphaState, setCutoutAlphaState] = useState('idle'); // idle|loading|ok|fail
   const [savingResults, setSavingResults] = useState(false);
   // 旧照修复：损伤灵敏度；AI 处理后与原图滑动对比
   const [restoreSens, setRestoreSens] = useState(28);
@@ -334,6 +365,7 @@ export default function ImagesPage() {
 
   const active = useMemo(() => items.find((x) => x.key === activeKey) || items[0] || null, [items, activeKey]);
   const isMerge = tool.startsWith('merge_');
+  const isBrushTool = tool === 'object' || tool === 'cutout'; // 共用画笔涂抹机制
   const toolMeta = TOOLS.find((t) => t.key === tool);
   const okCount = items.filter((x) => x.status === 'ok').length;
   const failCount = items.filter((x) => x.status === 'fail').length;
@@ -374,7 +406,36 @@ export default function ImagesPage() {
 
   useEffect(() => {
     setNowmAreas([]); setNowmDrag(null); setEraseStrokes([]);
+    setEraseErase(false); // 橡皮模式不带进下一个工具（抠图笔画纯增量）
+    setCutoutAlpha('');
+    setCutoutAlphaState('idle');
   }, [activeKey, tool]);
+
+  // 抠图：进入工具或换图后自动跑一次人像分割，蓝色叠加显示识别区域。
+  // 结果图（cutout- 前缀 key）不再二次识别。
+  useEffect(() => {
+    if (tool !== 'cutout' || !active?.data || !cvCutout || busy
+        || String(activeKey || '').startsWith('cutout-')) {
+      return undefined;
+    }
+    let alive = true;
+    setCutoutAlphaState('loading');
+    const t = setTimeout(() => {
+      api('POST', '/api/images/cutout-preview', {
+        files: [{ name: active.name, data: active.data }],
+      }).then(async (d) => {
+        if (!alive) return;
+        const url = d?.alpha_png
+          ? await tintAlphaPng(d.alpha_png).catch(() => '') : '';
+        if (!alive) return;
+        setCutoutAlpha(url);
+        setCutoutAlphaState(url ? 'ok' : 'fail');
+      }).catch(() => {
+        if (alive) setCutoutAlphaState('fail');
+      });
+    }, 150);
+    return () => { alive = false; clearTimeout(t); };
+  }, [tool, activeKey, active?.data, active?.name, cvCutout]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const installCv = async () => {
     setInstallingCv(true);
@@ -448,18 +509,28 @@ export default function ImagesPage() {
       message.warning('请先在预览图上涂抹要处理的区域');
       return;
     }
+    if (isCutout && !cvCutout) {
+      message.warning('人像分割模型未就绪（完整安装包自带模型）');
+      return;
+    }
     const preItems = items;
     const options = isAuto
       ? { algo: nowmAlgo, auto: true, sensitivity: restoreSens }
       : { algo: nowmAlgo, radius: nowmRadius, tighten: isNowm,
           areas: isNowm ? nowmAreas : [{ type: 'stroke', png: exportEraseMaskPng() }] };
+    // 抠图：笔画为"追加保留区"（原图像素点数组），与 AI 识别区域取并集
+    const cutoutOptions = {
+      strokes: eraseStrokes
+        .filter((s) => !s.erase && s.points?.length)
+        .map((s) => ({ points: s.points, size: s.size })),
+    };
     setBusy(true);
     setBusyLabel(AI_LABELS[kind] || 'AI 处理中…');
     try {
       const endpoint = isCutout ? '/api/images/cutout' : '/api/images/remove-watermark';
       const d = await api('POST', endpoint, {
         files: items.map((it) => ({ name: it.name, data: it.data })),
-        ...(isCutout ? {} : { options }),
+        options: isCutout ? cutoutOptions : options,
       });
       const results = (d.results || []).map((r, i) => ({
         key: `${kind}-${Date.now()}-${i}`,
@@ -472,6 +543,8 @@ export default function ImagesPage() {
       setActiveKey(results[0]?.key || null);
       setNowmAreas([]);
       setEraseStrokes([]);
+      setCutoutAlpha('');
+      setCutoutAlphaState('idle');
       // 结果与原图按序配对，供滑动对比
       setAiCompareMap(results.map((r, i) => ({
         key: r.key, originalUrl: preItems[i]?.url || '',
@@ -513,10 +586,12 @@ export default function ImagesPage() {
     }
   };
 
-  /* ---------- AI 消除：画笔涂抹掩膜 → LaMa 重建 ---------- */
-  // 掩膜画布（原图分辨率）上的通用笔画重放：display=半透明红/白色，mask=黑白
+  /* ---------- AI 消除 / 抠图补充：画笔涂抹掩膜 → LaMa 重建 / U²-Net 并集 ---------- */
+  // 掩膜画布（原图分辨率）上的通用笔画重放：display=半透明红（消除）/绿（抠图保留），
+  // mask=黑白（仅消除工具用）
   const replayStrokes = (ctx, strokes, mode) => {
-    const paint = mode === 'mask' ? '#ffffff' : 'rgba(255,59,48,0.55)';
+    const paint = mode === 'mask' ? '#ffffff'
+      : (tool === 'cutout' ? 'rgba(82,196,26,0.55)' : 'rgba(255,59,48,0.55)');
     const erase = mode === 'mask' ? '#000000' : null;
     ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
     if (mode === 'mask') {
@@ -585,7 +660,7 @@ export default function ImagesPage() {
   };
 
   const beginErasePaint = (e) => {
-    if (tool !== 'object' || busy || !imgNat.w) return;
+    if (!isBrushTool || busy || !imgNat.w) return;
     e.preventDefault();
     const p = erasePos(e);
     if (!p) return;
@@ -766,10 +841,10 @@ export default function ImagesPage() {
   // 必须在 singleFit 声明之后：依赖数组每次渲染都会求值，放在它前面就是
   // TDZ 崩溃（"Cannot access before initialization" 实测教训）。
   useEffect(() => {
-    if (tool !== 'object') return;
+    if (!isBrushTool) return;
     redrawEraseDisplay([...eraseStrokes, ...(eraseDrawRef.current
       ? [eraseDrawRef.current] : [])]);
-  }, [tool, eraseStrokes, singleFit.w, singleFit.h, imgNat.w]);
+  }, [isBrushTool, eraseStrokes, singleFit.w, singleFit.h, imgNat.w]);
 
   useEffect(() => {
     const el = imgRef.current;
@@ -1419,7 +1494,7 @@ export default function ImagesPage() {
 
   const compareActive = AI_TOOLS.includes(tool) && compareOn && !!aiCompareInfo && !busy;
 
-  const renderBrushControls = () => (
+  const renderBrushControls = ({ eraser = true } = {}) => (
     <>
       <div className="img-tools-field">
         <div className="img-tools-field-label"><span>画笔大小</span><b>{eraseSize}px</b></div>
@@ -1428,15 +1503,19 @@ export default function ImagesPage() {
       </div>
       <div className="img-tools-field">
         <div className="img-tools-field-label">
-          <span>掩膜笔画</span><b>{eraseStrokes.length} 笔</b>
+          <span>{tool === 'cutout' ? '补充笔画' : '掩膜笔画'}</span><b>{eraseStrokes.length} 笔</b>
         </div>
         <div className="img-tools-chip-row">
-          <button type="button"
-            className={`img-tools-chip${!eraseErase ? ' on' : ''}`}
-            onClick={() => setEraseErase(false)}>涂抹</button>
-          <button type="button"
-            className={`img-tools-chip${eraseErase ? ' on' : ''}`}
-            onClick={() => setEraseErase(true)}>橡皮擦</button>
+          {eraser && (
+            <>
+              <button type="button"
+                className={`img-tools-chip${!eraseErase ? ' on' : ''}`}
+                onClick={() => setEraseErase(false)}>涂抹</button>
+              <button type="button"
+                className={`img-tools-chip${eraseErase ? ' on' : ''}`}
+                onClick={() => setEraseErase(true)}>橡皮擦</button>
+            </>
+          )}
           <button type="button" className="img-tools-chip" disabled={!eraseStrokes.length}
             onClick={() => setEraseStrokes((prev) => prev.slice(0, -1))}>
             <UndoOutlined /> 撤销
@@ -1674,10 +1753,19 @@ export default function ImagesPage() {
           <>
             <h4>人像抠图</h4>
             <div className="img-tools-hint">
-              <b>无需涂抹</b>：自动识别画面中的人物主体，<b>背景变透明</b>输出 PNG
-              （透明区域显示为棋盘格）。可继续添加纯色背景或用于其他设计。
-              批量处理时逐张检测人物。
+              自动识别画面中的人物（<b>蓝色区域</b>），背景透明输出 PNG。
+              AI 漏掉的部分用<b>画笔涂绿</b>追加；多涂了用「撤销 / 清除」重来。
+              批量处理时逐张检测人物，笔画套用到所有同尺寸图片。
             </div>
+            {cutoutAlphaState === 'loading' && (
+              <div className="img-tools-hint">正在识别画面中的人物…</div>
+            )}
+            {cutoutAlphaState === 'fail' && (
+              <div className="img-tools-hint">
+                自动识别失败（人物不明显或模型未就绪），可直接用画笔涂抹要保留的区域。
+              </div>
+            )}
+            {renderBrushControls({ eraser: false })}
           </>
         );
       case 'object':
@@ -2103,10 +2191,22 @@ export default function ImagesPage() {
                           </>
                         );
                       })()}
-                      {tool === 'object' && imgNat.w > 0 && singleFit.w > 0 && (() => {
+                      {isBrushTool && imgNat.w > 0 && singleFit.w > 0 && (() => {
                         const k = singleFit.w / imgNat.w;   // 原图 px → 显示 px
                         return (
                           <>
+                            {tool === 'cutout' && cutoutAlpha && (
+                              <img
+                                src={cutoutAlpha}
+                                alt=""
+                                draggable={false}
+                                style={{
+                                  position: 'absolute', left: 0, top: 0,
+                                  width: `${singleFit.w}px`, height: `${singleFit.h}px`,
+                                  pointerEvents: 'none',
+                                }}
+                              />
+                            )}
                             <canvas
                               ref={eraseCanvasRef}
                               width={imgNat.w}
