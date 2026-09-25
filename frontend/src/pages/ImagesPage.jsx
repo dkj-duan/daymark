@@ -8,7 +8,8 @@ import {
   DragOutlined, FolderOpenOutlined, FormatPainterOutlined, PictureOutlined,
   PlayCircleOutlined, RotateLeftOutlined, RotateRightOutlined, ScissorOutlined,
   SwapOutlined, ThunderboltOutlined, FileImageOutlined, FilePdfOutlined,
-  GiftOutlined, PlusOutlined, StopOutlined, CheckOutlined,
+  GiftOutlined, PlusOutlined, StopOutlined, CheckOutlined, HighlightOutlined,
+  UndoOutlined, EditOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import '../styles/images.css';
@@ -18,6 +19,14 @@ const MAX_FILES = 50;
 const ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif';
 
 const TOOL_GROUPS = [
+  {
+    title: 'AI 增强',
+    items: [
+      { key: 'nowm', label: 'AI 去水印', icon: <HighlightOutlined /> },
+      { key: 'object', label: '物体消除', icon: <EditOutlined /> },
+      { key: 'restore', label: '旧照修复', icon: <FileImageOutlined /> },
+    ],
+  },
   {
     title: '编辑',
     items: [
@@ -40,6 +49,8 @@ const TOOL_GROUPS = [
   },
 ];
 const TOOLS = TOOL_GROUPS.flatMap((g) => g.items);
+/* AI 工具：处理与保存分离（先预览，用户点「保存」才落盘） */
+const AI_TOOLS = ['nowm', 'object', 'restore'];
 
 const POSITIONS = [
   { value: 'top-left', label: '左上' },
@@ -216,9 +227,31 @@ export default function ImagesPage() {
   const [targetDir, setTargetDir] = useState('');
   const [dataDir, setDataDir] = useState('');
   const [lastResult, setLastResult] = useState(null); // { count, path?, failed }
+  // 去水印：框选区域（原图像素）、算法/半径、OpenCV 可用性
+  const [nowmAreas, setNowmAreas] = useState([]); // [{x,y,w,h}]
+  const [nowmAlgo, setNowmAlgo] = useState('lama');
+  const [nowmRadius, setNowmRadius] = useState(4);
+  const [nowmDrag, setNowmDrag] = useState(null); // 拖拽中的矩形（原图像素）
+  const nowmDragRef = useRef(null);
+  const [cvReady, setCvReady] = useState(null);
+  const [cvShiftmap, setCvShiftmap] = useState(false);
+  const [cvLama, setCvLama] = useState(false);
+  const [savingResults, setSavingResults] = useState(false);
+  // AI 消除：画笔笔画（原图像素坐标），掩膜画布即涂即显
+  const [eraseStrokes, setEraseStrokes] = useState([]); // {points, erase, size}
+  const [eraseSize, setEraseSize] = useState(40);
+  const [eraseErase, setEraseErase] = useState(false); // 橡皮模式
+  const eraseDrawRef = useRef(null);
+  const eraseCanvasRef = useRef(null);
+  const [installingCv, setInstallingCv] = useState(false);
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 
   // 默认保存到应用数据目录；优先恢复记忆的输出目录
+  const runCurrent = () => {
+    if (AI_TOOLS.includes(tool)) return runAi(tool);
+    return runProcess('folder');
+  };
+
   useEffect(() => {
     const remembered = (() => {
       try { return localStorage.getItem('vigil_images_outdir') || ''; } catch { return ''; }
@@ -314,6 +347,249 @@ export default function ImagesPage() {
   };
 
   const setWMFontSizeSafe = (v) => setWmFontSize(Number(v) || 32);
+
+  /* ---------- AI 增强 ---------- */
+  // 切到 AI 工具时探测引擎（OpenCV + LaMa）；选区/换图时清掉不适用的框选
+  useEffect(() => {
+    if (!AI_TOOLS.includes(tool)) return undefined;
+    let alive = true;
+    api('GET', '/api/images/cv').then((d) => {
+      if (!alive) return;
+      setCvReady(!!d?.available);
+      setCvShiftmap(!!d?.shiftmap);
+      setCvLama(!!d?.lama);
+      if (!d?.lama) setNowmAlgo((a) => (a === 'lama' ? (d?.shiftmap ? 'shiftmap' : 'telea') : a));
+    }).catch(() => { if (alive) setCvReady(false); });
+    return () => { alive = false; };
+  }, [tool]);
+
+  useEffect(() => {
+    setNowmAreas([]); setNowmDrag(null); setEraseStrokes([]);
+  }, [activeKey, tool]);
+
+  const installCv = async () => {
+    setInstallingCv(true);
+    try {
+      const d = await api('POST', '/api/images/cv/install', {});
+      if (d.ok) {
+        message.success(d.message || '去水印引擎安装成功');
+        setCvReady(true);
+        setCvShiftmap(true);
+        if (!cvLama) setNowmAlgo('shiftmap');
+      } else {
+        message.error(d.message || '安装失败');
+      }
+    } catch (e) {
+      message.error(e.message);
+    } finally {
+      setInstallingCv(false);
+    }
+  };
+
+  // 在预览图上拖拽框选（原图像素坐标，与裁剪的 stagePoint 同一套换算）
+  const beginNowmDrag = (e) => {
+    if (tool !== 'nowm' || !imgNat.w) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const p = stagePoint(e);
+    if (!p) return;
+    nowmDragRef.current = { startX: p.x, startY: p.y };
+    setNowmDrag({ x: p.x, y: p.y, w: 1, h: 1 });
+    const onMove = (ev) => {
+      const q = stagePoint(ev);
+      if (!q || !nowmDragRef.current) return;
+      const { startX, startY } = nowmDragRef.current;
+      setNowmDrag({
+        x: Math.min(startX, q.x),
+        y: Math.min(startY, q.y),
+        w: Math.abs(q.x - startX),
+        h: Math.abs(q.y - startY),
+      });
+    };
+    const onUp = () => {
+      nowmDragRef.current = null;
+      setNowmDrag((cur) => {
+        if (cur && cur.w >= 4 && cur.h >= 4) {
+          setNowmAreas((prev) => [...prev, cur]);
+        }
+        return null;
+      });
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const AI_LABELS = { nowm: '去水印中…', object: '消除中…', restore: '修复中…' };
+
+  /* AI 工具统一入口：处理与保存分离——结果先在页面预览（未保存状态），
+     用户点「保存」调 /api/images/save-results 才写入目录 */
+  const runAi = async (kind) => {
+    if (!items.length) { message.warning('请先添加图片'); return; }
+    if (!cvReady) { message.warning('AI 引擎未就绪，请先安装'); return; }
+    const isNowm = kind === 'nowm';
+    if (isNowm && !nowmAreas.length) {
+      message.warning('请先在预览图上拖拽框选水印区域');
+      return;
+    }
+    if (!isNowm && !eraseStrokes.length) {
+      message.warning('请先在预览图上涂抹要处理的区域');
+      return;
+    }
+    const areas = isNowm
+      ? nowmAreas
+      : [{ type: 'stroke', png: exportEraseMaskPng() }];
+    setBusy(true);
+    setBusyLabel(AI_LABELS[kind] || 'AI 处理中…');
+    try {
+      const d = await api('POST', '/api/images/remove-watermark', {
+        files: items.map((it) => ({ name: it.name, data: it.data })),
+        options: { algo: nowmAlgo, radius: nowmRadius, tighten: isNowm, areas },
+      });
+      const results = (d.results || []).map((r, i) => ({
+        key: `${kind}-${Date.now()}-${i}`,
+        name: r.name,
+        data: r.data,
+        url: `data:image/png;base64,${r.data}`,
+        status: 'ok', error: '',
+      }));
+      setItems(results);
+      setActiveKey(results[0]?.key || null);
+      setNowmAreas([]);
+      setEraseStrokes([]);
+      setLastResult({ count: d.count, path: null,
+                      failed: d.failed?.length || 0, saved: false });
+      if (d.failed?.length) {
+        message.warning(`${d.count} 张已处理，${d.failed.length} 张失败：${d.failed[0].error}`);
+      } else {
+        message.success(`已处理 ${d.count} 张，请在下方点「保存」写入目录`);
+      }
+    } catch (e) {
+      message.error(e.message);
+    } finally {
+      setBusy(false);
+      setBusyLabel('');
+    }
+  };
+
+  const saveAiResults = async () => {
+    if (!items.length) { message.warning('没有可保存的结果'); return; }
+    setSavingResults(true);
+    try {
+      const d = await api('POST', '/api/images/save-results', {
+        files: items.map((it) => ({ name: it.name, data: it.data })),
+        target_dir: (targetDir || '').trim(),
+      });
+      setLastResult((prev) => (prev ? { ...prev, path: d.path, saved: true }
+                                  : { count: d.count, path: d.path, failed: 0 }));
+      message.success(`已保存 ${d.count} 张 → ${d.path}`);
+      if (window.pywebview?.api?.open_path) {
+        try { window.pywebview.api.open_path(d.path); } catch { /* ignore */ }
+      }
+    } catch (e) {
+      message.error(e.message);
+    } finally {
+      setSavingResults(false);
+    }
+  };
+
+  /* ---------- AI 消除：画笔涂抹掩膜 → LaMa 重建 ---------- */
+  // 掩膜画布（原图分辨率）上的通用笔画重放：display=半透明红/白色，mask=黑白
+  const replayStrokes = (ctx, strokes, mode) => {
+    const paint = mode === 'mask' ? '#ffffff' : 'rgba(255,59,48,0.55)';
+    const erase = mode === 'mask' ? '#000000' : null;
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    if (mode === 'mask') {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    }
+    for (const s of strokes) {
+      if (!s.points.length) continue;
+      ctx.globalCompositeOperation = 'source-over';
+      if (mode === 'display' && s.erase) {
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.strokeStyle = 'rgba(0,0,0,1)';
+      } else {
+        ctx.strokeStyle = s.erase ? erase : paint;
+      }
+      ctx.lineWidth = s.size;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(s.points[0][0], s.points[0][1]);
+      for (let i = 1; i < s.points.length; i += 1) {
+        ctx.lineTo(s.points[i][0], s.points[i][1]);
+      }
+      if (s.points.length === 1) {
+        // 单点点击也要留下圆点
+        ctx.arc(s.points[0][0], s.points[0][1], s.size / 2, 0, Math.PI * 2);
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.fill();
+      } else {
+        ctx.stroke();
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  };
+
+  const redrawEraseDisplay = (strokes) => {
+    const cv = eraseCanvasRef.current;
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    replayStrokes(ctx, strokes, 'display');
+  };
+
+  // 掩膜导出：白=消除区，黑=保留（原图分辨率 PNG base64）
+  const exportEraseMaskPng = () => {
+    const cv = eraseCanvasRef.current;
+    if (!cv) return '';
+    const off = document.createElement('canvas');
+    off.width = cv.width;
+    off.height = cv.height;
+    const ctx = off.getContext('2d');
+    replayStrokes(ctx, [...eraseStrokes, ...(eraseDrawRef.current
+      ? [eraseDrawRef.current] : [])], 'mask');
+    return off.toDataURL('image/png').split(',')[1] || '';
+  };
+
+  const erasePos = (e) => {
+    const cv = eraseCanvasRef.current;
+    if (!cv) return null;
+    const r = cv.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const k = cv.width / r.width; // 显示 → 原图像素
+    return [
+      Math.round((e.clientX - r.left) * k),
+      Math.round((e.clientY - r.top) * k),
+    ];
+  };
+
+  const beginErasePaint = (e) => {
+    if (tool !== 'erase' || busy || !imgNat.w) return;
+    e.preventDefault();
+    const p = erasePos(e);
+    if (!p) return;
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    eraseDrawRef.current = { points: [p], erase: eraseErase, size: eraseSize };
+    redrawEraseDisplay([...eraseStrokes, eraseDrawRef.current]);
+  };
+
+  const moveErasePaint = (e) => {
+    const s = eraseDrawRef.current;
+    if (!s) return;
+    const p = erasePos(e);
+    if (!p) return;
+    s.points.push(p);
+    redrawEraseDisplay([...eraseStrokes, s]);
+  };
+
+  const endErasePaint = () => {
+    const s = eraseDrawRef.current;
+    if (!s) return;
+    eraseDrawRef.current = null;
+    setEraseStrokes((prev) => [...prev, s]);
+  };
 
   useEffect(() => {
     if (!isMerge) return undefined;
@@ -453,6 +729,16 @@ export default function ImagesPage() {
     };
   }, [stageBox, imgNat, rotate, tool]);
 
+  // 掩膜画布显示尺寸/笔画变化时重放（图切换、窗口缩放后 CSS 尺寸变了但
+  // 画布分辨率不变，内容不丢，只需重绘对齐）。
+  // 必须在 singleFit 声明之后：依赖数组每次渲染都会求值，放在它前面就是
+  // TDZ 崩溃（"Cannot access before initialization" 实测教训）。
+  useEffect(() => {
+    if (tool !== 'erase') return;
+    redrawEraseDisplay([...eraseStrokes, ...(eraseDrawRef.current
+      ? [eraseDrawRef.current] : [])]);
+  }, [tool, eraseStrokes, singleFit.w, singleFit.h, imgNat.w]);
+
   useEffect(() => {
     const el = imgRef.current;
     if (!el || tool !== 'rounded') return undefined;
@@ -477,10 +763,6 @@ export default function ImagesPage() {
         break;
       }
       if (!file.type && !/\.(png|jpe?g|webp|gif)$/i.test(file.name)) continue;
-      if (file.size > 20 * 1024 * 1024) {
-        message.warning(`${file.name} 超过 20MB，已跳过`);
-        continue;
-      }
       try {
         const data = await fileToBase64(file);
         const key = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`;
@@ -995,7 +1277,7 @@ export default function ImagesPage() {
       }
       if (e.key === 'Enter' && !busy && items.length) {
         e.preventDefault();
-        runProcess('folder');
+        runCurrent();
         return;
       }
       if (tool !== 'transform' || !imgNat.w) return;
@@ -1095,6 +1377,61 @@ export default function ImagesPage() {
       </div>
     );
   };
+
+  const renderBrushControls = () => (
+    <>
+      <div className="img-tools-field">
+        <div className="img-tools-field-label"><span>画笔大小</span><b>{eraseSize}px</b></div>
+        <Slider min={8} max={150} value={eraseSize}
+          onChange={(v) => setEraseSize(Number(v))} />
+      </div>
+      <div className="img-tools-field">
+        <div className="img-tools-field-label">
+          <span>掩膜笔画</span><b>{eraseStrokes.length} 笔</b>
+        </div>
+        <div className="img-tools-chip-row">
+          <button type="button"
+            className={`img-tools-chip${!eraseErase ? ' on' : ''}`}
+            onClick={() => setEraseErase(false)}>涂抹</button>
+          <button type="button"
+            className={`img-tools-chip${eraseErase ? ' on' : ''}`}
+            onClick={() => setEraseErase(true)}>橡皮擦</button>
+          <button type="button" className="img-tools-chip" disabled={!eraseStrokes.length}
+            onClick={() => setEraseStrokes((prev) => prev.slice(0, -1))}>
+            <UndoOutlined /> 撤销
+          </button>
+          <button type="button" className="img-tools-chip" disabled={!eraseStrokes.length}
+            onClick={() => setEraseStrokes([])}>
+            <ClearOutlined /> 清除
+          </button>
+        </div>
+      </div>
+    </>
+  );
+
+  const renderEngineChips = () => (
+    <div className="img-tools-field">
+      <div className="img-tools-field-label"><span>修补算法</span></div>
+      <div className="img-tools-chip-row">
+        {cvLama && (
+          <button type="button"
+            className={`img-tools-chip${nowmAlgo === 'lama' ? ' on' : ''}`}
+            onClick={() => setNowmAlgo('lama')}>AI 修补（最佳）</button>
+        )}
+        {cvShiftmap && (
+          <button type="button"
+            className={`img-tools-chip${nowmAlgo === 'shiftmap' ? ' on' : ''}`}
+            onClick={() => setNowmAlgo('shiftmap')}>纹理修补</button>
+        )}
+        <button type="button"
+          className={`img-tools-chip${nowmAlgo === 'telea' ? ' on' : ''}`}
+          onClick={() => setNowmAlgo('telea')}>Telea（快）</button>
+        <button type="button"
+          className={`img-tools-chip${nowmAlgo === 'ns' ? ' on' : ''}`}
+          onClick={() => setNowmAlgo('ns')}>Navier-Stokes</button>
+      </div>
+    </div>
+  );
 
   const renderParams = () => {
     switch (tool) {
@@ -1249,6 +1586,65 @@ export default function ImagesPage() {
             </div>
           </>
         );
+      case 'nowm':
+        return (
+          <>
+            <h4>去水印</h4>
+            <div className="img-tools-hint">
+              在预览图上<b>拖拽框选</b>水印区域（可框多个），点「开始处理」用修补算法填掉水印。
+              适合<b>小面积</b>水印；框选略大于水印笔画效果最佳。
+            </div>
+            {cvReady === false && (
+              <div className="img-tools-hint" style={{
+                padding: '8px 10px', borderRadius: 8,
+                background: 'rgba(37,99,235,.08)', border: '1px dashed rgba(37,99,235,.4)',
+              }}>
+                去水印引擎（OpenCV，约 40MB）未安装。
+                <Button size="small" type="primary" style={{ marginLeft: 8 }}
+                  loading={installingCv} onClick={installCv}>
+                  一键安装
+                </Button>
+              </div>
+            )}
+            {renderEngineChips()}
+            <div className="img-tools-field">
+              <div className="img-tools-field-label"><span>修补半径</span><b>{nowmRadius}px</b></div>
+              <Slider min={2} max={20} value={nowmRadius} onChange={(v) => setNowmRadius(Number(v))} />
+            </div>
+            <div className="img-tools-field">
+              <div className="img-tools-field-label">
+                <span>已框选区域</span><b>{nowmAreas.length} 个</b>
+              </div>
+              <div className="img-tools-chip-row">
+                <button type="button" className="img-tools-chip" disabled={!nowmAreas.length}
+                  onClick={() => setNowmAreas((prev) => prev.slice(0, -1))}>
+                  <UndoOutlined /> 撤销上一个
+                </button>
+                <button type="button" className="img-tools-chip" disabled={!nowmAreas.length}
+                  onClick={() => setNowmAreas([])}>
+                  <ClearOutlined /> 全部清除
+                </button>
+              </div>
+            </div>
+          </>
+        );
+      case 'object':
+      case 'restore': {
+        const isRestore = tool === 'restore';
+        return (
+          <>
+            <h4>{isRestore ? '旧照修复' : '物体消除'}</h4>
+            <div className="img-tools-hint">
+              {isRestore
+                ? <>涂抹旧照片上的<b>划痕、折痕、污渍、霉点</b>，AI 重塑完好画面；小笔刷细涂更精准。</>
+                : <>涂抹要消除的内容——<b>路人、杂物、电线、铁丝网、反光块、贴纸</b>——AI 重建背后的背景。</>}
+              {' '}批量处理时掩膜会套用到<b>所有同尺寸图片</b>的相同位置。
+            </div>
+            {renderEngineChips()}
+            {renderBrushControls()}
+          </>
+        );
+      }
       case 'transform':
         return (
           <>
@@ -1518,7 +1914,7 @@ export default function ImagesPage() {
                       : `${items.length} 页 · 按序示意`}
                 </div>
                 <div className="img-tools-float" role="toolbar" aria-label="预览快捷操作">
-                  <button type="button" title="开始处理 (Enter)" onClick={() => runProcess('folder')}>
+                  <button type="button" title="开始处理 (Enter)" onClick={runCurrent}>
                     <PlayCircleOutlined />
                   </button>
                 </div>
@@ -1577,7 +1973,13 @@ export default function ImagesPage() {
                         width: singleFit.w ? `${singleFit.w}px` : undefined,
                         height: singleFit.h ? `${singleFit.h}px` : undefined,
                       }}
-                      onMouseDown={tool === 'transform' ? beginDrag('new') : undefined}
+                      onMouseDown={tool === 'transform' ? beginDrag('new')
+                        : tool === 'nowm' ? beginNowmDrag : undefined}
+                      style={{ position: 'relative', cursor: tool === 'nowm' ? 'crosshair' : undefined,
+                        ...(tool === 'transform' ? previewStyle : {}),
+                        width: singleFit.w ? `${singleFit.w}px` : undefined,
+                        height: singleFit.h ? `${singleFit.h}px` : undefined,
+                      }}
                     >
                       <img
                         ref={imgRef}
@@ -1598,6 +2000,40 @@ export default function ImagesPage() {
                           if (el.naturalWidth) setRoundScale(el.clientWidth / el.naturalWidth);
                         }}
                       />
+                      {tool === 'nowm' && imgNat.w > 0 && singleFit.w > 0 && (() => {
+                        const k = singleFit.w / imgNat.w;
+                        const box = (r, cls) => (
+                          <div key={cls === 'drag' ? 'drag' : `${r.x}-${r.y}-${r.w}-${r.h}`}
+                            className={`img-nowm-box ${cls}`}
+                            style={{
+                              left: r.x * k, top: r.y * k,
+                              width: Math.max(2, r.w * k), height: Math.max(2, r.h * k),
+                            }} />
+                        );
+                        return (
+                          <>
+                            {nowmAreas.map((r) => box(r, ''))}
+                            {nowmDrag && box(nowmDrag, 'drag')}
+                          </>
+                        );
+                      })()}
+                      {(tool === 'object' || tool === 'restore') && imgNat.w > 0 && singleFit.w > 0 && (
+                        <canvas
+                          ref={eraseCanvasRef}
+                          width={imgNat.w}
+                          height={imgNat.h}
+                          style={{
+                            position: 'absolute', left: 0, top: 0,
+                            width: `${singleFit.w}px`, height: `${singleFit.h}px`,
+                            cursor: busy ? 'wait' : 'crosshair',
+                            touchAction: 'none',
+                          }}
+                          onPointerDown={beginErasePaint}
+                          onPointerMove={moveErasePaint}
+                          onPointerUp={endErasePaint}
+                          onPointerLeave={endErasePaint}
+                        />
+                      )}
                       {tool === 'watermark' && (wmText.trim() || wmImage) && (
                         <div
                           className="img-wm-overlay"
@@ -1679,7 +2115,7 @@ export default function ImagesPage() {
                   >
                     <ScissorOutlined />
                   </button>
-                  <button type="button" title="开始处理 (Enter)" onClick={() => runProcess('folder')}>
+                  <button type="button" title="开始处理 (Enter)" onClick={runCurrent}>
                     <PlayCircleOutlined />
                   </button>
                 </div>
@@ -1780,6 +2216,13 @@ export default function ImagesPage() {
               <span className="dock-done">
                 完成 {lastResult.count}
                 {lastResult.failed ? ` · 失败 ${lastResult.failed}` : ''}
+                {lastResult.saved === false && (
+                  <>
+                    <span className="dock-unsaved">未保存</span>
+                    <Button size="small" type="primary" loading={savingResults}
+                      onClick={saveAiResults}>保存</Button>
+                  </>
+                )}
                 <Button size="small" type="link" onClick={resetStatuses}>继续</Button>
               </span>
             )}
@@ -1809,7 +2252,7 @@ export default function ImagesPage() {
                 icon={busy ? <StopOutlined /> : <PlayCircleOutlined />}
                 loading={busy}
                 disabled={!items.length}
-                onClick={() => runProcess('folder')}
+                onClick={runCurrent}
               >
                 开始处理
               </Button>

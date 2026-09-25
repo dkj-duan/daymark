@@ -14,3 +14,6 @@ data/
 .playwright-cli/
 frontend/vite.log
 .zcodeignore
+
+# AI 修补模型（208MB，超 Gitee 单文件限制，不入库；打包前放 models/ 即可）
+models/

@@ -53,15 +53,25 @@ VSVersionInfo(
   ]
 )""")
 
+# 去水印 AI 模型（lama_fp32.onnx，约 208MB）：存在才打进安装包——
+# 模型不入 git（超 Gitee 单文件限制），发布前放 <repo>/models/ 即可。
+# 缺失时打包照常成功，应用内去水印自动回退 shiftmap 并提示。
+_datas = [
+    (os.path.join(ROOT, "vigil", "static"), "vigil/static"),
+    (os.path.join(ROOT, "assets", "daymark-icon.png"), "assets"),
+    (os.path.join(ROOT, "assets", "vigil.ico"), "assets"),
+]
+_lama_model = os.path.join(ROOT, "models", "lama_fp32.onnx")
+if os.path.isfile(_lama_model):
+    _datas.append((_lama_model, "."))
+else:
+    print("[spec] 警告：models/lama_fp32.onnx 不存在，安装包将不含 AI 修补")
+
 a = Analysis(
     [os.path.join(ROOT, "desktop.py")],
     pathex=[ROOT],
     binaries=[],
-    datas=[
-        (os.path.join(ROOT, "vigil", "static"), "vigil/static"),
-        (os.path.join(ROOT, "assets", "daymark-icon.png"), "assets"),
-        (os.path.join(ROOT, "assets", "vigil.ico"), "assets"),
-    ],
+    datas=_datas,
     hiddenimports=[
         "webview.platforms.edgechromium",  # Windows WebView2 后端
         "pystray._win32",

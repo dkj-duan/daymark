@@ -351,6 +351,100 @@ class SettingsApiMixin:
         except image_tools.ImageToolsError as e:
             raise ApiError(e.status, e.message) from e
 
+    def images_remove_watermark(self, match, query, body):
+        """AI 去水印/物体消除/旧照修复共用的处理端点。
+
+        处理与保存分离：只返回内联结果（base64），不落盘——
+        用户在页面上确认效果后，再调 /api/images/save-results 保存。"""
+        import base64
+        from . import image_tools
+        body = dict(body or {})
+        files, options, _delivery, _target_dir = image_tools.validate_request(body)
+        try:
+            outputs, failed = image_tools.process_watermark_remove(files, options)
+        except image_tools.ImageToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, {
+            "ok": True,
+            "count": len(outputs),
+            "failed": failed,
+            "results": [
+                {"name": name, "data": base64.b64encode(data).decode("ascii")}
+                for name, data in outputs
+            ],
+        }
+
+    def images_save_results(self, match, query, body):
+        """保存 AI 工具的处理结果到目录（处理与保存分离的保存端点）。
+        空目录默认数据目录/images；写入 daymark-images-日期 子目录防覆盖。"""
+        import base64
+        from . import image_tools
+        body = dict(body or {})
+        files = body.get("files")
+        if not isinstance(files, list) or not files:
+            raise ApiError(400, "没有可保存的结果")
+        target_dir = str(body.get("target_dir") or "").strip().strip('"')
+        if not target_dir:
+            target_dir = self.images_default_output_dir()
+        elif not os.path.isdir(target_dir) and self._path_under_data_dir(target_dir):
+            try:
+                os.makedirs(target_dir, exist_ok=True)
+            except OSError:
+                pass
+        outputs = []
+        for i, item in enumerate(files):
+            if not isinstance(item, dict):
+                raise ApiError(400, "结果列表格式无效")
+            name = str(item.get("name") or f"result-{i + 1}.png")
+            try:
+                data = base64.b64decode(str(item.get("data") or ""))
+            except Exception as e:
+                raise ApiError(400, "结果数据不是合法的 Base64") from e
+            if not data:
+                raise ApiError(400, f"第 {i + 1} 项结果数据为空")
+            outputs.append((name, data))
+        try:
+            dest, saved = image_tools.write_folder(target_dir, outputs)
+        except image_tools.ImageToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, {"ok": True, "count": len(outputs),
+                     "path": dest, "saved_bytes": saved}
+
+    def images_cv_status(self, match, query, body):
+        """去水印引擎可用性：OpenCV（shiftmap）与 LaMa AI（模型+onnxruntime）。"""
+        from . import image_tools
+        return 200, {
+            "available": image_tools.cv2_available(),
+            "shiftmap": image_tools.shiftmap_available(),
+            "lama": image_tools.lama_available(),
+        }
+
+    def images_cv_install(self, match, query, body):
+        """一键安装去水印依赖（contrib 版 OpenCV + onnxruntime，国内镜像链）。
+        模型文件随安装包分发，不在安装期下载。装完无需重启。"""
+        from . import image_tools
+        if image_tools.cv2_available() and image_tools.shiftmap_available():
+            return 200, {"ok": True, "message": "去水印引擎已就绪"}
+        from . import deps
+        import importlib.util
+        log = []
+        ok = deps.pip_install(
+            "opencv-contrib-python-headless",
+            check=lambda: importlib.util.find_spec("cv2") is not None
+            and "xphoto" in dir(__import__("cv2")),
+            on_log=log.append)
+        if ok:
+            ok = deps.pip_install(
+                "onnxruntime",
+                check=lambda: importlib.util.find_spec("onnxruntime") is not None,
+                on_log=log.append)
+        return 200, {
+            "ok": ok,
+            "log": "\n".join(log)[-2000:],
+            "message": ("去水印引擎安装成功" if ok
+                        else "安装失败，请手动执行：pip install opencv-contrib-python-headless onnxruntime"),
+        }
+
     def images_data_base_dir(self) -> str:
         path = getattr(self.storage, "path", "") or ""
         sp = str(path)

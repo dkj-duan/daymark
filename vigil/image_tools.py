@@ -9,8 +9,8 @@ import zipfile
 from datetime import date
 
 MAX_FILES = 50
-MAX_FILE_BYTES = 20 * 1024 * 1024
-MAX_TOTAL_BYTES = 200 * 1024 * 1024
+# 图片大小不设限：本机自用，文件多大给多大；
+# 真正的物理上限在 HTTP 层（app.py 请求体上限）与内存
 OUTPUT_FORMATS = ("keep", "png", "jpeg", "webp")
 FLIPS = ("horizontal", "vertical", "both")
 MERGE_TOOLS = ("merge_image", "merge_pdf", "merge_gif")
@@ -56,8 +56,6 @@ def decode_base64_image(raw: str) -> bytes:
         raise ImageToolsError(400, "图片数据不是合法的 Base64") from e
     if len(data) < 8:
         raise ImageToolsError(400, "图片数据无效")
-    if len(data) > MAX_FILE_BYTES:
-        raise ImageToolsError(400, "单张图片超过 20MB 限制")
     return data
 
 
@@ -718,16 +716,12 @@ def validate_request(body: dict) -> tuple[list, dict, str, str]:
     if delivery == "folder":
         if not target_dir or not os.path.isdir(target_dir):
             raise ImageToolsError(400, "目标文件夹不存在，请重新选择")
-    total = 0
     decoded = []
     for i, item in enumerate(files):
         if not isinstance(item, dict):
             raise ImageToolsError(400, "图片列表格式无效")
         name = str(item.get("name") or f"image-{i + 1}")
         data = decode_base64_image(item.get("data") or "")
-        total += len(data)
-        if total > MAX_TOTAL_BYTES:
-            raise ImageToolsError(400, f"单次总大小不能超过 {MAX_TOTAL_BYTES // (1024 * 1024)}MB")
         decoded.append((name, data))
     return decoded, options, delivery, target_dir
 
@@ -817,3 +811,294 @@ def run(body: dict) -> dict:
         "path": None,
         "saved_bytes": len(zdata),
     }
+
+
+# ---------- 去水印（OpenCV inpaint，可选依赖） ----------
+
+INPAINT_ALGOS = ("lama", "shiftmap", "telea", "ns")
+INPAINT_MAX_SIDE = 4000        # 过大图先等比缩到该边长内再修补（性能保护）
+INPAINT_SHIFTMAP_MAX_SIDE = 2000  # shiftmap 更慢，计算尺寸进一步收紧
+INPAINT_FSR_MAX_SIDE = 1200    # FSR 复杂度爆炸，仅在小包围盒内全分辨率跑
+INPAINT_MAX_AREAS = 50         # 单次最多 50 个选区
+INPAINT_MASK_MAX_FRACTION = 0.6  # 掩膜超过画布 60% 判为误操作拒处理
+
+
+def require_opencv():
+    try:
+        import cv2  # noqa: F401
+    except ImportError as e:
+        raise ImageToolsError(
+            503,
+            "去水印需要 OpenCV：在图片页点「一键安装」，或 pip install opencv-python-headless"
+        ) from e
+
+
+def cv2_available() -> bool:
+    try:
+        import cv2  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def lama_available() -> bool:
+    """AI 修补（LaMa）：需要 onnxruntime 与随包分发的模型文件。"""
+    from . import lama
+    return lama.available()
+
+
+def shiftmap_available() -> bool:
+    """纹理修补（shiftmap）需要 contrib 版 OpenCV（xphoto 模块）。"""
+    try:
+        import cv2
+        return hasattr(cv2, "xphoto") and hasattr(cv2.xphoto, "inpaint")
+    except ImportError:
+        return False
+
+
+fsr_available = shiftmap_available  # 同在 xphoto 模块，可用性一致
+
+
+def decode_mask(mask_b64: str, width: int, height: int) -> "object":
+    """前端掩膜 PNG（base64，与原图同宽高，选区为白）→ cv2 灰度掩膜。
+
+    前端按原图像素坐标绘制，这里只做尺寸校验与二值化，不猜坐标。"""
+    import numpy as np
+    from PIL import Image
+    raw = base64.b64decode(mask_b64)
+    m = Image.open(io.BytesIO(raw))
+    if m.size != (width, height):
+        m = m.resize((width, height), Image.NEAREST)
+    arr = np.array(m.convert("L"))
+    return (arr > 127).astype(np.uint8) * 255
+
+
+def validate_inpaint_options(options: dict, sizes: list[tuple[int, int]]) -> list:
+    """校验去水印请求：areas（矩形/画笔掩膜二选一或叠加）、算法、半径。
+
+    sizes 为每张图的 (宽, 高)。返回归一化的 per-image 掩膜构造参数列表：
+    [{rects: [(x,y,w,h)], strokes_b64: [str], ...}]。"""
+    areas = (options or {}).get("areas")
+    if not isinstance(areas, list) or not areas:
+        raise ImageToolsError(400, "请先在图上框选或涂抹水印区域")
+    if len(areas) > INPAINT_MAX_AREAS:
+        raise ImageToolsError(400, f"选区最多 {INPAINT_MAX_AREAS} 个")
+    algo = str((options or {}).get("algo") or "telea").lower()
+    if algo not in INPAINT_ALGOS:
+        raise ImageToolsError(400, "算法必须是 telea / ns")
+    try:
+        radius = int((options or {}).get("radius") or 4)
+    except (TypeError, ValueError):
+        radius = 4
+    radius = max(2, min(20, radius))
+
+    first_w, first_h = sizes[0]
+    rects, strokes = [], []
+    for a in areas:
+        kind = str(a.get("type") or "rect")
+        if kind == "rect":
+            try:
+                x, y = int(a["x"]), int(a["y"])
+                w, h = int(a["w"]), int(a["h"])
+            except (KeyError, TypeError, ValueError):
+                raise ImageToolsError(400, "矩形选区参数无效")
+            if w <= 0 or h <= 0:
+                raise ImageToolsError(400, "矩形选区宽高需大于 0")
+            rects.append((max(0, x), max(0, y), w, h))
+        elif kind == "stroke":
+            png = str(a.get("png") or "")
+            if not png:
+                raise ImageToolsError(400, "画笔选区缺少掩膜数据")
+            strokes.append(png)
+        else:
+            raise ImageToolsError(400, f"未知选区类型：{kind}")
+    if not rects and not strokes:
+        raise ImageToolsError(400, "请先在图上框选或涂抹水印区域")
+    return [{
+        "rects": rects,
+        "strokes": strokes,
+        "size": (first_w, first_h),
+    }], algo, radius
+
+
+def build_mask(width: int, height: int, rects: list, strokes: list) -> "object":
+    """矩形 ∪ 画笔 → 掩膜（cv2 uint8，0/255）。"""
+    import numpy as np
+    mask = np.zeros((height, width), np.uint8)
+    for x, y, w, h in rects:
+        mask[max(0, y):min(height, y + h), max(0, x):min(width, x + w)] = 255
+    for png in strokes:
+        s = decode_mask(png, width, height)
+        mask[s > 0] = 255
+    return mask
+
+
+def tighten_rect_mask(arr, mask, rects):
+    """矩形选区自动收紧为水印笔画掩膜。
+
+    shiftmap 搬运纹理时会把掩膜区内的字形块当素材抄回来——实心大矩形
+    掩膜是它的灾难场景（输出黑白碎块）。这里在每个矩形内用 Otsu 自适应
+    阈值分离"亮水印笔画 vs 背景"（白色/半透明白字水印的常见形态），
+    只保留笔画并外扩盖住抗锯齿边缘与暗晕圈。
+    守卫：分割出的笔画占比不在 2%–55%、或明暗差不足（Otsu 对无明显
+    双峰的框必然乱分）时，该矩形保留原样回退，检测失败不劣化。"""
+    import numpy as np
+    import cv2
+    if not rects:
+        return mask
+    H, W = mask.shape[:2]
+    g = arr.mean(axis=2).astype(np.uint8)
+    refined = np.zeros_like(mask)
+    tightened = False
+    for (x, y, rw, rh) in rects:
+        x0, y0 = max(0, int(x)), max(0, int(y))
+        x1, y1 = min(W, int(x) + int(rw)), min(H, int(y) + int(rh))
+        if x1 - x0 < 16 or y1 - y0 < 16:
+            continue
+        sub = g[y0:y1, x0:x1]
+        otsu, bw = cv2.threshold(sub, 0, 255,
+                                 cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        frac = float((bw > 0).mean())
+        mean_bright = float(sub[bw > 0].mean()) if (bw > 0).any() else 0.0
+        mean_dark = float(sub[bw == 0].mean()) if (bw == 0).any() else 0.0
+        # 双峰不明显（明暗差小）或占比异常 → 亮水印假设不成立，回退
+        if not (0.02 <= frac <= 0.55) or mean_bright - mean_dark < 40:
+            continue
+        sm = bw.copy()
+        sm = cv2.morphologyEx(sm, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+        sm = cv2.dilate(sm, np.ones((13, 13), np.uint8), iterations=2)
+        refined[y0:y1, x0:x1] = np.maximum(refined[y0:y1, x0:x1], sm)
+        tightened = True
+    return refined if tightened else mask
+
+
+def remove_watermark_one(arr, mask, algo: str, radius: int) -> tuple[str, bytes]:
+    """单张去水印（arr 为 RGB ndarray）：cv2 inpaint → PNG 字节。
+
+    只对掩膜外扩 32px 的包围盒区域做修补（小区域全分辨率计算，比整图
+    降采样快得多也精细得多）；掩膜边缘高斯羽化后与原图混合，消除矩形/
+    涂抹选区的规则硬边。输出分辨率永远等于输入。"""
+    import numpy as np
+    import cv2
+    from PIL import Image
+    h, w = arr.shape[:2]
+    frac = float((mask > 0).mean())
+    if frac <= 0:
+        raise ImageToolsError(400, "掩膜为空：请框选或涂抹水印区域")
+    if frac > INPAINT_MASK_MAX_FRACTION:
+        raise ImageToolsError(400, "选区超过画面 60%，疑似误操作；请缩小选区")
+
+    ys, xs = np.where(mask > 0)
+    # lama 吃上下文越多重建越好：给掩膜包围盒 25% 的边距（封顶 300px）
+    if algo == "lama":
+        margin = min(300, max(32, int(0.25 * max(
+            int(ys.max()) - int(ys.min()), int(xs.max()) - int(xs.min())))))
+    else:
+        margin = 32
+    y0 = max(0, int(ys.min()) - margin)
+    y1 = min(h, int(ys.max()) + 1 + margin)
+    x0 = max(0, int(xs.min()) - margin)
+    x1 = min(w, int(xs.max()) + 1 + margin)
+    crop = arr[y0:y1, x0:x1]
+    cmask = mask[y0:y1, x0:x1].copy()
+    ch, cw = cmask.shape[:2]
+
+    # lama 模型固定 512×512 输入（缩放推理后放大回填），无需降采样保护；
+    # 其余算法包围盒超限时才整体降采样计算
+    if algo == "shiftmap":
+        max_side = INPAINT_SHIFTMAP_MAX_SIDE
+    else:
+        max_side = INPAINT_MAX_SIDE
+    scale = 1.0
+    side = max(ch, cw)
+    if side > max_side:
+        scale = max_side / side
+        small = cv2.resize(crop, (int(cw * scale), int(ch * scale)),
+                           interpolation=cv2.INTER_AREA)
+        small_mask = cv2.resize(cmask, (small.shape[1], small.shape[0]),
+                                interpolation=cv2.INTER_NEAREST)
+    else:
+        small, small_mask = crop, cmask
+
+    if algo == "lama":
+        # LaMa AI 修补：全卷积网络重建，复杂纹理可达无痕（图二水平）
+        from . import lama
+        if not lama.available():
+            raise ImageToolsError(
+                503, "AI 修补引擎未就绪（需 onnxruntime 与模型文件）")
+        inpainted = lama.run(small, small_mask)
+    elif algo == "shiftmap":
+        # 碎片搬运修补：从画面其他区域搬真实纹理块拼合，纹理延续远好于
+        # Telea/NS 的扩散涂抹（碎石/草地类背景差距尤其大）。xphoto 的掩膜
+        # 语义相反：0=待修补，非 0=有效区域
+        if not shiftmap_available():
+            raise ImageToolsError(
+                400, "纹理修补需要 opencv-contrib 版本：请重新一键安装去水印引擎")
+        inpainted = np.zeros_like(small)
+        cv2.xphoto.inpaint(small, cv2.bitwise_not(small_mask), inpainted,
+                           cv2.xphoto.INPAINT_SHIFTMAP)
+    else:
+        algo_flag = cv2.INPAINT_TELEA if algo == "telea" else cv2.INPAINT_NS
+        inpainted = cv2.inpaint(small, small_mask, radius, algo_flag)
+    if scale < 1.0:
+        inpainted = cv2.resize(inpainted, (cw, ch), interpolation=cv2.INTER_CUBIC)
+
+    # 合成：修补时用外扩一圈的掩膜（把抗锯齿边缘/暗晕圈也吃进修补范围），
+    # 合成时用原始二值掩膜——接缝恰好落在合成纹理内部，不可见。
+    # 此前的"高斯羽化"是错误方案：核比笔画宽时笔画中心 alpha 到不了 1，
+    # 白字会以半透明浓度残留（实测教训）。
+    comp_mask = cv2.dilate(cmask, np.ones((9, 9), np.uint8), iterations=1)
+    alpha = (comp_mask > 0).astype(np.float32)[:, :, None]
+    blended = crop.astype(np.float32) * (1 - alpha) \
+        + inpainted.astype(np.float32) * alpha
+    arr[y0:y1, x0:x1] = np.clip(blended.round(), 0, 255).astype(np.uint8)
+
+    im = Image.fromarray(arr)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return f"nowm-{int(radius)}-{algo}.png", buf.getvalue()
+
+
+def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> tuple[list, list]:
+    """批量去水印：首图上取的选区套用到全部图——相同坐标仅对同尺寸图有意义，
+    尺寸不同的图明确失败（提示单独处理），不做静默错位修补。"""
+    require_opencv()
+    import numpy as np
+    from PIL import Image
+    sizes = []
+    for _, data in files:
+        with Image.open(io.BytesIO(data)) as im:
+            sizes.append(im.size)
+    (spec,), algo, radius = validate_inpaint_options(options, sizes)
+    outputs, failed = [], []
+    for i, (name, data) in enumerate(files):
+        try:
+            w, h = sizes[i]
+            if (w, h) != spec["size"]:
+                raise ImageToolsError(
+                    400, f"尺寸与首图不同（{w}×{h}），选区无法套用，请单独处理")
+            arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+            raw = build_mask(w, h, spec["rects"], spec["strokes"])
+            # 误操作防御以用户原始选区为准
+            frac = float((raw > 0).mean())
+            if frac > INPAINT_MASK_MAX_FRACTION:
+                raise ImageToolsError(
+                    400, "选区超过画面 60%，疑似误操作；请缩小选区")
+            # tighten=去水印场景：矩形自动收紧为笔画掩膜（shiftmap 硬前提）。
+            # erase（物体消除）场景用户涂哪消哪，掩膜原样使用——Otsu 的
+            # "亮笔画"假设对任意物体不成立，收紧反而会漏掉目标
+            if options.get("tighten") and spec["rects"]:
+                mask = tighten_rect_mask(arr, raw, spec["rects"])
+            else:
+                mask = raw
+            _out_name, out_data = remove_watermark_one(arr, mask, algo, radius)
+            stem = os.path.splitext(os.path.basename(name))[0]
+            suffix = "nowm" if options.get("tighten") else "erase"
+            outputs.append((f"{stem}-{suffix}.png", out_data))
+        except ImageToolsError as e:
+            if e.status == 400 and i == 0:
+                raise  # 首图的用户输入错误直接报出去
+            failed.append({"name": os.path.basename(name), "error": e.message})
+    if not outputs and failed:
+        raise ImageToolsError(422, f"全部失败：{failed[0]['error']}")
+    return outputs, failed

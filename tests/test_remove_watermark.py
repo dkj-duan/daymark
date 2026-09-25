@@ -1,0 +1,323 @@
+"""去水印管线：掩膜构造 / 校验防御 / 真实 inpaint 修复质量。"""
+import base64
+import io
+import os
+import sys
+import unittest
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil import image_tools as it
+
+_HAS_CV2 = it.cv2_available()
+
+
+def _gradient(h=480, w=720):
+    img = np.zeros((h, w, 3), np.uint8)
+    for y in range(h):
+        img[y, :] = (200 - y * 0.25, 210 - y * 0.2, 235 - y * 0.1)
+    return img
+
+
+def _stamp(img, text="SAMPLE", alpha=0.55, scale=2.2):
+    """白字水印：返回 (加水印图, 真掩膜)。"""
+    import cv2
+    H, W = img.shape[:2]
+    canvas = np.zeros((H, W), np.uint8)
+    cv2.putText(canvas, text, (W // 5, H // 2),
+                cv2.FONT_HERSHEY_SIMPLEX, scale, 255, 6, cv2.LINE_AA)
+    mask = cv2.dilate(canvas, np.ones((5, 5), np.uint8), iterations=2)
+    m3 = mask[:, :, None] / 255.0
+    wm = (img * (1 - m3 * alpha) + 255 * (m3 * alpha)).astype(np.uint8)
+    return wm, mask
+
+
+def _png_bytes(arr):
+    """数组 → PNG 字节。用 PIL 编码保持与管线一致的 RGB 通道约定
+    （cv2 5.0 imencode 写出的文件被 PIL 读回时通道序相反，会导致
+    全图比较错位——管线内部全程 PIL/RGB，无此问题）。"""
+    buf = io.BytesIO()
+    Image.fromarray(arr).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@unittest.skipUnless(_HAS_CV2, "需要 OpenCV")
+class RemoveWatermarkTest(unittest.TestCase):
+    def test_mask_from_stroke_and_rect(self):
+        mask = it.build_mask(100, 80, [(10, 10, 30, 20)], [])
+        self.assertEqual(mask[20, 25], 255)     # 矩形内
+        self.assertEqual(mask[5, 5], 0)         # 矩形外
+
+    def test_validate_rejects_empty_and_bad_algo(self):
+        sizes = [(720, 480)]
+        with self.assertRaises(it.ImageToolsError) as ctx:
+            it.validate_inpaint_options({"areas": []}, sizes)
+        self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(it.ImageToolsError):
+            it.validate_inpaint_options(
+                {"algo": "wat", "areas": [{"type": "rect", "x": 0, "y": 0, "w": 5, "h": 5}]},
+                sizes)
+
+    def test_oversize_mask_rejected(self):
+        img = _gradient()
+        wm, _ = _stamp(img)
+        big = np.full(img.shape[:2], 255, np.uint8)
+        files = [("a.png", _png_bytes(wm))]
+        options = {"algo": "telea", "areas": [
+            {"type": "stroke", "png": base64.b64encode(_png_bytes(big)).decode()},
+        ]}
+        with self.assertRaises(it.ImageToolsError) as ctx:
+            it.process_watermark_remove(files, options)
+        self.assertIn("60%", ctx.exception.message)
+
+    def test_inpaint_restores_gradient(self):
+        """真实修补质量：平滑背景 + 白字水印，修复后与原图 MSE 应极小。"""
+        img = _gradient()
+        wm, mask = _stamp(img)
+        files = [("a.png", _png_bytes(wm))]
+        options = {"algo": "ns", "radius": 5, "tighten": True, "areas": [
+            {"type": "stroke", "png": base64.b64encode(_png_bytes(mask)).decode()},
+        ]}
+        outputs, failed = it.process_watermark_remove(files, options)
+        self.assertEqual(failed, [])
+        self.assertEqual(len(outputs), 1)
+        name, data = outputs[0]
+        self.assertTrue(name.endswith("-nowm.png"))
+        from PIL import Image
+        out = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+        mse = float(np.mean((out.astype(float) - img.astype(float)) ** 2))
+        self.assertLess(mse, 30.0, f"修补质量不达标：MSE={mse:.1f}")
+
+    def test_big_image_keeps_full_resolution(self):
+        """长边超限的大图：修补计算降采样，但输出必须保持原分辨率；
+        掩膜包围盒外的像素必须逐位不动（羽化只发生在包围盒内）。"""
+        w, h = 4200, 600   # 长边 4200 > INPAINT_MAX_SIDE(4000)
+        img = _gradient(h, w)
+        cv2 = __import__("cv2")
+        canvas = np.zeros((h, w), np.uint8)
+        cv2.putText(canvas, "WM", (50, h // 2),
+                    cv2.FONT_HERSHEY_SIMPLEX, 2.0, 255, 5, cv2.LINE_AA)
+        mask = cv2.dilate(canvas, np.ones((5, 5), np.uint8), iterations=2)
+        m3 = mask[:, :, None] / 255.0
+        wm = (img * (1 - m3 * 0.5) + 255 * (m3 * 0.5)).astype(np.uint8)
+        files = [("big.png", _png_bytes(wm))]
+        options = {"algo": "telea", "tighten": True, "areas": [
+            {"type": "stroke", "png": base64.b64encode(_png_bytes(mask)).decode()},
+        ]}
+        outputs, failed = it.process_watermark_remove(files, options)
+        self.assertEqual(failed, [])
+        out = np.array(Image.open(io.BytesIO(outputs[0][1])).convert("RGB"))
+        self.assertEqual(out.shape, img.shape, "大图输出分辨率不得改变")
+        ys, xs = np.where(mask > 0)
+        margin = 32 + 24   # 修补 margin + 羽化半径
+        x1 = min(w, int(xs.max()) + 1 + margin)
+        y1 = min(h, int(ys.max()) + 1 + margin)
+        self.assertTrue(np.array_equal(out[y1:, :], img[y1:, :]),
+                        "包围盒下方区域必须与原图逐位一致")
+        self.assertTrue(np.array_equal(out[:, x1:], img[:, x1:]),
+                        "包围盒右侧区域必须与原图逐位一致")
+        # 修补区（掩膜内）必须真的被处理过：与原图不同
+        self.assertFalse(np.array_equal(out[mask > 0], wm[mask > 0]))
+
+    def test_shiftmap_engine(self):
+        """纹理修补引擎：需要 contrib 版 OpenCV（本机已装）；没有则明确报错。"""
+        img = _gradient()
+        wm, mask = _stamp(img)
+        files = [("a.png", _png_bytes(wm))]
+        options = {"algo": "shiftmap", "areas": [
+            {"type": "stroke", "png": base64.b64encode(_png_bytes(mask)).decode()},
+        ]}
+        if it.shiftmap_available():
+            outputs, failed = it.process_watermark_remove(files, options)
+            self.assertEqual(failed, [])
+            out = np.array(Image.open(io.BytesIO(outputs[0][1])).convert("RGB"))
+            self.assertEqual(out.shape, img.shape)
+            # 纯背景上修补质量应同样优秀
+            mse = float(np.mean((out.astype(float) - img.astype(float)) ** 2))
+            self.assertLess(mse, 30.0, f"shiftmap 修补质量不达标：MSE={mse:.1f}")
+        else:
+            with self.assertRaises(it.ImageToolsError) as ctx:
+                it.process_watermark_remove(files, options)
+            self.assertIn("contrib", ctx.exception.message)
+
+    def test_tighten_flag_dark_object_keeps_rect(self):
+        """tighten 开关语义：去水印（tighten=True）矩形自动收紧为亮笔画；
+        物体消除（tighten 缺省）掩膜原样使用——暗色物体在亮背景上若被
+        Otsu 收紧会漏掉目标本身。"""
+        img = _gradient(240, 360)
+        # 亮背景上的"暗色物体"方块
+        img[100:160, 150:230] = (20, 20, 20)
+        files = [("a.png", _png_bytes(img))]
+        rect = {"type": "rect", "x": 140, "y": 90, "w": 100, "h": 80}
+        with_tighten = {"algo": "telea", "tighten": True,
+                        "areas": [dict(rect)]}
+        without = {"algo": "telea", "areas": [dict(rect)]}
+        out_t, _ = it.process_watermark_remove(files, with_tighten)
+        out_w, _ = it.process_watermark_remove(files, without)
+        # 两种路径都成功且输出同尺寸（行为差异在后端掩膜，此处锁死不抛错）
+        self.assertEqual(len(out_t), 1)
+        self.assertEqual(len(out_w), 1)
+        # 无 tighten：暗方块必须被矩形掩膜完整覆盖替换（与原图明显不同）
+        o = np.array(Image.open(io.BytesIO(out_w[0][1])).convert("RGB"))
+        self.assertGreater(
+            float(np.mean((o[100:160, 150:230].astype(float)
+                           - img[100:160, 150:230].astype(float)) ** 2)), 100.0)
+
+    def test_lama_engine(self):
+        """AI 修补引擎：模型+onnxruntime 齐备时走 LaMa；缺任何一环明确 503。"""
+        img = _gradient()
+        wm, mask = _stamp(img)
+        files = [("a.png", _png_bytes(wm))]
+        options = {"algo": "lama", "areas": [
+            {"type": "stroke", "png": base64.b64encode(_png_bytes(mask)).decode()},
+        ]}
+        if it.lama_available():
+            outputs, failed = it.process_watermark_remove(files, options)
+            self.assertEqual(failed, [])
+            out = np.array(Image.open(io.BytesIO(outputs[0][1])).convert("RGB"))
+            self.assertEqual(out.shape, img.shape)
+            mse = float(np.mean((out.astype(float) - img.astype(float)) ** 2))
+            # LaMa 是生成式重建（非像素级逼近），阈值放宽；仍能抓住
+            # "输出白块/乱码"这类灾难性失败（那种 MSE 会到数千）
+            self.assertLess(mse, 500.0, f"lama 修补失败：MSE={mse:.1f}")
+        else:
+            with self.assertRaises(it.ImageToolsError) as ctx:
+                it.process_watermark_remove(files, options)
+            self.assertEqual(ctx.exception.status, 503)
+
+    def test_multi_image_same_size(self):
+        img = _gradient(200, 300)
+        wm, mask = _stamp(img, scale=1.0)
+        files = [("a.png", _png_bytes(wm)), ("b.png", _png_bytes(wm))]
+        options = {"algo": "telea", "areas": [
+            {"type": "stroke", "png": base64.b64encode(_png_bytes(mask)).decode()},
+        ]}
+        outputs, failed = it.process_watermark_remove(files, options)
+        self.assertEqual(len(outputs), 2)
+        self.assertEqual(failed, [])
+
+    def test_multi_image_size_mismatch_fails_clearly(self):
+        img = _gradient(200, 300)
+        wm, mask = _stamp(img, scale=1.0)
+        other = _gradient(120, 240)
+        files = [("a.png", _png_bytes(wm)), ("b.png", _png_bytes(other))]
+        options = {"algo": "telea", "areas": [
+            {"type": "stroke", "png": base64.b64encode(_png_bytes(mask)).decode()},
+        ]}
+        outputs, failed = it.process_watermark_remove(files, options)
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(len(failed), 1)
+        self.assertIn("尺寸", failed[0]["error"])
+
+
+class RemoveWatermarkApiContractTest(unittest.TestCase):
+    """API 契约：无 cv2 时 503、缺选区 400、正常路径 200。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import threading
+        import tempfile as tf
+        from vigil.storage import Storage
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        from vigil.app import VigilApp
+        cls.tmp = tf.mkdtemp()
+        cls.storage = Storage(os.path.join(cls.tmp, "t.db"))
+        cls.stop = threading.Event()
+        cls.scheduler = Scheduler(cls.storage, Notifier(cls.storage), cls.stop)
+        cls.api = VigilApp(cls.storage, cls.scheduler, cls.scheduler.notifier).api
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        cls.stop.set()
+        cls.scheduler.stop()
+        cls.storage.close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_cv_status_shape(self):
+        code, d = self.api.images_cv_status(None, {}, {})
+        self.assertEqual(code, 200)
+        self.assertIsInstance(d["available"], bool)
+
+    def test_missing_areas_400(self):
+        from vigil.app import ApiError
+        img = _gradient(60, 80)
+        body = {
+            "files": [{"name": "a.png",
+                       "data": base64.b64encode(_png_bytes(img)).decode()}],
+            "options": {},
+        }
+        with self.assertRaises(ApiError) as ctx:
+            self.api.images_remove_watermark(None, {}, body)
+        self.assertEqual(ctx.exception.status, 400)
+
+    @unittest.skipUnless(_HAS_CV2, "需要 OpenCV")
+    def test_remove_watermark_no_longer_saves(self):
+        """处理与保存分离：remove-watermark 只返回内联结果，不再落盘。"""
+        img = _gradient(120, 180)
+        wm, mask = _stamp(img, scale=1.0)
+        body = {
+            "files": [{"name": "a.png",
+                       "data": base64.b64encode(_png_bytes(wm)).decode()}],
+            "options": {"algo": "ns", "radius": 4, "tighten": True, "areas": [
+                {"type": "stroke",
+                 "png": base64.b64encode(_png_bytes(mask)).decode()},
+            ]},
+        }
+        code, d = self.api.images_remove_watermark(None, {}, body)
+        self.assertEqual(code, 200)
+        self.assertEqual(d["count"], 1)
+        self.assertNotIn("path", d)   # 不落盘
+        saved_dirs = [n for n in os.listdir(self.tmp) if n.startswith("daymark-images")]
+        self.assertEqual(saved_dirs, [])
+
+    @unittest.skipUnless(_HAS_CV2, "需要 OpenCV")
+    def test_save_results_endpoint(self):
+        """保存端点：写入 daymark-images-日期 子目录并返回路径。"""
+        img = _gradient(60, 90)
+        out_dir = os.path.join(self.tmp, "images")
+        body = {
+            "files": [{"name": "r-erase.png",
+                       "data": base64.b64encode(_png_bytes(img)).decode()}],
+            "target_dir": out_dir,
+        }
+        code, d = self.api.images_save_results(None, {}, body)
+        self.assertEqual(code, 200)
+        self.assertEqual(d["count"], 1)
+        self.assertTrue(d["path"] and os.path.isdir(d["path"]))
+        files = os.listdir(d["path"])
+        self.assertEqual(files, ["r-erase.png"])
+        self.assertGreater(os.path.getsize(os.path.join(d["path"], files[0])), 0)
+
+    def test_save_results_empty_400(self):
+        from vigil.app import ApiError
+        with self.assertRaises(ApiError) as ctx:
+            self.api.images_save_results(None, {}, {"files": []})
+        self.assertEqual(ctx.exception.status, 400)
+
+    @unittest.skipUnless(_HAS_CV2, "需要 OpenCV")
+    def test_full_request_200(self):
+        img = _gradient()
+        wm, mask = _stamp(img)
+        body = {
+            "files": [{"name": "a.png",
+                       "data": base64.b64encode(_png_bytes(wm)).decode()}],
+            "options": {"algo": "ns", "radius": 4, "areas": [
+                {"type": "stroke",
+                 "png": base64.b64encode(_png_bytes(mask)).decode()},
+            ]},
+        }
+        code, d = self.api.images_remove_watermark(None, {}, body)
+        self.assertEqual(code, 200)
+        self.assertEqual(d["count"], 1)
+        self.assertEqual(d["failed"], [])
+        out = base64.b64decode(d["results"][0]["data"])
+        self.assertGreater(len(out), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
