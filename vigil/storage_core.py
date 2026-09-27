@@ -16,9 +16,9 @@ from .storage_notes import NotesStorageMixin
 from .storage_report import ReportStorageMixin
 from .storage_stats import StatsStorageMixin
 from .storage_sync import SyncStorageMixin
-from .storage_schema import SCHEMA
+from .storage_schema import FTS_SCHEMA, SCHEMA
 from .storage_todo import TodoStorageMixin
-from .storage_util import now_ms
+from .storage_util import fts_match, fts_seg_text, like_all, now_ms
 
 
 class Storage(
@@ -36,11 +36,40 @@ class Storage(
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        # fts_seg 必须先于任何触发器执行注册：触发器随库持久化，
+        # 本连接一写表就会调它（缺失即 no such function）
+        self._db.create_function("fts_seg", 1, fts_seg_text, deterministic=True)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(SCHEMA)
+        self._fts_ok = self._create_fts_schema()
         self._migrate()
         self._db.commit()
+
+    def _create_fts_schema(self) -> bool:
+        """建 FTS5 虚拟表与同步触发器。SQLite 未编入 FTS5 模块时返回 False，
+        搜索条件整体回落 LIKE（见 _search_cond），不能拖垮启动。"""
+        try:
+            self._db.executescript(FTS_SCHEMA)
+            return True
+        except sqlite3.OperationalError:
+            logging.getLogger("vigil.storage").warning(
+                "SQLite 不支持 FTS5，全文搜索回落 LIKE", exc_info=True)
+            return False
+
+    def _search_cond(self, kind: str, id_expr: str, q, like_cols: tuple,
+                     numeric: bool = True):
+        """搜索查询条件：FTS5 能表达的走 search_index 子句，否则回落 LIKE。
+
+        kind/ref 对应 FTS_SCHEMA 里的来源标记；numeric=False 给 notes.uid 这类
+        文本主键。返回 (条件, 参数)，无关键词时条件为空串。
+        """
+        match = fts_match(q) if self._fts_ok else None
+        if match:
+            ref = "CAST(ref AS INTEGER)" if numeric else "ref"
+            return (f"{id_expr} IN (SELECT {ref} FROM search_index "
+                    f"WHERE search_index MATCH ? AND kind = ?)", [match, kind])
+        return like_all(like_cols, q)
 
     def _migrate(self):
         """轻量迁移：给老库补新列（IF NOT EXISTS 建表只对新建库生效）。"""
@@ -58,6 +87,38 @@ class Storage(
             except sqlite3.OperationalError:
                 pass  # 列已存在
         self._backfill_clipboard_image_kind()
+        if self._fts_ok and not self.get_setting("search_index_v1"):
+            self._rebuild_search_index()
+            self.set_setting("search_index_v1", True)
+
+    def _rebuild_search_index(self):
+        """全量重建全文索引（首次启用或索引缺失时）。含 notes 墓碑行——
+        LWW 合并可能把墓碑改回活笔记，索引里留着原文才搜得到；查询侧过滤。"""
+        with self._lock:
+            self._db.execute("DELETE FROM search_index")
+            for sql in (
+                "INSERT INTO search_index (kind, ref, title, body) "
+                "SELECT 'entry', CAST(id AS TEXT), fts_seg(title), "
+                "fts_seg(content || ' ' || detail || ' ' || tags || ' ' || author) "
+                "FROM report_entries",
+                "INSERT INTO search_index (kind, ref, title, body) "
+                "SELECT 'report', CAST(id AS TEXT), fts_seg(kind || ' ' || period), "
+                "fts_seg(content_md) FROM reports",
+                "INSERT INTO search_index (kind, ref, title, body) "
+                "SELECT 'devlog', CAST(id AS TEXT), fts_seg(title), fts_seg(content) "
+                "FROM devlogs",
+                "INSERT INTO search_index (kind, ref, title, body) "
+                "SELECT 'clip', CAST(id AS TEXT), fts_seg(text_preview), "
+                "fts_seg(content) FROM clipboard_items",
+                "INSERT INTO search_index (kind, ref, title, body) "
+                "SELECT 'todo', CAST(id AS TEXT), fts_seg(title), "
+                "fts_seg(notes || ' ' || tags) FROM todos",
+                "INSERT INTO search_index (kind, ref, title, body) "
+                "SELECT 'note', uid, fts_seg(title), fts_seg(body || ' ' || tags) "
+                "FROM notes",
+            ):
+                self._db.execute(sql)
+            self._db.commit()
 
     def _backfill_clipboard_image_kind(self):
         """一次性：把旧规则写成 files 的纯图片条目重分类为 image，并重算 hash。

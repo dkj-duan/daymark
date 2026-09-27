@@ -1,7 +1,7 @@
 """笔记与版本历史（冲突副本）的存取 Mixin，由 storage_core.Storage 组合。"""
 import re
 
-from .storage_util import like_all, now_ms
+from .storage_util import now_ms
 
 
 class NotesStorageMixin:
@@ -135,7 +135,8 @@ class NotesStorageMixin:
             conds.append("(',' || tags || ',') LIKE ?")
             args.append(f"%,{tag},%")
         if q:
-            cond, cond_args = like_all(("title", "body", "tags"), q)
+            cond, cond_args = self._search_cond(
+                "note", "uid", q, ("title", "body", "tags"), numeric=False)
             conds.append(cond)
             args.extend(cond_args)
         return (" AND " + " AND ".join(conds)) if conds else ""
@@ -183,7 +184,8 @@ class NotesStorageMixin:
         if not q:
             return []
         args: list = []
-        cond, cond_args = like_all(("title", "body", "tags"), q)
+        cond, cond_args = self._search_cond(
+            "note", "uid", q, ("title", "body", "tags"), numeric=False)
         return self._fetch_all(
             f"SELECT * FROM notes WHERE deleted_at IS NULL AND {cond} "
             "ORDER BY updated_at DESC LIMIT ?", (*cond_args, *args, limit), self._note_row)

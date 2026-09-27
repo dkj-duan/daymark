@@ -5,7 +5,7 @@ toggle_todo 对重复任务补写日报条目（_log_todo_report_locked）是纯
 """
 import sqlite3
 
-from .storage_util import like_all, next_repeat_due, now_ms
+from .storage_util import next_repeat_due, now_ms
 
 
 class TodoStorageMixin:
@@ -42,7 +42,7 @@ class TodoStorageMixin:
 
     def _todo_filters(self, sql: str, args: list, q: str = None,
                       priority=None, tag: str = None):
-        cond, cond_args = like_all(("title", "notes"), q)
+        cond, cond_args = self._search_cond("todo", "id", q, ("title", "notes"))
         if cond:
             sql += " AND " + cond
             args += cond_args
@@ -267,7 +267,7 @@ class TodoStorageMixin:
         q = (q or "").strip()
         if not q:
             return []
-        cond, cond_args = like_all(("title", "notes"), q)
+        cond, cond_args = self._search_cond("todo", "id", q, ("title", "notes"))
         return self._fetch_all(
             f"SELECT * FROM todos WHERE {cond} "
             "ORDER BY done ASC, updated_at DESC LIMIT ?",

@@ -2,7 +2,7 @@
 import re
 import sqlite3
 
-from .storage_util import bool_int, like_all, normalize_author_filter, now_ms
+from .storage_util import bool_int, normalize_author_filter, now_ms
 
 
 class ReportStorageMixin:
@@ -175,8 +175,9 @@ class ReportStorageMixin:
         if author is not None and author != "":
             sql += " AND e.author = ?"
             args.append(author)
-        cond, cond_args = like_all(
-            ("e.content", "e.title", "e.author", "e.tags", "e.detail"), q)
+        cond, cond_args = self._search_cond(
+            "entry", "e.id", q,
+            ("e.content", "e.title", "e.author", "e.tags", "e.detail"))
         if cond:
             sql += " AND " + cond
             args += cond_args
@@ -218,7 +219,8 @@ class ReportStorageMixin:
         if author is not None and author != "":
             sql += " AND author = ?"
             args.append(author)
-        cond, cond_args = like_all(("content", "title", "author", "tags", "detail"), q)
+        cond, cond_args = self._search_cond(
+            "entry", "id", q, ("content", "title", "author", "tags", "detail"))
         if cond:
             sql += " AND " + cond
             args += cond_args
@@ -255,7 +257,8 @@ class ReportStorageMixin:
         if kind is not None:
             sql += " AND kind = ?"
             args.append(kind)
-        cond, cond_args = like_all(("content_md", "period"), q)
+        cond, cond_args = self._search_cond(
+            "report", "id", q, ("content_md", "period"))
         if cond:
             sql += " AND " + cond
             args += cond_args
@@ -312,7 +315,7 @@ class ReportStorageMixin:
         if end_day is not None:
             sql += " AND day <= ?"
             args.append(end_day)
-        cond, cond_args = like_all(("title", "content"), q)
+        cond, cond_args = self._search_cond("devlog", "id", q, ("title", "content"))
         if cond:
             sql += " AND " + cond
             args += cond_args

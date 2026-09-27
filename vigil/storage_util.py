@@ -57,6 +57,36 @@ def like_all(cols: tuple, q: str) -> tuple:
     return conds, args
 
 
+# ---------- FTS5 全文索引（search_index） ----------
+
+def fts_seg_text(text) -> str:
+    """索引侧字符切分：逐字符插空格。unicode61 默认把整串中文当一个 token，
+    拆成单字后查询侧用同款切分包成短语，才能得到与 LIKE 一致的子串匹配
+    （"日志" 能命中 "开发日志"）。作为 SQLite 函数 fts_seg 注册在连接上，
+    同步触发器与回填都走它，保证索引与查询两侧切分口径永远一致。
+    """
+    return " ".join(text or "")
+
+
+def fts_match(q: str):
+    """用户查询 → FTS5 MATCH 表达式；返回 None 表示这个查询交给 LIKE 更准。
+
+    按空格拆词、词间 AND（与 like_all 同口径），每个词包成逐字短语
+    `"记 录"`——纯字母数字的词才敢这么包：标点/下划线会被 unicode61 丢掉，
+    短语会失真（搜 "a_b" 命中 "ab"），这类词整个查询回落 LIKE 走字面匹配。
+    词内只可能有字母数字，不携带 FTS5 语法字符，无需转义。
+    """
+    tokens = str(q or "").split()
+    if not tokens:
+        return None
+    parts = []
+    for t in tokens:
+        if not all(ch.isalnum() for ch in t):
+            return None
+        parts.append('"' + " ".join(t) + '"')
+    return " ".join(parts)
+
+
 # ---------- 数据目录标记（设置里更换数据文件夹后，重启时据此定位） ----------
 
 def data_dir_marker() -> str:

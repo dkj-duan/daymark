@@ -1,5 +1,5 @@
 """剪贴板历史的存取 Mixin，由 storage_core.Storage 组合。"""
-from .storage_util import like_all, now_ms
+from .storage_util import now_ms
 
 
 class ClipboardStorageMixin:
@@ -52,7 +52,8 @@ class ClipboardStorageMixin:
         if kind:
             sql += " AND kind = ?"
             args.append(kind)
-        cond, cond_args = like_all(("content", "text_preview"), q)
+        cond, cond_args = self._search_cond(
+            "clip", "id", q, ("content", "text_preview"))
         if cond:
             sql += " AND " + cond
             args += cond_args
@@ -67,7 +68,8 @@ class ClipboardStorageMixin:
         if kind:
             sql += " AND kind = ?"
             args.append(kind)
-        cond, cond_args = like_all(("content", "text_preview"), q)
+        cond, cond_args = self._search_cond(
+            "clip", "id", q, ("content", "text_preview"))
         if cond:
             sql += " AND " + cond
             args += cond_args
