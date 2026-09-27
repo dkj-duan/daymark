@@ -67,6 +67,7 @@
 .tb-icon.purple { background: linear-gradient(135deg, #8b5cf6, #7c3aed); }
 .tb-icon.green { background: linear-gradient(135deg, #22c55e, #16a34a); }
 .tb-icon.amber { background: linear-gradient(135deg, #f59e0b, #d97706); }
+.tb-icon.cyan { background: linear-gradient(135deg, #22d3ee, #0891b2); }
 
 .tb-title { font-size: 15px; font-weight: 700; color: var(--text); }
 .tb-desc {

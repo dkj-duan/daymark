@@ -18,6 +18,7 @@ from .storage_stats import StatsStorageMixin
 from .storage_sync import SyncStorageMixin
 from .storage_schema import FTS_SCHEMA, SCHEMA
 from .storage_todo import TodoStorageMixin
+from .storage_upload import UploadStorageMixin
 from .storage_util import fts_match, fts_seg_text, like_all, now_ms
 
 
@@ -30,6 +31,7 @@ class Storage(
     NotesStorageMixin,
     BlobStorageMixin,
     SyncStorageMixin,
+    UploadStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
@@ -87,6 +89,13 @@ class Storage(
             except sqlite3.OperationalError:
                 pass  # 列已存在
         self._backfill_clipboard_image_kind()
+        # 文件库元数据列：老库（这些列进 CREATE 之前建的）补列
+        for ddl in ("ALTER TABLE uploads ADD COLUMN desc TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE uploads ADD COLUMN type TEXT NOT NULL DEFAULT ''"):
+            try:
+                self._db.execute(ddl)
+            except sqlite3.OperationalError:
+                pass
         if self._fts_ok and not self.get_setting("search_index_v1"):
             self._rebuild_search_index()
             self.set_setting("search_index_v1", True)

@@ -1,0 +1,469 @@
+/* 文件库 · 软件商店式布局（antd 组件 + 项目设计令牌）
+   结构：页头(搜索/上传) → 两阶段进度 → 精选横幅 → 分类 Segmented → 卡片网格
+   磁贴渐变按类型着色（与工具箱图标块同一套渐变语言）。 */
+
+.page-store {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1080px;
+}
+
+.st-loading {
+  padding: 60px 0;
+  text-align: center;
+  color: var(--text3);
+}
+
+.st-gate-note {
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text3);
+  margin: -6px 0 0;
+}
+
+/* ---------- 页头 ---------- */
+
+.st-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.st-title {
+  min-width: 0;
+  margin-right: auto;
+}
+
+.st-title h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.st-title span {
+  display: block;
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--text2);
+}
+
+.st-search {
+  width: 260px;
+  flex: none;
+}
+
+/* ---------- 上传进度卡 ---------- */
+
+.st-progress-card {
+  position: relative;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 92px 14px 16px;
+}
+
+.st-progress-info {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.st-progress-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.st-progress-meta {
+  flex: none;
+  font-size: 12px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-progress-cancel {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+/* ---------- 精选横幅 ---------- */
+
+.st-hero {
+  display: flex;
+  gap: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  transition: border-color var(--dur, .22s);
+}
+
+.st-hero.fresh {
+  border-color: var(--green);
+}
+
+.st-hero-tile {
+  flex: none;
+  width: 168px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 52px;
+}
+
+.st-hero-main {
+  flex: 1;
+  min-width: 0;
+  padding: 18px 22px 16px;
+  display: flex;
+  flex-direction: column;
+}
+
+.st-hero-tags {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-hero-time {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text3);
+}
+
+.st-hero-name {
+  margin: 10px 0 4px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-hero-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.st-hero-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: auto;
+  padding-top: 14px;
+}
+
+.st-hero-meta {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-hero-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---------- 分类工具条 ---------- */
+
+.st-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.st-stats {
+  font-size: 12.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 卡片网格 ---------- */
+
+.st-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+  gap: 16px;
+}
+
+.st-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  transition: transform var(--dur, .22s) var(--ease, ease),
+    box-shadow var(--dur, .22s) var(--ease, ease),
+    border-color var(--dur, .22s);
+}
+
+.st-card:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-2, 0 6px 20px rgba(16, 24, 40, .06));
+}
+
+.st-card.fresh {
+  border-color: var(--green);
+  animation: stFresh 2.4s ease;
+}
+
+@keyframes stFresh {
+  0%, 60% { box-shadow: 0 0 0 3px var(--green-bg); }
+  100% { box-shadow: none; }
+}
+
+/* 磁贴（渐变 + 大字形） */
+
+.st-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: #fff;
+}
+
+.st-tile-glyph {
+  font-size: 44px;
+  opacity: .95;
+  transition: transform var(--dur, .22s);
+}
+
+.st-card:hover .st-tile-glyph {
+  transform: scale(1.08);
+}
+
+.st-tile-state {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  margin: 0;
+  background: rgba(255, 255, 255, .92) !important;
+  border: none !important;
+}
+
+.st-tile-progress {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  background: rgba(0, 0, 0, .28);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+/* 类型渐变（与工具箱图标块同语言） */
+
+.type-doc .st-tile, .st-hero.type-doc .st-hero-tile, .st-modal-tile.type-doc {
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+}
+.type-img .st-tile, .st-hero.type-img .st-hero-tile, .st-modal-tile.type-img {
+  background: linear-gradient(135deg, #22c55e, #16a34a);
+}
+.type-video .st-tile, .st-hero.type-video .st-hero-tile, .st-modal-tile.type-video {
+  background: linear-gradient(135deg, #8b5cf6, #7c3aed);
+}
+.type-zip .st-tile, .st-hero.type-zip .st-hero-tile, .st-modal-tile.type-zip {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+}
+.type-other .st-tile, .st-hero.type-other .st-hero-tile, .st-modal-tile.type-other {
+  background: linear-gradient(135deg, #64748b, #475569);
+}
+
+/* 卡片正文 */
+
+.st-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.st-card-name {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-card-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text2);
+  min-height: 38px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.st-no-desc {
+  color: var(--text3);
+  font-style: italic;
+}
+
+.st-card-err {
+  margin: 0;
+  font-size: 12px;
+  color: var(--red);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-card-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  padding-top: 2px;
+}
+
+.st-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-top: 6px;
+  border-top: 1px solid var(--soft-border, var(--border));
+  padding-top: 6px;
+  opacity: .72;
+  transition: opacity var(--dur, .22s);
+}
+
+.st-card:hover .st-card-actions {
+  opacity: 1;
+}
+
+.st-card-spacer {
+  flex: 1;
+}
+
+/* ---------- 空态 ---------- */
+
+.st-empty-wrap {
+  background: var(--card);
+  border: 1px dashed var(--border);
+  border-radius: 14px;
+  padding: 44px 20px 36px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ---------- 详情弹窗 ---------- */
+
+.st-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.st-modal-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 96px;
+  border-radius: 12px;
+  color: #fff;
+  font-size: 40px;
+}
+
+.st-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.st-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text2);
+}
+
+.st-modal-meta {
+  background: var(--surface-2);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.st-key {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text2);
+  display: inline-block;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.st-modal-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text3);
+}
+
+.st-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.st-modal-foot-right {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---------- 窄屏 ---------- */
+
+@media (max-width: 720px) {
+  .st-head { flex-wrap: wrap; }
+  .st-search { width: 100%; order: 3; }
+  .st-hero-tile { width: 110px; font-size: 38px; }
+  .st-hero-name { font-size: 17px; }
+}

@@ -5,7 +5,7 @@ import {
   FileTextOutlined, GlobalOutlined, HomeOutlined, LeftOutlined, PictureOutlined, ProfileOutlined,
   RightOutlined, SettingOutlined, SettingTwoTone, InfoCircleOutlined, EditOutlined, GithubOutlined,
   SearchOutlined, ApiOutlined, SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
-  DiffOutlined, ToolOutlined, ArrowLeftOutlined,
+  DiffOutlined, ToolOutlined, ArrowLeftOutlined, CloudUploadOutlined,
 } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
 import { fmtTime } from './util.js';
@@ -27,6 +27,7 @@ import SettingsPage from './pages/SettingsPage.jsx';
 import AboutPage from './pages/AboutPage.jsx';
 import ComparePage from './pages/ComparePage.jsx';
 import ToolboxPage from './pages/ToolboxPage.jsx';
+import UploadPage from './pages/UploadPage.jsx';
 import Login from './Login.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
@@ -44,6 +45,7 @@ const PAGES = {
   git: { hash: '#/git', label: 'Git 项目', icon: <GithubOutlined /> },
   sites: { hash: '#/sites', label: '网站监听', icon: <GlobalOutlined /> },
   ports: { hash: '#/ports', label: '端口监听', icon: <ApiOutlined /> },
+  upload: { hash: '#/upload', label: '文件上传', icon: <CloudUploadOutlined /> },
 };
 
 /* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页；
@@ -112,6 +114,7 @@ function parseHashRoute() {
   }
   if (h.startsWith('#/compare')) return { page: 'compare' };
   if (h.startsWith('#/toolbox')) return { page: 'toolbox' };
+  if (h.startsWith('#/upload')) return { page: 'upload' };
   if (h.startsWith('#/images')) return { page: 'images' };
   if (h.startsWith('#/videos')) return { page: 'videos' };
   const gm = h.match(/^#\/git\?q=([^&]+)/);
@@ -572,7 +575,7 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
   );
 }
 
-const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports'];
+const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports', 'upload'];
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
   const [authed, setAuthed] = useState(false);
@@ -705,7 +708,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'notes'
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
-    || page === 'compare' || page === 'toolbox';
+    || page === 'compare' || page === 'toolbox' || page === 'upload';
 
   return (
     <div className="app-shell">
@@ -751,6 +754,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'videos' && <VideosPage />}
             {page === 'compare' && <ComparePage />}
             {page === 'toolbox' && <ToolboxPage go={go} />}
+            {page === 'upload' && <UploadPage go={go} />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

@@ -62,6 +62,7 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 - **命令面板**：`Ctrl+K` 或顶栏闪电按钮，全局搜索待办/日报/笔记/剪贴板/Git/网站/端口，直达页面与操作。
 - **内容对比**：文本/粘贴对比（行级对齐 + 行内字符级高亮、变更导航、相同行折叠、只看差异），图片对比（并排 / 差异热区 / 滑块混合三视图、差异像素占比）；docx / xlsx / pptx / pdf 自动抽取内容进同一 diff 引擎（OOXML 纯标准库解析，PDF 需可选 PyMuPDF）；对比引擎纯标准库，中文按字符精确高亮。
 - **端口监听**：本机 TCP LISTEN 一键扫描（netstat），搜索端口/进程/PID，二次确认后结束占用进程——"8080 被谁占了"再也不用翻任务管理器。
+- **文件上传（文件库）**：软件商店式布局——精选横幅 + 分类筛选 + 磁贴卡片网格；大文件直传你自己的阿里云 OSS（复用云同步配置，未配置先引导去设置）。**选完文件先弹「上传信息」设置名称/类型/描述**（名称即对象名，之后详情里还能改），本机流式落盘不占内存 → oss2 分片上传走后台线程 → 上传记录落库成文件库（刷新/重启不丢），可复制 24 小时签名链接、打开、删除（连云端对象一起删）；对象键在 `…/<空间>/uploads/` 下，「清空云端」不会误删。
 
 ### 网站监听
 
@@ -370,6 +371,14 @@ GET    /api/videos/progress                  # MVP 占位（同步任务）
 POST   /api/compare/text                     # 文本 diff（{text} 或 {path} 两种源）
 POST   /api/compare/image                    # 图片像素 diff（{path} × 2）
 GET    /api/compare/file/<hash>/diff.png     # 差异热区图（落盘缓存）
+
+# 文件上传（工具箱 → 文件库）
+GET    /api/upload/config                    # 配置门禁（未配云同步/缺 oss2 时给引导文案）
+POST   /api/upload/file?name=…               # 裸字节流式接收 → 起后台上传任务（app.py 前置分支）
+GET    /api/upload/progress?job=…            # 单任务进度（running/done/error/cancelled）
+POST   /api/upload/cancel                    # 取消后台上传任务
+GET    /api/uploads                          # 文件库列表（上传历史，落库持久化）
+DELETE /api/uploads/<id>                     # 删除记录（done 状态连云端对象一起删）
 
 # 系统
 GET|POST /api/settings                       # 全部设置

@@ -30,6 +30,7 @@ from .api_report import ReportApiMixin
 from .api_settings import SettingsApiMixin
 from .api_sync import SyncApiMixin
 from .api_todo import TodoApiMixin
+from .api_upload import UploadApiMixin
 from .api_video import VideoApiMixin
 
 # 保持 from vigil.api import ApiError / SESSION_TTL_MS 可用
@@ -56,6 +57,7 @@ class Api(
     NotesApiMixin,
     SyncApiMixin,
     AuthApiMixin,
+    UploadApiMixin,
     VideoApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
@@ -179,6 +181,12 @@ class Api(
             ("POST", re.compile(r"^/api/compare/text$"), self.compare_text),
             ("POST", re.compile(r"^/api/compare/image$"), self.compare_image),
             ("POST", re.compile(r"^/api/compare/install-pdf$"), self.compare_install_pdf),
+            ("GET", re.compile(r"^/api/upload/config$"), self.upload_config),
+            ("GET", re.compile(r"^/api/upload/progress$"), self.upload_progress),
+            ("POST", re.compile(r"^/api/upload/cancel$"), self.upload_cancel),
+            ("GET", re.compile(r"^/api/uploads$"), self.upload_list),
+            ("PUT", re.compile(r"^/api/uploads/([\w\-]{8,64})$"), self.upload_update),
+            ("DELETE", re.compile(r"^/api/uploads/([\w\-]{8,64})$"), self.upload_remove),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载

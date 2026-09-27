@@ -201,6 +201,26 @@ CREATE TABLE IF NOT EXISTS sync_state (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+
+-- 文件库（工具箱 → OSS 上传记录）：任务状态落库，刷新即历史；
+-- uploading 行若不在存活任务注册表里（应用重启），读取时归为 error
+CREATE TABLE IF NOT EXISTS uploads (
+    id         TEXT PRIMARY KEY,              -- 任务 id（uuid hex16）
+    name       TEXT NOT NULL,                 -- 显示名（上传时可改；key 内嵌此名）
+    desc       TEXT NOT NULL DEFAULT '',      -- 文件描述（上传时可填，≤300 字）
+    type       TEXT NOT NULL DEFAULT '',      -- 类型 doc/img/video/zip/other（空=按扩展名推断）
+    key        TEXT NOT NULL DEFAULT '',      -- OSS 对象键（完成后；不可变）
+    size       INTEGER NOT NULL DEFAULT 0,    -- 总字节
+    done       INTEGER NOT NULL DEFAULT 0,    -- 已传字节
+    progress   INTEGER NOT NULL DEFAULT 0,    -- 0-100
+    state      TEXT NOT NULL DEFAULT 'uploading', -- uploading/done/error/cancelled
+    url        TEXT NOT NULL DEFAULT '',      -- 签名链接（24 小时）
+    error      TEXT NOT NULL DEFAULT '',
+    tmp        TEXT NOT NULL DEFAULT '',      -- 接收中的临时文件路径（崩溃后可清理）
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_uploads_created ON uploads (created_at);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA

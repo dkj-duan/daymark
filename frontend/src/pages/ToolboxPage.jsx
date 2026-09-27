@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
+  CloudUploadOutlined,
 } from '@ant-design/icons';
 import '../styles/toolbox.css';
 
@@ -32,6 +33,13 @@ const TOOLS = [
     tone: 'amber',
     title: '端口监听',
     desc: '本机 TCP LISTEN 一键扫描，找到占用端口的进程并结束它',
+  },
+  {
+    hash: '#/upload',
+    icon: <CloudUploadOutlined />,
+    tone: 'cyan',
+    title: '文件上传',
+    desc: '大文件直传你自己的阿里云 OSS 桶，自动分片，完成后生成分享链接',
   },
 ];
 

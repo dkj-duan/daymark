@@ -404,6 +404,80 @@ class FileStreamsMixin:
             return self._send_json(400, {"error": f"上传接收失败：{e}"})
         self._send_json(200, {"ok": True, "path": final, "name": name})
 
+    # ---------- 文件上传到 OSS ----------
+
+    def _upload_file_put(self, query: dict):
+        """POST /api/upload/file?name=xxx — 裸字节流式落数据目录 tmp/upload，
+        成功后交给 api.upload_begin 起后台线程转存 OSS。
+        与 _note_file_put 同款约束：Content-Length 必带、超限必须断链，
+        否则没读完的 body 会污染 keep-alive 的下一个请求。"""
+        from .api_common import ApiError
+        from .api_upload import UPLOAD_MAX
+        # 配置门禁在读 body 之前：请求还在飞，拒绝必须关连接
+        try:
+            self.app.api.upload_precheck()
+        except ApiError as e:
+            self.close_connection = True
+            return self._send_json(e.status, {"error": e.message})
+        name = os.path.basename(
+            str((query.get("name") or [""])[0]).replace("\\", "/")).strip()
+        if not name:
+            self.close_connection = True
+            return self._send_json(400, {"error": "缺少文件名 name"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少 Content-Length，无法接收文件"})
+        if length > UPLOAD_MAX:
+            self.close_connection = True
+            gb = UPLOAD_MAX // (1024 ** 3)
+            return self._send_json(413, {"error": f"文件超过上传上限 {gb}GB"})
+        data_dir = os.path.dirname(os.path.abspath(self.app.storage.path))
+        updir = os.path.join(data_dir, "tmp", "upload")
+        try:
+            os.makedirs(updir, exist_ok=True)
+        except OSError as e:
+            self.close_connection = True
+            return self._send_json(500, {"error": f"无法创建上传目录：{e}"})
+        import uuid as _uuid
+        tmp = os.path.join(updir, f"up-{_uuid.uuid4().hex}.part")
+        received = 0
+        try:
+            with open(tmp, "wb") as f:
+                while received < length:
+                    block = self.rfile.read(min(1024 * 1024, length - received))
+                    if not block:
+                        raise ConnectionError("客户端中断了上传")
+                    f.write(block)
+                    received += len(block)
+        except (ConnectionError, OSError) as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            self.close_connection = True
+            code = 400 if isinstance(e, ConnectionError) else 500
+            return self._send_json(code, {"error": f"上传接收失败：{e}"})
+        try:
+            status, data = self.app.api.upload_begin(query, tmp)
+        except ApiError as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return self._send_json(e.status, {"error": e.message})
+        except Exception:
+            log.exception("上传任务启动失败")
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return self._send_json(500, {"error": "上传任务启动失败"})
+        self._send_json(status, data)
+
     # ---------- 头像 ----------
 
     def _profile_avatar(self):

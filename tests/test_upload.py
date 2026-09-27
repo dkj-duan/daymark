@@ -1,0 +1,391 @@
+"""文件上传到 OSS：配置门禁、任务生命周期、HTTP 流式分支接线。"""
+import http.client
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil import cloud
+from vigil.api import Api, ApiError
+from vigil.api_upload import UPLOAD_MAX, upload_key
+from vigil.app import VigilApp, VigilServer
+from vigil.notify import Notifier
+from vigil.scheduler import Scheduler
+from vigil.storage import Storage
+
+SYNC_OK = {"bucket": "test-bucket", "access_key_id": "ak", "access_key_secret": "sk"}
+
+
+def make_api():
+    storage = Storage(":memory:")
+    notifier = Notifier(storage)
+    scheduler = Scheduler(storage, notifier, threading.Event())
+    api = Api(storage, scheduler, notifier, self_port=8686)
+    return storage, scheduler, api
+
+
+class FakeOssClient:
+    """内存替身：等价 OssClient 的上传/删除接口，不联网。"""
+
+    def __init__(self):
+        self.uploaded = []
+        self.deleted = []
+
+    def resumable_upload(self, path, key, progress=None, store_root=None):
+        total = os.path.getsize(path)
+        if progress:
+            progress(total // 2, total)
+            progress(total, total)
+        self.uploaded.append((path, key))
+
+    def sign_get_url(self, key, expires=86400):
+        return f"https://bucket.example/{key}?sig=demo"
+
+    def delete_object(self, key):
+        self.deleted.append(key)
+
+
+class UploadConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.storage, self.scheduler, self.api = make_api()
+        self.addCleanup(self.scheduler.stop)
+        self.addCleanup(self.storage.close)
+
+    def test_unconfigured_points_to_sync_settings(self):
+        st, d = self.api.handle("GET", "/api/upload/config", {}, {})
+        self.assertEqual(st, 200)
+        self.assertFalse(d["configured"])
+        self.assertIn("云同步", d["reason"])
+        with self.assertRaises(ApiError):
+            self.api.upload_precheck()
+
+    def test_configured_but_sdk_missing_says_install(self):
+        self.storage.set_setting("sync", dict(SYNC_OK))
+        with patch("vigil.cloud.sdk_available", return_value=False):
+            _, d = self.api.handle("GET", "/api/upload/config", {}, {})
+        self.assertFalse(d["configured"])
+        self.assertIn("oss2", d["reason"])
+
+    def test_configured_ready(self):
+        self.storage.set_setting("sync", dict(SYNC_OK))
+        with patch("vigil.cloud.sdk_available", return_value=True):
+            _, d = self.api.handle("GET", "/api/upload/config", {}, {})
+            self.assertTrue(d["configured"])
+            self.api.upload_precheck()   # 不抛即门禁通过
+        self.assertEqual(d["bucket"], "test-bucket")
+        self.assertEqual(d["max_bytes"], UPLOAD_MAX)
+
+
+class UploadKeyTest(unittest.TestCase):
+    def test_key_layout_and_name_safety(self):
+        key = upload_key({"prefix": "daymark", "space_id": "default"},
+                         "../../etc/evil<passwd>.txt")
+        self.assertTrue(key.startswith("daymark/default/uploads/"))
+        self.assertNotIn("..", key)
+        base = key.rsplit("/", 1)[-1]
+        self.assertIn("evil_passwd_.txt", base)   # 路径段被 basename 摘掉，非法字符已清洗
+
+
+class UploadFlowTest(unittest.TestCase):
+    def setUp(self):
+        self.storage, self.scheduler, self.api = make_api()
+        self.addCleanup(self.scheduler.stop)
+        self.addCleanup(self.storage.close)
+        self.storage.set_setting("sync", dict(SYNC_OK))
+
+    def _tmp(self, content=b"hello oss"):
+        fd, path = tempfile.mkstemp(suffix=".txt")
+        os.write(fd, content)
+        os.close(fd)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        return path
+
+    def _wait_done(self, job_id, timeout=3.0):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            st, last = self.api.handle(
+                "GET", "/api/upload/progress", {"job": [job_id]}, {})
+            self.assertEqual(st, 200)
+            if last["state"] in ("done", "error", "cancelled"):
+                return last
+            time.sleep(0.05)
+        self.fail(f"上传任务未及时结束：{last}")
+
+    def test_begin_progress_done(self):
+        path = self._tmp()
+        fake = FakeOssClient()
+        with patch("vigil.cloud.sdk_available", return_value=True), \
+                patch("vigil.cloud.build_client", return_value=fake):
+            st, data = self.api.upload_begin({"name": ["测试 文件.txt"]}, path)
+        self.assertEqual(st, 200)
+        self.assertIn("/uploads/", data["key"])
+        self.assertTrue(data["key"].startswith("daymark/default/uploads/"))
+        self.assertIn("测试 文件.txt", data["key"])
+
+        result = self._wait_done(data["job_id"])
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(result["percent"], 100)
+        self.assertIn("https://bucket.example/", result["url"])
+        self.assertEqual(result["name"], "测试 文件.txt")
+        # 临时文件随任务收尾清理
+        self.assertFalse(os.path.exists(path))
+        # 底层确实走了 resumable_upload
+        self.assertEqual(len(fake.uploaded), 1)
+        self.assertEqual(fake.uploaded[0][1], data["key"])
+
+    def test_missing_temp_file_is_500(self):
+        with patch("vigil.cloud.sdk_available", return_value=True), \
+                patch("vigil.cloud.build_client", return_value=FakeOssClient()):
+            with self.assertRaises(ApiError) as ctx:
+                self.api.upload_begin({"name": ["x.txt"]},
+                                      os.path.join(tempfile.gettempdir(),
+                                                   "vigil-not-exist.tmp"))
+        self.assertEqual(ctx.exception.status, 500)
+
+    def test_progress_unknown_job_404(self):
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("GET", "/api/upload/progress", {"job": ["nope"]}, {})
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_cancel_unknown_job_404(self):
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("POST", "/api/upload/cancel", {}, {"job_id": "nope"})
+        self.assertEqual(ctx.exception.status, 404)
+
+
+class UploadLibraryTest(unittest.TestCase):
+    """文件库：历史持久化、中断回收、删除（云端 + 本地记录）。"""
+
+    def setUp(self):
+        self.storage, self.scheduler, self.api = make_api()
+        self.addCleanup(self.scheduler.stop)
+        self.addCleanup(self.storage.close)
+        self.storage.set_setting("sync", dict(SYNC_OK))
+
+    def _start_one(self, name):
+        fd, path = tempfile.mkstemp(suffix=".txt")
+        os.write(fd, b"payload")
+        os.close(fd)
+        with patch("vigil.cloud.sdk_available", return_value=True), \
+                patch("vigil.cloud.build_client", return_value=FakeOssClient()):
+            _, data = self.api.upload_begin({"name": [name]}, path)
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            _, row = self.api.handle(
+                "GET", "/api/upload/progress", {"job": [data["job_id"]]}, {})
+            if row["state"] in ("done", "error", "cancelled"):
+                return data["job_id"], row
+            time.sleep(0.05)
+        self.fail("任务未结束")
+
+    def test_history_survives_next_upload(self):
+        """核心诉求：传完一个再传一个，上一条仍在列表里。"""
+        id1, _ = self._start_one("第一份.txt")
+        id2, _ = self._start_one("第二份.txt")
+        _, d = self.api.handle("GET", "/api/uploads", {}, {})
+        ids = [f["id"] for f in d["files"]]
+        self.assertIn(id1, ids)
+        self.assertIn(id2, ids)
+        names = {f["name"] for f in d["files"]}
+        self.assertIn("第一份.txt", names)
+        for f in d["files"]:
+            self.assertEqual(f["state"], "done")
+            self.assertTrue(f["url"].startswith("https://bucket.example/"))
+            self.assertNotIn("tmp", f)   # 内部字段不出后端
+
+    def test_reap_marks_interrupted_and_cleans_tmp(self):
+        fd, path = tempfile.mkstemp(suffix=".part")
+        os.close(fd)
+        self.storage.add_upload("abcdef1234567890", "中断.txt", key="k",
+                                size=1, tmp=path)
+        _, d = self.api.handle("GET", "/api/uploads", {}, {})
+        row = d["files"][0]
+        self.assertEqual(row["state"], "error")
+        self.assertIn("中断", row["error"])
+        self.assertFalse(os.path.exists(path))   # 残留临时文件被清掉
+
+    def test_remove_done_deletes_cloud_object_and_row(self):
+        uid, row = self._start_one("要删的.txt")
+        fake = FakeOssClient()
+        with patch("vigil.cloud.sdk_available", return_value=True), \
+                patch("vigil.cloud.build_client", return_value=fake):
+            st, d = self.api.handle("DELETE", f"/api/uploads/{uid}", {}, {})
+        self.assertEqual(st, 200, d)
+        self.assertEqual(fake.deleted, [row["key"]])
+        self.assertIsNone(self.storage.get_upload(uid))
+
+    def test_remove_error_row_needs_no_cloud(self):
+        self.storage.add_upload("abcdef1234567890", "失败.txt")
+        self.storage.update_upload("abcdef1234567890", state="error",
+                                   error="炸了")
+        st, _ = self.api.handle("DELETE", "/api/uploads/abcdef1234567890",
+                                {}, {})
+        self.assertEqual(st, 200)
+        self.assertIsNone(self.storage.get_upload("abcdef1234567890"))
+
+    def test_remove_done_without_config_keeps_row(self):
+        uid, _ = self._start_one("在的.txt")
+        self.storage.set_setting("sync", {})   # 配置被清：删不掉云端就不撒谎
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("DELETE", f"/api/uploads/{uid}", {}, {})
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertIsNotNone(self.storage.get_upload(uid))
+
+    def test_remove_unknown_404(self):
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("DELETE", "/api/uploads/abcdef1234567890", {}, {})
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_update_name_and_desc(self):
+        uid, _ = self._start_one("原名.txt")
+        st, d = self.api.handle(
+            "PUT", f"/api/uploads/{uid}", {},
+            {"name": "季度报告.txt", "desc": "给管理层的汇总版"})
+        self.assertEqual(st, 200)
+        self.assertEqual(d["file"]["name"], "季度报告.txt")
+        self.assertEqual(d["file"]["desc"], "给管理层的汇总版")
+        row = self.storage.get_upload(uid)
+        self.assertEqual(row["name"], "季度报告.txt")
+        self.assertEqual(row["desc"], "给管理层的汇总版")
+        # 只改描述：名字保持
+        _, d2 = self.api.handle("PUT", f"/api/uploads/{uid}", {},
+                                {"desc": "更新过"})
+        self.assertEqual(d2["file"]["name"], "季度报告.txt")
+        self.assertEqual(d2["file"]["desc"], "更新过")
+
+    def test_update_validation(self):
+        uid, _ = self._start_one("验名.txt")
+        cases = [
+            ({"name": "   "}, 400),                       # 空名
+            ({"desc": "x" * 301}, 400),                   # 描述超长
+            ({"name": "x" * 201}, 400),                   # 名字超长
+            ({"type": "hack"}, 400),                      # 非法类型
+            ({}, 400),                                    # 无字段
+        ]
+        for body, want in cases:
+            with self.assertRaises(ApiError) as ctx:
+                self.api.handle("PUT", f"/api/uploads/{uid}", {}, body)
+            self.assertEqual(ctx.exception.status, want, body)
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("PUT", "/api/uploads/abcdef1234567890", {},
+                            {"name": "x"})
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_update_type(self):
+        uid, _ = self._start_one("改类型.png")
+        _, d = self.api.handle("PUT", f"/api/uploads/{uid}", {},
+                               {"type": "img", "desc": "产品图"})
+        self.assertEqual(d["file"]["type"], "img")
+        self.assertEqual(d["file"]["desc"], "产品图")
+        self.assertEqual(self.storage.get_upload(uid)["type"], "img")
+
+    def test_metadata_set_at_upload_time(self):
+        """上传前弹窗带来的 name/desc/type 随任务落库，key 用的是起的名。"""
+        fd, path = tempfile.mkstemp(suffix=".bin")
+        os.write(fd, b"meta")
+        os.close(fd)
+        with patch("vigil.cloud.sdk_available", return_value=True), \
+                patch("vigil.cloud.build_client", return_value=FakeOssClient()):
+            _, data = self.api.upload_begin(
+                {"name": ["年度总结.docx"], "desc": ["给管理层的汇总版"],
+                 "type": ["doc"]}, path)
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            row = self.storage.get_upload(data["job_id"])
+            if row["state"] in ("done", "error", "cancelled"):
+                break
+            time.sleep(0.05)
+        row = self.storage.get_upload(data["job_id"])
+        self.assertEqual(row["state"], "done")
+        self.assertEqual(row["name"], "年度总结.docx")
+        self.assertEqual(row["desc"], "给管理层的汇总版")
+        self.assertEqual(row["type"], "doc")
+        self.assertIn("年度总结.docx", row["key"])   # 对象名 = 用户起的名
+        # 非法类型在 begin 阶段拒绝
+        with patch("vigil.cloud.sdk_available", return_value=True), \
+                patch("vigil.cloud.build_client", return_value=FakeOssClient()):
+            with self.assertRaises(ApiError) as ctx:
+                self.api.upload_begin({"name": ["x.txt"], "type": ["bad"]}, path)
+        self.assertEqual(ctx.exception.status, 400)
+
+
+class UploadStreamHttpTest(unittest.TestCase):
+    """真实 HTTP：app.py 的 /api/upload/file 前置分支接线与两阶段全链路。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="vigil-upload-")
+        cls.storage = Storage(os.path.join(cls.tmp, "t.db"))
+        cls.notifier = Notifier(cls.storage)
+        cls.scheduler = Scheduler(cls.storage, cls.notifier, threading.Event())
+        cls.app = VigilApp(cls.storage, cls.scheduler, cls.notifier, self_port=0)
+        cls.server = VigilServer(("127.0.0.1", 0), cls.app)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.scheduler.stop()
+        cls.storage.close()
+
+    def _post_file(self, name, content, timeout=10):
+        from urllib.parse import quote
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            conn.request("POST", f"/api/upload/file?name={quote(name)}",
+                         body=content,
+                         headers={"Content-Length": str(len(content)),
+                                  "Content-Type": "application/octet-stream"})
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8") or "{}")
+        finally:
+            conn.close()
+
+    def _poll(self, job_id, timeout=5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            try:
+                conn.request("GET", f"/api/upload/progress?job={job_id}")
+                resp = conn.getresponse()
+                data = json.loads(resp.read().decode("utf-8"))
+            finally:
+                conn.close()
+            if data.get("state") not in ("uploading",):
+                return data
+            time.sleep(0.05)
+        self.fail("HTTP 上传任务超时")
+
+    def test_gate_rejects_before_config(self):
+        self.storage.set_setting("sync", {})
+        status, data = self._post_file("a.txt", b"x" * 16)
+        self.assertEqual(status, 400)
+        self.assertIn("云同步", data.get("error", ""))
+
+    def test_full_flow_small_file(self):
+        self.storage.set_setting("sync", dict(SYNC_OK))
+        fake = FakeOssClient()
+        with patch("vigil.cloud.sdk_available", return_value=True), \
+                patch("vigil.cloud.build_client", return_value=fake):
+            status, data = self._post_file(
+                "报告.txt", "内容 with spaces".encode("utf-8"))
+            self.assertEqual(status, 200, data)
+            self.assertIn("job_id", data)
+            result = self._poll(data["job_id"])
+        self.assertEqual(result["state"], "done", result)
+        self.assertEqual(result["percent"], 100)
+        self.assertTrue(result["url"].startswith("https://bucket.example/"))
+        self.assertEqual(len(fake.uploaded), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
