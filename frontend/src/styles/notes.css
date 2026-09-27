@@ -1,9 +1,16 @@
 /* 日迹 · 笔记：列表页 + 全屏编辑页 */
 
 /* ====== 笔记（独立菜单页 · 列表页 + 全屏编辑页）====== */
-.notes-home, .notes-full { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.notes-home, .notes-full { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; position: relative; }
 
-/* ---- 列表页顶栏：标题 / 搜索 / 同步 / 新建 ---- */
+/* 详情页返回顶部：视口右下固定位，压过状态条，与其它页一致 */
+.notes-full > .back-to-top.fixed {
+  right: 28px;
+  bottom: 56px;
+  z-index: 30;
+}
+
+/* ---- 列表页顶栏：标题 / 搜索 / 同步 / 新建（与详情页操作条同一套控件规格） ---- */
 .notes-top { display: flex; align-items: center; gap: 10px; }
 .notes-top-name { font-size: 14px; font-weight: 700; color: var(--text); flex: none; }
 .notes-search {
@@ -27,7 +34,31 @@
   font-size: 10px; padding: 2px; display: flex; border-radius: 50%;
 }
 .ns-clear:hover { color: var(--text); background: var(--surface-3); }
-.notes-top-r { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.notes-top-r { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+/* 与 .nf-ops 按钮同规格 */
+.notes-top .ant-btn-sm {
+  height: 28px;
+  border-radius: 8px;
+  padding: 0 12px;
+  font-size: 12px;
+  gap: 6px;
+}
+.notes-top .notes-sync-chip {
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-style: solid;
+  background: var(--bg, #f7f8fa);
+  color: var(--text2);
+  font-size: 12px;
+  padding: 0 10px;
+  gap: 6px;
+}
+.notes-top .notes-sync-chip.on {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+  color: var(--primary);
+}
 
 .notes-sync-chip {
   display: inline-flex; align-items: center; gap: 6px;
@@ -60,7 +91,7 @@
 .note-card {
   border: 1px solid var(--border); border-radius: 12px;
   background: var(--card); padding: 12px 14px 10px; cursor: pointer;
-  display: flex; flex-direction: column; gap: 6px; min-height: 118px;
+  display: flex; flex-direction: column; gap: 5px; min-height: 188px;
   transition: border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast);
 }
 .note-card:hover { border-color: var(--primary); box-shadow: var(--shadow-1); }
@@ -71,13 +102,13 @@
   50% { box-shadow: 0 0 0 3px var(--primary-weak); }
 }
 .nc-title {
-  font-weight: 700; font-size: 13.5px; color: var(--text);
+  font-weight: 700; font-size: 13px; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .nc-pin { color: var(--orange); margin-right: 4px; }
 .nc-excerpt {
-  font-size: 12px; color: var(--text3); line-height: 1.6; flex: 1;
-  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical;
+  font-size: 12px; color: var(--text3); line-height: 1.55; flex: 1;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
   overflow: hidden; word-break: break-all;
 }
 .nc-foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
@@ -96,7 +127,58 @@
   padding: 2px 0;
 }
 .nf-title::placeholder { color: var(--text3); opacity: .55; }
-.nf-ops { display: flex; align-items: center; gap: 2px; flex: none; }
+
+/* 顶栏操作条：编辑/同步/删除统一小号控件（同高、同圆角、同字号） */
+.nf-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.nf-ops .ant-btn-sm {
+  height: 28px;
+  border-radius: 8px;
+  padding: 0 12px;
+  font-size: 12px;
+  gap: 6px;
+}
+.nf-ops .ant-btn-sm.icon-only {
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+}
+.nf-ops .ant-btn-primary {
+  box-shadow: none;
+}
+.nf-ops .notes-sync-chip.small {
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-style: solid;
+  background: var(--bg, #f7f8fa);
+  color: var(--text2);
+  font-size: 12px;
+  padding: 0 10px;
+  gap: 6px;
+}
+.nf-ops .notes-sync-chip.small.on {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+.nf-ops .notes-sync-chip.small.clickable:hover {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+/* 分隔：主操作与删除 */
+.nf-ops-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 2px;
+  flex: none;
+}
 
 /* 标签行：tags 模式 Select，可选可选可输 */
 .nf-tags-row { display: flex; align-items: center; gap: 6px; min-height: 26px; }
@@ -189,6 +271,54 @@
 }
 /* 正文图片不拉伸不溢出：小于编辑器宽度的图按原始像素显示，大图等比缩到容器宽内，不出横向滚动条 */
 .ne-vditor .vditor-reset img { max-width: 100%; height: auto; }
+
+/* 预览态：只读渲染正文，不进编辑器 */
+.nf-preview {
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 8px 4px 48px;
+  line-height: 1.75;
+  color: var(--text);
+  word-break: break-word;
+}
+.nf-preview.vditor-reset {
+  font-size: 15px;
+}
+.nf-preview img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  display: block;
+  margin: 12px 0;
+}
+.nf-preview p { margin: 0.6em 0; }
+.nf-preview h1, .nf-preview h2, .nf-preview h3, .nf-preview h4 {
+  margin: 1.1em 0 0.55em;
+  line-height: 1.35;
+}
+.nf-preview pre {
+  overflow-x: auto;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg, #f6f7f9);
+}
+.nf-preview code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.92em;
+}
+.nf-preview blockquote {
+  margin: 0.8em 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--border, #d0d7e2);
+  color: var(--text2);
+}
+.nf-preview table { border-collapse: collapse; margin: 10px 0; }
+.nf-preview th, .nf-preview td {
+  border: 1px solid var(--border, #e2e6ee);
+  padding: 6px 10px;
+}
+.nf-preview img[src=""], .nf-preview img:not([src]) { display: none; }
 
 @media (max-width: 900px) {
   .notes-cards { grid-template-columns: 1fr; }

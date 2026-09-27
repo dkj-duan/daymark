@@ -5,7 +5,8 @@ import {
 } from 'antd';
 import {
   ArrowLeftOutlined, CloudDownloadOutlined, CloseOutlined, CloudUploadOutlined,
-  DeleteOutlined, DownloadOutlined, ExclamationCircleFilled, FileOutlined, FolderOpenOutlined,
+  DeleteOutlined, DownloadOutlined, EditOutlined, CheckOutlined, ExclamationCircleFilled,
+  FileOutlined, FolderOpenOutlined,
   PictureOutlined, PlayCircleOutlined, PlusOutlined, SearchOutlined, SyncOutlined,
   TagOutlined,
 } from '@ant-design/icons';
@@ -158,8 +159,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const [q, setQ] = useState('');                    // 页内搜索（列表标题/正文过滤）
   const [syncBusy, setSyncBusy] = useState(null);    // 'push' | 'pull'：手动同步进行中
   const [edReady, setEdReady] = useState(false);     // vditor 初始化完成（决定加载遮罩）
+  const [editMode, setEditMode] = useState(false);   // 默认预览，点「编辑」才进编辑器
+  const pendingEditRef = useRef(false);              // 新建后进入编辑
   const editorRef = useRef(null);                    // vditor 实例
   const editorElRef = useRef(null);
+  const previewElRef = useRef(null);                 // 预览 DOM
   const cardsRef = useRef(null);                     // 列表滚动容器（返回顶部用）
   const editorScrollRef = useRef(null);              // 编辑器滚动容器（返回顶部用）
   const editorReadyRef = useRef(false);
@@ -211,6 +215,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const prevOpenRef = useRef(openUid);
   useEffect(() => {
     if (prevOpenRef.current && !openUid) loadListRef.current({});
+    // 打开已有笔记默认预览；新建标记 pendingEditRef 进入编辑
+    if (openUid) {
+      setEditMode(!!pendingEditRef.current);
+      if (pendingEditRef.current) pendingEditRef.current = false;
+    }
     prevOpenRef.current = openUid;
   }, [openUid]);
 
@@ -518,6 +527,12 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
           'headings', 'bold', 'italic', 'strike', '|',
           'list', 'ordered-list', 'check', '|',
           'quote', 'inline-code', 'code', 'link', 'table', '|',
+          {
+            name: 'note-image',
+            tip: '上传图片（也可粘贴 / 拖入）',
+            icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v9.3l3.3-3.3a1 1 0 0 1 1.4 0L14 16l2.3-2.3a1 1 0 0 1 1.4 0L20 16V6H5zm3.5 2.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/></svg>',
+            click: () => imgInputRef.current?.click(),
+          },
           'undo', 'redo', '|',
           'fullscreen',
         ],
@@ -546,11 +561,10 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     }
   }, [scheduleSave, themeMode]);
 
-  /* 编辑页挂载且选中笔记后初始化（列表页没有编辑器元素，先跳过） */
-  useEffect(() => { initEditor(); }, [initEditor]);
+  /* 编辑页挂载且选中笔记后初始化（列表页没有编辑器元素，先跳过；预览态不建编辑器） */
   useEffect(() => {
-    if (openUid && current) initEditor();
-  }, [openUid, current, initEditor]);
+    if (editMode && openUid && current) initEditor();
+  }, [editMode, openUid, current, initEditor]);
   /* 组件卸载（切到别的标签）时销毁实例，回来后能重新初始化 */
   useEffect(() => () => {
     try { editorRef.current?.destroy(); } catch { /* ignore */ }
@@ -566,6 +580,63 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
       editorRef.current?.setTheme?.(dark ? 'dark' : 'classic', dark ? 'dark' : 'light');
     } catch { /* ignore */ }
   }, [themeMode]);
+
+  /* 预览渲染：非编辑态用 Vditor.preview（完整 Markdown/图） */
+  useEffect(() => {
+    if (editMode || !openUid || !previewElRef.current) return undefined;
+    const el = previewElRef.current;
+    let cancelled = false;
+    (async () => {
+      try {
+        let Vditor;
+        try {
+          ({ default: Vditor } = await import('vditor'));
+          await import('vditor/dist/index.css');
+        } catch { Vditor = null; }
+        if (cancelled || !Vditor?.preview || !previewElRef.current) return;
+        const dark = themeMode === 'dark';
+        await Vditor.preview(previewElRef.current, bodyRef.current || '', {
+          cdn: '/static/vditor',
+          mode: dark ? 'dark' : 'light',
+          theme: {
+            current: dark ? 'dark' : 'light',
+            path: '/static/vditor/dist/css/content-theme',
+          },
+        });
+      } catch {
+        if (el) el.textContent = bodyRef.current || '';
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [editMode, openUid, current?.uid, body, themeMode]);
+
+  /* 预览 → 编辑：确保编辑器就绪并灌入正文 */
+  const enterEdit = useCallback(async () => {
+    setEditMode(true);
+    setEdReady(false);
+    await initEditor();
+    // 编辑器挂载后把当前正文灌进去（setValue 会触发 after）
+    const t = setInterval(() => {
+      const inst = editorRef.current;
+      if (inst?.setValue) {
+        inst.setValue(bodyRef.current || '');
+        clearInterval(t);
+        setEdReady(true);
+        try { inst.focus?.(); } catch { /* ignore */ }
+      }
+    }, 50);
+    setTimeout(() => clearInterval(t), 3000);
+  }, [initEditor]);
+
+  /* 编辑 → 预览：先保存再切 */
+  const leaveEdit = useCallback(async () => {
+    if (dirty || timerRef.current) {
+      const ok = await saveNow();
+      if (!ok) return;
+    }
+    setEditMode(false);
+    setEdReady(true);
+  }, [dirty, saveNow]);
 
   /* 换笔记时把正文灌进编辑器（编辑器就绪前先短暂等待）；
      同 uid 同正文就跳过——避免重复整篇重解析 */
@@ -626,46 +697,45 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     return data.attachment;
   }, [message]);
 
-  /* 图片是正文的一部分（md 原生嵌入），视频/其他文件才是附件 */
+  /* 只保留图片：正文 Markdown 嵌入；其他附件类型不再提供入口 */
   const isImageFile = (f) => (f.type || '').startsWith('image/')
     || /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(f.name || '');
 
   const handleFiles = useCallback(async (files) => {
     if (!files?.length) return;
-    setBusyAtt(true);
     const imgs = [];
-    const rest = [];
     // 同一次粘贴里浏览器可能把同一位图以多个条目暴露（截图/剪贴板回写的位图常见），
     // 按内容 sha256 去重，否则一张图会被插入两遍
     const seen = new Set();
     for (const f of files) {
+      if (!isImageFile(f)) {
+        message.warning('只支持插入图片');
+        continue;
+      }
       try {
         const buf = await f.arrayBuffer();
         const digest = await crypto.subtle.digest('SHA-256', buf);
         const key = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
         if (seen.has(key)) continue;
         seen.add(key);
-        (isImageFile(f) ? imgs : rest).push({ file: f, buf });
+        imgs.push({ file: f, buf });
       } catch (e) {
         message.error(`${f.name}：${e.message}`);
       }
     }
+    if (!imgs.length) return;
+    setBusyAtt(true);
     const doneImgs = [];
-    const doneAtts = [];
     for (const it of imgs) {
       try { doneImgs.push(await uploadFile(it.file, it.buf)); } catch (e) { message.error(`${it.file.name}：${e.message}`); }
     }
-    for (const it of rest) {
-      try { doneAtts.push(await uploadFile(it.file, it.buf)); } catch (e) { message.error(`${it.file.name}：${e.message}`); }
-    }
     setBusyAtt(false);
-    if (doneImgs.length || doneAtts.length) {
+    if (doneImgs.length) {
       await refreshCurrent();
       loadList({});
     }
     doneImgs.forEach(insertMarkdownFor);
     if (doneImgs.length) message.success(`已插入 ${doneImgs.length} 张图片`);
-    if (doneAtts.length) message.success(`已添加 ${doneAtts.length} 个附件`);
   }, [uploadFile, refreshCurrent, loadList, insertMarkdownFor, message]);
   useEffect(() => { filesHandlerRef.current = handleFiles; }, [handleFiles]);
 
@@ -720,6 +790,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     try {
       const r = await api('POST', '/api/notes', { title: '', body: '' });
       loadList({});
+      pendingEditRef.current = true;
       onProceedRef.current?.(`#/notes/${r.note.uid}`);
       setTimeout(() => editorRef.current?.focus?.(), 800);
     } catch (e) { message.error(e.message); }
@@ -763,7 +834,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   /* ---------- 派生 ---------- */
 
   const listHl = hl || q.trim();
-  const loadingNote = !!openUid && (!current || current.uid !== openUid || !edReady);
+  const loadingNote = !!openUid && (!current || current.uid !== openUid || (editMode && !edReady));
   /* 附件区：视频/文件全显；图片是正文的一部分默认不显示——
      但字节没到位（云端仅存/排队/失败）或历史遗留没被正文引用的照显，留拉取入口 */
   const visibleAtts = (current?.attachments || []).filter((a) => {
@@ -861,11 +932,6 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
           accept="image/*"
           onChange={onPickFiles}
         />
-        <input
-          ref={fileInputRef} type="file" multiple hidden
-          accept="video/*,.mkv,.avi,.flv,.mov"
-          onChange={onPickFiles}
-        />
 
         <BackToTop containerRef={cardsRef} />
       </div>
@@ -889,18 +955,46 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
           onBlur={() => { if (dirty) saveNow(); }}
         />
         <div className="nf-ops">
-          <Tooltip title="插入图片到正文（也可直接粘贴或拖进编辑区）">
-            <Button type="text" size="small" icon={<PictureOutlined />} loading={busyAtt}
-                    onClick={() => imgInputRef.current?.click()} />
-          </Tooltip>
-          <Tooltip title="上传视频 / 文件附件">
-            <Button type="text" size="small" icon={<FolderOpenOutlined />} loading={busyAtt}
-                    onClick={pickViaNative} />
-          </Tooltip>
+          {editMode ? (
+            <Button
+              size="small"
+              icon={<PictureOutlined />}
+              loading={busyAtt}
+              onClick={() => imgInputRef.current?.click()}
+            >
+              插入图片
+            </Button>
+          ) : (
+            <Button
+              size="small"
+              icon={<EditOutlined />}
+              onClick={enterEdit}
+            >
+              编辑
+            </Button>
+          )}
           <SyncChip small syncInfo={syncInfo} syncBusy={syncBusy} onRun={runSync} />
-          <Tooltip title="删除这篇笔记">
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} onClick={doDelete} />
-          </Tooltip>
+          <span className="nf-ops-sep" aria-hidden="true" />
+          <Button
+            size="small"
+            className="icon-only"
+            danger
+            type="text"
+            icon={<DeleteOutlined />}
+            onClick={doDelete}
+            aria-label="删除这篇笔记"
+          />
+          {editMode && (
+            <Button
+              size="small"
+              type="primary"
+              icon={<CheckOutlined />}
+              onClick={leaveEdit}
+              loading={saving}
+            >
+              完成
+            </Button>
+          )}
         </div>
       </div>
 
@@ -919,69 +1013,17 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
         />
       </div>
 
-      {visibleAtts.length > 0 && (
-        <div className="fit-none np-atts">
-          {visibleAtts.map((att) => {
-            const st = attState(att);
-            const present = att.download_state === 'present';
-            const playable = att.kind === 'video' && PLAYABLE(att);
-            return (
-              <div key={att.id} className={`np-att tone-${st.tone}`}>
-                <span
-                  className="np-att-thumb"
-                  onClick={() => {
-                    if (!present) { doFetchAtt(att); return; }
-                    if (playable) setVideo(att);
-                  }}
-                  role={present && playable ? 'button' : undefined}
-                >
-                  {present ? KIND_ICON[att.kind] || <FileOutlined /> : <CloudDownloadOutlined />}
-                </span>
-                <span className="np-att-name" title={att.name}>{att.name || '附件'}</span>
-                <span className={`att-badge ${st.tone}`}>{st.text}</span>
-                {att.size ? <span className="np-att-size">{fmtBytes(att.size)}</span> : null}
-                {present && att.kind === 'video' && !playable && (
-                  <button
-                    type="button" className="att-link" title="WebView2 播不了这个格式"
-                    onClick={() => {
-                      const bridge = window.pywebview?.api;
-                      if (bridge?.open_note_file) bridge.open_note_file(att.sha256);
-                      else window.open(`${att.url}?download=1&name=${encodeURIComponent(att.name || '')}`);
-                    }}
-                  >系统播放器</button>
-                )}
-                {st.action === 'fetch' && (
-                  <Tooltip title={att.download_state === 'error' ? '重试拉取' : '从云端拉取到本机'}>
-                    <button type="button" className="np-att-op" onClick={() => doFetchAtt(att)}>
-                      <CloudDownloadOutlined />
-                    </button>
-                  </Tooltip>)}
-                {present && (
-                  <Tooltip title="下载到本地">
-                    <button type="button" className="np-att-op"
-                      onClick={() => window.open(
-                        `${att.url}?download=1&name=${encodeURIComponent(att.name || '')}`)}>
-                      <DownloadOutlined />
-                    </button>
-                  </Tooltip>)}
-                <Tooltip title="移除附件">
-                  <button type="button" className="np-att-op danger" onClick={() => doDelAtt(att)}>
-                    <DeleteOutlined />
-                  </button>
-                </Tooltip>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
       <div className="ne-editor" ref={editorScrollRef}>
         {loadingNote && (
           <div className="ne-loading" aria-label="正在加载笔记">
             <Spin size="large" />
           </div>
         )}
-        <div ref={editorElRef} className="ne-vditor" />
+        {editMode ? (
+          <div ref={editorElRef} className="ne-vditor" />
+        ) : (
+          <div ref={previewElRef} className="nf-preview vditor-reset" />
+        )}
       </div>
 
       <div className="notes-statusbar">
@@ -991,18 +1033,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
         <span className="sb-flex" />
         {imgCount > 0 && (
           <span className="sb-item" title="正文图片"><PictureOutlined /> {imgCount}</span>)}
-        {fileAttCount > 0 && (
-          <span className="sb-item" title="附件"><FolderOpenOutlined /> {fileAttCount}</span>)}
       </div>
 
       <input
         ref={imgInputRef} type="file" multiple hidden
         accept="image/*"
-        onChange={onPickFiles}
-      />
-      <input
-        ref={fileInputRef} type="file" multiple hidden
-        accept="video/*,.mkv,.avi,.flv,.mov"
         onChange={onPickFiles}
       />
 
@@ -1031,7 +1066,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
         <p style={{ margin: 0, color: 'var(--text2)' }}>正文还没落盘，先保存再切走吗？</p>
       </Modal>
 
-      <BackToTop containerRef={editorScrollRef} />
+      <BackToTop containerRef={editorScrollRef} threshold={160} fixed />
     </div>
   );
 }
