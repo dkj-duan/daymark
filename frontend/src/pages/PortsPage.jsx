@@ -1,466 +1,562 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, Empty, Input, Select, Tooltip, Typography } from 'antd';
+import { App as AntApp, Button, Empty, Input, Segmented, Spin, Tooltip } from 'antd';
 import {
-  ApiOutlined, CopyOutlined, DesktopOutlined, ReloadOutlined,
-  SearchOutlined, StopOutlined,
+  ClearOutlined, DesktopOutlined, ReloadOutlined,
+  SearchOutlined, StopOutlined, DownOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
-import { PageLoading, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import { PageError, FreshAt, BackToTop } from '../ui.jsx';
 
-/** 行唯一键：同一 PID 可监听多个地址/端口，必须按 地址+端口+PID 选中 */
-function rowKey(r) {
-  return r.key || `${r.addr}:${r.port}:${r.pid}`;
-}
-
-function addrKind(addr) {
-  const a = String(addr || '').toLowerCase();
-  if (a === '0.0.0.0' || a === '::' || a === '*') return { label: '全部网卡', tone: 'all' };
-  if (a === '127.0.0.1' || a === '::1' || a.startsWith('127.')) return { label: '本机回环', tone: 'loop' };
-  return { label: '指定地址', tone: 'lan' };
-}
-
-const KIND_OPTIONS = [
+const TABS = [
   { label: '全部', value: 'all' },
-  { label: '全部网卡', value: 'net' },
-  { label: '本机回环', value: 'loop' },
-  { label: '指定地址', value: 'lan' },
+  { label: 'CPU', value: 'cpu' },
+  { label: '内存', value: 'mem' },
+  { label: '网络', value: 'net' },
+  { label: '界面', value: 'gui' },
+  { label: '监听', value: 'listen' },
 ];
 
-const SORT_OPTIONS = [
-  { label: '端口', value: 'port' },
-  { label: '进程', value: 'proc' },
-  { label: 'PID', value: 'pid' },
-];
+const PAGE = 80;
 
-/** 空检查器快捷入口：只写入搜索框，纯前端过滤 */
-const QUICK_PORTS = [
-  { port: '80', label: 'HTTP' },
-  { port: '443', label: 'HTTPS' },
-  { port: '3306', label: 'MySQL' },
-  { port: '5432', label: 'PG' },
-  { port: '6379', label: 'Redis' },
-  { port: '8080', label: 'Alt' },
-];
+function fmtMem(mb) {
+  const v = Number(mb) || 0;
+  if (v >= 1024) return `${(v / 1024).toFixed(1)} GB`;
+  if (v >= 1) return `${v.toFixed(1)} MB`;
+  return `${(v * 1024).toFixed(0)} KB`;
+}
 
-function sortRows(list, mode) {
-  const arr = [...list];
-  if (mode === 'proc') {
-    arr.sort((a, b) => String(a.process || a.name || '').localeCompare(String(b.process || b.name || ''), 'zh')
-      || a.port - b.port || a.pid - b.pid);
-  } else if (mode === 'pid') {
-    arr.sort((a, b) => a.pid - b.pid || a.port - b.port || String(a.addr).localeCompare(b.addr));
-  } else {
-    arr.sort((a, b) => a.port - b.port || a.pid - b.pid || String(a.addr).localeCompare(b.addr));
+function cpuTone(pct) {
+  if (pct >= 40) return 'hi';
+  if (pct >= 15) return 'mid';
+  if (pct > 0) return 'lo';
+  return 'idle';
+}
+
+/** 沿 parent 链判断是否应可见：根始终可见；子节点需祖先均在 expanded 中 */
+function isVisibleInTree(row, byPid, expanded) {
+  if (!row.depth) return true;
+  let cur = row;
+  let guard = 0;
+  while (cur.depth > 0 && guard++ < 8) {
+    const pp = cur.parent;
+    if (!pp || !expanded.has(pp)) return false;
+    cur = byPid.get(pp);
+    if (!cur) return false;
   }
-  return arr;
+  return true;
 }
 
-function matchKind(row, kindFilter) {
-  if (kindFilter === 'all') return true;
-  const tone = addrKind(row.addr).tone;
-  if (kindFilter === 'net') return tone === 'all';
-  return tone === kindFilter;
-}
-
-/**
- * 端口监听 · 极简扫读：大号端口 + 色点类型，详情/关闭在右侧检查器
- */
+/** 进程管理：树形默认折叠 + 滚动加载 + 返回顶部 */
 export default function PortsPage({ initialQ = '', selectedPid = null }) {
   const { message, modal } = AntApp.useApp();
-  const [rows, setRows] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [filteredCount, setFilteredCount] = useState(0);
+  const [summary, setSummary] = useState(null);
   const [freshAt, setFreshAt] = useState(null);
   const [loadError, setLoadError] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [q, setQ] = useState(initialQ);
-  const [kindFilter, setKindFilter] = useState('all');
-  const [selKey, setSelKey] = useState(null);
-  const [sortMode, setSortMode] = useState('port');
-  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState('all');
+  const [selPid, setSelPid] = useState(null);
+  const [detail, setDetail] = useState(null);
   const [killing, setKilling] = useState(false);
-  const rowsRef = useRef(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [icons, setIcons] = useState({});
+  const [expanded, setExpanded] = useState(() => new Set());
+  const [expandAll, setExpandAll] = useState(false);
+  const offsetRef = useRef(0);
+  const rowsRef = useRef([]);
   const listRef = useRef(null);
+  const loadingMoreRef = useRef(false);
 
   useEffect(() => {
     if (initialQ) setQ(initialQ);
   }, [initialQ]);
 
-  const load = useCallback(async (force = false) => {
+  const load = useCallback(async ({ force = false, reset = true, keepLen = false, silent = false } = {}) => {
+    if (reset && !silent) setLoading(true);
+    if (!reset) {
+      if (loadingMoreRef.current) return;
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+    }
     setLoadError(false);
     try {
-      const d = await api('GET', `/api/ports${force ? '?force=1' : ''}`);
-      const list = d.ports || [];
-      rowsRef.current = list;
-      setRows(list);
+      const prevLen = rowsRef.current.length;
+      const want = keepLen && prevLen > 0
+        ? Math.min(400, Math.max(PAGE, prevLen))
+        : PAGE;
+      const offset = reset ? 0 : offsetRef.current;
+      const qs = `?force=${force ? 1 : 0}&tab=${encodeURIComponent(tab)}`
+        + `&limit=${want}&offset=${offset}`;
+      const d = await api('GET', `/api/processes${qs}`);
+      const list = d.processes || [];
+      /* offset 是服务端「根块」序号，不要再 +list.length（含子进程会错位） */
+      offsetRef.current = Number(d.offset) || 0;
+      const next = reset ? list : [...rowsRef.current, ...list];
+      rowsRef.current = next;
+      setRows(next);
+      setTotal(d.total || 0);
+      setFilteredCount(d.count || 0);
+      setSummary(d.summary || null);
+      const rootsCount = d.roots ?? d.count ?? 0;
+      setHasMore(offsetRef.current < rootsCount);
       setFreshAt(Date.now());
     } catch (e) {
       setLoadError(true);
-      if (rowsRef.current == null) message.error(e.message);
+      if (!reset || rowsRef.current.length === 0) message.error(e.message);
+    } finally {
+      if (reset && !silent) setLoading(false);
+      if (!reset) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
     }
-  }, [message]);
+  }, [message, tab]);
 
   useEffect(() => {
-    load(true);
-    const t = setInterval(() => { if (!document.hidden) load(false); }, 15000);
+    rowsRef.current = [];
+    setRows([]);
+    setHasMore(false);
+    setDetail(null);
+    setSelPid(null);
+    setIcons({});
+    setExpanded(new Set());
+    setExpandAll(false);
+    load({ force: true, reset: true });
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      const loaded = rowsRef.current.length;
+      load({ force: false, reset: true, keepLen: loaded > PAGE, silent: true });
+    }, 20000);
     return () => clearInterval(t);
   }, [load]);
 
-  /* 全局搜索带 pid+端口进入：只选中匹配的那一行 */
   useEffect(() => {
-    if (selectedPid == null || !rows) return;
-    const portS = String(initialQ || '').trim();
-    const hit = rows.find((r) => r.pid === selectedPid && (!portS || String(r.port) === portS))
-      || rows.find((r) => r.pid === selectedPid && portS && String(r.port).includes(portS))
-      || null;
-    if (hit) setSelKey(rowKey(hit));
-  }, [selectedPid, initialQ, rows]);
+    if (!rows.length) return undefined;
+    let alive = true;
+    const t = setTimeout(async () => {
+      try {
+        const visible = rows.filter((r) => r.depth === 0).slice(0, 50);
+        const pids = visible.map((r) => r.pid);
+        const d = await api('GET', `/api/processes/icons?pids=${pids.join(',')}`);
+        if (alive && d.icons) setIcons((prev) => ({ ...prev, ...d.icons }));
+      } catch { /* ignore */ }
+    }, 80);
+    return () => { alive = false; clearTimeout(t); };
+  }, [rows]);
 
   useEffect(() => {
-    if (!selKey || !listRef.current) return;
-    const el = listRef.current.querySelector(`[data-key="${CSS.escape(selKey)}"]`);
-    if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [selKey, rows]);
+    if (selPid == null) { setDetail(null); return undefined; }
+    let alive = true;
+    api('GET', `/api/processes/detail?pid=${selPid}`).then((d) => {
+      if (alive) setDetail(d.process || null);
+    }).catch(() => { if (alive) setDetail(rowsRef.current.find((r) => r.pid === selPid) || null); });
+    return () => { alive = false; };
+  }, [selPid]);
 
-  const filtered = useMemo(() => {
-    const list = rows ?? [];
-    const s = q.trim().toLowerCase();
-    const base = (s
-      ? list.filter((r) => (
-        String(r.port).includes(s)
-        || String(r.addr).toLowerCase().includes(s)
-        || String(r.process || '').toLowerCase().includes(s)
-        || String(r.pid).includes(s)
-        || String(r.name || '').toLowerCase().includes(s)
-      ))
-      : list).filter((r) => matchKind(r, kindFilter));
-    return sortRows(base, sortMode);
-  }, [rows, q, kindFilter, sortMode]);
+  useEffect(() => {
+    if (selectedPid != null) setSelPid(selectedPid);
+  }, [selectedPid]);
+
+  /* 滚动到底自动加载 */
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return undefined;
+    const onScroll = () => {
+      if (!hasMore || loadingMoreRef.current) return;
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80) {
+        load({ reset: false });
+      }
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [hasMore, load, rows.length]);
+
+  const toggleExpand = async (pid) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(pid)) next.delete(pid);
+      else next.add(pid);
+      return next;
+    });
+    /* 若子进程尚未加载，补拉直到出现子行或没有更多 */
+    const hasChildInCache = rowsRef.current.some((r) => r.parent === pid);
+    if (!hasChildInCache && hasMore && !loadingMoreRef.current) {
+      await load({ reset: false });
+    }
+  };
+
+  const toggleExpandAll = () => {
+    if (expandAll) {
+      setExpanded(new Set());
+      setExpandAll(false);
+    } else {
+      const roots = rowsRef.current.filter((r) => !r.depth).map((r) => r.pid);
+      setExpanded(new Set(roots));
+      setExpandAll(true);
+      if (hasMore && !loadingMoreRef.current) load({ reset: false });
+    }
+  };
 
   const selected = useMemo(
-    () => filtered.find((r) => rowKey(r) === selKey)
-      || (rows || []).find((r) => rowKey(r) === selKey)
-      || null,
-    [filtered, rows, selKey],
+    () => detail || rows.find((r) => r.pid === selPid) || null,
+    [detail, rows, selPid],
   );
 
-  const siblings = useMemo(() => {
-    if (!selected) return [];
-    return (rows || []).filter((r) => r.pid === selected.pid && rowKey(r) !== rowKey(selected))
-      .sort((a, b) => a.port - b.port);
-  }, [rows, selected]);
-
-  const stats = useMemo(() => {
-    const list = rows ?? [];
-    return {
-      total: list.length,
-      ports: new Set(list.map((r) => r.port)).size,
-      pids: new Set(list.map((r) => r.pid)).size,
-      filtered: filtered.length,
-    };
-  }, [rows, filtered.length]);
-
-  const filterActive = Boolean(q.trim()) || kindFilter !== 'all';
-
-  const killPort = (row) => {
-    const label = `${row.addr}:${row.port}`;
+  const killProc = (row) => {
     modal.confirm({
-      title: `关闭端口 ${label}？`,
-      width: 480,
+      title: '结束进程？',
+      width: 460,
       content: (
         <div style={{ fontSize: 13, lineHeight: 1.7 }}>
-          <p>将强制结束进程以停止监听：</p>
+          <p>将强制结束该进程，未保存数据可能丢失：</p>
           <p style={{
             background: 'var(--orange-bg)',
             border: '1px solid var(--orange)',
             borderRadius: 8,
             padding: '8px 12px',
-            color: 'var(--text)',
           }}
           >
-            <b>{row.process || '未知进程'}</b>
-            <br />
-            PID <b>{row.pid}</b> · {row.addr}:{row.port}
+            <b>{row.name}</b> · PID {row.pid}
+            {row.listen_ports?.length ? <><br />监听：{row.listen_ports.join(', ')}</> : null}
+            {detail?.path ? <><br /><code style={{ fontSize: 11 }}>{detail.path}</code></> : null}
           </p>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            结束的是该进程（可能同时占用多个端口）；系统关键进程请勿结束。
-          </Typography.Text>
         </div>
       ),
-      okText: '结束进程并关闭端口',
+      okText: '结束进程',
       okButtonProps: { danger: true },
       cancelText: '取消',
       onOk: async () => {
-        const key = rowKey(row);
         setKilling(true);
-        setBusy(true);
         try {
-          await api('POST', '/api/ports/kill', { pid: row.pid, port: row.port });
-          message.success(`已结束 PID ${row.pid}（进程占用的监听会一并消失）`);
-          if (selKey === key) setSelKey(null);
-          await load(true);
+          await api('POST', '/api/processes/kill', { pid: row.pid });
+          message.success(`已结束 PID ${row.pid}`);
+          setSelPid(null);
+          setDetail(null);
+          await load({ force: true, reset: true });
         } catch (e) {
-          message.error(e.message || '关闭失败');
-          await load(true);
+          message.error(e.message);
+        } finally {
+          setKilling(false);
         }
-        setBusy(false);
-        setKilling(false);
       },
     });
   };
 
-  const copyAddr = async (row) => {
-    const text = `${row.addr}:${row.port}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      message.success(`已复制 ${text}`);
-    } catch {
-      message.warning(text);
+  const totalMem = summary?.mem_mb || 0;
+  const clientQ = q.trim().toLowerCase();
+
+  const byPid = useMemo(() => {
+    const m = new Map();
+    rows.forEach((r) => m.set(r.pid, r));
+    return m;
+  }, [rows]);
+
+  /* 可见行：本地搜索命中行 + 其父链展开；无搜索时按折叠规则 */
+  const viewRows = useMemo(() => {
+    if (clientQ) {
+      const hit = new Set();
+      const match = (r) => String(r.name || '').toLowerCase().includes(clientQ)
+        || String(r.pid).includes(clientQ)
+        || (r.listen_ports || []).some((p) => String(p).includes(clientQ));
+      rows.forEach((r) => { if (match(r)) hit.add(r.pid); });
+      /* 命中子进程时把祖先也显示出来，便于定位 */
+      const show = new Set(hit);
+      hit.forEach((pid) => {
+        let cur = byPid.get(pid);
+        let g = 0;
+        while (cur && cur.depth > 0 && g++ < 8) {
+          show.add(cur.parent);
+          cur = byPid.get(cur.parent);
+        }
+      });
+      return rows.filter((r) => show.has(r.pid));
     }
-  };
+    if (expandAll) return rows;
+    return rows.filter((r) => isVisibleInTree(r, byPid, expanded));
+  }, [rows, clientQ, expanded, expandAll, byPid]);
 
-  if (rows === null && loadError) return <PageError onRetry={() => load(true)} />;
-  if (rows === null) return <PageLoading minHeight={200} />;
+  /* 可见的根数量（含子计数） */
+  const rootStats = useMemo(() => {
+    const roots = rows.filter((r) => !r.depth);
+    let kids = 0;
+    roots.forEach((r) => {
+      kids += rows.filter((c) => c.parent === r.pid).length;
+    });
+    return { roots: roots.length, kids };
+  }, [rows]);
 
-  const showClearFilter = filtered.length === 0 && filterActive;
+  if (loadError && rows.length === 0) {
+    return (
+      <div className="page">
+        <PageError description="获取进程列表失败" onRetry={() => load({ force: true, reset: true })} />
+      </div>
+    );
+  }
 
   return (
-    <div className="page-screen ports-screen">
-      <header className="fit-none ports-head">
-        <div className="ports-head-top">
-          <div className="ports-head-title">
-            <span className="ports-head-ico"><ApiOutlined /></span>
+    <div className="page pm-screen">
+      {/* ── 顶部工作区标题 ── */}
+      <header className="pm-hero">
+        <div className="pm-hero-main">
+          <div className="pm-title">
+            <span className="pm-title-ico"><DesktopOutlined /></span>
             <div>
-              <h1 className="page-title" style={{ margin: 0 }}>
-                端口监听
-                <span className="sub">本机 TCP LISTEN · 点选行，操作在右侧</span>
-              </h1>
+              <div className="pm-title-main">进程管理</div>
+              <div className="pm-title-sub">主进程在上 · 子进程默认折叠 · 滚动加载</div>
             </div>
           </div>
-          <FreshAt time={freshAt} />
-          <Button
-            icon={<ReloadOutlined spin={busy} />}
-            loading={busy}
-            onClick={() => load(true)}
-          >
-            重新扫描
-          </Button>
+          <div className="pm-head-acts">
+            <FreshAt time={freshAt} />
+            <Button
+              size="small"
+              ghost
+              className="pm-btn"
+              icon={<ReloadOutlined spin={loading} />}
+              onClick={() => load({ force: true, reset: true })}
+            >
+              刷新
+            </Button>
+          </div>
         </div>
 
-        <div className="ports-summary-line" aria-label="监听概览">
-          <b>{stats.ports}</b> 端口 · <b>{stats.total}</b> 监听 · <b>{stats.pids}</b> 进程
-          {filterActive && (
-            <span className="ports-summary-filter"> · {stats.filtered} 筛选</span>
-          )}
+        <div className="pm-metrics">
+          <div className="pm-metric">
+            <em>进程</em>
+            <b>{summary?.count ?? '—'}</b>
+          </div>
+          <i />
+          <div className="pm-metric">
+            <em>CPU</em>
+            <b className={cpuTone(summary?.cpu_pct || 0)}>{summary?.cpu_pct ?? 0}%</b>
+          </div>
+          <i />
+          <div className="pm-metric">
+            <em>内存</em>
+            <b>{fmtMem(totalMem)}</b>
+          </div>
+          <i />
+          <div className="pm-metric">
+            <em>监听</em>
+            <b>{summary?.listening ?? 0}</b>
+          </div>
+          <i />
+          <div className="pm-metric">
+            <em>连接</em>
+            <b>{summary?.net ?? 0}</b>
+          </div>
+          <i />
+          <div className="pm-metric">
+            <em>主进程</em>
+            <b>{rootStats.roots}</b>
+          </div>
+        </div>
+
+        <div className="pm-tools">
+          <Segmented size="small" value={tab} onChange={setTab} options={TABS} />
+          <div className="pm-search">
+            <Input
+              allowClear
+              size="small"
+              prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+              placeholder="进程名 / PID / 端口…"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onPressEnter={() => load({ force: false, reset: true })}
+              suffix={q ? (
+                <ClearOutlined onClick={() => { setQ(''); load({ reset: true }); }} />
+              ) : null}
+            />
+          </div>
+          <Button size="small" type="text" onClick={toggleExpandAll}>
+            {expandAll ? '全部折叠' : '展开主进程'}
+          </Button>
+          <span className="pm-count">
+            显示 {viewRows.length}
+            {clientQ ? ` / 匹配` : ''}
+            {' · 共 '}
+            {filteredCount}
+          </span>
         </div>
       </header>
 
-      <div className="ports-body">
-        <section className="ports-list-pane card" aria-label="监听列表">
-          <div className="ports-list-toolbar">
-            <Input
-              allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
-              placeholder="搜索端口 / 进程 / PID / 地址"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-            <label className="ports-tool">
-              <span>范围</span>
-              <Select
-                size="small"
-                value={kindFilter}
-                onChange={setKindFilter}
-                options={KIND_OPTIONS}
-                popupMatchSelectWidth
-                style={{ minWidth: 104 }}
-              />
-            </label>
-            <label className="ports-tool">
-              <span>排序</span>
-              <Select
-                size="small"
-                value={sortMode}
-                onChange={setSortMode}
-                options={SORT_OPTIONS}
-                popupMatchSelectWidth
-                style={{ minWidth: 84 }}
-              />
-            </label>
-            {selKey && (
-              <Button size="small" type="text" className="ports-clear-sel" onClick={() => setSelKey(null)}>
-                取消
-              </Button>
-            )}
+      <div className="pm-body">
+        {/* ── 左：进程树 ── */}
+        <section className="pm-list card" aria-label="进程列表">
+          <div className="pm-col-head">
+            <span className="c-name">进程</span>
+            <span className="c-pid">PID</span>
+            <span className="c-cpu">CPU</span>
+            <span className="c-mem">内存</span>
+            <span className="c-port">端口 / 连接</span>
+            <span className="c-act" />
           </div>
 
-          <div className="ports-col-head" aria-hidden="true">
-            <span>端口</span>
-            <span>进程</span>
-            <span>地址</span>
-            <span>PID</span>
-          </div>
-
-          <div className="ports-list" ref={listRef}>
-            {filtered.length === 0 ? (
-              <Empty
-                style={{ padding: '48px 0' }}
-                description={(
-                  <span>
-                    {filterActive ? '没有匹配的监听端口' : '没有发现 TCP LISTEN 端口'}
-                    {showClearFilter && (
-                      <>
-                        {' · '}
-                        <button
-                          type="button"
-                          className="link-btn"
-                          onClick={() => { setQ(''); setKindFilter('all'); }}
-                        >
-                          清除筛选
-                        </button>
-                      </>
+          <div className="pm-rows" ref={listRef}>
+            {loading && rows.length === 0 ? (
+              <div className="pm-loading"><Spin /> 扫描进程树…</div>
+            ) : viewRows.length === 0 ? (
+              <Empty style={{ padding: '40px 0' }} description={clientQ ? '没有匹配进程' : '暂无进程'} />
+            ) : viewRows.map((r) => {
+              const active = selPid === r.pid;
+              const depth = Math.min(6, r.depth || 0);
+              const hasKids = rows.some((c) => c.parent === r.pid && c.pid !== r.pid);
+              const open = expanded.has(r.pid) || expandAll;
+              return (
+                <div
+                  key={r.pid}
+                  className={`pm-row${active ? ' active' : ''}${depth ? ' child' : ' root'}`}
+                  style={{ '--d': depth }}
+                  onClick={() => setSelPid(active ? null : r.pid)}
+                >
+                  <span className="c-name" title={r.name}>
+                    {depth === 0 && (
+                      <button
+                        type="button"
+                        className={`pm-twisty${hasKids ? '' : ' empty'}${open ? ' open' : ''}`}
+                        aria-label={open ? '折叠' : '展开'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (hasKids) toggleExpand(r.pid);
+                        }}
+                      >
+                        {hasKids ? (open ? <DownOutlined /> : <RightOutlined />) : null}
+                      </button>
+                    )}
+                    {depth > 0 && <span className="pm-tree-elbow" aria-hidden="true" />}
+                    {icons[r.pid] ? (
+                      <img className="pm-ico" src={icons[r.pid]} alt="" width={16} height={16} />
+                    ) : (
+                      <i
+                        className={`pm-dot${r.gui ? ' gui' : r.port_count ? ' listen' : ' bg'}`}
+                      />
+                    )}
+                    <span className="pm-name-text">{r.name}</span>
+                    {depth === 0 && hasKids && (
+                      <span className="pm-kids">
+                        {rows.filter((c) => c.parent === r.pid && c.pid !== r.pid).length} 子
+                      </span>
+                    )}
+                    {depth === 0 && !r.gui && !r.port_count && !r.conns && (
+                      <span className="pm-tag">后台</span>
                     )}
                   </span>
-                )}
-              />
-            ) : filtered.map((r) => {
-              const key = rowKey(r);
-              const active = selKey === key;
-              const kind = addrKind(r.addr);
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  data-key={key}
-                  className={`ports-row-btn${active ? ' active' : ''}`}
-                  onClick={() => setSelKey(active ? null : key)}
-                  aria-pressed={active}
-                  title={`${kind.label} · PID ${r.pid}`}
-                >
-                  <span className="ports-col-port">{r.port}</span>
-                  <span className="ports-col-proc">
-                    <i className={`ports-dot ports-dot-${kind.tone}`} aria-hidden="true" />
-                    <span className="ports-proc-name">{r.process || r.name || '未知进程'}</span>
+                  <span className="c-pid">{r.pid}</span>
+                  <span className="c-cpu">
+                    <i className={`pm-bar pm-bar-${cpuTone(r.cpu_pct)}`}>
+                      <b style={{ width: `${Math.min(100, r.cpu_pct || 0)}%` }} />
+                    </i>
+                    <em>{r.cpu_pct ? `${r.cpu_pct}%` : '—'}</em>
                   </span>
-                  <span className="ports-col-addr">
-                    <code className="ports-addr-text">{r.addr}</code>
+                  <span className="c-mem">
+                    <i className="pm-bar pm-bar-mem">
+                      <b style={{
+                        width: totalMem
+                          ? `${Math.min(100, ((r.mem_mb || 0) / totalMem) * 100 * 3)}%`
+                          : '0%',
+                      }}
+                      />
+                    </i>
+                    <em>{fmtMem(r.mem_mb)}</em>
                   </span>
-                  <span className="ports-col-pid">{r.pid}</span>
-                </button>
+                  <span className="c-port">
+                    {r.listen_ports?.length
+                      ? <code>{r.listen_ports.slice(0, 5).join(' ')}</code>
+                      : <span className="muted">{r.conns ? `${r.conns} 连接` : '—'}</span>}
+                  </span>
+                  <span className="c-act">
+                    <Tooltip title="结束进程">
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        icon={<StopOutlined />}
+                        loading={killing && active}
+                        onClick={(e) => { e.stopPropagation(); killProc(r); }}
+                      />
+                    </Tooltip>
+                  </span>
+                </div>
               );
             })}
-            {filtered.length > 0 && (
-              <div className="scroll-load-end">
-                <span className="scroll-load-text">已显示全部 {filtered.length} 条</span>
-              </div>
-            )}
+
+            <div id="pm-sentinel" className="pm-sentinel" aria-hidden="true">
+              {loadingMore && (
+                <span className="pm-sentinel-text"><Spin size="small" /> 加载中…</span>
+              )}
+              {!hasMore && rows.length > 0 && (
+                <span className="pm-sentinel-text">
+                  已加载 {rows.length} / {filteredCount}
+                  {expandAll || expanded.size ? '' : ' · 子进程默认折叠'}
+                </span>
+              )}
+              {hasMore && !loadingMore && (
+                <span className="pm-sentinel-text">
+                  <DownOutlined /> 继续下滑加载主进程
+                </span>
+              )}
+            </div>
           </div>
-          <BackToTop containerRef={listRef} />
+
+          <BackToTop containerRef={listRef} threshold={240} fixed />
         </section>
 
-        <aside className="ports-inspector card" aria-label="监听详情">
+        {/* ── 右：详情 ── */}
+        <aside className="pm-detail card" aria-label="进程详情">
           {!selected ? (
-            <div className="ports-insp-empty">
-              <div className="ports-insp-empty-ico"><ApiOutlined /></div>
-              <div className="ports-insp-empty-title">选择一条监听</div>
-              <div className="ports-insp-empty-sub">
-                左侧点击行查看详情；关闭端口在右侧操作，避免误触。
-              </div>
-              <div className="ports-quick">
-                <div className="ports-quick-title">按端口找</div>
-                <div className="ports-quick-list">
-                  {QUICK_PORTS.map((it) => (
-                    <button
-                      key={it.port}
-                      type="button"
-                      className="ports-quick-chip"
-                      onClick={() => setQ(it.port)}
-                      title={`筛选端口 ${it.port}（${it.label}）`}
-                    >
-                      :{it.port} {it.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <div className="pm-empty">
+              <DesktopOutlined />
+              <p>选择进程查看详情</p>
+              <span>点行选择；点 ▸ 展开子进程。路径仅在选中时读取。</span>
             </div>
           ) : (
-            <div className="ports-insp-body">
-              <div className="ports-insp-head">
-                <div className="ports-insp-port">{selected.port}</div>
-                <div className="ports-insp-meta">
-                  <div className="ports-insp-proc">{selected.process || selected.name || '未知进程'}</div>
-                  <div className="ports-insp-sub">
-                    <i className={`ports-dot ports-dot-${addrKind(selected.addr).tone}`} aria-hidden="true" />
-                    {' '}
-                    {addrKind(selected.addr).label}
-                    {' · '}
-                    <code>{selected.addr}:{selected.port}</code>
-                  </div>
+            <div className="pm-detail-body">
+              <div className="pm-detail-head">
+                {icons[selected.pid] ? (
+                  <img className="pm-ico big" src={icons[selected.pid]} alt="" width={40} height={40} />
+                ) : (
+                  <span className="pm-ico big placeholder" />
+                )}
+                <div className="pm-detail-titles">
+                  <div className="pm-detail-name">{selected.name}</div>
+                  <div className="pm-detail-pid">PID {selected.pid}</div>
                 </div>
               </div>
-
-              <dl className="ports-insp-grid">
-                <div>
-                  <dt>PID</dt>
-                  <dd>{selected.pid}</dd>
+              <div className="pm-kv">
+                <div><span>内存</span><b>{fmtMem(selected.mem_mb)}</b></div>
+                <div><span>CPU</span><b>{selected.cpu_pct}%</b></div>
+                <div><span>类型</span><b>{selected.gui ? '界面应用' : '后台'}</b></div>
+                <div><span>连接</span><b>{selected.conns || 0}</b></div>
+                <div className="full">
+                  <span>父进程</span>
+                  <b>{selected.parent
+                    ? (byPid.get(selected.parent)?.name || `PID ${selected.parent}`)
+                    : '—（主进程）'}
+                  </b>
                 </div>
-                <div>
-                  <dt>监听地址</dt>
-                  <dd><code>{selected.addr}</code></dd>
+                <div className="full">
+                  <span>监听端口</span>
+                  <b>{selected.listen_ports?.join(', ') || '无'}</b>
                 </div>
-                <div>
-                  <dt>端口</dt>
-                  <dd>{selected.port}</dd>
+                <div className="full">
+                  <span>路径</span>
+                  <b className="path">{detail?.path || selected.path || '读取中…'}</b>
                 </div>
-                <div>
-                  <dt>同 PID 监听</dt>
-                  <dd>{1 + siblings.length} 项</dd>
-                </div>
-              </dl>
-
-              <div className="ports-insp-actions">
-                <Tooltip title="复制 地址:端口">
-                  <Button
-                    icon={<CopyOutlined />}
-                    onClick={() => copyAddr(selected)}
-                  >
-                    复制
-                  </Button>
-                </Tooltip>
-                <Tooltip title="结束进程以关闭该端口">
-                  <Button
-                    className="port-kill-btn"
-                    icon={<StopOutlined />}
-                    loading={killing}
-                    onClick={() => killPort(selected)}
-                  >
-                    关闭端口
-                  </Button>
-                </Tooltip>
               </div>
-
-              {siblings.length > 0 && (
-                <div className="ports-siblings">
-                  <div className="ports-siblings-title">
-                    同一进程的其他监听
-                    <span>点选切换</span>
-                  </div>
-                  <div className="ports-siblings-list">
-                    {siblings.map((s) => (
-                      <button
-                        key={rowKey(s)}
-                        type="button"
-                        className="ports-sib"
-                        onClick={() => setSelKey(rowKey(s))}
-                      >
-                        <b>:{s.port}</b>
-                        <code>{s.addr}</code>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <p className="ports-insp-note">
-                结束进程会关闭该 PID 占用的全部监听；系统关键进程请勿结束。
-              </p>
+              <div className="pm-detail-act">
+                <Button
+                  danger
+                  block
+                  icon={<StopOutlined />}
+                  loading={killing}
+                  onClick={() => killProc(selected)}
+                >
+                  结束进程
+                </Button>
+              </div>
             </div>
           )}
         </aside>

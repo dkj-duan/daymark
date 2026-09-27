@@ -182,3 +182,92 @@ class HomeApiMixin:
         except Exception as e:
             raise ApiError(500, f"关闭端口失败：{e}")
         return 200, result
+
+    def list_processes(self, match, query, body):
+        """进程管理：分页列表 + CPU/内存 + 连接聚合。"""
+        force = str((query.get("force") or ["0"])[0]).lower() in ("1", "true", "yes")
+        tab = str((query.get("tab") or ["all"])[0]).lower() or "all"
+        if tab not in ("all", "cpu", "mem", "net", "gui", "listen"):
+            tab = "all"
+        try:
+            limit = int(str((query.get("limit") or ["80"])[0]))
+        except (TypeError, ValueError):
+            limit = 80
+        try:
+            offset = int(str((query.get("offset") or ["0"])[0]))
+        except (TypeError, ValueError):
+            offset = 0
+        try:
+            from . import process_mgr
+            page = process_mgr.list_processes(
+                force=force, tab=tab, limit=limit, offset=offset,
+            )
+        except Exception as e:
+            raise ApiError(500, f"获取进程失败：{e}")
+        return 200, {
+            "processes": page["rows"],
+            "count": page["filtered"],
+            "total": page["total"],
+            "offset": page["offset"],
+            "limit": page["limit"],
+            "summary": page["summary"],
+        }
+
+    def process_detail(self, match, query, body):
+        """单进程详情（路径等慢字段按需取）。"""
+        try:
+            pid = int(str((query.get("pid") or ["0"])[0]))
+        except (TypeError, ValueError):
+            raise ApiError(400, "缺少 pid")
+        if pid <= 0:
+            raise ApiError(400, "pid 必须为正整数")
+        try:
+            from . import process_mgr
+            path = process_mgr.get_process_path(pid)
+            rows = process_mgr.list_processes(force=False, tab="all", limit=400)["rows"]
+            hit = next((r for r in rows if r["pid"] == pid), None)
+        except Exception as e:
+            raise ApiError(500, f"获取详情失败：{e}")
+        if not hit:
+            raise ApiError(404, "进程不存在或已退出")
+        hit["path"] = path
+        return 200, {"process": hit}
+
+    def process_icons(self, match, query, body):
+        """批量进程图标：?pids=1,2,3 → {pid: dataURL}。"""
+        raw = str((query.get("pids") or [""])[0])
+        pids = []
+        for part in raw.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                pids.append(int(part))
+            except ValueError:
+                continue
+        if not pids:
+            raise ApiError(400, "缺少 pids")
+        try:
+            from . import process_mgr
+            icons = process_mgr.fetch_icons(pids)
+        except Exception as e:
+            raise ApiError(500, f"获取图标失败：{e}")
+        # JSON 键必须是字符串
+        return 200, {"icons": {str(k): v for k, v in icons.items()}}
+
+    def kill_process(self, match, query, body):
+        """结束任意进程（进程管理页）。"""
+        try:
+            pid = int(body.get("pid") or 0)
+        except (TypeError, ValueError):
+            raise ApiError(400, "缺少有效 pid")
+        if pid <= 0:
+            raise ApiError(400, "pid 必须为正整数")
+        try:
+            from . import process_mgr
+            result = process_mgr.kill_process(pid)
+        except ValueError as e:
+            raise ApiError(400, str(e))
+        except Exception as e:
+            raise ApiError(500, f"结束进程失败：{e}")
+        return 200, result
