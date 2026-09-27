@@ -31,17 +31,19 @@ class DesktopPopupTest(unittest.TestCase):
         self.assertTrue(s["toast"])
 
     def test_popup_success_skips_toast(self):
-        """弹窗成功时不再发系统 Toast。"""
+        """弹窗成功时不再发系统 Toast，且事件类型透传给卡片配色。"""
         n = make_notifier()
-        n.desktop_popup = lambda title, body, link: True
-        results = n.dispatch({"id": 1, "name": "x"}, "todo", "msg")
+        seen = []
+        n.desktop_popup = lambda title, body, link, event=None: seen.append(event) or True
+        results = n.dispatch({"id": 1, "name": "x"}, "down", "msg")
         self.assertIn(("popup", "ok"), results)
+        self.assertEqual(seen, ["down"])
         self.mock_toast.assert_not_called()
 
     def test_popup_failure_falls_back_to_toast(self):
         """弹窗失败（回调返回 False）时回退系统 Toast。"""
         n = make_notifier()
-        n.desktop_popup = lambda title, body, link: False
+        n.desktop_popup = lambda title, body, link, event=None: False
         results = n.dispatch({"id": 1, "name": "x"}, "todo", "msg")
         self.assertNotIn(("popup", "ok"), results)
         self.mock_toast.assert_called_once()
@@ -50,7 +52,7 @@ class DesktopPopupTest(unittest.TestCase):
         """弹窗回调抛异常时回退系统 Toast，且异常不外泄。"""
         n = make_notifier()
 
-        def boom(title, body, link):
+        def boom(title, body, link, event=None):
             raise RuntimeError("boom")
 
         n.desktop_popup = boom

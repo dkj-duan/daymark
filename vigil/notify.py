@@ -85,7 +85,7 @@ class Notifier:
     def __init__(self, storage, dashboard_url: str = "", desktop_popup=None):
         self.storage = storage
         self.dashboard_url = dashboard_url.rstrip("/")
-        # 桌面右上角弹窗回调，由 desktop.py 注入：(title, body, link) -> bool。
+        # 桌面右上角弹窗回调，由 desktop.py 注入：(title, body, link, event) -> bool。
         # CLI/浏览器模式没有 GUI 层，保持 None，dispatch 自动回退 PowerShell Toast。
         self.desktop_popup = desktop_popup
 
@@ -122,7 +122,8 @@ class Notifier:
         popup_ok = False
         if s.get("desktop_popup", True) and callable(self.desktop_popup):
             try:
-                popup_ok = self.desktop_popup(title, body, ctx.get("url", "")) is not False
+                popup_ok = self.desktop_popup(
+                    title, body, ctx.get("url", ""), event=event) is not False
             except Exception:
                 traceback.print_exc()
         if popup_ok:

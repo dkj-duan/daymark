@@ -2,7 +2,7 @@
 
 scheduler 的提醒（待办到点 / 开发日志 / 监控告警）经 Notifier.dispatch 走到
 DesktopPopupManager.notify：在鼠标所在显示器的工作区右上角弹出一个 pywebview
-无边框小窗（加载前端 notify.html，用 antd notification 渲染提醒卡片）。
+无边框小窗（加载前端 notify.html，渲染自绘提醒卡片，事件类型决定配色）。
 设计约束：
 - 不抢键盘焦点：SetWindowPos 一律带 SWP_NOACTIVATE，绝不 SetForegroundWindow；
 - 多条纵向堆叠（上限 4 张，超出关最旧），10 秒自动销毁；
@@ -72,10 +72,11 @@ class DesktopPopupManager:
 
     # ---------- 对外入口 ----------
 
-    def notify(self, title, body, link=""):
-        """给 Notifier 的回调。返回 True=弹窗已弹出；False=失败（调用方回退 Toast）。"""
+    def notify(self, title, body, link="", event="remind"):
+        """给 Notifier 的回调。event: down/up/todo/remind/test，决定卡片配色。
+        返回 True=弹窗已弹出；False=失败（调用方回退 Toast）。"""
         try:
-            self._spawn(title, body, link)
+            self._spawn(title, body, link, event)
             return True
         except Exception:
             log.exception("弹出桌面提醒失败")
@@ -111,7 +112,7 @@ class DesktopPopupManager:
 
     # ---------- 内部 ----------
 
-    def _spawn(self, title, body, link):
+    def _spawn(self, title, body, link, event="remind"):
         import webview
 
         with self._lock:
@@ -123,6 +124,7 @@ class DesktopPopupManager:
                 "title": (title or "提醒")[:120],
                 "body": (body or "")[:400],
                 "link": link or "",
+                "event": str(event or "remind")[:32],
                 "theme": self._main_theme(),
             })
             win = webview.create_window(
@@ -154,10 +156,10 @@ class DesktopPopupManager:
             return ""
 
     def _content_metrics(self, win, timeout_secs=4.0):
-        """等 antd 卡片渲染完，量卡片的高/宽与 devicePixelRatio。量不到返回 (None, 1, None)。
+        """等提醒卡片渲染完，量卡片的高/宽与 devicePixelRatio。量不到返回 (None, 1, None)。
 
         宽度也要量：窗口尺寸必须贴着卡片走，卡片比窗口窄就会露出窗底白边
-        （前端已用内联样式强制铺满，这里是第二道保险）。
+        （前端卡片自身 100% 铺满，这里是第二道保险）。
         """
         import time as _time
         deadline = _time.time() + timeout_secs
@@ -166,7 +168,7 @@ class DesktopPopupManager:
                 return None, 1, None  # 窗口已被关掉
             try:
                 raw = win.evaluate_js(
-                    "(function(){var n=document.querySelector('.ant-notification-notice');"
+                    "(function(){var n=document.querySelector('.notify-card');"
                     "if(!n)return '';"
                     "var r=n.getBoundingClientRect();"
                     "return Math.ceil(r.height) + '|' + window.devicePixelRatio"
