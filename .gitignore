@@ -21,3 +21,8 @@ frontend/vite.log
 models/*.onnx
 models/*.onnx.partial
 models/*.SOURCE.txt
+
+# 文件库设计预览入口：本地生成/保留，不入库（预览资产 upload-preview.* 仍入库）
+/index.html
+# 模型压缩包（>1GB，超 Gitee 限制不入库）
+/models.7z
