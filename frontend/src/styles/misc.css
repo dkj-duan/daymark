@@ -376,17 +376,17 @@
   color: var(--text3);
 }
 .clip-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-.clip-dot-text { background: #2563eb; }
-.clip-dot-image { background: #7c3aed; }
-.clip-dot-files { background: #d97706; }
-.clip-dot-video { background: #0d9488; }
+.clip-dot-text { background: var(--primary); }
+.clip-dot-image { background: var(--purple); }
+.clip-dot-files { background: var(--orange); }
+.clip-dot-video { background: var(--cyan); }
 .clip-meta-kind { color: var(--text2); font-weight: 500; }
 .clip-meta-size::before { content: "· "; }
 .clip-pin {
   padding: 0 7px;
   border-radius: 999px;
-  background: rgba(217, 119, 6, .12);
-  color: #d97706;
+  background: var(--orange-bg);
+  color: var(--orange);
   font-size: 10.5px;
   line-height: 16px;
 }
@@ -444,11 +444,7 @@
   .clip-meta { width: 100%; order: 3; }
   .clip-acts { opacity: 1; top: 10px; transform: none; }
 }
-html[data-theme="dark"] .clip-dot-text { background: #60a5fa; }
-html[data-theme="dark"] .clip-dot-image { background: #a78bfa; }
-html[data-theme="dark"] .clip-dot-files { background: #f59e0b; }
-html[data-theme="dark"] .clip-dot-video { background: #2dd4bf; }
-html[data-theme="dark"] .clip-pin { color: #fbbf24; }
+/* clip-dot / clip-pin 的深色值由 --primary/--purple/... 令牌自动切换，无需补丁 */
 
 /* ===== 2.0 补充样式（首页为实色，无 AI 渐变） ===== */
 

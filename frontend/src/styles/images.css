@@ -1432,8 +1432,8 @@ html[data-theme="dark"] .img-busy-card {
   cursor: pointer;
 }
 .img-compare-chip button.on {
-  background: #fff;
-  color: #1d2129;
+  background: var(--surface);
+  color: var(--text);
   font-weight: 600;
 }
 .img-ai-compare-wrap {

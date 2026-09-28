@@ -144,7 +144,9 @@ class SyncStorageMixin:
         return added
 
     def snapshot_rows(self) -> dict:
-        """全量快照行：笔记含墓碑，附件含墓碑，blob 只带元数据。"""
+        """全量快照行：笔记含墓碑，附件含墓碑，blob 只带元数据。
+        文件库记录含墓碑但不含 uploading 瞬态（还在传的行等终态再同步，
+        也避免把本机临时文件路径带给别的设备）。"""
         with self._lock:
             notes = [dict(r) for r in self._db.execute(
                 "SELECT uid, title, body, tags, day, pinned, device_id, rev, rev_at, "
@@ -156,5 +158,10 @@ class SyncStorageMixin:
                 "LEFT JOIN blobs b ON b.sha256 = a.sha256").fetchall()]
             blobs = [dict(r) for r in self._db.execute(
                 "SELECT sha256, size, mime, ext FROM blobs").fetchall()]
-        return {"notes": notes, "attachments": atts, "blobs": blobs}
+            files = [dict(r) for r in self._db.execute(
+                "SELECT id, name, desc, type, key, size, done, progress, state, "
+                "url, error, created_at, updated_at, deleted_at FROM uploads "
+                "WHERE state != 'uploading'").fetchall()]
+        return {"notes": notes, "attachments": atts, "blobs": blobs,
+                "uploads": files}
 

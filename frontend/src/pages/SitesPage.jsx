@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Input, Popconfirm, Segmented, Tooltip } from 'antd';
 import {
-  PauseCircleOutlined, PlayCircleOutlined, PlusOutlined, SearchOutlined,
+  DeleteOutlined, EditOutlined, InfoCircleOutlined, PauseCircleOutlined,
+  PlayCircleOutlined, PlusOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { fmtLatency, fmtAgo, STATE_TEXT } from '../util.js';
@@ -74,7 +75,7 @@ export default function SitesPage({ go }) {
       ? { key: 'degraded', label: `${counts.degraded} 个缓慢`, color: 'var(--orange)', bg: 'var(--orange-bg)' }
       : counts.up + counts.paused > 0
         ? { key: 'up', label: '全部正常', color: 'var(--green)', bg: 'var(--green-bg)' }
-        : { key: 'pending', label: '暂无监控', color: 'var(--text3)', bg: '#f2f4f7' };
+        : { key: 'pending', label: '暂无监控', color: 'var(--text3)', bg: 'var(--surface-3)' };
 
   const filtered = (monitors ?? []).filter((m) => {
     const st = (!m.active || m.state === 'paused') ? 'paused' : m.state;
@@ -192,7 +193,15 @@ export default function SitesPage({ go }) {
                 </div>
 
                 <div className="site-card-actions" onClick={(e) => e.stopPropagation()}>
-                  <Button type="text" size="small" onClick={() => openDetail(m.id)}>详情</Button>
+                  <Tooltip title="详情">
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<InfoCircleOutlined />}
+                      aria-label="详情"
+                      onClick={() => openDetail(m.id)}
+                    />
+                  </Tooltip>
                   <Tooltip title={m.active ? '暂停' : '恢复'}>
                     <Button
                       type="text"
@@ -201,9 +210,21 @@ export default function SitesPage({ go }) {
                       onClick={() => togglePause(m)}
                     />
                   </Tooltip>
-                  <Button type="text" size="small" onClick={() => { setEditing(m); setFormOpen(true); }}>编辑</Button>
-                  <Popconfirm title={`删除「${m.name}」？`} onConfirm={() => del(m)}>
-                    <Button type="text" size="small" danger>删除</Button>
+                  <Tooltip title="编辑">
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<EditOutlined />}
+                      aria-label="编辑"
+                      onClick={() => { setEditing(m); setFormOpen(true); }}
+                    />
+                  </Tooltip>
+                  <Popconfirm title={`删除「${m.name}」？`} okText="删除" cancelText="取消"
+                    okButtonProps={{ danger: true }} onConfirm={() => del(m)}>
+                    <Tooltip title="删除">
+                      <Button type="text" size="small" danger icon={<DeleteOutlined />}
+                        aria-label="删除" />
+                    </Tooltip>
                   </Popconfirm>
                 </div>
               </div>

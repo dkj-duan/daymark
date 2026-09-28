@@ -210,11 +210,11 @@ class ApiTest(unittest.TestCase):
         self.assertIn("token", data)
 
     def test_search_empty_query_shape(self):
-        """空查询也要回齐九个分组：前端按固定键渲染，少一个就整块崩。"""
+        """空查询也要回齐所有分组：前端按固定键渲染，少一个就整块崩。"""
         status, data = self.call("GET", "/api/search", query={"q": [""]})
         self.assertEqual(status, 200)
         for k in ("entries", "projects", "monitors", "ports", "todos",
-                  "clips", "devlogs", "notes", "reports"):
+                  "clips", "devlogs", "notes", "reports", "files"):
             self.assertIn(k, data)
             self.assertIsInstance(data[k], list)
 

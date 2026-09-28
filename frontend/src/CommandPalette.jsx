@@ -7,10 +7,11 @@ import {
 } from '@ant-design/icons';
 import { api } from './api.js';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
+import { fmtBytes, rowType, TYPE_GLYPH } from './pages/upload/constants.jsx';
 
 const TYPE_LABEL = {
   action: '操作', todo: '待办', entry: '日报', devlog: '开发日志', report: '报告归档',
-  project: '项目', monitor: '站点', clip: '剪贴板', note: '笔记',
+  project: '项目', monitor: '站点', clip: '剪贴板', note: '笔记', file: '文件',
 };
 const CLIP_KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 
@@ -129,6 +130,17 @@ export default function CommandPalette({ open, onClose, go }) {
           href: '#/clipboard',
         });
       }
+      for (const f of (d.files || []).slice(0, 4)) {
+        const t = rowType(f);
+        out.push({
+          id: `file-${f.id}`, type: 'file',
+          title: f.name,
+          sub: `${fmtBytes(f.size)} · 文件库`,
+          icon: TYPE_GLYPH[t] || TYPE_GLYPH.other,
+          detail: f.desc ? searchSnippet(f.desc, key, 90) : '',
+          href: `#/upload?focus=${encodeURIComponent(f.id)}`,
+        });
+      }
       for (const a of ACTIONS) {
         if (hit(a.title) || hit(a.sub)) out.push({ ...a, type: 'action', detail: '' });
       }
@@ -197,7 +209,7 @@ export default function CommandPalette({ open, onClose, go }) {
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索待办、日报、剪贴板…或打开图片 / 视频 / Git"
+            placeholder="搜索待办、日报、文件、剪贴板…或打开图片 / 视频 / Git"
             aria-label="命令面板搜索"
           />
           <kbd className="cmdk-kbd">Esc</kbd>

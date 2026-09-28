@@ -258,7 +258,7 @@ def apply_merge(storage, plan: dict) -> tuple:
 # ---------- 推 / 拉 ----------
 
 def is_dirty(storage) -> bool:
-    """本机是否有没推上去的改动（笔记行或待上传附件）。"""
+    """本机是否有没推上去的改动（笔记行/待上传附件/文件库记录）。"""
     last = int(storage.get_sync_state("last_push_at") or 0)
     with storage._lock:
         r1 = storage._db.execute(
@@ -266,7 +266,9 @@ def is_dirty(storage) -> bool:
         r2 = storage._db.execute(
             "SELECT COUNT(*) AS n FROM blobs WHERE upload_state IN ('local', 'error') "
             "AND refs > 0").fetchone()
-    return r1["n"] > 0 or r2["n"] > 0
+        r3 = storage._db.execute(
+            "SELECT COUNT(*) AS n FROM uploads WHERE updated_at > ?", (last,)).fetchone()
+    return r1["n"] > 0 or r2["n"] > 0 or r3["n"] > 0
 
 
 def run_push(storage, client, cfg: dict) -> dict:
@@ -294,11 +296,16 @@ def run_push(storage, client, cfg: dict) -> dict:
     storage.set_sync_state("last_push_count", len(snap["notes"]))
     storage.set_sync_state("last_push_bytes", len(data))
     storage.set_sync_state("last_error", "")
+    n_files = len(snap.get("uploads") or [])
+    push_msg = (f"{len(snap['notes'])} 篇笔记"
+                + (f"、{n_files} 条文件记录" if n_files else "")
+                + f" · {len(data)} 字节")
     set_progress(kind="push", status="done", phase="done", percent=100,
-                 bytes_done=len(data), bytes_total=len(data),
-                 message=f"{len(snap['notes'])} 篇笔记 · {len(data)} 字节")
-    log.info("快照已推送：%s（%s 篇，gzip %s 字节）", key, len(snap["notes"]), len(data))
-    return {"notes": len(snap["notes"]), "bytes": len(data), "key": key}
+                 bytes_done=len(data), bytes_total=len(data), message=push_msg)
+    log.info("快照已推送：%s（%s 篇笔记、%s 条文件记录，gzip %s 字节）",
+             key, len(snap["notes"]), n_files, len(data))
+    return {"notes": len(snap["notes"]), "files": n_files,
+            "bytes": len(data), "key": key}
 
 
 def run_pull(storage, client, cfg: dict) -> dict:
@@ -324,6 +331,7 @@ def run_pull(storage, client, cfg: dict) -> dict:
             storage.apply_remote_attachment(a)
             att_changed += 1
         storage.merge_remote_blobs(snap.get("blobs") or [])
+        files_merged = storage.merge_remote_uploads(snap.get("uploads") or [])
     enqueue_missing_downloads(storage, cfg)
     t = now_ms()
     storage.set_sync_state("last_pull_at", t)
@@ -331,12 +339,17 @@ def run_pull(storage, client, cfg: dict) -> dict:
     storage.set_sync_state("last_error", "")
     storage.set_sync_state("conflict_notice",
                            json.dumps(infos_all, ensure_ascii=False) if infos_all else "")
+    pull_msg = f"合并 {applied} 篇"
+    if files_merged:
+        pull_msg += f"、{files_merged} 个文件"
+    if conflict_total:
+        pull_msg += f"，{conflict_total} 处冲突已保留旧版本"
     set_progress(kind="pull", status="done", phase="done", percent=100,
-                 message=f"合并 {applied} 篇" + (f"，{conflict_total} 处冲突已保留旧版本"
-                                                if conflict_total else ""))
-    log.info("快照拉取完成：%d 台设备，合并 %d 篇，冲突 %d",
-             len(others), applied, conflict_total)
-    return {"devices": len(others), "applied": applied, "conflicts": conflict_total}
+                 message=pull_msg)
+    log.info("快照拉取完成：%d 台设备，合并 %d 篇笔记 %d 条文件，冲突 %d",
+             len(others), applied, files_merged, conflict_total)
+    return {"devices": len(others), "applied": applied, "conflicts": conflict_total,
+            "files": files_merged}
 
 
 def enqueue_missing_downloads(storage, cfg: dict):

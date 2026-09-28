@@ -3,7 +3,7 @@ import { App as AntApp, Badge, Button, Dropdown, Spin, Tooltip } from 'antd';
 import {
   BellOutlined, BookOutlined, BulbFilled, BulbOutlined, CalendarOutlined, CheckSquareOutlined,
   FileTextOutlined, GlobalOutlined, HomeOutlined, LeftOutlined, PictureOutlined, ProfileOutlined,
-  RightOutlined, SettingOutlined, SettingTwoTone, InfoCircleOutlined, EditOutlined, GithubOutlined,
+  RightOutlined, SettingOutlined, InfoCircleOutlined, EditOutlined, GithubOutlined,
   SearchOutlined, ApiOutlined, SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
   DiffOutlined, ToolOutlined, ArrowLeftOutlined, CloudUploadOutlined,
 } from '@ant-design/icons';
@@ -28,6 +28,8 @@ import AboutPage from './pages/AboutPage.jsx';
 import ComparePage from './pages/ComparePage.jsx';
 import ToolboxPage from './pages/ToolboxPage.jsx';
 import UploadPage from './pages/UploadPage.jsx';
+import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
+import { fmtBytes, rowType, TYPE_GLYPH } from './pages/upload/constants.jsx';
 import Login from './Login.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
@@ -114,7 +116,11 @@ function parseHashRoute() {
   }
   if (h.startsWith('#/compare')) return { page: 'compare' };
   if (h.startsWith('#/toolbox')) return { page: 'toolbox' };
-  if (h.startsWith('#/upload')) return { page: 'upload' };
+  if (h.startsWith('#/upload')) {
+    const qi = h.indexOf('?');
+    const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
+    return { page: 'upload', focus: sp.get('focus') };
+  }
   if (h.startsWith('#/images')) return { page: 'images' };
   if (h.startsWith('#/videos')) return { page: 'videos' };
   const gm = h.match(/^#\/git\?q=([^&]+)/);
@@ -215,6 +221,12 @@ function SideNav({ route, profile, go, collapsed, onToggle }) {
 
 /* ---------- 顶栏：搜索 + 日期 + 通知 + 设置 ---------- */
 
+/* 搜索结果里文件条目的图标配色，与文件库磁贴的类型色一致 */
+const FILE_TYPE_COLOR = {
+  doc: 'var(--primary)', img: 'var(--green)', video: 'var(--purple)',
+  zip: 'var(--orange)', other: 'var(--text3)',
+};
+
 function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, paletteHint = '' }) {
   const [q, setQ] = useState('');
   const [panel, setPanel] = useState(null);
@@ -231,7 +243,7 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
       const d = await api('GET', `/api/search?q=${encodeURIComponent(v.trim())}`);
       // 后端少回任何一组都不该让面板渲染时 .length 崩掉，这里统一补齐
       setPanel({ entries: [], projects: [], monitors: [], ports: [], todos: [],
-                 clips: [], devlogs: [], notes: [], reports: [], ...d });
+                 clips: [], devlogs: [], notes: [], reports: [], files: [], ...d });
     } catch { /* ignore */ }
   }, []);
 
@@ -306,6 +318,7 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
     else if (kind === 'clip') go(query ? `#/clipboard?q=${encodeURIComponent(query)}` : '#/clipboard');
     else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
     else if (kind === 'monitor') go('#/sites');
+    else if (kind === 'file') go(`#/upload?focus=${encodeURIComponent(item.id)}`);
     else if (kind === 'port') {
       const sp = new URLSearchParams();
       if (item.port != null) sp.set('q', String(item.port));
@@ -322,7 +335,7 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
         <input
           value={q}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="搜索笔记、日报、待办、剪贴板、Git 项目、网站、端口..."
+          placeholder="搜索笔记、日报、待办、文件、剪贴板、Git 项目、网站、端口..."
           aria-label="全局搜索"
         />
         {panel && (
@@ -331,7 +344,7 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
               && panel.monitors.length === 0 && (panel.ports || []).length === 0
               && (panel.todos || []).length === 0 && (panel.clips || []).length === 0
               && (panel.devlogs || []).length === 0 && (panel.reports || []).length === 0
-              && (panel.notes || []).length === 0) && (
+              && (panel.notes || []).length === 0 && (panel.files || []).length === 0) && (
               <div className="search-empty">没有找到「{q}」相关内容</div>
             )}
             {(panel.notes || []).length > 0 && <div className="search-sec">笔记</div>}
@@ -422,7 +435,7 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
             {panel.projects.length > 0 && <div className="search-sec">Git 项目</div>}
             {panel.projects.map((p) => (
               <div key={`p${p.id}`} className="search-item" onClick={() => gotoItem('project', p)}>
-                <GithubOutlined style={{ color: '#24292f' }} />
+                <GithubOutlined style={{ color: 'var(--text2)' }} />
                 <div className="search-item-body">
                   <div className="search-item-title">
                     <span className="si-title"><Hi text={p.name} q={q} /></span>
@@ -482,6 +495,31 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
                 </div>
               </div>
             ))}
+            {(panel.files || []).length > 0 && <div className="search-sec">文件库</div>}
+            {(panel.files || []).map((f) => {
+              const t = rowType(f);
+              return (
+                <div
+                  key={`f${f.id}`}
+                  className="search-item"
+                  onClick={() => gotoItem('file', f)}
+                  title="打开文件库中的这个文件"
+                >
+                  <span style={{ color: FILE_TYPE_COLOR[t] || 'var(--text3)', marginTop: 3, display: 'inline-flex' }}>
+                    {TYPE_GLYPH[t] || TYPE_GLYPH.other}
+                  </span>
+                  <div className="search-item-body">
+                    <div className="search-item-title">
+                      <span className="si-title"><Hi text={f.name} q={q} /></span>
+                      <span className="s-sub">
+                        {f.state === 'done' ? `${fmtBytes(f.size)} · ${fmtTime(f.created_at)}` : '上传中'}
+                      </span>
+                    </div>
+                    {f.desc && <div className="search-item-content"><Hi text={f.desc} q={q} /></div>}
+                  </div>
+                </div>
+              );
+            })}
             {(panel.ports || []).length > 0 && <div className="search-sec">本机端口</div>}
             {(panel.ports || []).map((p) => (
               <div
@@ -564,11 +602,11 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
           title={themeMode === 'dark' ? '浅色模式' : '黑夜模式'}
         >
           {themeMode === 'dark'
-            ? <BulbFilled style={{ fontSize: 16, color: '#f5d76e' }} />
+            ? <BulbFilled style={{ fontSize: 16, color: 'var(--orange)' }} />
             : <BulbOutlined style={{ fontSize: 16 }} />}
         </button>
         <button type="button" className="top-ico" onClick={() => go('#/settings')} aria-label="设置">
-          <SettingTwoTone twoToneColor="#4e5969" style={{ fontSize: 16 }} />
+          <SettingOutlined style={{ fontSize: 16, color: 'var(--text2)' }} />
         </button>
       </div>
     </div>
@@ -754,7 +792,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'videos' && <VideosPage />}
             {page === 'compare' && <ComparePage />}
             {page === 'toolbox' && <ToolboxPage go={go} />}
-            {page === 'upload' && <UploadPage go={go} />}
+            {page === 'upload' && <UploadPage go={go} focus={route.focus} />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage
@@ -779,6 +817,8 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           <span>本地存储 <span className="footer-sep">|</span> v{appVersion || '…'}</span>
         </footer>
       </div>
+      {/* 全局上传进度浮层：任意页面可见，切菜单进度不丢 */}
+      <UploadProgressOverlay />
     </div>
   );
 }

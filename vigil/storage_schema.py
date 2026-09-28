@@ -218,7 +218,8 @@ CREATE TABLE IF NOT EXISTS uploads (
     error      TEXT NOT NULL DEFAULT '',
     tmp        TEXT NOT NULL DEFAULT '',      -- 接收中的临时文件路径（崩溃后可清理）
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER NOT NULL DEFAULT 0   -- 删除墓碑（跨设备同步删除用，0=未删）
 );
 CREATE INDEX IF NOT EXISTS idx_uploads_created ON uploads (created_at);
 """

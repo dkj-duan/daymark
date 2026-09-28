@@ -596,6 +596,7 @@ export default function SettingsPage({
       + '云端对象与其他设备不受影响；同一附件若之后从别的设备同步回来，会重新下载。',
     okText: '清理',
     cancelText: '取消',
+    okButtonProps: { danger: true },
     onOk: async () => {
       setPurging(true);
       try {

@@ -66,7 +66,7 @@
 .side-user:hover { background: var(--hover); border-color: var(--border); transform: translateY(-1px); box-shadow: var(--shadow-1); }
 .side-user .avatar {
   width: 34px; height: 34px; border-radius: 50%; flex: none;
-  background: linear-gradient(135deg, #60a5fa, #7c5cfc);
+  background: var(--brand-gradient);
   color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 14px;
   overflow: hidden;
 }

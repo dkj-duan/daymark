@@ -56,6 +56,8 @@
   --dur: .22s;
   --dur-slow: .36s;
   --radius: 14px;
+  /* 品牌渐变（侧栏 logo、设置头部、Git 头像等共用，别再各写一份） */
+  --brand-gradient: linear-gradient(135deg, #60a5fa, #7c5cfc);
   color-scheme: light;
 }
 
@@ -230,6 +232,19 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
 .ico-cyan   { background: var(--cyan-bg); color: var(--cyan); }
 .ico-red    { background: var(--red-bg); color: var(--red); }
 
+/* ---------- Segmented 分段选中态加强（全站统一） ----------
+   antd 默认选中项是白底浅影，落在白卡片上几乎看不出来（用户反馈）。
+   轨道用 --surface-3 拉开层次，选中项改主色实底 + 白字，深浅色都清晰。
+   本版 antd（5.29）把选中底画在 item 元素上（无 thumb/inner 结构），
+   thumb 选择器一并写上以兼容未来版本。运行时注入的样式顺序不可控，
+   这里用 !important 压住。 */
+.ant-segmented { background: var(--surface-3); }
+.ant-segmented-item-selected,
+.ant-segmented-thumb {
+  background: var(--primary) !important;
+}
+.ant-segmented-item-selected .ant-segmented-item-label { color: #fff !important; }
+
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .dot.up { background: var(--green); box-shadow: 0 0 0 3px rgba(22, 163, 74, .12); }
 .dot.down { background: var(--red); box-shadow: 0 0 0 3px rgba(229, 72, 77, .12); animation: ring 1.4s infinite; }
@@ -251,6 +266,9 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
 .tag-soft.red { color: var(--red); background: var(--red-bg); }
 .tag-soft.blue { color: var(--primary); background: var(--primary-weak); }
 .tag-soft.gray { color: var(--text3); background: var(--surface-3); }
+.tag-soft.purple { color: var(--purple); background: var(--purple-bg); }
+.tag-soft.orange { color: var(--orange); background: var(--orange-bg); }
+.tag-soft.cyan { color: var(--cyan); background: var(--cyan-bg); }
 
 /* ---------- 页面与列表进场动画 ---------- */
 .page-enter { animation: pageIn .32s var(--ease) both; }

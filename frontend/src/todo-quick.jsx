@@ -7,7 +7,7 @@ import 'dayjs/locale/zh-cn';
 import 'antd/dist/reset.css';
 import './styles/todo-quick.css';
 import TodoQuick from './TodoQuick.jsx';
-import { getStoredTheme, applyTheme } from './util.js';
+import { antdTheme as brandTheme, getStoredTheme, applyTheme } from './util.js';
 
 // 独立入口不继承 main.jsx 的设置；不设语言包，日期面板的月份和星期会是英文
 dayjs.locale('zh-cn');
@@ -21,16 +21,9 @@ const isDark = mode === 'dark';
 createRoot(document.getElementById('root')).render(
   <ConfigProvider
     locale={zhCN}
-    theme={{
+        theme={brandTheme(mode, {
       algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-      token: {
-        colorPrimary: '#2563eb',
-        borderRadius: 10,
-        colorBgLayout: isDark ? '#0f1115' : '#ffffff',
-        colorBgContainer: isDark ? '#171a21' : '#ffffff',
-        fontFamily: 'system-ui, "Segoe UI", "Microsoft YaHei", sans-serif',
-      },
-    }}
+    })}
   >
     <AntApp>
       <TodoQuick />

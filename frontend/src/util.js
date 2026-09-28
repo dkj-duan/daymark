@@ -53,12 +53,12 @@ export function fmtDuration(ms) {
   return d + ' 天' + (hh ? ` ${hh} 小时` : '');
 }
 
-/* 在线率健康色（浅色底）：≥99 绿 / ≥95 黄 / 其余红 / 无数据灰 */
+/* 在线率健康色（CSS 变量，深浅色自动切换）：≥99 绿 / ≥95 橙 / 其余红 / 无数据灰 */
 export function uptimeColor(v) {
-  if (v == null) return '#98a2b3';
-  if (v >= 99) return '#16a34a';
-  if (v >= 95) return '#d97706';
-  return '#dc2626';
+  if (v == null) return 'var(--text3)';
+  if (v >= 99) return 'var(--green)';
+  if (v >= 95) return 'var(--orange)';
+  return 'var(--red)';
 }
 
 export const STATE_TEXT = {
@@ -68,13 +68,32 @@ export const STATE_TEXT = {
   paused: '已暂停',
   pending: '待检查',
 };
+/* 状态 → 语义令牌色（与 SitesPage / MonitorDetailPage 的同名映射保持一套） */
 export const STATE_COLOR = {
-  up: '#16a34a',
-  degraded: '#d97706',
-  down: '#dc2626',
-  paused: '#64748b',
-  pending: '#2563eb',
+  up: 'var(--green)',
+  degraded: 'var(--orange)',
+  down: 'var(--red)',
+  paused: 'var(--text3)',
+  pending: 'var(--primary)',
 };
+
+/* antd ConfigProvider 主题 token（各入口统一从这里取，别再复制粘贴）：
+   colorPrimary 跟随主题在 #2563eb / #3b82f6 之间切换，与 CSS 令牌 --primary 同步。 */
+export const BRAND_FONT = 'system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+
+export function antdTheme(mode, { algorithm } = {}) {
+  const isDark = mode === 'dark';
+  return {
+    ...(algorithm ? { algorithm } : {}),
+    token: {
+      colorPrimary: isDark ? '#3b82f6' : '#2563eb',
+      borderRadius: 10,
+      colorBgLayout: isDark ? '#0f1115' : '#ffffff',
+      colorBgContainer: isDark ? '#171a21' : '#ffffff',
+      fontFamily: BRAND_FONT,
+    },
+  };
+}
 
 export function headersText(h) {
   h = h || {};

@@ -145,6 +145,52 @@ class TwoWaySyncTest(unittest.TestCase):
         with open(vfull, "rb") as f:
             self.assertEqual(f.read(), b"v" * 100)
 
+    def test_uploads_sync_edit_and_delete(self):
+        """文件库记录随快照跨设备：新增可见、改名收敛、删除不复活。
+        文件本体永远留在 OSS，另一台机器点签名链接即取。"""
+        uid = "f0123456789abcdef"
+        self.a.add_upload(uid, "发布会成片.mp4",
+                          key="daymark/home/uploads/x.mp4",
+                          size=486_000_000, ftype="video", tmp="/only-on-a/tmp.bin")
+        self.a.update_upload(uid, state="done", progress=100,
+                             done=486_000_000, url="https://bk.example/x?sig=a",
+                             tmp="")
+        self._push(self.a)
+        out = self._pull(self.b)
+        self.assertEqual(out["files"], 1)
+        rows = self.b.list_uploads()
+        self.assertEqual([r["name"] for r in rows], ["发布会成片.mp4"])
+        self.assertEqual(rows[0]["key"], "daymark/home/uploads/x.mp4")
+        self.assertEqual(rows[0]["tmp"], "")    # 别机的临时路径永不同步
+        # B 端改名 → 推 → A 拉，改名收敛
+        self.b.update_upload(uid, name="发布会-终版.mp4")
+        self._push(self.b)
+        self._pull(self.a)
+        self.assertEqual(self.a.get_upload(uid)["name"], "发布会-终版.mp4")
+        # A 端删除（墓碑）→ 推 → B 拉：不可见；B 再推 A 再拉也不复活
+        self.a.delete_upload(uid)
+        self._push(self.a)
+        self._pull(self.b)
+        self.assertIsNone(self.b.get_upload(uid))
+        self._push(self.b)
+        self._pull(self.a)
+        self.assertIsNone(self.a.get_upload(uid))
+
+    def test_uploading_rows_stay_local_until_terminal(self):
+        """传输中的行是本机瞬态：不进快照（也避免把临时路径带给对端），
+        到终态后才随下一轮快照同步出去。"""
+        uid = "e0123456789abcdef"
+        self.a.add_upload(uid, "大文件.zip", key="daymark/home/uploads/y.zip",
+                          size=100, tmp="/only-on-a/y.part")
+        self._push(self.a)
+        out = self._pull(self.b)
+        self.assertEqual(out["files"], 0)
+        self.assertEqual(self.b.list_uploads(), [])
+        self.a.update_upload(uid, state="done", progress=100, done=100, tmp="")
+        self._push(self.a)
+        self._pull(self.b)
+        self.assertEqual([r["name"] for r in self.b.list_uploads()], ["大文件.zip"])
+
 
 if __name__ == "__main__":
     unittest.main()

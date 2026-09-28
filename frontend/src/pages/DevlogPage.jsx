@@ -311,7 +311,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
           </Tooltip>
           <Button size="small" icon={<SaveOutlined />} disabled={!dirty} onClick={saveNow}>保存</Button>
           <Tooltip title="删除这一天">
-            <Button size="small" danger icon={<DeleteOutlined />} disabled={!entry} onClick={doDelete} />
+            <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!entry} onClick={doDelete} />
           </Tooltip>
         </div>
       </div>

@@ -2,14 +2,20 @@
  * 直接操作传入的 DOM 容器绘制（React 里配合 ref 使用），零图表库依赖。
  * 主题相关颜色走 CSS class / var，黑夜模式无需重绘。 */
 const NS = 'http://www.w3.org/2000/svg';
-const COLOR = { up: '#16a34a', degraded: '#d97706', down: '#dc2626', pending: '#2563eb' };
-const LINE = '#2e90fa';
+/* 颜色用 CSS 令牌（深浅色自动切换）；SVG 表现属性不认 var()，
+   el() 会把 var(...) 值改走 style（参与 CSS 级联） */
+const COLOR = { up: 'var(--green)', degraded: 'var(--orange)', down: 'var(--red)', pending: 'var(--primary)' };
+const LINE = 'var(--primary)';
 const HB_CLASS = { 0: 'down', 1: 'up', 2: 'degraded' };
 let uid = 0;
 
 function el(tag, attrs) {
   const n = document.createElementNS(NS, tag);
-  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  for (const k in attrs) {
+    const v = attrs[k];
+    if (typeof v === 'string' && v.startsWith('var(')) n.style.setProperty(k, v);
+    else n.setAttribute(k, attrs[k]);
+  }
   return n;
 }
 
@@ -175,7 +181,7 @@ export function lineChart(container, points, opts = {}) {
     guide.setAttribute('x1', X(p.t)); guide.setAttribute('x2', X(p.t));
     guide.setAttribute('visibility', 'visible');
     dot.setAttribute('cx', X(p.t)); dot.setAttribute('cy', Y(p.l));
-    dot.setAttribute('fill', p.s === 0 ? COLOR.down : p.s === 2 ? COLOR.degraded : LINE);
+    dot.style.fill = p.s === 0 ? COLOR.down : p.s === 2 ? COLOR.degraded : LINE;
     dot.setAttribute('visibility', 'visible');
     tip.style.display = 'block';
     tip.innerHTML = `${fmtFull(p.t)}<br>${p.s === 0

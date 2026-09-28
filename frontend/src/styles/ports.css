@@ -577,12 +577,12 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
   display: block;
   height: 100%;
   border-radius: 99px;
-  background: #94a3b8;
+  background: var(--text3);
   transition: width .3s;
 }
-.mbar-mid i { background: #f59e0b; }
-.mbar-hi i { background: #ef4444; }
-.mbar-idle i { background: #cbd5e1; }
+.mbar-mid i { background: var(--orange); }
+.mbar-hi i { background: var(--red); }
+.mbar-idle i { background: var(--surface-3); }
 .mval {
   font-size: 11px;
   color: var(--text3);
@@ -590,8 +590,8 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
   min-width: 52px;
   text-align: right;
 }
-.ports-summary-line b.hi { color: #ef4444; }
-.ports-summary-line b.mid { color: #f59e0b; }
+.ports-summary-line b.hi { color: var(--red); }
+.ports-summary-line b.mid { color: var(--orange); }
 .ports-sum-sep { opacity: 0.4; margin: 0 4px; }
 .ports-list-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 
@@ -655,8 +655,8 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pm-stat strong.hi { color: #ef4444; }
-.pm-stat strong.mid { color: #f59e0b; }
+.pm-stat strong.hi { color: var(--red); }
+.pm-stat strong.mid { color: var(--orange); }
 
 .pm-tools {
   display: flex;
@@ -733,8 +733,8 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
   flex: none; background: var(--text3);
 }
 .pm-dot.gui { background: var(--primary); }
-.pm-dot.listen { background: #f59e0b; }
-.pm-dot.bg { background: #cbd5e1; }
+.pm-dot.listen { background: var(--orange); }
+.pm-dot.bg { background: var(--surface-3); }
 .pm-tag {
   font-size: 10px; padding: 0 5px; border-radius: 4px;
   background: var(--surface-3); color: var(--text3); flex: none;
@@ -766,13 +766,13 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
 }
 .pm-bar b {
   display: block; height: 100%;
-  background: #94a3b8; border-radius: 99px;
+  background: var(--text3); border-radius: 99px;
   transition: width .35s;
 }
-.pm-bar-mid b { background: #f59e0b; }
-.pm-bar-hi b { background: #ef4444; }
-.pm-bar-idle b { background: #cbd5e1; }
-.pm-bar-mem b { background: #60a5fa; }
+.pm-bar-mid b { background: var(--orange); }
+.pm-bar-hi b { background: var(--red); }
+.pm-bar-idle b { background: var(--surface-3); }
+.pm-bar-mem b { background: var(--primary-hover); }
 
 .pm-loading {
   padding: 40px; text-align: center; color: var(--text3);
@@ -954,8 +954,8 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
 }
-.pm-metric b.hi { color: #ef4444; }
-.pm-metric b.mid { color: #f59e0b; }
+.pm-metric b.hi { color: var(--red); }
+.pm-metric b.mid { color: var(--orange); }
 .pm-btn { border-color: rgba(255,255,255,.4); color: var(--primary); }
 
 /* 树形 twisty */

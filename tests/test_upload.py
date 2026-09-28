@@ -134,7 +134,10 @@ class UploadFlowTest(unittest.TestCase):
         self.assertEqual(result["percent"], 100)
         self.assertIn("https://bucket.example/", result["url"])
         self.assertEqual(result["name"], "测试 文件.txt")
-        # 临时文件随任务收尾清理
+        # 临时文件随任务收尾清理（收尾在 done 落库后的 finally 里，等它一小会）
+        deadline = time.time() + 2
+        while time.time() < deadline and os.path.exists(path):
+            time.sleep(0.02)
         self.assertFalse(os.path.exists(path))
         # 底层确实走了 resumable_upload
         self.assertEqual(len(fake.uploaded), 1)
@@ -161,21 +164,31 @@ class UploadFlowTest(unittest.TestCase):
 
 
 class UploadLibraryTest(unittest.TestCase):
-    """文件库：历史持久化、中断回收、删除（云端 + 本地记录）。"""
+    """文件库：历史持久化、中断回收、删除（云端 + 本地记录）、跨设备同步。"""
 
     def setUp(self):
         self.storage, self.scheduler, self.api = make_api()
         self.addCleanup(self.scheduler.stop)
         self.addCleanup(self.storage.close)
         self.storage.set_setting("sync", dict(SYNC_OK))
+        # 列表/编辑响应会给 done 行重签下载链接（本地签名）：统一走内存桩，
+        # 断言不随真实 oss2 SDK 的签名结果漂移
+        self.cloud = FakeOssClient()
+        p1 = patch("vigil.cloud.sdk_available", return_value=True)
+        p2 = patch("vigil.cloud.build_client", return_value=self.cloud)
+        p1.start()
+        p2.start()
+        self.addCleanup(p1.stop)
+        self.addCleanup(p2.stop)
 
-    def _start_one(self, name):
+    def _start_one(self, name, desc=""):
         fd, path = tempfile.mkstemp(suffix=".txt")
         os.write(fd, b"payload")
         os.close(fd)
         with patch("vigil.cloud.sdk_available", return_value=True), \
                 patch("vigil.cloud.build_client", return_value=FakeOssClient()):
-            _, data = self.api.upload_begin({"name": [name]}, path)
+            _, data = self.api.upload_begin(
+                {"name": [name], "desc": [desc]} if desc else {"name": [name]}, path)
         deadline = time.time() + 3
         while time.time() < deadline:
             _, row = self.api.handle(
@@ -199,6 +212,23 @@ class UploadLibraryTest(unittest.TestCase):
             self.assertEqual(f["state"], "done")
             self.assertTrue(f["url"].startswith("https://bucket.example/"))
             self.assertNotIn("tmp", f)   # 内部字段不出后端
+
+    def test_global_search_finds_upload_by_name_and_desc(self):
+        """/api/search 聚合文件库：名称、描述都能命中。"""
+        self._start_one("季度总结报告.txt", desc="面向全员的季度汇报")
+        _, d = self.api.handle("GET", "/api/search", {"q": ["总结"]}, {})
+        self.assertEqual([f["name"] for f in d["files"]], ["季度总结报告.txt"])
+        self.assertEqual(d["files"][0]["state"], "done")
+        _, d = self.api.handle("GET", "/api/search", {"q": ["季度 汇报"]}, {})
+        self.assertEqual(len(d["files"]), 1)   # 词间 AND：两词都命中同一行
+        _, d = self.api.handle("GET", "/api/search", {"q": ["绝对不存在的词"]}, {})
+        self.assertEqual(d["files"], [])
+
+    def test_global_search_empty_query_still_has_files_key(self):
+        """/api/search 空查询回齐所有分组，前端按固定键渲染。"""
+        _, d = self.api.handle("GET", "/api/search", {"q": [""]}, {})
+        self.assertIn("files", d)
+        self.assertEqual(d["files"], [])
 
     def test_reap_marks_interrupted_and_cleans_tmp(self):
         fd, path = tempfile.mkstemp(suffix=".part")
@@ -242,6 +272,51 @@ class UploadLibraryTest(unittest.TestCase):
         with self.assertRaises(ApiError) as ctx:
             self.api.handle("DELETE", "/api/uploads/abcdef1234567890", {}, {})
         self.assertEqual(ctx.exception.status, 404)
+
+    def test_delete_is_tombstone_hidden_from_queries(self):
+        """删除 = 盖墓碑：业务查询（列表/搜索/单条）全部不可见，
+        物理行保留——墓碑要参与跨设备同步的删除传播。"""
+        uid, _ = self._start_one("墓碑.txt")
+        st, _ = self.api.handle("DELETE", f"/api/uploads/{uid}", {}, {})
+        self.assertEqual(st, 200)
+        self.assertEqual(self.storage.list_uploads(), [])
+        self.assertIsNone(self.storage.get_upload(uid))
+        _, d = self.api.handle("GET", "/api/search", {"q": ["墓碑"]}, {})
+        self.assertEqual(d["files"], [])
+        raw = self.storage._fetch_one(
+            "SELECT deleted_at FROM uploads WHERE id = ?", (uid,))
+        self.assertGreater(raw["deleted_at"], 0)
+
+    def test_list_resigns_fresh_download_url(self):
+        """库里的签名链接 24h 过期（同步来的更是别机签的）：列表响应必须
+        重签，过期链接不能漏给前端。"""
+        uid, row = self._start_one("重签.txt")
+        self.storage.update_upload(uid, url="https://expired.example/old?sig=x")
+        _, d = self.api.handle("GET", "/api/uploads", {}, {})
+        f = next(x for x in d["files"] if x["id"] == uid)
+        self.assertEqual(f["url"], f"https://bucket.example/{row['key']}?sig=demo")
+
+    def test_merge_same_ms_tombstone_wins(self):
+        """同步合并同毫秒平局墓碑优先：删除不能被同时戳的旧写"复活"。"""
+        from vigil.storage_util import now_ms
+        t = now_ms()
+        self.storage.add_upload("abcdef1234567890", "平局.txt", key="k", size=1)
+        self.storage._execute(
+            "UPDATE uploads SET state = 'done', progress = 100, tmp = '',"
+            " updated_at = ? WHERE id = ?", (t, "abcdef1234567890"))
+        # 同戳的非墓碑远端写（别机改名）：平局不覆盖
+        n = self.storage.merge_remote_uploads(
+            [{"id": "abcdef1234567890", "name": "别机改名.txt", "state": "done",
+              "updated_at": t}])
+        self.assertEqual(n, 0)
+        self.assertEqual(self.storage.get_upload("abcdef1234567890")["name"],
+                         "平局.txt")
+        # 同戳的墓碑远端写：胜出
+        n = self.storage.merge_remote_uploads(
+            [{"id": "abcdef1234567890", "name": "平局.txt", "state": "done",
+              "updated_at": t, "deleted_at": t}])
+        self.assertEqual(n, 1)
+        self.assertIsNone(self.storage.get_upload("abcdef1234567890"))
 
     def test_update_name_and_desc(self):
         uid, _ = self._start_one("原名.txt")

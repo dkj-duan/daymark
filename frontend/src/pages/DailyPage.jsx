@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, DatePicker, Modal, Popconfirm, Space, Tooltip } from 'antd';
+import { App as AntApp, Button, DatePicker, Modal, Popconfirm, Space, Tag, Tooltip } from 'antd';
 import {
   CheckSquareOutlined, DeleteOutlined, EditOutlined,
   FileTextOutlined, PlusOutlined,
@@ -74,12 +74,13 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
           <Tooltip title="编辑">
             <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setModal({ entry: e })} />
           </Tooltip>
-          <Popconfirm title="删除这条记录？" onConfirm={() => del(e)}>
+          <Popconfirm title="删除这条记录？" okText="删除" cancelText="取消"
+            okButtonProps={{ danger: true }} onConfirm={() => del(e)}>
             <Button type="text" size="small" danger icon={<DeleteOutlined />} />
           </Popconfirm>
         </div>
         <div className="e-head">
-          <FileTextOutlined style={{ color: isGit ? '#f59e0b' : '#2563eb' }} />
+          <FileTextOutlined style={{ color: isGit ? 'var(--orange)' : 'var(--primary)' }} />
           <span className="e-title"><Hi text={e.title || '（无主题）'} q={hl} /></span>
         </div>
         {e.content && e.content !== e.title && (
@@ -127,7 +128,7 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
             {(entries ?? []).length ? `这一天 ${(entries ?? []).length} 条记录` : '这一天还没有记录'}
           </span>
           <span className="cb-gap" />
-          <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setModal({})}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setModal({})}>
             新增记录
           </Button>
         </div>
@@ -156,7 +157,7 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
                   style={{ '--note': NOTE_COLORS[i % NOTE_COLORS.length], '--r': (NOTE_ROTS[i % NOTE_ROTS.length] || 0) + 'deg' }}
                 >
                   <div className="e-head">
-                    <CheckSquareOutlined style={{ color: '#16a34a' }} />
+                    <CheckSquareOutlined style={{ color: 'var(--green)' }} />
                     <span className="e-title">{t.title}</span>
                   </div>
                   {t.content && t.content !== t.title && (
@@ -190,7 +191,8 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
         footer={
           <Space>
             <Button onClick={() => { setModal({ entry: detail }); setDetail(null); }}>编辑</Button>
-            <Popconfirm title="删除这条记录？" onConfirm={() => detail && del(detail)}>
+            <Popconfirm title="删除这条记录？" okText="删除" cancelText="取消"
+              okButtonProps={{ danger: true }} onConfirm={() => detail && del(detail)}>
               <Button danger>删除</Button>
             </Popconfirm>
             <Button type="primary" onClick={() => setDetail(null)}>关闭</Button>
@@ -200,7 +202,7 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
         {detail && (
           <div>
             <Space size={8} wrap style={{ marginBottom: 12 }}>
-              <Button size="small" style={{ color: 'var(--primary)', borderColor: '#c9d8f5' }}>{detail.day}</Button>
+              <Tag className="tag-soft blue">{detail.day}</Tag>
               {detail.source === 'git'
                 ? <span className="e-tag" style={{ padding: '2px 10px', background: 'var(--surface-3)', borderRadius: 99 }}>Git · {detail.project_name || '已删除项目'}</span>
                 : (detail.tags || '').split(',').filter(Boolean).map((t) => <span key={t} className="e-tag" style={{ padding: '2px 10px', background: 'var(--orange-bg)', borderRadius: 99 }}>#{t}</span>)}

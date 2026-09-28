@@ -91,7 +91,8 @@ class Storage(
         self._backfill_clipboard_image_kind()
         # 文件库元数据列：老库（这些列进 CREATE 之前建的）补列
         for ddl in ("ALTER TABLE uploads ADD COLUMN desc TEXT NOT NULL DEFAULT ''",
-                    "ALTER TABLE uploads ADD COLUMN type TEXT NOT NULL DEFAULT ''"):
+                    "ALTER TABLE uploads ADD COLUMN type TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE uploads ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0"):
             try:
                 self._db.execute(ddl)
             except sqlite3.OperationalError:

@@ -5,7 +5,7 @@ import zhCN from 'antd/locale/zh_CN';
 import 'antd/dist/reset.css';
 import './quick.css';
 import QuickNote from './QuickNote.jsx';
-import { getStoredTheme, applyTheme } from './util.js';
+import { antdTheme as brandTheme, getStoredTheme, applyTheme } from './util.js';
 
 document.title = '日迹 · 速记';
 
@@ -18,16 +18,9 @@ const isDark = mode === 'dark';
 createRoot(document.getElementById('root')).render(
   <ConfigProvider
     locale={zhCN}
-    theme={{
+        theme={brandTheme(mode, {
       algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-      token: {
-        colorPrimary: '#2563eb',
-        borderRadius: 10,
-        colorBgLayout: isDark ? '#0f1115' : '#ffffff',
-        colorBgContainer: isDark ? '#171a21' : '#ffffff',
-        fontFamily: 'system-ui, "Segoe UI", "Microsoft YaHei", sans-serif',
-      },
-    }}
+    })}
   >
     <AntApp>
       <QuickNote />

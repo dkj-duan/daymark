@@ -1,5 +1,9 @@
-"""文件库（工具箱 → OSS 上传记录）的存取 Mixin，由 storage_core.Storage 组合。"""
-from .storage_util import now_ms
+"""文件库（工具箱 → OSS 上传记录）的存取 Mixin，由 storage_core.Storage 组合。
+
+跨设备同步：非 uploading 行（含删除墓碑）进快照，拉取端按 updated_at LWW
+合并（merge_remote_uploads）；文件本体始终留在 OSS，其他机器点链接即取。
+"""
+from .storage_util import like_all, now_ms
 
 
 class UploadStorageMixin:
@@ -10,19 +14,31 @@ class UploadStorageMixin:
         t = now_ms()
         self._execute(
             "INSERT INTO uploads (id, name, desc, type, key, size, done,"
-            " progress, state, tmp, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'uploading', ?, ?, ?)",
+            " progress, state, tmp, created_at, updated_at, deleted_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'uploading', ?, ?, ?, 0)",
             (uid, str(name or "")[:200], desc or "", ftype or "", key or "",
              int(size or 0), tmp or "", t, t))
         return self.get_upload(uid)
 
     def get_upload(self, uid: str):
-        return self._fetch_one("SELECT * FROM uploads WHERE id = ?", (uid,))
+        return self._fetch_one(
+            "SELECT * FROM uploads WHERE id = ? AND deleted_at = 0", (uid,))
 
     def list_uploads(self, limit: int = 200) -> list:
         return self._fetch_all(
-            "SELECT * FROM uploads ORDER BY created_at DESC, id DESC LIMIT ?",
+            "SELECT * FROM uploads WHERE deleted_at = 0 "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
             (max(1, int(limit)),))
+
+    def search_uploads(self, q: str, limit: int = 5) -> list:
+        """全局搜索：文件名/描述模糊匹配（uploads 量小，直接 LIKE，不走 FTS）。"""
+        cond, args = like_all(('"name"', '"desc"'), q)
+        if not cond:
+            return []
+        return self._fetch_all(
+            f"SELECT * FROM uploads WHERE deleted_at = 0 AND {cond} "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            (*args, max(1, int(limit))))
 
     def update_upload(self, uid: str, **fields) -> bool:
         return self._patch_row(
@@ -43,8 +59,59 @@ class UploadStorageMixin:
         return cur.rowcount > 0
 
     def delete_upload(self, uid: str):
+        """删除 = 盖墓碑（deleted_at + updated_at），行保留在表里参与同步——
+        物理删除会被其他设备的快照「复活」。墓碑行对所有业务查询不可见。"""
         row = self.get_upload(uid)
         if row is None:
             return None
-        self._execute("DELETE FROM uploads WHERE id = ?", (uid,))
+        t = now_ms()
+        self._execute(
+            "UPDATE uploads SET deleted_at = ?, updated_at = ? WHERE id = ?",
+            (t, t, uid))
         return row
+
+    def merge_remote_uploads(self, rows: list) -> int:
+        """同步拉取：远端文件行按 updated_at LWW 落库（调用方不再判时钟）。
+        uploading 是本机瞬态，远端快照里不该有；防御性跳过。返回应用行数。"""
+        applied = 0
+        with self._lock:
+            for r in rows:
+                rid = str(r.get("id") or "")
+                if not rid or r.get("state") == "uploading":
+                    continue
+                try:
+                    r_updated = int(r.get("updated_at") or 0)
+                    if r_updated <= 0:
+                        continue
+                    local = self._db.execute(
+                        "SELECT updated_at, deleted_at FROM uploads WHERE id = ?",
+                        (rid,)).fetchone()
+                    if local is not None:
+                        l_updated = int(local["updated_at"] or 0)
+                        if r_updated < l_updated:
+                            continue
+                        if r_updated == l_updated:
+                            # 同毫秒平局：墓碑优先——把已删文件"复活"比
+                            # 多应用一次删除糟糕得多（uploads 无 HLC，裸毫秒可撞）
+                            r_del = int(r.get("deleted_at") or 0)
+                            l_del = int(local["deleted_at"] or 0)
+                            if not (r_del and not l_del):
+                                continue
+                    self._db.execute(
+                        "INSERT OR REPLACE INTO uploads (id, name, desc, type, key,"
+                        " size, done, progress, state, url, error, tmp,"
+                        " created_at, updated_at, deleted_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)",
+                        (rid, str(r.get("name") or ""), str(r.get("desc") or ""),
+                         str(r.get("type") or ""), str(r.get("key") or ""),
+                         int(r.get("size") or 0), int(r.get("done") or 0),
+                         int(r.get("progress") or 0),
+                         str(r.get("state") or "done"), str(r.get("url") or ""),
+                         str(r.get("error") or ""),
+                         int(r.get("created_at") or 0), r_updated,
+                         int(r.get("deleted_at") or 0)))
+                except (TypeError, ValueError):
+                    continue    # 单行脏数据跳过，不拖垮整轮拉取
+                applied += 1
+            self._db.commit()
+        return applied

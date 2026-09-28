@@ -10,7 +10,8 @@ import 'dayjs/locale/zh-cn';
 import './styles/base.css';
 import './styles/preview-harness.css';
 import UploadPage from './pages/UploadPage.jsx';
-import { getStoredTheme } from './util.js';
+import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
+import { antdTheme as brandTheme, getStoredTheme } from './util.js';
 
 dayjs.locale('zh-cn');
 
@@ -173,9 +174,10 @@ function installMocks() {
       self.onload?.();
       let q = 0;
       const t2 = setInterval(() => {
-        q = Math.min(100, q + 11);
         const f = files.find((x) => x.id === id);
-        if (!f) { clearInterval(t2); return; }
+        // 已被取消等终态：停止推进，避免覆盖状态
+        if (!f || f.state !== 'uploading') { clearInterval(t2); return; }
+        q = Math.min(100, q + 11);
         f.progress = q;
         f.done = Math.round(size * q / 100);
         if (q >= 100) {
@@ -218,17 +220,14 @@ const isDark = mode === 'dark';
 createRoot(document.getElementById('root')).render(
   <ConfigProvider
     locale={zhCN}
-    theme={{
+    theme={brandTheme(mode, {
       algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-      token: {
-        colorPrimary: '#2563eb',
-        borderRadius: 10,
-        fontFamily: 'system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
-      },
-    }}
+    })}
   >
     <AntApp>
       <UploadPage go={(h) => { window.location.hash = h; }} />
+      {/* 与 App.jsx 相同：全局上传进度浮层 */}
+      <UploadProgressOverlay />
     </AntApp>
   </ConfigProvider>,
 );

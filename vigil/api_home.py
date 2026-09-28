@@ -112,7 +112,7 @@ class HomeApiMixin:
             # 空查询也要回齐所有分组，前端按固定键渲染，少一个就会整块崩
             return 200, {"entries": [], "projects": [], "monitors": [], "ports": [],
                          "todos": [], "clips": [], "devlogs": [], "notes": [],
-                         "reports": []}
+                         "reports": [], "files": []}
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
                     if q.lower() in p["name"].lower() or q.lower() in p["path"].lower()][:5]
@@ -123,6 +123,11 @@ class HomeApiMixin:
         clips = self.storage.clipboard_items(q=q, limit=5)
         devlogs = self.storage.list_devlogs(q=q, limit=4)
         notes = self.storage.search_notes(q, limit=5)
+        files = [
+            {k: r[k] for k in ("id", "name", "desc", "type", "size", "state",
+                               "created_at")}
+            for r in self.storage.search_uploads(q, limit=5)
+        ]
         reports = [
             {"kind": r["kind"], "period": r["period"], "created_at": r["created_at"],
              "excerpt": (r["content_md"] or "")[:220]}
@@ -131,7 +136,8 @@ class HomeApiMixin:
         return 200, {"entries": entries, "projects": projects,
                      "monitors": monitors, "ports": ports,
                      "todos": todos, "clips": clips,
-                     "devlogs": devlogs, "notes": notes, "reports": reports}
+                     "devlogs": devlogs, "notes": notes, "reports": reports,
+                     "files": files}
 
     @staticmethod
     def _search_ports(q: str) -> list:

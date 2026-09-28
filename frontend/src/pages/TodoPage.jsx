@@ -961,17 +961,24 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
           </h1>
           <div className="td-head-acts">
             <FreshAt time={freshAt} />
-            <button type="button" className="v4-btn ghost sm" onClick={load} disabled={busy}>
-              <ReloadOutlined spin={busy} /> 刷新
-            </button>
-            <button
-              type="button"
-              className="v4-btn ghost sm"
+            <Button icon={<ReloadOutlined spin={busy} />} onClick={load} disabled={busy}>
+              刷新
+            </Button>
+            <Button
+              danger
+              icon={<ClearOutlined />}
               disabled={!counts.done}
               onClick={clearDone}
             >
-              <ClearOutlined /> 清已完成
-            </button>
+              清已完成
+            </Button>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => { setEditing(null); setModalOpen(true); }}
+            >
+              新建待办
+            </Button>
           </div>
         </div>
         <div className="td-summary-line" aria-label="待办统计">
@@ -1004,13 +1011,13 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
             >
               截止 {defaultDue().format('M月D日 HH:mm')} · 提醒前 2 小时
             </button>
-            <button
-              type="button"
-              className="v4-btn ghost sm"
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
               onClick={() => { setEditing(null); setModalOpen(true); }}
             >
               新建待办
-            </button>
+            </Button>
           </div>
 
           {/* 视图页签 + 筛选：待办自己的横向导航（区别于 Git/端口的侧轨结构） */}

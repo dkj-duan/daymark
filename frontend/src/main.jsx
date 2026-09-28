@@ -9,13 +9,13 @@ import 'antd/dist/reset.css';
 import './styles/index.css';
 import App from './App.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
-import { applyTheme, getStoredTheme } from './util.js';
+import { antdTheme as brandTheme, applyTheme, getStoredTheme } from './util.js';
 
 /* 致命错误兜底：React 挂载失败时把错误显示出来而不是白屏 */
 function showFatal(text) {
   const r = document.getElementById('root');
   if (r && !r.childElementCount) {
-    r.innerHTML = `<pre style="color:#f87171;padding:40px;white-space:pre-wrap;font-size:12px">${text}</pre>`;
+    r.innerHTML = `<pre style="color:var(--red);padding:40px;white-space:pre-wrap;font-size:12px">${text}</pre>`;
   }
 }
 window.addEventListener('error', (e) => showFatal(String(e.error?.stack || e.message)));
@@ -46,16 +46,9 @@ function Root() {
   return (
     <ConfigProvider
       locale={zhCN}
-      theme={{
-        algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-        token: {
-          colorPrimary: '#2563eb',
-          borderRadius: 10,
-          colorBgLayout: isDark ? '#0f1115' : '#ffffff',
-          colorBgContainer: isDark ? '#171a21' : '#ffffff',
-          fontFamily: 'system-ui, "Segoe UI", "Microsoft YaHei", sans-serif',
-        },
-      }}
+              theme={brandTheme(mode, {
+          algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+        })}
     >
       <AntApp>
         <ErrorBoundary>

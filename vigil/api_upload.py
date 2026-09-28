@@ -54,6 +54,29 @@ def _row_out(row: dict) -> dict:
 
 
 class UploadApiMixin:
+    def _out_rows(self, rows: list) -> list:
+        """API 输出：去内部字段，并给已完成行重签下载链接——库里的签名
+        24 小时过期，跨设备同步过来的更是别机签的；sign_get_url 是本地
+        签名无网络开销，重签失败时保留原链接。"""
+        from . import cloud
+        from . import sync as sync_mod
+        client = None
+        cfg = sync_mod.settings(self.storage)
+        if sync_mod.cfg_ready(cfg)[0] and cloud.sdk_available():
+            try:
+                client = cloud.build_client(cfg)
+            except cloud.CloudError:
+                client = None
+        out = []
+        for row in rows:
+            d = _row_out(row)
+            if client is not None and d.get("state") == "done" and d.get("key"):
+                try:
+                    d["url"] = client.sign_get_url(d["key"]) or d.get("url") or ""
+                except Exception:
+                    pass
+            out.append(d)
+        return out
     def _upload_ready(self):
         """(cfg, 错误人话)。错误文案直接来自 sync.cfg_ready——告诉用户去哪配。"""
         from . import cloud
@@ -217,7 +240,7 @@ class UploadApiMixin:
     def upload_list(self, match, query, body):
         self._reap_stale_uploads()
         rows = self.storage.list_uploads(limit=200)
-        return 200, {"files": [_row_out(r) for r in rows]}
+        return 200, {"files": self._out_rows(rows)}
 
     def upload_remove(self, match, query, body):
         """删除记录。已完成的文件连云端对象一起删（配置缺失/云端失败时报错
@@ -273,4 +296,5 @@ class UploadApiMixin:
         if not fields:
             raise ApiError(400, "没有要更新的字段")
         self.storage.update_upload(uid, **fields)
-        return 200, {"ok": True, "file": _row_out(self.storage.get_upload(uid))}
+        return 200, {"ok": True,
+                     "file": self._out_rows([self.storage.get_upload(uid)])[0]}

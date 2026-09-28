@@ -6,7 +6,7 @@
 /* ---------- 网站监听行 ---------- */
 .m-type {
   font-size: 10px; font-weight: 700; letter-spacing: .5px;
-  color: #667085; background: var(--surface-3); border-radius: 5px; padding: 1px 6px;
+  color: var(--text3); background: var(--surface-3); border-radius: 5px; padding: 1px 6px;
 }
 .site-big-list { padding: 8px 12px 12px; overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; }
 .site-big-row {
@@ -44,7 +44,7 @@
 .spark-lg { width: 100%; height: 40px; }
 .beat-strip { display: flex; gap: 3px; }
 .beat {
-  flex: 1; height: 26px; min-width: 3px; border-radius: 3px; background: #cbd5e1;
+  flex: 1; height: 26px; min-width: 3px; border-radius: 3px; background: var(--surface-3);
   transition: transform .14s var(--ease), filter .14s, box-shadow .14s;
   transform-origin: center bottom;
 }
@@ -53,9 +53,9 @@
   filter: brightness(.94);
   box-shadow: 0 2px 6px rgba(16, 24, 40, .12);
 }
-.beat.up { background: #22c55e; }
-.beat.degraded { background: #f59e0b; }
-.beat.down { background: #ef4444; }
+.beat.up { background: var(--green); }
+.beat.degraded { background: var(--orange); }
+.beat.down { background: var(--red); }
 .chart-tip {
   position: absolute; z-index: 5; pointer-events: none;
   background: var(--card); border: 1px solid var(--border);
@@ -220,7 +220,7 @@ svg .chart-fail-band {
 .site-card:hover {
   transform: translateY(-3px);
   box-shadow: var(--shadow-2);
-  border-color: #d5e2f7;
+  border-color: var(--primary-weak);
 }
 .site-card:focus-visible {
   outline: 2px solid rgba(37, 99, 235, .45); outline-offset: 2px;

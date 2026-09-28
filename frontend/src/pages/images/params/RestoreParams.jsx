@@ -147,7 +147,7 @@ export default function RestoreParams({
                 </div>
               )}
               {dl.status === 'error' && dl.error && (
-                <div className="img-tools-hint" style={{ color: '#dc2626' }}>{dl.error}</div>
+                <div className="img-tools-hint" style={{ color: 'var(--red)' }}>{dl.error}</div>
               )}
             </div>
           )}

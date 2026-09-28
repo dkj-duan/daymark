@@ -173,7 +173,7 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #60a5fa, #7c5cfc);
+  background: var(--brand-gradient);
   display: inline-block;
   flex: none;
 }
@@ -223,7 +223,8 @@
 .proj-row:hover { background: var(--hover); transform: translateX(2px); }
 .proj-row + .proj-row { border-top: 1px solid var(--border); }
 .proj-row .repo-avatar {
-  width: 36px; height: 36px; border-radius: 10px; background: #24292f; color: #fff;
+  width: 36px; height: 36px; border-radius: 10px;
+  background: var(--surface-3); color: var(--text2);
   display: grid; place-items: center; font-size: 15px; flex: none;
 }
 .proj-name { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; }

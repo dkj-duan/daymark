@@ -1,86 +1,60 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  App as AntApp, Button, Empty, Input, Modal, Progress, Result, Segmented,
-  Select, Tooltip, Descriptions, Tag,
+  App as AntApp, Button, Dropdown, Empty, Input, Result, Segmented,
 } from 'antd';
 import {
-  CloudUploadOutlined, CloudServerOutlined, FileTextOutlined,
-  FileImageOutlined, FileZipOutlined, FileOutlined, VideoCameraOutlined,
-  LinkOutlined, DeleteOutlined, EditOutlined, FolderOpenOutlined,
+  AppstoreOutlined, BarsOutlined, CloudDownloadOutlined, CloudServerOutlined,
+  CloudSyncOutlined, CloudUploadOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
-import { fmtTime } from '../util.js';
+import { fmtBytes, rowType, TYPE_LABEL } from './upload/constants.jsx';
+import {
+  getUploadState, startUpload as mgrStartUpload, subscribeUpload, uploadBusy,
+} from './upload/manager.js';
+import UploadInfoModal from './upload/UploadInfoModal.jsx';
+import FileDetailModal from './upload/FileDetailModal.jsx';
+import FileListView from './upload/FileListView.jsx';
+import FileGridView from './upload/FileGridView.jsx';
 import '../styles/upload.css';
 
-/* 文件库（工具箱）· 软件商店式布局：
-   精选横幅（最新文件）+ 分类筛选 + 卡片网格；卡片磁贴渐变按类型着色。
-   上传前先弹「上传信息」设置名称/类型/描述（落库并进对象键），之后可再改。
-   全部状态与元数据来自 /api/uploads（落库持久化）。
-   上传两阶段：XHR 本机接收 → 轮询列表里本行 progress（真实 OSS 进度）。 */
+/* 文件库（工具箱）· 列表 / 网格双视图：
+   工具栏右侧切换视图（localStorage 记忆）；列表是文件管理器式紧凑行，
+   网格沿用与工具箱同套的类型渐变磁贴。
+   上传流程：点「上传文件」先弹窗，在弹窗里选文件并填名称/类型/描述；
+   上传状态在全局管理器（manager.js）里，进度浮层挂 App 级展示，
+   切换菜单回来进度不丢。本页只负责：订阅管理器刷新列表行、
+   完成时高亮新行，以及对刷新前遗留的上传行做兜底轮询。 */
 
-const TYPE_LABEL = { doc: '文档', img: '图片', video: '视频', zip: '压缩包', other: '其他' };
+const VIEW_KEY = 'vigil_upload_view';
 
-const TYPE_OPTIONS = Object.entries(TYPE_LABEL).map(([value, label]) => ({ value, label }));
-
-const TYPE_GLYPH = {
-  doc: <FileTextOutlined />, img: <FileImageOutlined />,
-  video: <VideoCameraOutlined />, zip: <FileZipOutlined />, other: <FileOutlined />,
-};
-
-const STATE_TAG = {
-  done: { color: 'success', label: '完成' },
-  uploading: { color: 'processing', label: '上传中' },
-  error: { color: 'error', label: '失败' },
-  cancelled: { color: 'default', label: '已取消' },
-};
-
-function typeOf(name) {
-  const ext = String(name || '').split('.').pop().toLowerCase();
-  if (['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md',
-    'csv', 'json', 'xml', 'log', 'yml', 'yaml'].includes(ext)) return 'doc';
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'tif', 'tiff'].includes(ext)) return 'img';
-  if (['mp4', 'mov', 'mkv', 'avi', 'webm', 'wmv', 'flv', 'm4v', 'mp3', 'wav'].includes(ext)) return 'video';
-  if (['zip', 'rar', '7z', 'tar', 'gz', 'xz', 'bz2'].includes(ext)) return 'zip';
-  return 'other';
+function readView() {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list';
+  } catch {
+    return 'list';
+  }
 }
 
-/* 记录的实际类型：优先存的 type（上传时/详情里设置），空或非法则按扩展名推断 */
-function rowType(row) {
-  return TYPE_LABEL[row.type] ? row.type : typeOf(row.name);
-}
-
-function fmtBytes(n) {
-  if (!n && n !== 0) return '—';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let v = Number(n) || 0;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
-  return `${v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
-}
-
-export default function UploadPage({ go }) {
+export default function UploadPage({ go, focus }) {
   const { message, modal } = AntApp.useApp();
   const [cfg, setCfg] = useState(null);
   const [files, setFiles] = useState([]);
-  const [phase, setPhase] = useState('idle');   // idle | send | put
-  const [stage, setStage] = useState('send');   // send | put
-  const [pct, setPct] = useState(0);
-  const [file, setFile] = useState(null);
   const [query, setQuery] = useState('');
   const [cat, setCat] = useState('all');
-  const [info, setInfo] = useState(null);       // 上传前元数据 {file, name, type, desc}
-  const [infoOpen, setInfoOpen] = useState(false);
+  const [view, setView] = useState(readView);   // list | grid
+  const [upl, setUpl] = useState(getUploadState());
+  const [pickOpen, setPickOpen] = useState(false);
+  const [initFile, setInitFile] = useState(null); // 从页面拖放进来的文件直接预填
   const [editing, setEditing] = useState(null); // 详情弹窗中的记录
-  const [eName, setEName] = useState('');
-  const [eDesc, setEDesc] = useState('');
-  const [eType, setEType] = useState('other');
   const [saving, setSaving] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
   const [freshId, setFreshId] = useState(null);
-  const xhrRef = useRef(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [syncing, setSyncing] = useState('');   // '' | push | pull（轮询期间）
+  const dragDepth = useRef(0);
   const pollRef = useRef(null);
-  const jobRef = useRef(null);
-  const inputRef = useRef(null);
+  const syncTimerRef = useRef(null);
+  const seenEvent = useRef(getUploadState().event?.seq ?? 0);
 
   const loadList = async () => {
     try {
@@ -92,122 +66,69 @@ export default function UploadPage({ go }) {
     }
   };
 
-  useEffect(() => {
-    api('GET', '/api/upload/config')
-      .then(async (c) => {
-        setCfg(c);
-        if (!c.configured) return;
-        const rows = await loadList();
-        if (rows.some((r) => r.state === 'uploading')) startWatch();
-      })
-      .catch((e) => setCfg({ configured: false, reason: e.message, bucket: '' }));
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-      xhrRef.current?.abort();
-    };
-  }, []);
-
-  const stopWatch = () => {
+  /* 兜底轮询：刷新页面后遗留的「上传中」行（不属于本会话的全局管理器），
+     有则定时拉列表刷新行内进度，没有或全局管理器接管了就停。 */
+  const stopOrphanWatch = () => {
     if (pollRef.current) {
       clearInterval(pollRef.current);
       pollRef.current = null;
     }
   };
 
-  /* 轮询文件库：进行中的行 progress 即真实 OSS 进度；本页发起的任务
-     完成时给反馈并高亮新卡。 */
-  const startWatch = () => {
-    stopWatch();
+  const startOrphanWatch = () => {
+    stopOrphanWatch();
     pollRef.current = setInterval(async () => {
+      if (uploadBusy()) { stopOrphanWatch(); return; }
       const rows = await loadList();
-      const mine = jobRef.current ? rows.find((r) => r.id === jobRef.current) : null;
-      if (mine) setPct(mine.progress || 0);
-      if (mine && mine.state !== 'uploading') {
-        stopWatch();
-        setPhase('idle');
-        setFile(null);
-        jobRef.current = null;
-        if (mine.state === 'done') {
-          setFreshId(mine.id);
-          message.success('上传完成');
-          setTimeout(() => setFreshId(null), 2500);
-        } else if (mine.state === 'error') {
-          message.error(`上传失败：${mine.error || '未知错误'}`);
-        }
-      } else if (!rows.some((r) => r.state === 'uploading')) {
-        stopWatch();
-      }
+      if (!rows.some((r) => r.state === 'uploading')) stopOrphanWatch();
     }, 500);
   };
 
-  /* 选中文件 → 先弹「上传信息」设置名称/类型/描述，确认才真正上传 */
-  const beginPick = (f) => {
-    if (!f || phase !== 'idle') return;
-    setInfo({ file: f, name: f.name, type: typeOf(f.name), desc: '' });
-    setInfoOpen(true);
-  };
+  useEffect(() => {
+    api('GET', '/api/upload/config')
+      .then(async (c) => {
+        setCfg(c);
+        if (!c.configured) return;
+        const rows = await loadList();
+        if (rows.some((r) => r.state === 'uploading')) startOrphanWatch();
+      })
+      .catch((e) => setCfg({ configured: false, reason: e.message, bucket: '' }));
+    return stopOrphanWatch;
+  }, []);
 
-  const startUpload = () => {
-    if (!info) return;
-    const name = info.name.trim();
-    if (!name) {
-      message.warning('请填写文件名');
-      return;
-    }
-    const f = info.file;
-    const desc = info.desc.trim();
-    const type = info.type;
-    setInfoOpen(false);
-    setFile(f);
-    setPct(0);
-    setStage('send');
-    setPhase('send');
-    const xhr = new XMLHttpRequest();
-    xhrRef.current = xhr;
-    xhr.open('POST', `/api/upload/file?name=${encodeURIComponent(name)}`
-      + `&type=${encodeURIComponent(type)}&desc=${encodeURIComponent(desc)}`);
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) setPct(Math.round((e.loaded * 100) / e.total));
-    };
-    xhr.onload = () => {
-      xhrRef.current = null;
-      let d = {};
-      try { d = JSON.parse(xhr.responseText); } catch { /* 非 JSON 当失败 */ }
-      if (xhr.status >= 200 && xhr.status < 300 && d.job_id) {
-        jobRef.current = d.job_id;
-        setStage('put');
-        startWatch();
-      } else {
-        setPhase('idle');
-        message.error(d.error || `接收失败（HTTP ${xhr.status}）`);
+  /* 订阅全局管理器：同步忙碌态；轮询带回的列表直接刷新行；
+     完成事件给新行绿色高亮（提示文案由全局浮层统一弹）。 */
+  useEffect(() => subscribeUpload((s, rows) => {
+    setUpl(s);
+    if (rows) setFiles(rows);
+    if (s.event && s.event.seq > seenEvent.current) {
+      seenEvent.current = s.event.seq;
+      if (s.event.type === 'done' && s.event.id) {
+        setFreshId(s.event.id);
+        setTimeout(() => setFreshId(null), 2500);
       }
-    };
-    xhr.onerror = () => {
-      xhrRef.current = null;
-      setPhase('idle');
-      message.error('接收失败：本机服务连接中断');
-    };
-    xhr.onabort = () => {
-      xhrRef.current = null;
-      setPhase('idle');
-    };
-    xhr.send(f);
-  };
-
-  const cancelUpload = () => {
-    if (phase === 'send') {
-      xhrRef.current?.abort();
-      setPhase('idle');
-    } else if (phase === 'put' && jobRef.current) {
-      const id = jobRef.current;
-      stopWatch();
-      api('POST', '/api/upload/cancel', { job_id: id }).catch(() => {});
-      jobRef.current = null;
-      setPhase('idle');
-      setFile(null);
-      loadList();
     }
-  };
+  }), []);
+
+  /* 全局搜索跳转（#/upload?focus=<id>）：找到该行就清空筛选并打开详情 */
+  useEffect(() => {
+    if (!focus) return undefined;
+    let alive = true;
+    api('GET', '/api/uploads')
+      .then((d) => {
+        if (!alive) return;
+        const hit = (d.files || []).find((r) => r.id === focus);
+        if (hit) {
+          setQuery('');
+          setCat('all');
+          setEditing(hit);
+        } else {
+          message.info('该文件可能已被删除');
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [focus, message]);
 
   const copyLink = async (row) => {
     try {
@@ -242,16 +163,8 @@ export default function UploadPage({ go }) {
     });
   };
 
-  const openDetail = (row) => {
-    setEditing(row);
-    setEName(row.name || '');
-    setEDesc(row.desc || '');
-    setEType(rowType(row));
-  };
-
-  const saveDetail = async () => {
+  const saveDetail = async ({ name, desc, type }) => {
     if (!editing) return;
-    const name = eName.trim();
     if (!name) {
       message.warning('文件名不能为空');
       return;
@@ -259,7 +172,7 @@ export default function UploadPage({ go }) {
     setSaving(true);
     try {
       const d = await api('PUT', `/api/uploads/${editing.id}`,
-        { name, desc: eDesc.trim(), type: eType });
+        { name, desc, type });
       setFiles((prev) => prev.map((f) => (f.id === editing.id ? d.file : f)));
       setEditing(null);
       message.success('已保存');
@@ -270,7 +183,64 @@ export default function UploadPage({ go }) {
     }
   };
 
-  /* ---------- 过滤与分组 ---------- */
+  const switchView = (v) => {
+    setView(v);
+    try { localStorage.setItem(VIEW_KEY, v); } catch { /* 本地不可写时仅本次生效 */ }
+  };
+
+  /* ---------- 云同步（推/拉快照是全局动作，入口放文件库页头） ---------- */
+
+  useEffect(() => () => {
+    if (syncTimerRef.current) clearInterval(syncTimerRef.current);
+  }, []);
+
+  const triggerSync = async (kind) => {
+    if (syncing) {
+      message.info('已有同步任务在进行，可到设置 → 云同步看进度');
+      return;
+    }
+    try {
+      const r = await api('POST', `/api/sync/${kind}`);
+      if (r.queued === false) {
+        message.info(r.message || '已有同步任务在进行');
+        return;
+      }
+      setSyncing(kind);
+      message.success(kind === 'push'
+        ? '已开始上传：本机记录推送到云端…'
+        : '已开始拉取：合并其他设备的记录…');
+      const startedAt = Date.now();
+      syncTimerRef.current = setInterval(async () => {
+        try {
+          const st = await api('GET', '/api/sync/status');
+          const p = st.progress || {};
+          // updated_at 晚于发起时刻才算这一轮的终态（否则会读到上一轮结果）
+          if (p.status !== 'running' && (p.updated_at || 0) > startedAt) {
+            clearInterval(syncTimerRef.current);
+            syncTimerRef.current = null;
+            setSyncing('');
+            if (kind === 'pull') loadList();
+            if (p.status === 'done') message.success(p.message || '同步完成');
+            else if (p.status === 'error') message.error(p.message || '同步失败');
+            else if (p.status === 'stale') {
+              message.warning('同步耗时异常，可到设置 → 云同步查看进度');
+            }
+            return;
+          }
+        } catch { /* 单次状态查询失败，下个周期再试 */ }
+        if (Date.now() - startedAt > 180_000) {
+          clearInterval(syncTimerRef.current);
+          syncTimerRef.current = null;
+          setSyncing('');
+          message.info('同步仍在后台进行，稍后可刷新页面查看');
+        }
+      }, 1200);
+    } catch (e) {
+      message.error(e.message || '同步触发失败');
+    }
+  };
+
+  /* ---------- 过滤与统计 ---------- */
 
   const withType = files.map((f) => ({ ...f, type: rowType(f) }));
   const kw = query.trim().toLowerCase();
@@ -287,20 +257,32 @@ export default function UploadPage({ go }) {
     })),
   ];
   const totalBytes = withType.reduce((s, f) => s + (f.size || 0), 0);
-  const hero = withType[0]; // 列表按 created_at 倒序
 
-  const busy = phase !== 'idle';
-  const mine = jobRef.current ? files.find((r) => r.id === jobRef.current) : null;
-  const heroPct = stage === 'put' ? (mine?.progress ?? pct) : pct;
+  const busy = upl.phase !== 'idle';
+
+  const openPickModal = (f) => {
+    if (busy) return;
+    setInitFile(f || null);
+    setPickOpen(true);
+  };
+
+  const startUpload = (file, meta) => {
+    if (!meta.name) {
+      message.warning('请填写文件名');
+      return;
+    }
+    mgrStartUpload(file, meta);
+    setPickOpen(false);
+  };
 
   /* ---------- 配置门禁 ---------- */
 
   if (cfg === null) {
-    return <div className="page-store st-loading">加载中…</div>;
+    return <div className="fl-page fl-loading">加载中…</div>;
   }
   if (!cfg.configured) {
     return (
-      <div className="page-store">
+      <div className="fl-page">
         <Result
           status="info"
           icon={<CloudServerOutlined />}
@@ -312,7 +294,7 @@ export default function UploadPage({ go }) {
             </Button>
           )}
         />
-        <p className="st-gate-note">上传与笔记同步共用同一套 OSS 配置，密钥只存在你本机。</p>
+        <p className="fl-gate-note">上传与笔记同步共用同一套 OSS 配置，密钥只存在你本机。</p>
       </div>
     );
   }
@@ -321,334 +303,152 @@ export default function UploadPage({ go }) {
 
   return (
     <div
-      className="page-store"
+      className="fl-page"
       onDragOver={(e) => e.preventDefault()}
+      onDragEnter={(e) => {
+        e.preventDefault();
+        dragDepth.current += 1;
+        setDragOver(true);
+      }}
+      onDragLeave={() => {
+        dragDepth.current -= 1;
+        if (dragDepth.current <= 0) {
+          dragDepth.current = 0;
+          setDragOver(false);
+        }
+      }}
       onDrop={(e) => {
         e.preventDefault();
-        beginPick(e.dataTransfer.files?.[0]);
+        dragDepth.current = 0;
+        setDragOver(false);
+        openPickModal(e.dataTransfer.files?.[0]);
       }}
     >
-      <header className="st-head">
-        <div className="st-title">
+      <header className="fl-head">
+        <div className="fl-title">
           <h3>文件库</h3>
           <span>直传 {cfg.bucket} 桶 · 大文件自动分片 · 链接 24 小时有效</span>
         </div>
         <Input.Search
-          className="st-search"
+          className="fl-search"
           placeholder="搜索文件名、描述…"
           allowClear
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
+        <Dropdown
+          trigger={['click']}
+          menu={{
+            items: [
+              { key: 'push', icon: <CloudUploadOutlined />,
+                label: '立即上传（推送本机记录）' },
+              { key: 'pull', icon: <CloudDownloadOutlined />,
+                label: '立即拉取（合并其他设备）' },
+            ],
+            onClick: ({ key }) => triggerSync(key),
+            disabled: !!syncing,
+          }}
+        >
+          <Button icon={<CloudSyncOutlined />} loading={!!syncing}>
+            同步
+          </Button>
+        </Dropdown>
         <Button
           type="primary"
           icon={<CloudUploadOutlined />}
           disabled={busy}
-          onClick={() => inputRef.current?.click()}
+          onClick={() => openPickModal(null)}
         >
           上传文件
         </Button>
-        <input
-          ref={inputRef}
-          type="file"
-          hidden
-          onChange={(e) => {
-            beginPick(e.target.files?.[0]);
-            e.target.value = '';
-          }}
-        />
       </header>
 
-      {/* 上传进度（两阶段） */}
-      {busy && (
-        <div className="st-progress-card">
-          <div className="st-progress-info">
-            <span className="st-progress-name" title={file?.name}>{file?.name}</span>
-            <span className="st-progress-meta">
-              {stage === 'send' ? '本机接收中' : '上传到 OSS 中'} · {heroPct}%
-            </span>
-          </div>
-          <Progress percent={heroPct} size="small" status="active" />
-          <Button size="small" className="st-progress-cancel" onClick={cancelUpload}>
-            取消
-          </Button>
-        </div>
-      )}
-
-      {/* 精选横幅 */}
-      {hero && (
-        <section className={`st-hero type-${hero.type}${freshId === hero.id ? ' fresh' : ''}`}>
-          <div className="st-hero-tile" aria-hidden>{TYPE_GLYPH[hero.type]}</div>
-          <div className="st-hero-main">
-            <div className="st-hero-tags">
-              <Tag icon={TYPE_GLYPH[hero.type]}>{TYPE_LABEL[hero.type]}</Tag>
-              <Tag color={STATE_TAG[hero.state]?.color}>{STATE_TAG[hero.state]?.label}</Tag>
-              <span className="st-hero-time">最新上传 · {fmtTime(hero.created_at)}</span>
-            </div>
-            <h2 className="st-hero-name" title={hero.name}>{hero.name}</h2>
-            <p className="st-hero-desc">
-              {hero.desc || '还没有描述——打开详情给它写一句吧，方便以后找。'}
-            </p>
-            <div className="st-hero-foot">
-              <span className="st-hero-meta">{fmtBytes(hero.size)}</span>
-              <div className="st-hero-actions">
-                {hero.state === 'done' && hero.url && (
-                  <>
-                    <Button size="small" icon={<LinkOutlined />} onClick={() => copyLink(hero)}>
-                      {copiedId === hero.id ? '已复制' : '复制链接'}
-                    </Button>
-                    <Button size="small" href={hero.url} target="_blank">打开</Button>
-                  </>
-                )}
-                <Button size="small" icon={<EditOutlined />} onClick={() => openDetail(hero)}>
-                  详情
-                </Button>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* 分类筛选 */}
-      <div className="st-toolbar">
+      {/* 分类筛选 + 统计 + 视图切换 */}
+      <div className="fl-toolbar">
         <Segmented value={cat} onChange={setCat} options={catOptions} />
-        <span className="st-stats">
-          共 {withType.length} 个文件 · {fmtBytes(totalBytes)}
-          {filtered.length !== withType.length && ` · 匹配 ${filtered.length}`}
-        </span>
+        <div className="fl-toolbar-right">
+          <span className="fl-stats">
+            共 {withType.length} 个文件 · {fmtBytes(totalBytes)}
+            {filtered.length !== withType.length && ` · 匹配 ${filtered.length}`}
+          </span>
+          <Segmented
+            value={view}
+            onChange={switchView}
+            options={[
+              { value: 'list', label: '列表', icon: <BarsOutlined /> },
+              { value: 'grid', label: '网格', icon: <AppstoreOutlined /> },
+            ]}
+          />
+        </div>
       </div>
 
-      {/* 卡片网格 */}
+      {/* 视图 */}
       {withType.length === 0 ? (
-        <div className="st-empty-wrap">
+        <div className="fl-empty">
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description="文件库还是空的，上传第一个文件吧"
           >
             <Button type="primary" icon={<CloudUploadOutlined />}
-              onClick={() => inputRef.current?.click()}>
+              onClick={() => openPickModal(null)}>
               上传文件
             </Button>
+            <p className="fl-empty-hint">也可以把文件直接拖进页面</p>
           </Empty>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="st-empty-wrap">
+        <div className="fl-empty">
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的文件" />
           <Button onClick={() => { setQuery(''); setCat('all'); }}>清除筛选</Button>
         </div>
+      ) : view === 'list' ? (
+        <FileListView
+          rows={filtered}
+          freshId={freshId}
+          copiedId={copiedId}
+          onDetail={setEditing}
+          onCopy={copyLink}
+          onRemove={removeFile}
+        />
       ) : (
-        <div className="st-grid">
-          {filtered.map((row) => (
-            <article
-              key={row.id}
-              className={`st-card type-${row.type}${freshId === row.id ? ' fresh' : ''}`}
-            >
-              <button
-                type="button"
-                className="st-tile"
-                onClick={() => openDetail(row)}
-                aria-label={`打开 ${row.name} 详情`}
-              >
-                <span className="st-tile-glyph">{TYPE_GLYPH[row.type]}</span>
-                <Tag className="st-tile-state" color={STATE_TAG[row.state]?.color}>
-                  {STATE_TAG[row.state]?.label}
-                </Tag>
-                {row.state === 'uploading' && (
-                  <span className="st-tile-progress">{row.progress || 0}%</span>
-                )}
-              </button>
-              <div className="st-card-body">
-                <h4 className="st-card-name" title={row.name}>{row.name}</h4>
-                <p className="st-card-desc" title={row.desc}>
-                  {row.desc || <span className="st-no-desc">未填写描述</span>}
-                </p>
-                {row.state === 'error' && row.error && (
-                  <p className="st-card-err">{row.error}</p>
-                )}
-                <div className="st-card-meta">
-                  <span>{fmtBytes(row.size)}</span>
-                  <span>{fmtTime(row.created_at)}</span>
-                </div>
-                <div className="st-card-actions">
-                  {row.state === 'done' && row.url ? (
-                    <>
-                      <Tooltip title={copiedId === row.id ? '已复制' : '复制链接'}>
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<LinkOutlined />}
-                          onClick={() => copyLink(row)}
-                        />
-                      </Tooltip>
-                      <Tooltip title="打开链接">
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<FolderOpenOutlined />}
-                          href={row.url}
-                          target="_blank"
-                        />
-                      </Tooltip>
-                    </>
-                  ) : (
-                    <span className="st-card-spacer" />
-                  )}
-                  <Tooltip title="详情 / 编辑">
-                    <Button
-                      size="small"
-                      type="text"
-                      icon={<EditOutlined />}
-                      onClick={() => openDetail(row)}
-                    />
-                  </Tooltip>
-                  {row.state !== 'uploading' && (
-                    <Tooltip title="删除">
-                      <Button
-                        size="small"
-                        type="text"
-                        danger
-                        icon={<DeleteOutlined />}
-                        onClick={() => removeFile(row)}
-                      />
-                    </Tooltip>
-                  )}
-                </div>
-              </div>
-            </article>
-          ))}
+        <FileGridView
+          rows={filtered}
+          freshId={freshId}
+          copiedId={copiedId}
+          onDetail={setEditing}
+          onCopy={copyLink}
+          onRemove={removeFile}
+        />
+      )}
+
+      {/* 拖放遮罩（仅视觉提示，drop 落在页面容器上） */}
+      {dragOver && (
+        <div className="fl-drop-mask" aria-hidden>
+          <div className="fl-drop-inner">
+            <CloudUploadOutlined />
+            <p>松开以上传</p>
+          </div>
         </div>
       )}
 
-      {/* 上传信息：选完文件先设置名称/类型/描述 */}
-      <Modal
-        open={infoOpen}
-        title="上传信息"
-        width={460}
-        okText="开始上传"
-        cancelText="取消"
-        onOk={startUpload}
-        onCancel={() => setInfoOpen(false)}
-      >
-        {info && (
-          <div className="st-modal-body">
-            <p className="st-modal-note">
-              {fmtBytes(info.file.size)} · 名称会用作对象名；类型与描述随时可在详情里修改
-            </p>
-            <label className="st-field">
-              <span className="st-field-label">文件名</span>
-              <Input
-                value={info.name}
-                maxLength={200}
-                showCount
-                onChange={(e) => setInfo({ ...info, name: e.target.value })}
-              />
-            </label>
-            <label className="st-field">
-              <span className="st-field-label">文件类型</span>
-              <Select
-                value={info.type}
-                style={{ width: '100%' }}
-                options={TYPE_OPTIONS}
-                onChange={(v) => setInfo({ ...info, type: v })}
-              />
-            </label>
-            <label className="st-field">
-              <span className="st-field-label">文件描述（可选）</span>
-              <Input.TextArea
-                value={info.desc}
-                maxLength={300}
-                rows={3}
-                placeholder="给文件写一句说明，方便以后找"
-                onChange={(e) => setInfo({ ...info, desc: e.target.value })}
-                showCount
-              />
-            </label>
-          </div>
-        )}
-      </Modal>
+      {/* 上传弹窗：先选文件，再填名称/类型/描述 */}
+      <UploadInfoModal
+        open={pickOpen}
+        initialFile={initFile}
+        onClose={() => setPickOpen(false)}
+        onStart={startUpload}
+      />
 
       {/* 详情 / 编辑弹窗 */}
-      <Modal
-        open={!!editing}
-        title="文件详情"
-        width={520}
-        onCancel={() => setEditing(null)}
-        footer={(
-          <div className="st-modal-foot">
-            {editing && editing.state !== 'uploading' && (
-              <Button danger type="text" icon={<DeleteOutlined />}
-                onClick={() => removeFile(editing)}>
-                删除
-              </Button>
-            )}
-            <div className="st-modal-foot-right">
-              {editing?.state === 'done' && editing?.url && (
-                <>
-                  <Button icon={<LinkOutlined />} onClick={() => copyLink(editing)}>
-                    {copiedId === editing.id ? '已复制' : '复制链接'}
-                  </Button>
-                  <Button href={editing.url} target="_blank">打开</Button>
-                </>
-              )}
-              <Button type="primary" loading={saving} onClick={saveDetail}>
-                保存修改
-              </Button>
-            </div>
-          </div>
-        )}
-      >
-        {editing && (
-          <div className="st-modal-body">
-            <div className={`st-modal-tile type-${editing.type}`}>
-              {TYPE_GLYPH[editing.type]}
-            </div>
-            <label className="st-field">
-              <span className="st-field-label">文件名</span>
-              <Input
-                value={eName}
-                maxLength={200}
-                onChange={(e) => setEName(e.target.value)}
-                showCount
-              />
-            </label>
-            <label className="st-field">
-              <span className="st-field-label">文件类型</span>
-              <Select
-                value={eType}
-                style={{ width: '100%' }}
-                options={TYPE_OPTIONS}
-                onChange={setEType}
-              />
-            </label>
-            <label className="st-field">
-              <span className="st-field-label">文件描述</span>
-              <Input.TextArea
-                value={eDesc}
-                maxLength={300}
-                rows={3}
-                placeholder="给文件写一句说明，方便以后找（可选）"
-                onChange={(e) => setEDesc(e.target.value)}
-                showCount
-              />
-            </label>
-            <Descriptions column={1} size="small" className="st-modal-meta">
-              <Descriptions.Item label="大小">{fmtBytes(editing.size)}</Descriptions.Item>
-              <Descriptions.Item label="上传时间">
-                {fmtTime(editing.created_at)}
-              </Descriptions.Item>
-              <Descriptions.Item label="状态">
-                <Tag color={STATE_TAG[editing.state]?.color}>
-                  {STATE_TAG[editing.state]?.label}
-                </Tag>
-              </Descriptions.Item>
-              <Descriptions.Item label="对象键">
-                <span className="st-key" title={editing.key}>{editing.key || '—'}</span>
-              </Descriptions.Item>
-            </Descriptions>
-            <p className="st-modal-note">改名只影响库内显示名；对象键保持上传时的原样。</p>
-          </div>
-        )}
-      </Modal>
+      <FileDetailModal
+        file={editing}
+        saving={saving}
+        copiedId={copiedId}
+        onClose={() => setEditing(null)}
+        onRemove={() => editing && removeFile(editing)}
+        onCopy={() => editing && copyLink(editing)}
+        onSave={saveDetail}
+      />
     </div>
   );
 }
