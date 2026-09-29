@@ -102,6 +102,8 @@ function outline(s) {
    thinned by a stride, and the stride beat against the grid:
    the circle came out in zigzag bands. */
 function homes(s) {
+  /* 文字形状走像素取样（Path2D 装不下字形） */
+  if (s === "Text") return textHomes();
   const c = document.createElement("canvas");
   c.width = W;
   c.height = H;
@@ -124,6 +126,44 @@ function homes(s) {
 }
 
 const angle = (x, y) => Math.atan2(y - CY, x - CX);
+
+/* 形状 prop 的合法值：循环用的三个 + 文字聚形（不参与 cycle 轮换） */
+const KNOWN_SHAPES = [...SHAPES, "Text"];
+
+/* ── ↓ 本地适配：文字形状「日迹」 ──
+   宋体字形画在离屏画布上，按 alpha 取样成点阵 home。
+   两遍扫描：先数字形像素总数定六边形网格步长（点数≈N），
+   再按奇偶错行的六边网格取样——与形状路径同一种排布语言。 */
+function textHomes() {
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const g = c.getContext("2d");
+  g.fillStyle = "#000";
+  g.textAlign = "center";     /* fillText 的 x 是字形中心（默认左缘会把整行推出画布） */
+  g.textBaseline = "middle";
+  g.font = '400 215px "SimSun", "NSimSun", "Songti SC", serif';
+  /* 两字分开落笔，字距与字标的 .26em 印刷感一致 */
+  g.fillText("日", CX - 118, CY - 14);
+  g.fillText("迹", CX + 118, CY - 14);
+  const img = g.getImageData(0, 0, W, H).data;
+  let filled = 0;
+  for (let i = 3; i < img.length; i += 4) if (img[i] > 128) filled++;
+  if (!filled) return [];
+  /* 点数 ≈ filled / (sp²·√3/2) = N → sp 由字形面积反推 */
+  const sp = Math.sqrt((filled * 2) / (N * Math.sqrt(3)));
+  const rowH = (sp * Math.sqrt(3)) / 2;
+  const pts = [];
+  for (let y = rowH / 2, row = 0; y < H; y += rowH, row++) {
+    for (let x = sp / 2 + (row % 2) * (sp / 2); x < W; x += sp) {
+      const i = ((y | 0) * W + (x | 0)) * 4 + 3;
+      if (img[i] > 128) pts.push([x, y]);
+    }
+  }
+  const out = [];
+  for (let i = 0; i < N; i++) out.push(pts[Math.floor((i * pts.length) / N)]);
+  return out;
+}
 
 export function Particles({
   /* the shape it opens as */
@@ -159,11 +199,12 @@ export function Particles({
     const ds = dots.current;
     if (!ds.length) {
       if (scatterIn && !still) {
+        /* 从画布边缘一带散开（半径收紧到 ~0.55 倍宽）：飞行距离短，
+           开屏窗口内就能安定成形，不会一路拖着速度线到揭幕 */
         dots.current = next.map(([x, y]) => ({
           hx: x, hy: y,
-          /* 从画布四周带外撒点：r 略大于对角线一半，角度均匀带抖动 */
-          x: CX + Math.cos(Math.random() * Math.PI * 2) * (W * 0.72 + Math.random() * 60),
-          y: CY + Math.sin(Math.random() * Math.PI * 2) * (H * 0.72 + Math.random() * 60),
+          x: CX + Math.cos(Math.random() * Math.PI * 2) * (W * 0.55 + Math.random() * 50),
+          y: CY + Math.sin(Math.random() * Math.PI * 2) * (H * 0.55 + Math.random() * 50),
           vx: 0, vy: 0,
         }));
         return;
@@ -262,7 +303,7 @@ export function Particles({
     return () => window.clearInterval(t);
   }, [cycle, still]);
   useEffect(() => {
-    const s = autoShape ?? (SHAPES.includes(shape) ? shape : "Circle");
+    const s = autoShape ?? (KNOWN_SHAPES.includes(shape) ? shape : "Circle");
     become(s);
     draw();
     run();

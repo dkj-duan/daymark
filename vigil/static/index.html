@@ -8,8 +8,9 @@
     <style>
       /* 开屏 · 点阵聚形：720 枚点从画布外聚成形状，鼠标掠过会被推开，
          按一下炸开并变成下一个形状。点阵色 = 应用主色（点由 Particles
-         组件在画布上绘制，样式在 src/styles/particles.css），字标保留
-         宋体印刷感。配色与应用底色一致，交接不闪。 */
+         组件在画布上绘制，样式在 src/styles/particles.css）。开屏只做
+         一件事：散点收拢，聚成「日迹」二字——不轮换、不变色。
+         配色与应用底色一致，交接不闪。 */
       :root { --page-bg: #ffffff; }
       html[data-theme="dark"] { --page-bg: #0f1115; color-scheme: dark; }
       html, body {
@@ -71,18 +72,9 @@
         animation: rise .55s cubic-bezier(.16, 1, .3, 1) .9s forwards;
       }
 
-      /* 字标：宋体的印刷感 */
-      .wm {
-        margin: 34px 0 0;
-        font: 400 46px/1 "SimSun", "NSimSun", "Songti SC", serif;
-        color: var(--sp-ink);
-        letter-spacing: .26em;
-        text-indent: .26em;
-        opacity: 0;
-        animation: rise .6s cubic-bezier(.16, 1, .3, 1) 1.24s forwards;
-      }
+      /* 英文字标：粒子已聚出「日迹」，这里只留一行小字 */
       .en {
-        margin-top: 15px;
+        margin-top: 18px;
         font: 500 10.5px/1 system-ui, "Segoe UI", sans-serif;
         color: var(--sp-ink2);
         letter-spacing: .52em;
@@ -100,11 +92,10 @@
         /* 粒子的静止由 Particles 组件自己处理（matchMedia）；
            这里只让文字直接就位 */
         #boot-splash .sp-date,
-        #boot-splash .wm,
         #boot-splash .en { animation: none !important; opacity: 1; transform: none; }
       }
     </style>
-    <script type="module" crossorigin src="/static/assets/main-Ch1CfI4d.js"></script>
+    <script type="module" crossorigin src="/static/assets/main-B3EA108m.js"></script>
     <link rel="modulepreload" crossorigin href="/static/assets/util-C_BF7Kwp.js">
     <link rel="modulepreload" crossorigin href="/static/assets/BrandMark-CbfZmD9X.js">
     <link rel="modulepreload" crossorigin href="/static/assets/zh-cn-CO-lm850.js">
@@ -121,7 +112,6 @@
       <div class="stage">
         <div class="boot-particles" id="boot-particles" aria-hidden="true"></div>
         <div class="sp-date" id="boot-date"></div>
-        <h1 class="wm" aria-label="日迹">日迹</h1>
         <div class="en">DAYMARK</div>
       </div>
     </div>

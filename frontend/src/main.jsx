@@ -35,8 +35,8 @@ const SPLASH_LEAVE_AT = 3300;   // 揭幕：开屏开始淡出
 const SPLASH_REMOVE_AT = 3900;  // 淡出完成后摘节点、卸载粒子
 
 function SplashParticles() {
-  /* cycle 自动轮换（圆→方→花…），scatterIn 散点聚入作开幕 */
-  return <Particles cycle scatterIn reach={90} force={55} />;
+  /* 单次聚字：散点从画布外收拢成「日迹」二字，不轮换不变色 */
+  return <Particles shape="Text" scatterIn reach={80} force={45} />;
 }
 
 function Root() {
