@@ -1,49 +1,61 @@
 
 @echo off
-rem Vigil 桌面端打包：前端 -> 依赖自检 -> 单文件 exe -> Inno Setup 安装包
-rem 前置：pip install pyinstaller（其余桌面依赖本脚本自动补装）
-rem 安装包（可选）：安装 Inno Setup 6 —— winget install -e --id JRSoftware.InnoSetup
+rem Vigil desktop packager: frontend -> isolated venv deps -> PyInstaller -> Inno Setup
+rem Pre-req: Inno Setup 6 (optional): winget install -e --id JRSoftware.InnoSetup
 cd /d "%~dp0"
 
-echo [1/4] 构建前端...
+rem Force UTF-8 so pip can read UTF-8 requirements files on Chinese Windows (GBK default)
+set PYTHONUTF8=1
+set PYTHONIOENCODING=utf-8
+chcp 65001 >nul
+
+rem Dedicated venv: avoids global-site conflicts (e.g. nonebot-plugin-imageutils wants Pillow<10)
+set "VENV_DIR=%~dp0.venv-desktop"
+set "VENV_PY=%VENV_DIR%\Scripts\python.exe"
+
+if not exist "%VENV_PY%" (
+    echo Creating packaging venv...
+    python -m venv "%VENV_DIR%" || goto :err
+)
+
+echo [1/4] Building frontend...
 cd frontend && call npm run build || goto :err
 cd ..
 
-echo [2/4] 检查桌面依赖（缺了自动补装，装过则秒过）...
-rem requirements-desktop.txt 含 onnxruntime（AI 模型推理运行时）：
-rem 打包环境缺它时 PyInstaller 收不到，出来的包 AI 能力全部「未就绪」。
-rem 全部满足时 pip 不访问网络；镜像仅国内网络友好，可按需替换。
-python -m pip install -r requirements-desktop.txt -q -i https://mirrors.aliyun.com/pypi/simple/ || goto :err
+echo [2/4] Ensuring desktop deps in isolated venv...
+rem onnxruntime ships with the package for AI features at runtime.
+"%VENV_PY%" -m pip install -U pip -q -i https://mirrors.aliyun.com/pypi/simple/ || goto :err
+"%VENV_PY%" -m pip install -r requirements-desktop.txt -q -i https://mirrors.aliyun.com/pypi/simple/ || goto :err
+"%VENV_PY%" -m pip install pyinstaller -q -i https://mirrors.aliyun.com/pypi/simple/ || goto :err
 
-echo [3/4] 打包 exe...
-python -m PyInstaller vigil_desktop.spec --noconfirm || goto :err
+echo [3/4] Packaging exe...
+"%VENV_PY%" -m PyInstaller vigil_desktop.spec --noconfirm || goto :err
 
-for /f %%v in ('python -c "import vigil; print(vigil.__version__)"') do set APPVER=%%v
+for /f %%v in ('"%VENV_PY%" -c "import vigil; print(vigil.__version__)"') do set APPVER=%%v
 
-echo [4/4] 编译安装包（版本 %APPVER%）...
+echo [4/4] Building installer version %APPVER%...
 set "ISCC="
 if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if not defined ISCC if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
-if not defined ISCC if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if not defined ISCC if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
 if not defined ISCC (
-    echo 未找到 Inno Setup 6，已跳过安装包制作。程序目录见 dist\Vigil\
-    echo 安装 Inno Setup 后重新运行本脚本即可出安装包：
+    echo Inno Setup 6 not found. Portable files are still in dist\Vigil\
+    echo Install Inno Setup or run the installer build yourself later:
     echo     winget install -e --id JRSoftware.InnoSetup
     goto :eof
 )
 "%ISCC%" /DAPP_VERSION=%APPVER% installer\vigil.iss || goto :err
 
 echo.
-echo 完成：
-echo   程序目录 dist\Vigil\（Vigil.exe + 运行库）
-echo   安装包 dist\VigilSetup-%APPVER%.exe（快捷方式/卸载器/自启选项）
+echo Done:
+echo   Portable dir: dist\Vigil\ (Vigil.exe + bundled libs)
+echo   Installer:    dist\VigilSetup-%APPVER%.exe (shortcuts/uninstall/options)
+echo   Venv:         .venv-desktop\ (packaging only; not shipped)
 pause
 goto :eof
 
 :err
-echo 打包失败，请检查上方错误信息。
+echo Build failed. See error messages above.
 pause
 exit /b 1
-
 

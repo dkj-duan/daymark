@@ -13,6 +13,7 @@ data/
 # 本地工具产物
 .tmp-splash/
 .playwright-cli/
+.venv-desktop/
 frontend/vite.log
 .zcodeignore
 
