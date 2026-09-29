@@ -43,3 +43,25 @@ export function fmtBytes(n) {
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
   return `${v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
 }
+
+/* ---------- 在线预览分发表 ----------
+   预览能力按 kind 分派（image/video/pdf/text），新类型在
+   previewKindOf 里加一行判定即可接入 FilePreviewModal。 */
+export const TEXT_EXTS = ['txt', 'md', 'csv', 'json', 'xml', 'log', 'yml', 'yaml',
+  'sql', 'html', 'htm', 'js', 'ts', 'jsx', 'tsx', 'css', 'py', 'java', 'go', 'sh'];
+
+export function extOf(name) {
+  const s = String(name || '');
+  return s.includes('.') ? s.split('.').pop().toLowerCase() : '';
+}
+
+export function previewKindOf(row) {
+  if (!row || row.state !== 'done' || !row.url) return null;
+  const kind = rowType(row);
+  if (kind === 'img') return 'image';
+  if (kind === 'video') return 'video';
+  const ext = extOf(row.name);
+  if (ext === 'pdf') return 'pdf';
+  if (TEXT_EXTS.includes(ext)) return 'text';
+  return null;
+}

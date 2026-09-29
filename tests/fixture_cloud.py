@@ -49,6 +49,12 @@ class MemoryCloud:
         self._gate("delete_object", key)
         self.store.pop(key, None)
 
+    def sign_get_url(self, key, expires=86400, params=None):
+        """与 OssClient 同名同参；params 回显进 URL 便于断言参数透传。"""
+        self._gate("sign_get_url", key)
+        qs = f"&{params['x-oss-process']}" if params else ""
+        return f"https://bucket.example/{key}?sig=demo{qs}"
+
     def list_dirs(self, prefix):
         self._gate("list_dirs", prefix)
         out = set()

@@ -87,10 +87,11 @@ class OssClient:
         except Exception as e:
             raise _friendly(e, "上传", key) from e
 
-    def sign_get_url(self, key: str, expires: int = 86400) -> str:
-        """GET 签名链接（默认 24 小时）：私有桶也能直接分享打开。"""
+    def sign_get_url(self, key: str, expires: int = 86400, params=None) -> str:
+        """GET 签名链接（默认 24 小时）：私有桶也能直接分享打开。
+        params 会一起参与签名（如 x-oss-process 图片处理参数）。"""
         try:
-            return str(self.bucket.sign_url("GET", key, expires))
+            return str(self.bucket.sign_url("GET", key, expires, params=params))
         except Exception as e:
             raise _friendly(e, "生成链接", key) from e
 

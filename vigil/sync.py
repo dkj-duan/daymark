@@ -42,6 +42,8 @@ DEFAULT_SYNC = {
     "prefix": "daymark",
     "space_id": "default",
     "image_pull_max_mb": 20,          # ≤该大小的图片拉取时自动补；视频/大图手动
+    "auto_sync": False,               # 自动同步：脏了自动 push，按间隔自动 pull
+    "auto_sync_sec": 300,             # 自动拉取间隔（秒），钳制见 settings()
 }
 
 
@@ -58,6 +60,10 @@ def settings(storage) -> dict:
         out["image_pull_max_mb"] = max(0, min(2048, int(out["image_pull_max_mb"])))
     except (TypeError, ValueError):
         out["image_pull_max_mb"] = 20
+    try:
+        out["auto_sync_sec"] = max(60, min(3600, int(out["auto_sync_sec"])))
+    except (TypeError, ValueError):
+        out["auto_sync_sec"] = 300
     return out
 
 
@@ -69,6 +75,13 @@ def cfg_ready(cfg: dict) -> tuple:
             or not (cfg.get("access_key_secret") or "").strip():
         return False, "缺少 AccessKey：到 设置 → 数据与隐私 → 云同步 填写"
     return True, ""
+
+
+def auto_sync_on(storage) -> bool:
+    """自动同步总判定（唯一入口）：开关开启且云配置就绪。
+    调度器心跳与上传完成触发都走这里，别处不要再拼同样的条件。"""
+    cfg = settings(storage)
+    return bool(cfg.get("auto_sync")) and cfg_ready(cfg)[0]
 
 
 def device_id(storage) -> str:

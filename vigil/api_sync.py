@@ -37,7 +37,8 @@ class SyncApiMixin:
         from . import cloud as cloud_mod
         cfg = sync_mod.settings(self.storage)
         out = {k: cfg[k] for k in ("enabled", "provider", "region", "bucket",
-                                   "prefix", "space_id", "image_pull_max_mb")}
+                                   "prefix", "space_id", "image_pull_max_mb",
+                                   "auto_sync", "auto_sync_sec")}
         out["has_ak"] = bool(cfg.get("access_key_id"))
         out["has_sk"] = bool(cfg.get("access_key_secret"))
         out["access_key_id"] = ""
@@ -70,6 +71,10 @@ class SyncApiMixin:
             new["space_id"] = sp or "default"
         if "image_pull_max_mb" in s_in:
             new["image_pull_max_mb"] = _clamp_int(s_in["image_pull_max_mb"], 0, 2048, 20)
+        if "auto_sync" in s_in:
+            new["auto_sync"] = bool(s_in["auto_sync"])
+        if "auto_sync_sec" in s_in:
+            new["auto_sync_sec"] = _clamp_int(s_in["auto_sync_sec"], 60, 3600, 300)
         # AK/SK：缺键不动、None 清除、非空覆盖（与邮件授权码同一套约定）
         for k in ("access_key_id", "access_key_secret"):
             if k in s_in:

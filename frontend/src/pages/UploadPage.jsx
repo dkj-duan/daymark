@@ -13,6 +13,7 @@ import {
 } from './upload/manager.js';
 import UploadInfoModal from './upload/UploadInfoModal.jsx';
 import FileDetailModal from './upload/FileDetailModal.jsx';
+import FilePreviewModal from './upload/FilePreviewModal.jsx';
 import FileListView from './upload/FileListView.jsx';
 import FileGridView from './upload/FileGridView.jsx';
 import '../styles/upload.css';
@@ -46,6 +47,7 @@ export default function UploadPage({ go, focus }) {
   const [pickOpen, setPickOpen] = useState(false);
   const [initFile, setInitFile] = useState(null); // 从页面拖放进来的文件直接预填
   const [editing, setEditing] = useState(null); // 详情弹窗中的记录
+  const [previewing, setPreviewing] = useState(null); // 预览弹窗中的记录
   const [saving, setSaving] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
   const [freshId, setFreshId] = useState(null);
@@ -406,6 +408,7 @@ export default function UploadPage({ go, focus }) {
           rows={filtered}
           freshId={freshId}
           copiedId={copiedId}
+          onPreview={setPreviewing}
           onDetail={setEditing}
           onCopy={copyLink}
           onRemove={removeFile}
@@ -415,6 +418,7 @@ export default function UploadPage({ go, focus }) {
           rows={filtered}
           freshId={freshId}
           copiedId={copiedId}
+          onPreview={setPreviewing}
           onDetail={setEditing}
           onCopy={copyLink}
           onRemove={removeFile}
@@ -447,7 +451,15 @@ export default function UploadPage({ go, focus }) {
         onClose={() => setEditing(null)}
         onRemove={() => editing && removeFile(editing)}
         onCopy={() => editing && copyLink(editing)}
+        onPreview={(f) => setPreviewing(f)}
         onSave={saveDetail}
+      />
+
+      {/* 在线预览弹窗（按类型分派，见 constants.previewKindOf） */}
+      <FilePreviewModal
+        file={previewing}
+        onClose={() => setPreviewing(null)}
+        onCopy={() => previewing && copyLink(previewing)}
       />
     </div>
   );

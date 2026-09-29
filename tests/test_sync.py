@@ -13,10 +13,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.fixture_cloud import MemoryCloud
 from vigil.cloud import CloudError
 from vigil.storage import Storage
-from vigil.sync import (SNAPSHOT_FORMAT, SnapshotError, build_snapshot, cfg_ready,
-                        discover_spaces, device_id, merge_rows,
-                        note_content, parse_snapshot, run_once, settings,
-                        snapshot_bytes)
+from vigil.sync import (SNAPSHOT_FORMAT, SnapshotError, auto_sync_on,
+                        build_snapshot, cfg_ready, discover_spaces, device_id,
+                        merge_rows, note_content, parse_snapshot, run_once,
+                        settings, snapshot_bytes)
 
 
 def mkrow(uid, rev_at, device, title="t", body="b", deleted=None):
@@ -266,6 +266,23 @@ class AutoPushGateTest(unittest.TestCase):
         ok, err = cfg_ready(self._cfg(access_key_id=""))
         self.assertFalse(ok)
         self.assertIn("AccessKey", err)
+
+    def test_auto_sync_defaults_clamp_and_policy(self):
+        """auto_sync 默认关；auto_sync_sec 钳制在 [60,3600]；
+        auto_sync_on = 开关 且 配置就绪（调度器/上传触发共用该判定）。"""
+        st = settings(self.s)
+        self.assertIn("auto_sync", st)
+        self.assertIn("auto_sync_sec", st)
+        self.s.set_setting("sync", self._cfg(auto_sync=True, auto_sync_sec=5))
+        st = settings(self.s)
+        self.assertEqual(st["auto_sync_sec"], 60)      # 下限钳制
+        self.assertTrue(auto_sync_on(self.s))
+        self.s.set_setting("sync", self._cfg(auto_sync=True))   # 配置就绪 + 开 → 开
+        self.assertTrue(auto_sync_on(self.s))
+        self.s.set_setting("sync", self._cfg(auto_sync=True, bucket=" "))  # 配置没就绪
+        self.assertFalse(auto_sync_on(self.s))
+        self.s.set_setting("sync", self._cfg())        # 默认关
+        self.assertFalse(auto_sync_on(self.s))
 
 
 class DiscoverTest(unittest.TestCase):

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import os
 import re
 import threading
@@ -24,11 +25,19 @@ import uuid
 
 from .api_common import ApiError
 
+log = logging.getLogger("vigil.upload")
+
 # 接收上限：磁盘是实际约束（临时落盘一份），100GB 覆盖一切现实场景
 UPLOAD_MAX = 100 * 1024 ** 3
 
 # 文件类型白名单（上传时可选，详情可改）；空串 = 按扩展名推断
 UPLOAD_TYPES = ("doc", "img", "video", "zip", "other")
+
+# 图片扩展名（type 为空时按扩展名推断，与前端 typeOf 同规则）
+IMG_EXTS = {"png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "tif", "tiff"}
+
+# 缩略图处理参数：列表磁贴/预览用（阿里云 OSS 图片处理，随签名一起加签）
+THUMB_PARAMS = {"x-oss-process": "image/resize,m_lfit,w_480"}
 
 # 存活任务：job_id -> 取消事件。线程收尾时弹出；进程崩溃后字典自然消失，
 # 列表据此把残留的 uploading 行判定为中断。
@@ -53,6 +62,16 @@ def _row_out(row: dict) -> dict:
     return d
 
 
+def _row_is_image(row: dict) -> bool:
+    """展示类型是否图片：显式 type 优先（白名单内才信任），空则按扩展名。"""
+    t = (row.get("type") or "").strip()
+    if t in UPLOAD_TYPES:
+        return t == "img"
+    name = str(row.get("name") or "")
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    return ext in IMG_EXTS
+
+
 class UploadApiMixin:
     def _out_rows(self, rows: list) -> list:
         """API 输出：去内部字段，并给已完成行重签下载链接——库里的签名
@@ -75,6 +94,12 @@ class UploadApiMixin:
                     d["url"] = client.sign_get_url(d["key"]) or d.get("url") or ""
                 except Exception:
                     pass
+                if _row_is_image(d):
+                    try:
+                        d["thumb_url"] = client.sign_get_url(
+                            d["key"], params=dict(THUMB_PARAMS))
+                    except Exception:
+                        pass    # 缩略图失败不影响主链接，前端回退字形磁贴
             out.append(d)
         return out
     def _upload_ready(self):
@@ -183,6 +208,15 @@ class UploadApiMixin:
                     pass
                 with _LIVE_LOCK:
                     _LIVE.pop(uid, None)
+                # 上传终态后事件触发自动推送：开关+配置就绪才推，submit_sync 单飞
+                # 去重。put 阶段在服务端跑（页面关了也在传），所以触发必须在后端。
+                try:
+                    from . import sync as sync_mod
+                    if self.scheduler is not None \
+                            and sync_mod.auto_sync_on(self.storage):
+                        self.scheduler.submit_sync("push")
+                except Exception:
+                    log.exception("上传完成后自动推送触发失败（不影响上传结果）")
 
         threading.Thread(target=run, name=f"vigil-upload-{uid}",
                          daemon=True).start()

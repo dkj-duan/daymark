@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Input, Progress, Space, Switch } from 'antd';
+import { Button, Input, Progress, Select, Space, Switch } from 'antd';
 import dayjs from 'dayjs';
 import {
   CloudDownloadOutlined, CloudServerOutlined, CloudUploadOutlined,
@@ -18,6 +18,28 @@ export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty
               推送与拉取都手动：改完笔记点「立即上传」，别的电脑点「立即拉取」拿最新。
               小图（≤{sync.image_pull_max_mb ?? 20}MB）拉取时自动补，视频在笔记里手动点「拉取」才下载，省下行流量。
               也可以在笔记页顶栏的「云同步」角标上直接上传 / 拉取。
+            </span>
+          </div>
+        </Field>
+        <Field label="自动同步" hint="开启后本机有未推送的改动（笔记 / 附件 / 文件库记录）会自动上传，上传文件完成后也会立即推送；并按间隔自动拉取其他设备的更新" wide>
+          <div className="sf-switch-row">
+            <Switch checked={!!sync.auto_sync} onChange={(v) => set({ sync: { ...sync, auto_sync: v } })} />
+            <span className="sf-switch-note">
+              自动拉取间隔：
+              <Select
+                size="small"
+                style={{ width: 96 }}
+                disabled={!sync.auto_sync}
+                value={String(Math.max(1, Math.round((sync.auto_sync_sec ?? 300) / 60)))}
+                onChange={(v) => set({ sync: { ...sync, auto_sync_sec: Number(v) * 60 } })}
+                options={[
+                  { value: '1', label: '1 分钟' },
+                  { value: '5', label: '5 分钟' },
+                  { value: '15', label: '15 分钟' },
+                  { value: '30', label: '30 分钟' },
+                ]}
+              />
+              ，后台静默进行，进度见下方；点「保存设置」后生效。
             </span>
           </div>
         </Field>

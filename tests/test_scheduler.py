@@ -2,6 +2,7 @@
 import os
 import sys
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -110,6 +111,46 @@ class SchedulerLogicTest(unittest.TestCase):
         self.storage.open_incident(mid, 12345, "重启前就挂了")
         self.scheduler.reload()
         self.assertEqual(self.scheduler.runtime[mid].state, "down")
+
+
+class AutoSyncKindsTest(unittest.TestCase):
+    """自动同步决策：纯查询不起线程，直接驱动 _auto_sync_kinds。"""
+
+    SYNC_OK = {"enabled": True, "bucket": "bk", "access_key_id": "ak",
+               "access_key_secret": "sk"}
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.notifier = FakeNotifier()
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def test_off_by_default_and_without_cfg(self):
+        self.assertEqual(self.scheduler._auto_sync_kinds(), [])   # 默认关
+        cfg = dict(self.SYNC_OK)
+        self.storage.set_setting("sync", cfg)                     # 配了但开关没开
+        self.assertEqual(self.scheduler._auto_sync_kinds(), [])
+        cfg["auto_sync"] = True
+        cfg.pop("bucket")                                         # 开了但没配桶
+        self.storage.set_setting("sync", cfg)
+        self.assertEqual(self.scheduler._auto_sync_kinds(), [])
+
+    def test_push_when_dirty_pull_by_interval(self):
+        cfg = dict(self.SYNC_OK, auto_sync=True)
+        self.storage.set_setting("sync", cfg)
+        # 脏（新笔记）+ 从未拉过：push + pull（首次引导拉取）
+        self.storage.add_note(title="待同步")
+        self.assertEqual(self.scheduler._auto_sync_kinds(), ["push", "pull"])
+        # 刚拉过、无改动：空
+        self.storage.set_sync_state("last_pull_at", int(time.time() * 1000))
+        self.storage.set_sync_state("last_push_at", 9_999_999_999_999)
+        self.assertEqual(self.scheduler._auto_sync_kinds(), [])
+        # 超过 auto_sync_sec：仅 pull（不脏不推）
+        self.storage.set_sync_state("last_pull_at", 0)
+        self.assertEqual(self.scheduler._auto_sync_kinds(), ["pull"])
 
 
 if __name__ == "__main__":

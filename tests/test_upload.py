@@ -44,8 +44,9 @@ class FakeOssClient:
             progress(total, total)
         self.uploaded.append((path, key))
 
-    def sign_get_url(self, key, expires=86400):
-        return f"https://bucket.example/{key}?sig=demo"
+    def sign_get_url(self, key, expires=86400, params=None):
+        qs = "".join(f"&{k}={v}" for k, v in (params or {}).items())
+        return f"https://bucket.example/{key}?sig=demo{qs}"
 
     def delete_object(self, key):
         self.deleted.append(key)
@@ -295,6 +296,39 @@ class UploadLibraryTest(unittest.TestCase):
         _, d = self.api.handle("GET", "/api/uploads", {}, {})
         f = next(x for x in d["files"] if x["id"] == uid)
         self.assertEqual(f["url"], f"https://bucket.example/{row['key']}?sig=demo")
+
+    def test_thumb_url_only_for_image_rows(self):
+        """缩略图签名链接只给图片行，且带 OSS 图片处理参数（随签名透传）。"""
+        img_id, _ = self._start_one("封面图.png")
+        txt_id, _ = self._start_one("说明.txt")
+        forced_id, _ = self._start_one("主视觉.jpg")   # type 显式存 img 的行
+        _, d = self.api.handle("GET", "/api/uploads", {}, {})
+        by_id = {f["id"]: f for f in d["files"]}
+        self.assertIn("x-oss-process", by_id[img_id]["thumb_url"])
+        self.assertIn("image/resize", by_id[img_id]["thumb_url"])
+        self.assertIn("x-oss-process", by_id[forced_id]["thumb_url"])
+        self.assertNotIn("thumb_url", by_id[txt_id])
+
+    def test_upload_done_triggers_auto_push(self):
+        """开了自动同步：上传任务到终态后，后端事件触发一次 push
+        （put 阶段在服务端跑，页面关了也要能推；触发失败不影响上传）。"""
+        self.storage.set_setting("sync", dict(SYNC_OK, auto_sync=True))
+        with patch.object(self.scheduler, "submit_sync", return_value=True) as spy:
+            uid, _ = self._start_one("自动推送.txt")
+            deadline = time.time() + 3
+            while time.time() < deadline:
+                if any(c.args and c.args[0] == "push" for c in spy.call_args_list):
+                    break
+                time.sleep(0.02)
+            self.assertTrue(
+                any(c.args and c.args[0] == "push" for c in spy.call_args_list),
+                "上传完成后没有触发自动推送")
+        # 行为不依赖开关：没开自动同步就不触发
+        self.storage.set_setting("sync", dict(SYNC_OK, auto_sync=False))
+        with patch.object(self.scheduler, "submit_sync", return_value=True) as spy:
+            self._start_one("手动模式.txt")
+            time.sleep(0.2)
+            self.assertFalse(spy.called)
 
     def test_merge_same_ms_tombstone_wins(self):
         """同步合并同毫秒平局墓碑优先：删除不能被同时戳的旧写"复活"。"""

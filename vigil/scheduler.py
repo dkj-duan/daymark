@@ -79,7 +79,7 @@ class Scheduler:
     TODO_CHECK_EVERY = 30      # 待办到期提醒检查周期（秒）
     DEVLOG_CHECK_EVERY = 30    # 开发日志提醒时刻检查周期（秒）
     SYNC_CHECK_EVERY = 30      # 云同步收尾检查周期（秒）：补标 missing 小图、跑下载队列；
-                               # 推/拉快照本身仍由用户在设置页手动触发
+                               # 开了自动同步时也在这里静默提交 push/pull（_auto_sync_kinds）
     BACKUP_CHECK_EVERY = 3600  # 每周全库备份的检查周期（小时级任务每小时看一眼）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
@@ -296,10 +296,32 @@ class Scheduler:
             with self._sync_lock:
                 self._sync_pending.discard(kind)
 
+    def _auto_sync_kinds(self) -> list:
+        """自动同步决策（纯查询，不起线程/网络，可直测）：
+        脏了收 push；距上次拉取超过 auto_sync_sec 收 pull（首次 last_pull_at=0
+        会先拉一次，完成新设备引导）。返回待提交的 kind 列表。"""
+        from . import sync as sync_mod
+        if not sync_mod.auto_sync_on(self.storage):
+            return []
+        kinds = []
+        if sync_mod.is_dirty(self.storage):
+            kinds.append("push")
+        cfg = sync_mod.settings(self.storage)
+        # sync_state 存的是字符串，容错解析（历史写入可能是浮点串）
+        try:
+            last_pull = int(float(self.storage.get_sync_state("last_pull_at") or 0))
+        except (TypeError, ValueError):
+            last_pull = 0
+        if time.time() * 1000 - last_pull >= int(cfg.get("auto_sync_sec") or 300) * 1000:
+            kinds.append("pull")
+        return kinds
+
     def _check_sync(self):
-        """推/拉全部由用户手动触发；这里只做收尾——
+        """每 30s 的同步收尾检查：
         1) 手动拉取合并进来的小图（missing）按策略补标 pending，别让它们永远躺着；
-        2) 补拉队列有活（pending / 用户点了「拉取」的 requested）就跑下载队列。"""
+        2) 补拉队列有活（pending / 用户点了「拉取」的 requested）就跑下载队列；
+        3) 开了自动同步：按 _auto_sync_kinds 的决策静默提交 push/pull
+           （submit_sync 单飞去重，push/pull 在单线程池里串行）。"""
         try:
             from . import sync as sync_mod
             if self.storage.blobs_missing(limit=1):
@@ -310,6 +332,8 @@ class Scheduler:
             if self.storage.pending_download_blobs(limit=1) \
                     or self.storage.requested_download_blobs(limit=1):
                 self.submit_sync("downloads")
+            for kind in self._auto_sync_kinds():
+                self.submit_sync(kind)
         except Exception:
             log.exception("同步检查失败")
 

@@ -166,6 +166,8 @@ export default function SettingsPage({
     prefix: sync.prefix || 'daymark',
     space_id: sync.space_id || 'default',
     image_pull_max_mb: sync.image_pull_max_mb ?? 20,
+    auto_sync: !!sync.auto_sync,
+    auto_sync_sec: sync.auto_sync_sec ?? 300,
     ...(syncAk ? { access_key_id: syncAk } : syncAkDirty ? { access_key_id: null } : {}),
     ...(syncSk ? { access_key_secret: syncSk } : syncSkDirty ? { access_key_secret: null } : {}),
   });
