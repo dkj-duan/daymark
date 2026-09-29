@@ -62,9 +62,36 @@ const CY = H / 2;
 /* how many dots every shape is sampled to */
 const N = 720;
 
-export const SHAPES = ["Circle", "Square", "Flower"];
+export const SHAPES = ["Circle", "Square", "Flower", "Photo", "Play"];
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+/* 圆角矩形描边：dir=1 顺时针（实体），dir=-1 逆时针（nonzero 规则下
+   作镂空）。手写曲线而非 roundRect——逆时针版本 roundRect 画不出来。 */
+function rr(p, x, y, w, h, r, dir = 1) {
+  if (dir === 1) {
+    p.moveTo(x + r, y);
+    p.lineTo(x + w - r, y);
+    p.quadraticCurveTo(x + w, y, x + w, y + r);
+    p.lineTo(x + w, y + h - r);
+    p.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    p.lineTo(x + r, y + h);
+    p.quadraticCurveTo(x, y + h, x, y + h - r);
+    p.lineTo(x, y + r);
+    p.quadraticCurveTo(x, y, x + r, y);
+  } else {
+    p.moveTo(x + r, y);
+    p.lineTo(x, y + r);
+    p.lineTo(x, y + h - r);
+    p.quadraticCurveTo(x, y + h, x + r, y + h);
+    p.lineTo(x + w - r, y + h);
+    p.quadraticCurveTo(x + w, y + h, x + w, y + h - r);
+    p.lineTo(x + w, y + r);
+    p.quadraticCurveTo(x + w, y, x + w - r, y);
+    p.lineTo(x + r, y);
+    p.quadraticCurveTo(x, y, x, y + r);
+  }
+}
 
 function outline(s) {
   const p = new Path2D();
@@ -77,6 +104,32 @@ function outline(s) {
     } else {
       p.rect(CX - 140, CY - 140, 280, 280);
     }
+  } else if (s === "Photo") {
+    /* ↓ 本地适配（图片处理）：相框 + 山与太阳——「图片」图标的点阵版。
+       外框顺时针为实体，内框逆时针按 nonzero 规则镂空成相框边；
+       山与太阳画回顺时针，透过镂空长出来。 */
+    rr(p, CX - 150, CY - 115, 300, 230, 30);
+    rr(p, CX - 118, CY - 83, 236, 166, 20, -1);
+    p.moveTo(CX - 98, CY + 77);
+    p.lineTo(CX - 28, CY - 12);
+    p.lineTo(CX + 40, CY + 77);
+    p.closePath();
+    p.moveTo(CX + 8, CY + 77);
+    p.lineTo(CX + 56, CY + 22);
+    p.lineTo(CX + 104, CY + 77);
+    p.closePath();
+    p.moveTo(CX + 82, CY - 38);
+    p.arc(CX + 58, CY - 38, 24, 0, Math.PI * 2);
+  } else if (s === "Play") {
+    /* ↓ 本地适配（视频处理）：圆环 + 右向三角——播放按钮的点阵版。 */
+    p.moveTo(CX + 132, CY);
+    p.arc(CX, CY, 132, 0, Math.PI * 2);
+    p.moveTo(CX + 102, CY);
+    p.arc(CX, CY, 102, 0, Math.PI * 2, true);
+    p.moveTo(CX - 28, CY - 62);
+    p.lineTo(CX - 28, CY + 62);
+    p.lineTo(CX + 86, CY);
+    p.closePath();
   } else {
     /* five round petals round a smaller middle — circles drawn
        the same way round, so the fill is their union. Petals
@@ -127,8 +180,8 @@ function homes(s) {
 
 const angle = (x, y) => Math.atan2(y - CY, x - CX);
 
-/* 形状 prop 的合法值：循环用的三个 + 文字聚形（不参与 cycle 轮换） */
-const KNOWN_SHAPES = [...SHAPES, "Text"];
+/* 形状 prop 的合法值：轮换用的三个 + 本地领域形状（文字/照片/播放） */
+const KNOWN_SHAPES = [...SHAPES, "Text", "Photo", "Play"];
 
 /* ── ↓ 本地适配：文字形状「日迹」 ──
    宋体字形画在离屏画布上，按 alpha 取样成点阵 home。
@@ -184,6 +237,11 @@ export function Particles({
      maxStagger 拉得越长，组合的过程感越强。 */
   staggerIn = false,
   maxStagger = 1500,
+  /* ↓ 本地适配（等待浮层）：自主动画——每颗粒子绕自己的归位做
+     独立相位的微轨道运动，整个形状持续轻微流动，不需要鼠标；
+     指针推开依然生效（推力叠加在流动目标之上）。
+     reduced-motion 偏好下静止。 */
+  idle = false,
 } = {}) {
   const still = stillness();
   const cv = useRef(null);
@@ -217,20 +275,30 @@ export function Particles({
             ox: Math.cos(a1) * m, oy: Math.sin(a1) * m,
           };
         });
-        return;
+      } else {
+        dots.current = next.map(([x, y]) => ({ hx: x, hy: y, x, y, vx: 0, vy: 0, a: 1 }));
       }
-      dots.current = next.map(([x, y]) => ({ hx: x, hy: y, x, y, vx: 0, vy: 0, a: 1 }));
-      return;
+    } else {
+      /* pair by angle round the middle, so the swarm sweeps */
+      const a = ds.map((d, i) => [angle(d.x, d.y), i]).sort((p, q) => p[0] - q[0]);
+      const b = next.map((h, i) => [angle(h[0], h[1]), i]).sort((p, q) => p[0] - q[0]);
+      a.forEach(([, di], k) => {
+        const h = next[b[k][1]];
+        ds[di].hx = h[0];
+        ds[di].hy = h[1];
+        if (still) { ds[di].x = h[0]; ds[di].y = h[1]; }
+      });
     }
-    /* pair by angle round the middle, so the swarm sweeps */
-    const a = ds.map((d, i) => [angle(d.x, d.y), i]).sort((p, q) => p[0] - q[0]);
-    const b = next.map((h, i) => [angle(h[0], h[1]), i]).sort((p, q) => p[0] - q[0]);
-    a.forEach(([, di], k) => {
-      const h = next[b[k][1]];
-      ds[di].hx = h[0];
-      ds[di].hy = h[1];
-      if (still) { ds[di].x = h[0]; ds[di].y = h[1]; }
-    });
+    /* idle 微轨道元数据补齐（注意用 dots.current：种子路径会整体
+       重建数组，捕获的 ds 可能是旧的空数组） */
+    for (const d of dots.current) {
+      if (d.fw === undefined) {
+        d.ph = Math.random() * Math.PI * 2;
+        d.fw = 0.5 + Math.random() * 0.5;
+        d.amp = 3.5 + Math.random() * 4.5;
+      }
+      if (d.a === undefined) d.a = 1;
+    }
   };
 
   const draw = () => {
@@ -274,16 +342,26 @@ export function Particles({
       const h = hand.current;
       const R = clamp(knobs.current.reach, 30, 160);
       const S = (clamp(knobs.current.force, 0, 100) / 100) * 11;
-      let busy = !!h;
+      /* idle 微轨道：弹簧的目标不是固定 home，而是绕 home 缓慢游移的
+         一个点——整个形状持续轻微"呼吸"，不需要任何输入 */
+      const live = idle && !still;
+      const tw = t * 0.001;
+      let busy = !!h || live;
       for (const d of dots.current) {
+        let tx = d.hx;
+        let ty = d.hy;
+        if (live) {
+          tx += Math.cos(tw * d.fw * Math.PI * 2 + d.ph) * d.amp;
+          ty += Math.sin(tw * d.fw * Math.PI * 2 + d.ph * 1.7) * d.amp;
+        }
         /* 组合淡入：未出场的点隐身等时刻；出场中从偏移滑向归位并
            渐显（easeOutCubic），到位后交还弹簧（指针可推开） */
         if (d.a < 1) {
           const e = clamp((elapsed - d.t0) / d.dur, 0, 1);
           const ease = 1 - Math.pow(1 - e, 3);
           d.a = ease;
-          d.x = d.hx + d.ox * (1 - ease);
-          d.y = d.hy + d.oy * (1 - ease);
+          d.x = tx + d.ox * (1 - ease);
+          d.y = ty + d.oy * (1 - ease);
           busy = true;
           continue;
         }
@@ -297,12 +375,12 @@ export function Particles({
             d.vy += (dy / dd) * f * dt;
           }
         }
-        d.vx = (d.vx + (d.hx - d.x) * 0.05 * dt) * Math.pow(0.84, dt);
-        d.vy = (d.vy + (d.hy - d.y) * 0.05 * dt) * Math.pow(0.84, dt);
+        d.vx = (d.vx + (tx - d.x) * 0.05 * dt) * Math.pow(0.84, dt);
+        d.vy = (d.vy + (ty - d.y) * 0.05 * dt) * Math.pow(0.84, dt);
         d.x += d.vx * dt;
         d.y += d.vy * dt;
-        if (Math.abs(d.hx - d.x) < 0.05 && Math.abs(d.hy - d.y) < 0.05 && Math.abs(d.vx) < 0.02 && Math.abs(d.vy) < 0.02) {
-          d.x = d.hx; d.y = d.hy; d.vx = 0; d.vy = 0;
+        if (!live && Math.abs(tx - d.x) < 0.05 && Math.abs(ty - d.y) < 0.05 && Math.abs(d.vx) < 0.02 && Math.abs(d.vy) < 0.02) {
+          d.x = tx; d.y = ty; d.vx = 0; d.vy = 0;
         } else busy = true;
       }
       draw();

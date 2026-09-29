@@ -626,9 +626,10 @@ export default function VideosPage() {
       {busy && (
         <div className="vid-busy-overlay" role="status" aria-live="polite">
           <div className="vid-busy-card">
-            {/* 等待动画：点阵自动轮换形状，与图片处理浮层同款 */}
+            {/* 等待动画：点阵聚成「播放按钮」，idle 自主流动，
+                与图片处理浮层同语言 */}
             <div className="busy-pts" aria-hidden="true">
-              <Particles cycle grain="Coarse" reach={60} force={45} />
+              <Particles shape="Play" idle grain="Coarse" reach={70} force={40} />
             </div>
             <div className="vid-busy-label">
               {busyLabel === '已完成' ? '处理完成'
