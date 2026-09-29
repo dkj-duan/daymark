@@ -152,6 +152,28 @@ class AutoSyncKindsTest(unittest.TestCase):
         self.storage.set_sync_state("last_pull_at", 0)
         self.assertEqual(self.scheduler._auto_sync_kinds(), ["pull"])
 
+    def test_push_throttle_gap(self):
+        """推送最小间隔：有改动但 60s 内刚成功推过，先攒着不推。"""
+        cfg = dict(self.SYNC_OK, auto_sync=True)
+        self.storage.set_setting("sync", cfg)
+        self.storage.add_note(title="改动一")
+        self.storage.set_sync_state("last_push_at", int(time.time() * 1000) - 30_000)
+        # 30s 前刚成功推过：push 被节流（pull 的首次引导不受影响）
+        kinds = self.scheduler._auto_sync_kinds()
+        self.assertNotIn("push", kinds)
+        self.storage.set_sync_state("last_push_at", int(time.time() * 1000) - 61_000)
+        self.assertIn("push", self.scheduler._auto_sync_kinds())
+
+    def test_pull_backoff_after_failed_attempt(self):
+        """拉取失败也按设定间隔退避：刚尝试过（attempt 戳新鲜）不再拉。"""
+        cfg = dict(self.SYNC_OK, auto_sync=True)
+        self.storage.set_setting("sync", cfg)
+        now = time.time() * 1000
+        self.storage.set_sync_state("last_pull_attempt_at", now - 10_000)
+        self.assertEqual(self.scheduler._auto_sync_kinds(), [])
+        self.storage.set_sync_state("last_pull_attempt_at", now - 400_000)
+        self.assertIn("pull", self.scheduler._auto_sync_kinds())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,13 +15,13 @@ export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty
           <div className="sf-switch-row">
             <Switch checked={!!sync.enabled} onChange={(v) => set({ sync: { ...sync, enabled: v } })} />
             <span className="sf-switch-note">
-              推送与拉取都手动：改完笔记点「立即上传」，别的电脑点「立即拉取」拿最新。
+              开启「自动同步」后无需手动操作；未开启时：改完笔记点「立即上传」，别的电脑点「立即拉取」拿最新。
               小图（≤{sync.image_pull_max_mb ?? 20}MB）拉取时自动补，视频在笔记里手动点「拉取」才下载，省下行流量。
               也可以在笔记页顶栏的「云同步」角标上直接上传 / 拉取。
             </span>
           </div>
         </Field>
-        <Field label="自动同步" hint="开启后本机有未推送的改动（笔记 / 附件 / 文件库记录）会自动上传，上传文件完成后也会立即推送；并按间隔自动拉取其他设备的更新" wide>
+        <Field label="自动同步" hint="有未推送的改动约 1 分钟内自动上传（上传文件完成后立即推送，短时间内的连续改动合并成一次）；并按设定的间隔自动拉取其他设备的更新（失败也按间隔退避，不会硬重试）" wide>
           <div className="sf-switch-row">
             <Switch checked={!!sync.auto_sync} onChange={(v) => set({ sync: { ...sync, auto_sync: v } })} />
             <span className="sf-switch-note">

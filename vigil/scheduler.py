@@ -296,23 +296,38 @@ class Scheduler:
             with self._sync_lock:
                 self._sync_pending.discard(kind)
 
+    # 自动推送的最小间隔（毫秒）：改动驱动的 push 至少隔这么久才再推，
+    # 把短时间内的连续改动合并成一次；不到间隔就先攒着（脏标记仍在，
+    # 下个心跳满足间隔后照推，数据不会丢）
+    AUTO_PUSH_GAP_MS = 60_000
+
     def _auto_sync_kinds(self) -> list:
         """自动同步决策（纯查询，不起线程/网络，可直测）：
-        脏了收 push；距上次拉取超过 auto_sync_sec 收 pull（首次 last_pull_at=0
-        会先拉一次，完成新设备引导）。返回待提交的 kind 列表。"""
+        - push：有未推送改动 且 距上次成功推送 ≥ AUTO_PUSH_GAP_MS
+          （改动驱动的"约 1 分钟内上传"，不撞 30s 心跳的节奏）；
+        - pull：距上次拉取动作（成功或尝试）超过 auto_sync_sec——
+          用 max(last_pull_at, last_pull_attempt_at) 判定，失败的尝试
+          也按设定间隔退避，不会每 30s 硬重试。
+        返回待提交的 kind 列表。"""
         from . import sync as sync_mod
         if not sync_mod.auto_sync_on(self.storage):
             return []
-        kinds = []
-        if sync_mod.is_dirty(self.storage):
-            kinds.append("push")
+        now = time.time() * 1000
         cfg = sync_mod.settings(self.storage)
-        # sync_state 存的是字符串，容错解析（历史写入可能是浮点串）
-        try:
-            last_pull = int(float(self.storage.get_sync_state("last_pull_at") or 0))
-        except (TypeError, ValueError):
-            last_pull = 0
-        if time.time() * 1000 - last_pull >= int(cfg.get("auto_sync_sec") or 300) * 1000:
+        kinds = []
+
+        def _ms(key):
+            # sync_state 存的是字符串，容错解析（历史写入可能是浮点串）
+            try:
+                return int(float(self.storage.get_sync_state(key) or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        if sync_mod.is_dirty(self.storage) \
+                and now - _ms("last_push_at") >= self.AUTO_PUSH_GAP_MS:
+            kinds.append("push")
+        interval = int(cfg.get("auto_sync_sec") or 300) * 1000
+        if now - max(_ms("last_pull_at"), _ms("last_pull_attempt_at")) >= interval:
             kinds.append("pull")
         return kinds
 
@@ -321,7 +336,8 @@ class Scheduler:
         1) 手动拉取合并进来的小图（missing）按策略补标 pending，别让它们永远躺着；
         2) 补拉队列有活（pending / 用户点了「拉取」的 requested）就跑下载队列；
         3) 开了自动同步：按 _auto_sync_kinds 的决策静默提交 push/pull
-           （submit_sync 单飞去重，push/pull 在单线程池里串行）。"""
+           （submit_sync 单飞去重，push/pull 在单线程池里串行）；
+           提交 pull 前盖尝试时间戳，失败也按设定间隔退避。"""
         try:
             from . import sync as sync_mod
             if self.storage.blobs_missing(limit=1):
@@ -332,7 +348,11 @@ class Scheduler:
             if self.storage.pending_download_blobs(limit=1) \
                     or self.storage.requested_download_blobs(limit=1):
                 self.submit_sync("downloads")
-            for kind in self._auto_sync_kinds():
+            kinds = self._auto_sync_kinds()
+            if "pull" in kinds:
+                self.storage.set_sync_state(
+                    "last_pull_attempt_at", time.time() * 1000)
+            for kind in kinds:
                 self.submit_sync(kind)
         except Exception:
             log.exception("同步检查失败")
