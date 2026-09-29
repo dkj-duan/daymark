@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useRef, Suspense, lazy } from 'react';
 import { App as AntApp, Badge, Button, Dropdown, Spin, Tooltip } from 'antd';
 import {
   BellOutlined, BookOutlined, BulbFilled, BulbOutlined, CalendarOutlined, CheckSquareOutlined,
@@ -12,27 +12,33 @@ import { fmtTime } from './util.js';
 import { debounce } from './hooks.js';
 import BrandMark from './BrandMark.jsx';
 import CommandPalette from './CommandPalette.jsx';
-import HomePage from './pages/HomePage.jsx';
-import RecordsPage from './pages/RecordsPage.jsx';
-import NotesPage from './pages/NotesPage.jsx';
-import TodoPage from './pages/TodoPage.jsx';
-import GitPage from './pages/GitPage.jsx';
-import SitesPage from './pages/SitesPage.jsx';
-import PortsPage from './pages/PortsPage.jsx';
-import ClipboardPage from './pages/ClipboardPage.jsx';
-import ImagesPage from './pages/ImagesPage.jsx';
-import VideosPage from './pages/VideosPage.jsx';
-import MonitorDetailPage from './pages/MonitorDetailPage.jsx';
-import SettingsPage from './pages/SettingsPage.jsx';
-import AboutPage from './pages/AboutPage.jsx';
-import ComparePage from './pages/ComparePage.jsx';
-import ToolboxPage from './pages/ToolboxPage.jsx';
-import UploadPage from './pages/UploadPage.jsx';
 import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
 import { fmtBytes, rowType, TYPE_GLYPH } from './pages/upload/constants.jsx';
 import Login from './Login.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
+import { PageLoading } from './ui.jsx';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
+
+/* ---------- 路由页面按需加载 ----------
+   每个页面单独一个 chunk，切到才拉；主包只留壳 + 常驻组件
+   （搜索面板 / 上传浮层 / 登录 / 命令面板）。chunk 加载失败由
+   ErrorBoundary 兜底。 */
+const HomePage = lazy(() => import('./pages/HomePage.jsx'));
+const RecordsPage = lazy(() => import('./pages/RecordsPage.jsx'));
+const NotesPage = lazy(() => import('./pages/NotesPage.jsx'));
+const TodoPage = lazy(() => import('./pages/TodoPage.jsx'));
+const GitPage = lazy(() => import('./pages/GitPage.jsx'));
+const SitesPage = lazy(() => import('./pages/SitesPage.jsx'));
+const PortsPage = lazy(() => import('./pages/PortsPage.jsx'));
+const ClipboardPage = lazy(() => import('./pages/ClipboardPage.jsx'));
+const ImagesPage = lazy(() => import('./pages/ImagesPage.jsx'));
+const VideosPage = lazy(() => import('./pages/VideosPage.jsx'));
+const MonitorDetailPage = lazy(() => import('./pages/MonitorDetailPage.jsx'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage.jsx'));
+const AboutPage = lazy(() => import('./pages/AboutPage.jsx'));
+const ComparePage = lazy(() => import('./pages/ComparePage.jsx'));
+const ToolboxPage = lazy(() => import('./pages/ToolboxPage.jsx'));
+const UploadPage = lazy(() => import('./pages/UploadPage.jsx'));
 
 const PAGES = {
   home: { hash: '#/', label: '首页', icon: <HomeOutlined /> },
@@ -772,6 +778,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
                 </Button>
               </div>
             )}
+            <Suspense fallback={<PageLoading minHeight={160} />}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'records' && (
               <RecordsPage tab={route.tab} day={route.day}
@@ -809,6 +816,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
               />
             )}
             {page === 'about' && <AboutPage version={appVersion} />}
+            </Suspense>
             </ErrorBoundary>
           </div>
         </div>

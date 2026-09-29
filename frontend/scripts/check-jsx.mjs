@@ -29,7 +29,8 @@ for (const file of files) {
   const known = new Set(BUILTIN);
   for (const m of src.matchAll(/import\s+([A-Za-z0-9_$]+)\s*(?:[,{]|from)/g)) known.add(m[1]);
   for (const m of src.matchAll(/import\s*\*\s*as\s+([A-Za-z0-9_$]+)/g)) known.add(m[1]);
-  for (const m of src.matchAll(/import\s*\{([^}]*)\}\s*from/g)) {
+  // 具名导入：兼容「import { a } from」与「import Default, { a } from」两种混合写法
+  for (const m of src.matchAll(/import\s+(?:[A-Za-z0-9_$]+\s*,\s*)?\{([^}]*)\}\s*from/g)) {
     for (const part of m[1].split(',')) known.add(part.split(/\s+as\s+/).pop().trim());
   }
   for (const m of src.matchAll(/(?:function|class)\s+([A-Z][A-Za-z0-9_]*)/g)) known.add(m[1]);
