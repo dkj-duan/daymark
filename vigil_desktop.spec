@@ -72,6 +72,23 @@ for _model in ("lama_fp32.onnx", "realesrgan_x4.onnx", "u2net_human_seg.onnx",
     else:
         print(f"[spec] 警告：models/{_model} 不存在，安装包将不含对应 AI 能力")
 # 第三方协议与说明（与权重同级分发，法律上必须带上）
+# AI 推理运行时：onnxruntime 不在 desktop.py 的显式 import 链上（运行时按需
+# import），PyInstaller 仅凭自动探测偶尔收集不到原生 DLL（capi/*.dll、
+# *pyd）——包里缺了它，AI 能力全部报「引擎未就绪」。这里显式收集：
+# 构建环境装了就打包；没装只警告不阻断（与 models 同一降级策略）。
+_binaries = []
+try:
+    from PyInstaller.utils.hooks import collect_dynamic_libs
+    _binaries += collect_dynamic_libs("onnxruntime")
+    if not _binaries:
+        print("[spec] 警告：构建环境未安装 onnxruntime，安装包的 AI 能力"
+              "（去水印/抠图/上色/修复）将不可用。"
+              "打包机先执行 pip install -r requirements-desktop.txt")
+except ImportError:
+    print("[spec] 警告：构建环境未安装 onnxruntime，安装包的 AI 能力"
+          "（去水印/抠图/上色/修复）将不可用。"
+          "打包机先执行 pip install -r requirements-desktop.txt")
+
 _models_dir = os.path.join(ROOT, "models")
 if os.path.isdir(_models_dir):
     for _name in os.listdir(_models_dir):
@@ -81,7 +98,7 @@ if os.path.isdir(_models_dir):
 a = Analysis(
     [os.path.join(ROOT, "desktop.py")],
     pathex=[ROOT],
-    binaries=[],
+    binaries=_binaries,
     datas=_datas,
     hiddenimports=[
         "webview.platforms.edgechromium",  # Windows WebView2 后端
@@ -90,6 +107,8 @@ a = Analysis(
         "oss2",
         "crcmod",
         "requests",
+        # AI 推理运行时：desktop.py 按需 import，显式声明防漏
+        "onnxruntime",
     ],
     hookspath=[],
     hooksconfig={},

@@ -1,20 +1,26 @@
 
 @echo off
-rem Vigil 桌面端打包：前端 -> 单文件 exe -> Inno Setup 安装包
-rem 前置：pip install pyinstaller -r requirements-desktop.txt
+rem Vigil 桌面端打包：前端 -> 依赖自检 -> 单文件 exe -> Inno Setup 安装包
+rem 前置：pip install pyinstaller（其余桌面依赖本脚本自动补装）
 rem 安装包（可选）：安装 Inno Setup 6 —— winget install -e --id JRSoftware.InnoSetup
 cd /d "%~dp0"
 
-echo [1/3] 构建前端...
+echo [1/4] 构建前端...
 cd frontend && call npm run build || goto :err
 cd ..
 
-echo [2/3] 打包 exe...
+echo [2/4] 检查桌面依赖（缺了自动补装，装过则秒过）...
+rem requirements-desktop.txt 含 onnxruntime（AI 模型推理运行时）：
+rem 打包环境缺它时 PyInstaller 收不到，出来的包 AI 能力全部「未就绪」。
+rem 全部满足时 pip 不访问网络；镜像仅国内网络友好，可按需替换。
+python -m pip install -r requirements-desktop.txt -q -i https://mirrors.aliyun.com/pypi/simple/ || goto :err
+
+echo [3/4] 打包 exe...
 python -m PyInstaller vigil_desktop.spec --noconfirm || goto :err
 
 for /f %%v in ('python -c "import vigil; print(vigil.__version__)"') do set APPVER=%%v
 
-echo [3/3] 编译安装包（版本 %APPVER%）...
+echo [4/4] 编译安装包（版本 %APPVER%）...
 set "ISCC="
 if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if not defined ISCC if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
