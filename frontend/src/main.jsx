@@ -36,7 +36,7 @@ const SPLASH_REMOVE_AT = 3900;  // 淡出完成后摘节点、卸载粒子
 
 function SplashParticles() {
   /* 淡入：点阵一开始就是成形的「日迹」，画布整体慢慢显现 */
-  return <Particles shape="Text" fadeIn reach={80} force={45} />;
+  return <Particles shape="Text" staggerIn maxStagger={1500} reach={80} force={45} />;
 }
 
 function Root() {

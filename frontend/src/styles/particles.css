@@ -19,17 +19,6 @@
   cursor: crosshair;
   touch-action: none;}
 
-/* 淡入入场：点阵已成形，画布整体从透明显现（reduced-motion 全局
-   规则会把它压成瞬时出现） */
-.ptc-canvas.ptc-fade {
-  animation: ptcFade 1.15s ease both;
-}
-
-@keyframes ptcFade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 /* ── 等待浮层里的小号粒子（图片/视频处理卡片共用） ──
    画布内部坐标固定 480×400，这里整体等比缩到 240×200 展示；
    指针映射按 rect 宽度换算，缩放不影响交互。 */

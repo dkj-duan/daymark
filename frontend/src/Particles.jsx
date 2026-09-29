@@ -174,17 +174,16 @@ export function Particles({
   force = 60,
   /* the size of a dot */
   grain = "Fine",
-  /* ↓ 本地适配（开屏入场）：首帧不落在原位，而是从画布边缘外
-     随机散开，让弹簧把形状"聚"出来——聚拢本身就是开幕动画。
-     仅对首次播种生效，之后的变形仍按角度配对扫过去。 */
-  scatterIn = false,
   /* ↓ 本地适配（处理等待）：自动轮换形状——圆→方→花循环，
      每 1250ms 一次；减少动效偏好下不轮换。等待类浮层用它
      替代转圈 spinner，形状本身在"活着"。 */
   cycle = false,
-  /* ↓ 本地适配（开屏淡入）：画布整体透明度 0→1（CSS 动画），
-     点阵一开始就是成形的，只是慢慢显现——不做飞入聚拢。 */
-  fadeIn = false,
+  /* ↓ 本地适配（开屏组合淡入）：每颗粒子有自己的出场时刻——
+     随机延迟 0~maxStagger 后在原地淡出显现，并从一处 ~26px 的
+     微小偏移滑向归位；整幅字是"一颗颗组出来"的，不是整体淡入。
+     maxStagger 拉得越长，组合的过程感越强。 */
+  staggerIn = false,
+  maxStagger = 1500,
 } = {}) {
   const still = stillness();
   const cv = useRef(null);
@@ -201,18 +200,26 @@ export function Particles({
     const next = homes(s);
     const ds = dots.current;
     if (!ds.length) {
-      if (scatterIn && !still) {
-        /* 从画布边缘一带散开（半径收紧到 ~0.55 倍宽）：飞行距离短，
-           开屏窗口内就能安定成形，不会一路拖着速度线到揭幕 */
-        dots.current = next.map(([x, y]) => ({
-          hx: x, hy: y,
-          x: CX + Math.cos(Math.random() * Math.PI * 2) * (W * 0.55 + Math.random() * 50),
-          y: CY + Math.sin(Math.random() * Math.PI * 2) * (H * 0.55 + Math.random() * 50),
-          vx: 0, vy: 0,
-        }));
+      if (staggerIn && !still) {
+        /* 组合淡入：先隐身在自己 home 附近的一个小偏移处，
+           出场时刻到了才淡出显现并滑向归位；整幅字逐点组出来 */
+        dots.current = next.map(([x, y]) => {
+          const a1 = Math.random() * Math.PI * 2;
+          const m = 14 + Math.random() * 26;
+          return {
+            hx: x, hy: y,
+            x: x + Math.cos(a1) * m,
+            y: y + Math.sin(a1) * m,
+            vx: 0, vy: 0,
+            a: 0,                                   // 透明度 0..1
+            t0: Math.random() * maxStagger,          // 出场时刻
+            dur: 520 + Math.random() * 480,          // 淡入+滑入时长
+            ox: Math.cos(a1) * m, oy: Math.sin(a1) * m,
+          };
+        });
         return;
       }
-      dots.current = next.map(([x, y]) => ({ hx: x, hy: y, x, y, vx: 0, vy: 0 }));
+      dots.current = next.map(([x, y]) => ({ hx: x, hy: y, x, y, vx: 0, vy: 0, a: 1 }));
       return;
     }
     /* pair by angle round the middle, so the swarm sweeps */
@@ -235,9 +242,11 @@ export function Particles({
     x.clearRect(0, 0, W, H);
     x.fillStyle = getComputedStyle(c).color;
     const r = knobs.current.grain === "Coarse" ? 2.7 : 1.9;
-    x.beginPath();
     for (const d of dots.current) {
+      if (d.a <= 0.01) continue;              // 还没到出场时刻
       const sp = Math.hypot(d.vx, d.vy);
+      x.globalAlpha = d.a;
+      x.beginPath();
       if (sp < 0.3) {
         x.moveTo(d.x + r, d.y);
         x.arc(d.x, d.y, r, 0, Math.PI * 2);
@@ -248,21 +257,36 @@ export function Particles({
         x.moveTo(d.x + Math.cos(rot) * r * s, d.y + Math.sin(rot) * r * s);
         x.ellipse(d.x, d.y, r * s, r / Math.sqrt(s), rot, 0, Math.PI * 2);
       }
+      x.fill();
     }
-    x.fill();
+    x.globalAlpha = 1;
   };
 
   const run = () => {
     if (raf.current) return;
     let prev = 0;
+    let start = 0;    // 组合淡入的时钟零点（本轮循环起点）
     const tick = (t) => {
       const dt = prev ? clamp((t - prev) / 16.67, 0, 2.5) : 1;
       prev = t;
+      if (!start) start = t;
+      const elapsed = t - start;
       const h = hand.current;
       const R = clamp(knobs.current.reach, 30, 160);
       const S = (clamp(knobs.current.force, 0, 100) / 100) * 11;
       let busy = !!h;
       for (const d of dots.current) {
+        /* 组合淡入：未出场的点隐身等时刻；出场中从偏移滑向归位并
+           渐显（easeOutCubic），到位后交还弹簧（指针可推开） */
+        if (d.a < 1) {
+          const e = clamp((elapsed - d.t0) / d.dur, 0, 1);
+          const ease = 1 - Math.pow(1 - e, 3);
+          d.a = ease;
+          d.x = d.hx + d.ox * (1 - ease);
+          d.y = d.hy + d.oy * (1 - ease);
+          busy = true;
+          continue;
+        }
         if (h) {
           const dx = d.x - h.x;
           const dy = d.y - h.y;
@@ -283,6 +307,7 @@ export function Particles({
       }
       draw();
       raf.current = busy ? requestAnimationFrame(tick) : 0;
+      if (!raf.current) start = 0;   // 停摆即清零，下次 run 重计时
     };
     raf.current = requestAnimationFrame(tick);
   };
@@ -329,7 +354,7 @@ export function Particles({
     <div className="ptc">
       <canvas
         ref={cv}
-        className={`ptc-canvas${fadeIn ? " ptc-fade" : ""}`}
+        className="ptc-canvas"
         style={{ width: W, height: H }}
         role="img"
         aria-label="A shape made of dots. Move over it; press to change the shape."
