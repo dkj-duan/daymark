@@ -182,6 +182,9 @@ export function Particles({
      每 1250ms 一次；减少动效偏好下不轮换。等待类浮层用它
      替代转圈 spinner，形状本身在"活着"。 */
   cycle = false,
+  /* ↓ 本地适配（开屏淡入）：画布整体透明度 0→1（CSS 动画），
+     点阵一开始就是成形的，只是慢慢显现——不做飞入聚拢。 */
+  fadeIn = false,
 } = {}) {
   const still = stillness();
   const cv = useRef(null);
@@ -326,7 +329,7 @@ export function Particles({
     <div className="ptc">
       <canvas
         ref={cv}
-        className="ptc-canvas"
+        className={`ptc-canvas${fadeIn ? " ptc-fade" : ""}`}
         style={{ width: W, height: H }}
         role="img"
         aria-label="A shape made of dots. Move over it; press to change the shape."
