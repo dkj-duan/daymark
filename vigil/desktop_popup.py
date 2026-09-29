@@ -113,6 +113,7 @@ class DesktopPopupManager:
     # ---------- 内部 ----------
 
     def _spawn(self, title, body, link, event="remind"):
+        import inspect
         import webview
 
         with self._lock:
@@ -127,13 +128,21 @@ class DesktopPopupManager:
                 "event": str(event or "remind")[:32],
                 "theme": self._main_theme(),
             })
+            # 提醒弹窗绝不抢键盘焦点：focus=False 让 WebView2 在创建/显示时
+            # 不激活窗口（剪贴板/速记/待办等功能小窗保持原行为，会抢焦点）。
+            # 旧版 pywebview 没有该参数——签名里没有就不传，交给 _place 的
+            # NOACTIVATE + 焦点归还兜底。
+            extra = {}
+            if "focus" in inspect.signature(webview.create_window).parameters:
+                extra["focus"] = False
             win = webview.create_window(
                 "日迹提醒", f"{self._base_url}/static/notify.html?{params}",
                 width=POPUP_WIDTH, height=POPUP_HEIGHT,
                 resizable=False, frameless=True, on_top=True,
                 hidden=True, js_api=NotifyPopupApi(self, popup_id),
                 # 窗口底色跟随主题：内容渲染前/圆角边角处不再露白
-                background_color="#0f1115" if self._main_theme() == "dark" else "#ffffff")
+                background_color="#0f1115" if self._main_theme() == "dark" else "#ffffff",
+                **extra)
             entry = {"id": popup_id, "win": win, "link": link or "", "timer": None}
             self._popups.append(entry)
 

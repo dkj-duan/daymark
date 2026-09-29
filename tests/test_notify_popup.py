@@ -1,11 +1,14 @@
-"""桌面提醒弹窗渠道测试：dispatch 的弹窗/Toast 兜底分支。"""
+"""桌面提醒弹窗渠道测试：dispatch 的弹窗/Toast 兜底分支、
+弹窗窗口创建的不抢焦点参数。"""
 import os
 import sys
+import types
 import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from vigil.desktop_popup import DesktopPopupManager
 from vigil.notify import Notifier
 
 
@@ -147,6 +150,46 @@ class DesktopPopupManagerTest(unittest.TestCase):
         m.close("notify-1")
         self.assertEqual(moved, ["relayout"])
         self.assertEqual(m._popups, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class SpawnNoFocusStealTest(unittest.TestCase):
+    """提醒弹窗绝不抢焦点：create_window 必须带 focus=False（签名支持时）；
+    剪贴板/速记/待办等功能小窗不在本类管辖，仍按各自行为抢焦点。"""
+
+    def _spawn_with(self, create_window):
+        fake = types.SimpleNamespace(create_window=create_window)
+        mgr = DesktopPopupManager("http://x", {})
+        with patch.dict(sys.modules, {"webview": fake}),                 patch.object(DesktopPopupManager, "_place", lambda *a: None),                 patch("threading.Timer") as timer:
+            timer.return_value = MagicMock()
+            mgr._spawn("标题", "内容", "", "remind")
+        return fake
+
+    def test_create_window_gets_focus_false(self):
+        """新版 pywebview（签名含 focus）：必须以 focus=False 创建。"""
+        calls = {}
+
+        def fake_create(title, url, *, width, height, focus=True, **kw):
+            calls["focus"] = focus
+            return MagicMock()
+
+        self._spawn_with(fake_create)
+        self.assertFalse(calls["focus"])
+
+    def test_old_pywebview_without_focus_param(self):
+        """旧版 pywebview 签名没有 focus 形参：不传该参数（TypeError 会
+        让弹窗整体回退系统 Toast），防抢焦点交给 _place 的 NOACTIVATE。"""
+        calls = {}
+
+        def fake_create(title, url, **kw):
+            calls["kw"] = kw
+            return MagicMock()
+
+        self._spawn_with(fake_create)
+        self.assertNotIn("focus", calls["kw"])
 
 
 if __name__ == "__main__":
