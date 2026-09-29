@@ -1,15 +1,15 @@
 /* 文件详情 / 编辑弹窗：改名、类型、描述 + 元数据展示；
-   底部同时提供 删除 / 预览 / 复制链接 / 打开。表单草稿状态自持。 */
+   底部同时提供 删除 / 预览 / 分享 / 复制链接 / 打开。表单草稿状态自持。 */
 import React, { useEffect, useState } from 'react';
 import { Button, Descriptions, Input, Modal, Select, Tag } from 'antd';
-import { DeleteOutlined, EyeOutlined, LinkOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EyeOutlined, LinkOutlined, ShareAltOutlined } from '@ant-design/icons';
 import { fmtTime } from '../../util.js';
 import {
   fmtBytes, previewKindOf, rowType, STATE_TAG, TYPE_GLYPH, TYPE_OPTIONS,
 } from './constants.jsx';
 
 export default function FileDetailModal({
-  file, saving, copiedId, onClose, onRemove, onCopy, onPreview, onSave,
+  file, saving, copiedId, onClose, onRemove, onCopy, onPreview, onShare, onSave,
 }) {
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
@@ -39,6 +39,9 @@ export default function FileDetailModal({
           <div className="fl-modal-foot-right">
             {file?.state === 'done' && file?.url && (
               <>
+                <Button icon={<ShareAltOutlined />} onClick={() => onShare(file)}>
+                  分享
+                </Button>
                 {previewKindOf(file) && (
                   <Button icon={<EyeOutlined />} onClick={() => onPreview(file)}>
                     预览

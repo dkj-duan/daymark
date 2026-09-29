@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 
-from .api_common import ApiError
+from .api_common import ApiError, _clamp_int
 
 log = logging.getLogger("vigil.upload")
 
@@ -332,3 +332,32 @@ class UploadApiMixin:
         self.storage.update_upload(uid, **fields)
         return 200, {"ok": True,
                      "file": self._out_rows([self.storage.get_upload(uid)])[0]}
+
+    # 分享时效白名单语义交给前端预设；后端只钳制合理区间（1 分钟 ~ 30 天）
+    SHARE_EXPIRES_MIN, SHARE_EXPIRES_MAX, SHARE_EXPIRES_DEFAULT = 60, 2_592_000, 86_400
+
+    def upload_share(self, match, query, body):
+        """生成自定义时效的分享链接：按 body.expires（秒）签 GET URL。
+
+        无状态设计——签名即授权，过期自动失效；未来加提取码/限次下载
+        在这里接一张 shares 表即可，端点与前端协议不变。"""
+        uid = match.group(1)
+        row = self.storage.get_upload(uid)
+        if row is None:
+            raise ApiError(404, "记录不存在")
+        if row["state"] != "done" or not row["key"]:
+            raise ApiError(400, "只有上传完成的文件才能生成分享链接")
+        expires = _clamp_int(body.get("expires") or self.SHARE_EXPIRES_DEFAULT,
+                             self.SHARE_EXPIRES_MIN, self.SHARE_EXPIRES_MAX,
+                             self.SHARE_EXPIRES_DEFAULT)
+        from . import cloud
+        cfg, err = self._upload_ready()
+        if err:
+            raise ApiError(400, f"无法生成分享链接：{err}")
+        try:
+            client = cloud.build_client(cfg)
+            url = client.sign_get_url(row["key"], expires=expires)
+        except cloud.CloudError as e:
+            raise ApiError(400, str(e))
+        return 200, {"ok": True, "url": url, "expires": expires,
+                     "expire_at": int(time.time() * 1000) + expires * 1000}

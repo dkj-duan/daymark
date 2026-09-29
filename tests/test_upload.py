@@ -36,6 +36,7 @@ class FakeOssClient:
     def __init__(self):
         self.uploaded = []
         self.deleted = []
+        self.signed = []   # (key, expires, params) 审计：断言时效/参数透传
 
     def resumable_upload(self, path, key, progress=None, store_root=None):
         total = os.path.getsize(path)
@@ -45,6 +46,7 @@ class FakeOssClient:
         self.uploaded.append((path, key))
 
     def sign_get_url(self, key, expires=86400, params=None):
+        self.signed.append((key, expires, params))
         qs = "".join(f"&{k}={v}" for k, v in (params or {}).items())
         return f"https://bucket.example/{key}?sig=demo{qs}"
 
@@ -329,6 +331,35 @@ class UploadLibraryTest(unittest.TestCase):
             self._start_one("手动模式.txt")
             time.sleep(0.2)
             self.assertFalse(spy.called)
+
+    def test_share_link_custom_expiry(self):
+        """分享链接：expires 透传给签名客户端，缺省 24h，离谱值钳制。"""
+        uid, row = self._start_one("分享.txt")
+        st, d = self.api.handle(
+            "POST", f"/api/uploads/{uid}/share", {}, {"expires": 3600})
+        self.assertEqual(st, 200)
+        self.assertTrue(d["url"].startswith("https://bucket.example/"))
+        self.assertEqual(d["expires"], 3600)
+        self.assertAlmostEqual(d["expire_at"], time.time() * 1000 + 3600 * 1000,
+                               delta=5000)
+        self.assertEqual(self.cloud.signed[-1], (row["key"], 3600, None))
+        # 缺省 24h；离谱值（5 秒）钳到下限 60s
+        _, d = self.api.handle("POST", f"/api/uploads/{uid}/share", {}, {})
+        self.assertEqual(d["expires"], 86400)
+        _, d = self.api.handle("POST", f"/api/uploads/{uid}/share", {},
+                               {"expires": 5})
+        self.assertEqual(d["expires"], 60)
+
+    def test_share_rejects_non_done_and_unknown(self):
+        """只有 done 行能分享；未知 id 404。"""
+        self.storage.add_upload("abcdef1234567890", "进行中.txt")
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("POST", "/api/uploads/abcdef1234567890/share", {},
+                            {"expires": 3600})
+        self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("POST", "/api/uploads/zzzzzzzz12345678/share", {}, {})
+        self.assertEqual(ctx.exception.status, 404)
 
     def test_merge_same_ms_tombstone_wins(self):
         """同步合并同毫秒平局墓碑优先：删除不能被同时戳的旧写"复活"。"""

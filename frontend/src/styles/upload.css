@@ -723,6 +723,108 @@
   color: var(--primary);
 }
 
+/* ---------- 分享链接 ---------- */
+
+.fl-share-lead {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--text2);
+}
+
+.fl-share-opts {
+  display: flex;
+  gap: 10px;
+}
+
+.fl-share-opt {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 12px 10px;
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: transform var(--dur-fast, .15s) var(--ease, ease),
+    border-color var(--dur-fast, .15s), background var(--dur-fast, .15s),
+    box-shadow var(--dur-fast, .15s);
+}
+
+.fl-share-opt:hover {
+  transform: translateY(-2px);
+  border-color: var(--primary);
+}
+
+.fl-share-opt:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.fl-share-opt.on {
+  background: var(--primary-weak);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-weak);
+}
+
+.fl-share-opt-t {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.fl-share-opt.on .fl-share-opt-t {
+  color: var(--primary);
+}
+
+.fl-share-opt-h {
+  font-size: 11.5px;
+  color: var(--text3);
+}
+
+.fl-share-loading {
+  display: flex;
+  justify-content: center;
+  padding: 16px 0 4px;
+}
+
+.fl-share-result {
+  animation: flShareIn .32s var(--ease-out, cubic-bezier(.16, 1, .3, 1));
+}
+
+@keyframes flShareIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+.fl-share-ok {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--green);
+}
+
+.fl-share-link {
+  display: flex;
+  gap: 8px;
+}
+
+.fl-share-link .ant-input {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+.fl-share-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text3);
+}
+
 /* ---------- 全局上传进度浮层（App 级，切菜单不丢） ---------- */
 
 .fl-upl-mask {

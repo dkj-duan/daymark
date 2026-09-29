@@ -14,6 +14,7 @@ import {
 import UploadInfoModal from './upload/UploadInfoModal.jsx';
 import FileDetailModal from './upload/FileDetailModal.jsx';
 import FilePreviewModal from './upload/FilePreviewModal.jsx';
+import ShareModal from './upload/ShareModal.jsx';
 import FileListView from './upload/FileListView.jsx';
 import FileGridView from './upload/FileGridView.jsx';
 import '../styles/upload.css';
@@ -48,6 +49,7 @@ export default function UploadPage({ go, focus }) {
   const [initFile, setInitFile] = useState(null); // 从页面拖放进来的文件直接预填
   const [editing, setEditing] = useState(null); // 详情弹窗中的记录
   const [previewing, setPreviewing] = useState(null); // 预览弹窗中的记录
+  const [sharing, setSharing] = useState(null);       // 分享弹窗中的记录
   const [saving, setSaving] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
   const [freshId, setFreshId] = useState(null);
@@ -452,6 +454,7 @@ export default function UploadPage({ go, focus }) {
         onRemove={() => editing && removeFile(editing)}
         onCopy={() => editing && copyLink(editing)}
         onPreview={(f) => setPreviewing(f)}
+        onShare={(f) => setSharing(f)}
         onSave={saveDetail}
       />
 
@@ -460,6 +463,12 @@ export default function UploadPage({ go, focus }) {
         file={previewing}
         onClose={() => setPreviewing(null)}
         onCopy={() => previewing && copyLink(previewing)}
+      />
+
+      {/* 分享链接弹窗（自定义时效签名） */}
+      <ShareModal
+        file={sharing}
+        onClose={() => setSharing(null)}
       />
     </div>
   );

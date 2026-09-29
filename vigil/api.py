@@ -187,6 +187,7 @@ class Api(
             ("GET", re.compile(r"^/api/uploads$"), self.upload_list),
             ("PUT", re.compile(r"^/api/uploads/([\w\-]{8,64})$"), self.upload_update),
             ("DELETE", re.compile(r"^/api/uploads/([\w\-]{8,64})$"), self.upload_remove),
+            ("POST", re.compile(r"^/api/uploads/([\w\-]{8,64})/share$"), self.upload_share),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载
