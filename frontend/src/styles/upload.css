@@ -185,6 +185,8 @@
 /* 行首类型块 */
 
 .fl-row-tile {
+  position: relative;         /* 缩略图 img 的定位基准（缺了会相对整页铺满） */
+  overflow: hidden;           /* 图片圆角跟随磁贴 */
   flex: none;
   width: 40px;
   height: 40px;
@@ -368,6 +370,7 @@
 
 .fl-tile {
   position: relative;
+  overflow: hidden;           /* 同列表磁贴：缩略图圆角裁剪 */
   display: flex;
   align-items: center;
   justify-content: center;

@@ -1,15 +1,14 @@
-/* 文件详情 / 编辑弹窗：改名、类型、描述 + 元数据展示；
-   底部同时提供 删除 / 预览 / 分享 / 复制链接 / 打开。表单草稿状态自持。 */
+/* 文件详情 / 编辑弹窗：改名、类型、描述 + 元数据展示。
+   职责单一：只做编辑与删除；查看 / 下载 / 分享都在列表行上。
+   表单草稿状态自持。 */
 import React, { useEffect, useState } from 'react';
 import { Button, Descriptions, Input, Modal, Select, Tag } from 'antd';
-import { DeleteOutlined, EyeOutlined, LinkOutlined, ShareAltOutlined } from '@ant-design/icons';
+import { DeleteOutlined } from '@ant-design/icons';
 import { fmtTime } from '../../util.js';
-import {
-  fmtBytes, previewKindOf, rowType, STATE_TAG, TYPE_GLYPH, TYPE_OPTIONS,
-} from './constants.jsx';
+import { fmtBytes, rowType, STATE_TAG, TYPE_GLYPH, TYPE_OPTIONS } from './constants.jsx';
 
 export default function FileDetailModal({
-  file, saving, copiedId, onClose, onRemove, onCopy, onPreview, onShare, onSave,
+  file, saving, onClose, onRemove, onSave,
 }) {
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
@@ -26,7 +25,7 @@ export default function FileDetailModal({
   return (
     <Modal
       open={!!file}
-      title="文件详情"
+      title="编辑文件"
       width={520}
       onCancel={onClose}
       footer={(
@@ -37,22 +36,6 @@ export default function FileDetailModal({
             </Button>
           )}
           <div className="fl-modal-foot-right">
-            {file?.state === 'done' && file?.url && (
-              <>
-                <Button icon={<ShareAltOutlined />} onClick={() => onShare(file)}>
-                  分享
-                </Button>
-                {previewKindOf(file) && (
-                  <Button icon={<EyeOutlined />} onClick={() => onPreview(file)}>
-                    预览
-                  </Button>
-                )}
-                <Button icon={<LinkOutlined />} onClick={onCopy}>
-                  {copiedId === file.id ? '已复制' : '复制链接'}
-                </Button>
-                <Button href={file.url} target="_blank">打开</Button>
-              </>
-            )}
             <Button
               type="primary"
               loading={saving}

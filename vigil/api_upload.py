@@ -22,6 +22,7 @@ import re
 import threading
 import time
 import uuid
+from urllib.parse import quote
 
 from .api_common import ApiError, _clamp_int
 
@@ -100,6 +101,16 @@ class UploadApiMixin:
                             d["key"], params=dict(THUMB_PARAMS))
                     except Exception:
                         pass    # 缩略图失败不影响主链接，前端回退字形磁贴
+                # 下载专用链接：签 response-content-disposition，点击即存盘
+                # （文件名整体百分号编码，既保中文完整也杜绝头注入）
+                try:
+                    fname = quote(d.get("name") or "file", safe="")
+                    d["download_url"] = client.sign_get_url(d["key"], params={
+                        "response-content-disposition":
+                            f"attachment; filename*=UTF-8''{fname}"
+                    })
+                except Exception:
+                    pass    # 下载链接失败不影响主链接，前端回退用 url
             out.append(d)
         return out
     def _upload_ready(self):

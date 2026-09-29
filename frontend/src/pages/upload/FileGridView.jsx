@@ -1,21 +1,22 @@
 /* 文件库 · 网格视图：压矮磁贴卡片（2:1），图片行磁贴显示 OSS 缩略图
-   （加载失败回退渐变字形），悬停磁贴浮出操作层；可预览的文件点磁贴
-   直接预览，其余进详情。上传中在磁贴底部走细进度条。
-   磁贴渐变与工具箱图标块同一套语言。 */
+   （加载失败回退渐变字形），悬停磁贴浮出操作层。
+   每卡五个动作：查看详情 / 下载 / 分享链接 / 编辑 / 删除（done 行）；
+   上传中在磁贴底部走细进度条。磁贴渐变与工具箱图标块同一套语言。 */
 import React from 'react';
 import { Button, Progress, Tag, Tooltip } from 'antd';
 import {
-  DeleteOutlined, EditOutlined, EyeOutlined, FolderOpenOutlined, LinkOutlined,
+  DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined,
+  ShareAltOutlined,
 } from '@ant-design/icons';
 import { fmtTime } from '../../util.js';
-import { fmtBytes, previewKindOf, STATE_TAG, TYPE_GLYPH } from './constants.jsx';
+import { fmtBytes, STATE_TAG, TYPE_GLYPH } from './constants.jsx';
 
-export default function FileGridView({ rows, freshId, copiedId, onPreview, onDetail, onCopy, onRemove }) {
+export default function FileGridView({ rows, freshId, onPreview, onDetail, onShare, onRemove }) {
   return (
     <div className="fl-grid">
       {rows.map((row) => {
-        const kind = previewKindOf(row);
-        const openRow = () => (kind ? onPreview(row) : onDetail(row));
+        const done = row.state === 'done' && !!row.url;
+        const openRow = () => (row.state === 'done' ? onPreview(row) : onDetail(row));
         return (
           <article
             key={row.id}
@@ -25,7 +26,7 @@ export default function FileGridView({ rows, freshId, copiedId, onPreview, onDet
               className={`fl-tile${row.state === 'uploading' ? ' has-progress' : ''}`}
               role="button"
               tabIndex={0}
-              aria-label={kind ? `预览 ${row.name}` : `打开 ${row.name} 详情`}
+              aria-label={row.state === 'done' ? `查看 ${row.name}` : `打开 ${row.name} 详情`}
               onClick={openRow}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -60,47 +61,49 @@ export default function FileGridView({ rows, freshId, copiedId, onPreview, onDet
               )}
               {row.state !== 'uploading' && (
                 <div className="fl-tile-overlay">
-                  {kind && (
-                    <Tooltip title="预览">
-                      <Button
-                        size="small"
-                        type="text"
-                        className="fl-tile-btn"
-                        icon={<EyeOutlined />}
-                        onClick={(e) => { e.stopPropagation(); onPreview(row); }}
-                      />
-                    </Tooltip>
-                  )}
-                  {row.state === 'done' && row.url && (
+                  {done && (
                     <>
-                      <Tooltip title={copiedId === row.id ? '已复制' : '复制链接'}>
+                      <Tooltip title="查看详情">
                         <Button
                           size="small"
                           type="text"
                           className="fl-tile-btn"
-                          icon={<LinkOutlined />}
-                          onClick={(e) => { e.stopPropagation(); onCopy(row); }}
+                          icon={<EyeOutlined />}
+                          aria-label="查看详情"
+                          onClick={(e) => { e.stopPropagation(); onPreview(row); }}
                         />
                       </Tooltip>
-                      <Tooltip title="打开链接">
+                      <Tooltip title="下载">
                         <Button
                           size="small"
                           type="text"
                           className="fl-tile-btn"
-                          icon={<FolderOpenOutlined />}
-                          href={row.url}
+                          icon={<DownloadOutlined />}
+                          aria-label="下载"
+                          href={row.download_url || row.url}
                           target="_blank"
                           onClick={(e) => e.stopPropagation()}
                         />
                       </Tooltip>
+                      <Tooltip title="分享链接">
+                        <Button
+                          size="small"
+                          type="text"
+                          className="fl-tile-btn"
+                          icon={<ShareAltOutlined />}
+                          aria-label="分享链接"
+                          onClick={(e) => { e.stopPropagation(); onShare(row); }}
+                        />
+                      </Tooltip>
                     </>
                   )}
-                  <Tooltip title="详情 / 编辑">
+                  <Tooltip title="编辑">
                     <Button
                       size="small"
                       type="text"
                       className="fl-tile-btn"
                       icon={<EditOutlined />}
+                      aria-label="编辑"
                       onClick={(e) => { e.stopPropagation(); onDetail(row); }}
                     />
                   </Tooltip>
@@ -111,6 +114,7 @@ export default function FileGridView({ rows, freshId, copiedId, onPreview, onDet
                       className="fl-tile-btn"
                       danger
                       icon={<DeleteOutlined />}
+                      aria-label="删除"
                       onClick={(e) => { e.stopPropagation(); onRemove(row); }}
                     />
                   </Tooltip>
@@ -118,9 +122,7 @@ export default function FileGridView({ rows, freshId, copiedId, onPreview, onDet
               )}
             </div>
             <div className="fl-card-body">
-              <h4 className={`fl-card-name${kind ? ' clickable' : ''}`}
-                title={kind ? `${row.name}（点击预览）` : row.name}
-                onClick={kind ? openRow : undefined}>{row.name}</h4>
+              <h4 className="fl-card-name" title={row.name}>{row.name}</h4>
               <p className="fl-card-desc" title={row.desc}>
                 {row.desc || <span className="fl-no-desc">未填写描述</span>}
               </p>

@@ -10,14 +10,15 @@ class UploadStorageMixin:
     def add_upload(self, uid: str, name: str, key: str = "", size: int = 0,
                    tmp: str = "", desc: str = "", ftype: str = "") -> dict:
         """登记一次上传（id 由调用方生成：注册存活事件与建行必须同序，
-        否则列表读取会把刚建的任务误判为「已中断」）。"""
-        t = now_ms()
+        否则列表读取会把刚建的任务误判为「已中断」）。
+        updated_at 用 HLC：同机写入严格递增，LWW 合并永不撞毫秒。"""
+        u = self._hlc_next()
         self._execute(
             "INSERT INTO uploads (id, name, desc, type, key, size, done,"
             " progress, state, tmp, created_at, updated_at, deleted_at)"
             " VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'uploading', ?, ?, ?, 0)",
             (uid, str(name or "")[:200], desc or "", ftype or "", key or "",
-             int(size or 0), tmp or "", t, t))
+             int(size or 0), tmp or "", u, u))
         return self.get_upload(uid)
 
     def get_upload(self, uid: str):
@@ -46,7 +47,7 @@ class UploadStorageMixin:
             {"key": None, "name": None, "desc": None, "type": None,
              "size": int, "done": int, "progress": int, "state": None,
              "url": None, "error": None, "tmp": None},
-            touch="updated_at")
+            touch="updated_at", touch_value=self._hlc_next())
 
     def transition_upload_if_uploading(self, uid: str, state: str,
                                        error: str = "") -> bool:
@@ -55,7 +56,7 @@ class UploadStorageMixin:
         cur = self._execute(
             "UPDATE uploads SET state = ?, error = ?, updated_at = ? "
             "WHERE id = ? AND state = 'uploading'",
-            (state, error, now_ms(), uid))
+            (state, error, self._hlc_next(), uid))
         return cur.rowcount > 0
 
     def delete_upload(self, uid: str):
@@ -64,16 +65,21 @@ class UploadStorageMixin:
         row = self.get_upload(uid)
         if row is None:
             return None
-        t = now_ms()
+        u = self._hlc_next()
         self._execute(
             "UPDATE uploads SET deleted_at = ?, updated_at = ? WHERE id = ?",
-            (t, t, uid))
+            (now_ms(), u, uid))
         return row
 
     def merge_remote_uploads(self, rows: list) -> int:
         """同步拉取：远端文件行按 updated_at LWW 落库（调用方不再判时钟）。
-        uploading 是本机瞬态，远端快照里不该有；防御性跳过。返回应用行数。"""
+        uploading 是本机瞬态，远端快照里不该有；防御性跳过。返回应用行数。
+
+        HLC 接收侧推进：无论行是否应用，都把本机 hlc_last 推到见过的最大
+        远端 updated_at——之后本机的写入必然晚于它观察到的远端状态，
+        「B 拉到 A 的行后再编辑」才不会与 A 的原值撞毫秒而被静默丢弃。"""
         applied = 0
+        max_remote = 0
         with self._lock:
             for r in rows:
                 rid = str(r.get("id") or "")
@@ -81,6 +87,8 @@ class UploadStorageMixin:
                     continue
                 try:
                     r_updated = int(r.get("updated_at") or 0)
+                    if r_updated > max_remote:
+                        max_remote = r_updated
                     if r_updated <= 0:
                         continue
                     local = self._db.execute(
@@ -92,7 +100,7 @@ class UploadStorageMixin:
                             continue
                         if r_updated == l_updated:
                             # 同毫秒平局：墓碑优先——把已删文件"复活"比
-                            # 多应用一次删除糟糕得多（uploads 无 HLC，裸毫秒可撞）
+                            # 多应用一次删除糟糕得多（跨设备时钟本就可能撞）
                             r_del = int(r.get("deleted_at") or 0)
                             l_del = int(local["deleted_at"] or 0)
                             if not (r_del and not l_del):
@@ -113,5 +121,17 @@ class UploadStorageMixin:
                 except (TypeError, ValueError):
                     continue    # 单行脏数据跳过，不拖垮整轮拉取
                 applied += 1
+            if max_remote > 0:
+                cur = self._db.execute(
+                    "SELECT value FROM sync_state WHERE key = 'hlc_last'").fetchone()
+                try:
+                    prev = int(float(cur["value"] or 0)) if cur else 0
+                except (TypeError, ValueError):
+                    prev = 0
+                if max_remote > prev:
+                    self._db.execute(
+                        "INSERT INTO sync_state (key, value) VALUES ('hlc_last', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (str(max_remote),))
             self._db.commit()
         return applied

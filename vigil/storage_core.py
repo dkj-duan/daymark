@@ -204,10 +204,11 @@ class Storage(
         return [mapper(r) for r in rows]
 
     def _patch_row(self, table: str, row_id: int, fields: dict,
-                   transforms: dict, touch: str = "") -> bool:
+                   transforms: dict, touch: str = "", touch_value=None) -> bool:
         """白名单部分更新骨架：只收 fields 里出现在 transforms 的键；
-        transform 为 None 表示原样入库；touch 给列名时顺带盖该列（updated_at）。
-        返回是否有可写改动。"""
+        transform 为 None 表示原样入库；touch 给列名时顺带盖该列——
+        值默认 now_ms()，传 touch_value 可覆盖（uploads 用 HLC 保证同机
+        写入严格递增，合并比较才不撞毫秒）。返回是否有可写改动。"""
         sets, args = [], []
         for key, trans in transforms.items():
             if key not in fields:
@@ -218,7 +219,7 @@ class Storage(
             return False
         if touch:
             sets.append(f"{touch} = ?")
-            args.append(now_ms())
+            args.append(now_ms() if touch_value is None else touch_value)
         args.append(row_id)
         self._execute(f"UPDATE {table} SET {', '.join(sets)} WHERE id = ?", args)
         return True

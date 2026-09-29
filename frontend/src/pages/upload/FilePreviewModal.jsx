@@ -1,10 +1,11 @@
 /* 文件库 · 在线预览弹窗：按 previewKindOf 的 kind 分派渲染
    （image 直显 / video 播放器 / pdf 内嵌 / text 拉取文本）。
-   链接过期或跨域受限时给出降级提示，始终保留「打开」出口。
-   新预览类型在 constants.jsx 的 previewKindOf 加判定、这里加一个分支。 */
+   链接过期或跨域受限时给出降级提示；页脚提供 下载（签名 disposition
+   链接）与 打开 两个出口。新预览类型在 constants.jsx 的
+   previewKindOf 加判定、这里加一个分支。 */
 import React, { useEffect, useState } from 'react';
 import { Button, Modal, Spin } from 'antd';
-import { LinkOutlined } from '@ant-design/icons';
+import { DownloadOutlined, ExportOutlined } from '@ant-design/icons';
 import { fmtBytes, previewKindOf } from './constants.jsx';
 
 function TextPreview({ url }) {
@@ -51,7 +52,7 @@ function ImagePreview({ url, name }) {
   );
 }
 
-export default function FilePreviewModal({ file, onClose, onCopy }) {
+export default function FilePreviewModal({ file, onClose }) {
   const kind = previewKindOf(file);
   return (
     <Modal
@@ -62,10 +63,13 @@ export default function FilePreviewModal({ file, onClose, onCopy }) {
       footer={file ? (
         <>
           <span className="fl-preview-meta">{fmtBytes(file.size)}</span>
-          <Button icon={<LinkOutlined />} onClick={onCopy}>
-            复制链接
+          <Button icon={<DownloadOutlined />} href={file.download_url || file.url}
+            target="_blank">
+            下载
           </Button>
-          <Button type="primary" href={file.url} target="_blank">打开</Button>
+          <Button type="primary" icon={<ExportOutlined />} href={file.url} target="_blank">
+            打开
+          </Button>
         </>
       ) : null}
     >

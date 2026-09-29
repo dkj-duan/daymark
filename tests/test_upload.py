@@ -300,7 +300,9 @@ class UploadLibraryTest(unittest.TestCase):
         self.assertEqual(f["url"], f"https://bucket.example/{row['key']}?sig=demo")
 
     def test_thumb_url_only_for_image_rows(self):
-        """缩略图签名链接只给图片行，且带 OSS 图片处理参数（随签名透传）。"""
+        """缩略图/下载链接：thumb_url 只给图片行且带图片处理参数；
+        download_url 所有 done 行都有，签 response-content-disposition
+        （文件名百分号编码，点链接即存盘）。"""
         img_id, _ = self._start_one("封面图.png")
         txt_id, _ = self._start_one("说明.txt")
         forced_id, _ = self._start_one("主视觉.jpg")   # type 显式存 img 的行
@@ -310,6 +312,13 @@ class UploadLibraryTest(unittest.TestCase):
         self.assertIn("image/resize", by_id[img_id]["thumb_url"])
         self.assertIn("x-oss-process", by_id[forced_id]["thumb_url"])
         self.assertNotIn("thumb_url", by_id[txt_id])
+        for uid in (img_id, txt_id, forced_id):
+            dl = by_id[uid]["download_url"]
+            self.assertIn("response-content-disposition", dl)
+            self.assertIn("attachment", dl)
+        # 文件名编码进 disposition（中文可见 % 编码），且无裸回车换行（头注入）
+        self.assertNotIn("\r", by_id[img_id]["download_url"])
+        self.assertNotIn("\n", by_id[img_id]["download_url"])
 
     def test_upload_done_triggers_auto_push(self):
         """开了自动同步：上传任务到终态后，后端事件触发一次 push

@@ -51,7 +51,6 @@ export default function UploadPage({ go, focus }) {
   const [previewing, setPreviewing] = useState(null); // 预览弹窗中的记录
   const [sharing, setSharing] = useState(null);       // 分享弹窗中的记录
   const [saving, setSaving] = useState(false);
-  const [copiedId, setCopiedId] = useState(null);
   const [freshId, setFreshId] = useState(null);
   const [dragOver, setDragOver] = useState(false);
   const [syncing, setSyncing] = useState('');   // '' | push | pull（轮询期间）
@@ -133,16 +132,6 @@ export default function UploadPage({ go, focus }) {
       .catch(() => {});
     return () => { alive = false; };
   }, [focus, message]);
-
-  const copyLink = async (row) => {
-    try {
-      await navigator.clipboard.writeText(row.url || '');
-      setCopiedId(row.id);
-      setTimeout(() => setCopiedId(null), 1600);
-    } catch {
-      message.warning('复制失败，请手动选中链接复制');
-    }
-  };
 
   const removeFile = (row) => {
     modal.confirm({
@@ -409,20 +398,18 @@ export default function UploadPage({ go, focus }) {
         <FileListView
           rows={filtered}
           freshId={freshId}
-          copiedId={copiedId}
           onPreview={setPreviewing}
           onDetail={setEditing}
-          onCopy={copyLink}
+          onShare={setSharing}
           onRemove={removeFile}
         />
       ) : (
         <FileGridView
           rows={filtered}
           freshId={freshId}
-          copiedId={copiedId}
           onPreview={setPreviewing}
           onDetail={setEditing}
-          onCopy={copyLink}
+          onShare={setSharing}
           onRemove={removeFile}
         />
       )}
@@ -445,16 +432,12 @@ export default function UploadPage({ go, focus }) {
         onStart={startUpload}
       />
 
-      {/* 详情 / 编辑弹窗 */}
+      {/* 编辑弹窗：只做改名/类型/描述与删除，查看/下载/分享在列表行 */}
       <FileDetailModal
         file={editing}
         saving={saving}
-        copiedId={copiedId}
         onClose={() => setEditing(null)}
         onRemove={() => editing && removeFile(editing)}
-        onCopy={() => editing && copyLink(editing)}
-        onPreview={(f) => setPreviewing(f)}
-        onShare={(f) => setSharing(f)}
         onSave={saveDetail}
       />
 
@@ -462,7 +445,6 @@ export default function UploadPage({ go, focus }) {
       <FilePreviewModal
         file={previewing}
         onClose={() => setPreviewing(null)}
-        onCopy={() => previewing && copyLink(previewing)}
       />
 
       {/* 分享链接弹窗（自定义时效签名） */}

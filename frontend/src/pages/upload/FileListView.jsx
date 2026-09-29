@@ -1,20 +1,23 @@
 /* 文件库 · 列表视图：文件管理器式紧凑行——渐变类型块（图片行显示
-   OSS 缩略图）+ 名称/描述 + 大小/时间；可预览的文件点名称/磁贴直接
-   预览，其余进详情；悬停行时右侧元信息切换为操作按钮。 */
+   OSS 缩略图）+ 名称/描述 + 大小/时间。
+   每行五个动作：查看详情（eye，done 行点开预览弹窗，其余打开编辑）、
+   下载（签名 disposition 链接）、分享链接、编辑、删除；
+   悬停行时右侧元信息切换为操作按钮。 */
 import React from 'react';
 import { Button, Progress, Tag, Tooltip } from 'antd';
 import {
-  DeleteOutlined, EditOutlined, EyeOutlined, FolderOpenOutlined, LinkOutlined,
+  DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined,
+  ShareAltOutlined,
 } from '@ant-design/icons';
 import { fmtTime } from '../../util.js';
-import { fmtBytes, previewKindOf, STATE_TAG, TYPE_GLYPH } from './constants.jsx';
+import { fmtBytes, STATE_TAG, TYPE_GLYPH } from './constants.jsx';
 
-export default function FileListView({ rows, freshId, copiedId, onPreview, onDetail, onCopy, onRemove }) {
+export default function FileListView({ rows, freshId, onPreview, onDetail, onShare, onRemove }) {
   return (
     <div className="fl-list" role="list">
       {rows.map((row) => {
-        const kind = previewKindOf(row);
-        const openRow = () => (kind ? onPreview(row) : onDetail(row));
+        const done = row.state === 'done' && !!row.url;
+        const openRow = () => (row.state === 'done' ? onPreview(row) : onDetail(row));
         return (
           <article
             key={row.id}
@@ -25,7 +28,7 @@ export default function FileListView({ rows, freshId, copiedId, onPreview, onDet
               type="button"
               className="fl-row-tile"
               onClick={openRow}
-              aria-label={kind ? `预览 ${row.name}` : `打开 ${row.name} 详情`}
+              aria-label={row.state === 'done' ? `查看 ${row.name}` : `打开 ${row.name} 详情`}
             >
               {row.thumb_url
                 ? <img className="fl-tile-img" src={row.thumb_url} alt=""
@@ -37,9 +40,7 @@ export default function FileListView({ rows, freshId, copiedId, onPreview, onDet
             </button>
             <div className="fl-row-main">
               <div className="fl-row-name-line">
-                <h4 className={`fl-row-name${kind ? ' clickable' : ''}`}
-                  title={kind ? `${row.name}（点击预览）` : row.name}
-                  onClick={kind ? openRow : undefined}>{row.name}</h4>
+                <h4 className="fl-row-name" title={row.name}>{row.name}</h4>
                 {row.state !== 'done' && (
                   <Tag className="fl-row-state" color={STATE_TAG[row.state]?.color}>
                     {STATE_TAG[row.state]?.label}
@@ -68,42 +69,44 @@ export default function FileListView({ rows, freshId, copiedId, onPreview, onDet
                 <span className="fl-row-time">{fmtTime(row.created_at)}</span>
               </span>
               <div className="fl-row-actions">
-                {kind && (
-                  <Tooltip title="预览">
-                    <Button
-                      size="small"
-                      type="text"
-                      icon={<EyeOutlined />}
-                      onClick={() => onPreview(row)}
-                    />
-                  </Tooltip>
-                )}
-                {row.state === 'done' && row.url && (
+                {done && (
                   <>
-                    <Tooltip title={copiedId === row.id ? '已复制' : '复制链接'}>
+                    <Tooltip title="查看详情">
                       <Button
                         size="small"
                         type="text"
-                        icon={<LinkOutlined />}
-                        onClick={() => onCopy(row)}
+                        icon={<EyeOutlined />}
+                        aria-label="查看详情"
+                        onClick={() => onPreview(row)}
                       />
                     </Tooltip>
-                    <Tooltip title="打开链接">
+                    <Tooltip title="下载">
                       <Button
                         size="small"
                         type="text"
-                        icon={<FolderOpenOutlined />}
-                        href={row.url}
+                        icon={<DownloadOutlined />}
+                        aria-label="下载"
+                        href={row.download_url || row.url}
                         target="_blank"
+                      />
+                    </Tooltip>
+                    <Tooltip title="分享链接">
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<ShareAltOutlined />}
+                        aria-label="分享链接"
+                        onClick={() => onShare(row)}
                       />
                     </Tooltip>
                   </>
                 )}
-                <Tooltip title="详情 / 编辑">
+                <Tooltip title="编辑">
                   <Button
                     size="small"
                     type="text"
                     icon={<EditOutlined />}
+                    aria-label="编辑"
                     onClick={() => onDetail(row)}
                   />
                 </Tooltip>
@@ -114,6 +117,7 @@ export default function FileListView({ rows, freshId, copiedId, onPreview, onDet
                       type="text"
                       danger
                       icon={<DeleteOutlined />}
+                      aria-label="删除"
                       onClick={() => onRemove(row)}
                     />
                   </Tooltip>
