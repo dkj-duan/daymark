@@ -2,9 +2,13 @@
 .page-toolbox {
   height: 100%;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   max-width: 1080px;
   margin: 0 auto;
+  /* 卡片悬停有 3D 倾斜：翘向观察者的一角会超出内容盒约 3px，
+     这点内边距把它吸收掉，避免撑出横向滚动条/被裁切 */
+  padding: 0 6px 6px;
   display: flex;
   flex-direction: column;
   gap: 18px;
