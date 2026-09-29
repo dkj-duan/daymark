@@ -31,8 +31,8 @@ applyTheme(getStoredTheme());
    退场由 React 接管：到点给 #boot-splash 加 is-leave（CSS 淡出），
    淡出完摘掉节点并停掉 portal；index.html 里的 6s 兜底仍在。 */
 
-const SPLASH_LEAVE_AT = 2100;   // 揭幕：开屏开始淡出
-const SPLASH_REMOVE_AT = 2700;  // 淡出完成后摘节点、卸载粒子
+const SPLASH_LEAVE_AT = 3300;   // 揭幕：开屏开始淡出
+const SPLASH_REMOVE_AT = 3900;  // 淡出完成后摘节点、卸载粒子
 
 function SplashParticles() {
   const [shape, setShape] = useState('Circle');
@@ -43,8 +43,10 @@ function SplashParticles() {
 
   useEffect(() => {
     if (still) return undefined;   // 减少动效：点阵静止成圆，不轮换
-    const t1 = window.setTimeout(() => setShape('Flower'), 950);
-    const t2 = window.setTimeout(() => setShape('Square'), 1600);
+    /* 节奏：给每个形状 ~1.2s 的安定时间再变形——点阵到位后先"活"
+       一下（指针可推开），变形才不显得赶 */
+    const t1 = window.setTimeout(() => setShape('Flower'), 1250);
+    const t2 = window.setTimeout(() => setShape('Square'), 2450);
     return () => { window.clearTimeout(t1); window.clearTimeout(t2); };
   }, [still]);
 

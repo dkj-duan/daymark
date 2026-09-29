@@ -4,10 +4,11 @@
    浅色纯白底、白卡片、圆角、柔和边框；主色 #2563eb；
    彩色圆角小图标块（蓝/紫/橙/绿）贯穿全站。黑夜模式用 [data-theme="dark"]。 */
 
-/* 主界面入场：在 boot-splash 淡出后轻轻浮现（克制，无位移夸张） */
+/* 主界面入场：在 boot-splash（点阵聚形）揭幕前轻轻浮现——
+   延时与 main.jsx 的 SPLASH_LEAVE_AT 对齐，淡出交叠、不闪 */
 .app-shell {
   animation: appShellIn .5s ease both;
-  animation-delay: 1.9s;
+  animation-delay: 3.15s;
 }
 @keyframes appShellIn {
   from { opacity: 0; }
