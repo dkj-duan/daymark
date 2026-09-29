@@ -35,22 +35,8 @@ const SPLASH_LEAVE_AT = 3300;   // 揭幕：开屏开始淡出
 const SPLASH_REMOVE_AT = 3900;  // 淡出完成后摘节点、卸载粒子
 
 function SplashParticles() {
-  const [shape, setShape] = useState('Circle');
-  const still = useRef(
-    typeof window !== 'undefined'
-    && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
-  ).current;
-
-  useEffect(() => {
-    if (still) return undefined;   // 减少动效：点阵静止成圆，不轮换
-    /* 节奏：给每个形状 ~1.2s 的安定时间再变形——点阵到位后先"活"
-       一下（指针可推开），变形才不显得赶 */
-    const t1 = window.setTimeout(() => setShape('Flower'), 1250);
-    const t2 = window.setTimeout(() => setShape('Square'), 2450);
-    return () => { window.clearTimeout(t1); window.clearTimeout(t2); };
-  }, [still]);
-
-  return <Particles shape={shape} scatterIn reach={90} force={55} />;
+  /* cycle 自动轮换（圆→方→花…），scatterIn 散点聚入作开幕 */
+  return <Particles cycle scatterIn reach={90} force={55} />;
 }
 
 function Root() {

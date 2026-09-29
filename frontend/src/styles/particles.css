@@ -18,3 +18,17 @@
   color: var(--fill-on, var(--ink));
   cursor: crosshair;
   touch-action: none;}
+
+/* ── 等待浮层里的小号粒子（图片/视频处理卡片共用） ──
+   画布内部坐标固定 480×400，这里整体等比缩到 240×200 展示；
+   指针映射按 rect 宽度换算，缩放不影响交互。 */
+.busy-pts {
+  width: 240px;
+  height: 200px;
+  margin: 0 auto 10px;
+}
+
+.busy-pts .ptc-canvas {
+  width: 100% !important;
+  height: auto !important;
+}

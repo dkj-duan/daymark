@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /* ══ Particles ════════════════════════════════════════════
    Adapted from the "Particles" component on Bencho (bencho.dev),
@@ -138,6 +138,10 @@ export function Particles({
      随机散开，让弹簧把形状"聚"出来——聚拢本身就是开幕动画。
      仅对首次播种生效，之后的变形仍按角度配对扫过去。 */
   scatterIn = false,
+  /* ↓ 本地适配（处理等待）：自动轮换形状——圆→方→花循环，
+     每 1250ms 一次；减少动效偏好下不轮换。等待类浮层用它
+     替代转圈 spinner，形状本身在"活着"。 */
+  cycle = false,
 } = {}) {
   const still = stillness();
   const cv = useRef(null);
@@ -247,12 +251,22 @@ export function Particles({
     c.width = Math.round(W * dpr);
     c.height = Math.round(H * dpr);
   }, []);
+  /* cycle 模式：周期性换到下一个形状（跟随 pointerDown 的手动变形，
+     两者都只是改"home"，互不冲突）；静止偏好下形状保持不变 */
+  const [autoShape, setAutoShape] = useState(null);
   useEffect(() => {
-    const s = SHAPES.includes(shape) ? shape : "Circle";
+    if (!cycle || still) return undefined;
+    const t = window.setInterval(() => {
+      setAutoShape((s) => SHAPES[(SHAPES.indexOf(s ?? at.current) + 1) % SHAPES.length]);
+    }, 1250);
+    return () => window.clearInterval(t);
+  }, [cycle, still]);
+  useEffect(() => {
+    const s = autoShape ?? (SHAPES.includes(shape) ? shape : "Circle");
     become(s);
     draw();
     run();
-  }, [shape]);
+  }, [autoShape, shape]);
   useEffect(() => { draw(); }, [grain]);
   useEffect(() => () => { cancelAnimationFrame(raf.current); raf.current = 0; }, []);
   useEffect(() => {

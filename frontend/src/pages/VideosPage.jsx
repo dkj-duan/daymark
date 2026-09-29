@@ -8,6 +8,7 @@ import {
   CloudDownloadOutlined, CheckCircleOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import Particles from '../Particles.jsx';
 import '../styles/videos.css';
 import { MAX_SRCS, ACCEPT, FRAME_COUNT, TOOLS, CROP_RATIOS, PRESETS } from './videos/constants.jsx';
 import { baseName, fmtTime, formatBytes } from './videos/utils.js';
@@ -625,8 +626,9 @@ export default function VideosPage() {
       {busy && (
         <div className="vid-busy-overlay" role="status" aria-live="polite">
           <div className="vid-busy-card">
-            <div className="vid-busy-ring" aria-hidden="true">
-              <i /><i /><i />
+            {/* 等待动画：点阵自动轮换形状，与图片处理浮层同款 */}
+            <div className="busy-pts" aria-hidden="true">
+              <Particles cycle grain="Coarse" reach={60} force={45} />
             </div>
             <div className="vid-busy-label">
               {busyLabel === '已完成' ? '处理完成'
