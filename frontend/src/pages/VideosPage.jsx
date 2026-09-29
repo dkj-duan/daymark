@@ -643,8 +643,10 @@ export default function VideosPage() {
                   ? '请查看错误提示后重试'
                   : progress > 0 ? `进度 ${progress}%` : '正在调用 FFmpeg，请稍候…'}
             </div>
-            <div className="vid-busy-bar">
-              <span style={{ width: `${Math.max(8, progress)}%` }} />
+            <div className="vid-busy-ticks" aria-hidden="true">
+              {Array.from({ length: 24 }, (_, i) => (
+                <i key={i} className={i < Math.round((progress || 0) / 100 * 24) ? ' on' : ''} />
+              ))}
             </div>
           </div>
         </div>

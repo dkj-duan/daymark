@@ -54,6 +54,20 @@ export default function ToolboxPage({ go }) {
         {TOOLS.map((t) => (
           <button key={t.hash} type="button"
             className={`tb-card tone-${t.tone}`}
+            onMouseMove={(e) => {
+              /* 3D 倾斜跟随指针（Bencho「Tilt card」语言）：角度写进
+                 CSS 变量，样式表统一取用；减少动效偏好下不动 */
+              if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+              const r = e.currentTarget.getBoundingClientRect();
+              const px = (e.clientX - r.left) / r.width - 0.5;
+              const py = (e.clientY - r.top) / r.height - 0.5;
+              e.currentTarget.style.setProperty('--rx', `${(-py * 5).toFixed(2)}deg`);
+              e.currentTarget.style.setProperty('--ry', `${(px * 7).toFixed(2)}deg`);
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.setProperty('--rx', '0deg');
+              e.currentTarget.style.setProperty('--ry', '0deg');
+            }}
             onClick={() => go(`${t.hash}?from=toolbox`)}>
             <span className={`tb-icon ${t.tone}`}>{t.icon}</span>
             <span className="tb-title">{t.title}</span>

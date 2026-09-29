@@ -592,22 +592,20 @@ export default function SettingsPage({
     }
   };
 
-  const doPurge = () => modal.confirm({
-    title: orphans.count ? `清理 ${orphans.count} 个未引用附件？` : '没有需要清理的附件',
-    content: `只删本机磁盘上已无笔记引用的附件文件（约 ${fmtMb(orphans.bytes)}）。`
-      + '云端对象与其他设备不受影响；同一附件若之后从别的设备同步回来，会重新下载。',
-    okText: '清理',
-    cancelText: '取消',
-    okButtonProps: { danger: true },
-    onOk: async () => {
-      setPurging(true);
-      try {
-        const r = await api('POST', '/api/notes/blobs/purge', {});
-        message.success(`已释放 ${fmtMb(r.bytes || 0)}`);
-        loadOrphans();
-      } catch (e) { message.error(e.message); } finally { setPurging(false); }
-    },
-  });
+  /* 滑动确认到位后直接执行（滑块自身就是确认闸）；失败抛出让滑块弹回 */
+  const runPurge = async () => {
+    setPurging(true);
+    try {
+      const r = await api('POST', '/api/notes/blobs/purge', {});
+      message.success(`已释放 ${fmtMb(r.bytes || 0)}`);
+      loadOrphans();
+    } catch (e) {
+      message.error(e.message || '清理失败');
+      throw e;
+    } finally {
+      setPurging(false);
+    }
+  };
 
   const panels = {
     profile: () => (
@@ -698,7 +696,7 @@ export default function SettingsPage({
         set={set}
         orphans={orphans}
         purging={purging}
-        doPurge={doPurge}
+        doPurge={runPurge}
         fmtMb={fmtMb}
       />
     ),

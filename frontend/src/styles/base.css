@@ -246,6 +246,65 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
 }
 .ant-segmented-item-selected .ant-segmented-item-label { color: #fff !important; }
 
+/* ---------- 滑动确认（危险操作的第二道闸） ----------
+   手柄拖到末端触发 onConfirm；danger 红色渐变填充，
+   完成态短暂打勾后复位。样式全走令牌，深浅色自适应。 */
+.slide-confirm {
+  position: relative;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+.slide-confirm.danger { background: var(--red-bg); }
+.slide-confirm.disabled { opacity: .55; }
+
+.slide-confirm .sc-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text2);
+  pointer-events: none;
+}
+
+.slide-confirm .sc-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--red) 18%, transparent);
+  transition: width .08s linear;
+  pointer-events: none;
+}
+
+.slide-confirm.done .sc-fill { background: color-mix(in srgb, var(--green) 22%, transparent); }
+
+.slide-confirm .sc-handle {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  width: 44px;
+  height: 36px;
+  border: none;
+  border-radius: 999px;
+  background: var(--red);
+  color: #fff;
+  font-size: 15px;
+  cursor: grab;
+  display: grid;
+  place-items: center;
+  transition: background var(--dur-fast, .15s);
+}
+.slide-confirm:not(.disabled) .sc-handle:active { cursor: grabbing; }
+.slide-confirm.done .sc-handle { background: var(--green); }
+.slide-confirm:not(.danger) .sc-handle { background: var(--primary); }
+.slide-confirm.done:not(.danger) .sc-handle { background: var(--green); }
+
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .dot.up { background: var(--green); box-shadow: 0 0 0 3px rgba(22, 163, 74, .12); }
 .dot.down { background: var(--red); box-shadow: 0 0 0 3px rgba(229, 72, 77, .12); animation: ring 1.4s infinite; }

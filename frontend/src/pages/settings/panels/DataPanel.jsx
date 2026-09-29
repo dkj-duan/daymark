@@ -2,6 +2,7 @@ import React from 'react';
 import { Button, InputNumber, Space } from 'antd';
 import { DatabaseOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import { Field, PanelHead } from '../fields.jsx';
+import SlideConfirm from '../../../SlideConfirm.jsx';
 
 export default function DataPanel({ dataDir, changeFolder, moving, exporting, downloadExport, retentionDays, set, orphans, purging, doPurge, fmtMb }) {
   return (
@@ -41,14 +42,22 @@ export default function DataPanel({ dataDir, changeFolder, moving, exporting, do
         </Field>
 
         <Field label="本机附件回收" hint="笔记或附件删掉后，本机磁盘上没人引用的图片/视频不会自动消失" wide>
-          <Space wrap>
-            <Button disabled={!orphans.count} loading={purging} onClick={doPurge}>清理未引用附件</Button>
+          <Space wrap size={12}>
+            {/* 磁盘删除不可恢复：滑动确认替代弹窗二次点击 */}
+            <SlideConfirm
+              danger
+              label="滑动清理附件"
+              doneLabel="已清理"
+              disabled={!orphans.count}
+              busy={purging}
+              onConfirm={doPurge}
+            />
             <span className="sf-unit">
               {orphans.count ? `${orphans.count} 个 · ${fmtMb(orphans.bytes)}` : '没有未引用的附件'}
             </span>
           </Space>
           <div className="sf-note">
-            回收只在本机执行，点一次清一次；正在被笔记引用的附件不会被删。
+            回收只在本机执行，滑到底清一次；正在被笔记引用的附件不会被删。
           </div>
         </Field>
       </div>

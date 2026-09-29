@@ -785,13 +785,21 @@ html[data-theme="dark"] .vid-busy-card {
   font-size: 12px;
   color: var(--text3);
 }
-.vid-busy-bar {
+/* 刻度进度（Bencho「Progress ticks」语言）：24 格随 FFmpeg 进度点亮 */
+.vid-busy-ticks {
   margin-top: 16px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--border, #e5e7eb);
-  overflow: hidden;
+  display: flex;
+  gap: 5px;
+  justify-content: center;
 }
+.vid-busy-ticks i {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  transition: background .25s var(--ease, ease);
+}
+.vid-busy-ticks i.on { background: var(--primary); }
 .vid-busy-bar span {
   display: block;
   height: 100%;

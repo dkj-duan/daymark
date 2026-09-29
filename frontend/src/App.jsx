@@ -13,6 +13,7 @@ import { debounce } from './hooks.js';
 import BrandMark from './BrandMark.jsx';
 import CommandPalette from './CommandPalette.jsx';
 import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
+import SyncPill from './SyncPill.jsx';
 import { fmtBytes, rowType, TYPE_GLYPH } from './pages/upload/constants.jsx';
 import Login from './Login.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
@@ -549,6 +550,8 @@ function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, pa
       </div>
 
       <span className="top-date"><CalendarOutlined /> {dateText}</span>
+
+      <SyncPill go={go} />
 
       <div className="top-actions">
         <Dropdown

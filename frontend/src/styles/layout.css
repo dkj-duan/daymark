@@ -159,6 +159,60 @@
   padding: 7px 15px; font-size: 13px; color: var(--text2);
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- 顶栏同步胶囊（动态岛） ----------
+   平时不存在；同步进行中/刚完成时出现在日期旁，点击展开详情。
+   深底胶囊与浅色 top-date 形成对照，脉冲点表示进行中。 */
+.sync-pill {
+  position: relative;
+  margin-left: 12px;
+}
+.sync-pill-main {
+  display: flex; align-items: center; gap: 8px;
+  border: none; cursor: pointer;
+  background: var(--text); color: var(--bg);
+  border-radius: 999px; padding: 7px 14px;
+  font-size: 12.5px; font-weight: 600;
+  box-shadow: var(--shadow-2);
+  animation: syncPillIn .3s var(--ease-out, ease) both;
+}
+html[data-theme="dark"] .sync-pill-main { background: var(--surface-3); color: var(--text); }
+@keyframes syncPillIn {
+  from { opacity: 0; transform: translateY(-8px) scale(.92); }
+  to { opacity: 1; transform: none; }
+}
+.sync-pill-ico { font-size: 13px; }
+.sync-pill-ico.spin { animation: syncSpin 1s linear infinite; }
+@keyframes syncSpin { to { transform: rotate(360deg); } }
+.sync-pill-ico.ok { color: var(--green); }
+.sync-pill-ico.err { color: var(--red); }
+.sync-pill-main.err { background: var(--red-bg); color: var(--red); }
+html[data-theme="dark"] .sync-pill-main.err { background: var(--red-bg); color: var(--red); }
+.sync-pill-text {
+  max-width: 220px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.sync-pop {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 280px;
+  padding: 12px 14px;
+  z-index: 90;
+  animation: syncPillIn .22s var(--ease-out, ease) both;
+}
+.sync-pop-row {
+  display: flex; justify-content: space-between; gap: 10px;
+  font-size: 12.5px; padding: 3px 0;
+}
+.sync-pop-row span { color: var(--text3); flex: none; }
+.sync-pop-row b { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-pop-row.err b { color: var(--red); }
+.sync-pop .ant-btn { margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) {
+  .sync-pill-main, .sync-pop { animation: none; }
+  .sync-pill-ico.spin { animation: none; }
+}
 .top-actions { display: flex; align-items: center; gap: 4px; }
 .top-ico {
   width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;

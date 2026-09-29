@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Empty, Image, Input, Modal, Popconfirm, Tooltip } from 'antd';
 import {
-  ClearOutlined, CopyOutlined, DeleteOutlined, FileOutlined, FileTextOutlined,
+  CopyOutlined, DeleteOutlined, FileOutlined, FileTextOutlined,
   PictureOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SearchOutlined,
   SnippetsOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { PageLoading, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import SlideConfirm from '../SlideConfirm.jsx';
 import { useInfiniteScroll, debounce } from '../hooks.js';
 
 const PAGE_SIZE = 50;
@@ -157,7 +158,7 @@ function ClipCard({ it, onCopy, onPin, onDelete, onRead }) {
 }
 
 export default function ClipboardPage({ initialQ = '' }) {
-  const { message, modal } = AntApp.useApp();
+  const { message } = AntApp.useApp();
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
   const [stats, setStats] = useState({ text: 0, image: 0, files: 0, video: 0 });
@@ -306,24 +307,16 @@ export default function ClipboardPage({ initialQ = '' }) {
     }
   };
 
-  const clearAll = () => {
-    modal.confirm({
-      title: '清空剪贴板历史？',
-      width: 460,
-      content: '将删除全部未置顶的记录（含图片副本），置顶的保留。',
-      okText: '清空',
-      okButtonProps: { danger: true },
-      cancelText: '取消',
-      onOk: async () => {
-        try {
-          const d = await api('POST', '/api/clipboard/clear', { keep_pinned: true });
-          message.success(`已清空 ${d.cleared || 0} 条`);
-          load();
-        } catch (e) {
-          message.error(e.message || '清空失败');
-        }
-      },
-    });
+  /* 滑动确认到位后直接执行（滑块自身就是确认闸）；失败抛出让滑块弹回 */
+  const runClear = async () => {
+    try {
+      const d = await api('POST', '/api/clipboard/clear', { keep_pinned: true });
+      message.success(`已清空 ${d.cleared || 0} 条`);
+      load();
+    } catch (e) {
+      message.error(e.message || '清空失败');
+      throw e;
+    }
   };
 
   if (items === null && loadError) return <PageError onRetry={load} />;
@@ -355,7 +348,9 @@ export default function ClipboardPage({ initialQ = '' }) {
         <div className="clip-head-acts">
           <FreshAt time={freshAt} />
           <Button icon={<ReloadOutlined spin={busy} />} loading={busy} onClick={load}>刷新</Button>
-          <Button type="text" danger icon={<ClearOutlined />} onClick={clearAll}>清空历史</Button>
+          <SlideConfirm danger label="滑动清空历史" doneLabel="已清空" busy={false}
+            style={{ width: 210, flex: 'none' }}
+            onConfirm={runClear} />
         </div>
       </header>
 
