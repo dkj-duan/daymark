@@ -6,8 +6,10 @@
     <link rel="icon" href="/static/favicon.png" />
     <title>日迹 Daymark</title>
     <style>
-      /* 开屏 · 落痕：一条墨线画出今天，走过的日子立起灰柱，线末落下一枚蓝点。
-         纸白底、墨线、印刷字——没有渐变、没有光晕。配色与应用底色一致，交接不闪。 */
+      /* 开屏 · 点阵聚形：720 枚点从画布外聚成形状，鼠标掠过会被推开，
+         按一下炸开并变成下一个形状。点阵色 = 应用主色（点由 Particles
+         组件在画布上绘制，样式在 src/styles/particles.css），字标保留
+         宋体印刷感。配色与应用底色一致，交接不闪。 */
       :root { --page-bg: #ffffff; }
       html[data-theme="dark"] { --page-bg: #0f1115; color-scheme: dark; }
       html, body {
@@ -50,84 +52,23 @@
         transform: translateY(-2vh);
       }
 
-      .trail { width: 100%; }
-      .trail svg { width: 100%; height: auto; display: block; overflow: visible; }
-
-      /* 时间线：从左画到右 */
-      .line {
-        stroke: var(--sp-ink);
-        stroke-width: 1.6;
-        stroke-linecap: round;
-        opacity: .88;
-        stroke-dasharray: 445;
-        stroke-dashoffset: 445;
-        animation: draw .8s cubic-bezier(.6, .05, .3, 1) .05s forwards;
+      /* 粒子舞台：样式本体在 src/styles/particles.css（.ptc），
+         这里只管开屏里的尺寸与位置。canvas 按 stage 宽度缩放。 */
+      .boot-particles {
+        width: 100%;
+        display: grid;
+        place-items: center;
       }
-
-      /* 走过的日子：细柱随线头依次立起 */
-      .bar {
-        stroke: var(--sp-bar);
-        stroke-width: 3;
-        stroke-linecap: round;
-        stroke-dasharray: var(--h);
-        stroke-dashoffset: var(--h);
-        animation: draw .45s cubic-bezier(.16, 1, .3, 1) forwards;
-        animation-delay: var(--d);
-      }
-
-      /* 起点站：线从一枚空心点出发 */
-      .origin {
-        fill: var(--page-bg);
-        stroke: var(--sp-ink2);
-        stroke-width: 1.3;
-        opacity: 0;
-        animation: fadeIn .3s ease .05s forwards;
-      }
-
-      /* 今天：在轨迹终点插一面小旗 */
-      .dot {
-        fill: var(--sp-accent);
-        transform-box: fill-box;
-        transform-origin: center;
-        transform: scale(0);
-        animation: stamp .38s cubic-bezier(.34, 1.56, .64, 1) .82s forwards;
-      }
-      .ring {
-        fill: none;
-        stroke: var(--sp-accent);
-        stroke-width: 1.4;
-        opacity: 0;
-        transform-box: fill-box;
-        transform-origin: center;
-        animation: ripple .8s cubic-bezier(.16, 1, .3, 1) .9s forwards;
-      }
-      .pole {
-        stroke: var(--sp-ink);
-        stroke-width: 1.6;
-        stroke-linecap: round;
-        opacity: .88;
-        stroke-dasharray: 27;
-        stroke-dashoffset: 27;
-        animation: draw .2s cubic-bezier(.6, .05, .3, 1) .84s forwards;
-      }
-      .pennant {
-        fill: var(--sp-accent);
-        stroke: var(--sp-accent);
-        stroke-width: 2;
-        stroke-linejoin: round;
-        transform-box: fill-box;
-        transform-origin: right center;
-        transform: scaleX(0);
-        animation: unfurl .3s cubic-bezier(.34, 1.56, .64, 1) 1s forwards;
-      }
+      .boot-particles canvas { max-width: 100%; height: auto !important; }
 
       /* 今天的日期：每次打开都是新的 */
-      .date {
+      .sp-date {
+        margin: -6px 0 0;
         font: 500 12.5px/1 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
         letter-spacing: .08em;
-        fill: var(--sp-ink2);
+        color: var(--sp-ink2);
         opacity: 0;
-        animation: rise .55s cubic-bezier(.16, 1, .3, 1) 1.14s forwards;
+        animation: rise .55s cubic-bezier(.16, 1, .3, 1) .9s forwards;
       }
 
       /* 字标：宋体的印刷感 */
@@ -150,32 +91,15 @@
         animation: rise .55s cubic-bezier(.16, 1, .3, 1) 1.38s forwards;
       }
 
-      @keyframes draw { to { stroke-dashoffset: 0; } }
-      @keyframes fadeIn { to { opacity: .9; } }
-      @keyframes unfurl { to { transform: scaleX(1); } }
-      @keyframes stamp {
-        0%   { transform: scale(0); }
-        70%  { transform: scale(1.22); }
-        100% { transform: scale(1); }
-      }
-      @keyframes ripple {
-        0%   { opacity: .5; transform: scale(.45); }
-        100% { opacity: 0;  transform: scale(2.1); }
-      }
       @keyframes rise {
         from { opacity: 0; transform: translateY(7px); }
         to   { opacity: 1; transform: translateY(0); }
       }
 
       @media (prefers-reduced-motion: reduce) {
-        #boot-splash .line,
-        #boot-splash .bar,
-        #boot-splash .pole { animation: none !important; stroke-dashoffset: 0; }
-        #boot-splash .origin { animation: none !important; opacity: .9; }
-        #boot-splash .dot { animation: none !important; transform: none; }
-        #boot-splash .pennant { animation: none !important; transform: none; }
-        #boot-splash .ring { animation: none !important; opacity: 0; }
-        #boot-splash .date,
+        /* 粒子的静止由 Particles 组件自己处理（matchMedia）；
+           这里只让文字直接就位 */
+        #boot-splash .sp-date,
         #boot-splash .wm,
         #boot-splash .en { animation: none !important; opacity: 1; transform: none; }
       }
@@ -184,28 +108,8 @@
   <body>
     <div id="boot-splash" aria-hidden="true">
       <div class="stage">
-        <div class="trail">
-          <svg viewBox="0 0 480 112" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <!-- 走过的日子 -->
-            <line class="bar" style="--h:16; --d:.14s" x1="48"  y1="84" x2="48"  y2="68" />
-            <line class="bar" style="--h:26; --d:.22s" x1="98"  y1="84" x2="98"  y2="58" />
-            <line class="bar" style="--h:10; --d:.30s" x1="148" y1="84" x2="148" y2="74" />
-            <line class="bar" style="--h:22; --d:.38s" x1="198" y1="84" x2="198" y2="62" />
-            <line class="bar" style="--h:30; --d:.46s" x1="248" y1="84" x2="248" y2="54" />
-            <line class="bar" style="--h:14; --d:.54s" x1="298" y1="84" x2="298" y2="70" />
-            <line class="bar" style="--h:18; --d:.62s" x1="348" y1="84" x2="348" y2="66" />
-            <!-- 今天的时间线 -->
-            <circle class="origin" cx="8" cy="84" r="2.6" />
-            <path class="line" d="M8 84 H452" />
-            <!-- 今天：落旗 -->
-            <circle class="ring" cx="452" cy="84" r="10" />
-            <circle class="dot"  cx="452" cy="84" r="2.8" />
-            <path class="pole" d="M452 84 V58" />
-            <path class="pennant" d="M452 58 L431 64 L452 70 Z" />
-            <text class="date" id="boot-date" x="444" y="50" text-anchor="end"></text>
-          </svg>
-        </div>
-
+        <div class="boot-particles" id="boot-particles" aria-hidden="true"></div>
+        <div class="sp-date" id="boot-date"></div>
         <h1 class="wm" aria-label="日迹">日迹</h1>
         <div class="en">DAYMARK</div>
       </div>

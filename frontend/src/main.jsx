@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import { ConfigProvider, App as AntApp, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import dayjs from 'dayjs';
@@ -7,6 +8,7 @@ import 'dayjs/locale/zh-cn';
 dayjs.locale('zh-cn');
 import 'antd/dist/reset.css';
 import './styles/index.css';
+import Particles from './Particles.jsx';
 import App from './App.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
 import { antdTheme as brandTheme, applyTheme, getStoredTheme } from './util.js';
@@ -23,24 +25,53 @@ window.addEventListener('unhandledrejection', (e) => showFatal(String(e.reason?.
 
 applyTheme(getStoredTheme());
 
-/* 开屏「落痕」：墨线画完、蓝点落章、字标就位后交还 */
-function dismissBootSplash(delay = 1950) {
-  const el = document.getElementById('boot-splash');
-  if (!el) return;
-  const hide = () => {
-    el.classList.add('is-leave');
-    window.setTimeout(() => { el.remove(); }, 560);
-  };
-  window.setTimeout(hide, delay);
+/* ── 开屏「点阵聚形」 ──────────────────────────────────
+   粒子从画布外聚成圆形，随后两次变形（花→方），期间鼠标掠过
+   会推开点阵、按下会炸开——然后把开屏揭掉交还主界面。
+   退场由 React 接管：到点给 #boot-splash 加 is-leave（CSS 淡出），
+   淡出完摘掉节点并停掉 portal；index.html 里的 6s 兜底仍在。 */
+
+const SPLASH_LEAVE_AT = 2100;   // 揭幕：开屏开始淡出
+const SPLASH_REMOVE_AT = 2700;  // 淡出完成后摘节点、卸载粒子
+
+function SplashParticles() {
+  const [shape, setShape] = useState('Circle');
+  const still = useRef(
+    typeof window !== 'undefined'
+    && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+  ).current;
+
+  useEffect(() => {
+    if (still) return undefined;   // 减少动效：点阵静止成圆，不轮换
+    const t1 = window.setTimeout(() => setShape('Flower'), 950);
+    const t2 = window.setTimeout(() => setShape('Square'), 1600);
+    return () => { window.clearTimeout(t1); window.clearTimeout(t2); };
+  }, [still]);
+
+  return <Particles shape={shape} scatterIn reach={90} force={55} />;
 }
 
 function Root() {
   const [mode, setMode] = useState(() => getStoredTheme());
+  const [splashHost] = useState(() => document.getElementById('boot-particles'));
+  const [splashGone, setSplashGone] = useState(false);
   const toggle = useCallback(() => {
     setMode((prev) => applyTheme(prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
   useEffect(() => { applyTheme(mode); }, [mode]);
+
+  useEffect(() => {
+    const el = document.getElementById('boot-splash');
+    const leave = window.setTimeout(() => {
+      if (el) el.classList.add('is-leave');
+    }, SPLASH_LEAVE_AT);
+    const remove = window.setTimeout(() => {
+      setSplashGone(true);
+      if (el) el.remove();
+    }, SPLASH_REMOVE_AT);
+    return () => { window.clearTimeout(leave); window.clearTimeout(remove); };
+  }, []);
 
   const isDark = mode === 'dark';
   return (
@@ -55,10 +86,9 @@ function Root() {
           <App themeMode={mode} onToggleTheme={toggle} />
         </ErrorBoundary>
       </AntApp>
+      {!splashGone && splashHost && createPortal(<SplashParticles />, splashHost)}
     </ConfigProvider>
   );
 }
 
 createRoot(document.getElementById('root')).render(<Root />);
-dismissBootSplash(1750);
-

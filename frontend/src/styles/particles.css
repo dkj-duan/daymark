@@ -1,0 +1,20 @@
+/* ══ Particles ═════════════════════════════════════════════
+   供 src/Particles.jsx（改自 Bencho 的 Particles，MIT）使用。
+   Bencho 的样式读取两个设计令牌 --fill-on / --ink 但不定义它们——
+   这里映射到日迹自己的墨色体系：点阵色 = 品牌主色（呼应旧开屏
+   「线末落下一枚蓝点」），回退墨色 = 正文色。定义挂在组件根 .ptc
+   上，不外泄成全局令牌。 */
+
+.ptc {
+  --fill-on: var(--primary);
+  --ink: var(--text);
+
+  position: relative;
+  display: grid;
+  place-items: center;}
+
+.ptc-canvas {
+  display: block;
+  color: var(--fill-on, var(--ink));
+  cursor: crosshair;
+  touch-action: none;}

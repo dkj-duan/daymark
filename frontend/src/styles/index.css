@@ -1,6 +1,7 @@
 /* 日迹 · 样式入口：按原 app.css 级联顺序引入各领域文件 */
 
 @import './base.css';
+@import './particles.css';
 @import './layout.css';
 @import './settings.css';
 @import './home.css';
