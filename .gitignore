@@ -4,25 +4,30 @@ __pycache__/
 data/
 .vigil/
 frontend/node_modules/
-data/
 .zcode/
 .mimocode/
 /dist/
 /build/
 
-# 本地工具产物
+# 本地产物 / 工具缓存
 .tmp-splash/
 .playwright-cli/
 .venv-desktop/
 frontend/vite.log
 .zcodeignore
 
-# AI 修补模型（208MB，超 Gitee 单文件限制，不入库；打包前放 models/ 即可）
-# AI 模型权重体积大（超 Gitee 单文件限制），不入库；打包前放 models/*.onnx 即可。
-# 协议/清单必须入库，保证再分发合规。
+# AI 补模型权重体积大（超 Gitee 单文件限制），不入库；打包前放 models/*.onnx 即可
+# 协议/清单必须入库，保证再分发合规
 models/*.onnx
 models/*.onnx.partial
 models/*.SOURCE.txt
 
 # 模型压缩包（>1GB，超 Gitee 限制不入库）
 /models.7z
+
+# 临时脚本 / 一次性重构助手（用完即删，见 AGENTS.md）
+_refactor_*.py
+_debug_*.py
+scratch_*.py
+
+.playwright-cli/

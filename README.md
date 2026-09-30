@@ -9,6 +9,8 @@
 
 后端 **纯 Python 标准库零依赖**，前端 **React 18 + Ant Design 5**，数据 **SQLite 单文件全在本地**，不经过任何第三方。
 
+> **English (brief):** Daymark is a local-first daily/weekly report & personal productivity tool for Windows — work log + notes + todos + Git commit collection + clipboard history + service monitoring. Pure-stdlib Python backend, React UI, SQLite storage on your machine. See sections below; contributions welcome via [CONTRIBUTING.md](CONTRIBUTING.md).
+
 > 代码包名与数据目录仍为 `vigil`（兼容已部署数据）；对外展示名为 **日迹 Daymark**。
 
 ```bash
@@ -29,6 +31,7 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 - [项目结构](#项目结构)
 - [设计说明](#设计说明)
 - [已知边界](#已知边界)
+- [开源与贡献](#开源与贡献)
 
 ## 功能总览
 
@@ -461,6 +464,15 @@ tests/                  # 单元/集成测试（unittest，自带 fixture，跑�
 - 邮箱授权码、LLM API Key 与云同步 AccessKey 明文存本地 SQLite（本工具定位是单机自用，请勿把数据目录提交进仓库；日志侧已做打码）。
 - 云同步走你自己的阿里云 OSS 桶：标准存储约 ¥0.12/GB/月，**外网下行约 ¥0.5/GB 才是大头**——这正是"视频不自动拉、大图手动拉"的原因。
 - Windows 安装包未签名，首次运行会有 SmartScreen 提示（「仍要运行」即可）。
+- **平台**：深度集成 Windows（托盘、全局热键、剪贴板、WebView2）。其它系统可跑 CLI + 浏览器模式，但桌面体验不保证。
+- **可选依赖**：云同步需 `oss2`；图片 AI / 视频工具需 OpenCV、ONNX、FFmpeg 等。缺包时功能降级并提示安装，**全量测试在缺包环境应显示为 skip 而不是 fail**。
+
+## 开源与贡献
+
+- 本项目以 [MIT License](LICENSE) 开源。欢迎 Issue / PR，流程见 [CONTRIBUTING.md](CONTRIBUTING.md)；漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。
+- 架构与「新代码放哪」见 [AGENTS.md](AGENTS.md)。
+- **Fork 说明**：应用内自动更新与上色模型清单默认指向本仓库的 Gitee 地址（`update.json` / `colorize.manifest.json`）。Fork 后请改为自己的发布源，否则会拉到上游安装包。
+- CI：`.github/workflows/ci.yml`（unittest 多版本 + 前端 build）。
 
 ---
 

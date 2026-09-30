@@ -207,11 +207,13 @@ class FileStreamsMixin:
         self.send_header("ETag", f'"{sha}"')
         self.send_header("Cache-Control", "private, max-age=31536000, immutable")
         if (query.get("download") or [""])[0] in ("1", "true"):
-            ascii_name = name.encode("ascii", "ignore").decode() or "file"
+            # 文件名进响应头：去掉 CR/LF 等控制字符，防头注入
+            safe = "".join(ch for ch in name if ch.isprintable() and ch not in '"\\')
+            ascii_name = safe.encode("ascii", "ignore").decode() or "file"
             self.send_header(
                 "Content-Disposition",
                 f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''"
-                f"{quote(name)}")
+                f"{quote(safe)}")
         self.end_headers()
         try:
             with open(full, "rb") as f:
@@ -269,12 +271,36 @@ class FileStreamsMixin:
         ".xml": "text/xml; charset=utf-8",
     }
 
+    def _video_file_allowed(self, full: str) -> bool:
+        """视频流只开放数据目录 / 输出目录 / 系统临时导入目录，防任意读。"""
+        try:
+            base = os.path.dirname(os.path.abspath(self.app.storage.path))
+        except Exception:
+            return False
+        if not base or base == ":memory:":
+            return False
+        base = os.path.abspath(base)
+        full = os.path.abspath(full)
+        if full == base or full.startswith(base + os.sep):
+            return True
+        for extra in (
+            os.path.join(base, "videos"),
+            os.path.join(base, "images"),
+            os.path.join(tempfile.gettempdir(), "vigil-import"),
+        ):
+            extra = os.path.abspath(extra)
+            if full == extra or full.startswith(extra + os.sep):
+                return True
+        return False
+
     def _video_file(self, query: dict):
-        """按本地绝对路径流式返回视频/封面图（Range/206）。"""
+        """按本地绝对路径流式返回视频/封面图（Range/206）。仅限应用数据目录内。"""
         raw = str((query.get("path") or [""])[0] or "").strip().strip('"')
         if not raw:
             return self._send_json(400, {"error": "缺少 path"})
         full = os.path.abspath(os.path.expanduser(raw))
+        if not self._video_file_allowed(full):
+            return self._send_json(403, {"error": "只允许读取应用数据目录内的文件"})
         if not os.path.isfile(full):
             return self._send_json(404, {"error": "文件不存在"})
         ext = os.path.splitext(full)[1].lower()

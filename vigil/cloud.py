@@ -207,14 +207,16 @@ def build_client(cfg: dict) -> OssClient:
     provider = cfg.get("provider") or "oss"
     if provider not in PROVIDERS:
         raise CloudError(f"暂不支持的云服务商：{provider}")
-    if not sdk_available():
-        raise CloudError("云同步依赖 oss2 库：请先 pip install oss2"
-                         "（桌面安装包已内置，无需手动安装）")
+    # 先校验配置再查 SDK：没装 oss2 时也应指出「缺桶名/缺 AK」，
+    # 而不是笼统让先 pip install（配置错误不该被依赖缺失盖住）
     missing = [label for key, label in (
         ("access_key_id", "AccessKeyId"), ("access_key_secret", "AccessKeySecret"),
         ("bucket", "桶名")) if not (cfg.get(key) or "").strip()]
     if missing:
         raise CloudError("云端配置不完整：缺少 " + "、".join(missing))
+    if not sdk_available():
+        raise CloudError("云同步依赖 oss2 库：请先 pip install oss2"
+                         "（桌面安装包已内置，无需手动安装）")
     try:
         return OssClient(cfg)
     except CloudError:

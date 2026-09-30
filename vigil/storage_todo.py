@@ -5,7 +5,7 @@ toggle_todo 对重复任务补写日报条目（_log_todo_report_locked）是纯
 """
 import sqlite3
 
-from .storage_util import next_repeat_due, now_ms
+from .storage_util import advance_repeat, next_repeat_due, now_ms
 
 
 class TodoStorageMixin:
@@ -144,12 +144,15 @@ class TodoStorageMixin:
                 return None
             t = now_ms()
             if row["repeat"] and not row["done"]:
-                # 重复任务：滚动截止 + 提醒，保持未完成并重置提醒标记
+                # 重复任务：滚动截止 + 提醒，保持未完成并重置提醒标记。
+                # 逾期多日时一次只加一档会让「下一次」仍在过去，故滚到未来。
                 base = row["due_at"] or t
-                next_due = next_repeat_due(row["repeat"], base)
+                next_due = advance_repeat(row["repeat"], base, t)
                 next_remind = None
                 if row["remind_at"]:
-                    next_remind = next_repeat_due(row["repeat"], row["remind_at"])
+                    next_remind = advance_repeat(row["repeat"], row["remind_at"], t)
+                    if next_due and next_remind and next_remind > next_due:
+                        next_remind = next_due
                 self._db.execute(
                     "UPDATE todos SET due_at = ?, remind_at = ?, done = 0, reminded = 0, "
                     "completed_at = NULL, updated_at = ? WHERE id = ?",

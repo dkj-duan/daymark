@@ -298,3 +298,204 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
 .hotkey-field:has(.hotkey-capture.recording) .hotkey-hint {
   color: var(--primary);
 }
+
+
+/* 设置页模板/画像预设 chips */
+.set-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.set-preset-chip {
+  border: 1px solid var(--border);
+  background: var(--bg-elevated, #fff);
+  color: var(--text2);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.set-preset-chip:hover {
+  border-color: var(--purple);
+  color: var(--purple);
+}
+.set-preset-chip.on {
+  background: var(--purple-bg);
+  border-color: transparent;
+  color: var(--purple);
+  font-weight: 600;
+}
+.set-preset-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+
+/* ---------- 记录类设置：模板块与节奏 ---------- */
+.set-grid {
+  gap: 10px 18px;
+  padding: 12px 14px 18px;
+}
+.set-grid-stack {
+  grid-template-columns: 1fr;
+  padding-top: 4px;
+}
+.set-field {
+  padding: 10px 10px 8px;
+}
+.set-field-sub {
+  margin-top: 10px;
+}
+.set-readonly {
+  font-size: 12.5px;
+  color: var(--text2);
+  line-height: 1.6;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2, var(--soft));
+  border: 1px dashed var(--border);
+}
+
+/* 模板编辑块：预设 + 等宽编辑区 + 操作行，整块像一张子卡片 */
+.set-block {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--soft-border, var(--border));
+  background: var(--surface-2, transparent);
+}
+.set-block-head { display: flex; flex-direction: column; gap: 3px; }
+.sb-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.sb-hint { font-size: 12px; color: var(--text3); line-height: 1.5; }
+.set-block-area {
+  width: 100%;
+  min-height: 120px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card, #fff);
+  color: var(--text);
+  line-height: 1.55;
+  resize: vertical;
+}
+.set-block-area:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, .12);
+}
+.set-block-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+.set-mini-btn {
+  border: 1px solid var(--border);
+  background: var(--card, #fff);
+  color: var(--text2);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  line-height: 1.5;
+}
+.set-mini-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.set-mini-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 预设 chips 稍紧凑，一行排开 */
+.set-preset-row { gap: 6px; }
+.set-preset-chip { padding: 3px 11px; font-size: 12px; }
+
+/* 硬约束条 */
+.devlog-hard {
+  flex: 1 1 220px;
+  min-width: 200px;
+  font-size: 12px;
+  color: var(--text3);
+  line-height: 1.55;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--soft);
+  border: 1px solid var(--soft-border, var(--border));
+}
+.dh-label {
+  display: inline-block;
+  font-weight: 600;
+  color: var(--text2);
+  margin-right: 6px;
+}
+
+/* GroupHead 与网格衔接更松 */
+.set-group {
+  margin: 4px 14px 0;
+  padding: 16px 0 4px;
+}
+
+
+/* ---------- 紧凑设置行：左标签 + 右控件 ---------- */
+.set-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 16px 16px;
+}
+.set-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 12px 16px;
+  align-items: start;
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--soft-border, transparent);
+}
+.set-row:last-child { border-bottom: none; }
+.sr-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text2);
+  line-height: 32px;
+  text-align: left;
+}
+.sr-main { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.sr-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.sr-control > .ant-input,
+.sr-control > .ant-input-password,
+.sr-control > .ant-input-affix-wrapper,
+.sr-control > .ant-select,
+.sr-control > .ant-input-number {
+  width: 100%;
+}
+.sr-control > .ant-input:not(.ant-input-affix-wrapper),
+.sr-control > .ant-input-affix-wrapper {
+  width: auto;
+  min-width: 200px;
+  max-width: 480px;
+}
+.sr-control > .ant-select { width: auto; min-width: 180px; }
+.sr-control > .ant-input-number { width: auto; min-width: 100px; }
+.sr-hint {
+  font-size: 12px;
+  color: var(--text3);
+  line-height: 1.5;
+}
+
+/* 模板块嵌在 panel 内时左右对齐 */
+.set-panel > .set-grid.set-grid-stack {
+  padding-left: 16px;
+  padding-right: 16px;
+}

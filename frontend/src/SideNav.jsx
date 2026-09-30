@@ -1,0 +1,70 @@
+import React from 'react';
+import { Tooltip } from 'antd';
+import { LeftOutlined, RightOutlined } from '@ant-design/icons';
+import BrandMark from './BrandMark.jsx';
+import { PAGES, MAIN_NAV_KEYS, BOTTOM_NAV_EXTRA } from './routes.js';
+
+export default function SideNav({ route, profile, go, collapsed, onToggle }) {
+  const name = profile?.name || '本地用户';
+  const mainNav = MAIN_NAV_KEYS.map((key) => ({ key, ...PAGES[key] }));
+  const bottomNav = [...BOTTOM_NAV_EXTRA];
+  const item = (it) => {
+    const btn = (
+      <button
+        type="button"
+        key={it.key}
+        className={`nav-item${route.page === it.key ? ' active' : ''}`}
+        onClick={() => go(it.hash)}
+        aria-current={route.page === it.key ? 'page' : undefined}
+      >
+        {it.icon}<span className="nav-label">{it.label}</span>
+      </button>
+    );
+    return collapsed
+      ? <Tooltip key={it.key} title={it.label} placement="right">{btn}</Tooltip>
+      : btn;
+  };
+  return (
+    <aside className={`app-side${collapsed ? ' collapsed' : ''}`}>
+      <button type="button" className="nav-brand" onClick={() => go('#/')}>
+        <BrandMark />
+        <div className="brand-text">
+          <div className="brand-name">日迹</div>
+          <div className="brand-sub">Daymark · 记录每一天</div>
+        </div>
+      </button>
+
+      <div className="nav-group">
+        {mainNav.map(item)}
+      </div>
+
+      <div className="nav-side-bottom">
+        <div className="nav-group">{bottomNav.map(item)}</div>
+        <button type="button" className="side-user" onClick={() => go('#/settings')}>
+          <span className="avatar">
+            {profile?.avatar_url ? (
+              <img src={profile.avatar_url} alt="" />
+            ) : (
+              (name[0] || '本').toUpperCase()
+            )}
+          </span>
+          <div className="u-info">
+            <div className="u-name">{name}</div>
+            <div className="u-sub">本地存储 · 数据保存在本机</div>
+          </div>
+          <RightOutlined className="chev" style={{ fontSize: 11 }} />
+        </button>
+      </div>
+
+      <button
+        type="button"
+        className="side-toggle"
+        onClick={onToggle}
+        title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+        aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+      >
+        {collapsed ? <RightOutlined style={{ fontSize: 10 }} /> : <LeftOutlined style={{ fontSize: 10 }} />}
+      </button>
+    </aside>
+  );
+}

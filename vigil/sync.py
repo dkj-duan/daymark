@@ -304,8 +304,9 @@ def run_push(storage, client, cfg: dict) -> dict:
             }, ensure_ascii=False).encode("utf-8"))
     except Exception as e:      # meta 写失败不影响快照已推上的事实
         log.warning("meta.json 写入失败：%s", e)
-    t = now_ms()
-    storage.set_sync_state("last_push_at", t)
+    # 水位取快照生成时刻：上传期间（T0–T1）被编辑的行 updated_at 可能 < now，
+    # 若盖 now 会被 is_dirty 误判为已同步而漏推到下一轮才带上。
+    storage.set_sync_state("last_push_at", int(snap.get("generated_at") or now_ms()))
     storage.set_sync_state("last_push_count", len(snap["notes"]))
     storage.set_sync_state("last_push_bytes", len(data))
     storage.set_sync_state("last_error", "")
@@ -328,6 +329,7 @@ def run_pull(storage, client, cfg: dict) -> dict:
     keys = [k for k in client.list_keys(root) if k.endswith(".json")]
     others = [k for k in keys if os.path.basename(k)[:-len(".json")] != device]
     applied = conflict_total = att_changed = 0
+    files_merged = 0
     infos_all = []
     for i, key in enumerate(others):
         set_progress(kind="pull", phase="download", percent=int(i * 90 / max(len(others), 1)),
@@ -344,7 +346,7 @@ def run_pull(storage, client, cfg: dict) -> dict:
             storage.apply_remote_attachment(a)
             att_changed += 1
         storage.merge_remote_blobs(snap.get("blobs") or [])
-        files_merged = storage.merge_remote_uploads(snap.get("uploads") or [])
+        files_merged += storage.merge_remote_uploads(snap.get("uploads") or [])
     enqueue_missing_downloads(storage, cfg)
     t = now_ms()
     storage.set_sync_state("last_pull_at", t)

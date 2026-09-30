@@ -59,7 +59,15 @@ const NoteCard = React.memo(function NoteCard({ n, hit, hl, onOpen, onHover, onL
     <article
       id={`focus-note-${n.uid}`}
       className={`note-card${hit ? ' focus-hit' : ''}`}
-      onClick={() => onOpen(n.uid)}
+      onClick={(e) => {
+        // 刚用鼠标划选正文时不跳详情，否则选完一点就“进洞”，复制不了
+        const sel = typeof window !== 'undefined' && window.getSelection
+          ? String(window.getSelection()) : '';
+        if (sel.trim()) return;
+        // 从文字上拖选结束的 click 也忽略（选区仍在）
+        if (e.detail > 1 && sel) return;
+        onOpen(n.uid);
+      }}
       onMouseEnter={() => onHover(n.uid)}
       onMouseLeave={() => onLeave(n.uid)}
     >
@@ -395,24 +403,37 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     flushTimer();
     savingCountRef.current += 1;
     setSaving(true);
-    let ok = false;
-    const run = (async () => {
+    // 同一 uid 的 PUT 串行：定时器 flush 与 blur/「完成」并发时，
+    // 旧稿后到会把新稿盖掉。链式排队，后者覆盖前者。
+    const prev = savingPromisesRef.current.get(uid) || Promise.resolve();
+    const run = prev.then(async () => {
       try {
         const r = await api('PUT', `/api/notes/${uid}`, snapshot);
         noteCacheRef.current?.delete(uid);   // 缓存的详情已过期
         setCurrent((old) => (old && old.uid === uid ? { ...old, ...r.note } : old));
         // 就地把这一篇合并进列表（标题/摘要/字数/附件数都随 r.note 更新），不整表重拉
         setItems((old) => (old ? old.map((n) => (n.uid === uid ? { ...n, ...r.note } : n)) : old));
-        if (curUidRef.current === uid) {
+        // 只有快照仍是当前编辑内容时才清 dirty，避免旧 PUT 成功把未保存状态误清
+        const stillSame = snapRef.current
+          && snapRef.current.uid === snapshot.uid
+          && snapRef.current.body === snapshot.body
+          && snapRef.current.title === snapshot.title;
+        if (curUidRef.current === uid && stillSame) {
           setDirty(false);
           setSavedAt(Date.now());
         }
-        ok = true;
-      } catch (e) { message.error(`保存失败：${e.message}`); }
-    })();
+        return true;
+      } catch (e) {
+        message.error(`保存失败：${e.message}`);
+        return false;
+      }
+    });
     savingPromisesRef.current.set(uid, run);
-    try { await run; } finally {
-      savingPromisesRef.current.delete(uid);
+    let ok = false;
+    try { ok = await run; } finally {
+      if (savingPromisesRef.current.get(uid) === run) {
+        savingPromisesRef.current.delete(uid);
+      }
       savingCountRef.current -= 1;
       setSaving(savingCountRef.current > 0);
     }

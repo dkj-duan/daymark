@@ -9,6 +9,8 @@ from vigil import cloud
 from vigil.cloud import CloudError, build_client
 from vigil.vigil_logging import redact
 
+_HAS_OSS2 = cloud.sdk_available()
+
 
 class BuildClientTest(unittest.TestCase):
     def test_missing_keys_message(self):
@@ -28,6 +30,7 @@ class BuildClientTest(unittest.TestCase):
                           "access_key_secret": "b", "bucket": "bkt"})
         self.assertIn("不支持", str(ctx.exception))
 
+    @unittest.skipUnless(_HAS_OSS2, "需要 oss2")
     def test_endpoint_normalization(self):
         cli = cloud.OssClient({"access_key_id": "a", "access_key_secret": "b",
                                "bucket": "my-bucket-01", "region": "cn-shenzhen"})
@@ -36,6 +39,7 @@ class BuildClientTest(unittest.TestCase):
                                 "bucket": "my-bucket-01", "region": ""})
         self.assertIn("oss-cn-hangzhou", cli2.endpoint)   # 缺省回落
 
+    @unittest.skipUnless(_HAS_OSS2, "需要 oss2")
     def test_invalid_bucket_caught_locally(self):
         """oss2 在本地校验桶名（3-63 位），不联网也能发现手误。"""
         with self.assertRaises(CloudError) as ctx:

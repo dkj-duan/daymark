@@ -1167,10 +1167,15 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
       灵敏度 options.sensitivity，锐化 options.sharpen（无 ESRGAN 时用）。
     - 默认（去水印/物体消除）：首图上取的选区套用到全部图——相同坐标仅对
       同尺寸图有意义，尺寸不同的图明确失败（提示单独处理），不做静默错位修补。"""
+    # 用户输入校验优先于引擎可用性：缺选区应 400，而不是没装 OpenCV 的 503
+    auto_mode = bool((options or {}).get("auto"))
+    if not auto_mode:
+        areas = (options or {}).get("areas")
+        if not isinstance(areas, list) or not areas:
+            raise ImageToolsError(400, "请先在图上框选或涂抹水印区域")
     require_opencv()
     import numpy as np
     from PIL import Image
-    auto_mode = bool((options or {}).get("auto"))
     if auto_mode:
         algo = str((options or {}).get("algo") or "lama").lower()
         if algo not in INPAINT_ALGOS:

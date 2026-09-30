@@ -88,6 +88,19 @@ class Storage(
                 self._db.execute(f"ALTER TABLE report_entries ADD COLUMN {col} {ddl}")
             except sqlite3.OperationalError:
                 pass  # 列已存在
+        # 老库 idx_entry_ref 用 (project_id, ref)：project_id 为 NULL 时互不排斥，
+        # 重复任务条目会重复插入。换成 IFNULL(project_id,0) 后重建。
+        try:
+            row = self._db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_entry_ref'"
+            ).fetchone()
+            if row and row["sql"] and "IFNULL" not in row["sql"]:
+                self._db.execute("DROP INDEX IF EXISTS idx_entry_ref")
+                self._db.execute(
+                    "CREATE UNIQUE INDEX idx_entry_ref"
+                    " ON report_entries (IFNULL(project_id, 0), ref) WHERE ref != ''")
+        except sqlite3.OperationalError:
+            pass
         self._backfill_clipboard_image_kind()
         # 文件库元数据列：老库（这些列进 CREATE 之前建的）补列
         for ddl in ("ALTER TABLE uploads ADD COLUMN desc TEXT NOT NULL DEFAULT ''",

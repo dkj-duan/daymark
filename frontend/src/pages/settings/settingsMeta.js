@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import {
   BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
-  EditOutlined, LockOutlined, MailOutlined, RobotOutlined, SnippetsOutlined,
+  EditOutlined, FileTextOutlined, LockOutlined, MailOutlined, RobotOutlined, SnippetsOutlined,
   ThunderboltOutlined, UserOutlined,
 } from '@ant-design/icons';
 
@@ -31,9 +31,10 @@ const SECTION_GROUPS = [
     { key: 'hotkeys', label: '全局热键', icon: ico(ThunderboltOutlined), desc: '主面板与快捷小窗' },
   ]},
   { label: '记录', items: [
-    { key: 'report', label: '日报 / 周报', icon: ico(EditOutlined), desc: '定时生成与周报模板' },
+    { key: 'daily', label: '日报', icon: ico(EditOutlined), desc: '每天汇总入库（结构固定）' },
+    { key: 'devlog', label: '开发日志', icon: ico(BookOutlined), desc: '草稿骨架与 AI 成文模板' },
+    { key: 'weekly', label: '周报', icon: ico(FileTextOutlined), desc: '周总结模板与定时生成' },
     { key: 'llm', label: 'AI 润色', icon: ico(RobotOutlined), desc: '模型厂商、接口与密钥' },
-    { key: 'devlog', label: '开发日志', icon: ico(BookOutlined), desc: '到点提醒与自动草稿' },
     { key: 'clipboard', label: '剪贴板', icon: ico(SnippetsOutlined), desc: '监听与历史保留' },
   ]},
   { label: '通知', items: [

@@ -55,7 +55,6 @@ class WebviewFeaturePopup:
             self._pending_paste = True
 
     def show(self):
-        import webview as wv
         feat = self._feature
         # 抢前台之前记下"用户刚才在哪个窗口"——关窗粘贴要还回去
         cur_fg = _foreground_hwnd()
@@ -75,6 +74,8 @@ class WebviewFeaturePopup:
                 self._force_topmost(win)
                 self._notify_reshow(win)
                 return
+            # 复用路径不碰 webview；只有真要新建窗口才 import（缺包时也只影响新建）
+            import webview as wv
             windows_registry = self._js_api_factory.feature_windows
             self._force_close = False   # 新建的窗口要重新拦截 X（上一次的销毁标记不能带过来）
             win = wv.create_window(

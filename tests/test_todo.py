@@ -386,3 +386,29 @@ class TodoApiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RepeatAndDedupTest(unittest.TestCase):
+    def setUp(self):
+        self.st = Storage(':memory:')
+
+    def tearDown(self):
+        self.st.close()
+
+    def test_overdue_repeat_rolls_to_future(self):
+        """逾期多日后完成，下一次必须在未来，不能仍逾期。"""
+        due = _ms(days=-3, hours=2)
+        tid = self.st.add_todo('逾期日更', repeat='daily', due_at=due)
+        it = self.st.toggle_todo(tid)
+        self.assertFalse(it['done'])
+        self.assertGreater(it['due_at'], _ms(hours=0), '下一次截止不能仍在过去')
+
+    def test_repeat_entry_ref_dedup_with_null_project(self):
+        """project_id 为空时同一 ref 也不能插两条（SQLite NULL 唯一索引陷阱）。"""
+        day = datetime.datetime.now().strftime('%Y-%m-%d')
+        self.st.add_report_entry(day=day, content='A', source='todo',
+                                 title='重复', ref='todo-1-123')
+        n = self.st.add_report_entry(day=day, content='A', source='todo',
+                                     title='重复', ref='todo-1-123')
+        self.assertIsNone(n, '同 ref 重复插入应被拒绝')
+        self.assertEqual(len(self.st.report_entries(day=day)), 1)

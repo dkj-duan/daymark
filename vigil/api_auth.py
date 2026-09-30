@@ -38,6 +38,11 @@ class AuthApiMixin:
                                      bytes.fromhex(salt), 200_000).hex()
         self.storage.set_setting("ui_password_hash", digest)
         self.storage.set_setting("ui_salt", salt)
+        # 改密后旧 Cookie 必须失效，否则 30 天 TTL 内仍可进入
+        try:
+            self.sessions.clear()
+        except Exception:
+            pass
 
     def verify_password(self, password: str) -> bool:
         digest = self.storage.get_setting("ui_password_hash")

@@ -265,9 +265,9 @@ class LlmPromptTest(unittest.TestCase):
         self.assertTrue(keeps_report_structure(md, text))
 
     def test_weekly_system_forbids_invented_sections(self):
-        """prompt 要明确禁止发明「下周计划」这类模板没有的板块。"""
+        """prompt 要明确禁止发明「下周计划」这类模板没有的板块，并强调周总结。"""
         self.assertIn("下周计划", build_system("weekly", {}))
-        self.assertIn("不要输出", build_system("weekly", {}))
+        self.assertIn("周总结", build_system("weekly", {}))
 
     def test_polish_retries_once_on_structure_fail(self):
         """首稿跑偏 → 带纠错提示重试一次；重试通过则采用。"""

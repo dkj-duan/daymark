@@ -67,8 +67,10 @@ CREATE TABLE IF NOT EXISTS report_entries (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entry_day ON report_entries (day);
+-- ref 去重：SQLite 唯一索引把 NULL 当互不相等，project_id 为空时
+-- 同一 ref 可反复插入。用 IFNULL(...,0) 把空项目收成同一桶。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_entry_ref
-    ON report_entries (project_id, ref) WHERE ref != '';
+    ON report_entries (IFNULL(project_id, 0), ref) WHERE ref != '';
 
 CREATE TABLE IF NOT EXISTS reports (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

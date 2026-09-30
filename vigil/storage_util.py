@@ -131,3 +131,22 @@ def next_repeat_due(repeat: str, base_ms: int) -> int:
     else:
         return base_ms
     return int(dt.timestamp() * 1000)
+
+
+def advance_repeat(repeat: str, base_ms: int, not_before_ms: int) -> int:
+    """把重复规则从 base_ms 一直滚到 **严格晚于** not_before_ms。
+
+    逾期多日的任务若只加一档，完成后的「下一次」仍在过去，表现为永远逾期。
+    不认识的规则原样返回 base_ms。为防死循环，最多滚 400 档（约 1 年日更）。
+    """
+    if not repeat:
+        return base_ms
+    t = base_ms
+    for _ in range(400):
+        nxt = next_repeat_due(repeat, t)
+        if nxt <= t:          # 规则无效或不再前进
+            return nxt if nxt > not_before_ms else base_ms
+        t = nxt
+        if t > not_before_ms:
+            return t
+    return t

@@ -291,7 +291,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
         <div className="dl-actions-r">
           <span className={`dl-status${dirty ? ' dirty' : ''}`}>{status}</span>
           <Segmented size="small" options={MODES} value={mode} onChange={setMode} />
-          <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（与设置里的 LLM 开关同步）' : '未配置模型或密钥，请到设置 → 日报 / 周报填写'}>
+          <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（与设置里的 LLM 开关同步）' : '未配置模型或密钥，请到设置 → AI 润色填写'}>
             <button
               type="button"
               className={`gen-pill${useLlm && llmCfg ? ' on' : ''}`}

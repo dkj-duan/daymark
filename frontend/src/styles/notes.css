@@ -328,3 +328,28 @@
 
 /* 黑夜模式微调：vditor 内部工具栏跟随主题 */
 html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
+
+
+/* 笔记正文/摘要必须可选中复制：WebView2 下 vditor-reset 或全局样式
+   可能继承 user-select:none，这里显式打开。 */
+.note-card,
+.note-card .nc-title,
+.note-card .nc-excerpt,
+.notes-full,
+.nf-title,
+.nf-preview,
+.nf-preview *,
+.ne-editor,
+.ne-vditor .vditor-reset {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+/* 工具栏/按钮/状态条仍禁止误选中 */
+.nf-ops,
+.notes-top,
+.notes-statusbar,
+.nf-tags-row,
+.np-atts {
+  -webkit-user-select: none;
+  user-select: none;
+}

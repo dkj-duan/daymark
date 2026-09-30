@@ -415,6 +415,8 @@ class Scheduler:
                 key = (kind, period, today)
                 if key in self._report_fired:
                     continue
+                # 先打标再干活：generate 可能跑 LLM 数十秒，两轮调度叠在一起会双生成/双发信
+                self._report_fired.add(key)
                 what = "日报" if kind == "daily" else "周报"
                 if self.storage.get_report(kind, period):
                     # 已存在（多半是白天手动生成过）就不再覆盖正文，但到点仍要按设置发信，
@@ -424,10 +426,10 @@ class Scheduler:
                     res = reports.generate(self.storage, kind, period)
                     log.info("已自动生成%s（%s，%s）", what, period,
                              "LLM" if res["source"] == "llm" else "模板")
-                self._report_fired.add(key)
                 if cfg.get("email_enabled") and not self._mail_already_sent(kind, period):
-                    self._send_report_email(kind, period)
+                    # 先记已发再发信：发信中途再来一轮只会跳过，不会双发
                     self._mark_mail_sent(kind, period)
+                    self._send_report_email(kind, period)
         except Exception:
             log.exception("自动生成报告失败")
 
@@ -492,15 +494,19 @@ class Scheduler:
             rt.last_check = t
             rt.latency = result.latency_ms
             rt.message = result.message
+            recovered = False
             if not mon.get("active"):
-                return  # 已暂停：只记心跳，不动状态机
-            if result.ok:
+                # 已暂停：心跳照记（见下），不动状态机
+                pass
+            elif result.ok:
                 rt.fails = 0
                 rt.state = result.status  # up / degraded
-                recovered = prev == "down"
+                # prev 可能是 paused→pending 过来的 pending，不能只认 down：
+                # 故障中暂停再恢复时，要能关掉仍未闭合的事故
+                recovered = prev == "down" or bool(
+                    self.storage.open_incident_map().get(mid))
             else:
                 rt.fails += 1
-                recovered = False
                 if rt.fails >= _retries_of(mon) and prev != "down":
                     rt.state = "down"
                 # 未达重试次数：保持原状态（防抖）
@@ -517,7 +523,7 @@ class Scheduler:
         if rt.state == "down" and prev != "down":
             self.storage.open_incident(mid, t, result.message[:500])
             self._notify(mon, "down", result.message, None)
-        elif result.ok and prev == "down":
+        elif result.ok and recovered:
             duration = self.storage.close_incidents(mid, t)
             self._notify(mon, "up", result.message, duration)
 

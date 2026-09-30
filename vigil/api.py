@@ -24,6 +24,7 @@ from .api_clipboard import ClipboardApiMixin
 from .api_compare import CompareApiMixin
 from .api_devlog import DevlogApiMixin
 from .api_home import HomeApiMixin
+from .api_images import ImagesApiMixin
 from .api_monitor import MonitorApiMixin
 from .api_notes import NotesApiMixin
 from .api_report import ReportApiMixin
@@ -46,6 +47,7 @@ __all__ = [
 
 class Api(
     MonitorApiMixin,
+    ImagesApiMixin,
     SettingsApiMixin,
     ReportApiMixin,
     DevlogApiMixin,

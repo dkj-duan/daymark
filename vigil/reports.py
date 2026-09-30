@@ -58,7 +58,7 @@ def sync_project(storage, project: dict) -> tuple:
     since_ms = int(project.get("last_sync") or 0)
 
     # %x1e/%x1f：控制符；第 4 段作者名，第 5 段作者邮箱
-    fmt = "%x1e%H%x1f%aI%x1f%s%x1f%an%x1f%ae"
+    fmt = "%x1e%H%x1f%cI%x1f%s%x1f%an%x1f%ae"  # cI=提交时间，与 --since 同口径
     cmd = ["git", "-C", path, "log", "--all", f"--pretty=format:{fmt}"]
     # 项目级作者过滤：多人各自 --author（git 语义为 OR）。
     # --author 是大小写敏感正则：先 re.escape 成字面量，再 --regexp-ignore-case，
@@ -69,8 +69,11 @@ def sync_project(storage, project: dict) -> tuple:
         cmd.append("--regexp-ignore-case")
         for af_val in author_filters:
             cmd.append(f"--author={re.escape(af_val)}")
-    if since_ms > 0:  # 增量：只取上次同步之后的提交（去重靠 ref 唯一索引）
+    if since_ms > 0:
+        # 增量窗口往前留 1 天：水位是「上次同步时刻」，后 fetch 到的旧分支
+        # 提交时间可能更早；靠 ref 唯一索引去重，宁可多扫一天。
         since = datetime.datetime.fromtimestamp(since_ms / 1000).date()
+        since = since - datetime.timedelta(days=1)
         cmd.append(f"--since={day_str(since)} 00:00")
     try:
         proc = subprocess.run(
@@ -123,7 +126,8 @@ def sync_project(storage, project: dict) -> tuple:
         if storage.add_report_entry(day=day, content=subject[:200], source="git",
                                     project_id=project["id"],
                                     title=project["name"][:100], tags="开发",
-                                    detail=f"{dt.astimezone().strftime('%H:%M')} · {ref[:8]}",
+                                    # 正文不展示 commit 短哈希；ref 仍存全量 hash 做去重
+                                    detail=dt.astimezone().strftime("%H:%M"),
                                     ref=ref, author=author[:120],
                                     committed_at=ts) is not None:
             added += 1
@@ -184,11 +188,24 @@ def sync_all(storage) -> list:
 
 # ---------- 报告构建 ----------
 
+# 条目 detail 历史格式为 "HH:MM · 短哈希"；报告/日志正文不要展示 commit 短哈希
+_COMMIT_HASH_RE = re.compile(r"\s*[·•]?\s*\b[0-9a-f]{7,40}\b\s*$", re.I)
+
+
+def display_detail(detail: str) -> str:
+    """报告正文用的 detail：去掉尾部 commit 短哈希，只留时间等可读信息。"""
+    s = (detail or "").strip()
+    if not s:
+        return ""
+    return _COMMIT_HASH_RE.sub("", s).strip()
+
+
 def _entry_line(e: dict) -> str:
     name = e.get("project_name")
     prefix = f"**{name}**：" if name else ""
-    detail = f" `{e['detail']}`" if e.get("detail") else ""
-    return f"- {prefix}{e['content']}{detail}"
+    detail = display_detail(e.get("detail") or "")
+    detail_s = f" `{detail}`" if detail else ""
+    return f"- {prefix}{e['content']}{detail_s}"
 
 
 def _monitor_section(storage, start_day: str, end_day: str) -> str:
@@ -232,7 +249,12 @@ def _monitor_section(storage, start_day: str, end_day: str) -> str:
 
 
 def _completed_todos_section(storage, start_day: str, end_day: str = None) -> str:
-    """区间内完成的待办，写入日报/周报。"""
+    """区间内完成的待办，写入日报/周报。
+
+    两类来源合并去重：
+    - todos 表 done=1（普通完成）
+    - report_entries source=todo（重复任务滚动写入，completed_at 为空进不了上一类）
+    """
     import datetime as _dt
     end_day = end_day or start_day
     s = _dt.datetime.strptime(start_day, "%Y-%m-%d")
@@ -240,10 +262,28 @@ def _completed_todos_section(storage, start_day: str, end_day: str = None) -> st
     start_ms = int(s.timestamp() * 1000)
     end_ms = int(e.timestamp() * 1000)
     todos = storage.completed_todos_between(start_ms, end_ms)
-    if not todos:
+    # 重复任务滚动条目：标题/备注在 report_entries，按标题+备注去重
+    extra = []
+    for e in storage.report_entries(start_day=start_day, end_day=end_day, source="todo"):
+        extra.append({
+            "title": e.get("title") or e.get("content") or "",
+            "notes": (e.get("detail") or "").strip() or (
+                (e.get("content") or "").strip()
+                if (e.get("content") or "").strip() != (e.get("title") or "") else ""),
+            "tags": e.get("tags") or "",
+        })
+    seen = set()
+    merged = []
+    for t in list(todos) + extra:
+        key = ((t.get("title") or "").strip(), (t.get("notes") or "").strip())
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(t)
+    if not merged:
         return ""
     lines = ["## 完成待办"]
-    for t in todos:
+    for t in merged:
         tags = f" `#{t['tags']}`" if t.get("tags") else ""
         lines.append(f"- {t['title']}{tags}")
         notes = str(t.get("notes") or "").strip()
@@ -255,7 +295,7 @@ def _completed_todos_section(storage, start_day: str, end_day: str = None) -> st
             for ln in notes.splitlines():
                 lines.append(f"  {ln}".rstrip())
     lines.append("")
-    lines.append(f"> 共完成 {len(todos)} 项待办")
+    lines.append(f"> 共完成 {len(merged)} 项待办")
     return "\n".join(lines) + "\n"
 
 
@@ -323,9 +363,53 @@ def build_daily(storage, day: str) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+def _weekly_work_md(entries: list) -> str:
+    """一周工作正文：按项目/主题归纳，**不要**按天罗列流水账。
+
+    手动记录归「工作记录」，git 提交按项目分组；同项目多条保留要点行，
+    供 LLM 再合并，也保证无模型时仍是「周总结」而不是「七篇日记」。
+    """
+    from collections import OrderedDict
+    groups: "OrderedDict[str, list]" = OrderedDict()
+    for e in entries:
+        if e.get("source") == "todo":
+            continue
+        name = (e.get("project_name") or "").strip()
+        if e.get("source") == "git" and name:
+            key = name
+        else:
+            key = "工作记录"
+        groups.setdefault(key, []).append(e)
+    if not groups:
+        return "本周暂无工作记录。"
+    parts = []
+    for name, items in groups.items():
+        parts.append(f"**{name}**")
+        # 同主题提交按内容去重（同一句话别重复三遍）
+        seen = set()
+        for e in items:
+            line = _entry_line(e)
+            # 分组标题已是项目名，行内不再重复「**项目**：」
+            prefix = f"**{name}**："
+            if line.startswith("- " + prefix):
+                line = "- " + line[len("- " + prefix):]
+            key = line
+            if key in seen:
+                continue
+            seen.add(key)
+            parts.append(line if line.startswith("- ") else f"- {line}")
+        parts.append("")
+    return "\n".join(parts).strip()
+
+
 def build_weekly(storage, start: datetime.date, template: str = None) -> str:
-    """start 为周一。支持模板占位符：{{range}} {{overview}} {{days}} {{monitor}}。
-    template 为空时回落到设置里保存的 weekly_template，再回落到内置模板。"""
+    """start 为周一。周报 = **一周的总结**（按项目归纳），不是每天的日记。
+
+    占位符：{{range}} 周期 · {{overview}} 概览 · {{work}} 本周工作（按项目）·
+    {{todos}} 完成待办 · {{monitor}} 监控概况。
+    兼容旧模板：{{days}} 等价 {{work}}+{{todos}}。
+    template 为空时回落到设置里保存的 weekly_template，再回落到内置模板。
+    """
     end = start + datetime.timedelta(days=6)
     s_day, e_day = day_str(start), day_str(end)
     entries = storage.report_entries(start_day=s_day, end_day=e_day)
@@ -338,33 +422,18 @@ def build_weekly(storage, start: datetime.date, template: str = None) -> str:
         int(datetime.datetime.strptime(s_day, "%Y-%m-%d").timestamp() * 1000),
         int((datetime.datetime.strptime(e_day, "%Y-%m-%d") +
              datetime.timedelta(days=1)).timestamp() * 1000))
+    # 概览计数与 {{todos}} 正文同口径：普通完成 + 重复滚动条目（去重后）
+    todo_sec_preview = _completed_todos_section(storage, s_day, e_day)
+    n_todo_done = sum(
+        1 for line in todo_sec_preview.splitlines()
+        if line.startswith("- ") and not line.startswith("  "))
     overview = (f"{n_manual} 条工作记录 · {n_git} 个提交 · 覆盖 {len(proj_ids)} 个项目"
-                + (f" · 完成 {len(todos) + n_todo_e} 项待办" if (todos or n_todo_e) else ""))
+                + (f" · 完成 {n_todo_done} 项待办" if n_todo_done else ""))
 
-    day_lines = []
-    if entries:
-        by_day = {}
-        for e in entries:
-            # 待办自动条目不进逐日「工作记录」列表，只进完成待办段
-            if e["source"] == "todo":
-                continue
-            by_day.setdefault(e["day"], []).append(e)
-        for i in range(7):
-            d = start + datetime.timedelta(days=i)
-            d_s = day_str(d)
-            items = by_day.get(d_s)
-            if not items:
-                continue
-            weekday = "一二三四五六日"[d.weekday()]
-            day_lines.append(f"## {d_s} 周{weekday}")
-            day_lines += [_entry_line(e) for e in items]
-            day_lines.append("")
-    else:
-        day_lines.append("本周暂无记录。")
-    days_md = "\n".join(day_lines).strip()
-    todo_sec = _completed_todos_section(storage, s_day, e_day)
-    if todo_sec:
-        days_md = (days_md + "\n\n" + todo_sec.strip()).strip()
+    work_md = _weekly_work_md(entries)
+    todo_body = todo_sec_preview.strip()
+    # 兼容旧 {{days}}：工作 + 待办拼在一起
+    days_md = (work_md + ("\n\n" + todo_body if todo_body else "")).strip()
     mon = _monitor_section(storage, s_day, e_day)
 
     tpl = (template or "").strip() or str(
@@ -373,11 +442,15 @@ def build_weekly(storage, start: datetime.date, template: str = None) -> str:
     out = (tpl
            .replace("{{range}}", f"{s_day} ~ {e_day}")
            .replace("{{overview}}", overview)
+           .replace("{{work}}", work_md)
+           .replace("{{todos}}", todo_body)
            .replace("{{days}}", days_md)
            .replace("{{monitor}}", (mon or "").strip()))
-    # 模板里没写占位符的章节自动补在末尾，避免丢数据
-    if "{{days}}" not in tpl:
-        out += "\n\n" + days_md
+    # 模板里没写工作/明细占位符的自动补在末尾，避免丢数据
+    if not any(p in tpl for p in ("{{work}}", "{{days}}")):
+        out += "\n\n" + work_md
+    if "{{todos}}" not in tpl and "{{days}}" not in tpl and todo_body:
+        out += "\n\n" + todo_body
     if "{{monitor}}" not in tpl and mon:
         out += "\n\n" + mon.strip()
     return out.strip() + "\n"
@@ -387,8 +460,13 @@ DEFAULT_WEEKLY_TEMPLATE = """# 工作周报 · {{range}}
 
 **概览**：{{overview}}
 
-{{days}}
+## 本周工作
+{{work}}
 
+## 完成待办
+{{todos}}
+
+## 运行与风险
 {{monitor}}"""
 
 
@@ -427,19 +505,47 @@ HARD_RULE = (
 # 日报固定走模板，不进 LLM。
 _SYSTEM_BASE = {
     "weekly": (
-        "你是工作汇报助手。把给定的周报草稿改写成结构清晰、便于向上汇报的中文周报。"
-        "保持模板章节骨架与全部事实；同一天的零散条目可合并归纳，但不得新增事实。"
-        "不要输出模板与素材里没有的板块（例如「下周计划」「本周目标」），"
-        "素材没写的部分不要发明小节，宁可不写。"
-        "只输出完整 Markdown 正文，不要解释过程。"
+        "你是工作汇报助手。把给定的**一周素材**改写成面向汇报的中文**周总结**"
+        "（不是按天流水账的日记）。\n"
+        "写作方式：\n"
+        "1. 以「这一周做成了什么」为主线，按项目或主题归纳，同一件事的多条提交/记录合并成要点；\n"
+        "2. 禁止输出「周一/周二」或「M月D日」作为正文主结构，也禁止「已完成/进行中」"
+        "「下周计划」「本周目标」等模板未要求的小节；\n"
+        "3. 保持输入模板的章节骨架与全部事实，不得新增事实、不得编造进度或结论；\n"
+        "4. 只输出完整 Markdown 正文，不要解释过程。"
     ),
     "refine": (
         "你是日迹 Daymark 的工作汇报助手。根据用户指令改写给定的报告正文。"
         "只输出改写后的完整 Markdown 报告，不要解释过程、不要前后缀说明。"
         "保留真实事实，不要编造未出现的工作；除非指令明确要求，否则保持章节结构。"
+        "不要自行增加「已完成 / 进行中」等状态分组小节；周报应是周维度总结，而非按天罗列。"
     ),
     "test": "你是连接测试助手。只回复两个字：成功",
 }
+
+# few-shot 参考样例（用户可在设置里改）：教模型「周总结」长什么样，而不是日记。
+DEFAULT_WEEKLY_EXAMPLE = """# 工作周报 · 2026-01-05 ~ 2026-01-11
+
+**概览**：12 个提交 · 覆盖 3 个项目 · 完成 3 项待办
+
+## 本周工作
+**日迹桌面端**
+- 完成文件库 2.0：双视图、全局上传进度、跨设备同步与分享签名链接
+- 主包体积通过路由级代码分割从 919KB 降到 205KB
+- 修复打包依赖与提醒弹窗焦点问题，桌面版 AI 模型可用
+
+**灵藤元境**
+- 审核链路加固：溯源、缩略图、机审配置与 Docker 卷持久化
+
+**数字花艺**
+- 调整 OSS 下载链接策略：匿名可访问 / 凭证访问需登录
+
+## 完成待办
+- 灵藤元境二期：开发审核功能
+
+## 运行与风险
+期间无故障事件，核心站点近 24h 在线率 100%。
+"""
 
 
 def _clamp_cfg_num(value, lo, hi, default):
@@ -496,7 +602,10 @@ def strip_code_fence(text: str) -> str:
 
 
 def keeps_report_structure(template: str, result: str) -> bool:
-    """润色结果必须保住模板骨架：H1 + 足够多的 ## 章节，且不能短得离谱。"""
+    """润色结果必须保住模板骨架：H1 + 足够多的 ## 章节，且不能短得离谱。
+
+    同时拒绝「自创状态小节」：模板没有的 ##（如 已完成 / 进行中 / 下周计划）
+    出现且原章节标题大量丢失时，视为跑偏。"""
     if not result or not result.strip():
         return False
     t = (template or "").strip()
@@ -516,6 +625,7 @@ def keeps_report_structure(template: str, result: str) -> bool:
             if not head.startswith("#"):
                 return False
     t_secs = re.findall(r"^##\s+(.+)$", t, re.M)
+    r_secs = re.findall(r"^##\s+(.+)$", r, re.M)
     if t_secs:
         # 必须仍是行首标题（##~######）：粘在上一行行尾的「假标题」不算保留
         r_heads = [m.group(1) for m in re.finditer(r"^#{2,6}\s+(.+)$", r, re.M)]
@@ -524,6 +634,19 @@ def keeps_report_structure(template: str, result: str) -> bool:
         need = max(1, int(len(t_secs) * 0.7))
         if kept < need:
             return False
+        # 禁止自创状态分组小节：模板 ## 都不在结果里，却冒出新的 ##
+        if r_secs and kept < len(t_secs):
+            invented = [s for s in r_secs if s.strip() and not any(
+                s.strip() in th or th.strip() in s for th in t_secs if th.strip())]
+            # 允许改写标题措辞；但「模板标题几乎全丢 + 大量新小节」判跑偏
+            if len(invented) >= max(2, len(r_secs) - kept) and kept < len(t_secs) * 0.5:
+                return False
+        # 周报禁止变回「按天日记」：结果冒出日期小节而模板没有
+        t_has_dates = any(re.search(r"\d{4}-\d{2}-\d{2}", s) for s in t_secs)
+        if not t_has_dates:
+            day_secs = [s for s in r_secs if re.search(r"\d{1,2}月\d{1,2}日|周[一二三四五六日]", s)]
+            if len(day_secs) >= 3:
+                return False
     if len(r) < max(40, int(len(t) * 0.25)):
         return False
     return True
@@ -578,8 +701,12 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
 
 
 def _few_shot_block(cfg: dict) -> str:
-    """设置里的参考样例 → user 消息前缀（few-shot 比空描述有效得多）。"""
+    """设置里的参考样例 → user 消息前缀（few-shot 比空描述有效得多）。
+
+    未自定义时回落 DEFAULT_WEEKLY_EXAMPLE，让模型默认学会「周总结」而非日记。"""
     ex = str((cfg or {}).get("examples") or "").strip()[:8000]
+    if not ex:
+        ex = DEFAULT_WEEKLY_EXAMPLE.strip()
     if not ex:
         return ""
     return f"【参考范例（只学结构与语气，禁止照抄事实）】\n{ex}\n\n"

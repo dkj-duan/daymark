@@ -12,7 +12,8 @@ import {
 import ProfilePanel from './settings/panels/ProfilePanel.jsx';
 import AppearancePanel from './settings/panels/AppearancePanel.jsx';
 import HotkeysPanel from './settings/panels/HotkeysPanel.jsx';
-import ReportPanel from './settings/panels/ReportPanel.jsx';
+import DailyPanel from './settings/panels/DailyPanel.jsx';
+import WeeklyPanel from './settings/panels/WeeklyPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
 import DevlogPanel from './settings/panels/DevlogPanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
@@ -30,7 +31,9 @@ export default function SettingsPage({
   const [baseline, setBaseline] = useState(null);
   const [section, setSection] = useState(() => {
     const keys = new Set(SECTIONS.map((x) => x.key));
-    return keys.has(initialSection) ? initialSection : 'profile';
+    // 旧深链 #/settings?section=report → 日报
+    const raw = initialSection === 'report' ? 'daily' : initialSection;
+    return keys.has(raw) ? raw : 'profile';
   });
 
   /* 深链/切分类后把当前项滚进导航可视区（分组变多后可能折叠在下面） */
@@ -465,7 +468,9 @@ export default function SettingsPage({
           enabled: devlog.enabled !== false,
           time: devlog.time || '18:00:00',
           auto_generate: !!devlog.auto_generate,
+          draft_template: devlog.draft_template || '',
           prompt: devlog.prompt || '',
+          examples: devlog.examples || '',
         },
         sync: buildSyncPayload(),
         report: {
@@ -638,13 +643,11 @@ export default function SettingsPage({
         applyHotkeyChange={applyHotkeyChange}
       />
     ),
-    report: () => (
-      <ReportPanel
-        report={report}
-        setReport={setReport}
-        tpl={tpl}
-        setTpl={setTpl}
-      />
+    daily: () => (
+      <DailyPanel report={report} setReport={setReport} />
+    ),
+    weekly: () => (
+      <WeeklyPanel report={report} setReport={setReport} tpl={tpl} setTpl={setTpl} />
     ),
     llm: () => (
       <LlmPanel
