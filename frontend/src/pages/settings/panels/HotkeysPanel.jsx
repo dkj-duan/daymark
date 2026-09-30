@@ -50,6 +50,16 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, hotkeySavi
               onCombo={(v) => applyHotkeyChange('clipboard', { hotkey: v })}
             />
             <HotkeyRow
+              label="自由截图"
+              hint="全屏框选截图，可钉到桌面或识别文字（默认 Ctrl+Shift+S）"
+              enabled={appCfg.snip_hotkey_enabled !== false}
+              combo={appCfg.snip_hotkey || 'ctrl+shift+s'}
+              defaultCombo="ctrl+shift+s"
+              busy={hotkeySaving}
+              onEnabled={(v) => applyHotkeyChange('app', { snip_hotkey_enabled: v })}
+              onCombo={(v) => applyHotkeyChange('app', { snip_hotkey: v })}
+            />
+            <HotkeyRow
               label="今日待办"
               hint="呼出待办小窗，快速记录与勾选"
               enabled={todoCfg.hotkey_enabled}

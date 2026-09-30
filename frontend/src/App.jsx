@@ -31,6 +31,7 @@ const AboutPage = lazy(() => import('./pages/AboutPage.jsx'));
 const ComparePage = lazy(() => import('./pages/ComparePage.jsx'));
 const ToolboxPage = lazy(() => import('./pages/ToolboxPage.jsx'));
 const UploadPage = lazy(() => import('./pages/UploadPage.jsx'));
+const ScreenshotPage = lazy(() => import('./pages/ScreenshotPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
   const [authed, setAuthed] = useState(false);
@@ -211,6 +212,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'compare' && <ComparePage />}
             {page === 'toolbox' && <ToolboxPage go={go} />}
             {page === 'upload' && <UploadPage go={go} focus={route.focus} />}
+            {page === 'screenshot' && <ScreenshotPage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

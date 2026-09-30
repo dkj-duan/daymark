@@ -180,6 +180,15 @@ class SettingsApiMixin:
                 if not valid_combo(combo):
                     raise ApiError(400, f"无效热键：{combo}")
                 new["hotkey"] = combo
+        if "snip_hotkey_enabled" in a_in:
+            new["snip_hotkey_enabled"] = bool(a_in["snip_hotkey_enabled"])
+        if "snip_hotkey" in a_in:
+            from .hotkey import valid_combo
+            combo = str(a_in["snip_hotkey"] or "").strip().lower()
+            if combo:
+                if not valid_combo(combo):
+                    raise ApiError(400, f"无效热键：{combo}")
+                new["snip_hotkey"] = combo
         if "palette_hotkey_enabled" in a_in:
             new["palette_hotkey_enabled"] = bool(a_in["palette_hotkey_enabled"])
         if "palette_hotkey" in a_in:

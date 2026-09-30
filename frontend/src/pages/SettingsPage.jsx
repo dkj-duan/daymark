@@ -57,6 +57,8 @@ export default function SettingsPage({
     hotkey: 'ctrl+alt+h',
     palette_hotkey_enabled: true,
     palette_hotkey: 'ctrl+k',
+    snip_hotkey_enabled: true,
+    snip_hotkey: 'ctrl+shift+s',
   });
   const [avatarUrl, setAvatarUrl] = useState('');
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -88,6 +90,8 @@ export default function SettingsPage({
         hotkey: d.app?.hotkey || 'ctrl+alt+h',
         palette_hotkey_enabled: d.app?.palette_hotkey_enabled !== false,
         palette_hotkey: d.app?.palette_hotkey || 'ctrl+k',
+        snip_hotkey_enabled: d.app?.snip_hotkey_enabled !== false,
+        snip_hotkey: d.app?.snip_hotkey || 'ctrl+shift+s',
       });
       setTpl(d.report?.weekly_template || '');
       setBaseline({
@@ -255,6 +259,8 @@ export default function SettingsPage({
         hotkey: next.hotkey || 'ctrl+alt+h',
         palette_hotkey_enabled: next.palette_hotkey_enabled !== false,
         palette_hotkey: next.palette_hotkey || 'ctrl+k',
+        snip_hotkey_enabled: next.snip_hotkey_enabled !== false,
+        snip_hotkey: next.snip_hotkey || 'ctrl+shift+s',
       };
     } else if (kind === 'report') {
       const base = s.report || {};
@@ -293,6 +299,8 @@ export default function SettingsPage({
           hotkey: d.app?.hotkey || 'ctrl+alt+h',
           palette_hotkey_enabled: d.app?.palette_hotkey_enabled !== false,
           palette_hotkey: d.app?.palette_hotkey || 'ctrl+k',
+          snip_hotkey_enabled: d.app?.snip_hotkey_enabled !== false,
+          snip_hotkey: d.app?.snip_hotkey || 'ctrl+shift+s',
         });
         setS((old) => ({
           ...old,
@@ -512,6 +520,8 @@ export default function SettingsPage({
         hotkey: d.app?.hotkey || 'ctrl+alt+h',
         palette_hotkey_enabled: d.app?.palette_hotkey_enabled !== false,
         palette_hotkey: d.app?.palette_hotkey || 'ctrl+k',
+        snip_hotkey_enabled: d.app?.snip_hotkey_enabled !== false,
+        snip_hotkey: d.app?.snip_hotkey || 'ctrl+shift+s',
       });
       setTpl(d.report?.weekly_template || '');
       setBaseline({

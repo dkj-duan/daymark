@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
-  CloudUploadOutlined,
+  CloudUploadOutlined, CameraOutlined,
 } from '@ant-design/icons';
 import '../styles/toolbox.css';
 
@@ -33,6 +33,13 @@ const TOOLS = [
     tone: 'amber',
     title: '端口监听',
     desc: '本机 TCP LISTEN 一键扫描，找到占用端口的进程并结束它',
+  },
+  {
+    hash: '#/screenshot',
+    icon: <CameraOutlined />,
+    tone: 'rose',
+    title: '截图 OCR',
+    desc: '截屏或选图识别文字，一键复制；截图可钉到桌面置顶',
   },
   {
     hash: '#/upload',

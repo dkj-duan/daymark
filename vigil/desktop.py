@@ -19,6 +19,7 @@ import sys
 import threading
 
 from .desktop_feature_windows import MainPanelPopup, PalettePopup, WebviewFeaturePopup
+from .ocr_tools import SnipTool
 from .desktop_jsapi import _file_dialog_kind, _make_js_api_class
 from .desktop_runtime import (
     SingleInstance,
@@ -161,6 +162,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     # 功能热键：主面板呼出 + 三个小窗；popup 先于 start 注入
     hotkey_listeners = []
     feature_popups = {}
+    used_combos = set()
     win_holder = {"win": None}
     for feature in FEATURES:
         if os.name != "nt":
@@ -168,6 +170,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 continue
         if feature.key == "palette":
             popup = PalettePopup(win_holder, _force_topmost, url=url)
+        elif feature.key == "snip":
+            popup = SnipTool()
         elif feature.is_main_panel:
             popup = MainPanelPopup(win_holder, _force_topmost, url=url)
         elif use_webview_gui:
@@ -178,6 +182,18 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             continue
         feature_popups[feature.key] = popup
         listener = HotkeyListener(storage, popup=popup, feature=feature)
+        # 热键冲突时不重复注册：后注册的会抢系统热键，先到先得并告警
+        try:
+            enabled, combo = feature.config_fn(storage)
+        except Exception:
+            enabled, combo = True, feature.default_hotkey
+        if enabled and combo:
+            key = (combo or "").strip().lower()
+            if key in used_combos:
+                log.warning("热键冲突：%s 与已有功能都用 %s，跳过注册 %s",
+                            feature.label, key, feature.key)
+                continue
+            used_combos.add(key)
         listener.start()
         hotkey_listeners.append(listener)
         log.info("功能热键已准备：%s → %s（默认 %s）",

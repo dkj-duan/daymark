@@ -23,6 +23,8 @@ DEFAULTS: dict[str, Any] = {
         "hotkey": "ctrl+alt+h",
         "palette_hotkey_enabled": True,
         "palette_hotkey": "ctrl+k",
+        "snip_hotkey_enabled": True,
+        "snip_hotkey": "ctrl+shift+s",
     },
     "clipboard": {
         "enabled": True,
@@ -133,6 +135,8 @@ def app_view(stored: dict | None) -> dict:
         "hotkey": str(raw.get("hotkey") or "ctrl+alt+h"),
         "palette_hotkey_enabled": bool(raw.get("palette_hotkey_enabled", True)),
         "palette_hotkey": str(raw.get("palette_hotkey") or "ctrl+k"),
+        "snip_hotkey_enabled": bool(raw.get("snip_hotkey_enabled", True)),
+        "snip_hotkey": str(raw.get("snip_hotkey") or "ctrl+shift+s"),
     }
 
 

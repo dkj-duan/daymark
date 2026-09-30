@@ -27,6 +27,7 @@ from .api_home import HomeApiMixin
 from .api_images import ImagesApiMixin
 from .api_monitor import MonitorApiMixin
 from .api_notes import NotesApiMixin
+from .api_ocr import OcrApiMixin
 from .api_report import ReportApiMixin
 from .api_settings import SettingsApiMixin
 from .api_sync import SyncApiMixin
@@ -47,6 +48,7 @@ __all__ = [
 
 class Api(
     MonitorApiMixin,
+    OcrApiMixin,
     ImagesApiMixin,
     SettingsApiMixin,
     ReportApiMixin,
@@ -147,6 +149,12 @@ class Api(
             ("POST", re.compile(r"^/api/update/download$"), self.update_download),
             ("GET", re.compile(r"^/api/update/progress$"), self.update_progress),
             ("POST", re.compile(r"^/api/update/install$"), self.update_install),
+            ("GET", re.compile(r"^/api/ocr/status$"), self.ocr_status),
+            ("POST", re.compile(r"^/api/ocr/capture$"), self.ocr_capture),
+            ("POST", re.compile(r"^/api/ocr/image$"), self.ocr_image),
+            ("POST", re.compile(r"^/api/ocr/pin$"), self.ocr_pin),
+            ("POST", re.compile(r"^/api/ocr/pin/close$"), self.ocr_pin_close),
+            ("POST", re.compile(r"^/api/ocr/snip$"), self.ocr_snip_start),
             ("GET", re.compile(r"^/api/clipboard/list$"), self.clipboard_list),
             ("POST", re.compile(r"^/api/clipboard/clear$"), self.clipboard_clear),
             ("POST", re.compile(r"^/api/clipboard/(\d+)/copy$"), self.clipboard_copy),

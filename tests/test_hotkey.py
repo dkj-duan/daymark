@@ -59,10 +59,11 @@ class FeatureRegistryTest(unittest.TestCase):
 
     def test_features_distinct_hotkeys(self):
         from vigil.hotkey import FEATURE_PALETTE
-        self.assertEqual(len(FEATURES), 5)
+        self.assertEqual(len(FEATURES), 6)
         combos = {f.default_hotkey for f in FEATURES}
         self.assertEqual(combos, {
             "ctrl+alt+h", "ctrl+alt+d", "ctrl+alt+v", "ctrl+alt+t", "ctrl+k",
+            "ctrl+shift+s",
         })
         self.assertIs(FEATURES[0], FEATURE_MAIN)
         self.assertTrue(FEATURE_MAIN.is_main_panel)
