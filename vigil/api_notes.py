@@ -170,6 +170,9 @@ class NotesApiMixin:
         if not note or note["deleted"]:
             raise ApiError(404, "笔记不存在，先保存笔记再上传附件")
         from . import notes as notes_mod
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in getattr(notes_mod, "IMAGE_EXTS", set()):
+            raise ApiError(400, "笔记只支持插入图片")
         blob, _created = notes_mod.ingest_tmp(self.storage, tmp_path, name)
         att = self.storage.attachment_by_sha(uid, blob["sha256"])
         if att is None:

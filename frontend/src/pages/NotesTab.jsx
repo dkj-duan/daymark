@@ -763,11 +763,12 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const pickViaNative = useCallback(async () => {
     const bridge = typeof window !== 'undefined' ? window.pywebview?.api : null;
     if (bridge?.pick_note_files && bridge?.add_note_files) {
+      // 原生选择器只收图片；视频/任意文件附件已退役
       const paths = await bridge.pick_note_files();
       if (!paths?.length) return;
       const r = await bridge.add_note_files(curUidRef.current, paths);
       if (!r?.ok) { message.error(r?.error || '导入失败'); return; }
-      message.success(`正在导入 ${r.queued} 个文件…`);
+      message.success(`正在导入 ${r.queued} 张图片…`);
       setTimeout(refreshCurrent, 800);
       setTimeout(() => { refreshCurrent(); loadList({}); }, 2000);
       return;
@@ -858,14 +859,14 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const loadingNote = !!openUid && (!current || current.uid !== openUid || (editMode && !edReady));
   /* 附件区：视频/文件全显；图片是正文的一部分默认不显示——
      但字节没到位（云端仅存/排队/失败）或历史遗留没被正文引用的照显，留拉取入口 */
+  // 只保留图片：正文 Markdown 嵌入；非图片附件不再展示
   const visibleAtts = (current?.attachments || []).filter((a) => {
-    if (a.kind !== 'image') return true;
+    if (a.kind !== 'image') return false;
     if (!(a.url && body.includes(a.url))) return true;
     return a.download_state !== 'present';
   });
   const liveCount = body.replace(/\s/g, '').length;
   const imgCount = (current?.attachments || []).filter((a) => a.kind === 'image').length;
-  const fileAttCount = (current?.attachments || []).filter((a) => a.kind !== 'image').length;
 
   const status = saving ? '保存中…'
     : dirty ? '有改动未保存'
@@ -976,16 +977,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
           onBlur={() => { if (dirty) saveNow(); }}
         />
         <div className="nf-ops">
-          {editMode ? (
-            <Button
-              size="small"
-              icon={<PictureOutlined />}
-              loading={busyAtt}
-              onClick={() => imgInputRef.current?.click()}
-            >
-              插入图片
-            </Button>
-          ) : (
+          {!editMode && (
             <Button
               size="small"
               icon={<EditOutlined />}

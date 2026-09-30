@@ -112,8 +112,12 @@ def write_data_dir_marker(path: str):
 
 
 
-def next_repeat_due(repeat: str, base_ms: int) -> int:
-    """重复任务的下一次截止时间。base 取原截止时刻（无截止由调用方传当前时刻）。"""
+def next_repeat_due(repeat: str, base_ms: int, dom: int = 0) -> int:
+    """重复任务的下一次截止时间。base 取原截止时刻（无截止由调用方传当前时刻）。
+
+    dom：月度目标日（1-31）。1/31 滚到 2/28 后若只用 dt.day，会永远停在 28；
+    带上原始 dom 才能在 3/31、5/31 等月份回到月末 31。
+    """
     import calendar
     import datetime
     dt = datetime.datetime.fromtimestamp(base_ms / 1000)
@@ -126,14 +130,16 @@ def next_repeat_due(repeat: str, base_ms: int) -> int:
         while dt.weekday() >= 5:  # 5=周六 6=周日
             dt += datetime.timedelta(days=1)
     elif repeat == "monthly":
+        target = dom if dom and 1 <= dom <= 31 else dt.day
         y, m = (dt.year + 1, 1) if dt.month == 12 else (dt.year, dt.month + 1)
-        dt = dt.replace(year=y, month=m, day=min(dt.day, calendar.monthrange(y, m)[1]))
+        dt = dt.replace(year=y, month=m,
+                        day=min(target, calendar.monthrange(y, m)[1]))
     else:
         return base_ms
     return int(dt.timestamp() * 1000)
 
 
-def advance_repeat(repeat: str, base_ms: int, not_before_ms: int) -> int:
+def advance_repeat(repeat: str, base_ms: int, not_before_ms: int, dom: int = 0) -> int:
     """把重复规则从 base_ms 一直滚到 **严格晚于** not_before_ms。
 
     逾期多日的任务若只加一档，完成后的「下一次」仍在过去，表现为永远逾期。
@@ -143,7 +149,7 @@ def advance_repeat(repeat: str, base_ms: int, not_before_ms: int) -> int:
         return base_ms
     t = base_ms
     for _ in range(400):
-        nxt = next_repeat_due(repeat, t)
+        nxt = next_repeat_due(repeat, t, dom=dom)
         if nxt <= t:          # 规则无效或不再前进
             return nxt if nxt > not_before_ms else base_ms
         t = nxt

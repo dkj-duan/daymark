@@ -20,6 +20,7 @@ from .web_pages import (  # noqa: F401  历史导入路径仍从 vigil.app 可�
 )
 from .web_streams import FileStreamsMixin
 
+
 log = logging.getLogger("vigil.web")
 
 # 对比缓存文件路由：diff.png / p1-a.png / p12-b.png 这类名字（含连字符）
@@ -112,6 +113,7 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             if isinstance(exc, ConnectionError):
                 return True
         return False
+
 
     def _dispatch(self, method: str):
         try:

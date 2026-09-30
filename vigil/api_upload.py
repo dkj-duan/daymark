@@ -350,8 +350,8 @@ class UploadApiMixin:
     def upload_share(self, match, query, body):
         """生成自定义时效的分享链接：按 body.expires（秒）签 GET URL。
 
-        无状态设计——签名即授权，过期自动失效；未来加提取码/限次下载
-        在这里接一张 shares 表即可，端点与前端协议不变。"""
+        无状态——签名即授权，过期自动失效。不做访问次数：链接可转发，
+        本地计次挡不住 OSS 直链再分享，意义有限。"""
         uid = match.group(1)
         row = self.storage.get_upload(uid)
         if row is None:

@@ -309,12 +309,10 @@ def _make_js_api_class(storage, api_holder=None):
         # ---------- 笔记附件 ----------
 
         def pick_note_files(self):
-            """原生多选文件对话框（视频/任意文件）。图片走正文「图片」按钮或
-            直接粘贴/拖入，以 Markdown 原生嵌入，不再从附件入口进来。"""
+            """原生多选图片。笔记只保留图片附件，视频/任意文件入口已退役。"""
             return self._pick_paths(
-                what="笔记附件", multiple=True,
-                file_types=("视频文件 (*.mp4;*.mov;*.webm;*.mkv;*.avi;*.m4v)",
-                            "所有文件 (*.*)"))
+                what="笔记图片", multiple=True,
+                file_types=("图片 (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.svg;*.avif)",))
 
         def add_note_files(self, note_uid, paths):
             """导入本地文件为笔记附件。桥方法跑在 JS 线程上，hash+拷贝一个
@@ -332,6 +330,10 @@ def _make_js_api_class(storage, api_holder=None):
                 from vigil import notes as notes_mod
                 done = 0
                 for p in paths:
+                    ext = os.path.splitext(p)[1].lower()
+                    if ext not in notes_mod.IMAGE_EXTS and ext not in (
+                            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif"):
+                        continue  # 只收图片
                     try:
                         blob, _ = notes_mod.ingest_path(storage, p)
                         if storage.attachment_by_sha(note_uid, blob["sha256"]) is None:

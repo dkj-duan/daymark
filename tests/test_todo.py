@@ -412,3 +412,33 @@ class RepeatAndDedupTest(unittest.TestCase):
                                      title='重复', ref='todo-1-123')
         self.assertIsNone(n, '同 ref 重复插入应被拒绝')
         self.assertEqual(len(self.st.report_entries(day=day)), 1)
+
+
+class MonthlyRepeatDomTest(unittest.TestCase):
+    def setUp(self):
+        self.st = Storage(":memory:")
+
+    def tearDown(self):
+        self.st.close()
+
+    def test_monthly_keeps_target_dom(self):
+        """1/31 滚到 2/28 后，下一次应能回到 3/31，而不是永久 28。"""
+        import calendar
+        import datetime
+        from vigil.storage_util import next_repeat_due
+        jan31 = int(datetime.datetime(2026, 1, 31, 9, 0).timestamp() * 1000)
+        feb = next_repeat_due("monthly", jan31, dom=31)
+        self.assertEqual(datetime.datetime.fromtimestamp(feb / 1000).day,
+                         min(31, calendar.monthrange(2026, 2)[1]))
+        mar = next_repeat_due("monthly", feb, dom=31)
+        self.assertEqual(datetime.datetime.fromtimestamp(mar / 1000).month, 3)
+        self.assertEqual(datetime.datetime.fromtimestamp(mar / 1000).day, 31)
+
+    def test_toggle_persists_repeat_dom(self):
+        import datetime
+        due = int(datetime.datetime(2026, 1, 31, 9, 0).timestamp() * 1000)
+        tid = self.st.add_todo("月末任务", repeat="monthly", due_at=due)
+        self.st.toggle_todo(tid)
+        row = self.st._db.execute(
+            "SELECT repeat_dom FROM todos WHERE id = ?", (tid,)).fetchone()
+        self.assertEqual(row["repeat_dom"], 31)

@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS todos (
     remind_at    INTEGER,                    -- 提醒时间（可空）
     reminded     INTEGER NOT NULL DEFAULT 0, -- 已提醒标记（防重复提醒）
     repeat       TEXT NOT NULL DEFAULT '',   -- '' / daily / weekly / weekdays / monthly
+    repeat_dom   INTEGER NOT NULL DEFAULT 0, -- 月度目标日 1-31，0=随截止日
     pinned       INTEGER NOT NULL DEFAULT 0, -- 置顶
     source       TEXT NOT NULL DEFAULT 'manual', -- 来源（manual 等）
     created_at   INTEGER NOT NULL,
@@ -332,4 +333,14 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_sidx_note_ad AFTER DELETE ON notes BEGIN
     DELETE FROM search_index WHERE kind = 'note' AND ref = old.uid;
 END;
+CREATE TABLE IF NOT EXISTS share_links (
+    token      TEXT PRIMARY KEY,
+    upload_id  TEXT NOT NULL,
+    max_visits INTEGER NOT NULL DEFAULT 0,  -- 0=不限次
+    visits     INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,            -- Unix 秒
+    revoked    INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_share_upload ON share_links (upload_id);
 """

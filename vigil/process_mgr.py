@@ -497,8 +497,26 @@ def _refresh_locked(force: bool) -> None:
     _snap["paths"] = {k: v for k, v in (_snap.get("paths") or {}).items() if k in alive}
 
 
+def _pid_alive(pid: int) -> bool:
+    """系统侧确认 PID 是否仍存活。不依赖进程列表缓存（杀掉后缓存可能还脏）。"""
+    if sys.platform == "win32":
+        code, out = _run_ex(["tasklist", "/FI", f"PID eq {pid}", "/NH"], timeout=5.0)
+        text = out or ""
+        if "没有运行的任务" in text or "No tasks are running" in text:
+            return False
+        return re.search(rf"\b{int(pid)}\b", text) is not None
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def kill_process(pid: int) -> dict:
-    """结束任意进程（非必须 LISTEN）。拒绝自杀。"""
+    """结束任意进程（非必须 LISTEN）。拒绝自杀。
+
+    成败只看系统侧 PID 是否还活着；taskkill 输出文案不作判定。
+    """
     if pid <= 0:
         raise ValueError("无效的 PID")
     if pid == os.getpid():
@@ -506,27 +524,34 @@ def kill_process(pid: int) -> dict:
     if sys.platform != "win32":
         return kill_listening_process(pid)
 
-    with _lock:
-        alive_before = any(r["pid"] == pid for r in _snap["rows"])
-    if not alive_before:
-        if any(r["pid"] == pid for r in list_listening_ports(force=True)):
-            alive_before = True
-    if not alive_before:
+    if not _pid_alive(pid):
+        with _lock:
+            alive = any(r["pid"] == pid for r in _snap["rows"])
+        if not alive:
+            return {"ok": True, "pid": pid, "output": "进程已不存在"}
+        # 快照脏：进程其实已死，清缓存即可
+        invalidate_cache()
+        with _lock:
+            _snap["rows"] = []
         return {"ok": True, "pid": pid, "output": "进程已不存在"}
 
     code, out = _run_ex(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=8.0)
     text = (out or "").strip()
-    for _ in range(6):
+    for _ in range(8):
         time.sleep(0.12)
-        with _lock:
-            alive = any(r["pid"] == pid for r in _snap["rows"])
-        if not alive:
+        if not _pid_alive(pid):
             invalidate_cache()
             with _lock:
                 _snap["rows"] = []
             return {"ok": True, "pid": pid, "output": text or f"已结束 PID {pid}"}
-    hint = "（可能需要管理员权限）" if code == -1 else ""
-    raise RuntimeError((text or f"未能结束进程 {pid}{hint}").strip())
+    # 还在：失败。不要把「成功: 已终止…」的 stdout 当错误正文（那会变成
+    # 「结束进程失败：成功: …」），换成可执行的提示。
+    hint = "（可能需要管理员权限）" if code == -1 or not text else ""
+    if text and ("成功" in text or text.lower().startswith("success")):
+        msg = f"进程 {pid} 仍存在，可能有权限限制或正在重启{hint}"
+    else:
+        msg = (text or f"未能结束进程 {pid}{hint}").strip()
+    raise RuntimeError(msg)
 
 
 # ---------- 进程图标（按需批量，path→b64 PNG 缓存） ----------

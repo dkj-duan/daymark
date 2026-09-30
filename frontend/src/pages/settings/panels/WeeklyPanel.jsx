@@ -18,7 +18,7 @@ export default function WeeklyPanel({ report, setReport, tpl, setTpl }) {
         desc="一周的总结 · 按项目归纳 · 可定时生成与套模板"
       />
       <SettingRows>
-        <SettingRow label="生成" hint="按所选星期汇总本周记录">
+        <SettingRow label="生成" hint="按所选星期自动生成上一完整周（周一～周日）">
           <Space size={8} wrap>
             <span className="sf-unit">每</span>
             <Select

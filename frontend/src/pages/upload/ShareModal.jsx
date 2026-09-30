@@ -1,6 +1,5 @@
 /* 文件库 · 分享链接弹窗：选时效（卡片选择器）→ 生成签名链接 → 一键复制。
-   时效透传给后端（后端钳制 1 分钟 ~ 30 天），未来加提取码/限次下载
-   只改后端，协议不变。结果区带入场动画；链接只读可全选。 */
+   时效透传给后端（后端钳制 1 分钟 ~ 30 天）。签名即授权，过期自动失效。 */
 import React, { useEffect, useState } from 'react';
 import { App as AntApp, Button, Input, Modal, Spin } from 'antd';
 import { CheckOutlined, LinkOutlined, ShareAltOutlined } from '@ant-design/icons';
@@ -17,7 +16,7 @@ export default function ShareModal({ file, onClose }) {
   const { message } = AntApp.useApp();
   const [expires, setExpires] = useState(86400);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState(null);   // { url, expire_at }
+  const [result, setResult] = useState(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -79,7 +78,7 @@ export default function ShareModal({ file, onClose }) {
               icon={copied ? <CheckOutlined /> : <LinkOutlined />}
               onClick={copy}
             >
-              {copied ? '已复制' : '复制'}
+              {copied ? '已复制' : '复制' }
             </Button>
           </div>
           <p className="fl-share-hint">

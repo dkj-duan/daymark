@@ -272,13 +272,13 @@ class NoteHttpTest(unittest.TestCase):
         data = bytes(range(256)) * 64            # 16KB，跨多个 1MiB 块以下的普通量
         sha = notes_mod.hash_file(self._tmp_with(data))
         req = urllib.request.Request(
-            self.url(f"/api/notes/file?note={self.uid}&name=pix.bin"),
+            self.url(f"/api/notes/file?note={self.uid}&name=pix.png"),
             data=data, method="PUT",
             headers={"Content-Type": "application/octet-stream"})
         with urllib.request.urlopen(req) as r:
             d = json.load(r)
         self.assertEqual(d["attachment"]["sha256"], sha)
-        self.assertEqual(d["attachment"]["kind"], "file")
+        self.assertEqual(d["attachment"]["kind"], "image")
 
         base = self.url(f"/api/notes/file/{sha}")
         with urllib.request.urlopen(base) as r:
@@ -313,11 +313,11 @@ class NoteHttpTest(unittest.TestCase):
         data = b"duplicate-content"
         for _ in range(2):
             urllib.request.urlopen(urllib.request.Request(
-                self.url(f"/api/notes/file?note={self.uid}&name=d.txt"),
+                self.url(f"/api/notes/file?note={self.uid}&name=d.png"),
                 data=data, method="PUT"))
         _, d = self.api_create_note()
         urllib.request.urlopen(urllib.request.Request(
-            self.url(f"/api/notes/file?note={d['note']['uid']}&name=d.txt"),
+            self.url(f"/api/notes/file?note={d['note']['uid']}&name=d.png"),
             data=data, method="PUT"))
         blobs = self.storage._db.execute(
             "SELECT refs FROM blobs WHERE size = ?", (len(data),)).fetchall()
@@ -369,7 +369,7 @@ class NoteHttpTest(unittest.TestCase):
         tmp = self._tmp_with(data)
         status, d = self.api_note_file_save(tmp)
         self.assertEqual(status, 200)
-        self.assertEqual(d["attachment"]["kind"], "file")
+        self.assertEqual(d["attachment"]["kind"], "image")
         blob = self.storage.get_blob(d["attachment"]["sha256"])
         full = notes_mod.blob_abspath(self.storage, blob)
         with open(full, "rb") as f:
@@ -377,7 +377,7 @@ class NoteHttpTest(unittest.TestCase):
 
     def api_note_file_save(self, tmp):
         # 与 parse_qs 一致：query 值是列表
-        return self.app.api.note_file_save({"note": [self.uid], "name": ["bridge.txt"]},
+        return self.app.api.note_file_save({"note": [self.uid], "name": ["bridge.png"]},
                                            tmp)
 
 

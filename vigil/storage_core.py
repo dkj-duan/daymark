@@ -101,6 +101,11 @@ class Storage(
                     " ON report_entries (IFNULL(project_id, 0), ref) WHERE ref != ''")
         except sqlite3.OperationalError:
             pass
+        try:
+            self._db.execute(
+                "ALTER TABLE todos ADD COLUMN repeat_dom INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
         self._backfill_clipboard_image_kind()
         # 文件库元数据列：老库（这些列进 CREATE 之前建的）补列
         for ddl in ("ALTER TABLE uploads ADD COLUMN desc TEXT NOT NULL DEFAULT ''",

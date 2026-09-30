@@ -135,3 +135,55 @@ class UploadStorageMixin:
                         (str(max_remote),))
             self._db.commit()
         return applied
+
+
+    # ---------- 分享链接（限次/限时） ----------
+
+    def create_share_link(self, upload_id: str, token: str, expires_at: int,
+                          max_visits: int = 0) -> dict:
+        t = now_ms()
+        self._execute(
+            "INSERT INTO share_links (token, upload_id, max_visits, visits, "
+            "expires_at, revoked, created_at) VALUES (?, ?, ?, 0, ?, 0, ?)",
+            (token, upload_id, int(max_visits or 0), int(expires_at), t))
+        return self.get_share_link(token)
+
+    def get_share_link(self, token: str):
+        return self._fetch_one(
+            "SELECT * FROM share_links WHERE token = ?", (token,))
+
+    def count_share_visit(self, token: str):
+        """原子 +1；返回新计数。链接不存在返回 None。"""
+        with self._lock:
+            row = self._db.execute(
+                "UPDATE share_links SET visits = visits + 1 WHERE token = ?",
+                (token,)).fetchone()
+            self._db.commit()
+            r = self._db.execute(
+                "SELECT * FROM share_links WHERE token = ?", (token,)).fetchone()
+            return None if r is None else self._share_row(r)
+
+    def _share_row(self, row) -> dict:
+        return {
+            "token": row["token"],
+            "upload_id": row["upload_id"],
+            "max_visits": int(row["max_visits"] or 0),
+            "visits": int(row["visits"] or 0),
+            "expires_at": int(row["expires_at"] or 0),
+            "revoked": bool(row["revoked"]),
+            "created_at": int(row["created_at"] or 0),
+        }
+
+    def share_link_usable(self, token: str):
+        """返回 (row, ok, reason)。"""
+        row = self.get_share_link(token)
+        if not row:
+            return None, False, "链接不存在"
+        if row["revoked"]:
+            return row, False, "链接已取消"
+        import time as _time
+        if row["expires_at"] and row["expires_at"] * 1000 <= now_ms():
+            return row, False, "链接已过期"
+        if row["max_visits"] and row["visits"] >= row["max_visits"]:
+            return row, False, f"访问次数已达上限（{row['max_visits']} 次）"
+        return row, True, ""

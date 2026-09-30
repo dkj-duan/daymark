@@ -54,3 +54,35 @@ class ProcessMgrParseTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KillResultTest(unittest.TestCase):
+    """杀进程成败以系统侧 PID 为准；不能把 taskkill 成功文案当失败。"""
+
+    def test_kill_success_when_pid_gone(self):
+        from unittest.mock import patch
+        import vigil.process_mgr as pm
+
+        calls = {"n": 0}
+
+        def fake_alive(pid):
+            calls["n"] += 1
+            return calls["n"] <= 2  # 初始检查+首次轮询仍在，其后已死
+
+        with patch.object(pm, "_pid_alive", fake_alive), \
+             patch.object(pm, "_run_ex", return_value=(0, "成功: 已终止 PID 9 (属于 PID 1 子进程)。")):
+            r = pm.kill_process(9)
+        self.assertTrue(r["ok"])
+        self.assertIn("成功", r["output"])
+
+    def test_kill_fail_message_not_success_text(self):
+        from unittest.mock import patch
+        import vigil.process_mgr as pm
+
+        with patch.object(pm, "_pid_alive", return_value=True), \
+             patch.object(pm, "_run_ex", return_value=(0, "成功: 已终止 PID 9 (属于 PID 1 子进程)。")):
+            with self.assertRaises(RuntimeError) as ctx:
+                pm.kill_process(9)
+        msg = str(ctx.exception)
+        self.assertNotIn("结束进程失败：成功", msg)
+        self.assertIn("仍存在", msg)

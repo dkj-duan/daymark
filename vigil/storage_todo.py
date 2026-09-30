@@ -147,10 +147,17 @@ class TodoStorageMixin:
                 # 重复任务：滚动截止 + 提醒，保持未完成并重置提醒标记。
                 # 逾期多日时一次只加一档会让「下一次」仍在过去，故滚到未来。
                 base = row["due_at"] or t
-                next_due = advance_repeat(row["repeat"], base, t)
+                # 月度：把「每月几号」记在 repeat_dom，避免 1/31→2/28 后永久变成 28
+                dom = int(row["repeat_dom"] or 0) if "repeat_dom" in row.keys() else 0
+                if row["repeat"] == "monthly" and not dom:
+                    import datetime as _dt
+                    dom = _dt.datetime.fromtimestamp(base / 1000).day
+                    self._db.execute(
+                        "UPDATE todos SET repeat_dom = ? WHERE id = ?", (dom, tid))
+                next_due = advance_repeat(row["repeat"], base, t, dom=dom)
                 next_remind = None
                 if row["remind_at"]:
-                    next_remind = advance_repeat(row["repeat"], row["remind_at"], t)
+                    next_remind = advance_repeat(row["repeat"], row["remind_at"], t, dom=dom)
                     if next_due and next_remind and next_remind > next_due:
                         next_remind = next_due
                 self._db.execute(
