@@ -164,7 +164,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'notes'
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
-    || page === 'compare' || page === 'toolbox' || page === 'upload';
+    || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot';
 
   return (
     <div className="app-shell">

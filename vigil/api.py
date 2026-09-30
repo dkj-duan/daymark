@@ -155,6 +155,7 @@ class Api(
             ("POST", re.compile(r"^/api/ocr/pin$"), self.ocr_pin),
             ("POST", re.compile(r"^/api/ocr/pin/close$"), self.ocr_pin_close),
             ("POST", re.compile(r"^/api/ocr/snip$"), self.ocr_snip_start),
+            ("POST", re.compile(r"^/api/ocr/install$"), self.ocr_install),
             ("GET", re.compile(r"^/api/clipboard/list$"), self.clipboard_list),
             ("POST", re.compile(r"^/api/clipboard/clear$"), self.clipboard_clear),
             ("POST", re.compile(r"^/api/clipboard/(\d+)/copy$"), self.clipboard_copy),

@@ -89,6 +89,23 @@ except ImportError:
           "（去水印/抠图/上色/修复）将不可用。"
           "打包机先执行 pip install -r requirements-desktop.txt")
 
+# 截图 OCR 本地引擎：rapidocr-onnxruntime 自带 PaddleOCR 模型文件与配置，
+# 必须随包收数据文件与子模块，否则装好的桌面版截图识字直接缺引擎。
+_rapid_hidden = []
+try:
+    from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+    _rapid_datas = collect_data_files("rapidocr_onnxruntime")
+    if _rapid_datas:
+        _datas += _rapid_datas
+        _rapid_hidden = collect_submodules("rapidocr_onnxruntime")
+        print(f"[spec] rapidocr 模型文件已收包（{len(_rapid_datas)} 个）")
+    else:
+        print("[spec] 警告：构建环境未安装 rapidocr-onnxruntime，"
+              "安装包的截图识字将只剩系统 OCR 兜底。")
+except ImportError:
+    print("[spec] 警告：构建环境未安装 rapidocr-onnxruntime，"
+          "安装包的截图识字将只剩系统 OCR 兜底。")
+
 _models_dir = os.path.join(ROOT, "models")
 if os.path.isdir(_models_dir):
     for _name in os.listdir(_models_dir):
@@ -109,6 +126,9 @@ a = Analysis(
         "requests",
         # AI 推理运行时：desktop.py 按需 import，显式声明防漏
         "onnxruntime",
+        # 截图 OCR 本地引擎（按需 import，防漏；模型数据在上方 collect）
+        "rapidocr_onnxruntime",
+        *_rapid_hidden,
     ],
     hookspath=[],
     hooksconfig={},

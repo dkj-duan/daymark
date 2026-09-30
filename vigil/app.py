@@ -96,7 +96,10 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             # 客户端主动掐断（视频拖进度/换源）不是服务错误，不进 WARNING
             if getattr(self, "_client_abort", False):
                 return
-            if code >= 400 or ms >= self.SLOW_MS:
+            # 自由框选是长轮询（等用户拖完框）、一键装引擎要跑 pip，
+            # 耗时都是设计内的
+            if code >= 400 or (ms >= self.SLOW_MS
+                               and not self.path.startswith("/api/ocr/")):
                 log.warning("%s %s → %s（%.0fms）",
                             method, self.path, code or "无响应", ms)
 
