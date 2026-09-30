@@ -52,10 +52,6 @@ class ProcessMgrParseTest(unittest.TestCase):
         self.assertLess(time.time() - t0, 0.15)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class KillResultTest(unittest.TestCase):
     """杀进程成败以系统侧 PID 为准；不能把 taskkill 成功文案当失败。"""
 
@@ -86,3 +82,7 @@ class KillResultTest(unittest.TestCase):
         msg = str(ctx.exception)
         self.assertNotIn("结束进程失败：成功", msg)
         self.assertIn("仍存在", msg)
+
+
+if __name__ == "__main__":
+    unittest.main()

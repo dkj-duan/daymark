@@ -108,10 +108,6 @@ class AttachmentQueueTest(unittest.TestCase):
     # 桌面端的下次启动数据目录改写成测试临时目录。
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # ---------- 大图默认转 WebP（尺寸保持原图不变） ----------
 
 try:
@@ -203,3 +199,7 @@ class WebpConvertTest(unittest.TestCase):
         self.assertEqual(blob["ext"], ".webp")
         with open(src, "rb") as f:
             self.assertEqual(f.read(), raw)              # 用户原始文件一个字节不动
+
+
+if __name__ == "__main__":
+    unittest.main()

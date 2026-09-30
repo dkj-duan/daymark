@@ -214,36 +214,6 @@ def _filter_rows(rows: list[dict], tab: str) -> list[dict]:
     return rows
 
 
-
-
-def _is_display_root(r: dict) -> bool:
-    """主进程判定：界面应用、有监听端口、或无父进程。"""
-    if r.get("gui") or r.get("port_count"):
-        return True
-    return not int(r.get("parent") or 0)
-
-
-def _nearest_display_root(pid: int, by_pid: dict) -> int:
-    """沿 parent 向上找最近主进程，作为树上的直接父级。"""
-    cur = by_pid.get(pid)
-    guard = 0
-    seen = set()
-    while cur is not None and guard < 10:
-        pid_cur = cur["pid"]
-        if pid_cur in seen:
-            break
-        seen.add(pid_cur)
-        pp = int(cur.get("parent") or 0)
-        if not pp or pp == pid_cur or pp not in by_pid:
-            return 0
-        parent = by_pid[pp]
-        if _is_display_root(parent):
-            return pp
-        cur = parent
-        guard += 1
-    return 0
-
-
 def _is_display_root(r: dict) -> bool:
     """主进程判定：界面应用、有监听端口、或无父进程。"""
     if r.get("gui") or r.get("port_count"):

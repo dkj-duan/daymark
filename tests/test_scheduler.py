@@ -1,4 +1,5 @@
 """调度器状态机单元测试：不启动主循环，直接驱动 apply_result。"""
+import datetime
 import os
 import sys
 import threading
@@ -173,6 +174,31 @@ class AutoSyncKindsTest(unittest.TestCase):
         self.assertEqual(self.scheduler._auto_sync_kinds(), [])
         self.storage.set_sync_state("last_pull_attempt_at", now - 400_000)
         self.assertIn("pull", self.scheduler._auto_sync_kinds())
+
+
+class AutoReportPeriodTest(unittest.TestCase):
+    """自动周报的周期口径：上一完整周（上周一～上周日），不是"本周至今"。"""
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.scheduler = Scheduler(self.storage, FakeNotifier(), threading.Event())
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def test_weekly_period_is_last_complete_week(self):
+        today = datetime.date.today()
+        self.storage.set_setting("report", {
+            "weekly_day": today.weekday(),   # 今天就是生成日
+            "weekly_time": "00:01",          # 时刻已过，必然触发
+            "email_enabled": False,
+        })
+        self.scheduler._auto_generate_reports()
+        last_monday = today - datetime.timedelta(days=today.weekday() + 7)
+        this_monday = today - datetime.timedelta(days=today.weekday())
+        self.assertIsNotNone(self.storage.get_report("weekly", last_monday.isoformat()))
+        self.assertIsNone(self.storage.get_report("weekly", this_monday.isoformat()))
 
 
 if __name__ == "__main__":

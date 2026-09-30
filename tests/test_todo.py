@@ -384,10 +384,6 @@ class TodoApiTest(unittest.TestCase):
         self.assertEqual(s["next"]["title"], "速览件")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RepeatAndDedupTest(unittest.TestCase):
     def setUp(self):
         self.st = Storage(':memory:')
@@ -442,3 +438,7 @@ class MonthlyRepeatDomTest(unittest.TestCase):
         row = self.st._db.execute(
             "SELECT repeat_dom FROM todos WHERE id = ?", (tid,)).fetchone()
         self.assertEqual(row["repeat_dom"], 31)
+
+
+if __name__ == "__main__":
+    unittest.main()

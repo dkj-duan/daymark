@@ -403,7 +403,10 @@ class Scheduler:
             now = datetime.datetime.now()
             today = now.strftime("%Y-%m-%d")
             jobs = [("daily", today, _parse_hhmm(cfg.get("daily_time"), 22, 0))]
-            week_start = now.date() - datetime.timedelta(days=now.date().weekday())
+            # 生成日是本周 weekly_day，上一完整周（周一～周日）此时已结束，
+            # 周期取上周一；取本周一会变成"本周至今"，与设置页承诺不符
+            week_start = (now.date() - datetime.timedelta(days=now.date().weekday())
+                          - datetime.timedelta(days=7))
             weekly_day = int(cfg.get("weekly_day", 5) or 5)   # 0=周一 ... 6=周日
             if now.date().weekday() == weekly_day:
                 jobs.append(("weekly", week_start.strftime("%Y-%m-%d"),

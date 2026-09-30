@@ -63,8 +63,6 @@ def _main_hotkey_config(storage) -> tuple:
     enabled = bool(cfg.get("hotkey_enabled", True))
     combo = str(cfg.get("hotkey", "ctrl+alt+h") or "ctrl+alt+h").strip().lower()
     return enabled, combo
-    combo = str(cfg.get("hotkey", "ctrl+alt+h") or "ctrl+alt+h").strip().lower()
-    return enabled, combo
 
 
 class HotkeyFeature:

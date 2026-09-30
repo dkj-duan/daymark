@@ -152,10 +152,6 @@ class DesktopPopupManagerTest(unittest.TestCase):
         self.assertEqual(m._popups, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SpawnNoFocusStealTest(unittest.TestCase):
     """提醒弹窗绝不抢焦点：create_window 必须带 focus=False（签名支持时）；
     剪贴板/速记/待办等功能小窗不在本类管辖，仍按各自行为抢焦点。"""
