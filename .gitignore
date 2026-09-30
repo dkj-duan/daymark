@@ -31,3 +31,4 @@ _debug_*.py
 scratch_*.py
 
 .playwright-cli/
+docs/compose/
