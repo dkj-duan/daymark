@@ -31,6 +31,7 @@ from .settings_contract import (
     clipboard_view,
     images_view,
     llm_view,
+    record_view,
     todo_view,
     videos_view,
 )
@@ -77,6 +78,7 @@ class SettingsApiMixin:
             "app": app_view(self.storage.get_setting("app", {})),
             "images": images_view(self.storage.get_setting("images", {})),
             "videos": videos_view(self.storage.get_setting("videos", {})),
+            "record": record_view(self.storage.get_setting("record", {})),
         }
 
     def save_settings(self, match, query, body):
@@ -153,6 +155,57 @@ class SettingsApiMixin:
             if "output_dir" in body["videos"]:
                 vid_cfg["output_dir"] = str(body["videos"].get("output_dir") or "").strip()[:500]
             self.storage.set_setting("videos", vid_cfg)
+        if isinstance(body.get("record"), dict):
+            rec_in = body["record"]
+            rec = dict(self.storage.get_setting("record", {}) or {})
+            if "output_dir" in rec_in:
+                rec["output_dir"] = str(rec_in.get("output_dir") or "").strip()[:500]
+            if "mode" in rec_in:
+                m = rec_in.get("mode")
+                rec["mode"] = m if m in ("screen", "region", "window") else "screen"
+            if "monitor" in rec_in:
+                try:
+                    rec["monitor"] = max(-1, int(rec_in.get("monitor")))
+                except (TypeError, ValueError):
+                    pass
+            if "fps" in rec_in:
+                try:
+                    rec["fps"] = int(rec_in.get("fps"))
+                except (TypeError, ValueError):
+                    pass
+            if "delay" in rec_in:
+                try:
+                    rec["delay"] = max(0, min(30, int(rec_in.get("delay"))))
+                except (TypeError, ValueError):
+                    pass
+            if "mic" in rec_in:
+                rec["mic"] = bool(rec_in.get("mic"))
+            if "mic_device" in rec_in:
+                rec["mic_device"] = str(rec_in.get("mic_device") or "").strip()[:200]
+            if "speaker" in rec_in:
+                rec["speaker"] = bool(rec_in.get("speaker"))
+            for flag in ("show_cursor", "show_click", "show_keys"):
+                if flag in rec_in:
+                    rec[flag] = bool(rec_in.get(flag))
+            if "record_hotkey_enabled" in rec_in:
+                rec["record_hotkey_enabled"] = bool(rec_in.get("record_hotkey_enabled"))
+            if "record_hotkey" in rec_in:
+                from .hotkey import valid_combo
+                combo = str(rec_in.get("record_hotkey") or "").strip().lower()
+                if combo:
+                    if not valid_combo(combo):
+                        raise ApiError(400, f"无效热键：{combo}")
+                    # 与主面板 / 命令面板 / 自由截图热键冲突时拒绝
+                    app = self.storage.get_setting("app", {}) or {}
+                    taken = {str(app.get("hotkey") or "ctrl+alt+h").strip().lower(),
+                             str(app.get("palette_hotkey") or "ctrl+k").strip().lower(),
+                             str(app.get("snip_hotkey") or "ctrl+shift+s").strip().lower()}
+                    if combo in taken:
+                        raise ApiError(400, "录制热键与已有功能热键冲突")
+                    rec["record_hotkey"] = combo
+            # 契约校验：非法值回落默认，防止前端形状漂移把状态机带偏
+            rec = record_view(rec)
+            self.storage.set_setting("record", rec)
         if "autostart" in body:
             from . import autostart
             if autostart.supported():

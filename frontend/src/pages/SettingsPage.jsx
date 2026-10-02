@@ -161,6 +161,7 @@ export default function SettingsPage({
   const llm = report.llm ?? {};
   const clip = s.clipboard ?? {};
   const todoCfg = s.todo ?? {};
+  const recordCfg = s.record ?? {};
   const devlog = s.devlog ?? {};
   const sync = s.sync ?? {};
 
@@ -286,6 +287,14 @@ export default function SettingsPage({
         hotkey_enabled: next.hotkey_enabled !== false,
         hotkey: next.hotkey || 'ctrl+alt+t',
       };
+    } else if (kind === 'record') {
+      const base = s.record || {};
+      const next = { ...base, ...patch };
+      setS((old) => ({ ...old, record: { ...old.record, ...patch } }));
+      payload.record = {
+        record_hotkey_enabled: next.record_hotkey_enabled !== false,
+        record_hotkey: next.record_hotkey || 'ctrl+alt+r',
+      };
     }
     try {
       setHotkeySaving(true);
@@ -308,6 +317,7 @@ export default function SettingsPage({
           clipboard: d.clipboard ?? old.clipboard,
           todo: d.todo ?? old.todo,
           app: d.app ?? old.app,
+          record: d.record ?? old.record,
         }));
         setBaseline((b) => (b ? {
           ...b,
@@ -317,6 +327,7 @@ export default function SettingsPage({
             clipboard: d.clipboard,
             todo: d.todo,
             app: d.app,
+            record: d.record,
           }),
         } : b));
       }
@@ -649,6 +660,7 @@ export default function SettingsPage({
         report={report}
         clip={clip}
         todoCfg={todoCfg}
+        recordCfg={recordCfg}
         hotkeySaving={hotkeySaving}
         applyHotkeyChange={applyHotkeyChange}
       />

@@ -225,6 +225,19 @@ CREATE TABLE IF NOT EXISTS uploads (
     deleted_at INTEGER NOT NULL DEFAULT 0   -- 删除墓碑（跨设备同步删除用，0=未删）
 );
 CREATE INDEX IF NOT EXISTS idx_uploads_created ON uploads (created_at);
+
+-- 屏幕录制历史（工具箱 → 屏幕录制）：文件本体在用户选定目录，这里只记账
+CREATE TABLE IF NOT EXISTS captures (
+    id         TEXT PRIMARY KEY,              -- 文件名（含扩展名，同目录唯一）
+    name       TEXT NOT NULL DEFAULT '',      -- 显示名（= 文件名）
+    path       TEXT NOT NULL DEFAULT '',      -- mp4 绝对路径
+    size       INTEGER NOT NULL DEFAULT 0,    -- 字节
+    duration_ms INTEGER NOT NULL DEFAULT 0,   -- 时长
+    mode       TEXT NOT NULL DEFAULT '',      -- screen/region
+    created_at INTEGER NOT NULL,
+    deleted_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_captures_created ON captures (created_at);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA

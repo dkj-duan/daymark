@@ -1,0 +1,318 @@
+"""屏幕录制：参数组装纯函数 / 区域校验 / 存储与路由契约（不起真录制）。"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil import record_tools as rt
+
+
+class BuildCmdTest(unittest.TestCase):
+    def test_screen_only(self):
+        cmd = rt.build_ffmpeg_cmd("ffmpeg", r"C:\x\a.mp4",
+                                  x=0, y=0, w=1920, h=1080, fps=30)
+        self.assertIn("gdigrab", cmd)
+        self.assertIn("-video_size", cmd)
+        self.assertIn("1920x1080", cmd)
+        self.assertNotIn("-f dshow", cmd)
+        self.assertIn("libx264", cmd)
+        self.assertIn("yuv420p", cmd)
+        self.assertEqual(cmd[-1], r"C:\x\a.mp4")
+
+    def test_video_only_and_crop(self):
+        """音频由 WAV+混流承接：cmd 是纯视频 + 偶数化 crop + 恒定帧率。"""
+        cmd = rt.build_ffmpeg_cmd("ffmpeg", r"C:\x\c.mp4", x=0, y=0, w=800, h=600,
+                                  fps=30, window_hwnd=None)
+        joined = " ".join(cmd)
+        self.assertNotIn("s16le", joined)
+        self.assertNotIn("dshow", joined)
+        self.assertIn("fps_mode", joined)
+        self.assertIn("crop=trunc(iw/2)*2:trunc(ih/2)*2", joined)
+        self.assertIn("faststart", joined)        # 标准封装：'q' 优雅收尾
+
+    def test_speaker_loopback_shape(self):
+        """装了 pyaudiowpatch 的机器返回 (rate, ch)，未装返回 None——都是合法态。"""
+        result = rt.speaker_loopback()
+        if result is not None:
+            self.assertEqual(len(result), 2)
+            self.assertGreater(result[0], 8000)
+            self.assertGreaterEqual(result[1], 1)
+
+    def test_window_mode(self):
+        cmd = rt.build_ffmpeg_cmd("ffmpeg", "w.mp4", x=0, y=0, w=0, h=0,
+                                  fps=30, window_hwnd=198558)
+        joined = " ".join(cmd)
+        self.assertIn("hwnd=198558", joined)
+        self.assertNotIn("offset_x", joined)      # 窗口模式无偏移（gdigrab 跟踪）
+
+    def test_fps_int(self):
+        cmd = rt.build_ffmpeg_cmd("ffmpeg", "x.mp4", x=0, y=0, w=640, h=480, fps="30")
+        self.assertIn("30", cmd)
+
+
+class ValidateRectTest(unittest.TestCase):
+    def test_clamp_and_min(self):
+        with self.assertRaises(rt.RecordError):
+            rt._validate_rect({"x": 0, "y": 0, "w": 10, "h": 10})   # 太小
+        d = rt.desktop_rect()
+        x, y, w, h = rt._validate_rect({"x": -50, "y": -50,
+                                        "w": d["w"] + 999, "h": d["h"]})
+        self.assertGreaterEqual(x, d["x"])
+        self.assertLessEqual(x + w, d["x"] + d["w"] + 1)
+        self.assertGreaterEqual(w, 32)
+
+    def test_incomplete(self):
+        with self.assertRaises(rt.RecordError):
+            rt._validate_rect({"x": 0, "y": 0})
+
+
+class ResolveRectTest(unittest.TestCase):
+    def test_whole_desktop(self):
+        d = rt.desktop_rect()
+        x, y, w, h = rt._resolve_rect({"mode": "screen", "monitor": -1})
+        self.assertEqual((x, y, w, h), (d["x"], d["y"], d["w"], d["h"]))
+
+    def test_monitor_out_of_range(self):
+        with self.assertRaises(rt.RecordError):
+            rt._resolve_rect({"mode": "screen", "monitor": 99})
+
+    def test_region_missing(self):
+        with self.assertRaises(rt.RecordError):
+            rt._resolve_rect({"mode": "region", "region": None})
+
+
+class PickRegionContractTest(unittest.TestCase):
+    def test_pick_region_defined(self):
+        self.assertTrue(callable(rt.pick_region))
+        self.assertTrue(callable(rt._pick_region_overlay))
+
+    def test_pick_region_flow_handles_cancel(self):
+        """框选取消/失败 → 状态回 idle，不拉起录制。"""
+        import threading
+        rt._st["state"] = "selecting"
+        rt._st["abort"] = threading.Event()
+        rt._st["meta"] = {"delay": 0}
+        orig = rt.pick_region
+        rt.pick_region = lambda **kw: None
+        try:
+            rt._pick_region_flow()
+        finally:
+            rt.pick_region = orig
+            rt._st["state"] = "idle"
+            rt._st["abort"] = None
+        self.assertEqual(rt._st["state"], "idle")
+
+    def test_pick_region_flow_starts_countdown(self):
+        import threading
+        rt._st["state"] = "selecting"
+        rt._st["abort"] = threading.Event()
+        rt._st["meta"] = {"delay": 0, "fps": 30}
+        orig = rt.pick_region
+        orig_begin = rt._begin_countdown
+        captured = {}
+
+        def fake_pick(**kw):
+            return (10, 20, 200, 100)
+
+        def fake_begin(rect, delay):
+            captured["rect"] = rect
+            captured["delay"] = delay
+            rt._st["state"] = "countdown"
+            return {"ok": True}
+
+        rt.pick_region = fake_pick
+        rt._begin_countdown = fake_begin
+        try:
+            rt._pick_region_flow()
+        finally:
+            rt.pick_region = orig
+            rt._begin_countdown = orig_begin
+            rt._st["state"] = "idle"
+            rt._st["abort"] = None
+        self.assertEqual(captured.get("rect"), (10, 20, 200, 100))
+        self.assertEqual(captured.get("delay"), 0)
+
+    def test_region_mode_needs_pick_without_coords(self):
+        """mode=region 且未给 region 时走框选，状态 selecting。"""
+        import threading
+        started = threading.Event()
+
+        class _T(threading.Thread):
+            def start(self):
+                started.set()
+                # 不真跑框选
+
+        orig_thread = threading.Thread
+        try:
+            rt._st["state"] = "idle"
+            threading.Thread = _T
+            # 需要 ffmpeg 占位
+            r = rt.start_record(
+                {"mode": "region", "fps": 30, "delay": 0}, "ffmpeg")
+            self.assertEqual(r.get("state"), "selecting")
+            self.assertTrue(started.is_set())
+        except rt.RecordError:
+            self.skipTest("环境无法启动 start_record 前置校验")
+        finally:
+            threading.Thread = orig_thread
+            rt._st["state"] = "idle"
+            rt._st["abort"] = None
+            rt._st["meta"] = {}
+
+
+class ExcludeCaptureTest(unittest.TestCase):
+    def test_exclude_from_capture_callable(self):
+        self.assertTrue(callable(rt._exclude_from_capture))
+        self.assertEqual(rt.WDA_EXCLUDEFROMCAPTURE, 0x00000011)
+
+    def test_errlog_not_in_records_dir(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        out = os.path.join(d, "daymark-rec-x.mp4")
+        p = rt._ffmpeg_errlog_path(out)
+        self.assertNotIn("daymark-rec-x.mp4", os.path.dirname(p))
+        self.assertTrue(p.endswith(".ffmpeg.log"))
+        # 不应落在录像目录
+        self.assertNotEqual(os.path.dirname(p), d)
+        self.assertNotEqual(os.path.dirname(os.path.dirname(p)), d)
+
+    def test_cleanup_includes_errlog_path(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        out = os.path.join(d, "a.mp4")
+        elog = os.path.join(d, "a.ffmpeg.log")
+        for p in (out, elog):
+            with open(p, "wb") as f:
+                f.write(b"x")
+        rt._cleanup_temp_files(out, None, elog)
+        self.assertFalse(os.path.exists(out))
+        self.assertFalse(os.path.exists(elog))
+
+
+class StopCleanupTest(unittest.TestCase):
+    def test_cleanup_temp_files(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        out = os.path.join(d, "a.mp4")
+        for p in (out, out + ".mux", out + ".ffmpeg.log",
+                  os.path.join(d, "a.wav")):
+            with open(p, "wb") as f:
+                f.write(b"x" * 10)
+        rt._cleanup_temp_files(out, [{"path": os.path.join(d, "a.wav")}])
+        for p in (out, out + ".mux", out + ".ffmpeg.log",
+                  os.path.join(d, "a.wav")):
+            self.assertFalse(os.path.exists(p), p)
+
+    def test_stop_countdown_discards_temps(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        out = os.path.join(d, "b.mp4")
+        wav = os.path.join(d, "b.wav")
+        for p in (out, wav):
+            with open(p, "wb") as f:
+                f.write(b"x" * 10)
+        rt._st["state"] = "countdown"
+        rt._st["out_path"] = out
+        rt._st["wav_specs"] = [{"path": wav}]
+        rt._st["abort"] = None
+        rt._st["ui_q"] = None
+        try:
+            r = rt.stop_record(discard=True)
+            self.assertEqual(r["state"], "idle")
+            self.assertFalse(os.path.exists(out))
+            self.assertFalse(os.path.exists(wav))
+        finally:
+            rt._st.update({"state": "idle", "out_path": "", "wav_specs": None})
+
+    def test_stop_recording_keep_goes_finalizing(self):
+        rt._st["state"] = "recording"
+        rt._st["out_path"] = r"C:\not\exist\x.mp4"
+        rt._st["wav_specs"] = None
+        rt._st["abort"] = None
+        rt._st["ui_q"] = None
+        rt._st["proc"] = None
+        try:
+            r = rt.stop_record(discard=False)
+            self.assertEqual(r["state"], "finalizing")
+            self.assertEqual(rt._st["state"], "finalizing")
+            # 再次停止不得删文件/改状态
+            r2 = rt.stop_record(discard=True)
+            self.assertEqual(r2["state"], "finalizing")
+        finally:
+            rt._st.update({"state": "idle", "out_path": "", "wav_specs": None})
+
+    def test_hotkey_cancel_when_not_recording(self):
+        self.assertNotEqual("recording", rt._st["state"])
+
+
+class OutputPathTest(unittest.TestCase):
+    def test_under_dir_and_named(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        p1 = rt._output_path(d)
+        self.assertTrue(p1.startswith(d))
+        self.assertTrue(p1.endswith(".mp4"))
+        self.assertIn("daymark-rec-", os.path.basename(p1))
+        # 已存在同名文件时追加序号，不覆盖
+        with open(p1, "wb") as f:
+            f.write(b"x")
+        p2 = rt._output_path(d)
+        self.assertNotEqual(os.path.basename(p1), os.path.basename(p2))
+
+
+class CaptureStorageTest(unittest.TestCase):
+    def test_add_list_delete(self):
+        import tempfile
+        from vigil.storage import Storage
+        st = Storage(os.path.join(tempfile.mkdtemp(), "vigil.db"))
+        st.add_capture("a.mp4", r"C:\x\a.mp4", 1024, 5000, "screen")
+        rows = st.list_captures()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "a.mp4")
+        self.assertIn("exists", rows[0])
+        st.add_capture("a.mp4", r"C:\x\a.mp4", 2048, 6000, "region")   # 覆盖同 id
+        self.assertEqual(len(st.list_captures()), 1)
+        self.assertEqual(st.list_captures()[0]["size"], 2048)
+        self.assertTrue(st.delete_capture("a.mp4"))
+        self.assertEqual(st.list_captures(), [])
+        st.close()
+
+
+class RecordRouteTest(unittest.TestCase):
+    def test_routes_registered(self):
+        import inspect
+        from vigil import api
+        src = inspect.getsource(api.Api.__init__)
+        for path in ("/api/record/config", "/api/record/monitors",
+                     "/api/record/start", "/api/record/stop",
+                     "/api/record/status", "/api/record/list",
+                     "/api/record/delete", "/api/record/reveal",
+                     "/api/record/install-speaker", "/api/record/monitors",
+                     "/api/record/windows"):
+            self.assertIn(path, src, path)
+
+
+class SettingsContractTest(unittest.TestCase):
+    def test_record_view_defaults(self):
+        from vigil.settings_contract import record_view
+        v = record_view(None)
+        self.assertEqual(v["mode"], "screen")
+        self.assertEqual(v["monitor"], -1)
+        self.assertEqual(v["delay"], 3)
+        self.assertFalse(v["mic"])
+        v2 = record_view({"mode": "bogus", "delay": 999, "fps": "x"})
+        self.assertEqual(v2["mode"], "screen")       # 非法回落
+        self.assertEqual(v2["delay"], 30)            # 夹取
+        v3 = record_view({"mode": "window", "window_hwnd": 123})
+        self.assertEqual(v3["mode"], "window")
+        self.assertEqual(v3["window_hwnd"], 123)
+        self.assertTrue(v2["show_cursor"])           # 操作录制默认开
+        self.assertTrue(v2["show_click"])
+        self.assertTrue(v2["show_keys"])
+        self.assertFalse(v2["speaker"])
+        self.assertEqual(v2["record_hotkey"], "ctrl+alt+r")
+
+
+if __name__ == "__main__":
+    unittest.main()

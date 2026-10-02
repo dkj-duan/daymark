@@ -28,6 +28,7 @@ from .api_images import ImagesApiMixin
 from .api_monitor import MonitorApiMixin
 from .api_notes import NotesApiMixin
 from .api_ocr import OcrApiMixin
+from .api_record import RecordApiMixin
 from .api_report import ReportApiMixin
 from .api_settings import SettingsApiMixin
 from .api_sync import SyncApiMixin
@@ -49,6 +50,7 @@ __all__ = [
 class Api(
     MonitorApiMixin,
     OcrApiMixin,
+    RecordApiMixin,
     ImagesApiMixin,
     SettingsApiMixin,
     ReportApiMixin,
@@ -65,6 +67,8 @@ class Api(
     VideoApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
+        from . import record_tools
+        record_tools.bind_storage(storage)   # 录制结束线程异步落历史
         self.storage = storage
         self.scheduler = scheduler
         self.notifier = notifier
@@ -156,6 +160,16 @@ class Api(
             ("POST", re.compile(r"^/api/ocr/pin/close$"), self.ocr_pin_close),
             ("POST", re.compile(r"^/api/ocr/snip$"), self.ocr_snip_start),
             ("POST", re.compile(r"^/api/ocr/install$"), self.ocr_install),
+            ("GET", re.compile(r"^/api/record/config$"), self.record_config),
+            ("GET", re.compile(r"^/api/record/monitors$"), self.record_monitors),
+            ("GET", re.compile(r"^/api/record/windows$"), self.record_windows),
+            ("POST", re.compile(r"^/api/record/start$"), self.record_start),
+            ("POST", re.compile(r"^/api/record/install-speaker$"), self.record_install_speaker),
+            ("POST", re.compile(r"^/api/record/stop$"), self.record_stop),
+            ("GET", re.compile(r"^/api/record/status$"), self.record_status),
+            ("GET", re.compile(r"^/api/record/list$"), self.record_list),
+            ("POST", re.compile(r"^/api/record/delete$"), self.record_delete),
+            ("POST", re.compile(r"^/api/record/reveal$"), self.record_reveal),
             ("GET", re.compile(r"^/api/clipboard/list$"), self.clipboard_list),
             ("POST", re.compile(r"^/api/clipboard/clear$"), self.clipboard_clear),
             ("POST", re.compile(r"^/api/clipboard/(\d+)/copy$"), self.clipboard_copy),

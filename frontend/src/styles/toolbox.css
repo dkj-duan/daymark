@@ -76,6 +76,7 @@
 .tb-icon.amber { background: linear-gradient(135deg, #f59e0b, #d97706); }
 .tb-icon.cyan { background: linear-gradient(135deg, #22d3ee, #0891b2); }
 .tb-icon.rose { background: linear-gradient(135deg, #fb7185, #e11d48); }
+.tb-icon.indigo { background: linear-gradient(135deg, #818cf8, #4f46e5); }
 
 .tb-title { font-size: 15px; font-weight: 700; color: var(--text); }
 .tb-desc {

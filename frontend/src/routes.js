@@ -11,6 +11,7 @@ import {
   HomeOutlined, FileTextOutlined, EditOutlined, CheckSquareOutlined, SnippetsOutlined,
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ToolOutlined, GithubOutlined,
   GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined,
+  VideoCameraAddOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -30,6 +31,7 @@ export const PAGES = {
   ports: { hash: '#/ports', label: '端口监听', icon: ico(ApiOutlined) },
   upload: { hash: '#/upload', label: '文件上传', icon: ico(CloudUploadOutlined) },
   screenshot: { hash: '#/screenshot', label: '截图 OCR', icon: ico(CameraOutlined) },
+  record: { hash: '#/record', label: '屏幕录制', icon: ico(VideoCameraAddOutlined) },
 };
 
 /* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页；
@@ -42,7 +44,7 @@ export const BOTTOM_NAV_EXTRA = [
 ];
 
 /* 工具箱入口页：从工具箱进入时顶部显示返回条，Esc 也可返回 */
-export const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports', 'upload', 'screenshot'];
+export const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record'];
 
 export function parseHash() {
   const base = parseHashRoute();
@@ -108,6 +110,7 @@ export function parseHashRoute() {
   }
   if (h.startsWith('#/images')) return { page: 'images' };
   if (h.startsWith('#/screenshot')) return { page: 'screenshot' };
+  if (h.startsWith('#/record')) return { page: 'record' };
   if (h.startsWith('#/videos')) return { page: 'videos' };
   const gm = h.match(/^#\/git\?q=([^&]+)/);
   if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };

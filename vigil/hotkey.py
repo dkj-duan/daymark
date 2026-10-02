@@ -57,6 +57,14 @@ def _snip_hotkey_config(storage) -> tuple:
     return enabled, combo
 
 
+def _record_hotkey_config(storage) -> tuple:
+    """屏幕录制热键（默认 Ctrl+Alt+R）：开始上次参数 / 录制中再按即停止。"""
+    cfg = storage.get_setting("record", {}) or {}
+    enabled = bool(cfg.get("record_hotkey_enabled", True))
+    combo = str(cfg.get("record_hotkey") or "ctrl+alt+r").strip().lower()
+    return enabled, combo
+
+
 def _main_hotkey_config(storage) -> tuple:
     """主面板呼出热键的配置（默认 Ctrl+Alt+H）。"""
     cfg = storage.get_setting("app", {}) or {}
@@ -111,9 +119,12 @@ FEATURE_PALETTE = HotkeyFeature(
 FEATURE_SNIP = HotkeyFeature(
     "snip", "自由截图", _snip_hotkey_config, "ctrl+shift+s",
     None, "日迹 · 截图", 0, 0, True)
+FEATURE_RECORD = HotkeyFeature(
+    "record", "屏幕录制", _record_hotkey_config, "ctrl+alt+r",
+    None, "日迹 · 屏幕录制", 0, 0, True)
 
 FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
-            FEATURE_PALETTE, FEATURE_SNIP)
+            FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD)
 
 
 class QuickEntryPopup:

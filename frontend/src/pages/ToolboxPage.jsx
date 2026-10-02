@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
-  CloudUploadOutlined, CameraOutlined,
+  CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined,
 } from '@ant-design/icons';
 import '../styles/toolbox.css';
 
@@ -40,6 +40,13 @@ const TOOLS = [
     tone: 'rose',
     title: '截图 OCR',
     desc: '截屏或选图识别文字，一键复制；截图可钉到桌面置顶',
+  },
+  {
+    hash: '#/record',
+    icon: <VideoCameraAddOutlined />,
+    tone: 'indigo',
+    title: '屏幕录制',
+    desc: '全屏 / 多屏 / 框选区域，倒计时与悬浮条控制，H.264 MP4',
   },
   {
     hash: '#/upload',

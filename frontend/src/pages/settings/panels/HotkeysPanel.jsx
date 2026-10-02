@@ -2,7 +2,7 @@ import React from 'react';
 import { ThunderboltOutlined } from '@ant-design/icons';
 import { HotkeyRow, PanelHead } from '../fields.jsx';
 
-export default function HotkeysPanel({ appCfg, report, clip, todoCfg, hotkeySaving, applyHotkeyChange }) {
+export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg, hotkeySaving, applyHotkeyChange }) {
   return (
     <div className="set-panel card">
       <PanelHead icon={<ThunderboltOutlined />} color="ico-green" title="全局热键" desc="任意界面唤起主面板、命令面板与各功能小窗" />
@@ -58,6 +58,16 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, hotkeySavi
               busy={hotkeySaving}
               onEnabled={(v) => applyHotkeyChange('app', { snip_hotkey_enabled: v })}
               onCombo={(v) => applyHotkeyChange('app', { snip_hotkey: v })}
+            />
+            <HotkeyRow
+              label="屏幕录制"
+              hint="按上次参数开始录制；录制中再按即停止保存（默认 Ctrl+Alt+R）"
+              enabled={recordCfg?.record_hotkey_enabled !== false}
+              combo={recordCfg?.record_hotkey || 'ctrl+alt+r'}
+              defaultCombo="ctrl+alt+r"
+              busy={hotkeySaving}
+              onEnabled={(v) => applyHotkeyChange('record', { record_hotkey_enabled: v })}
+              onCombo={(v) => applyHotkeyChange('record', { record_hotkey: v })}
             />
             <HotkeyRow
               label="今日待办"

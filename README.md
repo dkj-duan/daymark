@@ -327,7 +327,7 @@ build_desktop.bat
 | `dist/Vigil/` | 程序目录（Vigil.exe + 运行库），目录模式运行、无临时解压 |
 | `dist/VigilSetup-<版本>.exe` | 安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
 
-版本号取自 `vigil/__init__.py` 的 `__version__`（当前 2.0.8）。
+版本号取自 `vigil/__init__.py` 的 `__version__`（当前 2.0.9）。
 
 模型分发分两类：`models/*.onnx`（去水印/修复/抠图/上色 AI 模型）不入 git，发布前放到仓库 `models/` 目录，spec 按文件存在与否条件打包、缺失自动降级；**RapidOCR 识别模型随 pip 包自带**，装了依赖就自动进安装包。
 

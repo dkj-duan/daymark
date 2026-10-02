@@ -20,6 +20,7 @@ import threading
 
 from .desktop_feature_windows import MainPanelPopup, PalettePopup, WebviewFeaturePopup
 from .ocr_tools import SnipTool
+from .record_tools import RecordHotkey
 from .desktop_jsapi import _file_dialog_kind, _make_js_api_class
 from .desktop_runtime import (
     SingleInstance,
@@ -172,6 +173,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             popup = PalettePopup(win_holder, _force_topmost, url=url)
         elif feature.key == "snip":
             popup = SnipTool()
+        elif feature.key == "record":
+            popup = RecordHotkey()
         elif feature.is_main_panel:
             popup = MainPanelPopup(win_holder, _force_topmost, url=url)
         elif use_webview_gui:

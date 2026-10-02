@@ -70,6 +70,22 @@ DEFAULTS: dict[str, Any] = {
         "ffmpeg_path": "",
         "output_dir": "",
     },
+    "record": {
+        "output_dir": "",          # 用户选定目录；空 = 数据目录 records/
+        "mode": "screen",          # screen / region（上次用的，热键复用）
+        "monitor": -1,             # -1 整个虚拟桌面，>=0 显示器索引
+        "fps": 30,                 # 15/24/25/30/60
+        "delay": 3,                # 倒计时秒数 0-30
+        "mic": False,
+        "mic_device": "",
+        "window_hwnd": 0,          # 窗口模式：上次录的窗口句柄
+        "speaker": False,          # 系统声音（WASAPI loopback）
+        "show_cursor": True,       # 操作录制：鼠标高亮圈
+        "show_click": True,        # 操作录制：点击涟漪
+        "show_keys": True,         # 操作录制：按键气泡
+        "record_hotkey": "ctrl+alt+r",
+        "record_hotkey_enabled": True,
+    },
     "profile": {
         "name": "",
         "avatar": "",
@@ -168,4 +184,37 @@ def videos_view(stored: dict | None) -> dict:
     return {
         "ffmpeg_path": str(raw.get("ffmpeg_path") or ""),
         "output_dir": str(raw.get("output_dir") or ""),
+    }
+
+
+def record_view(stored: dict | None) -> dict:
+    raw = stored or {}
+    mode = str(raw.get("mode") or "screen")
+    try:
+        fps = int(raw.get("fps") or 30)
+    except (TypeError, ValueError):
+        fps = 30
+    try:
+        monitor = int(raw.get("monitor") if raw.get("monitor") is not None else -1)
+    except (TypeError, ValueError):
+        monitor = -1
+    try:
+        delay = max(0, min(30, int(raw.get("delay") if raw.get("delay") is not None else 3)))
+    except (TypeError, ValueError):
+        delay = 3
+    return {
+        "output_dir": str(raw.get("output_dir") or ""),
+        "mode": mode if mode in ("screen", "region", "window") else "screen",
+        "monitor": monitor,
+        "fps": fps if fps in (15, 24, 25, 30, 60) else 30,
+        "delay": delay,
+        "mic": bool(raw.get("mic")),
+        "mic_device": str(raw.get("mic_device") or ""),
+        "window_hwnd": int(raw.get("window_hwnd") or 0),
+        "speaker": bool(raw.get("speaker")),
+        "show_cursor": bool(raw.get("show_cursor", True)),
+        "show_click": bool(raw.get("show_click", True)),
+        "show_keys": bool(raw.get("show_keys", True)),
+        "record_hotkey": str(raw.get("record_hotkey") or "ctrl+alt+r"),
+        "record_hotkey_enabled": bool(raw.get("record_hotkey_enabled", True)),
     }

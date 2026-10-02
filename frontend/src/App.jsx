@@ -32,6 +32,7 @@ const ComparePage = lazy(() => import('./pages/ComparePage.jsx'));
 const ToolboxPage = lazy(() => import('./pages/ToolboxPage.jsx'));
 const UploadPage = lazy(() => import('./pages/UploadPage.jsx'));
 const ScreenshotPage = lazy(() => import('./pages/ScreenshotPage.jsx'));
+const RecordPage = lazy(() => import('./pages/RecordPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
   const [authed, setAuthed] = useState(false);
@@ -164,7 +165,8 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'notes'
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
-    || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot';
+    || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
+    || page === 'record';
 
   return (
     <div className="app-shell">
@@ -213,6 +215,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'toolbox' && <ToolboxPage go={go} />}
             {page === 'upload' && <UploadPage go={go} focus={route.focus} />}
             {page === 'screenshot' && <ScreenshotPage />}
+            {page === 'record' && <RecordPage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

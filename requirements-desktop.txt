@@ -12,6 +12,8 @@ opencv-contrib-python-headless>=4.8
 onnxruntime>=1.16
 # Screenshot OCR local engine (PaddleOCR models bundled in the wheel)
 rapidocr-onnxruntime>=1.3
+# Screen recording: system audio via WASAPI loopback
+PyAudioWPatch>=0.2.12
 # xlsx compare enhancement (optional; stdlib fallback when missing)
 openpyxl>=3.1
 # Video (optional): install system FFmpeg on PATH, or:
