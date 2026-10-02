@@ -1,5 +1,6 @@
 """视频处理：参数构建与校验（不依赖本机 ffmpeg 的部分）。"""
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -678,6 +679,58 @@ class FfprobeFallbackTest(unittest.TestCase):
             self.assertEqual(meta["audio"], "aac")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class FindFfmpegPackagedPathTest(unittest.TestCase):
+    """打包后：exe 旁 bin/ 与数据目录 bin/ 都应能命中。"""
+
+    def test_data_dir_bin_found(self):
+        import tempfile
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, "bin"), exist_ok=True)
+        fake = os.path.join(home, "bin", "ffmpeg.exe")
+        with open(fake, "wb") as f:
+            f.write(b"stub")
+        old = os.environ.get("VIGIL_DATA_DIR")
+        os.environ["VIGIL_DATA_DIR"] = home
+        try:
+            with patch.object(vt.shutil, "which", return_value=""):
+                p = vt.find_ffmpeg()
+            self.assertEqual(os.path.normpath(p), os.path.normpath(fake))
+        finally:
+            if old is None:
+                os.environ.pop("VIGIL_DATA_DIR", None)
+            else:
+                os.environ["VIGIL_DATA_DIR"] = old
+            shutil.rmtree(home, ignore_errors=True)
+
+    def test_frozen_internal_bin_found(self):
+        import tempfile
+        from types import SimpleNamespace
+        root = tempfile.mkdtemp()
+        bin_dir = os.path.join(root, "_internal", "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        fake = os.path.join(bin_dir, "ffmpeg.exe")
+        with open(fake, "wb") as f:
+            f.write(b"stub")
+        old_frozen = getattr(sys, "frozen", None)
+        old_exe = sys.executable
+        try:
+            sys.frozen = True
+            sys.executable = os.path.join(root, "Vigil.exe")
+            with patch.object(vt.shutil, "which", return_value=""):
+                p = vt.find_ffmpeg()
+            self.assertEqual(os.path.normpath(p), os.path.normpath(fake))
+        finally:
+            if old_frozen is None:
+                try:
+                    delattr(sys, "frozen")
+                except Exception:
+                    sys.frozen = False
+            else:
+                sys.frozen = old_frozen
+            sys.executable = old_exe
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

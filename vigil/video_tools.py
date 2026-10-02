@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from datetime import date
 
@@ -62,7 +63,7 @@ def _child_kwargs() -> dict:
 
 
 def find_ffmpeg(custom: str = "") -> str:
-    """优先显式参数 → 设置覆盖 → PATH → 常见位置 → winget → imageio_ffmpeg。"""
+    """优先显式参数 → 设置覆盖 → PATH → 包内/数据目录 → 常见位置 → imageio_ffmpeg。"""
     for cand in (custom, _FFMPEG_OVERRIDE):
         if cand:
             p = os.path.abspath(os.path.expanduser(str(cand).strip().strip('"')))
@@ -71,7 +72,19 @@ def find_ffmpeg(custom: str = "") -> str:
     p = shutil.which("ffmpeg")
     if p:
         return p
-    candidates = [
+    # 打包后的查找顺序：exe 旁 bin/（spec 捆绑）→ 数据目录 bin/（一键安装落点）
+    frozen_dirs = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        frozen_dirs += [
+            os.path.join(exe_dir, "bin"),
+            os.path.join(exe_dir, "_internal", "bin"),
+            os.path.join(exe_dir, "_internal"),
+        ]
+    data_home = os.environ.get("VIGIL_DATA_DIR") or os.path.join(
+        os.path.expanduser("~"), ".vigil")
+    candidates = frozen_dirs + [
+        os.path.join(data_home, "bin", "ffmpeg.exe"),
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "ffmpeg.exe"),
         os.path.join(os.path.expanduser("~"), "scoop", "shims", "ffmpeg.exe"),
         r"C:\ffmpeg\bin\ffmpeg.exe",
@@ -79,6 +92,12 @@ def find_ffmpeg(custom: str = "") -> str:
         r"C:\ProgramData\chocolatey\bin\ffmpeg.exe",
     ]
     for c in candidates:
+        # frozen_dirs 里可能直接是目录（含 ffmpeg.exe）
+        if os.path.isdir(c):
+            cand = os.path.join(c, "ffmpeg.exe")
+            if os.path.isfile(cand):
+                return cand
+            continue
         if os.path.isfile(c):
             return c
     local = os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages")

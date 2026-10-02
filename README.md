@@ -329,7 +329,7 @@ build_desktop.bat
 
 版本号取自 `vigil/__init__.py` 的 `__version__`（当前 2.0.9）。
 
-模型分发分两类：`models/*.onnx`（去水印/修复/抠图/上色 AI 模型）不入 git，发布前放到仓库 `models/` 目录，spec 按文件存在与否条件打包、缺失自动降级；**RapidOCR 识别模型随 pip 包自带**，装了依赖就自动进安装包。
+模型分发分两类：`models/*.onnx`（去水印/修复/抠图/上色 AI 模型）不入 git，发布前放到仓库 `models/` 目录，spec 按文件存在与否条件打包、缺失自动降级；**RapidOCR 识别模型随 pip 包自带**，装了依赖就自动进安装包。**录屏/视频 FFmpeg**：构建环境装了 `imageio-ffmpeg` 时，spec 会把自带的 `ffmpeg.exe` 打进包内 `bin/`，目标机开箱可录；**扬声器采集** `PyAudioWPatch` 一并收包，缺包会在构建日志里告警。
 
 安装包要点：per-user 安装无需管理员权限；用户数据在 `%APPDATA%\vigil`，升级/卸载都不动它；老系统缺 WebView2 运行时时安装器自动下载微软官方引导器；未签名，首次运行有 SmartScreen 提示（「仍要运行」即可）。
 

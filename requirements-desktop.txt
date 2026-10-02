@@ -20,5 +20,6 @@ openpyxl>=3.1
 # pip install imageio-ffmpeg
 # Global hotkeys on Windows use native RegisterHotKey (no extra lib);
 # only Linux/macOS need: keyboard>=0.13
+imageio-ffmpeg>=0.4.9   # 打包时自带 ffmpeg.exe，录屏/视频处理开箱可用
 
 # Packaging also needs: pip install pyinstaller

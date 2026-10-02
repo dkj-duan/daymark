@@ -106,6 +106,35 @@ except ImportError:
     print("[spec] 警告：构建环境未安装 rapidocr-onnxruntime，"
           "安装包的截图识字将只剩系统 OCR 兜底。")
 
+# 录屏扬声器：PyAudioWPatch（WASAPI loopback）运行时按需 import，
+# 必须显式收集模块 + 原生 PortAudio DLL，否则安装包里勾选「扬声器」报缺组件。
+_audio_hidden = []
+try:
+    from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
+    _audio_libs = collect_dynamic_libs("pyaudiowpatch") or collect_dynamic_libs("pyaudio")
+    if _audio_libs:
+        _binaries += _audio_libs
+    _audio_hidden = collect_submodules("pyaudiowpatch")
+    print(f"[spec] pyaudiowpatch 已收集（libs={len(_audio_libs)}, subs={len(_audio_hidden)}）")
+except ImportError:
+    print("[spec] 警告：构建环境未安装 PyAudioWPatch，"
+          "安装包将无法录制扬声器（麦克风仍可用）。"
+          "打包机先执行 pip install -r requirements-desktop.txt")
+
+# 录屏/视频 FFmpeg：构建时装了 imageio-ffmpeg 就把自带的 ffmpeg.exe
+# 打进包内 bin/，目标机开箱可用，无需再点一键安装。
+try:
+    from imageio_ffmpeg import get_ffmpeg_exe as _get_ff
+    _ff_exe = _get_ff()
+    if _ff_exe and os.path.isfile(_ff_exe):
+        _binaries.append((_ff_exe, "bin"))
+        print(f"[spec] 已捆绑 ffmpeg → bin/ffmpeg.exe（{os.path.getsize(_ff_exe)//1024} KB）")
+    else:
+        print("[spec] 警告：imageio-ffmpeg 未找到可执行文件，安装包需运行时再装 FFmpeg")
+except ImportError:
+    print("[spec] 警告：构建环境未安装 imageio-ffmpeg，"
+          "安装包的录屏/视频处理需运行时一键安装 FFmpeg")
+
 _models_dir = os.path.join(ROOT, "models")
 if os.path.isdir(_models_dir):
     for _name in os.listdir(_models_dir):
@@ -129,6 +158,11 @@ a = Analysis(
         # 截图 OCR 本地引擎（按需 import，防漏；模型数据在上方 collect）
         "rapidocr_onnxruntime",
         *_rapid_hidden,
+        # 录屏扬声器（WASAPI loopback，运行时 import）
+        "pyaudiowpatch",
+        *_audio_hidden,
+        # FFmpeg 定位：pip 一键装后 find_ffmpeg 会 import imageio_ffmpeg
+        "imageio_ffmpeg",
     ],
     hookspath=[],
     hooksconfig={},
