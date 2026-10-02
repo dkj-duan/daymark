@@ -235,13 +235,10 @@ def window_rect(hwnd: int) -> dict:
 
 
 
-# 录制边框宽：屏上画 B px 红框提示，实际采集区域整体内缩 B+2——
-# 边框物理上在 gdigrab 采集范围之外，"可见但不可录"（layered 窗口会被
-# gdigrab 的 CAPTUREBLT 采集，实测无效，故用几何内缩方案）。
-# 多缩的 2px：DWM 对色键透明窗口的边缘抗锯齿会向内侧溢出约 1px，
-# 贴着采集线画框仍会在帧边缘留下红线（实测实锤），留合成余量。
+# 录制边框宽：屏上画 B px 红框提示。描边/悬浮条走 WDA_EXCLUDEFROMCAPTURE，
+# 用户可见、成片不含；因此采集不再几何内缩，可录满显示器原生分辨率（2K/4K）。
 REC_BORDER = 4
-REC_INSET = REC_BORDER + 2
+REC_INSET = 0   # 历史：曾为挡红框内缩 B+2；WDA 排除后保留常量兼容旧测试/调用
 
 # Win10 2004+：系统截图 / gdigrab / 多数录屏 API 都不采集带此亲和的窗口。
 # 实测 gdigrab 会采走 WS_EX_LAYERED（CAPTUREBLT），只有 WDA 能把悬浮条挡在成片外。
@@ -958,20 +955,10 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
                     cmd_q.put({"cmd": "close"})
                     return
             # 拉起 ffmpeg（音频 WAV 已在倒计时期间并行录制）。
-            # 采集区域整体内缩 REC_BORDER：屏上红框画在外圈 B px，
-            # 物理上落在采集范围外——可见但录不进画面
+            # 描边/悬浮条走 WDA_EXCLUDEFROMCAPTURE，采集整框原生分辨率（2K/4K 不缩水）
             ffmpeg = st.get("ffmpeg")
-            _x, _y, _w, _h = st["rect"]
             meta = st["meta"] or {}
-            if int(meta.get("window_hwnd") or 0):
-                x, y, w, h = _x, _y, _w, _h   # 窗口模式不内缩（无红框）
-            else:
-                # 全屏/区域：采集内缩 REC_INSET（边框宽+DWM 合成余量），
-                # 红框画在外圈、不进画面
-                x = _x + REC_INSET
-                y = _y + REC_INSET
-                w = max(32, _w - 2 * REC_INSET)
-                h = max(32, _h - 2 * REC_INSET)
+            x, y, w, h = st["rect"]
             hwnd = int(meta.get("window_hwnd") or 0)
             cmd = build_ffmpeg_cmd(ffmpeg, out_path, x=x, y=y, w=w, h=h,
                                    fps=int(meta.get("fps") or 30),
@@ -994,7 +981,7 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
                 st["state"] = "recording"
             # UI：撤遮罩、条转计时，并按设置叠操作注解层（同一解释器）
             cmd_q.put({"cmd": "recording", "meta": meta,
-                       "rect": (_x, _y, _w, _h)})   # UI 用原始区域：描边画外圈
+                       "rect": (x, y, w, h)})
             proc.wait()   # 阻塞到 stdin 'q' 收尾或外部退出
             # stop_record 会与这里并发清状态：时长/落库判断只用本地值，
             # started_at 被清零不能当"没录过"
@@ -1450,8 +1437,7 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
     num = tk.Label(root, text="", bg="black", fg="#ffffff",
                    font=(_SNIP_FONT, 180, "bold"))
 
-    # ---- 录制描边：贴录制区域四周的红框（Frame 拼边；采集已内缩，
-    #      框在物理上不进画面；中间是透明窗体不挡操作视图） ----
+    # ---- 录制描边：贴录制区域四周的红框（Frame 拼边；WDA 排除后不进成片） ----
     border = tk.Toplevel(root)
     border.overrideredirect(True)
     border.attributes("-topmost", True)
@@ -1558,42 +1544,51 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
     act.withdraw()
     canvas = tk.Canvas(act, width=vw, height=vh, bg=key_bg, highlightthickness=0)
     canvas.pack()
-    ring = canvas.create_oval(0, 0, 0, 0, outline="#ffc53d", width=3,
-                              state="hidden")
+    # 不画常驻鼠标圈；点击涟漪 / 按键气泡按需出现
     key_label = tk.Label(act, text="", bg="#1d2129", fg="#ffffff",
                          font=(_SNIP_FONT, 16, "bold"), padx=16, pady=8)
 
     pt = wintypes.POINT()
+    # 修饰键集合：第二段普通键要排除它们，避免 "Alt + Alt"
+    _MOD_VKS = {vk for vk, _ in _VK_MOD_ORDER} | {0x5B, 0x5C}
+
+    def _hide_key_label():
+        try:
+            key_label.place_forget()
+        except Exception:
+            pass
+        key_label.config(text="")
+        ks["shown_at"] = 0.0
 
     def poll_action():
-        """操作注解：鼠标圈 / 点击涟漪 / 按键气泡（会录进画面——注解本意）。"""
+        """操作注解：点击涟漪 / 按键气泡（会录进画面——注解本意）。
+
+        - 不画常驻鼠标圈
+        - 按键气泡只在有键按下时出现，松开后短暂停留再隐藏（不留空白框）"""
         meta = st["meta"] or {}
         rect = st["rect"] or (0, 0, vw, vh)
-        if meta.get("show_cursor"):
-            user32.GetCursorPos(ctypes.byref(pt))
-            cx, cy = pt.x - vx, pt.y - vy
-            canvas.coords(ring, cx - 13, cy - 13, cx + 13, cy + 13)
-            canvas.itemconfig(ring, state="normal")
         if meta.get("show_click"):
             for vk in (0x01, 0x02):
                 down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
                 if down and not last_btn[vk]:
                     user32.GetCursorPos(ctypes.byref(pt))
-                    ripples[canvas.create_oval(
-                        pt.x - vx - 12, pt.y - vy - 12,
-                        pt.x - vx + 12, pt.y - vy + 12,
+                    cx, cy = pt.x - vx, pt.y - vy
+                    item = canvas.create_oval(
+                        cx - 12, cy - 12, cx + 12, cy + 12,
                         outline="#ff7a45" if vk == 0x01 else "#f5b609",
-                        width=5)] = time.time()
+                        width=5)
+                    # 记录圆心，涟漪从点击点扩散
+                    ripples[item] = (time.time(), cx, cy)
                 last_btn[vk] = down
-            for item, t0 in list(ripples.items()):
+            for item, info in list(ripples.items()):
+                t0, cx, cy = info
                 e = time.time() - t0
                 if e > 0.45:
                     canvas.delete(item)
                     ripples.pop(item, None)
                 else:
                     r = 12 + e * 90
-                    canvas.coords(item, pt.x - vx - r, pt.y - vy - r,
-                                  pt.x - vx + r, pt.y - vy + r)
+                    canvas.coords(item, cx - r, cy - r, cx + r, cy + r)
                     canvas.itemconfig(item, width=max(1, int(5 * (1 - e / 0.45))))
         if meta.get("show_keys"):
             down_now = {vk for vk in _VK_NAMES
@@ -1601,15 +1596,20 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
             if down_now != ks["down"]:
                 ks["down"] = set(down_now)
                 ks["shown_at"] = time.time()
-                parts = [name for vk, name in _VK_MOD_ORDER if vk in ks["down"]]
-                parts += [_VK_NAMES[vk] for vk in sorted(ks["down"])
-                          if vk not in (0x5B, 0x5C)]
-                key_label.config(text=" + ".join(parts))
-                key_label.place(x=(rect[0] - vx + rect[2] / 2), y=vh - 96,
-                                anchor="center")
-            elif ks["shown_at"] and time.time() - ks["shown_at"] > 1.2:
-                key_label.config(text="")
-                ks["shown_at"] = 0.0
+                if not ks["down"]:
+                    # 全部松开：短暂停留后隐藏，避免闪烁
+                    pass
+                else:
+                    parts = [name for vk, name in _VK_MOD_ORDER if vk in ks["down"]]
+                    parts += [_VK_NAMES[vk] for vk in sorted(ks["down"])
+                              if vk not in _MOD_VKS]
+                    key_label.config(text=" + ".join(parts))
+                    key_label.place(x=(rect[0] - vx + rect[2] / 2),
+                                    y=vh - 96, anchor="center")
+            elif (not ks["down"]) and ks["shown_at"] and \
+                    time.time() - ks["shown_at"] > 0.8:
+                # 无键按下且停留够久 → 收掉气泡（不留空白框）
+                _hide_key_label()
 
     def cleanup_and_quit():
         # 只 quit 退出 mainloop；destroy/清引用放在线程栈上做。
@@ -1652,8 +1652,7 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
                     st["hwnd"] = int((msg["meta"] or {}).get("window_hwnd") or 0)
                     rect = msg["rect"]
                     if not st["hwnd"]:
-                        # 红框画在原始区域外圈（采集已内缩，框不进画面）。
-                        # geometry 先定 WxH 再 place（顺序错了红框会铺满整窗）
+                        # 红框画在区域外圈；WDA_EXCLUDEFROMCAPTURE 保证不进成片
                         border.geometry(f"{rect[2]}x{rect[3]}"
                                         f"+{rect[0] - vx}+{rect[1] - vy}")
                         _place_border(rect[2], rect[3])
@@ -1663,10 +1662,8 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
                     _place_bar(rect)
                     label.config(text="00:00", fg="#e8eaed")
                     meta = msg["meta"]
-                    if (meta.get("show_cursor") or meta.get("show_click")
-                            or meta.get("show_keys")):
-                        key_label.place(x=(rect[0] - vx + rect[2] / 2),
-                                        y=vh - 96, anchor="center")
+                    if meta.get("show_click") or meta.get("show_keys"):
+                        # 按键气泡/点击涟漪按需出现，这里不再预置空白框
                         act.deiconify()
                         # 注解层要录进画面：刻意不加 LAYERED
                 elif cmd == "close":
