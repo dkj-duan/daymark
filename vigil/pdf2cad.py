@@ -92,7 +92,8 @@ class Primitive:
     layer: str
     color: tuple
     width_mm: float
-    linetype: str
+    linetype: str           # 样式线型（虚线样式 = DASHn）
+    entity_linetype: str = "BYLAYER"   # 实体线型覆盖：预切虚线段用 CONTINUOUS
     # 几何字段（按 kind 取用，坐标均为目标单位）
     p1: tuple | None = None
     p2: tuple | None = None
@@ -435,6 +436,16 @@ class _LayerTable:
         self._lt[dashes] = name
         return name
 
+    def cycle(self, linetype: str) -> float:
+        """线型图案周期（mm）：一段虚线+一段空隙的总长。"""
+        for dashes, name in self._lt.items():
+            if name == linetype:
+                import re
+                nums = [abs(float(x)) for x in
+                        re.findall(r"-?\d+\.?\d*", dashes)]
+                return sum(nums) * MM_PER_PT or 1.0
+        return 1.0
+
     @property
     def linetypes(self) -> dict:
         return dict(self._lt)
@@ -477,20 +488,19 @@ def _dash_to_pattern(dashes: str, width_mm: float) -> list:
 
 def _emit_primitive(prim: Primitive, msp, true_colors: dict):
     lay = prim.layer
+    attrs = {"layer": lay, "linetype": prim.entity_linetype}
     if prim.kind == "LINE":
-        e = msp.add_line(prim.p1, prim.p2, dxfattribs={"layer": lay})
+        e = msp.add_line(prim.p1, prim.p2, dxfattribs=attrs)
     elif prim.kind == "CIRCLE":
-        e = msp.add_circle(prim.center, prim.radius,
-                           dxfattribs={"layer": lay})
+        e = msp.add_circle(prim.center, prim.radius, dxfattribs=attrs)
     elif prim.kind == "ARC":
         e = msp.add_arc(prim.center, prim.radius, prim.a0,
                         (prim.a0 + prim.a1) % 360.0 if prim.a1 < 360 else 360.0,
-                        dxfattribs={"layer": lay})
+                        dxfattribs=attrs)
         a1 = prim.a0 + prim.a1
         e.dxf.end_angle = a1 % 360.0 if a1 % 360.0 else 360.0
     elif prim.kind == "POLYLINE":
-        e = msp.add_lwpolyline(prim.pts, format="xy",
-                               dxfattribs={"layer": lay},
+        e = msp.add_lwpolyline(prim.pts, format="xy", dxfattribs=attrs,
                                close=prim.closed)
     else:
         return
@@ -555,22 +565,33 @@ def convert_pdf_to_dxf(path: str, out_path: str,
                     continue
                 layer, lt = layers.layer(seg.color, seg.width, seg.dashes)
                 w_mm = seg.width * scale
+                # 虚线可能被导出器预先切成离散小段（本例中位 0.13mm）：
+                # 短于 1.5×图案周期的段再套虚线线型会整个消失，实体上
+                # 覆盖 CONTINUOUS——段间空隙本身就是虚线效果
+                entity_lt = "BYLAYER"
                 # —— 曲线拟合：贝塞尔链尝试圆/圆弧（闭合链拟合达标=整圆）——
                 if seg.bezier and len(seg.pts) > 2:
                     flat = _flatten_chain(seg.pts)
                     fit = _fit_arc_from_chain(flat, tol, scale)
                     if fit is not None:
+                        if lt != "CONTINUOUS":
+                            cycle = layers.cycle(lt)
+                            plen = sum(math.dist(flat[i], flat[i + 1])
+                                       for i in range(len(flat) - 1)) * scale
+                            if plen < cycle * 1.5:
+                                entity_lt = "CONTINUOUS"
                         if fit[0] == "circle":
                             _, cx, cy, r = fit
                             prims.append(Primitive(
                                 "CIRCLE", layer, seg.color, w_mm, lt,
-                                center=(cx * scale, cy * scale), radius=r * scale))
+                                center=(cx * scale, cy * scale), radius=r * scale,
+                                entity_linetype=entity_lt))
                         else:
                             _, cx, cy, r, a0, span = fit
                             prims.append(Primitive(
                                 "ARC", layer, seg.color, w_mm, lt,
                                 center=(cx * scale, cy * scale), radius=r * scale,
-                                a0=a0, a1=span))
+                                a0=a0, a1=span, entity_linetype=entity_lt))
                         continue
                 # —— 折线/直线：共线合并后按闭合与否输出 ——
                 if seg.bezier and len(seg.pts) > 2:
@@ -580,14 +601,22 @@ def convert_pdf_to_dxf(path: str, out_path: str,
                 merged = _merge_collinear(flat, tol / MM_PER_PT)
                 closed = _is_closed(merged, tol / MM_PER_PT * 2)
                 coords = [(px_ * scale, py_ * scale) for px_, py_ in merged]
+                if lt != "CONTINUOUS":
+                    cycle = layers.cycle(lt)
+                    plen = sum(math.dist(flat[i], flat[i + 1])
+                               for i in range(len(flat) - 1)) * scale
+                    if plen < cycle * 1.5:
+                        entity_lt = "CONTINUOUS"
                 if len(coords) == 2:
                     prims.append(Primitive(
                         "LINE", layer, seg.color, w_mm, lt,
-                        p1=coords[0], p2=coords[1]))
+                        p1=coords[0], p2=coords[1],
+                        entity_linetype=entity_lt))
                 else:
                     prims.append(Primitive(
                         "POLYLINE", layer, seg.color, w_mm, lt,
-                        pts=coords, closed=closed))
+                        pts=coords, closed=closed,
+                        entity_linetype=entity_lt))
 
             # —— 文字 ——
             mode = text_mode
