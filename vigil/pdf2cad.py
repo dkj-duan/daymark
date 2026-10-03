@@ -405,19 +405,26 @@ def _visible(seg: Seg) -> bool:
 # ============================================================
 
 class _LayerTable:
-    """样式 → 图层名/线型 去重表。颜色用真彩色画在对应图层上。"""
+    """样式 → 图层名/线型 去重表。颜色用真彩色画在对应图层上；
+    虚线样式绑定到图层线型（图层不挂线型 = 中心线变实线，已翻车）。"""
 
     def __init__(self):
-        self._styles: dict = {}
+        self._styles: dict = {}      # style key -> (layer name, linetype)
         self._lt: dict = {}
 
-    def layer(self, color: tuple, width: float, dashes: str) -> str:
+    def layer(self, color: tuple, width: float, dashes: str) -> tuple:
         key = (tuple(round(c, 3) for c in color), round(width, 2),
                dashes or "")
         if key not in self._styles:
             name = f"P{len(self._styles) + 1:02d}_{_color_name(color)}"
-            self._styles[key] = name
+            self._styles[key] = (name, self.linetype(dashes))
         return self._styles[key]
+
+    def layer_linetype(self, layer: str) -> str:
+        for name, lt in self._styles.values():
+            if name == layer:
+                return lt
+        return "CONTINUOUS"
 
     def linetype(self, dashes: str) -> str:
         if not dashes:
@@ -546,8 +553,7 @@ def convert_pdf_to_dxf(path: str, out_path: str,
                 pts = _sample_seg(seg)
                 if len(pts) < 2:
                     continue
-                layer = layers.layer(seg.color, seg.width, seg.dashes)
-                lt = layers.linetype(seg.dashes)
+                layer, lt = layers.layer(seg.color, seg.width, seg.dashes)
                 w_mm = seg.width * scale
                 # —— 曲线拟合：贝塞尔链尝试圆/圆弧（闭合链拟合达标=整圆）——
                 if seg.bezier and len(seg.pts) > 2:
@@ -589,7 +595,7 @@ def convert_pdf_to_dxf(path: str, out_path: str,
                 # 有 ToUnicode 可靠映射（rawdict 能拿到字符）即 tt 模式
                 mode = "tt" if content.texts else "path"
             if mode in ("tt", "text") and content.texts:
-                layer = layers.layer((0, 0, 0), 0, "")
+                layer, _ = layers.layer((0, 0, 0), 0, "")
                 for t in content.texts:
                     prims.append(Primitive(
                         "TEXT", layer, t.color, 0, "CONTINUOUS"))
@@ -615,7 +621,9 @@ def convert_pdf_to_dxf(path: str, out_path: str,
     seen_layers = {p.layer for p in prims} | {"P00_默认"}
     doc.layers.add("P00_默认", color=7)
     for name in sorted(seen_layers - {"P00_默认"}):
-        doc.layers.add(name, color=7)
+        # 线型必须挂到图层：DXF 实体线型默认 BYLAYER，
+        # 图层全是 CONTINUOUS 时中心线/虚线一律变实线（已翻车）
+        doc.layers.add(name, color=7, linetype=layers.layer_linetype(name))
     for dash, lt in layers.linetypes.items():
         try:
             pattern = _dash_to_pattern(dash, 0.0)

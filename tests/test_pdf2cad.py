@@ -176,6 +176,14 @@ class ConvertTest(unittest.TestCase):
         # 虚线样式生成自定义线型
         lt_names = {lt.dxf.name for lt in d.linetypes}
         self.assertTrue(any(n.startswith("DASH") for n in lt_names))
+        # 线型必须挂到图层（图层全是 CONTINUOUS = 中心线变实线，已翻车）
+        dashed_layers = [lay for lay in d.layers
+                         if lay.dxf.linetype.startswith("DASH")]
+        self.assertGreaterEqual(len(dashed_layers), 1)
+        # 该图层上确实有实体
+        layer_name = dashed_layers[0].dxf.name
+        ents = [e for e in d.modelspace() if e.dxf.layer == layer_name]
+        self.assertGreater(len(ents), 0)
 
     def test_reject_scan(self):
         import fitz
