@@ -565,33 +565,24 @@ def convert_pdf_to_dxf(path: str, out_path: str,
                     continue
                 layer, lt = layers.layer(seg.color, seg.width, seg.dashes)
                 w_mm = seg.width * scale
-                # 虚线可能被导出器预先切成离散小段（本例中位 0.13mm）：
-                # 短于 1.5×图案周期的段再套虚线线型会整个消失，实体上
-                # 覆盖 CONTINUOUS——段间空隙本身就是虚线效果
-                entity_lt = "BYLAYER"
+                # 导出器把点画线拆成片段、每片段自带相位 0 的完整虚线数组，
+                # 实体跟随图层 DASH 线型即可与 PDF 渲染逐段一致
                 # —— 曲线拟合：贝塞尔链尝试圆/圆弧（闭合链拟合达标=整圆）——
                 if seg.bezier and len(seg.pts) > 2:
                     flat = _flatten_chain(seg.pts)
                     fit = _fit_arc_from_chain(flat, tol, scale)
                     if fit is not None:
-                        if lt != "CONTINUOUS":
-                            cycle = layers.cycle(lt)
-                            plen = sum(math.dist(flat[i], flat[i + 1])
-                                       for i in range(len(flat) - 1)) * scale
-                            if plen < cycle * 1.5:
-                                entity_lt = "CONTINUOUS"
                         if fit[0] == "circle":
                             _, cx, cy, r = fit
                             prims.append(Primitive(
                                 "CIRCLE", layer, seg.color, w_mm, lt,
-                                center=(cx * scale, cy * scale), radius=r * scale,
-                                entity_linetype=entity_lt))
+                                center=(cx * scale, cy * scale), radius=r * scale))
                         else:
                             _, cx, cy, r, a0, span = fit
                             prims.append(Primitive(
                                 "ARC", layer, seg.color, w_mm, lt,
                                 center=(cx * scale, cy * scale), radius=r * scale,
-                                a0=a0, a1=span, entity_linetype=entity_lt))
+                                a0=a0, a1=span))
                         continue
                 # —— 折线/直线：共线合并后按闭合与否输出 ——
                 if seg.bezier and len(seg.pts) > 2:
@@ -601,22 +592,14 @@ def convert_pdf_to_dxf(path: str, out_path: str,
                 merged = _merge_collinear(flat, tol / MM_PER_PT)
                 closed = _is_closed(merged, tol / MM_PER_PT * 2)
                 coords = [(px_ * scale, py_ * scale) for px_, py_ in merged]
-                if lt != "CONTINUOUS":
-                    cycle = layers.cycle(lt)
-                    plen = sum(math.dist(flat[i], flat[i + 1])
-                               for i in range(len(flat) - 1)) * scale
-                    if plen < cycle * 1.5:
-                        entity_lt = "CONTINUOUS"
                 if len(coords) == 2:
                     prims.append(Primitive(
                         "LINE", layer, seg.color, w_mm, lt,
-                        p1=coords[0], p2=coords[1],
-                        entity_linetype=entity_lt))
+                        p1=coords[0], p2=coords[1]))
                 else:
                     prims.append(Primitive(
                         "POLYLINE", layer, seg.color, w_mm, lt,
-                        pts=coords, closed=closed,
-                        entity_linetype=entity_lt))
+                        pts=coords, closed=closed))
 
             # —— 文字 ——
             mode = text_mode
