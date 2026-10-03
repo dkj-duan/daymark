@@ -25,6 +25,8 @@ from .api_compare import CompareApiMixin
 from .api_devlog import DevlogApiMixin
 from .api_home import HomeApiMixin
 from .api_images import ImagesApiMixin
+from .api_launcher import LauncherApiMixin
+from .api_memory import MemoryApiMixin
 from .api_monitor import MonitorApiMixin
 from .api_notes import NotesApiMixin
 from .api_ocr import OcrApiMixin
@@ -65,6 +67,8 @@ class Api(
     AuthApiMixin,
     UploadApiMixin,
     VideoApiMixin,
+    MemoryApiMixin,
+    LauncherApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
         from . import record_tools
@@ -213,6 +217,17 @@ class Api(
             ("PUT", re.compile(r"^/api/uploads/([\w\-]{8,64})$"), self.upload_update),
             ("DELETE", re.compile(r"^/api/uploads/([\w\-]{8,64})$"), self.upload_remove),
             ("POST", re.compile(r"^/api/uploads/([\w\-]{8,64})/share$"), self.upload_share),
+            ("GET", re.compile(r"^/api/memory/status$"), self.memory_status),
+            ("POST", re.compile(r"^/api/memory/pause$"), self.memory_pause),
+            ("GET", re.compile(r"^/api/memory/search$"), self.memory_search),
+            ("GET", re.compile(r"^/api/memory/apps$"), self.memory_apps),
+            ("GET", re.compile(r"^/api/memory/frame/(\d+)$"), self.memory_frame),
+            ("GET", re.compile(r"^/api/memory/activity/day$"), self.memory_activity_day),
+            ("GET", re.compile(r"^/api/memory/activity/range$"), self.memory_activity_range),
+            ("POST", re.compile(r"^/api/memory/clear$"), self.memory_clear),
+            ("GET", re.compile(r"^/api/launcher/search$"), self.launcher_search),
+            ("POST", re.compile(r"^/api/launcher/exec$"), self.launcher_exec),
+            ("GET", re.compile(r"^/api/hotkeys/status$"), self.hotkeys_status),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载

@@ -33,8 +33,9 @@ async function persist(title, content, tags) {
   }
 }
 
-/** 全局热键速记小窗 —— Ant Design，与主应用同主题；关闭走系统标题栏 / Esc */
-export default function QuickNote() {
+/** 全局热键速记小窗 —— Ant Design，与主应用同主题；关闭走系统标题栏 / Esc。
+ *  embedded：作为启动器的「速记完整表单」视图嵌入（Esc 返回启动器）。 */
+export default function QuickNote({ embedded = false, onBack = null }) {
   const { message } = AntApp.useApp();
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -103,7 +104,12 @@ export default function QuickNote() {
         e.preventDefault();
         save();
       }
-      if (e.key === 'Escape') closeWin();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        // 嵌在启动器里：Esc 回启动器；独立窗口：Esc 关窗
+        if (onBack) onBack();
+        else closeWin();
+      }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -120,7 +126,7 @@ export default function QuickNote() {
               记录每一天的成长
             </Typography.Text>
           </div>
-          <span className="qn-kbd">Esc 关闭</span>
+          <span className="qn-kbd">{embedded ? 'Esc 返回启动器' : 'Esc 关闭'}</span>
         </header>
 
         <main className="qn-body">

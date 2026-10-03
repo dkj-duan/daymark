@@ -207,6 +207,9 @@
 .rec-bar-r { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .rec-hint { font-size: 11.5px; color: var(--text3); }
 .rec-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 命名注意：本文件在主包、record.css（录制页）是访问时才插入的懒 chunk——
+   两侧 rec- 前缀共用字母空间，录制页若定义同名裸类会后到覆盖这里
+   （日报变半屏事故的来源）。任一侧新增类名先互查一遍。 */
 /* 子页要占满内容区：flex 列里 margin:0 auto 会让子项收缩成 fit-content，
    贴纸墙因此被压成一列，所以限宽只在独立页时用类名加 */
 .rec-body > * { flex: 1; min-height: 0; width: 100%; }

@@ -185,7 +185,9 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             continue
         feature_popups[feature.key] = popup
         listener = HotkeyListener(storage, popup=popup, feature=feature)
-        # 热键冲突时不重复注册：后注册的会抢系统热键，先到先得并告警
+        # 热键冲突时不重复注册：后注册的会抢系统热键，先到先得并告警。
+        # 冲突被跳过的 listener 也必须进重载清单——否则用户在设置里改掉
+        # 冲突组合保存后，这个功能的热键永远救不回来（只能重启应用）
         try:
             enabled, combo = feature.config_fn(storage)
         except Exception:
@@ -193,8 +195,9 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         if enabled and combo:
             key = (combo or "").strip().lower()
             if key in used_combos:
-                log.warning("热键冲突：%s 与已有功能都用 %s，跳过注册 %s",
+                log.warning("热键冲突：%s 与已有功能都用 %s，跳过注册 %s（改掉其一并保存即可恢复）",
                             feature.label, key, feature.key)
+                hotkey_listeners.append(listener)
                 continue
             used_combos.add(key)
         listener.start()
@@ -215,6 +218,16 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 MainPanelPopup._win32_show(w, hwnd)
             except Exception:
                 log.exception("唤回主面板失败")
+
+    # 启动器执行的跳转：先唤回主窗口（含最小化恢复），再改 hash 导航。
+    # evaluate_js 在热键/JS 线程上调用与 PalettePopup 同一模式。
+    def _navigate_main(hash_path):
+        import json as _json
+        _focus_main_panel()
+        w = win_holder.get("win")
+        if w is not None:
+            w.evaluate_js(f"location.hash = {_json.dumps(str(hash_path))}")
+    _JsApi.navigate_main = _navigate_main
 
     from .desktop_popup import DesktopPopupManager
     notifier.desktop_popup = DesktopPopupManager(

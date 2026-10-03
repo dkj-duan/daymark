@@ -499,3 +499,20 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
   padding-left: 16px;
   padding-right: 16px;
 }
+
+/* 热键注册状态条（HotkeysPanel 顶部） */
+.hk-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.hk-status.warn {
+  border-color: color-mix(in srgb, var(--orange) 45%, transparent);
+  background: var(--orange-bg);
+}
+.hk-status .ant-tag { flex: none; }
+.hk-status-text { font-size: 12px; color: var(--text2); line-height: 1.6; }

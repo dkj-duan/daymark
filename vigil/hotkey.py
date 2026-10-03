@@ -103,8 +103,9 @@ FEATURE_MAIN = HotkeyFeature(
     "main", "主面板", _main_hotkey_config, "ctrl+alt+h",
     None, "日迹 Daymark", 0, 0, True)
 FEATURE_QUICK = HotkeyFeature(
-    "quick", "日报速记", _get_hotkey_config, "ctrl+alt+d",
-    "/quick", "日迹 · 速记", 480, 560, False)
+    "quick", "全局启动器", _get_hotkey_config, "ctrl+alt+d",
+    # uTools 式启动器：宽一些放下「标题 + 说明 + 类型徽标」三列
+    "/quick", "日迹 · 启动器", 660, 540, False)
 FEATURE_CLIPBOARD = HotkeyFeature(
     "clipboard", "剪贴板历史", _clipboard_hotkey_config, "ctrl+alt+v",
     "/clipboard", "日迹 · 剪贴板历史", 460, 680, True)
@@ -272,6 +273,9 @@ class _WinHotkeyThread:
         self._on_fire = on_fire
         self._tid = None
         self._failed = False
+        # 注册结果落定事件：start() 必须等到 RegisterHotKey 的确定成败，
+        # 只等线程起来会把「即将失败」误报成注册成功
+        self._ready = threading.Event()
 
     @property
     def ok(self) -> bool:
@@ -283,11 +287,10 @@ class _WinHotkeyThread:
             return False
         t = threading.Thread(target=self._run, name="vigil-hotkey", daemon=True)
         t.start()
-        for _ in range(50):  # 等消息线程就绪并确认注册结果
-            if self._tid is not None:
-                break
-            time.sleep(0.02)
-        return self._tid is not None and not self._failed
+        if not self._ready.wait(3.0):
+            self._failed = True
+            log.warning("热键线程 3 秒未就绪，按注册失败处理")
+        return not self._failed
 
     def _run(self):
         ct = self._ct
@@ -296,8 +299,9 @@ class _WinHotkeyThread:
         hotkey_id = 0xB00B
         if not self._user32.RegisterHotKey(None, hotkey_id, self._mods, self._vk):
             self._failed = True
+            self._ready.set()
             return
-        self._failed = False
+        self._ready.set()
         m = wintypes.MSG()
         lpmsg = ct.byref(m)
         while self._user32.GetMessageW(lpmsg, None, 0, 0) > 0:
@@ -333,6 +337,7 @@ class _WinDoubleTapThread:
         self._window_ms = window_ms
         self._tid = None
         self._failed = False
+        self._ready = threading.Event()   # 钩子安装结果落定（防误报成功）
         self._proc = None    # 持有钩子回调引用，防止被 GC
         self._state = None   # None / (vk, 首次按下时刻, 已松开)
 
@@ -345,11 +350,10 @@ class _WinDoubleTapThread:
             return False
         t = threading.Thread(target=self._run, name="vigil-hotkey-double", daemon=True)
         t.start()
-        for _ in range(50):
-            if self._tid is not None:
-                break
-            time.sleep(0.02)
-        return self._tid is not None and not self._failed
+        if not self._ready.wait(3.0):
+            self._failed = True
+            log.warning("双击热键钩子 3 秒未就绪，按注册失败处理")
+        return not self._failed
 
     def stop(self):
         if self._tid:
@@ -389,7 +393,9 @@ class _WinDoubleTapThread:
         hook = u32.SetWindowsHookExW(self.WH_KEYBOARD_LL, self._proc, None, 0)
         if not hook:
             self._failed = True
+            self._ready.set()
             return
+        self._ready.set()
         m = wintypes.MSG()
         while u32.GetMessageW(ct.byref(m), None, 0, 0) > 0:
             pass  # 钩子回调经由本线程消息循环投递；WM_QUIT 结束
@@ -424,7 +430,14 @@ class HotkeyListener:
     config_fn / feature 决定从哪份设置读组合键；popup 由桌面端在 start()
     之前注入（webview 小窗或 tkinter 兜底）。popup 为 None 时触发安全空转，
     避免剪贴板/待办热键误弹速记窗。
+
+    注册失败会自动重试（升级/重装后旧进程尚未退出、开机期组合键被其他
+    程序短暂占用，都是启动时刻的常见冲突）：2s→5s→10s→…→60s 退避，
+    之后每 60s 一次，直到注册成功或设置改成其他组合。以前失败即静止，
+    用户只能重新保存设置触发 reload 才能恢复。
     """
+
+    RETRY_DELAYS = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
 
     def __init__(self, storage, popup=None, config_fn=None, feature=None):
         self.storage = storage
@@ -434,6 +447,8 @@ class HotkeyListener:
         self._impl = None       # 当前实现（_WinHotkeyThread 或 keyboard 句柄）
         self._combo = None
         self._lock = threading.Lock()
+        self._retry_timer = None
+        self._retry_n = 0
 
     @property
     def combo(self):
@@ -443,8 +458,19 @@ class HotkeyListener:
     def label(self):
         return self.feature.label if self.feature else "全局热键"
 
-    def start(self):
-        self.reload()
+    @property
+    def registered(self) -> bool:
+        return self._impl is not None
+
+    def state(self) -> dict:
+        """设置页热键状态行：enabled/combo 读当前设置，registered 看实际。"""
+        try:
+            enabled, combo = self.config_fn(self.storage)
+        except Exception:
+            enabled, combo = True, ""
+        return {"label": self.label, "combo": self._combo or combo,
+                "enabled": bool(enabled), "registered": self.registered,
+                "retrying": self._retry_timer is not None}
 
     def _fire(self):
         """热键触发入口：间接引用当前弹窗，运行中替换弹窗实现也生效。"""
@@ -459,47 +485,81 @@ class HotkeyListener:
         except Exception:
             log.exception("热键呼出目标窗口失败：%s", self.label)
 
+    def start(self):
+        self.reload()
+
     def reload(self):
-        """按最新设置重新注册（设置保存后调用）。"""
+        """按最新设置重新注册（设置保存后调用）。失败自动排重试。"""
         with self._lock:
+            self._cancel_retry_locked()
             self._unregister()
             enabled, combo = self.config_fn(self.storage)
             if not enabled:
+                self._retry_n = 0
                 log.info("全局热键未启用（设置里可开启）")
                 return
             if os.name == "nt":
                 if is_double_combo(combo):
                     impl = _WinDoubleTapThread(combo, self._fire)
-                    if impl.start():
-                        self._impl, self._combo = impl, combo
-                        log.info("全局热键已注册：%s（双击触发）· %s", combo, self.label)
-                    else:
-                        log.warning("热键 %s 注册失败（低级键盘钩子可能被占用）· %s", combo, self.label)
+                    ok = impl.start()
+                    verb = "双击触发"
                 else:
                     impl = _WinHotkeyThread(combo, self._fire)
-                    if impl.start():
-                        self._impl, self._combo = impl, combo
-                        log.info("全局热键已注册：%s · %s", combo, self.label)
-                    else:
-                        log.warning("热键 %s 注册失败（可能被其他程序占用，或缺少主键）· %s", combo, self.label)
+                    ok = impl.start()
+                    verb = "组合键"
             else:
                 if is_double_combo(combo):
                     log.warning("双击触发热键暂仅支持 Windows")
+                    self._retry_n = 0
                     return
-                self._register_keyboard_lib(combo)
+                impl, ok = self._register_keyboard_lib(combo)
+                verb = "keyboard 库"
+            if ok:
+                self._impl, self._combo = impl, combo
+                self._retry_n = 0
+                log.info("全局热键已注册：%s（%s）· %s", combo, verb, self.label)
+            else:
+                # 记住目标组合：重试日志与状态页都能看出在等什么
+                self._combo = combo
+                if self._retry_n == 0:
+                    log.warning("热键 %s 注册失败（可能被其他程序或退出的旧进程占用），"
+                                "开始自动重试 · %s", combo, self.label)
+                self._schedule_retry_locked()
+
+    def _schedule_retry_locked(self):
+        if self._retry_timer is not None:
+            return
+        delay = self.RETRY_DELAYS[min(self._retry_n, len(self.RETRY_DELAYS) - 1)]
+        self._retry_n += 1
+        timer = threading.Timer(delay, self._retry_fire)
+        timer.daemon = True
+        self._retry_timer = timer
+        timer.start()
+        log.info("热键 %s 将在 %.0f 秒后第 %d 次重试 · %s",
+                 self._combo, delay, self._retry_n, self.label)
+
+    def _retry_fire(self):
+        with self._lock:
+            self._retry_timer = None
+        self.reload()
+
+    def _cancel_retry_locked(self):
+        if self._retry_timer is not None:
+            self._retry_timer.cancel()
+            self._retry_timer = None
 
     def _register_keyboard_lib(self, combo):
         try:
             import keyboard
         except ImportError:
             log.warning("非 Windows 平台需 pip install keyboard 才能用全局热键")
-            return
+            return None, False
         try:
             handle = keyboard.add_hotkey(combo, self._fire)
-            self._impl, self._combo = ("keyboard", handle), combo
-            log.info("全局热键已注册：%s", combo)
+            return ("keyboard", handle), True
         except Exception as e:
             log.warning("热键 %s 注册失败：%s", combo, e)
+            return None, False
 
     def _unregister(self):
         impl = self._impl
@@ -517,4 +577,6 @@ class HotkeyListener:
 
     def stop(self):
         with self._lock:
+            self._cancel_retry_locked()
+            self._retry_n = 0
             self._unregister()

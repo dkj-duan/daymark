@@ -210,6 +210,39 @@ def _make_js_api_class(storage, api_holder=None):
         def close_quick(self):
             _JsApi._dismiss_feature("quick")
 
+        def close_launcher(self):
+            """启动器窗口的 Esc/执行后隐藏（与 close_quick 同一窗口）。"""
+            _JsApi._dismiss_feature("quick")
+
+        def launcher_search(self, q=""):
+            """启动器聚合搜索（免鉴权，本地进程直读）。"""
+            from vigil import launcher
+            return {"items": launcher.build_results(storage, str(q or ""))}
+
+        def launcher_exec(self, item):
+            """执行启动器结果。带 navigate 的结果先唤起主窗口再跳 hash，
+            主窗口可能最小化——必须走 _win32_show 那套恢复（WebView2 白屏坑）。"""
+            from vigil import launcher
+            import json as _json
+            if not isinstance(item, dict):
+                return {"ok": False, "error": "无效的结果"}
+            r = launcher.execute(storage, item)
+            nav = str(r.get("navigate") or "")
+            if nav and r.get("ok"):
+                navigate = type(self).navigate_main
+                if callable(navigate):
+                    try:
+                        navigate(nav)
+                    except Exception:
+                        log.exception("启动器跳转主窗口失败：%s", nav)
+                else:
+                    # 桌面壳没接导航（理论上不会发生）：至少把主面板带出来
+                    return {**r, "navigate": nav, "message": r.get("message") or "已打开"}
+            # 跳剪贴板详情等没有 message 的静默成功
+            return r
+
+        navigate_main = None  # desktop.run_desktop 注入：fn(hash)
+
         def list_clipboard(self, q="", kind="", limit=60, offset=0):
             """小窗读历史（免鉴权，本地进程直读）。"""
             limit = max(1, min(int(limit or 60), 200))

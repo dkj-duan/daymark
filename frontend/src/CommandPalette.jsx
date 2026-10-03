@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FileTextOutlined,
-  FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HomeOutlined, PictureOutlined,
+  FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
+  HomeOutlined, PictureOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
   ProfileOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
@@ -27,6 +28,7 @@ const ACTIONS = [
   { id: 'go-videos', title: '打开视频处理', sub: '压缩 / 裁剪 / 转码 / GIF', icon: <VideoCameraOutlined />, href: '#/videos' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
   { id: 'go-sites', title: '打开网站监听', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
+  { id: 'go-memory', title: '打开屏幕记忆', sub: '搜索看过的画面 · 时间分布', icon: <HistoryOutlined />, href: '#/memory' },
   { id: 'new-todo', title: '新建待办', sub: '跳转到待办并打开表单', icon: <PlusOutlined />, href: '#/todo?new=1' },
   { id: 'new-note', title: '速记今日工作', sub: '回到首页随手记', icon: <FileTextOutlined />, href: '#/' },
   { id: 'open-settings', title: '打开设置', sub: '热键 / 通知 / 数据', icon: <ThunderboltOutlined />, href: '#/settings' },

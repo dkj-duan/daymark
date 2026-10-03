@@ -81,6 +81,7 @@ class Scheduler:
     SYNC_CHECK_EVERY = 30      # 云同步收尾检查周期（秒）：补标 missing 小图、跑下载队列；
                                # 开了自动同步时也在这里静默提交 push/pull（_auto_sync_kinds）
     BACKUP_CHECK_EVERY = 3600  # 每周全库备份的检查周期（小时级任务每小时看一眼）
+    MEMORY_CLEAN_EVERY = 3600  # 屏幕记忆/时间追踪的保留期清理（小时级任务每小时看一眼）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         self.storage = storage
@@ -106,20 +107,34 @@ class Scheduler:
         self._last_devlog_check = time.time()
         self._last_sync_check = time.time()
         self._last_backup_check = time.time()
+        self._last_memory_clean = time.time()
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
         self._devlog_fired = set()   # 本次运行已提醒过的日期
         self._thread = None
+        self.memory = None           # MemoryService（屏幕记忆/时间追踪采集线程）
 
     # ---------- 生命周期 ----------
 
     def start(self):
         self.reload()
+        self._start_memory()
         self._thread = threading.Thread(target=self._loop, name="vigil-scheduler", daemon=True)
         self._thread.start()
 
     def stop(self):
+        if self.memory is not None:
+            self.memory.stop()
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._sync_pool.shutdown(wait=False, cancel_futures=True)
+
+    def _start_memory(self):
+        """屏幕记忆 + 时间追踪采集线程。失败只记日志——不能拖垮监控主路径。"""
+        try:
+            from . import memory_tools
+            self.memory = memory_tools.MemoryService(self.storage)
+            self.memory.start()
+        except Exception:
+            log.exception("屏幕记忆采集服务启动失败")
 
     def refresh_soon(self):
         """监控配置刚被增删改时调用，让主循环立刻同步一次。"""
@@ -195,6 +210,9 @@ class Scheduler:
                 if now - self._last_backup_check >= self.BACKUP_CHECK_EVERY:
                     self._last_backup_check = now
                     self._pool.submit(self._weekly_backup)
+                if now - self._last_memory_clean >= self.MEMORY_CLEAN_EVERY:
+                    self._last_memory_clean = now
+                    self._pool.submit(self._memory_cleanup)
             except Exception:
                 log.exception("调度循环异常")
             self.stop_event.wait(self.TICK)
@@ -356,6 +374,16 @@ class Scheduler:
                 self.submit_sync(kind)
         except Exception:
             log.exception("同步检查失败")
+
+    def _memory_cleanup(self):
+        """屏幕记忆保留期清理：过期图片、过期帧行、孤儿 JPEG、活动区间。"""
+        try:
+            from . import memory_tools
+            out = memory_tools.cleanup(self.storage)
+            if any(out.values()):
+                log.info("屏幕记忆清理：%s", out)
+        except Exception:
+            log.exception("屏幕记忆清理失败")
 
     def _weekly_backup(self):
         """每周一次全库备份到 <data_dir>/backups/，保留最近 4 份。

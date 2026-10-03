@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
-  CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined,
+  CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
 } from '@ant-design/icons';
 import '../styles/toolbox.css';
 
@@ -47,6 +47,13 @@ const TOOLS = [
     tone: 'indigo',
     title: '屏幕录制',
     desc: '全屏 / 多屏 / 框选区域，倒计时与悬浮条控制，H.264 MP4',
+  },
+  {
+    hash: '#/memory',
+    icon: <HistoryOutlined />,
+    tone: 'blue',
+    title: '屏幕记忆',
+    desc: '后台截存画面并识别文字，搜索你看过的任何东西；时间分布统计每天用在哪',
   },
   {
     hash: '#/upload',

@@ -1,12 +1,58 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { Tag } from 'antd';
 import { ThunderboltOutlined } from '@ant-design/icons';
+import { api } from '../../../api.js';
 import { HotkeyRow, PanelHead } from '../fields.jsx';
 
+/* 热键实际注册状态：注册失败的会自动重试，这里只负责把现状亮出来 */
+function useHotkeyStatus() {
+  const [status, setStatus] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api('GET', '/api/hotkeys/status')
+      .then((d) => { if (alive) setStatus(d.hotkeys || []); })
+      .catch(() => {});
+    load();
+    const t = setInterval(load, 10000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  return status;
+}
+
+function HotkeyStatusBar({ hotkeys }) {
+  if (!hotkeys || !hotkeys.length) return null;   // 浏览器模式：没有全局热键
+  const active = hotkeys.filter((h) => h.enabled);
+  if (!active.length) return null;
+  const retrying = active.filter((h) => !h.registered);
+  if (!retrying.length) {
+    return (
+      <div className="set-field wide">
+        <div className="hk-status ok">
+          <Tag color="green" style={{ margin: 0 }}>全部已注册</Tag>
+          <span className="hk-status-text">{active.length} 个热键均在监听</span>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="set-field wide">
+      <div className="hk-status warn">
+        <Tag color="orange" style={{ margin: 0 }}>注册中</Tag>
+        <span className="hk-status-text">
+          {retrying.map((h) => `${h.label}（${h.combo}）`).join('、')} 正在自动重试——常见于重装或升级后旧进程尚未退出，稍候即可恢复；长时间未恢复说明组合键被其他软件占用，换一个组合保存。
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg, hotkeySaving, applyHotkeyChange }) {
+  const hotkeys = useHotkeyStatus();
   return (
     <div className="set-panel card">
       <PanelHead icon={<ThunderboltOutlined />} color="ico-green" title="全局热键" desc="任意界面唤起主面板、命令面板与各功能小窗" />
       <div className="set-grid">
+        <HotkeyStatusBar hotkeys={hotkeys} />
         <div className="set-field wide">
           <div className="hotkey-list">
             <HotkeyRow
@@ -30,8 +76,8 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
               onCombo={(v) => applyHotkeyChange('app', { palette_hotkey: v })}
             />
             <HotkeyRow
-              label="日报速记"
-              hint="召唤速记小窗，随手记录今天做了什么"
+              label="全局启动器"
+              hint="uTools 式：搜应用 / 笔记 / 待办 / 剪贴板，回车直接速记一句话（默认 Ctrl+Alt+D）"
               enabled={report.hotkey_enabled}
               combo={report.hotkey}
               defaultCombo="ctrl+alt+d"

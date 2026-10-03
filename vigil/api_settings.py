@@ -31,6 +31,7 @@ from .settings_contract import (
     clipboard_view,
     images_view,
     llm_view,
+    memory_view,
     record_view,
     todo_view,
     videos_view,
@@ -79,6 +80,7 @@ class SettingsApiMixin:
             "images": images_view(self.storage.get_setting("images", {})),
             "videos": videos_view(self.storage.get_setting("videos", {})),
             "record": record_view(self.storage.get_setting("record", {})),
+            "memory": memory_view(self.storage.get_setting("memory", {})),
         }
 
     def save_settings(self, match, query, body):
@@ -134,6 +136,7 @@ class SettingsApiMixin:
         self._save_devlog_settings(body.get("devlog"))
         self._save_app_settings(body.get("app"))
         self._save_sync_settings(body.get("sync"))
+        self._save_memory_settings(body.get("memory"))
         if isinstance(body.get("images"), dict):
             img_cfg = self.storage.get_setting("images", {}) or {}
             if "output_dir" in body["images"]:
@@ -506,6 +509,25 @@ class SettingsApiMixin:
             new["hotkey"] = combo
         self.storage.set_setting("todo", new)
 
+    def hotkeys_status(self, match, query, body):
+        """热键实际注册状态（浏览器模式没有全局热键，返回空列表）。"""
+        seen, out = set(), []
+        listeners = list(self.hotkey_listeners or []) + [
+            x for x in (self.hotkey_listener, self.clipboard_hotkey_listener,
+                        self.todo_hotkey_listener) if x]
+        for l in listeners:
+            if not l or id(l) in seen:
+                continue
+            seen.add(id(l))
+            state = getattr(l, "state", None)
+            if not callable(state):
+                continue
+            try:
+                out.append(state())
+            except Exception:
+                pass
+        return 200, {"hotkeys": out}
+
     def _save_devlog_settings(self, d_in):
         """开发日志设置：提醒开关 / 提醒时刻（HH:mm:ss）/ 是否自动生成草稿。"""
         from . import devlog as devlog_mod
@@ -514,6 +536,31 @@ class SettingsApiMixin:
             return
         new = {**devlog_mod.settings(self.storage), **patch}
         self.storage.set_setting("devlog", new)
+
+    def _save_memory_settings(self, m_in):
+        """屏幕记忆 / 时间追踪设置：只收认识的白名单键，数值经 memory_view 钳制；
+        采集线程每轮重读设置，改完无需重启。"""
+        if not isinstance(m_in, dict):
+            return
+        old = memory_view(self.storage.get_setting("memory", {}))
+        new = dict(old)
+        for k in ("screen_enabled", "activity_enabled", "paused", "idle_skip",
+                  "ocr_enabled", "ocr_game_skip"):
+            if k in m_in:
+                new[k] = bool(m_in[k])
+        for k in ("interval_sec", "idle_timeout_sec", "jpeg_quality", "max_width",
+                  "dedupe_threshold", "image_keep_days", "text_keep_days",
+                  "activity_interval_sec", "activity_keep_days"):
+            if k in m_in:
+                try:
+                    new[k] = int(m_in[k])
+                except (TypeError, ValueError):
+                    pass  # 非数值忽略，保存后仍走 view 钳制
+        if "excluded_apps" in m_in and isinstance(m_in["excluded_apps"], list):
+            new["excluded_apps"] = [str(x).strip()[:60] for x in m_in["excluded_apps"][:50]
+                                    if str(x).strip()]
+        new = memory_view(new)
+        self.storage.set_setting("memory", new)
 
     # ---------- 通知测试 / 登录 ----------
 

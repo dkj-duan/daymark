@@ -19,6 +19,7 @@ import DevlogPanel from './settings/panels/DevlogPanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
+import MemoryPanel from './settings/panels/MemoryPanel.jsx';
 import DataPanel from './settings/panels/DataPanel.jsx';
 import SyncPanel from './settings/panels/SyncPanel.jsx';
 import SecurityPanel from './settings/panels/SecurityPanel.jsx';
@@ -153,6 +154,7 @@ export default function SettingsPage({
   const setReport = (patch) => setS((old) => ({ ...old, report: { ...old.report, ...patch } }));
   const setLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
   const setClip = (patch) => setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
+  const setMem = (patch) => setS((old) => ({ ...old, memory: { ...(old.memory ?? {}), ...patch } }));
   const setTodoCfg = (patch) => setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
   const setDevlog = (patch) => setS((old) => ({ ...old, devlog: { ...(old.devlog ?? {}), ...patch } }));
   const setNotify = (patch) => set({ notify: { ...s.notify, ...patch } });
@@ -160,6 +162,7 @@ export default function SettingsPage({
   const report = s.report ?? {};
   const llm = report.llm ?? {};
   const clip = s.clipboard ?? {};
+  const mem = s.memory ?? {};
   const todoCfg = s.todo ?? {};
   const recordCfg = s.record ?? {};
   const devlog = s.devlog ?? {};
@@ -479,6 +482,24 @@ export default function SettingsPage({
           hotkey: clip.hotkey || 'ctrl+alt+v',
           keep_days: clip.keep_days ?? 7,
         },
+        memory: {
+          screen_enabled: mem.screen_enabled !== false,
+          activity_enabled: mem.activity_enabled !== false,
+          paused: !!mem.paused,
+          interval_sec: mem.interval_sec ?? 5,
+          idle_skip: mem.idle_skip !== false,
+          idle_timeout_sec: mem.idle_timeout_sec ?? 300,
+          jpeg_quality: mem.jpeg_quality ?? 45,
+          max_width: mem.max_width ?? 1680,
+          dedupe_threshold: mem.dedupe_threshold ?? 4,
+          ocr_enabled: mem.ocr_enabled !== false,
+          ocr_game_skip: mem.ocr_game_skip !== false,
+          image_keep_days: mem.image_keep_days ?? 7,
+          text_keep_days: mem.text_keep_days ?? 180,
+          activity_interval_sec: mem.activity_interval_sec ?? 5,
+          activity_keep_days: mem.activity_keep_days ?? 365,
+          excluded_apps: mem.excluded_apps ?? [],
+        },
         todo: {
           hotkey_enabled: todoCfg.hotkey_enabled !== false,
           hotkey: todoCfg.hotkey || 'ctrl+alt+t',
@@ -709,6 +730,9 @@ export default function SettingsPage({
         clip={clip}
         setClip={setClip}
       />
+    ),
+    memory: () => (
+      <MemoryPanel mem={mem} setMem={setMem} />
     ),
     data: () => (
       <DataPanel

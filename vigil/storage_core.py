@@ -11,6 +11,7 @@ import threading
 
 from .storage_blobs import BlobStorageMixin
 from .storage_clipboard import ClipboardStorageMixin
+from .storage_memory import MemoryStorageMixin
 from .storage_monitor import MonitorStorageMixin
 from .storage_notes import NotesStorageMixin
 from .storage_report import ReportStorageMixin
@@ -34,6 +35,7 @@ class Storage(
     SyncStorageMixin,
     UploadStorageMixin,
     CaptureStorageMixin,
+    MemoryStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
@@ -120,6 +122,10 @@ class Storage(
         if self._fts_ok and not self.get_setting("search_index_v1"):
             self._rebuild_search_index()
             self.set_setting("search_index_v1", True)
+        # 帧索引首次启用：screen_frames 建在 FTS 可用之后的老库里没有 memory_fts 行
+        if self._fts_ok and not self.get_setting("memory_fts_v1"):
+            self._rebuild_memory_fts()
+            self.set_setting("memory_fts_v1", True)
 
     def _rebuild_search_index(self):
         """全量重建全文索引（首次启用或索引缺失时）。含 notes 墓碑行——

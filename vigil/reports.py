@@ -299,6 +299,37 @@ def _completed_todos_section(storage, start_day: str, end_day: str = None) -> st
     return "\n".join(lines) + "\n"
 
 
+def _fmt_duration(ms: int) -> str:
+    m = max(1, round(ms / 60000))
+    h, m = divmod(m, 60)
+    return f"{h} 小时 {m} 分" if h else f"{m} 分钟"
+
+
+def _activity_section(storage, s_day: str, e_day: str, top: int = 6) -> str:
+    """时间追踪段：活跃总时长 + 头部应用排行。没有区间数据时返回空串。"""
+    try:
+        rows = storage.activity_events_range(s_day, e_day)
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    per_app: dict = {}
+    for r in rows:
+        name = (r.get("app") or "").strip() or "（未知应用）"
+        per_app[name] = per_app.get(name, 0) + int(r.get("seconds") or 0) * 1000
+    total = sum(per_app.values())
+    if not total:
+        return ""
+    ranked = sorted(per_app.items(), key=lambda kv: -kv[1])[:top]
+    lines = ["## 时间分布",
+             f"> 时间追踪：活跃 {len(per_app)} 个应用，合计 {_fmt_duration(total)}",
+             *[
+                 f"- {name} — {_fmt_duration(ms)}（{round(ms * 100 / total)}%）"
+                 for name, ms in ranked
+             ]]
+    return "\n".join(lines)
+
+
 def build_daily(storage, day: str) -> str:
     entries = storage.report_entries(day=day)
     lines = [f"# 工作日报 · {day}", ""]
@@ -357,6 +388,9 @@ def build_daily(storage, day: str) -> str:
                 todo_sec = body + "\n" + "\n".join(add_lines) + "\n"
     if todo_sec:
         lines += ["", todo_sec]
+    act = _activity_section(storage, day, day)
+    if act:
+        lines += ["", act]
     mon = _monitor_section(storage, day, day)
     if mon:
         lines += ["", mon]
@@ -453,6 +487,10 @@ def build_weekly(storage, start: datetime.date, template: str = None) -> str:
         out += "\n\n" + todo_body
     if "{{monitor}}" not in tpl and mon:
         out += "\n\n" + mon.strip()
+    # 时间追踪段固定补在末尾（不占模板位，没有数据时整体不出现）
+    act = _activity_section(storage, s_day, e_day)
+    if act:
+        out += "\n\n" + act
     return out.strip() + "\n"
 
 

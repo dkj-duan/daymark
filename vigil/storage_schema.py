@@ -238,6 +238,40 @@ CREATE TABLE IF NOT EXISTS captures (
     deleted_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_captures_created ON captures (created_at);
+
+-- 屏幕记忆帧：后台静默截屏，一行一帧。text 是 OCR 识别文本（异步回填），
+-- file 是数据目录内 JPEG 相对路径（过图片保留期后置空，行与文字仍在）。
+-- 刻意不进全局 search_index：帧的量级是每天几千行，混进首页全局搜索
+-- 会把其他域的结果挤没；检索走独立的 memory_fts。
+CREATE TABLE IF NOT EXISTS screen_frames (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts         INTEGER NOT NULL,              -- 采集时刻（Unix ms）
+    day        TEXT NOT NULL,                 -- YYYY-MM-DD（本地时区，按天过滤）
+    app        TEXT NOT NULL DEFAULT '',      -- 前台进程名（如 chrome）
+    title      TEXT NOT NULL DEFAULT '',      -- 前台窗口标题
+    file       TEXT NOT NULL DEFAULT '',      -- JPEG 相对路径 memory/frames/...
+    phash      TEXT NOT NULL DEFAULT '',      -- 感知哈希（16 位 hex，相邻帧去重）
+    ocr_state  TEXT NOT NULL DEFAULT 'skip',  -- pending/done/skip/off/error
+    text       TEXT NOT NULL DEFAULT '',      -- OCR 识别文本
+    ocr_ms     INTEGER NOT NULL DEFAULT 0,    -- 识别耗时
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_frames_ts ON screen_frames (ts);
+CREATE INDEX IF NOT EXISTS idx_frames_day ON screen_frames (day);
+
+-- 时间追踪：前台窗口区间（进程+标题不变则合并成一段）。
+-- seconds 冗余存储，聚合统计不用每行做减法；闲置/锁屏不产生区间。
+CREATE TABLE IF NOT EXISTS activity_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    day        TEXT NOT NULL,                 -- YYYY-MM-DD（区间起点所在日）
+    start_ts   INTEGER NOT NULL,
+    end_ts     INTEGER NOT NULL,
+    app        TEXT NOT NULL DEFAULT '',
+    title      TEXT NOT NULL DEFAULT '',
+    seconds    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_activity_day ON activity_events (day);
+CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_events (start_ts);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA
@@ -356,4 +390,26 @@ CREATE TABLE IF NOT EXISTS share_links (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_share_upload ON share_links (upload_id);
+
+-- 屏幕记忆全文索引（独立于 search_index，见 screen_frames 表注释）。
+-- 同样靠触发器同步：OCR 异步回填 text 时 UPDATE 触发重索引。
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+    ref  UNINDEXED,
+    title,
+    body,
+    tokenize = 'unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_ai AFTER INSERT ON screen_frames BEGIN
+    INSERT INTO memory_fts (ref, title, body) VALUES (
+        CAST(new.id AS TEXT), fts_seg(new.app || ' ' || new.title), fts_seg(new.text));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_au
+AFTER UPDATE OF app, title, text ON screen_frames BEGIN
+    DELETE FROM memory_fts WHERE ref = CAST(old.id AS TEXT);
+    INSERT INTO memory_fts (ref, title, body) VALUES (
+        CAST(new.id AS TEXT), fts_seg(new.app || ' ' || new.title), fts_seg(new.text));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_ad AFTER DELETE ON screen_frames BEGIN
+    DELETE FROM memory_fts WHERE ref = CAST(old.id AS TEXT);
+END;
 """

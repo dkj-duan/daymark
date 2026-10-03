@@ -89,19 +89,39 @@ def _ocr_rapidocr(png: bytes) -> str:
     """PaddleOCR 模型 + onnxruntime，离线本地识别，中英效果远好于系统引擎。"""
     from rapidocr_onnxruntime import RapidOCR
     global _rapid_ocr
-    if _rapid_ocr is None:
-        _rapid_ocr = RapidOCR()
+    with _rapid_lock:
+        if _rapid_ocr is None:
+            _rapid_ocr = RapidOCR()
     import numpy as np
     from PIL import Image
     img = Image.open(io.BytesIO(png)).convert("RGB")
     arr = np.asarray(img)[:, :, ::-1]          # RGB → BGR（cv2 口径）
-    result, _elapse = _rapid_ocr(arr)
+    with _rapid_lock:
+        result, _elapse = _rapid_ocr(arr)
     if not result:
         return ""
     return "\n".join(str(line[1]) for line in result if len(line) > 1).strip()
 
 
 _rapid_ocr = None
+# 屏幕记忆的后台 OCR 线程与截图 OCR 的请求线程共用一个引擎实例，
+# onnxruntime 推理不保证并发安全：所有调用串行过这把锁
+_rapid_lock = threading.Lock()
+
+
+def rapid_ocr_available() -> bool:
+    try:
+        import rapidocr_onnxruntime  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def rapid_ocr_text(data: bytes) -> str:
+    """只走 RapidOCR 单引擎的识别入口（后台批量场景用）：
+    引擎缺失抛 ImportError，不串联慢引擎兜底——PowerShell 系统兜底一次几秒，
+    放进采集线程会把节奏拖垮。"""
+    return _ocr_rapidocr(data)
 
 
 def _ocr_winocr(png: bytes) -> str:

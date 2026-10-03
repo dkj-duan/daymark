@@ -91,6 +91,24 @@ DEFAULTS: dict[str, Any] = {
         "avatar": "",
         "avatar_rev": 0,
     },
+    "memory": {
+        "screen_enabled": True,        # 屏幕截存总开关
+        "activity_enabled": True,      # 时间追踪总开关
+        "paused": False,               # 一键暂停（应急/隐私，两项采集都停）
+        "interval_sec": 5,             # 截屏间隔 2-60
+        "idle_skip": True,             # 空闲/锁屏期间不截屏不计时
+        "idle_timeout_sec": 300,       # 判定空闲的无输入秒数 60-3600
+        "jpeg_quality": 45,            # 存档画质 30-85
+        "max_width": 1680,             # 存档宽度上限 960-3840
+        "dedupe_threshold": 4,         # dhash 汉明距离 ≤ 阈值视为画面未变 0-16
+        "ocr_enabled": True,           # 帧文字识别（需 RapidOCR，可降级）
+        "ocr_game_skip": True,         # 前台全屏/游戏进程时跳过该帧识别（画面照存）
+        "image_keep_days": 7,          # 图片保留 1-90 天（行与文字另算）
+        "text_keep_days": 180,         # 帧行与文字保留 7-3650 天
+        "activity_interval_sec": 5,    # 前台采样间隔 2-120
+        "activity_keep_days": 365,     # 活动区间保留 30-3650 天
+        "excluded_apps": [],           # 排除进程名（子串匹配，不区分大小写）
+    },
 }
 
 # API 输出时抹掉明文、只回 has_* 标记的字段（按 domain.field 路径）
@@ -217,4 +235,40 @@ def record_view(stored: dict | None) -> dict:
         "show_keys": bool(raw.get("show_keys", True)),
         "record_hotkey": str(raw.get("record_hotkey") or "ctrl+alt+r"),
         "record_hotkey_enabled": bool(raw.get("record_hotkey_enabled", True)),
+    }
+
+
+def _clamp_field(raw: dict, key: str, lo: int, hi: int, default: int) -> int:
+    try:
+        return max(lo, min(hi, int(raw.get(key) if raw.get(key) is not None else default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def memory_view(stored: dict | None) -> dict:
+    """memory 域输出形状：类型归一 + 区间钳制（存进来的都是过校验的，
+    这里兜底历史值/手改库的脏数据，采集线程才不会被带偏）。"""
+    raw = stored or {}
+    excluded = []
+    for item in raw.get("excluded_apps") or []:
+        s = str(item).strip()[:60]
+        if s:
+            excluded.append(s)
+    return {
+        "screen_enabled": bool(raw.get("screen_enabled", True)),
+        "activity_enabled": bool(raw.get("activity_enabled", True)),
+        "paused": bool(raw.get("paused")),
+        "interval_sec": _clamp_field(raw, "interval_sec", 2, 60, 5),
+        "idle_skip": bool(raw.get("idle_skip", True)),
+        "idle_timeout_sec": _clamp_field(raw, "idle_timeout_sec", 60, 3600, 300),
+        "jpeg_quality": _clamp_field(raw, "jpeg_quality", 30, 85, 45),
+        "max_width": _clamp_field(raw, "max_width", 960, 3840, 1680),
+        "dedupe_threshold": _clamp_field(raw, "dedupe_threshold", 0, 16, 4),
+        "ocr_enabled": bool(raw.get("ocr_enabled", True)),
+        "ocr_game_skip": bool(raw.get("ocr_game_skip", True)),
+        "image_keep_days": _clamp_field(raw, "image_keep_days", 1, 90, 7),
+        "text_keep_days": _clamp_field(raw, "text_keep_days", 7, 3650, 180),
+        "activity_interval_sec": _clamp_field(raw, "activity_interval_sec", 2, 120, 5),
+        "activity_keep_days": _clamp_field(raw, "activity_keep_days", 30, 3650, 365),
+        "excluded_apps": excluded,
     }

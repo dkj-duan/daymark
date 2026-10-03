@@ -1,4 +1,7 @@
-/* 工具箱 · 屏幕录制工作台（与截图 OCR / 工具箱卡片同一套设计语言） */
+/* 工具箱 · 屏幕录制工作台（与截图 OCR / 工具箱卡片同一套设计语言）
+   命名注意：rec- 前缀与 records.css（记录页，主包样式）共用字母空间，
+   新增类名必须是 records.css 没有的（否则本文件后加载会覆盖记录页样式）——
+   rec-body/rec-hint 就这么撞过车，已改名 rec-split/rec-note。 */
 
 .rec-screen {
   width: 100%;
@@ -168,7 +171,7 @@
 }
 
 /* ---------- 双栏主体 ---------- */
-.rec-body {
+.rec-split {
   flex: 1;
   min-height: 0;
   width: 100%;
@@ -178,7 +181,7 @@
   align-items: stretch;
 }
 @media (max-width: 920px) {
-  .rec-body { grid-template-columns: 1fr; }
+  .rec-split { grid-template-columns: 1fr; }
 }
 
 .rec-preview,
@@ -495,7 +498,7 @@
   color: var(--text);
 }
 
-.rec-hint {
+.rec-note {
   font-size: 11.5px;
   color: var(--text3);
   line-height: 1.55;

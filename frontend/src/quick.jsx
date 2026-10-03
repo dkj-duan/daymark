@@ -4,10 +4,10 @@ import { ConfigProvider, App as AntApp, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import 'antd/dist/reset.css';
 import './quick.css';
-import QuickNote from './QuickNote.jsx';
+import Launcher from './Launcher.jsx';
 import { antdTheme as brandTheme, getStoredTheme, applyTheme } from './util.js';
 
-document.title = '日迹 · 速记';
+document.title = '日迹 · 启动器';
 
 // 不设 html[data-theme] 的话 quick.css 里那套变量永远停在浅色，
 // 暗色下就成了"antd 组件黑底 + 小窗白底"的花脸
@@ -23,7 +23,7 @@ createRoot(document.getElementById('root')).render(
     })}
   >
     <AntApp>
-      <QuickNote />
+      <Launcher />
     </AntApp>
   </ConfigProvider>,
 );

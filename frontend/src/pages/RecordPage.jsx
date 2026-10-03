@@ -287,7 +287,7 @@ export default function RecordPage() {
         ))}
       </div>
 
-      <div className="rec-body">
+      <div className="rec-split">
         <section className="rec-preview card">
           <div className="rec-card-head">
             <span className="rec-card-title">
@@ -414,7 +414,7 @@ export default function RecordPage() {
                   options={(cfg.mic_devices || []).map((d) => ({ value: d, label: d }))} />
               )}
               {r.mic && !(cfg.mic_devices || []).length && (
-                <div className="rec-hint">未枚举到麦克风设备</div>
+                <div className="rec-note">未枚举到麦克风设备</div>
               )}
             </div>
 
@@ -430,7 +430,7 @@ export default function RecordPage() {
                   按键显示
                 </Checkbox>
               </div>
-              <div className="rec-hint">仅在点击 / 按键时出现，不常驻遮挡</div>
+              <div className="rec-note">仅在点击 / 按键时出现，不常驻遮挡</div>
             </div>
 
             <div className="rec-field">

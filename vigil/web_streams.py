@@ -40,6 +40,25 @@ class FileStreamsMixin:
         self.end_headers()
         self.wfile.write(data)
 
+    def _memory_frame(self, fid: int):
+        """屏幕记忆帧 JPEG。帧文件不可变（清理只会整文件删除），
+        允许长缓存——浏览时间线时缩略图不再回源。"""
+        from . import memory_tools
+        full = memory_tools.frame_abspath(self.app.storage, fid)
+        if not full:
+            return self._send_html(404, "not found")
+        try:
+            with open(full, "rb") as f:
+                data = f.read()
+        except OSError:
+            return self._send_html(404, "not found")
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        self.wfile.write(data)
+
     # ---------- 笔记附件（流式上传 / Range 下载） ----------
 
     def _video_import(self, query: dict):

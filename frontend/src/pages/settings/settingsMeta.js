@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import {
   BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
-  EditOutlined, FileTextOutlined, LockOutlined, MailOutlined, RobotOutlined, SnippetsOutlined,
-  ThunderboltOutlined, UserOutlined,
+  EditOutlined, FileTextOutlined, HistoryOutlined, LockOutlined, MailOutlined,
+  RobotOutlined, SnippetsOutlined, ThunderboltOutlined, UserOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -36,6 +36,7 @@ const SECTION_GROUPS = [
     { key: 'weekly', label: '周报', icon: ico(FileTextOutlined), desc: '周总结模板与定时生成' },
     { key: 'llm', label: 'AI 润色', icon: ico(RobotOutlined), desc: '模型厂商、接口与密钥' },
     { key: 'clipboard', label: '剪贴板', icon: ico(SnippetsOutlined), desc: '监听与历史保留' },
+    { key: 'memory', label: '屏幕记忆', icon: ico(HistoryOutlined), desc: '画面截存与时间追踪' },
   ]},
   { label: '通知', items: [
     { key: 'notify', label: '通知渠道', icon: ico(BellOutlined), desc: '桌面提醒弹窗与 Webhook' },

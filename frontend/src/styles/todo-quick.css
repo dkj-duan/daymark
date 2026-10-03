@@ -162,9 +162,10 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
   flex: none;
   font-size: 11px;
   color: var(--text3);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 3px 8px;
+  padding: 2px 8px;
   background: var(--surface);
 }
 
