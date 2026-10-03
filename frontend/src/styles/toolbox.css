@@ -59,6 +59,9 @@
 }
 .tb-card:hover .tb-go { opacity: 1; }
 .tb-card:hover .tb-go .arrow { transform: translateX(3px); }
+.tb-card:active {
+  transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) scale(.97);
+}
 
 .tb-icon {
   width: 44px;

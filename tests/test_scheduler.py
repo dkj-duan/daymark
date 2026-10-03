@@ -154,8 +154,8 @@ class AutoSyncKindsTest(unittest.TestCase):
         self.assertEqual(self.scheduler._auto_sync_kinds(), ["pull"])
 
     def test_push_throttle_gap(self):
-        """推送最小间隔：有改动但 60s 内刚成功推过，先攒着不推。"""
-        cfg = dict(self.SYNC_OK, auto_sync=True)
+        """推送节流：auto_sync_sec=60 时行为同旧 60s 防抖——30s 内攒着，61s 后放行。"""
+        cfg = dict(self.SYNC_OK, auto_sync=True, auto_sync_sec=60)
         self.storage.set_setting("sync", cfg)
         self.storage.add_note(title="改动一")
         self.storage.set_sync_state("last_push_at", int(time.time() * 1000) - 30_000)
@@ -163,6 +163,17 @@ class AutoSyncKindsTest(unittest.TestCase):
         kinds = self.scheduler._auto_sync_kinds()
         self.assertNotIn("push", kinds)
         self.storage.set_sync_state("last_push_at", int(time.time() * 1000) - 61_000)
+        self.assertIn("push", self.scheduler._auto_sync_kinds())
+
+    def test_push_honors_auto_sync_sec(self):
+        """自动上传与拉取共用 auto_sync_sec：设 15 分钟，1 分钟前的推送戳不放行。"""
+        cfg = dict(self.SYNC_OK, auto_sync=True, auto_sync_sec=900)
+        self.storage.set_setting("sync", cfg)
+        self.storage.add_note(title="改动一")
+        self.storage.set_sync_state("last_push_at", int(time.time() * 1000) - 61_000)
+        # 61s 前推过 + 间隔 15 分钟：push 攒着（旧实现这里就会推）
+        self.assertNotIn("push", self.scheduler._auto_sync_kinds())
+        self.storage.set_sync_state("last_push_at", int(time.time() * 1000) - 901_000)
         self.assertIn("push", self.scheduler._auto_sync_kinds())
 
     def test_pull_backoff_after_failed_attempt(self):

@@ -40,11 +40,26 @@ class BuildCmdTest(unittest.TestCase):
             self.assertGreaterEqual(result[1], 1)
 
     def test_window_mode(self):
+        """窗口模式带采集尺寸：PrintWindow 管道（GPU 窗口黑屏修复）。
+        gdigrab hwnd 抓 GPU 合成窗口全黑，主路径必须是 rawvideo 管道。"""
+        cmd = rt.build_ffmpeg_cmd("ffmpeg", "w.mp4", x=0, y=0, w=0, h=0,
+                                  fps=30, window_hwnd=198558,
+                                  capture_size=(1280, 721))
+        joined = " ".join(cmd)
+        self.assertIn("rawvideo", joined)
+        self.assertIn("bgra", joined)
+        self.assertIn("1280x721", joined)          # 奇数高交给 crop 滤镜
+        self.assertIn("pipe:0", joined)
+        self.assertNotIn("hwnd=", joined)
+        self.assertNotIn("offset_x", joined)       # 窗口模式无偏移
+
+    def test_window_mode_fallback_gdigrab(self):
+        """取不到窗口尺寸（capture_size=None）：回落旧 gdigrab hwnd。"""
         cmd = rt.build_ffmpeg_cmd("ffmpeg", "w.mp4", x=0, y=0, w=0, h=0,
                                   fps=30, window_hwnd=198558)
         joined = " ".join(cmd)
         self.assertIn("hwnd=198558", joined)
-        self.assertNotIn("offset_x", joined)      # 窗口模式无偏移（gdigrab 跟踪）
+        self.assertNotIn("rawvideo", joined)
 
     def test_fps_int(self):
         cmd = rt.build_ffmpeg_cmd("ffmpeg", "x.mp4", x=0, y=0, w=640, h=480, fps="30")
@@ -316,3 +331,96 @@ class SettingsContractTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WindowCaptureThreadTest(unittest.TestCase):
+    """窗口管道采集线程：墙钟节奏喂帧、停止关管道、异常黑帧兜底。"""
+
+    W, H = 320, 240
+    FRAME = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.FRAME = b"\x11" * (cls.W * cls.H * 4)
+
+    def _run(self, grabber, seconds, fps=100):
+        import threading
+        import time as _time
+        frame_len = len(self.FRAME)
+        writes = {"n": 0, "bad": 0}
+
+        class FakeStdin:
+            def write(self, b):
+                if len(b) != frame_len:
+                    writes["bad"] += 1
+                writes["n"] += 1
+
+            def flush(self):
+                pass
+
+            def close(self):
+                writes["closed"] = True
+
+        sin = FakeStdin()
+        stop = threading.Event()
+        ready = threading.Event()
+        t = threading.Thread(target=rt._window_capture_thread,
+                             args=(0, self.W, self.H, fps, sin, stop, ready,
+                                   grabber),
+                             daemon=True)
+        t.start()
+        self.assertTrue(ready.wait(2))
+        _time.sleep(seconds)
+        stop.set()
+        t.join(2)
+        self.assertFalse(t.is_alive())
+        self.assertFalse(writes.get("bad"))
+        return writes
+
+    def test_feeds_at_wall_clock_pace(self):
+        """100fps 跑 0.3s ≈ 30 帧（±10）：帧数对齐墙钟，音频时基才不漂。"""
+        w = self._run(_OkGrabber(self.FRAME), 0.3, fps=100)
+        self.assertTrue(25 <= w["n"] <= 40, w)
+        self.assertTrue(w.get("closed"))
+
+    def test_black_frame_on_grab_error(self):
+        """抓帧持续异常：线程不崩，黑帧兜底维持时基。"""
+        w = self._run(_BoomGrabber(), 0.15, fps=60)
+        self.assertGreater(w["n"], 3)
+
+    def test_none_grab_keeps_stream(self):
+        """窗口最小化（grab 返回 None）：重发上一帧，不中断流。"""
+        w = self._run(_NoneGrabber(self.FRAME), 0.15, fps=60)
+        self.assertGreater(w["n"], 3)
+
+
+class _OkGrabber:
+    def __init__(self, frame):
+        self.frame = frame
+
+    def grab(self):
+        return self.frame
+
+    def close(self):
+        pass
+
+
+class _BoomGrabber:
+    def grab(self):
+        raise RuntimeError("boom")
+
+    def close(self):
+        pass
+
+
+class _NoneGrabber:
+    def __init__(self, frame):
+        self.frame = frame
+        self.n = 0
+
+    def grab(self):
+        self.n += 1
+        return None if self.n % 2 else self.frame
+
+    def close(self):
+        pass

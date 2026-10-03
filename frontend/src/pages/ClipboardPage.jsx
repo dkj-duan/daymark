@@ -358,7 +358,8 @@ export default function ClipboardPage({ initialQ = '' }) {
         <div className="clip-toolbar">
           <Input
             allowClear
-            prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+            className="search-input"
+            prefix={<SearchOutlined />}
             placeholder="搜索复制过的内容…"
             value={qInput}
             onChange={(e) => setQInput(e.target.value)}

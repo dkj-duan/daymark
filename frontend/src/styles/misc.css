@@ -518,3 +518,24 @@
 .notice-timeline-item:focus-visible { background: var(--hover); outline: none; }
 .nt-body { min-width: 0; flex: 1; }
 .nt-time { font-size: 11px; color: var(--text3); margin-top: 2px; }
+
+/* ---------- 统一搜索框规格（六页同款）：浅灰底、10px 圆角、
+   放大镜前缀、悬浮转白；Input.Search 的后缀死按钮已退役 ---------- */
+.search-input.ant-input-affix-wrapper {
+  border-radius: 10px;
+  background: var(--surface-2);
+  border-color: transparent;
+  transition: background .15s var(--ease), border-color .15s var(--ease), box-shadow .15s var(--ease);
+}
+.search-input.ant-input-affix-wrapper:hover {
+  background: var(--card);
+  border-color: var(--border);
+}
+.search-input.ant-input-affix-wrapper-focused,
+.search-input.ant-input-affix-wrapper:focus-within {
+  background: var(--card);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.search-input .anticon { color: var(--text3); }
+.search-input.ant-input-affix-wrapper-sm { border-radius: 8px; }

@@ -471,14 +471,15 @@
 .gen-pill, .gen-icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
   gap: 6px; height: 34px; padding: 0 12px; border-radius: 10px;
-  border: 1px solid var(--border); background: var(--surface-2);
+  border: 1px solid var(--border); background: var(--card);
   color: var(--text2); font-size: 13px; line-height: 1; white-space: nowrap;
   cursor: pointer; transition: background .15s ease, color .15s ease, border-color .15s ease;
 }
 .gen-pill .anticon, .gen-icon-btn .anticon { font-size: 14px; color: inherit; }
 .gen-pill:hover:not(:disabled), .gen-icon-btn:hover:not(:disabled),
 .gen-pill:focus-visible:not(:disabled), .gen-icon-btn:focus-visible:not(:disabled) {
-  background: var(--hover); color: var(--text); outline: none;
+  background: var(--primary-weak); border-color: color-mix(in srgb, var(--primary) 40%, transparent);
+  color: var(--primary); outline: none;
 }
 .gen-pill:disabled, .gen-icon-btn:disabled { opacity: .45; cursor: not-allowed; }
 .gen-pill.on { background: var(--primary-weak); border-color: transparent; color: var(--primary); font-weight: 600; }

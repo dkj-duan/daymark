@@ -956,7 +956,7 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
 }
 .pm-metric b.hi { color: var(--red); }
 .pm-metric b.mid { color: var(--orange); }
-.pm-btn { border-color: rgba(255,255,255,.4); color: var(--primary); }
+.pm-btn { color: var(--primary); }   /* 旧深底头部的白描边已随卡片改白而失效，白边在白卡上等于隐形 */
 
 /* 树形 twisty */
 .pm-twisty {

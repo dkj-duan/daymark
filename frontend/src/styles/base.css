@@ -116,6 +116,34 @@ body {
 html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #3a4150; border: 2px solid transparent; background-clip: content-box; }
 html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; background-clip: content-box; }
 
+/* ---------- iOS 式交互层：按压反馈 / 键盘焦点环 ----------
+   按压缩放是「点了有回应」的最低成本表达；减动效偏好由下方全局
+   prefers-reduced-motion 兜底（transition 归零后缩放瞬时完成，无晕动）。 */
+.ant-btn {
+  transition: color .2s var(--ease), background-color .2s var(--ease),
+              border-color .2s var(--ease), box-shadow .2s var(--ease),
+              transform .1s var(--ease);
+}
+.ant-btn:not(.ant-btn-loading):not(:disabled):active { transform: scale(.96); }
+/* 自定义交互按钮（mem-item / lc-item / trend-col / rec-mon 等原生 button）；
+   side-toggle 依赖 transform 定位、tb-card 有 3D 倾斜组合，各自处理 */
+button:not(.ant-btn):not(.side-toggle):not(.tb-card):not(:disabled):active {
+  transform: scale(.98);
+}
+/* 可见性下限：禁用/加载态最淡也要 0.55——「没点击就看不到」的按钮等于不存在 */
+.ant-btn:disabled { opacity: .55; }
+/* ghost 按钮透明底，落在浅色页面上只剩文字：统一兜一层卡片底。
+   antd 的样式是运行时注入的 <style>，排在样式表之后——不用 !important
+   同优先级打不过它，这里必须钉死 */
+.ant-btn-ghost { background: var(--card) !important; }
+html[data-theme="dark"] .ant-btn-ghost { background: rgba(23, 26, 33, .55) !important; }
+/* 键盘导航焦点环：只在 focus-visible（键盘）出现，不打扰鼠标点击 */
+button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
+[role='listitem']:focus-visible, [role='option']:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  outline-offset: 2px;
+}
+
 /* ---------- 骨架：固定视口，全局不滚动，内容区内部滚动 ---------- */
 .app-shell { display: flex; height: 100vh; overflow: hidden; }
 .page-screen {
@@ -331,7 +359,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
 .tag-soft.cyan { color: var(--cyan); background: var(--cyan-bg); }
 
 /* ---------- 页面与列表进场动画 ---------- */
-.page-enter { animation: pageIn .32s var(--ease) both; }
+.page-enter { animation: pageIn .3s var(--ease-out) both; }
 .page-title { animation: fadeUp .3s var(--ease) both; }
 .page-bar { animation: fadeUp .32s var(--ease) both; animation-delay: .04s; }
 .page-bar + * { animation: fadeUp .34s var(--ease) both; animation-delay: .08s; }

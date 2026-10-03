@@ -56,6 +56,7 @@
 - 构建产物落到 `vigil/static/`；改界面后跑 `cd frontend && npm run build`，纯后端使用不依赖 Node。
 - `.js` 文件里不要写 JSX（用 `createElement`，见 `routes.js` / `settingsMeta.js`）；`.jsx` 才可以用 JSX。
 - 样式：`styles/base.css` 设计令牌（CSS 变量）+ antd 主题 token（`util.js`）。
+- 按钮语义配色（全站统一，别自创）：页面主操作 `type="primary"`；卡片头/行内轻操作（刷新/编辑/展开）`type="text"` + `size="small"`；**破坏性操作（删除/清空/停止/移除）一律 `danger`**——实体按钮 `default+danger`、行内小操作 `text+danger`、确认弹窗用 `okButtonProps={{ danger: true }}`。「刷新」两档是约定不是漂移：工具栏用 default，卡片头用 text。
 
 ## 后端约定
 

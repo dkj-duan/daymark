@@ -119,7 +119,8 @@ export default function SitesPage({ go }) {
         />
         <Input
           allowClear
-          prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+          className="search-input"
+          prefix={<SearchOutlined />}
           placeholder="搜索站点名称或地址"
           style={{ width: 240, maxWidth: '100%' }}
           value={search}

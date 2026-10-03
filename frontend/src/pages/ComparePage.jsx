@@ -654,7 +654,7 @@ export default function ComparePage() {
           <Button size="small" type="text" icon={<FolderOpenOutlined />}
             onClick={() => pickFile(side)}>选择图片</Button>
         )}
-        <Button size="small" type="text" icon={<ClearOutlined />}
+        <Button size="small" type="text" danger icon={<ClearOutlined />}
           onClick={() => clearSide(side)} title="清空" />
       </div>
       {mode === 'text' ? (
@@ -714,7 +714,7 @@ export default function ComparePage() {
               支持文本、代码与 docx / xlsx / pptx / pdf（自动抽取内容）；图片支持 png / jpg / webp / gif / bmp
             </span>
             <div className="spacer" />
-            <Button icon={<ClearOutlined />} onClick={clearAll}>清空</Button>
+            <Button danger icon={<ClearOutlined />} onClick={clearAll}>清空</Button>
           </div>
 
           <div className="cmp-sources">

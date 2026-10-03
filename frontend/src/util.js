@@ -92,6 +92,19 @@ export function antdTheme(mode, { algorithm } = {}) {
       colorBgContainer: isDark ? '#171a21' : '#ffffff',
       fontFamily: BRAND_FONT,
     },
+    components: {
+      Button: {
+        // 质感层：主操作按钮带品牌色投影（按压时 antd 自动撤掉，配合全局
+        // scale 按压是完整的 iOS 手感）；次/危险按钮去掉默认灰底影更干净；
+        // 字重 500 对齐 iOS 的 semibold
+        fontWeight: 500,
+        primaryShadow: isDark
+          ? '0 2px 10px rgba(59, 130, 246, .35)'
+          : '0 2px 6px rgba(37, 99, 235, .28)',
+        defaultShadow: 'none',
+        dangerShadow: 'none',
+      },
+    },
   };
 }
 

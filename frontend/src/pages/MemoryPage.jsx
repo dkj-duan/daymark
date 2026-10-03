@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  App as AntApp, Button, DatePicker, Dropdown, Input, Modal, Select, Spin, Tag,
+  App as AntApp, Button, DatePicker, Dropdown, Input, Modal, Segmented,
+  Select, Spin, Tag,
 } from 'antd';
 import {
   CameraOutlined, CopyOutlined, DownOutlined, FieldTimeOutlined,
-  HistoryOutlined, LeftOutlined, PauseCircleOutlined, PlayCircleOutlined, RightOutlined,
+  HistoryOutlined, LeftOutlined, PauseCircleOutlined, PlayCircleOutlined,
+  RightOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
@@ -137,7 +139,7 @@ export default function MemoryPage() {
             onClick: doClear,
           }}
         >
-          <Button size="small">清空 <DownOutlined /></Button>
+          <Button size="small" danger>清空 <DownOutlined /></Button>
         </Dropdown>
       </div>
 
@@ -252,15 +254,15 @@ function SearchView({ status }) {
   return (
     <div className="mem-view">
       <div className="mem-filters">
-        <Input.Search
-          className="mem-q"
+        <Input
+          className="mem-q search-input"
           placeholder="搜索画面里的文字、窗口标题或应用名（空格分词）"
           allowClear
+          prefix={<SearchOutlined />}
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
-        <Select options={DAY_OPTIONS} value={days} onChange={setDays}
-                popupMatchSelectWidth={false} />
+        <Segmented options={DAY_OPTIONS} value={days} onChange={setDays} />
         <Select
           className="mem-app"
           options={[{ value: '', label: '全部应用' }, ...apps]}

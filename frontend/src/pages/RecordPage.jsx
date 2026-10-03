@@ -423,7 +423,7 @@ export default function RecordPage() {
               <div className="rec-checks">
                 <Checkbox checked={r.show_click !== false} disabled={active}
                   onChange={(e) => persist({ show_click: e.target.checked })}>
-                  点击涟漪
+                  点击高亮（存片时合成）
                 </Checkbox>
                 <Checkbox checked={r.show_keys !== false} disabled={active}
                   onChange={(e) => persist({ show_keys: e.target.checked })}>

@@ -4,7 +4,7 @@ import {
 } from 'antd';
 import {
   AppstoreOutlined, BarsOutlined, CloudDownloadOutlined, CloudServerOutlined,
-  CloudSyncOutlined, CloudUploadOutlined,
+  CloudSyncOutlined, CloudUploadOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { fmtBytes, rowType, TYPE_LABEL } from './upload/constants.jsx';
@@ -322,10 +322,11 @@ export default function UploadPage({ go, focus }) {
           <h3>文件库</h3>
           <span>直传 {cfg.bucket} 桶 · 大文件自动分片 · 链接 24 小时有效</span>
         </div>
-        <Input.Search
-          className="fl-search"
+        <Input
+          className="fl-search search-input"
           placeholder="搜索文件名、描述…"
           allowClear
+          prefix={<SearchOutlined />}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />

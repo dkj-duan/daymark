@@ -81,7 +81,7 @@ DEFAULTS: dict[str, Any] = {
         "window_hwnd": 0,          # 窗口模式：上次录的窗口句柄
         "speaker": False,          # 系统声音（WASAPI loopback）
         "show_cursor": True,       # 操作录制：鼠标高亮圈
-        "show_click": True,        # 操作录制：点击涟漪
+        "show_click": True,        # 操作录制：点击高亮（半透明圆，淡出）
         "show_keys": True,         # 操作录制：按键气泡
         "record_hotkey": "ctrl+alt+r",
         "record_hotkey_enabled": True,

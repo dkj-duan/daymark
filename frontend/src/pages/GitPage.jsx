@@ -711,8 +711,9 @@ export default function GitPage({ initialQ }) {
             />
             <Input
               allowClear
-              style={{ width: 160 }}
-              prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+              className="search-input"
+              style={{ width: 200 }}
+              prefix={<SearchOutlined />}
               placeholder="搜索提交"
               value={q}
               onChange={(e) => setQ(e.target.value)}

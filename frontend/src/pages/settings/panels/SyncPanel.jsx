@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Input, Progress, Select, Space, Switch } from 'antd';
+import { Button, Input, InputNumber, Progress, Space, Switch } from 'antd';
 import dayjs from 'dayjs';
 import {
   CloudDownloadOutlined, CloudServerOutlined, CloudUploadOutlined,
@@ -21,27 +21,24 @@ export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty
             </span>
           </div>
         </Field>
-        <Field label="自动同步" hint="有未推送的改动约 1 分钟内自动上传（上传文件完成后立即推送，短时间内的连续改动合并成一次）；并按设定的间隔自动拉取其他设备的更新（失败也按间隔退避，不会硬重试）" wide>
+        <Field label="自动同步" hint="按下方设定的间隔，自动上传本机改动并拉取其他设备的更新（后台静默进行，失败也按间隔退避，不会硬重试）" wide>
           <div className="sf-switch-row">
             <Switch checked={!!sync.auto_sync} onChange={(v) => set({ sync: { ...sync, auto_sync: v } })} />
             <span className="sf-switch-note">
-              自动拉取间隔：
-              <Select
-                size="small"
-                style={{ width: 96 }}
-                disabled={!sync.auto_sync}
-                value={String(Math.max(1, Math.round((sync.auto_sync_sec ?? 300) / 60)))}
-                onChange={(v) => set({ sync: { ...sync, auto_sync_sec: Number(v) * 60 } })}
-                options={[
-                  { value: '1', label: '1 分钟' },
-                  { value: '5', label: '5 分钟' },
-                  { value: '15', label: '15 分钟' },
-                  { value: '30', label: '30 分钟' },
-                ]}
-              />
-              ，后台静默进行，进度见下方；点「保存设置」后生效。
+              上传文件完成后仍会立即推送一次；手动「立即上传 / 立即拉取」不受间隔限制。点「保存设置」后生效。
             </span>
           </div>
+        </Field>
+        <Field label="自动同步间隔" hint="自动上传与自动拉取共用的最小间隔；期间有改动先攒着，到点一起同步">
+          <Space size={8}>
+            <InputNumber
+              min={1} max={60} style={{ width: 90 }}
+              disabled={!sync.auto_sync}
+              value={Math.max(1, Math.round((sync.auto_sync_sec ?? 300) / 60))}
+              onChange={(v) => set({ sync: { ...sync, auto_sync_sec: Math.max(1, Math.min(60, Number(v) || 5)) * 60 } })}
+            />
+            <span className="sf-unit">分钟</span>
+          </Space>
         </Field>
         <Field label="阿里云 OSS 配置" hint="建议用 RAM 子账号 AccessKey，只授予 daymark/<空间>/* 前缀的读写权限，别用主账号 AK" wide>
           <Space wrap size={8}>

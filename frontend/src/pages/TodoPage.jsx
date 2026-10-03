@@ -332,10 +332,10 @@ function TodoModal({ open, editing, tags, onOk, onCancel }) {
           </div>
           <div className="todo-form-item">
             <label>重复</label>
-            <Select
+            <Segmented
+              block
               value={repeat}
               onChange={setRepeat}
-              style={{ width: '100%' }}
               options={[
                 { value: '', label: '不重复' },
                 { value: 'daily', label: '每天' },
@@ -1038,16 +1038,14 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
               ))}
             </div>
             <div className="td-tabs-filters">
-              <Select
-                allowClear
-                value={priority === '' ? undefined : priority}
-                onChange={(v) => setPriority(v === undefined ? '' : String(v))}
-                placeholder="优先级"
-                style={{ width: 88 }}
+              <Segmented
+                value={priority === '' ? '' : String(priority)}
+                onChange={(v) => setPriority(v === '' ? '' : String(v))}
                 options={[
-                  { value: 2, label: '仅高' },
-                  { value: 1, label: '仅中' },
-                  { value: 0, label: '仅低' },
+                  { value: '', label: '全部' },
+                  { value: '2', label: '高' },
+                  { value: '1', label: '中' },
+                  { value: '0', label: '低' },
                 ]}
               />
               <Select
@@ -1060,7 +1058,8 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
               />
               <Input
                 allowClear
-                prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+                className="search-input"
+                prefix={<SearchOutlined />}
                 placeholder="搜索标题或备注…"
                 value={qInput}
                 onChange={(e) => setQInput(e.target.value)}

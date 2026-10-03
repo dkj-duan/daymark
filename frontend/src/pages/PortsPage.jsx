@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Empty, Input, Segmented, Spin, Tooltip } from 'antd';
 import {
-  ClearOutlined, DesktopOutlined, ReloadOutlined,
+  DesktopOutlined, ReloadOutlined,
   SearchOutlined, StopOutlined, DownOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
@@ -313,7 +313,6 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
             <FreshAt time={freshAt} />
             <Button
               size="small"
-              ghost
               className="pm-btn"
               icon={<ReloadOutlined spin={loading} />}
               onClick={() => load({ force: true, reset: true })}
@@ -361,14 +360,12 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
             <Input
               allowClear
               size="small"
-              prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+              className="search-input"
+              prefix={<SearchOutlined />}
               placeholder="进程名 / PID / 端口…"
               value={q}
               onChange={(e) => setQ(e.target.value)}
               onPressEnter={() => load({ force: false, reset: true })}
-              suffix={q ? (
-                <ClearOutlined onClick={() => { setQ(''); load({ reset: true }); }} />
-              ) : null}
             />
           </div>
           <Button size="small" type="text" onClick={toggleExpandAll}>
