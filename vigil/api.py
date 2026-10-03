@@ -30,6 +30,7 @@ from .api_memory import MemoryApiMixin
 from .api_monitor import MonitorApiMixin
 from .api_notes import NotesApiMixin
 from .api_ocr import OcrApiMixin
+from .api_pdf2cad import Pdf2CadApiMixin
 from .api_record import RecordApiMixin
 from .api_report import ReportApiMixin
 from .api_settings import SettingsApiMixin
@@ -69,6 +70,7 @@ class Api(
     VideoApiMixin,
     MemoryApiMixin,
     LauncherApiMixin,
+    Pdf2CadApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
         from . import record_tools
@@ -228,6 +230,12 @@ class Api(
             ("GET", re.compile(r"^/api/launcher/search$"), self.launcher_search),
             ("POST", re.compile(r"^/api/launcher/exec$"), self.launcher_exec),
             ("GET", re.compile(r"^/api/hotkeys/status$"), self.hotkeys_status),
+            ("POST", re.compile(r"^/api/pdf2cad/convert$"), self.pdf2cad_convert),
+            ("POST", re.compile(r"^/api/pdf2cad/preview$"), self.pdf2cad_preview),
+            ("POST", re.compile(r"^/api/pdf2cad/install$"), self.pdf2cad_install),
+            ("POST", re.compile(r"^/api/pdf2cad/save$"), self.pdf2cad_save),
+            ("POST", re.compile(r"^/api/pdf2cad/render$"), self.pdf2cad_render),
+            ("POST", re.compile(r"^/api/paths/allow$"), self.paths_allow),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载

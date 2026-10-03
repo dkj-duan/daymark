@@ -34,6 +34,7 @@ const UploadPage = lazy(() => import('./pages/UploadPage.jsx'));
 const ScreenshotPage = lazy(() => import('./pages/ScreenshotPage.jsx'));
 const RecordPage = lazy(() => import('./pages/RecordPage.jsx'));
 const MemoryPage = lazy(() => import('./pages/MemoryPage.jsx'));
+const Pdf2CadPage = lazy(() => import('./pages/Pdf2CadPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
   const [authed, setAuthed] = useState(false);
@@ -167,7 +168,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
-    || page === 'record' || page === 'memory';
+    || page === 'record' || page === 'memory' || page === 'pdf2cad';
 
   return (
     <div className="app-shell">
@@ -218,6 +219,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'screenshot' && <ScreenshotPage />}
             {page === 'record' && <RecordPage />}
             {page === 'memory' && <MemoryPage />}
+            {page === 'pdf2cad' && <Pdf2CadPage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

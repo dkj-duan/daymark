@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from urllib.parse import quote
 
 from .api import ApiError
@@ -290,8 +291,31 @@ class FileStreamsMixin:
         ".xml": "text/xml; charset=utf-8",
     }
 
+    # 会话级允许目录：用户通过原生对话框/拖放主动选择的文件，其父目录注册进来。
+    # 进程生命周期内有效，重启即清空——不持久放宽任意读。
+    _user_dirs: set = set()
+    _user_dirs_lock = threading.Lock()
+
+    @classmethod
+    def allow_user_path(cls, path: str):
+        """前端拿到用户主动选择的本地路径后调用：该文件父目录进入会话白名单。"""
+        try:
+            d = os.path.dirname(os.path.abspath(str(path or "").strip().strip('"')))
+            if d and os.path.isdir(d):
+                with cls._user_dirs_lock:
+                    cls._user_dirs.add(d)
+        except OSError:
+            pass
+
+    @classmethod
+    def _user_dir_allowed(cls, full: str) -> bool:
+        with cls._user_dirs_lock:
+            dirs = list(cls._user_dirs)
+        return any(full == d or full.startswith(d + os.sep) for d in dirs)
+
     def _video_file_allowed(self, full: str) -> bool:
-        """视频流只开放数据目录 / 输出目录 / 系统临时导入目录，防任意读。"""
+        """媒体流只开放：数据目录 / 系统临时导入目录 / 用户本会话主动选择的
+        目录（原生对话框/拖放）。防的是路径探测，不拦用户亲手选的文件。"""
         try:
             base = os.path.dirname(os.path.abspath(self.app.storage.path))
         except Exception:
@@ -310,7 +334,7 @@ class FileStreamsMixin:
             extra = os.path.abspath(extra)
             if full == extra or full.startswith(extra + os.sep):
                 return True
-        return False
+        return self._user_dir_allowed(full)
 
     def _video_file(self, query: dict):
         """按本地绝对路径流式返回视频/封面图（Range/206）。仅限应用数据目录内。"""
@@ -408,6 +432,66 @@ class FileStreamsMixin:
         ".docx", ".xlsx", ".pptx", ".pdf",
         ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
     }
+
+    def _pdf2cad_upload(self, query: dict):
+        """PDF 转 CAD：上传 PDF 落临时目录换回路径。"""
+        import uuid as _uuid
+        name = os.path.basename(str((query.get("name") or [""])[0]).replace("\\", "/")).strip()
+        if not name.lower().endswith(".pdf"):
+            return self._send_json(400, {"error": "仅支持 PDF 文件"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少 Content-Length"})
+        # 不限大小：本机回环传输无滥用面，大图纸（装配图数百 MB）照常转换。
+        # 剩余磁盘空间是天然上限；1MiB 块流式落盘内存占用恒定。
+        data_dir = os.path.dirname(os.path.abspath(self.app.storage.path))
+        updir = os.path.join(data_dir, "tmp", "pdf2cad")
+        os.makedirs(updir, exist_ok=True)
+        final = os.path.join(updir, f"{_uuid.uuid4().hex[:10]}-{name}")
+        received = 0
+        try:
+            with open(final, "wb") as f:
+                while received < length:
+                    block = self.rfile.read(min(1024 * 1024, length - received))
+                    if not block:
+                        raise ConnectionError("客户端中断了上传")
+                    f.write(block)
+                    received += len(block)
+        except (ConnectionError, OSError) as e:
+            self.close_connection = True
+            try:
+                os.remove(final)
+            except OSError:
+                pass
+            return self._send_json(400, {"error": f"上传接收失败：{e}"})
+        self._send_json(200, {"ok": True, "path": final, "name": name})
+
+    def _pdf2cad_file(self, name: str):
+        """下载转换结果 DXF。"""
+        safe = os.path.basename(str(name))
+        data_dir = os.path.dirname(os.path.abspath(self.app.storage.path))
+        full = os.path.join(data_dir, "tmp", "pdf2cad", safe)
+        if not os.path.isfile(full):
+            return self._send_html(404, "not found")
+        with open(full, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type",
+                         "application/dxf")
+        self.send_header("Content-Length", str(len(data)))
+        # HTTP 头只允许 latin-1：中文名走 RFC 5987 filename*（与笔记附件同款）
+        disp_name = "".join(ch for ch in safe if ch.isprintable() and ch not in '"\\')
+        ascii_name = disp_name.encode("ascii", "ignore").decode() or "drawing.dxf"
+        self.send_header(
+            "Content-Disposition",
+            f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(disp_name)}')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def _compare_upload(self, query: dict):
         """拖放上传：WebView2 的 drop 事件拿不到文件路径，前端把文件字节

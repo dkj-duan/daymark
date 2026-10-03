@@ -5,6 +5,7 @@ import {
   ArrowLeftOutlined, FolderOpenOutlined, ClearOutlined, DiffOutlined, InboxOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import { allowUserPath } from '../util.js';
 import ImageCompare from '../ImageCompare.jsx';
 import '../styles/compare.css';
 import '../styles/images.css';
@@ -560,6 +561,7 @@ export default function ComparePage() {
     }
     const p = await apiObj.pick_compare_file(mode === 'image' ? 'image' : 'text');
     if (!p) return;
+    allowUserPath(p);
     const patch = { path: p, name: baseName(p) };
     (side === 'A' ? setSrcA : setSrcB)((prev) => ({
       ...prev, ...patch, text: mode === 'text' ? '' : prev.text,

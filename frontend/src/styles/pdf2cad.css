@@ -1,0 +1,310 @@
+/* PDF → CAD 工作台（与截图 OCR / 屏幕录制同一套设计语言） */
+
+.p2c-screen {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+}
+
+/* 转换结果卡：固定形态不参与高度挤压（出现后页面不撑出滚动条） */
+.p2c-result {
+  flex: none;
+}
+.p2c-result .p2c-stats { margin-bottom: 2px; }
+
+.p2c-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.p2c-head-main h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.p2c-head-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  color: #fff;
+  background: linear-gradient(135deg, #f87171, #dc2626);
+}
+.p2c-sub {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text3);
+  line-height: 1.5;
+}
+
+.p2c-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+  gap: 12px;
+  align-items: stretch;
+}
+@media (max-width: 920px) {
+  .p2c-split { grid-template-columns: 1fr; }
+}
+
+.p2c-io {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.p2c-io-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--soft-border);
+}
+.p2c-io-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.p2c-drop {
+  flex: 1;
+  margin: 12px;
+  border: 1.5px dashed var(--border);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  text-align: center;
+  padding: 24px;
+}
+.p2c-drop.drag,
+.p2c-drop:hover {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+}
+.p2c-drop-ico { font-size: 40px; color: var(--primary); opacity: .8; }
+.p2c-drop p { margin: 0; font-size: 14px; font-weight: 600; color: var(--text2); }
+.p2c-drop span { font-size: 12px; color: var(--text3); }
+
+.p2c-loading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text3);
+  font-size: 13px;
+  padding: 48px 0;
+}
+
+.p2c-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  padding-top: 40px;
+  background: var(--surface-2);
+}
+.p2c-preview img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: var(--shadow-2);
+  cursor: zoom-in;
+}
+.p2c-preview img.dxf-dark {
+  background: #10141c;
+}
+
+/* ---------- 全屏预览弹窗：滚轮缩放 + 拖拽平移 ---------- */
+.p2c-viewer-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(10, 14, 22, .78);
+  display: flex;
+  flex-direction: column;
+  animation: fadeIn .18s var(--ease) both;
+}
+.p2c-viewer-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 16px;
+}
+.p2c-viewer-btn {
+  min-width: 34px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, .25);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .08);
+  color: #e8eaed;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+.p2c-viewer-btn:hover { background: rgba(255, 255, 255, .18); }
+.p2c-viewer-zoom {
+  min-width: 64px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: #e8eaed;
+  font-size: 12.5px;
+}
+.p2c-viewer-close {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+}
+.p2c-viewer-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+}
+.p2c-viewer-stage.dragging { cursor: grabbing; }
+.p2c-viewer-stage img {
+  max-width: none;
+  transform-origin: center center;
+  user-select: none;
+  -webkit-user-drag: none;
+  box-shadow: 0 8px 40px rgba(0, 0, 0, .5);
+}
+.p2c-viewer-stage img.dxf-dark { background: #10141c; padding: 12px; }
+
+.p2c-result {
+  margin: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.p2c-result-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text2);
+}
+.p2c-stats {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text2);
+}
+.p2c-stats span {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-3);
+}
+
+.p2c-config {
+  display: flex;
+  flex-direction: column;
+}
+.p2c-cfg-head {
+  flex: none;
+  padding: 14px 16px 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  border-bottom: 1px solid var(--soft-border);
+}
+.p2c-fields {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.p2c-field label {
+  display: block;
+  font-size: 12px;
+  color: var(--text3);
+  margin-bottom: 6px;
+}
+.p2c-note {
+  font-size: 11.5px;
+  color: var(--text3);
+  line-height: 1.6;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+.p2c-actions {
+  margin-top: auto;
+  padding: 12px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 预览切换页签 */
+.p2c-preview-tabs {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-1);
+  backdrop-filter: blur(6px);
+}
+.p2c-preview { position: relative; }
+.p2c-ptab {
+  border: none;
+  background: transparent;
+  padding: 5px 14px;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text2);
+  cursor: pointer;
+}
+.p2c-ptab.on {
+  background: var(--primary);
+  color: #fff;
+  font-weight: 600;
+}
+.p2c-ptab:disabled { opacity: .45; cursor: not-allowed; }

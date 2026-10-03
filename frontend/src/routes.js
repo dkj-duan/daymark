@@ -11,7 +11,7 @@ import {
   HomeOutlined, FileTextOutlined, EditOutlined, CheckSquareOutlined, SnippetsOutlined,
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ToolOutlined, GithubOutlined,
   GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined,
-  VideoCameraAddOutlined, HistoryOutlined,
+  VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -33,6 +33,7 @@ export const PAGES = {
   screenshot: { hash: '#/screenshot', label: '截图 OCR', icon: ico(CameraOutlined) },
   record: { hash: '#/record', label: '屏幕录制', icon: ico(VideoCameraAddOutlined) },
   memory: { hash: '#/memory', label: '屏幕记忆', icon: ico(HistoryOutlined) },
+  pdf2cad: { hash: '#/pdf2cad', label: 'PDF 转 CAD', icon: ico(PartitionOutlined) },
 };
 
 /* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页；
@@ -45,7 +46,7 @@ export const BOTTOM_NAV_EXTRA = [
 ];
 
 /* 工具箱入口页：从工具箱进入时顶部显示返回条，Esc 也可返回 */
-export const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory'];
+export const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad'];
 
 export function parseHash() {
   const base = parseHashRoute();
@@ -113,6 +114,7 @@ export function parseHashRoute() {
   if (h.startsWith('#/screenshot')) return { page: 'screenshot' };
   if (h.startsWith('#/record')) return { page: 'record' };
   if (h.startsWith('#/memory')) return { page: 'memory' };
+  if (h.startsWith('#/pdf2cad')) return { page: 'pdf2cad' };
   if (h.startsWith('#/videos')) return { page: 'videos' };
   const gm = h.match(/^#\/git\?q=([^&]+)/);
   if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };

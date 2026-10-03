@@ -1,0 +1,263 @@
+"""PDF → DXF 转换器：几何精度（圆/弧拟合）、文字还原、扫描件拒绝、API 契约。
+
+夹具是运行时合成的矢量 PDF（圆=4 段贝塞尔、弧=3 段贝塞尔、直线/折线/
+虚线/矩形/文字），验证「CAD 导出 PDF → 可编辑 DXF」的核心质量指标。
+"""
+import io
+import math
+import os
+import sys
+import tempfile
+import threading
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil import pdf2cad as p2c
+
+
+def _make_fixture(path: str):
+    import fitz
+
+    def arc_segs(cx, cy, r, a0, a1, n=3):
+        segs = []
+        for i in range(n):
+            t0 = a0 + (a1 - a0) * i / n
+            t1 = a0 + (a1 - a0) * (i + 1) / n
+            p0 = (cx + r * math.cos(math.radians(t0)), cy + r * math.sin(math.radians(t0)))
+            p3 = (cx + r * math.cos(math.radians(t1)), cy + r * math.sin(math.radians(t1)))
+            k = 4 / 3 * math.tan(math.radians((t1 - t0) / 4))
+            c1 = (p0[0] - k * r * math.sin(math.radians(t0)),
+                  p0[1] + k * r * math.cos(math.radians(t0)))
+            c2 = (p3[0] + k * r * math.sin(math.radians(t1)),
+                  p3[1] - k * r * math.cos(math.radians(t1)))
+            segs.append((p0, c1, c2, p3))
+        return segs
+
+    doc = fitz.open()
+    page = doc.new_page(width=842, height=595)
+    shape = page.new_shape()
+    shape.draw_circle(fitz.Point(300, 300), 80)               # 圆（4 段贝塞尔）
+    shape.finish(color=(0, 0, 0), width=1.2)
+    for p0, c1, c2, p3 in arc_segs(500, 300, 100, 0, 120):    # 120° 圆弧（3 段）
+        shape.draw_bezier(fitz.Point(*p0), fitz.Point(*c1),
+                          fitz.Point(*c2), fitz.Point(*p3))
+    shape.finish(color=(1, 0, 0), width=0.8)
+    shape.draw_line(fitz.Point(100, 100), fitz.Point(250, 100))
+    shape.draw_line(fitz.Point(250, 100), fitz.Point(250, 180))
+    shape.draw_polyline([fitz.Point(100, 400), fitz.Point(150, 450), fitz.Point(220, 400)])
+    shape.finish(color=(0, 0, 1), width=1.5, dashes="[3 2] 0")   # 虚线折线
+    shape.draw_rect(fitz.Rect(600, 100, 750, 200))
+    shape.finish(color=(0, 0.5, 0), width=2.0)
+    shape.commit()
+    page.insert_text(fitz.Point(100, 60), "标题文字 A-01",
+                     fontsize=14, fontname="china-s")
+    doc.save(path)
+    doc.close()
+
+
+class FitterTest(unittest.TestCase):
+    def test_fit_circle_exact(self):
+        pts = [(math.cos(math.radians(a)), math.sin(math.radians(a)))
+               for a in range(0, 360, 5)]
+        (cx, cy), r, rms = p2c.fit_circle(pts)
+        self.assertAlmostEqual(r, 1.0, places=6)
+        self.assertAlmostEqual(cx, 0.0, places=6)
+        self.assertLess(rms, 1e-9)
+
+    def test_fit_circle_noisy_rejects(self):
+        pts = [(i * 10.0, (i % 3) * 7.0) for i in range(20)]   # 直线点列
+        r = p2c.fit_circle(pts)
+        if r is not None:
+            self.assertGreater(r[2], 1.0)                      # 残差大
+
+    def test_angular_span_full(self):
+        pts = [(math.cos(math.radians(a)), math.sin(math.radians(a)))
+               for a in range(0, 360, 5)]
+        a0, span = p2c._angular_span(pts, (0, 0))
+        self.assertGreaterEqual(span, 359)
+
+    def test_angular_span_partial(self):
+        pts = [(math.cos(math.radians(a)), math.sin(math.radians(a)))
+               for a in range(0, 91, 3)]
+        a0, span = p2c._angular_span(pts, (0, 0))
+        self.assertAlmostEqual(a0, 0.0, places=3)
+        self.assertAlmostEqual(span, 90.0, places=1)
+
+    def test_merge_collinear(self):
+        pts = [(0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2)]
+        out = p2c._merge_collinear(pts, 0.1)
+        self.assertEqual(len(out), 3)     # 两条直线，保留拐点
+
+    def test_flatten_chain_closes(self):
+        # 13 点闭合圆链（1 + 3*4）应采样出 97 点且首尾重合
+        import math as _m
+        chain = [None] * 13
+        chain[0] = (100.0, 0.0)
+        # 生成 4 段 90° 贝塞尔圆
+        pts = []
+        for q in range(4):
+            t0, t1 = q * 90, (q + 1) * 90
+            p0 = (_m.cos(_m.radians(t0)), _m.sin(_m.radians(t0)))
+            p3 = (_m.cos(_m.radians(t1)), _m.sin(_m.radians(t1)))
+            k = 4 / 3 * _m.tan(_m.radians(45 / 2))
+            c1 = (p0[0] - k * _m.sin(_m.radians(t0)), p0[1] + k * _m.cos(_m.radians(t0)))
+            c2 = (p3[0] + k * _m.sin(_m.radians(t1)), p3[1] - k * _m.cos(_m.radians(t1)))
+            pts += [p0, c1, c2, p3]
+        flat = p2c._flatten_chain(pts)
+        self.assertLess(math.dist(flat[0], flat[-1]), 1e-12)
+        fit = p2c.fit_circle(flat)
+        self.assertIsNotNone(fit)
+        # 24 步/段的采样自身有离散误差，半径精度 ~1.6%（远优于折线近似）；
+        # 拟合内部还会对锚点重采样精化，真圆弧 PDF 实测达 μm 级
+        self.assertAlmostEqual(fit[1], 1.0, delta=0.02)
+
+
+class ConvertTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._td = tempfile.TemporaryDirectory()
+        cls.pdf = os.path.join(cls._td.name, "fixture.pdf")
+        cls.dxf = os.path.join(cls._td.name, "fixture.dxf")
+        _make_fixture(cls.pdf)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._td.cleanup()
+
+    def test_scan_detect_false_for_vector(self):
+        self.assertFalse(p2c.detect_scan(self.pdf))
+
+    def test_scan_detect_true_for_image_pdf(self):
+        import fitz
+        p = os.path.join(self._td.name, "scan.pdf")
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=300)
+        page.insert_image(page.rect, pixmap=fitz.Pixmap(fitz.csRGB,
+                                                        fitz.IRect(0, 0, 40, 30)))
+        doc.save(p)
+        doc.close()
+        self.assertTrue(p2c.detect_scan(p))
+
+    def test_convert_geometry_precision(self):
+        import ezdxf
+        stat = p2c.convert_pdf_to_dxf(self.pdf, self.dxf, unit="mm")
+        self.assertGreater(stat["lines"], 0)
+        self.assertEqual(stat["texts"], 1)
+        d = ezdxf.readfile(self.dxf)
+        msp = d.modelspace()
+        circles = list(msp.query("CIRCLE"))
+        self.assertGreaterEqual(len(circles), 1)      # 圆被还原为 CIRCLE
+        r_mm = 80 * 25.4 / 72
+        errs = [abs(c.dxf.radius - r_mm) for c in circles]
+        self.assertLess(min(errs) * 1000, 50)          # 最优圆误差 < 50μm
+        arcs = list(msp.query("ARC"))
+        self.assertGreaterEqual(len(arcs), 1)          # 弧被还原为 ARC
+        best = min(arcs, key=lambda a: abs(a.dxf.radius - 100 * 25.4 / 72))
+        self.assertLess(abs(best.dxf.radius - 100 * 25.4 / 72) * 1000, 50)
+        span = (best.dxf.end_angle - best.dxf.start_angle) % 360
+        self.assertAlmostEqual(span, 120.0, delta=1.5)
+        texts = list(msp.query("TEXT"))
+        self.assertTrue(any("标题文字" in t.dxf.text for t in texts))
+
+    def test_convert_units_inch(self):
+        out = os.path.join(self._td.name, "inch.dxf")
+        p2c.convert_pdf_to_dxf(self.pdf, out, unit="inch")
+        import ezdxf
+        d = ezdxf.readfile(out)
+        circle = next(iter(d.modelspace().query("CIRCLE")), None)
+        if circle:
+            self.assertAlmostEqual(circle.dxf.radius, 80 / 72.0, delta=0.01)
+
+    def test_layers_dashed(self):
+        import ezdxf
+        d = ezdxf.readfile(self.dxf)
+        self.assertGreaterEqual(len(d.layers), 3)       # 按样式聚类出多个图层
+        # 虚线样式生成自定义线型
+        lt_names = {lt.dxf.name for lt in d.linetypes}
+        self.assertTrue(any(n.startswith("DASH") for n in lt_names))
+
+    def test_reject_scan(self):
+        import fitz
+        p = os.path.join(self._td.name, "scan.pdf")
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=300)
+        page.insert_image(page.rect, pixmap=fitz.Pixmap(fitz.csRGB,
+                                                        fitz.IRect(0, 0, 40, 30)))
+        doc.save(p)
+        doc.close()
+        with self.assertRaises(p2c.Pdf2CadError) as cm:
+            p2c.convert_pdf_to_dxf(p, os.path.join(self._td.name, "x.dxf"))
+        self.assertEqual(cm.exception.status, 422)
+
+
+
+class ApiContractTest(unittest.TestCase):
+    def setUp(self):
+        from vigil.api import Api
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        from vigil.storage import Storage
+        self._td = tempfile.TemporaryDirectory()
+        self.storage = Storage(os.path.join(self._td.name, "v.db"))
+        self.scheduler = Scheduler(self.storage, Notifier(self.storage),
+                                   threading.Event())
+        self.api = Api(self.storage, self.scheduler, Notifier(self.storage),
+                       self_port=8686)
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+        self._td.cleanup()
+
+    def test_convert_route(self):
+        pdf = os.path.join(self._td.name, "f.pdf")
+        _make_fixture(pdf)
+        status, data = self.api.handle(
+            "POST", "/api/pdf2cad/convert", {},
+            {"path": pdf, "unit": "mm"})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertGreater(data["entities"], 0)
+        self.assertTrue(data["download"].startswith("/api/pdf2cad/file/"))
+
+    def test_render_route(self):
+        """DXF 预览渲染：转换产物 → 矢量 SVG（任意倍数缩放不发虚）。"""
+        pdf = os.path.join(self._td.name, "f.pdf")
+        _make_fixture(pdf)
+        status, data = self.api.handle(
+            "POST", "/api/pdf2cad/convert", {}, {"path": pdf, "unit": "mm"})
+        self.assertEqual(status, 200)
+        status, data = self.api.handle(
+            "POST", "/api/pdf2cad/render", {}, {"file": data["file"]})
+        self.assertEqual(status, 200)
+        import base64
+        raw = base64.b64decode(data["image"]).decode("utf-8", "replace")
+        self.assertIn("<svg", raw)
+        self.assertIn("<path", raw)
+
+    def test_convert_rejects_scan(self):
+        import fitz
+        p = os.path.join(self._td.name, "scan.pdf")
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=300)
+        page.insert_image(page.rect, pixmap=fitz.Pixmap(fitz.csRGB,
+                                                        fitz.IRect(0, 0, 40, 30)))
+        doc.save(p)
+        doc.close()
+        from vigil.api import ApiError
+        with self.assertRaises(ApiError) as cm:
+            self.api.handle("POST", "/api/pdf2cad/convert", {}, {"path": p})
+        self.assertEqual(cm.exception.status, 422)
+
+    def test_convert_rejects_missing_path(self):
+        from vigil.api import ApiError
+        with self.assertRaises(ApiError):
+            self.api.handle("POST", "/api/pdf2cad/convert", {}, {"path": ""})
+        with self.assertRaises(ApiError):
+            self.api.handle("POST", "/api/pdf2cad/convert", {},
+                            {"path": os.path.join(self._td.name, "nope.pdf")})
+
+
+if __name__ == "__main__":
+    unittest.main()

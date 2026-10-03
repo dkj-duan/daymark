@@ -2,6 +2,7 @@ import React from 'react';
 import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
+  PartitionOutlined,
 } from '@ant-design/icons';
 import '../styles/toolbox.css';
 
@@ -54,6 +55,13 @@ const TOOLS = [
     tone: 'blue',
     title: '屏幕记忆',
     desc: '后台截存画面并识别文字，搜索你看过的任何东西；时间分布统计每天用在哪',
+  },
+  {
+    hash: '#/pdf2cad',
+    icon: <PartitionOutlined />,
+    tone: 'rose',
+    title: 'PDF 转 CAD',
+    desc: '矢量 PDF 图纸还原为可编辑 DXF：圆弧拟合微米级精度、文字可编辑、图层线型保留',
   },
   {
     hash: '#/upload',

@@ -1,5 +1,16 @@
 /* 格式化与颜色工具 */
 
+/** 用户通过原生对话框/拖放主动选择的本地路径 → 注册进本会话媒体白名单
+ *  （/api/videos/file 等按路径回显的接口才允许读）。失败静默：预览大不了 404。 */
+export async function allowUserPath(path) {
+  if (!path || typeof path !== 'string') return;
+  try { await fetch('/api/paths/allow', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  }); } catch { /* 静默 */ }
+}
+
 export function getStoredTheme() {
   try {
     return localStorage.getItem('vigil_theme') === 'dark' ? 'dark' : 'light';

@@ -218,6 +218,12 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         # 对比页拖放上传：把前端拿不到路径的文件落盘换回路径
         if path == "/api/compare/upload" and method == "POST":
             return self._compare_upload(query)
+        # PDF 转 CAD：PDF 上传与 DXF 结果下载（裸字节流分支）
+        if path == "/api/pdf2cad/upload" and method == "POST":
+            return self._pdf2cad_upload(query)
+        m = re.match(r"^/api/pdf2cad/file/([\w\-.]+)$", path)
+        if m and method == "GET":
+            return self._pdf2cad_file(m.group(1))
         # 文件上传到 OSS：裸字节流式落 tmp 后转后台任务（未配置 OSS 先拒）
         if path == "/api/upload/file" and method == "POST":
             return self._upload_file_put(query)
