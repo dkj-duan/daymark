@@ -234,7 +234,6 @@ class Api(
             ("POST", re.compile(r"^/api/pdf2cad/preview$"), self.pdf2cad_preview),
             ("POST", re.compile(r"^/api/pdf2cad/install$"), self.pdf2cad_install),
             ("POST", re.compile(r"^/api/pdf2cad/save$"), self.pdf2cad_save),
-            ("POST", re.compile(r"^/api/pdf2cad/render$"), self.pdf2cad_render),
             ("POST", re.compile(r"^/api/paths/allow$"), self.paths_allow),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]

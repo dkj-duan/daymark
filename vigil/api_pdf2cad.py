@@ -127,19 +127,6 @@ class Pdf2CadApiMixin:
             raise ApiError(500, f"保存失败：{e}") from e
         return 200, {"ok": True, "path": dest}
 
-    def pdf2cad_render(self, match, query, body):
-        """转换结果 DXF → PNG 预览。"""
-        from . import pdf2cad
-        safe = os.path.basename(str(body.get("file") or ""))
-        if not safe.endswith(".dxf"):
-            raise ApiError(400, "无效的结果文件")
-        path = os.path.join(_work_dir(self.storage), safe)
-        try:
-            b64 = pdf2cad.render_dxf_preview(path)
-        except pdf2cad.Pdf2CadError as e:
-            raise ApiError(e.status, e.message) from e
-        return 200, {"ok": True, "image": b64, "fmt": "svg"}
-
     def pdf2cad_install(self, match, query, body):
         """一键安装 DXF 写出组件 ezdxf（国内镜像链）。"""
         from . import pdf2cad

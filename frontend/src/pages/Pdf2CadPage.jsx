@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { App as AntApp, Button, Checkbox, InputNumber, Select, Space, Spin, Tag } from 'antd';
 import {
   FilePdfOutlined, ReloadOutlined, ScanOutlined, SelectOutlined,
@@ -34,10 +34,6 @@ export default function Pdf2CadPage() {
   const [fitText, setFitText] = useState(true);
   const [busy, setBusy] = useState('');               // '' | 'upload' | 'preview' | 'convert' | 'install'
   const [saving, setSaving] = useState(false);
-  const [previewTab, setPreviewTab] = useState('pdf'); // pdf | dxf
-  const [dxfPreview, setDxfPreview] = useState(null);
-  const [dxfBusy, setDxfBusy] = useState(false);
-  const [viewer, setViewer] = useState(null);          // {src, title} | null
   const [result, setResult] = useState(null);
   const fileRef = useRef(null);
   const dropRef = useRef(null);
@@ -124,20 +120,6 @@ export default function Pdf2CadPage() {
     setBusy('');
   };
 
-  const showDxfPreview = useCallback(async () => {
-    if (!result?.file) return;
-    if (dxfPreview) { setPreviewTab('dxf'); return; }   // 已渲染过直接显示
-    setDxfBusy(true);
-    try {
-      const d = await api('POST', '/api/pdf2cad/render', { file: result.file });
-      setDxfPreview(d.image);  // base64 SVG：矢量缩放永不发虚
-      setPreviewTab('dxf');
-    } catch (e) {
-      message.error(`${e.message}`);
-    }
-    setDxfBusy(false);
-  }, [result, dxfPreview, message]);
-
   const installDeps = async () => {
     setBusy('install');
     try {
@@ -223,32 +205,7 @@ export default function Pdf2CadPage() {
 
           {pdfPath && preview && (
             <div className="p2c-preview">
-              <div className="p2c-preview-tabs">
-                <button type="button"
-                        className={`p2c-ptab${previewTab === 'pdf' ? ' on' : ''}`}
-                        onClick={() => setPreviewTab('pdf')}>原 PDF</button>
-                <button type="button"
-                        className={`p2c-ptab${previewTab === 'dxf' ? ' on' : ''}`}
-                        disabled={!result?.file}
-                        onClick={() => showDxfPreview()}
-                        title={result?.file ? '' : '转换完成后可查看'}>DXF 效果</button>
-              </div>
-              {previewTab === 'dxf' && dxfBusy ? (
-                <div className="p2c-loading"><Spin /> 渲染 DXF…</div>
-              ) : (
-                <img
-                  className={previewTab === 'dxf' ? 'dxf-dark' : ''}
-                  src={previewTab === 'dxf' && dxfPreview
-                    ? `data:image/svg+xml;base64,${dxfPreview}`
-                    : `data:image/png;base64,${preview}`}
-                  alt={previewTab === 'dxf' ? 'DXF 效果' : 'PDF 预览'}
-                  onClick={() => setViewer({
-                    src: previewTab === 'dxf' && dxfPreview
-                      ? `data:image/svg+xml;base64,${dxfPreview}`
-                      : `data:image/png;base64,${preview}`,
-                    title: previewTab === 'dxf' ? 'DXF 效果' : '原 PDF',
-                  })} />
-              )}
+              <img src={`data:image/png;base64,${preview}`} alt="PDF 预览" />
             </div>
           )}
 
@@ -319,109 +276,6 @@ export default function Pdf2CadPage() {
             </Button>
           </div>
         </section>
-      </div>
-      {viewer && (
-        <ImageViewer viewer={viewer} onClose={() => setViewer(null)} />
-      )}
-    </div>
-  );
-}
-
-/* ---------------- 全屏图片查看器：滚轮缩放 / 拖拽平移 / Esc 关闭 ---------------- */
-
-function ImageViewer({ viewer, onClose }) {
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const stageRef = useRef(null);
-  const drag = useRef({ on: false, sx: 0, sy: 0, ox: 0, oy: 0 });
-
-  // 换图/关闭时复位
-  useEffect(() => {
-    setScale(1);
-    setOffset({ x: 0, y: 0 });
-  }, [viewer?.src]);
-
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === 'Escape') onClose();
-      if (e.key === '0') { setScale(1); setOffset({ x: 0, y: 0 }); }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  const clampScale = (v) => Math.max(0.2, Math.min(12, v));
-
-  const zoomAt = useCallback((factor, cx, cy) => {
-    setScale((old) => {
-      const next = clampScale(old * factor);
-      const k = next / old;
-      // 以指针为中心缩放：调整平移使指针下的内容点保持不动
-      setOffset((o) => ({
-        x: cx - (cx - o.x) * k,
-        y: cy - (cy - o.y) * k,
-      }));
-      return next;
-    });
-  }, []);
-
-  const onWheel = (e) => {
-    e.preventDefault();
-    const rect = stageRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    zoomAt(factor, e.clientX - rect.left - rect.width / 2,
-           e.clientY - rect.top - rect.height / 2);
-  };
-
-  const onPointerDown = (e) => {
-    drag.current = { on: true, sx: e.clientX, sy: e.clientY, ox: offset.x, oy: offset.y };
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    e.currentTarget.classList.add('dragging');
-  };
-  const onPointerMove = (e) => {
-    if (!drag.current.on) return;
-    setOffset({
-      x: drag.current.ox + (e.clientX - drag.current.sx),
-      y: drag.current.oy + (e.clientY - drag.current.sy),
-    });
-  };
-  const onPointerUp = (e) => {
-    drag.current.on = false;
-    e.currentTarget.classList.remove('dragging');
-  };
-
-  const zoomStep = (factor) => zoomAt(factor, 0, 0);
-
-  return (
-    <div className="p2c-viewer-mask" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="p2c-viewer-bar">
-        <button type="button" className="p2c-viewer-btn" onClick={() => zoomStep(1 / 1.25)}>−</button>
-        <span className="p2c-viewer-zoom">{Math.round(scale * 100)}%</span>
-        <button type="button" className="p2c-viewer-btn" onClick={() => zoomStep(1.25)}>＋</button>
-        <button type="button" className="p2c-viewer-btn"
-                onClick={() => { setScale(1); setOffset({ x: 0, y: 0 }); }}>1:1</button>
-        <span className="p2c-viewer-zoom" style={{ opacity: 0.7 }}>{viewer.title}</span>
-      </div>
-      <button type="button" className="p2c-viewer-btn p2c-viewer-close" onClick={onClose}>✕ 关闭</button>
-      <div
-        className="p2c-viewer-stage"
-        ref={stageRef}
-        onWheel={onWheel}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerLeave={onPointerUp}
-      >
-        <img
-          className={viewer.title === 'DXF 效果' ? 'dxf-dark' : ''}
-          src={viewer.src}
-          alt={viewer.title}
-          draggable={false}
-          style={{
-            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-          }}
-        />
       </div>
     </div>
   );

@@ -229,21 +229,6 @@ class ApiContractTest(unittest.TestCase):
         self.assertGreater(data["entities"], 0)
         self.assertTrue(data["download"].startswith("/api/pdf2cad/file/"))
 
-    def test_render_route(self):
-        """DXF 预览渲染：转换产物 → 矢量 SVG（任意倍数缩放不发虚）。"""
-        pdf = os.path.join(self._td.name, "f.pdf")
-        _make_fixture(pdf)
-        status, data = self.api.handle(
-            "POST", "/api/pdf2cad/convert", {}, {"path": pdf, "unit": "mm"})
-        self.assertEqual(status, 200)
-        status, data = self.api.handle(
-            "POST", "/api/pdf2cad/render", {}, {"file": data["file"]})
-        self.assertEqual(status, 200)
-        import base64
-        raw = base64.b64decode(data["image"]).decode("utf-8", "replace")
-        self.assertIn("<svg", raw)
-        self.assertIn("<path", raw)
-
     def test_convert_rejects_scan(self):
         import fitz
         p = os.path.join(self._td.name, "scan.pdf")

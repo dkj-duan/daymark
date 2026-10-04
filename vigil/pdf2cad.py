@@ -681,41 +681,6 @@ def convert_pdf_to_dxf(path: str, out_path: str,
     }
 
 
-def matplotlib_available() -> bool:
-    """兼容保留：SVG 预览只依赖 ezdxf 本体，不再需要 matplotlib。"""
-    return ezdxf_available()
-
-
-def render_dxf_preview(path: str, zoom: float = 1.0) -> str:
-    """DXF → SVG（base64）。矢量输出：浏览器任意倍数缩放都锐利，
-    这是位图预览（PNG）做不到的。白线条 + 透明底，深色遮罩/容器下
-    即 CAD 观感。zoom 参数保留兼容（SVG 与 DPI 无关）。"""
-    import base64
-    try:
-        import ezdxf
-        from ezdxf.addons.drawing import RenderContext, Frontend
-        from ezdxf.addons.drawing.svg import SVGBackend
-        from ezdxf.addons.drawing.layout import Page, Units
-    except ImportError as e:
-        raise Pdf2CadError(
-            "DXF 预览组件未安装，请点「DXF 组件」安装", 503) from e
-    if not os.path.isfile(path):
-        raise Pdf2CadError("结果文件不存在或已过期，请重新转换", 404)
-    try:
-        doc = ezdxf.readfile(path)
-        backend = SVGBackend()
-        ctx = RenderContext(doc)
-        Frontend(ctx, backend).draw_layout(doc.modelspace(), finalize=True)
-        svg = backend.get_string(Page(0, 0, units=Units.mm),
-                                 settings=__import__("ezdxf").addons.drawing.layout.Settings(
-                                     fit_page=True, fixed_stroke_width=0.15))
-        return base64.b64encode(svg.encode("utf-8")).decode("ascii")
-    except Pdf2CadError:
-        raise
-    except Exception as e:
-        raise Pdf2CadError(f"DXF 渲染失败：{e}", 500) from e
-
-
 def render_preview(path: str, page: int = 1, zoom: float = 1.5) -> str:
     """首页 PNG（base64）供前端预览。"""
     import base64
