@@ -8,6 +8,11 @@ import { api } from '../api.js';
 import '../styles/screenshot.css';
 
 /** 工具箱 · 截图 OCR：微信式框选 → 识别文字 → 复制；可把截图钉到桌面置顶 */
+
+/* 引擎状态模块级缓存：状态接口要现场 import 引擎（首次可达秒级），
+   二次进入直接渲染上次终态、接口回来再校准——进场不闪「不可用」/安装条 */
+let enginesCached = null;
+
 export default function ScreenshotPage() {
   const { message } = AntApp.useApp();
   const [img, setImg] = useState('');           // data URL
@@ -19,7 +24,9 @@ export default function ScreenshotPage() {
   const [installing, setInstalling] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);
   const [ocrErr, setOcrErr] = useState('');
-  const [engines, setEngines] = useState([]);
+  // null = 未知（首进且接口未回），[] = 确认无引擎
+  const [engines, setEngines] = useState(enginesCached);
+  const applyEngines = (list) => { enginesCached = list; setEngines(list); };
   const fileRef = useRef(null);
 
   const readSize = (dataUrl) => {
@@ -140,7 +147,7 @@ export default function ScreenshotPage() {
       if (r.ok) {
         message.success(r.message || '本地识别引擎安装成功');
         const d = await api('GET', '/api/ocr/status');
-        setEngines(d.engines || []);
+        applyEngines(d.engines || []);
       } else {
         message.error(r.message || '安装失败');
       }
@@ -153,23 +160,29 @@ export default function ScreenshotPage() {
 
   useEffect(() => {
     api('GET', '/api/ocr/status').then((d) => {
-      setEngines(d.engines || []);
+      applyEngines(d.engines || []);
       if (!d.available) message.warning('未检测到 OCR 引擎，可点击下方「安装本地识别引擎」');
-    }).catch(() => {});
+    }).catch(() => { if (enginesCached === null) applyEngines([]); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const engineLabel = engines.includes('rapidocr') ? '本地模型引擎'
-    : engines[0] || '不可用';
+  const probed = engines !== null;   // 接口已返回才下发结论
+  const engineLabel = engines?.includes('rapidocr') ? '本地模型引擎'
+    : engines?.[0] || '不可用';
 
   return (
     <div className="page ocr-screen">
       <div className="ocr-head">
         <div className="ocr-head-txt">
           <h3>截图 OCR
-            <Tag className="ocr-engine-tag" color={engines.length ? 'blue' : 'red'}>
-              {engineLabel}
-            </Tag>
+            {probed ? (
+              <Tag className="ocr-engine-tag" color={engines.length ? 'blue' : 'red'}>
+                {engineLabel}
+              </Tag>
+            ) : (
+              /* 首进未知态：中性占位，不先闪「不可用」再翻蓝 */
+              <Tag className="ocr-engine-tag" color="default">检测中…</Tag>
+            )}
           </h3>
           <div className="ocr-sub">微信式框选截图 · 支持标注 · 离线识别文字 · 可钉到桌面置顶</div>
         </div>
@@ -194,7 +207,7 @@ export default function ScreenshotPage() {
         </Space>
       </div>
 
-      {!engines.includes('rapidocr') && engines.length > 0 && (
+      {probed && !engines.includes('rapidocr') && engines.length > 0 && (
         <div className="ocr-install">
           <span>
             当前使用系统引擎 <Tag>{engines[0]}</Tag>
@@ -206,7 +219,7 @@ export default function ScreenshotPage() {
           </Button>
         </div>
       )}
-      {!engines.length && (
+      {probed && !engines.length && (
         <div className="ocr-install">
           <span>未检测到可用 OCR 引擎，建议安装本地模型引擎（约 60 MB，离线识别）</span>
           <Button size="small" type="primary" ghost loading={installing}
