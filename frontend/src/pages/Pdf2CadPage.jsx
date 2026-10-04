@@ -111,9 +111,7 @@ export default function Pdf2CadPage() {
         path: pdfPath, unit, text_mode: fitText ? textMode : 'path', tolerance: 0.35,
       });
       setResult(d);
-      setDxfPreview(null);
-      setPreviewTab('pdf');
-      message.success(`转换完成：${d.entities} 个图元，可点「DXF 效果」对比预览`);
+      message.success(`转换完成：${d.entities} 个图元`);
     } catch (e) {
       message.error(e.message);
     }
