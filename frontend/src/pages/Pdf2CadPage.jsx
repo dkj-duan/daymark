@@ -1,10 +1,12 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { App as AntApp, Button, Checkbox, InputNumber, Select, Space, Spin, Tag } from 'antd';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { App as AntApp, Button, Checkbox, Select, Spin, Tag } from 'antd';
 import {
-  FilePdfOutlined, ReloadOutlined, ScanOutlined, SelectOutlined,
+  DownloadOutlined, FilePdfOutlined, FolderOpenOutlined, ReloadOutlined,
+  ScanOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { allowUserPath } from '../util.js';
+import Particles from '../Particles.jsx';
 
 const hasBridge = () => typeof window !== 'undefined' && !!window.pywebview?.api;
 
@@ -35,8 +37,14 @@ export default function Pdf2CadPage() {
   const [busy, setBusy] = useState('');               // '' | 'upload' | 'preview' | 'convert' | 'install'
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState(null);
+  const [dxfReady, setDxfReady] = useState(null);     // null=未知 / true / false
   const fileRef = useRef(null);
   const dropRef = useRef(null);
+
+  /* 组件探测：决定状态标签与安装条是否出现（失败保持未知，不打扰） */
+  useEffect(() => {
+    api('GET', '/api/pdf2cad/status').then((d) => setDxfReady(!!d.ezdxf)).catch(() => {});
+  }, []);
 
   const loadPreview = useCallback(async (path) => {
     setBusy('preview');
@@ -58,7 +66,6 @@ export default function Pdf2CadPage() {
       f = f.path;
     }
     if (!f) return;
-    console.info('[pdf2cad] 选择结果:', typeof f, typeof f === 'string' ? f : f?.name);
     const nameOf = typeof f === 'string'
       ? f.split(/[\\/]/).pop()
       : (f.name || '');
@@ -103,6 +110,8 @@ export default function Pdf2CadPage() {
     }
   };
 
+  const pickFile = () => (hasBridge() ? onPickBridge() : fileRef.current?.click());
+
   const doConvert = async () => {
     if (!pdfPath || busy) return;
     setBusy('convert');
@@ -113,6 +122,7 @@ export default function Pdf2CadPage() {
       setResult(d);
       message.success(`转换完成：${d.entities} 个图元`);
     } catch (e) {
+      if (e.message && e.message.includes('未安装')) setDxfReady(false);
       message.error(e.message);
     }
     setBusy('');
@@ -122,8 +132,12 @@ export default function Pdf2CadPage() {
     setBusy('install');
     try {
       const r = await api('POST', '/api/pdf2cad/install', {});
-      if (r.ok) message.success(r.message);
-      else message.error(r.message);
+      if (r.ok) {
+        setDxfReady(true);
+        message.success(r.message);
+      } else {
+        message.error(r.message);
+      }
     } catch (e) { message.error(e.message); }
     setBusy('');
   };
@@ -148,83 +162,133 @@ export default function Pdf2CadPage() {
     location.href = result.download;
   };
 
+  const onDragOver = (e) => {
+    e.preventDefault();
+    dropRef.current?.classList.add('drag');
+  };
+  const onDragLeave = () => dropRef.current?.classList.remove('drag');
   const onDrop = (e) => {
     e.preventDefault();
     dropRef.current?.classList.remove('drag');
     pickFiles(e.dataTransfer?.files);
   };
 
+  const loadingNow = busy === 'upload' || busy === 'preview';
+
   return (
     <div className="page p2c-screen">
+      {/* 转换全屏加载（对齐图片/视频处理浮层）：大图纸解析耗时，
+          遮罩盖住整窗防误操作，请求出错/完成即撤 */}
+      {busy === 'convert' && (
+        <div className="p2c-busy-overlay" role="status" aria-live="polite">
+          <div className="p2c-busy-card">
+            <div className="busy-pts" aria-hidden="true">
+              <Particles shape="Circle" idle grain="Coarse" reach={70} force={40} />
+            </div>
+            <div className="p2c-busy-label">正在转换为 DXF</div>
+            <div className="p2c-busy-sub" title={pdfName}>
+              {pdfName ? `${pdfName} · ` : ''}解析矢量几何并拟合圆弧，大图纸请稍候…
+            </div>
+            <div className="p2c-busy-bar"><span /></div>
+          </div>
+        </div>
+      )}
+
       <header className="p2c-head">
         <div className="p2c-head-main">
           <h3>
             <span className="p2c-head-icon"><FilePdfOutlined /></span>
             PDF 转 CAD
+            {dxfReady !== null && (
+              <Tag className="p2c-ready-tag" color={dxfReady ? 'green' : 'orange'}>
+                {dxfReady ? 'DXF 组件就绪' : 'DXF 组件未安装'}
+              </Tag>
+            )}
           </h3>
           <p className="p2c-sub">
             矢量 PDF 图纸还原为可编辑 DXF（圆是圆、弧是弧、文字可编辑）· 数据不出本机
           </p>
         </div>
+        <div className="p2c-head-actions">
+          <Button size="large" icon={<FolderOpenOutlined />} onClick={pickFile}>
+            {pdfPath ? '更换文件' : '选择文件'}
+          </Button>
+        </div>
       </header>
+
+      {dxfReady === false && (
+        <div className="p2c-install">
+          <span>DXF 写出组件（ezdxf）未安装——转换前需先安装，约几 MB，仅首次需要</span>
+          <Button size="small" type="primary" ghost loading={busy === 'install'}
+                  onClick={installDeps}>
+            {busy === 'install' ? '安装中…' : '安装组件'}
+          </Button>
+        </div>
+      )}
 
       <div className="p2c-split">
         <section className="card p2c-io">
           <div className="p2c-io-head">
-            <span className="p2c-io-title">{pdfName || '选择 PDF 图纸'}</span>
-            <Space size={8}>
-              <Button size="small" icon={<FolderOpenIcon />} onClick={hasBridge() ? onPickBridge : () => fileRef.current?.click()}>
-                选择文件
+            <span className="p2c-io-title">{pdfName || '图纸预览'}</span>
+            {pdfPath && (
+              <Button size="small" type="text" icon={<ReloadOutlined />}
+                      disabled={!!busy} onClick={() => loadPreview(pdfPath)}>
+                刷新预览
               </Button>
-              {pdfPath && (
-                <Button size="small" type="text" icon={<ReloadOutlined />}
-                        disabled={!!busy} onClick={() => loadPreview(pdfPath)} />
-              )}
-            </Space>
+            )}
           </div>
 
           <input ref={fileRef} type="file" accept=".pdf" hidden
                  onChange={(e) => { pickFiles(e.target.files); e.target.value = ''; }} />
 
-          {!pdfPath && (
-            <div ref={dropRef} className="p2c-drop"
-                 onDragOver={(e) => { e.preventDefault(); dropRef.current?.classList.add('drag'); }}
-                 onDragLeave={() => dropRef.current?.classList.remove('drag')}
-                 onDrop={onDrop}
-                 onClick={() => (hasBridge() ? onPickBridge() : fileRef.current?.click())}>
-              <ScanOutlined className="p2c-drop-ico" />
-              <p>拖入 PDF 图纸，或点击选择</p>
-              <span>矢量 PDF（CAD 软件导出）可完美还原；扫描件无法转换，会明确提示</span>
-            </div>
-          )}
-
-          {busy === 'upload' && <div className="p2c-loading"><Spin /> 上传中…</div>}
-          {busy === 'preview' && <div className="p2c-loading"><Spin /> 渲染预览…</div>}
-
-          {pdfPath && preview && (
-            <div className="p2c-preview">
+          <div ref={dropRef} className="p2c-body"
+               onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+            {!pdfPath && (
+              <div className="p2c-drop" onClick={pickFile}>
+                <span className="p2c-drop-ico"><ScanOutlined /></span>
+                <p>拖入 PDF 图纸，或点击选择</p>
+                <span>矢量 PDF（CAD 软件导出）可完美还原；扫描件无法转换，会明确提示</span>
+              </div>
+            )}
+            {pdfPath && preview && (
               <img src={`data:image/png;base64,${preview}`} alt="PDF 预览" />
-            </div>
-          )}
+            )}
+            {pdfPath && !preview && !loadingNow && (
+              <div className="p2c-nopreview">
+                <p>预览未渲染</p>
+                <span>不影响转换，可直接点右侧「转换为 DXF」</span>
+                <Button size="small" onClick={() => loadPreview(pdfPath)}>重新渲染</Button>
+              </div>
+            )}
+            {loadingNow && (
+              <div className="p2c-loading">
+                <Spin /> {busy === 'upload' ? '上传中…' : '渲染预览…'}
+              </div>
+            )}
+          </div>
 
-          {result && (
-            <div className="p2c-result card">
-              <div className="p2c-result-head">
+          {result ? (
+            <div className="p2c-result">
+              <div className="p2c-result-main">
                 <Tag color="green">转换完成</Tag>
-                <span>{result.pages} 页 · {result.entities} 个图元</span>
+                <span className="p2c-result-sum">{result.pages} 页 · {result.entities} 个图元</span>
+                <div className="p2c-stats">
+                  <span className="p2c-stat">直线 {result.lines}</span>
+                  <span className="p2c-stat">圆 {result.circles}</span>
+                  <span className="p2c-stat">圆弧 {result.arcs}</span>
+                  <span className="p2c-stat">多段线 {result.polylines}</span>
+                  <span className="p2c-stat">文字 {result.texts}</span>
+                  <span className="p2c-stat">图层 {result.layers}</span>
+                </div>
               </div>
-              <div className="p2c-stats">
-                <span>直线 {result.lines}</span>
-                <span>圆 {result.circles}</span>
-                <span>圆弧 {result.arcs}</span>
-                <span>多段线 {result.polylines}</span>
-                <span>文字 {result.texts}</span>
-                <span>图层 {result.layers}</span>
-              </div>
-              <Button type="primary" icon={<DownloadIcon />} loading={saving}
+              <Button type="primary" icon={<DownloadOutlined />} loading={saving}
                       onClick={saveDxf}>
                 保存 DXF
               </Button>
+            </div>
+          ) : (
+            <div className="p2c-foot">
+              {pdfName ? '预览为第 1 页 · 转换后可保存 DXF' : '选择 PDF 后自动渲染首页预览'}
             </div>
           )}
         </section>
@@ -264,24 +328,18 @@ export default function Pdf2CadPage() {
             </div>
           </div>
           <div className="p2c-actions">
-            <Button type="primary" block size="large" icon={<SelectOutlined />}
+            <Button type="primary" block size="large" className="p2c-convert"
+                    icon={<ThunderboltOutlined />}
                     loading={busy === 'convert'} disabled={!pdfPath || !!busy}
                     onClick={doConvert}>
               {busy === 'convert' ? '转换中…' : '转换为 DXF'}
             </Button>
-            <Button block disabled={busy === 'install'} onClick={installDeps}>
-              {busy === 'install' ? '安装中…' : 'DXF 组件'}
-            </Button>
+            <div className="p2c-actions-hint">
+              {dxfReady === false ? '先安装 DXF 组件再转换' : '矢量几何精确还原 · 数据不出本机'}
+            </div>
           </div>
         </section>
       </div>
     </div>
   );
-}
-
-function FolderOpenIcon() {
-  return <span role="img" aria-label="folder-open">📂</span>;
-}
-function DownloadIcon() {
-  return <span role="img" aria-label="download">⬇</span>;
 }

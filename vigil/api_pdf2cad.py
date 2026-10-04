@@ -49,6 +49,11 @@ class Pdf2CadApiMixin:
         FileStreamsMixin.allow_user_path(path)
         return 200, {"ok": True}
 
+    def pdf2cad_status(self, match, query, body):
+        """组件探测：前端据此显示状态标签与安装条。"""
+        from . import pdf2cad
+        return 200, {"ok": True, "ezdxf": pdf2cad.ezdxf_available()}
+
     def pdf2cad_convert(self, match, query, body):
         from . import pdf2cad
         path = str(body.get("path") or "").strip()

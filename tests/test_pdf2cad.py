@@ -218,6 +218,12 @@ class ApiContractTest(unittest.TestCase):
         self.storage.close()
         self._td.cleanup()
 
+    def test_status_route(self):
+        status, data = self.api.handle("GET", "/api/pdf2cad/status", {}, {})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertIsInstance(data["ezdxf"], bool)
+
     def test_convert_route(self):
         pdf = os.path.join(self._td.name, "f.pdf")
         _make_fixture(pdf)

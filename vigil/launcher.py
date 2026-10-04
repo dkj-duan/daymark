@@ -163,6 +163,8 @@ ACTIONS = [
      "href": "#/screenshot"},
     {"id": "act-record", "kind": "page", "title": "打开屏幕录制", "sub": "全屏 / 窗口 / 区域",
      "href": "#/record"},
+    {"id": "act-pdf2cad", "kind": "page", "title": "打开 PDF 转 CAD", "sub": "矢量图纸 → 可编辑 DXF",
+     "href": "#/pdf2cad"},
     {"id": "act-refine", "kind": "page", "title": "周报 AI 精修", "sub": "压缩 / 补成果 / 拆结构",
      "href": "#/generate?refine=1"},
     {"id": "act-todo-new", "kind": "todo-new", "title": "新建待办",

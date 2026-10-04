@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FileTextOutlined,
+  BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FilePdfOutlined,
+  FileTextOutlined,
   FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
   HomeOutlined, PictureOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
@@ -26,6 +27,7 @@ const ACTIONS = [
   { id: 'go-clipboard', title: '打开剪贴板', sub: '历史与置顶', icon: <SnippetsOutlined />, href: '#/clipboard' },
   { id: 'go-images', title: '打开图片处理', sub: '压缩 / 变换 / 水印 / 合并', icon: <PictureOutlined />, href: '#/images' },
   { id: 'go-videos', title: '打开视频处理', sub: '压缩 / 裁剪 / 转码 / GIF', icon: <VideoCameraOutlined />, href: '#/videos' },
+  { id: 'go-pdf2cad', title: '打开 PDF 转 CAD', sub: '矢量图纸 → 可编辑 DXF', icon: <FilePdfOutlined />, href: '#/pdf2cad' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
   { id: 'go-sites', title: '打开网站监听', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
   { id: 'go-memory', title: '打开屏幕记忆', sub: '搜索看过的画面 · 时间分布', icon: <HistoryOutlined />, href: '#/memory' },
