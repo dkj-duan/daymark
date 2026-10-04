@@ -7,7 +7,8 @@ import {
   ArrowLeftOutlined, CloudDownloadOutlined, CloseOutlined, CloudUploadOutlined,
   DeleteOutlined, DownloadOutlined, EditOutlined, CheckOutlined, ExclamationCircleFilled,
   FileOutlined, FolderOpenOutlined,
-  PictureOutlined, PlayCircleOutlined, PlusOutlined, SearchOutlined, SyncOutlined,
+  PictureOutlined, PlayCircleOutlined, PlusOutlined, PushpinOutlined,
+  SearchOutlined, SyncOutlined,
   TagOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -72,7 +73,7 @@ const NoteCard = React.memo(function NoteCard({ n, hit, hl, onOpen, onHover, onL
       onMouseLeave={() => onLeave(n.uid)}
     >
       <div className="nc-title">
-        {n.pinned && <span className="nc-pin">★</span>}
+        {n.pinned && <span className="nc-pin"><PushpinOutlined /></span>}
         <Hi text={n.title || '（无标题）'} q={hl} />
       </div>
       {n.excerpt ? (

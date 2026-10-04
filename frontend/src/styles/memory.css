@@ -166,7 +166,8 @@
   padding: 52px 20px;
   text-align: center;
 }
-.mem-empty-ico { font-size: 42px; line-height: 1; }
+/* 提升特异性压过 `.mem-empty span` 的 12.5px，否则图标被缩成正文大小 */
+.mem-empty .mem-empty-ico { font-size: 42px; line-height: 1; color: var(--text3); }
 .mem-empty p {
   margin: 4px 0 0;
   font-size: 14px;

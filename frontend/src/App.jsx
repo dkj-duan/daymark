@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef, Suspense, lazy } from 'react';
 import { Button } from 'antd';
-import { ArrowLeftOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, StarFilled } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './api.js';
 import CommandPalette from './CommandPalette.jsx';
 import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
@@ -241,7 +241,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           </div>
         </div>
         <footer className="app-footer">
-          <span className="slogan">坚持记录，未来的你会感谢现在的自己 <b>✦</b></span>
+          <span className="slogan">坚持记录，未来的你会感谢现在的自己 <b><StarFilled /></b></span>
           <span>本地存储 <span className="footer-sep">|</span> v{appVersion || '…'}</span>
         </footer>
       </div>

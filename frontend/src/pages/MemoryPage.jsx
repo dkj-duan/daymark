@@ -280,7 +280,7 @@ function SearchView({ status }) {
           <div className="mem-loading card"><Spin /></div>
         ) : !items.length ? (
           <div className="card mem-empty">
-            <span className="mem-empty-ico">🔍</span>
+            <span className="mem-empty-ico"><SearchOutlined /></span>
             <p>{searching ? '没搜到相关画面' : '还没有画面帧'}</p>
             <span>{searching
               ? '试试更换关键词或放宽时间范围'
@@ -408,7 +408,7 @@ function ActivityView() {
           <div className="mem-loading card"><Spin /></div>
         ) : !data.total_ms ? (
           <div className="card mem-empty">
-            <span className="mem-empty-ico">🕒</span>
+            <span className="mem-empty-ico"><FieldTimeOutlined /></span>
             <p>这一天没有时间追踪数据</p>
             <span>未开启、已暂停或整天空闲时都不会产生记录</span>
           </div>
