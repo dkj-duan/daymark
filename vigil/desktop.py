@@ -93,10 +93,25 @@ def tray_icon_image():
 
 # ---------- 主入口 ----------
 
+def _set_app_user_model_id():
+    """显式注册 AppUserModelID。开机自启（HKCU Run）启动的进程没有快捷方式
+    的 AID 上下文，Windows 托盘/任务栏会落到宿主默认图标（Python 图标）；
+    在创建任何窗口与托盘之前设置，图标才稳定归属到日迹。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("vigil.Daymark")
+    except Exception:
+        log.debug("设置 AppUserModelID 失败", exc_info=True)
+
+
 def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 start_hidden: bool = False) -> int:
     """桌面模式主流程。返回退出码。"""
     import webbrowser
+
+    _set_app_user_model_id()
 
     import vigil.app as app_mod
     from vigil.hotkey import FEATURES, HotkeyListener, QuickEntryPopup
@@ -352,6 +367,12 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
              url, data_dir, log_file or "仅 stderr")
 
     tray_ready = deps["pystray"] is not None and tray_icon_image() is not None
+    if deps["pystray"] is not None and not tray_ready:
+        # 开机 IO 拥挤时图标读取偶发失败：重试一次，仍失败留痕
+        time.sleep(0.5)
+        tray_ready = tray_icon_image() is not None
+        if not tray_ready:
+            log.warning("托盘图标加载失败（daymark-icon.png/vigil.ico 均未找到或解码失败）")
     # 启动时在屏幕工作区居中：不传 x/y 时 Windows 会给级联默认位置
     main_w, main_h = 1280, 860
     cx, cy = _center_xy(main_w, main_h)
