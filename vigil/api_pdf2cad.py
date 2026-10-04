@@ -65,6 +65,7 @@ class Pdf2CadApiMixin:
             raise ApiError(503, "DXF 写出组件未安装，请点「安装组件」")
         unit = str(body.get("unit") or "mm")
         text_mode = str(body.get("text_mode") or "auto")
+        dxf_version = str(body.get("dxf_version") or "")
         try:
             tol = float(body.get("tolerance") or pdf2cad.DEFAULT_TOLERANCE)
         except (TypeError, ValueError):
@@ -75,7 +76,37 @@ class Pdf2CadApiMixin:
         out_path = os.path.join(out_dir, f"{uuid.uuid4().hex[:10]}-{stem}.dxf")
         try:
             stat = pdf2cad.convert_pdf_to_dxf(
-                path, out_path, unit=unit, text_mode=text_mode, tolerance_mm=tol)
+                path, out_path, unit=unit, text_mode=text_mode, tolerance_mm=tol,
+                dxf_version=dxf_version)
+        except pdf2cad.Pdf2CadError as e:
+            raise ApiError(e.status, e.message) from e
+        from urllib.parse import quote
+        fname = os.path.basename(out_path)
+        return 200, {
+            "ok": True,
+            "file": fname,
+            "download": f"/api/pdf2cad/file/{quote(fname)}",
+            **stat,
+        }
+
+    def pdf2cad_downgrade(self, match, query, body):
+        """上传的 DXF 按目标版本重写（降级/规范化），源文件不动。"""
+        from . import pdf2cad
+        path = str(body.get("path") or "").strip()
+        if not path or not path.lower().endswith(".dxf"):
+            raise ApiError(400, "请选择 DXF 文件")
+        if not os.path.isfile(path):
+            raise ApiError(404, "文件不存在或已过期，请重新上传")
+        if not pdf2cad.ezdxf_available():
+            raise ApiError(503, "DXF 写出组件未安装，请点「安装组件」")
+        out_dir = _work_dir(self.storage)
+        _gc_dir(out_dir)
+        stem = os.path.splitext(os.path.basename(path))[0][:60] or "drawing"
+        stem = re.sub(r"^[0-9a-f]{10}-", "", stem) or "drawing"   # 去上传 uuid 前缀
+        out_path = os.path.join(out_dir, f"{uuid.uuid4().hex[:10]}-{stem}.dxf")
+        try:
+            stat = pdf2cad.downgrade_dxf(
+                path, out_path, str(body.get("dxf_version") or ""))
         except pdf2cad.Pdf2CadError as e:
             raise ApiError(e.status, e.message) from e
         from urllib.parse import quote

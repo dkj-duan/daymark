@@ -247,6 +247,11 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* 降级统计：被移除的实体用橙色警示 */
+.p2c-stat.warn {
+  background: var(--orange-bg);
+  color: var(--orange);
+}
 .p2c-result .ant-btn { margin-left: auto; }
 
 /* ---------- 右：转换设置卡（对齐 rec-config） ---------- */

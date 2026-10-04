@@ -434,11 +434,11 @@ class FileStreamsMixin:
     }
 
     def _pdf2cad_upload(self, query: dict):
-        """PDF 转 CAD：上传 PDF 落临时目录换回路径。"""
+        """PDF 转 CAD / DXF 降级：上传 PDF/DXF 落临时目录换回路径。"""
         import uuid as _uuid
         name = os.path.basename(str((query.get("name") or [""])[0]).replace("\\", "/")).strip()
-        if not name.lower().endswith(".pdf"):
-            return self._send_json(400, {"error": "仅支持 PDF 文件"})
+        if not name.lower().endswith((".pdf", ".dxf")):
+            return self._send_json(400, {"error": "仅支持 PDF 或 DXF 文件"})
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:

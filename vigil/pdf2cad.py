@@ -30,12 +30,27 @@ DEFAULT_TOLERANCE = 0.35          # 拟合容差（mm）——CAD 图纸公差�
 MIN_FIT_POINTS = 4
 ARC_FULL_TAU = math.tau
 
+# DXF 目标版本白名单（ezdxf.new / 降级均只接受这些发布名）
+DXF_VERSIONS = ("R12", "R2000", "R2004", "R2007", "R2010", "R2013", "R2018")
+DEFAULT_DXF_VERSION = "R2010"
+# true_color（420 组码）自 R2004 起才有；更老版本必须映射为索引色
+_NO_TRUE_COLOR = ("R12", "R2000")
+
 
 class Pdf2CadError(Exception):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.message = message
         self.status = status
+
+
+def normalize_dxf_version(v) -> str:
+    """校验 DXF 目标版本；空 → 默认 R2010；非法抛 400。"""
+    s = str(v or "").strip().upper() or DEFAULT_DXF_VERSION
+    if s not in DXF_VERSIONS:
+        raise Pdf2CadError(
+            f"不支持的 DXF 版本：{v}（可选 {'/'.join(DXF_VERSIONS)}）", 400)
+    return s
 
 
 def ezdxf_available() -> bool:
@@ -486,7 +501,8 @@ def _dash_to_pattern(dashes: str, width_mm: float) -> list:
 # 阶段 4：组装与写出
 # ============================================================
 
-def _emit_primitive(prim: Primitive, msp, true_colors: dict):
+def _emit_primitive(prim: Primitive, msp, true_colors: dict,
+                    dxf_version: str = DEFAULT_DXF_VERSION):
     lay = prim.layer
     attrs = {"layer": lay, "linetype": prim.entity_linetype}
     if prim.kind == "LINE":
@@ -500,8 +516,13 @@ def _emit_primitive(prim: Primitive, msp, true_colors: dict):
         a1 = prim.a0 + prim.a1
         e.dxf.end_angle = a1 % 360.0 if a1 % 360.0 else 360.0
     elif prim.kind == "POLYLINE":
-        e = msp.add_lwpolyline(prim.pts, format="xy", dxfattribs=attrs,
-                               close=prim.closed)
+        if dxf_version == "R12":
+            # R12 无 LWPOLYLINE：写旧式 POLYLINE（PDF 采样点无凸度）
+            e = msp.add_polyline2d(prim.pts, format="xy", dxfattribs=attrs,
+                                   close=prim.closed)
+        else:
+            e = msp.add_lwpolyline(prim.pts, format="xy", dxfattribs=attrs,
+                                   close=prim.closed)
     else:
         return
     r, g, b = (int(round(c * 255)) for c in prim.color)
@@ -512,7 +533,8 @@ def convert_pdf_to_dxf(path: str, out_path: str,
                        unit: str = "mm",
                        text_mode: str = "auto",
                        tolerance_mm: float = DEFAULT_TOLERANCE,
-                       pages: list | None = None) -> dict:
+                       pages: list | None = None,
+                       dxf_version: str = DEFAULT_DXF_VERSION) -> dict:
     """转换主入口。返回统计 {pages, entities, circles, arcs, lines,
     polylines, texts, skipped_scan}。pages 为 1-based 页码列表（None=全部）。"""
     import fitz
@@ -521,6 +543,7 @@ def convert_pdf_to_dxf(path: str, out_path: str,
     except ImportError as e:
         raise Pdf2CadError(
             "DXF 写出组件未安装：请到设置或依赖页执行 pip install ezdxf", 503) from e
+    ver = normalize_dxf_version(dxf_version)
 
     if not os.path.isfile(path):
         raise Pdf2CadError("文件不存在", 404)
@@ -625,9 +648,10 @@ def convert_pdf_to_dxf(path: str, out_path: str,
             })
 
     # —— 写 DXF ——
-    doc = ezdxf.new("R2010", setup=True)
-    doc.header["$INSUNITS"] = insunits
-    doc.header["$LWDISPLAY"] = 1
+    doc = ezdxf.new(ver, setup=True)
+    if ver != "R12":                    # R12 无这些头变量，写了只会告警
+        doc.header["$INSUNITS"] = insunits
+        doc.header["$LWDISPLAY"] = 1
     msp = doc.modelspace()
     # 图层与线型表
     seen_layers = {p.layer for p in prims} | {"P00_默认"}
@@ -659,12 +683,18 @@ def convert_pdf_to_dxf(path: str, out_path: str,
                             "rotation": prim.a0}).set_placement(prim.p1)
             counts["TEXT"] += 1
             continue
-        _emit_primitive(prim, msp, true_colors)
+        _emit_primitive(prim, msp, true_colors, ver)
         counts[prim.kind] = counts.get(prim.kind, 0) + 1
     # 真彩色：第二遍按句柄上色（add_* 不直接收 true_color 的旧版兼容写法）
+    # R12/R2000 无 420 组码 → 映射最近索引色，老软件可读、颜色不丢
+    legacy = ver in _NO_TRUE_COLOR
     for e in msp:
         tc = true_colors.get(e.dxf.handle)
-        if tc:
+        if not tc:
+            continue
+        if legacy:
+            e.dxf.color = _nearest_aci((tc >> 16) & 255, (tc >> 8) & 255, tc & 255)
+        else:
             e.dxf.true_color = tc
 
     doc.saveas(out_path)
@@ -677,7 +707,236 @@ def convert_pdf_to_dxf(path: str, out_path: str,
         "polylines": counts["POLYLINE"],
         "texts": counts["TEXT"],
         "layers": len(seen_layers),
+        "dxf_version": ver,
         "detail": page_rows,
+    }
+
+
+# ============================================================
+# DXF 版本转换：读入已有 DXF → 目标版本重写
+# ============================================================
+
+_ACI_CACHE: list | None = None
+
+
+def _nearest_aci(r: int, g: int, b: int) -> int:
+    """RGB → 最近 ACI 索引色（1-255）。近黑/近白归 7（前景色，随背景反色）。"""
+    if max(r, g, b) < 48 or min(r, g, b) > 240:
+        return 7
+    global _ACI_CACHE
+    if _ACI_CACHE is None:
+        from ezdxf.colors import aci2rgb
+        pal = []
+        for aci in range(1, 256):
+            try:
+                cr, cg, cb = aci2rgb(aci)
+                pal.append((aci, int(cr), int(cg), int(cb)))
+            except Exception:
+                pass
+        _ACI_CACHE = pal
+    best, bestd = 7, None
+    for aci, cr, cg, cb in _ACI_CACHE:
+        d = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2
+        if bestd is None or d < bestd:
+            best, bestd = aci, d
+            if d == 0:
+                break
+    return best
+
+
+def _iter_spaces(doc):
+    """遍历所有含实体的空间：布局（模型/图纸）+ 用户块（布局块由 layouts 覆盖，按名去重）。"""
+    seen = set()
+    for layout in doc.layouts:
+        seen.add(layout.block_record.dxf.name)
+        yield layout
+    for block in doc.blocks:
+        if block.name in seen:
+            continue
+        yield block
+
+
+def _entity_attribs(e, extra: dict | None = None) -> dict:
+    """搬运 layer/color/linetype 等常用属性到新实体的 dxfattribs。"""
+    attrs: dict = {}
+    if e.dxf.hasattr("layer"):
+        attrs["layer"] = e.dxf.layer
+    for k in ("color", "linetype"):
+        if e.dxf.hasattr(k):
+            attrs[k] = getattr(e.dxf, k)
+    if extra:
+        attrs.update(extra)
+    return attrs
+
+
+def _copy_true_color(src, dst):
+    if src.dxf.hasattr("true_color"):
+        dst.dxf.true_color = src.dxf.true_color
+
+
+def _convert_entities_r12(doc) -> dict:
+    """R12 目标：把 R13+ 才有的实体就地转成旧格式。返回 {类型: 转换数}。"""
+    stats: dict = {}
+    for space in _iter_spaces(doc):
+        for e in list(space):                 # 快照：循环中会删除原实体
+            t = e.dxftype()
+            try:
+                if t == "LWPOLYLINE":
+                    raw = list(e.get_points("xyseb"))   # x,y,起宽,止宽,凸度
+                    cw = e.dxf.const_width if e.dxf.hasattr("const_width") else 0.0
+                    pl = space.add_polyline2d(
+                        [(p[0], p[1], p[4]) for p in raw], format="xyb",
+                        dxfattribs=_entity_attribs(e), close=e.closed)
+                    for i, p in enumerate(raw):         # 线宽：顶点优先，退 const_width
+                        sw = p[2] or cw
+                        ew = p[3] or cw
+                        if sw or ew:
+                            pl.vertices[i].dxf.start_width = sw
+                            pl.vertices[i].dxf.end_width = ew
+                    _copy_true_color(e, pl)
+                    space.delete_entity(e)
+                    stats[t] = stats.get(t, 0) + 1
+                elif t == "MTEXT":
+                    lines = e.plain_text().replace("\x0b", "\n").split("\n")
+                    h = e.dxf.char_height
+                    rot = e.dxf.rotation if e.dxf.hasattr("rotation") else 0.0
+                    ap = e.dxf.attachment_point if e.dxf.hasattr("attachment_point") else 1
+                    factor = e.dxf.line_spacing_factor    # 未写盘时取 ezdxf 默认 1
+                    row_h = h * 1.6 * factor              # 近似行距
+                    n = len(lines)
+                    x0, y0 = e.dxf.insert[0], e.dxf.insert[1]
+                    row, col = divmod(ap - 1, 3)          # 0上/1中/2下 · 0左/1中/2右
+                    rad = math.radians(rot)
+                    made = 0
+                    for i, ln in enumerate(lines):
+                        if not ln:
+                            continue
+                        if row == 0:                     # 顶部：块顶在 insert
+                            dy = -(i * row_h + h)
+                        elif row == 2:                   # 底部：块底在 insert
+                            dy = (n - 1 - i) * row_h
+                        else:                            # 中部：块心在 insert
+                            dy = (n * row_h) / 2 - i * row_h - h
+                        # 局部偏移 (0, dy) 绕 insert 旋转 rot 后加到 insert
+                        t2 = space.add_text(
+                            ln, height=h, rotation=rot,
+                            dxfattribs=_entity_attribs(e, {"halign": col}))
+                        t2.set_placement((x0 - dy * math.sin(rad),
+                                          y0 + dy * math.cos(rad)))
+                        _copy_true_color(e, t2)
+                        made += 1
+                    space.delete_entity(e)
+                    if made:
+                        stats[t] = stats.get(t, 0) + 1
+                elif t in ("SPLINE", "ELLIPSE"):
+                    from ezdxf import bbox as _bbox
+                    box = _bbox.extents([e], fast=True)
+                    if not box.has_data:
+                        continue
+                    span = max(box.size.x, box.size.y, 1e-9)
+                    pts = [(p[0], p[1]) for p in e.flattening(max(span * 1e-4, 1e-9))]
+                    if len(pts) < 2:
+                        continue
+                    if t == "ELLIPSE":
+                        s = abs(e.dxf.end_param - e.dxf.start_param) % (2 * math.pi)
+                        closed = s < 1e-6 or abs(s - 2 * math.pi) < 1e-6
+                        if closed and math.dist(pts[0], pts[-1]) < 1e-9:
+                            pts = pts[:-1]
+                    else:
+                        closed = bool(e.closed)
+                    pl = space.add_polyline2d(
+                        pts, format="xy", dxfattribs=_entity_attribs(e),
+                        close=closed)
+                    _copy_true_color(e, pl)
+                    space.delete_entity(e)
+                    stats[t] = stats.get(t, 0) + 1
+            except Exception:
+                log.debug("%s 转换失败", t, exc_info=True)
+    return stats
+
+
+def _map_true_colors_aci(doc) -> int:
+    """真彩色（420）→ 最近索引色；R12/R2000 老软件不认 420 组码。返回处理数。"""
+    n = 0
+    for space in _iter_spaces(doc):
+        for e in space:
+            if not e.dxf.hasattr("true_color"):
+                continue
+            tc = e.dxf.true_color
+            if isinstance(tc, int):
+                r, g, b = (tc >> 16) & 255, (tc >> 8) & 255, tc & 255
+            else:
+                r, g, b = tc[0], tc[1], tc[2]
+            e.dxf.color = _nearest_aci(r, g, b)
+            e.dxf.discard("true_color")
+            n += 1
+    for lay in doc.layers:
+        if not lay.dxf.hasattr("true_color"):
+            continue
+        tc = lay.dxf.true_color
+        if isinstance(tc, int):
+            r, g, b = (tc >> 16) & 255, (tc >> 8) & 255, tc & 255
+        else:
+            r, g, b = tc[0], tc[1], tc[2]
+        lay.dxf.color = _nearest_aci(r, g, b)
+        lay.dxf.discard("true_color")
+        n += 1
+    return n
+
+
+def downgrade_dxf(path: str, out_path: str,
+                  dxf_version: str = DEFAULT_DXF_VERSION) -> dict:
+    """读入已有 DXF → 按目标版本重写（必要时转换实体），回读校验后落盘。
+    返回 {source_version, target_version, entities, converted, dropped}；
+    converted/dropped 按实体类型计数，dropped 为目标版本写盘时被移除的实体。"""
+    ver = normalize_dxf_version(dxf_version)
+    if not ezdxf_available():
+        raise Pdf2CadError(
+            "DXF 写出组件未安装：请到设置或依赖页执行 pip install ezdxf", 503)
+    if not os.path.isfile(path):
+        raise Pdf2CadError("文件不存在", 404)
+    import ezdxf
+    from collections import Counter
+    try:
+        doc = ezdxf.readfile(path)
+    except Exception as e:
+        raise Pdf2CadError(f"不是有效的 DXF 文件：{e}", 422) from e
+    try:
+        src_rel = doc.acad_release
+    except Exception:
+        src_rel = doc.dxfversion
+
+    converted = _convert_entities_r12(doc) if ver == "R12" else {}
+    if ver in _NO_TRUE_COLOR:
+        _map_true_colors_aci(doc)
+
+    before: Counter = Counter()
+    for space in _iter_spaces(doc):
+        for e in space:
+            before[e.dxftype()] += 1
+
+    try:
+        doc.dxfversion = ver
+        doc.saveas(out_path)
+    except Exception as e:
+        raise Pdf2CadError(f"写出失败：{e}", 500) from e
+    try:
+        chk = ezdxf.readfile(out_path)      # 回读校验 + 丢弃统计
+    except Exception as e:
+        raise Pdf2CadError(f"写出的文件校验失败：{e}", 500) from e
+    after: Counter = Counter()
+    for space in _iter_spaces(chk):
+        for e in space:
+            after[e.dxftype()] += 1
+    dropped = {t: before[t] - after[t] for t in before if after[t] < before[t]}
+    log.info("DXF 版本转换 %s→%s：实体 %d，转换 %s，移除 %s",
+             src_rel, ver, sum(after.values()), converted or "无", dropped or "无")
+    return {
+        "source_version": src_rel,
+        "target_version": ver,
+        "entities": sum(after.values()),
+        "converted": {k: v for k, v in converted.items() if v},
+        "dropped": dropped,
     }
 
 

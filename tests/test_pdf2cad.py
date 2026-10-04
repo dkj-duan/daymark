@@ -56,6 +56,18 @@ def _make_fixture(path: str):
     doc.close()
 
 
+def _make_dxf(path: str, version: str = "R2010"):
+    """合成含 LWPOLYLINE/MTEXT/HATCH 的 DXF 夹具（降级链路用）。"""
+    import ezdxf
+    doc = ezdxf.new(version, setup=True)
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0, 0), (10, 0), (10, 10)], format="xy", close=True)
+    msp.add_mtext("多行\n文字", dxfattribs={"char_height": 2.5})
+    hatch = msp.add_hatch(color=3)
+    hatch.paths.add_polyline_path([(0, 0), (5, 0), (5, 5)], is_closed=True)
+    doc.saveas(path)
+
+
 class FitterTest(unittest.TestCase):
     def test_fit_circle_exact(self):
         pts = [(math.cos(math.radians(a)), math.sin(math.radians(a)))
@@ -256,6 +268,102 @@ class ApiContractTest(unittest.TestCase):
         with self.assertRaises(ApiError):
             self.api.handle("POST", "/api/pdf2cad/convert", {},
                             {"path": os.path.join(self._td.name, "nope.pdf")})
+
+    # ---------- DXF 版本：转换带版本 / 降级 ----------
+
+    def _out_file(self, fname):
+        return os.path.join(os.path.dirname(os.path.abspath(self.storage.path)),
+                            "tmp", "pdf2cad", fname)
+
+    def test_convert_dxf_version(self):
+        import ezdxf
+        pdf = os.path.join(self._td.name, "f.pdf")
+        _make_fixture(pdf)
+        status, data = self.api.handle(
+            "POST", "/api/pdf2cad/convert", {},
+            {"path": pdf, "unit": "mm", "dxf_version": "R2000"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["dxf_version"], "R2000")
+        d = ezdxf.readfile(self._out_file(data["file"]))
+        self.assertEqual(d.dxfversion, "AC1015")
+
+    def test_convert_rejects_bad_version(self):
+        from vigil.api import ApiError
+        pdf = os.path.join(self._td.name, "f.pdf")
+        _make_fixture(pdf)
+        with self.assertRaises(ApiError) as cm:
+            self.api.handle("POST", "/api/pdf2cad/convert", {},
+                            {"path": pdf, "dxf_version": "R999"})
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_downgrade_keeps_entities_at_r2000(self):
+        import ezdxf
+        from collections import Counter
+        src = os.path.join(self._td.name, "src.dxf")
+        _make_dxf(src, "R2010")
+        status, data = self.api.handle(
+            "POST", "/api/pdf2cad/downgrade", {},
+            {"path": src, "dxf_version": "R2000"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["source_version"], "R2010")
+        self.assertEqual(data["target_version"], "R2000")
+        self.assertEqual(data["dropped"], {})
+        d = ezdxf.readfile(self._out_file(data["file"]))
+        self.assertEqual(d.dxfversion, "AC1015")
+        types = Counter(e.dxftype() for e in d.modelspace())
+        for t in ("LWPOLYLINE", "MTEXT", "HATCH"):
+            self.assertIn(t, types)
+
+    def test_downgrade_r12_converts_and_reports(self):
+        import ezdxf
+        from collections import Counter
+        src = os.path.join(self._td.name, "src.dxf")
+        _make_dxf(src, "R2010")
+        status, data = self.api.handle(
+            "POST", "/api/pdf2cad/downgrade", {},
+            {"path": src, "dxf_version": "R12"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["target_version"], "R12")
+        # R12 不支持的实体被转换 / 移除并如实统计
+        self.assertGreaterEqual(data["converted"].get("LWPOLYLINE", 0), 1)
+        self.assertGreaterEqual(data["converted"].get("MTEXT", 0), 1)
+        self.assertIn("HATCH", data["dropped"])
+        d = ezdxf.readfile(self._out_file(data["file"]))
+        self.assertEqual(d.dxfversion, "AC1009")
+        types = Counter(e.dxftype() for e in d.modelspace())
+        self.assertIn("POLYLINE", types)
+        self.assertNotIn("LWPOLYLINE", types)
+        self.assertIn("TEXT", types)
+        self.assertNotIn("MTEXT", types)
+        self.assertNotIn("HATCH", types)
+
+    def test_downgrade_rejects_bad_input(self):
+        from vigil.api import ApiError
+        # 非 DXF 扩展 → 400
+        pdf = os.path.join(self._td.name, "f.pdf")
+        _make_fixture(pdf)
+        with self.assertRaises(ApiError) as cm:
+            self.api.handle("POST", "/api/pdf2cad/downgrade", {}, {"path": pdf})
+        self.assertEqual(cm.exception.status, 400)
+        # 文件不存在 → 404
+        with self.assertRaises(ApiError) as cm:
+            self.api.handle("POST", "/api/pdf2cad/downgrade", {},
+                            {"path": os.path.join(self._td.name, "nope.dxf")})
+        self.assertEqual(cm.exception.status, 404)
+        # 非法内容 → 422
+        bad = os.path.join(self._td.name, "bad.dxf")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("这不是 DXF")
+        with self.assertRaises(ApiError) as cm:
+            self.api.handle("POST", "/api/pdf2cad/downgrade", {}, {"path": bad})
+        self.assertEqual(cm.exception.status, 422)
+        # 非法版本 → 400
+        src = os.path.join(self._td.name, "src.dxf")
+        _make_dxf(src)
+        with self.assertRaises(ApiError) as cm:
+            self.api.handle("POST", "/api/pdf2cad/downgrade", {},
+                            {"path": src, "dxf_version": "R999"})
+        self.assertEqual(cm.exception.status, 400)
 
 
 if __name__ == "__main__":

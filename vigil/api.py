@@ -232,6 +232,7 @@ class Api(
             ("GET", re.compile(r"^/api/hotkeys/status$"), self.hotkeys_status),
             ("GET", re.compile(r"^/api/pdf2cad/status$"), self.pdf2cad_status),
             ("POST", re.compile(r"^/api/pdf2cad/convert$"), self.pdf2cad_convert),
+            ("POST", re.compile(r"^/api/pdf2cad/downgrade$"), self.pdf2cad_downgrade),
             ("POST", re.compile(r"^/api/pdf2cad/preview$"), self.pdf2cad_preview),
             ("POST", re.compile(r"^/api/pdf2cad/install$"), self.pdf2cad_install),
             ("POST", re.compile(r"^/api/pdf2cad/save$"), self.pdf2cad_save),
