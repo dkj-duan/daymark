@@ -92,27 +92,43 @@ class PdfsApiMixin:
         return 200, {
             "available": available,
             "version": version,
+            "word": pdf_tools.word_available(),
+            "ppt": pdf_tools.ppt_available(),
             "hint": ("PyMuPDF 已就绪" if available
                      else "未安装 PyMuPDF，点「一键安装」后即可使用（无需重启）"),
         }
 
     def pdfs_install(self, match, query, body):
-        """一键安装 PyMuPDF（国内镜像链）。装完无需重启：按需 import 即生效。"""
+        """一键安装 PDF 组件（国内镜像链）：base=PyMuPDF；
+        word=pdf2docx（转 Word）；ppt=python-pptx（转 PPT）。装完无需重启。"""
         import importlib.util
-        if importlib.util.find_spec("pymupdf") or importlib.util.find_spec("fitz"):
-            return 200, {"ok": True, "message": "PDF 支持已就绪"}
+        from . import pdf_tools
+        target = str((body or {}).get("target") or "base")
+        spec = {
+            "base": ("pymupdf",
+                     lambda: bool(importlib.util.find_spec("pymupdf")
+                                  or importlib.util.find_spec("fitz")),
+                     "PDF 支持已就绪", "pip install pymupdf"),
+            "word": ("pdf2docx",
+                     pdf_tools.word_available,
+                     "转 Word 组件安装成功", "pip install pdf2docx"),
+            "ppt": ("python-pptx",
+                    pdf_tools.ppt_available,
+                    "转 PPT 组件安装成功", "pip install python-pptx"),
+        }.get(target)
+        if spec is None:
+            raise ApiError(400, f"未知的安装目标：{target}")
+        pkg, check, ok_msg, manual = spec
+        if check():
+            return 200, {"ok": True, "message": ok_msg}
         from . import deps
         log: list[str] = []
-        ok = deps.pip_install(
-            "pymupdf",
-            check=lambda: bool(importlib.util.find_spec("pymupdf")
-                               or importlib.util.find_spec("fitz")),
-            on_log=log.append)
+        ok = deps.pip_install(pkg, check=check, on_log=log.append)
         return 200, {
             "ok": ok,
             "log": "\n".join(log)[-2000:],
-            "message": ("PDF 支持安装成功" if ok
-                        else "安装失败，请手动执行：pip install pymupdf"),
+            "message": (ok_msg if ok
+                        else f"安装失败，请手动执行：{manual}"),
         }
 
     def pdfs_process(self, match, query, body):

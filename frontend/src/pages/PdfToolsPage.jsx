@@ -16,7 +16,7 @@ const fileUrl = (p) => `/api/videos/file?path=${encodeURIComponent(p)}`;
 const TOOL_ITEMS = [
   ['merge', '合并'], ['split', '拆分'], ['pages', '页面编辑'], ['compress', '压缩'],
   ['to-images', '转图片'], ['text', '提取文字'], ['protect', '加密'], ['unlock', '解密'],
-  ['images', '图片转PDF'],
+  ['images', '图片转PDF'], ['to-word', '转 Word'], ['to-ppt', '转 PPT'],
 ];
 
 const fmtBytes = (n) => {
@@ -31,8 +31,8 @@ const fmtBytes = (n) => {
  *  布局铁律：左轨（文件+参数+保存+运行）+ 右舞台（预览），全部内部滚动，无全局滚动条。 */
 export default function PdfToolsPage() {
   const { message } = AntApp.useApp();
-  const [status, setStatus] = useState(null);        // {available, version, hint}
-  const [installing, setInstalling] = useState(false);
+  const [status, setStatus] = useState(null);        // {available, version, hint, word, ppt}
+  const [installingTool, setInstallingTool] = useState('');
   const [tool, setTool] = useState('merge');
   const [paths, setPaths] = useState([]);
   const [splitMode, setSplitMode] = useState('range');
@@ -106,12 +106,12 @@ export default function PdfToolsPage() {
     api('GET', '/api/pdfs/status').then(setStatus).catch(() => setStatus({ available: false }));
   }, []);
 
-  const install = async () => {
-    setInstalling(true);
+  const install = async (target = 'base') => {
+    setInstallingTool(target);
     try {
-      const r = await api('POST', '/api/pdfs/install', {});
+      const r = await api('POST', '/api/pdfs/install', { target });
       if (r.ok) {
-        message.success(r.message || 'PDF 支持安装成功');
+        message.success(r.message || '安装成功');
         setStatus(await api('GET', '/api/pdfs/status'));
       } else {
         message.error(r.message || '安装失败');
@@ -119,7 +119,7 @@ export default function PdfToolsPage() {
     } catch (e) {
       message.error(e.message);
     } finally {
-      setInstalling(false);
+      setInstallingTool('');
     }
   };
 
@@ -189,6 +189,7 @@ export default function PdfToolsPage() {
   const buildOptions = () => {
     if (tool === 'split') return { mode: splitMode, ranges };
     if (tool === 'to-images') return { dpi, format: imgFmt, ranges };
+    if (tool === 'to-ppt') return { dpi: 200 };
     if (tool === 'images') return { dpi };
     if (tool === 'pages') {
       return { pages: (editPages || []).map((p) => ({ page: p.page - 1, rotate: p.rotate })) };
@@ -237,6 +238,12 @@ export default function PdfToolsPage() {
     }
     if (tool === 'pages' && (!editPages || !editPages.length)) {
       message.warning('请至少保留一页'); return;
+    }
+    if (tool === 'to-word' && !status?.word) {
+      message.warning('转 Word 组件未安装，请先在上方点「一键安装」'); return;
+    }
+    if (tool === 'to-ppt' && !status?.ppt) {
+      message.warning('转 PPT 组件未安装，请先在上方点「一键安装」'); return;
     }
     setRunning(true);
     setPercent(5);
@@ -444,6 +451,16 @@ export default function PdfToolsPage() {
       )}
       {tool === 'merge' && <div className="pdfs-hint">输出按文件列表顺序拼接为一个 PDF</div>}
       {tool === 'compress' && <div className="pdfs-hint">重建文件结构并压缩流，体积通常变小</div>}
+      {tool === 'to-word' && (
+        <div className="pdfs-hint">
+          转为可编辑的 Word 文档（版面解析，复杂排版可能有差异；扫描件无文字层不支持）
+        </div>
+      )}
+      {tool === 'to-ppt' && (
+        <div className="pdfs-hint">
+          每页渲染为高清位图插入幻灯片，页面比例与 PDF 一致，保真度最高
+        </div>
+      )}
     </>
   );
 
@@ -581,8 +598,27 @@ export default function PdfToolsPage() {
       {probed && !ready && (
         <div className="pdfs-install">
           <span>{status.hint || '未安装 PyMuPDF'}</span>
-          <Button size="small" type="primary" ghost loading={installing} onClick={install}>
-            {installing ? '安装中，约 1 分钟…' : '一键安装 PDF 支持'}
+          <Button size="small" type="primary" ghost
+            loading={installingTool === 'base'} onClick={() => install('base')}>
+            {installingTool === 'base' ? '安装中，约 1 分钟…' : '一键安装 PDF 支持'}
+          </Button>
+        </div>
+      )}
+      {probed && ready && tool === 'to-word' && !status?.word && (
+        <div className="pdfs-install">
+          <span>转 Word 需要 pdf2docx 转换组件（约 20MB，国内镜像，装完无需重启）</span>
+          <Button size="small" type="primary" ghost
+            loading={installingTool === 'word'} onClick={() => install('word')}>
+            {installingTool === 'word' ? '安装中…' : '一键安装转 Word 组件'}
+          </Button>
+        </div>
+      )}
+      {probed && ready && tool === 'to-ppt' && !status?.ppt && (
+        <div className="pdfs-install">
+          <span>转 PPT 需要 python-pptx 组件（体积很小，国内镜像，装完无需重启）</span>
+          <Button size="small" type="primary" ghost
+            loading={installingTool === 'ppt'} onClick={() => install('ppt')}>
+            {installingTool === 'ppt' ? '安装中…' : '一键安装转 PPT 组件'}
           </Button>
         </div>
       )}
@@ -665,7 +701,9 @@ export default function PdfToolsPage() {
             <div className="pdfs-hint">写入 保存位置/daymark-pdfs-日期/ 子文件夹</div>
           </div>
           <Button type="primary" size="large" block icon={<PlayCircleOutlined />}
-            loading={running} disabled={!ready} onClick={run}>
+            loading={running}
+            disabled={!ready || (tool === 'to-word' && !status?.word) || (tool === 'to-ppt' && !status?.ppt)}
+            onClick={run}>
             开始处理
           </Button>
         </div>

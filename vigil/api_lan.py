@@ -36,6 +36,7 @@ class LanApiMixin:
         return 200, {
             "running": running,
             "url": share.url() if running else "",
+            "qr": share.qr_b64 if running else "",
             "port": share.port,
             "lan_ip": lan_ip(),
             "expires_at": share.expires_at,
@@ -54,13 +55,33 @@ class LanApiMixin:
             raise ApiError(400, "会话时长无效") from e
         share = self._lan()
         r = share.start(minutes=minutes)
+        qr = self._lan_qr(r["url"])
+        share.qr_b64 = qr
         return 200, {"ok": True, "url": r["url"], "port": share.port,
-                     "expires_at": r["expires_at"],
-                     "qr": self._lan_qr(r["url"])}
+                     "expires_at": r["expires_at"], "qr": qr}
 
     def lan_stop(self, match, query, body):
         self._lan().stop()
         return 200, {"ok": True}
+
+    def lan_received_delete(self, match, query, body):
+        """删除收件箱里的文件：路径必须严格位于 mobile-inbox 根目录内（防任意删除）。"""
+        body = body or {}
+        target = str(body.get("path") or "").strip().strip('"')
+        if not target:
+            raise ApiError(400, "缺少文件路径")
+        share = self._lan()
+        root = os.path.abspath(share.inbox_root)
+        full = os.path.abspath(os.path.expanduser(target))
+        if full != root and not full.startswith(root + os.sep):
+            raise ApiError(403, "只能删除收件目录内的文件")
+        if not os.path.isfile(full):
+            raise ApiError(404, "文件不存在或已被删除")
+        try:
+            os.remove(full)
+        except OSError as e:
+            raise ApiError(500, f"删除失败：{e}") from e
+        return 200, {"ok": True, "received": share.received_list(100)}
 
     def lan_shared_add(self, match, query, body):
         body = body or {}

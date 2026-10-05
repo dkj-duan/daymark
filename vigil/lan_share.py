@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import shutil
 import socket
 import threading
 import time
@@ -24,7 +25,6 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
-MAX_UPLOAD_MB = 500
 MAX_FILENAME_LEN = 120
 DEFAULT_SESSION_MIN = 120          # 会话默认时长（分钟）
 
@@ -70,6 +70,7 @@ def _dedupe_path(directory: str, name: str) -> str:
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "DaymarkLAN/1.0"
+    timeout = 600                # 读超时：异常客户端不挂线程
 
     def log_message(self, fmt, *args):   # noqa: N802 - token 不进日志
         pass
@@ -178,8 +179,20 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length <= 0 or length > (MAX_UPLOAD_MB + 8) * 1024 * 1024:
-            self._json({"ok": False, "error": f"上传体积超限（≤{MAX_UPLOAD_MB}MB）"}, 413)
+        if length <= 0:
+            self._json({"ok": False, "error": "请求体为空"}, 400)
+            return
+        out_dir = share.inbox_dir()
+        # 磁盘余量预检：不限单文件大小，但开始传输前确认目标盘装得下
+        # （体积 + 256MB 余量）。不足直接拒绝，绝不写一半撑爆磁盘。
+        try:
+            free = shutil.disk_usage(out_dir).free
+        except OSError:
+            free = None
+        if free is not None and length + 256 * 1024 * 1024 > free:
+            self._json({"ok": False,
+                        "error": f"电脑磁盘空间不足：文件约 {length / 1024 ** 3:.1f}GB，"
+                                 f"剩余 {free / 1024 ** 3:.1f}GB"}, 507)
             return
         ctype = self.headers.get("Content-Type") or ""
         m = re.search(r'boundary="?([^";]+)"?', ctype)
@@ -188,18 +201,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         boundary = m.group(1).encode("utf-8")
         try:
-            saved = parse_multipart(self.rfile, length, boundary, share.inbox_dir())
-        except UploadTooLarge as e:
-            self._json({"ok": False, "error": str(e)}, 413)
-            return
+            saved = parse_multipart(self.rfile, length, boundary, out_dir)
         except Exception as e:   # noqa: BLE001 - 手机端只看得到一句错误
             self._json({"ok": False, "error": f"上传失败：{e}"}, 400)
             return
         self._json({"ok": True, "saved": saved})
-
-
-class UploadTooLarge(Exception):
-    pass
 
 
 def parse_multipart(rfile, length: int, boundary: bytes,
@@ -249,11 +255,6 @@ def parse_multipart(rfile, length: int, boundary: bytes,
     def write_body(data: bytes):
         if state["fh"] is None or not data:
             return
-        if state["size"] + len(data) > MAX_UPLOAD_MB * 1024 * 1024:
-            state["fh"].close()
-            state["fh"] = None
-            raise UploadTooLarge(
-                f"{state['name'] or '文件'} 超过 {MAX_UPLOAD_MB}MB 上限")
         state["fh"].write(data)
         state["size"] += len(data)
 
@@ -324,91 +325,165 @@ _PAGE = """<!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>日迹 · 手机传文件</title>
 <style>
-:root { --bg:#f2f3f7; --card:#fff; --line:#e7eaf1; --txt:#1d2129; --sub:#86909c; --pri:#2563eb; --ok:#16a34a; }
+:root {
+  --bg:#f2f3f7; --card:#ffffff; --line:#e8ecf4; --sub:#86909c; --txt:#1d2129;
+  --txt2:#4e5969; --pri:#2563eb; --pri-weak:#eef4ff; --ok:#16a34a; --red:#e5484d;
+  --brand:linear-gradient(135deg,#60a5fa,#7c5cfc);
+}
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#0f1115; --card:#171a21; --line:#2a2f3a; --txt:#e8eaed; --sub:#7d8590; }
+  :root { --bg:#0f1115; --card:#171a21; --line:#2a2f3a; --sub:#7d8590; --txt:#e8eaed;
+    --txt2:#b0b6c1; --pri:#3b82f6; --pri-weak:#1a2740; }
 }
 * { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
 body { background:var(--bg); color:var(--txt);
   font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
-  min-height:100vh; padding:max(14px, env(safe-area-inset-top)) 14px 40px; }
-h1 { font-size:19px; font-weight:700; letter-spacing:-0.02em; display:flex; align-items:center; gap:8px; }
-h1 .dot { width:9px; height:9px; border-radius:50%; background:var(--ok); }
-.sub { color:var(--sub); font-size:12.5px; margin:6px 0 16px; }
+  min-height:100vh; padding:max(16px, env(safe-area-inset-top)) 16px 44px; }
+/* ---- 头部：品牌块 + 标题 + 状态 ---- */
+.head { display:flex; align-items:center; gap:12px; margin-bottom:4px; }
+.brand { width:44px; height:44px; border-radius:13px; background:var(--brand);
+  display:flex; align-items:center; justify-content:center;
+  color:#fff; font-size:20px; font-weight:700;
+  box-shadow:0 4px 14px rgba(96,165,250,.35); }
+.head .t { flex:1; min-width:0; }
+.head h1 { font-size:18px; font-weight:700; letter-spacing:-0.02em; }
+.status { display:flex; align-items:center; gap:6px;
+  font-size:12px; color:var(--sub); margin-top:2px; }
+.status .dot { width:7px; height:7px; border-radius:50%; background:var(--ok);
+  animation:breath 2s ease-in-out infinite; }
+@keyframes breath {
+  0%,100% { box-shadow:0 0 0 0 rgba(22,163,115,.4); }
+  50% { box-shadow:0 0 0 4px rgba(22,163,115,.15); }
+}
+/* ---- 卡片 ---- */
 .card { background:var(--card); border:1px solid var(--line); border-radius:16px;
-  padding:16px; margin-bottom:14px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
-.card h2 { font-size:14px; font-weight:600; margin-bottom:12px; }
-#pick { display:block; width:100%; padding:34px 10px; border:1.5px dashed var(--line);
-  border-radius:12px; text-align:center; color:var(--sub); font-size:14px;
-  background:transparent; cursor:pointer; }
-#pick:active { border-color:var(--pri); color:var(--pri); background:rgba(37,99,235,.05); }
-.item { display:flex; align-items:center; gap:10px; padding:9px 2px;
-  border-bottom:1px solid var(--line); font-size:13.5px; }
+  padding:14px; margin-top:14px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+.card h2 { font-size:13px; font-weight:600; color:var(--txt2);
+  display:flex; align-items:center; gap:8px; margin-bottom:12px; }
+.card h2 .cnt { min-width:20px; height:18px; padding:0 6px; border-radius:999px;
+  background:var(--pri-weak); color:var(--pri); font-size:11px;
+  display:inline-flex; align-items:center; justify-content:center; }
+/* ---- 上传热区 ---- */
+#pick { display:block; width:100%; padding:24px 10px; border:1.5px dashed var(--line);
+  border-radius:14px; text-align:center; color:var(--sub); font-size:14px;
+  background:transparent; cursor:pointer; transition:border-color .15s, background .15s; }
+#pick:active { border-color:var(--pri); color:var(--pri);
+  background:rgba(37,99,235,.05); }
+#pick .plus { display:inline-flex; align-items:center; justify-content:center;
+  width:44px; height:44px; border-radius:14px; margin-bottom:8px;
+  background:var(--pri-weak); color:var(--pri); font-size:24px; font-weight:600; }
+#pick .hint2 { display:block; font-size:12px; opacity:.7; margin-top:3px; }
+/* ---- 文件行 ---- */
+.item { display:flex; align-items:center; gap:10px; padding:10px 2px;
+  border-bottom:1px solid var(--line); }
 .item:last-child { border-bottom:none; }
-.item .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.item .sz { color:var(--sub); font-size:12px; font-variant-numeric:tabular-nums; }
-.bar { height:4px; border-radius:2px; background:var(--line); margin-top:5px; overflow:hidden; }
-.bar i { display:block; height:100%; width:0; background:var(--pri); border-radius:2px; transition:width .2s; }
-.done { color:var(--ok); font-size:12px; flex:none; }
-a.dl { flex:none; color:var(--pri); font-size:13px; text-decoration:none; padding:4px 10px;
-  border:1px solid var(--line); border-radius:999px; }
-.foot { text-align:center; color:var(--sub); font-size:11.5px; margin-top:18px; opacity:.7; }
-.empty { color:var(--sub); font-size:13px; text-align:center; padding:14px 0; }
+.item .tile { flex:none; width:36px; height:36px; border-radius:10px;
+  display:flex; align-items:center; justify-content:center; font-size:18px;
+  background:var(--pri-weak); }
+.item .main { flex:1; min-width:0; }
+.item .nm { font-size:13.5px; font-weight:600; overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; }
+.item .sz { color:var(--sub); font-size:11.5px; margin-top:2px;
+  font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; }
+.item .sz.err { color:var(--red); }
+.bar { height:4px; border-radius:2px; background:var(--line);
+  margin-top:6px; overflow:hidden; }
+.bar i { display:block; height:100%; width:0; background:var(--pri);
+  border-radius:2px; transition:width .2s; }
+.done { color:var(--ok); font-size:12px; font-weight:600; flex:none; }
+a.dl { flex:none; color:var(--pri); font-size:13px; font-weight:600;
+  text-decoration:none; padding:6px 14px; border:1px solid var(--line);
+  border-radius:999px; background:var(--card); }
+a.dl:active { background:var(--pri-weak); }
+.empty { color:var(--sub); font-size:13px; text-align:center; padding:16px 0; }
+.foot { text-align:center; color:var(--sub); font-size:11.5px;
+  margin-top:20px; opacity:.7; line-height:1.8; }
+@media (prefers-color-scheme: dark) {
+  .item .tile { background:rgba(255,255,255,.08); }
+}
 </style></head><body>
-<h1><span class="dot"></span>日迹 · 手机传文件</h1>
-<div class="sub">与你的电脑直连传输（同一局域网），不经任何云端；页面关闭即失效</div>
+<div class="head">
+  <div class="brand">日</div>
+  <div class="t">
+    <h1>手机传文件</h1>
+    <div class="status"><span class="dot"></span>已连接 · 局域网直传 · 不经云端</div>
+  </div>
+</div>
 
 <div class="card">
   <h2>发送到电脑</h2>
-  <button id="pick" onclick="document.getElementById('f').click()">点这里选择文件<br><span style="font-size:12px;opacity:.7">可多选 · 直传电脑数据目录</span></button>
+  <button id="pick" onclick="document.getElementById('f').click()">
+    <span class="plus">＋</span><br>
+    点这里选择文件
+    <span class="hint2">可多选 · 直传电脑，不限大小</span>
+  </button>
   <input id="f" type="file" multiple hidden>
-  <div id="ups" style="margin-top:10px"></div>
+  <div id="ups" style="margin-top:8px"></div>
 </div>
 
 <div class="card">
-  <h2>从电脑接收</h2>
+  <h2>从电脑接收 <span class="cnt" id="dlcnt" hidden>0</span></h2>
   <div id="dls"><div class="empty">电脑端还没有共享文件</div></div>
 </div>
 
-<div class="foot">日迹 Daymark · 局域网直传</div>
+<div class="foot">日迹 Daymark · 局域网直传<br>传输不经任何云端 · 关闭电脑端会话即失效</div>
 <script>
 function fmt(n){ if(n<1024)return n+' B'; if(n<1048576)return (n/1024).toFixed(1)+' KB';
   if(n<1073741824)return (n/1048576).toFixed(1)+' MB'; return (n/1073741824).toFixed(2)+' GB'; }
+function tile(name){ var e=name.toLowerCase().replace(/^.*(?=\.[^.]+$)/,'');
+  if(['.png','.jpg','.jpeg','.webp','.gif','.bmp','.heic'].indexOf(e)>=0) return '🖼️';
+  if(['.mp4','.mov','.m4v','.webm','.mkv','.avi'].indexOf(e)>=0) return '🎬';
+  if(['.mp3','.wav','.m4a','.flac','.aac','.ogg'].indexOf(e)>=0) return '🎵';
+  return '📄'; }
 var f=document.getElementById('f');
 f.onchange=function(){ for (var i=0;i<f.files.length;i++) up(f.files[i]); f.value=''; };
 function up(file){
   var row=document.createElement('div'); row.className='item';
-  row.innerHTML='<span class="nm"></span><span class="sz"></span>';
-  row.querySelector('.nm').textContent=file.name;
-  row.querySelector('.sz').textContent=fmt(file.size);
+  var t=document.createElement('span'); t.className='tile'; t.textContent=tile(file.name);
+  var main=document.createElement('div'); main.className='main';
+  var nm=document.createElement('div'); nm.className='nm'; nm.textContent=file.name;
+  var sz=document.createElement('div'); sz.className='sz';
+  sz.textContent=fmt(file.size)+' \u00b7 等待上传';
+  main.appendChild(nm); main.appendChild(sz);
   var bar=document.createElement('div'); bar.className='bar'; bar.innerHTML='<i></i>';
-  row.appendChild(bar); document.getElementById('ups').appendChild(row);
-  var p=row.querySelector('.bar i'), st=row.querySelector('.sz');
+  row.appendChild(t); row.appendChild(main); row.appendChild(bar);
+  document.getElementById('ups').appendChild(row);
+  var p=bar.querySelector('i');
   var xhr=new XMLHttpRequest(); xhr.open('POST','up');
   xhr.upload.onprogress=function(e){ if(e.lengthComputable){
     p.style.width=(e.loaded/e.total*100).toFixed(1)+'%';
-    st.textContent=fmt(e.loaded)+' / '+fmt(e.total); } };
+    sz.textContent=fmt(e.loaded)+' / '+fmt(e.total); } };
   xhr.onload=function(){ bar.remove();
-    if(xhr.status===200){ var d=JSON.parse(xhr.responseText);
-      if(d.ok){ st.textContent=fmt(file.size); var ok=document.createElement('span');
-        ok.className='done'; ok.textContent='已到达电脑'; row.appendChild(ok); refresh(); }
-      else st.textContent=d.error||'失败'; }
-    else st.textContent='失败(HTTP '+xhr.status+')'; };
-  xhr.onerror=function(){ bar.remove(); st.textContent='网络错误'; };
+    var d=null; try{ d=JSON.parse(xhr.responseText); }catch(e){}
+    if(xhr.status===200 && d && d.ok){
+      sz.textContent=fmt(file.size)+' \u00b7 完成';
+      var ok=document.createElement('span'); ok.className='done';
+      ok.textContent='\u2713 已到达电脑'; row.appendChild(ok); refresh(); }
+    else { var msg=(d&&d.error)?d.error:('失败(HTTP '+xhr.status+')');
+      sz.textContent=msg; sz.title=msg; sz.className='sz err'; } };
+  xhr.onerror=function(){ bar.remove();
+    sz.textContent='网络错误'; sz.className='sz err'; };
   var fd=new FormData(); fd.append('file',file,file.name); xhr.send(fd);
 }
 function refresh(){
   fetch('list').then(function(r){return r.json()}).then(function(d){
     var box=document.getElementById('dls'); box.innerHTML='';
-    if(!d.files||!d.files.length){ box.innerHTML='<div class="empty">电脑端还没有共享文件</div>'; return; }
+    var cnt=document.getElementById('dlcnt');
+    if(!d.files||!d.files.length){
+      if(cnt) cnt.hidden=true;
+      box.innerHTML='<div class="empty">电脑端还没有共享文件</div>'; return; }
+    if(cnt){ cnt.textContent=d.files.length; cnt.hidden=false; }
     d.files.forEach(function(x){
       var row=document.createElement('div'); row.className='item';
-      var nm=document.createElement('span'); nm.className='nm'; nm.textContent=x.n;
-      var sz=document.createElement('span'); sz.className='sz'; sz.textContent=fmt(x.s);
+      var t=document.createElement('span'); t.className='tile'; t.textContent=tile(x.n);
+      var main=document.createElement('div'); main.className='main';
+      var nm=document.createElement('div'); nm.className='nm'; nm.textContent=x.n;
+      var sz=document.createElement('div'); sz.className='sz'; sz.textContent=fmt(x.s);
+      main.appendChild(nm); main.appendChild(sz);
       var a=document.createElement('a'); a.className='dl'; a.href='dl/'+x.i; a.textContent='下载';
-      row.appendChild(nm); row.appendChild(sz); row.appendChild(a); box.appendChild(row);
+      row.appendChild(t); row.appendChild(main); row.appendChild(a); box.appendChild(row);
     });
   }).catch(function(){});
 }
@@ -426,6 +501,7 @@ class LanShare:
         self.token = ""
         self.port = 0
         self.expires_at = 0.0
+        self.qr_b64 = ""                        # 会话二维码（start 时生成并缓存）
         self._server: ThreadingHTTPServer | None = None
         self._lock = threading.RLock()   # 可重入：add/remove 内部会调 shared_public
         self._shared: list[dict] = []           # [{path, name, size}]
@@ -454,6 +530,7 @@ class LanShare:
             self.token = ""
             self.port = 0
             self.expires_at = 0.0
+            self.qr_b64 = ""   # 关闭会话即作废
         if server is not None:
             server.shutdown()
             server.server_close()

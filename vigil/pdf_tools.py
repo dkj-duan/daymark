@@ -25,7 +25,7 @@ MAX_TEXT_CHARS = 2_000_000    # 提取文字总量上限（超过提示分段提
 ROTATIONS = (0, 90, 180, 270)
 
 TOOLS = ("merge", "split", "compress", "to-images", "text", "protect", "unlock",
-         "pages", "images")
+         "pages", "images", "to-word", "to-ppt")
 IMAGE_FORMATS = ("png", "jpg")
 # 图片转 PDF 接受的输入（webp 依赖 Pillow 兜底转 PNG）
 IMAGE_INPUT_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff", ".webp")
@@ -51,6 +51,24 @@ def _fitz():
                 "PDF 工具需要安装 PyMuPDF：点「一键安装」或执行 pip install pymupdf"
                 "（装好后无需重启即可重试）") from e
     return fitz_mod
+
+
+def word_available() -> bool:
+    """转 Word（pdf2docx）可用性：缺组件时给一键安装提示。"""
+    try:
+        import pdf2docx  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def ppt_available() -> bool:
+    """转 PPT（python-pptx）可用性。"""
+    try:
+        import pptx  # noqa: F401
+        return True
+    except ImportError:
+        return False
 
 
 def fitz_available() -> bool:
@@ -420,6 +438,67 @@ def _do_unlock(src: str, options: dict, out_path: str) -> None:
         doc.close()
 
 
+def _require(module: str, install_name: str, feature: str):
+    try:
+        return __import__(module)
+    except ImportError as e:
+        raise PdfToolsError(
+            400, f"{feature}需要 {install_name} 组件：点「一键安装」"
+                 f"或 pip install {install_name}") from e
+
+
+def _do_to_word(src: str, out_path: str) -> int:
+    """PDF → 可编辑 Word（pdf2docx，基于 PyMuPDF 解析文本与版面）。
+    扫描件无文字层无法转出内容——如需 OCR 请先走截图 OCR / 其它工具。"""
+    if not word_available():
+        raise PdfToolsError(
+            400, "转 Word需要 pdf2docx 组件：点「一键安装」或 pip install pdf2docx")
+    from pdf2docx import Converter
+    cv = Converter(src)
+    try:
+        cv.convert(out_path)
+    finally:
+        cv.close()
+    return _page_count(src)
+
+
+def _do_to_ppt(src: str, out_path: str, options: dict, progress=None) -> int:
+    """PDF → PPTX：每页高清渲染为整页位图插入幻灯片（轻量离线方案里
+    保真度最高——文字转 PPT 的版面还原度在无商用引擎时不可用）。"""
+    fitz = _fitz()
+    if not ppt_available():
+        raise PdfToolsError(
+            400, "转 PPT需要 python-pptx 组件：点「一键安装」或 pip install python-pptx")
+    from pptx import Presentation
+    from pptx.util import Emu
+    doc = _open(src)
+    dpi = _dpi_of(options, 150)
+    zoom = dpi / 72
+    EMU_PER_IN = 914400
+    try:
+        prs = Presentation()
+        page0 = doc[0]
+        # 幻灯片尺寸取首页（英寸），整份保持 PDF 页面纵横比
+        prs.slide_width = Emu(int(page0.rect.width / 72 * EMU_PER_IN))
+        prs.slide_height = Emu(int(page0.rect.height / 72 * EMU_PER_IN))
+        blank = prs.slide_layouts[6]
+        tmp_png = out_path + ".pg.png"
+        for i, page in enumerate(doc):
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+            pix.save(tmp_png)
+            slide = prs.slides.add_slide(blank)
+            slide.shapes.add_picture(tmp_png, 0, 0,
+                                     width=prs.slide_width,
+                                     height=prs.slide_height)
+            os.remove(tmp_png)
+            if progress:
+                progress((i + 1) / max(1, len(doc)))
+        prs.save(out_path)
+        return len(doc)
+    finally:
+        doc.close()
+
+
 def _page_count(path: str) -> int:
     try:
         with _open(path) as doc:
@@ -507,8 +586,14 @@ def run(body: dict, out_dir: str, progress=None) -> dict:
     elif tool == "unlock":
         out_path = os.path.join(out_dir, f"{stem}-解密.pdf")
         _do_unlock(paths[0], options, out_path)
+    elif tool == "to-word":
+        out_path = os.path.join(out_dir, f"{stem}.docx")
+        extra = {"pages": _do_to_word(paths[0], out_path)}
+    elif tool == "to-ppt":
+        out_path = os.path.join(out_dir, f"{stem}.pptx")
+        extra = {"pages": _do_to_ppt(paths[0], out_path, options, progress=progress)}
 
-    if tool in ("merge", "compress", "protect", "unlock"):
+    if tool in ("merge", "compress", "protect", "unlock", "to-word", "to-ppt"):
         produced = [(os.path.basename(out_path), out_path)]
     files = [{"name": name, "path": path, "size": os.path.getsize(path)}
              for name, path in produced]

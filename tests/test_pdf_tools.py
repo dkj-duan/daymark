@@ -173,6 +173,35 @@ class PdfToolsTest(unittest.TestCase):
             run({"tool": "pages", "paths": [three],
                  "options": {"pages": [{"page": 0, "rotate": 45}]}}, self._out())
 
+    @unittest.skipUnless(importlib.util.find_spec("pdf2docx"), "未安装 pdf2docx")
+    def test_to_word(self):
+        r = run({"tool": "to-word", "paths": [self.a]}, self._out())
+        self.assertEqual(r["count"], 1)
+        self.assertTrue(r["files"][0]["name"].endswith(".docx"))
+        self.assertGreater(r["files"][0]["size"], 500)
+        self.assertEqual(r["pages"], 2)
+
+    @unittest.skipUnless(importlib.util.find_spec("pdf2docx"), "未安装 pdf2docx")
+    def test_to_word_missing_component_message(self):
+        """组件未装时给可执行的中文安装提示（不抛裸英文栈）。"""
+        import vigil.pdf_tools as pt
+        original = pt.word_available
+        pt.word_available = lambda: False
+        try:
+            with self.assertRaises(PdfToolsError) as ctx:
+                run({"tool": "to-word", "paths": [self.a]}, self._out())
+            self.assertIn("pdf2docx", str(ctx.exception.message))
+        finally:
+            pt.word_available = original
+
+    @unittest.skipUnless(importlib.util.find_spec("pptx"), "未安装 python-pptx")
+    def test_to_ppt(self):
+        r = run({"tool": "to-ppt", "paths": [self.a], "options": {"dpi": 100}},
+                self._out())
+        self.assertEqual(r["count"], 1)
+        self.assertTrue(r["files"][0]["name"].endswith(".pptx"))
+        self.assertEqual(r["pages"], 2)
+
     def test_images_to_pdf(self):
         from PIL import Image
         img_paths = []

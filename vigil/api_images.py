@@ -141,6 +141,56 @@ class ImagesApiMixin:
             "alpha_png": base64.b64encode(png.tobytes()).decode("ascii"),
         }
 
+    def images_perler(self, match, query, body):
+        """拼豆效果：颗粒化 + 拼豆色板量化 + 圆珠渲染（处理与保存分离）。
+
+        options: beads 短边颗粒数 / palette 24|48|free / board cream|dark|none /
+        bead_px 导出像素每珠 / chart 是否同时输出拼豆图纸。"""
+        import base64
+        from . import image_tools
+        from . import perler
+        body = dict(body or {})
+        files, options, _delivery, _target_dir = image_tools.validate_request(body)
+        try:
+            outputs = perler.process(files, options)
+        except image_tools.ImageToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, {
+            "ok": True,
+            "count": len(outputs),
+            "failed": [],
+            "results": [
+                {"name": name, "data": base64.b64encode(data).decode("ascii"),
+                 "meta": meta}
+                for name, data, meta in outputs
+            ],
+        }
+
+    def images_pixelate(self, match, query, body):
+        """像素图：方块栅格降采样 + 可选限色/误差扩散/网格线（处理与保存分离）。
+
+        options: blocks 短边块数 / colors free|8|16|32|64 / dither / grid /
+        cell 导出像素每块 / saturation 饱和度。"""
+        import base64
+        from . import image_tools
+        from . import pixelate
+        body = dict(body or {})
+        files, options, _delivery, _target_dir = image_tools.validate_request(body)
+        try:
+            outputs = pixelate.process(files, options)
+        except image_tools.ImageToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, {
+            "ok": True,
+            "count": len(outputs),
+            "failed": [],
+            "results": [
+                {"name": name, "data": base64.b64encode(data).decode("ascii"),
+                 "meta": meta}
+                for name, data, meta in outputs
+            ],
+        }
+
     def images_save_results(self, match, query, body):
         """保存 AI 工具的处理结果到目录（处理与保存分离的保存端点）。
         空目录默认数据目录/images；写入 daymark-images-日期 子目录防覆盖。"""

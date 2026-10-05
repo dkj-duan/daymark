@@ -288,6 +288,8 @@ class FileStreamsMixin:
         ".webp": "image/webp",
         ".gif": "image/gif",
         ".bmp": "image/bmp",
+        ".gif": "image/gif",
+        ".bmp": "image/bmp",
         # 音频（剪辑 BGM 预览）
         ".mp3": "audio/mpeg",
         ".m4a": "audio/mp4",

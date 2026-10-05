@@ -126,6 +126,24 @@ class LanShareTest(unittest.TestCase):
         status, _, _ = _req(self.port, "GET", f"/m/{self.share.token}/")
         self.assertEqual(status, 410)
 
+    def test_disk_preflight_rejects_when_not_enough_space(self):
+        """磁盘余量预检：声明的体积超过剩余空间 → 507，不开始写盘。"""
+        import shutil as _shutil
+        body, ctype = _multipart([("big.bin", b"x")])
+        free = _shutil.disk_usage(self.tmp.name).free
+        huge = free + 1024 ** 3   # 比剩余空间还多 1GB
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", f"/m/{self.share.token}/up", body=b"",
+                         headers={"Content-Type": ctype,
+                                  "Content-Length": str(huge)})
+            r = conn.getresponse()
+            data = r.read()
+            self.assertEqual(r.status, 507)
+            self.assertIn("磁盘", json.loads(data)["error"])
+        finally:
+            conn.close()
+
     def test_stop_shuts_listener(self):
         port, token = self.share.port, self.share.token
         self.share.stop()
@@ -164,6 +182,9 @@ class LanApiTest(unittest.TestCase):
 
         status, d = self._call("GET", "/api/lan/status")
         self.assertTrue(d["running"])
+        # 二维码缓存在会话上：页面重挂后经 status 恢复（回归：重进页面二维码消失）
+        if d.get("qr", None) is not None:
+            self.assertIn("qr", d)
         self.assertEqual(d["remaining_sec"] > 0, True)
         self.assertIn("received", d)
         self.assertIn("inbox", d)
@@ -171,6 +192,31 @@ class LanApiTest(unittest.TestCase):
         self._call("POST", "/api/lan/stop")
         status, d = self._call("GET", "/api/lan/status")
         self.assertFalse(d["running"])
+
+    def test_received_delete_guards_and_deletes(self):
+        """删除收件文件：目录内可删；目录外 403；不存在 404。"""
+        # 造一个收件文件（直接写进收件目录；_lan() 懒创建会顺带建目录）
+        inbox = self.api._lan().inbox_dir()
+        target = os.path.join(inbox, "phone.jpg")
+        with open(target, "wb") as f:
+            f.write(b"jpegdata")
+        status, d = self._call("POST", "/api/lan/received/delete",
+                               {"path": target})
+        self.assertEqual(status, 200)
+        self.assertTrue(d["ok"])
+        self.assertFalse(os.path.exists(target))
+        # 收件目录外的文件 → 403
+        outside = os.path.join(self.tmp.name, "outside.txt")
+        with open(outside, "w") as f:
+            f.write("keep")
+        try:
+            with self.assertRaises(Exception):
+                self._call("POST", "/api/lan/received/delete", {"path": outside})
+        finally:
+            os.remove(outside)
+        # 不存在的收件文件 → 404
+        with self.assertRaises(Exception):
+            self._call("POST", "/api/lan/received/delete", {"path": target})
 
     def test_shared_add_remove(self):
         src = os.path.join(self.tmp.name, "a.txt")

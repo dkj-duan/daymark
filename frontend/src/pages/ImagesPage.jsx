@@ -54,6 +54,22 @@ export default function ImagesPage() {
   const [targetDir, setTargetDir] = useState('');
   const [dataDir, setDataDir] = useState('');
   const [lastResult, setLastResult] = useState(null); // { count, path?, failed }
+  // 拼豆效果
+  const [perlerBeads, setPerlerBeads] = useState(58);
+  const [perlerPalette, setPerlerPalette] = useState('48');
+  const [perlerBoard, setPerlerBoard] = useState('cream');
+  const [perlerBeadPx, setPerlerBeadPx] = useState(24);
+  const [perlerChart, setPerlerChart] = useState(false);
+  const [perlerDither, setPerlerDither] = useState(false);
+  const [perlerSat, setPerlerSat] = useState(1.2);
+  const [perlerMaxColors, setPerlerMaxColors] = useState(0);
+  // 像素图
+  const [pixelBlocks, setPixelBlocks] = useState(128);
+  const [pixelColors, setPixelColors] = useState('32');
+  const [pixelDither, setPixelDither] = useState(false);
+  const [pixelGrid, setPixelGrid] = useState(false);
+  const [pixelCell, setPixelCell] = useState(8);
+  const [pixelSat, setPixelSat] = useState(1.15);
   // 去水印：框选区域（原图像素）、算法/半径、OpenCV 可用性
   const [nowmAreas, setNowmAreas] = useState([]); // [{x,y,w,h}]
   const [nowmAlgo, setNowmAlgo] = useState('lama');
@@ -88,8 +104,104 @@ export default function ImagesPage() {
   const [installingCv, setInstallingCv] = useState(false);
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 
+  /* 像素图：处理与保存分离（同拼豆流） */
+  const runPixelate = async () => {
+    if (!items.length) { message.warning('请先添加图片'); return; }
+    setBusy(true);
+    setBusyLabel('像素图生成中…');
+    try {
+      const d = await api('POST', '/api/images/pixelate', {
+        files: items.map((it) => ({ name: it.name, data: it.data })),
+        options: {
+          blocks: pixelBlocks, colors: pixelColors, dither: pixelDither,
+          grid: pixelGrid, cell: pixelCell, saturation: pixelSat,
+        },
+      });
+      const results = (d.results || []).map((r, i) => ({
+        key: `pixelate-${Date.now()}-${i}`,
+        name: r.name,
+        data: r.data,
+        url: `data:image/png;base64,${r.data}`,
+        status: 'ok', error: '',
+      }));
+      setItems(results);
+      setActiveKey(results[0]?.key || null);
+      setAiCompareMap([]);
+      setCompareOn(false);
+      setLastResult({ count: results.length, path: null, failed: 0, saved: false });
+      queueMicrotask(() => commitHistory({
+        ...stateRef.current,
+        items: results,
+        activeKey: results[0]?.key || null,
+        aiCompareMap: [],
+        compareOn: false,
+        lastResult: { count: results.length, path: null, failed: 0, saved: false },
+      }));
+      const m = d.results?.[0]?.meta;
+      if (m?.bw) {
+        message.success(`已生成 ${m.bw}×${m.bh} 像素块，请在下方点「保存」`);
+      }
+    } catch (e) {
+      message.error(e.message);
+    } finally {
+      setBusy(false);
+      setBusyLabel('');
+    }
+  };
+
+  /* 拼豆效果：处理与保存分离——结果先在页面预览，点「保存」写入目录 */
+  const runPerler = async () => {
+    if (!items.length) { message.warning('请先添加图片'); return; }
+    setBusy(true);
+    setBusyLabel('拼豆生成中…');
+    try {
+      const d = await api('POST', '/api/images/perler', {
+        files: items.map((it) => ({ name: it.name, data: it.data })),
+        options: {
+          beads: perlerBeads, palette: perlerPalette, board: perlerBoard,
+          bead_px: perlerBeadPx, chart: perlerChart, dither: perlerDither,
+          saturation: perlerSat, max_colors: perlerMaxColors,
+        },
+      });
+      const results = (d.results || []).map((r, i) => ({
+        key: `perler-${Date.now()}-${i}`,
+        name: r.name,
+        data: r.data,
+        url: `data:image/png;base64,${r.data}`,
+        status: 'ok', error: '',
+      }));
+      setItems(results);
+      setActiveKey(results[0]?.key || null);
+      setAiCompareMap([]);
+      setCompareOn(false);
+      setLastResult({ count: results.length, path: null, failed: 0, saved: false });
+      queueMicrotask(() => commitHistory({
+        ...stateRef.current,
+        items: results,
+        activeKey: results[0]?.key || null,
+        aiCompareMap: [],
+        compareOn: false,
+        lastResult: { count: results.length, path: null, failed: 0, saved: false },
+      }));
+      const m = d.results?.[0]?.meta;
+      if (m?.gw) {
+        message.success(`已生成 ${m.gw}×${m.gh} 珠 · 用色 ${m.colors} 色`
+          + `${perlerChart ? ' · 含图纸' : ''}，请在下方点「保存」`);
+      } else {
+        message.success(`已生成 ${results.length} 张，请在下方点「保存」`);
+      }
+    } catch (e) {
+      message.error(e.message);
+    } finally {
+      setBusy(false);
+      setBusyLabel('');
+    }
+  };
+
   // 默认保存到应用数据目录；优先恢复记忆的输出目录
   const runCurrent = () => {
+    if (tool === 'pixelate') return runPixelate();
+    if (tool === 'perler') return runPerler();
     if (AI_TOOLS.includes(tool)) return runAi(tool);
     return runProcess('folder');
   };
@@ -244,6 +356,20 @@ export default function ImagesPage() {
     if (a.padL != null) setPadL(a.padL);
     if (a.padR != null) setPadR(a.padR);
     if (a.mergeDir) setMergeDir(a.mergeDir);
+    if (a.perlerBeads != null) setPerlerBeads(a.perlerBeads);
+    if (a.perlerPalette != null) setPerlerPalette(a.perlerPalette);
+    if (a.perlerBoard != null) setPerlerBoard(a.perlerBoard);
+    if (a.perlerBeadPx != null) setPerlerBeadPx(a.perlerBeadPx);
+    if (a.perlerDither != null) setPerlerDither(a.perlerDither);
+    if (a.perlerSat != null) setPerlerSat(a.perlerSat);
+    if (a.perlerMaxColors != null) setPerlerMaxColors(a.perlerMaxColors);
+    if (a.perlerChart != null) setPerlerChart(a.perlerChart);
+    if (a.pixelBlocks != null) setPixelBlocks(a.pixelBlocks);
+    if (a.pixelColors != null) setPixelColors(a.pixelColors);
+    if (a.pixelDither != null) setPixelDither(a.pixelDither);
+    if (a.pixelGrid != null) setPixelGrid(a.pixelGrid);
+    if (a.pixelCell != null) setPixelCell(a.pixelCell);
+    if (a.pixelSat != null) setPixelSat(a.pixelSat);
     message.success(`已应用预设：${p.label}`);
   };
 
@@ -1258,6 +1384,20 @@ export default function ImagesPage() {
     restoreSens, setRestoreSens,
     restoreMode, setRestoreMode,
     restoreFace, setRestoreFace,
+    perlerBeads, setPerlerBeads,
+    perlerPalette, setPerlerPalette,
+    perlerBoard, setPerlerBoard,
+    perlerBeadPx, setPerlerBeadPx,
+    perlerChart, setPerlerChart,
+    perlerDither, setPerlerDither,
+    perlerSat, setPerlerSat,
+    perlerMaxColors, setPerlerMaxColors,
+    pixelBlocks, setPixelBlocks,
+    pixelColors, setPixelColors,
+    pixelDither, setPixelDither,
+    pixelGrid, setPixelGrid,
+    pixelCell, setPixelCell,
+    pixelSat, setPixelSat,
     colorizeOn: cvColorize,
     enhanceOn: cvEnhance,
     faceOn: cvFace,

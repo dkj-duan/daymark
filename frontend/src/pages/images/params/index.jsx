@@ -10,6 +10,8 @@ import TransformParams from './TransformParams.jsx';
 import RoundedParams from './RoundedParams.jsx';
 import PadParams from './PadParams.jsx';
 import MergeParams from './MergeParams.jsx';
+import PerlerParams from './PerlerParams.jsx';
+import PixelateParams from './PixelateParams.jsx';
 
 /* 参数面板：值 + onChange 下传，不自持 state */
 export default function ParamsPanel(props) {
@@ -37,6 +39,10 @@ export default function ParamsPanel(props) {
       return <RoundedParams {...props} />;
     case 'pad':
       return <PadParams {...props} />;
+    case 'perler':
+      return <PerlerParams {...props} />;
+    case 'pixelate':
+      return <PixelateParams {...props} />;
     case 'merge_image':
     case 'merge_pdf':
     case 'merge_gif':

@@ -85,10 +85,7 @@ export default function ScreenshotPage() {
     }
   };
 
-  const onFile = async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (!f) return;
+  const recognizeFile = async (f) => {
     setBusy(true);
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
@@ -108,6 +105,12 @@ export default function ScreenshotPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const onFile = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) await recognizeFile(f);
   };
 
   const recognizeAgain = async () => {
@@ -236,27 +239,23 @@ export default function ScreenshotPage() {
   const engineLabel = engines?.includes('rapidocr') ? '本地模型引擎'
     : engines?.[0] || '不可用';
 
-  /* 主操作按钮组：inEmpty=true 时挂在空态热区里，需要 stopPropagation
-     防止按钮点击再冒泡到热区的 freeSnip 造成双触发 */
-  const snipActions = (size, inEmpty) => (
+  /* 主操作按钮组：只在顶栏出现一次（空态热区点击 = 自由框选，不再重复按钮） */
+  const snipActions = (size) => (
     <>
       <Button type="primary" size={size} icon={<AimOutlined />}
-        loading={snipping}
-        onClick={(e) => { if (inEmpty) e.stopPropagation(); freeSnip(); }}>
+        loading={snipping} onClick={freeSnip}>
         自由框选
       </Button>
-      <Button size={size} icon={<CameraOutlined />} loading={busy}
-        onClick={(e) => { if (inEmpty) e.stopPropagation(); capture(); }}>
+      <Button size={size} icon={<CameraOutlined />} loading={busy} onClick={capture}>
         截取全屏
       </Button>
       <Button size={size} icon={<ScissorOutlined />}
-        onClick={(e) => { if (inEmpty) e.stopPropagation(); fileRef.current?.click(); }}>
+        onClick={() => fileRef.current?.click()}>
         选择图片
       </Button>
       <Tooltip title="把当前截图钉在桌面最顶层，双击关闭">
         <Button size={size} icon={<PushpinOutlined />} loading={pinBusy}
-          disabled={!img}
-          onClick={(e) => { if (inEmpty) e.stopPropagation(); pinToDesktop(); }}>
+          disabled={!img} onClick={pinToDesktop}>
           钉到桌面
         </Button>
       </Tooltip>
@@ -322,13 +321,22 @@ export default function ScreenshotPage() {
             {img ? (
               <img src={img} alt="截图预览" />
             ) : (
-              <div className="ocr-empty" onClick={freeSnip}>
+              <div
+                className="ocr-empty"
+                onClick={freeSnip}
+                onDragOver={(e) => {
+                  if (!e.dataTransfer.types.includes('Files')) return;
+                  e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) recognizeFile(f);
+                }}
+              >
                 <CameraOutlined />
-                <p>还没有截图</p>
+                <p>点击「自由框选」截屏，或把图片拖到这里识别</p>
                 <span>框选时支持矩形、箭头、画笔、马赛克等标注，可钉到桌面置顶</span>
-                <Space size={10} className="ocr-empty-actions">
-                  {snipActions('middle', true)}
-                </Space>
               </div>
             )}
             {busy && <div className="ocr-loading"><Spin /> 识别中…</div>}

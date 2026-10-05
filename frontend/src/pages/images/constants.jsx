@@ -2,7 +2,7 @@ import {
   ColumnHeightOutlined, CompressOutlined, DragOutlined, FileImageOutlined,
   FilePdfOutlined, FormatPainterOutlined, GiftOutlined, HighlightOutlined,
   PictureOutlined, ScissorOutlined, ThunderboltOutlined, EditOutlined,
-  UserOutlined,
+  AppstoreOutlined, BlockOutlined, UserOutlined,
 } from '@ant-design/icons';
 
 export const MAX_FILES = 50;
@@ -28,6 +28,13 @@ export const TOOL_GROUPS = [
       { key: 'watermark', label: '添加水印', icon: <PictureOutlined /> },
       { key: 'rounded', label: '添加圆角', icon: <ThunderboltOutlined /> },
       { key: 'pad', label: '补边留白', icon: <DragOutlined /> },
+    ],
+  },
+  {
+    title: '创意',
+    items: [
+      { key: 'perler', label: '拼豆效果', icon: <AppstoreOutlined /> },
+      { key: 'pixelate', label: '像素图', icon: <BlockOutlined /> },
     ],
   },
   {
@@ -98,5 +105,31 @@ export const PRESETS = {
   merge_image: [
     { label: '纵向', apply: { mergeDir: 'vertical' } },
     { label: '横向', apply: { mergeDir: 'horizontal' } },
+  ],
+  pixelate: [
+    { label: '插画 192', apply: { pixelBlocks: 192, pixelColors: '96', pixelDither: false,
+      pixelGrid: false, pixelCell: 5, pixelSat: 1.2 } },
+    { label: '头像 64', apply: { pixelBlocks: 64, pixelColors: '32', pixelDither: false,
+      pixelGrid: false, pixelCell: 12, pixelSat: 1.15 } },
+    { label: '复古 8 色', apply: { pixelBlocks: 96, pixelColors: '8', pixelDither: true,
+      pixelGrid: false, pixelCell: 10, pixelSat: 1.25 } },
+    { label: '标准 128', apply: { pixelBlocks: 128, pixelColors: '48', pixelDither: false,
+      pixelGrid: false, pixelCell: 8, pixelSat: 1.15 } },
+    { label: '细腻 256', apply: { pixelBlocks: 256, pixelColors: '64', pixelDither: false,
+      pixelGrid: false, pixelCell: 4, pixelSat: 1.1 } },
+    { label: '网格图纸', apply: { pixelBlocks: 64, pixelColors: '16', pixelDither: false,
+      pixelGrid: true, pixelCell: 16, pixelSat: 1.15 } },
+  ],
+  perler: [
+    { label: '经典 58', apply: { perlerBeads: 58, perlerPalette: '48', perlerBoard: 'cream',
+      perlerBeadPx: 24, perlerDither: false, perlerSat: 1.2, perlerMaxColors: 0, perlerChart: false } },
+    { label: '细腻 120', apply: { perlerBeads: 120, perlerPalette: '48', perlerBoard: 'cream',
+      perlerBeadPx: 20, perlerDither: true, perlerSat: 1.25, perlerMaxColors: 0, perlerChart: false } },
+    { label: '全彩 96', apply: { perlerBeads: 96, perlerPalette: 'free', perlerBoard: 'cream',
+      perlerBeadPx: 18, perlerDither: false, perlerSat: 1.15, perlerMaxColors: 64, perlerChart: false } },
+    { label: '大幅 200', apply: { perlerBeads: 200, perlerPalette: 'free', perlerBoard: 'dark',
+      perlerBeadPx: 14, perlerDither: true, perlerSat: 1.2, perlerMaxColors: 48, perlerChart: false } },
+    { label: '可拼图纸 58', apply: { perlerBeads: 58, perlerPalette: '48', perlerBoard: 'cream',
+      perlerBeadPx: 26, perlerDither: false, perlerSat: 1.2, perlerMaxColors: 36, perlerChart: true } },
   ],
 };
