@@ -3,6 +3,7 @@ import { App as AntApp, Button, Input } from 'antd';
 import {
   FileTextOutlined, PictureOutlined, SwapOutlined, ArrowUpOutlined, ArrowDownOutlined,
   ArrowLeftOutlined, FolderOpenOutlined, ClearOutlined, DiffOutlined, InboxOutlined,
+  FolderOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { allowUserPath } from '../util.js';
@@ -12,6 +13,14 @@ import '../styles/images.css';
 
 const fileUrl = (p) => `/api/videos/file?path=${encodeURIComponent(p)}`;
 const baseName = (p) => String(p || '').split(/[\\/]/).pop();
+const joinPath = (dir, rel) => `${dir.replace(/[\\/]+$/, '')}/${rel}`;
+const fmtSize = (n) => {
+  if (n == null) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+};
 
 /* ---------- 统一结果工具栏：‹ 返回 + 标题 + 统计 chips + 右侧类型控件 ---------- */
 function ResultToolbar({ onBack, title, children }) {
@@ -463,6 +472,99 @@ function ImageResult({ result, onBack }) {
   );
 }
 
+/* ---------- 目录对比：三组文件清单，点「对比」跳回文件模式逐个看差异 ---------- */
+const DIR_TABS = [
+  ['changed', '内容不同', 'mod'],
+  ['left_only', '仅在 A', 'del'],
+  ['right_only', '仅在 B', 'add'],
+];
+
+function DirResult({ result, onBack, onOpenDiff }) {
+  const s = result.stats;
+  const [tab, setTab] = useState('changed');
+  const rows = result[tab] || [];
+  const totalKey = { changed: 'changed_total', left_only: 'left_only_total', right_only: 'right_only_total' }[tab];
+  const rowOf = (r, kind) => (
+    <div key={`${kind}-${r.rel}`} className="cmp-dir-row">
+      <span className="rel" title={r.rel}>{r.rel}</span>
+      {kind === 'changed' ? (
+        <>
+          <span className="size" title="A 侧大小">{fmtSize(r.size_l)}</span>
+          <span className="size" title="B 侧大小">{fmtSize(r.size_r)}</span>
+          <Button size="small" type="text" icon={<DiffOutlined />}
+            onClick={() => onOpenDiff(r.rel)} title="逐行查看该文件的差异">对比</Button>
+        </>
+      ) : (
+        <>
+          <span className="size">{fmtSize(r.size)}</span>
+          <span className="size" />
+          <span className="cmp-dir-hint">{kind === 'left_only' ? 'B 侧没有' : 'A 侧没有'}</span>
+        </>
+      )}
+    </div>
+  );
+  return (
+    <section className="cmp-result">
+      <ResultToolbar onBack={onBack} title="目录对比">
+        <span className="cmp-chip">A：{s.left_files} 个文件</span>
+        <span className="cmp-chip">B：{s.right_files} 个文件</span>
+        {s.same > 0 && <span className="cmp-chip ok">{s.same} 个相同</span>}
+        <span className={`cmp-chip ${s.changed_total ? 'mod' : 'ok'}`}>
+          {s.changed_total} 个不同
+        </span>
+        <span className="cmp-chip del">{s.left_only_total} 仅在 A</span>
+        <span className="cmp-chip add">{s.right_only_total} 仅在 B</span>
+        {s.hash_unknown > 0 && (
+          <span className="cmp-chip" title="超出单次内容比对预算，未逐字节校验">
+            {s.hash_unknown} 个待确认
+          </span>
+        )}
+        <div className="spacer" />
+        <span className="cmp-chip">{s.ms} ms</span>
+      </ResultToolbar>
+      <div className="cmp-result-body">
+        <div className="cmp-dir-tabs">
+          {DIR_TABS.map(([key, label, tone]) => (
+            <button key={key} type="button"
+              className={`cmp-chip btn${tab === key ? ` on ${tone}` : ''}`}
+              onClick={() => setTab(key)}>
+              {label} {s[totalKey]}
+            </button>
+          ))}
+          {result.truncated[tab] && (
+            <span className="cmp-dir-hint">数量过多，仅显示前 {rows.length} 条（总数以上方为准）</span>
+          )}
+        </div>
+        {rows.length ? (
+          <div className="cmp-dir-list">
+            <div className="cmp-dir-row head">
+              <span className="rel">相对路径</span>
+              {tab === 'changed' ? (
+                <>
+                  <span className="size">A 大小</span>
+                  <span className="size">B 大小</span>
+                  <span className="cmp-dir-hint" />
+                </>
+              ) : (
+                <>
+                  <span className="size">大小</span>
+                  <span className="size" />
+                  <span className="cmp-dir-hint" />
+                </>
+              )}
+            </div>
+            {rows.map((r) => rowOf(r, tab))}
+          </div>
+        ) : (
+          <div className="cmp-dir-empty">
+            {tab === 'changed' ? '两个目录没有内容不同的文件' : '这一侧没有独有文件'}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /* ---------- 主页面：全屏两态工作台（输入态 ⇄ 结果态） ---------- */
 export default function ComparePage() {
   const { message } = AntApp.useApp();
@@ -472,12 +574,14 @@ export default function ComparePage() {
   const [srcB, setSrcB] = useState({ text: '', path: '', name: '' });
   const [textResult, setTextResult] = useState(null);
   const [imgResult, setImgResult] = useState(null);
+  const [dirResult, setDirResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [pdfMissing, setPdfMissing] = useState(false);
   const [installingPdf, setInstallingPdf] = useState(false);
   const [dragSide, setDragSide] = useState(null);
+  const autoRunRef = useRef(false);   // 目录→文件对比跳转后自动执行一次
 
-  const hasResult = !!(textResult || imgResult);
+  const hasResult = !!(textResult || imgResult || dirResult);
 
   /* 结果态按 Esc 返回输入态 */
   useEffect(() => {
@@ -501,6 +605,10 @@ export default function ComparePage() {
   };
 
   const applyDroppedFile = async (side, file) => {
+    if (mode === 'dir') {
+      message.info('文件夹模式请点「选择文件夹」或直接粘贴路径，不支持拖放');
+      return;
+    }
     const set = side === 'A' ? setSrcA : setSrcB;
     const name = file.name || 'file';
     const dot = name.lastIndexOf('.');
@@ -568,6 +676,17 @@ export default function ComparePage() {
     }));
   };
 
+  const pickFolder = async (side) => {
+    const apiObj = window.pywebview?.api;
+    if (!apiObj?.pick_folder) {
+      message.info('选择文件夹需在桌面端使用；浏览器模式可直接手动输入路径');
+      return;
+    }
+    const p = await apiObj.pick_folder(side === 'A' ? srcA.path : srcB.path);
+    if (!p) return;
+    (side === 'A' ? setSrcA : setSrcB)((prev) => ({ ...prev, path: p, name: baseName(p) }));
+  };
+
   const swap = () => { setSrcA(srcB); setSrcB(srcA); };
   const clearSide = (side) => (side === 'A' ? setSrcA : setSrcB)({ text: '', path: '', name: '' });
   const clearAll = () => {
@@ -575,10 +694,52 @@ export default function ComparePage() {
     setSrcB({ text: '', path: '', name: '' });
     setTextResult(null);
     setImgResult(null);
+    setDirResult(null);
     setView('input');
   };
 
+  /* 目录对比结果里点某文件 → 切回文件模式预填两侧路径并自动对比 */
+  const openDiff = (rel) => {
+    if (!dirResult) return;
+    autoRunRef.current = true;
+    setTextResult(null);
+    setImgResult(null);
+    setMode('text');
+    setSrcA({ text: '', path: joinPath(dirResult.left, rel), name: baseName(rel) });
+    setSrcB({ text: '', path: joinPath(dirResult.right, rel), name: baseName(rel) });
+    setView('input');
+  };
+
+  /* openDiff 预填完成后自动跑一次（等 state 真正落定） */
+  useEffect(() => {
+    if (!autoRunRef.current) return;
+    if (!srcA.path || !srcB.path) return;
+    autoRunRef.current = false;
+    run();
+  }, [srcA, srcB]);  // eslint-disable-line react-hooks/exhaustive-deps
+
   const run = async () => {
+    if (mode === 'dir') {
+      if (!srcA.path || !srcB.path) { message.warning('请先选择两个文件夹'); return; }
+      setLoading(true);
+      try {
+        const d = await api('POST', '/api/compare/dirs',
+          { left: srcA.path, right: srcB.path });
+        setDirResult(d);
+        setTextResult(null);
+        setImgResult(null);
+        setView('result');
+        if (d.stats.changed_total === 0 && d.stats.left_only_total === 0
+            && d.stats.right_only_total === 0) {
+          message.success('两个目录内容完全一致');
+        }
+      } catch (e) {
+        message.error(e.message);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
     if (mode === 'text') {
       if (!srcA.text.trim() && !srcA.path) { message.warning('A 侧内容为空'); return; }
       if (!srcB.text.trim() && !srcB.path) { message.warning('B 侧内容为空'); return; }
@@ -630,6 +791,17 @@ export default function ComparePage() {
     return <TextResult result={textResult} onBack={() => setView('input')} />;
   };
 
+  /* 切模式清掉上一模式的结果，避免「查看结果」串台 */
+  const switchMode = (m) => {
+    if (m === mode) return;
+    setMode(m);
+    setTextResult(null);
+    setImgResult(null);
+    setDirResult(null);
+    setView('input');
+    autoRunRef.current = false;
+  };
+
   const srcCard = (side, src, setSrc) => (
     <div
       className={`cmp-card side-${side.toLowerCase()}${dragSide === side ? ' drag' : ''}`}
@@ -645,9 +817,14 @@ export default function ComparePage() {
       <div className="cmp-card-head">
         <span className="cmp-badge">{side}</span>
         <span className="cmp-name" title={src.path || ''}>
-          {src.path ? src.name : (mode === 'text' ? '粘贴文本' : '未选择图片')}
+          {src.path ? src.name : (mode === 'dir' ? '未选择文件夹'
+            : mode === 'text' ? '粘贴文本' : '未选择图片')}
         </span>
         <div className="spacer" />
+        {mode === 'dir' && (
+          <Button size="small" type="text" icon={<FolderOpenOutlined />}
+            onClick={() => pickFolder(side)}>选择文件夹</Button>
+        )}
         {mode === 'text' && (
           <Button size="small" type="text" icon={<FileTextOutlined />}
             onClick={() => pickFile(side)}>载入文件</Button>
@@ -659,7 +836,17 @@ export default function ComparePage() {
         <Button size="small" type="text" danger icon={<ClearOutlined />}
           onClick={() => clearSide(side)} title="清空" />
       </div>
-      {mode === 'text' ? (
+      {mode === 'dir' ? (
+        <div className="cmp-dir-input">
+          <Input
+            value={src.path}
+            placeholder="粘贴文件夹路径，或点右上角「选择文件夹」"
+            onChange={(e) => setSrc((prev) => ({ ...prev, path: e.target.value, name: baseName(e.target.value) }))}
+            allowClear
+          />
+          <div className="sub">对比两棵目录树：内容不同 / 仅一侧存在的文件，点「对比」进入逐行差异</div>
+        </div>
+      ) : mode === 'text' ? (
         src.path ? (
           <div className="cmp-loaded">
             <FileTextOutlined className="icon" />
@@ -704,16 +891,22 @@ export default function ComparePage() {
           <div className="cmp-topbar">
             <div className="cmp-modes">
               <button type="button" className={`cmp-mode${mode === 'text' ? ' on' : ''}`}
-                onClick={() => setMode('text')}>
+                onClick={() => switchMode('text')}>
                 <FileTextOutlined /> 文本
               </button>
               <button type="button" className={`cmp-mode${mode === 'image' ? ' on' : ''}`}
-                onClick={() => setMode('image')}>
+                onClick={() => switchMode('image')}>
                 <PictureOutlined /> 图片
+              </button>
+              <button type="button" className={`cmp-mode${mode === 'dir' ? ' on' : ''}`}
+                onClick={() => switchMode('dir')}>
+                <FolderOutlined /> 文件夹
               </button>
             </div>
             <span className="cmp-subtitle">
-              支持文本、代码与 docx / xlsx / pptx / pdf（自动抽取内容）；图片支持 png / jpg / webp / gif / bmp
+              {mode === 'dir'
+                ? '对比两棵目录树，找内容不同 / 仅一侧存在的文件；大目录自动走哈希预算'
+                : '支持文本、代码与 docx / xlsx / pptx / pdf（自动抽取内容）；图片支持 png / jpg / webp / gif / bmp'}
             </span>
             <div className="spacer" />
             <Button danger icon={<ClearOutlined />} onClick={clearAll}>清空</Button>
@@ -753,6 +946,10 @@ export default function ComparePage() {
         </>
       ) : (
         <>
+          {dirResult && (
+            <DirResult result={dirResult} onBack={() => setView('input')}
+              onOpenDiff={openDiff} />
+          )}
           {textResult && renderTextKind()}
           {imgResult && <ImageResult result={imgResult} onBack={() => setView('input')} />}
         </>

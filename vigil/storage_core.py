@@ -21,6 +21,7 @@ from .storage_schema import FTS_SCHEMA, SCHEMA
 from .storage_todo import TodoStorageMixin
 from .storage_upload import UploadStorageMixin
 from .storage_capture import CaptureStorageMixin
+from .storage_snips import SnipsStorageMixin
 from .storage_util import fts_match, fts_seg_text, like_all, now_ms
 
 
@@ -36,6 +37,7 @@ class Storage(
     UploadStorageMixin,
     CaptureStorageMixin,
     MemoryStorageMixin,
+    SnipsStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)

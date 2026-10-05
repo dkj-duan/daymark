@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import {
   BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
-  EditOutlined, FileTextOutlined, HistoryOutlined, LockOutlined, MailOutlined,
+  CameraOutlined, EditOutlined, FileTextOutlined, HistoryOutlined, LockOutlined, MailOutlined,
   RobotOutlined, SnippetsOutlined, ThunderboltOutlined, UserOutlined,
 } from '@ant-design/icons';
 
@@ -37,6 +37,7 @@ const SECTION_GROUPS = [
     { key: 'llm', label: 'AI 润色', icon: ico(RobotOutlined), desc: '模型厂商、接口与密钥' },
     { key: 'clipboard', label: '剪贴板', icon: ico(SnippetsOutlined), desc: '监听与历史保留' },
     { key: 'memory', label: '屏幕记忆', icon: ico(HistoryOutlined), desc: '画面截存与时间追踪' },
+    { key: 'snips', label: '截图库', icon: ico(CameraOutlined), desc: '截图自动入库与全文检索' },
   ]},
   { label: '通知', items: [
     { key: 'notify', label: '通知渠道', icon: ico(BellOutlined), desc: '桌面提醒弹窗与 Webhook' },

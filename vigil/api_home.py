@@ -112,7 +112,7 @@ class HomeApiMixin:
             # 空查询也要回齐所有分组，前端按固定键渲染，少一个就会整块崩
             return 200, {"entries": [], "projects": [], "monitors": [], "ports": [],
                          "todos": [], "clips": [], "devlogs": [], "notes": [],
-                         "reports": [], "files": []}
+                         "reports": [], "files": [], "snips": [], "frames": []}
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
                     if q.lower() in p["name"].lower() or q.lower() in p["path"].lower()][:5]
@@ -137,7 +137,42 @@ class HomeApiMixin:
                      "monitors": monitors, "ports": ports,
                      "todos": todos, "clips": clips,
                      "devlogs": devlogs, "notes": notes, "reports": reports,
-                     "files": files}
+                     "files": files,
+                     "snips": self._search_snips(q),
+                     "frames": self._search_frames(q)}
+
+    def _search_snips(self, q: str) -> list:
+        """截图库全文命中：凭内容找到截图（图片走 /api/snips/<id>.png）。"""
+        rows, _total = self.storage.list_snips(q=q, limit=4)
+        return [{"id": r["id"], "ts": r["ts"], "name": r["name"],
+                 "text_len": len(r["text"] or ""),
+                 "excerpt": self._snippet(r["text"], q)}
+                for r in rows]
+
+    def _search_frames(self, q: str) -> list:
+        """屏幕记忆帧命中：画面 OCR 文本与窗口标题（图走 /api/memory/frame）。"""
+        rows, _total = self.storage.search_frames(q=q, limit=4)
+        return [{"id": r["id"], "ts": r["ts"], "app": r["app"], "title": r["title"],
+                 "snippet": self._snippet(r["text"] or r["title"], q)}
+                for r in rows]
+
+    @staticmethod
+    def _snippet(text: str, q: str, width: int = 90) -> str:
+        """围绕首个命中词截取上下文；没命中给开头（与 memory 页同口径）。"""
+        text = " ".join(str(text or "").split())
+        if not text:
+            return ""
+        low = text.lower()
+        pos = len(text)
+        for t in str(q).split():
+            i = low.find(t.lower())
+            if 0 <= i < pos:
+                pos = i
+        if pos >= len(text):
+            return text[:width] + ("…" if len(text) > width else "")
+        start = max(0, pos - width // 3)
+        end = min(len(text), start + width)
+        return ("…" if start > 0 else "") + text[start:end] + ("…" if end < len(text) else "")
 
     @staticmethod
     def _search_ports(q: str) -> list:

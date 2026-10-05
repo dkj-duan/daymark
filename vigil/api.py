@@ -20,6 +20,7 @@ from .api_common import (
 )
 from .api_auth import AuthApiMixin
 from .api_app import AppApiMixin
+from .api_audio import AudioApiMixin
 from .api_clipboard import ClipboardApiMixin
 from .api_compare import CompareApiMixin
 from .api_devlog import DevlogApiMixin
@@ -31,6 +32,8 @@ from .api_monitor import MonitorApiMixin
 from .api_notes import NotesApiMixin
 from .api_ocr import OcrApiMixin
 from .api_pdf2cad import Pdf2CadApiMixin
+from .api_pdfs import PdfsApiMixin
+from .api_qr import QrApiMixin
 from .api_record import RecordApiMixin
 from .api_report import ReportApiMixin
 from .api_settings import SettingsApiMixin
@@ -52,6 +55,7 @@ __all__ = [
 
 class Api(
     MonitorApiMixin,
+    AudioApiMixin,
     OcrApiMixin,
     RecordApiMixin,
     ImagesApiMixin,
@@ -71,6 +75,8 @@ class Api(
     MemoryApiMixin,
     LauncherApiMixin,
     Pdf2CadApiMixin,
+    PdfsApiMixin,
+    QrApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
         from . import record_tools
@@ -166,6 +172,11 @@ class Api(
             ("POST", re.compile(r"^/api/ocr/pin/close$"), self.ocr_pin_close),
             ("POST", re.compile(r"^/api/ocr/snip$"), self.ocr_snip_start),
             ("POST", re.compile(r"^/api/ocr/install$"), self.ocr_install),
+            ("GET", re.compile(r"^/api/snips/stats$"), self.snips_stats),
+            ("POST", re.compile(r"^/api/snips/clear$"), self.snips_clear),
+            ("GET", re.compile(r"^/api/snips$"), self.snips_list),
+            ("GET", re.compile(r"^/api/snips/(\d+)$"), self.snip_get),
+            ("DELETE", re.compile(r"^/api/snips/(\d+)$"), self.snip_delete),
             ("GET", re.compile(r"^/api/record/config$"), self.record_config),
             ("GET", re.compile(r"^/api/record/monitors$"), self.record_monitors),
             ("GET", re.compile(r"^/api/record/windows$"), self.record_windows),
@@ -210,6 +221,7 @@ class Api(
             ("POST", re.compile(r"^/api/sync/discover$"), self.sync_discover),
             ("POST", re.compile(r"^/api/sync/clean-cloud$"), self.sync_clean_cloud),
             ("POST", re.compile(r"^/api/compare/text$"), self.compare_text),
+            ("POST", re.compile(r"^/api/compare/dirs$"), self.compare_dirs),
             ("POST", re.compile(r"^/api/compare/image$"), self.compare_image),
             ("POST", re.compile(r"^/api/compare/install-pdf$"), self.compare_install_pdf),
             ("GET", re.compile(r"^/api/upload/config$"), self.upload_config),
@@ -237,6 +249,20 @@ class Api(
             ("POST", re.compile(r"^/api/pdf2cad/install$"), self.pdf2cad_install),
             ("POST", re.compile(r"^/api/pdf2cad/save$"), self.pdf2cad_save),
             ("POST", re.compile(r"^/api/paths/allow$"), self.paths_allow),
+            ("GET", re.compile(r"^/api/pdfs/status$"), self.pdfs_status),
+            ("POST", re.compile(r"^/api/pdfs/install$"), self.pdfs_install),
+            ("POST", re.compile(r"^/api/pdfs/process$"), self.pdfs_process),
+            ("POST", re.compile(r"^/api/pdfs/save$"), self.pdfs_save),
+            ("GET", re.compile(r"^/api/pdfs/progress$"), self.pdfs_progress),
+            ("POST", re.compile(r"^/api/pdfs/thumbs$"), self.pdfs_thumbs),
+            ("GET", re.compile(r"^/api/qr/status$"), self.qr_status),
+            ("POST", re.compile(r"^/api/qr/install$"), self.qr_install),
+            ("POST", re.compile(r"^/api/qr/generate$"), self.qr_generate),
+            ("POST", re.compile(r"^/api/qr/decode$"), self.qr_decode),
+            ("POST", re.compile(r"^/api/audio/process$"), self.audio_process),
+            ("POST", re.compile(r"^/api/audio/save$"), self.audio_save),
+            ("GET", re.compile(r"^/api/audio/progress$"), self.audio_progress),
+            ("POST", re.compile(r"^/api/audio/probe$"), self.audio_probe),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载

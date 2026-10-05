@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { allowUserPath } from '../../util.js';
 import { MAX_SRCS } from './constants.jsx';
 
 /**
@@ -11,6 +12,8 @@ export function useVideoSources({ message, setResults }) {
   const [dragOver, setDragOver] = useState(false);
 
   const addPaths = useCallback((paths) => {
+    // 选中文件的父目录先进本会话媒体白名单（/api/videos/file 回显预览要它）
+    for (const p of paths) allowUserPath(p);
     setSrcs((prev) => {
       const next = [...prev];
       for (const p of paths) {
@@ -73,26 +76,20 @@ export function useVideoSources({ message, setResults }) {
       addPaths(paths);
       return;
     }
-    message.warning('导入失败：请点「添加」用系统对话框选择视频');
+    message.warning('导入失败：请点「添加」用系统对话框选择视频/音频文件');
   };
 
   const pickFiles = async () => {
     const apiObj = window.pywebview?.api;
-    if (apiObj?.pick_note_files) {
-      const files = await apiObj.pick_note_files();
-      if (files?.length) {
-        addPaths(files.map((f) => f.path || f.fullPath || f).filter(Boolean));
-        return;
-      }
-      // 用户取消对话框：不要落到隐藏的 browser input
-      return;
-    }
+    // 桌面端：视频/音频/图片 过滤器的原生多选（勿再用 pick_note_files——
+    // 那是笔记的「原生多选图片」对话框，视频页借它弹出的一直是图片过滤器）
     if (apiObj?.pick_video_files) {
       const files = await apiObj.pick_video_files();
       if (files?.length) {
         addPaths(Array.isArray(files) ? files : [files]);
         return;
       }
+      // 用户取消对话框：不要落到隐藏的 browser input
       return;
     }
     inputRef.current?.click();

@@ -20,6 +20,7 @@ import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
 import MemoryPanel from './settings/panels/MemoryPanel.jsx';
+import SnipsPanel from './settings/panels/SnipsPanel.jsx';
 import DataPanel from './settings/panels/DataPanel.jsx';
 import SyncPanel from './settings/panels/SyncPanel.jsx';
 import SecurityPanel from './settings/panels/SecurityPanel.jsx';
@@ -155,6 +156,7 @@ export default function SettingsPage({
   const setLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
   const setClip = (patch) => setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
   const setMem = (patch) => setS((old) => ({ ...old, memory: { ...(old.memory ?? {}), ...patch } }));
+  const setSnips = (patch) => setS((old) => ({ ...old, snips: { ...(old.snips ?? {}), ...patch } }));
   const setTodoCfg = (patch) => setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
   const setDevlog = (patch) => setS((old) => ({ ...old, devlog: { ...(old.devlog ?? {}), ...patch } }));
   const setNotify = (patch) => set({ notify: { ...s.notify, ...patch } });
@@ -163,6 +165,7 @@ export default function SettingsPage({
   const llm = report.llm ?? {};
   const clip = s.clipboard ?? {};
   const mem = s.memory ?? {};
+  const snips = s.snips ?? {};
   const todoCfg = s.todo ?? {};
   const recordCfg = s.record ?? {};
   const devlog = s.devlog ?? {};
@@ -500,6 +503,10 @@ export default function SettingsPage({
           activity_keep_days: mem.activity_keep_days ?? 365,
           excluded_apps: mem.excluded_apps ?? [],
         },
+        snips: {
+          enabled: snips.enabled !== false,
+          keep_days: snips.keep_days ?? 180,
+        },
         todo: {
           hotkey_enabled: todoCfg.hotkey_enabled !== false,
           hotkey: todoCfg.hotkey || 'ctrl+alt+t',
@@ -733,6 +740,9 @@ export default function SettingsPage({
     ),
     memory: () => (
       <MemoryPanel mem={mem} setMem={setMem} />
+    ),
+    snips: () => (
+      <SnipsPanel snips={snips} setSnips={setSnips} />
     ),
     data: () => (
       <DataPanel

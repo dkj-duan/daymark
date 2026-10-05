@@ -8,6 +8,7 @@ import {
   CloudDownloadOutlined, CheckCircleOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import { allowUserPath } from '../util.js';
 import Particles from '../Particles.jsx';
 import '../styles/videos.css';
 import { MAX_SRCS, ACCEPT, FRAME_COUNT, TOOLS, CROP_RATIOS, PRESETS } from './videos/constants.jsx';
@@ -21,13 +22,16 @@ import { useVideoSources } from './videos/useVideoSources.js';
  * 视频处理：对齐图片处理设计语言——顶栏工具 + 大预览 + 右侧浮空坞 + 底栏。
  * 时长截取 = 缩略图时间轴拖选；画面裁剪 = 预览上框选（同图片变换）。
  */
-export default function VideosPage() {
+export default function VideosPage({ initialTool = null }) {
   const { message, modal } = AntApp.useApp();
   const videoRef = useRef(null);
   const layerRef = useRef(null);
   const filmstripRef = useRef(null);
 
-  const [tool, setTool] = useState('compress');
+  // 支持 #/videos?tool=audio 这类深链（工具箱「音频处理」卡片直达音频转换）
+  const [tool, setTool] = useState(
+    TOOLS.some((t) => t.key === initialTool) ? initialTool : 'compress',
+  );
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [jobId, setJobId] = useState('');
@@ -112,11 +116,17 @@ export default function VideosPage() {
   const [gifWidth, setGifWidth] = useState(480);
   const [previewKey, setPreviewKey] = useState(0);
   const coverInputRef = useRef(null);
+  const previewRetryRef = useRef('');   // 已做过 403 兜底重载的源路径
 
   const active = srcs[activeIdx] || '';
   const videoUrl = active
     ? `/api/videos/file?path=${encodeURIComponent(active)}`
     : '';
+
+  /* 预览按绝对路径回显：当前源与封面图（对话框/粘贴/浏览器任一来源）
+     都登记进本会话媒体白名单，防 /api/videos/file 403。失败静默。 */
+  useEffect(() => { if (active) allowUserPath(active); }, [active]);
+  useEffect(() => { if (coverImage) allowUserPath(coverImage); }, [coverImage]);
 
   const pickFolder = async () => {
     if (hasPicker) {
@@ -265,6 +275,14 @@ export default function VideosPage() {
       }
     }
   };
+
+  /* 纯音频源（音频文件输入）：视频类工具的编码参数对它不成立，只放行音频转换 */
+  const activeIsAudio = !!(probe && !probe.video && probe.audio);
+  useEffect(() => {
+    if (activeIsAudio && !TOOLS.find((t) => t.key === tool)?.audioOk) {
+      setTool('audio');
+    }
+  }, [activeIsAudio, tool]);
 
   const buildOptions = () => buildVideoOptions({
     tool, crf, maxH, trimStart, trimEnd, crop, fmt, resizeW, resizeH,
@@ -722,6 +740,13 @@ export default function VideosPage() {
                       controls={tool !== 'crop'}
                       preload="metadata"
                       onLoadedMetadata={onVideoMeta}
+                      onError={() => {
+                        // 白名单登记（POST）与首帧请求赛跑时吃一次 403：
+                        // 重新登记并换 key 重载一次；每条路径只兜一次底
+                        if (!active || previewRetryRef.current === active) return;
+                        previewRetryRef.current = active;
+                        allowUserPath(active).then(() => setPreviewKey((k) => k + 1));
+                      }}
                       style={{
                         transform: previewTransform || 'none',
                         transformOrigin: 'center center',
@@ -893,7 +918,8 @@ export default function VideosPage() {
                 aria-selected={tool === tb.key}
                 className={`vid-tool-tab${tool === tb.key ? ' active' : ''}`}
                 onClick={() => setTool(tb.key)}
-                title={tb.label}
+                disabled={activeIsAudio && !tb.audioOk}
+                title={activeIsAudio && !tb.audioOk ? `${tb.label}：音频文件不支持，请用「音频转换」` : tb.label}
               >
                 {tb.icon}
                 <span>{tb.label}</span>
@@ -909,7 +935,8 @@ export default function VideosPage() {
                 aria-selected={tool === tb.key}
                 className={`vid-tool-tab${tool === tb.key ? ' active' : ''}`}
                 onClick={() => setTool(tb.key)}
-                title={tb.label}
+                disabled={activeIsAudio && !tb.audioOk}
+                title={activeIsAudio && !tb.audioOk ? `${tb.label}：音频文件不支持，请用「音频转换」` : tb.label}
               >
                 {tb.icon}
                 <span>{tb.label}</span>
@@ -925,7 +952,8 @@ export default function VideosPage() {
                 aria-selected={tool === tb.key}
                 className={`vid-tool-tab${tool === tb.key ? ' active' : ''}`}
                 onClick={() => setTool(tb.key)}
-                title={tb.label}
+                disabled={activeIsAudio && !tb.audioOk}
+                title={activeIsAudio && !tb.audioOk ? `${tb.label}：音频文件不支持，请用「音频转换」` : tb.label}
               >
                 {tb.icon}
                 <span>{tb.label}</span>

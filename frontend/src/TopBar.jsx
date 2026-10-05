@@ -2,8 +2,9 @@ import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Badge, Dropdown, Spin } from 'antd';
 import {
   ApiOutlined, BellOutlined, BookOutlined, BulbFilled, BulbOutlined,
-  CalendarOutlined, CheckSquareOutlined, EditOutlined, GlobalOutlined, GithubOutlined,
-  ProfileOutlined, SearchOutlined, SettingOutlined, SnippetsOutlined, ThunderboltOutlined,
+  CalendarOutlined, CameraOutlined, CheckSquareOutlined, EditOutlined, GlobalOutlined,
+  GithubOutlined, HistoryOutlined, ProfileOutlined, SearchOutlined, SettingOutlined,
+  SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
 import { fmtTime } from './util.js';
@@ -34,7 +35,8 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
       const d = await api('GET', `/api/search?q=${encodeURIComponent(v.trim())}`);
       // 后端少回任何一组都不该让面板渲染时 .length 崩掉，这里统一补齐
       setPanel({ entries: [], projects: [], monitors: [], ports: [], todos: [],
-                 clips: [], devlogs: [], notes: [], reports: [], files: [], ...d });
+                 clips: [], devlogs: [], notes: [], reports: [], files: [],
+                 snips: [], frames: [], ...d });
     } catch { /* ignore */ }
   }, []);
 
@@ -109,6 +111,8 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
     else if (kind === 'clip') go(query ? `#/clipboard?q=${encodeURIComponent(query)}` : '#/clipboard');
     else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
     else if (kind === 'monitor') go('#/sites');
+    else if (kind === 'snip') go('#/screenshot');
+    else if (kind === 'frame') go('#/memory');
     else if (kind === 'file') go(`#/upload?focus=${encodeURIComponent(item.id)}`);
     else if (kind === 'port') {
       const sp = new URLSearchParams();
@@ -126,7 +130,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
         <input
           value={q}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="搜索笔记、日报、待办、文件、剪贴板、Git 项目、网站、端口..."
+          placeholder="搜索笔记、日报、待办、文件、剪贴板、截图、画面、Git 项目、网站、端口..."
           aria-label="全局搜索"
         />
         {panel && (
@@ -135,7 +139,8 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
               && panel.monitors.length === 0 && (panel.ports || []).length === 0
               && (panel.todos || []).length === 0 && (panel.clips || []).length === 0
               && (panel.devlogs || []).length === 0 && (panel.reports || []).length === 0
-              && (panel.notes || []).length === 0 && (panel.files || []).length === 0) && (
+              && (panel.notes || []).length === 0 && (panel.files || []).length === 0
+              && (panel.snips || []).length === 0 && (panel.frames || []).length === 0) && (
               <div className="search-empty">没有找到「{q}」相关内容</div>
             )}
             {(panel.notes || []).length > 0 && <div className="search-sec">笔记</div>}
@@ -311,6 +316,43 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
                 </div>
               );
             })}
+            {(panel.snips || []).length > 0 && <div className="search-sec">截图库</div>}
+            {(panel.snips || []).map((s) => (
+              <div
+                key={`s${s.id}`}
+                className="search-item"
+                onClick={() => gotoItem('snip', s)}
+                title="打开截图库"
+              >
+                <img className="search-snip-thumb" src={`/api/snips/${s.id}.png`} alt="" />
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title"><Hi text={s.excerpt || s.name} q={q} /></span>
+                    <span className="s-sub">{fmtTime(s.ts)}</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+            {(panel.frames || []).length > 0 && <div className="search-sec">屏幕记忆</div>}
+            {(panel.frames || []).map((fr) => (
+              <div
+                key={`fr${fr.id}`}
+                className="search-item"
+                onClick={() => gotoItem('frame', fr)}
+                title="打开屏幕记忆"
+              >
+                <HistoryOutlined style={{ color: 'var(--cyan)', marginTop: 3 }} />
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title"><Hi text={fr.title || fr.app || ''} q={q} /></span>
+                    <span className="s-sub">{fr.app} · {fmtTime(fr.ts)}</span>
+                  </div>
+                  {fr.snippet && (
+                    <div className="search-item-content"><Hi text={fr.snippet} q={q} /></div>
+                  )}
+                </div>
+              </div>
+            ))}
             {(panel.ports || []).length > 0 && <div className="search-sec">本机端口</div>}
             {(panel.ports || []).map((p) => (
               <div

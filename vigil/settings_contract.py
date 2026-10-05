@@ -109,6 +109,16 @@ DEFAULTS: dict[str, Any] = {
         "activity_keep_days": 365,     # 活动区间保留 30-3650 天
         "excluded_apps": [],           # 排除进程名（子串匹配，不区分大小写）
     },
+    "snips": {
+        "enabled": True,               # 截图 OCR 后自动入库（可全文检索）
+        "keep_days": 180,              # 入库截图保留天数，0 = 永久
+    },
+    "audio": {
+        "output_dir": "",              # 音频处理输出目录（空 = 数据目录/audio）
+    },
+    "pdfs": {
+        "output_dir": "",              # PDF 工具保存位置（空 = 数据目录/pdfs）
+    },
 }
 
 # API 输出时抹掉明文、只回 has_* 标记的字段（按 domain.field 路径）
@@ -271,4 +281,25 @@ def memory_view(stored: dict | None) -> dict:
         "activity_interval_sec": _clamp_field(raw, "activity_interval_sec", 2, 120, 5),
         "activity_keep_days": _clamp_field(raw, "activity_keep_days", 30, 3650, 365),
         "excluded_apps": excluded,
+    }
+
+
+def audio_view(stored: dict | None) -> dict:
+    """audio 域（音频处理）输出形状：与 videos/images 的 output_dir 同款。"""
+    raw = stored or {}
+    return {"output_dir": str(raw.get("output_dir") or "")}
+
+
+def pdfs_view(stored: dict | None) -> dict:
+    """pdfs 域（PDF 工具）输出形状：与 videos/images/audio 的 output_dir 同款。"""
+    raw = stored or {}
+    return {"output_dir": str(raw.get("output_dir") or "")}
+
+
+def snips_view(stored: dict | None) -> dict:
+    """snips 域（截图库）输出形状：入库开关 + 保留期（0 = 永久）。"""
+    raw = stored or {}
+    return {
+        "enabled": bool(raw.get("enabled", True)),
+        "keep_days": _clamp_field(raw, "keep_days", 0, 3650, 180),
     }

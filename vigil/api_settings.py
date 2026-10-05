@@ -28,11 +28,14 @@ from .api_common import (
 from .checker import check, parse_headers, split_host_port
 from .settings_contract import (
     app_view,
+    audio_view,
     clipboard_view,
+    pdfs_view,
     images_view,
     llm_view,
     memory_view,
     record_view,
+    snips_view,
     todo_view,
     videos_view,
 )
@@ -81,6 +84,9 @@ class SettingsApiMixin:
             "videos": videos_view(self.storage.get_setting("videos", {})),
             "record": record_view(self.storage.get_setting("record", {})),
             "memory": memory_view(self.storage.get_setting("memory", {})),
+            "snips": snips_view(self.storage.get_setting("snips", {})),
+            "audio": audio_view(self.storage.get_setting("audio", {})),
+            "pdfs": pdfs_view(self.storage.get_setting("pdfs", {})),
         }
 
     def save_settings(self, match, query, body):
@@ -137,11 +143,22 @@ class SettingsApiMixin:
         self._save_app_settings(body.get("app"))
         self._save_sync_settings(body.get("sync"))
         self._save_memory_settings(body.get("memory"))
+        self._save_snips_settings(body.get("snips"))
         if isinstance(body.get("images"), dict):
             img_cfg = self.storage.get_setting("images", {}) or {}
             if "output_dir" in body["images"]:
                 img_cfg["output_dir"] = str(body["images"].get("output_dir") or "").strip()[:500]
             self.storage.set_setting("images", img_cfg)
+        if isinstance(body.get("pdfs"), dict):
+            p_cfg = self.storage.get_setting("pdfs", {}) or {}
+            if "output_dir" in body["pdfs"]:
+                p_cfg["output_dir"] = str(body["pdfs"].get("output_dir") or "").strip()[:500]
+            self.storage.set_setting("pdfs", p_cfg)
+        if isinstance(body.get("audio"), dict):
+            aud_cfg = self.storage.get_setting("audio", {}) or {}
+            if "output_dir" in body["audio"]:
+                aud_cfg["output_dir"] = str(body["audio"].get("output_dir") or "").strip()[:500]
+            self.storage.set_setting("audio", aud_cfg)
         if isinstance(body.get("videos"), dict):
             vid_cfg = self.storage.get_setting("videos", {}) or {}
             if "ffmpeg_path" in body["videos"]:
@@ -561,6 +578,16 @@ class SettingsApiMixin:
                                     if str(x).strip()]
         new = memory_view(new)
         self.storage.set_setting("memory", new)
+
+    def _save_snips_settings(self, s_in):
+        """截图库设置：入库开关 + 保留期，经 snips_view 钳制后整域落库。"""
+        if not isinstance(s_in, dict):
+            return
+        new = snips_view({
+            **snips_view(self.storage.get_setting("snips", {})),
+            **s_in,
+        })
+        self.storage.set_setting("snips", new)
 
     # ---------- 通知测试 / 登录 ----------
 

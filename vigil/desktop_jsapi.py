@@ -142,6 +142,47 @@ def _make_js_api_class(storage, api_holder=None):
                                                            filters["all"]))
             return paths[0] if paths else ""
 
+        def pick_pdf_files(self, start_dir=""):
+            """PDF 工具页多选 PDF（按列表顺序参与合并等操作）。"""
+            start = str(start_dir or "").strip()
+            if start and os.path.isfile(start):
+                start = os.path.dirname(start)
+            elif start and not os.path.isdir(start):
+                start = ""
+            return self._pick_paths(
+                what="PDF", start_dir=start, multiple=True,
+                file_types=("PDF (*.pdf)",))
+
+        def pick_image_files(self, start_dir=""):
+            """图片转 PDF 等场景的多选图片对话框（过滤器与 image_tools 同源）。"""
+            start = str(start_dir or "").strip()
+            if start and os.path.isfile(start):
+                start = os.path.dirname(start)
+            elif start and not os.path.isdir(start):
+                start = ""
+            return self._pick_paths(
+                what="图片", start_dir=start, multiple=True,
+                file_types=("图片 (*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.webp)",
+                            "所有文件 (*.*)",))
+
+        def pick_video_files(self, start_dir=""):
+            """视频/音频处理页多选媒体文件，过滤器与 video_tools 白名单同源
+            （视频 + 音频 + 封面图），避免各自手写漂移。"""
+            from . import video_tools
+            start = str(start_dir or "").strip()
+            if start and os.path.isfile(start):
+                start = os.path.dirname(start)
+            elif start and not os.path.isdir(start):
+                start = ""
+            exts = "".join(
+                f";*{e}" for e in (*video_tools.VIDEO_EXTS,
+                                   *video_tools.AUDIO_EXTS,
+                                   *video_tools.IMAGE_EXTS))
+            return self._pick_paths(
+                what="视频/音频", start_dir=start, multiple=True,
+                file_types=(f"视频/音频/图片 ({exts})",
+                            "所有文件 (*.*)",))
+
         def pick_ffmpeg_file(self, start_dir=""):
             """选择本地 ffmpeg 可执行文件。start_dir 传当前 ffmpeg 的完整路径时，
             对话框直接落在它所在目录（Windows 默认落在上次访问的文件夹）。"""

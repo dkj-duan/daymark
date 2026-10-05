@@ -60,6 +60,25 @@ class FileStreamsMixin:
         self.end_headers()
         self.wfile.write(data)
 
+    def _snip_image(self, sid: int):
+        """截图库 PNG。入库后文件不可变，允许长缓存（同 memory 帧）。"""
+        from . import snip_tools
+        row = self.app.storage.get_snip(sid)
+        full = snip_tools.file_abspath(self.app.storage, row.get("file")) if row else None
+        if not full:
+            return self._send_html(404, "not found")
+        try:
+            with open(full, "rb") as f:
+                data = f.read()
+        except OSError:
+            return self._send_html(404, "not found")
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        self.wfile.write(data)
+
     # ---------- 笔记附件（流式上传 / Range 下载） ----------
 
     def _video_import(self, query: dict):

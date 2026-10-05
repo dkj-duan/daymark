@@ -198,6 +198,10 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         m = re.match(r"^/api/memory/frame/(\d+)\.jpg$", path)
         if m and method == "GET":
             return self._memory_frame(int(m.group(1)))
+        # 截图库 PNG（内容不可变，允许缓存）
+        m = re.match(r"^/api/snips/(\d+)\.png$", path)
+        if m and method == "GET":
+            return self._snip_image(int(m.group(1)))
         if path == "/api/profile/avatar.png" and method == "GET":
             return self._profile_avatar()
         m = re.match(r"^/api/notes/file/([0-9a-f]{64})$", path)

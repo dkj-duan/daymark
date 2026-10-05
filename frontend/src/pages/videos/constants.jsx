@@ -6,7 +6,7 @@ import {
 } from '@ant-design/icons';
 
 export const MAX_SRCS = 20;
-export const ACCEPT = '.mp4,.mov,.webm,.mkv,.avi,.m4v,video/*';
+export const ACCEPT = '.mp4,.mov,.webm,.mkv,.avi,.m4v,.mp3,.m4a,.aac,.wav,.flac,.opus,.ogg,.wma,video/*,audio/*';
 export const FRAME_COUNT = 12;
 
 export const TOOLS = [
@@ -19,7 +19,7 @@ export const TOOLS = [
   { key: 'cover', label: '视频封面', icon: <FileImageOutlined /> },
   { key: 'gif', label: '转为动图', icon: <GiftOutlined /> },
   { key: 'merge', label: '视频合并', icon: <VideoCameraOutlined /> },
-  { key: 'audio', label: '音频提取', icon: <AudioOutlined /> },
+  { key: 'audio', label: '音频提取', icon: <AudioOutlined />, audioOk: true },
   { key: 'frames', label: '帧提取', icon: <CameraOutlined /> },
 ];
 

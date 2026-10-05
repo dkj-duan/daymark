@@ -17,6 +17,7 @@ import logging
 import os
 import sys
 import threading
+import time
 
 from .desktop_feature_windows import MainPanelPopup, PalettePopup, WebviewFeaturePopup
 from .ocr_tools import SnipTool

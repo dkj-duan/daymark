@@ -2,7 +2,7 @@ import React from 'react';
 import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
-  PartitionOutlined,
+  PartitionOutlined, FilePdfOutlined, QrcodeOutlined, AudioOutlined,
 } from '@ant-design/icons';
 import '../styles/toolbox.css';
 
@@ -22,11 +22,18 @@ const TOOLS = [
     desc: '压缩、时长/画面裁剪、转格式、封面、GIF、音频提取、抽帧（需 FFmpeg）',
   },
   {
+    hash: '#/audio',
+    icon: <AudioOutlined />,
+    tone: 'indigo',
+    title: '音频处理',
+    desc: '人声伴奏分离、降噪、分段裁剪、合并、渐变音量、均衡器、转码导出（需 FFmpeg）',
+  },
+  {
     hash: '#/compare',
     icon: <DiffOutlined />,
     tone: 'green',
     title: '内容对比',
-    desc: '文本与 docx / xlsx / pptx / pdf 逐行对比，图片差异三视图',
+    desc: '文本与 docx / xlsx / pptx / pdf 逐行对比，图片差异三视图，目录树对比找差异文件',
   },
   {
     hash: '#/ports',
@@ -64,6 +71,20 @@ const TOOLS = [
     desc: '矢量 PDF 图纸还原为可编辑 DXF：圆弧拟合微米级精度、文字可编辑、图层线型保留',
   },
   {
+    hash: '#/pdftools',
+    icon: <FilePdfOutlined />,
+    tone: 'red',
+    title: 'PDF 工具集',
+    desc: '合并、拆分、压缩、转图片、提取文字、加密解密，全程本地处理',
+  },
+  {
+    hash: '#/qr',
+    icon: <QrcodeOutlined />,
+    tone: 'teal',
+    title: '二维码',
+    desc: '链接 / 文本生成二维码图片；图片、拖放或截图粘贴识别二维码内容',
+  },
+  {
     hash: '#/upload',
     icon: <CloudUploadOutlined />,
     tone: 'cyan',
@@ -97,7 +118,7 @@ export default function ToolboxPage({ go }) {
               e.currentTarget.style.setProperty('--rx', '0deg');
               e.currentTarget.style.setProperty('--ry', '0deg');
             }}
-            onClick={() => go(`${t.hash}?from=toolbox`)}>
+            onClick={() => go(`${t.hash}${t.hash.includes('?') ? '&' : '?'}from=toolbox`)}>
             <span className={`tb-icon ${t.tone}`}>{t.icon}</span>
             <span className="tb-title">{t.title}</span>
             <span className="tb-desc">{t.desc}</span>

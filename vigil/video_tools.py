@@ -17,6 +17,8 @@ from datetime import date
 
 MAX_SRCS = 20
 VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".ts")
+# 音频文件可作为输入（仅音频转码工具）：同一条 -vn + 编码器链对纯音频源成立
+AUDIO_EXTS = (".mp3", ".m4a", ".aac", ".wav", ".flac", ".opus", ".ogg", ".wma")
 # 封面图 / 拖放导入也可带图片
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
 IMPORT_EXTS = VIDEO_EXTS + IMAGE_EXTS
@@ -292,36 +294,39 @@ def run_install(method: str = "auto", data_dir: str = "") -> dict:
     }
 
 
-def validate_srcs(srcs) -> list[str]:
+def validate_srcs(srcs, allow_audio: bool = False) -> list[str]:
+    """校验输入路径。allow_audio 时同时接受音频扩展名（音频转码工具）。"""
     if not isinstance(srcs, list) or not srcs:
         raise VideoToolsError(400, "请至少选择一个视频文件")
     if len(srcs) > MAX_SRCS:
         raise VideoToolsError(400, f"单次最多 {MAX_SRCS} 个视频")
+    allowed = VIDEO_EXTS + AUDIO_EXTS if allow_audio else VIDEO_EXTS
+    kind = "视频/音频" if allow_audio else "视频"
     out = []
     for s in srcs:
         p = str(s or "").strip().strip('"')
         if not p:
-            raise VideoToolsError(400, "视频路径不能为空")
+            raise VideoToolsError(400, f"{kind}路径不能为空")
         p = os.path.abspath(os.path.expanduser(p))
         if not os.path.isfile(p):
             raise VideoToolsError(400, f"文件不存在：{p}")
         ext = os.path.splitext(p)[1].lower()
-        if ext not in VIDEO_EXTS:
-            raise VideoToolsError(400, f"不支持的视频格式：{ext or '（无扩展名）'}")
+        if ext not in allowed:
+            raise VideoToolsError(400, f"不支持的{kind}格式：{ext or '（无扩展名）'}")
         out.append(p)
     return out
 
 
 def safe_import_name(name: str) -> str:
     """拖放导入的落盘文件名：basename + 白名单扩展名，防路径穿越。
-    允许视频与封面用图片扩展名。"""
+    允许视频、音频与封面用图片扩展名。"""
     raw = str(name or "").strip().replace("\\", "/")
     base = os.path.basename(raw)
     base = re.sub(r'[<>:"|?*\x00-\x1f]', "_", base).strip(" .")
     if not base:
         raise VideoToolsError(400, "缺少文件名")
     ext = os.path.splitext(base)[1].lower()
-    if ext not in IMPORT_EXTS:
+    if ext not in IMPORT_EXTS and ext not in AUDIO_EXTS:
         raise VideoToolsError(400, f"不支持的格式：{ext or '（无扩展名）'}")
     stem = os.path.splitext(base)[0][:120] or "import"
     return f"{stem}{ext}"

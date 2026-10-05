@@ -52,6 +52,25 @@ class ValidateSrcsTest(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_audio_input_gated_by_allow_audio(self):
+        """音频文件默认拒绝；allow_audio=True 放行（音频转码工具专用）。"""
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            f.write(b"\x00")
+            path = f.name
+        try:
+            with self.assertRaises(vt.VideoToolsError):
+                vt.validate_srcs([path])
+            out = vt.validate_srcs([path], allow_audio=True)
+            self.assertEqual(os.path.splitext(out[0])[1].lower(), ".wav")
+        finally:
+            os.unlink(path)
+
+    def test_safe_import_name_accepts_audio(self):
+        self.assertEqual(vt.safe_import_name("录音.mp3"), "录音.mp3")
+        self.assertEqual(vt.safe_import_name("a.FLAC"), "a.flac")  # 扩展名归一小写
+        with self.assertRaises(vt.VideoToolsError):
+            vt.safe_import_name("doc.pdf")
+
 
 class BuildArgsTest(unittest.TestCase):
     def test_args_are_list_not_shell_string(self):
@@ -241,6 +260,22 @@ class BuildArgsTest(unittest.TestCase):
             os.unlink(src)
         self.assertIn("-vn", argv)
         self.assertIn("pcm_s16le", argv)
+
+    def test_audio_tool_accepts_audio_source(self):
+        """音频→音频转码：wav 源走同一参数链（压缩场景 wav→mp3）。"""
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv = vt.build_args(
+                "audio", {"format": "mp3", "bitrate": "128k"}, [src],
+                os.path.join(tempfile.gettempdir(), "a.mp3"), "ffmpeg",
+            )
+        finally:
+            os.unlink(src)
+        self.assertIn("-vn", argv)
+        self.assertIn("libmp3lame", argv)
+        self.assertIn("128k", argv)
 
     def test_frames_fps_filter(self):
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:

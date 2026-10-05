@@ -378,7 +378,7 @@ class Scheduler:
             log.exception("同步检查失败")
 
     def _memory_cleanup(self):
-        """屏幕记忆保留期清理：过期图片、过期帧行、孤儿 JPEG、活动区间。"""
+        """保留期清理：屏幕记忆（过期图片/帧行/孤儿 JPEG/活动区间）+ 截图库。"""
         try:
             from . import memory_tools
             out = memory_tools.cleanup(self.storage)
@@ -386,6 +386,15 @@ class Scheduler:
                 log.info("屏幕记忆清理：%s", out)
         except Exception:
             log.exception("屏幕记忆清理失败")
+        try:
+            from .settings_contract import snips_view
+            from . import snip_tools
+            cfg = snips_view(self.storage.get_setting("snips", {}))
+            out = snip_tools.cleanup(self.storage, cfg["keep_days"])
+            if any(out.values()):
+                log.info("截图库清理：%s", out)
+        except Exception:
+            log.exception("截图库清理失败")
 
     def _weekly_backup(self):
         """每周一次全库备份到 <data_dir>/backups/，保留最近 4 份。

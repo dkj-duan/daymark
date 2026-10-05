@@ -589,3 +589,171 @@ def diff_images(left_path: str, right_path: str, base_dir: str) -> dict:
         "changed_ratio": changed_ratio,
         "diff_url": diff_url,
     }
+
+
+
+
+# ---------- 目录对比：先文件树对齐（快路径），差异文件再进既有 diff 通道 ----------
+
+MAX_DIR_FILES = 50_000        # 单侧文件数上限（防误选整盘把请求拖死）
+MAX_DIR_HASH_FILES = 5_000    # 大文件内容哈希的文件对上限
+MAX_DIR_HASH_BYTES = 2 * 1024 ** 3   # 哈希总字节数上限（2GB 量级 IO），超出拒绝
+DIR_ENTRY_LIMIT = 2_000       # 每组返回的明细条数上限，超出截断但总数精确
+_HASH_CHUNK = 1024 * 1024
+SMALL_HASH_MAX = 64 * 1024    # 小文件一律内容校验：同 tick 写入的不同文件可能
+                              # 共享 mtime，mtime 快路径只对大文件可靠
+
+
+def _scan_dir(root: str) -> dict:
+    """相对路径 casefold 键 → (rel, size, mtime_ns)。os.scandir 手写栈递归：
+    不跟符号链接/联接点（防环），rel 统一 '/' 分隔。"""
+    files: dict = {}
+    base = os.path.abspath(root)
+    stack = [""]
+    while stack:
+        rel = stack.pop()
+        cur = os.path.join(base, rel) if rel else base
+        try:
+            it = os.scandir(cur)
+        except OSError as e:
+            if not rel:   # 根目录读不动在调用方已报 400，这里兜底
+                raise CompareError(400, f"无法读取目录：{e}") from e
+            continue      # 子目录无权限：跳过，不算整体失败
+        with it:
+            for entry in it:
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(f"{rel}/{entry.name}" if rel else entry.name)
+                    elif entry.is_file(follow_symlinks=False):
+                        st = entry.stat(follow_symlinks=False)
+                        r = f"{rel}/{entry.name}" if rel else entry.name
+                        files[r.casefold()] = (r, st.st_size, st.st_mtime_ns)
+                except OSError:
+                    continue  # 竞态删除/权限：跳过单个条目
+                if len(files) > MAX_DIR_FILES:
+                    raise CompareError(
+                        400, f"单侧文件数超过 {MAX_DIR_FILES}，请选择更具体的子目录")
+    return files
+
+
+def _file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            block = f.read(_HASH_CHUNK)
+            if not block:
+                break
+            h.update(block)
+    return h.hexdigest()
+
+
+def diff_dirs(left_dir: str, right_dir: str) -> dict:
+    """两目录对比：size+mtime 相同直接判等（不读文件）；仅 size 相同而
+    mtime 不同的文件对才哈希原文，哈希预算（对数/字节数）有硬上限，
+    超出部分记入 unknown 供前端提示"待确认"。三组明细各最多
+    DIR_ENTRY_LIMIT 条，总数始终精确——几万文件的树也不会撑爆 JSON。
+    changed 文件的逐个内容对比由前端复用 compare_text 通道完成。"""
+    left_dir = os.path.abspath(os.path.expanduser(str(left_dir or "").strip().strip('"')))
+    right_dir = os.path.abspath(os.path.expanduser(str(right_dir or "").strip().strip('"')))
+    if not os.path.isdir(left_dir):
+        raise CompareError(400, f"目录不存在：{left_dir}")
+    if not os.path.isdir(right_dir):
+        raise CompareError(400, f"目录不存在：{right_dir}")
+    if os.path.normcase(left_dir) == os.path.normcase(right_dir):
+        raise CompareError(400, "两个目录是同一个路径，无需对比")
+
+    import time
+    t0 = time.perf_counter()
+    left = _scan_dir(left_dir)
+    right = _scan_dir(right_dir)
+
+    changed: list[dict] = []
+    left_only: list[dict] = []
+    right_only: list[dict] = []
+    same_count = 0
+    changed_total = 0
+    left_only_total = 0
+    right_only_total = 0
+    unknown_count = 0        # 超出哈希预算、无法定同异的文件对
+    to_hash: list[tuple[str, int, int]] = []   # (lrel, lsize, rrel)
+
+    for key, (lrel, lsize, lmtime) in left.items():
+        r = right.get(key)
+        if r is None:
+            left_only_total += 1
+            if len(left_only) < DIR_ENTRY_LIMIT:
+                left_only.append({"rel": lrel, "size": lsize})
+            continue
+        rrel, rsize, rmtime = r
+        if lsize != rsize:
+            changed_total += 1
+            if len(changed) < DIR_ENTRY_LIMIT:
+                changed.append({"rel": lrel, "how": "size",
+                                "size_l": lsize, "size_r": rsize})
+        elif lsize > SMALL_HASH_MAX and lmtime == rmtime:
+            same_count += 1       # 大文件 mtime 未动：不读内容直接判等
+        else:
+            to_hash.append((lrel, lsize, rrel))
+    for key, (rrel, rsize, _rmtime) in right.items():
+        if key not in left:
+            right_only_total += 1
+            if len(right_only) < DIR_ENTRY_LIMIT:
+                right_only.append({"rel": rrel, "size": rsize})
+
+    hashed = 0
+    hash_bytes = 0
+    big_hashed = 0
+    for lrel, lsize, rrel in to_hash:
+        small = lsize <= SMALL_HASH_MAX
+        # 小文件哈希极廉价，只受总字节约束；大文件另受"对数"预算约束
+        if hash_bytes > MAX_DIR_HASH_BYTES                 or (not small and big_hashed >= MAX_DIR_HASH_FILES):
+            unknown_count += 1
+            continue
+        try:
+            if _file_sha256(os.path.join(left_dir, lrel)) \
+                    == _file_sha256(os.path.join(right_dir, rrel)):
+                same_count += 1
+            else:
+                changed_total += 1
+                if len(changed) < DIR_ENTRY_LIMIT:
+                    changed.append({"rel": lrel, "how": "content",
+                                    "size_l": lsize, "size_r": rsize})
+        except OSError:
+            # 一侧读不动（权限/竞态删除）：按"内容不同"报，不让整次对比失败
+            changed_total += 1
+            if len(changed) < DIR_ENTRY_LIMIT:
+                changed.append({"rel": lrel, "how": "content",
+                                "size_l": lsize, "size_r": rsize})
+        hashed += 1
+        if not small:
+            big_hashed += 1
+        hash_bytes += lsize * 2
+
+    key = lambda r: r["rel"].casefold()  # noqa: E731
+    stats = {
+        "left_files": len(left),
+        "right_files": len(right),
+        "same": same_count,
+        "changed_total": changed_total,
+        "left_only_total": left_only_total,
+        "right_only_total": right_only_total,
+        "hash_compared": hashed,
+        "hash_unknown": unknown_count,
+        "ms": int((time.perf_counter() - t0) * 1000),
+    }
+    return {
+        "type": "dir",
+        "left": left_dir,
+        "right": right_dir,
+        "stats": stats,
+        "changed": sorted(changed, key=key),
+        "left_only": sorted(left_only, key=key),
+        "right_only": sorted(right_only, key=key),
+        "truncated": {
+            "changed": changed_total > len(changed),
+            "left_only": left_only_total > len(left_only),
+            "right_only": right_only_total > len(right_only),
+        },
+    }

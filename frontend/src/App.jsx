@@ -35,6 +35,9 @@ const ScreenshotPage = lazy(() => import('./pages/ScreenshotPage.jsx'));
 const RecordPage = lazy(() => import('./pages/RecordPage.jsx'));
 const MemoryPage = lazy(() => import('./pages/MemoryPage.jsx'));
 const Pdf2CadPage = lazy(() => import('./pages/Pdf2CadPage.jsx'));
+const PdfToolsPage = lazy(() => import('./pages/PdfToolsPage.jsx'));
+const QrPage = lazy(() => import('./pages/QrPage.jsx'));
+const AudioPage = lazy(() => import('./pages/AudioPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
   const [authed, setAuthed] = useState(false);
@@ -168,7 +171,8 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
-    || page === 'record' || page === 'memory' || page === 'pdf2cad';
+    || page === 'record' || page === 'memory' || page === 'pdf2cad'
+    || page === 'pdftools' || page === 'qr' || page === 'audio';
 
   return (
     <div className="app-shell">
@@ -212,7 +216,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             )}
             {page === 'clipboard' && <ClipboardPage initialQ={route.q} />}
             {page === 'images' && <ImagesPage />}
-            {page === 'videos' && <VideosPage />}
+            {page === 'videos' && <VideosPage initialTool={route.tool} />}
             {page === 'compare' && <ComparePage />}
             {page === 'toolbox' && <ToolboxPage go={go} />}
             {page === 'upload' && <UploadPage go={go} focus={route.focus} />}
@@ -220,6 +224,9 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'record' && <RecordPage />}
             {page === 'memory' && <MemoryPage />}
             {page === 'pdf2cad' && <Pdf2CadPage />}
+            {page === 'pdftools' && <PdfToolsPage />}
+            {page === 'qr' && <QrPage />}
+            {page === 'audio' && <AudioPage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

@@ -1,13 +1,43 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { Button, Input, Slider, Space } from 'antd';
 import { FolderOpenOutlined } from '@ant-design/icons';
 import { CROP_RATIOS } from './constants.jsx';
 import { fmtTime } from './utils.js';
+import { allowUserPath } from '../../util.js';
 
 /**
  * 各工具的参数面板（原 VideosPage.renderParams 的 11 个 case）。
  * 状态由页面持有，这里只负责展示与回调——保持交互行为不变。
  */
+
+/** 封面预览：白名单登记（POST）与首帧请求赛跑时可能吃一次 403，
+    登记后换 key 重载一次；每条路径只兜一次底，彻底失败就藏掉。 */
+function CoverPreview({ path }) {
+  const [attempt, setAttempt] = useState(0);
+  const retried = useRef('');
+  const img = (
+    <img
+      key={attempt}
+      src={`/api/videos/file?path=${encodeURIComponent(path)}`}
+      alt="封面预览"
+      style={{
+        width: '100%',
+        maxHeight: 160,
+        objectFit: 'contain',
+        borderRadius: 8,
+        background: '#000',
+        border: '1px solid var(--border)',
+      }}
+      onError={(e) => {
+        if (retried.current === path) { e.currentTarget.style.display = 'none'; return; }
+        retried.current = path;
+        allowUserPath(path).then(() => setAttempt((k) => k + 1));
+      }}
+    />
+  );
+  return img;
+}
+
 export default function ParamPanels({
   tool,
   // compress
@@ -303,19 +333,7 @@ export default function ParamPanels({
           {coverImage.trim() && (
             <div className="vid-tools-field">
               <div className="vid-tools-field-label"><span>预览</span></div>
-              <img
-                src={`/api/videos/file?path=${encodeURIComponent(coverImage.trim())}`}
-                alt="封面预览"
-                style={{
-                  width: '100%',
-                  maxHeight: 160,
-                  objectFit: 'contain',
-                  borderRadius: 8,
-                  background: '#000',
-                  border: '1px solid var(--border)',
-                }}
-                onError={(e) => { e.currentTarget.style.display = 'none'; }}
-              />
+              <CoverPreview path={coverImage.trim()} />
             </div>
           )}
           <input

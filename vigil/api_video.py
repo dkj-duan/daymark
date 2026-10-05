@@ -171,7 +171,8 @@ class VideoApiMixin:
         body = body or {}
         src = str(body.get("src") or "").strip()
         try:
-            paths = video_tools.validate_srcs([src])
+            # probe 是通用元信息入口：音频文件（音频转码的前置）同样放行
+            paths = video_tools.validate_srcs([src], allow_audio=True)
         except video_tools.VideoToolsError as e:
             raise ApiError(e.status, e.message) from e
         meta = video_tools.ffprobe_meta(paths[0])
@@ -181,11 +182,12 @@ class VideoApiMixin:
             meta["size"] = 0
         return 200, {"src": paths[0], **meta}
 
-    def _resolve_out_dir(self, body) -> str:
-        """每次处理在目标目录下新建子文件夹，避免覆盖历史结果（对齐图片 daymark-images-日期）。"""
+    def _resolve_out_dir(self, body, kind: str = "videos") -> str:
+        """每次处理在目标目录下新建子文件夹，避免覆盖历史结果（对齐图片 daymark-images-日期）。
+        kind 是产出域标识（videos / audio），只影响子目录命名与默认落点。"""
         target_dir = str((body or {}).get("target_dir") or "").strip().strip('"')
         if not target_dir:
-            target_dir = os.path.join(self.images_data_base_dir(), "videos")
+            target_dir = os.path.join(self.images_data_base_dir(), kind)
         if not os.path.isdir(target_dir):
             try:
                 os.makedirs(target_dir, exist_ok=True)
@@ -194,10 +196,10 @@ class VideoApiMixin:
         from datetime import datetime
         # 同一秒多次处理时加序号，保证目录唯一
         stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
-        out = os.path.join(target_dir, f"daymark-videos-{stamp}")
+        out = os.path.join(target_dir, f"daymark-{kind}-{stamp}")
         n = 1
         while os.path.isdir(out):
-            out = os.path.join(target_dir, f"daymark-videos-{stamp}-{n}")
+            out = os.path.join(target_dir, f"daymark-{kind}-{stamp}-{n}")
             n += 1
         try:
             os.makedirs(out, exist_ok=True)
@@ -218,7 +220,9 @@ class VideoApiMixin:
         if delivery not in ("folder",):
             raise ApiError(400, "视频仅支持另存到文件夹（delivery=folder）")
         try:
-            paths = video_tools.validate_srcs(srcs or [])
+            # 工具先行解析：音频文件只允许进音频转码工具（其余工具的视频参数对纯音频源不成立）
+            allow_audio = tool == "audio"
+            paths = video_tools.validate_srcs(srcs or [], allow_audio=allow_audio)
             video_tools.require_ffmpeg()
             if tool not in video_tools.MVP_TOOLS:
                 raise video_tools.VideoToolsError(400, f"暂不支持的工具：{tool}")

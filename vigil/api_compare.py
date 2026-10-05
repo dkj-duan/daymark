@@ -90,6 +90,17 @@ class CompareApiMixin:
         except compare.CompareError as e:
             raise ApiError(e.status, e.message) from e
 
+    def compare_dirs(self, match, query, body):
+        """目录树对比：文件清单对齐 + size/mtime 快路径 + 按需内容哈希。
+        明细条数有上限，总数精确；changed 文件的逐个 diff 由前端
+        复用 /api/compare/text（双侧传绝对路径）完成。"""
+        body = body or {}
+        try:
+            return 200, compare.diff_dirs(
+                str(body.get("left") or ""), str(body.get("right") or ""))
+        except compare.CompareError as e:
+            raise ApiError(e.status, e.message) from e
+
     def compare_image(self, match, query, body):
         """图片像素对比：两个源都是本地路径。"""
         body = body or {}
