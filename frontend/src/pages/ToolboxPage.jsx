@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
@@ -100,26 +100,9 @@ const TOOLS = [
   },
 ];
 
-// 滚动记忆：进工具页再返回时回到离开的位置（模块级变量跨重挂载存活）
-let savedToolboxScroll = 0;
-
 export default function ToolboxPage({ go }) {
-  const rootRef = useRef(null);
-
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return undefined;
-    el.scrollTop = savedToolboxScroll;   // 返回时恢复
-    const onScroll = () => { savedToolboxScroll = el.scrollTop; };
-    el.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      el.removeEventListener('scroll', onScroll);
-      savedToolboxScroll = el.scrollTop;   // 卸载时兜底保存
-    };
-  }, []);
-
   return (
-    <div className="page-toolbox" ref={rootRef}>
+    <div className="page-toolbox">
       <div className="tb-head">
         <h3>工具箱</h3>
         <span className="tb-sub">低频工具集中收纳 · 点击卡片进入</span>
