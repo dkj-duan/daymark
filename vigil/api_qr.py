@@ -1,10 +1,17 @@
-"""二维码工具 API：状态 / 生成 / 识别 / 一键安装。
+"""二维码工具 API：状态 / 生成 / 识别 / 保存 / 一键安装。
 
 方法定义在 Mixin 上，由 vigil.api.Api 继承；业务在 qr_tools.py。
 """
 from __future__ import annotations
 
+import base64
+import os
+import re
+from datetime import date
+
 from .api_common import ApiError
+
+MAX_SAVE_ITEM_MB = 20          # 单个保存产物上限（base64 解码后）
 
 
 class QrApiMixin:
@@ -85,3 +92,48 @@ class QrApiMixin:
             return 200, {"ok": True, **qr_tools.decode(body.get("image"))}
         except qr_tools.QrError as e:
             raise ApiError(e.status, e.message) from e
+
+    def qr_save(self, match, query, body):
+        """保存生成的二维码到保存位置：处理与保存分离（与音频/PDF 页统一）。
+        items 为 base64 产物（data + name），落 target_dir/daymark-qr-日期/，
+        同名自动加序号。响应形状与 /api/audio/save、/api/pdfs/save 一致。"""
+        body = body or {}
+        items = body.get("items")
+        if not isinstance(items, list) or not items:
+            raise ApiError(400, "没有可保存的结果")
+        target_dir = str(body.get("target_dir") or "").strip().strip('"')
+        if not target_dir:
+            raise ApiError(400, "请先设置保存位置")
+        if not os.path.isdir(target_dir):
+            try:
+                os.makedirs(target_dir, exist_ok=True)
+            except OSError as e:
+                raise ApiError(500, f"无法创建输出目录：{e}") from e
+        dest_dir = os.path.join(target_dir, f"daymark-qr-{date.today().isoformat()}")
+        os.makedirs(dest_dir, exist_ok=True)
+
+        saved = []
+        for i, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise ApiError(400, "结果列表格式无效")
+            try:
+                raw = base64.b64decode(str(item.get("data") or ""))
+            except Exception as e:
+                raise ApiError(400, f"第 {i + 1} 项不是合法的 Base64 数据") from e
+            if not raw:
+                raise ApiError(400, f"第 {i + 1} 项内容为空")
+            if len(raw) > MAX_SAVE_ITEM_MB * 1024 * 1024:
+                raise ApiError(400, f"第 {i + 1} 项超过 {MAX_SAVE_ITEM_MB}MB 上限")
+            name = re.sub(r'[<>:"|?*\x00-\x1f]', "_",
+                          os.path.basename(str(item.get("name") or "二维码.png")))
+            stem, ext = os.path.splitext(name)
+            dest = os.path.join(dest_dir, name)
+            n = 2
+            while os.path.exists(dest):
+                dest = os.path.join(dest_dir, f"{stem}-{n}{ext}")
+                n += 1
+            with open(dest, "wb") as f:
+                f.write(raw)
+            saved.append({"name": os.path.basename(dest), "path": dest})
+        return 200, {"ok": True, "path": dest_dir, "saved": saved,
+                     "saved_bytes": sum(os.path.getsize(s["path"]) for s in saved)}

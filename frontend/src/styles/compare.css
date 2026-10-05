@@ -1,5 +1,7 @@
-/* ---------- 对比页 · 全屏两态工作台 ---------- */
-/* 页面固定高度：全局滚动条消灭，只有内部区域滚动 */
+/* ---------- 对比页 · 全屏两态工作台（质感版） ----------
+   页面固定高度：全局滚动条消灭，只有内部区域滚动。
+   视觉语言：白色卡片浮在浅灰画布上、发丝线分隔、分层阴影、
+   毛玻璃吸附表头、色调胶囊 chips —— 贴 macOS/iOS 应用手感。 */
 .app-content:has(.page-compare) { overflow: hidden; }
 .page-compare {
   height: 100%;
@@ -30,7 +32,7 @@
 }
 .cmp-subtitle {
   font-size: 12px;
-  opacity: 0.6;
+  color: var(--text3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -39,12 +41,13 @@
   .cmp-subtitle { display: none; }
 }
 
+/* 分段控件：灰槽 + 主色实底 + 投影（与音频/PDF 页同款） */
 .cmp-modes {
   display: flex;
   gap: 4px;
-  background: rgba(128, 128, 128, 0.1);
+  background: var(--surface-3, rgba(128, 128, 128, 0.12));
   border-radius: 10px;
-  padding: 4px;
+  padding: 3px;
 }
 .cmp-mode {
   border: none;
@@ -57,8 +60,9 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  opacity: 0.7;
-  transition: background 0.15s, color 0.15s;
+  opacity: 0.72;
+  letter-spacing: 0.01em;
+  transition: background 0.15s, color 0.15s, opacity 0.15s, box-shadow 0.15s;
 }
 .cmp-mode:hover { opacity: 1; }
 .cmp-mode.on {
@@ -85,29 +89,31 @@
 }
 
 .cmp-card {
-  border: 1px solid rgba(128, 128, 128, 0.22);
-  border-radius: 12px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  border-radius: var(--radius, 14px);
   overflow: hidden;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: rgba(128, 128, 128, 0.04);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-  transition: border-color 0.15s, box-shadow 0.15s;
+  background: var(--surface, #fff);
+  box-shadow: var(--shadow-1, 0 1px 2px rgba(16, 24, 40, 0.03));
+  transition: border-color 0.15s, box-shadow 0.18s;
+  animation: cmp-fade 0.2s var(--ease-out, ease-out) both;
 }
+.cmp-sources .cmp-card:last-child { animation-delay: 0.04s; }
+.cmp-card:hover { box-shadow: var(--shadow-2, 0 6px 20px rgba(16, 24, 40, 0.06)); }
 .cmp-card.drag {
   border-color: var(--ant-color-primary, #2563eb);
-  border-style: dashed;
-  border-width: 2px;
-  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 4px var(--primary-weak, #eef4ff),
+    var(--shadow-2, 0 6px 20px rgba(16, 24, 40, 0.06));
 }
 .cmp-card-head {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.14);
-  background: rgba(128, 128, 128, 0.05);
+  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
+  background: var(--soft, rgba(128, 128, 128, 0.04));
   flex: none;
 }
 /* A/B 徽章：显式 side class（不再依赖 :last-child 推断） */
@@ -119,15 +125,20 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 6px;
+  border-radius: 7px;
   color: #fff;
   background: var(--ant-color-primary, #2563eb);
   flex: none;
+  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.35);
 }
-.cmp-card.side-b .cmp-badge { background: #16a34a; }
+.cmp-card.side-b .cmp-badge {
+  background: var(--green, #16a34a);
+  box-shadow: 0 1px 3px rgba(22, 163, 74, 0.35);
+}
 .cmp-name {
   font-size: 12px;
-  opacity: 0.72;
+  color: var(--text2, inherit);
+  opacity: 0.85;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -146,13 +157,13 @@
   font-family: ui-monospace, Consolas, "Courier New", monospace !important;
 }
 
-/* 空态大号上传热区：显眼、可点、可拖 */
+/* 空态大号上传热区：显眼、可点、可拖；图标坐在色调圆角块里（iOS app-icon 手感） */
 .cmp-upload {
   flex: 1;
   min-height: 170px;
   margin: 12px;
-  border: 2px dashed rgba(37, 99, 235, 0.35);
-  border-radius: 10px;
+  border: 1.5px dashed var(--border, rgba(128, 128, 128, 0.35));
+  border-radius: 12px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -164,13 +175,19 @@
 }
 .cmp-upload:hover {
   border-color: var(--ant-color-primary, #2563eb);
-  background: rgba(37, 99, 235, 0.05);
+  background: color-mix(in srgb, var(--ant-color-primary, #2563eb) 4%, transparent);
 }
 .cmp-upload .icon {
-  font-size: 40px;
+  font-size: 26px;
   color: var(--ant-color-primary, #2563eb);
-  opacity: 0.8;
+  opacity: 1;
+  padding: 14px;
+  background: var(--primary-weak, #eef4ff);
+  border-radius: 16px;
+  margin-bottom: 4px;
+  transition: transform 0.18s var(--ease-out, ease-out);
 }
+.cmp-upload:hover .icon { transform: translateY(-2px) scale(1.04); }
 .cmp-upload .t1 { font-size: 14px; font-weight: 600; }
 .cmp-upload .t2 { font-size: 12px; opacity: 0.55; }
 
@@ -185,9 +202,11 @@
   padding: 20px;
 }
 .cmp-loaded .icon {
-  font-size: 36px;
+  font-size: 26px;
   color: var(--ant-color-primary, #2563eb);
-  opacity: 0.75;
+  padding: 14px;
+  background: var(--primary-weak, #eef4ff);
+  border-radius: 16px;
 }
 .cmp-loaded .fn { font-size: 14px; font-weight: 600; word-break: break-all; }
 .cmp-loaded .sub { font-size: 12px; opacity: 0.6; margin-top: 5px; }
@@ -202,7 +221,7 @@
   cursor: pointer;
   color: inherit;
 }
-.cmp-img-slot.has { cursor: default; background: rgba(128, 128, 128, 0.03); }
+.cmp-img-slot.has { cursor: default; background: var(--surface-2, rgba(128, 128, 128, 0.03)); }
 .cmp-img-slot img {
   max-width: 100%;
   max-height: 100%;
@@ -244,22 +263,22 @@
   width: 38px;
   height: 38px;
   border-radius: 50%;
-  border: 1px solid rgba(128, 128, 128, 0.3);
-  background: var(--ant-color-bg-container, #fff);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
+  background: var(--surface, #fff);
   color: inherit;
   font-size: 16px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.25s, box-shadow 0.2s, border-color 0.2s;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+  transition: transform 0.3s var(--ease-out, ease-out), box-shadow 0.2s, border-color 0.2s;
+  box-shadow: var(--shadow-1, 0 1px 4px rgba(0, 0, 0, 0.1));
 }
 .cmp-swap:hover {
   transform: rotate(180deg);
   border-color: var(--ant-color-primary, #2563eb);
   color: var(--ant-color-primary, #2563eb);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--shadow-2, 0 2px 8px rgba(0, 0, 0, 0.16));
 }
 
 /* ---------- 输入态主操作行 ---------- */
@@ -271,6 +290,12 @@
   padding: 2px 0;
   flex: none;
 }
+.cmp-actions .ant-btn-primary {
+  border-radius: 10px;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.28);
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+.cmp-actions .ant-btn-primary:hover { transform: translateY(-1px); }
 
 /* ---------- 结果态：容器与统一工具栏 ---------- */
 .cmp-result {
@@ -287,21 +312,25 @@
   flex: none;
   flex-wrap: wrap;
   padding: 8px 10px;
-  border: 1px solid rgba(128, 128, 128, 0.18);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
   border-radius: 12px;
-  background: rgba(128, 128, 128, 0.06);
+  background: var(--surface, #fff);
+  box-shadow: var(--shadow-1, 0 1px 2px rgba(16, 24, 40, 0.03));
 }
 /* docx/pdf 逐行模式的内嵌条：视觉降级，无返回/标题 */
 .cmp-toolbar.embedded {
   padding: 6px 8px;
   border-style: dashed;
   background: transparent;
+  box-shadow: none;
 }
 .cmp-back { flex: none; }
 .cmp-toolbar-title {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   white-space: nowrap;
+  margin-right: 2px;
 }
 .cmp-result-body {
   flex: 1;
@@ -310,24 +339,33 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  scrollbar-width: thin;
+  padding-right: 2px;
+}
+.cmp-result-body::-webkit-scrollbar { width: 8px; height: 8px; }
+.cmp-result-body::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.28);
+  border-radius: 4px;
 }
 .cmp-nav-num {
   font-size: 12px;
   min-width: 44px;
   text-align: center;
   opacity: 0.75;
+  font-variant-numeric: tabular-nums;
 }
 
-/* ---------- chips：统计组 + 可切换按钮组 ---------- */
+/* ---------- chips：统计组 + 可切换按钮组（iOS 色调胶囊） ---------- */
 .cmp-chip {
   font-size: 12px;
   padding: 3px 10px;
   border-radius: 999px;
-  background: rgba(128, 128, 128, 0.12);
+  background: var(--surface-3, rgba(128, 128, 128, 0.12));
   display: inline-flex;
   align-items: center;
   gap: 4px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .cmp-chip.btn {
   cursor: pointer;
@@ -337,11 +375,12 @@
   color: inherit;
   transition: background 0.15s, color 0.15s;
 }
-.cmp-chip.btn:hover { background: rgba(128, 128, 128, 0.2); }
+.cmp-chip.btn:hover { background: var(--hover, rgba(128, 128, 128, 0.2)); }
 .cmp-chip.btn.on {
   background: var(--ant-color-primary, #2563eb);
   color: #fff;
   font-weight: 600;
+  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.3);
 }
 .cmp-chip.btn.on:hover { background: var(--ant-color-primary, #2563eb); }
 .cmp-chip.add { background: var(--green-bg); color: var(--green); }
@@ -364,16 +403,16 @@
   font-size: 13px;
   padding: 10px 14px;
   border-radius: 10px;
-  background: rgba(37, 99, 235, 0.08);
-  border: 1px dashed rgba(37, 99, 235, 0.4);
+  background: var(--primary-weak, rgba(37, 99, 235, 0.08));
+  border: 1px dashed color-mix(in srgb, var(--ant-color-primary, #2563eb) 40%, transparent);
   flex: none;
 }
 
-/* ---------- 文本 diff 网格 ---------- */
+/* ---------- 文本 diff 网格：Kaleidoscope 式双栏 ---------- */
 .cmp-grid {
   display: grid;
   grid-template-columns: 46px 1fr 46px 1fr;
-  border: 1px solid rgba(128, 128, 128, 0.22);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
   border-radius: 12px;
   overflow: auto;
   flex: 1;
@@ -382,22 +421,46 @@
   font-size: 13px;
   line-height: 1.65;
   align-items: stretch;
-  background: var(--ant-color-bg-container, rgba(255, 255, 255, 0.6));
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  background: var(--surface, rgba(255, 255, 255, 0.6));
+  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
+  scrollbar-width: thin;
 }
+.cmp-grid::-webkit-scrollbar { width: 8px; height: 8px; }
+.cmp-grid::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.28);
+  border-radius: 4px;
+}
+.cmp-grid::-webkit-scrollbar-corner { background: transparent; }
 .cmp-head {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: rgba(128, 128, 128, 0.14);
-  backdrop-filter: blur(4px);
-  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: color-mix(in srgb, var(--surface, #fff) 82%, transparent);
+  backdrop-filter: blur(10px) saturate(1.2);
+  padding: 7px 10px;
   font-family: system-ui, sans-serif;
   font-size: 12px;
   font-weight: 600;
-  opacity: 0.85;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+  color: var(--text2);
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.22));
   white-space: nowrap;
+}
+/* A/B 侧标色点（蓝 A / 绿 B），毛玻璃吸附表头 */
+.cmp-head::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ant-color-primary, #2563eb);
+  box-shadow: 0 0 0 3px var(--primary-weak, #eef4ff);
+  flex: none;
+}
+.cmp-head.hb::before {
+  background: var(--green, #16a34a);
+  box-shadow: 0 0 0 3px var(--green-bg, #e9f9ef);
 }
 .cmp-head.ha { grid-column: 1 / 3; }
 .cmp-head.hb { grid-column: 3 / 5; }
@@ -405,9 +468,11 @@
   text-align: right;
   padding: 0 8px;
   user-select: none;
-  opacity: 0.45;
-  border-right: 1px solid rgba(128, 128, 128, 0.14);
+  color: var(--text3);
+  font-size: 11.5px;
+  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .cmp-tx {
   padding: 0 10px;
@@ -415,9 +480,9 @@
   word-break: break-all;
   min-width: 0;
 }
-.cmp-tx.delete, .cmp-ln.delete { background: rgba(220, 38, 38, 0.08); }
+.cmp-tx.delete, .cmp-ln.delete { background: rgba(229, 72, 77, 0.09); }
 .cmp-tx.insert, .cmp-ln.insert { background: rgba(22, 163, 74, 0.09); }
-.cmp-tx.replace, .cmp-ln.replace { background: rgba(217, 119, 6, 0.07); }
+.cmp-tx.replace, .cmp-ln.replace { background: rgba(217, 119, 6, 0.08); }
 .cmp-tx.void, .cmp-ln.void {
   background: repeating-linear-gradient(
     135deg,
@@ -434,27 +499,30 @@
   padding: 0 1px;
   color: inherit;
 }
-mark.cmp-del { background: rgba(220, 38, 38, 0.32); }
+mark.cmp-del { background: rgba(229, 72, 77, 0.32); }
 mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
 
 .cmp-fold {
   grid-column: 1 / -1;
   border: none;
-  background: rgba(128, 128, 128, 0.07);
-  color: inherit;
+  background: var(--surface-2, rgba(128, 128, 128, 0.07));
+  color: var(--text3, inherit);
   font: inherit;
   font-size: 12px;
   font-family: system-ui, sans-serif;
-  padding: 4px;
+  padding: 5px;
   cursor: pointer;
-  opacity: 0.75;
+  transition: background 0.15s, color 0.15s;
 }
-.cmp-fold:hover { opacity: 1; background: rgba(128, 128, 128, 0.12); }
+.cmp-fold:hover {
+  background: var(--primary-weak, rgba(128, 128, 128, 0.12));
+  color: var(--ant-color-primary, #2563eb);
+}
 .cmp-change {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
-  box-shadow: inset 3px 0 0 rgba(217, 119, 6, 0.45);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--orange, #d97706) 55%, transparent);
 }
 
 /* ---------- xlsx 网格对比 ---------- */
@@ -469,40 +537,43 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   position: sticky;
   top: 0;
   z-index: 2;
-  background: rgba(128, 128, 128, 0.14);
+  background: color-mix(in srgb, var(--surface, #fff) 84%, transparent);
+  backdrop-filter: blur(8px);
   text-align: center;
   padding: 4px 6px;
   font-weight: 600;
-  border-right: 1px solid rgba(128, 128, 128, 0.18);
-  border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+  color: var(--text2);
+  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.18));
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.22));
   font-family: system-ui, sans-serif;
   font-size: 12px;
 }
 .cmp-xhead.corner { z-index: 3; }
 .cmp-xgut, .cmp-xgut-head {
-  background: rgba(128, 128, 128, 0.1);
-  border-left: 1px solid rgba(128, 128, 128, 0.18);
-  border-right: 1px solid rgba(128, 128, 128, 0.18);
+  background: var(--surface-2, rgba(128, 128, 128, 0.1));
+  border-left: 1px solid var(--soft-border, rgba(128, 128, 128, 0.18));
+  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.18));
 }
 .cmp-xgut-head { position: sticky; top: 0; z-index: 2; }
 .cmp-xnum {
   text-align: center;
-  opacity: 0.5;
-  border-right: 1px solid rgba(128, 128, 128, 0.14);
-  background: rgba(128, 128, 128, 0.06);
+  color: var(--text3);
+  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
+  background: var(--soft, rgba(128, 128, 128, 0.06));
   font-family: system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 .cmp-xcell {
   padding: 3px 8px;
-  border-right: 1px solid rgba(128, 128, 128, 0.14);
-  border-bottom: 1px solid rgba(128, 128, 128, 0.1);
+  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
+  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.1));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.cmp-xcell.x-del { background: rgba(220, 38, 38, 0.14); }
-.cmp-xcell.x-add { background: rgba(34, 197, 94, 0.18); }
-.cmp-xcell.x-mod { background: rgba(250, 204, 21, 0.45); }
+.cmp-xcell.x-del { background: color-mix(in srgb, var(--red, #dc2626) 14%, transparent); }
+.cmp-xcell.x-add { background: color-mix(in srgb, var(--green, #16a34a) 15%, transparent); }
+.cmp-xcell.x-mod { background: color-mix(in srgb, var(--orange, #f59e0b) 22%, transparent); }
 .cmp-xcell.x-void {
   background: repeating-linear-gradient(
     135deg,
@@ -512,8 +583,8 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
     transparent 12px
   );
 }
-.cmp-xnum.del { background: rgba(220, 38, 38, 0.16); opacity: 1; }
-.cmp-xnum.add { background: rgba(34, 197, 94, 0.18); opacity: 1; }
+.cmp-xnum.del { background: color-mix(in srgb, var(--red, #dc2626) 16%, transparent); }
+.cmp-xnum.add { background: color-mix(in srgb, var(--green, #16a34a) 17%, transparent); }
 
 /* ---------- docx 原文预览 ---------- */
 .cmp-docx-panes {
@@ -525,11 +596,18 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
 }
 .cmp-docx-pane {
   overflow: auto;
-  border: 1px solid rgba(128, 128, 128, 0.22);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
   border-radius: 12px;
-  background: #fff;
-  padding: 8px;
+  background: var(--surface-2, #fff);
+  padding: 10px;
   min-height: 0;
+  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
+  scrollbar-width: thin;
+}
+.cmp-docx-pane::-webkit-scrollbar { width: 8px; }
+.cmp-docx-pane::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.28);
+  border-radius: 4px;
 }
 .cmp-docx-pane .docx-wrapper {
   background: transparent;
@@ -537,21 +615,21 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
 }
 .cmp-docx-pane p.cmp-docx-mod,
 .cmp-docx-pane table.cmp-docx-mod {
-  background: rgba(250, 204, 21, 0.28);
-  outline: 1px solid rgba(217, 119, 6, 0.5);
+  background: color-mix(in srgb, var(--orange, #f59e0b) 20%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--orange, #d97706) 50%, transparent);
 }
 .cmp-docx-pane p.cmp-docx-del,
 .cmp-docx-pane table.cmp-docx-del {
-  background: rgba(220, 38, 38, 0.16);
-  outline: 1px solid rgba(220, 38, 38, 0.45);
+  background: color-mix(in srgb, var(--red, #dc2626) 14%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--red, #dc2626) 45%, transparent);
 }
 .cmp-docx-pane p.cmp-docx-add,
 .cmp-docx-pane table.cmp-docx-add {
-  background: rgba(34, 197, 94, 0.18);
-  outline: 1px solid rgba(22, 163, 74, 0.5);
+  background: color-mix(in srgb, var(--green, #16a34a) 16%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--green, #16a34a) 50%, transparent);
 }
 
-/* ---------- pdf 逐页预览 ---------- */
+/* ---------- pdf 逐页预览：页卡片浮起 ---------- */
 .cmp-pdf-pages {
   display: flex;
   flex-direction: column;
@@ -573,17 +651,42 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   display: flex;
   flex-direction: column;
   gap: 6px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
 }
 .cmp-pdf-imgs img {
   width: 100%;
-  border: 1px solid rgba(128, 128, 128, 0.22);
-  border-radius: 8px;
+  border-radius: 6px;
 }
-.cmp-pdf-imgs figcaption {
+.cmp-pdf-imgs figcaption,
+.cmp-img-side figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   text-align: center;
   font-size: 12px;
   font-weight: 600;
-  opacity: 0.65;
+  color: var(--text2);
+}
+.cmp-pdf-imgs figure:first-child figcaption::before,
+.cmp-img-side figure:first-child figcaption::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ant-color-primary, #2563eb);
+}
+.cmp-pdf-imgs figure:last-child figcaption::before,
+.cmp-img-side figure:last-child figcaption::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green, #16a34a);
 }
 .cmp-void {
   display: flex;
@@ -607,26 +710,27 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   display: flex;
   flex-direction: column;
   gap: 6px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
 }
 .cmp-img-side img, .cmp-img-one img {
   width: 100%;
-  border: 1px solid rgba(128, 128, 128, 0.22);
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.22));
   border-radius: 10px;
   object-fit: contain;
-  background: rgba(128, 128, 128, 0.05);
+  background: var(--surface-2, rgba(128, 128, 128, 0.05));
 }
-.cmp-img-side figcaption {
-  text-align: center;
-  font-size: 12px;
-  font-weight: 600;
-  opacity: 0.65;
-}
+.cmp-img-one img { border-radius: 12px; box-shadow: var(--shadow-1); }
 .cmp-blend { display: flex; flex-direction: column; gap: 8px; }
 .cmp-blend-view {
   position: relative;
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
-  border: 1px solid rgba(128, 128, 128, 0.22);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  box-shadow: var(--shadow-2, 0 6px 20px rgba(16, 24, 40, 0.06));
 }
 .cmp-blend-view img {
   width: 100%;
@@ -679,6 +783,7 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   gap: 8px;
   justify-content: center;
   min-height: 96px;
+  padding: 0 12px 12px;
 }
 .cmp-dir-input .sub {
   font-size: 12px;
@@ -700,8 +805,10 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
+  background: var(--surface, #fff);
+  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
 }
 .cmp-dir-row {
   display: grid;
@@ -710,15 +817,20 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   gap: 8px;
   padding: 7px 12px;
   font-size: 13px;
-  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.12));
+  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  transition: background 0.12s;
 }
+.cmp-dir-row:not(.head):hover { background: var(--hover, rgba(128, 128, 128, 0.04)); }
 .cmp-dir-row:last-child { border-bottom: none; }
 .cmp-dir-row.head {
-  background: rgba(128, 128, 128, 0.06);
+  background: color-mix(in srgb, var(--surface, #fff) 84%, transparent);
+  backdrop-filter: blur(8px);
   font-size: 12px;
-  opacity: 0.65;
+  font-weight: 600;
+  color: var(--text3);
   position: sticky;
   top: 0;
+  z-index: 1;
 }
 .cmp-dir-row .rel {
   min-width: 0;
@@ -730,7 +842,7 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
 }
 .cmp-dir-row .size {
   font-size: 12px;
-  opacity: 0.65;
+  color: var(--text3);
   text-align: right;
   font-variant-numeric: tabular-nums;
 }

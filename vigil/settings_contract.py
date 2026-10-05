@@ -119,6 +119,9 @@ DEFAULTS: dict[str, Any] = {
     "pdfs": {
         "output_dir": "",              # PDF 工具保存位置（空 = 数据目录/pdfs）
     },
+    "qr": {
+        "output_dir": "",              # 二维码保存位置（空 = 数据目录/qr）
+    },
 }
 
 # API 输出时抹掉明文、只回 has_* 标记的字段（按 domain.field 路径）
@@ -292,6 +295,12 @@ def audio_view(stored: dict | None) -> dict:
 
 def pdfs_view(stored: dict | None) -> dict:
     """pdfs 域（PDF 工具）输出形状：与 videos/images/audio 的 output_dir 同款。"""
+    raw = stored or {}
+    return {"output_dir": str(raw.get("output_dir") or "")}
+
+
+def qr_view(stored: dict | None) -> dict:
+    """qr 域（二维码）输出形状：与 audio/pdfs 的 output_dir 同款。"""
     raw = stored or {}
     return {"output_dir": str(raw.get("output_dir") or "")}
 

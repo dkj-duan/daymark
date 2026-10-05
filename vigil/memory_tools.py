@@ -427,6 +427,7 @@ class MemoryService:
         self.stats = {"frames": 0, "ocr_done": 0, "events": 0, "last_frame_ts": 0}
         self._ocr_available: bool | None = None
         self._ocr_warned = False
+        self._backfill_tried: set = set()   # 回填中反复失败的帧（坏图/文件消失），本会话跳过
         self._started = False
 
     # -- 生命周期 --
@@ -548,16 +549,55 @@ class MemoryService:
                     return
                 if self._ocr_queue:
                     item = self._ocr_queue.popleft()
-            if not item:
+            if item:
+                fid, path = item
+                self._ocr_frame(fid, path)
                 continue
-            fid, path = item
-            self._ocr_frame(fid, path)
+            # 队列空闲：低频回填历史帧（引擎装好前的 off / 失败 error / 遗留 pending），
+            # 把 memory_fts 里的"哑帧"补成可搜的全文
+            self._backfill_pass()
+            self._stop.wait(5.0)
 
-    def _ocr_frame(self, fid: int, path: str):
+    def _backfill_pass(self, batch: int = 16):
+        """一轮回填：新帧永远优先（此处只在实时队列为空时被调）。
+        帧间 0.25s 让路前台；单帧反复失败记入 _backfill_tried 不再重试。"""
+        if self._ocr_available is None:
+            from . import ocr_tools
+            try:
+                self._ocr_available = ocr_tools.rapid_ocr_available()
+            except Exception:
+                self._ocr_available = False
+        if self._ocr_available is not True:
+            return
+        try:
+            rows = self.storage.ocr_backlog_ids(batch)
+        except Exception:
+            log.exception("OCR 回填取帧失败")
+            return
+        for row in rows:
+            if self._stop.is_set():
+                return
+            fid = int(row["id"])
+            if fid in self._backfill_tried:
+                continue
+            full = os.path.join(memory_root(self.storage),
+                                *str(row["file"] or "").split("/"))
+            if not os.path.isfile(full):
+                self._backfill_tried.add(fid)   # 文件已被保留期清理，别再扫
+                continue
+            state = self._ocr_frame(fid, full)
+            if len(self._backfill_tried) > 5000:
+                self._backfill_tried.clear()
+            if state != "done":
+                self._backfill_tried.add(fid)
+            self._stop.wait(0.25)
+
+    def _ocr_frame(self, fid: int, path: str) -> str:
+        """识别一帧并回填；返回落库的 ocr_state（done/off/error）。"""
         from . import ocr_tools
         if not os.path.isfile(path):
             self.storage.update_frame_ocr(fid, "", 0, "error")
-            return
+            return "error"
         if self._ocr_available is None:
             self._ocr_available = ocr_tools.rapid_ocr_available()
             if not self._ocr_available and not self._ocr_warned:
@@ -566,7 +606,7 @@ class MemoryService:
                          "可在 设置 → 截图 OCR 一键安装本地识别引擎")
         if not self._ocr_available:
             self.storage.update_frame_ocr(fid, "", 0, "off")
-            return
+            return "off"
         t0 = time.perf_counter()
         try:
             with open(path, "rb") as f:
@@ -575,9 +615,11 @@ class MemoryService:
             self.storage.update_frame_ocr(
                 fid, text, int((time.perf_counter() - t0) * 1000), "done")
             self._bump("ocr_done")
+            return "done"
         except Exception:
             log.exception("帧 OCR 失败（id=%s）", fid)
             self.storage.update_frame_ocr(fid, "", 0, "error")
+            return "error"
 
     # -- 时间追踪 --
 

@@ -14,6 +14,21 @@ def _q_str(query: dict, key: str, default: str = "") -> str:
     return str(v or default).strip()
 
 
+def _excerpt(text: str, q: str, width: int = 72) -> str:
+    """命中词附近的摘录；正文没命中（靠标题/应用名命中）就取开头。"""
+    s = " ".join(str(text or "").split())
+    if not s:
+        return ""
+    i = s.lower().find(str(q or "").strip().lower())
+    if i < 0:
+        return s[:width] + ("…" if len(s) > width else "")
+    start = max(0, i - width // 3)
+    out = s[start:start + width]
+    head = "…" if start else ""
+    tail = "…" if start + width < len(s) else ""
+    return head + out + tail
+
+
 class OcrApiMixin:
 
     def ocr_status(self, match, query, body):
@@ -102,19 +117,30 @@ class OcrApiMixin:
             pass  # 入库是锦上添花，主流程不受影响
 
     def snips_list(self, match, query, body):
-        """截图库列表/检索：q 走全文索引，days 过滤时间窗。"""
+        """截图库列表/检索：q 走全文索引，days 过滤时间窗。
+        q 非空时附带屏幕记忆帧命中——跨库搜索：一句话同时找到截图与记忆帧。"""
         q = _q_str(query, "q")
         days = _clamp_int(_q_str(query, "days", "0") or "0", 0, 3650, 0)
         limit = _clamp_int(_q_str(query, "limit", "50") or "50", 1, 200, 50)
         offset = _clamp_int(_q_str(query, "offset", "0") or "0", 0, 100000, 0)
         rows, total = self.storage.list_snips(q=q, days=days,
                                               limit=limit, offset=offset)
-        return 200, {"total": total, "items": [
+        payload = {"total": total, "items": [
             {"id": r["id"], "ts": r["ts"], "name": r["name"], "size": r["size"],
              "ocr_state": r["ocr_state"], "ocr_ms": r["ocr_ms"],
              "text": (r["text"] or "")[:400], "text_len": len(r["text"] or ""),
              "has_image": bool(r["file"])}
             for r in rows], "limit": limit, "offset": offset, "q": q}
+        if q:
+            try:
+                frames, f_total = self.storage.search_frames(q=q, limit=24)
+            except Exception:
+                frames, f_total = [], 0
+            payload["frames"] = {"total": f_total, "items": [
+                {"id": f["id"], "ts": f["ts"], "app": f["app"],
+                 "title": f["title"], "excerpt": _excerpt(f["text"], q)}
+                for f in frames]}
+        return 200, payload
 
     def snip_get(self, match, query, body):
         """截图详情：完整 OCR 文本 + 元信息（图片本体走 .png 二进制路由）。"""

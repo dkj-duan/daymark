@@ -49,6 +49,14 @@ class MemoryStorageMixin:
         return self._fetch_one(
             "SELECT * FROM screen_frames WHERE id = ?", (int(fid),), self._frame_row)
 
+    def ocr_backlog_ids(self, limit: int = 24) -> list[dict]:
+        """OCR 回填候选：引擎缺位期（off）/ 识别失败（error）/ 遗留 pending 的帧。
+        game / skip 是采集时的有意跳过，不回填；文件已过保留期的（file=''）跳过。"""
+        return self._fetch_all(
+            "SELECT id, file FROM screen_frames "
+            "WHERE ocr_state IN ('off', 'pending', 'error') AND file != '' "
+            "ORDER BY ts DESC LIMIT ?", (max(1, int(limit)),))
+
     def _memory_fts_cond(self, q: str):
         """帧检索条件：memory_fts 能表达的走 MATCH，否则回落 LIKE（同全局口径）。"""
         match = fts_match(q) if getattr(self, "_fts_ok", False) else None

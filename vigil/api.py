@@ -259,6 +259,7 @@ class Api(
             ("POST", re.compile(r"^/api/qr/install$"), self.qr_install),
             ("POST", re.compile(r"^/api/qr/generate$"), self.qr_generate),
             ("POST", re.compile(r"^/api/qr/decode$"), self.qr_decode),
+            ("POST", re.compile(r"^/api/qr/save$"), self.qr_save),
             ("POST", re.compile(r"^/api/audio/process$"), self.audio_process),
             ("POST", re.compile(r"^/api/audio/save$"), self.audio_save),
             ("GET", re.compile(r"^/api/audio/progress$"), self.audio_progress),

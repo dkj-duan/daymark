@@ -31,6 +31,7 @@ from .settings_contract import (
     audio_view,
     clipboard_view,
     pdfs_view,
+    qr_view,
     images_view,
     llm_view,
     memory_view,
@@ -87,6 +88,7 @@ class SettingsApiMixin:
             "snips": snips_view(self.storage.get_setting("snips", {})),
             "audio": audio_view(self.storage.get_setting("audio", {})),
             "pdfs": pdfs_view(self.storage.get_setting("pdfs", {})),
+            "qr": qr_view(self.storage.get_setting("qr", {})),
         }
 
     def save_settings(self, match, query, body):
@@ -154,6 +156,11 @@ class SettingsApiMixin:
             if "output_dir" in body["pdfs"]:
                 p_cfg["output_dir"] = str(body["pdfs"].get("output_dir") or "").strip()[:500]
             self.storage.set_setting("pdfs", p_cfg)
+        if isinstance(body.get("qr"), dict):
+            q_cfg = self.storage.get_setting("qr", {}) or {}
+            if "output_dir" in body["qr"]:
+                q_cfg["output_dir"] = str(body["qr"].get("output_dir") or "").strip()[:500]
+            self.storage.set_setting("qr", q_cfg)
         if isinstance(body.get("audio"), dict):
             aud_cfg = self.storage.get_setting("audio", {}) or {}
             if "output_dir" in body["audio"]:

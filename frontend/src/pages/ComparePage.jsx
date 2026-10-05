@@ -570,8 +570,25 @@ export default function ComparePage() {
   const { message } = AntApp.useApp();
   const [mode, setMode] = useState('text');
   const [view, setView] = useState('input');
-  const [srcA, setSrcA] = useState({ text: '', path: '', name: '' });
-  const [srcB, setSrcB] = useState({ text: '', path: '', name: '' });
+  // 每个 tab 的 A/B 源相互独立：切模式不带文件过去，切回来也不丢
+  const [srcs, setSrcs] = useState(() => {
+    const slot = () => ({
+      A: { text: '', path: '', name: '' },
+      B: { text: '', path: '', name: '' },
+    });
+    return { text: slot(), image: slot(), dir: slot() };
+  });
+  const srcA = srcs[mode].A;
+  const srcB = srcs[mode].B;
+  const setSide = (side, updater) => setSrcs((prev) => ({
+    ...prev,
+    [mode]: {
+      ...prev[mode],
+      [side]: typeof updater === 'function' ? updater(prev[mode][side]) : updater,
+    },
+  }));
+  const setSrcA = (u) => setSide('A', u);
+  const setSrcB = (u) => setSide('B', u);
   const [textResult, setTextResult] = useState(null);
   const [imgResult, setImgResult] = useState(null);
   const [dirResult, setDirResult] = useState(null);
@@ -705,8 +722,15 @@ export default function ComparePage() {
     setTextResult(null);
     setImgResult(null);
     setMode('text');
-    setSrcA({ text: '', path: joinPath(dirResult.left, rel), name: baseName(rel) });
-    setSrcB({ text: '', path: joinPath(dirResult.right, rel), name: baseName(rel) });
+    // 直接写 text 槽：此渲染闭包里 mode 还是 dir，走包装 setter 会写进 dir 槽
+    setSrcs((prev) => ({
+      ...prev,
+      text: {
+        ...prev.text,
+        A: { text: '', path: joinPath(dirResult.left, rel), name: baseName(rel) },
+        B: { text: '', path: joinPath(dirResult.right, rel), name: baseName(rel) },
+      },
+    }));
     setView('input');
   };
 

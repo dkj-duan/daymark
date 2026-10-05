@@ -89,12 +89,20 @@ function decodeAudio(path) {
   return task;
 }
 
-/* ---------- 波形编辑器：波形 + 时间轴 + 拖拽选区 + 播放/缩放/音量 ---------- */
-function WaveEditor({ url, selection, onSelection, extraControls, children }) {
+/* ---------- 波形编辑器：波形 + 时间轴 + 拖拽选区 + 播放/缩放/音量 ----------
+   cutMode：'keep'（留中间，选区=蓝色保留区）| 'cut'（留两边，选区=红色待剪区）| null */
+const SEL_COLOR_KEEP = 'rgba(37, 99, 235, 0.16)';
+const SEL_COLOR_CUT = 'rgba(229, 72, 77, 0.20)';
+
+function WaveEditor({ url, selection, onSelection, cutMode }) {
   const holderRef = useRef(null);
   const wsRef = useRef(null);
   const regionsRef = useRef(null);
   const appliedKey = useRef('');      // regions 里实际的选区指纹（防外部回写循环）
+  // 主 effect 只挂一次（依赖 [url]），region 事件里读最新剪切方式经 ref
+  const cutModeRef = useRef(cutMode);
+  cutModeRef.current = cutMode;
+  const selColor = () => (cutModeRef.current === 'cut' ? SEL_COLOR_CUT : SEL_COLOR_KEEP);
   const [playing, setPlaying] = useState(false);
   const [cur, setCur] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -139,6 +147,7 @@ function WaveEditor({ url, selection, onSelection, extraControls, children }) {
     const subs = [
       regions.on('region-created', (r) => {
         keepSingle(r);
+        r.setOptions?.({ color: selColor() });   // 拖拽出来的新选区立即按当前剪切方式着色
         appliedKey.current = selKeyOf(r);
         setHasSel(r.end > r.start);
         onSelection({ start: r.start, end: r.end });
@@ -183,10 +192,18 @@ function WaveEditor({ url, selection, onSelection, extraControls, children }) {
     if (selection && selection.end > selection.start) {
       regions.addRegion({
         start: selection.start, end: selection.end,
-        color: 'rgba(37, 99, 235, 0.16)', drag: true, resize: true,
+        color: selColor(), drag: true, resize: true,
       });
     }
   }, [selKey, duration]);  // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* 剪切方式切换：已有选区立即换色（蓝=保留 / 红=待剪），给出即时反馈 */
+  useEffect(() => {
+    const regions = regionsRef.current;
+    if (!regions) return;
+    const color = cutMode === 'cut' ? SEL_COLOR_CUT : SEL_COLOR_KEEP;
+    regions.getRegions().forEach((r) => r.setOptions?.({ color }));
+  }, [cutMode, selKey, duration]);
 
   useEffect(() => { wsRef.current?.setVolume?.(volume); }, [volume]);
   useEffect(() => {
@@ -227,8 +244,6 @@ function WaveEditor({ url, selection, onSelection, extraControls, children }) {
         <Tag color="blue" className="aud-wave-time">{fmtTime(cur)}</Tag>
         <Tag color="default">{fmtTime(duration)}</Tag>
         <div className="spacer" />
-        {extraControls}
-        {children}
         <span className="aud-param-label">缩放</span>
         <Button size="small" onClick={() => setZoom((z) => Math.max(0, Math.round(z / 1.6)))}
           title="缩小">−</Button>
@@ -795,74 +810,153 @@ export default function AudioPage() {
   };
 
   const singleEmpty = !active && SINGLE_TABS.includes(tab);
+  const stageEmpty = SINGLE_TABS.includes(tab) ? singleEmpty : !srcs.length;
+  const onDropFiles = (e) => {
+    e.preventDefault();
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length) onFiles(files);
+  };
 
-  const renderEditParams = () => (
-    <>
-      <span className="aud-param-label">剪切方式</span>
-      <Radio.Group value={keep} onChange={(e) => setKeep(e.target.value)} size="small"
-        optionType="button" buttonStyle="solid"
-        options={[
-          { value: 'middle', label: '留中间' },
-          { value: 'sides', label: '留两边' },
-        ]} />
-      <span className="aud-param-label">选区</span>
-      <Space size={4}>
-        <InputNumber size="small" min={0} max={86400} step={0.01} value={sel?.start ?? null}
-          placeholder="开始"
-          onChange={(v) => setSel((s) => ({ start: v || 0, end: s?.end ?? (v || 0) + 1 }))} />
-        <span className="aud-param-label">—</span>
-        <InputNumber size="small" min={0} max={86400} step={0.01} value={sel?.end ?? null}
-          placeholder="结束"
-          onChange={(v) => setSel((s) => ({ start: s?.start ?? 0, end: v || 0 }))} />
-        <span className="aud-param-label">秒</span>
-        {sel && (
-          <Button size="small" type="text" icon={<ClearOutlined />} title="清除选区"
-            onClick={() => setSel(null)} />
-        )}
-      </Space>
-      <span className="aud-param-label">音量</span>
-      <Slider min={-24} max={12} step={1} value={gain} style={{ width: 120 }}
-        tooltip={{ open: false }} onChange={setGain}
-        marks={{ [-24]: '-24', 0: '0', 12: '+12' }} />
-      <span className="aud-param-label">{gain > 0 ? `+${gain}` : gain} dB</span>
+  /* 底部动作坞：每个页签的主操作统一放在右下角 */
+  const primaryAction = {
+    edit: { label: '导出', icon: <ScissorOutlined />, onClick: runEdit },
+    convert: {
+      label: '全部转换', icon: <SwapOutlined />, onClick: runConvertAll,
+      disabled: !ffmpegReady || !srcs.length,
+    },
+    merge: {
+      label: '合成', icon: <BlockOutlined />, onClick: runMerge,
+      disabled: !ffmpegReady || srcs.length < 2,
+    },
+    separate: {
+      label: '开始分离', icon: <CustomerServiceOutlined />,
+      onClick: () => runJob('separate', {
+        mode: sepMode, format: fmt, bitrate: losslessFmt ? '' : bitrate,
+      }, [active]),
+    },
+    denoise: {
+      label: '开始处理', icon: <SlidersOutlined />,
+      onClick: () => runJob('denoise', {
+        strength: dnStrength, rumble: dnRumble,
+        format: fmt, bitrate: losslessFmt ? '' : bitrate,
+      }, [active]),
+    },
+  }[tab];
+  const runDisabled = stageEmpty || !ffmpegReady || primaryAction.disabled;
+
+  const EMPTY_TEXT = {
+    edit: ['请先添加音频', 'MP3 / M4A / WAV / FLAC / OPUS / OGG / AAC / WMA，也可直接拖入'],
+    convert: ['添加要转换的音频', '为每个文件单独选格式、采样率与码率，然后一键全部转换'],
+    merge: ['添加至少两段音频进行合并', '拖动时间线上的波形块：首尾相接即拼接，重叠即混音'],
+    separate: ['请先添加音频', '相位抵消法分离人声 / 伴奏，对居中人声效果最好'],
+    denoise: ['请先添加音频', '轻度 / 中度 / 强力三档降噪，可先切掉 80Hz 以下隆隆声'],
+  }[tab];
+  const EmptyIcon = { edit: AudioOutlined, convert: SwapOutlined, merge: BlockOutlined,
+    separate: CustomerServiceOutlined, denoise: SlidersOutlined }[tab];
+
+  const renderFilebar = (extra) => (
+    <div className="card aud-filebar">
+      <AudioOutlined className="file-ico" />
+      <span className="fname" title={active}>{baseName(active)}</span>
+      <Button size="small" onClick={pickFiles}>重选文件</Button>
       <div className="spacer" />
-      {fmtCtl}
-      {bitrateCtl}
-    </>
-  );
-
-  const renderEq = () => (
-    <div className="card aud-eq">
-      <div className="aud-eq-presets">
-        {EQ_PRESETS.map(([name, g]) => (
-          <button key={name} type="button"
-            className={`aud-eq-preset${eqPreset === name ? ' on' : ''}`}
-            onClick={() => applyPreset(name, g)}>{name}</button>
-        ))}
-      </div>
-      <div className="aud-eq-bands">
-        {EQ_BANDS.map((label, i) => (
-          <div key={label} className="aud-eq-band">
-            <span className="db">{gains[i] > 0 ? `+${gains[i]}` : gains[i]}</span>
-            <Slider min={-12} max={12} step={1} vertical value={gains[i]}
-              onChange={(v) => setBand(i, v)} tooltip={{ open: false }} />
-            <span className="hz">{label}</span>
-          </div>
-        ))}
-      </div>
+      {extra}
+      {srcs.length > 1 && (
+        <Select size="small" value={active}
+          onChange={(p) => setActiveIdx(srcs.indexOf(p))} style={{ width: 180 }}
+          options={srcs.map((p, i) => ({ value: p, label: `#${i + 1} ${baseName(p)}` }))} />
+      )}
+      <Button size="small" type="text" danger icon={<ClearOutlined />}
+        onClick={() => { setSrcs([]); setResults(null); }} title="清空列表" />
     </div>
   );
 
+  const renderEditDock = () => {
+    const hasCut = !!(sel && sel.end > sel.start);
+    const activeDur = convInfo[active]?.duration || 0;
+    return (
+    <div className="card aud-editdock aud-scroll">
+      <div className="aud-edit-row">
+        <span className="aud-param-label">剪切方式</span>
+        <Radio.Group value={keep} onChange={(e) => setKeep(e.target.value)} size="small"
+          optionType="button" buttonStyle="solid"
+          options={[
+            { value: 'middle', label: '留中间' },
+            { value: 'sides', label: '留两边' },
+          ]} />
+        <span className="aud-param-label">选区</span>
+        <Space size={4}>
+          <InputNumber size="small" min={0} max={86400} step={0.01} value={sel?.start ?? null}
+            placeholder="开始"
+            onChange={(v) => setSel((s) => ({ start: v || 0, end: s?.end ?? (v || 0) + 1 }))} />
+          <span className="aud-param-label">—</span>
+          <InputNumber size="small" min={0} max={86400} step={0.01} value={sel?.end ?? null}
+            placeholder="结束"
+            onChange={(v) => setSel((s) => ({ start: s?.start ?? 0, end: v || 0 }))} />
+          <span className="aud-param-label">秒</span>
+          {sel && (
+            <Button size="small" type="text" icon={<ClearOutlined />} title="清除选区"
+              onClick={() => setSel(null)} />
+          )}
+        </Space>
+        <i className="aud-div" />
+        <span className="aud-param-label">音量</span>
+        <Slider min={-24} max={12} step={1} value={gain} style={{ width: 120 }}
+          tooltip={{ open: false }} onChange={setGain}
+          marks={{ [-24]: '-24', 0: '0', 12: '+12' }} />
+        <span className="aud-param-label aud-gain">{gain > 0 ? `+${gain}` : gain} dB</span>
+      </div>
+      {/* 剪切方式 / 选区的即时结果说明：按钮一切换这里就变，导出结果与之完全一致 */}
+      <div className="aud-cut-hint">
+        {!hasCut ? (
+          <span className="aud-hint">未框选区间：剪切方式暂不参与，将导出整段（音量 / 均衡器仍生效）</span>
+        ) : keep === 'middle' ? (
+          <span className="aud-hint"><i className="dot keep" />导出时保留选区
+            {' '}{fmtTime(sel.start)}–{fmtTime(sel.end)}（{(sel.end - sel.start).toFixed(1)} 秒），其余剪掉
+          </span>
+        ) : (
+          <span className="aud-hint"><i className="dot cut" />导出时剪掉红色选区（{fmtTime(sel.start)}–{fmtTime(sel.end)}），保留两侧
+            {activeDur ? `约 ${(activeDur - (sel.end - sel.start)).toFixed(1)} 秒` : ''}
+          </span>
+        )}
+      </div>
+      <div className="aud-eq">
+        <div className="aud-eq-presets">
+          {EQ_PRESETS.map(([name, g]) => (
+            <button key={name} type="button"
+              className={`aud-eq-preset${eqPreset === name ? ' on' : ''}`}
+              onClick={() => applyPreset(name, g)}>{name}</button>
+          ))}
+        </div>
+        <div className="aud-eq-bands">
+          {EQ_BANDS.map((label, i) => (
+            <div key={label} className="aud-eq-band">
+              <span className="db">{gains[i] > 0 ? `+${gains[i]}` : gains[i]}</span>
+              <Slider min={-12} max={12} step={1} vertical value={gains[i]}
+                onChange={(v) => setBand(i, v)} tooltip={{ open: false }} />
+              <span className="hz">{label}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+    );
+  };
+
   return (
     <div className="page aud-screen">
-      <div className="aud-topbar">
-        {TABS.map((t) => (
-          <button key={t.key} type="button"
-            className={`aud-tab${tab === t.key ? ' on' : ''}`}
-            onClick={() => { setTab(t.key); setResults(null); }}>
-            {t.icon}<span>{t.label}</span>
-          </button>
-        ))}
+      {/* 顶栏：分段页签 + FFmpeg 状态 */}
+      <div className="aud-top">
+        <div className="aud-tabs">
+          {TABS.map((t) => (
+            <button key={t.key} type="button"
+              className={`aud-tab${tab === t.key ? ' on' : ''}`}
+              onClick={() => { setTab(t.key); setResults(null); }}>
+              {t.icon}<span>{t.label}</span>
+            </button>
+          ))}
+        </div>
         <div className="spacer" />
         {ffmpeg && (
           <Tag color={ffmpeg.available ? 'blue' : 'red'}>
@@ -889,290 +983,203 @@ export default function AudioPage() {
         </div>
       )}
 
-      {/* 保存位置（与视频/图片处理统一）：处理结果先临时预览，点「保存」写入这里 */}
-      <div className="card aud-outdir">
-        <span className="aud-param-label">保存位置</span>
-        <Input
-          size="small"
-          placeholder={dataDir ? `${dataDir}/audio` : '默认数据目录/audio'}
-          value={targetDir}
-          onChange={(e) => setTargetDir(e.target.value)}
-          title={dataDir ? `数据目录：${dataDir}` : '默认保存到软件数据目录'}
-        />
-        <Button size="small" icon={<FolderOpenOutlined />} onClick={pickOutDir}
-          title="选择文件夹（留空则存数据目录）" />
-        <span className="aud-hint">写入 保存位置/daymark-audio-日期/ 子文件夹</span>
-      </div>
-
-      <div className="aud-body">
-      {/* 单文件三页签：信息条 + 波形编辑器 */}
-      {SINGLE_TABS.includes(tab) && (
-        singleEmpty ? (
-          <div className="card aud-empty">
-            <AudioOutlined className="icon" />
-            <div className="t1">请先添加音频</div>
-            <Button type="primary" icon={<FileAddOutlined />} onClick={pickFiles}>添加音频</Button>
-            <div className="t2">MP3 / M4A / WAV / FLAC / OPUS / OGG / AAC / WMA，也可直接拖入</div>
+      {/* 舞台：本页签的工作区，永远只内滚，不撑出全局滚动条 */}
+      <div
+        className={`aud-stage${dragOver ? ' drag' : ''}`}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={onDropFiles}
+      >
+        {stageEmpty ? (
+          <div className="aud-empty" onClick={pickFiles}>
+            <EmptyIcon className="icon" />
+            <div className="t1">{EMPTY_TEXT[0]}</div>
+            <Button type="primary" icon={<FileAddOutlined />}
+              onClick={(e) => { e.stopPropagation(); pickFiles(); }}>添加音频</Button>
+            <div className="t2">{EMPTY_TEXT[1]}</div>
           </div>
         ) : (
           <>
-            <div
-              className={`card aud-filebar${dragOver ? ' drag' : ''}`}
-              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragOver(false);
-                const files = Array.from(e.dataTransfer.files || []);
-                if (files.length) onFiles(files);
-              }}
-            >
-              <AudioOutlined className="file-ico" />
-              <span className="fname" title={active}>{baseName(active)}</span>
-              <Button size="small" onClick={pickFiles}>重选文件</Button>
-              <div className="spacer" />
-              {tab === 'edit' && (
-                <Button size="small" icon={<UndoOutlined />} onClick={resetEdit}>重置</Button>
-              )}
-              {srcs.length > 1 && (
-                <Select size="small" value={active}
-                  onChange={(p) => setActiveIdx(srcs.indexOf(p))} style={{ width: 180 }}
-                  options={srcs.map((p, i) => ({ value: p, label: `#${i + 1} ${baseName(p)}` }))} />
-              )}
-              <Button size="small" type="text" danger icon={<ClearOutlined />}
-                onClick={() => { setSrcs([]); setResults(null); }} title="清空列表" />
-            </div>
-
-            <WaveEditor
-              url={fileUrl(active)}
-              selection={tab === 'edit' ? sel : null}
-              onSelection={setSel}
-              extraControls={tab === 'edit' ? renderEditParams() : null}
-            >
-              {tab === 'edit' && (
-                <Button type="primary" loading={running} onClick={runEdit}>导出</Button>
-              )}
-              {tab === 'separate' && (
-                <Button type="primary" loading={running}
-                  onClick={() => runJob('separate', {
-                    mode: sepMode, format: fmt, bitrate: losslessFmt ? '' : bitrate,
-                  }, [active])}>
-                  开始分离
-                </Button>
-              )}
-              {tab === 'denoise' && (
-                <Button type="primary" loading={running}
-                  onClick={() => runJob('denoise', {
-                    strength: dnStrength, rumble: dnRumble,
-                    format: fmt, bitrate: losslessFmt ? '' : bitrate,
-                  }, [active])}>
-                  开始处理
-                </Button>
-              )}
-            </WaveEditor>
-
-            {tab === 'edit' && renderEq()}
-            {tab === 'separate' && (
-              <div className="card aud-params">
-                <div className="aud-params-row">
-                  <Radio.Group value={sepMode} onChange={(e) => setSepMode(e.target.value)}
-                    optionType="button" buttonStyle="solid"
-                    options={[
-                      { value: 'vocal', label: '只出人声' },
-                      { value: 'instrumental', label: '只出伴奏' },
-                      { value: 'both', label: '两者都要' },
-                    ]} />
-                  <span className="aud-hint">
-                    相位抵消法（中置声道提取）：对居中人声效果最好，宽立体声混音会有残留
-                  </span>
-                </div>
-              </div>
-            )}
-            {tab === 'denoise' && (
-              <div className="card aud-params">
-                <div className="aud-params-row">
-                  <Radio.Group value={dnStrength} onChange={(e) => setDnStrength(e.target.value)}
-                    optionType="button" buttonStyle="solid"
-                    options={[
-                      { value: 12, label: '轻度' }, { value: 24, label: '中度' }, { value: 36, label: '强力' },
-                    ]} />
-                  <Checkbox checked={dnRumble} onChange={(e) => setDnRumble(e.target.checked)}>
-                    先切 80Hz 以下（去隆隆声/电流底噪）
-                  </Checkbox>
-                </div>
-              </div>
-            )}
-          </>
-        )
-      )}
-
-      {/* 格式转换 */}
-      {tab === 'convert' && (
-        <>
-          <div className="card aud-filebar">
-            <Button size="small" icon={<FileAddOutlined />} onClick={pickFiles}>添加音频</Button>
-            <div className="spacer" />
-            <Button size="small" type="text" danger icon={<ClearOutlined />}
-              disabled={!srcs.length}
-              onClick={() => { setSrcs([]); setConvTargets({}); }}>清空列表</Button>
-            <Button size="small" type="primary" icon={<SwapOutlined />}
-              loading={running} disabled={!ffmpegReady || !srcs.length} onClick={runConvertAll}>
-              全部转换
-            </Button>
-          </div>
-          {srcs.length === 0 ? (
-            <div
-              className="card aud-empty"
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                const files = Array.from(e.dataTransfer.files || []);
-                if (files.length) onFiles(files);
-              }}
-            >
-              <SwapOutlined className="icon" />
-              <div className="t1">添加要转换的音频</div>
-              <Button type="primary" icon={<FileAddOutlined />} onClick={pickFiles}>添加音频</Button>
-            </div>
-          ) : (
-            <div className="card aud-conv-list">
-              {srcs.map((p, i) => {
-                const info = convInfo[p];
-                const t = convTargets[p] || {};
-                const target = t.fmt || 'mp3';
-                return (
-                  <div key={p} className="aud-conv-row">
-                    <div className="left" onClick={() => setActiveIdx(i)}>
-                      <AudioOutlined className="row-ico" />
-                      <div className="meta">
-                        <div className="name" title={p}>{baseName(p)}</div>
-                        <div className="sub">
-                          格式 {baseName(p).split('.').pop()}
-                          {' · '}采样率 {info ? `${(info.sampleRate / 1000).toFixed(1)} kHz` : '读取中'}
-                          {' · '}时长 {info ? fmtTime(info.duration) : '…'}
-                          {' · '}{fmtSize(info?.size)}
-                        </div>
-                      </div>
-                    </div>
-                    <SwapOutlined className="arrow" />
-                    <div className="right">
-                      <div className="pickers">
-                        <span className="aud-param-label">格式</span>
-                        <Select size="small" style={{ width: 84 }} value={target}
-                          onChange={(v) => setConvTargets(
-                            (prev) => ({ ...prev, [p]: { ...t, fmt: v } }))}
-                          options={FORMATS.map((f) => ({ value: f, label: f.toUpperCase() }))} />
-                        <span className="aud-param-label">采样率</span>
-                        <Select size="small" style={{ width: 128 }}
-                          value={t.sampleRate ?? 0}
-                          onChange={(v) => setConvTargets(
-                            (prev) => ({ ...prev, [p]: { ...t, sampleRate: v } }))}
-                          options={SAMPLE_RATES} />
-                        {!LOSSLESS.has(target) && (
-                          <>
-                            <span className="aud-param-label">码率</span>
-                            <Select size="small" style={{ width: 84 }} value={t.bitrate || '192k'}
-                              onChange={(v) => setConvTargets(
-                                (prev) => ({ ...prev, [p]: { ...t, bitrate: v } }))}
-                              options={BITRATES.map((b) => ({ value: b, label: b }))} />
-                          </>
-                        )}
-                      </div>
-                      <div className="sub">时长 {info ? fmtTime(info.duration) : '…'}</div>
+            {/* 单文件三页签：文件条 + 波形编辑器 + 参数坞 */}
+            {SINGLE_TABS.includes(tab) && (
+              <>
+                {renderFilebar(tab === 'edit' && (
+                  <Button size="small" icon={<UndoOutlined />} onClick={resetEdit}>重置</Button>
+                ))}
+                <WaveEditor
+                  url={fileUrl(active)}
+                  selection={tab === 'edit' ? sel : null}
+                  onSelection={setSel}
+                  cutMode={tab === 'edit' ? (keep === 'middle' ? 'keep' : 'cut') : null}
+                />
+                {tab === 'edit' && renderEditDock()}
+                {tab === 'separate' && (
+                  <div className="card aud-params">
+                    <div className="aud-params-row">
+                      <Radio.Group value={sepMode} onChange={(e) => setSepMode(e.target.value)}
+                        optionType="button" buttonStyle="solid"
+                        options={[
+                          { value: 'vocal', label: '只出人声' },
+                          { value: 'instrumental', label: '只出伴奏' },
+                          { value: 'both', label: '两者都要' },
+                        ]} />
+                      <span className="aud-hint">
+                        相位抵消法（中置声道提取）：对居中人声效果最好，宽立体声混音会有残留
+                      </span>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </>
-      )}
-
-      {/* 音频合并 */}
-      {tab === 'merge' && (
-        <>
-          <div className="card aud-filebar">
-            <Button size="small" icon={<FileAddOutlined />} onClick={pickFiles}>添加音频</Button>
-            <div className="spacer" />
-            <Button size="small" type="text" danger icon={<ClearOutlined />}
-              disabled={!srcs.length}
-              onClick={() => {
-                trackAudioRef.current?.pause();
-                setPlayingTrack('');
-                setSrcs([]); setStarts({}); setTracks([]);
-              }}>清除音频</Button>
-            <Button size="small" type="primary" icon={<BlockOutlined />}
-              loading={running} disabled={!ffmpegReady || srcs.length < 2} onClick={runMerge}>
-              合成
-            </Button>
-          </div>
-          {srcs.length === 0 ? (
-            <div
-              className="card aud-empty"
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                const files = Array.from(e.dataTransfer.files || []);
-                if (files.length) onFiles(files);
-              }}
-            >
-              <BlockOutlined className="icon" />
-              <div className="t1">添加至少两段音频进行合并</div>
-              <Button type="primary" icon={<FileAddOutlined />} onClick={pickFiles}>添加音频</Button>
-              <div className="t2">可调整每轨开始时间：首尾相接即拼接，重叠即混音</div>
-            </div>
-          ) : (
-            <>
-              <div className="card aud-merge-card">
-                <MergeTimeline tracks={tracks} onMoveTrack={setStart} />
-                <div className="aud-hint" style={{ marginTop: 6 }}>
-                  左右拖动波形块调整各轨开始时间（自动吸附到 0 与其它轨首尾）；两轨时间重叠即为混音
-                </div>
-              </div>
-              <div className="card aud-track-list">
-                {tracks.map((t, i) => {
-                  const info = convInfo[t.path];
-                  const dur = t.duration || info?.duration || 0;
-                  return (
-                    <div key={t.path} className="aud-track-row">
-                      <span className="label">音轨{i + 1}</span>
-                      <span className="name" title={t.path}>{baseName(t.path)}</span>
-                      <span className="aud-param-label">开始时间</span>
-                      <InputNumber size="small" min={0} max={86400} step={0.001}
-                        value={t.start ?? 0} onChange={(v) => setStart(t.path, v || 0)} />
-                      <span className="sub">
-                        秒 · 音频 {fmtTime(dur)} · 结束 {fmtTime((t.start || 0) + dur)}
-                      </span>
-                      <div className="spacer" />
-                      <Button size="small" type="text"
-                        icon={playingTrack === t.path ? <PauseOutlined /> : <PlayCircleOutlined />}
-                        disabled={!t.duration}
-                        onClick={() => toggleTrackPlay(t.path)} title="试听该轨" />
-                      <Button size="small" type="text" danger icon={<ClearOutlined />}
-                        onClick={() => {
-                          if (playingTrack === t.path) setPlayingTrack('');
-                          setSrcs((prev) => prev.filter((x) => x !== t.path));
-                        }} title="删除音轨" />
+                )}
+                {tab === 'denoise' && (
+                  <div className="card aud-params">
+                    <div className="aud-params-row">
+                      <Radio.Group value={dnStrength} onChange={(e) => setDnStrength(e.target.value)}
+                        optionType="button" buttonStyle="solid"
+                        options={[
+                          { value: 12, label: '轻度' }, { value: 24, label: '中度' }, { value: 36, label: '强力' },
+                        ]} />
+                      <Checkbox checked={dnRumble} onChange={(e) => setDnRumble(e.target.checked)}>
+                        先切 80Hz 以下（去隆隆声/电流底噪）
+                      </Checkbox>
                     </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </>
-      )}
+                  </div>
+                )}
+              </>
+            )}
 
+            {/* 格式转换：文件条 + 逐行参数（列表内滚） */}
+            {tab === 'convert' && (
+              <>
+                <div className="card aud-filebar">
+                  <Button size="small" icon={<FileAddOutlined />} onClick={pickFiles}>添加音频</Button>
+                  <span className="aud-hint">共 {srcs.length} 个，逐行设置目标格式</span>
+                  <div className="spacer" />
+                  <Button size="small" type="text" danger icon={<ClearOutlined />}
+                    onClick={() => { setSrcs([]); setConvTargets({}); }}>清空列表</Button>
+                </div>
+                <div className="card aud-conv-list aud-scroll">
+                  {srcs.map((p, i) => {
+                    const info = convInfo[p];
+                    const t = convTargets[p] || {};
+                    const target = t.fmt || 'mp3';
+                    return (
+                      <div key={p} className="aud-conv-row">
+                        <div className="left" onClick={() => setActiveIdx(i)}>
+                          <AudioOutlined className="row-ico" />
+                          <div className="meta">
+                            <div className="name" title={p}>{baseName(p)}</div>
+                            <div className="sub">
+                              格式 {baseName(p).split('.').pop()}
+                              {' · '}采样率 {info ? `${(info.sampleRate / 1000).toFixed(1)} kHz` : '读取中'}
+                              {' · '}时长 {info ? fmtTime(info.duration) : '…'}
+                              {' · '}{fmtSize(info?.size)}
+                            </div>
+                          </div>
+                        </div>
+                        <SwapOutlined className="arrow" />
+                        <div className="right">
+                          <div className="pickers">
+                            <span className="aud-param-label">格式</span>
+                            <Select size="small" style={{ width: 84 }} value={target}
+                              onChange={(v) => setConvTargets(
+                                (prev) => ({ ...prev, [p]: { ...t, fmt: v } }))}
+                              options={FORMATS.map((f) => ({ value: f, label: f.toUpperCase() }))} />
+                            <span className="aud-param-label">采样率</span>
+                            <Select size="small" style={{ width: 128 }}
+                              value={t.sampleRate ?? 0}
+                              onChange={(v) => setConvTargets(
+                                (prev) => ({ ...prev, [p]: { ...t, sampleRate: v } }))}
+                              options={SAMPLE_RATES} />
+                            {!LOSSLESS.has(target) && (
+                              <>
+                                <span className="aud-param-label">码率</span>
+                                <Select size="small" style={{ width: 84 }} value={t.bitrate || '192k'}
+                                  onChange={(v) => setConvTargets(
+                                    (prev) => ({ ...prev, [p]: { ...t, bitrate: v } }))}
+                                  options={BITRATES.map((b) => ({ value: b, label: b }))} />
+                              </>
+                            )}
+                          </div>
+                          <div className="sub">时长 {info ? fmtTime(info.duration) : '…'}</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {/* 音频合并：文件条 + 多轨时间线 + 音轨列表（列表内滚） */}
+            {tab === 'merge' && (
+              <>
+                <div className="card aud-filebar">
+                  <Button size="small" icon={<FileAddOutlined />} onClick={pickFiles}>添加音频</Button>
+                  <div className="spacer" />
+                  <Button size="small" type="text" danger icon={<ClearOutlined />}
+                    onClick={() => {
+                      trackAudioRef.current?.pause();
+                      setPlayingTrack('');
+                      setSrcs([]); setStarts({}); setTracks([]);
+                    }}>清除音频</Button>
+                </div>
+                <div className="card aud-merge-card aud-scroll">
+                  <MergeTimeline tracks={tracks} onMoveTrack={setStart} />
+                  <div className="aud-hint">
+                    左右拖动波形块调整各轨开始时间（自动吸附到 0 与其它轨首尾）；两轨时间重叠即为混音
+                  </div>
+                </div>
+                <div className="card aud-track-list aud-scroll">
+                  {tracks.map((t, i) => {
+                    const info = convInfo[t.path];
+                    const dur = t.duration || info?.duration || 0;
+                    return (
+                      <div key={t.path} className="aud-track-row">
+                        <span className="label">音轨{i + 1}</span>
+                        <span className="name" title={t.path}>{baseName(t.path)}</span>
+                        <span className="aud-param-label">开始时间</span>
+                        <InputNumber size="small" min={0} max={86400} step={0.001}
+                          value={t.start ?? 0} onChange={(v) => setStart(t.path, v || 0)} />
+                        <span className="sub">
+                          秒 · 音频 {fmtTime(dur)} · 结束 {fmtTime((t.start || 0) + dur)}
+                        </span>
+                        <div className="spacer" />
+                        <Button size="small" type="text"
+                          icon={playingTrack === t.path ? <PauseOutlined /> : <PlayCircleOutlined />}
+                          disabled={!t.duration}
+                          onClick={() => toggleTrackPlay(t.path)} title="试听该轨" />
+                        <Button size="small" type="text" danger icon={<ClearOutlined />}
+                          onClick={() => {
+                            if (playingTrack === t.path) setPlayingTrack('');
+                            setSrcs((prev) => prev.filter((x) => x !== t.path));
+                          }} title="删除音轨" />
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* 处理中：细进度条，不占卡片 */}
       {running && (
-        <div className="card aud-progress">
-          <Progress percent={percent} size="small" />
-          <span className="aud-hint">{busyLabel}，完成后可试听并下载</span>
+        <div className="aud-running">
+          <span className="aud-hint">{busyLabel} {percent}%</span>
+          <Progress percent={percent} size="small" showInfo={false}
+            className="aud-running-bar" />
         </div>
       )}
 
+      {/* 结果托盘：内部滚动，出现时压缩舞台而不是撑出全局滚动条 */}
       {results && !running && (
-        <div className="card aud-results">
-          <div className="aud-results-head">
-            <span>处理结果 · {results.results?.length || 0} 个文件
+        <div className="aud-tray">
+          <div className="aud-tray-head">
+            <span className="aud-tray-title">
+              处理结果 · {results.results?.length || 0} 个文件
               <span className="aud-hint">（试听满意后点「保存」才会写入保存位置）</span>
             </span>
             <Button size="small" icon={<FolderOpenOutlined />} onClick={openOutFolder}
@@ -1180,14 +1187,41 @@ export default function AudioPage() {
               打开保存位置
             </Button>
           </div>
-          <div className="aud-results-grid">
-            {(results.results || []).map((item) => (
-              <ResultCard key={item.path} item={item} message={message}
-                savedDir={(targetDir || '').trim()} />
-            ))}
+          <div className="aud-tray-scroll aud-scroll">
+            <div className="aud-results-grid">
+              {(results.results || []).map((item) => (
+                <ResultCard key={item.path} item={item} message={message}
+                  savedDir={(targetDir || '').trim()} />
+              ))}
+            </div>
           </div>
         </div>
       )}
+
+      {/* 底部动作坞：保存位置 + 输出格式 + 主操作，位置固定不随内容滚动 */}
+      <div className="aud-dock">
+        <span className="aud-param-label">保存位置</span>
+        <Input
+          size="small"
+          className="aud-dock-dir"
+          placeholder={dataDir ? `${dataDir}/audio` : '默认数据目录/audio'}
+          value={targetDir}
+          onChange={(e) => setTargetDir(e.target.value)}
+          title={dataDir ? `数据目录：${dataDir}` : '默认保存到软件数据目录'}
+        />
+        <Button size="small" icon={<FolderOpenOutlined />} onClick={pickOutDir}
+          title="选择文件夹（留空则存数据目录）" />
+        <div className="spacer" />
+        {tab !== 'convert' && (
+          <>
+            {fmtCtl}
+            {bitrateCtl}
+          </>
+        )}
+        <Button type="primary" icon={primaryAction.icon} loading={running}
+          disabled={runDisabled} onClick={primaryAction.onClick}>
+          {primaryAction.label}
+        </Button>
       </div>
     </div>
   );

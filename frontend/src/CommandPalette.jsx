@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FilePdfOutlined,
+  AudioOutlined, BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FilePdfOutlined,
   FileTextOutlined,
   FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
-  HomeOutlined, PictureOutlined,
+  HomeOutlined, PictureOutlined, QrcodeOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
   ProfileOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
@@ -28,6 +28,9 @@ const ACTIONS = [
   { id: 'go-images', title: '打开图片处理', sub: '压缩 / 变换 / 水印 / 合并', icon: <PictureOutlined />, href: '#/images' },
   { id: 'go-videos', title: '打开视频处理', sub: '压缩 / 裁剪 / 转码 / GIF', icon: <VideoCameraOutlined />, href: '#/videos' },
   { id: 'go-pdf2cad', title: '打开 PDF 转 CAD', sub: '矢量图纸 → 可编辑 DXF', icon: <FilePdfOutlined />, href: '#/pdf2cad' },
+  { id: 'go-pdftools', title: '打开 PDF 工具集', sub: '合并 / 拆分 / 压缩 / 提取文字', icon: <FilePdfOutlined />, href: '#/pdftools' },
+  { id: 'go-audio', title: '打开音频处理', sub: '剪辑 / 转换 / 合并 / 分离 / 降噪', icon: <AudioOutlined />, href: '#/audio' },
+  { id: 'go-qr', title: '打开二维码', sub: '生成 / 识别，全程本地处理', icon: <QrcodeOutlined />, href: '#/qr' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
   { id: 'go-sites', title: '打开网站监听', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
   { id: 'go-memory', title: '打开屏幕记忆', sub: '搜索看过的画面 · 时间分布', icon: <HistoryOutlined />, href: '#/memory' },
