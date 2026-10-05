@@ -103,6 +103,16 @@ class BuildArgsTest(unittest.TestCase):
         self.assertTrue(af.startswith("highpass=f=80,"))
         self.assertIn("afftdn=nr=30:tn=1", af)
 
+    def test_edit_middle_cut_keeps_gain_and_eq(self):
+        """回归：留中间剪切时音量/EQ 滤镜不能被丢掉（曾只在留两边分支挂 -af）。"""
+        argv = at.build_args(
+            "edit", {"keep": "middle", "start": 0.5, "end": 1.5, "gain": 6,
+                     "gains": [0, 0, 4, 0, 0, 0], "format": "wav"},
+            [self.wav], "o.wav", "ffmpeg")
+        af = argv[argv.index("-af") + 1]
+        self.assertIn("volume=6.0dB", af)
+        self.assertIn("equalizer=f=400:t=q:w=1.0:g=4.0", af)
+
     def test_trim_range(self):
         argv = at.build_args("trim", {"mode": "range", "start": 1.5, "end": 4,
                                       "format": "mp3"},
@@ -201,6 +211,37 @@ class EndToEndTest(unittest.TestCase):
         from vigil.video_tools import ffprobe_meta
         d = float(ffprobe_meta(res["results"][0]["path"])["duration"])
         self.assertAlmostEqual(d, 2.0, delta=0.2)
+
+    def test_edit_middle_cut_loudness_applies(self):
+        """回归（端到端）：留中间 + 选区 + 音量增益，输出响度必须真的变化。
+        用 0.2 幅度自造源，+12dB 后不削波，RMS 比应精确落在 +12dB 附近。"""
+        import array as _array
+        import math
+        import wave as _wave
+
+        def rms_of(path):
+            with _wave.open(path, "rb") as w:
+                raw = w.readframes(w.getnframes())
+            xs = _array.array("h")
+            xs.frombytes(raw)
+            return math.sqrt(sum(x * x for x in xs) / len(xs)) / 32767
+
+        src = os.path.join(self.tmp.name, "quiet.wav")
+        sr, sec, amp = 44100, 2.0, 0.2
+        frames = _array.array("h", (
+            int(amp * 32767 * math.sin(2 * math.pi * 440 * i / sr))
+            for i in range(int(sr * sec))))
+        with _wave.open(src, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(frames.tobytes())
+
+        out = self._out()
+        res = at.run("edit", {"keep": "middle", "start": 0.5, "end": 1.5,
+                              "gain": 12, "format": "wav"}, [src], out)
+        ratio_db = 20 * math.log10(rms_of(res["results"][0]["path"]) / rms_of(src))
+        self.assertAlmostEqual(ratio_db, 12.0, delta=1.0)
 
     def test_edit_requires_something_to_do(self):
         with self.assertRaises(VideoToolsError):

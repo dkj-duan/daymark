@@ -273,6 +273,8 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str,
         if has_cut and keep == "middle":
             args += ["-ss", f"{start:.3f}", "-i", src,
                      "-t", f"{end - start:.3f}"]
+            if chain_parts:
+                args += ["-af", ",".join(chain_parts)]
         else:
             args += ["-i", src]
             if has_cut:
