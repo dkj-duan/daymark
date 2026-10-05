@@ -149,6 +149,8 @@ class SshStorageMixin:
     def append_ssh_ai_message(self, session_id: int, role: str, content: str,
                               reasoning: str = "",
                               error: bool = False) -> int:
+        """追加消息并顶起会话 updated_at；会话不存在（已被限流删除）时
+        返回 0、不写入。"""
         now = _now_ms()
         sid = int(session_id)
         with self._lock:

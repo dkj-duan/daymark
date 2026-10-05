@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -43,12 +44,15 @@ class SshAiHistoryStorageTest(unittest.TestCase):
         self.assertEqual(self.storage.list_ssh_ai_sessions("nope"), [])
 
     def test_session_limit_20_deletes_oldest_with_messages(self):
-        ids = [self.storage.add_ssh_ai_session("h1", "机", f"t{i}")
-               for i in range(21)]
+        # 最旧会话先建、消息在它仍存活时写入；其后创建的会话 updated_at
+        # 必不早于写入时刻，故第 21 个触发修剪时它必是最旧、必被删。
+        # 同一毫秒时靠 id DESC 兜底，id 最小也必先删——级联断言非空跑。
+        ids = [self.storage.add_ssh_ai_session("h1", "机", "t0")]
         self.storage.append_ssh_ai_message(ids[0], "user", "旧消息")
+        for i in range(1, 21):
+            ids.append(self.storage.add_ssh_ai_session("h1", "机", f"t{i}"))
         left = self.storage.list_ssh_ai_sessions("h1")
         self.assertEqual(len(left), 20)
-        # 同一毫秒创建：排序带 id DESC 兜底，最旧（id 最小）必被删
         self.assertNotIn(ids[0], [s["id"] for s in left])
         # 级联：被删会话的消息一并删除
         self.assertEqual(self.storage.get_ssh_ai_messages(ids[0]), [])
@@ -65,9 +69,10 @@ class SshAiHistoryStorageTest(unittest.TestCase):
     def test_append_touches_session_updated_at(self):
         sid = self.storage.add_ssh_ai_session("h1", "机", "顶上来")
         before = self.storage.get_ssh_ai_session(sid)["updated_at"]
+        time.sleep(0.002)
         self.storage.append_ssh_ai_message(sid, "user", "新消息")
         after = self.storage.get_ssh_ai_session(sid)["updated_at"]
-        self.assertGreaterEqual(after, before)
+        self.assertGreater(after, before)
         # 顶上来的会话在列表里排第一（后续会话 updated_at 更新）
         self.storage.add_ssh_ai_session("h1", "机", "后来者")
         self.assertEqual(self.storage.list_ssh_ai_sessions("h1")[0]["title"],
