@@ -1,16 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Checkbox, Input, InputNumber, Modal, Popover, Radio, Space, Tooltip } from 'antd';
+import { App as AntApp, Button, Input, InputNumber, Modal, Popover, Radio, Space, Tooltip } from 'antd';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import {
-  ArrowLeftOutlined, CloseOutlined, CloudServerOutlined, CodeOutlined, CopyOutlined,
+  ArrowLeftOutlined, CloseOutlined, CloudServerOutlined, CodeOutlined,
   DeleteOutlined, DownloadOutlined, EditOutlined, FileOutlined, FolderFilled,
-  FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PlayCircleOutlined,
-  PlusOutlined, RobotOutlined, ReloadOutlined, SendOutlined, VerticalLeftOutlined,
+  FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
+  PlusOutlined, RobotOutlined, ReloadOutlined, VerticalLeftOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { EyeTracker } from '../EyeTracker.jsx';
+import SshAiPanel from './SshAiPanel.jsx';
 import '../styles/ssh.css';
 
 const fmtSize = (n) => {
@@ -82,13 +83,6 @@ export default function SshPage({ go }) {
   const [installing, setInstalling] = useState(false);
   // AI 助手
   const [llmHasKey, setLlmHasKey] = useState(null);   // LLM API Key 是否已配置
-  const [chat, setChat] = useState([]);                // [{role, content, error?}]
-  const [aiInput, setAiInput] = useState('');
-  const [aiBusy, setAiBusy] = useState(false);
-  const [aiCtx, setAiCtx] = useState(true);            // 附终端输出
-  // 常见运维问题——聊天窗空白时一键提问
-  const AI_CHIPS = ['磁盘满了怎么快速定位？', '服务起不来怎么排查？',
-    '看下最近的报错日志', '端口被占用怎么查？'];
   const [sessions, setSessions] = useState([]);        // [{id, label, closed}]
   const [activeId, setActiveId] = useState('');
   const [connecting, setConnecting] = useState('');
@@ -105,14 +99,9 @@ export default function SshPage({ go }) {
   const [sftpBusy, setSftpBusy] = useState(false);
   // AI 悬浮聊天窗开关
   const [aiOpen, setAiOpen] = useState(false);
-  const [aiPos, setAiPos] = useState(null);            // 拖拽后的面板位置（相对页面容器）
-  const [aiDrag, setAiDrag] = useState(false);         // 正在拖拽头部
+  const openAi = () => setAiOpen(true);
+  const closeAi = () => setAiOpen(false);
   const screenRef = useRef(null);
-  const panelRef = useRef(null);
-  const listRef = useRef(null);
-  const aiInputRef = useRef(null);
-  const stickRef = useRef(true);                       // 贴底自动滚动（用户上翻后暂停）
-  const dragRef = useRef(null);
   // 布局折叠状态：记忆在 localStorage
   const [railOpen, setRailOpen] = useState(
     () => localStorage.getItem('vigil_ssh_rail') !== '0');
@@ -170,148 +159,6 @@ export default function SshPage({ go }) {
   }, [loadHosts, loadSnips]);
 
   // AI 配置探测改由 /api/ssh/status 返回（llm_has_key）
-
-  /* ---------- AI 助手 ---------- */
-  // 贴底才自动滚（流式输出时持续跟底；用户上翻阅读则暂停，不抢滚动）
-  useEffect(() => {
-    if (!stickRef.current) return;
-    const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [chat, aiBusy]);
-  const onListScroll = () => {
-    const el = listRef.current;
-    if (!el) return;
-    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
-  };
-
-  const openAi = () => {
-    setAiOpen(true);
-    stickRef.current = true;
-    setTimeout(() => aiInputRef.current?.focus(), 200);   // 等开窗动画后聚焦输入框
-  };
-  const closeAi = () => setAiOpen(false);
-
-  /* 头部拖拽：面板可拖到页面任意位置（坐标相对 ssh-screen，pointer capture 防移出丢失） */
-  const onDragStart = (e) => {
-    if (e.target.closest('button, .ant-checkbox-wrapper, input, label')) return;
-    const panel = panelRef.current;
-    const host = screenRef.current;
-    if (!panel || !host) return;
-    const hr = host.getBoundingClientRect();
-    const r = panel.getBoundingClientRect();
-    dragRef.current = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-    setAiPos({ x: r.left - hr.left, y: r.top - hr.top });
-    setAiDrag(true);
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
-  const onDragMove = (e) => {
-    const d = dragRef.current;
-    if (!d || !aiDrag || !panelRef.current || !screenRef.current) return;
-    const hr = screenRef.current.getBoundingClientRect();
-    const pw = panelRef.current.offsetWidth;
-    const ph = panelRef.current.offsetHeight;
-    const x = Math.min(Math.max(8, e.clientX - d.dx - hr.left), Math.max(8, hr.width - pw - 8));
-    const y = Math.min(Math.max(8, e.clientY - d.dy - hr.top), Math.max(8, hr.height - ph - 8));
-    setAiPos({ x, y });
-  };
-  const onDragEnd = () => { dragRef.current = null; setAiDrag(false); };
-
-  // 回复渲染：```bash 代码块 → 可一键发送到终端的命令卡
-  const renderReply = (text) => {
-    const parts = String(text).split(/```(?:bash|sh|shell)?\n?/);
-    return parts.map((part, i) => {
-      if (i % 2 === 1) {
-        const cmd = part.trim();
-        return (
-          <div key={i} className="code-card">
-            <pre>{cmd}</pre>
-            <div className="ops">
-              <Button size="small" type="text" icon={<CopyOutlined />}
-                onClick={() => {
-                  navigator.clipboard.writeText(cmd).then(
-                    () => message.success('已复制'),
-                    () => message.warning('复制失败'));
-                }}>复制</Button>
-              <Button size="small" type="text" icon={<PlayCircleOutlined />}
-                disabled={!activeRef.current}
-                onClick={() => {
-                  sendRef.current(activeRef.current, cmd + '\n');
-                  message.success('已发送到终端');
-                }}>发送到终端</Button>
-            </div>
-          </div>
-        );
-      }
-      return <span key={i} className="txt">{part}</span>;
-    });
-  };
-
-  const sendAi = async (quick) => {
-    const prompt = (typeof quick === 'string' ? quick : aiInput).trim();
-    if (!prompt || aiBusy) return;
-    if (llmHasKey === false) {
-      message.warning('未配置 AI API Key，请到「设置 → 周报 AI」填写'); return;
-    }
-    const history = chat.filter((m) => !m.error).slice(-12)
-      .map((m) => ({ role: m.role, content: m.content }));
-    setChat((prev) => [...prev,
-      { role: 'user', content: prompt },
-      { role: 'assistant', content: '', reasoning: '', streaming: true }]);
-    setAiInput('');
-    setAiBusy(true);
-    stickRef.current = true;   // 主动提问后恢复贴底跟滚
-    try {
-      const d = await api('POST', '/api/ssh/ai', {
-        prompt,
-        history,
-        session_id: activeRef.current,
-        include_screen: aiCtx && !!activeRef.current,
-      });
-      // 流式轮询 job：增量刷新最后一条 assistant 消息（正文 + 思考过程）
-      for (;;) {
-        const r = await api('GET',
-          `/api/ssh/ai/result?job_id=${encodeURIComponent(d.job_id)}`);
-        setChat((prev) => prev.map((m, i) => (
-          i === prev.length - 1 && m.role === 'assistant'
-            ? { ...m, content: r.text || m.content, reasoning: r.reasoning || '' }
-            : m)));
-        if (r.done) {
-          if (r.error) {
-            setChat((prev) => prev.map((m, i) => (
-              i === prev.length - 1
-                ? { ...m, error: true, streaming: false,
-                    content: `AI 出错：${r.error}` }
-                : m)));
-          } else {
-            setChat((prev) => prev.map((m, i) => (
-              i === prev.length - 1 ? { ...m, streaming: false } : m)));
-          }
-          break;
-        }
-        await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式更跟手
-      }
-    } catch (e) {
-      setChat((prev) => [...prev,
-        { role: 'assistant', content: e.message || 'AI 调用失败', error: true }]);
-    } finally {
-      setAiBusy(false);
-    }
-  };
-
-  // Esc 关闭 AI 聊天窗（capture 阶段，先于页面级 Esc 处理；带动画退场）
-  useEffect(() => {
-    if (!aiOpen) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
-        e.preventDefault();
-        e.stopPropagation();
-        closeAi();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aiOpen]);
 
   /* ---------- 跨菜单存活：重挂载时从后端恢复活着的会话（回放缓冲区还原历史） ---------- */
   useEffect(() => {
@@ -1003,94 +850,18 @@ export default function SshPage({ go }) {
         <EyeTracker size={44} shape="Cube" eyes="Slant" follow={75} bounce={40} />
       </button>
 
-      {/* AI 聊天窗：常驻 DOM 以获得开/关双向过渡 · 可拖拽 · 贴底流式 · 快捷提问 */}
-      <div ref={panelRef}
-        className={`ssh-ai-panel${aiOpen ? ' open' : ''}${aiDrag ? ' dragging' : ''}`}
-        style={aiPos ? { left: aiPos.x, top: aiPos.y, right: 'auto', bottom: 'auto' } : undefined}
-        onPointerMove={onDragMove} onPointerUp={onDragEnd} onPointerCancel={onDragEnd}
-        aria-hidden={!aiOpen}>
-        <div className="ssh-ai-head" onPointerDown={onDragStart}>
-          <span className="ssh-ai-avatar">
-            <EyeTracker size={30} shape="Ball" eyes="Dots" follow={70} />
-          </span>
-          <div className="ssh-ai-title">
-            <b>AI 运维助手</b>
-            <span>{live ? activeSess.label : '未连接终端'}</span>
-          </div>
-          <Tooltip title="附带当前终端最近输出，AI 排查时参考">
-            <Checkbox checked={aiCtx} disabled={!activeId}
-              onChange={(e) => setAiCtx(e.target.checked)}>
-              附终端输出
-            </Checkbox>
-          </Tooltip>
-          <Button size="small" type="text" className="x"
-            icon={<CloseOutlined />} onClick={closeAi}
-            title="关闭 (Esc)" />
-        </div>
-        <div ref={listRef} onScroll={onListScroll} className="ssh-ai-list ssh-scroll">
-          {llmHasKey === false && (
-            <div className="ssh-ai-setup">
-              <span>未配置 AI API Key——到「设置 → 周报 AI」填写后即可使用</span>
-              <Button size="small" onClick={() => go?.('#/settings')}>去设置</Button>
-            </div>
-          )}
-          {!chat.length && (
-            <div className="ssh-ai-welcome">
-              <span className="icon"><RobotOutlined /></span>
-              <p>遇到问题，先问 AI</p>
-              <span>
-                描述现象让 AI 帮你排查；勾选「附终端输出」AI 能看到你的屏幕；
-                建议的命令可一键发送到终端执行
-              </span>
-            </div>
-          )}
-          {chat.map((m, i) => (
-            <div key={i} className={`ssh-msg ${m.role}${m.error ? ' err' : ''}`}>
-              {m.reasoning ? (
-                <details className="think" open={!!m.streaming}>
-                  <summary>思考过程</summary>
-                  <div className="think-body">{m.reasoning}</div>
-                </details>
-              ) : null}
-              {m.role === 'assistant'
-                ? renderReply(m.content)
-                : <span className="txt">{m.content}</span>}
-              {m.streaming && <span className="cursor">▍</span>}
-            </div>
-          ))}
-          {aiBusy && !chat.some((m) => m.streaming) && (
-            <div className="ssh-msg assistant loading">
-              <span className="dot-pulse"><i /><i /><i /></span>思考中…
-            </div>
-          )}
-        </div>
-        {/* 快捷提问：空会话时显示常用排查问题，一点即问 */}
-        {!chat.length && (
-          <div className="ssh-ai-chips">
-            {AI_CHIPS.map((c) => (
-              <button key={c} type="button" disabled={aiBusy || llmHasKey === false}
-                onClick={() => sendAi(c)}>{c}</button>
-            ))}
-          </div>
-        )}
-        <div className="ssh-ai-input">
-          <div className="ssh-ai-input-row">
-            <Input.TextArea
-              ref={aiInputRef}
-              value={aiInput}
-              placeholder="描述问题，如：磁盘占用过高怎么排查"
-              autoSize={{ minRows: 1, maxRows: 5 }}
-              onChange={(e) => setAiInput(e.target.value)}
-              onPressEnter={(e) => {
-                if (!e.shiftKey) { e.preventDefault(); sendAi(); }
-              }}
-            />
-            <Button type="primary" icon={<SendOutlined />} loading={aiBusy}
-              disabled={llmHasKey === false} onClick={() => sendAi()} />
-          </div>
-          <div className="ssh-ai-hint">Enter 发送 · Shift+Enter 换行 · Esc 关闭</div>
-        </div>
-      </div>
+      {/* AI 悬浮聊天窗：常驻 DOM 双向过渡；会话/历史逻辑在组件内 */}
+      <SshAiPanel
+        open={aiOpen} onOpenChange={setAiOpen}
+        containerRef={screenRef}
+        sessionId={activeId}
+        sessionLabel={live ? activeSess?.label || '' : ''}
+        hostKey={activeSess?.host_key || ''}
+        hostLabel={activeSess?.label || ''}
+        llmHasKey={llmHasKey}
+        sendToTerminal={(cmd) => sendRef.current?.(activeId, `${cmd}\n`)}
+        go={go}
+      />
     </div>
   );
 }
