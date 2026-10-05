@@ -167,7 +167,7 @@ export default function SshPage({ go }) {
         const d = await api('GET', '/api/ssh/sessions');
         const live = (d.sessions || []).filter((s) => !s.closed);
         if (!live.length) return;
-        setSessions(live.map((s) => ({ id: s.id, label: s.label })));
+        setSessions(live.map((s) => ({ id: s.id, label: s.label, host_key: s.host_key || '' })));
         setActiveId((cur) => cur || live[0].id);
         for (const s of live) sinceRef.current[s.id] = 0;   // 从头回放缓冲区 → 历史还原
       } catch { /* ignore */ }
@@ -282,7 +282,7 @@ export default function SshPage({ go }) {
     try {
       const d = await api('POST', '/api/ssh/connect', payload);
       sinceRef.current[d.id] = 0;
-      setSessions((prev) => [...prev, { id: d.id, label: d.label }]);
+      setSessions((prev) => [...prev, { id: d.id, label: d.label, host_key: d.host_key || '' }]);
       setActiveId(d.id);
       setStage('term');            // 连接成功 → 进入终端面板
       message.success(`已连接 ${d.label}`);
