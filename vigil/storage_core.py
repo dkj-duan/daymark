@@ -16,6 +16,7 @@ from .storage_monitor import MonitorStorageMixin
 from .storage_notes import NotesStorageMixin
 from .storage_report import ReportStorageMixin
 from .storage_stats import StatsStorageMixin
+from .storage_ssh import SshStorageMixin
 from .storage_sync import SyncStorageMixin
 from .storage_schema import FTS_SCHEMA, SCHEMA
 from .storage_todo import TodoStorageMixin
@@ -38,6 +39,7 @@ class Storage(
     CaptureStorageMixin,
     MemoryStorageMixin,
     SnipsStorageMixin,
+    SshStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
