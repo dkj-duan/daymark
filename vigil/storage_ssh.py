@@ -1,0 +1,209 @@
+"""SSH 主机连接配置与快捷命令的存储（Storage Mixin）。
+
+表：
+- ssh_hosts   保存的连接（名称/主机/端口/用户/认证方式/凭据）。
+              密码与私钥口令只落库，任何 API 输出都不回传明文（只给 has_*）。
+- ssh_snips   快捷命令片段（name + command），点击即发送到当前终端。
+
+删除主机为硬删；无 FTS 需求（条目量小，LIKE 足够）。
+"""
+from __future__ import annotations
+
+import time
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class SshStorageMixin:
+
+    # ---------- 主机连接 ----------
+
+    def add_ssh_host(self, name: str, host: str, port: int, username: str,
+                     auth_type: str, password: str = "", key_path: str = "",
+                     key_passphrase: str = "") -> int:
+        cur = self._execute(
+            "INSERT INTO ssh_hosts (name, host, port, username, auth_type, password, "
+            "key_path, key_passphrase, created_at, last_connected_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            (name[:100], host[:255], int(port), username[:120], auth_type,
+             str(password or ""), key_path[:500], str(key_passphrase or ""),
+             _now_ms()))
+        return int(cur.lastrowid)
+
+    def update_ssh_host(self, hid: int, fields: dict) -> bool:
+        """按需更新；password/key_passphrase 传 None 表示保持不变。"""
+        allowed = {"name", "host", "port", "username", "auth_type",
+                   "key_path", "host_key"}
+        sets, args = [], []
+        for k in allowed:
+            if k in fields:
+                sets.append(f"{k} = ?")
+                args.append(fields[k])
+        for k in ("password", "key_passphrase"):
+            if fields.get(k) is not None:
+                sets.append(f"{k} = ?")
+                args.append(str(fields[k]))
+        if not sets:
+            return False
+        cur = self._execute(
+            f"UPDATE ssh_hosts SET {', '.join(sets)} WHERE id = ?",
+            (*args, int(hid)))
+        return cur.rowcount > 0
+
+    def touch_ssh_host(self, hid: int) -> None:
+        self._execute("UPDATE ssh_hosts SET last_connected_at = ? WHERE id = ?",
+                      (_now_ms(), int(hid)))
+
+    def list_ssh_hosts(self) -> list[dict]:
+        """列表输出：绝不回传 password / key_passphrase 明文。"""
+        rows = self._fetch_all(
+            "SELECT id, name, host, port, username, auth_type, "
+            "length(password) AS pw_len, key_path, "
+            "length(key_passphrase) AS kp_len, created_at, last_connected_at "
+            "FROM ssh_hosts ORDER BY last_connected_at DESC, id DESC")
+        return [{
+            "id": r["id"], "name": r["name"], "host": r["host"],
+            "port": r["port"], "username": r["username"],
+            "auth_type": r["auth_type"],
+            "has_password": bool(r["pw_len"]),
+            "key_path": r["key_path"],
+            "has_key_passphrase": bool(r["kp_len"]),
+            "created_at": r["created_at"],
+            "last_connected_at": r["last_connected_at"],
+        } for r in rows]
+
+    def get_ssh_host(self, hid: int) -> dict | None:
+        row = self._fetch_one(
+            "SELECT id, name, host, port, username, auth_type, password, "
+            "key_path, key_passphrase, host_key FROM ssh_hosts WHERE id = ?",
+            (int(hid),))
+        if not row:
+            return None
+        return {"id": row["id"], "name": row["name"], "host": row["host"],
+                "port": row["port"], "username": row["username"],
+                "auth_type": row["auth_type"], "password": row["password"],
+                "key_path": row["key_path"],
+                "key_passphrase": row["key_passphrase"],
+                "host_key": row["host_key"]}
+
+    def delete_ssh_host(self, hid: int) -> bool:
+        cur = self._execute("DELETE FROM ssh_hosts WHERE id = ?", (int(hid),))
+        return cur.rowcount > 0
+
+    # ---------- 快捷命令片段 ----------
+
+    def list_ssh_snips(self) -> list[dict]:
+        return self._fetch_all(
+            "SELECT id, name, command, sort FROM ssh_snips ORDER BY sort, id")
+
+    def add_ssh_snip(self, name: str, command: str, sort: int = 0) -> int:
+        cur = self._execute(
+            "INSERT INTO ssh_snips (name, command, sort) VALUES (?, ?, ?)",
+            (name[:100], str(command or "")[:2000], int(sort)))
+        return int(cur.lastrowid)
+
+    def update_ssh_snip(self, sid: int, name: str, command: str) -> bool:
+        cur = self._execute(
+            "UPDATE ssh_snips SET name = ?, command = ? WHERE id = ?",
+            (name[:100], str(command or "")[:2000], int(sid)))
+        return cur.rowcount > 0
+
+    def delete_ssh_snip(self, sid: int) -> bool:
+        cur = self._execute("DELETE FROM ssh_snips WHERE id = ?", (int(sid),))
+        return cur.rowcount > 0
+
+    # ---------- AI 聊天存档 ----------
+
+    AI_SESSION_LIMIT = 20    # 每主机保留的会话数（超限删最旧）
+    AI_MESSAGE_LIMIT = 200   # 每会话保留的消息数（超限删最旧）
+
+    def add_ssh_ai_session(self, host_key: str, host_label: str,
+                           title: str) -> int:
+        now = _now_ms()
+        hk = str(host_key or "")
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO ssh_ai_sessions "
+                "(host_key, host_label, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (hk, str(host_label or "")[:200], str(title or "")[:60],
+                 now, now))
+            sid = int(cur.lastrowid)
+            # 限流：同主机保留最近 20 个（同一毫秒创建靠 id DESC 定序）。
+            # 连接未开 foreign_keys，删会话必须手动删消息。
+            old = self._db.execute(
+                "SELECT id FROM ssh_ai_sessions WHERE host_key = ? "
+                "ORDER BY updated_at DESC, id DESC LIMIT -1 OFFSET ?",
+                (hk, self.AI_SESSION_LIMIT)).fetchall()
+            for r in old:
+                self._db.execute(
+                    "DELETE FROM ssh_ai_messages WHERE session_id = ?",
+                    (r["id"],))
+                self._db.execute(
+                    "DELETE FROM ssh_ai_sessions WHERE id = ?", (r["id"],))
+            self._db.commit()
+        return sid
+
+    def append_ssh_ai_message(self, session_id: int, role: str, content: str,
+                              reasoning: str = "",
+                              error: bool = False) -> int:
+        now = _now_ms()
+        sid = int(session_id)
+        with self._lock:
+            # 会话可能已被 20 会话限流删掉：不写孤儿消息，返回 0。
+            exists = self._db.execute(
+                "SELECT 1 FROM ssh_ai_sessions WHERE id = ?",
+                (sid,)).fetchone()
+            if not exists:
+                return 0
+            cur = self._db.execute(
+                "INSERT INTO ssh_ai_messages "
+                "(session_id, role, content, reasoning, error, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (sid, str(role or "user"),
+                 str(content or "")[:20000], str(reasoning or "")[:8000],
+                 1 if error else 0, now))
+            self._db.execute(
+                "UPDATE ssh_ai_sessions SET updated_at = ? WHERE id = ?",
+                (now, sid))
+            self._db.execute(
+                "DELETE FROM ssh_ai_messages WHERE session_id = ? AND id NOT "
+                "IN (SELECT id FROM ssh_ai_messages WHERE session_id = ? "
+                "ORDER BY id DESC LIMIT ?)",
+                (sid, sid, self.AI_MESSAGE_LIMIT))
+            self._db.commit()
+        return int(cur.lastrowid)
+
+    def get_ssh_ai_session(self, session_id: int) -> dict | None:
+        return self._fetch_one(
+            "SELECT id, host_key, host_label, title, created_at, updated_at "
+            "FROM ssh_ai_sessions WHERE id = ?", (int(session_id),))
+
+    def list_ssh_ai_sessions(self, host_key: str) -> list[dict]:
+        rows = self._fetch_all(
+            "SELECT id, host_label, title, created_at, updated_at "
+            "FROM ssh_ai_sessions WHERE host_key = ? "
+            "ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (str(host_key or ""), self.AI_SESSION_LIMIT))
+        return [dict(r) for r in rows]
+
+    def get_ssh_ai_messages(self, session_id: int) -> list[dict]:
+        rows = self._fetch_all(
+            "SELECT id, role, content, reasoning, error, created_at "
+            "FROM ssh_ai_messages WHERE session_id = ? ORDER BY id",
+            (int(session_id),))
+        return [{"id": r["id"], "role": r["role"], "content": r["content"],
+                 "reasoning": r["reasoning"], "error": bool(r["error"]),
+                 "created_at": r["created_at"]} for r in rows]
+
+    def delete_ssh_ai_session(self, session_id: int) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "DELETE FROM ssh_ai_sessions WHERE id = ?", (int(session_id),))
+            self._db.execute(
+                "DELETE FROM ssh_ai_messages WHERE session_id = ?",
+                (int(session_id),))
+            self._db.commit()
+        return cur.rowcount > 0

@@ -288,6 +288,58 @@ CREATE TABLE IF NOT EXISTS activity_events (
 );
 CREATE INDEX IF NOT EXISTS idx_activity_day ON activity_events (day);
 CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_events (start_ts);
+
+-- SSH 主机连接配置（本地单用户：凭据只落本地库，API 输出永不回传明文）。
+-- auth_type: password | key。key 模式用 key_path 指向本地私钥文件。
+CREATE TABLE IF NOT EXISTS ssh_hosts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL DEFAULT '',
+    host       TEXT NOT NULL,
+    port       INTEGER NOT NULL DEFAULT 22,
+    username   TEXT NOT NULL DEFAULT 'root',
+    auth_type  TEXT NOT NULL DEFAULT 'password',
+    password   TEXT NOT NULL DEFAULT '',
+    key_path   TEXT NOT NULL DEFAULT '',
+    key_passphrase TEXT NOT NULL DEFAULT '',
+    host_key    TEXT NOT NULL DEFAULT '',   -- TOFU：首次连接记录的指纹
+    created_at INTEGER NOT NULL,
+    last_connected_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_hosts_last ON ssh_hosts (last_connected_at);
+
+-- SSH 快捷命令片段（一键发送到当前终端）
+CREATE TABLE IF NOT EXISTS ssh_snips (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    name    TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    sort    INTEGER NOT NULL DEFAULT 0
+);
+
+-- SSH AI 运维助手聊天存档：按主机分组的多会话历史。
+-- 只做回看，不参与生成（生成上下文仍由前端 /api/ssh/ai 的 history 传入）。
+-- host_key：h<主机id> 或 user@host:port，未连接终端时为 ''。
+CREATE TABLE IF NOT EXISTS ssh_ai_sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_key   TEXT NOT NULL,
+    host_label TEXT NOT NULL DEFAULT '',
+    title      TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_ai_sessions_host
+    ON ssh_ai_sessions (host_key, updated_at);
+
+CREATE TABLE IF NOT EXISTS ssh_ai_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    role       TEXT NOT NULL,
+    content    TEXT NOT NULL DEFAULT '',
+    reasoning  TEXT NOT NULL DEFAULT '',
+    error      INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_ai_messages_session
+    ON ssh_ai_messages (session_id, id);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA
