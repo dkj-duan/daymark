@@ -128,6 +128,12 @@ export default function SshAiPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, hostKey]);
 
+  // 切换终端主机：旧主机的聊天上下文与存档归属不适用，重置为新会话
+  useEffect(() => {
+    setChat([]);
+    setChatSid(null);
+  }, [hostKey]);
+
   const toggleHist = () => {
     if (view === 'hist') { setView('chat'); return; }
     setView('hist');
@@ -135,6 +141,7 @@ export default function SshAiPanel({
   };
 
   const newChat = () => {
+    if (aiBusy) { message.warning('回复生成中，请稍候再操作'); return; }
     setChat([]);
     setChatSid(null);
     setView('chat');
@@ -163,6 +170,9 @@ export default function SshAiPanel({
   };
 
   const removeSession = async (id) => {
+    if (aiBusy && id === chatSid) {
+      message.warning('回复生成中，请稍候再操作'); return;
+    }
     try {
       await api('POST', '/api/ssh/ai/session/delete', { session_id: id });
       setHist((prev) => prev.filter((s) => s.id !== id));
@@ -174,7 +184,8 @@ export default function SshAiPanel({
   };
 
   // 存档一条消息：失败只提醒、绝不打断聊天。返回会话 id——
-  // 不带 session_id 时后端建新会话并回传。
+  // 不带 session_id 时后端建新会话并回传。会话已被修剪/删除（404）时
+  // 回 null，让下一次存档自动建新会话，避免死会话 id 永久 404。
   const saveMsg = async (sid, msg) => {
     try {
       const d = await api('POST', '/api/ssh/ai/session/save', {
@@ -184,9 +195,9 @@ export default function SshAiPanel({
         ...msg,
       });
       return d.session_id;
-    } catch {
+    } catch (e) {
       message.warning('历史保存失败');
-      return sid;
+      return String(e.message || '').includes('不存在') ? null : sid;
     }
   };
 
@@ -241,12 +252,14 @@ export default function SshAiPanel({
         }
         await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式更跟手
       }
-      // 终态落库（含 reasoning/error）；流式中间态不落
-      sid = await saveMsg(sid, {
-        role: 'assistant', content: finalText, reasoning: finalReason,
-        error: finalErr,
-      });
-      setChatSid(sid);
+      // 终态落库（含 reasoning/error）；流式中间态不落；空回复且非错误不落（防 400）
+      if (finalText.trim() || finalErr) {
+        sid = await saveMsg(sid, {
+          role: 'assistant', content: finalText, reasoning: finalReason,
+          error: finalErr,
+        });
+        setChatSid(sid);
+      }
     } catch (e) {
       setChat((prev) => [...prev,
         { role: 'assistant', content: e.message || 'AI 调用失败', error: true }]);
@@ -323,7 +336,7 @@ export default function SshAiPanel({
               <Popconfirm title="删除该会话及其全部消息？" okText="删除"
                 cancelText="取消" okButtonProps={{ danger: true }}
                 onConfirm={() => removeSession(s.id)}>
-                <Button size="small" type="text" danger
+                <Button size="small" type="text" danger title="删除会话"
                   icon={<DeleteOutlined />} />
               </Popconfirm>
             </div>

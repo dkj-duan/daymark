@@ -83,7 +83,7 @@ export default function SshPage({ go }) {
   const [installing, setInstalling] = useState(false);
   // AI 助手
   const [llmHasKey, setLlmHasKey] = useState(null);   // LLM API Key 是否已配置
-  const [sessions, setSessions] = useState([]);        // [{id, label, closed}]
+  const [sessions, setSessions] = useState([]);        // [{id, label, host_key, closed}]
   const [activeId, setActiveId] = useState('');
   const [connecting, setConnecting] = useState('');
   const [hostModal, setHostModal] = useState(null);    // 编辑中的主机表单
