@@ -2,11 +2,15 @@
 import os
 import sys
 import tempfile
+import threading  # noqa: E402
 import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from vigil.api import Api  # noqa: E402
+from vigil.notify import Notifier  # noqa: E402
+from vigil.scheduler import Scheduler  # noqa: E402
 from vigil.storage import Storage  # noqa: E402
 
 
@@ -85,6 +89,81 @@ class SshAiHistoryStorageTest(unittest.TestCase):
         self.assertIsNone(self.storage.get_ssh_ai_session(sid))
         self.assertEqual(self.storage.get_ssh_ai_messages(sid), [])
         self.assertFalse(self.storage.delete_ssh_ai_session(sid))
+
+
+class SshAiHistoryApiTest(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.storage = Storage(os.path.join(self.tmp.name, "t.db"))
+        self.notifier = Notifier(self.storage)
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+        self.api = Api(self.storage, self.scheduler, self.notifier, self_port=8686)
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+        self.tmp.cleanup()
+
+    def _call(self, method, path, body=None):
+        return self.api.handle(method, path, {}, body or {})
+
+    def test_save_list_messages_delete_roundtrip(self):
+        # 首条消息建会话（无 session_id），标题取内容前 30 字
+        status, d = self._call("POST", "/api/ssh/ai/session/save", {
+            "host_key": "h1", "host_label": "生产机",
+            "role": "user", "content": "磁盘满了怎么快速定位？进程占用很高那种情况",
+        })
+        self.assertEqual(status, 200)
+        sid = d["session_id"]
+        self.assertTrue(sid)
+
+        # 追加 assistant 消息复用 session_id
+        _, d2 = self._call("POST", "/api/ssh/ai/session/save", {
+            "session_id": sid, "host_key": "h1", "host_label": "生产机",
+            "role": "assistant", "content": "先 df -h", "reasoning": "看根分区",
+            "error": False,
+        })
+        self.assertEqual(d2["session_id"], sid)
+
+        # 按主机列表：只回 h1 分组，标题为截断后的首条消息
+        _, d3 = self.api.handle("GET", "/api/ssh/ai/sessions",
+                                {"host": ["h1"]}, {})
+        self.assertEqual(len(d3["sessions"]), 1)
+        self.assertEqual(d3["sessions"][0]["title"],
+                         "磁盘满了怎么快速定位？进程占用很高那种情况"[:30])
+
+        # 拉消息
+        _, d4 = self.api.handle("GET", "/api/ssh/ai/session/messages",
+                                {"session_id": [str(sid)]}, {})
+        self.assertEqual(len(d4["messages"]), 2)
+        self.assertEqual(d4["messages"][1]["reasoning"], "看根分区")
+        self.assertIs(d4["messages"][1]["error"], False)
+
+        # 删除
+        _, d5 = self._call("POST", "/api/ssh/ai/session/delete",
+                           {"session_id": sid})
+        self.assertTrue(d5["ok"])
+        self.assertEqual(self.storage.list_ssh_ai_sessions("h1"), [])
+
+    def test_api_validation(self):
+        with self.assertRaises(Exception):
+            self._call("POST", "/api/ssh/ai/session/save",
+                       {"host_key": "h1", "role": "user", "content": ""})
+        with self.assertRaises(Exception):
+            self._call("POST", "/api/ssh/ai/session/save",
+                       {"host_key": "h1", "role": "system", "content": "x"})
+        with self.assertRaises(Exception):
+            self._call("POST", "/api/ssh/ai/session/delete",
+                       {"session_id": 999999})
+        with self.assertRaises(Exception):
+            self.api.handle("GET", "/api/ssh/ai/session/messages",
+                            {"session_id": ["999999"]}, {})
+
+    def test_generation_route_still_requires_prompt(self):
+        # 生成链路不改：空 prompt 仍报错（防本任务误伤 S5 的解耦约束）
+        with self.assertRaises(Exception):
+            self._call("POST", "/api/ssh/ai", {"prompt": ""})
 
 
 if __name__ == "__main__":

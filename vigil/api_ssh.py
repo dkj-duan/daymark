@@ -1,0 +1,413 @@
+"""SSH 终端 API：主机管理 / 会话 / 终端 IO / SFTP / 快捷命令。
+
+凭据安全约定：密码与私钥口令只落本地库、只在服务端用于连接，
+任何 list/get 输出只给 has_password / has_key_passphrase；
+会话 sid 为随机 token，持有即权限。
+"""
+from __future__ import annotations
+
+import os
+import threading
+import uuid
+
+from .api_common import ApiError
+from . import ssh_tools
+from .ssh_tools import SshError
+
+
+class SshApiMixin:
+
+    def _ssh_call(self, fn, *args, **kwargs):
+        """SshError → ApiError 统一转换（之前裸 SshError 会落 500）。"""
+        try:
+            return fn(*args, **kwargs)
+        except SshError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def _ssh_manager(self):
+        manager = getattr(self, "_ssh_sessions", None)
+        if manager is None:
+            manager = ssh_tools.SshSessionManager()
+            self._ssh_sessions = manager
+        return manager
+
+    def _ssh_inbox(self) -> str:
+        """SFTP 下载的本地落盘目录：数据目录/ssh-files。"""
+        d = os.path.join(self.images_data_base_dir(), "ssh-files")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def ssh_status(self, match, query, body):
+        """paramiko / LLM Key 可用性探测（页面据此显示安装与引导条）。"""
+        from . import reports as reports_mod
+        try:
+            llm_cfg = reports_mod.report_settings(self.storage).get("llm") or {}
+            llm_has_key = bool(llm_cfg.get("api_key"))
+        except Exception:
+            llm_has_key = False
+        return 200, {"ok": True, "available": ssh_tools.paramiko_available(),
+                     "llm_has_key": llm_has_key}
+
+    # ---------- 主机管理 ----------
+
+    def ssh_hosts(self, match, query, body):
+        return 200, {"ok": True, "hosts": self.storage.list_ssh_hosts()}
+
+    def ssh_host_save(self, match, query, body):
+        body = body or {}
+        name = str(body.get("name") or "").strip()
+        host = str(body.get("host") or "").strip()
+        username = str(body.get("username") or "root").strip() or "root"
+        port = body.get("port") or 22
+        auth_type = str(body.get("auth_type") or "password")
+        if not name:
+            raise ApiError(400, "请填写连接名称")
+        if not host:
+            raise ApiError(400, "请填写主机地址")
+        try:
+            port = int(port)
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, "端口无效") from e
+        if not 1 <= port <= 65535:
+            raise ApiError(400, "端口范围 1-65535")
+        if auth_type not in ("password", "key"):
+            raise ApiError(400, "认证方式必须是 password / key")
+        key_path = str(body.get("key_path") or "").strip().strip('"')
+        if auth_type == "key":
+            if key_path and not os.path.isfile(
+                    os.path.expanduser(key_path.strip('"'))):
+                raise ApiError(400, f"私钥文件不存在：{key_path}")
+        hid = body.get("id")
+        fields = {
+            "name": name, "host": host, "port": port, "username": username,
+            "auth_type": auth_type,
+            "key_path": os.path.expanduser(key_path) if key_path else "",
+            # None = 保持不变（编辑时密码留空不会清掉已保存的凭据）
+            "password": body.get("password") or None,
+            "key_passphrase": body.get("key_passphrase") or None,
+        }
+        if hid:
+            if not self.storage.update_ssh_host(int(hid), fields):
+                raise ApiError(404, "主机不存在")
+            return 200, {"ok": True, "hosts": self.storage.list_ssh_hosts()}
+        if auth_type == "password" and not (body.get("password") or ""):
+            raise ApiError(400, "密码认证需要填写密码")
+        self.storage.add_ssh_host(
+            name, host, port, username, auth_type,
+            password=str(body.get("password") or ""),
+            key_path=fields["key_path"],
+            key_passphrase=str(body.get("key_passphrase") or ""))
+        return 200, {"ok": True, "hosts": self.storage.list_ssh_hosts()}
+
+    def ssh_host_delete(self, match, query, body):
+        body = body or {}
+        hid = body.get("id")
+        if not self.storage.delete_ssh_host(int(hid)):
+            raise ApiError(404, "主机不存在")
+        return 200, {"ok": True, "hosts": self.storage.list_ssh_hosts()}
+
+    # ---------- 终端会话 ----------
+
+    def ssh_connect(self, match, query, body):
+        manager = self._ssh_manager()
+        if not ssh_tools.paramiko_available():
+            raise SshError(400, "SSH 终端需要 paramiko 组件：点「一键安装」"
+                                "或 pip install paramiko")
+        body = body or {}
+        hid = body.get("host_id")
+        stored_key = ""
+        if hid:
+            profile = self.storage.get_ssh_host(int(hid))
+            if not profile:
+                raise ApiError(404, "主机配置不存在")
+            r = self._ssh_call(manager.connect, 
+                host=profile["host"], port=profile["port"],
+                username=profile["username"], auth_type=profile["auth_type"],
+                password=profile["password"], key_path=profile["key_path"],
+                key_passphrase=profile["key_passphrase"],
+                label=profile["name"] or
+                      f"{profile['username']}@{profile['host']}",
+                stored_host_key=profile.get("host_key") or "",
+                on_host_key=lambda fp: self.storage.update_ssh_host(
+                    int(hid), {"host_key": fp}))
+            self.storage.touch_ssh_host(int(hid))
+            host_key = f"h{int(hid)}"
+        else:
+            r = self._ssh_call(
+                manager.connect,
+                host=str(body.get("host") or ""), port=int(body.get("port") or 22),
+                username=str(body.get("username") or "root"),
+                auth_type=str(body.get("auth_type") or "password"),
+                password=str(body.get("password") or ""),
+                key_path=str(body.get("key_path") or ""))
+            host_key = (f"{str(body.get('username') or 'root')}@"
+                        f"{str(body.get('host') or '')}:"
+                        f"{int(body.get('port') or 22)}")
+        # 聊天存档按主机分组：把分组键挂到会话对象，list_sessions 一并返回
+        self._ssh_manager().get(r["id"]).host_key = host_key
+        return 200, {"ok": True, "host_key": host_key, **r}
+
+    def ssh_output(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+
+        sid = q("session_id")
+        session = self._ssh_call(self._ssh_manager().get, sid)
+        r = self._ssh_call(
+            session.read_since,
+            int(q("since", "0") or 0),
+            float(q("wait", str(ssh_tools.READ_WAIT_SEC)) or 0))
+        if r["closed"]:
+            # 已把断开状态告诉前端，注册表随之移除（防会话泄漏）
+            self._ssh_manager().sessions.pop(sid, None)
+        import base64
+        return 200, {"ok": True, "index": r["index"], "closed": r["closed"],
+                     "data": base64.b64encode(r["data"]).decode("ascii")}
+
+    def ssh_input(self, match, query, body):
+        body = body or {}
+        self._ssh_call(lambda: self._ssh_manager().get(
+            str(body.get("session_id") or "")).send(str(body.get("data") or "")))
+        return 200, {"ok": True}
+
+    def ssh_resize(self, match, query, body):
+        body = body or {}
+        self._ssh_call(self._ssh_manager().get(
+            str(body.get("session_id") or "")).resize,
+            int(body.get("cols") or 80), int(body.get("rows") or 24))
+        return 200, {"ok": True}
+
+    def ssh_close(self, match, query, body):
+        self._ssh_manager().close(str((body or {}).get("session_id") or ""))
+        return 200, {"ok": True}
+
+    def ssh_install(self, match, query, body):
+        """一键安装 paramiko（国内镜像链）。装完无需重启。"""
+        import importlib.util
+        if ssh_tools.paramiko_available():
+            return 200, {"ok": True, "message": "SSH 组件已就绪"}
+        from . import deps
+        log: list[str] = []
+        ok = deps.pip_install(
+            "paramiko",
+            check=lambda: importlib.util.find_spec("paramiko") is not None,
+            on_log=log.append)
+        return 200, {
+            "ok": ok,
+            "log": "\n".join(log)[-2000:],
+            "message": ("SSH 组件安装成功" if ok
+                        else "安装失败，请手动执行：pip install paramiko"),
+        }
+
+    # ---------- 快捷命令 ----------
+
+    def ssh_snips(self, match, query, body):
+        return 200, {"ok": True, "snips": self.storage.list_ssh_snips()}
+
+    def ssh_snip_save(self, match, query, body):
+        body = body or {}
+        name = str(body.get("name") or "").strip()
+        command = str(body.get("command") or "").rstrip()
+        if not name or not command:
+            raise ApiError(400, "名称与命令都不能为空")
+        sid = body.get("id")
+        if sid:
+            self.storage.update_ssh_snip(int(sid), name, command)
+        else:
+            self.storage.add_ssh_snip(name, command)
+        return 200, {"ok": True, "snips": self.storage.list_ssh_snips()}
+
+    def ssh_snip_delete(self, match, query, body):
+        body = body or {}
+        self.storage.delete_ssh_snip(int(body.get("id") or 0))
+        return 200, {"ok": True, "snips": self.storage.list_ssh_snips()}
+
+    # ---------- 服务器信息 / 会话列表 ----------
+
+    def ssh_server_info(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+
+        r = self._ssh_call(self._ssh_manager().server_info,
+                           q("session_id"), q("force") in ("1", "true"))
+        return 200, {"ok": True, **r}
+
+    def ssh_sessions(self, match, query, body):
+        return 200, {"ok": True,
+                     "sessions": self._ssh_manager().list_sessions()}
+
+    # ---------- AI 运维助手 ----------
+
+    def ssh_ai(self, match, query, body):
+        """AI 运维助手：服务器排查问答（复用周报 AI 的 OpenAI 兼容配置）。
+        可附带终端最近输出作为上下文；对话历史由前端传入（服务端不存）。"""
+        from . import reports as reports_mod
+        body = body or {}
+        prompt = str(body.get("prompt") or "").strip()
+        if not prompt:
+            raise ApiError(400, "请输入问题")
+        history = body.get("history")
+        if not isinstance(history, list):
+            history = []
+        sid = str(body.get("session_id") or "")
+        screen = ""
+        if sid and body.get("include_screen"):
+            session = self._ssh_manager().get(sid)
+            with session.cond:
+                screen = bytes(session.buffer[-4000:]).decode(
+                    "utf-8", "replace")
+        cfg = dict(reports_mod.report_settings(self.storage).get("llm") or {})
+        cfg["enabled"] = True
+        if not cfg.get("api_key"):
+            raise ApiError(400, "未配置 AI：请到「设置 → 周报 AI」填写 API Key")
+
+        system = (
+            "你是资深 Linux 服务器运维专家，内嵌在 SSH 终端工具中帮助用户做日常维护和故障排查。"
+            "回答规则：用简体中文；先给结论，再给解释；"
+            "建议执行的命令用 ```bash 代码块给出（每次不超过 5 条）；"
+            "rm -rf、mkfs、reboot 等危险操作必须显著警告；"
+            "用户提供的终端输出可能截断，判断时注意上下文完整性。")
+        messages = [{"role": "system", "content": system}]
+        for item in history[-12:]:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            content = str(item.get("content") or "")[:6000]
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+        if screen:
+            messages.append({
+                "role": "system",
+                "content": "以下是用户终端最近的屏幕输出（可能截断），排查时优先参考：\n"
+                           + screen})
+        messages.append({"role": "user", "content": prompt})
+
+        # 流式 job：立即返回 job_id，产出经 /api/ssh/ai/result 增量拉取
+        job_id = uuid.uuid4().hex
+        job = {"text": "", "reasoning": "", "done": False, "error": None,
+               "lock": threading.Lock()}
+        self._ssh_ai_jobs()[job_id] = job
+
+        def _work():
+            def on_delta(text, reasoning):
+                with job["lock"]:
+                    job["text"] = text
+                    job["reasoning"] = reasoning
+            _, _, err = reports_mod.llm_call_stream(
+                messages, cfg, temperature=0.4, max_tokens=4000,
+                on_delta=on_delta)
+            with job["lock"]:
+                if err and not job["text"]:
+                    job["error"] = err
+                job["done"] = True
+
+        threading.Thread(target=_work, name=f"ssh-ai-{job_id[:6]}",
+                         daemon=True).start()
+        return 200, {"ok": True, "job_id": job_id}
+
+    def _ssh_ai_jobs(self) -> dict:
+        """AI 生成任务注册表（保留最近 20 个）。"""
+        jobs = getattr(self, "_ssh_ai_job_store", None)
+        if jobs is None:
+            jobs = {}
+            self._ssh_ai_job_store = jobs
+        elif len(jobs) > 20:
+            for k in sorted(jobs, key=lambda k: k)[:len(jobs) - 20]:
+                jobs.pop(k, None)
+        return jobs
+
+    def ssh_ai_result(self, match, query, body):
+        """拉取 AI 产出：正文/思考全文 + 完成标记（前端每 ~400ms 拉一次）。"""
+        q = (query.get("job_id") or [""])[0]
+        job = self._ssh_ai_jobs().get(q)
+        if not job:
+            raise ApiError(404, "任务不存在或已过期")
+        with job["lock"]:
+            out = {"text": job["text"], "reasoning": job["reasoning"],
+                   "done": job["done"], "error": job["error"]}
+        return 200, {"ok": True, **out}
+
+    # ---------- AI 聊天存档（回看用，不参与生成） ----------
+
+    def ssh_ai_sessions(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+        return 200, {"ok": True,
+                     "sessions": self.storage.list_ssh_ai_sessions(q("host"))}
+
+    def ssh_ai_session_save(self, match, query, body):
+        body = body or {}
+        role = str(body.get("role") or "")
+        content = str(body.get("content") or "")
+        if role not in ("user", "assistant"):
+            raise ApiError(400, "role 必须是 user / assistant")
+        if not content.strip():
+            raise ApiError(400, "消息内容不能为空")
+        host_key = str(body.get("host_key") or "")
+        host_label = str(body.get("host_label") or "")
+        sid = body.get("session_id")
+        if sid:
+            try:
+                session_id = int(sid)
+            except (TypeError, ValueError) as e:
+                raise ApiError(400, "session_id 无效") from e
+            if not self.storage.get_ssh_ai_session(session_id):
+                raise ApiError(404, "会话不存在或已删除")
+        else:
+            session_id = self.storage.add_ssh_ai_session(
+                host_key, host_label, content.strip()[:30])
+        if not self.storage.append_ssh_ai_message(
+                session_id, role, content,
+                str(body.get("reasoning") or ""),
+                bool(body.get("error"))):
+            # append 对已消失会话返回 0（限流竞态）：当作会话已删处理
+            raise ApiError(404, "会话不存在或已删除")
+        return 200, {"ok": True, "session_id": session_id}
+
+    def ssh_ai_session_messages(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+        try:
+            session_id = int(q("session_id") or "0")
+        except ValueError as e:
+            raise ApiError(400, "session_id 无效") from e
+        if not self.storage.get_ssh_ai_session(session_id):
+            raise ApiError(404, "会话不存在或已删除")
+        return 200, {"ok": True,
+                     "messages": self.storage.get_ssh_ai_messages(session_id)}
+
+    def ssh_ai_session_delete(self, match, query, body):
+        body = body or {}
+        try:
+            session_id = int(body.get("session_id") or 0)
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, "session_id 无效") from e
+        if not self.storage.delete_ssh_ai_session(session_id):
+            raise ApiError(404, "会话不存在或已删除")
+        return 200, {"ok": True}
+
+    # ---------- SFTP ----------
+
+    def ssh_sftp_list(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+
+        r = self._ssh_call(self._ssh_manager().sftp_list,
+                           q("session_id"), q("path"))
+        return 200, {"ok": True, **r}
+
+    def ssh_sftp_download(self, match, query, body):
+        body = body or {}
+        r = self._ssh_call(self._ssh_manager().sftp_download,
+                           str(body.get("session_id") or ""),
+                           str(body.get("remote_path") or ""),
+                           self._ssh_inbox())
+        return 200, {"ok": True, **r}
+
+    def ssh_sftp_upload(self, match, query, body):
+        body = body or {}
+        r = self._ssh_call(self._ssh_manager().sftp_upload,
+                           str(body.get("session_id") or ""),
+                           str(body.get("local_path") or ""),
+                           str(body.get("remote_dir") or ""))
+        return 200, {"ok": True, **r}

@@ -27,6 +27,7 @@ from .api_devlog import DevlogApiMixin
 from .api_home import HomeApiMixin
 from .api_images import ImagesApiMixin
 from .api_lan import LanApiMixin
+from .api_ssh import SshApiMixin
 from .api_launcher import LauncherApiMixin
 from .api_memory import MemoryApiMixin
 from .api_monitor import MonitorApiMixin
@@ -79,6 +80,7 @@ class Api(
     PdfsApiMixin,
     QrApiMixin,
     LanApiMixin,
+    SshApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
         from . import record_tools
@@ -268,6 +270,30 @@ class Api(
             ("POST", re.compile(r"^/api/lan/start$"), self.lan_start),
             ("POST", re.compile(r"^/api/lan/stop$"), self.lan_stop),
             ("POST", re.compile(r"^/api/lan/received/delete$"), self.lan_received_delete),
+            ("GET", re.compile(r"^/api/ssh/status$"), self.ssh_status),
+            ("GET", re.compile(r"^/api/ssh/hosts$"), self.ssh_hosts),
+            ("POST", re.compile(r"^/api/ssh/host/save$"), self.ssh_host_save),
+            ("POST", re.compile(r"^/api/ssh/host/delete$"), self.ssh_host_delete),
+            ("POST", re.compile(r"^/api/ssh/connect$"), self.ssh_connect),
+            ("GET", re.compile(r"^/api/ssh/output$"), self.ssh_output),
+            ("POST", re.compile(r"^/api/ssh/input$"), self.ssh_input),
+            ("POST", re.compile(r"^/api/ssh/resize$"), self.ssh_resize),
+            ("POST", re.compile(r"^/api/ssh/close$"), self.ssh_close),
+            ("POST", re.compile(r"^/api/ssh/install$"), self.ssh_install),
+            ("GET", re.compile(r"^/api/ssh/snips$"), self.ssh_snips),
+            ("POST", re.compile(r"^/api/ssh/snip/save$"), self.ssh_snip_save),
+            ("POST", re.compile(r"^/api/ssh/snip/delete$"), self.ssh_snip_delete),
+            ("GET", re.compile(r"^/api/ssh/info$"), self.ssh_server_info),
+            ("POST", re.compile(r"^/api/ssh/ai$"), self.ssh_ai),
+            ("GET", re.compile(r"^/api/ssh/ai/result$"), self.ssh_ai_result),
+            ("GET", re.compile(r"^/api/ssh/ai/sessions$"), self.ssh_ai_sessions),
+            ("POST", re.compile(r"^/api/ssh/ai/session/save$"), self.ssh_ai_session_save),
+            ("GET", re.compile(r"^/api/ssh/ai/session/messages$"), self.ssh_ai_session_messages),
+            ("POST", re.compile(r"^/api/ssh/ai/session/delete$"), self.ssh_ai_session_delete),
+            ("GET", re.compile(r"^/api/ssh/sessions$"), self.ssh_sessions),
+            ("GET", re.compile(r"^/api/ssh/sftp/list$"), self.ssh_sftp_list),
+            ("POST", re.compile(r"^/api/ssh/sftp/download$"), self.ssh_sftp_download),
+            ("POST", re.compile(r"^/api/ssh/sftp/upload$"), self.ssh_sftp_upload),
             ("POST", re.compile(r"^/api/lan/shared/add$"), self.lan_shared_add),
             ("POST", re.compile(r"^/api/lan/shared/remove$"), self.lan_shared_remove),
             ("POST", re.compile(r"^/api/audio/process$"), self.audio_process),
