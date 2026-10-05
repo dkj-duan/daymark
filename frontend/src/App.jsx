@@ -37,6 +37,7 @@ const MemoryPage = lazy(() => import('./pages/MemoryPage.jsx'));
 const Pdf2CadPage = lazy(() => import('./pages/Pdf2CadPage.jsx'));
 const PdfToolsPage = lazy(() => import('./pages/PdfToolsPage.jsx'));
 const QrPage = lazy(() => import('./pages/QrPage.jsx'));
+const MSharePage = lazy(() => import('./pages/MSharePage.jsx'));
 const AudioPage = lazy(() => import('./pages/AudioPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
@@ -172,7 +173,8 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
-    || page === 'pdftools' || page === 'qr' || page === 'audio';
+    || page === 'pdftools' || page === 'qr' || page === 'audio'
+    || page === 'mshare';
 
   return (
     <div className="app-shell">
@@ -227,6 +229,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'pdftools' && <PdfToolsPage />}
             {page === 'qr' && <QrPage />}
             {page === 'audio' && <AudioPage />}
+            {page === 'mshare' && <MSharePage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

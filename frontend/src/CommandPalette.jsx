@@ -3,7 +3,7 @@ import {
   AudioOutlined, BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FilePdfOutlined,
   FileTextOutlined,
   FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
-  HomeOutlined, PictureOutlined, QrcodeOutlined,
+  HomeOutlined, MobileOutlined, PictureOutlined, QrcodeOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
   ProfileOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
@@ -31,6 +31,7 @@ const ACTIONS = [
   { id: 'go-pdftools', title: '打开 PDF 工具集', sub: '合并 / 拆分 / 压缩 / 提取文字', icon: <FilePdfOutlined />, href: '#/pdftools' },
   { id: 'go-audio', title: '打开音频处理', sub: '剪辑 / 转换 / 合并 / 分离 / 降噪', icon: <AudioOutlined />, href: '#/audio' },
   { id: 'go-qr', title: '打开二维码', sub: '生成 / 识别，全程本地处理', icon: <QrcodeOutlined />, href: '#/qr' },
+  { id: 'go-mshare', title: '打开手机传文件', sub: '扫码局域网直传，不经云端', icon: <MobileOutlined />, href: '#/mshare' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
   { id: 'go-sites', title: '打开网站监听', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
   { id: 'go-memory', title: '打开屏幕记忆', sub: '搜索看过的画面 · 时间分布', icon: <HistoryOutlined />, href: '#/memory' },

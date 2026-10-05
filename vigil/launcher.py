@@ -171,6 +171,8 @@ ACTIONS = [
      "href": "#/audio"},
     {"id": "act-qr", "kind": "page", "title": "打开二维码", "sub": "生成 / 识别，全程本地处理",
      "href": "#/qr"},
+    {"id": "act-mshare", "kind": "page", "title": "打开手机传文件", "sub": "扫码局域网直传，不经云端",
+     "href": "#/mshare"},
     {"id": "act-refine", "kind": "page", "title": "周报 AI 精修", "sub": "压缩 / 补成果 / 拆结构",
      "href": "#/generate?refine=1"},
     {"id": "act-todo-new", "kind": "todo-new", "title": "新建待办",

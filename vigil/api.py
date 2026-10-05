@@ -26,6 +26,7 @@ from .api_compare import CompareApiMixin
 from .api_devlog import DevlogApiMixin
 from .api_home import HomeApiMixin
 from .api_images import ImagesApiMixin
+from .api_lan import LanApiMixin
 from .api_launcher import LauncherApiMixin
 from .api_memory import MemoryApiMixin
 from .api_monitor import MonitorApiMixin
@@ -77,6 +78,7 @@ class Api(
     Pdf2CadApiMixin,
     PdfsApiMixin,
     QrApiMixin,
+    LanApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
         from . import record_tools
@@ -260,6 +262,11 @@ class Api(
             ("POST", re.compile(r"^/api/qr/generate$"), self.qr_generate),
             ("POST", re.compile(r"^/api/qr/decode$"), self.qr_decode),
             ("POST", re.compile(r"^/api/qr/save$"), self.qr_save),
+            ("GET", re.compile(r"^/api/lan/status$"), self.lan_status),
+            ("POST", re.compile(r"^/api/lan/start$"), self.lan_start),
+            ("POST", re.compile(r"^/api/lan/stop$"), self.lan_stop),
+            ("POST", re.compile(r"^/api/lan/shared/add$"), self.lan_shared_add),
+            ("POST", re.compile(r"^/api/lan/shared/remove$"), self.lan_shared_remove),
             ("POST", re.compile(r"^/api/audio/process$"), self.audio_process),
             ("POST", re.compile(r"^/api/audio/save$"), self.audio_save),
             ("GET", re.compile(r"^/api/audio/progress$"), self.audio_progress),

@@ -2,7 +2,7 @@ import React from 'react';
 import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
-  PartitionOutlined, FilePdfOutlined, QrcodeOutlined, AudioOutlined,
+  PartitionOutlined, FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined,
 } from '@ant-design/icons';
 import '../styles/toolbox.css';
 
@@ -83,6 +83,13 @@ const TOOLS = [
     tone: 'teal',
     title: '二维码',
     desc: '链接 / 文本生成二维码图片；图片、拖放或截图粘贴识别二维码内容',
+  },
+  {
+    hash: '#/mshare',
+    icon: <MobileOutlined />,
+    tone: 'indigo',
+    title: '手机传文件',
+    desc: '扫码手机浏览器直传：电脑与手机互传文件，局域网直连不经云端',
   },
   {
     hash: '#/upload',

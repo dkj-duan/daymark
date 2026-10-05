@@ -1,0 +1,190 @@
+"""手机传文件（局域网）测试：token 鉴权 / 流式上传落盘 / 下载 / 会话过期 / API 契约。"""
+import http.client
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil.api import Api  # noqa: E402
+from vigil.lan_share import LanShare  # noqa: E402
+from vigil.notify import Notifier  # noqa: E402
+from vigil.scheduler import Scheduler  # noqa: E402
+from vigil.storage import Storage  # noqa: E402
+
+
+def _req(port, method, path, body=None, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        r = conn.getresponse()
+        data = r.read()
+        return r.status, data, dict((k.lower(), v) for k, v in r.getheaders())
+    finally:
+        conn.close()
+
+
+def _multipart(files):
+    """files: [(filename, bytes)] → (body, content_type)"""
+    boundary = "testbound7d33x"
+    buf = io.BytesIO()
+    for name, data in files:
+        buf.write(f"--{boundary}\r\n".encode())
+        buf.write(
+            f'Content-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            .encode("utf-8"))
+        buf.write(b"Content-Type: application/octet-stream\r\n\r\n")
+        buf.write(data)
+        buf.write(b"\r\n")
+    buf.write(f"--{boundary}--\r\n".encode())
+    return buf.getvalue(), f"multipart/form-data; boundary={boundary}"
+
+
+class LanShareTest(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.share = LanShare(os.path.join(self.tmp.name, "mobile-inbox"))
+        self.share.start(minutes=5)
+        self.port = self.share.port
+
+    def tearDown(self):
+        self.share.stop()
+        self.tmp.cleanup()
+
+    def test_wrong_token_is_404(self):
+        status, _, _ = _req(self.port, "GET", f"/m/wrong-{self.share.token}/")
+        self.assertEqual(status, 404)
+        status, _, _ = _req(self.port, "GET", "/m/")
+        self.assertEqual(status, 404)
+
+    def test_page_and_list(self):
+        status, data, headers = _req(self.port, "GET", f"/m/{self.share.token}/")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers["content-type"])
+        self.assertIn("手机传文件".encode("utf-8"), data)
+        status, data, _ = _req(self.port, "GET", f"/m/{self.share.token}/list")
+        d = json.loads(data)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["files"], [])
+
+    def test_upload_lands_in_inbox_and_dedupes(self):
+        body, ctype = _multipart([
+            ("报表.xlsx", b"XLSX-content-\x00\x01"),
+            ("note.txt", "你好，日迹".encode("utf-8")),
+        ])
+        status, data, _ = _req(self.port, "POST", f"/m/{self.share.token}/up",
+                               body=body, headers={"Content-Type": ctype})
+        self.assertEqual(status, 200)
+        d = json.loads(data)
+        self.assertTrue(d["ok"])
+        self.assertEqual(len(d["saved"]), 2)
+        names = {s["name"]: s for s in d["saved"]}
+        self.assertIn("报表.xlsx", names)
+        with open(names["报表.xlsx"]["path"], "rb") as f:
+            self.assertEqual(f.read(), b"XLSX-content-\x00\x01")
+        with open(names["note.txt"]["path"], "rb") as f:
+            self.assertEqual(f.read(), "你好，日迹".encode("utf-8"))
+        # 收件列表可见
+        got = self.share.received_list()
+        self.assertEqual(len(got), 2)
+        # 同名再次上传自动加序号
+        status, data, _ = _req(self.port, "POST", f"/m/{self.share.token}/up",
+                               body=body, headers={"Content-Type": ctype})
+        d = json.loads(data)
+        again = {s["name"] for s in d["saved"]}
+        self.assertIn("报表-2.xlsx", again)
+
+    def test_upload_junk_is_rejected(self):
+        status, data, _ = _req(self.port, "POST", f"/m/{self.share.token}/up",
+                               body=b"not-multipart",
+                               headers={"Content-Type": "application/json"})
+        self.assertEqual(status, 400)
+
+    def test_download_shared_file(self):
+        src = os.path.join(self.tmp.name, "share-me.bin")
+        payload = bytes(range(256)) * 64
+        with open(src, "wb") as f:
+            f.write(payload)
+        self.share.add_shared([src])
+        status, data, headers = _req(self.port, "GET",
+                                     f"/m/{self.share.token}/dl/0")
+        self.assertEqual(status, 200)
+        self.assertEqual(data, payload)
+        self.assertIn("filename*", headers["content-disposition"])
+        # 越界下标 → 404
+        status, _, _ = _req(self.port, "GET", f"/m/{self.share.token}/dl/99")
+        self.assertEqual(status, 404)
+
+    def test_expired_session_is_410(self):
+        self.share.expires_at = time.time() - 1
+        status, _, _ = _req(self.port, "GET", f"/m/{self.share.token}/")
+        self.assertEqual(status, 410)
+
+    def test_stop_shuts_listener(self):
+        port, token = self.share.port, self.share.token
+        self.share.stop()
+        with self.assertRaises(OSError):
+            _req(port, "GET", f"/m/{token}/")
+
+
+class LanApiTest(unittest.TestCase):
+    """API 契约：start/status/stop 与共享增删。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.storage = Storage(os.path.join(self.tmp.name, "t.db"))
+        self.notifier = Notifier(self.storage)
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+        self.api = Api(self.storage, self.scheduler, self.notifier, self_port=8686)
+
+    def tearDown(self):
+        share = getattr(self.api, "_lan_share", None)
+        if share is not None:
+            share.stop()
+        self.scheduler.stop()
+        self.storage.close()
+        self.tmp.cleanup()
+
+    def _call(self, method, path, body=None):
+        return self.api.handle(method, path, {}, body or {})
+
+    def test_start_status_stop(self):
+        status, d = self._call("POST", "/api/lan/start", {"minutes": 10})
+        self.assertEqual(status, 200)
+        self.assertTrue(d["ok"])
+        self.assertTrue(d["url"].startswith("http://"))
+        self.assertIn("/m/", d["url"])
+        self.assertIn("qr", d)   # segno 缺失时为空串，键始终存在
+
+        status, d = self._call("GET", "/api/lan/status")
+        self.assertTrue(d["running"])
+        self.assertEqual(d["remaining_sec"] > 0, True)
+        self.assertIn("received", d)
+        self.assertIn("inbox", d)
+
+        self._call("POST", "/api/lan/stop")
+        status, d = self._call("GET", "/api/lan/status")
+        self.assertFalse(d["running"])
+
+    def test_shared_add_remove(self):
+        src = os.path.join(self.tmp.name, "a.txt")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("hello")
+        status, d = self._call("POST", "/api/lan/shared/add", {"paths": [src]})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(d["shared"]), 1)
+        self.assertEqual(d["shared"][0]["n"], "a.txt")
+        status, d = self._call("POST", "/api/lan/shared/remove", {"index": 0})
+        self.assertEqual(d["shared"], [])
+        with self.assertRaises(Exception):
+            self._call("POST", "/api/lan/shared/add", {"paths": []})
+
+
+if __name__ == "__main__":
+    unittest.main()

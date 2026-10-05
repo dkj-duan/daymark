@@ -153,6 +153,17 @@ def _make_js_api_class(storage, api_holder=None):
                 what="PDF", start_dir=start, multiple=True,
                 file_types=("PDF (*.pdf)",))
 
+        def pick_any_files(self, start_dir=""):
+            """手机传文件等场景的多选文件（不限定类型）。"""
+            start = str(start_dir or "").strip()
+            if start and os.path.isfile(start):
+                start = os.path.dirname(start)
+            elif start and not os.path.isdir(start):
+                start = ""
+            return self._pick_paths(
+                what="文件", start_dir=start, multiple=True,
+                file_types=("所有文件 (*.*)",))
+
         def pick_image_files(self, start_dir=""):
             """图片转 PDF 等场景的多选图片对话框（过滤器与 image_tools 同源）。"""
             start = str(start_dir or "").strip()

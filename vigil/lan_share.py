@@ -1,0 +1,524 @@
+"""手机传文件（LocalSend 极简版）：局域网二维码握手 + 浏览器上传/下载。
+
+独立于主应用 HTTP 服务：主服务默认只绑 127.0.0.1（手机够不着，也不该把
+主应用暴露出去），这里开启会话时才在 0.0.0.0 的临时端口起一个 ThreadingHTTPServer，
+只服务三样东西——带随机 token 的手机页、上传、已共享文件的下载：
+  GET  /m/<token>/          手机页（单文件内联 HTML/CSS/JS，无外部资源）
+  GET  /m/<token>/list      共享文件清单（JSON）
+  GET  /m/<token>/dl/<i>    下载第 i 个共享文件（流式，文件名走 Content-Disposition）
+  POST /m/<token>/up        multipart 上传（流式落盘，单文件上限 500MB）
+
+安全边界：路径 token 恒等比较；下载只认桌面端显式加入的清单（下标寻址，
+不接受手机侧任何路径）；上传只落数据目录 mobile-inbox/日期/；会话到期全 410。
+日志不落完整 URL（token 不进日志）。
+"""
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import socket
+import threading
+import time
+from datetime import date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
+
+MAX_UPLOAD_MB = 500
+MAX_FILENAME_LEN = 120
+DEFAULT_SESSION_MIN = 120          # 会话默认时长（分钟）
+
+_BAD_NAME_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
+_PAGE_RE = re.compile(r"^/m/([A-Za-z0-9_-]+)")
+
+
+def lan_ip() -> str:
+    """尽力取局域网 IP：UDP connect 不发包，只为让内核选出口网卡。"""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    try:
+        return socket.gethostbyname(socket.gethostname())
+    except OSError:
+        return "127.0.0.1"
+
+
+def _safe_name(name: str) -> str:
+    base = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    base = _BAD_NAME_RE.sub("_", base)[:MAX_FILENAME_LEN].strip(". ") or "文件"
+    return base
+
+
+def _dedupe_path(directory: str, name: str) -> str:
+    dest = os.path.join(directory, name)
+    stem, ext = os.path.splitext(name)
+    n = 2
+    while os.path.exists(dest):
+        dest = os.path.join(directory, f"{stem}-{n}{ext}")
+        n += 1
+    return dest
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "DaymarkLAN/1.0"
+
+    def log_message(self, fmt, *args):   # noqa: N802 - token 不进日志
+        pass
+
+    # ---- 基础响应 ----
+
+    def _send(self, status: int, body: bytes, ctype: str,
+              extra: dict | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, obj, status: int = 200) -> None:
+        import json
+        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8")
+
+    # ---- 会话 ----
+
+    def _session(self):
+        """校验 token + 有效期。失败时直接回响应并返回 None（外层只管 return）；
+        错 token 回 404 与无此路由不可区分（不向扫描者泄露会话是否存在）。"""
+        m = _PAGE_RE.match(self.path or "")
+        share = getattr(self.server, "share", None)
+        if not m or share is None:
+            self._send(404, b"not found", "text/plain")
+            return None
+        if not secrets.compare_digest(m.group(1), share.token):
+            self._send(404, b"not found", "text/plain")
+            return None
+        if time.time() > share.expires_at:
+            self._send(410, b"<meta charset='utf-8'><body style='font-family:system-ui;text-align:center;padding-top:18vh'><h2>\u4f1a\u8bdd\u5df2\u8fc7\u671f</h2><p>\u8bf7\u5728\u7535\u8111\u7aef\u91cd\u65b0\u5f00\u542f\u300c\u624b\u673a\u4f20\u6587\u4ef6\u300d</p>",
+                       "text/html; charset=utf-8")
+            return None
+        return share
+
+    # ---- 路由 ----
+
+    def do_GET(self):   # noqa: N802
+        share = self._session()
+        if share is None:
+            return
+        path = unquote(self.path)
+        if re.search(r"^/m/[^/]+/?$", path):
+            self._send(200, share.page_html().encode("utf-8"),
+                       "text/html; charset=utf-8")
+        elif re.search(r"^/m/[^/]+/list$", path):
+            self._json({"ok": True, "files": share.shared_public(),
+                        "app": "日迹 · 手机传文件"})
+        elif (m := re.search(r"^/m/[^/]+/dl/(\d+)$", path)):
+            self._send_shared(share, int(m.group(1)))
+        else:
+            self._send(404, b"not found", "text/plain")
+
+    def do_POST(self):   # noqa: N802
+        share = self._session()
+        if share is None:
+            return
+        if not re.search(r"^/m/[^/]+/up$", unquote(self.path)):
+            self._send(404, b"not found", "text/plain")
+            return
+        self._recv_upload(share)
+
+    def _send_shared(self, share, index: int) -> None:
+        items = share.shared_snapshot()
+        if index < 0 or index >= len(items):
+            self._json({"ok": False, "error": "文件不存在或已被移除"}, 404)
+            return
+        path = items[index]["path"]
+        if not os.path.isfile(path):
+            self._json({"ok": False, "error": "文件不存在或已被移除"}, 404)
+            return
+        size = os.path.getsize(path)
+        name = items[index]["name"]
+        # filename* 按 RFC 5987 编码，兼容中文
+        from urllib.parse import quote
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Disposition",
+                         f"attachment; filename*=UTF-8''{quote(name)}")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            with open(path, "rb") as f:
+                while True:
+                    chunk = f.read(256 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    # ---- 上传：流式 multipart ----
+
+    def _recv_upload(self, share) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > (MAX_UPLOAD_MB + 8) * 1024 * 1024:
+            self._json({"ok": False, "error": f"上传体积超限（≤{MAX_UPLOAD_MB}MB）"}, 413)
+            return
+        ctype = self.headers.get("Content-Type") or ""
+        m = re.search(r'boundary="?([^";]+)"?', ctype)
+        if "multipart/form-data" not in ctype or not m:
+            self._json({"ok": False, "error": "需要 multipart/form-data"}, 400)
+            return
+        boundary = m.group(1).encode("utf-8")
+        try:
+            saved = parse_multipart(self.rfile, length, boundary, share.inbox_dir())
+        except UploadTooLarge as e:
+            self._json({"ok": False, "error": str(e)}, 413)
+            return
+        except Exception as e:   # noqa: BLE001 - 手机端只看得到一句错误
+            self._json({"ok": False, "error": f"上传失败：{e}"}, 400)
+            return
+        self._json({"ok": True, "saved": saved})
+
+
+class UploadTooLarge(Exception):
+    pass
+
+
+def parse_multipart(rfile, length: int, boundary: bytes,
+                    out_dir: str) -> list[dict]:
+    """边收边写的 multipart 解析：正文直接落盘，不占内存。
+    实现是经典的"保留尾部窗口"扫描：缓冲区始终保留最后 len(delim)+3 字节，
+    避免边界被块边界劈开。"""
+    delim = b"--" + boundary
+    saved: list[dict] = []
+    os.makedirs(out_dir, exist_ok=True)
+
+    remaining = length
+    buf = b""
+    state = {"fh": None, "name": "", "size": 0}
+
+    def open_part(headers: bytes):
+        state["fh"] = None
+        state["name"] = ""
+        state["dest"] = ""
+        state["size"] = 0
+        cd = ""
+        for line in headers.split(b"\r\n"):
+            if line[:20].lower() == b"content-disposition:":
+                cd = line.decode("utf-8", "replace")
+        m = re.search(r'filename="([^"]*)"', cd) or \
+            re.search(r"filename=([^;\r\n]+)", cd)
+        fname = _safe_name(unquote(m.group(1).strip('"'))) if m else ""
+        if fname:
+            dest = _dedupe_path(out_dir, fname)
+            state["fh"] = open(dest, "wb")   # noqa: SIM115 - 生命周期跟随本函数
+            state["name"] = fname
+            state["dest"] = dest
+            state["size"] = 0
+
+    def close_part():
+        fh, dest = state["fh"], state["dest"]
+        if fh is not None:
+            fh.close()
+            if dest:
+                saved.append({"name": os.path.basename(dest), "size": state["size"],
+                              "path": dest})
+        state["fh"] = None
+        state["name"] = ""
+        state["dest"] = ""
+        state["size"] = 0
+
+    def write_body(data: bytes):
+        if state["fh"] is None or not data:
+            return
+        if state["size"] + len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+            state["fh"].close()
+            state["fh"] = None
+            raise UploadTooLarge(
+                f"{state['name'] or '文件'} 超过 {MAX_UPLOAD_MB}MB 上限")
+        state["fh"].write(data)
+        state["size"] += len(data)
+
+    # 先读出第一块，找首个边界
+    first = rfile.read(min(64 * 1024, remaining))
+    remaining -= len(first)
+    buf = first
+    idx = buf.find(delim)
+    while idx < 0 and remaining > 0:
+        chunk = rfile.read(min(64 * 1024, remaining))
+        remaining -= len(chunk)
+        buf += chunk
+        idx = buf.find(delim)
+    if idx < 0:
+        raise ValueError("不是有效的 multipart 数据")
+    buf = buf[idx + len(delim):]
+
+    finished = False
+    while not finished:
+        # 边界后应是 --（结束）或 \r\n（新 part）
+        while len(buf) < 4 and remaining > 0:
+            chunk = rfile.read(min(64 * 1024, remaining))
+            remaining -= len(chunk)
+            buf += chunk
+        if buf.startswith(b"--"):
+            finished = True
+            break
+        if buf.startswith(b"\r\n"):
+            buf = buf[2:]
+        # 读 part 头（\r\n\r\n 截止）
+        while b"\r\n\r\n" not in buf and remaining > 0:
+            chunk = rfile.read(min(64 * 1024, remaining))
+            remaining -= len(chunk)
+            buf += chunk
+        head, _, buf = buf.partition(b"\r\n\r\n")
+        open_part(head)
+        # 流式写正文，直到下一个 delim
+        keep = len(delim) + 3
+        while True:
+            pos = buf.find(delim)
+            if pos >= 0:
+                end = pos
+                if buf[end - 2:end] == b"\r\n":
+                    end -= 2   # 正文结尾的 \r\n 属于边界编码（RFC 2046）
+                write_body(buf[:end])
+                buf = buf[pos + len(delim):]
+                close_part()
+                break
+            # 没扫到边界：把除尾巴窗口以外的字节安全写出
+            safe = len(buf) - keep
+            if safe > 0:
+                write_body(buf[:safe])
+                buf = buf[safe:]
+            if remaining <= 0:
+                raise ValueError("上传数据不完整")
+            chunk = rfile.read(min(256 * 1024, remaining))
+            if not chunk:
+                raise ValueError("上传数据不完整")
+            remaining -= len(chunk)
+            buf += chunk
+
+    if state["fh"] is not None:
+        state["fh"].close()
+    return saved
+
+
+_PAGE = """<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>日迹 · 手机传文件</title>
+<style>
+:root { --bg:#f2f3f7; --card:#fff; --line:#e7eaf1; --txt:#1d2129; --sub:#86909c; --pri:#2563eb; --ok:#16a34a; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0f1115; --card:#171a21; --line:#2a2f3a; --txt:#e8eaed; --sub:#7d8590; }
+}
+* { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
+body { background:var(--bg); color:var(--txt);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  min-height:100vh; padding:max(14px, env(safe-area-inset-top)) 14px 40px; }
+h1 { font-size:19px; font-weight:700; letter-spacing:-0.02em; display:flex; align-items:center; gap:8px; }
+h1 .dot { width:9px; height:9px; border-radius:50%; background:var(--ok); }
+.sub { color:var(--sub); font-size:12.5px; margin:6px 0 16px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:16px;
+  padding:16px; margin-bottom:14px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+.card h2 { font-size:14px; font-weight:600; margin-bottom:12px; }
+#pick { display:block; width:100%; padding:34px 10px; border:1.5px dashed var(--line);
+  border-radius:12px; text-align:center; color:var(--sub); font-size:14px;
+  background:transparent; cursor:pointer; }
+#pick:active { border-color:var(--pri); color:var(--pri); background:rgba(37,99,235,.05); }
+.item { display:flex; align-items:center; gap:10px; padding:9px 2px;
+  border-bottom:1px solid var(--line); font-size:13.5px; }
+.item:last-child { border-bottom:none; }
+.item .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.item .sz { color:var(--sub); font-size:12px; font-variant-numeric:tabular-nums; }
+.bar { height:4px; border-radius:2px; background:var(--line); margin-top:5px; overflow:hidden; }
+.bar i { display:block; height:100%; width:0; background:var(--pri); border-radius:2px; transition:width .2s; }
+.done { color:var(--ok); font-size:12px; flex:none; }
+a.dl { flex:none; color:var(--pri); font-size:13px; text-decoration:none; padding:4px 10px;
+  border:1px solid var(--line); border-radius:999px; }
+.foot { text-align:center; color:var(--sub); font-size:11.5px; margin-top:18px; opacity:.7; }
+.empty { color:var(--sub); font-size:13px; text-align:center; padding:14px 0; }
+</style></head><body>
+<h1><span class="dot"></span>日迹 · 手机传文件</h1>
+<div class="sub">与你的电脑直连传输（同一局域网），不经任何云端；页面关闭即失效</div>
+
+<div class="card">
+  <h2>发送到电脑</h2>
+  <button id="pick" onclick="document.getElementById('f').click()">点这里选择文件<br><span style="font-size:12px;opacity:.7">可多选 · 直传电脑数据目录</span></button>
+  <input id="f" type="file" multiple hidden>
+  <div id="ups" style="margin-top:10px"></div>
+</div>
+
+<div class="card">
+  <h2>从电脑接收</h2>
+  <div id="dls"><div class="empty">电脑端还没有共享文件</div></div>
+</div>
+
+<div class="foot">日迹 Daymark · 局域网直传</div>
+<script>
+function fmt(n){ if(n<1024)return n+' B'; if(n<1048576)return (n/1024).toFixed(1)+' KB';
+  if(n<1073741824)return (n/1048576).toFixed(1)+' MB'; return (n/1073741824).toFixed(2)+' GB'; }
+var f=document.getElementById('f');
+f.onchange=function(){ for (var i=0;i<f.files.length;i++) up(f.files[i]); f.value=''; };
+function up(file){
+  var row=document.createElement('div'); row.className='item';
+  row.innerHTML='<span class="nm"></span><span class="sz"></span>';
+  row.querySelector('.nm').textContent=file.name;
+  row.querySelector('.sz').textContent=fmt(file.size);
+  var bar=document.createElement('div'); bar.className='bar'; bar.innerHTML='<i></i>';
+  row.appendChild(bar); document.getElementById('ups').appendChild(row);
+  var p=row.querySelector('.bar i'), st=row.querySelector('.sz');
+  var xhr=new XMLHttpRequest(); xhr.open('POST','up');
+  xhr.upload.onprogress=function(e){ if(e.lengthComputable){
+    p.style.width=(e.loaded/e.total*100).toFixed(1)+'%';
+    st.textContent=fmt(e.loaded)+' / '+fmt(e.total); } };
+  xhr.onload=function(){ bar.remove();
+    if(xhr.status===200){ var d=JSON.parse(xhr.responseText);
+      if(d.ok){ st.textContent=fmt(file.size); var ok=document.createElement('span');
+        ok.className='done'; ok.textContent='已到达电脑'; row.appendChild(ok); refresh(); }
+      else st.textContent=d.error||'失败'; }
+    else st.textContent='失败(HTTP '+xhr.status+')'; };
+  xhr.onerror=function(){ bar.remove(); st.textContent='网络错误'; };
+  var fd=new FormData(); fd.append('file',file,file.name); xhr.send(fd);
+}
+function refresh(){
+  fetch('list').then(function(r){return r.json()}).then(function(d){
+    var box=document.getElementById('dls'); box.innerHTML='';
+    if(!d.files||!d.files.length){ box.innerHTML='<div class="empty">电脑端还没有共享文件</div>'; return; }
+    d.files.forEach(function(x){
+      var row=document.createElement('div'); row.className='item';
+      var nm=document.createElement('span'); nm.className='nm'; nm.textContent=x.n;
+      var sz=document.createElement('span'); sz.className='sz'; sz.textContent=fmt(x.s);
+      var a=document.createElement('a'); a.className='dl'; a.href='dl/'+x.i; a.textContent='下载';
+      row.appendChild(nm); row.appendChild(sz); row.appendChild(a); box.appendChild(row);
+    });
+  }).catch(function(){});
+}
+refresh(); setInterval(refresh, 5000);
+</script>
+</body></html>
+"""
+
+
+class LanShare:
+    """一个「手机传文件」会话：启停服务、共享清单、收件目录。"""
+
+    def __init__(self, inbox_root: str):
+        self.inbox_root = inbox_root            # 收件根目录（数据目录/mobile-inbox）
+        self.token = ""
+        self.port = 0
+        self.expires_at = 0.0
+        self._server: ThreadingHTTPServer | None = None
+        self._lock = threading.RLock()   # 可重入：add/remove 内部会调 shared_public
+        self._shared: list[dict] = []           # [{path, name, size}]
+
+    # -- 生命周期 --
+
+    def start(self, minutes: int = DEFAULT_SESSION_MIN) -> dict:
+        with self._lock:
+            if self._server is not None:
+                return {"ok": True, "url": self.url(), "expires_at": self.expires_at}
+            self.token = secrets.token_urlsafe(12)
+            self.expires_at = time.time() + max(5, int(minutes)) * 60
+            server = ThreadingHTTPServer(("0.0.0.0", 0), _Handler)
+            server.daemon_threads = True
+            server.share = self
+            thread = threading.Thread(target=server.serve_forever,
+                                      name="vigil-lan-share", daemon=True)
+            thread.start()
+            self._server = server
+            self.port = server.server_address[1]
+            return {"ok": True, "url": self.url(), "expires_at": self.expires_at}
+
+    def stop(self) -> None:
+        with self._lock:
+            server, self._server = self._server, None
+            self.token = ""
+            self.port = 0
+            self.expires_at = 0.0
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+
+    @property
+    def running(self) -> bool:
+        return self._server is not None
+
+    def url(self) -> str:
+        return f"http://{lan_ip()}:{self.port}/m/{self.token}/"
+
+    # -- 共享清单（电脑 → 手机） --
+
+    def add_shared(self, paths: list[str]) -> list[dict]:
+        with self._lock:
+            for p in paths:
+                ap = os.path.abspath(os.path.expanduser(str(p or "").strip().strip('"')))
+                if not os.path.isfile(ap):
+                    continue
+                if any(x["path"] == ap for x in self._shared):
+                    continue
+                self._shared.append({
+                    "path": ap, "name": os.path.basename(ap),
+                    "size": os.path.getsize(ap)})
+            return self.shared_public()
+
+    def remove_shared(self, index: int) -> list[dict]:
+        with self._lock:
+            if 0 <= int(index) < len(self._shared):
+                self._shared.pop(int(index))
+            return self.shared_public()
+
+    def shared_snapshot(self) -> list[dict]:
+        with self._lock:
+            return list(self._shared)
+
+    def shared_public(self) -> list[dict]:
+        with self._lock:
+            return [{"i": i, "n": x["name"], "s": x["size"]}
+                    for i, x in enumerate(self._shared)]
+
+    # -- 收件（手机 → 电脑） --
+
+    def inbox_dir(self) -> str:
+        d = os.path.join(self.inbox_root, f"{date.today().isoformat()}")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def received_list(self, limit: int = 100) -> list[dict]:
+        out = []
+        root = self.inbox_root
+        if os.path.isdir(root):
+            for dirpath, _dirs, files in os.walk(root):
+                for fn in files:
+                    fp = os.path.join(dirpath, fn)
+                    try:
+                        st = os.stat(fp)
+                    except OSError:
+                        continue
+                    out.append({"name": fn, "path": fp, "size": st.st_size,
+                                "ts": int(st.st_mtime * 1000)})
+        out.sort(key=lambda x: x["ts"], reverse=True)
+        return out[:max(1, int(limit))]
+
+    # -- 手机页 --
+
+    def page_html(self) -> str:
+        return _PAGE

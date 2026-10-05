@@ -12,7 +12,7 @@ import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ToolOutlined, GithubOutlined,
   GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined,
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined,
-  FilePdfOutlined, QrcodeOutlined, AudioOutlined,
+  FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -38,6 +38,7 @@ export const PAGES = {
   pdftools: { hash: '#/pdftools', label: 'PDF 工具集', icon: ico(FilePdfOutlined) },
   qr: { hash: '#/qr', label: '二维码', icon: ico(QrcodeOutlined) },
   audio: { hash: '#/audio', label: '音频处理', icon: ico(AudioOutlined) },
+  mshare: { hash: '#/mshare', label: '手机传文件', icon: ico(MobileOutlined) },
 };
 
 /* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页；
@@ -50,7 +51,7 @@ export const BOTTOM_NAV_EXTRA = [
 ];
 
 /* 工具箱入口页：从工具箱进入时顶部显示返回条，Esc 也可返回 */
-export const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio'];
+export const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare'];
 
 export function parseHash() {
   const base = parseHashRoute();
@@ -122,6 +123,7 @@ export function parseHashRoute() {
   if (h.startsWith('#/pdftools')) return { page: 'pdftools' };
   if (h.startsWith('#/audio')) return { page: 'audio' };
   if (h.startsWith('#/qr')) return { page: 'qr' };
+  if (h.startsWith('#/mshare')) return { page: 'mshare' };
   if (h.startsWith('#/videos')) {
     const qi = h.indexOf('?');
     const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
