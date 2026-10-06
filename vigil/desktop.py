@@ -19,6 +19,33 @@ import sys
 import threading
 import time
 
+
+def _enable_per_monitor_dpi() -> None:
+    """进程升级为 Per-Monitor-V2 DPI 感知（必须在任何窗口/HWND 创建之前）。
+
+    pywebview 的 WinForms 后端用的是老 API SetProcessDPIAware()（系统级
+    感知，DPI 固定为登录时的值）。在 >100% 缩放的显示器上，WebView2 的
+    布局按显示器 DPI 算（2560÷1.25=2048 CSS px）而渲染按 1:1，窗口
+    最大化（尺寸剧变）时暴露成右侧大片空白——表现为「最大化后还是
+    半屏」。升级为 PMv2 后三方（WinForms/WebView2/Chromium）DPI 一致。
+    DPI 感知设置进程内先到先得：这里先调，pywebview 后面的
+    SetProcessDPIAware 会静默失败，无害。"""
+    try:
+        import ctypes
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        if not ctypes.windll.user32.SetProcessDpiAwarenessContext(
+                ctypes.c_void_p(-4)):
+            # Win10 1703 前没有该 API：退回 per-monitor v1（Win8.1+）
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except Exception:  # noqa: BLE001 - Win7/8 无 shcore
+                ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:  # noqa: BLE001 - 非 Windows/调用失败按原样跑
+        pass
+
+
+_enable_per_monitor_dpi()
+
 from .desktop_feature_windows import MainPanelPopup, PalettePopup, WebviewFeaturePopup
 from .ocr_tools import SnipTool
 from .record_tools import RecordHotkey
