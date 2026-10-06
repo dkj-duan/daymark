@@ -297,7 +297,7 @@ export default function SshAiPanel({
       aria-hidden={!open}>
       <div className="ssh-ai-head" onPointerDown={onDragStart}>
         <span className="ssh-ai-avatar">
-          <EyeTracker size={30} shape="Ball" eyes="Dots" follow={70} />
+          <EyeTracker size={30} shape="Cube" eyes="Slant" follow={70} />
         </span>
         <div className="ssh-ai-title">
           <b>AI 运维助手</b>

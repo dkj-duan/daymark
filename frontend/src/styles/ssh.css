@@ -7,6 +7,7 @@
   height: 100%;
   min-height: 0;
   display: flex;
+  flex-direction: row;   /* base.css .page-screen is column; three columns must reset to row */
   overflow: hidden;
   background: var(--bg);
 }
@@ -693,8 +694,8 @@
 .ssh-ai-panel.dragging .ssh-ai-head { cursor: grabbing; }
 .ssh-ai-avatar {
   flex: none; width: 34px; height: 34px;
-  border-radius: 11px; display: grid; place-items: center; padding: 2px;
-  background: var(--brand-gradient, linear-gradient(135deg, #60a5fa, #7c5cfc));
+  border-radius: 11px; display: grid; place-items: center;
+  background: transparent;   /* target: white rounded-square body, no gradient ring */
 }
 .ssh-ai-avatar .eyt { width: var(--eyt-size, 30px); height: var(--eyt-size, 30px); }
 .ssh-ai-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
