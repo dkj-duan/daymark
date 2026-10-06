@@ -166,5 +166,54 @@ class SshAiHistoryApiTest(unittest.TestCase):
             self._call("POST", "/api/ssh/ai", {"prompt": ""})
 
 
+class SshHostAndForwardStorageTest(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.storage = Storage(os.path.join(self.tmp.name, "t.db"))
+
+    def tearDown(self):
+        self.storage.close()
+        self.tmp.cleanup()
+
+    def test_host_group_os_roundtrip(self):
+        hid = self.storage.add_ssh_host(
+            "生产机", "10.0.0.8", 22, "root", "password",
+            password="pw", group_name="生产环境")
+        self.storage.set_ssh_host_os(hid, "Linux")
+        row = self.storage.get_ssh_host(hid)
+        self.assertEqual(row["group_name"], "生产环境")
+        self.assertEqual(row["os"], "Linux")
+        listed = self.storage.list_ssh_hosts()
+        self.assertEqual(listed[0]["group_name"], "生产环境")
+        self.assertEqual(listed[0]["os"], "Linux")
+        self.storage.update_ssh_host(hid, {"group_name": "开发环境"})
+        self.assertEqual(self.storage.get_ssh_host(hid)["group_name"], "开发环境")
+
+    def test_host_group_defaults_empty(self):
+        hid = self.storage.add_ssh_host(
+            "x", "1.2.3.4", 22, "root", "password", password="pw")
+        row = self.storage.get_ssh_host(hid)
+        self.assertEqual(row["group_name"], "")
+        self.assertEqual(row["os"], "")
+
+    def test_forward_crud(self):
+        fid = self.storage.add_ssh_forward(
+            "h1", "本地库", 15432, "127.0.0.1", 5432)
+        row = self.storage.get_ssh_forward(fid)
+        self.assertEqual(row["name"], "本地库")
+        self.assertEqual(row["listen_port"], 15432)
+        self.assertTrue(self.storage.update_ssh_forward(
+            fid, {"listen_port": 15433, "name": "库2"}))
+        row = self.storage.get_ssh_forward(fid)
+        self.assertEqual((row["listen_port"], row["name"]), (15433, "库2"))
+        self.storage.add_ssh_forward("h2", "b", 8080, "10.0.0.9", 80)
+        self.assertEqual(
+            [f["id"] for f in self.storage.list_ssh_forwards("h1")], [fid])
+        self.assertTrue(self.storage.delete_ssh_forward(fid))
+        self.assertIsNone(self.storage.get_ssh_forward(fid))
+        self.assertFalse(self.storage.delete_ssh_forward(fid))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,20 +22,20 @@ class SshStorageMixin:
 
     def add_ssh_host(self, name: str, host: str, port: int, username: str,
                      auth_type: str, password: str = "", key_path: str = "",
-                     key_passphrase: str = "") -> int:
+                     key_passphrase: str = "", group_name: str = "") -> int:
         cur = self._execute(
             "INSERT INTO ssh_hosts (name, host, port, username, auth_type, password, "
-            "key_path, key_passphrase, created_at, last_connected_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            "key_path, key_passphrase, group_name, created_at, last_connected_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             (name[:100], host[:255], int(port), username[:120], auth_type,
              str(password or ""), key_path[:500], str(key_passphrase or ""),
-             _now_ms()))
+             str(group_name or "")[:60], _now_ms()))
         return int(cur.lastrowid)
 
     def update_ssh_host(self, hid: int, fields: dict) -> bool:
         """按需更新；password/key_passphrase 传 None 表示保持不变。"""
         allowed = {"name", "host", "port", "username", "auth_type",
-                   "key_path", "host_key"}
+                   "key_path", "host_key", "group_name", "os"}
         sets, args = [], []
         for k in allowed:
             if k in fields:
@@ -61,7 +61,8 @@ class SshStorageMixin:
         rows = self._fetch_all(
             "SELECT id, name, host, port, username, auth_type, "
             "length(password) AS pw_len, key_path, "
-            "length(key_passphrase) AS kp_len, created_at, last_connected_at "
+            "length(key_passphrase) AS kp_len, group_name, os, "
+            "created_at, last_connected_at "
             "FROM ssh_hosts ORDER BY last_connected_at DESC, id DESC")
         return [{
             "id": r["id"], "name": r["name"], "host": r["host"],
@@ -70,6 +71,8 @@ class SshStorageMixin:
             "has_password": bool(r["pw_len"]),
             "key_path": r["key_path"],
             "has_key_passphrase": bool(r["kp_len"]),
+            "group_name": r["group_name"],
+            "os": r["os"],
             "created_at": r["created_at"],
             "last_connected_at": r["last_connected_at"],
         } for r in rows]
@@ -77,7 +80,8 @@ class SshStorageMixin:
     def get_ssh_host(self, hid: int) -> dict | None:
         row = self._fetch_one(
             "SELECT id, name, host, port, username, auth_type, password, "
-            "key_path, key_passphrase, host_key FROM ssh_hosts WHERE id = ?",
+            "key_path, key_passphrase, host_key, group_name, os "
+            "FROM ssh_hosts WHERE id = ?",
             (int(hid),))
         if not row:
             return None
@@ -86,7 +90,9 @@ class SshStorageMixin:
                 "auth_type": row["auth_type"], "password": row["password"],
                 "key_path": row["key_path"],
                 "key_passphrase": row["key_passphrase"],
-                "host_key": row["host_key"]}
+                "host_key": row["host_key"],
+                "group_name": row["group_name"],
+                "os": row["os"]}
 
     def delete_ssh_host(self, hid: int) -> bool:
         cur = self._execute("DELETE FROM ssh_hosts WHERE id = ?", (int(hid),))
@@ -208,4 +214,49 @@ class SshStorageMixin:
                 "DELETE FROM ssh_ai_messages WHERE session_id = ?",
                 (int(session_id),))
             self._db.commit()
+        return cur.rowcount > 0
+
+    def set_ssh_host_os(self, hid: int, os_name: str) -> None:
+        self._execute("UPDATE ssh_hosts SET os = ? WHERE id = ?",
+                      (str(os_name or "")[:40], int(hid)))
+
+    # ---------- 端口转发配置 ----------
+
+    def add_ssh_forward(self, host_key: str, name: str, listen_port: int,
+                        remote_host: str, remote_port: int) -> int:
+        cur = self._execute(
+            "INSERT INTO ssh_forwards "
+            "(host_key, name, listen_port, remote_host, remote_port, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (str(host_key or ""), str(name or "")[:60], int(listen_port),
+             str(remote_host or "")[:255], int(remote_port), _now_ms()))
+        return int(cur.lastrowid)
+
+    def update_ssh_forward(self, fid: int, fields: dict) -> bool:
+        allowed = {"name", "listen_port", "remote_host", "remote_port"}
+        sets, args = [], []
+        for k in allowed:
+            if k in fields:
+                sets.append(f"{k} = ?")
+                args.append(fields[k])
+        if not sets:
+            return False
+        cur = self._execute(
+            f"UPDATE ssh_forwards SET {', '.join(sets)} WHERE id = ?",
+            (*args, int(fid)))
+        return cur.rowcount > 0
+
+    def get_ssh_forward(self, fid: int) -> dict | None:
+        return self._fetch_one(
+            "SELECT id, host_key, name, listen_port, remote_host, remote_port, "
+            "created_at FROM ssh_forwards WHERE id = ?", (int(fid),))
+
+    def list_ssh_forwards(self, host_key: str) -> list[dict]:
+        return [dict(r) for r in self._fetch_all(
+            "SELECT id, host_key, name, listen_port, remote_host, remote_port, "
+            "created_at FROM ssh_forwards WHERE host_key = ? "
+            "ORDER BY id", (str(host_key or ""),))]
+
+    def delete_ssh_forward(self, fid: int) -> bool:
+        cur = self._execute("DELETE FROM ssh_forwards WHERE id = ?", (int(fid),))
         return cur.rowcount > 0

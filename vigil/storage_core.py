@@ -123,6 +123,13 @@ class Storage(
                 self._db.execute(ddl)
             except sqlite3.OperationalError:
                 pass
+        # SSH 主机分组与系统徽标：老库补列
+        for ddl in ("ALTER TABLE ssh_hosts ADD COLUMN group_name TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE ssh_hosts ADD COLUMN os TEXT NOT NULL DEFAULT ''"):
+            try:
+                self._db.execute(ddl)
+            except sqlite3.OperationalError:
+                pass  # 列已存在
         if self._fts_ok and not self.get_setting("search_index_v1"):
             self._rebuild_search_index()
             self.set_setting("search_index_v1", True)

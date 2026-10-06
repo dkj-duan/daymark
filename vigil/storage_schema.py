@@ -302,6 +302,8 @@ CREATE TABLE IF NOT EXISTS ssh_hosts (
     key_path   TEXT NOT NULL DEFAULT '',
     key_passphrase TEXT NOT NULL DEFAULT '',
     host_key    TEXT NOT NULL DEFAULT '',   -- TOFU：首次连接记录的指纹
+    group_name TEXT NOT NULL DEFAULT '',
+    os         TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     last_connected_at INTEGER NOT NULL DEFAULT 0
 );
@@ -340,6 +342,18 @@ CREATE TABLE IF NOT EXISTS ssh_ai_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_ssh_ai_messages_session
     ON ssh_ai_messages (session_id, id);
+
+-- SSH 端口转发配置（挂主机，重启仍在）；运行态在会话内存里，不落库。
+CREATE TABLE IF NOT EXISTS ssh_forwards (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_key     TEXT NOT NULL,
+    name         TEXT NOT NULL DEFAULT '',
+    listen_port  INTEGER NOT NULL,
+    remote_host  TEXT NOT NULL,
+    remote_port  INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_forwards_host ON ssh_forwards (host_key);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA
