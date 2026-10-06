@@ -7,7 +7,7 @@ import 'dayjs/locale/zh-cn';
 import 'antd/dist/reset.css';
 import './styles/ssh-quick.css';
 import SshQuick from './SshQuick.jsx';
-import { antdTheme as brandTheme } from './util.js';
+import { antdTheme as brandTheme, applyTheme } from './util.js';
 
 dayjs.locale('zh-cn');
 document.title = '日迹 · SSH 终端';
