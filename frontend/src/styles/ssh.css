@@ -994,3 +994,42 @@
   letter-spacing: 0.02em;
   opacity: 0.85;
 }
+
+/* ---------- 底部命令输入栏 ---------- */
+.ssh-cmdbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  background: var(--card);
+}
+.ssh-cmdbar .prompt { color: var(--primary); font-weight: 700; padding-bottom: 6px; }
+.ssh-cmdbar .ant-input { flex: 1; }
+.ssh-cmdhist {
+  width: 360px;
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ssh-cmdhist .row { display: flex; align-items: center; gap: 4px; }
+.ssh-cmdhist .pick {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text);
+  padding: 5px 8px;
+  border-radius: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssh-cmdhist .pick:hover { background: var(--hover); }
+.ssh-cmdhist .empty { color: var(--text3); font-size: 12px; padding: 12px; text-align: center; }

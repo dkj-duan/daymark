@@ -12,6 +12,7 @@ import {
 import { api } from '../api.js';
 import { EyeTracker } from '../EyeTracker.jsx';
 import SshAiPanel from './SshAiPanel.jsx';
+import SshCommandBar from './SshCommandBar.jsx';
 import SshHostRail from './SshHostRail.jsx';
 import '../styles/ssh.css';
 
@@ -125,6 +126,7 @@ export default function SshPage({ go }) {
   const activeRef = useRef('');
   const sendRef = useRef(null);
   const resizeRef = useRef(null);
+  const payloadsRef = useRef({});                      // 会话 id -> 连接载荷（重连用）
 
   sessionsRef.current = sessions;
   activeRef.current = activeId;
@@ -277,6 +279,7 @@ export default function SshPage({ go }) {
     try {
       const d = await api('POST', '/api/ssh/connect', payload);
       sinceRef.current[d.id] = 0;
+      payloadsRef.current[d.id] = payload;
       setSessions((prev) => [...prev, { id: d.id, label: d.label, host_key: d.host_key || '' }]);
       setActiveId(d.id);
       message.success(`已连接 ${d.label}`);
@@ -286,6 +289,13 @@ export default function SshPage({ go }) {
     } finally {
       setConnecting('');
     }
+  };
+
+  const reconnect = async (sid) => {
+    const payload = payloadsRef.current[sid];
+    if (!payload) { message.warning('该会话无连接载荷，请从左侧重连'); return; }
+    await closeSession(sid);
+    await doConnect(payload, payload.host_id || payload.host || '');
   };
 
   // 该主机是否已有活着的会话（label = 主机名 或 user@host，与后端 connect 一致）
@@ -340,9 +350,20 @@ export default function SshPage({ go }) {
   const allSnips = [...BUILTIN_SNIPS.map(([name, command], i) => (
     { id: `b${i}`, name, command, builtin: true })), ...customSnips];
 
+  const appendCmdHist = (cmd) => {
+    const t = String(cmd || '').trim();
+    if (!t) return;
+    try {
+      const prev = JSON.parse(localStorage.getItem('vigil_ssh_cmdhist') || '[]');
+      const next = [t, ...prev.filter((x) => x !== t)].slice(0, 50);
+      localStorage.setItem('vigil_ssh_cmdhist', JSON.stringify(next));
+    } catch { /* ignore */ }
+  };
+
   const sendSnip = (cmd) => {
     if (!activeRef.current) { message.warning('请先连接并选中一个终端'); return; }
     sendRef.current(activeRef.current, `${cmd}\n`);
+    appendCmdHist(cmd);
   };
 
   const saveSnip = async () => {
@@ -530,7 +551,8 @@ export default function SshPage({ go }) {
             onClick={() => openHostModal(null)}>新建会话</Button>
           <Button size="small" type="text" icon={<CloseOutlined />}
             disabled={!activeId} onClick={() => closeSession(activeId)}>断开</Button>
-          <Button size="small" type="text" disabled>重连</Button>
+          <Button size="small" type="text" disabled={!activeId}
+            onClick={() => reconnect(activeId)}>重连</Button>
           <Button size="small" type="text" className={sftpOpen ? 'on' : ''}
             icon={<FolderOpenOutlined />} onClick={toggleSftp}>SFTP</Button>
           <Button size="small" type="text" disabled>端口转发</Button>
@@ -656,7 +678,12 @@ export default function SshPage({ go }) {
             <RobotOutlined /> AI 助手
           </span>
         </div>
-        <div className="ssh-cmdbar-slot" />
+        <div className="ssh-cmdbar-slot">
+          <SshCommandBar
+            sessionId={activeId}
+            sendToTerminal={(t) => sendRef.current?.(activeId, t)}
+          />
+        </div>
       </main>
 
       {/* ── 右栏：信息卡/快捷命令/连接统计（Task 7 填充） ── */}
