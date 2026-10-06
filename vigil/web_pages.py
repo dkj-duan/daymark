@@ -35,6 +35,11 @@ def clipboard_page_html() -> str:
     return _page_html("clipboard.html", _FALLBACK_CLIPBOARD_HTML)
 
 
+def ssh_quick_page_html() -> str:
+    """SSH 快捷终端小窗页：优先后端构建产物 static/ssh-quick.html。"""
+    return _page_html("ssh-quick.html", _FALLBACK_SSH_QUICK_HTML)
+
+
 def todo_quick_page_html() -> str:
     """待办小窗页：优先后端构建产物 static/todo-quick.html（Ant Design）。"""
     return _page_html("todo-quick.html", _FALLBACK_TODO_QUICK_HTML)
@@ -192,6 +197,11 @@ document.addEventListener('change', (e) => {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeWin(); });
 load();
 </script></body></html>"""
+
+
+_FALLBACK_SSH_QUICK_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>日迹 · SSH 终端</title><body style="font-family:system-ui;padding:24px">
+SSH 快捷终端需要更新版本的构建产物（static/ssh-quick.html 缺失）。</body></html>"""
 
 
 # 剪贴板小窗兜底页（构建产物缺失时仍可用：列表 + 点击复制 + Esc 关闭）

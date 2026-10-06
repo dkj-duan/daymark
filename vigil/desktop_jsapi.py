@@ -328,6 +328,9 @@ def _make_js_api_class(storage, api_holder=None):
         def close_todo(self):
             _JsApi._dismiss_feature("todo")
 
+        def close_ssh_quick(self):
+            _JsApi._dismiss_feature("ssh")
+
         def todo_list_today(self):
             """待办小窗：今日（含逾期）+ 即将到来列表（免鉴权，本地进程直读）。"""
             import datetime

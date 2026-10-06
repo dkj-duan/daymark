@@ -36,6 +36,10 @@ DEFAULTS: dict[str, Any] = {
         "hotkey_enabled": True,
         "hotkey": "ctrl+alt+t",
     },
+    "ssh": {
+        "quick_hotkey_enabled": True,
+        "quick_hotkey": "ctrl+alt+s",
+    },
     "report": {
         "hotkey_enabled": True,
         "hotkey": "ctrl+alt+d",

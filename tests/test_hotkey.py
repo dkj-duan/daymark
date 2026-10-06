@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vigil.hotkey import (
     _parse_combo, is_double_combo, double_tap_vks, valid_combo,
     FEATURES, FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
+    FEATURE_SSH,
     HotkeyListener,
 )
 
@@ -59,11 +60,11 @@ class FeatureRegistryTest(unittest.TestCase):
 
     def test_features_distinct_hotkeys(self):
         from vigil.hotkey import FEATURE_PALETTE, FEATURE_RECORD
-        self.assertEqual(len(FEATURES), 7)
+        self.assertEqual(len(FEATURES), 8)
         combos = {f.default_hotkey for f in FEATURES}
         self.assertEqual(combos, {
             "ctrl+alt+h", "ctrl+alt+d", "ctrl+alt+v", "ctrl+alt+t", "ctrl+k",
-            "ctrl+shift+s", "ctrl+alt+r",
+            "ctrl+shift+s", "ctrl+alt+r", "ctrl+alt+s",
         })
         self.assertIs(FEATURES[0], FEATURE_MAIN)
         self.assertTrue(FEATURE_MAIN.is_main_panel)
@@ -73,12 +74,15 @@ class FeatureRegistryTest(unittest.TestCase):
         self.assertIs(FEATURES[3], FEATURE_TODO)
         self.assertIs(FEATURES[4], FEATURE_PALETTE)
         self.assertEqual(FEATURE_PALETTE.default_hotkey, "ctrl+k")
+        self.assertIs(FEATURES[7], FEATURE_SSH)
+        self.assertEqual(FEATURE_SSH.default_hotkey, "ctrl+alt+s")
+        self.assertEqual(FEATURE_SSH.path, "/ssh-quick")
         self.assertIs(FEATURES[6], FEATURE_RECORD)
         self.assertEqual(FEATURE_RECORD.default_hotkey, "ctrl+alt+r")
         self.assertIsNone(FEATURE_RECORD.path)
         self.assertTrue(FEATURE_PALETTE.is_main_panel)  # 走主窗口 + 前端事件
         paths = {f.path for f in FEATURES if not f.is_main_panel}
-        self.assertEqual(paths, {"/quick", "/clipboard", "/todo-quick"})
+        self.assertEqual(paths, {"/quick", "/clipboard", "/todo-quick", "/ssh-quick"})
 
     def test_fire_without_popup_is_noop(self):
         class DummyStorage:

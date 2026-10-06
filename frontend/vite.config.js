@@ -19,6 +19,7 @@ export default defineConfig({
         quick: resolve(__dirname, 'quick.html'),
         clipboard: resolve(__dirname, 'clipboard.html'),
         todoQuick: resolve(__dirname, 'todo-quick.html'),
+        sshQuick: resolve(__dirname, 'ssh-quick.html'),
         notify: resolve(__dirname, 'notify.html'),
       },
     },

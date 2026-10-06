@@ -65,6 +65,14 @@ def _record_hotkey_config(storage) -> tuple:
     return enabled, combo
 
 
+def _ssh_hotkey_config(storage) -> tuple:
+    """SSH 快捷终端热键的配置（默认 Ctrl+Alt+S，存 ssh 域）。"""
+    cfg = storage.get_setting("ssh", {}) or {}
+    enabled = bool(cfg.get("quick_hotkey_enabled", True))
+    combo = str(cfg.get("quick_hotkey") or "ctrl+alt+s").strip().lower()
+    return enabled, combo
+
+
 def _main_hotkey_config(storage) -> tuple:
     """主面板呼出热键的配置（默认 Ctrl+Alt+H）。"""
     cfg = storage.get_setting("app", {}) or {}
@@ -124,8 +132,13 @@ FEATURE_RECORD = HotkeyFeature(
     "record", "屏幕录制", _record_hotkey_config, "ctrl+alt+r",
     None, "日迹 · 屏幕录制", 0, 0, True)
 
+FEATURE_SSH = HotkeyFeature(
+    "ssh", "SSH 终端", _ssh_hotkey_config, "ctrl+alt+s",
+    # 快捷终端：单会话小窗，连上即用
+    "/ssh-quick", "日迹 · SSH 终端", 760, 500, True)
+
 FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
-            FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD)
+            FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD, FEATURE_SSH)
 
 
 class QuickEntryPopup:

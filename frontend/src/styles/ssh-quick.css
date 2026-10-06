@@ -1,0 +1,54 @@
+/* SSH 快捷终端小窗（/ssh-quick，热键 Ctrl+Alt+S）：紧凑单列，
+   顶栏 = 状态点 + 会话/主机选择 + 操作，下面整块是 xterm。 */
+html, body, #root { height: 100%; margin: 0; }
+body { overflow: hidden; background: var(--term-bg, #171a21); }
+
+.sshq {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--card, #fff);
+}
+
+/* 顶栏 */
+.sshq-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  background: var(--card, #fff);
+  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+}
+.sshq-pick { flex: 1; min-width: 0; }
+.sshq-bar .dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--border, #c9ced6);
+}
+.sshq-bar .dot.on {
+  background: var(--green, #16a34a);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--green, #16a34a) 55%, transparent);
+}
+.flex1 { flex: 1; }
+
+/* 终端区：整块深色，xterm 绝对充满 */
+.sshq-term {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: var(--term-bg, #171a21);
+}
+.sshq-term-box { position: absolute; inset: 0; padding: 4px 6px; }
+.sshq-xterm { height: 100%; }
+
+/* 空态 */
+.sshq-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: rgba(232, 234, 237, 0.55);
+  font-size: 12.5px;
+  padding: 0 24px;
+  text-align: center;
+}

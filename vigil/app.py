@@ -17,7 +17,7 @@ from .web_pages import (  # noqa: F401  历史导入路径仍从 vigil.app 可�
     clipboard_page_html,
     quick_page_html,
     todo_quick_page_html,
-)
+    ssh_quick_page_html,)
 from .web_streams import FileStreamsMixin
 
 
@@ -139,6 +139,8 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
                 return self._send_html(200, clipboard_page_html())
             if path == "/todo-quick":
                 return self._send_html(200, todo_quick_page_html())
+            if path == "/ssh-quick":
+                return self._send_html(200, ssh_quick_page_html())
             if path in ("/", "/index.html"):
                 return self._static_file("index.html")
             if path == "/favicon.svg":

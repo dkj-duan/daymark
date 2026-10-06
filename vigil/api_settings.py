@@ -28,6 +28,7 @@ from .api_common import (
 from .checker import check, parse_headers, split_host_port
 from .settings_contract import (
     app_view,
+    domain_defaults,
     audio_view,
     clipboard_view,
     pdfs_view,
@@ -84,6 +85,8 @@ class SettingsApiMixin:
             "images": images_view(self.storage.get_setting("images", {})),
             "videos": videos_view(self.storage.get_setting("videos", {})),
             "record": record_view(self.storage.get_setting("record", {})),
+            "ssh": {**domain_defaults("ssh"),
+                    **(self.storage.get_setting("ssh", {}) or {})},
             "memory": memory_view(self.storage.get_setting("memory", {})),
             "snips": snips_view(self.storage.get_setting("snips", {})),
             "audio": audio_view(self.storage.get_setting("audio", {})),
@@ -233,6 +236,36 @@ class SettingsApiMixin:
             # 契约校验：非法值回落默认，防止前端形状漂移把状态机带偏
             rec = record_view(rec)
             self.storage.set_setting("record", rec)
+        ssh_in = body.get("ssh") if isinstance(body.get("ssh"), dict) else None
+        if ssh_in is not None:
+            ssh = {**domain_defaults("ssh"),
+                   **(self.storage.get_setting("ssh", {}) or {})}
+            if "quick_hotkey_enabled" in ssh_in:
+                ssh["quick_hotkey_enabled"] = bool(ssh_in.get("quick_hotkey_enabled"))
+            if "quick_hotkey" in ssh_in:
+                from .hotkey import valid_combo
+                combo = str(ssh_in.get("quick_hotkey") or "").strip().lower()
+                if combo:
+                    if not valid_combo(combo):
+                        raise ApiError(400, f"无效热键：{combo}")
+                    # 与其余功能热键冲突时拒绝（各自域里存什么就以什么为准）
+                    taken = set()
+                    for dom, key in (
+                        ("app", "hotkey"), ("app", "palette_hotkey"),
+                        ("app", "snip_hotkey"), ("report", "hotkey"),
+                        ("clipboard", "hotkey"), ("todo", "hotkey"),
+                        ("record", "record_hotkey"),
+                    ):
+                        # 域默认值 + 用户覆盖都要参与冲突判定（launcher 的
+                        # ctrl+alt+d 默认存在 report 域默认里，库里可能还没存过）
+                        cfg = {**domain_defaults(dom),
+                               **(self.storage.get_setting(dom, {}) or {})}
+                        taken.add(str(cfg.get(key) or "").strip().lower())
+                    taken.discard("")
+                    if combo in taken:
+                        raise ApiError(400, "SSH 热键与已有功能热键冲突")
+                    ssh["quick_hotkey"] = combo
+            self.storage.set_setting("ssh", ssh)
         if "autostart" in body:
             from . import autostart
             if autostart.supported():
