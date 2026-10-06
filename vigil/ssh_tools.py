@@ -52,6 +52,28 @@ def _require_paramiko():
                  "或 pip install paramiko") from e
 
 
+def _pipe_pair(a, b) -> None:
+    """两个 channel 双向拷贝；任一侧 EOF/异常即关两侧。"""
+
+    def one_way(src, dst):
+        try:
+            while True:
+                data = src.recv(32768)
+                if not data:
+                    break
+                dst.sendall(data)
+        except Exception:  # noqa: BLE001 - 断开由 EOF 体现
+            pass
+        for c in (src, dst):
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    threading.Thread(target=one_way, args=(a, b), daemon=True).start()
+    threading.Thread(target=one_way, args=(b, a), daemon=True).start()
+
+
 def fingerprint_of_key(key) -> str:
     """主机公钥指纹（sha256 base64，OpenSSH 同款格式）。"""
     digest = hashlib.sha256(key.asbytes()).digest()
@@ -80,6 +102,7 @@ class SshSession:
         self.channel = channel
         self.label = label
         self.host_key = ""   # 归属主机分组键（api_ssh.ssh_connect 连接后写入）
+        self.forwards = {}
         self.created_at = time.time()
         self.info_cache = None
         self.info_cache_at = 0.0
@@ -118,6 +141,8 @@ class SshSession:
             pass
 
     def close(self) -> None:
+        for fid in list(self.forwards):
+            self.stop_forward(fid)
         with self.cond:
             self.closed = True
             self.cond.notify_all()
@@ -129,6 +154,63 @@ class SshSession:
             self.client.close()
         except Exception:   # noqa: BLE001
             pass
+
+    # ---------- 端口转发（本地回环隧道） ----------
+
+    def start_forward(self, fid: int, listen_port: int,
+                      remote_host: str, remote_port: int) -> dict:
+        """在 127.0.0.1:listen_port 上开隧道，转发到 remote_host:remote_port。"""
+        fid = int(fid)
+        if fid in self.forwards:
+            raise SshError(400, "该转发已在运行")
+        if not 1 <= int(listen_port) <= 65535:
+            raise SshError(400, "本地端口范围 1-65535")
+        if not remote_host or not 1 <= int(remote_port) <= 65535:
+            raise SshError(400, "远端地址与端口必填，端口范围 1-65535")
+        transport = self.client.get_transport()
+        if transport is None or not transport.is_active():
+            raise SshError(410, "连接已断开，无法建立转发")
+        info = {"listen_port": int(listen_port), "error": ""}
+
+        def handler(chan, origin, server):
+            try:
+                remote = transport.open_channel(
+                    "direct-tcpip",
+                    (str(remote_host), int(remote_port)),
+                    (str(origin[0]), int(origin[1])))
+            except Exception as e:  # noqa: BLE001 - 远端拒绝
+                info["error"] = f"打开远端通道失败：{e}"
+                chan.close()
+                return
+            _pipe_pair(chan, remote)
+
+        try:
+            transport.request_port_forward(
+                "127.0.0.1", int(listen_port), handler)
+        except Exception as e:  # noqa: BLE001 - 端口占用等
+            raise SshError(400, f"本地端口 {listen_port} 监听失败：{e}") from e
+
+        def stop():
+            try:
+                transport.cancel_port_forward("127.0.0.1", int(listen_port))
+            except Exception:  # noqa: BLE001
+                pass
+
+        info["stop"] = stop
+        self.forwards[fid] = info
+        return {"listen_port": info["listen_port"], "error": info["error"]}
+
+    def stop_forward(self, fid: int) -> bool:
+        info = self.forwards.pop(int(fid), None)
+        if not info:
+            return False
+        info["stop"]()
+        return True
+
+    def list_forwards(self) -> dict:
+        return {str(fid): {"listen_port": v["listen_port"],
+                           "error": v["error"]}
+                for fid, v in self.forwards.items()}
 
 
 class SshSessionManager:

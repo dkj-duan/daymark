@@ -386,6 +386,93 @@ class SshApiMixin:
             raise ApiError(404, "会话不存在或已删除")
         return 200, {"ok": True}
 
+    # ---------- 端口转发 ----------
+
+    def ssh_forwards(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+        return 200, {"ok": True,
+                     "forwards": self.storage.list_ssh_forwards(q("host_key"))}
+
+    def ssh_forward_save(self, match, query, body):
+        body = body or {}
+        name = str(body.get("name") or "").strip()
+        host_key = str(body.get("host_key") or "")
+        remote_host = str(body.get("remote_host") or "").strip()
+        try:
+            listen_port = int(body.get("listen_port") or 0)
+            remote_port = int(body.get("remote_port") or 0)
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, "端口必须是整数") from e
+        if not name:
+            raise ApiError(400, "请填写转发名称")
+        if not 1 <= listen_port <= 65535 or not 1 <= remote_port <= 65535:
+            raise ApiError(400, "端口范围 1-65535")
+        if not remote_host:
+            raise ApiError(400, "请填写远端地址")
+        fid = body.get("id")
+        if fid:
+            if not self.storage.update_ssh_forward(int(fid), {
+                    "name": name, "listen_port": listen_port,
+                    "remote_host": remote_host, "remote_port": remote_port}):
+                raise ApiError(404, "转发配置不存在")
+        else:
+            self.storage.add_ssh_forward(
+                host_key, name, listen_port, remote_host, remote_port)
+        return 200, {"ok": True,
+                     "forwards": self.storage.list_ssh_forwards(host_key)}
+
+    def ssh_forward_delete(self, match, query, body):
+        body = body or {}
+        try:
+            fid = int(body.get("id") or 0)
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, "id 无效") from e
+        row = self.storage.get_ssh_forward(fid)
+        if not row:
+            raise ApiError(404, "转发配置不存在")
+        # 在线会话先停隧道再删配置（不依赖 FK）
+        for session in list(self._ssh_manager().sessions.values()):
+            try:
+                session.stop_forward(fid)
+            except Exception:  # noqa: BLE001
+                pass
+        self.storage.delete_ssh_forward(fid)
+        return 200, {"ok": True,
+                     "forwards": self.storage.list_ssh_forwards(row["host_key"])}
+
+    def _ssh_forward_running(self, body) -> tuple:
+        """校验并取 (session, 配置行)；启停两个 handler 共用。"""
+        body = body or {}
+        try:
+            fid = int(body.get("id") or 0)
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, "id 无效") from e
+        row = self.storage.get_ssh_forward(fid)
+        if not row:
+            raise ApiError(404, "转发配置不存在")
+        session = self._ssh_call(
+            self._ssh_manager().get, str(body.get("session_id") or ""))
+        return session, row
+
+    def ssh_forward_start(self, match, query, body):
+        session, row = self._ssh_forward_running(body)
+        self._ssh_call(session.start_forward,
+                       row["id"], row["listen_port"],
+                       row["remote_host"], row["remote_port"])
+        return 200, {"ok": True}
+
+    def ssh_forward_stop(self, match, query, body):
+        session, row = self._ssh_forward_running(body)
+        session.stop_forward(row["id"])
+        return 200, {"ok": True}
+
+    def ssh_forward_status(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+        session = self._ssh_call(self._ssh_manager().get, q("session_id"))
+        return 200, {"ok": True, "running": session.list_forwards()}
+
     # ---------- SFTP ----------
 
     def ssh_sftp_list(self, match, query, body):
