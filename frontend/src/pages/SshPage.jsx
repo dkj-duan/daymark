@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Input, InputNumber, Modal, Popover, Radio, Space, Tooltip } from 'antd';
+import { App as AntApp, Button, Input, InputNumber, Modal, Radio, Space, Tooltip } from 'antd';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import {
-  CloseOutlined, CloudServerOutlined, CodeOutlined,
-  DeleteOutlined, DownloadOutlined, FileOutlined, FolderFilled,
+  CloseOutlined, CodeOutlined,
+  DownloadOutlined, FileOutlined, FolderFilled,
   FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
   PlusOutlined, RobotOutlined, ReloadOutlined, VerticalLeftOutlined,
 } from '@ant-design/icons';
@@ -13,7 +13,9 @@ import { api } from '../api.js';
 import { EyeTracker } from '../EyeTracker.jsx';
 import SshAiPanel from './SshAiPanel.jsx';
 import SshCommandBar from './SshCommandBar.jsx';
+import SshForwardModal from './SshForwardModal.jsx';
 import SshHostRail from './SshHostRail.jsx';
+import SshSidePanel from './SshSidePanel.jsx';
 import '../styles/ssh.css';
 
 const fmtSize = (n) => {
@@ -100,6 +102,7 @@ export default function SshPage({ go }) {
   const [sftpList, setSftpList] = useState(null);      // {path, entries}
   const [sftpBusy, setSftpBusy] = useState(false);
   // AI 悬浮聊天窗开关
+  const [fwdOpen, setFwdOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const openAi = () => setAiOpen(true);
   const closeAi = () => setAiOpen(false);
@@ -456,22 +459,6 @@ export default function SshPage({ go }) {
     setRailOpen((v) => !v);
     setTimeout(fitActive, 140);
   };
-  // 服务器信息 · 状态条 Popover 内容
-  const infoPop = info ? (
-    <div className="ssh-info-pop">
-      <div className="ssh-info-rows">
-        {[['主机', info.hostname], ['系统', info.os], ['内核', info.kernel],
-          ['运行', info.uptime], ['核心', info.cores ? `${info.cores} 核` : ''],
-          ['内存', info.mem], ['磁盘 /', info.disk]].map(([k, v]) => (
-          v ? <div key={k} className="kv"><span>{k}</span><b title={v}>{v}</b></div> : null
-        ))}
-      </div>
-      <div className="ssh-info-pop-foot">
-        <Button size="small" type="text" icon={<ReloadOutlined />}
-          onClick={() => loadInfo(activeId)}>刷新</Button>
-      </div>
-    </div>
-  ) : null;
 
   return (
     <div ref={screenRef}
@@ -494,34 +481,6 @@ export default function SshPage({ go }) {
           onDelete={deleteHost}
           onNew={() => openHostModal(null)}
         />
-
-        {/* 快捷命令区本任务先保留此处，Task 7 挪右栏 */}
-        <section className="ssh-side-sec">
-          <div className="ssh-grp">
-            <span>快捷命令</span>
-            <Button size="small" type="text" icon={<PlusOutlined />}
-              onClick={() => setSnipForm({ name: '', command: '' })}
-              title="新增片段" />
-          </div>
-          <div className="ssh-snips">
-            {allSnips.map((snip) => (
-              <button key={snip.id} type="button" className="ssh-snip"
-                onClick={() => sendSnip(snip.command)}
-                title={`发送：${snip.command}`}>
-                <span className="nm">{snip.name}</span>
-                <span className="cmd">{snip.command}</span>
-                {!snip.builtin && (
-                  <span className="acts" onClick={(e) => e.stopPropagation()}>
-                    <Tooltip title="删除">
-                      <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                        onClick={() => deleteSnip(snip)} />
-                    </Tooltip>
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-        </section>
       </aside>
 
       {/* ── 中栏：Tab + 工具栏 + 终端 + 命令栏槽 ── */}
@@ -555,7 +514,7 @@ export default function SshPage({ go }) {
             onClick={() => reconnect(activeId)}>重连</Button>
           <Button size="small" type="text" className={sftpOpen ? 'on' : ''}
             icon={<FolderOpenOutlined />} onClick={toggleSftp}>SFTP</Button>
-          <Button size="small" type="text" disabled>端口转发</Button>
+          <Button size="small" type="text" onClick={() => setFwdOpen(true)}>端口转发</Button>
           <Button size="small" type="text" onClick={() => go?.('#/settings')}>设置</Button>
           <div className="spacer" />
           <Button size="small" type="text" className={aiOpen ? 'on' : ''}
@@ -660,24 +619,6 @@ export default function SshPage({ go }) {
             </div>
           )}
         </div>
-        <div className="ssh-status">
-          <span className={`ssh-status-dot${live ? ' on' : ''}`} />
-          <span className="ssh-status-label">{activeId ? activeSess?.label || '' : '未连接'}</span>
-          <div className="spacer" />
-          {info && (
-            <Popover placement="topRight" trigger="click" content={infoPop}>
-              <button type="button" className="ssh-status-chip">
-                <CloudServerOutlined />
-                <span>{info.hostname}</span>
-                <em>{info.disk}</em>
-              </button>
-            </Popover>
-          )}
-          <span className="ssh-status-ai"
-            onClick={() => (aiOpen ? closeAi() : openAi())}>
-            <RobotOutlined /> AI 助手
-          </span>
-        </div>
         <div className="ssh-cmdbar-slot">
           <SshCommandBar
             sessionId={activeId}
@@ -686,9 +627,25 @@ export default function SshPage({ go }) {
         </div>
       </main>
 
-      {/* ── 右栏：信息卡/快捷命令/连接统计（Task 7 填充） ── */}
+      {/* ── 右栏：信息卡/快捷命令/连接统计 ── */}
       <aside className="ssh-panel ssh-scroll">
-        <div className="ssh-panel-placeholder">主机信息 · 快捷命令 · 连接统计</div>
+        <SshSidePanel
+          host={hosts.find((h) => h.name === activeSess?.label
+            || `${h.username}@${h.host}` === activeSess?.label)}
+          sessionLabel={live ? activeSess?.label || '' : ''}
+          live={live}
+          info={info}
+          sessionId={activeId}
+          snips={allSnips}
+          onSendSnip={sendSnip}
+          onEditHost={() => { const h = hosts.find((x) => x.name === activeSess?.label
+            || `${x.username}@${x.host}` === activeSess?.label); if (h) openHostModal(h); }}
+          onDisconnect={() => closeSession(activeId)}
+          onEditSnip={setSnipForm}
+          onDeleteSnip={deleteSnip}
+          onNewSnip={() => setSnipForm({ name: '', command: '' })}
+          onOpenForwards={() => setFwdOpen(true)}
+        />
       </aside>
 
       {/* 快捷命令表单 */}
@@ -757,6 +714,9 @@ export default function SshPage({ go }) {
         tabIndex={aiOpen ? -1 : 0}>
         <EyeTracker size={44} shape="Cube" eyes="Slant" follow={75} bounce={40} />
       </button>
+
+      <SshForwardModal open={fwdOpen} onClose={() => setFwdOpen(false)}
+        hostKey={activeSess?.host_key || ''} sessionId={activeId} live={live} />
 
       {/* AI 悬浮聊天窗：常驻 DOM 双向过渡；会话/历史逻辑在组件内 */}
       <SshAiPanel
