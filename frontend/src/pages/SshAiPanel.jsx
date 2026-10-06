@@ -86,21 +86,24 @@ export default function SshAiPanel({
         const cmd = part.trim();
         return (
           <div key={i} className="code-card">
-            <pre>{cmd}</pre>
-            <div className="ops">
-              <Button size="small" type="text" icon={<CopyOutlined />}
-                onClick={() => {
-                  navigator.clipboard.writeText(cmd).then(
-                    () => message.success('已复制'),
-                    () => message.warning('复制失败'));
-                }}>复制</Button>
-              <Button size="small" type="text" icon={<PlayCircleOutlined />}
-                disabled={!sessionId}
-                onClick={() => {
-                  sendToTerminal(cmd);
-                  message.success('已发送到终端');
-                }}>发送到终端</Button>
+            <div className="code-head">
+              <span className="lang">bash</span>
+              <div className="ops">
+                <Button size="small" type="text" icon={<CopyOutlined />} title="复制"
+                  onClick={() => {
+                    navigator.clipboard.writeText(cmd).then(
+                      () => message.success('已复制'),
+                      () => message.warning('复制失败'));
+                  }} />
+                <Button size="small" type="text" icon={<PlayCircleOutlined />} title="发送到终端"
+                  disabled={!sessionId}
+                  onClick={() => {
+                    sendToTerminal(cmd);
+                    message.success('已发送到终端');
+                  }} />
+              </div>
             </div>
+            <pre>{cmd}</pre>
           </div>
         );
       }
@@ -362,22 +365,34 @@ export default function SshAiPanel({
               </div>
             )}
             {chat.map((m, i) => (
-              <div key={i} className={`ssh-msg ${m.role}${m.error ? ' err' : ''}`}>
-                {m.reasoning ? (
-                  <details className="think" open={!!m.streaming}>
-                    <summary>思考过程</summary>
-                    <div className="think-body">{m.reasoning}</div>
-                  </details>
-                ) : null}
-                {m.role === 'assistant'
-                  ? renderReply(m.content)
-                  : <span className="txt">{m.content}</span>}
-                {m.streaming && <span className="cursor">▍</span>}
+              <div key={i} className={`bubble-row ${m.role}${m.error ? ' err' : ''}`}>
+                {m.role === 'assistant' && (
+                  <span className="bub-avatar">
+                    <EyeTracker size={26} shape="Cube" eyes="Slant" follow={70} />
+                  </span>
+                )}
+                <div className="bubble">
+                  {m.reasoning ? (
+                    <details className="think" open={!!m.streaming}>
+                      <summary>思考过程 ▸</summary>
+                      <div className="think-body">{m.reasoning}</div>
+                    </details>
+                  ) : null}
+                  {m.role === 'assistant'
+                    ? renderReply(m.content)
+                    : <span className="txt">{m.content}</span>}
+                  {m.streaming && <span className="cursor">▍</span>}
+                </div>
               </div>
             ))}
             {aiBusy && !chat.some((m) => m.streaming) && (
-              <div className="ssh-msg assistant loading">
-                <span className="dot-pulse"><i /><i /><i /></span>思考中…
+              <div className="bubble-row assistant">
+                <span className="bub-avatar">
+                  <EyeTracker size={26} shape="Cube" eyes="Slant" follow={70} />
+                </span>
+                <div className="bubble typing">
+                  <span className="dot-pulse"><i /><i /><i /></span>思考中…
+                </div>
               </div>
             )}
           </div>

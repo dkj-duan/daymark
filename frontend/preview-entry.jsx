@@ -143,7 +143,7 @@ function App() {
         <EyeTracker size={44} shape="Cube" eyes="Slant" follow={75} bounce={40} />
       </button>
 
-      <div className={`ssh-ai-panel${ai ? '' : ' off'}`}>
+      <div className={`ssh-ai-panel${ai ? ' open' : ''}`}>
         <div className="ssh-ai-head">
           <span className="ssh-ai-avatar">
             <EyeTracker size={30} shape="Ball" eyes="Dots" follow={70} />
@@ -159,6 +159,29 @@ function App() {
             <span className="icon"><EyeTracker size={40} shape="Cube" eyes="Slant" idle /></span>
             <p>遇到问题，先问 AI</p>
             <span>描述现象让 AI 帮你排查；勾选「附终端输出」AI 能看到你的屏幕；建议的命令可一键发送到终端执行</span>
+          </div>
+          <div className="bubble-row user">
+            <div className="bubble"><span className="txt">磁盘满了怎么快速定位？</span></div>
+          </div>
+          <div className="bubble-row assistant">
+            <span className="bub-avatar">
+              <EyeTracker size={26} shape="Cube" eyes="Slant" follow={70} />
+            </span>
+            <div className="bubble">
+              <details className="think"><summary>思考过程 ▸</summary>
+                <div className="think-body">先看 df -h 找到占用高的分区…</div>
+              </details>
+              <div className="code-card">
+                <div className="code-head">
+                  <span className="lang">bash</span>
+                  <div className="ops">
+                    <button className="ant-btn ant-btn-sm ant-btn-text demo-btn" title="复制">⧉</button>
+                    <button className="ant-btn ant-btn-sm ant-btn-text demo-btn" title="发送到终端">▶</button>
+                  </div>
+                </div>
+                <pre>df -h</pre>
+              </div>
+            </div>
           </div>
         </div>
         <div className="ssh-ai-chips">
