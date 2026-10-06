@@ -58,6 +58,60 @@ export default function SshPage({ go }) {
   const [sftpBusy, setSftpBusy] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+
+  /* AI 悬浮球：可拖动挪位（位置记忆 localStorage），点击打开 AI 面板。
+     拖/点用 5px 阈值区分；拖完的 click 事件被吞掉防止误开面板。 */
+  const [fabPos, setFabPos] = useState(() => {
+    try {
+      const pos = JSON.parse(localStorage.getItem('vigil_ssh_fab_pos') || 'null');
+      if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
+        return { left: Math.max(4, Math.min(pos.left, window.innerWidth - 64)),
+                 top: Math.max(4, Math.min(pos.top, window.innerHeight - 64)) };
+      }
+    } catch { /* ignore */ }
+    return null;
+  });
+  const [fabDragging, setFabDragging] = useState(false);
+  const fabDrag = useRef({ on: false, moved: false, px: 0, py: 0, ox: 0, oy: 0, mx: 0, my: 0 });
+
+  const onFabPointerDown = (e) => {
+    if (e.button !== 0) return;
+    const scr = screenRef.current?.getBoundingClientRect();
+    const r = e.currentTarget.getBoundingClientRect();
+    fabDrag.current = {
+      on: true, moved: false, px: e.clientX, py: e.clientY,
+      ox: r.left - (scr?.left ?? 0), oy: r.top - (scr?.top ?? 0),
+      mx: (scr?.width ?? 0) - r.width - 4, my: (scr?.height ?? 0) - r.height - 4,
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onFabPointerMove = (e) => {
+    const d = fabDrag.current;
+    if (!d.on) return;
+    const dx = e.clientX - d.px, dy = e.clientY - d.py;
+    if (!d.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+    if (!d.moved) { d.moved = true; setFabDragging(true); }
+    setFabPos({
+      left: Math.round(Math.max(4, Math.min(d.ox + dx, d.mx))),
+      top: Math.round(Math.max(4, Math.min(d.oy + dy, d.my))),
+    });
+  };
+  const onFabPointerUp = () => {
+    const d = fabDrag.current;
+    if (!d.on) return;
+    d.on = false;
+    if (d.moved) {
+      setFabDragging(false);
+      setFabPos((pos) => {
+        try { localStorage.setItem('vigil_ssh_fab_pos', JSON.stringify(pos)); } catch { /* ignore */ }
+        return pos;
+      });
+    }
+  };
+  const onFabClick = () => {
+    if (fabDrag.current.moved) { fabDrag.current.moved = false; return; }
+    setAiOpen(true);
+  };
   const screenRef = useRef(null);
 
   // 右侧悬浮坞：唯一的信息/操作聚合区。终端优先 → 记住用户的开合选择
@@ -659,9 +713,15 @@ export default function SshPage({ go }) {
       <SshHostModal form={hostModal} hosts={hosts} onChange={setHostModal}
         onSave={saveHost} onClose={() => setHostModal(null)} />
 
-      {/* AI 悬浮球（右下角）：不跟鼠标，自带随机意识四处看 */}
-      <button type="button" className={`ssh-ai-fab${aiOpen ? ' hide' : ''}`}
-        onClick={() => setAiOpen(true)} aria-label="AI 运维助手" aria-hidden={aiOpen}
+      {/* AI 悬浮球（右下角）：不跟鼠标，自带随机意识四处看；可拖动挪位（位置记忆） */}
+      <button type="button"
+        className={`ssh-ai-fab${aiOpen ? ' hide' : ''}${fabDragging ? ' dragging' : ''}`}
+        style={fabPos ? { left: fabPos.left, top: fabPos.top,
+                          right: 'auto', bottom: 'auto' } : undefined}
+        onPointerDown={onFabPointerDown} onPointerMove={onFabPointerMove}
+        onPointerUp={onFabPointerUp} onPointerCancel={onFabPointerUp}
+        onClick={onFabClick}
+        aria-label="AI 运维助手" aria-hidden={aiOpen}
         tabIndex={aiOpen ? -1 : 0}>
         <EyeTracker size={44} shape="Cube" eyes="Slant" idle />
       </button>

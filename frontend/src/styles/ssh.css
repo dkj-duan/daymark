@@ -502,14 +502,38 @@
   white-space: nowrap;
 }
 
-/* ---------- 中栏终端区 ---------- */
+/* ---------- 中栏终端区 ----------
+   终端配色跟随主题：浅色主题=浅色终端（白底深字），深色主题=现款。
+   --term-* 令牌在 .ssh-screen 上定义，xterm 的 JS 配色与此保持一致
+   （SshTermView 按存储主题选同款值）。 */
+.page-screen.ssh-screen {
+  --term-bg: #ffffff;
+  --term-fg: #1d2129;
+  --term-cursor: #2563eb;
+  --term-selection: rgba(37, 99, 235, 0.25);
+  --term-muted: #8b93a1;
+  --term-icon: #c2c8d4;
+  --term-bar-bg: #f7f8fa;
+  --term-bar-border: var(--soft-border, #eef0f4);
+}
+html[data-theme="dark"] .page-screen.ssh-screen {
+  --term-bg: #171a21;
+  --term-fg: #e8eaed;
+  --term-cursor: #3b82f6;
+  --term-selection: rgba(59, 130, 246, 0.4);
+  --term-muted: #56585b;
+  --term-icon: #2f3644;
+  --term-bar-bg: #12151b;
+  --term-bar-border: #262b36;
+}
 .ssh-term-area {
   flex: 1;
   min-height: 0;
   position: relative;
   padding: 10px 12px;
   display: flex;
-  background: var(--term-bg, #171a21);
+  background: var(--term-bg);
+  transition: background-color var(--dur-slow, .36s) var(--ease, ease);
 }
 .ssh-term-area .ssh-term {
   display: none;
@@ -521,6 +545,12 @@
 .ssh-term-area .ssh-term.active .xterm { height: 100%; }
 .ssh-term-area .ssh-term.active .xterm .xterm-screen { height: 100%; }
 
+/* xterm.css 默认把滚动视口涂成纯黑，浅色主题下会露出一截黑带；
+   用主题令牌覆盖（深色主题值同为 #171a21，无感） */
+.ssh-term-area .ssh-term.active .xterm-viewport {
+  background-color: var(--term-bg) !important;
+}
+
 .ssh-welcome {
   position: absolute;
   inset: 0;
@@ -530,10 +560,10 @@
   justify-content: center;
   gap: 12px;
   text-align: center;
-  color: #56585b;
+  color: var(--term-muted);
 }
-.ssh-welcome .icon { font-size: 44px; color: #2f3644; }
-.ssh-welcome p { font-size: 15px; font-weight: 600; color: #8b93a1; margin: 0; }
+.ssh-welcome .icon { font-size: 44px; color: var(--term-icon); }
+.ssh-welcome p { font-size: 15px; font-weight: 600; color: var(--term-muted); margin: 0; }
 .ssh-welcome span { font-size: 12.5px; max-width: 420px; line-height: 1.8; }
 
 /* 状态条：连接状态 + 服务器信息胶囊 + AI 入口 */
@@ -747,13 +777,24 @@
   height: 52px;
   padding: 0;
   border: none;
-  cursor: pointer;
-  background: transparent;
+  cursor: grab;
+  background: var(--card, #fff);
   display: grid;
   place-items: center;
   border-radius: 15px;
-  transition: transform 0.18s var(--ease, ease), opacity 0.16s ease;
+  /* 外阴影：白球浮在页面上更立体（拖到浅色区域也看得清） */
+  box-shadow: 0 4px 16px rgba(16, 24, 40, 0.20),
+              0 0 0 1px var(--soft-border, rgba(128, 128, 128, 0.18));
+  transition: transform 0.18s var(--ease, ease), opacity 0.16s ease,
+              box-shadow 0.18s ease;
   z-index: 20;
+  touch-action: none;
+}
+.ssh-ai-fab.dragging {
+  cursor: grabbing;
+  transform: none !important;
+  box-shadow: 0 10px 28px rgba(16, 24, 40, 0.30),
+              0 0 0 1px var(--soft-border, rgba(128, 128, 128, 0.18));
 }
 /* .eyt 默认是 200×200 的「墙」画框；嵌进按钮/头像时画框收成球本身。
    drop-shadow 让白球从页面底色上浮起来（阴影贴合方块轮廓）。 */
@@ -766,9 +807,8 @@
   width: var(--eyt-size, 30px);
   height: var(--eyt-size, 30px);
 }
-.ssh-ai-fab:hover {
-  transform: translateY(-2px) scale(1.04);
-}
+.ssh-ai-fab:hover { transform: translateY(-2px) scale(1.04); }
+.ssh-ai-fab.dragging:hover { transform: none; }
 .ssh-ai-fab:active { transform: scale(0.96); }
 .ssh-ai-fab.hide, .ssh-ai-fab[aria-hidden="true"] {
   opacity: 0;

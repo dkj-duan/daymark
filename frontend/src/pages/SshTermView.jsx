@@ -2,10 +2,19 @@ import React, { useEffect, useRef } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
+import { getStoredTheme } from '../util.js';
 
-const TERM_THEME = {
-  background: '#171a21', foreground: '#e8eaed',
-  cursor: '#3b82f6', selectionBackground: 'rgba(59, 130, 246, 0.4)',
+/* 终端配色跟随项目主题（浅色=白底深字，深色=现款），
+   与 ssh.css 的 --term-bg/--term-fg 令牌保持一致。 */
+const TERM_THEMES = {
+  light: {
+    background: '#ffffff', foreground: '#1d2129',
+    cursor: '#2563eb', selectionBackground: 'rgba(37, 99, 235, 0.25)',
+  },
+  dark: {
+    background: '#171a21', foreground: '#e8eaed',
+    cursor: '#3b82f6', selectionBackground: 'rgba(59, 130, 246, 0.4)',
+  },
 };
 
 /* 单个终端：只在挂载时创建一次（放在内联 ref 里会被每次重渲染销毁重建，
@@ -17,7 +26,9 @@ export default function SshTermView({ sid, active, onReady, onDispose, sendRef, 
   useEffect(() => {
     const term = new Terminal({
       fontFamily: 'ui-monospace, Consolas, "Courier New", monospace',
-      fontSize: 13, cursorBlink: true, theme: TERM_THEME, scrollback: 5000,
+      fontSize: 13, cursorBlink: true,
+      theme: TERM_THEMES[getStoredTheme()] ?? TERM_THEMES.dark,
+      scrollback: 5000,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);

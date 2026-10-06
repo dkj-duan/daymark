@@ -81,6 +81,7 @@ body {
 }
 .sshq-term-box { position: absolute; inset: 0; padding: 4px 6px; }
 .sshq-xterm { height: 100%; }
+.sshq-xterm .xterm-viewport { background-color: var(--term-bg) !important; }
 
 /* 空态 */
 .sshq-empty {
