@@ -165,6 +165,15 @@ class SshAiHistoryApiTest(unittest.TestCase):
         with self.assertRaises(Exception):
             self._call("POST", "/api/ssh/ai", {"prompt": ""})
 
+    def test_sessions_host_id_parsing(self):
+        class S:  # noqa: D401 - 最小桩
+            host_key = "h42"
+        self.assertEqual(self.api._ssh_sessions_host_id(S()), 42)
+        S.host_key = "root@1.2.3.4:22"
+        self.assertIsNone(self.api._ssh_sessions_host_id(S()))
+        S.host_key = ""
+        self.assertIsNone(self.api._ssh_sessions_host_id(S()))
+
 
 class SshHostAndForwardStorageTest(unittest.TestCase):
 

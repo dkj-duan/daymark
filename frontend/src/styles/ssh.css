@@ -140,6 +140,82 @@
 .ssh-tab:hover .x, .ssh-tab.on .x { opacity: 0.5; }
 .ssh-tab .x:hover { opacity: 1; background: var(--hover, rgba(128, 128, 128, 0.12)); color: var(--text); }
 
+/* ---------- 左栏：搜索 / 分组树 / 最近连接 ---------- */
+.ssh-rail-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px;
+}
+.ssh-rail-search .ant-input-affix-wrapper { flex: 1; }
+.ssh-rail-sec { padding: 0 8px 10px; }
+.ssh-tree-grp { margin-bottom: 4px; }
+.ssh-tree-grp-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 5px 6px;
+  border-radius: 8px;
+  color: var(--text3);
+  font-size: 12px;
+}
+.ssh-tree-grp-head:hover { background: var(--hover); }
+.ssh-tree-grp-head .caret { transition: transform 0.15s ease; display: inline-block; }
+.ssh-tree-grp-head .caret.open { transform: rotate(90deg); }
+.ssh-tree-grp-head .nm { flex: 1; text-align: left; font-weight: 600; color: var(--text); }
+.ssh-tree-grp-head em, .ssh-grp em {
+  font-style: normal; font-size: 11px; color: var(--text3);
+}
+.ssh-tree-host {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px 6px 22px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.ssh-tree-host:hover { background: var(--hover); }
+.ssh-tree-host .dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--border, #c9ced6); flex: none;
+}
+.ssh-tree-host.online .dot { background: var(--green, #16a34a); }
+.ssh-tree-host .nm {
+  flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ssh-tree-host .os {
+  font-style: normal; font-size: 10.5px; color: var(--text3);
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.2));
+  padding: 0 4px; border-radius: 5px;
+}
+.ssh-tree-host .acts { display: none; }
+.ssh-tree-host:hover .acts { display: inline-flex; }
+.ssh-recent {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.ssh-recent:hover { background: var(--hover); }
+.ssh-recent .nm {
+  flex: 1; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: var(--text);
+}
+.ssh-recent .ago { color: var(--text3); font-size: 11px; flex: none; }
+
 /* ---------- 左栏内部：分组 / 主机行 / 快捷命令 / 安装条 ---------- */
 .ssh-side-sec {
   flex: none;

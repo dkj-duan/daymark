@@ -38,6 +38,10 @@ class SshApiMixin:
         os.makedirs(d, exist_ok=True)
         return d
 
+    def _ssh_sessions_host_id(self, session) -> int | None:
+        hk = getattr(session, "host_key", "") or ""
+        return int(hk[1:]) if hk.startswith("h") and hk[1:].isdigit() else None
+
     def ssh_status(self, match, query, body):
         """paramiko / LLM Key 可用性探测（页面据此显示安装与引导条）。"""
         from . import reports as reports_mod
@@ -83,6 +87,7 @@ class SshApiMixin:
             "name": name, "host": host, "port": port, "username": username,
             "auth_type": auth_type,
             "key_path": os.path.expanduser(key_path) if key_path else "",
+            "group_name": str(body.get("group_name") or "").strip()[:60],
             # None = 保持不变（编辑时密码留空不会清掉已保存的凭据）
             "password": body.get("password") or None,
             "key_passphrase": body.get("key_passphrase") or None,
@@ -97,7 +102,8 @@ class SshApiMixin:
             name, host, port, username, auth_type,
             password=str(body.get("password") or ""),
             key_path=fields["key_path"],
-            key_passphrase=str(body.get("key_passphrase") or ""))
+            key_passphrase=str(body.get("key_passphrase") or ""),
+            group_name=fields["group_name"])
         return 200, {"ok": True, "hosts": self.storage.list_ssh_hosts()}
 
     def ssh_host_delete(self, match, query, body):
@@ -231,6 +237,13 @@ class SshApiMixin:
 
         r = self._ssh_call(self._ssh_manager().server_info,
                            q("session_id"), q("force") in ("1", "true"))
+        # 系统徽标回填（分组树显示 Linux/Win）；临时直连无 host_id 时跳过
+        os_name = str(r.get("os") or "")
+        if os_name:
+            session = self._ssh_call(self._ssh_manager().get, q("session_id"))
+            hid = self._ssh_sessions_host_id(session)
+            if hid:
+                self.storage.set_ssh_host_os(hid, os_name)
         return 200, {"ok": True, **r}
 
     def ssh_sessions(self, match, query, body):

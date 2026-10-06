@@ -5,13 +5,14 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import {
   CloseOutlined, CloudServerOutlined, CodeOutlined,
-  DeleteOutlined, DownloadOutlined, EditOutlined, FileOutlined, FolderFilled,
+  DeleteOutlined, DownloadOutlined, FileOutlined, FolderFilled,
   FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
   PlusOutlined, RobotOutlined, ReloadOutlined, VerticalLeftOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { EyeTracker } from '../EyeTracker.jsx';
 import SshAiPanel from './SshAiPanel.jsx';
+import SshHostRail from './SshHostRail.jsx';
 import '../styles/ssh.css';
 
 const fmtSize = (n) => {
@@ -308,8 +309,9 @@ export default function SshPage({ go }) {
       id: host.id, name: host.name, host: host.host, port: host.port,
       username: host.username, auth_type: host.auth_type,
       key_path: host.key_path || '',
+      group_name: host.group_name || '',
     } : { name: '', host: '', port: 22, username: 'root',
-          auth_type: 'password', key_path: '' });
+          auth_type: 'password', key_path: '', group_name: '' });
   };
 
   const saveHost = async () => {
@@ -462,44 +464,15 @@ export default function SshPage({ go }) {
               onClick={installParamiko}>一键安装</Button>
           </div>
         )}
-        <section className="ssh-side-sec">
-          <div className="ssh-grp">
-            <span>主机</span>
-            <Button size="small" type="text" icon={<PlusOutlined />}
-              onClick={() => openHostModal(null)} title="新建连接" />
-          </div>
-          {hosts.length ? (
-            <div className="ssh-hosts">
-              {hosts.map((h) => (
-                <div key={h.id} className="ssh-host">
-                  <span className="ssh-avatar">{(h.name || h.host)[0]}</span>
-                  <div className="info" onClick={() => connectHost(h)}
-                    title={`${h.username}@${h.host}:${h.port} · 点击连接`}>
-                    <div className="nm">{h.name}</div>
-                    <div className="sub">{h.username}@{h.host}</div>
-                  </div>
-                  <span className="acts">
-                    <Tooltip title="编辑">
-                      <Button size="small" type="text" icon={<EditOutlined />}
-                        onClick={() => openHostModal({
-                          id: h.id, name: h.name, host: h.host, port: h.port,
-                          username: h.username, auth_type: h.auth_type,
-                          key_path: h.key_path,
-                        })} />
-                    </Tooltip>
-                    <Tooltip title="删除">
-                      <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                        onClick={() => deleteHost(h)} />
-                    </Tooltip>
-                  </span>
-                  {connecting === h.id && <span className="ssh-connecting">连接中…</span>}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="ssh-side-empty">还没有主机——点上方「新建」添加连接</div>
-          )}
-        </section>
+        <SshHostRail
+          hosts={hosts}
+          sessions={sessions}
+          connecting={connecting}
+          onConnect={connectHost}
+          onEdit={openHostModal}
+          onDelete={deleteHost}
+          onNew={() => openHostModal(null)}
+        />
 
         {/* 快捷命令区本任务先保留此处，Task 7 挪右栏 */}
         <section className="ssh-side-sec">
@@ -719,6 +692,16 @@ export default function SshPage({ go }) {
                 value={hostModal.port}
                 onChange={(v) => setHostModal((f) => ({ ...f, port: v || 22 }))} />
             </Space>
+            <Input list="ssh-group-names" placeholder="分组（可留空，如：生产环境）"
+              value={hostModal.group_name || ''}
+              onChange={(e) => setHostModal(
+                (f) => ({ ...f, group_name: e.target.value }))} />
+            <datalist id="ssh-group-names">
+              {[...new Set(hosts.map((h) => (h.group_name || '').trim())
+                .filter(Boolean))].map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
             <Input placeholder="主机地址（IP 或域名）" value={hostModal.host}
               onChange={(e) => setHostModal((f) => ({ ...f, host: e.target.value }))} />
             <Input placeholder="用户名" value={hostModal.username}
