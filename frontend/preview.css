@@ -1,0 +1,91 @@
+/* 预览专用：假按钮/假终端——真组件（EyeTracker、ssh.css）之外的演示脚手架 */
+
+html, body, #root { height: 100%; }
+body { overflow: hidden; }
+
+#root { padding: 16px; }
+#root > .ssh-screen {
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: var(--shadow-2);
+}
+
+/* 假 antd 按钮（预览无 antd 运行时，用 class 同形） */
+.demo-btn {
+  border: none;
+  background: transparent;
+  color: var(--text2);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 3px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.demo-btn:hover { background: var(--hover); color: var(--text); }
+.demo-btn.primary {
+  background: var(--primary);
+  color: #fff;
+  font-weight: 600;
+  padding: 5px 14px;
+  border-radius: 9px;
+}
+.demo-btn.primary:hover { background: var(--primary-hover); color: #fff; }
+.demo-btn.danger { color: var(--red); }
+.demo-btn.back { color: var(--primary); font-weight: 600; }
+.demo-btn.on { background: var(--primary-weak); color: var(--primary); }
+.demo-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* 侧栏主机行的选中态（预览里补真页由连接态表达） */
+.ssh-host.on { background: var(--card); box-shadow: var(--shadow-1); }
+
+/* 假终端输出 */
+.demo-term {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #e8eaed;
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding: 4px 6px;
+}
+.demo-term .pr { color: #7ee787; }
+.demo-term .cmd { color: #e8eaed; }
+.demo-term .cur {
+  display: inline-block;
+  width: 8px;
+  height: 15px;
+  vertical-align: text-bottom;
+  background: #3b82f6;
+  animation: sshBlink 1s step-end infinite;
+}
+
+/* AI 面板开合（预览里用 .off 控制，真页用常驻 DOM + visibility） */
+.ssh-ai-panel.off {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(18px) scale(0.96);
+  pointer-events: none;
+}
+
+.demo-textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 11px;
+  outline: none;
+}
+.demo-textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-weak); }
+.demo-btn.send { height: 36px; width: 56px; border-radius: 11px; }
+
+/* 预览页没有 antd 的 .ant-btn 默认样式，补回尺寸基线 */
+.ant-btn-sm { font-size: 12.5px; }

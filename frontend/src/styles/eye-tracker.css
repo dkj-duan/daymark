@@ -1,0 +1,49 @@
+/* ══ Eye tracker ═════════════════════════════════════════
+   See EyeTracker.jsx. The frame holds the largest ball the
+   Size knob allows, so the wall never rescales it. */
+
+/* ── 令牌映射：Bencho 的四个自定义属性 → 本项目同职能令牌 ──
+   这份 CSS 读取 --bg / --fill-on / --fill-slab / --ink 但不定义它们。
+   本项目没有同名属性，按各自职能映射，只钉在组件自己的根上，
+   不新增任何全局变量（.eyt 之下的继承者才看得见）：
+     --fill-slab 球面   → --card   卡片面（浅色白球、深色近黑球，
+                                    与 Bencho 注释里“浅底深眼/深底浅眼”一致）
+     --fill-on   球上墨 → --text   正文色（球面与页面底色脱开，永远可读）
+     --ink       实心墨 → --text   同上（.logo-test 规则备用）
+   --bg 本项目 base.css 本来就有（页面底色），直接继承，无需映射。
+   本 CSS 没有 -rgb 结尾的属性，无需补三元数。 */
+.eyt {
+  --fill-slab: var(--card, #ffffff);
+  --fill-on: var(--text, #0b0b0d);
+  --ink: var(--text, #0b0b0d);
+}
+
+.eyt {
+  width: 200px;
+  height: 200px;
+  display: grid;
+  place-items: center;}
+
+.eyt-ball {
+  width: var(--eyt-size, 100px);
+  height: var(--eyt-size, 100px);
+  overflow: visible;}
+
+/* the ball is the Fill's own slab and the eyes its ink: white
+   with dark eyes on a light fill, near-black with light eyes on
+   a dark one */
+.eyt-body { fill: var(--fill-slab, #ffffff); }
+
+.eyt-eye { fill: var(--fill-on, #0b0b0d); }
+
+.logo-test .eyt { width: auto; height: auto; }
+
+.logo-test .eyt-body { fill: var(--ink); }
+
+.logo-test .eyt-eye { fill: var(--bg); }
+
+/* the circle and pill in dark mode match the hexagon: a lifted
+   dark body with the eyes kept white */
+[data-theme="dark"] .logo-test .eyt-body { fill: #2b2c30; }
+
+[data-theme="dark"] .logo-test .eyt-eye { fill: #fbfbfa; }
