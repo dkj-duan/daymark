@@ -11,7 +11,6 @@ import logging
 import os
 import re
 import threading
-import time
 from datetime import datetime
 
 log = logging.getLogger("vigil.hotkey")

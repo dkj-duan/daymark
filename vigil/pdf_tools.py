@@ -345,9 +345,7 @@ def _image_bytes_for_pdf(path: str) -> tuple[bytes, int, int]:
     head = raw[:4]
     is_jpeg = head.startswith(b"\xff\xd8")
     is_png = head.startswith(b"\x89PNG")
-    if is_jpeg or is_png:
-        fmt = "jpg" if is_jpeg else "png"
-    else:
+    if not (is_jpeg or is_png):
         try:
             from PIL import Image
             import io as _io
@@ -355,7 +353,7 @@ def _image_bytes_for_pdf(path: str) -> tuple[bytes, int, int]:
             img.load()
             buf = _io.BytesIO()
             img.save(buf, format="PNG")
-            raw, fmt = buf.getvalue(), "png"
+            raw = buf.getvalue()
         except ImportError as e:
             raise PdfToolsError(400,
                                 f"该格式（{os.path.splitext(path)[1]}）需要 Pillow 转码："

@@ -14,9 +14,6 @@ from .api_common import (
     HTTP_METHODS,
     RANGES,
     SESSION_TTL_MS,
-    SAMPLE_MONITORS,
-    _clamp,
-    _clamp_int,
 )
 from .api_auth import AuthApiMixin
 from .api_app import AppApiMixin

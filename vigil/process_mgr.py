@@ -143,7 +143,7 @@ def _tasklist_fallback() -> list[dict]:
             continue
         mem_mb = 0.0
         if m.lastindex and m.lastindex >= 5:
-            raw = m.group(5) if '"' in line else m.group(4)
+            m.group(5) if '"' in line else m.group(4)
         km = re.search(r"([\d,]+)\s*K", line, re.I)
         if km:
             try:

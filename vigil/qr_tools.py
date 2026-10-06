@@ -69,7 +69,7 @@ def decode_available() -> bool:
 def _render(qr, scale: int, border: int, fmt: str, transparent: bool,
             dark: str, light: str) -> dict:
     """segno QR 对象 → base64 产物（PNG 位图 / SVG 矢量）。"""
-    segno = _segno()
+    _segno()
     try:
         buf = io.BytesIO()
         qr.save(buf, kind=fmt, scale=scale, border=border, dark=dark,

@@ -88,7 +88,6 @@ def sync_project(storage, project: dict) -> tuple:
         return 0, (err or "git 失败")[:200]
 
     out = (proc.stdout or b"").decode("utf-8", "replace")
-    now_ms = int(datetime.datetime.now().timestamp() * 1000)
     latest_ms = since_ms
     added = 0
     af_list = [a.lower() for a in author_filters]
@@ -450,12 +449,7 @@ def build_weekly(storage, start: datetime.date, template: str = None) -> str:
 
     n_git = sum(1 for e in entries if e["source"] == "git")
     n_manual = sum(1 for e in entries if e["source"] == "manual")
-    n_todo_e = sum(1 for e in entries if e["source"] == "todo")
     proj_ids = {e["project_id"] for e in entries if e["project_id"] and e["source"] == "git"}
-    todos = storage.completed_todos_between(
-        int(datetime.datetime.strptime(s_day, "%Y-%m-%d").timestamp() * 1000),
-        int((datetime.datetime.strptime(e_day, "%Y-%m-%d") +
-             datetime.timedelta(days=1)).timestamp() * 1000))
     # 概览计数与 {{todos}} 正文同口径：普通完成 + 重复滚动条目（去重后）
     todo_sec_preview = _completed_todos_section(storage, s_day, e_day)
     n_todo_done = sum(

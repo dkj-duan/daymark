@@ -155,7 +155,7 @@ class UploadStorageMixin:
     def count_share_visit(self, token: str):
         """原子 +1；返回新计数。链接不存在返回 None。"""
         with self._lock:
-            row = self._db.execute(
+            self._db.execute(
                 "UPDATE share_links SET visits = visits + 1 WHERE token = ?",
                 (token,)).fetchone()
             self._db.commit()
@@ -181,7 +181,6 @@ class UploadStorageMixin:
             return None, False, "链接不存在"
         if row["revoked"]:
             return row, False, "链接已取消"
-        import time as _time
         if row["expires_at"] and row["expires_at"] * 1000 <= now_ms():
             return row, False, "链接已过期"
         if row["max_visits"] and row["visits"] >= row["max_visits"]:

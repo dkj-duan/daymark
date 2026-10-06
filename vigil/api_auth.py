@@ -4,28 +4,13 @@
 """
 from __future__ import annotations
 
-import datetime
 import hashlib
-import json
-import os
-import re
 import secrets
-import sqlite3
-import threading
-import traceback
 
 from .api_common import (
     ApiError,
-    MONITOR_TYPES,
-    HTTP_METHODS,
-    RANGES,
     SESSION_TTL_MS,
-    SEVERITY as _SEVERITY,
-    _clamp,
-    _clamp_int,
 )
-from .checker import check, parse_headers, split_host_port
-from .storage import now_ms
 
 
 class AuthApiMixin:

@@ -17,7 +17,6 @@ path（SHX 描边或编码不可靠时，路径已进几何管线，文字整体
 """
 from __future__ import annotations
 
-import io
 import logging
 import math
 import os
@@ -578,7 +577,6 @@ def convert_pdf_to_dxf(path: str, out_path: str,
                 continue
             page = doc[pno - 1]
             content = extract_page(page)
-            H = content.page_h
 
             for seg in content.segs:
                 if not _visible(seg):

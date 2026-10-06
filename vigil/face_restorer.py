@@ -77,7 +77,6 @@ def _gfp_session(data_dir: str = ""):
 def _detect_faces(arr_rgb, data_dir: str = "", conf: float = 0.65):
     """返回人脸框列表 [(x,y,w,h), ...]（原图像素）。优先 YuNet，缺失用 Haar 兜底。"""
     import cv2
-    import numpy as np
     yp = yunet_path(data_dir)
     h, w = arr_rgb.shape[:2]
     if yp:

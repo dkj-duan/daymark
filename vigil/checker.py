@@ -6,7 +6,6 @@
 - latency  毫秒；失败时也尽量带上到失败为止的耗时，方便在曲线里看到尖刺。
 """
 import http.client
-import json
 import os
 import re
 import socket
@@ -132,7 +131,7 @@ def _error_text(e: Exception, timeout: float) -> str:
     if isinstance(e, (socket.timeout, TimeoutError)):
         return f"请求超时（超过 {timeout:g} 秒）"
     if isinstance(e, ssl.SSLCertVerificationError):
-        return f"TLS 证书校验失败（自签/过期？可勾选忽略证书错误）"
+        return "TLS 证书校验失败（自签/过期？可勾选忽略证书错误）"
     if isinstance(e, ConnectionRefusedError):
         return "连接被拒绝（端口没有服务在听？）"
     if isinstance(e, socket.gaierror):

@@ -110,7 +110,7 @@ class ClipboardStorageMixin:
             files = [r["file"] for r in self._db.execute(
                 "SELECT file FROM clipboard_items WHERE created_at < ? AND pinned = 0 "
                 "AND file != ''", (before,)).fetchall()]
-            cur = self._db.execute(
+            self._db.execute(
                 "DELETE FROM clipboard_items WHERE created_at < ? AND pinned = 0", (before,))
             self._db.commit()
         return files

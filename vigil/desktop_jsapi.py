@@ -275,7 +275,6 @@ def _make_js_api_class(storage, api_holder=None):
             """执行启动器结果。带 navigate 的结果先唤起主窗口再跳 hash，
             主窗口可能最小化——必须走 _win32_show 那套恢复（WebView2 白屏坑）。"""
             from vigil import launcher
-            import json as _json
             if not isinstance(item, dict):
                 return {"ok": False, "error": "无效的结果"}
             r = launcher.execute(storage, item)

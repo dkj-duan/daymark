@@ -123,7 +123,6 @@ class SshApiMixin:
                                 "或 pip install paramiko")
         body = body or {}
         hid = body.get("host_id")
-        stored_key = ""
         if hid:
             profile = self.storage.get_ssh_host(int(hid))
             if not profile:

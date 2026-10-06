@@ -215,7 +215,6 @@ def run_install(method: str = "auto", data_dir: str = "") -> dict:
     data_dir 就把它复制一份到 <data_dir>/bin/ffmpeg.exe 并作为 path 返回，
     设置覆盖指向数据目录这份——之后升级/卸载 Python 包都不影响应用用。
     """
-    import sys
     method = str(method or "auto").lower()
     logs: list[str] = []
     existing = find_ffmpeg()
@@ -395,7 +394,7 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str, ffmpeg:
         # 无列表：两路以上用 concat filter（限制数量过多时仍可用）
         for s in srcs:
             args += ["-i", s]
-        n = len(srcs)
+        len(srcs)
         # 统一分辨率取第一路——复杂；MVP 用 concat demuxer 要求调用方建 list。
         # 回退：仅支持通过 options.concat_list；否则报错提示内部错误
         raise VideoToolsError(400, "合并需要内部 concat 列表参数（请通过 API 正常调用）")

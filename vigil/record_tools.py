@@ -2068,7 +2068,6 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
         num = label = key_label = dot = None
         _bf = None
         stop_btn = None
-        ring = None
         dot_item = None
         # 嵌套函数本身引用上述单元格；先丢掉控件再 GC，确保 dealloc 落在本线程
         import gc as _gc

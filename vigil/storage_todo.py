@@ -5,7 +5,7 @@ toggle_todo 对重复任务补写日报条目（_log_todo_report_locked）是纯
 """
 import sqlite3
 
-from .storage_util import advance_repeat, next_repeat_due, now_ms
+from .storage_util import advance_repeat, now_ms
 
 
 class TodoStorageMixin:

@@ -4,28 +4,13 @@
 """
 from __future__ import annotations
 
-import datetime
-import hashlib
 import json
-import os
 import re
-import secrets
-import sqlite3
-import threading
-import traceback
 
 from .api_common import (
     ApiError,
-    MONITOR_TYPES,
-    HTTP_METHODS,
-    RANGES,
-    SESSION_TTL_MS,
-    SEVERITY as _SEVERITY,
-    _clamp,
     _clamp_int,
 )
-from .checker import check, parse_headers, split_host_port
-from .storage import now_ms
 
 
 class SyncApiMixin:
@@ -118,14 +103,14 @@ class SyncApiMixin:
         }
 
     def sync_push(self, match, query, body):
-        cfg = self._sync_cfg_or_400()
+        self._sync_cfg_or_400()
         queued = self._submit_sync_job("push")
         if not queued:
             return 200, {"ok": True, "queued": False, "message": "已有同步任务在进行"}
         return 200, {"ok": True, "queued": True}
 
     def sync_pull(self, match, query, body):
-        cfg = self._sync_cfg_or_400()
+        self._sync_cfg_or_400()
         queued = self._submit_sync_job("pull")
         if not queued:
             return 200, {"ok": True, "queued": False, "message": "已有同步任务在进行"}

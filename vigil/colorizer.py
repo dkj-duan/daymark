@@ -65,7 +65,6 @@ def _session(data_dir: str = ""):
 
 def _is_grayish(arr_rgb) -> bool:
     """整图是否接近灰度/棕调（决定是否值得跑上色）。"""
-    import numpy as np
     a = arr_rgb.astype("float32")
     if a.ndim == 2:
         return True

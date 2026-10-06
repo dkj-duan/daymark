@@ -361,7 +361,7 @@ def _render_chart(cells, gw: int, gh: int, cell: int, base_name: str):
     H = margin + gh * cell + 16 + legend_rows * 30 + 8
     img = Image.new("RGB", (W, H), (250, 250, 250))
     d = ImageDraw.Draw(img)
-    font = _load_font(max(11, cell // 4))
+    _load_font(max(11, cell // 4))
     sfont = _load_font(max(10, min(13, cell // 3)))
     ox, oy = margin, margin
     for gy in range(gh):

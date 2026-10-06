@@ -1,7 +1,6 @@
 """HTTP 服务：静态资源、API 分发、访问密码会话、状态徽章。"""
 import json
 import logging
-import os
 import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -159,7 +158,6 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
                 self._send_json(500, {"error": "服务器内部错误"})
             except Exception:
                 self.close_connection = True
-                pass
 
     # ---------- API ----------
 

@@ -244,7 +244,7 @@ class VideoApiMixin:
 
         def _worker():
             _job_update(job_id, percent=15)
-            total = max(1, len(paths))
+            max(1, len(paths))
             last = {"p": 15}
 
             def on_progress(i, n, frac):

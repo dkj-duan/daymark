@@ -4,7 +4,6 @@
 """
 from __future__ import annotations
 
-import re
 
 from .checker import split_host_port  # noqa: F401  # monitor 校验使用
 

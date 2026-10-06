@@ -4,7 +4,6 @@
 一起拆掉，下次呼出要全额重建，细节见 WebviewFeaturePopup。force_topmost
 一律构造注入（生产传 desktop_win32._force_topmost）。
 """
-import ctypes
 import logging
 import threading
 

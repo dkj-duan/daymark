@@ -36,7 +36,6 @@ def pip_install(package: str, check, on_log) -> bool:
     check：无参回调，返回 True 表示目标能力已可用（例如二进制已出现、
     模块可导入）；on_log：str → None，接收过程日志。
     """
-    import sys
     indexes: list = []
     if os.environ.get("PIP_INDEX_URL"):
         indexes.append(("PIP_INDEX_URL", None))

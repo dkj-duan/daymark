@@ -350,7 +350,7 @@ def execute(storage, item: dict) -> dict:
         due = now.replace(hour=18, minute=0, second=0, microsecond=0)
         if due <= now:
             due += datetime.timedelta(days=1)
-        tid = storage.add_todo(
+        storage.add_todo(
             text[:200], notes="", priority=1,
             due_at=int(due.timestamp() * 1000),
             remind_at=int((due - datetime.timedelta(hours=2)).timestamp() * 1000),
