@@ -5,6 +5,7 @@ import {
 } from '@ant-design/icons';
 import { api } from './api.js';
 import TermStreamSanitizer from './ssh-sanitizer.js';
+import { getStoredTheme } from './util.js';
 
 function closeWin() {
   if (window.pywebview?.api?.close_ssh_quick) window.pywebview.api.close_ssh_quick();
@@ -290,12 +291,17 @@ function SshTerm({ sid, active, onReady, onDispose, sendRef, resizeRef }) {
         import('@xterm/xterm'), import('@xterm/addon-fit'),
       ]);
       await import('@xterm/xterm/css/xterm.css');
+      // 终端配色跟随项目主题（挂载时读取；浅色=白底深字，深色=现款）
+      const dark = getStoredTheme() === 'dark';
       term = new Terminal({
         fontFamily: 'ui-monospace, Consolas, "Courier New", monospace',
         fontSize: 12.5, cursorBlink: true, scrollback: 3000,
-        theme: {
+        theme: dark ? {
           background: '#171a21', foreground: '#e8eaed',
           cursor: '#3b82f6', selectionBackground: 'rgba(59, 130, 246, 0.4)',
+        } : {
+          background: '#ffffff', foreground: '#1d2129',
+          cursor: '#2563eb', selectionBackground: 'rgba(37, 99, 235, 0.25)',
         },
       });
       fit = new FitAddon();
