@@ -320,8 +320,13 @@ winget install -e --id JRSoftware.InnoSetup   # 只验证 PyInstaller 产物可�
 然后：
 
 ```bash
-build_desktop.bat
+build_desktop.bat          # 完整包：全部 AI 模型随包（安装包 ~1.3GB）
+build_desktop_lite.bat     # 轻量包：剔除旧照修复的上色(436MB)与人脸增强(325MB)
+                           # 模型，安装包小约 760MB；旧照修复仍可用（LaMa 修
+                           # 损伤，无人脸增强），上色模型可在应用内按需下载补装
 ```
+
+两个脚本走同一条流水线（PyInstaller spec 读 `VIGIL_PACK_MODE` 环境变量区分）。
 
 它是三步流水线，失败即停：
 

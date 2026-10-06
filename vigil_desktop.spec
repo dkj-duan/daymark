@@ -57,13 +57,28 @@ VSVersionInfo(
 # 模型不入 git（超 Gitee 单文件限制），发布前放 <repo>/models/ 即可。
 # 缺失时打包照常成功，对应 AI 能力自动降级并提示。
 # *.LICENSE / NOTICE.md 必须随包，满足第三方开源模型再分发署名要求。
+#
+# 打包模式（环境变量 VIGIL_PACK_MODE，默认 full）：
+#   full — 全部模型随包（去水印/抠图/清晰化/上色/人脸增强/人脸检测）
+#   lite — 轻量包：剔除「旧照修复」专属的两个大模型
+#          （colorize.onnx 上色 436MB + gfpgan_v1.4.onnx 人脸增强 325MB），
+#          安装包小 ~760MB。运行时表现：旧照修复仍可用（LaMa 修损伤），
+#          仅无人脸增强；上色模型可用设置内的模型下载功能按需补装。
+PACK_MODE = os.environ.get("VIGIL_PACK_MODE", "full").strip().lower() or "full"
+_LITE = PACK_MODE == "lite"
+print(f"[spec] 打包模式：{PACK_MODE.upper()}"
+      + ("（不含上色与人脸增强模型）" if _LITE else "（全部模型随包）"))
+
 _datas = [
     (os.path.join(ROOT, "vigil", "static"), "vigil/static"),
     (os.path.join(ROOT, "assets", "daymark-icon.png"), "assets"),
     (os.path.join(ROOT, "assets", "vigil.ico"), "assets"),
 ]
-for _model in ("lama_fp32.onnx", "realesrgan_x4.onnx", "u2net_human_seg.onnx",
-               "colorize.onnx", "gfpgan_v1.4.onnx", "yunet_face.onnx"):
+_MODELS = ["lama_fp32.onnx", "realesrgan_x4.onnx", "u2net_human_seg.onnx",
+           "yunet_face.onnx"]
+if not _LITE:
+    _MODELS += ["colorize.onnx", "gfpgan_v1.4.onnx"]
+for _model in _MODELS:
     _mp = os.path.join(ROOT, "models", _model)
     if os.path.isfile(_mp):
         _datas.append((_mp, "."))
@@ -138,7 +153,13 @@ except ImportError:
 _models_dir = os.path.join(ROOT, "models")
 if os.path.isdir(_models_dir):
     for _name in os.listdir(_models_dir):
-        if _name.endswith(".LICENSE") or _name in ("NOTICE.md", "LICENSE"):
+        # 模型协议只随对应权重一起分发（lite 模式下不带被剔除模型的协议）；
+        # NOTICE.md / LICENSE 总是随包
+        _stem = _name[:-len(".LICENSE")] if _name.endswith(".LICENSE") else None
+        if _stem is not None:
+            if _stem in _MODELS or not _LITE:
+                _datas.append((os.path.join(_models_dir, _name), "."))
+        elif _name in ("NOTICE.md", "LICENSE"):
             _datas.append((os.path.join(_models_dir, _name), "."))
 
 a = Analysis(

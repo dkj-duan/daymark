@@ -2,12 +2,26 @@
 @echo off
 rem Vigil desktop packager: frontend -> isolated venv deps -> PyInstaller -> Inno Setup
 rem Pre-req: Inno Setup 6 (optional): winget install -e --id JRSoftware.InnoSetup
+rem FULL build: all AI models ship in the installer (~1.3GB).
+rem For a ~760MB smaller installer without the old-photo models, run
+rem build_desktop_lite.bat instead (sets VIGIL_PACK_MODE=lite).
 cd /d "%~dp0"
 
 rem Force UTF-8 so pip can read UTF-8 requirements files on Chinese Windows (GBK default)
 set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
 chcp 65001 >nul
+
+if /i "%VIGIL_PACK_MODE%"=="lite" (
+    echo ============================================
+    echo  打包模式：LITE 轻量包（不含上色/人脸增强模型）
+    echo ============================================
+) else (
+    set "VIGIL_PACK_MODE=full"
+    echo ============================================
+    echo  打包模式：FULL 完整包（全部 AI 模型随包）
+    echo ============================================
+)
 
 rem Dedicated venv: avoids global-site conflicts (e.g. nonebot-plugin-imageutils wants Pillow<10)
 set "VENV_DIR=%~dp0.venv-desktop"
