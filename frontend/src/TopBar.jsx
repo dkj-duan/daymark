@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Badge, Dropdown, Spin } from 'antd';
 import {
   ApiOutlined, BellOutlined, BookOutlined, BulbFilled, BulbOutlined,
-  CalendarOutlined, CameraOutlined, CheckSquareOutlined, EditOutlined, GlobalOutlined,
+  CalendarOutlined, CameraOutlined, CheckSquareOutlined, CodeOutlined, EditOutlined, GlobalOutlined,
   GithubOutlined, HistoryOutlined, ProfileOutlined, SearchOutlined, SettingOutlined,
   SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -34,9 +34,12 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
     try {
       const d = await api('GET', `/api/search?q=${encodeURIComponent(v.trim())}`);
       // 后端少回任何一组都不该让面板渲染时 .length 崩掉，这里统一补齐
-      setPanel({ entries: [], projects: [], monitors: [], ports: [], todos: [],
+      const panel = { entries: [], projects: [], monitors: [], ports: [], todos: [],
                  clips: [], devlogs: [], notes: [], reports: [], files: [],
-                 snips: [], frames: [], ...d });
+                 snips: [], frames: [], ...d };
+      // 查询涉及 ssh/终端/remote 时置顶「打开 SSH 终端」功能入口
+      panel.sshEntry = /ssh|终端|remote/i.test(v.trim());
+      setPanel(panel);
     } catch { /* ignore */ }
   }, []);
 
@@ -111,6 +114,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
     else if (kind === 'clip') go(query ? `#/clipboard?q=${encodeURIComponent(query)}` : '#/clipboard');
     else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
     else if (kind === 'monitor') go('#/sites');
+    else if (kind === 'page-ssh') go('#/ssh');
     else if (kind === 'snip') go('#/screenshot');
     else if (kind === 'frame') go('#/memory');
     else if (kind === 'file') go(`#/upload?focus=${encodeURIComponent(item.id)}`);
@@ -163,6 +167,20 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
                 </div>
               </div>
             ))}
+            {panel.sshEntry && (
+              <>
+                <div className="search-sec">功能入口</div>
+                <div className="search-item" onClick={() => gotoItem('page-ssh', {})}>
+                  <CodeOutlined style={{ color: 'var(--primary)', marginTop: 3 }} />
+                  <div className="search-item-body">
+                    <div className="search-item-title">
+                      <span className="si-title">打开 SSH 终端</span>
+                    </div>
+                    <div className="search-item-content">多标签远程终端 · SFTP · 端口转发</div>
+                  </div>
+                </div>
+              </>
+            )}
             {panel.entries.length > 0 && <div className="search-sec">日报记录</div>}
             {panel.entries.map((e) => {
               const title = e.title || '（无主题）';

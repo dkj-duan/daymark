@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import subprocess
 import threading
 import time
 
@@ -107,7 +108,11 @@ def search_apps(q: str, limit: int = APP_RESULT_MAX) -> list:
 
 def safe_open_app(path: str) -> dict:
     """启动快捷方式。只放行扫描根之内、真实存在的 .lnk/.exe——
-    启动器是本地免鉴权能力，不能变成「任意路径执行」。"""
+    启动器是本地免鉴权能力，不能变成「任意路径执行」。
+
+    以 DETACHED + BREAKAWAY 方式启动：拉起的应用与日迹进程完全脱钩
+    （打包器的作业对象、控制台、退出清理都不再连带它们），日迹退出/
+    重启后应用照常运行——启动器只负责「打开」，不管理后续状态。"""
     p = str(path or "").strip()
     if not p:
         return {"ok": False, "error": "路径为空"}
@@ -120,9 +125,25 @@ def safe_open_app(path: str) -> dict:
     for root in app_roots():
         try:
             r = os.path.realpath(root)
-            if real.startswith(r + os.sep):
-                os.startfile(real)  # noqa: S606
+            if not real.startswith(r + os.sep):
+                continue
+            # DETACHED_PROCESS 脱离控制台；BREAKAWAY 脱离作业对象
+            # （PyInstaller onefile 的作业会随日迹退出杀掉子进程，必须脱离）。
+            # .lnk 经 cmd start 解析（cmd 立即退出，目标成孤儿存活）。
+            flags = (subprocess.DETACHED_PROCESS
+                     | subprocess.CREATE_NEW_PROCESS_GROUP
+                     | subprocess.CREATE_BREAKAWAY_FROM_JOB)
+            try:
+                if ext == ".exe":
+                    subprocess.Popen([real], creationflags=flags, close_fds=True)
+                else:
+                    subprocess.Popen(["cmd.exe", "/c", "start", "", real],
+                                     creationflags=flags, close_fds=True)
                 return {"ok": True, "path": real}
+            except OSError:
+                # 作业对象禁止脱离等场景：回退 shell 启动（旧行为）
+                os.startfile(real)  # noqa: S606
+                return {"ok": True, "path": real, "fallback": True}
         except OSError as e:
             return {"ok": False, "error": f"启动失败：{e}"}
     return {"ok": False, "error": "路径不在开始菜单或桌面范围内"}
@@ -149,6 +170,8 @@ ACTIONS = [
      "href": "#/git"},
     {"id": "act-sites", "kind": "page", "title": "打开网站监听", "sub": "服务状态",
      "href": "#/sites"},
+    {"id": "act-ssh", "kind": "page", "title": "打开 SSH 终端", "sub": "多标签远程终端 · SFTP · 端口转发",
+     "href": "#/ssh"},
     {"id": "act-images", "kind": "page", "title": "打开图片处理", "sub": "压缩 / 转格式 / 水印 / AI 增强",
      "href": "#/images"},
     {"id": "act-videos", "kind": "page", "title": "打开视频处理", "sub": "压缩 / 裁剪 / GIF / 音频提取",

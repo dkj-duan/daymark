@@ -1,6 +1,7 @@
 """启动器：应用扫描/评分/安全启动、聚合搜索、执行分发、API 路由契约。"""
 import datetime
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -77,10 +78,17 @@ class ScanTest(unittest.TestCase):
         _touch(target)
         started = []
         with patch.object(launcher, "app_roots", return_value=[root]), \
-                patch.object(launcher.os, "startfile", side_effect=started.append):
+                patch.object(launcher.subprocess, "Popen",
+                             side_effect=lambda cmd, **kw: started.append((cmd, kw))):
             r = launcher.safe_open_app(target)
         self.assertTrue(r["ok"])
         self.assertEqual(len(started), 1)
+        cmd, kw = started[0]
+        # 脱钩启动：DETACHED + 新进程组 + BREAKAWAY（日迹退出不连带关闭）
+        flags = kw.get("creationflags", 0)
+        self.assertTrue(flags & subprocess.DETACHED_PROCESS)
+        self.assertTrue(flags & subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.assertTrue(flags & subprocess.CREATE_BREAKAWAY_FROM_JOB)
 
 
 class ResultsAndExecTest(unittest.TestCase):
