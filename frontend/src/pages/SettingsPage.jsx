@@ -301,6 +301,14 @@ export default function SettingsPage({
         record_hotkey_enabled: next.record_hotkey_enabled !== false,
         record_hotkey: next.record_hotkey || 'ctrl+alt+r',
       };
+    } else if (kind === 'ssh') {
+      const base = s.ssh || {};
+      const next = { ...base, ...patch };
+      setS((old) => ({ ...old, ssh: { ...old.ssh, ...patch } }));
+      payload.ssh = {
+        quick_hotkey_enabled: next.quick_hotkey_enabled !== false,
+        quick_hotkey: next.quick_hotkey || 'ctrl+alt+s',
+      };
     }
     try {
       setHotkeySaving(true);
@@ -324,6 +332,7 @@ export default function SettingsPage({
           todo: d.todo ?? old.todo,
           app: d.app ?? old.app,
           record: d.record ?? old.record,
+          ssh: d.ssh ?? old.ssh,
         }));
         setBaseline((b) => (b ? {
           ...b,
@@ -334,6 +343,7 @@ export default function SettingsPage({
             todo: d.todo,
             app: d.app,
             record: d.record,
+            ssh: d.ssh,
           }),
         } : b));
       }
@@ -689,6 +699,7 @@ export default function SettingsPage({
         clip={clip}
         todoCfg={todoCfg}
         recordCfg={recordCfg}
+        sshCfg={s.ssh ?? {}}
         hotkeySaving={hotkeySaving}
         applyHotkeyChange={applyHotkeyChange}
       />

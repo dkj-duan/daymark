@@ -178,14 +178,8 @@ export default function SshQuick() {
     })();
   }, [loadSessions]);
 
-  /* Esc 隐藏窗口（会话保活） */
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); closeWin(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  /* 隐藏 = 再按一次呼出热键（Quake 式切换，实现在弹窗层 WebviewFeaturePopup）。
+     小窗内不监听 Esc：vim 等全屏程序里 Esc 是刚需键，不能被小窗抢走。 */
 
   /* 切换/连接后滚到最新 & 重算尺寸 */
   useEffect(() => {

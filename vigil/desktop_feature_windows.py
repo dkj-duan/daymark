@@ -4,6 +4,7 @@
 一起拆掉，下次呼出要全额重建，细节见 WebviewFeaturePopup。force_topmost
 一律构造注入（生产传 desktop_win32._force_topmost）。
 """
+import ctypes
 import logging
 import threading
 
@@ -34,6 +35,7 @@ class WebviewFeaturePopup:
         self._js_api_factory = js_api_factory
         self._force_topmost = force_topmost
         self._win = None
+        self._onscreen = False   # 热键 Quake 切换的在屏标志
         self._lock = threading.Lock()
         self._idle = None
         self._force_close = False
@@ -66,12 +68,26 @@ class WebviewFeaturePopup:
             self._pending_paste = False
             if self._win is not None:
                 win = self._win
+                # 热键再按一次 = 隐藏（Quake 式切换）：在屏时呼出即收起，
+                # 会话在服务端保活，收起不影响运行中的终端。
+                # 注意必须内联隐藏、不能调 self.hide()——它会同线程重入
+                # 这把 _lock 直接死锁（热键线程冻结、窗口永远关不上）。
+                if self._onscreen:
+                    self._onscreen = False
+                    try:
+                        win.hide()
+                    except Exception:
+                        log.exception("隐藏 %s 小窗失败", self.key)
+                    self._arm_idle_locked(win)
+                    log.info("热键再按：隐藏 %s 小窗", self.key)
+                    return
                 self._cancel_idle_locked()
                 try:  # 已打开/藏着：ShowWindow 由 _force_topmost 兜底，跨线程更可靠
                     win.show()
                 except Exception:
                     pass
                 self._force_topmost(win)
+                self._onscreen = True
                 self._notify_reshow(win)
                 return
             # 复用路径不碰 webview；只有真要新建窗口才 import（缺包时也只影响新建）
@@ -105,6 +121,7 @@ class WebviewFeaturePopup:
 
             windows_registry.setdefault(feat.key, []).append(win)
             self._force_topmost(win)
+            self._onscreen = True
 
     def hide(self) -> bool:
         """隐藏当前窗口并起超时销毁；没有窗口可隐藏时返回 False。
@@ -125,6 +142,7 @@ class WebviewFeaturePopup:
                 log.exception("隐藏 %s 小窗失败", self.key)
                 return False
             self._arm_idle_locked(win)
+        self._onscreen = False
         if do_paste:
             threading.Thread(
                 target=_restore_focus_and_paste, args=(prev,),

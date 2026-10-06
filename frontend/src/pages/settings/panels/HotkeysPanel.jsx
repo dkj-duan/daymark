@@ -46,7 +46,7 @@ function HotkeyStatusBar({ hotkeys }) {
   );
 }
 
-export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg, hotkeySaving, applyHotkeyChange }) {
+export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg, sshCfg = {}, hotkeySaving, applyHotkeyChange }) {
   const hotkeys = useHotkeyStatus();
   return (
     <div className="set-panel card">
@@ -124,6 +124,16 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
               busy={hotkeySaving}
               onEnabled={(v) => applyHotkeyChange('todo', { hotkey_enabled: v })}
               onCombo={(v) => applyHotkeyChange('todo', { hotkey: v })}
+            />
+            <HotkeyRow
+              label="SSH 终端"
+              hint="呼出 SSH 快捷终端小窗；再次按下隐藏（会话保活，默认 Ctrl+Alt+S）"
+              enabled={sshCfg.quick_hotkey_enabled !== false}
+              combo={sshCfg.quick_hotkey || 'ctrl+alt+s'}
+              defaultCombo="ctrl+alt+s"
+              busy={hotkeySaving}
+              onEnabled={(v) => applyHotkeyChange('ssh', { quick_hotkey_enabled: v })}
+              onCombo={(v) => applyHotkeyChange('ssh', { quick_hotkey: v })}
             />
           </div>
           <div className="sf-note">
