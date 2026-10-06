@@ -103,6 +103,11 @@ class SshSession:
         self.label = label
         self.host_key = ""   # 归属主机分组键（api_ssh.ssh_connect 连接后写入）
         self.forwards = {}
+        self.bytes_in = 0          # 远端 → 本地累计（终端输出 + SFTP 下载）
+        self.bytes_out = 0         # 本地 → 远端累计（终端输入 + SFTP 上传）
+        self.latency = []          # [{"t": ms, "ms": float|None}]，环形上限 60
+        self.last_probe = 0.0
+        self._probe_target = None  # (host, port) —— connect 后由管理器写入
         self.created_at = time.time()
         self.info_cache = None
         self.info_cache_at = 0.0
@@ -114,6 +119,7 @@ class SshSession:
     def append(self, data: bytes) -> None:
         with self.cond:
             self.buffer.extend(data)
+            self.bytes_in += len(data)
             if len(self.buffer) > BUFFER_MAX:
                 del self.buffer[:len(self.buffer) - BUFFER_MAX]
             self.cond.notify_all()
@@ -132,7 +138,9 @@ class SshSession:
     def send(self, data: str) -> None:
         if self.channel.closed:
             raise SshError(410, "连接已断开")
-        self.channel.sendall(data.encode("utf-8", "replace"))
+        encoded = data.encode("utf-8", "replace")
+        self.channel.sendall(encoded)
+        self.bytes_out += len(encoded)
 
     def resize(self, cols: int, rows: int) -> None:
         try:
@@ -212,6 +220,33 @@ class SshSession:
                            "error": v["error"]}
                 for fid, v in self.forwards.items()}
 
+    # ---------- 连接统计 ----------
+
+    def probe_latency(self, force: bool = False) -> None:
+        """惰性探测：距上次 ≥15s（或 force）才真正 TCP 探测，结果入环形缓冲。"""
+        now = time.time()
+        if self.latency:
+            self.last_probe = self.latency[-1]["t"] / 1000.0
+        if not force and now - self.last_probe < 15:
+            return
+        self.last_probe = now
+        self._probe_once()
+
+    def _probe_once(self) -> None:
+        ms = None
+        target = self._probe_target
+        if target:
+            import socket
+            t0 = time.perf_counter()
+            try:
+                with socket.create_connection(target, timeout=3):
+                    ms = round((time.perf_counter() - t0) * 1000, 1)
+            except OSError:
+                ms = None            # 不可达记 null 断点，不弹错
+        self.latency.append({"t": int(time.time() * 1000), "ms": ms})
+        if len(self.latency) > 60:
+            del self.latency[:-60]
+
 
 class SshSessionManager:
     """会话注册表：连接 / 输入输出 / SFTP / 关闭。挂在 Api 实例上。"""
@@ -270,6 +305,7 @@ class SshSessionManager:
                                       width=max(20, cols),
                                       height=max(10, rows))
         session = SshSession(client, channel, label or f"{username}@{host}")
+        session._probe_target = (host, int(port))
         with self.lock:
             self.sessions[session.id] = session
 
@@ -395,6 +431,7 @@ class SshSessionManager:
                 local_path = f"{stem}-{i}{ext}"
                 i += 1
             sftp.get(remote_path, local_path)
+            session.bytes_in += os.path.getsize(local_path)
             return {"name": os.path.basename(local_path),
                     "path": local_path, "size": os.path.getsize(local_path)}
         except IOError as e:
@@ -415,9 +452,17 @@ class SshSessionManager:
             remote_path = remote_dir.rstrip("/") + "/" + \
                 os.path.basename(full)
             sftp.put(full, remote_path)
+            session.bytes_out += os.path.getsize(full)
             return {"remote_path": remote_path,
                     "size": os.path.getsize(full)}
         except IOError as e:
             raise SshError(400, f"上传失败（远端路径不存在或无权限）：{e}") from e
         finally:
             sftp.close()
+
+    def probe_all(self) -> None:
+        with self.lock:
+            sessions = list(self.sessions.values())
+        for s in sessions:
+            if not s.closed:
+                s.probe_latency()

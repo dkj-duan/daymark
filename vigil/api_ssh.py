@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import uuid
 
 from .api_common import ApiError
@@ -472,6 +473,21 @@ class SshApiMixin:
             return (query.get(k) or [d])[0]
         session = self._ssh_call(self._ssh_manager().get, q("session_id"))
         return 200, {"ok": True, "running": session.list_forwards()}
+
+    # ---------- 连接统计 ----------
+
+    def ssh_stats(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+        session = self._ssh_call(self._ssh_manager().get, q("session_id"))
+        session.probe_latency()          # 惰性：15s 内不重探
+        return 200, {
+            "ok": True,
+            "uptime_ms": int((time.time() - session.created_at) * 1000),
+            "bytes_in": session.bytes_in,
+            "bytes_out": session.bytes_out,
+            "latency": list(session.latency),
+        }
 
     # ---------- SFTP ----------
 

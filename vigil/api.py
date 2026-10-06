@@ -296,6 +296,7 @@ class Api(
             ("POST", re.compile(r"^/api/ssh/forward/start$"), self.ssh_forward_start),
             ("POST", re.compile(r"^/api/ssh/forward/stop$"), self.ssh_forward_stop),
             ("GET", re.compile(r"^/api/ssh/forward/status$"), self.ssh_forward_status),
+            ("GET", re.compile(r"^/api/ssh/stats$"), self.ssh_stats),
             ("GET", re.compile(r"^/api/ssh/sessions$"), self.ssh_sessions),
             ("GET", re.compile(r"^/api/ssh/sftp/list$"), self.ssh_sftp_list),
             ("POST", re.compile(r"^/api/ssh/sftp/download$"), self.ssh_sftp_download),
