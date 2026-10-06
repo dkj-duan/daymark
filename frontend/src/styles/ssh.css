@@ -1,13 +1,14 @@
-/* SSH 终端页（ssh- 前缀）：三栏工作台。
-   结构：左栏主机 240px | 中栏（Tab + 工具栏 + 终端 + 命令栏槽） | 右栏信息 300px。
-   铁律：固定视口高度、无全局滚动——三栏撑满、左右栏内滚。 */
+/* SSH 终端页（ssh- 前缀）：舞台化工作台。
+   结构：终端永远占满中栏（topbar + 终端区 + 命令栏），
+   主机列表（左）与 信息/SFTP（右）是悬浮坞，Ctrl+K 命令面板、AI 聊天窗悬浮。
+   铁律：固定视口高度、无全局滚动——内部各自滚动。 */
 
 .page-screen.ssh-screen {
   position: relative;
   height: 100%;
   min-height: 0;
   display: flex;
-  flex-direction: row;   /* base.css .page-screen is column; three columns must reset to row */
+  flex-direction: column;   /* 舞台化单列：上 topbar、中终端、下命令栏，悬浮坞锚在终端区 */
   overflow: hidden;
   background: var(--bg);
 }
@@ -25,46 +26,118 @@
 }
 .ssh-scroll::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.42); }
 
-/* ---------- 三栏工作台 ---------- */
-.ssh-rail {
-  width: 240px;
-  flex: none;
-  min-height: 0;
-  overflow-y: auto;
-  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
-  background: var(--surface-2, rgba(128, 128, 128, 0.04));
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px;
-}
-.ssh-screen.rail-closed .ssh-rail { display: none; }
+/* ---------- 舞台化：终端满舞台，其余悬浮 ----------
+   .ssh-rail / .ssh-panel 是盖在终端区上的两条悬浮坞（开合不挤压终端），
+   定位锚在 .ssh-term-area（relative）内，随工具栏/命令栏高度自适应。 */
 .ssh-main {
   flex: 1;
+  width: 100%;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
+.ssh-rail,
 .ssh-panel {
-  width: 300px;
-  flex: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 20;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card, #fff);
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  border-radius: 14px;
+  box-shadow: var(--shadow-3, 0 16px 40px rgba(16, 24, 40, 0.18));
+  transition: opacity 0.18s var(--ease-out, ease),
+              transform 0.24s var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)),
+              visibility 0s linear 0.24s;
+}
+.ssh-rail {
+  left: 8px;
+  top: 8px;
+  bottom: 8px;
+  width: 268px;
+  padding: 10px;
+  gap: 8px;
   overflow-y: auto;
-  border-left: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
-  background: var(--card);
+}
+.ssh-panel {
+  right: 8px;
+  top: 8px;
+  bottom: 8px;
+  width: 392px;
+  padding: 0;
+  gap: 0;
+}
+.ssh-screen.rail-closed .ssh-rail {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(-14px);
+}
+.ssh-screen.panel-closed .ssh-panel {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(14px);
+}
+/* 右坞：页签头 + 滚动体 */
+.ssh-dock-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+}
+.ssh-dock-tabs {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.ssh-dock-tabs button {
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: var(--text3);
+  font-size: 12.5px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.ssh-dock-tabs button:hover { background: var(--hover); color: var(--text); }
+.ssh-dock-tabs button.on {
+  background: var(--surface-2, rgba(128, 128, 128, 0.06));
+  color: var(--text);
+  font-weight: 600;
+}
+.ssh-dock-body {
+  flex: 1;
+  min-height: 0;
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
 }
-.ssh-screen.panel-closed .ssh-panel { display: none; }
+.ssh-dock-body > * { min-height: 0; }
+/* 顶栏：会话页签 + 工具栏合成一条，给终端让出纵向空间 */
+.ssh-topbar {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  background: var(--bg);
+}
 .ssh-tab-list {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 8px 10px 0;
-  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  padding: 8px 6px 6px 10px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -80,21 +153,22 @@
 }
 .ssh-tab-add:hover { background: var(--hover); color: var(--text); }
 .ssh-toolbar {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  padding: 6px 10px 6px 6px;
 }
 .ssh-toolbar .spacer { flex: 1; }
 .ssh-toolbar .ant-btn.on { color: var(--primary); }
-.ssh-cmdbar-slot { flex: none; }
-.ssh-panel-placeholder {
-  color: var(--text3);
-  font-size: 12.5px;
-  padding: 20px 8px;
-  text-align: center;
+.ssh-toolbar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--soft-border, rgba(128, 128, 128, 0.18));
+  flex: none;
 }
+.ssh-cmdbar-slot { flex: none; }
 
 .ssh-tab {
   display: inline-flex;
@@ -506,20 +580,15 @@
 }
 .ssh-status-ai:hover { background: rgba(255, 255, 255, 0.12); color: #e8eaed; }
 
-/* ---------- SFTP 叠加面板（中栏下半区覆盖） ---------- */
-.ssh-sftp-overlay {
-  position: absolute;
-  left: 0; right: 0; bottom: 0;
-  height: 45%;
-  background: var(--card);
-  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+/* ---------- SFTP 面板（右坞「SFTP」页签体） ---------- */
+.ssh-sftp-pane {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px 12px;
-  z-index: 5;
 }
-.ssh-sftp-overlay .ssh-grp { padding-left: 4px; }
+.ssh-sftp-pane .ssh-grp { padding-left: 4px; }
 .ssh-sftp-crumbs {
   flex: none;
   display: flex;
@@ -937,7 +1006,7 @@
 .ssh-cmdhist .pick:hover { background: var(--hover); }
 .ssh-cmdhist .empty { color: var(--text3); font-size: 12px; padding: 12px; text-align: center; }
 
-/* ---------- ��������Ϣ�� / ������� / ����ͳ�� ---------- */
+/* ---------- 右栏：信息卡 / 快捷命令 / 连接统计 ---------- */
 .ssh-pcard {
   border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
   border-radius: 12px;

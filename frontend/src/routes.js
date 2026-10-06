@@ -12,7 +12,7 @@ import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ToolOutlined, GithubOutlined,
   GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined,
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined,
-  FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined,
+  FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -39,11 +39,12 @@ export const PAGES = {
   qr: { hash: '#/qr', label: '二维码', icon: ico(QrcodeOutlined) },
   audio: { hash: '#/audio', label: '音频处理', icon: ico(AudioOutlined) },
   mshare: { hash: '#/mshare', label: '手机传文件', icon: ico(MobileOutlined) },
+  ssh: { hash: '#/ssh', label: 'SSH 终端', icon: ico(CodeOutlined) },
 };
 
 /* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页；
    低频工具收进「工具箱」独立页，控制菜单长度 */
-export const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'toolbox', 'git', 'sites'];
+export const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'toolbox', 'git', 'ssh', 'sites'];
 /* 底部组：设置 + 关于 */
 export const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: ico(SettingOutlined) },
@@ -124,6 +125,7 @@ export function parseHashRoute() {
   if (h.startsWith('#/audio')) return { page: 'audio' };
   if (h.startsWith('#/qr')) return { page: 'qr' };
   if (h.startsWith('#/mshare')) return { page: 'mshare' };
+  if (h.startsWith('#/ssh')) return { page: 'ssh' };
   if (h.startsWith('#/videos')) {
     const qi = h.indexOf('?');
     const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');

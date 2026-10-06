@@ -6,11 +6,12 @@ export function setUnauthorizedHandler(fn) {
   onUnauthorized = fn;
 }
 
-export async function api(method, path, body) {
+export async function api(method, path, body, opts = {}) {
   const res = await fetch(path, {
     method,
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: opts.signal,   // 长轮询可被 abort（如新会话加入时踢醒立即重发）
   });
   if (res.status === 401 && path !== '/api/login') {
     onUnauthorized?.();

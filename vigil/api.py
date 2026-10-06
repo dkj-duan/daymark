@@ -276,6 +276,7 @@ class Api(
             ("POST", re.compile(r"^/api/ssh/host/delete$"), self.ssh_host_delete),
             ("POST", re.compile(r"^/api/ssh/connect$"), self.ssh_connect),
             ("GET", re.compile(r"^/api/ssh/output$"), self.ssh_output),
+            ("GET", re.compile(r"^/api/ssh/output/multi$"), self.ssh_output_multi),
             ("POST", re.compile(r"^/api/ssh/input$"), self.ssh_input),
             ("POST", re.compile(r"^/api/ssh/resize$"), self.ssh_resize),
             ("POST", re.compile(r"^/api/ssh/close$"), self.ssh_close),

@@ -16,6 +16,7 @@ import collections
 import hashlib
 import os
 import secrets
+import socket
 import threading
 import time
 
@@ -40,6 +41,61 @@ def paramiko_available() -> bool:
         return True
     except ImportError:
         return False
+
+
+def harden_paramiko_send() -> None:
+    """放宽 paramiko 的发送死刑：默认 socket 超时 0.1s × 连续 10 次零进展
+    （≈1 秒）就抛 EOFError 杀死传输线程——家用宽带晚高峰 1~15 秒的双向
+    卡顿会随机杀掉会话，终端表现为「冻住」。替换为 30 秒零进展才判死，
+    socket.timeout 本身无限重试（与 paramiko 原逻辑一致，只是更有耐心）。
+    必须在 import paramiko 后、建连前调用一次。"""
+    import errno
+    import time as _time
+    from paramiko.ssh_exception import ProxyCommandFailure
+    from paramiko.packet import Packetizer
+
+    if getattr(Packetizer.write_all, "_vigil_hardened", False):
+        return
+
+    def write_all(self, out):
+        # 注意：双下划线属性在类外必须显式写 _Packetizer__ 前缀（名字改写）
+        self._Packetizer__keepalive_last = _time.time()
+        zero_iters = 0
+        while len(out) > 0:
+            retry_write = False
+            try:
+                n = self._Packetizer__socket.send(out)
+            except socket.timeout:
+                retry_write = True
+            except socket.error as e:
+                if e.errno == errno.EAGAIN:
+                    retry_write = True
+                else:
+                    n = -1
+            except ProxyCommandFailure:
+                raise
+            except Exception:
+                n = -1
+            if retry_write:
+                n = 0
+                if self._Packetizer__closed:
+                    n = -1
+            # 原:paramiko 以 10 次零进展(≈1s)为死刑线;放宽到 300 次(≈30s)，
+            # 其间靠 TCP 自身重传恢复。真断了会在 read 方向先收到 EOF/RST。
+            if n == 0 and zero_iters > 300:
+                n = -1
+            elif n > 0:
+                zero_iters = 0
+            else:
+                zero_iters += 1
+            if n < 0:
+                raise EOFError()
+            if n == len(out):
+                break
+            out = out[n:]
+
+    write_all._vigil_hardened = True
+    Packetizer.write_all = write_all
 
 
 def _require_paramiko():
@@ -112,6 +168,7 @@ class SshSession:
         self.info_cache = None
         self.info_cache_at = 0.0
         self.buffer = bytearray()
+        self._trimmed = 0   # 累计从缓冲头部丢弃的字节数（偏移是绝对字节序号）
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.closed = False
@@ -121,25 +178,50 @@ class SshSession:
             self.buffer.extend(data)
             self.bytes_in += len(data)
             if len(self.buffer) > BUFFER_MAX:
-                del self.buffer[:len(self.buffer) - BUFFER_MAX]
+                drop = len(self.buffer) - BUFFER_MAX
+                del self.buffer[:drop]
+                self._trimmed += drop
             self.cond.notify_all()
+        # 广播到 manager 级活动条件：多路复用长轮询（read_multi）靠它
+        # 一次性等所有会话，浏览器只需一条连接
+        act = getattr(self, "_activity", None)
+        if act is not None:
+            with act:
+                act.notify_all()
 
     def read_since(self, since: int, wait: float = READ_WAIT_SEC) -> dict:
-        """返回自 since 偏移的新输出；无新数据时阻塞等待至多 wait 秒。"""
+        """返回自绝对偏移 since 起的新输出；无新数据时阻塞等待至多 wait 秒。
+
+        偏移必须是「历史总字节数」口径：缓冲截断只丢头部、不动这个计数，
+        否则追赶到位后 len(buffer) 恰好追平 since，新输出永远不满足
+        唤醒条件——表现为终端卡死、打字无回显。"""
         deadline = time.time() + max(0.5, wait)
         with self.cond:
-            while len(self.buffer) <= since and not self.closed \
+            while self._trimmed + len(self.buffer) <= since and not self.closed \
                     and time.time() < deadline:
                 self.cond.wait(0.5)
-            data = bytes(self.buffer[since:])
-            return {"index": len(self.buffer), "data": data,
+            start = max(0, since - self._trimmed)
+            data = bytes(self.buffer[start:])
+            return {"index": self._trimmed + len(self.buffer), "data": data,
                     "closed": self.closed or self.channel.closed}
 
     def send(self, data: str) -> None:
-        if self.channel.closed:
+        if self.closed or self.channel.closed:
             raise SshError(410, "连接已断开")
         encoded = data.encode("utf-8", "replace")
-        self.channel.sendall(encoded)
+        try:
+            self.channel.sendall(encoded)
+        except (EOFError, OSError) as e:
+            # 写死（EOFError = paramiko 判定对端失联/发送 1s 零进展）。
+            # 必须立刻收尸：僵尸会话的表现是终端冻住且永不报错，用户
+            # 只能干等。标记 closed + 从注册表移除，前端轮询随即收到
+            # gone → 标签收起，可一键重连。
+            self.close()
+            try:
+                self._manager_ref.sessions.pop(self.id, None)
+            except AttributeError:
+                pass
+            raise SshError(410, "连接已断开") from e
         self.bytes_out += len(encoded)
 
     def resize(self, cols: int, rows: int) -> None:
@@ -254,6 +336,8 @@ class SshSessionManager:
     def __init__(self):
         self.sessions: dict[str, SshSession] = {}
         self.lock = threading.Lock()
+        # 任意会话有新输出时广播（append 时 notify）：多路复用长轮询的唤醒源
+        self.activity = threading.Condition()
 
     # ---- 连接 ----
 
@@ -264,6 +348,7 @@ class SshSessionManager:
                 on_host_key=None) -> dict:
         """建立 SSH 会话。on_host_key(fingerprint) 在 TOFU 首次记录时被调用。"""
         paramiko = _require_paramiko()
+        harden_paramiko_send()
         if not host or not username:
             raise SshError(400, "主机与用户名不能为空")
         client = paramiko.SSHClient()
@@ -306,19 +391,39 @@ class SshSessionManager:
                                       height=max(10, rows))
         session = SshSession(client, channel, label or f"{username}@{host}")
         session._probe_target = (host, int(port))
+        session._activity = self.activity
+        session._manager_ref = self   # send() 写死时收尸用
         with self.lock:
             self.sessions[session.id] = session
 
-        # 读线程：通道 → 缓冲
+        # 读线程：通道 → 缓冲。15s 静默超时：recv 空转不致命（会话本来
+        # 就可能长时间无输出），但传输线程已死（is_active=False）时必须
+        # 醒来收尸——否则 TCP 僵死后会话永远「假活」，终端冻住无提示
         def _reader():
+            import logging as _log
+            _logger = _log.getLogger("vigil.ssh_reader")
+            channel.settimeout(15)
             try:
                 while True:
-                    data = channel.recv(65536)
+                    try:
+                        data = channel.recv(65536)
+                    except socket.timeout:
+                        _logger.info("[%s] 15s 无入站数据（keepalive 探活）",
+                                     session.id[:6])
+                        # 注意 self 是 Manager；会话关闭标记在 session 上
+                        if session.closed or not client.get_transport() \
+                                or not client.get_transport().is_active():
+                            _logger.warning("[%s] 传输已死，读线程收尸",
+                                            session.id[:6])
+                            break
+                        continue
                     if not data:
+                        _logger.warning("[%s] 通道 EOF（服务端关闭）",
+                                        session.id[:6])
                         break
                     session.append(data)
-            except Exception:   # noqa: BLE001 - 断开由 closed 标记
-                pass
+            except Exception as e:   # noqa: BLE001 - 断开由 closed 标记
+                _logger.warning("[%s] 读线程异常退出: %r", session.id[:6], e)
             session.append("\r\n\x1b[90m[连接已断开]\x1b[0m\r\n".encode("utf-8"))
             with session.cond:
                 session.closed = True
@@ -341,6 +446,42 @@ class SshSessionManager:
         if not session:
             raise SshError(404, "会话不存在或已关闭")
         return session
+
+    def read_multi(self, wants: dict[str, int],
+                   wait: float = READ_WAIT_SEC) -> dict:
+        """一次等待多个会话的新输出（多路复用长轮询）。
+
+        浏览器对同一 host 只有 6 条 HTTP/1.1 连接，每会话各挂一条长轮询
+        （在途率≈100%）在 5 台以上时会把连接池吃光——按键 POST 全部排队，
+        表现为「连多台服务器后打字卡顿」。这里所有会话合并到一条连接：
+        任意会话有新输出经 activity 广播唤醒，只返回有变化的会话。
+        返回 {sid: {"index","data","closed"} 或 {"gone": True}}。"""
+        deadline = time.time() + max(0.5, wait)
+        out: dict = {}
+        while True:
+            for sid, since in list(wants.items()):
+                if sid in out:
+                    continue
+                session = self.sessions.get(sid)
+                if session is None:
+                    out[sid] = {"gone": True}
+                    continue
+                with session.cond:
+                    end = session._trimmed + len(session.buffer)
+                    if end > since or session.closed or session.channel.closed:
+                        start = max(0, since - session._trimmed)
+                        out[sid] = {"index": end,
+                                    "data": bytes(session.buffer[start:]),
+                                    "closed": session.closed
+                                              or session.channel.closed}
+            if out or time.time() >= deadline:
+                return out
+            with self.activity:
+                remaining = deadline - time.time()
+                if remaining > 0:
+                    # 0.25s 钳位兜漏通知竞态（notify 发生在扫描与 wait 之间）：
+                    # 全屏程序（vim）按键回画的下限延迟由它决定
+                    self.activity.wait(min(remaining, 0.25))
 
     def close(self, sid: str) -> None:
         session = self.sessions.pop(str(sid or ""), None)

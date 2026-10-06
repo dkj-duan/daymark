@@ -38,6 +38,7 @@ const Pdf2CadPage = lazy(() => import('./pages/Pdf2CadPage.jsx'));
 const PdfToolsPage = lazy(() => import('./pages/PdfToolsPage.jsx'));
 const QrPage = lazy(() => import('./pages/QrPage.jsx'));
 const MSharePage = lazy(() => import('./pages/MSharePage.jsx'));
+const SshPage = lazy(() => import('./pages/SshPage.jsx'));
 const AudioPage = lazy(() => import('./pages/AudioPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
@@ -174,7 +175,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
     || page === 'pdftools' || page === 'qr' || page === 'audio'
-    || page === 'mshare';
+    || page === 'mshare' || page === 'ssh';
 
   return (
     <div className="app-shell">
@@ -230,6 +231,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'qr' && <QrPage />}
             {page === 'audio' && <AudioPage />}
             {page === 'mshare' && <MSharePage />}
+            {page === 'ssh' && <SshPage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

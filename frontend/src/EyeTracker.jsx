@@ -199,6 +199,7 @@ export function EyeTracker({
     let raf = 0;
     let prev = 0;
     let blink = 0;
+    let drawn = false;
     let nextBlink = performance.now() + 2200;
 
     const draw = (now) => {
@@ -280,7 +281,18 @@ export function EyeTracker({
         t.x += t.vx * dt;
         t.y += t.vy * dt;
       }
-      draw(now);
+      /* Park the pen: once the spring has settled and no blink is due, skip
+         the DOM writes. Idling costs a few float compares per frame; writing
+         every frame is 60fps of style invalidation for nothing. `drawn`
+         makes sure the eyes still land on the sphere before the first
+         park — the <g> transform is written only here, never in JSX. */
+      const sinceBlink = now - blink;
+      const settled = Math.abs(t.tx - t.x) < 0.02 && Math.abs(t.ty - t.y) < 0.02
+        && Math.abs(t.vx) < 0.02 && Math.abs(t.vy) < 0.02;
+      if (!drawn || !settled || now >= nextBlink || sinceBlink < 200) {
+        draw(now);
+        drawn = true;
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);

@@ -782,6 +782,59 @@ _STRUCT_FIX_NOTE = (
 )
 
 
+def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
+                    max_tokens=None, on_delta=None) -> tuple:
+    """流式版 llm_call（SSE）。on_delta(累计正文, 累计思考) 逐块回调；
+    思考内容取 reasoning_content 字段（DeepSeek-R1 等推理模型）。
+    返回 (正文, 思考, 错误|None)。"""
+    if not (cfg and cfg.get("api_key")):
+        return "", "", "未配置 API Key"
+    base = (cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
+    model = cfg.get("model") or "gpt-4o-mini"
+    params = llm_params(cfg)
+    if temperature is not None:
+        params["temperature"] = _clamp_cfg_num(temperature, 0.0, 1.5, params["temperature"])
+    payload = json.dumps({
+        "model": model,
+        "messages": messages,
+        "temperature": params["temperature"],
+        "max_tokens": int(_clamp_cfg_num(max_tokens, 256, 16000, params["max_tokens"])),
+        "stream": True,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/chat/completions", data=payload, method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {cfg['api_key']}"})
+    text_parts: list[str] = []
+    reason_parts: list[str] = []
+    try:
+        with urllib.request.urlopen(req, timeout=params["timeout"]) as resp:
+            for raw in resp:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                chunk = line[5:].strip()
+                if chunk == "[DONE]":
+                    break
+                try:
+                    data = json.loads(chunk)
+                except ValueError:
+                    continue
+                delta = (data.get("choices") or [{}])[0].get("delta") or {}
+                if delta.get("reasoning_content"):
+                    reason_parts.append(delta["reasoning_content"])
+                if delta.get("content"):
+                    text_parts.append(delta["content"])
+                if on_delta:
+                    on_delta("".join(text_parts), "".join(reason_parts))
+    except Exception as e:   # noqa: BLE001 - 中断也返回已收到的部分
+        return "".join(text_parts), "".join(reason_parts), str(e) or "流式调用失败"
+    text = "".join(text_parts)
+    if not text:
+        return "", "".join(reason_parts), "LLM 返回为空"
+    return text, "".join(reason_parts), None
+
+
 def llm_polish(md: str, cfg: dict, kind: str = "weekly") -> tuple:
     """润色报告。返回 (润色结果|None, 错误|None)；未启用时 (None, None)。
     结构校验没过会带纠错提示重试一次，仍失败返回 (None, 错误) 让调用方回落模板。"""

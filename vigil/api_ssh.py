@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import base64
 import os
 import threading
 import time
@@ -167,9 +168,37 @@ class SshApiMixin:
         if r["closed"]:
             # 已把断开状态告诉前端，注册表随之移除（防会话泄漏）
             self._ssh_manager().sessions.pop(sid, None)
-        import base64
         return 200, {"ok": True, "index": r["index"], "closed": r["closed"],
                      "data": base64.b64encode(r["data"]).decode("ascii")}
+
+    def ssh_output_multi(self, match, query, body):
+        """多路复用版 output：sids=a,b,c & since_<sid>=N & wait=6。
+        所有会话共用一条长轮询连接——浏览器每 host 只有 6 条 HTTP/1.1
+        连接，每会话一条长轮询在多台时会吃光连接池，按键 POST 全部排队。"""
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+
+        wants = {}
+        for sid in q("sids").split(","):
+            sid = sid.strip()
+            if sid:
+                wants[sid] = int(q(f"since_{sid}", "0") or 0)
+        if not wants:
+            raise ApiError(400, "sids 不能为空")
+        r = self._ssh_call(self._ssh_manager().read_multi, wants,
+                           wait=float(q("wait", str(ssh_tools.READ_WAIT_SEC)) or 0))
+        manager = self._ssh_manager()
+        sessions = {}
+        for sid, item in r.items():
+            if item.get("closed"):
+                # 断开状态已交付，注册表随之移除（防会话泄漏），同 ssh_output
+                manager.sessions.pop(sid, None)
+            if item.get("gone"):
+                sessions[sid] = {"gone": True}
+            else:
+                sessions[sid] = {"index": item["index"], "closed": item["closed"],
+                                 "data": base64.b64encode(item["data"]).decode("ascii")}
+        return 200, {"ok": True, "sessions": sessions}
 
     def ssh_input(self, match, query, body):
         body = body or {}

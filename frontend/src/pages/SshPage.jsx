@@ -1,30 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Input, InputNumber, Modal, Radio, Space, Tooltip } from 'antd';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import '@xterm/xterm/css/xterm.css';
+import { App as AntApp, Button, Tooltip } from 'antd';
 import {
-  CloseOutlined, CodeOutlined,
-  DownloadOutlined, FileOutlined, FolderFilled,
+  ApiOutlined, AppstoreOutlined, CloseOutlined, CodeOutlined,
   FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
-  PlusOutlined, RobotOutlined, ReloadOutlined, VerticalLeftOutlined,
+  PlusOutlined, ReloadOutlined, RobotOutlined, SearchOutlined, SettingOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { EyeTracker } from '../EyeTracker.jsx';
 import SshAiPanel from './SshAiPanel.jsx';
 import SshCommandBar from './SshCommandBar.jsx';
 import SshForwardModal from './SshForwardModal.jsx';
+import SshHostModal from './SshHostModal.jsx';
 import SshHostRail from './SshHostRail.jsx';
+import SshSearchPalette, { SSH_ACTIONS } from './SshSearchPalette.jsx';
+import SshSftpPanel from './SshSftpPanel.jsx';
 import SshSidePanel from './SshSidePanel.jsx';
+import SshSnipModal from './SshSnipModal.jsx';
+import SshTermView from './SshTermView.jsx';
 import '../styles/ssh.css';
-
-const fmtSize = (n) => {
-  if (n == null) return '';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
-};
 
 /* 内置排查命令模板（用户自定义存库） */
 const BUILTIN_SNIPS = [
@@ -36,56 +29,82 @@ const BUILTIN_SNIPS = [
   ['容器列表', 'docker ps -a'],
 ];
 
-const TERM_THEME = {
-  background: '#171a21', foreground: '#e8eaed',
-  cursor: '#3b82f6', selectionBackground: 'rgba(59, 130, 246, 0.4)',
-};
-
-/* 单个终端：只在挂载时创建一次（放在内联 ref 里会被每次重渲染销毁重建，
-   表现为终端空白、打字无效）；send/resize 经父级 ref 转发，避免依赖变更重建 */
-function TermView({ sid, active, onReady, onDispose, sendRef, resizeRef }) {
-  const boxRef = useRef(null);
-  const fitRef = useRef(null);
-
-  useEffect(() => {
-    const term = new Terminal({
-      fontFamily: 'ui-monospace, Consolas, "Courier New", monospace',
-      fontSize: 13, cursorBlink: true, theme: TERM_THEME, scrollback: 5000,
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(boxRef.current);
-    try { fit.fit(); } catch { /* 隐藏容器时跳过 */ }
-    term.onData((data) => sendRef.current?.(sid, data));
-    term.onResize(({ cols, rows }) => resizeRef.current?.(sid, cols, rows));
-    onReady(sid, term, fit);
-    const ro = new ResizeObserver(() => { try { fit.fit(); } catch { /* ignore */ } });
-    ro.observe(boxRef.current);
-    return () => {
-      ro.disconnect();
-      try { term.dispose(); } catch { /* ignore */ }
-      onDispose(sid);
-    };
-  }, []);   // 仅挂载一次
-
-  useEffect(() => {
-    if (!active) return;
-    const t = setTimeout(() => { try { fitRef.current?.fit(); } catch { /* ignore */ } }, 60);
-    return () => clearTimeout(t);
-  }, [active]);
-
-  return <div ref={boxRef} className={`ssh-term${active ? ' active' : ''}`} />;
+/* vim/全屏程序启动会向终端发「查询」并等应答。xterm.js 6 的写入管线
+   对其中两类会直接卡死（之后所有输出写都不再上屏，表现为 vim「进去
+   就不能操作」）：
+   ① XTGETTCAP 能力查询（DCS +q … ESC \）
+   ② DECRQM 模式查询（CSI [?] Pm $ p，如 ESC[?12$p 查闪烁、?2026 查同步输出）
+   xterm.js 不应答这些查询，程序收不到会回落内置 terminfo 默认值，功能
+   不受影响，所以在写入前整段剥掉。状态机跨分片安全（查询可能被长轮询
+   切块）。 */
+class TermStreamSanitizer {
+  constructor() {
+    this.state = 0;
+    this.hold = [];
+  }   // 0常态 1见ESC 2见DCS 3见+ 4吞DCS 5吞中见ESC 6 CSI收集 7见$中间字节
+  feed(bytes) {
+    const out = [];
+    for (const b of bytes) {
+      switch (this.state) {
+        case 0:
+          if (b === 0x1b) this.state = 1;
+          else out.push(b);
+          break;
+        case 1:
+          if (b === 0x50) this.state = 2;                    // DCS 引入
+          else if (b === 0x5b) { this.hold = [0x1b, 0x5b]; this.state = 6; }
+          else { out.push(0x1b, b); this.state = 0; }
+          break;
+        case 2:
+          if (b === 0x2b) { this.hold = [0x1b, 0x50, 0x2b]; this.state = 3; }
+          else { out.push(0x1b, 0x50, b); this.state = 0; }
+          break;
+        case 3:
+          if (b === 0x71) { this.hold = []; this.state = 4; }   // +q → 吞整个查询
+          else { out.push(...this.hold, b); this.hold = []; this.state = 0; }
+          break;
+        case 4:
+          if (b === 0x1b) this.state = 5;
+          break;
+        case 5:
+          if (b === 0x5c) this.state = 0;                    // ST → 结束
+          else if (b !== 0x1b) this.state = 4;
+          break;
+        case 6:                                              // CSI 参数区
+          this.hold.push(b);
+          if (b === 0x24) this.state = 7;                    // '$' 中间字节
+          else if (b >= 0x40 && b <= 0x7e) {                 // 普通终字节
+            out.push(...this.hold); this.hold = []; this.state = 0;
+          } else if (b < 0x20) {                             // 控制字符内嵌（罕见）
+            out.push(...this.hold); this.hold = [b] /*重新起头*/;
+            this.state = b === 0x1b ? 1 : 0;
+          }
+          break;
+        case 7:                                              // 见 '$' 后
+          this.hold.push(b);
+          if (b === 0x70) { this.hold = []; this.state = 0; } // 'p' → DECRQM，吞
+          else if (b >= 0x40 && b <= 0x7e) {                 // 其他终字节，放行
+            out.push(...this.hold); this.hold = []; this.state = 0;
+          } else if (b < 0x20) {
+            out.push(...this.hold); this.hold = [b];
+            this.state = b === 0x1b ? 1 : 0;
+          }
+          break;
+      }
+    }
+    return out.length === bytes.length ? bytes : Uint8Array.from(out);
+  }
 }
 
-/** 菜单 · SSH 终端：主机管理 + 多标签终端（xterm）+ 快捷命令 + SFTP。
- *  键盘原样透传给远端 shell——Tab 补全 / Ctrl+R 等由服务器完成。
+/** 菜单 · SSH 终端：舞台化布局——终端永远占满中栏，其余全部悬浮。
+ *  左右两条悬浮坞（主机 / 信息+SFTP）盖在终端上、开合不挤压终端；
+ *  Ctrl+K 命令面板聚合主机/命令/动作；键盘原样透传远端 shell。
  *  凭据只存本地库、只在服务端用于连接；API 永不回传明文。 */
 export default function SshPage({ go }) {
   const { message } = AntApp.useApp();
   const [hosts, setHosts] = useState([]);
   const [sshReady, setSshReady] = useState(null);      // paramiko 可用性
   const [installing, setInstalling] = useState(false);
-  // AI 助手
   const [llmHasKey, setLlmHasKey] = useState(null);   // LLM API Key 是否已配置
   const [sessions, setSessions] = useState([]);        // [{id, label, host_key, closed}]
   const [activeId, setActiveId] = useState('');
@@ -93,43 +112,42 @@ export default function SshPage({ go }) {
   const [hostModal, setHostModal] = useState(null);    // 编辑中的主机表单
   const [customSnips, setCustomSnips] = useState([]);
   const [snipForm, setSnipForm] = useState(null);      // {name, command} | {id...}
-  const [sftpOpen, setSftpOpen] = useState(
-    () => localStorage.getItem('vigil_ssh_sftp') !== '0');
-  useEffect(() => {
-    try { localStorage.setItem('vigil_ssh_sftp', sftpOpen ? '1' : '0'); } catch { /* ignore */ }
-  }, [sftpOpen]);
-  const [sftpPath, setSftpPath] = useState('');
   const [sftpList, setSftpList] = useState(null);      // {path, entries}
   const [sftpBusy, setSftpBusy] = useState(false);
-  // AI 悬浮聊天窗开关
   const [fwdOpen, setFwdOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
-  const openAi = () => setAiOpen(true);
-  const closeAi = () => setAiOpen(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const screenRef = useRef(null);
-  // 布局折叠状态：记忆在 localStorage
+
+  // 悬浮坞开合：记忆在 localStorage。终端优先 → 右坞默认收起
   const [railOpen, setRailOpen] = useState(
     () => localStorage.getItem('vigil_ssh_rail') !== '0');
   useEffect(() => {
     try { localStorage.setItem('vigil_ssh_rail', railOpen ? '1' : '0'); } catch { /* ignore */ }
   }, [railOpen]);
-  const [panelOpen, setPanelOpen] = useState(
-    () => localStorage.getItem('vigil_ssh_panel') !== '0');
+  const [dockOpen, setDockOpen] = useState(
+    () => localStorage.getItem('vigil_ssh_panel') === '1');
+  const [dockTab, setDockTab] = useState(
+    () => (localStorage.getItem('vigil_ssh_docktab') === 'sftp' ? 'sftp' : 'server'));
   useEffect(() => {
-    try { localStorage.setItem('vigil_ssh_panel', panelOpen ? '1' : '0'); } catch { /* ignore */ }
-  }, [panelOpen]);
-  const togglePanel = () => {
-    setPanelOpen((v) => !v);
-    setTimeout(fitActive, 140);
+    try { localStorage.setItem('vigil_ssh_panel', dockOpen ? '1' : '0'); } catch { /* ignore */ }
+  }, [dockOpen]);
+  const toggleRail = () => setRailOpen((v) => !v);
+  const openDock = (tab) => {
+    setDockOpen(true);
+    setDockTab(tab);
+    if (tab === 'sftp' && !sftpList) sftpLoad('');
   };
 
   const termsRef = useRef({});                         // id -> {term, fit}
-  const sinceRef = useRef({});                         // id -> 已读输出偏移
+  const sinceRef = useRef({});                         // id -> 已读输出绝对偏移
   const sessionsRef = useRef([]);                      // 轮询循环读最新表
   const activeRef = useRef('');
   const sendRef = useRef(null);
   const resizeRef = useRef(null);
   const payloadsRef = useRef({});                      // 会话 id -> 连接载荷（重连用）
+  const pendingRef = useRef({});                       // 会话 id -> {buf, inflight} 按键合并
+  const pollKickRef = useRef(null);                    // AbortController：会话集变化时踢醒轮询
 
   sessionsRef.current = sessions;
   activeRef.current = activeId;
@@ -158,8 +176,6 @@ export default function SshPage({ go }) {
     }).catch(() => setSshReady(false));
   }, [loadHosts, loadSnips]);
 
-  // AI 配置探测改由 /api/ssh/status 返回（llm_has_key）
-
   /* ---------- 跨菜单存活：重挂载时从后端恢复活着的会话（回放缓冲区还原历史） ---------- */
   useEffect(() => {
     (async () => {
@@ -167,9 +183,12 @@ export default function SshPage({ go }) {
         const d = await api('GET', '/api/ssh/sessions');
         const live = (d.sessions || []).filter((s) => !s.closed);
         if (!live.length) return;
-        setSessions(live.map((s) => ({ id: s.id, label: s.label, host_key: s.host_key || '' })));
+        sessionsRef.current = live.map((s) => (
+          { id: s.id, label: s.label, host_key: s.host_key || '' }));
+        setSessions(sessionsRef.current);
         setActiveId((cur) => cur || live[0].id);
         for (const s of live) sinceRef.current[s.id] = 0;   // 从头回放缓冲区 → 历史还原
+        pollKickRef.current?.abort();
       } catch { /* ignore */ }
     })();
   }, []);  // 仅重挂载时执行一次
@@ -211,62 +230,106 @@ export default function SshPage({ go }) {
   const writeB64 = useCallback((sid, b64) => {
     const t = termsRef.current[sid];
     if (!t || !b64) return;
-    const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
-    t.term.write(new TextDecoder('utf-8').decode(bytes));
+    // 直接喂字节：xterm 内部按流式 UTF-8 解码，跨轮询分片的多字节
+    // 字符不会碎；这里若先 TextDecoder 成字符串，分片边界上的中文
+    // 会变 U+FFFD（vim/日志里的中文内容必踩）
+    t.sanitizer ??= new TermStreamSanitizer();
+    const bytes = t.sanitizer.feed(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)));
+    if (bytes.length) t.term.write(bytes);
+  }, []);
+
+  // 从前端会话表摘除（服务端 gone/closed 或主动关闭）。同步改 ref：
+  // 轮询循环读的是 ref，等 setState 落地会读到旧表造成 hot loop
+  const dropSession = useCallback((sid) => {
+    sessionsRef.current = sessionsRef.current.filter((x) => x.id !== sid);
+    setSessions(sessionsRef.current);
+    setActiveId((cur) => (cur === sid ? '' : cur));
   }, []);
 
   const closeSession = useCallback(async (sid) => {
     try { await api('POST', '/api/ssh/close', { session_id: sid }); } catch { /* ignore */ }
     delete sinceRef.current[sid];   // 终端实例由 TermView 卸载时自行 dispose
-    setSessions((prev) => {
-      const next = prev.filter((s) => s.id !== sid);
-      setActiveId((cur) => (cur === sid ? next[0]?.id || '' : cur));
-      return next;
-    });
-  }, []);
+    delete pendingRef.current[sid];
+    dropSession(sid);
+    pollKickRef.current?.abort();
+  }, [dropSession]);
 
-  // 单一长轮询循环：并行拉取所有会话的新输出（服务端无新数据时各挂 6s）
+  // 多路复用长轮询：所有会话共用一条连接（浏览器每 host 只有 6 条
+  // HTTP/1.1 连接——每会话各挂一条在 5 台以上会吃光连接池，按键 POST
+  // 全部排队，表现为「连多台后打字卡顿」）。会话增删时 abort 踢醒，
+  // 立即带新会话集重发；异常退避 1s。常驻循环，不随会话数重启。
   useEffect(() => {
-    if (!sessions.length) return undefined;
     let stop = false;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     (async () => {
-      while (!stop && sessionsRef.current.length) {
+      while (!stop) {
         const list = sessionsRef.current.filter((s) => !s.closed);
-        await Promise.all(list.map(async (s) => {
-          const since = sinceRef.current[s.id] ?? 0;
-          try {
-            const d = await api('GET',
-              `/api/ssh/output?session_id=${encodeURIComponent(s.id)}&since=${since}&wait=6`);
-            sinceRef.current[s.id] = d.index ?? since;
-            if (d.data) writeB64(s.id, d.data);
-          } catch (e) {
-            // 会话已被服务端移除（断开清理）：静默收起标签，停止轮询
-            if (String(e.message || '').includes('会话不存在')) {
-              setSessions((prev) => prev.filter((x) => x.id !== s.id));
-              setActiveId((cur) => (cur === s.id ? '' : cur));
-            }
+        if (!list.length) { await sleep(250); continue; }
+        const ac = new AbortController();
+        pollKickRef.current = ac;
+        const params = new URLSearchParams({ wait: '6' });
+        params.set('sids', list.map((s) => s.id).join(','));
+        for (const s of list) {
+          params.set(`since_${s.id}`, String(sinceRef.current[s.id] ?? 0));
+        }
+        try {
+          const d = await api('GET', `/api/ssh/output/multi?${params.toString()}`,
+            undefined, { signal: ac.signal });
+          if (stop) break;
+          for (const [sid, r] of Object.entries(d.sessions || {})) {
+            try {
+              if (r.gone) { dropSession(sid); continue; }
+              if (r.closed) {           // 先交付尾部数据再收标签
+                if (r.data) writeB64(sid, r.data);
+                dropSession(sid);
+                continue;
+              }
+              // 先渲染再推 since：write 抛错时 since 不动，下轮自动重取（自愈，
+              // 不丢数据块）
+              if (r.data) writeB64(sid, r.data);
+              sinceRef.current[sid] = r.index ?? sinceRef.current[sid] ?? 0;
+            } catch (e) { /* 该会话本轮失败：since 未推进，下轮重取 */ }
           }
-        }));
-        if (stop) break;
+        } catch (e) {
+          if (stop) break;
+          if (ac.signal.aborted) continue;   // 被 kick：立即用新会话集重来
+          await sleep(1000);
+        }
       }
     })();
-    return () => { stop = true; };
-  }, [sessions.length, writeB64]);
+    return () => { stop = true; pollKickRef.current?.abort(); };
+  }, [dropSession, writeB64]);
 
-  // 发送按键到指定会话（TermView 传入会话 id + 按键数据，两个参数都要用）
+  // 发送按键到指定会话。请求在途时新按键先进缓冲，回包后合并补发：
+  // 单键零延迟（首次立即发），连击/粘贴把 N 个请求并为 1-2 个。
+  // 每会话独立队列，保证按键与快捷命令的先后顺序不变。
+  // 发送失败且连接已死（410）时摘除标签并提示，绝不无声冻结。
   const sendToSession = useCallback((sid, data) => {
     if (!sid || data == null) return;
-    api('POST', '/api/ssh/input', { session_id: sid, data }).catch(() => {});
-  }, []);
+    const st = pendingRef.current[sid]
+      || (pendingRef.current[sid] = { buf: '', inflight: false });
+    st.buf += data;
+    if (st.inflight) return;
+    st.inflight = true;
+    const flush = () => {
+      const payload = st.buf;
+      st.buf = '';
+      api('POST', '/api/ssh/input', { session_id: sid, data: payload })
+        .catch((e) => {
+          const msg = String(e.message || '');
+          if (msg.includes('连接已断开') || msg.includes('会话不存在')) {
+            dropSession(sid);
+            message.warning('连接已断开，可从服务器列表重连');
+          }
+        })
+        .finally(() => { if (st.buf) flush(); else st.inflight = false; });
+    };
+    flush();
+  }, [dropSession, message]);
 
   sendRef.current = sendToSession;
   resizeRef.current = (sid, cols, rows) => {
     api('POST', '/api/ssh/resize', { session_id: sid, cols, rows }).catch(() => {});
-  };
-  // 面板开合后重算终端尺寸（隐藏/恢复时 xterm 不会自己 fit）
-  const fitActive = () => {
-    const t = termsRef.current[activeRef.current];
-    try { t?.fit?.fit(); } catch { /* ignore */ }
   };
 
   const onTermReady = useCallback((sid, term, fit) => {
@@ -283,8 +346,11 @@ export default function SshPage({ go }) {
       const d = await api('POST', '/api/ssh/connect', payload);
       sinceRef.current[d.id] = 0;
       payloadsRef.current[d.id] = payload;
-      setSessions((prev) => [...prev, { id: d.id, label: d.label, host_key: d.host_key || '' }]);
+      sessionsRef.current = [...sessionsRef.current,
+        { id: d.id, label: d.label, host_key: d.host_key || '' }];
+      setSessions(sessionsRef.current);
       setActiveId(d.id);
+      pollKickRef.current?.abort();   // 新会话立即纳入轮询，不等当前长轮询返回
       message.success(`已连接 ${d.label}`);
       loadHosts();
     } catch (e) {
@@ -398,7 +464,6 @@ export default function SshPage({ go }) {
       const d = await api('GET',
         `/api/ssh/sftp/list?session_id=${encodeURIComponent(sid)}&path=${encodeURIComponent(path || '')}`);
       setSftpList(d);
-      setSftpPath(d.path || path);
     } catch (e) {
       message.error(e.message);
     } finally {
@@ -446,178 +511,173 @@ export default function SshPage({ go }) {
     }
   };
 
+  /* ---------- Ctrl+K 搜索（终端内不抢：Ctrl+K 是 bash 的 kill-line） ---------- */
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+        const el = document.activeElement;
+        if (el && (el.closest?.('.xterm') || el.closest?.('.ssh-cmdbar'))) return;
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   /* ---------- 渲染 ---------- */
   const activeSess = sessions.find((s) => s.id === activeId);
   const live = !!activeId && !activeSess?.closed;
-  const toggleSftp = () => {
-    const next = !sftpOpen;
-    setSftpOpen(next);
-    if (next && !sftpList) sftpLoad('');
-    setTimeout(fitActive, 80);
-  };
-  const toggleRail = () => {
-    setRailOpen((v) => !v);
-    setTimeout(fitActive, 140);
-  };
+  const paletteActions = [
+    { ...SSH_ACTIONS.newHost, run: () => openHostModal(null) },
+    { ...SSH_ACTIONS.info, run: () => openDock('server') },
+    { ...SSH_ACTIONS.sftp, run: () => openDock('sftp') },
+    { ...SSH_ACTIONS.forward, run: () => setFwdOpen(true) },
+    { ...SSH_ACTIONS.ai, run: () => setAiOpen(true) },
+    { ...SSH_ACTIONS.settings, run: () => go?.('#/settings') },
+    ...(activeId ? [
+      { ...SSH_ACTIONS.reconnect, run: () => reconnect(activeId) },
+      { ...SSH_ACTIONS.disconnect, run: () => closeSession(activeId) },
+    ] : []),
+  ];
 
   return (
     <div ref={screenRef}
-      className={`page-screen ssh-screen${railOpen ? '' : ' rail-closed'}${panelOpen ? '' : ' panel-closed'}`}>
-      {/* ── 左栏：主机（Task 5 换成搜索+分组树+最近连接组件） ── */}
-      <aside className="ssh-rail ssh-scroll">
-        {sshReady === false && (
-          <div className="ssh-install">
-            <span>SSH 终端需要 paramiko 组件（含依赖约 10MB，国内镜像）</span>
-            <Button size="small" type="primary" ghost loading={installing}
-              onClick={installParamiko}>一键安装</Button>
-          </div>
-        )}
-        <SshHostRail
-          hosts={hosts}
-          sessions={sessions}
-          connecting={connecting}
-          onConnect={connectHost}
-          onEdit={openHostModal}
-          onDelete={deleteHost}
-          onNew={() => openHostModal(null)}
-        />
-      </aside>
-
-      {/* ── 中栏：Tab + 工具栏 + 终端 + 命令栏槽 ── */}
+      className={`page-screen ssh-screen${railOpen ? '' : ' rail-closed'}${dockOpen ? '' : ' panel-closed'}`}>
       <main className="ssh-main">
-        <div className="ssh-tab-list">
-          {sessions.map((s) => (
-            <span key={s.id} className={`ssh-tab${activeId === s.id ? ' on' : ''}${s.closed ? ' closed' : ''}`}
-              onClick={() => setActiveId(s.id)}>
-              <span className={`ssh-tab-dot${s.closed ? '' : ' live'}`} />
-              <span className="t">{s.closed ? `${s.label}（已断开）` : s.label}</span>
-              <CloseOutlined className="x" onClick={(e) => {
-                e.stopPropagation();
-                closeSession(s.id);
-              }} />
-            </span>
-          ))}
-          {connecting && (
-            <span className="ssh-tab connecting">
-              <span className="ssh-tab-dot pulse" /><span className="t">连接中…</span>
-            </span>
-          )}
-          <button type="button" className="ssh-tab-add" title="新建连接"
-            onClick={() => openHostModal(null)}><PlusOutlined /></button>
-        </div>
-        <div className="ssh-toolbar">
-          <Button size="small" type="text" icon={<PlusOutlined />}
-            onClick={() => openHostModal(null)}>新建会话</Button>
-          <Button size="small" type="text" icon={<CloseOutlined />}
-            disabled={!activeId} onClick={() => closeSession(activeId)}>断开</Button>
-          <Button size="small" type="text" disabled={!activeId}
-            onClick={() => reconnect(activeId)}>重连</Button>
-          <Button size="small" type="text" className={sftpOpen ? 'on' : ''}
-            icon={<FolderOpenOutlined />} onClick={toggleSftp}>SFTP</Button>
-          <Button size="small" type="text" onClick={() => setFwdOpen(true)}>端口转发</Button>
-          <Button size="small" type="text" onClick={() => go?.('#/settings')}>设置</Button>
-          <div className="spacer" />
-          <Button size="small" type="text" className={aiOpen ? 'on' : ''}
-            icon={<RobotOutlined />} onClick={() => (aiOpen ? closeAi() : openAi())}>AI</Button>
-          <Tooltip title={railOpen ? '收起左栏' : '展开左栏'}>
-            <Button size="small" type="text"
-              icon={railOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-              onClick={toggleRail} />
-          </Tooltip>
-          <Tooltip title={panelOpen ? '收起右栏' : '展开右栏'}>
-            <Button size="small" type="text"
-              icon={panelOpen ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              onClick={togglePanel} />
-          </Tooltip>
+        <div className="ssh-topbar">
+          <div className="ssh-tab-list">
+            {sessions.map((s) => (
+              <span key={s.id} className={`ssh-tab${activeId === s.id ? ' on' : ''}${s.closed ? ' closed' : ''}`}
+                onClick={() => setActiveId(s.id)}>
+                <span className={`ssh-tab-dot${s.closed ? '' : ' live'}`} />
+                <span className="t">{s.closed ? `${s.label}（已断开）` : s.label}</span>
+                <CloseOutlined className="x" onClick={(e) => {
+                  e.stopPropagation();
+                  closeSession(s.id);
+                }} />
+              </span>
+            ))}
+            {connecting && (
+              <span className="ssh-tab connecting">
+                <span className="ssh-tab-dot pulse" /><span className="t">连接中…</span>
+              </span>
+            )}
+            <button type="button" className="ssh-tab-add" title="新建连接"
+              onClick={() => openHostModal(null)}><PlusOutlined /></button>
+          </div>
+          <div className="ssh-toolbar">
+            {activeSess?.closed && (
+              <Button size="small" type="text" icon={<ReloadOutlined />}
+                onClick={() => reconnect(activeId)}>重连</Button>
+            )}
+            <Button size="small" type="text" icon={<SearchOutlined />}
+              onClick={() => setSearchOpen(true)}>搜索</Button>
+            <Tooltip title="服务器信息"><Button size="small" type="text"
+              className={dockOpen && dockTab === 'server' ? 'on' : ''}
+              icon={<AppstoreOutlined />} onClick={() => openDock('server')} /></Tooltip>
+            <Tooltip title="SFTP 文件"><Button size="small" type="text"
+              className={dockOpen && dockTab === 'sftp' ? 'on' : ''}
+              icon={<FolderOpenOutlined />} onClick={() => openDock('sftp')} /></Tooltip>
+            <Tooltip title="AI 运维助手"><Button size="small" type="text"
+              className={aiOpen ? 'on' : ''}
+              icon={<RobotOutlined />} onClick={() => setAiOpen(true)} /></Tooltip>
+            <Tooltip title="端口转发"><Button size="small" type="text"
+              icon={<ApiOutlined />} onClick={() => setFwdOpen(true)} /></Tooltip>
+            <Tooltip title="设置"><Button size="small" type="text"
+              icon={<SettingOutlined />} onClick={() => go?.('#/settings')} /></Tooltip>
+            <span className="ssh-toolbar-sep" />
+            <Tooltip title={railOpen ? '收起服务器列表' : '打开服务器列表'}>
+              <Button size="small" type="text"
+                icon={railOpen ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                onClick={toggleRail} />
+            </Tooltip>
+            <Tooltip title={dockOpen ? '收起信息栏' : '打开信息栏'}>
+              <Button size="small" type="text"
+                icon={dockOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+                onClick={() => (dockOpen ? setDockOpen(false) : openDock(dockTab))} />
+            </Tooltip>
+          </div>
         </div>
         <div className="ssh-term-area">
           {sessions.map((s) => (
-            <TermView key={s.id} sid={s.id} active={activeId === s.id}
+            <SshTermView key={s.id} sid={s.id} active={activeId === s.id}
               onReady={onTermReady} onDispose={onTermDispose}
               sendRef={sendRef} resizeRef={resizeRef} />
           ))}
           {!sessions.length && (
             <div className="ssh-welcome">
               <CodeOutlined className="icon" />
-              <p>从左侧选择主机建立连接</p>
+              <p>从服务器列表选择主机建立连接，或按 Ctrl+K 搜索</p>
               <span>
                 支持密码 / 私钥登录 · Tab 补全与控制键原样透传 ·
                 会话保活 · 断线提示 · SFTP 文件互传
               </span>
             </div>
           )}
-          {/* SFTP 叠加面板：中栏下半区覆盖 */}
-          {sftpOpen && (
-            <div className="ssh-sftp-overlay">
-              <div className="ssh-grp">
-                <span>SFTP 文件</span>
-                <Space size={0}>
-                  <Tooltip title="刷新">
-                    <Button size="small" type="text" icon={<ReloadOutlined />}
-                      onClick={() => sftpLoad(sftpList?.path || '')} />
-                  </Tooltip>
-                  <Tooltip title="上传本地文件到当前目录">
-                    <Button size="small" type="text" icon={<PlusOutlined />}
-                      disabled={!sessions.length} onClick={sftpUpload} />
-                  </Tooltip>
-                  <Button size="small" type="text" icon={<VerticalLeftOutlined />}
-                    onClick={() => { setSftpOpen(false); setTimeout(fitActive, 80); }} title="收起" />
-                </Space>
+
+          {/* ── 悬浮坞·左：主机列表（盖在终端上，不挤压） ── */}
+          <aside className="ssh-rail ssh-scroll">
+            {sshReady === false && (
+              <div className="ssh-install">
+                <span>SSH 终端需要 paramiko 组件（含依赖约 10MB，国内镜像）</span>
+                <Button size="small" type="primary" ghost loading={installing}
+                  onClick={installParamiko}>一键安装</Button>
               </div>
-              <div className="ssh-sftp-crumbs">
-                {(() => {
-                  const raw = (sftpList?.path || '/').replace(/\/+$/, '') || '/';
-                  const parts = raw.split('/').filter(Boolean);
-                  const crumbs = [{ name: '根目录', path: '/' }];
-                  let acc = '';
-                  for (const part of parts) {
-                    acc += '/' + part;
-                    crumbs.push({ name: part, path: acc });
-                  }
-                  return crumbs.map((c, i) => (
-                    <span key={c.path} className="crumb">
-                      {i > 0 && <span className="sep">/</span>}
-                      <button type="button"
-                        className={i === crumbs.length - 1 ? ' on' : ''}
-                        onClick={() => sftpLoad(c.path)}>{c.name}</button>
-                    </span>
-                  ));
-                })()}
+            )}
+            <SshHostRail
+              hosts={hosts}
+              sessions={sessions}
+              connecting={connecting}
+              onConnect={connectHost}
+              onEdit={openHostModal}
+              onDelete={deleteHost}
+              onNew={() => openHostModal(null)}
+            />
+          </aside>
+
+          {/* ── 悬浮坞·右：服务器信息 / SFTP（页签切换，开合不挤压终端） ── */}
+          <aside className="ssh-panel">
+            <div className="ssh-dock-head">
+              <div className="ssh-dock-tabs">
+                <button type="button" className={dockTab === 'server' ? 'on' : ''}
+                  onClick={() => openDock('server')}>信息</button>
+                <button type="button" className={dockTab === 'sftp' ? 'on' : ''}
+                  onClick={() => openDock('sftp')}>SFTP</button>
               </div>
-              <div className="ssh-sftp-list ssh-scroll">
-                {sftpBusy ? (
-                  <div className="ssh-sftp-empty">读取中…</div>
-                ) : sftpList?.entries?.length ? (
-                  sftpList.entries.map((e) => (
-                    <div key={e.name} className={`ssh-sftp-row${e.is_dir ? ' is-dir' : ''}`}
-                      onClick={() => {
-                        if (e.is_dir) {
-                          sftpLoad(`${(sftpList.path || '').replace(/\/+$/, '')}/${e.name}`);
-                        }
-                      }}>
-                      <span className={`ssh-sftp-ico${e.is_dir ? ' dir' : ''}`}>
-                        {e.is_dir ? <FolderFilled /> : <FileOutlined />}
-                      </span>
-                      <span className="nm" title={e.name}>{e.name}</span>
-                      <span className="sz">{e.is_dir ? '—' : fmtSize(e.size)}</span>
-                      {!e.is_dir && (
-                        <Tooltip title="下载到电脑（数据目录/ssh-files）">
-                          <Button size="small" type="text" className="row-dl"
-                            icon={<DownloadOutlined />}
-                            onClick={(ev) => { ev.stopPropagation(); sftpDownload(e); }} />
-                        </Tooltip>
-                      )}
-                    </div>
-                  ))
-                ) : (
-                  <div className="ssh-sftp-empty">
-                    <FolderFilled className="ico" />
-                    <span>{sessions.length ? '目录为空' : '连接后可浏览远端文件'}</span>
-                  </div>
-                )}
-              </div>
+              <Button size="small" type="text" icon={<CloseOutlined />}
+                onClick={() => setDockOpen(false)} title="收起" />
             </div>
-          )}
+            <div className="ssh-dock-body ssh-scroll">
+              {dockTab === 'server' ? (
+                <SshSidePanel
+                  host={hosts.find((h) => h.name === activeSess?.label
+                    || `${h.username}@${h.host}` === activeSess?.label)}
+                  sessionLabel={live ? activeSess?.label || '' : ''}
+                  live={live}
+                  info={info}
+                  sessionId={activeId}
+                  snips={allSnips}
+                  onSendSnip={sendSnip}
+                  onEditHost={() => { const h = hosts.find((x) => x.name === activeSess?.label
+                    || `${x.username}@${x.host}` === activeSess?.label); if (h) openHostModal(h); }}
+                  onDisconnect={() => closeSession(activeId)}
+                  onEditSnip={setSnipForm}
+                  onDeleteSnip={deleteSnip}
+                  onNewSnip={() => setSnipForm({ name: '', command: '' })}
+                  onOpenForwards={() => setFwdOpen(true)}
+                />
+              ) : (
+                <SshSftpPanel
+                  list={sftpList} busy={sftpBusy} connected={!!activeId}
+                  onNavigate={sftpLoad}
+                  onReload={() => sftpLoad(sftpList?.path || '')}
+                  onUpload={sftpUpload}
+                  onDownload={sftpDownload}
+                />
+              )}
+            </div>
+          </aside>
         </div>
         <div className="ssh-cmdbar-slot">
           <SshCommandBar
@@ -627,90 +687,21 @@ export default function SshPage({ go }) {
         </div>
       </main>
 
-      {/* ── 右栏：信息卡/快捷命令/连接统计 ── */}
-      <aside className="ssh-panel ssh-scroll">
-        <SshSidePanel
-          host={hosts.find((h) => h.name === activeSess?.label
-            || `${h.username}@${h.host}` === activeSess?.label)}
-          sessionLabel={live ? activeSess?.label || '' : ''}
-          live={live}
-          info={info}
-          sessionId={activeId}
-          snips={allSnips}
-          onSendSnip={sendSnip}
-          onEditHost={() => { const h = hosts.find((x) => x.name === activeSess?.label
-            || `${x.username}@${x.host}` === activeSess?.label); if (h) openHostModal(h); }}
-          onDisconnect={() => closeSession(activeId)}
-          onEditSnip={setSnipForm}
-          onDeleteSnip={deleteSnip}
-          onNewSnip={() => setSnipForm({ name: '', command: '' })}
-          onOpenForwards={() => setFwdOpen(true)}
-        />
-      </aside>
+      <SshSearchPalette
+        open={searchOpen} onClose={() => setSearchOpen(false)}
+        hosts={hosts} sessions={sessions} snips={allSnips} activeId={activeId}
+        onConnect={connectHost} onSendSnip={sendSnip} actions={paletteActions}
+      />
 
-      {/* 快捷命令表单 */}
-      <Modal title={snipForm?.id ? '编辑片段' : '新增片段'}
-        open={!!snipForm} onOk={saveSnip} onCancel={() => setSnipForm(null)}
-        okText="保存" cancelText="取消" zIndex={1200} destroyOnClose>
-        <Space direction="vertical" style={{ width: '100%' }} size={8}>
-          <Input placeholder="名称（如：查磁盘）" value={snipForm?.name || ''}
-            onChange={(e) => setSnipForm((f) => ({ ...f, name: e.target.value }))} />
-          <Input.TextArea placeholder="命令（如：df -h）" rows={3}
-            value={snipForm?.command || ''}
-            onChange={(e) => setSnipForm((f) => ({ ...f, command: e.target.value }))} />
-        </Space>
-      </Modal>
+      <SshSnipModal form={snipForm} onChange={setSnipForm}
+        onSave={saveSnip} onClose={() => setSnipForm(null)} />
 
-      {/* 主机表单 */}
-      <Modal title={hostModal?.id ? '编辑连接' : '新建连接'}
-        open={!!hostModal} onOk={saveHost} onCancel={() => setHostModal(null)}
-        okText="保存" cancelText="取消" zIndex={1100} destroyOnClose>
-        {hostModal && (
-          <Space direction="vertical" style={{ width: '100%' }} size={10}>
-            <Space style={{ width: '100%' }} size={8}>
-              <Input style={{ flex: 1 }} placeholder="连接名称（如：生产机）"
-                value={hostModal.name}
-                onChange={(e) => setHostModal(
-                  (f) => ({ ...f, name: e.target.value }))} />
-              <InputNumber style={{ width: 90 }} min={1} max={65535}
-                value={hostModal.port}
-                onChange={(v) => setHostModal((f) => ({ ...f, port: v || 22 }))} />
-            </Space>
-            <Input list="ssh-group-names" placeholder="分组（可留空，如：生产环境）"
-              value={hostModal.group_name || ''}
-              onChange={(e) => setHostModal(
-                (f) => ({ ...f, group_name: e.target.value }))} />
-            <datalist id="ssh-group-names">
-              {[...new Set(hosts.map((h) => (h.group_name || '').trim())
-                .filter(Boolean))].map((g) => (
-                <option key={g} value={g} />
-              ))}
-            </datalist>
-            <Input placeholder="主机地址（IP 或域名）" value={hostModal.host}
-              onChange={(e) => setHostModal((f) => ({ ...f, host: e.target.value }))} />
-            <Input placeholder="用户名" value={hostModal.username}
-              onChange={(e) => setHostModal((f) => ({ ...f, username: e.target.value }))} />
-            <Radio.Group value={hostModal.auth_type} buttonStyle="solid"
-              optionType="button"
-              onChange={(e) => setHostModal((f) => ({ ...f, auth_type: e.target.value }))}
-              options={[{ value: 'password', label: '密码登录' },
-                { value: 'key', label: '私钥登录' }]} />
-            {hostModal.auth_type === 'password' ? (
-              <Input.Password placeholder="密码（保存在本机，不会上传）"
-                value={hostModal.password || ''}
-                onChange={(e) => setHostModal((f) => ({ ...f, password: e.target.value }))} />
-            ) : (
-              <Input placeholder="私钥路径（如 C:\\Users\\你\\.ssh\\id_rsa）"
-                value={hostModal.key_path}
-                onChange={(e) => setHostModal((f) => ({ ...f, key_path: e.target.value }))} />
-            )}
-          </Space>
-        )}
-      </Modal>
+      <SshHostModal form={hostModal} hosts={hosts} onChange={setHostModal}
+        onSave={saveHost} onClose={() => setHostModal(null)} />
 
       {/* AI 悬浮球（右下角）：白底圆角方块眼球，聊天窗打开时淡出收起 */}
       <button type="button" className={`ssh-ai-fab${aiOpen ? ' hide' : ''}`}
-        onClick={openAi} aria-label="AI 运维助手" aria-hidden={aiOpen}
+        onClick={() => setAiOpen(true)} aria-label="AI 运维助手" aria-hidden={aiOpen}
         tabIndex={aiOpen ? -1 : 0}>
         <EyeTracker size={44} shape="Cube" eyes="Slant" follow={75} bounce={40} />
       </button>
