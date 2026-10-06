@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { App as AntApp, Button, Input, Popover } from 'antd';
 import { DeleteOutlined, HistoryOutlined, SendOutlined } from '@ant-design/icons';
 
@@ -18,15 +18,19 @@ export default function SshCommandBar({ sessionId, sendToTerminal }) {
   const [hist, setHist] = useState(loadHist);
   const inputRef = useRef(null);
 
-  useEffect(() => {
-    try { localStorage.setItem(HKEY, JSON.stringify(hist.slice(0, HMAX))); }
-    catch { /* ignore */ }
-  }, [hist]);
+  /* 历史读写统一以 localStorage 为基（read-modify-write），
+     避免与 SshPage.appendCmdHist（快捷命令旁路写入）互相覆盖。 */
+  const persistHist = (next) => {
+    const trimmed = next.slice(0, HMAX);
+    try { localStorage.setItem(HKEY, JSON.stringify(trimmed)); } catch { /* ignore */ }
+    setHist(trimmed);
+  };
 
   const pushHist = (cmd) => {
     const t = cmd.trim();
     if (!t) return;
-    setHist((prev) => [t, ...prev.filter((x) => x !== t)].slice(0, HMAX));
+    const prev = loadHist();
+    persistHist([t, ...prev.filter((x) => x !== t)]);
   };
 
   const send = () => {
@@ -61,7 +65,10 @@ export default function SshCommandBar({ sessionId, sendToTerminal }) {
                 inputRef.current?.focus();
               }}>{c}</button>
               <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                onClick={() => setHist((p) => p.filter((_, j) => j !== i))} />
+                onClick={() => {
+                  const prev = loadHist();
+                  persistHist(prev.filter((x) => x !== c));
+                }} />
             </div>
           )) : <div className="empty">还没有命令历史</div>}
         </div>
