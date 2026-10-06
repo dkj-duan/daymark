@@ -230,6 +230,14 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 
 /* ---------- 页面通用 ---------- */
 .page { max-width: 1280px; margin: 0 auto; }
+/* 大屏（最大化后逻辑宽 ≥1600）不留大空白：常规页放宽到 1760，
+   工作台页（page-fit：待办/Git/SSH/记录等满高舞台）完全解除限宽。
+   记录页有自己的宽幅适配（records.css），与此不冲突。 */
+@media (min-width: 1600px) {
+  .page { max-width: 1760px; }
+  .page.page-fit { max-width: none; }
+  .page .page-toolbox { max-width: 1760px; }
+}
 .page-title { font-size: 20px; font-weight: 700; margin: 10px 0 16px; }
 .page-title .sub { font-size: 12.5px; color: var(--text3); font-weight: 400; margin-left: 10px; }
 
