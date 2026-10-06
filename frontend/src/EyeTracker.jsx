@@ -330,25 +330,36 @@ export function EyeTracker({
     };
     const rest = () => { t.tx = 0; t.ty = 0; };
 
-    /* ── idle: straight ahead, and now and then a glance ──────
-       Every 5 seconds it looks off in a random direction,
-       holds it for a moment, and comes back to centre. */
+    /* ── idle: 不理指针，自己带着"随机意识"四处看 ──────────
+       随机间隔（1.6~5.2s）扫向随机方向/幅度，约两成概率连看
+       两眼（二次扫视），其余时候回正；照常眨眼。 */
     if (idle) {
-      let glance = 0;
-      const look = () => {
+      let timer = 0;
+      const glance = () => {
         const a = Math.random() * Math.PI * 2;
-        const far = 0.45 + Math.random() * 0.25;
+        const far = 0.3 + Math.random() * 0.55;
         t.tx = Math.cos(a) * far;
         t.ty = Math.sin(a) * far;
-        glance = window.setTimeout(() => {
-          rest();
-          glance = window.setTimeout(look, 5000 - 900);
-        }, 900);
+        timer = window.setTimeout(() => {
+          if (Math.random() < 0.18) {            // 偶发二次扫视
+            const a2 = Math.random() * Math.PI * 2;
+            t.tx = Math.cos(a2) * (0.3 + Math.random() * 0.4);
+            t.ty = Math.sin(a2) * (0.3 + Math.random() * 0.4);
+            timer = window.setTimeout(() => { rest(); schedule(); },
+              320 + Math.random() * 320);
+          } else {
+            rest();
+            schedule();
+          }
+        }, 650 + Math.random() * 950);
       };
-      glance = window.setTimeout(look, 5000);
+      const schedule = () => {
+        timer = window.setTimeout(glance, 1600 + Math.random() * 3600);
+      };
+      schedule();
       return () => {
         cancelAnimationFrame(raf);
-        window.clearTimeout(glance);
+        window.clearTimeout(timer);
       };
     }
 

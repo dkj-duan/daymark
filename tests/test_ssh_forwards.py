@@ -43,14 +43,13 @@ class FakeChannel:
 
 class FakeTransport:
     def __init__(self):
-        self.forwarded = []      # [(address, port, handler)]
+        self.forwarded = []      # 保留字段兼容旧断言（新实现不再用 -R）
         self.cancelled = []
         self.remote = FakeChannel()
         self.direct_opened = []
 
     def request_port_forward(self, address, port, handler=None):
-        self.forwarded.append((address, port, handler))
-        return port
+        raise AssertionError("本地 -L 转发不应调用 -R 语义的 request_port_forward")
 
     def cancel_port_forward(self, address, port):
         self.cancelled.append((address, port))
@@ -71,6 +70,15 @@ class FakeClient:
         return self._t
 
 
+def _free_port():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
 class ForwardEngineTest(unittest.TestCase):
 
     def _session(self):
@@ -79,40 +87,67 @@ class ForwardEngineTest(unittest.TestCase):
         s = SshSession(FakeClient(t), ch, "test@host")
         return s, t, ch
 
-    def test_start_forward_binds_localhost_and_pipes(self):
-        s, t, ch = self._session()
-        info = s.start_forward(7, 15432, "127.0.0.1", 5432)
-        self.assertEqual(info["listen_port"], 15432)
-        self.assertEqual(t.forwarded[0][:2], ("127.0.0.1", 15432))
-        self.assertFalse(info["error"])   # 无错时为空串
-        # 触发 handler：本地连进来，应开 direct-tcpip 到远端并双向泵
-        handler = t.forwarded[0][2]
-        local = FakeChannel()
-        handler(local, ("127.0.0.1", 50000), ("127.0.0.1", 15432))
+    def test_local_forward_pipes_real_tcp(self):
+        """真 TCP 客户端连本地监听口 → direct-tcpip 通道 → 双向泵到远端管道。"""
+        import socket
+        import time
+        s, t, _ch = self._session()
+        port = _free_port()
+        info = s.start_forward(7, port, "127.0.0.1", 5432)
+        self.assertEqual(info["listen_port"], port)
+        self.assertFalse(info["error"])
+        self.assertEqual(t.direct_opened, [])      # 尚无连接，不开通道
+
+        cli = socket.create_connection(("127.0.0.1", port), timeout=3)
+        cli.settimeout(3)
+        for _ in range(40):
+            if t.direct_opened:
+                break
+            time.sleep(0.05)
         self.assertEqual(t.direct_opened[0][0], "direct-tcpip")
         self.assertEqual(t.direct_opened[0][1], ("127.0.0.1", 5432))
-        local.outbox.append(b"ping")
-        import time
-        for _ in range(20):
+
+        cli.sendall(b"ping")                        # 本地 → 通道 → 远端管道
+        for _ in range(40):
             if t.remote.inbox:
                 break
             time.sleep(0.05)
-        self.assertEqual(t.remote.inbox[-1], b"ping")
+        self.assertIn(b"ping", b"".join(t.remote.inbox))
 
-    def test_stop_forward_cancels(self):
-        s, t, ch = self._session()
-        s.start_forward(7, 15432, "127.0.0.1", 5432)
-        s.stop_forward(7)
-        self.assertEqual(t.cancelled[0], ("127.0.0.1", 15432))
+        t.remote.outbox.append(b"pong")             # 远端 → 通道 → 本地
+        buf = b""
+        while len(buf) < 4:
+            buf += cli.recv(4 - len(buf))
+        self.assertEqual(buf, b"pong")
+        cli.close()
+
+    def test_stop_forward_closes_listener_and_tunnels(self):
+        import socket
+        import time
+        s, t, _ch = self._session()
+        port = _free_port()
+        s.start_forward(7, port, "127.0.0.1", 5432)
+        cli = socket.create_connection(("127.0.0.1", port), timeout=3)
+        for _ in range(40):
+            if t.direct_opened:
+                break
+            time.sleep(0.05)
+        self.assertTrue(s.stop_forward(7))
         self.assertNotIn(7, s.forwards)
+        cli.close()                                  # 存量隧道被掐断
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        self.assertFalse(s.stop_forward(7))          # 重复停止安全
 
     def test_start_twice_or_bad_port_raises(self):
-        s, t, ch = self._session()
-        s.start_forward(7, 15432, "127.0.0.1", 5432)
+        s, t, _ch = self._session()
+        port = _free_port()
+        s.start_forward(7, port, "127.0.0.1", 5432)
         with self.assertRaises(SshError):
-            s.start_forward(7, 15432, "127.0.0.1", 5432)   # 同 id 已在跑
+            s.start_forward(7, port, "127.0.0.1", 5432)    # 同 id 已在跑
         with self.assertRaises(SshError):
             s.start_forward(8, 0, "127.0.0.1", 5432)       # 端口非法
+        s.stop_forward(7)
 
     def test_api_config_crud_and_validation(self):
         tmp = tempfile.TemporaryDirectory()

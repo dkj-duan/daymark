@@ -245,11 +245,15 @@ class SshSession:
         except Exception:   # noqa: BLE001
             pass
 
-    # ---------- 端口转发（本地回环隧道） ----------
+    # ---------- 端口转发（本地 -L 隧道） ----------
 
     def start_forward(self, fid: int, listen_port: int,
                       remote_host: str, remote_port: int) -> dict:
-        """在 127.0.0.1:listen_port 上开隧道，转发到 remote_host:remote_port。"""
+        """本地 -L 转发：在本机 127.0.0.1:listen_port 开真实监听，
+        每个进来的连接经 SSH direct-tcpip 通道转到远端 remote_host:remote_port。
+
+        注意 paramiko 的 request_port_forward 是 -R 语义（让服务器开监听），
+        本地监听必须自己 bind——之前误用它导致转发从未真正可用。"""
         fid = int(fid)
         if fid in self.forwards:
             raise SshError(400, "该转发已在运行")
@@ -260,33 +264,43 @@ class SshSession:
         transport = self.client.get_transport()
         if transport is None or not transport.is_active():
             raise SshError(410, "连接已断开，无法建立转发")
-        info = {"listen_port": int(listen_port), "error": ""}
 
-        def handler(chan, origin, server):
-            try:
-                remote = transport.open_channel(
-                    "direct-tcpip",
-                    (str(remote_host), int(remote_port)),
-                    (str(origin[0]), int(origin[1])))
-            except Exception as e:  # noqa: BLE001 - 远端拒绝
-                info["error"] = f"打开远端通道失败：{e}"
-                chan.close()
-                return
-            _pipe_pair(chan, remote)
-
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            transport.request_port_forward(
-                "127.0.0.1", int(listen_port), handler)
-        except Exception as e:  # noqa: BLE001 - 端口占用等
-            raise SshError(400, f"本地端口 {listen_port} 监听失败：{e}") from e
+            srv.bind(("127.0.0.1", int(listen_port)))
+            srv.listen(16)
+        except OSError as e:
+            srv.close()
+            hint = "（端口已被占用）" if e.errno == 10048 else ""
+            raise SshError(400, f"本地端口 {listen_port} 监听失败{hint}：{e}") from e
 
-        def stop():
-            try:
-                transport.cancel_port_forward("127.0.0.1", int(listen_port))
-            except Exception:  # noqa: BLE001
-                pass
+        info = {"listen_port": int(listen_port), "error": "",
+                "sock": srv, "clients": []}
 
-        info["stop"] = stop
+        def accept_loop():
+            while True:
+                try:
+                    client, addr = srv.accept()
+                except OSError:
+                    break                      # 监听套接字已关（stop 或会话关闭）
+                try:
+                    chan = transport.open_channel(
+                        "direct-tcpip",
+                        (str(remote_host), int(remote_port)),
+                        (str(addr[0]), int(addr[1])))
+                except Exception as e:  # noqa: BLE001 - 远端拒绝/通道开失败
+                    info["error"] = f"打开远端通道失败：{e}"
+                    try:
+                        client.close()
+                    except OSError:
+                        pass
+                    continue
+                info["clients"].append((client, chan))
+                _pipe_pair(client, chan)
+
+        threading.Thread(target=accept_loop, name=f"sshfwd-{fid}",
+                         daemon=True).start()
         self.forwards[fid] = info
         return {"listen_port": info["listen_port"], "error": info["error"]}
 
@@ -294,7 +308,16 @@ class SshSession:
         info = self.forwards.pop(int(fid), None)
         if not info:
             return False
-        info["stop"]()
+        try:
+            info["sock"].close()               # 关监听，accept_loop 随之退出
+        except OSError:
+            pass
+        for client, chan in info["clients"]:   # 掐断存量隧道
+            for c in (client, chan):
+                try:
+                    c.close()
+                except Exception:  # noqa: BLE001
+                    pass
         return True
 
     def list_forwards(self) -> dict:
@@ -498,7 +521,8 @@ class SshSessionManager:
     # ---- 服务器信息 ----
 
     def server_info(self, sid: str, force: bool = False) -> dict:
-        """exec 采集服务器概要（系统/内核/运行时长/核心/内存/磁盘），缓存 60s。"""
+        """exec 采集服务器概要（一次往返）：系统/内核/运行时长/核心/内存/磁盘
+        + 负载/CPU 占比/交换/网卡累计流量（可视化面板用），缓存 60s。"""
         session = self.get(sid)
         now = time.time()
         if not force and session.info_cache and now - session.info_cache_at < 60:
@@ -508,15 +532,32 @@ class SshSessionManager:
             "grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d\\\" -f2; "
             "uname -r; uptime -p 2>/dev/null | sed 's/^up //'; nproc; "
             "free -m 2>/dev/null | awk 'NR==2{print $3\"/\"$2}'; "
-            "df -h / 2>/dev/null | awk 'NR==2{print $3\"/\"$2, $5}'",
-            timeout=8)
+            "df -h / 2>/dev/null | awk 'NR==2{print $3\"/\"$2, $5}'; "
+            "cut -d' ' -f1-3 /proc/loadavg 2>/dev/null; "
+            "vmstat 1 2 2>/dev/null | tail -1 | awk '{print 100-$15}'; "
+            "free -m 2>/dev/null | awk 'NR==3{print $3\"/\"$2}'; "
+            "awk 'NR>1 && $1!~/lo:/ {gsub(\":\",\"\",$1); "
+            "rx+=$2; tx+=$10} END {print rx+0, tx+0}' /proc/net/dev 2>/dev/null",
+            timeout=10)
         out = stdout.read().decode('utf-8', 'replace')
         lines = [l.strip() for l in out.splitlines() if l.strip()]
         g = lambda i: lines[i] if len(lines) > i else ''
         info = {
             'hostname': g(0), 'os': g(1), 'kernel': g(2), 'uptime': g(3),
             'cores': g(4), 'mem': g(5), 'disk': g(6),
+            # 可视化面板扩展（缺工具时为空串，前端按 — 处理）
+            'load': g(7), 'cpu': g(8), 'swap': g(9),
         }
+        # 网卡累计流量 + 相对上次采集的速率（B/s）
+        net = g(10).split()
+        rx, tx = (int(net[0]), int(net[1])) if len(net) == 2 else (None, None)
+        prev = getattr(session, "net_prev", None)
+        if rx is not None:
+            if prev and now - prev[2] > 0.5:
+                info['net_rx_s'] = max(0, int((rx - prev[0]) / (now - prev[2])))
+                info['net_tx_s'] = max(0, int((tx - prev[1]) / (now - prev[2])))
+            session.net_prev = (rx, tx, now)
+            info['net_rx'], info['net_tx'] = rx, tx
         session.info_cache = info
         session.info_cache_at = now
         return info

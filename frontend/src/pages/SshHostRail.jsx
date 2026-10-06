@@ -59,8 +59,7 @@ export default function SshHostRail({
       </div>
 
       <div className="ssh-rail-sec">
-        <div className="ssh-grp"><span>我的服务器</span><em>{hosts.length}</em></div>
-        {groups.map(([g, list]) => (
+        {groups.map(([g, list], gi) => (
           <div key={g} className="ssh-tree-grp">
             <button type="button" className="ssh-tree-grp-head"
               onClick={() => setCollapsed((c) => ({ ...c, [g]: !c[g] }))}>
@@ -68,13 +67,17 @@ export default function SshHostRail({
               <span className="nm">{g}</span>
               <em>{list.length}</em>
             </button>
-            {!collapsed[g] && list.map((h) => (
+            {!collapsed[g] && list.map((h, i) => (
               <div key={h.id}
                 className={`ssh-tree-host${isOnline(h) ? ' online' : ''}${connecting === h.id ? ' busy' : ''}`}
+                style={{ '--stagger-i': gi * 2 + i }}
                 onClick={() => onConnect(h)}
                 title={`${h.username}@${h.host}:${h.port}`}>
                 <span className="dot" />
-                <span className="nm">{h.name || h.host}</span>
+                <span className="col">
+                  <span className="nm">{h.name || h.host}</span>
+                  <span className="addr">{h.host}:{h.port}</span>
+                </span>
                 {h.os && <em className="os">{h.os.includes('Windows') ? 'Win' : 'Linux'}</em>}
                 <span className="acts" onClick={(e) => e.stopPropagation()}>
                   <Tooltip title="编辑">
@@ -96,8 +99,9 @@ export default function SshHostRail({
       {!!recent.length && (
         <div className="ssh-rail-sec">
           <div className="ssh-grp"><span>最近连接</span></div>
-          {recent.map((h) => (
+          {recent.map((h, i) => (
             <button key={h.id} type="button" className="ssh-recent"
+              style={{ '--stagger-i': i }}
               onClick={() => onConnect(h)}>
               <span className="nm">{h.name || h.host}</span>
               <span className="ago">{fmtAgo(h.last_connected_at)}</span>
