@@ -4,7 +4,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import {
-  ArrowLeftOutlined, CloseOutlined, CloudServerOutlined, CodeOutlined,
+  CloseOutlined, CloudServerOutlined, CodeOutlined,
   DeleteOutlined, DownloadOutlined, EditOutlined, FileOutlined, FolderFilled,
   FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
   PlusOutlined, RobotOutlined, ReloadOutlined, VerticalLeftOutlined,
@@ -108,21 +108,15 @@ export default function SshPage({ go }) {
   useEffect(() => {
     try { localStorage.setItem('vigil_ssh_rail', railOpen ? '1' : '0'); } catch { /* ignore */ }
   }, [railOpen]);
-  // 两段式：打开先看连接列表，连接成功才进终端面板
-  const [stage, setStage] = useState('list');   // 'list' | 'term'
-  // 终端面板里关掉最后一个会话 → 回到连接列表
+  const [panelOpen, setPanelOpen] = useState(
+    () => localStorage.getItem('vigil_ssh_panel') !== '0');
   useEffect(() => {
-    if (stage === 'term' && !sessions.length && !connecting) setStage('list');
-  }, [stage, sessions.length, connecting]);
-  // 列表 → 终端：窗口从 display:none 恢复后 xterm 不会自己 fit，补一次
-  useEffect(() => {
-    if (stage !== 'term') return undefined;
-    const t = setTimeout(() => {
-      const term = termsRef.current[activeRef.current];
-      try { term?.fit?.fit(); } catch { /* ignore */ }
-    }, 60);
-    return () => clearTimeout(t);
-  }, [stage]);
+    try { localStorage.setItem('vigil_ssh_panel', panelOpen ? '1' : '0'); } catch { /* ignore */ }
+  }, [panelOpen]);
+  const togglePanel = () => {
+    setPanelOpen((v) => !v);
+    setTimeout(fitActive, 140);
+  };
 
   const termsRef = useRef({});                         // id -> {term, fit}
   const sinceRef = useRef({});                         // id -> 已读输出偏移
@@ -284,7 +278,6 @@ export default function SshPage({ go }) {
       sinceRef.current[d.id] = 0;
       setSessions((prev) => [...prev, { id: d.id, label: d.label, host_key: d.host_key || '' }]);
       setActiveId(d.id);
-      setStage('term');            // 连接成功 → 进入终端面板
       message.success(`已连接 ${d.label}`);
       loadHosts();
     } catch (e) {
@@ -305,7 +298,7 @@ export default function SshPage({ go }) {
     }
     // 已连接 → 直接复用会话进面板，不重复握手
     const exist = hostSession(host);
-    if (exist) { setActiveId(exist.id); setStage('term'); return; }
+    if (exist) { setActiveId(exist.id); return; }
     doConnect({ host_id: host.id }, host.id);
   };
 
@@ -430,7 +423,6 @@ export default function SshPage({ go }) {
   /* ---------- 渲染 ---------- */
   const activeSess = sessions.find((s) => s.id === activeId);
   const live = !!activeId && !activeSess?.closed;
-  const liveSessions = sessions.filter((s) => !s.closed);
   const toggleSftp = () => {
     const next = !sftpOpen;
     setSftpOpen(next);
@@ -460,338 +452,244 @@ export default function SshPage({ go }) {
 
   return (
     <div ref={screenRef}
-      className={`page-screen ssh-screen stage-${stage}${railOpen ? '' : ' rail-closed'}`}>
-      {/* ── 第一段 · 连接列表：打开页面先看到的就是这里，点主机才进终端 ── */}
-      {stage === 'list' && (
-        <div className="ssh-gate ssh-scroll">
-          <div className="ssh-gate-head">
-            <span className="ssh-gate-ico"><CodeOutlined /></span>
-            <div className="ssh-gate-txt">
-              <b>SSH 终端</b>
-              <span>
-                {sshReady === false ? '需要 paramiko 组件才能连接'
-                  : connecting ? '正在连接…'
-                  : hosts.length ? `${hosts.length} 台主机 · 选一台开始`
-                  : '还没有主机，先新建一个连接'}
-              </span>
-            </div>
-            <div className="ssh-gate-acts">
-              {sshReady === false && (
-                <Button size="small" loading={installing}
-                  onClick={installParamiko}>一键安装组件</Button>
-              )}
-              <Button size="small" type="primary" icon={<PlusOutlined />}
-                onClick={() => openHostModal(null)}>新建连接</Button>
-            </div>
+      className={`page-screen ssh-screen${railOpen ? '' : ' rail-closed'}${panelOpen ? '' : ' panel-closed'}`}>
+      {/* ── 左栏：主机（Task 5 换成搜索+分组树+最近连接组件） ── */}
+      <aside className="ssh-rail ssh-scroll">
+        {sshReady === false && (
+          <div className="ssh-install">
+            <span>SSH 终端需要 paramiko 组件（含依赖约 10MB，国内镜像）</span>
+            <Button size="small" type="primary" ghost loading={installing}
+              onClick={installParamiko}>一键安装</Button>
           </div>
-
-          {/* 会话在后台保活：返回列表后从这里一键回终端 */}
-          {liveSessions.length > 0 && (
-            <button type="button" className="ssh-gate-resume" onClick={() => setStage('term')}>
-              <span className="dot" />
-              <span className="txt">
-                <b>{liveSessions.length} 个会话在线</b>
-                <em>{liveSessions.map((s) => s.label).join(' · ')}</em>
-              </span>
-              <span className="go">进入终端 →</span>
-            </button>
-          )}
-
+        )}
+        <section className="ssh-side-sec">
+          <div className="ssh-grp">
+            <span>主机</span>
+            <Button size="small" type="text" icon={<PlusOutlined />}
+              onClick={() => openHostModal(null)} title="新建连接" />
+          </div>
           {hosts.length ? (
-            <div className="ssh-gate-list">
-              {hosts.map((h) => {
-                const exist = hostSession(h);
-                const busy = connecting === h.id;
-                return (
-                  <div key={h.id}
-                    className={`ssh-gate-host${exist ? ' connected' : ''}${busy ? ' busy' : ''}`}
-                    onClick={() => connectHost(h)}
+            <div className="ssh-hosts">
+              {hosts.map((h) => (
+                <div key={h.id} className="ssh-host">
+                  <span className="ssh-avatar">{(h.name || h.host)[0]}</span>
+                  <div className="info" onClick={() => connectHost(h)}
                     title={`${h.username}@${h.host}:${h.port} · 点击连接`}>
-                    <span className="ssh-avatar">{(h.name || h.host)[0]}</span>
-                    <div className="info">
-                      <div className="nm">
-                        {h.name}
-                        {exist && <em className="ssh-pill on">已连接</em>}
-                      </div>
-                      <div className="sub">{h.username}@{h.host}:{h.port}</div>
-                    </div>
-                    <span className="acts" onClick={(e) => e.stopPropagation()}>
-                      <Tooltip title="编辑">
-                        <Button size="small" type="text" icon={<EditOutlined />}
-                          onClick={() => openHostModal({
-                            id: h.id, name: h.name, host: h.host, port: h.port,
-                            username: h.username, auth_type: h.auth_type,
-                            key_path: h.key_path,
-                          })} />
-                      </Tooltip>
-                      <Tooltip title="删除">
-                        <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                          onClick={() => deleteHost(h)} />
-                      </Tooltip>
-                    </span>
-                    <span className="go">
-                      {busy ? '连接中…' : exist ? '进入' : '连接'}
-                    </span>
+                    <div className="nm">{h.name}</div>
+                    <div className="sub">{h.username}@{h.host}</div>
                   </div>
-                );
-              })}
+                  <span className="acts">
+                    <Tooltip title="编辑">
+                      <Button size="small" type="text" icon={<EditOutlined />}
+                        onClick={() => openHostModal({
+                          id: h.id, name: h.name, host: h.host, port: h.port,
+                          username: h.username, auth_type: h.auth_type,
+                          key_path: h.key_path,
+                        })} />
+                    </Tooltip>
+                    <Tooltip title="删除">
+                      <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                        onClick={() => deleteHost(h)} />
+                    </Tooltip>
+                  </span>
+                  {connecting === h.id && <span className="ssh-connecting">连接中…</span>}
+                </div>
+              ))}
             </div>
           ) : (
-            <div className="ssh-gate-empty">
-              <CodeOutlined className="ico" />
-              <p>还没有主机</p>
-              <span>添加一台服务器，密码或私钥登录都支持</span>
-              <Button type="primary" icon={<PlusOutlined />}
-                onClick={() => openHostModal(null)}>新建连接</Button>
+            <div className="ssh-side-empty">还没有主机——点上方「新建」添加连接</div>
+          )}
+        </section>
+
+        {/* 快捷命令区本任务先保留此处，Task 7 挪右栏 */}
+        <section className="ssh-side-sec">
+          <div className="ssh-grp">
+            <span>快捷命令</span>
+            <Button size="small" type="text" icon={<PlusOutlined />}
+              onClick={() => setSnipForm({ name: '', command: '' })}
+              title="新增片段" />
+          </div>
+          <div className="ssh-snips">
+            {allSnips.map((snip) => (
+              <button key={snip.id} type="button" className="ssh-snip"
+                onClick={() => sendSnip(snip.command)}
+                title={`发送：${snip.command}`}>
+                <span className="nm">{snip.name}</span>
+                <span className="cmd">{snip.command}</span>
+                {!snip.builtin && (
+                  <span className="acts" onClick={(e) => e.stopPropagation()}>
+                    <Tooltip title="删除">
+                      <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                        onClick={() => deleteSnip(snip)} />
+                    </Tooltip>
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </section>
+      </aside>
+
+      {/* ── 中栏：Tab + 工具栏 + 终端 + 命令栏槽 ── */}
+      <main className="ssh-main">
+        <div className="ssh-tab-list">
+          {sessions.map((s) => (
+            <span key={s.id} className={`ssh-tab${activeId === s.id ? ' on' : ''}${s.closed ? ' closed' : ''}`}
+              onClick={() => setActiveId(s.id)}>
+              <span className={`ssh-tab-dot${s.closed ? '' : ' live'}`} />
+              <span className="t">{s.closed ? `${s.label}（已断开）` : s.label}</span>
+              <CloseOutlined className="x" onClick={(e) => {
+                e.stopPropagation();
+                closeSession(s.id);
+              }} />
+            </span>
+          ))}
+          {connecting && (
+            <span className="ssh-tab connecting">
+              <span className="ssh-tab-dot pulse" /><span className="t">连接中…</span>
+            </span>
+          )}
+          <button type="button" className="ssh-tab-add" title="新建连接"
+            onClick={() => openHostModal(null)}><PlusOutlined /></button>
+        </div>
+        <div className="ssh-toolbar">
+          <Button size="small" type="text" icon={<PlusOutlined />}
+            onClick={() => openHostModal(null)}>新建会话</Button>
+          <Button size="small" type="text" icon={<CloseOutlined />}
+            disabled={!activeId} onClick={() => closeSession(activeId)}>断开</Button>
+          <Button size="small" type="text" disabled>重连</Button>
+          <Button size="small" type="text" className={sftpOpen ? 'on' : ''}
+            icon={<FolderOpenOutlined />} onClick={toggleSftp}>SFTP</Button>
+          <Button size="small" type="text" disabled>端口转发</Button>
+          <Button size="small" type="text" onClick={() => go?.('#/settings')}>设置</Button>
+          <div className="spacer" />
+          <Button size="small" type="text" className={aiOpen ? 'on' : ''}
+            icon={<RobotOutlined />} onClick={() => (aiOpen ? closeAi() : openAi())}>AI</Button>
+          <Tooltip title={railOpen ? '收起左栏' : '展开左栏'}>
+            <Button size="small" type="text"
+              icon={railOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+              onClick={toggleRail} />
+          </Tooltip>
+          <Tooltip title={panelOpen ? '收起右栏' : '展开右栏'}>
+            <Button size="small" type="text"
+              icon={panelOpen ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={togglePanel} />
+          </Tooltip>
+        </div>
+        <div className="ssh-term-area">
+          {sessions.map((s) => (
+            <TermView key={s.id} sid={s.id} active={activeId === s.id}
+              onReady={onTermReady} onDispose={onTermDispose}
+              sendRef={sendRef} resizeRef={resizeRef} />
+          ))}
+          {!sessions.length && (
+            <div className="ssh-welcome">
+              <CodeOutlined className="icon" />
+              <p>从左侧选择主机建立连接</p>
+              <span>
+                支持密码 / 私钥登录 · Tab 补全与控制键原样透传 ·
+                会话保活 · 断线提示 · SFTP 文件互传
+              </span>
             </div>
           )}
-
-          <p className="ssh-gate-foot">
-            支持密码 / 私钥登录 · 会话保活 · 断线提示 · SFTP 文件互传
-          </p>
-        </div>
-      )}
-
-      {/* ── 第二段 · 终端面板：常驻 DOM（xterm 不随切换重建），列表态由 CSS 藏起 ── */}
-      <div className="ssh-window">
-        <div className="ssh-titlebar">
-          <span className="mac-dots" aria-hidden="true"><i /><i /><i /></span>
-          <span className="ssh-win-title">
-            {live ? activeSess.label : connecting ? '连接中…' : 'SSH 终端'}
-          </span>
-          <div className="ssh-tab-list">
-            {sessions.map((s) => (
-              <span key={s.id} className={`ssh-tab${activeId === s.id ? ' on' : ''}${s.closed ? ' closed' : ''}`}
-                onClick={() => setActiveId(s.id)}>
-                <span className={`ssh-tab-dot${s.closed ? '' : ' live'}`} />
-                <span className="t">{s.closed ? `${s.label}（已断开）` : s.label}</span>
-                <CloseOutlined className="x" onClick={(e) => {
-                  e.stopPropagation();
-                  closeSession(s.id);
-                }} />
-              </span>
-            ))}
-            {connecting && (
-              <span className="ssh-tab connecting">
-                <span className="ssh-tab-dot pulse" /><span className="t">连接中…</span>
-              </span>
-            )}
-          </div>
-          <div className="ssh-tb-acts">
-            <Tooltip title="返回连接列表（会话保持在线）">
-              <Button size="small" type="text" className="ssh-back"
-                icon={<ArrowLeftOutlined />} onClick={() => setStage('list')}>列表</Button>
-            </Tooltip>
-            {sshReady === false && (
-              <Button size="small" loading={installing}
-                onClick={installParamiko}>安装 SSH 组件</Button>
-            )}
-            <Tooltip title="新建连接">
-              <Button size="small" type="text" icon={<PlusOutlined />}
-                onClick={() => openHostModal(null)}>新建</Button>
-            </Tooltip>
-            <Button size="small" type="text" className={sftpOpen ? 'on' : ''}
-              icon={<FolderOpenOutlined />} onClick={toggleSftp}>SFTP</Button>
-            <Button size="small" type="text" className={aiOpen ? 'on' : ''}
-              icon={<RobotOutlined />} onClick={() => (aiOpen ? closeAi() : openAi())}>AI</Button>
-            <Tooltip title={railOpen ? '收起侧栏' : '展开侧栏'}>
-              <Button size="small" type="text"
-                icon={railOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-                onClick={toggleRail} />
-            </Tooltip>
-          </div>
-        </div>
-
-        <div className="ssh-cols">
-          {/* 左：Finder 式浅灰侧栏（主机 + 快捷命令，整体内滚） */}
-          <aside className="ssh-side ssh-scroll">
-            {sshReady === false && (
-              <div className="ssh-install">
-                <span>SSH 终端需要 paramiko 组件（含依赖约 10MB，国内镜像）</span>
-                <Button size="small" type="primary" ghost loading={installing}
-                  onClick={installParamiko}>一键安装</Button>
-              </div>
-            )}
-            <section className="ssh-side-sec">
+          {/* SFTP 叠加面板：中栏下半区覆盖 */}
+          {sftpOpen && (
+            <div className="ssh-sftp-overlay">
               <div className="ssh-grp">
-                <span>主机</span>
-                <Button size="small" type="text" icon={<PlusOutlined />}
-                  onClick={() => openHostModal(null)} title="新建连接" />
+                <span>SFTP 文件</span>
+                <Space size={0}>
+                  <Tooltip title="刷新">
+                    <Button size="small" type="text" icon={<ReloadOutlined />}
+                      onClick={() => sftpLoad(sftpList?.path || '')} />
+                  </Tooltip>
+                  <Tooltip title="上传本地文件到当前目录">
+                    <Button size="small" type="text" icon={<PlusOutlined />}
+                      disabled={!sessions.length} onClick={sftpUpload} />
+                  </Tooltip>
+                  <Button size="small" type="text" icon={<VerticalLeftOutlined />}
+                    onClick={() => { setSftpOpen(false); setTimeout(fitActive, 80); }} title="收起" />
+                </Space>
               </div>
-              {hosts.length ? (
-                <div className="ssh-hosts">
-                  {hosts.map((h) => (
-                    <div key={h.id} className="ssh-host">
-                      <span className="ssh-avatar">{(h.name || h.host)[0]}</span>
-                      <div className="info" onClick={() => connectHost(h)}
-                        title={`${h.username}@${h.host}:${h.port} · 点击连接`}>
-                        <div className="nm">{h.name}</div>
-                        <div className="sub">{h.username}@{h.host}</div>
-                      </div>
-                      <span className="acts">
-                        <Tooltip title="编辑">
-                          <Button size="small" type="text" icon={<EditOutlined />}
-                            onClick={() => openHostModal({
-                              id: h.id, name: h.name, host: h.host, port: h.port,
-                              username: h.username, auth_type: h.auth_type,
-                              key_path: h.key_path,
-                            })} />
-                        </Tooltip>
-                        <Tooltip title="删除">
-                          <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                            onClick={() => deleteHost(h)} />
-                        </Tooltip>
-                      </span>
-                      {connecting === h.id && <span className="ssh-connecting">连接中…</span>}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="ssh-side-empty">还没有主机——点上方「新建」添加连接</div>
-              )}
-            </section>
-
-            <section className="ssh-side-sec">
-              <div className="ssh-grp">
-                <span>快捷命令</span>
-                <Button size="small" type="text" icon={<PlusOutlined />}
-                  onClick={() => setSnipForm({ name: '', command: '' })}
-                  title="新增片段" />
-              </div>
-              <div className="ssh-snips">
-                {allSnips.map((snip) => (
-                  <button key={snip.id} type="button" className="ssh-snip"
-                    onClick={() => sendSnip(snip.command)}
-                    title={`发送：${snip.command}`}>
-                    <span className="nm">{snip.name}</span>
-                    <span className="cmd">{snip.command}</span>
-                    {!snip.builtin && (
-                      <span className="acts" onClick={(e) => e.stopPropagation()}>
-                        <Tooltip title="删除">
-                          <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                            onClick={() => deleteSnip(snip)} />
-                        </Tooltip>
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            </section>
-          </aside>
-
-          {/* 中：深色终端区（无窗框装饰，内容即主角） */}
-          <main className="ssh-term-col">
-            <div className="ssh-term-area">
-              {sessions.map((s) => (
-                <TermView key={s.id} sid={s.id} active={activeId === s.id}
-                  onReady={onTermReady} onDispose={onTermDispose}
-                  sendRef={sendRef} resizeRef={resizeRef} />
-              ))}
-              {!sessions.length && (
-                <div className="ssh-welcome">
-                  <CodeOutlined className="icon" />
-                  <p>从侧栏选择主机建立连接</p>
-                  <span>
-                    支持密码 / 私钥登录 · Tab 补全与控制键原样透传 ·
-                    会话保活 · 断线提示 · SFTP 文件互传
-                  </span>
-                </div>
-              )}
-            </div>
-            <div className="ssh-status">
-              <span className={`ssh-status-dot${live ? ' on' : ''}`} />
-              <span className="ssh-status-label">{activeId ? activeSess?.label || '' : '未连接'}</span>
-              <div className="spacer" />
-              {info && (
-                <Popover placement="topRight" trigger="click" content={infoPop}>
-                  <button type="button" className="ssh-status-chip">
-                    <CloudServerOutlined />
-                    <span>{info.hostname}</span>
-                    <em>{info.disk}</em>
-                  </button>
-                </Popover>
-              )}
-              <span className="ssh-status-ai"
-                onClick={() => (aiOpen ? closeAi() : openAi())}>
-                <RobotOutlined /> AI 助手
-              </span>
-            </div>
-          </main>
-
-        {/* 右：SFTP 文件面板（窗口右栏内嵌） */}
-        {sftpOpen && (
-          <aside className="ssh-sftp">
-            <div className="ssh-grp">
-              <span>SFTP 文件</span>
-              <Space size={0}>
-                <Tooltip title="刷新">
-                  <Button size="small" type="text" icon={<ReloadOutlined />}
-                    onClick={() => sftpLoad(sftpList?.path || '')} />
-                </Tooltip>
-                <Tooltip title="上传本地文件到当前目录">
-                  <Button size="small" type="text" icon={<PlusOutlined />}
-                    disabled={!sessions.length} onClick={sftpUpload} />
-                </Tooltip>
-                <Button size="small" type="text" icon={<VerticalLeftOutlined />}
-                  onClick={() => { setSftpOpen(false); setTimeout(fitActive, 80); }} title="收起" />
-              </Space>
-            </div>
-            <div className="ssh-sftp-crumbs">
-              {(() => {
-                const raw = (sftpList?.path || '/').replace(/\/+$/, '') || '/';
-                const parts = raw.split('/').filter(Boolean);
-                const crumbs = [{ name: '根目录', path: '/' }];
-                let acc = '';
-                for (const part of parts) {
-                  acc += '/' + part;
-                  crumbs.push({ name: part, path: acc });
-                }
-                return crumbs.map((c, i) => (
-                  <span key={c.path} className="crumb">
-                    {i > 0 && <span className="sep">/</span>}
-                    <button type="button"
-                      className={i === crumbs.length - 1 ? ' on' : ''}
-                      onClick={() => sftpLoad(c.path)}>{c.name}</button>
-                  </span>
-                ));
-              })()}
-            </div>
-            <div className="ssh-sftp-list ssh-scroll">
-              {sftpBusy ? (
-                <div className="ssh-sftp-empty">读取中…</div>
-              ) : sftpList?.entries?.length ? (
-                sftpList.entries.map((e) => (
-                  <div key={e.name} className={`ssh-sftp-row${e.is_dir ? ' is-dir' : ''}`}
-                    onClick={() => {
-                      if (e.is_dir) {
-                        sftpLoad(`${(sftpList.path || '').replace(/\/+$/, '')}/${e.name}`);
-                      }
-                    }}>
-                    <span className={`ssh-sftp-ico${e.is_dir ? ' dir' : ''}`}>
-                      {e.is_dir ? <FolderFilled /> : <FileOutlined />}
+              <div className="ssh-sftp-crumbs">
+                {(() => {
+                  const raw = (sftpList?.path || '/').replace(/\/+$/, '') || '/';
+                  const parts = raw.split('/').filter(Boolean);
+                  const crumbs = [{ name: '根目录', path: '/' }];
+                  let acc = '';
+                  for (const part of parts) {
+                    acc += '/' + part;
+                    crumbs.push({ name: part, path: acc });
+                  }
+                  return crumbs.map((c, i) => (
+                    <span key={c.path} className="crumb">
+                      {i > 0 && <span className="sep">/</span>}
+                      <button type="button"
+                        className={i === crumbs.length - 1 ? ' on' : ''}
+                        onClick={() => sftpLoad(c.path)}>{c.name}</button>
                     </span>
-                    <span className="nm" title={e.name}>{e.name}</span>
-                    <span className="sz">{e.is_dir ? '—' : fmtSize(e.size)}</span>
-                    {!e.is_dir && (
-                      <Tooltip title="下载到电脑（数据目录/ssh-files）">
-                        <Button size="small" type="text" className="row-dl"
-                          icon={<DownloadOutlined />}
-                          onClick={(ev) => { ev.stopPropagation(); sftpDownload(e); }} />
-                      </Tooltip>
-                    )}
+                  ));
+                })()}
+              </div>
+              <div className="ssh-sftp-list ssh-scroll">
+                {sftpBusy ? (
+                  <div className="ssh-sftp-empty">读取中…</div>
+                ) : sftpList?.entries?.length ? (
+                  sftpList.entries.map((e) => (
+                    <div key={e.name} className={`ssh-sftp-row${e.is_dir ? ' is-dir' : ''}`}
+                      onClick={() => {
+                        if (e.is_dir) {
+                          sftpLoad(`${(sftpList.path || '').replace(/\/+$/, '')}/${e.name}`);
+                        }
+                      }}>
+                      <span className={`ssh-sftp-ico${e.is_dir ? ' dir' : ''}`}>
+                        {e.is_dir ? <FolderFilled /> : <FileOutlined />}
+                      </span>
+                      <span className="nm" title={e.name}>{e.name}</span>
+                      <span className="sz">{e.is_dir ? '—' : fmtSize(e.size)}</span>
+                      {!e.is_dir && (
+                        <Tooltip title="下载到电脑（数据目录/ssh-files）">
+                          <Button size="small" type="text" className="row-dl"
+                            icon={<DownloadOutlined />}
+                            onClick={(ev) => { ev.stopPropagation(); sftpDownload(e); }} />
+                        </Tooltip>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <div className="ssh-sftp-empty">
+                    <FolderFilled className="ico" />
+                    <span>{sessions.length ? '目录为空' : '连接后可浏览远端文件'}</span>
                   </div>
-                ))
-              ) : (
-                <div className="ssh-sftp-empty">
-                  <FolderFilled className="ico" />
-                  <span>{sessions.length ? '目录为空' : '连接后可浏览远端文件'}</span>
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          </aside>
-        )}
+          )}
         </div>
-      </div>
+        <div className="ssh-status">
+          <span className={`ssh-status-dot${live ? ' on' : ''}`} />
+          <span className="ssh-status-label">{activeId ? activeSess?.label || '' : '未连接'}</span>
+          <div className="spacer" />
+          {info && (
+            <Popover placement="topRight" trigger="click" content={infoPop}>
+              <button type="button" className="ssh-status-chip">
+                <CloudServerOutlined />
+                <span>{info.hostname}</span>
+                <em>{info.disk}</em>
+              </button>
+            </Popover>
+          )}
+          <span className="ssh-status-ai"
+            onClick={() => (aiOpen ? closeAi() : openAi())}>
+            <RobotOutlined /> AI 助手
+          </span>
+        </div>
+        <div className="ssh-cmdbar-slot" />
+      </main>
+
+      {/* ── 右栏：信息卡/快捷命令/连接统计（Task 7 填充） ── */}
+      <aside className="ssh-panel ssh-scroll">
+        <div className="ssh-panel-placeholder">主机信息 · 快捷命令 · 连接统计</div>
+      </aside>
 
       {/* 快捷命令表单 */}
       <Modal title={snipForm?.id ? '编辑片段' : '新增片段'}
