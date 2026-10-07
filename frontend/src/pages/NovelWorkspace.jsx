@@ -722,6 +722,20 @@ export default function NovelWorkspace({ uid, go }) {
       setCurrentId(d.chapter.id);
     } catch (e) { message.error(e.message); }
   };
+  /* 新建章节弹窗：标题 + 所属卷 + 章纲 */
+  const [chModal, setChModal] = useState(null);
+  const submitChapter = async () => {
+    const t = (chModal?.title || '').trim() || `第${chapters.length + 1}章`;
+    try {
+      const d = await api('POST', `/api/novels/${uid}/chapters`,
+        { title: t, volume_idx: chModal?.volume_idx ?? chapter?.volume_idx ?? 1,
+          outline: chModal?.outline || '' });
+      setChapters((old) => [...old, d.chapter]);
+      await edApiRef.current?.flush();
+      setCurrentId(d.chapter.id);
+      setChModal(null);
+    } catch (e) { message.error(e.message); }
+  };
   const removeChapter = (ch) => {
     Modal.confirm({
       title: `删除《${ch.title || `第${chNo(ch)}章`}》？`,
@@ -886,10 +900,6 @@ export default function NovelWorkspace({ uid, go }) {
         <div className="nw-ops">
           <Button size="small" icon={<FormOutlined />} disabled={aiRunning || noKey || !chapter}
                   onClick={() => runAi('gen_chapter')}>写整章</Button>
-          <Button size="small" icon={<FileDoneOutlined />} disabled={aiRunning || !chapter}
-                  onClick={() => runAi('archive')}>存档</Button>
-          <Button size="small" icon={<SafetyOutlined />} disabled={aiRunning || !chapter}
-                  onClick={() => runAi('review')}>审查</Button>
           <Button size="small" icon={<ExportOutlined />} disabled={!chapters.length}
                   onClick={() => { setBatchRange({ from: 1, to: chapters.length, auto_review: true }); setBatchOpen(true); }}>
             批量生成
@@ -897,6 +907,37 @@ export default function NovelWorkspace({ uid, go }) {
           <Button size="small" icon={<DownloadOutlined />} onClick={exportBook}>导出</Button>
         </div>
       </div>
+
+      {/* 新建章节弹窗 */}
+      <Modal open={!!chModal} title="新建章节" okText="创建" cancelText="取消"
+             onCancel={() => setChModal(null)} onOk={submitChapter}>
+        <div className="nw-chmodal">
+          <div className="nw-chmodal-row">
+            <span className="nw-chmodal-label">章节标题</span>
+            <input className="nw-chmodal-input" value={chModal?.title || ''}
+                   maxLength={200} placeholder="如：第1章 回城"
+                   onChange={(e) => setChModal((o) => ({ ...o, title: e.target.value }))} />
+          </div>
+          <div className="nw-chmodal-row">
+            <span className="nw-chmodal-label">所属卷</span>
+            <select className="nw-chmodal-input"
+                    value={chModal?.volume_idx ?? chapter?.volume_idx ?? 1}
+                    onChange={(e) => setChModal((o) => ({ ...o, volume_idx: Number(e.target.value) }))}>
+              {(novel.volumes || []).length === 0 && <option value={1}>第一卷（默认）</option>}
+              {(novel.volumes || []).map((v) => (
+                <option key={v.idx} value={v.idx}>{v.title || `第${v.idx}卷`}</option>
+              ))}
+            </select>
+          </div>
+          <div className="nw-chmodal-row">
+            <span className="nw-chmodal-label">章纲（可选）</span>
+            <textarea className="nw-chmodal-input nw-chmodal-area" rows={3}
+                      value={chModal?.outline || ''} maxLength={500}
+                      placeholder="这一章要发生什么……"
+                      onChange={(e) => setChModal((o) => ({ ...o, outline: e.target.value }))} />
+          </div>
+        </div>
+      </Modal>
 
       {batch && !batch.done && (
         <div className="nw-batchbar">
@@ -913,7 +954,11 @@ export default function NovelWorkspace({ uid, go }) {
             <input placeholder="搜索章节…" value={chQuery}
                    onChange={(e) => setChQuery(e.target.value)} />
           </div>
-          <button className="nw-add-ch" onClick={addChapter}><PlusOutlined /> 新建章节</button>
+          <button className="nw-add-ch"
+                  onClick={() => setChModal({
+                    title: `第${chapters.length + 1}章`,
+                    volume_idx: chapter?.volume_idx ?? 1, outline: '' })}>
+            <PlusOutlined /> 新建章节</button>
           {(novel.volumes || []).length > 0 && (
             <div className="nwc-groups">
               {(novel.volumes || []).map((v) => {

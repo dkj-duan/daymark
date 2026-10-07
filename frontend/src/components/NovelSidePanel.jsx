@@ -5,7 +5,7 @@
 import React, {
   forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState,
 } from 'react';
-import { App as AntApp, Button, Empty, Input, Tag, Tooltip } from 'antd';
+import { App as AntApp, Button, Empty, Input, Modal, Tag, Tooltip } from 'antd';
 import {
   ApartmentOutlined, BookOutlined, CheckOutlined, CloseOutlined,
   DeleteOutlined, FieldTimeOutlined, GlobalOutlined, HourglassOutlined,
@@ -49,6 +49,62 @@ function LazyInput({ area, value, onSave, ...props }) {
   );
 }
 
+/* 总纲弹窗内容：完整阅读 + 编辑 + AI 起草 + 应用草稿 */
+function SynModalBody({ novel, uid, onNovelReload, aiRunning, onRunAi,
+                        aiDraft, onClearDraft, onDraftText, onOpenGenesis, onClose }) {
+  const { message } = AntApp.useApp();
+  const [editing, setEditing] = useState(false);
+  const [syn, setSyn] = useState(novel.synopsis || '');
+  useEffect(() => { setSyn(novel.synopsis || ''); setEditing(false); }, [novel.synopsis]);
+  const save = (v) => {
+    setSyn(v);
+    api('PUT', `/api/novels/${uid}`, { synopsis: v })
+      .then((d) => { onNovelReload(d.novel); onClose?.(); })
+      .catch((e) => message.error(`总纲保存失败：${e.message}`));
+  };
+  return (
+    <div className="nvo-syn-modal">
+      {editing ? (
+        <>
+          <LazyInput area rows={16} value={syn} maxLength={20000}
+                     placeholder="三幕式总纲……" onSave={save} />
+          <div className="nvo-card-foot">
+            <Button size="small" type="primary" icon={<CheckOutlined />}
+                    onClick={() => save(syn)}>保存并关闭</Button>
+            <Button size="small" type="text" onClick={() => setEditing(false)}>取消</Button>
+            <span className="nvo-flex" />
+            <span className="nvc-hint">失焦即自动保存</span>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="nvo-syn-text full">{novel.synopsis || '（还没有总纲）'}</div>
+          <div className="nvo-card-foot">
+            <Button size="small" icon={<RobotOutlined />} disabled={aiRunning}
+                    onClick={() => onRunAi('synopsis_draft')}>AI 起草</Button>
+            <button className="nvo-link" onClick={() => onOpenGenesis?.()}>生成全书框架</button>
+            <span className="nvo-flex" />
+            <Button size="small" type="primary" onClick={() => setEditing(true)}>编辑</Button>
+          </div>
+          {aiDraft && aiDraft.target === 'synopsis' && (
+            <div className="nvo-card nvo-draft" style={{ marginTop: 10 }}>
+              <div className="nvo-card-name">AI 草稿（未应用）</div>
+              <Input.TextArea rows={6} value={aiDraft.text}
+                              onChange={(e) => onDraftText?.(e.target.value)} />
+              <div className="nvo-card-foot">
+                <span className="nvo-flex" />
+                <Button size="small" onClick={onClearDraft}>丢弃</Button>
+                <Button size="small" type="primary" icon={<CheckOutlined />}
+                        onClick={() => save(aiDraft.text)}>应用</Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 /* 强度条（伏笔 1-10，参考马良的横条） */
 function StrengthBar({ value }) {
   const v = Math.max(0, Math.min(10, Number(value) || 0));
@@ -64,9 +120,8 @@ function StrengthBar({ value }) {
 }
 
 /* 设定卡：图标 + 名称 + 摘要 + 标签签；点卡片展开编辑（LazyInput 失焦提交） */
-function BibleCard({ card, onUpdate, onDelete }) {
+function BibleCard({ card, onOpen }) {
   const ex = card.extras || {};
-  const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState({
     name: card.name || '',
     content: card.content || '',
@@ -129,120 +184,39 @@ function BibleCard({ card, onUpdate, onDelete }) {
     : ex.role === '反派' ? 'nvb-tag villain' : 'nvb-tag';
 
   return (
-    <div className={`nvb-card cat-${card.category}`}>
+    <div className={`nvb-card cat-${card.category} nvb-card-click`}
+         onClick={() => onOpen(card)} role="button" tabIndex={0}
+         onKeyDown={(e) => { if (e.key === 'Enter') onOpen(card); }}>
       <div className="nvb-ico">{CAT_ICON[card.category]}</div>
       <div className="nvb-main">
-        {!open ? (
-          <>
-            <div className="nvb-name-row">
-              <span className="nvb-name">{card.name || '未命名'}</span>
-            </div>
-            <div className="nvb-desc">{(card.content || '').slice(0, 90) || '（空）'}</div>
-            <div className="nvb-tags">
-              {card.category === 'character' && ex.role && (
-                <span className={roleColor}>{ex.role}</span>)}
-              {card.category === 'character' && ex.gender && (
-                <span className="nvb-tag">{ex.gender}</span>)}
-              {card.category === 'foreshadow' && (
-                <span className={`nvb-tag stage-${ex.status || 'planted'}`}>{stage.text}</span>)}
-              {card.category === 'foreshadow' && <span className="nvb-tag">埋设</span>}
-              {card.category === 'world' && ex.rules && <span className="nvb-tag rule">硬规则</span>}
-            </div>
-            {card.category === 'character' && (ex.goals || {}).surface && (
-              <div className="nvb-two">
-                <span>表面={ex.goals.surface}</span>
-                <span>深层={ex.goals.deep || '—'}</span>
-              </div>
-            )}
-            {card.category === 'foreshadow' && (
-              <div className="nvb-two col">
-                {ex.fb && <span>【{ex.fb}】{ex.suggest_pos ? `建议位置：${ex.suggest_pos}` : ''}</span>}
-                <StrengthBar value={ex.strength ?? 5} />
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="nvb-edit">
-            <LazyInput size="small" value={card.name} maxLength={100} placeholder="名称"
-                       onSave={(v) => commit({ name: v })} />
-            {card.category === 'character' && (
-              <>
-                <div className="nvb-grid">
-                  <SelectLikeRole value={ex.role} onPick={(v) => commit({ role: v || '' })} />
-                  <LazyInput size="small" value={ex.gender || ''} placeholder="性别/年龄"
-                             onSave={p('gender')} />
-                </div>
-                <LazyInput size="small" value={(ex.aliases || []).join('、')}
-                           placeholder="别名/昵称（逗号分隔）" onSave={p('aliases')} />
-              </>
-            )}
-            <LazyInput area size="small" rows={4} value={card.content} maxLength={8000}
-                       placeholder="基础设定（外貌/性格/背景，不随剧情变化）"
-                       onSave={p('content')} />
-            {card.category === 'character' && (
-              <>
-                <div className="nvb-grid">
-                  <LazyInput size="small" value={draft.surface}
-                             placeholder="表面追求" onSave={p('surface')} />
-                  <LazyInput size="small" value={draft.deep}
-                             placeholder="深层渴望" onSave={p('deep')} />
-                </div>
-                <LazyInput size="small" value={draft.soul}
-                           placeholder="灵魂需求（哲学层）" onSave={p('soul')} />
-                <LazyInput area size="small" rows={2} value={draft.secrets}
-                           placeholder="秘密（读者不知道的）" onSave={p('secrets')} />
-                <LazyInput area size="small" rows={2} value={draft.weaknesses}
-                           placeholder="弱点（可被拿捏的）" onSave={p('weaknesses')} />
-                <LazyInput size="small" value={draft.speech}
-                           placeholder="台词风格（如：冷峻短句）" onSave={p('speech')} />
-                <LazyInput area size="small" rows={3} value={draft.state}
-                           placeholder="当前状态（随剧情更新：在哪/伤势/知道什么/关系）"
-                           onSave={p('state')} />
-              </>
-            )}
-            {card.category === 'foreshadow' && (
-              <>
-                <LazyInput size="small" value={draft.suggest_pos}
-                           placeholder="建议位置（如：黄金三章内 / 第二幕）"
-                           onSave={p('suggest_pos')} />
-                <div className="nvb-grid">
-                  <span className="nvb-grid-label">强度 {draft.strength}/10</span>
-                  <input type="range" min="1" max="10" value={draft.strength}
-                         className="nvb-range"
-                         onChange={(e) => setDraft((o) => ({ ...o, strength: e.target.value }))}
-                         onMouseUp={() => commit({ strength: draft.strength })}
-                         onTouchEnd={() => commit({ strength: draft.strength })} />
-                </div>
-                <div className="nvc-hint">
-                  阶段由「存档」推进：埋设 → 强化 → 回收
-                  {ex.planted_ch ? ` · 埋于第${ex.planted_ch}章` : ''}
-                  {ex.reinforced_ch ? ` · 强化于第${ex.reinforced_ch}章` : ''}
-                  {ex.paid_ch ? ` · 回收于第${ex.paid_ch}章` : ''}
-                </div>
-              </>
-            )}
-            {card.category === 'world' && (
-              <LazyInput area size="small" rows={2} value={draft.rules}
-                         placeholder="硬规则（AI 生成时最高优先注入）" onSave={p('rules')} />
-            )}
-            <div className="nvb-card-ops">
-              <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                      onClick={onDelete}>删除</Button>
-              <Button size="small" type="primary" ghost icon={<CloseOutlined />}
-                      onClick={() => setOpen(false)}>收起</Button>
-            </div>
+        <div className="nvb-name-row">
+          <span className="nvb-name">{card.name || '未命名'}</span>
+        </div>
+        <div className="nvb-desc">{(card.content || '').slice(0, 90) || '（空）'}</div>
+        <div className="nvb-tags">
+          {card.category === 'character' && ex.role && (
+            <span className={roleColor}>{ex.role}</span>)}
+          {card.category === 'character' && ex.gender && (
+            <span className="nvb-tag">{ex.gender}</span>)}
+          {card.category === 'foreshadow' && (
+            <span className={`nvb-tag stage-${ex.status || 'planted'}`}>{stage.text}</span>)}
+          {card.category === 'world' && ex.rules && <span className="nvb-tag rule">硬规则</span>}
+        </div>
+        {card.category === 'character' && (ex.goals || {}).surface && (
+          <div className="nvb-two">
+            <span>表面={ex.goals.surface}</span>
+            <span>深层={ex.goals.deep || '—'}</span>
+          </div>
+        )}
+        {card.category === 'foreshadow' && (
+          <div className="nvb-two col">
+            {ex.fb && <span>【{ex.fb}】{ex.suggest_pos ? `建议位置：${ex.suggest_pos}` : ''}</span>}
+            <StrengthBar value={ex.strength ?? 5} />
           </div>
         )}
       </div>
-      {!open && (
-        <div className="nvb-ops">
-          <button title="编辑" onClick={() => setOpen(true)}><RobotOutlined /></button>
-          <button title="删除" className="danger" onClick={onDelete}><DeleteOutlined /></button>
-        </div>
-      )}
     </div>
   );
-
 }
 
 /* 角色定位选择：签式（替代下拉） */
@@ -257,23 +231,129 @@ function SelectLikeRole({ value, onPick }) {
   );
 }
 
+/* 设定卡编辑表单：Modal 内使用；失焦即存（LazyInput），删除走 onDelete */
+function BibleEditForm({ card, onSave, onDelete }) {
+  const ex = card.extras || {};
+  const [draft, setDraft] = useState({
+    name: card.name || '',
+    content: card.content || '',
+    role: ex.role || '',
+    gender: ex.gender || '',
+    surface: (ex.goals || {}).surface || '',
+    deep: (ex.goals || {}).deep || '',
+    soul: (ex.goals || {}).soul || '',
+    secrets: ex.secrets || '',
+    weaknesses: ex.weaknesses || '',
+    speech: ex.speech || '',
+    state: ex.state || '',
+    aliases: (ex.aliases || []).join('、'),
+    rules: ex.rules || '',
+    strength: ex.strength ?? 5,
+    suggest_pos: ex.suggest_pos || '',
+  });
+  const commit = (patch) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    const payload = {};
+    if (patch.name !== undefined && next.name !== card.name) payload.name = next.name;
+    if (patch.content !== undefined && next.content !== card.content) payload.content = next.content;
+    const newExtras = { ...ex };
+    let extrasDirty = false;
+    const consider = (key, cur, val) => {
+      if (val !== undefined && val !== cur) { newExtras[key] = val; extrasDirty = true; }
+    };
+    consider('state', ex.state || '', patch.state !== undefined ? next.state : undefined);
+    consider('rules', ex.rules || '', patch.rules !== undefined ? next.rules : undefined);
+    consider('secrets', ex.secrets || '', patch.secrets !== undefined ? next.secrets : undefined);
+    consider('weaknesses', ex.weaknesses || '', patch.weaknesses !== undefined ? next.weaknesses : undefined);
+    consider('speech', ex.speech || '', patch.speech !== undefined ? next.speech : undefined);
+    consider('role', ex.role || '', patch.role !== undefined ? next.role : undefined);
+    consider('gender', ex.gender || '', patch.gender !== undefined ? next.gender : undefined);
+    consider('suggest_pos', ex.suggest_pos || '', patch.suggest_pos !== undefined ? next.suggest_pos : undefined);
+    if (patch.aliases !== undefined) {
+      const arr = next.aliases.split(/[、,]/).map((s) => s.trim()).filter(Boolean);
+      if (JSON.stringify(arr) !== JSON.stringify(ex.aliases || [])) { newExtras.aliases = arr; extrasDirty = true; }
+    }
+    if (patch.strength !== undefined) {
+      const n = Number(next.strength) || 5;
+      if (n !== (ex.strength ?? 5)) { newExtras.strength = n; extrasDirty = true; }
+    }
+    if (patch.surface !== undefined || patch.deep !== undefined || patch.soul !== undefined) {
+      const goals = { ...(ex.goals || {}) };
+      let gd = false;
+      if (patch.surface !== undefined && next.surface !== (goals.surface || '')) { goals.surface = next.surface; gd = true; }
+      if (patch.deep !== undefined && next.deep !== (goals.deep || '')) { goals.deep = next.deep; gd = true; }
+      if (patch.soul !== undefined && next.soul !== (goals.soul || '')) { goals.soul = next.soul; gd = true; }
+      if (gd) { newExtras.goals = goals; extrasDirty = true; }
+    }
+    if (extrasDirty) payload.extras = newExtras;
+    if (Object.keys(payload).length) onSave(payload);
+  };
+  const p = (k) => (v) => commit({ [k]: v });
+  return (
+    <div className="nvb-edit nvb-edit-modal">
+      <LazyInput size="small" value={draft.name} maxLength={100} placeholder="名称"
+                 onSave={(v) => commit({ name: v })} />
+      {card.category === 'character' && (
+        <>
+          <div className="nvb-grid">
+            <SelectLikeRole value={ex.role} onPick={(v) => commit({ role: v || '' })} />
+            <LazyInput size="small" value={draft.gender || ''} placeholder="性别/年龄"
+                       onSave={p('gender')} />
+          </div>
+          <LazyInput size="small" value={draft.aliases}
+                     placeholder="别名/昵称（逗号分隔）" onSave={p('aliases')} />
+        </>
+      )}
+      <LazyInput area size="small" rows={6} value={draft.content} maxLength={8000}
+                 placeholder="基础设定（外貌/性格/背景，不随剧情变化）"
+                 onSave={p('content')} />
+      {card.category === 'character' && (
+        <>
+          <div className="nvb-grid">
+            <LazyInput size="small" value={draft.surface} placeholder="表面追求" onSave={p('surface')} />
+            <LazyInput size="small" value={draft.deep} placeholder="深层渴望" onSave={p('deep')} />
+          </div>
+          <LazyInput size="small" value={draft.soul} placeholder="灵魂需求（哲学层）" onSave={p('soul')} />
+          <LazyInput area size="small" rows={3} value={draft.secrets} placeholder="秘密（读者不知道的）" onSave={p('secrets')} />
+          <LazyInput area size="small" rows={3} value={draft.weaknesses} placeholder="弱点（可被拿捏的）" onSave={p('weaknesses')} />
+          <LazyInput size="small" value={draft.speech} placeholder="台词风格（如：冷峻短句）" onSave={p('speech')} />
+          <LazyInput area size="small" rows={3} value={draft.state} placeholder="当前状态（随剧情更新）" onSave={p('state')} />
+        </>
+      )}
+      {card.category === 'foreshadow' && (
+        <>
+          <LazyInput size="small" value={draft.suggest_pos} placeholder="建议位置" onSave={p('suggest_pos')} />
+          <div className="nvb-grid">
+            <span className="nvb-grid-label">强度 {draft.strength}/10</span>
+            <input type="range" min="1" max="10" value={draft.strength} className="nvb-range"
+                   onChange={(e) => setDraft((o) => ({ ...o, strength: e.target.value }))}
+                   onMouseUp={() => commit({ strength: draft.strength })}
+                   onTouchEnd={() => commit({ strength: draft.strength })} />
+          </div>
+          <div className="nvc-hint">
+            阶段由「存档」推进：埋设 → 强化 → 回收
+          </div>
+        </>
+      )}
+      {card.category === 'world' && (
+        <LazyInput area size="small" rows={4} value={draft.rules}
+                   placeholder="硬规则（AI 生成时最高优先注入）" onSave={p('rules')} />
+      )}
+      <div className="nvb-card-ops">
+        <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                onClick={onDelete}>删除</Button>
+      </div>
+    </div>
+  );
+}
+
 /* 大纲 tab：全局大纲 + 卷纲卡片（含各卷统计与章纲预览，点章纲切章） */
 function OutlinePanel({ novel, chapters, uid, chapter, onNovelReload, onSwitchChapter,
                         aiDraft, aiRunning, onRunAi, onClearDraft, onDraftText,
-                        planJob, onPlanVolume, onOpenGenesis }) {
+                        planJob, onPlanVolume, onOpenGenesis,
+                        onOpenSyn, onOpenVol }) {
   const { message } = AntApp.useApp();
-  const [synOpen, setSynOpen] = useState(false);
-  const [synEdit, setSynEdit] = useState(false);
-  const [editVol, setEditVol] = useState(null);
-  const [syn, setSyn] = useState(novel.synopsis || '');
-  useEffect(() => { setSyn(novel.synopsis || ''); }, [novel.synopsis]);
-
-  const saveSyn = (v) => {
-    setSyn(v);
-    api('PUT', `/api/novels/${uid}`, { synopsis: v })
-      .then((d) => onNovelReload(d.novel))
-      .catch((e) => message.error(`总纲保存失败：${e.message}`));
-  };
   const saveVolumes = (idx, patch) => {
     const volumes = (novel.volumes || []).slice();
     const hit = volumes.find((v) => v.idx === idx);
@@ -293,36 +373,22 @@ function OutlinePanel({ novel, chapters, uid, chapter, onNovelReload, onSwitchCh
     <div className="nvo">
       <div className="nvo-card nvo-syn">
         <div className="nvo-card-name"><BookOutlined /> 全局大纲</div>
-        {synEdit ? (
-          <>
-            <LazyInput area rows={9} value={syn} maxLength={20000}
-                       placeholder="三幕式总纲…" onSave={saveSyn} />
-            <div className="nvo-card-foot">
-              <Button size="small" icon={<CheckOutlined />}
-                      onClick={() => { saveSyn(syn); setSynEdit(false); }}>保存</Button>
-              <Button size="small" type="text" onClick={() => setSynEdit(false)}>取消</Button>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className={`nvo-syn-text${synOpen ? '' : ' clamp'}`}>
+        <>
+            <div className="nvo-syn-text clamp">
               {novel.synopsis || '（还没有总纲——点右上 AI 起草，或点编辑手写）'}
             </div>
             <div className="nvo-card-foot">
               {(novel.synopsis || '').length > 120 && (
-                <button className="nvo-link" onClick={() => setSynOpen((v) => !v)}>
-                  {synOpen ? '收起' : '展开内容'}
-                </button>
+                <button className="nvo-link" onClick={() => onOpenSyn?.()}>查看全部</button>
               )}
               <span className="nvo-flex" />
               <Button size="small" icon={<RobotOutlined />} disabled={aiRunning}
                       onClick={() => onRunAi('synopsis_draft')}>AI 起草</Button>
               <button className="nvo-link" title="一段简述 → 总纲 / 人物与世界观 / 伏笔 / 分卷大纲与细纲 / 章节"
                       onClick={() => onOpenGenesis?.()}>生成全书框架</button>
-              <button className="nvo-link" onClick={() => setSynEdit(true)}>编辑</button>
+              <button className="nvo-link" onClick={() => onOpenSyn?.()}>编辑</button>
             </div>
-          </>
-        )}
+        </>
       </div>
 
       {(novel.volumes || []).length === 0 && (
@@ -362,20 +428,8 @@ function OutlinePanel({ novel, chapters, uid, chapter, onNovelReload, onSwitchCh
                   生成本卷章节
                 </button>
               )}
-              <button className="nvo-link"
-                      onClick={() => setEditVol(editVol === v.idx ? null : v.idx)}>
-                {editVol === v.idx ? '收起编辑' : '编辑卷纲'}
-              </button>
+              <button className="nvo-link" onClick={() => onOpenVol?.(v.idx)}>编辑卷纲</button>
             </div>
-            {editVol === v.idx && (
-              <div className="nvo-vol-edit">
-                <LazyInput size="small" value={volOf(v.idx).title}
-                           onSave={(t) => saveVolumes(v.idx, { title: t })} />
-                <LazyInput area size="small" rows={4} value={volOf(v.idx).summary}
-                           placeholder="本卷摘要（可 AI 汇总）"
-                           onSave={(sm) => saveVolumes(v.idx, { summary: sm })} />
-              </div>
-            )}
             {vchs.length > 0 && (
               <div className="nvo-vol-chs">
                 {vchs.map((ch) => (
@@ -408,32 +462,8 @@ function OutlinePanel({ novel, chapters, uid, chapter, onNovelReload, onSwitchCh
         );
       })}
 
-      {aiDraft && (
-        <div className="nvo-card nvo-draft">
-          <div className="nvo-card-name">AI 草稿（未应用）</div>
-          <Input.TextArea rows={6} value={aiDraft.text}
-                          onChange={(e) => onDraftText?.(e.target.value)} />
-          <div className="nvo-card-foot">
-            <span className="nvo-flex" />
-            <Button size="small" onClick={onClearDraft}>丢弃</Button>
-            <Button size="small" type="primary" icon={<CheckOutlined />}
-                    onClick={applySynopsis}>应用</Button>
-          </div>
-        </div>
-      )}
     </div>
   );
-
-  function applySynopsis() {
-    if (aiDraft?.target === 'synopsis') {
-      api('PUT', `/api/novels/${uid}`, { synopsis: aiDraft.text })
-        .then((d) => { onNovelReload(d.novel); onClearDraft(); })
-        .catch((e) => message.error(`总纲写入失败：${e.message}`));
-    } else if (aiDraft?.target === 'volume') {
-      saveVolumes(aiDraft.volIdx ?? 1, { summary: aiDraft.text })
-        .then((ok) => { if (ok) onClearDraft(); });
-    }
-  }
 }
 
 /* 细纲（章节卡）表单：分区布局 + 防抖自动保存（无需手动保存按钮）；
@@ -615,6 +645,10 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
   const [cat, setCat] = useState('character');
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState(null);
+  const [bibleModal, setBibleModal] = useState(null);   // {card, isNew}
+  const [synModal, setSynModal] = useState(false);
+  const [volModal, setVolModal] = useState(null);       // {idx}
+  const [cardModal, setCardModal] = useState(false);
 
   const foreshadows = bible.filter((c) => c.category === 'foreshadow');
   const openForeshadows = foreshadows.filter((c) => (c.extras || {}).status !== 'paid');
@@ -636,12 +670,15 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
       || (c.name || '').includes(query.trim())
       || (c.content || '').includes(query.trim()));
 
-  const addCard = async () => {
+  const addCard = () => setBibleModal({ isNew: true });
+  const saveNewCard = async (payload) => {
     try {
       const d = await api('POST', `/api/novels/${uid}/bible`,
-        { category: cat, name: '新设定' });
+        { category: payload._category || cat, name: payload.name || '新设定',
+          content: payload.content || '', extras: payload.extras || {} });
       onBibleReload([...bible, d.card]);
-    } catch (e) { /* ignore */ }
+      setBibleModal(null);
+    } catch (e) { message.error(e.message); }
   };
   const patchCard = (id, patch) => {
     api('PUT', `/api/novels/bible/${id}`, patch)
@@ -727,8 +764,7 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
                          ? '还没有人物卡——AI 写作只认名册内的人物，先建主要角色' : '暂无卡片'} />
               : visible.map((c) => (
                   <BibleCard key={c.id} card={c}
-                             onUpdate={(patch) => patchCard(c.id, patch)}
-                             onDelete={() => delCard(c.id)} />
+                             onOpen={(card) => setBibleModal({ card, isNew: false })} />
                 ))}
           </div>
         )}
@@ -739,13 +775,29 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
                         onRunAi={onRunAi} onClearDraft={onClearDraft}
                         onDraftText={onDraftText}
                         planJob={planJob} onPlanVolume={onPlanVolume}
-                        onOpenGenesis={onOpenGenesis} />
+                        onOpenGenesis={onOpenGenesis}
+                        onOpenSyn={() => setSynModal(true)}
+                        onOpenVol={(idx) => setVolModal({ idx })} />
         )}
         {tab === 'card' && (chapter ? (
-          <CardForm key={`${chapter.id}:${chapter.updated_at || 0}`} chapter={chapter} characters={characters}
-                    openForeshadows={openForeshadows} reinforcible={reinforcible}
-                    lastTimeline={chapters.filter((c) => c.timeline).slice(-1)[0]?.timeline}
-                    onRunAi={onRunAi} aiRunning={aiRunning} />
+          <div className="nvb">
+            <div className="nvb-card nvb-card-click" onClick={() => setCardModal(true)}
+                 role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setCardModal(true); }}>
+              <div className="nvb-main">
+                <div className="nvb-name-row"><span className="nvb-name">细纲 · {chapter.title || '本章'}</span></div>
+                <div className="nvb-desc">
+                  {(chapter.card?.scene || chapter.outline || '点击打开细纲卡片，查看并编辑完整字段').slice(0, 120)}
+                </div>
+                <div className="nvb-tags">
+                  {(chapter.card?.characters || []).slice(0, 6).map((n) => (
+                    <span key={n} className="nvb-tag">{n}</span>
+                  ))}
+                  {chapter.card && <span className="nvb-tag">悬念 {chapter.card.suspense ?? 5}/10</span>}
+                </div>
+              </div>
+            </div>
+            <div className="nvc-hint" style={{ marginTop: 8 }}>点上方卡片打开完整细纲弹窗。</div>
+          </div>
         ) : (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先选择一章" />
         ))}
@@ -814,6 +866,69 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
           </div>
         )}
       </div>
+      {/* 设定卡弹窗（查看/编辑/新增） */}
+      <Modal open={!!bibleModal} footer={null} width={640}
+             title={bibleModal?.isNew ? '新增设定' : (bibleModal?.card?.name || '设定卡')}
+             onCancel={() => setBibleModal(null)}>
+        {bibleModal && (bibleModal.isNew ? (
+          <div className="nvb-edit nvb-edit-modal">
+            <LazyInput size="small" value="" placeholder="名称（保存后可继续补全）"
+                       onSave={(v) => saveNewCard({ name: v, content: '' })} />
+            <LazyInput area size="small" rows={6} placeholder="基础设定……"
+                       onSave={(v) => saveNewCard({ name: '', content: v })} />
+            <div className="nvc-hint">先保存名称或内容即可创建；随后在卡上继续补全人物/伏笔等字段。</div>
+          </div>
+        ) : (
+          <BibleEditForm
+            key={bibleModal.card.id}
+            card={bibleModal.card}
+            onSave={(patch) => patchCard(bibleModal.card.id, patch)}
+            onDelete={() => { delCard(bibleModal.card.id); setBibleModal(null); }} />
+        ))}
+      </Modal>
+
+      {/* 总纲弹窗（完整阅读 + 编辑） */}
+      <Modal open={synModal} footer={null} width={720}
+             title="全局大纲" onCancel={() => setSynModal(false)}>
+        <SynModalBody novel={novel} uid={uid} onNovelReload={onNovelReload}
+                      aiRunning={aiRunning} onRunAi={onRunAi} aiDraft={aiDraft}
+                      onClearDraft={onClearDraft} onDraftText={onDraftText}
+                      onOpenGenesis={onOpenGenesis}
+                      onClose={() => setSynModal(false)} />
+      </Modal>
+
+      {/* 卷纲弹窗 */}
+      <Modal open={!!volModal} footer={null} width={640}
+             title={volModal ? `编辑卷纲` : '卷纲'}
+             onCancel={() => setVolModal(null)}>
+        {volModal && (
+          <div className="nvo-vol-edit nvo-vol-edit-modal">
+            <LazyInput size="small" value={(novel.volumes || []).find((v) => v.idx === volModal.idx)?.title || `第${volModal.idx}卷`}
+                       onSave={(t) => api('PUT', `/api/novels/${uid}`, {
+                         volumes: (novel.volumes || []).map((v) => v.idx === volModal.idx ? { ...v, title: t } : v),
+                       }).then((d) => onNovelReload(d.novel))} />
+            <LazyInput area size="small" rows={10} value={(novel.volumes || []).find((v) => v.idx === volModal.idx)?.summary || ''}
+                       placeholder="本卷摘要（可 AI 汇总）"
+                       onSave={(sm) => api('PUT', `/api/novels/${uid}`, {
+                         volumes: (novel.volumes || []).map((v) => v.idx === volModal.idx ? { ...v, summary: sm } : v),
+                       }).then((d) => onNovelReload(d.novel))} />
+          </div>
+        )}
+      </Modal>
+
+      {/* 细纲弹窗（当前章） */}
+      <Modal open={cardModal} footer={null} width={720}
+             title={chapter ? `细纲 · ${chapter.title || '本章'}` : '细纲'}
+             onCancel={() => setCardModal(false)}>
+        {cardModal && chapter && (
+          <CardForm key={`${chapter.id}:${chapter.updated_at || 0}`}
+                    chapter={chapter} characters={characters}
+                    openForeshadows={openForeshadows} reinforcible={reinforcible}
+                    lastTimeline={chapters.filter((c) => c.timeline).slice(-1)[0]?.timeline}
+                    onRunAi={onRunAi} aiRunning={aiRunning} />
+        )}
+      </Modal>
+
     </aside>
   );
 });
