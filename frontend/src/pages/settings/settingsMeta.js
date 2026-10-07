@@ -34,7 +34,7 @@ const SECTION_GROUPS = [
     { key: 'daily', label: '日报', icon: ico(EditOutlined), desc: '每天汇总入库（结构固定）' },
     { key: 'devlog', label: '开发日志', icon: ico(BookOutlined), desc: '草稿骨架与 AI 成文模板' },
     { key: 'weekly', label: '周报', icon: ico(FileTextOutlined), desc: '周总结模板与定时生成' },
-    { key: 'llm', label: 'AI 润色', icon: ico(RobotOutlined), desc: '模型厂商、接口与密钥' },
+    { key: 'llm', label: 'AI 设置', icon: ico(RobotOutlined), desc: '模型厂商、接口与密钥（周报/日志/SSH/笔记共用）' },
     { key: 'clipboard', label: '剪贴板', icon: ico(SnippetsOutlined), desc: '监听与历史保留' },
     { key: 'memory', label: '屏幕记忆', icon: ico(HistoryOutlined), desc: '画面截存与时间追踪' },
     { key: 'snips', label: '截图库', icon: ico(CameraOutlined), desc: '截图自动入库与全文检索' },

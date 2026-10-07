@@ -16,6 +16,7 @@ from .api_common import (
     SESSION_TTL_MS,
 )
 from .api_auth import AuthApiMixin
+from .api_ai import AiApiMixin
 from .api_app import AppApiMixin
 from .api_audio import AudioApiMixin
 from .api_clipboard import ClipboardApiMixin
@@ -77,6 +78,7 @@ class Api(
     PdfsApiMixin,
     QrApiMixin,
     LanApiMixin,
+    AiApiMixin,
     SshApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
@@ -305,6 +307,9 @@ class Api(
             ("POST", re.compile(r"^/api/audio/save$"), self.audio_save),
             ("GET", re.compile(r"^/api/audio/progress$"), self.audio_progress),
             ("POST", re.compile(r"^/api/audio/probe$"), self.audio_probe),
+            ("GET", re.compile(r"^/api/ai/status$"), self.ai_status),
+            ("POST", re.compile(r"^/api/ai/chat$"), self.ai_chat),
+            ("GET", re.compile(r"^/api/ai/chat/result$"), self.ai_chat_result),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载

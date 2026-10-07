@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -276,6 +277,226 @@ class IntegrationTest(unittest.TestCase):
             scheduler.stop()
             storage.close()
             fx.stop()
+
+
+class AiApiTest(unittest.TestCase):
+    """统一 AI 场景端点：场景注册表 + 流式 job 契约（防前后端形状漂移）。"""
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.notifier = Notifier(self.storage)
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+        self.api = Api(self.storage, self.scheduler, self.notifier, self_port=8686)
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def call(self, method, path, body=None, query=None):
+        return self.api.handle(method, path, query or {}, body or {})
+
+    def _with_key(self):
+        self.storage.set_setting("report", {"llm": {
+            "api_key": "sk-test", "base_url": "https://example.com/v1",
+            "model": "test-model"}})
+
+    def _mk_note(self, body="今天天气很好，我去公园散步了一个小时。"):
+        _, data = self.call("POST", "/api/notes", {"title": "测试", "body": body})
+        return data["note"]["uid"]
+
+    def test_ai_status_tracks_key(self):
+        _, data = self.call("GET", "/api/ai/status")
+        self.assertFalse(data["has_key"])
+        self._with_key()
+        _, data = self.call("GET", "/api/ai/status")
+        self.assertTrue(data["has_key"])
+
+    def test_ai_chat_validates_scene_and_action(self):
+        self._with_key()
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/ai/chat", {"scene": "nope", "action": "summarize"})
+        uid = self._mk_note()
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/ai/chat",
+                      {"scene": "notes", "action": "nope", "uid": uid})
+
+    def test_ai_chat_requires_key(self):
+        uid = self._mk_note()
+        with self.assertRaises(ApiError) as cm:
+            self.call("POST", "/api/ai/chat",
+                      {"scene": "notes", "action": "summarize", "uid": uid})
+        self.assertIn("API Key", str(cm.exception))
+
+    def test_ai_chat_empty_note_blocked_unless_allowed(self):
+        self._with_key()
+        uid = self._mk_note(body="")
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/ai/chat",
+                      {"scene": "notes", "action": "summarize", "uid": uid})
+        # custom 动作允许空笔记（从零起草）
+        with mock.patch("vigil.reports.llm_call_stream", return_value=("草稿", "", None)):
+            status, data = self.call("POST", "/api/ai/chat",
+                                     {"scene": "notes", "action": "custom",
+                                      "uid": uid, "prompt": "写一篇日记"})
+        self.assertEqual(status, 200)
+        self.assertIn("job_id", data)
+
+    def test_ai_chat_custom_requires_prompt(self):
+        self._with_key()
+        uid = self._mk_note()
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/ai/chat",
+                      {"scene": "notes", "action": "custom", "uid": uid})
+
+    def test_ai_chat_stream_contract(self):
+        """POST 建 job + 假流式产出 → result 轮询拿全文；上下文由服务端注入。"""
+        self._with_key()
+        uid = self._mk_note()
+        seen = {}
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None):
+            seen["messages"] = messages
+            seen["cfg"] = cfg
+            seen["temperature"] = temperature
+            on_delta("这是续写的", "")
+            on_delta("这是续写的内容", "")   # on_delta 契约：收累计全文
+            return ("这是续写的内容", "", None)
+
+        with mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
+            status, data = self.call("POST", "/api/ai/chat",
+                                     {"scene": "notes", "action": "continue",
+                                      "uid": uid})
+        self.assertEqual(status, 200)
+        job_id = data["job_id"]
+        self.assertEqual(data["scope"], f"notes:{uid}")
+
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            _, r = self.call("GET", "/api/ai/chat/result", query={"job_id": [job_id]})
+            if r["done"]:
+                break
+            time.sleep(0.02)
+        self.assertTrue(r["done"])
+        self.assertEqual(r["text"], "这是续写的内容")
+        self.assertIsNone(r["error"])
+        # 服务端注入：system 人设 + 用户消息带笔记正文；配置透传
+        self.assertIn("写作助手", seen["messages"][0]["content"])
+        self.assertIn("公园散步", seen["messages"][1]["content"])
+        self.assertEqual(seen["cfg"]["api_key"], "sk-test")
+        self.assertTrue(seen["cfg"]["enabled"])
+
+    def test_ai_chat_selection_beats_full_context(self):
+        """带选区的动作优先用选区，不注入全文。"""
+        self._with_key()
+        uid = self._mk_note()
+        seen = {}
+
+        def fake_stream(messages, cfg, **kw):
+            seen["user"] = messages[1]["content"]
+            return ("OK", "", None)
+
+        with mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
+            self.call("POST", "/api/ai/chat",
+                      {"scene": "notes", "action": "summarize", "uid": uid,
+                       "selection": "选中这一句"})
+        self.assertIn("选中的文本", seen["user"])
+        self.assertIn("选中这一句", seen["user"])
+        self.assertNotIn("公园散步", seen["user"])
+
+    def test_ai_chat_restyle_takes_style_word(self):
+        """restyle 用 prompt 传风格词，拼进指令；未传时回落默认风格。"""
+        self._with_key()
+        uid = self._mk_note()
+        seen = {}
+
+        def fake_stream(messages, cfg, **kw):
+            seen["user"] = messages[1]["content"]
+            return ("OK", "", None)
+
+        with mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
+            self.call("POST", "/api/ai/chat",
+                      {"scene": "notes", "action": "restyle", "uid": uid,
+                       "selection": "一段文字", "prompt": "更正式、书面化"})
+        self.assertIn("更正式、书面化", seen["user"])
+        self.assertIn("一段文字", seen["user"])
+        with mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
+            self.call("POST", "/api/ai/chat",
+                      {"scene": "notes", "action": "restyle", "uid": uid,
+                       "selection": "一段文字"})
+        self.assertIn("更正式", seen["user"])
+
+    def test_ai_scene_registers_rewrite_actions(self):
+        """改写组动作（polish/shorten/expand/restyle）必须注册且选区优先。"""
+        from vigil.api_ai import AI_SCENES
+        actions = AI_SCENES["notes"]["actions"]
+        for key in ("polish", "shorten", "expand", "restyle"):
+            self.assertTrue(actions[key]["uses_selection"], key)
+
+    def test_ai_settings_contract(self):
+        """AI 场景设置：默认形状 / 保存钳制 / 未提交场景不动。"""
+        _, d = self.call("GET", "/api/settings")
+        self.assertEqual(d["ai"]["ssh"]["temperature"], -1)
+        self.assertEqual(d["ai"]["notes"]["max_tokens"], 4000)
+        self.assertEqual(d["ai"]["notes"]["system_extra"], "")
+        self.call("POST", "/api/settings", {"ai": {"ssh": {
+            "system_extra": "  生产全是 Ubuntu  ",
+            "temperature": 9, "max_tokens": 1}}})
+        _, d = self.call("GET", "/api/settings")
+        self.assertEqual(d["ai"]["ssh"]["system_extra"], "生产全是 Ubuntu")
+        self.assertEqual(d["ai"]["ssh"]["temperature"], 1.5)   # 钳到上限
+        self.assertEqual(d["ai"]["ssh"]["max_tokens"], 256)    # 钳到下限
+        self.assertEqual(d["ai"]["notes"]["temperature"], -1)  # 未提交的场景保持默认
+        # 温度 <0 归一为 -1（跟随内置）
+        self.call("POST", "/api/settings", {"ai": {"notes": {"temperature": -5}}})
+        _, d = self.call("GET", "/api/settings")
+        self.assertEqual(d["ai"]["notes"]["temperature"], -1)
+
+    def test_ai_chat_applies_scene_settings(self):
+        """笔记场景设置要真实生效：人设追加 / 温度覆盖 / 输出上限。"""
+        self._with_key()
+        self.storage.set_setting("ai", {"notes": {
+            "system_extra": "要点优先用列表", "temperature": 0.9,
+            "max_tokens": 1500}})
+        uid = self._mk_note()
+        seen = {}
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None):
+            seen.update(system=messages[0]["content"],
+                        temperature=temperature, max_tokens=max_tokens)
+            return ("OK", "", None)
+
+        with mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
+            self.call("POST", "/api/ai/chat",
+                      {"scene": "notes", "action": "summarize", "uid": uid})
+        self.assertIn("要点优先用列表", seen["system"])
+        self.assertEqual(seen["temperature"], 0.9)
+        self.assertEqual(seen["max_tokens"], 1500)
+
+    def test_ssh_ai_applies_scene_settings(self):
+        """SSH 场景设置要真实生效；温度 <0 时回落内置 0.4。"""
+        self._with_key()
+        self.storage.set_setting("ai", {"ssh": {
+            "system_extra": "生产全是 Ubuntu", "temperature": -1,
+            "max_tokens": 2048}})
+        seen = {}
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None):
+            seen.update(system=messages[0]["content"],
+                        temperature=temperature, max_tokens=max_tokens)
+            return ("OK", "", None)
+
+        with mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
+            self.call("POST", "/api/ssh/ai", {"prompt": "磁盘满了怎么排查"})
+        self.assertIn("生产全是 Ubuntu", seen["system"])
+        self.assertEqual(seen["temperature"], 0.4)   # -1 → 内置默认
+        self.assertEqual(seen["max_tokens"], 2048)
+
+    def test_ai_chat_result_404_for_unknown_job(self):
+        with self.assertRaises(ApiError):
+            self.call("GET", "/api/ai/chat/result", query={"job_id": ["nope"]})
 
 
 if __name__ == "__main__":

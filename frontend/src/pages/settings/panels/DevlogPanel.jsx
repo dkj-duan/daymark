@@ -69,7 +69,7 @@ export default function DevlogPanel({ devlog, setDevlog }) {
         />
       </div>
 
-      <GroupHead title="AI 成文" desc="勾选 AI 时把草稿改写成文；模型与密钥在「AI 润色」" />
+      <GroupHead title="AI 成文" desc="勾选 AI 时把草稿改写成文；模型与密钥在「AI 设置」" />
       <div className="set-grid set-grid-stack">
         <TemplateBlock
           title="成文指令"

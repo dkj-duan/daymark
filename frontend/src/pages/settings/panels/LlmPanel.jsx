@@ -6,23 +6,24 @@ import {
 } from '../fields.jsx';
 import { PERSONA_PRESETS, EXAMPLE_PRESETS } from '../reportPresets.js';
 
-/** AI 润色：连接 / 画像 / few-shot / 参数。周报润色与开发日志成文共用模型。 */
+/** AI 设置：共用连接 / 报告文风 / SSH·笔记场景设置。周报、日志、SSH 助手与笔记 AI 共用模型连接。 */
 export default function LlmPanel({
-  llm, setLlm, llmKey, setLlmKey, setLlmKeyDirty,
+  llm, setLlm, ai, setAi, llmKey, setLlmKey, setLlmKeyDirty,
   providers, testing, testLlm, applyPreset,
 }) {
+  const setAiScene = (scene, patch) => setAi({ [scene]: { ...(ai?.[scene] ?? {}), ...patch } });
   return (
     <div className="set-panel card">
       <PanelHead
         icon={<RobotOutlined />}
         color="ico-purple"
-        title="AI 润色"
-        desc="共用模型：周报润色 · 周报精修 · 开发日志成文；日报不走 AI"
+        title="AI 设置"
+        desc="共用模型：周报润色 · 精修 · 开发日志 · SSH 助手 · 笔记 AI；日报不走 AI"
       />
 
       <GroupHead title="连接" desc="OpenAI 兼容协议；失败自动回落模板" />
       <SettingRows>
-        <SettingRow label="启用">
+        <SettingRow label="启用" hint="只管周报润色；SSH / 笔记 AI 认「API Key 是否已填」">
           <Space size={12} wrap>
             <Switch checked={!!llm.enabled} onChange={(v) => setLlm({ enabled: v })} />
             <Button size="small" onClick={testLlm} loading={testing} disabled={!llm.enabled}>
@@ -129,7 +130,7 @@ export default function LlmPanel({
         />
       </div>
 
-      <GroupHead title="调用参数" desc="报告建议温度 0.2～0.4；分段润色更稳" />
+      <GroupHead title="调用参数" desc="周报/日志的参数；SSH 与笔记在下方场景区单独设置" />
       <SettingRows>
         <SettingRow label="温度">
           <InputNumber min={0} max={1.5} step={0.1} value={llm.temperature ?? 0.3} onChange={(v) => setLlm({ temperature: v ?? 0.3 })} />
@@ -142,6 +143,56 @@ export default function LlmPanel({
         </SettingRow>
         <SettingRow label="分段润色" hint="周报按 ## 分块，单段失败保留原文">
           <FieldSwitch checked={!!llm.segmented} onChange={(v) => setLlm({ segmented: v })} />
+        </SettingRow>
+      </SettingRows>
+
+      <GroupHead title="SSH AI 助手" desc="SSH 终端里的运维问答；共用上方模型连接" />
+      <SettingRows>
+        <SettingRow label="人设追加" hint="追加在内置运维专家人设之后；留空只用内置">
+          <Input.TextArea
+            style={{ maxWidth: 560 }}
+            rows={2}
+            className="tpl-textarea"
+            maxLength={4000}
+            value={ai?.ssh?.system_extra ?? ''}
+            onChange={(e) => setAiScene('ssh', { system_extra: e.target.value })}
+            placeholder="例：生产环境全是 Ubuntu 22.04；不得建议直接改 /etc/hosts"
+          />
+        </SettingRow>
+        <SettingRow label="温度" hint="-1 = 跟随内置值（0.4）；0 更稳定，越高越发散">
+          <InputNumber min={-1} max={1.5} step={0.1}
+                       value={ai?.ssh?.temperature ?? -1}
+                       onChange={(v) => setAiScene('ssh', { temperature: v ?? -1 })} />
+        </SettingRow>
+        <SettingRow label="输出上限 (Max Tokens)">
+          <InputNumber min={256} max={16000} step={256}
+                       value={ai?.ssh?.max_tokens ?? 4000}
+                       onChange={(v) => setAiScene('ssh', { max_tokens: v ?? 4000 })} />
+        </SettingRow>
+      </SettingRows>
+
+      <GroupHead title="笔记 AI 助手" desc="笔记编辑器里的写作助手：续写 / 总结 / 改写等" />
+      <SettingRows>
+        <SettingRow label="人设追加" hint="追加在内置写作助手人设之后；留空只用内置">
+          <Input.TextArea
+            style={{ maxWidth: 560 }}
+            rows={2}
+            className="tpl-textarea"
+            maxLength={4000}
+            value={ai?.notes?.system_extra ?? ''}
+            onChange={(e) => setAiScene('notes', { system_extra: e.target.value })}
+            placeholder="例：语气轻松些，多用列表；技术名词保留英文"
+          />
+        </SettingRow>
+        <SettingRow label="温度" hint="-1 = 跟随各动作内置值（续写 0.6、翻译 0.2 等）">
+          <InputNumber min={-1} max={1.5} step={0.1}
+                       value={ai?.notes?.temperature ?? -1}
+                       onChange={(v) => setAiScene('notes', { temperature: v ?? -1 })} />
+        </SettingRow>
+        <SettingRow label="输出上限 (Max Tokens)">
+          <InputNumber min={256} max={16000} step={256}
+                       value={ai?.notes?.max_tokens ?? 4000}
+                       onChange={(v) => setAiScene('notes', { max_tokens: v ?? 4000 })} />
         </SettingRow>
       </SettingRows>
     </div>

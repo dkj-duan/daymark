@@ -18,6 +18,7 @@ import { Hi } from '../search.jsx';
 import { useFocusScroll } from '../TabSearch.jsx';
 import { debounce } from '../hooks.js';
 import { BackToTop } from '../ui.jsx';
+import NoteAiBar from '../components/NoteAiBar.jsx';
 
 const AUTOSAVE_MS = 1500;
 const VIEWS = [
@@ -169,6 +170,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const [syncBusy, setSyncBusy] = useState(null);    // 'push' | 'pull'：手动同步进行中
   const [edReady, setEdReady] = useState(false);     // vditor 初始化完成（决定加载遮罩）
   const [editMode, setEditMode] = useState(false);   // 默认预览，点「编辑」才进编辑器
+  const [aiOpen, setAiOpen] = useState(false);       // AI 写作助手浮层（仅编辑态）
+  const [aiAnchor, setAiAnchor] = useState('');      // 空行召唤的插入锚点（光标前文本片段）
   const pendingEditRef = useRef(false);              // 新建后进入编辑
   const editorRef = useRef(null);                    // vditor 实例
   const editorElRef = useRef(null);
@@ -183,6 +186,9 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const curUidRef = useRef(null);
   const fileInputRef = useRef(null);
   const imgInputRef = useRef(null);
+  const aiToggleRef = useRef(null);                  // vditor 工具栏按钮 → 开关 AI 浮层（initEditor 闭包要最新值）
+  const aiOpenRef = useRef(false);
+  const noteAiRef = useRef(null);                    // NoteAiBar 暴露的右键菜单入口
 
   const flushTimer = () => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
@@ -500,15 +506,21 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     }
   };
 
-  /* Esc 返回列表（编辑页内） */
+  /* Esc：AI 浮层开着先关浮层，否则返回列表（编辑页内） */
+  useEffect(() => { aiOpenRef.current = aiOpen; }, [aiOpen]);
   useEffect(() => {
     if (!openUid) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape' && !video && !leaving) closeEditor();
+      if (e.key !== 'Escape') return;
+      if (aiOpenRef.current) { setAiOpen(false); return; }
+      if (!video && !leaving) closeEditor();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [openUid, video, leaving, closeEditor]);
+
+  /* 切笔记 / 离开编辑态时收起 AI 浮层（选区与 uid 都变了，旧面板状态不可信） */
+  useEffect(() => { setAiOpen(false); }, [openUid, editMode]);
 
   /* 标签增删：走同一条自动保存管道（快照里带 tags，PUT 全量落盘） */
   const onTagsChange = useCallback((arr) => {
@@ -554,6 +566,12 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
             tip: '上传图片（也可粘贴 / 拖入）',
             icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v9.3l3.3-3.3a1 1 0 0 1 1.4 0L14 16l2.3-2.3a1 1 0 0 1 1.4 0L20 16V6H5zm3.5 2.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/></svg>',
             click: () => imgInputRef.current?.click(),
+          },
+          {
+            name: 'note-ai',
+            tip: 'AI 写作（续写 / 总结 / 摘要 / 解释 / 翻译）',
+            icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2.3 6.4 6.2 2.6-6.2 2.6L12 20.5l-2.3-6.4-6.2-2.6 6.2-2.6L12 2.5z"/></svg>',
+            click: () => aiToggleRef.current?.(),
           },
           'undo', 'redo', '|',
           'fullscreen',
@@ -689,6 +707,104 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     if (editorRef.current?.insertValue) editorRef.current.insertValue(text);
     else setBody((b) => `${b}${text}`);
   };
+
+  /* ---------- AI 写作助手（面板与 chip 状态都在 NoteAiBar 内部） ---------- */
+
+  /* 打开面板时快照选区文本：选区必须真在编辑器里（防列表页/别处的残留
+     选区混进 AI 上下文）。IR 模式 DOM 选区文本≈Markdown 源文本。 */
+  const captureSelection = useCallback(() => {
+    try {
+      const sel = window.getSelection();
+      const text = String(sel || '');
+      const irEl = editorRef.current?.vditor?.ir?.element;
+      if (!text.trim() || !irEl || !sel.anchorNode
+          || !irEl.contains(sel.anchorNode)) {
+        return { text: '' };
+      }
+      return { text };
+    } catch { return { text: '' }; }
+  }, []);
+
+  /* AI 整段写入（插入与撤销共用）：源码拼接出的全量正文经 setValue 重解析，
+     switchingRef 挡住 input 回调防抖动 */
+  const resetBodyText = useCallback((text) => {
+    setBody(text);
+    setDirty(true);
+    scheduleSave();
+    lastSetRef.current = { uid: curUidRef.current, body: text };
+    const inst = editorRef.current;
+    if (inst?.setValue) {
+      switchingRef.current = true;
+      inst.setValue(text);
+      requestAnimationFrame(() => { switchingRef.current = false; });
+    }
+  }, [scheduleSave]);
+
+  /* 空行召唤的插入锚点：光标前最后一段非空白文本（之后在源码里 indexOf 定位） */
+  const anchorBeforeCaret = useCallback(() => {
+    try {
+      const irEl = editorRef.current?.vditor?.ir?.element;
+      const sel = window.getSelection();
+      if (!irEl || !sel || !sel.anchorNode || !irEl.contains(sel.anchorNode)) return '';
+      const r = document.createRange();
+      r.selectNodeContents(irEl);
+      r.setEnd(sel.anchorNode, sel.anchorOffset);
+      const m = r.toString().match(/(\S{1,24})\s*$/);
+      return m ? m[1] : '';
+    } catch { return ''; }
+  }, []);
+
+  /* initEditor 的 toolbar 闭包不会随渲染刷新，经 ref 转发最新的开关；
+     工具栏入口没有空行锚点语义，打开时清掉 */
+  useEffect(() => {
+    aiToggleRef.current = () => {
+      setAiAnchor('');
+      setAiOpen((v) => !v);
+    };
+  }, []);
+
+  /* 编辑器就绪后绑定两个召唤入口：
+     ① 空行按空格 → 打开 AI 并吞掉这个空格（行内有内容/输入法选字/带修饰键都不触发）。
+        必须是严格空行：「-」「1.」这类 marker 行不能拦——拦了用户就永远打不出列表标记 */
+  useEffect(() => {
+    if (!edReady || !editMode || !openUid) return undefined;
+    const irEl = editorRef.current?.vditor?.ir?.element;
+    if (!irEl) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key !== ' ') return;
+      if (e.isComposing || e.keyCode === 229) return;          // 输入法选字
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      try {
+        const sel = window.getSelection();
+        if (!sel || !sel.anchorNode || !irEl.contains(sel.anchorNode)) return;
+        let node = sel.anchorNode;
+        if (node === irEl) node = irEl.childNodes[sel.anchorOffset] || null;
+        let block = node && node.nodeType === 3 ? node.parentElement : node;
+        while (block && block.parentElement !== irEl) block = block.parentElement;
+        if (!block || block === irEl) return;
+        const text = (block.textContent || '').replace(/\u200B/g, '');
+        if (/\S/.test(text)) return;          // 行内有任何内容 → 就是普通空格
+        e.preventDefault();
+        e.stopPropagation();
+        setAiAnchor(anchorBeforeCaret());
+        setAiOpen(true);
+      } catch { /* ignore */ }
+    };
+    const onCtx = (e) => {
+      try {
+        const cap = captureSelection();
+        if (!cap.text) return;               // 无选区 → 原生右键
+        e.preventDefault();
+        noteAiRef.current?.openContextMenu(e.clientX, e.clientY, cap.text);
+      } catch { /* ignore */ }
+    };
+    irEl.addEventListener('keydown', onKeyDown);
+    irEl.addEventListener('contextmenu', onCtx);
+    return () => {
+      irEl.removeEventListener('keydown', onKeyDown);
+      irEl.removeEventListener('contextmenu', onCtx);
+    };
+  }, [edReady, editMode, openUid, captureSelection, anchorBeforeCaret]);
 
   /* ---------- 附件 ---------- */
 
@@ -1048,6 +1164,21 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
         {imgCount > 0 && (
           <span className="sb-item" title="正文图片"><PictureOutlined /> {imgCount}</span>)}
       </div>
+
+      {editMode && current && (
+        <NoteAiBar
+          ref={noteAiRef}
+          open={aiOpen}
+          uid={current.uid}
+          anchorText={aiAnchor}
+          captureSelection={captureSelection}
+          getBody={() => bodyRef.current}
+          resetBody={resetBodyText}
+          onClose={() => setAiOpen(false)}
+          go={onProceed}
+          message={message}
+        />
+      )}
 
       <input
         ref={imgInputRef} type="file" multiple hidden

@@ -61,6 +61,12 @@ DEFAULTS: dict[str, Any] = {
         "system_extra": "",
         "examples": "",
     },
+    "ai": {
+        # 场景级 AI 设置（区别于 llm 域的共用连接）：人设追加 / 温度 / 输出上限。
+        # temperature < 0（默认 -1）= 跟随各动作内置值（notes 各动作 0.2~0.6，ssh 0.4）。
+        "ssh": {"system_extra": "", "temperature": -1, "max_tokens": 4000},
+        "notes": {"system_extra": "", "temperature": -1, "max_tokens": 4000},
+    },
     "notify": {
         "toast": True,
         "desktop_popup": True,
@@ -316,3 +322,32 @@ def snips_view(stored: dict | None) -> dict:
         "enabled": bool(raw.get("enabled", True)),
         "keep_days": _clamp_field(raw, "keep_days", 0, 3650, 180),
     }
+
+
+def _ai_temperature(raw) -> float:
+    """场景温度归一：<0 = 跟随动作内置值（存成 -1），否则钳到 0~1.5。"""
+    try:
+        t = float(raw)
+    except (TypeError, ValueError):
+        return -1.0
+    return -1.0 if t < 0 else max(0.0, min(1.5, t))
+
+
+def ai_view(stored: dict | None) -> dict:
+    """ai 域（SSH / 笔记两个场景）输出形状：类型归一 + 区间钳制。"""
+    raw = stored or {}
+
+    def scene(s_raw: dict) -> dict:
+        return {
+            "system_extra": str(s_raw.get("system_extra") or "")[:4000],
+            "temperature": _ai_temperature(s_raw.get("temperature")),
+            "max_tokens": _clamp_field(s_raw, "max_tokens", 256, 16000, 4000),
+        }
+
+    return {"ssh": scene(raw.get("ssh") or {}),
+            "notes": scene(raw.get("notes") or {})}
+
+
+def ai_scene_settings(storage, scene: str) -> dict:
+    """调用方入口（api_ssh / api_ai）：场景 AI 设置，缺字段回落 DEFAULTS。"""
+    return ai_view(storage.get_setting("ai", {})).get(scene) or {}

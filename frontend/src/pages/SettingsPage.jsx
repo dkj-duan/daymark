@@ -555,6 +555,18 @@ export default function SettingsPage({
               : llmKeyDirty ? { api_key: null } : {}),
           },
         },
+        ai: {
+          ssh: {
+            system_extra: s.ai?.ssh?.system_extra || '',
+            temperature: s.ai?.ssh?.temperature ?? -1,
+            max_tokens: s.ai?.ssh?.max_tokens ?? 4000,
+          },
+          notes: {
+            system_extra: s.ai?.notes?.system_extra || '',
+            temperature: s.ai?.notes?.temperature ?? -1,
+            max_tokens: s.ai?.notes?.max_tokens ?? 4000,
+          },
+        },
         ...(uiPass ? { ui_password: uiPass } : {}),
       });
       message.success('设置已保存');
@@ -714,6 +726,8 @@ export default function SettingsPage({
       <LlmPanel
         llm={llm}
         setLlm={setLlm}
+        ai={s.ai ?? {}}
+        setAi={(patch) => setS((old) => ({ ...old, ai: { ...(old.ai ?? {}), ...patch } }))}
         llmKey={llmKey}
         setLlmKey={setLlmKey}
         setLlmKeyDirty={setLlmKeyDirty}

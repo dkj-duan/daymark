@@ -16,6 +16,8 @@ from .api_common import (
     _clamp_int,
 )
 from .settings_contract import (
+    _ai_temperature,
+    ai_view,
     app_view,
     domain_defaults,
     audio_view,
@@ -81,6 +83,7 @@ class SettingsApiMixin:
             "audio": audio_view(self.storage.get_setting("audio", {})),
             "pdfs": pdfs_view(self.storage.get_setting("pdfs", {})),
             "qr": qr_view(self.storage.get_setting("qr", {})),
+            "ai": ai_view(self.storage.get_setting("ai", {})),
         }
 
     def save_settings(self, match, query, body):
@@ -131,6 +134,7 @@ class SettingsApiMixin:
                 self._set_password(str(body["ui_password"]))
 
         self._save_report_settings(body.get("report"))
+        self._save_ai_settings(body.get("ai"))
         self._save_clipboard_settings(body.get("clipboard"))
         self._save_todo_settings(body.get("todo"))
         self._save_devlog_settings(body.get("devlog"))
@@ -515,6 +519,25 @@ class SettingsApiMixin:
                     llm["api_key"] = str(llm_in["api_key"])
             new["llm"] = llm
         self.storage.set_setting("report", new)
+
+    def _save_ai_settings(self, a_in):
+        """SSH / 笔记两个 AI 场景的设置：人设追加 / 温度 / 输出上限。"""
+        if not isinstance(a_in, dict):
+            return
+        old = ai_view(self.storage.get_setting("ai", {}))
+        new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"])}
+        for scene in ("ssh", "notes"):
+            s_in = a_in.get(scene)
+            if not isinstance(s_in, dict):
+                continue
+            cur = new[scene]
+            if "system_extra" in s_in:
+                cur["system_extra"] = str(s_in.get("system_extra") or "").strip()[:4000]
+            if "temperature" in s_in and s_in["temperature"] is not None:
+                cur["temperature"] = _ai_temperature(s_in["temperature"])
+            if "max_tokens" in s_in and s_in["max_tokens"] is not None:
+                cur["max_tokens"] = _clamp_int(s_in["max_tokens"], 256, 16000, 4000)
+        self.storage.set_setting("ai", new)
 
     def _save_clipboard_settings(self, c_in):
         """剪贴板历史设置：开关 / 热键 / 保留天数。"""

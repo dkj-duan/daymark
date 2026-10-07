@@ -1,0 +1,231 @@
+"""统一 AI 场景端点（场景注册表 + 流式 job）。
+
+按 2026-10-07 定稿设计：AI_SCENES 声明每个场景的人设、上下文注入与作用域，
+上下文由服务端 context_fn 拉取而非前端拼 payload。
+POST /api/ai/chat 建 job，GET /api/ai/chat/result 轮询增量（模式同 /api/ssh/ai）。
+SSH 终端 AI（/api/ssh/ai*）仍是独立旧端点，后续迁移进本注册表。
+"""
+from __future__ import annotations
+
+import threading
+import uuid
+
+from .api_common import ApiError
+
+# 笔记上下文限长：与 SSH AI（终端缓冲尾 4000 字符）同量级，防 token 爆炸
+_CONTEXT_MAX = 8000
+_HEAD = 2000
+_TAIL = 4000
+_SELECTION_MAX = 6000
+_PROMPT_MAX = 2000
+
+
+def _notes_context(storage, uid):
+    """笔记场景上下文：标题 + 正文（超长取头 2000 + 尾 4000）。
+    正文为空返回空串——标题不单独构成可操作内容。"""
+    note = storage.get_note(uid) if uid else None
+    if not note or note.get("deleted"):
+        return ""
+    body = str(note.get("body") or "").strip()
+    if not body:
+        return ""
+    if len(body) > _CONTEXT_MAX:
+        body = body[:_HEAD] + "\n…（中间省略）…\n" + body[-_TAIL:]
+    title = str(note.get("title") or "").strip()
+    return f"标题：{title}\n\n正文：\n{body}" if title else body
+
+
+# 动作矩阵：uses_selection=选区优先、无选区回落全文；allow_empty=空笔记可用
+_NOTE_ACTIONS = {
+    "continue": {
+        "instruction": "请从笔记结尾处自然续写：衔接已有内容的语气、风格与 Markdown 格式，"
+                       "续写 150-400 字即可停下，不要重复原文，不要任何解释、前言或结语。",
+        "uses_selection": False,
+        "allow_empty": False,
+        "temperature": 0.6,
+    },
+    "summarize": {
+        "instruction": "请用一段简体中文总结下面的内容，控制在 150 字内，"
+                       "直接输出总结本身，不要前言。",
+        "uses_selection": True,
+        "allow_empty": False,
+        "temperature": 0.3,
+    },
+    "abstract": {
+        "instruction": "请把下面的内容提炼成要点列表：Markdown 无序列表（- ），"
+                       "每条一行、按原文顺序、保留关键数字与结论，不要额外解释。",
+        "uses_selection": True,
+        "allow_empty": False,
+        "temperature": 0.3,
+    },
+    "explain": {
+        "instruction": "请解释下面内容中的核心概念或要点，面向刚接触该主题的读者，"
+                       "用简体中文、Markdown 格式，控制在 300 字内。",
+        "uses_selection": True,
+        "allow_empty": False,
+        "temperature": 0.4,
+    },
+    "translate": {
+        "instruction": "请翻译下面的文本：原文是中文就译成英文，否则译成简体中文。"
+                       "只输出译文，保留原有的 Markdown 结构与行文分段。",
+        "uses_selection": True,
+        "allow_empty": False,
+        "temperature": 0.2,
+    },
+    "polish": {
+        "instruction": "请改进下面的文本：修正错别字与语病，让表达更通顺、专业，"
+                       "保持原意、语气与 Markdown 格式，信息量不减，只输出改进后的文本。",
+        "uses_selection": True,
+        "allow_empty": False,
+        "temperature": 0.4,
+    },
+    "shorten": {
+        "instruction": "请把下面的文本改得更简短：删掉冗余表述和口水话，"
+                       "保留全部关键信息，只输出改写后的文本。",
+        "uses_selection": True,
+        "allow_empty": False,
+        "temperature": 0.3,
+    },
+    "expand": {
+        "instruction": "请把下面的文本改写得更详细：补充合理的解释与细节，"
+                       "不要编造事实，保持原文的语言风格，只输出改写后的文本。",
+        "uses_selection": True,
+        "allow_empty": False,
+        "temperature": 0.5,
+    },
+    # restyle：文风改写，风格词由前端经 prompt 传入（如「更正式、书面化」）
+    "restyle": {
+        "instruction": "",
+        "uses_selection": True,
+        "allow_empty": False,
+        "temperature": 0.4,
+    },
+}
+
+AI_SCENES = {
+    "notes": {
+        "label": "笔记助手",
+        "system": "你是内嵌在个人笔记应用里的写作助手，帮用户续写、总结和翻译笔记。"
+                  "规则：输出只包含可直接插入笔记的 Markdown 正文本身，"
+                  "不要包裹在代码块里，不要任何解释、前言或结语；"
+                  "用简体中文（翻译指令除外）；语气与用词贴近用户已有内容。",
+        "context_fn": _notes_context,
+        "scope_fn": lambda uid: f"notes:{uid or 'all'}",
+        "actions": {**_NOTE_ACTIONS,
+                    "custom": {
+                        "instruction": "",   # 运行时取用户 prompt
+                        "uses_selection": True,
+                        "allow_empty": True,
+                        "temperature": 0.5,
+                    }},
+    },
+}
+
+
+class AiApiMixin:
+
+    # ---------- 统一 AI 场景 ----------
+
+    def _ai_jobs(self) -> dict:
+        """AI 生成任务注册表（保留最近 20 个）。"""
+        jobs = getattr(self, "_ai_job_store", None)
+        if jobs is None:
+            jobs = {}
+            self._ai_job_store = jobs
+        elif len(jobs) > 20:
+            for k in sorted(jobs, key=lambda k: k)[:len(jobs) - 20]:
+                jobs.pop(k, None)
+        return jobs
+
+    def ai_status(self, match, query, body):
+        """前端门禁：LLM 是否已配置 key（复用「AI 设置」的 OpenAI 兼容配置）。"""
+        from . import reports as reports_mod
+        cfg = reports_mod.report_settings(self.storage).get("llm") or {}
+        return 200, {"ok": True, "has_key": bool(cfg.get("api_key"))}
+
+    def ai_chat(self, match, query, body):
+        """统一 AI 场景入口：服务端注入上下文，流式产出经 /api/ai/chat/result 拉取。"""
+        from . import reports as reports_mod
+        body = body or {}
+        scene = AI_SCENES.get(str(body.get("scene") or "").strip())
+        if scene is None:
+            raise ApiError(400, "未知的 AI 场景")
+        scope = str(body.get("scope") or body.get("uid") or "").strip()
+        action = str(body.get("action") or "custom").strip()
+        act = scene["actions"].get(action)
+        if act is None:
+            raise ApiError(400, "未知的 AI 动作")
+        selection = str(body.get("selection") or "").strip()[:_SELECTION_MAX]
+        prompt = str(body.get("prompt") or "").strip()[:_PROMPT_MAX]
+        if action == "custom":
+            if not prompt:
+                raise ApiError(400, "请输入要 AI 做什么")
+            instruction = f"请按用户指令处理：{prompt}"
+        elif action == "restyle":
+            style = prompt or "更正式、书面化"
+            instruction = (f"请改写下面文本的文风，让它{style}。"
+                           "保持原意与信息量、Markdown 格式，只输出改写后的文本。")
+        else:
+            instruction = act["instruction"]
+
+        use_selection = selection and act["uses_selection"]
+        if use_selection:
+            user = f"{instruction}\n\n【用户选中的文本】\n{selection}"
+        else:
+            ctx = scene["context_fn"](self.storage, scope)
+            if not ctx and not act["allow_empty"]:
+                raise ApiError(400, "笔记还是空的，先写点内容再让 AI 接手")
+            user = f"{instruction}\n\n【笔记内容】\n{ctx}" if ctx else instruction
+
+        messages_system = scene["system"]
+        # 场景设置（设置 → AI 设置）：人设追加 / 温度 / 输出上限
+        from .settings_contract import ai_scene_settings
+        scene_cfg = ai_scene_settings(self.storage, "notes")
+        extra = str(scene_cfg.get("system_extra") or "").strip()
+        if extra:
+            messages_system += "\n" + extra
+
+        cfg = dict(reports_mod.report_settings(self.storage).get("llm") or {})
+        cfg["enabled"] = True
+        if not cfg.get("api_key"):
+            raise ApiError(400, "未配置 AI：请到「设置 → AI 设置」填写 API Key")
+
+        messages = [{"role": "system", "content": messages_system},
+                    {"role": "user", "content": user}]
+        temperature = scene_cfg.get("temperature")
+        job_id = uuid.uuid4().hex
+        job = {"text": "", "reasoning": "", "done": False, "error": None,
+               "lock": threading.Lock()}
+        self._ai_jobs()[job_id] = job
+
+        def _work():
+            def on_delta(text, reasoning):
+                with job["lock"]:
+                    job["text"] = text
+                    job["reasoning"] = reasoning
+            _, _, err = reports_mod.llm_call_stream(
+                messages, cfg,
+                temperature=(temperature if temperature is not None and temperature >= 0
+                             else act["temperature"]),
+                max_tokens=scene_cfg.get("max_tokens") or 4000,
+                on_delta=on_delta)
+            with job["lock"]:
+                if err and not job["text"]:
+                    job["error"] = err
+                job["done"] = True
+
+        threading.Thread(target=_work, name=f"ai-{job_id[:6]}",
+                         daemon=True).start()
+        return 200, {"ok": True, "job_id": job_id,
+                     "scope": scene["scope_fn"](scope)}
+
+    def ai_chat_result(self, match, query, body):
+        """拉取 AI 产出：正文/思考全文 + 完成标记（前端每 ~250ms 拉一次）。"""
+        q = (query.get("job_id") or [""])[0]
+        job = self._ai_jobs().get(q)
+        if not job:
+            raise ApiError(404, "任务不存在或已过期")
+        with job["lock"]:
+            out = {"text": job["text"], "reasoning": job["reasoning"],
+                   "done": job["done"], "error": job["error"]}
+        return 200, {"ok": True, **out}

@@ -209,7 +209,7 @@ export default function SshAiPanel({
     const prompt = (typeof quick === 'string' ? quick : aiInput).trim();
     if (!prompt || aiBusy) return;
     if (llmHasKey === false) {
-      message.warning('未配置 AI API Key，请到「设置 → 周报 AI」填写'); return;
+      message.warning('未配置 AI API Key，请到「设置 → AI 设置」填写'); return;
     }
     const history = chat.filter((m) => !m.error).slice(-12)
       .map((m) => ({ role: m.role, content: m.content }));
@@ -351,7 +351,7 @@ export default function SshAiPanel({
           <div ref={listRef} onScroll={onListScroll} className="ssh-ai-list ssh-scroll">
             {llmHasKey === false && (
               <div className="ssh-ai-setup">
-                <span>未配置 AI API Key——到「设置 → 周报 AI」填写后即可使用</span>
+                <span>未配置 AI API Key——到「设置 → AI 设置」填写后即可使用</span>
                 <Button size="small" onClick={() => go?.('#/settings')}>去设置</Button>
               </div>
             )}
@@ -415,7 +415,7 @@ export default function SshAiPanel({
               disabled={llmHasKey === false}
               inputRef={aiInputRef}
               placeholder={llmHasKey === false
-                ? '未配置 AI API Key，到「设置 → 周报 AI」填写'
+                ? '未配置 AI API Key，到「设置 → AI 设置」填写'
                 : '描述问题，如：磁盘占用过高怎么排查'}
             />
             <div className="ssh-ai-hint">Enter 发送 · Esc 关闭</div>

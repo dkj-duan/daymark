@@ -281,7 +281,7 @@ class SshApiMixin:
     # ---------- AI 运维助手 ----------
 
     def ssh_ai(self, match, query, body):
-        """AI 运维助手：服务器排查问答（复用周报 AI 的 OpenAI 兼容配置）。
+        """AI 运维助手：服务器排查问答（复用「AI 设置」的 OpenAI 兼容配置）。
         可附带终端最近输出作为上下文；对话历史由前端传入（服务端不存）。"""
         from . import reports as reports_mod
         body = body or {}
@@ -301,7 +301,7 @@ class SshApiMixin:
         cfg = dict(reports_mod.report_settings(self.storage).get("llm") or {})
         cfg["enabled"] = True
         if not cfg.get("api_key"):
-            raise ApiError(400, "未配置 AI：请到「设置 → 周报 AI」填写 API Key")
+            raise ApiError(400, "未配置 AI：请到「设置 → AI 设置」填写 API Key")
 
         system = (
             "你是资深 Linux 服务器运维专家，内嵌在 SSH 终端工具中帮助用户做日常维护和故障排查。"
@@ -309,6 +309,13 @@ class SshApiMixin:
             "建议执行的命令用 ```bash 代码块给出（每次不超过 5 条）；"
             "rm -rf、mkfs、reboot 等危险操作必须显著警告；"
             "用户提供的终端输出可能截断，判断时注意上下文完整性。")
+        # 场景设置（设置 → AI 设置）：人设追加 / 温度 / 输出上限
+        from .settings_contract import ai_scene_settings
+        scene = ai_scene_settings(self.storage, "ssh")
+        extra = str(scene.get("system_extra") or "").strip()
+        if extra:
+            system += "\n" + extra
+        temperature = scene.get("temperature")
         messages = [{"role": "system", "content": system}]
         for item in history[-12:]:
             if not isinstance(item, dict):
@@ -336,7 +343,9 @@ class SshApiMixin:
                     job["text"] = text
                     job["reasoning"] = reasoning
             _, _, err = reports_mod.llm_call_stream(
-                messages, cfg, temperature=0.4, max_tokens=4000,
+                messages, cfg,
+                temperature=temperature if temperature is not None and temperature >= 0 else 0.4,
+                max_tokens=scene.get("max_tokens") or 4000,
                 on_delta=on_delta)
             with job["lock"]:
                 if err and not job["text"]:

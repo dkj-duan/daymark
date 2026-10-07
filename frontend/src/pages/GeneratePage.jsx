@@ -323,7 +323,7 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
         <div className="gen-head-actions">
           {/* 主操作：一行对齐，同一高度 */}
           <div className="gen-action-bar primary" role="toolbar" aria-label="周报主操作">
-            <Tooltip title={llmCfg ? '生成时用大模型润色（与设置里的 LLM 开关同步）' : '未配置模型或密钥，请到设置 → AI 润色填写'}>
+            <Tooltip title={llmCfg ? '生成时用大模型润色（与设置里的 LLM 开关同步）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
               <button
                 type="button"
                 className={`gen-pill${useLlm && llmCfg ? ' on' : ''}`}
