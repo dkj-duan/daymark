@@ -323,12 +323,17 @@ class NovelApiMixin:
                            auto_review):
         from . import reports as reports_mod
 
-        def call(action, temperature, max_tokens):
+        def call(action, temperature, max_tokens=None):
             system, user, temp = novels_mod.build_messages(
                 self.storage, novel_uid, chapter_id, action)
+            extra = str(scene.get("system_extra") or "").strip()
+            if extra:
+                system += "\n" + extra
             st = scene.get("temperature")
             if st is not None and st >= 0:
                 temperature = st
+            if max_tokens is None:
+                max_tokens = scene.get("max_tokens") or 16000
             text, err = reports_mod.llm_call(
                 [{"role": "system", "content": system},
                  {"role": "user", "content": user}],
@@ -341,7 +346,7 @@ class NovelApiMixin:
         ch = self.storage.get_chapter(chapter_id)
         job["phase"] = "细纲"
         if not ch.get("card") or not ch["card"].get("characters"):
-            card_txt = call("chapter_card", 0.6, 2000)
+            card_txt = call("chapter_card", 0.6)
             card = novels_mod.parse_json_block(card_txt)
             if isinstance(card, dict) and card.get("characters"):
                 self.storage.update_chapter(
@@ -379,17 +384,17 @@ class NovelApiMixin:
             chapter_id, body=novels_mod.strip_meta_tail(body_text))
         # ③ 存档（批量信任模式自动写回；解析失败兜底补章摘要，摘要链不断）
         job["phase"] = "存档"
-        archive_txt = call("archive", 0.2, 3000)
+        archive_txt = call("archive", 0.2)
         data = novels_mod.parse_json_block(archive_txt)
         if isinstance(data, dict) and data.get("summary"):
             novels_mod.apply_archive(self.storage, novel_uid, chapter_id, data)
         else:
-            summary_txt = call("chapter_summary", 0.3, 1200)
+            summary_txt = call("chapter_summary", 0.3)
             self.storage.update_chapter(chapter_id, summary=summary_txt[:2000])
         # ④ 一致性审查（问题累积到批次报告）
         if auto_review and not job["stop"]:
             job["phase"] = "审查"
-            review_txt = call("review", 0.2, 2000)
+            review_txt = call("review", 0.2)
             review = novels_mod.parse_json_block(review_txt)
             if isinstance(review, dict):
                 for it in review.get("issues") or []:
@@ -431,11 +436,14 @@ class NovelApiMixin:
                     """流式执行一步，实时内容写进 job 供对话泡展示。"""
                     system, user, temp = novels_mod.build_messages(
                         self.storage, novel_uid, None, action, prompt=prompt)
+                    extra = str(scene.get("system_extra") or "").strip()
+                    if extra:
+                        system += "\n" + extra
                     st = scene.get("temperature")
                     if st is not None and st >= 0:
                         temperature = st
                     if max_tokens is None:
-                        max_tokens = scene.get("max_tokens") or 8000
+                        max_tokens = scene.get("max_tokens") or 16000
                     live = {"label": label, "text": "", "reasoning": ""}
                     with job["lock"]:
                         job["live"] = live
@@ -601,6 +609,9 @@ class NovelApiMixin:
                 system, user, temp = novels_mod.build_messages(
                     self.storage, novel_uid, None, "volume_plan",
                     prompt=str(volume_idx))
+                extra = str(scene.get("system_extra") or "").strip()
+                if extra:
+                    system += "\n" + extra
                 st = scene.get("temperature")
                 if st is not None and st >= 0:
                     temp = st
@@ -609,7 +620,7 @@ class NovelApiMixin:
                     [{"role": "system", "content": system},
                      {"role": "user", "content": user}],
                     cfg, temperature=temp,
-                    max_tokens=max(4000, scene.get("max_tokens") or 16000))
+                    max_tokens=scene.get("max_tokens") or 16000)
                 if err and not text:
                     raise RuntimeError(f"细纲生成失败：{err}")
                 data = novels_mod.parse_json_block(text)
