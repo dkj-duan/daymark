@@ -259,7 +259,8 @@ class NovelApiTest(unittest.TestCase):
                         '"foreshadow_planted":[],"foreshadow_paid":[],'
                         '"world_updates":[]}', None)
             if "issues" in tail.split("【任务】")[-1]:
-                return ('{"issues":[]}', None)
+                return ('{"issues":[{"type":"rule","detail":"批量测试问题",'
+                        '"quote":"正文原句"}]}', None)
             return ('{"title":"第一章","outline":"回城","characters":["林晚舟"],'
                     '"scene":"屿城","conflict":"奔丧",'
                     '"foreshadow_ops":{"plant":[],"pay":[]},'
@@ -293,6 +294,39 @@ class NovelApiTest(unittest.TestCase):
         self.assertEqual(ch["card"].get("characters"), ["林晚舟"])
         self.assertEqual(calls["n"], 4)   # 细纲+正文+存档+审查
         self.assertNotIn("本章存档", ch["body"], "正文末尾的存档元信息应被裁掉")
+        # 生成过程要能被前端看到：实时 live + 各步骤轨迹（对话泡展示用）
+        self.assertIn("live", st)
+        self.assertIsInstance(st["messages"], list)
+        self.assertTrue({"细纲", "正文", "存档", "审查"}
+                        <= {m["label"] for m in st["messages"]},
+                        f"缺步骤轨迹：{[m['label'] for m in st['messages']]}")
+        self.assertEqual(ch["issues"][0]["detail"], "批量测试问题",
+                         "批量审查结论要落章节列（持久化）")
+
+    def test_issues_persist_and_invalidate_on_body_change(self):
+        """审查结论持久化；正文一变就地失效——别对着改过的正文修旧问题。"""
+        # 初始为空列表（不是 None，前端能区分"没审过"与"审过且通过"）
+        self.assertEqual(self.storage.get_chapter(self.cid)["issues"], [])
+        # 只改标题 → 结论保留
+        self.storage.update_chapter(
+            self.cid, title="改了标题",
+            issues=[{"type": "rule", "detail": "硬规则冲突"}])
+        self.assertEqual(
+            self.storage.get_chapter(self.cid)["issues"][0]["detail"],
+            "硬规则冲突")
+        # 改正文 → 结论失效
+        self.storage.update_chapter(self.cid, body="正文被改写了")
+        self.assertEqual(self.storage.get_chapter(self.cid)["issues"], [])
+        # 批量/审查路径是分两次写（先正文后 issues），后写的生效
+        self.storage.update_chapter(self.cid, body="又改了一次")
+        self.storage.update_chapter(
+            self.cid, issues=[{"type": "timeline", "detail": "时间断裂"}])
+        self.assertEqual(
+            len(self.storage.get_chapter(self.cid)["issues"]), 1)
+        # HTTP 层同样认 issues 字段（前端审查/忽略都走它）
+        _, d = self.call("PUT", f"/api/novels/chapters/{self.cid}",
+                         {"issues": [{"type": "foreshadow", "detail": "埋了没登记"}]})
+        self.assertEqual(d["chapter"]["issues"][0]["detail"], "埋了没登记")
 
     def test_strip_meta_tail(self):
         from vigil.novels import strip_meta_tail

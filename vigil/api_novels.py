@@ -23,6 +23,17 @@ def _ch_no(chapters: list, ch: dict) -> int:
     return 0
 
 
+# 批量生成的阶段 → 对话泡里的标签
+_PHASE_LABEL = {"chapter_card": "细纲", "archive": "存档", "review": "审查",
+                "chapter_summary": "摘要"}
+
+
+def _push_batch_msg(job, label, text):
+    """把已完成步骤的产出推进对话泡轨迹（只留最近 8 条，文本截尾控体积）。"""
+    msg = {"label": label, "text": (text or "")[-1600:], "reasoning": ""}
+    job["messages"] = (job.get("messages") or [])[-7:] + [msg]
+
+
 class NovelApiMixin:
 
     # ---------- 书 ----------
@@ -99,7 +110,8 @@ class NovelApiMixin:
             timeline=body.get("timeline") if "timeline" in body else None,
             body=body.get("body") if "body" in body else None,
             status=body.get("status") if "status" in body else None,
-            volume_idx=body.get("volume_idx") if "volume_idx" in body else None)
+            volume_idx=body.get("volume_idx") if "volume_idx" in body else None,
+            issues=body.get("issues") if "issues" in body else None)
         if not ch:
             raise ApiError(404, "章节不存在")
         return 200, {"chapter": ch}
@@ -295,6 +307,8 @@ class NovelApiMixin:
             "total": len(targets), "done_ch": 0, "current_id": None,
             "current_title": "", "chars": 0, "phase": "", "issues": [],
             "error": None, "done": False,
+            # 生成过程（对话泡展示）：live=当前阶段的流式输出，messages=已完成步骤
+            "live": None, "messages": [],
         }
         self._novel_batch_jobs()[novel_uid] = job
         cfg, scene = self._novel_llm()
@@ -335,6 +349,7 @@ class NovelApiMixin:
                 temperature = st
             if max_tokens is None:
                 max_tokens = scene.get("max_tokens") or 16000
+            job["live"] = None   # 非流式步骤：泡里只留阶段标签，不挂上一步的文本
             text, err = reports_mod.llm_call(
                 [{"role": "system", "content": system},
                  {"role": "user", "content": user}],
@@ -342,6 +357,7 @@ class NovelApiMixin:
                 temperature=temperature, max_tokens=max_tokens)
             if err and not text:
                 raise RuntimeError(f"{action} 失败：{err}")
+            _push_batch_msg(job, _PHASE_LABEL.get(action, action), text)
             return text
 
         # ① 章节卡：没有就自动起草（批量信任模式，不等人审）
@@ -371,6 +387,10 @@ class NovelApiMixin:
         def on_delta(text, reasoning):
             box["text"] = text
             job["chars"] = len(text)
+            # 实时喂给对话泡：截尾控体积，前端贴底跟随
+            job["live"] = {"label": "正文",
+                           "text": (text or "")[-1600:],
+                           "reasoning": (reasoning or "")[-1400:]}
 
         _, _, err = reports_mod.llm_call_stream(
             [{"role": "system", "content": system},
@@ -380,6 +400,8 @@ class NovelApiMixin:
         body_text = (box["text"] or "").strip()
         if not body_text:
             raise RuntimeError(f"正文生成失败：{err or 'LLM 返回为空'}")
+        job["live"] = None
+        _push_batch_msg(job, "正文", body_text)
         # 模型只用单换行分段时，Markdown 渲染会合并成一段——统一升级双换行
         body_text = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", body_text)
         self.storage.update_chapter(
@@ -393,13 +415,15 @@ class NovelApiMixin:
         else:
             summary_txt = call("chapter_summary", 0.3)
             self.storage.update_chapter(chapter_id, summary=summary_txt[:2000])
-        # ④ 一致性审查（问题累积到批次报告）
+        # ④ 一致性审查（结论落章节列持久化，同时累积到批次报告）
         if auto_review and not job["stop"]:
             job["phase"] = "审查"
             review_txt = call("review", 0.2)
             review = novels_mod.parse_json_block(review_txt)
             if isinstance(review, dict):
-                for it in review.get("issues") or []:
+                its = review.get("issues") or []
+                self.storage.update_chapter(chapter_id, issues=its)
+                for it in its:
                     job["issues"].append({"chapter": job["current_title"],
                                           **{k: it.get(k) for k in
                                              ("type", "detail", "quote")}})
@@ -681,10 +705,10 @@ class NovelApiMixin:
         job = self._novel_batch_jobs().get(match.group(1))
         if not job:
             raise ApiError(404, "没有批量生成任务")
-        return 200, {"ok": True, **{k: job[k] for k in
+        return 200, {"ok": True, **{k: job.get(k) for k in
                                     ("running", "total", "done_ch", "current_id",
                                      "current_title", "chars", "phase", "issues",
-                                     "error", "done")}}
+                                     "error", "done", "live", "messages")}}
 
     def novel_batch_stop(self, match, query, body):
         job = self._novel_batch_jobs().get(match.group(1))

@@ -96,6 +96,13 @@ class Storage(
                     f"ALTER TABLE novels ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             except sqlite3.OperationalError:
                 pass  # 列已存在
+        # 章节的一致性审查结果（持久化；正文一变就地失效）
+        try:
+            self._db.execute(
+                "ALTER TABLE novel_chapters ADD COLUMN issues "
+                "TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass  # 列已存在
         for col, ddl in (("title", "TEXT NOT NULL DEFAULT ''"),
                          ("tags", "TEXT NOT NULL DEFAULT ''"),
                          ("author", "TEXT NOT NULL DEFAULT ''"),

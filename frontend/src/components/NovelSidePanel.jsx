@@ -879,6 +879,18 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
                 <Button type="primary" size="small" icon={<CheckOutlined />}
                         onClick={onApplyArchive}>确认写回设定集</Button>
               </div>
+            ) : chapter && (chapter.summary || chapter.timeline) ? (
+              /* 已写回的历史：只回显摘要与时间线（明细的真相在设定集里） */
+              <div className="nva-diff">
+                <div className="nva-sec-head">本章存档（已写回设定集）</div>
+                {chapter.summary && (
+                  <div className="nva-sec"><b>事件摘要</b><p>{chapter.summary}</p></div>)}
+                {chapter.timeline && (
+                  <div className="nva-sec"><b>时间推进</b><p>{chapter.timeline}</p></div>)}
+                <p className="nvc-hint">
+                  人物状态与伏笔账本已并入「设定」页签；想重新提取就再点一次顶栏「存档」。
+                </p>
+              </div>
             ) : (
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
                      description="写完一章后点顶栏「存档」，AI 会提取本章的状态变化、伏笔与摘要，供你确认写回" />

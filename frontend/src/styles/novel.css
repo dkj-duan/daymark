@@ -50,15 +50,69 @@
   font-size: 12px; color: var(--text3); white-space: nowrap;
 }
 .nw-ops { display: flex; gap: 6px; flex-wrap: wrap; }
-.nw-batchbar {
-  display: flex; align-items: center; justify-content: space-between;
-  background: var(--primary-weak); color: var(--primary);
-  border-radius: 10px; padding: 6px 14px; font-size: 12.5px; flex: none;
+/* 批量生成进度面板：进度条流光 + 四阶段轨道（当前阶段脉冲） */
+.nw-batch {
+  flex: none; display: flex; flex-direction: column; gap: 9px;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 14px; padding: 11px 14px 13px;
+  animation: nwg-in .22s cubic-bezier(.16, 1, .3, 1) both;
 }
-.nw-batchbar button {
-  border: none; background: none; cursor: pointer; color: var(--primary);
-  font-size: 12.5px;
+.nw-batch-head { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+.nw-batch-title {
+  font-weight: 700; color: var(--text); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.nw-batch-meta { color: var(--text3); flex: none; }
+.nw-batch-stop {
+  margin-left: auto; flex: none; cursor: pointer;
+  border: 1px solid var(--red); background: none; color: var(--red);
+  border-radius: 8px; padding: 3px 11px; font-size: 12px;
+}
+.nw-batch-stop:hover { background: var(--red-bg); }
+.nw-batch-track {
+  height: 6px; border-radius: 999px;
+  background: var(--surface-3); overflow: hidden;
+}
+.nw-batch-track > span {
+  display: block; height: 100%; border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), var(--purple));
+  transition: width .45s var(--ease); position: relative; overflow: hidden;
+}
+.nw-batch-track > span::after {
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent);
+  animation: nwb-shine 1.5s linear infinite;
+}
+@keyframes nwb-shine { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.nw-batch-steps { display: flex; gap: 16px; flex-wrap: wrap; }
+.nw-bstep {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--text3);
+}
+.nw-bstep i {
+  width: 18px; height: 18px; border-radius: 50%; font-style: normal; font-size: 11px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface-3); color: var(--text3);
+}
+.nw-bstep.done { color: var(--text2); }
+.nw-bstep.done i { background: var(--green-bg); color: var(--green); }
+.nw-bstep.doing { color: var(--primary); font-weight: 600; }
+.nw-bstep.doing i {
+  background: var(--primary); color: #fff;
+  animation: nwb-pulse 1.3s ease-in-out infinite;
+}
+@keyframes nwb-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, .35); }
+  50% { box-shadow: 0 0 0 7px rgba(37, 99, 235, 0); }
+}
+.nw-bstep-dots { display: inline-flex; gap: 3px; }
+.nw-bstep-dots b {
+  width: 4px; height: 4px; border-radius: 50%; background: var(--primary);
+  animation: nwb-dot 1.1s ease-in-out infinite;
+}
+.nw-bstep-dots b:nth-child(2) { animation-delay: .18s; }
+.nw-bstep-dots b:nth-child(3) { animation-delay: .36s; }
+@keyframes nwb-dot { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 .nw-body {
   flex: 1; min-height: 0; display: flex; flex-direction: row; gap: 12px;
   position: relative;

@@ -548,6 +548,7 @@ CREATE TABLE IF NOT EXISTS novel_chapters (
     timeline   TEXT NOT NULL DEFAULT '',         -- 本章故事内时间（存档生成，如"第3天夜→第4天晨"）
     body       TEXT NOT NULL DEFAULT '',         -- Markdown 正文
     status     TEXT NOT NULL DEFAULT 'empty',    -- empty / draft / done
+    issues     TEXT NOT NULL DEFAULT '',         -- 一致性审查结果 JSON（正文变更即失效清空）
     word_count INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );

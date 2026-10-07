@@ -118,6 +118,10 @@ class NovelStorageMixin:
             d["card"] = json.loads(d.get("card") or "{}")
         except ValueError:
             d["card"] = {}
+        try:
+            d["issues"] = json.loads(d.get("issues") or "[]")
+        except ValueError:
+            d["issues"] = []
         return d
 
     def add_chapter(self, novel_uid: str, title="", outline="",
@@ -155,7 +159,7 @@ class NovelStorageMixin:
 
     def update_chapter(self, chapter_id: int, title=None, outline=None,
                        card=None, summary=None, timeline=None, body=None,
-                       status=None, volume_idx=None):
+                       status=None, volume_idx=None, issues=None):
         sets, args = [], []
         if title is not None:
             sets.append("title = ?")
@@ -181,6 +185,15 @@ class NovelStorageMixin:
             if status is None:
                 sets.append("status = ?")
                 args.append("draft" if str(body).strip() else "empty")
+            # 正文变了 → 旧审查结果不再对应本章内容，就地失效
+            # （否则会对着改过的正文去修一个已经不存在的问题）
+            if issues is None:
+                sets.append("issues = ?")
+                args.append("[]")
+        if issues is not None:
+            sets.append("issues = ?")
+            args.append(json.dumps(issues if isinstance(issues, list) else [],
+                                   ensure_ascii=False))
         if status is not None:
             sets.append("status = ?")
             args.append(str(status) if str(status) in ("empty", "draft", "done")
