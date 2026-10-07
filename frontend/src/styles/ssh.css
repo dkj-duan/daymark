@@ -1308,6 +1308,43 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   color: var(--text3); font-size: 11.5px;
 }
 .fwd-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+
+/* 转发分组：内网穿透（紫，对外暴露）/ 本地转发（蓝，访问远端） */
+.fwd-group { margin-bottom: 14px; }
+.fwd-group:last-child { margin-bottom: 0; }
+.fwd-group-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 2px 8px;
+  font-size: 12px;
+}
+.fwd-group-head b { color: var(--text2); font-size: 12.5px; }
+.fwd-group-head .sub { color: var(--text3); font-size: 11px; flex: 1;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fwd-group-head .cnt {
+  font-size: 10.5px; color: var(--text3);
+  border: 1px solid var(--soft-border); border-radius: 8px; padding: 0 6px;
+}
+.fwd-dir-tag {
+  flex: none;
+  font-size: 10px; font-weight: 700; letter-spacing: 1px;
+  padding: 1px 6px; border-radius: 4px;
+}
+.dir-R .fwd-dir-tag { background: var(--purple-bg, #f1edff); color: var(--purple, #7c5cfc); }
+.dir-L .fwd-dir-tag { background: var(--primary-weak, #eef4ff); color: var(--primary, #2563eb); }
+.fwd-group-empty { color: var(--text3); font-size: 11.5px; padding: 4px 2px 8px; }
+
+/* 行：方向色左条 + 流向行 */
+.dir-R .fwd-row { border-left: 3px solid var(--purple, #7c5cfc); }
+.dir-L .fwd-row { border-left: 3px solid var(--primary, #2563eb); }
+.fwd-row .flow { display: flex; align-items: center; gap: 5px; }
+.fwd-row .flow-dir {
+  flex: none;
+  font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 4px;
+}
+.dir-R .flow-dir { background: var(--purple-bg, #f1edff); color: var(--purple, #7c5cfc); }
+.dir-L .flow-dir { background: var(--primary-weak, #eef4ff); color: var(--primary, #2563eb); }
 .fwd-row {
   display: flex; align-items: center; gap: 8px;
   border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));

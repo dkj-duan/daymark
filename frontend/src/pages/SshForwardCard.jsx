@@ -4,15 +4,10 @@ import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
 
 /* 端口转发卡（坞「转发」页签）：配置挂主机（host_key），启停作用于当前会话。
-   两种方向：
-   - L 本地转发：本机 listen_port → 服务器上的 remote_host:remote_port
-   - R 内网穿透：把本机 remote_host:remote_port 暴露到服务器 listen_port
+   两种方向，分组展示：
+   - L 本地转发（蓝）：本机 listen_port → 服务器上的 remote_host:remote_port
+   - R 内网穿透（紫）：把本机 remote_host:remote_port 暴露到服务器 listen_port
      （公网可访问需服务器 sshd 开 GatewayPorts clientspecified） */
-
-const FWD_FORM = {
-  L: { listenLabel: '本地端口', targetLabel: '远端地址', portLabel: '远端端口' },
-  R: { listenLabel: '服务器端口', targetLabel: '本机地址', portLabel: '本机端口' },
-};
 
 export default function SshForwardCard({ hostKey, sessionId, live }) {
   const { message } = AntApp.useApp();
@@ -62,45 +57,56 @@ export default function SshForwardCard({ hostKey, sessionId, live }) {
     } catch (e) { message.error(e.message); }
   };
 
-  /* 行描述文案按方向 */
-  const rowDesc = (r) => (r.direction === 'R'
-    ? `服务器:${r.listen_port} → 本机 ${r.remote_host}:${r.remote_port}`
-    : `127.0.0.1:${r.listen_port} → ${r.remote_host}:${r.remote_port}`);
+  /* 按方向分组：内网穿透（紫，对外暴露）/ 本地转发（蓝，访问远端） */
+  const groups = [
+    { dir: 'L', title: '本地转发', sub: '从本机访问服务器侧的服务', tag: '本地',
+      rows: rows.filter((r) => (r.direction || 'L') !== 'R') },
+    { dir: 'R', title: '内网穿透', sub: '把本机服务暴露给外部访问', tag: '穿透',
+      rows: rows.filter((r) => (r.direction || 'L') === 'R') },
+  ];
 
   return (
     <div className="ssh-fwd-card">
       <div className="fwd-list">
-        {rows.map((r) => {
-          const on = !!running[r.id];
-          const err = running[r.id]?.error;
-          const isR = r.direction === 'R';
-          return (
-            <div key={r.id} className={`fwd-row${err ? ' err' : ''}`}>
-              <span className={`dot${on ? ' on' : ''}`} />
-              <div className="t">
-                <b>{r.name}</b>
-                <span>
-                  {isR
-                    ? `服务器:${r.listen_port} → 本机 ${r.remote_host}:${r.remote_port}`
-                    : `127.0.0.1:${r.listen_port} → ${r.remote_host}:${r.remote_port}`}
-                </span>
-              </div>
-              {err ? <Tag color="red">{err}</Tag> : <Tag>{on ? '运行中' : '已停止'}</Tag>}
-              <Button size="small" disabled={!live} onClick={() => toggle(r)}>
-                {on ? '停止' : '启动'}
-              </Button>
-              <Button size="small" type="text" icon={<EditOutlined />}
-                onClick={() => setForm({ id: r.id, name: r.name, listen_port: r.listen_port,
-                  remote_host: r.remote_host, remote_port: r.remote_port,
-                  direction: r.direction || 'L', public: !!r.public })} />
-              <Popconfirm title="删除该转发配置？" okText="删除" cancelText="取消"
-                okButtonProps={{ danger: true }} onConfirm={() => del(r.id)}>
-                <Button size="small" type="text" danger icon={<DeleteOutlined />} />
-              </Popconfirm>
+        {groups.map(({ dir, title, sub, tag, rows: gRows }) => (
+          <div key={dir} className={`fwd-group dir-${dir}`}>
+            <div className="fwd-group-head">
+              <span className="fwd-dir-tag">{tag}</span>
+              <b>{title}</b>
+              <span className="sub">{sub}</span>
+              <em className="cnt">{gRows.length}</em>
             </div>
-          );
-        })}
-        {!rows.length && <div className="fwd-empty">还没有转发配置</div>}
+            {gRows.length === 0 && <div className="fwd-group-empty">暂无</div>}
+            {gRows.map((r) => {
+              const on = !!running[r.id];
+              const err = running[r.id]?.error;
+              const flow = dir === 'R'
+                ? `外部 → 服务器:${r.listen_port} → 本机 ${r.remote_host}:${r.remote_port}`
+                : `127.0.0.1:${r.listen_port} → ${r.remote_host}:${r.remote_port}`;
+              return (
+                <div key={r.id} className={`fwd-row${err ? ' err' : ''}`}>
+                  <span className={`dot${on ? ' on' : ''}`} />
+                  <div className="t">
+                    <b>{r.name}</b>
+                    <span className="flow">{flow}</span>
+                  </div>
+                  {err ? <Tag color="red">{err}</Tag> : <Tag>{on ? '运行中' : '已停止'}</Tag>}
+                  <Button size="small" disabled={!live} onClick={() => toggle(r)}>
+                    {on ? '停止' : '启动'}
+                  </Button>
+                  <Button size="small" type="text" icon={<EditOutlined />}
+                    onClick={() => setForm({ id: r.id, name: r.name, listen_port: r.listen_port,
+                      remote_host: r.remote_host, remote_port: r.remote_port,
+                      direction: r.direction || 'L', public: !!r.public })} />
+                  <Popconfirm title="删除该转发配置？" okText="删除" cancelText="取消"
+                    okButtonProps={{ danger: true }} onConfirm={() => del(r.id)}>
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                  </Popconfirm>
+                </div>
+              );
+            })}
+          </div>
+        ))}
       </div>
 
       {form ? (
