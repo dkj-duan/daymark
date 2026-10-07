@@ -218,8 +218,11 @@ class NovelApiTest(unittest.TestCase):
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
                         on_delta=None):
             user = messages[1]["content"]
-            assert "待修复问题" in user
+            # 问题本体必须真的进了 prompt——只出现指令里那句「针对【待修复问题】」
+            # 是假阳性（曾经的 bug：issue JSON 被 prompt 白名单挡在外面）
             assert "人物名册" in user          # 名册上下文已注入
+            assert '"type":"foreshadow"' in user
+            assert "【待修复问题】" in user
             if on_delta:
                 on_delta('{"kind":"register_foreshadow","name":"残印","content":"同源残印"}', "")
             return ('{"kind":"register_foreshadow","name":"残印","content":"同源残印"}',
@@ -302,6 +305,42 @@ class NovelApiTest(unittest.TestCase):
         # 标记出现在正文当中（非尾部超长块）不动，避免误删
         long_tail = "【本章存档】" + "设定" * 3000
         self.assertEqual(strip_meta_tail(long_tail), long_tail)
+
+    def test_context_includes_book_digest(self):
+        """全书大事记：已写章节的一行摘要链要进上下文（长书不靠模型记性）。"""
+        from vigil import novels as nm
+        self.call("POST", f"/api/novels/{self.uid}/chapters", {"title": "第二章"})
+        rows = self.storage.list_chapters(self.uid)
+        self.storage.update_chapter(rows[0]["id"], summary="回城奔丧，母亲遗物失踪")
+        self.storage.update_chapter(rows[1]["id"], summary="老宅翻找，发现旧信封")
+        _, user, _ = nm.build_messages(self.storage, self.uid, rows[1]["id"],
+                                       "gen_chapter")
+        self.assertIn("全书大事记", user)
+        self.assertIn("回城奔丧", user)
+        self.assertNotIn("老宅翻找", user)   # 本章自己不进大事记
+        self.assertIn("本章章节卡", user)     # 总闸没把细纲裁掉
+
+    def test_total_budget_covers_all_blocks(self):
+        """总闸必须盖得住各块预算之和，否则尾部的「章节卡」会被静默裁掉。"""
+        from vigil import novels as nm
+        need = sum(nm._BUDGET[k] for k in
+                   ("rules", "outline", "roster", "char_card", "foreshadow",
+                    "timeline", "prev_summary", "prev_tail", "card", "digest"))
+        self.assertGreater(nm._TOTAL_BUDGET, need,
+                           "上下文总闸小于各块预算之和，尾部块会被裁")
+
+    def test_thinking_switch_per_action(self):
+        """正文类动作关思考（思考与正文共享 max_tokens），结构化动作保持默认。"""
+        from vigil import novels as nm
+        cfg = {"api_key": "sk-test", "model": "m"}
+        self.assertIs(nm.llm_cfg(cfg, "gen_chapter").get("thinking"), False)
+        self.assertIs(nm.llm_cfg(cfg, "continue").get("thinking"), False)
+        self.assertIs(nm.llm_cfg(cfg, "polish").get("thinking"), False)
+        # 结构化动作不注入该字段 → provider 用默认（思考开）
+        self.assertNotIn("thinking", nm.llm_cfg(cfg, "archive"))
+        self.assertNotIn("thinking", nm.llm_cfg(cfg, "review"))
+        self.assertNotIn("thinking", nm.llm_cfg(cfg, "chapter_card"))
+        self.assertIs(nm.llm_cfg(cfg, "archive"), cfg)   # 不改原对象
 
 
     def test_delete_returns_ok_and_is_idempotent_404(self):

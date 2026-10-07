@@ -228,6 +228,7 @@ class NovelApiMixin:
             selection=str(body.get("selection") or "")[:6000],
             prompt=str(body.get("prompt") or "")[:2000])
         cfg, scene = self._novel_llm()
+        cfg = novels_mod.llm_cfg(cfg, action)   # 正文类动作关思考（共享 max_tokens）
         extra = str(scene.get("system_extra") or "").strip()
         if extra:
             system += "\n" + extra
@@ -337,7 +338,8 @@ class NovelApiMixin:
             text, err = reports_mod.llm_call(
                 [{"role": "system", "content": system},
                  {"role": "user", "content": user}],
-                cfg, temperature=temperature, max_tokens=max_tokens)
+                novels_mod.llm_cfg(cfg, action),
+                temperature=temperature, max_tokens=max_tokens)
             if err and not text:
                 raise RuntimeError(f"{action} 失败：{err}")
             return text
@@ -373,7 +375,7 @@ class NovelApiMixin:
         _, _, err = reports_mod.llm_call_stream(
             [{"role": "system", "content": system},
              {"role": "user", "content": user}],
-            cfg, temperature=temperature,
+            novels_mod.llm_cfg(cfg, "gen_chapter"), temperature=temperature,
             max_tokens=scene.get("max_tokens") or 16000, on_delta=on_delta)
         body_text = (box["text"] or "").strip()
         if not body_text:
@@ -456,7 +458,8 @@ class NovelApiMixin:
                     text, reasoning, err = reports_mod.llm_call_stream(
                         [{"role": "system", "content": system},
                          {"role": "user", "content": user}],
-                        cfg, temperature=temperature, max_tokens=max_tokens,
+                        novels_mod.llm_cfg(cfg, action),
+                        temperature=temperature, max_tokens=max_tokens,
                         on_delta=on_delta)
                     if err and not text:
                         raise RuntimeError(f"{label}失败：{err}")
@@ -619,7 +622,8 @@ class NovelApiMixin:
                 text, err = reports_mod.llm_call(
                     [{"role": "system", "content": system},
                      {"role": "user", "content": user}],
-                    cfg, temperature=temp,
+                    novels_mod.llm_cfg(cfg, "volume_plan"),
+                    temperature=temp,
                     max_tokens=scene.get("max_tokens") or 16000)
                 if err and not text:
                     raise RuntimeError(f"细纲生成失败：{err}")

@@ -2,9 +2,12 @@
 
 不真连大模型——只验证「润色链路真的在改写，并且安全」。
 """
+import io
+import json
 import os
 import sys
 import unittest
+import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -273,3 +276,75 @@ class HttpErrorTextTest(unittest.TestCase):
             self._http_error(body, code=401, msg="Unauthorized"))
         self.assertIn("401", err)
         self.assertIn("invalid api key", err)
+
+
+class ThinkingSwitchTest(unittest.TestCase):
+    """思考开关：thinking.type=disabled 进 payload；被 400 拒时降级去掉重试。
+
+    实测该接口只有 thinking.type 生效（enable_thinking / reasoning_effort 被忽略）。"""
+
+    CFG = {"api_key": "sk-test", "base_url": "https://x/v1", "model": "m"}
+
+    @staticmethod
+    def _ok_resp():
+        class Resp:
+            def __enter__(self):
+                return iter([
+                    ('data: {"choices":[{"delta":{"content":"好"}}]}')
+                    .encode("utf-8"),
+                    b"data: [DONE]",
+                ])
+
+            def __exit__(self, *a):
+                return False
+        return Resp()
+
+    @staticmethod
+    def _http400(body: bytes):
+        return urllib.error.HTTPError(
+            "https://x/v1/chat/completions", 400, "Bad Request", {},
+            io.BytesIO(body))
+
+    def _stream(self, fake_urlopen):
+        from unittest import mock
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            return reports.llm_call_stream(
+                [{"role": "user", "content": "hi"}],
+                dict(self.CFG, thinking=False))
+
+    def test_thinking_disabled_reaches_payload(self):
+        seen = {}
+
+        def fake(req, timeout=None):
+            seen["body"] = json.loads(req.data.decode("utf-8"))
+            return self._ok_resp()
+
+        text, _think, err = self._stream(fake)
+        self.assertIsNone(err)
+        self.assertEqual(text, "好")
+        self.assertEqual(seen["body"]["thinking"], {"type": "disabled"})
+
+    def test_thinking_rejected_falls_back_without_it(self):
+        seen = []
+
+        def fake(req, timeout=None):
+            seen.append(json.loads(req.data.decode("utf-8")))
+            if "thinking" in seen[-1]:
+                raise self._http400(
+                    b'{"error":{"message":"thinking is not supported"}}')
+            return self._ok_resp()
+
+        text, _think, err = self._stream(fake)
+        self.assertIsNone(err)
+        self.assertEqual(text, "好")
+        self.assertEqual(len(seen), 2)
+        self.assertIn("thinking", seen[0])
+        self.assertNotIn("thinking", seen[1])
+
+    def test_unrelated_400_still_surfaces_provider_body(self):
+        """与 thinking 无关的 400：错误体不能被吞成一句 Bad Request。"""
+        text, _think, err = self._stream(
+            lambda req, timeout=None: (_ for _ in ()).throw(
+                self._http400(b'{"error":{"message":"Param Incorrect"}}')))
+        self.assertEqual(text, "")
+        self.assertIn("Param Incorrect", err)

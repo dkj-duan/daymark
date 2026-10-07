@@ -17,6 +17,7 @@
 import datetime
 import html
 import json
+import logging
 import os
 import re
 import subprocess
@@ -710,6 +711,44 @@ def _error_text(err: Exception) -> str:
     return f"HTTP {err.code}: {err}"
 
 
+def _thinking_block(cfg: dict) -> dict:
+    """按动作注入的思考开关（cfg["thinking"] is False → 关）。
+
+    实测（mimo-v2.6-flash）：enable_thinking / reasoning_effort 都被忽略，
+    只有 thinking.type=disabled 真的关掉思考——所以只发这一种。"""
+    if (cfg or {}).get("thinking") is False:
+        return {"thinking": {"type": "disabled"}}
+    return {}
+
+
+def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
+    """POST /chat/completions。带 thinking 被 400 拒绝时去掉该字段重试一次——
+    不同 provider 字段支持不同，不能让一个开关把整条调用链打死。"""
+    def post(obj):
+        req = urllib.request.Request(
+            f"{base}/chat/completions", data=json.dumps(obj).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {cfg['api_key']}"})
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    try:
+        return post(body)
+    except urllib.error.HTTPError as e:
+        if e.code != 400 or "thinking" not in body:
+            raise
+        try:
+            raw = e.read().decode("utf-8", "replace")
+        except Exception:   # noqa: BLE001
+            raw = ""
+        if "thinking" not in raw:
+            # 400 与 thinking 无关：把错误体带出去，别吞成一句 Bad Request
+            raise RuntimeError(f"HTTP {e.code}：{raw[:400] or e}") from e
+        logging.getLogger("vigil.llm").warning(
+            "接口不认 thinking 参数，已去掉该字段重试")
+        return post({k: v for k, v in body.items() if k != "thinking"})
+
+
 def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) -> tuple:
     """统一 OpenAI 兼容调用。返回 (文本|None, 错误|None)。瞬时失败自动重试一次。"""
     if not (cfg and cfg.get("api_key")):
@@ -721,20 +760,17 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
         params["temperature"] = _clamp_cfg_num(temperature, 0.0, 1.5, params["temperature"])
     if max_tokens is not None:
         params["max_tokens"] = int(_clamp_cfg_num(max_tokens, 256, 10 ** 9, params["max_tokens"]))
-    payload = json.dumps({
+    body = {
         "model": model,
         "messages": messages,
         "temperature": params["temperature"],
         "max_tokens": params["max_tokens"],
-    }).encode("utf-8")
+        **_thinking_block(cfg),
+    }
     last_err = None
     for attempt in range(2):
-        req = urllib.request.Request(
-            f"{base}/chat/completions", data=payload, method="POST",
-            headers={"Content-Type": "application/json",
-                     "Authorization": f"Bearer {cfg['api_key']}"})
         try:
-            with urllib.request.urlopen(req, timeout=params["timeout"]) as resp:
+            with _open_chat(base, cfg, body, params["timeout"]) as resp:
                 data = json.loads(resp.read(2_000_000).decode("utf-8"))
             text = (data.get("choices") or [{}])[0].get("message", {}).get("content")
             if not text:
@@ -805,22 +841,19 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
     params = llm_params(cfg)
     if temperature is not None:
         params["temperature"] = _clamp_cfg_num(temperature, 0.0, 1.5, params["temperature"])
-    payload = json.dumps({
+    body = {
         "model": model,
         "messages": messages,
         "temperature": params["temperature"],
         "max_tokens": int(_clamp_cfg_num(max_tokens, 256, 10 ** 9, params["max_tokens"])),
         "stream": True,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base}/chat/completions", data=payload, method="POST",
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {cfg['api_key']}"})
+        **_thinking_block(cfg),
+    }
     text_parts: list[str] = []
     reason_parts: list[str] = []
     finish_reason = None
     try:
-        with urllib.request.urlopen(req, timeout=params["timeout"]) as resp:
+        with _open_chat(base, cfg, body, params["timeout"]) as resp:
             for raw in resp:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):

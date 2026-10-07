@@ -23,8 +23,10 @@ _BUDGET = {
     "prev_summary": 300,  # 每章摘要
     "prev_tail": 2000,    # 上一章结尾原文（唯一入上下文的原文）
     "card": 1000,         # 本章章节卡
+    "digest": 3000,       # 全书大事记（已写章节的一行摘要链）
 }
-_TOTAL_BUDGET = 16000
+# 总闸：原 16000 时尾部的「章节卡/细纲」经常被裁掉（最该被看到的指令反而没了）
+_TOTAL_BUDGET = 26000
 _PREV_SUMMARY_CHAPTERS = 3
 
 NOVEL_STYLE_PROMPTS = {
@@ -273,6 +275,24 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
                 card_txt += "\n" + _clip(json.dumps(card, ensure_ascii=False),
                                          _BUDGET["card"])
             parts.append(("本章章节卡/细纲", card_txt, _BUDGET["card"] + 300))
+        # 全书大事记：已写章节的事件链（一行一章）。放在最后——超总闸时最先被砍，
+        # 保住前面的名册/伏笔/章节卡这些不能丢的块。
+        digests = [r for r in rows if r["id"] != chapter_id and r.get("summary")]
+        if digests:
+            idx_of = {r["id"]: i + 1 for i, r in enumerate(rows)}
+            lines, used = [], 0
+            for r in reversed(digests):       # 新→旧凑够预算就停
+                line = (f"- 第{idx_of.get(r['id'], 0)}章"
+                        f"《{r['title'] or '未命名'}》：{_clip(r['summary'], 90)}")
+                if used + len(line) > _BUDGET["digest"]:
+                    break
+                lines.append(line)
+                used += len(line)
+            if len(lines) < len(digests):
+                lines.append("…（更早章节的摘要已省略）")
+            lines.reverse()
+            parts.append(("全书大事记（已写章节按章序）", "\n".join(lines),
+                          _BUDGET["digest"] + 300))
 
     if action == "archive" and chapter_id:
         ch = storage.get_chapter(chapter_id)
@@ -441,8 +461,11 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
     user += f"【任务】{instruction}"
     if selection:
         user += f"\n\n【用户选中的文本】\n{selection[:6000]}"
-    if prompt and action in ("gen_chapter", "continue", "polish", "shorten",
-                             "expand", "review", "synopsis_draft"):
+    if prompt and action == "fix_issue":
+        # 指令里引用的就是这个标签，问题本体必须真的带上（否则模型只能瞎猜）
+        user += f"\n\n【待修复问题】\n{prompt[:2000]}"
+    elif prompt and action in ("gen_chapter", "continue", "polish", "shorten",
+                               "expand", "review", "synopsis_draft"):
         user += f"\n\n【作者附加要求】\n{prompt[:2000]}"
     system = SYSTEM_RULES
     if style_sys:
@@ -623,6 +646,26 @@ _ACTIONS = {
 }
 
 NOVEL_ACTIONS = _ACTIONS
+
+# 正文类动作关思考（thinking.type=disabled 是该接口唯一生效的开关）：
+# 思考不涨文笔、首字更慢，且与正文共享 max_tokens——长思考会把 3000-6000 字正文
+# 挤成「只输出思考没有正文」。结构化动作（细纲/存档/审查/规划）保留默认思考。
+_NO_THINKING_ACTIONS = frozenset({
+    "gen_chapter", "continue", "polish", "shorten", "expand", "restyle",
+    "translate",
+})
+for _a in _NO_THINKING_ACTIONS:
+    if _a in _ACTIONS:
+        _ACTIONS[_a]["thinking"] = False
+
+
+def llm_cfg(cfg: dict, action: str) -> dict:
+    """把该动作的思考开关注入 cfg（llm_call* 从 cfg 读，不改调用签名，
+    既有调用方与测试零改动）。"""
+    flag = (_ACTIONS.get(action) or {}).get("thinking")
+    if flag is None:
+        return cfg
+    return {**(cfg or {}), "thinking": flag}
 
 
 def parse_json_block(text: str):
