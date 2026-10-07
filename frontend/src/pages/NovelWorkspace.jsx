@@ -4,11 +4,11 @@
 import React, {
   memo, useCallback, useEffect, useImperativeHandle, useRef, useState,
 } from 'react';
-import { App as AntApp, Button, InputNumber, Modal, Switch, Tooltip } from 'antd';
+import { App as AntApp, Button, Dropdown, InputNumber, Modal, Switch, Tooltip } from 'antd';
 import {
-  ArrowLeftOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined,
-  ExportOutlined, SearchOutlined,
-  FileDoneOutlined, FormOutlined, PlusOutlined, SafetyOutlined,
+  ArrowLeftOutlined, CheckOutlined, CloseOutlined, DeleteOutlined,
+  OrderedListOutlined, SearchOutlined,
+  FileDoneOutlined, FormOutlined, MoreOutlined, PlusOutlined, SafetyOutlined,
   UpOutlined, DownOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
@@ -27,6 +27,10 @@ const ACTION_LABELS = {
   polish: '润色', shorten: '更精炼', expand: '扩写', restyle: '切换风格',
   translate: '翻译',
 };
+const MORE_ITEMS = [
+  { key: 'batch', label: '批量生成' },
+  { key: 'export', label: '导出' },
+];
 const LENGTH_PRESETS = [
   { value: 'short', label: '短篇', desc: '1 卷 · 6-10 章 · 2-3 万字' },
   { value: 'medium', label: '中篇', desc: '2-3 卷 · 10-30 万字' },
@@ -112,32 +116,36 @@ const ChapterEditor = memo(function ChapterEditor({
       },
       stream(md) {
         if (!ed || ed.isDestroyed) return false;
-        // 每块必须落成独立段落：字符串直插会被 ProseMirror 并进当前段，
-        // 段落边界全丢（存回库里就是一整坨）。段首全角空格原样保留。
+        // 每块落成独立段落：字符串直插会被并进当前段，段界全丢（存回库是一整坨）。
+        // 一次只传一个节点——tiptap 对「数组」会走 nodeFromJSON，收到真 Node 对象
+        // 直接抛错并被它的 try/catch 吞掉，表现为只有第一句写得进去。
         const parts = String(md || '').split(/\n+/)
           .map((s) => s.replace(/\r/g, '')).filter((s) => s.trim());
         if (!parts.length) return false;
         const schema = ed.state.schema;
         const size = ed.state.doc.content.size;
         if (streamPos == null) streamPos = Math.min(empty ? from : to, size);
-        const at = Math.min(streamPos, ed.state.doc.content.size);
-        const nodes = parts.map(
-          (t) => schema.node('paragraph', null, [schema.text(t)]));
-        const before = ed.state.doc.content.size;
-        const $at = ed.state.doc.resolve(at);
-        if ($at.parent.type.name === 'paragraph' && $at.parent.content.size === 0) {
-          // 落点是空段落（新开章的首块）：直接填进去，另起段会多出一行空行
-          const [first, ...rest] = parts;
-          ed.chain().insertContentAt(at, schema.text(first)).run();
-          if (rest.length) {
-            ed.chain().insertContentAt(at + first.length,
-              rest.map((t) => schema.node('paragraph', null, [schema.text(t)]))).run();
+
+        let ok = false;
+        for (const text of parts) {
+          const at = Math.min(streamPos, ed.state.doc.content.size);
+          const $at = ed.state.doc.resolve(at);
+          const before = ed.state.doc.content.size;
+          if ($at.parent.type.name === 'paragraph' && $at.parent.content.size === 0) {
+            // 新开章的首块：填进空段落（另起段会多一行空行）
+            ed.chain().insertContentAt(at, schema.text(text)).run();
+          } else {
+            // 插到顶层块之后的块边界；depth 0 表示已在块边界
+            const pos = $at.depth === 0 ? at : $at.after(1);
+            ed.chain().insertContentAt(
+              pos, schema.node('paragraph', null, schema.text(text))).run();
           }
-        } else {
-          ed.chain().insertContentAt(at, nodes).run();
+          const changed = ed.state.doc.content.size - before;
+          if (changed <= 0) break;      // 插不进去就停，别把后面的块也带崩
+          streamPos += changed;
+          ok = true;
         }
-        streamPos += ed.state.doc.content.size - before;
-        return true;
+        return ok;
       },
     };
   }, []);
@@ -147,18 +155,34 @@ const ChapterEditor = memo(function ChapterEditor({
   const applyFixPreview = useCallback((original, newText) => {
     const ed = edRef.current;
     if (!ed || ed.isDestroyed || !original) return false;
+    // 正文纯文本（段间补 \n，跨段引用才对得上）+ 每段文本的文档坐标
     let full = '';
     const spans = [];
     ed.state.doc.descendants((node, pos) => {
+      if (node.isBlock) { if (full) full += '\n'; return true; }
       if (node.isText) {
         spans.push({ start: full.length, pos, len: node.text.length });
         full += node.text;
       }
       return true;
     });
-    const idx = full.indexOf(original);
-    if (idx < 0) return false;
-    const endIdx = idx + original.length;
+    const findRange = (needle) => {
+      const hit = full.indexOf(needle);
+      if (hit >= 0) return [hit, hit + needle.length];
+      // 兜底：审查引用回来的空白/换行常与正文不一致，按去空白的内容再定位
+      let nfull = '';
+      const map = [];
+      for (let i = 0; i < full.length; i += 1) {
+        if (!/\s/.test(full[i])) { nfull += full[i]; map.push(i); }
+      }
+      const nq = needle.replace(/\s+/g, '');
+      const ni = nq ? nfull.indexOf(nq) : -1;
+      if (ni < 0) return null;
+      return [map[ni], map[ni + nq.length - 1] + 1];
+    };
+    const range = findRange(original);
+    if (!range) return false;
+    const [idx, endIdx] = range;
     let from = null; let to = null;
     for (const sp of spans) {
       if (from === null && idx < sp.start + sp.len && idx >= sp.start) {
@@ -265,7 +289,8 @@ const ChapterEditor = memo(function ChapterEditor({
       {status && <span className="nw-status">{status}</span>}
       <TiptapEditor
         value={initialBody || ''}
-        placeholder="本章正文…先在右侧「细纲」理好章节卡，再点「写整章」"
+        toolbar={false}
+        placeholder="本章正文…光标停在空行按空格召唤 AI，选中文字右键有菜单"
         onReady={(ed) => { edRef.current = ed; }}
         onChange={onChange}
         onSpaceSummon={() => { window.dispatchEvent(new CustomEvent('novel-ai-summon')); }}
@@ -300,6 +325,7 @@ export default function NovelWorkspace({ uid, go }) {
   const [batchRange, setBatchRange] = useState({ from: 1, to: 0, auto_review: true });
   const [noKey, setNoKey] = useState(false);
   const [chQuery, setChQuery] = useState('');
+  const [navOpen, setNavOpen] = useState(false);   // 左侧目录：窄轨常驻，点开浮层
   const [collapsedVols, setCollapsedVols] = useState(new Set());
   const [planJob, setPlanJob] = useState(null);   // {volume_idx, running, done, error, created}
   const [skipWizard, setSkipWizard] = useState(false);
@@ -338,11 +364,12 @@ export default function NovelWorkspace({ uid, go }) {
   const onDirty = useCallback(() => {}, []);
 
   const switchChapter = async (id) => {
-    if (id === currentId) return;
+    if (id === currentId) { setNavOpen(false); return; }
     await edApiRef.current?.flush();
     setCurrentId(id);
     setArchiveData(null); setIssues(null); setAiDraft(null);
     setSelPreview(null); setUndoBody(null);
+    setNavOpen(false);   // 选完章把目录收回窄轨，正文占满
   };
 
   /* 编辑器 → AI 面板的召唤事件（ChapterEditor 不感知面板） */
@@ -404,8 +431,12 @@ export default function NovelWorkspace({ uid, go }) {
     const aiSel = opts.aiSel ?? edApiRef.current?.sel() ?? null;
     const selection = (opts.selection ?? (aiSel?.text || '')).trim();
     const needsChapter = ['gen_chapter', 'continue', 'archive', 'review',
-      'chapter_card'].includes(action);
+      'chapter_card', 'fix_issue'].includes(action);
     if (needsChapter && !currentId) { message.warning('先选择一章'); return; }
+    if (action === 'review' && archiveData) {
+      // 存档没写回 → 新角色还没进名册，审查会把他们当"名册外人物"报出来
+      message.warning('本章还有未写回的存档：建议先「确认写回」再审查，否则新人物会被误报');
+    }
     stopAiRef.current = false;
     setAiLive(null);
     setAiRunning(true);
@@ -470,7 +501,12 @@ export default function NovelWorkspace({ uid, go }) {
         await edApiRef.current?.flush();
       }
       setUndoBody(bodyBefore);
-      if (failed) message.warning('AI 提前中断，仅写入收到的部分');
+      if (failed) { message.warning('AI 提前中断，仅写入收到的部分'); return; }
+      // 正文落库后自动审一次：顺序上排在「存档写回」之后就不会误报名册外人物
+      if (action === 'gen_chapter' && !stopAiRef.current) {
+        message.success('本章已写入，正在跑一致性审查…');
+        autoReview(600);
+      }
       return;
     }
     if (!full) {
@@ -482,6 +518,18 @@ export default function NovelWorkspace({ uid, go }) {
       full = normParagraphs(full);   // 单换行升级双换行，防 Markdown 合并段落
     }
     handleStructured(action, full, { ...opts, aiSel: opts.aiSel ?? aiSel ?? null });
+  };
+
+  /* 自动审查：写完一章 / 存档写回后自动跑一次一致性审查。
+     必须经 ref 调最新版 runAi——否则闭包里的 aiRunning 还是旧值，会把自己挡在门外。 */
+  const runAiRef = useRef(runAi);
+  const aiRunRef = useRef(aiRunning);
+  useEffect(() => { runAiRef.current = runAi; aiRunRef.current = aiRunning; });
+  const autoReview = (delay = 500) => {
+    setTimeout(() => {
+      if (aiRunRef.current) return;    // 有别的动作在跑就不插队
+      runAiRef.current('review');
+    }, delay);
   };
 
   const tryJson = (text) => {
@@ -675,7 +723,8 @@ export default function NovelWorkspace({ uid, go }) {
       setBible(d.bible);
       setChapters((old) => old.map((c) => (c.id === currentId ? d.chapter : c)));
       setArchiveData(null);
-      message.success(`已写回：人物 ${d.applied.characters.length} · 新人物 ${d.applied.new_characters.length} · 埋伏笔 ${d.applied.planted.length} · 收伏笔 ${d.applied.paid.length}`);
+      message.success(`已写回：人物 ${d.applied.characters.length} · 新人物 ${d.applied.new_characters.length} · 埋伏笔 ${d.applied.planted.length} · 收伏笔 ${d.applied.paid.length}——正在按新名册跑一致性审查`);
+      autoReview(300);   // 名册/状态刚更新，此时审查才不会把新角色当"名册外人物"
     } catch (e) { message.error(e.message); }
   };
 
@@ -898,13 +947,27 @@ export default function NovelWorkspace({ uid, go }) {
                  if (t) api('PUT', `/api/novels/${uid}`, { title: t }).catch(() => {});
                }} />
         <div className="nw-ops">
-          <Button size="small" icon={<FormOutlined />} disabled={aiRunning || noKey || !chapter}
+          <Button size="small" type="primary" icon={<FormOutlined />}
+                  disabled={aiRunning || noKey || !chapter}
                   onClick={() => runAi('gen_chapter')}>写整章</Button>
-          <Button size="small" icon={<ExportOutlined />} disabled={!chapters.length}
-                  onClick={() => { setBatchRange({ from: 1, to: chapters.length, auto_review: true }); setBatchOpen(true); }}>
-            批量生成
-          </Button>
-          <Button size="small" icon={<DownloadOutlined />} onClick={exportBook}>导出</Button>
+          <Button size="small" icon={<FileDoneOutlined />}
+                  disabled={aiRunning || noKey || !chapter}
+                  onClick={() => runAi('archive')}>存档</Button>
+          <Button size="small" icon={<SafetyOutlined />}
+                  disabled={aiRunning || noKey || !chapter}
+                  onClick={() => runAi('review')}>审查</Button>
+          <Dropdown trigger={['click']} menu={{
+            items: MORE_ITEMS,
+            onClick: ({ key }) => {
+              if (key === 'batch') {
+                if (!chapters.length) return;
+                setBatchRange({ from: 1, to: chapters.length, auto_review: true });
+                setBatchOpen(true);
+              } else if (key === 'export') exportBook();
+            },
+          }}>
+            <Button size="small" icon={<MoreOutlined />}>更多</Button>
+          </Dropdown>
         </div>
       </div>
 
@@ -948,6 +1011,15 @@ export default function NovelWorkspace({ uid, go }) {
       )}
 
       <div className="nw-body">
+        <nav className={`nw-rail${navOpen ? ' open' : ''}`}>
+          <button className="nw-rail-btn"
+                  title={navOpen ? '收起目录' : '展开目录'}
+                  onClick={() => setNavOpen((o) => !o)}>
+            {navOpen ? <CloseOutlined /> : <OrderedListOutlined />}
+          </button>
+          <span className="nw-rail-no">{chapter ? chNo(chapter) : '—'}</span>
+          <span className="nw-rail-count">{chapters.length} 章</span>
+        </nav>
         <aside className="nw-chapters">
           <div className="nwc-search">
             <SearchOutlined />
@@ -1027,14 +1099,22 @@ export default function NovelWorkspace({ uid, go }) {
         <section className="nw-editor">
           {chapter ? (
             <>
-              <input className="nw-ch-title" placeholder="本章标题" maxLength={200}
-                     key={`t-${chapter.id}`}
-                     defaultValue={chapter.title || ''}
-                     onBlur={(e) => {
-                       const t = e.target.value;
-                       setChapters((old) => old.map((c) => (c.id === chapter.id ? { ...c, title: t } : c)));
-                       api('PUT', `/api/novels/chapters/${chapter.id}`, { title: t }).catch(() => {});
-                     }} />
+              <header className="nw-ch-head">
+                <div className="nw-ch-eyebrow">
+                  <span>{(novel.volumes || []).find((v) => v.idx === chapter.volume_idx)?.title
+                    || (chapter.volume_idx > 1 ? `第${chapter.volume_idx}卷` : '正文')}</span>
+                  <i />
+                  <span>第 {chNo(chapter)} 章 / 共 {chapters.length} 章</span>
+                </div>
+                <input className="nw-ch-title" placeholder="本章标题" maxLength={200}
+                       key={`t-${chapter.id}`}
+                       defaultValue={chapter.title || ''}
+                       onBlur={(e) => {
+                         const t = e.target.value;
+                         setChapters((old) => old.map((c) => (c.id === chapter.id ? { ...c, title: t } : c)));
+                         api('PUT', `/api/novels/chapters/${chapter.id}`, { title: t }).catch(() => {});
+                       }} />
+              </header>
               <ChapterEditor
                 key={`ce-${chapter.id}`}
                 chapterId={chapter.id}
@@ -1045,7 +1125,7 @@ export default function NovelWorkspace({ uid, go }) {
               />
             </>
           ) : (
-            <div className="nw-empty">左侧选择或新建一章开始写作</div>
+            <div className="nw-empty">点左上角的目录按钮选一章，或新建一章开始写作</div>
           )}
         </section>
 

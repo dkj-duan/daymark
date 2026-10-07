@@ -56,6 +56,7 @@ const Btn = ({ on, onClick, title, children }) => (
 export default function TiptapEditor({
   value, editable = true, placeholder = '', onReady, onChange, onImages,
   onSpaceSummon, onContextMenuRelay, onAiToggle, onPickImages, onSaveShortcut,
+  toolbar = true,
 }) {
   const [, force] = useReducer((x) => x + 1, 0);
   const [full, setFull] = useState(false);
@@ -188,7 +189,7 @@ export default function TiptapEditor({
 
   return (
     <div className={`ntt-root${full ? ' ntt-full' : ''}`}>
-      {editable && (
+      {editable && toolbar && (
         <div className="ntt-toolbar">
           <Btn title="正文" on={!editor.isActive('heading')} onClick={() => chain().setParagraph().run()}>P</Btn>
           {[1, 2, 3].map((l) => (

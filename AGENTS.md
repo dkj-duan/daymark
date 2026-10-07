@@ -57,6 +57,7 @@
 - `.js` 文件里不要写 JSX（用 `createElement`，见 `routes.js` / `settingsMeta.js`）；`.jsx` 才可以用 JSX。
 - 样式：`styles/base.css` 设计令牌（CSS 变量）+ antd 主题 token（`util.js`）。
 - 按钮语义配色（全站统一，别自创）：页面主操作 `type="primary"`；卡片头/行内轻操作（刷新/编辑/展开）`type="text"` + `size="small"`；**破坏性操作（删除/清空/停止/移除）一律 `danger`**——实体按钮 `default+danger`、行内小操作 `text+danger`、确认弹窗用 `okButtonProps={{ danger: true }}`。「刷新」两档是约定不是漂移：工具栏用 default，卡片头用 text。
+- 小说工作台是「专注写作台」布局：左侧 46px 窄轨点开目录**浮层**（`.nw-rail.open + .nw-chapters`），右侧 50px 竖排 tab 点开**抽屉**（`.nv-side .nv-tabbody`，`right:100%` 悬浮），两者都盖在正文之上、**不占写作区宽度**；中间 `.nw-editor > *` 统一限宽 880 居中（章头 eyebrow + 26px 章标题 + 纸面正文）；顶栏固定分组＝「写整章」`primary` ＋ 存档/审查 ＋「更多」菜单（批量生成/导出）。改这块先读这段，别把两侧面板再塞回 flex 流。
 
 ## 后端约定
 

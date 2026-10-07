@@ -21,6 +21,7 @@ const CATEGORIES = [
   { value: 'timeline', label: '时间线', icon: <FieldTimeOutlined /> },
 ];
 const CAT_ICON = Object.fromEntries(CATEGORIES.map((c) => [c.value, c.icon]));
+const TAB_LABELS = { bible: '设定', outline: '章纲', card: '细纲', archive: '存档' };
 const ROLES = ['主角', '配角', '反派', '龙套'];
 const TURNS = ['无', '小', '大', '重大'];
 const ISSUE_TYPES = {
@@ -191,21 +192,21 @@ function BibleCard({ card, onOpen }) {
       <div className="nvb-main">
         <div className="nvb-name-row">
           <span className="nvb-name">{card.name || '未命名'}</span>
+          <span className="nvb-tags">
+            {card.category === 'character' && ex.role && (
+              <span className={roleColor}>{ex.role}</span>)}
+            {card.category === 'character' && ex.gender && (
+              <span className="nvb-tag">{ex.gender}</span>)}
+            {card.category === 'foreshadow' && (
+              <span className={`nvb-tag stage-${ex.status || 'planted'}`}>{stage.text}</span>)}
+            {card.category === 'world' && ex.rules && <span className="nvb-tag rule">硬规则</span>}
+          </span>
         </div>
         <div className="nvb-desc">{(card.content || '').slice(0, 90) || '（空）'}</div>
-        <div className="nvb-tags">
-          {card.category === 'character' && ex.role && (
-            <span className={roleColor}>{ex.role}</span>)}
-          {card.category === 'character' && ex.gender && (
-            <span className="nvb-tag">{ex.gender}</span>)}
-          {card.category === 'foreshadow' && (
-            <span className={`nvb-tag stage-${ex.status || 'planted'}`}>{stage.text}</span>)}
-          {card.category === 'world' && ex.rules && <span className="nvb-tag rule">硬规则</span>}
-        </div>
         {card.category === 'character' && (ex.goals || {}).surface && (
           <div className="nvb-two">
-            <span>表面={ex.goals.surface}</span>
-            <span>深层={ex.goals.deep || '—'}</span>
+            <span>表面 {ex.goals.surface}</span>
+            <span>深层 {ex.goals.deep || '—'}</span>
           </div>
         )}
         {card.category === 'foreshadow' && (
@@ -642,9 +643,16 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
   onOpenGenesis, uid,
 }, ref) {
   const [tab, setTab] = useState('bible');
+  const [open, setOpen] = useState(false);   // 贴边抽屉：常驻竖排 tab，点开滑出面板
   const [cat, setCat] = useState('character');
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState(null);
+
+  const pickTab = (k) => {
+    if (k === tab && open) { setOpen(false); return; }
+    setTab(k);
+    setOpen(true);
+  };
   const [bibleModal, setBibleModal] = useState(null);   // {card, isNew}
   const [synModal, setSynModal] = useState(false);
   const [volModal, setVolModal] = useState(null);       // {idx}
@@ -660,6 +668,7 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
     receiveSuggestions(list) {
       setSuggestions(list || []);
       setTab('bible');
+      setOpen(true);       // 提炼建议要让人看见，抽屉自动打开
     },
   }), []);
 
@@ -700,14 +709,19 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
   };
 
   return (
-    <aside className="nv-side">
+    <aside className={`nv-side${open ? ' open' : ''}`}>
       <div className="nv-tabs">
         {[['bible', '设定'], ['outline', '章纲'], ['card', '细纲'], ['archive', '存档']].map(([k, label]) => (
-          <button key={k} className={`nv-tab${tab === k ? ' on' : ''}`}
-                  onClick={() => setTab(k)}>{label}</button>
+          <button key={k} className={`nv-tab${tab === k && open ? ' on' : ''}`}
+                  onClick={() => pickTab(k)}>{label}</button>
         ))}
       </div>
       <div className="nv-tabbody">
+        <div className="nv-panel-head">
+          <span className="nv-panel-title">{TAB_LABELS[tab]}</span>
+          <button className="nv-panel-x" title="收起面板"
+                  onClick={() => setOpen(false)}><CloseOutlined /></button>
+        </div>
         {tab === 'bible' && (
           <div className="nvb">
             <div className="nvb-tools">
@@ -716,19 +730,25 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
                 <input placeholder="搜索设定…" value={query} maxLength={50}
                        onChange={(e) => setQuery(e.target.value)} />
               </div>
-              <Tooltip title="从本章正文提炼设定">
-                <button className="nvb-round" disabled={aiRunning || !chapter?.body}
-                        onClick={() => onRunAi('extract_bible')}><RobotOutlined /></button>
+              <button className="nvb-round add" title="新建设定" onClick={addCard}>
+                <PlusOutlined />
+              </button>
+            </div>
+            <div className="nvb-acts">
+              <Tooltip title="从本章正文提炼未登记的设定">
+                <button className="nvb-act" disabled={aiRunning || !chapter?.body}
+                        onClick={() => onRunAi('extract_bible')}>
+                  <RobotOutlined /> 提炼本章
+                </button>
               </Tooltip>
               <Tooltip title={novel?.synopsis
                 ? '从总纲生成人物 / 世界观 / 长线伏笔'
                 : '先在「章纲」起草总纲，才能生成设定'}>
-                <button className="nvb-round" disabled={aiRunning || !novel?.synopsis}
+                <button className="nvb-act" disabled={aiRunning || !novel?.synopsis}
                         onClick={() => onRunAi('bible_from_synopsis')}>
-                  <RobotOutlined />
+                  <RobotOutlined /> 从总纲生成
                 </button>
               </Tooltip>
-              <button className="nvb-round add" onClick={addCard}><PlusOutlined /></button>
             </div>
             <div className="nvb-chips">
               {CATEGORIES.map((c) => (
