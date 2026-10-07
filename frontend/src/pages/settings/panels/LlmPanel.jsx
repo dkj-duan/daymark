@@ -136,7 +136,7 @@ export default function LlmPanel({
           <InputNumber min={0} max={1.5} step={0.1} value={llm.temperature ?? 0.3} onChange={(v) => setLlm({ temperature: v ?? 0.3 })} />
         </SettingRow>
         <SettingRow label="Max Tokens">
-          <InputNumber min={256} max={16000} step={256} value={llm.max_tokens ?? 4096} onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
+          <InputNumber min={256} max={131072} step={256} value={llm.max_tokens ?? 4096} onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
         </SettingRow>
         <SettingRow label="超时（秒）" hint="超时自动回落">
           <InputNumber min={5} max={120} value={llm.timeout_sec ?? 30} onChange={(v) => setLlm({ timeout_sec: v ?? 30 })} />
@@ -165,7 +165,7 @@ export default function LlmPanel({
                        onChange={(v) => setAiScene('ssh', { temperature: v ?? -1 })} />
         </SettingRow>
         <SettingRow label="输出上限 (Max Tokens)">
-          <InputNumber min={256} max={16000} step={256}
+          <InputNumber min={256} max={131072} step={256}
                        value={ai?.ssh?.max_tokens ?? 4000}
                        onChange={(v) => setAiScene('ssh', { max_tokens: v ?? 4000 })} />
         </SettingRow>
@@ -190,7 +190,7 @@ export default function LlmPanel({
                        onChange={(v) => setAiScene('notes', { temperature: v ?? -1 })} />
         </SettingRow>
         <SettingRow label="输出上限 (Max Tokens)">
-          <InputNumber min={256} max={16000} step={256}
+          <InputNumber min={256} max={131072} step={256}
                        value={ai?.notes?.max_tokens ?? 4000}
                        onChange={(v) => setAiScene('notes', { max_tokens: v ?? 4000 })} />
         </SettingRow>

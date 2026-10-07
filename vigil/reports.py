@@ -593,7 +593,7 @@ def llm_params(cfg: dict) -> dict:
     cfg = cfg or {}
     return {
         "temperature": _clamp_cfg_num(cfg.get("temperature"), 0.0, 1.5, 0.3),
-        "max_tokens": int(_clamp_cfg_num(cfg.get("max_tokens"), 256, 16000, 4096)),
+        "max_tokens": int(_clamp_cfg_num(cfg.get("max_tokens"), 256, 131072, 4096)),
         "timeout": int(_clamp_cfg_num(cfg.get("timeout_sec"), 5, 120, LLM_TIMEOUT)),
     }
 
@@ -703,7 +703,7 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
     if temperature is not None:
         params["temperature"] = _clamp_cfg_num(temperature, 0.0, 1.5, params["temperature"])
     if max_tokens is not None:
-        params["max_tokens"] = int(_clamp_cfg_num(max_tokens, 256, 16000, params["max_tokens"]))
+        params["max_tokens"] = int(_clamp_cfg_num(max_tokens, 256, 131072, params["max_tokens"]))
     payload = json.dumps({
         "model": model,
         "messages": messages,
@@ -792,7 +792,7 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
         "model": model,
         "messages": messages,
         "temperature": params["temperature"],
-        "max_tokens": int(_clamp_cfg_num(max_tokens, 256, 16000, params["max_tokens"])),
+        "max_tokens": int(_clamp_cfg_num(max_tokens, 256, 131072, params["max_tokens"])),
         "stream": True,
     }).encode("utf-8")
     req = urllib.request.Request(

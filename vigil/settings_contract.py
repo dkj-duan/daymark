@@ -341,7 +341,7 @@ def ai_view(stored: dict | None) -> dict:
         return {
             "system_extra": str(s_raw.get("system_extra") or "")[:4000],
             "temperature": _ai_temperature(s_raw.get("temperature")),
-            "max_tokens": _clamp_field(s_raw, "max_tokens", 256, 16000, 4000),
+            "max_tokens": _clamp_field(s_raw, "max_tokens", 256, 131072, 4000),
         }
 
     return {"ssh": scene(raw.get("ssh") or {}),

@@ -12,11 +12,12 @@ import uuid
 
 from .api_common import ApiError
 
-# 笔记上下文限长：与 SSH AI（终端缓冲尾 4000 字符）同量级，防 token 爆炸
-_CONTEXT_MAX = 8000
-_HEAD = 2000
-_TAIL = 4000
-_SELECTION_MAX = 6000
+# 笔记上下文限长：主流模型上下文已到 1M token，32000 字（≈2-3 万 token）
+# 只是防极端长文的费用/延迟保险丝，不再是能力上限
+_CONTEXT_MAX = 32000
+_HEAD = 10000
+_TAIL = 20000
+_SELECTION_MAX = 16000
 _PROMPT_MAX = 2000
 
 

@@ -502,7 +502,7 @@ class SettingsApiMixin:
             if "temperature" in llm_in and llm_in["temperature"] is not None:
                 llm["temperature"] = _clamp(llm_in["temperature"], 0.0, 1.5, 0.3)
             if "max_tokens" in llm_in and llm_in["max_tokens"] is not None:
-                llm["max_tokens"] = _clamp_int(llm_in["max_tokens"], 256, 16000, 4096)
+                llm["max_tokens"] = _clamp_int(llm_in["max_tokens"], 256, 131072, 4096)
             if "timeout_sec" in llm_in and llm_in["timeout_sec"] is not None:
                 llm["timeout_sec"] = _clamp_int(llm_in["timeout_sec"], 5, 120, 30)
             if "segmented" in llm_in:
@@ -536,7 +536,7 @@ class SettingsApiMixin:
             if "temperature" in s_in and s_in["temperature"] is not None:
                 cur["temperature"] = _ai_temperature(s_in["temperature"])
             if "max_tokens" in s_in and s_in["max_tokens"] is not None:
-                cur["max_tokens"] = _clamp_int(s_in["max_tokens"], 256, 16000, 4000)
+                cur["max_tokens"] = _clamp_int(s_in["max_tokens"], 256, 131072, 4000)
         self.storage.set_setting("ai", new)
 
     def _save_clipboard_settings(self, c_in):

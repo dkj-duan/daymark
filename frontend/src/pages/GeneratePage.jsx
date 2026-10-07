@@ -11,6 +11,7 @@ import { api } from '../api.js';
 import { fmtTime } from '../util.js';
 import { PageLoading, PageEmpty } from '../ui.jsx';
 import { Markdown } from '../markdown.jsx';
+import TiptapEditor from '../components/TiptapEditor.jsx';
 import ReportPreviewModal from '../ReportPreviewModal.jsx';
 import ReportDiffConfirm from '../ReportDiffConfirm.jsx';
 import AiProgress from '../AiProgress.jsx';
@@ -527,15 +528,29 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
                 </div>
               </div>
               <div className="gen-diff-pane gen-diff-pane-draft">
-                <div className="gen-diff-pane-label">精修草稿（未保存）</div>
+                <div className="gen-diff-pane-label">精修草稿（未保存，可直接编辑）</div>
                 <div className="md-body gen-diff-pane-body">
-                  <Markdown text={draft} q={hl} />
+                  <TiptapEditor
+                    value={draft}
+                    placeholder="精修草稿…"
+                    onSaveShortcut={applyDraft}
+                    onChange={setDraft}
+                  />
                 </div>
               </div>
             </div>
           ) : (
             <div className="md-body gen-doc-body">
-              <Markdown text={displayMd} q={hl} />
+              {draft ? (
+                <TiptapEditor
+                  value={draft}
+                  placeholder="精修草稿可直接编辑，改完点「确认保存」或 Ctrl+S"
+                  onSaveShortcut={applyDraft}
+                  onChange={setDraft}
+                />
+              ) : (
+                <Markdown text={displayMd} q={hl} />
+              )}
             </div>
           )}
           {generating && <AiProgress title="正在生成周报" />}

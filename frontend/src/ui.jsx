@@ -63,7 +63,7 @@ export function BackToTop({ containerRef, threshold = 280, label = '返回顶部
     // 2) 常见滚动层
     collectTargets().forEach(resetScroll);
     document.querySelectorAll(
-      '.ne-editor, .nf-preview, .vditor-reset, .app-content, .notes-full, .page, .app-main',
+      '.ne-editor, .nf-preview, .ntt-prose, .app-content, .notes-full, .page, .app-main',
     ).forEach(resetScroll);
     if (window.scrollTo) window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
     if (document.scrollingElement) document.scrollingElement.scrollTop = 0;

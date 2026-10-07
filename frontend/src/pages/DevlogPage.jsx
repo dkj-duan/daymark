@@ -1,29 +1,21 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, Modal, Segmented, Tooltip } from 'antd';
-import {
-  BoldOutlined, CheckSquareOutlined, CodeOutlined, DeleteOutlined,
-  LinkOutlined, OrderedListOutlined, RobotOutlined, SaveOutlined,
-  UnorderedListOutlined,
-} from '@ant-design/icons';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { App as AntApp, Button, Modal, Tooltip } from 'antd';
+import { DeleteOutlined, RobotOutlined, SaveOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
-import { Markdown } from '../markdown.jsx';
+import TiptapEditor from '../components/TiptapEditor.jsx';
 import { useFocusScroll } from '../TabSearch.jsx';
 import ReportDiffConfirm from '../ReportDiffConfirm.jsx';
 import AiProgress from '../AiProgress.jsx';
 
-const MODES = [
-  { value: 'edit', label: '编辑' },
-  { value: 'split', label: '分栏' },
-  { value: 'preview', label: '预览' },
-];
 const AUTOSAVE_MS = 1500;
 
 /**
  * 开发日志正文（「记录」页的一个标签）。
  * 日期、搜索与切页守卫由 RecordsPage 持有；这里负责编辑与成文。
+ * 所见即所得（TipTap 渲染即编辑），不再有编辑/分栏/预览三态。
  */
-export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl = '' }) {
+export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
   const { message, modal } = AntApp.useApp();
   const [entry, setEntry] = useState(null);
   const [title, setTitle] = useState('');
@@ -32,7 +24,6 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(0);
-  const [mode, setMode] = useState('preview');  // 默认预览：日志以阅读为主，编辑时再切
   const [busy, setBusy] = useState(false);
   const [llmCfg, setLlmCfg] = useState(false);
   const [useLlm, setUseLlm] = useState(false);
@@ -42,7 +33,6 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
   const [diffConfirm, setDiffConfirm] = useState(null);
   /* 仅「一键总结」调用期间为 true：进度覆盖层只盖成文，不盖确认保存 */
   const [generating, setGenerating] = useState(false);
-  const areaRef = useRef(null);
   const timerRef = useRef(null);
   const targetRef = useRef(null);                 // 被守卫拦下的跳转目标 {day|tab}
   const dayRef = useRef(day);
@@ -136,23 +126,6 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
     setter(v);
     setDirty(true);
     scheduleSave();
-  };
-
-  /* 把选区包进 Markdown 标记；无选区时插入占位文字并选中，直接接着打字 */
-  const wrap = (before, after, placeholder) => {
-    const el = areaRef.current;
-    const text = snapRef.current.content;
-    const start = el ? el.selectionStart : text.length;
-    const end = el ? el.selectionEnd : text.length;
-    const sel = text.slice(start, end) || placeholder;
-    setContent(text.slice(0, start) + before + sel + after + text.slice(end));
-    setDirty(true);
-    scheduleSave();
-    requestAnimationFrame(() => {
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(start + before.length, start + before.length + sel.length);
-    });
   };
 
   /* LLM 开关与设置页共用 report.llm.enabled：进来读一次，切换即写回 */
@@ -265,14 +238,6 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
     });
   };
 
-  const onKeyDown = (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      saveNow().then((ok) => ok && message.success('已保存'));
-    }
-  };
-
-  const wordCount = useMemo(() => content.replace(/\s/g, '').length, [content]);
   const status = saving ? '保存中…'
     : dirty ? '有改动未保存'
       : savedAt ? `已自动保存 ${dayjs(savedAt).format('HH:mm:ss')}`
@@ -290,7 +255,6 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
         />
         <div className="dl-actions-r">
           <span className={`dl-status${dirty ? ' dirty' : ''}`}>{status}</span>
-          <Segmented size="small" options={MODES} value={mode} onChange={setMode} />
           <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（与设置里的 LLM 开关同步）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
             <button
               type="button"
@@ -316,41 +280,16 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null, hl 
         </div>
       </div>
 
-      {mode !== 'preview' && (
-        <div className="fit-none dl-toolbar">
-          <button type="button" title="加粗" onClick={() => wrap('**', '**', '粗体')}><BoldOutlined /></button>
-          <button type="button" title="行内代码" onClick={() => wrap('`', '`', 'code')}><CodeOutlined /></button>
-          <button type="button" title="二级标题" onClick={() => wrap('\n## ', '', '小标题')}><span className="tb-t">H2</span></button>
-          <button type="button" title="无序列表" onClick={() => wrap('\n- ', '', '事项')}><UnorderedListOutlined /></button>
-          <button type="button" title="有序列表" onClick={() => wrap('\n1. ', '', '事项')}><OrderedListOutlined /></button>
-          <button type="button" title="任务项" onClick={() => wrap('\n- [ ] ', '', '待办')}><CheckSquareOutlined /></button>
-          <button type="button" title="代码块" onClick={() => wrap('\n```\n', '\n```\n', 'npm run build')}><CodeOutlined /></button>
-          <button type="button" title="链接" onClick={() => wrap('[', '](https://)', '文字')}><LinkOutlined /></button>
-          <span className="dl-tools-hint">Ctrl+S 立即保存 · 停顿 {AUTOSAVE_MS / 1000} 秒自动保存 · {wordCount} 字</span>
-        </div>
-      )}
-
+      {/* 所见即所得：TipTap 渲染即编辑，不再有编辑/分栏/预览三态 */}
       <div className={`dl-work${ring ? ' focus-hit' : ''}`}>
-        {mode !== 'preview' && (
-          <div className="dl-edit">
-            <textarea
-              ref={areaRef}
-              className="dl-area"
-              placeholder={'今天做了什么？记下来。\n\n支持 Markdown：## 标题、- 列表、**粗体**、`代码`、``` 代码块 ```'}
-              value={content}
-              onChange={edit(setContent)}
-              onKeyDown={onKeyDown}
-              onBlur={() => { if (dirty) saveNow(); }}
-            />
-          </div>
-        )}
-        {mode !== 'edit' && (
-          <div className="dl-preview">
-            {content.trim()
-              ? <div className="dl-doc"><Markdown text={content} q={hl} /></div>
-              : <div className="dl-preview-empty">左边写，这里就是渲染后的效果。</div>}
-          </div>
-        )}
+        <div className="dl-edit">
+          <TiptapEditor
+            value={content}
+            placeholder="今天做了什么？记下来。"
+            onSaveShortcut={() => saveNow().then((ok) => ok && message.success('已保存'))}
+            onChange={(md) => edit(setContent)(md)}
+          />
+        </div>
         {generating && <AiProgress title="正在生成开发日志" />}
       </div>
 

@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import {
   ArrowLeftOutlined, CloudDownloadOutlined, CloseOutlined, CloudUploadOutlined,
-  DeleteOutlined, DownloadOutlined, EditOutlined, CheckOutlined, ExclamationCircleFilled,
+  DeleteOutlined, DownloadOutlined, ExclamationCircleFilled,
   FileOutlined, FolderOpenOutlined,
   PictureOutlined, PlayCircleOutlined, PlusOutlined, PushpinOutlined,
   SearchOutlined, SyncOutlined,
@@ -19,6 +19,7 @@ import { useFocusScroll } from '../TabSearch.jsx';
 import { debounce } from '../hooks.js';
 import { BackToTop } from '../ui.jsx';
 import NoteAiBar from '../components/NoteAiBar.jsx';
+import TiptapEditor from '../components/TiptapEditor.jsx';
 
 const AUTOSAVE_MS = 1500;
 const VIEWS = [
@@ -146,8 +147,8 @@ function SyncChip({ syncInfo, syncBusy, onRun, small = false }) {
  * 笔记（独立菜单页，由 NotesPage 包装）：双页面结构——
  *   #/notes        列表页：搜索 / 筛选 / 卡片流，点击卡片进入编辑页
  *   #/notes/<uid>  全屏编辑页：返回 + 标题 + 附件 + 编辑器 + 状态条
- * 编辑器滚动由 .ne-editor 外层容器接管（WebView2 下 vditor 可编辑 pre
- * 自己滚没有合成器平滑滚动），未保存改动由导航守卫 + 卸载兜底保存保护。
+ * 编辑器是 TipTap（ProseMirror 文档模型），滚动仍由 .ne-editor 外层容器接管，
+ * 未保存改动由导航守卫 + 卸载兜底保存保护；AI 写入走 TipTap 原生命令。
  */
 export default function NotesTab({ openUid = null, focus = null, hl = '', themeMode = 'light', setGuard, onProceed }) {
   const { message, modal } = AntApp.useApp();
@@ -168,25 +169,18 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const [leaving, setLeaving] = useState(false);
   const [q, setQ] = useState('');                    // 页内搜索（列表标题/正文过滤）
   const [syncBusy, setSyncBusy] = useState(null);    // 'push' | 'pull'：手动同步进行中
-  const [edReady, setEdReady] = useState(false);     // vditor 初始化完成（决定加载遮罩）
-  const [editMode, setEditMode] = useState(false);   // 默认预览，点「编辑」才进编辑器
+  const [edReady, setEdReady] = useState(false);     // 编辑器就绪（决定加载遮罩）
+  // 笔记页打开即编辑（2026-10-07 用户定稿）：不再有预览/编辑双态与「编辑」「完成」按钮
   const [aiOpen, setAiOpen] = useState(false);       // AI 写作助手浮层（仅编辑态）
-  const [aiAnchor, setAiAnchor] = useState('');      // 空行召唤的插入锚点（光标前文本片段）
-  const pendingEditRef = useRef(false);              // 新建后进入编辑
-  const editorRef = useRef(null);                    // vditor 实例
-  const editorElRef = useRef(null);
-  const previewElRef = useRef(null);                 // 预览 DOM
+  const editorRef = useRef(null);                    // TipTap 实例
   const cardsRef = useRef(null);                     // 列表滚动容器（返回顶部用）
   const editorScrollRef = useRef(null);              // 编辑器滚动容器（返回顶部用）
-  const editorReadyRef = useRef(false);
-  const switchingRef = useRef(false);                // setValue 期间忽略 input
   const timerRef = useRef(null);
   const targetRef = useRef(null);
   const snapRef = useRef({ title: '', body: '' });
   const curUidRef = useRef(null);
   const fileInputRef = useRef(null);
   const imgInputRef = useRef(null);
-  const aiToggleRef = useRef(null);                  // vditor 工具栏按钮 → 开关 AI 浮层（initEditor 闭包要最新值）
   const aiOpenRef = useRef(false);
   const noteAiRef = useRef(null);                    // NoteAiBar 暴露的右键菜单入口
 
@@ -230,11 +224,6 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const prevOpenRef = useRef(openUid);
   useEffect(() => {
     if (prevOpenRef.current && !openUid) loadListRef.current({});
-    // 打开已有笔记默认预览；新建标记 pendingEditRef 进入编辑
-    if (openUid) {
-      setEditMode(!!pendingEditRef.current);
-      if (pendingEditRef.current) pendingEditRef.current = false;
-    }
     prevOpenRef.current = openUid;
   }, [openUid]);
 
@@ -386,19 +375,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     };
   }, [openUid]);
 
-  /* 离开编辑页（回列表）时必须销毁 vditor 实例：编辑页分支卸载时 .ne-vditor
-     DOM 一起被移除，实例若还活着，再次进入时 initEditor 看到实例存在会跳过，
-     新容器绑不上任何实例——表现成"第二次打开笔记是空的" */
-  useEffect(() => {
-    if (openUid) return undefined;
-    try { editorRef.current?.destroy(); } catch { /* ignore */ }
-    editorRef.current = null;
-    editorReadyRef.current = false;
-    switchingRef.current = false;
-    lastSetRef.current = { uid: null, body: null };
-    setEdReady(false);
-    return undefined;
-  }, [openUid]);
+  /* 离开编辑页（回列表）：TipTap 实例随 TiptapEditor 卸载自毁，无需手动清理 */
 
   /* ---------- 自动保存 ---------- */
 
@@ -519,8 +496,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     return () => window.removeEventListener('keydown', onKey);
   }, [openUid, video, leaving, closeEditor]);
 
-  /* 切笔记 / 离开编辑态时收起 AI 浮层（选区与 uid 都变了，旧面板状态不可信） */
-  useEffect(() => { setAiOpen(false); }, [openUid, editMode]);
+  /* 切笔记时收起 AI 浮层（选区与 uid 都变了，旧面板状态不可信） */
+  useEffect(() => { setAiOpen(false); }, [openUid]);
 
   /* 标签增删：走同一条自动保存管道（快照里带 tags，PUT 全量落盘） */
   const onTagsChange = useCallback((arr) => {
@@ -530,281 +507,89 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     scheduleSave();
   }, [scheduleSave]);
 
-  /* ---------- vditor 编辑器 ---------- */
+  /* ---------- TipTap 编辑器（打开即编辑，Markdown 进出） ---------- */
 
   const bodyRef = useRef('');
   useEffect(() => { bodyRef.current = body; }, [body]);
-  const filesHandlerRef = useRef(null);
 
-  const initEditor = useCallback(async () => {
-    if (editorRef.current || initEditor.busy || !editorElRef.current) return;
-    initEditor.busy = true;
-    try {
-      let Vditor;
-      try {
-        ({ default: Vditor } = await import('vditor'));
-        await import('vditor/dist/index.css');
-      } catch { Vditor = null; }
-      if (!Vditor || !editorElRef.current || editorRef.current) return;
-      const dark = themeMode === 'dark';
-      const inst = new Vditor(editorElRef.current, {
-        lang: 'zh_CN',
-        mode: 'ir',
-        height: 'auto',   // 跟随内容生长，滚动交给外层 .ne-editor（合成器平滑滚动）
-        cache: { enable: false },
-        cdn: '/static/vditor',
-        theme: dark ? 'dark' : 'classic',
-        preview: { theme: { current: dark ? 'dark' : 'light', path: '/static/vditor/dist/css/content-theme' } },
-        value: bodyRef.current || '',
-        placeholder: '记下点什么…支持 Markdown，可直接粘贴/拖入图片',
-        toolbar: [
-          'headings', 'bold', 'italic', 'strike', '|',
-          'list', 'ordered-list', 'check', '|',
-          'quote', 'inline-code', 'code', 'link', 'table', '|',
-          {
-            name: 'note-image',
-            tip: '上传图片（也可粘贴 / 拖入）',
-            icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v9.3l3.3-3.3a1 1 0 0 1 1.4 0L14 16l2.3-2.3a1 1 0 0 1 1.4 0L20 16V6H5zm3.5 2.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/></svg>',
-            click: () => imgInputRef.current?.click(),
-          },
-          {
-            name: 'note-ai',
-            tip: 'AI 写作（续写 / 总结 / 摘要 / 解释 / 翻译）',
-            icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2.3 6.4 6.2 2.6-6.2 2.6L12 20.5l-2.3-6.4-6.2-2.6 6.2-2.6L12 2.5z"/></svg>',
-            click: () => aiToggleRef.current?.(),
-          },
-          'undo', 'redo', '|',
-          'fullscreen',
-        ],
-        after: () => {
-          editorReadyRef.current = true;
-          setEdReady(true);
-        },
-        input: (value) => {
-          if (switchingRef.current) return;
-          setBody(value);
-          setDirty(true);
-          scheduleSave();
-        },
-        upload: {
-          accept: 'image/*',
-          multiple: true,
-          handler: (files) => {
-            filesHandlerRef.current?.(Object.values(files || {}));
-            return null;   // 自己接管插入逻辑
-          },
-        },
-      });
-      editorRef.current = inst;
-    } finally {
-      initEditor.busy = false;
-    }
-  }, [scheduleSave, themeMode]);
-
-  /* 编辑页挂载且选中笔记后初始化（列表页没有编辑器元素，先跳过；预览态不建编辑器） */
-  useEffect(() => {
-    if (editMode && openUid && current) initEditor();
-  }, [editMode, openUid, current, initEditor]);
-  /* 组件卸载（切到别的标签）时销毁实例，回来后能重新初始化 */
-  useEffect(() => () => {
-    try { editorRef.current?.destroy(); } catch { /* ignore */ }
-    editorRef.current = null;
-    editorReadyRef.current = false;
-    setEdReady(false);
-  }, []);
-
-  /* 主题切换时编辑器跟随（初始化后 vditor 不会自动跟随） */
-  useEffect(() => {
-    const dark = themeMode === 'dark';
-    try {
-      editorRef.current?.setTheme?.(dark ? 'dark' : 'classic', dark ? 'dark' : 'light');
-    } catch { /* ignore */ }
-  }, [themeMode]);
-
-  /* 预览渲染：非编辑态用 Vditor.preview（完整 Markdown/图） */
-  useEffect(() => {
-    if (editMode || !openUid || !previewElRef.current) return undefined;
-    const el = previewElRef.current;
-    let cancelled = false;
-    (async () => {
-      try {
-        let Vditor;
-        try {
-          ({ default: Vditor } = await import('vditor'));
-          await import('vditor/dist/index.css');
-        } catch { Vditor = null; }
-        if (cancelled || !Vditor?.preview || !previewElRef.current) return;
-        const dark = themeMode === 'dark';
-        await Vditor.preview(previewElRef.current, bodyRef.current || '', {
-          cdn: '/static/vditor',
-          mode: dark ? 'dark' : 'light',
-          theme: {
-            current: dark ? 'dark' : 'light',
-            path: '/static/vditor/dist/css/content-theme',
-          },
-        });
-      } catch {
-        if (el) el.textContent = bodyRef.current || '';
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [editMode, openUid, current?.uid, body, themeMode]);
-
-  /* 预览 → 编辑：确保编辑器就绪并灌入正文 */
-  const enterEdit = useCallback(async () => {
-    setEditMode(true);
-    setEdReady(false);
-    await initEditor();
-    // 编辑器挂载后把当前正文灌进去（setValue 会触发 after）
-    const t = setInterval(() => {
-      const inst = editorRef.current;
-      if (inst?.setValue) {
-        inst.setValue(bodyRef.current || '');
-        clearInterval(t);
-        setEdReady(true);
-        try { inst.focus?.(); } catch { /* ignore */ }
-      }
-    }, 50);
-    setTimeout(() => clearInterval(t), 3000);
-  }, [initEditor]);
-
-  /* 编辑 → 预览：先保存再切 */
-  const leaveEdit = useCallback(async () => {
-    if (dirty || timerRef.current) {
-      const ok = await saveNow();
-      if (!ok) return;
-    }
-    setEditMode(false);
+  const onEditorReady = useCallback((ed) => {
+    editorRef.current = ed;
     setEdReady(true);
-  }, [dirty, saveNow]);
-
-  /* 换笔记时把正文灌进编辑器（编辑器就绪前先短暂等待）；
-     同 uid 同正文就跳过——避免重复整篇重解析 */
-  const lastSetRef = useRef({ uid: null, body: null });
-  useEffect(() => {
-    if (!current?.uid) return undefined;
-    let cancelled = false;
-    const trySet = (n) => {
-      if (cancelled) return;
-      const inst = editorRef.current;
-      if (inst && editorReadyRef.current) {
-        const bodyNow = bodyRef.current || '';
-        if (lastSetRef.current.uid !== current.uid || lastSetRef.current.body !== bodyNow) {
-          lastSetRef.current = { uid: current.uid, body: bodyNow };
-          switchingRef.current = true;
-          inst.setValue(bodyNow);
-          requestAnimationFrame(() => { switchingRef.current = false; });
-        }
-      } else if (n < 25) {
-        setTimeout(() => trySet(n + 1), 120);
-      }
-    };
-    trySet(0);
-    return () => { cancelled = true; };
-  }, [current?.uid]);   // eslint-disable-line react-hooks/exhaustive-deps
-
-  const insertToEditor = (text) => {
-    if (editorRef.current?.insertValue) editorRef.current.insertValue(text);
-    else setBody((b) => `${b}${text}`);
-  };
-
-  /* ---------- AI 写作助手（面板与 chip 状态都在 NoteAiBar 内部） ---------- */
-
-  /* 打开面板时快照选区文本：选区必须真在编辑器里（防列表页/别处的残留
-     选区混进 AI 上下文）。IR 模式 DOM 选区文本≈Markdown 源文本。 */
-  const captureSelection = useCallback(() => {
-    try {
-      const sel = window.getSelection();
-      const text = String(sel || '');
-      const irEl = editorRef.current?.vditor?.ir?.element;
-      if (!text.trim() || !irEl || !sel.anchorNode
-          || !irEl.contains(sel.anchorNode)) {
-        return { text: '' };
-      }
-      return { text };
-    } catch { return { text: '' }; }
   }, []);
 
-  /* AI 整段写入（插入与撤销共用）：源码拼接出的全量正文经 setValue 重解析，
-     switchingRef 挡住 input 回调防抖动 */
+  const onEditorChange = useCallback((md) => {
+    setBody(md);
+    setDirty(true);
+    scheduleSave();
+  }, [scheduleSave]);
+
+  /* 换笔记的正文换装由 TiptapEditor 的 key={uid} 重挂载 + value 同步负责，
+     不再需要 vditor 时代的 lastSet/switching 防抖逻辑 */
+
+  /* ---------- TipTap AI 桥（面板与 chip 状态都在 NoteAiBar 内部） ---------- */
+
+  /* 选区快照 + 应用：位置与文本在快照时冻结，应用时校验没被编辑挪走。
+     insertContentAt 已被 tiptap-markdown 接管，Markdown 字符串原子写入，
+     表格/代码块内也成立；流式插入用 stream()（块级，位置内部推进）。 */
+  const getAiSelection = useCallback(() => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed) return null;
+    const { from, to, empty } = ed.state.selection;
+    const text = empty ? '' : ed.state.doc.textBetween(from, to, '\n\n');
+    let streamPos = null;
+    return {
+      text,
+      empty,
+      apply(mode, md) {
+        if (!ed || ed.isDestroyed) return false;
+        const size = ed.state.doc.content.size;
+        const f = Math.min(from, size);
+        const t = Math.min(to, size);
+        const valid = empty || ed.state.doc.textBetween(f, t, '\n\n') === text;
+        if (mode === 'replace') {
+          if (empty || !valid) return false;   // 选区已被编辑挪走
+          ed.chain().focus().insertContentAt({ from: f, to: t }, md).run();
+          return true;
+        }
+        if (mode === 'after') {
+          ed.chain().focus().insertContentAt(t, `\n\n${md}\n`).run();
+          return true;
+        }
+        ed.chain().focus().insertContentAt(f, md).run();   // caret：无选区直插
+        return true;
+      },
+      /* 流式：每次插一个完整块，插入位置内部推进（用户在插入点之前的编辑会
+         使位置漂移——生成只花几秒，接受这个边缘情况） */
+      stream(md) {
+        if (!ed || ed.isDestroyed) return false;
+        const size = ed.state.doc.content.size;
+        if (streamPos == null) streamPos = Math.min(empty ? from : to, size);
+        const before = ed.state.doc.content.size;
+        ed.chain().insertContentAt(streamPos, md).run();
+        streamPos += ed.state.doc.content.size - before;
+        return true;
+      },
+    };
+  }, []);
+
+  /* AI 流式撤销：恢复快照正文（编辑器经 value 同步全量重解析） */
   const resetBodyText = useCallback((text) => {
     setBody(text);
     setDirty(true);
     scheduleSave();
-    lastSetRef.current = { uid: curUidRef.current, body: text };
-    const inst = editorRef.current;
-    if (inst?.setValue) {
-      switchingRef.current = true;
-      inst.setValue(text);
-      requestAnimationFrame(() => { switchingRef.current = false; });
-    }
   }, [scheduleSave]);
 
-  /* 空行召唤的插入锚点：光标前最后一段非空白文本（之后在源码里 indexOf 定位） */
-  const anchorBeforeCaret = useCallback(() => {
-    try {
-      const irEl = editorRef.current?.vditor?.ir?.element;
-      const sel = window.getSelection();
-      if (!irEl || !sel || !sel.anchorNode || !irEl.contains(sel.anchorNode)) return '';
-      const r = document.createRange();
-      r.selectNodeContents(irEl);
-      r.setEnd(sel.anchorNode, sel.anchorOffset);
-      const m = r.toString().match(/(\S{1,24})\s*$/);
-      return m ? m[1] : '';
-    } catch { return ''; }
+  /* 空行按空格召唤（TiptapEditor 的 handleKeyDown 判定空块后回调） */
+  const summonAi = useCallback(() => { setAiOpen(true); }, []);
+
+  /* 选区右键转发给 NoteAiBar（无选区时 TiptapEditor 已放行原生菜单） */
+  const onCtxRelay = useCallback((e) => {
+    noteAiRef.current?.openContextMenu(e.clientX, e.clientY);
   }, []);
 
-  /* initEditor 的 toolbar 闭包不会随渲染刷新，经 ref 转发最新的开关；
-     工具栏入口没有空行锚点语义，打开时清掉 */
-  useEffect(() => {
-    aiToggleRef.current = () => {
-      setAiAnchor('');
-      setAiOpen((v) => !v);
-    };
+  const undoAi = useCallback(() => {
+    try { editorRef.current?.commands.undo(); } catch { /* ignore */ }
   }, []);
-
-  /* 编辑器就绪后绑定两个召唤入口：
-     ① 空行按空格 → 打开 AI 并吞掉这个空格（行内有内容/输入法选字/带修饰键都不触发）。
-        必须是严格空行：「-」「1.」这类 marker 行不能拦——拦了用户就永远打不出列表标记 */
-  useEffect(() => {
-    if (!edReady || !editMode || !openUid) return undefined;
-    const irEl = editorRef.current?.vditor?.ir?.element;
-    if (!irEl) return undefined;
-    const onKeyDown = (e) => {
-      if (e.key !== ' ') return;
-      if (e.isComposing || e.keyCode === 229) return;          // 输入法选字
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-      try {
-        const sel = window.getSelection();
-        if (!sel || !sel.anchorNode || !irEl.contains(sel.anchorNode)) return;
-        let node = sel.anchorNode;
-        if (node === irEl) node = irEl.childNodes[sel.anchorOffset] || null;
-        let block = node && node.nodeType === 3 ? node.parentElement : node;
-        while (block && block.parentElement !== irEl) block = block.parentElement;
-        if (!block || block === irEl) return;
-        const text = (block.textContent || '').replace(/\u200B/g, '');
-        if (/\S/.test(text)) return;          // 行内有任何内容 → 就是普通空格
-        e.preventDefault();
-        e.stopPropagation();
-        setAiAnchor(anchorBeforeCaret());
-        setAiOpen(true);
-      } catch { /* ignore */ }
-    };
-    const onCtx = (e) => {
-      try {
-        const cap = captureSelection();
-        if (!cap.text) return;               // 无选区 → 原生右键
-        e.preventDefault();
-        noteAiRef.current?.openContextMenu(e.clientX, e.clientY, cap.text);
-      } catch { /* ignore */ }
-    };
-    irEl.addEventListener('keydown', onKeyDown);
-    irEl.addEventListener('contextmenu', onCtx);
-    return () => {
-      irEl.removeEventListener('keydown', onKeyDown);
-      irEl.removeEventListener('contextmenu', onCtx);
-    };
-  }, [edReady, editMode, openUid, captureSelection, anchorBeforeCaret]);
 
   /* ---------- 附件 ---------- */
 
@@ -817,10 +602,14 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     } catch { /* ignore */ }
   }, []);
 
-  const insertMarkdownFor = useCallback((att) => {
+  const insertImageAt = useCallback((att, pos = null) => {
     if (att.kind !== 'image') return;
-    const url = `/api/notes/file/${att.sha256}`;
-    insertToEditor(`\n![${att.name || '图片'}](${url})\n`);
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed) return;
+    const node = { type: 'image', alt: att.name || '图片',
+                   src: `/api/notes/file/${att.sha256}` };
+    if (pos != null) ed.chain().insertContentAt(pos, node).run();
+    else ed.chain().focus().insertContent(node).run();
   }, []);
 
   const uploadFile = useCallback(async (file, buf) => {
@@ -839,7 +628,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const isImageFile = (f) => (f.type || '').startsWith('image/')
     || /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(f.name || '');
 
-  const handleFiles = useCallback(async (files) => {
+  const handleFiles = useCallback(async (files, insertPos = null) => {
     if (!files?.length) return;
     const imgs = [];
     // 同一次粘贴里浏览器可能把同一位图以多个条目暴露（截图/剪贴板回写的位图常见），
@@ -872,10 +661,9 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
       await refreshCurrent();
       loadList({});
     }
-    doneImgs.forEach(insertMarkdownFor);
+    doneImgs.forEach((att) => insertImageAt(att, insertPos));
     if (doneImgs.length) message.success(`已插入 ${doneImgs.length} 张图片`);
-  }, [uploadFile, refreshCurrent, loadList, insertMarkdownFor, message]);
-  useEffect(() => { filesHandlerRef.current = handleFiles; }, [handleFiles]);
+  }, [uploadFile, refreshCurrent, loadList, insertImageAt, message]);
 
   const pickViaNative = useCallback(async () => {
     const bridge = typeof window !== 'undefined' ? window.pywebview?.api : null;
@@ -929,7 +717,6 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     try {
       const r = await api('POST', '/api/notes', { title: '', body: '' });
       loadList({});
-      pendingEditRef.current = true;
       onProceedRef.current?.(`#/notes/${r.note.uid}`);
       setTimeout(() => editorRef.current?.focus?.(), 800);
     } catch (e) { message.error(e.message); }
@@ -973,7 +760,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   /* ---------- 派生 ---------- */
 
   const listHl = hl || q.trim();
-  const loadingNote = !!openUid && (!current || current.uid !== openUid || (editMode && !edReady));
+  const loadingNote = !!openUid && (!current || current.uid !== openUid || !edReady);
   /* 附件区：视频/文件全显；图片是正文的一部分默认不显示——
      但字节没到位（云端仅存/排队/失败）或历史遗留没被正文引用的照显，留拉取入口 */
   // 只保留图片：正文 Markdown 嵌入；非图片附件不再展示
@@ -1094,15 +881,6 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
           onBlur={() => { if (dirty) saveNow(); }}
         />
         <div className="nf-ops">
-          {!editMode && (
-            <Button
-              size="small"
-              icon={<EditOutlined />}
-              onClick={enterEdit}
-            >
-              编辑
-            </Button>
-          )}
           <SyncChip small syncInfo={syncInfo} syncBusy={syncBusy} onRun={runSync} />
           <span className="nf-ops-sep" aria-hidden="true" />
           <Button
@@ -1114,17 +892,6 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
             onClick={doDelete}
             aria-label="删除这篇笔记"
           />
-          {editMode && (
-            <Button
-              size="small"
-              type="primary"
-              icon={<CheckOutlined />}
-              onClick={leaveEdit}
-              loading={saving}
-            >
-              完成
-            </Button>
-          )}
         </div>
       </div>
 
@@ -1149,11 +916,17 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
             <Spin size="large" />
           </div>
         )}
-        {editMode ? (
-          <div ref={editorElRef} className="ne-vditor" />
-        ) : (
-          <div ref={previewElRef} className="nf-preview vditor-reset" />
-        )}
+        <TiptapEditor
+          key={`ntt-${openUid}`}
+          value={body}
+          onReady={onEditorReady}
+          onChange={onEditorChange}
+          onImages={handleFiles}
+          onSpaceSummon={summonAi}
+          onContextMenuRelay={onCtxRelay}
+          onAiToggle={() => setAiOpen((v) => !v)}
+          onPickImages={() => imgInputRef.current?.click()}
+        />
       </div>
 
       <div className="notes-statusbar">
@@ -1165,15 +938,15 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
           <span className="sb-item" title="正文图片"><PictureOutlined /> {imgCount}</span>)}
       </div>
 
-      {editMode && current && (
+      {current && (
         <NoteAiBar
           ref={noteAiRef}
           open={aiOpen}
           uid={current.uid}
-          anchorText={aiAnchor}
-          captureSelection={captureSelection}
+          getAiSelection={getAiSelection}
           getBody={() => bodyRef.current}
           resetBody={resetBodyText}
+          onUndoAi={undoAi}
           onClose={() => setAiOpen(false)}
           go={onProceed}
           message={message}

@@ -272,6 +272,116 @@
 /* 正文图片不拉伸不溢出：小于编辑器宽度的图按原始像素显示，大图等比缩到容器宽内，不出横向滚动条 */
 .ne-vditor .vditor-reset img { max-width: 100%; height: auto; }
 
+/* ---------- TipTap 编辑器（.ntt-*）：接替 vditor 的滚动/宽度/吸顶约定 ---------- */
+.ntt-root {
+  width: 100%; max-width: 900px; margin: 0 auto;
+  flex: 1 0 auto; display: flex; flex-direction: column;
+  min-width: 0;
+}
+.ntt-content { width: 100%; flex: 1 0 auto; display: flex; flex-direction: column; }
+.ntt-content > .ntt-prose { flex: 1 0 auto; }
+.ntt-root .ntt-prose {
+  min-height: max(340px, 100%);   /* 短笔记/空笔记撑满，滚动仍交给 .ne-editor */
+  outline: none;
+  font-size: 15px; line-height: 1.75; color: var(--text);
+  word-break: break-word;
+  padding: 8px 4px 48px;
+}
+.ntt-root .ntt-prose p { margin: 0.6em 0; }
+.ntt-root .ntt-prose > * + * { margin-top: 0.6em; }
+.ntt-root .ntt-prose h1, .ntt-root .ntt-prose h2, .ntt-root .ntt-prose h3 {
+  line-height: 1.35; margin: 1.1em 0 0.55em;
+}
+.ntt-root .ntt-prose h1 { font-size: 1.65em; }
+.ntt-root .ntt-prose h2 { font-size: 1.35em; }
+.ntt-root .ntt-prose h3 { font-size: 1.15em; }
+.ntt-root .ntt-prose ul, .ntt-root .ntt-prose ol { padding-left: 1.4em; margin: 0.6em 0; }
+.ntt-root .ntt-prose ul[data-type="taskList"] { padding-left: 0.2em; list-style: none; }
+.ntt-root .ntt-prose ul[data-type="taskList"] li { display: flex; gap: 8px; }
+.ntt-root .ntt-prose ul[data-type="taskList"] li > label { flex: none; margin-top: 0.35em; }
+.ntt-root .ntt-prose ul[data-type="taskList"] li > div { flex: 1; min-width: 0; }
+.ntt-root .ntt-prose blockquote {
+  margin: 0.8em 0; padding: 4px 12px;
+  border-left: 3px solid var(--border, #d0d7e2); color: var(--text2);
+}
+.ntt-root .ntt-prose pre {
+  overflow-x: auto; padding: 12px 14px; border-radius: 10px;
+  background: var(--surface-3); font-size: 0.92em; line-height: 1.6;
+}
+.ntt-root .ntt-prose code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.92em; background: var(--surface-3); border-radius: 4px; padding: 1px 5px;
+}
+.ntt-root .ntt-prose pre code { background: none; padding: 0; }
+.ntt-root .ntt-prose a { color: var(--primary); text-decoration: underline; }
+.ntt-root .ntt-prose img {
+  max-width: 100%; height: auto; border-radius: 8px; display: block; margin: 12px 0;
+}
+.ntt-root .ntt-prose img.ProseMirror-selectednode {
+  outline: 2px solid var(--primary);
+}
+.ntt-root .ntt-prose hr { border: none; border-top: 1px solid var(--border); margin: 1.4em 0; }
+.ntt-root .ntt-prose table {
+  border-collapse: collapse; margin: 10px 0; width: 100%; table-layout: fixed;
+  overflow: hidden;
+}
+.ntt-root .ntt-prose th, .ntt-root .ntt-prose td {
+  border: 1px solid var(--border, #e2e6ee); padding: 6px 10px;
+  vertical-align: top; position: relative;
+}
+.ntt-root .ntt-prose th { background: var(--surface-3); font-weight: 600; }
+.ntt-root .ntt-prose .selectedCell::after {
+  content: ''; position: absolute; inset: 0;
+  background: var(--primary-weak); pointer-events: none;
+}
+.ntt-root .ntt-prose p.is-editor-empty:first-child::before,
+.ntt-root .ntt-prose .is-empty::before {
+  content: attr(data-placeholder); color: var(--text3); pointer-events: none;
+  float: left; height: 0;
+}
+.ntt-root .ntt-prose .ProseMirror-gapcursor::after { border-top-color: var(--text); }
+
+/* 工具栏：吸顶（滚动仍由 .ne-editor 接管） */
+.ntt-toolbar {
+  position: sticky; top: 0; z-index: 6;
+  display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
+  padding: 6px 8px; margin-bottom: 4px;
+  background: var(--card); border-radius: 10px;
+  border: 1px solid var(--border);
+}
+.ntt-btn {
+  min-width: 28px; height: 28px; padding: 0 6px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+  border: none; background: none; cursor: pointer;
+  border-radius: 6px; font-size: 12.5px; font-weight: 600; color: var(--text2);
+}
+.ntt-btn:hover { background: var(--surface-3); color: var(--text); }
+.ntt-btn.on { background: var(--primary-weak); color: var(--primary); }
+.ntt-btn .ntt-ai-spark { color: var(--primary); }
+.ntt-sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; flex: none; }
+.ntt-flex { flex: 1; }
+.ntt-table-wrap { position: relative; display: inline-flex; }
+.ntt-table-menu {
+  position: absolute; top: 32px; left: 0; z-index: 30;
+  display: flex; flex-direction: column; min-width: 150px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 10px 32px rgba(15, 23, 42, .16); padding: 5px;
+}
+.ntt-table-menu button {
+  border: none; background: none; text-align: left; cursor: pointer;
+  font-size: 13px; color: var(--text); padding: 7px 10px; border-radius: 7px;
+}
+.ntt-table-menu button:hover { background: var(--surface-3); }
+.ntt-table-menu button.danger { color: var(--red); }
+
+/* 全屏：盖住整个窗口，滚动容器换自己 */
+.ntt-root.ntt-full {
+  position: fixed; inset: 0; z-index: 200;
+  max-width: none; background: var(--card);
+  padding: 12px 16px; overflow-y: auto;
+}
+.ntt-root.ntt-full .ntt-prose { max-width: 900px; margin: 0 auto; }
+
 /* 预览态：只读渲染正文，不进编辑器 */
 .nf-preview {
   width: 100%;

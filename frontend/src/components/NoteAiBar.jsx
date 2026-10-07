@@ -1,9 +1,9 @@
 /* 笔记 AI 写作助手：编辑页浮层（快捷操作 + 自定义指令条）+ 选区右键菜单。
-   面板与「生成中 / 已插入」chip 的状态由本组件自洽持有；生成期间正文不动、
-   chip 实时涨字数，完成后整段经 Markdown 源码拼接 + setValue 一次性写入——
-   vditor IR 的 insertValue 逐块插多行 Markdown 会在当前列表上下文逐层嵌套（实测），
-   流式直插编辑器不可行。落点规则：选区动作先进预览（用户选替换或插入），
-   无选区（续写/起草/空行召唤）直接插入（锚点优先，回落文末）。 */
+   面板与「生成中 / 已插入」chip 的状态由本组件自洽持有。
+   写入走 TipTap 原生命令：选区动作生成完先进预览（用户选替换或插入），
+   无选区（续写/起草/空行召唤）**块级流式**直插编辑器——ProseMirror 文档模型下
+   重复 insertContentAt 安全（vditor 的逐层嵌套问题不存在），块边界=空行/
+   下一行是新块标记，围栏代码块内不切；撤销恢复快照正文。 */
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Modal, Tooltip } from 'antd';
 import {
@@ -52,36 +52,37 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const REWRITE_ACTIONS = new Set(['polish', 'shorten', 'expand', 'restyle', 'translate']);
 
 const NoteAiBar = forwardRef(function NoteAiBar({
-  open, uid, anchorText, captureSelection, getBody, resetBody, onClose, go, message,
+  open, uid, getAiSelection, getBody, resetBody, onUndoAi, onClose, go, message,
 }, ref) {
   const [keyState, setKeyState] = useState('checking');   // checking | ok | nokey
   const [prompt, setPrompt] = useState('');
   const [running, setRunning] = useState(false);
   const [selLen, setSelLen] = useState(0);
   const [styleOpen, setStyleOpen] = useState(false);
-  // {phase:'running', chars} | {phase:'done', chars, where, undoBody}
+  // {phase:'running', chars} | {phase:'done', chars, where}
   const [chip, setChip] = useState(null);
-  // 预览确认：{action, prompt, sel, text, failed, mapped}——选区动作生成完先预览再落
+  // 预览确认：{action, prompt, sel, aiSel, text, failed}——选区动作生成完先预览再落
   const [preview, setPreview] = useState(null);
   const [ctx, setCtx] = useState(null);     // 右键菜单：光标原始点 {x, y}
   const [ctxPos, setCtxPos] = useState(null); // 实测尺寸后钳制的最终坐标
   const ctxRef = useRef(null);
   const stopRef = useRef(false);
-  const selRef = useRef('');
+  const aiSelRef = useRef(null);            // 打开面板/右键时的选区快照
 
-  /* 打开时探测 key、快照一次选区（再晚就会被面板自己的点击清掉） */
+  /* 打开时探测 key、快照一次选区（TipTap 的 selection 状态独立于 DOM 焦点，
+     快照只为把「动作作用于哪段」在面板打开那一刻定死） */
   useEffect(() => {
     if (!open) return undefined;
-    const cap = captureSelection?.() || { text: '' };
-    selRef.current = cap.text || '';
-    setSelLen((cap.text || '').trim().length);
+    const cap = getAiSelection?.() || null;
+    aiSelRef.current = cap;
+    setSelLen((cap?.text || '').trim().length);
     setKeyState('checking');
     let alive = true;
     api('GET', '/api/ai/status')
       .then((d) => { if (alive) setKeyState(d.has_key ? 'ok' : 'nokey'); })
       .catch(() => { if (alive) setKeyState('ok'); });   // 探测挂了不拦人，让 POST 自己报错
     return () => { alive = false; };
-  }, [open, captureSelection]);
+  }, [open, getAiSelection]);
 
   /* 卸载 / 生成中切笔记：立刻停止，绝不能把内容插进另一篇 */
   useEffect(() => () => { stopRef.current = true; }, []);
@@ -93,28 +94,9 @@ const NoteAiBar = forwardRef(function NoteAiBar({
     setCtx(null);
   }, [uid]);
 
-  /* 右键菜单：点外面 / Esc / 滚动都关 */
-  useEffect(() => {
-    if (!ctx) return undefined;
-    const close = () => setCtx(null);
-    const onDown = (e) => {
-      if (!e.target.closest?.('.nai-ctx')) close();
-    };
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
-    window.addEventListener('mousedown', onDown, true);
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', close, true);
-    return () => {
-      window.removeEventListener('mousedown', onDown, true);
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', close, true);
-    };
-  }, [ctx]);
-
   /* 右键菜单定位：先隐藏渲染、量真实尺寸再定位——光标下方放不下优先向上翻
      （标准右键菜单行为），两头都不够才贴边；下一帧再校准一次，防图标/字体
-     晚到导致的尺寸变化。配合 CSS max-height(100vh-16px)+内部滚动双保险：
-     任何情况下菜单都不会伸出视口。 */
+     晚到导致的尺寸变化。配合 CSS max-height(100vh-16px)+内部滚动双保险。 */
   useLayoutEffect(() => {
     if (!ctx) { setCtxPos(null); return undefined; }
     const place = () => {
@@ -138,28 +120,81 @@ const NoteAiBar = forwardRef(function NoteAiBar({
     return () => cancelAnimationFrame(raf);
   }, [ctx]);
 
-  /* 供 NotesTab 在编辑器 contextmenu 事件里召唤：菜单坐标 + 选区文本 */
+  /* 右键菜单开着时点到外面 / Esc / 滚动都关 */
+  useEffect(() => {
+    if (!ctx) return undefined;
+    const close = () => setCtx(null);
+    const onDown = (e) => {
+      if (!e.target.closest?.('.nai-ctx')) close();
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [ctx]);
+
+  /* 供 NotesTab 在编辑器 contextmenu 事件里召唤（有选区才被转发过来） */
   useImperativeHandle(ref, () => ({
-    openContextMenu(x, y, sel) {
-      selRef.current = sel || '';
+    openContextMenu(x, y) {
+      aiSelRef.current = getAiSelection?.() || null;
       setCtx({
         x: Number.isFinite(x) ? x : 100,
         y: Number.isFinite(y) ? y : 100,
       });
     },
-  }), []);
+  }), [getAiSelection]);
 
   const stop = () => { stopRef.current = true; };
 
-  const run = async (action, promptText = '', selectionOverride = null) => {
+  const run = async (action, promptText = '', selOverride = null) => {
     if (running) return;
     stopRef.current = false;
-    const selection = (selectionOverride ?? selRef.current ?? '').trim();
+    const aiSel = selOverride ?? getAiSelection?.() ?? aiSelRef.current ?? null;
+    const selection = (aiSel?.text || '').trim();
+    const streaming = !selection;      // 无选区 → 块级流式；有选区 → 预览确认
+    const bodyBefore = streaming ? (getBody?.() ?? '') : null;
     setRunning(true);
-    setChip({ phase: 'running', chars: 0 });
+    setChip({ phase: 'running', chars: 0, thinking: true, thinkChars: 0 });
     onClose?.();                       // 动作开始就收面板/菜单，进度交给 chip
     let full = '';
+    let sent = 0;
+    let buffer = '';
+    let streamed = false;
     let failed = null;
+
+    /* 流式切块：空行=硬边界；下一行是列表/标题/引用标记=软边界；
+       围栏代码块内不切（fences 计数奇偶保护），防代码/表格被拆碎 */
+    const fences = (s) => (s.match(/^[ \t]*```/gm) || []).length;
+    const flushBlock = (md) => {
+      const b = md.trim();
+      if (!b) return;
+      if (aiSel?.stream && aiSel.stream(b)) streamed = true;
+    };
+    const tryFlush = () => {
+      for (;;) {
+        let cut = -1;
+        let take = 0;
+        const hard = buffer.indexOf('\n\n');
+        if (hard >= 0 && fences(buffer.slice(0, hard)) % 2 === 0) {
+          cut = hard; take = 2;
+        }
+        if (cut < 0) {
+          const m = buffer.match(/\n(?=(?:[-*+]\s|\d{1,9}[.)]\s|>\s|#{1,6}\s))/);
+          if (m && m.index > 0 && fences(buffer.slice(0, m.index)) % 2 === 0) {
+            cut = m.index; take = 1;
+          }
+        }
+        if (cut < 0) break;
+        flushBlock(buffer.slice(0, cut));
+        buffer = buffer.slice(cut + take);
+      }
+    };
+
     try {
       const r0 = await api('POST', '/api/ai/chat', {
         scene: 'notes', action, uid,
@@ -173,8 +208,21 @@ const NoteAiBar = forwardRef(function NoteAiBar({
         const r = await api('GET',
           `/api/ai/chat/result?job_id=${encodeURIComponent(r0.job_id)}`);
         if (stopRef.current) break;
-        full = r.text || '';
-        setChip({ phase: 'running', chars: full.length });
+        const t = r.text || '';
+        const think = r.reasoning || '';
+        // 文本还没来、思考在涨 → 思考中；文本开始流 → 生成中
+        const thinking = !t.length && !!think.length;
+        if (streaming) {
+          if (t.length > sent) {
+            buffer += t.slice(sent);
+            sent = t.length;
+            tryFlush();
+          }
+        } else {
+          full = t;
+        }
+        setChip({ phase: 'running', chars: t.length, thinking,
+                  thinkChars: think.length });
         if (r.done) {
           if (r.error) failed = r.error;
           break;
@@ -184,83 +232,60 @@ const NoteAiBar = forwardRef(function NoteAiBar({
       failed = e.message;
     }
     setRunning(false);
+
+    if (streaming) {
+      flushBlock(buffer);              // 收尾：剩余缓冲整块落盘
+      buffer = '';
+      if (!streamed) {
+        setChip(null);
+        if (failed) message.error(failed.startsWith('AI') ? failed : `AI 出错了：${failed}`);
+        else if (sent) message.error('编辑器不可用，内容未写入');
+        return;
+      }
+      setChip({ phase: 'done', chars: sent, where: '已在光标处插入', undoBody: bodyBefore });
+      if (failed) message.warning('AI 提前中断，仅写入收到的部分');
+      return;
+    }
+
     if (!full) {                       // 一个字都没拿到
       setChip(null);
       if (failed) message.error(failed.startsWith('AI') ? failed : `AI 出错了：${failed}`);
       return;
     }
-    if (selection) {
-      /* 选区动作：先预览再落——替换或插入由用户决定（改写类主按钮=替换）。
-         mapped=选区文本能在源码中定位（表格/代码块选区定位不到，不给替换）。 */
-      const mapped = (getBody?.() ?? '').indexOf(selection) >= 0;
-      setChip(null);
-      setPreview({ action, prompt: promptText || '', sel: selection,
-                   text: full, failed: !!failed, mapped });
-      return;
-    }
-    /* 无选区（续写/整篇起草/空行召唤）：直接插入，锚点优先、回落文末 */
-    const cur = getBody?.() ?? '';
-    const undoBody = cur;
-    let newBody = null;
-    let where = '已在文末插入';
-    if (anchorText) {
-      const idx = cur.indexOf(anchorText);
-      if (idx >= 0) {
-        const pos = idx + anchorText.length;
-        newBody = `${cur.slice(0, pos)}\n\n${full}\n${cur.slice(pos)}`;
-        where = '已在光标处插入';
-      }
-    }
-    if (newBody === null) {
-      const trimmed = cur.replace(/\s+$/, '');
-      newBody = trimmed ? `${trimmed}\n\n${full}\n` : `${full}\n`;
-    }
-    resetBody?.(newBody);
-    setChip({ phase: 'done', chars: full.length, where, undoBody });
-    if (failed) message.warning('AI 提前中断，仅生成了部分内容');
+    setChip(null);
+    setPreview({ action, prompt: promptText || '', sel: selection,
+                 aiSel, text: full, failed: !!failed });
   };
 
-  /* 预览 → 替换选中内容：源码里精确定位选区，原位替换 */
+  /* 预览 → 替换选中内容：TipTap insertContentAt 原位替换（应用时校验选区没漂移） */
   const applyReplace = () => {
     if (!preview) return;
-    const cur = getBody?.() ?? '';
-    const idx = cur.indexOf(preview.sel);
-    if (idx < 0) return;
-    const undoBody = cur;
-    const newBody = cur.slice(0, idx) + preview.text + cur.slice(idx + preview.sel.length);
-    resetBody?.(newBody);
+    const ok = preview.aiSel?.apply('replace', preview.text);
+    if (!ok) {
+      message.warning('选区内容已变化，无法原位替换——请用「插入到后面」或重新选择');
+      return;
+    }
     setPreview(null);
-    setChip({ phase: 'done', chars: preview.text.length,
-              where: '已替换选中内容', undoBody });
+    setChip({ phase: 'done', chars: preview.text.length, where: '已替换选中内容' });
   };
 
-  /* 预览 → 插入到后面（定位不到选区时回落文末） */
+  /* 预览 → 插入到选区后面 */
   const applyInsertAfter = () => {
     if (!preview) return;
-    const cur = getBody?.() ?? '';
-    const undoBody = cur;
-    let newBody = null;
-    let where = '已在文末插入';
-    const idx = cur.indexOf(preview.sel);
-    if (idx >= 0) {
-      const pos = idx + preview.sel.length;
-      newBody = `${cur.slice(0, pos)}\n\n${preview.text}\n${cur.slice(pos)}`;
-      where = '已在选区后插入';
+    const ok = preview.aiSel?.apply('after', preview.text);
+    if (!ok) {
+      message.error('编辑器不可用，内容未写入');
+      return;
     }
-    if (newBody === null) {
-      const trimmed = cur.replace(/\s+$/, '');
-      newBody = trimmed ? `${trimmed}\n\n${preview.text}\n` : `${preview.text}\n`;
-    }
-    resetBody?.(newBody);
     setPreview(null);
-    setChip({ phase: 'done', chars: preview.text.length, where, undoBody });
+    setChip({ phase: 'done', chars: preview.text.length, where: '已在选区后插入' });
   };
 
   const retryPreview = () => {
     if (!preview) return;
-    const { action, prompt, sel } = preview;
+    const { action, prompt, aiSel } = preview;
     setPreview(null);
-    run(action, prompt, sel);
+    run(action, prompt, aiSel);
   };
 
   const copyPreview = async () => {
@@ -274,7 +299,8 @@ const NoteAiBar = forwardRef(function NoteAiBar({
   };
 
   const undo = () => {
-    if (chip?.undoBody != null) resetBody?.(chip.undoBody);
+    if (chip?.undoBody != null) resetBody?.(chip.undoBody);   // 流式：恢复快照正文
+    else onUndoAi?.();                                        // 预览应用：编辑器历史一步撤销
     setChip(null);
   };
 
@@ -286,16 +312,16 @@ const NoteAiBar = forwardRef(function NoteAiBar({
   };
 
   const runCtx = (a) => {
-    const sel = selRef.current;
+    const aiSel = aiSelRef.current;
     setCtx(null);
-    run(a.key, a.prompt || '', sel);
+    run(a.key, a.prompt || '', aiSel);
   };
 
   const copySel = async () => {
-    const sel = ctx?.sel ?? selRef.current;
+    const text = aiSelRef.current?.text || '';
     setCtx(null);
     try {
-      await navigator.clipboard.writeText(sel);
+      await navigator.clipboard.writeText(text);
       message.success('已复制');
     } catch {
       message.error('复制失败，请改用 Ctrl+C');
@@ -350,7 +376,7 @@ const NoteAiBar = forwardRef(function NoteAiBar({
               <>
                 {selLen > 0 && (
                   <div className="nai-selhint">
-                    将作用于选中的 {selLen} 字；清空选区则作用于全文
+                    将作用于选中的 {selLen} 字；改写类可原位替换，总结类插在后面
                   </div>
                 )}
                 <div className="nai-head">
@@ -423,7 +449,9 @@ const NoteAiBar = forwardRef(function NoteAiBar({
           {chip.phase === 'running' ? (
             <>
               <LoadingOutlined />
-              <span>AI 生成中… 已生成 {chip.chars} 字</span>
+              {chip.thinking
+                ? <span>AI 思考中…（已思考 {chip.thinkChars} 字）</span>
+                : <span>AI 生成中… 已生成 {chip.chars} 字</span>}
               <button onClick={stop}><StopOutlined /> 停止</button>
             </>
           ) : (
@@ -449,14 +477,12 @@ const NoteAiBar = forwardRef(function NoteAiBar({
             <Button key="retry" onClick={retryPreview}>重试</Button>,
             <Button key="insert" type={REWRITE_ACTIONS.has(preview.action) ? 'default' : 'primary'}
                     onClick={applyInsertAfter}>
-              {preview.mapped ? '插入到后面' : '插入到文末'}
+              插入到后面
             </Button>,
-            <Tooltip key="replace" title={preview.mapped ? '' : '表格 / 代码块等选区无法在源码中定位，请用插入'}>
-              <Button type={REWRITE_ACTIONS.has(preview.action) ? 'primary' : 'default'}
-                      disabled={!preview.mapped} onClick={applyReplace}>
-                替换选中内容
-              </Button>
-            </Tooltip>,
+            <Button key="replace" type={REWRITE_ACTIONS.has(preview.action) ? 'primary' : 'default'}
+                    onClick={applyReplace}>
+              替换选中内容
+            </Button>,
           ]}
         >
           <div className="nai-preview">

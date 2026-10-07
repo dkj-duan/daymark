@@ -1,0 +1,230 @@
+/* 笔记编辑器（TipTap）：Markdown 进出（tiptap-markdown 接管 setContent/insertContentAt，
+   AI 结果可按 Markdown 字符串原子插入/替换任意位置），工具栏/图片粘贴拖放/
+   预览只读态/全屏内置。ProseMirror 有真文档模型，程序化编辑不再走 DOM 旁路。 */
+import React, { useEffect, useReducer, useRef, useState } from 'react';
+import { useEditor, EditorContent } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import Link from '@tiptap/extension-link';
+import Image from '@tiptap/extension-image';
+import TaskList from '@tiptap/extension-task-list';
+import TaskItem from '@tiptap/extension-task-item';
+import Table from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import TableHeader from '@tiptap/extension-table-header';
+import TableCell from '@tiptap/extension-table-cell';
+import Placeholder from '@tiptap/extension-placeholder';
+import { Markdown } from 'tiptap-markdown';
+import {
+  BoldOutlined, ItalicOutlined, StrikethroughOutlined, UndoOutlined, RedoOutlined,
+  MenuOutlined, OrderedListOutlined, CheckSquareOutlined, BlockOutlined,
+  CodeOutlined, CodeSandboxOutlined, LinkOutlined, TableOutlined, PictureOutlined,
+  ExpandOutlined, CompressOutlined,
+} from '@ant-design/icons';
+
+const Btn = ({ on, onClick, title, children }) => (
+  <button
+    type="button"
+    className={`ntt-btn${on ? ' on' : ''}`}
+    onMouseDown={(e) => e.preventDefault()}   // 防止点击工具栏抢走编辑器选区
+    onClick={onClick}
+    title={title}
+    aria-label={title}
+  >
+    {children}
+  </button>
+);
+
+export default function TiptapEditor({
+  value, editable = true, placeholder = '', onReady, onChange, onImages,
+  onSpaceSummon, onContextMenuRelay, onAiToggle, onPickImages, onSaveShortcut,
+}) {
+  const [, force] = useReducer((x) => x + 1, 0);
+  const [full, setFull] = useState(false);
+  const [tableOpen, setTableOpen] = useState(false);
+  const skipUpdateRef = useRef(false);   // setMarkdown 回灌时不再外发 onChange
+  const lastMdRef = useRef(value || ''); // 最近一次进/出编辑器的 markdown，免全篇序列化比对
+  const placeholderRef = useRef(placeholder);   // 占位文案走 ref：扩展数组保持稳定不重建
+  placeholderRef.current = placeholder;
+
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
+      Link.configure({ openOnClick: false, autolink: true }),
+      Image.configure({ inline: false }),
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      Table.configure({ resizable: false }),
+      TableRow, TableHeader, TableCell,
+      Placeholder.configure({ placeholder: () => placeholderRef.current || '' }),
+      Markdown.configure({ html: true, linkify: true, breaks: false }),
+    ],
+    content: value || '',
+    editable,
+    editorProps: {
+      attributes: { class: 'ntt-prose' },
+      handleDOMEvents: {
+        // ProseMirror 没有 handleContextMenu prop（写了会被静默忽略），
+        // 右键拦截必须走通用的 handleDOMEvents
+        contextmenu: (view, event) => {
+          if (!view.editable) return false;
+          if (view.state.selection.empty) return false;   // 无选区 → 原生右键
+          if (!onContextMenuRelay) return false;
+          event.preventDefault();
+          onContextMenuRelay(event);
+          return true;                    // 已处理，PM 不再插手
+        },
+      },
+      handleKeyDown: (view, event) => {
+        // Ctrl+S / Cmd+S：交给宿主页面保存（周报/日志页有自己的保存管道）
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+            && event.key.toLowerCase() === 's') {
+          if (onSaveShortcut) {
+            event.preventDefault();
+            onSaveShortcut();
+            return true;
+          }
+        }
+        // 编辑态判断必须用 view.editable（实时）——闭包里的 editable 是
+        // 创建时的首帧值（预览态 false），会导致编辑态下召唤入口全部失灵
+        if (event.key !== ' ' || !view.editable) return false;
+        if (event.isComposing || event.keyCode === 229) return false;   // 输入法选字
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+        const block = view.state.selection.$from.parent;   // 当前文本块
+        if (!block.isTextblock) return false;
+        if (/\S/.test(block.textContent || '')) return false;   // 有内容 → 普通空格
+        if (!onSpaceSummon) return false;
+        onSpaceSummon();
+        return true;                    // 吞掉空格（不进文档）
+      },
+      handlePaste: (view, event) => {
+        const files = [...(event.clipboardData?.files || [])];
+        if (!files.length) return false;
+        if (!onImages) return true;     // 无上传通道：拦下图片粘贴，防 base64 撑爆正文
+        event.preventDefault();
+        onImages(files, view.state.selection.from);
+        return true;
+      },
+      handleDrop: (view, event) => {
+        const files = [...(event.dataTransfer?.files || [])];
+        if (!files.length) return false;
+        if (!onImages) return true;     // 同上
+        event.preventDefault();
+        const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        onImages(files, coords ? coords.pos : view.state.selection.from);
+        return true;
+      },
+    },
+    onUpdate: ({ editor: ed }) => {
+      if (skipUpdateRef.current) return;
+      const md = ed.storage.markdown.getMarkdown();
+      lastMdRef.current = md;
+      onChange?.(md);
+    },
+    onCreate: ({ editor: ed }) => {
+      try { lastMdRef.current = ed.storage.markdown.getMarkdown(); } catch { /* ignore */ }
+      onReady?.(ed);
+    },
+  });
+
+  /* 工具栏活跃态跟随选区/文档变化重渲染 */
+  useEffect(() => {
+    if (!editor) return undefined;
+    editor.on('transaction', force);
+    return () => { editor.off('transaction', force); };
+  }, [editor]);
+
+  /* 预览/编辑切换：同一个实例改 editable，内容不动 */
+  useEffect(() => { if (editor) editor.setEditable(editable); }, [editable, editor]);
+
+  /* 外部换 markdown（换笔记 / AI 撤销等）：全量重解析；自己产出的内容跳过 */
+  useEffect(() => {
+    if (!editor || value == null || value === lastMdRef.current) return;
+    skipUpdateRef.current = true;
+    editor.commands.setContent(value);
+    skipUpdateRef.current = false;
+    lastMdRef.current = value;
+  }, [value, editor]);
+
+  /* 表格菜单开着时点到外面就收起 */
+  useEffect(() => {
+    if (!tableOpen) return undefined;
+    const close = (e) => {
+      if (!e.target.closest?.('.ntt-table-wrap')) setTableOpen(false);
+    };
+    window.addEventListener('mousedown', close, true);
+    return () => window.removeEventListener('mousedown', close, true);
+  }, [tableOpen]);
+
+  if (!editor) return <div className="ntt-root" />;
+
+  const chain = () => editor.chain().focus();
+
+  const setLink = () => {
+    if (editor.isActive('link')) { chain().unsetLink().run(); return; }
+    const url = window.prompt('链接地址（留空取消）');
+    if (!url) return;
+    chain().extendMarkRange('link').setLink({ href: url }).run();
+  };
+
+  return (
+    <div className={`ntt-root${full ? ' ntt-full' : ''}`}>
+      {editable && (
+        <div className="ntt-toolbar">
+          <Btn title="正文" on={!editor.isActive('heading')} onClick={() => chain().setParagraph().run()}>P</Btn>
+          {[1, 2, 3].map((l) => (
+            <Btn key={l} title={`标题 ${l}`} on={editor.isActive('heading', { level: l })}
+                 onClick={() => chain().toggleHeading({ level: l }).run()}>
+              H{l}
+            </Btn>
+          ))}
+          <span className="ntt-sep" />
+          <Btn title="加粗" on={editor.isActive('bold')} onClick={() => chain().toggleBold().run()}><BoldOutlined /></Btn>
+          <Btn title="斜体" on={editor.isActive('italic')} onClick={() => chain().toggleItalic().run()}><ItalicOutlined /></Btn>
+          <Btn title="删除线" on={editor.isActive('strike')} onClick={() => chain().toggleStrike().run()}><StrikethroughOutlined /></Btn>
+          <span className="ntt-sep" />
+          <Btn title="无序列表" on={editor.isActive('bulletList')} onClick={() => chain().toggleBulletList().run()}><MenuOutlined /></Btn>
+          <Btn title="有序列表" on={editor.isActive('orderedList')} onClick={() => chain().toggleOrderedList().run()}><OrderedListOutlined /></Btn>
+          <Btn title="任务列表" on={editor.isActive('taskList')} onClick={() => chain().toggleTaskList().run()}><CheckSquareOutlined /></Btn>
+          <Btn title="引用" on={editor.isActive('blockquote')} onClick={() => chain().toggleBlockquote().run()}><BlockOutlined /></Btn>
+          <span className="ntt-sep" />
+          <Btn title="行内代码" on={editor.isActive('code')} onClick={() => chain().toggleCode().run()}><CodeOutlined /></Btn>
+          <Btn title="代码块" on={editor.isActive('codeBlock')} onClick={() => chain().toggleCodeBlock().run()}><CodeSandboxOutlined /></Btn>
+          <Btn title="链接" on={editor.isActive('link')} onClick={setLink}><LinkOutlined /></Btn>
+          <span className="ntt-table-wrap">
+            <Btn title="表格" on={editor.isActive('table')} onClick={() => setTableOpen((v) => !v)}><TableOutlined /></Btn>
+            {tableOpen && (
+              <div className="ntt-table-menu">
+                <button onClick={() => { chain().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(); setTableOpen(false); }}>插入 3×3 表格</button>
+                <button onClick={() => { chain().addRowAfter().run(); setTableOpen(false); }}>在下方插入行</button>
+                <button onClick={() => { chain().addColumnAfter().run(); setTableOpen(false); }}>在右侧插入列</button>
+                <button onClick={() => { chain().deleteRow().run(); setTableOpen(false); }}>删除当前行</button>
+                <button onClick={() => { chain().deleteColumn().run(); setTableOpen(false); }}>删除当前列</button>
+                <button className="danger" onClick={() => { chain().deleteTable().run(); setTableOpen(false); }}>删除表格</button>
+              </div>
+            )}
+          </span>
+          {onPickImages && (
+            <Btn title="插入图片（也可粘贴 / 拖入）" onClick={() => onPickImages()}>
+              <PictureOutlined />
+            </Btn>
+          )}
+          {onAiToggle && (
+            <Btn title="AI 写作（续写 / 总结 / 摘要 / 解释 / 翻译）" onClick={() => onAiToggle()}>
+              <svg className="ntt-ai-spark" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+                <path d="M12 2.5l2.3 6.4 6.2 2.6-6.2 2.6L12 20.5l-2.3-6.4-6.2-2.6 6.2-2.6L12 2.5z" />
+              </svg>
+            </Btn>
+          )}
+          <span className="ntt-sep" />
+          <Btn title="撤销" onClick={() => chain().undo().run()}><UndoOutlined /></Btn>
+          <Btn title="重做" onClick={() => chain().redo().run()}><RedoOutlined /></Btn>
+          <span className="ntt-flex" />
+          <Btn title={full ? '退出全屏' : '全屏'} on={full} onClick={() => setFull((v) => !v)}>
+            {full ? <CompressOutlined /> : <ExpandOutlined />}
+          </Btn>
+        </div>
+      )}
+      <EditorContent editor={editor} className="ntt-content" />
+    </div>
+  );
+}
