@@ -13,6 +13,7 @@ from .storage_blobs import BlobStorageMixin
 from .storage_clipboard import ClipboardStorageMixin
 from .storage_memory import MemoryStorageMixin
 from .storage_monitor import MonitorStorageMixin
+from .storage_novels import NovelStorageMixin
 from .storage_notes import NotesStorageMixin
 from .storage_report import ReportStorageMixin
 from .storage_stats import StatsStorageMixin
@@ -40,6 +41,7 @@ class Storage(
     MemoryStorageMixin,
     SnipsStorageMixin,
     SshStorageMixin,
+    NovelStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
@@ -88,6 +90,12 @@ class Storage(
                 "ALTER TABLE report_projects ADD COLUMN author_filter TEXT NOT NULL DEFAULT ''")
         except sqlite3.OperationalError:
             pass
+        for col in ("style", "length_type"):
+            try:
+                self._db.execute(
+                    f"ALTER TABLE novels ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass  # 列已存在
         for col, ddl in (("title", "TEXT NOT NULL DEFAULT ''"),
                          ("tags", "TEXT NOT NULL DEFAULT ''"),
                          ("author", "TEXT NOT NULL DEFAULT ''"),

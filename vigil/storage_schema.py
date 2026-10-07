@@ -517,4 +517,54 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_sfts_snip_ad AFTER DELETE ON snips BEGIN
     DELETE FROM snips_fts WHERE ref = CAST(old.id AS TEXT);
 END;
+
+-- 小说（AI 长篇写作）：书 = 总纲 + 卷纲 + 章节集 + 设定集（v1 本机，留同步列）
+CREATE TABLE IF NOT EXISTS novels (
+    uid        TEXT PRIMARY KEY,
+    title      TEXT NOT NULL DEFAULT '',
+    author     TEXT NOT NULL DEFAULT '',
+    genre      TEXT NOT NULL DEFAULT '',
+    style      TEXT NOT NULL DEFAULT '',         -- 写作风格（fanqie 番茄爽文 / zhihu 知乎短篇 / 空=通用）
+    length_type TEXT NOT NULL DEFAULT '',        -- 篇幅（short 短篇 / medium 中篇 / long 长篇）
+    synopsis   TEXT NOT NULL DEFAULT '',         -- 总纲（Markdown，三幕式）
+    volumes    TEXT NOT NULL DEFAULT '[]',       -- 卷纲 JSON [{idx,title,summary}]
+    status     TEXT NOT NULL DEFAULT 'drafting', -- drafting / finished
+    device_id  TEXT NOT NULL DEFAULT '',
+    rev        INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS novel_chapters (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_uid  TEXT NOT NULL,
+    volume_idx INTEGER NOT NULL DEFAULT 1,       -- 所属卷（1 起）
+    idx        INTEGER NOT NULL DEFAULT 1,       -- 卷内序号；全局顺序 = (volume_idx, idx)
+    title      TEXT NOT NULL DEFAULT '',
+    card       TEXT NOT NULL DEFAULT '',         -- 章节卡 JSON：出场人物/场景/冲突转折/伏笔操作/时间地点
+    outline    TEXT NOT NULL DEFAULT '',         -- 章纲一句话
+    summary    TEXT NOT NULL DEFAULT '',         -- 存档生成的事件摘要（后续章节的"前情"来源）
+    timeline   TEXT NOT NULL DEFAULT '',         -- 本章故事内时间（存档生成，如"第3天夜→第4天晨"）
+    body       TEXT NOT NULL DEFAULT '',         -- Markdown 正文
+    status     TEXT NOT NULL DEFAULT 'empty',    -- empty / draft / done
+    word_count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_nch_novel ON novel_chapters (novel_uid, volume_idx, idx);
+
+-- 设定集（作家的工作圣经）：五类卡片；content=基础设定（不随剧情变），
+-- extras=JSON 演进态（人物当前态/别名、伏笔状态机、世界观硬规则、剧情线 beats）
+CREATE TABLE IF NOT EXISTS novel_bibles (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_uid  TEXT NOT NULL,
+    category   TEXT NOT NULL,                    -- character / world / plotline / foreshadow / timeline
+    name       TEXT NOT NULL DEFAULT '',
+    content    TEXT NOT NULL DEFAULT '',
+    extras     TEXT NOT NULL DEFAULT '{}',
+    sort       INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_nb_novel ON novel_bibles (novel_uid, category, sort);
 """
