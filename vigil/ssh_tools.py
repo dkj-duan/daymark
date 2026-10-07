@@ -244,38 +244,54 @@ class SshSession:
         except Exception:   # noqa: BLE001
             pass
 
-    # ---------- 端口转发（本地 -L 隧道） ----------
+    # ---------- 端口转发（本地 -L 隧道 + 内网穿透 -R 隧道） ----------
 
     def start_forward(self, fid: int, listen_port: int,
-                      remote_host: str, remote_port: int) -> dict:
-        """本地 -L 转发：在本机 127.0.0.1:listen_port 开真实监听，
-        每个进来的连接经 SSH direct-tcpip 通道转到远端 remote_host:remote_port。
+                      remote_host: str, remote_port: int,
+                      direction: str = "L", public: bool = False) -> dict:
+        """端口转发。direction：
+        - "L" 本地转发：本机 127.0.0.1:listen_port 开真实监听，连接经
+          direct-tcpip 通道转到远端 remote_host:remote_port。
+        - "R" 内网穿透：经 SSH 让服务器 listen_port 开监听，外部/服务器上
+          的访问经隧道转回本机 remote_host:remote_port 的服务（frp 的 SSH 版）。
+          public=True 时请求绑定 0.0.0.0（公网可直接访问，需服务器
+          sshd 开 GatewayPorts clientspecified；否则 sshd 静默降级为仅本机）。
 
-        注意 paramiko 的 request_port_forward 是 -R 语义（让服务器开监听），
-        本地监听必须自己 bind——之前误用它导致转发从未真正可用。"""
+        注意：-L 的本地监听必须自己 bind；-R 的远端监听由 sshd 负责，
+        paramiko 的 request_port_forward 正是为此而生（此前 -L 误用它）。"""
         fid = int(fid)
         if fid in self.forwards:
             raise SshError(400, "该转发已在运行")
         if not 1 <= int(listen_port) <= 65535:
-            raise SshError(400, "本地端口范围 1-65535")
+            raise SshError(400, "端口范围 1-65535")
         if not remote_host or not 1 <= int(remote_port) <= 65535:
-            raise SshError(400, "远端地址与端口必填，端口范围 1-65535")
+            raise SshError(400, "目标地址与端口必填，端口范围 1-65535")
         transport = self.client.get_transport()
         if transport is None or not transport.is_active():
             raise SshError(410, "连接已断开，无法建立转发")
 
+        if str(direction).upper() == "R":
+            return self._start_reverse(
+                fid, int(listen_port), str(remote_host), int(remote_port),
+                bind_public=bool(public))
+        return self._start_local(
+            fid, int(listen_port), str(remote_host), int(remote_port))
+
+    def _start_local(self, fid: int, listen_port: int,
+                     remote_host: str, remote_port: int) -> dict:
+        transport = self.client.get_transport()
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            srv.bind(("127.0.0.1", int(listen_port)))
+            srv.bind(("127.0.0.1", listen_port))
             srv.listen(16)
         except OSError as e:
             srv.close()
             hint = "（端口已被占用）" if e.errno == 10048 else ""
             raise SshError(400, f"本地端口 {listen_port} 监听失败{hint}：{e}") from e
 
-        info = {"listen_port": int(listen_port), "error": "",
-                "sock": srv, "clients": []}
+        info = {"listen_port": listen_port, "error": "",
+                "direction": "L", "sock": srv, "clients": []}
 
         def accept_loop():
             while True:
@@ -303,15 +319,59 @@ class SshSession:
         self.forwards[fid] = info
         return {"listen_port": info["listen_port"], "error": info["error"]}
 
+    def _start_reverse(self, fid: int, listen_port: int,
+                       remote_host: str, remote_port: int,
+                       bind_public: bool) -> dict:
+        """内网穿透（-R）：请求服务器监听 listen_port，访问者连服务器端口
+        时 sshd 送来 forwarded-tcpip 通道，转回本机 remote_host:remote_port。
+        若服务器 sshd 的 GatewayPorts 关闭，监听会静默降级为仅服务器本机
+        可访问——此处无从探测，由前端提示用户自查。"""
+        transport = self.client.get_transport()
+        bind = "0.0.0.0" if bind_public else "127.0.0.1"
+        info = {"listen_port": listen_port, "error": "",
+                "direction": "R", "bind": bind, "clients": []}
+
+        def handler(chan, origin, server):
+            # 服务器侧有访问者连进来 → 连本机目标服务 → 双向泵
+            try:
+                local = socket.create_connection(
+                    (str(remote_host), int(remote_port)), timeout=5)
+            except Exception as e:  # noqa: BLE001 - 本地服务不在线
+                info["error"] = f"本地服务 {remote_host}:{remote_port} 连不上：{e}"
+                try:
+                    chan.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            info["clients"].append((chan, local))
+            _pipe_pair(chan, local)
+
+        try:
+            transport.request_port_forward(bind, listen_port, handler)
+        except Exception as e:  # noqa: BLE001 - 服务器拒绝/参数错误
+            raise SshError(400, f"服务器开监听失败（{listen_port}）：{e}") from e
+        self.forwards[fid] = info
+        return {"listen_port": info["listen_port"], "error": ""}
+
     def stop_forward(self, fid: int) -> bool:
         info = self.forwards.pop(int(fid), None)
         if not info:
             return False
-        try:
-            info["sock"].close()               # 关监听，accept_loop 随之退出
-        except OSError:
-            pass
-        for client, chan in info["clients"]:   # 掐断存量隧道
+        if info.get("direction") == "R":
+            # -R：撤销服务器上的监听
+            transport = self.client.get_transport()
+            if transport is not None:
+                try:
+                    transport.cancel_port_forward(
+                        info.get("bind", "127.0.0.1"), int(info["listen_port"]))
+                except Exception:  # noqa: BLE001 - 连接已死也照样收尾
+                    pass
+        else:
+            try:
+                info["sock"].close()           # 关监听，accept_loop 随之退出
+            except (OSError, KeyError):
+                pass
+        for client, chan in info.get("clients", []):   # 掐断存量隧道
             for c in (client, chan):
                 try:
                     c.close()
@@ -321,6 +381,7 @@ class SshSession:
 
     def list_forwards(self) -> dict:
         return {str(fid): {"listen_port": v["listen_port"],
+                           "direction": v.get("direction", "L"),
                            "error": v["error"]}
                 for fid, v in self.forwards.items()}
 

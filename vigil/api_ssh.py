@@ -441,6 +441,8 @@ class SshApiMixin:
         name = str(body.get("name") or "").strip()
         host_key = str(body.get("host_key") or "")
         remote_host = str(body.get("remote_host") or "").strip()
+        direction = "R" if str(body.get("direction") or "L").upper() == "R" else "L"
+        public = 1 if body.get("public") else 0
         try:
             listen_port = int(body.get("listen_port") or 0)
             remote_port = int(body.get("remote_port") or 0)
@@ -455,12 +457,14 @@ class SshApiMixin:
         fid = body.get("id")
         if fid:
             if not self.storage.update_ssh_forward(int(fid), {
-                    "name": name, "listen_port": listen_port,
+                    "name": name, "direction": direction, "public": public,
+                    "listen_port": listen_port,
                     "remote_host": remote_host, "remote_port": remote_port}):
                 raise ApiError(404, "转发配置不存在")
         else:
             self.storage.add_ssh_forward(
-                host_key, name, listen_port, remote_host, remote_port)
+                host_key, name, listen_port, remote_host, remote_port,
+                direction=direction, public=public)
         return 200, {"ok": True,
                      "forwards": self.storage.list_ssh_forwards(host_key)}
 
@@ -501,7 +505,9 @@ class SshApiMixin:
         session, row = self._ssh_forward_running(body)
         self._ssh_call(session.start_forward,
                        row["id"], row["listen_port"],
-                       row["remote_host"], row["remote_port"])
+                       row["remote_host"], row["remote_port"],
+                       direction=row.get("direction") or "L",
+                       public=bool(row.get("public")))
         return 200, {"ok": True}
 
     def ssh_forward_stop(self, match, query, body):

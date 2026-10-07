@@ -129,7 +129,14 @@ class Storage(
             try:
                 self._db.execute(ddl)
             except sqlite3.OperationalError:
-                pass  # 列已存在
+                pass
+        # SSH 转发方向与公网绑定（内网穿透 -R）：老库补列
+        for ddl in ("ALTER TABLE ssh_forwards ADD COLUMN direction TEXT NOT NULL DEFAULT 'L'",
+                    "ALTER TABLE ssh_forwards ADD COLUMN public INTEGER NOT NULL DEFAULT 0"):
+            try:
+                self._db.execute(ddl)
+            except sqlite3.OperationalError:
+                pass  # 列已存在  # 列已存在
         if self._fts_ok and not self.get_setting("search_index_v1"):
             self._rebuild_search_index()
             self.set_setting("search_index_v1", True)

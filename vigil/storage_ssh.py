@@ -223,17 +223,21 @@ class SshStorageMixin:
     # ---------- 端口转发配置 ----------
 
     def add_ssh_forward(self, host_key: str, name: str, listen_port: int,
-                        remote_host: str, remote_port: int) -> int:
+                        remote_host: str, remote_port: int,
+                        direction: str = "L", public: int = 0) -> int:
         cur = self._execute(
             "INSERT INTO ssh_forwards "
-            "(host_key, name, listen_port, remote_host, remote_port, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (str(host_key or ""), str(name or "")[:60], int(listen_port),
+            "(host_key, name, direction, public, listen_port, remote_host, "
+            "remote_port, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(host_key or ""), str(name or "")[:60],
+             "R" if str(direction).upper() == "R" else "L",
+             1 if public else 0, int(listen_port),
              str(remote_host or "")[:255], int(remote_port), _now_ms()))
         return int(cur.lastrowid)
 
     def update_ssh_forward(self, fid: int, fields: dict) -> bool:
-        allowed = {"name", "listen_port", "remote_host", "remote_port"}
+        allowed = {"name", "direction", "public", "listen_port",
+                   "remote_host", "remote_port"}
         sets, args = [], []
         for k in allowed:
             if k in fields:
@@ -248,14 +252,15 @@ class SshStorageMixin:
 
     def get_ssh_forward(self, fid: int) -> dict | None:
         return self._fetch_one(
-            "SELECT id, host_key, name, listen_port, remote_host, remote_port, "
-            "created_at FROM ssh_forwards WHERE id = ?", (int(fid),))
+            "SELECT id, host_key, name, direction, public, listen_port, "
+            "remote_host, remote_port, created_at "
+            "FROM ssh_forwards WHERE id = ?", (int(fid),))
 
     def list_ssh_forwards(self, host_key: str) -> list[dict]:
         return [dict(r) for r in self._fetch_all(
-            "SELECT id, host_key, name, listen_port, remote_host, remote_port, "
-            "created_at FROM ssh_forwards WHERE host_key = ? "
-            "ORDER BY id", (str(host_key or ""),))]
+            "SELECT id, host_key, name, direction, public, listen_port, "
+            "remote_host, remote_port, created_at FROM ssh_forwards "
+            "WHERE host_key = ? ORDER BY id", (str(host_key or ""),))]
 
     def delete_ssh_forward(self, fid: int) -> bool:
         cur = self._execute("DELETE FROM ssh_forwards WHERE id = ?", (int(fid),))

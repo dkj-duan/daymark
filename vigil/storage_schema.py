@@ -348,6 +348,8 @@ CREATE TABLE IF NOT EXISTS ssh_forwards (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     host_key     TEXT NOT NULL,
     name         TEXT NOT NULL DEFAULT '',
+    direction    TEXT NOT NULL DEFAULT 'L',
+    public       INTEGER NOT NULL DEFAULT 0,
     listen_port  INTEGER NOT NULL,
     remote_host  TEXT NOT NULL,
     remote_port  INTEGER NOT NULL,

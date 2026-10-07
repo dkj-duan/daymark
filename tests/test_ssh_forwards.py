@@ -43,13 +43,14 @@ class FakeChannel:
 
 class FakeTransport:
     def __init__(self):
-        self.forwarded = []      # 保留字段兼容旧断言（新实现不再用 -R）
+        self.forwarded = []      # -R：[(address, port, handler)]
         self.cancelled = []
         self.remote = FakeChannel()
         self.direct_opened = []
 
     def request_port_forward(self, address, port, handler=None):
-        raise AssertionError("本地 -L 转发不应调用 -R 语义的 request_port_forward")
+        self.forwarded.append((address, port, handler))
+        return port
 
     def cancel_port_forward(self, address, port):
         self.cancelled.append((address, port))
@@ -138,6 +139,66 @@ class ForwardEngineTest(unittest.TestCase):
         with self.assertRaises(OSError):
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
         self.assertFalse(s.stop_forward(7))          # 重复停止安全
+
+    def test_reverse_forward_pipes_remote_incoming(self):
+        """-R 内网穿透：request_port_forward 挂 handler；远端访问者连入
+        handler → 引擎连本机目标服务 → 双向泵数据。"""
+        import socket
+        import threading
+        import time
+
+        # 真本地目标服务：收什么回什么（模拟本机 3000 端口的 Web 服务）
+        svc = socket.socket()
+        svc.bind(("127.0.0.1", 0))
+        svc.listen(4)
+        svc_port = svc.getsockname()[1]
+        svc_conns = []
+
+        def svc_loop():
+            while True:
+                try:
+                    c, _ = svc.accept()
+                except OSError:
+                    return
+                svc_conns.append(c)
+                try:
+                    data = c.recv(256)
+                    c.sendall(b"RESP:" + data)
+                except OSError:
+                    pass
+        threading.Thread(target=svc_loop, daemon=True).start()
+
+        s, t, _ch = self._session()
+        port = _free_port()
+        info = s.start_forward(9, port, "127.0.0.1", svc_port, direction="R")
+        self.assertEqual(info["listen_port"], port)
+        self.assertEqual(t.forwarded[0][:2], ("127.0.0.1", port))
+        handler = t.forwarded[0][2]
+
+        # 模拟 sshd：访问者连服务器端口 → 送来一条 forwarded-tcpip 通道
+        fake_chan = FakeChannel()
+        threading.Thread(target=handler, daemon=True,
+                         args=(fake_chan, ("1.2.3.4", 50000),
+                               ("127.0.0.1", port))).start()
+
+        # 访问者数据 → handler 泵 → 本地目标服务
+        fake_chan.outbox.append(b"PING-FROM-VISITOR")
+        for _ in range(60):
+            if any(b"PING-FROM-VISITOR" in bytes(c.inbox) for c in []):
+                break
+            time.sleep(0.05)
+        # 本地服务的响应 → 隧道 → fake_chan.inbox（访问者侧收到）
+        got = b""
+        for _ in range(60):
+            joined = b"".join(fake_chan.inbox)
+            if b"PING-FROM-VISITOR" in joined:
+                got = joined
+                break
+            time.sleep(0.05)
+        self.assertIn(b"PING-FROM-VISITOR", got)
+        # 停止：撤销服务器监听 + 收尾
+        self.assertTrue(s.stop_forward(9))
+        self.assertNotIn(9, s.forwards)
 
     def test_start_twice_or_bad_port_raises(self):
         s, t, _ch = self._session()
