@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Checkbox, Input, Popconfirm, Tooltip } from 'antd';
+import { App as AntApp, Button, Checkbox, Popconfirm, Tooltip } from 'antd';
 import {
   CloseOutlined, CopyOutlined, DeleteOutlined, HistoryOutlined,
-  PlayCircleOutlined, PlusOutlined, RobotOutlined, SendOutlined,
+  PlayCircleOutlined, PlusOutlined, RobotOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { EyeTracker } from '../EyeTracker.jsx';
+import CommandBar from '../components/CommandBar.jsx';
 
 /* SSH 页 AI 悬浮聊天窗：面板开合、拖拽、流式问答、快捷提问、会话历史。
    终端与页面容器经 props 注入（sessionId / sendToTerminal / containerRef）。 */
@@ -406,21 +407,18 @@ export default function SshAiPanel({
             </div>
           )}
           <div className="ssh-ai-input">
-            <div className="ssh-ai-input-row">
-              <Input.TextArea
-                ref={aiInputRef}
-                value={aiInput}
-                placeholder="描述问题，如：磁盘占用过高怎么排查"
-                autoSize={{ minRows: 1, maxRows: 5 }}
-                onChange={(e) => setAiInput(e.target.value)}
-                onPressEnter={(e) => {
-                  if (!e.shiftKey) { e.preventDefault(); sendAi(); }
-                }}
-              />
-              <Button type="primary" icon={<SendOutlined />} loading={aiBusy}
-                disabled={llmHasKey === false} onClick={() => sendAi()} />
-            </div>
-            <div className="ssh-ai-hint">Enter 发送 · Shift+Enter 换行 · Esc 关闭</div>
+            <CommandBar
+              value={aiInput}
+              onChange={setAiInput}
+              onSend={() => sendAi()}
+              busy={aiBusy}
+              disabled={llmHasKey === false}
+              inputRef={aiInputRef}
+              placeholder={llmHasKey === false
+                ? '未配置 AI API Key，到「设置 → 周报 AI」填写'
+                : '描述问题，如：磁盘占用过高怎么排查'}
+            />
+            <div className="ssh-ai-hint">Enter 发送 · Esc 关闭</div>
           </div>
         </>
       )}

@@ -808,6 +808,11 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .ssh-ai-fab:hover { transform: translateY(-2px) scale(1.04); }
 .ssh-ai-fab.dragging:hover { transform: none; }
+
+/* 球体固定白底深眼（两主题一致的白底圆角方块徽标）：
+   默认填充跟随 --card，深色模式下近黑球会隐入深色终端背景 */
+.ssh-ai-fab .eyt-body { fill: #ffffff; }
+.ssh-ai-fab .eyt-eye { fill: #1d2129; }
 .ssh-ai-fab:active { transform: scale(0.96); }
 .ssh-ai-fab.hide, .ssh-ai-fab[aria-hidden="true"] {
   opacity: 0;
@@ -1001,27 +1006,17 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .ssh-ai-chips button:disabled { opacity: 0.5; cursor: default; }
 
-/* 输入区 */
+/* 输入区（CommandBar 液体输入条） */
 .ssh-ai-input {
   flex: none; padding: 10px 12px 12px;
   border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
 }
-.ssh-ai-input-row {
-  display: flex; align-items: flex-end; gap: 8px;
+/* goo 的填充就是 --card，与面板同色——给一块略深的凹槽当
+   「地面」，液体 bar 才读得出来 */
+.ssh-ai-input .cmd-root {
   background: var(--surface-2, rgba(128, 128, 128, 0.06));
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
-  border-radius: 14px;
-  padding: 6px 6px 6px 12px;
-}
-.ssh-ai-input-row:focus-within {
-  border-color: color-mix(in srgb, var(--primary) 45%, transparent);
-}
-.ssh-ai-input-row .ant-input {
-  background: none; border: none; box-shadow: none; padding: 4px 0;
-}
-.ssh-ai-input-row .ant-btn-primary {
-  width: 32px; height: 32px; min-width: 32px; border-radius: 50%;
-  display: grid; place-items: center;
+  border-radius: 999px;
+  padding: 7px 8px;
 }
 .ssh-ai-hint {
   margin-top: 6px; font-size: 10.5px; color: var(--text3); text-align: center;
