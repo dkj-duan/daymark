@@ -821,8 +821,8 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   position: absolute;
   right: 16px;
   bottom: 16px;
-  width: 480px;
-  height: min(640px, calc(100% - 48px));
+  width: 440px;
+  height: min(760px, calc(100% - 40px));
   z-index: 30;
   display: flex;
   flex-direction: column;

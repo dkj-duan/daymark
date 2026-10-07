@@ -108,9 +108,33 @@ export default function SshPage({ go }) {
       });
     }
   };
+  /* 打开 AI 面板：面板贴着悬浮球定位（球被拖走就跟到哪），
+     展开源点设在球心 —— 视觉上面板从图标"长出来"，关闭时缩回去 */
+  const openAiPanel = () => {
+    const ball = document.querySelector('.ssh-ai-fab');
+    const panel = document.querySelector('.ssh-ai-panel');
+    const scr = screenRef.current?.getBoundingClientRect();
+    if (ball && panel && scr) {
+      const br = ball.getBoundingClientRect();
+      const pr = panel.getBoundingClientRect();
+      const ballCx = br.left + br.width / 2 - scr.left;
+      const ballCy = br.top + br.height / 2 - scr.top;
+      const left = Math.round(Math.max(8, Math.min(
+        ballCx - pr.width + 26, scr.width - pr.width - 8)));
+      const top = Math.round(Math.max(8, Math.min(
+        ballCy - pr.height + 26, scr.height - pr.height - 8)));
+      panel.style.left = `${left}px`;
+      panel.style.top = `${top}px`;
+      panel.style.right = 'auto';
+      panel.style.bottom = 'auto';
+      panel.style.transformOrigin =
+        `${Math.round(ballCx - left)}px ${Math.round(ballCy - top)}px`;
+    }
+    setAiOpen(true);
+  };
   const onFabClick = () => {
     if (fabDrag.current.moved) { fabDrag.current.moved = false; return; }
-    setAiOpen(true);
+    openAiPanel();
   };
   const screenRef = useRef(null);
 
@@ -547,7 +571,7 @@ export default function SshPage({ go }) {
     { ...SSH_ACTIONS.info, run: () => openDock('info') },
     { ...SSH_ACTIONS.sftp, run: () => openDock('sftp') },
     { ...SSH_ACTIONS.forward, run: () => openDock('fwd') },
-    { ...SSH_ACTIONS.ai, run: () => setAiOpen(true) },
+    { ...SSH_ACTIONS.ai, run: () => openAiPanel() },
     { ...SSH_ACTIONS.settings, run: () => go?.('#/settings') },
     ...(activeId ? [
       { ...SSH_ACTIONS.reconnect, run: () => reconnect(activeId) },
@@ -586,7 +610,7 @@ export default function SshPage({ go }) {
             )}
             <Tooltip title="AI 运维助手"><Button size="small" type="text"
               className={aiOpen ? 'on' : ''}
-              icon={<RobotOutlined />} onClick={() => setAiOpen(true)} /></Tooltip>
+              icon={<RobotOutlined />} onClick={openAiPanel} /></Tooltip>
             <Tooltip title={dockOpen ? '收起侧栏' : '打开侧栏'}>
               <Button size="small" type="text"
                 icon={dockOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
