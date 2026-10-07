@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Input, Tag, Tooltip } from 'antd';
 import {
   CopyOutlined, FileTextOutlined, HistoryOutlined,
@@ -56,7 +56,7 @@ const REFINE_PRESETS = [
   { key: 'polish', label: '通顺润色' },
 ];
 
-export default function GeneratePage({ openRefine = false, embedded = false, week, hl = '' }) {
+export default function GeneratePage({ openRefine = false, embedded = false, week, hl = '', setGuard = null, onProceed = null }) {
   const { message, modal } = AntApp.useApp();
   const [records, setRecords] = useState(null);
   const [md, setMd] = useState(null);
@@ -158,8 +158,8 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
       }
       setMd({ md: r.md, exists: true });
       setDraft(null);
-      message.success(r.source === 'llm' ? `${weekLabel}周报已生成（LLM 润色）` : `${weekLabel}周报已生成（模板）`);
-      if (r.llm_error) message.warning(`LLM：${r.llm_error}`);
+      message.success(r.source === 'llm' ? `${weekLabel}周报已生成（AI 润色）` : `${weekLabel}周报已生成（模板）`);
+      if (r.llm_error) message.warning(`AI：${r.llm_error}`);
       const list = await api('GET', '/api/report/list?kind=weekly');
       setRecords(list.reports);
     } catch (e) { message.error(e.message); }
@@ -246,7 +246,7 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
   };
 
   const applyDraft = async () => {
-    if (!draft) return;
+    if (!draft) return false;
     setBusy(true);
     try {
       await api('POST', '/api/report/save', { kind: 'weekly', period, md: draft });
@@ -255,9 +255,28 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
       const list = await api('GET', '/api/report/list?kind=weekly');
       setRecords(list.reports);
       message.success(`已保存到${weekLabel}周报`);
-    } catch (e) { message.error(e.message); }
-    setBusy(false);
+      return true;
+    } catch (e) { message.error(e.message); return false; }
+    finally { setBusy(false); }
   };
+
+  /* 切走（切标签/日期）时若有未保存的精修草稿：静默自动保存后放行，不弹窗 */
+  const draftRef = useRef(draft);
+  useEffect(() => { draftRef.current = draft; }, [draft]);
+  const applyDraftRef = useRef(applyDraft);
+  useEffect(() => { applyDraftRef.current = applyDraft; });
+  useEffect(() => {
+    if (!setGuard) return undefined;
+    setGuard((target) => {
+      if (!draftRef.current) return true;
+      (async () => {
+        const ok = await applyDraftRef.current();
+        if (ok) onProceed?.(target);
+      })();
+      return false;
+    });
+    return () => setGuard(null);
+  }, [setGuard, onProceed]);
 
   return (
     <div className="page-screen gen-screen">
@@ -324,7 +343,7 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
         <div className="gen-head-actions">
           {/* 主操作：一行对齐，同一高度 */}
           <div className="gen-action-bar primary" role="toolbar" aria-label="周报主操作">
-            <Tooltip title={llmCfg ? '生成时用大模型润色（与设置里的 LLM 开关同步）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
+            <Tooltip title={llmCfg ? '生成时用大模型润色（与「AI 设置」里的开关同步）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
               <button
                 type="button"
                 className={`gen-pill${useLlm && llmCfg ? ' on' : ''}`}
@@ -333,7 +352,7 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
                 aria-pressed={!!(useLlm && llmCfg)}
               >
                 <RobotOutlined />
-                <span>LLM</span>
+                <span>AI</span>
                 <span className="gen-pill-dot" aria-hidden="true" />
               </button>
             </Tooltip>
@@ -430,8 +449,8 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
               </button>
             </div>
             <p className="grp-hint">
-              {!llmCfg ? '请先在设置 → 日报 / 周报配置模型与密钥。'
-                : !useLlm ? '精修同样依赖 LLM 开关，请先打开上方 LLM。'
+              {!llmCfg ? '请先在设置 → AI 设置配置模型与密钥。'
+                : !useLlm ? '精修同样依赖 AI 开关，请先打开上方 AI。'
                   : '改写当前周报，结果在右侧预览，确认后保存。'}
             </p>
 

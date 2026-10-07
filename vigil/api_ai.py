@@ -7,10 +7,13 @@ SSH 终端 AI（/api/ssh/ai*）仍是独立旧端点，后续迁移进本注册�
 """
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 
 from .api_common import ApiError
+
+log = logging.getLogger("vigil.ai")
 
 # 笔记上下文限长：主流模型上下文已到 1M token，32000 字（≈2-3 万 token）
 # 只是防极端长文的费用/延迟保险丝，不再是能力上限
@@ -227,6 +230,9 @@ class AiApiMixin:
         if not job:
             raise ApiError(404, "任务不存在或已过期")
         with job["lock"]:
+            if not job.get("polled"):
+                job["polled"] = True
+                log.info("前端开始轮询 job=%s（首次拉取）", q[:8])
             out = {"text": job["text"], "reasoning": job["reasoning"],
                    "done": job["done"], "error": job["error"]}
         return 200, {"ok": True, **out}

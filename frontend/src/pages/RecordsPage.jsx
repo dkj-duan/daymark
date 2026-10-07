@@ -104,7 +104,7 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     return () => clearTimeout(t);
   }, [focusId, hits]);
 
-  /* 切走前问一下当前标签页（开发日志有未保存正文时会拦下来） */
+  /* 切走前问一下当前标签页（日志/周报有未保存改动时会静默自动保存再放行） */
   const guardRef = useRef(null);
   const setGuard = useCallback((fn) => { guardRef.current = fn; }, []);
   /* 周报按周锚定周一，但「天」视图的日期要单独记账：
@@ -216,7 +216,8 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
                       focus={focusId} hl={hlTerm} />
         )}
         {tab === 'weekly' && (
-          <GeneratePage embedded week={week} openRefine={!!openRefine} hl={hlTerm} />
+          <GeneratePage embedded week={week} openRefine={!!openRefine} hl={hlTerm}
+                        setGuard={setGuard} onProceed={proceed} />
         )}
       </div>
     </div>

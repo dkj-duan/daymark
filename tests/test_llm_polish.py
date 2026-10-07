@@ -191,3 +191,85 @@ class WeeklySummaryShapeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreamEmptyDiagnosticsTest(unittest.TestCase):
+    """llm_call_stream 空返回诊断：只思考/截断/字段兼容。"""
+
+    def _run_stream(self, lines):
+        from unittest import mock
+        cfg = {"api_key": "sk-test", "base_url": "https://x/v1",
+               "model": "m", "max_tokens": 4096}
+
+        class FakeResp:
+            def __init__(self, lines):
+                self._lines = [line.encode() for line in lines]
+
+            def __enter__(self):
+                return iter(self._lines)
+
+            def __exit__(self, *a):
+                return False
+
+        with mock.patch("urllib.request.urlopen",
+                        return_value=FakeResp(lines)):
+            return reports.llm_call_stream(
+                [{"role": "user", "content": "hi"}], cfg)
+
+    def test_reasoning_only_gives_actionable_error(self):
+        """推理模型耗尽输出：应提示思考耗尽而非笼统"返回为空"。"""
+        text, reasoning, err = self._run_stream([
+            'data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}',
+            'data: {"choices":[{"delta":{},"finish_reason":"length"}]}',
+            'data: [DONE]',
+        ])
+        self.assertEqual(text, "")
+        self.assertEqual(reasoning, "思考中")
+        self.assertIn("思考内容", err)
+        self.assertIn("Max Tokens", err)
+
+    def test_delta_text_fallback(self):
+        """非标准接口把正文放 delta.text 时应能取到。"""
+        text, _, err = self._run_stream([
+            'data: {"choices":[{"delta":{"text":"正文"}}]}',
+            'data: [DONE]',
+        ])
+        self.assertIsNone(err)
+        self.assertEqual(text, "正文")
+
+
+class HttpErrorTextTest(unittest.TestCase):
+    """HTTP 错误必须带出 provider 的错误体：只报 Bad Request 没法诊断。"""
+
+    def _stream_with_error(self, exc):
+        from unittest import mock
+        cfg = {"api_key": "sk-test", "base_url": "https://x/v1", "model": "m"}
+        with mock.patch("urllib.request.urlopen", side_effect=exc):
+            return reports.llm_call_stream(
+                [{"role": "user", "content": "hi"}], cfg)
+
+    @staticmethod
+    def _http_error(body: str, code=400, msg="Bad Request"):
+        import io
+        import urllib.error
+        return urllib.error.HTTPError(
+            "https://x/v1/chat/completions", code, msg, {},
+            io.BytesIO(body.encode("utf-8")))
+
+    def test_max_tokens_400_shows_model_limit(self):
+        """输出上限超限：要报出模型允许的值和去哪改，而不是「Bad Request」。"""
+        body = ('{"error":{"message":"Param Incorrect","param":"max_tokens is '
+                'too large: 1000000. This model supports at most 131072 '
+                'completion tokens, whereas you provided 1000000."}}')
+        _, _, err = self._stream_with_error(self._http_error(body))
+        self.assertIn("131072", err)
+        self.assertIn("Max Tokens", err)
+        self.assertIn("设置", err)
+
+    def test_other_http_error_keeps_body(self):
+        """其它 4xx：错误体照样带出来，方便定位 Key/模型名问题。"""
+        body = '{"error":{"message":"invalid api key"}}'
+        _, _, err = self._stream_with_error(
+            self._http_error(body, code=401, msg="Unauthorized"))
+        self.assertIn("401", err)
+        self.assertIn("invalid api key", err)

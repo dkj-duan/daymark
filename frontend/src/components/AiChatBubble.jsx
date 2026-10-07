@@ -1,0 +1,90 @@
+/* AI 生成过程对话泡（小说生成/写整章共用）：
+   悬浮泡钮 + 聊天窗（思考灰字/正文白字/live 光标）。
+   滚动为"贴底跟随"：用户在底部时自动滚到最新；往上翻了不打断，
+   并浮出「最新」按钮可跳回。 */
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { CloseOutlined, DownOutlined } from '@ant-design/icons';
+
+function Msg({ m, live = false }) {
+  return (
+    <div className={`nwg-msg${live ? ' live' : ''}`}>
+      <div className="nwg-msg-label">{m.label}{live ? ' · 正在生成' : ''}</div>
+      {m.reasoning && <div className="nwg-msg-think">{m.reasoning}</div>}
+      {m.text && (
+        <div className="nwg-msg-text">
+          {m.text}{live && <span className="nwg-caret" />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function AiChatBubble({ open, onToggle, live, messages = [],
+                                       running = false, onStop, onUndo,
+                                       label = 'AI 的思考与输出' }) {
+  const bodyRef = useRef(null);
+  const stickRef = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
+
+  /* 贴底跟随：内容更新时只有原本就在底部才滚下去 */
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [live, messages, open]);
+
+  const onScroll = () => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    stickRef.current = near;
+    setAtBottom(near);
+  };
+  const jumpBottom = () => {
+    const el = bodyRef.current;
+    stickRef.current = true;
+    setAtBottom(true);
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
+  /* 挂到 body：向导卡片带 transform 动画 + overflow:hidden，
+     会接管 position:fixed 的包含块并裁掉浮层，导致聊天窗被切角 */
+  return createPortal(
+    <>
+      <button className={`nwg-bubble${open ? ' open' : ''}`}
+              onClick={onToggle}
+              title={open ? '收起过程' : '看 AI 的思考与输出'}
+              aria-label="AI 生成过程">
+        {open ? <CloseOutlined /> : (
+          <span className="nwg-bubble-dots"><i /><i /></span>
+        )}
+      </button>
+      {open && (
+        <div className="nwg-chat">
+          <div className="nwg-chat-head">
+            <span>{label}</span>
+            <span className="nwg-chat-ops">
+              {running && onStop && (
+                <button onClick={onStop}>停止</button>)}
+              {!running && onUndo && (
+                <button onClick={onUndo}>撤销本次写入</button>)}
+            </span>
+          </div>
+          <div className="nwg-chat-body" ref={bodyRef} onScroll={onScroll}>
+            {messages.map((m, i) => <Msg key={i} m={m} />)}
+            {live ? <Msg m={live} live /> : null}
+            {!live && !messages.length && (
+              <div className="nwg-msg-label">正在连接模型…</div>
+            )}
+            {!atBottom && (
+              <button className="nwg-jump" onClick={jumpBottom}>
+                <DownOutlined /> 回到最新
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </>,
+    document.body,
+  );
+}

@@ -62,12 +62,14 @@ function Root() {
   }, []);
 
   const isDark = mode === 'dark';
+  // 全站弹窗垂直居中：ConfigProvider 组件级配置，声明式 Modal 与 modal.confirm 都继承
   return (
     <ConfigProvider
       locale={zhCN}
-              theme={brandTheme(mode, {
-          algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-        })}
+      modal={{ centered: true }}
+      theme={brandTheme(mode, {
+        algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+      })}
     >
       <AntApp>
         <ErrorBoundary>

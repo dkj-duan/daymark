@@ -66,6 +66,7 @@ DEFAULTS: dict[str, Any] = {
         # temperature < 0（默认 -1）= 跟随各动作内置值（notes 各动作 0.2~0.6，ssh 0.4）。
         "ssh": {"system_extra": "", "temperature": -1, "max_tokens": 4000},
         "notes": {"system_extra": "", "temperature": -1, "max_tokens": 4000},
+        "novel": {"system_extra": "", "temperature": -1, "max_tokens": 16000},
     },
     "notify": {
         "toast": True,
@@ -333,6 +334,14 @@ def _ai_temperature(raw) -> float:
     return -1.0 if t < 0 else max(0.0, min(1.5, t))
 
 
+def _merge_novel(novel_raw: dict | None) -> dict:
+    """novel 场景正文生成量大，未显式设置 max_tokens 时默认 16000。"""
+    n = dict(novel_raw or {})
+    if n.get("max_tokens") is None:
+        n["max_tokens"] = 16000
+    return n
+
+
 def ai_view(stored: dict | None) -> dict:
     """ai 域（SSH / 笔记两个场景）输出形状：类型归一 + 区间钳制。"""
     raw = stored or {}
@@ -341,11 +350,12 @@ def ai_view(stored: dict | None) -> dict:
         return {
             "system_extra": str(s_raw.get("system_extra") or "")[:4000],
             "temperature": _ai_temperature(s_raw.get("temperature")),
-            "max_tokens": _clamp_field(s_raw, "max_tokens", 256, 131072, 4000),
+            "max_tokens": _clamp_field(s_raw, "max_tokens", 256, 10 ** 9, 4000),
         }
 
     return {"ssh": scene(raw.get("ssh") or {}),
-            "notes": scene(raw.get("notes") or {})}
+            "notes": scene(raw.get("notes") or {}),
+            "novel": scene(_merge_novel(raw.get("novel")))}
 
 
 def ai_scene_settings(storage, scene: str) -> dict:

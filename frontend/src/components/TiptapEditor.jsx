@@ -3,6 +3,7 @@
    预览只读态/全屏内置。ProseMirror 有真文档模型，程序化编辑不再走 DOM 旁路。 */
 import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
+import { Mark } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
 import Image from '@tiptap/extension-image';
@@ -20,6 +21,24 @@ import {
   CodeOutlined, CodeSandboxOutlined, LinkOutlined, TableOutlined, PictureOutlined,
   ExpandOutlined, CompressOutlined,
 } from '@ant-design/icons';
+
+/* AI 修复预览标记（Git 式内联 diff）：fixDel=原文待删（红），fixIns=改写（绿） */
+const FixDelMark = Mark.create({
+  name: 'fixDel',
+  inclusive: false,
+  parseHTML() { return [{ tag: 'del[data-fix]' }]; },
+  renderHTML({ HTMLAttributes }) {
+    return ['del', { ...HTMLAttributes, 'data-fix': '1' }, 0];
+  },
+});
+const FixInsMark = Mark.create({
+  name: 'fixIns',
+  inclusive: false,
+  parseHTML() { return [{ tag: 'ins[data-fix]' }]; },
+  renderHTML({ HTMLAttributes }) {
+    return ['ins', { ...HTMLAttributes, 'data-fix': '1' }, 0];
+  },
+});
 
 const Btn = ({ on, onClick, title, children }) => (
   <button
@@ -56,6 +75,7 @@ export default function TiptapEditor({
       Table.configure({ resizable: false }),
       TableRow, TableHeader, TableCell,
       Placeholder.configure({ placeholder: () => placeholderRef.current || '' }),
+      FixDelMark, FixInsMark,
       Markdown.configure({ html: true, linkify: true, breaks: false }),
     ],
     content: value || '',

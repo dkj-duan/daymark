@@ -10,7 +10,7 @@ import { createElement } from 'react';
 import {
   HomeOutlined, FileTextOutlined, EditOutlined, CheckSquareOutlined, SnippetsOutlined,
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ToolOutlined, GithubOutlined,
-  GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined,
+  GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined, BookOutlined,
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined,
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined,
 } from '@ant-design/icons';
@@ -21,6 +21,7 @@ export const PAGES = {
   home: { hash: '#/', label: '首页', icon: ico(HomeOutlined) },
   records: { hash: '#/records', label: '记录', icon: ico(FileTextOutlined) },
   notes: { hash: '#/notes', label: '笔记', icon: ico(EditOutlined) },
+  novel: { hash: '#/novel', label: '小说', icon: ico(BookOutlined) },
   todo: { hash: '#/todo', label: '待办', icon: ico(CheckSquareOutlined) },
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: ico(SnippetsOutlined) },
   images: { hash: '#/images', label: '图片处理', icon: ico(PictureOutlined) },
@@ -44,7 +45,7 @@ export const PAGES = {
 
 /* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页；
    低频工具收进「工具箱」独立页，控制菜单长度 */
-export const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'clipboard', 'toolbox', 'git', 'ssh', 'sites'];
+export const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'novel', 'clipboard', 'toolbox', 'git', 'ssh', 'sites'];
 /* 底部组：设置 + 关于 */
 export const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: ico(SettingOutlined) },
@@ -74,6 +75,10 @@ export function parseHashRoute() {
     return { page: 'records', tab: sp.get('tab') || null, day: sp.get('day') || null,
              q: sp.get('q') || null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
   }
+  /* 小说（独立菜单页）：#/novel 书架 · #/novel/<uid> 工作台 */
+  const nvm = h.match(/^#\/novel\/([\w\-]{8,64})$/);
+  if (nvm) return { page: 'novel', uid: nvm[1] };
+  if (h.startsWith('#/novel')) return { page: 'novel' };
   /* 笔记（独立菜单页）：#/notes 列表页 · #/notes/<uid> 全屏编辑页 */
   const nm = h.match(/^#\/notes\/([\w\-]{8,64})(?:\?(.*))?$/);
   if (nm) {

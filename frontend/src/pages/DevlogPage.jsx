@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Modal, Tooltip } from 'antd';
+import { App as AntApp, Button, Tooltip } from 'antd';
 import { DeleteOutlined, RobotOutlined, SaveOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../api.js';
@@ -28,13 +28,11 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
   const [llmCfg, setLlmCfg] = useState(false);
   const [useLlm, setUseLlm] = useState(false);
   const [llmSaving, setLlmSaving] = useState(false);
-  const [leaving, setLeaving] = useState(false);   // 有未保存改动，正在问用户怎么处理
   /* LLM 成文后的 Diff 确认：确认才落库 */
   const [diffConfirm, setDiffConfirm] = useState(null);
   /* 仅「一键总结」调用期间为 true：进度覆盖层只盖成文，不盖确认保存 */
   const [generating, setGenerating] = useState(false);
   const timerRef = useRef(null);
-  const targetRef = useRef(null);                 // 被守卫拦下的跳转目标 {day|tab}
   const dayRef = useRef(day);
   const snapRef = useRef({ title: '', content: '' });
 
@@ -95,31 +93,19 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     }, AUTOSAVE_MS);
   }, [flush]);
 
-  /* 离开（切日期 / 切标签）前的守卫：还有改动或还有没落盘的防抖，就先问 */
+  /* 离开（切日期 / 切标签）守卫：有改动就静默自动保存后放行，不弹「未保存」三选一 */
   useEffect(() => {
     setGuard((target) => {
       if (!dirty && !timerRef.current) return true;
-      targetRef.current = target;
-      setLeaving(true);
+      (async () => {
+        const ok = await saveNow();     // flush 内部会清掉防抖定时器，快照已是最新
+        if (ok) onProceed(target);
+        else message.error('自动保存失败，仍停留在本页');
+      })();
       return false;
     });
     return () => setGuard(null);
-  }, [dirty, setGuard]);
-
-  const leave = async (save) => {
-    const target = targetRef.current;
-    targetRef.current = null;
-    setLeaving(false);
-    if (!target) return;
-    if (save) {
-      const ok = await saveNow();
-      if (!ok) return;
-    } else {
-      flushTimer();
-      setDirty(false);
-    }
-    onProceed(target);
-  };
+  }, [dirty, setGuard, saveNow, onProceed, message]);
 
   const edit = (setter) => (e) => {
     const v = e?.target ? e.target.value : e;
@@ -161,8 +147,8 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     setDirty(false);
     setSavedAt(Date.now());
     if (silent) return;
-    message.success(r.source === 'llm' ? '已生成（LLM 成文）' : '已生成草稿（模板拼装）');
-    if (r.llm_error) message.warning(`LLM 成文未采用：${r.llm_error}`);
+    message.success(r.source === 'llm' ? '已生成（AI 成文）' : '已生成草稿（模板拼装）');
+    if (r.llm_error) message.warning(`AI 成文未采用：${r.llm_error}`);
   };
 
   const doAuto = async (overwrite) => {
@@ -255,7 +241,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
         />
         <div className="dl-actions-r">
           <span className={`dl-status${dirty ? ' dirty' : ''}`}>{status}</span>
-          <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（与设置里的 LLM 开关同步）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
+          <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（与「AI 设置」里的开关同步）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
             <button
               type="button"
               className={`gen-pill${useLlm && llmCfg ? ' on' : ''}`}
@@ -264,7 +250,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
               aria-pressed={!!(useLlm && llmCfg)}
             >
               <RobotOutlined />
-              <span>LLM</span>
+              <span>AI</span>
               <span className="gen-pill-dot" aria-hidden="true" />
             </button>
           </Tooltip>
@@ -292,21 +278,6 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
         </div>
         {generating && <AiProgress title="正在生成开发日志" />}
       </div>
-
-      <Modal
-        open={leaving}
-        title="这一天有未保存的改动"
-        onCancel={() => { targetRef.current = null; setLeaving(false); }}
-        footer={[
-          <Button key="stay" onClick={() => { targetRef.current = null; setLeaving(false); }}>继续编辑</Button>,
-          <Button key="drop" danger onClick={() => leave(false)}>不保存离开</Button>,
-          <Button key="save" type="primary" loading={saving} onClick={() => leave(true)}>保存并离开</Button>,
-        ]}
-      >
-        <p style={{ margin: 0, color: 'var(--text2)' }}>
-          {dayKey} 的正文还有改动，先保存再切走吗？
-        </p>
-      </Modal>
 
       <ReportDiffConfirm
         open={!!diffConfirm}

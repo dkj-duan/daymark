@@ -502,7 +502,7 @@ class SettingsApiMixin:
             if "temperature" in llm_in and llm_in["temperature"] is not None:
                 llm["temperature"] = _clamp(llm_in["temperature"], 0.0, 1.5, 0.3)
             if "max_tokens" in llm_in and llm_in["max_tokens"] is not None:
-                llm["max_tokens"] = _clamp_int(llm_in["max_tokens"], 256, 131072, 4096)
+                llm["max_tokens"] = _clamp_int(llm_in["max_tokens"], 256, 10 ** 9, 4096)
             if "timeout_sec" in llm_in and llm_in["timeout_sec"] is not None:
                 llm["timeout_sec"] = _clamp_int(llm_in["timeout_sec"], 5, 120, 30)
             if "segmented" in llm_in:
@@ -525,8 +525,9 @@ class SettingsApiMixin:
         if not isinstance(a_in, dict):
             return
         old = ai_view(self.storage.get_setting("ai", {}))
-        new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"])}
-        for scene in ("ssh", "notes"):
+        new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"]),
+               "novel": dict(old["novel"])}
+        for scene in ("ssh", "notes", "novel"):
             s_in = a_in.get(scene)
             if not isinstance(s_in, dict):
                 continue
@@ -536,7 +537,7 @@ class SettingsApiMixin:
             if "temperature" in s_in and s_in["temperature"] is not None:
                 cur["temperature"] = _ai_temperature(s_in["temperature"])
             if "max_tokens" in s_in and s_in["max_tokens"] is not None:
-                cur["max_tokens"] = _clamp_int(s_in["max_tokens"], 256, 131072, 4000)
+                cur["max_tokens"] = _clamp_int(s_in["max_tokens"], 256, 10 ** 9, 4000)
         self.storage.set_setting("ai", new)
 
     def _save_clipboard_settings(self, c_in):

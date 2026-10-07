@@ -593,7 +593,7 @@ def llm_params(cfg: dict) -> dict:
     cfg = cfg or {}
     return {
         "temperature": _clamp_cfg_num(cfg.get("temperature"), 0.0, 1.5, 0.3),
-        "max_tokens": int(_clamp_cfg_num(cfg.get("max_tokens"), 256, 131072, 4096)),
+        "max_tokens": int(_clamp_cfg_num(cfg.get("max_tokens"), 256, 10 ** 9, 4096)),
         "timeout": int(_clamp_cfg_num(cfg.get("timeout_sec"), 5, 120, LLM_TIMEOUT)),
     }
 
@@ -693,6 +693,23 @@ def _retryable(err: Exception) -> bool:
     return "timed out" in msg or "timeout" in msg or "temporarily" in msg
 
 
+def _error_text(err: Exception) -> str:
+    """调用失败 → 人话：HTTP 状态码没有诊断价值，要把 provider 的错误体带出来。"""
+    if not isinstance(err, urllib.error.HTTPError):
+        return str(err) or type(err).__name__
+    try:
+        body = err.read().decode("utf-8", "replace").strip()
+    except Exception:   # noqa: BLE001 - 体已读走就只报状态码
+        body = ""
+    m = re.search(r"max_tokens is too large.*?at most (\d+)", body)
+    if m:
+        return (f"Max Tokens 超出该模型的输出上限（最多 {m.group(1)}）："
+                "请到 设置 → AI 设置 调小后重试")
+    if body:
+        return f"HTTP {err.code}：{body[:400]}"
+    return f"HTTP {err.code}: {err}"
+
+
 def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) -> tuple:
     """统一 OpenAI 兼容调用。返回 (文本|None, 错误|None)。瞬时失败自动重试一次。"""
     if not (cfg and cfg.get("api_key")):
@@ -703,7 +720,7 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
     if temperature is not None:
         params["temperature"] = _clamp_cfg_num(temperature, 0.0, 1.5, params["temperature"])
     if max_tokens is not None:
-        params["max_tokens"] = int(_clamp_cfg_num(max_tokens, 256, 131072, params["max_tokens"]))
+        params["max_tokens"] = int(_clamp_cfg_num(max_tokens, 256, 10 ** 9, params["max_tokens"]))
     payload = json.dumps({
         "model": model,
         "messages": messages,
@@ -729,7 +746,7 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
                 time.sleep(0.8)
                 continue
             break
-    return None, str(last_err) if last_err else "LLM 调用失败"
+    return None, _error_text(last_err) if last_err else "LLM 调用失败"
 
 
 def _few_shot_block(cfg: dict) -> str:
@@ -792,7 +809,7 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
         "model": model,
         "messages": messages,
         "temperature": params["temperature"],
-        "max_tokens": int(_clamp_cfg_num(max_tokens, 256, 131072, params["max_tokens"])),
+        "max_tokens": int(_clamp_cfg_num(max_tokens, 256, 10 ** 9, params["max_tokens"])),
         "stream": True,
     }).encode("utf-8")
     req = urllib.request.Request(
@@ -801,6 +818,7 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
                  "Authorization": f"Bearer {cfg['api_key']}"})
     text_parts: list[str] = []
     reason_parts: list[str] = []
+    finish_reason = None
     try:
         with urllib.request.urlopen(req, timeout=params["timeout"]) as resp:
             for raw in resp:
@@ -814,18 +832,32 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
                     data = json.loads(chunk)
                 except ValueError:
                     continue
-                delta = (data.get("choices") or [{}])[0].get("delta") or {}
+                choice = (data.get("choices") or [{}])[0]
+                delta = choice.get("delta") or {}
                 if delta.get("reasoning_content"):
                     reason_parts.append(delta["reasoning_content"])
-                if delta.get("content"):
-                    text_parts.append(delta["content"])
+                # 兼容非标准接口：部分服务商把正文放在 delta.text
+                content = delta.get("content") or delta.get("text")
+                if content:
+                    text_parts.append(content)
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
                 if on_delta:
                     on_delta("".join(text_parts), "".join(reason_parts))
     except Exception as e:   # noqa: BLE001 - 中断也返回已收到的部分
-        return "".join(text_parts), "".join(reason_parts), str(e) or "流式调用失败"
+        return "".join(text_parts), "".join(reason_parts), \
+            _error_text(e) or "流式调用失败"
     text = "".join(text_parts)
     if not text:
-        return "", "".join(reason_parts), "LLM 返回为空"
+        reasoning = "".join(reason_parts)
+        if reasoning:
+            return "", reasoning, (
+                f"模型只输出了思考内容（{len(reasoning)} 字）没有正文——"
+                "通常是输出上限被推理耗尽：请到 设置 → AI 设置 调大 Max Tokens，"
+                "或关闭深度思考/换非推理模型")
+        if finish_reason == "length":
+            return "", reasoning, "输出被截断（finish_reason=length）且无正文：请调大 Max Tokens"
+        return "", reasoning, "LLM 返回为空（接口未返回正文，请检查模型名是否正确）"
     return text, "".join(reason_parts), None
 
 

@@ -566,6 +566,11 @@ export default function SettingsPage({
             temperature: s.ai?.notes?.temperature ?? -1,
             max_tokens: s.ai?.notes?.max_tokens ?? 4000,
           },
+          novel: {
+            system_extra: s.ai?.novel?.system_extra || '',
+            temperature: s.ai?.novel?.temperature ?? -1,
+            max_tokens: s.ai?.novel?.max_tokens ?? 16000,
+          },
         },
         ...(uiPass ? { ui_password: uiPass } : {}),
       });

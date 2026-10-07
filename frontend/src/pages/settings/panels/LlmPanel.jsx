@@ -136,7 +136,7 @@ export default function LlmPanel({
           <InputNumber min={0} max={1.5} step={0.1} value={llm.temperature ?? 0.3} onChange={(v) => setLlm({ temperature: v ?? 0.3 })} />
         </SettingRow>
         <SettingRow label="Max Tokens">
-          <InputNumber min={256} max={131072} step={256} value={llm.max_tokens ?? 4096} onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
+          <InputNumber min={256} step={256} value={llm.max_tokens ?? 4096} onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
         </SettingRow>
         <SettingRow label="超时（秒）" hint="超时自动回落">
           <InputNumber min={5} max={120} value={llm.timeout_sec ?? 30} onChange={(v) => setLlm({ timeout_sec: v ?? 30 })} />
@@ -165,7 +165,7 @@ export default function LlmPanel({
                        onChange={(v) => setAiScene('ssh', { temperature: v ?? -1 })} />
         </SettingRow>
         <SettingRow label="输出上限 (Max Tokens)">
-          <InputNumber min={256} max={131072} step={256}
+          <InputNumber min={256} step={256}
                        value={ai?.ssh?.max_tokens ?? 4000}
                        onChange={(v) => setAiScene('ssh', { max_tokens: v ?? 4000 })} />
         </SettingRow>
@@ -190,9 +190,34 @@ export default function LlmPanel({
                        onChange={(v) => setAiScene('notes', { temperature: v ?? -1 })} />
         </SettingRow>
         <SettingRow label="输出上限 (Max Tokens)">
-          <InputNumber min={256} max={131072} step={256}
+          <InputNumber min={256} step={256}
                        value={ai?.notes?.max_tokens ?? 4000}
                        onChange={(v) => setAiScene('notes', { max_tokens: v ?? 4000 })} />
+        </SettingRow>
+      </SettingRows>
+
+      <GroupHead title="小说 AI 助手" desc="长篇小说工作台：整章生成 / 存档 / 一致性审查" />
+      <SettingRows>
+        <SettingRow label="人设追加" hint="追加在内置小说家人设之后；留空只用内置">
+          <Input.TextArea
+            style={{ maxWidth: 560 }}
+            rows={2}
+            className="tpl-textarea"
+            maxLength={4000}
+            value={ai?.novel?.system_extra ?? ''}
+            onChange={(e) => setAiScene('novel', { system_extra: e.target.value })}
+            placeholder="例：文风偏严肃文学，少用网文套路；每章 4000 字左右"
+          />
+        </SettingRow>
+        <SettingRow label="温度" hint="-1 = 跟随各动作内置值（正文 0.75、审查 0.2 等）">
+          <InputNumber min={-1} max={1.5} step={0.1}
+                       value={ai?.novel?.temperature ?? -1}
+                       onChange={(v) => setAiScene('novel', { temperature: v ?? -1 })} />
+        </SettingRow>
+        <SettingRow label="输出上限 (Max Tokens)" hint="整章生成建议 ≥8000">
+          <InputNumber min={256} step={256}
+                       value={ai?.novel?.max_tokens ?? 16000}
+                       onChange={(v) => setAiScene('novel', { max_tokens: v ?? 16000 })} />
         </SettingRow>
       </SettingRows>
     </div>

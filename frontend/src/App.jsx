@@ -18,6 +18,7 @@ import TopBar from './TopBar.jsx';
 const HomePage = lazy(() => import('./pages/HomePage.jsx'));
 const RecordsPage = lazy(() => import('./pages/RecordsPage.jsx'));
 const NotesPage = lazy(() => import('./pages/NotesPage.jsx'));
+const NovelPage = lazy(() => import('./pages/NovelPage.jsx'));
 const TodoPage = lazy(() => import('./pages/TodoPage.jsx'));
 const GitPage = lazy(() => import('./pages/GitPage.jsx'));
 const SitesPage = lazy(() => import('./pages/SitesPage.jsx'));
@@ -169,7 +170,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   const page = route.page;
   const fit = page === 'home' || page === 'git' || page === 'records'
-    || page === 'notes'
+    || page === 'notes' || page === 'novel'
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
@@ -207,6 +208,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
               <RecordsPage tab={route.tab} day={route.day}
                            focus={route.focus} hl={route.hl} openRefine={!!route.refine} />
             )}
+            {page === 'novel' && <NovelPage uid={route.uid} go={go} />}
             {page === 'notes' && (
               <NotesPage uid={route.uid} focus={route.focus} hl={route.hl} themeMode={themeMode}
                          setPageGuard={setPageGuard} go={go} />

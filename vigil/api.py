@@ -30,6 +30,7 @@ from .api_launcher import LauncherApiMixin
 from .api_memory import MemoryApiMixin
 from .api_monitor import MonitorApiMixin
 from .api_notes import NotesApiMixin
+from .api_novels import NovelApiMixin
 from .api_ocr import OcrApiMixin
 from .api_pdf2cad import Pdf2CadApiMixin
 from .api_pdfs import PdfsApiMixin
@@ -68,6 +69,7 @@ class Api(
     CompareApiMixin,
     TodoApiMixin,
     NotesApiMixin,
+    NovelApiMixin,
     SyncApiMixin,
     AuthApiMixin,
     UploadApiMixin,
@@ -310,6 +312,28 @@ class Api(
             ("GET", re.compile(r"^/api/ai/status$"), self.ai_status),
             ("POST", re.compile(r"^/api/ai/chat$"), self.ai_chat),
             ("GET", re.compile(r"^/api/ai/chat/result$"), self.ai_chat_result),
+            ("GET", re.compile(r"^/api/novels$"), self.novel_list),
+            ("POST", re.compile(r"^/api/novels$"), self.novel_create),
+            ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})$"), self.novel_get),
+            ("PUT", re.compile(r"^/api/novels/([\w\-]{8,64})$"), self.novel_update),
+            ("DELETE", re.compile(r"^/api/novels/([\w\-]{8,64})$"), self.novel_delete),
+            ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/chapters$"), self.novel_chapters),
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/chapters$"), self.novel_chapter_create),
+            ("PUT", re.compile(r"^/api/novels/chapters/(\d+)$"), self.novel_chapter_update),
+            ("DELETE", re.compile(r"^/api/novels/chapters/(\d+)$"), self.novel_chapter_delete),
+            ("POST", re.compile(r"^/api/novels/chapters/(\d+)/move$"), self.novel_chapter_move),
+            ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/bible$"), self.novel_bible_list),
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/bible$"), self.novel_bible_create),
+            ("PUT", re.compile(r"^/api/novels/bible/(\d+)$"), self.novel_bible_update),
+            ("DELETE", re.compile(r"^/api/novels/bible/(\d+)$"), self.novel_bible_delete),
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/generate-all$"), self.novel_generate_all),
+            ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/gen-status$"), self.novel_gen_status),
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/plan-volume$"), self.novel_plan_volume),
+            ("POST", re.compile(r"^/api/novels/ai$"), self.novel_ai),
+            ("POST", re.compile(r"^/api/novels/ai/archive$"), self.novel_ai_archive),
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/generate-batch$"), self.novel_batch_start),
+            ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/batch-status$"), self.novel_batch_status),
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/batch-stop$"), self.novel_batch_stop),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载
