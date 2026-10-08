@@ -131,14 +131,24 @@ class AiApiMixin:
     # ---------- 统一 AI 场景 ----------
 
     def _ai_jobs(self) -> dict:
-        """AI 生成任务注册表（保留最近 20 个）。"""
+        """AI 生成任务注册表：保留最近 20 个，按插入顺序淘汰最旧的已完成任务。
+
+        不能按 job_id 排序淘汰——uuid 字典序与新旧完全无关，曾把「重写/自检
+        重写」链里刚创建、正在轮询的任务误删，前端拿到 404 任务不存在。
+        """
         jobs = getattr(self, "_ai_job_store", None)
         if jobs is None:
             jobs = {}
             self._ai_job_store = jobs
         elif len(jobs) > 20:
-            for k in sorted(jobs, key=lambda k: k)[:len(jobs) - 20]:
-                jobs.pop(k, None)
+            # dict 保持插入顺序：从最旧开始踢；只踢已完成的（进行中的正被轮询）
+            excess = len(jobs) - 20
+            for k in list(jobs):
+                if excess <= 0:
+                    break
+                if jobs[k].get("done"):
+                    jobs.pop(k, None)
+                    excess -= 1
         return jobs
 
     def ai_status(self, match, query, body):

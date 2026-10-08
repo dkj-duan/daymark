@@ -433,8 +433,7 @@ export default function NovelWorkspace({ uid, go }) {
   const sidePanelRef = useRef(null);
   const navListRef = useRef(null);     // 章节目录：切章自动滚到当前项
   const railListRef = useRef(null);    // 窄轨章号快切：当前章滚进可视区
-  const editorScrollRef = useRef(null); // 正文滚动容器：滚到底自动进下一章
-  const autoAdvancedRef = useRef(false);
+  const editorScrollRef = useRef(null); // 正文滚动容器（章尾导航吸底、切章回顶）
   const stopAiRef = useRef(false);
   const batchPollRef = useRef(null);
   const batchDoneRef = useRef(0);      // 已完成章数，变了才刷新列表
@@ -509,24 +508,6 @@ export default function NovelWorkspace({ uid, go }) {
     const nxt = list[idx + delta];
     if (nxt) await switchChapter(nxt.id);
   };
-
-  // 读到正文底部 → 自动进下一章（每章只触发一次，切章后复位）
-  useEffect(() => {
-    autoAdvancedRef.current = false;
-  }, [currentId]);
-  useEffect(() => {
-    const el = editorScrollRef.current;
-    if (!el) return undefined;
-    const onScroll = () => {
-      if (autoAdvancedRef.current || batchRunning || aiRunning) return;
-      const near = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-      if (!near) return;
-      autoAdvancedRef.current = true;
-      goChapter(1);
-    };
-    el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
-  });
 
   /* 编辑器 → AI 面板的召唤事件（ChapterEditor 不感知面板） */
   useEffect(() => {
@@ -1460,6 +1441,21 @@ export default function NovelWorkspace({ uid, go }) {
                 onSaved={onChapterSaved}
                 apiRef={edApiRef}
               />
+              <div className="nw-ch-foot">
+                <button type="button" className="nw-ch-foot-btn"
+                        disabled={chNo(chapter) <= 1}
+                        onClick={() => goChapter(-1)}>
+                  <UpOutlined /> 上一章
+                </button>
+                <span className="nw-ch-foot-no">
+                  第 {chNo(chapter)} / {chapters.length} 章
+                </span>
+                <button type="button" className="nw-ch-foot-btn"
+                        disabled={chNo(chapter) >= chapters.length}
+                        onClick={() => goChapter(1)}>
+                  下一章 <DownOutlined />
+                </button>
+              </div>
             </>
           ) : (
             <div className="nw-empty">点左上角的目录按钮选一章，或新建一章开始写作</div>

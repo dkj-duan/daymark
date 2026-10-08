@@ -611,20 +611,28 @@ class NovelApiTest(unittest.TestCase):
             self.storage, self.uid, self.cid, "book_plan")
         self.assertIn("短篇", user2)                # book_plan 同样带上
         self.assertIn("篇幅要求", user2)
+        # 篇幅硬约束贴着任务给，且任务指令不再写死卷章数（曾致短篇出 3 卷）
+        self.assertIn("篇幅硬约束", user2)
+        self.assertIn("1 卷", user2)
+        self.assertIn("6-10 章", user2)
+        book_ins = nm._ACTIONS["book_plan"]["instruction"]
+        self.assertNotIn("2-4 卷", book_ins)
+        self.assertNotIn("10-15 章", book_ins)
 
     def test_thinking_switch_per_action(self):
-        """正文类与大 JSON 规划都关思考（思考与正文共享 max_tokens）。"""
+        """全部动作保留思考（出文质量优先）：llm_cfg 不注入 thinking 开关。"""
         from vigil import novels as nm
         cfg = {"api_key": "sk-test", "model": "m"}
-        self.assertIs(nm.llm_cfg(cfg, "gen_chapter").get("thinking"), False)
-        self.assertIs(nm.llm_cfg(cfg, "continue").get("thinking"), False)
-        self.assertIs(nm.llm_cfg(cfg, "polish").get("thinking"), False)
-        # 大 JSON 规划也关：思考会把 JSON 额度吃光（曾导致「只输出思考没正文」）
-        self.assertIs(nm.llm_cfg(cfg, "book_plan").get("thinking"), False)
-        self.assertIs(nm.llm_cfg(cfg, "foreshadow_plan").get("thinking"), False)
-        self.assertIs(nm.llm_cfg(cfg, "archive").get("thinking"), False)
-        self.assertIs(nm.llm_cfg(cfg, "review").get("thinking"), False)
-        self.assertIs(nm.llm_cfg(cfg, "chapter_card").get("thinking"), False)
+        for action in ("gen_chapter", "continue", "polish", "book_plan",
+                       "foreshadow_plan", "archive", "review", "chapter_card",
+                       "verify_chapter"):
+            self.assertIsNone(nm.llm_cfg(cfg, action).get("thinking"), action)
+        # 注入机制保留：动作显式标 False 时仍能关（应急逃生门）
+        nm._ACTIONS["gen_chapter"]["thinking"] = False
+        try:
+            self.assertIs(nm.llm_cfg(cfg, "gen_chapter").get("thinking"), False)
+        finally:
+            nm._ACTIONS["gen_chapter"].pop("thinking", None)
         # 返回新对象，不改原 cfg
         self.assertNotIn("thinking", cfg)
 
@@ -828,7 +836,7 @@ class NovelApiTest(unittest.TestCase):
         self.assertNotIn("存档", ins)
         self.assertNotIn("issues", ins)
         self.assertIs(nm.llm_cfg({"api_key": "k"}, "verify_chapter")
-                      .get("thinking"), False)
+                      .get("thinking"), None)
 
     def test_card_gaps_gate(self):
         """C：章节卡结构性缺项；outline 回落章节自身的章纲字段。"""

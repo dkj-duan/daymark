@@ -193,12 +193,16 @@ NOVEL_STYLE_PROMPTS = {
 }
 
 NOVEL_LENGTH_PRESETS = {
+    # vols_max / chs_max：生成全书时的硬截断上限（任务指令带偏也能兜住）
     "short": {"label": "短篇", "volumes": "1 卷", "chapters": "6-10 章",
-              "words": "每章 2000-3000 字", "total": "全书约 2-3 万字"},
+              "words": "每章 2000-3000 字", "total": "全书约 2-3 万字",
+              "vols_max": 1, "chs_max": 10},
     "medium": {"label": "中篇", "volumes": "2-3 卷", "chapters": "第一卷 12-15 章",
-               "words": "每章 3000 字左右", "total": "全书 10-30 万字"},
+               "words": "每章 3000 字左右", "total": "全书 10-30 万字",
+               "vols_max": 3, "chs_max": 15},
     "long": {"label": "长篇", "volumes": "3-4 卷", "chapters": "第一卷 15 章",
-             "words": "每章 3000-6000 字", "total": "全书 50 万字以上"},
+             "words": "每章 3000-6000 字", "total": "全书 50 万字以上",
+             "vols_max": 4, "chs_max": 15},
 }
 
 
@@ -703,6 +707,13 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
         instruction = (f"请改写选中文本的文风，让它{prompt or '更正式、书面化'}。"
                        "保持情节事实与人物语气，只输出改写后文本。")
     user += f"【任务】{instruction}"
+    if action == "book_plan":
+        # 档位数字贴着【任务】给：任务指令是模型最优先遵循的部分，
+        # 只放上文篇幅块里曾被示例数字带偏（短篇也出 3 卷）
+        lp = length_preset
+        user += (f"\n【篇幅硬约束】按 {lp['label']} 档执行——"
+                 f"volumes 只出 {lp['volumes']}；chapters 只出 {lp['chapters']}。"
+                 "超出即为废稿。")
     if selection:
         user += f"\n\n【用户选中的文本】\n{selection[:6000]}"
     if prompt and action == "fix_issue":
@@ -939,8 +950,10 @@ _ACTIONS = {
                        '"suspense":1到10,"turn":"无|小|大|重大","target_words":3000,'
                        '"foreshadow_ops":{"plant":[{"name":"伏笔名","beat":"正文里怎么埋：具体物件/动作/台词"}],"pay":[{"name":"要回收的伏笔名","beat":"怎么揭示"}]},'
                        '"time_place":"时间地点"}]}。'
-                       "volumes 2-4 卷覆盖全书三幕，每卷卷纲要写清长线伏笔的推进节奏；"
-                       "chapters 为第一卷前 10-15 章细纲，其中第 1-3 章是黄金三章："
+                       "卷数与章数严格按【篇幅与题材要求】的档位来，"
+                       "禁止套用其他档位的数字（短篇=1 卷，依此类推）；"
+                       "每卷卷纲要写清长线伏笔的推进节奏；"
+                       "chapters 是第一卷细纲，其中第 1-3 章是黄金三章："
                        "强钩子开场、主角觉醒/核心事件爆发、章末必留钩；\n"
                        "characters 只能选名册人物；\n"
                        "伏笔排期规则：账本中强度≥5 的伏笔必须有归宿——在章节的 "
@@ -995,21 +1008,13 @@ _ACTIONS = {
 
 NOVEL_ACTIONS = _ACTIONS
 
-# 正文类动作关思考（thinking.type=disabled 是该接口唯一生效的开关）：
-# 思考不涨文笔、首字更慢，且与正文共享 max_tokens——长思考会把 3000-6000 字正文
-# 挤成「只输出思考没有正文」。结构化动作（细纲/存档/审查/规划）保留默认思考。
-# 例外：大 JSON 规划（分卷/伏笔/设定）也关思考——思考会把 3 万 token 的 JSON 额度吃光，
-# 表现为「只输出思考没有正文」。
-_NO_THINKING_ACTIONS = frozenset({
-    "gen_chapter", "continue", "polish", "shorten", "expand", "restyle",
-    "translate",
-    # 大 JSON 输出，思考与正文抢 max_tokens
-    "book_plan", "volume_plan", "foreshadow_plan", "bible_from_synopsis",
-    "chapter_card", "archive", "review", "extract_bible", "verify_chapter",
-})
-for _a in _NO_THINKING_ACTIONS:
-    if _a in _ACTIONS:
-        _ACTIONS[_a]["thinking"] = False
+# 思考模式：**全部动作保留思考**（出文质量优先）——正文在推理里对照细纲核对
+# 埋/收/冲突/字数，审查/规划同样靠推理把约束过一遍。额度无忧：各动作 max_tokens
+# 取全局设置（13 万级），思考吃不光；空正文时还会自动关思考重试一次兜底
+# （见 reports.llm_call_stream，以及 finish_reason=length 的可执行错误提示）。
+# 若小额度环境出现「只输出思考没有正文」，给对应动作单独补一行即可关掉：
+#   _ACTIONS["gen_chapter"]["thinking"] = False
+# （thinking.type=disabled 是该接口唯一生效的开关，见 reports._thinking_block）
 
 
 def llm_cfg(cfg: dict, action: str) -> dict:

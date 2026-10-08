@@ -57,7 +57,7 @@ export default function NovelGenesis({ uid, title, genre, style: styleProp,
 
   return (
     <div className="nwg">
-      <div className={`nwg-head${phase !== 'form' ? ' nwg-head-run' : ''}`}>
+      <div className={`nwg-head nwg-rise${phase !== 'form' ? ' nwg-head-run' : ''}`}>
         <div className={`nwg-halo${phase === 'running' ? ' run' : ''}`}>
           <FormOutlined />
         </div>
@@ -82,7 +82,7 @@ export default function NovelGenesis({ uid, title, genre, style: styleProp,
 
       {phase === 'form' ? (
         <>
-          <div className="nwg-row">
+          <div className="nwg-row nwg-rise" style={{ animationDelay: '90ms' }}>
             <span className="nwg-label">创建设定</span>
             <div className="nwg-preset">
               {genre && <span className="nwg-chip">题材 {genre}</span>}
@@ -98,7 +98,7 @@ export default function NovelGenesis({ uid, title, genre, style: styleProp,
           </div>
           {showPickers && (
             <>
-              <div className="nwg-row">
+              <div className="nwg-row nwg-rise" style={{ animationDelay: '50ms' }}>
                 <span className="nwg-label">篇幅</span>
                 <div className="nwg-opts">
                   {LENGTH_PRESETS.map((l) => (
@@ -113,7 +113,7 @@ export default function NovelGenesis({ uid, title, genre, style: styleProp,
                   ))}
                 </div>
               </div>
-              <div className="nwg-row">
+              <div className="nwg-row nwg-rise" style={{ animationDelay: '120ms' }}>
                 <span className="nwg-label">风格</span>
                 <div className="nwg-opts">
                   {STYLE_PRESETS.map((st) => (
@@ -131,19 +131,30 @@ export default function NovelGenesis({ uid, title, genre, style: styleProp,
             </>
           )}
           <Input.TextArea
+            className="nwg-area nwg-rise" style={{ animationDelay: '170ms' }}
             rows={7} maxLength={2000} value={premise}
             placeholder={'例：灵气复苏第三年，S市大二学生林默在地铁塌陷现场被一枚饕餮纹印章寄生，获得吞噬万物的能力——却不知体内寄宿着等待夺舍的凶兽残魂，而隐世古族已把他列为猎杀目标。'}
             onChange={(e) => setPremise(e.target.value)} />
-          <div className="nwg-actions">
+          <div className="nwg-actions nwg-rise" style={{ animationDelay: '250ms' }}>
             <Button type="primary" size="large" icon={<FormOutlined />}
                     disabled={!premise.trim()} onClick={startGen}
                     className="nwg-go">
               AI 生成整本书框架
             </Button>
             <Button size="small" type="text" onClick={onSkip}>{backLabel}</Button>
+            <span className="nwg-count">{premise.length} / 2000</span>
           </div>
-          <p className="nwg-hint">
-            将依次完成：{STEPS.join(' → ')}。生成后可逐项修改，再逐章「写整章」。
+          <div className="nwg-flow nwg-rise" style={{ animationDelay: '320ms' }}>
+            <span className="nwg-flow-label">将依次生成</span>
+            {STEPS.map((s, i) => (
+              <React.Fragment key={s}>
+                <span className="nwg-flow-chip">{s}</span>
+                {i < STEPS.length - 1 && <i className="nwg-flow-sep">›</i>}
+              </React.Fragment>
+            ))}
+          </div>
+          <p className="nwg-hint nwg-rise" style={{ animationDelay: '380ms' }}>
+            生成后可逐项修改，再逐章「写整章」。
           </p>
         </>
       ) : (

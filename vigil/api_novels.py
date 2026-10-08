@@ -23,6 +23,13 @@ def _ch_no(chapters: list, ch: dict) -> int:
     return 0
 
 
+def _as_int(v, default=1):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
 # 批量生成的阶段 → 对话泡里的标签
 _PHASE_LABEL = {"chapter_card": "细纲", "archive": "存档", "review": "审查",
                 "chapter_summary": "摘要", "verify_chapter": "细纲自检"}
@@ -846,7 +853,19 @@ class NovelApiMixin:
                         break
                 if not plan or not isinstance(plan.get("chapters"), list):
                     raise RuntimeError("章节细纲生成解析失败，请重试")
-                volumes = plan.get("volumes") or []
+                # ④b 篇幅档位硬截断：任务即便被示例数字带偏（短篇出 3 卷），
+                # 落库也不超档——卷按 vols_max 截，章只留卷内且按 chs_max 截
+                lp = novels_mod.NOVEL_LENGTH_PRESETS.get(
+                    novel.get("length_type") or "long",
+                    novels_mod.NOVEL_LENGTH_PRESETS["long"])
+                volumes = (plan.get("volumes") or [])[:_as_int(lp.get("vols_max"), 99)]
+                chapters_out = plan.get("chapters") or []
+                if volumes:
+                    keep = {_as_int(v.get("idx"), i + 1)
+                            for i, v in enumerate(volumes)}
+                    chapters_out = [c for c in chapters_out
+                                    if _as_int(c.get("volume_idx"), 1) in keep]
+                chapters_out = chapters_out[:_as_int(lp.get("chs_max"), 99)]
                 if volumes:
                     self.storage.update_novel(novel_uid, volumes=volumes)
 
@@ -854,7 +873,7 @@ class NovelApiMixin:
                 job["step_idx"] = 4
                 created = self.storage.list_chapters(novel_uid)
                 start_idx = len(created)
-                for i, ch in enumerate(plan["chapters"][:40], 1):
+                for i, ch in enumerate(chapters_out[:40], 1):
                     vidx = int(ch.get("volume_idx") or 1)
                     title = str(ch.get("title") or f"第{start_idx + i}章")[:200]
                     new_ch = self.storage.add_chapter(

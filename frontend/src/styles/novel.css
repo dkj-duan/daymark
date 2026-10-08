@@ -818,6 +818,31 @@
 }
 .nw-ch-nav button:disabled { opacity: .35; cursor: default; }
 
+/* 章尾导航：吸底胶囊，滚动全程可见——读到底手动点「下一章」（不再自动跳章） */
+.nw-ch-foot {
+  position: sticky; bottom: 14px; z-index: 3;
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  width: fit-content; margin-top: 30px; padding: 7px 10px;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 999px; box-shadow: 0 10px 30px rgba(15, 23, 42, .12);
+}
+.nw-ch-foot-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: none; cursor: pointer; font-size: 13px; font-weight: 600;
+  background: var(--surface-3); color: var(--text2);
+  border-radius: 999px; padding: 7px 16px;
+  transition: background .15s ease, color .15s ease, transform .15s ease;
+}
+.nw-ch-foot-btn:hover:not(:disabled) {
+  background: var(--primary-weak, rgba(37, 99, 235, .1));
+  color: var(--primary); transform: translateY(-1px);
+}
+.nw-ch-foot-btn:disabled { opacity: .4; cursor: default; transform: none; }
+.nw-ch-foot-no {
+  font-size: 12px; color: var(--text3); white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------- 批量生成整页面板 ---------- */
 .nbr {
   flex: 1; min-width: 0; display: none;
@@ -1136,34 +1161,67 @@
 }
 @keyframes nwg-caret { 50% { opacity: 0; } }
 
-/* ---------- 生成向导（空书）：分步动画版 ---------- */
+/* ---------- 生成向导（空书）：氛围底 + 居中卡片 + 分级入场 ---------- */
+/* 环境光：两团缓漂的主色/紫色光晕托住整页，破掉大白面的突兀感 */
+.page-screen.nw-genesis { position: relative; overflow: hidden; }
+.page-screen.nw-genesis::before,
+.page-screen.nw-genesis::after {
+  content: ''; position: absolute; border-radius: 50%; pointer-events: none;
+  width: 46vmax; height: 46vmax;
+}
+.page-screen.nw-genesis::before {
+  top: -16vmax; right: -8vmax;
+  background: radial-gradient(circle, rgba(37, 99, 235, .14), transparent 62%);
+  animation: nwg-orb 16s ease-in-out infinite alternate;
+}
+.page-screen.nw-genesis::after {
+  bottom: -18vmax; left: -10vmax;
+  background: radial-gradient(circle, rgba(139, 92, 246, .13), transparent 62%);
+  animation: nwg-orb 19s ease-in-out -6s infinite alternate;
+}
+@keyframes nwg-orb {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-4vmax, 3vmax, 0) scale(1.12); }
+}
+
 .nwg {
-  max-width: 760px; width: 100%; margin: 4vh auto 0;
+  position: relative;
+  max-width: 720px; width: 100%;
+  margin: clamp(18px, 6vh, 56px) auto;
   background: var(--card); border: 1px solid var(--border);
-  border-radius: 16px; padding: 30px 36px;
-  box-shadow: 0 12px 40px rgba(15, 23, 42, .07);
-  animation: nwg-in .32s cubic-bezier(.22, 1, .36, 1) both;
+  border-radius: 20px; padding: 34px 40px 28px;
+  box-shadow: 0 18px 50px rgba(15, 23, 42, .09);
+  animation: nwg-in .42s cubic-bezier(.22, 1, .36, 1) both;
   overflow: hidden;
 }
-@keyframes nwg-in { from { opacity: 0; transform: translateY(16px) scale(.985); } }
-/* 生成向导全屏：撑满可用区域（不再是一张居中小卡），对话泡走 portal 挂 body */
-.page-screen.nw-genesis .nwg {
-  max-width: none;
-  margin: 0 auto;
-  flex: 1;
+/* 卡内顶光：从顶部晕开的主色微光 */
+.nwg::before {
+  content: ''; position: absolute; inset: 0; border-radius: inherit;
+  background: radial-gradient(130% 70% at 50% -10%, rgba(37, 99, 235, .09), transparent 55%);
+  pointer-events: none;
 }
-.page-screen.nw-genesis .nwg-run { max-width: 900px; }
+.nwg > * { position: relative; }
+@keyframes nwg-in { from { opacity: 0; transform: translateY(18px) scale(.985); } }
+/* 分级入场：各区块挂 nwg-rise + 内联 animationDelay 错峰浮现 */
+.nwg-rise { animation: nwg-rise .55s cubic-bezier(.22, 1, .36, 1) both; }
+@keyframes nwg-rise { from { opacity: 0; transform: translateY(18px); } }
 
-.nwg-head { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 18px; }
-.nwg-halo {
-  flex: none; width: 46px; height: 46px; border-radius: 14px;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 20px; color: var(--primary); background: var(--primary-weak);
-  position: relative;
+/* 头部居中成 hero：光环浮标 + 标题 + 副题 */
+.nwg-head {
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  gap: 13px; margin-bottom: 24px;
 }
+.nwg-halo {
+  flex: none; width: 54px; height: 54px; border-radius: 17px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 23px; color: var(--primary); background: var(--primary-weak);
+  position: relative;
+  animation: nwg-float 4.5s ease-in-out infinite;
+}
+@keyframes nwg-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
 .nwg-halo.run { color: #fff; background: var(--primary); }
 .nwg-halo.run::before, .nwg-halo.run::after {
-  content: ''; position: absolute; inset: 0; border-radius: 14px;
+  content: ''; position: absolute; inset: 0; border-radius: 17px;
   border: 2px solid var(--primary);
   animation: nwg-ring 1.6s ease-out infinite;
 }
@@ -1172,8 +1230,11 @@
   from { transform: scale(.8); opacity: .8; }
   to { transform: scale(1.45); opacity: 0; }
 }
-.nwg-title { font-size: 20px; font-weight: 800; color: var(--text); margin-bottom: 4px; }
-.nwg-sub { font-size: 13px; color: var(--text2); line-height: 1.7; }
+.nwg-title {
+  font-size: 23px; font-weight: 800; color: var(--text);
+  margin-bottom: 6px; letter-spacing: .01em;
+}
+.nwg-sub { font-size: 13px; color: var(--text2); line-height: 1.75; max-width: 460px; }
 .nwg-row { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
 .nwg-label { font-size: 13px; color: var(--text2); flex: none; padding-top: 9px; }
 .nwg-opts { display: flex; gap: 10px; flex: 1; flex-wrap: wrap; }
@@ -1198,12 +1259,50 @@
 @keyframes nwg-pop {
   0% { transform: scale(0); } 70% { transform: scale(1.3); } 100% { transform: scale(1); }
 }
-.nwg-actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
-.nwg-go { padding-inline: 26px; }
-.nwg-hint { margin: 2px 0 0; font-size: 12px; color: var(--text3); line-height: 1.8; }
+.nwg-actions { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
+.nwg-go {
+  padding-inline: 30px; height: 40px; border-radius: 12px;
+  box-shadow: 0 10px 26px rgba(37, 99, 235, .26);
+  transition: transform .15s ease, box-shadow .25s ease;
+}
+.nwg-go:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 14px 32px rgba(37, 99, 235, .32); }
+.nwg-go:active:not(:disabled) { transform: translateY(0); }
+.nwg-go:disabled { box-shadow: none; }
+.nwg-count {
+  margin-left: auto; font-size: 11.5px; color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+/* 简述输入框：更大内距 + 聚焦浮起 */
+.nwg textarea {
+  border-radius: 14px; font-size: 14.5px; line-height: 1.9;
+  padding: 15px 18px; resize: vertical;
+  background: var(--surface-3);
+  transition: border-color .18s ease, background .25s ease;
+}
+.nwg textarea:focus { background: var(--card); border-color: var(--primary); }
+/* 步骤流程条：药丸链替身纯文本提示 */
+.nwg-flow {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+  margin-top: 18px;
+}
+.nwg-flow-label { font-size: 12px; color: var(--text3); margin-right: 2px; }
+.nwg-flow-chip {
+  font-size: 12px; color: var(--text2);
+  background: var(--surface-3); border: 1px solid var(--border);
+  border-radius: 999px; padding: 4px 11px;
+  transition: transform .15s ease, border-color .15s ease, color .15s ease;
+}
+.nwg-flow-chip:hover {
+  transform: translateY(-1px); border-color: var(--primary); color: var(--primary);
+}
+.nwg-flow-sep { font-style: normal; font-size: 12px; color: var(--text3); opacity: .7; }
+.nwg-hint { margin: 9px 0 0; font-size: 12px; color: var(--text3); line-height: 1.8; }
 
-/* 生成中：分步时间轴 */
-.nwg-run { display: flex; flex-direction: column; gap: 14px; padding: 6px 4px; }
+/* 生成中：分步时间轴（卡内居中窄栏） */
+.nwg-run {
+  display: flex; flex-direction: column; gap: 15px;
+  max-width: 540px; margin: 4px auto 0; padding: 4px;
+}
 .nwg-timeline { display: flex; flex-direction: column; gap: 4px; }
 .nwg-tstep {
   display: flex; align-items: center; gap: 12px;

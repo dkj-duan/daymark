@@ -117,6 +117,67 @@ class NovelGenTest(unittest.TestCase):
         with self.assertRaises(ApiError):
             self.call("POST", f"/api/novels/{self.uid}/generate-all", {"premise": " "})
 
+    def test_generate_all_clamps_to_length_preset(self):
+        """篇幅档位硬截断：短篇即便模型输出 3 卷 15 章，落库也只留 1 卷 10 章。"""
+        chs_vol1 = ",".join(
+            '{"volume_idx":1,"title":"第%d章","outline":"回城%d",'
+            '"characters":["林默"],"scene":"s","conflict":"c","suspense":8,'
+            '"turn":"大","target_words":2500,'
+            '"foreshadow_ops":{"plant":[],"pay":[]},"time_place":"第1天"}'
+            % (i, i) for i in range(1, 13))                     # 第一卷给了 12 章
+        chs_vol23 = (
+            '{"volume_idx":2,"title":"卷二章","outline":"x","characters":["林默"],'
+            '"scene":"s","conflict":"c","foreshadow_ops":{"plant":[],"pay":[]}},'
+            '{"volume_idx":3,"title":"卷三章","outline":"y","characters":["林默"],'
+            '"scene":"s","conflict":"c","foreshadow_ops":{"plant":[],"pay":[]}}')
+        plan_over = (
+            '{"volumes":[{"idx":1,"title":"卷一","summary":"上"},'
+            '{"idx":2,"title":"卷二","summary":"中"},'
+            '{"idx":3,"title":"卷三","summary":"下"}],'
+            f'"chapters":[{chs_vol1},{chs_vol23}]}}')
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None,
+                     on_delta=None):
+            user = messages[1]["content"]
+            if "起草本书总纲" in user:
+                out = "第一幕：觉醒。第二幕：对抗。第三幕：反吞。"
+            elif "核心设定集" in user:
+                out = BIBLE_JSON
+            elif "规划全书长线伏笔" in user:
+                out = FORESHADOW_JSON
+            elif "分卷大纲与第一卷细纲" in user:
+                # 模型带偏的输出：篇幅硬约束应当已经贴在任务里
+                assert "篇幅硬约束" in user, "book_plan 任务必须带篇幅硬约束"
+                assert "1 卷" in user and "6-10 章" in user
+                out = plan_over
+            else:
+                out = ""
+            if not out:
+                return ("", "", "empty")
+            if on_delta:
+                on_delta(out, "")
+            return (out, "", None)
+
+        with mock.patch("vigil.reports.llm_call_stream", side_effect=fake_llm):
+            _, d = self.call("POST", f"/api/novels/{self.uid}/generate-all",
+                             {"premise": "废土快递员", "length_type": "short"})
+            self.assertTrue(d["ok"])
+            st = {}
+            for _ in range(200):
+                _, st = self.call("GET", f"/api/novels/{self.uid}/gen-status")
+                if st["done"]:
+                    break
+                time.sleep(0.05)
+        self.assertTrue(st["done"])
+        self.assertIsNone(st["error"], f"生成失败：{st.get('error')}")
+        novel = self.storage.get_novel(self.uid)
+        self.assertEqual(novel["length_type"], "short")
+        self.assertEqual(len(novel.get("volumes") or []), 1,
+                         "短篇最多 1 卷，多出的卷应被截断")
+        chs = self.storage.list_chapters(self.uid)
+        self.assertEqual(len(chs), 10, "短篇第一卷最多 10 章")
+        self.assertTrue(all(c["volume_idx"] == 1 for c in chs))
+
 
 if __name__ == "__main__":
     unittest.main()

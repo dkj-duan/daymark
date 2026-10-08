@@ -498,6 +498,25 @@ class AiApiTest(unittest.TestCase):
         with self.assertRaises(ApiError):
             self.call("GET", "/api/ai/chat/result", query={"job_id": ["nope"]})
 
+    def test_ai_jobs_evicts_oldest_not_uuid_smallest(self):
+        """保留最近 20 个：按插入顺序淘汰最旧的已完成任务。
+
+        曾按 job_id 字典序淘汰——uuid 最小的「最新」任务（重写/自检链里
+        正在轮询的那个）会被误删，前端轮询 404 任务不存在。"""
+        mk = lambda done: {"text": "", "reasoning": "", "done": done,
+                           "error": None, "lock": threading.Lock()}
+        store = self.api._ai_jobs()
+        # 20 个旧任务：uuid 全部以 f 开头（字典序排在新任务之后）
+        for i in range(20):
+            store[f"f{i:031x}"] = mk(done=True)
+        # 新插入的进行中任务：uuid 字典序最小（0 开头）——旧逻辑会第一个踢它
+        fresh = "0" + "a" * 31
+        store[fresh] = mk(done=False)
+        jobs = self.api._ai_jobs()          # 触发淘汰（len=21 > 20）
+        self.assertEqual(len(jobs), 20)
+        self.assertIsNotNone(jobs.get(fresh), "正在轮询的新任务不能被淘汰")
+        self.assertIsNone(jobs.get("f0" + "0" * 30), "最旧的已完成任务应被淘汰")
+
 
 if __name__ == "__main__":
     unittest.main()
