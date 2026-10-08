@@ -211,7 +211,7 @@ class AiApiMixin:
                 messages, cfg,
                 temperature=(temperature if temperature is not None and temperature >= 0
                              else act["temperature"]),
-                max_tokens=scene_cfg.get("max_tokens") or 4000,
+                max_tokens=scene_cfg.get("max_tokens"),
                 on_delta=on_delta)
             with job["lock"]:
                 if err and not job["text"]:

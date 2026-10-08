@@ -345,7 +345,7 @@ class SshApiMixin:
             _, _, err = reports_mod.llm_call_stream(
                 messages, cfg,
                 temperature=temperature if temperature is not None and temperature >= 0 else 0.4,
-                max_tokens=scene.get("max_tokens") or 4000,
+                max_tokens=scene.get("max_tokens"),
                 on_delta=on_delta)
             with job["lock"]:
                 if err and not job["text"]:

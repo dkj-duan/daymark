@@ -21,19 +21,70 @@ const CATEGORIES = [
   { value: 'timeline', label: '时间线', icon: <FieldTimeOutlined /> },
 ];
 const CAT_ICON = Object.fromEntries(CATEGORIES.map((c) => [c.value, c.icon]));
-const TAB_LABELS = { bible: '设定', outline: '章纲', card: '细纲', archive: '存档' };
+const TAB_LABELS = {
+  overview: '总览', bible: '设定', outline: '章纲', card: '细纲', archive: '存档',
+};
 const ROLES = ['主角', '配角', '反派', '龙套'];
 const TURNS = ['无', '小', '大', '重大'];
 const ISSUE_TYPES = {
   unknown_character: '名册外人物', timeline: '时间断裂',
-  rule: '违反硬规则', foreshadow: '伏笔对不上', other: '其他',
+  rule: '违反硬规则', foreshadow: '伏笔对不上',
+  missed_plant: '细纲埋点未落实', missed_pay: '细纲回收未落实',
+  card_mismatch: '细纲冲突/转折未落地', text: '语病/不通顺', other: '其他',
 };
+
+/* 细纲匹配度：优先读审查后写入的 card.match_score，否则按问题现算（去重+跨章条目不计） */
+function matchScoreOf(chapter, issues) {
+  const card = chapter?.card || {};
+  if (typeof card.match_score === 'number') return card.match_score;
+  const list = issues ?? chapter?.issues;
+  if (!Array.isArray(list) || (!list.length && !issues)) return null;
+  const ops = card.foreshadow_ops || {};
+  const beatOk = (it) => {
+    const b = typeof it === 'string' ? '' : (it?.beat || '');
+    return !b || [...b.matchAll(/第\s*(\d+)\s*章/g)].every(() => true);
+  };
+  const count = (arr) => {
+    const seen = new Set();
+    let n = 0;
+    for (const it of arr || []) {
+      const name = typeof it === 'string' ? it : (it?.name || '');
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      n += 1;
+    }
+    return n;
+  };
+  let checks = count(ops.plant) + count(ops.pay);
+  if (card.conflict) checks += 1;
+  if (['大', '重大'].includes(card.turn)) checks += 1;
+  const missed = (list || []).filter((it) =>
+    ['missed_plant', 'missed_pay', 'card_mismatch'].includes(it.type)).length;
+  if (checks <= 0) return missed ? 80 : 100;
+  return Math.max(0, Math.min(100,
+    Math.round(((checks - Math.min(missed, checks)) / checks) * 100)));
+}
+
+function MatchBadge({ score }) {
+  if (score == null) return null;
+  const tone = score >= 90 ? 'good' : score >= 70 ? 'mid' : 'low';
+  return (
+    <span className={`nvc-match ${tone}`} title="正文对细纲的落实程度（审查后自动计算）">
+      匹配度 {score}%
+    </span>
+  );
+}
 const FB_STAGE = {
   planned: { text: '规划中', color: 'default' },
   planted: { text: '已埋设', color: 'gold' },
   reinforced: { text: '已强化', color: 'blue' },
   paid: { text: '已回收', color: 'green' },
 };
+
+/* plant/pay 项兼容「字符串名」与「{name, beat}」 */
+const fbName = (it) => (typeof it === 'string' ? it : (it?.name || ''));
+const fbNames = (arr) => (arr || []).map(fbName).filter(Boolean);
+const _fbBeat = (it) => (typeof it === 'string' ? '' : (it?.beat || ''));
 
 /* 本地草稿输入框：value 仅作初值/外部刷新，输入过程零父级渲染，失焦才回调 */
 function LazyInput({ area, value, onSave, ...props }) {
@@ -213,6 +264,10 @@ function BibleCard({ card, onOpen }) {
           <div className="nvb-two col">
             {ex.fb && <span>【{ex.fb}】{ex.suggest_pos ? `建议位置：${ex.suggest_pos}` : ''}</span>}
             <StrengthBar value={ex.strength ?? 5} />
+            {ex.plant_beat && (
+              <span className="nvb-beat">埋：{ex.plant_beat}</span>)}
+            {ex.pay_beat && (
+              <span className="nvb-beat">收：{ex.pay_beat}</span>)}
           </div>
         )}
       </div>
@@ -349,11 +404,101 @@ function BibleEditForm({ card, onSave, onDelete }) {
   );
 }
 
+/* 伏笔账本：状态机一览（规划中→已埋→已强化→已回收） */
+function ForeshadowLedger({ bible }) {
+  const fbs = (bible || []).filter((c) => c.category === 'foreshadow');
+  if (!fbs.length) {
+    return (
+      <div className="nv-sec">
+        <div className="nv-sec-head">伏笔账本</div>
+        <p className="nvc-hint">账本是空的——点「从总纲生成」或手动添加伏笔卡。</p>
+      </div>
+    );
+  }
+  const stageOf = (ex) => ex.status || 'planned';
+  return (
+    <div className="nv-sec">
+      <div className="nv-sec-head">
+        伏笔账本 <em>{fbs.length} 条</em>
+      </div>
+      <ul className="nv-ledger">
+        {fbs.map((c) => {
+          const ex = c.extras || {};
+          const st = stageOf(ex);
+          const tier = st === 'paid' ? ''
+            : ((ex.strength ?? 5) >= 5 ? ' · 必收' : ' · 点缀');
+          return (
+            <li key={c.id} className={`nv-leg ${st}`}>
+              <span className="nv-leg-fb">{ex.fb || 'FB'}</span>
+              <div className="nv-leg-main">
+                <div className="nv-leg-name">{c.name}</div>
+                <div className="nv-leg-meta">
+                  强度 {ex.strength ?? 5}/10{tier}
+                  {ex.planted_ch ? ` · 埋于第${ex.planted_ch}章` : ''}
+                  {ex.suggest_pos ? ` · ${ex.suggest_pos}` : ''}
+                </div>
+              </div>
+              <span className={`nv-leg-st s-${st}`}>
+                {{ planned: '规划', planted: '已埋',
+                   reinforced: '已强化', paid: '已收' }[st] || st}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/* 本书健康度：统计 + 风险清单（悬空伏笔/低匹配/未归档…） */
+function HealthPanel({ uid, refreshKey }) {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    if (!uid) return;
+    let dead = false;
+    api('GET', `/api/novels/${uid}/health`)
+      .then((d) => { if (!dead) setData(d); })
+      .catch(() => {});
+    return () => { dead = true; };
+  }, [uid, refreshKey]);
+  if (!data?.stats) return null;
+  const s = data.stats;
+  const risks = data.risks || [];
+  return (
+    <div className="nv-sec">
+      <div className="nv-sec-head">健康度</div>
+      <div className="nv-kpis">
+        <div className="nv-kpi"><b>{s.chapters}</b><span>章节</span></div>
+        <div className="nv-kpi"><b>{(s.words / 10000).toFixed(1)}</b><span>万字</span></div>
+        <div className="nv-kpi"><b>{s.empty}</b><span>空章</span></div>
+        <div className="nv-kpi">
+          <b>{s.match_avg != null ? `${s.match_avg}%` : '—'}</b>
+          <span>匹配度</span>
+        </div>
+        <div className="nv-kpi"><b>{s.open_fb}</b><span>未收伏笔</span></div>
+        <div className="nv-kpi"><b>{s.issues}</b><span>审查问题</span></div>
+      </div>
+      {risks.length > 0 ? (
+        <ul className="nv-risks">
+          {risks.map((r, i) => (
+            <li key={i} className={r.level}>
+              <i />
+              {r.text}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="nvc-hint">暂无风险：伏笔有归宿、匹配度正常、正文都已归档。</p>
+      )}
+    </div>
+  );
+}
+
 /* 大纲 tab：全局大纲 + 卷纲卡片（含各卷统计与章纲预览，点章纲切章） */
 function OutlinePanel({ novel, chapters, uid, chapter, onNovelReload, onSwitchChapter,
                         aiDraft, aiRunning, onRunAi, onClearDraft, onDraftText,
                         planJob, onPlanVolume, onOpenGenesis,
-                        onOpenSyn, onOpenVol }) {
+                        onOpenSyn, onOpenVol, healthKey }) {
   const { message } = AntApp.useApp();
   const saveVolumes = (idx, patch) => {
     const volumes = (novel.volumes || []).slice();
@@ -448,11 +593,11 @@ function OutlinePanel({ novel, chapters, uid, chapter, onNovelReload, onSwitchCh
                         <span className="nvo-ch-outline">{ch.outline || ch.card.conflict}</span>)}
                       {(ch.card?.foreshadow_ops?.plant || []).length > 0 && (
                         <span className="nvo-ch-fb">
-                          【埋】{(ch.card.foreshadow_ops.plant || []).join('、')}
+                          【埋】{fbNames(ch.card.foreshadow_ops.plant).join('、')}
                         </span>)}
                       {(ch.card?.foreshadow_ops?.pay || []).length > 0 && (
                         <span className="nvo-ch-fb pay">
-                          【收】{(ch.card.foreshadow_ops.pay || []).join('、')}
+                          【收】{fbNames(ch.card.foreshadow_ops.pay).join('、')}
                         </span>)}
                     </span>
                   </button>
@@ -470,7 +615,8 @@ function OutlinePanel({ novel, chapters, uid, chapter, onNovelReload, onSwitchCh
 /* 细纲（章节卡）表单：分区布局 + 防抖自动保存（无需手动保存按钮）；
    外部更新（AI 起草细纲落库）会同步进表单，除非用户正在编辑。 */
 function CardForm({ chapter, characters = [], openForeshadows = [],
-                    reinforcible = [], lastTimeline, onRunAi, aiRunning }) {
+                    reinforcible = [], lastTimeline, onRunAi, aiRunning,
+                    issues = null }) {
   const base = chapter.card && Object.keys(chapter.card).length ? chapter.card
     : { characters: [], scene: '', conflict: '',
         foreshadow_ops: { plant: [], reinforce: [], pay: [] },
@@ -480,6 +626,7 @@ function CardForm({ chapter, characters = [], openForeshadows = [],
   const dirtyRef = useRef(false);
   const timerRef = useRef(null);
   const [savedHint, setSavedHint] = useState(false);
+  const matchScore = matchScoreOf(chapter, issues);
 
   const commit = useCallback(() => {
     clearTimeout(timerRef.current);
@@ -514,9 +661,15 @@ function CardForm({ chapter, characters = [], openForeshadows = [],
   }, [chapter.id]);
 
   const ops = draft.foreshadow_ops || {};
-  const toggleOp = (key, name) => setDraft((o) => {
+  const toggleOp = (key, name, extras) => setDraft((o) => {
     const cur = (o.foreshadow_ops || {})[key] || [];
-    const next = cur.includes(name) ? cur.filter((x) => x !== name) : [...cur, name];
+    const has = cur.some((x) => fbName(x) === name);
+    const beat = key === 'pay'
+      ? (extras?.pay_beat || extras?.content || '')
+      : (extras?.plant_beat || extras?.content || '');
+    const next = has
+      ? cur.filter((x) => fbName(x) !== name)
+      : [...cur, { name, beat: String(beat || '').slice(0, 300) }];
     const n = { ...o, foreshadow_ops: { ...(o.foreshadow_ops || {}), [key]: next } };
     draftRef.current = n;
     dirtyRef.current = true;
@@ -526,6 +679,12 @@ function CardForm({ chapter, characters = [], openForeshadows = [],
 
   return (
     <div className="nvc-form">
+      <div className="nvc-match-row">
+        <MatchBadge score={matchScore} />
+        <span className="nvc-hint">
+          {matchScore == null ? '生成正文并审查后显示匹配度' : '正文对细纲的落实程度'}
+        </span>
+      </div>
       <div className="nvc-field">
         <label>出场人物（从名册选）</label>
         <div className="nvb-seg wrap">
@@ -581,10 +740,29 @@ function CardForm({ chapter, characters = [], openForeshadows = [],
           <div>
             <span>埋：</span>
             <LazyInput size="small" placeholder="新伏笔名，逗号分隔"
-                       value={(ops.plant || []).join('、')}
-                       onSave={(v) => patch({ foreshadow_ops: {
-                         ...ops, plant: v.split(/[、,]/)
-                           .map((x) => x.trim()).filter(Boolean) } })} />
+                       value={fbNames(ops.plant).join('、')}
+                       onSave={(v) => {
+                         const names = v.split(/[、,]/).map((x) => x.trim())
+                           .filter(Boolean);
+                         const keep = ops.plant || [];
+                         const plant = names.map((n) => {
+                           const old = keep.find((x) => fbName(x) === n);
+                           return old || { name: n, beat: '' };
+                         });
+                         patch({ foreshadow_ops: { ...ops, plant } });
+                       }} />
+            {(ops.plant || []).some((x) => _fbBeat(x)) && (
+              <div className="nvc-beats">
+                {(ops.plant || []).map((x) => {
+                  const b = _fbBeat(x);
+                  return b ? (
+                    <div key={fbName(x)} className="nvc-beat">
+                      <b>{fbName(x)}</b>：{b}
+                    </div>
+                  ) : null;
+                })}
+              </div>
+            )}
           </div>
           <div>
             <span>强化：</span>
@@ -593,8 +771,8 @@ function CardForm({ chapter, characters = [], openForeshadows = [],
                 <span className="nvc-hint">暂无可强化的伏笔（先埋设）</span>)}
               {reinforcible.map((f) => (
                 <button key={f.name}
-                        className={`nvb-seg-btn${(ops.reinforce || []).includes(f.name) ? ' on' : ''}`}
-                        onClick={() => toggleOp('reinforce', f.name)}>
+                        className={`nvb-seg-btn${fbNames(ops.reinforce).includes(f.name) ? ' on' : ''}`}
+                        onClick={() => toggleOp('reinforce', f.name, f.extras)}>
                   {f.extras?.fb || 'FB?'} {f.name}
                 </button>
               ))}
@@ -607,8 +785,8 @@ function CardForm({ chapter, characters = [], openForeshadows = [],
                 <span className="nvc-hint">暂无未收伏笔</span>)}
               {openForeshadows.map((f) => (
                 <button key={f.name}
-                        className={`nvb-seg-btn${(ops.pay || []).includes(f.name) ? ' on' : ''}`}
-                        onClick={() => toggleOp('pay', f.name)}>
+                        className={`nvb-seg-btn${fbNames(ops.pay).includes(f.name) ? ' on' : ''}`}
+                        onClick={() => toggleOp('pay', f.name, f.extras)}>
                   {f.extras?.fb || 'FB?'} {f.name}
                 </button>
               ))}
@@ -711,7 +889,8 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
   return (
     <aside className={`nv-side${open ? ' open' : ''}`}>
       <div className="nv-tabs">
-        {[['bible', '设定'], ['outline', '章纲'], ['card', '细纲'], ['archive', '存档']].map(([k, label]) => (
+        {[['overview', '总览'], ['bible', '设定'], ['outline', '章纲'],
+          ['card', '细纲'], ['archive', '存档']].map(([k, label]) => (
           <button key={k} className={`nv-tab${tab === k && open ? ' on' : ''}`}
                   onClick={() => pickTab(k)}>{label}</button>
         ))}
@@ -722,6 +901,13 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
           <button className="nv-panel-x" title="收起面板"
                   onClick={() => setOpen(false)}><CloseOutlined /></button>
         </div>
+        {tab === 'overview' && (
+          <div className="nv-ov">
+            <HealthPanel uid={uid}
+                         refreshKey={`${chapters.length}:${chapters.reduce((n, c) => n + (c.word_count || 0), 0)}`} />
+            <ForeshadowLedger bible={bible} />
+          </div>
+        )}
         {tab === 'bible' && (
           <div className="nvb">
             <div className="nvb-tools">
@@ -797,10 +983,19 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
                         planJob={planJob} onPlanVolume={onPlanVolume}
                         onOpenGenesis={onOpenGenesis}
                         onOpenSyn={() => setSynModal(true)}
-                        onOpenVol={(idx) => setVolModal({ idx })} />
+                        onOpenVol={(idx) => setVolModal({ idx })}
+                        healthKey={`${chapters.length}:${chapters.reduce((n, c) => n + (c.word_count || 0), 0)}`} />
         )}
         {tab === 'card' && (chapter ? (
           <div className="nvb">
+            <div className="nvc-match-row">
+              <MatchBadge score={matchScoreOf(chapter, issues)} />
+              <span className="nvc-hint">
+                {matchScoreOf(chapter, issues) == null
+                  ? '生成正文并审查后显示匹配度'
+                  : '正文对细纲的落实程度'}
+              </span>
+            </div>
             <div className="nvb-card nvb-card-click" onClick={() => setCardModal(true)}
                  role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setCardModal(true); }}>
               <div className="nvb-main">
@@ -826,7 +1021,7 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
             {issues && (
               <div className="nva-issues">
                 <div className="nva-sec-head">一致性审查{issues.length ? `（${issues.length} 个问题）` : '：通过'}</div>
-                {issues.length === 0 && <p className="nvc-hint">未发现名册外人物、时间断裂、硬规则冲突或伏笔错位。</p>}
+                {issues.length === 0 && <p className="nvc-hint">未发现名册外人物、时间断裂、硬规则冲突、伏笔错位或细纲未落实项。</p>}
                 {issues.map((it, i) => (
                   <div key={i} className="nva-issue">
                     <Tag color="orange">{ISSUE_TYPES[it.type] || it.type}</Tag>
@@ -957,7 +1152,7 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
                     chapter={chapter} characters={characters}
                     openForeshadows={openForeshadows} reinforcible={reinforcible}
                     lastTimeline={chapters.filter((c) => c.timeline).slice(-1)[0]?.timeline}
-                    onRunAi={onRunAi} aiRunning={aiRunning} />
+                    onRunAi={onRunAi} aiRunning={aiRunning} issues={issues} />
         )}
       </Modal>
 

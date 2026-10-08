@@ -27,6 +27,11 @@ export default function AiChatBubble({ open, onToggle, live, messages = [],
   const stickRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
 
+  /* 收起时的状态气泡：有正文→生成中，只有思考→思考中 */
+  const phase = !running ? null
+    : (live?.text) ? '生成中'
+      : (live?.reasoning) ? '思考中' : '正在连接…';
+
   /* 贴底跟随：内容更新时只有原本就在底部才滚下去 */
   useEffect(() => {
     const el = bodyRef.current;
@@ -51,6 +56,13 @@ export default function AiChatBubble({ open, onToggle, live, messages = [],
      会接管 position:fixed 的包含块并裁掉浮层，导致聊天窗被切角 */
   return createPortal(
     <>
+      {!open && phase && (
+        <div className="nwg-status" onClick={onToggle} role="status"
+             title="点击查看 AI 的思考与输出">
+          <span className="nwg-status-dot" />
+          {phase}
+        </div>
+      )}
       <button className={`nwg-bubble${open ? ' open' : ''}`}
               onClick={onToggle}
               title={open ? '收起过程' : '看 AI 的思考与输出'}
@@ -74,7 +86,9 @@ export default function AiChatBubble({ open, onToggle, live, messages = [],
             {messages.map((m, i) => <Msg key={i} m={m} />)}
             {live ? <Msg m={live} live /> : null}
             {!live && !messages.length && (
-              <div className="nwg-msg-label">正在连接模型…</div>
+              <div className="nwg-msg-label">
+                {running ? '正在连接模型…' : '等待生成…'}
+              </div>
             )}
             {!atBottom && (
               <button className="nwg-jump" onClick={jumpBottom}>

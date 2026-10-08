@@ -21,6 +21,10 @@ BIBLE_JSON = (
     '"worlds":[{"name":"老城","content":"滨海老城","rules":"死者不可复活"}],'
     '"foreshadows":[{"name":"母亲的信","content":"未拆封","strength":7,'
     '"suggest_pos":"第二幕"}]}')
+FORESHADOW_JSON = (
+    '{"foreshadows":[{"name":"母亲的信","content":"未拆封的信","strength":7,'
+    '"plant_beat":"抽屉深处一封未拆封的信","pay_beat":"灯下拆信",'
+    '"suggest_pos":"第二幕"}]}')
 PLAN_JSON = (
     '{"volumes":[{"idx":1,"title":"第一卷","summary":"觉醒"}],'
     '"chapters":[{"volume_idx":1,"title":"第1章 屿城","outline":"回城",'
@@ -52,10 +56,12 @@ class NovelGenTest(unittest.TestCase):
         """简述→总纲→人物/世界观/伏笔→卷纲+细纲→章节落位，全链落库。"""
         def fake_llm(messages, cfg, temperature=None, max_tokens=None):
             user = messages[1]["content"]
-            if "三幕式总纲" in user:
+            if "起草本书总纲" in user:
                 return ("第一幕：觉醒。第二幕：对抗。第三幕：反吞。", "", None)
             if "核心设定集" in user:
                 return (BIBLE_JSON, "", None)
+            if "规划全书长线伏笔" in user:
+                return (FORESHADOW_JSON, "", None)
             if "分卷大纲与第一卷细纲" in user:
                 return (PLAN_JSON, "", None)
             return ("", "", "empty")

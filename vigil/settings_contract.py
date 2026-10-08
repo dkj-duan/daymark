@@ -359,5 +359,19 @@ def ai_view(stored: dict | None) -> dict:
 
 
 def ai_scene_settings(storage, scene: str) -> dict:
-    """调用方入口（api_ssh / api_ai）：场景 AI 设置，缺字段回落 DEFAULTS。"""
-    return ai_view(storage.get_setting("ai", {})).get(scene) or {}
+    """调用方入口（api_ssh / api_ai / api_novels）：场景 AI 设置。
+
+    max_tokens 跟随设置页全局 Max Tokens：场景值只抬高、绝不压低全局
+    （否则用户设了 131072 仍会被场景默认 4000/16000 顶掉）。
+    全局 LLM 存在 report.llm 域（与周报共用连接），不是顶层 llm。
+    """
+    out = ai_view(storage.get_setting("ai", {})).get(scene) or {}
+    rep = storage.get_setting("report", {}) or {}
+    g = 0
+    try:
+        g = int((rep.get("llm") or {}).get("max_tokens") or 0)
+    except (TypeError, ValueError):
+        g = 0
+    if g > 0:
+        out["max_tokens"] = max(int(out.get("max_tokens") or 0), g)
+    return out

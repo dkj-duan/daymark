@@ -25,7 +25,10 @@ def _ch_no(chapters: list, ch: dict) -> int:
 
 # 批量生成的阶段 → 对话泡里的标签
 _PHASE_LABEL = {"chapter_card": "细纲", "archive": "存档", "review": "审查",
-                "chapter_summary": "摘要"}
+                "chapter_summary": "摘要", "verify_chapter": "细纲自检"}
+
+# 正文自检最多带缺口重写几轮（0=只检不改）；用尽仍不达标则放行，审查兜底
+_BODY_VERIFY_ROUNDS = 2
 
 
 def _push_batch_msg(job, label, text):
@@ -58,6 +61,89 @@ class NovelApiMixin:
         return 200, {"novel": novel,
                      "chapters": self.storage.list_chapters(novel["uid"]),
                      "bible": self.storage.list_bible(novel["uid"])}
+
+    def novel_health(self, match, query, body):
+        """工作台总览：统计数据 + 风险清单（悬空伏笔/低匹配/未归档…）。"""
+        novel_uid = match.group(1)
+        novel = self.storage.get_novel(novel_uid)
+        if not novel:
+            raise ApiError(404, "书不存在或已删除")
+        chapters = self.storage.list_chapters(novel_uid)
+        bible = self.storage.list_bible(novel_uid)
+        fbs = novels_mod.open_foreshadows(self.storage, novel_uid)
+        # 空章的 pay 名单（排期表）
+        scheduled = set()
+        empty_ids = set()
+        for i, r in enumerate(chapters, 1):
+            if not (r.get("body") or "").strip():
+                empty_ids.add(r["id"])
+            ops = (r.get("card") or {}).get("foreshadow_ops") or {}
+            for n in novels_mod._fb_names(ops.get("pay") or []):
+                scheduled.add(n)
+
+        words = sum(int(r.get("word_count") or 0) for r in chapters)
+        empty = sum(1 for r in chapters if not (r.get("body") or "").strip())
+        no_card = sum(1 for r in chapters if not (r.get("card") or {}).get("characters"))
+        no_summary = sum(1 for r in chapters
+                         if (r.get("body") or "").strip() and not (r.get("summary") or "").strip())
+        matches = [(r.get("card") or {}).get("match_score") for r in chapters]
+        matches = [m for m in matches if isinstance(m, (int, float))]
+        issue_n = sum(len(r.get("issues") or []) for r in chapters)
+        chars = sum(1 for c in bible if c.get("category") == "character")
+        worlds = sum(1 for c in bible if c.get("category") == "world")
+
+        risks = []
+        for f in fbs:
+            if not novels_mod.fb_must_pay(f.get("strength")):
+                # 点缀性钩子：允许只埋不收，不报悬空/陈旧
+                continue
+            if f["name"] not in scheduled:
+                risks.append({
+                    "level": "high" if (f.get("strength") or 5) >= 7 else "mid",
+                    "kind": "orphan_fb",
+                    "text": f"伏笔「{f['name']}」未排进任何空章的回收计划，悬空风险",
+                })
+            else:
+                # 已排期但埋设章号很久以前
+                p = f.get("planted_ch")
+                if p and len(chapters) - int(p) >= 8 and f["name"] not in scheduled:
+                    pass  # 上面已覆盖
+                if p and len(chapters) - int(p) >= 10:
+                    risks.append({
+                        "level": "mid", "kind": "stale_fb",
+                        "text": f"伏笔「{f['name']}」已埋 {len(chapters) - int(p)} 章未收",
+                    })
+        for i, r in enumerate(chapters, 1):
+            sc = (r.get("card") or {}).get("match_score")
+            if isinstance(sc, (int, float)) and sc < 70:
+                risks.append({
+                    "level": "high" if sc < 50 else "mid",
+                    "kind": "low_match",
+                    "text": f"第{i}章《{r.get('title') or ''}》细纲匹配度仅 {int(sc)}%",
+                })
+            n_iss = len(r.get("issues") or [])
+            if n_iss:
+                risks.append({
+                    "level": "mid", "kind": "open_issues",
+                    "text": f"第{i}章《{r.get('title') or ''}》还有 {n_iss} 个审查问题待处理",
+                })
+            if (r.get("body") or "").strip() and not (r.get("summary") or "").strip():
+                risks.append({
+                    "level": "low", "kind": "unarchived",
+                    "text": f"第{i}章《{r.get('title') or ''}》有正文但未归档（缺摘要/时间线）",
+                })
+        if empty and words == 0:
+            risks.append({"level": "mid", "kind": "all_empty",
+                          "text": f"{empty} 章均为空，先生成或导入正文"})
+
+        return 200, {"ok": True, "stats": {
+            "chapters": len(chapters), "words": words, "empty": empty,
+            "no_card": no_card, "no_summary": no_summary,
+            "match_avg": round(sum(matches) / len(matches), 1) if matches else None,
+            "match_n": len(matches), "issues": issue_n,
+            "characters": chars, "worlds": worlds,
+            "open_fb": len(fbs), "scheduled_fb": len(scheduled),
+        }, "risks": risks[:30]}
 
     def novel_update(self, match, query, body):
         body = body or {}
@@ -128,6 +214,98 @@ class NovelApiMixin:
             raise ApiError(404, "章节不存在")
         return 200, {"chapter": ch,
                      "chapters": self.storage.list_chapters(ch["novel_uid"])}
+
+    def novel_chapter_prepare_rewrite(self, match, query, body):
+        """重写前清场：回滚本章存档侧效应 + 清空正文/审查/匹配度。"""
+        ch = self.storage.get_chapter(int(match.group(1)))
+        if not ch:
+            raise ApiError(404, "章节不存在")
+        novel_uid = ch["novel_uid"]
+        if not self.storage.get_novel(novel_uid):
+            raise ApiError(404, "书不存在或已删除")
+        reverted = novels_mod.revert_archive(self.storage, novel_uid, ch["id"])
+        card = dict(self.storage.get_chapter(ch["id"]).get("card") or {})
+        card.pop("match_score", None)
+        self.storage.update_chapter(
+            ch["id"], body="", issues=[], card=card, archive_log=[])
+        return 200, {"ok": True, "reverted": reverted,
+                     "chapter": self.storage.get_chapter(ch["id"])}
+
+    # ---------- 导出 TXT ----------
+
+    def _export_txt(self, novel_uid: str, chapter_ids=None) -> tuple:
+        """选中章节 → 纯文本。返回 (正文, 文件名)。"""
+        novel = self.storage.get_novel(novel_uid)
+        if not novel:
+            raise ApiError(404, "书不存在或已删除")
+        chapters = self.storage.list_chapters(novel_uid)
+        if chapter_ids:
+            want = {int(x) for x in chapter_ids}
+            chapters = [c for c in chapters if c["id"] in want]
+        parts = []
+        if novel.get("title"):
+            parts.append(novel["title"])
+        if novel.get("author"):
+            parts.append(f"作者：{novel['author']}")
+        if novel.get("synopsis"):
+            parts.append("")
+            parts.append("【总纲】")
+            parts.append(novel["synopsis"])
+        volumes = novel.get("volumes") or []
+        for i, ch in enumerate(chapters, 1):
+            parts.append("")
+            parts.append("=" * 36)
+            vol = next((v for v in volumes if v.get("idx") == ch.get("volume_idx")),
+                       None)
+            head = ch.get("title") or f"第{i}章"
+            if vol:
+                parts.append(f"{vol.get('title') or ''}  ·  {head}")
+            else:
+                parts.append(head)
+            parts.append("=" * 36)
+            parts.append("")
+            body = (ch.get("body") or "").strip()
+            # 纯文本：去掉 Markdown 强调/标题记号，段落留空行
+            for line in body.split("\n"):
+                line = line.strip()
+                if not line:
+                    parts.append("")
+                    continue
+                line = line.lstrip("#").strip()
+                for mark in ("**", "__", "*", "_", "`"):
+                    line = line.replace(mark, "")
+                parts.append(line)
+        text = "\n".join(parts).strip() + "\n"
+        title = re.sub(r'[\\/:*?"<>|]', "_", novel.get("title") or "novel")
+        return text, f"{title}.txt"
+
+    def novel_export(self, match, query, body):
+        """返回 TXT 内容（浏览器下载路径）。body: {chapter_ids?: []}"""
+        ids = (body or {}).get("chapter_ids")
+        text, filename = self._export_txt(match.group(1), ids)
+        return 200, {"content": text, "filename": filename,
+                     "content_type": "text/plain; charset=utf-8"}
+
+    def novel_export_save(self, match, query, body):
+        """桌面端：选目录后把 TXT 写进去（参考 /api/export/save）。"""
+        import datetime
+        import os
+        ids = (body or {}).get("chapter_ids")
+        text, filename = self._export_txt(match.group(1), ids)
+        target = str((body or {}).get("target_dir") or "").strip().strip('"')
+        if not target or not os.path.isdir(target):
+            raise ApiError(400, "目标文件夹不存在，请重新选择")
+        # 文件名服务端生成，避免越权写路径
+        stem = os.path.splitext(filename)[0] or "novel"
+        path = os.path.join(
+            target, f"{stem}-{datetime.date.today().isoformat()}.txt")
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except OSError as e:
+            raise ApiError(500, f"写入失败：{e.strerror or e}") from e
+        return 200, {"ok": True, "path": path,
+                     "bytes": len(text.encode("utf-8"))}
 
     # ---------- 设定集 ----------
 
@@ -235,6 +413,10 @@ class NovelApiMixin:
             chapter_id = int(chapter_id)
             if not self.storage.get_chapter(chapter_id):
                 raise ApiError(404, "章节不存在")
+        # 写正文前先填坑排期：未收伏笔落到本章/后续空章细纲（与批量同一套）
+        if action in ("gen_chapter", "continue") and chapter_id:
+            novels_mod.schedule_foreshadow_pays(
+                self.storage, novel_uid, prefer_chapter_id=chapter_id)
         system, user, temperature = novels_mod.build_messages(
             self.storage, novel_uid, chapter_id, action,
             selection=str(body.get("selection") or "")[:6000],
@@ -250,7 +432,9 @@ class NovelApiMixin:
         job_id = self._job_start(
             [{"role": "system", "content": system},
              {"role": "user", "content": user}],
-            cfg, temperature, scene.get("max_tokens") or 16000,
+            cfg, temperature,
+            novels_mod.action_max_tokens(action, scene.get("max_tokens"),
+                                         cfg.get("max_tokens")),
             name=f"novel-{action[:12]}")
         log.info("POST /api/novels/ai → action=%s novel=%s chapter=%s job=%s "
                  "（system %d 字 + user %d 字）",
@@ -301,12 +485,13 @@ class NovelApiMixin:
         if frm > to:
             raise ApiError(400, "章节范围无效")
         auto_review = bool(body.get("auto_review", True))
+        rewrite = bool(body.get("rewrite", False))
         targets = chapters[frm - 1:to]
         job = {
             "novel_uid": novel_uid, "running": True, "stop": False,
             "total": len(targets), "done_ch": 0, "current_id": None,
             "current_title": "", "chars": 0, "phase": "", "issues": [],
-            "error": None, "done": False,
+            "error": None, "done": False, "rewrite": rewrite,
             # 生成过程（对话泡展示）：live=当前阶段的流式输出，messages=已完成步骤
             "live": None, "messages": [],
         }
@@ -321,11 +506,18 @@ class NovelApiMixin:
                     job["current_id"] = ch["id"]
                     job["current_title"] = ch["title"] or f"第{_ch_no(chapters, ch)}章"
                     job["chars"] = 0
+                    if rewrite:
+                        # 重写：先回滚本章存档侧效应，再走生成链
+                        job["phase"] = "回滚"
+                        novels_mod.revert_archive(self.storage, novel_uid, ch["id"])
                     self._batch_one_chapter(job, novel_uid, ch["id"], cfg,
                                             scene, auto_review)
                     job["done_ch"] += 1
             except Exception as e:   # noqa: BLE001 - 批量长任务兜底
                 job["error"] = str(e)
+                log.exception("批量%s失败：novel=%s chapter=%s",
+                              "重写" if rewrite else "生成",
+                              novel_uid[:8], ch.get("id") if ch else "-")
             finally:
                 job["running"] = False
                 job["done"] = True
@@ -338,9 +530,9 @@ class NovelApiMixin:
                            auto_review):
         from . import reports as reports_mod
 
-        def call(action, temperature, max_tokens=None):
+        def call(action, temperature, max_tokens=None, prompt=""):
             system, user, temp = novels_mod.build_messages(
-                self.storage, novel_uid, chapter_id, action)
+                self.storage, novel_uid, chapter_id, action, prompt=prompt)
             extra = str(scene.get("system_extra") or "").strip()
             if extra:
                 system += "\n" + extra
@@ -348,7 +540,11 @@ class NovelApiMixin:
             if st is not None and st >= 0:
                 temperature = st
             if max_tokens is None:
-                max_tokens = scene.get("max_tokens") or 16000
+                tw = (self.storage.get_chapter(chapter_id) or {}).get("card", {}) \
+                    .get("target_words")
+                max_tokens = novels_mod.action_max_tokens(
+                    action, scene.get("max_tokens"), cfg.get("max_tokens"),
+                    target_words=tw)
             job["live"] = None   # 非流式步骤：泡里只留阶段标签，不挂上一步的文本
             text, err = reports_mod.llm_call(
                 [{"role": "system", "content": system},
@@ -360,52 +556,93 @@ class NovelApiMixin:
             _push_batch_msg(job, _PHASE_LABEL.get(action, action), text)
             return text
 
-        # ① 章节卡：没有就自动起草（批量信任模式，不等人审）
+        # ① 章节卡质检：缺项（章纲/冲突/人物）先自动补全再开写（批量信任模式）
         ch = self.storage.get_chapter(chapter_id)
         job["phase"] = "细纲"
-        if not ch.get("card") or not ch["card"].get("characters"):
-            card_txt = call("chapter_card", 0.6)
-            card = novels_mod.parse_json_block(card_txt)
-            if isinstance(card, dict) and card.get("characters"):
-                self.storage.update_chapter(
-                    chapter_id,
-                    title=str(card.get("title") or ch["title"])[:200],
-                    outline=str(card.get("outline") or ch["outline"])[:500],
-                    card=card)
-        # ② 正文（流式进度）
-        job["phase"] = "正文"
-        system, user, temperature = novels_mod.build_messages(
-            self.storage, novel_uid, chapter_id, "gen_chapter")
-        extra = str(scene.get("system_extra") or "").strip()
-        if extra:
-            system += "\n" + extra
-        st = scene.get("temperature")
-        if st is not None and st >= 0:
-            temperature = st
-        box = {"text": ""}
+        gaps = novels_mod.card_gaps(ch.get("card") or {},
+                                    str(ch.get("outline") or ""))
+        if gaps:
+            hint = ""
+            for attempt in range(2):
+                card_txt = call("chapter_card", 0.6, prompt=hint)
+                card = novels_mod.parse_json_block(card_txt)
+                if not isinstance(card, dict) or not card.get("characters"):
+                    hint = "上次输出不是有效章节卡 JSON，请严格只输出一个 JSON 对象。"
+                    continue
+                got = novels_mod.card_gaps(card, str(ch.get("outline") or ""))
+                if not got or attempt:
+                    # 首次合格或重试后仍缺项（放行，别卡死批量）
+                    self.storage.update_chapter(
+                        chapter_id,
+                        title=str(card.get("title") or ch["title"])[:200],
+                        outline=str(card.get("outline") or ch["outline"])[:500],
+                        card=card)
+                    break
+                hint = (f"上次细纲缺项：{'、'.join(got)}。"
+                        "请在 JSON 中补全这些字段后重新输出。")
+            ch = self.storage.get_chapter(chapter_id)   # 正文/自检用最新卡
+        # ①b 填坑排期：未收伏笔补进本章/后续空章细纲的 pay（预生成卡也拦得住）
+        novels_mod.schedule_foreshadow_pays(
+            self.storage, novel_uid, prefer_chapter_id=chapter_id)
+        # ② 正文（流式进度；自检不达标时带缺口重写也复用这里）
+        def gen_body(prompt=""):
+            job["phase"] = "正文"
+            system, user, temperature = novels_mod.build_messages(
+                self.storage, novel_uid, chapter_id, "gen_chapter",
+                prompt=prompt)
+            extra = str(scene.get("system_extra") or "").strip()
+            if extra:
+                system += "\n" + extra
+            st = scene.get("temperature")
+            if st is not None and st >= 0:
+                temperature = st
+            box = {"text": ""}
 
-        def on_delta(text, reasoning):
-            box["text"] = text
-            job["chars"] = len(text)
-            # 实时喂给对话泡：截尾控体积，前端贴底跟随
-            job["live"] = {"label": "正文",
-                           "text": (text or "")[-1600:],
-                           "reasoning": (reasoning or "")[-1400:]}
+            def on_delta(text, reasoning):
+                box["text"] = text
+                job["chars"] = len(text)
+                # 实时喂给对话泡：截尾控体积，前端贴底跟随
+                job["live"] = {"label": "修正" if prompt else "正文",
+                               "text": (text or "")[-1600:],
+                               "reasoning": (reasoning or "")[-1400:]}
 
-        _, _, err = reports_mod.llm_call_stream(
-            [{"role": "system", "content": system},
-             {"role": "user", "content": user}],
-            novels_mod.llm_cfg(cfg, "gen_chapter"), temperature=temperature,
-            max_tokens=scene.get("max_tokens") or 16000, on_delta=on_delta)
-        body_text = (box["text"] or "").strip()
-        if not body_text:
-            raise RuntimeError(f"正文生成失败：{err or 'LLM 返回为空'}")
-        job["live"] = None
-        _push_batch_msg(job, "正文", body_text)
-        # 模型只用单换行分段时，Markdown 渲染会合并成一段——统一升级双换行
-        body_text = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", body_text)
-        self.storage.update_chapter(
-            chapter_id, body=novels_mod.strip_meta_tail(body_text))
+            tw = ((self.storage.get_chapter(chapter_id) or {}).get("card")
+                  or {}).get("target_words")
+            _, _, err = reports_mod.llm_call_stream(
+                [{"role": "system", "content": system},
+                 {"role": "user", "content": user}],
+                novels_mod.llm_cfg(cfg, "gen_chapter"), temperature=temperature,
+                max_tokens=novels_mod.action_max_tokens(
+                    "gen_chapter", scene.get("max_tokens"),
+                    cfg.get("max_tokens"), target_words=tw),
+                on_delta=on_delta)
+            body_text = (box["text"] or "").strip()
+            if not body_text:
+                raise RuntimeError(f"正文生成失败：{err or 'LLM 返回为空'}")
+            job["live"] = None
+            _push_batch_msg(job, "正文", body_text)
+            # 模型只用单换行分段时，Markdown 渲染会合并成一段——统一升级双换行
+            body_text = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", body_text)
+            self.storage.update_chapter(
+                chapter_id, body=novels_mod.strip_meta_tail(body_text))
+
+        gen_body()
+        # ②b 生成后自检：LLM 对照细纲逐条核对，不达标带缺口重写（最多 2 轮），
+        # 保证交付出去的正文过检；轮次用尽仍不达标则放行，由一致性审查兜底
+        for round_i in range(_BODY_VERIFY_ROUNDS + 1):
+            verdict = novels_mod.parse_json_block(call("verify_chapter", 0.2))
+            if isinstance(verdict, dict) and verdict.get("ok"):
+                break
+            misses = [m for m in ((verdict or {}).get("misses") or [])
+                      if isinstance(m, dict) and (m.get("detail") or m.get("item"))]
+            if not misses or round_i >= _BODY_VERIFY_ROUNDS:
+                break   # 解析不了或轮次用尽：别死磕，放行
+            fix = ("上一版正文未通过细纲自检，重写全章并逐条修正以下缺口，"
+                   "其余情节保持连贯：\n" + "\n".join(
+                       f"{i + 1}. {str(m.get('item') or '')}"
+                       f"——{str(m.get('detail') or '')}"
+                       for i, m in enumerate(misses[:8])))
+            gen_body(fix)
         # ③ 存档（批量信任模式自动写回；解析失败兜底补章摘要，摘要链不断）
         job["phase"] = "存档"
         archive_txt = call("archive", 0.2)
@@ -422,7 +659,14 @@ class NovelApiMixin:
             review = novels_mod.parse_json_block(review_txt)
             if isinstance(review, dict):
                 its = review.get("issues") or []
-                self.storage.update_chapter(chapter_id, issues=its)
+                # 细纲匹配度随审查结论一起落到章节卡，前端直接展示
+                ch2 = self.storage.get_chapter(chapter_id)
+                card = dict(ch2.get("card") or {})
+                card["match_score"] = novels_mod.card_match_score(
+                    card, its,
+                    novels_mod.chapter_global_no(self.storage, novel_uid,
+                                                 chapter_id) or None)
+                self.storage.update_chapter(chapter_id, issues=its, card=card)
                 for it in its:
                     job["issues"].append({"chapter": job["current_title"],
                                           **{k: it.get(k) for k in
@@ -469,7 +713,13 @@ class NovelApiMixin:
                     if st is not None and st >= 0:
                         temperature = st
                     if max_tokens is None:
-                        max_tokens = scene.get("max_tokens") or 16000
+                        max_tokens = novels_mod.action_max_tokens(
+                            action, scene.get("max_tokens"),
+                            cfg.get("max_tokens"))
+                    log.info("生成全书·%s：max_tokens=%s（全局=%s 场景=%s） thinking=%s",
+                             label, max_tokens, cfg.get("max_tokens"),
+                             scene.get("max_tokens"),
+                             novels_mod.llm_cfg(cfg, action).get("thinking"))
                     live = {"label": label, "text": "", "reasoning": ""}
                     with job["lock"]:
                         job["live"] = live
@@ -524,7 +774,7 @@ class NovelApiMixin:
                     raise RuntimeError("设定集生成解析失败，请重试")
                 if not bible:
                     raise RuntimeError("设定集生成解析失败，请重试")
-                for c in (bible.get("characters") or [])[:8]:
+                for c in (bible.get("characters") or [])[:10]:
                     name = str(c.get("name") or "").strip()
                     if not name:
                         continue
@@ -537,7 +787,7 @@ class NovelApiMixin:
                          "secrets": str(c.get("secrets") or "")[:1000],
                          "weaknesses": str(c.get("weaknesses") or "")[:1000],
                          "speech": str(c.get("speech") or "")[:500]})
-                for w in (bible.get("worlds") or [])[:6]:
+                for w in (bible.get("worlds") or [])[:8]:
                     wname = str(w.get("name") or "").strip()
                     if not wname:
                         continue
@@ -547,9 +797,22 @@ class NovelApiMixin:
                         {"rules": str(w.get("rules") or "")[:1000]}
                         if w.get("rules") else {})
 
-                # ③ 长线伏笔（规划态，未埋设）
+                # ③ 长线伏笔（独立一步：埋设/回收画面都要想清楚）
                 job["step_idx"] = 2
-                for f in (bible.get("foreshadows") or [])[:8]:
+                fb_data = None
+                for attempt in range(2):
+                    hint = "" if attempt == 0 else (
+                        "上次输出无法解析为 JSON，请严格只输出一个 JSON 对象。")
+                    fb_text = llm("规划长线伏笔", "foreshadow_plan",
+                                  prompt=hint, temperature=0.75)
+                    fb_data = novels_mod.parse_json_block(fb_text)
+                    if isinstance(fb_data, dict):
+                        break
+                # 兼容：bible 里若也带了 foreshadows，一并收下（不丢弃）
+                fb_list = list((fb_data or {}).get("foreshadows") or [])
+                if not fb_list:
+                    fb_list = list(bible.get("foreshadows") or [])
+                for f in fb_list[:12]:
                     fname = str(f.get("name") or "").strip()
                     if not fname:
                         continue
@@ -557,12 +820,17 @@ class NovelApiMixin:
                         strength = max(1, min(10, int(f.get("strength") or 5)))
                     except (TypeError, ValueError):
                         strength = 5
+                    content = str(f.get("content") or "")[:2000]
+                    if f.get("plant_beat") or f.get("pay_beat"):
+                        content += (f"\n（埋设画面）{f.get('plant_beat') or ''}"
+                                    f"\n（回收揭示）{f.get('pay_beat') or ''}")
                     self.storage.add_bible(
-                        novel_uid, "foreshadow", fname[:100],
-                        str(f.get("content") or "")[:2000],
+                        novel_uid, "foreshadow", fname[:100], content[:4000],
                         {"status": "planned",
                          "fb": novels_mod.next_fb_no(self.storage, novel_uid),
                          "strength": strength,
+                         "plant_beat": str(f.get("plant_beat") or "")[:500],
+                         "pay_beat": str(f.get("pay_beat") or "")[:500],
                          "suggest_pos": str(f.get("suggest_pos") or "")[:200]})
 
                 # ④ 分卷大纲 + 第一卷细纲
@@ -598,6 +866,8 @@ class NovelApiMixin:
                              "turn", "target_words", "foreshadow_ops", "time_place")
                             if ch.get(k) is not None}
                     self.storage.update_chapter(new_ch["id"], card=card)
+                # 落位校验：plan 漏排的伏笔自动补进空章，别让坑悬空
+                novels_mod.schedule_foreshadow_pays(self.storage, novel_uid)
             except Exception as e:   # noqa: BLE001 - 长任务兜底
                 job["error"] = str(e)
             finally:
@@ -648,7 +918,9 @@ class NovelApiMixin:
                      {"role": "user", "content": user}],
                     novels_mod.llm_cfg(cfg, "volume_plan"),
                     temperature=temp,
-                    max_tokens=scene.get("max_tokens") or 16000)
+                    max_tokens=novels_mod.action_max_tokens(
+                        "volume_plan", scene.get("max_tokens"),
+                        cfg.get("max_tokens")))
                 if err and not text:
                     raise RuntimeError(f"细纲生成失败：{err}")
                 data = novels_mod.parse_json_block(text)
@@ -669,6 +941,8 @@ class NovelApiMixin:
                             if ch.get(k) is not None}
                     self.storage.update_chapter(new_ch["id"], card=card)
                     job["created"] += 1
+                # 落位校验：plan 漏排的伏笔自动补进空章，别让坑悬空
+                novels_mod.schedule_foreshadow_pays(self.storage, novel_uid)
             except Exception as e:   # noqa: BLE001
                 job["error"] = str(e)
             finally:

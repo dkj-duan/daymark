@@ -749,6 +749,21 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
         return post({k: v for k, v in body.items() if k != "thinking"})
 
 
+def _salvage_from_reasoning(reasoning: str) -> str:
+    """思考里捞正文：有些模型把答案写进 reasoning_content，content 却是空。
+    有 JSON 就抠 JSON，否则取最长非空段落。"""
+    t = (reasoning or "").strip()
+    if not t:
+        return ""
+    m = re.search(r"\{[\s\S]*\}", t)
+    if m and len(m.group(0)) >= 20:
+        return m.group(0)
+    paras = [p.strip() for p in re.split(r"\n\s*\n", t) if p.strip()]
+    if paras:
+        return max(paras, key=len)
+    return ""
+
+
 def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) -> tuple:
     """统一 OpenAI 兼容调用。返回 (文本|None, 错误|None)。瞬时失败自动重试一次。"""
     if not (cfg and cfg.get("api_key")):
@@ -774,6 +789,20 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
                 data = json.loads(resp.read(2_000_000).decode("utf-8"))
             text = (data.get("choices") or [{}])[0].get("message", {}).get("content")
             if not text:
+                # 有些模型答案写在 reasoning 里、content 为空——先捞再谈重试
+                reasoning = (data.get("choices") or [{}])[0].get(
+                    "message", {}).get("reasoning_content") or ""
+                salvaged = _salvage_from_reasoning(reasoning)
+                if salvaged:
+                    return strip_code_fence(salvaged), None
+                # 只吐思考/空正文：关思考重试一次（思考会吃光 max_tokens）
+                if not (cfg or {}).get("thinking") is False:
+                    t2, e2 = llm_call(
+                        messages, {**(cfg or {}), "thinking": False},
+                        temperature=temperature, max_tokens=max_tokens)
+                    if t2:
+                        return t2, None
+                    return None, e2 or "LLM 返回为空"
                 return None, "LLM 返回为空"
             return strip_code_fence(text), None
         except Exception as e:
@@ -883,6 +912,22 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
     text = "".join(text_parts)
     if not text:
         reasoning = "".join(reason_parts)
+        # 截断在思考上（finish_reason=length）：思考只写了个开头，是半成品，
+        # 不能当正文捞（曾把「思考中」捞成正文）——交给下面的耗尽诊断报错
+        salvaged = ("" if finish_reason == "length"
+                    else _salvage_from_reasoning(reasoning))
+        if salvaged:
+            return salvaged, reasoning, None
+        # 只吐思考没正文：多半是思考吃光了 max_tokens——关思考重试一次
+        if reasoning and not (cfg or {}).get("thinking") is False:
+            retry_cfg = {**(cfg or {}), "thinking": False}
+            t2, r2, e2 = llm_call_stream(
+                messages, retry_cfg, temperature=temperature,
+                max_tokens=max_tokens, on_delta=on_delta)
+            if t2:
+                return t2, reasoning + r2, None
+            # 重试也空：保留首版思考原文——拼接重试残渣会让诊断里的
+            # 「思考 N 字」失真（且重试响应往往同样被截断）
         if reasoning:
             return "", reasoning, (
                 f"模型只输出了思考内容（{len(reasoning)} 字）没有正文——"

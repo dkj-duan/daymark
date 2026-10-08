@@ -103,6 +103,13 @@ class Storage(
                 "TEXT NOT NULL DEFAULT ''")
         except sqlite3.OperationalError:
             pass  # 列已存在
+        # 存档写回回滚日志（重写正文前据此撤销侧效应）
+        try:
+            self._db.execute(
+                "ALTER TABLE novel_chapters ADD COLUMN archive_log "
+                "TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass  # 列已存在
         for col, ddl in (("title", "TEXT NOT NULL DEFAULT ''"),
                          ("tags", "TEXT NOT NULL DEFAULT ''"),
                          ("author", "TEXT NOT NULL DEFAULT ''"),

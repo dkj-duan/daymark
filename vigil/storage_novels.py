@@ -118,10 +118,21 @@ class NovelStorageMixin:
             d["card"] = json.loads(d.get("card") or "{}")
         except ValueError:
             d["card"] = {}
+        # issues 三态：''/NULL=从未审查，'[]'=审查通过，'[...]'=有问题
+        raw = d.get("issues")
+        if raw is None or str(raw).strip() == "":
+            d["issues"] = None
+        else:
+            try:
+                d["issues"] = json.loads(raw)
+            except ValueError:
+                d["issues"] = []
         try:
-            d["issues"] = json.loads(d.get("issues") or "[]")
+            d["archive_log"] = json.loads(d.get("archive_log") or "[]")
         except ValueError:
-            d["issues"] = []
+            d["archive_log"] = []
+        if isinstance(d["archive_log"], dict):   # 老数据：单条日志
+            d["archive_log"] = [d["archive_log"]] if d["archive_log"] else []
         return d
 
     def add_chapter(self, novel_uid: str, title="", outline="",
@@ -159,7 +170,8 @@ class NovelStorageMixin:
 
     def update_chapter(self, chapter_id: int, title=None, outline=None,
                        card=None, summary=None, timeline=None, body=None,
-                       status=None, volume_idx=None, issues=None):
+                       status=None, volume_idx=None, issues=None,
+                       archive_log=None):
         sets, args = [], []
         if title is not None:
             sets.append("title = ?")
@@ -173,10 +185,15 @@ class NovelStorageMixin:
                                    ensure_ascii=False))
         if summary is not None:
             sets.append("summary = ?")
-            args.append(str(summary)[:2000])
+            args.append(str(summary)[:20000])
         if timeline is not None:
             sets.append("timeline = ?")
-            args.append(str(timeline).strip()[:200])
+            args.append(str(timeline).strip()[:2000])
+        if archive_log is not None:
+            sets.append("archive_log = ?")
+            args.append(json.dumps(
+                archive_log if isinstance(archive_log, (dict, list)) else [],
+                ensure_ascii=False))
         if body is not None:
             sets.append("body = ?")
             args.append(str(body))
@@ -185,11 +202,10 @@ class NovelStorageMixin:
             if status is None:
                 sets.append("status = ?")
                 args.append("draft" if str(body).strip() else "empty")
-            # 正文变了 → 旧审查结果不再对应本章内容，就地失效
-            # （否则会对着改过的正文去修一个已经不存在的问题）
+            # 正文变了 → 旧审查结果不再对应本章内容，就地失效（回到「从未审查」）
             if issues is None:
                 sets.append("issues = ?")
-                args.append("[]")
+                args.append("")
         if issues is not None:
             sets.append("issues = ?")
             args.append(json.dumps(issues if isinstance(issues, list) else [],

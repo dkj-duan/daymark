@@ -549,6 +549,7 @@ CREATE TABLE IF NOT EXISTS novel_chapters (
     body       TEXT NOT NULL DEFAULT '',         -- Markdown 正文
     status     TEXT NOT NULL DEFAULT 'empty',    -- empty / draft / done
     issues     TEXT NOT NULL DEFAULT '',         -- 一致性审查结果 JSON（正文变更即失效清空）
+    archive_log TEXT NOT NULL DEFAULT '',        -- 存档写回回滚日志 JSON（重写正文前据此撤销侧效应）
     word_count INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );

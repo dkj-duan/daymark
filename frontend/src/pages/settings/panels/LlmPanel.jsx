@@ -130,12 +130,12 @@ export default function LlmPanel({
         />
       </div>
 
-      <GroupHead title="调用参数" desc="周报/日志的参数；SSH 与笔记在下方场景区单独设置" />
+      <GroupHead title="调用参数" desc="全局 Max Tokens 是所有 AI 调用的输出上限（小说/笔记/SSH 都跟随）" />
       <SettingRows>
         <SettingRow label="温度">
           <InputNumber min={0} max={1.5} step={0.1} value={llm.temperature ?? 0.3} onChange={(v) => setLlm({ temperature: v ?? 0.3 })} />
         </SettingRow>
-        <SettingRow label="Max Tokens">
+        <SettingRow label="Max Tokens" hint="全局输出上限；各场景区只抬高、不压低">
           <InputNumber min={256} step={256} value={llm.max_tokens ?? 4096} onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
         </SettingRow>
         <SettingRow label="超时（秒）" hint="超时自动回落">
@@ -164,7 +164,7 @@ export default function LlmPanel({
                        value={ai?.ssh?.temperature ?? -1}
                        onChange={(v) => setAiScene('ssh', { temperature: v ?? -1 })} />
         </SettingRow>
-        <SettingRow label="输出上限 (Max Tokens)">
+        <SettingRow label="输出上限 (Max Tokens)" hint="跟随全局；填更高则以更高者为准">
           <InputNumber min={256} step={256}
                        value={ai?.ssh?.max_tokens ?? 4000}
                        onChange={(v) => setAiScene('ssh', { max_tokens: v ?? 4000 })} />
@@ -189,7 +189,7 @@ export default function LlmPanel({
                        value={ai?.notes?.temperature ?? -1}
                        onChange={(v) => setAiScene('notes', { temperature: v ?? -1 })} />
         </SettingRow>
-        <SettingRow label="输出上限 (Max Tokens)">
+        <SettingRow label="输出上限 (Max Tokens)" hint="跟随全局；填更高则以更高者为准">
           <InputNumber min={256} step={256}
                        value={ai?.notes?.max_tokens ?? 4000}
                        onChange={(v) => setAiScene('notes', { max_tokens: v ?? 4000 })} />
@@ -209,12 +209,12 @@ export default function LlmPanel({
             placeholder="例：文风偏严肃文学，少用网文套路；每章 4000 字左右"
           />
         </SettingRow>
-        <SettingRow label="温度" hint="-1 = 跟随各动作内置值（正文 0.75、审查 0.2 等）">
+        <SettingRow label="温度" hint="-1 = 跟随各动作内置值（正文 0.65、审查 0.2 等）">
           <InputNumber min={-1} max={1.5} step={0.1}
                        value={ai?.novel?.temperature ?? -1}
                        onChange={(v) => setAiScene('novel', { temperature: v ?? -1 })} />
         </SettingRow>
-        <SettingRow label="输出上限 (Max Tokens)" hint="整章生成建议 ≥8000">
+        <SettingRow label="输出上限 (Max Tokens)" hint="跟随全局；整章生成建议 ≥8000，填更高以更高者为准">
           <InputNumber min={256} step={256}
                        value={ai?.novel?.max_tokens ?? 16000}
                        onChange={(v) => setAiScene('novel', { max_tokens: v ?? 16000 })} />

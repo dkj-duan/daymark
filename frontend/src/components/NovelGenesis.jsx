@@ -5,33 +5,26 @@ import { App as AntApp, Button, Input } from 'antd';
 import { ArrowLeftOutlined, CheckOutlined, FormOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
 import AiChatBubble from './AiChatBubble.jsx';
-
-const LENGTH_PRESETS = [
-  { value: 'short', label: '短篇', desc: '1 卷 · 6-10 章 · 约 2-3 万字' },
-  { value: 'medium', label: '中篇', desc: '2-3 卷 · 约 10-30 万字' },
-  { value: 'long', label: '长篇', desc: '3-4 卷 · 50 万字以上' },
-];
-const STYLE_PRESETS = [
-  { value: 'fanqie', label: '番茄爽文',
-    desc: '强冲突开场 · 满足点密集 · 悬念钩子 · 网文节奏' },
-  { value: 'zhihu', label: '知乎短篇',
-    desc: '第一人称 · 「」对话 · 冷峻短句 · 强情绪反转' },
-  { value: 'literary', label: '通用文学',
-    desc: '语言准确 · 人物真实 · 张弛有度' },
-];
+import { STYLE_PRESETS, LENGTH_PRESETS } from '../novelPresets.js';
 const STEPS = ['生成总纲', '生成人物与世界观', '规划长线伏笔',
   '生成分卷大纲与第一卷细纲', '章节落位'];
 
-export default function NovelGenesis({ uid, title, onTitleSave, onDone, onSkip,
+export default function NovelGenesis({ uid, title, genre, style: styleProp,
+                                      lengthType: lengthProp, onTitleSave,
+                                      onDone, onSkip,
                                       backLabel = '跳过，手动搭建' }) {
   const { message } = AntApp.useApp();
   const [premise, setPremise] = useState('');
-  const [lengthType, setLengthType] = useState('medium');
-  const [style, setStyle] = useState('fanqie');
+  // 创建阶段选好的风格/篇幅直接继承，不再让用户点一遍
+  const [lengthType, setLengthType] = useState(lengthProp || 'medium');
+  const [style, setStyle] = useState(styleProp || 'fanqie');
   const [gen, setGen] = useState(null);       // gen-status 全量（含 live/messages）
   const [chatOpen, setChatOpen] = useState(false);
+  const [showPickers, setShowPickers] = useState(false);
   const pollRef = useRef(null);
   useEffect(() => () => clearInterval(pollRef.current), []);
+  const styleLabel = (STYLE_PRESETS.find((x) => x.value === style) || {}).label;
+  const lengthLabel = (LENGTH_PRESETS.find((x) => x.value === lengthType) || {}).label;
 
   const phase = !gen ? 'form' : gen.running ? 'running'
     : gen.error ? 'error' : 'done';
@@ -79,7 +72,7 @@ export default function NovelGenesis({ uid, title, onTitleSave, onDone, onSkip,
             {phase === 'form'
               ? '描述你的创意：题材、主角、核心冲突、金手指…越具体，AI 搭得越准。'
               : phase === 'running'
-                ? `《${title || '未命名'}》· ${STYLE_PRESETS.find((x) => x.value === style)?.label} · ${LENGTH_PRESETS.find((x) => x.value === lengthType)?.label}`
+                ? `《${title || '未命名'}》· ${styleLabel} · ${lengthLabel}${genre ? ` · ${genre}` : ''}`
                 : phase === 'done'
                   ? '设定、大纲与章节已就位，正在进入工作台…'
                   : '可以重试，或跳过后手动搭建。'}
@@ -90,35 +83,53 @@ export default function NovelGenesis({ uid, title, onTitleSave, onDone, onSkip,
       {phase === 'form' ? (
         <>
           <div className="nwg-row">
-            <span className="nwg-label">篇幅</span>
-            <div className="nwg-opts">
-              {LENGTH_PRESETS.map((l) => (
-                <button key={l.value}
-                        className={`nwg-opt${lengthType === l.value ? ' on' : ''}`}
-                        onClick={() => setLengthType(l.value)}>
-                  <span className="nwg-opt-label">{l.label}</span>
-                  <span className="nwg-opt-desc">{l.desc}</span>
-                  {lengthType === l.value && (
-                    <CheckOutlined className="nwg-opt-check" />)}
+            <span className="nwg-label">创建设定</span>
+            <div className="nwg-preset">
+              {genre && <span className="nwg-chip">题材 {genre}</span>}
+              <span className="nwg-chip">风格 {styleLabel}</span>
+              <span className="nwg-chip">篇幅 {lengthLabel}</span>
+              {(styleProp || lengthProp) && (
+                <button type="button" className="nwg-link"
+                        onClick={() => setShowPickers((v) => !v)}>
+                  {showPickers ? '收起' : '修改'}
                 </button>
-              ))}
+              )}
             </div>
           </div>
-          <div className="nwg-row">
-            <span className="nwg-label">风格</span>
-            <div className="nwg-opts">
-              {STYLE_PRESETS.map((st) => (
-                <button key={st.value}
-                        className={`nwg-opt${style === st.value ? ' on' : ''}`}
-                        onClick={() => setStyle(st.value)}>
-                  <span className="nwg-opt-label">{st.label}</span>
-                  <span className="nwg-opt-desc">{st.desc}</span>
-                  {style === st.value && (
-                    <CheckOutlined className="nwg-opt-check" />)}
-                </button>
-              ))}
-            </div>
-          </div>
+          {showPickers && (
+            <>
+              <div className="nwg-row">
+                <span className="nwg-label">篇幅</span>
+                <div className="nwg-opts">
+                  {LENGTH_PRESETS.map((l) => (
+                    <button key={l.value}
+                            className={`nwg-opt${lengthType === l.value ? ' on' : ''}`}
+                            onClick={() => setLengthType(l.value)}>
+                      <span className="nwg-opt-label">{l.label}</span>
+                      <span className="nwg-opt-desc">{l.desc}</span>
+                      {lengthType === l.value && (
+                        <CheckOutlined className="nwg-opt-check" />)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="nwg-row">
+                <span className="nwg-label">风格</span>
+                <div className="nwg-opts">
+                  {STYLE_PRESETS.map((st) => (
+                    <button key={st.value}
+                            className={`nwg-opt${style === st.value ? ' on' : ''}`}
+                            onClick={() => setStyle(st.value)}>
+                      <span className="nwg-opt-label">{st.label}</span>
+                      <span className="nwg-opt-desc">{st.desc}</span>
+                      {style === st.value && (
+                        <CheckOutlined className="nwg-opt-check" />)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
           <Input.TextArea
             rows={7} maxLength={2000} value={premise}
             placeholder={'例：灵气复苏第三年，S市大二学生林默在地铁塌陷现场被一枚饕餮纹印章寄生，获得吞噬万物的能力——却不知体内寄宿着等待夺舍的凶兽残魂，而隐世古族已把他列为猎杀目标。'}
