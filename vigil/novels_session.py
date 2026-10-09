@@ -28,6 +28,13 @@ CHEAP_ACTION_KINDS = frozenset({
     "set_novel", "set_volume", "set_summary", "set_facts",
 })
 
+# 框架搭建的四个大件（动作名 → 阶段）：与工具层共用一张闸
+# （novels_agent.FRAMEWORK_STAGES），一回合只推进一个，做完停下给用户过目。
+from . import novels_agent as _na
+FRAMEWORK_ACTION_STAGES = _na.FRAMEWORK_STAGES
+_FRAMEWORK_OVERRIDE = re.compile(
+    r"一口气|一次搞定|一起生成|全部生成|连着做|不用停|直接走完|一起做了")
+
 
 def book_context(storage, novel_uid: str) -> str:
     """紧凑书况：模型自己定位用（章节全表 + 总纲/卷纲概要 + 阶段）。"""
@@ -54,6 +61,14 @@ def book_context(storage, novel_uid: str) -> str:
                      f"{str(r.get('outline') or '')[:40]}")
     if not rows:
         lines.append("  （还没有章节）")
+    plan = novel.get("agent_plan") or []
+    if plan:
+        lines.append("任务计划（做完用 plan_update 销项）：" + "；".join(
+            f"[{p.get('status') or 'pending'}] {p.get('title') or ''}"
+            for p in plan[:20]))
+    note = str(novel.get("agent_note") or "").strip()
+    if note:
+        lines.append("工作备忘（跨会话记忆）：\n" + note[:2000])
     return "\n".join(lines)
 
 
@@ -64,19 +79,26 @@ SYSTEM = (
     "说话像一起改稿的人，不要像客服或仪表盘播报。\n"
     "用户会用自然语言提要求（改哪一章、写什么、搭框架、闲聊提问……），"
     "你要**自己判断该做什么**。\n"
-    "工作方式（严格区分两层，别混）：\n"
-    "1) **工具 tool_call 只用来查证**：get_chapter_text / full_text_search / "
-    "get_character 等只读工具。查完就停。\n"
-    "2) **真正要做的事写进最终 JSON 的 actions**——不要把 write_chapter、"
-    "gen_bible、gen_synopsis、edit_chapter 等动作名当工具调用（会报「未知工具」）。"
-    "没有 tool_call 能执行写操作。\n"
-    "纯聊天、问设定、问进度、问写法：直接回答，actions 留空——"
-    "无关小说的问题也要认真答，不要硬编任务。\n"
+    "工作方式（工具优先，边查边做）：\n"
+    "1) **要做什么就调什么工具**——你有完整工具箱：查证（get_chapter_text / "
+    "full_text_search / get_book_state / get_character / get_open_issues 等）、"
+    "写作（generate_chapter 是「细纲质检→正文→评审→修稿→润色→存档」一章闭环，"
+    "写整章首选；局部用 write_chapter / revise_chapter / continue_chapter / "
+    "plan_chapter；整章只改措辞用 polish_chapter）、"
+    "评审存档（review_chapter / archive_chapter / fix_issue）、"
+    "结构与设定（create_chapter / set_chapter / move_chapter / gen_synopsis / "
+    "gen_volumes / gen_bible / plan_foreshadows / register_foreshadow / "
+    "update_character_state 等）、正文手术刀（edit_text / insert_text / "
+    "delete_text / revise_passage——改几句/插一段优先用，别整章重写）。"
+    "说完就动手，不要只在 reply 里答应。\n"
+    "2) **大目标先拆计划**：接到「写完第X卷 / 走完流程」这类多步目标，"
+    "先 get_book_state 看进度 → plan_add 拆任务 → 逐项执行 → plan_update 销项；"
+    "重要进度、用户偏好、遗留问题用 write_note 记下来（跨会话不忘）。\n"
+    "纯聊天、问设定、问进度、问写法：直接回答，不要硬编任务。\n"
     "最终输出**一个 JSON 对象**（不要 Markdown 代码块）：\n"
-    '{"reply":"给用户的话（简短、口语、像搭档）",'
-    '"actions":[{"kind":"..."}]}\n'
-    "actions 可为空（纯聊天/答疑）。"
-    "但只要用户在推进流程/要求干活，actions 就不能为空——只说不做 = 失败。\n"
+    '{"reply":"给用户的话（简短、口语、像搭档）"}\n'
+    "工具调用即完成的事不需要额外字段；若工具满足不了，"
+    "也可在 JSON 里给 actions 兜底（kind 列表见下），我会替你执行：\n"
     "可选 kind：\n"
     "【局部改正文——优先用这些手术刀，不要整章重写】\n"
     "- edit_chapter {chapter_id?, old, new, replace_all?}：逐字替换"
@@ -87,9 +109,13 @@ SYSTEM = (
     "- revise_passage {chapter_id?, quote, instruction}：只润色引文那一段，"
     "其余原文不动（改文风/措辞时用）\n"
     "【章节结构——完全权限】\n"
-    "- create_chapter {title?, outline?, volume_idx?}：新建一章\n"
+    "- create_chapter {title?, outline?, volume_idx?, card?}：新建一章"
+    "（card=细纲卡 JSON：conflict/characters/scene/time_place/suspense/turn/"
+    "target_words/foreshadow_ops{plant,reinforce,pay:[{name,beat}]}/"
+    "beats[{desc,words}]，字段名照抄别自造，落章时尽量带上）\n"
     "- delete_chapter {chapter_id, confirm?}：删章（无 confirm 先要确认）\n"
-    "- set_chapter {chapter_id?, title?, outline?, card?}：改章名/章纲/细纲卡\n"
+    "- set_chapter {chapter_id?, title?, outline?, card?, volume_idx?}："
+    "改章名/章纲/细纲卡/所属卷\n"
     "- move_chapter {chapter_id, direction:\"up\"|\"down\"}：调整章序\n"
     "- set_summary {chapter_id?, summary}：写/清本章摘要（空串=清）\n"
     "- set_facts {chapter_id?, facts:[...]}：覆盖本章关键事实列表\n"
@@ -114,137 +140,45 @@ SYSTEM = (
     "- gen_bible {prompt?}：一次生成整套人物/世界观（会追加，不覆盖已有卡；"
     "改/删已有卡请用 upsert_bible / delete_bible）\n"
     "【审查与检索】\n"
-    "- review_chapter {chapter_id?}：评审出问题清单\n"
+    "- review_chapter {chapter_id?, findings?}：审查并**落库**——问题清单与"
+    "细纲匹配度只有它能写；你人工发现的硬伤放 findings 传进去\n"
     "- archive_chapter {chapter_id?}：存档（写回设定集）\n"
     "- search {query}：全文检索本书\n"
     "定位规则：「第 N 章」按上方全局序号；「上一章/最新章」=最后一章；"
     "没指明章节时优先空章，其次最后一章。\n"
-    "改一句对话/一个词/插一段时：用 edit_chapter/insert_text/delete_text，"
-    "必要时先 search 拿到准确原文再改；不要 write_chapter 整章重写。\n"
-    "用户粘贴正文片段/引句并说「不满意」时：先用 search 定位片段属于哪一章，"
-    "再用 revise_passage 改这一段；只有整篇都要推倒时才 write_chapter。\n"
+    "改一句对话/一个词/插一段时：用 edit_text/insert_text/delete_text 手术刀，"
+    "必要时先 full_text_search 拿到准确原文再改；不要整章重写。\n"
+    "用户粘贴正文片段/引句并说「不满意」时：先用 full_text_search 定位片段属于哪一章，"
+    "再用 revise_passage 改这一段；只有整篇都要推倒时才 generate_chapter/write_chapter。\n"
     "reply 里不要粘贴整章正文——说清你改了什么/写了什么就行，"
     "正文用户在编辑器里看。要求写/改正文却没指明内容时，先问清再行动。\n"
     "**推进即执行**：用户说「开始 / 下一步 / 进入下阶段 / 走完流程 / 继续 / "
-    "生成X / 写X / 完善X」时，**本回合的 actions 里必须有对应动作**——"
-    "可以先简短说计划，但禁止只描述、actions 却为空（那是失败）。"
-    "「跑完你刷一眼」后面必须真的挂着动作。\n"
-    "**用户要求改设定/对齐大纲时：必须把改/删写进 actions 真的执行**，"
+    "生成X / 写X / 完善X」时，本回合必须真的调工具干活——"
+    "可以先简短说计划，但禁止只描述、不动手（那是失败）。"
+    "「跑完你刷一眼」后面必须真的挂着工具调用。\n"
+    "**审查请求必须落库**：先用查证工具把材料看完、自己分析，最后调 "
+    "review_chapter 把发现的硬伤用 findings 传进去——只在回复里分析、不调工具，"
+    "问题清单和细纲匹配度都不会出现（用户会以为审查丢了）。\n"
+    "**用户要求改设定/对齐大纲时：必须用工具真的执行改/删**，"
     "不要只在 reply 里说「我来改」——只说不做 = 失败。"
-    "改多张卡就拆多条 upsert_bible/delete_bible/replace_foreshadows。\n"
+    "改多张卡就调多次 upsert_bible/delete_bible/replace_foreshadows。\n"
     "一轮最多 6 个生成类动作、20 个局部修改动作；能一次办完就别挤牙膏。\n"
-    "**整书生成步骤（两段，按序推进）**：\n"
-    "搭骨架：总纲 → 设定(人物/世界观) → 伏笔账本 → 卷纲 → 细纲/落章；\n"
-    "逐章成文：细纲补全 → 正文 → 审查(可多轮修) → 润色 → 存档。\n"
-    "用户说继续/下阶段/走完时**直接执行下一阶段动作**，不要空谈计划。"
+    "**整书生成分阶段（搭骨架）**：总纲 → 设定(人物/世界观) → 伏笔账本 → 卷纲+细纲落章。\n"
+    "**每回合只推进一个阶段**：做完就把成果要点给用户过目，问「继续进入下一阶段？」，"
+    "用户说继续再做下一个——不要一口气跑完，用户要逐步审稿。"
+    "用户明确说「一口气/一次搞定/一起生成」才连着做。\n"
+    "逐章成文：细纲补全 → 正文 → 审查(可多轮修) → 润色 → 存档。"
     "写完正文要接审查和存档，别只丢在编辑器里就算完。"
+    "落章时尽量带细纲卡（create_chapter 的 card 字段：冲突/人物/逐拍施工表/伏笔操作），"
+    "别只建标题——章没有细纲卡，写正文时就只能瞎编。"
 )
 
 
 def _resolve_chapter(storage, novel_uid: str, chapter_id=None,
                      hint: str = "") -> dict | None:
-    rows = storage.list_chapters(novel_uid)
-    if not rows:
-        return None
-    if chapter_id:
-        hit = next((r for r in rows if r["id"] == int(chapter_id)), None)
-        if hit:
-            return hit
-    m = re.search(r"第\s*(\d+)\s*章", str(hint or ""))
-    if m:
-        n = int(m.group(1))
-        if 1 <= n <= len(rows):
-            return rows[n - 1]
-    empty = [r for r in rows if not (r.get("word_count") or 0)]
-    return empty[0] if empty else rows[-1]
-
-
-def _norm_body(text: str) -> str:
-    from . import novels as nm
-    t = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", (text or "").strip())
-    return nm.strip_meta_tail(t)
-
-
-def _canon_names(storage, novel_uid: str) -> set:
-    """当前书的合法专名：人物标准名/别名 + 世界观名 + 书名。"""
-    names = set()
-    for c in storage.list_bible(novel_uid, "character"):
-        if c.get("name"):
-            names.add(c["name"])
-        names.update(str(a) for a in (c.get("extras") or {}).get("aliases") or [])
-    for w in storage.list_bible(novel_uid, "world"):
-        if w.get("name"):
-            names.add(w["name"])
-    novel = storage.get_novel(novel_uid) or {}
-    if novel.get("title"):
-        names.add(novel["title"])
-    return {n for n in names if n}
-
-
-def _apply_bible(storage, novel_uid: str, data: dict) -> str:
-    """人物/世界观/伏笔 JSON → 落设定集（与搭建向导同口径）。
-    返回摘要；若伏笔里出现名册外专名，追加一致性警告。"""
-    n_c = n_w = n_f = 0
-    for c in data.get("characters") or []:
-        if not c.get("name"):
-            continue
-        storage.add_bible(novel_uid, "character",
-                          name=str(c["name"])[:100],
-                          content=str(c.get("desc") or "")[:4000],
-                          extras={"role": str(c.get("role") or "配角"),
-                                  "aliases": [str(a)[:50]
-                                              for a in (c.get("aliases") or [])],
-                                  "goals": c.get("goals") or {},
-                                  "secrets": str(c.get("secrets") or "")[:1000],
-                                  "weaknesses": str(c.get("weaknesses") or "")[:1000],
-                                  "speech": str(c.get("speech") or "")[:500]})
-        n_c += 1
-    for w in data.get("worlds") or []:
-        if not w.get("name"):
-            continue
-        storage.add_bible(novel_uid, "world", name=str(w["name"])[:100],
-                          content=str(w.get("content") or "")[:4000],
-                          extras={"rules": str(w.get("rules") or "")[:1000]}
-                          if w.get("rules") else {})
-        n_w += 1
-    for f in data.get("foreshadows") or []:
-        if not f.get("name"):
-            continue
-        storage.add_bible(novel_uid, "foreshadow", name=str(f["name"])[:100],
-                          content=str(f.get("content") or "")[:2000],
-                          extras={"status": "planned",
-                                  "strength": max(1, min(10, int(f.get("strength") or 5))),
-                                  "suggest_pos": str(f.get("suggest_pos") or "")[:200],
-                                  "plant_beat": str(f.get("plant_beat") or "")[:500],
-                                  "pay_beat": str(f.get("pay_beat") or "")[:500]})
-        n_f += 1
-    summary = f"设定集：人物 {n_c} · 世界观 {n_w} · 伏笔 {n_f}"
-    if n_f:
-        warn = _name_mismatch_note(storage, novel_uid, data.get("foreshadows") or [])
-        if warn:
-            summary += "；" + warn
-    return summary
-
-
-def _name_mismatch_note(storage, novel_uid: str, foreshadows: list) -> str:
-    """伏笔文本里若出现名册外专名，点出来（防止江迟/尘埃两套设定）。"""
-    import re
-    canon = _canon_names(storage, novel_uid)
-    if not canon:
-        return ""
-    # 只扫中文 2-3 字「像人名」的片段里、与 canon 同姓的可疑改名
-    # 例：canon 有「尘埃」→ 文中「江迟」不报；有「苏清月」→「苏晚」报「苏*」
-    suspects: set = set()
-    texts = [str(f.get("name") or "") + str(f.get("content") or "")
-             + str(f.get("plant_beat") or "") + str(f.get("pay_beat") or "")
-             for f in foreshadows]
-    blob = "\n".join(texts)
-    # 书名/游戏名：《X》形式，与世界观名对比
-    for tag in set(re.findall(r"《([^》]{2,8})》", blob)):
-        if tag not in canon and not any(tag in n or n in tag for n in canon):
-            suspects.add(f"《{tag}》")
-    return (f"注意：伏笔中出现疑似名册外专名 {sorted(suspects)[:6]}"
-            if suspects else "")
+    """章节定位（兼容入口）：实现与 heavy 工具同一条，在 novels_flow。"""
+    from . import novels_flow
+    return novels_flow._resolve_chapter(storage, novel_uid, chapter_id, hint)
 
 
 def _as_true(v) -> bool:
@@ -304,15 +238,27 @@ def _do_body_action(storage, novel_uid: str, act: dict, cfg: dict,
 
 
 def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
-               logs: list) -> None:
-    """执行单个动作；结果摘要 push 进 logs（并入回复）。"""
+               logs: list, should_stop=None) -> None:
+    """执行单个动作；结果摘要 push 进 logs（并入回复）。
+
+    生成类动作统一走 novels_flow.run_generation_action——与智能体 heavy
+    工具、批量链同一条实现（历史 if/elif 里的 LLM 调用副本已收敛过去）。
+    """
     from . import novels as nm
+    from . import novels_flow
     from . import reports
 
     kind = str(act.get("kind") or "").strip()
     prompt = str(act.get("prompt") or "")[:2000]
     t0 = time.monotonic()
     try:
+        if kind in novels_flow.generation_kinds():
+            r = novels_flow.run_generation_action(
+                storage, novel_uid, kind, act, cfg, scene,
+                should_stop=should_stop)
+            logs.append(r.get("summary")
+                        or ("已执行" if r.get("ok") else "执行失败"))
+            return
         if kind in ("edit_chapter", "insert_text", "delete_text",
                     "revise_passage"):
             _do_body_action(storage, novel_uid, act, cfg, kind, logs)
@@ -335,6 +281,9 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
                                      else hit.get("extras"))
                 logs.append(f"设定卡已更新：[{cat}] {name}")
             else:
+                if cat == "foreshadow" and "fb" not in extras:
+                    # 新伏笔卡必须有 FB 编号：卡片标签靠它对账本
+                    extras = {**extras, "fb": nm.next_fb_no(storage, novel_uid)}
                 storage.add_bible(novel_uid, cat, name=name, content=content,
                                   extras=extras or {})
                 logs.append(f"设定卡已新增：[{cat}] {name}")
@@ -359,10 +308,13 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             for f in items:
                 if not isinstance(f, dict) or not f.get("name"):
                     continue
+                from . import novels as nm
                 storage.add_bible(
                     novel_uid, "foreshadow", name=str(f["name"])[:100],
                     content=str(f.get("content") or "")[:2000],
                     extras={"status": "planned",
+                            # FB 编号必须发：卡片标签靠它对账本（漏发过两回）
+                            "fb": nm.next_fb_no(storage, novel_uid),
                             "strength": max(1, min(10, int(f.get("strength") or 5))),
                             "suggest_pos": str(f.get("suggest_pos") or "")[:200],
                             "plant_beat": str(f.get("plant_beat") or "")[:500],
@@ -379,9 +331,24 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
                     rows[-1]["volume_idx"] if rows else 1)
             except (TypeError, ValueError):
                 vol = 1
+            # 卷号过篇幅档位硬闸：别建出档位外的卷（卷纲被截、章节却挂在空卷上）
+            from .novels import NOVEL_LENGTH_PRESETS
+            novel_row = storage.get_novel(novel_uid) or {}
+            lp = NOVEL_LENGTH_PRESETS.get(
+                novel_row.get("length_type") or "long",
+                NOVEL_LENGTH_PRESETS["long"])
+            try:
+                vmax = int(lp.get("vols_max") or 99)
+            except (TypeError, ValueError):
+                vmax = 99
+            vol = max(1, min(vmax, vol))
             ch = storage.add_chapter(novel_uid, title=title or "未命名",
-                                     outline=outline, volume_idx=max(1, vol))
-            logs.append(f"已新建第{ch['id']}章《{title or '未命名'}》")
+                                     outline=outline, volume_idx=vol)
+            card = act.get("card") if isinstance(act.get("card"), dict) else None
+            if card:
+                storage.update_chapter(ch["id"], card=card)
+            logs.append(f"已新建第{ch['id']}章《{title or '未命名'}》"
+                        + ("（含细纲卡）" if card else ""))
         elif kind == "delete_chapter":
             cid = int(act.get("chapter_id") or 0)
             ch = storage.get_chapter(cid) if cid else None
@@ -407,6 +374,23 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
                 patch["outline"] = str(act["outline"]).strip()[:500]
             if isinstance(act.get("card"), dict):
                 patch["card"] = act["card"]
+            if act.get("volume_idx") is not None:
+                # 调卷（修复「章节挂错卷」）：同样过篇幅档位硬闸
+                from .novels import NOVEL_LENGTH_PRESETS
+                try:
+                    vol = int(act.get("volume_idx"))
+                except (TypeError, ValueError):
+                    vol = 0
+                if vol >= 1:
+                    novel_row = storage.get_novel(novel_uid) or {}
+                    lp = NOVEL_LENGTH_PRESETS.get(
+                        novel_row.get("length_type") or "long",
+                        NOVEL_LENGTH_PRESETS["long"])
+                    try:
+                        vmax = int(lp.get("vols_max") or 99)
+                    except (TypeError, ValueError):
+                        vmax = 99
+                    patch["volume_idx"] = max(1, min(vmax, vol))
             if not patch:
                 logs.append("set_chapter：没有要改的字段")
                 return
@@ -471,195 +455,6 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             facts = [str(f)[:300] for f in facts if str(f).strip()][:16]
             storage.update_chapter(ch["id"], facts=facts)
             logs.append(f"第{ch['id']}章关键事实已覆盖（{len(facts)} 条）")
-        elif kind in ("write_chapter", "revise_chapter", "continue_chapter"):
-            ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
-                                  prompt or str(act.get("hint") or ""))
-            if not ch:
-                logs.append("还没有章节，先让我建章/写细纲")
-                return
-            action = {"write_chapter": "gen_chapter",
-                      "revise_chapter": "gen_chapter",
-                      "continue_chapter": "continue"}[kind]
-            revise = kind == "revise_chapter"
-            if revise and not (ch.get("body") or "").strip():
-                logs.append(f"第{ch['id']}章还是空的，无法定向修改")
-                return
-            system, user, temp = nm.build_messages(
-                storage, novel_uid, ch["id"], action, prompt=prompt,
-                revise=revise)
-            extra = str(scene.get("system_extra") or "").strip()
-            if extra:
-                system += "\n" + extra
-            st = scene.get("temperature")
-            if st is not None and st >= 0:
-                temp = st
-            tw = (ch.get("card") or {}).get("target_words")
-            text, err = reports.llm_call(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": user}],
-                nm.llm_cfg(cfg, action), temperature=temp,
-                max_tokens=nm.action_max_tokens(
-                    action, scene.get("max_tokens"), cfg.get("max_tokens"),
-                    target_words=tw))
-            if err and not text:
-                logs.append(f"写正文失败：{err}")
-                return
-            body = _norm_body(text)
-            storage.update_chapter(ch["id"], body=body)
-            logs.append(f"已{'改写' if kind == 'write_chapter' else '修改'}"
-                        f"第{ch['id']}章《{ch.get('title') or ''}》（{len(body)} 字）")
-        elif kind == "plan_chapter":
-            ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
-                                  prompt)
-            system, user, temp = nm.build_messages(
-                storage, novel_uid, ch["id"] if ch else None, "chapter_card",
-                prompt=prompt)
-            text, err = reports.llm_call(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": user}],
-                nm.llm_cfg(cfg, "chapter_card"), temperature=0.6,
-                max_tokens=nm.action_max_tokens("chapter_card",
-                                                scene.get("max_tokens"),
-                                                cfg.get("max_tokens")))
-            if err and not text:
-                logs.append(f"起草细纲失败：{err}")
-                return
-            card = nm.parse_json_block(text)
-            if isinstance(card, dict) and card.get("characters") and ch:
-                storage.update_chapter(
-                    ch["id"],
-                    title=str(card.get("title") or ch["title"])[:200],
-                    outline=str(card.get("outline") or ch["outline"])[:500],
-                    card=card)
-                logs.append(f"第{ch['id']}章细纲已更新："
-                            f"{str(card.get('outline') or '')[:40]}")
-            else:
-                logs.append("细纲解析失败")
-        elif kind == "gen_synopsis":
-            system, user, temp = nm.build_messages(
-                storage, novel_uid, None, "synopsis_draft", prompt=prompt)
-            text, err = reports.llm_call(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": user}],
-                nm.llm_cfg(cfg, "synopsis_draft"), temperature=0.75,
-                max_tokens=nm.action_max_tokens("synopsis_draft",
-                                                scene.get("max_tokens"),
-                                                cfg.get("max_tokens")))
-            if err and not text:
-                logs.append(f"总纲生成失败：{err}")
-                return
-            storage.update_novel(novel_uid, synopsis=text[:20000])
-            logs.append(f"总纲已写入（{len(text)} 字）")
-        elif kind == "gen_volumes":
-            system, user, temp = nm.build_messages(
-                storage, novel_uid, None, "book_plan", prompt=prompt)
-            text, err = reports.llm_call(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": user}],
-                nm.llm_cfg(cfg, "book_plan"), temperature=0.7,
-                max_tokens=nm.action_max_tokens("book_plan",
-                                                scene.get("max_tokens"),
-                                                cfg.get("max_tokens")))
-            if err and not text:
-                logs.append(f"卷纲生成失败：{err}")
-                return
-            data = nm.parse_json_block(text)
-            vols = (data or {}).get("volumes")
-            if not isinstance(vols, list) or not vols:
-                logs.append("卷纲解析失败")
-                return
-            # 提示词是软约束：按篇幅档位硬截断（短篇=1 卷），超档主线并入末卷
-            novel_row = storage.get_novel(novel_uid) or {}
-            vols, note = nm.clamp_volumes(novel_row, vols)
-            storage.update_novel(novel_uid, volumes=vols)
-            logs.append(f"卷纲已写入（{len(vols)} 卷）"
-                        + (f"；{note}" if note else ""))
-        elif kind == "gen_bible":
-            system, user, temp = nm.build_messages(
-                storage, novel_uid, None, "bible_from_synopsis", prompt=prompt)
-            text, err = reports.llm_call(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": user}],
-                nm.llm_cfg(cfg, "bible_from_synopsis"), temperature=0.4,
-                max_tokens=nm.action_max_tokens("bible_from_synopsis",
-                                                scene.get("max_tokens"),
-                                                cfg.get("max_tokens")))
-            if err and not text:
-                if "timed out" in str(err) or "timeout" in str(err).lower():
-                    logs.append(
-                        "设定生成超时（输出太长，服务端等不到完整 JSON）。"
-                        "已自动抬高读超时；若仍失败，可在 设置→AI 调大「超时秒数」，"
-                        "或让我拆成「先人物、再世界观」分批生成")
-                else:
-                    logs.append(f"设定生成失败：{err}")
-                return
-            data = nm.parse_json_block(text) or {}
-            if not (data.get("characters") or data.get("worlds")):
-                logs.append("设定解析失败")
-                return
-            # 先落人物/世界观，再出伏笔——否则 foreshadow_plan 看不到名册，
-            # 会自创「江迟/九鼎/苏晚」和人物卡的「尘埃/王座」对不上
-            fo = data.get("foreshadows")
-            logs.append(_apply_bible(storage, novel_uid,
-                                     {k: v for k, v in data.items()
-                                      if k != "foreshadows"}))
-            if not fo:
-                s2, u2, _t = nm.build_messages(storage, novel_uid, None,
-                                               "foreshadow_plan")
-                t2, e2 = reports.llm_call(
-                    [{"role": "system", "content": s2},
-                     {"role": "user", "content": u2}],
-                    nm.llm_cfg(cfg, "foreshadow_plan"), temperature=0.5,
-                    max_tokens=nm.action_max_tokens(
-                        "foreshadow_plan", scene.get("max_tokens"),
-                        cfg.get("max_tokens")))
-                if t2 and not e2:
-                    fd = nm.parse_json_block(t2) or {}
-                    fo = fd.get("foreshadows") or []
-            if fo:
-                logs.append(_apply_bible(storage, novel_uid,
-                                         {"foreshadows": fo}))
-        elif kind == "review_chapter":
-            ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
-                                  prompt)
-            if not ch:
-                logs.append("没有可评审的章节")
-                return
-            system, user, temp = nm.build_messages(
-                storage, novel_uid, ch["id"], "review")
-            text, err = reports.llm_call(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": user}],
-                nm.llm_cfg(cfg, "review"), temperature=0.2,
-                max_tokens=nm.action_max_tokens("review",
-                                                scene.get("max_tokens"),
-                                                cfg.get("max_tokens")))
-            data = nm.parse_json_block(text or "") or {}
-            its = data.get("issues") or []
-            storage.update_chapter(ch["id"], issues=its)
-            logs.append(f"评审完成：{len(its)} 个问题"
-                        + ("（详见右侧「审查」）" if its else "，未发现问题"))
-        elif kind == "archive_chapter":
-            ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
-                                  prompt)
-            if not ch:
-                logs.append("没有可存档的章节")
-                return
-            system, user, temp = nm.build_messages(
-                storage, novel_uid, ch["id"], "archive")
-            text, err = reports.llm_call(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": user}],
-                nm.llm_cfg(cfg, "archive"), temperature=0.2,
-                max_tokens=nm.action_max_tokens("archive",
-                                                scene.get("max_tokens"),
-                                                cfg.get("max_tokens")))
-            data = nm.parse_json_block(text or "")
-            if isinstance(data, dict) and data.get("summary"):
-                nm.apply_archive(storage, novel_uid, ch["id"], data)
-                logs.append(f"第{ch['id']}章已存档写回设定集")
-            else:
-                logs.append("存档解析失败")
         elif kind == "set_synopsis":
             syn = str(act.get("synopsis") or "")[:20000]
             if syn:
@@ -706,7 +501,8 @@ def _partial_reply(raw: str) -> str:
 def run_session_turn(storage, novel_uid: str, session_id: int,
                      user_text: str, cfg: dict, scene: dict,
                      on_event=None, on_progress=None,
-                     on_content=None) -> dict:
+                     on_content=None, should_stop=None,
+                     on_think=None, on_activity=None) -> dict:
     """跑一轮会话：工具查证 → 模型给 reply+actions → 执行 → 拼摘要。
 
     on_content(text) 流式推送 reply 预览（打字机）；
@@ -714,18 +510,21 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     from . import novels as nm
     from . import novels_agent as na
 
-    history = storage.list_session_msgs(session_id, limit=24)
+    # 模型上下文 1M：历史放开到 200 条、单条 2 万字——整段改稿对话都记得住
+    history = storage.list_session_msgs(session_id, limit=200)
     log.info("会话轮次开始 session=%s novel=%s 用户=%d字 历史=%d条",
              session_id, novel_uid[:8], len(user_text or ""), len(history))
     msgs = [{"role": "system", "content": SYSTEM + "\n\n【本书现状】\n"
              + book_context(storage, novel_uid)}]
     for h in history:
         if h.get("role") in ("user", "assistant") and h.get("content"):
-            msgs.append({"role": h["role"], "content": h["content"][:6000]})
+            msgs.append({"role": h["role"], "content": h["content"][:20000]})
     msgs.append({"role": "user", "content": str(user_text or "")[:4000]})
 
     ctx = na.ToolContext(storage=storage, novel_uid=novel_uid, run_id="session",
                          cfg=cfg or {})
+    # 用户明确要一口气做完（「一口气/一次搞定/一起生成…」）才不设分阶段闸
+    ctx.stages_open = bool(_FRAMEWORK_OVERRIDE.search(user_text or ""))
 
     def _stream(chunk: str) -> None:
         # 原始 JSON 流 → 抠出 reply 预览，前端当打字机用
@@ -738,13 +537,16 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
 
     out = na.run_tool_loop(ctx, "session", msgs, cfg,
                            on_event=on_event, on_progress=on_progress,
-                           on_content=_stream if on_content else None)
+                           on_content=_stream if on_content else None,
+                           should_stop=should_stop, max_turns=10,
+                           on_think=on_think, on_activity=on_activity)
     content = (out.get("text") or "").strip()
     events = list(out.get("events") or [])
+    thinking = list(out.get("thinking") or [])
     if not content and out.get("error"):
         reply = f"我这边出错了：{out['error']}"
         storage.add_session_msg(session_id, "assistant", reply, events)
-        return {"reply": reply, "events": events}
+        return {"reply": reply, "events": events, "thinking": thinking}
 
     data = nm.parse_json_block(content)
     if isinstance(data, dict) and ("reply" in data or "actions" in data):
@@ -758,8 +560,16 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     # 保持模型给出的相对顺序，但重活/手术刀各自计数封顶
     n_heavy = n_cheap = 0
     selected: list[dict] = []
+    deferred: list[str] = []
     for act in actions:
         kind = str(act.get("kind") or "")
+        # 框架分阶段闸：一回合只推进一个大件（与工具层共用阶段账本）
+        stage = FRAMEWORK_ACTION_STAGES.get(kind)
+        if stage and not ctx.stages_open:
+            if ctx.stages_used and stage not in ctx.stages_used:
+                deferred.append(stage)
+                continue
+            ctx.stages_used.add(stage)
         if kind in CHEAP_ACTION_KINDS:
             if n_cheap >= MAX_CHEAP_ACTIONS:
                 continue
@@ -774,12 +584,22 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
         log.info("会话动作计划（重活 %d/手术刀 %d）：%s",
                  n_heavy, n_cheap, ",".join(plan_kinds))
     for act in selected:
+        if should_stop and should_stop():
+            logs.append("收到停止请求：剩余动作未执行")
+            break
+        if on_activity:
+            try:
+                on_activity({"kind": "tool",
+                             "name": str(act.get("kind") or "?")})
+            except Exception:   # noqa: BLE001
+                pass
         t0 = time.monotonic()
         brief = json.dumps(
             {k: (str(act.get(k))[:80] if k == "prompt" else act.get(k))
              for k in ("kind", "chapter_id", "query", "prompt", "old", "quote")
              if act.get(k) is not None}, ensure_ascii=False)[:220]
-        _do_action(storage, novel_uid, act, cfg, scene, logs)
+        _do_action(storage, novel_uid, act, cfg, scene, logs,
+                   should_stop=should_stop)
         summary = logs[-1] if logs else ""
         log.info("会话动作 %s 参数=%s 耗时%.1fs：%s",
                  act.get("kind") or "?", brief,
@@ -796,10 +616,15 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
             except Exception:   # noqa: BLE001
                 pass
 
+    if deferred:
+        done = "、".join(sorted(ctx.stages_used)) or "当前阶段"
+        logs.append(f"分阶段推进：本回合先做【{done}】；"
+                    f"【{'、'.join(dict.fromkeys(deferred))}】留下一回合，"
+                    "说「继续」我就接着做")
     if logs:
         reply = reply.rstrip() + "\n" + "\n".join(f"· {x}" for x in logs)
     log.info("会话轮次结束 session=%s 动作=%d 回复=%d字 事件=%d",
              session_id, len(selected), len(reply),
              len(events))
     storage.add_session_msg(session_id, "assistant", reply, events)
-    return {"reply": reply, "events": events}
+    return {"reply": reply, "events": events, "thinking": thinking}

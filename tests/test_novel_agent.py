@@ -65,12 +65,28 @@ class RegistryTest(AgentBase):
         self.assertFalse(r["ok"])
 
     def test_action_kind_is_not_a_tool(self):
-        """会话动作名（gen_bible 等）被误当工具时，错误里要指回 actions。"""
+        """动作名被误当工具时，错误里要指回 apply_action / actions。"""
         r = na.dispatch(self.ctx, {"id": "z", "function": {
-            "name": "gen_bible", "arguments": '{"prompt":"x"}'}}, {}, {})
+            "name": "edit_chapter", "arguments": '{"old":"x","new":"y"}'}}, {}, {})
         self.assertFalse(r["ok"])
         self.assertIn("未知工具", r["error"])
         self.assertIn("actions", r["error"])
+
+    def test_session_toolbox_is_complete(self):
+        """会话智能体的工具面：生成/闭环/结构/记忆齐全；管线角色看不到 heavy。"""
+        session = {t["function"]["name"]
+                   for t in na.visible_tools_schema("session")}
+        for name in ("generate_chapter", "write_chapter", "review_chapter",
+                     "archive_chapter", "gen_bible", "gen_volumes",
+                     "plan_chapter", "fix_issue", "apply_action",
+                     "plan_foreshadows", "write_note", "get_note",
+                     "plan_add", "plan_update", "get_book_state",
+                     "edit_text", "get_chapter_text", "full_text_search"):
+            self.assertIn(name, session, name)
+        writer = {t["function"]["name"] for t in na.visible_tools_schema("writer")}
+        for name in ("generate_chapter", "gen_bible", "apply_action",
+                     "write_note", "plan_add"):
+            self.assertNotIn(name, writer, name)   # 防工具循环里再开生成循环
 
 
 class ReadToolsTest(AgentBase):
@@ -734,6 +750,354 @@ class QualityChecksTest(AgentBase):
     def test_clean_body_ok(self):
         r = na.quality_checks(self.storage, self.uid, self.ch["id"])
         self.assertTrue(r["ok"], r["issues"])
+
+
+class MemoryPlanToolsTest(AgentBase):
+    def test_note_and_plan_tools(self):
+        """备忘/计划工具：跨会话记忆 + 任务拆解销项。"""
+        r = self.call("write_note", note="用户偏好短句")
+        self.assertTrue(r["ok"])
+        self.call("write_note", note="下一步写第二章", append=True)
+        r = self.call("get_note")
+        self.assertIn("短句", r["note"])
+        self.assertIn("第二章", r["note"])
+        r = self.call("plan_add", title="写第二章", detail="3000字")
+        tid = r["id"]
+        self.call("plan_add", title="审第一章")
+        r = self.call("plan_update", id=tid, status="done")
+        self.assertTrue(r["ok"])
+        statuses = {p["title"]: p["status"] for p in r["plan"]}
+        self.assertEqual(statuses["写第二章"], "done")
+        r = self.call("plan_list")
+        self.assertEqual(len(r["plan"]), 2)
+        self.assertFalse(self.call("plan_update", id=tid,
+                                   status="finished")["ok"])
+        st = self.call("get_book_state")
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["chapters"], 1)
+        self.assertIn("用户偏好短句", st["note"])
+        self.assertEqual(len(st["plan"]), 2)
+
+    def test_apply_action_tool_runs_structure_action(self):
+        """apply_action 兜底工具：结构类动作从工具面也能执行。"""
+        r = self.call("apply_action", kind="create_chapter", title="第二章")
+        self.assertTrue(r["ok"], r)
+        rows = self.storage.list_chapters(self.uid)
+        self.assertEqual(len(rows), 2)
+        self.assertFalse(self.call("apply_action", kind="nope_kind")["ok"])
+
+
+class GenerateChapterToolTest(AgentBase):
+    def test_generate_chapter_tool_full_loop(self):
+        """generate_chapter：一章闭环（细纲→正文→评审→存档）+ 写审计。"""
+        self.storage.set_setting("ai", {"novel": {
+            "tools_enabled": False, "auto_polish": False, "loop_rounds": 1}})
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            tail = messages[1]["content"]
+            if "misses" in tail:
+                return ('{"ok":true,"misses":[]}', None)
+            if "存档" in tail:
+                return ('{"summary":"本章摘要","key_facts":["事实一"],'
+                        '"timeline":"第1天","character_updates":[],'
+                        '"new_characters":[],"foreshadow_planted":[],'
+                        '"foreshadow_paid":[],"world_updates":[]}', None)
+            return ('{"title":"第一章","outline":"开局","characters":["林昭"],'
+                    '"scene":"写字楼","conflict":"遇见熟人",'
+                    '"foreshadow_ops":{"plant":[],"pay":[]},'
+                    '"time_place":"第1天","target_words":3000}', None)
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None):
+            body = ("林昭在凌晨的写字楼外卖窗口前，看见了一个熟悉的身影。" * 6
+                    + "\n\n他愣住了。")
+            if on_delta:
+                on_delta(body, "")
+            return (body, "", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
+             mock.patch("vigil.reports.llm_call_stream",
+                        side_effect=fake_stream):
+            r = self.call("generate_chapter", chapter_id=self.ch["id"],
+                          prompt="按细纲写")
+        self.assertTrue(r["ok"], r)
+        self.assertGreater(r["body_chars"], 0)
+        ch = self.storage.get_chapter(self.ch["id"])
+        self.assertIn("熟悉的身影", ch["body"])
+        self.assertEqual(ch["summary"], "本章摘要", "闭环要完成存档写回")
+        writes = [w for w in self.storage.list_tool_writes(self.uid)
+                  if w.get("target_kind") == "body"]
+        self.assertTrue(writes, "generate_chapter 应登记 body 写审计")
+        self.assertEqual(writes[0]["tool_name"], "generate_chapter")
+        self.assertIn("body", writes[0]["before"])
+
+
+class FrameworkStageGateTest(AgentBase):
+    def test_tool_stage_gate_one_per_turn(self):
+        """框架大件一回合只做一个：第二个被推迟并指路「说继续」。"""
+        self.storage.set_setting("ai", {"novel": {"tools_enabled": False}})
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=("总纲内容。" * 30, None)):
+            r1 = self.call("gen_synopsis", tc_id="s1", prompt="开写")
+        self.assertTrue(r1["ok"], r1)
+        # 同一回合再做设定 → 推迟（工具不执行）
+        r2 = self.call("gen_bible", tc_id="s2")
+        self.assertFalse(r2["ok"])
+        self.assertTrue(r2.get("deferred"), r2)
+        self.assertIn("继续", r2["error"])
+        # apply_action 绕道也堵：kind 是框架大件同样被推迟
+        r2b = self.call("apply_action", tc_id="s2b", kind="gen_volumes")
+        self.assertFalse(r2b["ok"])
+        self.assertTrue(r2b.get("deferred"), r2b)
+        # 新回合（新 ctx）可以做设定
+        ctx2 = na.ToolContext(storage=self.storage, novel_uid=self.uid,
+                              run_id="run2", cfg={"api_key": "k"})
+        tc = {"id": "s3", "function": {"name": "gen_bible",
+                                       "arguments": "{}"}}
+        with mock.patch("vigil.reports.llm_call", return_value=(
+                '{"characters":[{"name":"甲","desc":"x"}]}', None)):
+            r3 = na.dispatch(ctx2, tc, {}, {})
+        self.assertTrue(r3["ok"], r3)
+        # 「一口气做完」模式（stages_open）不设闸
+        ctx3 = na.ToolContext(storage=self.storage, novel_uid=self.uid,
+                              run_id="run3", cfg={"api_key": "k"},
+                              stages_open=True)
+        tc4 = {"id": "s4", "function": {"name": "gen_synopsis",
+                                        "arguments": "{}"}}
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=("再来一份总纲。" * 30, None)):
+            r4 = na.dispatch(ctx3, tc4, {}, {})
+        self.assertTrue(r4["ok"], r4)
+        tc5 = {"id": "s5", "function": {"name": "plan_foreshadows",
+                                        "arguments": "{}"}}
+        with mock.patch("vigil.reports.llm_call", return_value=(
+                '{"foreshadows":[{"name":"钩子","content":"x","strength":6}]}',
+                None)):
+            r5 = na.dispatch(ctx3, tc5, {}, {})
+        self.assertTrue(r5["ok"], r5)
+
+    def test_session_stage_gate_actions(self):
+        """动作层同款闸：gen_synopsis 做了、gen_bible 被推迟并写进回复。"""
+        from vigil import novels_session, reports
+        self.storage.set_setting("ai", {"novel": {"tools_enabled": False}})
+        n_bible = len(self.storage.list_bible(self.uid))   # fixture 自带 1 张
+        sess = self.storage.add_session(self.uid, "框架会话")
+        turn_out = {"role": "assistant", "content": json.dumps({
+            "reply": "好，先出总纲。", "actions": [
+                {"kind": "gen_synopsis", "prompt": "开写"},
+                {"kind": "gen_bible"}]}, ensure_ascii=False),
+            "tool_calls": []}
+
+        def fake_turn(messages, cfg, *, tools, temperature=None,
+                      max_tokens=None, on_content=None, on_reasoning=None):
+            return turn_out, None
+
+        with mock.patch.object(reports, "llm_tool_turn",
+                               side_effect=fake_turn), \
+             mock.patch.object(reports, "llm_call",
+                               return_value=("总纲内容。" * 30, None)):
+            out = novels_session.run_session_turn(
+                self.storage, self.uid, sess["id"], "帮我搭整书框架",
+                {"api_key": "k"}, {})
+        self.assertIn("分阶段推进", out["reply"])
+        self.assertIn("总纲", out["reply"])
+        self.assertTrue(self.storage.get_novel(self.uid)["synopsis"],
+                        "总纲要落地")
+        self.assertEqual(len(self.storage.list_bible(self.uid)), n_bible,
+                         "设定应被推迟到下一回合，名册不该变多")
+
+    def test_create_chapter_card_and_volume_clamp(self):
+        """落章可带细纲卡；卷号按篇幅档位钳制（短篇=1 卷）。"""
+        from vigil import novels_session as ns
+        self.storage.update_novel(self.uid, length_type="short")
+        logs: list = []
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "create_chapter", "title": "第二章",
+                       "outline": "纲", "volume_idx": 3,
+                       "card": {"conflict": "冲突",
+                                "characters": ["林昭"]}},
+                      {"api_key": "k"}, {}, logs)
+        rows = self.storage.list_chapters(self.uid)
+        self.assertEqual(len(rows), 2)
+        ch = rows[-1]
+        self.assertEqual(ch["volume_idx"], 1)   # 短篇 1 卷硬闸
+        self.assertEqual(ch["card"].get("conflict"), "冲突")
+        self.assertIn("细纲卡", logs[-1])
+
+
+    def test_flat_fb_tag_card_resolves(self):
+        """扁平伏笔标签（{id,action,画面}）归一 + 按编号/序号还原成账本名。"""
+        self.storage.add_bible(self.uid, "foreshadow", name="旧疤", content="c",
+                               extras={"status": "planted", "strength": 8})
+        self.storage.add_bible(self.uid, "foreshadow", name="私聊", content="c",
+                               extras={"status": "planted", "strength": 6,
+                                       "fb": "FB09"})
+        self.storage.update_chapter(self.ch["id"], card={
+            "伏笔操作": [
+                {"id": "FB01", "action": "埋", "画面": "烫得贴可乐"},
+                {"id": "FB09", "action": "回收", "画面": "弹窗又来了"},
+            ]})
+        ops = self.storage.get_chapter(self.ch["id"])["card"]["foreshadow_ops"]
+        self.assertEqual(ops["plant"][0]["name"], "旧疤")   # FB01→账本第 1 条
+        self.assertEqual(ops["plant"][0]["beat"], "烫得贴可乐")
+        self.assertEqual(ops["pay"][0]["name"], "私聊")     # FB09→显式编号
+        self.assertEqual(ops["pay"][0]["beat"], "弹窗又来了")
+
+    def test_replace_foreshadows_assigns_fb(self):
+        """replace_foreshadows 重做账本必须发 FB 编号（漏发过两回）。"""
+        from vigil import novels_session as ns
+        logs: list = []
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "replace_foreshadows", "items": [
+                          {"name": "钩子甲", "content": "x", "strength": 6},
+                          {"name": "钩子乙", "content": "y"}]},
+                      {"api_key": "k"}, {}, logs)
+        cards = self.storage.list_bible(self.uid, "foreshadow")
+        fbs = [(c.get("extras") or {}).get("fb") for c in cards]
+        self.assertTrue(all(fbs), f"每条都要有 FB 编号：{fbs}")
+        self.assertEqual(len(set(fbs)), len(fbs), "编号不能重复")
+
+
+    def test_generate_chapter_tool_with_auto_polish(self):
+        """auto_polish 开启时闭环不能崩（回归：润色步骤解包笔误砸过整章），
+        且润色后要对终稿终审一遍（审查结论对应最终文本）。"""
+        self.storage.set_setting("ai", {"novel": {
+            "tools_enabled": False, "auto_polish": True, "loop_rounds": 1}})
+        state = {"verify": 0}
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            tail = messages[1]["content"]
+            if "misses" in tail:
+                state["verify"] += 1
+                return ('{"ok":true,"misses":[]}', None)
+            if "存档" in tail:
+                return ('{"summary":"摘要","key_facts":[],'
+                        '"timeline":"","character_updates":[],'
+                        '"new_characters":[],"foreshadow_planted":[],'
+                        '"foreshadow_paid":[],"world_updates":[]}', None)
+            if "润色" in tail:
+                # 合规假稿：分段、字数落在目标 ±10% 内（终审的体检会核这些）
+                return ("润色后的正文段落一。" * 12 + "\n\n"
+                        + "润色后的正文段落二。" * 12, None)
+            return ('{"title":"第一章","outline":"开局","characters":["林昭"],'
+                    '"scene":"s","conflict":"c",'
+                    '"foreshadow_ops":{"plant":[],"pay":[]},'
+                    '"time_place":"t","target_words":220}', None)
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None):
+            body = ("林昭在凌晨的写字楼下等单，看见了一个熟悉的身影。" * 6
+                    + "\n\n他愣住了。")
+            if on_delta:
+                on_delta(body, "")
+            return (body, "", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
+             mock.patch("vigil.reports.llm_call_stream",
+                        side_effect=fake_stream):
+            r = self.call("generate_chapter", tc_id="gp1",
+                          chapter_id=self.ch["id"], prompt="写")
+        self.assertTrue(r["ok"], r)
+        ch = self.storage.get_chapter(self.ch["id"])
+        self.assertIn("润色后的正文", ch["body"], "润色结果应落库")
+        self.assertEqual(ch["summary"], "摘要", "润色之后存档也要跑完")
+        self.assertEqual(state["verify"], 2,
+                         "润色后要终审一遍终稿（评审 1 次 + 终审 1 次）")
+        self.assertEqual(ch["issues"], [],
+                         "终审通过：审查结论对应最终文本（通过态）")
+
+
+class AutoReviewOnWriteTest(AgentBase):
+    def test_write_chapter_auto_reviews_and_scores(self):
+        """写正文落定即终审：匹配度/审查结论不点「审查」也有。"""
+        self.storage.set_setting("ai", {"novel": {"tools_enabled": False}})
+        self.storage.update_chapter(self.ch["id"], card={
+            "characters": ["林昭"], "conflict": "遇见熟人",
+            "target_words": 220,
+            "foreshadow_ops": {"plant": [{"name": "旧疤", "beat": "烫"}],
+                               "pay": []}})
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            tail = messages[1]["content"]
+            if "misses" in tail or ("问题" in tail and "JSON" in tail):
+                return ('{"issues":[{"type":"missed_plant",'
+                        '"detail":"旧疤没埋","quote":"原句"}]}', None)
+            return ("写完的正文段落一。" * 12 + "\n\n"
+                    + "写完的正文段落二。" * 12, None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = self.call("write_chapter", tc_id="w1",
+                          chapter_id=self.ch["id"], prompt="重写")
+        self.assertTrue(r["ok"], r)
+        self.assertIn("匹配度", r["summary"])
+        ch = self.storage.get_chapter(self.ch["id"])
+        self.assertIsInstance(ch["card"]["match_score"], int)
+        self.assertEqual(ch["issues"][0]["type"], "missed_plant")
+
+    def test_review_findings_persist_without_llm(self):
+        """审查的人工发现经 findings 落库：问题清单 + 匹配度都有，不二次调 LLM。"""
+        self.storage.update_chapter(self.ch["id"], card={
+            "characters": ["林昭"], "conflict": "c",
+            "foreshadow_ops": {"plant": [{"name": "旧疤", "beat": "烫"}],
+                               "pay": []}})
+
+        def _no_llm(*_a, **_k):
+            raise AssertionError("有 findings 就不该再调评审 LLM")
+
+        with mock.patch("vigil.reports.llm_call", side_effect=_no_llm):
+            r = self.call("review_chapter", tc_id="rv1",
+                          chapter_id=self.ch["id"],
+                          findings=[{"type": "rule", "detail": "规则撞车",
+                                     "quote": "原句"},
+                                    {"type": "missed_plant",
+                                     "detail": "旧疤没埋"}])
+        self.assertTrue(r["ok"], r)
+        ch = self.storage.get_chapter(self.ch["id"])
+        self.assertEqual(len(ch["issues"]), 2, "人工发现要落进问题清单")
+        self.assertIsInstance(ch["card"]["match_score"], int,
+                              "匹配度也要算出来")
+        self.assertIn("匹配度", r["summary"])
+
+    def test_body_change_invalidates_match_score(self):
+        """正文一改，旧匹配度作废（不许显示陈旧分）。"""
+        self.storage.update_chapter(self.ch["id"], card={
+            "characters": ["林昭"], "conflict": "c", "match_score": 95})
+        self.storage.update_chapter(self.ch["id"], body="正文被改写了")
+        card = self.storage.get_chapter(self.ch["id"])["card"]
+        self.assertNotIn("match_score", card)
+
+
+class PolishChapterToolTest(AgentBase):
+    def test_polish_chapter_tool_and_short_guard(self):
+        """polish_chapter：整章只改措辞；过短输出保留原正文。"""
+        self.storage.set_setting("ai", {"novel": {"tools_enabled": False}})
+        orig = self.storage.get_chapter(self.ch["id"])["body"]
+
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=("润色后的正文。" * 30, None)):
+            r = self.call("polish_chapter", chapter_id=self.ch["id"])
+        self.assertTrue(r["ok"], r)
+        self.assertIn("润色后的正文",
+                      self.storage.get_chapter(self.ch["id"])["body"])
+        # 过短/异常输出 → 保留原正文（不许半截覆盖）
+        # 注意 tc_id 要不同：同 id 会被幂等保护当重放跳过
+        self.storage.update_chapter(self.ch["id"], body=orig)
+        with mock.patch("vigil.reports.llm_call", return_value=("太短", None)):
+            r2 = self.call("polish_chapter", tc_id="polish-2",
+                           chapter_id=self.ch["id"])
+        self.assertFalse(r2["ok"])
+        self.assertEqual(self.storage.get_chapter(self.ch["id"])["body"], orig)
+
+
+class StopFlagTest(AgentBase):
+    def test_should_stop_stops_loop_before_llm(self):
+        """should_stop 为真时工具循环立即收尾，不再发起 LLM 调用。"""
+        out = na.run_tool_loop(
+            self.ctx, "session", [{"role": "user", "content": "x"}],
+            {"api_key": "k"}, should_stop=lambda: True)
+        self.assertTrue(out.get("stopped"))
+        self.assertEqual(out["calls"], 0)
+        self.assertEqual(out["text"], "")
 
 
 if __name__ == "__main__":

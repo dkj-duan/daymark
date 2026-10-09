@@ -19,9 +19,10 @@ log = logging.getLogger("vigil.novel_agent")
 
 # 角色 → 单次 run 的工具调用上限（每章总闸由调用方预算再收一层）
 DEFAULT_BUDGET = {"planner": 6, "writer": 8, "critic": 12,
-                  "archivist": 6, "researcher": 10, "session": 8}
+                  "archivist": 6, "researcher": 10, "session": 12}
 MAX_TURNS = 6                 # 工具轮次（含最后一轮产出）
-RESULT_CHARS = 4000           # 单条工具结果截断（≈2k token）
+RESULT_CHARS = 8000           # 单条工具结果截断（模型上下文 1M，放宽给足证据）
+THINK_CHARS = 6000            # 单轮思考的展示截断（按轮分段，前端时间线用）
 PREVIEW_CHARS = 200           # 事件预览长度
 FAIL_CIRCUIT = 3              # 同工具连续失败熔断
 
@@ -43,6 +44,18 @@ _SESSION_ACTION_KINDS = frozenset({
     "archive_chapter", "set_synopsis", "set_volumes", "search",
     "edit_chapter", "insert_text", "delete_text", "revise_passage",
 })
+
+# 框架搭建的四个大件（工具名 / 会话动作名 → 阶段）：工具层与动作层共用一张闸，
+# 一回合只推进一个阶段，做完停下给用户过目——用户抱怨过「一口气跑完没停顿」。
+# apply_action {kind:…} 也查这张表，堵住绕闸的小路。
+FRAMEWORK_STAGES = {
+    "gen_synopsis": "总纲", "set_synopsis": "总纲",
+    "gen_bible": "设定",
+    "plan_foreshadows": "伏笔", "foreshadow_plan": "伏笔",
+    "replace_foreshadows": "伏笔",
+    "gen_volumes": "卷纲与细纲", "set_volumes": "卷纲与细纲",
+    "set_volume": "卷纲与细纲",
+}
 
 
 # ---------- 注册表 ----------
@@ -76,11 +89,12 @@ def tool(name: str, description: str, parameters: dict,
 def visible_tools_schema(role: str) -> list[dict]:
     """角色可见工具 → OpenAI function calling 格式。
 
-    session（会话智能体）可见全部只读工具——它自己定位查证，
-    写操作走动作（action）而非原始写工具。"""
+    session（会话智能体）是「全权作者」：可见全部工具（查证 + 手术刀 +
+    生成类 heavy 工具 + 记忆/计划）。管线角色只看自己那层——writer/critic
+    看不到 generate_chapter 等 heavy 工具，避免工具循环里再开生成循环。"""
     out = []
     for t in TOOL_REGISTRY.values():
-        if role in t.roles or (role == "session" and not t.is_write):
+        if role in t.roles or role == "session":
             out.append({"type": "function", "function": {
                 "name": t.name, "description": t.description,
                 "parameters": t.parameters}})
@@ -98,6 +112,8 @@ class ToolContext:
     current_call_id: str = ""
     cfg: dict = field(default_factory=dict)   # revise_passage 等需调 LLM 的写工具
     events: list = field(default_factory=list)
+    stages_used: set = field(default_factory=set)  # 本回合已推进的框架阶段
+    stages_open: bool = False                      # 用户要一口气做完：不设闸
 
     def audit(self, tool_name: str, target_kind: str, target_id,
               before, after, *, chapter_id: int | None = None) -> None:
@@ -142,9 +158,24 @@ def dispatch(ctx: ToolContext, tc: dict, cache: dict,
         # 会话模型常把 actions 的 kind（gen_bible/write_chapter…）误当工具调用
         action_hint = ""
         if name in _SESSION_ACTION_KINDS:
-            action_hint = ("——这是动作名，不是工具：请写进最终 JSON 的 "
-                           '"actions":[{"kind":"..."}]，不要 tool_call')
+            action_hint = ("——这是动作名：请改用 apply_action 工具执行"
+                           "（apply_action {\"kind\":\"...\"}），"
+                           "或写进最终 JSON 的 \"actions\":[{\"kind\":\"...\"}]")
         return {"ok": False, "error": f"未知工具 {name}{action_hint}"}
+    # 框架分阶段闸：一回合只推进一个大件，做完停下给用户过目
+    stage = FRAMEWORK_STAGES.get(name)
+    if name == "apply_action":
+        stage = FRAMEWORK_STAGES.get(
+            str(_parse_args(fn.get("arguments")).get("kind") or ""), stage)
+    if stage and not ctx.stages_open and ctx.stages_used \
+            and stage not in ctx.stages_used:
+        done = "、".join(sorted(ctx.stages_used))
+        return {"ok": False, "deferred": True,
+                "error": (f"框架分阶段推进：本回合已经做了【{done}】，"
+                          f"【{stage}】请留到下一回合——先把做完的给用户过目，"
+                          "问「继续进入下一阶段？」，用户说继续再做")}
+    if stage:
+        ctx.stages_used.add(stage)
     args = _parse_args(fn.get("arguments"))
     if failures.get(name, 0) >= FAIL_CIRCUIT:
         return {"ok": False, "error": f"{name} 连续失败已禁用（本轮）"}
@@ -187,15 +218,18 @@ def dispatch(ctx: ToolContext, tc: dict, cache: dict,
 def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
                   *, temperature=None, max_tokens=None, max_calls=None,
                   max_turns: int = MAX_TURNS, on_event=None,
-                  on_progress=None, on_content=None) -> dict:
+                  on_progress=None, on_content=None, should_stop=None,
+                  on_think=None, on_activity=None) -> dict:
     """角色内工具循环：LLM→tool_calls→dispatch→回填→…→产出正文。
 
     返回 {"text", "events", "calls", "body_writes", "degraded", "error",
-    "reasoning"}。body_writes = 本轮成功落库的正文手术刀次数（调用方据此
-    判断是否还要用最终文本覆盖 body）。cheap 工具不占 calls 预算。
-    on_event(ev) 每次工具调用触发；on_progress(reasoning) 每轮 LLM 返回后
-    触发（思考流实时推送）；on_content(text) 终稿逐块实时推送（流式打字）。
-    tools 不可用/角色无工具时退化为单次 llm_call。"""
+    "reasoning", "thinking"}。body_writes = 本轮成功落库的正文手术刀次数
+    （调用方据此判断是否还要用最终文本覆盖 body）。cheap 工具不占 calls 预算。
+    on_event(ev) 每次工具调用触发（ev 带 turn 轮次）；on_progress(reasoning)
+    每轮 LLM 返回后触发（兼容旧接口）；on_content(text) 终稿逐块实时推送；
+    on_think(turn, 累计思考) 思考逐块实时推送——思考是流出来的，别让界面像卡死；
+    on_activity({"kind":"think"|"tool", ...}) 每轮开始/每次工具执行前触发，
+    供界面显示「正在做什么」。tools 不可用/角色无工具时退化为单次 llm_call。"""
     from . import reports
 
     schemas = visible_tools_schema(role)
@@ -203,7 +237,8 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
         text, err = reports.llm_call(messages, cfg, temperature=temperature,
                                      max_tokens=max_tokens)
         return {"text": text or "", "events": [], "calls": 0, "body_writes": 0,
-                "degraded": False, "error": err, "reasoning": ""}
+                "degraded": False, "error": err, "reasoning": "",
+                "thinking": []}
 
     budget = int(max_calls if max_calls is not None
                  else DEFAULT_BUDGET.get(role, 8))
@@ -215,6 +250,7 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
     cache: dict = {}
     failures: dict = {}
     think_parts: list[str] = []
+    think_rounds: list[dict] = []
     calls = 0
     body_writes = 0
     degraded = False
@@ -234,19 +270,39 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
             except Exception:   # noqa: BLE001
                 log.exception("on_progress 回调失败")
 
+    def _activity(a: dict) -> None:
+        if on_activity:
+            try:
+                on_activity(a)
+            except Exception:   # noqa: BLE001
+                pass
+
     for _turn in range(max_turns):
+        if should_stop and should_stop():
+            log.info("工具循环收到停止请求 role=%s 调用=%d，收尾", role, calls)
+            return {"text": "", "events": events, "calls": calls,
+                    "body_writes": body_writes, "degraded": True,
+                    "error": None, "reasoning": "".join(think_parts),
+                    "thinking": think_rounds, "stopped": True}
+        _activity({"kind": "think", "turn": _turn + 1})
         turn_kw = {}
         if on_content:
             turn_kw["on_content"] = on_content
+        if on_think:
+            turn_kw["on_reasoning"] = (
+                lambda r, _t=_turn + 1: on_think(_t, r))
         msg, err = reports.llm_tool_turn(
             msgs, cfg, tools=schemas,
             temperature=temperature, max_tokens=max_tokens, **turn_kw)
         if err:
             return {"text": "", "events": events, "calls": calls,
                     "body_writes": body_writes, "degraded": True, "error": err,
-                    "reasoning": "".join(think_parts)}
+                    "reasoning": "".join(think_parts),
+                    "thinking": think_rounds}
         if msg.get("reasoning"):
-            think_parts.append(str(msg["reasoning"]))
+            rtext = str(msg["reasoning"])
+            think_parts.append(rtext)
+            think_rounds.append({"turn": _turn + 1, "text": rtext[:THINK_CHARS]})
             _progress()
         tcs = msg.get("tool_calls") or []
         if not tcs:
@@ -256,10 +312,18 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
             return {"text": msg.get("content") or "", "events": events,
                     "calls": calls, "body_writes": body_writes,
                     "degraded": degraded, "error": None,
-                    "reasoning": "".join(think_parts)}
+                    "reasoning": "".join(think_parts),
+                    "thinking": think_rounds}
         msgs.append(msg)
         for tc in tcs:
+            if should_stop and should_stop():
+                log.info("工具循环收到停止请求 role=%s，跳过剩余工具并收尾", role)
+                return {"text": "", "events": events, "calls": calls,
+                        "body_writes": body_writes, "degraded": True,
+                        "error": None, "reasoning": "".join(think_parts),
+                        "thinking": think_rounds, "stopped": True}
             name = ((tc.get("function") or {}).get("name") or "?")
+            _activity({"kind": "tool", "turn": _turn + 1, "name": name})
             t0 = time.monotonic()
             td = TOOL_REGISTRY.get(name)
             is_cheap = bool(td is not None and td.cheap)
@@ -277,7 +341,7 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
                         and name in BODY_EDIT_TOOLS):
                     body_writes += 1
             ev = {
-                "event": "tool_call", "role": role,
+                "event": "tool_call", "role": role, "turn": _turn + 1,
                 "tool_call_id": str(tc.get("id") or ""),
                 "name": name,
                 "args_brief": json.dumps(
@@ -306,7 +370,7 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
                                  max_tokens=max_tokens)
     return {"text": text or "", "events": events, "calls": calls,
             "body_writes": body_writes, "degraded": degraded, "error": err,
-            "reasoning": "".join(think_parts)}
+            "reasoning": "".join(think_parts), "thinking": think_rounds}
 
 
 def revert_tool_writes(storage, novel_uid: str, chapter_id: int) -> int:
@@ -604,11 +668,11 @@ def _t_get_chapter_summary(ctx: ToolContext, chapter_id: int = 0, **_):
       {"type": "object", "properties": {
           "chapter_id": {"type": "integer"},
           "offset": {"type": "integer", "description": "字符偏移，默认 0"},
-          "length": {"type": "integer", "description": "本片长度，默认 1500，上限 3000"}},
+          "length": {"type": "integer", "description": "本片长度，默认 3000，上限 16000"}},
        "required": ["chapter_id"]},
       roles=("writer", "critic", "archivist"))
 def _t_get_chapter_text(ctx: ToolContext, chapter_id: int = 0,
-                        offset: int = 0, length: int = 1500, **_):
+                        offset: int = 0, length: int = 3000, **_):
     ch = ctx.storage.get_chapter(int(chapter_id or 0))
     if not ch or ch.get("novel_uid") != ctx.novel_uid:
         return {"ok": False, "error": "章节不存在"}
@@ -618,9 +682,9 @@ def _t_get_chapter_text(ctx: ToolContext, chapter_id: int = 0,
     except (TypeError, ValueError):
         off = 0
     try:
-        ln = max(50, min(3000, int(length)))
+        ln = max(50, min(16000, int(length)))
     except (TypeError, ValueError):
-        ln = 1500
+        ln = 3000
     piece = body[off:off + ln]
     if not piece:
         return {"ok": False, "error": "该偏移无内容（章节可能为空）"}
@@ -1032,6 +1096,354 @@ def _t_revise_passage(ctx: ToolContext, chapter_id: int = 0, quote: str = "",
     out = _commit_body(ctx, "revise_passage", ch, body, new_body)
     out["rewritten"] = rewritten[:500]
     return out
+
+
+# ---------- 生成类 heavy 工具：会话智能体的完整写作能力 ----------
+# 与批量链、会话 actions 共用 novels_flow 同一条实现；只对 session 角色可见，
+# 管线角色（writer/critic/…）不可见——避免「写章工具里再开写章循环」的递归。
+# is_write=True 走调用预算与写审计（body 类可整体回滚）；记账类标 cheap。
+
+
+def _run_and_audit(ctx: ToolContext, tool_name: str, kind: str,
+                   args: dict) -> dict:
+    """跑一个生成类动作，并把正文变化登记进写审计（可回滚）。"""
+    from . import novels_flow
+
+    ch = novels_flow._resolve_chapter(
+        ctx.storage, ctx.novel_uid, args.get("chapter_id"),
+        str(args.get("prompt") or ""))
+    before = (ch or {}).get("body") or ""
+    r = novels_flow.run_generation_action(
+        ctx.storage, ctx.novel_uid, kind, args, ctx.cfg or {})
+    if r.get("chapter_id"):
+        after_row = ctx.storage.get_chapter(int(r["chapter_id"])) or {}
+        after = after_row.get("body") or ""
+        if (before or "") != (after or ""):
+            ctx.audit(tool_name, "body", int(r["chapter_id"]),
+                      {"body": before or ""}, {"body": after},
+                      chapter_id=int(r["chapter_id"]))
+    return r
+
+
+@tool("generate_chapter",
+      "一章完整闭环（首选写章方式）：细纲质检→写正文→自动评审→按缺口修稿→"
+      "润色→终审→存档写回。写整章/推倒重来用它；改几句用 edit_text 等手术刀。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer",
+                         "description": "缺省自动定位（空章优先，其次最后一章）"},
+          "prompt": {"type": "string", "description": "具体写作要求"},
+          "revise": {"type": "boolean",
+                     "description": "true=基于现稿定向修正（按 prompt 的评审意见）"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_generate_chapter(ctx: ToolContext, chapter_id: int = 0,
+                        prompt: str = "", revise: bool = False, **_):
+    from . import novels_flow
+
+    ch = novels_flow._resolve_chapter(ctx.storage, ctx.novel_uid,
+                                      chapter_id, prompt)
+    if not ch:
+        return {"ok": False, "error": "还没有章节，先用 create_chapter 建章"}
+    before = ch.get("body") or ""
+    if _as_bool(revise) and not before.strip():
+        return {"ok": False, "error": "本章还是空的，无法定向修正（revise=false 开写）"}
+    out = novels_flow.run_chapter_flow(
+        ctx.storage, ctx.novel_uid, ch["id"], ctx.cfg or {}, None,
+        prompt=str(prompt or "")[:2000], revise=_as_bool(revise))
+    after = (ctx.storage.get_chapter(ch["id"]) or {}).get("body") or ""
+    if (before or "") != (after or ""):
+        ctx.audit("generate_chapter", "body", ch["id"],
+                  {"body": before}, {"body": after}, chapter_id=ch["id"])
+    return {"ok": not out.get("error"), "chapter_id": ch["id"],
+            "body_chars": len(after), "issues": len(out.get("issues") or []),
+            "stopped": out.get("stopped"),
+            "error": out.get("error"),
+            "data": {"issues": (out.get("issues") or [])[:8]}}
+
+
+@tool("write_chapter",
+      "写/重写某一章正文，落定后自动终审（出细纲匹配度与问题清单）；"
+      "不带修稿/润色循环，比 generate_chapter 快。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "prompt": {"type": "string", "description": "具体写作要求"}},
+       "required": ["prompt"]},
+      roles=("session",), is_write=True)
+def _t_write_chapter(ctx: ToolContext, chapter_id: int = 0, prompt: str = "", **_):
+    return _run_and_audit(ctx, "write_chapter", "write_chapter",
+                          {"chapter_id": chapter_id, "prompt": prompt})
+
+
+@tool("revise_chapter",
+      "基于现稿整章定向修改（按 prompt 给的修改要求，保留达标段落）。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "prompt": {"type": "string", "description": "修改要求"}},
+       "required": ["prompt"]},
+      roles=("session",), is_write=True)
+def _t_revise_chapter(ctx: ToolContext, chapter_id: int = 0, prompt: str = "", **_):
+    return _run_and_audit(ctx, "revise_chapter", "revise_chapter",
+                          {"chapter_id": chapter_id, "prompt": prompt})
+
+
+@tool("continue_chapter",
+      "在某章现稿后续写一段（衔接语气与节奏，不重复原文）。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "prompt": {"type": "string", "description": "续写方向（可空）"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_continue_chapter(ctx: ToolContext, chapter_id: int = 0,
+                        prompt: str = "", **_):
+    return _run_and_audit(ctx, "continue_chapter", "continue_chapter",
+                          {"chapter_id": chapter_id, "prompt": prompt})
+
+
+@tool("plan_chapter",
+      "起草/补某章的章节细纲卡（章纲/冲突/人物/逐拍施工表/伏笔排期）。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "prompt": {"type": "string", "description": "特别要求（可空）"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_plan_chapter(ctx: ToolContext, chapter_id: int = 0, prompt: str = "", **_):
+    return _run_and_audit(ctx, "plan_chapter", "plan_chapter",
+                          {"chapter_id": chapter_id, "prompt": prompt})
+
+
+@tool("gen_synopsis", "起草本书总纲（覆盖主题/世界观/人物弧线/结构分段/结局）。",
+      {"type": "object", "properties": {
+          "prompt": {"type": "string", "description": "作者想法/方向（可空）"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_gen_synopsis(ctx: ToolContext, prompt: str = "", **_):
+    return _run_and_audit(ctx, "gen_synopsis", "gen_synopsis", {"prompt": prompt})
+
+
+@tool("gen_volumes", "生成分卷大纲（volumes），按篇幅档位硬截断。",
+      {"type": "object", "properties": {
+          "prompt": {"type": "string", "description": "特别要求（可空）"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_gen_volumes(ctx: ToolContext, prompt: str = "", **_):
+    return _run_and_audit(ctx, "gen_volumes", "gen_volumes", {"prompt": prompt})
+
+
+@tool("gen_bible",
+      "生成整套人物/世界观设定（同名卡跳过不重复；可顺带规划伏笔）。",
+      {"type": "object", "properties": {
+          "prompt": {"type": "string", "description": "特别要求（可空）"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_gen_bible(ctx: ToolContext, prompt: str = "", **_):
+    return _run_and_audit(ctx, "gen_bible", "gen_bible", {"prompt": prompt})
+
+
+@tool("plan_foreshadows", "规划全书长线伏笔账本（埋设/回收画面、强度分级）。",
+      {"type": "object", "properties": {
+          "prompt": {"type": "string", "description": "特别要求（可空）"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_plan_foreshadows(ctx: ToolContext, prompt: str = "", **_):
+    return _run_and_audit(ctx, "plan_foreshadows", "foreshadow_plan",
+                          {"prompt": prompt})
+
+
+@tool("review_chapter",
+      "审查某章并**落库**（问题清单 + 细纲匹配度都由它写，别的工具写不了）。"
+      "审查类请求必须以本工具收尾：先用查证工具把材料看完、自己分析，"
+      "再把发现的硬伤通过 findings 传进来——只在回复里分析不落库 = 只说不做。"
+      "findings 为空时它自己跑一遍评审。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "findings": {"type": "array",
+                       "description": "人工发现的问题：[{type: unknown_character|"
+                                      "timeline|rule|foreshadow|missed_plant|"
+                                      "missed_pay|card_mismatch|text|other, "
+                                      "detail, quote}]", "items": {"type": "object"}}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_review_chapter(ctx: ToolContext, chapter_id: int = 0, findings=None, **_):
+    return _run_and_audit(ctx, "review_chapter", "review_chapter",
+                          {"chapter_id": chapter_id, "findings": findings})
+
+
+@tool("archive_chapter",
+      "把本章存档写回设定集（摘要/关键事实/时间线/人物状态/伏笔状态机）。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_archive_chapter(ctx: ToolContext, chapter_id: int = 0, **_):
+    return _run_and_audit(ctx, "archive_chapter", "archive_chapter",
+                          {"chapter_id": chapter_id})
+
+
+@tool("polish_chapter",
+      "整章润色（去 AI 味）：只改句式与措辞，不改情节事实/人物/时间/对话语义。"
+      "落定后自动终审（匹配度跟着终稿走）。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_polish_chapter(ctx: ToolContext, chapter_id: int = 0, **_):
+    return _run_and_audit(ctx, "polish_chapter", "polish_chapter",
+                          {"chapter_id": chapter_id})
+
+
+@tool("fix_issue",
+      "对某个评审问题做最小修复（登记名册外人物/登记漏账伏笔/手术刀重写段落）。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "issue": {"type": "string", "description": "问题描述（含证据原句更佳）"}},
+       "required": ["issue"]},
+      roles=("session",), is_write=True, cheap=True)
+def _t_fix_issue(ctx: ToolContext, chapter_id: int = 0, issue: str = "", **_):
+    return _run_and_audit(ctx, "fix_issue", "fix_issue",
+                          {"chapter_id": chapter_id,
+                           "prompt": str(issue or "")[:2000]})
+
+
+@tool("apply_action",
+      "结构类动作的统一执行口（工具面兜底，一个动作一次调用）："
+      "create_chapter / delete_chapter（带 confirm）/ set_chapter / move_chapter / "
+      "set_novel / set_volume / set_summary / set_facts / set_synopsis / "
+      "set_volumes / upsert_bible / delete_bible / replace_foreshadows / search，"
+      "以及 write_chapter 等生成类动作。kind 是动作名，其余字段随动作取用。"
+      "card=细纲卡 JSON 时字段名必须用规范英文键（别自造，中文键会被忽略）："
+      "{title, outline, characters:[], scene, conflict, suspense, turn, "
+      "target_words, time_place, "
+      "foreshadow_ops:{plant|reinforce|pay:[{name, beat}]}, beats:[{desc, words}]}。",
+      {"type": "object", "properties": {
+          "kind": {"type": "string", "description": "动作名（如 create_chapter）"},
+          "chapter_id": {"type": "integer"},
+          "volume_idx": {"type": "integer", "description": "所属卷（建章/调卷用）"},
+          "title": {"type": "string"}, "outline": {"type": "string"},
+          "name": {"type": "string"}, "category": {"type": "string"},
+          "content": {"type": "string"}, "query": {"type": "string"},
+          "direction": {"type": "string"}, "confirm": {"type": "boolean"},
+          "summary": {"type": "string"}, "facts": {"type": "array"},
+          "synopsis": {"type": "string"}, "volumes": {"type": "array"},
+          "items": {"type": "array"}, "extras": {"type": "object"},
+          "card": {"type": "object", "description": "细纲卡 JSON（create_chapter 可带）"},
+          "prompt": {"type": "string"}},
+       "required": ["kind"]},
+      roles=("session",), is_write=True)
+def _t_apply_action(ctx: ToolContext, kind: str = "", **args):
+    from . import novels_session
+
+    logs: list = []
+    novels_session._do_action(ctx.storage, ctx.novel_uid,
+                              {"kind": str(kind or ""), **args},
+                              ctx.cfg or {}, None, logs)
+    summary = "；".join(logs) or "已执行"
+    bad = any(w in summary for w in ("失败", "不合法", "没找到", "不存在",
+                                     "无效", "需确认", "为空", "无法", "未知"))
+    return {"ok": not bad, "summary": summary}
+
+
+# ---------- 记忆与计划：跨会话的智能体自我管理 ----------
+
+@tool("write_note",
+      "写工作备忘（跨会话记忆）：当前进度、用户偏好、遗留问题、下一步打算。"
+      "append=true 追加到备忘尾部，默认整体覆盖。",
+      {"type": "object", "properties": {
+          "note": {"type": "string"},
+          "append": {"type": "boolean"}},
+       "required": ["note"]},
+      roles=("session",), is_write=True, cheap=True)
+def _t_write_note(ctx: ToolContext, note: str = "", append: bool = False, **_):
+    note = str(note or "").strip()[:5000]
+    if not note:
+        return {"ok": False, "error": "备忘内容不能为空"}
+    novel = ctx.storage.get_novel(ctx.novel_uid) or {}
+    old = str(novel.get("agent_note") or "")
+    new = (old.rstrip() + "\n" + note) if (_as_bool(append) and old) else note
+    ctx.storage.update_novel(ctx.novel_uid, agent_note=new)
+    return {"ok": True, "note": new[:1500]}
+
+
+@tool("get_note", "读工作备忘（跨会话记忆）。", {"type": "object", "properties": {},
+      "required": []}, roles=("session",))
+def _t_get_note(ctx: ToolContext, **_):
+    novel = ctx.storage.get_novel(ctx.novel_uid) or {}
+    return {"ok": True, "note": str(novel.get("agent_note") or "")[:8000] or "（还没有备忘）"}
+
+
+@tool("plan_add",
+      "往本书生成计划加一条任务。接到「写完第X卷」这类大目标时：先用它拆计划，"
+      "再逐项执行、逐项 plan_update 销项。",
+      {"type": "object", "properties": {
+          "title": {"type": "string", "description": "任务标题（一句话）"},
+          "detail": {"type": "string", "description": "验收标准/补充说明（可空）"}},
+       "required": ["title"]},
+      roles=("session",), is_write=True, cheap=True)
+def _t_plan_add(ctx: ToolContext, title: str = "", detail: str = "", **_):
+    title = str(title or "").strip()[:200]
+    if not title:
+        return {"ok": False, "error": "任务标题不能为空"}
+    novel = ctx.storage.get_novel(ctx.novel_uid) or {}
+    plan = list(novel.get("agent_plan") or [])
+    tid = f"{len(plan) + 1}-{int(time.time()) % 100000}"
+    plan.append({"id": tid, "title": title,
+                 "detail": str(detail or "")[:500], "status": "pending"})
+    ctx.storage.update_novel(ctx.novel_uid, agent_plan=plan)
+    return {"ok": True, "id": tid, "plan": plan}
+
+
+@tool("plan_update",
+      "更新计划任务状态：pending（在做/待做）/ done（完成）/ dropped（放弃）。",
+      {"type": "object", "properties": {
+          "id": {"type": "string", "description": "plan_add 返回的任务 id"},
+          "status": {"type": "string", "enum": ["pending", "done", "dropped"]}},
+       "required": ["id", "status"]},
+      roles=("session",), is_write=True, cheap=True)
+def _t_plan_update(ctx: ToolContext, id: str = "", status: str = "", **_):
+    st = str(status or "").strip()
+    if st not in ("pending", "done", "dropped"):
+        return {"ok": False, "error": "status 必须是 pending/done/dropped"}
+    novel = ctx.storage.get_novel(ctx.novel_uid) or {}
+    plan = list(novel.get("agent_plan") or [])
+    hit = next((p for p in plan if str(p.get("id")) == str(id)), None)
+    if not hit:
+        return {"ok": False, "error": f"找不到任务 {id}"}
+    hit["status"] = st
+    ctx.storage.update_novel(ctx.novel_uid, agent_plan=plan)
+    return {"ok": True, "plan": plan}
+
+
+@tool("plan_list", "读本书生成计划（含状态）。",
+      {"type": "object", "properties": {}, "required": []}, roles=("session",))
+def _t_plan_list(ctx: ToolContext, **_):
+    novel = ctx.storage.get_novel(ctx.novel_uid) or {}
+    return {"ok": True, "plan": novel.get("agent_plan") or []}
+
+
+@tool("get_book_state",
+      "查本书全局进度与风险：未写章节、遗留审查问题、悬空伏笔、备忘与计划。"
+      "接大目标/开工前先查它，别凭印象猜进度。",
+      {"type": "object", "properties": {}, "required": []}, roles=("session",))
+def _t_get_book_state(ctx: ToolContext, **_):
+    from . import novels as nm
+
+    rows = ctx.storage.list_chapters(ctx.novel_uid)
+    novel = ctx.storage.get_novel(ctx.novel_uid) or {}
+    open_fbs = nm.open_foreshadows(ctx.storage, ctx.novel_uid)
+    must = [f for f in open_fbs if nm.fb_must_pay(f.get("strength"))]
+    return {
+        "ok": True,
+        "title": novel.get("title") or "",
+        "chapters": len(rows),
+        "unwritten": [{"chapter_id": r["id"], "title": r.get("title") or ""}
+                      for r in rows if not (r.get("word_count") or 0)][:30],
+        "chapters_with_issues": [
+            {"chapter_id": r["id"], "count": len(r.get("issues") or [])}
+            for r in rows if r.get("issues")][:30],
+        "open_foreshadows": [f["name"] for f in open_fbs][:30],
+        "must_pay_foreshadows": [f["name"] for f in must][:30],
+        "plan": novel.get("agent_plan") or [],
+        "note": str(novel.get("agent_note") or "")[:2000] or "（还没有备忘）",
+    }
 
 
 def _clean_llm_piece(text: str) -> str:

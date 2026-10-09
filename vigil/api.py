@@ -311,6 +311,7 @@ class Api(
             ("POST", re.compile(r"^/api/audio/probe$"), self.audio_probe),
             ("GET", re.compile(r"^/api/ai/status$"), self.ai_status),
             ("POST", re.compile(r"^/api/ai/chat$"), self.ai_chat),
+            ("POST", re.compile(r"^/api/ai/chat/stop$"), self.ai_chat_stop),
             ("GET", re.compile(r"^/api/ai/chat/result$"), self.ai_chat_result),
             ("GET", re.compile(r"^/api/novels$"), self.novel_list),
             ("POST", re.compile(r"^/api/novels$"), self.novel_create),

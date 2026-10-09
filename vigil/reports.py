@@ -726,14 +726,38 @@ def _retryable(err: Exception) -> bool:
     return "timed out" in msg or "timeout" in msg or "temporarily" in msg
 
 
-def _error_text(err: Exception) -> str:
-    """调用失败 → 人话：HTTP 状态码没有诊断价值，要把 provider 的错误体带出来。"""
-    if not isinstance(err, urllib.error.HTTPError):
-        return str(err) or type(err).__name__
+def _http_body(err: Exception) -> str:
+    """读 HTTPError 的错误体（只读一次并缓存：诊断与钳位都要用）。"""
+    cached = getattr(err, "_dsh_body", None)
+    if cached is not None:
+        return cached
     try:
         body = err.read().decode("utf-8", "replace").strip()
     except Exception:   # noqa: BLE001 - 体已读走就只报状态码
         body = ""
+    try:
+        err._dsh_body = body
+    except Exception:   # noqa: BLE001
+        pass
+    return body
+
+
+def _max_tokens_cap(err: Exception):
+    """provider 报「max_tokens 超限」时抠出它允许的输出上限；否则 None。
+
+    动作额度有硬下限（如 16000），小输出上限的模型会一直被拒——与其让用户
+    「调小再试」（调小也会被下限抬回去），不如直接按 provider 的上限钳位重试。"""
+    if not isinstance(err, urllib.error.HTTPError) or err.code != 400:
+        return None
+    m = re.search(r"max_tokens is too large.*?at most (\d+)", _http_body(err))
+    return int(m.group(1)) if m else None
+
+
+def _error_text(err: Exception) -> str:
+    """调用失败 → 人话：HTTP 状态码没有诊断价值，要把 provider 的错误体带出来。"""
+    if not isinstance(err, urllib.error.HTTPError):
+        return str(err) or type(err).__name__
+    body = _http_body(err)
     m = re.search(r"max_tokens is too large.*?at most (\d+)", body)
     if m:
         return (f"Max Tokens 超出该模型的输出上限（最多 {m.group(1)}）："
@@ -853,9 +877,16 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
             last_err = e
             log.warning("llm_call 异常（第 %d 次）%s：%s",
                         attempt + 1, type(e).__name__, e)
-            if attempt == 0 and _retryable(e):
-                time.sleep(0.8)
-                continue
+            if attempt == 0:
+                cap = _max_tokens_cap(e)
+                if cap and cap < int(body.get("max_tokens") or 0):
+                    log.warning("llm_call max_tokens=%s 超出模型上限，"
+                                "钳位到 %d 重试", body.get("max_tokens"), cap)
+                    body["max_tokens"] = cap
+                    continue
+                if _retryable(e):
+                    time.sleep(0.8)
+                    continue
             break
     log.warning("llm_call 失败 耗时%.1fs：%s",
                 time.monotonic() - t0, _error_text(last_err) if last_err else "-")
@@ -863,12 +894,14 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
 
 
 def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
-                  temperature=None, max_tokens=None, on_content=None) -> tuple:
+                  temperature=None, max_tokens=None, on_content=None,
+                  on_reasoning=None) -> tuple:
     """带 tools 的单轮调用：内部走 SSE 流式。
 
     非流式要等整段产出生成完才回包——bible/细纲这类上万 token 的大 JSON
     必然撞 socket 读超时（实测 bible_from_synopsis 93s 超时）；流式边生成
     边收，超时只约束相邻块间隔。
+    on_reasoning(累计思考) 逐块回调（思考实时可见，别让界面像卡死）。
     返回 (message | None, 错误 | None)；message 为 OpenAI 兼容
     {"role":"assistant","content":str|None,"tool_calls":[...]}。
     tools 为空时退化为普通 llm_call（只回 content），调用方零分支。"""
@@ -923,6 +956,11 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                     delta = choice.get("delta") or {}
                     if delta.get("reasoning_content"):
                         reason_parts.append(delta["reasoning_content"])
+                        if on_reasoning:
+                            try:
+                                on_reasoning("".join(reason_parts))
+                            except Exception:   # noqa: BLE001
+                                pass
                     content = delta.get("content") or delta.get("text")
                     if content:
                         content_parts.append(content)
@@ -975,15 +1013,23 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                 return llm_tool_turn(
                     messages, {**(cfg or {}), "thinking": False},
                     tools=tools, temperature=temperature,
-                    max_tokens=max_tokens, on_content=on_content)
+                    max_tokens=max_tokens, on_content=on_content,
+                    on_reasoning=on_reasoning)
             return None, "LLM 返回为空"
         except Exception as e:
             last_err = e
             log.warning("llm_tool_turn 异常（第 %d 次）%s：%s",
                         attempt + 1, type(e).__name__, e)
-            if attempt == 0 and _retryable(e):
-                time.sleep(0.8)
-                continue
+            if attempt == 0:
+                cap = _max_tokens_cap(e)
+                if cap and cap < int(body.get("max_tokens") or 0):
+                    log.warning("llm_tool_turn max_tokens=%s 超出模型上限，"
+                                "钳位到 %d 重试", body.get("max_tokens"), cap)
+                    body["max_tokens"] = cap
+                    continue
+                if _retryable(e):
+                    time.sleep(0.8)
+                    continue
             break
     log.warning("llm_tool_turn 失败 耗时%.1fs：%s",
                 time.monotonic() - t0,
@@ -1036,7 +1082,7 @@ _STRUCT_FIX_NOTE = (
 
 
 def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
-                    max_tokens=None, on_delta=None) -> tuple:
+                    max_tokens=None, on_delta=None, _clamped=False) -> tuple:
     """流式版 llm_call（SSE）。on_delta(累计正文, 累计思考) 逐块回调；
     思考内容取 reasoning_content 字段（DeepSeek-R1 等推理模型）。
     返回 (正文, 思考, 错误|None)。"""
@@ -1088,6 +1134,13 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
                 if on_delta:
                     on_delta("".join(text_parts), "".join(reason_parts))
     except Exception as e:   # noqa: BLE001 - 中断也返回已收到的部分
+        cap = _max_tokens_cap(e)
+        if cap and not text_parts and not _clamped:
+            log.warning("llm_call_stream max_tokens=%s 超出模型上限，"
+                        "钳位到 %d 重试", body.get("max_tokens"), cap)
+            return llm_call_stream(messages, cfg, temperature=temperature,
+                                   max_tokens=cap, on_delta=on_delta,
+                                   _clamped=True)
         log.warning("llm_call_stream 中断 耗时%.1fs 已收正文%d字：%s",
                     time.monotonic() - t0, len("".join(text_parts)), e)
         return "".join(text_parts), "".join(reason_parts), \

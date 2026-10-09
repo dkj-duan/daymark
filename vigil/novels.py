@@ -31,14 +31,24 @@ def _clip(text: str, limit: int = 0) -> str:
     return (text or "").strip()
 
 
+def _fo_ops(card: dict) -> dict:
+    """细纲卡里的伏笔操作（形状防御：历史脏数据可能不是字典）。"""
+    ops = (card or {}).get("foreshadow_ops")
+    return dict(ops) if isinstance(ops, dict) else {}
+
+
 def _fb_names(items) -> list:
-    """plant/pay 项兼容「字符串名」与「{name, beat}」，按名去重。"""
+    """plant/pay 项兼容「字符串名」与「{name, beat}」，按名去重。
+
+    名字剥掉「FB01 」这类编号前缀：模型给标签加编号时也能对上账本
+    （账本正名在 name 上，编号在 extras.fb）。"""
     out, seen = [], set()
     for it in items or []:
         if isinstance(it, dict):
             n = str(it.get("name") or "").strip()
         else:
             n = str(it or "").strip()
+        n = re.sub(r"^FB\d+\s*", "", n).strip()
         if n and n not in seen:
             seen.add(n)
             out.append(n)
@@ -65,8 +75,14 @@ def _parse_ch_no(s: str):
 
 
 def _is_this_chapter_beat(beat: str, ch_no) -> bool:
-    """beat 里写了「第 N 章」（阿拉伯或中文数字）且 N≠本章 → 给后面章节的任务。"""
+    """beat 里写了「第 N 章」（阿拉伯或中文数字）且 N≠本章 → 给后面章节的任务。
+
+    「本章回收：」开头的条目是排期器显式落到本章的：beat 里的第N章是
+    回收场景描述（来自账本 pay_beat 的剧透文案），不是跨章指派——
+    不豁免的话自动排的回收永远进不了本章清单（真实数据踩过）。"""
     if not beat or ch_no is None:
+        return True
+    if beat.strip().startswith("本章回收"):
         return True
     for m in re.finditer(r"第\s*([0-9一二三四五六七八九十]+)\s*章", beat):
         n = _parse_ch_no(m.group(1))
@@ -95,7 +111,12 @@ def format_card_checklist(ch: dict, card: dict, fb_beats: dict = None,
     if card.get("turn"):
         lines.append(f"转折量级：{card['turn']}")
     tw = card.get("target_words")
-    lines.append(f"字数目标：{int(tw) if tw else 3000} 字（允许 ±10%）")
+    try:
+        tw_i = int(tw or 0)
+    except (TypeError, ValueError):
+        m = re.search(r"\d+", str(tw or ""))   # 模型爱写「2000-2600」区间
+        tw_i = int(m.group()) if m else 0
+    lines.append(f"字数目标：{tw_i if tw_i else 3000} 字（允许 ±10%）")
 
     beats = card.get("beats")
     if isinstance(beats, list) and beats:
@@ -136,9 +157,10 @@ def format_card_checklist(ch: dict, card: dict, fb_beats: dict = None,
             out.append((name, b))
         return out
 
-    plants = _pick(card.get("foreshadow_ops", {}).get("plant"), "plant")
-    pays = _pick(card.get("foreshadow_ops", {}).get("pay"), "pay")
-    reinforces = _pick(card.get("foreshadow_ops", {}).get("reinforce"), "plant")
+    ops = _fo_ops(card)
+    plants = _pick(ops.get("plant"), "plant")
+    pays = _pick(ops.get("pay"), "pay")
+    reinforces = _pick(ops.get("reinforce"), "plant")
     if plants:
         lines.append("")
         lines.append("【必须埋设】下列每条都要在正文有可辨认的物件/动作/台词，")
@@ -250,6 +272,12 @@ def clamp_volumes(novel: dict, volumes: list) -> tuple[list, str | None]:
     except (TypeError, ValueError):
         vmax = 1
     vols = [dict(v) for v in (volumes or []) if isinstance(v, dict)]
+    # 模型给的卷偶尔漏 idx：按位置补齐（不重排已有编号，保稀疏分卷语义）
+    for i, v in enumerate(vols, 1):
+        try:
+            v["idx"] = int(v.get("idx") or i)
+        except (TypeError, ValueError):
+            v["idx"] = i
     if len(vols) <= vmax:
         return vols, None
     kept = vols[:vmax]
@@ -341,9 +369,14 @@ ACTION_ROLES = {
 }
 
 
-def chapter_global_no(storage, novel_uid: str, chapter_id: int) -> int:
-    """章节的全局序号（跨卷 1 起），用于伏笔账本的埋于/收于章号。"""
-    rows = storage.list_chapters(novel_uid)
+def chapter_global_no(storage, novel_uid: str, chapter_id: int, rows=None) -> int:
+    """章节的全局序号（跨卷 1 起），用于伏笔账本的埋于/收于章号。
+
+    rows 可传入调用方手上的章节列表，避免循环里反复全表查询（N+1）。"""
+    if rows is None:
+        rows = storage.list_chapter_ids(novel_uid)
+        return next((i for i, rid in enumerate(rows, 1)
+                     if rid == chapter_id), 0)
     for i, r in enumerate(rows, 1):
         if r["id"] == chapter_id:
             return i
@@ -478,10 +511,14 @@ def schedule_foreshadow_pays(storage, novel_uid: str, prefer_chapter_id=None) ->
     if not pending:
         return []
     scheduled = set()
-    for _, r in pending:
-        ops = (r.get("card") or {}).get("foreshadow_ops") or {}
-        for n in _fb_names(ops.get("pay") or []):
-            scheduled.add(n)
+    for no, r in pending:
+        ops = _fo_ops(r.get("card"))
+        for it in ops.get("pay") or []:
+            name = (_fb_names([it]) or [""])[0]
+            # beat 指向别的章 = 排错了地方（生成清单会把它滤掉、正文不会写），
+            # 不算已排期——重新落到真正该收的那一章
+            if name and _is_this_chapter_beat(_fb_beat(it), no):
+                scheduled.add(name)
     todo = [f for f in open_fbs if f["name"] not in scheduled
             and fb_must_pay(f.get("strength"))]
     if not todo:
@@ -490,6 +527,7 @@ def schedule_foreshadow_pays(storage, novel_uid: str, prefer_chapter_id=None) ->
     prefer_id = int(prefer_chapter_id or 0)
     prefer_row = next((r for _, r in pending if r["id"] == prefer_id), None)
     prefer_no = next((no for no, r in pending if r["id"] == prefer_id), None)
+    no_of = {r["id"]: no for no, r in pending}
 
     updated = {}
     for f in todo:
@@ -504,14 +542,17 @@ def schedule_foreshadow_pays(storage, novel_uid: str, prefer_chapter_id=None) ->
             row = next((r for no, r in pending if no >= target_no), None) \
                 or pending[-1][1]
         card = dict(row.get("card") or {})
-        ops = dict(card.get("foreshadow_ops") or {})
+        ops = _fo_ops(card)
         pay = list(ops.get("pay") or [])
-        names = _fb_names(pay)
-        if f["name"] in names:
+        # 本章已有「指向本章」的回收任务才跳过；排错章的同名条目
+        # （beat 指向别的章）不算数，允许重新落位
+        if any((_fb_names([it]) or [""])[0] == f["name"]
+               and _is_this_chapter_beat(_fb_beat(it), no_of.get(row["id"]))
+               for it in pay):
             continue
-        pay.append({"name": f["name"],
-                    "beat": "本章回收：" + (f.get("pay_beat") or f.get("content") or "")[:200]
-                    or "本章回收：用完整揭示场景收线"})
+        beat = (f.get("pay_beat") or f.get("content") or "").strip()[:200] \
+            or "用完整揭示场景收线"
+        pay.append({"name": f["name"], "beat": f"本章回收：{beat}"})
         ops["pay"] = pay
         card["foreshadow_ops"] = ops
         storage.update_chapter(row["id"], card=card)
@@ -599,7 +640,7 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
         recent = prevs[-_PREV_SUMMARY_CHAPTERS:]
         if recent:
             def _prev_line(r):
-                line = (f"- 第{chapter_global_no(storage, novel_uid, r['id'])}章"
+                line = (f"- 第{chapter_global_no(storage, novel_uid, r['id'], rows)}章"
                         f"《{r['title'] or '未命名'}》：{r['summary']}")
                 fs = r.get("facts") or []
                 if fs:
@@ -735,7 +776,9 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
     if action == "volume_summary" and prompt:   # prompt = 卷号
         rows = [r for r in storage.list_chapters(novel_uid)
                 if r["volume_idx"] == int(prompt) and r.get("summary")]
-        chain = "\n".join(f"- 第{chapter_global_no(storage, novel_uid, r['id'])}章"
+        idx_of = {rid: i for i, rid in
+                  enumerate(storage.list_chapter_ids(novel_uid), 1)}
+        chain = "\n".join(f"- 第{idx_of.get(r['id'], 0)}章"
                           f"《{r['title'] or ''}》：{_clip(r['summary'], 200)}"
                           for r in rows)
         parts.append((f"第{prompt}卷各章摘要", chain, 6000))
@@ -800,7 +843,7 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
         prevs = [r for r in rows if r.get("summary")][-_PREV_SUMMARY_CHAPTERS:]
         if prevs:
             chain = "\n".join(
-                f"- 第{chapter_global_no(storage, novel_uid, r['id'])}章"
+                f"- 第{chapter_global_no(storage, novel_uid, r['id'], rows)}章"
                 f"《{r['title'] or ''}》：{_clip(r['summary'], _BUDGET['prev_summary'])}"
                 for r in prevs)
             parts.append(("前情摘要（新章节必须衔接）", chain,
@@ -1296,7 +1339,7 @@ def action_max_tokens(action: str, scene_tokens=None, global_tokens=None,
 
 def card_match_score(card: dict, issues: list, ch_no: int = None) -> int:
     """细纲匹配度 0-100：按本章真需求（去重 + 排除跨章条目）扣分。"""
-    ops = (card or {}).get("foreshadow_ops") or {}
+    ops = _fo_ops(card)
     # 与清单同口径：去重，且 beat 写明其他章节的不算本章任务
     def _count(items, kind):
         n = 0
@@ -1373,6 +1416,90 @@ def _find_character(storage, novel_uid: str, name: str):
         if c["name"] == name or name in (c.get("extras") or {}).get("aliases", []):
             return c
     return None
+
+
+def ingest_bible_json(storage, novel_uid: str, data: dict) -> dict:
+    """LLM 设定 JSON → 落设定集（人物/世界观/伏笔）。返回分类计数。
+
+    「整包生成」通道（会话 gen_bible / 生成全书 / 修复登记共用一份实现）：
+    同名卡跳过（防重跑膨胀名册），伏笔统一分配 FB 编号。
+    与 apply_archive 不同——那是逐章存档的增量认领通道（带 journal 可回滚）。
+    """
+    counts = {"character": 0, "world": 0, "foreshadow": 0}
+    existing = {(c.get("category"), c.get("name"))
+                for c in storage.list_bible(novel_uid)}
+    for c in data.get("characters") or []:
+        name = str(c.get("name") or "").strip()[:100]
+        if not name or ("character", name) in existing:
+            continue
+        storage.add_bible(
+            novel_uid, "character", name,
+            str(c.get("desc") or c.get("content") or "")[:4000],
+            {"role": str(c.get("role") or "配角"),
+             "aliases": [str(a)[:50] for a in (c.get("aliases") or [])][:6],
+             "goals": c.get("goals") if isinstance(c.get("goals"), dict) else {},
+             "secrets": str(c.get("secrets") or "")[:1000],
+             "weaknesses": str(c.get("weaknesses") or "")[:1000],
+             "speech": str(c.get("speech") or "")[:500]})
+        existing.add(("character", name))
+        counts["character"] += 1
+    for w in data.get("worlds") or []:
+        name = str(w.get("name") or "").strip()[:100]
+        if not name or ("world", name) in existing:
+            continue
+        extras = ({"rules": str(w.get("rules") or "")[:1000]}
+                  if w.get("rules") else {})
+        storage.add_bible(novel_uid, "world", name,
+                          str(w.get("content") or "")[:4000], extras)
+        existing.add(("world", name))
+        counts["world"] += 1
+    for f in data.get("foreshadows") or []:
+        name = str(f.get("name") or "").strip()[:100]
+        if not name or ("foreshadow", name) in existing:
+            continue
+        try:
+            strength = max(1, min(10, int(f.get("strength") or 5)))
+        except (TypeError, ValueError):
+            strength = 5
+        storage.add_bible(
+            novel_uid, "foreshadow", name,
+            str(f.get("content") or "")[:2000],
+            {"status": "planned",
+             "fb": next_fb_no(storage, novel_uid),
+             "strength": strength,
+             "suggest_pos": str(f.get("suggest_pos") or "")[:200],
+             "plant_beat": str(f.get("plant_beat") or "")[:500],
+             "pay_beat": str(f.get("pay_beat") or "")[:500]})
+        existing.add(("foreshadow", name))
+        counts["foreshadow"] += 1
+    return counts
+
+
+def name_mismatch_note(storage, novel_uid: str, items: list) -> str:
+    """文本里若出现名册外专名，点出来（防止「江迟/尘埃」两套设定打架）。"""
+    canon = set()
+    for c in storage.list_bible(novel_uid, "character"):
+        if c.get("name"):
+            canon.add(c["name"])
+        canon.update(str(a) for a in (c.get("extras") or {}).get("aliases") or [])
+    for w in storage.list_bible(novel_uid, "world"):
+        if w.get("name"):
+            canon.add(w["name"])
+    novel = storage.get_novel(novel_uid) or {}
+    if novel.get("title"):
+        canon.add(novel["title"])
+    canon = {n for n in canon if n}
+    if not canon:
+        return ""
+    blob = "\n".join(str(f.get("name") or "") + str(f.get("content") or "")
+                     + str(f.get("plant_beat") or "") + str(f.get("pay_beat") or "")
+                     for f in items or [])
+    suspects = set()
+    for tag in set(re.findall(r"《([^》]{2,8})》", blob)):
+        if tag not in canon and not any(tag in n or n in tag for n in canon):
+            suspects.add(f"《{tag}》")
+    return (f"注意：文本中出现疑似名册外专名 {sorted(suspects)[:6]}"
+            if suspects else "")
 
 
 def apply_archive(storage, novel_uid: str, chapter_id: int, data: dict) -> dict:
@@ -1479,7 +1606,7 @@ def apply_archive(storage, novel_uid: str, chapter_id: int, data: dict) -> dict:
         # 埋设补记进本章细纲的 plant 列表（细纲与实际保持一致）
         ch_row = storage.get_chapter(chapter_id)
         card = dict(ch_row.get("card") or {})
-        ops = dict(card.get("foreshadow_ops") or {})
+        ops = _fo_ops(card)
         plant = list(ops.get("plant") or [])
         plant_names = set(_fb_names(plant))
         for n in applied["planted"]:
@@ -1614,7 +1741,7 @@ def revert_archive(storage, novel_uid: str, chapter_id: int) -> dict:
             out["world"].append(it.get("name") or "")
         if log.get("card_plant_added"):
             card = dict(storage.get_chapter(chapter_id).get("card") or {})
-            ops = dict(card.get("foreshadow_ops") or {})
+            ops = _fo_ops(card)
             added = set(log.get("card_plant_added") or [])
             # plant 项可能是字符串或 {name, beat}，按名比较（dict 不可哈希）
             ops["plant"] = [n for n in (ops.get("plant") or [])

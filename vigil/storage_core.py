@@ -90,12 +90,19 @@ class Storage(
                 "ALTER TABLE report_projects ADD COLUMN author_filter TEXT NOT NULL DEFAULT ''")
         except sqlite3.OperationalError:
             pass
-        for col in ("style", "length_type"):
+        for col in ("style", "length_type", "agent_note"):
             try:
                 self._db.execute(
                     f"ALTER TABLE novels ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             except sqlite3.OperationalError:
                 pass  # 列已存在
+        # 智能体任务计划（JSON 数组）：老库补列
+        try:
+            self._db.execute(
+                "ALTER TABLE novels ADD COLUMN agent_plan "
+                "TEXT NOT NULL DEFAULT '[]'")
+        except sqlite3.OperationalError:
+            pass  # 列已存在
         # 章节的一致性审查结果（持久化；正文一变就地失效）
         try:
             self._db.execute(

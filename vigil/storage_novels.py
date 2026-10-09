@@ -11,6 +11,127 @@ from .storage_util import fts_match, now_ms
 
 NOVEL_BIBLE_CATEGORIES = ("character", "world", "plotline", "foreshadow", "timeline")
 
+# 细纲卡字段别名：模型用 apply_action/create_chapter 直写卡片时偶尔自造中文字段名。
+# 不归一的话 card_gaps/生成清单/评审全读不到——模型认真排的伏笔操作等于丢了
+# （真实数据踩过：2-9 章的卡全是「核心冲突/伏笔操作/逐拍施工表」，系统只认
+# conflict/foreshadow_ops/beats）。
+_CARD_ALIASES = {
+    "章名": "title", "章标题": "title", "标题": "title",
+    "章纲": "outline", "一句话章纲": "outline",
+    "核心冲突": "conflict", "冲突": "conflict", "冲突转折": "conflict",
+    "本章的冲突": "conflict", "目标/冲突/转折": "conflict",
+    "出场人物": "characters", "人物": "characters", "人物出场": "characters",
+    "场景": "scene", "场景地点": "scene",
+    "时间地点": "time_place", "时间": "time_place",
+    "悬念": "suspense", "悬念强度": "suspense",
+    "转折": "turn", "转折量级": "turn",
+    "字数": "target_words", "字数目标": "target_words",
+    "目标字数": "target_words",
+    "伏笔": "foreshadow_ops", "伏笔操作": "foreshadow_ops",
+    "逐拍施工表": "beats", "施工表": "beats", "细纲": "beats", "拍点": "beats",
+}
+_FO_ALIASES = {"埋设": "plant", "埋": "plant", "强化": "reinforce",
+               "回收": "pay", "收": "pay"}
+_FB_ITEM_ALIASES = {"伏笔名": "name", "名字": "name", "名": "name",
+                    "画面": "beat", "beat文本": "beat", "情节": "beat"}
+_BEAT_ITEM_ALIASES = {"拍点": "desc", "描述": "desc", "内容": "desc",
+                      "字数": "words", "目标字数": "words"}
+
+
+def _first_int(v, default: int = 0) -> int:
+    """数字字段的宽容解析：模型爱写「2000-2600」这种区间字符串。"""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        m = re.search(r"\d+", str(v or ""))
+        return int(m.group()) if m else default
+
+
+def normalize_card(card):
+    """细纲卡字段归一到规范键（conflict/foreshadow_ops/beats…）。
+
+    只做「缺则映射」：规范键已存在时不覆盖；别名键归一后删除，
+    其余未知键原样保留（不丢模型写的任何信息）。"""
+    if not isinstance(card, dict):
+        return card
+    out = dict(card)
+    for alias, canon in _CARD_ALIASES.items():
+        if alias in out and not out.get(canon):
+            out[canon] = out.pop(alias)
+        elif alias in out:
+            out.pop(alias)   # 规范键已有：别名键丢弃防双份
+    if out.get("target_words") is not None:
+        out["target_words"] = _first_int(out["target_words"], 0)
+    # 伏笔操作：两种历史形状都要认——
+    # ① {plant|reinforce|pay:[{name,beat}]}（规范/中文键变体）；
+    # ② 扁平列表 [{id:"FB04", action:"埋|强化|推进|回收", 画面:"…"}]
+    #    （模型按 FB 编号自创的标签法，真实数据踩过：不转就是一堆读不到的死数据）
+    fo = out.get("foreshadow_ops")
+    if isinstance(fo, list):
+        groups = {"plant": [], "reinforce": [], "pay": []}
+        for it in fo:
+            if not isinstance(it, dict):
+                continue
+            it = dict(it)
+            act = str(it.get("action") or it.get("操作") or "").strip()
+            if act in ("埋", "埋设", "plant"):
+                grp = "plant"
+            elif act in ("收", "回收", "pay"):
+                grp = "pay"
+            else:   # 强化 / 推进 / 加深 …
+                grp = "reinforce"
+            fb = str(it.get("id") or it.get("fb") or it.get("编号") or "").strip()
+            item = {
+                "name": str(it.get("name") or it.get("伏笔名") or "").strip(),
+                "beat": str(it.get("画面") or it.get("beat") or it.get("描述")
+                           or it.get("内容") or "").strip(),
+            }
+            if fb:
+                item["fb"] = fb
+            if item["name"] or fb:
+                groups[grp].append(item)
+        out["foreshadow_ops"] = groups
+        fo = groups
+    if isinstance(fo, dict):
+        fo = dict(fo)
+        for alias, canon in _FO_ALIASES.items():
+            if alias in fo and not fo.get(canon):
+                fo[canon] = fo.pop(alias)
+            elif alias in fo:
+                fo.pop(alias)
+        for key in ("plant", "reinforce", "pay"):
+            items = fo.get(key)
+            if isinstance(items, list):
+                fixed = []
+                for it in items:
+                    if isinstance(it, dict):
+                        it = dict(it)
+                        for alias, canon in _FB_ITEM_ALIASES.items():
+                            if alias in it and not it.get(canon):
+                                it[canon] = it.pop(alias)
+                            elif alias in it:
+                                it.pop(alias)
+                    fixed.append(it)
+                fo[key] = fixed
+        out["foreshadow_ops"] = fo
+    # 逐拍施工表嵌套：拍点/字数 → desc/words
+    beats = out.get("beats")
+    if isinstance(beats, list):
+        fixed = []
+        for b in beats:
+            if isinstance(b, dict):
+                b = dict(b)
+                for alias, canon in _BEAT_ITEM_ALIASES.items():
+                    if alias in b and not b.get(canon):
+                        b[canon] = b.pop(alias)
+                    elif alias in b:
+                        b.pop(alias)
+                if b.get("words") is not None:
+                    b["words"] = _first_int(b["words"], 0)
+            fixed.append(b)
+        out["beats"] = fixed
+    return out
+
 
 class NovelStorageMixin:
     # ---------- 书 ----------
@@ -27,6 +148,16 @@ class NovelStorageMixin:
             d["volumes"] = json.loads(d.get("volumes") or "[]")
         except ValueError:
             d["volumes"] = []
+        # 存量卷纲可能缺 idx（模型直写漏字段）：读回按位置补齐，别在 UI 上显示「第 undefined 卷」
+        for i, v in enumerate(d["volumes"], 1):
+            if isinstance(v, dict) and not v.get("idx"):
+                v["idx"] = i
+        try:
+            d["agent_plan"] = json.loads(d.get("agent_plan") or "[]")
+        except ValueError:
+            d["agent_plan"] = []
+        if not isinstance(d["agent_plan"], list):
+            d["agent_plan"] = []
         return d
 
     def add_novel(self, title="", author="", genre="", style="",
@@ -59,7 +190,7 @@ class NovelStorageMixin:
 
     def update_novel(self, uid: str, title=None, author=None, genre=None,
                      synopsis=None, volumes=None, status=None, style=None,
-                     length_type=None):
+                     length_type=None, agent_note=None, agent_plan=None):
         sets, args = [], []
         if title is not None:
             sets.append("title = ?")
@@ -83,6 +214,14 @@ class NovelStorageMixin:
             sets.append("volumes = ?")
             args.append(json.dumps(volumes if isinstance(volumes, list) else [],
                                    ensure_ascii=False))
+        if agent_note is not None:
+            sets.append("agent_note = ?")
+            args.append(str(agent_note)[:20000])
+        if agent_plan is not None:
+            sets.append("agent_plan = ?")
+            args.append(json.dumps(
+                agent_plan if isinstance(agent_plan, list) else [],
+                ensure_ascii=False))
         if status is not None:
             sets.append("status = ?")
             args.append(str(status) if str(status) in ("drafting", "finished")
@@ -115,7 +254,7 @@ class NovelStorageMixin:
     def _chapter_row(row) -> dict:
         d = dict(row)
         try:
-            d["card"] = json.loads(d.get("card") or "{}")
+            d["card"] = normalize_card(json.loads(d.get("card") or "{}"))
         except ValueError:
             d["card"] = {}
         # issues 三态：''/NULL=从未审查，'[]'=审查通过，'[...]'=有问题
@@ -165,14 +304,85 @@ class NovelStorageMixin:
         return self.get_chapter(row["id"])
 
     def get_chapter(self, chapter_id: int):
-        return self._fetch_one(
+        row = self._fetch_one(
             "SELECT * FROM novel_chapters WHERE id = ?", (chapter_id,),
             self._chapter_row)
+        if row:
+            self._resolve_card_fb_names(row.get("novel_uid"), [row])
+        return row
 
     def list_chapters(self, novel_uid: str):
-        return self._fetch_all(
+        rows = self._fetch_all(
             "SELECT * FROM novel_chapters WHERE novel_uid = ? "
             "ORDER BY volume_idx, idx", (novel_uid,), self._chapter_row)
+        self._resolve_card_fb_names(novel_uid, rows)
+        return rows
+
+    def _fb_name_map(self, novel_uid: str) -> dict:
+        """账本 FB 编号 → 标准名（模型偶尔按「FB04」编号指代伏笔）。"""
+        out = {}
+        for b in self.list_bible(novel_uid, "foreshadow"):
+            fb = str((b.get("extras") or {}).get("fb") or "").strip()
+            if fb and b.get("name"):
+                out[fb.upper()] = b["name"]
+        return out
+
+    def _resolve_card_fb_names(self, novel_uid: str, rows: list) -> None:
+        """细纲卡里只写 FB 编号的伏笔条目 → 补标准名（否则清单/排期匹配不上）。
+
+        三级还原（真实数据踩过：账本漏发编号、模型自己按列表序号编 FB04…）：
+        ① 显式编号精确匹配；② 画面文本里认出账本名；③ 「FBnn」按账本序号兜底。
+        批量解析：一次查账本套用到全部行，不做 N+1。"""
+        if not rows or not novel_uid:
+            return
+        need = False
+        for r in rows:
+            fo = (r.get("card") or {}).get("foreshadow_ops")
+            if isinstance(fo, dict) and any(
+                    isinstance(it, dict) and not it.get("name")
+                    for key in ("plant", "reinforce", "pay")
+                    for it in (fo.get(key) or [])):
+                need = True
+                break
+        if not need:
+            return
+        by_fb: dict = {}
+        ordered: list = []
+        for b in self.list_bible(novel_uid, "foreshadow"):
+            ex = b.get("extras") or {}
+            fb = str(ex.get("fb") or "").strip().upper()
+            nm = b.get("name") or ""
+            if fb and nm:
+                by_fb[fb] = nm
+            ordered.append(nm)
+        names = [n for n in ordered if n]
+        for r in rows:
+            fo = (r.get("card") or {}).get("foreshadow_ops")
+            if not isinstance(fo, dict):
+                continue
+            for key in ("plant", "reinforce", "pay"):
+                for it in fo.get(key) or []:
+                    if not isinstance(it, dict) or it.get("name"):
+                        continue
+                    ref = str(it.get("fb") or "").upper()
+                    name = by_fb.get(ref, "")
+                    if not name:
+                        beat = str(it.get("beat") or "")
+                        name = next((n for n in names if n and n in beat), "")
+                    if not name:
+                        m = re.match(r"FB(\d+)", ref)
+                        if m:
+                            i = int(m.group(1)) - 1
+                            if 0 <= i < len(ordered):
+                                name = ordered[i] or ""
+                    if name:
+                        it["name"] = name
+
+    def list_chapter_ids(self, novel_uid: str) -> list:
+        """轻量顺序表：只要 id（全局序号映射用，不拉正文）。"""
+        return [r["id"] for r in self._fetch_all(
+            "SELECT id FROM novel_chapters WHERE novel_uid = ? "
+            "ORDER BY volume_idx, idx", (novel_uid,))]
 
     def update_chapter(self, chapter_id: int, title=None, outline=None,
                        card=None, summary=None, timeline=None, body=None,
@@ -191,8 +401,9 @@ class NovelStorageMixin:
             args.append(str(outline).strip()[:500])
         if card is not None:
             sets.append("card = ?")
-            args.append(json.dumps(card if isinstance(card, dict) else {},
-                                   ensure_ascii=False))
+            args.append(json.dumps(
+                normalize_card(card) if isinstance(card, dict) else {},
+                ensure_ascii=False))
         if summary is not None:
             sets.append("summary = ?")
             args.append(str(summary)[:20000])
@@ -216,6 +427,15 @@ class NovelStorageMixin:
             if issues is None:
                 sets.append("issues = ?")
                 args.append("")
+            # 旧匹配度同命运：正文一改就是陈旧分，不能留在细纲上骗人
+            if card is None:
+                cur = self.get_chapter(chapter_id)
+                if cur is not None and isinstance(cur.get("card"), dict) \
+                        and "match_score" in cur["card"]:
+                    card2 = dict(cur["card"])
+                    card2.pop("match_score", None)
+                    sets.append("card = ?")
+                    args.append(json.dumps(card2, ensure_ascii=False))
         if issues is not None:
             sets.append("issues = ?")
             args.append(json.dumps(issues if isinstance(issues, list) else [],
@@ -341,9 +561,10 @@ class NovelStorageMixin:
                        chapter_id: int = 0, run_id: str = "") -> dict | None:
         """落一条写审计；tool_call_id 冲突（幂等重放）返回既有行。"""
         self._execute(
-            "INSERT INTO novel_tool_writes (novel_uid, chapter_id, run_id, "
-            "tool_call_id, tool_name, target_kind, target_id, before_json, "
-            "after_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO novel_tool_writes (novel_uid, chapter_id, "
+            "run_id, tool_call_id, tool_name, target_kind, target_id, "
+            "before_json, after_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (novel_uid, int(chapter_id or 0), run_id or "", tool_call_id,
              tool_name, target_kind, str(target_id)[:64],
              before_json or "", after_json or "", now_ms()))

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import uuid
 
 from .api_common import ApiError
@@ -135,6 +136,7 @@ class AiApiMixin:
 
         不能按 job_id 排序淘汰——uuid 字典序与新旧完全无关，曾把「重写/自检
         重写」链里刚创建、正在轮询的任务误删，前端拿到 404 任务不存在。
+        未完成但超过 2 小时的僵尸任务（线程已死或无人收割）也兜底淘汰。
         """
         jobs = getattr(self, "_ai_job_store", None)
         if jobs is None:
@@ -149,6 +151,13 @@ class AiApiMixin:
                 if jobs[k].get("done"):
                     jobs.pop(k, None)
                     excess -= 1
+        stale = time.time() - 2 * 3600
+        for k in list(jobs):
+            c = jobs[k].get("created")
+            if (c is not None and c < stale
+                    and not jobs[k].get("done")):
+                log.warning("淘汰僵尸 AI 任务 %s（超 2 小时未完成）", k[:8])
+                jobs.pop(k, None)
         return jobs
 
     def ai_status(self, match, query, body):
@@ -209,6 +218,7 @@ class AiApiMixin:
         temperature = scene_cfg.get("temperature")
         job_id = uuid.uuid4().hex
         job = {"text": "", "reasoning": "", "done": False, "error": None,
+               "stop": False, "created": time.time(),
                "lock": threading.Lock()}
         self._ai_jobs()[job_id] = job
 
@@ -217,12 +227,16 @@ class AiApiMixin:
                 with job["lock"]:
                     job["text"] = text
                     job["reasoning"] = reasoning
-            _, _, err = reports_mod.llm_call_stream(
-                messages, cfg,
-                temperature=(temperature if temperature is not None and temperature >= 0
-                             else act["temperature"]),
-                max_tokens=scene_cfg.get("max_tokens"),
-                on_delta=on_delta)
+            try:
+                _, _, err = reports_mod.llm_call_stream(
+                    messages, cfg,
+                    temperature=(temperature if temperature is not None and temperature >= 0
+                                 else act["temperature"]),
+                    max_tokens=scene_cfg.get("max_tokens"),
+                    on_delta=on_delta)
+            except Exception as e:   # noqa: BLE001 - 任务线程兜底，别让 job 永不 done
+                log.exception("AI job %s 线程异常", job_id[:8])
+                err = f"任务异常终止：{e}"
             with job["lock"]:
                 if err and not job["text"]:
                     job["error"] = err
@@ -245,6 +259,27 @@ class AiApiMixin:
                 log.info("前端开始轮询 job=%s（首次拉取）", q[:8])
             out = {"text": job["text"], "reasoning": job["reasoning"],
                    "done": job["done"], "error": job["error"],
+                   "stop": bool(job.get("stop")),
+                   # 思考按轮结构化（多轮思考不是一个大坨）+ 当前活动（防界面假死）
+                   "thinking": job.get("thinking") or [],
+                   "activity": job.get("activity"),
                    # 工具调用轨迹（agent 路径写入），Codex 式展示用
                    "events": job.get("events") or []}
         return 200, {"ok": True, **out}
+
+    def ai_chat_stop(self, match, query, body):
+        """请求停止 AI 任务：置 stop 标志，生成线程在步骤/轮次边界检查并收尾。
+
+        不中断进行中的单次 LLM 调用（socket 级取消复杂度高），只保证不再
+        开新的动作/工具轮次——前端停止后应再拉一次 result 拿最终状态。
+        """
+        body = body or {}
+        job_id = str(body.get("job_id") or "").strip() or \
+            str((query.get("job_id") or [""])[0])
+        job = self._ai_jobs().get(job_id)
+        if not job:
+            raise ApiError(404, "任务不存在或已过期")
+        with job["lock"]:
+            job["stop"] = True
+        log.info("AI job %s 收到停止请求", job_id[:8])
+        return 200, {"ok": True, "done": job.get("done")}

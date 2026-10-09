@@ -1,6 +1,7 @@
 """小说（AI 长篇写作）契约测试：三表 CRUD、上下文装配、存档写回、批量队列。"""
 import os
 import sys
+import json
 import threading
 import time
 import unittest
@@ -496,6 +497,157 @@ class NovelApiTest(unittest.TestCase):
         self.assertEqual(ch["issues"][0]["quote"], "正文原句",
                          "issue 要带 evidence 原句（映射为 quote）")
 
+    def test_batch_skips_failed_chapter_and_continues(self):
+        """单章失败不报废整批：记 issue 后继续下一章（单章自动重试 1 次）。"""
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "第二章", "outline": "续"})
+        cid2 = d["chapter"]["id"]
+        self.storage.update_chapter(self.cid, card={"characters": ["林晚舟"],
+                                                    "conflict": "奔丧"})
+        self.storage.update_chapter(cid2, card={"characters": ["林晚舟"],
+                                                "conflict": "推进"})
+        state = {"body_calls": 0}
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            tail = messages[1]["content"]
+            if "misses" in tail:
+                return ('{"ok":true,"misses":[]}', None)
+            if "存档" in tail:
+                return ('{"summary":"摘要","timeline":"","character_updates":[],'
+                        '"new_characters":[],"foreshadow_planted":[],'
+                        '"foreshadow_paid":[],"world_updates":[]}', None)
+            return ('{"title":"章","outline":"纲","characters":["林晚舟"],'
+                    '"scene":"s","conflict":"c",'
+                    '"foreshadow_ops":{"plant":[],"pay":[]},'
+                    '"time_place":"t"}', None)
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None):
+            state["body_calls"] += 1
+            if state["body_calls"] <= 2:   # 第一章两次尝试都失败
+                raise RuntimeError("LLM 挂了")
+            body = "第二章正文内容。林晚舟继续前进。"
+            if on_delta:
+                on_delta(body, "")
+            return (body, "", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
+             mock.patch("vigil.reports.llm_call_stream",
+                        side_effect=fake_stream):
+            self.call("POST", f"/api/novels/{self.uid}/generate-batch",
+                      {"from": 1, "to": 2})
+            st = {}
+            for _ in range(200):
+                _, st = self.call("GET", f"/api/novels/{self.uid}/batch-status")
+                if st["done"]:
+                    break
+                time.sleep(0.05)
+        self.assertTrue(st["done"])
+        self.assertIsNone(st["error"], "单章失败不应中止整批")
+        self.assertEqual(st["done_ch"], 1)
+        self.assertTrue(any(i.get("type") == "chapter_failed"
+                            for i in st["issues"]), st["issues"])
+        self.assertIn("第二章正文内容", self.storage.get_chapter(cid2)["body"])
+
+    def test_batch_aborts_after_two_consecutive_failures(self):
+        """连续两章失败熔断：API 挂掉时别继续烧钱。"""
+        self.call("POST", f"/api/novels/{self.uid}/chapters",
+                  {"title": "第二章", "outline": "续"})
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            tail = messages[1]["content"]
+            if "misses" in tail:
+                return ('{"ok":true,"misses":[]}', None)
+            return ('{"title":"章","outline":"纲","characters":["林晚舟"],'
+                    '"scene":"s","conflict":"c",'
+                    '"foreshadow_ops":{"plant":[],"pay":[]},'
+                    '"time_place":"t"}', None)
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None):
+            raise RuntimeError("API 挂了")
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
+             mock.patch("vigil.reports.llm_call_stream",
+                        side_effect=fake_stream):
+            self.call("POST", f"/api/novels/{self.uid}/generate-batch",
+                      {"from": 1, "to": 2})
+            st = {}
+            for _ in range(200):
+                _, st = self.call("GET", f"/api/novels/{self.uid}/batch-status")
+                if st["done"]:
+                    break
+                time.sleep(0.05)
+        self.assertTrue(st["done"])
+        self.assertIn("连续", st["error"] or "")
+        self.assertEqual(st["done_ch"], 0)
+
+    def test_ai_chat_stop_endpoint(self):
+        """AI 任务可停止：stop 标志置位并在 result 里回传；未知 job 404。"""
+        job = {"text": "", "reasoning": "", "done": False, "error": None,
+               "stop": False, "created": time.time(),
+               "lock": threading.Lock()}
+        self.api._ai_jobs()["testjob"] = job
+        _, d = self.call("POST", "/api/ai/chat/stop", {"job_id": "testjob"})
+        self.assertTrue(d["ok"])
+        self.assertTrue(job["stop"])
+        _, d2 = self.call("GET", "/api/ai/chat/result",
+                          query={"job_id": ["testjob"]})
+        self.assertTrue(d2["stop"])
+        self.assertFalse(d2["done"])
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/ai/chat/stop", {"job_id": "nope"})
+
+    def test_review_action_failure_keeps_issues(self):
+        """review_chapter 失败时绝不动已有问题清单（不许误报「未发现问题」）。"""
+        from vigil import novels_flow, reports
+        self.storage.update_chapter(
+            self.cid, issues=[{"type": "rule", "detail": "老问题"}])
+        with mock.patch.object(reports, "llm_call",
+                               return_value=(None, "LLM 挂了")):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "review_chapter",
+                {"chapter_id": self.cid}, {"api_key": "k"})
+        self.assertFalse(r["ok"])
+        ch = self.storage.get_chapter(self.cid)
+        self.assertEqual(ch["issues"][0]["detail"], "老问题")
+        self.assertIn("未改动", r["summary"])
+
+    def test_max_tokens_clamp_retry(self):
+        """provider 拒绝 max_tokens 超限时自动钳位重试（不跟动作下限死磕）。"""
+        import io
+        import urllib.error
+        from vigil import reports
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        bodies = []
+
+        def fake_open(base, cfg, body, timeout):
+            bodies.append(dict(body))
+            if len(bodies) == 1:
+                raise urllib.error.HTTPError(
+                    "https://x/v1/chat/completions", 400, "Bad Request", {},
+                    io.BytesIO(json.dumps({"error": {
+                        "message": "max_tokens is too large: 16000 requested, "
+                                   "at most 2048"}}).encode()))
+            return FakeResp(json.dumps(
+                {"choices": [{"message": {"content": "成功"}}]}).encode())
+
+        with mock.patch.object(reports, "_open_chat", side_effect=fake_open):
+            text, err = reports.llm_call(
+                [{"role": "user", "content": "hi"}],
+                {"api_key": "k", "model": "m", "max_tokens": 16000})
+        self.assertIsNone(err)
+        self.assertEqual(text, "成功")
+        self.assertEqual(bodies[0]["max_tokens"], 16000)
+        self.assertEqual(bodies[1]["max_tokens"], 2048)
+
     def test_issues_persist_and_invalidate_on_body_change(self):
         """审查结论三态持久化：None=没审过、[]=通过、[{...}]=有问题。"""
         # 新章：从未审查
@@ -668,6 +820,77 @@ class NovelApiTest(unittest.TestCase):
         book_ins = nm._ACTIONS["book_plan"]["instruction"]
         self.assertNotIn("2-4 卷", book_ins)
         self.assertNotIn("10-15 章", book_ins)
+
+    def test_card_normalizes_chinese_keys(self):
+        """模型用中文字段名直写细纲卡：读写两侧归一，伏笔操作不能丢。"""
+        from vigil.novels import card_gaps, format_card_checklist
+        self.storage.update_chapter(self.cid, card={
+            "章名": "第二幕", "核心冲突": "目标：保住工号",
+            "出场人物": ["林晚舟"], "场景": "屿城",
+            "时间地点": "第1天", "悬念强度": 7, "转折量级": "小",
+            "字数目标": 2500,
+            "伏笔操作": {"埋设": [{"伏笔名": "旧疤", "画面": "烫得贴可乐"}]},
+            "逐拍施工表": [{"拍点": "开局", "字数": 600}]})
+        ch = self.storage.get_chapter(self.cid)
+        c = ch["card"]
+        self.assertEqual(c["title"], "第二幕")
+        self.assertEqual(c["conflict"], "目标：保住工号")
+        self.assertEqual(c["characters"], ["林晚舟"])
+        self.assertEqual(c["target_words"], 2500)
+        self.assertEqual(c["foreshadow_ops"]["plant"][0]["name"], "旧疤")
+        self.assertEqual(c["beats"][0]["desc"], "开局")
+        self.assertEqual(c["beats"][0]["words"], 600)
+        self.assertEqual(card_gaps(c, "回城"), [], "归一后质检读得到字段")
+        self.assertIn("旧疤", format_card_checklist(ch, c))
+        # 规范键已存在时不被别名覆盖（防双份）
+        self.storage.update_chapter(self.cid, card={
+            "conflict": "正牌", "核心冲突": "冒牌"})
+        self.assertEqual(self.storage.get_chapter(self.cid)["card"]["conflict"],
+                         "正牌")
+
+    def test_fb_tag_names_and_beat_filtering(self):
+        """FB 前缀标签能对上账本；跨章 beat 过滤，但「本章回收」显式排期豁免。"""
+        from vigil.novels import _fb_names, _is_this_chapter_beat
+        self.assertEqual(
+            _fb_names(["FB01 旧疤", {"name": "FB02 私聊", "beat": "x"}]),
+            ["旧疤", "私聊"])
+        self.assertFalse(_is_this_chapter_beat("第3章他出现", 2))
+        self.assertTrue(_is_this_chapter_beat("他出现了", 2))
+        # 排期器落位的条目：beat 里的第N章是剧透描述，不是跨章指派
+        self.assertTrue(_is_this_chapter_beat("本章回收：第3章那段剧透描述", 2))
+
+    def test_schedule_replaces_stray_pay_and_stays_stable(self):
+        """回收排错章（beat 指向别章）→ 重新落位；再跑不重复堆条目。"""
+        from vigil.novels import schedule_foreshadow_pays
+        self.storage.add_bible(self.uid, "foreshadow", name="钥匙", content="c",
+                               extras={"status": "planted", "strength": 8,
+                                       "planted_ch": 1, "pay_beat": "开锁现场"})
+        ch2 = self.storage.add_chapter(self.uid, title="第二章")
+        self.storage.update_chapter(ch2["id"], card={
+            "foreshadow_ops": {"pay": [{"name": "钥匙",
+                                        "beat": "第4章开锁场景"}]}})
+        fixed = schedule_foreshadow_pays(self.storage, self.uid)
+        self.assertTrue(fixed, "排错章的回收要重新落位")
+        pays = self.storage.get_chapter(ch2["id"])["card"]["foreshadow_ops"]["pay"]
+        self.assertTrue(any(str(p.get("beat", "")).startswith("本章回收")
+                            for p in pays if isinstance(p, dict)), pays)
+        n_before = len(pays)
+        schedule_foreshadow_pays(self.storage, self.uid)
+        pays2 = self.storage.get_chapter(ch2["id"])["card"]["foreshadow_ops"]["pay"]
+        self.assertEqual(len(pays2), n_before, "再跑一遍不该重复堆条目")
+
+    def test_clamp_volumes_fills_missing_idx(self):
+        """模型直写卷纲漏 idx：按位置补齐（不重排已有编号，保稀疏分卷）。"""
+        from vigil.novels import clamp_volumes
+        vols, note = clamp_volumes({"length_type": "short"},
+                                   [{"title": "A", "summary": "a"},
+                                    {"title": "B", "summary": "b"}])
+        self.assertEqual(len(vols), 1)          # 短篇 1 卷硬闸
+        self.assertEqual(vols[0]["idx"], 1)     # 缺失的 idx 补上
+        self.assertIsNotNone(note)
+        vols2, _ = clamp_volumes({"length_type": "long"},
+                                 [{"title": "A"}, {"idx": 7, "title": "B"}])
+        self.assertEqual([v["idx"] for v in vols2], [1, 7])
 
     def test_clamp_volumes_hard_gate(self):
         """篇幅硬闸：短篇超档截断、主线并入末卷；idx 不重排（保 volume_idx 对应）。"""
@@ -1181,10 +1404,12 @@ class NovelApiTest(unittest.TestCase):
         seen = {"tools": False}
 
         def fake_turn(messages, cfg, *, tools, temperature=None,
-                      max_tokens=None, on_content=None):
+                      max_tokens=None, on_content=None, on_reasoning=None):
             seen["tools"] = bool(tools)
+            if on_reasoning:
+                on_reasoning("先看细纲再动笔")   # 思考应实时流出
             return {"role": "assistant", "content": "工具循环正文",
-                    "tool_calls": []}, None
+                    "reasoning": "先看细纲再动笔", "tool_calls": []}, None
 
         with mock.patch("vigil.reports.llm_tool_turn", side_effect=fake_turn):
             _, d = self.call("POST", "/api/novels/ai", {
@@ -1204,6 +1429,10 @@ class NovelApiTest(unittest.TestCase):
         self.assertTrue(seen["tools"], "应携带 tools schema 调用")
         self.assertEqual(r.get("text"), "工具循环正文")
         self.assertIsNone(r.get("error"))
+        # 思考按轮结构化（多轮不是一个大坨）；完成后活动状态要清掉
+        self.assertEqual(r.get("thinking"),
+                         [{"turn": 1, "text": "先看细纲再动笔"}])
+        self.assertIsNone(r.get("activity"))
 
 
 if __name__ == "__main__":

@@ -528,6 +528,8 @@ CREATE TABLE IF NOT EXISTS novels (
     length_type TEXT NOT NULL DEFAULT '',        -- 篇幅（short 短篇 / medium 中篇 / long 长篇）
     synopsis   TEXT NOT NULL DEFAULT '',         -- 总纲（Markdown，三幕式）
     volumes    TEXT NOT NULL DEFAULT '[]',       -- 卷纲 JSON [{idx,title,summary}]
+    agent_note TEXT NOT NULL DEFAULT '',         -- 智能体工作备忘（跨会话记忆）
+    agent_plan TEXT NOT NULL DEFAULT '[]',       -- 智能体任务计划 JSON [{id,title,status}]
     status     TEXT NOT NULL DEFAULT 'drafting', -- drafting / finished
     device_id  TEXT NOT NULL DEFAULT '',
     rev        INTEGER NOT NULL DEFAULT 1,
@@ -589,6 +591,8 @@ CREATE TABLE IF NOT EXISTS novel_tool_writes (
     reverted_at  INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ntw_call ON novel_tool_writes (tool_call_id);
+CREATE INDEX IF NOT EXISTS idx_ntw_chapter ON novel_tool_writes (novel_uid, chapter_id);
+CREATE INDEX IF NOT EXISTS idx_ntw_run ON novel_tool_writes (run_id);
 CREATE INDEX IF NOT EXISTS idx_ntw_novel ON novel_tool_writes (novel_uid, created_at);
 
 -- 小说全文索引（章标题/章纲/摘要/正文）：智能体 full_text_search 取证主路径。
