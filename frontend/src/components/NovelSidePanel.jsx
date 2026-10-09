@@ -69,7 +69,7 @@ function MatchBadge({ score }) {
   if (score == null) return null;
   const tone = score >= 90 ? 'good' : score >= 70 ? 'mid' : 'low';
   return (
-    <span className={`nvc-match ${tone}`} title="正文对细纲的落实程度（审查后自动计算）">
+    <span className={`nvc-match ${tone}`} title="正文对细纲的落实程度（生成后自动终审计算）">
       匹配度 {score}%
     </span>
   );
@@ -682,7 +682,7 @@ function CardForm({ chapter, characters = [], openForeshadows = [],
       <div className="nvc-match-row">
         <MatchBadge score={matchScore} />
         <span className="nvc-hint">
-          {matchScore == null ? '生成正文并审查后显示匹配度' : '正文对细纲的落实程度'}
+          {matchScore == null ? '生成正文后自动评估匹配度' : '正文对细纲的落实程度'}
         </span>
       </div>
       <div className="nvc-field">
@@ -996,7 +996,7 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
               <MatchBadge score={matchScoreOf(chapter, issues)} />
               <span className="nvc-hint">
                 {matchScoreOf(chapter, issues) == null
-                  ? '生成正文并审查后显示匹配度'
+                  ? '生成正文后自动评估匹配度'
                   : '正文对细纲的落实程度'}
               </span>
             </div>

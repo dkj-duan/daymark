@@ -7,6 +7,8 @@ import NovelSessionChat from './NovelSessionChat.jsx';
 
 export default function NovelAiDock({
   uid, open, onOpenChange, onChanged, screenRef,
+  quickActions, command, onCommandUsed,
+  task = null,   // 工作台任务状态（批量/单动作）{text, detail}；空闲 null
 }) {
   const panelRef = useRef(null);
   const dragRef = useRef(null);
@@ -14,7 +16,10 @@ export default function NovelAiDock({
   const [dragging, setDragging] = useState(false);
   const [fabPos, setFabPos] = useState(null);
   const [fabDrag, setFabDrag] = useState(false);
+  const [agentStatus, setAgentStatus] = useState(null);   // 会话智能体状态
   const fabDragRef = useRef(null);
+  // 工作台任务优先（批量/单动作），否则显示会话智能体在干什么
+  const status = task || agentStatus;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -71,6 +76,8 @@ export default function NovelAiDock({
     const d = fabDragRef.current;
     if (!d || !screenRef?.current) return;
     const hr = screenRef.current.getBoundingClientRect();
+    const fw = e.currentTarget.offsetWidth || 64;
+    const fh = e.currentTarget.offsetHeight || 64;
     if (Math.abs(e.movementX) + Math.abs(e.movementY) > 2) {
       d.moved = true;
       setFabDrag(true);
@@ -78,9 +85,9 @@ export default function NovelAiDock({
     if (!d.moved) return;
     setFabPos({
       left: Math.min(Math.max(8, e.clientX - d.dx - hr.left),
-                     Math.max(8, hr.width - 52 - 8)),
+                     Math.max(8, hr.width - fw - 8)),
       top: Math.min(Math.max(8, e.clientY - d.dy - hr.top),
-                    Math.max(8, hr.height - 52 - 8)),
+                    Math.max(8, hr.height - fh - 8)),
     });
   };
   const onFabUp = () => {
@@ -94,14 +101,31 @@ export default function NovelAiDock({
   return (
     <>
       <button type="button"
-              className={`nw-ai-fab${open ? ' hide' : ''}${fabDrag ? ' dragging' : ''}`}
+              className={`nw-ai-fab${open ? ' hide' : ''}${fabDrag ? ' dragging' : ''}${status ? ' busy' : ''}`}
               style={fabPos ? { left: fabPos.left, top: fabPos.top,
                                 right: 'auto', bottom: 'auto' } : undefined}
               onPointerDown={onFabDown} onPointerMove={onFabMove}
               onPointerUp={onFabUp} onPointerCancel={onFabUp}
-              aria-label="AI 写作搭档" aria-hidden={open}
+              title={status ? `AI 进行中：${status.text}（点击查看）` : '进入 AI 对话'}
+              aria-label={status ? `AI 进行中：${status.text}` : '进入 AI 对话'}
+              aria-hidden={open}
               tabIndex={open ? -1 : 0}>
-        <EyeTracker size={44} shape="Cube" eyes="Slant" idle />
+        {/* 状态气泡（在上面）：跑任务显示当前进度，空闲就是入口 */}
+        <span className="nw-fab-bubble">
+          <EyeTracker size={status ? 22 : 30} shape="Cube" eyes="Slant" idle />
+          <span className="nw-fab-text">
+            {status ? (
+              <>
+                <b>{status.text}</b>
+                {status.detail ? <em>{status.detail}</em> : null}
+              </>
+            ) : ('进入 AI 对话')}
+          </span>
+        </span>
+        {/* 尾迹小圆点向下递减（想象气泡的尾巴） */}
+        <i className="nw-fab-think t1" />
+        <i className="nw-fab-think t2" />
+        <i className="nw-fab-think t3" />
       </button>
 
       <div ref={panelRef}
@@ -126,6 +150,10 @@ export default function NovelAiDock({
         </div>
         <NovelSessionChat uid={uid} mode="dock"
                           onChanged={onChanged}
+                          quickActions={quickActions}
+                          command={command}
+                          onCommandUsed={onCommandUsed}
+                          onStatus={setAgentStatus}
                           onClose={() => onOpenChange(false)} />
       </div>
     </>

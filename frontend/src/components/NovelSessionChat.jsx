@@ -7,10 +7,10 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import CommandBar from './CommandBar.jsx';
-import { ToolRows, ThinkBlock } from './NovelChatGenesis.jsx';
+import AiTurns, { toolLabel } from './AiTimeline.jsx';
 
 const QUICK = [
-  '帮我搭整书框架（总纲→设定→卷纲→细纲）',
+  '帮我搭整书框架：分阶段来，每步给我过目（先出总纲）',
   '写第一章，强钩子开场',
   '评审最新一章，列出问题',
 ];
@@ -57,20 +57,25 @@ function splitReply(content) {
 function Bubble({ m }) {
   const streaming = !!m.streaming;
   const { text, logs } = splitReply(m.content);
+  // 兼容旧消息：历史数据只有 reasoning 字符串，没有按轮 thinking
+  const rounds = (m.thinking && m.thinking.length)
+    ? m.thinking
+    : (m.reasoning ? [{ turn: 1, text: m.reasoning }] : []);
   return (
     <div className={`nws-row them${m.error ? ' err' : ''}`}>
       <div className="nws-ava">{m.error ? '!' : '搭'}</div>
       <div className="nws-col">
         <div className="nws-bubble">
-          <ToolRows events={m.events} />
-          <ThinkBlock text={m.reasoning} live={streaming && !!m.reasoning} />
+          <AiTurns thinking={rounds} events={m.events || []}
+                   activity={streaming ? m.activity : null}
+                   streaming={streaming} />
           {logs.length > 0 && (
             <div className="nws-logs">
               {logs.map((x, i) => <div key={i} className="nws-log">· {x}</div>)}
             </div>
           )}
           <ReplyBody text={text} streaming={streaming} />
-          {streaming && <span className="nws-cursor">▍</span>}
+          {streaming && !m.activity && <span className="nws-cursor">▍</span>}
         </div>
       </div>
     </div>
@@ -79,6 +84,7 @@ function Bubble({ m }) {
 
 export default function NovelSessionChat({
   uid, onGoWorkspace, onChanged, mode = 'full', onClose,
+  quickActions = [], command = null, onCommandUsed, onStatus,
 }) {
   const { message } = AntApp.useApp();
   const [sessions, setSessions] = useState([]);
@@ -89,7 +95,20 @@ export default function NovelSessionChat({
   const [live, setLive] = useState({ think: '', tools: [], text: '' });
   const streamRef = useRef(null);
   const pollRef = useRef(null);
+  const busyRef = useRef(false);      // 同步双发守卫（比 job state 快一拍）
+  const unmountedRef = useRef(false);
+  const pendingCmdRef = useRef(null); // 外部指令：sid/空闲就绪前先挂起
+  const cmdSeqRef = useRef(0);
+  const statusKeyRef = useRef('');    // 状态气泡去重（别每 250ms 刷一次）
   const stickRef = useRef(true);
+
+  /* 任务状态上报（右下想象气泡显示当前进度） */
+  const reportStatus = (st) => {
+    const key = st ? `${st.text}|${st.detail || ''}` : '';
+    if (statusKeyRef.current === key) return;
+    statusKeyRef.current = key;
+    try { onStatus?.(st); } catch { /* noop */ }
+  };
   const inputRef = useRef(null);
   const [atBottom, setAtBottom] = useState(true);
 
@@ -116,7 +135,8 @@ export default function NovelSessionChat({
     try {
       const d = await api('GET', `/api/novels/${uid}/sessions`);
       setSessions(d.sessions || []);
-      if (!sid && d.sessions?.length) setSid(d.sessions[0].id);
+      // 函数式更新：加载返回前用户点了某会话时，不覆盖他的选择
+      setSid((cur) => cur ?? d.sessions?.[0]?.id ?? null);
     } catch (e) { message.error(e.message); }
   };
   const loadMsgs = async (id) => {
@@ -134,7 +154,10 @@ export default function NovelSessionChat({
     loadMsgs(sid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid]);
-  useEffect(() => () => clearInterval(pollRef.current), []);
+  useEffect(() => () => {
+    unmountedRef.current = true;
+    clearInterval(pollRef.current);
+  }, []);
 
   const newSession = async () => {
     try {
@@ -147,73 +170,112 @@ export default function NovelSessionChat({
 
   const say = async (text) => {
     const t = String(text || '').trim();
-    if (!t || job || !sid) return;
+    if (!t) return;
+    if (busyRef.current) return;        // 同步守卫：快速回车/双击不会双发
+    if (!sid) { message.warning('会话还在加载，稍候再发'); return; }
+    busyRef.current = true;
     setInput('');
     stickRef.current = true;
     // 立刻上屏：用户气泡 + 空的流式搭档气泡（对齐 SSH 助手）
     const localId = `u${Date.now()}`;
+    const aid = `a${Date.now()}`;
     setMsgs((m) => [...m,
       { id: localId, role: 'user', content: t },
-      { id: `a${Date.now()}`, role: 'assistant', content: '', streaming: true,
+      { id: aid, role: 'assistant', content: '', streaming: true,
         reasoning: '', events: [] }]);
     setLive({ think: '', tools: [], text: '' });
     try {
       const r0 = await api('POST', `/api/novels/sessions/${sid}/messages`,
         { text: t });
       setJob({ id: r0.job_id });
+      reportStatus({ text: '已发出指令' });
+      if (unmountedRef.current) return;
+      clearInterval(pollRef.current);   // 旧轮询先清掉（双发/重入防泄漏）
+      let fails = 0;
       pollRef.current = setInterval(async () => {
+        let r;
         try {
-          const r = await api('GET',
+          r = await api('GET',
             `/api/ai/chat/result?job_id=${encodeURIComponent(r0.job_id)}`);
-          const preview = r.text || '';
-          setLive({ think: r.reasoning || '', tools: r.events || [], text: preview });
-          // 流式增量刷最后一条 assistant
-          setMsgs((prev) => prev.map((m, i) => (
-            i === prev.length - 1 && m.role === 'assistant' && m.streaming
-              ? {
-                ...m,
-                content: preview,
-                reasoning: r.reasoning || '',
-                events: r.events || [],
-              }
-              : m)));
-          if (r.done) {
-            clearInterval(pollRef.current);
-            setJob(null);
-            setLive({ think: '', tools: [], text: '' });
-            if (r.error) {
-              setMsgs((prev) => prev.map((m, i) => (
-                i === prev.length - 1
-                  ? { ...m, streaming: false, error: true,
-                      content: `出错了：${r.error}` }
-                  : m)));
-            } else {
-              setMsgs((prev) => prev.map((m, i) => (
-                i === prev.length - 1 ? { ...m, streaming: false } : m)));
-            }
-            // 落库版替换本地气泡（含动作摘要）
-            await loadMsgs(sid);
-            onChanged && onChanged();
-            loadSessions();
-            inputRef.current?.focus();
-          }
-        } catch {
+          fails = 0;
+        } catch (e) {
+          // 瞬时抖动容忍连续 3 次：别一次断链把还在跑的任务丢了
+          fails += 1;
+          if (fails < 3) return;
           clearInterval(pollRef.current);
+          busyRef.current = false;
           setJob(null);
-          setMsgs((prev) => prev.map((m, i) => (
-            i === prev.length - 1 && m.streaming
-              ? { ...m, streaming: false, error: true, content: '连接中断' }
-              : m)));
+          reportStatus(null);
+          setMsgs((prev) => prev.map((m) => (m.id === aid && m.streaming
+            ? { ...m, streaming: false, error: true,
+                content: '连接中断（服务端可能仍在生成，稍后刷新看结果）' }
+            : m)));
+          return;
+        }
+        const preview = r.text || '';
+        setLive({ think: r.reasoning || '', tools: r.events || [], text: preview });
+        // 流式增量按消息 id 刷（不用数组下标，防气泡互相串）
+        setMsgs((prev) => prev.map((m) => (m.id === aid && m.streaming
+          ? { ...m, content: preview, reasoning: r.reasoning || '',
+              events: r.events || [], thinking: r.thinking || [],
+              activity: r.activity || null }
+          : m)));
+        if (r.done) {
+          clearInterval(pollRef.current);
+          busyRef.current = false;
+          setJob(null);
+          reportStatus(null);
+          setLive({ think: '', tools: [], text: '' });
+          if (r.error) {
+            setMsgs((prev) => prev.map((m) => (m.id === aid
+              ? { ...m, streaming: false, error: true,
+                  content: `出错了：${r.error}` } : m)));
+          } else {
+            setMsgs((prev) => prev.map((m) => (m.id === aid
+              ? { ...m, streaming: false } : m)));
+          }
+          // 落库版替换本地气泡（含动作摘要）
+          await loadMsgs(sid);
+          onChanged && onChanged();
+          loadSessions();
+          inputRef.current?.focus();
+        } else {
+          // 状态气泡：实时显示智能体在干什么（思考第N轮 / 调用某工具 / 回复中）
+          reportStatus(r.activity
+            ? (r.activity.kind === 'think'
+                ? { text: '思考中', detail: `第 ${r.activity.turn || 1} 轮` }
+                : { text: '正在调用', detail: toolLabel(r.activity.name) })
+            : (preview ? { text: '正在回复' } : { text: '连接中' }));
         }
       }, POLL_MS);
     } catch (e) {
+      busyRef.current = false;
+      reportStatus(null);
       message.error(e.message);
-      setMsgs((prev) => prev.map((m, i) => (
-        i === prev.length - 1 && m.streaming
-          ? { ...m, streaming: false, error: true, content: e.message }
-          : m)));
+      setMsgs((prev) => prev.map((m) => (m.id === aid && m.streaming
+        ? { ...m, streaming: false, error: true, content: e.message } : m)));
     }
   };
+
+  /* 外部指令（顶栏按钮/结果卡）：就绪后自动发进本对话框——一切都在这里执行 */
+  const trySendPending = () => {
+    const t = pendingCmdRef.current;
+    if (!t || !sid || busyRef.current || unmountedRef.current) return;
+    pendingCmdRef.current = null;
+    say(t);
+    onCommandUsed?.();
+  };
+  useEffect(() => {
+    if (!command || command.seq === cmdSeqRef.current) return;
+    cmdSeqRef.current = command.seq;
+    pendingCmdRef.current = command.text || '';
+    trySendPending();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [command?.seq]);
+  useEffect(() => {
+    trySendPending();   // sid 就绪 / 上一轮结束时补发挂起的指令
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sid, job]);
 
   return (
     <div className={`nws nws-${mode}`}>
@@ -293,8 +355,9 @@ export default function NovelSessionChat({
               </div>
             ) : <Bubble m={m} key={m.id} />
           ))}
-          {/* 流式中但气泡尚未刷到工具/思考时的底噪 */}
-          {job && !live.text && !live.think && !live.tools.length && (
+          {/* 流式中但气泡尚未刷到工具/思考时的底噪（已有流式气泡就别叠头像） */}
+          {job && !msgs.some((m) => m.streaming)
+            && !live.text && !live.think && !live.tools.length && (
             <div className="nws-row them" key="typing">
               <div className="nws-ava spin"><LoadingOutlined /></div>
               <div className="nws-col">
@@ -312,6 +375,17 @@ export default function NovelSessionChat({
         </div>
 
         <div className="nws-inputbar">
+          {/* 快捷指令：顶栏按钮的全部功能都在这个对话框里 */}
+          {quickActions.length > 0 && (
+            <div className="nws-quickbar">
+              {quickActions.map((a) => (
+                <button key={a.key} type="button"
+                        className={`nws-chip${a.primary ? ' primary' : ''}`}
+                        disabled={!!job || !sid}
+                        onClick={() => say(a.command)}>{a.label}</button>
+              ))}
+            </div>
+          )}
           <CommandBar
             value={input}
             onChange={setInput}

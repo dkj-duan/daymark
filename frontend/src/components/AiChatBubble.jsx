@@ -5,6 +5,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseOutlined, DownOutlined } from '@ant-design/icons';
+import AiTurns from './AiTimeline.jsx';
 
 function FoldBody({ text, live }) {
   const t = String(text || '');
@@ -43,24 +44,15 @@ function FoldBody({ text, live }) {
 }
 
 function Msg({ m, live = false }) {
+  // 兼容旧数据：只有 reasoning 字符串时包成第 1 轮
+  const rounds = (m.thinking && m.thinking.length)
+    ? m.thinking
+    : (m.reasoning ? [{ turn: 1, text: m.reasoning }] : []);
   return (
     <div className={`nwg-msg${live ? ' live' : ''}`}>
       <div className="nwg-msg-label">{m.label}{live ? ' · 正在生成' : ''}</div>
-      {m.events && m.events.length > 0 && (
-        <div className="nwg-tools">
-          {m.events.map((ev, i) => (
-            <div className={`nwg-tool${ev.ok ? '' : ' err'}`} key={i}>
-              <span>{ev.write ? '✍' : '⚡'}</span>
-              <code className="nwg-tool-name">{ev.name}</code>
-              <span className="nwg-tool-args">{ev.args_brief}</span>
-              <span className="nwg-tool-meta">
-                {ev.cached ? '缓存 · ' : ''}{ev.ok ? '' : '失败 · '}{ev.ms}ms
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-      {m.reasoning && <div className="nwg-msg-think">{m.reasoning}</div>}
+      <AiTurns thinking={rounds} events={m.events || []}
+               activity={live ? m.activity : null} streaming={!!live} />
       {m.text && <FoldBody text={m.text} live={live} />}
     </div>
   );
