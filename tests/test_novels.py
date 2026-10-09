@@ -638,6 +638,41 @@ class NovelApiTest(unittest.TestCase):
         self.assertNotIn("2-4 卷", book_ins)
         self.assertNotIn("10-15 章", book_ins)
 
+    def test_clamp_volumes_hard_gate(self):
+        """篇幅硬闸：短篇超档截断、主线并入末卷；idx 不重排（保 volume_idx 对应）。"""
+        from vigil import novels as nm
+        vols = [{"idx": 1, "title": "卷一", "summary": "开端"},
+                {"idx": 2, "title": "卷二", "summary": "对抗"},
+                {"idx": 3, "title": "卷三", "summary": "结局"}]
+        out, note = nm.clamp_volumes({"length_type": "short"}, vols)
+        self.assertEqual(len(out), 1)
+        self.assertIn("截断", note or "")
+        self.assertIn("对抗", out[0]["summary"])     # 多余卷主线并入末卷
+        self.assertIn("结局", out[0]["summary"])
+        # 不超档原样返回；idx 不重排（手工分卷可能是稀疏编号）
+        out2, note2 = nm.clamp_volumes({"length_type": "long"},
+                                       [{"idx": 2, "title": "二", "summary": "s"}])
+        self.assertIsNone(note2)
+        self.assertEqual(out2[0]["idx"], 2)
+        # 未设置档位回落 long（4 卷）
+        out3, note3 = nm.clamp_volumes({}, vols)
+        self.assertIsNone(note3)
+        self.assertEqual(len(out3), 3)
+
+    def test_novel_update_clamps_volumes_to_preset(self):
+        """novel_update 写 volumes 也过硬闸，响应带 clamp_note。"""
+        self.call("PUT", f"/api/novels/{self.uid}", {"length_type": "short"})
+        vols = [{"idx": i, "title": f"卷{i}", "summary": f"主线{i}"}
+                for i in (1, 2, 3)]
+        _, d = self.call("PUT", f"/api/novels/{self.uid}", {"volumes": vols})
+        self.assertEqual(len(d["novel"]["volumes"]), 1)
+        self.assertIn("截断", d["clamp_note"] or "")
+        self.assertEqual(len(self.storage.get_novel(self.uid)["volumes"]), 1)
+        # 不超档：clamp_note 为 None
+        _, d2 = self.call("PUT", f"/api/novels/{self.uid}",
+                          {"volumes": vols[:1]})
+        self.assertIsNone(d2["clamp_note"])
+
     def test_thinking_switch_per_action(self):
         """全部动作保留思考（出文质量优先）：llm_cfg 不注入 thinking 开关。"""
         from vigil import novels as nm

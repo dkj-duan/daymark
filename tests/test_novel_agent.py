@@ -322,6 +322,56 @@ class SessionAgentTest(AgentBase):
         self.assertTrue(any(e.get("name") == "set_synopsis"
                             for e in msgs[-1]["events"]))
 
+    def test_session_volumes_actions_clamp_to_preset(self):
+        """gen_volumes / set_volumes 落库前都按篇幅档位硬截断（短篇=1 卷）。"""
+        from vigil import novels_session, reports
+        self.storage.update_novel(self.uid, length_type="short")
+        sess = self.storage.add_session(self.uid, "卷纲会话")
+        over_plan = json.dumps({"volumes": [
+            {"idx": 1, "title": "卷一", "summary": "开端"},
+            {"idx": 2, "title": "卷二", "summary": "对抗"},
+            {"idx": 3, "title": "卷三", "summary": "结局"}]}, ensure_ascii=False)
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            return (over_plan, None)
+
+        turn_out = {"role": "assistant", "content": json.dumps({
+            "reply": "好，写卷纲。",
+            "actions": [{"kind": "gen_volumes"}]}, ensure_ascii=False),
+            "tool_calls": []}
+
+        def fake_turn(messages, cfg, *, tools, temperature=None,
+                      max_tokens=None, on_content=None):
+            return turn_out, None
+
+        with mock.patch.object(reports, "llm_tool_turn", side_effect=fake_turn), \
+                mock.patch.object(reports, "llm_call", side_effect=fake_llm):
+            out = novels_session.run_session_turn(
+                self.storage, self.uid, sess["id"], "写卷纲",
+                {"api_key": "k"}, {})
+        novel = self.storage.get_novel(self.uid)
+        self.assertEqual(len(novel["volumes"]), 1)   # 短篇硬闸：3 卷截成 1 卷
+        self.assertIn("截断", out["reply"])           # 截断说明并进回复
+        self.assertIn("结局", novel["volumes"][0]["summary"])  # 主线并入末卷
+
+        # set_volumes（agent 直写）同口径
+        turn_out2 = {"role": "assistant", "content": json.dumps({
+            "reply": "好", "actions": [{"kind": "set_volumes", "volumes": [
+                {"idx": 1, "title": "A", "summary": "a"},
+                {"idx": 2, "title": "B", "summary": "b"}]}]},
+            ensure_ascii=False), "tool_calls": []}
+
+        def fake_turn2(messages, cfg, *, tools, temperature=None,
+                       max_tokens=None, on_content=None):
+            return turn_out2, None
+
+        with mock.patch.object(reports, "llm_tool_turn", side_effect=fake_turn2):
+            out2 = novels_session.run_session_turn(
+                self.storage, self.uid, sess["id"], "改卷纲",
+                {"api_key": "k"}, {})
+        self.assertEqual(len(self.storage.get_novel(self.uid)["volumes"]), 1)
+        self.assertIn("截断", out2["reply"])
+
     def test_resolve_chapter_by_number_and_empty(self):
         from vigil.novels_session import _resolve_chapter
         ch2 = self.storage.add_chapter(self.uid, title="第二章")

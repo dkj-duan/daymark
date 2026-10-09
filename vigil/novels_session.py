@@ -24,7 +24,7 @@ def book_context(storage, novel_uid: str) -> str:
     rows = storage.list_chapters(novel_uid)
     lines = [f"书名：{novel.get('title') or '（未命名）'}",
              f"题材：{novel.get('genre') or '（未定）'}  风格：{novel.get('style') or '通用'}",
-             f"篇幅档位：{novel.get('length_type') or 'medium'}"]
+             f"篇幅档位：{novel.get('length_type') or 'long'}"]
     syn = (novel.get("synopsis") or "").strip()
     lines.append("总纲："
                  + (syn[:600] + ("…" if len(syn) > 600 else "") if syn
@@ -245,8 +245,12 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             if not isinstance(vols, list) or not vols:
                 logs.append("卷纲解析失败")
                 return
+            # 提示词是软约束：按篇幅档位硬截断（短篇=1 卷），超档主线并入末卷
+            novel_row = storage.get_novel(novel_uid) or {}
+            vols, note = nm.clamp_volumes(novel_row, vols)
             storage.update_novel(novel_uid, volumes=vols)
-            logs.append(f"卷纲已写入（{len(vols)} 卷）")
+            logs.append(f"卷纲已写入（{len(vols)} 卷）"
+                        + (f"；{note}" if note else ""))
         elif kind == "gen_bible":
             system, user, temp = nm.build_messages(
                 storage, novel_uid, None, "bible_from_synopsis", prompt=prompt)
@@ -329,8 +333,12 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
         elif kind == "set_volumes":
             vols = act.get("volumes")
             if isinstance(vols, list) and vols:
+                # 与 gen_volumes 同口径：agent 直写卷纲也过篇幅硬闸
+                novel_row = storage.get_novel(novel_uid) or {}
+                vols, note = nm.clamp_volumes(novel_row, vols)
                 storage.update_novel(novel_uid, volumes=vols)
-                logs.append(f"卷纲已更新（{len(vols)} 卷）")
+                logs.append(f"卷纲已更新（{len(vols)} 卷）"
+                            + (f"；{note}" if note else ""))
             else:
                 logs.append("卷纲内容无效")
         elif kind == "search":
@@ -361,6 +369,8 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     from . import novels_agent as na
 
     history = storage.list_session_msgs(session_id, limit=24)
+    log.info("会话轮次开始 session=%s novel=%s 用户=%d字 历史=%d条",
+             session_id, novel_uid[:8], len(user_text or ""), len(history))
     msgs = [{"role": "system", "content": SYSTEM + "\n\n【本书现状】\n"
              + book_context(storage, novel_uid)}]
     for h in history:
@@ -387,15 +397,23 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
         actions = []
 
     logs: list[str] = []
+    plan_kinds = [str(a.get("kind") or "?") for a in actions[:MAX_ACTIONS]]
+    if plan_kinds:
+        log.info("会话动作计划：%s", ",".join(plan_kinds))
     for act in actions[:MAX_ACTIONS]:
         t0 = time.monotonic()
         brief = json.dumps(
-            {k: act.get(k) for k in ("kind", "chapter_id", "query")
-             if act.get(k) is not None}, ensure_ascii=False)[:120]
+            {k: (str(act.get(k))[:80] if k == "prompt" else act.get(k))
+             for k in ("kind", "chapter_id", "query", "prompt")
+             if act.get(k) is not None}, ensure_ascii=False)[:220]
         _do_action(storage, novel_uid, act, cfg, scene, logs)
+        summary = logs[-1] if logs else ""
+        log.info("会话动作 %s 参数=%s 耗时%.1fs：%s",
+                 act.get("kind") or "?", brief,
+                 time.monotonic() - t0, summary)
         events.append({"event": "tool_call", "name": str(act.get("kind") or "?"),
-                       "args_brief": brief, "result_preview": (logs[-1] if logs else ""),
-                       "ok": not (logs and ("失败" in logs[-1] or "无法" in logs[-1])),
+                       "args_brief": brief, "result_preview": summary,
+                       "ok": not ("失败" in summary or "无法" in summary),
                        "ms": int((time.monotonic() - t0) * 1000),
                        "cached": False, "write": True})
         if on_event:
@@ -406,5 +424,8 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
 
     if logs:
         reply = reply.rstrip() + "\n" + "\n".join(f"· {x}" for x in logs)
+    log.info("会话轮次结束 session=%s 动作=%d 回复=%d字 事件=%d",
+             session_id, min(len(actions), MAX_ACTIONS), len(reply),
+             len(events))
     storage.add_session_msg(session_id, "assistant", reply, events)
     return {"reply": reply, "events": events}

@@ -135,6 +135,7 @@ def dispatch(ctx: ToolContext, tc: dict, cache: dict,
                     "target_kind": prev.get("target_kind"),
                     "target_id": prev.get("target_id")}
     try:
+        t0 = time.monotonic()
         ctx.current_call_id = tcid
         result = tool_def.handler(ctx, **args)
     except TypeError as e:
@@ -150,6 +151,11 @@ def dispatch(ctx: ToolContext, tc: dict, cache: dict,
             cache[key] = result
     else:
         failures[name] = failures.get(name, 0) + 1
+    log.info("工具 %s args=%s → ok=%s%s 耗时%.0fms%s",
+             name, json.dumps(args, ensure_ascii=False)[:200],
+             bool(result.get("ok")), " cached" if result.get("cached") else "",
+             (time.monotonic() - t0) * 1000,
+             "" if result.get("ok") else f" err={str(result.get('error') or '')[:120]}")
     return result
 
 
@@ -174,6 +180,9 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
 
     budget = int(max_calls if max_calls is not None
                  else DEFAULT_BUDGET.get(role, 8))
+    log.info("工具循环开始 role=%s 工具=[%s] 预算=%d 轮次≤%d",
+             role, ",".join((s.get("function") or {}).get("name") or "?"
+                            for s in schemas), budget, max_turns)
     msgs = list(messages)
     events: list[dict] = []
     cache: dict = {}
@@ -213,6 +222,8 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
             _progress()
         tcs = msg.get("tool_calls") or []
         if not tcs:
+            log.info("工具循环结束 role=%s 调用=%d degraded=%s 正文=%d字",
+                     role, calls, degraded, len(msg.get("content") or ""))
             return {"text": msg.get("content") or "", "events": events,
                     "calls": calls, "degraded": degraded, "error": None,
                     "reasoning": "".join(think_parts)}
@@ -251,6 +262,7 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
 
     # 轮次用尽：不带 tools 强制收尾（degraded，调用方据此提示）
     degraded = True
+    log.warning("工具循环轮次用尽 role=%s 调用=%d，强制收尾", role, calls)
     msgs.append({"role": "user",
                   "content": "（工具轮次已用尽：请基于已有信息直接输出最终结果，"
                              "不要再调用任何工具。）"})

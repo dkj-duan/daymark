@@ -431,6 +431,10 @@ export default function NovelWorkspace({ uid, go }) {
   const [skipWizard, setSkipWizard] = useState(false);
   const [genesisOpen, setGenesisOpen] = useState(false);   // 工作台里重新打开「从简述生成全书」
   const [genesisTab, setGenesisTab] = useState('session'); // session=会话智能体 / wizard=分步向导
+  // 搭建视图粘性：空书进来后由你点「进入工作台」才退出——
+  // 不能靠 isEmpty 判渲染，否则 AI 一写总纲就自动跳走
+  const [setupView, setSetupView] = useState(null);
+  const setupDecidedRef = useRef(false);
   const edApiRef = useRef(null);       // ChapterEditor 暴露的编辑器 API
   const aiBarRef = useRef(null);
   const sidePanelRef = useRef(null);
@@ -457,6 +461,13 @@ export default function NovelWorkspace({ uid, go }) {
       setChapters(d.chapters || []);
       setBible(d.bible || []);
       setCurrentId((cur) => cur || (d.chapters?.[0]?.id ?? null));
+      // 首次数据就绪时判定是否进搭建视图（此后粘住，AI 写入产物不再跳走）
+      if (!setupDecidedRef.current) {
+        setupDecidedRef.current = true;
+        const empty = !(d.novel && d.novel.synopsis)
+          && !(d.chapters || []).length && !(d.bible || []).length;
+        setSetupView(empty);
+      }
       api('GET', '/api/ai/status').then((r) => setNoKey(!r.has_key)).catch(() => {});
     } catch (e) { message.error(e.message); } finally { setLoading(false); }
   }, [uid, message]);
@@ -1302,8 +1313,8 @@ export default function NovelWorkspace({ uid, go }) {
   /* 空书 → 生成向导：一段简述生成整本书框架（总纲→人物/世界观→伏笔→大纲细纲→章节）；
      跳过向导后可从「章纲」页签的按钮重新打开，走同一套流程 */
   const isEmpty = !novel.synopsis && !chapters.length && !bible.length;
-  if ((isEmpty && !skipWizard) || genesisOpen) {
-    const fromWorkspace = genesisOpen && !(isEmpty && !skipWizard);
+  if (genesisOpen || (setupView && !skipWizard)) {
+    const fromWorkspace = genesisOpen && !(setupView && !skipWizard);
     return (
       <div className="page-screen novel-work nw-genesis">
         <div className="fit-none nw-top">
@@ -1340,6 +1351,7 @@ export default function NovelWorkspace({ uid, go }) {
               mode="panel"
               onChanged={() => load()}
               onGoWorkspace={() => {
+                setSetupView(false);
                 setGenesisOpen(false);
                 setSkipWizard(true);
                 load();
@@ -1349,8 +1361,17 @@ export default function NovelWorkspace({ uid, go }) {
           <NovelChatGenesis
             uid={uid} novel={novel} bible={bible} chapters={chapters}
             genre={novel.genre}
-            onDone={() => { setGenesisOpen(false); setSkipWizard(false); load(); }}
-            onSkip={() => { setGenesisOpen(false); setSkipWizard(true); }}
+            onDone={() => {
+              setSetupView(false);
+              setGenesisOpen(false);
+              setSkipWizard(false);
+              load();
+            }}
+            onSkip={() => {
+              setSetupView(false);
+              setGenesisOpen(false);
+              setSkipWizard(true);
+            }}
             backLabel={fromWorkspace ? '返回工作台' : '跳过，手动搭建'} />
         )}
       </div>
@@ -1635,7 +1656,6 @@ export default function NovelWorkspace({ uid, go }) {
             uid={uid}
             mode="panel"
             onChanged={() => load()}
-            onGoWorkspace={() => setChatPanel(false)}
             onClose={() => setChatPanel(false)} />
         </div>
       )}

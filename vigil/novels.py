@@ -231,6 +231,39 @@ def _style_system(style: str) -> str:
     return (NOVEL_STYLE_PROMPTS.get(style) or {}).get("system", "")
 
 
+def length_preset_of(novel: dict) -> dict:
+    """篇幅档位（全项目统一回落：未设置按 long）。"""
+    return NOVEL_LENGTH_PRESETS.get(
+        novel.get("length_type") or "long", NOVEL_LENGTH_PRESETS["long"])
+
+
+def clamp_volumes(novel: dict, volumes: list) -> tuple[list, str | None]:
+    """按篇幅档位硬截断卷数——提示词是软约束，这是最后一道闸。
+
+    超档时把多余卷的主线摘要并进末卷（别把结局丢了）。
+    idx 原样保留：手工分卷可能是稀疏编号（如只留第二卷），
+    重排会让章节 volume_idx 对不上卷。
+    返回 (volumes, 截断说明|None)。"""
+    lp = length_preset_of(novel)
+    try:
+        vmax = max(1, int(lp.get("vols_max") or 1))
+    except (TypeError, ValueError):
+        vmax = 1
+    vols = [dict(v) for v in (volumes or []) if isinstance(v, dict)]
+    if len(vols) <= vmax:
+        return vols, None
+    kept = vols[:vmax]
+    tail = "；".join(str(v.get("summary") or "")[:120]
+                    for v in vols[vmax:] if v.get("summary"))
+    if tail and kept:
+        last = kept[-1]
+        last["summary"] = (str(last.get("summary") or "")
+                           + f"\n（合并后续主线：{tail}）").strip()[:1200]
+    note = (f"篇幅档位「{lp['label']}」上限 {vmax} 卷，"
+            f"已截断 {len(vols) - vmax} 卷（主线并入末卷）")
+    return kept, note
+
+
 def _book_meta(novel: dict) -> str:
     """题材 + 篇幅 + 书名：全程进 system，让生成始终贴着创建时的选择。"""
     bits = []
@@ -238,8 +271,7 @@ def _book_meta(novel: dict) -> str:
         bits.append(f"书名：{novel['title']}")
     if novel.get("genre"):
         bits.append(f"题材类型：{novel['genre']}（情节、意象、节奏都要贴合该题材的类型惯例）")
-    lp = NOVEL_LENGTH_PRESETS.get(
-        novel.get("length_type") or "long", NOVEL_LENGTH_PRESETS["long"])
+    lp = length_preset_of(novel)
     bits.append(f"篇幅：{lp['label']}（{lp['total']}；{lp['volumes']}；"
                 f"{lp['chapters']}；{lp['words']}）")
     return "\n".join(bits)
@@ -500,8 +532,7 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
     b = _bible_by_category(storage, novel_uid)
     rules = _rules_text(b["world"])
     style_sys = _style_system(novel.get("style") or "")
-    length_preset = NOVEL_LENGTH_PRESETS.get(
-        novel.get("length_type") or "long", NOVEL_LENGTH_PRESETS["long"])
+    length_preset = length_preset_of(novel)
 
     parts = []   # (标签, 内容) 块；模型上下文 1M，全量传入不截断
     # 篇幅/题材约束：规划与写正文都要贴着创建时的选择

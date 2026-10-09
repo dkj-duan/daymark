@@ -30,6 +30,26 @@ GIT_FIELD_SEP = "\x1f"      # git log 字段分隔
 GIT_RECORD_SEP = "\x1e"     # git log 记录分隔
 LLM_TIMEOUT = 30
 
+log = logging.getLogger("vigil.llm")
+
+
+def _msgs_brief(messages: list) -> str:
+    """请求消息摘要（条数/总字数）——内容正文不全量落日志，只留体量。"""
+    n = 0
+    for m in messages or []:
+        n += len(str(m.get("content") or ""))
+    return f"msgs={len(messages or [])}/{n}字"
+
+
+def _tools_brief(tools) -> str:
+    names = []
+    for t in tools or []:
+        try:
+            names.append(t["function"]["name"])
+        except (KeyError, TypeError):
+            pass
+    return ",".join(names) or "-"
+
 
 def day_str(d: datetime.date) -> str:
     return d.strftime("%Y-%m-%d")
@@ -782,6 +802,10 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
         "max_tokens": params["max_tokens"],
         **_thinking_block(cfg),
     }
+    t0 = time.monotonic()
+    log.info("llm_call 请求 model=%s temp=%s max_tokens=%s %s",
+             model, body["temperature"], body["max_tokens"],
+             _msgs_brief(messages))
     last_err = None
     for attempt in range(2):
         try:
@@ -794,23 +818,35 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
                     "message", {}).get("reasoning_content") or ""
                 salvaged = _salvage_from_reasoning(reasoning)
                 if salvaged:
+                    log.info("llm_call 完成（思考中捞稿）耗时%.1fs 正文%d字",
+                             time.monotonic() - t0, len(salvaged))
                     return strip_code_fence(salvaged), None
                 # 只吐思考/空正文：关思考重试一次（思考会吃光 max_tokens）
                 if not (cfg or {}).get("thinking") is False:
+                    log.warning("llm_call 空正文，关思考重试（思考 %d 字）",
+                                len(reasoning or ""))
                     t2, e2 = llm_call(
                         messages, {**(cfg or {}), "thinking": False},
                         temperature=temperature, max_tokens=max_tokens)
                     if t2:
                         return t2, None
                     return None, e2 or "LLM 返回为空"
+                log.warning("llm_call 完成 耗时%.1fs：LLM 返回为空",
+                            time.monotonic() - t0)
                 return None, "LLM 返回为空"
+            log.info("llm_call 完成 耗时%.1fs 正文%d字",
+                     time.monotonic() - t0, len(text))
             return strip_code_fence(text), None
         except Exception as e:
             last_err = e
+            log.warning("llm_call 异常（第 %d 次）%s：%s",
+                        attempt + 1, type(e).__name__, e)
             if attempt == 0 and _retryable(e):
                 time.sleep(0.8)
                 continue
             break
+    log.warning("llm_call 失败 耗时%.1fs：%s",
+                time.monotonic() - t0, _error_text(last_err) if last_err else "-")
     return None, _error_text(last_err) if last_err else "LLM 调用失败"
 
 
@@ -849,6 +885,10 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
         "tool_choice": "auto",
         **_thinking_block(cfg),
     }
+    t0 = time.monotonic()
+    log.info("llm_tool_turn 请求 model=%s temp=%s max_tokens=%s tools=[%s] %s",
+             model, body["temperature"], body["max_tokens"],
+             _tools_brief(tools), _msgs_brief(messages))
     last_err = None
     for attempt in range(2):
         try:
@@ -912,6 +952,11 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
             if reasoning:
                 msg["reasoning"] = reasoning
             if tool_calls or content:
+                log.info("llm_tool_turn 完成 耗时%.1fs 正文%d字 思考%d字 "
+                         "tool_calls=%s",
+                         time.monotonic() - t0, len(content),
+                         len(reasoning),
+                         ",".join(t["function"]["name"] for t in tool_calls) or "-")
                 return msg, None
             # 只吐思考没正文：关思考重试一次，与 llm_call 同款
             if reasoning and not (cfg or {}).get("thinking") is False:
@@ -922,10 +967,15 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
             return None, "LLM 返回为空"
         except Exception as e:
             last_err = e
+            log.warning("llm_tool_turn 异常（第 %d 次）%s：%s",
+                        attempt + 1, type(e).__name__, e)
             if attempt == 0 and _retryable(e):
                 time.sleep(0.8)
                 continue
             break
+    log.warning("llm_tool_turn 失败 耗时%.1fs：%s",
+                time.monotonic() - t0,
+                _error_text(last_err) if last_err else "-")
     return None, _error_text(last_err) if last_err else "LLM 调用失败"
 
 
@@ -993,6 +1043,10 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
         "stream": True,
         **_thinking_block(cfg),
     }
+    t0 = time.monotonic()
+    log.info("llm_call_stream 请求 model=%s temp=%s max_tokens=%s %s",
+             model, body["temperature"], body["max_tokens"],
+             _msgs_brief(messages))
     text_parts: list[str] = []
     reason_parts: list[str] = []
     finish_reason = None
@@ -1022,6 +1076,8 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
                 if on_delta:
                     on_delta("".join(text_parts), "".join(reason_parts))
     except Exception as e:   # noqa: BLE001 - 中断也返回已收到的部分
+        log.warning("llm_call_stream 中断 耗时%.1fs 已收正文%d字：%s",
+                    time.monotonic() - t0, len("".join(text_parts)), e)
         return "".join(text_parts), "".join(reason_parts), \
             _error_text(e) or "流式调用失败"
     text = "".join(text_parts)
@@ -1050,7 +1106,12 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
                 "或关闭深度思考/换非推理模型")
         if finish_reason == "length":
             return "", reasoning, "输出被截断（finish_reason=length）且无正文：请调大 Max Tokens"
+        log.warning("llm_call_stream 完成 耗时%.1fs：LLM 返回为空",
+                    time.monotonic() - t0)
         return "", reasoning, "LLM 返回为空（接口未返回正文，请检查模型名是否正确）"
+    log.info("llm_call_stream 完成 耗时%.1fs 正文%d字 思考%d字 finish=%s",
+             time.monotonic() - t0, len(text), len("".join(reason_parts)),
+             finish_reason or "-")
     return text, "".join(reason_parts), None
 
 

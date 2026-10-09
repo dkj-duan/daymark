@@ -152,19 +152,33 @@ class NovelApiMixin:
 
     def novel_update(self, match, query, body):
         body = body or {}
+        uid = match.group(1)
+        note = None
+        volumes = body.get("volumes") if "volumes" in body else None
+        if isinstance(volumes, list):
+            # 篇幅档位硬闸：短篇=1 卷……模型/前端给超了都在这里截（提示词只是软约束）
+            cur = self.storage.get_novel(uid) or {}
+            length_type = (body.get("length_type")
+                           if "length_type" in body else None) \
+                or cur.get("length_type")
+            vols, note = novels_mod.clamp_volumes(
+                {"length_type": length_type}, volumes)
+            if note:
+                log.info("novel_update %s：%s", uid[:8], note)
+            volumes = vols
         novel = self.storage.update_novel(
-            match.group(1),
+            uid,
             title=body.get("title") if "title" in body else None,
             author=body.get("author") if "author" in body else None,
             genre=body.get("genre") if "genre" in body else None,
             style=body.get("style") if "style" in body else None,
             length_type=body.get("length_type") if "length_type" in body else None,
             synopsis=body.get("synopsis") if "synopsis" in body else None,
-            volumes=body.get("volumes") if "volumes" in body else None,
+            volumes=volumes,
             status=body.get("status") if "status" in body else None)
         if not novel:
             raise ApiError(404, "书不存在或已删除")
-        return 200, {"novel": novel}
+        return 200, {"novel": novel, "clamp_note": note}
 
     def novel_delete(self, match, query, body):
         novel = self.storage.delete_novel(match.group(1))
@@ -677,6 +691,9 @@ class NovelApiMixin:
                     action, scene.get("max_tokens"), cfg.get("max_tokens"),
                     target_words=tw)
             job["live"] = None   # 非流式步骤：泡里只留阶段标签，不挂上一步的文本
+            log.info("批量动作 %s 开始 prompt=%d字",
+                     action, len(prompt or ""))
+            t_act = time.monotonic()
             acfg = cfg
             if action in ("verify_chapter", "review"):
                 acfg, _sc = self._novel_llm(action)   # 评审可用异源模型
@@ -701,6 +718,8 @@ class NovelApiMixin:
                     temperature=temperature, max_tokens=max_tokens)
             if err and not text:
                 raise RuntimeError(f"{action} 失败：{err}")
+            log.info("批量动作 %s 完成 耗时%.1fs 正文=%d字",
+                     action, time.monotonic() - t_act, len(text or ""))
             job["live"] = None
             _push_batch_msg(job, _PHASE_LABEL.get(action, action), text)
             return text
@@ -826,6 +845,11 @@ class NovelApiMixin:
         job["phase"] = "评审"
         for round_i in range(loop_rounds):
             verdict = critic_verdict()
+            log.info("评审轮次 %d/%d verdict=%s 缺口=%d",
+                     round_i + 1, loop_rounds,
+                     "ok" if (verdict or {}).get("ok") else
+                     ("解析失败" if verdict is None else "miss"),
+                     len(valid_misses(verdict or {})))
             if verdict is None:
                 break   # 解析不了：别死磕，放行
             last_verdict = verdict
