@@ -1,13 +1,12 @@
-/* 小说会话智能体（MiMoCode 式 REPL）：一本书多个持久会话。
-   自然语言下指令 → AI 自己定位章节/动作 → 执行（写/改/评/档）→ 回复。
-   布局：左侧会话列表 + 中间消息流 + 底部胶囊输入（与搭建向导同视觉语言）。 */
+/* 小说会话：可持续对话的写作搭档（流式打字机，对齐 SSH AI 助手）。
+   用户右 / 搭档左；回复边生成边刷；命令条输入（与 SSH 同套）。 */
 import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp } from 'antd';
 import {
-  CheckOutlined, LoadingOutlined, MessageOutlined, PlusOutlined,
-  RightOutlined, SendOutlined, StopOutlined,
+  LoadingOutlined, MessageOutlined, PlusOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import CommandBar from './CommandBar.jsx';
 import { ToolRows, ThinkBlock } from './NovelChatGenesis.jsx';
 
 const QUICK = [
@@ -15,6 +14,68 @@ const QUICK = [
   '写第一章，强钩子开场',
   '评审最新一章，列出问题',
 ];
+const POLL_MS = 250;
+
+/** 超长正文才折叠；对话回复默认全文（流式时始终展开）。 */
+function ReplyBody({ text, streaming }) {
+  const t = String(text || '');
+  const [open, setOpen] = useState(false);
+  if (streaming || t.length <= 1200) {
+    return <div className="nws-bubble-text">{t}</div>;
+  }
+  return (
+    <div className="nws-fold">
+      {!open ? (
+        <>
+          <div className="nws-bubble-text">{t.slice(0, 400).trimEnd()}…</div>
+          <button type="button" className="nws-fold-btn"
+                  onClick={() => setOpen(true)}>展开全文（{t.length} 字）</button>
+        </>
+      ) : (
+        <>
+          <div className="nws-bubble-text">{t}</div>
+          <button type="button" className="nws-fold-btn"
+                  onClick={() => setOpen(false)}>收起</button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** 操作摘要行（· xxx）与正文拆开。 */
+function splitReply(content) {
+  const lines = String(content || '').split('\n');
+  const logs = [];
+  const rest = [];
+  for (const ln of lines) {
+    if (/^· /.test(ln) && logs.length < 12) logs.push(ln.slice(2));
+    else rest.push(ln);
+  }
+  return { text: rest.join('\n').trim(), logs };
+}
+
+function Bubble({ m }) {
+  const streaming = !!m.streaming;
+  const { text, logs } = splitReply(m.content);
+  return (
+    <div className={`nws-row them${m.error ? ' err' : ''}`}>
+      <div className="nws-ava">{m.error ? '!' : '搭'}</div>
+      <div className="nws-col">
+        <div className="nws-bubble">
+          <ToolRows events={m.events} />
+          <ThinkBlock text={m.reasoning} live={streaming && !!m.reasoning} />
+          {logs.length > 0 && (
+            <div className="nws-logs">
+              {logs.map((x, i) => <div key={i} className="nws-log">· {x}</div>)}
+            </div>
+          )}
+          <ReplyBody text={text} streaming={streaming} />
+          {streaming && <span className="nws-cursor">▍</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function NovelSessionChat({
   uid, onGoWorkspace, onChanged, mode = 'full', onClose,
@@ -24,16 +85,32 @@ export default function NovelSessionChat({
   const [sid, setSid] = useState(null);
   const [msgs, setMsgs] = useState([]);
   const [input, setInput] = useState('');
-  const [job, setJob] = useState(null);        // 轮询中的 job
-  const [live, setLive] = useState({ think: '', tools: [] });
+  const [job, setJob] = useState(null);
+  const [live, setLive] = useState({ think: '', tools: [], text: '' });
   const streamRef = useRef(null);
   const pollRef = useRef(null);
-  const stopRef = useRef(false);
+  const stickRef = useRef(true);
+  const inputRef = useRef(null);
+  const [atBottom, setAtBottom] = useState(true);
 
   useEffect(() => {
     const el = streamRef.current;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [msgs, live, job]);
+
+  const onScroll = () => {
+    const el = streamRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    stickRef.current = near;
+    setAtBottom(near);
+  };
+  const jumpBottom = () => {
+    const el = streamRef.current;
+    stickRef.current = true;
+    setAtBottom(true);
     if (el) el.scrollTop = el.scrollHeight;
-  }, [msgs, job, live]);
+  };
 
   const loadSessions = async () => {
     try {
@@ -70,10 +147,16 @@ export default function NovelSessionChat({
 
   const say = async (text) => {
     const t = String(text || '').trim();
-    if (!t || job) return;
-    stopRef.current = false;
+    if (!t || job || !sid) return;
     setInput('');
-    setMsgs((m) => [...m, { id: `u${Date.now()}`, role: 'user', content: t }]);
+    stickRef.current = true;
+    // 立刻上屏：用户气泡 + 空的流式搭档气泡（对齐 SSH 助手）
+    const localId = `u${Date.now()}`;
+    setMsgs((m) => [...m,
+      { id: localId, role: 'user', content: t },
+      { id: `a${Date.now()}`, role: 'assistant', content: '', streaming: true,
+        reasoning: '', events: [] }]);
+    setLive({ think: '', tools: [], text: '' });
     try {
       const r0 = await api('POST', `/api/novels/sessions/${sid}/messages`,
         { text: t });
@@ -82,30 +165,59 @@ export default function NovelSessionChat({
         try {
           const r = await api('GET',
             `/api/ai/chat/result?job_id=${encodeURIComponent(r0.job_id)}`);
-          setLive({ think: r.reasoning || '', tools: r.events || [] });
+          const preview = r.text || '';
+          setLive({ think: r.reasoning || '', tools: r.events || [], text: preview });
+          // 流式增量刷最后一条 assistant
+          setMsgs((prev) => prev.map((m, i) => (
+            i === prev.length - 1 && m.role === 'assistant' && m.streaming
+              ? {
+                ...m,
+                content: preview,
+                reasoning: r.reasoning || '',
+                events: r.events || [],
+              }
+              : m)));
           if (r.done) {
             clearInterval(pollRef.current);
             setJob(null);
-            setLive({ think: '', tools: [] });
-            if (r.error) message.error(r.error);
+            setLive({ think: '', tools: [], text: '' });
+            if (r.error) {
+              setMsgs((prev) => prev.map((m, i) => (
+                i === prev.length - 1
+                  ? { ...m, streaming: false, error: true,
+                      content: `出错了：${r.error}` }
+                  : m)));
+            } else {
+              setMsgs((prev) => prev.map((m, i) => (
+                i === prev.length - 1 ? { ...m, streaming: false } : m)));
+            }
+            // 落库版替换本地气泡（含动作摘要）
             await loadMsgs(sid);
-            onChanged && onChanged();   // 章节/设定可能变了，刷新壳
+            onChanged && onChanged();
             loadSessions();
+            inputRef.current?.focus();
           }
         } catch {
           clearInterval(pollRef.current);
           setJob(null);
+          setMsgs((prev) => prev.map((m, i) => (
+            i === prev.length - 1 && m.streaming
+              ? { ...m, streaming: false, error: true, content: '连接中断' }
+              : m)));
         }
-      }, 400);
+      }, POLL_MS);
     } catch (e) {
       message.error(e.message);
+      setMsgs((prev) => prev.map((m, i) => (
+        i === prev.length - 1 && m.streaming
+          ? { ...m, streaming: false, error: true, content: e.message }
+          : m)));
     }
   };
 
   return (
     <div className={`nws nws-${mode}`}>
-      {/* 会话列表（full=侧栏；panel=顶部切换） */}
-      {mode === 'full' ? (
+      {mode === 'full' && (
         <aside className="nws-side">
           <button type="button" className="nws-new" onClick={newSession}>
             <PlusOutlined /> 新会话
@@ -121,7 +233,8 @@ export default function NovelSessionChat({
             ))}
           </div>
         </aside>
-      ) : (
+      )}
+      {mode === 'panel' && (
         <div className="nws-head">
           <select className="nws-sel" value={sid || ''}
                   disabled={!!job}
@@ -140,88 +253,75 @@ export default function NovelSessionChat({
           )}
         </div>
       )}
+      {mode === 'dock' && (
+        <div className="nws-dock-bar">
+          <select className="nws-sel" value={sid || ''}
+                  disabled={!!job}
+                  onChange={(e) => setSid(Number(e.target.value))}>
+            {sessions.map((s) => (
+              <option key={s.id} value={s.id}>{s.title || '会话'}</option>
+            ))}
+          </select>
+          <button type="button" className="nws-new mini" title="新会话"
+                  disabled={!!job} onClick={newSession}>
+            <PlusOutlined />
+          </button>
+        </div>
+      )}
 
-      {/* 消息流 */}
       <div className="nws-main">
-        <div className="nwc-stream" ref={streamRef}>
+        <div className="nws-stream" ref={streamRef} onScroll={onScroll}>
           {msgs.length === 0 && !job && (
             <div className="nws-hero">
-              <div className="nwc-hero-title">写作会话</div>
-              <div className="nwc-hero-sub">
-                像聊天一样指挥我：说你想写哪一章、想改哪里、要搭什么框架——
-                我自己定位章节和动作。可以随时开新会话分开不同的任务。
+              <div className="nws-hero-title">聊着写</div>
+              <div className="nws-hero-sub">
+                直接说你想干什么——写哪一章、改哪一句、问问设定都行。
+                我自己找章节、自己动手；改一句不用整章重写。
               </div>
               <div className="nws-quick">
                 {QUICK.map((q) => (
-                  <button key={q} type="button" className="nwc-chip"
+                  <button key={q} type="button" className="nws-chip"
                           onClick={() => say(q)}>{q}</button>
                 ))}
               </div>
             </div>
           )}
-          {msgs.map((m) => {
-            if (m.role === 'user') {
-              return <div className="nwc-me" key={m.id}>{m.content}</div>;
-            }
-            return (
-              <div className="nwc-turn" key={m.id}>
-                <div className="nwc-turn-head">
-                  <span className="nwc-ava">✦</span>
-                  <b>AI</b>
+          {msgs.map((m) => (
+            m.role === 'user' ? (
+              <div className="nws-row me" key={m.id}>
+                <div className="nws-bubble me">{m.content}</div>
+              </div>
+            ) : <Bubble m={m} key={m.id} />
+          ))}
+          {/* 流式中但气泡尚未刷到工具/思考时的底噪 */}
+          {job && !live.text && !live.think && !live.tools.length && (
+            <div className="nws-row them" key="typing">
+              <div className="nws-ava spin"><LoadingOutlined /></div>
+              <div className="nws-col">
+                <div className="nws-bubble">
+                  <div className="nws-typing"><i /><i /><i /></div>
                 </div>
-                <ToolRows events={m.events} />
-                <div className="nwc-turn-text">{m.content}</div>
               </div>
-            );
-          })}
-          {job && (
-            <div className="nwc-turn live">
-              <div className="nwc-turn-head">
-                <span className="nwc-ava spin"><LoadingOutlined /></span>
-                <b>正在处理</b>
-              </div>
-              <ToolRows events={live.tools} />
-              <ThinkBlock text={live.think} live={!!live.think} />
-              {!live.think && !live.tools.length && (
-                <div className="nwc-turn-text dim">思考中…</div>
-              )}
             </div>
+          )}
+          {!atBottom && (
+            <button type="button" className="nws-jump" onClick={jumpBottom}>
+              回到最新
+            </button>
           )}
         </div>
 
-        {/* 输入 */}
-        <div className="nwc-inputbar">
-          <div className="nwc-pill">
-            <input className="nwc-in"
-                   value={input}
-                   disabled={!!job}
-                   placeholder="告诉 AI 你要写什么、改哪里……"
-                   onChange={(e) => setInput(e.target.value)}
-                   onKeyDown={(e) => {
-                     if (e.key === 'Enter' && !e.shiftKey) {
-                       e.preventDefault();
-                       say(input);
-                     }
-                   }} />
-            {job ? (
-              <button type="button" className="nwc-send stop" title="停止"
-                      onClick={() => {
-                        stopRef.current = true;
-                        clearInterval(pollRef.current);
-                        setJob(null);
-                        message.info('已停止跟踪（服务端任务会跑完这一步）');
-                      }}>
-                <StopOutlined />
-              </button>
-            ) : (
-              <button type="button" className="nwc-send" title="发送"
-                      disabled={!input.trim()} onClick={() => say(input)}>
-                <SendOutlined />
-              </button>
-            )}
-          </div>
+        <div className="nws-inputbar">
+          <CommandBar
+            value={input}
+            onChange={setInput}
+            onSend={() => say(input)}
+            busy={!!job}
+            inputRef={inputRef}
+            placeholder="说你想写什么、改哪里，或随便聊聊……"
+          />
           {onGoWorkspace && (
-            <button type="button" className="nwc-skip" onClick={onGoWorkspace}>
+            <button type="button" className="nws-skip" onClick={onGoWorkspace}>
               <RightOutlined /> 返回工作台
             </button>
           )}

@@ -530,6 +530,37 @@ class NovelApiTest(unittest.TestCase):
         ch = next(c for c in d2["chapters"] if c["id"] == self.cid)
         self.assertEqual(ch["issues"][0]["detail"], "埋了没登记")
 
+    def test_tool_writes_list_and_revert_api(self):
+        """改动历史：列表带 hunk，单条 LIFO 回滚后正文还原。"""
+        from vigil import novels_agent as na
+        self.storage.update_chapter(self.cid, body="甲乙丙丁戊。" * 20 + "句末唯一处")
+        ctx = na.ToolContext(storage=self.storage, novel_uid=self.uid,
+                             chapter_id=self.cid, run_id="api-t",
+                             cfg={"api_key": "k"}, current_call_id="api-t1")
+        r = na.dispatch(ctx, {"id": "api-t1", "function": {
+            "name": "edit_text",
+            "arguments": '{"old": "句末唯一处", "new": "XY改过"}'}}, {}, {})
+        self.assertTrue(r["ok"], r)
+        _, d = self.call("GET", f"/api/novels/chapters/{self.cid}/tool-writes")
+        self.assertTrue(d["ok"])
+        self.assertEqual(len(d["writes"]), 1)
+        w = d["writes"][0]
+        self.assertEqual(w["tool_name"], "edit_text")
+        self.assertEqual(w["hunk"]["del"], "句末唯一处")
+        self.assertEqual(w["hunk"]["ins"], "XY改过")
+        self.assertIn("body", d["chapter"])
+        _, d2 = self.call("POST",
+                          f"/api/novels/chapters/{self.cid}/tool-writes/revert",
+                          {"tool_call_id": "api-t1"})
+        self.assertTrue(d2["ok"])
+        self.assertIn("句末唯一处", d2["chapter"]["body"])
+        self.assertNotIn("XY改过", d2["chapter"]["body"])
+        # 已回滚再撤 → 400
+        with self.assertRaises(ApiError):
+            self.call("POST",
+                      f"/api/novels/chapters/{self.cid}/tool-writes/revert",
+                      {"tool_call_id": "api-t1"})
+
     def test_strip_meta_tail(self):
         from vigil.novels import strip_meta_tail
         body = "　　她盯着那点红光看了三秒。\n\n【本章存档·新人物登记】" \
@@ -692,6 +723,56 @@ class NovelApiTest(unittest.TestCase):
 
     def test_action_max_tokens_prefers_global_setting(self):
         """设置页的全局 Max Tokens 不能被场景默认值顶掉。"""
+        from vigil.novels import action_max_tokens
+        # 全局 131072 时，场景 16000 不能压回去
+        self.assertGreaterEqual(
+            action_max_tokens("gen_chapter", 16000, 131072), 131072)
+        self.assertGreaterEqual(
+            action_max_tokens("gen_chapter", 16000, 512), 16000)  # 动作仍有下限
+
+    def test_foreshadow_plan_context_has_roster_and_synopsis(self):
+        """伏笔规划必须带总纲/名册——否则会自创「江迟/九鼎」和人物卡打架。"""
+        from vigil import novels as nm
+        self.storage.update_novel(
+            self.uid, title="称帝",
+            synopsis="主角尘埃在江城玩《王座》。")
+        self.storage.add_bible(
+            self.uid, "character", name="尘埃", content="网管",
+            extras={"role": "主角", "aliases": []})
+        self.storage.add_bible(
+            self.uid, "world", name="王座", content="游戏",
+            extras={"rules": "反馈只认既成成就"})
+        system, user, _ = nm.build_messages(
+            self.storage, self.uid, None, "foreshadow_plan")
+        self.assertIn("尘埃", user)
+        self.assertIn("王座", user)
+        self.assertIn("总纲", user)
+        self.assertIn("禁止", user)   # 专名硬锁
+        # bible_from_synopsis 同样要锁已有名
+        _s2, u2, _ = nm.build_messages(
+            self.storage, self.uid, None, "bible_from_synopsis")
+        self.assertIn("尘埃", u2)
+
+    def test_llm_timeout_scales_with_max_tokens(self):
+        """大输出不能被 30s 读超时掐断；设置值不设上限。"""
+        from vigil.reports import llm_params
+        # 小输出：用设置值
+        self.assertEqual(
+            llm_params({"timeout_sec": 30, "max_tokens": 1024})["timeout"], 30)
+        # 大输出：按 max_tokens 抬高（131072 → ≥180s）
+        self.assertGreaterEqual(
+            llm_params({"timeout_sec": 30, "max_tokens": 131072})["timeout"],
+            180)
+        # 设置值更大时保留设置（无上限）
+        self.assertEqual(
+            llm_params({"timeout_sec": 3600, "max_tokens": 4096})["timeout"],
+            3600)
+        # 防误填：低于 5s 抬到 5s
+        self.assertEqual(
+            llm_params({"timeout_sec": 1, "max_tokens": 512})["timeout"], 5)
+
+    def test_action_max_tokens_ignores_small_scene(self):
+        """动作下限/字数折算与全局设置取 max，场景值不能压低。"""
         from vigil import novels as nm
         from vigil.settings_contract import ai_scene_settings
         # 用户设了 131072 → book_plan/写正文都要拿到它

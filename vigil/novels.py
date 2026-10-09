@@ -744,6 +744,21 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
         parts.append(("总纲", _clip(novel.get("synopsis") or "", 4000), 4000))
         if prompt:
             parts.append(("作者简述", _clip(prompt, 1000), 1000))
+        # 已有设定要锁名：再生成/补全时禁止另起一套人名与书名
+        roster = build_roster(storage, novel_uid)
+        if roster.strip():
+            parts.append(("已有人员名单（禁止改名/另起一套）", roster, _BUDGET["roster"]))
+
+    if action == "foreshadow_plan":
+        # 伏笔必须用同一套专名。缺这段时模型会自创「江迟/九鼎/苏晚」——
+        # 与人物卡的「尘埃/王座」对不上（真实环境踩过）。
+        parts.append(("总纲", _clip(novel.get("synopsis") or "", _BUDGET["outline"]),
+                      _BUDGET["outline"] + 900))
+        parts.append(("人物名册（伏笔只能用这些人名/别名，禁止新造主角名）",
+                      build_roster(storage, novel_uid), _BUDGET["roster"]))
+        if rules:
+            parts.append(("世界观硬规则（游戏名/地名以此为准）", rules,
+                          _BUDGET["rules"]))
 
     if action == "book_plan":
         parts.append(("篇幅要求", f"{length_preset['total']}；分 {length_preset['volumes']}；"
@@ -1107,6 +1122,8 @@ _ACTIONS = {
     },
     "bible_from_synopsis": {
         "instruction": "请基于总纲深思熟虑地生成核心设定集（人物与世界观）。"
+                       "**专名硬锁**：人名/游戏名/地名必须与总纲、已有名单完全一致"
+                       "（禁止出现第二套主角名或第二套游戏名）。"
                        "只输出 JSON（不要代码块包裹），格式："
                        '{"characters":[{"name":"标准名","role":"主角|配角|反派",'
                        '"desc":"外貌/性格/背景/说话方式一段话，要有记忆点",'
@@ -1124,8 +1141,10 @@ _ACTIONS = {
         "temperature": 0.7,
     },
     "foreshadow_plan": {
-        "instruction": "请基于总纲与设定集，深思熟虑地规划全书长线伏笔"
+        "instruction": "请基于总纲与人物名册，深思熟虑地规划全书长线伏笔"
                        "（这是全书的暗线骨架，不是小装饰）。"
+                       "**专名硬锁**：伏笔文本里的人名/游戏名只能用名册与世界观里的写法，"
+                       "禁止把主角改成别的名字、禁止另起一套游戏名。"
                        "只输出 JSON（不要代码块包裹），格式："
                        '{"foreshadows":[{"name":"伏笔名","content":"钩子到底是什么（物件/人物/秘密/规则），一句话说清",'
                        '"strength":1到10,"plant_beat":"埋设时的标志性画面/台词",'

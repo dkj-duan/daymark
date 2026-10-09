@@ -549,7 +549,7 @@ export default function SettingsPage({
             examples: llm.examples || '',
             temperature: llm.temperature ?? 0.3,
             max_tokens: llm.max_tokens ?? 4096,
-            timeout_sec: llm.timeout_sec ?? 30,
+            timeout_sec: llm.timeout_sec ?? 60,
             segmented: !!llm.segmented,
             ...(llmKey ? { api_key: llmKey }
               : llmKeyDirty ? { api_key: null } : {}),

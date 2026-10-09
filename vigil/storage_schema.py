@@ -580,7 +580,7 @@ CREATE TABLE IF NOT EXISTS novel_tool_writes (
     run_id       TEXT NOT NULL DEFAULT '',
     tool_call_id TEXT NOT NULL,
     tool_name    TEXT NOT NULL,
-    target_kind  TEXT NOT NULL DEFAULT '',     -- bible / chapter / facts
+    target_kind  TEXT NOT NULL DEFAULT '',     -- bible / facts / body
     target_id    TEXT NOT NULL DEFAULT '',
     before_json  TEXT NOT NULL DEFAULT '',
     after_json   TEXT NOT NULL DEFAULT '',

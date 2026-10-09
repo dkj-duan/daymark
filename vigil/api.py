@@ -324,6 +324,8 @@ class Api(
             ("DELETE", re.compile(r"^/api/novels/chapters/(\d+)$"), self.novel_chapter_delete),
             ("POST", re.compile(r"^/api/novels/chapters/(\d+)/move$"), self.novel_chapter_move),
             ("POST", re.compile(r"^/api/novels/chapters/(\d+)/rewrite$"), self.novel_chapter_prepare_rewrite),
+            ("GET", re.compile(r"^/api/novels/chapters/(\d+)/tool-writes$"), self.novel_tool_writes),
+            ("POST", re.compile(r"^/api/novels/chapters/(\d+)/tool-writes/revert$"), self.novel_tool_write_revert),
             ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/export$"), self.novel_export),
             ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/export/save$"), self.novel_export_save),
             ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/bible$"), self.novel_bible_list),

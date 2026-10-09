@@ -258,6 +258,65 @@ class NovelApiMixin:
         return 200, {"ok": True, "reverted": reverted, "tool_writes_reverted": n_tools,
                      "chapter": self.storage.get_chapter(ch["id"])}
 
+    # ---------- 正文改动审计（diff 查看 / 单条回滚） ----------
+
+    def novel_tool_writes(self, match, query, body):
+        """本章工具写审计列表（正文手术刀改动历史）。GET /api/novels/chapters/{id}/tool-writes"""
+        ch = self.storage.get_chapter(int(match.group(1)))
+        if not ch:
+            raise ApiError(404, "章节不存在")
+        from . import novels_agent as na
+        rows = self.storage.list_tool_writes(ch["novel_uid"])
+        items = []
+        for r in rows:
+            if int(r.get("chapter_id") or 0) != int(ch["id"]):
+                continue
+            before = r.get("before") if isinstance(r.get("before"), dict) else {}
+            after = r.get("after") if isinstance(r.get("after"), dict) else {}
+            b_body = before.get("body")
+            a_body = after.get("body")
+            item = {
+                "id": r.get("id"),
+                "tool_call_id": r.get("tool_call_id"),
+                "tool_name": r.get("tool_name"),
+                "target_kind": r.get("target_kind"),
+                "status": r.get("status"),
+                "run_id": r.get("run_id"),
+                "created_at": r.get("created_at"),
+                "reverted_at": r.get("reverted_at"),
+            }
+            if isinstance(b_body, str) and isinstance(a_body, str):
+                item["hunk"] = na.diff_hunk(b_body, a_body)
+                item["delta_chars"] = len(a_body) - len(b_body)
+            items.append(item)
+        # 列表按 id 正序（改动发生顺序），前端展示「后来的在上」可反转
+        items.sort(key=lambda x: int(x.get("id") or 0))
+        return 200, {"ok": True, "chapter_id": ch["id"], "writes": items,
+                     "chapter": {"id": ch["id"], "title": ch.get("title") or "",
+                                 "word_count": ch.get("word_count") or 0,
+                                 "body": ch.get("body") or ""}}
+
+    def novel_tool_write_revert(self, match, query, body):
+        """回滚一条（或全部）正文改动。POST /api/novels/chapters/{id}/tool-writes/revert
+        body: {tool_call_id} 单条 LIFO 回滚；{all: true} 本章全部工具写回滚。"""
+        ch = self.storage.get_chapter(int(match.group(1)))
+        if not ch:
+            raise ApiError(404, "章节不存在")
+        from . import novels_agent as na
+        body = body or {}
+        if body.get("all"):
+            n = na.revert_tool_writes(self.storage, ch["novel_uid"], ch["id"])
+            return 200, {"ok": True, "reverted": n,
+                         "chapter": self.storage.get_chapter(ch["id"])}
+        tcid = str(body.get("tool_call_id") or "").strip()
+        if not tcid:
+            raise ApiError(400, "缺少 tool_call_id")
+        r = na.revert_one_tool_write(self.storage, ch["novel_uid"], tcid)
+        if not r.get("ok"):
+            raise ApiError(400, r.get("error") or "回滚失败")
+        return 200, {"ok": True, "reverted": r.get("reverted") or 1,
+                     "chapter": self.storage.get_chapter(ch["id"])}
+
     # ---------- 导出 TXT ----------
 
     def _export_txt(self, novel_uid: str, chapter_ids=None) -> tuple:
@@ -464,14 +523,16 @@ class NovelApiMixin:
                     job["reasoning"] = (out.get("reasoning") or "")[-8000:] \
                         or job["reasoning"]
                     job["events"] = (out.get("events") or evs)[-200:]
+                    # 手术刀次数：前端可据此决定是否把短终稿当正文落库
+                    job["body_writes"] = int(out.get("body_writes") or 0)
                     if out.get("error") and not job["text"]:
                         job["error"] = out["error"]
                     job["done"] = True
                 log.info("AI job %s 工具循环完成：耗时 %.1fs，正文 %d 字，"
-                         "工具调用 %d 次，degraded=%s，err=%s",
+                         "工具调用 %d 次，body写=%d，degraded=%s，err=%s",
                          job_id[:8], time.monotonic() - t0, len(job["text"]),
-                         out.get("calls") or 0, out.get("degraded"),
-                         out.get("error") or "-")
+                         out.get("calls") or 0, out.get("body_writes") or 0,
+                         out.get("degraded"), out.get("error") or "-")
                 return
 
             def on_delta(text, reasoning):
@@ -546,7 +607,8 @@ class NovelApiMixin:
             from . import novels_agent
             agent = {"role": role, "ctx": novels_agent.ToolContext(
                 storage=self.storage, novel_uid=novel_uid,
-                chapter_id=chapter_id or 0, run_id=self._ai_job_id())}
+                chapter_id=chapter_id or 0, run_id=self._ai_job_id(),
+                cfg=cfg)}
         job_id = self._job_start(
             [{"role": "system", "content": system},
              {"role": "user", "content": user}],
@@ -667,7 +729,8 @@ class NovelApiMixin:
                     "ctx": novels_agent.ToolContext(
                         storage=self.storage, novel_uid=novel_uid,
                         chapter_id=chapter_id,
-                        run_id=f"batch-{chapter_id}")}
+                        run_id=f"batch-{chapter_id}",
+                        cfg=cfg)}
 
         def call(action, temperature, max_tokens=None, prompt="",
                  revise=False):
@@ -772,6 +835,7 @@ class NovelApiMixin:
             messages = [{"role": "system", "content": system},
                         {"role": "user", "content": user}]
             agent = _agent_for("gen_chapter")
+            body_writes = 0
             if agent:
                 # 工具循环（写手可边写边查设定）：非流式，工具活动进对话泡
                 def on_event(ev):
@@ -784,6 +848,7 @@ class NovelApiMixin:
                     novels_mod.llm_cfg(cfg, "gen_chapter"),
                     temperature=temperature, max_tokens=max_tokens,
                     on_event=on_event)
+                body_writes = int(out.get("body_writes") or 0)
                 body_text = (out.get("text") or "").strip()
                 if not body_text:
                     raise RuntimeError(
@@ -814,8 +879,14 @@ class NovelApiMixin:
                 _push_batch_msg(job, "修正" if revise else "正文", body_text)
             # 模型只用单换行分段时，Markdown 渲染会合并成一段——统一升级双换行
             body_text = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", body_text)
-            self.storage.update_chapter(
-                chapter_id, body=novels_mod.strip_meta_tail(body_text))
+            # 手术刀已落库时：短回复是状态说明，不要再覆盖正文；
+            # 长文本视为模型按要求交出的完整终稿，照常落库。
+            if body_writes and len(body_text) < 400:
+                log.info("批量正文：工具已改 %d 处，跳过短终稿覆盖（%d 字）",
+                         body_writes, len(body_text))
+            else:
+                self.storage.update_chapter(
+                    chapter_id, body=novels_mod.strip_meta_tail(body_text))
 
         gen_body()
         # ②b 写手→评审→修稿循环：Critic 带证据逐条核对（含确定性黑名单扫描），
@@ -1310,9 +1381,15 @@ class NovelApiMixin:
                         with job["lock"]:
                             job["reasoning"] = r[-8000:]
 
+                def on_content(chunk):
+                    # 流式 reply 预览（打字机）；动作摘要在结束后再拼上
+                    with job["lock"]:
+                        job["text"] = chunk or job.get("text") or ""
+
                 out = novels_session.run_session_turn(
                     self.storage, novel_uid, session_id, text, cfg, scene,
-                    on_event=on_event, on_progress=on_progress)
+                    on_event=on_event, on_progress=on_progress,
+                    on_content=on_content)
                 with job["lock"]:
                     job["text"] = out.get("reply") or ""
                     job["events"] = (out.get("events") or [])[-200:]

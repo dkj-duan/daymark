@@ -30,6 +30,20 @@ FAIL_CIRCUIT = 3              # 同工具连续失败熔断
 _FATE_KEYS = ("死", "杀死", "杀了", "牺牲", "重伤", "残废", "断绝", "决裂",
               "退场", "消失", "退出")
 
+# 正文手术刀：直接改 novel_chapters.body，审计 target_kind="body"。
+# cheap=True 表示不计入工具预算（本地字符串运算，可一轮连改多处）。
+BODY_EDIT_TOOLS = frozenset(
+    {"edit_text", "insert_text", "delete_text", "set_body", "revise_passage"})
+
+# 会话动作 kind（在 novels_session._do_action 执行，不是 function tool）。
+# 模型偶尔把它们当工具调用，dispatch 时给出可执行纠错提示。
+_SESSION_ACTION_KINDS = frozenset({
+    "write_chapter", "revise_chapter", "continue_chapter", "plan_chapter",
+    "gen_synopsis", "gen_volumes", "gen_bible", "review_chapter",
+    "archive_chapter", "set_synopsis", "set_volumes", "search",
+    "edit_chapter", "insert_text", "delete_text", "revise_passage",
+})
+
 
 # ---------- 注册表 ----------
 
@@ -41,6 +55,7 @@ class Tool:
     roles: frozenset                      # 可见角色
     handler: object                       # handler(ctx, **args) -> dict
     is_write: bool = False
+    cheap: bool = False                   # 不耗 calls 预算（手术刀等本地运算）
 
 
 TOOL_REGISTRY: dict[str, Tool] = {}
@@ -48,11 +63,12 @@ TOOL_REGISTRY: dict[str, Tool] = {}
 
 def tool(name: str, description: str, parameters: dict,
          roles=("writer", "critic", "planner", "archivist", "researcher"),
-         is_write: bool = False):
+         is_write: bool = False, cheap: bool = False):
     def deco(fn):
         TOOL_REGISTRY[name] = Tool(
             name=name, description=description, parameters=parameters,
-            roles=frozenset(roles), handler=fn, is_write=is_write)
+            roles=frozenset(roles), handler=fn, is_write=is_write,
+            cheap=cheap)
         return fn
     return deco
 
@@ -80,10 +96,12 @@ class ToolContext:
     chapter_id: int = 0
     run_id: str = ""
     current_call_id: str = ""
+    cfg: dict = field(default_factory=dict)   # revise_passage 等需调 LLM 的写工具
     events: list = field(default_factory=list)
 
     def audit(self, tool_name: str, target_kind: str, target_id,
-              before, after) -> None:
+              before, after, *, chapter_id: int | None = None) -> None:
+        """落写审计。chapter_id 覆盖：正文可能改的是非 ctx.chapter_id 的章。"""
         try:
             self.storage.add_tool_write(
                 self.novel_uid, self.current_call_id or "", tool_name,
@@ -92,7 +110,9 @@ class ToolContext:
                 if before is not None else "",
                 after_json=json.dumps(after, ensure_ascii=False)
                 if after is not None else "",
-                chapter_id=self.chapter_id, run_id=self.run_id)
+                chapter_id=self.chapter_id if chapter_id is None
+                else int(chapter_id or 0),
+                run_id=self.run_id)
         except Exception:   # noqa: BLE001 - 审计失败不打断生成
             log.exception("工具写审计落库失败（%s）", tool_name)
 
@@ -119,7 +139,12 @@ def dispatch(ctx: ToolContext, tc: dict, cache: dict,
     name = str(fn.get("name") or "")
     tool_def = TOOL_REGISTRY.get(name)
     if tool_def is None:
-        return {"ok": False, "error": f"未知工具 {name}"}
+        # 会话模型常把 actions 的 kind（gen_bible/write_chapter…）误当工具调用
+        action_hint = ""
+        if name in _SESSION_ACTION_KINDS:
+            action_hint = ("——这是动作名，不是工具：请写进最终 JSON 的 "
+                           '"actions":[{"kind":"..."}]，不要 tool_call')
+        return {"ok": False, "error": f"未知工具 {name}{action_hint}"}
     args = _parse_args(fn.get("arguments"))
     if failures.get(name, 0) >= FAIL_CIRCUIT:
         return {"ok": False, "error": f"{name} 连续失败已禁用（本轮）"}
@@ -165,7 +190,9 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
                   on_progress=None, on_content=None) -> dict:
     """角色内工具循环：LLM→tool_calls→dispatch→回填→…→产出正文。
 
-    返回 {"text", "events", "calls", "degraded", "error", "reasoning"}。
+    返回 {"text", "events", "calls", "body_writes", "degraded", "error",
+    "reasoning"}。body_writes = 本轮成功落库的正文手术刀次数（调用方据此
+    判断是否还要用最终文本覆盖 body）。cheap 工具不占 calls 预算。
     on_event(ev) 每次工具调用触发；on_progress(reasoning) 每轮 LLM 返回后
     触发（思考流实时推送）；on_content(text) 终稿逐块实时推送（流式打字）。
     tools 不可用/角色无工具时退化为单次 llm_call。"""
@@ -175,7 +202,7 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
     if not schemas:
         text, err = reports.llm_call(messages, cfg, temperature=temperature,
                                      max_tokens=max_tokens)
-        return {"text": text or "", "events": [], "calls": 0,
+        return {"text": text or "", "events": [], "calls": 0, "body_writes": 0,
                 "degraded": False, "error": err, "reasoning": ""}
 
     budget = int(max_calls if max_calls is not None
@@ -189,6 +216,7 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
     failures: dict = {}
     think_parts: list[str] = []
     calls = 0
+    body_writes = 0
     degraded = False
 
     def _emit(ev: dict) -> None:
@@ -215,31 +243,39 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
             temperature=temperature, max_tokens=max_tokens, **turn_kw)
         if err:
             return {"text": "", "events": events, "calls": calls,
-                    "degraded": True, "error": err,
+                    "body_writes": body_writes, "degraded": True, "error": err,
                     "reasoning": "".join(think_parts)}
         if msg.get("reasoning"):
             think_parts.append(str(msg["reasoning"]))
             _progress()
         tcs = msg.get("tool_calls") or []
         if not tcs:
-            log.info("工具循环结束 role=%s 调用=%d degraded=%s 正文=%d字",
-                     role, calls, degraded, len(msg.get("content") or ""))
+            log.info("工具循环结束 role=%s 调用=%d body写=%d degraded=%s 正文=%d字",
+                     role, calls, body_writes, degraded,
+                     len(msg.get("content") or ""))
             return {"text": msg.get("content") or "", "events": events,
-                    "calls": calls, "degraded": degraded, "error": None,
+                    "calls": calls, "body_writes": body_writes,
+                    "degraded": degraded, "error": None,
                     "reasoning": "".join(think_parts)}
         msgs.append(msg)
         for tc in tcs:
             name = ((tc.get("function") or {}).get("name") or "?")
             t0 = time.monotonic()
-            if calls >= budget:
+            td = TOOL_REGISTRY.get(name)
+            is_cheap = bool(td is not None and td.cheap)
+            # cheap 工具不占预算：一轮可随手改十处；仍受轮次与熔断约束
+            if not is_cheap and calls >= budget:
                 degraded = True
                 result = {"ok": False, "error": "本角色工具预算已用尽，禁止继续调用"}
                 cached = False
             else:
                 result = dispatch(ctx, tc, cache, failures)
                 cached = bool(result.get("cached"))
-                if not cached:
+                if not cached and not is_cheap:
                     calls += 1
+                if (result.get("ok") and not result.get("duplicate")
+                        and name in BODY_EDIT_TOOLS):
+                    body_writes += 1
             ev = {
                 "event": "tool_call", "role": role,
                 "tool_call_id": str(tc.get("id") or ""),
@@ -252,8 +288,8 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
                 "ok": bool(result.get("ok")),
                 "ms": round((time.monotonic() - t0) * 1000),
                 "cached": cached,
-                "write": bool(TOOL_REGISTRY.get(name)
-                              and TOOL_REGISTRY[name].is_write),
+                "write": bool(td is not None and td.is_write),
+                "cheap": is_cheap,
             }
             _emit(ev)
             msgs.append({"role": "tool", "tool_call_id": str(tc.get("id") or ""),
@@ -269,14 +305,15 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
     text, err = reports.llm_call(msgs, cfg, temperature=temperature,
                                  max_tokens=max_tokens)
     return {"text": text or "", "events": events, "calls": calls,
-            "degraded": degraded, "error": err,
+            "body_writes": body_writes, "degraded": degraded, "error": err,
             "reasoning": "".join(think_parts)}
 
 
 def revert_tool_writes(storage, novel_uid: str, chapter_id: int) -> int:
     """撤销本章的工具写回（重写正文前调用，与 revert_archive 同时机）。
 
-    按审计倒序逆向应用 before_json：bible 增→删、改→还原；facts 还原。
+    按审计倒序逆向应用 before_json：bible 增→删、改→还原；facts 还原；
+    body 按 before.body 还原正文（update_chapter 重算字数/清陈旧 issues）。
     返回本次回滚条数。"""
     rows = [r for r in storage.list_tool_writes(novel_uid, status="applied")
             if int(r.get("chapter_id") or 0) == int(chapter_id or 0)]
@@ -304,11 +341,108 @@ def revert_tool_writes(storage, novel_uid: str, chapter_id: int) -> int:
                     else None
                 storage.update_chapter(int(tid),
                                        facts=facts if isinstance(facts, list) else [])
+            elif kind == "body" and str(tid).isdigit():
+                body = (before or {}).get("body") if isinstance(before, dict) \
+                    else None
+                if body is not None:
+                    storage.update_chapter(int(tid), body=body)
             storage.mark_tool_write_reverted(r["tool_call_id"])
             n += 1
         except Exception:   # noqa: BLE001 - 单条回滚失败不阻断其余
             log.exception("工具写回滚失败（%s #%s）", r.get("tool_name"), r.get("id"))
     return n
+
+
+def diff_hunk(before: str, after: str, keep: int = 60) -> dict:
+    """前后文本公共前后缀裁剪，给出可渲染的最小改动块。
+
+    手术刀改动通常只动一句，完整 body 对比又长又没用——只留
+    prefix 尾部 / del / ins / suffix 头部。"""
+    b = before or ""
+    a = after or ""
+    s = 0
+    while s < len(b) and s < len(a) and b[s] == a[s]:
+        s += 1
+    e = 0
+    while (e < len(b) - s and e < len(a) - s
+           and b[len(b) - 1 - e] == a[len(a) - 1 - e]):
+        e += 1
+    return {
+        "prefix": b[max(0, s - keep):s],
+        "del": b[s:len(b) - e],
+        "ins": a[s:len(a) - e],
+        "suffix": b[len(b) - e:len(b) - e + keep],
+        "prefix_clipped": s > keep,
+        "suffix_clipped": (len(b) - e + keep) < len(b),
+    }
+
+
+def revert_one_tool_write(storage, novel_uid: str, tool_call_id: str) -> dict:
+    """撤销单条工具写回（正文类按 LIFO：该条及其后所有 body 写一起退）。
+
+    返回 {"ok", "reverted", "chapter_id"} 或 {"ok": False, "error"}。"""
+    row = storage.get_tool_write(tool_call_id or "")
+    if not row or row.get("novel_uid") != novel_uid:
+        return {"ok": False, "error": "找不到该条改动记录"}
+    if row.get("status") != "applied":
+        return {"ok": False, "error": "该改动已回滚"}
+    kind = row.get("target_kind") or ""
+    if kind != "body":
+        # 非正文：单条逆向 before（与 revert_tool_writes 同语义）
+        try:
+            if kind == "facts" and str(row.get("target_id") or "").isdigit():
+                before = row.get("before")
+                facts = (before or {}).get("facts") if isinstance(before, dict) \
+                    else None
+                storage.update_chapter(int(row["target_id"]),
+                                       facts=facts if isinstance(facts, list)
+                                       else [])
+            elif kind == "bible":
+                before = row.get("before")
+                tid = row.get("target_id") or ""
+                card = storage.get_bible(int(tid)) if str(tid).isdigit() else None
+                if before is None:
+                    if card:
+                        storage.delete_bible(card["id"])
+                elif isinstance(before, dict) and card:
+                    ex = dict(card.get("extras") or {})
+                    if "state" in before:
+                        ex["state"] = before.get("state") or ""
+                        storage.update_bible(card["id"], extras=ex)
+                    if "content" in before:
+                        storage.update_bible(card["id"],
+                                             content=before.get("content") or "")
+            else:
+                return {"ok": False, "error": f"暂不支持单独回滚 {kind}"}
+            storage.mark_tool_write_reverted(row["tool_call_id"])
+            return {"ok": True, "reverted": 1,
+                    "chapter_id": int(row.get("chapter_id") or 0),
+                    "target_kind": kind}
+        except Exception as e:   # noqa: BLE001
+            log.exception("单条工具写回滚失败 %s", tool_call_id)
+            return {"ok": False, "error": f"回滚失败：{e}"}
+
+    # body：回到该条 before，并连同其后所有 applied body 写一起标回滚
+    before = row.get("before")
+    if not (isinstance(before, dict) and "body" in before):
+        return {"ok": False, "error": "改动记录缺少原文快照，无法回滚"}
+    cid = int(row.get("chapter_id") or row.get("target_id") or 0)
+    ch = storage.get_chapter(cid) if cid else None
+    if not ch or ch.get("novel_uid") != novel_uid:
+        return {"ok": False, "error": "章节不存在，无法回滚"}
+    # 同章、id >= 本条、applied 的 body 写：本条 + 其后，一起作废
+    later = [r for r in storage.list_tool_writes(novel_uid, status="applied")
+             if (r.get("target_kind") == "body"
+                 and int(r.get("chapter_id") or 0) == cid
+                 and int(r.get("id") or 0) >= int(row.get("id") or 0))]
+    storage.update_chapter(cid, body=before.get("body") or "")
+    n = 0
+    for r in later:
+        storage.mark_tool_write_reverted(r["tool_call_id"])
+        n += 1
+    log.info("单条回滚 %s → 第%s章正文，连同其后 %d 条 body 写作废",
+             tool_call_id, cid, n - 1)
+    return {"ok": True, "reverted": n, "chapter_id": cid, "target_kind": "body"}
 
 
 # ---------- 读工具：只给细节与证据，索引与约束在静态上下文 ----------
@@ -667,6 +801,250 @@ def _t_write_key_fact(ctx: ToolContext, fact: str = "", confidence: float = 1.0,
               ctx.chapter_id, {"facts": ch.get("facts") or []},
               {"facts": facts})
     return {"ok": True, "facts": facts}
+
+
+# ---------- 正文手术刀：改一句不必整章重写 ----------
+# 语义对齐 Edit：old/anchor/quote 必须唯一命中（replace_all 除外），
+# 0 命中或多处命中直接报错，不做半截修改。写库统一走 _commit_body（审计可回滚）。
+
+def _as_bool(v, default: bool = False) -> bool:
+    """JSON/LLM 参数里布尔可能是字符串，统一收敛。"""
+    if v is None:
+        return default
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _body_target(ctx: ToolContext, chapter_id=0, quote: str = "") -> dict:
+    """定位要改的章：显式 id → ctx.chapter_id → 全书唯一命中 quote。
+
+    成功返回章节行；失败返回 {"ok": False, "error": ...}。"""
+    try:
+        cid = int(chapter_id or 0) or int(ctx.chapter_id or 0)
+    except (TypeError, ValueError):
+        cid = 0
+    if cid:
+        ch = ctx.storage.get_chapter(cid)
+        if not ch or ch.get("novel_uid") != ctx.novel_uid:
+            return {"ok": False, "error": f"章节 {cid} 不存在"}
+        return ch
+    q = str(quote or "")
+    if not q:
+        return {"ok": False, "error": "缺少 chapter_id，且无引文可定位章节"}
+    hits = [c for c in ctx.storage.list_chapters(ctx.novel_uid)
+            if q in (c.get("body") or "")]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        return {"ok": False, "error": "未指定章节，且引文在全书正文中未命中"}
+    return {"ok": False, "error":
+            f"引文在 {len(hits)} 章中命中（{', '.join(str(c['id']) for c in hits)}），"
+            "请指定 chapter_id"}
+
+
+def _ok_chapter(ch: dict) -> bool:
+    return isinstance(ch, dict) and ch.get("ok") is not False and "id" in ch
+
+
+def _commit_body(ctx: ToolContext, tool_name: str, ch: dict,
+                 old_body: str, new_body: str) -> dict:
+    """落库正文 + 审计（target_kind=body，可按章回滚）。"""
+    ctx.storage.update_chapter(ch["id"], body=new_body)
+    ctx.audit(tool_name, "body", ch["id"],
+              {"body": old_body}, {"body": new_body},
+              chapter_id=ch["id"])
+    wc = int((ctx.storage.get_chapter(ch["id"]) or {}).get("word_count") or 0)
+    return {"ok": True, "chapter_id": ch["id"], "word_count": wc,
+            "delta_chars": len(new_body) - len(old_body)}
+
+
+def _unique_hit(body: str, needle: str, *, allow_multi: bool = False) -> dict:
+    """唯一命中检查。返回 {ok, count} 或 {ok:False, error}。"""
+    if not needle:
+        return {"ok": False, "error": "匹配片段不能为空"}
+    n = body.count(needle)
+    if n == 0:
+        return {"ok": False, "error": "未命中：正文中找不到该片段，请核对原文"}
+    if n > 1 and not allow_multi:
+        return {"ok": False, "error":
+                f"命中 {n} 处，请加长片段使唯一，或对 edit_text 声明 replace_all"}
+    return {"ok": True, "count": n}
+
+
+@tool("edit_text",
+      "正文精确替换（手术刀）。old 必须在正文中唯一命中，改完即落库。"
+      "改一句对话/一个词时优先用它，不要整章重写。"
+      "多处相同时加长 old 使之唯一，或 replace_all=true 全部替换。"
+      "注意：本工具直接改正文；若你同时在输出完整整章正文，以最终全文为准覆盖。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer",
+                         "description": "缺省用当前章；跨章须指定"},
+          "old": {"type": "string", "description": "原文片段（须唯一）"},
+          "new": {"type": "string", "description": "替换后的文本，可空串=删掉该段"},
+          "replace_all": {"type": "boolean",
+                          "description": "true 时替换所有命中，默认 false"}},
+       "required": ["old", "new"]},
+      roles=("writer",), is_write=True, cheap=True)
+def _t_edit_text(ctx: ToolContext, chapter_id: int = 0, old: str = "",
+                 new: str = "", replace_all: bool = False, **_):
+    ch = _body_target(ctx, chapter_id, quote=old)
+    if not _ok_chapter(ch):
+        return ch
+    body = ch.get("body") or ""
+    hit = _unique_hit(body, old, allow_multi=_as_bool(replace_all))
+    if not hit["ok"]:
+        return hit
+    new_body = body.replace(old, new) if _as_bool(replace_all) \
+        else body.replace(old, new, 1)
+    return _commit_body(ctx, "edit_text", ch, body, new_body)
+
+
+@tool("insert_text",
+      "在锚点前后插入文本（手术刀）。anchor 必须唯一命中。"
+      "补一句旁白、插一段对话时用它，不要整章重写。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "anchor": {"type": "string", "description": "定位锚点（须唯一）"},
+          "text": {"type": "string", "description": "要插入的文本"},
+          "where": {"type": "string", "enum": ["before", "after"],
+                    "description": "插在锚点前/后，默认 before"}},
+       "required": ["anchor", "text"]},
+      roles=("writer",), is_write=True, cheap=True)
+def _t_insert_text(ctx: ToolContext, chapter_id: int = 0, anchor: str = "",
+                   text: str = "", where: str = "before", **_):
+    ch = _body_target(ctx, chapter_id, quote=anchor)
+    if not _ok_chapter(ch):
+        return ch
+    body = ch.get("body") or ""
+    hit = _unique_hit(body, anchor)
+    if not hit["ok"]:
+        return hit
+    if not str(text or ""):
+        return {"ok": False, "error": "插入内容不能为空"}
+    side = str(where or "before").lower()
+    if side not in ("before", "after"):
+        return {"ok": False, "error": "where 必须是 before 或 after"}
+    piece = (str(text) + anchor) if side == "before" else (anchor + str(text))
+    new_body = body.replace(anchor, piece, 1)
+    return _commit_body(ctx, "insert_text", ch, body, new_body)
+
+
+@tool("delete_text",
+      "删除正文中的片段（手术刀）。old 必须唯一命中。删一句废对话/赘述时用它。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "old": {"type": "string", "description": "要删除的片段（须唯一）"}},
+       "required": ["old"]},
+      roles=("writer",), is_write=True, cheap=True)
+def _t_delete_text(ctx: ToolContext, chapter_id: int = 0, old: str = "", **_):
+    ch = _body_target(ctx, chapter_id, quote=old)
+    if not _ok_chapter(ch):
+        return ch
+    body = ch.get("body") or ""
+    hit = _unique_hit(body, old)
+    if not hit["ok"]:
+        return hit
+    new_body = body.replace(old, "", 1)
+    return _commit_body(ctx, "delete_text", ch, body, new_body)
+
+
+@tool("set_body",
+      "整章覆盖正文（推倒重来时才用）。无 confirm 时只返回预览提案，"
+      "人工确认后再带 confirm=true 调用。日常改动用 edit_text/insert_text/"
+      "delete_text/revise_passage。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "body": {"type": "string", "description": "新的完整正文"},
+          "confirm": {"type": "boolean",
+                      "description": "确认覆盖；默认 false 返回 needs_confirm"}},
+       "required": ["chapter_id", "body"]},
+      roles=("writer",), is_write=True, cheap=True)
+def _t_set_body(ctx: ToolContext, chapter_id: int = 0, body: str = "",
+                confirm: bool = False, **_):
+    ch = _body_target(ctx, chapter_id)
+    if not _ok_chapter(ch):
+        return ch
+    new_body = str(body or "")
+    if not new_body.strip():
+        return {"ok": False, "error": "body 不能为空"}
+    old_body = ch.get("body") or ""
+    if not _as_bool(confirm):
+        return {"ok": False, "needs_confirm": True,
+                "error": "整章覆盖需人工确认",
+                "proposed": {"chapter_id": ch["id"],
+                             "title": ch.get("title") or "",
+                             "old_len": len(old_body),
+                             "new_len": len(new_body),
+                             "preview": new_body[:200]}}
+    return _commit_body(ctx, "set_body", ch, old_body, new_body)
+
+
+_REVISE_SYS = ("你是网文润色助手。只输出改写后的文本，"
+               "不要解释、不要代码块、不要外层引号。")
+
+
+@tool("revise_passage",
+      "定向润色正文中的引文（只改这一段，其余原文不动）。"
+      "quote 必须唯一命中；instruction 说明怎么改（更口语/更紧张/去掉 AI 味…）。"
+      "比整章 revise 便宜得多，改文风/措辞优先用它。",
+      {"type": "object", "properties": {
+          "chapter_id": {"type": "integer"},
+          "quote": {"type": "string", "description": "原文引文（须唯一）"},
+          "instruction": {"type": "string", "description": "润色要求"}},
+       "required": ["quote", "instruction"]},
+      roles=("writer",), is_write=True)
+def _t_revise_passage(ctx: ToolContext, chapter_id: int = 0, quote: str = "",
+                      instruction: str = "", **_):
+    ch = _body_target(ctx, chapter_id, quote=quote)
+    if not _ok_chapter(ch):
+        return ch
+    body = ch.get("body") or ""
+    hit = _unique_hit(body, quote)
+    if not hit["ok"]:
+        return hit
+    instruction = str(instruction or "").strip()[:1000]
+    if not instruction:
+        return {"ok": False, "error": "instruction 不能为空"}
+    cfg = ctx.cfg or {}
+    if not (cfg.get("api_key") or cfg.get("has_key")):
+        return {"ok": False, "error": "未配置 LLM，无法润色；请在设置里填 API Key"}
+    from . import reports
+    # 额度与设置页对齐：全局/场景是下限，引文长度只再抬高（同 action_max_tokens 规则）
+    try:
+        global_tokens = int(cfg.get("max_tokens") or 0)
+    except (TypeError, ValueError):
+        global_tokens = 0
+    text, err = reports.llm_call(
+        [{"role": "system", "content": _REVISE_SYS},
+         {"role": "user", "content":
+          f"【修改要求】{instruction}\n【原文】{quote}"}],
+        cfg, temperature=0.6,
+        max_tokens=max(global_tokens, 2000, len(quote) * 4 + 2000))
+    if err and not text:
+        return {"ok": False, "error": f"润色调用失败：{err}"}
+    rewritten = _clean_llm_piece(text or "")
+    if not rewritten:
+        return {"ok": False, "error": "润色返回为空"}
+    new_body = body.replace(quote, rewritten, 1)
+    out = _commit_body(ctx, "revise_passage", ch, body, new_body)
+    out["rewritten"] = rewritten[:500]
+    return out
+
+
+def _clean_llm_piece(text: str) -> str:
+    """剥掉模型可能加的围栏/外层引号，只留改写正文。"""
+    t = (text or "").strip()
+    if t.startswith("```"):
+        t = t.split("\n", 1)[-1]
+        if t.rstrip().endswith("```"):
+            t = t.rstrip()[:-3]
+    t = t.strip()
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in ("「", "『", '"', "'"):
+        t = t[1:-1].strip()
+    return t
 
 
 # ---------- 确定性质量检查（零 LLM）：状态机闸门 + 只读工具双暴露 ----------

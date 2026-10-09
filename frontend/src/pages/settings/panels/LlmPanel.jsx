@@ -139,7 +139,7 @@ export default function LlmPanel({
           <InputNumber min={256} step={256} value={llm.max_tokens ?? 4096} onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
         </SettingRow>
         <SettingRow label="超时（秒）" hint="超时自动回落">
-          <InputNumber min={5} max={120} value={llm.timeout_sec ?? 30} onChange={(v) => setLlm({ timeout_sec: v ?? 30 })} />
+          <InputNumber min={5} value={llm.timeout_sec ?? 60} onChange={(v) => setLlm({ timeout_sec: v ?? 60 })} />
         </SettingRow>
         <SettingRow label="分段润色" hint="周报按 ## 分块，单段失败保留原文">
           <FieldSwitch checked={!!llm.segmented} onChange={(v) => setLlm({ segmented: v })} />

@@ -848,6 +848,10 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
       setTab('bible');
       setOpen(true);       // 提炼建议要让人看见，抽屉自动打开
     },
+    openTab(k) {
+      if (TAB_LABELS[k]) setTab(k);
+      setOpen(true);
+    },
   }), []);
 
   const counts = Object.fromEntries(CATEGORIES.map((c) => [c.value,

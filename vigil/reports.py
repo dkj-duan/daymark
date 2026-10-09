@@ -28,7 +28,9 @@ import urllib.request
 
 GIT_FIELD_SEP = "\x1f"      # git log 字段分隔
 GIT_RECORD_SEP = "\x1e"     # git log 记录分隔
-LLM_TIMEOUT = 30
+# 读超时默认：30s 对 gen_bible/整章生成不够（输出还没吐完就被掐）。
+# llm_params 会再按 max_tokens 抬高。
+LLM_TIMEOUT = 60
 
 log = logging.getLogger("vigil.llm")
 
@@ -610,12 +612,22 @@ def _clamp_cfg_num(value, lo, hi, default):
 
 
 def llm_params(cfg: dict) -> dict:
-    """从设置里取可调调用参数（带默认与钳制）。"""
+    """从设置里取可调调用参数（带默认与钳制）。
+
+    timeout 不按设置一刀切：max_tokens 很大时（如小说 gen_bible/写章 131072）
+    30s 读超时会在输出中途掐断，整批作废——按输出额度抬高，上限 300s。"""
     cfg = cfg or {}
+    mt = int(_clamp_cfg_num(cfg.get("max_tokens"), 256, 10 ** 9, 4096))
+    # 超时只保留下限，不设上限：大输出（整包设定/写章）需要跑多久由用户定
+    timeout = max(5, int(_clamp_cfg_num(cfg.get("timeout_sec"), 5, 10 ** 9,
+                                        LLM_TIMEOUT)))
+    # 大输出再抬高一档：避免 max_tokens 很大但 timeout 还是默认小值时被掐断
+    if mt >= 8000:
+        timeout = max(timeout, 30 + mt // 400)
     return {
         "temperature": _clamp_cfg_num(cfg.get("temperature"), 0.0, 1.5, 0.3),
-        "max_tokens": int(_clamp_cfg_num(cfg.get("max_tokens"), 256, 10 ** 9, 4096)),
-        "timeout": int(_clamp_cfg_num(cfg.get("timeout_sec"), 5, 120, LLM_TIMEOUT)),
+        "max_tokens": mt,
+        "timeout": timeout,
     }
 
 

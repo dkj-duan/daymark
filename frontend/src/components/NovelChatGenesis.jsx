@@ -58,15 +58,22 @@ export function ToolRows({ events }) {
   if (!events || !events.length) return null;
   return (
     <div className="nwc-tchips">
-      {events.map((ev, i) => (
-        <span key={`${ev.tool_call_id || ''}-${i}`}
-              className={`nwc-tchip${ev.ok ? '' : ' err'}`}
-              title={`${ev.name}\n${ev.args_brief || ''}${ev.ok ? '' : `\n${ev.result_preview || ''}`}`}>
-          <i>{ev.write ? '✍' : '⚡'}</i>
-          {ev.name}
-          <em>{ev.cached ? '缓存 · ' : ''}{ev.ok ? '✓' : '✗'} {ev.ms}ms</em>
-        </span>
-      ))}
+      {events.map((ev, i) => {
+        const raw = `${ev.name}\n${ev.args_brief || ''}${ev.ok ? '' : `\n${ev.result_preview || ''}`}`;
+        // 动作名被误当工具：给人话提示，不是模型栈
+        const tip = /未知工具/.test(raw) && /actions/.test(raw)
+          ? `${ev.name} 是动作不是工具——已自动纠正，改写进 actions 执行`
+          : raw;
+        return (
+          <span key={`${ev.tool_call_id || ''}-${i}`}
+                className={`nwc-tchip${ev.ok ? '' : ' err'}`}
+                title={tip}>
+            <i>{ev.write ? '✍' : '⚡'}</i>
+            {ev.name}
+            <em>{ev.cached ? '缓存 · ' : ''}{ev.ok ? '✓' : '✗'} {ev.ms}ms</em>
+          </span>
+        );
+      })}
     </div>
   );
 }

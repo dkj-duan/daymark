@@ -504,7 +504,8 @@ class SettingsApiMixin:
             if "max_tokens" in llm_in and llm_in["max_tokens"] is not None:
                 llm["max_tokens"] = _clamp_int(llm_in["max_tokens"], 256, 10 ** 9, 4096)
             if "timeout_sec" in llm_in and llm_in["timeout_sec"] is not None:
-                llm["timeout_sec"] = _clamp_int(llm_in["timeout_sec"], 5, 120, 30)
+                # 超时不设上限（大输出要跑多久由用户定），只防误填成 0/负数
+                llm["timeout_sec"] = _clamp_int(llm_in["timeout_sec"], 5, 10 ** 9, 60)
             if "segmented" in llm_in:
                 llm["segmented"] = bool(llm_in["segmented"])
             if "provider" in llm_in:

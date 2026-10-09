@@ -53,7 +53,7 @@ DEFAULTS: dict[str, Any] = {
         "api_key": "",
         "temperature": 0.3,
         "max_tokens": 4096,
-        "timeout_sec": 30,
+        "timeout_sec": 60,
         "segmented": False,
         "persona_role": "",
         "persona_audience": "",

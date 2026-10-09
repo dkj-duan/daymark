@@ -9,12 +9,11 @@ import {
   ArrowLeftOutlined, CheckOutlined, CloseOutlined, DeleteOutlined,
   OrderedListOutlined, SearchOutlined,
   FileDoneOutlined, FormOutlined, MessageOutlined, MoreOutlined, PlusOutlined,
-  SafetyOutlined, UpOutlined, DownOutlined, ReloadOutlined,
+  SafetyOutlined, UpOutlined, DownOutlined, ReloadOutlined, HistoryOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 import NovelSidePanel from '../components/NovelSidePanel.jsx';
-import NovelChatGenesis from '../components/NovelChatGenesis.jsx';
 import NovelSessionChat from '../components/NovelSessionChat.jsx';
 import GenesisProgress from '../components/GenesisProgress.jsx';
 import AiChatBubble from '../components/AiChatBubble.jsx';
@@ -22,6 +21,9 @@ import NovelAiBar from '../components/NovelAiBar.jsx';
 import NovelBatchModal from '../components/NovelBatchModal.jsx';
 import NovelExportModal from '../components/NovelExportModal.jsx';
 import NovelBatchRun from '../components/NovelBatchRun.jsx';
+import NovelChangeHistory from '../components/NovelChangeHistory.jsx';
+import NovelAiDock from '../components/NovelAiDock.jsx';
+import GenResultCard from '../components/GenResultCard.jsx';
 
 const AUTOSAVE_MS = 1500;
 const POLL_MS = 400;
@@ -421,6 +423,8 @@ export default function NovelWorkspace({ uid, go }) {
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchMode, setBatchMode] = useState('generate');   // generate | rewrite
   const [exportOpen, setExportOpen] = useState(false);
+  const [chgOpen, setChgOpen] = useState(false);   // 正文改动历史（diff/回滚）
+  const [genResult, setGenResult] = useState(null); // 生成结果卡（常驻提示）
   const [batch, setBatch] = useState(null);
   const [batchShow, setBatchShow] = useState(true);  // 整页动画面板（可收起后台跑）
   const [noKey, setNoKey] = useState(false);
@@ -430,12 +434,12 @@ export default function NovelWorkspace({ uid, go }) {
   const [planJob, setPlanJob] = useState(null);   // {volume_idx, running, done, error, created}
   const [skipWizard, setSkipWizard] = useState(false);
   const [genesisOpen, setGenesisOpen] = useState(false);   // 工作台里重新打开「从简述生成全书」
-  const [genesisTab, setGenesisTab] = useState('session'); // session=会话智能体 / wizard=分步向导
   // 搭建视图粘性：空书进来后由你点「进入工作台」才退出——
   // 不能靠 isEmpty 判渲染，否则 AI 一写总纲就自动跳走
   const [setupView, setSetupView] = useState(null);
   const setupDecidedRef = useRef(false);
   const edApiRef = useRef(null);       // ChapterEditor 暴露的编辑器 API
+  const rootRef = useRef(null);        // 工作台根容器（AI 悬浮球定位）
   const aiBarRef = useRef(null);
   const sidePanelRef = useRef(null);
   const navListRef = useRef(null);     // 章节目录：切章自动滚到当前项
@@ -694,6 +698,18 @@ export default function NovelWorkspace({ uid, go }) {
       // 评审结论在存档之后落库（写正文会清 issues）
       if (action === 'gen_chapter' && !stopAiRef.current) {
         message.success('本章已写入，正在评审…');
+        showGenResult({
+          kind: 'gen_chapter', title: '正文已写入编辑器',
+          summary: `第 ${chNo(chapter) || '?'} 章 · ${stripMetaTail(cur).length} 字`,
+          preview: stripMetaTail(cur).slice(0, 160) + '…',
+          actions: [{
+            key: 'und', label: '撤销本次写入',
+            onClick: () => {
+              if (undoBody) edApiRef.current?.reset(undoBody);
+              setUndoBody(null);
+            },
+          }],
+        });
         setTimeout(() => {
           if (aiRunRef.current) return;
           runAiRef.current('verify_chapter');
@@ -796,6 +812,10 @@ export default function NovelWorkspace({ uid, go }) {
     return null;
   };
 
+  const showGenResult = useCallback((r) => {
+    setGenResult(r);
+  }, []);
+
   const handleStructured = (action, text, opts = {}) => {
     const data = tryJson(text);
     if (['polish', 'shorten', 'expand', 'restyle', 'translate'].includes(action)) {
@@ -815,6 +835,16 @@ export default function NovelWorkspace({ uid, go }) {
       }
       setArchiveData(data);
       message.success('存档已生成，请到右侧「存档」确认写回');
+      showGenResult({
+        kind: 'archive', title: '存档草稿已就绪',
+        summary: (data.summary || '').slice(0, 120),
+        preview: `人物 ${(data.character_updates || []).length + (data.new_characters || []).length} · `
+          + `伏笔 ${(data.foreshadow_planted || []).length + (data.foreshadow_paid || []).length}`,
+        actions: [{
+          key: 'go', label: '去右侧「存档」确认写回', primary: true,
+          onClick: () => sidePanelRef.current?.openTab?.('archive'),
+        }],
+      });
     } else if (action === 'polish_chapter') {
       // 自动润色（去 AI 味）：整章替换润色结果（只改措辞），随后继续归档
       const clean = normParagraphs(text || '');
@@ -845,6 +875,19 @@ export default function NovelWorkspace({ uid, go }) {
       }
       message.success(list.length
         ? `发现 ${list.length} 个问题` : '审查通过，未发现问题');
+      showGenResult({
+        kind: 'review',
+        title: list.length ? `审查发现 ${list.length} 个问题` : '审查通过',
+        tone: list.length ? 'warn' : 'ok',
+        summary: list.length
+          ? list.slice(0, 3).map((x) => x.detail || x.type).join('；')
+          : '本章未发现一致性问题',
+        preview: null,
+        actions: [{
+          key: 'go', label: '去右侧「存档」看问题清单', primary: true,
+          onClick: () => sidePanelRef.current?.openTab?.('archive'),
+        }],
+      });
     } else if (action === 'verify_chapter') {
       // 写手→评审→修稿循环：misses 必须带 evidence；过检 → 润色（可关）→ 归档
       if (stopAiRef.current) return;
@@ -908,6 +951,16 @@ export default function NovelWorkspace({ uid, go }) {
       message.success(action === 'synopsis_draft'
         ? '总纲草稿已生成：右侧「章纲」页签的卡片里点「应用」才会写入'
         : '卷纲草稿已生成：在卷卡上点「应用」写入');
+      showGenResult({
+        kind: action === 'synopsis_draft' ? 'synopsis_draft' : 'volumes',
+        title: action === 'synopsis_draft' ? '总纲草稿已生成' : '卷纲草稿已生成',
+        summary: '点「应用」才会写入——先看一眼再定稿',
+        preview: text.slice(0, 180) + (text.length > 180 ? '…' : ''),
+        actions: [{
+          key: 'go', label: '去右侧「章纲」应用', primary: true,
+          onClick: () => sidePanelRef.current?.openTab?.('outline'),
+        }],
+      });
     } else if (action === 'extract_bible') {
       if (!data?.suggestions) { message.error('提炼结果解析失败'); return; }
       sidePanelRef.current?.receiveSuggestions(data.suggestions);
@@ -955,6 +1008,16 @@ export default function NovelWorkspace({ uid, go }) {
           const nWorld = (data.worlds || []).length;
           const nFb = (data.foreshadows || []).length;
           message.success(`设定集已生成：人物 ${nChar} · 世界观 ${nWorld} · 伏笔 ${nFb}`);
+          showGenResult({
+            kind: 'bible', title: '设定集已写入',
+            summary: `人物 ${nChar} · 世界观 ${nWorld} · 伏笔 ${nFb}`,
+            preview: (data.characters || []).slice(0, 4)
+              .map((c) => `· ${c.name}（${c.role || '配角'}）`).join('\n'),
+            actions: [{
+              key: 'go', label: '去右侧「设定」查看', primary: true,
+              onClick: () => sidePanelRef.current?.openTab?.('bible'),
+            }],
+          });
           // 设定里若没有伏笔，接着跑独立的「规划长线伏笔」（账本在 设定→伏笔）
           if (!nFb && !aiRunRef.current) {
             setTimeout(() => runAiRef.current('foreshadow_plan'), 400);
@@ -987,6 +1050,15 @@ export default function NovelWorkspace({ uid, go }) {
           setBible((old) => [...old, ...created]);
           message.success(`长线伏笔账本已建：${created.length} 条（设定 → 伏笔）`);
           sidePanelRef.current?.openBibleForeshadow?.();
+          showGenResult({
+            kind: 'foreshadows', title: '伏笔账本已建',
+            summary: `${created.length} 条长线伏笔`,
+            preview: created.slice(0, 5).map((c) => `· ${c.name}`).join('\n'),
+            actions: [{
+              key: 'go', label: '去设定 → 伏笔', primary: true,
+              onClick: () => sidePanelRef.current?.openBibleForeshadow?.(),
+            }],
+          });
         } catch (e) { message.error(e.message); }
       })();
     } else if (action === 'book_plan') {
@@ -1015,6 +1087,16 @@ export default function NovelWorkspace({ uid, go }) {
           }
           await load();
           message.success(`分卷与细纲已生成（${n} 章）`);
+          showGenResult({
+            kind: 'volumes', title: '分卷与细纲已落位',
+            summary: `共 ${n} 章，可在左侧目录查看`,
+            preview: (data.chapters || []).slice(0, 5)
+              .map((c) => `· ${c.title || '未命名'}`).join('\n'),
+            actions: [{
+              key: 'go', label: '写第一章', primary: true,
+              onClick: () => runAiRef.current('gen_chapter'),
+            }],
+          });
         } catch (e) { message.error(e.message); }
       })();
     } else if (action === 'fix_issue') {
@@ -1333,53 +1415,27 @@ export default function NovelWorkspace({ uid, go }) {
                    if (t) api('PUT', `/api/novels/${uid}`, { title: t }).catch(() => {});
                  }} />
         </div>
-        <div className="nwg-tabs">
-          <button type="button"
-                  className={`nwg-tab${genesisTab === 'session' ? ' on' : ''}`}
-                  onClick={() => setGenesisTab('session')}>会话</button>
-          <button type="button"
-                  className={`nwg-tab${genesisTab === 'wizard' ? ' on' : ''}`}
-                  onClick={() => setGenesisTab('wizard')}>分步向导</button>
-        </div>
-        {genesisTab === 'session' ? (
-          <div className="nwg-two">
-            <GenesisProgress
-              uid={uid} novel={novel} bible={bible} chapters={chapters}
-              onChanged={load} />
-            <NovelSessionChat
-              uid={uid}
-              mode="panel"
-              onChanged={() => load()}
-              onGoWorkspace={() => {
-                setSetupView(false);
-                setGenesisOpen(false);
-                setSkipWizard(true);
-                load();
-              }} />
-          </div>
-        ) : (
-          <NovelChatGenesis
+        <div className="nwg-two">
+          <GenesisProgress
             uid={uid} novel={novel} bible={bible} chapters={chapters}
-            genre={novel.genre}
-            onDone={() => {
-              setSetupView(false);
-              setGenesisOpen(false);
-              setSkipWizard(false);
-              load();
-            }}
-            onSkip={() => {
+            onChanged={load} />
+          <NovelSessionChat
+            uid={uid}
+            mode="panel"
+            onChanged={() => load()}
+            onGoWorkspace={() => {
               setSetupView(false);
               setGenesisOpen(false);
               setSkipWizard(true);
-            }}
-            backLabel={fromWorkspace ? '返回工作台' : '跳过，手动搭建'} />
-        )}
+              load();
+            }} />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="page-screen novel-work">
+    <div className="page-screen novel-work" ref={rootRef}>
       <div className="fit-none nw-top">
         <Tooltip title="返回书架">
           <Button type="text" size="small" icon={<ArrowLeftOutlined />}
@@ -1405,9 +1461,10 @@ export default function NovelWorkspace({ uid, go }) {
           <Button size="small" icon={<SafetyOutlined />}
                   disabled={aiRunning || noKey || !chapter}
                   onClick={() => runAi('review')}>审查</Button>
-          <Tooltip title="AI 会话：直接下命令写第几章、贴片段说哪里不满意">
-            <Button size="small" icon={<MessageOutlined />}
-                    onClick={() => setChatPanel(true)}>AI 对话</Button>
+          <Tooltip title="查看 AI 对正文的手术刀改动，可单条撤销">
+            <Button size="small" icon={<HistoryOutlined />}
+                    disabled={!chapter}
+                    onClick={() => setChgOpen(true)}>改动</Button>
           </Tooltip>
           <Dropdown trigger={['click']} menu={{
             items: MORE_ITEMS,
@@ -1649,16 +1706,30 @@ export default function NovelWorkspace({ uid, go }) {
         go={go}
       />
 
-      {/* 右侧常驻 AI 会话面板（命令式：写哪章 / 贴片段改哪段） */}
-      {chatPanel && (
-        <div className="nw-ai-panel">
-          <NovelSessionChat
-            uid={uid}
-            mode="panel"
-            onChanged={() => load()}
-            onClose={() => setChatPanel(false)} />
-        </div>
-      )}
+      {/* 生成结果常驻卡：产出后可预览 + 跳下一步 */}
+      <GenResultCard
+        result={genResult}
+        onClose={() => setGenResult(null)}
+        onRun={(act) => {
+          setGenResult(null);
+          if (act === 'plan_volume') {
+            setPlanJob({ volume_idx: 1, running: true, done: 0, error: null,
+                         created: 0 });
+            planVolume(1);
+            return;
+          }
+          runAiRef.current?.(act);
+        }}
+      />
+
+      {/* 右下角 AI 悬浮球 + 浮层会话（对齐 SSH） */}
+      <NovelAiDock
+        uid={uid}
+        open={chatPanel}
+        onOpenChange={setChatPanel}
+        onChanged={() => load()}
+        screenRef={rootRef}
+      />
 
       {/* 整页面板可见时不弹对话泡；批量收起后才兜底显示浮钮（点回展开面板） */}
       {(aiRunning || (batchRunning && !batchShow)
@@ -1693,6 +1764,19 @@ export default function NovelWorkspace({ uid, go }) {
           if (ok) message.success(ok);
           else if (err) message.error(err);
         }} />
+
+      <NovelChangeHistory
+        open={chgOpen}
+        onClose={() => setChgOpen(false)}
+        chapterId={currentId}
+        chapterTitle={chapter?.title}
+        onChanged={(ch) => {
+          if (!ch) return;
+          setChapters((old) => old.map((c) => (c.id === ch.id ? { ...c, ...ch } : c)));
+          edApiRef.current?.reset(ch.body || '');
+          setIssues(null);   // 回滚后旧审查结论作废
+        }}
+      />
     </div>
   );
 }

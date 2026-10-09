@@ -24,7 +24,8 @@ class AgentBase(unittest.TestCase):
         body = "林昭在凌晨两点的写字楼下等单。" * 8 + "\n他看见了一个熟悉的身影。"
         self.storage.update_chapter(self.ch["id"], body=body)
         self.ctx = na.ToolContext(storage=self.storage, novel_uid=self.uid,
-                                  chapter_id=self.ch["id"], run_id="run1")
+                                  chapter_id=self.ch["id"], run_id="run1",
+                                  cfg={"api_key": "k", "model": "m"})
 
     def tearDown(self):
         self.storage.close()
@@ -48,6 +49,9 @@ class RegistryTest(AgentBase):
         self.assertIn("run_quality_checks", critic)
         self.assertNotIn("update_character_state", critic)   # 评审无写权限
         self.assertIn("web_search", researcher)
+        self.assertIn("edit_text", writer)
+        self.assertIn("revise_passage", writer)
+        self.assertNotIn("edit_text", critic)               # 手术刀仅写手
 
     def test_unknown_tool_and_bad_args(self):
         r = na.dispatch(self.ctx, {"id": "x", "function": {"name": "nope",
@@ -59,6 +63,14 @@ class RegistryTest(AgentBase):
                                                   "arguments": "{bad"}},
                         {}, {})
         self.assertFalse(r["ok"])
+
+    def test_action_kind_is_not_a_tool(self):
+        """会话动作名（gen_bible 等）被误当工具时，错误里要指回 actions。"""
+        r = na.dispatch(self.ctx, {"id": "z", "function": {
+            "name": "gen_bible", "arguments": '{"prompt":"x"}'}}, {}, {})
+        self.assertFalse(r["ok"])
+        self.assertIn("未知工具", r["error"])
+        self.assertIn("actions", r["error"])
 
 
 class ReadToolsTest(AgentBase):
@@ -381,6 +393,330 @@ class SessionAgentTest(AgentBase):
         self.storage.update_chapter(self.ch["id"], body="正文" * 50)
         r2 = _resolve_chapter(self.storage, self.uid)
         self.assertEqual(r2["id"], ch2["id"])   # ch2 仍空
+
+
+class BodySurgeryTest(AgentBase):
+    """正文手术刀：唯一命中语义 / 审计回滚 / cheap 预算 / 润色只换引文。"""
+
+    def test_edit_text_unique_hit(self):
+        r = self.call("edit_text", old="熟悉的身影", new="熟悉的人影")
+        self.assertTrue(r["ok"], r)
+        body = self.storage.get_chapter(self.ch["id"])["body"]
+        self.assertIn("熟悉的人影", body)
+        self.assertNotIn("熟悉的身影", body)
+        self.assertGreater(r["word_count"], 0)
+        writes = self.storage.list_tool_writes(self.uid)
+        self.assertTrue(any(w["tool_name"] == "edit_text"
+                            and w["target_kind"] == "body" for w in writes))
+
+    def test_edit_text_zero_and_multi_hit(self):
+        r0 = self.call("edit_text", old="不存在的句子", new="x")
+        self.assertFalse(r0["ok"])
+        self.assertIn("未命中", r0["error"])
+        multi = "等单。"
+        n = (self.storage.get_chapter(self.ch["id"])["body"] or "").count(multi)
+        self.assertGreater(n, 1)
+        r1 = self.call("edit_text", old=multi, new="等活。")
+        self.assertFalse(r1["ok"])
+        self.assertIn("命中", r1["error"])
+
+    def test_edit_text_replace_all(self):
+        r = self.call("edit_text", old="等单", new="等活", replace_all=True)
+        self.assertTrue(r["ok"], r)
+        body = self.storage.get_chapter(self.ch["id"])["body"]
+        self.assertNotIn("等单", body)
+        self.assertIn("等活", body)
+
+    def test_insert_and_delete(self):
+        r = self.call("insert_text", anchor="熟悉的身影。",
+                      text="（风很大）", where="before")
+        self.assertTrue(r["ok"], r)
+        body = self.storage.get_chapter(self.ch["id"])["body"]
+        self.assertIn("（风很大）熟悉的身影。", body)
+        r2 = self.call("delete_text", old="（风很大）")
+        self.assertTrue(r2["ok"], r2)
+        body = self.storage.get_chapter(self.ch["id"])["body"]
+        self.assertNotIn("（风很大）", body)
+
+    def test_set_body_needs_confirm(self):
+        r = self.call("set_body", chapter_id=self.ch["id"], body="全新正文" * 20)
+        self.assertFalse(r["ok"])
+        self.assertTrue(r.get("needs_confirm"))
+        self.assertIn("proposed", r)
+        self.assertIn("等单", self.storage.get_chapter(self.ch["id"])["body"])
+        r2 = self.call("set_body", chapter_id=self.ch["id"],
+                       body="全新正文" * 20, confirm=True)
+        self.assertTrue(r2["ok"], r2)
+        self.assertIn("全新正文", self.storage.get_chapter(self.ch["id"])["body"])
+
+    def test_revise_passage_only_replaces_quote(self):
+        quote = "他看见了一个熟悉的身影。"
+        before = self.storage.get_chapter(self.ch["id"])["body"]
+        prefix, _sep, _suf = before.partition(quote)
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            self.assertIn("更紧张", messages[-1]["content"])
+            self.assertIn(quote, messages[-1]["content"])
+            return ("他猛地撞见一道熟悉的人影。", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = self.call("revise_passage", quote=quote,
+                          instruction="更紧张一点")
+        self.assertTrue(r["ok"], r)
+        after = self.storage.get_chapter(self.ch["id"])["body"]
+        self.assertTrue(after.startswith(prefix))
+        self.assertIn("他猛地撞见一道熟悉的人影。", after)
+        self.assertNotIn(quote, after)
+        # 引文之外逐字不动
+        self.assertEqual(after[:len(prefix)], prefix)
+
+    def test_revise_passage_requires_cfg(self):
+        self.ctx.cfg = {}
+        r = self.call("revise_passage", quote="熟悉的身影。", instruction="改")
+        self.assertFalse(r["ok"])
+        self.assertIn("API", r["error"])
+
+    def test_revert_body_writes(self):
+        self.call("edit_text", tc_id="tc-b1",
+                  old="熟悉的身影", new="熟悉的人影")
+        self.call("insert_text", tc_id="tc-b2",
+                  anchor="熟悉的人影。", text="补一句。", where="after")
+        n = na.revert_tool_writes(self.storage, self.uid, self.ch["id"])
+        self.assertGreaterEqual(n, 2)
+        body = self.storage.get_chapter(self.ch["id"])["body"]
+        self.assertIn("熟悉的身影", body)
+        self.assertNotIn("补一句。", body)
+
+    def test_cheap_tools_do_not_burn_budget(self):
+        # 正文里唯一命中的三段；max_calls=1 时 cheap 仍应全部执行
+        olds = ["熟悉的身影。", "他看见了", "写字楼下等单。\n"]
+        body = self.storage.get_chapter(self.ch["id"])["body"]
+        for o in olds:
+            if body.count(o) != 1:
+                self.fail(f"测试片段须唯一命中: {o!r} count={body.count(o)}")
+
+        turns = [{"role": "assistant", "content": "", "tool_calls": [
+            {"id": f"e{i}", "type": "function",
+             "function": {"name": "edit_text",
+                          "arguments": json.dumps(
+                              {"old": o, "new": f"N{i}"}, ensure_ascii=False)}}
+            for i, o in enumerate(olds)]},
+            {"role": "assistant", "content": "done", "tool_calls": []}]
+
+        def fake_turn(messages, cfg, *, tools, temperature=None,
+                      max_tokens=None, on_content=None):
+            return turns.pop(0), None
+
+        with mock.patch("vigil.reports.llm_tool_turn", side_effect=fake_turn), \
+             mock.patch("vigil.reports.llm_call",
+                        side_effect=lambda *a, **k: ("x", None)):
+            out = na.run_tool_loop(self.ctx, "writer",
+                                   [{"role": "user", "content": "u"}],
+                                   {"api_key": "k"}, max_calls=1, max_turns=3)
+        self.assertEqual(out["calls"], 0)   # cheap 不计费
+        self.assertEqual(out["body_writes"], 3)
+        self.assertFalse(out["degraded"])
+
+    def test_idempotent_edit_by_tool_call_id(self):
+        tc = {"id": "tc-edit-fixed", "function": {
+            "name": "edit_text",
+            "arguments": json.dumps({"old": "熟悉的身影", "new": "人影"})}}
+        r1 = na.dispatch(self.ctx, tc, {}, {})
+        r2 = na.dispatch(self.ctx, tc, {}, {})
+        self.assertTrue(r1["ok"])
+        self.assertTrue(r2.get("duplicate"))
+        body = self.storage.get_chapter(self.ch["id"])["body"]
+        self.assertEqual(body.count("人影"), 1)
+
+    def test_audit_chapter_id_override(self):
+        """改非 ctx.chapter_id 的章时，审计 chapter_id 必须跟真实章走。"""
+        ch2 = self.storage.add_chapter(self.uid, title="第二章")
+        self.storage.update_chapter(ch2["id"], body="第二章独特句子甲乙丙。")
+        r = self.call("edit_text", chapter_id=ch2["id"],
+                      old="独特句子甲乙丙", new="另一句")
+        self.assertTrue(r["ok"], r)
+        rows = [w for w in self.storage.list_tool_writes(self.uid)
+                if w["tool_name"] == "edit_text"]
+        self.assertTrue(rows)
+        self.assertEqual(int(rows[0]["chapter_id"]), ch2["id"])
+        n = na.revert_tool_writes(self.storage, self.uid, ch2["id"])
+        self.assertGreaterEqual(n, 1)
+        self.assertIn("独特句子甲乙丙",
+                      self.storage.get_chapter(ch2["id"])["body"])
+
+    def test_diff_hunk_minimal_change(self):
+        before = "前面很多字" + "。" * 100 + "甲乙丙丁" + "。" * 100 + "尾巴"
+        after = "前面很多字" + "。" * 100 + "甲乙丙" + "。" * 100 + "尾巴"
+        h = na.diff_hunk(before, after)
+        self.assertEqual(h["del"], "丁")
+        self.assertEqual(h["ins"], "")
+        self.assertTrue(h["prefix"].endswith("甲乙丙"))
+        self.assertEqual(h["suffix"], "。" * 60)
+        self.assertLessEqual(len(h["prefix"]), 60)
+        self.assertLessEqual(len(h["suffix"]), 60)
+        self.assertTrue(h["prefix_clipped"])
+        self.assertTrue(h["suffix_clipped"])
+
+    def test_revert_one_tool_write_lifo(self):
+        """单条回滚：回到该条 before，其后所有 body 写一并作废。"""
+        self.call("edit_text", tc_id="tc-L1", old="熟悉的身影", new="人影A")
+        self.call("edit_text", tc_id="tc-L2", old="人影A", new="人影B")
+        self.call("edit_text", tc_id="tc-L3", old="人影B", new="人影C")
+        body3 = self.storage.get_chapter(self.ch["id"])["body"]
+        self.assertIn("人影C", body3)
+        # 撤中间一条：回到 L2 之前（= L1 之后），L2/L3 作废
+        r = na.revert_one_tool_write(self.storage, self.uid, "tc-L2")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["reverted"], 2)
+        body = self.storage.get_chapter(self.ch["id"])["body"]
+        self.assertIn("人影A", body)
+        self.assertNotIn("人影C", body)
+        # L1 仍 applied，L2/L3 已回滚
+        st = {w["tool_call_id"]: w["status"]
+              for w in self.storage.list_tool_writes(self.uid)}
+        self.assertEqual(st["tc-L1"], "applied")
+        self.assertEqual(st["tc-L2"], "reverted")
+        self.assertEqual(st["tc-L3"], "reverted")
+
+    def test_revert_one_missing_or_replayed(self):
+        r = na.revert_one_tool_write(self.storage, self.uid, "nope")
+        self.assertFalse(r["ok"])
+        self.call("edit_text", tc_id="tc-R1", old="熟悉的身影", new="X")
+        self.assertTrue(na.revert_one_tool_write(self.storage, self.uid,
+                                                 "tc-R1")["ok"])
+        r2 = na.revert_one_tool_write(self.storage, self.uid, "tc-R1")
+        self.assertFalse(r2["ok"])
+        self.assertIn("已回滚", r2["error"])
+
+
+class SessionBodyActionTest(AgentBase):
+    """会话动作：手术刀 kind 经 _do_action 落库并摘要。"""
+
+    def test_edit_chapter_action(self):
+        from vigil import novels_session as ns
+        logs: list = []
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "edit_chapter", "old": "熟悉的身影",
+                       "new": "熟悉人影"},
+                      {"api_key": "k"}, {}, logs)
+        self.assertTrue(logs)
+        self.assertIn("已改", logs[-1])
+        self.assertIn("熟悉人影",
+                      self.storage.get_chapter(self.ch["id"])["body"])
+
+    def test_revise_passage_action(self):
+        from vigil import novels_session as ns
+        quote = "他看见了一个熟悉的身影。"
+        logs: list = []
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            return ("他瞥见一道人影。", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            ns._do_action(self.storage, self.uid,
+                          {"kind": "revise_passage", "quote": quote,
+                           "instruction": "更简短"},
+                          {"api_key": "k"}, {}, logs)
+        self.assertIn("已改", logs[-1])
+        self.assertIn("他瞥见一道人影。",
+                      self.storage.get_chapter(self.ch["id"])["body"])
+
+    def test_session_turn_action_limits(self):
+        """重活封顶 6、手术刀封顶 20，且互不挤占。"""
+        from vigil import novels_session as ns, reports
+        self.assertEqual(ns.MAX_ACTIONS, 6)
+        self.assertEqual(ns.MAX_CHEAP_ACTIONS, 20)
+        self.assertIn("edit_chapter", ns.CHEAP_ACTION_KINDS)
+        self.assertNotIn("revise_passage", ns.CHEAP_ACTION_KINDS)
+
+        sess = self.storage.add_session(self.uid, "限")
+        acts = [{"kind": "search", "query": "林昭"}] * 8
+        acts += [{"kind": "edit_chapter", "old": "熟悉的身影",
+                  "new": f"x{i}"} for i in range(25)]
+        # 手术刀 old 相同只会成功一次，这里只验证计数封顶不炸
+        turn_out = {"role": "assistant", "content": json.dumps(
+            {"reply": "好", "actions": acts}, ensure_ascii=False),
+            "tool_calls": []}
+
+        def fake_turn(messages, cfg, *, tools, temperature=None,
+                      max_tokens=None, on_content=None):
+            return turn_out, None
+
+        with mock.patch.object(reports, "llm_tool_turn", side_effect=fake_turn):
+            out = ns.run_session_turn(self.storage, self.uid, sess["id"],
+                                      "批量改", {"api_key": "k"}, {})
+        self.assertTrue(out["reply"])
+
+    def test_partial_reply_stream(self):
+        """流式 JSON 抠 reply 预览（未闭合也能出字）。"""
+        from vigil.novels_session import _partial_reply
+        self.assertEqual(_partial_reply('{"reply": "你好'), "你好")
+        self.assertEqual(_partial_reply('{"reply": "他说\\"好\\"了'), '他说"好"了')
+        self.assertEqual(_partial_reply('{"actions": []}'), "")
+
+    def test_bible_crud_actions(self):
+        """设定卡增删改 action：模型说改设定时必须能真落库。"""
+        from vigil import novels_session as ns
+        logs: list = []
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "upsert_bible", "category": "character",
+                       "name": "苏晚", "content": "网吧老板娘",
+                       "extras": {"role": "配角"}},
+                      {"api_key": "k"}, {}, logs)
+        self.assertIn("新增", logs[-1])
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "upsert_bible", "category": "character",
+                       "name": "苏晚", "content": "网吧老板娘·改"},
+                      {"api_key": "k"}, {}, logs)
+        self.assertIn("更新", logs[-1])
+        names = [c["name"] for c in self.storage.list_bible(self.uid, "character")]
+        self.assertIn("苏晚", names)
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "delete_bible", "category": "character",
+                       "name": "林昭"},
+                      {"api_key": "k"}, {}, logs)
+        self.assertIn("删除", logs[-1])
+        names2 = [c["name"] for c in self.storage.list_bible(self.uid, "character")]
+        self.assertNotIn("林昭", names2)
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "replace_foreshadows", "items": [
+                          {"name": "空椅子", "content": "王座旁有一把椅子",
+                           "strength": 8}]},
+                      {"api_key": "k"}, {}, logs)
+        self.assertIn("重做", logs[-1])
+        fos = self.storage.list_bible(self.uid, "foreshadow")
+        self.assertEqual(len(fos), 1)
+        self.assertEqual(fos[0]["name"], "空椅子")
+
+    def test_chapter_full_perm_actions(self):
+        """完全权限：建章/改元数据/删章（需 confirm）。"""
+        from vigil import novels_session as ns
+        logs: list = []
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "create_chapter", "title": "第二章",
+                       "outline": "接上回"},
+                      {"api_key": "k"}, {}, logs)
+        self.assertIn("新建", logs[-1])
+        rows = self.storage.list_chapters(self.uid)
+        self.assertEqual(len(rows), 2)
+        cid = rows[-1]["id"]
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "set_chapter", "chapter_id": cid,
+                       "title": "第二章·改", "outline": "新章纲"},
+                      {"api_key": "k"}, {}, logs)
+        ch = self.storage.get_chapter(cid)
+        self.assertEqual(ch["title"], "第二章·改")
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "delete_chapter", "chapter_id": cid},
+                      {"api_key": "k"}, {}, logs)
+        self.assertIn("确认", logs[-1])
+        self.assertEqual(len(self.storage.list_chapters(self.uid)), 2)
+        ns._do_action(self.storage, self.uid,
+                      {"kind": "delete_chapter", "chapter_id": cid,
+                       "confirm": True},
+                      {"api_key": "k"}, {}, logs)
+        self.assertIn("删除", logs[-1])
+        self.assertEqual(len(self.storage.list_chapters(self.uid)), 1)
 
 
 class QualityChecksTest(AgentBase):

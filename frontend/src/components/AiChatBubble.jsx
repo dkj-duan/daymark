@@ -6,6 +6,42 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseOutlined, DownOutlined } from '@ant-design/icons';
 
+function FoldBody({ text, live }) {
+  const t = String(text || '');
+  const [open, setOpen] = useState(false);
+  // 生成中始终展开（流式）；完成后仅超长正文折叠，普通输出完整显示
+  if (live || t.length <= 400) {
+    return (
+      <div className="nwg-msg-text">
+        {t}{live && <span className="nwg-caret" />}
+      </div>
+    );
+  }
+  let cut = t.lastIndexOf('\n', 280);
+  if (cut < 120) cut = t.lastIndexOf('。', 280);
+  if (cut < 120) cut = 280;
+  else cut += 1;
+  return (
+    <div className="nwg-msg-fold">
+      {!open ? (
+        <>
+          <div className="nwg-msg-text dim">{t.slice(0, cut).trimEnd()}…</div>
+          <button type="button" className="nwg-fold-btn"
+                  onClick={() => setOpen(true)}>
+            展开正文（{t.length} 字）
+          </button>
+        </>
+      ) : (
+        <>
+          <div className="nwg-msg-text">{t}</div>
+          <button type="button" className="nwg-fold-btn"
+                  onClick={() => setOpen(false)}>收起</button>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Msg({ m, live = false }) {
   return (
     <div className={`nwg-msg${live ? ' live' : ''}`}>
@@ -25,11 +61,7 @@ function Msg({ m, live = false }) {
         </div>
       )}
       {m.reasoning && <div className="nwg-msg-think">{m.reasoning}</div>}
-      {m.text && (
-        <div className="nwg-msg-text">
-          {m.text}{live && <span className="nwg-caret" />}
-        </div>
-      )}
+      {m.text && <FoldBody text={m.text} live={live} />}
     </div>
   );
 }
