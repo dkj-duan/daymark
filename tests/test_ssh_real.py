@@ -200,13 +200,14 @@ class SshSessionRealTest(unittest.TestCase):
         self.assertIn("[srv] echo api", text)
         api.handle("POST", "/api/ssh/close", {}, {"session_id": sid})
 
-    def test_bad_password_is_401(self):
+    def test_bad_password_is_403(self):
+        """远端认证失败用 403：401 留给会话门，避免前端误弹登录页。"""
         manager = self.manager
         with self.assertRaises(SshError) as ctx:
             manager.connect(host="127.0.0.1", port=self.sshd.port,
                             username="u", auth_type="password",
                             password="WRONG")
-        self.assertEqual(ctx.exception.status, 401)
+        self.assertEqual(ctx.exception.status, 403)
 
 
 if __name__ == "__main__":

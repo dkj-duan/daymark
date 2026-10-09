@@ -448,7 +448,9 @@ class SshSessionManager:
                 timeout=12, banner_timeout=12, auth_timeout=12)
         except paramiko.AuthenticationException as e:
             client.close()
-            raise SshError(401, "认证失败：用户名、密码或私钥不正确") from e
+            # 403 而非 401：401 被前端当作「应用会话过期」弹登录页，
+            # 远端凭据错误是业务错误，必须与会话门的状态码区分开
+            raise SshError(403, "认证失败：用户名、密码或私钥不正确") from e
         except paramiko.SSHException as e:
             client.close()
             raise SshError(502, f"SSH 连接失败：{e}") from e
