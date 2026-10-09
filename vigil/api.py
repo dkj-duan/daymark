@@ -338,6 +338,12 @@ class Api(
             ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/generate-batch$"), self.novel_batch_start),
             ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/batch-status$"), self.novel_batch_status),
             ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/batch-stop$"), self.novel_batch_stop),
+            # 对话会话（MiMoCode 式）：sessions 放在 uid 路由前防误匹配
+            ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/sessions$"), self.novel_sessions),
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/sessions$"), self.novel_session_create),
+            ("GET", re.compile(r"^/api/novels/sessions/(\d+)/messages$"), self.novel_session_msgs),
+            ("POST", re.compile(r"^/api/novels/sessions/(\d+)/messages$"), self.novel_session_say),
+            ("DELETE", re.compile(r"^/api/novels/sessions/(\d+)$"), self.novel_session_delete),
             ("POST", re.compile(r"^/api/login$"), self.login),
         ]
         self.hotkey_listeners = []  # 桌面模式注入：功能热键，保存设置后热重载

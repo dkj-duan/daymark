@@ -244,5 +244,7 @@ class AiApiMixin:
                 job["polled"] = True
                 log.info("前端开始轮询 job=%s（首次拉取）", q[:8])
             out = {"text": job["text"], "reasoning": job["reasoning"],
-                   "done": job["done"], "error": job["error"]}
+                   "done": job["done"], "error": job["error"],
+                   # 工具调用轨迹（agent 路径写入），Codex 式展示用
+                   "events": job.get("events") or []}
         return 200, {"ok": True, **out}

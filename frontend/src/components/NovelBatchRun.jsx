@@ -1,10 +1,10 @@
 /* 批量生成 / 重写 · 整页动画面板
    覆盖编辑区：顶部进度 + 阶段时间轴，正文区流式展示每一步产出
-   （细纲 / 正文 / 存档 / 审查），完成一步卡片翻入、内容淡入。 */
+   （细纲 / 正文 / 评审 / 润色 / 存档），完成一步卡片翻入、内容淡入。 */
 import React, { useEffect, useRef } from 'react';
 import { CheckOutlined, StopOutlined, CloseOutlined } from '@ant-design/icons';
 
-const STEPS = ['细纲', '正文', '存档', '审查'];
+const STEPS = ['细纲', '正文', '评审', '润色', '存档'];
 
 function StepCard({ msg, index }) {
   return (

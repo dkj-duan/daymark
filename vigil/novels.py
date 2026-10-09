@@ -97,6 +97,24 @@ def format_card_checklist(ch: dict, card: dict, fb_beats: dict = None,
     tw = card.get("target_words")
     lines.append(f"字数目标：{int(tw) if tw else 3000} 字（允许 ±10%）")
 
+    beats = card.get("beats")
+    if isinstance(beats, list) and beats:
+        lines.append("")
+        lines.append("【逐拍施工表】逐拍完成，未完成上一拍不进入下一拍，"
+                     "单拍字数偏差不超过 30%：")
+        for i, b in enumerate(beats, 1):
+            if not isinstance(b, dict):
+                continue
+            desc = str(b.get("desc") or "").strip()
+            if not desc:
+                continue
+            try:
+                w = int(b.get("words") or 0)
+            except (TypeError, ValueError):
+                w = 0
+            wtxt = f"（约 {w} 字）" if w > 0 else ""
+            lines.append(f"  拍 {i}{wtxt}：{desc}")
+
     def _beat(it, kind):
         b = _fb_beat(it)
         if b:
@@ -181,6 +199,8 @@ NOVEL_STYLE_PROMPTS = {
                   "所有对话引号一律使用「」（角括号）而不是双引号；"
                   "极短段落——每段一句话，频繁换行，冷峻克制的短句节奏；"
                   "强情绪开场（一句话抛出命运级反转），信息一层层揭开，每段结尾留小钩子；"
+                  "每 300 字必须推进一层新信息或一个反转，段末不留闲笔，"
+                  "禁止连续两段纯描写不推情节；"
                   "冷静叙述中埋强烈情感，结尾要有后劲；"
                   "对话简短锋利，叙述句与对话句交替推进。",
     },
@@ -188,7 +208,8 @@ NOVEL_STYLE_PROMPTS = {
         "label": "通用文学",
         "system": "你是严肃文学与类型小说兼备的职业作家。"
                   "注重语言的准确与画面感，人物动机真实可信，情节服务于人物弧光；"
-                  "节奏张弛有度，避免套路化与模板化表达。",
+                  "节奏张弛有度：紧张场景与舒缓场景交替，每 500 字至少一次情绪或信息升级，"
+                  "禁止连续平铺叙述超过 3 段；避免套路化与模板化表达。",
     },
 }
 
@@ -239,7 +260,53 @@ SYSTEM_RULES = (
     "一个念头就独立成段（通常每段 1-2 句，绝不超过 3 句），写完一段立即换行，"
     "禁止把多个情节挤进同一个长段；段与段之间空一行；"
     "每段以两个全角空格（　　）开头缩进；"
-    "不使用任何 Markdown 标题（#）、加粗、列表或代码块。")
+    "不使用任何 Markdown 标题（#）、加粗、列表或代码块。\n"
+    "7. 禁用 AI 腔陈词滥调：「然而」「总而言之」「毫无疑问」「显而易见」"
+    "「随着……的发展」「在当今快节奏的社会」「不可否认」「双刃剑」"
+    "「众所周知」「不禁让人」等套话一律不用；"
+    "抽象概念用具体意象代替（写「凌晨两点荧光屏前的外卖盒」不写「艰苦的加班生活」）；"
+    "长短句交错，不使用连续均质的句长。")
+
+
+# 确定性陈词黑名单（零 LLM）：与铁律 7 同口径；命中由 scan_ai_cliches
+# 并入评审 misses（type=ai_cliche），评审 LLM 漏报也兜得住
+_AI_CLICHES = ("然而", "总而言之", "毫无疑问", "显而易见", "随着科技的发展",
+               "随着技术的发展", "在当今快节奏", "不可否认", "双刃剑",
+               "众所周知", "不禁让人", "深入探讨", "综上所述")
+
+
+def scan_ai_cliches(body: str) -> list[dict]:
+    """扫描正文里的 AI 腔黑名单命中 → 伪 misses（带 evidence 原句）。"""
+    hits = []
+    text = body or ""
+    for word in _AI_CLICHES:
+        pos = text.find(word)
+        if pos < 0:
+            continue
+        start = max(0, text.rfind("\n", 0, pos) + 1)
+        end = text.find("\n", pos)
+        if end < 0:
+            end = len(text)
+        line = text[start:end].strip()
+        if not line:
+            continue
+        hits.append({"item": f"陈词滥调「{word}」", "type": "ai_cliche",
+                     "detail": f"正文出现铁律黑名单套话「{word}」，替换为具体表述",
+                     "evidence": line[:200]})
+        if len(hits) >= 8:
+            break
+    return hits
+
+
+# 动作 → 智能体角色（决定可见工具与调用预算；不在表里的动作不走工具循环）
+ACTION_ROLES = {
+    "gen_chapter": "writer", "continue": "writer",
+    "verify_chapter": "critic", "review": "critic",
+    "archive": "archivist",
+    "chapter_card": "planner", "synopsis_draft": "planner",
+    "book_plan": "planner", "volume_plan": "planner",
+    "foreshadow_plan": "planner", "bible_from_synopsis": "planner",
+}
 
 
 def chapter_global_no(storage, novel_uid: str, chapter_id: int) -> int:
@@ -421,8 +488,12 @@ def schedule_foreshadow_pays(storage, novel_uid: str, prefer_chapter_id=None) ->
 
 
 def build_messages(storage, novel_uid: str, chapter_id, action: str,
-                   selection: str = "", prompt: str = "") -> tuple:
-    """按动作装配 (system, user, temperature)。novel 场景共用一套铁律 system。"""
+                   selection: str = "", prompt: str = "",
+                   revise: bool = False) -> tuple:
+    """按动作装配 (system, user, temperature)。novel 场景共用一套铁律 system。
+
+    revise=True（修稿轮）：prompt 视为评审意见，附【上一版正文】定向修正——
+    不再盲重写，已达标段落保留。"""
     novel = storage.get_novel(novel_uid)
     if not novel:
         raise ValueError("书不存在")
@@ -496,10 +567,18 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
         prevs = [r for r in rows if r["id"] != chapter_id and r.get("summary")]
         recent = prevs[-_PREV_SUMMARY_CHAPTERS:]
         if recent:
-            chain = "\n".join(
-                f"- 第{chapter_global_no(storage, novel_uid, r['id'])}章"
-                f"《{r['title'] or '未命名'}》：{r['summary']}" for r in recent)
-            parts.append(("前情摘要（最近有摘要的章节）", chain))
+            def _prev_line(r):
+                line = (f"- 第{chapter_global_no(storage, novel_uid, r['id'])}章"
+                        f"《{r['title'] or '未命名'}》：{r['summary']}")
+                fs = r.get("facts") or []
+                if fs:
+                    # 结构化必记事实优先于复述摘要——长线一致性的权威来源
+                    line += "\n  必记：" + "；".join(
+                        str(f)[:100] for f in fs[:8])
+                return line
+            chain = "\n".join(_prev_line(r) for r in recent)
+            parts.append(("前情摘要（最近有摘要的章节；「必记」是硬事实）",
+                          chain))
         last_timeline = next((r.get("timeline") for r in reversed(rows)
                               if r["id"] != chapter_id and r.get("timeline")), "")
         if last_timeline:
@@ -515,13 +594,17 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
             checklist = format_card_checklist(
                 ch, card, fb_beats, (pos + 1) if pos is not None else None)
             parts.append(("本章细纲（必须逐条落实）", checklist))
-        digests = [r for r in rows if r["id"] != chapter_id and r.get("summary")]
+        # 大事记只留前情摘要窗口覆盖不到的更早章：窗口内两处重复注入会稀释注意力
+        recent_ids = {r["id"] for r in recent}
+        digests = [r for r in rows if r["id"] != chapter_id and r.get("summary")
+                   and r["id"] not in recent_ids]
         if digests:
             idx_of = {r["id"]: i + 1 for i, r in enumerate(rows)}
             lines = [f"- 第{idx_of.get(r['id'], 0)}章"
                      f"《{r['title'] or '未命名'}》：{r['summary']}"
                      for r in digests]
-            parts.append(("全书大事记（已写章节按章序）", "\n".join(lines)))
+            parts.append(("全书大事记（更早章节，最近章节见前情摘要）",
+                          "\n".join(lines)))
         if action == "gen_chapter" and checklist:
             # 双锚点：写正文时清单紧贴【任务】再给一遍，
             # 长上下文（名册/账本/大事记）不稀释对细纲的注意力
@@ -536,6 +619,35 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
             cno = chapter_global_no(storage, novel_uid, chapter_id)
             parts.append(("本章细纲（对照基准）",
                           format_card_checklist(ch, card, fb_beats, cno or None)))
+        # 一致性四查（时间线/硬规则/名册外人物/伏笔）必须给足对照材料，
+        # 只有正文+细纲时结构上查不出来（review 分支同款全套）
+        parts.append(("人物名册（正文只能用名册人物，细纲排期的新人物除外）",
+                      build_roster(storage, novel_uid), 10 ** 9))
+        if rules:
+            parts.append(("世界观硬规则", rules, 10 ** 9))
+        tl = next((r.get("timeline") for r in reversed(
+            storage.list_chapters(novel_uid))
+            if r["id"] != chapter_id and r.get("timeline")), "")
+        if tl:
+            parts.append(("时间线近况", tl, 10 ** 9))
+        fo_all = storage.list_bible(novel_uid, "foreshadow")
+        if fo_all:
+            stage = {"planned": "规划中", "planted": "已埋设",
+                     "reinforced": "已强化", "paid": "已回收"}
+            lines = []
+            for c in fo_all:
+                ex = c.get("extras") or {}
+                st = stage.get(ex.get("status", "planted"),
+                               ex.get("status", ""))
+                lines.append(f"- 【{ex.get('fb') or 'FB?'}】{c['name']}：{st}"
+                             + (f"（埋于第{ex.get('planted_ch') or '?'}章）"
+                                if ex.get("planted_ch") else ""))
+            parts.append(("伏笔账本（全部状态）", "\n".join(lines), 10 ** 9))
+
+    if action == "polish_chapter" and chapter_id:
+        ch = storage.get_chapter(chapter_id)
+        parts.append(("本章正文（润色对象，只改措辞不改事实）",
+                      ch.get("body") or "", 16000))
 
     if action == "archive" and chapter_id:
         ch = storage.get_chapter(chapter_id)
@@ -716,13 +828,33 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
                  "超出即为废稿。")
     if selection:
         user += f"\n\n【用户选中的文本】\n{selection[:6000]}"
-    if prompt and action == "fix_issue":
+    if revise and action == "gen_chapter":
+        prev_body = ""
+        if chapter_id:
+            prev_body = (storage.get_chapter(chapter_id) or {}).get("body") or ""
+        if prev_body:
+            user += ("\n\n【上一版正文（定向修正：达标段落原样保留，"
+                     "只按评审意见修复缺口，禁止另起炉灶；"
+                     "输出修正后的完整全文，不是 diff）】\n"
+                     + prev_body)
+        if prompt:
+            user += f"\n\n【评审意见（逐条修复）】\n{prompt[:2000]}"
+    elif prompt and action == "fix_issue":
         # 指令里引用的就是这个标签，问题本体必须真的带上（否则模型只能瞎猜）
         user += f"\n\n【待修复问题】\n{prompt[:2000]}"
     elif prompt and action in ("gen_chapter", "continue", "polish", "shorten",
                                "expand", "review", "synopsis_draft",
                                "chapter_card"):
         user += f"\n\n【作者附加要求】\n{prompt[:2000]}"
+    if action in ("gen_chapter", "continue", "verify_chapter", "archive",
+                  "review"):
+        # 可查资源目录：告诉模型有工具、优先工具取证据，别在长上下文里硬找。
+        # 措辞避开「存档/issues/misses」——批量测试按任务串分发假响应靠这些关键词
+        user += ("\n【可调用工具】在写作、评审或写回状态时，"
+                 "可自主调用工具按需查证："
+                 "人物卡、世界观规则、伏笔账本、时间线、剧情线、章节列表/摘要/"
+                 "正文切片、全文检索。优先用工具取原文证据，"
+                 "禁止臆造上下文里没有的细节；查不到就按已确认的事实写。")
     system = SYSTEM_RULES
     if style_sys:
         system = style_sys + "\n\n" + system
@@ -741,15 +873,23 @@ _ACTIONS = {
                        "2. 【必须回收】每条都要完成揭示，不要含糊或跳过。\n"
                        "3. 【必须强化】的线索要明显加重。\n"
                        "4. 细纲的冲突与转折（尤其「大/重大」）必须完整呈现，不能只写气氛。\n"
-                       "5. 字数达到「字数目标」的 ±10%；内容不够就加深场景、对话与内心，"
+                       "5. 有【逐拍施工表】时按拍序推进：未完成上一拍不进入下一拍，"
+                       "每拍字数与配比偏差不超过 30%；无施工表则按场景自然分段。\n"
+                       "6. 字数达到「字数目标」的 ±10%；内容不够就加深场景、对话与内心，"
                        "不要注水，也不要写太短。\n"
-                       "6. 时间地点衔接【时间线近况】；人物只用名册，言行符合人物卡当前状态。\n"
-                       "7. 通读自检：语句通顺、指代明确、前后无矛盾，不通的句子改顺再交稿。\n"
+                       "7. 时间地点衔接【时间线近况】；人物只用名册，言行符合人物卡当前状态。\n"
+                       "8. 通读自检：语句通顺、指代明确、前后无矛盾，不通的句子改顺再交稿；"
+                       "对照铁律黑名单删掉所有陈词滥调。\n"
                        "排版为网文体：短段高频换行——每段只写 1-2 句"
                        "（一个动作/一句对话/一个画面），禁止长段落；"
                        "段首两个全角空格缩进，段间空一行，"
                        "不用 Markdown 标题、加粗、列表或代码块。\n"
                        "写到最后一段就结束，不要输出存档、登记、设定说明等任何正文之外的内容。",
+        "revise_instruction": "上一版正文未通过评审。基于【上一版正文】定向修正，"
+                       "禁止推翻重来：达标段落原样保留，仅按【评审意见（逐条修复）】"
+                       "逐条修复缺口，其余情节、细节保持一致。"
+                       "输出修正后的完整全文（不是 diff），排版与铁律同首稿要求；"
+                       "写到最后一段就结束，不输出任何正文之外的内容。",
         "temperature": 0.65,
     },
     "continue": {
@@ -770,7 +910,9 @@ _ACTIONS = {
                        '"plant":[{"name":"伏笔名","beat":"正文里怎么埋：具体物件/动作/台词，可直接拍摄"}],'
                        '"reinforce":[{"name":"线索名","beat":"怎么加深"}],'
                        '"pay":[{"name":"要回收的伏笔名","beat":"怎么揭示/收线"}]},'
-                       '"time_place":"时间地点（衔接前文时间）"}。'
+                       '"time_place":"时间地点（衔接前文时间）",'
+                       '"beats":[{"desc":"这一拍发生什么，可直接施工",'
+                       '"words":本拍目标字数}]}。'
                        "characters 只能选名册中的人物；pay 只能从未收伏笔账本里选，"
                        "优先回收埋设章号较早或强度高的伏笔，每章尽量安排 1-2 个回收，"
                        "不要让坑无限堆积；"
@@ -780,6 +922,9 @@ _ACTIONS = {
                        "conflict 是正文的施工图：必须写明本章要发生的具体事件、"
                        "对立方与结局走向，禁止「主角陷入纠结」这类无法核对的空话；"
                        "outline 给出可检验的一句话事件（谁做了什么、结果如何）；"
+                       "beats 给 3-6 拍施工表：按事件切分、words 之和 ≈ target_words"
+                       "（±10%），每拍结尾留钩或满足点，"
+                       "desc 写到能直接开写（谁在哪做什么、结果如何）；"
                        "悬念强度与转折量级按剧情节奏诚实评估。",
         "temperature": 0.6,
     },
@@ -787,6 +932,9 @@ _ACTIONS = {
         "instruction": "请通读本章正文，对照人物当前状态基线与当前未收伏笔，"
                        "输出本章存档。只输出 JSON（不要代码块包裹），格式："
                        '{"summary":"本章事件摘要（200-300字，事件层面，供后文当前情）",'
+                       '"key_facts":["本章之后必须记住的硬事实，3-5条：'
+                       '人物状态变化、时间锚点、本章新埋伏笔、新立规则；'
+                       '每条一句话、可独立核对，只写本章新增"],'
                        '"timeline":"本章故事内时间推进（如：第3天夜→第4天晨）",'
                        '"character_updates":[{"name":"标准名","state":"本章结束后的完整当前状态"}],'
                        '"new_characters":[{"name":"名册外新人物","desc":"一句话设定"}],'
@@ -839,21 +987,34 @@ _ACTIONS = {
         "temperature": 0.2,
     },
     "verify_chapter": {
-        "instruction": "你是严格的责任编辑。对照【本章细纲（对照基准）】，"
-                       "逐条核对【本章正文（待自检）】是否达标。"
+        "instruction": "你是严格的责任编辑（评审与写作分离，你只评审不写作）。"
+                       "对照【本章细纲（对照基准）】逐条核对【本章正文（待自检）】，"
+                       "并用名册/硬规则/时间线/伏笔账本做一致性四查。"
                        "只输出 JSON（不要代码块包裹），两种格式之一："
                        '{"ok":true,"misses":[]} 或 '
-                       '{"ok":false,"misses":[{"item":"细纲里的条目",'
-                       '"detail":"正文哪里没做到，指明缺口"}]}。'
+                       '{"ok":false,"misses":[{"item":"细纲里的条目或一致性问题",'
+                       '"type":"outline|missed_plant|missed_pay|text|timeline|rule|'
+                       'unknown_character|foreshadow|ai_cliche",'
+                       '"detail":"正文哪里没做到，指明缺口",'
+                       '"evidence":"正文原句，一字不差照抄"}]}。\n'
                        "核对项：\n"
                        "1. 【必须埋设】每条 beat 在正文有可辨认的物件/动作/台词画面。\n"
                        "2. 【必须回收】每条完成了揭示。\n"
                        "3. 【必须强化】有明显加重。\n"
-                       "4. 章纲/冲突：本章核心冲突真实发生、目标与对立方清楚，"
-                       "「大/重大」转折完整呈现。\n"
+                       "4. 章纲/冲突：本章核心冲突真实发生、目标与对立方清楚"
+                       "（三者都有对应段落），「大/重大」转折完整呈现。\n"
                        "5. 字数在字数目标 ±10% 以内（按中文字符粗估）。\n"
-                       "只报硬伤：正文确实没做到才写进 misses；文笔好坏、节奏快慢、"
-                       "主观喜好都不要报。全部达标输出 {\"ok\":true,\"misses\":[]}。",
+                       "6. 一致性：时间与【时间线近况】衔接；不违反硬规则；"
+                       "正文说话办事的人物都在名册内——但细纲人物列表里出现、"
+                       "名册暂无的角色视为本章新人物，不报 unknown_character"
+                       "（登记由系统自动完成）；只回收账本登记过的伏笔。\n"
+                       "7. 陈词滥调：正文出现「然而」「总而言之」「毫无疑问」"
+                       "「显而易见」「随着……的发展」「双刃剑」等铁律黑名单套话，"
+                       "按 ai_cliche 报出。\n"
+                       "证据硬约束：每条 miss 必须带 evidence 正文原句（一字不差）；"
+                       "找不到对应原句的缺口不得计入 misses。"
+                       "只报硬伤：文笔好坏、节奏快慢、主观喜好都不要报。"
+                       "全部达标输出 {\"ok\":true,\"misses\":[]}。",
         "temperature": 0.2,
     },
     "fix_issue": {
@@ -879,9 +1040,17 @@ _ACTIONS = {
                        "3. 主角：起点状态 → 核心欲望与恐惧 → 弧线终点（他将变成谁）。\n"
                        "4. 对手/反派：动机与主角的对位关系（不是脸谱恶人）。\n"
                        "5. 核心冲突与金手指/变数。\n"
-                       "6. 三幕结构，每幕写清：起点状态、关键转折点、幕末状态。\n"
-                       "   第一幕：激励事件；第二幕：升级与代价；第三幕：决战与结局。\n"
-                       "7. 结局落点：最后一幕结束时世界与人物分别是什么样。\n"
+                       "6. 结构分段——严格按【篇幅与题材要求】自适应，禁止死套三幕：\n"
+                       "   短篇（6-10 章）：起势→升级→收束 的紧凑单线，不设多幕；\n"
+                       "   中篇（2-3 卷）：按卷分段（开局建立→中盘升级→卷末结算），"
+                       "每段写清起点状态、关键转折点、段末状态；\n"
+                       "   长篇（3-4 卷）：大结构可三幕可四幕，但必须与卷对应，"
+                       "每幕写清起点、转折点、幕末状态。\n"
+                       "   分段要与章数匹配：点明每段承担的章节区间"
+                       "（如「建立段约第 1-3 章」）。\n"
+                       "7. 章末结束点规划：点出关键章的收尾设计——每章章末必须有"
+                       "明确落点（悬念钩子/小收束/反转），说明什么钩子留到下一章。\n"
+                       "8. 结局落点：最后一段结束时世界与人物分别是什么样。\n"
                        "用叙述体写出 1500-3000 字，不要写成条目清单。"
                        "直接输出总纲正文，不要任何解释。",
         "temperature": 0.75,
@@ -955,6 +1124,9 @@ _ACTIONS = {
                        "每卷卷纲要写清长线伏笔的推进节奏；"
                        "chapters 是第一卷细纲，其中第 1-3 章是黄金三章："
                        "强钩子开场、主角觉醒/核心事件爆发、章末必留钩；\n"
+                       "每章 outline 必须含【章末结束点】：写明这一章在哪收"
+                       "（悬念钩子/小收束/反转）以及留给下一章的具体钩子，"
+                       "章节切分要符合阅读节奏，不要把一个完整事件拆到三章；\n"
                        "characters 只能选名册人物；\n"
                        "伏笔排期规则：账本中强度≥5 的伏笔必须有归宿——在章节的 "
                        "foreshadow_ops.plant 安排埋设、.pay 安排回收，beat 必须具体到"
@@ -973,6 +1145,8 @@ _ACTIONS = {
                        '"foreshadow_ops":{"plant":[{"name":"伏笔名","beat":"正文里怎么埋：具体物件/动作/台词"}],"reinforce":[{"name":"线索名","beat":"怎么加深"}],"pay":[{"name":"要回收的伏笔名","beat":"怎么揭示"}]},'
                        '"time_place":"时间地点"}]}。'
                        "章数按本卷卷纲体量给足；characters 只能选名册人物；"
+                       "每章 outline 必须含章末结束点（钩子/小收束/反转）"
+                       "与留给下一章的具体钩子；"
                        "pay 只能回收未收伏笔账本里的；beat 必须具体到可直接写进正文；\n"
                        "伏笔排期规则：未收伏笔账本中强度≥5 且建议位置或剧情节奏落在本卷的，"
                        "必须逐条安排到具体章节的 foreshadow_ops（pay 回收 / reinforce 强化），"
@@ -985,6 +1159,18 @@ _ACTIONS = {
                        "保持叙事视角、人物语气与短段落排版（每段 1-2 句），"
                        "只输出改进后的文本。",
         "temperature": 0.5,
+    },
+    "polish_chapter": {
+        "instruction": "请扮演资深特稿编辑，润色本章全文（去 AI 味）：\n"
+                       "1. 删除陈词滥调与总结腔（对照铁律黑名单），"
+                       "抽象概念换成具体意象；\n"
+                       "2. 打破均质句长：短断句与长句交错，增加节奏感；\n"
+                       "3. 只改句式与措辞——禁止改动情节事实、人物、时间、"
+                       "对话语义与任何新增信息；\n"
+                       "4. 保持网文排版（短段换行、段首两个全角空格），"
+                       "字数变化控制在 ±10% 以内；\n"
+                       "只输出润色后的完整全文，不要解释。",
+        "temperature": 0.4,
     },
     "shorten": {
         "instruction": "请把选中的正文改得更精炼：删冗余、保关键情节与信息，"
@@ -1147,7 +1333,8 @@ def apply_archive(storage, novel_uid: str, chapter_id: int, data: dict) -> dict:
                "paid": [], "world": []}
     journal = {"characters": [], "new_characters": [], "planted": [],
                "reinforced": [], "paid": [], "world": [],
-               "card_plant_added": [], "summary": None, "timeline": None}
+               "card_plant_added": [], "summary": None, "timeline": None,
+               "facts": None}
     ch_no = chapter_global_no(storage, novel_uid, chapter_id)
 
     if data.get("summary"):
@@ -1158,6 +1345,14 @@ def apply_archive(storage, novel_uid: str, chapter_id: int, data: dict) -> dict:
         ch0 = storage.get_chapter(chapter_id)
         journal["timeline"] = ch0.get("timeline") or ""
         storage.update_chapter(chapter_id, timeline=str(data["timeline"])[:2000])
+    kf = data.get("key_facts")
+    if isinstance(kf, list) and kf:
+        # 结构化必记事实：下一章前情「必记」行的来源（长线一致性权威）
+        ch0 = storage.get_chapter(chapter_id)
+        journal["facts"] = list(ch0.get("facts") or [])
+        clean = [str(f).strip()[:300] for f in kf[:12] if str(f).strip()]
+        if clean:
+            storage.update_chapter(chapter_id, facts=clean)
 
     for u in data.get("character_updates") or []:
         card = _find_character(storage, novel_uid, u.get("name"))
@@ -1324,7 +1519,7 @@ def revert_archive(storage, novel_uid: str, chapter_id: int) -> dict:
     logs = list(raw) if isinstance(raw, list) else ([raw] if raw else [])
     if not logs:
         storage.update_chapter(chapter_id, summary="", timeline="",
-                               issues=[], archive_log=[])
+                               issues=[], archive_log=[], facts=[])
         return {"reverted": True, "reason": "无回滚日志，仅清空本章存档字段",
                 "characters": [], "new_characters": [], "planted": [],
                 "reinforced": [], "paid": [], "world": []}
@@ -1376,10 +1571,10 @@ def revert_archive(storage, novel_uid: str, chapter_id: int) -> dict:
                             if (_fb_names([n]) or [""])[0] not in added]
             card["foreshadow_ops"] = ops
             storage.update_chapter(chapter_id, card=card)
-    # 本章摘要/时间线/审查/匹配度：全部作废
+    # 本章摘要/时间线/关键事实/审查/匹配度：全部作废
     card = dict(storage.get_chapter(chapter_id).get("card") or {})
     card.pop("match_score", None)
     storage.update_chapter(
         chapter_id, summary="", timeline="", issues=[], card=card,
-        archive_log=[])
+        archive_log=[], facts=[])
     return out

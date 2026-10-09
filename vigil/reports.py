@@ -814,6 +814,121 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
     return None, _error_text(last_err) if last_err else "LLM 调用失败"
 
 
+def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
+                  temperature=None, max_tokens=None, on_content=None) -> tuple:
+    """带 tools 的单轮调用：内部走 SSE 流式。
+
+    非流式要等整段产出生成完才回包——bible/细纲这类上万 token 的大 JSON
+    必然撞 socket 读超时（实测 bible_from_synopsis 93s 超时）；流式边生成
+    边收，超时只约束相邻块间隔。
+    返回 (message | None, 错误 | None)；message 为 OpenAI 兼容
+    {"role":"assistant","content":str|None,"tool_calls":[...]}。
+    tools 为空时退化为普通 llm_call（只回 content），调用方零分支。"""
+    if not tools:
+        text, err = llm_call(messages, cfg, temperature=temperature,
+                             max_tokens=max_tokens)
+        if err:
+            return None, err
+        return {"role": "assistant", "content": text or ""}, None
+    if not (cfg and cfg.get("api_key")):
+        return None, "未配置 API Key"
+    base = (cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
+    model = cfg.get("model") or "gpt-4o-mini"
+    params = llm_params(cfg)
+    if temperature is not None:
+        params["temperature"] = _clamp_cfg_num(temperature, 0.0, 1.5, params["temperature"])
+    if max_tokens is not None:
+        params["max_tokens"] = int(_clamp_cfg_num(max_tokens, 256, 10 ** 9, params["max_tokens"]))
+    body = {
+        "model": model,
+        "messages": messages,
+        "temperature": params["temperature"],
+        "max_tokens": params["max_tokens"],
+        "stream": True,
+        "tools": tools,
+        "tool_choice": "auto",
+        **_thinking_block(cfg),
+    }
+    last_err = None
+    for attempt in range(2):
+        try:
+            content_parts: list = []
+            reason_parts: list = []
+            tool_acc: dict = {}
+            with _open_chat(base, cfg, body, params["timeout"]) as resp:
+                for raw in resp:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    chunk = line[5:].strip()
+                    if chunk == "[DONE]":
+                        break
+                    try:
+                        data = json.loads(chunk)
+                    except ValueError:
+                        continue
+                    choice = (data.get("choices") or [{}])[0]
+                    delta = choice.get("delta") or {}
+                    if delta.get("reasoning_content"):
+                        reason_parts.append(delta["reasoning_content"])
+                    content = delta.get("content") or delta.get("text")
+                    if content:
+                        content_parts.append(content)
+                        if on_content:
+                            try:
+                                on_content("".join(content_parts))
+                            except Exception:   # noqa: BLE001
+                                pass
+                    # 流式 tool_calls：按 index 聚合 id/name/arguments 片段
+                    for tc in (delta.get("tool_calls") or []):
+                        if not isinstance(tc, dict):
+                            continue
+                        try:
+                            idx = int(tc.get("index"))
+                        except (TypeError, ValueError):
+                            idx = 0
+                        acc = tool_acc.setdefault(idx, {
+                            "id": "", "type": "function",
+                            "function": {"name": "", "arguments": ""}})
+                        if tc.get("id"):
+                            acc["id"] = tc["id"]
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            acc["function"]["name"] += fn["name"]
+                        if fn.get("arguments"):
+                            acc["function"]["arguments"] += fn["arguments"]
+            tool_calls = []
+            for k in sorted(tool_acc):
+                acc = tool_acc[k]
+                if acc["function"].get("name"):
+                    if not acc.get("id"):
+                        acc["id"] = f"call_{k}"
+                    tool_calls.append(acc)
+            reasoning = "".join(reason_parts)
+            content = strip_code_fence("".join(content_parts))
+            msg: dict = {"role": "assistant", "content": content or ""}
+            if tool_calls:
+                msg["tool_calls"] = tool_calls
+            if reasoning:
+                msg["reasoning"] = reasoning
+            if tool_calls or content:
+                return msg, None
+            # 只吐思考没正文：关思考重试一次，与 llm_call 同款
+            if reasoning and not (cfg or {}).get("thinking") is False:
+                return llm_tool_turn(
+                    messages, {**(cfg or {}), "thinking": False},
+                    tools=tools, temperature=temperature,
+                    max_tokens=max_tokens, on_content=on_content)
+            return None, "LLM 返回为空"
+        except Exception as e:
+            last_err = e
+            if attempt == 0 and _retryable(e):
+                time.sleep(0.8)
+                continue
+            break
+    return None, _error_text(last_err) if last_err else "LLM 调用失败"
+
+
 def _few_shot_block(cfg: dict) -> str:
     """设置里的参考样例 → user 消息前缀（few-shot 比空描述有效得多）。
 

@@ -545,6 +545,7 @@ CREATE TABLE IF NOT EXISTS novel_chapters (
     card       TEXT NOT NULL DEFAULT '',         -- 章节卡 JSON：出场人物/场景/冲突转折/伏笔操作/时间地点
     outline    TEXT NOT NULL DEFAULT '',         -- 章纲一句话
     summary    TEXT NOT NULL DEFAULT '',         -- 存档生成的事件摘要（后续章节的"前情"来源）
+    facts      TEXT NOT NULL DEFAULT '',         -- 关键事实 JSON 数组：本章后必须记住的 N 件事（存档/写工具回填）
     timeline   TEXT NOT NULL DEFAULT '',         -- 本章故事内时间（存档生成，如"第3天夜→第4天晨"）
     body       TEXT NOT NULL DEFAULT '',         -- Markdown 正文
     status     TEXT NOT NULL DEFAULT 'empty',    -- empty / draft / done
@@ -569,4 +570,72 @@ CREATE TABLE IF NOT EXISTS novel_bibles (
     deleted_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_nb_novel ON novel_bibles (novel_uid, category, sort);
+
+-- 小说工具调用审计：写回登记类工具的 draft/commit 与回滚。
+-- tool_call_id 唯一 = 幂等键：断点/重试不重放已应用的写。
+CREATE TABLE IF NOT EXISTS novel_tool_writes (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_uid    TEXT NOT NULL,
+    chapter_id   INTEGER NOT NULL DEFAULT 0,
+    run_id       TEXT NOT NULL DEFAULT '',
+    tool_call_id TEXT NOT NULL,
+    tool_name    TEXT NOT NULL,
+    target_kind  TEXT NOT NULL DEFAULT '',     -- bible / chapter / facts
+    target_id    TEXT NOT NULL DEFAULT '',
+    before_json  TEXT NOT NULL DEFAULT '',
+    after_json   TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'applied',  -- applied / reverted
+    created_at   INTEGER NOT NULL DEFAULT 0,
+    reverted_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ntw_call ON novel_tool_writes (tool_call_id);
+CREATE INDEX IF NOT EXISTS idx_ntw_novel ON novel_tool_writes (novel_uid, created_at);
+
+-- 小说全文索引（章标题/章纲/摘要/正文）：智能体 full_text_search 取证主路径。
+-- 独立于全局 search_index（小说章量级与检索语义不同，见 screen_frames 注释同理）。
+CREATE VIRTUAL TABLE IF NOT EXISTS novel_fts USING fts5(
+    ref  UNINDEXED,
+    title,
+    body,
+    tokenize = 'unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS trg_nfts_ch_ai AFTER INSERT ON novel_chapters BEGIN
+    INSERT INTO novel_fts (ref, title, body) VALUES (
+        CAST(new.id AS TEXT),
+        fts_seg(new.title || ' ' || new.outline),
+        fts_seg(new.summary || char(10) || new.body));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_nfts_ch_au
+AFTER UPDATE OF title, outline, summary, body ON novel_chapters BEGIN
+    DELETE FROM novel_fts WHERE ref = CAST(old.id AS TEXT);
+    INSERT INTO novel_fts (ref, title, body) VALUES (
+        CAST(new.id AS TEXT),
+        fts_seg(new.title || ' ' || new.outline),
+        fts_seg(new.summary || char(10) || new.body));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_nfts_ch_ad AFTER DELETE ON novel_chapters BEGIN
+    DELETE FROM novel_fts WHERE ref = CAST(old.id AS TEXT);
+END;
+
+-- 小说会话（MiMoCode 式对话智能体）：一本书多个持久会话，消息可续聊；
+-- events=工具调用/动作执行轨迹 JSON（Codex 式展示用）
+CREATE TABLE IF NOT EXISTS novel_sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_uid  TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_ns_novel ON novel_sessions (novel_uid, updated_at);
+
+CREATE TABLE IF NOT EXISTS novel_session_msgs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    role       TEXT NOT NULL,                  -- user / assistant
+    content    TEXT NOT NULL DEFAULT '',
+    events     TEXT NOT NULL DEFAULT '[]',     -- [{name,args_brief,ok,ms,preview}]
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_nsm_sess ON novel_session_msgs (session_id, id);
 """

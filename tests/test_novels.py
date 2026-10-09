@@ -35,6 +35,10 @@ class NovelApiTest(unittest.TestCase):
         self.storage.set_setting("report", {"llm": {
             "api_key": "sk-test", "base_url": "https://example.com/v1",
             "model": "test-model"}})
+        # 智能体默认行为对存量测试的契约：关工具（走原 llm_call/流式 mock 路径）、
+        # 关自动润色、评审轮次 1（单轮放行，个别用例自己覆盖 loop_rounds）
+        self.storage.set_setting("ai", {"novel": {
+            "tools_enabled": False, "auto_polish": False, "loop_rounds": 1}})
 
     def tearDown(self):
         self.scheduler.stop()
@@ -439,16 +443,15 @@ class NovelApiTest(unittest.TestCase):
         def fake_llm(messages, cfg, temperature=None, max_tokens=None):
             calls["n"] += 1
             tail = messages[1]["content"]
-            if "misses" in tail:        # 细纲自检：首版直接判过
-                return ('{"ok":true,"misses":[]}', None)
+            if "misses" in tail:        # 评审：出一条带证据的缺口（轮次 1 直接放行落库）
+                return ('{"ok":false,"misses":[{"item":"【必须埋设】「母亲的信」",'
+                        '"type":"missed_plant","detail":"批量测试问题",'
+                        '"evidence":"正文原句"}]}', None)
             if "存档" in tail:
                 return ('{"summary":"本章摘要：林晚舟回屿城。","timeline":"第1天",'
                         '"character_updates":[],"new_characters":[],'
                         '"foreshadow_planted":[],"foreshadow_paid":[],'
                         '"world_updates":[]}', None)
-            if "issues" in tail.split("【任务】")[-1]:
-                return ('{"issues":[{"type":"rule","detail":"批量测试问题",'
-                        '"quote":"正文原句"}]}', None)
             return ('{"title":"第一章","outline":"回城","characters":["林晚舟"],'
                     '"scene":"屿城","conflict":"奔丧",'
                     '"foreshadow_ops":{"plant":[],"pay":[]},'
@@ -480,16 +483,18 @@ class NovelApiTest(unittest.TestCase):
         self.assertIn("正文内容", ch["body"])
         self.assertTrue(ch["summary"], "批量后摘要链应有值")
         self.assertEqual(ch["card"].get("characters"), ["林晚舟"])
-        self.assertEqual(calls["n"], 5)   # 细纲+正文+自检+存档+审查
+        self.assertEqual(calls["n"], 4)   # 细纲+正文+评审+存档（评审结论代替人工审查）
         self.assertNotIn("本章存档", ch["body"], "正文末尾的存档元信息应被裁掉")
         # 生成过程要能被前端看到：实时 live + 各步骤轨迹（对话泡展示用）
         self.assertIn("live", st)
         self.assertIsInstance(st["messages"], list)
-        self.assertTrue({"细纲", "正文", "存档", "审查"}
+        self.assertTrue({"细纲", "正文", "存档", "评审"}
                         <= {m["label"] for m in st["messages"]},
                         f"缺步骤轨迹：{[m['label'] for m in st['messages']]}")
         self.assertEqual(ch["issues"][0]["detail"], "批量测试问题",
-                         "批量审查结论要落章节列（持久化）")
+                         "评审结论要落章节列（持久化）")
+        self.assertEqual(ch["issues"][0]["quote"], "正文原句",
+                         "issue 要带 evidence 原句（映射为 quote）")
 
     def test_issues_persist_and_invalidate_on_body_change(self):
         """审查结论三态持久化：None=没审过、[]=通过、[{...}]=有问题。"""
@@ -538,17 +543,31 @@ class NovelApiTest(unittest.TestCase):
         self.assertEqual(strip_meta_tail(long_tail), long_tail)
 
     def test_context_includes_book_digest(self):
-        """全书大事记：已写章节的一行摘要链要进上下文（长书不靠模型记性）。"""
+        """摘要链进上下文且去重：最近 30 章走前情摘要，窗口外的更早章走大事记。"""
         from vigil import novels as nm
-        self.call("POST", f"/api/novels/{self.uid}/chapters", {"title": "第二章"})
+        # 33 章全部有摘要：前情窗(30)只盖得住最近 30 章，
+        # 最早 2 章必须由大事记兜住——既不漏章也不与前情重复注入
+        for i in range(32):
+            _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                             {"title": f"第{i}章"})
+            self.storage.update_chapter(d["chapter"]["id"],
+                                        summary=f"第{i}章的摘要事件")
         rows = self.storage.list_chapters(self.uid)
         self.storage.update_chapter(rows[0]["id"], summary="回城奔丧，母亲遗物失踪")
         self.storage.update_chapter(rows[1]["id"], summary="老宅翻找，发现旧信封")
-        _, user, _ = nm.build_messages(self.storage, self.uid, rows[1]["id"],
+        cur = rows[-1]
+        _, user, _ = nm.build_messages(self.storage, self.uid, cur["id"],
                                        "gen_chapter")
+        # 窗口外最早两章 → 大事记（去重后仍在，不漏章）
         self.assertIn("全书大事记", user)
-        self.assertIn("回城奔丧", user)
-        self.assertNotIn("老宅翻找", user)   # 本章自己不进大事记
+        digest = user.split("全书大事记", 1)[1]
+        self.assertIn("回城奔丧", digest)
+        self.assertIn("老宅翻找", digest)
+        # 窗口内的摘要只在前情出现一次，不重复进大事记
+        self.assertIn("前情摘要", user)
+        recent_sec = user.split("前情摘要", 1)[1].split("全书大事记", 1)[0]
+        self.assertIn("第2章的摘要事件", recent_sec)
+        self.assertNotIn("第2章的摘要事件", digest)
         self.assertIn("本章细纲", user)      # 不裁剪，细纲一定在
 
     def test_no_context_clipping(self):
@@ -858,7 +877,9 @@ class NovelApiTest(unittest.TestCase):
                 if verify["n"] == 1:
                     return ('{"ok":false,"misses":['
                             '{"item":"【必须埋设】「母亲的信」",'
-                            '"detail":"正文没有出现埋设画面"}]}', None)
+                            '"type":"missed_plant",'
+                            '"detail":"正文没有出现埋设画面",'
+                            '"evidence":"林晚舟拉开了抽屉"}]}', None)
                 return ('{"ok":true,"misses":[]}', None)
             if "存档" in tail:
                 return ('{"summary":"摘要","timeline":"第1天",'
@@ -873,15 +894,20 @@ class NovelApiTest(unittest.TestCase):
                     '"time_place":"第1天"}', None)
 
         bodies = []
+        gen_msgs = []
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
                         on_delta=None):
             bodies.append(True)
+            gen_msgs.append(messages[1]["content"])
             text = f"第{len(bodies)}版正文。林晚舟回到屿城。"
             if on_delta:
                 on_delta(text, "")
             return (text, "", None)
 
+        # 本用例要两轮评审（不达标→修正→达标）：覆盖 fixture 的 loop_rounds=1
+        self.storage.set_setting("ai", {"novel": {
+            "tools_enabled": False, "auto_polish": False, "loop_rounds": 2}})
         with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
              mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
             self.call("POST", f"/api/novels/{self.uid}/generate-batch",
@@ -897,7 +923,11 @@ class NovelApiTest(unittest.TestCase):
         self.assertEqual(verify["n"], 2, "应先判不达标、修正后再判达标")
         self.assertEqual(len(bodies), 2, "应发生一次带缺口重写")
         self.assertIn("第2版", self.storage.get_chapter(self.cid)["body"])
-        self.assertTrue(any(m["label"] == "细纲自检"
+        # 修稿轮是定向修正：prompt 带上一版正文 + 评审意见（含证据），不是盲重写
+        self.assertIn("上一版正文", gen_msgs[1])
+        self.assertIn("评审意见", gen_msgs[1])
+        self.assertIn("证据：", gen_msgs[1])
+        self.assertTrue(any(m["label"] == "评审"
                             for m in st["messages"]),
                         [m["label"] for m in st["messages"]])
 
@@ -915,6 +945,149 @@ class NovelApiTest(unittest.TestCase):
         # 再删一次才是真正的 404（幂等语义）
         with self.assertRaises(ApiError):
             self.call("DELETE", f"/api/novels/{self.uid}")
+
+    # ---------- 智能体改造：修稿 / 评审上下文 / key_facts / beats / 设置契约 ----------
+
+    def test_revise_attaches_prev_body(self):
+        """修稿轮（revise=True）必须带上一版正文与评审意见，首写不带。"""
+        from vigil import novels as nm
+        self.storage.update_chapter(self.cid, body="旧版正文内容。" * 20)
+        _, user, _ = nm.build_messages(self.storage, self.uid, self.cid,
+                                       "gen_chapter", prompt="缺口A",
+                                       revise=True)
+        self.assertIn("上一版正文", user)
+        self.assertIn("旧版正文内容", user)
+        self.assertIn("评审意见", user)
+        self.assertNotIn("作者附加要求", user)
+        _, user2, _ = nm.build_messages(self.storage, self.uid, self.cid,
+                                        "gen_chapter")
+        self.assertNotIn("上一版正文", user2)   # 首写不污染
+
+    def test_verify_context_has_consistency_material(self):
+        """评审上下文必须含名册/硬规则（一致性四查的对照材料）+ 证据硬约束。"""
+        from vigil import novels as nm
+        _, uv, _ = nm.build_messages(self.storage, self.uid, self.cid,
+                                     "verify_chapter")
+        self.assertIn("人物名册", uv)
+        self.assertIn("世界观硬规则", uv)
+        self.assertIn("林晚舟", uv)
+        self.assertIn("死者不可复活", uv)
+        ins = nm._ACTIONS["verify_chapter"]["instruction"]
+        self.assertIn("evidence", ins)
+        self.assertIn("新人物", ins)      # 名册外豁免（防死循环）
+
+    def test_key_facts_flow_to_prev_context(self):
+        """archive key_facts → facts 列 → 下一章前情「必记」；revert 清空。"""
+        from vigil import novels as nm
+        nm.apply_archive(self.storage, self.uid, self.cid, {
+            "summary": "第一章摘要", "timeline": "第1天",
+            "key_facts": ["林晚舟已回到屿城", "母亲遗物失踪"]})
+        ch = self.storage.get_chapter(self.cid)
+        self.assertEqual(len(ch["facts"]), 2)
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "第二章"})
+        cid2 = d["chapter"]["id"]
+        _, user, _ = nm.build_messages(self.storage, self.uid, cid2,
+                                       "gen_chapter")
+        self.assertIn("必记", user)
+        self.assertIn("母亲遗物失踪", user)
+        nm.revert_archive(self.storage, self.uid, self.cid)
+        self.assertEqual(self.storage.get_chapter(self.cid)["facts"], [])
+
+    def test_beats_render_in_checklist(self):
+        """章节卡 beats → 逐拍施工表；老卡无 beats 不渲染不报错。"""
+        from vigil import novels as nm
+        self.storage.update_chapter(self.cid, card={
+            "characters": ["林晚舟"], "conflict": "奔丧", "target_words": 3000,
+            "beats": [{"desc": "林晚舟下车踏上老街", "words": 600},
+                      {"desc": "撞见灵堂异常", "words": 2400}],
+            "foreshadow_ops": {"plant": [], "pay": []}})
+        ch = self.storage.get_chapter(self.cid)
+        text = nm.format_card_checklist(ch, ch["card"], {}, 1)
+        self.assertIn("逐拍施工表", text)
+        self.assertIn("林晚舟下车踏上老街", text)
+        self.assertIn("约 600 字", text)
+        self.storage.update_chapter(self.cid, card={
+            "conflict": "c", "characters": ["林晚舟"]})
+        ch = self.storage.get_chapter(self.cid)
+        self.assertNotIn("逐拍施工表", nm.format_card_checklist(ch, ch["card"], {}, 1))
+
+    def test_settings_contract_novel_agent_fields(self):
+        """ai.novel 智能体字段：默认形状 + 保存钳制（设置契约）。"""
+        from vigil.settings_contract import ai_scene_settings, ai_view
+        v = ai_view({})["novel"]
+        self.assertEqual(v["loop_rounds"], 3)
+        self.assertTrue(v["tools_enabled"])
+        self.assertTrue(v["auto_polish"])
+        self.assertEqual(v["model"], "")
+        self.call("POST", "/api/settings", {"ai": {"novel": {
+            "loop_rounds": 99, "model": "m1", "review_model": "r1",
+            "auto_polish": False, "tools_enabled": False,
+            "review_extra": "从严"}}})
+        got = ai_scene_settings(self.storage, "novel")
+        self.assertEqual(got["loop_rounds"], 10)
+        self.assertEqual(got["model"], "m1")
+        self.assertEqual(got["review_model"], "r1")
+        self.assertFalse(got["auto_polish"])
+        self.assertFalse(got["tools_enabled"])
+        self.assertEqual(got["review_extra"], "从严")
+
+    def test_review_model_resolution(self):
+        """评审动作用 review_model（异源），写手动作用 model。"""
+        self.call("POST", "/api/settings", {"ai": {"novel": {
+            "model": "writer-y", "review_model": "critic-x"}}})
+        cfg, _ = self.api._novel_llm("verify_chapter")
+        self.assertEqual(cfg["model"], "critic-x")
+        cfg2, _ = self.api._novel_llm("gen_chapter")
+        self.assertEqual(cfg2["model"], "writer-y")
+
+    def test_novel_fts_sync_and_search(self):
+        """章节 FTS 触发器同步 + full_text_search 路径。"""
+        self.storage.update_chapter(self.cid, body="林晚舟在屿城的老宅翻找信封")
+        hits = self.storage.search_novel_text(self.uid, "信封")
+        self.assertTrue(hits, "FTS 应命中新建正文")
+        self.assertEqual(hits[0]["chapter_id"], self.cid)
+        self.assertEqual(self.storage.search_novel_text(self.uid, "量子纠缠"), [])
+
+    def test_scan_ai_cliches(self):
+        """确定性黑名单：命中带 evidence 原句。"""
+        from vigil import novels as nm
+        hits = nm.scan_ai_cliches("然而，他没有回头。\n总而言之，故事开始了。")
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(hits[0]["type"], "ai_cliche")
+        self.assertIn("然而", hits[0]["evidence"])
+        self.assertEqual(nm.scan_ai_cliches("他没有回头。"), [])
+
+    def test_ai_action_tool_loop_job(self):
+        """单次 AI 动作的工具循环 job 路径：tools 下发、结果落 job。"""
+        self.call("POST", "/api/settings", {"ai": {"novel": {
+            "tools_enabled": True, "auto_polish": False}}})
+        seen = {"tools": False}
+
+        def fake_turn(messages, cfg, *, tools, temperature=None,
+                      max_tokens=None, on_content=None):
+            seen["tools"] = bool(tools)
+            return {"role": "assistant", "content": "工具循环正文",
+                    "tool_calls": []}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn", side_effect=fake_turn):
+            _, d = self.call("POST", "/api/novels/ai", {
+                "action": "gen_chapter", "novel_uid": self.uid,
+                "chapter_id": self.cid})
+            self.assertTrue(d["tools_enabled"])
+            # fixture 里已把 loop_rounds 设为 1，保存合并后响应应透传它
+            self.assertEqual(d["loop_rounds"], 1)
+            r = {}
+            for _ in range(150):
+                _, r = self.call("GET", "/api/ai/chat/result", None,
+                                 {"job_id": [d["job_id"]]})
+                if r.get("done"):
+                    break
+                time.sleep(0.02)
+        self.assertTrue(r.get("done"))
+        self.assertTrue(seen["tools"], "应携带 tools schema 调用")
+        self.assertEqual(r.get("text"), "工具循环正文")
+        self.assertIsNone(r.get("error"))
 
 
 if __name__ == "__main__":

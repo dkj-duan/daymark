@@ -99,23 +99,25 @@ export default function NovelShelf({ go }) {
 
   return (
     <div className="page-screen novel-shelf">
-      <div className="fit-none ns-head">
-        <span className="card-title">
-          <span className="ico ico-purple"><BookOutlined /></span>
-          我的小说
-          {items?.length > 0 && (
-            <span className="ns-total">
-              {items.length} 部 · 共 {(totalWords / 10000).toFixed(1)} 万字
-            </span>
-          )}
-        </span>
-        <div className="ns-head-ops">
+      <div className="fit-none ns-hero">
+        <div className="ns-hero-l">
+          <div className="ns-hero-ico"><BookOutlined /></div>
+          <div>
+            <div className="ns-hero-title">我的小说</div>
+            <div className="ns-hero-sub">
+              {items?.length > 0
+                ? `${items.length} 部作品 · 共 ${(totalWords / 10000).toFixed(1)} 万字 · AI 对话式搭建大纲与设定`
+                : '从一段简述开始：立意 → 总纲 → 设定 → 卷纲 → 细纲，逐段确认'}
+            </div>
+          </div>
+        </div>
+        <div className="ns-hero-r">
           <div className="ns-search">
             <SearchOutlined />
             <input placeholder="搜索书名 / 作者 / 题材" value={q}
                    onChange={(e) => setQ(e.target.value)} />
           </div>
-          <Button type="primary" size="small" icon={<PlusOutlined />}
+          <Button type="primary" icon={<PlusOutlined />}
                   onClick={() => { setForm(emptyForm()); setCreating(true); }}>
             新建小说
           </Button>

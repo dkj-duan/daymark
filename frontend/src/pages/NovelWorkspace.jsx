@@ -8,13 +8,15 @@ import { App as AntApp, Button, Dropdown, InputNumber, Modal, Switch, Tooltip } 
 import {
   ArrowLeftOutlined, CheckOutlined, CloseOutlined, DeleteOutlined,
   OrderedListOutlined, SearchOutlined,
-  FileDoneOutlined, FormOutlined, MoreOutlined, PlusOutlined, SafetyOutlined,
-  UpOutlined, DownOutlined, ReloadOutlined,
+  FileDoneOutlined, FormOutlined, MessageOutlined, MoreOutlined, PlusOutlined,
+  SafetyOutlined, UpOutlined, DownOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 import NovelSidePanel from '../components/NovelSidePanel.jsx';
-import NovelGenesis from '../components/NovelGenesis.jsx';
+import NovelChatGenesis from '../components/NovelChatGenesis.jsx';
+import NovelSessionChat from '../components/NovelSessionChat.jsx';
+import GenesisProgress from '../components/GenesisProgress.jsx';
 import AiChatBubble from '../components/AiChatBubble.jsx';
 import NovelAiBar from '../components/NovelAiBar.jsx';
 import NovelBatchModal from '../components/NovelBatchModal.jsx';
@@ -25,20 +27,18 @@ const AUTOSAVE_MS = 1500;
 const POLL_MS = 400;
 const ACTION_LABELS = {
   gen_chapter: '写整章', continue: '继续写作', chapter_card: '起草细纲',
-  verify_chapter: '细纲自检',
+  verify_chapter: '评审',
   archive: '本章存档', review: '一致性审查', synopsis_draft: '起草总纲',
   volume_summary: '汇总卷纲', extract_bible: '提炼设定', fix_issue: '修复问题',
-  polish: '润色', shorten: '更精炼', expand: '扩写', restyle: '切换风格',
-  translate: '翻译',
+  polish: '润色', polish_chapter: '整章润色', shorten: '更精炼', expand: '扩写',
+  restyle: '切换风格', translate: '翻译',
 };
 const MORE_ITEMS = [
   { key: 'batch', label: '批量生成' },
   { key: 'rewrite', label: '批量重写' },
   { key: 'export', label: '导出 TXT' },
 ];
-const BATCH_STEPS = ['细纲', '正文', '存档', '审查'];
-// 写整章后的自检轮次上限（0=首版；每轮不达标带缺口重写一次，用尽放行给审查兜底）
-const GEN_VERIFY_ROUNDS = 2;
+const BATCH_STEPS = ['回滚', '细纲', '正文', '评审', '润色', '存档'];
 const LENGTH_PRESETS = [
   { value: 'short', label: '短篇', desc: '1 卷 · 6-10 章 · 2-3 万字' },
   { value: 'medium', label: '中篇', desc: '2-3 卷 · 10-30 万字' },
@@ -410,6 +410,8 @@ export default function NovelWorkspace({ uid, go }) {
   const [undoBody, setUndoBody] = useState(null);  // AI 写入前的正文快照（供撤销）
   const [aiLive, setAiLive] = useState(null);        // 当前 AI 调用的实时思考/输出
   const [chatOpen, setChatOpen] = useState(false);
+  const [chatLog, setChatLog] = useState([]);   // AI 对话指令历史（气泡消息流）
+  const [chatPanel, setChatPanel] = useState(false);  // 右侧常驻会话面板
   const [aiRunning, setAiRunning] = useState(false);
   const [archiveData, setArchiveData] = useState(null);
   const [issues, setIssues] = useState(null);
@@ -428,6 +430,7 @@ export default function NovelWorkspace({ uid, go }) {
   const [planJob, setPlanJob] = useState(null);   // {volume_idx, running, done, error, created}
   const [skipWizard, setSkipWizard] = useState(false);
   const [genesisOpen, setGenesisOpen] = useState(false);   // 工作台里重新打开「从简述生成全书」
+  const [genesisTab, setGenesisTab] = useState('session'); // session=会话智能体 / wizard=分步向导
   const edApiRef = useRef(null);       // ChapterEditor 暴露的编辑器 API
   const aiBarRef = useRef(null);
   const sidePanelRef = useRef(null);
@@ -437,7 +440,11 @@ export default function NovelWorkspace({ uid, go }) {
   const stopAiRef = useRef(false);
   const batchPollRef = useRef(null);
   const batchDoneRef = useRef(0);      // 已完成章数，变了才刷新列表
-  const verifyRoundRef = useRef(0);    // 正文自检轮次（带 prompt 的重写不清零）
+  const verifyRoundRef = useRef(0);    // 评审轮次（修稿轮不清零）
+  const loopRoundsRef = useRef(3);     // 评审轮次上限（POST /api/novels/ai 响应下发）
+  const autoPolishRef = useRef(true);  // 过检后是否自动润色（场景设置下发）
+  const polishRanRef = useRef(false);  // 本轮生成是否已跑过润色（防链路打环）
+  const verdictMissesRef = useRef(null); // 本轮评审缺口（存档后随结论落库）
   const pendingGenRef = useRef(false); // 细纲补全后是否接着写正文
   const chaptersRef = useRef([]);
   chaptersRef.current = chapters;
@@ -473,7 +480,8 @@ export default function NovelWorkspace({ uid, go }) {
   // 对话泡：AI 动作优先；批量跑完也保留过程轨迹，别退回「正在连接」
   const bubbleLive = aiRunning ? aiLive
     : (batch?.live || null);
-  const bubbleMsgs = aiRunning ? [] : (batch?.messages || []);
+  const bubbleMsgs = aiRunning ? []
+    : (batchRunning ? (batch?.messages || []) : chatLog);
   const bubbleLabel = batchRunning && !aiRunning
     ? '批量生成过程' : 'AI 的思考与输出';
 
@@ -615,7 +623,15 @@ export default function NovelWorkspace({ uid, go }) {
         action, novel_uid: uid, chapter_id: currentId,
         selection: selection.slice(0, 6000),
         prompt: String(opts.prompt || '').slice(0, 2000),
+        revise: !!opts.revise,        // 修稿轮：附上一版正文定向修正
       });
+      if (typeof r0.loop_rounds === 'number') {
+        loopRoundsRef.current = r0.loop_rounds;
+      }
+      if (typeof r0.auto_polish === 'boolean') {
+        autoPolishRef.current = r0.auto_polish;
+      }
+      if (action === 'gen_chapter') polishRanRef.current = false;
       for (;;) {
         if (stopAiRef.current) break;
         await sleep(POLL_MS);
@@ -625,10 +641,10 @@ export default function NovelWorkspace({ uid, go }) {
         if (stopAiRef.current) break;
         const t = r.text || '';
         const think = r.reasoning || '';
-        const thinking = !t.length && !!think.length;
+        const events = r.events || [];
         setAiLive({
           label: ACTION_LABELS[action] || action,
-          text: t, reasoning: think,
+          text: t, reasoning: think, events,
         });
         if (streaming) {
           if (t.length > sent) {
@@ -642,8 +658,6 @@ export default function NovelWorkspace({ uid, go }) {
             buffer = rest;
           }
         } else { full = t; }
-        setAiLive({ label: ACTION_LABELS[action] || action,
-                    text: t, reasoning: think });
         if (r.done) { if (r.error) failed = r.error; break; }
       }
     } catch (e) { failed = e.message; }
@@ -665,10 +679,10 @@ export default function NovelWorkspace({ uid, go }) {
       }
       if (verifyRoundRef.current === 0) setUndoBody(bodyBefore);
       if (failed) { message.warning('AI 提前中断，仅写入收到的部分'); return; }
-      // 与批量同链路：正文 → 细纲自检（不达标带缺口重写）→ 存档写回 → 审查。
-      // 先存档再审查，新角色进名册后才不会被误报「名册外人物」
+      // 与批量同链路：正文 → 评审循环（缺口带证据定向修）→ 润色 → 存档写回。
+      // 评审结论在存档之后落库（写正文会清 issues）
       if (action === 'gen_chapter' && !stopAiRef.current) {
-        message.success('本章已写入，正在按细纲自检…');
+        message.success('本章已写入，正在评审…');
         setTimeout(() => {
           if (aiRunRef.current) return;
           runAiRef.current('verify_chapter');
@@ -678,26 +692,66 @@ export default function NovelWorkspace({ uid, go }) {
     }
     if (!full) {
       if (action === 'chapter_card') pendingGenRef.current = false;
+      if (action === 'polish_chapter') {
+        // 润色失败不卡链路：按原稿归档
+        message.warning('润色未返回内容，按原稿归档…');
+        setTimeout(() => {
+          if (aiRunRef.current) return;
+          runAiRef.current('archive', { autoApply: true });
+        }, 400);
+        return;
+      }
       if (failed) message.error(`AI 出错了：${failed}`);
       return;
     }
-    if (['polish', 'shorten', 'expand', 'restyle', 'translate', 'fix_issue']
-        .includes(action)) {
+    if (['polish', 'shorten', 'expand', 'restyle', 'translate', 'fix_issue',
+         'polish_chapter'].includes(action)) {
       full = normParagraphs(full);   // 单换行升级双换行，防 Markdown 合并段落
     }
     handleStructured(action, full, { ...opts, aiSel: opts.aiSel ?? aiSel ?? null });
   };
 
-  /* 自动审查：写完一章 / 存档写回后自动跑一次一致性审查。
-     必须经 ref 调最新版 runAi——否则闭包里的 aiRunning 还是旧值，会把自己挡在门外。 */
+  /* 必须经 ref 调最新版 runAi——否则闭包里的 aiRunning 还是旧值，会把自己挡在门外。 */
   const runAiRef = useRef(runAi);
   const aiRunRef = useRef(aiRunning);
   useEffect(() => { runAiRef.current = runAi; aiRunRef.current = aiRunning; });
-  const autoReview = (delay = 500) => {
-    setTimeout(() => {
-      if (aiRunRef.current) return;    // 有别的动作在跑就不插队
-      runAiRef.current('review');
-    }, delay);
+
+  /* ---------- 对话指令：全部生成动作都可以在 AI 对话里说 ---------- */
+  const pushChat = (m) => setChatLog((l) => [...l.slice(-50), m]);
+  const routeCommand = async (text) => {
+    const t = String(text || '').trim();
+    if (!t) return;
+    setChatOpen(true);
+    pushChat({ label: '你', text: t });
+    if (aiRunning || batchRunning) {
+      pushChat({ label: 'AI', text: '当前有任务在跑，先等它完成或点「停止」。' });
+      return;
+    }
+    if (noKey) {
+      pushChat({ label: 'AI', text: '未配置 AI：请到 设置 → AI 设置 填写 API Key。' });
+      return;
+    }
+    if (!currentId && !/细纲|大纲/.test(t)) {
+      pushChat({ label: 'AI', text: '先在左侧选中一章，再下指令。' });
+      return;
+    }
+    let act = 'gen_chapter';
+    let opts = {};
+    if (/审查|校对|一致性|检查正文/.test(t)) act = 'review';
+    else if (/润色|去AI味|通顺|改顺/.test(t)) act = 'polish_chapter';
+    else if (/存档|归档|写回/.test(t)) act = 'archive';
+    else if (/继续|接着写/.test(t)) { act = 'continue'; opts = { prompt: t }; }
+    else if (/细纲|章节卡|起草.*章/.test(t)) { act = 'chapter_card'; opts = { prompt: t }; }
+    else if (/重写|重新写|再来一版/.test(t)) { act = 'gen_chapter'; opts = { prompt: t }; }
+    else opts = { prompt: t };   // 默认：写整章（带要求；有正文则带要求整章重写）
+    const label = ACTION_LABELS[act] || act;
+    pushChat({ label, text: '正在处理…' });
+    try {
+      await runAi(act, opts);
+      pushChat({ label: 'AI', text: `${label}完成` });
+    } catch (e) {
+      pushChat({ label: 'AI', text: `失败：${e.message || e}` });
+    }
   };
 
   const tryJson = (text) => {
@@ -745,11 +799,23 @@ export default function NovelWorkspace({ uid, go }) {
     if (action === 'archive') {
       if (!data || !data.summary) { message.error('存档 JSON 解析失败，可在 AI 面板重试'); return; }
       if (opts.autoApply) {
-        applyArchive(data);   // 写整章后的自动链路：写回后内部接着跑审查
+        applyArchive(data);   // 写整章后的自动链路：自动写回（评审结论已随评审落库）
         return;
       }
       setArchiveData(data);
       message.success('存档已生成，请到右侧「存档」确认写回');
+    } else if (action === 'polish_chapter') {
+      // 自动润色（去 AI 味）：整章替换润色结果（只改措辞），随后继续归档
+      const clean = normParagraphs(text || '');
+      if (clean && edApiRef.current) {
+        edApiRef.current.reset(clean);
+        edApiRef.current.flush?.();
+      }
+      message.success('润色完成，正在归档…');
+      setTimeout(() => {
+        if (aiRunRef.current) return;
+        runAiRef.current('archive', { autoApply: true });
+      }, 400);
     } else if (action === 'review') {
       if (!data) { message.error('审查结果解析失败'); return; }
       const list = data.issues || [];
@@ -769,32 +835,46 @@ export default function NovelWorkspace({ uid, go }) {
       message.success(list.length
         ? `发现 ${list.length} 个问题` : '审查通过，未发现问题');
     } else if (action === 'verify_chapter') {
-      // B：正文自检——达标归档；不达标带缺口重写（GEN_VERIFY_ROUNDS 轮内）
+      // 写手→评审→修稿循环：misses 必须带 evidence；过检 → 润色（可关）→ 归档
       if (stopAiRef.current) return;
       const misses = (Array.isArray(data?.misses) ? data.misses : [])
-        .filter((m) => m && (m.detail || m.item));
+        .filter((m) => m && (m.detail || m.item) && m.evidence);
       const passed = !!data && data.ok === true;
-      if (passed || !misses.length || verifyRoundRef.current >= GEN_VERIFY_ROUNDS) {
+      // 结论暂存：正文（润色）会清 issues，存档之后才落库
+      verdictMissesRef.current = passed ? [] : misses.map((m) => ({
+        type: m.type || 'text',
+        detail: String(m.detail || m.item || ''),
+        quote: String(m.evidence || ''),
+      }));
+      if (passed || !misses.length
+          || verifyRoundRef.current >= loopRoundsRef.current) {
         verifyRoundRef.current = 0;
-        if (passed) message.success('细纲自检通过，正在归档…');
-        else if (misses.length) message.warning('自检未完全通过，已放行，正在归档…');
-        else message.warning('自检结果解析失败，按现状归档…');
+        const willPolish = autoPolishRef.current && !polishRanRef.current;
+        if (passed) message.success(`评审通过，${willPolish ? '正在润色…' : '正在归档…'}`);
+        else if (misses.length) message.warning('评审轮次用尽，已放行，正在归档…');
+        else message.warning('评审结果解析失败，按现状归档…');
         setTimeout(() => {
           if (aiRunRef.current) return;
-          runAiRef.current('archive', { autoApply: true });
+          if (willPolish) {
+            polishRanRef.current = true;
+            runAiRef.current('polish_chapter');
+          } else {
+            runAiRef.current('archive', { autoApply: true });
+          }
         }, 600);
         return;
       }
       verifyRoundRef.current += 1;
-      const prompt = '上一版正文未通过细纲自检，重写全章并逐条修正以下缺口，'
-        + '其余情节保持连贯：\n'
+      const prompt = '上一版正文未通过评审，基于【上一版正文】定向修正，'
+        + '逐条修复以下缺口，其余情节保持连贯：\n'
         + misses.slice(0, 8)
-          .map((m, i) => `${i + 1}. ${m.item || ''}——${m.detail || ''}`)
+          .map((m, i) => `${i + 1}. [${m.type || 'outline'}] ${m.item || ''}`
+            + `——${m.detail || ''}\n   证据：${String(m.evidence).slice(0, 200)}`)
           .join('\n');
-      message.warning(`细纲自检发现 ${misses.length} 处不符细纲，正在重写修正…`);
+      message.warning(`评审发现 ${misses.length} 处缺口，正在定向修正…`);
       setTimeout(() => {
         if (aiRunRef.current || stopAiRef.current) return;
-        runAiRef.current('gen_chapter', { prompt });
+        runAiRef.current('gen_chapter', { prompt, revise: true });
       }, 400);
     } else if (action === 'chapter_card') {
       if (!data || !data.characters) {
@@ -986,8 +1066,28 @@ export default function NovelWorkspace({ uid, go }) {
       setBible(d.bible);
       setChapters((old) => old.map((c) => (c.id === currentId ? d.chapter : c)));
       setArchiveData(null);
-      message.success(`已写回：人物 ${d.applied.characters.length} · 新人物 ${d.applied.new_characters.length} · 埋伏笔 ${d.applied.planted.length} · 收伏笔 ${d.applied.paid.length}——正在按新名册跑一致性审查`);
-      autoReview(300);   // 名册/状态刚更新，此时审查才不会把新角色当"名册外人物"
+      const applied = d.applied || {};
+      message.success(`已写回：人物 ${(applied.characters || []).length} · `
+        + `新人物 ${(applied.new_characters || []).length} · `
+        + `埋伏笔 ${(applied.planted || []).length} · `
+        + `收伏笔 ${(applied.paid || []).length}`);
+      // 评审结论随存档落库（写 body/存档后才落，防被就地清空）
+      if (currentId && verdictMissesRef.current) {
+        const its = verdictMissesRef.current;
+        verdictMissesRef.current = null;
+        const ch = chaptersRef.current.find((c) => c.id === currentId) || {};
+        const card = { ...(ch.card || {}) };
+        card.match_score = cardMatchScore(
+          card, its,
+          chaptersRef.current.findIndex((c) => c.id === currentId) + 1);
+        api('PUT', `/api/novels/chapters/${currentId}`, { issues: its, card })
+          .then((r) => {
+            setChapters((old) => old.map(
+              (c) => (c.id === currentId ? { ...c, ...r.chapter } : c)));
+            setIssues(its.length ? its : []);
+          })
+          .catch((e) => message.warning(`评审结论未能保存：${e.message}`));
+      }
     } catch (e) { message.error(e.message); }
   };
 
@@ -1003,7 +1103,11 @@ export default function NovelWorkspace({ uid, go }) {
     setIssues(null);                   // 旧结论对应的是改之前的正文，已失效
     setFixPreview(null);
     message.success('已采纳修复，正在按新正文重新审查…');
-    autoReview(900);
+    // 修复采纳改了正文：手动链保留一次复查（自动链的评审结论不覆盖这种情况）
+    setTimeout(() => {
+      if (aiRunRef.current) return;
+      runAiRef.current('review');
+    }, 900);
   };
   const revertFixPreview = () => {
     if (!fixPreview) return;
@@ -1218,15 +1322,37 @@ export default function NovelWorkspace({ uid, go }) {
                    if (t) api('PUT', `/api/novels/${uid}`, { title: t }).catch(() => {});
                  }} />
         </div>
-        <NovelGenesis
-          uid={uid} title={novel.title}
-          genre={novel.genre}
-          style={novel.style}
-          lengthType={novel.length_type}
-          onTitleSave={(t) => { setNovel((o) => ({ ...o, title: t })); }}
-          onDone={() => { setGenesisOpen(false); load(); }}
-          onSkip={() => { setGenesisOpen(false); setSkipWizard(true); }}
-          backLabel={fromWorkspace ? '返回工作台' : '跳过，手动搭建'} />
+        <div className="nwg-tabs">
+          <button type="button"
+                  className={`nwg-tab${genesisTab === 'session' ? ' on' : ''}`}
+                  onClick={() => setGenesisTab('session')}>会话</button>
+          <button type="button"
+                  className={`nwg-tab${genesisTab === 'wizard' ? ' on' : ''}`}
+                  onClick={() => setGenesisTab('wizard')}>分步向导</button>
+        </div>
+        {genesisTab === 'session' ? (
+          <div className="nwg-two">
+            <GenesisProgress
+              uid={uid} novel={novel} bible={bible} chapters={chapters}
+              onChanged={load} />
+            <NovelSessionChat
+              uid={uid}
+              mode="panel"
+              onChanged={() => load()}
+              onGoWorkspace={() => {
+                setGenesisOpen(false);
+                setSkipWizard(true);
+                load();
+              }} />
+          </div>
+        ) : (
+          <NovelChatGenesis
+            uid={uid} novel={novel} bible={bible} chapters={chapters}
+            genre={novel.genre}
+            onDone={() => { setGenesisOpen(false); setSkipWizard(false); load(); }}
+            onSkip={() => { setGenesisOpen(false); setSkipWizard(true); }}
+            backLabel={fromWorkspace ? '返回工作台' : '跳过，手动搭建'} />
+        )}
       </div>
     );
   }
@@ -1258,6 +1384,10 @@ export default function NovelWorkspace({ uid, go }) {
           <Button size="small" icon={<SafetyOutlined />}
                   disabled={aiRunning || noKey || !chapter}
                   onClick={() => runAi('review')}>审查</Button>
+          <Tooltip title="AI 会话：直接下命令写第几章、贴片段说哪里不满意">
+            <Button size="small" icon={<MessageOutlined />}
+                    onClick={() => setChatPanel(true)}>AI 对话</Button>
+          </Tooltip>
           <Dropdown trigger={['click']} menu={{
             items: MORE_ITEMS,
             onClick: ({ key }) => {
@@ -1498,6 +1628,18 @@ export default function NovelWorkspace({ uid, go }) {
         go={go}
       />
 
+      {/* 右侧常驻 AI 会话面板（命令式：写哪章 / 贴片段改哪段） */}
+      {chatPanel && (
+        <div className="nw-ai-panel">
+          <NovelSessionChat
+            uid={uid}
+            mode="panel"
+            onChanged={() => load()}
+            onGoWorkspace={() => setChatPanel(false)}
+            onClose={() => setChatPanel(false)} />
+        </div>
+      )}
+
       {/* 整页面板可见时不弹对话泡；批量收起后才兜底显示浮钮（点回展开面板） */}
       {(aiRunning || (batchRunning && !batchShow)
         || (chatOpen && !(batch && batchShow))) && (
@@ -1514,6 +1656,7 @@ export default function NovelWorkspace({ uid, go }) {
             if (undoBody) edApiRef.current?.reset(undoBody);
             setUndoBody(null);
           }}
+          onCommand={routeCommand}
           label={bubbleLabel} />
       )}
 

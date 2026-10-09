@@ -219,6 +219,42 @@ export default function LlmPanel({
                        value={ai?.novel?.max_tokens ?? 16000}
                        onChange={(v) => setAiScene('novel', { max_tokens: v ?? 16000 })} />
         </SettingRow>
+        <SettingRow label="写手模型" hint="章节生成用；留空 = 跟随全局模型">
+          <Input allowClear style={{ width: 260 }}
+                 placeholder="跟随全局模型"
+                 value={ai?.novel?.model ?? ''}
+                 onChange={(e) => setAiScene('novel', { model: e.target.value })} />
+        </SettingRow>
+        <SettingRow label="评审模型" hint="自检/评审用；留空 = 同写手。填异源模型可避免自评盲区">
+          <Input allowClear style={{ width: 260 }}
+                 placeholder="跟随写手模型"
+                 value={ai?.novel?.review_model ?? ''}
+                 onChange={(e) => setAiScene('novel', { review_model: e.target.value })} />
+        </SettingRow>
+        <SettingRow label="评审轮次" hint="写手→评审→定向修稿的上限（含首轮评审），用尽放行">
+          <InputNumber min={1} max={10}
+                       value={ai?.novel?.loop_rounds ?? 3}
+                       onChange={(v) => setAiScene('novel', { loop_rounds: v ?? 3 })} />
+        </SettingRow>
+        <SettingRow label="评审附加要求" hint="追加在评审提示之后；不改代码即可调评审严格度">
+          <Input.TextArea
+            style={{ maxWidth: 560 }}
+            rows={2}
+            className="tpl-textarea"
+            maxLength={4000}
+            value={ai?.novel?.review_extra ?? ''}
+            onChange={(e) => setAiScene('novel', { review_extra: e.target.value })}
+            placeholder="例：字数不足 80% 一律报缺口；对话比例低于 30% 报节奏问题"
+          />
+        </SettingRow>
+        <SettingRow label="过检自动润色" hint="评审通过后整章去 AI 味润色（每章约 +1 次调用）">
+          <FieldSwitch checked={ai?.novel?.auto_polish !== false}
+                       onChange={(v) => setAiScene('novel', { auto_polish: v })} />
+        </SettingRow>
+        <SettingRow label="工具调用" hint="写作/评审时按需查人物卡·伏笔账本·全文检索（推荐开启）">
+          <FieldSwitch checked={ai?.novel?.tools_enabled !== false}
+                       onChange={(v) => setAiScene('novel', { tools_enabled: v })} />
+        </SettingRow>
       </SettingRows>
     </div>
   );

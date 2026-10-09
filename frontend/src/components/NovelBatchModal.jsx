@@ -1,12 +1,12 @@
 /* 批量生成 / 批量重写 弹窗：范围选择 + 模式说明 + 选项。
-   重写模式会先回滚各章存档侧效应，再走细纲→正文→存档→审查。 */
+   重写模式会先回滚各章存档侧效应与工具写，再走细纲→正文→评审→润色→存档。 */
 import React, { useMemo, useState } from 'react';
 import { Modal, InputNumber, Switch, Button, Tag } from 'antd';
 import {
   ThunderboltOutlined, ReloadOutlined, CheckOutlined,
 } from '@ant-design/icons';
 
-const STEPS = ['细纲', '正文', '存档', '审查'];
+const STEPS = ['细纲', '正文', '评审', '润色', '存档'];
 
 export default function NovelBatchModal({ open, mode = 'generate', chapters = [],
                                           onClose, onOk, running = false }) {
@@ -37,8 +37,8 @@ export default function NovelBatchModal({ open, mode = 'generate', chapters = []
           <div>
             <div className="nbat-hero-title">
               {isRewrite
-                ? '按细纲重写选中章节，并重算存档与审查'
-                : '逐章自动完成：细纲 → 正文 → 存档 → 审查'}
+                ? '按细纲重写选中章节，并回滚存档与工具写'
+                : '逐章自动完成：细纲 → 正文 → 评审 → 润色 → 存档'}
             </div>
             <div className="nbat-hero-sub">
               {isRewrite
@@ -81,7 +81,7 @@ export default function NovelBatchModal({ open, mode = 'generate', chapters = []
 
         <div className="nbat-opts">
           <Switch size="small" checked={autoReview} onChange={setAutoReview} />
-          <span>每章完成后跑一致性审查（含细纲匹配度）</span>
+          <span>记录每章评审结论（含细纲匹配度）</span>
         </div>
 
         {isRewrite && (

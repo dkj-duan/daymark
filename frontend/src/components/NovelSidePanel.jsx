@@ -119,7 +119,7 @@ function SynModalBody({ novel, uid, onNovelReload, aiRunning, onRunAi,
       {editing ? (
         <>
           <LazyInput area rows={16} value={syn} maxLength={20000}
-                     placeholder="三幕式总纲……" onSave={save} />
+                     placeholder="总纲正文（结构按篇幅自适应）……" onSave={save} />
           <div className="nvo-card-foot">
             <Button size="small" type="primary" icon={<CheckOutlined />}
                     onClick={() => save(syn)}>保存并关闭</Button>

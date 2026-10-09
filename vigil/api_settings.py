@@ -538,6 +538,20 @@ class SettingsApiMixin:
                 cur["temperature"] = _ai_temperature(s_in["temperature"])
             if "max_tokens" in s_in and s_in["max_tokens"] is not None:
                 cur["max_tokens"] = _clamp_int(s_in["max_tokens"], 256, 10 ** 9, 4000)
+            if scene == "novel":
+                # 智能体字段：分角色模型 / 循环轮次 / 评审附加 / 润色与工具开关
+                if "model" in s_in:
+                    cur["model"] = str(s_in.get("model") or "").strip()[:100]
+                if "review_model" in s_in:
+                    cur["review_model"] = str(s_in.get("review_model") or "").strip()[:100]
+                if "loop_rounds" in s_in and s_in["loop_rounds"] is not None:
+                    cur["loop_rounds"] = _clamp_int(s_in["loop_rounds"], 1, 10, 3)
+                if "review_extra" in s_in:
+                    cur["review_extra"] = str(s_in.get("review_extra") or "").strip()[:4000]
+                if "auto_polish" in s_in:
+                    cur["auto_polish"] = bool(s_in["auto_polish"])
+                if "tools_enabled" in s_in:
+                    cur["tools_enabled"] = bool(s_in["tools_enabled"])
         self.storage.set_setting("ai", new)
 
     def _save_clipboard_settings(self, c_in):

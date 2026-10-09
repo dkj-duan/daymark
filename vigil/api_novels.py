@@ -32,10 +32,8 @@ def _as_int(v, default=1):
 
 # 批量生成的阶段 → 对话泡里的标签
 _PHASE_LABEL = {"chapter_card": "细纲", "archive": "存档", "review": "审查",
-                "chapter_summary": "摘要", "verify_chapter": "细纲自检"}
-
-# 正文自检最多带缺口重写几轮（0=只检不改）；用尽仍不达标则放行，审查兜底
-_BODY_VERIFY_ROUNDS = 2
+                "chapter_summary": "摘要", "verify_chapter": "评审",
+                "polish_chapter": "润色"}
 
 
 def _push_batch_msg(job, label, text):
@@ -231,11 +229,19 @@ class NovelApiMixin:
         if not self.storage.get_novel(novel_uid):
             raise ApiError(404, "书不存在或已删除")
         reverted = novels_mod.revert_archive(self.storage, novel_uid, ch["id"])
+        # 工具写回同机回滚（登记的伏笔/人物态/事实随重写一起撤销）
+        try:
+            from . import novels_agent
+            n_tools = novels_agent.revert_tool_writes(self.storage, novel_uid,
+                                                      ch["id"])
+        except Exception:   # noqa: BLE001 - 回滚工具写失败不阻断重写
+            log.exception("revert_tool_writes 失败")
+            n_tools = 0
         card = dict(self.storage.get_chapter(ch["id"]).get("card") or {})
         card.pop("match_score", None)
         self.storage.update_chapter(
             ch["id"], body="", issues=[], card=card, archive_log=[])
-        return 200, {"ok": True, "reverted": reverted,
+        return 200, {"ok": True, "reverted": reverted, "tool_writes_reverted": n_tools,
                      "chapter": self.storage.get_chapter(ch["id"])}
 
     # ---------- 导出 TXT ----------
@@ -351,21 +357,44 @@ class NovelApiMixin:
 
     # ---------- AI 动作（单次，流式 job） ----------
 
-    def _novel_llm(self):
-        """(cfg, scene_cfg)：共用连接 + novel 场景设置。"""
+    def _novel_llm(self, action: str = ""):
+        """(cfg, scene_cfg)：共用连接 + novel 场景设置。
+
+        分角色模型：评审类动作（verify/review）可用 review_model 异源评审，
+        避免写手自评盲区；空则回落场景 model，再回落全局。"""
         from . import reports as reports_mod
         from .settings_contract import ai_scene_settings
         cfg = dict(reports_mod.report_settings(self.storage).get("llm") or {})
         cfg["enabled"] = True
         if not cfg.get("api_key"):
             raise ApiError(400, "未配置 AI：请到「设置 → AI 设置」填写 API Key")
-        return cfg, ai_scene_settings(self.storage, "novel")
+        scene = ai_scene_settings(self.storage, "novel")
+        base_model = str(scene.get("model") or "").strip()
+        if base_model:
+            cfg["model"] = base_model
+        if action in ("verify_chapter", "review"):
+            rm = str(scene.get("review_model") or "").strip()
+            if rm:
+                cfg["model"] = rm
+        return cfg, scene
+
+    @staticmethod
+    def _scene_loop_rounds(scene) -> int:
+        """写手→评审→修稿循环上限（含首轮评审），钳 1-10，默认 3。"""
+        try:
+            n = int((scene or {}).get("loop_rounds") or 3)
+        except (TypeError, ValueError):
+            n = 3
+        return max(1, min(10, n))
 
     def _ai_job_id(self) -> str:
         import uuid
         return uuid.uuid4().hex
 
-    def _job_start(self, messages, cfg, temperature, max_tokens, name="novel"):
+    def _job_start(self, messages, cfg, temperature, max_tokens, name="novel",
+                   agent=None):
+        """起后台 job。agent={"role","ctx"} 时走工具循环（非流式）：
+        工具活动实时写进 reasoning 供对话泡展示，最终文本一次性入 job。"""
         from . import reports as reports_mod
         job_id = self._ai_job_id()
         job = {"text": "", "reasoning": "", "done": False, "error": None,
@@ -374,10 +403,63 @@ class NovelApiMixin:
         t0 = time.monotonic()
         seen = {"think": False, "text": False}
         model = str((cfg or {}).get("model") or "?")
-        log.info("AI job %s 开始调用（%s，模型=%s，max_tokens=%s）",
-                 job_id[:8], name, model, max_tokens)
+        log.info("AI job %s 开始调用（%s，模型=%s，max_tokens=%s%s）",
+                 job_id[:8], name, model, max_tokens,
+                 "，工具循环" if agent else "")
 
         def _work():
+            if agent:
+                from . import novels_agent
+                evs: list = []
+                got_live = {"text": False}
+
+                def on_event(ev):
+                    # 工具轨迹只进 events（前端渲染成胶囊），
+                    # 不再塞 reasoning——否则会与 events 重复展示
+                    evs.append(ev)
+                    with job["lock"]:
+                        job["events"] = evs[-200:]
+
+                def on_progress(reasoning):
+                    if not reasoning:
+                        return
+                    with job["lock"]:
+                        job["reasoning"] = reasoning[-8000:]
+
+                def on_content(chunk):
+                    # 终稿流式边生成边推（SSE 已实时收）→ 前端打字机效果
+                    got_live["text"] = True
+                    with job["lock"]:
+                        job["text"] = chunk
+
+                out = novels_agent.run_tool_loop(
+                    agent["ctx"], agent["role"], messages, cfg,
+                    temperature=temperature, max_tokens=max_tokens,
+                    on_event=on_event, on_progress=on_progress,
+                    on_content=on_content)
+                final_text = out.get("text") or ""
+                if not got_live["text"]:
+                    # 无流式内容（如模型只回工具后由强制收尾）：分片推入
+                    step = 700
+                    for i in range(0, len(final_text), step):
+                        with job["lock"]:
+                            job["text"] = final_text[:i + step]
+                        time.sleep(0.05)
+                with job["lock"]:
+                    job["text"] = final_text
+                    job["reasoning"] = (out.get("reasoning") or "")[-8000:] \
+                        or job["reasoning"]
+                    job["events"] = (out.get("events") or evs)[-200:]
+                    if out.get("error") and not job["text"]:
+                        job["error"] = out["error"]
+                    job["done"] = True
+                log.info("AI job %s 工具循环完成：耗时 %.1fs，正文 %d 字，"
+                         "工具调用 %d 次，degraded=%s，err=%s",
+                         job_id[:8], time.monotonic() - t0, len(job["text"]),
+                         out.get("calls") or 0, out.get("degraded"),
+                         out.get("error") or "-")
+                return
+
             def on_delta(text, reasoning):
                 with job["lock"]:
                     if reasoning and not seen["think"]:
@@ -424,30 +506,48 @@ class NovelApiMixin:
         if action in ("gen_chapter", "continue") and chapter_id:
             novels_mod.schedule_foreshadow_pays(
                 self.storage, novel_uid, prefer_chapter_id=chapter_id)
+        revise = bool(body.get("revise")) and action == "gen_chapter"
         system, user, temperature = novels_mod.build_messages(
             self.storage, novel_uid, chapter_id, action,
             selection=str(body.get("selection") or "")[:6000],
-            prompt=str(body.get("prompt") or "")[:2000])
-        cfg, scene = self._novel_llm()
+            prompt=str(body.get("prompt") or "")[:2000],
+            revise=revise)
+        cfg, scene = self._novel_llm(action)
         cfg = novels_mod.llm_cfg(cfg, action)   # 正文类动作关思考（共享 max_tokens）
         extra = str(scene.get("system_extra") or "").strip()
         if extra:
             system += "\n" + extra
+        if action in ("verify_chapter", "review"):
+            # 评审附加要求（独立调优：不改代码即可调评审严格度）
+            rx = str(scene.get("review_extra") or "").strip()
+            if rx:
+                system += "\n" + rx
         st = scene.get("temperature")
         if st is not None and st >= 0:
             temperature = st
+        # 角色可见工具：写手/评审/存档/规划按角色查证（场景可整体关）
+        role = novels_mod.ACTION_ROLES.get(action)
+        agent = None
+        if role and scene.get("tools_enabled", True):
+            from . import novels_agent
+            agent = {"role": role, "ctx": novels_agent.ToolContext(
+                storage=self.storage, novel_uid=novel_uid,
+                chapter_id=chapter_id or 0, run_id=self._ai_job_id())}
         job_id = self._job_start(
             [{"role": "system", "content": system},
              {"role": "user", "content": user}],
             cfg, temperature,
             novels_mod.action_max_tokens(action, scene.get("max_tokens"),
                                          cfg.get("max_tokens")),
-            name=f"novel-{action[:12]}")
+            name=f"novel-{action[:12]}", agent=agent)
         log.info("POST /api/novels/ai → action=%s novel=%s chapter=%s job=%s "
-                 "（system %d 字 + user %d 字）",
+                 "（system %d 字 + user %d 字，revise=%s，tools=%s）",
                  action, novel_uid[:8], chapter_id, job_id[:8],
-                 len(system), len(user))
-        return 200, {"ok": True, "job_id": job_id}
+                 len(system), len(user), revise, bool(agent))
+        return 200, {"ok": True, "job_id": job_id,
+                     "loop_rounds": self._scene_loop_rounds(scene),
+                     "auto_polish": bool(scene.get("auto_polish", True)),
+                     "tools_enabled": bool(scene.get("tools_enabled", True))}
 
     def novel_ai_archive(self, match, query, body):
         """人工审完的存档写回：{novel_uid, chapter_id, data}（data=存档 JSON）。"""
@@ -514,9 +614,15 @@ class NovelApiMixin:
                     job["current_title"] = ch["title"] or f"第{_ch_no(chapters, ch)}章"
                     job["chars"] = 0
                     if rewrite:
-                        # 重写：先回滚本章存档侧效应，再走生成链
+                        # 重写：先回滚本章存档侧效应与工具写，再走生成链
                         job["phase"] = "回滚"
                         novels_mod.revert_archive(self.storage, novel_uid, ch["id"])
+                        try:
+                            from . import novels_agent
+                            novels_agent.revert_tool_writes(
+                                self.storage, novel_uid, ch["id"])
+                        except Exception:   # noqa: BLE001
+                            log.exception("批量回滚工具写失败")
                     self._batch_one_chapter(job, novel_uid, ch["id"], cfg,
                                             scene, auto_review)
                     job["done_ch"] += 1
@@ -536,13 +642,31 @@ class NovelApiMixin:
     def _batch_one_chapter(self, job, novel_uid, chapter_id, cfg, scene,
                            auto_review):
         from . import reports as reports_mod
+        from . import novels_agent
 
-        def call(action, temperature, max_tokens=None, prompt=""):
+        def _agent_for(action):
+            """角色可见工具（场景 tools_enabled 可整体关）。"""
+            role = novels_mod.ACTION_ROLES.get(action)
+            if not (role and scene.get("tools_enabled", True)):
+                return None
+            return {"role": role,
+                    "ctx": novels_agent.ToolContext(
+                        storage=self.storage, novel_uid=novel_uid,
+                        chapter_id=chapter_id,
+                        run_id=f"batch-{chapter_id}")}
+
+        def call(action, temperature, max_tokens=None, prompt="",
+                 revise=False):
             system, user, temp = novels_mod.build_messages(
-                self.storage, novel_uid, chapter_id, action, prompt=prompt)
+                self.storage, novel_uid, chapter_id, action, prompt=prompt,
+                revise=revise)
             extra = str(scene.get("system_extra") or "").strip()
             if extra:
                 system += "\n" + extra
+            if action in ("verify_chapter", "review"):
+                rx = str(scene.get("review_extra") or "").strip()
+                if rx:
+                    system += "\n" + rx
             st = scene.get("temperature")
             if st is not None and st >= 0:
                 temperature = st
@@ -553,13 +677,31 @@ class NovelApiMixin:
                     action, scene.get("max_tokens"), cfg.get("max_tokens"),
                     target_words=tw)
             job["live"] = None   # 非流式步骤：泡里只留阶段标签，不挂上一步的文本
-            text, err = reports_mod.llm_call(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": user}],
-                novels_mod.llm_cfg(cfg, action),
-                temperature=temperature, max_tokens=max_tokens)
+            acfg = cfg
+            if action in ("verify_chapter", "review"):
+                acfg, _sc = self._novel_llm(action)   # 评审可用异源模型
+            acfg = novels_mod.llm_cfg(acfg, action)
+            messages = [{"role": "system", "content": system},
+                        {"role": "user", "content": user}]
+            agent = _agent_for(action)
+            if agent:
+                def on_event(ev):
+                    job["live"] = {"label": _PHASE_LABEL.get(action, action),
+                                   "text": "",
+                                   "reasoning": f"工具 {ev['name']} "
+                                                f"{ev['args_brief']}"[:400]}
+                out = novels_agent.run_tool_loop(
+                    agent["ctx"], agent["role"], messages, acfg,
+                    temperature=temperature, max_tokens=max_tokens,
+                    on_event=on_event)
+                text, err = out.get("text") or "", out.get("error")
+            else:
+                text, err = reports_mod.llm_call(
+                    messages, acfg,
+                    temperature=temperature, max_tokens=max_tokens)
             if err and not text:
                 raise RuntimeError(f"{action} 失败：{err}")
+            job["live"] = None
             _push_batch_msg(job, _PHASE_LABEL.get(action, action), text)
             return text
 
@@ -591,65 +733,129 @@ class NovelApiMixin:
         # ①b 填坑排期：未收伏笔补进本章/后续空章细纲的 pay（预生成卡也拦得住）
         novels_mod.schedule_foreshadow_pays(
             self.storage, novel_uid, prefer_chapter_id=chapter_id)
-        # ② 正文（流式进度；自检不达标时带缺口重写也复用这里）
-        def gen_body(prompt=""):
+        # ② 正文（流式进度；评审不达标时带缺口定向修稿也复用这里）
+        def gen_body(prompt="", revise=False):
             job["phase"] = "正文"
             system, user, temperature = novels_mod.build_messages(
                 self.storage, novel_uid, chapter_id, "gen_chapter",
-                prompt=prompt)
+                prompt=prompt, revise=revise)
             extra = str(scene.get("system_extra") or "").strip()
             if extra:
                 system += "\n" + extra
             st = scene.get("temperature")
             if st is not None and st >= 0:
                 temperature = st
-            box = {"text": ""}
-
-            def on_delta(text, reasoning):
-                box["text"] = text
-                job["chars"] = len(text)
-                # 实时喂给对话泡：截尾控体积，前端贴底跟随
-                job["live"] = {"label": "修正" if prompt else "正文",
-                               "text": (text or "")[-1600:],
-                               "reasoning": (reasoning or "")[-1400:]}
-
             tw = ((self.storage.get_chapter(chapter_id) or {}).get("card")
                   or {}).get("target_words")
-            _, _, err = reports_mod.llm_call_stream(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": user}],
-                novels_mod.llm_cfg(cfg, "gen_chapter"), temperature=temperature,
-                max_tokens=novels_mod.action_max_tokens(
-                    "gen_chapter", scene.get("max_tokens"),
-                    cfg.get("max_tokens"), target_words=tw),
-                on_delta=on_delta)
-            body_text = (box["text"] or "").strip()
-            if not body_text:
-                raise RuntimeError(f"正文生成失败：{err or 'LLM 返回为空'}")
-            job["live"] = None
-            _push_batch_msg(job, "正文", body_text)
+            max_tokens = novels_mod.action_max_tokens(
+                "gen_chapter", scene.get("max_tokens"),
+                cfg.get("max_tokens"), target_words=tw)
+            messages = [{"role": "system", "content": system},
+                        {"role": "user", "content": user}]
+            agent = _agent_for("gen_chapter")
+            if agent:
+                # 工具循环（写手可边写边查设定）：非流式，工具活动进对话泡
+                def on_event(ev):
+                    job["live"] = {"label": "修正" if revise else "正文",
+                                   "text": "",
+                                   "reasoning": f"工具 {ev['name']} "
+                                                f"{ev['args_brief']}"[:400]}
+                out = novels_agent.run_tool_loop(
+                    agent["ctx"], "writer", messages,
+                    novels_mod.llm_cfg(cfg, "gen_chapter"),
+                    temperature=temperature, max_tokens=max_tokens,
+                    on_event=on_event)
+                body_text = (out.get("text") or "").strip()
+                if not body_text:
+                    raise RuntimeError(
+                        f"正文生成失败：{out.get('error') or 'LLM 返回为空'}")
+                job["chars"] = len(body_text)
+                job["live"] = None
+                _push_batch_msg(job, "修正" if revise else "正文", body_text)
+            else:
+                box = {"text": ""}
+
+                def on_delta(text, reasoning):
+                    box["text"] = text
+                    job["chars"] = len(text)
+                    # 实时喂给对话泡：截尾控体积，前端贴底跟随
+                    job["live"] = {"label": "修正" if revise else "正文",
+                                   "text": (text or "")[-1600:],
+                                   "reasoning": (reasoning or "")[-1400:]}
+
+                _, _, err = reports_mod.llm_call_stream(
+                    messages,
+                    novels_mod.llm_cfg(cfg, "gen_chapter"),
+                    temperature=temperature, max_tokens=max_tokens,
+                    on_delta=on_delta)
+                body_text = (box["text"] or "").strip()
+                if not body_text:
+                    raise RuntimeError(f"正文生成失败：{err or 'LLM 返回为空'}")
+                job["live"] = None
+                _push_batch_msg(job, "修正" if revise else "正文", body_text)
             # 模型只用单换行分段时，Markdown 渲染会合并成一段——统一升级双换行
             body_text = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", body_text)
             self.storage.update_chapter(
                 chapter_id, body=novels_mod.strip_meta_tail(body_text))
 
         gen_body()
-        # ②b 生成后自检：LLM 对照细纲逐条核对，不达标带缺口重写（最多 2 轮），
-        # 保证交付出去的正文过检；轮次用尽仍不达标则放行，由一致性审查兜底
-        for round_i in range(_BODY_VERIFY_ROUNDS + 1):
-            verdict = novels_mod.parse_json_block(call("verify_chapter", 0.2))
-            if isinstance(verdict, dict) and verdict.get("ok"):
+        # ②b 写手→评审→修稿循环：Critic 带证据逐条核对（含确定性黑名单扫描），
+        # 缺口带【上一版正文】定向修，最多 loop_rounds 轮；用尽放行、最终结论落库
+        loop_rounds = self._scene_loop_rounds(scene)
+
+        def critic_verdict():
+            v = novels_mod.parse_json_block(call("verify_chapter", 0.2))
+            if not isinstance(v, dict):
+                return None
+            # 确定性体检并入（黑名单/字数/长段/Markdown——LLM 漏报也兜得住）
+            qc = novels_agent.quality_checks(self.storage, novel_uid,
+                                             chapter_id)
+            if qc.get("issues"):
+                v["misses"] = list(v.get("misses") or []) + qc["issues"]
+                v["ok"] = False
+            return v
+
+        def valid_misses(v):
+            # 无 evidence 的条目不计（评审必须拿原文证据，防自由发挥）
+            return [m for m in (v.get("misses") or [])
+                    if isinstance(m, dict)
+                    and (m.get("detail") or m.get("item"))
+                    and m.get("evidence")]
+
+        last_verdict = None
+        job["phase"] = "评审"
+        for round_i in range(loop_rounds):
+            verdict = critic_verdict()
+            if verdict is None:
+                break   # 解析不了：别死磕，放行
+            last_verdict = verdict
+            if verdict.get("ok"):
                 break
-            misses = [m for m in ((verdict or {}).get("misses") or [])
-                      if isinstance(m, dict) and (m.get("detail") or m.get("item"))]
-            if not misses or round_i >= _BODY_VERIFY_ROUNDS:
-                break   # 解析不了或轮次用尽：别死磕，放行
-            fix = ("上一版正文未通过细纲自检，重写全章并逐条修正以下缺口，"
-                   "其余情节保持连贯：\n" + "\n".join(
-                       f"{i + 1}. {str(m.get('item') or '')}"
-                       f"——{str(m.get('detail') or '')}"
+            misses = valid_misses(verdict)
+            if not misses or round_i >= loop_rounds - 1:
+                break   # 无有效缺口或轮次用尽：放行（结论在循环外落库）
+            fix = ("上一版正文未通过评审，基于【上一版正文】定向修正，"
+                   "逐条修复以下缺口，其余情节保持连贯：\n" + "\n".join(
+                       f"{i + 1}. [{m.get('type') or 'outline'}] "
+                       f"{str(m.get('item') or '')}——{str(m.get('detail') or '')}\n"
+                       f"   证据：{str(m.get('evidence') or '')[:200]}"
                        for i, m in enumerate(misses[:8])))
-            gen_body(fix)
+            gen_body(prompt=fix, revise=True)
+        # ②c 过检后自动润色（去 AI 味；场景 auto_polish 可关）。
+        # 只改措辞锁死事实，输出过短/异常则丢弃，保留原正文
+        if bool(scene.get("auto_polish", True)) and not job["stop"]:
+            job["phase"] = "润色"
+            orig_len = len((self.storage.get_chapter(chapter_id) or {})
+                           .get("body") or "")
+            try:
+                polished = call("polish_chapter", 0.4)
+            except RuntimeError:
+                polished = ""
+            txt = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", (polished or "").strip())
+            if len(txt) >= max(200, int(orig_len * 0.5)):
+                self.storage.update_chapter(
+                    chapter_id, body=novels_mod.strip_meta_tail(txt))
+                _push_batch_msg(job, "润色", txt)
         # ③ 存档（批量信任模式自动写回；解析失败兜底补章摘要，摘要链不断）
         job["phase"] = "存档"
         archive_txt = call("archive", 0.2)
@@ -659,25 +865,24 @@ class NovelApiMixin:
         else:
             summary_txt = call("chapter_summary", 0.3)
             self.storage.update_chapter(chapter_id, summary=summary_txt[:2000])
-        # ④ 一致性审查（结论落章节列持久化，同时累积到批次报告）
-        if auto_review and not job["stop"]:
-            job["phase"] = "审查"
-            review_txt = call("review", 0.2)
-            review = novels_mod.parse_json_block(review_txt)
-            if isinstance(review, dict):
-                its = review.get("issues") or []
-                # 细纲匹配度随审查结论一起落到章节卡，前端直接展示
-                ch2 = self.storage.get_chapter(chapter_id)
-                card = dict(ch2.get("card") or {})
-                card["match_score"] = novels_mod.card_match_score(
-                    card, its,
-                    novels_mod.chapter_global_no(self.storage, novel_uid,
-                                                 chapter_id) or None)
-                self.storage.update_chapter(chapter_id, issues=its, card=card)
-                for it in its:
-                    job["issues"].append({"chapter": job["current_title"],
-                                          **{k: it.get(k) for k in
-                                             ("type", "detail", "quote")}})
+        # ④ 评审结论落库（写 body 会清 issues，必须在存档之后）；
+        # auto_review=False 则只生成不落结论（语义：是否记录评审结果）
+        if auto_review and last_verdict is not None and not job["stop"]:
+            its = [{"type": m.get("type") or "text",
+                    "detail": str(m.get("detail") or m.get("item") or ""),
+                    "quote": str(m.get("evidence") or "")}
+                   for m in valid_misses(last_verdict)]
+            ch2 = self.storage.get_chapter(chapter_id)
+            card = dict(ch2.get("card") or {})
+            card["match_score"] = novels_mod.card_match_score(
+                card, its,
+                novels_mod.chapter_global_no(self.storage, novel_uid,
+                                             chapter_id) or None)
+            self.storage.update_chapter(chapter_id, issues=its, card=card)
+            for it in its:
+                job["issues"].append({"chapter": job["current_title"],
+                                      **{k: it.get(k) for k in
+                                         ("type", "detail", "quote")}})
 
     # ---------- 一段简述生成整本书框架（总纲→设定→伏笔→卷纲+细纲→章节落位） ----------
 
@@ -1009,3 +1214,92 @@ class NovelApiMixin:
             raise ApiError(404, "没有批量生成任务")
         job["stop"] = True
         return 200, {"ok": True}
+
+    # ---------- 对话会话（MiMoCode 式：一本书多个持久会话） ----------
+
+    def novel_sessions(self, match, query, body):
+        """会话列表；一本书还没有会话时自动建「主会话」（进入即有会话可聊）。"""
+        novel_uid = match.group(1)
+        if not self.storage.get_novel(novel_uid):
+            raise ApiError(404, "书不存在或已删除")
+        sessions = self.storage.list_sessions(novel_uid)
+        if not sessions:
+            sessions = [self.storage.add_session(novel_uid, "主会话")]
+        return 200, {"ok": True, "sessions": sessions}
+
+    def novel_session_create(self, match, query, body):
+        novel_uid = match.group(1)
+        if not self.storage.get_novel(novel_uid):
+            raise ApiError(404, "书不存在或已删除")
+        title = str((body or {}).get("title") or "").strip()
+        return 200, {"ok": True,
+                     "session": self.storage.add_session(novel_uid, title)}
+
+    def novel_session_delete(self, match, query, body):
+        if not self.storage.delete_session(int(match.group(1))):
+            raise ApiError(404, "会话不存在")
+        return 200, {"ok": True}
+
+    def novel_session_msgs(self, match, query, body):
+        sid = int(match.group(1))
+        if not self.storage.get_session(sid):
+            raise ApiError(404, "会话不存在")
+        return 200, {"ok": True,
+                     "messages": self.storage.list_session_msgs(sid, limit=300)}
+
+    def novel_session_say(self, match, query, body):
+        """发一条消息 → 后台 agent 轮次（工具查证+动作执行），job 轮询取结果。"""
+        sid = int(match.group(1))
+        sess = self.storage.get_session(sid)
+        if not sess:
+            raise ApiError(404, "会话不存在")
+        text = str((body or {}).get("text") or "").strip()[:4000]
+        if not text:
+            raise ApiError(400, "消息不能为空")
+        if not self.storage.get_novel(sess["novel_uid"]):
+            raise ApiError(404, "书不存在或已删除")
+        self.storage.add_session_msg(sid, "user", text)
+        # 首条用户消息自动起会话名
+        if (sess.get("title") or "") in ("", "新会话", "主会话"):
+            self.storage.touch_session(sid, title=text[:24])
+        job_id = self._session_job(sid, sess["novel_uid"], text)
+        return 200, {"ok": True, "job_id": job_id}
+
+    def _session_job(self, session_id: int, novel_uid: str, text: str) -> str:
+        from . import novels_session
+        job_id = self._ai_job_id()
+        job = {"text": "", "reasoning": "", "done": False, "error": None,
+               "events": [], "lock": threading.Lock()}
+        self._ai_jobs()[job_id] = job
+        cfg, scene = self._novel_llm()
+
+        def _work():
+            try:
+                def on_event(ev):
+                    with job["lock"]:
+                        evs = job.get("events") or []
+                        evs.append(ev)
+                        job["events"] = evs[-200:]
+
+                def on_progress(r):
+                    if r:
+                        with job["lock"]:
+                            job["reasoning"] = r[-8000:]
+
+                out = novels_session.run_session_turn(
+                    self.storage, novel_uid, session_id, text, cfg, scene,
+                    on_event=on_event, on_progress=on_progress)
+                with job["lock"]:
+                    job["text"] = out.get("reply") or ""
+                    job["events"] = (out.get("events") or [])[-200:]
+                    job["done"] = True
+            except Exception as e:   # noqa: BLE001
+                log.exception("会话轮次失败 session=%s", session_id)
+                with job["lock"]:
+                    job["error"] = str(e)
+                    job["done"] = True
+
+        threading.Thread(target=_work,
+                         name=f"novel-session-{session_id}",
+                         daemon=True).start()
+        return job_id

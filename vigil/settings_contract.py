@@ -66,7 +66,11 @@ DEFAULTS: dict[str, Any] = {
         # temperature < 0（默认 -1）= 跟随各动作内置值（notes 各动作 0.2~0.6，ssh 0.4）。
         "ssh": {"system_extra": "", "temperature": -1, "max_tokens": 4000},
         "notes": {"system_extra": "", "temperature": -1, "max_tokens": 4000},
-        "novel": {"system_extra": "", "temperature": -1, "max_tokens": 16000},
+        # novel 场景：写手/评审分模型、循环轮次、工具与润色开关（智能体）
+        "novel": {"system_extra": "", "temperature": -1, "max_tokens": 16000,
+                  "model": "", "review_model": "", "loop_rounds": 3,
+                  "review_extra": "", "auto_polish": True,
+                  "tools_enabled": True},
     },
     "notify": {
         "toast": True,
@@ -343,7 +347,10 @@ def _merge_novel(novel_raw: dict | None) -> dict:
 
 
 def ai_view(stored: dict | None) -> dict:
-    """ai 域（SSH / 笔记两个场景）输出形状：类型归一 + 区间钳制。"""
+    """ai 域（SSH / 笔记 / 小说三个场景）输出形状：类型归一 + 区间钳制。
+
+    novel 场景多出智能体字段：分角色模型、评审轮次、评审附加要求、
+    润色与工具开关——空 model = 跟随全局。"""
     raw = stored or {}
 
     def scene(s_raw: dict) -> dict:
@@ -353,9 +360,19 @@ def ai_view(stored: dict | None) -> dict:
             "max_tokens": _clamp_field(s_raw, "max_tokens", 256, 10 ** 9, 4000),
         }
 
+    novel_raw = _merge_novel(raw.get("novel"))
+    novel = scene(novel_raw)
+    novel.update({
+        "model": str(novel_raw.get("model") or "")[:100],
+        "review_model": str(novel_raw.get("review_model") or "")[:100],
+        "loop_rounds": _clamp_field(novel_raw, "loop_rounds", 1, 10, 3),
+        "review_extra": str(novel_raw.get("review_extra") or "")[:4000],
+        "auto_polish": bool(novel_raw.get("auto_polish", True)),
+        "tools_enabled": bool(novel_raw.get("tools_enabled", True)),
+    })
     return {"ssh": scene(raw.get("ssh") or {}),
             "notes": scene(raw.get("notes") or {}),
-            "novel": scene(_merge_novel(raw.get("novel")))}
+            "novel": novel}
 
 
 def ai_scene_settings(storage, scene: str) -> dict:

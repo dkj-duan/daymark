@@ -7,7 +7,7 @@ import json
 import re
 import uuid
 
-from .storage_util import now_ms
+from .storage_util import fts_match, now_ms
 
 NOVEL_BIBLE_CATEGORIES = ("character", "world", "plotline", "foreshadow", "timeline")
 
@@ -133,6 +133,12 @@ class NovelStorageMixin:
             d["archive_log"] = []
         if isinstance(d["archive_log"], dict):   # 老数据：单条日志
             d["archive_log"] = [d["archive_log"]] if d["archive_log"] else []
+        try:
+            d["facts"] = json.loads(d.get("facts") or "[]")
+        except ValueError:
+            d["facts"] = []
+        if not isinstance(d["facts"], list):
+            d["facts"] = []
         return d
 
     def add_chapter(self, novel_uid: str, title="", outline="",
@@ -171,11 +177,15 @@ class NovelStorageMixin:
     def update_chapter(self, chapter_id: int, title=None, outline=None,
                        card=None, summary=None, timeline=None, body=None,
                        status=None, volume_idx=None, issues=None,
-                       archive_log=None):
+                       archive_log=None, facts=None):
         sets, args = [], []
         if title is not None:
             sets.append("title = ?")
             args.append(str(title).strip()[:200])
+        if facts is not None:
+            sets.append("facts = ?")
+            args.append(json.dumps(facts if isinstance(facts, list) else [],
+                                   ensure_ascii=False))
         if outline is not None:
             sets.append("outline = ?")
             args.append(str(outline).strip()[:500])
@@ -322,3 +332,178 @@ class NovelStorageMixin:
     def delete_bible(self, card_id: int):
         self._execute(
             "DELETE FROM novel_bibles WHERE id = ?", (card_id,))
+
+    # ---------- 工具调用审计（写回登记的 draft/commit 与回滚） ----------
+
+    def add_tool_write(self, novel_uid: str, tool_call_id: str, tool_name: str,
+                       target_kind: str = "", target_id: str = "",
+                       before_json: str = "", after_json: str = "",
+                       chapter_id: int = 0, run_id: str = "") -> dict | None:
+        """落一条写审计；tool_call_id 冲突（幂等重放）返回既有行。"""
+        self._execute(
+            "INSERT INTO novel_tool_writes (novel_uid, chapter_id, run_id, "
+            "tool_call_id, tool_name, target_kind, target_id, before_json, "
+            "after_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (novel_uid, int(chapter_id or 0), run_id or "", tool_call_id,
+             tool_name, target_kind, str(target_id)[:64],
+             before_json or "", after_json or "", now_ms()))
+        return self.get_tool_write(tool_call_id)
+
+    def get_tool_write(self, tool_call_id: str):
+        return self._fetch_one(
+            "SELECT * FROM novel_tool_writes WHERE tool_call_id = ?",
+            (tool_call_id,), self._tool_write_row)
+
+    def list_tool_writes(self, novel_uid: str, run_id: str = "",
+                         status: str = "") -> list[dict]:
+        sql = "SELECT * FROM novel_tool_writes WHERE novel_uid = ?"
+        args: list = [novel_uid]
+        if run_id:
+            sql += " AND run_id = ?"
+            args.append(run_id)
+        if status:
+            sql += " AND status = ?"
+            args.append(status)
+        sql += " ORDER BY id DESC LIMIT 500"
+        return self._fetch_all(sql, tuple(args), self._tool_write_row)
+
+    def mark_tool_writes_reverted(self, run_id: str) -> int:
+        """按 run 标记已回滚（返回受影响条数）；实际数据回滚由调用方做。"""
+        cur = self._execute(
+            "UPDATE novel_tool_writes SET status = 'reverted', reverted_at = ? "
+            "WHERE run_id = ? AND status = 'applied'",
+            (now_ms(), run_id))
+        return cur.rowcount if cur is not None else 0
+
+    def mark_tool_write_reverted(self, tool_call_id: str) -> bool:
+        """单条审计标记已回滚（revert_tool_writes 逐条用）。"""
+        cur = self._execute(
+            "UPDATE novel_tool_writes SET status = 'reverted', reverted_at = ? "
+            "WHERE tool_call_id = ? AND status = 'applied'",
+            (now_ms(), tool_call_id))
+        return bool(cur is not None and cur.rowcount)
+
+    @staticmethod
+    def _tool_write_row(row) -> dict:
+        d = dict(row)
+        for key in ("before_json", "after_json"):
+            try:
+                d[key.replace("_json", "")] = json.loads(d.get(key) or "null")
+            except ValueError:
+                d[key.replace("_json", "")] = None
+        return d
+
+    # ---------- 全文检索（full_text_search 工具的取证路径） ----------
+
+    def search_novel_text(self, novel_uid: str, query: str, limit: int = 10) -> list[dict]:
+        """章标题/章纲/摘要/正文全文检索；FTS 不可用或表达不了时回落 LIKE。"""
+        limit = max(1, min(50, int(limit or 10)))
+        q = str(query or "").strip()
+        if not q:
+            return []
+        match = fts_match(q) if getattr(self, "_fts_ok", False) else None
+        if match:
+            return self._fetch_all(
+                "SELECT c.id AS chapter_id, c.title, c.idx, c.volume_idx, "
+                "snippet(novel_fts, 2, '[', ']', '…', 14) AS snippet "
+                "FROM novel_fts JOIN novel_chapters c "
+                "  ON c.id = CAST(novel_fts.ref AS INTEGER) "
+                "WHERE novel_fts MATCH ? AND c.novel_uid = ? "
+                "ORDER BY bm25(novel_fts) LIMIT ?",
+                (match, novel_uid, limit), self._search_row)
+        rows = self._fetch_all(
+            "SELECT id AS chapter_id, title, idx, volume_idx, summary, body "
+            "FROM novel_chapters WHERE novel_uid = ? AND "
+            "(title LIKE ? OR outline LIKE ? OR summary LIKE ? OR body LIKE ?) "
+            "ORDER BY volume_idx, idx LIMIT ?",
+            (novel_uid, f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%", limit))
+        out = []
+        for r in rows:
+            body = r.get("summary") or ""
+            pos = (r.get("body") or "").find(q)
+            if pos >= 0:
+                body = (r.get("body") or "")[max(0, pos - 40):pos + 100]
+            out.append({"chapter_id": r["chapter_id"], "title": r.get("title") or "",
+                        "idx": r.get("idx"), "volume_idx": r.get("volume_idx"),
+                        "snippet": body})
+        return out
+
+    @staticmethod
+    def _search_row(row) -> dict:
+        d = dict(row)
+        d["snippet"] = re.sub(r"\s+", " ", d.get("snippet") or "").strip()
+        return d
+
+    # ---------- 对话会话（MiMoCode 式：一本书多个持久会话） ----------
+
+    def add_session(self, novel_uid: str, title: str = "") -> dict:
+        t = now_ms()
+        self._execute(
+            "INSERT INTO novel_sessions (novel_uid, title, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?)",
+            (novel_uid, (title or "").strip()[:80] or "新会话", t, t))
+        row = self._fetch_one(
+            "SELECT id FROM novel_sessions WHERE novel_uid = ? "
+            "ORDER BY id DESC LIMIT 1", (novel_uid,))
+        return self.get_session(row["id"])
+
+    def get_session(self, session_id: int):
+        return self._fetch_one(
+            "SELECT * FROM novel_sessions WHERE id = ? AND deleted_at IS NULL",
+            (session_id,))
+
+    def list_sessions(self, novel_uid: str) -> list[dict]:
+        return self._fetch_all(
+            "SELECT * FROM novel_sessions WHERE novel_uid = ? "
+            "AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC",
+            (novel_uid,))
+
+    def touch_session(self, session_id: int, title: str = "") -> None:
+        if title:
+            self._execute(
+                "UPDATE novel_sessions SET updated_at = ?, title = ? WHERE id = ?",
+                (now_ms(), str(title).strip()[:80], session_id))
+        else:
+            self._execute(
+                "UPDATE novel_sessions SET updated_at = ? WHERE id = ?",
+                (now_ms(), session_id))
+
+    def delete_session(self, session_id: int) -> bool:
+        cur = self._execute(
+            "UPDATE novel_sessions SET deleted_at = ? WHERE id = ? "
+            "AND deleted_at IS NULL", (now_ms(), session_id))
+        return cur.rowcount > 0
+
+    def add_session_msg(self, session_id: int, role: str, content: str,
+                        events=None) -> dict:
+        self._execute(
+            "INSERT INTO novel_session_msgs (session_id, role, content, events,"
+            " created_at) VALUES (?, ?, ?, ?, ?)",
+            (session_id, str(role)[:20], str(content or ""),
+             json.dumps(events or [], ensure_ascii=False), now_ms()))
+        self.touch_session(session_id)
+        row = self._fetch_one(
+            "SELECT id FROM novel_session_msgs WHERE session_id = ? "
+            "ORDER BY id DESC LIMIT 1", (session_id,))
+        return self.get_session_msg(row["id"])
+
+    def get_session_msg(self, msg_id: int):
+        return self._fetch_one(
+            "SELECT * FROM novel_session_msgs WHERE id = ?", (msg_id,),
+            self._session_msg_row)
+
+    def list_session_msgs(self, session_id: int, limit: int = 200) -> list[dict]:
+        limit = max(1, min(500, int(limit or 200)))
+        return self._fetch_all(
+            "SELECT * FROM (SELECT * FROM novel_session_msgs "
+            "WHERE session_id = ? ORDER BY id DESC LIMIT ?) "
+            "ORDER BY id ASC", (session_id, limit), self._session_msg_row)
+
+    @staticmethod
+    def _session_msg_row(row) -> dict:
+        d = dict(row)
+        try:
+            d["events"] = json.loads(d.get("events") or "[]")
+        except ValueError:
+            d["events"] = []
+        return d

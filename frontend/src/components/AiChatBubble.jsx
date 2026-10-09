@@ -10,6 +10,20 @@ function Msg({ m, live = false }) {
   return (
     <div className={`nwg-msg${live ? ' live' : ''}`}>
       <div className="nwg-msg-label">{m.label}{live ? ' · 正在生成' : ''}</div>
+      {m.events && m.events.length > 0 && (
+        <div className="nwg-tools">
+          {m.events.map((ev, i) => (
+            <div className={`nwg-tool${ev.ok ? '' : ' err'}`} key={i}>
+              <span>{ev.write ? '✍' : '⚡'}</span>
+              <code className="nwg-tool-name">{ev.name}</code>
+              <span className="nwg-tool-args">{ev.args_brief}</span>
+              <span className="nwg-tool-meta">
+                {ev.cached ? '缓存 · ' : ''}{ev.ok ? '' : '失败 · '}{ev.ms}ms
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
       {m.reasoning && <div className="nwg-msg-think">{m.reasoning}</div>}
       {m.text && (
         <div className="nwg-msg-text">
@@ -22,6 +36,8 @@ function Msg({ m, live = false }) {
 
 export default function AiChatBubble({ open, onToggle, live, messages = [],
                                        running = false, onStop, onUndo,
+                                       onCommand, commandDisabled = false,
+                                       commandPlaceholder = '输入指令，如：写整章 / 审查 / 润色 / 把冲突改激烈…',
                                        label = 'AI 的思考与输出' }) {
   const bodyRef = useRef(null);
   const stickRef = useRef(true);
@@ -96,6 +112,20 @@ export default function AiChatBubble({ open, onToggle, live, messages = [],
               </button>
             )}
           </div>
+          {onCommand && (
+            <div className="nwg-chat-cmd">
+              <input disabled={running || commandDisabled} placeholder={commandPlaceholder}
+                     onKeyDown={(e) => {
+                       if (e.key === 'Enter' && !e.shiftKey) {
+                         const v = e.currentTarget.value.trim();
+                         if (!v) return;
+                         e.preventDefault();
+                         onCommand(v);
+                         e.currentTarget.value = '';
+                       }
+                     }} />
+            </div>
+          )}
         </div>
       )}
     </>,

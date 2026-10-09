@@ -140,7 +140,8 @@ class Storage(
         # 文件库元数据列：老库（这些列进 CREATE 之前建的）补列
         for ddl in ("ALTER TABLE uploads ADD COLUMN desc TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE uploads ADD COLUMN type TEXT NOT NULL DEFAULT ''",
-                    "ALTER TABLE uploads ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0"):
+                    "ALTER TABLE uploads ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE novel_chapters ADD COLUMN facts TEXT NOT NULL DEFAULT ''"):
             try:
                 self._db.execute(ddl)
             except sqlite3.OperationalError:
@@ -166,6 +167,10 @@ class Storage(
         if self._fts_ok and not self.get_setting("memory_fts_v1"):
             self._rebuild_memory_fts()
             self.set_setting("memory_fts_v1", True)
+        # 小说章节 FTS 首次启用：novel_fts 之前的存量章要补索引（之后靠触发器）
+        if self._fts_ok and not self.get_setting("novel_fts_v1"):
+            self._rebuild_novel_fts()
+            self.set_setting("novel_fts_v1", True)
 
     def _rebuild_search_index(self):
         """全量重建全文索引（首次启用或索引缺失时）。含 notes 墓碑行——
@@ -194,6 +199,16 @@ class Storage(
                 "FROM notes",
             ):
                 self._db.execute(sql)
+            self._db.commit()
+
+    def _rebuild_novel_fts(self):
+        """小说章节全文索引全量重建（首次启用）。"""
+        with self._lock:
+            self._db.execute("DELETE FROM novel_fts")
+            self._db.execute(
+                "INSERT INTO novel_fts (ref, title, body) "
+                "SELECT CAST(id AS TEXT), fts_seg(title || ' ' || outline), "
+                "fts_seg(summary || char(10) || body) FROM novel_chapters")
             self._db.commit()
 
     def _backfill_clipboard_image_kind(self):
