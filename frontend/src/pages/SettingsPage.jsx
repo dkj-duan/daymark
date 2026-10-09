@@ -496,10 +496,10 @@ export default function SettingsPage({
           keep_days: clip.keep_days ?? 7,
         },
         memory: {
-          screen_enabled: mem.screen_enabled !== false,
+          screen_enabled: !!mem.screen_enabled,
           activity_enabled: mem.activity_enabled !== false,
           paused: !!mem.paused,
-          interval_sec: mem.interval_sec ?? 5,
+          interval_sec: mem.interval_sec ?? 60,
           idle_skip: mem.idle_skip !== false,
           idle_timeout_sec: mem.idle_timeout_sec ?? 300,
           jpeg_quality: mem.jpeg_quality ?? 45,

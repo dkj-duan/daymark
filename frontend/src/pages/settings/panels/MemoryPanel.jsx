@@ -15,7 +15,7 @@ export default function MemoryPanel({ mem, setMem }) {
       <div className="set-grid">
         <Field label="屏幕截存" hint="画面没变不存档；变化帧压缩存本机，可全文搜索" wide>
           <FieldSwitch
-            checked={mem.screen_enabled !== false}
+            checked={!!mem.screen_enabled}
             onChange={(v) => setMem({ screen_enabled: v })}
             note="可在「屏幕记忆」页面一键暂停或清空；空闲（无键鼠输入）期间自动跳过"
           />
@@ -31,7 +31,7 @@ export default function MemoryPanel({ mem, setMem }) {
           <Space size={8}>
             <span className="sf-unit">每</span>
             <InputNumber min={2} max={60} style={{ width: 84 }}
-              value={mem.interval_sec ?? 5}
+              value={mem.interval_sec ?? 60}
               onChange={(v) => setMem({ interval_sec: v })} />
             <span className="sf-unit">秒一帧</span>
           </Space>

@@ -70,7 +70,7 @@ export default function MemoryPage() {
     : paused ? '已暂停' : '正在采集';
   const liveHint = !running ? '可在 设置 → 屏幕记忆 开启'
     : paused ? '画面与时间记录都已停下，恢复后继续'
-      : `每 ${cfg?.interval_sec ?? 5} 秒一帧 · 图片保留 ${cfg?.image_keep_days ?? 7} 天 · 数据只存本机`;
+      : `每 ${cfg?.interval_sec ?? 60} 秒一帧 · 图片保留 ${cfg?.image_keep_days ?? 7} 天 · 数据只存本机`;
 
   const togglePause = async () => {
     try {

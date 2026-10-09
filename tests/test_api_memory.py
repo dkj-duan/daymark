@@ -117,7 +117,7 @@ class MemoryApiTest(unittest.TestCase):
     def test_settings_roundtrip_and_clamps(self):
         _, data = self.call("GET", "/api/settings")
         self.assertIn("memory", data)
-        self.assertEqual(data["memory"]["interval_sec"], 5)
+        self.assertEqual(data["memory"]["interval_sec"], 60)
         status, _ = self.call("POST", "/api/settings", {"memory": {
             "screen_enabled": False,
             "interval_sec": 999,          # 越界 → 钳到 60

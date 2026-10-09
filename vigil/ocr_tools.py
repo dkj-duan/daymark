@@ -91,7 +91,9 @@ def _ocr_rapidocr(png: bytes) -> str:
     global _rapid_ocr
     with _rapid_lock:
         if _rapid_ocr is None:
-            _rapid_ocr = RapidOCR()
+            # 限 4 线程：不设就是 onnxruntime 默认吃满全部核心，
+            # 屏幕记忆后台 OCR 会把整机 CPU 打到 90%+（单帧全屏识别数秒）
+            _rapid_ocr = RapidOCR(intra_op_num_threads=4)
     import numpy as np
     from PIL import Image
     img = Image.open(io.BytesIO(png)).convert("RGB")

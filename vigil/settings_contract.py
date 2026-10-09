@@ -103,10 +103,10 @@ DEFAULTS: dict[str, Any] = {
         "avatar_rev": 0,
     },
     "memory": {
-        "screen_enabled": True,        # 屏幕截存总开关
+        "screen_enabled": False,       # 屏幕截存总开关（默认关：全屏截图+OCR 很吃 CPU）
         "activity_enabled": True,      # 时间追踪总开关
         "paused": False,               # 一键暂停（应急/隐私，两项采集都停）
-        "interval_sec": 5,             # 截屏间隔 2-60
+        "interval_sec": 60,            # 截屏间隔 2-60（默认拉满：OCR 单帧数秒，5s 会追不上）
         "idle_skip": True,             # 空闲/锁屏期间不截屏不计时
         "idle_timeout_sec": 300,       # 判定空闲的无输入秒数 60-3600
         "jpeg_quality": 45,            # 存档画质 30-85
@@ -279,10 +279,10 @@ def memory_view(stored: dict | None) -> dict:
         if s:
             excluded.append(s)
     return {
-        "screen_enabled": bool(raw.get("screen_enabled", True)),
+        "screen_enabled": bool(raw.get("screen_enabled", False)),
         "activity_enabled": bool(raw.get("activity_enabled", True)),
         "paused": bool(raw.get("paused")),
-        "interval_sec": _clamp_field(raw, "interval_sec", 2, 60, 5),
+        "interval_sec": _clamp_field(raw, "interval_sec", 2, 60, 60),
         "idle_skip": bool(raw.get("idle_skip", True)),
         "idle_timeout_sec": _clamp_field(raw, "idle_timeout_sec", 60, 3600, 300),
         "jpeg_quality": _clamp_field(raw, "jpeg_quality", 30, 85, 45),
