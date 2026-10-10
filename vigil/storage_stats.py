@@ -196,6 +196,15 @@ class StatsStorageMixin:
                 if llm.get("api_key"):
                     llm["api_key"] = "***"
                 report_cfg = {**report_cfg, "llm": llm}
+            llm_cfg = self.get_setting("llm", {}) or {}
+            if isinstance(llm_cfg, dict):
+                conns = []
+                for c in (llm_cfg.get("connections") or []):
+                    c = dict(c or {})
+                    if c.get("api_key"):
+                        c["api_key"] = "***"
+                    conns.append(c)
+                llm_cfg = {**llm_cfg, "connections": conns}
             profile = self.get_setting("profile", {}) or {}
         return {
             "app": "daymark",
@@ -214,6 +223,7 @@ class StatsStorageMixin:
             "settings": {
                 "notify": notify,
                 "report": report_cfg,
+                "llm": llm_cfg,
                 "retention_days": self.get_setting("retention_days", 30),
             },
         }

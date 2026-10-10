@@ -240,10 +240,11 @@ def generate(storage, day: str, use_llm=None, save: bool = True) -> dict:
     仍跑偏或调用失败都回落模板文本，不阻断保存。template_md 供前端 Diff 确认。
     """
     from . import reports
+    from .settings_contract import llm_config
     template_md = build_draft(storage, day)
     md = template_md
     source, err = "template", None
-    cfg = dict(reports.report_settings(storage).get("llm") or {})
+    cfg = llm_config(storage, "devlog")
     if use_llm is False:
         cfg["enabled"] = False
     elif use_llm is True:

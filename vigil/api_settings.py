@@ -9,6 +9,7 @@ import json
 import os
 import re
 import traceback
+import uuid
 
 from .api_common import (
     ApiError,
@@ -17,11 +18,14 @@ from .api_common import (
 )
 from .settings_contract import (
     _ai_temperature,
+    _thinking_val,
     ai_view,
     app_view,
     domain_defaults,
     audio_view,
     clipboard_view,
+    llm_registry,
+    llm_registry_view,
     pdfs_view,
     qr_view,
     images_view,
@@ -84,6 +88,7 @@ class SettingsApiMixin:
             "pdfs": pdfs_view(self.storage.get_setting("pdfs", {})),
             "qr": qr_view(self.storage.get_setting("qr", {})),
             "ai": ai_view(self.storage.get_setting("ai", {})),
+            "llm": llm_registry_view(llm_registry(self.storage)),
         }
 
     def save_settings(self, match, query, body):
@@ -133,6 +138,8 @@ class SettingsApiMixin:
             elif str(body["ui_password"]):
                 self._set_password(str(body["ui_password"]))
 
+        # llm 连接注册表先落库：report / ai 的 connection_id 校验要用到新列表
+        self._save_llm_settings(body.get("llm"))
         self._save_report_settings(body.get("report"))
         self._save_ai_settings(body.get("ai"))
         self._save_clipboard_settings(body.get("clipboard"))
@@ -455,6 +462,77 @@ class SettingsApiMixin:
         profile["avatar_url"] = ""
         return 200, {"ok": True, "profile": profile}
 
+    def _valid_conn_id(self, value) -> str:
+        """场景/报告选用的连接 id：空 = 默认连接；不在注册表里则报错。"""
+        cid = str(value or "").strip()[:40]
+        if not cid:
+            return ""
+        conns = llm_registry(self.storage).get("connections") or []
+        if not any(str((c or {}).get("id") or "") == cid for c in conns):
+            raise ApiError(400, "所选的模型连接不存在，请先在「AI 设置」里添加")
+        return cid
+
+    def _save_llm_settings(self, l_in):
+        """llm 域：多厂商多 key 的连接注册表 + 全局调用参数。
+
+        连接列表是整表覆盖，api_key 走「密码掩码」约定：
+        不传 = 保持原 key，传 null = 清除，传非空 = 覆盖。
+        """
+        if not isinstance(l_in, dict):
+            return
+        from . import reports as reports_mod
+        old = self.storage.get_setting("llm", {}) or {}
+        old = old if isinstance(old, dict) else {}
+        new = dict(old)
+        if "temperature" in l_in and l_in["temperature"] is not None:
+            new["temperature"] = _clamp(l_in["temperature"], 0.0, 1.5, 0.3)
+        if "max_tokens" in l_in and l_in["max_tokens"] is not None:
+            new["max_tokens"] = _clamp_int(l_in["max_tokens"], 256, 10 ** 9, 4096)
+        if "timeout_sec" in l_in and l_in["timeout_sec"] is not None:
+            # 超时不设上限（大输出要跑多久由用户定），只防误填成 0/负数
+            new["timeout_sec"] = _clamp_int(l_in["timeout_sec"], 5, 10 ** 9, 60)
+        if "connections" in l_in and isinstance(l_in["connections"], list):
+            prev = {str(c.get("id") or ""): c
+                    for c in (old.get("connections") or []) if isinstance(c, dict)}
+            conns, seen = [], set()
+            for item in l_in["connections"][:20]:
+                if not isinstance(item, dict):
+                    continue
+                provider = str(item.get("provider") or "custom").strip() or "custom"
+                if provider not in reports_mod.LLM_PROVIDERS:
+                    raise ApiError(400, "不支持的模型厂商")
+                cid = str(item.get("id") or "").strip()[:40] or "c" + uuid.uuid4().hex[:8]
+                if cid in seen:
+                    continue
+                seen.add(cid)
+                old_conn = prev.get(cid) or {}
+                name = str(item.get("name") or "").strip()[:60]
+                if not name:
+                    name = (reports_mod.LLM_PROVIDERS.get(provider) or {}).get("label") or provider
+                api_key = str(old_conn.get("api_key") or "")
+                if "api_key" in item:
+                    if item["api_key"] is None:
+                        api_key = ""
+                    elif str(item["api_key"]).strip():
+                        api_key = str(item["api_key"]).strip()
+                conns.append({
+                    "id": cid,
+                    "name": name,
+                    "provider": provider,
+                    "base_url": str(item.get("base_url") or "").strip()[:300],
+                    "model": str(item.get("model") or "").strip()[:100],
+                    "thinking": _thinking_val(item.get("thinking")),
+                    "enabled": bool(item.get("enabled", True)),
+                    "api_key": api_key,
+                })
+            new["connections"] = conns
+        if "default_id" in l_in:
+            did = str(l_in.get("default_id") or "").strip()[:40]
+            ids = {str((c or {}).get("id") or "")
+                   for c in (new.get("connections") or [])}
+            new["default_id"] = did if did in ids else ""
+        self.storage.set_setting("llm", new)
+
     def _save_report_settings(self, r_in):
         from . import reports as reports_mod
         if not isinstance(r_in, dict):
@@ -518,6 +596,8 @@ class SettingsApiMixin:
                     llm.pop("api_key", None)
                 elif str(llm_in["api_key"]):
                     llm["api_key"] = str(llm_in["api_key"])
+            if "connection_id" in llm_in:  # 报告场景（开发日志/周报）用哪条连接
+                llm["connection_id"] = self._valid_conn_id(llm_in.get("connection_id"))
             new["llm"] = llm
         self.storage.set_setting("report", new)
 
@@ -533,6 +613,10 @@ class SettingsApiMixin:
             if not isinstance(s_in, dict):
                 continue
             cur = new[scene]
+            if "connection_id" in s_in:   # 该场景用哪条连接；空 = 默认连接
+                cur["connection_id"] = self._valid_conn_id(s_in.get("connection_id"))
+            if "model" in s_in:           # 模型覆盖；空 = 连接自带模型
+                cur["model"] = str(s_in.get("model") or "").strip()[:100]
             if "system_extra" in s_in:
                 cur["system_extra"] = str(s_in.get("system_extra") or "").strip()[:4000]
             if "temperature" in s_in and s_in["temperature"] is not None:
@@ -540,11 +624,16 @@ class SettingsApiMixin:
             if "max_tokens" in s_in and s_in["max_tokens"] is not None:
                 cur["max_tokens"] = _clamp_int(s_in["max_tokens"], 256, 10 ** 9, 4000)
             if scene == "novel":
-                # 智能体字段：分角色模型 / 循环轮次 / 评审附加 / 润色与工具开关
-                if "model" in s_in:
-                    cur["model"] = str(s_in.get("model") or "").strip()[:100]
+                # 智能体字段：评审连接/模型 / 思考开关 / 循环轮次 / 评审附加 / 润色与工具开关
+                if "review_connection_id" in s_in:
+                    cur["review_connection_id"] = self._valid_conn_id(
+                        s_in.get("review_connection_id"))
                 if "review_model" in s_in:
                     cur["review_model"] = str(s_in.get("review_model") or "").strip()[:100]
+                if "thinking" in s_in:
+                    cur["thinking"] = _thinking_val(s_in.get("thinking"))
+                if "review_thinking" in s_in:
+                    cur["review_thinking"] = _thinking_val(s_in.get("review_thinking"))
                 if "loop_rounds" in s_in and s_in["loop_rounds"] is not None:
                     cur["loop_rounds"] = _clamp_int(s_in["loop_rounds"], 1, 10, 3)
                 if "review_extra" in s_in:

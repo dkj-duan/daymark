@@ -651,6 +651,24 @@ class FileStreamsMixin:
         self.end_headers()
         self.wfile.write(data)
 
+    # ---------- 小说封面 ----------
+
+    def _novel_cover(self, uid: str):
+        """封面图：文件名带 token（cover-<token>.<ext>），URL 带 v= → 可按 token 缓存。"""
+        from .api_novels import cover_ctype_of
+        novel = self.app.storage.get_novel(uid)
+        path = self.app.api.novel_cover_file(novel) if novel else ""
+        if not path or not os.path.isfile(path):
+            return self._send_html(404, "no cover")
+        with open(path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", cover_ctype_of(data))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        self.wfile.write(data)
+
     # ---------- 徽章 ----------
 
     def _badge(self, monitor_id):

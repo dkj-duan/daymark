@@ -242,7 +242,8 @@ class ReportApiMixin:
         history = body.get("history")
         if not isinstance(history, list):
             history = []
-        cfg = dict(reports_mod.report_settings(self.storage).get("llm") or {})
+        from .settings_contract import llm_config
+        cfg = llm_config(self.storage, "report")
         cfg["enabled"] = True
         result, err = reports_mod.llm_refine(str(md), instruction, cfg, history)
         if err and not result:
@@ -288,10 +289,32 @@ class ReportApiMixin:
         presets = [{"id": k, **v} for k, v in reports_mod.LLM_PROVIDERS.items()]
         return 200, {"providers": presets}
 
-    def llm_test(self, match, query, body):
-        """测试模型连通性：body 可带 base_url/model/api_key（留空用已保存配置）。"""
+    def llm_models(self, match, query, body):
+        """拉取某条连接（或临时配置）在接口上的可用模型列表。"""
         from . import reports as reports_mod
-        saved = reports_mod.report_settings(self.storage).get("llm") or {}
+        from .settings_contract import connection_cfg, llm_config
+        body = body or {}
+        cid = str(body.get("connection_id") or "").strip()
+        saved = connection_cfg(self.storage, cid) if cid else \
+            llm_config(self.storage, "report")
+        cfg = {
+            "base_url": str(body.get("base_url") or "").strip()
+            or saved.get("base_url", ""),
+            "api_key": str(body.get("api_key") or "").strip()
+            or saved.get("api_key", ""),
+        }
+        names, err = reports_mod.llm_models(cfg)
+        return 200, {"ok": not err, "models": names, "error": err}
+
+    def llm_test(self, match, query, body):
+        """测试模型连通性：body 可带 connection_id（测某条已存连接），
+        或 base_url/model/api_key（测未保存的配置；留空回落已存连接）。"""
+        from . import reports as reports_mod
+        from .settings_contract import connection_cfg, llm_config
+        body = body or {}
+        cid = str(body.get("connection_id") or "").strip()
+        saved = connection_cfg(self.storage, cid) if cid else \
+            llm_config(self.storage, "report")
         cfg = {
             "enabled": True,
             "base_url": str(body.get("base_url") or "").strip() or saved.get("base_url", ""),

@@ -205,6 +205,10 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             return self._snip_image(int(m.group(1)))
         if path == "/api/profile/avatar.png" and method == "GET":
             return self._profile_avatar()
+        # 小说封面（文件名带 token，URL 也带 v=；可按 token 长期缓存）
+        m = re.match(r"^/api/novels/([\w\-]{8,64})/cover$", path)
+        if m and method == "GET":
+            return self._novel_cover(m.group(1))
         m = re.match(r"^/api/notes/file/([0-9a-f]{64})$", path)
         if m and method == "GET":
             return self._note_file(m.group(1), query)

@@ -1,4 +1,4 @@
-"""SSH 终端 API：主机管理 / 会话 / 终端 IO / SFTP / 快捷命令。
+﻿"""SSH 终端 API：主机管理 / 会话 / 终端 IO / SFTP / 快捷命令。
 
 凭据安全约定：密码与私钥口令只落本地库、只在服务端用于连接，
 任何 list/get 输出只给 has_password / has_key_passphrase；
@@ -45,10 +45,9 @@ class SshApiMixin:
 
     def ssh_status(self, match, query, body):
         """paramiko / LLM Key 可用性探测（页面据此显示安装与引导条）。"""
-        from . import reports as reports_mod
+        from .settings_contract import has_any_key
         try:
-            llm_cfg = reports_mod.report_settings(self.storage).get("llm") or {}
-            llm_has_key = bool(llm_cfg.get("api_key"))
+            llm_has_key = has_any_key(self.storage)
         except Exception:
             llm_has_key = False
         return 200, {"ok": True, "available": ssh_tools.paramiko_available(),
@@ -298,10 +297,11 @@ class SshApiMixin:
             with session.cond:
                 screen = bytes(session.buffer[-4000:]).decode(
                     "utf-8", "replace")
-        cfg = dict(reports_mod.report_settings(self.storage).get("llm") or {})
+        from .settings_contract import llm_config
+        cfg = llm_config(self.storage, "ssh")
         cfg["enabled"] = True
         if not cfg.get("api_key"):
-            raise ApiError(400, "未配置 AI：请到「设置 → AI 设置」填写 API Key")
+            raise ApiError(400, "未配置 AI：请到「设置 → AI 设置」添加模型连接并填写 API Key")
 
         system = (
             "你是资深 Linux 服务器运维专家，内嵌在 SSH 终端工具中帮助用户做日常维护和故障排查。"
