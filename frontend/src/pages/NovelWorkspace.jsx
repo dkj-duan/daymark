@@ -205,6 +205,7 @@ const ChapterEditor = memo(function ChapterEditor({
   }, [flush]);
 
   const onChange = useCallback((md) => {
+    if (md === mdRef.current && !dirtyRef.current) return;   // 内容没变的假 update 不算改动
     mdRef.current = md;
     if (!dirtyRef.current) { dirtyRef.current = true; setDirty(true); onDirty?.(); }
     schedule();

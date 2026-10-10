@@ -154,8 +154,10 @@ export default function TiptapEditor({
     return () => { editor.off('transaction', force); };
   }, [editor]);
 
-  /* 预览/编辑切换：同一个实例改 editable，内容不动 */
-  useEffect(() => { if (editor) editor.setEditable(editable); }, [editable, editor]);
+  /* 预览/编辑切换：同一个实例改 editable，内容不动。
+     第二参必须传 false：setEditable 默认 emitUpdate=true，会无条件发 update 事件，
+     被 onChange 当成真实编辑 → 挂载即标脏（空正文假保存、假冲突弹窗的源头）。 */
+  useEffect(() => { if (editor) editor.setEditable(editable, false); }, [editable, editor]);
 
   /* 外部换 markdown（换笔记 / AI 撤销等）：全量重解析；自己产出的内容跳过 */
   useEffect(() => {
