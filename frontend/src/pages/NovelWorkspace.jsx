@@ -69,8 +69,8 @@ function takeSnapshot(novel, chapters, bible) {
     }])),
     bible: new Map(bible.map((b) => [b.id, {
       name: b.name || '', st: (b.extras || {}).status || '',
+      cat: b.category || '',
     }])),
-    bibleCount: bible.length,
     syn: (novel?.synopsis || '').length,
     vols: JSON.stringify(novel?.volumes || []),
     plan: JSON.stringify(novel?.agent_plan || []),
@@ -108,30 +108,46 @@ function diffSnapshots(prev, next) {
     if (n.issues > 0 && n.issues !== o.issues) {
       chapterItems.push({ kind: 'review', weight: 6,
                           text: `第${no}章 审查 ${n.issues} 项待复核`,
-                          go: { chapter: id, tab: 'overview' } });
+                          go: { chapter: id, tab: 'archive' } });
     }
   }
   items.push(...chapterItems.sort((a, b) => b.weight - a.weight));
-  const added = next.bibleCount - prev.bibleCount;
-  if (added !== 0) {
-    items.push({ kind: 'bible', weight: 7,
-                 text: `设定集 ${added > 0 ? '+' : ''}${added} 张卡`,
-                 go: { tab: 'bible' } });
+  /* 设定集变更按类目分开报，并各自指到总览面板对应页签——
+     「设定集 +N 张卡」这种合并报法点进去落不到正确的地方。 */
+  const BIBLE_CATS = [
+    ['character', '人物', 'bible'], ['world', '世界观', 'bible'],
+    ['plotline', '剧情线', 'plot'], ['foreshadow', '伏笔', 'plot'],
+    ['timeline', '时间线', 'timeline'],
+  ];
+  const countCat = (map, cat) => {
+    let n = 0;
+    for (const v of map.values()) if (v.cat === cat) n += 1;
+    return n;
+  };
+  for (const [cat, label, tab] of BIBLE_CATS) {
+    const d = countCat(next.bible, cat) - countCat(prev.bible, cat);
+    if (!d) continue;
+    items.push({
+      kind: 'bible', weight: 7, go: { tab },
+      text: `${label} ${d > 0 ? '+' : ''}${d}${cat === 'foreshadow' ? ' 条' : ' 张卡'}`,
+    });
   }
   const STAGE = { candidate: '候选', planned: '规划中', planted: '已埋设',
                   reinforced: '已强化', paid: '已回收' };
   for (const [id, n] of next.bible) {
     const o = prev.bible.get(id);
     if (o && n.st && o.st && n.st !== o.st) {
-      items.push({ kind: 'fb', weight: 7, go: { tab: 'bible' },
+      items.push({ kind: 'fb', weight: 7, go: { tab: 'plot' },
                    text: `伏笔「${n.name}」${STAGE[o.st] || o.st} → ${STAGE[n.st] || n.st}` });
     }
   }
   if (next.syn !== prev.syn) {
-    items.push({ kind: 'novel', weight: 5, text: '总纲已更新' });
+    items.push({ kind: 'novel', weight: 5, text: '总纲已更新',
+                 go: { tab: 'synopsis' } });
   }
   if (next.vols !== prev.vols) {
-    items.push({ kind: 'novel', weight: 5, text: '卷纲已更新' });
+    items.push({ kind: 'novel', weight: 5, text: '卷纲已更新',
+                 go: { tab: 'synopsis' } });
   }
   if (next.plan !== prev.plan) {
     items.push({ kind: 'plan', weight: 4, text: '任务计划有更新' });
@@ -139,6 +155,8 @@ function diffSnapshots(prev, next) {
   if (next.note !== prev.note) {
     items.push({ kind: 'plan', weight: 3, text: '工作备忘已更新' });
   }
+  /* 全局按权重排：变更条读起来要像「最重要的先说」，而不是按检查顺序 */
+  items.sort((a, b) => b.weight - a.weight);
   return { items: items.slice(0, 8), flash, primary: items[0]?.go || null };
 }
 
@@ -556,11 +574,21 @@ export default function NovelWorkspace({ uid, go }) {
     remoteBodyRef.current = { id, body: body || '' };
   };
 
-  /* AI 变更跳转：章节 → 打开章节；tab → 侧栏抽屉直达（细纲/设定/总览） */
+  /* 「去查看」一律走新版作品总览面板（阅读优先）；旧抽屉只留给
+     NovelBookPanel 的「去编辑 ›」——那是改设定的地方，不是看结果的地方。
+     抽屉页签名 → 总览页签名，两边词汇表不同，在这里收一次口。 */
+  const DRAWER_TAB_TO_BOOK = {
+    overview: 'health', health: 'health', synopsis: 'synopsis',
+    bible: 'bible', plot: 'plot', foreshadow: 'plot', timeline: 'timeline',
+    outline: 'outline', card: 'card', archive: 'archive',
+  };
+  const openBook = (tab) => setBookTab(DRAWER_TAB_TO_BOOK[tab] || tab || 'health');
+
+  /* AI 变更跳转：章节 → 打开章节；tab → 作品总览直达（细纲/设定/存档） */
   const goChange = (go) => {
     if (!go) return;
     if (go.chapter) switchChapter(go.chapter);
-    if (go.tab) sidePanelRef.current?.openTab?.(go.tab);
+    if (go.tab) openBook(go.tab);
   };
 
   const load = useCallback(async (focusId) => {
@@ -1190,8 +1218,8 @@ export default function NovelWorkspace({ uid, go }) {
             preview: (data.characters || []).slice(0, 4)
               .map((c) => `· ${c.name}（${c.role || '配角'}）`).join('\n'),
             actions: [{
-              key: 'go', label: '去右侧「设定」查看', primary: true,
-              onClick: () => sidePanelRef.current?.openTab?.('bible'),
+              key: 'go', label: '去作品总览「人设」查看', primary: true,
+              onClick: () => openBook('bible'),
             }],
           });
           // 设定里若没有伏笔，接着跑独立的「规划长线伏笔」（账本在 设定→伏笔）
@@ -1224,15 +1252,15 @@ export default function NovelWorkspace({ uid, go }) {
             created.push(d.card);
           }
           setBible((old) => [...old, ...created]);
-          message.success(`长线伏笔账本已建：${created.length} 条（设定 → 伏笔）`);
-          sidePanelRef.current?.openBibleForeshadow?.();
+          message.success(`长线伏笔账本已建：${created.length} 条（作品总览 → 剧情）`);
+          openBook('plot');
           showGenResult({
             kind: 'foreshadows', title: '伏笔账本已建',
             summary: `${created.length} 条长线伏笔`,
             preview: created.slice(0, 5).map((c) => `· ${c.name}`).join('\n'),
             actions: [{
-              key: 'go', label: '去设定 → 伏笔', primary: true,
-              onClick: () => sidePanelRef.current?.openBibleForeshadow?.(),
+              key: 'go', label: '去作品总览「剧情」', primary: true,
+              onClick: () => openBook('plot'),
             }],
           });
         } catch (e) { message.error(e.message); }
@@ -1290,8 +1318,8 @@ export default function NovelWorkspace({ uid, go }) {
               kind: 'fix', title: `已登记新人物「${data.name}」`,
               summary: String(data.desc || '').slice(0, 120),
               actions: [{
-                key: 'go', label: '去设定查看', primary: true,
-                onClick: () => sidePanelRef.current?.openTab?.('bible'),
+                key: 'go', label: '去作品总览「人设」查看', primary: true,
+                onClick: () => openBook('bible'),
               }],
             });
           } else if (data.kind === 'register_foreshadow' && data.name) {
@@ -1308,8 +1336,8 @@ export default function NovelWorkspace({ uid, go }) {
               kind: 'fix', title: `已登记伏笔「${data.name}」`,
               summary: '已入账本，后续章节可排期埋设/回收',
               actions: [{
-                key: 'go', label: '去伏笔账本', primary: true,
-                onClick: () => sidePanelRef.current?.openBibleForeshadow?.(),
+                key: 'go', label: '去作品总览「剧情」看伏笔账本', primary: true,
+                onClick: () => openBook('plot'),
               }],
             });
           } else if (data.kind === 'rewrite' && data.original && data.text) {
