@@ -624,7 +624,10 @@ export default function NovelWorkspace({ uid, go }) {
   };
 
   const loadSeqRef = useRef(0);      // 响应序号：旧响应晚到就丢，别盖掉新状态
-  const load = useCallback(async (focusId) => {
+  /* opts.quiet = 后台静默刷新（对话写正文时的实时跟写）：
+     不弹冲突、不发「AI 刚刚完成」、也不动变更基线快照（收尾那次会报全量变化）。 */
+  const load = useCallback(async (focusId, opts = {}) => {
+    const quiet = !!opts.quiet;
     const seq = ++loadSeqRef.current;
     const want = focusId ?? currentIdRef.current ?? '';
     try {
@@ -632,38 +635,45 @@ export default function NovelWorkspace({ uid, go }) {
       if (seq !== loadSeqRef.current) return;   // 已被更新的一次 load 取代
       const list = d.chapters || [];
       setNovel(d.novel);
-      // 轻量行不带正文（body=null = 「这行没带」）：没带就沿用已知正文。
-      // 绝不能因为「这行没带」把当前章正文抹成空——下一次 flush 就会把空正文
-      // 写回库，正文就没了（曾因轻量行填空串而丢过整章）。
+      // 只有「本次 ?chapter= 指定的那一章」才真的带回了正文，其余行一律当没带：
+      // 老后端给轻量行填空串，分不清「没带」和「正文是空的」，会被当成空正文
+      // 把编辑器清空——下一次 flush 就把空正文写回库，整章写没。没带就沿用已知正文。
+      const loadedId = want ? String(want) : '';
+      const bodyLoaded = (c) => !!loadedId && String(c.id) === loadedId
+        && typeof c.body === 'string';
       setChapters((old) => {
         const byId = new Map(old.map((c) => [c.id, c]));
-        return list.map((c) => (c.body == null
-          ? { ...c, body: byId.get(c.id)?.body ?? null } : c));
+        return list.map((c) => (bodyLoaded(c)
+          ? c : { ...c, body: byId.get(c.id)?.body ?? null }));
       });
       setBible(d.bible || []);
       const chosen = focusId ?? currentIdRef.current ?? list[0]?.id ?? null;
       const row = chosen ? list.find((c) => c.id === chosen) : null;
+      // 同样只信本次请求那章的正文：轻量行的 body 不能当真相（老后端是空串）
+      const rowBody = bodyLoaded(row) ? row.body : null;
       if (chosen !== currentIdRef.current) {
         // 切章/首次落位：远程正文在同一次响应里，直接当基线
-        if (row && typeof row.body === 'string') setRemoteBody(chosen, row.body);
+        if (rowBody != null) setRemoteBody(chosen, rowBody);
         setCurrentId(chosen ?? null);
-      } else if (row && typeof row.body === 'string') {
+      } else if (rowBody != null) {
         // 刷新当前章：AI 可能刚写过正文，与本地未保存改动撞车就问人
         const dirty = !!edApiRef.current?.isDirty?.();
         const local = edApiRef.current?.markdown?.() ?? '';
         const base = remoteBodyRef.current;
-        if (dirty && (base.id !== chosen || base.body !== row.body)
-            && row.body !== local) {
-          setConflict({ id: chosen, remote: row.body, local });
+        if (dirty && !quiet && (base.id !== chosen || base.body !== rowBody)
+            && rowBody !== local) {
+          setConflict({ id: chosen, remote: rowBody, local });
         } else if (!dirty) {
-          setRemoteBody(chosen, row.body);
+          // 本地没改动 → 直接跟上服务端正文（对话写正文时页面就在实时长）
+          setRemoteBody(chosen, rowBody);
         }
       }
       if (!want && chosen) {
         // 首次请求不带 chapter 参数 → 该章正文没随列表回来，补一跳取正文
-        return load(chosen);
+        return load(chosen, opts);
       }
       // 变更感知：与上次快照 diff → 变更条 + 原位闪烁 + 通知
+      if (quiet) return;   // 跟写刷新不报「AI 刚刚完成」，基线也留给收尾那次
       const snap = takeSnapshot(d.novel, list, d.bible || []);
       const prev = snapshotRef.current;
       snapshotRef.current = snap;
@@ -694,6 +704,19 @@ export default function NovelWorkspace({ uid, go }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uid, message, notification]);
   useEffect(() => { load(); }, [load]);
+
+  /* 对话写整章实时跟写：会话智能体在服务端写正文（工具一批批写库）时，
+     页面定时把库里的正文拉进编辑器，不用等整轮对话结束才看到字。
+     本地有未保存改动时不碰编辑器（那一次留给收尾的冲突提示）。
+     这一拍用 quiet：不弹冲突、不报「AI 刚刚完成」。 */
+  const chatWriting = !!agentStatus;
+  useEffect(() => {
+    if (!chatWriting || !currentId) return undefined;
+    const timer = setInterval(() => {
+      load(currentIdRef.current, { quiet: true });
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [chatWriting, currentId, load]);
 
   // 全局健康卡（左栏）：章节/设定变化后刷新，轻量接口
   useEffect(() => {

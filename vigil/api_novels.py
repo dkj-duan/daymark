@@ -264,8 +264,20 @@ class NovelApiMixin:
 
     def novel_chapter_update(self, match, query, body):
         body = body or {}
+        ch_id = int(match.group(1))
+        # 空正文写入保护：这章还有正文时拒绝把 body 写成空——那一定是前端拿着
+        # 空编辑器来保存的故障态（历史上真把整章写没过），写下去就是丢稿。
+        # 真要清空走「重写」（prepare_rewrite 有明确清场 + 回滚），别用普通保存。
+        new_body = body.get("body") if "body" in body else None
+        if isinstance(new_body, str) and not new_body.strip():
+            cur = self.storage.get_chapter(ch_id)
+            if cur and str(cur.get("body") or "").strip():
+                raise ApiError(
+                    409,
+                    "这次保存会把整章正文写成空的，已拦下（服务端正文保持原样）。"
+                    "确实要清空这一章的话，请用「重写」走清场流程。")
         ch = self.storage.update_chapter(
-            int(match.group(1)),
+            ch_id,
             title=body.get("title") if "title" in body else None,
             outline=body.get("outline") if "outline" in body else None,
             card=body.get("card") if "card" in body else None,

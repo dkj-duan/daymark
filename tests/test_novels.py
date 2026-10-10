@@ -1582,6 +1582,20 @@ class NovelApiTest(unittest.TestCase):
                             .get("foreshadow_ops") or {}).get("pay", []))
         self.assertNotIn("钥匙", pay)
 
+    def test_update_refuses_to_blank_body(self):
+        """空正文写入保护：这章还有正文时拒绝写空（丢稿事故的最后防线）。"""
+        self.storage.update_chapter(self.cid, body="还有正文的章节")
+        with self.assertRaises(ApiError) as cm:
+            self.call("PUT", f"/api/novels/chapters/{self.cid}", {"body": ""})
+        self.assertEqual(cm.exception.status, 409)
+        self.assertIn("清空", str(cm.exception))
+        self.assertIn("还有正文的章节", self.storage.get_chapter(self.cid)["body"])
+        # 空章节写空不拦（本来就是空的）
+        _, d2 = self.call("POST", f"/api/novels/{self.uid}/chapters", {"title": "空章"})
+        _, d3 = self.call("PUT", f"/api/novels/chapters/{d2['chapter']['id']}",
+                          {"body": ""})
+        self.assertEqual(d3["chapter"]["body"], "")
+
     def test_novel_get_light_contract(self):
         """?chapter= 轻量契约：只带指定章正文；不带参数保持老契约全量。"""
         _, d2 = self.call("POST", f"/api/novels/{self.uid}/chapters",

@@ -896,11 +896,38 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
     def gen_body(pr="", rev=False):
         rep.phase("修正" if rev else "正文")
         box = {"text": ""}
+        # 边生成边落库（2.5 秒一拍）：正文在库里一点点长出来，页面跟写轮询
+        # 就能看到字在长，而不是憋到整章写完才一次性出现。
+        # 若有别的写入者（工具）动过正文就收手，别用草稿盖住它；
+        # 收尾那次 update_chapter 仍是定稿。
+        live = {"t": 0.0, "mine": None}
+
+        def live_write(text):
+            t = (text or "").strip()
+            if len(t) < 200 or (t[:1] in "{[" and t[-1:] in "}]"):
+                return                      # 太短 / 像 JSON（结构化产物）不落正文
+            now = time.monotonic()
+            if now - live["t"] < 2.5:
+                return
+            cur = (storage.get_chapter(chapter_id) or {}).get("body") or ""
+            if live["mine"] is not None and cur != live["mine"]:
+                return                      # 工具改过正文，别盖
+            body = norm_body(text)
+            if body == (live["mine"] or ""):
+                return
+            storage.update_chapter(chapter_id, body=body)
+            live["t"] = now
+            live["mine"] = body
 
         def on_delta(text, _reasoning):
             box["text"] = text
             rep.live("修正" if rev else "正文", text=(text or "")[-1600:],
                      reasoning=(_reasoning or "")[-1400:])
+            live_write(text)
+
+        def on_content(t):
+            rep.live("修正" if rev else "正文", text=(t or "")[-1600:])
+            live_write(t)
 
         text, err, meta = invoke(
             storage, novel_uid, chapter_id, "gen_chapter", cfg, scene,
@@ -909,8 +936,7 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
                 "修正" if rev else "正文",
                 reasoning=f"工具 {ev.get('name')} {ev.get('args_brief')}"[:400]),
             on_delta=on_delta,
-            on_content=lambda t: rep.live("修正" if rev else "正文",
-                                          text=(t or "")[-1600:]),
+            on_content=on_content,
             should_stop=rep.stopped)
         tool_out = meta.get("tool_out") or {}
         body_writes = int(tool_out.get("body_writes") or 0)
