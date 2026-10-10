@@ -1,14 +1,27 @@
-/* 检查 JSX 里用到却没导入/没定义的组件。
- *
- * Vite 不会报这类错（未导入的标识符被当成全局变量），但运行时是
- * ReferenceError，而且应用没有 Error Boundary —— 一个页面抛错整棵树卸载，
- * 用户看到的是"整个应用白屏"。构建后跑一次：npm run check
+/* 检查两类「构建能过、运行时才炸」的问题：
+ * 1) JSX 里用了没导入/没定义的组件 → ReferenceError；
+ * 2) 整条语句被行尾注释吞掉（改代码时误删换行，声明掉进注释里）——
+ *    同样运行时 ReferenceError（如 skipWizard is not defined）。
+ * Vite 两种都不报，应用又没有 Error Boundary：一抛错整棵树卸载、用户看到白屏。
+ * 构建后跑一次：npm run check
  */
 import fs from 'fs';
 import path from 'path';
 
 const root = 'src';
 const BUILTIN = new Set(['Fragment', 'React']);
+
+/* 行尾注释里混进整条语句的痕迹：注释前有代码、注释里出现声明/useState/return、
+ * 且整行以分号收尾。整行注释（// 开头）不算。 */
+function swallowedCode(line) {
+  const i = line.indexOf('//');
+  if (i <= 0) return false;
+  if (!/;\s*$/.test(line)) return false;
+  const tail = line.slice(i);
+  return /\b(const|let|var)\s+[\w$[{]/.test(tail)
+    || /\buseState\s*\(/.test(tail)
+    || /\breturn\s+[\w$(]/.test(tail);
+}
 
 const files = [];
 (function walk(dir) {
@@ -22,6 +35,16 @@ const files = [];
 let bad = 0;
 for (const file of files) {
   const src = fs.readFileSync(file, 'utf8');
+
+  // ① 被行尾注释吞掉的语句（先查这个：它往往就是"未定义标识符"的真凶）
+  src.split('\n').forEach((line, idx) => {
+    if (swallowedCode(line)) {
+      bad += 1;
+      console.error(`${file}:${idx + 1}: 行尾注释里混进了整条语句`
+        + `（语句被注释掉，运行时会 ReferenceError）：\n    ${line.trim()}`);
+    }
+  });
+
   const used = new Set();
   for (const m of src.matchAll(/<([A-Z][A-Za-z0-9_]*)/g)) used.add(m[1]);
   if (!used.size) continue;
@@ -48,7 +71,7 @@ for (const file of files) {
 }
 
 if (bad) {
-  console.error(`\n${bad} 个文件存在漏导入，构建能过但运行时会 ReferenceError。`);
+  console.error(`\n${bad} 处问题：构建能过但运行时会 ReferenceError。`);
   process.exit(1);
 }
-console.log(`JSX 组件引用检查通过（${files.length} 个文件）`);
+console.log(`JSX 组件引用 + 注释吞语句检查通过（${files.length} 个文件）`);

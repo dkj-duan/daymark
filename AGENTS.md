@@ -49,6 +49,8 @@
 
 敏感字段（API Key、SMTP 密码）在 view 里抹成 `has_*` 标记，明文永不回前端。
 
+**LLM 连接与密钥**：多厂商多 key 的连接注册表在 `llm` 域（每条连接＝厂商+接口+密钥+默认模型，各场景任选一条）；调用方一律 `settings_contract.llm_config(storage, scene)` 取扁平配置，别再读 `report.llm` 的旧连接字段（provider/base_url/model/api_key 只作迁移来源与回滚兼容）。`report.llm` 只剩报告提示词侧（persona / few-shot / 分段 / 启用）。api_key 保存走掩码约定：不传＝保持、null＝清除、非空＝覆盖。**思考开关**三级值 `auto/on/off`（连接默认 + 小说写手 `thinking` / 评审 `review_thinking` 覆盖，`off` 才发 `thinking.type=disabled`），用户显式配置优先于 `novels._ACTIONS` 的动作内置值。设置页布局：「报告与 AI」组＝`ReportAiPanel`（开发日志+周报合并，只管提示词）/ `LlmPanel`（连接与密钥）/ `AiScenePanel.jsx` 的 SSH AI、笔记 AI、小说 AI 三个独立场景面板。
+
 ## 前端约定
 
 - 多页入口：主应用 + `quick` / `clipboard` / `todo-quick` / `notify` 四个小窗；小窗**优先** `window.pywebview.api.*`，浏览器降级 `fetch /api/*`。
@@ -57,9 +59,29 @@
 - `.js` 文件里不要写 JSX（用 `createElement`，见 `routes.js` / `settingsMeta.js`）；`.jsx` 才可以用 JSX。
 - 样式：`styles/base.css` 设计令牌（CSS 变量）+ antd 主题 token（`util.js`）。
 - 按钮语义配色（全站统一，别自创）：页面主操作 `type="primary"`；卡片头/行内轻操作（刷新/编辑/展开）`type="text"` + `size="small"`；**破坏性操作（删除/清空/停止/移除）一律 `danger`**——实体按钮 `default+danger`、行内小操作 `text+danger`、确认弹窗用 `okButtonProps={{ danger: true }}`。「刷新」两档是约定不是漂移：工具栏用 default，卡片头用 text。
-- 小说工作台是「三栏写作台」布局（`NovelWorkspace` 的 `.nwx`）：左 232px=作品章节（书籍卡＋章节列＋「作品总览」入口与全局健康卡），中=写作区（章头操作行＋格式工具栏＋纸面正文＋AI 局部修改结果卡 `.nwx-air`＋底栏状态），右 328px=AI 助手（`NovelSessionChat` 常驻全高）。AI 局部改写结果卡渲染在纸面内（原文 vs 修改后 + 接受/拒绝/重新生成，接受与拒绝都回传偏好反馈）；章头操作行＝「写整章」`primary` ＋ 审查/存档/改动 ＋「更多」菜单（批量生成/批量重写/自动续写/全书审读/结构复盘/改动历史/导出 TXT）＋「AI 修改」＋「保存」。
+- 小说工作台是「三栏写作台」布局（`NovelWorkspace` 的 `.nwx`）：左 280px=作品章节（书籍卡＋章节列＋「作品总览」入口与全局健康卡；「作品章节」「作品总览」两块**各自折叠**——章节列用头部 antd Button 收起、作品总览用 antd `Collapse`，都收起时整栏隐藏、正文占满，此时 grid 只剩「正文 + 右栏」**两条轨道**，别用 0 宽轨道占位，否则正文会被排进 0 宽列、页面塌陷），中=写作区（章头＝标题＋「改动历史」＋「更多」菜单，格式工具栏＋纸面正文＋AI 局部修改结果卡 `.nwx-air`；底栏＝切章（上一章 / **当前章名**〔点开 `.nwx-chsw` 章节目录弹层：共 N 章、带字数与「待写」、可搜索、当前章高亮〕/ 下一章；按钮**固定 264px 宽**、标题过长走省略号——宽度随标题变会把两侧箭头推来推去，弹层里的章节名也要剥掉自带的「第N章」前缀）＋字数与保存状态），右 384px=AI 助手（窗头一行＝标题＋会话选择胶囊＋新会话＋状态＋设置齿轮；会话表/当前会话/忙态由 `NovelSessionChat` 经 `onSessionsChange` 报上来、选择与新建经 `apiRef` 回传，`showSessionBar={false}` 关掉组件自带会话行；模型/思考在输入条 `.nws-cbar` 工具行，写手角色落 `ai.novel` 设置；这两个选择器是共用节点 `thinkingPicker`/`modelPicker`——**工作台主视图与空书的「生成向导」页（`GenesisProgress` + 对话）必须用同一份**，都读写 `ai.novel`，等于「设置 → 小说 AI」）。**首屏与换书用 `.nwx-skel` 骨架屏**（按三栏真实结构铺：左书籍卡＋章节行、中章头＋纸面段落、右对话气泡＋输入条，微光动画 `nwsk-shimmer`；尊重 `hideCh/hideOv` 折叠状态，别退回白板「加载中…」）。AI 局部改写结果卡渲染在纸面内（原文 vs 修改后 + 接受/拒绝/重新生成，接受与拒绝都回传偏好反馈）；章头操作行＝「写整章」`primary` ＋ 审查/存档/改动 ＋「更多」菜单（批量生成/批量重写/自动续写/全书审读/结构复盘/导出 TXT）＋「AI 修改」＋「保存」。
+- **切页回来能重新挂上进行中的 AI 任务**：job 带 `meta` 归属（`kind=novel_ai|session` + novel_uid/chapter_id/action），`GET /api/novels/ai/active?uid=` 吐进行中快照（`jobs`=单次动作/会话回合、`flow`=批量/续写/审读/细纲镜像 job）；`NovelWorkspace` / `NovelSessionChat` 挂载时接上 `/api/ai/chat/result` 继续轮询恢复气泡。**新增 AI 任务必须传 meta**，否则切页回来找不着。
+- **书名主权在作者**：书名非空时，全程沿用——`_book_meta` 会写进 system「不得改名」，智能体的 `set_novel` 改书名会被服务端拒绝（其余字段照常，`novels_session._do_action` 的 set_novel 分支）；书名留空时（书架新建可留空书名）生成总纲会顺带拟名并落库（`novels_flow.auto_title` + `novels._ACTIONS['novel_title']`，只拟一次），书架/工作台以 `onChanged→load()` 刷新显示。**任何会写 novel.title 的新路径都要先判空**，别覆盖作者填的名字。
+- **书架 `NovelShelf`**：Hero（作品数/总字数/连载中）＋搜索＋排序（最近更新/字数/章节/书名）＋题材 chip 过滤；卡片＝题材色书脊封面（首两字）＋书名（未命名显示「待 AI 拟名」）＋状态/风格/篇幅标签＋目标字数进度条（`lengthPresets.target`）＋悬停操作（重命名/删除）。新建弹窗里书名可留空、题材多选、风格与篇幅预设、参考风格可选（可从弹窗直接进风格库）。**封面**：`novels.cover` 存文件名（`<数据目录>/novels/covers/cover-<token>.<ext>`），上传走 `POST /api/novels/<uid>/cover`（JSON base64，`_decode_cover_image` 认 PNG/JPEG/WebP/GIF，有 Pillow 就压到 720×960 转 JPEG、GIF 原样留动图），取图走 app.py 流分支 `GET /api/novels/<uid>/cover` → `web_streams._novel_cover`（文件名带 token，前端 URL 带 `?v=` 故可长缓存）。换封面写新文件再删旧文件；`novel_cover_file()` 只认文件名挡目录穿越。书架上悬停卡片封面即出现「换封面/移除」。
+- **参考风格库（`novel_styles` 表 + `StyleLibrary.jsx`）**：作者上传/粘贴范文（最多 8 篇、单篇存 2 万字）→ `POST /api/novel-styles/digest`（`novels.digest_style` + 动作 `style_digest`）总结出「风格说明书」，也可手写；总结时可临时指定 `connection_id` / `thinking`（只覆盖这两个字段，其余仍走「设置 → 小说 AI」，界面记住上次选择）；**范文必须过"净字数"闸**：`novels.clean_sample_text` 剔零宽字符（`\u200b` 等，网页复制常带、`strip()` 删不掉）+ `MIN_SAMPLE_CHARS=30`；不合格的范文不进 prompt（`digest_style` 回填 `meta["skipped"]`，API 回 `skipped` 名单、UI 提醒），全不合格则报错点名是哪几篇——**绝不能让空范文以「有标题没正文」的形式发给模型**（模型只会回你「没内容可分析」）。入库同样剔零宽（`storage_novels._clean_samples`）。存下来的风格被书用 `novels.style_ref` 引用。**生成时实时解析**（`novels.style_ref_text` → `build_messages` 拼进 system，总纲/细纲/正文/评审/润色全动作生效；改说明书立刻影响已引用的书，删风格会解绑引用）。会话上下文（`novels_session._session_context`）也会带上风格卡与风格库 uid 列表，智能体可用 `set_novel {style_ref}` 切风格。入口：书架新建弹窗、工作台书籍卡的「参考风格」气泡。
+- **设定字段必须齐全（页签空着的真凶）**：人物要 `extras.gender/age`、剧情线要 `extras.goal/progress/beats`、时间线要 `extras.span/anchors`，`bible_from_synopsis` 的 JSON schema 已强制要求；`novels.bible_missing_fields()` 做体检（生成向导「设定」步骤状态与面板提示都用它），`bible_fill` 动作 + `POST /api/novels/<uid>/bible-fill`（后台任务，进度走 `/gen-status`，前端 `fillJob`）只补**缺的**字段、已有值一律不覆盖（`apply_bible_fill`）；`gen_bible` 落库后若仍有缺口会自动补一轮。**生成向导「设定」弹窗必须渲染全部五类**（character/world/plotline/foreshadow/timeline，`GenesisProgress.BibleCards` 的 `groups`）——只画三类会让剧情线/时间线「明明有数据却看不见」。
 - **小说工作台只有一套「看 + 改」界面：作品总览面板** `NovelBookPanel`（Modal，页签＝健康/总纲/人设/剧情/时间线/章纲/细纲/存档）。左栏入口、AI 变更条、AI 通知卡、右栏对话里的「去查看」**全部**用 `openBook(tab)` 落到这里（`DRAWER_TAB_TO_BOOK` 收口页签名）；每块的画法与写路径在 `NovelBookViews.jsx`（`BibleCard`/`BibleEditForm`/`CardForm`/`SynopsisView`/`VolumePlanView`/`LazyInput`），编辑一律 LazyInput 失焦保存或用嵌套小弹窗。**旧的右侧设定抽屉 `NovelSidePanel` 与其 `.nv-side`/`.nv-tabs`/`.nv-tabbody` 样式已删除，不要再引入第二套查看/编辑界面。**
-- **AI 助手只有一个入口：对话框。** 现成能力做成「斜杠指令表」——在输入框里打 `/` 弹出，↑↓ 选、Enter 执行（`NovelSessionChat` + `CommandBar` 的 `onKeyDown` 透传）。指令表由 `NovelWorkspace` 的 `commands` 传入，**每一条都必须对应 `novels_agent` 里真实的工具**，没有工具支撑的功能不许加（不做假入口、不铺一片按钮）。命令条的液体填充与面板同色会看不见，故 `.nws-inputbar .cmd-root` 照 SSH 助手同一招垫一块 `--surface-3` 凹槽。
+- **停止不是丢弃（断点续写）**：`POST /api/ai/chat/stop {job_id}` 只置 `stop` 标志，生成线程在动作/轮次边界收尾（不硬砍 socket）；小说的会话轮次与章节生成都接这个接口。会话停止后**部分回复照样落库**（`novels_session.run_session_turn` 末尾 `add_session_msg`），并且 `run_tool_loop` 返回的 `stopped` 会追加一句「已按你的要求停下（上面这段已保留）；接着说「继续」我就从这儿往下做」；**被停止时模型输出可能是半截 JSON**，必须用 `_partial_reply()` 抠出正文再存（`parse_json_block` 失败时别把原始 JSON 写进历史）。前端：生成中输入条圆形键变停止键（`.nws-send.stop`），停下的气泡下挂「已停止 · 继续写 →」（等价于说「继续」）。
+- **截断检测 + 自动续写**：`finish_reason=length` 表示正文被输出上限截断，**半章绝不静默当完整稿落库**。`reports.llm_call` / `llm_call_stream` / `llm_tool_turn` 都支持可选出参 `meta`（回填 `finish_reason`/`truncated`/`usage`，不改返回值形状）；`novels_flow.invoke` 把它并进返回的 meta。`run_chapter_flow` 与 `run_generation_action` 收到 `truncated` 时会：先落已有部分 → 自动要一次「只接着写」的续稿（`_continue_truncated`，护栏：续稿太短/开头与已有结尾重叠＝疑似重写则不拼）→ 末尾不是句末标点也算没补齐 → 记一条 `{type:"truncated"}` issue 让人看见。**测试替身要收 `**kw`**（新增可选参数时）——`tests/` 里的 `fake_*`/`spy_*` 已统一加。
+- **停止要能进到工具内部**：`ToolContext.should_stop` 由 `run_tool_loop` 注入（`ctx.should_stop = should_stop`），heavy 工具用它——`_t_generate_chapter` 传 `_stopper_reporter(novels_flow, ctx.should_stop)` 给 `run_chapter_flow`（否则基类 reporter 的 `stopped()` 恒 False，点了停止仍跑完整章闭环），`_run_and_audit` 把 `should_stop` 透传给 `run_generation_action`。新增长任务工具必须接这条线。
+- **章节定位不许回落**：`novels_flow._resolve_chapter` 显式给了 id 却查不到时返回 None（**绝不**回落到「第一个空章/末章」——那是静默改错章＝丢稿）；id 为空才用「第 N 章 → 空章 → 末章」兜底。调用方要给出「章节 X 不存在」的明确错误，写正文前先确认章号。
+- **一本书同一时刻只跑一个任务**：占用登记在 `novels_run.claim/release/busy`（进程级带锁，`CLAIM_RUN` 是续写），批量/整书/细纲/补齐/审读/续写**全部认它**——以前批量查 `_novel_batch_jobs`、续写查 `is_running()`，两张表互相看不见（会话里开续写再点批量会两个线程写同一批章）。入口一律 `_claim_novel_job(uid, job, who)`（原子「查在忙 + 占位」），job 的 `finally` 必须 `_release_novel_job(uid)`；`POST /api/novels/ai` 单动作在忙时回 409。**登记 job 之前要把所有可能抛错的准备做完**（`_novel_llm()` 未配 Key 会抛），否则槽里留下僵尸 job 会永久锁死这本书的 AI 入口。
+- **作者偏好与世界观硬规则必须进提示词**：`build_messages` 拼【作者偏好与长期要求】块（`novels.agent_prefs` 末 8 条 + `agent_note` 前 800 字，与铁律冲突时以铁律为准）；存档的 `world_updates` 条目支持可选 `rules` 字段，`apply_archive` 会并进 `extras.rules`（铁律块 `_rules_text` **只读这个字段**，只写 content 的规则后文等于没立），`revert_archive` 会随 content 一起还原 `prev_rules`。
+- **正文可还原（body_prev）**：`novel_chapters.body_prev` 存「生成前的正文」（老库由 `storage_core._migrate` 补列）。生成中每 2.5s 写库前、以及终稿覆盖前都调 `stash_prev_once()` 留一份（一次生成只留一份）；崩退/误覆盖后走 `POST /api/novels/chapters/<id>/restore-prev`（body ↔ body_prev **互换**，再点一次换回来），入口在章头「更多 → 还原上一版正文」（无上一版自动置灰）。轻量章节行（`with_body=False`）只带 `has_prev` 布尔标记，不把上一版正文一起拖出来。
+- **终稿不许盖掉别人的改动**：`run_chapter_flow` 收尾写入前比对「库里正文」与「本次生成最后一次写入的值」(`live["mine"]`)，不一致＝生成期间有第三方改动 → 不覆盖、返回库里版本并记 `{type:"concurrent_edit"}` issue。live 写入本来就有这道闸，定稿不能没有。
+- **前端轮询失败不许静默**：批量 `batch-status` 轮询连续 3 次失败就收尾（`running:false, done:true, error:'任务已不存在（后端可能重启过）'`）+ 报错提示；静默吞掉会让后端重启后面板永久「进行中」、所有入口永久禁用。`startPlanPoll` / `startFillPoll` / 单动作轮询都同款写法。
+- **僵尸 job 判定看线程存活**：`_ai_jobs()` 淘汰前先看 `job["thread"].is_alive()`（活着绝不踢），再按 `created` / `touch`（`/api/ai/chat/result` 每次轮询刷新）/ `activity.at` 里最新的时间判龄——只按 `created` 判会误杀跑了几小时的长任务。`api_novels._job_start`、`_session_job`、`api_ai.ai_chat` 都要把线程句柄存进 job。`batch-status` 返回白名单含 `stop_reason`（续写引擎写的「额度用满，说继续接着跑」引导靠它显示）。
+- **作者偏好页签（看 + 改）**：偏好不只在后台攒——作品总览有「偏好」页签（`PrefsView`）：列表（来源标签＋可就地编辑的 LazyInput＋删除）、手动新增（`_pref_key` 归一化去重：同一句话换标点不会变两条）、工作备忘 `agent_note` 直接可改。接口：`GET/POST /api/novels/<uid>/prefs`、`PUT/DELETE /api/novels/<uid>/prefs/<idx>`、`PUT /api/novels/<uid>/note`——四个写接口都要回传 `novel`，前端 `onNovelReload(d.novel)` 必须收到 novel 对象（空参调用会把 `setNovel` 清成 undefined）。原有 `/api/novels/feedback`（采纳/撤销沉淀）保持不动。
+- **向导页必须有出口**：`GenesisProgress` 底部固定一条 `.gp-cta`「进入写作台」（4/4 完成时是 `primary`，`onGoWorkspace` 由 `NovelWorkspace.goWorkspace` 统一提供：关向导 + `setSkipWizard(true)` + reload）；`NovelSessionChat` 的 `panel` 模式窗头也要有这个按钮。骨架搭完却没入口，用户会以为流程没结束（真实反馈：4/4 完成却找不到去哪写正文）。
+- **工具轨迹不许撑爆气泡**：`AiTurns` 默认只渲染**最近 6 条**工具行（`cap`，多余走「展开前面 N 条工具调用」；流式时正在跑的那步永远在视野内），参数摘要 `argsBrief` 只留 48 字（悬停显示完整参数）。CSS 上要三件套：ChatUI 的 `.Bubble` 上限是 32rem，必须收成 `max-width: 100%`（右栏只有 384px，否则气泡比容器宽）；`.Message/.Message-main/.Message-content/.ai-tool` 都要 `min-width: 0`（flex 子项默认不肯收缩，nowrap 参数的省略号不会出现）；`.nws-main .Bubble { overflow: hidden }` 兜住溢出。少任何一条，长参数都会溢到栏外。
+- **看正文有「返回顶部」**：写作区用全站统一组件 `ui.jsx` 的 `<BackToTop containerRef={editorScrollRef} threshold={160} />`（渲染在 `.nwx-main` 里、**不传 fixed**：滚动的是里面的 `.nwx-paper`，`.nwx-main` 已 `position: relative`，absolute 定位才不会随正文滚走；`fixed` 会 Portal 到 body 反而没法用页面级样式收位置）。位置由 `.nwx-main .back-to-top { right: 18px; bottom: 54px }` 压在底栏之上、右栏 AI 助手左侧。别自己写第二个回到顶部组件。
+- **AI 输出正文必须走共用渲染**：`components/AiText.jsx` 的 `AiText`/`AiFoldText`（Markdown 用 `markdown.jsx`，含流式光标与超长折叠、样式 `.ai-text`）。小说对话气泡、生成过程浮窗 `AiChatBubble`、SSH AI 助手都用它——**别再直接 `<div>{text}</div>` 输出模型文本**，否则 `**加粗**` 会原样显示（报告页渲染 Markdown、对话里不渲染的历史不一致就是这么来的）。工具轨迹条 `AiTimeline.jsx`：新工具必须补进 `TOOL_META`（否则显示英文原名），参数摘要走 `argsBrief()`（空 `{}` 不显示、JSON 转 `key=value`），运行中显示转圈 `live` 态。
+- **AI 助手只有一个入口：对话框。** 现成能力做成「斜杠指令表」——在输入框里打 `/` 弹出，↑↓ 选、Enter 执行（`NovelSessionChat` + `CommandBar` 的 `onKeyDown` 透传）。指令表由 `NovelWorkspace` 的 `commands` 传入，**每一条都必须对应 `novels_agent` 里真实的工具**，没有工具支撑的功能不许加（不做假入口、不铺一片按钮）。命令条的液体填充与面板同色会看不见，故 `.nws-inputbar .cmd-root` 照 SSH 助手同一招垫一块 `--surface-3` 凹槽。消息区用 `@chatui/core` 的 `<Chat>`（消息列表/气泡/打字指示/回到底部，ChatUI 令牌在 novel.css 映射到本项目变量，别用它的默认橙色与 CDN 字体）；**输入条是自定义的 DeepSeek Harness 风格卡**（`.nws-composer`：圆角卡 + 底部工具行「/ 指令 · 模型/思考选择 · 圆形发送键」，`Composer={() => null}` 藏掉 ChatUI 自带输入），斜杠指令表浮在输入条上方（`.nws-slash`），`onKeyDown` 直接透传（返回 true = 指令表已吃掉该键）。**ChatUI 的两个坑必须绕开**：① `isTyping` 每次变化都无条件 `scrollToEnd()`（流式期间会反复翻转 → 用户往上翻会被一直拽回底部），所以固定 `isTyping={false}`，指示器用自有气泡；② 自带 `BackBottom` 的 `newCount` 首帧 ref 未同步会粘住（一进会话就显示「1 条新消息」），所以 CSS 隐藏 `.BackBottom`，贴底跟随 + 「回到最新」由 `.nws-jump2` 自己控制（`stickRef` 由 `onScroll` 维护，只在真的离开底部且新增了消息时才计数）。
 - 改这块先读这段；旧 `.nw-rail`/`.nw-body`/`.nw-ai-fab`/`.nw-ai-panel`（已随 `NovelAiDock` 删除）样式是遗留件，别再往回改。
 
 ## 后端约定
@@ -70,6 +92,23 @@
 - Storage 单连接 + `RLock`，新代码不要开多连接；写路径经 Mixin 方法，别绕过。
 - 密钥不进日志（`vigil_logging` 的 `_RedactFilter`）；webhook 只允许 `http(s)://`。
 - 可选能力缺失时给中文可执行提示（该装什么），不要抛英文栈给用户。
+
+## 命令行（Windows 开发机：一律走 Git Bash）
+
+PowerShell 会改写命令里的引号、`$`、反斜杠（Windows PowerShell 5.1 连嵌套双引号都会吃掉）——**命令行"转义报错"多半不是命令写错了，是 PowerShell 解析坏了**。本项目统一用 Git Bash（已随 Git 安装）：
+
+```bash
+# ① 复杂/多行命令：先用编辑器写 .sh 文件，再执行（零转义，最稳）
+& 'D:\软件\git\Git\bin\bash.exe' --noprofile --norc /d/project/vigil/tools/xxx.sh
+
+# ② 一行命令：--% 停止 PowerShell 解析，引号原样交给 bash
+& 'D:\软件\git\Git\bin\bash.exe' --% -c "cd /d/project/vigil && PYTHONIOENCODING=utf-8 python -m unittest discover -s tests -p 'test_novel*.py' 2>&1 | tail -3"
+```
+
+- Windows 路径在 bash 里写 `/d/project/vigil`；`D:\...` 形式只用于 PowerShell 侧的可执行文件路径
+- 中文输出前先 `export PYTHONIOENCODING=utf-8`
+- Unix 工具齐全：`grep / sed / awk / sort / head / tail / find / xargs`（Git 的 `usr\bin`）；`npm run build` 在 bash 里也正常
+- 临时 `.sh` 用完删掉，别留在仓库里
 
 ## 测试
 

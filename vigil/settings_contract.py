@@ -45,31 +45,33 @@ DEFAULTS: dict[str, Any] = {
         "hotkey": "ctrl+alt+d",
         # daily_time / weekly_* / template / email 等见 reports.report_settings
     },
+    # LLM 连接注册表：多厂商多 key，各场景任选一条连接（见 llm_config）。
+    # 每条连接 {id, name, provider, base_url, model, api_key, thinking, enabled}；
+    # api_key 是明文存库、API 出口一律脱敏（llm_registry_view）；
+    # thinking 是该模型的思考开关默认值（auto/on/off，见 THINKING_VALUES）。
     "llm": {
-        "enabled": False,
-        "provider": "deepseek",
-        "base_url": "",
-        "model": "",
-        "api_key": "",
-        "temperature": 0.3,
-        "max_tokens": 4096,
-        "timeout_sec": 60,
-        "segmented": False,
-        "persona_role": "",
-        "persona_audience": "",
-        "persona_style": "",
-        "system_extra": "",
-        "examples": "",
+        "connections": [],
+        "default_id": "",          # 默认连接 id；空 = 第一条已启用且有 key 的
+        "temperature": 0.3,        # 全局默认温度（场景可覆盖）
+        "max_tokens": 4096,        # 全局输出上限（场景区只抬高、不压低）
+        "timeout_sec": 60,         # 全局超时
     },
+    # report.llm 的提示词侧形状见 REPORT_LLM_DEFAULTS（报告域不是顶层 domain）。
     "ai": {
-        # 场景级 AI 设置（区别于 llm 域的共用连接）：人设追加 / 温度 / 输出上限。
-        # temperature < 0（默认 -1）= 跟随各动作内置值（notes 各动作 0.2~0.6，ssh 0.4）。
-        "ssh": {"system_extra": "", "temperature": -1, "max_tokens": 4000},
-        "notes": {"system_extra": "", "temperature": -1, "max_tokens": 4000},
-        # novel 场景：写手/评审分模型、循环轮次、工具与润色开关（智能体）
-        "novel": {"system_extra": "", "temperature": -1, "max_tokens": 16000,
-                  "model": "", "review_model": "", "loop_rounds": 3,
-                  "review_extra": "", "auto_polish": True,
+        # 场景级 AI 设置（区别于 llm 域的连接注册表）：连接/模型选择 +
+        # 人设追加 / 温度 / 输出上限。temperature < 0（默认 -1）= 跟随各动作
+        # 内置值（notes 各动作 0.2~0.6，ssh 0.4）。
+        "ssh": {"connection_id": "", "model": "",
+                "system_extra": "", "temperature": -1, "max_tokens": 4000},
+        "notes": {"connection_id": "", "model": "",
+                  "system_extra": "", "temperature": -1, "max_tokens": 4000},
+        # novel 场景：写手/评审分连接分模型、评审轮次、工具与润色开关（智能体）。
+        # thinking / review_thinking 是写手与评审各自的思考开关（auto = 跟随连接）。
+        "novel": {"connection_id": "", "model": "",
+                  "system_extra": "", "temperature": -1, "max_tokens": 16000,
+                  "review_connection_id": "", "review_model": "",
+                  "thinking": "auto", "review_thinking": "auto",
+                  "loop_rounds": 3, "review_extra": "", "auto_polish": True,
                   "tools_enabled": True},
     },
     "notify": {
@@ -139,6 +141,21 @@ DEFAULTS: dict[str, Any] = {
     },
 }
 
+# report.llm 的提示词侧默认形状（report 是顶层 domain，llm 是它里面的子块）。
+# 另有旧版单连接字段 provider/base_url/model/api_key/temperature/max_tokens/
+# timeout_sec 留在存量数据里：只作 llm 域连接注册表的迁移来源与回滚兼容，
+# 新代码读连接一律走 llm_config / llm_registry。
+REPORT_LLM_DEFAULTS = {
+    "enabled": False,
+    "connection_id": "",       # 报告场景（开发日志/周报）选用的连接；空 = 默认连接
+    "segmented": False,
+    "persona_role": "",
+    "persona_audience": "",
+    "persona_style": "",
+    "system_extra": "",
+    "examples": "",
+}
+
 # API 输出时抹掉明文、只回 has_* 标记的字段（按 domain.field 路径）
 SECRET_FIELDS = {
     "notify.email.password": "has_password",
@@ -179,8 +196,8 @@ def mask_secrets(payload: dict) -> dict:
 
 
 def llm_view(raw: dict | None) -> dict:
-    """前端 LLM 表单形状：补默认 + 脱敏。"""
-    llm = merge_defaults("llm", raw or {})
+    """report.llm 子块的前端形状（报告提示词侧 + 旧版单连接字段）：补默认 + 脱敏。"""
+    llm = {**REPORT_LLM_DEFAULTS, **(raw or {})}
     if llm.get("api_key"):
         llm["has_key"] = True
         llm["api_key"] = ""
@@ -188,6 +205,237 @@ def llm_view(raw: dict | None) -> dict:
         llm["has_key"] = False
         llm["api_key"] = ""
     return llm
+
+
+# ---------- LLM 连接注册表（多厂商多 key） ----------
+
+def _conn_view(c: dict) -> dict:
+    """单条连接的前端形状：api_key 永不出前端，只留 has_key。"""
+    return {
+        "id": str(c.get("id") or ""),
+        "name": str(c.get("name") or "")[:60],
+        "provider": str(c.get("provider") or "custom")[:40],
+        "base_url": str(c.get("base_url") or "")[:300],
+        "model": str(c.get("model") or "")[:100],
+        "thinking": _thinking_val(c.get("thinking")),
+        "enabled": bool(c.get("enabled", True)),
+        "has_key": bool(str(c.get("api_key") or "").strip()),
+        "api_key": "",
+    }
+
+
+def llm_registry_view(stored: dict | None) -> dict:
+    """llm 域（连接注册表）的前端形状：连接列表脱敏 + 全局调用参数。"""
+    raw = stored if isinstance(stored, dict) else {}
+    conns = [_conn_view(c) for c in (raw.get("connections") or [])
+             if isinstance(c, dict) and c.get("id")]
+    return {
+        "connections": conns,
+        "default_id": str(raw.get("default_id") or ""),
+        "temperature": _clamp_float(raw.get("temperature"), 0.0, 1.5, 0.3),
+        "max_tokens": _clamp_field(raw, "max_tokens", 256, 10 ** 9, 4096),
+        "timeout_sec": _clamp_field(raw, "timeout_sec", 5, 10 ** 9, 60),
+    }
+
+
+def _clamp_float(value, lo: float, hi: float, default: float) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, v))
+
+
+def _legacy_llm(storage) -> dict:
+    """旧版单连接 + 旧调用参数（report.llm 子块）。"""
+    rep = storage.get_setting("report", {}) or {}
+    llm = rep.get("llm") if isinstance(rep, dict) else None
+    return llm if isinstance(llm, dict) else {}
+
+
+def llm_registry(storage) -> dict:
+    """llm 域完整配置（合并默认值）+ 惰性迁移。
+
+    旧版只有一条全局连接（report.llm.provider/base_url/model/api_key）：
+    首次读到 connections 为空时把它搬成注册表首条并落库，旧字段原样保留
+    （回滚兼容）。调用方拿到的就是「连接列表 + 默认连接 + 全局参数」。
+    """
+    raw = storage.get_setting("llm", {}) or {}
+    raw = raw if isinstance(raw, dict) else {}
+    conns = [c for c in (raw.get("connections") or [])
+             if isinstance(c, dict) and c.get("id")]
+    if conns:
+        out = merge_defaults("llm", raw)
+        out["connections"] = conns
+        return out
+
+    legacy = _legacy_llm(storage)
+    fields = {k: str(legacy.get(k) or "").strip()
+              for k in ("provider", "base_url", "model", "api_key")}
+    out = merge_defaults("llm", raw)
+    if not any(fields.values()):
+        return out
+
+    provider = fields["provider"] or "custom"
+    try:
+        from . import reports
+        label = (reports.LLM_PROVIDERS.get(provider) or {}).get("label") or provider
+    except Exception:  # noqa: BLE001 - 标签拿不到就用厂商 id
+        label = provider
+    import uuid
+    entry = {"id": "c" + uuid.uuid4().hex[:8], "name": str(label)[:60],
+             "provider": provider, "base_url": fields["base_url"][:300],
+             "model": fields["model"][:100], "api_key": fields["api_key"],
+             "enabled": True}
+    # 旧调用参数一并搬家：用户设过的值不能因迁移丢掉
+    for key, default in (("temperature", 0.3), ("max_tokens", 4096),
+                         ("timeout_sec", 60)):
+        if legacy.get(key) is not None and key not in raw:
+            out[key] = legacy[key]
+    out["connections"] = [entry]
+    out["default_id"] = entry["id"]
+    try:
+        # 只落「显式有过」的调用参数：默认值不落库，
+        # 否则 ai_scene_settings 会把它当成用户显式设置去抬高场景值
+        stored = dict(raw)
+        stored["connections"] = [entry]
+        stored["default_id"] = entry["id"]
+        for key in ("temperature", "max_tokens", "timeout_sec"):
+            if key not in raw and legacy.get(key) is not None:
+                stored[key] = legacy[key]
+        storage.set_setting("llm", stored)
+    except Exception:  # noqa: BLE001 - 迁移写失败不挡读路径
+        pass
+    return out
+
+
+def pick_connection(reg: dict, connection_id: str = "") -> dict:
+    """按场景选连接：指定 id → 默认 id → 第一条有 key 的 → 第一条。"""
+    conns = [c for c in (reg.get("connections") or []) if isinstance(c, dict)]
+    if not conns:
+        return {}
+    cid = str(connection_id or "").strip()
+    if cid:
+        for c in conns:
+            if str(c.get("id") or "") == cid and c.get("enabled", True):
+                return c
+    did = str(reg.get("default_id") or "").strip()
+    if did:
+        for c in conns:
+            if str(c.get("id") or "") == did and c.get("enabled", True):
+                return c
+    for c in conns:
+        if c.get("enabled", True) and str(c.get("api_key") or "").strip():
+            return c
+    return conns[0]
+
+
+def connection_cfg(storage, connection_id: str = "") -> dict:
+    """一条连接的扁平调用字段（供 novels_flow 等换评审连接用）。"""
+    conn = pick_connection(llm_registry(storage), connection_id)
+    return {
+        "provider": str(conn.get("provider") or "custom"),
+        "base_url": str(conn.get("base_url") or ""),
+        "api_key": str(conn.get("api_key") or ""),
+        "model": str(conn.get("model") or ""),
+    }
+
+
+def has_any_key(storage) -> bool:
+    """任一连接配了 key 即视为「AI 已配置」（前端门禁用）。"""
+    for c in llm_registry(storage).get("connections") or []:
+        if str((c or {}).get("api_key") or "").strip():
+            return True
+    return False
+
+
+def _global_llm_params(storage, legacy: dict) -> dict:
+    """全局调用参数：llm 域显式值 → 旧 report.llm 值 → 默认。"""
+    raw = storage.get_setting("llm", {}) or {}
+    raw = raw if isinstance(raw, dict) else {}
+
+    def pick(key: str, default):
+        if raw.get(key) is not None:
+            return raw[key]
+        if legacy.get(key) is not None:
+            return legacy[key]
+        return default
+
+    return {
+        "temperature": _clamp_float(pick("temperature", 0.3), 0.0, 1.5, 0.3),
+        "max_tokens": _clamp_field({"max_tokens": pick("max_tokens", 4096)},
+                                   "max_tokens", 256, 10 ** 9, 4096),
+        "timeout_sec": _clamp_field({"timeout_sec": pick("timeout_sec", 60)},
+                                    "timeout_sec", 5, 10 ** 9, 60),
+    }
+
+
+def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) -> dict:
+    """调用方统一入口：扁平连接配置（给 reports.llm_call 系列）。
+
+    scene: report / devlog / ssh / notes / novel / novel_review。
+    = 注册表里选中的连接（厂商/接口/密钥/默认模型）+ 场景的模型覆盖
+    + 思考开关（场景→连接→模型默认）+ 全局调用参数 + 报告侧提示词字段。
+    scene_cfg 传入时用它代替从存储读场景（novels_flow 按动作重算评审角色用）。
+    场景的 temperature / max_tokens 由调用方再用 ai_scene_settings 覆盖
+    （场景只抬高、不压低全局）。
+    """
+    legacy = _legacy_llm(storage)
+    reg = llm_registry(storage)
+    ai = ai_view(storage.get_setting("ai", {}))
+    review = scene == "novel_review"
+    key = "novel" if review else str(scene or "report")
+
+    if key in ("report", "devlog"):
+        s_cfg = {"connection_id": legacy.get("connection_id"),
+                 "model": ""}
+    elif scene_cfg is not None:
+        s_cfg = scene_cfg
+    else:
+        s_cfg = ai.get(key) or {}
+    conn_id = str(s_cfg.get("connection_id") or "")
+    if review:
+        conn_id = str(s_cfg.get("review_connection_id") or "") or conn_id
+    conn = pick_connection(reg, conn_id)
+
+    if review:
+        # 评审模型：显式填 > 评审连接自带模型 > 同写手（场景 model 或写手连接）
+        model = str(s_cfg.get("review_model") or "").strip()
+        if not model:
+            if str(s_cfg.get("review_connection_id") or "").strip():
+                model = str(conn.get("model") or "").strip()
+            else:
+                model = str(s_cfg.get("model") or "").strip()
+    else:
+        model = str(s_cfg.get("model") or "").strip()
+    model = model or str(conn.get("model") or "").strip()
+
+    # 思考开关：角色显式值（小说写手 thinking / 评审 review_thinking）→ 连接 → 模型默认
+    t_src = s_cfg.get("review_thinking") if review else s_cfg.get("thinking")
+    think = _thinking_val(t_src)
+    if think == "auto":
+        think = _thinking_val(conn.get("thinking"))
+
+    params = _global_llm_params(storage, legacy)
+    cfg = {
+        # 报告侧「启用」沿用旧语义（未存 = 关）；ssh/笔记/小说认「有没有 key」
+        "enabled": bool(legacy.get("enabled")) if key in ("report", "devlog")
+        else True,
+        "provider": str(conn.get("provider") or "custom"),
+        "base_url": str(conn.get("base_url") or ""),
+        "api_key": str(conn.get("api_key") or ""),
+        "model": model,
+        "thinking": _thinking_flag(think),
+        "temperature": params["temperature"],
+        "max_tokens": params["max_tokens"],
+        "timeout_sec": params["timeout_sec"],
+    }
+    if key in ("report", "devlog"):
+        for f in ("persona_role", "persona_audience", "persona_style",
+                  "system_extra", "examples"):
+            cfg[f] = str(legacy.get(f) or "")[:8000]
+        cfg["segmented"] = bool(legacy.get("segmented"))
+    return cfg
 
 
 def app_view(stored: dict | None) -> dict:
@@ -338,6 +586,25 @@ def _ai_temperature(raw) -> float:
     return -1.0 if t < 0 else max(0.0, min(1.5, t))
 
 
+# 思考开关三级值：auto = 跟随上一层（场景→连接→模型默认），
+# on = 强制保留思考，off = 按接口约定发 thinking.type=disabled 禁用。
+THINKING_VALUES = ("auto", "on", "off")
+
+
+def _thinking_val(raw) -> str:
+    """思考开关归一：auto / on / off（兼容布尔：True=on、False=off）。"""
+    if isinstance(raw, bool):
+        return "on" if raw else "off"
+    s = str(raw or "").strip().lower()
+    return s if s in THINKING_VALUES else "auto"
+
+
+def _thinking_flag(raw):
+    """映射到 reports 的 cfg["thinking"]：off → False，on → True，auto → None。"""
+    v = _thinking_val(raw)
+    return False if v == "off" else (True if v == "on" else None)
+
+
 def _merge_novel(novel_raw: dict | None) -> dict:
     """novel 场景正文生成量大，未显式设置 max_tokens 时默认 16000。"""
     n = dict(novel_raw or {})
@@ -349,12 +616,15 @@ def _merge_novel(novel_raw: dict | None) -> dict:
 def ai_view(stored: dict | None) -> dict:
     """ai 域（SSH / 笔记 / 小说三个场景）输出形状：类型归一 + 区间钳制。
 
-    novel 场景多出智能体字段：分角色模型、评审轮次、评审附加要求、
-    润色与工具开关——空 model = 跟随全局。"""
+    每个场景可选连接（connection_id，空 = 默认连接）与模型覆盖（model，
+    空 = 连接自带模型）。novel 场景多出智能体字段：评审连接/模型、评审轮次、
+    评审附加要求、润色与工具开关。"""
     raw = stored or {}
 
     def scene(s_raw: dict) -> dict:
         return {
+            "connection_id": str(s_raw.get("connection_id") or "")[:40],
+            "model": str(s_raw.get("model") or "")[:100],
             "system_extra": str(s_raw.get("system_extra") or "")[:4000],
             "temperature": _ai_temperature(s_raw.get("temperature")),
             "max_tokens": _clamp_field(s_raw, "max_tokens", 256, 10 ** 9, 4000),
@@ -363,8 +633,10 @@ def ai_view(stored: dict | None) -> dict:
     novel_raw = _merge_novel(raw.get("novel"))
     novel = scene(novel_raw)
     novel.update({
-        "model": str(novel_raw.get("model") or "")[:100],
+        "review_connection_id": str(novel_raw.get("review_connection_id") or "")[:40],
         "review_model": str(novel_raw.get("review_model") or "")[:100],
+        "thinking": _thinking_val(novel_raw.get("thinking")),
+        "review_thinking": _thinking_val(novel_raw.get("review_thinking")),
         "loop_rounds": _clamp_field(novel_raw, "loop_rounds", 1, 10, 3),
         "review_extra": str(novel_raw.get("review_extra") or "")[:4000],
         "auto_polish": bool(novel_raw.get("auto_polish", True)),
@@ -380,13 +652,17 @@ def ai_scene_settings(storage, scene: str) -> dict:
 
     max_tokens 跟随设置页全局 Max Tokens：场景值只抬高、绝不压低全局
     （否则用户设了 131072 仍会被场景默认 4000/16000 顶掉）。
-    全局 LLM 存在 report.llm 域（与周报共用连接），不是顶层 llm。
+    全局调用参数在 llm 域（连接注册表），旧 report.llm 值只作回落。
     """
     out = ai_view(storage.get_setting("ai", {})).get(scene) or {}
-    rep = storage.get_setting("report", {}) or {}
-    g = 0
+    # 只跟「用户显式设过的」全局 Max Tokens 抬高：全局默认 4096 不参与，
+    # 否则场景设的 1500/2048 会被默认值反向顶掉（旧语义：未设 = 不抬）。
+    raw = storage.get_setting("llm", {}) or {}
+    g = raw.get("max_tokens") if isinstance(raw, dict) else None
+    if g is None:
+        g = (_legacy_llm(storage) or {}).get("max_tokens")
     try:
-        g = int((rep.get("llm") or {}).get("max_tokens") or 0)
+        g = int(g or 0)
     except (TypeError, ValueError):
         g = 0
     if g > 0:
