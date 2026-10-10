@@ -68,6 +68,9 @@ export default function CommandBar({
   disabled = false,
   placeholder = "Ask anything...",
   inputRef,
+  /* 上层可以先吃按键（小说对话框的「/」指令表要 Arrow/Enter/Esc）：
+     返回 true = 已处理，命令条不再把它当发送。 */
+  onKeyDown,
   /* How far apart the bar and the button still bridge, px, and
      it is deliberately LOW. A long neck reads as the button
      being reluctant to leave; a short one reads as it snapping
@@ -145,7 +148,10 @@ export default function CommandBar({
               /* it closes again when you leave — unless there
                  is something in it, which `has` already covers */
               onBlur={() => setLive(false)}
-              onKeyDown={(e) => e.key === "Enter" && run()}
+              onKeyDown={(e) => {
+                if (onKeyDown?.(e)) return;
+                if (e.key === "Enter") run();
+              }}
               onPointerDown={(e) => e.stopPropagation()}
             />
           </div>

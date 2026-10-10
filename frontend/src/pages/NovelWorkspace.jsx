@@ -893,38 +893,52 @@ export default function NovelWorkspace({ uid, go }) {
     polish: `润色${chLabel}：只改句式与措辞，不改情节事实与对话语义`,
     rewrite: `已清场，重新生成${chLabel}的完整正文（按细纲来，写完自动评审、润色、存档）`,
   };
-  const quickActions = chapter ? [
-    { key: 'gen', label: '写整章', desc: '按细纲成文', primary: true,
+  /* 斜杠指令表：每一条都对应 novels_agent 里真实存在的工具，
+     没有工具支撑的功能不许往这张表里放（不做假入口）。
+     章节级指令只在选中章节时出现；书级指令任何时候都在。 */
+  const chapterCommands = chapter ? [
+    { key: 'ch-gen', group: '本章', label: '写整章', hint: '细纲→正文→评审→存档',
       command: agentCommands.gen },
-    { key: 'cont', label: '续写', desc: '接下来的故事',
+    { key: 'ch-cont', group: '本章', label: '续写', hint: '顺着当前剧情往下写',
       command: `续写${chLabel}：顺着当前剧情自然往下写一段，先给我看再落库` },
-    { key: 'polish', label: '润色', desc: '优化文字表达', command: agentCommands.polish },
-    { key: 'expand', label: '扩写', desc: '丰富情节细节',
+    { key: 'ch-polish', group: '本章', label: '润色', hint: '只改句式措辞',
+      command: agentCommands.polish },
+    { key: 'ch-expand', group: '本章', label: '扩写', hint: '补细节，不加情节',
       command: `扩写${chLabel}：补充感官细节与人物微表情，不改情节事实，单独给我看` },
-    { key: 'rewrite', label: '重写', desc: '重塑这一段落', command: agentCommands.rewrite },
-    { key: 'talk', label: '角色对话', desc: '生成角色之间的对话',
-      command: `在${chLabel}里生成一段角色之间的对话（符合各自语气），单独给我看，先别落库` },
-    { key: 'review', label: '审查', desc: '一致性核对', command: agentCommands.review },
-    { key: 'archive', label: '存档', desc: '摘要与状态写回', command: agentCommands.archive },
+    { key: 'ch-rewrite', group: '本章', label: '重写', hint: '按细纲重来一遍',
+      command: agentCommands.rewrite },
+    { key: 'ch-review', group: '本章', label: '审查', hint: '一致性核对并落库',
+      command: agentCommands.review },
+    { key: 'ch-archive', group: '本章', label: '存档', hint: '摘要/状态/伏笔写回',
+      command: agentCommands.archive },
+    { key: 'ch-card', group: '本章', label: '起草细纲', hint: '给本章排细纲卡',
+      command: `给${chLabel}起草细纲卡：章纲、冲突与转折、出场人物、场景与时间地点、`
+        + '悬念强度、逐拍施工表，落库后我再看' },
   ] : [];
-  const moreActions = chapter ? [
-    { key: 'outline', label: '生成大纲', desc: '总纲与分卷',
-      command: `为《${novel?.title || '本书'}》生成全书大纲（总纲）：按`
-        + `${lengthLabel(novel?.length_type) || '长篇'}档位，`
-        + '含核心悬念问句、结构分段与结局落点' },
-    { key: 'insp', label: '灵感库', desc: '剧情点子',
-      command: `给我 3 个《${novel?.title || '本书'}》接下来的剧情走向灵感，简短列出，别写正文` },
-    { key: 'mat', label: '素材管理', desc: '要点清单',
-      command: '整理本书的素材与设定要点，列成清单（人物/地点/物件/时间锚）' },
-    { key: 'autorun', label: '自动续写', desc: '推进 5 章，跑完汇报',
-      command: '自动续写：从下一章开始推进 5 章，逐章闭环（细纲→正文→评审→存档），'
-        + '额度用满自己停，跑完汇报' },
-    { key: 'bookreview', label: '全书审读', desc: '跨章一致性复盘',
-      command: '跑一次全书审读（跨章一致性复盘），列出问题清单' },
-    { key: 'replan', label: '结构复盘', desc: '扩章 / 缩章',
+  const bookCommands = [
+    { key: 'bk-synopsis', group: '全书', label: '生成总纲', hint: '主题/结构/结局落点',
+      command: `为《${novel?.title || '本书'}》生成全书总纲：核心悬念问句、世界观、`
+        + `人物弧线、结构分段与结局落点，按${lengthLabel(novel?.length_type) || '长篇'}档位来` },
+    { key: 'bk-volumes', group: '全书', label: '分卷大纲', hint: '分卷并落位章节',
+      command: `给《${novel?.title || '本书'}》做分卷大纲：每卷给目标与转折，`
+        + '并把章节落位（卷纲与各章细纲卡一起落）' },
+    { key: 'bk-bible', group: '全书', label: '人物设定', hint: '人物/世界观/剧情线/时间线',
+      command: `补齐《${novel?.title || '本书'}》的设定集：主要人物的定位与动机、`
+        + '世界观与硬规则、主要剧情线、故事内时间基准（含硬时间死线）' },
+    { key: 'bk-fb', group: '全书', label: '规划伏笔', hint: '长线伏笔账本',
+      command: `为《${novel?.title || '本书'}》规划全书长线伏笔账本：埋设与回收画面、`
+        + '强度分级，登记进设定集' },
+    { key: 'bk-replan', group: '全书', label: '结构复盘', hint: '装不下就插章、拖沓就删章',
       command: '对全书做一次结构复盘：对照总纲、剧情线进度与未收伏笔，'
         + '判断剩余章数装不装得下——装不下就插章、拖沓就删章，删章先列清单等我确认' },
-  ] : [];
+    { key: 'bk-review', group: '全书', label: '全书审读', hint: '跨章一致性复盘',
+      command: '跑一次全书审读（跨章一致性复盘）：核对总纲、时间线、人物状态与伏笔回收，'
+        + '把问题清单落库' },
+    { key: 'bk-autorun', group: '流程', label: '自动续写', hint: '逐章闭环推进 5 章',
+      command: '自动续写：从下一章开始推进 5 章，逐章闭环（细纲→正文→评审→存档），'
+        + '额度用满自己停，跑完汇报' },
+  ];
+  const commands = [...chapterCommands, ...bookCommands];
   const askAgent = (text) => {
     setChatFocus((f) => f + 1);           // 聚焦右栏对话
     setDockCmd({ text, seq: Date.now() });
@@ -1847,7 +1861,7 @@ export default function NovelWorkspace({ uid, go }) {
           </ul>
         </aside>
 
-        {/* 作品总览（左栏）：全局健康卡 + 总纲/人设/剧情/章纲/细纲/存档 点击显示 */}
+        {/* 作品总览（左栏）：全局健康卡 + 总纲/人设/剧情/时间线/章纲/细纲/存档 点击显示 */}
         <div className="nwx-ov">
           <div className="nwx-ov-title"><b>作品总览</b></div>
           <div className="nwx-hc">
@@ -1875,6 +1889,7 @@ export default function NovelWorkspace({ uid, go }) {
             {[['总纲', '全书骨架', 'synopsis'],
               ['人设', '人物与世界观', 'bible'],
               ['剧情', '剧情线与伏笔', 'plot'],
+              ['时间线', '时间锚与死线', 'timeline'],
               ['章纲', '各章章纲', 'outline'],
               ['细纲', '本章细纲', 'card'],
               ['存档', '摘要与审查', 'archive']].map(([l, d, k]) => (
@@ -1885,16 +1900,6 @@ export default function NovelWorkspace({ uid, go }) {
             ))}
           </div>
         </div>
-
-        <button type="button" className="nwx-partner"
-                title="AI 写作搭档（聚焦右栏对话）"
-                onClick={() => setChatFocus((f) => f + 1)}>
-          <span className="nwx-partner-ico">✦</span>
-          <span className="nwx-partner-txt">
-            <b>AI 写作搭档</b>
-            <i>聊解你的创作需求、灵感与帮助</i>
-          </span>
-        </button>
       </aside>
 
       {/* ========== 中栏：写作区 ========== */}
@@ -2057,8 +2062,7 @@ export default function NovelWorkspace({ uid, go }) {
             </div>
             <NovelSessionChat uid={uid} mode="panel"
                               onChanged={() => load()}
-                              quickActions={quickActions}
-                              moreActions={moreActions}
+                              commands={commands}
                               command={dockCmd}
                               onCommandUsed={() => setDockCmd(null)}
                               onStatus={setAgentStatus}

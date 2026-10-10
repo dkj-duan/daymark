@@ -57,7 +57,9 @@
 - `.js` 文件里不要写 JSX（用 `createElement`，见 `routes.js` / `settingsMeta.js`）；`.jsx` 才可以用 JSX。
 - 样式：`styles/base.css` 设计令牌（CSS 变量）+ antd 主题 token（`util.js`）。
 - 按钮语义配色（全站统一，别自创）：页面主操作 `type="primary"`；卡片头/行内轻操作（刷新/编辑/展开）`type="text"` + `size="small"`；**破坏性操作（删除/清空/停止/移除）一律 `danger`**——实体按钮 `default+danger`、行内小操作 `text+danger`、确认弹窗用 `okButtonProps={{ danger: true }}`。「刷新」两档是约定不是漂移：工具栏用 default，卡片头用 text。
-- 小说工作台是「三栏写作台」布局（`NovelWorkspace` 的 `.nwx`）：左 232px=作品章节（书籍卡＋章节列＋AI 搭档入口），中=写作区（章头操作行＋格式工具栏＋纸面正文＋AI 局部修改结果卡 `.nwx-air`＋底栏状态），右 328px=AI 助手（`NovelSessionChat` 常驻）＋作品总览＋快捷工具；设定抽屉 `.nv-side` 浮层化（`.nwx .nv-side` 悬浮于中栏之上，不挤占写作区宽度）。AI 局部改写结果卡渲染在纸面内（原文 vs 修改后 + 接受/拒绝/重新生成，接受与拒绝都回传偏好反馈）；章头操作行＝「写整章」`primary` ＋ 审查/存档/改动 ＋「更多」菜单（批量生成/批量重写/自动续写/全书审读/结构复盘/导出）＋「AI 修改」＋「保存」。改这块先读这段；旧 `.nw-rail`/`.nw-body` 样式是遗留件，别再往回改。
+- 小说工作台是「三栏写作台」布局（`NovelWorkspace` 的 `.nwx`）：左 232px=作品章节（书籍卡＋章节列＋「作品总览」＝全局健康卡＋总纲/人设/剧情/时间线/章纲/细纲/存档 入口，点开走 `NovelBookPanel` 阅读面板），中=写作区（章头操作行＋格式工具栏＋纸面正文＋AI 局部修改结果卡 `.nwx-air`＋底栏状态），右 328px=AI 助手（`NovelSessionChat` 常驻全高）；设定抽屉 `.nv-side` 浮层化（`.nwx .nv-side` 悬浮于中栏之上，不挤占写作区宽度）。AI 局部改写结果卡渲染在纸面内（原文 vs 修改后 + 接受/拒绝/重新生成，接受与拒绝都回传偏好反馈）；章头操作行＝「写整章」`primary` ＋ 审查/存档/改动 ＋「更多」菜单（批量生成/批量重写/自动续写/全书审读/结构复盘/改动历史/导出 TXT）＋「AI 修改」＋「保存」。
+- **AI 助手只有一个入口：对话框。** 现成能力做成「斜杠指令表」——在输入框里打 `/` 弹出，↑↓ 选、Enter 执行（`NovelSessionChat` + `CommandBar` 的 `onKeyDown` 透传）。指令表由 `NovelWorkspace` 的 `commands` 传入，**每一条都必须对应 `novels_agent` 里真实的工具**，没有工具支撑的功能不许加（不做假入口、不铺一片按钮）。命令条的液体填充与面板同色会看不见，故 `.nws-inputbar .cmd-root` 照 SSH 助手同一招垫一块 `--surface-3` 凹槽。
+- 改这块先读这段；旧 `.nw-rail`/`.nw-body`/`.nw-ai-fab`/`.nw-ai-panel`（已随 `NovelAiDock` 删除）样式是遗留件，别再往回改。
 
 ## 后端约定
 

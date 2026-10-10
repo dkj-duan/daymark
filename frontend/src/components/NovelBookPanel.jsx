@@ -5,11 +5,12 @@ import { Modal, Tag } from 'antd';
 
 const TABS = [
   ['health', '健康'], ['synopsis', '总纲'], ['bible', '人设'],
-  ['plot', '剧情'], ['outline', '章纲'], ['card', '细纲'], ['archive', '存档'],
+  ['plot', '剧情'], ['timeline', '时间线'], ['outline', '章纲'],
+  ['card', '细纲'], ['archive', '存档'],
 ];
 const EDIT_TAB = {
   health: 'overview', synopsis: 'outline', bible: 'bible', plot: 'bible',
-  outline: 'outline', card: 'card', archive: 'archive',
+  timeline: 'bible', outline: 'outline', card: 'card', archive: 'archive',
 };
 const FB_STAGE = {
   candidate: { text: '候选', color: 'purple' },
@@ -30,7 +31,15 @@ export default function NovelBookPanel({
   const worlds = bible.filter((c) => c.category === 'world');
   const plots = bible.filter((c) => c.category === 'plotline');
   const fos = bible.filter((c) => c.category === 'foreshadow');
+  const tls = bible.filter((c) => c.category === 'timeline');
   const card = chapter?.card || {};
+  /* 时间死线是扁平表（timeline 卡 extras.anchors），按卡归拢好渲染 */
+  const tlCards = tls.map((c) => ({
+    card: c,
+    anchors: ((c.extras || {}).anchors || []).filter((a) => a && a.name),
+  }));
+  const tlCount = tlCards.reduce((n, t) => n + t.anchors.length, 0);
+  const tlChapters = chapters.filter((c) => c.timeline);
 
   return (
     <Modal open={open} width={760} footer={null} onCancel={onClose}
@@ -143,6 +152,42 @@ export default function NovelBookPanel({
                   </div>
                 );
               }) : <p className="nbp-empty">伏笔账本为空</p>}
+            </div>
+          )}
+
+          {view === 'timeline' && (
+            <div className="nbp-sec">
+              <h4>时间基准与死线（{tlCount} 条死线）</h4>
+              {tlCards.length ? tlCards.map(({ card: c, anchors }) => (
+                <div className="nbp-row" key={c.id}>
+                  <b>{c.name}
+                    {anchors.length > 0 && <em>{anchors.length} 条死线</em>}
+                  </b>
+                  <span>{c.content || '（无描述）'}</span>
+                  {anchors.map((a, i) => (
+                    <i key={i} className={`nbp-anchor${a.done ? ' done' : ''}`}>
+                      {a.done ? '已兑现' : '未兑现'} · {a.name}
+                      {a.deadline ? `｜期限：${a.deadline}` : ''}
+                      {a.by_chapter ? `｜第 ${a.by_chapter} 章前必须兑现` : ''}
+                    </i>
+                  ))}
+                </div>
+              )) : (
+                <p className="nbp-empty">
+                  还没有时间线——在对话里说「补全设定集」，人物/世界观/剧情线/时间基准一次生成
+                </p>
+              )}
+              <h4>章节时间推进（{tlChapters.length} 章有记录）</h4>
+              {tlChapters.length ? chapters.map((c, i) => (c.timeline ? (
+                <button key={c.id} type="button"
+                        className={`nbp-chrow${c.id === chapter?.id ? ' on' : ''}`}
+                        onClick={() => onSwitchChapter?.(c.id)}>
+                  <b>第{i + 1}章 {c.title || '未命名'}</b>
+                  <span>{c.timeline}</span>
+                </button>
+              ) : null)) : (
+                <p className="nbp-empty">还没有章节时间记录——存档时会写回本章时间推进</p>
+              )}
             </div>
           )}
 

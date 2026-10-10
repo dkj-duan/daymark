@@ -1621,7 +1621,7 @@
 .nwg-tool-meta { flex: none; color: #4ade80; }
 .nwg-tool.err .nwg-tool-meta { color: #f87171; }
 
-/* ---------- ��� Hero������ҳ�ع��� ---------- */
+/* ---------- 书架 Hero（标题区与操作区重排） ---------- */
 .ns-hero {
   display: flex; align-items: flex-end; justify-content: space-between;
   gap: 16px; flex-wrap: wrap;
@@ -1640,7 +1640,7 @@
 .ns-hero-sub { font-size: 13px; color: var(--text2); margin-top: 4px; }
 .ns-hero-r { display: flex; align-items: center; gap: 10px; }
 
-/* ��ܿ�Ƭ���� */
+/* 书架卡片（悬浮抬升） */
 .ns-cards { gap: 18px; }
 .ns-card {
   border-radius: 16px; overflow: hidden;
@@ -1679,10 +1679,9 @@
   padding: 8px 14px 12px; font-size: 11.5px; color: var(--text3);
 }
 
-/* ---------- ����̨�������� ---------- */
 
 
-/* ������ǳɫ���⣨�����������ɫ���裩 */
+/* 工具卡浅色底（避免与卡片同色叠在一起） */
 .nwg-tool {
   background: var(--surface-2, #f7f8fa);
   border: 1px solid var(--soft-border, #eef0f4);
@@ -1695,11 +1694,11 @@
 .nwg-tool-meta { color: var(--green, #16a34a); }
 .nwg-tool.err .nwg-tool-meta { color: var(--red, #e5484d); }
 
-/* ===== ���칤�߻���ۣ����ո��ǣ�NovelChatGenesis�� ===== */
+/* ===== 生成工具会话外框（NovelChatGenesis） ===== */
 .nwc-stream { gap: 10px; padding: 20px 16px 24px; }
 .nwc-stream > * { max-width: 760px; }
 
-/* AI ��Ϣ��ȥ�߿�Ƭ��������ֱ������ҳ���ϣ�ChatGPT ʽ�� */
+/* AI 消息去掉卡片壳，直接铺在页面上（ChatGPT 式） */
 .nwc-turn {
   background: transparent; border: none; box-shadow: none;
   border-radius: 14px; padding: 4px 8px; gap: 6px;
@@ -1715,7 +1714,7 @@
 .nwc-ava { width: 26px; height: 26px; border-radius: 50%; font-size: 13px; }
 .nwc-turn-text { font-size: 14.5px; line-height: 1.8; }
 
-/* ˼�����̣��޿�ϸ�ߣ����칤�ߵġ������˼������ʽ�� */
+/* 思考过程：无框细线，跟生成工具的「正在思考」同形 */
 .nwc-think {
   border: none; background: none; border-radius: 0;
   border-left: 2px solid var(--soft-border, #e5e7eb);
@@ -1731,7 +1730,7 @@
 .nwc-think.open .nwc-think-dot { background: var(--primary); }
 .nwc-think-body { padding: 2px 12px 10px; font-size: 12px; color: var(--text3); max-height: 220px; }
 
-/* ���ߵ��ã����ս��ң���ͣ�������� */
+/* 工具调用条（可展开，点开看参数与耗时） */
 .nwc-tchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0; }
 .nwc-tchip {
   display: inline-flex; align-items: center; gap: 5px;
@@ -1747,10 +1746,10 @@
 .nwc-tchip.err { border-color: color-mix(in srgb, var(--red, #e5484d) 45%, transparent); }
 .nwc-tchip.err em { color: var(--red, #e5484d); }
 
-/* �ɹ���������Ӱ */
+/* 成功结果不加深色投影 */
 .nwc-card { box-shadow: none; padding: 14px 16px; border-radius: 14px; }
 
-/* �ײ������н������� + Բ�η���ť */
+/* 底部输入行：输入框 + 圆形发送钮 */
 .nwc-inputbar {
   flex-direction: column; align-items: center; gap: 4px;
   border-top: none; padding: 10px 16px 12px;
@@ -1785,7 +1784,7 @@
 }
 .nwc-skip:hover { color: var(--primary); }
 
-/* ���������������м�� */
+/* 进度轨：步骤横向排列 */
 .nwc-rail { padding: 8px 16px 6px; }
 .nwc-step { padding: 2px 8px; }
 .nwc-step-no { width: 22px; height: 22px; font-size: 11px; }
@@ -1794,10 +1793,10 @@
 .nwc-step.now .nwc-step-txt i { display: inline; }
 .nwc-line { width: 26px; }
 
-/* �û����� */
+/* 用户气泡 */
 .nwc-me { max-width: 72%; font-size: 14px; }
 
-/* ===== �Ự�����壨NovelSessionChat�� ===== */
+/* ===== 会话本体（NovelSessionChat） ===== */
 .nws { flex: 1; min-height: 0; display: flex; position: relative; z-index: 1; }
 .nws-side {
   flex: none; width: 216px; display: flex; flex-direction: column; gap: 8px;
@@ -1830,9 +1829,8 @@
   display: flex; flex-direction: column; gap: 10px;
   padding: 8px 4px 16px;
 }
-.nws-quick { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 
-/* �/�Ự �����л�ҳǩ */
+/* 生成 / 会话 双视图切换页签 */
 .nwg-tabs {
   flex: none; display: flex; gap: 6px; padding: 8px 16px 0;
   border-bottom: 1px solid var(--soft-border, #eef0f4);
@@ -1846,7 +1844,7 @@
 .nwg-tab:hover { color: var(--text); }
 .nwg-tab.on { color: var(--primary); font-weight: 600; border-bottom-color: var(--primary); }
 
-/* ===== �˫������=ִ�н��ȣ��ɸģ� ��=AI �Ự ===== */
+/* ===== 生成双栏：左=执行进度（可改） 右=AI 会话 ===== */
 .nwg-two { flex: 1; min-height: 0; display: flex; position: relative; z-index: 1; }
 .gp {
   flex: none; width: 340px; min-height: 0; display: flex; flex-direction: column;
@@ -1893,19 +1891,7 @@
 }
 .gp-vol, .gp-chrow { display: flex; flex-direction: column; gap: 4px; }
 .gp-chrow { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; }
-
-/* ����̨�Ҳ� AI �Ự��壨���㣩 */
-.nw-ai-panel {
-  position: absolute; top: 8px; right: 8px; bottom: 8px;
-  width: 420px; z-index: 22;
-  border: 1px solid var(--soft-border, #eef0f4); border-radius: 16px;
-  background: var(--bg, #fff);
-  box-shadow: 0 12px 48px rgba(16, 24, 40, .18);
-  overflow: hidden;
-  display: flex; flex-direction: column;
-}
-
-/* panel ģʽ��һ�� */
+/* panel 模式：占满一格 */
 .nws-panel { height: 100%; }
 .nws-panel .nws-stream { padding: 14px 12px 18px; }
 .nws-panel .nws-hero { padding: 18px 16px; }
@@ -2077,19 +2063,9 @@
 .nws-jump:hover { color: var(--primary); border-color: var(--primary); }
 .nws-hero-title { font-size: 20px; font-weight: 700; color: var(--text); }
 .nws-hero-sub { font-size: 13px; color: var(--text2); line-height: 1.75; }
-.nws-chip {
-  border: 1px solid var(--border); background: var(--card);
-  color: var(--text2); font-size: 12.5px; border-radius: 999px;
-  padding: 6px 12px; cursor: pointer; font-family: inherit;
-}
-.nws-chip:hover { border-color: var(--primary); color: var(--primary); }
-.nws-chip.primary { border-color: var(--primary); color: var(--primary); }
-.nws-chip:disabled { opacity: .5; cursor: default; }
-.nws-chip:disabled:hover { border-color: var(--border); color: var(--text2); }
-/* 快捷指令栏：顶栏按钮的全部功能收进对话框（唯一 AI 入口） */
-.nws-quickbar {
-  display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
-  width: min(760px, 100%);
+.nws-hero-sub b {
+  font-weight: 700; color: var(--primary);
+  border: 1px solid var(--border); border-radius: 5px; padding: 0 5px;
 }
 .nws-inputbar {
   flex: none; display: flex; flex-direction: column; align-items: center;
@@ -2097,6 +2073,65 @@
   border-top: 1px solid var(--soft-border);
   background: var(--bg);
 }
+/* 命令条的液体填充就是 --card，而这块面板也是 --card——同色会看不见。
+   照 SSH 助手同一招：给一块略深的凹槽当「地面」，液体 bar 才读得出来。 */
+.nws-cmdslot {
+  position: relative; width: min(760px, 100%);
+}
+.nws-inputbar .cmd-root {
+  background: var(--surface-3);
+  border-radius: 999px;
+  padding: 7px 8px;
+}
+.nws-cmdhint {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 10.5px; color: var(--text3);
+}
+.nws-cmdhint b {
+  color: var(--text); font-weight: 700;
+  border: 1px solid var(--border); border-radius: 4px; padding: 0 4px;
+}
+.nws-cmdhint button {
+  border: none; background: none; padding: 0; cursor: pointer;
+  color: var(--primary); font-size: 10.5px; font-family: inherit;
+}
+.nws-cmdhint button:hover { text-decoration: underline; }
+
+/* 「/」召唤的指令表：浮在输入框上方，不占消息区高度 */
+.nws-slash {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px);
+  max-height: 264px; overflow: auto; z-index: 6;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: var(--shadow-1);
+}
+.nws-slash-head {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 8px 12px 6px; position: sticky; top: 0;
+  background: var(--card); border-bottom: 1px solid var(--soft-border);
+}
+.nws-slash-head b { font-size: 11.5px; color: var(--text); }
+.nws-slash-head span { font-size: 10.5px; color: var(--text3); }
+.nws-slash-list { padding: 5px; display: flex; flex-direction: column; gap: 2px; }
+.nws-slash-item {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 2px 8px;
+  align-items: baseline; text-align: left; width: 100%;
+  border: none; background: none; border-radius: 8px;
+  padding: 6px 8px; cursor: pointer; font-family: inherit;
+}
+.nws-slash-item:hover, .nws-slash-item.on { background: var(--primary-weak); }
+.nws-slash-item b { font-size: 12.5px; color: var(--text); font-weight: 600; }
+.nws-slash-item:hover b, .nws-slash-item.on b { color: var(--primary); }
+.nws-slash-item i {
+  font-style: normal; font-size: 10.5px; color: var(--text3);
+  grid-column: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.nws-slash-item em {
+  font-style: normal; font-size: 10px; color: var(--text3);
+  border: 1px solid var(--border); border-radius: 999px; padding: 0 6px;
+}
+.nws-slash-item:disabled { opacity: .5; cursor: default; }
+.nws-slash-item:disabled:hover { background: none; }
+.nws-slash-item:disabled:hover b { color: var(--text); }
 .nws-pill {
   display: flex; align-items: center; gap: 8px;
   width: min(760px, 100%);
@@ -2238,211 +2273,6 @@ button.gp-step.done { border-color: color-mix(in srgb, var(--green) 30%, transpa
 .nws-row.them.err .nws-ava {
   background: var(--red-bg); color: var(--red);
 }
-
-
-/* ===== 工作台 AI 悬浮球 + 浮层（对齐 SSH） ===== */
-/* —— 状态气泡入口：想象气泡（泡在上、尾迹向下），内容随任务进度变化 —— */
-.nw-ai-fab {
-  position: absolute;
-  right: 18px; bottom: 18px;
-  display: flex; flex-direction: column; align-items: flex-end;
-  padding: 0; border: none; background: none; cursor: grab;
-  transition: transform 0.18s ease, opacity 0.16s ease;
-  z-index: 26; touch-action: none; min-width: 56px;
-}
-.nw-fab-bubble {
-  position: relative; z-index: 2;
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  min-width: 56px; min-height: 52px; padding: 8px 14px; border-radius: 18px;
-  background: linear-gradient(var(--card, #fff), var(--card, #fff)) padding-box,
-              var(--ai-grad, linear-gradient(135deg, #6d5cff, #2e8bff)) border-box;
-  border: 2px solid transparent;
-  box-shadow: 0 6px 16px rgba(109, 92, 255, .22);
-  transition: transform .18s ease, box-shadow .18s ease;
-}
-.nw-ai-fab .eyt { width: 30px; height: 30px; flex: none; }
-.nw-ai-fab.busy .eyt { width: 22px; height: 22px; }
-.nw-ai-fab .eyt-body { fill: #ffffff; }
-.nw-ai-fab .eyt-eye { fill: #1d2129; }
-.nw-fab-text {
-  display: inline-flex; align-items: baseline; gap: 6px;
-  font-size: 12px; color: var(--text); white-space: nowrap;
-}
-.nw-fab-text b { font-weight: 600; }
-.nw-fab-text em {
-  font-style: normal; font-size: 11px; color: var(--text2);
-  max-width: 150px; overflow: hidden; text-overflow: ellipsis;
-}
-.nw-ai-fab.busy .nw-fab-bubble { animation: fab-busy 2.2s ease-in-out infinite; }
-@keyframes fab-busy {
-  0%, 100% { box-shadow: 0 6px 16px rgba(109, 92, 255, .22); }
-  50% { box-shadow: 0 6px 22px rgba(109, 92, 255, .42); }
-}
-/* 尾迹：向下递减的想象气泡小圆点，轻微呼吸 */
-.nw-fab-think {
-  flex: none; border-radius: 50%; margin-top: 4px;
-  background: linear-gradient(var(--card, #fff), var(--card, #fff)) padding-box,
-              var(--ai-grad, linear-gradient(135deg, #6d5cff, #2e8bff)) border-box;
-  border: 2px solid transparent;
-  box-shadow: 0 2px 6px rgba(109, 92, 255, .18);
-  animation: fab-think 2.6s ease-in-out infinite;
-}
-.nw-fab-think.t1 { width: 12px; height: 12px; margin-right: 26px; }
-.nw-fab-think.t2 { width: 8px; height: 8px; margin-right: 13px;
-                   animation-delay: .35s; }
-.nw-fab-think.t3 { width: 5px; height: 5px; margin-right: 3px; margin-top: 2px;
-                   animation-delay: .7s; }
-@keyframes fab-think {
-  0%, 100% { transform: translateY(0); opacity: .85; }
-  50% { transform: translateY(-3px); opacity: 1; }
-}
-.nw-ai-fab:hover .nw-fab-bubble {
-  transform: translateY(-2px);
-  box-shadow: 0 10px 22px rgba(109, 92, 255, .30);
-}
-.nw-ai-fab.dragging { cursor: grabbing; transform: none !important; }
-.nw-ai-fab.dragging:hover .nw-fab-bubble { transform: none; }
-.nw-ai-fab:active .nw-fab-bubble { transform: scale(0.96); }
-.nw-ai-fab.hide {
-  opacity: 0; transform: scale(0.8); pointer-events: none;
-}
-
-.nw-ai-panel {
-  position: absolute;
-  right: 16px; bottom: 16px;
-  width: min(440px, calc(100% - 32px));
-  height: min(720px, calc(100% - 40px));
-  z-index: 30;
-  display: flex; flex-direction: column;
-  background: var(--card, #fff);
-  border: 1px solid var(--soft-border);
-  border-radius: 16px;
-  box-shadow: 0 16px 40px rgba(16, 24, 40, 0.18);
-  overflow: hidden;
-  opacity: 0; visibility: hidden;
-  transform: translateY(18px) scale(0.96);
-  transform-origin: bottom right;
-  pointer-events: none;
-  transition: opacity 0.2s ease,
-              transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
-              visibility 0.2s;
-}
-.nw-ai-panel.open {
-  opacity: 1; visibility: visible;
-  transform: none; pointer-events: auto;
-}
-.nw-ai-panel.dragging { transition: none; }
-.nw-ai-head {
-  flex: none; display: flex; align-items: center; gap: 10px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--soft-border);
-  cursor: grab; user-select: none;
-}
-.nw-ai-panel.dragging .nw-ai-head { cursor: grabbing; }
-.nw-ai-avatar {
-  flex: none; width: 34px; height: 34px; border-radius: 10px;
-  display: grid; place-items: center;
-}
-.nw-ai-avatar .eyt { width: 30px; height: 30px; }
-.nw-ai-title { flex: 1; min-width: 0; line-height: 1.25; }
-.nw-ai-title b { display: block; font-size: 13.5px; color: var(--text); }
-.nw-ai-title span {
-  display: block; font-size: 11.5px; color: var(--text3);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.nw-ai-x {
-  flex: none; width: 30px; height: 30px; border: none; border-radius: 8px;
-  background: none; color: var(--text3); cursor: pointer;
-}
-.nw-ai-x:hover { color: var(--red); background: var(--red-bg); }
-.nw-ai-panel .nws { min-height: 0; height: 100%; }
-.nw-ai-panel .nws-stream { padding: 12px 10px 8px; }
-/* dock：纵向排列（会话条 → 消息流 → 输入），高度吃满浮层 */
-.nws-dock {
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-.nws-dock-bar {
-  flex: none; display: flex; align-items: center; gap: 8px;
-  padding: 6px 10px; border-bottom: 1px solid var(--soft-border);
-}
-.nws-dock-bar .nws-sel {
-  flex: 1; min-width: 0; max-width: 100%;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.nws-dock .nws-main {
-  flex: 1; min-height: 0; min-width: 0;
-  display: flex; flex-direction: column;
-}
-.nws-dock .nws-stream {
-  flex: 1; min-height: 0; overflow-y: auto;
-}
-.nws-dock .nws-inputbar {
-  flex: none; padding: 8px 10px 10px;
-}
-.nws-dock .nws-row { max-width: 100%; }
-.nws-dock .nws-col { max-width: min(85%, 420px); }
-
-
-/* ===== 生成结果常驻卡 ===== */
-.nw-genres {
-  position: absolute;
-  left: 50%; bottom: 22px;
-  transform: translateX(-50%);
-  width: min(520px, calc(100% - 32px));
-  z-index: 28;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: 0 12px 36px rgba(16, 24, 40, 0.14);
-  padding: 12px 14px;
-  display: flex; flex-direction: column; gap: 8px;
-}
-.nw-genres.warn { border-color: color-mix(in srgb, var(--orange) 45%, var(--border)); }
-.nw-genres-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-}
-.nw-genres-tag {
-  font-size: 13px; font-weight: 700; color: var(--text);
-}
-.nw-genres.warn .nw-genres-tag { color: var(--orange); }
-.nw-genres-x {
-  border: none; background: none; color: var(--text3); cursor: pointer;
-  width: 26px; height: 26px; border-radius: 6px;
-}
-.nw-genres-x:hover { color: var(--text); background: var(--surface-2); }
-.nw-genres-sum { font-size: 12.5px; color: var(--text2); line-height: 1.6; }
-.nw-genres-preview {
-  margin: 0; max-height: 88px; overflow: hidden;
-  font-size: 12px; line-height: 1.65; color: var(--text3);
-  background: var(--surface-2); border-radius: 8px; padding: 8px 10px;
-  white-space: pre-wrap; word-break: break-word;
-  font-family: inherit;
-}
-.nw-genres-ops { display: flex; flex-wrap: wrap; gap: 8px; }
-.nw-genres-btn {
-  border: 1px solid var(--border); background: var(--card);
-  color: var(--text2); font-size: 12px; border-radius: 8px;
-  padding: 5px 12px; cursor: pointer; font-family: inherit;
-}
-.nw-genres-btn:hover { border-color: var(--primary); color: var(--primary); }
-.nw-genres-btn.on {
-  background: var(--primary); border-color: var(--primary); color: #fff;
-}
-.nw-genres-btn.next {
-  border-style: dashed; color: var(--primary);
-}
-.nw-genres-btn.danger { color: var(--red); border-color: var(--red); }
-
-
-/* CommandBar 塞进浮层时占满宽度 */
-.nws-dock .nws-inputbar .cmd-root { width: 100%; }
-.nws-dock .nws-inputbar .cmd-slot-bar { min-width: 0; }
-.nws-dock .nws-hero { padding: 12px 8px; }
-.nws-dock .nws-hero-title { font-size: 17px; }
-
-
 /* ============================================================
    工作台 · AI 变更感知与视觉刷新（2.0）
    原则：变化发生在哪里，提示就出现在哪里——原位闪烁 + 顶部变更条 + 通知
@@ -2615,20 +2445,6 @@ li.on > .nwc-row {
 .nwx-book-meta span { font-size: 11px; color: var(--text3); }
 /* 章节列表排在左栏书卡下，占剩余高度 */
 .nwx-left .nw-chapters { flex: 1; min-height: 0; }
-.nwx-partner {
-  display: flex; gap: 8px; align-items: center; margin: 8px; padding: 10px;
-  border: 1px solid var(--border); border-radius: 12px;
-  background: var(--surface-3); cursor: pointer; text-align: left; flex: none;
-}
-.nwx-partner:hover { border-color: var(--primary); }
-.nwx-partner-ico {
-  width: 28px; height: 28px; border-radius: 50%; background: var(--primary);
-  color: #fff; display: inline-flex; align-items: center; justify-content: center;
-  flex: none;
-}
-.nwx-partner-txt { display: flex; flex-direction: column; min-width: 0; }
-.nwx-partner-txt b { font-size: 12px; color: var(--text); }
-.nwx-partner-txt i { font-style: normal; font-size: 10.5px; color: var(--text3); }
 
 /* ---------- 中栏：写作区 ---------- */
 .nwx-main {
@@ -2736,20 +2552,6 @@ li.on > .nwc-row {
 
 /* ===== 右栏第二版：AI 助手全高 ===== */
 .nwx-right .nwx-assist { flex: 1; }
-/* 输入框上方的快捷指令（两列卡式，带副标题） */
-.nws-quickbar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.nws-chip.card {
-  display: flex; flex-direction: column; gap: 2px; text-align: left;
-  padding: 8px 10px; border-radius: 10px;
-}
-.nws-chip.card b { font-size: 12px; font-weight: 600; color: var(--text); }
-.nws-chip.card i { font-style: normal; font-size: 10.5px; color: var(--text3); }
-.nws-chip.card:hover b { color: var(--primary); }
-.nws-more-toggle {
-  border: none; background: none; color: var(--text3); font-size: 11px;
-  cursor: pointer; padding: 2px 4px 6px; align-self: flex-start;
-}
-.nws-more-toggle:hover { color: var(--primary); }
 
 /* ===== 新版作品总览面板（NovelBookPanel：阅读优先，深改进旧抽屉） ===== */
 .nbp-tabs {
@@ -2790,6 +2592,12 @@ li.on > .nwc-row {
 .nbp-row b em { font-style: normal; font-size: 11px; color: var(--text3); font-weight: 400; }
 .nbp-row span { font-size: 12px; color: var(--text2); line-height: 1.7; white-space: pre-wrap; }
 .nbp-row i { font-style: normal; font-size: 11px; color: var(--text3); }
+/* 时间死线：未兑现带警示色，已兑现退成灰 */
+.nbp-row i.nbp-anchor {
+  font-style: normal; font-size: 11.5px; color: var(--text2);
+  border-left: 2px solid var(--primary); padding: 2px 0 2px 8px; margin-top: 3px;
+}
+.nbp-row i.nbp-anchor.done { color: var(--text3); border-left-color: var(--border); }
 .nbp-stats {
   display: flex; gap: 16px; font-size: 11px; color: var(--text3);
   padding: 10px 12px; background: var(--surface-3); border-radius: 10px;

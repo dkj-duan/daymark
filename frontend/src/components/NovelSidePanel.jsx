@@ -809,7 +809,7 @@ function CardForm({ chapter, characters = [], openForeshadows = [],
 }
 
 const NovelSidePanel = forwardRef(function NovelSidePanel({
-  novel, chapters, bible, chapter, currentNo,
+  novel = {}, chapters = [], bible = [], chapter = null, currentNo = 0,
   archiveData, issues, aiDraft, aiRunning,
   onApplyArchive, onRunAi, onBibleReload, onNovelReload, onClearDraft, onDraftText,
   onSwitchChapter, planJob, onPlanVolume, onFixIssue, onDismissIssue,

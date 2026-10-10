@@ -1,6 +1,8 @@
 /* 小说会话：可持续对话的写作搭档（流式打字机，对齐 SSH AI 助手）。
-   用户右 / 搭档左；回复边生成边刷；命令条输入（与 SSH 同套）。 */
-import React, { useEffect, useRef, useState } from 'react';
+   用户右 / 搭档左；回复边生成边刷；命令条输入（与 SSH 同套）。
+   指令不再铺成一片按钮：在输入框里打「/」召唤指令表，↑↓ 选、Enter 执行。
+   表里的每一条都对应后端真实存在的工具（novels_agent），不做假入口。 */
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp } from 'antd';
 import {
   LoadingOutlined, MessageOutlined, PlusOutlined, RightOutlined,
@@ -9,11 +11,6 @@ import { api } from '../api.js';
 import CommandBar from './CommandBar.jsx';
 import AiTurns, { toolLabel } from './AiTimeline.jsx';
 
-const QUICK = [
-  '帮我搭整书框架：分阶段来，每步给我过目（先出总纲）',
-  '写第一章，强钩子开场',
-  '评审最新一章，列出问题',
-];
 const POLL_MS = 250;
 
 /** 超长正文才折叠；对话回复默认全文（流式时始终展开）。 */
@@ -84,8 +81,8 @@ function Bubble({ m }) {
 
 export default function NovelSessionChat({
   uid, onGoWorkspace, onChanged, mode = 'full', onClose,
-  quickActions = [], command = null, onCommandUsed, onStatus,
-  focusSignal = 0, placeholder = '', moreActions = [],
+  commands = [], command = null, onCommandUsed, onStatus,
+  focusSignal = 0, placeholder = '',
 }) {
   const { message } = AntApp.useApp();
   const [sessions, setSessions] = useState([]);
@@ -93,7 +90,7 @@ export default function NovelSessionChat({
   const [msgs, setMsgs] = useState([]);
   const [input, setInput] = useState('');
   const [job, setJob] = useState(null);
-  const [showMore, setShowMore] = useState(false);   // 「更多指令」折叠组
+  const [slashIdx, setSlashIdx] = useState(0);   // 斜杠指令表当前高亮项
   const [live, setLive] = useState({ think: '', tools: [], text: '' });
   const streamRef = useRef(null);
   const pollRef = useRef(null);
@@ -284,6 +281,52 @@ export default function NovelSessionChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid, job]);
 
+  /* ── 斜杠指令 ──────────────────────────────────────────
+     输入框里打「/」就把真实指令列成表：/后面跟字就过滤（标签/副标题/
+     分组都能匹配）。↑↓ 选、Enter 执行、Esc 取消；执行即发进对话。 */
+  const slashQuery = input.startsWith('/') ? input.slice(1).trim().toLowerCase() : null;
+  const shown = useMemo(() => {
+    if (slashQuery === null) return [];
+    if (!slashQuery) return commands;
+    return commands.filter((c) => (
+      `${c.label}${c.hint || ''}${c.group || ''}${c.key}`
+        .toLowerCase().includes(slashQuery)
+    ));
+  }, [commands, slashQuery]);
+  const paletteOpen = slashQuery !== null && shown.length > 0;
+  useEffect(() => { setSlashIdx(0); }, [slashQuery]);
+
+  const pickCommand = (c) => {
+    if (!c) return;
+    setInput('');
+    setSlashIdx(0);
+    say(c.command);
+  };
+  const openPalette = () => {
+    setInput('/');
+    setSlashIdx(0);
+    inputRef.current?.focus();
+  };
+  /* 返回 true 表示按键已被指令表吃掉，命令条不再当发送处理 */
+  const onInputKeyDown = (e) => {
+    if (!paletteOpen) return false;
+    const used = () => { e.preventDefault(); return true; };
+    if (e.key === 'ArrowDown') {
+      setSlashIdx((i) => (i + 1) % shown.length);
+      return used();
+    }
+    if (e.key === 'ArrowUp') {
+      setSlashIdx((i) => (i - 1 + shown.length) % shown.length);
+      return used();
+    }
+    if (e.key === 'Escape') { setInput(''); return used(); }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      pickCommand(shown[Math.min(slashIdx, shown.length - 1)]);
+      return used();
+    }
+    return false;
+  };
+
   return (
     <div className={`nws nws-${mode}`}>
       {mode === 'full' && (
@@ -322,36 +365,21 @@ export default function NovelSessionChat({
           )}
         </div>
       )}
-      {mode === 'dock' && (
-        <div className="nws-dock-bar">
-          <select className="nws-sel" value={sid || ''}
-                  disabled={!!job}
-                  onChange={(e) => setSid(Number(e.target.value))}>
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>{s.title || '会话'}</option>
-            ))}
-          </select>
-          <button type="button" className="nws-new mini" title="新会话"
-                  disabled={!!job} onClick={newSession}>
-            <PlusOutlined />
-          </button>
-        </div>
-      )}
 
       <div className="nws-main">
         <div className="nws-stream" ref={streamRef} onScroll={onScroll}>
           {msgs.length === 0 && !job && (
             <div className="nws-hero">
-              <div className="nws-hero-title">你好，我是你的 AI 写作搭档</div>
+              <div className="nws-hero-title">你好，我是你的 AI 写作助手</div>
               <div className="nws-hero-sub">
-                你可以告诉我你想要的修改方向，或者直接选择下面的功能。
-                我自己找章节、自己动手；改一句不用整章重写。
-              </div>
-              <div className="nws-quick">
-                {QUICK.map((q) => (
-                  <button key={q} type="button" className="nws-chip"
-                          onClick={() => say(q)}>{q}</button>
-                ))}
+                你可以直接说想写什么、改哪里。
+                {commands.length > 0 && (
+                  <>
+                    想用现成能力就在下面输入框里打一个 <b>/</b>，
+                    按 ↑↓ 挑、回车执行；
+                  </>
+                )}
+                我自己找章节、自己动手，改一句不用整章重写。
               </div>
             </div>
           )}
@@ -382,49 +410,48 @@ export default function NovelSessionChat({
         </div>
 
         <div className="nws-inputbar">
-          {/* 快捷指令：顶栏按钮的全部功能都在这个对话框里 */}
-          {quickActions.length > 0 && (
-            <div className="nws-quickbar">
-              {quickActions.map((a) => (
-                <button key={a.key} type="button"
-                        className={`nws-chip${a.primary ? ' primary' : ''}${a.desc ? ' card' : ''}`}
-                        disabled={!!job || !sid}
-                        onClick={() => say(a.command)}>
-                  <b>{a.label}</b>
-                  {a.desc ? <i>{a.desc}</i> : null}
-                </button>
-              ))}
-            </div>
-          )}
-          {moreActions.length > 0 && (
-            <>
-              <button type="button" className="nws-more-toggle"
-                      onClick={() => setShowMore((v) => !v)}>
-                {showMore ? '收起更多指令 ⌃' : '更多指令 ⌄'}
-              </button>
-              {showMore && (
-                <div className="nws-quickbar">
-                  {moreActions.map((a) => (
-                    <button key={a.key} type="button"
-                            className={`nws-chip${a.desc ? ' card' : ''}`}
+          <div className="nws-cmdslot">
+            {paletteOpen && (
+              <div className="nws-slash">
+                <div className="nws-slash-head">
+                  <b>指令</b>
+                  <span>↑↓ 选择 · Enter 执行 · Esc 取消</span>
+                </div>
+                <div className="nws-slash-list">
+                  {/* 按下就执行：等 click 会先被输入框 blur 打断 */}
+                  {shown.map((c, i) => (
+                    <button key={c.key} type="button"
+                            className={`nws-slash-item${i === slashIdx ? ' on' : ''}`}
                             disabled={!!job || !sid}
-                            onClick={() => say(a.command)}>
-                      <b>{a.label}</b>
-                      {a.desc ? <i>{a.desc}</i> : null}
+                            onMouseEnter={() => setSlashIdx(i)}
+                            onMouseDown={(e) => { e.preventDefault(); pickCommand(c); }}>
+                      <b>{c.label}</b>
+                      {c.hint ? <i>{c.hint}</i> : null}
+                      {c.group ? <em>{c.group}</em> : null}
                     </button>
                   ))}
                 </div>
-              )}
-            </>
-          )}
-          <CommandBar
-            value={input}
-            onChange={setInput}
-            onSend={() => say(input)}
-            busy={!!job}
-            inputRef={inputRef}
-            placeholder={placeholder || '说你想写什么、改哪里，或随便聊聊……'}
-          />
+              </div>
+            )}
+            <CommandBar
+              value={input}
+              onChange={setInput}
+              onSend={() => say(input)}
+              onKeyDown={onInputKeyDown}
+              busy={!!job}
+              inputRef={inputRef}
+              placeholder={placeholder || '说你想写什么、改哪里，或输入 / 召唤指令'}
+            />
+          </div>
+          <div className="nws-cmdhint">
+            {commands.length > 0 ? (
+              <>
+                输入 <b>/</b> 召唤指令
+                <button type="button" onClick={openPalette}>看全部</button>
+                <span>· Enter 发送</span>
+              </>
+            ) : <span>Enter 发送</span>}
+          </div>
           {onGoWorkspace && (
             <button type="button" className="nws-skip" onClick={onGoWorkspace}>
               <RightOutlined /> 返回工作台
