@@ -2030,5 +2030,28 @@ class NovelApiTest(unittest.TestCase):
         self.assertIn("说道", prefs[-1]["note"])
 
 
+    def test_book_plan_sees_plotline_and_deadlines(self):
+        """卷纲生成不只盯伏笔：剧情线仪表盘/时间死线/时间线近况都要进上下文。"""
+        from vigil import novels as nm
+        self.call("POST", f"/api/novels/{self.uid}/bible", {
+            "category": "plotline", "name": "主线·复仇",
+            "content": "查母亲死因", "extras": {"progress": "第二阶段"}})
+        self.call("POST", f"/api/novels/{self.uid}/bible", {
+            "category": "timeline", "name": "故事时间",
+            "content": "从第1天起",
+            "extras": {"anchors": [{"name": "三年之约", "deadline": "第30天前",
+                                    "by_chapter": 5}]}})
+        self.storage.update_chapter(self.cid, body="正文", timeline="第1天")
+        _, user, _ = nm.build_messages(self.storage, self.uid, None, "book_plan")
+        self.assertIn("剧情线仪表盘", user, "卷纲必须看得到剧情线进度")
+        self.assertIn("主线·复仇", user)
+        self.assertIn("时间死线", user, "卷纲必须看得到死线（要排进兑现章节）")
+        self.assertIn("三年之约", user)
+        self.assertIn("时间线近况", user)
+        ins = nm._ACTIONS["book_plan"]["instruction"]
+        self.assertIn("剧情线仪表盘", ins)
+        self.assertIn("时间死线", ins)
+
+
 if __name__ == "__main__":
     unittest.main()

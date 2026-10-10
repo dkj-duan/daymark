@@ -321,6 +321,28 @@ _HANDLE_CURSORS = ["top_left_corner", "top_side", "top_right_corner", "right_sid
 
 _SNIP_LABELS = {act: label for label, act in _SNIP_TOOLS + _SNIP_ACTIONS}
 
+# ---------- 识别结果窗：日迹设计令牌（对齐 frontend/src/styles/base.css） ----------
+# 面板悬浮在压暗截图上，取 [data-theme="dark"] 令牌；改色两处一起改
+# （契约测试锁定，见 tests/test_ocr_tools.py::OcrPanelDesignTokenTest）。
+_PN_CARD = "#171a21"           # --card
+_PN_BORDER = "#2a2f3a"         # --border
+_PN_TEXT = "#e8eaed"           # --text
+_PN_TEXT2 = "#b0b6c1"          # --text2
+_PN_TEXT3 = "#7d8590"          # --text3
+_PN_PRIMARY = "#3b82f6"        # --primary
+_PN_PRIMARY_HOVER = "#60a5fa"  # --primary-hover
+_PN_HOVER = "#222733"          # --hover
+_PN_RADIUS = 12                # 卡片圆角（screenshot.css .card 12px）
+_PN_KEY = "#010203"            # -transparentcolor 角料透传色，别与面板配色撞车
+
+
+def _rrect(cv, x0, y0, x1, y1, r, **kw):
+    """画布圆角矩形（smooth 八点近似，与工具条背景同一手法）。"""
+    return cv.create_polygon(
+        x0 + r, y0, x1 - r, y0, x1, y0 + r, x1, y1 - r,
+        x1 - r, y1, x0 + r, y1, x0, y1 - r, x0, y0 + r,
+        smooth=True, **kw)
+
 
 def _snip_icon(cv, act, cx, cy, c):
     """在 (cx, cy) 画 18×18 线性图标（微信式），返回画布元素 id 列表。
@@ -801,7 +823,6 @@ class SnipTool:
             win = tk.Toplevel(root)
             win.overrideredirect(True)
             win.attributes("-topmost", True)
-            win.configure(bg="#1d2129")
             w, h = 480, min(440, max(200, int(vh * 0.42)))
             px = min(max(8, (s or {}).get("x", vw // 2) + (s or {}).get("w", 0) + 16),
                      vw - w - 8)
@@ -810,41 +831,92 @@ class SnipTool:
             # 多显示器虚拟原点 (vx,vy) 可能为负（副屏在主屏左/上），漏加偏移
             # 结果窗就不跟着截图走，直接被甩到另一块屏（与 prompt_text_input 同一约定）
             win.geometry(f"{w}x{h}+{px + vx}+{py + vy}")
-            win.pack_propagate(False)
 
-            head = tk.Frame(win, bg="#1d2129", height=44)
-            head.pack(fill="x", padx=2, pady=2)
+            # ---- 日迹设计语言（base.css [data-theme=dark] 令牌）----
+            # 圆角卡片 + 柔和边框；主操作「复制全部」primary 实心、轻操作
+            # 「关闭」text 幽灵按钮（AGENTS.md 按钮语义）。圆角用
+            # -transparentcolor 把圆角外的角料透出去（Win10/11 都成立），
+            # 不支持时退化为同配色的方角卡片。
+            shaped = True
+            try:
+                win.attributes("-transparentcolor", _PN_KEY)
+            except Exception:
+                shaped = False
+            win.configure(bg=_PN_KEY if shaped else _PN_CARD)
+            card = tk.Canvas(win, bg=_PN_KEY if shaped else _PN_CARD,
+                             highlightthickness=0, bd=0)
+            card.pack(fill="both", expand=True)
+            _rrect(card, 1, 1, w - 2, h - 2, _PN_RADIUS,
+                   fill=_PN_CARD, outline=_PN_BORDER, width=1)
+
+            # 子部件内缩 6px（≥ 半径的 0.29 倍）即可完全落在圆角内，不撑方角
+            pane = tk.Frame(win, bg=_PN_CARD)
+            pane.place(x=6, y=6, width=w - 12, height=h - 12)
+            pane.pack_propagate(False)
+
+            head = tk.Frame(pane, bg=_PN_CARD, height=46)
+            head.pack(fill="x")
             head.pack_propagate(False)
-            tk.Label(head, text="识别文字", bg="#1d2129", fg="#ffffff",
-                     font=(_SNIP_FONT, 11, "bold")).pack(side="left", padx=14)
-            from tkinter import scrolledtext
-            txt = scrolledtext.ScrolledText(
-                win, wrap="word", font=(_SNIP_FONT, 12), bg="#15171b",
-                fg="#e8eaed", relief="flat", insertbackground="#ffffff",
-                selectbackground=_SNIP_BORDER, selectforeground="#ffffff",
-                bd=0, highlightthickness=1, highlightbackground="#3a3f4b")
-            txt.pack(fill="both", expand=True, padx=8)
-            body = text if text else (f"[识别失败] {err}" if err else "未识别到文字")
-            txt.insert("1.0", body)
+            # 彩色圆角小图标块（全站签名元素）：品牌蓝底 + 识字取景框图标
+            icv = tk.Canvas(head, width=24, height=24, bg=_PN_CARD,
+                            highlightthickness=0, bd=0)
+            icv.pack(side="left", padx=(14, 8), pady=11)
+            _rrect(icv, 2, 2, 22, 22, 6, fill=_PN_PRIMARY, outline="")
+            _snip_icon(icv, "ocr", 12, 12, "#ffffff")
+            tk.Label(head, text="识别文字", bg=_PN_CARD, fg=_PN_TEXT,
+                     font=(_SNIP_FONT, 10, "bold")).pack(side="left")
+            tk.Frame(head, bg=_PN_CARD).pack(side="left", expand=True)
 
-            def mk(parent, label, cmd, primary=False):
-                b = tk.Button(parent, text=label, command=cmd, relief="flat",
+            def mk(label, cmd, primary=False):
+                idle = _PN_PRIMARY if primary else _PN_CARD
+                hover = _PN_PRIMARY_HOVER if primary else _PN_HOVER
+                b = tk.Button(head, text=label, command=cmd, relief="flat",
                               cursor="hand2", font=(_SNIP_FONT, 10),
-                              bg=_SNIP_BORDER if primary else "#2a2e37",
-                              fg="#ffffff", activebackground=_SNIP_BORDER,
-                              activeforeground="#ffffff", padx=14, pady=4,
-                              bd=0)
-                b.pack(side="right", padx=(0, 8), pady=7)
+                              bg=idle,
+                              fg="#ffffff" if primary else _PN_TEXT2,
+                              activebackground=hover,
+                              activeforeground="#ffffff" if primary else _PN_TEXT,
+                              bd=0, highlightthickness=0, padx=12, pady=3)
+                b.bind("<Enter>", lambda _e, b=b, c=hover: b.configure(bg=c))
+                b.bind("<Leave>", lambda _e, b=b, c=idle: b.configure(bg=c))
+                b.pack(side="right", padx=(0, 12), pady=10)
                 return b
 
             def copy_text():
                 _copy_text_clipboard(txt.get("1.0", "end").strip())
-            mk(head, "关闭", win.destroy)
-            mk(head, "复制全部", copy_text, primary=True)
-            foot = tk.Frame(win, bg="#1d2129", height=26)
-            foot.pack(fill="x", side="bottom")
-            tk.Label(foot, text="Ctrl+A 全选 · Ctrl+C 复制所选", bg="#1d2129",
-                     fg="#7d8590", font=(_SNIP_FONT, 9)).pack(side="left", padx=14)
+            mk("关闭", win.destroy)                      # 轻操作：text 幽灵按钮
+            mk("复制全部", copy_text, primary=True)      # 主操作：primary 实心
+
+            tk.Frame(pane, bg=_PN_BORDER, height=1).pack(fill="x")   # 头/身分隔线
+
+            mid = tk.Frame(pane, bg=_PN_CARD)
+            mid.pack(fill="both", expand=True)
+            txt = tk.Text(mid, wrap="word", font=(_SNIP_FONT, 10),
+                          bg=_PN_CARD, fg=_PN_TEXT, relief="flat", bd=0,
+                          highlightthickness=0, insertbackground=_PN_TEXT,
+                          selectbackground=_PN_PRIMARY,
+                          selectforeground="#ffffff",
+                          spacing1=3, spacing3=3, padx=14, pady=10)
+            sb = tk.Scrollbar(mid, command=txt.yview, relief="flat", bd=0,
+                              highlightthickness=0, width=10,
+                              bg=_PN_TEXT3, troughcolor=_PN_BORDER,
+                              activebackground=_PN_TEXT2)
+            txt.configure(yscrollcommand=sb.set)
+            txt.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y", padx=(2, 8), pady=8)
+
+            tk.Frame(pane, bg=_PN_BORDER, height=1).pack(fill="x")   # 身/脚分隔线
+            foot = tk.Frame(pane, bg=_PN_CARD, height=28)
+            foot.pack(fill="x")
+            foot.pack_propagate(False)
+            tk.Label(foot, text="Ctrl+A 全选 · Ctrl+C 复制所选", bg=_PN_CARD,
+                     fg=_PN_TEXT3, font=(_SNIP_FONT, 9)).pack(side="left", padx=14)
+
+            content = text if text else (f"[识别失败] {err}" if err else "未识别到文字")
+            txt.insert("1.0", content)
+            if not text:   # 失败/空态走次级文字色，语义同前端 placeholder
+                txt.tag_add("dim", "1.0", "end")
+                txt.tag_config("dim", foreground=_PN_TEXT3)
             txt.focus_force()
 
         def do_pin():

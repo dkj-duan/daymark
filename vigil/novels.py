@@ -1056,6 +1056,20 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
                               + (f"建议位置：{f['suggest_pos']}）" if f['suggest_pos'] else "）")
                               for f in fo)
             parts.append(("伏笔规划", lines, 1200))
+        # 剧情线与时间死线必须参与卷纲排布：只排伏笔会把线压歪、把死线排漏
+        _d6 = _plotline_dashboard(b)
+        if _d6:
+            parts.append(("剧情线仪表盘（卷纲与细纲要贴着各线进度分段，"
+                          "不跳线、不倒退、不提前收线）", _d6, 2000))
+        _a6 = _anchor_lines(timeline_anchors(storage, novel_uid))
+        if _a6:
+            parts.append(("时间死线（标了兑现章号的必须排进对应章节的细纲）",
+                          _a6, 1500))
+        rows6 = storage.list_chapters(novel_uid, with_body=False)
+        tl6 = next((r.get("timeline") for r in reversed(rows6)
+                    if r.get("timeline")), "")
+        if tl6:
+            parts.append(("时间线近况（排细纲时时间要衔接）", tl6, 1000))
 
     if action == "volume_plan":
         vol_idx = int(prompt) if str(prompt).strip().isdigit() else 1
@@ -1618,6 +1632,10 @@ _ACTIONS = {
                        "可直接写进正文的物件/动作/台词，第一卷排不完的写入后续卷的"
                        "卷纲摘要中注明；强度 3-4 的点缀性钩子允许只在后文自然呼应，"
                        "不强制安排回收，不要硬塞。\n"
+                       "剧情线与时间死线排布规则：卷纲分段与细纲必须贴着"
+                       "【剧情线仪表盘】的各线进度走（不跳线、不倒退、不提前收线）；"
+                       "【时间死线】里标了兑现章号的，必须排进对应章节"
+                       "（写进 outline/beats），不许排漏；时间衔接【时间线近况】。\n"
                        "结局纪律：全书结局只落在最后一卷的卷末——本书只有一卷（短篇）时"
                        "末章即结局、须完成主线回收；否则第一卷细纲禁止结局化收束，"
                        "卷末仍要留钩或推进，别把后面几卷的故事写完。",

@@ -112,6 +112,34 @@ class SnipOcrPanelMultiMonitorTest(unittest.TestCase):
                       "OCR 结果窗 geometry 漏加虚拟屏原点偏移（多显示器不跟随截图）")
 
 
+class OcrPanelDesignTokenTest(unittest.TestCase):
+    """识别结果窗配色必须取自前端设计令牌（frontend/src/styles/base.css 的
+    [data-theme="dark"]——面板悬浮在压暗截图上走黑夜令牌）。两边一起改，
+    防止 Tk 面板和 Web 界面漂移成两套设计语言。"""
+
+    def _dark_token(self, name):
+        import re
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(root, "frontend", "src", "styles", "base.css")
+        with open(path, encoding="utf-8") as f:
+            css = f.read()
+        dark = css.split('html[data-theme="dark"]', 1)[1]
+        m = re.search(r"--%s:\s*(#[0-9a-fA-F]{6})" % re.escape(name), dark)
+        self.assertIsNotNone(m, f"base.css 黑夜主题缺 --{name}")
+        return m.group(1).lower()
+
+    def test_panel_tokens_match_dark_theme(self):
+        from vigil import ocr_tools
+        pairs = [("_PN_CARD", "card"), ("_PN_BORDER", "border"),
+                 ("_PN_TEXT", "text"), ("_PN_TEXT2", "text2"),
+                 ("_PN_TEXT3", "text3"), ("_PN_PRIMARY", "primary"),
+                 ("_PN_PRIMARY_HOVER", "primary-hover"), ("_PN_HOVER", "hover")]
+        for attr, token in pairs:
+            self.assertEqual(getattr(ocr_tools, attr).lower(),
+                             self._dark_token(token),
+                             f"ocr_tools.{attr} 与 base.css --{token} 不一致")
+
+
 class OcrInstallApiTest(unittest.TestCase):
     """一键安装端点：已装 rapidocr 时直接短路返回就绪；
     路由必须注册（防契约漂移）。未装 rapidocr 的环境跳过——
