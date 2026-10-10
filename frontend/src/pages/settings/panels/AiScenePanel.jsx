@@ -211,6 +211,12 @@ export function NovelAiPanel({ scene, setScene, connections }) {
                        value={scene.max_cheap_actions ?? 0}
                        onChange={(v) => setScene({ max_cheap_actions: v ?? 0 })} />
         </SettingRow>
+        <SettingRow label="每回合阶段数"
+                    hint="搭骨架（总纲→设定→伏笔→卷纲细纲）一回合最多推进几个阶段；0 = 内置 1（做完一个停下来给你过目），填 4 = 一次搭完">
+          <InputNumber min={0} max={8}
+                       value={scene.stage_per_turn ?? 0}
+                       onChange={(v) => setScene({ stage_per_turn: v ?? 0 })} />
+        </SettingRow>
       </SettingRows>
     </div>
   );

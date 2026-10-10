@@ -651,6 +651,8 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
                          cfg=cfg or {})
     # 用户明确要一口气做完（「一口气/一次搞定/一起生成…」）才不设分阶段闸
     ctx.stages_open = bool(_FRAMEWORK_OVERRIDE.search(user_text or ""))
+    # 每回合推进几个框架阶段（设置可调，0 = 内置 1：做完一个停下来过目）
+    ctx.stage_quota = na.limit_of(scene, "stage_per_turn", 1)
 
     def _stream(chunk: str) -> None:
         # 原始 JSON 流 → 抠出 reply 预览，前端当打字机用
@@ -703,12 +705,12 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     # max_actions / max_cheap 在本函数开头算好了（提示词用的是同一组数字）
     for act in actions:
         kind = str(act.get("kind") or "")
-        # 框架分阶段闸：一回合只推进一个大件（与工具层共用阶段账本）
+        # 框架分阶段闸：一回合推进 stage_quota 个大件（与工具层共用同一个判定）
         stage = FRAMEWORK_ACTION_STAGES.get(kind)
-        if stage and not ctx.stages_open:
-            if ctx.stages_used and stage not in ctx.stages_used:
-                deferred.append(stage)
-                continue
+        if stage and not na.stage_allowed(ctx, stage):
+            deferred.append(stage)
+            continue
+        if stage:
             ctx.stages_used.add(stage)
         if kind in CHEAP_ACTION_KINDS:
             if n_cheap >= max_cheap:

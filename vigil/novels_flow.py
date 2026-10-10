@@ -167,7 +167,9 @@ def invoke(storage, novel_uid: str, chapter_id, action: str, cfg: dict,
         ctx = novels_agent.ToolContext(
             storage=storage, novel_uid=novel_uid,
             chapter_id=int(chapter_id or 0),
-            run_id=f"flow-{action[:12]}", cfg=acfg)
+            run_id=f"flow-{action[:12]}", cfg=acfg,
+            # 每回合推进几个框架阶段（设置可调，0 = 内置 1）
+            stage_quota=novels_agent.limit_of(scene, "stage_per_turn", 1))
         out = novels_agent.run_tool_loop(
             ctx, role, messages, acfg, temperature=temperature,
             max_tokens=max_tokens, on_event=on_event,

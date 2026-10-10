@@ -77,7 +77,8 @@ DEFAULTS: dict[str, Any] = {
                   "loop_rounds": 3, "review_extra": "", "auto_polish": True,
                   "tools_enabled": True,
                   "tool_calls": 0, "tool_turns": 0,
-                  "max_actions": 0, "max_cheap_actions": 0},
+                  "max_actions": 0, "max_cheap_actions": 0,
+                  "stage_per_turn": 0},
     },
     "notify": {
         "toast": True,
@@ -651,6 +652,8 @@ def ai_view(stored: dict | None) -> dict:
         "tool_turns": _clamp_field(novel_raw, "tool_turns", 0, 40, 0),
         "max_actions": _clamp_field(novel_raw, "max_actions", 0, 40, 0),
         "max_cheap_actions": _clamp_field(novel_raw, "max_cheap_actions", 0, 200, 0),
+        # 每回合推进几个框架阶段（0 = 内置 1：做完一个停下来给用户过目）
+        "stage_per_turn": _clamp_field(novel_raw, "stage_per_turn", 0, 8, 0),
     })
     return {"ssh": scene(raw.get("ssh") or {}),
             "notes": scene(raw.get("notes") or {}),

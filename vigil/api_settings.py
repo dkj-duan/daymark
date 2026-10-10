@@ -652,6 +652,9 @@ class SettingsApiMixin:
                 if "max_cheap_actions" in s_in and s_in["max_cheap_actions"] is not None:
                     cur["max_cheap_actions"] = _clamp_int(
                         s_in["max_cheap_actions"], 0, 200, 0)
+                if "stage_per_turn" in s_in and s_in["stage_per_turn"] is not None:
+                    cur["stage_per_turn"] = _clamp_int(
+                        s_in["stage_per_turn"], 0, 8, 0)
         self.storage.set_setting("ai", new)
 
     def _save_clipboard_settings(self, c_in):

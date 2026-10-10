@@ -936,7 +936,9 @@ class NovelApiMixin:
             agent = {"role": role, "ctx": novels_agent.ToolContext(
                 storage=self.storage, novel_uid=novel_uid,
                 chapter_id=chapter_id or 0, run_id=self._ai_job_id(),
-                cfg=cfg),
+                cfg=cfg,
+                # 每回合推进几个框架阶段（设置可调，0 = 内置 1）
+                stage_quota=novels_agent.limit_of(scene, "stage_per_turn", 1)),
                 # 工具调用次数/轮次上限走设置（0 = 角色内置）
                 "limits": novels_agent.scene_limits(scene)}
         job_id = self._job_start(

@@ -50,7 +50,7 @@ class SettingsPayloadContractTest(unittest.TestCase):
                   for i in range(1, len(parts) - 1, 2)}
         body = bodies["novel"]
         for key in ("tool_calls", "tool_turns", "max_actions",
-                    "max_cheap_actions"):
+                    "max_cheap_actions", "stage_per_turn"):
             with self.subTest(key=key):
                 self.assertIn(f"{key}:", body)
 

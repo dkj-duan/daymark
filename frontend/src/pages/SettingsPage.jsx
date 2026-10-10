@@ -592,6 +592,7 @@ export default function SettingsPage({
             tool_turns: s.ai?.novel?.tool_turns ?? 0,
             max_actions: s.ai?.novel?.max_actions ?? 0,
             max_cheap_actions: s.ai?.novel?.max_cheap_actions ?? 0,
+            stage_per_turn: s.ai?.novel?.stage_per_turn ?? 0,
           },
         },
         ...(uiPass ? { ui_password: uiPass } : {}),

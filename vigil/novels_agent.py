@@ -151,6 +151,8 @@ class ToolContext:
     events: list = field(default_factory=list)
     stages_used: set = field(default_factory=set)  # 本回合已推进的框架阶段
     stages_open: bool = False                      # 用户要一口气做完：不设闸
+    # 每回合最多推进几个框架阶段（设置页可调，默认 1 = 逐步审稿）
+    stage_quota: int = 1
     # 停止钩子：run_tool_loop 注入，heavy 工具（写整章/审读）把它转成
     # FlowReporter.stopped()，否则点了停止也要等整章闭环（6-10 次调用）跑完
     should_stop: object = None
@@ -188,6 +190,25 @@ def _cache_key(name: str, args: dict) -> str:
     return name + ":" + hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
 
+def stage_allowed(ctx, stage: str) -> bool:
+    """框架阶段闸：本回合还能不能再推进这个阶段（True = 放行）。
+
+    一回合最多推进 `ctx.stage_quota` 个**不同**阶段（默认 1：做完总纲就停下来
+    给用户过目）；同一阶段的重复调用永远放行（继续落章节、补卡都算），
+    用户说「一口气做完」（`stages_open`）则完全不设闸。
+    想一次搭完骨架 → 设置页「每回合阶段数」调大，或让用户说那句话。
+    """
+    if not stage or getattr(ctx, "stages_open", False):
+        return True
+    if stage in (getattr(ctx, "stages_used", None) or ()):
+        return True
+    try:
+        quota = int(getattr(ctx, "stage_quota", 1) or 1)
+    except (TypeError, ValueError):
+        quota = 1
+    return len(getattr(ctx, "stages_used", ()) or ()) < max(1, quota)
+
+
 def dispatch(ctx: ToolContext, tc: dict, cache: dict,
              failures: dict) -> dict:
     """执行一次 tool_call：解析参数→缓存→幂等→handler，全程不抛。"""
@@ -202,18 +223,19 @@ def dispatch(ctx: ToolContext, tc: dict, cache: dict,
                            "（apply_action {\"kind\":\"...\"}），"
                            "或写进最终 JSON 的 \"actions\":[{\"kind\":\"...\"}]")
         return {"ok": False, "error": f"未知工具 {name}{action_hint}"}
-    # 框架分阶段闸：一回合只推进一个大件，做完停下给用户过目
+    # 框架分阶段闸：一回合推进 stage_quota 个大件，做完停下给用户过目
     stage = FRAMEWORK_STAGES.get(name)
     if name == "apply_action":
         stage = FRAMEWORK_STAGES.get(
             str(_parse_args(fn.get("arguments")).get("kind") or ""), stage)
-    if stage and not ctx.stages_open and ctx.stages_used \
-            and stage not in ctx.stages_used:
+    if stage and not stage_allowed(ctx, stage):
         done = "、".join(sorted(ctx.stages_used))
         return {"ok": False, "deferred": True,
                 "error": (f"框架分阶段推进：本回合已经做了【{done}】，"
                           f"【{stage}】请留到下一回合——先把做完的给用户过目，"
-                          "问「继续进入下一阶段？」，用户说继续再做")}
+                          "问「继续进入下一阶段？」，用户说继续再做"
+                          "（要一次做完：让用户说「一口气做完」，"
+                          "或把「设置 → 小说 AI → 每回合阶段数」调大）")}
     if stage:
         ctx.stages_used.add(stage)
     args = _parse_args(fn.get("arguments"))

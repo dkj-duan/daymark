@@ -20,7 +20,8 @@ from vigil.scheduler import Scheduler
 from vigil.settings_contract import ai_view
 from vigil.storage import Storage
 
-LIMIT_KEYS = ("tool_calls", "tool_turns", "max_actions", "max_cheap_actions")
+LIMIT_KEYS = ("tool_calls", "tool_turns", "max_actions", "max_cheap_actions",
+              "stage_per_turn")
 
 
 class LimitHelperTest(unittest.TestCase):
@@ -195,6 +196,99 @@ class LimitWiringTest(unittest.TestCase):
     def test_prompt_keeps_builtin_limits_by_default(self):
         system = self._system_prompt({})
         self.assertIn("一轮最多 6 个生成类动作、20 个局部修改动作", system)
+
+
+class StageQuotaTest(unittest.TestCase):
+    """框架阶段闸（总纲→设定→伏笔→卷纲细纲）：一回合推进几个阶段可设。"""
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.uid = self.storage.add_novel(title="糖砂与灶台")["uid"]
+
+    def tearDown(self):
+        self.storage.close()
+
+    def test_gate_allows_one_stage_by_default(self):
+        ctx = na.ToolContext(storage=self.storage, novel_uid=self.uid,
+                             run_id="t")
+        self.assertTrue(na.stage_allowed(ctx, "总纲"))
+        ctx.stages_used.add("总纲")
+        self.assertTrue(na.stage_allowed(ctx, "总纲"))     # 同阶段重复放行
+        self.assertFalse(na.stage_allowed(ctx, "设定"))    # 换阶段被闸住
+        ctx.stages_open = True
+        self.assertTrue(na.stage_allowed(ctx, "设定"))     # 「一口气做完」
+
+    def test_gate_honors_quota(self):
+        ctx = na.ToolContext(storage=self.storage, novel_uid=self.uid,
+                             run_id="t", stage_quota=3)
+        for stage in ("总纲", "设定", "伏笔"):
+            self.assertTrue(na.stage_allowed(ctx, stage), stage)
+            ctx.stages_used.add(stage)
+        self.assertFalse(na.stage_allowed(ctx, "卷纲与细纲"))
+
+    def _run(self, scene, kinds):
+        sess = self.storage.add_session(self.uid, "主会话")
+        ran: list = []
+
+        def fake_do(_st, _uid, act, _cfg, _scene, logs, should_stop=None):
+            ran.append(act["kind"])
+            logs.append(f"{act['kind']} 完成")
+            return True
+
+        payload = {"reply": "开始搭骨架",
+                   "actions": [{"kind": k} for k in kinds]}
+        with mock.patch.object(na, "run_tool_loop",
+                               return_value={"text": json.dumps(
+                                   payload, ensure_ascii=False),
+                                   "events": [], "thinking": [],
+                                   "stopped": False}), \
+                mock.patch.object(novels_session, "_do_action",
+                                  side_effect=fake_do):
+            r = novels_session.run_session_turn(
+                self.storage, self.uid, sess["id"], "搭骨架",
+                {"api_key": "k"}, scene)
+        return ran, r["reply"]
+
+    STAGES = ("gen_synopsis", "gen_bible", "plan_foreshadows", "gen_volumes")
+
+    def test_default_advances_one_stage_per_turn(self):
+        ran, reply = self._run({}, self.STAGES)
+        self.assertEqual(ran, ["gen_synopsis"])
+        self.assertIn("分阶段推进", reply)
+        self.assertIn("继续", reply)
+
+    def test_setting_advances_more_stages(self):
+        ran, reply = self._run({"stage_per_turn": 2}, self.STAGES)
+        self.assertEqual(ran, ["gen_synopsis", "gen_bible"])
+        self.assertIn("分阶段推进", reply)
+
+    def test_setting_can_do_all_stages(self):
+        ran, reply = self._run({"stage_per_turn": 4}, self.STAGES)
+        self.assertEqual(ran, list(self.STAGES))
+        self.assertNotIn("分阶段推进", reply)
+
+    def test_keyword_override_still_wins(self):
+        """「一口气做完」照旧直接放行，不看设置。"""
+        sess = self.storage.add_session(self.uid, "主会话")
+        ran: list = []
+
+        def fake_do(_st, _uid, act, _cfg, _scene, logs, should_stop=None):
+            ran.append(act["kind"])
+            return True
+
+        payload = {"reply": "好", "actions": [{"kind": k}
+                                              for k in self.STAGES]}
+        with mock.patch.object(na, "run_tool_loop",
+                               return_value={"text": json.dumps(
+                                   payload, ensure_ascii=False),
+                                   "events": [], "thinking": [],
+                                   "stopped": False}), \
+                mock.patch.object(novels_session, "_do_action",
+                                  side_effect=fake_do):
+            novels_session.run_session_turn(
+                self.storage, self.uid, sess["id"], "一口气做完",
+                {"api_key": "k"}, {})
+        self.assertEqual(ran, list(self.STAGES))
 
 
 if __name__ == "__main__":
