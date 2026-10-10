@@ -119,5 +119,59 @@ class NovelResumeTest(unittest.TestCase):
         self.assertEqual(d["body_writes"], 2)
 
 
+    def test_active_snapshot_includes_chat_started_run(self):
+        """智能体在对话里用 auto_write 起的续写也要能被「重新挂上」。
+
+        这条路径没有批量 job（`_novel_batch_jobs()` 里没有它），状态只在
+        novels_run 的内存镜像里——不带上下发，切页回来就看不到「自动续写中」，
+        用户会以为根本没在写（真实反馈）。
+        """
+        from vigil import novels_run
+        uid = self.storage.add_novel(title="糖砂与灶台")["uid"]
+        self.storage.add_run(uid, goal="推进", volume_idx=0, max_chapters=5)
+        with mock.patch.object(novels_run, "is_running", return_value=True), \
+                mock.patch.object(novels_run, "progress", return_value={
+                    "phase": "正文", "done_ch": 0, "total": 5,
+                    "current_title": "第4章 清虚观的十二张脸"}):
+            _, d = self.call("GET", "/api/novels/ai/active",
+                             query={"uid": [uid]})
+        self.assertTrue(d["flow"]["running"])
+        self.assertEqual(d["flow"]["kind"], "run")
+        self.assertEqual(d["flow"]["phase"], "正文")
+        self.assertEqual(d["flow"]["total"], 5)
+        self.assertIn("第4章", d["flow"]["current_title"])
+
+    def test_run_keeps_progress_mirror_without_job(self):
+        """没传 job（智能体起跑）也要有进度镜像，否则 /run 的 live 全空。"""
+        from vigil import novels_run
+        uid = self.storage.add_novel(title="糖砂与灶台")["uid"]
+        gate = threading.Event()
+        with mock.patch.object(novels_run, "_loop_inner",
+                               side_effect=lambda *a, **k: gate.wait(10)):
+            run = novels_run.start(self.storage, uid, {"api_key": "k"}, None,
+                                   max_chapters=3)
+        try:
+            self.assertTrue(novels_run.is_running(uid))
+            self.assertEqual(novels_run.progress(uid), {})    # dict，不是 None
+            _, d = self.call("GET", f"/api/novels/{uid}/run")
+            self.assertTrue(d["running"])
+            self.assertIsNone(d["live"]["phase"])            # 还没开始写
+            # 引擎每章都会写镜像：模拟一次
+            novels_run._state(uid)["job"].update(
+                {"phase": "正文", "current_title": "第1章", "done_ch": 0,
+                 "total": 3})
+            _, d = self.call("GET", f"/api/novels/{uid}/run")
+            self.assertEqual(d["live"]["phase"], "正文")
+            self.assertEqual(d["live"]["current_title"], "第1章")
+        finally:
+            novels_run.stop(uid)
+            gate.set()
+            for _ in range(50):
+                if not novels_run.is_running(uid):
+                    break
+                time.sleep(0.02)
+        self.assertEqual(run["max_chapters"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

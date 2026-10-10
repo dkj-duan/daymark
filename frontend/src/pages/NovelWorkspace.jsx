@@ -2045,10 +2045,12 @@ export default function NovelWorkspace({ uid, go }) {
   };
 
   /* ---------- 切页回来重新挂上流程任务（批量/自动续写/全书审读/分卷细纲） ---------- */
+  const attachFlowsRef = useRef(() => {});
   useEffect(() => {
     if (!uid) return undefined;
     let dead = false;
-    (async () => {
+    attachFlowsRef.current = async () => {
+      if (dead) return;
       try {
         const d = await api('GET',
           `/api/novels/ai/active?uid=${encodeURIComponent(uid)}`);
@@ -2074,10 +2076,20 @@ export default function NovelWorkspace({ uid, go }) {
                      doneText);
         }
       } catch { /* 静默：读不到就不挂，不影响正常操作 */ }
-    })();
-    return () => { dead = true; };
+    };
+    attachFlowsRef.current();
+    return () => { dead = true; attachFlowsRef.current = () => {}; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uid]);
+
+  /* 对话回合结束时再看一眼：智能体可能在对话里用 auto_write 起了续写/批量，
+     这时前端没有 job 可挂，不主动查一次就看不到进度面板（用户以为没在写） */
+  const chatBusyRef = useRef(false);
+  useEffect(() => {
+    const busy = !!chatSess?.busy;
+    if (chatBusyRef.current && !busy) attachFlowsRef.current?.();
+    chatBusyRef.current = busy;
+  }, [chatSess?.busy]);
 
   const startAutoRun = async () => {
     if (aiRunning) { message.warning('有 AI 动作进行中，先等它跑完'); return; }

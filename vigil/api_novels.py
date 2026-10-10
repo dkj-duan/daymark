@@ -1005,6 +1005,19 @@ class NovelApiMixin:
                     "total": f.get("total", 0),
                     "done_ch": f.get("done_ch", 0), "phase": f.get("phase", ""),
                     "current_title": f.get("current_title", "")}
+        else:
+            # 智能体在对话里用 auto_write 起的续写**没有批量 job**：状态在
+            # novels_run 的内存镜像里。不带上它，切页回来就看不到「自动续写中」，
+            # 用户会以为根本没在写（真实反馈）。
+            from . import novels_run
+            if novels_run.is_running(uid):
+                live = novels_run.progress(uid) or {}
+                run = self.storage.latest_run(uid) or {}
+                flow = {"running": True, "kind": "run",
+                        "total": live.get("total") or run.get("max_chapters") or 0,
+                        "done_ch": live.get("done_ch") or run.get("cursor") or 0,
+                        "phase": live.get("phase") or "",
+                        "current_title": live.get("current_title") or ""}
         return 200, {"ok": True, "jobs": jobs, "flow": flow}
 
     # ---------- 批量成书（逐章串行：细纲→正文→存档→审查） ----------

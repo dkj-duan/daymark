@@ -84,7 +84,9 @@ def start(storage, novel_uid: str, cfg: dict, scene=None, *, goal: str = "",
         raise
     st = _state(novel_uid)
     st["stop"] = False
-    st["job"] = job
+    # 进度镜像：调用方没给 job（智能体用 auto_write 工具起跑就是这样）也要有地方写，
+    # 否则 /api/novels/<uid>/run 的 live 全空、前端看不出它在写第几章
+    st["job"] = job if isinstance(job, dict) else {}
     st["run_id"] = run["id"]
     t = threading.Thread(target=_loop,
                          args=(storage, novel_uid, run["id"], cfg, scene),
