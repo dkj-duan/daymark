@@ -1,259 +1,313 @@
-import React from 'react';
-import { Button, Input, InputNumber, Select, Space, Switch } from 'antd';
-import { RobotOutlined } from '@ant-design/icons';
+import React, { useState } from 'react';
 import {
-  FieldSwitch, GroupHead, PanelHead, PresetChips, SettingRow, SettingRows, TemplateBlock,
-} from '../fields.jsx';
-import { PERSONA_PRESETS, EXAMPLE_PRESETS } from '../reportPresets.js';
+  App as AntApp, AutoComplete, Button, Dropdown, Empty, Input, InputNumber,
+  Radio, Select, Space, Tag,
+} from 'antd';
+import {
+  CloudDownloadOutlined, PlusOutlined, RobotOutlined,
+} from '@ant-design/icons';
+import { GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { api } from '../../../api.js';
 
-/** AI 设置：共用连接 / 报告文风 / SSH·笔记场景设置。周报、日志、SSH 助手与笔记 AI 共用模型连接。 */
-export default function LlmPanel({
-  llm, setLlm, ai, setAi, llmKey, setLlmKey, setLlmKeyDirty,
-  providers, testing, testLlm, applyPreset,
-}) {
-  const setAiScene = (scene, patch) => setAi({ [scene]: { ...(ai?.[scene] ?? {}), ...patch } });
+/** 新连接的客户端 id：保存前就能被场景选中；后端保留传入 id。 */
+const newId = () => `c${Math.random().toString(16).slice(2, 10)}`;
+
+/** 思考模式（连接级默认值）：off 按接口约定发 thinking.type=disabled。 */
+const THINKING_OPTIONS = [
+  { value: 'auto', label: '自动（跟随模型）' },
+  { value: 'on', label: '开启' },
+  { value: 'off', label: '关闭' },
+];
+
+/**
+ * AI 设置：多厂商多 key 的模型连接注册表 + 全局调用参数。
+ *
+ * 布局对齐主流 AI 客户端（Cherry Studio / Chatbox 一类）：左侧厂商连接
+ * 列表（已配 Key 带标记），右侧只编辑选中那条——厂商 / Key / 接口 /
+ * 模型（预设 + 拉取的模型列表）/ 思考模式。api_key 走掩码约定：
+ * 留空不改、「清除」删除、填了覆盖。
+ */
+export default function LlmPanel({ llm, setLlm, providers }) {
+  const { message, modal } = AntApp.useApp();
+  const [selId, setSelId] = useState(null);
+  const [testing, setTesting] = useState(false);
+  const [fetching, setFetching] = useState(false);
+  const [modelOpts, setModelOpts] = useState({});   // {连接id: [拉取到的模型名]}
+
+  const conns = llm.connections ?? [];
+  const sel = conns.find((c) => c.id === selId) || conns[0] || null;
+  const configured = new Set(conns.filter((c) => c.has_key || (c.api_key || '').trim())
+    .map((c) => c.provider));
+  const providerLabel = (id) => (providers.find((p) => p.id === id) || {}).label || id;
+  const providerOf = (id) => providers.find((p) => p.id === id)
+    || { id: 'custom', label: '自定义（OpenAI 兼容）', base_url: '', model: '', models: [] };
+
+  const patchConn = (id, patch) => setLlm({
+    connections: conns.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+  });
+
+  const addConn = (providerId) => {
+    const p = providerOf(providerId);
+    const id = newId();
+    setLlm({ connections: [...conns, {
+      id, name: '', provider: p.id, base_url: p.base_url || '',
+      model: p.model || '', api_key: '', has_key: false, thinking: 'auto', enabled: true,
+    }] });
+    setSelId(id);
+  };
+
+  const removeConn = (conn) => modal.confirm({
+    title: `删除连接「${conn.name || providerLabel(conn.provider)}」？`,
+    content: '选用它的场景会回落到默认连接。此操作保存后生效。',
+    okText: '删除',
+    okButtonProps: { danger: true },
+    cancelText: '取消',
+    onOk: () => {
+      const rest = conns.filter((c) => c.id !== conn.id);
+      setLlm({
+        connections: rest,
+        ...(llm.default_id === conn.id ? { default_id: rest[0]?.id || '' } : {}),
+      });
+      setSelId(rest[0]?.id || null);
+    },
+  });
+
+  const pickProvider = (conn, id) => {
+    const p = providerOf(id);
+    // 切厂商按预设填接口与模型名（同旧「厂商」下拉行为）
+    patchConn(conn.id, { provider: p.id, base_url: p.base_url, model: p.model });
+  };
+
+  const testConn = async () => {
+    if (!sel) return;
+    setTesting(true);
+    try {
+      const r = await api('POST', '/api/report/llm/test', {
+        connection_id: sel.id,
+        base_url: sel.base_url || '',
+        model: sel.model || '',
+        ...(sel.api_key ? { api_key: sel.api_key } : {}),
+      });
+      if (r.ok) message.success(`连接成功：${r.reply || '模型正常响应'}`);
+      else message.error(`连接失败：${r.error}`);
+    } catch (e) {
+      message.error(e.message);
+    }
+    setTesting(false);
+  };
+
+  /** 从接口拉取该 Key 可用的模型列表（GET /models）；拿不到回落厂商预设。 */
+  const fetchModels = async () => {
+    if (!sel) return;
+    setFetching(true);
+    try {
+      const r = await api('POST', '/api/report/llm/models', {
+        connection_id: sel.id,
+        base_url: sel.base_url || '',
+        ...(sel.api_key ? { api_key: sel.api_key } : {}),
+      });
+      if ((r.models || []).length) {
+        setModelOpts((o) => ({ ...o, [sel.id]: r.models }));
+        message.success(`已拉取 ${r.models.length} 个模型，点「模型名」即可下拉选择`);
+      } else {
+        message.error(`拉取失败：${r.error || '接口没有返回模型列表'}`);
+      }
+    } catch (e) {
+      message.error(e.message);
+    }
+    setFetching(false);
+  };
+
+  /** 模型下拉候选：已填值 + 拉取到的 + 厂商预设（去重）。 */
+  const modelOptions = (c) => {
+    const preset = providerOf(c.provider).models || [];
+    const fetched = modelOpts[c.id] || [];
+    return [...new Set([...(c.model ? [c.model] : []), ...fetched, ...preset])]
+      .map((m) => ({ value: m }));
+  };
+
   return (
     <div className="set-panel card">
       <PanelHead
         icon={<RobotOutlined />}
         color="ico-purple"
         title="AI 设置"
-        desc="共用模型：周报润色 · 精修 · 开发日志 · SSH 助手 · 笔记 AI；日报不走 AI"
+        desc="模型连接与密钥（多厂商多 key）· 周报/开发日志 · SSH · 笔记 · 小说各场景任选一条连接"
       />
 
-      <GroupHead title="连接" desc="OpenAI 兼容协议；失败自动回落模板" />
-      <SettingRows>
-        <SettingRow label="启用" hint="只管周报润色；SSH / 笔记 AI 认「API Key 是否已填」">
-          <Space size={12} wrap>
-            <Switch checked={!!llm.enabled} onChange={(v) => setLlm({ enabled: v })} />
-            <Button size="small" onClick={testLlm} loading={testing} disabled={!llm.enabled}>
-              测试连接
-            </Button>
-          </Space>
-        </SettingRow>
-        <SettingRow label="厂商" hint="切换后自动填接口与模型名">
-          <Select
-            style={{ width: 240, maxWidth: '100%' }}
-            value={llm.provider || 'custom'}
-            options={providers.map((p) => ({ value: p.id, label: p.label }))}
-            onChange={applyPreset}
-          />
-        </SettingRow>
-        <SettingRow label="接口地址" hint="保存设置后生效">
-          <Input
-            style={{ maxWidth: 480 }}
-            placeholder="https://api.example.com/v1"
-            value={llm.base_url ?? ''}
-            onChange={(e) => setLlm({ base_url: e.target.value })}
-          />
-        </SettingRow>
-        <SettingRow label="模型名">
-          <Input
-            style={{ maxWidth: 320 }}
-            placeholder="模型 ID"
-            value={llm.model ?? ''}
-            onChange={(e) => setLlm({ model: e.target.value })}
-          />
-        </SettingRow>
-        <SettingRow label="API Key" hint={llm.has_key ? '已保存，留空不修改' : '仅保存在本机 SQLite'}>
-          <Input.Password
-            style={{ maxWidth: 320 }}
-            placeholder={llm.has_key ? '已设置，留空不改' : 'sk-...'}
-            value={llmKey}
-            onChange={(e) => { setLlmKey(e.target.value); setLlmKeyDirty(!!e.target.value); }}
-          />
-        </SettingRow>
-      </SettingRows>
+      <GroupHead
+        title="模型连接"
+        desc={configured.size
+          ? `已配置厂商：${[...configured].map(providerLabel).join('、')}`
+          : '还没有配置任何厂商的 Key；点下方「添加厂商连接」开始'}
+      />
 
-      <GroupHead title="文风画像" desc="写进 system；先选模板再微调更有效" />
-      <SettingRows>
-        <SettingRow label="快速套用" hint="点选会覆盖下面三项">
-          <PresetChips items={PERSONA_PRESETS} onPick={(p) => setLlm({ ...p.patch })} />
-        </SettingRow>
-        <SettingRow label="角色">
-          <Input
-            style={{ maxWidth: 320 }}
-            placeholder="后端工程师"
-            maxLength={80}
-            value={llm.persona_role ?? ''}
-            onChange={(e) => setLlm({ persona_role: e.target.value })}
+      <div className="llm-wrap">
+        <div className="llm-side">
+          <Radio.Group
+            className="llm-vlist"
+            value={sel?.id}
+            onChange={(e) => setSelId(e.target.value)}
+            options={conns.map((c) => ({
+              value: c.id,
+              label: (
+                <span className="llm-vlabel">
+                  <b>
+                    <span className="nm">{c.name || providerLabel(c.provider)}</span>
+                    {llm.default_id === c.id && <em className="dft">默认</em>}
+                  </b>
+                  <i>{c.model || '未填模型'}</i>
+                  <em className={c.has_key || (c.api_key || '').trim() ? 'ok' : ''}>
+                    {c.has_key || (c.api_key || '').trim() ? 'Key 已配置' : 'Key 未填'}
+                  </em>
+                </span>
+              ),
+            }))}
           />
-        </SettingRow>
-        <SettingRow label="汇报对象">
-          <Input
-            style={{ maxWidth: 320 }}
-            placeholder="技术负责人"
-            maxLength={80}
-            value={llm.persona_audience ?? ''}
-            onChange={(e) => setLlm({ persona_audience: e.target.value })}
-          />
-        </SettingRow>
-        <SettingRow label="文风">
-          <Input
-            style={{ maxWidth: 480 }}
-            placeholder="简报体：结论先行，少形容词，每条带结果"
-            maxLength={200}
-            value={llm.persona_style ?? ''}
-            onChange={(e) => setLlm({ persona_style: e.target.value })}
-          />
-        </SettingRow>
-        <SettingRow label="附加要求" hint="追加到 system，硬约束之前">
-          <Input.TextArea
-            style={{ maxWidth: 560 }}
-            rows={2}
-            className="tpl-textarea"
-            maxLength={2000}
-            value={llm.system_extra ?? ''}
-            onChange={(e) => setLlm({ system_extra: e.target.value })}
-            placeholder="例如：风险单独成节；不要 emoji"
-          />
-        </SettingRow>
-      </SettingRows>
-
-      <GroupHead title="周报 few-shot" desc="只对周报润色；开发日志样例在「开发日志」" />
-      <div className="set-grid set-grid-stack">
-        <TemplateBlock
-          title="参考样例"
-          hint="留空则用内置「周总结」范例"
-          items={EXAMPLE_PRESETS}
-          onPick={(p) => setLlm({ examples: p.body })}
-          value={llm.examples ?? ''}
-          onChange={(v) => setLlm({ examples: v })}
-          rows={7}
-          maxLength={8000}
-          placeholder={EXAMPLE_PRESETS[0].body}
-          actions={(
-            <button type="button" className="set-mini-btn" onClick={() => setLlm({ examples: '' })}>
-              清空
-            </button>
+          {conns.length === 0 && (
+            <div className="llm-empty">还没有模型连接</div>
           )}
-        />
+          <Dropdown menu={{
+            items: providers.map((p) => ({
+              key: p.id,
+              label: `${p.label}${configured.has(p.id) ? '（已配置）' : ''}`,
+            })),
+            onClick: ({ key }) => addConn(key),
+          }}>
+            <Button type="primary" block icon={<PlusOutlined />}>
+              添加厂商连接
+            </Button>
+          </Dropdown>
+        </div>
+
+        <div className="llm-form">
+          {!sel ? (
+            <Empty description="左侧选择一条连接，或点「添加厂商连接」" />
+          ) : (
+            <>
+              <div className="llm-form-head">
+                <Space size={6} wrap>
+                  <b>{providerLabel(sel.provider)}</b>
+                  <Tag color={sel.has_key || (sel.api_key || '').trim() ? 'green' : 'default'}>
+                    {sel.has_key || (sel.api_key || '').trim() ? 'Key 已配置' : 'Key 未填'}
+                  </Tag>
+                  {llm.default_id === sel.id && <Tag color="blue">默认</Tag>}
+                </Space>
+                <Space size={2}>
+                  {llm.default_id !== sel.id && (
+                    <Button type="text" size="small"
+                            onClick={() => setLlm({ default_id: sel.id })}>
+                      设为默认
+                    </Button>
+                  )}
+                  <Button type="text" size="small" loading={testing} onClick={testConn}>
+                    测试连接
+                  </Button>
+                  <Button type="text" size="small" danger
+                          onClick={() => removeConn(sel)}>
+                    删除
+                  </Button>
+                </Space>
+              </div>
+              <SettingRows>
+                <div className="llm-grid">
+                  <SettingRow label="厂商" hint="切换自动填接口与模型">
+                    <Select
+                      style={{ width: '100%', maxWidth: 260 }}
+                      value={sel.provider || 'custom'}
+                      options={providers.map((p) => ({
+                        value: p.id,
+                        label: configured.has(p.id) && p.id !== sel.provider
+                          ? `${p.label}（已配置）` : p.label,
+                      }))}
+                      onChange={(v) => pickProvider(sel, v)}
+                    />
+                  </SettingRow>
+                  <SettingRow label="备注名" hint="给自己看的名字">
+                    <Input style={{ width: '100%', maxWidth: 260 }}
+                           maxLength={60} allowClear
+                           placeholder={providerLabel(sel.provider)}
+                           value={sel.name ?? ''}
+                           onChange={(e) => patchConn(sel.id, { name: e.target.value })} />
+                  </SettingRow>
+                </div>
+                <SettingRow
+                  label="API Key"
+                  hint={sel.has_key && !(sel.api_key || '').trim()
+                    ? '已保存，留空不修改；「清除」删除已存 Key'
+                    : '仅保存在本机 SQLite，接口输出一律脱敏'}
+                >
+                  <Space size={8} wrap>
+                    <Input.Password
+                      style={{ width: '100%', maxWidth: 340 }}
+                      placeholder={sel.has_key ? '已设置，留空不改' : 'sk-...'}
+                      value={sel.api_key ?? ''}
+                      onChange={(e) => patchConn(sel.id, {
+                        api_key: e.target.value,
+                        has_key: e.target.value ? false : sel.has_key,
+                      })}
+                    />
+                    {sel.has_key && (
+                      <Button size="small" type="text" danger onClick={() => patchConn(sel.id, {
+                        api_key: null, has_key: false,
+                      })}>
+                        清除
+                      </Button>
+                    )}
+                  </Space>
+                </SettingRow>
+                <SettingRow label="接口地址" hint="OpenAI 兼容协议">
+                  <Input style={{ width: '100%', maxWidth: 460 }}
+                         placeholder="https://api.example.com/v1"
+                         value={sel.base_url ?? ''}
+                         onChange={(e) => patchConn(sel.id, { base_url: e.target.value })} />
+                </SettingRow>
+                <div className="llm-grid">
+                  <SettingRow label="模型名" hint="可手填，或「拉取模型」读接口列表">
+                    <Space size={8} wrap>
+                      <AutoComplete
+                        style={{ width: '100%', maxWidth: 220 }}
+                        allowClear
+                        placeholder="模型 ID"
+                        value={sel.model ?? ''}
+                        options={modelOptions(sel)}
+                        onChange={(v) => patchConn(sel.id, { model: v })}
+                      />
+                      <Button size="small" icon={<CloudDownloadOutlined />}
+                              loading={fetching} onClick={fetchModels}>
+                        拉取模型
+                      </Button>
+                    </Space>
+                  </SettingRow>
+                  <SettingRow label="思考模式" hint="关闭＝禁用思考，推理模型提速省额度">
+                    <Select style={{ width: '100%', maxWidth: 220 }}
+                            value={sel.thinking || 'auto'}
+                            options={THINKING_OPTIONS}
+                            onChange={(v) => patchConn(sel.id, { thinking: v })} />
+                  </SettingRow>
+                </div>
+              </SettingRows>
+            </>
+          )}
+        </div>
       </div>
 
-      <GroupHead title="调用参数" desc="全局 Max Tokens 是所有 AI 调用的输出上限（小说/笔记/SSH 都跟随）" />
+      <GroupHead title="全局调用参数" desc="所有 AI 调用的默认值；各场景可覆盖温度/输出上限（只抬高不压低）" />
       <SettingRows>
-        <SettingRow label="温度">
-          <InputNumber min={0} max={1.5} step={0.1} value={llm.temperature ?? 0.3} onChange={(v) => setLlm({ temperature: v ?? 0.3 })} />
+        <SettingRow label="默认温度" hint="0 更稳定，越高越发散">
+          <InputNumber min={0} max={1.5} step={0.1}
+                       value={llm.temperature ?? 0.3}
+                       onChange={(v) => setLlm({ temperature: v ?? 0.3 })} />
         </SettingRow>
-        <SettingRow label="Max Tokens" hint="全局输出上限；各场景区只抬高、不压低">
-          <InputNumber min={256} step={256} value={llm.max_tokens ?? 4096} onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
-        </SettingRow>
-        <SettingRow label="超时（秒）" hint="超时自动回落">
-          <InputNumber min={5} value={llm.timeout_sec ?? 60} onChange={(v) => setLlm({ timeout_sec: v ?? 60 })} />
-        </SettingRow>
-        <SettingRow label="分段润色" hint="周报按 ## 分块，单段失败保留原文">
-          <FieldSwitch checked={!!llm.segmented} onChange={(v) => setLlm({ segmented: v })} />
-        </SettingRow>
-      </SettingRows>
-
-      <GroupHead title="SSH AI 助手" desc="SSH 终端里的运维问答；共用上方模型连接" />
-      <SettingRows>
-        <SettingRow label="人设追加" hint="追加在内置运维专家人设之后；留空只用内置">
-          <Input.TextArea
-            style={{ maxWidth: 560 }}
-            rows={2}
-            className="tpl-textarea"
-            maxLength={4000}
-            value={ai?.ssh?.system_extra ?? ''}
-            onChange={(e) => setAiScene('ssh', { system_extra: e.target.value })}
-            placeholder="例：生产环境全是 Ubuntu 22.04；不得建议直接改 /etc/hosts"
-          />
-        </SettingRow>
-        <SettingRow label="温度" hint="-1 = 跟随内置值（0.4）；0 更稳定，越高越发散">
-          <InputNumber min={-1} max={1.5} step={0.1}
-                       value={ai?.ssh?.temperature ?? -1}
-                       onChange={(v) => setAiScene('ssh', { temperature: v ?? -1 })} />
-        </SettingRow>
-        <SettingRow label="输出上限 (Max Tokens)" hint="跟随全局；填更高则以更高者为准">
+        <SettingRow label="Max Tokens" hint="全局输出上限；场景填更高则以更高者为准">
           <InputNumber min={256} step={256}
-                       value={ai?.ssh?.max_tokens ?? 4000}
-                       onChange={(v) => setAiScene('ssh', { max_tokens: v ?? 4000 })} />
+                       value={llm.max_tokens ?? 4096}
+                       onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
         </SettingRow>
-      </SettingRows>
-
-      <GroupHead title="笔记 AI 助手" desc="笔记编辑器里的写作助手：续写 / 总结 / 改写等" />
-      <SettingRows>
-        <SettingRow label="人设追加" hint="追加在内置写作助手人设之后；留空只用内置">
-          <Input.TextArea
-            style={{ maxWidth: 560 }}
-            rows={2}
-            className="tpl-textarea"
-            maxLength={4000}
-            value={ai?.notes?.system_extra ?? ''}
-            onChange={(e) => setAiScene('notes', { system_extra: e.target.value })}
-            placeholder="例：语气轻松些，多用列表；技术名词保留英文"
-          />
-        </SettingRow>
-        <SettingRow label="温度" hint="-1 = 跟随各动作内置值（续写 0.6、翻译 0.2 等）">
-          <InputNumber min={-1} max={1.5} step={0.1}
-                       value={ai?.notes?.temperature ?? -1}
-                       onChange={(v) => setAiScene('notes', { temperature: v ?? -1 })} />
-        </SettingRow>
-        <SettingRow label="输出上限 (Max Tokens)" hint="跟随全局；填更高则以更高者为准">
-          <InputNumber min={256} step={256}
-                       value={ai?.notes?.max_tokens ?? 4000}
-                       onChange={(v) => setAiScene('notes', { max_tokens: v ?? 4000 })} />
-        </SettingRow>
-      </SettingRows>
-
-      <GroupHead title="小说 AI 助手" desc="长篇小说工作台：整章生成 / 存档 / 一致性审查" />
-      <SettingRows>
-        <SettingRow label="人设追加" hint="追加在内置小说家人设之后；留空只用内置">
-          <Input.TextArea
-            style={{ maxWidth: 560 }}
-            rows={2}
-            className="tpl-textarea"
-            maxLength={4000}
-            value={ai?.novel?.system_extra ?? ''}
-            onChange={(e) => setAiScene('novel', { system_extra: e.target.value })}
-            placeholder="例：文风偏严肃文学，少用网文套路；每章 4000 字左右"
-          />
-        </SettingRow>
-        <SettingRow label="温度" hint="-1 = 跟随各动作内置值（正文 0.65、审查 0.2 等）">
-          <InputNumber min={-1} max={1.5} step={0.1}
-                       value={ai?.novel?.temperature ?? -1}
-                       onChange={(v) => setAiScene('novel', { temperature: v ?? -1 })} />
-        </SettingRow>
-        <SettingRow label="输出上限 (Max Tokens)" hint="跟随全局；整章生成建议 ≥8000，填更高以更高者为准">
-          <InputNumber min={256} step={256}
-                       value={ai?.novel?.max_tokens ?? 16000}
-                       onChange={(v) => setAiScene('novel', { max_tokens: v ?? 16000 })} />
-        </SettingRow>
-        <SettingRow label="写手模型" hint="章节生成用；留空 = 跟随全局模型">
-          <Input allowClear style={{ width: 260 }}
-                 placeholder="跟随全局模型"
-                 value={ai?.novel?.model ?? ''}
-                 onChange={(e) => setAiScene('novel', { model: e.target.value })} />
-        </SettingRow>
-        <SettingRow label="评审模型" hint="自检/评审用；留空 = 同写手。填异源模型可避免自评盲区">
-          <Input allowClear style={{ width: 260 }}
-                 placeholder="跟随写手模型"
-                 value={ai?.novel?.review_model ?? ''}
-                 onChange={(e) => setAiScene('novel', { review_model: e.target.value })} />
-        </SettingRow>
-        <SettingRow label="评审轮次" hint="写手→评审→定向修稿的上限（含首轮评审），用尽放行">
-          <InputNumber min={1} max={10}
-                       value={ai?.novel?.loop_rounds ?? 3}
-                       onChange={(v) => setAiScene('novel', { loop_rounds: v ?? 3 })} />
-        </SettingRow>
-        <SettingRow label="评审附加要求" hint="追加在评审提示之后；不改代码即可调评审严格度">
-          <Input.TextArea
-            style={{ maxWidth: 560 }}
-            rows={2}
-            className="tpl-textarea"
-            maxLength={4000}
-            value={ai?.novel?.review_extra ?? ''}
-            onChange={(e) => setAiScene('novel', { review_extra: e.target.value })}
-            placeholder="例：字数不足 80% 一律报缺口；对话比例低于 30% 报节奏问题"
-          />
-        </SettingRow>
-        <SettingRow label="过检自动润色" hint="评审通过后整章去 AI 味润色（每章约 +1 次调用）">
-          <FieldSwitch checked={ai?.novel?.auto_polish !== false}
-                       onChange={(v) => setAiScene('novel', { auto_polish: v })} />
-        </SettingRow>
-        <SettingRow label="工具调用" hint="写作/评审时按需查人物卡·伏笔账本·全文检索（推荐开启）">
-          <FieldSwitch checked={ai?.novel?.tools_enabled !== false}
-                       onChange={(v) => setAiScene('novel', { tools_enabled: v })} />
+        <SettingRow label="超时（秒）" hint="超时自动重试/回落；大输出会自动抬高">
+          <InputNumber min={5}
+                       value={llm.timeout_sec ?? 60}
+                       onChange={(v) => setLlm({ timeout_sec: v ?? 60 })} />
         </SettingRow>
       </SettingRows>
     </div>

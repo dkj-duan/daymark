@@ -1,0 +1,192 @@
+import React from 'react';
+import { Input, InputNumber, Select } from 'antd';
+import {
+  ApiOutlined, FileTextOutlined, ReadOutlined,
+} from '@ant-design/icons';
+import { FieldSwitch, GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+
+/** 思考模式三级值：auto = 跟随上一层，on/off = 强制开/关。 */
+const THINKING_OPTIONS = [
+  { value: 'auto', label: '自动（跟随连接）' },
+  { value: 'on', label: '强制开启' },
+  { value: 'off', label: '强制关闭' },
+];
+
+/** 连接下拉：空 = 默认连接；已配 Key 的连接排前面标注。 */
+function ConnectionSelect({ value, onChange, connections, placeholder }) {
+  return (
+    <Select
+      allowClear
+      style={{ width: 320, maxWidth: '100%' }}
+      value={value || undefined}
+      placeholder={placeholder || '默认连接'}
+      options={(connections || []).map((c) => ({
+        value: c.id,
+        label: `${c.name || c.provider}${c.model ? ` · ${c.model}` : ''}${c.has_key || (c.api_key || '').trim() ? '' : '（未配 Key）'}`,
+      }))}
+      onChange={(v) => onChange(v || '')}
+    />
+  );
+}
+
+/** 场景通用行：连接 / 模型覆盖 / 思考开关（可选）/ 人设追加 / 温度 / 输出上限。 */
+function SceneRows({
+  scene, setScene, connections, tempHint, tokensHint, personaHint, personaPlaceholder,
+  onThinking, thinkingLabel = '思考开关', thinkingHint,
+}) {
+  return (
+    <SettingRows>
+      <SettingRow label="使用连接" hint="留空 = 用「AI 设置」里的默认连接">
+        <ConnectionSelect value={scene.connection_id} connections={connections}
+                          onChange={(v) => setScene({ connection_id: v })} />
+      </SettingRow>
+      <SettingRow label="模型名" hint="留空 = 用连接自带的默认模型">
+        <Input allowClear style={{ width: 320 }} placeholder="跟随连接模型"
+               value={scene.model ?? ''}
+               onChange={(e) => setScene({ model: e.target.value })} />
+      </SettingRow>
+      {onThinking && (
+        <SettingRow label={thinkingLabel} hint={thinkingHint}>
+          <Select style={{ width: 240, maxWidth: '100%' }}
+                  value={scene.thinking || 'auto'}
+                  options={THINKING_OPTIONS}
+                  onChange={(v) => onThinking(v)} />
+        </SettingRow>
+      )}
+      <SettingRow label="人设追加" hint={personaHint}>
+        <Input.TextArea
+          style={{ maxWidth: 560 }}
+          rows={2}
+          className="tpl-textarea"
+          maxLength={4000}
+          value={scene.system_extra ?? ''}
+          onChange={(e) => setScene({ system_extra: e.target.value })}
+          placeholder={personaPlaceholder}
+        />
+      </SettingRow>
+      <SettingRow label="温度" hint={tempHint}>
+        <InputNumber min={-1} max={1.5} step={0.1}
+                     value={scene.temperature ?? -1}
+                     onChange={(v) => setScene({ temperature: v ?? -1 })} />
+      </SettingRow>
+      <SettingRow label="输出上限 (Max Tokens)" hint={tokensHint}>
+        <InputNumber min={256} step={256}
+                     value={scene.max_tokens ?? 4000}
+                     onChange={(v) => setScene({ max_tokens: v ?? 4000 })} />
+      </SettingRow>
+    </SettingRows>
+  );
+}
+
+/** SSH AI：SSH 终端里的运维问答。 */
+export function SshAiPanel({ scene, setScene, connections }) {
+  return (
+    <div className="set-panel card">
+      <PanelHead
+        icon={<ApiOutlined />}
+        color="ico-blue"
+        title="SSH AI 助手"
+        desc="SSH 终端里的运维问答 · 人设追加与调用参数（模型连接在「AI 设置」）"
+      />
+      <SceneRows
+        scene={scene} setScene={setScene} connections={connections}
+        personaHint="追加在内置运维专家人设之后；留空只用内置"
+        personaPlaceholder="例：生产环境全是 Ubuntu 22.04；不得建议直接改 /etc/hosts"
+        tempHint="-1 = 跟随内置值（0.4）；0 更稳定，越高越发散"
+        tokensHint="跟随全局；填更高则以更高者为准"
+      />
+    </div>
+  );
+}
+
+/** 笔记 AI：笔记编辑器里的写作助手。 */
+export function NotesAiPanel({ scene, setScene, connections }) {
+  return (
+    <div className="set-panel card">
+      <PanelHead
+        icon={<ReadOutlined />}
+        color="ico-green"
+        title="笔记 AI 助手"
+        desc="笔记编辑器里的写作助手：续写 / 总结 / 改写等"
+      />
+      <SceneRows
+        scene={scene} setScene={setScene} connections={connections}
+        personaHint="追加在内置写作助手人设之后；留空只用内置"
+        personaPlaceholder="例：语气轻松些，多用列表；技术名词保留英文"
+        tempHint="-1 = 跟随各动作内置值（续写 0.6、翻译 0.2 等）"
+        tokensHint="跟随全局；填更高则以更高者为准"
+      />
+    </div>
+  );
+}
+
+/** 小说 AI：写手/评审分连接分模型 + 智能体开关。 */
+export function NovelAiPanel({ scene, setScene, connections }) {
+  return (
+    <div className="set-panel card">
+      <PanelHead
+        icon={<FileTextOutlined />}
+        color="ico-purple"
+        title="小说 AI 助手"
+        desc="长篇小说工作台：整章生成 / 存档 / 一致性审查"
+      />
+      <SceneRows
+        scene={scene} setScene={setScene} connections={connections}
+        personaHint="追加在内置小说家人设之后；留空只用内置"
+        personaPlaceholder="例：文风偏严肃文学，少用网文套路；每章 4000 字左右"
+        tempHint="-1 = 跟随各动作内置值（正文 0.65、审查 0.2 等）"
+        tokensHint="跟随全局；整章生成建议 ≥8000，填更高以更高者为准"
+        onThinking={(v) => setScene({ thinking: v })}
+        thinkingLabel="思考开关（写手）"
+        thinkingHint="写正文/规划用；自动＝跟随所选连接的思考模式。「强制关闭」发 thinking.type=disabled 提速省额度"
+      />
+
+      <GroupHead title="评审（自检）" desc="写手→评审→定向修稿；评审走异源连接可避免自评盲区" />
+      <SettingRows>
+        <SettingRow label="评审连接" hint="留空 = 同写手连接">
+          <ConnectionSelect value={scene.review_connection_id} connections={connections}
+                            placeholder="同写手连接"
+                            onChange={(v) => setScene({ review_connection_id: v })} />
+        </SettingRow>
+        <SettingRow label="评审模型" hint="留空 = 用评审连接的默认模型；填异源模型可避免自评盲区">
+          <Input allowClear style={{ width: 320 }} placeholder="跟随评审连接模型"
+                 value={scene.review_model ?? ''}
+                 onChange={(e) => setScene({ review_model: e.target.value })} />
+        </SettingRow>
+        <SettingRow
+          label="思考开关（评审）"
+          hint="自检/评审用；自动＝跟随评审连接的思考模式。写手与评审可各要各的（如写稿开思考求质量、评审关思考提速）"
+        >
+          <Select style={{ width: 240, maxWidth: '100%' }}
+                  value={scene.review_thinking || 'auto'}
+                  options={THINKING_OPTIONS}
+                  onChange={(v) => setScene({ review_thinking: v })} />
+        </SettingRow>
+        <SettingRow label="评审轮次" hint="写手→评审→定向修稿的上限（含首轮评审），用尽放行">
+          <InputNumber min={1} max={10}
+                       value={scene.loop_rounds ?? 3}
+                       onChange={(v) => setScene({ loop_rounds: v ?? 3 })} />
+        </SettingRow>
+        <SettingRow label="评审附加要求" hint="追加在评审提示之后；不改代码即可调评审严格度">
+          <Input.TextArea
+            style={{ maxWidth: 560 }}
+            rows={2}
+            className="tpl-textarea"
+            maxLength={4000}
+            value={scene.review_extra ?? ''}
+            onChange={(e) => setScene({ review_extra: e.target.value })}
+            placeholder="例：字数不足 80% 一律报缺口；对话比例低于 30% 报节奏问题"
+          />
+        </SettingRow>
+        <SettingRow label="过检自动润色" hint="评审通过后整章去 AI 味润色（每章约 +1 次调用）">
+          <FieldSwitch checked={scene.auto_polish !== false}
+                       onChange={(v) => setScene({ auto_polish: v })} />
+        </SettingRow>
+        <SettingRow label="工具调用" hint="写作/评审时按需查人物卡·伏笔账本·全文检索（推荐开启）">
+          <FieldSwitch checked={scene.tools_enabled !== false}
+                       onChange={(v) => setScene({ tools_enabled: v })} />
+        </SettingRow>
+      </SettingRows>
+    </div>
+  );
+}

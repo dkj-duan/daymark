@@ -5,7 +5,7 @@ import {
 import { SaveOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
 import { PageLoading } from '../ui.jsx';
-import { SECTION_GROUPS, SECTIONS } from './settings/settingsMeta.js';
+import { SECTION_GROUPS, SECTIONS, SECTION_ALIASES } from './settings/settingsMeta.js';
 import {
   fmtMb, MAX_AVATAR_MB, readImageAsDataURL, shrinkAvatar,
 } from './settings/avatarUtils.js';
@@ -13,9 +13,9 @@ import ProfilePanel from './settings/panels/ProfilePanel.jsx';
 import AppearancePanel from './settings/panels/AppearancePanel.jsx';
 import HotkeysPanel from './settings/panels/HotkeysPanel.jsx';
 import DailyPanel from './settings/panels/DailyPanel.jsx';
-import WeeklyPanel from './settings/panels/WeeklyPanel.jsx';
+import ReportAiPanel from './settings/panels/ReportAiPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
-import DevlogPanel from './settings/panels/DevlogPanel.jsx';
+import { SshAiPanel, NotesAiPanel, NovelAiPanel } from './settings/panels/AiScenePanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
@@ -33,8 +33,8 @@ export default function SettingsPage({
   const [baseline, setBaseline] = useState(null);
   const [section, setSection] = useState(() => {
     const keys = new Set(SECTIONS.map((x) => x.key));
-    // 旧深链 #/settings?section=report → 日报
-    const raw = initialSection === 'report' ? 'daily' : initialSection;
+    // 旧深链不删：devlog/weekly → 开发日志与周报；report → 日报
+    const raw = SECTION_ALIASES[initialSection] || initialSection;
     return keys.has(raw) ? raw : 'profile';
   });
 
@@ -45,8 +45,6 @@ export default function SettingsPage({
   }, [section]);
   const [mailPass, setMailPass] = useState('');
   const [uiPass, setUiPass] = useState('');
-  const [llmKey, setLlmKey] = useState('');
-  const [llmKeyDirty, setLlmKeyDirty] = useState(false);
   const [syncAk, setSyncAk] = useState('');
   const [syncSk, setSyncSk] = useState('');
   const [syncAkDirty, setSyncAkDirty] = useState(false);
@@ -67,7 +65,6 @@ export default function SettingsPage({
   const avatarInputRef = useRef(null);
   const [tpl, setTpl] = useState('');
   const [providers, setProviders] = useState([]);
-  const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [hotkeySaving, setHotkeySaving] = useState(false);
   const [dataDir, setDataDir] = useState(null);
@@ -111,9 +108,9 @@ export default function SettingsPage({
     return JSON.stringify(s) !== baseline.data
       || name !== baseline.name
       || tpl !== baseline.tpl
-      || !!mailPass || !!uiPass || llmKeyDirty
+      || !!mailPass || !!uiPass
       || syncAkDirty || syncSkDirty;
-  }, [s, baseline, name, tpl, mailPass, uiPass, llmKey, llmKeyDirty, syncAkDirty, syncSkDirty]);
+  }, [s, baseline, name, tpl, mailPass, uiPass, syncAkDirty, syncSkDirty]);
 
   const loadSyncStatus = useCallback(() => {
     api('GET', '/api/sync/status').then(setSyncStatus).catch(() => {});
@@ -153,7 +150,14 @@ export default function SettingsPage({
   const setApp = (patch) => setAppCfg((old) => ({ ...old, ...patch }));
   const setMail = (patch) => setS((old) => ({ ...old, notify: { ...old.notify, email: { ...old.notify.email, ...patch } } }));
   const setReport = (patch) => setS((old) => ({ ...old, report: { ...old.report, ...patch } }));
-  const setLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
+  /** 报告提示词侧（report.llm） */
+  const setReportLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
+  /** LLM 连接注册表（llm 域）：多厂商多 key + 全局调用参数 */
+  const setLlmReg = (patch) => setS((old) => ({ ...old, llm: { ...(old.llm ?? {}), ...patch } }));
+  const setScene = (scene) => (patch) => setS((old) => ({
+    ...old,
+    ai: { ...(old.ai ?? {}), [scene]: { ...(old.ai?.[scene] ?? {}), ...patch } },
+  }));
   const setClip = (patch) => setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
   const setMem = (patch) => setS((old) => ({ ...old, memory: { ...(old.memory ?? {}), ...patch } }));
   const setSnips = (patch) => setS((old) => ({ ...old, snips: { ...(old.snips ?? {}), ...patch } }));
@@ -162,7 +166,8 @@ export default function SettingsPage({
   const setNotify = (patch) => set({ notify: { ...s.notify, ...patch } });
   const mail = s.notify.email ?? {};
   const report = s.report ?? {};
-  const llm = report.llm ?? {};
+  const reportLlm = report.llm ?? {};
+  const llmReg = s.llm ?? {};
   const clip = s.clipboard ?? {};
   const mem = s.memory ?? {};
   const snips = s.snips ?? {};
@@ -445,27 +450,6 @@ export default function SettingsPage({
     setAvatarBusy(false);
   };
 
-  const applyPreset = (id) => {
-    const p = providers.find((x) => x.id === id);
-    if (!p) { setLlm({ provider: id }); return; }
-    setLlm({ provider: p.id, base_url: p.base_url, model: p.model });
-    setLlmKey('');
-    setLlmKeyDirty(true);
-    if (p.base_url) message.info(`已填入${p.label}接口信息，请填写该厂商的 API Key`);
-  };
-
-  const testLlm = async () => {
-    setTesting(true);
-    try {
-      const body = { base_url: llm.base_url, model: llm.model };
-      if (llmKey) body.api_key = llmKey;
-      const r = await api('POST', '/api/report/llm/test', body);
-      if (r.ok) message.success(`连接成功 · 模型回复：${r.reply}`);
-      else message.error(`连接失败：${r.error}`);
-    } catch (e) { message.error(e.message); }
-    setTesting(false);
-  };
-
   const doSave = async () => {
     setSaving(true);
     try {
@@ -530,6 +514,24 @@ export default function SettingsPage({
           examples: devlog.examples || '',
         },
         sync: buildSyncPayload(),
+        llm: {
+          connections: (llmReg.connections ?? []).map((c) => ({
+            id: c.id,
+            name: c.name || '',
+            provider: c.provider || 'custom',
+            base_url: c.base_url || '',
+            model: c.model || '',
+            thinking: c.thinking || 'auto',
+            enabled: c.enabled !== false,
+            // api_key 掩码约定：不传 = 保持已存 Key，null = 清除，非空 = 覆盖
+            ...(c.api_key === null ? { api_key: null }
+              : (c.api_key || '').trim() ? { api_key: c.api_key } : {}),
+          })),
+          default_id: llmReg.default_id || '',
+          temperature: llmReg.temperature ?? 0.3,
+          max_tokens: llmReg.max_tokens ?? 4096,
+          timeout_sec: llmReg.timeout_sec ?? 60,
+        },
         report: {
           hotkey_enabled: report.hotkey_enabled !== false,
           hotkey: report.hotkey || 'ctrl+alt+d',
@@ -539,39 +541,41 @@ export default function SettingsPage({
           email_enabled: !!report.email_enabled,
           weekly_template: tpl,
           llm: {
-            enabled: !!llm.enabled,
-            provider: llm.provider || 'custom',
-            base_url: llm.base_url || '', model: llm.model || '',
-            persona_role: llm.persona_role || '',
-            persona_audience: llm.persona_audience || '',
-            persona_style: llm.persona_style || '',
-            system_extra: llm.system_extra || '',
-            examples: llm.examples || '',
-            temperature: llm.temperature ?? 0.3,
-            max_tokens: llm.max_tokens ?? 4096,
-            timeout_sec: llm.timeout_sec ?? 60,
-            segmented: !!llm.segmented,
-            ...(llmKey ? { api_key: llmKey }
-              : llmKeyDirty ? { api_key: null } : {}),
+            enabled: !!reportLlm.enabled,
+            connection_id: reportLlm.connection_id || '',
+            persona_role: reportLlm.persona_role || '',
+            persona_audience: reportLlm.persona_audience || '',
+            persona_style: reportLlm.persona_style || '',
+            system_extra: reportLlm.system_extra || '',
+            examples: reportLlm.examples || '',
+            segmented: !!reportLlm.segmented,
           },
         },
         ai: {
           ssh: {
+            connection_id: s.ai?.ssh?.connection_id || '',
+            model: s.ai?.ssh?.model || '',
             system_extra: s.ai?.ssh?.system_extra || '',
             temperature: s.ai?.ssh?.temperature ?? -1,
             max_tokens: s.ai?.ssh?.max_tokens ?? 4000,
           },
           notes: {
+            connection_id: s.ai?.notes?.connection_id || '',
+            model: s.ai?.notes?.model || '',
             system_extra: s.ai?.notes?.system_extra || '',
             temperature: s.ai?.notes?.temperature ?? -1,
             max_tokens: s.ai?.notes?.max_tokens ?? 4000,
           },
           novel: {
+            connection_id: s.ai?.novel?.connection_id || '',
+            model: s.ai?.novel?.model || '',
             system_extra: s.ai?.novel?.system_extra || '',
             temperature: s.ai?.novel?.temperature ?? -1,
             max_tokens: s.ai?.novel?.max_tokens ?? 16000,
-            model: s.ai?.novel?.model || '',
+            review_connection_id: s.ai?.novel?.review_connection_id || '',
             review_model: s.ai?.novel?.review_model || '',
+            thinking: s.ai?.novel?.thinking || 'auto',
+            review_thinking: s.ai?.novel?.review_thinking || 'auto',
             loop_rounds: s.ai?.novel?.loop_rounds ?? 3,
             review_extra: s.ai?.novel?.review_extra || '',
             auto_polish: s.ai?.novel?.auto_polish !== false,
@@ -581,7 +585,7 @@ export default function SettingsPage({
         ...(uiPass ? { ui_password: uiPass } : {}),
       });
       message.success('设置已保存');
-      setMailPass(''); setUiPass(''); setLlmKey(''); setLlmKeyDirty(false);
+      setMailPass(''); setUiPass('');
       setSyncAk(''); setSyncSk(''); setSyncAkDirty(false); setSyncSkDirty(false);
       const d = await api('GET', '/api/settings');
       setS(d);
@@ -730,28 +734,45 @@ export default function SettingsPage({
     daily: () => (
       <DailyPanel report={report} setReport={setReport} />
     ),
-    weekly: () => (
-      <WeeklyPanel report={report} setReport={setReport} tpl={tpl} setTpl={setTpl} />
+    'report-ai': () => (
+      <ReportAiPanel
+        devlog={devlog}
+        setDevlog={setDevlog}
+        report={report}
+        setReport={setReport}
+        tpl={tpl}
+        setTpl={setTpl}
+        reportLlm={reportLlm}
+        setReportLlm={setReportLlm}
+        connections={llmReg.connections ?? []}
+      />
     ),
     llm: () => (
       <LlmPanel
-        llm={llm}
-        setLlm={setLlm}
-        ai={s.ai ?? {}}
-        setAi={(patch) => setS((old) => ({ ...old, ai: { ...(old.ai ?? {}), ...patch } }))}
-        llmKey={llmKey}
-        setLlmKey={setLlmKey}
-        setLlmKeyDirty={setLlmKeyDirty}
+        llm={llmReg}
+        setLlm={setLlmReg}
         providers={providers}
-        testing={testing}
-        testLlm={testLlm}
-        applyPreset={applyPreset}
       />
     ),
-    devlog: () => (
-      <DevlogPanel
-        devlog={devlog}
-        setDevlog={setDevlog}
+    'ai-ssh': () => (
+      <SshAiPanel
+        scene={s.ai?.ssh ?? {}}
+        setScene={setScene('ssh')}
+        connections={llmReg.connections ?? []}
+      />
+    ),
+    'ai-notes': () => (
+      <NotesAiPanel
+        scene={s.ai?.notes ?? {}}
+        setScene={setScene('notes')}
+        connections={llmReg.connections ?? []}
+      />
+    ),
+    'ai-novel': () => (
+      <NovelAiPanel
+        scene={s.ai?.novel ?? {}}
+        setScene={setScene('novel')}
+        connections={llmReg.connections ?? []}
       />
     ),
     notify: () => (

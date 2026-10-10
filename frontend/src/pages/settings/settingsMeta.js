@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import {
-  BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
+  ApiOutlined, BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
   CameraOutlined, EditOutlined, FileTextOutlined, HistoryOutlined, LockOutlined, MailOutlined,
-  RobotOutlined, SnippetsOutlined, ThunderboltOutlined, UserOutlined,
+  ReadOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined, UserOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -22,7 +22,10 @@ const WEEKDAY_OPTIONS = [
   { value: 6, label: '周日' },
 ];
 
-/* 设置分类：先分四大组，组内再细分小类；左侧导航按组渲染 */
+/* 设置分类：先分大组，组内再细分小类；左侧导航按组渲染。
+ *
+ * 「报告与 AI」一组是 AI 设置的归属：开发日志/周报只管自己的提示词与模板，
+ * 模型连接与密钥集中在「AI 设置」，SSH / 笔记 / 小说各有一个独立场景面板。 */
 
 const SECTION_GROUPS = [
   { label: '通用', items: [
@@ -30,11 +33,15 @@ const SECTION_GROUPS = [
     { key: 'appearance', label: '外观与启动', icon: ico(BulbOutlined), desc: '黑夜模式、开机自启动' },
     { key: 'hotkeys', label: '全局热键', icon: ico(ThunderboltOutlined), desc: '主面板与快捷小窗' },
   ]},
+  { label: '报告与 AI', items: [
+    { key: 'report-ai', label: '开发日志与周报', icon: ico(BookOutlined), desc: '提醒、模板与报告文风提示词' },
+    { key: 'llm', label: 'AI 设置', icon: ico(RobotOutlined), desc: '多厂商模型连接、密钥与全局参数' },
+    { key: 'ai-ssh', label: 'SSH AI', icon: ico(ApiOutlined), desc: 'SSH 运维助手的提示词与参数' },
+    { key: 'ai-notes', label: '笔记 AI', icon: ico(ReadOutlined), desc: '笔记写作助手的提示词与参数' },
+    { key: 'ai-novel', label: '小说 AI', icon: ico(FileTextOutlined), desc: '写手/评审模型、润色与工具开关' },
+  ]},
   { label: '记录', items: [
     { key: 'daily', label: '日报', icon: ico(EditOutlined), desc: '每天汇总入库（结构固定）' },
-    { key: 'devlog', label: '开发日志', icon: ico(BookOutlined), desc: '草稿骨架与 AI 成文模板' },
-    { key: 'weekly', label: '周报', icon: ico(FileTextOutlined), desc: '周总结模板与定时生成' },
-    { key: 'llm', label: 'AI 设置', icon: ico(RobotOutlined), desc: '模型厂商、接口与密钥（周报/日志/SSH/笔记共用）' },
     { key: 'clipboard', label: '剪贴板', icon: ico(SnippetsOutlined), desc: '监听与历史保留' },
     { key: 'memory', label: '屏幕记忆', icon: ico(HistoryOutlined), desc: '画面截存与时间追踪' },
     { key: 'snips', label: '截图库', icon: ico(CameraOutlined), desc: '截图自动入库与全文检索' },
@@ -51,4 +58,12 @@ const SECTION_GROUPS = [
 ];
 const SECTIONS = SECTION_GROUPS.flatMap((g) => g.items);
 
-export { WEBHOOK_TYPES, WEEKDAY_OPTIONS, SECTION_GROUPS, SECTIONS };
+/* 旧分类键重定向（深链别删）：devlog/weekly 合并进「开发日志与周报」，
+ * report 是更早的旧键，一直指日报。 */
+const SECTION_ALIASES = {
+  devlog: 'report-ai',
+  weekly: 'report-ai',
+  report: 'daily',
+};
+
+export { WEBHOOK_TYPES, WEEKDAY_OPTIONS, SECTION_GROUPS, SECTIONS, SECTION_ALIASES };
