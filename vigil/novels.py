@@ -400,16 +400,16 @@ def clamp_volumes(novel: dict, volumes: list) -> tuple[list, str | None]:
 def _book_meta(novel: dict) -> str:
     """题材 + 篇幅 + 书名：全程进 system，让生成始终贴着创建时的选择。
 
-    书名主权在作者：给了名字就必须沿用（模型爱在总纲里另起书名）；没给名字时
-    由生成流程拟一个并落库，之后同样固定沿用。"""
+    书名**不是整书的定调**：随总纲/剧情演进可以改，改完落库即可（别只在正文或
+    总纲里另起名字而不同步——那会让书架/封面/导出与正文对不上）。"""
     bits = []
     title = (novel.get("title") or "").strip()
     if title:
-        bits.append(f"书名：{title}（作者已定，全程沿用：不得改名，"
-                    "也不要在总纲/正文里给作品另起书名）")
+        bits.append(f"书名：{title}（当前书名。若总纲或剧情演进后不再贴切，"
+                    "可以改——改完必须用 set_novel 落库，不要只在文字里另起名字）")
     else:
         bits.append("书名：暂缺（作者还没定名）。生成总纲时顺便拟一个中文书名，"
-                    "用 set_novel 落库一次，之后全程沿用，不要反复换名")
+                    "用 set_novel 落库")
     if novel.get("genre"):
         bits.append(f"题材类型：{novel['genre']}（情节、意象、节奏都要贴合该题材的类型惯例）")
     lp = length_preset_of(novel)
@@ -1145,7 +1145,7 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
         parts.append(("总纲", _clip(novel.get("synopsis") or "", 4000), 4000))
         if prompt:
             parts.append(("作者简述", _clip(prompt, 1000), 1000))
-        # 已有设定要锁名：再生成/补全时禁止另起一套人名与书名
+        # 已有设定要锁名：再生成/补全时禁止另起一套人名（书名不在此列，书名可改）
         roster = build_roster(storage, novel_uid)
         if roster.strip():
             parts.append(("已有人员名单（禁止改名/另起一套）", roster, _BUDGET["roster"]))
@@ -1595,7 +1595,8 @@ _ACTIONS = {
         "temperature": 0.2,
     },
     "novel_title": {
-        "instruction": "根据作者简述，为这部小说拟一个中文书名。要求：4-8 个字，"
+        "instruction": "为这部小说拟一个中文书名（用于补书名，或在总纲/剧情演进后"
+                       "换一个更贴切的名字）。要求：4-8 个字，"
                        "有画面感或悬念，贴合题材与篇幅；不要书名号、不要标点、"
                        "不要解释、不要换行。只输出书名本身。",
         "temperature": 0.9,

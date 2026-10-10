@@ -44,8 +44,8 @@ def book_context(storage, novel_uid: str) -> str:
     rows = storage.list_chapters(novel_uid, with_body=False)
     _title = (novel.get("title") or "").strip()
     lines = [f"书名：{_title or '（未命名）'}"
-             + ("（作者已定，不得改名）" if _title
-                else "（作者未定名：生成总纲时拟一个并用 set_novel 落库，之后沿用）"),
+             + ("（可改：更贴大纲的名字就直接 set_novel 落库）" if _title
+                else "（作者未定名：生成总纲时拟一个并用 set_novel 落库）"),
              f"题材：{novel.get('genre') or '（未定）'}  风格：{novel.get('style') or '通用'}",
              f"篇幅档位：{novel.get('length_type') or 'long'}"]
     _sr = ""
@@ -172,9 +172,10 @@ SYSTEM = (
     "- gen_synopsis {prompt?}：起草总纲（自动过第一读者校验）；"
     "gen_volumes {prompt?}：分卷大纲+细纲落位\n"
     "【书级信息】\n"
-    "- set_novel {genre?, style?, length_type?, style_ref?, title?}：改题材/风格/篇幅档，"
+    "- set_novel {genre?, style?, length_type?, style_ref?, title?}：改题材/风格/篇幅档/书名，"
     "style_ref=风格库 uid（见书况里的风格库列表，切了立即影响后续生成）；"
-    "书名只有作者没定名时才能设，已定名会被服务端拒绝（作者主权）"
+    "书名可以随时改（总纲/剧情演进后更贴切的名字就改，改完落库即可，"
+    "别只在正文或总纲里另起名字）"
     "（length_type=short|medium|long）\n"
     "- set_volume {idx, title?, summary?}：改某一卷的卷名/卷纲（idx 从 1 起）\n"
     "- set_synopsis {synopsis} / set_volumes {volumes}：用户明确给内容时直接写入\n"
@@ -490,21 +491,25 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
                 patch["style_ref"] = ref
             if not patch:
                 return _bad("set_novel：没有要改的字段")
-            # 书名是作者主权：已定名时智能体改不动（其余字段照常），
-            # 未定名时允许落库（AI 拟名自动填充走这条）。
+            # 书名不是整书的定调：随时可改（总纲/剧情演进后更贴切就换），
+            # 唯一要求是「改名必须落库」——别只在正文里另起名字，那样书架/
+            # 封面/导出会和正文对不上。空标题一律拒绝（书名不能留空）。
             cur = (row.get("title") or "").strip()
-            new = patch.get("title")
-            if new is not None and cur and new != cur:
-                patch.pop("title", None)
-                if patch:
-                    storage.update_novel(novel_uid, **patch)
-                    return _ok(f"书名《{cur}》由作者定，保持不改；其余字段已更新"
-                               f"（{','.join(patch)}）。要改名请让作者明说")
-                return _bad(f"书名《{cur}》由作者定，不能擅自改名；"
-                            "如确需修改，请先向作者确认")
+            if "title" in patch:
+                new = str(patch.get("title") or "").strip()[:100]
+                if not new:
+                    patch.pop("title", None)
+                    if not patch:
+                        return _bad("set_novel：书名不能为空")
+                else:
+                    patch["title"] = new
             storage.update_novel(novel_uid, **patch)
             if "title" in patch:
-                return _ok(f"书名已定为《{patch['title']}》，之后全程沿用")
+                if patch["title"] != cur:
+                    was = f"（原《{cur}》）" if cur else ""
+                    return _ok(f"书名已改为《{patch['title']}》{was}"
+                               "；书架/封面/导出都会跟着更新")
+                return _ok(f"书名保持《{patch['title']}》")
             return _ok("书信息已更新（" + ",".join(patch) + "）")
         elif kind == "set_volume":
             novel_row = storage.get_novel(novel_uid) or {}

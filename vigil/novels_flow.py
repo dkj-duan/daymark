@@ -358,8 +358,10 @@ def _clean_title(text: str) -> str:
 
 def auto_title(storage, novel_uid: str, premise: str, cfg: dict, scene=None, *,
                should_stop=None) -> str:
-    """作者没定书名时，按简述拟一个并落库；定过名的绝不覆盖。
+    """书名还是空的时候，按简述拟一个并落库；已有书名绝不覆盖。
 
+    这条只负责「补空」：要换名走 `set_novel {title}`（书名不是整书的定调，
+    随时可改，只要落库），别让生成流程偷改作者看着满意的名字。
     返回落库的书名（没拟/失败返回空串）。只有一条 4-8 字的短输出，
     额度与温度都在 novels._ACTIONS['novel_title'] 里定死。"""
     row = storage.get_novel(novel_uid) or {}
