@@ -23,6 +23,7 @@ import NovelBatchModal from '../components/NovelBatchModal.jsx';
 import NovelExportModal from '../components/NovelExportModal.jsx';
 import NovelBatchRun from '../components/NovelBatchRun.jsx';
 import NovelChangeHistory from '../components/NovelChangeHistory.jsx';
+import NovelBookPanel from '../components/NovelBookPanel.jsx';
 import { styleLabel, lengthLabel } from '../novelPresets.js';
 import {
   cardGaps, makeSplitBlocks, normParagraphs, stripMetaTail, tryJson,
@@ -44,6 +45,7 @@ const MORE_ITEMS = [
   { key: 'autorun', label: '自动续写' },
   { key: 'review', label: '全书审读' },
   { key: 'replan', label: '结构复盘' },
+  { key: 'history', label: '改动历史' },
   { key: 'export', label: '导出 TXT' },
 ];
 const BATCH_STEPS = ['回滚', '细纲', '正文', '评审', '润色', '存档'];
@@ -499,6 +501,7 @@ export default function NovelWorkspace({ uid, go }) {
   const [agentStatus, setAgentStatus] = useState(null);  // 右栏助手状态
   const [ovTab, setOvTab] = useState('outline');    // 作品总览内嵌查看（预留）
   const [health, setHealth] = useState(null);       // 全局健康卡（左栏）
+  const [bookTab, setBookTab] = useState(null);     // 新版总览面板（null=关）
   const [batchShow, setBatchShow] = useState(true);  // 整页动画面板（可收起后台跑）
   const [noKey, setNoKey] = useState(false);
   const [chQuery, setChQuery] = useState('');
@@ -906,14 +909,20 @@ export default function NovelWorkspace({ uid, go }) {
     rewrite: `已清场，重新生成${chLabel}的完整正文（按细纲来，写完自动评审、润色、存档）`,
   };
   const quickActions = chapter ? [
+    { key: 'gen', label: '写整章', desc: '按细纲成文', primary: true,
+      command: agentCommands.gen },
+    { key: 'cont', label: '续写', desc: '接下来的故事',
+      command: `续写${chLabel}：顺着当前剧情自然往下写一段，先给我看再落库` },
     { key: 'polish', label: '润色', desc: '优化文字表达', command: agentCommands.polish },
     { key: 'expand', label: '扩写', desc: '丰富情节细节',
       command: `扩写${chLabel}：补充感官细节与人物微表情，不改情节事实，单独给我看` },
-    { key: 'cont', label: '续写', desc: '接下来的故事',
-      command: `续写${chLabel}：顺着当前剧情自然往下写一段，先给我看再落库` },
     { key: 'rewrite', label: '重写', desc: '重塑这一段落', command: agentCommands.rewrite },
     { key: 'talk', label: '角色对话', desc: '生成角色之间的对话',
       command: `在${chLabel}里生成一段角色之间的对话（符合各自语气），单独给我看，先别落库` },
+    { key: 'review', label: '审查', desc: '一致性核对', command: agentCommands.review },
+    { key: 'archive', label: '存档', desc: '摘要与状态写回', command: agentCommands.archive },
+  ] : [];
+  const moreActions = [
     { key: 'outline', label: '生成大纲', desc: '总纲与分卷',
       command: `为《${novel.title || '本书'}》生成全书大纲（总纲）：按`
         + `${lengthLabel(novel.length_type) || '长篇'}档位，`
@@ -922,7 +931,15 @@ export default function NovelWorkspace({ uid, go }) {
       command: `给我 3 个《${novel.title || '本书'}》接下来的剧情走向灵感，简短列出，别写正文` },
     { key: 'mat', label: '素材管理', desc: '要点清单',
       command: '整理本书的素材与设定要点，列成清单（人物/地点/物件/时间锚）' },
-  ] : [];
+    { key: 'autorun', label: '自动续写', desc: '推进 5 章，跑完汇报',
+      command: '自动续写：从下一章开始推进 5 章，逐章闭环（细纲→正文→评审→存档），'
+        + '额度用满自己停，跑完汇报' },
+    { key: 'bookreview', label: '全书审读', desc: '跨章一致性复盘',
+      command: '跑一次全书审读（跨章一致性复盘），列出问题清单' },
+    { key: 'replan', label: '结构复盘', desc: '扩章 / 缩章',
+      command: '对全书做一次结构复盘：对照总纲、剧情线进度与未收伏笔，'
+        + '判断剩余章数装不装得下——装不下就插章、拖沓就删章，删章先列清单等我确认' },
+  ];
   const askAgent = (text) => {
     setChatFocus((f) => f + 1);           // 聚焦右栏对话
     setDockCmd({ text, seq: Date.now() });
@@ -1865,25 +1882,22 @@ export default function NovelWorkspace({ uid, go }) {
               <div className="nwx-hc-ok">暂无风险，一切正常</div>
             )}
             <button type="button" className="nwx-hc-more"
-                    onClick={() => sidePanelRef.current?.openTab?.('overview')}>
+                    onClick={() => setBookTab('health')}>
               健康详情 ›
             </button>
           </div>
           <div className="nwx-entries">
-            {[['总纲', '全书骨架', () => sidePanelRef.current?.openSyn?.()],
-              ['人设', '人物与世界观',
-               () => sidePanelRef.current?.openBibleCat?.('character')],
-              ['剧情', '剧情线与伏笔',
-               () => sidePanelRef.current?.openBibleCat?.('plotline')],
-              ['章纲', '各章章纲', () => sidePanelRef.current?.openTab?.('outline')],
-              ['细纲', '本章细纲', () => sidePanelRef.current?.openCard?.()],
-              ['存档', '摘要与审查',
-               () => sidePanelRef.current?.openTab?.('archive')]].map(
-              ([l, d, fn]) => (
-                <button key={l} type="button" className="nwx-entry" onClick={fn}>
-                  <b>{l}</b><i>{d}</i>
-                </button>
-              ))}
+            {[['总纲', '全书骨架', 'synopsis'],
+              ['人设', '人物与世界观', 'bible'],
+              ['剧情', '剧情线与伏笔', 'plot'],
+              ['章纲', '各章章纲', 'outline'],
+              ['细纲', '本章细纲', 'card'],
+              ['存档', '摘要与审查', 'archive']].map(([l, d, k]) => (
+              <button key={l} type="button" className="nwx-entry"
+                      onClick={() => setBookTab(k)}>
+                <b>{l}</b><i>{d}</i>
+              </button>
+            ))}
           </div>
         </div>
 
@@ -1922,67 +1936,40 @@ export default function NovelWorkspace({ uid, go }) {
             </span>
           )}
           <span className="nwx-spacer" />
-          <span className={`nw-ai-state${aiRunning || batchRunning ? ' busy' : ''}`}
-                title={aiRunning ? 'AI 正在生成' : batchRunning ? '批量生成进行中' : 'AI 就绪'}>
+          <span className={`nw-ai-state${aiRunning || batchRunning ? ' busy' : ''}`}>
             <i />
             {aiRunning ? 'AI 生成中' : batchRunning ? '批量生成中' : 'AI 就绪'}
           </span>
-          <div className="nw-ops">
-            <Button size="small" type="primary" icon={<FormOutlined />}
-                    disabled={aiRunning || noKey || !chapter}
-                    onClick={async () => {
-                      await edApiRef.current?.flush();
-                      askAgent(agentCommands.gen);
-                    }}>写整章</Button>
-            <Button size="small" icon={<SafetyOutlined />}
-                    disabled={aiRunning || noKey || !chapter}
-                    onClick={async () => {
-                      await edApiRef.current?.flush();
-                      askAgent(agentCommands.review);
-                    }}>审查</Button>
-            <Button size="small" icon={<FileDoneOutlined />}
-                    disabled={aiRunning || noKey || !chapter}
-                    onClick={async () => {
-                      await edApiRef.current?.flush();
-                      askAgent(agentCommands.archive);
-                    }}>存档</Button>
-            <Tooltip title="查看 AI 对正文的手术刀改动，可单条撤销">
-              <Button size="small" icon={<HistoryOutlined />}
-                      disabled={!chapter}
-                      onClick={() => setChgOpen(true)}>改动</Button>
-            </Tooltip>
-            <Dropdown trigger={['click']} menu={{
-              items: MORE_ITEMS,
-              onClick: ({ key }) => {
-                if (key === 'batch' || key === 'rewrite') {
-                  if (!chapters.length) return;
-                  setBatchMode(key === 'rewrite' ? 'rewrite' : 'generate');
-                  setBatchOpen(true);
-                } else if (key === 'autorun') {
-                  modal.confirm({
-                    title: '自动续写？',
-                    content: '目标驱动逐章闭环推进（细纲→正文→评审→存档），'
-                      + '本轮最多 5 章：额度用满自动停、断点可续，'
-                      + '卷末跑一次全书审读再停。随时可叫停。',
-                    okText: '开跑',
-                    onOk: startAutoRun,
-                  });
-                } else if (key === 'review') {
-                  startBookReview();
-                } else if (key === 'replan') {
-                  askAgent('对全书做一次结构复盘：对照总纲、剧情线进度与未收伏笔，'
-                    + '判断剩余章数装不装得下还要讲的故事——装不下就插章（带细纲卡）、'
-                    + '拖沓就删章；删章先列清单等我确认；结局仍留在全书最后一章。');
-                } else if (key === 'export') setExportOpen(true);
-              },
-            }}>
-              <Button size="small" icon={<MoreOutlined />}>更多</Button>
-            </Dropdown>
-          </div>
-          <Button size="small" className="nwx-aimod" disabled={!chapter || aiRunning}
-                  onClick={() => setAiOpen(true)}>AI 修改</Button>
-          <Button size="small" disabled={!chapter}
-                  onClick={() => edApiRef.current?.flush()}>保存</Button>
+          <Dropdown trigger={['click']} menu={{
+            items: MORE_ITEMS,
+            onClick: ({ key }) => {
+              if (key === 'batch' || key === 'rewrite') {
+                if (!chapters.length) return;
+                setBatchMode(key === 'rewrite' ? 'rewrite' : 'generate');
+                setBatchOpen(true);
+              } else if (key === 'history') {
+                setChgOpen(true);
+              } else if (key === 'autorun') {
+                modal.confirm({
+                  title: '自动续写？',
+                  content: '目标驱动逐章闭环推进（细纲→正文→评审→存档），'
+                    + '本轮最多 5 章：额度用满自动停、断点可续，'
+                    + '卷末跑一次全书审读再停。随时可叫停。',
+                  okText: '开跑',
+                  onOk: startAutoRun,
+                });
+              } else if (key === 'review') {
+                startBookReview();
+              } else if (key === 'replan') {
+                askAgent('对全书做一次结构复盘：对照总纲、剧情线进度与未收伏笔，'
+                  + '判断剩余章数装不装得下还要讲的故事——装不下就插章（带细纲卡）、'
+                  + '拖沓就删章；删章先列清单等我确认；结局仍留在全书最后一章。');
+              } else if (key === 'export') setExportOpen(true);
+            },
+          }}>
+            <Button size="small" type="text" icon={<MoreOutlined />}
+                    title="更多（批量/续写/审读/复盘/导出…）" />
+          </Dropdown>
         </div>
 
         {/* AI 变更条：生成结果不必点进对话框——变化直接列在这里 */}
@@ -2086,6 +2073,7 @@ export default function NovelWorkspace({ uid, go }) {
             <NovelSessionChat uid={uid} mode="panel"
                               onChanged={() => load()}
                               quickActions={quickActions}
+                              moreActions={moreActions}
                               command={dockCmd}
                               onCommandUsed={() => setDockCmd(null)}
                               onStatus={setAgentStatus}
@@ -2175,6 +2163,27 @@ export default function NovelWorkspace({ uid, go }) {
           setRemoteBody(ch.id, ch.body || '');
           edApiRef.current?.reset(ch.body || '');
           setIssues(null);   // 回滚后旧审查结论作废
+        }}
+      />
+
+      {/* 新版作品总览面板（点左栏「作品总览」入口打开；要深改再进旧抽屉） */}
+      <NovelBookPanel
+        open={!!bookTab}
+        tab={bookTab}
+        novel={novel}
+        chapters={chapters}
+        bible={bible}
+        chapter={chapter}
+        currentNo={chapter ? chNo(chapter) : 0}
+        health={health}
+        onClose={() => setBookTab(null)}
+        onEdit={(t) => {
+          setBookTab(null);
+          sidePanelRef.current?.openTab?.(t);
+        }}
+        onSwitchChapter={(id) => {
+          setBookTab(null);
+          switchChapter(id);
         }}
       />
 

@@ -2755,11 +2755,14 @@ li.on > .nwc-row {
 }
 .nwx-book-title:focus { outline: none; border-bottom: 1px solid var(--primary); }
 .nwx-book-meta span { font-size: 11px; color: var(--text3); }
-/* 章节列表沿用 nw-chapters 内部件，只改容器形态 */
+/* 章节列表沿用 nw-chapters 内部件，只改容器形态（重置旧浮层的隐藏态） */
 .nwx-left .nw-chapters {
   position: static; width: auto; flex: 1; min-height: 0;
   border: none; border-radius: 0; background: none;
   display: flex; flex-direction: column;
+  opacity: 1; transform: none; visibility: visible;
+  pointer-events: auto; box-shadow: none; padding: 8px 10px;
+  left: auto; top: auto; bottom: auto; z-index: auto;
 }
 .nwx-partner {
   display: flex; gap: 8px; align-items: center; margin: 8px; padding: 10px;
@@ -2944,6 +2947,74 @@ li.on > .nwc-row {
 .nws-chip.card b { font-size: 12px; font-weight: 600; color: var(--text); }
 .nws-chip.card i { font-style: normal; font-size: 10.5px; color: var(--text3); }
 .nws-chip.card:hover b { color: var(--primary); }
+.nws-more-toggle {
+  border: none; background: none; color: var(--text3); font-size: 11px;
+  cursor: pointer; padding: 2px 4px 6px; align-self: flex-start;
+}
+.nws-more-toggle:hover { color: var(--primary); }
+
+/* ===== 新版作品总览面板（NovelBookPanel：阅读优先，深改进旧抽屉） ===== */
+.nbp-tabs {
+  display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border); padding-bottom: 10px;
+}
+.nbp-tabs button {
+  border: 1px solid var(--border); background: var(--card); color: var(--text2);
+  font-size: 12px; border-radius: 999px; padding: 4px 14px; cursor: pointer;
+}
+.nbp-tabs button.on {
+  border-color: var(--primary); color: var(--primary);
+  background: var(--primary-weak); font-weight: 600;
+}
+.nbp-spacer { flex: 1; }
+.nbp-edit {
+  border: none; background: none; color: var(--primary); font-size: 12px;
+  cursor: pointer;
+}
+.nbp-body { max-height: 62vh; overflow: auto; padding-top: 10px; }
+.nbp-sec h4 {
+  margin: 12px 0 6px; font-size: 12.5px; color: var(--text);
+  font-weight: 700;
+}
+.nbp-sec h4:first-child { margin-top: 0; }
+.nbp-text {
+  font-size: 13px; color: var(--text2); line-height: 1.9;
+  white-space: pre-wrap;
+}
+.nbp-row {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 10px; margin-bottom: 6px;
+}
+.nbp-row b {
+  font-size: 12.5px; color: var(--text); display: flex; gap: 6px;
+  align-items: center; flex-wrap: wrap;
+}
+.nbp-row b em { font-style: normal; font-size: 11px; color: var(--text3); font-weight: 400; }
+.nbp-row span { font-size: 12px; color: var(--text2); line-height: 1.7; white-space: pre-wrap; }
+.nbp-row i { font-style: normal; font-size: 11px; color: var(--text3); }
+.nbp-stats {
+  display: flex; gap: 16px; font-size: 11px; color: var(--text3);
+  padding: 10px 12px; background: var(--surface-3); border-radius: 10px;
+}
+.nbp-stats b { font-size: 15px; color: var(--text); margin-right: 3px; }
+.nbp-risks { margin: 0; padding-left: 4px; list-style: none; }
+.nbp-risks li {
+  font-size: 12px; color: var(--text2); padding: 5px 0 5px 10px;
+  border-left: 3px solid var(--text3); margin-bottom: 4px; line-height: 1.6;
+}
+.nbp-risks li.high { border-left-color: #e11d48; }
+.nbp-risks li.mid { border-left-color: var(--primary); }
+.nbp-empty { font-size: 12px; color: var(--text3); padding: 8px 0; margin: 0; }
+.nbp-chrow {
+  width: 100%; display: flex; flex-direction: column; gap: 2px;
+  text-align: left; border: 1px solid var(--border); border-radius: 10px;
+  padding: 8px 10px; margin-bottom: 6px; cursor: pointer;
+  background: var(--card);
+}
+.nbp-chrow:hover { border-color: var(--primary); }
+.nbp-chrow.on { border-color: var(--primary); background: var(--primary-weak); }
+.nbp-chrow b { font-size: 12.5px; color: var(--text); }
+.nbp-chrow span { font-size: 11.5px; color: var(--text3); }
 
 /* ===== 左栏·作品总览（全局健康卡 + 总纲/人设/剧情/章纲/细纲/存档 点击显示） ===== */
 .nwx-ov {

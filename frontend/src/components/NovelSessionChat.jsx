@@ -85,7 +85,7 @@ function Bubble({ m }) {
 export default function NovelSessionChat({
   uid, onGoWorkspace, onChanged, mode = 'full', onClose,
   quickActions = [], command = null, onCommandUsed, onStatus,
-  focusSignal = 0, placeholder = '',
+  focusSignal = 0, placeholder = '', moreActions = [],
 }) {
   const { message } = AntApp.useApp();
   const [sessions, setSessions] = useState([]);
@@ -93,6 +93,7 @@ export default function NovelSessionChat({
   const [msgs, setMsgs] = useState([]);
   const [input, setInput] = useState('');
   const [job, setJob] = useState(null);
+  const [showMore, setShowMore] = useState(false);   // 「更多指令」折叠组
   const [live, setLive] = useState({ think: '', tools: [], text: '' });
   const streamRef = useRef(null);
   const pollRef = useRef(null);
@@ -394,6 +395,27 @@ export default function NovelSessionChat({
                 </button>
               ))}
             </div>
+          )}
+          {moreActions.length > 0 && (
+            <>
+              <button type="button" className="nws-more-toggle"
+                      onClick={() => setShowMore((v) => !v)}>
+                {showMore ? '收起更多指令 ⌃' : '更多指令 ⌄'}
+              </button>
+              {showMore && (
+                <div className="nws-quickbar">
+                  {moreActions.map((a) => (
+                    <button key={a.key} type="button"
+                            className={`nws-chip${a.desc ? ' card' : ''}`}
+                            disabled={!!job || !sid}
+                            onClick={() => say(a.command)}>
+                      <b>{a.label}</b>
+                      {a.desc ? <i>{a.desc}</i> : null}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
           )}
           <CommandBar
             value={input}
