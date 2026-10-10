@@ -28,6 +28,9 @@ import {
 } from '../novelRules.js';
 
 const AUTOSAVE_MS = 1500;
+// 保底落盘间隔：纯防抖会被连续改动一直顺延——AI 流式写入 400ms 一拍，
+// 全程一次都存不上（中途关窗/断电整段丢），脏了超过这个时长必须落一次
+const AUTOSAVE_MAX_MS = 3000;
 const POLL_MS = 400;
 const ACTION_LABELS = {
   gen_chapter: '写整章', continue: '继续写作', chapter_card: '起草细纲',
@@ -166,6 +169,7 @@ const ChapterEditor = memo(function ChapterEditor({
   const edRef = useRef(null);        // TipTap 实例
   const mdRef = useRef(initialBody || '');
   const dirtyRef = useRef(false);
+  const dirtySinceRef = useRef(0);   // 本轮未保存的起点（保底落盘计时用）
   const timerRef = useRef(null);
   const [val, setVal] = useState(initialBody || '');   // 远端正文（未脏时才灌入）
   const [dirty, setDirty] = useState(false);
@@ -177,6 +181,7 @@ const ChapterEditor = memo(function ChapterEditor({
     if (!chapterId || !dirtyRef.current) return true;
     // 批量生成锁定期间禁止写回：服务端正在写这一章，本地旧快照会把正文盖掉
     if (readOnly) return true;
+    dirtySinceRef.current = 0;   // 一次保存尝试算一段落（失败也重新计时，别原地打转）
     // 以编辑器当前内容为准。mdRef 在「外部灌入」（批量写库后 load 刷新）
     // 走 setContent 时不会更新，拿着旧 mdRef 去 PUT 会把刚生成的正文清空
     const ed = edRef.current;
@@ -200,9 +205,17 @@ const ChapterEditor = memo(function ChapterEditor({
   }, [chapterId, onSaved, message, readOnly]);
 
   const schedule = useCallback(() => {
+    if (!dirtySinceRef.current) dirtySinceRef.current = Date.now();
     clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => { flush(); }, AUTOSAVE_MS);
+    // 正常输入：停 AUTOSAVE_MS 落盘；连续改动（AI 流式写入 400ms 一拍）：
+    // 防抖会一直被顺延成全程不落盘，所以最迟从脏起点算 AUTOSAVE_MAX_MS 落一次
+    const left = AUTOSAVE_MAX_MS - (Date.now() - dirtySinceRef.current);
+    timerRef.current = setTimeout(
+      () => { flush(); }, Math.max(0, Math.min(AUTOSAVE_MS, left)));
   }, [flush]);
+  /* 流式写入的脏标记在 sel() 闭包里（创建时捕获），经 ref 拿最新 schedule */
+  const scheduleRef = useRef(schedule);
+  scheduleRef.current = schedule;
 
   const onChange = useCallback((md) => {
     if (md === mdRef.current && !dirtyRef.current) return;   // 内容没变的假 update 不算改动
@@ -224,6 +237,7 @@ const ChapterEditor = memo(function ChapterEditor({
     if (next === mdRef.current) return;   // 内容一致不碰编辑器（免得重置光标）
     mdRef.current = next;
     setVal(next);
+    setSavedAt(Date.now());   // 灌进来的是服务端已落库的正文（对话跟写），状态如实显示
   }, [initialBody]);
 
   /* 直接改编辑器文档后（修复预览等），把 mdRef 从编辑器刷回来 */
@@ -313,6 +327,7 @@ const ChapterEditor = memo(function ChapterEditor({
         if (ok) {
           clearBackup = null;
           dirtyRef.current = true; setDirty(true); onDirty?.();
+          scheduleRef.current();   // AI 边写边存，别只等整轮跑完那一次 flush
         }
         return ok;
       },
