@@ -2408,24 +2408,21 @@ li.on > .nwc-row {
 /* ===== 右栏第二版：AI 助手全高 ===== */
 .nwx-right .nwx-assist { flex: 1; }
 
-/* ===== 新版作品总览面板（NovelBookPanel：阅读优先，深改进旧抽屉） ===== */
+/* ===== 作品总览面板（NovelBookPanel：看与改都在这里） ===== */
 .nbp-tabs {
   display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
   border-bottom: 1px solid var(--border); padding-bottom: 10px;
 }
-.nbp-tabs button {
+/* :not(.ant-btn)：页签右边那颗「新建设定」是 antd 按钮，别被pill 规则吃掉 */
+.nbp-tabs button:not(.ant-btn) {
   border: 1px solid var(--border); background: var(--card); color: var(--text2);
   font-size: 12px; border-radius: 999px; padding: 4px 14px; cursor: pointer;
 }
-.nbp-tabs button.on {
+.nbp-tabs button:not(.ant-btn).on {
   border-color: var(--primary); color: var(--primary);
   background: var(--primary-weak); font-weight: 600;
 }
 .nbp-spacer { flex: 1; }
-.nbp-edit {
-  border: none; background: none; color: var(--primary); font-size: 12px;
-  cursor: pointer;
-}
 .nbp-body { max-height: 62vh; overflow: auto; padding-top: 10px; }
 .nbp-sec h4 {
   margin: 12px 0 6px; font-size: 12.5px; color: var(--text);
