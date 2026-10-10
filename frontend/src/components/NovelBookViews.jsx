@@ -2,7 +2,7 @@
    原先这些都长在右侧抽屉 NovelSidePanel 里；抽屉外壳废掉后收进这里，
    由 NovelBookPanel 负责页签装配。契约不变：LazyInput 失焦保存。 */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Input } from 'antd';
+import { App as AntApp, Button, Empty, Input, Popconfirm, Tag } from 'antd';
 import {
   ApartmentOutlined, CheckOutlined, DeleteOutlined, FieldTimeOutlined,
   GlobalOutlined, HourglassOutlined, RobotOutlined, UserOutlined,
@@ -69,9 +69,8 @@ export function LazyInput({ area, value, onSave, ...props }) {
   );
 }
 
-/* 总纲：完整阅读 + 编辑 + AI 起草 + 应用草稿 */
-export function SynopsisView({ novel, uid, onNovelReload, aiRunning, onRunAi,
-                              aiDraft, onClearDraft, onDraftText, onOpenGenesis }) {
+/* 总纲：完整阅读 + 编辑（起草交给右栏对话框：gen_synopsis/set_synopsis 工具） */
+export function SynopsisView({ novel, uid, onNovelReload }) {
   const { message } = AntApp.useApp();
   const [editing, setEditing] = useState(false);
   const [syn, setSyn] = useState(novel.synopsis || '');
@@ -99,30 +98,14 @@ export function SynopsisView({ novel, uid, onNovelReload, aiRunning, onRunAi,
       ) : (
         <>
           <div className="nvo-syn-text full">
-            {novel.synopsis || '（还没有总纲——点「AI 起草」，或点「编辑」自己写）'}
+            {novel.synopsis
+              || '（还没有总纲——在右侧对话框输入 / 选「生成总纲」，补一句简述再发；或点「编辑」自己写）'}
           </div>
           <div className="nvo-card-foot">
-            <Button size="small" icon={<RobotOutlined />} disabled={aiRunning}
-                    onClick={() => onRunAi('synopsis_draft')}>AI 起草</Button>
-            <button className="nvo-link"
-                    title="一段简述 → 总纲 / 人物与世界观 / 伏笔 / 分卷大纲与细纲 / 章节"
-                    onClick={() => onOpenGenesis?.()}>生成全书框架</button>
-            <span className="nvo-flex" />
             <Button size="small" type="primary" onClick={() => setEditing(true)}>编辑</Button>
+            <span className="nvo-flex" />
+            <span className="nvc-hint">起草总纲：对话框输入 / → 选「生成总纲」→ 补一句简述 → 回车</span>
           </div>
-          {aiDraft && aiDraft.target === 'synopsis' && (
-            <div className="nvo-card nvo-draft">
-              <div className="nvo-card-name">AI 草稿（未应用）</div>
-              <Input.TextArea rows={6} value={aiDraft.text}
-                              onChange={(e) => onDraftText?.(e.target.value)} />
-              <div className="nvo-card-foot">
-                <span className="nvo-flex" />
-                <Button size="small" onClick={onClearDraft}>丢弃</Button>
-                <Button size="small" type="primary" icon={<CheckOutlined />}
-                        onClick={() => save(aiDraft.text)}>应用</Button>
-              </div>
-            </div>
-          )}
         </>
       )}
     </div>
@@ -161,8 +144,10 @@ export function BibleCard({ card, onOpen }) {
           <span className="nvb-tags">
             {card.category === 'character' && ex.role && (
               <span className={roleColor}>{ex.role}</span>)}
-            {card.category === 'character' && ex.gender && (
-              <span className="nvb-tag">{ex.gender}</span>)}
+            {card.category === 'character' && (ex.gender || ex.age) && (
+              <span className="nvb-tag">
+                {[ex.gender, ex.age].filter(Boolean).join(' · ')}
+              </span>)}
             {card.category === 'foreshadow' && (
               <span className={`nvb-tag stage-${ex.status || 'planted'}`}>{stage.text}</span>)}
             {card.category === 'world' && ex.rules && <span className="nvb-tag rule">硬规则</span>}
@@ -185,14 +170,24 @@ export function BibleCard({ card, onOpen }) {
         )}
         {card.category === 'plotline' && (
           <div className="nvb-two col">
+            {ex.goal && <span className="nvb-beat">目标：{ex.goal}</span>}
             <span className="nvb-beat">
               进度：{ex.progress || '（未记录——写完一章存档时自动写回）'}
             </span>
+            {(ex.beats || []).slice(0, 3).map((b, i) => (
+              <span key={i} className="nvb-beat">
+                节拍{b.at ? `·${b.at}` : ''}：{b.event}
+              </span>
+            ))}
+            {(ex.beats || []).length > 3 && (
+              <span className="nvb-beat">…共 {ex.beats.length} 个节拍</span>
+            )}
           </div>
         )}
-        {card.category === 'timeline' && (ex.anchors || []).length > 0 && (
+        {card.category === 'timeline' && (ex.span || (ex.anchors || []).length > 0) && (
           <div className="nvb-two col">
-            {ex.anchors.slice(0, 4).map((a, i) => (
+            {ex.span && <span className="nvb-beat">跨度：{ex.span}</span>}
+            {(ex.anchors || []).slice(0, 4).map((a, i) => (
               <span key={i} className="nvb-beat">
                 死线：{a.name}
                 {a.deadline ? `（${a.deadline}）` : ''}
@@ -227,6 +222,7 @@ export function BibleEditForm({ card, onSave, onDelete }) {
     content: card.content || '',
     role: ex.role || '',
     gender: ex.gender || '',
+    age: ex.age || '',
     surface: (ex.goals || {}).surface || '',
     deep: (ex.goals || {}).deep || '',
     soul: (ex.goals || {}).soul || '',
@@ -257,6 +253,7 @@ export function BibleEditForm({ card, onSave, onDelete }) {
     consider('speech', ex.speech || '', patch.speech !== undefined ? next.speech : undefined);
     consider('role', ex.role || '', patch.role !== undefined ? next.role : undefined);
     consider('gender', ex.gender || '', patch.gender !== undefined ? next.gender : undefined);
+    consider('age', ex.age || '', patch.age !== undefined ? next.age : undefined);
     consider('suggest_pos', ex.suggest_pos || '', patch.suggest_pos !== undefined ? next.suggest_pos : undefined);
     if (patch.aliases !== undefined) {
       const arr = next.aliases.split(/[、,]/).map((s) => s.trim()).filter(Boolean);
@@ -286,8 +283,10 @@ export function BibleEditForm({ card, onSave, onDelete }) {
         <>
           <div className="nvb-grid">
             <SelectLikeRole value={ex.role} onPick={(v) => commit({ role: v || '' })} />
-            <LazyInput size="small" value={draft.gender || ''} placeholder="性别/年龄"
+            <LazyInput size="small" value={draft.gender || ''} placeholder="性别"
                        onSave={p('gender')} />
+            <LazyInput size="small" value={draft.age || ''} placeholder="年龄（如 29 / 二十七八）"
+                       onSave={p('age')} />
           </div>
           <LazyInput size="small" value={draft.aliases}
                      placeholder="别名/昵称（逗号分隔）" onSave={p('aliases')} />
@@ -339,7 +338,6 @@ export function BibleEditForm({ card, onSave, onDelete }) {
 /* 章纲：分卷结构 + 每卷章节预览（点章切章）+ 卷纲编辑 + AI 生成本卷细纲 */
 export function VolumePlanView({ novel, chapters, uid, chapter, onNovelReload,
                                  onSwitchChapter, aiRunning, onRunAi,
-                                 aiDraft, onClearDraft, onDraftText,
                                  planJob, onPlanVolume, onOpenVol }) {
   const { message } = AntApp.useApp();
   const saveVolume = (idx, patch) => {
@@ -395,22 +393,6 @@ export function VolumePlanView({ novel, chapters, uid, chapter, onNovelReload,
               )}
               <button className="nvo-link" onClick={() => onOpenVol?.(v.idx)}>编辑卷纲</button>
             </div>
-            {aiDraft && aiDraft.target === 'volume' && aiDraft.volIdx === v.idx && (
-              <div className="nvo-draft">
-                <div className="nvo-card-name">AI 草稿（未应用）</div>
-                <Input.TextArea rows={6} value={aiDraft.text}
-                                onChange={(e) => onDraftText?.(e.target.value)} />
-                <div className="nvo-card-foot">
-                  <span className="nvo-flex" />
-                  <Button size="small" onClick={onClearDraft}>丢弃</Button>
-                  <Button size="small" type="primary" icon={<CheckOutlined />}
-                          onClick={() => saveVolume(v.idx, { summary: aiDraft.text })
-                            .then((ok) => { if (ok) onClearDraft?.(); })}>
-                    应用为卷摘要
-                  </Button>
-                </div>
-              </div>
-            )}
             {vchs.length > 0 && (
               <div className="nvo-vol-chs">
                 {vchs.map((ch) => (
@@ -642,6 +624,127 @@ export function CardForm({ chapter, characters = [], openForeshadows = [],
                 onClick={() => onRunAi('chapter_card')}>AI 起草细纲</Button>
       </div>
       {chapter.outline && <p className="nvc-hint">章纲：{chapter.outline}</p>}
+    </div>
+  );
+}
+
+/* ---------- 作者偏好（会注入每次生成的提示词）+ 工作备忘 ----------
+   偏好本来只在后台攒（智能体 note_preference / 采纳反馈沉淀），页面上看不到。
+   这里给作者一个「看 + 改 + 删 + 手动加」的地方：写得越具体，AI 越照做。 */
+const PREF_KIND = {
+  manual: { text: '手动添加', color: 'blue' },
+  explicit: { text: '智能体记下', color: 'purple' },
+  accept: { text: '采纳沉淀', color: 'green' },
+  reject: { text: '撤销沉淀', color: 'red' },
+};
+
+const fmtPrefAt = (at) => {
+  const n = Number(at || 0);
+  return n ? new Date(n * 1000).toLocaleDateString('zh-CN') : '';
+};
+
+export function PrefsView({ uid, novel, onNovelReload }) {
+  const { message } = AntApp.useApp();
+  const [prefs, setPrefs] = useState(() => novel.agent_prefs || []);
+  const [note, setNote] = useState(novel.agent_note || '');
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { setPrefs(novel.agent_prefs || []); }, [novel.agent_prefs]);
+  useEffect(() => { setNote(novel.agent_note || ''); }, [novel.agent_note]);
+
+  /* 偏好在库里是整列 JSON，编辑/删除都按下标：一律以服务端返回的列表回填，
+     避免本地下标与服务端错位（删错人比不显示更糟）。
+     注意 onNovelReload 必须收到 novel 对象——空参调用会把书的 state 清成 undefined。 */
+  const apply = (d, okText) => {
+    setPrefs(d?.prefs || []);
+    if (d?.novel) onNovelReload?.(d.novel);
+    message.success(okText);
+  };
+  const add = async () => {
+    const t = draft.trim();
+    if (!t) { message.warning('先写一句偏好'); return; }
+    setBusy(true);
+    try {
+      apply(await api('POST', `/api/novels/${uid}/prefs`, { note: t }),
+            '已加入偏好：之后每次生成都会带上');
+      setDraft('');
+    } catch (e) { message.error(e.message); } finally { setBusy(false); }
+  };
+  const edit = async (idx, next) => {
+    if (!String(next || '').trim()) { message.warning('偏好不能留空'); return; }
+    try {
+      apply(await api('PUT', `/api/novels/${uid}/prefs/${idx}`, { note: next }),
+            '偏好已更新');
+    } catch (e) { message.error(e.message); }
+  };
+  const remove = async (idx) => {
+    try {
+      apply(await api('DELETE', `/api/novels/${uid}/prefs/${idx}`),
+            '已删除这条偏好');
+    } catch (e) { message.error(e.message); }
+  };
+  const saveNote = (v) => {
+    setNote(v);
+    api('PUT', `/api/novels/${uid}/note`, { note: v })
+      .then((d) => {
+        message.success('工作备忘已保存');
+        if (d?.novel) onNovelReload?.(d.novel);
+      })
+      .catch((e) => message.error(`备忘保存失败：${e.message}`));
+  };
+
+  return (
+    <div className="nbp-sec nbp-prefs">
+      <div className="nbp-prefs-head">
+        <b>作者偏好（{prefs.length}）</b>
+        <span className="nbp-hint">
+          每次生成都会注入提示词（总纲 / 细纲 / 正文 / 评审）；
+          与铁律冲突时以铁律为准。改完立即生效，不用重新生成设定。
+        </span>
+      </div>
+      <div className="nbp-prefs-add">
+        <Input value={draft} maxLength={300} allowClear
+               placeholder="例如：多用短句，少用排比；对话不写「他说道」"
+               onChange={(e) => setDraft(e.target.value)}
+               onPressEnter={add} />
+        <Button type="primary" size="small" loading={busy} onClick={add}>
+          加入
+        </Button>
+      </div>
+      {prefs.length === 0 ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+               description="还没有偏好——写一句，AI 之后每次都照做" />
+      ) : (
+        <ul className="nbp-prefs-list">
+          {prefs.map((p, i) => (
+            <li key={`${i}-${p.at || 0}-${p.note || ''}`} className="nbp-pref-row">
+              <Tag color={(PREF_KIND[p.kind] || {}).color || 'default'}>
+                {(PREF_KIND[p.kind] || { text: p.kind || '偏好' }).text}
+              </Tag>
+              <LazyInput className="nbp-pref-input" value={p.note || ''}
+                         maxLength={300} onSave={(v) => edit(i, v)} />
+              <span className="nbp-pref-at">{fmtPrefAt(p.at)}</span>
+              <Popconfirm title="删除这条偏好？" okText="删除" cancelText="取消"
+                          okButtonProps={{ danger: true }}
+                          onConfirm={() => remove(i)}>
+                <Button size="small" type="text" danger title="删除"
+                        icon={<DeleteOutlined />} />
+              </Popconfirm>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="nbp-prefs-head nbp-prefs-note">
+        <b>工作备忘</b>
+        <span className="nbp-hint">
+          智能体的跨会话记忆（它自己会往里写「下一步做什么」），你也可以直接改。
+        </span>
+      </div>
+      <LazyInput area rows={5} value={note} maxLength={20000}
+                 placeholder="例如：第三章之后开始收红绳伏笔；主角别再用「然后」……"
+                 onSave={saveNote} />
     </div>
   );
 }

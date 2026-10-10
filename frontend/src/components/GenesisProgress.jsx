@@ -2,7 +2,7 @@
    步骤状态由书库数据推导；会话智能体执行动作后 onChanged 刷新。 */
 import React, { useEffect, useState } from 'react';
 import { App as AntApp, Button, Empty, Modal, Tag } from 'antd';
-import { CheckOutlined, RightOutlined } from '@ant-design/icons';
+import { CheckOutlined, RightOutlined, ArrowRightOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
 
 const STEPS = [
@@ -17,9 +17,31 @@ const CAT_LABEL = {
   plotline: '剧情线', timeline: '时间线',
 };
 
+/* 设定完整度：没剧情线/没时间线、或人物缺性别年龄、剧情线缺节拍、时间线缺死线
+   都算「设定没做完」——页签空着多半就是这些字段没落库 */
+function bibleGaps(bible) {
+  const noPlot = !bible.some((c) => c.category === 'plotline');
+  const noTl = !bible.some((c) => c.category === 'timeline');
+  const chars = bible.filter((c) => c.category === 'character'
+    && (!(c.extras || {}).gender || !(c.extras || {}).age)).length;
+  const plots = bible.filter((c) => c.category === 'plotline'
+    && (!(c.extras || {}).goal || !(c.extras || {}).progress
+        || !((c.extras || {}).beats || []).length)).length;
+  const tls = bible.filter((c) => c.category === 'timeline'
+    && (!(c.extras || {}).span
+        || !((c.extras || {}).anchors || []).length)).length;
+  return {
+    noPlot, noTl, chars, plots, tls,
+    total: chars + plots + tls + (noPlot ? 1 : 0) + (noTl ? 1 : 0),
+  };
+}
+
 function stepState(key, novel, bible, chapters) {
   if (key === 1) return novel.synopsis ? 'done' : 'todo';
-  if (key === 2) return bible.length ? 'done' : 'todo';
+  if (key === 2) {
+    if (!bible.length) return 'todo';
+    return bibleGaps(bible).total ? 'doing' : 'done';
+  }
   if (key === 3) return (novel.volumes || []).length ? 'done' : 'todo';
   return chapters.length ? 'done' : 'todo';
 }
@@ -29,7 +51,18 @@ function stepMeta(key, novel, bible, chapters) {
     const n = (novel.synopsis || '').length;
     return n ? `总纲 ${n} 字` : '待生成';
   }
-  if (key === 2) return bible.length ? `设定卡 ${bible.length}` : '待生成';
+  if (key === 2) {
+    if (!bible.length) return '待生成';
+    const g = bibleGaps(bible);
+    if (!g.total) return `设定卡 ${bible.length} · 字段齐`;
+    const bits = [];
+    if (g.noPlot) bits.push('缺剧情线');
+    if (g.noTl) bits.push('缺时间线');
+    if (g.chars) bits.push(`${g.chars} 人缺性别/年龄`);
+    if (g.plots) bits.push(`${g.plots} 线缺节拍`);
+    if (g.tls) bits.push(`${g.tls} 线缺死线`);
+    return `设定卡 ${bible.length} · ${bits.join('、')}`;
+  }
   if (key === 3) {
     const v = (novel.volumes || []).length;
     return v ? `${v} 卷` : '待生成';
@@ -78,12 +111,18 @@ function SynopsisCard({ novel, uid, onChanged, onClose }) {
 
 function BibleCards({ bible, onChanged }) {
   const { message } = AntApp.useApp();
-  const groups = ['character', 'world', 'foreshadow'];
+  /* 五类都要画：只渲染人物/世界观/伏笔时，剧情线与时间线明明有数据也看不见 */
+  const groups = ['character', 'world', 'plotline', 'foreshadow', 'timeline'];
   const save = async (card, patch) => {
     try {
       await api('PUT', `/api/novels/bible/${card.id}`, patch);
       onChanged && onChanged();
     } catch (e) { message.error(e.message); }
+  };
+  const saveExtra = (card, key, value) => {
+    const v = String(value || '').trim();
+    if (v === String((card.extras || {})[key] || '')) return;
+    save(card, { extras: { ...(card.extras || {}), [key]: v } });
   };
   return (
     <div className="gpv">
@@ -120,6 +159,59 @@ function BibleCards({ bible, onChanged }) {
                                  save(c, { extras: { ...(c.extras || {}), rules: v } });
                                }
                              }} />
+                    )}
+                    {g === 'character' && (
+                      <div className="gpv-row">
+                        <input className="gpv-input sm" placeholder="性别"
+                               defaultValue={(c.extras || {}).gender || ''}
+                               onBlur={(e) => saveExtra(c, 'gender', e.target.value)} />
+                        <input className="gpv-input sm" placeholder="年龄"
+                               defaultValue={(c.extras || {}).age || ''}
+                               onBlur={(e) => saveExtra(c, 'age', e.target.value)} />
+                      </div>
+                    )}
+                    {g === 'plotline' && (
+                      <>
+                        <input className="gpv-input" placeholder="这条线的终点目标（失焦保存）"
+                               defaultValue={(c.extras || {}).goal || ''}
+                               onBlur={(e) => saveExtra(c, 'goal', e.target.value)} />
+                        <textarea className="gpv-area xs" rows={2}
+                                  placeholder="起点状态 / 当前进度（失焦保存）"
+                                  defaultValue={(c.extras || {}).progress || ''}
+                                  onBlur={(e) => saveExtra(c, 'progress', e.target.value)} />
+                        {((c.extras || {}).beats || []).length ? (
+                          <div className="gpv-beats">
+                            {((c.extras || {}).beats || []).slice(0, 4).map((b, i) => (
+                              <span key={i}>
+                                {b.at ? `${b.at} · ` : ''}{b.event}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="gpv-empty sm">还没有关键节拍——在作品总览用「AI 补全缺失字段」可补</div>
+                        )}
+                      </>
+                    )}
+                    {g === 'timeline' && (
+                      <>
+                        <input className="gpv-input" placeholder="起点、全书跨度与计时规则（失焦保存）"
+                               defaultValue={(c.extras || {}).span || ''}
+                               onBlur={(e) => saveExtra(c, 'span', e.target.value)} />
+                        {((c.extras || {}).anchors || []).length ? (
+                          <div className="gpv-beats">
+                            {((c.extras || {}).anchors || []).slice(0, 5).map((a, i) => (
+                              <span key={i}>
+                                死线：{a.name}
+                                {a.deadline ? `（${a.deadline}）` : ''}
+                                {a.by_chapter ? ` 第${a.by_chapter}章前` : ''}
+                                {a.done ? ' · 已兑现' : ''}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="gpv-empty sm">还没有死线锚点——在作品总览用「AI 补全缺失字段」可补</div>
+                        )}
+                      </>
                     )}
                   </div>
                 ))}
@@ -224,20 +316,31 @@ function ChapterCards({ chapters, onChanged }) {
 }
 
 export default function GenesisProgress({ uid, novel, bible, chapters,
-                                         onChanged }) {
+                                         onChanged, onGoWorkspace }) {
   const [open, setOpen] = useState(null);   // 弹窗中的步骤 key
 
   const step = STEPS.find((s) => s.key === open);
+  const doneCount = STEPS.filter(
+    (s) => stepState(s.key, novel, bible, chapters) === 'done').length;
+  const pct = Math.round((doneCount / STEPS.length) * 100);
   return (
     <>
       <div className="gp">
-        <div className="gp-title">执行进度</div>
+        <div className="gp-head">
+          <div className="gp-title">执行进度</div>
+          <span className="gp-count">{doneCount}/{STEPS.length} 完成</span>
+        </div>
+        <div className="gp-bar" title={`已完成 ${doneCount}/${STEPS.length} 步`}>
+          <i style={{ width: `${pct}%` }} />
+        </div>
         <div className="gp-list">
           {STEPS.map((s) => {
             const state = stepState(s.key, novel, bible, chapters);
+            const meta = stepMeta(s.key, novel, bible, chapters);
+            const warn = state === 'doing' || /缺/.test(meta);
             return (
               <button type="button" key={s.key}
-                      className={`gp-step${state === 'done' ? ' done' : ''}`}
+                      className={`gp-step ${state}`}
                       onClick={() => setOpen(s.key)}>
                 <span className={`gp-dot ${state}`}>
                   {state === 'done' ? <CheckOutlined /> : s.key}
@@ -247,14 +350,28 @@ export default function GenesisProgress({ uid, novel, bible, chapters,
                   <i>{s.desc}</i>
                 </span>
                 <span className="gp-step-act">
-                  <span className="gp-todo">
-                    {stepMeta(s.key, novel, bible, chapters)}
+                  <span className={`gp-todo${warn ? ' warn' : ''}${state === 'done' ? ' ok' : ''}`}>
+                    {meta}
                   </span>
                   <RightOutlined />
                 </span>
               </button>
             );
           })}
+        </div>
+        {/* 骨架搭完必须给明确的下一步：没有这个按钮，用户会卡在向导页
+            不知道去哪（4/4 完成却找不到入口，体验上等于流程没结束）。 */}
+        <div className="gp-cta">
+          <span className="gp-cta-hint">
+            {doneCount === STEPS.length
+              ? '骨架齐了：开始写正文吧——右栏直接说「写第 1 章」也行'
+              : '也可以先去写作台，剩的步骤右栏对话里随时能补'}
+          </span>
+          <Button type={doneCount === STEPS.length ? 'primary' : 'default'}
+                  size="small" icon={<ArrowRightOutlined />}
+                  onClick={() => onGoWorkspace?.()}>
+            进入写作台
+          </Button>
         </div>
       </div>
 

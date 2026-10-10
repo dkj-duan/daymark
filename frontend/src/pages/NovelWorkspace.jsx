@@ -4,13 +4,17 @@
 import React, {
   memo, useCallback, useEffect, useImperativeHandle, useRef, useState,
 } from 'react';
-import { App as AntApp, Button, Dropdown, InputNumber, Modal, Switch, Tooltip } from 'antd';
+import { App as AntApp, Button, Collapse, Dropdown, Input, InputNumber, Modal, Popover, Select, Switch, Tooltip } from 'antd';
 import {
   ArrowLeftOutlined, CheckOutlined, CloseOutlined, DeleteOutlined,
-  SearchOutlined, MoreOutlined, PlusOutlined,
-  UpOutlined, DownOutlined, ReloadOutlined,
+  SearchOutlined, MoreOutlined, MenuUnfoldOutlined, PlusOutlined, HistoryOutlined,
+  LeftOutlined, RightOutlined, SettingOutlined, UpOutlined, DownOutlined, ReloadOutlined,
+  FileTextOutlined, TeamOutlined, BranchesOutlined, ClockCircleOutlined,
+  ProfileOutlined, UnorderedListOutlined, InboxOutlined, BgColorsOutlined,
+  LoadingOutlined, PictureOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import { BackToTop } from '../ui.jsx';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 import NovelSessionChat from '../components/NovelSessionChat.jsx';
 import GenesisProgress from '../components/GenesisProgress.jsx';
@@ -22,6 +26,8 @@ import NovelExportModal from '../components/NovelExportModal.jsx';
 import NovelBatchRun from '../components/NovelBatchRun.jsx';
 import NovelChangeHistory from '../components/NovelChangeHistory.jsx';
 import NovelBookPanel from '../components/NovelBookPanel.jsx';
+import StyleLibrary from '../components/StyleLibrary.jsx';
+import { coverUrl, uploadCover, COVER_ACCEPT } from '../novelCover.js';
 import { styleLabel, lengthLabel } from '../novelPresets.js';
 import {
   cardGaps, makeSplitBlocks, normParagraphs, stripMetaTail, tryJson,
@@ -46,12 +52,37 @@ const MORE_ITEMS = [
   { key: 'autorun', label: '自动续写' },
   { key: 'review', label: '全书审读' },
   { key: 'replan', label: '结构复盘' },
-  { key: 'history', label: '改动历史' },
+  { key: 'restore', label: '还原上一版正文' },
   { key: 'export', label: '导出 TXT' },
 ];
 const BATCH_STEPS = ['回滚', '细纲', '正文', '评审', '润色', '存档'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const splitBlocks = makeSplitBlocks();   // 流式分块器（纯函数，模块级复用）
+
+/** 章节状态点文案（列表里的小圆点没有图例，用 title 说清） */
+const DOT_TITLE = { empty: '未写', draft: '草稿中', done: '已成稿' };
+
+/** 保存时间人性化：刚刚 / N 分钟前 / HH:MM（秒级时间像调试信息） */
+function fmtAgo(ts) {
+  const d = Date.now() - ts;
+  if (d < 60e3) return '刚刚';
+  if (d < 3600e3) return `${Math.floor(d / 60e3)} 分钟前`;
+  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** 生成总纲的「一句简述」占位句：选中后直接打字替换（聊天指令 fill 用） */
+const SYNOPSIS_SLOT = '【一句话简述：题材 / 主角 / 大致走向】';
+
+/** 作品总览入口：标签 / 说明 / 页签名 / 图标 */
+const BOOK_ENTRIES = [
+  ['总纲', '全书骨架', 'synopsis', FileTextOutlined],
+  ['人设', '人物与世界观', 'bible', TeamOutlined],
+  ['剧情', '剧情线与伏笔', 'plot', BranchesOutlined],
+  ['时间线', '时间锚与死线', 'timeline', ClockCircleOutlined],
+  ['章纲', '各章章纲', 'outline', ProfileOutlined],
+  ['细纲', '本章细纲', 'card', UnorderedListOutlined],
+  ['存档', '摘要与审查', 'archive', InboxOutlined],
+];
 
 /* 细纲匹配度只有一份实现：服务端 novels.card_match_score（写审查结论时
    随章节卡落库）。前端只读 card.match_score，别再各处现算——口径会漂移。 */
@@ -513,7 +544,7 @@ const ChapterEditor = memo(function ChapterEditor({
 
   const status = readOnly ? '批量生成中 · 编辑已锁定'
     : saving ? '保存中…' : dirty ? '有改动未保存'
-      : savedAt ? `已保存 ${new Date(savedAt).toLocaleTimeString()}` : '';
+      : savedAt ? `已保存 ${fmtAgo(savedAt)}` : '';
 
   return (
     <>
@@ -552,25 +583,51 @@ export default function NovelWorkspace({ uid, go }) {
   const [aiRunning, setAiRunning] = useState(false);
   const [archiveData, setArchiveData] = useState(null);
   const [issues, setIssues] = useState(null);
-  const [aiDraft, setAiDraft] = useState(null);
   const [selPreview, setSelPreview] = useState(null);
   const [fixPreview, setFixPreview] = useState(null); // Git 式内联修复预览（标记在编辑器里）
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchMode, setBatchMode] = useState('generate');   // generate | rewrite
   const [exportOpen, setExportOpen] = useState(false);
   const [chgOpen, setChgOpen] = useState(false);   // 正文改动历史（diff/回滚）
+  /* 左栏两块（作品章节 / 作品总览）各自折叠；都收起时整栏隐藏、正文占满。*/
+  const [hideCh, setHideCh] = useState(() => {
+    try { return localStorage.getItem('nwx.hideCh') === '1'; } catch { return false; }
+  });
+  const [hideOv, setHideOv] = useState(() => {
+    try { return localStorage.getItem('nwx.hideOv') === '1'; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('nwx.hideCh', hideCh ? '1' : ''); } catch { /* 隐私模式等 */ }
+  }, [hideCh]);
+  useEffect(() => {
+    try { localStorage.setItem('nwx.hideOv', hideOv ? '1' : ''); } catch { /* 隐私模式等 */ }
+  }, [hideOv]);
   const [batch, setBatch] = useState(null);
   const [savedAt, setSavedAt] = useState(0);        // 上次保存时间（底栏）
   const [chatFocus, setChatFocus] = useState(0);    // 聚焦右栏对话输入
   const [agentStatus, setAgentStatus] = useState(null);  // 右栏助手状态
+  /* 会话选择收进右栏头部（省一行 chrome）：聊天组件把会话表/当前会话/忙态报上来，
+     选择与新建通过 apiRef 回传执行 */
+  const chatApiRef = useRef(null);
+  const [chatSess, setChatSess] = useState({ sessions: [], sid: null, busy: false });
+  /* 参考风格库：书籍卡上可切换，选中的风格卡会进每次生成的 system */
+  const [styles, setStyles] = useState([]);
+  const [styleLib, setStyleLib] = useState(false);
+  const coverInputRef = useRef(null);               // 封面选择（书籍卡点击触发）
+  /* 右栏聊天窗头的「模型 / 思考」快捷选择（写手角色，落 ai.novel 场景设置） */
+  const [connList, setConnList] = useState([]);
+  const [aiConnId, setAiConnId] = useState('');
+  const [aiThink, setAiThink] = useState('auto');
   const [health, setHealth] = useState(null);       // 全局健康卡（左栏）
   const [bookTab, setBookTab] = useState(null);     // 作品总览面板（null=关）
   const [bibleSuggestions, setBibleSuggestions] = useState(null);  // AI 提炼建议
   const [batchShow, setBatchShow] = useState(true);  // 整页动画面板（可收起后台跑）
   const [noKey, setNoKey] = useState(false);
   const [chQuery, setChQuery] = useState('');
+  const [chSwQ, setChSwQ] = useState('');   // 底栏「切换章节」弹层的搜索词
   const [collapsedVols, setCollapsedVols] = useState(new Set());
   const [planJob, setPlanJob] = useState(null);   // {volume_idx, running, done, error, created}
+  const [fillJob, setFillJob] = useState(null);   // 设定字段补全：{running, done, error, summary}
   const [skipWizard, setSkipWizard] = useState(false);
   const [genesisOpen, setGenesisOpen] = useState(false);   // 工作台里重新打开「从简述生成全书」
   // 搭建视图粘性：空书进来后由你点「进入工作台」才退出——
@@ -585,8 +642,10 @@ export default function NovelWorkspace({ uid, go }) {
   const stopAiRef = useRef(false);
   const batchPollRef = useRef(null);
   const planPollRef = useRef(null);
+  const fillPollRef = useRef(null);     // 设定字段补全任务轮询
   const chainTimersRef = useRef([]);   // 链式触发器统一登记，卸载时清干净
   const batchDoneRef = useRef(0);      // 已完成章数，变了才刷新列表
+  const batchFailsRef = useRef(0);     // 轮询连续失败次数（后端重启＝永久 404）
   const verifyRoundRef = useRef(0);    // 评审轮次（修稿轮不清零）
   const loopRoundsRef = useRef(3);     // 评审轮次上限（POST /api/novels/ai 响应下发）
   const autoPolishRef = useRef(true);  // 过检后是否自动润色（场景设置下发）
@@ -607,6 +666,7 @@ export default function NovelWorkspace({ uid, go }) {
   useEffect(() => () => {
     chainTimersRef.current.forEach(clearTimeout);
     clearInterval(planPollRef.current);
+    clearInterval(fillPollRef.current);
   }, []);
 
   /* ---------- 加载 ----------
@@ -719,7 +779,105 @@ export default function NovelWorkspace({ uid, go }) {
     } catch (e) { message.error(e.message); } finally { setLoading(false); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uid, message, notification]);
+  /* 换书/首次进入先把骨架屏拉起来；之后的刷新（AI 写入、存档等）走 load 不再闪 */
+  useEffect(() => { setLoading(true); }, [uid]);
   useEffect(() => { load(); }, [load]);
+
+  /* 参考风格库：进工作台读一次（书籍卡上的风格切换与「管理风格库」用） */
+  useEffect(() => {
+    api('GET', '/api/novel-styles')
+      .then((d) => setStyles(d.items || []))
+      .catch(() => {});
+  }, []);
+
+  const styleName = useCallback((refUid) => (
+    (styles.find((s) => s.uid === refUid) || {}).name || ''
+  ), [styles]);
+
+  const setStyleRef = useCallback(async (ref) => {
+    try {
+      const d = await api('PUT', `/api/novels/${uid}`, { style_ref: ref || '' });
+      if (d.novel) setNovel((o) => ({ ...o, style_ref: d.novel.style_ref }));
+    } catch (e) { message.error(e.message); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, message]);
+
+  /* 书籍卡封面：点一下选图 → base64 上传（后端落盘）→ 就地换图，不用整页刷新 */
+  const onCoverPicked = useCallback(async (e) => {
+    const file = (e.target.files || [])[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const n = await uploadCover(uid, file);
+      setNovel((o) => ({ ...o, cover: n.cover }));
+      message.success('封面已更新');
+    } catch (err) { message.error(err.message); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, message]);
+
+  /* 聊天窗头的模型/思考快捷选择：进工作台读一次（连接列表 + 小说写手当前值） */
+  useEffect(() => {
+    api('GET', '/api/settings').then((d) => {
+      setConnList(d.llm?.connections || []);
+      setAiConnId(d.ai?.novel?.connection_id || '');
+      setAiThink(d.ai?.novel?.thinking || 'auto');
+    }).catch(() => { /* 读不到就停在默认连接占位 */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid]);
+
+  /** 选中的连接（含其默认模型）写进小说写手设置；model 覆盖一并清掉跟连接走。
+      与「设置 → 小说 AI」同一份配置：聊天、写整章、批量都跟着变。 */
+  const pickModel = async (cid) => {
+    const prev = aiConnId;
+    setAiConnId(cid || '');
+    try {
+      await api('POST', '/api/settings',
+                { ai: { novel: { connection_id: cid || '', model: '' } } });
+    } catch (e) {
+      setAiConnId(prev);
+      message.error(e.message);
+    }
+  };
+  const pickThinking = async (v) => {
+    const prev = aiThink;
+    setAiThink(v);
+    try {
+      await api('POST', '/api/settings', { ai: { novel: { thinking: v } } });
+    } catch (e) {
+      setAiThink(prev);
+      message.error(e.message);
+    }
+  };
+
+  /* 模型 / 思考选择器：工作台主视图与「生成向导」共用同一份节点、同一条配置
+     （都写 ai.novel，就是「设置 → 小说 AI」里那份） */
+  const thinkingPicker = (
+    <Select size="small" style={{ width: 84 }} value={aiThink}
+            options={[
+              { value: 'auto', label: '思考·自动' },
+              { value: 'on', label: '思考·开' },
+              { value: 'off', label: '思考·关' },
+            ]}
+            onChange={pickThinking} />
+  );
+  const modelPicker = (
+    <Select size="small" allowClear style={{ width: 132 }}
+            popupMatchSelectWidth={false}
+            value={aiConnId || undefined}
+            placeholder={connList.length ? '模型' : '未配置'}
+            disabled={!connList.length}
+            options={connList.map((c) => ({
+              value: c.id,
+              label: `${c.name || c.provider}${c.model ? ` · ${c.model}` : ''}`,
+            }))}
+            onChange={(v) => pickModel(v || '')} />
+  );
+  const aiSettingBtn = (
+    <Tooltip title="更多 AI 设置（写手/评审模型、提示词、温度…）">
+      <Button size="small" type="text" icon={<SettingOutlined />}
+              onClick={() => go?.('#/settings?section=ai-novel')} />
+    </Tooltip>
+  );
 
   /* 对话写整章实时跟写：会话智能体在服务端写正文（工具一批批写库）时，
      页面定时把库里的正文拉进编辑器，不用等整轮对话结束才看到字。
@@ -761,6 +919,9 @@ export default function NovelWorkspace({ uid, go }) {
   // 本次跑出来的优先（含刚点「忽略」的现场编辑），否则读库里持久化那版
   const reviewList = issues !== null ? issues : (chapter?.issues ?? null);
   const chNo = (ch) => chapters.findIndex((c) => c.id === ch.id) + 1;
+  /* 章节标题常自带「第N章」前缀：显示时剥掉，避免「第 2 章 · 第2章 下一位」 */
+  const chTitle = (ch) => String(ch?.title || '')
+    .replace(/^第\s*\d+\s*章[\s·:：.-]*/, '').trim() || '未命名';
   const filteredChapters = chapters.filter((c) => !chQuery.trim()
     || (c.title || '').includes(chQuery.trim())
     || (c.outline || '').includes(chQuery.trim()));
@@ -800,7 +961,7 @@ export default function NovelWorkspace({ uid, go }) {
   const switchChapter = async (id) => {
     if (id === currentId) return;
     await edApiRef.current?.flush();
-    setArchiveData(null); setIssues(null); setAiDraft(null);
+    setArchiveData(null); setIssues(null);
     setSelPreview(null); setUndoBody(null);
     await load(id);      // 正文按需拉取：带上该章正文再挂载编辑器
   };
@@ -1001,6 +1162,69 @@ export default function NovelWorkspace({ uid, go }) {
   const aiRunRef = useRef(aiRunning);
   useEffect(() => { runAiRef.current = runAi; aiRunRef.current = aiRunning; });
 
+  /* ---------- 切页回来重新挂上进行中的 AI 动作 ----------
+     服务端 job 还在跑（带 meta 归属），回来接上 /api/ai/chat/result
+     就能看到同样的实时气泡；完成后按动作把结果落地。
+     注意：中途切页那段时间没有实时写进编辑器，完成时统一落地——
+     工具写库的（body_writes>0）只刷新编辑器，纯文本的写正文/交结构化处理。 */
+  const attachAiJob = async (jobId, action) => {
+    if (aiRunRef.current) return;
+    setChatOpen(true);
+    setAiOpen(false);
+    setAiRunning(true);
+    const label = ACTION_LABELS[action] || action;
+    setAiLive({ label, text: '', reasoning: '', events: [], thinking: [], activity: null });
+    let fails = 0;
+    let r = null;
+    try {
+      for (;;) {
+        await sleep(POLL_MS);
+        try {
+          r = await api('GET',
+            `/api/ai/chat/result?job_id=${encodeURIComponent(jobId)}`);
+          fails = 0;
+        } catch (e) {
+          fails += 1;
+          if (fails >= 3) throw e;
+          continue;
+        }
+        setAiLive({
+          label,
+          text: r.text || '', reasoning: r.reasoning || '', events: r.events || [],
+          thinking: r.thinking || [], activity: r.activity || null,
+        });
+        if (r.done) break;
+      }
+    } catch (e) {
+      setAiRunning(false);
+      message.error(`任务状态查询失败：${e.message}`);
+      return;
+    }
+    setAiRunning(false);
+    if (r?.error) { message.error(`AI 出错了：${r.error}`); return; }
+    await load(currentIdRef.current, { quiet: true });
+    const text = String(r?.text || '').trim();
+    if (!text) return;
+    if ((r?.body_writes || 0) > 0) {
+      message.success(`${label}完成（内容已写入）`);
+      return;
+    }
+    if (action === 'gen_chapter') {
+      edApiRef.current?.reset(text);
+      await edApiRef.current?.flush();
+      message.success('正文已写入编辑器');
+    } else if (action === 'continue') {
+      const cur = edApiRef.current?.markdown() ?? '';
+      if (!cur.includes(text.slice(0, 80))) {
+        edApiRef.current?.reset(`${cur.replace(/\s+$/, '')}\n\n${text}`);
+        await edApiRef.current?.flush();
+        message.success('续写已写入文末');
+      }
+    } else {
+      handleStructured(action, text, {});
+    }
+  };
+
   /* ---------- 唯一 AI 入口：顶栏按钮与快捷指令都发进右下对话框执行 ----------
      智能体一条龙（细纲→正文→评审→修稿→润色→存档）在服务端跑完，
      onChanged → load() 后编辑器自动灌入新正文。 */
@@ -1036,9 +1260,15 @@ export default function NovelWorkspace({ uid, go }) {
         + '悬念强度、逐拍施工表，落库后我再看' },
   ] : [];
   const bookCommands = [
-    { key: 'bk-synopsis', group: '全书', label: '生成总纲', hint: '主题/结构/结局落点',
-      command: `为《${novel?.title || '本书'}》生成全书总纲：核心悬念问句、世界观、`
-        + `人物弧线、结构分段与结局落点，按${lengthLabel(novel?.length_type) || '长篇'}档位来` },
+    { key: 'bk-synopsis', group: '全书', label: '生成总纲', hint: '先补一句简述',
+      /* fill: 选中后把模板填进输入框（占位句会被选中，直接打字替换），不立刻执行 */
+      fill: true, select: SYNOPSIS_SLOT,
+      command: `为《${novel?.title || '本书'}》生成全书总纲。\n`
+        + `一句话简述：\n${SYNOPSIS_SLOT}\n`
+        + '如果上面还是方括号占位、或者空着，就只回我一句问我简述，'
+        + '先不要生成；拿到简述后按'
+        + `${lengthLabel(novel?.length_type) || '长篇'}档位给出核心悬念问句、世界观、`
+        + '人物弧线、结构分段与结局落点，并直接落库。' },
     { key: 'bk-volumes', group: '全书', label: '分卷大纲', hint: '分卷并落位章节',
       command: `给《${novel?.title || '本书'}》做分卷大纲：每卷给目标与转折，`
         + '并把章节落位（卷纲与各章细纲卡一起落）' },
@@ -1216,24 +1446,6 @@ export default function NovelWorkspace({ uid, go }) {
           runAiRef.current('gen_chapter', { cardGated: true });
         }, 400);
       }
-    } else if (action === 'synopsis_draft' || action === 'volume_summary') {
-      const isSyn = action === 'synopsis_draft';
-      setAiDraft({ text, target: isSyn ? 'synopsis' : 'volume',
-                   volIdx: opts.volIdx ?? null });
-      message.success(isSyn
-        ? '总纲草稿已生成：作品总览「总纲」里点「应用」才会写入'
-        : '卷纲草稿已生成：作品总览「章纲」的卷卡上点「应用为卷摘要」写入');
-      showGenResult({
-        kind: isSyn ? 'synopsis_draft' : 'volumes',
-        title: isSyn ? '总纲草稿已生成' : '卷纲草稿已生成',
-        summary: '点「应用」才会写入——先看一眼再定稿',
-        preview: text.slice(0, 180) + (text.length > 180 ? '…' : ''),
-        actions: [{
-          key: 'go', label: isSyn ? '去作品总览「总纲」应用' : '去作品总览「章纲」应用',
-          primary: true,
-          onClick: () => openBook(isSyn ? 'synopsis' : 'outline'),
-        }],
-      });
     } else if (action === 'extract_bible') {
       if (!data?.suggestions) { message.error('提炼结果解析失败'); return; }
       setBibleSuggestions(data.suggestions);
@@ -1615,6 +1827,32 @@ export default function NovelWorkspace({ uid, go }) {
   };
 
   /* ---------- 为卷生成章节细纲（后续卷的入口） ---------- */
+  /* 细纲生成轮询：planVolume 与「切页回来重新挂上」共用 */
+  const startPlanPoll = (volumeIdx) => {
+    clearInterval(planPollRef.current);
+    let inflight = false;
+    planPollRef.current = setInterval(async () => {
+      if (inflight) return;
+      inflight = true;
+      try {
+        const st = await api('GET', `/api/novels/${uid}/gen-status`);
+        setPlanJob((o) => ({ ...o, ...st }));
+        if (st.done) {
+          clearInterval(planPollRef.current);
+          await load();
+          if (st.error) message.error(`细纲生成失败：${st.error}`);
+          else message.success(`${volumeIdx ? `第 ${volumeIdx} 卷` : '分卷'}已生成 ${st.created || 0} 个新章节`);
+        }
+      } catch (e) {
+        // 状态查询失败不能静默吞掉：否则按钮永久禁用且无提示
+        clearInterval(planPollRef.current);
+        setPlanJob((o) => ({ ...o, running: false,
+                             error: `状态查询失败：${e.message}` }));
+        message.error(`细纲进度查询失败：${e.message}`);
+      } finally { inflight = false; }
+    }, 1500);
+  };
+
   const planVolume = useCallback(async (volumeIdx) => {
     if (planJob?.running) return;
     try {
@@ -1622,30 +1860,47 @@ export default function NovelWorkspace({ uid, go }) {
       await api('POST', `/api/novels/${uid}/plan-volume`,
         { volume_idx: volumeIdx, count: 12 });
       setPlanJob({ volume_idx: volumeIdx, running: true, done: false, created: 0 });
-      clearInterval(planPollRef.current);
-      let inflight = false;
-      planPollRef.current = setInterval(async () => {
-        if (inflight) return;
-        inflight = true;
-        try {
-          const st = await api('GET', `/api/novels/${uid}/gen-status`);
-          setPlanJob((o) => ({ ...o, ...st }));
-          if (st.done) {
-            clearInterval(planPollRef.current);
-            await load();
-            if (st.error) message.error(`细纲生成失败：${st.error}`);
-            else message.success(`第 ${volumeIdx} 卷已生成 ${st.created || 0} 个新章节`);
-          }
-        } catch (e) {
-          // 状态查询失败不能静默吞掉：否则按钮永久禁用且无提示
-          clearInterval(planPollRef.current);
-          setPlanJob((o) => ({ ...o, running: false,
-                               error: `状态查询失败：${e.message}` }));
-          message.error(`细纲进度查询失败：${e.message}`);
-        } finally { inflight = false; }
-      }, 1500);
+      startPlanPoll(volumeIdx);
     } catch (e) { message.error(e.message); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uid, planJob, message, load]);
+
+  /* ---------- 设定字段补全（人物性别/年龄、剧情线节拍、时间线死线） ---------- */
+  const startFillPoll = () => {
+    clearInterval(fillPollRef.current);
+    let inflight = false;
+    fillPollRef.current = setInterval(async () => {
+      if (inflight) return;
+      inflight = true;
+      try {
+        const st = await api('GET', `/api/novels/${uid}/gen-status`);
+        setFillJob((o) => ({ ...(o || {}), ...st }));
+        if (st.done) {
+          clearInterval(fillPollRef.current);
+          await load();
+          if (st.error) message.error(`设定补全失败：${st.error}`);
+          else message.success(st.summary || '设定字段已补全');
+        }
+      } catch (e) {
+        // 查询失败不能静默吞：否则按钮永久转圈还没提示
+        clearInterval(fillPollRef.current);
+        setFillJob({ running: false, error: e.message });
+        message.error(`补全进度查询失败：${e.message}`);
+      } finally { inflight = false; }
+    }, 1500);
+  };
+
+  const fillBible = useCallback(async () => {
+    if (fillJob?.running) return;
+    try {
+      const d = await api('POST', `/api/novels/${uid}/bible-fill`, {});
+      if (d.nothing) { message.info(d.summary || '设定字段已经齐了'); return; }
+      setFillJob({ running: true, done: false, summary: '' });
+      message.info('正在让 AI 补全缺失的设定字段…');
+      startFillPoll();
+    } catch (e) { message.error(e.message); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, fillJob, message, load]);
 
   /* ---------- 重写本章（回滚存档 → 清空 → 重新生成链） ---------- */
   const rewriteChapter = () => {
@@ -1688,10 +1943,12 @@ export default function NovelWorkspace({ uid, go }) {
       // 过程在整页面板里完整展示，不再弹对话泡（避免叠三层 UI）
       setChatOpen(false);
       batchDoneRef.current = 0;
+      batchFailsRef.current = 0;
       clearInterval(batchPollRef.current);
       batchPollRef.current = setInterval(async () => {
         try {
           const st = await api('GET', `/api/novels/${uid}/batch-status`);
+          batchFailsRef.current = 0;
           // 合并而非覆盖：本地 seed 的 rewrite 等字段不被轮询冲掉
           setBatch((b) => ({ ...b, ...st }));
           // 批量期间不逐章全量 load（长篇一次就是全书正文 JSON）；
@@ -1705,13 +1962,47 @@ export default function NovelWorkspace({ uid, go }) {
             if (st.error) message.error(`批量中断：${st.error}`);
             else message.success(`批量完成：${st.done_ch}/${st.total} 章${st.issues?.length ? `，${st.issues.length} 个一致性问题待复核` : ''}`);
           }
-        } catch { /* ignore */ }
+        } catch (e) {
+          // 后端重启后 job 必 404：连吞 3 次就收尾，别让面板永久「进行中」
+          batchFailsRef.current += 1;
+          if (batchFailsRef.current >= 3) {
+            clearInterval(batchPollRef.current);
+            setBatch((b) => ({ ...b, running: false, done: true,
+                               error: `任务已不存在（后端可能重启过）：${e.message}` }));
+            message.error('任务已丢失（后端可能重启过），可重新发起');
+          }
+        }
       }, 1500);
     } catch (e) { message.error(e.message); }
   };
   useEffect(() => () => clearInterval(batchPollRef.current), []);
   const stopBatch = async () => {
     try { await api('POST', `/api/novels/${uid}/batch-stop`); message.info('将在当前章收尾后停止'); } catch (e) { message.error(e.message); }
+  };
+
+  /* 向导页 → 写作台：4/4 完成后的主出口（左栏 CTA 与右栏对话共用） */
+  const goWorkspace = () => {
+    setSetupView(false);
+    setGenesisOpen(false);
+    setSkipWizard(true);
+    load();
+  };
+
+  /* 还原「生成前的正文」：生成中每 2.5s 写库，崩溃/强退后库里可能只是半章。
+     服务端 body ↔ body_prev 互换，所以再点一次就换回来。 */
+  const restorePrevBody = async () => {
+    if (!chapter) return;
+    try {
+      await edApiRef.current?.flush();
+      const d = await api('POST',
+        `/api/novels/chapters/${chapter.id}/restore-prev`);
+      const next = (d.chapter || {}).body || '';
+      edApiRef.current?.reset(next, { fromRemote: true });
+      setChapter((c) => ({ ...c, body: next,
+                           has_prev: Boolean((d.chapter || {}).body_prev) }));
+      message.success('已还原上一版正文（再点一次可换回来）');
+      load();
+    } catch (e) { message.error(e.message); }
   };
 
   /* ---------- 目标驱动续写 / 全书审读（进度复用批量面板） ---------- */
@@ -1723,9 +2014,11 @@ export default function NovelWorkspace({ uid, go }) {
     setChatOpen(false);
     batchDoneRef.current = 0;
     clearInterval(batchPollRef.current);
+    batchFailsRef.current = 0;
     batchPollRef.current = setInterval(async () => {
       try {
         const st = await api('GET', `/api/novels/${uid}/batch-status`);
+        batchFailsRef.current = 0;
         setBatch((b) => ({ ...b, ...st }));
         if (st.done_ch !== batchDoneRef.current) {
           batchDoneRef.current = st.done_ch;
@@ -1737,9 +2030,54 @@ export default function NovelWorkspace({ uid, go }) {
           else message.success(st.stop_reason
             || `${doneText}完成：${st.done_ch}/${st.total} 章`);
         }
-      } catch { /* ignore */ }
+      } catch (e) {
+        // 后端重启后内存里的 job 必然消失（404）。静默吞掉会让面板永久
+        // 「进行中」、所有入口永久禁用——连续 3 次就收尾并说清楚。
+        batchFailsRef.current += 1;
+        if (batchFailsRef.current >= 3) {
+          clearInterval(batchPollRef.current);
+          setBatch((b) => ({ ...b, running: false, done: true,
+                             error: `任务已不存在（后端可能重启过）：${e.message}` }));
+          message.error('任务已丢失（后端可能重启过），可重新发起');
+        }
+      }
     }, 1500);
   };
+
+  /* ---------- 切页回来重新挂上流程任务（批量/自动续写/全书审读/分卷细纲） ---------- */
+  useEffect(() => {
+    if (!uid) return undefined;
+    let dead = false;
+    (async () => {
+      try {
+        const d = await api('GET',
+          `/api/novels/ai/active?uid=${encodeURIComponent(uid)}`);
+        if (dead) return;
+        // 1) 单次 AI 动作（会话回合由右栏聊天窗自己挂）
+        const j = (d.jobs || []).find((x) => x.meta?.kind === 'novel_ai');
+        if (j) attachAiJob(j.job_id, j.meta.action || '');
+        // 2) 流程任务：批量/续写/审读 → 批量面板；分卷细纲 → 细纲进度
+        const f = d.flow;
+        if (!f?.running) return;
+        if (f.kind === 'plan') {
+          setPlanJob({ volume_idx: 0, running: true, done: false, created: 0 });
+          startPlanPoll(0);
+        } else if (f.kind === 'fill') {
+          // 设定补齐（与分卷细纲同为后台 job，但面板完全不同——别挂错）
+          setFillJob({ running: true, done: false, summary: '' });
+          startFillPoll();
+        } else {
+          const doneText = f.kind === 'run' ? '自动续写'
+            : f.kind === 'review' ? '全书审读' : '批量生成';
+          watchBatch({ total: f.total || 0, done_ch: f.done_ch || 0,
+                       phase: f.phase || '', current_title: f.current_title || '' },
+                     doneText);
+        }
+      } catch { /* 静默：读不到就不挂，不影响正常操作 */ }
+    })();
+    return () => { dead = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid]);
 
   const startAutoRun = async () => {
     if (aiRunning) { message.warning('有 AI 动作进行中，先等它跑完'); return; }
@@ -1777,24 +2115,96 @@ export default function NovelWorkspace({ uid, go }) {
   };
 
   if (loading || !novel) {
-    return <div className="page-screen novel-work"><div className="nw-loading">加载中…</div></div>;
+    /* 骨架屏按真实三栏布局铺（左章节树 / 中纸面 / 右对话），
+       进工作台先给结构而不是白板——微光动画见 novel.css 的 .nwsk-* */
+    return (
+      <div className={`page-screen novel-work nwx nwx-skel${hideCh && hideOv ? ' folded' : ''}`}>
+        {!hideCh && (
+        <aside className="nwx-left">
+          <div className="nwsk-head">
+            <span className="nwsk-bar" style={{ width: 76 }} />
+            <span className="nwsk-bar" style={{ width: 58 }} />
+          </div>
+          <div className="nwsk-book">
+            <span className="nwsk-cover" />
+            <div className="nwsk-lines">
+              <span className="nwsk-bar" style={{ width: '72%' }} />
+              <span className="nwsk-bar" style={{ width: '46%' }} />
+            </div>
+          </div>
+          <span className="nwsk-bar nwsk-search" />
+          {[92, 84, 76, 88, 70].map((w, i) => (
+            <div key={i} className="nwsk-row">
+              <span className="nwsk-dot" />
+              <span className="nwsk-bar" style={{ width: `${w}%` }} />
+            </div>
+          ))}
+        </aside>
+        )}
+
+        <main className="nwx-main">
+          <div className="nwsk-mhead">
+            <span className="nwsk-bar" style={{ width: 180, height: 15 }} />
+            <span className="nwsk-bar" style={{ width: 62 }} />
+            <span className="nwsk-bar" style={{ width: 74 }} />
+          </div>
+          <div className="nwsk-paper">
+            {[92, 97, 74, 94, 66, 88, 80, 95, 61, 84].map((w, i) => (
+              <span key={i} className="nwsk-line" style={{ width: `${w}%` }} />
+            ))}
+            <div className="nwsk-tip">
+              <LoadingOutlined spin /> 正在打开工作台…
+            </div>
+          </div>
+        </main>
+
+        <aside className="nwx-right">
+          <div className="nwsk-assist">
+            <div className="nwsk-head">
+              <span className="nwsk-bar" style={{ width: 92, height: 13 }} />
+              <span className="nwsk-bar" style={{ width: 44 }} />
+            </div>
+            <div className="nwsk-msgs">
+              <span className="nwsk-bubble" style={{ width: '62%' }} />
+              <span className="nwsk-bubble nwsk-right" style={{ width: '74%' }} />
+              <span className="nwsk-bubble nwsk-tall" style={{ width: '84%' }} />
+              <span className="nwsk-bubble nwsk-right" style={{ width: '52%' }} />
+            </div>
+            <span className="nwsk-input" />
+          </div>
+        </aside>
+      </div>
+    );
   }
 
-  /* 重新打开生成向导：已有内容时先确认——总纲/卷纲会被覆盖，章节与设定集是追加 */
-  const openGenesis = () => {
-    const dirty = chapters.length > 0 || bible.length > 0;
-    if (!dirty) { setGenesisOpen(true); return; }
-    Modal.confirm({
-      title: '用一段简述重新生成整本书框架？',
-      content: `总纲与分卷结构会被新内容覆盖；已有 ${chapters.length} 章、`
-        + `${bible.length} 张设定卡会保留并被追加（不会删除）。`,
-      okText: '继续生成', okButtonProps: { danger: true },
-      onOk: () => setGenesisOpen(true),
-    });
-  };
+  /* 参考风格入口（气泡里切 + 进风格库）：书籍卡与「生成向导」页共用同一份。
+     生成走的都是 build_messages，风格卡实时拼进 system——这里显示的就是
+     这一步生成实际会用的风格，未启用时明确写出来。 */
+  const styleChip = (
+    <Popover trigger="click" placement="bottomRight"
+             title="参考风格（范文提炼，选后每次生成都生效）"
+             content={(
+               <div className="nwx-style-pop">
+                 <Select style={{ width: 250 }} allowClear
+                         placeholder="不用参考风格"
+                         value={novel.style_ref || undefined}
+                         options={styles.map((s) => ({
+                           value: s.uid, label: s.name || '未命名',
+                         }))}
+                         onChange={(v) => setStyleRef(v || '')} />
+                 <Button size="small" type="link"
+                         onClick={() => setStyleLib(true)}>管理风格库</Button>
+               </div>
+             )}>
+      <button type="button"
+              className={`nwx-style-chip${novel.style_ref ? ' on' : ''}`}>
+        <BgColorsOutlined /> {styleName(novel.style_ref) || '参考风格：未启用'}
+      </button>
+    </Popover>
+  );
 
   /* 空书 → 生成向导：一段简述生成整本书框架（总纲→人物/世界观→伏笔→大纲细纲→章节）；
-     跳过向导后可从「章纲」页签的按钮重新打开，走同一套流程 */
+     有内容的书改框架走右栏对话（生成总纲 / 分卷大纲 / 人物设定 等真实工具） */
   const isEmpty = !novel.synopsis && !chapters.length && !bible.length;
   if (genesisOpen || (setupView && !skipWizard)) {
     const fromWorkspace = genesisOpen && !(setupView && !skipWizard);
@@ -1815,50 +2225,69 @@ export default function NovelWorkspace({ uid, go }) {
                    setNovel((o) => ({ ...o, title: t }));
                    if (t) api('PUT', `/api/novels/${uid}`, { title: t }).catch(() => {});
                  }} />
+          <span className="nwx-mhead-right">{styleChip}</span>
         </div>
         <div className="nwg-two">
           <GenesisProgress
             uid={uid} novel={novel} bible={bible} chapters={chapters}
-            onChanged={load} />
+            onChanged={load} onGoWorkspace={goWorkspace} />
           <NovelSessionChat
             uid={uid}
             mode="panel"
             onChanged={() => load()}
-            onGoWorkspace={() => {
-              setSetupView(false);
-              setGenesisOpen(false);
-              setSkipWizard(true);
-              load();
-            }} />
+            extras={thinkingPicker}
+            extrasRight={(
+              <>
+                {modelPicker}
+                {aiSettingBtn}
+              </>
+            )}
+            onGoWorkspace={goWorkspace} />
         </div>
+        <StyleLibrary open={styleLib} onClose={() => setStyleLib(false)}
+                      onSaved={setStyles} />
       </div>
     );
   }
 
   return (
-    <div className="page-screen novel-work nwx" ref={rootRef}>
+    <div className={`page-screen novel-work nwx${hideCh && hideOv ? ' folded' : ''}`}
+         ref={rootRef}>
       {/* ========== 左栏：作品章节 ========== */}
       <aside className="nwx-left">
         <div className="nwx-left-head">
           <Tooltip title="返回书架">
-            <button type="button" className="nwx-back"
+            <Button type="text" size="small" icon={<ArrowLeftOutlined />}
                     onClick={async () => {
                       await edApiRef.current?.flush();
                       go?.('#/novel');
-                    }}>
-              <ArrowLeftOutlined />
-            </button>
+                    }} />
           </Tooltip>
           <b>作品章节</b>
-          <button type="button" className="nwx-addch"
+          <Tooltip title={hideCh ? '展开章节列表' : '收起章节列表'}>
+            <Button type="text" size="small" aria-expanded={!hideCh}
+                    icon={hideCh ? <DownOutlined /> : <UpOutlined />}
+                    onClick={() => setHideCh((v) => !v)} />
+          </Tooltip>
+          <Button size="small" icon={<PlusOutlined />}
                   onClick={() => setChModal({
                     title: `第${chapters.length + 1}章`,
                     volume_idx: chapter?.volume_idx ?? 1, outline: '' })}>
-            <PlusOutlined /> 新建章节
-          </button>
+            新建章节
+          </Button>
         </div>
+        {!hideCh && (
         <div className="nwx-book">
-          <div className="nwx-cover">{(novel.title || '书')[0]}</div>
+          <div className="nwx-cover" role="button" tabIndex={-1}
+               title={coverUrl(novel) ? '点击更换封面' : '点击上传封面'}
+               onClick={() => coverInputRef.current?.click()}>
+            {coverUrl(novel)
+              ? <img src={coverUrl(novel)} alt="" />
+              : (novel.title || '书').slice(0, 2)}
+            <span className="nwx-cover-mask">
+              <PictureOutlined /> {coverUrl(novel) ? '换封面' : '加封面'}
+            </span>
+          </div>
           <div className="nwx-book-meta">
             <input className="nwx-book-title" key={`nt-${uid}`}
                    defaultValue={novel.title} maxLength={100} placeholder="书名"
@@ -1872,8 +2301,10 @@ export default function NovelWorkspace({ uid, go }) {
             <span>{chapters.length} 章 ·{' '}
               {chapters.reduce((n, c) => n + (c.word_count || 0), 0)
                 .toLocaleString()} 字</span>
+            {styleChip}
           </div>
         </div>
+        )}
 
         {/* 新建章节弹窗 */}
         <Modal open={!!chModal} title="新建章节" okText="创建" cancelText="取消"
@@ -1887,14 +2318,18 @@ export default function NovelWorkspace({ uid, go }) {
             </div>
             <div className="nw-chmodal-row">
               <span className="nw-chmodal-label">所属卷</span>
-              <select className="nw-chmodal-input"
-                      value={chModal?.volume_idx ?? chapter?.volume_idx ?? 1}
-                      onChange={(e) => setChModal((o) => ({ ...o, volume_idx: Number(e.target.value) }))}>
-                {(novel.volumes || []).length === 0 && <option value={1}>第一卷（默认）</option>}
-                {(novel.volumes || []).map((v) => (
-                  <option key={v.idx} value={v.idx}>{v.title || `第${v.idx}卷`}</option>
-                ))}
-              </select>
+              <Select
+                style={{ width: '100%' }}
+                value={chModal?.volume_idx ?? chapter?.volume_idx ?? 1}
+                options={[
+                  ...((novel.volumes || []).length === 0
+                    ? [{ value: 1, label: '第一卷（默认）' }] : []),
+                  ...(novel.volumes || []).map((v) => ({
+                    value: v.idx, label: v.title || `第${v.idx}卷`,
+                  })),
+                ]}
+                onChange={(v) => setChModal((o) => ({ ...o, volume_idx: Number(v) }))}
+              />
             </div>
             <div className="nw-chmodal-row">
               <span className="nw-chmodal-label">章纲（可选）</span>
@@ -1905,17 +2340,14 @@ export default function NovelWorkspace({ uid, go }) {
             </div>
           </div>
         </Modal>
+        {!hideCh && (
         <aside className="nw-chapters" ref={navListRef}>
           <div className="nwc-search">
             <SearchOutlined />
             <input placeholder="搜索章节…" value={chQuery}
                    onChange={(e) => setChQuery(e.target.value)} />
           </div>
-          <button className="nw-add-ch"
-                  onClick={() => setChModal({
-                    title: `第${chapters.length + 1}章`,
-                    volume_idx: chapter?.volume_idx ?? 1, outline: '' })}>
-            <PlusOutlined /> 新建章节</button>
+          {/* 新建章节只在头部保留一个入口，列表里不再重复 */}
           {(novel.volumes || []).length > 0 && (
             <div className="nwc-groups">
               {(novel.volumes || []).map((v) => {
@@ -1957,7 +2389,8 @@ export default function NovelWorkspace({ uid, go }) {
               <li key={ch.id}
                   className={`${ch.id === currentId ? 'on' : ''}${flash[ch.id] ? ' flash' : ''}`}>
                 <button className="nwc-row" onClick={() => switchChapter(ch.id)}>
-                  <span className={`nwc-dot ${ch.status || 'empty'}`} />
+                  <span className={`nwc-dot ${ch.status || 'empty'}`}
+                        title={DOT_TITLE[ch.status] || '未写'} />
                   <span className="nwc-no">{chNo(ch)}</span>
                   <span className="nwc-title">{ch.title || '未命名'}</span>
                   {(ch.card?.suspense ?? 0) >= 8 && <span className="nwc-badge hot">悬念</span>}
@@ -1983,51 +2416,68 @@ export default function NovelWorkspace({ uid, go }) {
             ))}
           </ul>
         </aside>
+        )}
 
         {/* 作品总览（左栏）：全局健康卡 + 总纲/人设/剧情/时间线/章纲/细纲/存档 点击显示 */}
-        <div className="nwx-ov">
-          <div className="nwx-ov-title"><b>作品总览</b></div>
-          <div className="nwx-hc">
-            <div className="nwx-hc-stats">
-              <span><b>{health?.stats?.chapters ?? chapters.length}</b>章</span>
-              <span><b>{((health?.stats?.words
-                ?? chapters.reduce((n, c) => n + (c.word_count || 0), 0))
-                || 0).toLocaleString()}</b>字</span>
-              <span><b>{health?.stats?.match_avg ?? '—'}</b>匹配</span>
-            </div>
-            {(health?.risks || []).slice(0, 2).map((r, i) => (
-              <div key={i} className={`nwx-hc-risk ${r.level || ''}`}>
-                {r.text}
+        <Collapse
+          ghost
+          className="nwx-ovfold"
+          activeKey={hideOv ? [] : ['ov']}
+          onChange={(keys) => setHideOv(!(keys || []).includes('ov'))}
+          items={[{
+            key: 'ov',
+            label: '作品总览',
+            children: (
+              <div className="nwx-ov">
+                <div className="nwx-hc">
+                  <div className="nwx-hc-stats">
+                    <span><b>{health?.stats?.chapters ?? chapters.length}</b>章</span>
+                    <span><b>{((health?.stats?.words
+                      ?? chapters.reduce((n, c) => n + (c.word_count || 0), 0))
+                      || 0).toLocaleString()}</b>字</span>
+                    <span><b>{health?.stats?.match_avg ?? '—'}</b>匹配</span>
+                    <span className="nwx-hc-spacer" />
+                    {(health?.risks || []).length > 0 ? (
+                      <em className="nwx-hc-badge warn"
+                          title={(health.risks || []).map((r) => r.text).join('\n')}>
+                        {(health.risks || []).length} 项待关注
+                      </em>
+                    ) : <em className="nwx-hc-badge ok">一切正常</em>}
+                    <button type="button" className="nwx-hc-more"
+                            onClick={() => setBookTab('health')}>
+                      详情 ›
+                    </button>
+                  </div>
+                </div>
+                <div className="nwx-entries">
+                  {BOOK_ENTRIES.map(([label, desc, key, icon], i) => (
+                    <button key={key} type="button" className="nwx-entry"
+                            style={{ '--i': i }}
+                            onClick={() => setBookTab(key)}>
+                      <span className="nwx-entry-ico">
+                        {React.createElement(icon)}
+                      </span>
+                      <span className="nwx-entry-txt">
+                        <b>{label}</b><i>{desc}</i>
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
-            ))}
-            {!(health?.risks || []).length && (
-              <div className="nwx-hc-ok">暂无风险，一切正常</div>
-            )}
-            <button type="button" className="nwx-hc-more"
-                    onClick={() => setBookTab('health')}>
-              健康详情 ›
-            </button>
-          </div>
-          <div className="nwx-entries">
-            {[['总纲', '全书骨架', 'synopsis'],
-              ['人设', '人物与世界观', 'bible'],
-              ['剧情', '剧情线与伏笔', 'plot'],
-              ['时间线', '时间锚与死线', 'timeline'],
-              ['章纲', '各章章纲', 'outline'],
-              ['细纲', '本章细纲', 'card'],
-              ['存档', '摘要与审查', 'archive']].map(([l, d, k]) => (
-              <button key={l} type="button" className="nwx-entry"
-                      onClick={() => setBookTab(k)}>
-                <b>{l}</b><i>{d}</i>
-              </button>
-            ))}
-          </div>
-        </div>
+            ),
+          }]}
+        />
       </aside>
 
       {/* ========== 中栏：写作区 ========== */}
       <main className="nwx-main">
         <div className="nwx-mhead">
+          {hideCh && hideOv && (
+            <Tooltip title="展开作品章节与作品总览">
+              <Button size="small" type="text" icon={<MenuUnfoldOutlined />}
+                      onClick={() => { setHideCh(false); setHideOv(false); }} />
+            </Tooltip>
+          )}
           <input className="nwx-mtitle" placeholder="本章标题" maxLength={200}
                  key={`t-${chapter?.id || 0}`}
                  defaultValue={chapter?.title || ''} disabled={!chapter}
@@ -2038,30 +2488,27 @@ export default function NovelWorkspace({ uid, go }) {
                    api('PUT', `/api/novels/chapters/${chapter.id}`,
                        { title: t }).catch(() => {});
                  }} />
-          {chapter && <span className="nwx-badge edit">正在编辑</span>}
-          {chapter && (
-            <span className="nwx-nav">
-              <button type="button" title="上一章" disabled={chNo(chapter) <= 1}
-                      onClick={() => goChapter(-1)}><UpOutlined /></button>
-              <button type="button" title="下一章"
-                      disabled={chNo(chapter) >= chapters.length}
-                      onClick={() => goChapter(1)}><DownOutlined /></button>
+          <span className="nwx-spacer" />
+          {(aiRunning || batchRunning) && (
+            <span className="nw-ai-state busy">
+              <i />
+              {aiRunning ? 'AI 生成中' : '批量生成中'}
             </span>
           )}
-          <span className="nwx-spacer" />
-          <span className={`nw-ai-state${aiRunning || batchRunning ? ' busy' : ''}`}>
-            <i />
-            {aiRunning ? 'AI 生成中' : batchRunning ? '批量生成中' : 'AI 就绪'}
-          </span>
+          <Button size="small" type="text" icon={<HistoryOutlined />}
+                  title="正文改动历史（对比与回滚）"
+                  onClick={() => setChgOpen(true)}>
+            改动历史
+          </Button>
           <Dropdown trigger={['click']} menu={{
-            items: MORE_ITEMS,
+            items: MORE_ITEMS.map((it) => (it.key === 'restore'
+              // 没有上一版就置灰：生成中被 2.5s 暂存覆盖前会留一份
+              ? { ...it, disabled: !chapter?.has_prev } : it)),
             onClick: ({ key }) => {
               if (key === 'batch' || key === 'rewrite') {
                 if (!chapters.length) return;
                 setBatchMode(key === 'rewrite' ? 'rewrite' : 'generate');
                 setBatchOpen(true);
-              } else if (key === 'history') {
-                setChgOpen(true);
               } else if (key === 'autorun') {
                 modal.confirm({
                   title: '自动续写？',
@@ -2077,6 +2524,8 @@ export default function NovelWorkspace({ uid, go }) {
                 askAgent('对全书做一次结构复盘：对照总纲、剧情线进度与未收伏笔，'
                   + '判断剩余章数装不装得下还要讲的故事——装不下就插章（带细纲卡）、'
                   + '拖沓就删章；删章先列清单等我确认；结局仍留在全书最后一章。');
+              } else if (key === 'restore') {
+                restorePrevBody();
               } else if (key === 'export') setExportOpen(true);
             },
           }}>
@@ -2165,14 +2614,84 @@ export default function NovelWorkspace({ uid, go }) {
                 )}
               </>
             ) : (
-              <div className="nw-empty">在左侧选一章，或新建一章开始写作</div>
+              <div className="nw-empty">
+                <div>{chapters.length
+                  ? '在左侧选一章，或新建一章开始写作'
+                  : '这本书还没有章节'}</div>
+                <Button type="primary" icon={<PlusOutlined />}
+                        onClick={() => setChModal({
+                          title: `第${chapters.length + 1}章`, volume_idx: 1, outline: '' })}>
+                  {chapters.length ? '新建章节' : '新建第一章'}
+                </Button>
+              </div>
             )}
           </section>
         )}
+        {/* 看正文时的「返回顶部」：与全站同一个 .back-to-top 样式（滚过一段才浮出） */}
+        <BackToTop containerRef={editorScrollRef} threshold={160} />
         <div className="nwx-foot">
-          <span>正文 {(chapter?.word_count || 0).toLocaleString()} 字</span>
+          <span className="nwx-foot-nav">
+            <Button size="small" type="text" title="上一章" icon={<LeftOutlined />}
+                    disabled={!chapter || chNo(chapter) <= 1}
+                    onClick={() => goChapter(-1)} />
+            {/* 切换章节：不用下拉「选择框」，点当前章名弹出章节目录（带字数/待写） */}
+            <Popover trigger="click" placement="top" destroyOnClose
+                     onOpenChange={(o) => { if (!o) setChSwQ(''); }}
+                     content={(
+                       <div className="nwx-chsw">
+                         <div className="nwx-chsw-head">
+                           共 {chapters.length} 章 · 点任意一章切换
+                         </div>
+                         {chapters.length > 12 && (
+                           <Input size="small" allowClear value={chSwQ}
+                                  placeholder="搜索章节"
+                                  onChange={(e) => setChSwQ(e.target.value)} />
+                         )}
+                         <div className="nwx-chsw-list">
+                           {chapters
+                             .map((c) => ({ c, no: chNo(c) }))
+                             .filter(({ c, no }) => {
+                               const q = chSwQ.trim();
+                               return !q || `第${no}章${c.title || ''}`.includes(q);
+                             })
+                             .map(({ c, no }) => (
+                               <button type="button" key={c.id}
+                                       className={`nwx-chsw-row${c.id === currentId ? ' on' : ''}`}
+                                       onClick={() => {
+                                         setChSwQ('');
+                                         switchChapter(c.id);
+                                       }}>
+                                 <b>第 {no} 章</b>
+                                 <span className="nwx-chsw-title">
+                                   {chTitle(c)}
+                                 </span>
+                                 <span className="nwx-chsw-wc">
+                                   {c.word_count ? `${c.word_count} 字` : '待写'}
+                                 </span>
+                               </button>
+                             ))}
+                         </div>
+                       </div>
+                     )}>
+              <Button size="small" type="text" className="nwx-chsw-btn"
+                      disabled={!chapters.length}
+                      title={chapter
+                        ? `切换章节（当前：第 ${chNo(chapter)} 章 · ${chTitle(chapter)}）`
+                        : '切换章节'}>
+                <span className="nwx-chsw-btn-t">
+                  {chapter
+                    ? `第 ${chNo(chapter)} 章 · ${chTitle(chapter)}`
+                    : '切换章节'}
+                </span>
+                <DownOutlined className="nwx-chsw-caret" />
+              </Button>
+            </Popover>
+            <Button size="small" type="text" title="下一章" icon={<RightOutlined />}
+                    disabled={!chapter || chNo(chapter) >= chapters.length}
+                    onClick={() => goChapter(1)} />
+          </span>
           <span>{chapter ? `第 ${chNo(chapter)} / ${chapters.length} 章` : ''}</span>
-          <span>{savedAt ? `上次保存 ${new Date(savedAt).toLocaleTimeString()}` : ''}</span>
+          <span>正文 {(chapter?.word_count || 0).toLocaleString()} 字</span>
         </div>
       </main>
 
@@ -2181,16 +2700,39 @@ export default function NovelWorkspace({ uid, go }) {
           <div className="nwx-assist">
             <div className="nwx-assist-head">
               <b>✦ AI 写作助手</b>
-              <span className="online">{agentStatus ? agentStatus.text : '已连接'}</span>
+              <Select size="small" variant="borderless" className="nwx-sess"
+                      popupMatchSelectWidth={false}
+                      value={chatSess.sid || undefined}
+                      placeholder={chatSess.sessions.length ? '选择会话' : '新会话'}
+                      disabled={chatSess.busy || !chatSess.sessions.length}
+                      options={chatSess.sessions.map((s) => ({
+                        value: s.id, label: s.title || '会话',
+                      }))}
+                      onChange={(v) => chatApiRef.current?.selectSession(Number(v))} />
+              <Button size="small" type="text" title="新会话" icon={<PlusOutlined />}
+                      disabled={chatSess.busy}
+                      onClick={() => chatApiRef.current?.newSession()} />
+              <span className="nwx-head-right">
+                <span className="online">{agentStatus ? agentStatus.text : '已连接'}</span>
+                <Tooltip title="更多 AI 设置（写手/评审模型、提示词、温度…）">
+                  <Button size="small" type="text" icon={<SettingOutlined />}
+                          onClick={() => go?.('#/settings?section=ai-novel')} />
+                </Tooltip>
+              </span>
             </div>
             <NovelSessionChat uid={uid} mode="panel"
+                              apiRef={chatApiRef}
+                              showSessionBar={false}
+                              onSessionsChange={setChatSess}
                               onChanged={() => load()}
                               commands={commands}
                               command={dockCmd}
                               onCommandUsed={() => setDockCmd(null)}
                               onStatus={setAgentStatus}
                               focusSignal={chatFocus}
-                              placeholder="告诉我你想怎么修改这段文字……" />
+                              placeholder="告诉我你想怎么修改这段文字……"
+                              extras={thinkingPicker}
+                              extrasRight={modelPicker} />
           </div>
         </aside>
 
@@ -2268,7 +2810,6 @@ export default function NovelWorkspace({ uid, go }) {
         chapter={chapter}
         currentNo={chapter ? chNo(chapter) : 0}
         health={health}
-        aiDraft={aiDraft}
         aiRunning={aiRunning}
         issues={reviewList}
         archiveData={archiveData}
@@ -2279,17 +2820,21 @@ export default function NovelWorkspace({ uid, go }) {
         onRunAi={runAi}
         onNovelReload={(n) => setNovel(n)}
         onBibleReload={(cards) => setBible(cards)}
-        onClearDraft={() => setAiDraft(null)}
-        onDraftText={(t) => setAiDraft((o) => (o ? { ...o, text: t } : o))}
         onApplyArchive={applyArchive}
         onFixIssue={fixIssue}
         onDismissIssue={dismissIssue}
         onPlanVolume={planVolume}
-        onOpenGenesis={openGenesis}
+        fillJob={fillJob}
+        onFillBible={fillBible}
         onClose={() => setBookTab(null)}
         /* 面板里点章不关面板：接着看这一章的细纲/存档就是本意 */
         onSwitchChapter={switchChapter}
       />
+
+      <StyleLibrary open={styleLib} onClose={() => setStyleLib(false)}
+                    onSaved={setStyles} />
+      <input ref={coverInputRef} type="file" hidden accept={COVER_ACCEPT}
+             onChange={onCoverPicked} />
 
       {/* 正文冲突二选一：AI 写入 vs 本地未保存输入（谁也不默默吞谁） */}
       <Modal open={!!conflict} title="本章正文有冲突" width={520}
@@ -2311,7 +2856,8 @@ function ChapterRow({ ch, no, current, onOpen, onMove, onRemove, flash }) {
   return (
     <li className={`${current ? 'on' : ''}${flash ? ' flash' : ''}`}>
       <button className="nwc-row" onClick={onOpen}>
-        <span className={`nwc-dot ${ch.status || 'empty'}`} />
+        <span className={`nwc-dot ${ch.status || 'empty'}`}
+              title={DOT_TITLE[ch.status] || '未写'} />
         <span className="nwc-no">{no}</span>
         <span className="nwc-title">{ch.title || '未命名'}</span>
         {(ch.card?.suspense ?? 0) >= 8 && (

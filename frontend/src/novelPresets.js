@@ -27,9 +27,9 @@ export const STYLE_PRESETS = [
 ];
 
 export const LENGTH_PRESETS = [
-  { value: 'short', label: '短篇', desc: '1 卷 · 6-10 章 · 约 2-3 万字' },
-  { value: 'medium', label: '中篇', desc: '2-3 卷 · 约 10-30 万字' },
-  { value: 'long', label: '长篇', desc: '3-4 卷 · 50 万字以上' },
+  { value: 'short', label: '短篇', target: 25000, desc: '1 卷 · 6-10 章 · 约 2-3 万字' },
+  { value: 'medium', label: '中篇', target: 200000, desc: '2-3 卷 · 约 10-30 万字' },
+  { value: 'long', label: '长篇', target: 500000, desc: '3-4 卷 · 50 万字以上' },
 ];
 
 export const styleLabel = (v) =>
@@ -37,6 +37,10 @@ export const styleLabel = (v) =>
 
 export const lengthLabel = (v) =>
   (LENGTH_PRESETS.find((x) => x.value === v) || {}).label || '';
+
+/* 篇幅档位的目标字数（书架进度条用；不在表里给 0） */
+export const lengthTarget = (v) =>
+  (LENGTH_PRESETS.find((x) => x.value === v) || {}).target || 0;
 
 /* 题材 → 卡片角标色（稳定哈希，不靠库表存色） */
 const GENRE_COLORS = [

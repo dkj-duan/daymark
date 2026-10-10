@@ -8,6 +8,7 @@ import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { EyeTracker } from '../EyeTracker.jsx';
 import CommandBar from '../components/CommandBar.jsx';
+import { Markdown } from '../markdown.jsx';
 
 /* SSH 页 AI 悬浮聊天窗：面板开合、拖拽、流式问答、快捷提问、会话历史。
    终端与页面容器经 props 注入（sessionId / sendToTerminal / containerRef）。 */
@@ -108,7 +109,12 @@ export default function SshAiPanel({
           </div>
         );
       }
-      return <span key={i} className="txt">{part}</span>;
+      if (!String(part).trim()) return null;
+      return (
+        <div key={i} className="ai-text">
+          <Markdown text={part} />
+        </div>
+      );
     });
   };
 

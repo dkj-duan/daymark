@@ -31,7 +31,36 @@ const TOOL_META = {
   gen_bible: ['生成设定', 'gen'], gen_volumes: ['生成卷纲', 'gen'],
   plan_foreshadows: ['规划伏笔', 'gen'], review_chapter: ['评审', 'gen'],
   archive_chapter: ['存档写回', 'gen'], polish_chapter: ['润色', 'gen'],
+  /* 后补的工具：没登记就会显示成英文原名（如 replan_structure） */
+  replan_structure: ['结构复盘', 'plan'], book_review: ['全书审读', 'gen'],
+  auto_write: ['自动续写', 'gen'], stop_auto_run: ['叫停续写', 'plan'],
+  note_preference: ['记写作偏好', 'write'], upsert_bible: ['补设定卡', 'write'],
 };
+
+/* 工具参数摘要：空对象/空数组不算内容（原来会显示成裸的 {}）；
+   只留一行能读懂的 —— 参数是给「知道它在干嘛」用的，不是给读 JSON 的 */
+const ARGS_MAX = 48;
+
+function argsBrief(ev) {
+  const raw = String(ev?.args_brief || '').trim();
+  if (!raw || raw === '{}' || raw === '[]' || raw === 'null') return '';
+  if (raw.startsWith('{') || raw.startsWith('[')) {
+    try {
+      const obj = JSON.parse(raw);
+      const parts = Object.entries(obj)
+        .filter(([, v]) => v !== '' && v !== null && v !== undefined)
+        .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`);
+      return parts.join(' · ').slice(0, ARGS_MAX);
+    } catch (e) { /* 不是合法 JSON 就原样显示 */ }
+  }
+  return raw.slice(0, ARGS_MAX);
+}
+
+/** 工具行的完整参数（悬停看全文用；模型给的参数可能很长） */
+function argsFull(ev) {
+  const raw = String(ev?.args_brief || '').trim();
+  return !raw || raw === '{}' || raw === '[]' ? '' : raw;
+}
 
 const KIND_ICON = {
   read: <BookOutlined />, search: <SearchOutlined />,
@@ -77,18 +106,24 @@ function ToolRow({ ev }) {
   const meta = TOOL_META[ev.name];
   const label = meta ? meta[0] : ev.name;
   const kind = meta ? meta[1] : (ev.write ? 'write' : 'read');
-  const tip = `${ev.name}${ev.args_brief ? `\n${ev.args_brief}` : ''}`
-    + (ev.ok ? '' : `\n${ev.result_preview || ''}`);
+  const args = argsBrief(ev);
+  const running = ev.ms == null && ev.ok === undefined;
+  const tip = [ev.name, argsFull(ev), ev.ok === false ? (ev.result_preview || '') : '']
+    .filter(Boolean).join('\n');
   return (
-    <div className={`ai-tool ${kind}${ev.ok ? '' : ' err'}`} title={tip}>
+    <div className={`ai-tool ${kind}${ev.ok === false ? ' err' : ''}`
+      + `${running ? ' live' : ''}`} title={tip}>
       <span className="ai-tool-ico">{KIND_ICON[kind] || <ThunderboltOutlined />}</span>
       <span className="ai-tool-name">{label}</span>
-      {!meta && <span className="ai-tool-raw">{ev.name}</span>}
-      {ev.args_brief && <span className="ai-tool-args">{ev.args_brief}</span>}
+      {!meta && ev.name && ev.name !== label
+        && <span className="ai-tool-raw">{ev.name}</span>}
+      {args && <span className="ai-tool-args">{args}</span>}
       <span className="ai-tool-meta">
         {ev.cached && <em className="ai-tag">缓存</em>}
         <em className="ai-ms">
-          {ev.ok ? <CheckOutlined /> : <CloseOutlined />} {fmtMs(ev.ms)}
+          {running ? <LoadingOutlined spin />
+            : ev.ok ? <CheckOutlined /> : <CloseOutlined />}
+          {ev.ms != null ? ` ${fmtMs(ev.ms)}` : ''}
         </em>
       </span>
     </div>
@@ -110,10 +145,13 @@ function ActivityLine({ activity }) {
   );
 }
 
-/** 按轮合并思考与工具调用；轮内顺序：思考 → 工具行。 */
+/** 按轮合并思考与工具调用；轮内顺序：思考 → 工具行。
+    工具行数量封顶（默认 6 条）——一次搭骨架能调十几二十个工具，
+    全铺开会把气泡撑成一面墙，聊天就看不见正文了。 */
 export default function AiTurns({
-  thinking = [], events = [], activity = null, streaming = false,
+  thinking = [], events = [], activity = null, streaming = false, cap = 6,
 }) {
+  const [all, setAll] = useState(false);
   const turns = new Map();
   const slot = (t) => {
     if (!turns.has(t)) turns.set(t, { think: null, tools: [] });
@@ -125,18 +163,32 @@ export default function AiTurns({
   });
   const order = [...turns.keys()].sort((a, b) => a - b);
   if (!order.length && !activity) return null;
+  // 只保留最近 cap 条工具行（正在跑的那步一定在视野内）；思考卡片不算行数
+  const flat = [];
+  order.forEach((t) => turns.get(t).tools.forEach((it) => flat.push({ t, ...it })));
+  const total = flat.length;
+  const visible = all ? flat : flat.slice(Math.max(0, total - cap));
+  const seen = new Set(visible.map((x) => x.key));
   return (
     <div className="ai-turns">
       {order.map((t) => {
         const g = turns.get(t);
         const isLast = t === order[order.length - 1];
+        const rows = g.tools.filter((it) => seen.has(it.key));
+        if (!rows.length && !g.think) return null;
         return (
           <div className="ai-turn" key={t}>
             <ThinkCard round={g.think} live={streaming && isLast && !g.tools.length} />
-            {g.tools.map(({ ev, key }) => <ToolRow key={key} ev={ev} />)}
+            {rows.map(({ ev, key }) => <ToolRow key={key} ev={ev} />)}
           </div>
         );
       })}
+      {total > cap && (
+        <button type="button" className="ai-tools-more"
+                onClick={() => setAll((v) => !v)}>
+          {all ? '收起工具调用' : `展开前面 ${total - cap} 条工具调用`}
+        </button>
+      )}
       <ActivityLine activity={activity} />
     </div>
   );

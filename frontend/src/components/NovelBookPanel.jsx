@@ -3,20 +3,21 @@
    旧的右侧设定抽屉（NovelSidePanel）已废除——看和改不该是两套界面。
    阅读优先：每个页签先给结论，要动手就地展开（失焦保存 / 就地弹窗）。 */
 import React, { useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Button, Empty, Modal, Tag, Tooltip } from 'antd';
+import { App as AntApp, Button, Empty, Modal, Tag } from 'antd';
 import {
   CheckOutlined, CloseOutlined, PlusOutlined, RobotOutlined, SearchOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import {
   BibleCard, BibleEditForm, CardForm, CATEGORIES, ISSUE_TYPES, LazyInput,
-  SynopsisView, VolumePlanView,
+  PrefsView, SynopsisView, VolumePlanView,
 } from './NovelBookViews.jsx';
 
 const TABS = [
   ['health', '健康'], ['synopsis', '总纲'], ['bible', '人设'],
   ['plot', '剧情'], ['timeline', '时间线'], ['outline', '章纲'],
-  ['card', '细纲'], ['archive', '存档'],
+  ['card', '细纲'], ['archive', '存档'], ['prefs', '偏好'],
 ];
 /* 设定集三块页签各自的卡片类目与默认类目 */
 const TAB_CATS = {
@@ -32,11 +33,12 @@ const TAB_HINT = {
 
 export default function NovelBookPanel({
   open, tab, uid, novel = {}, chapters = [], bible = [], chapter = null,
-  currentNo = 0, health = null, aiDraft = null, aiRunning = false,
+  currentNo = 0, health = null, aiRunning = false,
   issues = null, archiveData = null, planJob = null, suggestions = null,
+  fillJob = null,
   onClose, onSwitchChapter, onRunAi, onNovelReload, onBibleReload,
-  onClearDraft, onDraftText, onApplyArchive, onFixIssue, onDismissIssue,
-  onPlanVolume, onOpenGenesis, onDismissSuggestion,
+  onApplyArchive, onFixIssue, onDismissIssue,
+  onPlanVolume, onDismissSuggestion, onFillBible,
 }) {
   const { message } = AntApp.useApp();
   const [view, setView] = useState(tab || 'health');
@@ -67,6 +69,20 @@ export default function NovelBookPanel({
       || (c.name || '').includes(query.trim())
       || (c.content || '').includes(query.trim())) : [];
   const countOf = (v) => bible.filter((c) => c.category === v).length;
+
+  /* 设定字段完整度（与服务端 novels.bible_missing_fields 同一套判定）：
+     缺性别/年龄的人物、缺目标/进度/节拍的剧情线、缺跨度/死线的时间线。 */
+  const missing = useMemo(() => {
+    const chars = bible.filter((c) => c.category === 'character'
+      && (!(c.extras || {}).gender || !(c.extras || {}).age)).length;
+    const plots = bible.filter((c) => c.category === 'plotline'
+      && (!(c.extras || {}).goal || !(c.extras || {}).progress
+          || !((c.extras || {}).beats || []).length)).length;
+    const tls = bible.filter((c) => c.category === 'timeline'
+      && (!(c.extras || {}).span
+          || !((c.extras || {}).anchors || []).length)).length;
+    return { chars, plots, tls, total: chars + plots + tls };
+  }, [bible]);
 
   /* ---------- 设定卡写路径（新增/改名改内容/删除） ---------- */
   const patchCard = (id, patch) => {
@@ -130,6 +146,24 @@ export default function NovelBookPanel({
         </div>
 
         <div className="nbp-body">
+          {/* 设定字段不完整 → 就地补齐（人物性别/年龄、剧情线节拍、时间线死线） */}
+          {(view === 'bible' || view === 'plot' || view === 'timeline')
+            && missing.total > 0 && (
+            <div className="nbp-fillbar">
+              <span className="nbp-fillbar-txt">
+                字段不完整：
+                {missing.chars > 0 ? `${missing.chars} 张人物卡缺性别/年龄；` : ''}
+                {missing.plots > 0 ? `${missing.plots} 条剧情线缺目标/进度/节拍；` : ''}
+                {missing.tls > 0 ? `${missing.tls} 条时间线缺跨度/死线；` : ''}
+                补齐后页签与后续生成都会用上
+              </span>
+              <Button size="small" type="primary" icon={<ThunderboltOutlined />}
+                      loading={fillJob?.running}
+                      onClick={() => onFillBible?.()}>
+                {fillJob?.running ? 'AI 补全中…' : 'AI 补全缺失字段'}
+              </Button>
+            </div>
+          )}
           {/* ---------- 健康 ---------- */}
           {view === 'health' && (
             <div className="nbp-sec">
@@ -161,10 +195,7 @@ export default function NovelBookPanel({
           {/* ---------- 总纲 ---------- */}
           {view === 'synopsis' && (
             <div className="nbp-sec">
-              <SynopsisView novel={novel} uid={uid} onNovelReload={onNovelReload}
-                            aiRunning={aiRunning} onRunAi={onRunAi}
-                            aiDraft={aiDraft} onClearDraft={onClearDraft}
-                            onDraftText={onDraftText} onOpenGenesis={onOpenGenesis} />
+              <SynopsisView novel={novel} uid={uid} onNovelReload={onNovelReload} />
               {(novel.volumes || []).length > 0 && (
                 <>
                   <h4>分卷</h4>
@@ -188,22 +219,6 @@ export default function NovelBookPanel({
                   <input placeholder="搜索设定…" value={query} maxLength={50}
                          onChange={(e) => setQuery(e.target.value)} />
                 </div>
-              </div>
-              <div className="nvb-acts">
-                <Tooltip title="从本章正文提炼未登记的设定">
-                  <button className="nvb-act" disabled={aiRunning || !(chapter?.word_count || 0)}
-                          onClick={() => onRunAi('extract_bible')}>
-                    <RobotOutlined /> 提炼本章
-                  </button>
-                </Tooltip>
-                <Tooltip title={novel?.synopsis
-                  ? '从总纲生成人物 / 世界观 / 长线伏笔'
-                  : '先在「总纲」起草，才能生成设定'}>
-                  <button className="nvb-act" disabled={aiRunning || !novel?.synopsis}
-                          onClick={() => onRunAi('bible_from_synopsis')}>
-                    <RobotOutlined /> 从总纲生成
-                  </button>
-                </Tooltip>
               </div>
               {cats.length > 1 && (
                 <div className="nvb-chips">
@@ -265,8 +280,7 @@ export default function NovelBookPanel({
             <VolumePlanView novel={novel} chapters={chapters} uid={uid} chapter={chapter}
                             onNovelReload={onNovelReload} onSwitchChapter={onSwitchChapter}
                             aiRunning={aiRunning} onRunAi={onRunAi}
-                            aiDraft={aiDraft} onClearDraft={onClearDraft}
-                            onDraftText={onDraftText} planJob={planJob}
+                            planJob={planJob}
                             onPlanVolume={onPlanVolume}
                             onOpenVol={(idx) => setVolModal({ idx })} />
           )}
@@ -285,6 +299,11 @@ export default function NovelBookPanel({
                 </>
               ) : <p className="nbp-empty">先在左侧选一章</p>}
             </div>
+          )}
+
+          {/* ---------- 作者偏好 + 工作备忘（会注入每次生成） ---------- */}
+          {view === 'prefs' && (
+            <PrefsView uid={uid} novel={novel} onNovelReload={onNovelReload} />
           )}
 
           {/* ---------- 存档：审查问题 + 存档写回 ---------- */}
