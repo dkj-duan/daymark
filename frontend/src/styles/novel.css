@@ -2034,9 +2034,6 @@
 .ai-dots i:nth-child(3) { animation-delay: .4s; }
 @keyframes ai-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 .nws-fold { display: flex; flex-direction: column; gap: 4px; }
-.nws-fold-preview {
-  color: var(--text2); white-space: pre-wrap; word-break: break-word;
-}
 .nws-fold-btn {
   align-self: flex-start; border: none; background: none;
   color: var(--primary); font-size: 12px; cursor: pointer;
@@ -2132,25 +2129,6 @@
 .nws-slash-item:disabled { opacity: .5; cursor: default; }
 .nws-slash-item:disabled:hover { background: none; }
 .nws-slash-item:disabled:hover b { color: var(--text); }
-.nws-pill {
-  display: flex; align-items: center; gap: 8px;
-  width: min(760px, 100%);
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 999px; padding: 6px 6px 6px 16px;
-}
-.nws-in {
-  flex: 1; min-width: 0; border: none; background: none; outline: none;
-  padding: 8px 0; font-size: 14px; color: var(--text); font-family: inherit;
-}
-.nws-send {
-  flex: none; width: 36px; height: 36px; border-radius: 50%;
-  border: none; background: var(--primary); color: #fff;
-  display: inline-flex; align-items: center; justify-content: center;
-  cursor: pointer; font-size: 14px;
-}
-.nws-send:disabled { opacity: .4; cursor: default; }
-.nws-send.stop { background: var(--red); }
 .nws-skip {
   border: none; background: none; color: var(--text3);
   font-size: 12px; cursor: pointer; font-family: inherit;
