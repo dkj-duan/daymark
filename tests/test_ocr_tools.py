@@ -97,6 +97,21 @@ class SnipPhotoImageMasterTest(unittest.TestCase):
                           f"PhotoImage 缺 master={m.group(0)}")
 
 
+class SnipOcrPanelMultiMonitorTest(unittest.TestCase):
+    """识别结果浮窗（show_ocr_panel）定位必须带虚拟屏原点 (vx,vy) 偏移：
+    选区坐标是画布坐标（相对虚拟屏原点），geometry 要屏幕坐标。多显示器下
+    副屏在主屏左/上时虚拟原点为负，漏加偏移结果窗就整体错开一块屏宽度，
+    不跟着截图走（prompt_text_input 的 geometry 就是正确写法）。"""
+
+    def test_panel_geometry_offsets_virtual_origin(self):
+        import inspect
+        from vigil import ocr_tools
+        src = inspect.getsource(ocr_tools)
+        seg = src.split("def show_ocr_panel", 1)[1].split("\n        def ", 1)[0]
+        self.assertIn("win.geometry(f\"{w}x{h}+{px + vx}+{py + vy}\")", seg,
+                      "OCR 结果窗 geometry 漏加虚拟屏原点偏移（多显示器不跟随截图）")
+
+
 class OcrInstallApiTest(unittest.TestCase):
     """一键安装端点：已装 rapidocr 时直接短路返回就绪；
     路由必须注册（防契约漂移）。未装 rapidocr 的环境跳过——

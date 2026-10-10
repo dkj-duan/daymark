@@ -23,7 +23,7 @@ import NovelBatchModal from '../components/NovelBatchModal.jsx';
 import NovelExportModal from '../components/NovelExportModal.jsx';
 import NovelBatchRun from '../components/NovelBatchRun.jsx';
 import NovelChangeHistory from '../components/NovelChangeHistory.jsx';
-import NovelAiDock from '../components/NovelAiDock.jsx';
+import { styleLabel, lengthLabel } from '../novelPresets.js';
 import {
   cardGaps, makeSplitBlocks, normParagraphs, stripMetaTail, tryJson,
 } from '../novelRules.js';
@@ -454,7 +454,7 @@ const ChapterEditor = memo(function ChapterEditor({
       <TiptapEditor
         value={val}
         editable={!readOnly}
-        toolbar={false}
+        toolbar
         placeholder="本章正文…光标停在空行按空格召唤 AI，选中文字右键有菜单"
         onReady={(ed) => { edRef.current = ed; }}
         onChange={onChange}
@@ -494,6 +494,9 @@ export default function NovelWorkspace({ uid, go }) {
   const [exportOpen, setExportOpen] = useState(false);
   const [chgOpen, setChgOpen] = useState(false);   // 正文改动历史（diff/回滚）
   const [batch, setBatch] = useState(null);
+  const [savedAt, setSavedAt] = useState(0);        // 上次保存时间（底栏）
+  const [chatFocus, setChatFocus] = useState(0);    // 聚焦右栏对话输入
+  const [agentStatus, setAgentStatus] = useState(null);  // 右栏助手状态
   const [batchShow, setBatchShow] = useState(true);  // 整页动画面板（可收起后台跑）
   const [noKey, setNoKey] = useState(false);
   const [chQuery, setChQuery] = useState('');
@@ -895,13 +898,17 @@ export default function NovelWorkspace({ uid, go }) {
     rewrite: `已清场，重新生成${chLabel}的完整正文（按细纲来，写完自动评审、润色、存档）`,
   };
   const quickActions = chapter ? [
-    { key: 'gen', label: '写整章', primary: true, command: agentCommands.gen },
-    { key: 'review', label: '审查', command: agentCommands.review },
-    { key: 'archive', label: '存档', command: agentCommands.archive },
     { key: 'polish', label: '润色', command: agentCommands.polish },
+    { key: 'expand', label: '扩写',
+      command: `扩写${chLabel}：补充感官细节与人物微表情，不改情节事实，单独给我看` },
+    { key: 'cont', label: '续写',
+      command: `续写${chLabel}：顺着当前剧情自然往下写一段，先给我看再落库` },
+    { key: 'rewrite', label: '重写', command: agentCommands.rewrite },
+    { key: 'talk', label: '角色对话',
+      command: `在${chLabel}里生成一段角色之间的对话（符合各自语气），单独给我看，先别落库` },
   ] : [];
   const askAgent = (text) => {
-    setChatPanel(true);
+    setChatFocus((f) => f + 1);           // 聚焦右栏对话
     setDockCmd({ text, seq: Date.now() });
   };
 
@@ -1674,138 +1681,75 @@ export default function NovelWorkspace({ uid, go }) {
   }
 
   return (
-    <div className="page-screen novel-work" ref={rootRef}>
-      <div className="fit-none nw-top">
-        <Tooltip title="返回书架">
-          <Button type="text" size="small" icon={<ArrowLeftOutlined />}
-                  onClick={async () => { await edApiRef.current?.flush(); go?.('#/novel'); }} />
-        </Tooltip>
-        <input className="nw-title" key={`nt-${uid}`} defaultValue={novel.title}
-               maxLength={100} placeholder="书名"
-               onBlur={(e) => {
-                 const t = e.target.value.trim();
-                 setNovel((o) => ({ ...o, title: t }));
-                 if (t) api('PUT', `/api/novels/${uid}`, { title: t }).catch(() => {});
-               }} />
-        <span className={`nw-ai-state${aiRunning || batchRunning ? ' busy' : ''}`}
-              title={aiRunning ? 'AI 正在生成，完成后右上会有通知'
-                : batchRunning ? '批量生成进行中' : 'AI 就绪'}>
-          <i />
-          {aiRunning ? 'AI 生成中' : batchRunning ? '批量生成中' : 'AI 就绪'}
-        </span>
-        <div className="nw-ops">
-          <Button size="small" type="primary" icon={<FormOutlined />}
-                  disabled={aiRunning || noKey || !chapter}
-                  onClick={async () => {
-                    await edApiRef.current?.flush();
-                    askAgent(agentCommands.gen);
-                  }}>写整章</Button>
-          <Button size="small" icon={<ReloadOutlined />}
-                  disabled={aiRunning || noKey || !chapter}
-                  onClick={rewriteChapter}>重写</Button>
-          <Button size="small" icon={<FileDoneOutlined />}
-                  disabled={aiRunning || noKey || !chapter}
-                  onClick={async () => {
-                    await edApiRef.current?.flush();
-                    askAgent(agentCommands.archive);
-                  }}>存档</Button>
-          <Button size="small" icon={<SafetyOutlined />}
-                  disabled={aiRunning || noKey || !chapter}
-                  onClick={async () => {
-                    await edApiRef.current?.flush();
-                    askAgent(agentCommands.review);
-                  }}>审查</Button>
-          <Tooltip title="查看 AI 对正文的手术刀改动，可单条撤销">
-            <Button size="small" icon={<HistoryOutlined />}
-                    disabled={!chapter}
-                    onClick={() => setChgOpen(true)}>改动</Button>
+    <div className="page-screen novel-work nwx" ref={rootRef}>
+      {/* ========== 左栏：作品章节 ========== */}
+      <aside className="nwx-left">
+        <div className="nwx-left-head">
+          <Tooltip title="返回书架">
+            <button type="button" className="nwx-back"
+                    onClick={async () => {
+                      await edApiRef.current?.flush();
+                      go?.('#/novel');
+                    }}>
+              <ArrowLeftOutlined />
+            </button>
           </Tooltip>
-          <Dropdown trigger={['click']} menu={{
-            items: MORE_ITEMS,
-            onClick: ({ key }) => {
-              if (key === 'batch' || key === 'rewrite') {
-                if (!chapters.length) return;
-                setBatchMode(key === 'rewrite' ? 'rewrite' : 'generate');
-                setBatchOpen(true);
-              } else if (key === 'autorun') {
-                modal.confirm({
-                  title: '自动续写？',
-                  content: '目标驱动逐章闭环推进（细纲→正文→评审→存档），'
-                    + '本轮最多 5 章：额度用满自动停、断点可续，卷末跑一次全书审读再停。'
-                    + '随时可叫停。',
-                  okText: '开跑',
-                  onOk: startAutoRun,
-                });
-              } else if (key === 'review') {
-                startBookReview();
-              } else if (key === 'replan') {
-                askAgent('对全书做一次结构复盘：对照总纲、剧情线进度与未收伏笔，'
-                  + '判断剩余章数装不装得下还要讲的故事——装不下就插章（带细纲卡）、'
-                  + '拖沓就删章；删章先列清单等我确认；结局仍留在全书最后一章。');
-              } else if (key === 'export') setExportOpen(true);
-            },
-          }}>
-            <Button size="small" icon={<MoreOutlined />}>更多</Button>
-          </Dropdown>
-        </div>
-      </div>
-
-      {/* AI 变更条：生成结果不必点进对话框——变化直接列在这里 */}
-      <AiChangeBar change={change} onGo={goChange}
-                   onClose={() => setChange(null)} />
-
-      {/* 新建章节弹窗 */}
-      <Modal open={!!chModal} title="新建章节" okText="创建" cancelText="取消"
-             onCancel={() => setChModal(null)} onOk={submitChapter}>
-        <div className="nw-chmodal">
-          <div className="nw-chmodal-row">
-            <span className="nw-chmodal-label">章节标题</span>
-            <input className="nw-chmodal-input" value={chModal?.title || ''}
-                   maxLength={200} placeholder="如：第1章 回城"
-                   onChange={(e) => setChModal((o) => ({ ...o, title: e.target.value }))} />
-          </div>
-          <div className="nw-chmodal-row">
-            <span className="nw-chmodal-label">所属卷</span>
-            <select className="nw-chmodal-input"
-                    value={chModal?.volume_idx ?? chapter?.volume_idx ?? 1}
-                    onChange={(e) => setChModal((o) => ({ ...o, volume_idx: Number(e.target.value) }))}>
-              {(novel.volumes || []).length === 0 && <option value={1}>第一卷（默认）</option>}
-              {(novel.volumes || []).map((v) => (
-                <option key={v.idx} value={v.idx}>{v.title || `第${v.idx}卷`}</option>
-              ))}
-            </select>
-          </div>
-          <div className="nw-chmodal-row">
-            <span className="nw-chmodal-label">章纲（可选）</span>
-            <textarea className="nw-chmodal-input nw-chmodal-area" rows={3}
-                      value={chModal?.outline || ''} maxLength={500}
-                      placeholder="这一章要发生什么……"
-                      onChange={(e) => setChModal((o) => ({ ...o, outline: e.target.value }))} />
-          </div>
-        </div>
-      </Modal>
-
-        <div className="nw-body">
-        <nav className={`nw-rail${navOpen ? ' open' : ''}`}>
-          <button className="nw-rail-btn"
-                  title={navOpen ? '收起目录' : '展开目录'}
-                  onClick={() => setNavOpen((o) => !o)}>
-            {navOpen ? <CloseOutlined /> : <OrderedListOutlined />}
+          <b>作品章节</b>
+          <button type="button" className="nwx-addch"
+                  onClick={() => setChModal({
+                    title: `第${chapters.length + 1}章`,
+                    volume_idx: chapter?.volume_idx ?? 1, outline: '' })}>
+            <PlusOutlined /> 新建章节
           </button>
-          <div className="nw-rail-list" ref={railListRef}
-               title="快速切换章节">
-            {chapters.length === 0 && <span className="nw-rail-empty">—</span>}
-            {chapters.map((ch) => (
-              <button key={ch.id}
-                      className={`nw-rail-ch${ch.id === currentId ? ' on' : ''}${flash[ch.id] ? ' flash' : ''}`}
-                      title={ch.title || '未命名'}
-                      onClick={() => switchChapter(ch.id)}>
-                {chNo(ch)}
-              </button>
-            ))}
+        </div>
+        <div className="nwx-book">
+          <div className="nwx-cover">{(novel.title || '书')[0]}</div>
+          <div className="nwx-book-meta">
+            <input className="nwx-book-title" key={`nt-${uid}`}
+                   defaultValue={novel.title} maxLength={100} placeholder="书名"
+                   onBlur={(e) => {
+                     const t = e.target.value.trim();
+                     setNovel((o) => ({ ...o, title: t }));
+                     if (t) api('PUT', `/api/novels/${uid}`, { title: t }).catch(() => {});
+                   }} />
+            <span>{[novel.genre, styleLabel(novel.style)].filter(Boolean)
+              .join(' · ') || '未设定题材'}</span>
+            <span>{chapters.length} 章 ·{' '}
+              {chapters.reduce((n, c) => n + (c.word_count || 0), 0)
+                .toLocaleString()} 字</span>
           </div>
-          <span className="nw-rail-count">{chapters.length} 章</span>
-        </nav>
+        </div>
+
+        {/* 新建章节弹窗 */}
+        <Modal open={!!chModal} title="新建章节" okText="创建" cancelText="取消"
+               onCancel={() => setChModal(null)} onOk={submitChapter}>
+          <div className="nw-chmodal">
+            <div className="nw-chmodal-row">
+              <span className="nw-chmodal-label">章节标题</span>
+              <input className="nw-chmodal-input" value={chModal?.title || ''}
+                     maxLength={200} placeholder="如：第1章 回城"
+                     onChange={(e) => setChModal((o) => ({ ...o, title: e.target.value }))} />
+            </div>
+            <div className="nw-chmodal-row">
+              <span className="nw-chmodal-label">所属卷</span>
+              <select className="nw-chmodal-input"
+                      value={chModal?.volume_idx ?? chapter?.volume_idx ?? 1}
+                      onChange={(e) => setChModal((o) => ({ ...o, volume_idx: Number(e.target.value) }))}>
+                {(novel.volumes || []).length === 0 && <option value={1}>第一卷（默认）</option>}
+                {(novel.volumes || []).map((v) => (
+                  <option key={v.idx} value={v.idx}>{v.title || `第${v.idx}卷`}</option>
+                ))}
+              </select>
+            </div>
+            <div className="nw-chmodal-row">
+              <span className="nw-chmodal-label">章纲（可选）</span>
+              <textarea className="nw-chmodal-input nw-chmodal-area" rows={3}
+                        value={chModal?.outline || ''} maxLength={500}
+                        placeholder="这一章要发生什么……"
+                        onChange={(e) => setChModal((o) => ({ ...o, outline: e.target.value }))} />
+            </div>
+          </div>
+        </Modal>
         <aside className="nw-chapters" ref={navListRef}>
           <div className="nwc-search">
             <SearchOutlined />
@@ -1884,6 +1828,107 @@ export default function NovelWorkspace({ uid, go }) {
             ))}
           </ul>
         </aside>
+        <button type="button" className="nwx-partner"
+                title="AI 写作搭档（聚焦右栏对话）"
+                onClick={() => setChatFocus((f) => f + 1)}>
+          <span className="nwx-partner-ico">✦</span>
+          <span className="nwx-partner-txt">
+            <b>AI 写作搭档</b>
+            <i>聊解你的创作需求、灵感与帮助</i>
+          </span>
+        </button>
+      </aside>
+
+      {/* ========== 中栏：写作区 ========== */}
+      <main className="nwx-main">
+        <div className="nwx-mhead">
+          <input className="nwx-mtitle" placeholder="本章标题" maxLength={200}
+                 key={`t-${chapter?.id || 0}`}
+                 defaultValue={chapter?.title || ''} disabled={!chapter}
+                 onBlur={(e) => {
+                   const t = e.target.value;
+                   setChapters((old) => old.map(
+                     (c) => (c.id === chapter.id ? { ...c, title: t } : c)));
+                   api('PUT', `/api/novels/chapters/${chapter.id}`,
+                       { title: t }).catch(() => {});
+                 }} />
+          {chapter && <span className="nwx-badge edit">正在编辑</span>}
+          {chapter && (
+            <span className="nwx-nav">
+              <button type="button" title="上一章" disabled={chNo(chapter) <= 1}
+                      onClick={() => goChapter(-1)}><UpOutlined /></button>
+              <button type="button" title="下一章"
+                      disabled={chNo(chapter) >= chapters.length}
+                      onClick={() => goChapter(1)}><DownOutlined /></button>
+            </span>
+          )}
+          <span className="nwx-spacer" />
+          <span className={`nw-ai-state${aiRunning || batchRunning ? ' busy' : ''}`}
+                title={aiRunning ? 'AI 正在生成' : batchRunning ? '批量生成进行中' : 'AI 就绪'}>
+            <i />
+            {aiRunning ? 'AI 生成中' : batchRunning ? '批量生成中' : 'AI 就绪'}
+          </span>
+          <div className="nw-ops">
+            <Button size="small" type="primary" icon={<FormOutlined />}
+                    disabled={aiRunning || noKey || !chapter}
+                    onClick={async () => {
+                      await edApiRef.current?.flush();
+                      askAgent(agentCommands.gen);
+                    }}>写整章</Button>
+            <Button size="small" icon={<SafetyOutlined />}
+                    disabled={aiRunning || noKey || !chapter}
+                    onClick={async () => {
+                      await edApiRef.current?.flush();
+                      askAgent(agentCommands.review);
+                    }}>审查</Button>
+            <Button size="small" icon={<FileDoneOutlined />}
+                    disabled={aiRunning || noKey || !chapter}
+                    onClick={async () => {
+                      await edApiRef.current?.flush();
+                      askAgent(agentCommands.archive);
+                    }}>存档</Button>
+            <Tooltip title="查看 AI 对正文的手术刀改动，可单条撤销">
+              <Button size="small" icon={<HistoryOutlined />}
+                      disabled={!chapter}
+                      onClick={() => setChgOpen(true)}>改动</Button>
+            </Tooltip>
+            <Dropdown trigger={['click']} menu={{
+              items: MORE_ITEMS,
+              onClick: ({ key }) => {
+                if (key === 'batch' || key === 'rewrite') {
+                  if (!chapters.length) return;
+                  setBatchMode(key === 'rewrite' ? 'rewrite' : 'generate');
+                  setBatchOpen(true);
+                } else if (key === 'autorun') {
+                  modal.confirm({
+                    title: '自动续写？',
+                    content: '目标驱动逐章闭环推进（细纲→正文→评审→存档），'
+                      + '本轮最多 5 章：额度用满自动停、断点可续，'
+                      + '卷末跑一次全书审读再停。随时可叫停。',
+                    okText: '开跑',
+                    onOk: startAutoRun,
+                  });
+                } else if (key === 'review') {
+                  startBookReview();
+                } else if (key === 'replan') {
+                  askAgent('对全书做一次结构复盘：对照总纲、剧情线进度与未收伏笔，'
+                    + '判断剩余章数装不装得下还要讲的故事——装不下就插章（带细纲卡）、'
+                    + '拖沓就删章；删章先列清单等我确认；结局仍留在全书最后一章。');
+                } else if (key === 'export') setExportOpen(true);
+              },
+            }}>
+              <Button size="small" icon={<MoreOutlined />}>更多</Button>
+            </Dropdown>
+          </div>
+          <Button size="small" className="nwx-aimod" disabled={!chapter || aiRunning}
+                  onClick={() => setAiOpen(true)}>AI 修改</Button>
+          <Button size="small" disabled={!chapter}
+                  onClick={() => edApiRef.current?.flush()}>保存</Button>
+        </div>
+
+        {/* AI 变更条：生成结果不必点进对话框——变化直接列在这里 */}
+        <AiChangeBar change={change} onGo={goChange}
+                     onClose={() => setChange(null)} />
 
         {fixPreview && (
           <div className="nai-chip nw-fixchip" role="status">
@@ -1897,63 +1942,145 @@ export default function NovelWorkspace({ uid, go }) {
           <NovelBatchRun batch={batch} onStop={stopBatch}
                          onMinimize={() => setBatchShow(false)} />
         ) : (
-        <section className="nw-editor" ref={editorScrollRef}>
-          {chapter ? (
-            <>
-              <header className="nw-ch-head">
-                <div className="nw-ch-eyebrow">
-                  <span>{(novel.volumes || []).find((v) => v.idx === chapter.volume_idx)?.title
-                    || (chapter.volume_idx > 1 ? `第${chapter.volume_idx}卷` : '正文')}</span>
-                  <i />
-                  <span>第 {chNo(chapter)} 章 / 共 {chapters.length} 章</span>
-                  <span className="nw-ch-nav">
-                    <button type="button" title="上一章"
-                            disabled={chNo(chapter) <= 1}
-                            onClick={() => goChapter(-1)}><UpOutlined /></button>
-                    <button type="button" title="下一章"
-                            disabled={chNo(chapter) >= chapters.length}
-                            onClick={() => goChapter(1)}><DownOutlined /></button>
-                  </span>
-                </div>
-                <input className="nw-ch-title" placeholder="本章标题" maxLength={200}
-                       key={`t-${chapter.id}`}
-                       defaultValue={chapter.title || ''}
-                       onBlur={(e) => {
-                         const t = e.target.value;
-                         setChapters((old) => old.map((c) => (c.id === chapter.id ? { ...c, title: t } : c)));
-                         api('PUT', `/api/novels/chapters/${chapter.id}`, { title: t }).catch(() => {});
-                       }} />
-              </header>
-              <ChapterEditor
-                key={`ce-${chapter.id}`}
-                chapterId={chapter.id}
-                initialBody={chapter.body || ''}
-                readOnly={batchRunning}
-                onDirty={onDirty}
-                onSaved={onChapterSaved}
-                apiRef={edApiRef}
-              />
-              <div className="nw-ch-foot">
-                <button type="button" className="nw-ch-foot-btn"
-                        disabled={chNo(chapter) <= 1}
-                        onClick={() => goChapter(-1)}>
-                  <UpOutlined /> 上一章
-                </button>
-                <span className="nw-ch-foot-no">
-                  第 {chNo(chapter)} / {chapters.length} 章
-                </span>
-                <button type="button" className="nw-ch-foot-btn"
-                        disabled={chNo(chapter) >= chapters.length}
-                        onClick={() => goChapter(1)}>
-                  下一章 <DownOutlined />
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="nw-empty">点左上角的目录按钮选一章，或新建一章开始写作</div>
-          )}
-        </section>
+          <section className="nwx-paper" ref={editorScrollRef}>
+            {chapter ? (
+              <>
+                <ChapterEditor
+                  key={`ce-${chapter.id}`}
+                  chapterId={chapter.id}
+                  initialBody={chapter.body || ''}
+                  readOnly={batchRunning}
+                  onDirty={onDirty}
+                  onSaved={(ch) => {
+                    onChapterSaved(ch);
+                    setSavedAt(Date.now());
+                  }}
+                  apiRef={edApiRef}
+                />
+                {selPreview && (
+                  <div className="nwx-air">
+                    <div className="nwx-air-head">
+                      <b>AI 的生成修改结果（局部）</b>
+                      <span className="nwx-badge gen">
+                        {ACTION_LABELS[selPreview.action] || '改写'}
+                      </span>
+                      <i>让文字更有画面感和情绪感</i>
+                    </div>
+                    <div className="nwx-air-cols">
+                      <div className="nwx-air-col">
+                        <span>原文</span>
+                        <p>{((selPreview.aiSel && selPreview.aiSel.text)
+                          || '（未选中原文）').slice(0, 800)}</p>
+                      </div>
+                      <div className="nwx-air-col ins">
+                        <span>修改后<em>AI 生成</em></span>
+                        <p>{String(selPreview.text || '').slice(0, 800)}</p>
+                      </div>
+                    </div>
+                    <div className="nwx-air-ops">
+                      <button type="button" className="ok"
+                              onClick={() => {
+                                applySel(selPreview.aiSel ? 'replace' : 'after');
+                                sendFeedback('accept', 'selection');
+                              }}>
+                        <CheckOutlined /> 接受修改
+                      </button>
+                      <button type="button"
+                              onClick={() => {
+                                sendFeedback('reject', 'selection');
+                                setSelPreview(null);
+                              }}>
+                        <CloseOutlined /> 拒绝
+                      </button>
+                      <button type="button"
+                              onClick={() => {
+                                const s = selPreview;
+                                setSelPreview(null);
+                                sendFeedback('reject', 'selection', '重新生成');
+                                runAi(s.action, { aiSel: s.aiSel });
+                              }}>
+                        <ReloadOutlined /> 重新生成
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="nw-empty">在左侧选一章，或新建一章开始写作</div>
+            )}
+          </section>
         )}
+        <div className="nwx-foot">
+          <span>正文 {(chapter?.word_count || 0).toLocaleString()} 字</span>
+          <span>{chapter ? `第 ${chNo(chapter)} / ${chapters.length} 章` : ''}</span>
+          <span>{savedAt ? `上次保存 ${new Date(savedAt).toLocaleTimeString()}` : ''}</span>
+        </div>
+      </main>
+
+        {/* ========== 右栏：AI 助手 / 总览 / 快捷工具 ========== */}
+        <aside className="nwx-right">
+          <div className="nwx-assist">
+            <div className="nwx-assist-head">
+              <b>✦ AI 写作助手</b>
+              <span className="online">{agentStatus ? agentStatus.text : '已连接'}</span>
+            </div>
+            <NovelSessionChat uid={uid} mode="panel"
+                              onChanged={() => load()}
+                              quickActions={quickActions}
+                              command={dockCmd}
+                              onCommandUsed={() => setDockCmd(null)}
+                              onStatus={setAgentStatus}
+                              focusSignal={chatFocus} />
+          </div>
+          <div className="nwx-overview">
+            <div className="nwx-ov-head"><b>作品总览</b></div>
+            <div className="nwx-ov-tabs">
+              <button type="button"
+                      onClick={() => sidePanelRef.current?.openTab?.('outline')}>大纲</button>
+              <button type="button"
+                      onClick={() => sidePanelRef.current?.openTab?.('bible')}>设定</button>
+              <button type="button"
+                      onClick={() => sidePanelRef.current?.openTab?.('archive')}>存档</button>
+            </div>
+            <div className="nwx-ov-book">
+              <div className="nwx-cover sm">{(novel.title || '书')[0]}</div>
+              <div className="nwx-ov-meta">
+                <b>{novel.title || '未命名'}</b>
+                <p>{(novel.synopsis || '还没有总纲——点下方「生成大纲」开个头。')
+                  .slice(0, 64)}{(novel.synopsis || '').length > 64 ? '…' : ''}</p>
+              </div>
+            </div>
+            <div className="nwx-ov-cur">
+              <span>当前章节信息</span>
+              <b>{chapter ? `第${chNo(chapter)}章 · ${chapter.title || '未命名'}` : '未选择章节'}</b>
+              <i>{chapter
+                ? `${(chapter.word_count || 0).toLocaleString()} 字 · 预计阅读 `
+                  + `${Math.max(1, Math.round((chapter.word_count || 0) / 500))} 分钟`
+                : ''}</i>
+            </div>
+          </div>
+          <div className="nwx-quick">
+            <button type="button" onClick={() => askAgent(
+              `为《${novel.title || '本书'}》生成全书大纲（总纲）：按`
+              + `${lengthLabel(novel.length_type) || '长篇'}档位，`
+              + '含核心悬念问句、结构分段与结局落点')}>
+              <b>生成大纲</b><i>总纲与分卷</i>
+            </button>
+            <button type="button"
+                    onClick={() => sidePanelRef.current?.openTab?.('bible')}>
+              <b>角色设定</b><i>人物与世界观</i>
+            </button>
+            <button type="button" onClick={() => askAgent(
+              `给我 3 个《${novel.title || '本书'}》接下来的剧情走向灵感，`
+              + '简短列出，别写正文')}>
+              <b>灵感库</b><i>剧情点子</i>
+            </button>
+            <button type="button" onClick={() => askAgent(
+              '整理本书的素材与设定要点，列成清单（人物/地点/物件/时间锚）')}>
+              <b>素材管理</b><i>要点清单</i>
+            </button>
+          </div>
+        </aside>
 
         <NovelSidePanel
           ref={sidePanelRef}
@@ -1975,14 +2102,13 @@ export default function NovelWorkspace({ uid, go }) {
           onDraftText={(t) => setAiDraft((o) => (o ? { ...o, text: t } : o))}
           uid={uid}
         />
-      </div>
 
       <NovelAiBar
         ref={aiBarRef}
         open={aiOpen} uid={uid} chapterId={currentId}
         getAiSelection={() => edApiRef.current?.sel() ?? null}
         noKey={noKey} running={aiRunning}
-        preview={selPreview}
+        preview={null}
         onApplySel={applySel}
         onDiscardSel={() => setSelPreview(null)}
         onRun={runAi}
@@ -1990,20 +2116,7 @@ export default function NovelWorkspace({ uid, go }) {
         go={go}
       />
 
-      {/* 生成结果已并入右上通知卡 + 顶部变更条（旧结果卡已废除） */}
-
-      {/* 右下角 AI 悬浮球 + 浮层会话（对齐 SSH） */}
-      <NovelAiDock
-        uid={uid}
-        open={chatPanel}
-        onOpenChange={setChatPanel}
-        onChanged={() => load()}
-        screenRef={rootRef}
-        quickActions={quickActions}
-        command={dockCmd}
-        task={dockTask}
-        onCommandUsed={() => setDockCmd(null)}
-      />
+      {/* 生成结果已并入右上通知卡 + 顶部变更条 + 中栏 AI 结果卡（旧悬浮球已废除） */}
 
       {/* 整页面板可见时不弹对话泡；批量收起后才兜底显示浮钮（点回展开面板） */}
       {(aiRunning || (batchRunning && !batchShow)

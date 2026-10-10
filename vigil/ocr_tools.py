@@ -405,7 +405,7 @@ def _virtual_origin():
     try:
         import ctypes
         u = ctypes.windll.user32
-        return u.GetSystemMetrics(76), u.GetSystemMetrics(77)   # SM_X/YPUBLICSCREEN
+        return u.GetSystemMetrics(76), u.GetSystemMetrics(77)   # SM_X/YVIRTUALSCREEN
     except Exception:
         return 0, 0
 
@@ -806,7 +806,10 @@ class SnipTool:
             px = min(max(8, (s or {}).get("x", vw // 2) + (s or {}).get("w", 0) + 16),
                      vw - w - 8)
             py = max(8, min((s or {}).get("y", 0), vh - h - 8))
-            win.geometry(f"{w}x{h}+{px}+{py}")
+            # 选区坐标是画布坐标（相对虚拟屏原点），geometry 要的是屏幕坐标——
+            # 多显示器虚拟原点 (vx,vy) 可能为负（副屏在主屏左/上），漏加偏移
+            # 结果窗就不跟着截图走，直接被甩到另一块屏（与 prompt_text_input 同一约定）
+            win.geometry(f"{w}x{h}+{px + vx}+{py + vy}")
             win.pack_propagate(False)
 
             head = tk.Frame(win, bg="#1d2129", height=44)

@@ -85,6 +85,7 @@ function Bubble({ m }) {
 export default function NovelSessionChat({
   uid, onGoWorkspace, onChanged, mode = 'full', onClose,
   quickActions = [], command = null, onCommandUsed, onStatus,
+  focusSignal = 0,
 }) {
   const { message } = AntApp.useApp();
   const [sessions, setSessions] = useState([]);
@@ -111,6 +112,11 @@ export default function NovelSessionChat({
   };
   const inputRef = useRef(null);
   const [atBottom, setAtBottom] = useState(true);
+
+  // 外部「点我」信号（工作台搭档卡）：聚焦输入框
+  useEffect(() => {
+    if (focusSignal) inputRef.current?.focus();
+  }, [focusSignal]);
 
   useEffect(() => {
     const el = streamRef.current;
