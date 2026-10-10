@@ -7,9 +7,8 @@ import React, {
 import { App as AntApp, Button, Dropdown, InputNumber, Modal, Switch, Tooltip } from 'antd';
 import {
   ArrowLeftOutlined, CheckOutlined, CloseOutlined, DeleteOutlined,
-  OrderedListOutlined, SearchOutlined,
-  FileDoneOutlined, FormOutlined, MessageOutlined, MoreOutlined, PlusOutlined,
-  SafetyOutlined, UpOutlined, DownOutlined, ReloadOutlined, HistoryOutlined,
+  SearchOutlined, MoreOutlined, PlusOutlined,
+  UpOutlined, DownOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import TiptapEditor from '../components/TiptapEditor.jsx';
@@ -483,7 +482,6 @@ export default function NovelWorkspace({ uid, go }) {
   const [undoBody, setUndoBody] = useState(null);  // AI 写入前的正文快照（供撤销）
   const [aiLive, setAiLive] = useState(null);        // 当前 AI 调用的实时思考/输出
   const [chatOpen, setChatOpen] = useState(false);
-  const [chatPanel, setChatPanel] = useState(false);  // 右下 AI 对话框（唯一入口）
   const [dockCmd, setDockCmd] = useState(null);       // 外部指令 → 对话框自动执行
   const [aiRunning, setAiRunning] = useState(false);
   const [archiveData, setArchiveData] = useState(null);
@@ -499,13 +497,11 @@ export default function NovelWorkspace({ uid, go }) {
   const [savedAt, setSavedAt] = useState(0);        // 上次保存时间（底栏）
   const [chatFocus, setChatFocus] = useState(0);    // 聚焦右栏对话输入
   const [agentStatus, setAgentStatus] = useState(null);  // 右栏助手状态
-  const [ovTab, setOvTab] = useState('outline');    // 作品总览内嵌查看（预留）
   const [health, setHealth] = useState(null);       // 全局健康卡（左栏）
   const [bookTab, setBookTab] = useState(null);     // 新版总览面板（null=关）
   const [batchShow, setBatchShow] = useState(true);  // 整页动画面板（可收起后台跑）
   const [noKey, setNoKey] = useState(false);
   const [chQuery, setChQuery] = useState('');
-  const [navOpen, setNavOpen] = useState(false);   // 左侧目录：窄轨常驻，点开浮层
   const [collapsedVols, setCollapsedVols] = useState(new Set());
   const [planJob, setPlanJob] = useState(null);   // {volume_idx, running, done, error, created}
   const [skipWizard, setSkipWizard] = useState(false);
@@ -519,8 +515,7 @@ export default function NovelWorkspace({ uid, go }) {
   const aiBarRef = useRef(null);
   const sidePanelRef = useRef(null);
   const navListRef = useRef(null);     // 章节目录：切章自动滚到当前项
-  const railListRef = useRef(null);    // 窄轨章号快切：当前章滚进可视区
-  const editorScrollRef = useRef(null); // 正文滚动容器（章尾导航吸底、切章回顶）
+  const editorScrollRef = useRef(null); // 正文滚动容器（切章回顶）
   const stopAiRef = useRef(false);
   const batchPollRef = useRef(null);
   const planPollRef = useRef(null);
@@ -674,13 +669,6 @@ export default function NovelWorkspace({ uid, go }) {
     : (batchRunning ? (batch?.messages || []) : []);
   const bubbleLabel = batchRunning && !aiRunning
     ? '批量生成过程' : 'AI 的思考与输出';
-  // 右下状态气泡：工作台任务（批量/单动作）进度优先，其次会话智能体状态
-  const dockTask = batchRunning
-    ? { text: `批量生成 ${batch.done_ch}/${batch.total}`,
-        detail: batch.phase ? String(batch.phase) : '' }
-    : aiRunning
-      ? { text: (aiLive?.label) || 'AI 生成中', detail: '' }
-      : null;
 
   const onChapterSaved = useCallback((ch) => {
     // ch 为服务端返回的完整章节（含 word_count/status/card），全字段同步
@@ -690,11 +678,10 @@ export default function NovelWorkspace({ uid, go }) {
   const onDirty = useCallback(() => {}, []);
 
   const switchChapter = async (id) => {
-    if (id === currentId) { setNavOpen(false); return; }
+    if (id === currentId) return;
     await edApiRef.current?.flush();
     setArchiveData(null); setIssues(null); setAiDraft(null);
     setSelPreview(null); setUndoBody(null);
-    setNavOpen(false);   // 选完章把目录收回窄轨，正文占满
     await load(id);      // 正文按需拉取：带上该章正文再挂载编辑器
   };
 
@@ -703,8 +690,6 @@ export default function NovelWorkspace({ uid, go }) {
     const el = navListRef.current?.querySelector?.('li.on .nwc-row');
     el?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
     if (editorScrollRef.current) editorScrollRef.current.scrollTop = 0;
-    railListRef.current?.querySelector?.('.nw-rail-ch.on')
-      ?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
   }, [currentId, chapters.length]);
 
   // 上一章 / 下一章
@@ -922,13 +907,13 @@ export default function NovelWorkspace({ uid, go }) {
     { key: 'review', label: '审查', desc: '一致性核对', command: agentCommands.review },
     { key: 'archive', label: '存档', desc: '摘要与状态写回', command: agentCommands.archive },
   ] : [];
-  const moreActions = [
+  const moreActions = chapter ? [
     { key: 'outline', label: '生成大纲', desc: '总纲与分卷',
-      command: `为《${novel.title || '本书'}》生成全书大纲（总纲）：按`
-        + `${lengthLabel(novel.length_type) || '长篇'}档位，`
+      command: `为《${novel?.title || '本书'}》生成全书大纲（总纲）：按`
+        + `${lengthLabel(novel?.length_type) || '长篇'}档位，`
         + '含核心悬念问句、结构分段与结局落点' },
     { key: 'insp', label: '灵感库', desc: '剧情点子',
-      command: `给我 3 个《${novel.title || '本书'}》接下来的剧情走向灵感，简短列出，别写正文` },
+      command: `给我 3 个《${novel?.title || '本书'}》接下来的剧情走向灵感，简短列出，别写正文` },
     { key: 'mat', label: '素材管理', desc: '要点清单',
       command: '整理本书的素材与设定要点，列成清单（人物/地点/物件/时间锚）' },
     { key: 'autorun', label: '自动续写', desc: '推进 5 章，跑完汇报',
@@ -939,7 +924,7 @@ export default function NovelWorkspace({ uid, go }) {
     { key: 'replan', label: '结构复盘', desc: '扩章 / 缩章',
       command: '对全书做一次结构复盘：对照总纲、剧情线进度与未收伏笔，'
         + '判断剩余章数装不装得下——装不下就插章、拖沓就删章，删章先列清单等我确认' },
-  ];
+  ] : [];
   const askAgent = (text) => {
     setChatFocus((f) => f + 1);           // 聚焦右栏对话
     setDockCmd({ text, seq: Date.now() });
@@ -1678,7 +1663,7 @@ export default function NovelWorkspace({ uid, go }) {
     const fromWorkspace = genesisOpen && !(setupView && !skipWizard);
     return (
       <div className="page-screen novel-work nw-genesis">
-        <div className="fit-none nw-top">
+        <div className="nwx-mhead">
           <Tooltip title={fromWorkspace ? '返回工作台' : '返回书架'}>
             <Button type="text" size="small" icon={<ArrowLeftOutlined />}
                     onClick={() => {
@@ -1686,7 +1671,7 @@ export default function NovelWorkspace({ uid, go }) {
                       else go?.('#/novel');
                     }} />
           </Tooltip>
-          <input className="nw-title" key={`nt-${uid}`} defaultValue={novel.title}
+          <input className="nwx-mtitle" key={`nt-${uid}`} defaultValue={novel.title}
                  maxLength={100} placeholder="书名"
                  onBlur={(e) => {
                    const t = e.target.value.trim();
@@ -2170,7 +2155,7 @@ export default function NovelWorkspace({ uid, go }) {
       <NovelBookPanel
         open={!!bookTab}
         tab={bookTab}
-        novel={novel}
+        novel={novel || {}}
         chapters={chapters}
         bible={bible}
         chapter={chapter}

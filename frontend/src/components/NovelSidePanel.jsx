@@ -847,21 +847,6 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
       if (TAB_LABELS[k]) setTab(k);
       setOpen(true);
     },
-    openSyn() {          // 总纲：直达总纲弹窗（点左栏「总纲」）
-      setTab('outline');
-      setOpen(true);
-      setSynModal(true);
-    },
-    openCard() {         // 细纲：直达本章细纲弹窗
-      setTab('card');
-      setOpen(true);
-      setCardModal(true);
-    },
-    openBibleCat(c) {    // 人设 / 剧情：直达设定集对应分类
-      if (c) setCat(c);
-      setTab('bible');
-      setOpen(true);
-    },
   }), []);
 
   const counts = Object.fromEntries(CATEGORIES.map((c) => [c.value,
