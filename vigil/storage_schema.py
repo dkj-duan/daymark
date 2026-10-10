@@ -530,6 +530,8 @@ CREATE TABLE IF NOT EXISTS novels (
     volumes    TEXT NOT NULL DEFAULT '[]',       -- 卷纲 JSON [{idx,title,summary}]
     agent_note TEXT NOT NULL DEFAULT '',         -- 智能体工作备忘（跨会话记忆）
     agent_plan TEXT NOT NULL DEFAULT '[]',       -- 智能体任务计划 JSON [{id,title,status}]
+    agent_prefs TEXT NOT NULL DEFAULT '[]',      -- 用户偏好沉淀 JSON（采纳/撤销/显式声明）
+    book_review TEXT NOT NULL DEFAULT '',        -- 最近一次全书审读报告 JSON {at,summary,issues}
     status     TEXT NOT NULL DEFAULT 'drafting', -- drafting / finished
     device_id  TEXT NOT NULL DEFAULT '',
     rev        INTEGER NOT NULL DEFAULT 1,
@@ -537,6 +539,22 @@ CREATE TABLE IF NOT EXISTS novels (
     updated_at INTEGER NOT NULL DEFAULT 0,
     deleted_at INTEGER
 );
+
+-- 目标驱动续写任务（断点可续）：cursor=已完成章数，走停策略见 novels_run
+CREATE TABLE IF NOT EXISTS novel_runs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_uid    TEXT NOT NULL,
+    goal         TEXT NOT NULL DEFAULT '',
+    volume_idx   INTEGER NOT NULL DEFAULT 0,      -- 0=不按卷（跑到目标达成）
+    cursor       INTEGER NOT NULL DEFAULT 0,      -- 已推进章数（断点续跑从这继续）
+    max_chapters INTEGER NOT NULL DEFAULT 5,      -- 单次任务最多推进几章（0=不设限）
+    status       TEXT NOT NULL DEFAULT 'running', -- running/paused/done/stopped/error
+    stop_reason  TEXT NOT NULL DEFAULT '',
+    stats        TEXT NOT NULL DEFAULT '{}',      -- {chapters_done, issues, review}
+    created_at   INTEGER NOT NULL DEFAULT 0,
+    updated_at   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_nrun_novel ON novel_runs (novel_uid, id);
 
 CREATE TABLE IF NOT EXISTS novel_chapters (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

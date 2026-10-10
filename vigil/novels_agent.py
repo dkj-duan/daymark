@@ -27,9 +27,22 @@ PREVIEW_CHARS = 200           # 事件预览长度
 FAIL_CIRCUIT = 3              # 同工具连续失败熔断
 
 # 人物命运级变更：工具拒绝直接写，返回提案要求人工确认（HITL）。
-# 「死」单字也拦（撞死/病死/战死都算）；误伤（如「死守」）由人工确认兜底。
+# 「死」单字也拦（撞死/病死/战死都算），但先把「死守/死磕」这类固定搭配
+# 剥掉再匹配——误伤太多人工确认就成了噪音。「消失/退出」误伤面太大
+# （消失在门口/退出房间），不再算命运级，退场/身亡这类明确词才拦。
 _FATE_KEYS = ("死", "杀死", "杀了", "牺牲", "重伤", "残废", "断绝", "决裂",
-              "退场", "消失", "退出")
+              "退场", "身亡", "去世", "自尽", "殉", "毙", "没命")
+_FATE_BENIGN = ("死守", "死撑", "死磕", "死盯", "死寂", "誓死", "宁死",
+                "死不", "死心", "死地", "死角", "死机", "死气", "死板",
+                "死样", "拼死", "抵死", "死党", "死结", "死局", "死路")
+
+
+def _is_fate_change(state: str) -> bool:
+    """状态文本是否涉及命运级变更（去误伤后再匹配）。"""
+    s = str(state or "")
+    for b in _FATE_BENIGN:
+        s = s.replace(b, "")
+    return any(k in s for k in _FATE_KEYS)
 
 # 正文手术刀：直接改 novel_chapters.body，审计 target_kind="body"。
 # cheap=True 表示不计入工具预算（本地字符串运算，可一轮连改多处）。
@@ -41,7 +54,8 @@ BODY_EDIT_TOOLS = frozenset(
 _SESSION_ACTION_KINDS = frozenset({
     "write_chapter", "revise_chapter", "continue_chapter", "plan_chapter",
     "gen_synopsis", "gen_volumes", "gen_bible", "review_chapter",
-    "archive_chapter", "set_synopsis", "set_volumes", "search",
+    "archive_chapter", "set_synopsis", "set_volumes", "search", "replan",
+    "start_run", "stop_run", "book_review", "note_preference",
     "edit_chapter", "insert_text", "delete_text", "revise_passage",
 })
 
@@ -641,7 +655,7 @@ def _t_list_chapters(ctx: ToolContext, **_):
              "word_count": r.get("word_count") or 0,
              "outline": _clip(r.get("outline") or "", 80),
              "has_summary": bool(r.get("summary"))}
-            for r in ctx.storage.list_chapters(ctx.novel_uid)]
+            for r in ctx.storage.list_chapters(ctx.novel_uid, with_body=False)]
     return {"ok": True, "chapters": rows[:300]}
 
 
@@ -785,7 +799,7 @@ def _t_update_character_state(ctx: ToolContext, name: str = "", state: str = "",
     state = str(state or "").strip()[:800]
     if not state:
         return {"ok": False, "error": "状态内容不能为空"}
-    if any(k in state for k in _FATE_KEYS):
+    if _is_fate_change(state):
         return {"ok": False, "needs_confirm": True,
                 "error": "涉及人物命运级变更，需人工确认后写入",
                 "proposed": {"name": hit.get("name"), "state": state}}
@@ -1220,7 +1234,8 @@ def _t_gen_synopsis(ctx: ToolContext, prompt: str = "", **_):
     return _run_and_audit(ctx, "gen_synopsis", "gen_synopsis", {"prompt": prompt})
 
 
-@tool("gen_volumes", "生成分卷大纲（volumes），按篇幅档位硬截断。",
+@tool("gen_volumes", "生成分卷大纲与细纲并落位新章节（卷纲 + 细纲卡一起落，"
+      "按篇幅档位硬截断、同名章不重复落）。",
       {"type": "object", "properties": {
           "prompt": {"type": "string", "description": "特别要求（可空）"}},
        "required": []},
@@ -1247,6 +1262,23 @@ def _t_gen_bible(ctx: ToolContext, prompt: str = "", **_):
 def _t_plan_foreshadows(ctx: ToolContext, prompt: str = "", **_):
     return _run_and_audit(ctx, "plan_foreshadows", "foreshadow_plan",
                           {"prompt": prompt})
+
+
+@tool("replan_structure",
+      "结构复盘（活的大纲）：对照剧情进展判断剩余章数装不装得下——"
+      "装不下就插章、拖沓就删章，让书按剧情自然伸缩。删章是破坏性的："
+      "先复盘拿到待删清单，跟用户确认后再次调用并带 confirm=true 执行；"
+      "只动没写正文的章节。剧情装不下时优先用它，别硬赶进度。",
+      {"type": "object", "properties": {
+          "prompt": {"type": "string", "description": "特别关注点（可空）"},
+          "confirm": {"type": "boolean",
+                      "description": "确认执行待删清单（先跟用户确认）"}},
+       "required": []},
+      roles=("session",), is_write=True)
+def _t_replan_structure(ctx: ToolContext, prompt: str = "",
+                        confirm: bool = False, **_):
+    return _run_and_audit(ctx, "replan_structure", "replan",
+                          {"prompt": prompt, "confirm": _as_bool(confirm)})
 
 
 @tool("review_chapter",
@@ -1333,13 +1365,11 @@ def _t_apply_action(ctx: ToolContext, kind: str = "", **args):
     from . import novels_session
 
     logs: list = []
-    novels_session._do_action(ctx.storage, ctx.novel_uid,
-                              {"kind": str(kind or ""), **args},
-                              ctx.cfg or {}, None, logs)
-    summary = "；".join(logs) or "已执行"
-    bad = any(w in summary for w in ("失败", "不合法", "没找到", "不存在",
-                                     "无效", "需确认", "为空", "无法", "未知"))
-    return {"ok": not bad, "summary": summary}
+    # 成败走 _do_action 的结构化返回值——别再从摘要文案关键字反推
+    ok = novels_session._do_action(ctx.storage, ctx.novel_uid,
+                                   {"kind": str(kind or ""), **args},
+                                   ctx.cfg or {}, None, logs)
+    return {"ok": bool(ok), "summary": "；".join(logs) or "已执行"}
 
 
 # ---------- 记忆与计划：跨会话的智能体自我管理 ----------
@@ -1426,7 +1456,7 @@ def _t_plan_list(ctx: ToolContext, **_):
 def _t_get_book_state(ctx: ToolContext, **_):
     from . import novels as nm
 
-    rows = ctx.storage.list_chapters(ctx.novel_uid)
+    rows = ctx.storage.list_chapters(ctx.novel_uid, with_body=False)
     novel = ctx.storage.get_novel(ctx.novel_uid) or {}
     open_fbs = nm.open_foreshadows(ctx.storage, ctx.novel_uid)
     must = [f for f in open_fbs if nm.fb_must_pay(f.get("strength"))]
@@ -1444,6 +1474,72 @@ def _t_get_book_state(ctx: ToolContext, **_):
         "plan": novel.get("agent_plan") or [],
         "note": str(novel.get("agent_note") or "")[:2000] or "（还没有备忘）",
     }
+
+
+@tool("auto_write",
+      "目标驱动自动续写：交给引擎逐章闭环推进（细纲→正文→评审→存档），"
+      "断点可续、额度用满自己停、卷末跑全书审读再停。接到「继续写/写完这卷」"
+      "这类目标就调它，别一章一章手动催。",
+      {"type": "object", "properties": {
+          "goal": {"type": "string", "description": "目标，如「写完第一卷」"},
+          "volume_idx": {"type": "integer", "description": "只写某卷（0=不限）"},
+          "max_chapters": {"type": "integer",
+                           "description": "本轮最多推进几章，默认 5"}},
+       "required": []},
+      roles=("session",), is_write=True, cheap=True)
+def _t_auto_write(ctx: ToolContext, goal: str = "", volume_idx: int = 0,
+                  max_chapters: int = 5, **_):
+    from . import novels_run
+    try:
+        run = novels_run.start(
+            ctx.storage, ctx.novel_uid, ctx.cfg or {}, None,
+            goal=str(goal or "")[:200],
+            volume_idx=int(volume_idx or 0),
+            max_chapters=max(1, min(50, int(max_chapters or 5))))
+    except (RuntimeError, TypeError, ValueError) as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "run_id": run["id"],
+            "summary": f"自动续写已开跑（run {run['id']}，"
+                       f"限额 {run.get('max_chapters')} 章，断点可续）"}
+
+
+@tool("stop_auto_run", "叫停自动续写（当前章收尾后停，不撕烂正在写的章）。",
+      {"type": "object", "properties": {}, "required": []},
+      roles=("session",), cheap=True)
+def _t_stop_auto_run(ctx: ToolContext, **_):
+    from . import novels_run
+    stopped = novels_run.stop(ctx.novel_uid)
+    return {"ok": True, "stopped": stopped,
+            "summary": "自动续写已叫停（当前章收尾后停）" if stopped
+                       else "没有在跑的续写任务"}
+
+
+@tool("book_review",
+      "全书审读（卷末复盘）：跨章一致性检查（时间线/人物漂移/伏笔埋收顺序/"
+      "硬规则/赶结局或拖戏），报告落库、健康度可见。卷末或用户说「帮我看看全书」时用。",
+      {"type": "object", "properties": {}, "required": []},
+      roles=("session",), is_write=True)
+def _t_book_review(ctx: ToolContext, **_):
+    return _run_and_audit(ctx, "book_review", "book_review", {})
+
+
+@tool("note_preference",
+      "记住用户偏好（写作风格/禁忌/习惯）——用户说「以后都…」「别再…」时调它，"
+      "记下后每次写作都会带上。",
+      {"type": "object", "properties": {
+          "note": {"type": "string", "description": "偏好一句话"}},
+       "required": ["note"]},
+      roles=("session",), is_write=True, cheap=True)
+def _t_note_preference(ctx: ToolContext, note: str = "", **_):
+    note = str(note or "").strip()[:300]
+    if not note:
+        return {"ok": False, "error": "note 不能为空"}
+    novel = ctx.storage.get_novel(ctx.novel_uid) or {}
+    prefs = (list(novel.get("agent_prefs") or [])
+             + [{"at": int(time.time()), "kind": "explicit",
+                 "scope": "tool", "note": note}])[-200:]
+    ctx.storage.update_novel(ctx.novel_uid, agent_prefs=prefs)
+    return {"ok": True, "summary": "偏好已记住：" + note[:60]}
 
 
 def _clean_llm_piece(text: str) -> str:

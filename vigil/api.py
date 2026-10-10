@@ -341,6 +341,12 @@ class Api(
             ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/generate-batch$"), self.novel_batch_start),
             ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/batch-status$"), self.novel_batch_status),
             ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/batch-stop$"), self.novel_batch_stop),
+            # 目标驱动续写（断点可续）+ 全书审读 + 偏好沉淀
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/run/start$"), self.novel_run_start),
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/run/stop$"), self.novel_run_stop),
+            ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/run$"), self.novel_run_status),
+            ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/book-review$"), self.novel_book_review),
+            ("POST", re.compile(r"^/api/novels/feedback$"), self.novel_feedback),
             # 对话会话（MiMoCode 式）：sessions 放在 uid 路由前防误匹配
             ("GET", re.compile(r"^/api/novels/([\w\-]{8,64})/sessions$"), self.novel_sessions),
             ("POST", re.compile(r"^/api/novels/([\w\-]{8,64})/sessions$"), self.novel_session_create),

@@ -63,8 +63,23 @@ class NovelApiMixin:
         novel = self.storage.get_novel(match.group(1))
         if not novel:
             raise ApiError(404, "书不存在或已删除")
-        return 200, {"novel": novel,
-                     "chapters": self.storage.list_chapters(novel["uid"]),
+        query = query or {}
+        if "chapter" in query:
+            # 轻量模式（前端默认走这里）：正文只带 ?chapter=章id 指定的那一章，
+            # 其余章节是轻量行——全书正文整包回传是 MB 级 JSON，不划算。
+            # 不带 chapter 参数 = 老契约，全量返回（兼容旧调用与测试）。
+            raw = (query.get("chapter") or [""])[0]
+            try:
+                keep = int(str(raw).strip())
+            except (TypeError, ValueError):
+                keep = 0
+            chapters = self.storage.list_chapters(novel["uid"], with_body=False)
+            full = self.storage.get_chapter(keep) if keep else None
+            if full and full.get("novel_uid") == novel["uid"]:
+                chapters = [full if c["id"] == keep else c for c in chapters]
+        else:
+            chapters = self.storage.list_chapters(novel["uid"])
+        return 200, {"novel": novel, "chapters": chapters,
                      "bible": self.storage.list_bible(novel["uid"])}
 
     def novel_health(self, match, query, body):
@@ -73,24 +88,22 @@ class NovelApiMixin:
         novel = self.storage.get_novel(novel_uid)
         if not novel:
             raise ApiError(404, "书不存在或已删除")
-        chapters = self.storage.list_chapters(novel_uid)
+        chapters = self.storage.list_chapters(novel_uid, with_body=False)
         bible = self.storage.list_bible(novel_uid)
         fbs = novels_mod.open_foreshadows(self.storage, novel_uid)
         # 空章的 pay 名单（排期表）
         scheduled = set()
-        empty_ids = set()
-        for i, r in enumerate(chapters, 1):
-            if not (r.get("body") or "").strip():
-                empty_ids.add(r["id"])
+        for r in chapters:
             ops = (r.get("card") or {}).get("foreshadow_ops") or {}
             for n in novels_mod._fb_names(ops.get("pay") or []):
                 scheduled.add(n)
 
         words = sum(int(r.get("word_count") or 0) for r in chapters)
-        empty = sum(1 for r in chapters if not (r.get("body") or "").strip())
+        empty = sum(1 for r in chapters if not (r.get("word_count") or 0))
         no_card = sum(1 for r in chapters if not (r.get("card") or {}).get("characters"))
         no_summary = sum(1 for r in chapters
-                         if (r.get("body") or "").strip() and not (r.get("summary") or "").strip())
+                         if (r.get("word_count") or 0)
+                         and not (r.get("summary") or "").strip())
         matches = [(r.get("card") or {}).get("match_score") for r in chapters]
         matches = [m for m in matches if isinstance(m, (int, float))]
         issue_n = sum(len(r.get("issues") or []) for r in chapters)
@@ -111,13 +124,58 @@ class NovelApiMixin:
             else:
                 # 已排期但埋设章号很久以前
                 p = f.get("planted_ch")
-                if p and len(chapters) - int(p) >= 8 and f["name"] not in scheduled:
-                    pass  # 上面已覆盖
                 if p and len(chapters) - int(p) >= 10:
                     risks.append({
                         "level": "mid", "kind": "stale_fb",
                         "text": f"伏笔「{f['name']}」已埋 {len(chapters) - int(p)} 章未收",
                     })
+        # 时间死线：逼近/到期未兑现都要报——死线是张力源，不能静默过期
+        written = sum(1 for r in chapters if (r.get("word_count") or 0))
+        for a in novels_mod.timeline_anchors(self.storage, novel_uid):
+            if a.get("done") or not a.get("by_chapter"):
+                continue
+            left = int(a["by_chapter"]) - written
+            if left <= 0:
+                risks.append({
+                    "level": "high", "kind": "deadline",
+                    "text": f"时间死线「{a['name']}」已到期（第 {a['by_chapter']} 章前须兑现）"
+                            f"仍未标记兑现",
+                })
+            elif left <= 3:
+                risks.append({
+                    "level": "mid", "kind": "deadline",
+                    "text": f"时间死线「{a['name']}」逼近：距兑现只剩 {left} 章",
+                })
+        # 候选池：一次性细节本就该沉底；堆积太多说明存档登记太滥，提示清理
+        cands = [c for c in self.storage.list_bible(novel_uid, "foreshadow")
+                 if (c.get("extras") or {}).get("status") == "candidate"]
+        if len(cands) >= 6:
+            risks.append({
+                "level": "low", "kind": "candidate_pool",
+                "text": f"候选伏笔 {len(cands)} 条从未被再提起——"
+                        f"一次性的细节本就该沉底，可在设定里清理",
+            })
+        # 细纲跑道：坑没收完又快没章可写 → 提示扩容
+        # （自动补位只兜「无章可写」死锁，扩几章由结构复盘决定）
+        unwritten = len(chapters) - written
+        if str(novel.get("status") or "drafting") == "drafting" \
+                and unwritten <= 2 \
+                and any(novels_mod.fb_must_pay(f.get("strength")) for f in fbs):
+            risks.append({
+                "level": "mid", "kind": "runway",
+                "text": f"细纲将尽：只剩 {unwritten} 章可写，必收伏笔还没收完"
+                        f"——说「结构复盘」扩几章",
+            })
+        # 全书审读报告：跨章问题直接进风险清单（卷末复盘的产出不能躺在库里睡觉）
+        review = novel.get("book_review") or {}
+        for it in (review.get("issues") or [])[:6]:
+            chs = "、".join(f"第{x}章" for x in (it.get("chapters") or [])[:4])
+            risks.append({
+                "level": "high" if it.get("type") in ("timeline", "rule") else "mid",
+                "kind": "book_review",
+                "text": f"全书审读：{chs}{chs and '：' or ''}"
+                        f"{str(it.get('detail') or '')[:80]}",
+            })
         for i, r in enumerate(chapters, 1):
             sc = (r.get("card") or {}).get("match_score")
             if isinstance(sc, (int, float)) and sc < 70:
@@ -132,7 +190,7 @@ class NovelApiMixin:
                     "level": "mid", "kind": "open_issues",
                     "text": f"第{i}章《{r.get('title') or ''}》还有 {n_iss} 个审查问题待处理",
                 })
-            if (r.get("body") or "").strip() and not (r.get("summary") or "").strip():
+            if (r.get("word_count") or 0) and not (r.get("summary") or "").strip():
                 risks.append({
                     "level": "low", "kind": "unarchived",
                     "text": f"第{i}章《{r.get('title') or ''}》有正文但未归档（缺摘要/时间线）",
@@ -219,6 +277,14 @@ class NovelApiMixin:
             issues=body.get("issues") if "issues" in body else None)
         if not ch:
             raise ApiError(404, "章节不存在")
+        if "issues" in body and isinstance(body.get("issues"), list):
+            # 细纲匹配度统一由服务端按最终结论计算——前端各算一份会漂移
+            cno = novels_mod.chapter_global_no(
+                self.storage, ch["novel_uid"], ch["id"]) or None
+            card = dict(ch.get("card") or {})
+            card["match_score"] = novels_mod.card_match_score(
+                card, ch.get("issues") or [], cno)
+            ch = self.storage.update_chapter(ch["id"], card=card)
         return 200, {"chapter": ch}
 
     def novel_chapter_delete(self, match, query, body):
@@ -425,7 +491,11 @@ class NovelApiMixin:
         return 200, {"card": card}
 
     def novel_bible_delete(self, match, query, body):
+        card = self.storage.get_bible(int(match.group(1)))
         self.storage.delete_bible(int(match.group(1)))
+        if card and card.get("category") == "foreshadow":
+            # 伏笔卡删了，排进后续章节的回收计划不能留着（悬空排期）
+            novels_mod.scrub_dangling_pays(self.storage, card["novel_uid"])
         return 200, {"ok": True}
 
     # ---------- AI 动作（单次，流式 job） ----------
@@ -453,12 +523,9 @@ class NovelApiMixin:
 
     @staticmethod
     def _scene_loop_rounds(scene) -> int:
-        """写手→评审→修稿循环上限（含首轮评审），钳 1-10，默认 3。"""
-        try:
-            n = int((scene or {}).get("loop_rounds") or 3)
-        except (TypeError, ValueError):
-            n = 3
-        return max(1, min(10, n))
+        """写手→评审→修稿循环上限（实现只有一份，在 novels_flow）。"""
+        from . import novels_flow
+        return novels_flow._scene_loop_rounds(scene)
 
     def _ai_job_id(self) -> str:
         import uuid
@@ -699,7 +766,7 @@ class NovelApiMixin:
             raise ApiError(404, "书不存在或已删除")
         if self._novel_batch_jobs().get(novel_uid, {}).get("running"):
             raise ApiError(400, "这本书已有批量生成在进行")
-        chapters = self.storage.list_chapters(novel_uid)
+        chapters = self.storage.list_chapters(novel_uid, with_body=False)
         if not chapters:
             raise ApiError(400, "还没有章节，先建章再批量生成")
         frm = int(body.get("from") or 1)
@@ -844,165 +911,49 @@ class NovelApiMixin:
 
         def _work():
             try:
-                from . import reports as reports_mod
+                from . import novels_flow
 
-                def llm(label, action, prompt="", temperature=0.7, max_tokens=None):
-                    """流式执行一步，实时内容写进 job 供对话泡展示。"""
-                    system, user, temp = novels_mod.build_messages(
-                        self.storage, novel_uid, None, action, prompt=prompt)
-                    extra = str(scene.get("system_extra") or "").strip()
-                    if extra:
-                        system += "\n" + extra
-                    st = scene.get("temperature")
-                    if st is not None and st >= 0:
-                        temperature = st
-                    if max_tokens is None:
-                        max_tokens = novels_mod.action_max_tokens(
-                            action, scene.get("max_tokens"),
-                            cfg.get("max_tokens"))
-                    log.info("生成全书·%s：max_tokens=%s（全局=%s 场景=%s） thinking=%s",
-                             label, max_tokens, cfg.get("max_tokens"),
-                             scene.get("max_tokens"),
-                             novels_mod.llm_cfg(cfg, action).get("thinking"))
-                    live = {"label": label, "text": "", "reasoning": ""}
+                def run_step(idx, label, kind, args=None):
+                    """一步 = 执行核的一个动作：与会话/智能体工具同一条实现，
+                    解析重试、总纲第一读者校验、篇幅硬闸、落位都内置。"""
+                    if job["stop"]:
+                        return None
+                    job["step_idx"] = idx
                     with job["lock"]:
-                        job["live"] = live
-
-                    def on_delta(text, reasoning):
-                        with job["lock"]:
-                            live["text"] = text
-                            live["reasoning"] = reasoning
-
-                    text, reasoning, err = reports_mod.llm_call_stream(
-                        [{"role": "system", "content": system},
-                         {"role": "user", "content": user}],
-                        novels_mod.llm_cfg(cfg, action),
-                        temperature=temperature, max_tokens=max_tokens,
-                        on_delta=on_delta)
-                    if err and not text:
-                        raise RuntimeError(f"{label}失败：{err}")
+                        job["live"] = {"label": label, "text": "",
+                                       "reasoning": ""}
+                    r = novels_flow.run_generation_action(
+                        self.storage, novel_uid, kind, args or {}, cfg, scene)
                     with job["lock"]:
                         job["messages"].append(
-                            {"label": label, "text": text, "reasoning": reasoning})
+                            {"label": label,
+                             "text": (r.get("summary") or "")[:1600],
+                             "reasoning": ""})
                         job["live"] = None
-                    return text
+                    if not r.get("ok"):
+                        raise RuntimeError(r.get("summary") or f"{label}失败")
+                    return r
 
-                def llm_json(action, retries=1, temperature=0.7):
-                    hint = ""
-                    for attempt in range(retries + 1):
-                        text = llm(action, prompt=hint, temperature=temperature)
-                        data = novels_mod.parse_json_block(text)
-                        if isinstance(data, dict):
-                            return data
-                        hint = ("上次输出无法解析为 JSON，请严格只输出一个 JSON 对象，"
-                                "不要任何解释文字。")
-                    return None
-
-                # ① 总纲
-                if job["stop"]:
-                    return
-                job["step_idx"] = 0
-                syn = llm("生成总纲", "synopsis_draft", prompt=premise, temperature=0.7)
-                self.storage.update_novel(novel_uid, synopsis=syn[:20000])
-
-                # ② 人物与世界观
-                if job["stop"]:
-                    return
-                job["step_idx"] = 1
-                bible = None
-                for attempt in range(2):
-                    hint = "" if attempt == 0 else (
-                        "上次输出无法解析为 JSON，请严格只输出一个 JSON 对象。")
-                    bible_text = llm("生成人物与世界观", "bible_from_synopsis",
-                                     prompt=hint, temperature=0.7)
-                    bible = novels_mod.parse_json_block(bible_text)
-                    if isinstance(bible, dict):
-                        break
-                if not isinstance(bible, dict):
-                    raise RuntimeError("设定集生成解析失败，请重试")
-                if not bible:
-                    raise RuntimeError("设定集生成解析失败，请重试")
-                # 与会话 gen_bible 同一条落库（同名跳过防重跑膨胀，伏笔统一分 FB 号）
-                novels_mod.ingest_bible_json(
-                    self.storage, novel_uid,
-                    {k: v for k, v in bible.items() if k != "foreshadows"})
-
-                # ③ 长线伏笔（独立一步：埋设/回收画面都要想清楚）
-                if job["stop"]:
-                    return
-                job["step_idx"] = 2
-                fb_data = None
-                for attempt in range(2):
-                    hint = "" if attempt == 0 else (
-                        "上次输出无法解析为 JSON，请严格只输出一个 JSON 对象。")
-                    fb_text = llm("规划长线伏笔", "foreshadow_plan",
-                                  prompt=hint, temperature=0.75)
-                    fb_data = novels_mod.parse_json_block(fb_text)
-                    if isinstance(fb_data, dict):
-                        break
-                # 兼容：bible 里若也带了 foreshadows，一并收下（不丢弃）
-                fb_list = list((fb_data or {}).get("foreshadows") or [])
-                if not fb_list:
-                    fb_list = list(bible.get("foreshadows") or [])
-                novels_mod.ingest_bible_json(
-                    self.storage, novel_uid, {"foreshadows": fb_list[:12]})
-
-                # ④ 分卷大纲 + 第一卷细纲
-                if job["stop"]:
-                    return
-                job["step_idx"] = 3
-                plan = None
-                for attempt in range(2):
-                    hint = "" if attempt == 0 else (
-                        "上次输出无法解析为 JSON，请严格只输出一个 JSON 对象。")
-                    plan_text = llm("生成分卷大纲与第一卷细纲", "book_plan",
-                                    prompt=hint, temperature=0.7)
-                    plan = novels_mod.parse_json_block(plan_text)
-                    if isinstance(plan, dict):
-                        break
-                if not plan or not isinstance(plan.get("chapters"), list):
-                    raise RuntimeError("章节细纲生成解析失败，请重试")
-                # ④b 篇幅档位硬截断：任务即便被示例数字带偏（短篇出 3 卷），
-                # 落库也不超档——卷按 vols_max 截，章只留卷内且按 chs_max 截
-                lp = novels_mod.NOVEL_LENGTH_PRESETS.get(
-                    novel.get("length_type") or "long",
-                    novels_mod.NOVEL_LENGTH_PRESETS["long"])
-                volumes = (plan.get("volumes") or [])[:_as_int(lp.get("vols_max"), 99)]
-                chapters_out = plan.get("chapters") or []
-                if volumes:
-                    keep = {_as_int(v.get("idx"), i + 1)
-                            for i, v in enumerate(volumes)}
-                    chapters_out = [c for c in chapters_out
-                                    if _as_int(c.get("volume_idx"), 1) in keep]
-                chapters_out = chapters_out[:_as_int(lp.get("chs_max"), 99)]
-                if volumes:
-                    self.storage.update_novel(novel_uid, volumes=volumes)
-
-                # ⑤ 章节落位（重跑不重复落同名章）
-                if job["stop"]:
-                    return
+                # ① 总纲（含第一读者校验门：挑刺→定向修订→复审）
+                run_step(0, "生成总纲", "gen_synopsis", {"prompt": premise})
+                # ② 人物/世界观/剧情线/时间线（缺伏笔时它会自动补规划）
+                run_step(1, "生成人物与世界观", "gen_bible", {"prompt": ""})
+                # ③ 长线伏笔：gen_bible 自动补录没覆盖时才单独跑
+                if self.storage.list_bible(novel_uid, "foreshadow"):
+                    job["step_idx"] = 2
+                else:
+                    run_step(2, "规划长线伏笔", "foreshadow_plan", {"prompt": ""})
+                # ④ 分卷大纲 + 细纲（篇幅硬闸在内）；⑤ 章节落位与填坑排期
+                #    都在 gen_volumes 的同一条落位实现里完成
+                r4 = run_step(3, "生成分卷大纲与第一卷细纲", "gen_volumes",
+                              {"prompt": ""})
                 job["step_idx"] = 4
-                created = self.storage.list_chapters(novel_uid)
-                have_titles = {c.get("title") for c in created}
-                start_idx = len(created)
-                for i, ch in enumerate(chapters_out[:40], 1):
-                    if job["stop"]:
-                        break
-                    vidx = int(ch.get("volume_idx") or 1)
-                    title = str(ch.get("title") or f"第{start_idx + i}章")[:200]
-                    if title in have_titles:
-                        continue
-                    new_ch = self.storage.add_chapter(
-                        novel_uid, title=title,
-                        outline=str(ch.get("outline") or "")[:500],
-                        volume_idx=vidx)
-                    card = {k: ch.get(k) for k in
-                            ("characters", "scene", "conflict", "suspense",
-                             "turn", "target_words", "foreshadow_ops", "time_place")
-                            if ch.get(k) is not None}
-                    self.storage.update_chapter(new_ch["id"], card=card)
-                # 落位校验：plan 漏排的伏笔自动补进空章，别让坑悬空
-                novels_mod.schedule_foreshadow_pays(self.storage, novel_uid)
+                placed = len(((r4 or {}).get("data") or {}).get("chapters") or [])
+                with job["lock"]:
+                    job["messages"].append({
+                        "label": "章节落位",
+                        "text": f"已落位 {placed} 章细纲（含填坑排期）",
+                        "reasoning": ""})
             except Exception as e:   # noqa: BLE001 - 长任务兜底
                 job["error"] = str(e)
             finally:
@@ -1065,23 +1016,11 @@ class NovelApiMixin:
                 if not isinstance(chapters, list) or not chapters:
                     raise RuntimeError("细纲解析失败，请重试")
                 job["step_idx"] = 1
-                for ch in chapters[:count]:
-                    if job["stop"]:
-                        break
-                    vidx = int(ch.get("volume_idx") or volume_idx)
-                    title = str(ch.get("title") or "")[:200]
-                    new_ch = self.storage.add_chapter(
-                        novel_uid, title=title,
-                        outline=str(ch.get("outline") or "")[:500],
-                        volume_idx=vidx)
-                    card = {k: ch.get(k) for k in
-                            ("characters", "scene", "conflict", "suspense",
-                             "turn", "target_words", "foreshadow_ops", "time_place")
-                            if ch.get(k) is not None}
-                    self.storage.update_chapter(new_ch["id"], card=card)
-                    job["created"] += 1
-                # 落位校验：plan 漏排的伏笔自动补进空章，别让坑悬空
-                novels_mod.schedule_foreshadow_pays(self.storage, novel_uid)
+                # 落位只走一份实现（篇幅硬闸/标题去重/细纲卡/填坑排期内置）
+                from . import novels_flow
+                placed = novels_flow.place_plan_chapters(
+                    self.storage, novel_uid, chapters[:count])
+                job["created"] = len(placed)
             except Exception as e:   # noqa: BLE001
                 job["error"] = str(e)
             finally:
@@ -1130,6 +1069,120 @@ class NovelApiMixin:
             raise ApiError(404, "没有批量生成任务")
         job["stop"] = True
         return 200, {"ok": True}
+
+    # ---------- 目标驱动续写（novels_run：断点可续）+ 全书审读 + 偏好沉淀 ----------
+
+    def novel_run_start(self, match, query, body):
+        body = body or {}
+        novel_uid = match.group(1)
+        if not self.storage.get_novel(novel_uid):
+            raise ApiError(404, "书不存在或已删除")
+        if self._novel_batch_jobs().get(novel_uid, {}).get("running"):
+            raise ApiError(400, "这本书已有批量/生成任务在进行")
+        from . import novels_run
+        if novels_run.is_running(novel_uid):
+            raise ApiError(400, "这本书已有续写任务在跑")
+        try:
+            volume_idx = int(body.get("volume_idx") or 0)
+        except (TypeError, ValueError):
+            volume_idx = 0
+        try:
+            max_ch = max(0, min(50, int(body.get("max_chapters") or 5)))
+        except (TypeError, ValueError):
+            max_ch = 5
+        goal = str(body.get("goal") or "").strip()[:200]
+        cfg, scene = self._novel_llm()
+        # 进度镜像复用批量 job 的形状：batch-status / batch-stop / 批量面板直接可用
+        job = {"kind": "run", "running": True, "done": False, "error": None,
+               "stop": False, "rewrite": False, "total": max_ch, "done_ch": 0,
+               "current_id": None, "current_title": "", "chars": 0,
+               "phase": "", "issues": [], "live": None, "messages": [],
+               "stop_reason": ""}
+        self._novel_batch_jobs()[novel_uid] = job
+        try:
+            run = novels_run.start(self.storage, novel_uid, cfg, scene,
+                                   goal=goal, volume_idx=volume_idx,
+                                   max_chapters=max_ch, job=job)
+        except RuntimeError as e:
+            raise ApiError(400, str(e)) from e
+        return 200, {"ok": True, "run": run}
+
+    def novel_run_stop(self, match, query, body):
+        novel_uid = match.group(1)
+        from . import novels_run
+        job = self._novel_batch_jobs().get(novel_uid)
+        if job:
+            job["stop"] = True
+        novels_run.stop(novel_uid)
+        return 200, {"ok": True}
+
+    def novel_run_status(self, match, query, body):
+        novel_uid = match.group(1)
+        from . import novels_run
+        run = self.storage.latest_run(novel_uid)
+        if not run:
+            raise ApiError(404, "没有续写任务")
+        live = novels_run.progress(novel_uid) or {}
+        return 200, {"ok": True, "run": run,
+                     "running": novels_run.is_running(novel_uid),
+                     "live": {k: live.get(k) for k in
+                              ("phase", "current_title", "done_ch", "total",
+                               "chars", "issues", "live", "messages",
+                               "stop_reason")}}
+
+    def novel_book_review(self, match, query, body):
+        """全书审读（跨章一致性）：后台跑，报告落 novels.book_review。"""
+        novel_uid = match.group(1)
+        if not self.storage.get_novel(novel_uid):
+            raise ApiError(404, "书不存在或已删除")
+        if self._novel_batch_jobs().get(novel_uid, {}).get("running"):
+            raise ApiError(400, "这本书有任务在进行")
+        cfg, scene = self._novel_llm()
+        job = {"kind": "review", "running": True, "done": False, "error": None,
+               "stop": False, "rewrite": False, "total": 1, "done_ch": 0,
+               "current_id": None, "current_title": "全书审读", "chars": 0,
+               "phase": "全书审读", "issues": [], "live": None, "messages": []}
+        self._novel_batch_jobs()[novel_uid] = job
+
+        def _work():
+            try:
+                from . import novels_flow
+                r = novels_flow.run_generation_action(
+                    self.storage, novel_uid, "book_review", {}, cfg, scene)
+                with_ = r.get("data") or {}
+                job["issues"] = with_.get("issues") or []
+                job["messages"].append({"label": "全书审读",
+                                        "text": (r.get("summary") or "")[:1600],
+                                        "reasoning": ""})
+                if not r.get("ok"):
+                    job["error"] = r.get("summary") or "全书审读失败"
+                else:
+                    job["done_ch"] = 1
+            except Exception as e:   # noqa: BLE001 - 长任务兜底
+                log.exception("全书审读失败 novel=%s", novel_uid[:8])
+                job["error"] = str(e)
+            finally:
+                job["running"] = False
+                job["done"] = True
+
+        threading.Thread(target=_work, name=f"novel-review-{novel_uid[:6]}",
+                         daemon=True).start()
+        return 200, {"ok": True}
+
+    def novel_feedback(self, match, query, body):
+        """偏好沉淀：前端把采纳/撤销/显式声明发过来，进 agent_prefs。"""
+        body = body or {}
+        uid = str(body.get("novel_uid") or "")
+        novel = self.storage.get_novel(uid)
+        if not novel:
+            raise ApiError(404, "书不存在或已删除")
+        entry = {"at": int(time.time()),
+                 "kind": str(body.get("kind") or "accept").strip()[:20],
+                 "scope": str(body.get("scope") or "agent").strip()[:40],
+                 "note": str(body.get("note") or "").strip()[:300]}
+        prefs = (list(novel.get("agent_prefs") or []) + [entry])[-200:]
+        self.storage.update_novel(uid, agent_prefs=prefs)
+        return 200, {"ok": True, "count": len(prefs)}
 
     # ---------- 对话会话（MiMoCode 式：一本书多个持久会话） ----------
 

@@ -158,6 +158,18 @@ class NovelStorageMixin:
             d["agent_plan"] = []
         if not isinstance(d["agent_plan"], list):
             d["agent_plan"] = []
+        try:
+            d["agent_prefs"] = json.loads(d.get("agent_prefs") or "[]")
+        except ValueError:
+            d["agent_prefs"] = []
+        if not isinstance(d["agent_prefs"], list):
+            d["agent_prefs"] = []
+        try:
+            d["book_review"] = json.loads(d.get("book_review") or "null")
+        except ValueError:
+            d["book_review"] = None
+        if not isinstance(d["book_review"], dict):
+            d["book_review"] = None
         return d
 
     def add_novel(self, title="", author="", genre="", style="",
@@ -190,7 +202,8 @@ class NovelStorageMixin:
 
     def update_novel(self, uid: str, title=None, author=None, genre=None,
                      synopsis=None, volumes=None, status=None, style=None,
-                     length_type=None, agent_note=None, agent_plan=None):
+                     length_type=None, agent_note=None, agent_plan=None,
+                     agent_prefs=None, book_review=None):
         sets, args = [], []
         if title is not None:
             sets.append("title = ?")
@@ -222,6 +235,15 @@ class NovelStorageMixin:
             args.append(json.dumps(
                 agent_plan if isinstance(agent_plan, list) else [],
                 ensure_ascii=False))
+        if agent_prefs is not None:
+            sets.append("agent_prefs = ?")
+            args.append(json.dumps(
+                agent_prefs if isinstance(agent_prefs, list) else [],
+                ensure_ascii=False))
+        if book_review is not None:
+            sets.append("book_review = ?")
+            args.append(json.dumps(book_review, ensure_ascii=False)
+                        if isinstance(book_review, dict) else "")
         if status is not None:
             sets.append("status = ?")
             args.append(str(status) if str(status) in ("drafting", "finished")
@@ -311,10 +333,24 @@ class NovelStorageMixin:
             self._resolve_card_fb_names(row.get("novel_uid"), [row])
         return row
 
-    def list_chapters(self, novel_uid: str):
-        rows = self._fetch_all(
-            "SELECT * FROM novel_chapters WHERE novel_uid = ? "
-            "ORDER BY volume_idx, idx", (novel_uid,), self._chapter_row)
+    # 轻量列（不带 body）：全书扫描类调用（上下文装配/排期/健康度/列表）
+    # 不必把几十万字正文从库里拉出来；body 只在写正文/读正文时按章取。
+    _CHAPTER_LIGHT_COLS = (
+        "id, novel_uid, volume_idx, idx, title, card, outline, summary, "
+        "facts, timeline, status, issues, archive_log, word_count, updated_at")
+
+    def list_chapters(self, novel_uid: str, with_body: bool = True):
+        if with_body:
+            rows = self._fetch_all(
+                "SELECT * FROM novel_chapters WHERE novel_uid = ? "
+                "ORDER BY volume_idx, idx", (novel_uid,), self._chapter_row)
+        else:
+            rows = self._fetch_all(
+                f"SELECT {self._CHAPTER_LIGHT_COLS} FROM novel_chapters "
+                "WHERE novel_uid = ? ORDER BY volume_idx, idx",
+                (novel_uid,), self._chapter_row)
+            for r in rows:   # 形状对齐：轻量行也带 body 键（空串）
+                r["body"] = ""
         self._resolve_card_fb_names(novel_uid, rows)
         return rows
 
@@ -653,6 +689,68 @@ class NovelStorageMixin:
     def _search_row(row) -> dict:
         d = dict(row)
         d["snippet"] = re.sub(r"\s+", " ", d.get("snippet") or "").strip()
+        return d
+
+    # ---------- 目标驱动续写任务（novel_runs：持久化，断点可续） ----------
+
+    def add_run(self, novel_uid: str, goal: str = "", volume_idx: int = 0,
+                max_chapters: int = 5) -> dict:
+        t = now_ms()
+        self._execute(
+            "INSERT INTO novel_runs (novel_uid, goal, volume_idx, cursor, "
+            "max_chapters, status, stop_reason, stats, created_at, updated_at)"
+            " VALUES (?, ?, ?, 0, ?, 'running', '', '{}', ?, ?)",
+            (novel_uid, str(goal or "")[:200], int(volume_idx or 0),
+             int(max_chapters or 0), t, t))
+        row = self._fetch_one(
+            "SELECT id FROM novel_runs WHERE novel_uid = ? "
+            "ORDER BY id DESC LIMIT 1", (novel_uid,))
+        return self.get_run(row["id"])
+
+    def get_run(self, run_id: int):
+        return self._fetch_one(
+            "SELECT * FROM novel_runs WHERE id = ?", (run_id,), self._run_row)
+
+    def latest_run(self, novel_uid: str):
+        return self._fetch_one(
+            "SELECT * FROM novel_runs WHERE novel_uid = ? "
+            "ORDER BY id DESC LIMIT 1", (novel_uid,), self._run_row)
+
+    def update_run(self, run_id: int, **fields):
+        sets, args = [], []
+        for k in ("goal", "stop_reason"):
+            if k in fields:
+                sets.append(f"{k} = ?")
+                args.append(str(fields[k] or "")[:200])
+        for k in ("volume_idx", "cursor", "max_chapters"):
+            if k in fields:
+                sets.append(f"{k} = ?")
+                args.append(int(fields[k] or 0))
+        if "status" in fields and str(fields["status"]) in (
+                "running", "paused", "done", "stopped", "error"):
+            sets.append("status = ?")
+            args.append(str(fields["status"]))
+        if "stats" in fields and isinstance(fields["stats"], dict):
+            sets.append("stats = ?")
+            args.append(json.dumps(fields["stats"], ensure_ascii=False))
+        if not sets:
+            return self.get_run(run_id)
+        sets.append("updated_at = ?")
+        args.append(now_ms())
+        args.append(run_id)
+        self._execute(f"UPDATE novel_runs SET {', '.join(sets)} WHERE id = ?",
+                      tuple(args))
+        return self.get_run(run_id)
+
+    @staticmethod
+    def _run_row(row) -> dict:
+        d = dict(row)
+        try:
+            d["stats"] = json.loads(d.get("stats") or "{}")
+        except ValueError:
+            d["stats"] = {}
+        if not isinstance(d["stats"], dict):
+            d["stats"] = {}
         return d
 
     # ---------- 对话会话（MiMoCode 式：一本书多个持久会话） ----------

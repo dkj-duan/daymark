@@ -53,31 +53,29 @@ class NovelGenTest(unittest.TestCase):
         return self.api.handle(method, path, query or {}, body or {})
 
     def test_generate_all_pipeline(self):
-        """简述→总纲→人物/世界观/伏笔→卷纲+细纲→章节落位，全链落库。"""
+        """简述→总纲(含第一读者)→人物/世界观/伏笔→卷纲+细纲→章节落位，全链落库。"""
         def fake_llm(messages, cfg, temperature=None, max_tokens=None):
             user = messages[1]["content"]
+            if "待校验总纲" in user:
+                return ('{"ok":true,"misses":[]}', None)   # 第一读者放行
             if "起草本书总纲" in user:
-                return ("第一幕：觉醒。第二幕：对抗。第三幕：反吞。", "", None)
+                return ("第一幕：觉醒。第二幕：对抗。第三幕：反吞。", None)
             if "核心设定集" in user:
-                return (BIBLE_JSON, "", None)
+                return (BIBLE_JSON, None)
             if "规划全书长线伏笔" in user:
-                return (FORESHADOW_JSON, "", None)
+                return (FORESHADOW_JSON, None)
             if "分卷大纲与第一卷细纲" in user:
-                return (PLAN_JSON, "", None)
-            return ("", "", "empty")
+                return (PLAN_JSON, None)
+            return ("", "empty")
 
         captured = {}
 
-        def spy_llm(messages, cfg, temperature=None, max_tokens=None,
-                    on_delta=None):
+        def spy_llm(messages, cfg, temperature=None, max_tokens=None):
             captured["system"] = messages[0]["content"]
             captured["user"] = messages[1]["content"]
-            result = fake_llm(messages, cfg, temperature, max_tokens)
-            if on_delta:
-                on_delta(result[0], "")
-            return result
+            return fake_llm(messages, cfg, temperature, max_tokens)
 
-        with mock.patch("vigil.reports.llm_call_stream", side_effect=spy_llm):
+        with mock.patch("vigil.reports.llm_call", side_effect=spy_llm):
             _, d = self.call("POST", f"/api/novels/{self.uid}/generate-all",
                              {"premise": "灵气复苏，吞噬流",
                               "style": "fanqie", "length_type": "short"})
@@ -136,9 +134,10 @@ class NovelGenTest(unittest.TestCase):
             '{"idx":3,"title":"卷三","summary":"下"}],'
             f'"chapters":[{chs_vol1},{chs_vol23}]}}')
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None,
-                     on_delta=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
             user = messages[1]["content"]
+            if "待校验总纲" in user:
+                return ('{"ok":true,"misses":[]}', None)   # 第一读者放行
             if "起草本书总纲" in user:
                 out = "第一幕：觉醒。第二幕：对抗。第三幕：反吞。"
             elif "核心设定集" in user:
@@ -153,12 +152,10 @@ class NovelGenTest(unittest.TestCase):
             else:
                 out = ""
             if not out:
-                return ("", "", "empty")
-            if on_delta:
-                on_delta(out, "")
-            return (out, "", None)
+                return ("", "empty")
+            return (out, None)
 
-        with mock.patch("vigil.reports.llm_call_stream", side_effect=fake_llm):
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
             _, d = self.call("POST", f"/api/novels/{self.uid}/generate-all",
                              {"premise": "废土快递员", "length_type": "short"})
             self.assertTrue(d["ok"])

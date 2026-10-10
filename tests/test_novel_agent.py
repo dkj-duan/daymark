@@ -1100,5 +1100,124 @@ class StopFlagTest(AgentBase):
         self.assertEqual(out["text"], "")
 
 
+class ApplyActionResultTest(AgentBase):
+    def test_apply_action_structured_ok(self):
+        """apply_action 的成败是结构化返回值，不从摘要文案关键字猜。"""
+        # 成功摘要里带「失败」字样也不能误判（旧实现按关键字猜，踩过）
+        r = self.call("apply_action", kind="create_chapter", title="失败的伏笔")
+        self.assertTrue(r["ok"], r)
+        self.assertIn("失败的伏笔", r["summary"])
+        # 真失败（没找到）→ ok False
+        r2 = self.call("apply_action", tc_id="a2", kind="delete_bible",
+                       category="foreshadow", name="不存在的坑")
+        self.assertFalse(r2["ok"], r2)
+        self.assertIn("没找到", r2["summary"])
+        # 删章不带 confirm → 要求确认，不算成功
+        r3 = self.call("apply_action", tc_id="a3", kind="delete_chapter",
+                       chapter_id=self.ch["id"])
+        self.assertFalse(r3["ok"], r3)
+        self.assertIn("confirm", r3["summary"])
+        self.assertEqual(len(self.storage.list_chapters(self.uid)), 2)
+
+    def test_delete_foreshadow_action_scrubs_schedule(self):
+        """会话删伏笔卡 → 后续章节细纲里的悬空回收排期一起清掉。"""
+        from vigil import novels as nm
+        from vigil import novels_session as ns
+        ch2 = self.storage.add_chapter(self.uid, title="第二章")
+        # 规划中的伏笔被正文认领 → 正式伏笔，才会排期
+        self.storage.add_bible(self.uid, "foreshadow", "坑A", "x",
+                               {"status": "planned", "fb": "FB01",
+                                "strength": 7, "suggest_pos": "建议4-8章内回收"})
+        nm.apply_archive(self.storage, self.uid, self.ch["id"], {
+            "summary": "s", "foreshadow_planted": [{"name": "坑A"}]})
+        pay = nm._fb_names((self.storage.get_chapter(ch2["id"])["card"]
+                            .get("foreshadow_ops") or {}).get("pay", []))
+        self.assertIn("坑A", pay)
+        logs = []
+        ok = ns._do_action(self.storage, self.uid,
+                           {"kind": "delete_bible", "category": "foreshadow",
+                            "name": "坑A"}, {"api_key": "k"}, {}, logs)
+        self.assertTrue(ok, logs)
+        pay2 = nm._fb_names((self.storage.get_chapter(ch2["id"])["card"]
+                             .get("foreshadow_ops") or {}).get("pay", []))
+        self.assertNotIn("坑A", pay2, "悬空回收排期应随删卡清掉")
+
+
+class FateChangeFilterTest(AgentBase):
+    def test_fate_change_ignores_benign_phrases(self):
+        """命运级判定剥掉「死守/死磕」这类搭配；「消失/退出」不算命运级。"""
+        self.assertTrue(na._is_fate_change("被车撞死了"))
+        self.assertTrue(na._is_fate_change("伤重不治身亡"))
+        self.assertFalse(na._is_fate_change("死守阵地，死磕到底"))
+        self.assertFalse(na._is_fate_change("退出房间，消失在门口"))
+        # 工具层同口径：误伤不拦，真命运级才要人工确认
+        r = self.call("update_character_state", name="林昭",
+                      state="死守阵地，死磕到底")
+        self.assertTrue(r["ok"], r)
+        r2 = self.call("update_character_state", tc_id="fate-2", name="林昭",
+                       state="伤重不治身亡")
+        self.assertFalse(r2["ok"])
+        self.assertTrue(r2.get("needs_confirm"))
+
+
+class ReplanToolTest(AgentBase):
+    def test_replan_structure_tool(self):
+        """replan_structure：复盘给插章直接落；删章先列待确认，有正文的绝不删。"""
+        self.storage.set_setting("ai", {"novel": {"tools_enabled": False}})
+        empty = self.storage.add_chapter(self.uid, title="拖沓章",
+                                         outline="与下章重复")
+        body = ('{"verdict":"expand","reason":"装不下",'
+                '"inserts":[{"title":"加一章","outline":"腾地方","volume_idx":1}],'
+                '"deletes":[{"chapter_id":%d,"reason":"拖"},'
+                '{"chapter_id":%d,"reason":"误列"}]}'
+                % (empty["id"], self.ch["id"]))
+        with mock.patch("vigil.reports.llm_call", return_value=(body, None)):
+            r = self.call("replan_structure")
+        self.assertTrue(r["ok"], r)
+        titles = [c["title"] for c in self.storage.list_chapters(self.uid)]
+        self.assertIn("加一章", titles)
+        self.assertIn("待确认删除", r["summary"])
+        # 带 confirm → 删未写章；self.ch 已有正文，绝不删（安全底线）
+        with mock.patch("vigil.reports.llm_call", return_value=(body, None)):
+            r2 = self.call("replan_structure", tc_id="rp2", confirm=True)
+        self.assertTrue(r2["ok"], r2)
+        ids = [c["id"] for c in self.storage.list_chapters(self.uid)]
+        self.assertNotIn(empty["id"], ids)
+        self.assertIn(self.ch["id"], ids)
+        self.assertIn("已有正文", r2["summary"])
+
+
+class AgentRunToolsTest(AgentBase):
+    def test_auto_write_and_preference_tools(self):
+        """auto_write/stop_auto_run/note_preference 进工具箱并可用。"""
+        import time as _t
+        from vigil import novels_run
+        names = {t["function"]["name"] for t in na.visible_tools_schema("session")}
+        for name in ("auto_write", "stop_auto_run", "book_review",
+                     "note_preference"):
+            self.assertIn(name, names, name)
+        uid2 = self.storage.add_novel(title="空书")["uid"]
+        ctx = na.ToolContext(storage=self.storage, novel_uid=uid2,
+                             run_id="r1", cfg={"api_key": "k"})
+        r = na.dispatch(ctx, {"id": "aw1", "function": {
+            "name": "auto_write", "arguments": '{"max_chapters":2}'}}, {}, {})
+        self.assertTrue(r["ok"], r)
+        for _ in range(100):
+            if not novels_run.is_running(uid2):
+                break
+            _t.sleep(0.02)
+        self.assertEqual(self.storage.latest_run(uid2)["status"], "done")
+        r2 = na.dispatch(ctx, {"id": "sr1", "function": {
+            "name": "stop_auto_run", "arguments": "{}"}}, {}, {})
+        self.assertTrue(r2["ok"])
+        self.assertFalse(r2["stopped"], "没在跑时 stopped=False")
+        r3 = na.dispatch(ctx, {"id": "np1", "function": {
+            "name": "note_preference",
+            "arguments": '{"note":"少用排比"}'}}, {}, {})
+        self.assertTrue(r3["ok"], r3)
+        self.assertEqual(
+            self.storage.get_novel(uid2)["agent_prefs"][0]["note"], "少用排比")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,9 @@ import NovelExportModal from '../components/NovelExportModal.jsx';
 import NovelBatchRun from '../components/NovelBatchRun.jsx';
 import NovelChangeHistory from '../components/NovelChangeHistory.jsx';
 import NovelAiDock from '../components/NovelAiDock.jsx';
+import {
+  cardGaps, makeSplitBlocks, normParagraphs, stripMetaTail, tryJson,
+} from '../novelRules.js';
 
 const AUTOSAVE_MS = 1500;
 const POLL_MS = 400;
@@ -38,54 +41,17 @@ const ACTION_LABELS = {
 const MORE_ITEMS = [
   { key: 'batch', label: '批量生成' },
   { key: 'rewrite', label: '批量重写' },
+  { key: 'autorun', label: '自动续写' },
+  { key: 'review', label: '全书审读' },
+  { key: 'replan', label: '结构复盘' },
   { key: 'export', label: '导出 TXT' },
 ];
 const BATCH_STEPS = ['回滚', '细纲', '正文', '评审', '润色', '存档'];
-const LENGTH_PRESETS = [
-  { value: 'short', label: '短篇', desc: '1 卷 · 6-10 章 · 2-3 万字' },
-  { value: 'medium', label: '中篇', desc: '2-3 卷 · 10-30 万字' },
-  { value: 'long', label: '长篇', desc: '3-4 卷 · 50 万字以上' },
-];
-const STYLE_PRESETS = [
-  { value: 'fanqie', label: '番茄爽文',
-    desc: '强冲突开场 · 满足点密集 · 悬念钩子 · 网文节奏' },
-  { value: 'zhihu', label: '知乎短篇',
-    desc: '第一人称 · 「」对话 · 冷峻短句 · 强情绪反转' },
-  { value: 'literary', label: '通用文学',
-    desc: '语言准确 · 人物真实 · 张弛有度' },
-];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const splitBlocks = makeSplitBlocks();   // 流式分块器（纯函数，模块级复用）
 
-/* 细纲匹配度 0-100：按本章真需求（去重 + 排除「后面章节才做」的条目）扣分 */
-const cardMatchScore = (card, issues, chNo) => {
-  const ops = (card || {}).foreshadow_ops || {};
-  const beatOk = (it) => {
-    const b = typeof it === 'string' ? '' : (it?.beat || '');
-    if (!b || !chNo) return true;
-    const ms = [...b.matchAll(/第\s*(\d+)\s*章/g)];
-    return ms.every((m) => Number(m[1]) === Number(chNo));
-  };
-  const count = (arr) => {
-    const seen = new Set();
-    let n = 0;
-    for (const it of arr || []) {
-      const name = typeof it === 'string' ? it : (it?.name || '');
-      if (!name || seen.has(name)) continue;
-      if (!beatOk(it)) continue;
-      seen.add(name);
-      n += 1;
-    }
-    return n;
-  };
-  let checks = count(ops.plant) + count(ops.pay);
-  if ((card || {}).conflict) checks += 1;
-  if (['大', '重大'].includes((card || {}).turn)) checks += 1;
-  const missed = (issues || []).filter(
-    (it) => ['missed_plant', 'missed_pay', 'card_mismatch'].includes(it.type)).length;
-  if (checks <= 0) return missed ? 80 : 100;
-  return Math.max(0, Math.min(100,
-    Math.round(((checks - Math.min(missed, checks)) / checks) * 100)));
-};
+/* 细纲匹配度只有一份实现：服务端 novels.card_match_score（写审查结论时
+   随章节卡落库）。前端只读 card.match_score，别再各处现算——口径会漂移。 */
 
 /* ---------- 章节编辑器：正文/保存/选区桥全部内聚，父组件零敲字渲染 ---------- */
 /* ---------- AI 变更感知：load 前后快照 diff → 「数据发生了什么变化」 ----------
@@ -151,7 +117,7 @@ function diffSnapshots(prev, next) {
                  text: `设定集 ${added > 0 ? '+' : ''}${added} 张卡`,
                  go: { tab: 'bible' } });
   }
-  const STAGE = { planned: '规划中', planted: '已埋设',
+  const STAGE = { candidate: '候选', planned: '规划中', planted: '已埋设',
                   reinforced: '已强化', paid: '已回收' };
   for (const [id, n] of next.bible) {
     const o = prev.bible.get(id);
@@ -183,6 +149,7 @@ const ChapterEditor = memo(function ChapterEditor({
   const mdRef = useRef(initialBody || '');
   const dirtyRef = useRef(false);
   const timerRef = useRef(null);
+  const [val, setVal] = useState(initialBody || '');   // 远端正文（未脏时才灌入）
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(0);
@@ -225,11 +192,16 @@ const ChapterEditor = memo(function ChapterEditor({
     schedule();
   }, [schedule, onDirty]);
 
-  /* 外部灌入新正文（批量写库后 load 刷新 initialBody）：同步脏缓冲。
-     不同步的话 mdRef 还是旧值，下次 flush 会把服务端刚生成的正文盖掉。 */
+  /* 外部灌入新正文（AI 写库后 load 刷新 initialBody）：
+     ① 未脏且内容确有变化 → 连编辑器一起换（val 驱动 TiptapEditor setContent）；
+     ② 用户有未存改动 → 什么都不碰（冲突由工作台提示二选一，别默默吞输入）。
+     mdRef 不同步的话，下次 flush 会把服务端刚生成的正文盖掉。 */
   useEffect(() => {
-    if (dirtyRef.current) return;   // 用户有未存改动，不踩他的输入
-    mdRef.current = initialBody || '';
+    if (dirtyRef.current) return;
+    const next = initialBody || '';
+    if (next === mdRef.current) return;   // 内容一致不碰编辑器（免得重置光标）
+    mdRef.current = next;
+    setVal(next);
   }, [initialBody]);
 
   /* 直接改编辑器文档后（修复预览等），把 mdRef 从编辑器刷回来 */
@@ -433,6 +405,7 @@ const ChapterEditor = memo(function ChapterEditor({
   useImperativeHandle(apiRef, () => ({
     flush,
     sel,
+    isDirty: () => dirtyRef.current,
     markdown: () => {
       const ed = edRef.current;
       return (ed && !ed.isDestroyed && ed.storage?.markdown)
@@ -452,9 +425,16 @@ const ChapterEditor = memo(function ChapterEditor({
       schedule();
       return true;
     },
-    reset: (md) => {          // AI 撤销：恢复快照正文
+    reset: (md, opts = {}) => {   // 恢复快照正文；fromRemote=服务端已是此内容
       mdRef.current = md;
+      setVal(md);
       try { edRef.current?.commands.setContent(md); } catch { /* ignore */ }
+      if (opts.fromRemote) {
+        // 服务端刚写入的正文：不再回写——PUT 会顺手清掉刚落库的审查结论
+        clearTimeout(timerRef.current); timerRef.current = null;
+        dirtyRef.current = false; setDirty(false); setSavedAt(Date.now());
+        return;
+      }
       dirtyRef.current = true; setDirty(true); onDirty?.();
       schedule();
     },
@@ -472,7 +452,7 @@ const ChapterEditor = memo(function ChapterEditor({
     <>
       {status && <span className="nw-status">{status}</span>}
       <TiptapEditor
-        value={initialBody || ''}
+        value={val}
         editable={!readOnly}
         toolbar={false}
         placeholder="本章正文…光标停在空行按空格召唤 AI，选中文字右键有菜单"
@@ -560,9 +540,18 @@ export default function NovelWorkspace({ uid, go }) {
     clearInterval(planPollRef.current);
   }, []);
 
-  /* ---------- 加载 ---------- */
+  /* ---------- 加载 ----------
+     正文按需拉取：列表是轻量行（?chapter= 只带指定章正文），刷新/切章才取正文。
+     remoteBodyRef 是「服务端正文基线」，用来发现 AI 写入 vs 本地未保存的撞车。 */
   const snapshotRef = useRef(null);
   const flashTimerRef = useRef(null);
+  const currentIdRef = useRef(null);
+  currentIdRef.current = currentId;
+  const remoteBodyRef = useRef({ id: 0, body: '' });
+  const [conflict, setConflict] = useState(null);   // {id, remote, local}
+  const setRemoteBody = (id, body) => {
+    remoteBodyRef.current = { id, body: body || '' };
+  };
 
   /* AI 变更跳转：章节 → 打开章节；tab → 侧栏抽屉直达（细纲/设定/总览） */
   const goChange = (go) => {
@@ -571,15 +560,38 @@ export default function NovelWorkspace({ uid, go }) {
     if (go.tab) sidePanelRef.current?.openTab?.(go.tab);
   };
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (focusId) => {
+    const want = focusId ?? currentIdRef.current ?? '';
     try {
-      const d = await api('GET', `/api/novels/${uid}`);
+      const d = await api('GET', `/api/novels/${uid}?chapter=${want || ''}`);
+      const list = d.chapters || [];
       setNovel(d.novel);
-      setChapters(d.chapters || []);
+      setChapters(list);
       setBible(d.bible || []);
-      setCurrentId((cur) => cur || (d.chapters?.[0]?.id ?? null));
+      const chosen = focusId ?? currentIdRef.current ?? list[0]?.id ?? null;
+      const row = chosen ? list.find((c) => c.id === chosen) : null;
+      if (chosen !== currentIdRef.current) {
+        // 切章/首次落位：远程正文在同一次响应里，直接当基线
+        if (row && typeof row.body === 'string') setRemoteBody(chosen, row.body);
+        setCurrentId(chosen ?? null);
+      } else if (row && typeof row.body === 'string') {
+        // 刷新当前章：AI 可能刚写过正文，与本地未保存改动撞车就问人
+        const dirty = !!edApiRef.current?.isDirty?.();
+        const local = edApiRef.current?.markdown?.() ?? '';
+        const base = remoteBodyRef.current;
+        if (dirty && (base.id !== chosen || base.body !== row.body)
+            && row.body !== local) {
+          setConflict({ id: chosen, remote: row.body, local });
+        } else if (!dirty) {
+          setRemoteBody(chosen, row.body);
+        }
+      }
+      if (!want && chosen) {
+        // 首次请求不带 chapter 参数 → 该章正文没随列表回来，补一跳取正文
+        return load(chosen);
+      }
       // 变更感知：与上次快照 diff → 变更条 + 原位闪烁 + 通知
-      const snap = takeSnapshot(d.novel, d.chapters || [], d.bible || []);
+      const snap = takeSnapshot(d.novel, list, d.bible || []);
       const prev = snapshotRef.current;
       snapshotRef.current = snap;
       if (prev) {
@@ -601,7 +613,7 @@ export default function NovelWorkspace({ uid, go }) {
       if (!setupDecidedRef.current) {
         setupDecidedRef.current = true;
         const empty = !(d.novel && d.novel.synopsis)
-          && !(d.chapters || []).length && !(d.bible || []).length;
+          && !list.length && !(d.bible || []).length;
         setSetupView(empty);
       }
       api('GET', '/api/ai/status').then((r) => setNoKey(!r.has_key)).catch(() => {});
@@ -609,6 +621,22 @@ export default function NovelWorkspace({ uid, go }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uid, message, notification]);
   useEffect(() => { load(); }, [load]);
+
+  /* 远端/本地正文冲突二选一（AI 写入 vs 未保存输入） */
+  const resolveConflict = (useRemote) => {
+    const c = conflict;
+    setConflict(null);
+    if (!c) return;
+    if (useRemote) {
+      setRemoteBody(c.id, c.remote);
+      edApiRef.current?.reset(c.remote, { fromRemote: true });
+      message.success('已载入服务端新稿，本地未保存的改动已放弃');
+    } else {
+      // 保留本地：以编辑器为准，下一次自动保存会覆盖服务端版本
+      setRemoteBody(c.id, c.local);
+      message.info('已保留你的版本，自动保存时会覆盖服务端正文');
+    }
+  };
 
   const chapter = chapters.find((c) => c.id === currentId) || null;
   // 审查结论三态：null=从未审查，[]=通过，[{...}]=有问题。
@@ -642,6 +670,7 @@ export default function NovelWorkspace({ uid, go }) {
 
   const onChapterSaved = useCallback((ch) => {
     // ch 为服务端返回的完整章节（含 word_count/status/card），全字段同步
+    if (ch?.id) remoteBodyRef.current = { id: ch.id, body: ch.body || '' };
     setChapters((old) => old.map((c) => (c.id === ch.id ? { ...c, ...ch } : c)));
   }, []);
   const onDirty = useCallback(() => {}, []);
@@ -649,10 +678,10 @@ export default function NovelWorkspace({ uid, go }) {
   const switchChapter = async (id) => {
     if (id === currentId) { setNavOpen(false); return; }
     await edApiRef.current?.flush();
-    setCurrentId(id);
     setArchiveData(null); setIssues(null); setAiDraft(null);
     setSelPreview(null); setUndoBody(null);
     setNavOpen(false);   // 选完章把目录收回窄轨，正文占满
+    await load(id);      // 正文按需拉取：带上该章正文再挂载编辑器
   };
 
   // 切章 / 列表更新后，目录滚到当前项（不用用户手动翻）
@@ -684,57 +713,8 @@ export default function NovelWorkspace({ uid, go }) {
     };
   }, []);
 
-  /* ---------- AI 动作编排 ---------- */
-  const splitBlocks = (() => {
-    const fences = (s) => (s.match(/^[ \t]*```/gm) || []).length;
-    return (buffer) => {
-      const blocks = [];
-      for (;;) {
-        let cut = -1;
-        // 第一个换行即段界（单/双换行都算）——小说生成禁了列表/标题/代码块，
-        // 这样无论模型用单换行还是空行分段，编辑器里都是短段
-        for (let i = 0; i < buffer.length; i++) {
-          if (buffer.charCodeAt(i) === 10) {
-            if (fences(buffer.slice(0, i)) % 2 === 0) cut = i;
-            break;
-          }
-        }
-        if (cut < 0) break;
-        blocks.push(buffer.slice(0, cut));
-        buffer = buffer.slice(cut + 1);
-      }
-      return { blocks, rest: buffer };
-    };
-  })();
-
-  /* 模型只用单换行分段时（Markdown 渲染会合并成一段），统一升级为双换行 */
-  const normParagraphs = (text) => {
-    if (!text) return text;
-    return text.split('```')
-      .map((seg, i) => (i % 2 ? seg
-        : seg.replace(/(?<!\n)\n(?!\n)/g, '\n\n')))
-      .join('```');
-  };
-
-  /* 模型偶尔在正文末尾补一块「本章存档/新人物登记」元信息——只裁尾部短块，
-     宁可漏留也不误删正文（与 novels.py strip_meta_tail 同规则） */
-  const stripMetaTail = (md, limit = 4000) => {
-    const t = md || '';
-    const m = t.match(/\s*\n?(?:【本章存档[^】]*】|【存档[^】]*】|【新人物登记】)[\s\S]*$/);
-    if (!m || t.length - m.index > limit) return t;
-    return t.slice(0, m.index).replace(/\n+$/, '');
-  };
-
-  /* 细纲（章节卡）结构性缺项——写正文前的质检门，缺项先自动补全细纲。
-     outline 允许回落 chapter.outline（分卷落位时章纲只写在章节字段上）。 */
-  const cardGaps = (ch) => {
-    const c = ch?.card || {};
-    const gaps = [];
-    if (!String(c.outline || ch?.outline || '').trim()) gaps.push('章纲');
-    if (!String(c.conflict || '').trim()) gaps.push('冲突');
-    if (!Array.isArray(c.characters) || !c.characters.length) gaps.push('人物');
-    return gaps;
-  };
+  /* ---------- AI 动作编排 ----------
+     分块/归一/裁元信息/细纲质检/抠 JSON 都在 novelRules.js（与后端同口径）。 */
 
   const runAi = async (action, opts = {}) => {
     if (aiRunning) return;
@@ -865,6 +845,7 @@ export default function NovelWorkspace({ uid, go }) {
             onClick: () => {
               if (undoBody) edApiRef.current?.reset(undoBody);
               setUndoBody(null);
+              sendFeedback('reject', 'agent_write', '撤销本次写入');
             },
           }],
         });
@@ -922,37 +903,6 @@ export default function NovelWorkspace({ uid, go }) {
   const askAgent = (text) => {
     setChatPanel(true);
     setDockCmd({ text, seq: Date.now() });
-  };
-
-  const tryJson = (text) => {
-    if (!text) return null;
-    const t = text.trim();
-    const fence = t.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-    const candidates = [];
-    if (fence) candidates.push(fence[1]);
-    const start = t.indexOf('{');
-    if (start >= 0) {
-      let depth = 0; let inStr = false; let esc = false;
-      for (let i = start; i < t.length; i++) {
-        const ch = t[i];
-        if (inStr) {
-          if (esc) esc = false;
-          else if (ch === '\\') esc = true;
-          else if (ch === '"') inStr = false;
-          continue;
-        }
-        if (ch === '"') inStr = true;
-        else if (ch === '{') depth += 1;
-        else if (ch === '}') {
-          depth -= 1;
-          if (depth === 0) { candidates.push(t.slice(start, i + 1)); break; }
-        }
-      }
-    }
-    for (const c of candidates) {
-      try { return JSON.parse(c); } catch { /* next */ }
-    }
-    return null;
   };
 
   /* AI 结果提示（统一通知卡）：右上浮出，可带操作按钮。
@@ -1027,14 +977,10 @@ export default function NovelWorkspace({ uid, go }) {
       if (!data) { message.error('审查结果解析失败'); return; }
       const list = data.issues || [];
       setIssues(list);
-      // 落库：刷新 / 退出应用后，「存档」页签仍能看到这章的问题
-      // 同时把细纲匹配度写进章节卡——生成完直接在细纲上看到
+      // 落库：刷新 / 退出应用后，「存档」页签仍能看到这章的问题。
+      // 细纲匹配度由服务端随结论一起算进章节卡（口径只留一份）
       if (currentId) {
-        const card = { ...(chapter?.card || {}) };
-        card.match_score = cardMatchScore(
-          card, list,
-          chaptersRef.current.findIndex((c) => c.id === currentId) + 1);
-        api('PUT', `/api/novels/chapters/${currentId}`, { issues: list, card })
+        api('PUT', `/api/novels/chapters/${currentId}`, { issues: list })
           .then((d) => setChapters((old) => old.map(
             (c) => (c.id === currentId ? { ...c, ...d.chapter } : c))))
           .catch((e) => message.warning(`审查结果未能保存：${e.message}`));
@@ -1169,14 +1115,39 @@ export default function NovelWorkspace({ uid, go }) {
                 plant_beat: String(f.plant_beat || '').slice(0, 500),
                 pay_beat: String(f.pay_beat || '').slice(0, 500) } });
           }
+          // 剧情线 / 时间线：设定集另两类（与 ingest_bible_json 同口径）
+          for (const [key, cat] of [['plotlines', 'plotline'],
+                                    ['timelines', 'timeline']]) {
+            for (const p of data[key] || []) {
+              if (!p.name) continue;
+              const extras = {};
+              if (cat === 'plotline' && p.progress) {
+                extras.progress = String(p.progress).slice(0, 500);
+              }
+              if (cat === 'timeline' && Array.isArray(p.anchors)) {
+                extras.anchors = p.anchors.slice(0, 8)
+                  .filter((a) => a && a.name)
+                  .map((a) => ({ name: String(a.name).slice(0, 100),
+                    deadline: String(a.deadline || '').slice(0, 200),
+                    by_chapter: Number(a.by_chapter) || 0, done: false }));
+              }
+              await mk({ category: cat, name: String(p.name).slice(0, 100),
+                content: String(p.content || p.desc || '').slice(0, 4000),
+                extras });
+            }
+          }
           setBible((old) => [...old, ...created]);
           const nChar = (data.characters || []).length;
           const nWorld = (data.worlds || []).length;
           const nFb = (data.foreshadows || []).length;
-          message.success(`设定集已生成：人物 ${nChar} · 世界观 ${nWorld} · 伏笔 ${nFb}`);
+          const nPl = (data.plotlines || []).length;
+          const nTl = (data.timelines || []).length;
+          message.success(`设定集已生成：人物 ${nChar} · 世界观 ${nWorld} · `
+            + `伏笔 ${nFb} · 剧情线 ${nPl} · 时间线 ${nTl}`);
           showGenResult({
             kind: 'bible', title: '设定集已写入',
-            summary: `人物 ${nChar} · 世界观 ${nWorld} · 伏笔 ${nFb}`,
+            summary: `人物 ${nChar} · 世界观 ${nWorld} · 伏笔 ${nFb} · `
+              + `剧情线 ${nPl} · 时间线 ${nTl}`,
             preview: (data.characters || []).slice(0, 4)
               .map((c) => `· ${c.name}（${c.role || '配角'}）`).join('\n'),
             actions: [{
@@ -1364,16 +1335,12 @@ export default function NovelWorkspace({ uid, go }) {
         + `新人物 ${(applied.new_characters || []).length} · `
         + `埋伏笔 ${(applied.planted || []).length} · `
         + `收伏笔 ${(applied.paid || []).length}`);
-      // 评审结论随存档落库（写 body/存档后才落，防被就地清空）
+      // 评审结论随存档落库（写 body/存档后才落，防被就地清空）；
+      // 匹配度由服务端按最终结论算
       if (currentId && verdictMissesRef.current) {
         const its = verdictMissesRef.current;
         verdictMissesRef.current = null;
-        const ch = chaptersRef.current.find((c) => c.id === currentId) || {};
-        const card = { ...(ch.card || {}) };
-        card.match_score = cardMatchScore(
-          card, its,
-          chaptersRef.current.findIndex((c) => c.id === currentId) + 1);
-        api('PUT', `/api/novels/chapters/${currentId}`, { issues: its, card })
+        api('PUT', `/api/novels/chapters/${currentId}`, { issues: its })
           .then((r) => {
             setChapters((old) => old.map(
               (c) => (c.id === currentId ? { ...c, ...r.chapter } : c)));
@@ -1395,6 +1362,7 @@ export default function NovelWorkspace({ uid, go }) {
     await edApiRef.current?.flush();   // 正文落库 → 服务端就地清空本章 issues
     setIssues(null);                   // 旧结论对应的是改之前的正文，已失效
     setFixPreview(null);
+    sendFeedback('accept', 'fix_preview', fixPreview?.issue?.detail || '');
     message.success('已采纳修复，正在按新正文重新审查…');
     // 修复采纳改了正文：手动链保留一次复查（自动链的评审结论不覆盖这种情况）
     later(() => {
@@ -1407,6 +1375,7 @@ export default function NovelWorkspace({ uid, go }) {
     if (!edApiRef.current?.revertFix()) {
       message.warning('未找到待撤销的修改标记（可能已被处理），已退出预览');
     }
+    sendFeedback('reject', 'fix_preview', fixPreview?.issue?.detail || '');
     setFixPreview(null);
   };
 
@@ -1445,6 +1414,7 @@ export default function NovelWorkspace({ uid, go }) {
         { title: `第${chapters.length + 1}章`, volume_idx: chapter?.volume_idx });
       setChapters((old) => [...old, d.chapter]);
       await edApiRef.current?.flush();
+      setRemoteBody(d.chapter.id, d.chapter.body || '');
       setCurrentId(d.chapter.id);
     } catch (e) { message.error(e.message); }
   };
@@ -1458,6 +1428,7 @@ export default function NovelWorkspace({ uid, go }) {
           outline: chModal?.outline || '' });
       setChapters((old) => [...old, d.chapter]);
       await edApiRef.current?.flush();
+      setRemoteBody(d.chapter.id, d.chapter.body || '');
       setCurrentId(d.chapter.id);
       setChModal(null);
     } catch (e) { message.error(e.message); }
@@ -1581,6 +1552,62 @@ export default function NovelWorkspace({ uid, go }) {
     try { await api('POST', `/api/novels/${uid}/batch-stop`); message.info('将在当前章收尾后停止'); } catch (e) { message.error(e.message); }
   };
 
+  /* ---------- 目标驱动续写 / 全书审读（进度复用批量面板） ---------- */
+  const watchBatch = (seed, doneText) => {
+    setBatch({ running: true, done: false, chars: 0, phase: '', issues: [],
+               current_title: '', live: null, messages: [], rewrite: false,
+               ...seed });
+    setBatchShow(true);
+    setChatOpen(false);
+    batchDoneRef.current = 0;
+    clearInterval(batchPollRef.current);
+    batchPollRef.current = setInterval(async () => {
+      try {
+        const st = await api('GET', `/api/novels/${uid}/batch-status`);
+        setBatch((b) => ({ ...b, ...st }));
+        if (st.done_ch !== batchDoneRef.current) {
+          batchDoneRef.current = st.done_ch;
+        }
+        if (st.done) {
+          clearInterval(batchPollRef.current);
+          load();
+          if (st.error) message.error(`${doneText}中断：${st.error}`);
+          else message.success(st.stop_reason
+            || `${doneText}完成：${st.done_ch}/${st.total} 章`);
+        }
+      } catch { /* ignore */ }
+    }, 1500);
+  };
+
+  const startAutoRun = async () => {
+    if (aiRunning) { message.warning('有 AI 动作进行中，先等它跑完'); return; }
+    try {
+      await edApiRef.current?.flush();
+      const d = await api('POST', `/api/novels/${uid}/run/start`, {
+        volume_idx: chapter?.volume_idx || 0,
+        max_chapters: 5,
+        goal: `推进第${chapter?.volume_idx || 1}卷，写到卷末`,
+      });
+      watchBatch({ kind: 'run', total: 5 }, '自动续写');
+      message.success(`自动续写已开跑（run ${d.run?.id}，本轮最多 5 章，`
+        + '额度用满自动停、断点可续，随时可停）');
+    } catch (e) { message.error(e.message); }
+  };
+
+  const startBookReview = async () => {
+    if (aiRunning || batchRunning) { message.warning('有任务在进行，先等它跑完'); return; }
+    try {
+      await api('POST', `/api/novels/${uid}/book-review`, {});
+      watchBatch({ kind: 'review', total: 1 }, '全书审读');
+    } catch (e) { message.error(e.message); }
+  };
+
+  /* 偏好沉淀：采纳/撤销都是信号，攒进 agent_prefs（写作时带上） */
+  const sendFeedback = (kind, scope, note = '') => {
+    api('POST', '/api/novels/feedback',
+      { novel_uid: uid, kind, scope, note }).catch(() => {});
+  };
+
   /* ---------- 导出（NovelExportModal 内完成，这里只落盘前 flush） ---------- */
   const exportBook = async () => {
     await edApiRef.current?.flush();
@@ -1700,6 +1727,21 @@ export default function NovelWorkspace({ uid, go }) {
                 if (!chapters.length) return;
                 setBatchMode(key === 'rewrite' ? 'rewrite' : 'generate');
                 setBatchOpen(true);
+              } else if (key === 'autorun') {
+                modal.confirm({
+                  title: '自动续写？',
+                  content: '目标驱动逐章闭环推进（细纲→正文→评审→存档），'
+                    + '本轮最多 5 章：额度用满自动停、断点可续，卷末跑一次全书审读再停。'
+                    + '随时可叫停。',
+                  okText: '开跑',
+                  onOk: startAutoRun,
+                });
+              } else if (key === 'review') {
+                startBookReview();
+              } else if (key === 'replan') {
+                askAgent('对全书做一次结构复盘：对照总纲、剧情线进度与未收伏笔，'
+                  + '判断剩余章数装不装得下还要讲的故事——装不下就插章（带细纲卡）、'
+                  + '拖沓就删章；删章先列清单等我确认；结局仍留在全书最后一章。');
               } else if (key === 'export') setExportOpen(true);
             },
           }}>
@@ -1978,6 +2020,7 @@ export default function NovelWorkspace({ uid, go }) {
           onUndo={aiRunning ? undefined : () => {
             if (undoBody) edApiRef.current?.reset(undoBody);
             setUndoBody(null);
+            sendFeedback('reject', 'agent_write', '撤销本次写入');
           }}
           label={bubbleLabel} />
       )}
@@ -2004,10 +2047,22 @@ export default function NovelWorkspace({ uid, go }) {
         onChanged={(ch) => {
           if (!ch) return;
           setChapters((old) => old.map((c) => (c.id === ch.id ? { ...c, ...ch } : c)));
+          setRemoteBody(ch.id, ch.body || '');
           edApiRef.current?.reset(ch.body || '');
           setIssues(null);   // 回滚后旧审查结论作废
         }}
       />
+
+      {/* 正文冲突二选一：AI 写入 vs 本地未保存输入（谁也不默默吞谁） */}
+      <Modal open={!!conflict} title="本章正文有冲突" width={520}
+             okText="载入 AI 新稿" okButtonProps={{ danger: true }}
+             cancelText="保留我的版本"
+             onOk={() => resolveConflict(true)}
+             onCancel={() => resolveConflict(false)}>
+        <p>本章正文刚被 AI 更新，而你有未保存的改动。两边内容不一致，请选一边：</p>
+        <p><b>载入 AI 新稿</b>：放弃本地未保存的改动，编辑器显示服务端最新正文。</p>
+        <p><b>保留我的版本</b>：以当前编辑器内容为准，下一次自动保存会覆盖服务端正文。</p>
+      </Modal>
     </div>
   );
 }

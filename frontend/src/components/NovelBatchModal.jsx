@@ -22,7 +22,7 @@ export default function NovelBatchModal({ open, mode = 'generate', chapters = []
     () => chapters.slice(f - 1, t).map((c, i) => ({
       no: f + i,
       title: c.title || `第${f + i}章`,
-      empty: !c.body,
+      empty: !(c.word_count || 0),   // 列表是轻量行（不带 body），用字数判空
     })),
     [chapters, f, t]);
 

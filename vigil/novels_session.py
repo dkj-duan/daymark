@@ -26,6 +26,8 @@ CHEAP_ACTION_KINDS = frozenset({
     # 章节/书级结构写：完全权限（建章/删章/改元数据/调序/改书信息）
     "create_chapter", "delete_chapter", "set_chapter", "move_chapter",
     "set_novel", "set_volume", "set_summary", "set_facts",
+    # 自动续写引擎与偏好记忆（本身不调 LLM）
+    "start_run", "stop_run", "note_preference",
 })
 
 # 框架搭建的四个大件（动作名 → 阶段）：与工具层共用一张闸
@@ -39,7 +41,7 @@ _FRAMEWORK_OVERRIDE = re.compile(
 def book_context(storage, novel_uid: str) -> str:
     """紧凑书况：模型自己定位用（章节全表 + 总纲/卷纲概要 + 阶段）。"""
     novel = storage.get_novel(novel_uid) or {}
-    rows = storage.list_chapters(novel_uid)
+    rows = storage.list_chapters(novel_uid, with_body=False)
     lines = [f"书名：{novel.get('title') or '（未命名）'}",
              f"题材：{novel.get('genre') or '（未定）'}  风格：{novel.get('style') or '通用'}",
              f"篇幅档位：{novel.get('length_type') or 'long'}"]
@@ -69,6 +71,15 @@ def book_context(storage, novel_uid: str) -> str:
     note = str(novel.get("agent_note") or "").strip()
     if note:
         lines.append("工作备忘（跨会话记忆）：\n" + note[:2000])
+    prefs = [p for p in (novel.get("agent_prefs") or []) if p.get("note")]
+    if prefs:
+        lines.append("用户偏好（写作风格约束，写作时必须遵守）："
+                     + "；".join(str(p.get("note") or "")[:80] for p in prefs[-8:]))
+    review = novel.get("book_review") or {}
+    if review.get("issues"):
+        lines.append("最近全书审读（待处理的跨章问题）："
+                     + "；".join(str(i.get("detail") or "")[:60]
+                                for i in (review.get("issues") or [])[:5]))
     return "\n".join(lines)
 
 
@@ -85,6 +96,11 @@ SYSTEM = (
     "写作（generate_chapter 是「细纲质检→正文→评审→修稿→润色→存档」一章闭环，"
     "写整章首选；局部用 write_chapter / revise_chapter / continue_chapter / "
     "plan_chapter；整章只改措辞用 polish_chapter）、"
+    "结构伸缩（replan_structure：对照剧情进展复盘章数——装不下就插章、"
+    "拖沓就删章，让书按剧情自然呼吸）、"
+    "自动续写（auto_write：目标驱动跑到达成为止/额度用满，断点可续；"
+    "stop_auto_run 叫停）、全书审读（book_review：卷末跨章一致性复盘）、"
+    "偏好记忆（note_preference：用户说「以后都…」就记下来，写作时遵守）、"
     "评审存档（review_chapter / archive_chapter / fix_issue）、"
     "结构与设定（create_chapter / set_chapter / move_chapter / gen_synopsis / "
     "gen_volumes / gen_bible / plan_foreshadows / register_foreshadow / "
@@ -95,6 +111,10 @@ SYSTEM = (
     "先 get_book_state 看进度 → plan_add 拆任务 → 逐项执行 → plan_update 销项；"
     "重要进度、用户偏好、遗留问题用 write_note 记下来（跨会话不忘）。\n"
     "纯聊天、问设定、问进度、问写法：直接回答，不要硬编任务。\n"
+    "**大纲是活的**：剧情装不下或明显拖沓时，不要硬赶进度、不要凑字数——"
+    "先 replan_structure 做结构复盘（给出插章/删章计划）；插章可直接落，"
+    "删章先列清单给用户、用户确认后再带 confirm=true 执行；"
+    "只动没写正文的章节，结局永远留在全书最后一章。\n"
     "最终输出**一个 JSON 对象**（不要 Markdown 代码块）：\n"
     '{"reply":"给用户的话（简短、口语、像搭档）"}\n'
     "工具调用即完成的事不需要额外字段；若工具满足不了，"
@@ -120,11 +140,18 @@ SYSTEM = (
     "- set_summary {chapter_id?, summary}：写/清本章摘要（空串=清）\n"
     "- set_facts {chapter_id?, facts:[...]}：覆盖本章关键事实列表\n"
     "【整章与结构——推倒重来才用】\n"
+    "- replan {prompt?, confirm?}：结构复盘（装不下就扩章、拖沓就缩章）；"
+    "删章只列待确认清单，用户同意后带 confirm:true 才真删\n"
+    "- start_run {goal?, volume_idx?, max_chapters?}：自动续写"
+    "（目标驱动推进、断点可续，额度用满自己停）；stop_run：叫停\n"
+    "- book_review：全书审读（卷末跨章一致性复盘，报告落库）\n"
+    "- note_preference {note}：记住用户偏好（写作时遵守）\n"
     "- write_chapter {chapter_id?, prompt}：写/重写某一章正文（prompt=具体要求）\n"
     "- revise_chapter {chapter_id?, prompt}：基于现稿整章定向修改\n"
     "- continue_chapter {chapter_id?, prompt?}：在现稿后续写\n"
     "- plan_chapter {chapter_id?, volume_idx?}：起草/补章节细纲卡\n"
-    "- gen_synopsis {prompt?}：起草总纲；gen_volumes {prompt?}：分卷大纲\n"
+    "- gen_synopsis {prompt?}：起草总纲（自动过第一读者校验）；"
+    "gen_volumes {prompt?}：分卷大纲+细纲落位\n"
     "【书级信息】\n"
     "- set_novel {title?, genre?, style?, length_type?}：改书名/题材/风格/篇幅档"
     "（length_type=short|medium|long）\n"
@@ -212,8 +239,10 @@ def _summarize_body_result(kind: str, r: dict) -> str:
 
 
 def _do_body_action(storage, novel_uid: str, act: dict, cfg: dict,
-                    kind: str, logs: list) -> None:
-    """正文手术刀动作：复用 novels_agent 工具 handler（一套实现两条路径）。"""
+                    kind: str, logs: list) -> bool:
+    """正文手术刀动作：复用 novels_agent 工具 handler（一套实现两条路径）。
+
+    摘要照旧 push 进 logs；返回成败（幂等重复算成功）。"""
     import uuid
     from . import novels_agent as na
 
@@ -235,18 +264,29 @@ def _do_body_action(storage, novel_uid: str, act: dict, cfg: dict,
                                                ensure_ascii=False)}}
     r = na.dispatch(ctx, tc, {}, {})
     logs.append(_summarize_body_result(kind, r))
+    return bool(r.get("ok") or r.get("duplicate"))
 
 
 def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
-               logs: list, should_stop=None) -> None:
-    """执行单个动作；结果摘要 push 进 logs（并入回复）。
+               logs: list, should_stop=None) -> bool:
+    """执行单个动作；结果摘要 push 进 logs（并入回复），返回成败。
 
+    成败是**结构化返回值**，不要从摘要文案关键字反推——摘要里出现
+    「删除失败的伏笔」这类正常字样就会误判（apply_action 曾这么猜）。
     生成类动作统一走 novels_flow.run_generation_action——与智能体 heavy
     工具、批量链同一条实现（历史 if/elif 里的 LLM 调用副本已收敛过去）。
     """
     from . import novels as nm
     from . import novels_flow
     from . import reports
+
+    def _ok(msg: str) -> bool:
+        logs.append(msg)
+        return True
+
+    def _bad(msg: str) -> bool:
+        logs.append(msg)
+        return False
 
     kind = str(act.get("kind") or "").strip()
     prompt = str(act.get("prompt") or "")[:2000]
@@ -256,19 +296,17 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             r = novels_flow.run_generation_action(
                 storage, novel_uid, kind, act, cfg, scene,
                 should_stop=should_stop)
-            logs.append(r.get("summary")
-                        or ("已执行" if r.get("ok") else "执行失败"))
-            return
+            return _ok(r.get("summary")) if r.get("ok") else \
+                _bad(r.get("summary") or "执行失败")
         if kind in ("edit_chapter", "insert_text", "delete_text",
                     "revise_passage"):
-            _do_body_action(storage, novel_uid, act, cfg, kind, logs)
+            return _do_body_action(storage, novel_uid, act, cfg, kind, logs)
         elif kind == "upsert_bible":
             cat = str(act.get("category") or "").strip()
             name = str(act.get("name") or "").strip()[:100]
             if cat not in ("character", "world", "foreshadow", "plotline",
                            "timeline") or not name:
-                logs.append("upsert_bible 失败：category/name 不合法")
-                return
+                return _bad("upsert_bible 失败：category/name 不合法")
             content = str(act.get("content") or "")[:4000]
             extras = act.get("extras") if isinstance(act.get("extras"), dict) \
                 else {}
@@ -279,29 +317,30 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
                                      extras={**(hit.get("extras") or {}),
                                              **extras} if extras
                                      else hit.get("extras"))
-                logs.append(f"设定卡已更新：[{cat}] {name}")
+                return _ok(f"设定卡已更新：[{cat}] {name}")
             else:
                 if cat == "foreshadow" and "fb" not in extras:
                     # 新伏笔卡必须有 FB 编号：卡片标签靠它对账本
                     extras = {**extras, "fb": nm.next_fb_no(storage, novel_uid)}
                 storage.add_bible(novel_uid, cat, name=name, content=content,
                                   extras=extras or {})
-                logs.append(f"设定卡已新增：[{cat}] {name}")
+                return _ok(f"设定卡已新增：[{cat}] {name}")
         elif kind == "delete_bible":
             cat = str(act.get("category") or "").strip()
             name = str(act.get("name") or "").strip()
             hit = next((c for c in storage.list_bible(novel_uid, cat or None)
                         if c.get("name") == name), None) if name else None
             if not hit:
-                logs.append(f"delete_bible：没找到「{name}」")
-                return
+                return _bad(f"delete_bible：没找到「{name}」")
             storage.delete_bible(hit["id"])
-            logs.append(f"设定卡已删除：{name}")
+            if hit.get("category") == "foreshadow":
+                # 伏笔卡删了，排进后续章节的回收计划不能留着（悬空排期）
+                nm.scrub_dangling_pays(storage, novel_uid)
+            return _ok(f"设定卡已删除：{name}")
         elif kind == "replace_foreshadows":
             items = act.get("items")
             if not isinstance(items, list):
-                logs.append("replace_foreshadows 失败：items 须为数组")
-                return
+                return _bad("replace_foreshadows 失败：items 须为数组")
             for old in storage.list_bible(novel_uid, "foreshadow"):
                 storage.delete_bible(old["id"])
             n = 0
@@ -320,11 +359,11 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
                             "plant_beat": str(f.get("plant_beat") or "")[:500],
                             "pay_beat": str(f.get("pay_beat") or "")[:500]})
                 n += 1
-            logs.append(f"伏笔账本已重做（{n} 条）")
+            return _ok(f"伏笔账本已重做（{n} 条）")
         elif kind == "create_chapter":
             title = str(act.get("title") or "").strip()[:200]
             outline = str(act.get("outline") or "").strip()[:500]
-            rows = storage.list_chapters(novel_uid)
+            rows = storage.list_chapters(novel_uid, with_body=False)
             vol = act.get("volume_idx")
             try:
                 vol = int(vol) if vol is not None else (
@@ -347,26 +386,23 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             card = act.get("card") if isinstance(act.get("card"), dict) else None
             if card:
                 storage.update_chapter(ch["id"], card=card)
-            logs.append(f"已新建第{ch['id']}章《{title or '未命名'}》"
-                        + ("（含细纲卡）" if card else ""))
+            return _ok(f"已新建第{ch['id']}章《{title or '未命名'}》"
+                       + ("（含细纲卡）" if card else ""))
         elif kind == "delete_chapter":
             cid = int(act.get("chapter_id") or 0)
             ch = storage.get_chapter(cid) if cid else None
             if not ch or ch.get("novel_uid") != novel_uid:
-                logs.append("delete_chapter：章节不存在")
-                return
+                return _bad("delete_chapter：章节不存在")
             if not _as_true(act.get("confirm")):
-                logs.append(f"删章《{ch.get('title') or ch['id']}》需确认，"
+                return _bad(f"删章《{ch.get('title') or ch['id']}》需确认，"
                             f"再发一次并带 confirm:true")
-                return
             storage.delete_chapter(cid)
-            logs.append(f"已删除第{cid}章《{ch.get('title') or ''}》")
+            return _ok(f"已删除第{cid}章《{ch.get('title') or ''}》")
         elif kind == "set_chapter":
             ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
                                   prompt)
             if not ch:
-                logs.append("set_chapter：没有可改的章节")
-                return
+                return _bad("set_chapter：没有可改的章节")
             patch = {}
             if act.get("title") is not None:
                 patch["title"] = str(act["title"]).strip()[:200]
@@ -392,29 +428,26 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
                         vmax = 99
                     patch["volume_idx"] = max(1, min(vmax, vol))
             if not patch:
-                logs.append("set_chapter：没有要改的字段")
-                return
+                return _bad("set_chapter：没有要改的字段")
             storage.update_chapter(ch["id"], **patch)
-            logs.append(f"第{ch['id']}章元数据已更新（{','.join(patch)}）")
+            return _ok(f"第{ch['id']}章元数据已更新（{','.join(patch)}）")
         elif kind == "move_chapter":
             cid = int(act.get("chapter_id") or 0)
             ch = _resolve_chapter(storage, novel_uid, cid, prompt)
             if not ch:
-                logs.append("move_chapter：章节不存在")
-                return
+                return _bad("move_chapter：章节不存在")
             d = -1 if str(act.get("direction") or "up").lower() == "up" else 1
             storage.move_chapter(ch["id"], d)
-            logs.append(f"第{ch['id']}章已{'上移' if d < 0 else '下移'}")
+            return _ok(f"第{ch['id']}章已{'上移' if d < 0 else '下移'}")
         elif kind == "set_novel":
             patch = {}
             for k in ("title", "genre", "style", "length_type"):
                 if act.get(k) is not None:
                     patch[k] = str(act[k]).strip()[:200]
             if not patch:
-                logs.append("set_novel：没有要改的字段")
-                return
+                return _bad("set_novel：没有要改的字段")
             storage.update_novel(novel_uid, **patch)
-            logs.append("书信息已更新（" + ",".join(patch) + "）")
+            return _ok("书信息已更新（" + ",".join(patch) + "）")
         elif kind == "set_volume":
             novel_row = storage.get_novel(novel_uid) or {}
             vols = list(novel_row.get("volumes") or [])
@@ -432,36 +465,32 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
                            "summary": str(act["summary"]).strip()[:2000]}
             vols[i]["idx"] = idx
             storage.update_novel(novel_uid, volumes=vols)
-            logs.append(f"第{idx}卷卷纲已更新")
+            return _ok(f"第{idx}卷卷纲已更新")
         elif kind == "set_summary":
             ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
                                   prompt)
             if not ch:
-                logs.append("set_summary：没有可改的章节")
-                return
+                return _bad("set_summary：没有可改的章节")
             s = str(act.get("summary") or "")
             storage.update_chapter(ch["id"], summary=s[:20000])
-            logs.append(f"第{ch['id']}章摘要已{'写入' if s.strip() else '清空'}")
+            return _ok(f"第{ch['id']}章摘要已{'写入' if s.strip() else '清空'}")
         elif kind == "set_facts":
             ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
                                   prompt)
             if not ch:
-                logs.append("set_facts：没有可改的章节")
-                return
+                return _bad("set_facts：没有可改的章节")
             facts = act.get("facts")
             if not isinstance(facts, list):
-                logs.append("set_facts：facts 须为数组")
-                return
+                return _bad("set_facts：facts 须为数组")
             facts = [str(f)[:300] for f in facts if str(f).strip()][:16]
             storage.update_chapter(ch["id"], facts=facts)
-            logs.append(f"第{ch['id']}章关键事实已覆盖（{len(facts)} 条）")
+            return _ok(f"第{ch['id']}章关键事实已覆盖（{len(facts)} 条）")
         elif kind == "set_synopsis":
             syn = str(act.get("synopsis") or "")[:20000]
             if syn:
                 storage.update_novel(novel_uid, synopsis=syn)
-                logs.append("总纲已更新")
-            else:
-                logs.append("总纲内容为空")
+                return _ok("总纲已更新")
+            return _bad("总纲内容为空")
         elif kind == "set_volumes":
             vols = act.get("volumes")
             if isinstance(vols, list) and vols:
@@ -469,24 +498,49 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
                 novel_row = storage.get_novel(novel_uid) or {}
                 vols, note = nm.clamp_volumes(novel_row, vols)
                 storage.update_novel(novel_uid, volumes=vols)
-                logs.append(f"卷纲已更新（{len(vols)} 卷）"
-                            + (f"；{note}" if note else ""))
-            else:
-                logs.append("卷纲内容无效")
+                return _ok(f"卷纲已更新（{len(vols)} 卷）"
+                           + (f"；{note}" if note else ""))
+            return _bad("卷纲内容无效")
         elif kind == "search":
             hits = storage.search_novel_text(
                 novel_uid, str(act.get("query") or prompt), 6)
             if hits:
-                logs.append("检索命中：" + "；".join(
+                return _ok("检索命中：" + "；".join(
                     f"第{h['chapter_id']}章 {str(h.get('snippet') or '')[:30]}"
                     for h in hits))
-            else:
-                logs.append("全文检索无命中")
-        else:
-            logs.append(f"未知动作 {kind}，已跳过")
+            return _ok("全文检索无命中")   # 检索无命中也是成功执行
+        elif kind == "start_run":
+            from . import novels_run
+            try:
+                run = novels_run.start(
+                    storage, novel_uid, cfg, scene,
+                    goal=str(act.get("goal") or prompt or "")[:200],
+                    volume_idx=int(act.get("volume_idx") or 0),
+                    max_chapters=max(1, min(50,
+                                            int(act.get("max_chapters") or 5))))
+                return _ok(f"自动续写已开跑（run {run['id']}，"
+                           f"限额 {run.get('max_chapters')} 章，断点可续）——"
+                           f"说「停」或发 stop_run 可随时叫停")
+            except (RuntimeError, TypeError, ValueError) as e:
+                return _bad(f"start_run 失败：{e}")
+        elif kind == "stop_run":
+            from . import novels_run
+            return _ok("自动续写已叫停（当前章收尾后停）"
+                       if novels_run.stop(novel_uid) else "没有在跑的续写任务")
+        elif kind == "note_preference":
+            note = str(act.get("note") or "").strip()[:300]
+            if not note:
+                return _bad("note_preference：note 不能为空")
+            novel_row = storage.get_novel(novel_uid) or {}
+            prefs = (list(novel_row.get("agent_prefs") or [])
+                     + [{"at": int(time.time()), "kind": "explicit",
+                         "scope": "session", "note": note}])[-200:]
+            storage.update_novel(novel_uid, agent_prefs=prefs)
+            return _ok("偏好已记住：" + note[:60])
+        return _bad(f"未知动作 {kind}，已跳过")
     except Exception as e:   # noqa: BLE001 - 单动作失败不炸整轮
         log.exception("会话动作执行失败 %s", kind)
-        logs.append(f"{kind} 执行失败：{e}")
+        return _bad(f"{kind} 执行失败：{e}")
 
 
 def _partial_reply(raw: str) -> str:
@@ -598,15 +652,15 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
             {k: (str(act.get(k))[:80] if k == "prompt" else act.get(k))
              for k in ("kind", "chapter_id", "query", "prompt", "old", "quote")
              if act.get(k) is not None}, ensure_ascii=False)[:220]
-        _do_action(storage, novel_uid, act, cfg, scene, logs,
-                   should_stop=should_stop)
+        act_ok = _do_action(storage, novel_uid, act, cfg, scene, logs,
+                            should_stop=should_stop)
         summary = logs[-1] if logs else ""
         log.info("会话动作 %s 参数=%s 耗时%.1fs：%s",
                  act.get("kind") or "?", brief,
                  time.monotonic() - t0, summary)
         events.append({"event": "tool_call", "name": str(act.get("kind") or "?"),
                        "args_brief": brief, "result_preview": summary,
-                       "ok": not ("失败" in summary or "无法" in summary),
+                       "ok": bool(act_ok),
                        "ms": int((time.monotonic() - t0) * 1000),
                        "cached": False, "write": True,
                        "cheap": str(act.get("kind") or "") in CHEAP_ACTION_KINDS})

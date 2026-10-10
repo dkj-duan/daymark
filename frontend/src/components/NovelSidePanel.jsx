@@ -33,36 +33,11 @@ const ISSUE_TYPES = {
   card_mismatch: '细纲冲突/转折未落地', text: '语病/不通顺', other: '其他',
 };
 
-/* 细纲匹配度：优先读审查后写入的 card.match_score，否则按问题现算（去重+跨章条目不计） */
-function matchScoreOf(chapter, issues) {
-  const card = chapter?.card || {};
-  if (typeof card.match_score === 'number') return card.match_score;
-  const list = issues ?? chapter?.issues;
-  if (!Array.isArray(list) || (!list.length && !issues)) return null;
-  const ops = card.foreshadow_ops || {};
-  const beatOk = (it) => {
-    const b = typeof it === 'string' ? '' : (it?.beat || '');
-    return !b || [...b.matchAll(/第\s*(\d+)\s*章/g)].every(() => true);
-  };
-  const count = (arr) => {
-    const seen = new Set();
-    let n = 0;
-    for (const it of arr || []) {
-      const name = typeof it === 'string' ? it : (it?.name || '');
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      n += 1;
-    }
-    return n;
-  };
-  let checks = count(ops.plant) + count(ops.pay);
-  if (card.conflict) checks += 1;
-  if (['大', '重大'].includes(card.turn)) checks += 1;
-  const missed = (list || []).filter((it) =>
-    ['missed_plant', 'missed_pay', 'card_mismatch'].includes(it.type)).length;
-  if (checks <= 0) return missed ? 80 : 100;
-  return Math.max(0, Math.min(100,
-    Math.round(((checks - Math.min(missed, checks)) / checks) * 100)));
+/* 细纲匹配度只读服务端落库值（card.match_score，随审查结论一起算好）——
+   前端不再自己算，前后端各一份迟早漂移。 */
+function matchScoreOf(chapter) {
+  const s = chapter?.card?.match_score;
+  return typeof s === 'number' ? s : null;
 }
 
 function MatchBadge({ score }) {
@@ -75,6 +50,7 @@ function MatchBadge({ score }) {
   );
 }
 const FB_STAGE = {
+  candidate: { text: '候选', color: 'purple' },
   planned: { text: '规划中', color: 'default' },
   planted: { text: '已埋设', color: 'gold' },
   reinforced: { text: '已强化', color: 'blue' },
@@ -268,6 +244,25 @@ function BibleCard({ card, onOpen }) {
               <span className="nvb-beat">埋：{ex.plant_beat}</span>)}
             {ex.pay_beat && (
               <span className="nvb-beat">收：{ex.pay_beat}</span>)}
+          </div>
+        )}
+        {card.category === 'plotline' && (
+          <div className="nvb-two col">
+            <span className="nvb-beat">
+              进度：{ex.progress || '（未记录——写完一章存档时自动写回）'}
+            </span>
+          </div>
+        )}
+        {card.category === 'timeline' && (ex.anchors || []).length > 0 && (
+          <div className="nvb-two col">
+            {ex.anchors.slice(0, 4).map((a, i) => (
+              <span key={i} className="nvb-beat">
+                死线：{a.name}
+                {a.deadline ? `（${a.deadline}）` : ''}
+                {a.by_chapter ? `，第${a.by_chapter}章前` : ''}
+                {a.done ? ' · 已兑现' : ' · 未兑现'}
+              </span>
+            ))}
           </div>
         )}
       </div>
@@ -926,7 +921,7 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
             </div>
             <div className="nvb-acts">
               <Tooltip title="从本章正文提炼未登记的设定">
-                <button className="nvb-act" disabled={aiRunning || !chapter?.body}
+                <button className="nvb-act" disabled={aiRunning || !(chapter?.word_count || 0)}
                         onClick={() => onRunAi('extract_bible')}>
                   <RobotOutlined /> 提炼本章
                 </button>
@@ -993,9 +988,9 @@ const NovelSidePanel = forwardRef(function NovelSidePanel({
         {tab === 'card' && (chapter ? (
           <div className="nvb">
             <div className="nvc-match-row">
-              <MatchBadge score={matchScoreOf(chapter, issues)} />
+              <MatchBadge score={matchScoreOf(chapter)} />
               <span className="nvc-hint">
-                {matchScoreOf(chapter, issues) == null
+                {matchScoreOf(chapter) == null
                   ? '生成正文后自动评估匹配度'
                   : '正文对细纲的落实程度'}
               </span>

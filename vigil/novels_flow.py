@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 
 log = logging.getLogger("vigil.novel_flow")
 
@@ -31,8 +32,10 @@ _ACTION_TEMPERATURE = {
     "gen_volumes": 0.7,
     "gen_bible": 0.4,
     "foreshadow_plan": 0.5,
+    "replan": 0.4,
     "review_chapter": 0.2,
     "archive_chapter": 0.2,
+    "book_review": 0.2,
     "polish_chapter": 0.4,
     "fix_issue": 0.2,
 }
@@ -47,8 +50,10 @@ _BUILD_ACTION = {
     "gen_volumes": "book_plan",
     "gen_bible": "bible_from_synopsis",
     "foreshadow_plan": "foreshadow_plan",
+    "replan": "replan",
     "review_chapter": "review",
     "archive_chapter": "archive",
+    "book_review": "book_review",
     "polish_chapter": "polish_chapter",
     "fix_issue": "fix_issue",
 }
@@ -235,6 +240,111 @@ def _resolve_chapter(storage, novel_uid: str, chapter_id=None,
 
 # ---------- 生成类动作：会话 actions 与智能体 heavy 工具共用 ----------
 
+def place_plan_chapters(storage, novel_uid: str, chapters, novel_row=None) -> list:
+    """细纲落位：篇幅硬闸 + 标题去重 + 细纲卡落库 + 填坑排期。返回新建章名。
+
+    落位只此一份实现（生成全书 / 会话 gen_volumes / 智能体工具 / 按卷规划
+    共用）——历史上三条路径各写一份，字段与截断口径迟早漂移。"""
+    from .novels import NOVEL_LENGTH_PRESETS, schedule_foreshadow_pays
+
+    novel_row = novel_row if novel_row is not None \
+        else (storage.get_novel(novel_uid) or {})
+    lp = NOVEL_LENGTH_PRESETS.get(novel_row.get("length_type") or "long",
+                                  NOVEL_LENGTH_PRESETS["long"])
+
+    def _int(v, d):
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return d
+
+    vols_max = max(1, _int(lp.get("vols_max"), 99))
+    chs_max = max(1, _int(lp.get("chs_max"), 99))
+    keep = set(range(1, vols_max + 1))     # 篇幅硬闸：超档的卷不落章
+    rows = storage.list_chapters(novel_uid, with_body=False)
+    have = {c.get("title") for c in rows if c.get("title")}
+    placed: list = []
+    for ch in chapters or []:
+        if not isinstance(ch, dict) or len(placed) >= chs_max:
+            continue
+        vidx = max(1, _int(ch.get("volume_idx"), 1))
+        if vidx not in keep:
+            continue
+        title = str(ch.get("title") or "").strip()[:200] \
+            or f"第{len(rows) + len(placed) + 1}章"
+        if title in have:
+            continue                       # 重跑不重复落同名章
+        new_ch = storage.add_chapter(novel_uid, title=title,
+                                     outline=str(ch.get("outline") or "")[:500],
+                                     volume_idx=vidx)
+        card = {k: ch.get(k) for k in
+                ("characters", "scene", "conflict", "suspense", "turn",
+                 "target_words", "foreshadow_ops", "time_place", "beats")
+                if ch.get(k) is not None}
+        if card:
+            storage.update_chapter(new_ch["id"], card=card)
+        have.add(title)
+        placed.append(title)
+    if placed:
+        # 落位校验：plan 漏排的必收伏笔补进空章，别让坑悬空
+        schedule_foreshadow_pays(storage, novel_uid)
+    return placed
+
+
+def synopsis_gate(storage, novel_uid: str, prompt: str, cfg: dict, scene=None,
+                  should_stop=None, call=None) -> dict:
+    """总纲第一读者校验：挑刺 → 定向修订 → 复审，最多两轮。
+
+    校验器本身出错/解析不了 → fail-open（放行初稿）——绝不把总纲卡死在门里。
+    修订直接写回 novel.synopsis（build_messages 的 revise 模式从库里取上一版）。
+    call(action, prompt, revise) 可注入宿主调用（生成全书要自己的展示管道）。
+    返回 {"summary": 人话结论, "issues": [...]}。"""
+    from . import novels as nm
+
+    def _call(action, pr="", revise=False):
+        if call is not None:
+            return call(action, pr, revise)
+        text, err, _m = invoke(storage, novel_uid, None, action, cfg, scene,
+                               prompt=pr, revise=revise, use_tools=False,
+                               should_stop=should_stop)
+        return text or "", err
+
+    issues: list = []
+    rounds = 0
+    passed = False
+    for _ in range(2):
+        v_text, _v_err = _call("verify_synopsis", pr=prompt)
+        data = nm.parse_json_block(v_text) if v_text else None
+        if not isinstance(data, dict) or "ok" not in data:
+            return {"summary": "第一读者校验器不可用，已按初稿存档",
+                    "issues": issues}
+        if data.get("ok"):
+            passed = True
+            break
+        misses = [m for m in (data.get("misses") or [])
+                  if isinstance(m, dict) and (m.get("detail") or m.get("item"))]
+        if not misses:
+            passed = True
+            break
+        issues = misses
+        fix_pr = ("请按以下第一读者意见修订总纲：\n" + "\n".join(
+            f"{i + 1}. [{str(m.get('item') or '总纲')}] "
+            f"{str(m.get('detail') or '')}" for i, m in enumerate(misses[:8])))
+        r_text, _r_err = _call("synopsis_draft", pr=fix_pr, revise=True)
+        if not (r_text or "").strip():
+            break   # 修订没产出：保留上一版，绝不丢稿
+        storage.update_novel(novel_uid, synopsis=r_text[:20000])
+        rounds += 1
+    if passed and not rounds:
+        summary = "第一读者校验通过"
+    elif passed:
+        summary = (f"第一读者校验发现 {len(issues)} 处缺口，"
+                   f"定向修订 {rounds} 轮后通过")
+    else:
+        summary = (f"第一读者仍有 {len(issues)} 处保留意见"
+                   f"（已按修订稿存档，可在总纲里手动调）")
+    return {"summary": summary, "issues": issues}
+
 def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
                           cfg: dict, scene=None, *, reporter=None,
                           should_stop=None) -> dict:
@@ -263,13 +373,28 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
                       temperature=temp_override,
                       should_stop=should_stop)
 
+    def _llm_json(retries=1, pr="", ch_id=None):
+        """JSON 动作统一解析重试：解析不了带「只输出 JSON」提示再试一次。"""
+        hint = pr
+        for _i in range(retries + 1):
+            text, err, _m = _llm(ch_id, pr=hint)
+            if err and not text:
+                return None, err
+            data = nm.parse_json_block(text)
+            if isinstance(data, dict):
+                return data, None
+            hint = ("上次输出无法解析为 JSON，请严格只输出一个 JSON 对象，"
+                    "不要任何解释文字。")
+        return None, "输出无法解析为 JSON"
+
     # —— 整章正文类 ——
     if kind in ("write_chapter", "revise_chapter", "continue_chapter"):
         ch = _resolve_chapter(storage, novel_uid, args.get("chapter_id"),
                               prompt or str(args.get("hint") or ""))
         if not ch:
             return {"ok": False, "summary": "还没有章节，先建章/写细纲"}
-        if kind == "revise_chapter" and not (ch.get("body") or "").strip():
+        prev_body = ch.get("body") or ""
+        if kind == "revise_chapter" and not prev_body.strip():
             return {"ok": False,
                     "summary": f"第{ch['id']}章还是空的，无法定向修改"}
         text, err, meta = _llm(ch["id"], revise=(kind == "revise_chapter"),
@@ -285,12 +410,17 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
                      body_writes, len(body))
             return {"ok": True, "chapter_id": ch["id"],
                     "summary": f"第{ch['id']}章已按工具修改更新（终稿 {len(body)} 字）",
-                    "body": (ch.get("body") or "")}
+                    "body": prev_body}
+        if kind == "continue_chapter":
+            # 续写 = 现稿 + 新增段落拼接：模型只产出续写片段，
+            # 直接整章覆盖会把旧正文吞掉（真实会话踩过）
+            base = prev_body.rstrip()
+            body = (base + "\n\n" + body) if (base and body) else (body or base)
         storage.update_chapter(ch["id"], body=body)
         verb = {"write_chapter": "改写", "revise_chapter": "修改",
                 "continue_chapter": "续写"}[kind]
         summary = (f"已{verb}第{ch['id']}章《{ch.get('title') or ''}》"
-                   f"（{len(body)} 字）")
+                   f"（现 {len(body)} 字）")
         # 正文落定即终审：匹配度与审查结论不点「审查」也得有
         rev = _review_and_persist(storage, novel_uid, ch["id"], cfg, scene,
                                   should_stop=should_stop)
@@ -303,11 +433,10 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
     if kind == "plan_chapter":
         ch = _resolve_chapter(storage, novel_uid, args.get("chapter_id"),
                               prompt)
-        text, err, _m = _llm(ch["id"] if ch else None, pr=prompt)
-        if err and not text:
-            return {"ok": False, "summary": f"起草细纲失败：{err}"}
-        card = nm.parse_json_block(text)
-        if isinstance(card, dict) and card.get("characters") and ch:
+        card, err = _llm_json(ch_id=ch["id"] if ch else None)
+        if card is None:
+            return {"ok": False, "summary": f"细纲解析失败：{err}"}
+        if card.get("characters") and ch:
             storage.update_chapter(
                 ch["id"],
                 title=str(card.get("title") or ch["title"])[:200],
@@ -318,40 +447,54 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
                                f"{str(card.get('outline') or '')[:40]}"}
         return {"ok": False, "summary": "细纲解析失败"}
 
-    # —— 总纲 / 卷纲 ——
+    # —— 总纲（第一读者校验门：挑刺→定向修订→复审，最多两轮）——
     if kind == "gen_synopsis":
         text, err, _m = _llm(pr=prompt)
         if err and not text:
             return {"ok": False, "summary": f"总纲生成失败：{err}"}
         storage.update_novel(novel_uid, synopsis=text[:20000])
-        return {"ok": True, "data": {"synopsis": text},
-                "summary": f"总纲已写入（{len(text)} 字）"}
+        gate = synopsis_gate(storage, novel_uid, prompt, cfg, scene,
+                             should_stop=should_stop)
+        final = (storage.get_novel(novel_uid) or {}).get("synopsis") or text
+        return {"ok": True,
+                "data": {"synopsis": final, "gate": gate.get("issues") or []},
+                "summary": f"总纲已写入（{len(final)} 字）；{gate['summary']}"}
+
+    # —— 卷纲 + 细纲落位（写卷纲的三条路径共用一份落位实现）——
     if kind in ("gen_volumes",):
-        text, err, _m = _llm(pr=prompt)
-        if err and not text:
+        data, err = _llm_json()
+        if data is None:
             return {"ok": False, "summary": f"卷纲生成失败：{err}"}
-        data = nm.parse_json_block(text)
-        vols = (data or {}).get("volumes")
-        if not isinstance(vols, list) or not vols:
-            return {"ok": False, "summary": "卷纲解析失败"}
         novel_row = storage.get_novel(novel_uid) or {}
-        vols, note = nm.clamp_volumes(novel_row, vols)
-        storage.update_novel(novel_uid, volumes=vols)
-        return {"ok": True, "data": {"volumes": vols},
-                "summary": f"卷纲已写入（{len(vols)} 卷）"
-                           + (f"；{note}" if note else "")}
+        notes = []
+        vols = data.get("volumes")
+        if isinstance(vols, list) and vols:
+            vols, note = nm.clamp_volumes(novel_row, vols)
+            storage.update_novel(novel_uid, volumes=vols)
+            notes.append(f"卷纲已写入（{len(vols)} 卷）"
+                         + (f"；{note}" if note else ""))
+        placed = place_plan_chapters(storage, novel_uid,
+                                     data.get("chapters"), novel_row)
+        if placed:
+            notes.append(f"细纲落位 {len(placed)} 章")
+        if not notes:
+            return {"ok": False, "summary": "卷纲/细纲解析失败"}
+        return {"ok": True,
+                "data": {"volumes":
+                         (storage.get_novel(novel_uid) or {}).get("volumes") or [],
+                         "chapters": placed},
+                "summary": "；".join(notes)}
 
     # —— 设定集（人物/世界观/伏笔）——
     if kind in ("gen_bible", "foreshadow_plan"):
-        text, err, _m = _llm(pr=prompt)
-        if err and not text:
+        data, err = _llm_json()
+        if data is None:
             if "timed out" in str(err) or "timeout" in str(err).lower():
                 return {"ok": False, "summary": (
                     "设定生成超时（输出太长，服务端等不到完整 JSON）。"
                     "已自动抬高读超时；若仍失败，可在 设置→AI 调大「超时秒数」，"
                     "或拆成「先人物、再世界观」分批生成")}
             return {"ok": False, "summary": f"设定生成失败：{err}"}
-        data = nm.parse_json_block(text) or {}
         if kind == "foreshadow_plan":
             fo = data.get("foreshadows")
             if not isinstance(fo, list) or not fo:
@@ -369,6 +512,9 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
             {k: v for k, v in data.items() if k != "foreshadows"})
         notes = [f"设定集：人物 {applied['character']} · "
                  f"世界观 {applied['world']} · 伏笔 {applied['foreshadow']}"]
+        if applied.get("plotline") or applied.get("timeline"):
+            notes[0] += (f" · 剧情线 {applied.get('plotline', 0)}"
+                         f" · 时间线 {applied.get('timeline', 0)}")
         if not fo:
             t2, e2, _m2 = invoke(storage, novel_uid, None, "foreshadow_plan",
                                  cfg, scene, use_tools=False,
@@ -384,6 +530,41 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
             if warn:
                 notes.append(warn)
         return {"ok": True, "data": applied, "summary": "；".join(notes)}
+
+    # —— 结构复盘（活的大纲）：扩/缩判断 → 只动未写章；删章需 confirm ——
+    if kind == "replan":
+        data, err = _llm_json()
+        if data is None:
+            return {"ok": False, "summary": f"结构复盘失败：{err}"}
+        return _apply_replan(storage, novel_uid, data,
+                             confirm=bool(args.get("confirm")))
+
+    # —— 全书审读（卷末复盘）：跨章一致性 → 报告落库（健康度/会话都读它）——
+    if kind == "book_review":
+        data, err = _llm_json()
+        if data is None:
+            return {"ok": False, "summary": f"全书审读失败：{err}"}
+        issues = [m for m in (data.get("issues") or [])
+                  if isinstance(m, dict) and (m.get("detail") or m.get("item"))]
+        report = {"at": int(time.time()),
+                  "ok": bool(data.get("ok")) and not issues,
+                  "summary": str(data.get("summary") or "")[:500],
+                  "issues": [{
+                      "type": str(m.get("type") or "text")[:40],
+                      "chapters": [int(x) for x in (m.get("chapters") or [])[:8]
+                                   if str(x).strip().isdigit()]
+                      if isinstance(m.get("chapters"), list) else [],
+                      "detail": str(m.get("detail") or m.get("item") or "")[:500],
+                      "evidence": str(m.get("evidence") or "")[:300],
+                  } for m in issues[:50]]}
+        storage.update_novel(novel_uid, book_review=report)
+        if not issues:
+            return {"ok": True, "data": report,
+                    "summary": "全书审读通过："
+                               + (report["summary"] or "未见跨章矛盾")}
+        return {"ok": True, "data": report,
+                "summary": f"全书审读发现 {len(issues)} 处跨章问题（报告已落库）："
+                           + (report["summary"] or "")[:100]}
 
     # —— 评审（注意：失败绝不覆盖已有 issues；结论 + 匹配度一起落）——
     if kind == "review_chapter":
@@ -470,6 +651,108 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
     return {"ok": False, "summary": f"未知动作 {kind}"}
 
 
+def _apply_replan(storage, novel_uid: str, data: dict,
+                  confirm: bool = False) -> dict:
+    """结构复盘结果落地：插章直接落（卷尾，带细纲卡）；删章需 confirm。
+
+    安全底线：**只动没写正文的章节**——有正文的章是人工重写的范围，
+    复盘碰都不许碰。deletes 不带 confirm 时只列出待确认清单。"""
+    from . import novels as nm
+    from .novels import NOVEL_LENGTH_PRESETS
+
+    rows = storage.list_chapters(novel_uid, with_body=False)
+    by_id = {r["id"]: r for r in rows}
+    novel_row = storage.get_novel(novel_uid) or {}
+    lp = NOVEL_LENGTH_PRESETS.get(novel_row.get("length_type") or "long",
+                                  NOVEL_LENGTH_PRESETS["long"])
+    try:
+        vmax = int(lp.get("vols_max") or 99)
+    except (TypeError, ValueError):
+        vmax = 99
+    last_vol = rows[-1]["volume_idx"] if rows else 1
+
+    created, deleted, pending, skipped = [], [], [], []
+    for it in (data.get("inserts") or [])[:6]:
+        if not isinstance(it, dict):
+            continue
+        try:
+            vol = int(it.get("volume_idx") or 0)
+        except (TypeError, ValueError):
+            vol = 0
+        vol = max(1, min(vmax, vol or last_vol))
+        title = str(it.get("title") or "").strip()[:200] or "细纲待补"
+        outline = str(it.get("outline") or "").strip()[:500]
+        ch = storage.add_chapter(novel_uid, title=title, outline=outline,
+                                 volume_idx=vol)
+        card = it.get("card") if isinstance(it.get("card"), dict) else None
+        if card:
+            storage.update_chapter(ch["id"], card=card)
+        created.append(f"《{title}》（卷{vol}）")
+    for it in (data.get("deletes") or [])[:6]:
+        if not isinstance(it, dict):
+            continue
+        try:
+            cid = int(it.get("chapter_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        row = by_id.get(cid)
+        if not row:
+            continue
+        if row.get("word_count") or 0:
+            skipped.append(f"《{row.get('title') or cid}》已有正文，不删")
+            continue
+        reason = str(it.get("reason") or "").strip()[:120]
+        if confirm:
+            storage.delete_chapter(cid)
+            deleted.append(f"《{row.get('title') or cid}》")
+        else:
+            pending.append(f"《{row.get('title') or cid}》"
+                           + (f"（{reason}）" if reason else ""))
+    note_bits = []
+    vols_in = [v for v in (data.get("volume_updates") or [])
+               if isinstance(v, dict)]
+    if vols_in:
+        cur = list(novel_row.get("volumes") or [])
+        for u in vols_in:
+            try:
+                idx = int(u.get("idx") or 0)
+            except (TypeError, ValueError):
+                continue
+            if idx < 1 or not str(u.get("summary") or "").strip():
+                continue
+            while len(cur) < idx:
+                cur.append({"idx": len(cur) + 1, "title": "", "summary": ""})
+            cur[idx - 1] = {**cur[idx - 1], "idx": idx,
+                            "summary": str(u["summary"]).strip()[:2000]}
+        if cur:
+            cur, clamp_note = nm.clamp_volumes(novel_row, cur)
+            storage.update_novel(novel_uid, volumes=cur)
+            note_bits.append("卷纲已修订"
+                             + (f"（{clamp_note}）" if clamp_note else ""))
+
+    bits = []
+    if created:
+        bits.append("新增 " + "、".join(created))
+    if deleted:
+        bits.append("已删 " + "、".join(deleted))
+    if pending:
+        bits.append("待确认删除：" + "；".join(pending)
+                    + "（确认后我再带 confirm 执行）")
+    if skipped:
+        bits.append("；".join(skipped))
+    bits.extend(note_bits)
+    if not bits:
+        bits.append("结论：{0}——{1}".format(
+            data.get("verdict") or "ok",
+            data.get("reason") or "现状合适，无需调整"))
+    return {"ok": True,
+            "summary": "结构复盘：" + "；".join(bits),
+            "data": {"verdict": data.get("verdict"),
+                     "reason": data.get("reason"),
+                     "created": created, "deleted": deleted,
+                     "pending_confirm": pending, "skipped": skipped}}
+
+
 def _fix_issue(storage, novel_uid: str, args: dict, cfg: dict, scene: dict,
                should_stop=None) -> dict:
     """fix_issue：让 LLM 给最小修复方案并直接落地（工具路径可闭环）。"""
@@ -554,24 +837,26 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
     out = {"ok": True, "body": "", "issues": [], "verdict": None,
            "stopped": False, "error": None}
 
+    _PHASE = {"chapter_card": "细纲", "archive": "存档",
+              "review": "审查", "chapter_summary": "摘要",
+              "verify_chapter": "评审", "polish_chapter": "润色",
+              "gen_chapter": "正文"}
+
     def _call(action, temperature=None, pr="", revise=False, label=None):
-        rep.phase(label or {"chapter_card": "细纲", "archive": "存档",
-                            "review": "审查", "chapter_summary": "摘要",
-                            "verify_chapter": "评审", "polish_chapter": "润色",
-                            "gen_chapter": "正文"}.get(action, action))
+        name = label or _PHASE.get(action, action)
+        rep.phase(name)
         text, err, meta = invoke(
             storage, novel_uid, chapter_id, action, cfg, scene,
             prompt=pr, revise=revise, temperature=temperature,
             on_event=lambda ev: rep.live(
-                {"verify_chapter": "评审", "review": "审查"}.get(action, action),
-                reasoning=f"工具 {ev.get('name')} {ev.get('args_brief')}"[:400]),
+                name, reasoning=f"工具 {ev.get('name')} {ev.get('args_brief')}"[:400]),
+            # 工具循环路径的产出走 on_content（on_delta 在该路径不生效），
+            # 不接上的话进度泡要憋到终稿才动
+            on_content=lambda t: rep.live(name, text=(t or "")[-1600:]),
             should_stop=rep.stopped)
         if err and not text:
             raise RuntimeError(f"{action} 失败：{err}")
-        rep.done_msg({"chapter_card": "细纲", "archive": "存档",
-                      "review": "审查", "chapter_summary": "摘要",
-                      "verify_chapter": "评审", "polish_chapter": "润色",
-                      "gen_chapter": "正文"}.get(action, action), text)
+        rep.done_msg(name, text)
         return text, (meta or {}).get("tool_out") or {}
 
     # ① 章节卡质检：缺项（章纲/冲突/人物）先自动补全再开写
@@ -623,7 +908,10 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
             on_event=lambda ev: rep.live(
                 "修正" if rev else "正文",
                 reasoning=f"工具 {ev.get('name')} {ev.get('args_brief')}"[:400]),
-            on_delta=on_delta, should_stop=rep.stopped)
+            on_delta=on_delta,
+            on_content=lambda t: rep.live("修正" if rev else "正文",
+                                          text=(t or "")[-1600:]),
+            should_stop=rep.stopped)
         tool_out = meta.get("tool_out") or {}
         body_writes = int(tool_out.get("body_writes") or 0)
         body_text = (text or (box["text"] if not tool_out else "") or "").strip()

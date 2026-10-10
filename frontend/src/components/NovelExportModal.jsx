@@ -18,7 +18,8 @@ export default function NovelExportModal({ open, novel, chapters = [], onClose,
   const ids = useMemo(() => {
     if (picked) return picked;
     if (scope === 'hasBody') {
-      return chapters.filter((c) => (c.body || '').trim()).map((c) => c.id);
+      // 列表是轻量行（不带 body）：用字数判「已有正文」
+      return chapters.filter((c) => (c.word_count || 0) > 0).map((c) => c.id);
     }
     if (scope === 'range') {
       const f = Math.max(1, Math.min(from, total || 1));
@@ -121,7 +122,7 @@ export default function NovelExportModal({ open, novel, chapters = [], onClose,
                 <Checkbox checked={on} onChange={() => toggle(c.id)} />
                 <span className="nbat-ch-no">{i + 1}</span>
                 <span className="nbat-ch-title">{c.title || `第${i + 1}章`}</span>
-                {(c.body || '').trim()
+                {(c.word_count || 0) > 0
                   ? <Tag color="green">{(c.word_count || 0).toLocaleString()} 字</Tag>
                   : <Tag>空</Tag>}
               </label>

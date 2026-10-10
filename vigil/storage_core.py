@@ -103,6 +103,14 @@ class Storage(
                 "TEXT NOT NULL DEFAULT '[]'")
         except sqlite3.OperationalError:
             pass  # 列已存在
+        # 用户偏好沉淀 / 全书审读报告：老库补列
+        for col, ddl in (("agent_prefs", "TEXT NOT NULL DEFAULT '[]'"),
+                         ("book_review", "TEXT NOT NULL DEFAULT ''")):
+            try:
+                self._db.execute(
+                    f"ALTER TABLE novels ADD COLUMN {col} {ddl}")
+            except sqlite3.OperationalError:
+                pass  # 列已存在
         # 章节的一致性审查结果（持久化；正文一变就地失效）
         try:
             self._db.execute(

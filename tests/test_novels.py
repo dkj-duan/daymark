@@ -81,7 +81,7 @@ class NovelApiTest(unittest.TestCase):
         self.assertNotIn("结尾原文", user2)
 
     def test_archive_apply_state_machine(self):
-        """存档写回：人物状态/新人物/伏笔三段式（planted→reinforced→paid 记章号）。"""
+        """存档写回：新钩子进候选池，后文再回来才升格（planted→reinforced→paid）。"""
         from vigil import novels as nm
         data = {"summary": "林晚舟回屿城奔丧", "timeline": "第1天",
                 "character_updates": [{"name": "晚舟",
@@ -97,40 +97,79 @@ class NovelApiTest(unittest.TestCase):
         cards = self.storage.list_bible(self.uid)
         self.assertTrue(any(c["name"] == "阿禾" for c in cards))
         fo = [c for c in cards if c["category"] == "foreshadow"][0]
-        self.assertEqual(fo["extras"]["status"], "planted")
-        self.assertEqual(fo["extras"]["planted_ch"], 1)
+        # 新钩子 = 候选（不排期、不强制回收），首次提及记 candidate_ch
+        self.assertEqual(fo["extras"]["status"], "candidate")
+        self.assertEqual(fo["extras"]["candidate_ch"], 1)
         self.assertEqual(fo["extras"]["fb"], "FB01")         # 自动编号
         self.assertEqual(fo["extras"]["strength"], 7)
         self.assertEqual(fo["extras"]["suggest_pos"], "第二幕")
         ch = self.storage.get_chapter(self.cid)
         self.assertIn("奔丧", ch["summary"])
         self.assertEqual(ch["timeline"], "第1天")
-        # 埋设补记进细纲：card.foreshadow_ops.plant 应包含伏笔名
+        # 候选不补记进细纲 plant（不许为它硬写埋设戏）
+        self.assertNotIn("母亲的信",
+                         (ch["card"].get("foreshadow_ops") or {}).get("plant", []))
+        # 后文另一章再次提起 → 升格正式伏笔（埋设章号记首次提及处）
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "第二章"})
+        cid2 = d["chapter"]["id"]
+        nm.apply_archive(self.storage, self.uid, cid2,
+                         {"summary": "信被提起", "foreshadow_planted": [
+                             {"name": "母亲的信", "content": "未拆封的信",
+                              "strength": 7}]})
+        fo = [c for c in self.storage.list_bible(self.uid, "foreshadow")][0]
+        self.assertEqual(fo["extras"]["status"], "planted")
+        self.assertEqual(fo["extras"]["planted_ch"], 1)      # 首次提及处
+        # 升格后才补记进细纲 plant（它现在是真伏笔了）
+        ch2 = self.storage.get_chapter(cid2)
         self.assertIn("母亲的信",
-                      (ch["card"].get("foreshadow_ops") or {}).get("plant", []))
-        # 强化
-        nm.apply_archive(self.storage, self.uid, self.cid,
-                         {"summary": "信被提起", "foreshadow_reinforced":
+                      (ch2["card"].get("foreshadow_ops") or {}).get("plant", []))
+        # 强化（planted→reinforced，强度+2 记章号）
+        nm.apply_archive(self.storage, self.uid, cid2,
+                         {"summary": "信又现", "foreshadow_reinforced":
                           [{"name": "母亲的信"}]})
         fo = [c for c in self.storage.list_bible(self.uid, "foreshadow")][0]
         self.assertEqual(fo["extras"]["status"], "reinforced")
-        self.assertEqual(fo["extras"]["reinforced_ch"], 1)
+        self.assertEqual(fo["extras"]["reinforced_ch"], 2)
         self.assertEqual(fo["extras"]["strength"], 9)        # 强化 +2
-        # 强化（planted→reinforced，强度+2 记章号）
-        nm.apply_archive(self.storage, self.uid, self.cid,
+        # 再强化（reinforced→reinforced，强度到顶不重复涨）
+        nm.apply_archive(self.storage, self.uid, cid2,
                          {"summary": "信再现", "foreshadow_reinforced":
                           [{"name": "母亲的信"}]})
         fo = [c for c in self.storage.list_bible(self.uid, "foreshadow")][0]
         self.assertEqual(fo["extras"]["status"], "reinforced")
-        self.assertEqual(fo["extras"]["reinforced_ch"], 1)
+        self.assertEqual(fo["extras"]["reinforced_ch"], 2)
         self.assertEqual(fo["extras"]["strength"], 9)
         # 回收
-        nm.apply_archive(self.storage, self.uid, self.cid,
+        nm.apply_archive(self.storage, self.uid, cid2,
                          {"summary": "拆信", "foreshadow_paid":
                           [{"name": "母亲的信"}]})
         fo = [c for c in self.storage.list_bible(self.uid, "foreshadow")][0]
         self.assertEqual(fo["extras"]["status"], "paid")
-        self.assertEqual(fo["extras"]["paid_ch"], 1)
+        self.assertEqual(fo["extras"]["paid_ch"], 2)
+
+    def test_candidate_pool_discards_one_off_details(self):
+        """候选池就是假伏笔的坟场：同章重复报不升格；候选不进排期/悬空预警。"""
+        from vigil import novels as nm
+        plant = {"summary": "s", "foreshadow_planted": [
+            {"name": "随口的玩笑", "content": "一句对话", "strength": 6}]}
+        nm.apply_archive(self.storage, self.uid, self.cid, dict(plant))
+        # 同一章重复报：不升格、不长卡
+        nm.apply_archive(self.storage, self.uid, self.cid, dict(plant))
+        fo = next(c for c in self.storage.list_bible(self.uid, "foreshadow"))
+        self.assertEqual(fo["extras"]["status"], "candidate")
+        # 候选不排期（细纲里不该出现催收条目）
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "第二章"})
+        cid2 = d["chapter"]["id"]
+        nm.schedule_foreshadow_pays(self.storage, self.uid)
+        pay = nm._fb_names((self.storage.get_chapter(cid2)["card"]
+                            .get("foreshadow_ops") or {}).get("pay", []))
+        self.assertNotIn("随口的玩笑", pay, "候选不许排强制回收")
+        # 候选不报悬空
+        _, hd = self.call("GET", f"/api/novels/{self.uid}/health")
+        self.assertFalse(any("随口的玩笑" in r.get("text", "")
+                             for r in hd["risks"] if r["kind"] == "orphan_fb"))
 
     def test_review_checks_card_ops(self):
         """审查对照细纲：清单进上下文，指令要求逐条勾 plant/pay。"""
@@ -170,7 +209,9 @@ class NovelApiTest(unittest.TestCase):
         fo = {c["name"]: c for c in self.storage.list_bible(self.uid, "foreshadow")}
         self.assertIn("2-4章内", fo["巷口的鞋印"]["extras"]["suggest_pos"])
         self.assertIn("8-15章内", fo["生锈的钥匙"]["extras"]["suggest_pos"])
-        self.assertEqual(fo["巷口的鞋印"]["extras"]["planted_ch"], 1)
+        # 新钩子进候选池：首次提及记 candidate_ch（升格后才转正为 planted_ch）
+        self.assertEqual(fo["巷口的鞋印"]["extras"]["candidate_ch"], 1)
+        self.assertEqual(fo["巷口的鞋印"]["extras"]["status"], "candidate")
 
     def test_schedule_foreshadow_pays_patches_future_cards(self):
         """预生成细纲也能填坑：未排期的伏笔补进后面空章的 foreshadow_ops.pay。"""
@@ -189,8 +230,13 @@ class NovelApiTest(unittest.TestCase):
         self.storage.update_chapter(
             cid3, card={"characters": ["林晚舟"],
                         "foreshadow_ops": {"plant": [], "pay": []}})
-        # 第1章埋了个坑，建议 4-8 章内回收 → 应落到第 5 章附近，
+        # 第1章埋了个坑（规划中的正式伏笔，被正文认领），
+        # 建议 4-8 章内回收 → 应落到第 5 章附近，
         # 但只有第 2/3 章空着 → 落进最后一章（最近可达的空章）
+        self.storage.add_bible(
+            self.uid, "foreshadow", "母亲的信", "未拆封的信",
+            {"status": "planned", "fb": "FB01", "strength": 6,
+             "suggest_pos": "建议4-8章内回收"})
         nm.apply_archive(self.storage, self.uid, self.cid, {
             "summary": "埋坑", "foreshadow_planted": [
                 {"name": "母亲的信", "content": "未拆封的信",
@@ -435,7 +481,8 @@ class NovelApiTest(unittest.TestCase):
         self.assertTrue(d2["ok"])
         fo = [c for c in self.storage.list_bible(self.uid, "foreshadow")
               if c["name"] == "残印"][0]
-        self.assertEqual(fo["extras"]["status"], "planted")
+        # 新登记的钩子进候选池：后文再出现才升格为正式伏笔
+        self.assertEqual(fo["extras"]["status"], "candidate")
 
     def test_batch_generation_serial(self):
         """批量：逐章 细纲→正文→存档→审查；存档自动写回，摘要链不断。"""
@@ -1061,14 +1108,19 @@ class NovelApiTest(unittest.TestCase):
     def test_revert_handles_dict_plant_items(self):
         """plant 为 {name, beat} 对象时回滚不能崩（曾 TypeError: unhashable dict）。"""
         from vigil import novels as nm
-        # 先在细纲里放对象形态的 plant，再存档补记，最后回滚
+        # 先在细纲里放对象形态的 plant，再存档补记（认领规划中的伏笔），最后回滚
         self.storage.update_chapter(self.cid, body="正文",
             card={"characters": ["林晚舟"],
                   "foreshadow_ops": {"plant": [{"name": "旧坑", "beat": "埋铃铛"}],
                                      "pay": []}})
+        self.storage.add_bible(self.uid, "foreshadow", "新坑", "x",
+                               {"status": "planned", "fb": "FB02", "strength": 5})
         nm.apply_archive(self.storage, self.uid, self.cid, {
             "summary": "s",
             "foreshadow_planted": [{"name": "新坑", "content": "x", "strength": 5}]})
+        card = self.storage.get_chapter(self.cid)["card"] or {}
+        self.assertIn("新坑", nm._fb_names(
+            (card.get("foreshadow_ops") or {}).get("plant")))
         out = nm.revert_archive(self.storage, self.uid, self.cid)
         self.assertTrue(out["reverted"])
         card = self.storage.get_chapter(self.cid)["card"] or {}
@@ -1078,12 +1130,19 @@ class NovelApiTest(unittest.TestCase):
 
 
     def test_weak_foreshadow_not_forced_to_pay(self):
-        """伏笔分级：强度<5 的点缀钩子不排期、不报悬空；≥5 照旧必须回收。"""
+        """伏笔分级：强度<5 的点缀钩子不排期、不报悬空；≥5 照旧必须回收。
+        排期分级作用在正式伏笔（规划→认领）上；新钩子走候选池不分级排期。"""
         from vigil import novels as nm
         _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
                          {"title": "第二章", "outline": "续"})
         cid2 = d["chapter"]["id"]
         self.storage.update_chapter(self.cid, body="第一章正文。")
+        # 规划中的正式伏笔被正文埋设 → 认领转 planted，按强度分级排期
+        for nm_, s in (("巷口的鞋印", 3), ("母亲的信", 6)):
+            self.storage.add_bible(
+                self.uid, "foreshadow", nm_, "内容",
+                {"status": "planned", "fb": "FB01", "strength": s,
+                 "suggest_pos": "建议4-8章内回收"})
         nm.apply_archive(self.storage, self.uid, self.cid, {
             "summary": "埋坑", "foreshadow_planted": [
                 {"name": "巷口的鞋印", "content": "门口的细节", "strength": 3},
@@ -1092,27 +1151,35 @@ class NovelApiTest(unittest.TestCase):
                             .get("foreshadow_ops") or {}).get("pay", []))
         self.assertIn("母亲的信", pay)        # 强度 6：必须排进回收计划
         self.assertNotIn("巷口的鞋印", pay)   # 强度 3：点缀，不强制
-        # 模型没打分 → 按点缀入账（4 分），同样不排期
+        # 模型没打分的新钩子 → 候选池（默认点缀 4 分），不排期
         nm.apply_archive(self.storage, self.uid, self.cid, {
             "summary": "再埋", "foreshadow_planted": [
                 {"name": "生锈的钥匙", "content": "抽屉深处"}]})
         fo = {c["name"]: c
               for c in self.storage.list_bible(self.uid, "foreshadow")}
         self.assertEqual(fo["生锈的钥匙"]["extras"]["strength"], 4)
+        self.assertEqual(fo["生锈的钥匙"]["extras"]["status"], "candidate")
         pay = nm._fb_names((self.storage.get_chapter(cid2)["card"]
                             .get("foreshadow_ops") or {}).get("pay", []))
         self.assertNotIn("生锈的钥匙", pay)
-        # 空章写满后：必收钩子悬空要报风险，点缀钩子不报
+        # 候选与点缀都不报悬空；正式必收伏笔悬空要报
+        # （先登记再查健康度，中间不跑存档——否则跑道兜底会自动补章排期）
         self.storage.update_chapter(cid2, body="第二章正文。")
-        nm.apply_archive(self.storage, self.uid, self.cid, {
-            "summary": "再来", "foreshadow_planted": [
-                {"name": "断掉的怀表", "content": "停在四点", "strength": 9},
-                {"name": "窗台的灰", "content": "一点细节", "strength": 2}]})
+        self.storage.add_bible(self.uid, "foreshadow", "断掉的怀表", "停在四点",
+                               {"status": "planted", "fb": "FB77",
+                                "strength": 9, "planted_ch": 1})
+        self.storage.add_bible(self.uid, "foreshadow", "窗台的灰", "一点细节",
+                               {"status": "planted", "fb": "FB78",
+                                "strength": 2, "planted_ch": 1})
+        self.storage.add_bible(self.uid, "foreshadow", "针线盒", "一点细节",
+                               {"status": "candidate", "fb": "FB79",
+                                "strength": 2, "candidate_ch": 1})
         _, hd = self.call("GET", f"/api/novels/{self.uid}/health")
         orphans = [r["text"] for r in hd["risks"] if r["kind"] == "orphan_fb"]
         self.assertTrue(any("断掉的怀表" in t for t in orphans))
         self.assertFalse(any("窗台的灰" in t for t in orphans))
         self.assertFalse(any("巷口的鞋印" in t for t in orphans))
+        self.assertFalse(any("针线盒" in t for t in orphans), "候选不报悬空")
 
     def test_archive_dedupes_repeated_plant_and_world(self):
         """存档重复报埋设/重复世界设定：不长重复卡、不重复追加内容。"""
@@ -1159,13 +1226,18 @@ class NovelApiTest(unittest.TestCase):
         arc = nm._ACTIONS["archive"]["instruction"]
         self.assertIn("登记标准", arc)
         self.assertIn("foreshadow_reinforced", arc)
-        nm.apply_archive(self.storage, self.uid, self.cid, {
-            "summary": "s", "foreshadow_planted": [
-                {"name": "母亲的信", "content": "未拆封", "strength": 7},
-                {"name": "窗台的灰", "content": "细节", "strength": 3}]})
+        # 正式伏笔（已埋设）按必收/点缀分级展示；候选单独标注不占必收
+        for nm_, s in (("母亲的信", 7), ("窗台的灰", 3)):
+            self.storage.add_bible(self.uid, "foreshadow", nm_, "内容",
+                                   {"status": "planted", "fb": "FB01",
+                                    "strength": s, "planted_ch": 1})
+        self.storage.add_bible(self.uid, "foreshadow", "随口的玩笑", "一句对话",
+                               {"status": "candidate", "fb": "FB03",
+                                "strength": 6, "candidate_ch": 1})
         _, user, _ = nm.build_messages(self.storage, self.uid, self.cid, "review")
         self.assertIn("强度7/10·必收", user)
         self.assertIn("强度3/10·点缀", user)
+        self.assertIn("候选（后文再出现才算真伏笔", user)
 
 
     def test_gen_double_anchor_and_verify_context(self):
@@ -1433,6 +1505,529 @@ class NovelApiTest(unittest.TestCase):
         self.assertEqual(r.get("thinking"),
                          [{"turn": 1, "text": "先看细纲再动笔"}])
         self.assertIsNone(r.get("activity"))
+
+
+    # ---------- 修复回归：continue 拼接 / 悬空排期 / 轻量契约 / 服务端算分 ----------
+
+    def test_continue_chapter_appends_not_overwrites(self):
+        """续写 = 现稿 + 新增拼接：整章覆盖会吞掉旧正文（真实会话踩过）。"""
+        from vigil import novels as nm
+        from vigil import novels_flow
+        self.storage.update_chapter(self.cid, body="旧正文开头。" * 5)
+        # 续写上下文必须带本章现稿，否则模型只能凭细纲瞎接
+        _, user, _ = nm.build_messages(self.storage, self.uid, self.cid,
+                                       "continue")
+        self.assertIn("本章现稿", user)
+        self.assertIn("旧正文开头", user)
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            tail = messages[1]["content"]
+            if "issues" in tail.split("【任务】")[-1]:
+                return ('{"issues":[]}', None)
+            return ("这是新增的续写段落。", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "continue_chapter",
+                {"chapter_id": self.cid}, {"api_key": "k"})
+        self.assertTrue(r["ok"], r)
+        body = self.storage.get_chapter(self.cid)["body"]
+        self.assertIn("旧正文开头", body, "旧正文不能被续写覆盖")
+        self.assertIn("新增的续写段落", body)
+
+    def test_scrub_dangling_pays_after_revert(self):
+        """回滚删掉伏笔卡后，后续章节细纲里的悬空回收排期要一起清掉。"""
+        from vigil import novels as nm
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "第二章", "outline": "续"})
+        cid2 = d["chapter"]["id"]
+        self.storage.update_chapter(self.cid, body="第一章正文。")
+        # 新钩子 → 候选；后文再提起升格为正式伏笔 → 才排进空章回收计划
+        nm.apply_archive(self.storage, self.uid, self.cid, {
+            "summary": "埋坑", "foreshadow_planted": [
+                {"name": "母亲的信", "content": "未拆封", "strength": 7}]})
+        nm.apply_archive(self.storage, self.uid, self.cid, {
+            "summary": "信又被提起", "foreshadow_reinforced": [
+                {"name": "母亲的信"}]})
+        pay = nm._fb_names((self.storage.get_chapter(cid2)["card"]
+                            .get("foreshadow_ops") or {}).get("pay", []))
+        self.assertIn("母亲的信", pay, "升格后的坑应排进空章回收计划")
+        out = nm.revert_archive(self.storage, self.uid, self.cid)
+        self.assertTrue(out["reverted"])
+        self.assertFalse(any(c["name"] == "母亲的信"
+                             for c in self.storage.list_bible(self.uid, "foreshadow")))
+        pay2 = nm._fb_names((self.storage.get_chapter(cid2)["card"]
+                             .get("foreshadow_ops") or {}).get("pay", []))
+        self.assertNotIn("母亲的信", pay2, "悬空回收排期应随回滚清掉")
+        self.assertGreaterEqual(out.get("dangling_pays") or 0, 1)
+
+    def test_delete_foreshadow_card_scrubs_schedule(self):
+        """HTTP 删伏笔卡同样清悬空排期（不能只剩回滚一条路）。"""
+        from vigil import novels as nm
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "第二章", "outline": "续"})
+        cid2 = d["chapter"]["id"]
+        self.storage.update_chapter(self.cid, body="第一章正文。")
+        self.storage.add_bible(
+            self.uid, "foreshadow", "钥匙", "x",
+            {"status": "planned", "fb": "FB01", "strength": 6,
+             "suggest_pos": "建议4-8章内回收"})
+        nm.apply_archive(self.storage, self.uid, self.cid, {
+            "summary": "埋坑", "foreshadow_planted": [
+                {"name": "钥匙", "content": "x", "strength": 6}]})
+        card = next(c for c in self.storage.list_bible(self.uid, "foreshadow")
+                    if c["name"] == "钥匙")
+        self.call("DELETE", f"/api/novels/bible/{card['id']}")
+        pay = nm._fb_names((self.storage.get_chapter(cid2)["card"]
+                            .get("foreshadow_ops") or {}).get("pay", []))
+        self.assertNotIn("钥匙", pay)
+
+    def test_novel_get_light_contract(self):
+        """?chapter= 轻量契约：只带指定章正文；不带参数保持老契约全量。"""
+        _, d2 = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                          {"title": "第二章"})
+        cid2 = d2["chapter"]["id"]
+        self.storage.update_chapter(self.cid, body="第一章正文内容")
+        self.storage.update_chapter(cid2, body="第二章正文内容")
+        _, d = self.call("GET", f"/api/novels/{self.uid}", None,
+                         {"chapter": [str(self.cid)]})
+        rows = {c["id"]: c for c in d["chapters"]}
+        self.assertIn("第一章正文内容", rows[self.cid]["body"])
+        self.assertEqual(rows[cid2]["body"], "", "非指定章不带回正文")
+        self.assertEqual(rows[cid2]["word_count"], 7)   # 轻量行仍有字数
+        # 老契约：不带 chapter 参数仍全量
+        _, d_all = self.call("GET", f"/api/novels/{self.uid}")
+        rows_all = {c["id"]: c for c in d_all["chapters"]}
+        self.assertIn("第二章正文内容", rows_all[cid2]["body"])
+
+    def test_issues_put_computes_match_score(self):
+        """审查结论落库时服务端算细纲匹配度（前端只读，不再自己算）。"""
+        self.storage.update_chapter(self.cid, body="正文正文正文", card={
+            "conflict": "冲突", "turn": "大",
+            "foreshadow_ops": {"plant": [{"name": "A", "beat": "埋铃铛"}],
+                               "pay": []}})
+        _, d = self.call("PUT", f"/api/novels/chapters/{self.cid}",
+                         {"issues": [{"type": "missed_plant", "detail": "漏埋",
+                                      "quote": "x"}]})
+        score = d["chapter"]["card"].get("match_score")
+        self.assertIsInstance(score, int, "匹配度应随结论落库")
+        self.assertLess(score, 100)
+
+
+    def test_ingest_bible_json_plotlines_and_timelines(self):
+        """设定集五类补齐：生成管线也要产出剧情线/时间线（历史上只有三类）。"""
+        from vigil import novels as nm
+        data = {"characters": [{"name": "新主角", "desc": "x"}],
+                "worlds": [{"name": "新世界", "content": "y"}],
+                "plotlines": [{"name": "主线·复仇", "content": "目标与节拍"}],
+                "timelines": [{"name": "故事时间", "content": "从第1天起",
+                               "anchors": [{"name": "三年之约",
+                                            "deadline": "第30天前",
+                                            "by_chapter": 5}]}]}
+        counts = nm.ingest_bible_json(self.storage, self.uid, data)
+        self.assertEqual(counts["plotline"], 1)
+        self.assertEqual(counts["timeline"], 1)
+        anchors = nm.timeline_anchors(self.storage, self.uid)
+        self.assertEqual(len(anchors), 1, "死线锚点应随时间基准入账")
+        self.assertEqual(anchors[0]["name"], "三年之约")
+        self.assertEqual(anchors[0]["by_chapter"], 5)
+        cats = {c["category"] for c in self.storage.list_bible(self.uid)}
+        self.assertIn("plotline", cats)
+        self.assertIn("timeline", cats)
+        # 重跑不重复（同名跳过，防膨胀）
+        counts2 = nm.ingest_bible_json(self.storage, self.uid, data)
+        self.assertEqual(counts2["plotline"], 0)
+        self.assertEqual(counts2["timeline"], 0)
+
+    def test_chapter_checklist_shows_position_and_total(self):
+        """细纲清单带「全书第 X 章 / 共 N 章」+ 结局纪律——不强行结尾的前提。"""
+        from vigil import novels as nm
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "第二章"})
+        self.storage.update_chapter(self.cid, card={
+            "characters": ["林晚舟"], "conflict": "冲突"})
+        _, user, _ = nm.build_messages(self.storage, self.uid, self.cid,
+                                       "gen_chapter")
+        self.assertIn("全书第 1 章 / 共 2 章", user)
+        self.assertIn("结局纪律", user)
+
+    def test_volume_plan_context_has_book_structure(self):
+        """按卷细化细纲要看到全书分卷结构（本卷位置与结局归属）。"""
+        from vigil import novels as nm
+        self.call("PUT", f"/api/novels/{self.uid}", {"volumes": [
+            {"idx": 1, "title": "第一卷", "summary": "开局"},
+            {"idx": 2, "title": "第二卷", "summary": "结局卷"}]})
+        _, user, _ = nm.build_messages(self.storage, self.uid, None,
+                                       "volume_plan", prompt="2")
+        self.assertIn("全书分卷结构", user)
+        self.assertIn("本次细化的就是这卷", user)
+        self.assertIn("结局纪律", user)
+
+
+    def test_archive_writes_plotline_progress_and_resolves_anchors(self):
+        """存档演进型写回：剧情线进度 + 死线兑现，且随回滚还原。"""
+        from vigil import novels as nm
+        self.call("POST", f"/api/novels/{self.uid}/bible", {
+            "category": "plotline", "name": "主线·复仇",
+            "content": "追查母亲死因", "extras": {"progress": "第一阶段：归乡"}})
+        self.call("POST", f"/api/novels/{self.uid}/bible", {
+            "category": "timeline", "name": "故事时间",
+            "content": "从第1天起，全书三个月",
+            "extras": {"anchors": [{"name": "三年之约", "deadline": "第30天前",
+                                    "by_chapter": 5}]}})
+        nm.apply_archive(self.storage, self.uid, self.cid, {
+            "summary": "推进", "timeline": "第1天",
+            "plotline_updates": [{"name": "主线·复仇",
+                                  "progress": "第二阶段：发现疑点"}],
+            "anchors_resolved": ["三年之约"]})
+        pl = next(c for c in self.storage.list_bible(self.uid, "plotline"))
+        self.assertEqual((pl.get("extras") or {}).get("progress"),
+                         "第二阶段：发现疑点")
+        a = nm.timeline_anchors(self.storage, self.uid)[0]
+        self.assertTrue(a["done"], "存档应能标记死线兑现")
+        # 回滚：进度与死线状态一并还原
+        out = nm.revert_archive(self.storage, self.uid, self.cid)
+        self.assertTrue(out["reverted"])
+        pl2 = next(c for c in self.storage.list_bible(self.uid, "plotline"))
+        self.assertEqual((pl2.get("extras") or {}).get("progress"), "第一阶段：归乡")
+        self.assertFalse(nm.timeline_anchors(self.storage, self.uid)[0]["done"])
+
+    def test_context_has_dashboard_and_deadlines(self):
+        """写正文/评审的上下文都要带剧情线仪表盘与时间死线。"""
+        from vigil import novels as nm
+        self.call("POST", f"/api/novels/{self.uid}/bible", {
+            "category": "plotline", "name": "感情线",
+            "content": "与阿禾的关系", "extras": {"progress": "初识"}})
+        self.call("POST", f"/api/novels/{self.uid}/bible", {
+            "category": "timeline", "name": "故事时间",
+            "content": "从第1天起",
+            "extras": {"anchors": [{"name": "三年之约", "deadline": "第30天前",
+                                    "by_chapter": 5}]}})
+        _, user, _ = nm.build_messages(self.storage, self.uid, self.cid,
+                                       "gen_chapter")
+        self.assertIn("剧情线仪表盘", user)
+        self.assertIn("进度：初识", user)
+        self.assertIn("时间死线", user)
+        self.assertIn("三年之约", user)
+        _, user2, _ = nm.build_messages(self.storage, self.uid, self.cid,
+                                        "review")
+        self.assertIn("时间死线", user2)
+        self.assertIn("剧情线仪表盘", user2)
+
+    def test_health_reports_deadline_risk(self):
+        """死线逼近/到期未兑现进健康度风险清单。"""
+        self.storage.update_chapter(self.cid, body="正文")
+        self.call("POST", f"/api/novels/{self.uid}/bible", {
+            "category": "timeline", "name": "故事时间",
+            "content": "从第1天起",
+            "extras": {"anchors": [{"name": "三年之约", "deadline": "第30天前",
+                                    "by_chapter": 1}]}})
+        _, d = self.call("GET", f"/api/novels/{self.uid}/health")
+        self.assertTrue(any("时间死线" in r.get("text", "")
+                            for r in d["risks"]), d["risks"])
+
+
+    def test_ensure_outline_runway_blocks_deadlock_only(self):
+        """细纲跑道：无章可写且坑没收完 → 自动补待写位；有空章/坑清了不补。"""
+        from vigil import novels as nm
+        # 还有可写章 → 不补
+        self.assertEqual(nm.ensure_outline_runway(self.storage, self.uid), [])
+        self.storage.update_chapter(self.cid, body="正文")
+        # 无章可写但没有必收伏笔 → 不补（剧情自然收束，不许无限膨胀）
+        self.assertEqual(nm.ensure_outline_runway(self.storage, self.uid), [])
+        # 必收伏笔没归宿又无章可写 → 补 2 章待写位
+        self.storage.add_bible(self.uid, "foreshadow", "残印", "x",
+                               {"status": "planted", "fb": "FB01",
+                                "strength": 8, "planted_ch": 1})
+        made = nm.ensure_outline_runway(self.storage, self.uid)
+        self.assertEqual(len(made), 2)
+        rows = self.storage.list_chapters(self.uid)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(not (r.get("word_count") or 0) for r in rows[1:]))
+        # 已有待写章 → 不重复补（不会无限膨胀）
+        self.assertEqual(nm.ensure_outline_runway(self.storage, self.uid), [])
+
+    def test_replan_inserts_and_guards_deletes(self):
+        """结构复盘：插章直接落；删章只动未写章且需 confirm；有正文的绝不删。"""
+        from vigil import novels as nm
+        from vigil import novels_flow
+        self.assertIn("replan", novels_flow.generation_kinds())
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "拖沓章", "outline": "与下章重复"})
+        slow_id = d["chapter"]["id"]
+        self.storage.update_chapter(self.cid, body="有正文的章不许删")
+        data = {"verdict": "expand", "reason": "剧情装不下",
+                "inserts": [{"title": "加一章", "outline": "腾地方",
+                             "volume_idx": 1,
+                             "card": {"conflict": "c",
+                                      "characters": ["林晚舟"]}}],
+                "deletes": [{"chapter_id": slow_id, "reason": "与下章合并"},
+                            {"chapter_id": self.cid, "reason": "误列"}],
+                "volume_updates": [{"idx": 1, "summary": "修订后的卷纲"}]}
+        r = novels_flow._apply_replan(self.storage, self.uid, data, confirm=False)
+        self.assertTrue(r["ok"], r)
+        rows = self.storage.list_chapters(self.uid)
+        self.assertTrue(any(c["title"] == "加一章" for c in rows), "插章直接落")
+        self.assertTrue(any(c["id"] == slow_id for c in rows), "未确认不删")
+        self.assertTrue(r["data"]["pending_confirm"], "待删清单要列给用户")
+        self.assertTrue(any("已有正文" in s for s in r["data"]["skipped"]),
+                        "有正文的章绝不进删除")
+        # 带 confirm → 只删未写章
+        r2 = novels_flow._apply_replan(self.storage, self.uid, data, confirm=True)
+        self.assertTrue(r2["ok"], r2)
+        ids = {c["id"] for c in self.storage.list_chapters(self.uid)}
+        self.assertNotIn(slow_id, ids)
+        self.assertIn(self.cid, ids)
+        self.assertEqual(
+            self.storage.get_novel(self.uid)["volumes"][0]["summary"],
+            "修订后的卷纲")
+
+    def test_replan_action_parses_llm_json(self):
+        """replan 动作：LLM 复盘 JSON → 落地层（会话/工具同一条路）。"""
+        from vigil import novels_flow
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            return ('{"verdict":"shrink","reason":"拖了","inserts":[],'
+                    '"deletes":[{"chapter_id":99999,"reason":"不存在"}],'
+                    '"volume_updates":[]}', None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "replan", {}, {"api_key": "k"})
+        self.assertTrue(r["ok"], r)
+        self.assertIn("结构复盘", r["summary"])
+        self.assertIn("结论：shrink", r["summary"])
+
+
+    def test_synopsis_prompt_contract(self):
+        """总纲指令的作家要素契约：悬念问句/错误信念/赌注/关系弧/节奏/回响/基调。"""
+        from vigil import novels as nm
+        ins = nm._ACTIONS["synopsis_draft"]["instruction"]
+        for kw in ("起草本书总纲", "悬念问句", "错误信念", "赌注",
+                   "关系", "情绪曲线", "回响", "叙事基调",
+                   "第 X-Y 章", "3000-5000 字"):
+            self.assertIn(kw, ins, kw)
+        # 简述只进【作者想法】一遍，不再重复注入【作者附加要求】
+        _, user, _ = nm.build_messages(self.storage, self.uid, None,
+                                       "synopsis_draft", prompt="一段简述")
+        self.assertIn("作者想法", user)
+        self.assertIn("一段简述", user)
+        self.assertNotIn("作者附加要求", user)
+
+
+    def test_synopsis_gate_revises_then_passes(self):
+        """第一读者：挑刺 → 定向修订 → 复审通过；终稿是修订版。"""
+        from vigil import novels_flow
+        state = {"verify": 0, "draft": 0}
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            user = messages[1]["content"]
+            if "待校验总纲" in user:
+                state["verify"] += 1
+                if state["verify"] == 1:
+                    return ('{"ok":false,"misses":[{"item":"悬念问句",'
+                            '"detail":"不够钩人，改成具体问句"}]}', None)
+                return ('{"ok":true,"misses":[]}', None)
+            if "起草本书总纲" in user or "定向修订" in user:
+                state["draft"] += 1
+                return ("V1 初稿" if state["draft"] == 1 else "V2 修订稿", None)
+            return ("", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "gen_synopsis", {"prompt": "一段简述"},
+                {"api_key": "k"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.storage.get_novel(self.uid)["synopsis"],
+                         "V2 修订稿", "终稿应是过审的修订版")
+        self.assertEqual(state["verify"], 2, "修订后要复审")
+        self.assertIn("定向修订", r["summary"])
+        self.assertIn("通过", r["summary"])
+
+    def test_synopsis_gate_fails_open(self):
+        """校验器解析不了 → 放行初稿（绝不把总纲卡死在门里）。"""
+        from vigil import novels_flow
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            user = messages[1]["content"]
+            if "待校验总纲" in user:
+                return ("（不是 JSON 的评审废话）", None)
+            return ("V1 初稿", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "gen_synopsis", {}, {"api_key": "k"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.storage.get_novel(self.uid)["synopsis"], "V1 初稿")
+        self.assertIn("不可用", r["summary"])
+
+    def test_gen_volumes_places_chapters(self):
+        """gen_volumes：卷纲 + 细纲落位一次完成（会话/工具/生成全书共用一条路）。"""
+        from vigil import novels_flow
+        plan = ('{"volumes":[{"idx":1,"title":"卷一","summary":"上"},'
+                '{"idx":2,"title":"卷二","summary":"中"}],'
+                '"chapters":[{"volume_idx":1,"title":"加一章","outline":"a",'
+                '"characters":["林晚舟"],"conflict":"c","suspense":7,'
+                '"foreshadow_ops":{"plant":[],"pay":[]}},'
+                '{"volume_idx":1,"title":"加一章","outline":"重复标题"},'
+                '{"volume_idx":2,"title":"加二章","outline":"b"}]}')
+        with mock.patch("vigil.reports.llm_call", return_value=(plan, None)):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "gen_volumes", {}, {"api_key": "k"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(self.storage.get_novel(self.uid)["volumes"]), 2)
+        self.assertEqual(r["data"]["chapters"], ["加一章", "加二章"])
+        chs = self.storage.list_chapters(self.uid)
+        self.assertEqual(len(chs), 3, "同名章不重复落（setUp 自带一章）")
+        placed = next(c for c in chs if c["title"] == "加一章")
+        self.assertEqual(placed["card"].get("suspense"), 7)
+        self.assertIn("细纲落位 2 章", r["summary"])
+        # 重跑不重复落（标题去重）
+        with mock.patch("vigil.reports.llm_call", return_value=(plan, None)):
+            novels_flow.run_generation_action(
+                self.storage, self.uid, "gen_volumes", {}, {"api_key": "k"})
+        self.assertEqual(len(self.storage.list_chapters(self.uid)), 3)
+
+    def test_json_actions_retry_on_parse_fail(self):
+        """JSON 动作解析失败带「只输出 JSON」提示重试一次（不再一发定生死）。"""
+        from vigil import novels_flow
+        state = {"n": 0}
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            state["n"] += 1
+            if state["n"] == 1:
+                return ("这堆不是 JSON", None)
+            self.assertIn("严格只输出一个 JSON 对象", messages[1]["content"])
+            return ('{"volumes":[{"idx":1,"title":"卷一","summary":"上"}]}',
+                    None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "gen_volumes", {}, {"api_key": "k"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(state["n"], 2, "解析失败应带提示重试一次")
+
+
+    def test_run_engine_target_driven_with_checkpoint(self):
+        """目标驱动续写：逐章闭环推进、checkpoint 落库、额度用满暂停、断点可续。"""
+        from vigil import novels_run
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "第二章"})
+        state = {"n": 0}
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            state["n"] += 1
+            tail = messages[1]["content"]
+            if "misses" in tail:
+                return ('{"ok":true,"misses":[]}', None)
+            if "存档" in tail:
+                return ('{"summary":"摘要","timeline":"第1天",'
+                        '"character_updates":[],"new_characters":[],'
+                        '"foreshadow_planted":[],"foreshadow_paid":[],'
+                        '"world_updates":[]}', None)
+            if "issues" in tail.split("【任务】")[-1]:
+                return ('{"issues":[]}', None)
+            return ('{"title":"第一章","outline":"回城","characters":["林晚舟"],'
+                    '"scene":"s","conflict":"c",'
+                    '"foreshadow_ops":{"plant":[],"pay":[]},'
+                    '"time_place":"第1天"}', None)
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None):
+            body = "林晚舟回到屿城，推开老宅的门。" * 6
+            if on_delta:
+                on_delta(body, "")
+            return (body, "", None)
+
+        job = {"kind": "run", "running": True, "done": False, "stop": False,
+               "issues": [], "messages": [], "live": None}
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
+             mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
+            run = novels_run.start(self.storage, self.uid, {"api_key": "k"},
+                                   None, max_chapters=1, job=job)
+            for _ in range(200):
+                if not novels_run.is_running(self.uid):
+                    break
+                time.sleep(0.05)
+        run = self.storage.get_run(run["id"])
+        self.assertEqual(run["status"], "paused", run)
+        self.assertIn("额度用满", run["stop_reason"])
+        self.assertEqual((run.get("stats") or {}).get("chapters_done"), 1)
+        self.assertTrue(self.storage.get_chapter(self.cid).get("word_count"))
+        # 断点续跑：从 cursor 接着写下一章，写完自然收束
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
+             mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
+            novels_run.resume(self.storage, self.uid, {"api_key": "k"}, None,
+                              max_chapters=5)
+            for _ in range(200):
+                if not novels_run.is_running(self.uid):
+                    break
+                time.sleep(0.05)
+        rows = self.storage.list_chapters(self.uid)
+        self.assertTrue(all((r.get("word_count") or 0) for r in rows),
+                        [r.get("word_count") for r in rows])
+        last = self.storage.latest_run(self.uid)
+        self.assertEqual(last["status"], "done", last)
+
+    def test_run_engine_stop_and_prefs_tools(self):
+        """空书立刻收束（不烧 LLM）；停止旗/偏好记忆可用。"""
+        from vigil import novels_run
+        uid2 = self.storage.add_novel(title="空书")["uid"]
+        run = novels_run.start(self.storage, uid2, {"api_key": "k"}, None,
+                               max_chapters=3)
+        for _ in range(100):
+            if not novels_run.is_running(uid2):
+                break
+            time.sleep(0.02)
+        self.assertEqual(self.storage.get_run(run["id"])["status"], "done")
+        self.assertFalse(novels_run.stop(uid2), "没在跑时叫停返回 False")
+        _, d = self.call("POST", "/api/novels/feedback",
+                         {"novel_uid": uid2, "kind": "reject",
+                          "scope": "fix_preview", "note": "别用排比句"})
+        self.assertTrue(d["ok"])
+        self.assertEqual(self.storage.get_novel(uid2)["agent_prefs"][0]["note"],
+                         "别用排比句")
+
+    def test_book_review_persists_report(self):
+        """全书审读：跨章问题落库（book_review），健康度直接可见。"""
+        from vigil import novels_flow
+        self.storage.update_chapter(self.cid, body="正文")
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+            return ('{"ok":false,"issues":[{"type":"timeline","chapters":[1,3],'
+                    '"detail":"第3天与第1天打架","evidence":"摘要对不上"}],'
+                    '"summary":"时间线有两处漂移"}', None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "book_review", {}, {"api_key": "k"})
+        self.assertTrue(r["ok"], r)
+        report = self.storage.get_novel(self.uid)["book_review"]
+        self.assertEqual(report["issues"][0]["type"], "timeline")
+        self.assertEqual(report["issues"][0]["chapters"], [1, 3])
+        self.assertIn("全书审读", r["summary"])
+        _, hd = self.call("GET", f"/api/novels/{self.uid}/health")
+        self.assertTrue(any(x.get("kind") == "book_review"
+                            for x in hd["risks"]), hd["risks"])
+
+    def test_preference_context_for_session(self):
+        """偏好进会话上下文（写作时被带上）；显式偏好动作可记。"""
+        from vigil import novels_session as ns
+        self.call("POST", "/api/novels/feedback",
+                  {"novel_uid": self.uid, "kind": "reject",
+                   "scope": "fix_preview", "note": "别用排比句"})
+        ctx = ns.book_context(self.storage, self.uid)
+        self.assertIn("用户偏好", ctx)
+        self.assertIn("别用排比句", ctx)
+        logs = []
+        ok = ns._do_action(self.storage, self.uid,
+                           {"kind": "note_preference",
+                            "note": "对话不要用「说道」"},
+                           {"api_key": "k"}, {}, logs)
+        self.assertTrue(ok, logs)
+        prefs = self.storage.get_novel(self.uid)["agent_prefs"]
+        self.assertEqual(len(prefs), 2)
+        self.assertIn("说道", prefs[-1]["note"])
 
 
 if __name__ == "__main__":
