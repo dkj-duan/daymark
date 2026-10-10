@@ -237,9 +237,10 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                     ? '已保存，留空不修改；「清除」删除已存 Key'
                     : '仅保存在本机 SQLite，接口输出一律脱敏'}
                 >
-                  <Space size={8} wrap>
+                  <div className="llm-inline">
                     <Input.Password
-                      style={{ width: '100%', maxWidth: 340 }}
+                      className="llm-inline-main"
+                      style={{ maxWidth: 340 }}
                       placeholder={sel.has_key ? '已设置，留空不改' : 'sk-...'}
                       value={sel.api_key ?? ''}
                       onChange={(e) => patchConn(sel.id, {
@@ -254,7 +255,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                         清除
                       </Button>
                     )}
-                  </Space>
+                  </div>
                 </SettingRow>
                 <SettingRow label="接口地址" hint="OpenAI 兼容协议">
                   <Input style={{ width: '100%', maxWidth: 460 }}
@@ -264,9 +265,10 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                 </SettingRow>
                 <div className="llm-grid">
                   <SettingRow label="模型名" hint="可手填，或「拉取模型」读接口列表">
-                    <Space size={8} wrap>
+                    {/* 不用 Space：它的子项 flex:none，配 width:100% 会把输入框压成 0 宽 */}
+                    <div className="llm-inline">
                       <AutoComplete
-                        style={{ width: '100%', maxWidth: 220 }}
+                        className="llm-inline-main"
                         allowClear
                         placeholder="模型 ID"
                         value={sel.model ?? ''}
@@ -277,7 +279,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                               loading={fetching} onClick={fetchModels}>
                         拉取模型
                       </Button>
-                    </Space>
+                    </div>
                   </SettingRow>
                   <SettingRow label="思考模式" hint="关闭＝禁用思考，推理模型提速省额度">
                     <Select style={{ width: '100%', maxWidth: 220 }}

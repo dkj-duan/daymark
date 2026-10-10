@@ -565,13 +565,25 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
   font-size: 13px; color: var(--text); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
 }
-/* 紧凑两列：厂商/备注名一行、模型名/思考模式一行 */
+/* 紧凑两列：厂商/备注名一行、模型名/思考模式一行。
+   必须 minmax(0, 1fr)——`1fr` 的隐式 min-width 是 min-content，
+   长控件会把轨道顶宽，两列就不等宽并溢出容器（「模型这块乱了」的根因之一）。 */
 .llm-grid {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 20px;
 }
-.llm-grid .set-row { min-width: 0; }
+.llm-grid .set-row { min-width: 0; grid-template-columns: 76px minmax(0, 1fr); }
+
+/* 行内「控件 + 小按钮」：控件自己长，按钮不缩。
+   别用 antd Space——它的子项 flex:none，配 width:100% 会把输入框压成 0 宽。 */
+.llm-inline {
+  display: flex; align-items: center; gap: 8px;
+  min-width: 0; width: 100%;
+}
+.llm-inline-main { flex: 1 1 auto; min-width: 150px; max-width: 340px; }
+.llm-inline > .ant-btn { flex: none; }
 @media (max-width: 1080px) {
   .llm-wrap { flex-direction: column; }
   .llm-side { width: auto; }
-  .llm-grid { grid-template-columns: 1fr; }
+  .llm-grid { grid-template-columns: minmax(0, 1fr); }
 }
