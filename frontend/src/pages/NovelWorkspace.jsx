@@ -497,6 +497,7 @@ export default function NovelWorkspace({ uid, go }) {
   const [savedAt, setSavedAt] = useState(0);        // 上次保存时间（底栏）
   const [chatFocus, setChatFocus] = useState(0);    // 聚焦右栏对话输入
   const [agentStatus, setAgentStatus] = useState(null);  // 右栏助手状态
+  const [ovTab, setOvTab] = useState('outline');    // 作品总览内嵌查看：大纲/人设/剧情/存档
   const [batchShow, setBatchShow] = useState(true);  // 整页动画面板（可收起后台跑）
   const [noKey, setNoKey] = useState(false);
   const [chQuery, setChQuery] = useState('');
@@ -898,14 +899,22 @@ export default function NovelWorkspace({ uid, go }) {
     rewrite: `已清场，重新生成${chLabel}的完整正文（按细纲来，写完自动评审、润色、存档）`,
   };
   const quickActions = chapter ? [
-    { key: 'polish', label: '润色', command: agentCommands.polish },
-    { key: 'expand', label: '扩写',
+    { key: 'polish', label: '润色', desc: '优化文字表达', command: agentCommands.polish },
+    { key: 'expand', label: '扩写', desc: '丰富情节细节',
       command: `扩写${chLabel}：补充感官细节与人物微表情，不改情节事实，单独给我看` },
-    { key: 'cont', label: '续写',
+    { key: 'cont', label: '续写', desc: '接下来的故事',
       command: `续写${chLabel}：顺着当前剧情自然往下写一段，先给我看再落库` },
-    { key: 'rewrite', label: '重写', command: agentCommands.rewrite },
-    { key: 'talk', label: '角色对话',
+    { key: 'rewrite', label: '重写', desc: '重塑这一段落', command: agentCommands.rewrite },
+    { key: 'talk', label: '角色对话', desc: '生成角色之间的对话',
       command: `在${chLabel}里生成一段角色之间的对话（符合各自语气），单独给我看，先别落库` },
+    { key: 'outline', label: '生成大纲', desc: '总纲与分卷',
+      command: `为《${novel.title || '本书'}》生成全书大纲（总纲）：按`
+        + `${lengthLabel(novel.length_type) || '长篇'}档位，`
+        + '含核心悬念问句、结构分段与结局落点' },
+    { key: 'insp', label: '灵感库', desc: '剧情点子',
+      command: `给我 3 个《${novel.title || '本书'}》接下来的剧情走向灵感，简短列出，别写正文` },
+    { key: 'mat', label: '素材管理', desc: '要点清单',
+      command: '整理本书的素材与设定要点，列成清单（人物/地点/物件/时间锚）' },
   ] : [];
   const askAgent = (text) => {
     setChatFocus((f) => f + 1);           // 聚焦右栏对话
@@ -2030,25 +2039,100 @@ export default function NovelWorkspace({ uid, go }) {
                               command={dockCmd}
                               onCommandUsed={() => setDockCmd(null)}
                               onStatus={setAgentStatus}
-                              focusSignal={chatFocus} />
+                              focusSignal={chatFocus}
+                              placeholder="告诉我你想怎么修改这段文字……" />
           </div>
           <div className="nwx-overview">
-            <div className="nwx-ov-head"><b>作品总览</b></div>
-            <div className="nwx-ov-tabs">
-              <button type="button"
-                      onClick={() => sidePanelRef.current?.openTab?.('outline')}>大纲</button>
-              <button type="button"
-                      onClick={() => sidePanelRef.current?.openTab?.('bible')}>设定</button>
-              <button type="button"
-                      onClick={() => sidePanelRef.current?.openTab?.('archive')}>存档</button>
+            <div className="nwx-ov-head">
+              <b>作品总览</b>
+              <span>{novel.title || '未命名'}</span>
             </div>
-            <div className="nwx-ov-book">
-              <div className="nwx-cover sm">{(novel.title || '书')[0]}</div>
-              <div className="nwx-ov-meta">
-                <b>{novel.title || '未命名'}</b>
-                <p>{(novel.synopsis || '还没有总纲——点下方「生成大纲」开个头。')
-                  .slice(0, 64)}{(novel.synopsis || '').length > 64 ? '…' : ''}</p>
-              </div>
+            <div className="nwx-ov-tabs">
+              {[['outline', '大纲'], ['bible', '人设'],
+                ['plot', '剧情'], ['archive', '存档']].map(([k, l]) => (
+                <button key={k} type="button" className={ovTab === k ? 'on' : ''}
+                        onClick={() => setOvTab(k)}>{l}</button>
+              ))}
+            </div>
+            <div className="nwx-ov-body">
+              {ovTab === 'outline' && (
+                <>
+                  <div className="nwx-ov-text">
+                    {novel.synopsis || '还没有总纲——在对话里说「生成大纲」。'}
+                  </div>
+                  {(novel.volumes || []).length > 0 && (
+                    <div className="nwx-ov-list">
+                      {(novel.volumes || []).map((v) => (
+                        <div key={v.idx}>卷{v.idx} {v.title || ''}</div>
+                      ))}
+                    </div>
+                  )}
+                  <button type="button" className="nwx-ov-more"
+                          onClick={() => sidePanelRef.current?.openTab?.('outline')}>
+                    打开完整大纲 ›
+                  </button>
+                </>
+              )}
+              {ovTab === 'bible' && (
+                <>
+                  <div className="nwx-ov-list">
+                    {bible.filter((c) => c.category === 'character').slice(0, 6)
+                      .map((c) => (
+                        <div key={c.id}>[人] {c.name}
+                          <em>{(c.extras || {}).role || ''}</em></div>
+                      ))}
+                    {bible.filter((c) => c.category === 'world').slice(0, 4)
+                      .map((c) => <div key={c.id}>[界] {c.name}</div>)}
+                    {bible.filter((c) => ['character', 'world']
+                      .includes(c.category)).length === 0 && (
+                      <div className="nwx-ov-empty">
+                        还没有设定——说「补全人设与世界观」
+                      </div>
+                    )}
+                  </div>
+                  <button type="button" className="nwx-ov-more"
+                          onClick={() => sidePanelRef.current?.openTab?.('bible')}>
+                    打开完整设定 ›
+                  </button>
+                </>
+              )}
+              {ovTab === 'plot' && (
+                <>
+                  <div className="nwx-ov-list">
+                    {bible.filter((c) => c.category === 'plotline').map((c) => (
+                      <div key={c.id}>▸ {c.name}
+                        <em>{(c.extras || {}).progress || '未记录进度'}</em></div>
+                    ))}
+                    {bible.filter((c) => c.category === 'plotline').length === 0 && (
+                      <div className="nwx-ov-empty">
+                        还没有剧情线——说「补全剧情线」即可生成
+                      </div>
+                    )}
+                    <div className="nwx-ov-fb">
+                      伏笔 {bible.filter((c) => c.category === 'foreshadow').length} 条
+                      （候选 {bible.filter((c) => c.category === 'foreshadow'
+                        && (c.extras || {}).status === 'candidate').length}）
+                    </div>
+                  </div>
+                  <button type="button" className="nwx-ov-more"
+                          onClick={() => sidePanelRef.current?.openTab?.('bible')}>
+                    打开剧情与伏笔 ›
+                  </button>
+                </>
+              )}
+              {ovTab === 'archive' && (
+                <>
+                  <div className="nwx-ov-text">
+                    {chapter?.summary
+                      ? `本章摘要：${chapter.summary}`
+                      : '本章还没有存档摘要——写完点「存档」。'}
+                  </div>
+                  <button type="button" className="nwx-ov-more"
+                          onClick={() => sidePanelRef.current?.openTab?.('archive')}>
+                    打开存档与审查 ›
+                  </button>
+                </>
+              )}
             </div>
             <div className="nwx-ov-cur">
               <span>当前章节信息</span>
@@ -2058,27 +2142,6 @@ export default function NovelWorkspace({ uid, go }) {
                   + `${Math.max(1, Math.round((chapter.word_count || 0) / 500))} 分钟`
                 : ''}</i>
             </div>
-          </div>
-          <div className="nwx-quick">
-            <button type="button" onClick={() => askAgent(
-              `为《${novel.title || '本书'}》生成全书大纲（总纲）：按`
-              + `${lengthLabel(novel.length_type) || '长篇'}档位，`
-              + '含核心悬念问句、结构分段与结局落点')}>
-              <b>生成大纲</b><i>总纲与分卷</i>
-            </button>
-            <button type="button"
-                    onClick={() => sidePanelRef.current?.openTab?.('bible')}>
-              <b>角色设定</b><i>人物与世界观</i>
-            </button>
-            <button type="button" onClick={() => askAgent(
-              `给我 3 个《${novel.title || '本书'}》接下来的剧情走向灵感，`
-              + '简短列出，别写正文')}>
-              <b>灵感库</b><i>剧情点子</i>
-            </button>
-            <button type="button" onClick={() => askAgent(
-              '整理本书的素材与设定要点，列成清单（人物/地点/物件/时间锚）')}>
-              <b>素材管理</b><i>要点清单</i>
-            </button>
           </div>
         </aside>
 

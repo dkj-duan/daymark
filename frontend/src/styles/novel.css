@@ -2910,3 +2910,37 @@ li.on > .nwc-row {
 .nwx .nv-side .nv-tabbody {
   position: static; right: auto; width: auto; flex: 1; min-height: 0;
 }
+
+/* ===== 右栏第二版：AI 助手全高 + 作品总览内嵌可读 ===== */
+.nwx-right .nwx-assist { flex: 1; }
+.nwx-ov-head { display: flex; justify-content: space-between; align-items: center; }
+.nwx-ov-head span { font-size: 11px; color: var(--text3); }
+.nwx-ov-tabs button.on {
+  border-color: var(--primary); color: var(--primary);
+  background: var(--primary-weak); font-weight: 600;
+}
+.nwx-ov-body { max-height: 210px; overflow: auto; }
+.nwx-ov-text {
+  font-size: 11.5px; color: var(--text2); line-height: 1.7;
+  max-height: 112px; overflow: auto; white-space: pre-wrap;
+}
+.nwx-ov-list { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+.nwx-ov-list div {
+  font-size: 11.5px; color: var(--text2); display: flex; gap: 6px;
+}
+.nwx-ov-list div em { font-style: normal; color: var(--text3); margin-left: auto; }
+.nwx-ov-empty { font-size: 11.5px; color: var(--text3); padding: 8px 0; }
+.nwx-ov-fb { margin-top: 6px; font-size: 11px; color: var(--text3); }
+.nwx-ov-more {
+  border: none; background: none; color: var(--primary); font-size: 11.5px;
+  cursor: pointer; padding: 6px 0 0;
+}
+/* 输入框上方的快捷指令（两列卡式，带副标题） */
+.nws-quickbar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.nws-chip.card {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  padding: 8px 10px; border-radius: 10px;
+}
+.nws-chip.card b { font-size: 12px; font-weight: 600; color: var(--text); }
+.nws-chip.card i { font-style: normal; font-size: 10.5px; color: var(--text3); }
+.nws-chip.card:hover b { color: var(--primary); }

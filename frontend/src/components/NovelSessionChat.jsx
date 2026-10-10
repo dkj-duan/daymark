@@ -85,7 +85,7 @@ function Bubble({ m }) {
 export default function NovelSessionChat({
   uid, onGoWorkspace, onChanged, mode = 'full', onClose,
   quickActions = [], command = null, onCommandUsed, onStatus,
-  focusSignal = 0,
+  focusSignal = 0, placeholder = '',
 }) {
   const { message } = AntApp.useApp();
   const [sessions, setSessions] = useState([]);
@@ -341,9 +341,9 @@ export default function NovelSessionChat({
         <div className="nws-stream" ref={streamRef} onScroll={onScroll}>
           {msgs.length === 0 && !job && (
             <div className="nws-hero">
-              <div className="nws-hero-title">聊着写</div>
+              <div className="nws-hero-title">你好，我是你的 AI 写作搭档</div>
               <div className="nws-hero-sub">
-                直接说你想干什么——写哪一章、改哪一句、问问设定都行。
+                你可以告诉我你想要的修改方向，或者直接选择下面的功能。
                 我自己找章节、自己动手；改一句不用整章重写。
               </div>
               <div className="nws-quick">
@@ -386,9 +386,12 @@ export default function NovelSessionChat({
             <div className="nws-quickbar">
               {quickActions.map((a) => (
                 <button key={a.key} type="button"
-                        className={`nws-chip${a.primary ? ' primary' : ''}`}
+                        className={`nws-chip${a.primary ? ' primary' : ''}${a.desc ? ' card' : ''}`}
                         disabled={!!job || !sid}
-                        onClick={() => say(a.command)}>{a.label}</button>
+                        onClick={() => say(a.command)}>
+                  <b>{a.label}</b>
+                  {a.desc ? <i>{a.desc}</i> : null}
+                </button>
               ))}
             </div>
           )}
@@ -398,7 +401,7 @@ export default function NovelSessionChat({
             onSend={() => say(input)}
             busy={!!job}
             inputRef={inputRef}
-            placeholder="说你想写什么、改哪里，或随便聊聊……"
+            placeholder={placeholder || '说你想写什么、改哪里，或随便聊聊……'}
           />
           {onGoWorkspace && (
             <button type="button" className="nws-skip" onClick={onGoWorkspace}>
