@@ -213,10 +213,13 @@ const ChapterEditor = memo(function ChapterEditor({
   /* 外部灌入新正文（AI 写库后 load 刷新 initialBody）：
      ① 未脏且内容确有变化 → 连编辑器一起换（val 驱动 TiptapEditor setContent）；
      ② 用户有未存改动 → 什么都不碰（冲突由工作台提示二选一，别默默吞输入）。
-     mdRef 不同步的话，下次 flush 会把服务端刚生成的正文盖掉。 */
+     mdRef 不同步的话，下次 flush 会把服务端刚生成的正文盖掉。
+     initialBody=null 表示「这一行没带正文」（轻量行）——此时绝不能动编辑器，
+     否则会被空串清空，下一次 flush 就把空正文写回库。 */
   useEffect(() => {
     if (dirtyRef.current) return;
-    const next = initialBody || '';
+    if (initialBody == null) return;
+    const next = initialBody;
     if (next === mdRef.current) return;   // 内容一致不碰编辑器（免得重置光标）
     mdRef.current = next;
     setVal(next);
@@ -237,6 +240,7 @@ const ChapterEditor = memo(function ChapterEditor({
     const { from, to, empty } = ed.state.selection;
     const text = empty ? '' : ed.state.doc.textBetween(from, to, '\n\n');
     let streamPos = null;
+    let clearBackup = null;   // 整章替换清场前的原稿（插入失败就还原）
     return {
       text,
       empty,
@@ -266,12 +270,12 @@ const ChapterEditor = memo(function ChapterEditor({
         if (!parts.length) return false;
         const schema = ed.state.schema;
         if (streamPos == null && replaceAll) {
-          // 写整章/自检重写：首块落地这一刻才清空旧正文——
-          // 之前没写进任何字就什么都不动（失败不丢稿），写了才替换。
-          // 单参 setContent 不发 update（同 reset()），手动同步脏缓冲
+          // 写整章/自检重写：首块落地这一刻才清空旧正文。
+          // 记下清空前的原稿：万一一个字都插不进去就还原——
+          // 留下「空白 + 脏」的编辑器，下一次 flush 会把空正文写回库。
+          clearBackup = mdRef.current;
           ed.chain().setContent('').run();
           mdRef.current = '';
-          dirtyRef.current = true; setDirty(true); onDirty?.();
           streamPos = 1;   // 空文档：首个段落内部即有效插入点
         }
         const size = ed.state.doc.content.size;
@@ -295,6 +299,19 @@ const ChapterEditor = memo(function ChapterEditor({
           if (changed <= 0) break;      // 插不进去就停，别把后面的块也带崩
           streamPos += changed;
           ok = true;
+        }
+        if (!ok && clearBackup != null) {
+          // 一块都没插进去：还原清空前的原稿，脏缓冲一起还原（别留下空白+脏）
+          ed.chain().setContent(clearBackup).run();
+          mdRef.current = clearBackup;
+          streamPos = null;
+          clearBackup = null;
+          return false;
+        }
+        // 真写进去了才算脏：否则「清场失败」也会被当成用户改动存出去
+        if (ok) {
+          clearBackup = null;
+          dirtyRef.current = true; setDirty(true); onDirty?.();
         }
         return ok;
       },
@@ -458,8 +475,24 @@ const ChapterEditor = memo(function ChapterEditor({
     },
   }), [flush, sel, schedule, onDirty]);
 
+  /* 卸载兜底：还有没落盘的正文就立即写回——只清计时器会把自动保存窗口内
+     （1.5 秒）的输入整段丢掉，这正是「写着写着没保存上」的来源。 */
+  const flushOnUnmountRef = useRef(flush);
+  flushOnUnmountRef.current = flush;
   useEffect(() => () => {
     clearTimeout(timerRef.current);
+    if (dirtyRef.current) flushOnUnmountRef.current();
+  }, []);
+
+  /* 关窗/切后台兜底：窗口没了的时候把没落盘的一并写回 */
+  useEffect(() => {
+    const onHide = () => { if (dirtyRef.current) flushOnUnmountRef.current(); };
+    window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onHide);
+    };
   }, []);
 
   const status = readOnly ? '批量生成中 · 编辑已锁定'
@@ -590,13 +623,23 @@ export default function NovelWorkspace({ uid, go }) {
     if (go.tab) openBook(go.tab);
   };
 
+  const loadSeqRef = useRef(0);      // 响应序号：旧响应晚到就丢，别盖掉新状态
   const load = useCallback(async (focusId) => {
+    const seq = ++loadSeqRef.current;
     const want = focusId ?? currentIdRef.current ?? '';
     try {
       const d = await api('GET', `/api/novels/${uid}?chapter=${want || ''}`);
+      if (seq !== loadSeqRef.current) return;   // 已被更新的一次 load 取代
       const list = d.chapters || [];
       setNovel(d.novel);
-      setChapters(list);
+      // 轻量行不带正文（body=null = 「这行没带」）：没带就沿用已知正文。
+      // 绝不能因为「这行没带」把当前章正文抹成空——下一次 flush 就会把空正文
+      // 写回库，正文就没了（曾因轻量行填空串而丢过整章）。
+      setChapters((old) => {
+        const byId = new Map(old.map((c) => [c.id, c]));
+        return list.map((c) => (c.body == null
+          ? { ...c, body: byId.get(c.id)?.body ?? null } : c));
+      });
       setBible(d.bible || []);
       const chosen = focusId ?? currentIdRef.current ?? list[0]?.id ?? null;
       const row = chosen ? list.find((c) => c.id === chosen) : null;
@@ -701,6 +744,17 @@ export default function NovelWorkspace({ uid, go }) {
     // ch 为服务端返回的完整章节（含 word_count/status/card），全字段同步
     if (ch?.id) remoteBodyRef.current = { id: ch.id, body: ch.body || '' };
     setChapters((old) => old.map((c) => (c.id === ch.id ? { ...c, ...ch } : c)));
+    // 自己打的字不是「AI 刚刚完成」：把这次保存并进基线快照，
+    // 变更条只报服务端写入（AI 生成/工具写），切章存稿不再弹「AI 更新」。
+    const s = snapshotRef.current;
+    if (s && ch?.id && s.chapters.has(ch.id)) {
+      s.chapters.set(ch.id, {
+        wc: ch.word_count || 0,
+        score: typeof ch.card?.match_score === 'number' ? ch.card.match_score : null,
+        issues: Array.isArray(ch.issues) ? ch.issues.length : -1,
+        title: ch.title || '未命名',
+      });
+    }
   }, []);
   const onDirty = useCallback(() => {}, []);
 
@@ -2014,7 +2068,7 @@ export default function NovelWorkspace({ uid, go }) {
                 <ChapterEditor
                   key={`ce-${chapter.id}`}
                   chapterId={chapter.id}
-                  initialBody={chapter.body || ''}
+                  initialBody={chapter.body}
                   readOnly={batchRunning}
                   onDirty={onDirty}
                   onSaved={(ch) => {

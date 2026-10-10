@@ -349,8 +349,11 @@ class NovelStorageMixin:
                 f"SELECT {self._CHAPTER_LIGHT_COLS} FROM novel_chapters "
                 "WHERE novel_uid = ? ORDER BY volume_idx, idx",
                 (novel_uid,), self._chapter_row)
-            for r in rows:   # 形状对齐：轻量行也带 body 键（空串）
-                r["body"] = ""
+            # 形状对齐：轻量行也带 body 键，但值是 None=「这行没带正文」。
+            # 早先填的是空串，前端把「没带」当成「正文是空的」——旧响应一到就
+            # 把当前章正文清空，下一次 flush 再把空正文写回库，正文就这么没了。
+            for r in rows:
+                r["body"] = None
         self._resolve_card_fb_names(novel_uid, rows)
         return rows
 

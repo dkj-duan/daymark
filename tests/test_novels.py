@@ -1593,12 +1593,21 @@ class NovelApiTest(unittest.TestCase):
                          {"chapter": [str(self.cid)]})
         rows = {c["id"]: c for c in d["chapters"]}
         self.assertIn("第一章正文内容", rows[self.cid]["body"])
-        self.assertEqual(rows[cid2]["body"], "", "非指定章不带回正文")
+        # 非指定章不带回正文——必须是 None（这行没带）而不是 ""（正文是空的）：
+        # 前端把「没带」当「空正文」会清空编辑器，下一次保存就把整章写没了。
+        self.assertIsNone(rows[cid2]["body"], "非指定章 body=None 表示没带")
         self.assertEqual(rows[cid2]["word_count"], 7)   # 轻量行仍有字数
         # 老契约：不带 chapter 参数仍全量
         _, d_all = self.call("GET", f"/api/novels/{self.uid}")
         rows_all = {c["id"]: c for c in d_all["chapters"]}
         self.assertIn("第二章正文内容", rows_all[cid2]["body"])
+        # 指定章即使正文真是空的，也得回 ""（能区分「空」与「没带」）
+        self.storage.update_chapter(cid2, body="")
+        _, d3 = self.call("GET", f"/api/novels/{self.uid}", None,
+                          {"chapter": [str(cid2)]})
+        rows3 = {c["id"]: c for c in d3["chapters"]}
+        self.assertEqual(rows3[cid2]["body"], "")
+        self.assertIsNone(rows3[self.cid]["body"])
 
     def test_issues_put_computes_match_score(self):
         """审查结论落库时服务端算细纲匹配度（前端只读，不再自己算）。"""
