@@ -472,7 +472,7 @@ const ChapterEditor = memo(function ChapterEditor({
       <TiptapEditor
         value={val}
         editable={!readOnly}
-        toolbar
+        toolbar={false}
         placeholder="本章正文…光标停在空行按空格召唤 AI，选中文字右键有菜单"
         onReady={(ed) => { edRef.current = ed; }}
         onChange={onChange}
