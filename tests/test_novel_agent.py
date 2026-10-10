@@ -333,7 +333,7 @@ class SessionAgentTest(AgentBase):
             ]}, ensure_ascii=False), "tool_calls": []}
 
         def fake_turn(messages, cfg, *, tools, temperature=None,
-                      max_tokens=None, on_content=None):
+                      max_tokens=None, on_content=None, **kw):
             self.assertTrue(tools)      # session 角色应带只读工具
             return turn_out, None
 
@@ -360,7 +360,7 @@ class SessionAgentTest(AgentBase):
             {"idx": 2, "title": "卷二", "summary": "对抗"},
             {"idx": 3, "title": "卷三", "summary": "结局"}]}, ensure_ascii=False)
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             return (over_plan, None)
 
         turn_out = {"role": "assistant", "content": json.dumps({
@@ -369,7 +369,7 @@ class SessionAgentTest(AgentBase):
             "tool_calls": []}
 
         def fake_turn(messages, cfg, *, tools, temperature=None,
-                      max_tokens=None, on_content=None):
+                      max_tokens=None, on_content=None, **kw):
             return turn_out, None
 
         with mock.patch.object(reports, "llm_tool_turn", side_effect=fake_turn), \
@@ -390,7 +390,7 @@ class SessionAgentTest(AgentBase):
             ensure_ascii=False), "tool_calls": []}
 
         def fake_turn2(messages, cfg, *, tools, temperature=None,
-                       max_tokens=None, on_content=None):
+                       max_tokens=None, on_content=None, **kw):
             return turn_out2, None
 
         with mock.patch.object(reports, "llm_tool_turn", side_effect=fake_turn2):
@@ -470,7 +470,7 @@ class BodySurgeryTest(AgentBase):
         before = self.storage.get_chapter(self.ch["id"])["body"]
         prefix, _sep, _suf = before.partition(quote)
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             self.assertIn("更紧张", messages[-1]["content"])
             self.assertIn(quote, messages[-1]["content"])
             return ("他猛地撞见一道熟悉的人影。", None)
@@ -520,7 +520,7 @@ class BodySurgeryTest(AgentBase):
             {"role": "assistant", "content": "done", "tool_calls": []}]
 
         def fake_turn(messages, cfg, *, tools, temperature=None,
-                      max_tokens=None, on_content=None):
+                      max_tokens=None, on_content=None, **kw):
             return turns.pop(0), None
 
         with mock.patch("vigil.reports.llm_tool_turn", side_effect=fake_turn), \
@@ -625,7 +625,7 @@ class SessionBodyActionTest(AgentBase):
         quote = "他看见了一个熟悉的身影。"
         logs: list = []
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             return ("他瞥见一道人影。", None)
 
         with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
@@ -655,7 +655,7 @@ class SessionBodyActionTest(AgentBase):
             "tool_calls": []}
 
         def fake_turn(messages, cfg, *, tools, temperature=None,
-                      max_tokens=None, on_content=None):
+                      max_tokens=None, on_content=None, **kw):
             return turn_out, None
 
         with mock.patch.object(reports, "llm_tool_turn", side_effect=fake_turn):
@@ -793,7 +793,7 @@ class GenerateChapterToolTest(AgentBase):
         self.storage.set_setting("ai", {"novel": {
             "tools_enabled": False, "auto_polish": False, "loop_rounds": 1}})
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             tail = messages[1]["content"]
             if "misses" in tail:
                 return ('{"ok":true,"misses":[]}', None)
@@ -808,7 +808,7 @@ class GenerateChapterToolTest(AgentBase):
                     '"time_place":"第1天","target_words":3000}', None)
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             body = ("林昭在凌晨的写字楼外卖窗口前，看见了一个熟悉的身影。" * 6
                     + "\n\n他愣住了。")
             if on_delta:
@@ -889,7 +889,7 @@ class FrameworkStageGateTest(AgentBase):
             "tool_calls": []}
 
         def fake_turn(messages, cfg, *, tools, temperature=None,
-                      max_tokens=None, on_content=None, on_reasoning=None):
+                      max_tokens=None, on_content=None, on_reasoning=None, **kw):
             return turn_out, None
 
         with mock.patch.object(reports, "llm_tool_turn",
@@ -965,7 +965,7 @@ class FrameworkStageGateTest(AgentBase):
             "tools_enabled": False, "auto_polish": True, "loop_rounds": 1}})
         state = {"verify": 0}
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             tail = messages[1]["content"]
             if "misses" in tail:
                 state["verify"] += 1
@@ -985,7 +985,7 @@ class FrameworkStageGateTest(AgentBase):
                     '"time_place":"t","target_words":220}', None)
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             body = ("林昭在凌晨的写字楼下等单，看见了一个熟悉的身影。" * 6
                     + "\n\n他愣住了。")
             if on_delta:
@@ -1017,7 +1017,7 @@ class AutoReviewOnWriteTest(AgentBase):
             "foreshadow_ops": {"plant": [{"name": "旧疤", "beat": "烫"}],
                                "pay": []}})
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             tail = messages[1]["content"]
             if "misses" in tail or ("问题" in tail and "JSON" in tail):
                 return ('{"issues":[{"type":"missed_plant",'

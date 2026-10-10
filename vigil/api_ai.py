@@ -127,6 +127,15 @@ AI_SCENES = {
 }
 
 
+def _job_thread_alive(job: dict) -> bool:
+    """job 的生成线程还在不在。在跑就绝不能淘汰——踢掉注册表＝前端丢产出。"""
+    try:
+        t = (job or {}).get("thread")
+        return bool(t and t.is_alive())
+    except Exception:   # noqa: BLE001 - 判定失败按「不活着」处理，靠超时兜底
+        return False
+
+
 class AiApiMixin:
 
     # ---------- 统一 AI 场景 ----------
@@ -153,18 +162,27 @@ class AiApiMixin:
                     excess -= 1
         stale = time.time() - 2 * 3600
         for k in list(jobs):
-            c = jobs[k].get("created")
-            if (c is not None and c < stale
-                    and not jobs[k].get("done")):
-                log.warning("淘汰僵尸 AI 任务 %s（超 2 小时未完成）", k[:8])
+            j = jobs[k]
+            if j.get("done"):
+                continue
+            # 线程活着＝不是僵尸（长任务可能跑几小时）：只判龄会误杀
+            if _job_thread_alive(j):
+                continue
+            # 无线程句柄的旧 job 用「创建时间 / 轮询心跳 / 最近活动」里最新的那个判龄
+            last = float(j.get("created") or 0)
+            last = max(last, float(j.get("touch") or 0))
+            act = j.get("activity")
+            if isinstance(act, dict):
+                last = max(last, float(act.get("at") or 0))
+            if last and last < stale:
+                log.warning("淘汰僵尸 AI 任务 %s（超 2 小时无心跳、线程已死）", k[:8])
                 jobs.pop(k, None)
         return jobs
 
     def ai_status(self, match, query, body):
-        """前端门禁：LLM 是否已配置 key（复用「AI 设置」的 OpenAI 兼容配置）。"""
-        from . import reports as reports_mod
-        cfg = reports_mod.report_settings(self.storage).get("llm") or {}
-        return 200, {"ok": True, "has_key": bool(cfg.get("api_key"))}
+        """前端门禁：任一模型连接已配 key 即视为可用。"""
+        from .settings_contract import has_any_key
+        return 200, {"ok": True, "has_key": has_any_key(self.storage)}
 
     def ai_chat(self, match, query, body):
         """统一 AI 场景入口：服务端注入上下文，流式产出经 /api/ai/chat/result 拉取。"""
@@ -201,17 +219,17 @@ class AiApiMixin:
             user = f"{instruction}\n\n【笔记内容】\n{ctx}" if ctx else instruction
 
         messages_system = scene["system"]
-        # 场景设置（设置 → AI 设置）：人设追加 / 温度 / 输出上限
-        from .settings_contract import ai_scene_settings
+        # 场景设置（设置 → 笔记 AI）：人设追加 / 温度 / 输出上限
+        from .settings_contract import ai_scene_settings, llm_config
         scene_cfg = ai_scene_settings(self.storage, "notes")
         extra = str(scene_cfg.get("system_extra") or "").strip()
         if extra:
             messages_system += "\n" + extra
 
-        cfg = dict(reports_mod.report_settings(self.storage).get("llm") or {})
+        cfg = llm_config(self.storage, "notes")
         cfg["enabled"] = True
         if not cfg.get("api_key"):
-            raise ApiError(400, "未配置 AI：请到「设置 → AI 设置」填写 API Key")
+            raise ApiError(400, "未配置 AI：请到「设置 → AI 设置」添加模型连接并填写 API Key")
 
         messages = [{"role": "system", "content": messages_system},
                     {"role": "user", "content": user}]
@@ -242,8 +260,10 @@ class AiApiMixin:
                     job["error"] = err
                 job["done"] = True
 
-        threading.Thread(target=_work, name=f"ai-{job_id[:6]}",
-                         daemon=True).start()
+        # 线程句柄存进 job：僵尸清理靠它判「还在跑」（只判龄会误杀长任务）
+        job["thread"] = threading.Thread(target=_work, name=f"ai-{job_id[:6]}",
+                                         daemon=True)
+        job["thread"].start()
         return 200, {"ok": True, "job_id": job_id,
                      "scope": scene["scope_fn"](scope)}
 
@@ -254,6 +274,7 @@ class AiApiMixin:
         if not job:
             raise ApiError(404, "任务不存在或已过期")
         with job["lock"]:
+            job["touch"] = time.time()      # 轮询心跳：僵尸判定别只看创建时间
             if not job.get("polled"):
                 job["polled"] = True
                 log.info("前端开始轮询 job=%s（首次拉取）", q[:8])
@@ -264,7 +285,11 @@ class AiApiMixin:
                    "thinking": job.get("thinking") or [],
                    "activity": job.get("activity"),
                    # 工具调用轨迹（agent 路径写入），Codex 式展示用
-                   "events": job.get("events") or []}
+                   "events": job.get("events") or [],
+                   # 归属（哪本书/哪章/什么动作）与工具写库次数：
+                   # 切页回来重新挂上时用来定位与决定怎么落地结果
+                   "meta": job.get("meta") or {},
+                   "body_writes": int(job.get("body_writes") or 0)}
         return 200, {"ok": True, **out}
 
     def ai_chat_stop(self, match, query, body):

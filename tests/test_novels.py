@@ -320,7 +320,7 @@ class NovelApiTest(unittest.TestCase):
                             for c in self.storage.list_bible(self.uid, "foreshadow")))
         calls = {"n": 0}
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             calls["n"] += 1
             tail = messages[1]["content"]
             if "存档" in tail:
@@ -335,7 +335,7 @@ class NovelApiTest(unittest.TestCase):
                     '"time_place":"第2天"}', None)
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             body = "新正文内容。林晚舟继续前行。"
             if on_delta:
                 on_delta(body, "")
@@ -428,7 +428,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_ai_action_and_archive_endpoint(self):
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             if on_delta:
                 on_delta("正文", "")
             return ("正文", "", None)
@@ -453,7 +453,7 @@ class NovelApiTest(unittest.TestCase):
     def test_fix_issue_action(self):
         """审查问题修复：AI 出 register/rewrite 方案，登记走 archive 状态机。"""
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             user = messages[1]["content"]
             # 问题本体必须真的进了 prompt——只出现指令里那句「针对【待修复问题】」
             # 是假阳性（曾经的 bug：issue JSON 被 prompt 白名单挡在外面）
@@ -488,7 +488,7 @@ class NovelApiTest(unittest.TestCase):
         """批量：逐章 细纲→正文→存档→审查；存档自动写回，摘要链不断。"""
         calls = {"n": 0}
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             calls["n"] += 1
             tail = messages[1]["content"]
             if "misses" in tail:        # 评审：出一条带证据的缺口（轮次 1 直接放行落库）
@@ -506,7 +506,7 @@ class NovelApiTest(unittest.TestCase):
                     '"time_place":"第1天"}', None)
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             calls["n"] += 1
             body = ("第一章正文内容。林晚舟回到屿城。\n\n"
                     "【本章存档·新人物登记】\\[新人物\\]张三（别名：老张）：路人。")
@@ -555,7 +555,7 @@ class NovelApiTest(unittest.TestCase):
                                                 "conflict": "推进"})
         state = {"body_calls": 0}
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             tail = messages[1]["content"]
             if "misses" in tail:
                 return ('{"ok":true,"misses":[]}', None)
@@ -569,7 +569,7 @@ class NovelApiTest(unittest.TestCase):
                     '"time_place":"t"}', None)
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             state["body_calls"] += 1
             if state["body_calls"] <= 2:   # 第一章两次尝试都失败
                 raise RuntimeError("LLM 挂了")
@@ -601,7 +601,7 @@ class NovelApiTest(unittest.TestCase):
         self.call("POST", f"/api/novels/{self.uid}/chapters",
                   {"title": "第二章", "outline": "续"})
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             tail = messages[1]["content"]
             if "misses" in tail:
                 return ('{"ok":true,"misses":[]}', None)
@@ -611,7 +611,7 @@ class NovelApiTest(unittest.TestCase):
                     '"time_place":"t"}', None)
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             raise RuntimeError("API 挂了")
 
         with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
@@ -675,7 +675,7 @@ class NovelApiTest(unittest.TestCase):
 
         bodies = []
 
-        def fake_open(base, cfg, body, timeout):
+        def fake_open(base, cfg, body, timeout, **kw):
             bodies.append(dict(body))
             if len(bodies) == 1:
                 raise urllib.error.HTTPError(
@@ -1281,7 +1281,7 @@ class NovelApiTest(unittest.TestCase):
         """B：批量自检不达标 → 带缺口重写，交付的是修正后的版本。"""
         verify = {"n": 0}
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             tail = messages[1]["content"]
             if "misses" in tail:
                 verify["n"] += 1
@@ -1308,7 +1308,7 @@ class NovelApiTest(unittest.TestCase):
         gen_msgs = []
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             bodies.append(True)
             gen_msgs.append(messages[1]["content"])
             text = f"第{len(bodies)}版正文。林晚舟回到屿城。"
@@ -1476,7 +1476,7 @@ class NovelApiTest(unittest.TestCase):
         seen = {"tools": False}
 
         def fake_turn(messages, cfg, *, tools, temperature=None,
-                      max_tokens=None, on_content=None, on_reasoning=None):
+                      max_tokens=None, on_content=None, on_reasoning=None, **kw):
             seen["tools"] = bool(tools)
             if on_reasoning:
                 on_reasoning("先看细纲再动笔")   # 思考应实时流出
@@ -1520,7 +1520,7 @@ class NovelApiTest(unittest.TestCase):
         self.assertIn("本章现稿", user)
         self.assertIn("旧正文开头", user)
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             tail = messages[1]["content"]
             if "issues" in tail.split("【任务】")[-1]:
                 return ('{"issues":[]}', None)
@@ -1809,7 +1809,7 @@ class NovelApiTest(unittest.TestCase):
         """replan 动作：LLM 复盘 JSON → 落地层（会话/工具同一条路）。"""
         from vigil import novels_flow
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             return ('{"verdict":"shrink","reason":"拖了","inserts":[],'
                     '"deletes":[{"chapter_id":99999,"reason":"不存在"}],'
                     '"volume_updates":[]}', None)
@@ -1843,7 +1843,7 @@ class NovelApiTest(unittest.TestCase):
         from vigil import novels_flow
         state = {"verify": 0, "draft": 0}
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             user = messages[1]["content"]
             if "待校验总纲" in user:
                 state["verify"] += 1
@@ -1871,7 +1871,7 @@ class NovelApiTest(unittest.TestCase):
         """校验器解析不了 → 放行初稿（绝不把总纲卡死在门里）。"""
         from vigil import novels_flow
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             user = messages[1]["content"]
             if "待校验总纲" in user:
                 return ("（不是 JSON 的评审废话）", None)
@@ -1916,7 +1916,7 @@ class NovelApiTest(unittest.TestCase):
         from vigil import novels_flow
         state = {"n": 0}
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             state["n"] += 1
             if state["n"] == 1:
                 return ("这堆不是 JSON", None)
@@ -1938,7 +1938,7 @@ class NovelApiTest(unittest.TestCase):
                          {"title": "第二章"})
         state = {"n": 0}
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             state["n"] += 1
             tail = messages[1]["content"]
             if "misses" in tail:
@@ -1956,7 +1956,7 @@ class NovelApiTest(unittest.TestCase):
                     '"time_place":"第1天"}', None)
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             body = "林晚舟回到屿城，推开老宅的门。" * 6
             if on_delta:
                 on_delta(body, "")
@@ -2016,7 +2016,7 @@ class NovelApiTest(unittest.TestCase):
         from vigil import novels_flow
         self.storage.update_chapter(self.cid, body="正文")
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             return ('{"ok":false,"issues":[{"type":"timeline","chapters":[1,3],'
                     '"detail":"第3天与第1天打架","evidence":"摘要对不上"}],'
                     '"summary":"时间线有两处漂移"}', None)

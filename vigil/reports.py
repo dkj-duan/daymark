@@ -529,25 +529,59 @@ DEFAULT_WEEKLY_TEMPLATE = """# 工作周报 · {{range}}
 
 LLM_PROVIDERS = {
     "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com",
-                 "model": "deepseek-chat"},
+                 "model": "deepseek-chat",
+                 "models": ["deepseek-chat", "deepseek-reasoner"]},
     "zhipu": {"label": "智谱 GLM", "base_url": "https://open.bigmodel.cn/api/paas/v4",
-              "model": "glm-4-flash"},
+              "model": "glm-4-flash",
+              "models": ["glm-4-flash", "glm-4-air", "glm-4-plus", "glm-4-long"]},
     "qwen": {"label": "通义千问", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-             "model": "qwen-plus"},
+             "model": "qwen-plus",
+             "models": ["qwen-turbo", "qwen-plus", "qwen-max", "qwen-long"]},
     "mimo": {"label": "小米 MiMo", "base_url": "https://api.xiaomimimo.com/v1",
-             "model": "MiMo-7B-RL"},
+             "model": "MiMo-7B-RL",
+             "models": ["MiMo-7B-RL", "mimo-v2.6-flash"]},
     "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1",
-               "model": "gpt-4o-mini"},
+               "model": "gpt-4o-mini",
+               "models": ["gpt-4o", "gpt-4o-mini", "o1-mini", "o3-mini"]},
     "moonshot": {"label": "Kimi（月之暗面）", "base_url": "https://api.moonshot.cn/v1",
-                 "model": "moonshot-v1-8k"},
+                 "model": "moonshot-v1-8k",
+                 "models": ["moonshot-v1-8k", "moonshot-v1-32k",
+                            "moonshot-v1-128k", "kimi-latest"]},
     "doubao": {"label": "豆包（火山方舟）", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
-               "model": ""},
+               "model": "", "models": []},
     "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1",
-                   "model": ""},
+                   "model": "", "models": []},
     "siliconflow": {"label": "硅基流动", "base_url": "https://api.siliconflow.cn/v1",
-                    "model": ""},
-    "custom": {"label": "自定义（OpenAI 兼容）", "base_url": "", "model": ""},
+                    "model": "", "models": []},
+    "custom": {"label": "自定义（OpenAI 兼容）", "base_url": "", "model": "", "models": []},
 }
+
+
+def llm_models(cfg: dict) -> tuple:
+    """拉取接口可用的模型列表（GET {base}/models，OpenAI 兼容）。
+
+    返回 (names, err)。names 为空时 err 是人话原因——拉取只是配置辅助，
+    拿不到不影响保存（前端回落厂商预设 models）。"""
+    base = str((cfg or {}).get("base_url") or "").rstrip("/")
+    key = str((cfg or {}).get("api_key") or "")
+    if not base:
+        return [], "请先填写接口地址"
+    if not key:
+        return [], "请先填写 API Key"
+    req = urllib.request.Request(
+        f"{base}/models", headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads((resp.read() or b"{}").decode("utf-8", "replace"))
+    except Exception as e:  # noqa: BLE001 - 配置辅助接口不抛栈，错误体已人话化
+        return [], _error_text(e)
+    names = []
+    for m in (data.get("data") or []) if isinstance(data, dict) else []:
+        if isinstance(m, dict) and m.get("id"):
+            names.append(str(m["id"]))
+    if not names:
+        return [], "接口没有返回模型列表（可能不支持 /models，可手动填模型名）"
+    return names[:300], None
 
 # 与 devlog.HARD_RULE 同口径：报告润色同样禁止编造
 HARD_RULE = (
@@ -820,8 +854,28 @@ def _salvage_from_reasoning(reasoning: str) -> str:
     return ""
 
 
-def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) -> tuple:
-    """统一 OpenAI 兼容调用。返回 (文本|None, 错误|None)。瞬时失败自动重试一次。"""
+def _note_llm_meta(meta, choice, data) -> None:
+    """把 finish_reason / usage 回填给调用方（`meta` 可选出参）。
+
+    `finish_reason == "length"` = 被输出上限截断：正文照样返回，但调用方
+    必须能看出这是半成品——否则半截稿会静默当完整稿落库。"""
+    if meta is None:
+        return
+    finish = (choice or {}).get("finish_reason")
+    if finish:
+        meta["finish_reason"] = finish
+    meta["truncated"] = finish == "length"
+    usage = (data or {}).get("usage")
+    if isinstance(usage, dict) and usage:
+        meta["usage"] = usage
+
+
+def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None,
+             meta: dict | None = None) -> tuple:
+    """统一 OpenAI 兼容调用。返回 (文本|None, 错误|None)。瞬时失败自动重试一次。
+
+    `meta` 为可选出参：回填 finish_reason / truncated / usage（截断检测与
+    用量统计用），不改返回值形状，老调用方零改动。"""
     if not (cfg and cfg.get("api_key")):
         return None, "未配置 API Key"
     base = (cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
@@ -847,7 +901,9 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
         try:
             with _open_chat(base, cfg, body, params["timeout"]) as resp:
                 data = json.loads(resp.read(2_000_000).decode("utf-8"))
-            text = (data.get("choices") or [{}])[0].get("message", {}).get("content")
+            choice = (data.get("choices") or [{}])[0]
+            _note_llm_meta(meta, choice, data)
+            text = choice.get("message", {}).get("content")
             if not text:
                 # 有些模型答案写在 reasoning 里、content 为空——先捞再谈重试
                 reasoning = (data.get("choices") or [{}])[0].get(
@@ -863,7 +919,7 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
                                 len(reasoning or ""))
                     t2, e2 = llm_call(
                         messages, {**(cfg or {}), "thinking": False},
-                        temperature=temperature, max_tokens=max_tokens)
+                        temperature=temperature, max_tokens=max_tokens, meta=meta)
                     if t2:
                         return t2, None
                     return None, e2 or "LLM 返回为空"
@@ -895,7 +951,7 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None) ->
 
 def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                   temperature=None, max_tokens=None, on_content=None,
-                  on_reasoning=None) -> tuple:
+                  on_reasoning=None, meta: dict | None = None) -> tuple:
     """带 tools 的单轮调用：内部走 SSE 流式。
 
     非流式要等整段产出生成完才回包——bible/细纲这类上万 token 的大 JSON
@@ -907,7 +963,7 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
     tools 为空时退化为普通 llm_call（只回 content），调用方零分支。"""
     if not tools:
         text, err = llm_call(messages, cfg, temperature=temperature,
-                             max_tokens=max_tokens)
+                             max_tokens=max_tokens, meta=meta)
         if err:
             return None, err
         return {"role": "assistant", "content": text or ""}, None
@@ -940,6 +996,7 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
             content_parts: list = []
             reason_parts: list = []
             tool_acc: dict = {}
+            finish_reason = None      # 撞输出上限时是 "length"：参数的 JSON 会被切断
             with _open_chat(base, cfg, body, params["timeout"]) as resp:
                 for raw in resp:
                     line = raw.decode("utf-8", "replace").strip()
@@ -954,6 +1011,8 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                         continue
                     choice = (data.get("choices") or [{}])[0]
                     delta = choice.get("delta") or {}
+                    if choice.get("finish_reason"):
+                        finish_reason = choice["finish_reason"]
                     if delta.get("reasoning_content"):
                         reason_parts.append(delta["reasoning_content"])
                         if on_reasoning:
@@ -1007,6 +1066,7 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                          time.monotonic() - t0, len(content),
                          len(reasoning),
                          ",".join(t["function"]["name"] for t in tool_calls) or "-")
+                _note_llm_meta(meta, {"finish_reason": finish_reason}, None)
                 return msg, None
             # 只吐思考没正文：关思考重试一次，与 llm_call 同款
             if reasoning and not (cfg or {}).get("thinking") is False:
@@ -1082,10 +1142,11 @@ _STRUCT_FIX_NOTE = (
 
 
 def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
-                    max_tokens=None, on_delta=None, _clamped=False) -> tuple:
+                    max_tokens=None, on_delta=None, _clamped=False,
+                    meta: dict | None = None) -> tuple:
     """流式版 llm_call（SSE）。on_delta(累计正文, 累计思考) 逐块回调；
     思考内容取 reasoning_content 字段（DeepSeek-R1 等推理模型）。
-    返回 (正文, 思考, 错误|None)。"""
+    返回 (正文, 思考, 错误|None)；`meta` 可选回填 finish_reason/truncated。"""
     if not (cfg and cfg.get("api_key")):
         return "", "", "未配置 API Key"
     base = (cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
@@ -1146,6 +1207,7 @@ def llm_call_stream(messages: list, cfg: dict, *, temperature=None,
         return "".join(text_parts), "".join(reason_parts), \
             _error_text(e) or "流式调用失败"
     text = "".join(text_parts)
+    _note_llm_meta(meta, {"finish_reason": finish_reason}, None)
     if not text:
         reasoning = "".join(reason_parts)
         # 截断在思考上（finish_reason=length）：思考只写了个开头，是半成品，
@@ -1278,7 +1340,8 @@ def generate(storage, kind: str, period: str, save: bool = True,
     md = template_md
     source = "template"
     err = None
-    cfg = dict(report_settings(storage).get("llm") or {})
+    from .settings_contract import llm_config
+    cfg = llm_config(storage, "report")
     if use_llm is False:
         cfg["enabled"] = False
     elif use_llm is True:

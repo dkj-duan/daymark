@@ -525,6 +525,8 @@ CREATE TABLE IF NOT EXISTS novels (
     author     TEXT NOT NULL DEFAULT '',
     genre      TEXT NOT NULL DEFAULT '',
     style      TEXT NOT NULL DEFAULT '',         -- 写作风格（fanqie 番茄爽文 / zhihu 知乎短篇 / 空=通用）
+    style_ref  TEXT NOT NULL DEFAULT '',         -- 参考风格库 id（novel_styles.uid，空=不用自定义风格）
+    cover      TEXT NOT NULL DEFAULT '',         -- 封面文件名（<数据目录>/novels/covers/cover-<token>.<ext>）
     length_type TEXT NOT NULL DEFAULT '',        -- 篇幅（short 短篇 / medium 中篇 / long 长篇）
     synopsis   TEXT NOT NULL DEFAULT '',         -- 总纲（Markdown，三幕式）
     volumes    TEXT NOT NULL DEFAULT '[]',       -- 卷纲 JSON [{idx,title,summary}]
@@ -539,6 +541,19 @@ CREATE TABLE IF NOT EXISTS novels (
     updated_at INTEGER NOT NULL DEFAULT 0,
     deleted_at INTEGER
 );
+
+-- 参考风格库：作者上传范文 → AI 总结（或自定）→ 一份可被各书写作流程引用的风格说明书
+CREATE TABLE IF NOT EXISTS novel_styles (
+    uid          TEXT PRIMARY KEY,
+    name         TEXT NOT NULL DEFAULT '',
+    card         TEXT NOT NULL DEFAULT '',       -- 风格说明书正文（AI 总结或作者手写）
+    note         TEXT NOT NULL DEFAULT '',       -- 作者补充要求（比 card 更硬的约束）
+    samples      TEXT NOT NULL DEFAULT '[]',     -- 参考范文 JSON [{title,text}]
+    source_words INTEGER NOT NULL DEFAULT 0,     -- 范文总字数（列表展示用）
+    created_at   INTEGER NOT NULL DEFAULT 0,
+    updated_at   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_nstyle_updated ON novel_styles (updated_at);
 
 -- 目标驱动续写任务（断点可续）：cursor=已完成章数，走停策略见 novels_run
 CREATE TABLE IF NOT EXISTS novel_runs (
@@ -568,6 +583,8 @@ CREATE TABLE IF NOT EXISTS novel_chapters (
     facts      TEXT NOT NULL DEFAULT '',         -- 关键事实 JSON 数组：本章后必须记住的 N 件事（存档/写工具回填）
     timeline   TEXT NOT NULL DEFAULT '',         -- 本章故事内时间（存档生成，如"第3天夜→第4天晨"）
     body       TEXT NOT NULL DEFAULT '',         -- Markdown 正文
+    body_prev  TEXT NOT NULL DEFAULT '',         -- 上一版正文：生成中 2.5s 暂存覆盖前先
+                                                 -- 存这里，崩溃/误覆盖都能一键还原
     status     TEXT NOT NULL DEFAULT 'empty',    -- empty / draft / done
     issues     TEXT NOT NULL DEFAULT '',         -- 一致性审查结果 JSON（正文变更即失效清空）
     archive_log TEXT NOT NULL DEFAULT '',        -- 存档写回回滚日志 JSON（重写正文前据此撤销侧效应）

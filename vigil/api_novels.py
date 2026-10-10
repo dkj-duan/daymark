@@ -6,14 +6,47 @@ AI 动作走统一 job 机制（复用 AiApiMixin 的 _ai_jobs，前端照旧轮
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
+import uuid
 
 from .api_common import ApiError
 from . import novels as novels_mod
 
 log = logging.getLogger("vigil.novels")
+
+
+def _pref_key(text: str) -> str:
+    """偏好的去重键：抹掉空白与标点，同一句话的写法变体只算一条。"""
+    return re.sub(r"[\s，。、,.!！?？;；:：\"'“”‘’()（）【】\[\]《》<>—-]+",
+                  "", str(text or "")).lower()
+
+# 封面图片魔数 → 扩展名（与头像同一套判定；GIF 不压缩，保留动图）
+_COVER_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", "png"),
+    (b"\xff\xd8\xff", "jpg"),
+    (b"GIF87a", "gif"),
+    (b"GIF89a", "gif"),
+)
+
+
+def cover_ext_of(data: bytes) -> str:
+    """按文件头认图片类型；认不出返回空串（调用方报错）。"""
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    for magic, ext in _COVER_MAGIC:
+        if data.startswith(magic):
+            return ext
+    return ""
+
+
+def cover_ctype_of(data: bytes) -> str:
+    """按文件头给 Content-Type（流式回图用）。"""
+    ext = cover_ext_of(data)
+    return {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif",
+            "webp": "image/webp"}.get(ext, "application/octet-stream")
 
 
 def _ch_no(chapters: list, ch: dict) -> int:
@@ -56,6 +89,7 @@ class NovelApiMixin:
             author=str(body.get("author") or ""),
             genre=str(body.get("genre") or ""),
             style=str(body.get("style") or ""),
+            style_ref=str(body.get("style_ref") or ""),
             length_type=str(body.get("length_type") or ""))
         return 200, {"novel": novel}
 
@@ -224,12 +258,17 @@ class NovelApiMixin:
             if note:
                 log.info("novel_update %s：%s", uid[:8], note)
             volumes = vols
+        if "style_ref" in body:
+            ref = str(body.get("style_ref") or "").strip()
+            if ref and not self.storage.get_style(ref):
+                raise ApiError(400, "参考风格不存在或已删除")
         novel = self.storage.update_novel(
             uid,
             title=body.get("title") if "title" in body else None,
             author=body.get("author") if "author" in body else None,
             genre=body.get("genre") if "genre" in body else None,
             style=body.get("style") if "style" in body else None,
+            style_ref=body.get("style_ref") if "style_ref" in body else None,
             length_type=body.get("length_type") if "length_type" in body else None,
             synopsis=body.get("synopsis") if "synopsis" in body else None,
             volumes=volumes,
@@ -243,6 +282,154 @@ class NovelApiMixin:
         if not novel:
             raise ApiError(404, "书不存在或已删除")
         return 200, {"ok": True}
+
+    # ---------- 参考风格库（上传范文 → AI 总结 / 自己定；书可引用） ----------
+
+    def novel_style_list(self, match, query, body):
+        return 200, {"items": self.storage.list_styles()}
+
+    def novel_style_create(self, match, query, body):
+        body = body or {}
+        name = str(body.get("name") or "").strip()
+        if not name:
+            raise ApiError(400, "请先给这份风格起个名字")
+        row = self.storage.add_style(
+            name=name, card=str(body.get("card") or ""),
+            note=str(body.get("note") or ""), samples=body.get("samples") or [])
+        return 200, {"style": row}
+
+    def novel_style_update(self, match, query, body):
+        body = body or {}
+        uid = match.group(1)
+        if not self.storage.get_style(uid):
+            raise ApiError(404, "风格不存在或已删除")
+        row = self.storage.update_style(
+            uid,
+            name=body.get("name") if "name" in body else None,
+            card=body.get("card") if "card" in body else None,
+            note=body.get("note") if "note" in body else None,
+            samples=body.get("samples") if "samples" in body else None)
+        return 200, {"style": row}
+
+    def novel_style_delete(self, match, query, body):
+        if not self.storage.delete_style(match.group(1)):
+            raise ApiError(404, "风格不存在或已删除")
+        return 200, {"ok": True}
+
+    def novel_style_digest(self, match, query, body):
+        """范文 → 风格说明书（只总结不落库：UI 里可改完再保存）。
+
+        connection_id / thinking 可选：这一次总结用哪条连接、要不要开思考
+        （不传就跟随「设置 → 小说 AI」）。"""
+        body = body or {}
+        samples = body.get("samples") or []
+        if not samples:
+            raise ApiError(400, "请先上传或粘贴参考文章")
+        info: dict = {}
+        card, err = novels_mod.digest_style(
+            self.storage, samples, str(body.get("note") or ""),
+            connection_id=str(body.get("connection_id") or ""),
+            thinking=str(body.get("thinking") or ""), meta=info)
+        if not card:
+            raise ApiError(400, f"风格总结失败：{err or '模型没有返回内容'}")
+        return 200, {"card": card, "skipped": info.get("skipped") or []}
+
+    # ---------- 封面（JSON 上传 base64 → 落盘，图片走独立流路由） ----------
+
+    COVER_MAX_BYTES = 20_000_000        # 原图上限（本机自用，够大但别失控）
+    COVER_MAX_SIDE = (720, 960)         # 有 Pillow 就压到这个上限内（封面不用原图）
+
+    def _cover_dir(self) -> str:
+        base = os.path.dirname(os.path.abspath(self.storage.path))
+        if base == ":memory:" or not base:
+            base = os.path.join(os.path.expanduser("~"), ".daymark")
+        path = os.path.join(base, "novels", "covers")
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def novel_cover_file(self, novel) -> str:
+        """封面绝对路径（只认文件名，挡目录穿越）；没有/非法返回空串。"""
+        name = str((novel or {}).get("cover") or "")
+        if not name or "/" in name or "\\" in name or name.startswith("."):
+            return ""
+        return os.path.join(self._cover_dir(), name)
+
+    @classmethod
+    def _process_cover_bytes(cls, data: bytes, ext: str) -> tuple:
+        """有 Pillow 就等比压到 COVER_MAX_SIDE 内转 JPEG；没有/失败就原样存。"""
+        if ext == "gif":
+            return data, ext                    # 动图保留原样，压缩会丢帧
+        try:
+            from PIL import Image
+        except ImportError:
+            return data, ext
+        import io
+        try:
+            im = Image.open(io.BytesIO(data))
+            if im.mode not in ("RGB", "L"):
+                im = im.convert("RGB")
+            im.thumbnail(cls.COVER_MAX_SIDE, Image.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=88, optimize=True)
+            out = buf.getvalue()
+            if len(out) >= len(data):
+                return data, ext                # 压不小就保留原图
+            return out, "jpg"
+        except Exception:
+            return data, ext
+
+    def _decode_cover_image(self, raw: str) -> tuple:
+        import base64
+        s = (raw or "").strip()
+        if not s:
+            raise ApiError(400, "请选择封面图片")
+        if "," in s and s.lower().startswith("data:"):
+            s = s.split(",", 1)[1]
+        s = "".join(s.split())
+        try:
+            data = base64.b64decode(s, validate=False)
+        except Exception:
+            raise ApiError(400, "图片数据不是合法的 Base64")
+        if len(data) < 8:
+            raise ApiError(400, "图片数据无效")
+        if len(data) > self.COVER_MAX_BYTES:
+            raise ApiError(400, "图片过大，请选择 20MB 以内的图片")
+        ext = cover_ext_of(data)
+        if not ext:
+            raise ApiError(400, "仅支持 PNG / JPEG / WebP / GIF 封面")
+        return self._process_cover_bytes(data, ext)
+
+    def _drop_cover_file(self, novel):
+        path = self.novel_cover_file(novel)
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def novel_cover_upload(self, match, query, body):
+        """换封面：写新文件 → 更新列 → 删旧文件（旧文件名带令牌，删干净不留垃圾）。"""
+        uid = match.group(1)
+        novel = self.storage.get_novel(uid)
+        if not novel:
+            raise ApiError(404, "书不存在或已删除")
+        data, ext = self._decode_cover_image((body or {}).get("image") or "")
+        name = f"cover-{uuid.uuid4().hex[:12]}.{ext}"
+        with open(os.path.join(self._cover_dir(), name), "wb") as f:
+            f.write(data)
+        old = novel
+        updated = self.storage.update_novel(uid, cover=name)
+        self._drop_cover_file(old)
+        return 200, {"ok": True, "bytes": len(data), "novel": updated}
+
+    def novel_cover_delete(self, match, query, body):
+        uid = match.group(1)
+        novel = self.storage.get_novel(uid)
+        if not novel:
+            raise ApiError(404, "书不存在或已删除")
+        updated = self.storage.update_novel(uid, cover="")
+        self._drop_cover_file(novel)
+        return 200, {"ok": True, "novel": updated}
 
     # ---------- 章节 ----------
 
@@ -302,6 +489,23 @@ class NovelApiMixin:
     def novel_chapter_delete(self, match, query, body):
         self.storage.delete_chapter(int(match.group(1)))
         return 200, {"ok": True}
+
+    def novel_chapter_restore_prev(self, match, query, body):
+        """还原「生成前的正文」：body ↔ body_prev 互换（再点一次就换回来）。
+
+        生成中每 2.5s 会把半截正文写进 body（打字机效果），崩溃/强退后库里
+        可能只是半章——上一版正文一直留在 body_prev，这里一键还原。"""
+        ch_id = int(match.group(1))
+        ch = self.storage.get_chapter(ch_id)
+        if not ch:
+            raise ApiError(404, "章节不存在")
+        prev = ch.get("body_prev") or ""
+        if not prev.strip():
+            raise ApiError(400, "没有可还原的上一版正文")
+        cur = ch.get("body") or ""
+        # 互换而不是清空：还原错了还能再点一次换回去
+        self.storage.update_chapter(ch_id, body=prev, body_prev=cur)
+        return 200, {"ok": True, "chapter": self.storage.get_chapter(ch_id)}
 
     def novel_chapter_move(self, match, query, body):
         ch = self.storage.move_chapter(
@@ -513,25 +717,18 @@ class NovelApiMixin:
     # ---------- AI 动作（单次，流式 job） ----------
 
     def _novel_llm(self, action: str = ""):
-        """(cfg, scene_cfg)：共用连接 + novel 场景设置。
+        """(cfg, scene_cfg)：novel 场景设置 + 选用的模型连接。
 
-        分角色模型：评审类动作（verify/review）可用 review_model 异源评审，
-        避免写手自评盲区；空则回落场景 model，再回落全局。"""
-        from . import reports as reports_mod
-        from .settings_contract import ai_scene_settings
-        cfg = dict(reports_mod.report_settings(self.storage).get("llm") or {})
+        分角色连接/模型：评审类动作（verify/review/review_chapter）可用
+        review_connection_id / review_model 异源评审，避免写手自评盲区；
+        都留空则回落写手连接，再回落默认连接。"""
+        from .settings_contract import ai_scene_settings, llm_config
+        review = str(action or "") in ("verify_chapter", "review", "review_chapter")
+        cfg = llm_config(self.storage, "novel_review" if review else "novel")
         cfg["enabled"] = True
         if not cfg.get("api_key"):
-            raise ApiError(400, "未配置 AI：请到「设置 → AI 设置」填写 API Key")
-        scene = ai_scene_settings(self.storage, "novel")
-        base_model = str(scene.get("model") or "").strip()
-        if base_model:
-            cfg["model"] = base_model
-        if action in ("verify_chapter", "review"):
-            rm = str(scene.get("review_model") or "").strip()
-            if rm:
-                cfg["model"] = rm
-        return cfg, scene
+            raise ApiError(400, "未配置 AI：请到「设置 → AI 设置」添加模型连接并填写 API Key")
+        return cfg, ai_scene_settings(self.storage, "novel")
 
     @staticmethod
     def _scene_loop_rounds(scene) -> int:
@@ -544,14 +741,16 @@ class NovelApiMixin:
         return uuid.uuid4().hex
 
     def _job_start(self, messages, cfg, temperature, max_tokens, name="novel",
-                   agent=None):
+                   agent=None, meta=None):
         """起后台 job。agent={"role","ctx"} 时走工具循环（非流式）：
-        工具活动实时写进 reasoning 供对话泡展示，最终文本一次性入 job。"""
+        工具活动实时写进 reasoning 供对话泡展示，最终文本一次性入 job。
+        meta 记归属（哪本书/哪章/什么动作）：切页回来靠它重新挂上任务。"""
         from . import reports as reports_mod
         job_id = self._ai_job_id()
         job = {"text": "", "reasoning": "", "done": False, "error": None,
                "stop": False, "created": time.time(), "thinking": [],
-               "activity": None, "lock": threading.Lock()}
+               "activity": None, "lock": threading.Lock(),
+               "meta": dict(meta or {})}
         self._ai_jobs()[job_id] = job
         t0 = time.monotonic()
         seen = {"think": False, "text": False}
@@ -677,8 +876,10 @@ class NovelApiMixin:
                 with job["lock"]:
                     job["done"] = True
 
-        threading.Thread(target=_work, name=f"{name}-{job_id[:6]}",
-                         daemon=True).start()
+        # 线程句柄存进 job：僵尸清理靠它判「还在跑」（只判龄会误杀长任务）
+        job["thread"] = threading.Thread(target=_work, name=f"{name}-{job_id[:6]}",
+                                        daemon=True)
+        job["thread"].start()
         return job_id
 
     def novel_ai(self, match, query, body):
@@ -696,6 +897,12 @@ class NovelApiMixin:
             chapter_id = int(chapter_id)
             if not self.storage.get_chapter(chapter_id):
                 raise ApiError(404, "章节不存在")
+        # 后台流程（批量/续写/审读…）在写这本书时，别再插一个单动作进来：
+        # 两边都写同一章正文，谁后写谁赢，用户那一笔会被静默吞掉
+        busy = self._novel_busy(novel_uid)
+        if busy:
+            raise ApiError(409, f"这本书正在{busy}，等它跑完再操作"
+                                "（同时写同一章会互相覆盖）")
         # 写正文前先填坑排期：未收伏笔落到本章/后续空章细纲（与批量同一套）
         if action in ("gen_chapter", "continue") and chapter_id:
             novels_mod.schedule_foreshadow_pays(
@@ -734,7 +941,9 @@ class NovelApiMixin:
             cfg, temperature,
             novels_mod.action_max_tokens(action, scene.get("max_tokens"),
                                          cfg.get("max_tokens")),
-            name=f"novel-{action[:12]}", agent=agent)
+            name=f"novel-{action[:12]}", agent=agent,
+            meta={"kind": "novel_ai", "novel_uid": novel_uid,
+                  "chapter_id": chapter_id, "action": action})
         log.info("POST /api/novels/ai → action=%s novel=%s chapter=%s job=%s "
                  "（system %d 字 + user %d 字，revise=%s，tools=%s）",
                  action, novel_uid[:8], chapter_id, job_id[:8],
@@ -762,6 +971,36 @@ class NovelApiMixin:
                      "bible": self.storage.list_bible(novel_uid),
                      "chapter": self.storage.get_chapter(chapter_id)}
 
+    def novel_ai_active(self, match, query, body):
+        """切页回来「重新挂上」用：这本书正在跑的 AI 任务快照。
+
+        jobs = 单次动作 / 会话回合（继续轮询 /api/ai/chat/result 即可恢复气泡）；
+        flow = 批量 / 整书 / 自动续写 / 全书审读（按 kind 轮询 batch-status）。"""
+        q = query or {}
+        uid = q.get("uid")
+        uid = str((uid[0] if isinstance(uid, list) else uid) or "").strip()
+        jobs = []
+        for jid, j in (self._ai_jobs() or {}).items():
+            meta = j.get("meta") if isinstance(j.get("meta"), dict) else {}
+            if not meta or meta.get("novel_uid") != uid or j.get("done"):
+                continue
+            jobs.append({
+                "job_id": jid, "meta": meta,
+                "chars": len(j.get("text") or ""),
+                "think_chars": len(j.get("reasoning") or ""),
+                "activity": j.get("activity"),
+                "created": j.get("created"),
+            })
+        flow = None
+        f = self._novel_batch_jobs().get(uid)
+        if f and f.get("running") and not f.get("done"):
+            # running 必须带上：前端 `if (!f?.running) return` 靠它判断要不要重挂
+            flow = {"running": True, "kind": f.get("kind"),
+                    "total": f.get("total", 0),
+                    "done_ch": f.get("done_ch", 0), "phase": f.get("phase", ""),
+                    "current_title": f.get("current_title", "")}
+        return 200, {"ok": True, "jobs": jobs, "flow": flow}
+
     # ---------- 批量成书（逐章串行：细纲→正文→存档→审查） ----------
 
     def _novel_batch_jobs(self) -> dict:
@@ -771,13 +1010,48 @@ class NovelApiMixin:
             self._novel_batch_store = jobs
         return jobs
 
+    def _start_novel_job(self, novel_uid: str, work, name: str) -> None:
+        """启动已登记的后台任务；启动失败要把槽位清掉。
+
+        **登记 job 之前必须把所有可能抛错的准备做完**（`_novel_llm()` 在未配
+        Key 时会抛 `ApiError`）：占位后再抛会在槽里留下 `running=True` 的僵尸
+        job，这本书的批量/续写/细纲/审读/补齐入口会被永久 400 锁死，只能重启。"""
+        try:
+            threading.Thread(target=work, name=name, daemon=True).start()
+        except Exception:
+            self._novel_batch_jobs().pop(novel_uid, None)
+            raise
+
+    def _novel_busy(self, novel_uid: str) -> str:
+        """这本书在忙什么（'' = 空闲）。互斥判定只走这一个入口。
+
+        占用登记在 `novels_run.claim`（进程级带锁），所以会话里让智能体开的
+        「自动续写」也算数——以前两边各查一张表，互相看不见。"""
+        from . import novels_run
+        return novels_run.busy(novel_uid)
+
+    def _claim_novel_job(self, novel_uid: str, job: dict, who: str) -> str:
+        """原子「检查在忙 + 占位 + 登记 job」。返回 '' 成功，否则返回占用者描述。
+
+        以前是「先 if 查 running、再在 20 行后赋值」，HTTP 层又是多线程，
+        双击按钮就能起两个任务写同一批章。"""
+        from . import novels_run
+        cur = novels_run.claim(novel_uid, who)
+        if cur:
+            return cur
+        self._novel_batch_jobs()[novel_uid] = job
+        return ""
+
+    def _release_novel_job(self, novel_uid: str) -> None:
+        """任务收尾释放占用。任何退出路径都要走到，否则这本书的 AI 入口被挡死。"""
+        from . import novels_run
+        novels_run.release(novel_uid)
+
     def novel_batch_start(self, match, query, body):
         body = body or {}
         novel_uid = match.group(1)
         if not self.storage.get_novel(novel_uid):
             raise ApiError(404, "书不存在或已删除")
-        if self._novel_batch_jobs().get(novel_uid, {}).get("running"):
-            raise ApiError(400, "这本书已有批量生成在进行")
         chapters = self.storage.list_chapters(novel_uid, with_body=False)
         if not chapters:
             raise ApiError(400, "还没有章节，先建章再批量生成")
@@ -789,6 +1063,9 @@ class NovelApiMixin:
         auto_review = bool(body.get("auto_review", True))
         rewrite = bool(body.get("rewrite", False))
         targets = chapters[frm - 1:to]
+        # 配置解析必须在占用任务槽位之前：未配 Key 会抛错，
+        # 占位后再抛会留下僵尸 job，把这本书的 AI 入口永久锁死
+        cfg, scene = self._novel_llm()
         job = {
             "novel_uid": novel_uid, "running": True, "stop": False,
             "total": len(targets), "done_ch": 0, "current_id": None,
@@ -797,8 +1074,9 @@ class NovelApiMixin:
             # 生成过程（对话泡展示）：live=当前阶段的流式输出，messages=已完成步骤
             "live": None, "messages": [],
         }
-        self._novel_batch_jobs()[novel_uid] = job
-        cfg, scene = self._novel_llm()
+        cur = self._claim_novel_job(novel_uid, job, "批量生成")
+        if cur:
+            raise ApiError(400, f"这本书已有任务在进行（{cur}）")
 
         def _work():
             fails = 0
@@ -856,9 +1134,9 @@ class NovelApiMixin:
             finally:
                 job["running"] = False
                 job["done"] = True
+                self._release_novel_job(novel_uid)
 
-        threading.Thread(target=_work, name=f"novel-batch-{novel_uid[:6]}",
-                         daemon=True).start()
+        self._start_novel_job(novel_uid, _work, f"novel-batch-{novel_uid[:6]}")
         return 200, {"ok": True}
 
     def _batch_one_chapter(self, job, novel_uid, chapter_id, cfg, scene,
@@ -911,15 +1189,15 @@ class NovelApiMixin:
             self.storage.update_novel(
                 novel_uid, style=style or None, length_type=length_type or None)
             novel = self.storage.get_novel(novel_uid)
-        if self._novel_batch_jobs().get(novel_uid, {}).get("running"):
-            raise ApiError(400, "这本书已有生成任务在进行")
         steps = ["生成总纲", "生成人物与世界观", "规划长线伏笔",
                  "生成分卷大纲与第一卷细纲", "章节落位"]
+        cfg, scene = self._novel_llm()      # 先解析配置：失败不留僵尸 job
         job = {"kind": "gen", "running": True, "done": False, "error": None,
                "step_idx": 0, "steps": steps, "stop": False,
                "lock": threading.Lock(), "messages": [], "live": None}
-        self._novel_batch_jobs()[novel_uid] = job
-        cfg, scene = self._novel_llm()
+        cur = self._claim_novel_job(novel_uid, job, "整书生成")
+        if cur:
+            raise ApiError(400, f"这本书已有任务在进行（{cur}）")
 
         def _work():
             try:
@@ -935,7 +1213,8 @@ class NovelApiMixin:
                         job["live"] = {"label": label, "text": "",
                                        "reasoning": ""}
                     r = novels_flow.run_generation_action(
-                        self.storage, novel_uid, kind, args or {}, cfg, scene)
+                        self.storage, novel_uid, kind, args or {}, cfg, scene,
+                        should_stop=lambda: bool(job.get("stop")))
                     with job["lock"]:
                         job["messages"].append(
                             {"label": label,
@@ -971,9 +1250,9 @@ class NovelApiMixin:
             finally:
                 job["running"] = False
                 job["done"] = True
+                self._release_novel_job(novel_uid)
 
-        threading.Thread(target=_work, name=f"novel-gen-{novel_uid[:6]}",
-                         daemon=True).start()
+        self._start_novel_job(novel_uid, _work, f"novel-gen-{novel_uid[:6]}")
         return 200, {"ok": True}
 
     def novel_plan_volume(self, match, query, body):
@@ -983,20 +1262,19 @@ class NovelApiMixin:
         novel_uid = match.group(1)
         if not self.storage.get_novel(novel_uid):
             raise ApiError(404, "书不存在或已删除")
-        cur = self._novel_batch_jobs().get(novel_uid, {})
-        if cur.get("running"):
-            raise ApiError(400, "这本书已有生成任务在进行")
         volume_idx = int(body.get("volume_idx") or 1)
         try:
             count = max(5, min(20, int(body.get("count") or 12)))
         except (TypeError, ValueError):
             count = 12
+        cfg, scene = self._novel_llm()      # 先解析配置：失败不留僵尸 job
         job = {"kind": "plan", "running": True, "done": False, "error": None,
                "step_idx": 0, "steps": [f"生成第{volume_idx}卷章节细纲",
                                         "章节落位"], "stop": False,
                "volume_idx": volume_idx, "created": 0}
-        self._novel_batch_jobs()[novel_uid] = job
-        cfg, scene = self._novel_llm()
+        cur = self._claim_novel_job(novel_uid, job, "分卷细纲")
+        if cur:
+            raise ApiError(400, f"这本书已有任务在进行（{cur}）")
 
         def _work():
             try:
@@ -1038,19 +1316,64 @@ class NovelApiMixin:
             finally:
                 job["running"] = False
                 job["done"] = True
+                self._release_novel_job(novel_uid)
 
-        threading.Thread(target=_work, name=f"novel-plan-{novel_uid[:6]}",
-                         daemon=True).start()
+        self._start_novel_job(novel_uid, _work, f"novel-plan-{novel_uid[:6]}")
         return 200, {"ok": True}
+
+    def novel_bible_fill(self, match, query, body):
+        """AI 补全已有设定卡缺的结构化字段（人物性别/年龄、剧情线目标与节拍、
+        时间线跨度与死线）。后台任务，进度与结果走 /gen-status。"""
+        novel_uid = match.group(1)
+        if not self.storage.get_novel(novel_uid):
+            raise ApiError(404, "书不存在或已删除")
+        missing = novels_mod.bible_missing_fields(self.storage, novel_uid)
+        if not missing["total"]:
+            return 200, {"ok": True, "nothing": True,
+                         "summary": "设定字段已经齐了，无需补齐"}
+        cfg, scene = self._novel_llm()      # 先解析配置：失败不留僵尸 job
+        job = {"kind": "fill", "running": True, "done": False, "error": None,
+               "step_idx": 0, "steps": ["AI 补全设定字段"], "stop": False,
+               "created": 0, "filled": 0, "summary": ""}
+        cur = self._claim_novel_job(novel_uid, job, "设定补齐")
+        if cur:
+            raise ApiError(400, f"这本书已有任务在进行（{cur}）")
+
+        def _work():
+            try:
+                from . import novels_flow
+                r = novels_flow.run_generation_action(
+                    self.storage, novel_uid, "bible_fill", {}, cfg, scene,
+                    should_stop=lambda: bool(job.get("stop")))
+                counts = r.get("data") or {}
+                job["filled"] = sum(counts.values()) if counts else 0
+                job["created"] = job["filled"]
+                job["summary"] = r.get("summary") or ""
+                if not r.get("ok"):
+                    job["error"] = r.get("summary") or "补全失败"
+            except Exception as e:   # noqa: BLE001
+                job["error"] = str(e)
+            finally:
+                job["running"] = False
+                job["done"] = True
+                self._release_novel_job(novel_uid)
+
+        self._start_novel_job(novel_uid, _work, f"novel-fill-{novel_uid[:6]}")
+        return 200, {"ok": True, "missing": {
+            "characters": len(missing["characters"]),
+            "plotlines": len(missing["plotlines"]),
+            "timelines": len(missing["timelines"])}}
 
     def novel_gen_status(self, match, query, body):
         job = self._novel_batch_jobs().get(match.group(1))
-        if not job or job.get("kind") not in ("gen", "plan"):
+        if not job or job.get("kind") not in ("gen", "plan", "fill"):
             raise ApiError(404, "没有生成任务")
         out = {k: job.get(k) for k in
                ("running", "done", "error", "step_idx", "steps")}
-        if job.get("kind") == "plan":
+        if job.get("kind") in ("plan", "fill"):
             out["created"] = job.get("created", 0)
+            out["filled"] = job.get("filled", 0)
+            out["summary"] = job.get("summary") or ""
         if job.get("kind") == "gen":
             # 对话泡内容：已完成步骤 + 正在生成的一步（各自截断控体积）
             out["messages"] = [
@@ -1073,7 +1396,8 @@ class NovelApiMixin:
                                     ("kind", "running", "total", "done_ch",
                                      "current_id", "current_title", "chars",
                                      "phase", "issues", "error", "done",
-                                     "rewrite", "stop", "live", "messages")}}
+                                     "rewrite", "stop", "stop_reason",
+                                     "live", "messages")}}
 
     def novel_batch_stop(self, match, query, body):
         job = self._novel_batch_jobs().get(match.group(1))
@@ -1089,11 +1413,10 @@ class NovelApiMixin:
         novel_uid = match.group(1)
         if not self.storage.get_novel(novel_uid):
             raise ApiError(404, "书不存在或已删除")
-        if self._novel_batch_jobs().get(novel_uid, {}).get("running"):
-            raise ApiError(400, "这本书已有批量/生成任务在进行")
         from . import novels_run
-        if novels_run.is_running(novel_uid):
-            raise ApiError(400, "这本书已有续写任务在跑")
+        busy = self._novel_busy(novel_uid)
+        if busy:
+            raise ApiError(400, f"这本书已有任务在进行（{busy}）")
         try:
             volume_idx = int(body.get("volume_idx") or 0)
         except (TypeError, ValueError):
@@ -1115,8 +1438,12 @@ class NovelApiMixin:
             run = novels_run.start(self.storage, novel_uid, cfg, scene,
                                    goal=goal, volume_idx=volume_idx,
                                    max_chapters=max_ch, job=job)
-        except RuntimeError as e:
-            raise ApiError(400, str(e)) from e
+        except Exception as e:
+            self._novel_batch_jobs().pop(novel_uid, None)   # 起不来别留镜像
+            self._release_novel_job(novel_uid)
+            if isinstance(e, RuntimeError):
+                raise ApiError(400, str(e)) from e
+            raise
         return 200, {"ok": True, "run": run}
 
     def novel_run_stop(self, match, query, body):
@@ -1147,20 +1474,21 @@ class NovelApiMixin:
         novel_uid = match.group(1)
         if not self.storage.get_novel(novel_uid):
             raise ApiError(404, "书不存在或已删除")
-        if self._novel_batch_jobs().get(novel_uid, {}).get("running"):
-            raise ApiError(400, "这本书有任务在进行")
         cfg, scene = self._novel_llm()
         job = {"kind": "review", "running": True, "done": False, "error": None,
                "stop": False, "rewrite": False, "total": 1, "done_ch": 0,
                "current_id": None, "current_title": "全书审读", "chars": 0,
                "phase": "全书审读", "issues": [], "live": None, "messages": []}
-        self._novel_batch_jobs()[novel_uid] = job
+        cur = self._claim_novel_job(novel_uid, job, "全书审读")
+        if cur:
+            raise ApiError(400, f"这本书已有任务在进行（{cur}）")
 
         def _work():
             try:
                 from . import novels_flow
                 r = novels_flow.run_generation_action(
-                    self.storage, novel_uid, "book_review", {}, cfg, scene)
+                    self.storage, novel_uid, "book_review", {}, cfg, scene,
+                    should_stop=lambda: bool(job.get("stop")))
                 with_ = r.get("data") or {}
                 job["issues"] = with_.get("issues") or []
                 job["messages"].append({"label": "全书审读",
@@ -1176,6 +1504,7 @@ class NovelApiMixin:
             finally:
                 job["running"] = False
                 job["done"] = True
+                self._release_novel_job(novel_uid)
 
         threading.Thread(target=_work, name=f"novel-review-{novel_uid[:6]}",
                          daemon=True).start()
@@ -1195,6 +1524,78 @@ class NovelApiMixin:
         prefs = (list(novel.get("agent_prefs") or []) + [entry])[-200:]
         self.storage.update_novel(uid, agent_prefs=prefs)
         return 200, {"ok": True, "count": len(prefs)}
+
+    # ---------- 作者偏好（会注入每次生成的提示词）:页面上要能看、能改 ----------
+
+    def _prefs_of(self, uid: str):
+        novel = self.storage.get_novel(uid)
+        if not novel:
+            raise ApiError(404, "书不存在或已删除")
+        prefs = [p for p in (novel.get("agent_prefs") or [])
+                 if isinstance(p, dict)]
+        return novel, prefs
+
+    def novel_prefs(self, match, query, body):
+        """偏好列表 + 工作备忘（「作品总览 → 偏好」页签）。"""
+        novel, prefs = self._prefs_of(match.group(1))
+        return 200, {"prefs": prefs, "note": novel.get("agent_note") or ""}
+
+    def novel_pref_add(self, match, query, body):
+        """手动加一条偏好；同一句话（归一化后）只留一条，重复就刷新时间。"""
+        uid = match.group(1)
+        _novel, prefs = self._prefs_of(uid)
+        text = str((body or {}).get("note") or "").strip()[:300]
+        if not text:
+            raise ApiError(400, "偏好内容不能为空")
+        key = _pref_key(text)
+        hit = next((i for i, p in enumerate(prefs)
+                    if _pref_key(p.get("note") or "") == key), None)
+        entry = {"at": int(time.time()), "kind": "manual", "scope": "author",
+                 "note": text}
+        prefs = list(prefs)
+        if hit is None:
+            prefs = (prefs + [entry])[-200:]
+        else:
+            prefs[hit] = {**prefs[hit], **entry}
+        self.storage.update_novel(uid, agent_prefs=prefs)
+        return 200, {"ok": True, "prefs": prefs, "count": len(prefs),
+                     "novel": self.storage.get_novel(uid)}
+
+    def novel_pref_update(self, match, query, body):
+        uid, idx = match.group(1), int(match.group(2))
+        _novel, prefs = self._prefs_of(uid)
+        if idx < 0 or idx >= len(prefs):
+            raise ApiError(404, "这条偏好不存在（可能已被删除）")
+        text = str((body or {}).get("note") or "").strip()[:300]
+        if not text:
+            raise ApiError(400, "偏好内容不能为空")
+        prefs = list(prefs)
+        prefs[idx] = {**prefs[idx], "note": text, "at": int(time.time()),
+                      "kind": prefs[idx].get("kind") or "manual"}
+        self.storage.update_novel(uid, agent_prefs=prefs)
+        return 200, {"ok": True, "prefs": prefs,
+                     "novel": self.storage.get_novel(uid)}
+
+    def novel_pref_delete(self, match, query, body):
+        uid, idx = match.group(1), int(match.group(2))
+        _novel, prefs = self._prefs_of(uid)
+        if idx < 0 or idx >= len(prefs):
+            raise ApiError(404, "这条偏好不存在（可能已被删除）")
+        prefs = list(prefs)
+        gone = prefs.pop(idx)
+        self.storage.update_novel(uid, agent_prefs=prefs)
+        return 200, {"ok": True, "prefs": prefs,
+                     "removed": str(gone.get("note") or "")[:60],
+                     "novel": self.storage.get_novel(uid)}
+
+    def novel_note_set(self, match, query, body):
+        """工作备忘（智能体的跨会话记忆）：作者也能直接改。"""
+        uid = match.group(1)
+        self._prefs_of(uid)
+        note = str((body or {}).get("note") or "")[:20000]
+        self.storage.update_novel(uid, agent_note=note)
+        return 200, {"ok": True, "note": note,
+                     "novel": self.storage.get_novel(uid)}
 
     # ---------- 对话会话（MiMoCode 式：一本书多个持久会话） ----------
 
@@ -1259,7 +1660,9 @@ class NovelApiMixin:
         job_id = self._ai_job_id()
         job = {"text": "", "reasoning": "", "done": False, "error": None,
                "events": [], "stop": False, "created": time.time(),
-               "thinking": [], "activity": None, "lock": threading.Lock()}
+               "thinking": [], "activity": None, "lock": threading.Lock(),
+               "meta": {"kind": "session", "novel_uid": novel_uid,
+                        "session_id": session_id}}
         self._ai_jobs()[job_id] = job
         cfg, scene = self._novel_llm()
 
@@ -1319,7 +1722,9 @@ class NovelApiMixin:
                 if busy is not None:
                     busy.pop(session_id, None)
 
-        threading.Thread(target=_work,
-                         name=f"novel-session-{session_id}",
-                         daemon=True).start()
+        # 会话回合也可能跑很久（多轮工具）：线程句柄给僵尸清理判活
+        job["thread"] = threading.Thread(target=_work,
+                                         name=f"novel-session-{session_id}",
+                                         daemon=True)
+        job["thread"].start()
         return job_id

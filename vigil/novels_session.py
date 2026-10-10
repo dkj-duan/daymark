@@ -42,9 +42,28 @@ def book_context(storage, novel_uid: str) -> str:
     """紧凑书况：模型自己定位用（章节全表 + 总纲/卷纲概要 + 阶段）。"""
     novel = storage.get_novel(novel_uid) or {}
     rows = storage.list_chapters(novel_uid, with_body=False)
-    lines = [f"书名：{novel.get('title') or '（未命名）'}",
+    _title = (novel.get("title") or "").strip()
+    lines = [f"书名：{_title or '（未命名）'}"
+             + ("（作者已定，不得改名）" if _title
+                else "（作者未定名：生成总纲时拟一个并用 set_novel 落库，之后沿用）"),
              f"题材：{novel.get('genre') or '（未定）'}  风格：{novel.get('style') or '通用'}",
              f"篇幅档位：{novel.get('length_type') or 'long'}"]
+    _sr = ""
+    try:
+        from . import novels as _nm
+        _sr = _nm.style_ref_text(storage, novel)
+    except Exception:                     # 风格库缺失/异常不该拖垮会话上下文
+        _sr = ""
+    if _sr:
+        lines.append("参考风格（写作时必须贴合）：" + _sr[:600])
+    try:
+        _styles = storage.list_styles() or []
+    except AttributeError:
+        _styles = []
+    if _styles:
+        lines.append("风格库（set_novel 的 style_ref 只能填这里的 uid）："
+                     + "；".join(f"{s.get('name') or '未命名'}={s.get('uid')}"
+                                 for s in _styles[:8]))
     syn = (novel.get("synopsis") or "").strip()
     lines.append("总纲："
                  + (syn[:600] + ("…" if len(syn) > 600 else "") if syn
@@ -153,7 +172,9 @@ SYSTEM = (
     "- gen_synopsis {prompt?}：起草总纲（自动过第一读者校验）；"
     "gen_volumes {prompt?}：分卷大纲+细纲落位\n"
     "【书级信息】\n"
-    "- set_novel {title?, genre?, style?, length_type?}：改书名/题材/风格/篇幅档"
+    "- set_novel {genre?, style?, length_type?, style_ref?, title?}：改题材/风格/篇幅档，"
+    "style_ref=风格库 uid（见书况里的风格库列表，切了立即影响后续生成）；"
+    "书名只有作者没定名时才能设，已定名会被服务端拒绝（作者主权）"
     "（length_type=short|medium|long）\n"
     "- set_volume {idx, title?, summary?}：改某一卷的卷名/卷纲（idx 从 1 起）\n"
     "- set_synopsis {synopsis} / set_volumes {volumes}：用户明确给内容时直接写入\n"
@@ -341,25 +362,42 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             items = act.get("items")
             if not isinstance(items, list):
                 return _bad("replace_foreshadows 失败：items 须为数组")
-            for old in storage.list_bible(novel_uid, "foreshadow"):
-                storage.delete_bible(old["id"])
-            n = 0
+            from . import novels as nm
+            # 先把新卡全部构建+校验完，再删旧卡：万一中途出错（比如 strength
+            # 写成「高」）不会把整本账本清空——那是不可恢复的丢数据，
+            # 而且这条路径是 cheap 动作，不进写审计、回滚也回不来。
+            new_cards = []
             for f in items:
                 if not isinstance(f, dict) or not f.get("name"):
                     continue
-                from . import novels as nm
+                try:
+                    strength = int(f.get("strength") or 5)
+                except (TypeError, ValueError):
+                    strength = 5
+                new_cards.append({
+                    "name": str(f["name"])[:100],
+                    "content": str(f.get("content") or "")[:2000],
+                    "strength": max(1, min(10, strength)),
+                    "suggest_pos": str(f.get("suggest_pos") or "")[:200],
+                    "plant_beat": str(f.get("plant_beat") or "")[:500],
+                    "pay_beat": str(f.get("pay_beat") or "")[:500]})
+            if not new_cards:
+                return _bad("replace_foreshadows 失败：没有可用的伏笔条目"
+                            "（每项都要有 name，且是对象）")
+            for old in storage.list_bible(novel_uid, "foreshadow"):
+                storage.delete_bible(old["id"])
+            for c in new_cards:
                 storage.add_bible(
-                    novel_uid, "foreshadow", name=str(f["name"])[:100],
-                    content=str(f.get("content") or "")[:2000],
+                    novel_uid, "foreshadow", name=c["name"],
+                    content=c["content"],
                     extras={"status": "planned",
                             # FB 编号必须发：卡片标签靠它对账本（漏发过两回）
                             "fb": nm.next_fb_no(storage, novel_uid),
-                            "strength": max(1, min(10, int(f.get("strength") or 5))),
-                            "suggest_pos": str(f.get("suggest_pos") or "")[:200],
-                            "plant_beat": str(f.get("plant_beat") or "")[:500],
-                            "pay_beat": str(f.get("pay_beat") or "")[:500]})
-                n += 1
-            return _ok(f"伏笔账本已重做（{n} 条）")
+                            "strength": c["strength"],
+                            "suggest_pos": c["suggest_pos"],
+                            "plant_beat": c["plant_beat"],
+                            "pay_beat": c["pay_beat"]})
+            return _ok(f"伏笔账本已重做（{len(new_cards)} 条）")
         elif kind == "create_chapter":
             title = str(act.get("title") or "").strip()[:200]
             outline = str(act.get("outline") or "").strip()[:500]
@@ -402,7 +440,7 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
                                   prompt)
             if not ch:
-                return _bad("set_chapter：没有可改的章节")
+                return _bad(f"set_chapter 失败：章节 {act.get('chapter_id')} 不存在（可能已被删除），先用 list_chapters 确认章号")
             patch = {}
             if act.get("title") is not None:
                 patch["title"] = str(act["title"]).strip()[:200]
@@ -435,18 +473,38 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             cid = int(act.get("chapter_id") or 0)
             ch = _resolve_chapter(storage, novel_uid, cid, prompt)
             if not ch:
-                return _bad("move_chapter：章节不存在")
+                return _bad(f"move_chapter 失败：章节 {cid} 不存在（可能已被删除），先用 list_chapters 确认章号")
             d = -1 if str(act.get("direction") or "up").lower() == "up" else 1
             storage.move_chapter(ch["id"], d)
             return _ok(f"第{ch['id']}章已{'上移' if d < 0 else '下移'}")
         elif kind == "set_novel":
+            row = storage.get_novel(novel_uid) or {}
             patch = {}
             for k in ("title", "genre", "style", "length_type"):
                 if act.get(k) is not None:
                     patch[k] = str(act[k]).strip()[:200]
+            if act.get("style_ref") is not None:
+                ref = str(act["style_ref"]).strip()[:64]
+                if ref and not storage.get_style(ref):
+                    return _bad("set_novel：参考风格不存在（先让作者在风格库里建）")
+                patch["style_ref"] = ref
             if not patch:
                 return _bad("set_novel：没有要改的字段")
+            # 书名是作者主权：已定名时智能体改不动（其余字段照常），
+            # 未定名时允许落库（AI 拟名自动填充走这条）。
+            cur = (row.get("title") or "").strip()
+            new = patch.get("title")
+            if new is not None and cur and new != cur:
+                patch.pop("title", None)
+                if patch:
+                    storage.update_novel(novel_uid, **patch)
+                    return _ok(f"书名《{cur}》由作者定，保持不改；其余字段已更新"
+                               f"（{','.join(patch)}）。要改名请让作者明说")
+                return _bad(f"书名《{cur}》由作者定，不能擅自改名；"
+                            "如确需修改，请先向作者确认")
             storage.update_novel(novel_uid, **patch)
+            if "title" in patch:
+                return _ok(f"书名已定为《{patch['title']}》，之后全程沿用")
             return _ok("书信息已更新（" + ",".join(patch) + "）")
         elif kind == "set_volume":
             novel_row = storage.get_novel(novel_uid) or {}
@@ -470,7 +528,7 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
                                   prompt)
             if not ch:
-                return _bad("set_summary：没有可改的章节")
+                return _bad(f"set_summary 失败：章节 {act.get('chapter_id')} 不存在（可能已被删除），先用 list_chapters 确认章号")
             s = str(act.get("summary") or "")
             storage.update_chapter(ch["id"], summary=s[:20000])
             return _ok(f"第{ch['id']}章摘要已{'写入' if s.strip() else '清空'}")
@@ -478,7 +536,7 @@ def _do_action(storage, novel_uid: str, act: dict, cfg: dict, scene: dict,
             ch = _resolve_chapter(storage, novel_uid, act.get("chapter_id"),
                                   prompt)
             if not ch:
-                return _bad("set_facts：没有可改的章节")
+                return _bad(f"set_facts 失败：章节 {act.get('chapter_id')} 不存在（可能已被删除），先用 list_chapters 确认章号")
             facts = act.get("facts")
             if not isinstance(facts, list):
                 return _bad("set_facts：facts 须为数组")
@@ -603,14 +661,23 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
         return {"reply": reply, "events": events, "thinking": thinking}
 
     data = nm.parse_json_block(content)
+    stopped = bool(out.get("stopped"))
     if isinstance(data, dict) and ("reply" in data or "actions" in data):
         reply = str(data.get("reply") or "").strip() or "（已处理）"
         actions = [a for a in (data.get("actions") or []) if isinstance(a, dict)]
     else:
-        reply = content or "（已处理）"
+        # 被停止/截断时 content 可能是半截 JSON：能抠出 reply 就抠，
+        # 绝不把原始 JSON 当回复写进历史（用户会看到一堆括号，
+        # 而且下次「继续」时模型也读不懂自己在说什么）
+        salvaged = _partial_reply(content).strip()
+        reply = salvaged or content or "（已处理）"
         actions = []
 
     logs: list[str] = []
+    if stopped:
+        # 停止不是丢弃：已写出的正文/已执行的动作都留着，下一句「继续」接着做
+        logs.append("已按你的要求停下（上面这段已保留）；"
+                    "接着说「继续」我就从这儿往下做")
     # 保持模型给出的相对顺序，但重活/手术刀各自计数封顶
     n_heavy = n_cheap = 0
     selected: list[dict] = []

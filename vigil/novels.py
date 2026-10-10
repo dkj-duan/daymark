@@ -257,6 +257,107 @@ def _style_system(style: str) -> str:
     return (NOVEL_STYLE_PROMPTS.get(style) or {}).get("system", "")
 
 
+def style_ref_text(storage, novel: dict) -> str:
+    """参考风格库的风格卡（作者上传范文由 AI 总结，或自己写）。
+
+    生成时实时解析：改风格卡对已引用的书立即生效；风格被删或未引用 → 返回空串。"""
+    ref = str((novel or {}).get("style_ref") or "").strip()
+    if not ref:
+        return ""
+    try:
+        row = storage.get_style(ref)
+    except AttributeError:      # 老 storage 假对象（测试替身）没有该方法
+        return ""
+    if not row:
+        return ""
+    card = (row.get("card") or "").strip()
+    note = (row.get("note") or "").strip()
+    if not (card or note):
+        return ""
+    name = (row.get("name") or "").strip() or '参考风格'
+    out = [f"参考写作风格《{name}》——来自作者上传范文的提炼/自定，"
+           "写作时必须贴合（与内置风格或通用惯例冲突时，以此为准）：", card[:4000]]
+    if note:
+        out.append(f"作者补充要求（硬约束）：{note[:800]}")
+    return "\n".join(out)
+
+
+_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"), None)
+
+MIN_SAMPLE_CHARS = 30     # 范文最短正文（零宽空白/粘贴失败都归到"没内容"）
+
+
+def clean_sample_text(text: str) -> str:
+    """范文正文归一：剔零宽字符（网页复制常带）再去空白——只判"有没有真内容"。"""
+    return (text or "").translate(_ZERO_WIDTH).strip()
+
+
+def digest_style(storage, samples, note="", cfg=None, scene=None,
+                 connection_id="", thinking="", meta=None) -> tuple:
+    """参考范文 → 风格说明书。返回 (card, err)。
+
+    不绑定某本书（书架/风格库就能用），所以自己组装 messages 直调 llm_call；
+    单篇截 6000 字、最多 6 篇——提炼风格不需要全文，避免把上下文塞爆。
+
+    connection_id / thinking 是这一次调用的显式覆盖（风格库里可临时换模型、
+    切思考开关）：只覆盖这两个字段，其余仍按「设置 → 小说 AI」。
+    meta 传入字典时回填 {"skipped": [没有正文的范文标题]}（UI 用它提醒用户）。"""
+    from . import reports
+    from .settings_contract import ai_view, llm_config
+
+    blocks, skipped = [], []
+    for i, s in enumerate(samples or [], 1):
+        if not isinstance(s, dict):
+            continue
+        title = str(s.get("title") or "").strip() or f"范文{i}"
+        body = clean_sample_text(s.get("text"))
+        # 空/只有零宽空白的"范文"绝不能进 prompt：否则模型只会回你「没内容」
+        if len(body) < MIN_SAMPLE_CHARS:
+            skipped.append(title)
+            continue
+        blocks.append(f"【范文{i}】{title}\n{body[:6000]}")
+        if len(blocks) >= 6:
+            break
+    if meta is not None:
+        meta["skipped"] = skipped
+    if not blocks:
+        if skipped:
+            return "", (f"这些参考文章没有可分析的正文（可能是粘贴失败、"
+                        f"或只复制到了空白）：{'、'.join(skipped[:6])}。"
+                        f"请重新粘贴正文（至少 {MIN_SAMPLE_CHARS} 字），"
+                        f"或改用「上传文件」")
+        return "", "请先粘贴或上传至少一篇参考文章"
+    spec = _ACTIONS["style_digest"]
+    if cfg is not None:
+        acfg = cfg
+    else:
+        cid = str(connection_id or "").strip()
+        thk = str(thinking or "").strip()
+        scene_cfg = None
+        if cid or thk:
+            s_cfg = dict((ai_view(storage.get_setting("ai", {})).get("novel")
+                          or {}))
+            if cid:
+                s_cfg["connection_id"] = cid
+            if thk:
+                s_cfg["thinking"] = thk
+            scene_cfg = s_cfg
+        acfg = llm_config(storage, scene or "novel", scene_cfg=scene_cfg)
+    system = ("你是文体分析师。只输出风格说明书正文：写能照着写的具体规则，"
+              "不复述情节、不评价范文好坏、不提及作者。")
+    user = spec["instruction"]
+    extra = str(note or "").strip()
+    if extra:
+        user += f"\n\n作者补充要求（必须写进说明书）：{extra[:800]}"
+    user += "\n\n" + "\n\n".join(blocks)
+    text, err = reports.llm_call(
+        [{"role": "system", "content": system},
+         {"role": "user", "content": user}],
+        acfg, temperature=spec.get("temperature", 0.3),
+        max_tokens=_MIN_MAX_TOKENS.get("style_digest", 2000))
+    return (text or "").strip(), err
+
+
 def length_preset_of(novel: dict) -> dict:
     """篇幅档位（全项目统一回落：未设置按 long）。"""
     return NOVEL_LENGTH_PRESETS.get(
@@ -297,10 +398,18 @@ def clamp_volumes(novel: dict, volumes: list) -> tuple[list, str | None]:
 
 
 def _book_meta(novel: dict) -> str:
-    """题材 + 篇幅 + 书名：全程进 system，让生成始终贴着创建时的选择。"""
+    """题材 + 篇幅 + 书名：全程进 system，让生成始终贴着创建时的选择。
+
+    书名主权在作者：给了名字就必须沿用（模型爱在总纲里另起书名）；没给名字时
+    由生成流程拟一个并落库，之后同样固定沿用。"""
     bits = []
-    if novel.get("title"):
-        bits.append(f"书名：{novel['title']}")
+    title = (novel.get("title") or "").strip()
+    if title:
+        bits.append(f"书名：{title}（作者已定，全程沿用：不得改名，"
+                    "也不要在总纲/正文里给作品另起书名）")
+    else:
+        bits.append("书名：暂缺（作者还没定名）。生成总纲时顺便拟一个中文书名，"
+                    "用 set_novel 落库一次，之后全程沿用，不要反复换名")
     if novel.get("genre"):
         bits.append(f"题材类型：{novel['genre']}（情节、意象、节奏都要贴合该题材的类型惯例）")
     lp = length_preset_of(novel)
@@ -368,6 +477,7 @@ ACTION_ROLES = {
     "verify_chapter": "critic", "review": "critic",
     "archive": "archivist",
     "chapter_card": "planner", "synopsis_draft": "planner",
+    "novel_title": "planner",
     "verify_synopsis": "critic", "book_review": "critic",
     "book_plan": "planner", "volume_plan": "planner",
     "replan": "planner",
@@ -713,15 +823,30 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
     length_preset = length_preset_of(novel)
 
     parts = []   # (标签, 内容) 块；模型上下文 1M，全量传入不截断
+    # 作者偏好与长期要求：note_preference 工具描述承诺「每次写作都会带上」，
+    # 所以正文/总纲/评审这些真正生产的动作必须能看到（以前只有会话链路带）
+    prefs = [p for p in (novel.get("agent_prefs") or [])
+             if isinstance(p, dict) and p.get("note")]
+    note_txt = str(novel.get("agent_note") or "").strip()
+    if prefs or note_txt:
+        pref_lines = [f"· {str(p['note'])[:200]}" for p in prefs[-8:]]
+        if note_txt:
+            pref_lines.append(f"· 工作备忘：{note_txt[:800]}")
+        parts.append(("作者偏好与长期要求（写作时必须遵守；与铁律冲突时以铁律为准）",
+                      "\n".join(pref_lines)))
     # 篇幅/题材约束：规划与写正文都要贴着创建时的选择
     if action in ("gen_chapter", "continue", "chapter_card", "book_plan",
                   "volume_plan", "synopsis_draft", "verify_synopsis",
-                  "foreshadow_plan"):
+                  "foreshadow_plan", "bible_fill"):
         lp = length_preset
         parts.append(("篇幅与题材要求",
                       f"题材：{novel.get('genre') or '（未指定）'}\n"
                       f"篇幅：{lp['label']}（{lp['total']}；{lp['volumes']}；"
                       f"{lp['chapters']}；{lp['words']}）"))
+    if action == "bible_fill":
+        # 补齐只能补「已有的卡」：把现有卡与已有字段全摆出来，模型只填缺的
+        parts.append(("现有设定卡（name 必须逐字一致；只补缺的字段，不要改已有内容）",
+                      bible_fill_inventory(storage, novel_uid)))
     if action in ("gen_chapter", "chapter_card", "continue"):
         if rules:
             parts.append(("世界观硬规则（不可违反）", rules))
@@ -1241,6 +1366,9 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
     elif prompt and action == "fix_issue":
         # 指令里引用的就是这个标签，问题本体必须真的带上（否则模型只能瞎猜）
         user += f"\n\n【待修复问题】\n{prompt[:2000]}"
+    elif prompt and action == "bible_fill":
+        # 机器生成的缺失清单：标签与指令里的【待补清单】对齐
+        user += f"\n\n【待补清单（逐条补齐，只补这些卡）】\n{prompt[:4000]}"
     elif prompt and action in ("gen_chapter", "continue", "polish", "shorten",
                                "expand", "review", "chapter_card",
                                "book_plan", "foreshadow_plan", "replan"):
@@ -1260,6 +1388,9 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
     system = SYSTEM_RULES
     if style_sys:
         system = style_sys + "\n\n" + system
+    style_ref = style_ref_text(storage, novel)
+    if style_ref:
+        system = style_ref + "\n\n" + system
     meta = _book_meta(novel)
     if meta:
         system = meta + "\n\n" + system
@@ -1357,7 +1488,9 @@ _ACTIONS = {
                        '"strength":1到10,"suggest_pos":"建议回收位置"}],'
                        '"foreshadow_reinforced":[{"name":"账本中已有并本章强化的伏笔名"}],'
                        '"foreshadow_paid":[{"name":"回收的伏笔名"}],'
-                       '"world_updates":[{"name":"设定名","content":"补充设定"}]}。'
+                       '"world_updates":[{"name":"设定名","content":"补充设定",'
+                       '"rules":"本章新立的硬规则（可选）：会持续约束后文、'
+                       '写进后续所有生成的铁律清单"}]}。'
                        "character_updates 覆盖名册内本章有状态变化的人物"
                        "（state 写全量现状）；没有变化的类别输出空数组。\n"
                        "登记标准（宁缺毋滥，乱登记会污染设定集）：\n"
@@ -1374,7 +1507,9 @@ _ACTIONS = {
                        "4. new_characters 只登记正文中确有其名、后文还会出场的人物，"
                        "无名路人不登记。\n"
                        "5. world_updates 只登记会持续约束后文的新世界观/新硬规则；"
-                       "本章一次性的信息、人物个人状态不登记，已有设定的重复内容不要输出。\n"
+                       "本章一次性的信息、人物个人状态不登记，已有设定的重复内容不要输出。"
+                       "新立的硬规则必须写进该条的 rules 字段——只写进 content 的规则"
+                       "不会进铁律清单，后文等于没立这条规则。\n"
                        "6. plotline_updates 只在本章确实推进了某条剧情线时输出"
                        "（progress 写该线走到哪个阶段），没推进就输出空数组；"
                        "没推进硬写会污染仪表盘。\n"
@@ -1458,6 +1593,28 @@ _ACTIONS = {
                        '若以上都不适用：{"kind":"unfixable","reason":"原因"}。'
                        "rewrite 的 original 必须与正文完全一致以便定位。",
         "temperature": 0.2,
+    },
+    "novel_title": {
+        "instruction": "根据作者简述，为这部小说拟一个中文书名。要求：4-8 个字，"
+                       "有画面感或悬念，贴合题材与篇幅；不要书名号、不要标点、"
+                       "不要解释、不要换行。只输出书名本身。",
+        "temperature": 0.9,
+    },
+    "style_digest": {
+        "instruction": "请基于上述参考范文，提炼一份可直接指导写作的风格说明书，"
+                       "逐项写清：\n"
+                       "1. 句子与节奏：平均句长、长短句配比、段落长度与换行习惯；\n"
+                       "2. 视角与人称：叙述视角、叙述者与主角的距离、时间处理；\n"
+                       "3. 用词与意象：常用意象/比喻类型、口语与书面比例、"
+                       "行业词或方言的使用；\n"
+                       "4. 对话与标点：对话占比与推进方式、引号与语气词习惯、"
+                       "破折号/省略号的用法；\n"
+                       "5. 情绪与结构：场景如何推进、悬念与留白、段末与章末落点；\n"
+                       "6. 禁忌清单：这套风格里绝不能出现的写法。\n"
+                       "要求：写成可执行的规则（能照着写下一章），不复述情节、"
+                       "不评价范文、不提作者、不用「该文」指代。"
+                       "400-800 字，直接输出说明书正文。",
+        "temperature": 0.3,
     },
     "synopsis_draft": {
         "instruction": "请基于作者简述，深思熟虑地起草本书总纲（这是全书的地基，要写透）。\n"
@@ -1553,7 +1710,8 @@ _ACTIONS = {
                        '{"suggestions":[{"category":"character|world|plotline|'
                        'foreshadow|timeline","name":"设定名","content":"设定内容"}]}。'
                        "只提取正文明确出现且现有设定未覆盖的；新人物一律 "
-                       "category=character；疑似伏笔 category=foreshadow。",
+                       "category=character，且 content 里必须写明性别与年龄；"
+                       "疑似伏笔 category=foreshadow。",
         "temperature": 0.2,
     },
     "bible_from_synopsis": {
@@ -1563,6 +1721,7 @@ _ACTIONS = {
                        "（禁止出现第二套主角名或第二套游戏名）。"
                        "只输出 JSON（不要代码块包裹），格式："
                        '{"characters":[{"name":"标准名","role":"主角|配角|反派",'
+                       '"gender":"男|女|其他","age":"具体年龄或年龄段（如 29 / 二十七八）",'
                        '"desc":"外貌/性格/背景/说话方式一段话，要有记忆点",'
                        '"aliases":["别名"],"goals":{"surface":"表面追求",'
                        '"deep":"深层渴望","soul":"灵魂需求"},'
@@ -1570,24 +1729,50 @@ _ACTIONS = {
                        '"speech":"台词风格"}],'
                        '"worlds":[{"name":"设定名","content":"设定内容",'
                        '"rules":"硬规则（不可违反），可空"}],'
-                       '"plotlines":[{"name":"剧情线名","content":"这条线的目标、'
-                       '关键节拍与结局走向，以及与主线的交汇点"}],'
-                       '"timelines":[{"name":"时间基准名","content":"故事内时间的'
-                       '起点、全书跨度与计时规则",'
+                       '"plotlines":[{"name":"剧情线名","goal":"这条线要达成的可判定终点",'
+                       '"progress":"故事开始时这条线的状态（起点）",'
+                       '"beats":[{"at":"第X章 或 阶段名","event":"关键节拍"}],'
+                       '"content":"这条线的目标、关键节拍与结局走向，以及与主线的交汇点"}],'
+                       '"timelines":[{"name":"时间基准名",'
+                       '"span":"故事从何时开始、全书跨度多久、故事内时间怎么算",'
+                       '"content":"时间基准说明",'
                        '"anchors":[{"name":"死线名","deadline":"期限描述",'
                        '"by_chapter":必须兑现的章号}]}]}。'
                        "characters 5-8 个（必须含 1 主角 1 反派 1 个关系人），"
+                       "**每人都必须给 gender 与 age，不许留空、不许写未知**；"
                        "每人的 goals 三层要互相矛盾（才有戏）；"
                        "secrets/weaknesses 要能在后文成为情节扳机；"
                        "worlds 3-5 个，至少 2 个带硬规则"
                        "（写清「什么绝不能发生」）；"
-                       "plotlines 2-4 条（1 条主线 + 若干副线，起止与交汇点写清）；"
-                       "timelines 1-2 条（故事从何时开始、全书跨度多久、"
-                       "故事内时间怎么算）；"
+                       "plotlines 2-4 条（1 条主线 + 若干副线），**每条都要有 "
+                       "goal、progress 与 3-6 个 beats**（beats 写清在第几章交汇/"
+                       "升级/收束）；"
+                       "timelines 1-2 条（span 写清起点、全书跨度与计时规则）；"
                        "anchors 是硬时间锚（「三年之约」「倒计时 30 天」这类死线），"
+                       "**每条时间线至少 1 个 anchor**（没有硬死线就登记 1 条软期限），"
                        "总纲里有就逐条登记、by_chapter 写它必须在第几章前兑现"
                        "（写 0 表示只有故事时间期限）。",
         "temperature": 0.7,
+    },
+    "bible_fill": {
+        "instruction": "请为**已有**设定卡补齐缺失的结构化字段——"
+                       "不要新增卡片、不要改名、不要重写已有内容。"
+                       "只输出 JSON（不要代码块包裹），格式："
+                       '{"characters":[{"name":"已有角色名","gender":"男|女|其他",'
+                       '"age":"年龄或年龄段"}],'
+                       '"plotlines":[{"name":"已有剧情线名","goal":"可判定的终点",'
+                       '"progress":"起点状态（故事开始时这条线在哪）",'
+                       '"beats":[{"at":"第X章 或 阶段名","event":"关键节拍"}]}],'
+                       '"timelines":[{"name":"已有时间线名",'
+                       '"span":"起点、全书跨度与计时规则",'
+                       '"anchors":[{"name":"死线名","deadline":"期限描述",'
+                       '"by_chapter":章号}]}]}。'
+                       "严格按【待补清单】逐张卡补齐，name 必须与清单里的名字逐字一致；"
+                       "已有值的字段不要重复输出；拿不准的字段宁可省略，"
+                       "**禁止写占位符、问号或「未知」**。"
+                       "人物性别年龄要贴合原文与题材；剧情线 beats 3-6 个、"
+                       "写清在哪些章交汇或收束；时间线每张至少 1 条 anchor。",
+        "temperature": 0.5,
     },
     "foreshadow_plan": {
         "instruction": "请基于总纲与人物名册，深思熟虑地规划全书长线伏笔"
@@ -1737,7 +1922,10 @@ NOVEL_ACTIONS = _ACTIONS
 
 def llm_cfg(cfg: dict, action: str) -> dict:
     """把该动作的思考开关注入 cfg（llm_call* 从 cfg 读，不改调用签名，
-    既有调用方与测试零改动）。"""
+    既有调用方与测试零改动）。用户显式配的思考开关（连接/写手/评审）优先，
+    动作内置值只兜 auto（未配置）的情况。"""
+    if (cfg or {}).get("thinking") is not None:
+        return cfg
     flag = (_ACTIONS.get(action) or {}).get("thinking")
     if flag is None:
         return cfg
@@ -1746,6 +1934,9 @@ def llm_cfg(cfg: dict, action: str) -> dict:
 
 # 规划类动作输出是大 JSON/长文，给足生成额度（token），防止被截断
 _MIN_MAX_TOKENS = {
+    "novel_title": 64,
+    "style_digest": 2000,
+    "bible_fill": 12000,
     "synopsis_draft": 8000,
     "bible_from_synopsis": 16000,
     "foreshadow_plan": 16000,
@@ -1862,6 +2053,143 @@ def _find_character(storage, novel_uid: str, name: str, cards=None):
     return None
 
 
+def bible_missing_fields(storage, novel_uid: str) -> dict:
+    """设定完整度体检：人物缺性别/年龄、剧情线缺目标/进度/节拍、时间线缺跨度/死线。
+
+    返回 {characters:[{name,missing}], plotlines:[...], timelines:[...], total}。
+    生成向导「设定」一步与面板的「AI 补全」都用它——**卡片有没有结构化字段
+    决定页签是不是空的**，不能让模型「爱给不给」。"""
+    chars, plots, tls = [], [], []
+    for c in storage.list_bible(novel_uid):
+        cat = c.get("category")
+        ex = c.get("extras") or {}
+        name = c.get("name") or ""
+        if cat == "character":
+            miss = [k for k in ("gender", "age") if not ex.get(k)]
+            if miss:
+                chars.append({"name": name, "missing": miss})
+        elif cat == "plotline":
+            miss = [k for k in ("goal", "progress", "beats") if not ex.get(k)]
+            if miss:
+                plots.append({"name": name, "missing": miss})
+        elif cat == "timeline":
+            miss = [k for k in ("span", "anchors") if not ex.get(k)]
+            if miss:
+                tls.append({"name": name, "missing": miss})
+    return {"characters": chars, "plotlines": plots, "timelines": tls,
+            "total": len(chars) + len(plots) + len(tls)}
+
+
+_FILL_LABELS = {
+    "gender": "性别", "age": "年龄", "goal": "这条线的终点目标",
+    "progress": "起点状态", "beats": "关键节拍（3-6 个，带章号）",
+    "span": "时间跨度与计时规则", "anchors": "死线锚点（至少 1 条）",
+}
+
+
+def bible_fill_inventory(storage, novel_uid: str) -> str:
+    """给「补齐」动作的现有卡清单：名字 + 已有字段 + 缺什么（模型据此只填缺的）。"""
+    miss = bible_missing_fields(storage, novel_uid)
+    miss_map = {}
+    for cat, rows in (("character", miss["characters"]),
+                      ("plotline", miss["plotlines"]),
+                      ("timeline", miss["timelines"])):
+        for r in rows:
+            miss_map[(cat, r["name"])] = r["missing"]
+    lines = []
+    for c in storage.list_bible(novel_uid):
+        cat = c.get("category")
+        if cat not in ("character", "plotline", "timeline"):
+            continue
+        ex = c.get("extras") or {}
+        have = [k for k in ("gender", "age", "goal", "progress", "beats",
+                            "span", "anchors") if ex.get(k)]
+        need = miss_map.get((cat, c.get("name") or ""))
+        tag = {"character": "人物", "plotline": "剧情线",
+               "timeline": "时间线"}[cat]
+        line = (f"- [{tag}] {c.get('name')}"
+                f"｜已有：{'、'.join(have) if have else '（无结构化字段）'}"
+                f"｜缺：{'、'.join(_FILL_LABELS.get(k, k) for k in need) if need else '（齐了）'}"
+                f"\n  正文：{_clip(c.get('content') or '', 200)}")
+        lines.append(line)
+    return "\n".join(lines) or "（没有任何人物/剧情线/时间线卡）"
+
+
+def bible_fill_todo(storage, novel_uid: str) -> str:
+    """待补清单（进【待补清单】块）：只列缺字段的卡，模型逐条补齐。"""
+    miss = bible_missing_fields(storage, novel_uid)
+    lines = []
+    for cat, rows in (("character", miss["characters"]),
+                      ("plotline", miss["plotlines"]),
+                      ("timeline", miss["timelines"])):
+        label = {"character": "人物", "plotline": "剧情线",
+                 "timeline": "时间线"}[cat]
+        for r in rows:
+            lines.append(f"- [{label}] {r['name']}：补 "
+                         + "、".join(_FILL_LABELS.get(k, k) for k in r["missing"]))
+    return "\n".join(lines) or "（无需补齐）"
+
+
+def apply_bible_fill(storage, novel_uid: str, data: dict) -> dict:
+    """把补齐结果合并进已有卡：**只填空字段**，已有值一律不动（作者手改优先）。"""
+    counts = {"character": 0, "plotline": 0, "timeline": 0}
+    by_key = {(c.get("category"), (c.get("name") or "").strip()): c
+              for c in storage.list_bible(novel_uid)}
+
+    def merge(row, patch) -> bool:
+        ex = dict(row.get("extras") or {})
+        changed = False
+        for k, v in patch.items():
+            if v in (None, "", [], {}, 0):
+                continue
+            if ex.get(k) in (None, "", [], {}):
+                ex[k] = v
+                changed = True
+        if changed:
+            storage.update_bible(row["id"], extras=ex)
+        return changed
+
+    for c in data.get("characters") or []:
+        if not isinstance(c, dict):
+            continue
+        row = by_key.get(("character", str(c.get("name") or "").strip()))
+        if not row:
+            continue
+        if merge(row, {"gender": str(c.get("gender") or "").strip()[:20],
+                       "age": str(c.get("age") or "").strip()[:30]}):
+            counts["character"] += 1
+    for p in data.get("plotlines") or []:
+        if not isinstance(p, dict):
+            continue
+        row = by_key.get(("plotline", str(p.get("name") or "").strip()))
+        if not row:
+            continue
+        beats = []
+        for b in (p.get("beats") or []):
+            if not isinstance(b, dict):
+                continue
+            event = str(b.get("event") or "").strip()[:300]
+            if event:
+                beats.append({"at": str(b.get("at") or "").strip()[:60],
+                              "event": event})
+        if merge(row, {"goal": str(p.get("goal") or "").strip()[:500],
+                       "progress": str(p.get("progress") or "").strip()[:1000],
+                       "beats": beats[:12]}):
+            counts["plotline"] += 1
+    for t in data.get("timelines") or []:
+        if not isinstance(t, dict):
+            continue
+        row = by_key.get(("timeline", str(t.get("name") or "").strip()))
+        if not row:
+            continue
+        anchors = [clean_anchor(a) for a in (t.get("anchors") or [])
+                   if isinstance(a, dict) and a.get("name")]
+        if merge(row, {"span": str(t.get("span") or "").strip()[:500],
+                       "anchors": anchors[:8]}):
+            counts["timeline"] += 1
+    return counts
+
+
 def ingest_bible_json(storage, novel_uid: str, data: dict) -> dict:
     """LLM 设定 JSON → 落设定集（人物/世界观/伏笔）。返回分类计数。
 
@@ -1881,6 +2209,8 @@ def ingest_bible_json(storage, novel_uid: str, data: dict) -> dict:
             novel_uid, "character", name,
             str(c.get("desc") or c.get("content") or "")[:4000],
             {"role": str(c.get("role") or "配角"),
+             "gender": str(c.get("gender") or "").strip()[:20],
+             "age": str(c.get("age") or "").strip()[:30],
              "aliases": [str(a)[:50] for a in (c.get("aliases") or [])][:6],
              "goals": c.get("goals") if isinstance(c.get("goals"), dict) else {},
              "secrets": str(c.get("secrets") or "")[:1000],
@@ -1910,6 +2240,21 @@ def ingest_bible_json(storage, novel_uid: str, data: dict) -> dict:
                 # 死线锚点随时间基准一起入账（写正文/评审/健康度都盯它）
                 extras["anchors"] = [clean_anchor(a) for a in w["anchors"][:8]
                                      if isinstance(a, dict) and a.get("name")]
+            if cat == "timeline" and w.get("span"):
+                extras["span"] = str(w["span"]).strip()[:500]
+            if cat == "plotline":
+                # 剧情线的结构化字段：目标 / 起点进度 / 关键节拍（页签要展示）
+                if w.get("goal"):
+                    extras["goal"] = str(w["goal"]).strip()[:500]
+                if w.get("progress"):
+                    extras["progress"] = str(w["progress"]).strip()[:1000]
+                beats = []
+                for bt in (w.get("beats") or []):
+                    if isinstance(bt, dict) and (bt.get("event") or bt.get("at")):
+                        beats.append({"at": str(bt.get("at") or "").strip()[:60],
+                                      "event": str(bt.get("event") or "").strip()[:300]})
+                if beats:
+                    extras["beats"] = beats[:12]
             storage.add_bible(novel_uid, cat, name,
                               str(w.get("content") or w.get("desc") or "")[:4000],
                               extras)
@@ -2179,17 +2524,33 @@ def apply_archive(storage, novel_uid: str, chapter_id: int, data: dict) -> dict:
         add = str(w.get("content") or "").strip()
         if not name or not add:
             continue
+        # 新立的硬规则要进 extras.rules：铁律块（_rules_text）只读这个字段，
+        # 只并进 content 的规则下一章就不在提示词里，等于白立
+        new_rule = str(w.get("rules") or "").strip()[:500]
         card = world_cards.get(name)
         if card:
-            if add in (card.get("content") or ""):
-                continue   # 内容已在设定里：重复的 world_update 不再追加
+            ex = dict(card.get("extras") or {})
+            have_rules = str(ex.get("rules") or "")
+            content_changed = add not in (card.get("content") or "")
+            rule_changed = bool(new_rule) and new_rule not in have_rules
+            if not content_changed and not rule_changed:
+                continue        # 内容与规则都已在设定里：重复的 world_update 不再追加
             journal["world"].append({"name": name, "card_id": card["id"],
                                      "created": False,
-                                     "prev_content": card.get("content") or ""})
-            merged = _clip((card.get("content") or "") + "\n" + add, 8000)
-            world_cards[name] = storage.update_bible(card["id"], content=merged)
+                                     "prev_content": card.get("content") or "",
+                                     "prev_rules": have_rules})
+            patch = {}
+            if content_changed:
+                patch["content"] = _clip((card.get("content") or "") + "\n" + add,
+                                         8000)
+            if rule_changed:
+                patch["extras"] = {
+                    **ex, "rules": (have_rules + "\n" + new_rule
+                                    if have_rules.strip() else new_rule)}
+            world_cards[name] = storage.update_bible(card["id"], **patch)
         else:
-            nb = storage.add_bible(novel_uid, "world", name, add[:2000], {})
+            nb = storage.add_bible(novel_uid, "world", name, add[:2000],
+                                   {"rules": new_rule} if new_rule else {})
             if isinstance(nb, dict):
                 world_cards[name] = nb
             journal["world"].append({"name": name,
@@ -2271,7 +2632,15 @@ def revert_archive(storage, novel_uid: str, chapter_id: int) -> dict:
                 if cid:
                     storage.delete_bible(cid)
             elif cid:
-                storage.update_bible(cid, content=it.get("prev_content") or "")
+                card = storage.get_bible(cid) if hasattr(storage, "get_bible") else None
+                if "prev_rules" in it:
+                    ex = dict((card or {}).get("extras") or {})
+                    ex["rules"] = it.get("prev_rules") or ""
+                    # 存档同时并了 content 与 rules：回滚要一起还原，别只撤一半
+                    storage.update_bible(cid, content=it.get("prev_content") or "",
+                                         extras=ex)
+                else:
+                    storage.update_bible(cid, content=it.get("prev_content") or "")
             out["world"].append(it.get("name") or "")
         if log.get("card_plant_added"):
             card = dict(storage.get_chapter(chapter_id).get("card") or {})

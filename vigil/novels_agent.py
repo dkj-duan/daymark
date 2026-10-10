@@ -128,6 +128,9 @@ class ToolContext:
     events: list = field(default_factory=list)
     stages_used: set = field(default_factory=set)  # 本回合已推进的框架阶段
     stages_open: bool = False                      # 用户要一口气做完：不设闸
+    # 停止钩子：run_tool_loop 注入，heavy 工具（写整章/审读）把它转成
+    # FlowReporter.stopped()，否则点了停止也要等整章闭环（6-10 次调用）跑完
+    should_stop: object = None
 
     def audit(self, tool_name: str, target_kind: str, target_id,
               before, after, *, chapter_id: int | None = None) -> None:
@@ -233,7 +236,8 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
                   *, temperature=None, max_tokens=None, max_calls=None,
                   max_turns: int = MAX_TURNS, on_event=None,
                   on_progress=None, on_content=None, should_stop=None,
-                  on_think=None, on_activity=None) -> dict:
+                  on_think=None, on_activity=None,
+                  llm_meta: dict | None = None) -> dict:
     """角色内工具循环：LLM→tool_calls→dispatch→回填→…→产出正文。
 
     返回 {"text", "events", "calls", "body_writes", "degraded", "error",
@@ -259,6 +263,9 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
     log.info("工具循环开始 role=%s 工具=[%s] 预算=%d 轮次≤%d",
              role, ",".join((s.get("function") or {}).get("name") or "?"
                             for s in schemas), budget, max_turns)
+    # 把停止钩子交给工具：heavy 工具（写整章/审读）要么转成 reporter、
+    # 要么自己查，否则「点停止」只在轮次边界生效，整章闭环照跑
+    ctx.should_stop = should_stop
     msgs = list(messages)
     events: list[dict] = []
     cache: dict = {}
@@ -307,7 +314,8 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
                 lambda r, _t=_turn + 1: on_think(_t, r))
         msg, err = reports.llm_tool_turn(
             msgs, cfg, tools=schemas,
-            temperature=temperature, max_tokens=max_tokens, **turn_kw)
+            temperature=temperature, max_tokens=max_tokens, meta=llm_meta,
+            **turn_kw)
         if err:
             return {"text": "", "events": events, "calls": calls,
                     "body_writes": body_writes, "degraded": True, "error": err,
@@ -1118,17 +1126,38 @@ def _t_revise_passage(ctx: ToolContext, chapter_id: int = 0, quote: str = "",
 # is_write=True 走调用预算与写审计（body 类可整体回滚）；记账类标 cheap。
 
 
+def _stopper_reporter(novels_flow, should_stop):
+    """run_chapter_flow 的停止出口：把 ToolContext.should_stop 变成 reporter。
+
+    没有它时 run_chapter_flow 用基类 reporter（`stopped()` 恒 False），
+    会话里点停止对「写整章」完全无效——整章闭环会一路跑完再收尾。"""
+    class _StopReporter(novels_flow.FlowReporter):
+        def stopped(self) -> bool:
+            try:
+                return bool(should_stop and should_stop())
+            except Exception:   # noqa: BLE001 - 停止判定不能反过来炸掉生成
+                return False
+    return _StopReporter()
+
+
 def _run_and_audit(ctx: ToolContext, tool_name: str, kind: str,
                    args: dict) -> dict:
     """跑一个生成类动作，并把正文变化登记进写审计（可回滚）。"""
     from . import novels_flow
 
+    wanted = args.get("chapter_id")
     ch = novels_flow._resolve_chapter(
-        ctx.storage, ctx.novel_uid, args.get("chapter_id"),
+        ctx.storage, ctx.novel_uid, wanted,
         str(args.get("prompt") or ""))
+    if wanted and not ch:
+        # 显式章号查不到：宁可报错，也别把这一章写到别的章去
+        return {"ok": False,
+                "error": f"章节 {wanted} 不存在（可能已被删除）："
+                         "先用 list_chapters 确认章号再动手"}
     before = (ch or {}).get("body") or ""
     r = novels_flow.run_generation_action(
-        ctx.storage, ctx.novel_uid, kind, args, ctx.cfg or {})
+        ctx.storage, ctx.novel_uid, kind, args, ctx.cfg or {},
+        should_stop=ctx.should_stop)
     if r.get("chapter_id"):
         after_row = ctx.storage.get_chapter(int(r["chapter_id"])) or {}
         after = after_row.get("body") or ""
@@ -1157,13 +1186,18 @@ def _t_generate_chapter(ctx: ToolContext, chapter_id: int = 0,
     ch = novels_flow._resolve_chapter(ctx.storage, ctx.novel_uid,
                                       chapter_id, prompt)
     if not ch:
+        if chapter_id:
+            return {"ok": False,
+                    "error": f"章节 {chapter_id} 不存在（可能已被删除）："
+                             "先用 list_chapters 确认章号"}
         return {"ok": False, "error": "还没有章节，先用 create_chapter 建章"}
     before = ch.get("body") or ""
     if _as_bool(revise) and not before.strip():
         return {"ok": False, "error": "本章还是空的，无法定向修正（revise=false 开写）"}
     out = novels_flow.run_chapter_flow(
         ctx.storage, ctx.novel_uid, ch["id"], ctx.cfg or {}, None,
-        prompt=str(prompt or "")[:2000], revise=_as_bool(revise))
+        prompt=str(prompt or "")[:2000], revise=_as_bool(revise),
+        reporter=_stopper_reporter(novels_flow, ctx.should_stop))
     after = (ctx.storage.get_chapter(ch["id"]) or {}).get("body") or ""
     if (before or "") != (after or ""):
         ctx.audit("generate_chapter", "body", ch["id"],

@@ -31,6 +31,7 @@ _ACTION_TEMPERATURE = {
     "gen_synopsis": 0.75,
     "gen_volumes": 0.7,
     "gen_bible": 0.4,
+    "bible_fill": 0.5,
     "foreshadow_plan": 0.5,
     "replan": 0.4,
     "review_chapter": 0.2,
@@ -49,6 +50,7 @@ _BUILD_ACTION = {
     "gen_synopsis": "synopsis_draft",
     "gen_volumes": "book_plan",
     "gen_bible": "bible_from_synopsis",
+    "bible_fill": "bible_fill",
     "foreshadow_plan": "foreshadow_plan",
     "replan": "replan",
     "review_chapter": "review",
@@ -100,15 +102,25 @@ def _target_words(storage, chapter_id) -> int:
         return 0
 
 
-def resolve_cfg(cfg: dict, action: str, scene: dict) -> dict:
-    """动作级连接配置：评审类动作可用异源 review_model + 思考开关注入。"""
+def resolve_cfg(cfg: dict, action: str, scene: dict, storage=None) -> dict:
+    """动作级连接配置：评审类动作换异源连接 + 评审模型/思考开关 + 思考开关注入。"""
     from . import novels as nm
 
     acfg = dict(cfg or {})
     if action in ("verify_chapter", "review", "review_chapter"):
-        rm = str((scene or {}).get("review_model") or "").strip()
-        if rm:
-            acfg["model"] = rm
+        if storage is not None:
+            # 异源评审：整条连接（厂商/接口/密钥/模型）+ 评审角色的思考开关，
+            # 按评审角色整套重算（评审 review_thinking=auto 时跟随评审连接，
+            # 不继承写手场景的显式设置）
+            from .settings_contract import llm_config
+            rcfg = llm_config(storage, "novel_review", scene_cfg=scene or None)
+            for k in ("provider", "base_url", "api_key", "model", "thinking"):
+                if k in rcfg:
+                    acfg[k] = rcfg[k]
+        else:
+            rm = str((scene or {}).get("review_model") or "").strip()
+            if rm:
+                acfg["model"] = rm
     return nm.llm_cfg(acfg, _BUILD_ACTION.get(action, action))
 
 
@@ -143,9 +155,11 @@ def invoke(storage, novel_uid: str, chapter_id, action: str, cfg: dict,
         max_tokens = nm.action_max_tokens(
             action, scene.get("max_tokens"), cfg.get("max_tokens"),
             target_words=_target_words(storage, chapter_id))
-    acfg = resolve_cfg(cfg, action, scene)
+    acfg = resolve_cfg(cfg, action, scene, storage)
     messages = [{"role": "system", "content": system},
                 {"role": "user", "content": user}]
+    # 截断检测：finish_reason=length 时正文是半成品，调用方必须看得见
+    llm_meta: dict = {}
     role = nm.ACTION_ROLES.get(action)
     if use_tools and role and scene.get("tools_enabled", True):
         from . import novels_agent
@@ -158,16 +172,18 @@ def invoke(storage, novel_uid: str, chapter_id, action: str, cfg: dict,
             ctx, role, messages, acfg, temperature=temperature,
             max_tokens=max_tokens, on_event=on_event,
             on_progress=on_progress, on_content=on_content,
-            should_stop=should_stop)
-        return out.get("text") or "", out.get("error"), {"tool_out": out}
+            should_stop=should_stop, llm_meta=llm_meta)
+        return out.get("text") or "", out.get("error"), {
+            "tool_out": out, **llm_meta}
     if on_delta is not None:
         text, _reasoning, err = reports.llm_call_stream(
             messages, acfg, temperature=temperature, max_tokens=max_tokens,
-            on_delta=on_delta)
-        return text or "", err, {}
+            on_delta=on_delta, meta=llm_meta)
+        return text or "", err, dict(llm_meta)
     text, err = reports.llm_call(
-        messages, acfg, temperature=temperature, max_tokens=max_tokens)
-    return text or "", err, {}
+        messages, acfg, temperature=temperature, max_tokens=max_tokens,
+        meta=llm_meta)
+    return text or "", err, dict(llm_meta)
 
 
 def norm_body(text: str) -> str:
@@ -176,6 +192,29 @@ def norm_body(text: str) -> str:
 
     t = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", (text or "").strip())
     return nm.strip_meta_tail(t)
+
+
+def _continue_truncated(storage, novel_uid: str, chapter_id, cfg: dict, scene,
+                        body: str, rep) -> tuple:
+    """截断后的自动续写：只接着末尾往下写并拼接，返回 (正文, 是否已补齐)。
+
+    护栏：续稿太短、或开头与已有结尾重叠（像是重写）一律不拼——宁可把缺口
+    报出来，也不把两段接不上的字拼成一章；末尾不是句末标点同样算没补齐。"""
+    ask = ("上面这段正文写到一半就被输出上限截断了。请**只输出接下去的内容**："
+           "不要重复已写部分、不要总结、不要重写前文，直接从断点往下写，"
+           "直到本章自然收尾（末句必须完整）。")
+    more, err, _m = invoke(
+        storage, novel_uid, chapter_id, "continue", cfg, scene,
+        prompt=ask, should_stop=rep.stopped)
+    more = norm_body(more or "").strip()
+    if err or len(more) < 120:
+        log.warning("截断续写无有效产出（%s）", err or f"{len(more)} 字")
+        return body, False
+    if len(more) >= 40 and more[:40] in body[-80:]:
+        log.warning("截断续写疑似重写前文，放弃拼接")
+        return body, False
+    merged = norm_body(body.rstrip() + "\n\n" + more)
+    return merged, merged[-1:] in "。！？…”』」）.!?~"
 
 
 def _persist_review(storage, novel_uid: str, chapter_id: int, its: list) -> int:
@@ -219,16 +258,23 @@ def _review_and_persist(storage, novel_uid: str, chapter_id: int, cfg: dict,
 
 def _resolve_chapter(storage, novel_uid: str, chapter_id=None,
                      hint: str = ""):
-    """章节定位：显式 id → 「第 N 章」→ 最后一个空章 → 最后一章。"""
+    """章节定位：显式 id → 「第 N 章」→ 最后一个空章 → 最后一章。
+
+    **显式给了 id 却查不到时返回 None，绝不回落**：回落到「第一个空章/末章」
+    会把正文/摘要/事实写进另一章——静默改错章等于丢稿（模型幻觉章号、
+    章被删掉后旧 id 都会走到这里）。id 为空才用后面的兜底链。
+    """
     import re as _re
 
     rows = storage.list_chapters(novel_uid)
     if not rows:
         return None
     if chapter_id:
-        hit = next((r for r in rows if r["id"] == int(chapter_id)), None)
-        if hit:
-            return hit
+        try:
+            want = int(chapter_id)
+        except (TypeError, ValueError):
+            return None
+        return next((r for r in rows if r["id"] == want), None)
     m = _re.search(r"第\s*(\d+)\s*章", str(hint or ""))
     if m:
         n = int(m.group(1))
@@ -289,6 +335,49 @@ def place_plan_chapters(storage, novel_uid: str, chapters, novel_row=None) -> li
         # 落位校验：plan 漏排的必收伏笔补进空章，别让坑悬空
         schedule_foreshadow_pays(storage, novel_uid)
     return placed
+
+
+def _clean_title(text: str) -> str:
+    """从模型输出里取书名：优先书名号内，其次第一行，去掉前缀与标点。"""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    m = re.search(r"《([^》]{1,40})》", raw)
+    if m:
+        return m.group(1).strip()[:40]
+    line = raw.splitlines()[0].strip()
+    for pre in ("书名：", "书名:", "书名", "标题：", "标题:"):
+        if line.startswith(pre):
+            line = line[len(pre):].strip()
+    line = line.strip("《》\"'“”‘’「」【】 ·-—").strip()
+    # 像解释而不是书名（太长/带句号）就放弃，宁可留空等作者自己起
+    if not line or len(line) > 24 or "。" in line or "，" in line:
+        return ""
+    return line[:40]
+
+
+def auto_title(storage, novel_uid: str, premise: str, cfg: dict, scene=None, *,
+               should_stop=None) -> str:
+    """作者没定书名时，按简述拟一个并落库；定过名的绝不覆盖。
+
+    返回落库的书名（没拟/失败返回空串）。只有一条 4-8 字的短输出，
+    额度与温度都在 novels._ACTIONS['novel_title'] 里定死。"""
+    row = storage.get_novel(novel_uid) or {}
+    if (row.get("title") or "").strip():
+        return ""
+    s = _scene(storage, scene)
+    text, _err, _m = invoke(
+        storage, novel_uid, None, "novel_title", cfg, s,
+        prompt=f"作者简述：{(premise or '').strip()[:1200]}",
+        use_tools=False, temperature=0.9, should_stop=should_stop)
+    title = _clean_title(text or "")
+    if not title:
+        return ""
+    row = storage.get_novel(novel_uid) or {}   # 双保险：期间被定名就不写
+    if (row.get("title") or "").strip():
+        return ""
+    storage.update_novel(novel_uid, title=title)
+    return title
 
 
 def synopsis_gate(storage, novel_uid: str, prompt: str, cfg: dict, scene=None,
@@ -392,6 +481,11 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
         ch = _resolve_chapter(storage, novel_uid, args.get("chapter_id"),
                               prompt or str(args.get("hint") or ""))
         if not ch:
+            want = args.get("chapter_id")
+            if want:
+                return {"ok": False,
+                        "summary": f"章节 {want} 不存在（可能已被删除）——"
+                                   "先用 list_chapters 确认章号，别写到别的章"}
             return {"ok": False, "summary": "还没有章节，先建章/写细纲"}
         prev_body = ch.get("body") or ""
         if kind == "revise_chapter" and not prev_body.strip():
@@ -416,6 +510,29 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
             # 直接整章覆盖会把旧正文吞掉（真实会话踩过）
             base = prev_body.rstrip()
             body = (base + "\n\n" + body) if (base and body) else (body or base)
+        cut_note = ""
+        stashed = {"done": False}
+
+        def stash_prev_once():
+            """覆盖前留一份上一版正文（一次动作只留一份，供一键还原）。"""
+            if stashed["done"] or not (prev_body or "").strip():
+                return
+            storage.update_chapter(ch["id"], body_prev=prev_body)
+            stashed["done"] = True
+
+        if (meta or {}).get("truncated") and body.strip():
+            # 撞输出上限：先落已有部分（续写要看得见现稿），再自动补一次；
+            # 补不齐就在摘要里明说，别让用户以为这就是完整一章
+            log.warning("写正文被输出上限截断（%d 字），自动续写补全", len(body))
+            stash_prev_once()
+            storage.update_chapter(ch["id"], body=norm_body(body))
+            body, complete = _continue_truncated(
+                storage, novel_uid, ch["id"], cfg, scene, body,
+                reporter or FlowReporter())
+            if not complete:
+                cut_note = "；⚠正文被输出上限截断且未能补齐，" \
+                           "建议调大 Max Tokens 后重写本章"
+        stash_prev_once()
         storage.update_chapter(ch["id"], body=body)
         verb = {"write_chapter": "改写", "revise_chapter": "修改",
                 "continue_chapter": "续写"}[kind]
@@ -427,7 +544,7 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
         return {"ok": True, "chapter_id": ch["id"], "body": body,
                 "data": {"issues": rev.get("issues") or [],
                          "match_score": rev.get("score")},
-                "summary": summary + "；" + rev["summary"]}
+                "summary": summary + cut_note + "；" + rev["summary"]}
 
     # —— 细纲 ——
     if kind == "plan_chapter":
@@ -453,12 +570,16 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
         if err and not text:
             return {"ok": False, "summary": f"总纲生成失败：{err}"}
         storage.update_novel(novel_uid, synopsis=text[:20000])
+        named = auto_title(storage, novel_uid, prompt, cfg, scene,
+                           should_stop=should_stop)
         gate = synopsis_gate(storage, novel_uid, prompt, cfg, scene,
                              should_stop=should_stop)
         final = (storage.get_novel(novel_uid) or {}).get("synopsis") or text
+        head = f"书名已自动拟为《{named}》；" if named else ""
         return {"ok": True,
-                "data": {"synopsis": final, "gate": gate.get("issues") or []},
-                "summary": f"总纲已写入（{len(final)} 字）；{gate['summary']}"}
+                "data": {"synopsis": final, "gate": gate.get("issues") or [],
+                         "title": named},
+                "summary": f"{head}总纲已写入（{len(final)} 字）；{gate['summary']}"}
 
     # —— 卷纲 + 细纲落位（写卷纲的三条路径共用一份落位实现）——
     if kind in ("gen_volumes",):
@@ -529,7 +650,41 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
             warn = nm.name_mismatch_note(storage, novel_uid, fo)
             if warn:
                 notes.append(warn)
+        # 完整性兜底：模型常漏「人物性别年龄 / 剧情线目标节拍 / 时间线跨度死线」，
+        # 缺了立刻补一轮（只填空字段、不新增卡）——设定页签空着就是这里漏的
+        miss = nm.bible_missing_fields(storage, novel_uid)
+        if miss["total"] and not should_stop:
+            t3, e3, _m3 = invoke(storage, novel_uid, None, "bible_fill",
+                                 cfg, scene, use_tools=False,
+                                 prompt=nm.bible_fill_todo(storage, novel_uid),
+                                 should_stop=should_stop)
+            d3 = nm.parse_json_block(t3) if (t3 and not e3) else None
+            if d3:
+                ap3 = nm.apply_bible_fill(storage, novel_uid, d3)
+                if sum(ap3.values()):
+                    notes.append(f"字段补全：人物 {ap3['character']} · "
+                                 f"剧情线 {ap3['plotline']} · "
+                                 f"时间线 {ap3['timeline']}")
         return {"ok": True, "data": applied, "summary": "；".join(notes)}
+
+    # —— 设定补齐（只补已有卡缺的结构化字段：人物性别年龄 / 剧情线目标节拍 /
+    #     时间线跨度死线）——生成向导与面板「AI 补全」共用这一条 ——
+    if kind == "bible_fill":
+        todo = nm.bible_fill_todo(storage, novel_uid)
+        if "（无需补齐）" in todo:
+            return {"ok": True, "data": {}, "summary": "设定字段已经齐了，无需补齐"}
+        data, err = _llm_json(pr=todo)
+        if data is None:
+            return {"ok": False, "summary": f"设定补齐失败：{err}"}
+        applied = nm.apply_bible_fill(storage, novel_uid, data)
+        total = sum(applied.values())
+        if not total:
+            return {"ok": False,
+                    "summary": "没有可合并的补齐结果（卡片名对不上或字段已齐），可重试"}
+        return {"ok": True, "data": applied,
+                "summary": f"已补齐：人物 {applied['character']} · "
+                           f"剧情线 {applied['plotline']} · "
+                           f"时间线 {applied['timeline']}"}
 
     # —— 结构复盘（活的大纲）：扩/缩判断 → 只动未写章；删章需 confirm ——
     if kind == "replan":
@@ -899,8 +1054,19 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
         # 边生成边落库（2.5 秒一拍）：正文在库里一点点长出来，页面跟写轮询
         # 就能看到字在长，而不是憋到整章写完才一次性出现。
         # 若有别的写入者（工具）动过正文就收手，别用草稿盖住它；
-        # 收尾那次 update_chapter 仍是定稿。
-        live = {"t": 0.0, "mine": None}
+        # 收尾那次 update_chapter 也要过同一道闸（见下面的终稿保护）。
+        live = {"t": 0.0, "mine": None, "stashed": False}
+        start_body = (storage.get_chapter(chapter_id) or {}).get("body") or ""
+
+        def stash_prev_once():
+            """覆盖前把「生成前的正文」留一份 body_prev（一次生成只留一份）。
+
+            生成中每 2.5s 就会写一次库：崩溃/强退/误覆盖后 body 可能只是半章，
+            有 body_prev 才能一键还原。"""
+            if live["stashed"] or not start_body.strip():
+                return
+            storage.update_chapter(chapter_id, body_prev=start_body)
+            live["stashed"] = True
 
         def live_write(text):
             t = (text or "").strip()
@@ -915,6 +1081,7 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
             body = norm_body(text)
             if body == (live["mine"] or ""):
                 return
+            stash_prev_once()
             storage.update_chapter(chapter_id, body=body)
             live["t"] = now
             live["mine"] = body
@@ -945,12 +1112,46 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
             raise RuntimeError(f"正文生成失败：{err or 'LLM 返回为空'}")
         rep.done_msg("修正" if rev else "正文", body_text)
         body_text = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", body_text)
+        # 撞输出上限被截断：半章绝不静默当完整稿落库——先把已有部分落库
+        # （续写要看得见现稿），再自动要一次「只接着写」；仍不完整就报成
+        # issue 让人看见，而不是让用户读到断在半句的章节。
+        if meta.get("truncated"):
+            log.warning("正文被输出上限截断（finish_reason=length，%d 字），"
+                        "自动续写补全", len(body_text))
+            rep.phase("补全截断正文")
+            stash_prev_once()
+            storage.update_chapter(chapter_id, body=nm.strip_meta_tail(body_text))
+            live["mine"] = body_text
+            merged, complete = _continue_truncated(
+                storage, novel_uid, chapter_id, cfg, scene, body_text, rep)
+            body_text = merged
+            if complete:
+                log.info("截断补全成功：%d 字", len(body_text))
+            else:
+                log.warning("截断补全后仍不完整，记 issue")
+                rep.issue({
+                    "type": "truncated",
+                    "detail": "正文被输出上限截断，自动续写仍不完整——"
+                              "建议到「设置 → 小说 AI」调大 Max Tokens 后重写本章",
+                    "evidence": body_text[-120:]})
         if body_writes and len(body_text) < 400:
             log.info("正文：工具已改 %d 处，跳过短终稿覆盖（%d 字）",
                      body_writes, len(body_text))
-        else:
-            storage.update_chapter(
-                chapter_id, body=nm.strip_meta_tail(body_text))
+            return body_text
+        # 终稿保护：生成期间若正文被「别人」改过（用户保存、别的任务、工具手术刀），
+        # 不用这次的终稿盖掉它——live 写入早有这道闸，定稿不能没有。
+        cur = (storage.get_chapter(chapter_id) or {}).get("body") or ""
+        if live["mine"] is not None and cur != live["mine"]:
+            log.warning("终稿未覆盖：正文生成期间被外部改动（库里 %d 字 / 终稿 %d 字）",
+                        len(cur), len(body_text))
+            rep.issue({
+                "type": "concurrent_edit",
+                "detail": "正文在生成期间被外部改动，AI 终稿未覆盖（已保留现有版本）",
+                "evidence": cur[:120]})
+            return cur
+        stash_prev_once()
+        storage.update_chapter(
+            chapter_id, body=nm.strip_meta_tail(body_text))
         return body_text
 
     if rep.stopped():

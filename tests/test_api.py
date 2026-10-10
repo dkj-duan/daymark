@@ -355,7 +355,7 @@ class AiApiTest(unittest.TestCase):
         seen = {}
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             seen["messages"] = messages
             seen["cfg"] = cfg
             seen["temperature"] = temperature
@@ -462,7 +462,7 @@ class AiApiTest(unittest.TestCase):
         seen = {}
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             seen.update(system=messages[0]["content"],
                         temperature=temperature, max_tokens=max_tokens)
             return ("OK", "", None)
@@ -483,7 +483,7 @@ class AiApiTest(unittest.TestCase):
         seen = {}
 
         def fake_stream(messages, cfg, temperature=None, max_tokens=None,
-                        on_delta=None):
+                        on_delta=None, **kw):
             seen.update(system=messages[0]["content"],
                         temperature=temperature, max_tokens=max_tokens)
             return ("OK", "", None)

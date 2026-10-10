@@ -54,7 +54,7 @@ class NovelGenTest(unittest.TestCase):
 
     def test_generate_all_pipeline(self):
         """简述→总纲(含第一读者)→人物/世界观/伏笔→卷纲+细纲→章节落位，全链落库。"""
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             user = messages[1]["content"]
             if "待校验总纲" in user:
                 return ('{"ok":true,"misses":[]}', None)   # 第一读者放行
@@ -70,7 +70,7 @@ class NovelGenTest(unittest.TestCase):
 
         captured = {}
 
-        def spy_llm(messages, cfg, temperature=None, max_tokens=None):
+        def spy_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             captured["system"] = messages[0]["content"]
             captured["user"] = messages[1]["content"]
             return fake_llm(messages, cfg, temperature, max_tokens)
@@ -134,7 +134,7 @@ class NovelGenTest(unittest.TestCase):
             '{"idx":3,"title":"卷三","summary":"下"}],'
             f'"chapters":[{chs_vol1},{chs_vol23}]}}')
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             user = messages[1]["content"]
             if "待校验总纲" in user:
                 return ('{"ok":true,"misses":[]}', None)   # 第一读者放行
@@ -221,7 +221,7 @@ class NovelPlanVolumeTest(unittest.TestCase):
             '"foreshadow_ops":{"plant":[],"pay":[]},"time_place":"第2天"}'
             ']}')
 
-        def fake_llm(messages, cfg, temperature=None, max_tokens=None):
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             user = messages[1]["content"]
             assert "第2卷卷纲" in user, "应注入本卷卷纲"
             assert "前情摘要" in user and "林默觉醒" in user, "应注入前情链"

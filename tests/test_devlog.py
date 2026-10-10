@@ -253,7 +253,7 @@ class GenerateLlmTest(DevlogBase):
     def test_llm_result_used_when_structure_kept(self):
         seen = {}
 
-        def fake(md, instruction, cfg, history=None):
+        def fake(md, instruction, cfg, history=None, **kw):
             seen["md"], seen["instruction"] = md, instruction
             return "## 今日完成\n\n- 真实的一条工作\n\n## 进行中\n\n- 无\n\n" \
                    "## 问题与风险\n\n- 无\n\n## 明日计划\n\n- 无\n", None
@@ -279,7 +279,7 @@ class GenerateLlmTest(DevlogBase):
                 "## 问题与风险\n\n- 无\n\n## 明日计划\n\n- 无\n")
         seen = []
 
-        def fake(md, instruction, cfg, history=None):
+        def fake(md, instruction, cfg, history=None, **kw):
             seen.append(instruction)
             return (good, None) if len(seen) > 1 else ("随便写点别的", None)
 

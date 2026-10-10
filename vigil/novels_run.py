@@ -33,6 +33,36 @@ def is_running(novel_uid: str) -> bool:
     return bool(t and t.is_alive())
 
 
+# ---------- 占用登记：这本书在忙什么（互斥的唯一真相） ----------
+# 以前批量/整书生成查 `_novel_batch_jobs`、续写查 `is_running()`，两张表互相
+# 看不见：会话里让智能体开「自动续写」后再点「批量生成」，两个线程会写同一批
+# 章（重复烧额度 + 正文互相覆盖）。现在统一登记到这里，两边都认。
+_CLAIM_LOCK = threading.Lock()
+_CLAIM: dict = {}
+CLAIM_RUN = "自动续写"
+
+
+def claim(novel_uid: str, who: str) -> str:
+    """原子占用这本书。返回 '' 表示占上了；否则返回当前占用者描述。"""
+    with _CLAIM_LOCK:
+        cur = _CLAIM.get(novel_uid)
+        if cur:
+            return cur
+        _CLAIM[novel_uid] = who
+        return ""
+
+
+def release(novel_uid: str) -> None:
+    """释放占用（任何路径都要走到，否则这本书的 AI 入口会被永久挡）。"""
+    with _CLAIM_LOCK:
+        _CLAIM.pop(novel_uid, None)
+
+
+def busy(novel_uid: str) -> str:
+    """当前占用者描述；空串＝空闲。"""
+    return _CLAIM.get(novel_uid) or ""
+
+
 def progress(novel_uid: str) -> dict | None:
     """进度镜像（api 轮询用）；没跑过返回 None。"""
     return (_RUNS.get(novel_uid) or {}).get("job")
@@ -43,8 +73,15 @@ def start(storage, novel_uid: str, cfg: dict, scene=None, *, goal: str = "",
     """开跑：建 run 行 + 起后台线程。同一本书同时只跑一个续写任务。"""
     if is_running(novel_uid):
         raise RuntimeError("这本书已有续写任务在跑")
-    run = storage.add_run(novel_uid, goal=goal, volume_idx=volume_idx,
-                          max_chapters=max_chapters)
+    cur = claim(novel_uid, CLAIM_RUN)
+    if cur:
+        raise RuntimeError(f"这本书已有任务在跑（{cur}）——先等它跑完或叫停")
+    try:
+        run = storage.add_run(novel_uid, goal=goal, volume_idx=volume_idx,
+                              max_chapters=max_chapters)
+    except Exception:
+        release(novel_uid)      # 建行失败别把书锁死
+        raise
     st = _state(novel_uid)
     st["stop"] = False
     st["job"] = job
@@ -142,6 +179,14 @@ def _finish(storage, run_id: int, st: dict, status: str, reason: str) -> None:
 
 
 def _loop(storage, novel_uid: str, run_id: int, cfg: dict, scene) -> None:
+    """续写循环外壳：不论怎么退出都要释放占用登记，别把书锁死。"""
+    try:
+        _loop_inner(storage, novel_uid, run_id, cfg, scene)
+    finally:
+        release(novel_uid)
+
+
+def _loop_inner(storage, novel_uid: str, run_id: int, cfg: dict, scene) -> None:
     from . import novels as nm
     from . import novels_flow
 

@@ -96,6 +96,18 @@ class Storage(
                     f"ALTER TABLE novels ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             except sqlite3.OperationalError:
                 pass  # 列已存在
+        # 参考风格库引用（老库补列；表本身由 SCHEMA 的 IF NOT EXISTS 建）
+        try:
+            self._db.execute(
+                "ALTER TABLE novels ADD COLUMN style_ref TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass  # 列已存在
+        # 封面文件名（老库补列；图片本体在数据目录 novels/covers/）
+        try:
+            self._db.execute(
+                "ALTER TABLE novels ADD COLUMN cover TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass  # 列已存在
         # 智能体任务计划（JSON 数组）：老库补列
         try:
             self._db.execute(
@@ -156,7 +168,9 @@ class Storage(
         for ddl in ("ALTER TABLE uploads ADD COLUMN desc TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE uploads ADD COLUMN type TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE uploads ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0",
-                    "ALTER TABLE novel_chapters ADD COLUMN facts TEXT NOT NULL DEFAULT ''"):
+                    "ALTER TABLE novel_chapters ADD COLUMN facts TEXT NOT NULL DEFAULT ''",
+                    # 生成中会把半截正文写进 body：覆盖前先留一份上一版，可还原
+                    "ALTER TABLE novel_chapters ADD COLUMN body_prev TEXT NOT NULL DEFAULT ''"):
             try:
                 self._db.execute(ddl)
             except sqlite3.OperationalError:

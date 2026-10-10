@@ -32,6 +32,8 @@ _CARD_ALIASES = {
 }
 _FO_ALIASES = {"埋设": "plant", "埋": "plant", "强化": "reinforce",
                "回收": "pay", "收": "pay"}
+# 零宽字符（网页复制常带）：看着空白但 length>0，范文入库前必须剔掉
+_ZW_CHARS = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 _FB_ITEM_ALIASES = {"伏笔名": "name", "名字": "name", "名": "name",
                     "画面": "beat", "beat文本": "beat", "情节": "beat"}
 _BEAT_ITEM_ALIASES = {"拍点": "desc", "描述": "desc", "内容": "desc",
@@ -173,14 +175,16 @@ class NovelStorageMixin:
         return d
 
     def add_novel(self, title="", author="", genre="", style="",
-                  length_type="") -> dict:
+                  length_type="", style_ref="", cover="") -> dict:
         t = now_ms()
         uid = str(uuid.uuid4())
         self._execute(
-            "INSERT INTO novels (uid, title, author, genre, style, length_type, "
-            "device_id, rev, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            "INSERT INTO novels (uid, title, author, genre, style, style_ref, "
+            "cover, length_type, device_id, rev, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
             (uid, (title or "").strip()[:200], (author or "").strip()[:100],
              (genre or "").strip()[:50], (style or "").strip()[:20],
+             (style_ref or "").strip()[:64], (cover or "").strip()[:120],
              (length_type or "").strip()[:20], self.sync_device_id(), t, t))
         return self.get_novel(uid)
 
@@ -203,7 +207,8 @@ class NovelStorageMixin:
     def update_novel(self, uid: str, title=None, author=None, genre=None,
                      synopsis=None, volumes=None, status=None, style=None,
                      length_type=None, agent_note=None, agent_plan=None,
-                     agent_prefs=None, book_review=None):
+                     agent_prefs=None, book_review=None, style_ref=None,
+                     cover=None):
         sets, args = [], []
         if title is not None:
             sets.append("title = ?")
@@ -217,6 +222,12 @@ class NovelStorageMixin:
         if style is not None:
             sets.append("style = ?")
             args.append(str(style).strip()[:20])
+        if style_ref is not None:
+            sets.append("style_ref = ?")
+            args.append(str(style_ref).strip()[:64])
+        if cover is not None:
+            sets.append("cover = ?")
+            args.append(str(cover).strip()[:120])
         if length_type is not None:
             sets.append("length_type = ?")
             args.append(str(length_type).strip()[:20])
@@ -269,6 +280,96 @@ class NovelStorageMixin:
             "UPDATE novels SET deleted_at = ?, updated_at = ? "
             "WHERE uid = ? AND deleted_at IS NULL", (t, t, uid))
         return cur.rowcount > 0
+
+    # ---------- 参考风格库（范文 → 风格说明书，供各书引用） ----------
+
+    MAX_SAMPLES = 8              # 一篇风格最多参考 8 篇范文
+    MAX_SAMPLE_CHARS = 20000     # 单篇最多存 2 万字（够提炼风格，不撑爆库）
+
+    @staticmethod
+    def _style_row(row) -> dict:
+        d = dict(row)
+        try:
+            d["samples"] = json.loads(d.get("samples") or "[]")
+        except ValueError:
+            d["samples"] = []
+        if not isinstance(d["samples"], list):
+            d["samples"] = []
+        d["samples"] = [s for s in d["samples"] if isinstance(s, dict)]
+        return d
+
+    def _clean_samples(self, samples) -> tuple:
+        """范文归一：剔零宽字符、最多 8 篇、单篇 2 万字；返回 (json, 总字数)。"""
+        out, words = [], 0
+        for s in (samples or []):
+            if not isinstance(s, dict):
+                continue
+            raw = _ZW_CHARS.sub("", str(s.get("text") or "")).strip()
+            text = raw[:self.MAX_SAMPLE_CHARS]
+            if not text:
+                continue
+            out.append({"title": str(s.get("title") or "").strip()[:120],
+                        "text": text})
+            words += len(re.sub(r"\s", "", text))
+            if len(out) >= self.MAX_SAMPLES:
+                break
+        return json.dumps(out, ensure_ascii=False), words
+
+    def add_style(self, name="", card="", note="", samples=None) -> dict:
+        t = now_ms()
+        uid = str(uuid.uuid4())
+        payload, words = self._clean_samples(samples)
+        self._execute(
+            "INSERT INTO novel_styles (uid, name, card, note, samples, "
+            "source_words, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (uid, (name or "").strip()[:80], str(card or "")[:20000],
+             str(note or "")[:2000], payload, words, t, t))
+        return self.get_style(uid)
+
+    def get_style(self, uid: str):
+        return self._fetch_one("SELECT * FROM novel_styles WHERE uid = ?",
+                               (uid,), self._style_row)
+
+    def list_styles(self):
+        return self._fetch_all(
+            "SELECT * FROM novel_styles ORDER BY updated_at DESC", (),
+            self._style_row)
+
+    def update_style(self, uid: str, name=None, card=None, note=None,
+                     samples=None):
+        sets, args = [], []
+        if name is not None:
+            sets.append("name = ?")
+            args.append(str(name).strip()[:80])
+        if card is not None:
+            sets.append("card = ?")
+            args.append(str(card)[:20000])
+        if note is not None:
+            sets.append("note = ?")
+            args.append(str(note)[:2000])
+        if samples is not None:
+            payload, words = self._clean_samples(samples)
+            sets.append("samples = ?")
+            args.append(payload)
+            sets.append("source_words = ?")
+            args.append(words)
+        if not sets:
+            return self.get_style(uid)
+        sets.append("updated_at = ?")
+        args.append(now_ms())
+        args.append(uid)
+        self._execute(f"UPDATE novel_styles SET {', '.join(sets)} WHERE uid = ?",
+                      tuple(args))
+        return self.get_style(uid)
+
+    def delete_style(self, uid: str) -> bool:
+        """删风格：连带把引用它的书解绑（引用悬空会静默失效，不如清干净）。"""
+        cur = self._execute("DELETE FROM novel_styles WHERE uid = ?", (uid,))
+        if cur.rowcount <= 0:
+            return False
+        self._execute("UPDATE novels SET style_ref = '', updated_at = ? "
+                      "WHERE style_ref = ?", (now_ms(), uid))
+        return True
 
     # ---------- 章节 ----------
 
@@ -337,7 +438,9 @@ class NovelStorageMixin:
     # 不必把几十万字正文从库里拉出来；body 只在写正文/读正文时按章取。
     _CHAPTER_LIGHT_COLS = (
         "id, novel_uid, volume_idx, idx, title, card, outline, summary, "
-        "facts, timeline, status, issues, archive_log, word_count, updated_at")
+        "facts, timeline, status, issues, archive_log, word_count, updated_at, "
+        # 只带「有没有上一版」的标记，不把上一版正文也拖出来（几十万字）
+        "(body_prev <> '') AS has_prev")
 
     def list_chapters(self, novel_uid: str, with_body: bool = True):
         if with_body:
@@ -426,7 +529,7 @@ class NovelStorageMixin:
     def update_chapter(self, chapter_id: int, title=None, outline=None,
                        card=None, summary=None, timeline=None, body=None,
                        status=None, volume_idx=None, issues=None,
-                       archive_log=None, facts=None):
+                       archive_log=None, facts=None, body_prev=None):
         sets, args = [], []
         if title is not None:
             sets.append("title = ?")
@@ -454,6 +557,9 @@ class NovelStorageMixin:
             args.append(json.dumps(
                 archive_log if isinstance(archive_log, (dict, list)) else [],
                 ensure_ascii=False))
+        if body_prev is not None:
+            sets.append("body_prev = ?")
+            args.append(str(body_prev))
         if body is not None:
             sets.append("body = ?")
             args.append(str(body))
