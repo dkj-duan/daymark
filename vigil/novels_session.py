@@ -655,8 +655,10 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     out = na.run_tool_loop(ctx, "session", msgs, cfg,
                            on_event=on_event, on_progress=on_progress,
                            on_content=_stream if on_content else None,
-                           should_stop=should_stop, max_turns=10,
-                           on_think=on_think, on_activity=on_activity)
+                           should_stop=should_stop,
+                           on_think=on_think, on_activity=on_activity,
+                           # 工具上限可在「设置 → 小说 AI」调（0 = 内置：本轮 10 回合）
+                           **na.scene_limits(scene, turns=10))
     content = (out.get("text") or "").strip()
     events = list(out.get("events") or [])
     thinking = list(out.get("thinking") or [])
@@ -685,8 +687,12 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
                     "接着说「继续」我就从这儿往下做")
     # 保持模型给出的相对顺序，但重活/手术刀各自计数封顶
     n_heavy = n_cheap = 0
+    dropped = 0          # 超上限被丢掉的条数：要告诉用户，别静默
     selected: list[dict] = []
     deferred: list[str] = []
+    # 一回合的动作上限也可在设置里调（0 = 内置：生成类 6 / 手术刀 20）
+    max_actions = na.limit_of(scene, "max_actions", MAX_ACTIONS)
+    max_cheap = na.limit_of(scene, "max_cheap_actions", MAX_CHEAP_ACTIONS)
     for act in actions:
         kind = str(act.get("kind") or "")
         # 框架分阶段闸：一回合只推进一个大件（与工具层共用阶段账本）
@@ -697,11 +703,13 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
                 continue
             ctx.stages_used.add(stage)
         if kind in CHEAP_ACTION_KINDS:
-            if n_cheap >= MAX_CHEAP_ACTIONS:
+            if n_cheap >= max_cheap:
+                dropped += 1
                 continue
             n_cheap += 1
         else:
-            if n_heavy >= MAX_ACTIONS:
+            if n_heavy >= max_actions:
+                dropped += 1
                 continue
             n_heavy += 1
         selected.append(act)
@@ -747,6 +755,10 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
         logs.append(f"分阶段推进：本回合先做【{done}】；"
                     f"【{'、'.join(dict.fromkeys(deferred))}】留下一回合，"
                     "说「继续」我就接着做")
+    if dropped:
+        # 上限可以在「设置 → 小说 AI」调大；这里必须说清楚，否则用户以为全做完了
+        logs.append(f"本回合动作超过上限，还有 {dropped} 个没执行；"
+                    "说「继续」我接着做（上限可在设置 → 小说 AI 调大）")
     if logs:
         reply = reply.rstrip() + "\n" + "\n".join(f"· {x}" for x in logs)
     log.info("会话轮次结束 session=%s 动作=%d 回复=%d字 事件=%d",

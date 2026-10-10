@@ -26,6 +26,29 @@ THINK_CHARS = 6000            # 单轮思考的展示截断（按轮分段，前
 PREVIEW_CHARS = 200           # 事件预览长度
 FAIL_CIRCUIT = 3              # 同工具连续失败熔断
 
+
+def limit_of(scene, key: str, default: int) -> int:
+    """场景设置里的一个智能体上限；**0 / 缺省 = 用 default（内置值）**。
+
+    把 0 当「没设」是刻意的：默认行为必须和没有这个设置时一模一样，
+    用户想放开或收紧再填数字（设置页 → 小说 AI）。
+    """
+    try:
+        v = int((scene or {}).get(key) or 0)
+    except (TypeError, ValueError):
+        v = 0
+    return v or default
+
+
+def scene_limits(scene, *, turns: int = MAX_TURNS) -> dict:
+    """run_tool_loop 的两个上限参数：每回合工具调用次数 + 工具轮次。
+
+    tool_calls 设了就覆盖各角色默认预算（规划 6 / 写手 8 / 评审 12…），
+    tool_turns 设了就覆盖 max_turns（写章 6、会话 10）。"""
+    calls = limit_of(scene, "tool_calls", 0)
+    return {"max_calls": calls or None,
+            "max_turns": limit_of(scene, "tool_turns", turns)}
+
 # 人物命运级变更：工具拒绝直接写，返回提案要求人工确认（HITL）。
 # 「死」单字也拦（撞死/病死/战死都算），但先把「死守/死磕」这类固定搭配
 # 剥掉再匹配——误伤太多人工确认就成了噪音。「消失/退出」误伤面太大

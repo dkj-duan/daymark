@@ -172,7 +172,8 @@ def invoke(storage, novel_uid: str, chapter_id, action: str, cfg: dict,
             ctx, role, messages, acfg, temperature=temperature,
             max_tokens=max_tokens, on_event=on_event,
             on_progress=on_progress, on_content=on_content,
-            should_stop=should_stop, llm_meta=llm_meta)
+            should_stop=should_stop, llm_meta=llm_meta,
+            **novels_agent.scene_limits(scene))
         return out.get("text") or "", out.get("error"), {
             "tool_out": out, **llm_meta}
     if on_delta is not None:

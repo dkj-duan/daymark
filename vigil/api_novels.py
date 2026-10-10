@@ -806,7 +806,9 @@ class NovelApiMixin:
                     on_event=on_event, on_progress=on_progress,
                     on_content=on_content,
                     should_stop=lambda: bool(job.get("stop")),
-                    on_think=on_think, on_activity=on_activity)
+                    on_think=on_think, on_activity=on_activity,
+                    # 工具上限来自「设置 → 小说 AI」（0 = 用角色内置预算）
+                    **(agent.get("limits") or {}))
                 final_text = out.get("text") or ""
                 if not got_live["text"]:
                     # 无流式内容（如模型只回工具后由强制收尾）：分片推入
@@ -934,7 +936,9 @@ class NovelApiMixin:
             agent = {"role": role, "ctx": novels_agent.ToolContext(
                 storage=self.storage, novel_uid=novel_uid,
                 chapter_id=chapter_id or 0, run_id=self._ai_job_id(),
-                cfg=cfg)}
+                cfg=cfg),
+                # 工具调用次数/轮次上限走设置（0 = 角色内置）
+                "limits": novels_agent.scene_limits(scene)}
         job_id = self._job_start(
             [{"role": "system", "content": system},
              {"role": "user", "content": user}],

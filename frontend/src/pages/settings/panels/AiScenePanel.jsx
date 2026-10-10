@@ -186,6 +186,31 @@ export function NovelAiPanel({ scene, setScene, connections }) {
           <FieldSwitch checked={scene.tools_enabled !== false}
                        onChange={(v) => setScene({ tools_enabled: v })} />
         </SettingRow>
+        {/* 智能体调用上限：0 一律表示「用内置值」，默认行为与没有这些设置时一致 */}
+        <SettingRow label="工具调用次数"
+                    hint="一回合最多调几次工具（查卡/改正文都算）；0 = 用内置（规划 6 / 写手 8 / 评审 12 / 会话 12）">
+          <InputNumber min={0} max={60}
+                       value={scene.tool_calls ?? 0}
+                       onChange={(v) => setScene({ tool_calls: v ?? 0 })} />
+        </SettingRow>
+        <SettingRow label="工具轮次上限"
+                    hint="模型→工具→模型 最多往复几轮；0 = 用内置（写整章 6、聊天会话 10）">
+          <InputNumber min={0} max={40}
+                       value={scene.tool_turns ?? 0}
+                       onChange={(v) => setScene({ tool_turns: v ?? 0 })} />
+        </SettingRow>
+        <SettingRow label="每回合生成类动作"
+                    hint="一回合最多起几个大活（写章 / 生成总纲 / 规划伏笔…）；0 = 用内置 6">
+          <InputNumber min={0} max={40}
+                       value={scene.max_actions ?? 0}
+                       onChange={(v) => setScene({ max_actions: v ?? 0 })} />
+        </SettingRow>
+        <SettingRow label="每回合手术刀动作"
+                    hint="一回合最多改几处正文（本地字符串操作，不额外花钱）；0 = 用内置 20">
+          <InputNumber min={0} max={200}
+                       value={scene.max_cheap_actions ?? 0}
+                       onChange={(v) => setScene({ max_cheap_actions: v ?? 0 })} />
+        </SettingRow>
       </SettingRows>
     </div>
   );

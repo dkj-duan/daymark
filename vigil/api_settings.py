@@ -642,6 +642,16 @@ class SettingsApiMixin:
                     cur["auto_polish"] = bool(s_in["auto_polish"])
                 if "tools_enabled" in s_in:
                     cur["tools_enabled"] = bool(s_in["tools_enabled"])
+                # 智能体调用上限（0 = 用内置值）
+                if "tool_calls" in s_in and s_in["tool_calls"] is not None:
+                    cur["tool_calls"] = _clamp_int(s_in["tool_calls"], 0, 60, 0)
+                if "tool_turns" in s_in and s_in["tool_turns"] is not None:
+                    cur["tool_turns"] = _clamp_int(s_in["tool_turns"], 0, 40, 0)
+                if "max_actions" in s_in and s_in["max_actions"] is not None:
+                    cur["max_actions"] = _clamp_int(s_in["max_actions"], 0, 40, 0)
+                if "max_cheap_actions" in s_in and s_in["max_cheap_actions"] is not None:
+                    cur["max_cheap_actions"] = _clamp_int(
+                        s_in["max_cheap_actions"], 0, 200, 0)
         self.storage.set_setting("ai", new)
 
     def _save_clipboard_settings(self, c_in):

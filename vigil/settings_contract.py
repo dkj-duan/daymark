@@ -67,12 +67,17 @@ DEFAULTS: dict[str, Any] = {
                   "system_extra": "", "temperature": -1, "max_tokens": 4000},
         # novel 场景：写手/评审分连接分模型、评审轮次、工具与润色开关（智能体）。
         # thinking / review_thinking 是写手与评审各自的思考开关（auto = 跟随连接）。
+        # tool_calls / tool_turns / max_actions / max_cheap_actions：智能体的调用
+        # 上限，**0 = 用内置值**（规划 6/写手 8/评审 12 次工具、写章 6 轮/会话 10 轮、
+        # 每回合 6 个生成类动作 / 20 个手术刀动作），设了才覆盖。
         "novel": {"connection_id": "", "model": "",
                   "system_extra": "", "temperature": -1, "max_tokens": 16000,
                   "review_connection_id": "", "review_model": "",
                   "thinking": "auto", "review_thinking": "auto",
                   "loop_rounds": 3, "review_extra": "", "auto_polish": True,
-                  "tools_enabled": True},
+                  "tools_enabled": True,
+                  "tool_calls": 0, "tool_turns": 0,
+                  "max_actions": 0, "max_cheap_actions": 0},
     },
     "notify": {
         "toast": True,
@@ -641,6 +646,11 @@ def ai_view(stored: dict | None) -> dict:
         "review_extra": str(novel_raw.get("review_extra") or "")[:4000],
         "auto_polish": bool(novel_raw.get("auto_polish", True)),
         "tools_enabled": bool(novel_raw.get("tools_enabled", True)),
+        # 智能体调用上限：0 = 用内置值（见 DEFAULTS 注释）
+        "tool_calls": _clamp_field(novel_raw, "tool_calls", 0, 60, 0),
+        "tool_turns": _clamp_field(novel_raw, "tool_turns", 0, 40, 0),
+        "max_actions": _clamp_field(novel_raw, "max_actions", 0, 40, 0),
+        "max_cheap_actions": _clamp_field(novel_raw, "max_cheap_actions", 0, 200, 0),
     })
     return {"ssh": scene(raw.get("ssh") or {}),
             "notes": scene(raw.get("notes") or {}),
