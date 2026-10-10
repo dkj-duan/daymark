@@ -275,43 +275,8 @@
 .nw-batch-form .ant-input-number { width: 90px; }
 .nw-batch-hint { font-size: 12px; color: var(--text3); }
 
-/* ---------- 右栏（搜索 + 计数签 + 图标卡片流） ---------- */
-.nv-side {
-  width: 50px; flex: none; position: relative; display: flex; flex-direction: column;
-  min-height: 0; background: var(--card); border: 1px solid var(--border);
-  border-radius: 14px; padding: 10px 6px;
-}
-/* 贴边抽屉：竖排 tab 常驻，点开才滑出面板（覆盖在正文之上，不挤压写作区） */
-.nv-tabs { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.nv-tab {
-  border: none; background: none; cursor: pointer; border-radius: 10px;
-  writing-mode: vertical-rl; letter-spacing: .18em;
-  font-size: 13px; color: var(--text3); padding: 14px 7px;
-}
-.nv-tab:hover { color: var(--text2); background: var(--surface-3); }
-.nv-tab.on { color: var(--primary); font-weight: 700; background: var(--primary-weak); }
-/* 抽屉头部：当前分区名 + 收起 */
-.nv-panel-head {
-  display: flex; align-items: center; justify-content: space-between;
-  padding-bottom: 8px; border-bottom: 1px solid var(--soft-border);
-}
-.nv-panel-title { font-size: 13px; font-weight: 700; color: var(--text); letter-spacing: .04em; }
-.nv-panel-x {
-  width: 24px; height: 24px; border: none; border-radius: 7px; cursor: pointer;
-  background: none; color: var(--text3); font-size: 12px;
-  display: inline-flex; align-items: center; justify-content: center;
-}
-.nv-panel-x:hover { background: var(--surface-3); color: var(--red); }
-.nv-side:not(.open) .nv-tabbody { display: none; }
-.nv-side .nv-tabbody {
-  position: absolute; top: 0; right: 100%; bottom: 0; z-index: 7;
-  width: min(360px, calc(100vw - 170px)); margin-right: 10px;
-  overflow-y: auto; padding: 12px;
-  display: flex; flex-direction: column; gap: 8px;
-  background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-  box-shadow: var(--shadow-3);
-  animation: nwg-in .2s cubic-bezier(.16, 1, .3, 1) both;
-}
+/* ---------- 设定卡的样式（.nvb*）：原本长在右侧抽屉里，
+   现在由 NovelBookPanel（作品总览）使用。抽屉外壳 .nv-side 已删。 ---------- */
 
 .nvb { display: flex; flex-direction: column; gap: 8px; }
 .nvb-tools { display: flex; gap: 7px; }
@@ -591,32 +556,6 @@
   display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px;
 }
 
-/* 工作台健康度面板 */
-.nvo-health-stats {
-  display: flex; flex-wrap: wrap; gap: 10px 14px;
-  font-size: 12px; color: var(--text3); margin-bottom: 8px;
-}
-.nvo-health-stats b { color: var(--text); font-weight: 700; }
-.nvo-health-risks {
-  margin: 0; padding: 0; list-style: none;
-  display: flex; flex-direction: column; gap: 5px;
-}
-.nvo-health-risks li {
-  font-size: 12px; line-height: 1.6; padding: 5px 10px;
-  border-radius: 8px; color: var(--text2);
-  background: var(--surface-3); border-left: 3px solid var(--text3);
-}
-.nvo-health-risks li.high {
-  border-left-color: var(--red); background: var(--red-bg); color: var(--red);
-}
-.nvo-health-risks li.mid {
-  border-left-color: var(--orange, #f59e0b);
-  background: rgba(245, 158, 11, .12); color: var(--orange, #b45309);
-}
-.nvo-health-risks li.low {
-  border-left-color: var(--primary); color: var(--text2);
-}
-
 /* 细纲表单：beat 说明 */
 .nvc-beats { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
 .nvc-beat {
@@ -631,22 +570,7 @@
   padding: 3px 8px; background: var(--surface-3); border-radius: 6px;
 }
 
-/* ---------- 右栏「总览」：健康度 + 伏笔账本 ---------- */
-.nv-ov { display: flex; flex-direction: column; gap: 18px; }
-.nv-sec { display: flex; flex-direction: column; gap: 10px; }
-.nv-sec-head {
-  font-size: 12px; font-weight: 700; color: var(--text2);
-  letter-spacing: .04em; text-transform: uppercase;
-  display: flex; align-items: center; gap: 8px;
-}
-.nv-sec-head em {
-  font-style: normal; font-weight: 500; color: var(--text3);
-  font-size: 11px;
-}
-.nv-sec-head::before {
-  content: ''; width: 3px; height: 12px; border-radius: 2px;
-  background: var(--primary); flex: none;
-}
+/* ---------- 健康度 KPI（作品总览「健康」页签） ---------- */
 .nv-kpis {
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
 }
@@ -679,40 +603,6 @@
 .nv-risks li.mid i { background: var(--orange, #f59e0b); }
 .nv-risks li.low { color: var(--text2); }
 .nv-risks li.low i { background: var(--primary); }
-
-.nv-ledger {
-  margin: 0; padding: 0; list-style: none;
-  display: flex; flex-direction: column; gap: 6px;
-}
-.nv-leg {
-  display: flex; align-items: center; gap: 10px;
-  padding: 9px 11px; border-radius: 10px;
-  background: var(--surface-3);
-  border-left: 3px solid var(--border);
-}
-.nv-leg.planned { border-left-color: var(--text3); }
-.nv-leg.planted { border-left-color: var(--orange, #f59e0b); }
-.nv-leg.reinforced { border-left-color: var(--primary); }
-.nv-leg.paid { border-left-color: var(--green); opacity: .72; }
-.nv-leg-fb {
-  font-size: 10px; font-weight: 800; color: var(--text3);
-  font-variant-numeric: tabular-nums; flex: none;
-  width: 32px;
-}
-.nv-leg-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.nv-leg-name {
-  font-size: 12.5px; font-weight: 600; color: var(--text);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.nv-leg-meta { font-size: 10.5px; color: var(--text3); line-height: 1.5; }
-.nv-leg-st {
-  flex: none; font-size: 10.5px; font-weight: 700;
-  padding: 2px 8px; border-radius: 999px;
-}
-.nv-leg-st.s-planned { background: var(--border); color: var(--text3); }
-.nv-leg-st.s-planted { background: rgba(245, 158, 11, .16); color: var(--orange, #b45309); }
-.nv-leg-st.s-reinforced { background: rgba(37, 99, 235, .12); color: var(--primary); }
-.nv-leg-st.s-paid { background: var(--green-bg); color: var(--green); }
 
 /* 目录行：悬停更明显、当前章高亮加粗 */
 .nw-chapters li.on .nwc-row { font-weight: 700; }
@@ -2515,19 +2405,6 @@ li.on > .nwc-row {
 .nwx-assist-head .online { font-size: 11px; color: var(--primary); }
 .nwx-assist .nws { height: 100%; min-height: 0; flex: 1; }
 
-/* 右侧设定抽屉浮层化（点总览/快捷工具打开，不挤占写作区） */
-.nwx .nv-side {
-  position: absolute; top: 12px; right: 12px; bottom: 12px; width: 440px;
-  z-index: 40; border-radius: 14px; box-shadow: var(--shadow-1);
-  transform: translateX(calc(100% + 24px)); transition: transform .22s ease;
-  display: flex; min-height: 0;
-}
-.nwx .nv-side.open { transform: none; }
-.nwx .nv-side .nv-tabs { display: none; }
-.nwx .nv-side .nv-tabbody {
-  position: static; right: auto; width: auto; flex: 1; min-height: 0;
-}
-
 /* ===== 右栏第二版：AI 助手全高 ===== */
 .nwx-right .nwx-assist { flex: 1; }
 
@@ -2576,6 +2453,12 @@ li.on > .nwc-row {
   border-left: 2px solid var(--primary); padding: 2px 0 2px 8px; margin-top: 3px;
 }
 .nbp-row i.nbp-anchor.done { color: var(--text3); border-left-color: var(--border); }
+/* 时间线页签：死线/时间基准概览 + 各章时间推进 */
+.nbp-tlsum {
+  display: flex; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--text3);
+  padding: 8px 11px; background: var(--surface-3); border-radius: 10px;
+}
+.nbp-tlchs { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; }
 .nbp-stats {
   display: flex; gap: 16px; font-size: 11px; color: var(--text3);
   padding: 10px 12px; background: var(--surface-3); border-radius: 10px;

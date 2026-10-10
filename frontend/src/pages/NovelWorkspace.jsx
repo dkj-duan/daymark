@@ -12,7 +12,6 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import TiptapEditor from '../components/TiptapEditor.jsx';
-import NovelSidePanel from '../components/NovelSidePanel.jsx';
 import NovelSessionChat from '../components/NovelSessionChat.jsx';
 import GenesisProgress from '../components/GenesisProgress.jsx';
 import AiChatBubble from '../components/AiChatBubble.jsx';
@@ -516,7 +515,8 @@ export default function NovelWorkspace({ uid, go }) {
   const [chatFocus, setChatFocus] = useState(0);    // 聚焦右栏对话输入
   const [agentStatus, setAgentStatus] = useState(null);  // 右栏助手状态
   const [health, setHealth] = useState(null);       // 全局健康卡（左栏）
-  const [bookTab, setBookTab] = useState(null);     // 新版总览面板（null=关）
+  const [bookTab, setBookTab] = useState(null);     // 作品总览面板（null=关）
+  const [bibleSuggestions, setBibleSuggestions] = useState(null);  // AI 提炼建议
   const [batchShow, setBatchShow] = useState(true);  // 整页动画面板（可收起后台跑）
   const [noKey, setNoKey] = useState(false);
   const [chQuery, setChQuery] = useState('');
@@ -531,7 +531,6 @@ export default function NovelWorkspace({ uid, go }) {
   const edApiRef = useRef(null);       // ChapterEditor 暴露的编辑器 API
   const rootRef = useRef(null);        // 工作台根容器（AI 悬浮球定位）
   const aiBarRef = useRef(null);
-  const sidePanelRef = useRef(null);
   const navListRef = useRef(null);     // 章节目录：切章自动滚到当前项
   const editorScrollRef = useRef(null); // 正文滚动容器（切章回顶）
   const stopAiRef = useRef(false);
@@ -1024,8 +1023,8 @@ export default function NovelWorkspace({ uid, go }) {
         preview: `人物 ${(data.character_updates || []).length + (data.new_characters || []).length} · `
           + `伏笔 ${(data.foreshadow_planted || []).length + (data.foreshadow_paid || []).length}`,
         actions: [{
-          key: 'go', label: '去右侧「存档」确认写回', primary: true,
-          onClick: () => sidePanelRef.current?.openTab?.('archive'),
+          key: 'go', label: '去作品总览「存档」确认写回', primary: true,
+          onClick: () => openBook('archive'),
         }],
       });
     } else if (action === 'polish_chapter') {
@@ -1063,8 +1062,8 @@ export default function NovelWorkspace({ uid, go }) {
           : '本章未发现一致性问题',
         preview: null,
         actions: [{
-          key: 'go', label: '去右侧「存档」看问题清单', primary: true,
-          onClick: () => sidePanelRef.current?.openTab?.('archive'),
+          key: 'go', label: '去作品总览「存档」看问题清单', primary: true,
+          onClick: () => openBook('archive'),
         }],
       });
     } else if (action === 'verify_chapter') {
@@ -1125,24 +1124,27 @@ export default function NovelWorkspace({ uid, go }) {
         }, 400);
       }
     } else if (action === 'synopsis_draft' || action === 'volume_summary') {
-      setAiDraft({ text, target: action === 'synopsis_draft' ? 'synopsis' : 'volume',
+      const isSyn = action === 'synopsis_draft';
+      setAiDraft({ text, target: isSyn ? 'synopsis' : 'volume',
                    volIdx: opts.volIdx ?? null });
-      message.success(action === 'synopsis_draft'
-        ? '总纲草稿已生成：右侧「章纲」页签的卡片里点「应用」才会写入'
-        : '卷纲草稿已生成：在卷卡上点「应用」写入');
+      message.success(isSyn
+        ? '总纲草稿已生成：作品总览「总纲」里点「应用」才会写入'
+        : '卷纲草稿已生成：作品总览「章纲」的卷卡上点「应用为卷摘要」写入');
       showGenResult({
-        kind: action === 'synopsis_draft' ? 'synopsis_draft' : 'volumes',
-        title: action === 'synopsis_draft' ? '总纲草稿已生成' : '卷纲草稿已生成',
+        kind: isSyn ? 'synopsis_draft' : 'volumes',
+        title: isSyn ? '总纲草稿已生成' : '卷纲草稿已生成',
         summary: '点「应用」才会写入——先看一眼再定稿',
         preview: text.slice(0, 180) + (text.length > 180 ? '…' : ''),
         actions: [{
-          key: 'go', label: '去右侧「章纲」应用', primary: true,
-          onClick: () => sidePanelRef.current?.openTab?.('outline'),
+          key: 'go', label: isSyn ? '去作品总览「总纲」应用' : '去作品总览「章纲」应用',
+          primary: true,
+          onClick: () => openBook(isSyn ? 'synopsis' : 'outline'),
         }],
       });
     } else if (action === 'extract_bible') {
       if (!data?.suggestions) { message.error('提炼结果解析失败'); return; }
-      sidePanelRef.current?.receiveSuggestions(data.suggestions);
+      setBibleSuggestions(data.suggestions);
+      openBook('bible');
     } else if (action === 'bible_from_synopsis') {
       // 从总纲生成设定集：人物（含驱动力）/世界观逐卡落库
       if (!data || (!data.characters && !data.worlds)) {
@@ -1360,8 +1362,8 @@ export default function NovelWorkspace({ uid, go }) {
               kind: 'fix', title: '无法自动修复',
               summary: `${data.reason || '需要人工处理'}（正文保持原样）`,
               actions: [{
-                key: 'go', label: '去右侧「存档」看问题清单', primary: true,
-                onClick: () => sidePanelRef.current?.openTab?.('archive'),
+                key: 'go', label: '去作品总览「存档」看问题清单', primary: true,
+                onClick: () => openBook('archive'),
               }],
             });
           } else {
@@ -2099,27 +2101,6 @@ export default function NovelWorkspace({ uid, go }) {
           </div>
         </aside>
 
-        <NovelSidePanel
-          ref={sidePanelRef}
-          novel={novel} chapters={chapters} bible={bible} chapter={chapter}
-          currentNo={chapter ? chNo(chapter) : 0}
-          archiveData={archiveData} issues={reviewList} aiDraft={aiDraft}
-          aiRunning={aiRunning}
-          onApplyArchive={applyArchive}
-          onRunAi={runAi}
-          onBibleReload={(cards) => setBible(cards)}
-          onNovelReload={(n) => setNovel(n)}
-          onClearDraft={() => setAiDraft(null)}
-          onSwitchChapter={switchChapter}
-          onFixIssue={fixIssue}
-          onDismissIssue={dismissIssue}
-          planJob={planJob}
-          onPlanVolume={planVolume}
-          onOpenGenesis={openGenesis}
-          onDraftText={(t) => setAiDraft((o) => (o ? { ...o, text: t } : o))}
-          uid={uid}
-        />
-
       <NovelAiBar
         ref={aiBarRef}
         open={aiOpen} uid={uid} chapterId={currentId}
@@ -2183,25 +2164,38 @@ export default function NovelWorkspace({ uid, go }) {
         }}
       />
 
-      {/* 新版作品总览面板（点左栏「作品总览」入口打开；要深改再进旧抽屉） */}
+      {/* 作品总览：唯一「看 + 改」面板（左栏入口 / AI 变更条 / 通知卡都落到这里） */}
       <NovelBookPanel
         open={!!bookTab}
         tab={bookTab}
+        uid={uid}
         novel={novel || {}}
         chapters={chapters}
         bible={bible}
         chapter={chapter}
         currentNo={chapter ? chNo(chapter) : 0}
         health={health}
+        aiDraft={aiDraft}
+        aiRunning={aiRunning}
+        issues={reviewList}
+        archiveData={archiveData}
+        planJob={planJob}
+        suggestions={bibleSuggestions}
+        onDismissSuggestion={(s) => setBibleSuggestions(
+          (old) => (old || []).filter((x) => x !== s))}
+        onRunAi={runAi}
+        onNovelReload={(n) => setNovel(n)}
+        onBibleReload={(cards) => setBible(cards)}
+        onClearDraft={() => setAiDraft(null)}
+        onDraftText={(t) => setAiDraft((o) => (o ? { ...o, text: t } : o))}
+        onApplyArchive={applyArchive}
+        onFixIssue={fixIssue}
+        onDismissIssue={dismissIssue}
+        onPlanVolume={planVolume}
+        onOpenGenesis={openGenesis}
         onClose={() => setBookTab(null)}
-        onEdit={(t) => {
-          setBookTab(null);
-          sidePanelRef.current?.openTab?.(t);
-        }}
-        onSwitchChapter={(id) => {
-          setBookTab(null);
-          switchChapter(id);
-        }}
+        /* 面板里点章不关面板：接着看这一章的细纲/存档就是本意 */
+        onSwitchChapter={switchChapter}
       />
 
       {/* 正文冲突二选一：AI 写入 vs 本地未保存输入（谁也不默默吞谁） */}
