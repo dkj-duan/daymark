@@ -1168,8 +1168,13 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
     # ②b 写手→评审→修稿循环
     loop_rounds = _scene_loop_rounds(scene)
 
+    review_box: dict = {}      # 评审原始输出（解析失败时给人看）
+    degraded: list = []        # 评审/存档降级的痕迹（收尾统一落章节 + 面板）
+
     def critic_verdict(label=None):
-        v = nm.parse_json_block(_call("verify_chapter", 0.2, label=label)[0])
+        raw_v = _call("verify_chapter", 0.2, label=label)[0]
+        review_box["raw"] = raw_v or ""
+        v = nm.parse_json_block(raw_v)
         if not isinstance(v, dict):
             return None
         qc = novels_agent.quality_checks(storage, novel_uid, chapter_id)
@@ -1251,8 +1256,17 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
         if isinstance(data, dict) and data.get("summary"):
             nm.apply_archive(storage, novel_uid, chapter_id, data)
         else:
+            # 存档 JSON 不可解析/缺 summary：只能退化成写摘要——**没有归档记录**。
+            # 以前这里完全静默，用户看到的就是「批量生成之后没有归档」（真实反馈）。
             summary_txt, _ = _call("chapter_summary", 0.3)
             storage.update_chapter(chapter_id, summary=summary_txt[:2000])
+            degraded.append({"type": "archive_unparsed",
+                             "detail": "存档没有返回可解析数据（缺 summary），已退化为"
+                                       "只写摘要——本章没有归档记录，可重跑一次存档",
+                             "quote": str(archive_txt or "")[:120]})
+            log.warning("存档结论解析失败，退化为只写摘要 chapter=%s raw=%r",
+                        chapter_id, str(archive_txt or "")[:60])
+            out["archive_unparsed"] = True
     except RuntimeError as e:
         out["error"] = str(e)
 
@@ -1267,6 +1281,29 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
                                              its)
         out["issues"] = its
         for it in its:
+            rep.issue(it)
+    elif auto_review and last_verdict is None and not rep.stopped():
+        # 评审没给出可解析结论：匹配度落不了库。**不许静默**——前端「写整章」
+        # 那条链空清单也会落一次结论，服务端这条不落就会显得"没有匹配度"，
+        # 用户只会以为功能坏了（真实反馈）。记一条问题让人看见、可重跑审查。
+        raw = str(review_box.get("raw") or "")[:120]
+        degraded.append({"type": "review_unparsed",
+                         "detail": "评审没有返回可解析的结论（JSON 解析失败），"
+                                   "本章未生成细纲匹配度——可重跑一次审查",
+                         "quote": raw})
+        log.warning("评审结论解析失败，跳过匹配度落库 chapter=%s raw=%r",
+                    chapter_id, raw[:60])
+        out["review_unparsed"] = True
+
+    # 降级痕迹落库：必须在这里写（写 body 会清 issues，收尾之后才安全），
+    # 只落到面板等于没落——用户是在章节的「审查」里找它的
+    if degraded and not rep.stopped():
+        try:
+            cur_its = (storage.get_chapter(chapter_id) or {}).get("issues") or []
+            storage.update_chapter(chapter_id, issues=list(cur_its) + degraded)
+        except Exception:   # noqa: BLE001 - 落痕失败不挡结果
+            log.exception("降级痕迹落库失败 chapter=%s", chapter_id)
+        for it in degraded:
             rep.issue(it)
     return out
 

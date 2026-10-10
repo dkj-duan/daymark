@@ -2077,6 +2077,53 @@ class NovelApiTest(unittest.TestCase):
         self.assertIn("时间死线", ins)
 
 
+    def test_batch_surfaces_unparsed_review_and_archive(self):
+        """评审/存档 JSON 解析失败时必须留下痕迹——不许静默。
+
+        前端「写整章」那条链空清单也会落一次结论，服务端这条不落就会显示成
+        「批量之后没有归档、没有匹配度」，用户只会以为功能坏了（真实反馈）；
+        现在至少记成问题清单，看得见、可重跑。
+        """
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
+            tail = messages[1]["content"]
+            if "misses" in tail:
+                return ("我审了一遍，感觉还行。", None)        # 非 JSON → 解析失败
+            if "摘要" in tail:
+                return ("本章摘要：林晚舟回城。", None)
+            if "存档" in tail:
+                return ("已存档，没问题。", None)              # 非 JSON → 降级
+            return ('{"title":"第一章","outline":"回城",'
+                    '"characters":["林晚舟"],"scene":"屿城","conflict":"奔丧",'
+                    '"foreshadow_ops":{"plant":[],"pay":[]},'
+                    '"time_place":"第1天"}', None)
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None, **kw):
+            body = "正文内容。林晚舟回到屿城。"
+            if on_delta:
+                on_delta(body, "")
+            return (body, "", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
+             mock.patch("vigil.reports.llm_call_stream",
+                        side_effect=fake_stream):
+            self.call("POST", f"/api/novels/{self.uid}/generate-batch",
+                      {"from": 1, "to": 1})
+            st = {}
+            for _ in range(200):
+                _, st = self.call("GET", f"/api/novels/{self.uid}/batch-status")
+                if st.get("done"):
+                    break
+                time.sleep(0.05)
+        self.assertTrue(st["done"], st)
+        ch = self.storage.get_chapter(self.cid)
+        types = {i.get("type") for i in (ch.get("issues") or [])}
+        self.assertIn("review_unparsed", types, "评审解析失败要留痕")
+        self.assertIn("archive_unparsed", types, "存档降级要留痕")
+        self.assertIsNone((ch.get("card") or {}).get("match_score"),
+                          "没解析出结论就不该凭空给匹配度")
+        self.assertTrue(ch.get("summary"), "摘要兜底照旧要写")
+
     def test_batch_volume_review_when_volume_finished(self):
         """批量写完本卷 → 顺手跑一次全书审读（与自动续写同一套卷末复盘）。"""
         from vigil import novels as nm

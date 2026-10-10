@@ -103,6 +103,10 @@ class FlowTruncationTest(unittest.TestCase):
                 return gen_text, None, meta
             if action == "continue":
                 return cont_text, None, {}
+            if action == "archive":
+                # 存档要给出可解析的 JSON：空串会被认定为「存档降级」并记问题
+                return ('{"summary":"摘要：糖浆熬好了。","timeline":"第1天"}',
+                        None, {})
             return "", None, {}
 
         with mock.patch.object(novels_flow, "invoke", fake_invoke):
