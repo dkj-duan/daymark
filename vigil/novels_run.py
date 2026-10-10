@@ -166,8 +166,7 @@ class _RunReporter:
 
 def _has_must_pay(storage, novel_uid: str) -> bool:
     from . import novels as nm
-    return any(nm.fb_must_pay(f.get("strength"))
-               for f in nm.open_foreshadows(storage, novel_uid))
+    return nm.has_must_pay(storage, novel_uid)
 
 
 def _finish(storage, run_id: int, st: dict, status: str, reason: str) -> None:

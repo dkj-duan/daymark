@@ -783,6 +783,14 @@ def scrub_dangling_pays(storage, novel_uid: str) -> int:
     return n
 
 
+def has_must_pay(storage, novel_uid: str) -> bool:
+    """还有没有「必收」强度的伏笔没归宿。
+
+    续写引擎与批量生成的「伏笔缺口补位」共用这一条判断（别再各写一份）。"""
+    return any(fb_must_pay(f.get("strength"))
+               for f in open_foreshadows(storage, novel_uid))
+
+
 def ensure_outline_runway(storage, novel_uid: str, keep: int = 2) -> list:
     """细纲跑道兜底：必收伏笔没归宿、又一章可写章都没有 → 自动补待写章。
 
@@ -2468,7 +2476,7 @@ def apply_archive(storage, novel_uid: str, chapter_id: int, data: dict) -> dict:
     for f in data.get("foreshadow_paid") or []:
         card = fb_cards.get(f.get("name") if isinstance(f, dict) else str(f))
         if card and (card.get("extras") or {}).get("status", "open") \
-                in ("open", "planted", "reinforced", "candidate"):
+                in ("open", "planned", "planted", "reinforced", "candidate"):
             ex = dict(card.get("extras") or {})
             journal["paid"].append({
                 "card_id": card["id"], "name": card["name"],

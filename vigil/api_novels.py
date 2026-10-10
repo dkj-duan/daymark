@@ -1099,8 +1099,15 @@ class NovelApiMixin:
 
         def _work():
             fails = 0
+            reviewed_vols: set = set()   # 卷末复盘过的卷（一卷只跑一次全书审读）
+            runway_rounds = 0            # 伏笔缺口补位轮数（最多两轮，别越写越多）
+            initial_ids = {c["id"] for c in chapters}   # 范围外的老章绝不碰
             try:
-                for ch in targets:
+                queue = list(targets)   # 可增长：伏笔缺口补位会往后追加待写章
+                qi = 0
+                while qi < len(queue):
+                    ch = queue[qi]
+                    qi += 1
                     if job["stop"]:
                         break
                     job["current_id"] = ch["id"]
@@ -1145,6 +1152,19 @@ class NovelApiMixin:
                     else:
                         fails = 0
                         job["done_ch"] += 1
+                        # ① 卷末复盘点（与自动续写同一套：本卷写完顺手全书审读）
+                        self._batch_volume_review(job, novel_uid, ch, queue, qi,
+                                                  reviewed_vols, cfg, scene)
+                        # ② 伏笔缺口补位（与自动续写同一套：必收伏笔没归宿 → 补章接着写）
+                        if (qi >= len(queue) and runway_rounds < 2
+                                and not job["stop"]):
+                            newly = self._batch_runway_fill(
+                                job, novel_uid, {c["id"] for c in queue},
+                                initial_ids)
+                            if newly:
+                                queue.extend(newly)
+                                job["total"] = len(queue)
+                                runway_rounds += 1
             except Exception as e:   # noqa: BLE001 - 批量长任务兜底
                 job["error"] = str(e)
                 log.exception("批量%s失败：novel=%s chapter=%s",
@@ -1153,10 +1173,85 @@ class NovelApiMixin:
             finally:
                 job["running"] = False
                 job["done"] = True
+                # 收尾汇总：补位/复盘这两条早期消息会被 8 条上限挤掉，最后再报一次
+                tail = []
+                if job.get("runway_fills"):
+                    tail.append(f"伏笔缺口补位 {len(job['runway_fills'])} 章")
+                if job.get("volume_reviews"):
+                    tail.append("卷末复盘 "
+                                + "、".join(f"第{v}卷" for v in job["volume_reviews"]))
+                if tail:
+                    _push_batch_msg(job, "批量收尾", "；".join(tail))
                 self._release_novel_job(novel_uid)
 
         self._start_novel_job(novel_uid, _work, f"novel-batch-{novel_uid[:6]}")
         return 200, {"ok": True}
+
+    def _batch_volume_review(self, job, novel_uid, ch, queue, qi, reviewed,
+                             cfg, scene):
+        """卷末复盘点：本卷正文全部写完、且本批在本卷的目标也跑完了 → 全书审读。
+
+        与自动续写同样的走停策略（那边写在 novels_run 的「卷末复盘点」）。
+        审读失败绝不挡收尾——只记一条轨迹。"""
+        vol = int(ch.get("volume_idx") or 0)
+        if not vol or vol in reviewed:
+            return
+        # 本批在这个卷里还有没跑完的目标：等写完再复盘
+        if any(int(c.get("volume_idx") or 0) == vol for c in queue[qi:]):
+            return
+        rows = self.storage.list_chapters(novel_uid, with_body=False)
+        vol_rows = [c for c in rows if int(c.get("volume_idx") or 0) == vol]
+        if any(not (c.get("word_count") or 0) for c in vol_rows):
+            return          # 本卷还有空章 → 还没到卷末
+        reviewed.add(vol)
+        job["phase"] = "卷末复盘"
+        try:
+            from . import novels_flow
+            r = novels_flow.run_generation_action(
+                self.storage, novel_uid, "book_review", {}, cfg, scene)
+            note = (r or {}).get("summary") or "全书审读已完成"
+        except Exception as e:   # noqa: BLE001 - 审读失败不挡收尾
+            log.exception("批量卷末全书审读失败：novel=%s vol=%s",
+                          novel_uid[:8], vol)
+            note = f"全书审读失败（不影响正文）：{e}"
+        _push_batch_msg(job, f"卷末复盘·第{vol}卷", note)
+        job["volume_reviews"] = (job.get("volume_reviews") or []) + [vol]
+        log.info("批量卷末复盘完成 novel=%s vol=%s", novel_uid[:8], vol)
+
+    def _batch_runway_fill(self, job, novel_uid, queued_ids, initial_ids) -> list:
+        """伏笔缺口补位：必收伏笔还没归宿 → 把「本批跑中新补的待写章」接着写。
+
+        与自动续写同一套兜底（`novels.ensure_outline_runway`，章节存档链里也会调）：
+        **只认本批开始后新建的空章**——绝不会去写用户指定范围之外的老章；
+        没有新的就自己补一次跑道（书里还有别的空章时它不会补，也就不会越界）。
+        返回要追加到队列的章行。"""
+        from . import novels as nm
+
+        def _new_empty() -> list:
+            return [c for c in
+                    self.storage.list_chapters(novel_uid, with_body=False)
+                    if not (c.get("word_count") or 0)
+                    and c["id"] not in initial_ids
+                    and c["id"] not in queued_ids]
+
+        if not nm.has_must_pay(self.storage, novel_uid):
+            return []
+        new = _new_empty()
+        if not new:
+            made = nm.ensure_outline_runway(self.storage, novel_uid)
+            if made:
+                new = _new_empty()
+        if not new:
+            return []
+        job["phase"] = "伏笔补位"
+        titles = [str(c.get("title") or c["id"]) for c in new]
+        # 留一份持久记录：消息轨迹只留最近 8 条，补位这条会被后续步骤挤掉
+        job["runway_fills"] = (job.get("runway_fills") or []) + titles
+        _push_batch_msg(job, "伏笔缺口补位",
+                        f"还有必收伏笔没归宿，已补 {len(new)} 章待写章并接着写："
+                        + "、".join(titles))
+        log.info("批量伏笔缺口补位 novel=%s 新增=%d", novel_uid[:8], len(new))
+        return new
 
     def _batch_one_chapter(self, job, novel_uid, chapter_id, cfg, scene,
                            auto_review):
@@ -1416,6 +1511,7 @@ class NovelApiMixin:
                                      "current_id", "current_title", "chars",
                                      "phase", "issues", "error", "done",
                                      "rewrite", "stop", "stop_reason",
+                                     "volume_reviews", "runway_fills",
                                      "live", "messages")}}
 
     def novel_batch_stop(self, match, query, body):

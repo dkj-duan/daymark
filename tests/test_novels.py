@@ -531,7 +531,8 @@ class NovelApiTest(unittest.TestCase):
         self.assertIn("正文内容", ch["body"])
         self.assertTrue(ch["summary"], "批量后摘要链应有值")
         self.assertEqual(ch["card"].get("characters"), ["林晚舟"])
-        self.assertEqual(calls["n"], 4)   # 细纲+正文+评审+存档（评审结论代替人工审查）
+        # 细纲+正文+评审+存档 = 4 次；本章是全书最后一章 → 卷末复盘再 +1（全书审读）
+        self.assertEqual(calls["n"], 5)
         self.assertNotIn("本章存档", ch["body"], "正文末尾的存档元信息应被裁掉")
         # 生成过程要能被前端看到：实时 live + 各步骤轨迹（对话泡展示用）
         self.assertIn("live", st)
@@ -2074,6 +2075,119 @@ class NovelApiTest(unittest.TestCase):
         ins = nm._ACTIONS["book_plan"]["instruction"]
         self.assertIn("剧情线仪表盘", ins)
         self.assertIn("时间死线", ins)
+
+
+    def test_batch_volume_review_when_volume_finished(self):
+        """批量写完本卷 → 顺手跑一次全书审读（与自动续写同一套卷末复盘）。"""
+        from vigil import novels as nm
+        vol = self.storage.get_chapter(self.cid)["volume_idx"]
+        self.storage.update_chapter(self.cid, body="已完稿的正文。" * 40)
+        _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
+                         {"title": "第二章", "outline": "收尾"})
+        cid2 = d["chapter"]["id"]
+        self.storage.update_chapter(cid2, volume_idx=vol)
+        actions: list = []
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
+            tail = messages[1]["content"]
+            if "存档" in tail:
+                return ('{"summary":"摘要","timeline":"第1天",'
+                        '"character_updates":[],"new_characters":[],'
+                        '"foreshadow_planted":[],"foreshadow_paid":[],'
+                        '"world_updates":[]}', None)
+            return ('{"title":"第二章","outline":"收尾",'
+                    '"characters":["林晚舟"],"scene":"屿城","conflict":"了断",'
+                    '"foreshadow_ops":{"plant":[],"pay":[]},'
+                    '"time_place":"第3天"}', None)
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None, **kw):
+            body = "第二章正文内容。林晚舟了断旧事。"
+            if on_delta:
+                on_delta(body, "")
+            return (body, "", None)
+
+        def fake_action(storage, uid, action, act, cfg, scene, **kw):
+            actions.append(action)
+            return {"ok": True, "summary": "卷末审读：无跨章问题"}
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
+             mock.patch("vigil.reports.llm_call_stream",
+                        side_effect=fake_stream), \
+             mock.patch("vigil.novels_flow.run_generation_action",
+                        side_effect=fake_action):
+            self.call("POST", f"/api/novels/{self.uid}/generate-batch",
+                      {"from": 2, "to": 2})
+            st = {}
+            for _ in range(150):
+                _, st = self.call("GET", f"/api/novels/{self.uid}/batch-status")
+                if st.get("done"):
+                    break
+                time.sleep(0.05)
+        self.assertTrue(st["done"], st)
+        self.assertIn("book_review", actions, "卷末应顺手跑一次全书审读")
+        self.assertEqual(st["volume_reviews"], [vol], "同一卷只复盘一次")
+        labels = [m["label"] for m in st["messages"]]
+        self.assertTrue(any("卷末复盘" in x for x in labels), labels)
+        self.assertEqual(nm.has_must_pay(self.storage, self.uid), False)
+
+    def test_batch_fills_foreshadow_gap(self):
+        """批量跑完范围后仍有必收伏笔 → 接着写新补的待写章，直到缺口收上。
+
+        存档链里的跑道兜底会建「细纲待补」空章；批量必须认下这些新章继续写，
+        同时**绝不能**碰用户范围之外的老章（initial_ids 卡住）。
+        """
+        import json
+        from vigil import novels as nm
+        self.storage.add_bible(self.uid, "foreshadow", name="黑棺",
+                               content="第十二格的黑棺必须回收",
+                               extras={"status": "planned", "strength": 9})
+        self.assertTrue(nm.has_must_pay(self.storage, self.uid))
+        state = {"archives": 0}
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
+            tail = messages[1]["content"]
+            if "存档" in tail:
+                state["archives"] += 1
+                # 写到第三章时把伏笔收掉（缺口闭合 → 不再补章）
+                paid = ([{"name": "黑棺"}] if state["archives"] >= 3 else [])
+                return (json.dumps({
+                    "summary": "摘要", "timeline": "第1天",
+                    "character_updates": [], "new_characters": [],
+                    "foreshadow_planted": [], "foreshadow_paid": paid,
+                    "world_updates": []}, ensure_ascii=False), None)
+            return ('{"title":"回城","outline":"回城",'
+                    '"characters":["林晚舟"],"scene":"屿城","conflict":"奔丧",'
+                    '"foreshadow_ops":{"plant":[],"pay":[]},'
+                    '"time_place":"第1天"}', None)
+
+        def fake_stream(messages, cfg, temperature=None, max_tokens=None,
+                        on_delta=None, **kw):
+            body = "正文内容。林晚舟回到屿城。"
+            if on_delta:
+                on_delta(body, "")
+            return (body, "", None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
+             mock.patch("vigil.reports.llm_call_stream",
+                        side_effect=fake_stream):
+            self.call("POST", f"/api/novels/{self.uid}/generate-batch",
+                      {"from": 1, "to": 1})
+            st = {}
+            for _ in range(400):
+                _, st = self.call("GET", f"/api/novels/{self.uid}/batch-status")
+                if st.get("done"):
+                    break
+                time.sleep(0.05)
+        self.assertTrue(st["done"], st)
+        rows = self.storage.list_chapters(self.uid, with_body=False)
+        self.assertGreater(len(rows), 1, "必收伏笔没归宿，应补章接着写完")
+        self.assertTrue(all((r.get("word_count") or 0) > 0 for r in rows),
+                        [(r["title"], r.get("word_count")) for r in rows])
+        self.assertEqual(st["done_ch"], len(rows))
+        self.assertTrue(st["runway_fills"], "补位要有持久记录（消息只留最近 8 条）")
+        self.assertFalse(nm.has_must_pay(self.storage, self.uid),
+                         "必收伏笔要真的收上（planned 状态也能回收）")
 
 
 if __name__ == "__main__":
