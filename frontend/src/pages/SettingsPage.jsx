@@ -552,7 +552,12 @@ export default function SettingsPage({
           },
         },
         ai: {
+          /* 注意：这里是手写字段清单，**新增场景字段必须同时加进来**，
+             否则前端根本不发给后端（保存后一看还是旧值/0）。
+             所以每层都先 ...spread 已加载的设置，再把需要收敛默认值的字段显式写出
+             ——以后新增字段即使忘了写，也会随 spread 一起带上。 */
           ssh: {
+            ...(s.ai?.ssh ?? {}),
             connection_id: s.ai?.ssh?.connection_id || '',
             model: s.ai?.ssh?.model || '',
             system_extra: s.ai?.ssh?.system_extra || '',
@@ -560,6 +565,7 @@ export default function SettingsPage({
             max_tokens: s.ai?.ssh?.max_tokens ?? 4000,
           },
           notes: {
+            ...(s.ai?.notes ?? {}),
             connection_id: s.ai?.notes?.connection_id || '',
             model: s.ai?.notes?.model || '',
             system_extra: s.ai?.notes?.system_extra || '',
@@ -567,6 +573,7 @@ export default function SettingsPage({
             max_tokens: s.ai?.notes?.max_tokens ?? 4000,
           },
           novel: {
+            ...(s.ai?.novel ?? {}),
             connection_id: s.ai?.novel?.connection_id || '',
             model: s.ai?.novel?.model || '',
             system_extra: s.ai?.novel?.system_extra || '',
@@ -580,6 +587,11 @@ export default function SettingsPage({
             review_extra: s.ai?.novel?.review_extra || '',
             auto_polish: s.ai?.novel?.auto_polish !== false,
             tools_enabled: s.ai?.novel?.tools_enabled !== false,
+            // 智能体调用上限（0 = 用内置值）
+            tool_calls: s.ai?.novel?.tool_calls ?? 0,
+            tool_turns: s.ai?.novel?.tool_turns ?? 0,
+            max_actions: s.ai?.novel?.max_actions ?? 0,
+            max_cheap_actions: s.ai?.novel?.max_cheap_actions ?? 0,
           },
         },
         ...(uiPass ? { ui_password: uiPass } : {}),
