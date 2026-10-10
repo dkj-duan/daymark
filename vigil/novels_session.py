@@ -211,7 +211,8 @@ SYSTEM = (
     "**用户要求改设定/对齐大纲时：必须用工具真的执行改/删**，"
     "不要只在 reply 里说「我来改」——只说不做 = 失败。"
     "改多张卡就调多次 upsert_bible/delete_bible/replace_foreshadows。\n"
-    "一轮最多 6 个生成类动作、20 个局部修改动作；能一次办完就别挤牙膏。\n"
+    # 这一句按设置动态填（见 run_session_turn：__ACTION_LIMITS__ 会被换成实际上限）
+    "__ACTION_LIMITS__\n"
     "**整书生成分阶段（搭骨架）**：总纲 → 设定(人物/世界观) → 伏笔账本 → 卷纲+细纲落章。\n"
     "**每回合只推进一个阶段**：做完就把成果要点给用户过目，问「继续进入下一阶段？」，"
     "用户说继续再做下一个——不要一口气跑完，用户要逐步审稿。"
@@ -631,7 +632,15 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     history = storage.list_session_msgs(session_id, limit=200)
     log.info("会话轮次开始 session=%s novel=%s 用户=%d字 历史=%d条",
              session_id, novel_uid[:8], len(user_text or ""), len(history))
-    msgs = [{"role": "system", "content": SYSTEM + "\n\n【本书现状】\n"
+    # 一回合的动作上限（设置可调，0 = 内置）——提示词里的数字必须与实际闸口一致，
+    # 否则模型会照着「一轮最多 6 个」自我限制，用户调大设置也没用
+    max_actions = na.limit_of(scene, "max_actions", MAX_ACTIONS)
+    max_cheap = na.limit_of(scene, "max_cheap_actions", MAX_CHEAP_ACTIONS)
+    system_text = SYSTEM.replace(
+        "__ACTION_LIMITS__",
+        f"一轮最多 {max_actions} 个生成类动作、{max_cheap} 个局部修改动作；"
+        "能一次办完就别挤牙膏。")
+    msgs = [{"role": "system", "content": system_text + "\n\n【本书现状】\n"
              + book_context(storage, novel_uid)}]
     for h in history:
         if h.get("role") in ("user", "assistant") and h.get("content"):
@@ -690,9 +699,8 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     dropped = 0          # 超上限被丢掉的条数：要告诉用户，别静默
     selected: list[dict] = []
     deferred: list[str] = []
-    # 一回合的动作上限也可在设置里调（0 = 内置：生成类 6 / 手术刀 20）
-    max_actions = na.limit_of(scene, "max_actions", MAX_ACTIONS)
-    max_cheap = na.limit_of(scene, "max_cheap_actions", MAX_CHEAP_ACTIONS)
+    # 一回合的动作上限也可在设置里调（0 = 内置：生成类 6 / 手术刀 20）；
+    # max_actions / max_cheap 在本函数开头算好了（提示词用的是同一组数字）
     for act in actions:
         kind = str(act.get("kind") or "")
         # 框架分阶段闸：一回合只推进一个大件（与工具层共用阶段账本）

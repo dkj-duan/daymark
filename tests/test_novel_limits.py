@@ -168,6 +168,34 @@ class LimitWiringTest(unittest.TestCase):
         self.assertEqual(seen["max_turns"], 4)
         self.assertEqual(seen["max_calls"], 9)
 
+    def _system_prompt(self, scene):
+        sess = self.storage.add_session(self.uid, "主会话")
+        seen = {}
+
+        def fake_loop(_ctx, _role, msgs, _cfg, **_kw):
+            seen["system"] = msgs[0]["content"]
+            return {"text": '{"reply":"好","actions":[]}', "events": [],
+                    "thinking": [], "stopped": False}
+
+        with mock.patch.object(na, "run_tool_loop", side_effect=fake_loop):
+            novels_session.run_session_turn(
+                self.storage, self.uid, sess["id"], "把骨架搭完",
+                {"api_key": "k"}, scene)
+        return seen["system"]
+
+    def test_prompt_states_effective_action_limits(self):
+        """提示词里的动作上限必须跟着设置走。
+
+        曾经写死「一轮最多 6 个生成类动作」——用户把设置调到 24 也没用，
+        模型照着那句话自我限制，还反过来告诉用户「一轮最多 6 个」。"""
+        system = self._system_prompt({"max_actions": 24, "max_cheap_actions": 60})
+        self.assertIn("一轮最多 24 个生成类动作、60 个局部修改动作", system)
+        self.assertNotIn("一轮最多 6 个", system)
+
+    def test_prompt_keeps_builtin_limits_by_default(self):
+        system = self._system_prompt({})
+        self.assertIn("一轮最多 6 个生成类动作、20 个局部修改动作", system)
+
 
 if __name__ == "__main__":
     unittest.main()
