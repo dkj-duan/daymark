@@ -497,7 +497,8 @@ export default function NovelWorkspace({ uid, go }) {
   const [savedAt, setSavedAt] = useState(0);        // 上次保存时间（底栏）
   const [chatFocus, setChatFocus] = useState(0);    // 聚焦右栏对话输入
   const [agentStatus, setAgentStatus] = useState(null);  // 右栏助手状态
-  const [ovTab, setOvTab] = useState('outline');    // 作品总览内嵌查看：大纲/人设/剧情/存档
+  const [ovTab, setOvTab] = useState('outline');    // 作品总览内嵌查看（预留）
+  const [health, setHealth] = useState(null);       // 全局健康卡（左栏）
   const [batchShow, setBatchShow] = useState(true);  // 整页动画面板（可收起后台跑）
   const [noKey, setNoKey] = useState(false);
   const [chQuery, setChQuery] = useState('');
@@ -625,6 +626,12 @@ export default function NovelWorkspace({ uid, go }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uid, message, notification]);
   useEffect(() => { load(); }, [load]);
+
+  // 全局健康卡（左栏）：章节/设定变化后刷新，轻量接口
+  useEffect(() => {
+    api('GET', `/api/novels/${uid}/health`)
+      .then(setHealth).catch(() => {});
+  }, [uid, chapters, bible]);
 
   /* 远端/本地正文冲突二选一（AI 写入 vs 未保存输入） */
   const resolveConflict = (useRemote) => {
@@ -1837,6 +1844,49 @@ export default function NovelWorkspace({ uid, go }) {
             ))}
           </ul>
         </aside>
+
+        {/* 作品总览（左栏）：全局健康卡 + 总纲/人设/剧情/章纲/细纲/存档 点击显示 */}
+        <div className="nwx-ov">
+          <div className="nwx-ov-title"><b>作品总览</b></div>
+          <div className="nwx-hc">
+            <div className="nwx-hc-stats">
+              <span><b>{health?.stats?.chapters ?? chapters.length}</b>章</span>
+              <span><b>{((health?.stats?.words
+                ?? chapters.reduce((n, c) => n + (c.word_count || 0), 0))
+                || 0).toLocaleString()}</b>字</span>
+              <span><b>{health?.stats?.match_avg ?? '—'}</b>匹配</span>
+            </div>
+            {(health?.risks || []).slice(0, 2).map((r, i) => (
+              <div key={i} className={`nwx-hc-risk ${r.level || ''}`}>
+                {r.text}
+              </div>
+            ))}
+            {!(health?.risks || []).length && (
+              <div className="nwx-hc-ok">暂无风险，一切正常</div>
+            )}
+            <button type="button" className="nwx-hc-more"
+                    onClick={() => sidePanelRef.current?.openTab?.('overview')}>
+              健康详情 ›
+            </button>
+          </div>
+          <div className="nwx-entries">
+            {[['总纲', '全书骨架', () => sidePanelRef.current?.openSyn?.()],
+              ['人设', '人物与世界观',
+               () => sidePanelRef.current?.openBibleCat?.('character')],
+              ['剧情', '剧情线与伏笔',
+               () => sidePanelRef.current?.openBibleCat?.('plotline')],
+              ['章纲', '各章章纲', () => sidePanelRef.current?.openTab?.('outline')],
+              ['细纲', '本章细纲', () => sidePanelRef.current?.openCard?.()],
+              ['存档', '摘要与审查',
+               () => sidePanelRef.current?.openTab?.('archive')]].map(
+              ([l, d, fn]) => (
+                <button key={l} type="button" className="nwx-entry" onClick={fn}>
+                  <b>{l}</b><i>{d}</i>
+                </button>
+              ))}
+          </div>
+        </div>
+
         <button type="button" className="nwx-partner"
                 title="AI 写作搭档（聚焦右栏对话）"
                 onClick={() => setChatFocus((f) => f + 1)}>
@@ -2041,107 +2091,6 @@ export default function NovelWorkspace({ uid, go }) {
                               onStatus={setAgentStatus}
                               focusSignal={chatFocus}
                               placeholder="告诉我你想怎么修改这段文字……" />
-          </div>
-          <div className="nwx-overview">
-            <div className="nwx-ov-head">
-              <b>作品总览</b>
-              <span>{novel.title || '未命名'}</span>
-            </div>
-            <div className="nwx-ov-tabs">
-              {[['outline', '大纲'], ['bible', '人设'],
-                ['plot', '剧情'], ['archive', '存档']].map(([k, l]) => (
-                <button key={k} type="button" className={ovTab === k ? 'on' : ''}
-                        onClick={() => setOvTab(k)}>{l}</button>
-              ))}
-            </div>
-            <div className="nwx-ov-body">
-              {ovTab === 'outline' && (
-                <>
-                  <div className="nwx-ov-text">
-                    {novel.synopsis || '还没有总纲——在对话里说「生成大纲」。'}
-                  </div>
-                  {(novel.volumes || []).length > 0 && (
-                    <div className="nwx-ov-list">
-                      {(novel.volumes || []).map((v) => (
-                        <div key={v.idx}>卷{v.idx} {v.title || ''}</div>
-                      ))}
-                    </div>
-                  )}
-                  <button type="button" className="nwx-ov-more"
-                          onClick={() => sidePanelRef.current?.openTab?.('outline')}>
-                    打开完整大纲 ›
-                  </button>
-                </>
-              )}
-              {ovTab === 'bible' && (
-                <>
-                  <div className="nwx-ov-list">
-                    {bible.filter((c) => c.category === 'character').slice(0, 6)
-                      .map((c) => (
-                        <div key={c.id}>[人] {c.name}
-                          <em>{(c.extras || {}).role || ''}</em></div>
-                      ))}
-                    {bible.filter((c) => c.category === 'world').slice(0, 4)
-                      .map((c) => <div key={c.id}>[界] {c.name}</div>)}
-                    {bible.filter((c) => ['character', 'world']
-                      .includes(c.category)).length === 0 && (
-                      <div className="nwx-ov-empty">
-                        还没有设定——说「补全人设与世界观」
-                      </div>
-                    )}
-                  </div>
-                  <button type="button" className="nwx-ov-more"
-                          onClick={() => sidePanelRef.current?.openTab?.('bible')}>
-                    打开完整设定 ›
-                  </button>
-                </>
-              )}
-              {ovTab === 'plot' && (
-                <>
-                  <div className="nwx-ov-list">
-                    {bible.filter((c) => c.category === 'plotline').map((c) => (
-                      <div key={c.id}>▸ {c.name}
-                        <em>{(c.extras || {}).progress || '未记录进度'}</em></div>
-                    ))}
-                    {bible.filter((c) => c.category === 'plotline').length === 0 && (
-                      <div className="nwx-ov-empty">
-                        还没有剧情线——说「补全剧情线」即可生成
-                      </div>
-                    )}
-                    <div className="nwx-ov-fb">
-                      伏笔 {bible.filter((c) => c.category === 'foreshadow').length} 条
-                      （候选 {bible.filter((c) => c.category === 'foreshadow'
-                        && (c.extras || {}).status === 'candidate').length}）
-                    </div>
-                  </div>
-                  <button type="button" className="nwx-ov-more"
-                          onClick={() => sidePanelRef.current?.openTab?.('bible')}>
-                    打开剧情与伏笔 ›
-                  </button>
-                </>
-              )}
-              {ovTab === 'archive' && (
-                <>
-                  <div className="nwx-ov-text">
-                    {chapter?.summary
-                      ? `本章摘要：${chapter.summary}`
-                      : '本章还没有存档摘要——写完点「存档」。'}
-                  </div>
-                  <button type="button" className="nwx-ov-more"
-                          onClick={() => sidePanelRef.current?.openTab?.('archive')}>
-                    打开存档与审查 ›
-                  </button>
-                </>
-              )}
-            </div>
-            <div className="nwx-ov-cur">
-              <span>当前章节信息</span>
-              <b>{chapter ? `第${chNo(chapter)}章 · ${chapter.title || '未命名'}` : '未选择章节'}</b>
-              <i>{chapter
-                ? `${(chapter.word_count || 0).toLocaleString()} 字 · 预计阅读 `
-                  + `${Math.max(1, Math.round((chapter.word_count || 0) / 500))} 分钟`
-                : ''}</i>
-            </div>
           </div>
         </aside>
 

@@ -2944,3 +2944,42 @@ li.on > .nwc-row {
 .nws-chip.card b { font-size: 12px; font-weight: 600; color: var(--text); }
 .nws-chip.card i { font-style: normal; font-size: 10.5px; color: var(--text3); }
 .nws-chip.card:hover b { color: var(--primary); }
+
+/* ===== 左栏·作品总览（全局健康卡 + 总纲/人设/剧情/章纲/细纲/存档 点击显示） ===== */
+.nwx-ov {
+  flex: none; border-top: 1px solid var(--border); padding: 10px 12px 4px;
+}
+.nwx-ov-title b { font-size: 12px; color: var(--text); }
+.nwx-hc {
+  margin-top: 8px; border: 1px solid var(--border); border-radius: 10px;
+  padding: 8px 10px; background: var(--surface-3);
+}
+.nwx-hc-stats {
+  display: flex; gap: 10px; font-size: 10.5px; color: var(--text3);
+}
+.nwx-hc-stats b {
+  font-size: 13px; color: var(--text); font-weight: 700; margin-right: 2px;
+}
+.nwx-hc-risk {
+  margin-top: 5px; font-size: 10.5px; color: var(--text2);
+  border-left: 2px solid var(--text3); padding-left: 6px; line-height: 1.5;
+}
+.nwx-hc-risk.high { border-left-color: #e11d48; }
+.nwx-hc-risk.mid { border-left-color: var(--primary); }
+.nwx-hc-ok { margin-top: 5px; font-size: 10.5px; color: var(--text3); }
+.nwx-hc-more {
+  border: none; background: none; color: var(--primary); font-size: 10.5px;
+  padding: 4px 0 0; cursor: pointer;
+}
+.nwx-entries {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0;
+}
+.nwx-entry {
+  border: 1px solid var(--border); background: var(--card); border-radius: 10px;
+  padding: 7px 9px; cursor: pointer; display: flex; flex-direction: column;
+  gap: 1px; text-align: left;
+}
+.nwx-entry:hover { border-color: var(--primary); }
+.nwx-entry:hover b { color: var(--primary); }
+.nwx-entry b { font-size: 12px; color: var(--text); }
+.nwx-entry i { font-style: normal; font-size: 10px; color: var(--text3); }
