@@ -803,29 +803,50 @@ def _error_text(err: Exception) -> str:
 
 
 # ---------- 思考参数形态（按厂商） ----------
-# 先只做 MiMo（小米官方文档）：
-#  ① 思考开关是 `thinking.type = enabled|disabled`（非 OpenAI 标准参数，得放 body 里）；
-#  ② 五个模型默认开启，但要「开」就得显式发 enabled（别指望网关默认值）；
-#  ③ **Agent 多轮工具调用**：带 tool_calls 的 assistant 消息必须回传
-#     `reasoning_content`，否则 API 直接 400；缺了还会让模型上下文不完整
-#     （官方文档原话：指令遵循下降、幻觉增多）。
-#  ④ 思考开启时 temperature / top_p 被强制成 1.0 / 0.95（发了也不生效）。
+# 两家官方文档口径（都很像，但「回传 reasoning_content」的触发条件不同）：
+#  小米 MiMo：thinking.type = enabled|disabled（默认开，但要开就显式发）；
+#    **带 tool_calls 的 assistant 消息**必须回传 reasoning_content，否则 400。
+#  DeepSeek：同一个 thinking.type 开关 + `reasoning_effort` = low|high|max（默认 high，
+#    映射表 minimal/low→low、medium/high→high、xhigh/ultra/max→max）；
+#    **只要请求带了 tools**，后续所有请求的 assistant 都必须回传 reasoning_content
+#    （哪怕那一轮没有真的工具调用），否则 400。
+#  两家都：思考开启时 temperature 不生效（MiMo 强制 1.0/0.95；DeepSeek 直接忽略
+#  temperature/presence/frequency，top_p 只在思考下生效且下限 0.95）。
 _THINK_SPECS = {
-    "mimo": {"explicit_enable": True, "echo_reasoning": True},
+    "mimo": {"explicit_enable": True, "echo_scope": "calls"},
+    "deepseek": {"explicit_enable": True, "echo_scope": "tools",
+                 "effort_levels": ("low", "high", "max")},
 }
 _MIMO_HOSTS = ("xiaomimimo.com",)
+_DEEPSEEK_HOSTS = ("api.deepseek.com",)
 
 
 def think_spec(cfg: dict) -> dict:
     """当前连接用的思考参数形态；没覆盖的厂商返回 {}（沿用老行为）。
 
-    以 provider 为准，域名兜底——自定义连接填了 MiMo 的地址也算数。"""
+    以 provider 为准，域名兜底——自定义连接填了对应厂家的地址也算数。"""
     cfg = cfg or {}
     base = str(cfg.get("base_url") or "").lower()
-    if str(cfg.get("provider") or "") == "mimo" \
-            or any(h in base for h in _MIMO_HOSTS):
+    prov = str(cfg.get("provider") or "")
+    if prov == "mimo" or any(h in base for h in _MIMO_HOSTS):
         return _THINK_SPECS["mimo"]
+    if prov == "deepseek" or any(h in base for h in _DEEPSEEK_HOSTS):
+        return _THINK_SPECS["deepseek"]
     return {}
+
+
+def should_echo_reasoning(cfg: dict, tools_present: bool,
+                          has_tool_calls: bool) -> bool:
+    """这条 assistant 消息要不要把思考回传成 reasoning_content。
+
+    只有能力表里的厂商才需要，而且触发条件不同：
+    MiMo 看「这条消息有没有 tool_calls」；DeepSeek 看「请求里有没有 tools」。"""
+    scope = think_spec(cfg).get("echo_scope")
+    if scope == "calls":
+        return bool(has_tool_calls)
+    if scope == "tools":
+        return bool(tools_present)
+    return False
 
 
 def _thinking_block(cfg: dict) -> dict:
@@ -833,7 +854,7 @@ def _thinking_block(cfg: dict) -> dict:
 
     关：一律发 `thinking.type=disabled`（实测 MiMo 只认这一种关法，
     enable_thinking / reasoning_effort 都被忽略）。
-    开：MiMo 显式发 enabled；其余厂商沿用「什么都不发」（吃各自默认）。"""
+    开：命中能力表的厂商显式发 enabled；其余厂商沿用「什么都不发」（吃各自默认）。"""
     if (cfg or {}).get("thinking") is False:
         return {"thinking": {"type": "disabled"}}
     if think_spec(cfg).get("explicit_enable"):
@@ -842,17 +863,15 @@ def _thinking_block(cfg: dict) -> dict:
 
 
 def _echo_reasoning_once(body: dict) -> bool:
-    """把 `reasoning` 补成接口要的 `reasoning_content`（带 tool_calls 的那条）。
+    """把 `reasoning` 补成接口要的 `reasoning_content`（最后一条 assistant）。
 
-    MiMo 只在「assistant 带工具调用」时强制要求，所以只补最后一条这种消息；
-    我们有就补，没有就返回 False——调用方据此决定要不要再重试。"""
+    回传要求是「有工具调用就必须带」——调用方拿不到思考时返回 False，
+    由它决定改成关思考重试（保命，别整条链报 400）。"""
     msgs = body.get("messages")
     if not isinstance(msgs, list):
         return False
     for m in reversed(msgs):
         if not isinstance(m, dict) or m.get("role") != "assistant":
-            continue
-        if not m.get("tool_calls"):
             continue
         if m.get("reasoning_content") or not m.get("reasoning"):
             return False
@@ -878,7 +897,7 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
         # 只在「可能与思考有关」时才读错误体：读一次就没了，而 _error_text 还要靠它
         # 做友好文案（Max Tokens 超限等），无关的 400 原样抛出去。
         spec = think_spec(cfg)
-        if e.code != 400 or not ("thinking" in body or spec.get("echo_reasoning")):
+        if e.code != 400 or not ("thinking" in body or spec.get("echo_scope")):
             raise
         try:
             raw = e.read().decode("utf-8", "replace")
@@ -888,12 +907,18 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
             e._dsh_body = raw        # 与 _http_body 的缓存约定对齐：上层照样能读到
         except Exception:   # noqa: BLE001
             pass
-        # MiMo 等：assistant 带 tool_calls 却没回传 reasoning_content 会被 400 拒。
+        # MiMo / DeepSeek 等：带工具调用的对话必须回传 reasoning_content，否则 400。
         # 我们回来的时候把思考存在 `reasoning` 上——就地补成接口要的字段再重试一次。
-        if "reasoning_content" in raw and _echo_reasoning_once(body):
-            logging.getLogger("vigil.llm").warning(
-                "接口要求回传 reasoning_content（多轮工具调用），已补齐后重试")
-            return post(body)
+        if "reasoning_content" in raw:
+            if _echo_reasoning_once(body):
+                logging.getLogger("vigil.llm").warning(
+                    "接口要求回传 reasoning_content（工具调用），已补齐后重试")
+                return post(body)
+            if "thinking" in body:
+                # 拿不到思考（比如历史重建过）→ 这一轮关掉思考重试，别整条链挂掉
+                logging.getLogger("vigil.llm").warning(
+                    "拿不到 reasoning_content 可回传，本轮关闭思考重试")
+                return post({k: v for k, v in body.items() if k != "thinking"})
         if "thinking" not in body or "thinking" not in raw:
             # 与 thinking 无关：原样抛出（错误体已缓存，文案不受影响）
             raise
@@ -1123,9 +1148,9 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                 msg["tool_calls"] = tool_calls
             if reasoning:
                 msg["reasoning"] = reasoning
-                # MiMo：这一轮带了工具调用就必须原样回传 reasoning_content，
-                # 否则下一轮 400；缺了还会让模型上下文不完整（指令遵循下降/幻觉）
-                if tool_calls and think_spec(cfg or {}).get("echo_reasoning"):
+                # MiMo（带 tool_calls 时）/ DeepSeek（请求带 tools 时）必须原样回传
+                # reasoning_content，否则下一轮 400；缺了上下文也不完整
+                if should_echo_reasoning(cfg or {}, bool(tools), bool(tool_calls)):
                     msg["reasoning_content"] = reasoning
             if tool_calls or content:
                 log.info("llm_tool_turn 完成 耗时%.1fs 正文%d字 思考%d字 "

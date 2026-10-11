@@ -49,7 +49,12 @@
 
 敏感字段（API Key、SMTP 密码）在 view 里抹成 `has_*` 标记，明文永不回前端。
 
-**思考参数按厂商区分（`reports._THINK_SPECS` / `think_spec(cfg)`，唯一开关处）**：目前只有 **MiMo（小米）** 命中，官方文档三条硬要求：① 开关是 `thinking.type = enabled|disabled`（非 OpenAI 标准参数，得放 body）——**"开"也要显式发**，别指望网关默认值；② **Agent 多轮工具调用**：带 `tool_calls` 的 assistant 消息**必须回传 `reasoning_content`**，否则直接 400，缺了还会让上下文不完整（指令遵循下降/幻觉增多）——`llm_tool_turn` 在命中 `echo_reasoning` 时把自家 `reasoning` 补成 `reasoning_content`，`_open_chat` 见到相关 400 也会就地补字段重试一次；③ 思考开启时 **temperature / top_p 被强制 1.0 / 0.95**（连接面板已提示"温度不生效"）。**别做成全局行为**：DeepSeek 这类反过来不建议回传 reasonng_content，所以判断都走能力表。`_open_chat` 读错误体有讲究——**只在可能与思考有关时读**，读完写进 `e._dsh_body` 缓存（`_error_text` 会复用它做友好文案，如「Max Tokens 超限」）；提前把 body 读空会让那些提示退化成「Bad Request」（踩过一次）。
+**思考参数按厂商区分（`reports._THINK_SPECS` / `think_spec(cfg)` / `should_echo_reasoning(...)`，唯一开关处）**：目前覆盖 **MiMo（小米）** 与 **DeepSeek**，官方文档两条硬要求（两家**回传触发条件不同**，别一刀切）：
+① 开关都是 `thinking.type = enabled|disabled`（非 OpenAI 标准参数，得放 body）——**"开"也要显式发**，别指望网关默认值；`off` 时一律发 `disabled`；没命中能力表的厂商保持老行为（只在关时发）。
+② **回传 `reasoning_content`**：MiMo 是「**带 `tool_calls` 的那条** assistant 必须回传」(`echo_scope="calls"`)，DeepSeek 是「**只要请求带了 `tools`**，后续所有 assistant 都要回传，哪怕这轮没调用」(`echo_scope="tools"`)——判定统一走 `should_echo_reasoning(cfg, tools_present, has_tool_calls)`；`llm_tool_turn` 命中时把自家 `reasoning` 补成 `reasoning_content`。`_open_chat` 的 400 兜底：能补就补了重试；**手上没有思考可回传**（历史重建过）就**本轮关掉思考重试**，别让整条链 400（这一轮会退化成非思考，日志有 warning）。**已知缺口**：会话历史只存纯文本，跨用户轮次回放时拿不到 reasoning_content——彻底解决要在会话历史里存+回放，尚未做。
+③ 思考开启时采样参数失效：MiMo 强制 temperature/top_p = 1.0/0.95；DeepSeek 忽略 temperature，top_p 只在思考下生效（<0.95 按 0.95）。连接面板按厂商给了提示（`thinkingHint()`），别让人以为低温还在起作用。
+④ DeepSeek 还有强度 `reasoning_effort = low|high|max`（默认 high，映射 minimal/low→low、medium/high→high、xhigh/ultra/max→max）——能力表里已记 `effort_levels`，**UI 暂未开放**，当前吃默认 high。
+`_open_chat` 读错误体有讲究——**只在可能与思考有关时读**，读完写进 `e._dsh_body` 缓存（`_error_text` 会复用它做友好文案，如「Max Tokens 超限」）；提前把 body 读空会让那些提示退化成「Bad Request」（踩过一次）。
 **LLM 连接与密钥**：多厂商多 key 的连接注册表在 `llm` 域（每条连接＝厂商+接口+密钥+默认模型，各场景任选一条）；调用方一律 `settings_contract.llm_config(storage, scene)` 取扁平配置，别再读 `report.llm` 的旧连接字段（provider/base_url/model/api_key 只作迁移来源与回滚兼容）。`report.llm` 只剩报告提示词侧（persona / few-shot / 分段 / 启用）。api_key 保存走掩码约定：不传＝保持、null＝清除、非空＝覆盖。**思考开关**三级值 `auto/on/off`（连接默认 + 小说写手 `thinking` / 评审 `review_thinking` 覆盖，`off` 才发 `thinking.type=disabled`），用户显式配置优先于 `novels._ACTIONS` 的动作内置值。设置页布局：「报告与 AI」组＝`ReportAiPanel`（开发日志+周报合并，只管提示词）/ `LlmPanel`（连接与密钥）/ `AiScenePanel.jsx` 的 SSH AI、笔记 AI、小说 AI 三个独立场景面板。
 
 ## 前端约定

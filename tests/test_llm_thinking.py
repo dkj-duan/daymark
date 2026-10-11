@@ -1,12 +1,17 @@
-"""MiMo 连接的思考参数契约（小米官方文档）：
+"""思考参数按厂商的契约（小米 MiMo 与 DeepSeek 官方文档）：
 
-1. 开关是 `thinking.type = enabled|disabled`，**开也要显式发**（别指望网关默认）；
-2. **Agent 多轮工具调用**：带 `tool_calls` 的 assistant 消息必须回传
-   `reasoning_content`，否则 API 400；缺了还会让上下文不完整（指令遵循下降/幻觉）。
-3. 思考开启时 temperature / top_p 被强制（文档：1.0 / 0.95）——界面要提示。
+**MiMo**
+1. 开关 `thinking.type = enabled|disabled`，**开也要显式发**；
+2. **带 `tool_calls` 的** assistant 必须回传 `reasoning_content`，否则 400；
+3. 思考开启时 temperature / top_p 被强制（1.0 / 0.95）。
 
-这些是「厂商差异」，不能一刀切：DeepSeek-reasoner 反过来不建议回传，所以只在
-能力表命中的厂商上生效。
+**DeepSeek**
+1. 同一个 `thinking.type` 开关（另有 `reasoning_effort` = low|high|max，默认 high）；
+2. **只要请求带了 `tools`**，后续所有 assistant 都必须回传 `reasoning_content`
+   （哪怕那一轮没有工具调用），否则 400；
+3. 思考开启时 temperature / presence / frequency 被忽略，top_p 只在思考下生效。
+
+这些是厂商差异，不能一刀切（没命中能力表的厂商保持老行为）。
 """
 import io
 import json
@@ -23,46 +28,72 @@ from vigil import reports
 MIMO = {"provider": "mimo", "base_url": "https://api.xiaomimimo.com/v1",
         "model": "mimo-v2.6-pro", "api_key": "k"}
 DEEPSEEK = {"provider": "deepseek", "base_url": "https://api.deepseek.com",
-            "model": "deepseek-reasoner", "api_key": "k"}
+            "model": "deepseek-flash", "api_key": "k"}
+OTHER = {"provider": "openai", "base_url": "https://api.openai.com/v1",
+         "model": "gpt-4o-mini", "api_key": "k"}
 
 
 class ThinkSpecTest(unittest.TestCase):
     def test_spec_matched_by_provider_or_host(self):
-        self.assertTrue(reports.think_spec(MIMO).get("echo_reasoning"))
-        # 自定义连接但填了 MiMo 地址：也要按 MiMo 的规矩来
-        custom = {"provider": "custom",
-                  "base_url": "https://api.xiaomimimo.com/v1"}
-        self.assertTrue(reports.think_spec(custom).get("echo_reasoning"))
-        self.assertEqual(reports.think_spec(DEEPSEEK), {})
+        self.assertEqual(reports.think_spec(MIMO).get("echo_scope"), "calls")
+        self.assertEqual(reports.think_spec(DEEPSEEK).get("echo_scope"), "tools")
+        # DeepSeek 的强度等级（先只做能力表，UI 后面再上）
+        self.assertEqual(reports.think_spec(DEEPSEEK).get("effort_levels"),
+                         ("low", "high", "max"))
+        # 自定义连接但填了厂家地址：也要按那家的规矩来
+        self.assertTrue(reports.think_spec(
+            {"provider": "custom",
+             "base_url": "https://api.xiaomimimo.com/v1"}).get("echo_scope"))
+        self.assertTrue(reports.think_spec(
+            {"provider": "custom",
+             "base_url": "https://api.deepseek.com"}).get("echo_scope"))
+        self.assertEqual(reports.think_spec(OTHER), {})
         self.assertEqual(reports.think_spec({}), {})
 
-    def test_thinking_block_explicit_enable_for_mimo(self):
-        on = reports._thinking_block({**MIMO, "thinking": True})
-        self.assertEqual(on, {"thinking": {"type": "enabled"}})
-        off = reports._thinking_block({**MIMO, "thinking": False})
-        self.assertEqual(off, {"thinking": {"type": "disabled"}})
+    def test_echo_scope_differs_per_vendor(self):
+        # MiMo：看这条消息有没有 tool_calls
+        self.assertTrue(reports.should_echo_reasoning(MIMO, True, True))
+        self.assertFalse(reports.should_echo_reasoning(MIMO, True, False))
+        # DeepSeek：只要请求带了 tools，就得回传（哪怕这轮没调用）
+        self.assertTrue(reports.should_echo_reasoning(DEEPSEEK, True, False))
+        self.assertFalse(reports.should_echo_reasoning(DEEPSEEK, False, False))
+        # 没命中能力表：一律不回传（老行为）
+        self.assertFalse(reports.should_echo_reasoning(OTHER, True, True))
+
+    def test_thinking_block_explicit_enable(self):
+        for cfg in (MIMO, DEEPSEEK):
+            with self.subTest(provider=cfg["provider"]):
+                self.assertEqual(
+                    reports._thinking_block({**cfg, "thinking": True}),
+                    {"thinking": {"type": "enabled"}})
+                self.assertEqual(
+                    reports._thinking_block({**cfg, "thinking": False}),
+                    {"thinking": {"type": "disabled"}})
 
     def test_thinking_block_keeps_old_behaviour_elsewhere(self):
-        # 别的厂商只在「关」的时候发 disabled，开的时候什么都不发（吃各自默认）
-        self.assertEqual(reports._thinking_block({**DEEPSEEK, "thinking": True}), {})
-        self.assertEqual(reports._thinking_block({**DEEPSEEK, "thinking": False}),
+        # 没覆盖的厂商：只在「关」的时候发 disabled，开的时候什么都不发
+        self.assertEqual(reports._thinking_block({**OTHER, "thinking": True}), {})
+        self.assertEqual(reports._thinking_block({**OTHER, "thinking": False}),
                          {"thinking": {"type": "disabled"}})
 
 
 class ReasoningEchoTest(unittest.TestCase):
-    """带 tool_calls 的 assistant 消息要按厂商要求回传 reasoning_content。"""
+    """带工具的对话要按厂商要求回传 reasoning_content。"""
 
-    def _stream(self, cfg):
-        """跑一次 llm_tool_turn（mock 掉 HTTP 与流式解析），拿回 assistant 消息。"""
-        chunks = [
-            {"choices": [{"delta": {"reasoning_content": "先想一下"},
-                          "finish_reason": None}]},
-            {"choices": [{"delta": {"tool_calls": [
+    def _stream(self, cfg, with_tools=True, with_calls=True):
+        chunks = [{"choices": [{"delta": {"reasoning_content": "先想一下"},
+                                "finish_reason": None}]}]
+        if with_calls:
+            chunks.append({"choices": [{"delta": {"tool_calls": [
                 {"index": 0, "id": "call_1",
                  "function": {"name": "get_book_state", "arguments": "{}"}}]},
-                "finish_reason": None}]},
-            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
-        ]
+                "finish_reason": None}]})
+        else:
+            chunks.append({"choices": [{"delta": {"content": "答案"},
+                                        "finish_reason": None}]})
+        chunks.append({"choices": [{"delta": {},
+                                    "finish_reason": "tool_calls" if with_calls
+                                    else "stop"}]})
         body = b"".join(
             ("data: " + json.dumps(c, ensure_ascii=False) + "\n").encode("utf-8")
             for c in chunks) + b"data: [DONE]\n"
@@ -74,49 +105,58 @@ class ReasoningEchoTest(unittest.TestCase):
             def __exit__(self, *a):
                 return False
 
+        tools = [{"type": "function",
+                  "function": {"name": "get_book_state",
+                               "parameters": {"type": "object"}}}] \
+            if with_tools else None
         with mock.patch.object(reports.urllib.request, "urlopen",
                                return_value=_Resp(body)):
             msg, err = reports.llm_tool_turn(
-                [{"role": "user", "content": "看看进度"}], cfg,
-                tools=[{"type": "function",
-                        "function": {"name": "get_book_state",
-                                     "parameters": {"type": "object"}}}])
+                [{"role": "user", "content": "看看进度"}], cfg, tools=tools)
         self.assertIsNone(err)
         return msg
 
-    def test_mimo_echoes_reasoning_content_with_tool_calls(self):
+    def test_mimo_echoes_only_when_this_round_called_a_tool(self):
         msg = self._stream({**MIMO, "thinking": True})
         self.assertTrue(msg.get("tool_calls"))
-        self.assertEqual(msg.get("reasoning"), "先想一下")
-        self.assertEqual(msg.get("reasoning_content"), "先想一下",
-                         "MiMo 多轮工具调用必须回传 reasoning_content")
+        self.assertEqual(msg.get("reasoning_content"), "先想一下")
+        # 没有工具调用的一轮：MiMo 不需要回传
+        plain = self._stream({**MIMO, "thinking": True}, with_calls=False)
+        self.assertNotIn("reasoning_content", plain)
 
-    def test_other_providers_keep_own_field(self):
-        msg = self._stream({**DEEPSEEK, "thinking": True})
+    def test_deepseek_echoes_whenever_tools_present(self):
+        msg = self._stream({**DEEPSEEK, "thinking": True}, with_calls=False)
+        self.assertEqual(msg.get("reasoning_content"), "先想一下",
+                         "DeepSeek：带 tools 的请求，即使这轮没调用也要回传")
+        # 「没带 tools 就不回传」由 should_echo_reasoning 的单元用例覆盖
+        # （llm_tool_turn 在 tools 为空时走的是非流式分支，不走这条）
+
+    def test_uncovered_provider_keeps_own_field(self):
+        msg = self._stream({**OTHER, "thinking": True})
         self.assertTrue(msg.get("tool_calls"))
         self.assertEqual(msg.get("reasoning"), "先想一下")
-        self.assertNotIn("reasoning_content", msg,
-                         "DeepSeek 这类不需要（也不建议）回传")
+        self.assertNotIn("reasoning_content", msg, "没命中能力表就别动")
 
 
 class ReasoningEchoRetryTest(unittest.TestCase):
-    """没命中能力表、但接口就是要这个字段时：补齐后重试一次（别直接报 400）。"""
+    """接口就是要这个字段时：补齐后重试；拿不到思考就关思考重试（保命）。"""
+
+    def _400(self, text):
+        return urllib.error.HTTPError(
+            "http://x/chat/completions", 400, "Bad Request", {},
+            io.BytesIO(json.dumps({"error": {"message": text}}).encode("utf-8")))
 
     def test_retry_after_400_complaining_reasoning(self):
         body = {"model": "m", "messages": [
             {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}],
              "reasoning": "想一想"}]}
-        err = urllib.error.HTTPError(
-            "http://x/chat/completions", 400, "Bad Request", {},
-            io.BytesIO(json.dumps({"error": {
-                "message": "reasoning_content is required for assistant "
-                           "messages with tool_calls"}}).encode("utf-8")))
         calls = []
 
         def fake_urlopen(req, timeout=None):
             calls.append(json.loads(req.data.decode("utf-8")))
             if len(calls) == 1:
-                raise err
+                raise self._400("reasoning_content is required for assistant "
+                                "messages with tool_calls")
             return io.BytesIO(b"data: [DONE]\n")
 
         with mock.patch.object(reports.urllib.request, "urlopen",
@@ -124,8 +164,27 @@ class ReasoningEchoRetryTest(unittest.TestCase):
             reports._open_chat("https://api.xiaomimimo.com/v1",
                                {"api_key": "k", "provider": "mimo"}, body, 30)
         self.assertEqual(len(calls), 2, "应补齐 reasoning_content 后重试")
-        sent = calls[1]["messages"][0]
-        self.assertEqual(sent.get("reasoning_content"), "想一想")
+        self.assertEqual(calls[1]["messages"][0].get("reasoning_content"),
+                         "想一想")
+
+    def test_no_reasoning_to_echo_retries_without_thinking(self):
+        """历史重建过、手上没有思考可回传 → 本轮关思考重试，别整条链报 400。"""
+        body = {"model": "m", "thinking": {"type": "enabled"}, "messages": [
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]}]}
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(json.loads(req.data.decode("utf-8")))
+            if len(calls) == 1:
+                raise self._400("reasoning_content is required")
+            return io.BytesIO(b"data: [DONE]\n")
+
+        with mock.patch.object(reports.urllib.request, "urlopen",
+                               side_effect=fake_urlopen):
+            reports._open_chat("https://api.deepseek.com",
+                               {"api_key": "k", "provider": "deepseek"}, body, 30)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("thinking", calls[1], "回传不了就关思考重试")
 
     def test_400_unrelated_to_thinking_still_raises_with_body(self):
         """与 thinking 无关的 400 原样抛出，错误体仍要能被上层读到
