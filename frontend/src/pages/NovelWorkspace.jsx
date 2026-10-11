@@ -19,7 +19,7 @@ import TiptapEditor from '../components/TiptapEditor.jsx';
 import NovelSessionChat from '../components/NovelSessionChat.jsx';
 import GenesisProgress from '../components/GenesisProgress.jsx';
 import AiChatBubble from '../components/AiChatBubble.jsx';
-import AiChangeBar, { AiChangeList } from '../components/AiChangeBar.jsx';
+import AiUpdateNotice, { AiNoticeTitle } from '../components/AiUpdateNotice.jsx';
 import NovelAiBar from '../components/NovelAiBar.jsx';
 import NovelExportModal from '../components/NovelExportModal.jsx';
 import NovelChangeHistory from '../components/NovelChangeHistory.jsx';
@@ -759,17 +759,21 @@ export default function NovelWorkspace({ uid, go }) {
   const aiBusyRef = useRef(false);
 
   /* 同一张通知就地更新（key 固定）：跟写每 ~2.5s 一拍，弹一串会把右上角刷爆。
-     跑着的时候 duration=0（不自动关，跟着更新）；空闲时才自动淡出。 */
+     跑着的时候 duration=0（不自动关，跟着更新）；空闲时才自动淡出。
+     唯一提醒入口——原来纸面上那条第变更条已删除（重复 + 压正文）。 */
   const notifyChange = useCallback((chg) => {
     const busy = aiBusyRef.current;
     notification.open({
       key: 'ai-chg',
-      message: busy ? 'AI 正在更新' : 'AI 完成了更新',
-      className: 'ai-notify-card',
+      message: <AiNoticeTitle busy={busy} />,
+      className: `ai-notify-card${busy ? ' is-busy' : ''}`,
       duration: busy ? 0 : 6,
       placement: 'topRight',
-      onClick: () => goChangeRef.current?.(chg.primary),
-      description: <AiChangeList change={chg} />,
+      description: (
+        <AiUpdateNotice change={chg}
+                        onGo={(go) => goChangeRef.current?.(go)}
+                        onClose={() => notification.destroy('ai-chg')} />
+      ),
     });
   }, [notification]);
 
@@ -969,12 +973,15 @@ export default function NovelWorkspace({ uid, go }) {
     notification.destroy('ai-chg');
     notification.open({
       key: 'ai-chg',
-      message: 'AI 完成了数据更新',
+      message: <AiNoticeTitle busy={false} />,
       className: 'ai-notify-card',
       duration: 6,
       placement: 'topRight',
-      onClick: () => goChangeRef.current?.(chg.primary),
-      description: <AiChangeList change={chg} />,
+      description: (
+        <AiUpdateNotice change={chg}
+                        onGo={(go) => goChangeRef.current?.(go)}
+                        onClose={() => notification.destroy('ai-chg')} />
+      ),
     });
   }, [chatWriting, aiRunning, notification]);
   useEffect(() => {
@@ -2490,10 +2497,6 @@ export default function NovelWorkspace({ uid, go }) {
           </Dropdown>
         </div>
 
-        {/* AI 变更条：生成结果不必点进对话框——变化直接列在这里 */}
-        <AiChangeBar change={change} busy={!!(chatWriting || aiRunning)}
-                     onGo={goChange}
-                     onClose={() => setChange(null)} />
 
         {fixPreview && (
           <div className="nai-chip nw-fixchip" role="status">

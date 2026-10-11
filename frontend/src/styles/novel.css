@@ -2212,122 +2212,101 @@ button.gp-step.done { border-color: color-mix(in srgb, var(--green) 30%, transpa
 }
 /* ============================================================
    工作台 · AI 变更感知与视觉刷新（2.0）
-   原则：变化发生在哪里，提示就出现在哪里——原位闪烁 + 顶部变更条 + 通知
+   原则：变化发生在哪里，提示就出现在哪里——章节行原位闪烁 + 右上通知卡
+   （纸面顶部那条变更条已删除：与通知卡重复、且压住正在写的正文）
    ============================================================ */
 .novel-work {
   --ai-grad: linear-gradient(135deg, #6d5cff 0%, #2e8bff 100%);
   --ai-ink: #4b3fd6;
 }
-.ai-changebar {
-  position: fixed; top: 60px; left: 50%; transform: translateX(-50%);
-  z-index: 1200; display: flex; align-items: center; gap: 10px;
-  max-width: min(920px, calc(100vw - 32px));
-  padding: 8px 10px 8px 14px; border-radius: 14px;
-  background: rgba(255, 255, 255, .93);
-  border: 1px solid rgba(109, 92, 255, .26);
-  box-shadow: 0 14px 34px rgba(31, 41, 82, .16);
-  backdrop-filter: blur(14px);
-  animation: ai-bar-in .32s cubic-bezier(.2, .9, .3, 1);
+/* ===== AI 数据更新通知（右上，唯一提醒入口）=====
+   结构：忙时顶部流动进度线 → 标题（✦ + 状态 + 脉冲点）→ 条目行
+   （类型标签 + 文本 + 增减上色）→ 动作（去查看 / 知道了）。 */
+.ant-notification-notice.ai-notify-card {
+  position: relative; overflow: hidden;
+  border-radius: 14px; border: 1px solid rgba(109, 92, 255, .26);
+  box-shadow: 0 16px 40px rgba(31, 41, 82, .18);
+  background: var(--card); backdrop-filter: blur(14px);
 }
-@keyframes ai-bar-in {
-  from { opacity: 0; transform: translate(-50%, -10px); }
-  to { opacity: 1; transform: translate(-50%, 0); }
+.ant-notification-notice.ai-notify-card::after {   /* 左侧 AI 色条 */
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--ai-grad); opacity: .85;
 }
-.ai-changebar-tag {
-  flex: none; display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; font-weight: 700; color: var(--ai-ink, #4b3fd6);
-  padding: 4px 10px; border-radius: 999px;
-  background: linear-gradient(135deg, rgba(109, 92, 255, .12),
-              rgba(46, 139, 255, .12));
+.ai-notify-card.is-busy::before {                  /* 忙：顶部流动进度线 */
+  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px;
+  background: linear-gradient(90deg, transparent, #6d5cff, #2e8bff, transparent);
+  background-size: 45% 100%; background-repeat: no-repeat;
+  animation: ai-upd-flow 1.4s linear infinite;
 }
-.ai-spark {
+@keyframes ai-upd-flow {
+  from { background-position: -50% 0; }
+  to { background-position: 150% 0; }
+}
+.ai-notify-card .ant-notification-notice-message { margin-bottom: 8px; }
+.ai-upd-title {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 700; color: var(--ai-ink, #4b3fd6);
+}
+.ai-upd-spark {
   font-style: normal; background: var(--ai-grad);
   -webkit-background-clip: text; background-clip: text; color: transparent;
   animation: ai-spark 2.2s ease-in-out infinite;
 }
-@keyframes ai-spark { 0%, 100% { opacity: .6; } 50% { opacity: 1; } }
-.ai-changebar-items {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0;
-}
-.ai-change-item {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; color: var(--text2); background: var(--surface-2);
-  border: 1px solid transparent; border-radius: 999px; padding: 4px 10px;
-  cursor: default; font-family: inherit; max-width: 280px;
-}
-button.ai-change-item { cursor: pointer; }
-button.ai-change-item:hover {
-  border-color: rgba(109, 92, 255, .4); color: var(--ai-ink, #4b3fd6);
-  background: var(--card);
-}
-.ai-change-item .ai-change-ico { font-style: normal; }
-.ai-change-item > span {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.ai-change-go { font-size: 9px; opacity: .5; }
-.ai-changebar-jump {
-  flex: none; display: inline-flex; align-items: center; gap: 4px;
-  font-size: 12px; font-weight: 600; color: #fff; cursor: pointer;
-  background: var(--ai-grad); border: 0; border-radius: 999px;
-  padding: 6px 12px; font-family: inherit;
-  box-shadow: 0 4px 12px rgba(109, 92, 255, .32);
-}
-.ai-changebar-jump:hover { filter: brightness(1.06); }
-.ai-changebar-x {
-  flex: none; width: 26px; height: 26px; border-radius: 50%;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 0; background: none; color: var(--text2); cursor: pointer;
-}
-.ai-changebar-x:hover { background: var(--surface-2); color: var(--text); }
-
-/* --- 变更条：进行中 / 已完成 两态 --- */
-.ai-changebar.is-busy { border-color: rgba(109, 92, 255, .45); }
-.ai-changebar-dot {
-  width: 6px; height: 6px; border-radius: 50%; flex: none;
-  background: var(--ai-ink, #4b3fd6);
+.ai-upd-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--ai-ink, #4b3fd6);
   animation: ai-dot 1.2s ease-in-out infinite;
 }
+@keyframes ai-spark { 0%, 100% { opacity: .6; } 50% { opacity: 1; } }
 @keyframes ai-dot {
   0%, 100% { opacity: .25; transform: scale(.8); }
   50% { opacity: 1; transform: scale(1); }
 }
-.ai-changebar-more {
-  font-size: 12px; color: var(--text2); padding: 4px 10px;
-  border-radius: 999px; background: var(--surface-2); opacity: .85;
-  white-space: nowrap;
-}
-/* 字数增减单独上色：一眼看出是涨了还是删了 */
-.ai-change-delta { font-variant-numeric: tabular-nums; font-weight: 700; }
-.ai-change-delta.up { color: var(--green); }
-.ai-change-delta.down { color: #d97706; }
-
-/* --- 右上「AI 数据更新」通知卡：和变更条同一套视觉，不用 emoji --- */
-.ant-notification-notice.ai-notify-card {
-  border-radius: 14px; border: 1px solid rgba(109, 92, 255, .28);
-  box-shadow: 0 14px 34px rgba(31, 41, 82, .16);
-  background: var(--card); backdrop-filter: blur(14px);
-}
-.ai-notify-card .ant-notification-notice-message {
-  font-size: 13px; font-weight: 700; color: var(--ai-ink, #4b3fd6);
-  margin-bottom: 6px;
-}
 .ai-notify-card .ant-notification-notice-description { margin-inline-start: 0; }
-.ai-notify-list {
+.ai-upd { display: flex; flex-direction: column; gap: 8px; }
+.ai-upd-list {
   margin: 0; padding: 0; list-style: none;
-  display: flex; flex-direction: column; gap: 4px;
+  display: flex; flex-direction: column; gap: 6px;
 }
-.ai-notify-list li {
-  font-size: 12px; color: var(--text2);
-  display: flex; align-items: center; gap: 6px; min-width: 0;
+.ai-upd-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ai-upd-kind {
+  flex: none; min-width: 46px; text-align: center;
+  font-size: 10.5px; font-weight: 600; line-height: 18px;
+  padding: 0 6px; border-radius: 6px;
+  color: var(--ai-ink, #4b3fd6); background: rgba(109, 92, 255, .1);
 }
-.ai-notify-list li > span:first-child {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.ai-upd-kind.k-chapter, .ai-upd-kind.k-gen_chapter { color: #1d4ed8; background: rgba(37, 99, 235, .1); }
+.ai-upd-kind.k-match { color: #15803d; background: rgba(22, 163, 74, .12); }
+.ai-upd-kind.k-review { color: #b45309; background: rgba(217, 119, 6, .12); }
+.ai-upd-kind.k-bible, .ai-upd-kind.k-novel { color: #7c3aed; background: rgba(124, 58, 237, .1); }
+.ai-upd-kind.k-fb, .ai-upd-kind.k-foreshadows { color: #0e7490; background: rgba(14, 116, 144, .1); }
+.ai-upd-kind.k-misc { color: var(--text2); background: var(--surface-2); }
+.ai-upd-row {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  font-size: 12px; color: var(--text2); font-family: inherit;
+  background: none; border: 0; padding: 0; text-align: left; cursor: default;
 }
-.ai-notify-list li::before {
-  content: ''; width: 5px; height: 5px; border-radius: 50%; flex: none;
-  background: linear-gradient(135deg, #6d5cff, #2e8bff);
+button.ai-upd-row { cursor: pointer; }
+button.ai-upd-row:hover { color: var(--ai-ink, #4b3fd6); }
+.ai-upd-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-upd-delta { font-variant-numeric: tabular-nums; font-weight: 700; }
+.ai-upd-delta.up { color: var(--green); }
+.ai-upd-delta.down { color: #d97706; }
+.ai-upd-go { font-size: 9px; opacity: .45; }
+.ai-upd-more { opacity: .75; }
+.ai-upd-acts { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.ai-upd-jump {
+  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+  font-size: 12px; font-weight: 600; color: #fff; font-family: inherit;
+  background: var(--ai-grad); border: 0; border-radius: 999px; padding: 5px 14px;
+  box-shadow: 0 4px 12px rgba(109, 92, 255, .3);
 }
-.ai-notify-more { opacity: .7; }
+.ai-upd-jump:hover { filter: brightness(1.06); }
+.ai-upd-ok {
+  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+  font-size: 12px; color: var(--text2); font-family: inherit;
+  background: none; border: 0; padding: 4px 6px; border-radius: 8px;
+}
+.ai-upd-ok:hover { color: var(--text); background: var(--surface-2); }
 
 /* —— 原位闪烁与增量徽标 —— */
 .nwc-delta {
