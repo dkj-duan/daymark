@@ -948,7 +948,7 @@ export default function NovelWorkspace({ uid, go }) {
             onChange={pickThinking} />
   );
   const modelPicker = (
-    <Select size="small" allowClear style={{ width: 124 }}
+    <Select size="small" allowClear style={{ width: 100 }}
             popupMatchSelectWidth={false}
             value={aiConnId || undefined}
             placeholder={connList.length ? '模型' : '未配置'}

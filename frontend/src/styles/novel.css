@@ -1992,9 +1992,12 @@
    以前是 nowrap 全 flex:none —— 圆形发送/停止键被挤出卡片直接看不见
    （真实反馈：生成中找不到暂停按钮）。这里允许换行 + 中间项可收缩，
    按钮用 margin-left:auto 兜在右下，任何宽度都不会消失。 */
+/* 一排到底：允许换行会让「模型」掉到第二行（用户要一排）。
+   做法是 nowrap + 中间的下拉可收缩（文字省略），两边 chip 与
+   右侧圆形键（在 .nws-cfoot 里）都不动。 */
 .nws-cbar {
-  display: flex; align-items: center; gap: 6px; row-gap: 6px;
-  min-height: 38px; min-width: 0; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 6px;
+  min-height: 38px; min-width: 0; flex-wrap: nowrap;
 }
 .nws-cbar > .nws-cspacer { flex: 1 1 0; min-width: 0; }
 .nws-cbar > .ant-select,
@@ -2011,7 +2014,10 @@
   border-color: var(--primary);
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
-.nws-cbar > .ant-select { flex: none; }
+.nws-cbar > .ant-select { flex: 0 1 auto; min-width: 56px; }
+.nws-cbar .ant-select-selection-item {
+  overflow: hidden; text-overflow: ellipsis;
+}
 /* 输入条里的下拉统一成「/ 指令」同款胶囊（原来一个描边一个无边框，看着不齐） */
 .nws-cbar .ant-select-selector {
   background: var(--surface-2) !important;
