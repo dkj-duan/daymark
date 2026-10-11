@@ -23,6 +23,61 @@ function swallowedCode(line) {
     || /\breturn\s+[\w$(]/.test(tail);
 }
 
+/* 3) 渲染期「先用后声明」（TDZ）：**同一个函数块内**，函数体顶层语句（缩进 2）
+ *    引用了后面才声明的顶层 const/let —— 渲染时立即求值，抛
+ *    "Cannot access 'x' before initialization"，整棵树卸载＝白屏。
+ *    只看缩进 2 的行，且只在同一个函数块内比较（别的函数里的同名局部变量
+ *    不算——否则 charts.js 那种工具文件会满屏误报）。
+ *    （2026-10 真踩过：matchStale = !!chapter?.… 写在 const chapter 之前） */
+function tdzHits(src) {
+  const lines = src.split('\n');
+  const starts = [];
+  lines.forEach((ln, i) => {
+    if (/^(export\s+)?(default\s+)?(async\s+)?function\s+[A-Za-z_$]/.test(ln)) starts.push(i);
+    else if (/^(export\s+)?const\s+[A-Za-z_$][\w$]*\s*=\s*(async\s*)?\([^)]*\)\s*=>/.test(ln)) starts.push(i);
+  });
+  const hits = [];
+  const bounds = starts.concat([lines.length]);
+  for (let b = 0; b < bounds.length - 1; b += 1) {
+    const start = bounds[b];
+    let end = bounds[b + 1];
+    for (let i = start + 1; i < end; i += 1) {
+      if (/^\}/.test(lines[i])) { end = i; break; }
+    }
+    const decl = new Map();
+    for (let i = start + 1; i < end; i += 1) {
+      const m = /^  (?:const|let)\s+(?:\[)?\s*([A-Za-z_$][\w$]*)/.exec(lines[i]);
+      if (m && !decl.has(m[1])) decl.set(m[1], i + 1);
+    }
+    for (const [name, dline] of decl) {
+      const safe = name.replace(/\$/g, '\\$');
+      const re = new RegExp(`(?<![\\w$.])${safe}(?![\\w$])`);
+      for (let i = start + 1; i < dline - 1; i += 1) {
+        let ln = lines[i];
+        if (!/^  \S/.test(ln)) continue;                 // 只看缩进 2 的语句
+        if (/^  (\/\/|\*|\/\*)/.test(ln)) continue;      // 整行注释
+        const cut = ln.indexOf('//');                    // 去掉行尾注释（保留 http://）
+        if (cut > 0 && ln[cut - 1] !== ':') ln = ln.slice(0, cut);
+        const m = re.exec(ln);
+        if (!m) continue;
+        const after = ln[m.index + name.length] || '';
+        if (after === ':') continue;                     // 对象键/标签，不是引用
+        const before = ln.slice(0, m.index);
+        // 这一处本身是声明（const/let/for (let i…)），不是引用
+        if (/(?:const|let|var|function|class)\s+$/.test(before)) continue;
+        const quotes = (before.match(/(?<!\\)['"`]/g) || []).length;
+        if (quotes % 2 === 1) continue;                  // 落在字符串字面量里
+        if ((after === ',' || after === ')')
+            && (ln.includes('=>') || before.includes('('))) continue;
+        if (!ln.includes('=') && !ln.includes('(') && !ln.includes(')')) continue;
+        hits.push(`${i + 1} 行引用了 ${name}（声明在 ${dline} 行）`);
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
 const files = [];
 (function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -44,6 +99,13 @@ for (const file of files) {
         + `（语句被注释掉，运行时会 ReferenceError）：\n    ${line.trim()}`);
     }
   });
+
+  // ③ 渲染期先用后声明（TDZ）——白屏级别，必须先查
+  for (const hit of tdzHits(src)) {
+    bad += 1;
+    console.error(`${file}: ${hit}\n    渲染期立即求值 → TDZ 报错（Cannot access '…'`
+      + ` before initialization）。把那段挪到声明之后，或改用已声明的数据源。`);
+  }
 
   const used = new Set();
   for (const m of src.matchAll(/<([A-Z][A-Za-z0-9_]*)/g)) used.add(m[1]);

@@ -710,6 +710,7 @@ export default function NovelWorkspace({ uid, go }) {
   const polishRanRef = useRef(false);  // 本轮生成是否已跑过润色（防链路打环）
   const verdictMissesRef = useRef(null); // 本轮评审缺口（存档后随结论落库）
   const verdictScoreRef = useRef(null);  // 本轮评审的模型自评分（一并落库，只做交叉校验）
+  const selHistRef = useRef([]);         // 选区改写的历史版本（重生成不丢，最多 4 版）
   const pendingGenRef = useRef(false); // 细纲补全后是否接着写正文
   const chaptersRef = useRef([]);
   chaptersRef.current = chapters;
@@ -1009,8 +1010,11 @@ export default function NovelWorkspace({ uid, go }) {
   }, [uid, chapters, bible]);
 
   /* 正文改动后服务端会静默重评一次（防抖 ~15s）：分数陈旧期间短轮询几次，
-     把刷新后的分带回来，保证最终显示的是最新分。最多 6 次，不做无限轮询。 */
-  const matchStale = !!(chapter?.card?.match_score_stale);
+     把刷新后的分带回来，保证最终显示的是最新分。最多 6 次，不做无限轮询。
+     注意：这里**不能**用 `chapter`——它在下面才声明（渲染期引用＝TDZ：
+     Cannot access 'chapter' before initialization，整页白屏/报错，别改回去）。 */
+  const matchStale = !!(chapters.find((c) => c.id === currentId)
+                        ?.card?.match_score_stale);
   useEffect(() => {
     if (!matchStale || aiRunning || chatWriting) return undefined;
     let n = 0;
@@ -1075,7 +1079,8 @@ export default function NovelWorkspace({ uid, go }) {
     if (id === currentId) return;
     await edApiRef.current?.flush();
     setArchiveData(null); setIssues(null);
-    setSelPreview(null); setUndoBody(null); setSelVariants([]);
+    setSelPreview(null); setUndoBody(null);
+  selHistRef.current = []; setSelVariants(0);
     await load(id);      // 正文按需拉取：带上该章正文再挂载编辑器
   };
 
@@ -1443,8 +1448,9 @@ export default function NovelWorkspace({ uid, go }) {
       // 选区改写：预览确认（替换/插入由用户决定）
       // 重新生成不丢上一版：旧方案进历史，可切回来比对（多方案挑选）
       if (selPreview && selPreview.text) {
-        setSelVariants((v) => [...v, selPreview].slice(-4));
+        selHistRef.current = [...selHistRef.current, selPreview].slice(-4);
       }
+      setSelVariants(selHistRef.current.length);
       setSelPreview({ aiSel: opts.aiSel ?? null, text, action });
       return;
     }
@@ -2577,19 +2583,21 @@ export default function NovelWorkspace({ uid, go }) {
                       <span className="nwx-badge gen">
                         {ACTION_LABELS[selPreview.action] || '改写'}
                       </span>
-                      {selVariants.length > 0 && (
+                      {selVariants > 0 && (
                         <span className="nvc-hint" style={{ display: 'inline-flex',
                                                             gap: 6, alignItems: 'center' }}>
                           <button type="button" className="nws-chip"
                                   title="切回上一版（旧方案不会丢）"
                                   onClick={() => {
-                                    const prevV = selVariants[selVariants.length - 1];
-                                    setSelVariants(selVariants.slice(0, -1));
+                                    const prevV = selHistRef.current[
+                                      selHistRef.current.length - 1];
+                                    selHistRef.current = selHistRef.current.slice(0, -1);
+                                    setSelVariants(selHistRef.current.length);
                                     setSelPreview(prevV);
                                   }}>
                             ‹ 上一版
                           </button>
-                          共 {selVariants.length + 1} 版
+                          共 {selVariants + 1} 版
                         </span>
                       )}
                       <i>让文字更有画面感和情绪感</i>
@@ -2609,7 +2617,7 @@ export default function NovelWorkspace({ uid, go }) {
                       <button type="button" className="ok"
                               onClick={() => {
                                 applySel(selPreview.aiSel ? 'replace' : 'after');
-                                setSelVariants([]);
+                                selHistRef.current = []; setSelVariants(0);
                                 sendFeedback('accept', 'selection');
                               }}>
                         <CheckOutlined /> 接受修改
@@ -2618,7 +2626,7 @@ export default function NovelWorkspace({ uid, go }) {
                               onClick={() => {
                                 sendFeedback('reject', 'selection');
                                 setSelPreview(null);
-                                setSelVariants([]);
+                                selHistRef.current = []; setSelVariants(0);
                               }}>
                         <CloseOutlined /> 拒绝
                       </button>
