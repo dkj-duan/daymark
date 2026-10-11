@@ -110,9 +110,16 @@ DeepSeek 还有三条硬要求，都在代码里兜住了：① **prompt 必须�
 - 密钥不进日志（`vigil_logging` 的 `_RedactFilter`）；webhook 只允许 `http(s)://`。
 - 可选能力缺失时给中文可执行提示（该装什么），不要抛英文栈给用户。
 
-## 命令行（Windows 开发机：一律走 Git Bash）
+## 命令行（Windows 开发机）
 
-PowerShell 会改写命令里的引号、`$`、反斜杠（Windows PowerShell 5.1 连嵌套双引号都会吃掉）——**命令行"转义报错"多半不是命令写错了，是 PowerShell 解析坏了**。本项目统一用 Git Bash（已随 Git 安装）：
+**本机已升级到 PowerShell 7.6.6**（winget / MSIX 形式，`pwsh.exe` 别名在用户 PATH；harness 重启后 Agent 的 pwsh 工具就是 7.x）。7.x 的实测改善：输出默认 **UTF-8**（中文不再乱码）、支持 `&&` / `||`、here-string 与嵌套 `$()` 原样可用、报错定位准。所以规矩放宽成：
+
+- **单行/简单命令**：直接 pwsh 跑，不必再套 `bash -c`。
+- **多行脚本 / 大量引号 / heredoc / 需要 `grep|sed|awk|find|xargs`**：仍**优先 Git Bash**（零转义最稳），或写成临时 `.sh` / `.py` 文件再执行；**临时文件用完删掉，别留在仓库**。
+- 中文输出：bash 里 `export PYTHONIOENCODING=utf-8`，pwsh 里 `$env:PYTHONIOENCODING='utf-8'`（7.x 默认 UTF-8，通常已不需要，兜底用）。
+- 历史坑（换到只有 5.1 的机器会复发）：**Windows PowerShell 5.1 会改写引号、`$`、反斜杠（连嵌套双引号都会吃掉）**——那时把转义敏感的命令全交给 Git Bash。
+
+Git Bash 用法（已随 Git 安装）：
 
 ```bash
 # ① 复杂/多行命令：先用编辑器写 .sh 文件，再执行（零转义，最稳）
@@ -123,9 +130,7 @@ PowerShell 会改写命令里的引号、`$`、反斜杠（Windows PowerShell 5.
 ```
 
 - Windows 路径在 bash 里写 `/d/project/vigil`；`D:\...` 形式只用于 PowerShell 侧的可执行文件路径
-- 中文输出前先 `export PYTHONIOENCODING=utf-8`
 - Unix 工具齐全：`grep / sed / awk / sort / head / tail / find / xargs`（Git 的 `usr\bin`）；`npm run build` 在 bash 里也正常
-- 临时 `.sh` 用完删掉，别留在仓库里
 
 ## 测试
 
