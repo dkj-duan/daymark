@@ -794,8 +794,11 @@ export default function NovelWorkspace({ uid, go }) {
         }
       }
       if (!want && chosen) {
-        // 首次请求不带 chapter 参数 → 该章正文没随列表回来，补一跳取正文
-        return load(chosen, opts);
+        // 首次请求不带 chapter 参数 → 该章正文没随列表回来，补一跳取正文。
+        // **必须 await**：外层 finally 里的 setLoading(false) 会在「返回表达式求值后」
+        // 立刻执行，不等这一跳——骨架于是提前撤掉，页面先空着、正文再补进来，
+        // 看起来就是「进了两次、还闪一下」（真实反馈）。
+        return await load(chosen, opts);
       }
       // 变更感知：与上次快照 diff → 变更条 + 原位闪烁 + 通知
       if (quiet) return;   // 跟写刷新不报「AI 刚刚完成」，基线也留给收尾那次
@@ -2179,7 +2182,7 @@ export default function NovelWorkspace({ uid, go }) {
   }
 
   return (
-    <div className={`page-screen novel-work nwx${hideCh && hideOv ? ' folded' : ''}`}
+    <div className={`page-screen novel-work nwx pg-in${hideCh && hideOv ? ' folded' : ''}`}
          ref={rootRef}>
       {/* ========== 左栏：作品章节 ========== */}
       <aside className="nwx-left">

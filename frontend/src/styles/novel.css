@@ -187,6 +187,10 @@
 
 /* ---------- 工作台骨架屏（进入时先给结构，替代白板闪一下） ---------- */
 .nwx-skel { pointer-events: none; animation: nwsk-fade .22s ease-out both; }
+/* 骨架撤掉、正文接手那一下：内容淡淡显影，别硬切（本地两跳才 ~100ms，
+   剩下的是骨架最短停留；交接柔和了整段就不像「闪」） */
+.nwx.pg-in { animation: nwsk-softin .2s ease-out both; }
+@keyframes nwsk-softin { from { opacity: .72; } to { opacity: 1; } }
 /* 骨架淡入：本地加载太快时硬切会像「闪一下」，淡入看着是铺开的 */
 @keyframes nwsk-fade { from { opacity: 0; } to { opacity: 1; } }
 .nwsk-bar, .nwsk-line, .nwsk-dot, .nwsk-cover, .nwsk-bubble, .nwsk-input {
