@@ -114,6 +114,9 @@ export default function NovelSessionChat({
   aiAvatar = '',
   /* 开局建议：健康风险前 3 条（空会话时给"当前最该做的事"） */
   suggestions = [],
+  /* 工作台自己的生成链在跑（不经过会话 job）：圆形键也要变「停止」——
+     以前只有会话回合才有停止键，跑闭环时输入条看着像"没有暂停按钮" */
+  externalBusy = false, onStopExternal = null,
 }) {
   const { message } = AntApp.useApp();
   const [sessions, setSessions] = useState([]);
@@ -344,11 +347,18 @@ export default function NovelSessionChat({
     finally { setStopping(false); }
   };
 
+  /* 圆形键：会话回合在跑 → 停会话；工作台闭环在跑 → 让工作台收手。
+     两种"在生成"都要能停，别让用户对着跑动的生成找不到暂停键。 */
+  const running = !!job || !!externalBusy;
+  const doStop = () => {
+    if (job) { stopTurn(); return; }
+    try { onStopExternal?.(); } catch { /* noop */ }
+  };
+
   const say = async (text) => {
     const t = String(text || '').trim();
     if (!t) return;
-    if (busyRef.current) return;        // 同步守卫：快速回车/双击不会双发
-    if (!sid) { message.warning('会话还在加载，稍候再发'); return; }
+    if (busyRef.current) return;        // 同步守卫：快速回车/双击不会双发    if (!sid) { message.warning('会话还在加载，稍候再发'); return; }
     busyRef.current = true;
     setInput('');
     stickRef.current = true;
@@ -672,8 +682,9 @@ export default function NovelSessionChat({
                   / 指令
                 </button>
                 <button type="button" className="nws-chip"
-                        style={discuss ? { color: 'var(--primary)',
-                                           borderColor: 'var(--primary)' } : undefined}
+                        style={{ padding: '4px 8px',
+                          ...(discuss ? { color: 'var(--primary)',
+                                          borderColor: 'var(--primary)' } : null) }}
                         title="讨论模式：只聊方案、不落盘（写入类工具会被拦下）"
                         onClick={() => setDiscuss((v) => !v)}>
                   {discuss ? '讨论中' : '讨论'}
@@ -681,13 +692,13 @@ export default function NovelSessionChat({
                 {extras}
                 <span className="nws-cspacer" />
                 {extrasRight}
-                {job ? (
+                {running ? (
                   /* 生成中：圆形键变「停止」（不是在转圈的禁用按钮）——
                      停下来这段会保留，之后可以点「继续写」接着来 */
                   <button type="button" className="nws-send stop"
                           title="停止生成（当前这段会保留，可继续）"
-                          disabled={stopping}
-                          onClick={stopTurn}>
+                          disabled={stopping || (!job && !onStopExternal)}
+                          onClick={doStop}>
                     {stopping
                       ? <LoadingOutlined spin />
                       : <span className="nws-stop-square" />}

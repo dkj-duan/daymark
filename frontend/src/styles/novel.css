@@ -1988,10 +1988,18 @@
 .nws-cinput.ant-input::placeholder { color: var(--text3); }
 /* 一行放得下：左「/ 指令 + 思考」、右「模型 + 圆形发送键」（对齐 DeepSeek Harness）。
    绝不换行、不溢出——原来四项挤在 384px 栏里会把发送键顶出可视区。 */
+/* 工具行：384px 右栏塞不下「指令 + 讨论 + 思考 + 模型 + 齿轮 + 发送」时，
+   以前是 nowrap 全 flex:none —— 圆形发送/停止键被挤出卡片直接看不见
+   （真实反馈：生成中找不到暂停按钮）。这里允许换行 + 中间项可收缩，
+   按钮用 margin-left:auto 兜在右下，任何宽度都不会消失。 */
 .nws-cbar {
-  display: flex; align-items: center; gap: 6px;
-  min-height: 38px; min-width: 0; flex-wrap: nowrap;
+  display: flex; align-items: center; gap: 6px; row-gap: 6px;
+  min-height: 38px; min-width: 0; flex-wrap: wrap;
 }
+.nws-cbar > .nws-cspacer { flex: 1 1 0; min-width: 0; }
+.nws-cbar > .ant-select,
+.nws-cbar > .ant-btn { flex: 0 1 auto; min-width: 0; }
+.nws-cbar > .nws-send { margin-left: auto; }
 .nws-cbar > .ant-select { flex: none; }
 /* 输入条里的下拉统一成「/ 指令」同款胶囊（原来一个描边一个无边框，看着不齐） */
 .nws-cbar .ant-select-selector {
