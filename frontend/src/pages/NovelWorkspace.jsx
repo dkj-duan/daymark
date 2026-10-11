@@ -2217,6 +2217,7 @@ export default function NovelWorkspace({ uid, go }) {
           <NovelSessionChat
             uid={uid}
             mode="panel"
+            aiAvatar={coverUrl(novel)}
             onChanged={() => load()}
             extras={thinkingPicker}
             extrasRight={(
@@ -2697,6 +2698,7 @@ export default function NovelWorkspace({ uid, go }) {
             <NovelSessionChat uid={uid} mode="panel"
                               apiRef={chatApiRef}
                               showSessionBar={false}
+                              aiAvatar={coverUrl(novel)}
                               onSessionsChange={setChatSess}
                               onChanged={() => load()}
                               commands={commands}

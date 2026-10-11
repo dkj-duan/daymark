@@ -1938,6 +1938,8 @@
 .nws-main .Message-content { max-width: 100%; }
 /* 头像：字母 SVG 圆角方块；时间戳只在间隔较大的消息上出现 */
 .nws-main .Avatar, .nws-main .Avatar img { border-radius: 12px; }
+/* 封面当头像：3:4 竖图必须裁切铺满，否则会被拉扁 */
+.nws-main .Avatar img { object-fit: cover; }
 .nws-main .Avatar { width: 32px; height: 32px; }
 .nws-main .Message-meta { margin-bottom: 4px; }
 .nws-main .Message-meta .Time { font-size: 11px; color: var(--text3); }

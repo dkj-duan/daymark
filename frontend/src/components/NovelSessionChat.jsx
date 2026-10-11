@@ -110,6 +110,8 @@ export default function NovelSessionChat({
      apiRef 拿到 {selectSession,newSession}，onSessionsChange 收回会话表/当前/忙态；
      showSessionBar=false 则不渲染组件自带的会话行。 */
   apiRef = null, onSessionsChange = null, showSessionBar = true,
+  /* AI 头像：作品设了封面就用封面（一本书一个"搭子"的样子），没封面回落字母头像 */
+  aiAvatar = '',
 }) {
   const { message } = AntApp.useApp();
   const [sessions, setSessions] = useState([]);
@@ -473,11 +475,11 @@ export default function NovelSessionChat({
         : { _id: String(m.id), type: 'ai', content: m,
             position: 'left', createdAt: ts || undefined,
             hasTime: !!(ts && (!prevTs || ts - prevTs > 5 * 60 * 1000)),
-            user: { avatar: AVATAR_AI } });
+            user: { avatar: aiAvatar || AVATAR_AI } });
       if (ts) prevTs = ts;
     }
     return out;
-  }, [msgs]);
+  }, [msgs, aiAvatar]);
 
   const renderMessageContent = (msg) => (msg.type === 'ai'
     ? <AiContent m={msg.content} onContinue={() => say('继续')} />
