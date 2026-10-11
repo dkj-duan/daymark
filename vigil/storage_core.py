@@ -90,7 +90,7 @@ class Storage(
                 "ALTER TABLE report_projects ADD COLUMN author_filter TEXT NOT NULL DEFAULT ''")
         except sqlite3.OperationalError:
             pass
-        for col in ("style", "length_type", "agent_note"):
+        for col in ("style", "length_type", "agent_note", "pov"):
             try:
                 self._db.execute(
                     f"ALTER TABLE novels ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")

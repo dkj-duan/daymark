@@ -175,17 +175,18 @@ class NovelStorageMixin:
         return d
 
     def add_novel(self, title="", author="", genre="", style="",
-                  length_type="", style_ref="", cover="") -> dict:
+                  length_type="", style_ref="", cover="", pov="") -> dict:
         t = now_ms()
         uid = str(uuid.uuid4())
         self._execute(
             "INSERT INTO novels (uid, title, author, genre, style, style_ref, "
-            "cover, length_type, device_id, rev, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            "cover, length_type, pov, device_id, rev, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
             (uid, (title or "").strip()[:200], (author or "").strip()[:100],
              (genre or "").strip()[:50], (style or "").strip()[:20],
              (style_ref or "").strip()[:64], (cover or "").strip()[:120],
-             (length_type or "").strip()[:20], self.sync_device_id(), t, t))
+             (length_type or "").strip()[:20], (pov or "").strip()[:120],
+             self.sync_device_id(), t, t))
         return self.get_novel(uid)
 
     def get_novel(self, uid: str):
@@ -208,11 +209,14 @@ class NovelStorageMixin:
                      synopsis=None, volumes=None, status=None, style=None,
                      length_type=None, agent_note=None, agent_plan=None,
                      agent_prefs=None, book_review=None, style_ref=None,
-                     cover=None):
+                     cover=None, pov=None):
         sets, args = [], []
         if title is not None:
             sets.append("title = ?")
             args.append(str(title).strip()[:200])
+        if pov is not None:
+            sets.append("pov = ?")
+            args.append(str(pov).strip()[:120])
         if author is not None:
             sets.append("author = ?")
             args.append(str(author).strip()[:100])

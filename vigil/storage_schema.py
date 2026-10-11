@@ -528,6 +528,7 @@ CREATE TABLE IF NOT EXISTS novels (
     style_ref  TEXT NOT NULL DEFAULT '',         -- 参考风格库 id（novel_styles.uid，空=不用自定义风格）
     cover      TEXT NOT NULL DEFAULT '',         -- 封面文件名（<数据目录>/novels/covers/cover-<token>.<ext>）
     length_type TEXT NOT NULL DEFAULT '',        -- 篇幅（short 短篇 / medium 中篇 / long 长篇）
+    pov        TEXT NOT NULL DEFAULT '',         -- 叙事视角（如「第三人称限制（跟随主角）」，空=默认）
     synopsis   TEXT NOT NULL DEFAULT '',         -- 总纲（Markdown，三幕式）
     volumes    TEXT NOT NULL DEFAULT '[]',       -- 卷纲 JSON [{idx,title,summary}]
     agent_note TEXT NOT NULL DEFAULT '',         -- 智能体工作备忘（跨会话记忆）

@@ -156,6 +156,9 @@ class ToolContext:
     # 停止钩子：run_tool_loop 注入，heavy 工具（写整章/审读）把它转成
     # FlowReporter.stopped()，否则点了停止也要等整章闭环（6-10 次调用）跑完
     should_stop: object = None
+    # 讨论模式（只聊不落盘）：True 时写入类工具一律拦下（dispatch 里硬闸），
+    # 只允许查证类工具——用户只想聊剧情时，不该聊着聊着稿子被改了
+    read_only: bool = False
 
     def audit(self, tool_name: str, target_kind: str, target_id,
               before, after, *, chapter_id: int | None = None) -> None:
@@ -209,6 +212,16 @@ def stage_allowed(ctx, stage: str) -> bool:
     return len(getattr(ctx, "stages_used", ()) or ()) < max(1, quota)
 
 
+# 讨论模式（只聊不落盘）下仍然放行的查证类工具；其余全是写入类，一律拦。
+# 新增工具时想清楚：它会改内容吗？会 → 别加进这个表。
+_READ_ONLY_TOOLS = frozenset({
+    "get_character", "get_world_rules", "get_foreshadows", "get_timeline",
+    "get_plotline", "list_chapters", "get_chapter_summary", "get_chapter_text",
+    "full_text_search", "get_open_issues", "get_note", "plan_list",
+    "get_book_state", "run_quality_checks", "web_search",
+})
+
+
 def dispatch(ctx: ToolContext, tc: dict, cache: dict,
              failures: dict) -> dict:
     """执行一次 tool_call：解析参数→缓存→幂等→handler，全程不抛。"""
@@ -223,6 +236,11 @@ def dispatch(ctx: ToolContext, tc: dict, cache: dict,
                            "（apply_action {\"kind\":\"...\"}），"
                            "或写进最终 JSON 的 \"actions\":[{\"kind\":\"...\"}]")
         return {"ok": False, "error": f"未知工具 {name}{action_hint}"}
+    # 讨论模式硬闸：只聊不落盘——写入类工具一律拦下（不靠提示词自律）
+    if getattr(ctx, "read_only", False) and name not in _READ_ONLY_TOOLS:
+        return {"ok": False, "error":
+                f"讨论模式：本次只讨论、不落盘，「{name}」是写入类工具，已拦下。"
+                "先把方案聊定；要执行改动请关掉「讨论」开关再发。"}
     # 框架分阶段闸：一回合推进 stage_quota 个大件，做完停下给用户过目
     stage = FRAMEWORK_STAGES.get(name)
     if name == "apply_action":
@@ -1686,8 +1704,9 @@ def quality_checks(storage, novel_uid: str, chapter_id: int) -> dict:
         issues.append({"type": "text", "detail": "正文含 Markdown 标题/加粗（禁用）",
                        "evidence": (m.group(0) if m else "")[:80]})
     # 陈词黑名单（与铁律 7 同口径，评审漏报也兜住）
-    from .novels import scan_ai_cliches
+    from .novels import scan_ai_cliches, scan_repetition
     issues.extend(scan_ai_cliches(body))
+    issues.extend(scan_repetition(body))
     return {"ok": not issues, "issues": issues[:16]}
 
 

@@ -648,6 +648,7 @@ export default function NovelWorkspace({ uid, go }) {
   const [archiveData, setArchiveData] = useState(null);
   const [issues, setIssues] = useState(null);
   const [selPreview, setSelPreview] = useState(null);
+  const [selVariants, setSelVariants] = useState([]);   // 重新生成的旧版本（可切回）
   const [fixPreview, setFixPreview] = useState(null); // Git 式内联修复预览（标记在编辑器里）
   const [exportOpen, setExportOpen] = useState(false);
   const [chgOpen, setChgOpen] = useState(false);   // 正文改动历史（diff/回滚）
@@ -1074,7 +1075,7 @@ export default function NovelWorkspace({ uid, go }) {
     if (id === currentId) return;
     await edApiRef.current?.flush();
     setArchiveData(null); setIssues(null);
-    setSelPreview(null); setUndoBody(null);
+    setSelPreview(null); setUndoBody(null); setSelVariants([]);
     await load(id);      // 正文按需拉取：带上该章正文再挂载编辑器
   };
 
@@ -1440,6 +1441,10 @@ export default function NovelWorkspace({ uid, go }) {
         return;
       }
       // 选区改写：预览确认（替换/插入由用户决定）
+      // 重新生成不丢上一版：旧方案进历史，可切回来比对（多方案挑选）
+      if (selPreview && selPreview.text) {
+        setSelVariants((v) => [...v, selPreview].slice(-4));
+      }
       setSelPreview({ aiSel: opts.aiSel ?? null, text, action });
       return;
     }
@@ -2254,6 +2259,7 @@ export default function NovelWorkspace({ uid, go }) {
             uid={uid}
             mode="panel"
             aiAvatar={coverUrl(novel)}
+            suggestions={(health?.risks || []).map((r) => r.text)}
             onChanged={() => load()}
             extras={thinkingPicker}
             extrasRight={(
@@ -2571,6 +2577,21 @@ export default function NovelWorkspace({ uid, go }) {
                       <span className="nwx-badge gen">
                         {ACTION_LABELS[selPreview.action] || '改写'}
                       </span>
+                      {selVariants.length > 0 && (
+                        <span className="nvc-hint" style={{ display: 'inline-flex',
+                                                            gap: 6, alignItems: 'center' }}>
+                          <button type="button" className="nws-chip"
+                                  title="切回上一版（旧方案不会丢）"
+                                  onClick={() => {
+                                    const prevV = selVariants[selVariants.length - 1];
+                                    setSelVariants(selVariants.slice(0, -1));
+                                    setSelPreview(prevV);
+                                  }}>
+                            ‹ 上一版
+                          </button>
+                          共 {selVariants.length + 1} 版
+                        </span>
+                      )}
                       <i>让文字更有画面感和情绪感</i>
                     </div>
                     <div className="nwx-air-cols">
@@ -2588,6 +2609,7 @@ export default function NovelWorkspace({ uid, go }) {
                       <button type="button" className="ok"
                               onClick={() => {
                                 applySel(selPreview.aiSel ? 'replace' : 'after');
+                                setSelVariants([]);
                                 sendFeedback('accept', 'selection');
                               }}>
                         <CheckOutlined /> 接受修改
@@ -2596,6 +2618,7 @@ export default function NovelWorkspace({ uid, go }) {
                               onClick={() => {
                                 sendFeedback('reject', 'selection');
                                 setSelPreview(null);
+                                setSelVariants([]);
                               }}>
                         <CloseOutlined /> 拒绝
                       </button>
@@ -2735,6 +2758,7 @@ export default function NovelWorkspace({ uid, go }) {
                               apiRef={chatApiRef}
                               showSessionBar={false}
                               aiAvatar={coverUrl(novel)}
+                              suggestions={(health?.risks || []).map((r) => r.text)}
                               onSessionsChange={setChatSess}
                               onChanged={() => load()}
                               commands={commands}

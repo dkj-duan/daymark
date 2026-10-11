@@ -748,6 +748,13 @@ class QualityChecksTest(AgentBase):
             self.assertTrue(i.get("evidence") is not None)
 
     def test_clean_body_ok(self):
+        # 换一段"干净"正文：AgentBase 的 fixture 是同一句 ×8，
+        # 会被同句重复扫描正当地拦下（见 test_novel_repetition）
+        clean = ("林昭在凌晨两点的写字楼下等单，手指被夜风吹得发僵。"
+                 "楼道的感应灯灭了又亮，有人推门出来，是穿灰色外套的女孩。"
+                 "他没认出对方，只把餐箱往肩上挪了挪，跨上电动车。"
+                 "路口的红灯比白天更长，他盯着计时器，想起明天还要交房租。")
+        self.storage.update_chapter(self.ch["id"], body=clean)
         r = na.quality_checks(self.storage, self.uid, self.ch["id"])
         self.assertTrue(r["ok"], r["issues"])
 

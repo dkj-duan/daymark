@@ -95,6 +95,7 @@ class NovelApiMixin:
             genre=str(body.get("genre") or ""),
             style=str(body.get("style") or ""),
             style_ref=str(body.get("style_ref") or ""),
+            pov=str(body.get("pov") or ""),
             length_type=str(body.get("length_type") or ""))
         return 200, {"novel": novel}
 
@@ -294,6 +295,7 @@ class NovelApiMixin:
             style=body.get("style") if "style" in body else None,
             style_ref=body.get("style_ref") if "style_ref" in body else None,
             length_type=body.get("length_type") if "length_type" in body else None,
+            pov=body.get("pov") if "pov" in body else None,
             synopsis=body.get("synopsis") if "synopsis" in body else None,
             volumes=volumes,
             status=body.get("status") if "status" in body else None)
@@ -495,8 +497,11 @@ class NovelApiMixin:
             try:
                 seen = {(str(x.get("type") or ""), str(x.get("item") or x.get("detail") or ""))
                         for x in its_in if isinstance(x, dict)}
-                extra = [x for x in novels_mod.scan_ai_cliches(
+                scan_now = novels_mod.scan_ai_cliches(
                     (self.storage.get_chapter(ch_id) or {}).get("body") or "")
+                scan_now += novels_mod.scan_repetition(
+                    (self.storage.get_chapter(ch_id) or {}).get("body") or "")
+                extra = [x for x in scan_now
                     if (str(x.get("type") or ""),
                         str(x.get("item") or x.get("detail") or "")) not in seen]
                 if extra:
@@ -1866,11 +1871,15 @@ class NovelApiMixin:
         # 首条用户消息自动起会话名
         if (sess.get("title") or "") in ("", "新会话", "主会话"):
             self.storage.touch_session(sid, title=text[:24])
-        job_id = self._session_job(sid, sess["novel_uid"], text)
+        # 讨论模式（只聊不落盘）：前端「讨论」开关打开时随消息带上
+        discuss_only = bool((body or {}).get("discuss_only"))
+        job_id = self._session_job(sid, sess["novel_uid"], text,
+                                   discuss_only=discuss_only)
         busy[sid] = job_id
         return 200, {"ok": True, "job_id": job_id}
 
-    def _session_job(self, session_id: int, novel_uid: str, text: str) -> str:
+    def _session_job(self, session_id: int, novel_uid: str, text: str,
+                     discuss_only: bool = False) -> str:
         from . import novels_session
         job_id = self._ai_job_id()
         job = {"text": "", "reasoning": "", "done": False, "error": None,
@@ -1919,7 +1928,8 @@ class NovelApiMixin:
                     on_event=on_event, on_progress=on_progress,
                     on_content=on_content,
                     should_stop=lambda: bool(job.get("stop")),
-                    on_think=on_think, on_activity=on_activity)
+                    on_think=on_think, on_activity=on_activity,
+                    discuss_only=discuss_only)
                 with job["lock"]:
                     job["text"] = out.get("reply") or ""
                     job["thinking"] = (out.get("thinking")

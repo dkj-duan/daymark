@@ -279,7 +279,16 @@ def _review_and_persist(storage, novel_uid: str, chapter_id: int, cfg: dict,
     summary = f"{label}完成：{len(its)} 个问题，匹配度 {score}%"
     if ai is not None and 0 <= ai <= 100 and abs(ai - score) >= 10:
         summary += f"（模型自评 {ai}%）"
+    note = str(data.get("note") or "").strip()
+    if note:
+        # 创作说明：评审模型给的"本章最主要的取舍"——只进消息/通知，
+        # 绝不写进正文（正文带元信息是铁律明令禁止的）
+        summary += f"\n创作说明：{nm._clip(note, 120)}"
+        out_note = note
+    else:
+        out_note = ""
     return {"ok": True, "issues": its, "score": score, "score_ai": ai,
+            "note": out_note,
             "summary": summary
                        + ("（详见右侧「审查」）" if its else "，未发现问题")}
 

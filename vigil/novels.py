@@ -445,7 +445,13 @@ SYSTEM_RULES = (
     "不堆排比、不三连形容词、不用破折号或省略号替代表达；"
     "情绪必须落到身体反应与具体动作（写「指甲掐进掌心」不写「内心五味杂陈」）；"
     "对话口语化，允许打断、抢话、答非所问、说到一半停住，禁止人人说话都完整得体；"
-    "叙述里保留毛边与冗余细节（未收拾的桌子、说错又改口的称呼），别把每件事都写圆。")
+    "叙述里保留毛边与冗余细节（未收拾的桌子、说错又改口的称呼），别把每件事都写圆。\n"
+    "9. 视角与设定纪律：全章保持【叙事视角】给出的视角与人称，"
+    "中途不跳视角、叙述者不许知道场内没人知道的事；"
+    "设定与背景**只准通过冲突、动作、对话泄露**——"
+    "禁止整段解释性叙述（「他想起三年前…」这种说明书段落不许写）；"
+    "对话必须**按人物名册的「说话方式」分声**：口癖、称呼、句长、书面口语度各有区别，"
+    "两个人不得同腔同调。")
 
 
 # 拦放行的问题类型：只有**直接破坏剧情连贯/设定**的才要求修掉。
@@ -491,6 +497,78 @@ def scan_ai_cliches(body: str) -> list[dict]:
         if len(hits) >= 8:
             break
     return hits
+
+
+# 高频虚词：AI 腔的"脉搏"——密度超了就是机器味（仿佛/似乎/不禁/猛然…）
+_REPEAT_ADVERBS = ("仿佛", "似乎", "不禁", "竟然", "忽然", "猛然", "缓缓",
+                   "淡淡", "瞬间", "下意识")
+
+
+def scan_repetition(body: str) -> list[dict]:
+    """章内重复的确定性体检（零 LLM）：① 高频虚词密度 ② 同句重复。
+
+    作家眼里 AI 稿最露馅的不是词藻而是**重复**；这类问题评审不用管
+    （放行口径明确不管小问题），所以走确定性扫描，与 scan_ai_cliches 同口径
+    并入问题清单（type=text，软扣分）。"""
+    text = str(body or "")
+    issues: list[dict] = []
+    if len(text.strip()) >= 300:
+        cap = max(3, len(text) // 800)     # 每 800 字最多 3 次同类虚词
+        over = {w: text.count(w) for w in _REPEAT_ADVERBS
+                if text.count(w) > cap}
+        if over:
+            top = sorted(over.items(), key=lambda kv: -kv[1])[:3]
+            issues.append({
+                "item": "虚词密度过高", "type": "text",
+                "detail": "虚词密度过高（AI 腔信号）："
+                          + "、".join(f"「{w}」×{n}" for w, n in top)
+                          + "——换具体动作与画面",
+                "evidence": top[0][0]})
+    # 同句重复：12 字以上的完整句在本章出现 ≥2 次
+    sents = [s.strip() for s in re.split(r"[。！？…\n]", text) if len(s.strip()) >= 12]
+    seen: dict = {}
+    for s in sents:
+        seen[s] = seen.get(s, 0) + 1
+    for s, n in list(seen.items()):
+        if n >= 2:
+            issues.append({"item": f"同句重复×{n}", "type": "text",
+                           "detail": f"同一句在本章重复 {n} 次：「{_clip(s, 30)}」",
+                           "evidence": s[:200]})
+            if len(issues) >= 6:
+                break
+    return issues
+
+
+def imagery_avoid_text(storage, novel_uid: str, current_chapter_id=None,
+                       keep: int = 12) -> str:
+    """近 3 章高频意象/词组清单（给写手"本章避让"）。
+
+    连续生成最容易同一个比喻用三遍、同一扇"生锈的铁门"出现两次——
+    零 LLM 按 3-5 字词组频次挑出来，写进上下文让本章换新的意象。"""
+    rows = storage.list_chapters(novel_uid, with_body=True)
+    rows = [r for r in rows
+            if (r.get("word_count") or 0) >= 300
+            and r.get("id") != current_chapter_id]
+    tail = rows[-3:]
+    if not tail:
+        return ""
+    freq: dict = {}
+    glue = set("了的他她你我是在有不没就都也还说看想来去上下一二它们被把从"
+               "对很太又再么呢吗吧呀着过给到能要会得让使这那个时候")
+    for r in tail:
+        text = re.sub(r"[\s　0-9a-zA-Z“”\"'（）()【】\[\]，。！？、：；…—\-·]", "",
+                      r.get("body") or "")
+        for n in (3, 4):
+            for i in range(len(text) - n + 1):
+                g = text[i:i + n]
+                if all(ch in glue for ch in g):
+                    continue        # 纯虚词组合不是意象，别让它进避让表
+                freq[g] = freq.get(g, 0) + 1
+    hot = sorted(((g, c) for g, c in freq.items() if c >= 4),
+                 key=lambda kv: -kv[1])[:keep]
+    if not hot:
+        return ""
+    return "、".join(f"「{g}」" for g, _ in hot)
 
 
 # 动作 → 智能体角色（决定可见工具与调用预算；不在表里的动作不走工具循环）
@@ -598,7 +676,7 @@ def _anchor_lines(anchors: list) -> str:
 
 
 def _char_display(card: dict) -> str:
-    """人物名册行：定位标签 + 标准名（别名）— 一句话定位。"""
+    """人物名册行：定位标签 + 标准名（别名）— 一句话定位 + 说话方式。"""
     ex = card.get("extras") or {}
     role = ex.get("role") or ""
     aliases = "、".join(ex.get("aliases") or [])
@@ -606,7 +684,12 @@ def _char_display(card: dict) -> str:
     if aliases:
         head += f"（别名：{aliases}）"
     one = _clip(card.get("content") or "", 60).replace("\n", " ")
-    return f"- {head}：{one}"
+    line = f"- {head}：{one}"
+    # 说话方式（口癖/称呼/句长/书面口语度）：对话分声靠它，不显示=千人一面
+    voice = _clip(ex.get("speech") or "", 50).replace("\n", " ")
+    if voice:
+        line += f"（说话方式：{voice}）"
+    return line
 
 
 def _rules_text(world_cards: list) -> str:
@@ -867,6 +950,11 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
     length_preset = length_preset_of(novel)
 
     parts = []   # (标签, 内容) 块；模型上下文 1M，全量传入不截断
+    # 叙事视角（铁律 9 引用【叙事视角】，所以所有动作都要带这一块；
+    # 没设过就给默认口径，别让铁律指向一个不存在的块）
+    pov = str(novel.get("pov") or "").strip()
+    parts.append(("叙事视角（全章保持，禁止跳视角）",
+                  pov or "第三人称限制视角（跟随主角），全章不跳视角、不写场内没人知道的事"))
     # 作者偏好与长期要求：note_preference 工具描述承诺「每次写作都会带上」，
     # 所以正文/总纲/评审这些真正生产的动作必须能看到（以前只有会话链路带）
     prefs = [p for p in (novel.get("agent_prefs") or [])
@@ -902,8 +990,15 @@ def build_messages(storage, novel_uid: str, chapter_id, action: str,
         if vol.get("summary"):
             outline += f"\n\n【本卷纲】\n{vol['summary']}"
         parts.append(("总纲", outline))
-        parts.append(("人物名册（只允许使用其中的人物，称呼用标准名或别名）",
+        parts.append(("人物名册（只允许使用其中的人物，称呼用标准名或别名；"
+                      "对话按「说话方式」分声）",
                       build_roster(storage, novel_uid)))
+        # 近 3 章高频意象（本章避让）：连续生成最容易同一个比喻用三遍
+        avoid = imagery_avoid_text(storage, novel_uid,
+                                   current_chapter_id=chapter_id)
+        if avoid:
+            parts.append(("近 3 章高频意象（本章尽量避让——换新的意象，"
+                          "别再用同样的比喻/物件/画面）", avoid))
 
     if action in ("gen_chapter", "continue", "chapter_card") and chapter_id:
         ch = storage.get_chapter(chapter_id)
@@ -1462,7 +1557,12 @@ _ACTIONS = {
                        "人物命运不许定格，把悬念推进到下一章；"
                        "只有全书最后一章才按总纲的结局落点收线，"
                        "不许提前写完，也不许在非末章硬拗一个结尾。\n"
-                       "9. 通读自检：语句通顺、指代明确、前后无矛盾，不通的句子改顺再交稿；"
+                       "9. 章末留口子：结尾停在一个未闭合的口子上（没回答的一句话、"
+                       "没兑现的动作、新冒出来的疑问）——不必是悬念，更不必登记成伏笔，"
+                       "只是让读者想翻下一章。\n"
+                       "10. 人物要前进一寸：本章结束时，至少有一个人物的状态、认知或关系"
+                       "与开头不同；一章下来人人都原地踏步＝白写。\n"
+                       "11. 通读自检：语句通顺、指代明确、前后无矛盾，不通的句子改顺再交稿；"
                        "对照铁律黑名单删掉所有陈词滥调。\n"
                        "排版为网文体：短段高频换行——每段只写 1-2 句"
                        "（一个动作/一句对话/一个画面），禁止长段落；"
@@ -1590,7 +1690,9 @@ _ACTIONS = {
                        "score 是你对「正文落实本章细纲」的自评（0-100 整数，"
                        "100=细纲要求全部落实）；系统还会按清单另行核算，"
                        "两者差得多以清单为准——请如实给分，别为了好看给满分。"
-                       "没有实质问题输出 {\"issues\":[],\"score\":100}。",
+                       "没有实质问题输出 {\"issues\":[],\"score\":100}。"
+                       "可选字段 \"note\"：一句话说明本章最主要的取舍"
+                       "（给作者看的创作说明，如「把揭示挪到章末，中段留白」），没有就省略。",
         "temperature": 0.2,
     },
     "verify_chapter": {
@@ -1631,7 +1733,9 @@ _ACTIONS = {
                        "伏笔埋得够不够精彩、字数是否刚好、主观喜好、还能更好的地方。"
                        "缺字漏词、比喻不够新这类小瑕疵不算缺口——"
                        "放行标准是「剧情连贯、没有大影响」，不是「完美」。"
-                       "全部达标输出 {\"ok\":true,\"misses\":[],\"score\":100}。",
+                       "全部达标输出 {\"ok\":true,\"misses\":[],\"score\":100}。"
+                       "可选字段 \"note\"：一句话说明本章最主要的取舍（给作者看的创作说明，"
+                       "如「把揭示挪到章末，中段留白」），没有就省略。",
         "temperature": 0.2,
     },
     "fix_issue": {

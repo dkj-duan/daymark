@@ -1214,6 +1214,11 @@
 .nvb-card-click:focus-visible { outline: 2px solid var(--primary, #2563eb); outline-offset: 2px; }
 
 .nvb-edit-modal { display: flex; flex-direction: column; gap: 10px; max-height: 65vh; overflow-y: auto; padding-right: 4px; }
+.nvo-pov-row {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 10px;
+}
+.nvo-pov-row .nvc-hint { flex: none; }
 .nvo-syn-modal { display: flex; flex-direction: column; gap: 10px; }
 .nvo-syn-text.full {
   white-space: pre-wrap;

@@ -620,7 +620,8 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
                      user_text: str, cfg: dict, scene: dict,
                      on_event=None, on_progress=None,
                      on_content=None, should_stop=None,
-                     on_think=None, on_activity=None) -> dict:
+                     on_think=None, on_activity=None,
+                     discuss_only: bool = False) -> dict:
     """跑一轮会话：工具查证 → 模型给 reply+actions → 执行 → 拼摘要。
 
     on_content(text) 流式推送 reply 预览（打字机）；
@@ -640,6 +641,13 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
         "__ACTION_LIMITS__",
         f"一轮最多 {max_actions} 个生成类动作、{max_cheap} 个局部修改动作；"
         "能一次办完就别挤牙膏。")
+    if discuss_only:
+        # 讨论模式（只聊不落盘）：提示词要求 + dispatch 硬闸双保险
+        system_text += (
+            "\n\n【讨论模式】用户想先讨论方案，**本次不要执行任何改动**："
+            "不写正文、不改设定、不落存档、不规划落库——只分析剧情、给建议、"
+            "提问题、说取舍。讨论定稿后用户会关掉「讨论」开关再来执行。"
+            "查证类工具（看名册/账本/章节/备忘）可以正常用。")
     msgs = [{"role": "system", "content": system_text + "\n\n【本书现状】\n"
              + book_context(storage, novel_uid)}]
     for h in history:
@@ -649,6 +657,8 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
 
     ctx = na.ToolContext(storage=storage, novel_uid=novel_uid, run_id="session",
                          cfg=cfg or {})
+    # 讨论模式：写入类工具在 dispatch 里硬拦（ToolContext.read_only）
+    ctx.read_only = bool(discuss_only)
     # 用户明确要一口气做完（「一口气/一次搞定/一起生成…」）才不设分阶段闸
     ctx.stages_open = bool(_FRAMEWORK_OVERRIDE.search(user_text or ""))
     # 每回合推进几个框架阶段（设置可调，0 = 内置 1：做完一个停下来过目）
@@ -727,6 +737,11 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     if plan_kinds:
         log.info("会话动作计划（重活 %d/手术刀 %d）：%s",
                  n_heavy, n_cheap, ",".join(plan_kinds))
+    if discuss_only and selected:
+        # 讨论模式：模型给的改动方案只作建议、不执行——要说清楚，别静默丢
+        logs.append("（讨论模式：本次只讨论、不落盘，以上改动方案未执行；"
+                    "定稿后关掉「讨论」开关再来）")
+        selected = []
     for act in selected:
         if should_stop and should_stop():
             logs.append("收到停止请求：剩余动作未执行")

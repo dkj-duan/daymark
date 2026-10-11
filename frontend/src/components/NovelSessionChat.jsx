@@ -112,6 +112,8 @@ export default function NovelSessionChat({
   apiRef = null, onSessionsChange = null, showSessionBar = true,
   /* AI 头像：作品设了封面就用封面（一本书一个"搭子"的样子），没封面回落字母头像 */
   aiAvatar = '',
+  /* 开局建议：健康风险前 3 条（空会话时给"当前最该做的事"） */
+  suggestions = [],
 }) {
   const { message } = AntApp.useApp();
   const [sessions, setSessions] = useState([]);
@@ -122,6 +124,10 @@ export default function NovelSessionChat({
   const [stopping, setStopping] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);   // 斜杠指令表当前高亮项
   const [live, setLive] = useState({ think: '', tools: [], text: '' });
+  /* 讨论模式（只聊不落盘）：打开后这轮会话不执行任何改动，只分析建议 */
+  const [discuss, setDiscuss] = useState(false);
+  /* 长期偏好提议：用户消息像"以后都要…"时给一个「存为偏好」入口 */
+  const [prefHint, setPrefHint] = useState(null);
   const msgRef = useRef(null);   // ChatUI 消息列表句柄（scrollToEnd 统一滚动）
   const pollRef = useRef(null);
   const busyRef = useRef(false);      // 同步双发守卫（比 job state 快一拍）
@@ -356,7 +362,12 @@ export default function NovelSessionChat({
     setLive({ think: '', tools: [], text: '' });
     try {
       const r0 = await api('POST', `/api/novels/sessions/${sid}/messages`,
-        { text: t });
+        { text: t, discuss_only: discuss });
+      setJob({ id: r0.job_id });
+      // 用户这句像是长期要求（"以后都…/请一直…"）→ 提议存为偏好
+      if (/以后|今后|记住|每次都|请一直|一直这样|别再|不要总是/.test(t)) {
+        setPrefHint(t);
+      }
       setJob({ id: r0.job_id });
       reportStatus({ text: '已发出指令' });
       if (unmountedRef.current) return;
@@ -367,6 +378,17 @@ export default function NovelSessionChat({
       message.error(e.message);
       setMsgs((prev) => prev.map((m) => (m.id === aid && m.streaming
         ? { ...m, streaming: false, error: true, content: e.message } : m)));
+    }
+  };
+
+  /* 把一句"以后都要…"存成长期偏好（note_preference 同源，每次写作都会带上） */
+  const savePref = async (text) => {
+    try {
+      await api('POST', `/api/novels/${uid}/prefs`, { note: String(text).slice(0, 200) });
+      message.success('已存为长期偏好：之后每次写作都会带上这条');
+      setPrefHint(null);
+    } catch (e) {
+      message.error(`存偏好失败：${e.message}`);
     }
   };
 
@@ -611,6 +633,24 @@ export default function NovelSessionChat({
               </div>
             )}
             <div className="nws-cbox">
+              {suggestions.length > 0 && msgs.length === 0 && (
+                <div style={{ padding: '2px 2px 6px', fontSize: 12,
+                              color: 'var(--text2)' }}>
+                  当前最值得做的事：{suggestions.slice(0, 3).map((s, i) => (
+                    <span key={i}> · {s}</span>
+                  ))}
+                </div>
+              )}
+              {prefHint && !job && (
+                <div style={{ padding: '2px 2px 6px', fontSize: 12,
+                              color: 'var(--text2)' }}>
+                  这句像是长期要求 ——
+                  <button type="button" className="nws-chip"
+                          onClick={() => savePref(prefHint)}>存为偏好</button>
+                  <button type="button" className="nws-chip"
+                          onClick={() => setPrefHint(null)}>不用</button>
+                </div>
+              )}
               <Input.TextArea
                 className="nws-cinput"
                 autoSize={{ minRows: 1, maxRows: 6 }}
@@ -630,6 +670,13 @@ export default function NovelSessionChat({
                 <button type="button" className="nws-chip" onClick={openPalette}
                         disabled={!commands.length}>
                   / 指令
+                </button>
+                <button type="button" className="nws-chip"
+                        style={discuss ? { color: 'var(--primary)',
+                                           borderColor: 'var(--primary)' } : undefined}
+                        title="讨论模式：只聊方案、不落盘（写入类工具会被拦下）"
+                        onClick={() => setDiscuss((v) => !v)}>
+                  {discuss ? '讨论中' : '讨论'}
                 </button>
                 {extras}
                 <span className="nws-cspacer" />

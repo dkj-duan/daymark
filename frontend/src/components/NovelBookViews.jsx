@@ -84,7 +84,15 @@ export function SynopsisView({ novel, uid, onNovelReload }) {
   const { message } = AntApp.useApp();
   const [editing, setEditing] = useState(false);
   const [syn, setSyn] = useState(novel.synopsis || '');
+  const [pov, setPov] = useState(novel.pov || '');
   useEffect(() => { setSyn(novel.synopsis || ''); setEditing(false); }, [novel.synopsis]);
+  useEffect(() => { setPov(novel.pov || ''); }, [novel.pov]);
+  const savePov = (v) => {
+    setPov(v);
+    api('PUT', `/api/novels/${uid}`, { pov: v })
+      .then((d) => onNovelReload(d.novel))
+      .catch((e) => message.error(`叙事视角保存失败：${e.message}`));
+  };
   const save = (v) => {
     setSyn(v);
     api('PUT', `/api/novels/${uid}`, { synopsis: v })
@@ -93,6 +101,12 @@ export function SynopsisView({ novel, uid, onNovelReload }) {
   };
   return (
     <div className="nvo-syn-modal">
+      <div className="nvo-pov-row">
+        <span className="nvc-hint">叙事视角</span>
+        <LazyInput size="small" value={pov} maxLength={120}
+                   placeholder="未设 = 第三人称限制（跟随主角）；如：第一人称（我）"
+                   onSave={savePov} />
+      </div>
       {editing ? (
         <>
           <LazyInput area rows={16} value={syn} maxLength={20000}
@@ -164,6 +178,8 @@ export function BibleCard({ card, onOpen }) {
           </span>
         </div>
         <div className="nvb-desc">{(card.content || '').slice(0, 90) || '（空）'}</div>
+        {card.category === 'character' && ex.speech && (
+          <div className="nvb-desc">说话方式：{ex.speech}</div>)}
         {card.category === 'character' && (ex.goals || {}).surface && (
           <div className="nvb-two">
             <span>表面 {ex.goals.surface}</span>
