@@ -2394,6 +2394,16 @@ li.on > .nwc-row {
 /* 看正文时滚过一段就浮出「返回顶部」：复用全站 .back-to-top 样式，
    贴在纸面右下、底栏之上（absolute 相对 .nwx-main，纸面滚动它不动） */
 .nwx-main .back-to-top { right: 18px; bottom: 54px; z-index: 6; }
+/* AI 跟写时用户上滚读上文 → 冒出一个「回到最新」，压着返回顶部上方 */
+.nwx-main .nwx-follow {
+  position: absolute; right: 18px; bottom: 100px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--card);
+  color: var(--text-2); font-size: 12px; box-shadow: var(--shadow-2, 0 2px 10px rgba(0, 0, 0, .12));
+  animation: nwsk-fade .2s ease-out both;
+}
+.nwx-main .nwx-follow:hover { color: var(--primary); border-color: var(--primary); }
 .nwx-mhead {
   display: flex; align-items: center; gap: 8px; background: var(--card);
   border: 1px solid var(--border); border-radius: 12px; padding: 8px 12px;

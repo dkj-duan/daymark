@@ -187,6 +187,7 @@ function diffSnapshots(prev, next) {
 
 const ChapterEditor = memo(function ChapterEditor({
   chapterId, initialBody, onDirty, onSaved, apiRef,
+  scrollRef, aiFollowing, onFollowState,
 }) {
   const { message } = AntApp.useApp();
   const edRef = useRef(null);        // TipTap 实例
@@ -260,6 +261,61 @@ const ChapterEditor = memo(function ChapterEditor({
     setVal(next);
     setSavedAt(Date.now());   // 灌进来的是服务端已落库的正文（对话跟写），状态如实显示
   }, [initialBody]);
+
+  /* ---------- AI 跟写：正文在长，视野跟着往下走 ----------
+     AI 写库是「一批批来」的（服务端每 ~2.5s 落一次，页面再拉回来灌进编辑器），
+     所以跟的是「正文变长」这个信号，而不是定期硬拉到底——免得智能体只改设定/
+     伏笔那几拍也把视野拽走。用户在读上文时上滚即停，滚回底部自动恢复。 */
+  const stickRef = useRef(true);          // 是否贴底跟随（用户上滚 → false）
+  const selfScrollRef = useRef(false);    // 自己滚的不算「用户上滚」
+  const lastLenRef = useRef((initialBody || '').length);
+  const aiFollowingRef = useRef(!!aiFollowing);   // stream() 里要用（它拿不到最新 props）
+  aiFollowingRef.current = !!aiFollowing;
+  const toBottomRef = useRef(() => {});
+
+  const scrollBox = useCallback(() => {
+    const el = scrollRef?.current;
+    if (el) return el;
+    try { return edRef.current?.view?.dom?.closest('.nwx-paper') || null; }
+    catch { return null; }
+  }, [scrollRef]);
+
+  const toBottom = useCallback((smooth = false) => {
+    const el = scrollBox();
+    if (!el) return;
+    selfScrollRef.current = true;
+    try {
+      if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      else el.scrollTop = el.scrollHeight;
+    } catch { el.scrollTop = el.scrollHeight; }
+    setTimeout(() => { selfScrollRef.current = false; }, 400);
+  }, [scrollBox]);
+  toBottomRef.current = toBottom;
+
+  /* 用户滚到哪：离底 ≤90px 就算「在看最新」，恢复跟随；往上滚则暂停跟随 */
+  useEffect(() => {
+    const el = scrollRef?.current;
+    if (!el) return undefined;
+    const onScroll = () => {
+      if (selfScrollRef.current) return;
+      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 90;
+      stickRef.current = atBottom;
+      onFollowState?.(!atBottom);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();   // 挂载时按真实位置同步：用户停在旧稿上文时，别默认以为他在最底
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [scrollRef, onFollowState]);
+
+  /* 正文变长 → 跟随（没在跟随就不动，用户在看上文） */
+  useEffect(() => {
+    const len = (val || '').length;
+    const grew = len > lastLenRef.current;
+    lastLenRef.current = len;
+    if (!grew || !aiFollowing || !stickRef.current) return undefined;
+    const id = requestAnimationFrame(() => toBottom(false));
+    return () => cancelAnimationFrame(id);
+  }, [val, aiFollowing, toBottom]);
 
   /* 直接改编辑器文档后（修复预览等），把 mdRef 从编辑器刷回来 */
   const syncMdFromEditor = useCallback(() => {
@@ -349,6 +405,11 @@ const ChapterEditor = memo(function ChapterEditor({
           clearBackup = null;
           dirtyRef.current = true; setDirty(true); onDirty?.();
           scheduleRef.current();   // AI 边写边存，别只等整轮跑完那一次 flush
+          // 流式跟写：这一块是直接插进 Tiptap 文档的（不经过 val），
+          // 所以在这里跟着往下滚——AI 写到哪，视野跟到哪（用户上滚即停）
+          if (aiFollowingRef.current && stickRef.current) {
+            requestAnimationFrame(() => toBottomRef.current(false));
+          }
         }
         return ok;
       },
@@ -510,7 +571,13 @@ const ChapterEditor = memo(function ChapterEditor({
       dirtyRef.current = true; setDirty(true); onDirty?.();
       schedule();
     },
-  }), [flush, sel, schedule, onDirty]);
+    /* 「跟随生成」药丸：恢复贴底跟随并跳到最新一行 */
+    follow: () => {
+      stickRef.current = true;
+      onFollowState?.(false);
+      toBottom(true);
+    },
+  }), [flush, sel, schedule, onDirty, toBottom, onFollowState]);
 
   /* 卸载兜底：还有没落盘的正文就立即写回——只清计时器会把自动保存窗口内
      （1.5 秒）的输入整段丢掉，这正是「写着写着没保存上」的来源。 */
@@ -565,6 +632,7 @@ export default function NovelWorkspace({ uid, go }) {
   const [loading, setLoading] = useState(true);
   const [aiOpen, setAiOpen] = useState(false);
   const [undoBody, setUndoBody] = useState(null);  // AI 写入前的正文快照（供撤销）
+  const [followOff, setFollowOff] = useState(false); // AI 跟写时用户上滚了（显示「跟随生成」）
   const [aiLive, setAiLive] = useState(null);        // 当前 AI 调用的实时思考/输出
   const [chatOpen, setChatOpen] = useState(false);
   const [dockCmd, setDockCmd] = useState(null);       // 外部指令 → 对话框自动执行
@@ -2397,6 +2465,9 @@ export default function NovelWorkspace({ uid, go }) {
                 key={`ce-${chapter.id}`}
                 chapterId={chapter.id}
                 initialBody={chapter.body}
+                scrollRef={editorScrollRef}
+                aiFollowing={chatWriting || aiRunning}
+                onFollowState={setFollowOff}
                 onDirty={onDirty}
                 onSaved={(ch) => {
                   onChapterSaved(ch);
@@ -2467,6 +2538,19 @@ export default function NovelWorkspace({ uid, go }) {
           </section>
         {/* 看正文时的「返回顶部」：与全站同一个 .back-to-top 样式（滚过一段才浮出） */}
         <BackToTop containerRef={editorScrollRef} threshold={160} />
+        {/* AI 跟写时用户上滚读上文了：给一个回到最新进度的入口 */}
+        {chatWriting && followOff && (
+          <button type="button" className="nwx-follow"
+                  onClick={() => edApiRef.current?.follow()}>
+            跟写中 · 回到最新
+          </button>
+        )}
+        {!chatWriting && aiRunning && followOff && (
+          <button type="button" className="nwx-follow"
+                  onClick={() => edApiRef.current?.follow()}>
+            AI 写正文 · 回到最新
+          </button>
+        )}
         <div className="nwx-foot">
           <span className="nwx-foot-nav">
             <Button size="small" type="text" title="上一章" icon={<LeftOutlined />}
