@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { fmtTime } from '../util.js';
+import { useSkeleton } from '../ui.jsx';
 import StyleLibrary from '../components/StyleLibrary.jsx';
 import {
   coverUrl, uploadCover, removeCover, COVER_ACCEPT,
@@ -113,6 +114,10 @@ export default function NovelShelf({ go }) {
     }
     return [...set];
   }, [items]);
+
+  /* 转圈防闪：书架列表本地读，快过 200ms 就干脆不显示转圈（一点不闪）；
+     真慢到要显示时至少停 260ms，避免刚出来就消失。 */
+  const showSpin = useSkeleton(items === null, { delay: 200, minShow: 260 });
 
   const shown = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -236,9 +241,9 @@ export default function NovelShelf({ go }) {
         </div>
       )}
 
-      {items === null ? (
+      {items === null && showSpin ? (
         <div className="ns-loading"><Spin /></div>
-      ) : shown.length === 0 ? (
+      ) : items === null ? null : shown.length === 0 ? (
         <div className="ns-empty">
           <Empty description={items.length === 0
             ? '书架还空着——新建一本，把脑中的一句话交给 AI 搭出全书'

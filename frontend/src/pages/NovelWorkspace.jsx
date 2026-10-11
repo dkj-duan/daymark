@@ -14,7 +14,7 @@ import {
   LoadingOutlined, PictureOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
-import { BackToTop } from '../ui.jsx';
+import { BackToTop, useSkeleton } from '../ui.jsx';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 import NovelSessionChat from '../components/NovelSessionChat.jsx';
 import GenesisProgress from '../components/GenesisProgress.jsx';
@@ -1969,7 +1969,12 @@ export default function NovelWorkspace({ uid, go }) {
     setExportOpen(true);
   };
 
-  if (loading || !novel) {
+  /* 骨架屏防闪：本地库几十毫秒就返回，骨架会出现一帧就消失（看着像闪故障）。
+     ① 一旦铺出来至少停 460ms，不再眨眼；② 换书时（数据还是上一本的 uid）也当加载，
+     免得先闪一下旧书正文再切。 */
+  const showSkel = useSkeleton(
+    loading || !!(novel && novel.uid && novel.uid !== uid), { minShow: 460 });
+  if (showSkel || !novel) {
     /* 骨架屏按真实三栏布局铺（左章节树 / 中纸面 / 右对话），
        进工作台先给结构而不是白板——微光动画见 novel.css 的 .nwsk-* */
     return (

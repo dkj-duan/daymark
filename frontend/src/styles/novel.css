@@ -31,7 +31,10 @@
   border: none; outline: none; background: none; width: 170px;
   font-size: 12.5px; color: var(--text);
 }
-.ns-loading { display: flex; justify-content: center; padding: 80px 0; }
+.ns-loading {
+  display: flex; justify-content: center; padding: 80px 0;
+  animation: nwsk-fade .2s ease-out both;
+}
 .ns-empty {
   display: flex; flex-direction: column; align-items: center; gap: 14px;
   padding: 40px 0; animation: ns-card-in .3s ease both;
@@ -183,7 +186,9 @@
 .nw-loading { display: flex; justify-content: center; padding: 120px 0; color: var(--text3); }
 
 /* ---------- 工作台骨架屏（进入时先给结构，替代白板闪一下） ---------- */
-.nwx-skel { pointer-events: none; }
+.nwx-skel { pointer-events: none; animation: nwsk-fade .22s ease-out both; }
+/* 骨架淡入：本地加载太快时硬切会像「闪一下」，淡入看着是铺开的 */
+@keyframes nwsk-fade { from { opacity: 0; } to { opacity: 1; } }
 .nwsk-bar, .nwsk-line, .nwsk-dot, .nwsk-cover, .nwsk-bubble, .nwsk-input {
   display: block; border-radius: 6px;
   background: linear-gradient(90deg,

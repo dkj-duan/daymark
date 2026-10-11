@@ -6,7 +6,7 @@ import CommandPalette from './CommandPalette.jsx';
 import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
 import Login from './Login.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
-import { PageLoading } from './ui.jsx';
+import { PageLoadingDeferred } from './ui.jsx';
 import { parseHash, TOOLBOX_TOOLS } from './routes.js';
 import SideNav from './SideNav.jsx';
 import TopBar from './TopBar.jsx';
@@ -202,7 +202,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
                 </Button>
               </div>
             )}
-            <Suspense fallback={<PageLoading minHeight={160} />}>
+            <Suspense fallback={<PageLoadingDeferred minHeight={160} />}>
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'records' && (
               <RecordsPage tab={route.tab} day={route.day}
