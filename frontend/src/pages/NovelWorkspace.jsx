@@ -19,7 +19,7 @@ import TiptapEditor from '../components/TiptapEditor.jsx';
 import NovelSessionChat from '../components/NovelSessionChat.jsx';
 import GenesisProgress from '../components/GenesisProgress.jsx';
 import AiChatBubble from '../components/AiChatBubble.jsx';
-import AiChangeBar from '../components/AiChangeBar.jsx';
+import AiChangeBar, { AiChangeList } from '../components/AiChangeBar.jsx';
 import NovelAiBar from '../components/NovelAiBar.jsx';
 import NovelExportModal from '../components/NovelExportModal.jsx';
 import NovelChangeHistory from '../components/NovelChangeHistory.jsx';
@@ -749,8 +749,32 @@ export default function NovelWorkspace({ uid, go }) {
   };
 
   const loadSeqRef = useRef(0);      // 响应序号：旧响应晚到就丢，别盖掉新状态
+  /* AI 变更提醒用到的三个 ref：
+     - goChangeRef：load 定义在 goChange 之前，用 ref 取，别进 deps 制造 TDZ；
+     - changeRef：收尾时要把「已完成」那张通知补上，需要最新一份变更；
+     - aiBusyRef：load 的闭包看不到最新 aiRunning/chatWriting，用它读实时值。 */
+  const goChangeRef = useRef(goChange);
+  goChangeRef.current = goChange;
+  const changeRef = useRef(null);
+  const aiBusyRef = useRef(false);
+
+  /* 同一张通知就地更新（key 固定）：跟写每 ~2.5s 一拍，弹一串会把右上角刷爆。
+     跑着的时候 duration=0（不自动关，跟着更新）；空闲时才自动淡出。 */
+  const notifyChange = useCallback((chg) => {
+    const busy = aiBusyRef.current;
+    notification.open({
+      key: 'ai-chg',
+      message: busy ? 'AI 正在更新' : 'AI 完成了更新',
+      className: 'ai-notify-card',
+      duration: busy ? 0 : 6,
+      placement: 'topRight',
+      onClick: () => goChangeRef.current?.(chg.primary),
+      description: <AiChangeList change={chg} />,
+    });
+  }, [notification]);
+
   /* opts.quiet = 后台静默刷新（对话写正文时的实时跟写）：
-     不弹冲突、不发「AI 刚刚完成」、也不动变更基线快照（收尾那次会报全量变化）。 */
+     不弹冲突提示；但变更检测照做（AI 边写边就要看见改了什么）。 */
   const load = useCallback(async (focusId, opts = {}) => {
     const quiet = !!opts.quiet;
     const seq = ++loadSeqRef.current;
@@ -801,7 +825,8 @@ export default function NovelWorkspace({ uid, go }) {
         return await load(chosen, opts);
       }
       // 变更感知：与上次快照 diff → 变更条 + 原位闪烁 + 通知
-      if (quiet) return;   // 跟写刷新不报「AI 刚刚完成」，基线也留给收尾那次
+      // **跟写刷新（quiet）也要做**：AI 边写边就能看到「刚刚改了什么」，
+      // 不能攒到收尾/切章那一跳才一次抖出来（真实反馈：只有最后或切章才提醒）。
       const snap = takeSnapshot(d.novel, list, d.bible || []);
       const prev = snapshotRef.current;
       snapshotRef.current = snap;
@@ -812,12 +837,7 @@ export default function NovelWorkspace({ uid, go }) {
           setFlash(chg.flash);
           clearTimeout(flashTimerRef.current);
           flashTimerRef.current = setTimeout(() => setFlash({}), 4200);
-          notification.open({
-            message: 'AI 完成了数据更新',
-            description: chg.items.slice(0, 3).map((i) => i.text).join(' · '),
-            duration: 8, placement: 'topRight',
-            onClick: () => goChange(chg.primary),
-          });
+          notifyChange(chg);
         }
       }
       // 首次数据就绪时判定是否进搭建视图（此后粘住，AI 写入产物不再跳走）
@@ -830,7 +850,7 @@ export default function NovelWorkspace({ uid, go }) {
       api('GET', '/api/ai/status').then((r) => setNoKey(!r.has_key)).catch(() => {});
     } catch (e) { message.error(e.message); } finally { setLoading(false); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid, message, notification]);
+  }, [uid, message, notification, notifyChange]);
   /* 换书/首次进入先把骨架屏拉起来；之后的刷新（AI 写入、存档等）走 load 不再闪 */
   useEffect(() => { setLoading(true); }, [uid]);
   useEffect(() => { load(); }, [load]);
@@ -934,8 +954,29 @@ export default function NovelWorkspace({ uid, go }) {
   /* 对话写整章实时跟写：会话智能体在服务端写正文（工具一批批写库）时，
      页面定时把库里的正文拉进编辑器，不用等整轮对话结束才看到字。
      本地有未保存改动时不碰编辑器（那一次留给收尾的冲突提示）。
-     这一拍用 quiet：不弹冲突、不报「AI 刚刚完成」。 */
+     这一拍用 quiet：只压掉冲突弹窗——**变更提醒照发**（AI 边写边就要看见改了
+     什么，攒到收尾/切章才提醒是旧行为，被反馈过）。 */
   const chatWriting = !!agentStatus;
+  changeRef.current = change;
+  aiBusyRef.current = !!(chatWriting || aiRunning);
+
+  /* 收尾那一跳：把「AI 正在更新」那张换成「已完成」并重新起自动淡出计时
+     （跟写期间它是不自动关的，不然一收尾就消失，用户根本没看见） */
+  useEffect(() => {
+    if (chatWriting || aiRunning) return;
+    const chg = changeRef.current;
+    if (!chg || !chg.items?.length) return;
+    notification.destroy('ai-chg');
+    notification.open({
+      key: 'ai-chg',
+      message: 'AI 完成了数据更新',
+      className: 'ai-notify-card',
+      duration: 6,
+      placement: 'topRight',
+      onClick: () => goChangeRef.current?.(chg.primary),
+      description: <AiChangeList change={chg} />,
+    });
+  }, [chatWriting, aiRunning, notification]);
   useEffect(() => {
     if (!chatWriting || !currentId) return undefined;
     const timer = setInterval(() => {
@@ -2450,7 +2491,8 @@ export default function NovelWorkspace({ uid, go }) {
         </div>
 
         {/* AI 变更条：生成结果不必点进对话框——变化直接列在这里 */}
-        <AiChangeBar change={change} onGo={goChange}
+        <AiChangeBar change={change} busy={!!(chatWriting || aiRunning)}
+                     onGo={goChange}
                      onClose={() => setChange(null)} />
 
         {fixPreview && (

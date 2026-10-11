@@ -2280,6 +2280,55 @@ button.ai-change-item:hover {
 }
 .ai-changebar-x:hover { background: var(--surface-2); color: var(--text); }
 
+/* --- 变更条：进行中 / 已完成 两态 --- */
+.ai-changebar.is-busy { border-color: rgba(109, 92, 255, .45); }
+.ai-changebar-dot {
+  width: 6px; height: 6px; border-radius: 50%; flex: none;
+  background: var(--ai-ink, #4b3fd6);
+  animation: ai-dot 1.2s ease-in-out infinite;
+}
+@keyframes ai-dot {
+  0%, 100% { opacity: .25; transform: scale(.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.ai-changebar-more {
+  font-size: 12px; color: var(--text2); padding: 4px 10px;
+  border-radius: 999px; background: var(--surface-2); opacity: .85;
+  white-space: nowrap;
+}
+/* 字数增减单独上色：一眼看出是涨了还是删了 */
+.ai-change-delta { font-variant-numeric: tabular-nums; font-weight: 700; }
+.ai-change-delta.up { color: var(--green); }
+.ai-change-delta.down { color: #d97706; }
+
+/* --- 右上「AI 数据更新」通知卡：和变更条同一套视觉，不用 emoji --- */
+.ant-notification-notice.ai-notify-card {
+  border-radius: 14px; border: 1px solid rgba(109, 92, 255, .28);
+  box-shadow: 0 14px 34px rgba(31, 41, 82, .16);
+  background: var(--card); backdrop-filter: blur(14px);
+}
+.ai-notify-card .ant-notification-notice-message {
+  font-size: 13px; font-weight: 700; color: var(--ai-ink, #4b3fd6);
+  margin-bottom: 6px;
+}
+.ai-notify-card .ant-notification-notice-description { margin-inline-start: 0; }
+.ai-notify-list {
+  margin: 0; padding: 0; list-style: none;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.ai-notify-list li {
+  font-size: 12px; color: var(--text2);
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.ai-notify-list li > span:first-child {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ai-notify-list li::before {
+  content: ''; width: 5px; height: 5px; border-radius: 50%; flex: none;
+  background: linear-gradient(135deg, #6d5cff, #2e8bff);
+}
+.ai-notify-more { opacity: .7; }
+
 /* —— 原位闪烁与增量徽标 —— */
 .nwc-delta {
   flex: none; font-size: 10.5px; color: #1fae63;
