@@ -570,24 +570,28 @@ class NovelStorageMixin:
             sets.append("body_prev = ?")
             args.append(str(body_prev))
         if body is not None:
+            new_body = str(body)
+            cur_row = self.get_chapter(chapter_id) or {}
+            # 只有**内容真的不同**才算"正文被改动"：编辑器自动保存/润色回写
+            # 常常送同一份文本，那种情况不该把匹配度打成「待重评」。
+            body_changed = new_body != str(cur_row.get("body") or "")
             sets.append("body = ?")
-            args.append(str(body))
+            args.append(new_body)
             sets.append("word_count = ?")
-            args.append(self._word_count(str(body)))
+            args.append(self._word_count(new_body))
             if status is None:
                 sets.append("status = ?")
-                args.append("draft" if str(body).strip() else "empty")
+                args.append("draft" if new_body.strip() else "empty")
             # 正文变了 → 旧审查结果不再对应本章内容，就地失效（回到「从未审查」）
-            if issues is None:
+            if body_changed and issues is None:
                 sets.append("issues = ?")
                 args.append("")
             # 旧匹配度：正文一改就是陈旧分，但**不删除**——只标 stale，
             # 界面显示「84% · 待重评」，比直接消失（看起来像从没算过）清楚。
-            if card is None:
-                cur = self.get_chapter(chapter_id)
-                if cur is not None and isinstance(cur.get("card"), dict) \
-                        and "match_score" in cur["card"]:
-                    card2 = dict(cur["card"])
+            if body_changed and card is None:
+                if isinstance(cur_row.get("card"), dict) \
+                        and "match_score" in cur_row["card"]:
+                    card2 = dict(cur_row["card"])
                     card2["match_score_stale"] = True
                     card2.pop("match_score_ai", None)
                     sets.append("card = ?")

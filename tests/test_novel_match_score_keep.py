@@ -45,6 +45,14 @@ class MatchScoreKeepTest(unittest.TestCase):
         self.assertEqual(card.get("match_score"), 82)
         self.assertTrue(card.get("match_score_stale"))
 
+    def test_same_body_does_not_mark_stale(self):
+        """送同一份正文（自动保存/润色回写没变）→ 不许打成「待重评」。"""
+        before = self.st.get_chapter(self.cid)["body"]
+        self.st.update_chapter(self.cid, body=before)
+        card = self.st.get_chapter(self.cid)["card"]
+        self.assertNotIn("match_score_stale", card)
+        self.assertEqual(card.get("match_score"), 82)
+
 
 if __name__ == "__main__":
     unittest.main()

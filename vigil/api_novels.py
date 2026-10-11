@@ -17,6 +17,11 @@ from . import novels as novels_mod
 
 log = logging.getLogger("vigil.novels")
 
+# 正文改动后的自动重评：防抖时长 + 每章一个待跑定时器（同一章连续改只跑最后一次）
+_AUTO_REVIEW_DELAY = 15.0
+_AUTO_REVIEW_TIMERS: dict = {}
+_AUTO_REVIEW_LOCK = threading.Lock()
+
 
 def _pref_key(text: str) -> str:
     """偏好的去重键：抹掉空白与标点，同一句话的写法变体只算一条。"""
@@ -530,7 +535,56 @@ class NovelApiMixin:
             else:
                 card["match_score_ai"] = ai
             ch = self.storage.update_chapter(ch["id"], card=card)
+        # 正文真变了（stale 只会因真实改动产生）且这次没回传评审结论 →
+        # 排一次「防抖自动重评」：连续编辑只跑最后一次，分数自动回到最新，
+        # 用户不必手动点「审查」；没变的话上面根本没标 stale，也就不会排队。
+        if body.get("body") is not None and "issues" not in body \
+                and (ch.get("card") or {}).get("match_score_stale"):
+            self._schedule_auto_review(ch["novel_uid"], ch["id"])
         return 200, {"chapter": ch}
+
+    # ---- 正文改动后的防抖自动重评（让「待重评」自己恢复成最新分）----
+    def _schedule_auto_review(self, novel_uid: str, chapter_id: int,
+                             delay: float = _AUTO_REVIEW_DELAY):
+        """同章连续改动只保留最后一次定时（防抖）。
+
+        没配 AI（无 Key）直接不排队——省得每次保存都起个必然失败的线程；
+        书正在跑任务（novels_run 占用）时也不排，那边的收尾终审会刷新分。"""
+        try:
+            self._novel_llm("review")      # 只做「配没配」检查，失败就不排
+        except Exception:                  # noqa: BLE001
+            return
+        with _AUTO_REVIEW_LOCK:
+            old = _AUTO_REVIEW_TIMERS.get(chapter_id)
+            if old:
+                old.cancel()
+            t = threading.Timer(delay, self._auto_review_now,
+                                args=(novel_uid, chapter_id))
+            t.daemon = True
+            _AUTO_REVIEW_TIMERS[chapter_id] = t
+            t.start()
+
+    def _auto_review_now(self, novel_uid: str, chapter_id: int):
+        """真正跑一次静默重评（分数自动回到最新；失败只写日志）。"""
+        try:
+            from . import novels_flow, novels_run
+            if novels_run.busy(novel_uid):
+                log.info("自动重评跳过（书在跑任务）novel=%s", novel_uid[:8])
+                return
+            cur = self.storage.get_chapter(chapter_id) or {}
+            if not (cur.get("card") or {}).get("match_score_stale"):
+                return              # 已被别的路径刷新过
+            cfg, scene = self._novel_llm("review")
+            r = novels_flow._review_and_persist(
+                self.storage, novel_uid, chapter_id, cfg, scene,
+                label="自动重评")
+            log.info("正文改动后自动重评 chapter=%s → %s%%（%d 个问题）",
+                     chapter_id, r.get("score"), len(r.get("issues") or []))
+        except Exception as e:   # noqa: BLE001 - 自动重评失败不打扰用户
+            log.warning("自动重评失败 chapter=%s：%s", chapter_id, e)
+        finally:
+            with _AUTO_REVIEW_LOCK:
+                _AUTO_REVIEW_TIMERS.pop(chapter_id, None)
 
     def novel_chapter_delete(self, match, query, body):
         self.storage.delete_chapter(int(match.group(1)))

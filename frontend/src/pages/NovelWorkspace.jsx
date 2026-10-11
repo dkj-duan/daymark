@@ -1007,6 +1007,20 @@ export default function NovelWorkspace({ uid, go }) {
       .then(setHealth).catch(() => {});
   }, [uid, chapters, bible]);
 
+  /* 正文改动后服务端会静默重评一次（防抖 ~15s）：分数陈旧期间短轮询几次，
+     把刷新后的分带回来，保证最终显示的是最新分。最多 6 次，不做无限轮询。 */
+  const matchStale = !!(chapter?.card?.match_score_stale);
+  useEffect(() => {
+    if (!matchStale || aiRunning || chatWriting) return undefined;
+    let n = 0;
+    const timer = setInterval(() => {
+      n += 1;
+      load(currentIdRef.current, { quiet: true });
+      if (n >= 6) clearInterval(timer);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [matchStale, aiRunning, chatWriting, load]);
+
   /* 远端/本地正文冲突二选一（AI 写入 vs 未保存输入） */
   const resolveConflict = (useRemote) => {
     const c = conflict;
