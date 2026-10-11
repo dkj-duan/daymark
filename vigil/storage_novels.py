@@ -542,10 +542,19 @@ class NovelStorageMixin:
             sets.append("outline = ?")
             args.append(str(outline).strip()[:500])
         if card is not None:
+            new_card = normalize_card(card) if isinstance(card, dict) else {}
+            # 新卡没带匹配度（AI 重拟细纲、前端编辑器只改几个字段…）时，
+            # **绝不因此丢掉旧分**：把旧分搬过来并标 stale——分数只会"待重评"，
+            # 不会凭空消失（用户明确关心这条）。
+            if "match_score" not in new_card:
+                cur_card = (self.get_chapter(chapter_id) or {}).get("card") or {}
+                if isinstance(cur_card, dict) and "match_score" in cur_card:
+                    new_card["match_score"] = cur_card["match_score"]
+                    new_card["match_score_stale"] = True
+                    if "match_score_ai" in cur_card:
+                        new_card.pop("match_score_ai", None)
             sets.append("card = ?")
-            args.append(json.dumps(
-                normalize_card(card) if isinstance(card, dict) else {},
-                ensure_ascii=False))
+            args.append(json.dumps(new_card, ensure_ascii=False))
         if summary is not None:
             sets.append("summary = ?")
             args.append(str(summary)[:20000])
