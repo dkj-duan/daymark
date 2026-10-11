@@ -482,6 +482,22 @@ class NovelApiMixin:
                     409,
                     "这次保存会把整章正文写成空的，已拦下（服务端正文保持原样）。"
                     "确实要清空这一章的话，请用「重写」走清场流程。")
+        # 套话（零 LLM）确定性并入问题清单：产品要求「正文不能有 AI 味」，
+        # 不能只靠评审模型报。两条链（前端写整章闭环 / 服务端）的结论都从这里落，
+        # 所以放在这一层最省事：查一遍黑名单，命中就并入（同条目去重）。
+        its_in = body.get("issues") if "issues" in body else None
+        if isinstance(its_in, list):
+            try:
+                seen = {(str(x.get("type") or ""), str(x.get("item") or x.get("detail") or ""))
+                        for x in its_in if isinstance(x, dict)}
+                extra = [x for x in novels_mod.scan_ai_cliches(
+                    (self.storage.get_chapter(ch_id) or {}).get("body") or "")
+                    if (str(x.get("type") or ""),
+                        str(x.get("item") or x.get("detail") or "")) not in seen]
+                if extra:
+                    its_in = list(its_in) + extra
+            except Exception:   # noqa: BLE001 - 扫描失败不影响保存
+                pass
         ch = self.storage.update_chapter(
             ch_id,
             title=body.get("title") if "title" in body else None,
@@ -492,7 +508,7 @@ class NovelApiMixin:
             body=body.get("body") if "body" in body else None,
             status=body.get("status") if "status" in body else None,
             volume_idx=body.get("volume_idx") if "volume_idx" in body else None,
-            issues=body.get("issues") if "issues" in body else None)
+            issues=its_in)
         if not ch:
             raise ApiError(404, "章节不存在")
         if "issues" in body and isinstance(body.get("issues"), list):

@@ -36,6 +36,10 @@ const AUTOSAVE_MS = 1500;
 // 全程一次都存不上（中途关窗/断电整段丢），脏了超过这个时长必须落一次
 const AUTOSAVE_MAX_MS = 3000;
 const POLL_MS = 400;
+/* 拦放行的问题类型：与后端 novels._BLOCKING_ISSUE_TYPES 同口径（契约测试锁住）。
+   只有这四类要求修掉才放行；语病/套话/伏笔小缺口直接过——
+   用户口径「剧情连贯、没有大影响就放行，不需要很严格」。 */
+const BLOCKING_TYPES = ['timeline', 'rule', 'unknown_character', 'card_mismatch'];
 const ACTION_LABELS = {
   gen_chapter: '写整章', continue: '继续写作', chapter_card: '起草细纲',
   verify_chapter: '评审',
@@ -1499,13 +1503,19 @@ export default function NovelWorkspace({ uid, go }) {
       }));
       // 模型自评分也暂存（只做交叉校验，服务端仍按清单核算）
       verdictScoreRef.current = typeof data?.score === 'number' ? data.score : null;
-      if (passed || !misses.length
+      // 放行口径（与后端 novels._BLOCKING_ISSUE_TYPES 同口径，契约测试锁住）：
+      // 只有时间断裂/违反硬规则/名册外人物/细纲大转折缺失才拦；
+      // 语病、套话、伏笔小缺口都直接放行——套话交给后面的「润色（去 AI 味）」。
+      const blocking = misses.filter(
+        (m) => BLOCKING_TYPES.includes(String(m.type || '').trim()));
+      if (passed || !blocking.length
           || verifyRoundRef.current >= loopRoundsRef.current) {
         verifyRoundRef.current = 0;
         const willPolish = autoPolishRef.current && !polishRanRef.current;
         if (passed) message.success(`评审通过，${willPolish ? '正在润色…' : '正在归档…'}`);
-        else if (misses.length) message.warning('评审轮次用尽，已放行，正在归档…');
-        else message.warning('评审结果解析失败，按现状归档…');
+        else if (blocking.length) message.warning('评审轮次用尽，已放行，正在归档…');
+        else message.success(`评审只剩 ${misses.length} 处小问题，按现状放行`
+          + `${willPolish ? '，正在润色…' : '，正在归档…'}`);
         later(() => {
           if (aiRunRef.current) return;
           if (willPolish) {
@@ -1518,13 +1528,16 @@ export default function NovelWorkspace({ uid, go }) {
         return;
       }
       verifyRoundRef.current += 1;
+      // 修正清单：拦放行的硬伤 + 套话（套话本来由润色收拾，既然要改就一起改）
+      const fixList = misses.filter((m) => blocking.includes(m)
+        || String(m.type || '') === 'ai_cliche');
       const prompt = '上一版正文未通过评审，基于【上一版正文】定向修正，'
         + '逐条修复以下缺口，其余情节保持连贯：\n'
-        + misses.slice(0, 8)
+        + fixList.slice(0, 8)
           .map((m, i) => `${i + 1}. [${m.type || 'outline'}] ${m.item || ''}`
             + `——${m.detail || ''}\n   证据：${String(m.evidence).slice(0, 200)}`)
           .join('\n');
-      message.warning(`评审发现 ${misses.length} 处缺口，正在定向修正…`);
+      message.warning(`评审发现 ${blocking.length} 处硬伤，正在定向修正…`);
       later(() => {
         if (aiRunRef.current || stopAiRef.current) return;
         runAiRef.current('gen_chapter', { prompt, revise: true });

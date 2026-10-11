@@ -1241,11 +1241,20 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
         if verdict is None:
             break   # 解析不了：别死磕，放行
         last_verdict = verdict
-        if verdict.get("ok"):
-            break
         misses = valid_misses(verdict)
-        if not misses or round_i >= loop_rounds - 1:
-            break   # 无有效缺口或轮次用尽：放行（结论在循环外落库）
+        # 放行口径：只剩小问题（伏笔小缺口/语病/套话）就直接过——
+        # 用户要的是"剧情连贯、没有大影响就放行"，不该卡在细枝末节上；
+        # 套话由后面的「润色（去 AI 味）」那一拍收拾。
+        blocking = nm.blocking_issues(misses)
+        if verdict.get("ok") or not blocking:
+            if misses and not verdict.get("ok"):
+                out["passed_lenient"] = True
+                log.info("评审只剩 %d 处小问题，按放行口径通过（无拦放行项）",
+                         len(misses))
+            break
+        if round_i >= loop_rounds - 1:
+            out["passed_lenient"] = True
+            break   # 轮次用尽：放行（结论在循环外落库）
         fix = ("上一版正文未通过评审，基于【上一版正文】定向修正，"
                "逐条修复以下缺口，其余情节保持连贯：\n" + "\n".join(
                    f"{i + 1}. [{m.get('type') or 'outline'}] "
@@ -1320,16 +1329,32 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
         for it in its:
             rep.issue(it)
     elif auto_review and last_verdict is None and not rep.stopped():
-        # 评审没给出可解析结论：匹配度落不了库。**不许静默**——前端「写整章」
-        # 那条链空清单也会落一次结论，服务端这条不落就会显得"没有匹配度"，
-        # 用户只会以为功能坏了（真实反馈）。记一条问题让人看见、可重跑审查。
+        # 评审没给出可解析结论：**不许静默**，但也不能让"整章写完没有匹配度"。
+        # 用零 LLM 的确定性检查（套话黑名单 + 细纲缺项）算一个真实的分落库，
+        # 同时记一条 review_unparsed 让人知道这次评审降级了、可重跑审查。
         raw = str(review_box.get("raw") or "")[:120]
+        ch_now = storage.get_chapter(chapter_id) or {}
+        card_now = dict(ch_now.get("card") or {})
+        det = nm.scan_ai_cliches(ch_now.get("body") or "")
+        gaps = nm.card_gaps(card_now, str(ch_now.get("outline") or ""))
+        det += [{"item": f"细纲缺项：{g}", "type": "card_mismatch",
+                 "detail": f"细纲缺少「{g}」，无法逐条核对落实",
+                 "evidence": ""} for g in gaps]
+        try:
+            score = _persist_review(storage, novel_uid, chapter_id, det)
+            out["match_score"] = score
+            out["review_fallback_score"] = score
+        except Exception:   # noqa: BLE001 - 兜底算分失败不挡结果
+            score = None
+            log.warning("评审降级兜底算分失败 chapter=%s", chapter_id)
         degraded.append({"type": "review_unparsed",
                          "detail": "评审没有返回可解析的结论（JSON 解析失败），"
-                                   "本章未生成细纲匹配度——可重跑一次审查",
+                                   + (f"已按确定性检查给出匹配度 {score}%"
+                                      if score is not None else "本章未生成匹配度")
+                                   + "；如需更准的分可重跑一次审查",
                          "quote": raw})
-        log.warning("评审结论解析失败，跳过匹配度落库 chapter=%s raw=%r",
-                    chapter_id, raw[:60])
+        log.warning("评审结论解析失败，已用确定性检查兜底算分 chapter=%s score=%s",
+                    chapter_id, score)
         out["review_unparsed"] = True
 
     # 降级痕迹落库：必须在这里写（写 body 会清 issues，收尾之后才安全），

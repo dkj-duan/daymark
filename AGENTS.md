@@ -93,13 +93,15 @@ DeepSeek 还有三条硬要求，都在代码里兜住了：① **prompt 必须�
 - **加载占位不许闪（`ui.jsx` 的 `useSkeleton(loading, {delay, minShow})`）**：本地 SQLite 几十毫秒就返回，占位会出现一帧就消失——比白屏更像故障（真实反馈：「加载太快、页面在闪」）。规矩：**整页骨架**（工作台 `.nwx-skel`）用 `minShow: 460`（立刻铺结构，但至少停 460ms，不再眨眼；换书时 `novel.uid !== uid` 也算加载，免得先闪一下旧书正文）；**列表转圈**（书架 `.ns-loading`）用 `delay: 200`（快就干脆不显示）+ `minShow: 260`；**路由级 Suspense fallback** 用 `PageLoadingDeferred`（先空窗 220ms，块加载快就不显示）——否则会「路由转圈 → 页面骨架 → 内容」连着占位。占位还要有淡入（`nwsk-fade`），硬切本身就像闪。新加加载态别直接写 `loading ? <Spin /> : …`。
 - **AI 写正文时视野跟着往下走（跟写）**：正文有两条落地路径——① 服务端每 ~2.5s 写库，页面 `quiet` 拉回来后经 `initialBody` 灌进编辑器（`ChapterEditor` 那个 `val` 驱动的 effect）；② 前端 `runAi` 的流式（`gen_chapter` / `continue`）走编辑器 API 的 `stream()`，**直接插 Tiptap 文档、不经过 `val`**。两条都要跟，所以：`stream()` 里插成功就地 `toBottomRef`，`val` 变长的 effect 里再跟一次。规矩：**只在「正文变长」时跟随**（智能体只改设定/伏笔那几拍不许拽视野）；`stickRef` 记用户是否贴底（离底 >90px 即暂停，滚回底部自动恢复，挂载时先按真实位置同步一次）；暂停时由 `.nwx-main .nwx-follow` 药丸提供「回到最新」（`edApiRef.current.follow()`）。`aiFollowing = chatWriting || aiRunning`。别改成「定期无脑拉到底」。
 - **AI 更新提醒必须实时（`quiet` 不许压掉变更检测）**：跟写那一拍（每 ~2.5s 的 `load(..., {quiet:true})`）以前直接 `return`，于是「改了什么」只能攒到收尾或切章才一次抖出来（真实反馈）。现在 `quiet` **只压冲突弹窗**，快照 diff / 原位闪烁 / 通知照跑。**提醒只有一处**：右上通知卡（`components/AiUpdateNotice.jsx`）——原来纸面上还有一条「AI 变更条」（`AiChangeBar.jsx` + `.ai-changebar*` 样式），与它信息完全重复且压住正在写的正文，已删除，**别再往回加**。通知用**固定 key `ai-chg` 就地更新**（忙时 `duration:0` 常驻 + 顶部流动进度线 + 脉冲点，收尾换成「AI 更新完成」+ `duration:6` 自动淡出），避免每拍弹一张刷爆右上角。卡片结构：类型标签（`.ai-upd-kind` 按 kind 上色）+ 文本 + 增减上色（`.ai-upd-delta.up/.down`）+ 「去查看 / 知道了」两个明确动作（只靠"点整张卡"没有可发现性）。改这块时别再把 diff 塞回 `if (quiet) return;` 后面。
+- **放行口径：只拦「真硬伤」（宽松闸门，别改严）**：`novels._BLOCKING_ISSUE_TYPES = (timeline, rule, unknown_character, card_mismatch)` + `blocking_issues()`——**只有这四类**（时间断裂/违反硬规则/名册外人物/细纲「大·重大」转折缺失）才要求修掉再放行；语病（text）、套话（ai_cliche）、伏笔小缺口（missed_*）都**直接放行**，修正轮也只列「拦放行项 + 套话」。用户口径：「只要保证剧情连贯、没有大影响就直接放行，不需要很严格」。前端 `NovelWorkspace.BLOCKING_TYPES` 必须与后端同口径（`tests/test_novels.py::test_blocking_types_contract_with_frontend` 文本契约锁住）。服务端 `run_chapter_flow` 只剩小问题时置 `out["passed_lenient"]=True` 并记日志。
+- **正文不许有 AI 味（产品级要求，两条链都要兜）**：`SYSTEM_RULES` 铁律 7（套话黑名单）＋**铁律 8（反 AI 味写法）**——禁止总结腔/金句收尾、排比与三连形容词、破折号省略号替代表达，情绪必须落到身体反应与动作，对话要口语（可打断/答非所问），保留毛边细节。评审提示词要求 `ai_cliche` **必须报**（其余可放过），`scan_ai_cliches()` 做零 LLM 确定性扫描；**`PUT /api/novels/chapters/<id>` 会把扫描结果并入 issues**（前端写整章闭环与服务端结论都过这里，命中即扣分，同条目去重）。过检后 `polish_chapter`（去 AI 味）再收一遍，服务端 `auto_polish` 默认开。
 - **细纲匹配度（唯一实现 `novels.card_match_score`，前端只读 `card.match_score`）**：**不是模型打分**，是「本章必做清单完成率」——`checks` = 本章 plant + pay 条数（同名去重；beat 里写了别的章号的剔掉，`本章回收：` 开头豁免）+ `conflict` 有值 +1 + `turn ∈ {大,重大}` +1；**硬缺口**（`missed_plant` / `missed_pay` / `card_mismatch`）按 `(checks − 漏项) / checks` 均摊；**软问题**（`text` 语病 / `ai_cliche` 套话）**每条 −5、最多 −20**（成片语病不该还是满分）；`checks=0` 时按漏项递减 `100 − 20×漏`（漏 1 项 = 80）。非这三类的 issue（timeline/rule/unknown_character/foreshadow）**不扣分**，只进「审查」清单。评审提示词要求每条 miss 带正文原句，找不到原句不算。
 - **正文改过：分数不删除，只标 `card.match_score_stale = True`**（UI 显示「匹配度 84% · 待重评」灰显虚线，title 说明「是改动前那一版」）。**别再 pop 掉它**——用户看到分数凭空消失会以为从没算过（真实反馈）。重新评审（正文落定后的自动终审 / 手动「审查」）会重算并清掉 stale；健康统计的平均分**只算新鲜分**，陈旧分单列 `stats.match_stale` + 一条「正文改过…」风险。
 - **模型自评分只做交叉校验**：`review` / `verify_chapter` 提示词都要求输出 `score`（0-100 自评），落库到 `card.match_score_ai`；**分数一律以清单核算为准**，两者差 ≥20 写日志、差 ≥10 在徽标 title 里提示。前端写整章链条把 verify 的 `score` 随 `PUT /api/novels/chapters/<id>` 的 `match_score_ai` 回传（不传就清掉旧自评，避免挂着一版无关的自评分）。
 - **设置表单的布局红线**：两列网格一律写 `minmax(0, 1fr)`（`1fr` 的隐式 `min-width` 是 min-content，长控件会把轨道顶宽 → 两列不等宽并溢出容器）；**别用 antd `Space` 包 `width: 100%` 的控件**（Space 子项是 `flex: none`，宽度会塌成 0，AI 设置的「模型名」输入框就这么消失过）——用 `.llm-inline`（控件 `flex: 1 1 auto; min-width: 150px`，按钮 `flex: none`）。
 - **智能体上限可在设置里调（0 = 内置）**：`ai.novel` 的 `tool_calls`（一回合工具调用次数，覆盖各角色预算）/ `tool_turns`（模型↔工具往复轮次）/ `max_actions`（一回合生成类动作）/ `max_cheap_actions`（一回合手术刀动作）。**0 一律表示「用内置值」**（规划 6/写手 8/评审 12/会话 12 次工具、写章 6 轮/会话 10 轮、动作 6/20），这样默认行为与没有这些设置时完全一致。取值入口：`novels_agent.limit_of(scene, key, default)` 与 `scene_limits(scene, turns=…)`（写章走 `novels_flow.invoke`、聊天走 `novels_session.run_session_turn`、单动作走 `api_novels.novel_ai` 的 `agent["limits"]`）。超出动作上限时**必须回一句「还有 N 个没执行」**（曾经静默丢弃，用户以为全做完了）。**提示词里的数字必须由设置算出来**（`novels_session` 的 `__ACTION_LIMITS__` 占位符在 `run_session_turn` 里替换）——写死「一轮最多 6 个生成类动作」的后果是：用户调到 24 也没用，模型照着那句话自我限制、还反过来告诉用户上限是 6（真实反馈）。**框架阶段闸也在里面**：`stage_per_turn`（0 = 内置 1）决定一回合最多推进几个骨架阶段（总纲/设定/伏笔/卷纲细纲），判定统一走 `novels_agent.stage_allowed(ctx, stage)`（工具层 dispatch 与会话动作层共用，别再各写一份）；同一阶段重复调用永远放行，用户说「一口气做完」(`ctx.stages_open`) 仍然直接全放行。
 - **设置保存是前端手写 payload（新增字段必踩的坑）**：`SettingsPage.doSave` 里 `payload.ai.<scene>` / `report` / `app` 等段都是**手写字段清单**——不在清单里的字段前端根本不发，后端全绿也照样「保存后还是旧值/0」（`ai.novel.tool_calls` 就这么丢过一次）。所以：**每个场景段都要先 `...(s.ai?.<scene> ?? {})` 再显式收敛需要默认值的字段**，新增字段同时补进清单；`tests/test_settings_payload.py` 用文本契约锁住（既没 spread 又漏字段就失败）。
-- **收尾降级不许静默（评审/存档解析失败）**：`run_chapter_flow` 里评审 JSON 解析失败 → `last_verdict=None` **不落匹配度**；存档 JSON 缺 `summary` → 退化成「只写摘要」**不写归档日志**。这两处以前完全静默，用户看到的就是「批量生成之后没有归档、没有匹配度」（真实反馈）——现在各记一条 `review_unparsed` / `archive_unparsed` 问题，**收尾统一落章节 issues**（写 body 会清 issues，只能收尾写）+ 进面板，返回体也带这两个键。另注意两条链不是同一个实现：**前端「写整章」是前端自己串的闭环**（`gen_chapter→verify_chapter→polish→archive`，评审结论再 `PUT /api/novels/chapters/<id>` 落库，空清单也算一次 → 所以它总有匹配度），服务端这条（批量/续写/智能体 `generate_chapter`）才是 `run_chapter_flow`。
+- **收尾降级不许静默（评审/存档解析失败）**：`run_chapter_flow` 里评审 JSON 解析失败 → **按零 LLM 的确定性检查（套话黑名单 + 细纲缺项 `card_gaps`）兜底算一个分落库**（不再"整章写完却没有匹配度"，但也不凭空给满分）＋记一条 `review_unparsed`；存档 JSON 缺 `summary` → 退化成「只写摘要」**不写归档日志**。这两处以前完全静默，用户看到的就是「批量生成之后没有归档、没有匹配度」（真实反馈）——现在各记一条 `review_unparsed` / `archive_unparsed` 问题，**收尾统一落章节 issues**（写 body 会清 issues，只能收尾写）+ 进面板，返回体也带这两个键。另注意两条链不是同一个实现：**前端「写整章」是前端自己串的闭环**（`gen_chapter→verify_chapter→polish→archive`，评审结论再 `PUT /api/novels/chapters/<id>` 落库，空清单也算一次 → 所以它总有匹配度），服务端这条（批量/续写/智能体 `generate_chapter`）才是 `run_chapter_flow`。
 - **UI 入口收敛到「对话框快捷命令」（批量那条线已下线）**：章头「更多」菜单**只留两项**——还原上一版正文 / 导出 TXT；**批量生成、批量重写、自动续写、全书审读、结构复盘这五个入口已删除**（`NovelBatchModal.jsx`、`NovelBatchRun.jsx`、`.nbr-*` CSS、`BATCH_STEPS`、`watchBatch`/`startBatch`/`stopBatch`/`startAutoRun`/`startBookReview`、编辑器 `readOnly` 锁定都一起清掉了）。这些能力**只从右栏对话框的快捷命令走**（`bookCommands`/`chapterCommands`：写整章/续写/润色/扩写/重写/审查/存档/起草细纲 + 生成总纲/分卷大纲/人物设定/规划伏笔/结构复盘/全书审读/自动续写）。**后端接口与引擎没删**（choice：只删前端入口），随时能恢复入口；`attachFlowsRef` 仍保留 `plan`（分卷细纲）与 `fill`（设定补齐）两种后台流程的重挂。别再往「更多」菜单塞流程按钮——用户明确要求这些只走对话。
 - **批量与续写共用同一套逐章闭环＋走停策略**：两者都走 `novels_flow.run_chapter_flow`、都认 `novels_run.claim`（互斥），**同一份设置**（思考/输出上限/工具次数都会同时影响它们——排查"跑得慢"别只盯一端）。差异只在编排：批量＝区间 `from→to`（写完即止、无断点、`rewrite` 先回滚存档与工具写）、续写＝目标驱动（`cursor` 落库断点可续、`限额 max_chapters`、跑完卷自动复盘）。**卷末复盘与伏笔缺口补位两端都要有**：批量写在 `novel_batch_start._work`（`_batch_volume_review` / `_batch_runway_fill`），判定共用 `novels.has_must_pay` + `novels.ensure_outline_runway`（**别各写一份判断**）；`_batch_runway_fill` **只认本批开始后新建的空章**（`initial_ids`/`queued_ids` 卡死，否则会把用户范围之外的老章也写了），最多补两轮；两条策略都要留持久记录 `job.runway_fills` / `job.volume_reviews`——消息轨迹只留最近 8 条，早期那条会被后续步骤挤掉。
 - **伏笔卡 status=planned 也要能回收**：`apply_archive` 的 `foreshadow_paid` 白名单原来只有 open/planted/reinforced/candidate，而伏笔规划器（`replace_foreshadows` 等）建的卡正是 `planned` → 那些伏笔**永远收不掉**、必收缺口一直挂着。新增状态时记得同步这个白名单与 `open_foreshadows` 的口径。
@@ -140,8 +142,23 @@ Git Bash 用法（已随 Git 安装）：
 
 ## 测试
 
-- `python -m unittest discover -s tests`（仓库根目录）。
-- 改到哪块就跑哪块：`test_api` / `test_storage` / `test_sync*` / `test_scheduler` / `test_image_tools` …
+**默认只跑「与本次改动相关的测试」，不要每次都跑全量**（全量 ~2 分钟、结果噪音大，用户明确要求）：
+
+```bash
+# 小说模块改动（novels*/novels_flow/api_novels/novel_quality…）
+python -m unittest tests.test_novels tests.test_novel_agent tests.test_novel_limits \
+                  tests.test_novel_gen tests.test_novel_quality tests.test_novel_truncate
+# LLM 层（reports.py 的思考/JSON/校验）
+python -m unittest tests.test_llm_thinking tests.test_llm_json_mode tests.test_llm_json_output tests.test_llm_polish
+# 设置契约 / 路由层
+python -m unittest tests.test_settings_payload tests.test_api
+# 报告侧
+python -m unittest tests.test_devlog tests.test_reports
+```
+
+- 先按「改到哪个模块」挑文件（`tests/test_*.py` 一个域一个文件，`test_novel_*` 是小说细分：agent/bible_fill/body_prev/cover/gen/limits/prefs_rules/quality/resume/safety/stop/style/title/truncate）。
+- **`python -m unittest discover -s tests` 只在三种情况跑**：① 发布前 ② 改动横跨多个域（如同时动 storage + api + 前端）③ 用户明确要求。
+- 前端改动没有单测：跑 `cd frontend && npm run build`（内含 `check-jsx` 门禁）。跨前后端的形状（如 `BLOCKING_TYPES`、设置 payload 字段）**补一条文本契约测试**，比全量跑更值。
 - Win32/GUI 用 Fake 对象隔离（见 `test_clipboard_auto_paste`、`test_foreground`）；**不要**在测试里杀真进程、弹真窗。
 - 新增设置/路由时补一条契约测试，防止前后端形状漂移。
 

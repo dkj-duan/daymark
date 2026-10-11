@@ -275,6 +275,35 @@ class NovelApiTest(unittest.TestCase):
         # 没有可核对的细纲项
         self.assertEqual(nm.card_match_score({}, []), 100)
 
+    def test_soft_issues_take_points_off(self):
+        """语病/套话（text / ai_cliche）也扣分：每条 −5、最多 −20。"""
+        from vigil import novels as nm
+        card = {"conflict": "奔丧", "turn": "大",
+                "foreshadow_ops": {"plant": ["母亲的信"], "pay": ["巷口的鞋印"]}}
+        self.assertEqual(nm.card_match_score(
+            card, [{"type": "text", "detail": "语病"}]), 95)
+        self.assertEqual(nm.card_match_score(
+            card, [{"type": "text"}, {"type": "text"}]), 90)
+        self.assertEqual(nm.card_match_score(
+            card, [{"type": "text"}] * 3 + [{"type": "ai_cliche"}]), 80)
+        # 封顶 −20：8 条软问题也只扣 20
+        self.assertEqual(nm.card_match_score(
+            card, [{"type": "text"}] * 8), 80)
+        # 硬缺口与软问题叠加
+        self.assertEqual(nm.card_match_score(
+            card, [{"type": "missed_pay"}, {"type": "text"}]), 70)
+
+    def test_no_checklist_score_decays_by_issue(self):
+        """细纲没排硬任务时：按问题条数递减，不再一律 80。"""
+        from vigil import novels as nm
+        self.assertEqual(nm.card_match_score({}, []), 100)
+        self.assertEqual(nm.card_match_score(
+            {}, [{"type": "missed_plant", "detail": "x"}]), 80)
+        self.assertEqual(nm.card_match_score(
+            {}, [{"type": "missed_plant"}, {"type": "card_mismatch"}]), 60)
+        self.assertEqual(nm.card_match_score(
+            {}, [{"type": "text"}]), 95)
+
     def test_revert_archive_undoes_side_effects(self):
         """重写前回滚：人物状态/新建人物/埋点/回收全部还原。"""
         from vigil import novels as nm
@@ -1287,10 +1316,12 @@ class NovelApiTest(unittest.TestCase):
             if "misses" in tail:
                 verify["n"] += 1
                 if verify["n"] == 1:
+                    # 用**拦放行**的类型（timeline），才会触发定向重写；
+                    # 小缺口（语病/套话/伏笔小缺）现在直接放行（宽松口径）
                     return ('{"ok":false,"misses":['
-                            '{"item":"【必须埋设】「母亲的信」",'
-                            '"type":"missed_plant",'
-                            '"detail":"正文没有出现埋设画面",'
+                            '{"item":"时间断裂",'
+                            '"type":"timeline",'
+                            '"detail":"正文时间与前文接不上",'
                             '"evidence":"林晚舟拉开了抽屉"}]}', None)
                 return ('{"ok":true,"misses":[]}', None)
             if "存档" in tail:
@@ -1636,6 +1667,55 @@ class NovelApiTest(unittest.TestCase):
         score = d["chapter"]["card"].get("match_score")
         self.assertIsInstance(score, int, "匹配度应随结论落库")
         self.assertLess(score, 100)
+
+    def test_put_merges_cliche_scan(self):
+        """正文带 AI 腔套话 → 落库结论自动并入 ai_cliche，并扣分（两条链都过这里）。"""
+        from vigil import novels as nm
+        self.storage.update_chapter(self.cid, body="然而，天亮了。", card={
+            "conflict": "冲突"})
+        _, d = self.call("PUT", f"/api/novels/chapters/{self.cid}",
+                         {"issues": [{"type": "timeline", "detail": "时间断",
+                                      "quote": "x"}]})
+        its = d["chapter"]["issues"]
+        self.assertTrue(any(i.get("type") == "ai_cliche" for i in its),
+                        f"套话应被确定性并入：{its}")
+        self.assertEqual(d["chapter"]["card"]["match_score"], 95,
+                         "conflict 1 项全过 100，套话 −5")
+        # 再存一次不重复并入
+        _, d2 = self.call("PUT", f"/api/novels/chapters/{self.cid}",
+                          {"issues": its})
+        self.assertEqual(
+            len([i for i in d2["chapter"]["issues"] if i.get("type") == "ai_cliche"]),
+            1)
+
+    def test_blocking_issues_gate(self):
+        """拦放行的只有四类硬伤；语病/套话/伏笔小缺口都放行。"""
+        from vigil import novels as nm
+        self.assertEqual(nm.blocking_issues([
+            {"type": "text"}, {"type": "ai_cliche"}, {"type": "missed_plant"},
+        ]), [])
+        kinds = [i["type"] for i in nm.blocking_issues([
+            {"type": "timeline"}, {"type": "text"},
+            {"type": "unknown_character"}, {"type": "rule"},
+            {"type": "card_mismatch"}])]
+        self.assertEqual(kinds, ["timeline", "unknown_character", "rule",
+                                 "card_mismatch"])
+
+    def test_blocking_types_contract_with_frontend(self):
+        """前端 BLOCKING_TYPES 必须与后端 _BLOCKING_ISSUE_TYPES 同口径。"""
+        import os
+        import re
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "vigil", "novels.py"), encoding="utf-8") as f:
+            back = re.search(r"_BLOCKING_ISSUE_TYPES = \(([^)]*)\)", f.read())
+        with open(os.path.join(root, "frontend", "src", "pages",
+                               "NovelWorkspace.jsx"), encoding="utf-8") as f:
+            front = re.search(r"const BLOCKING_TYPES = \[([^\]]*)\]", f.read())
+        self.assertIsNotNone(back, "后端 _BLOCKING_ISSUE_TYPES 没找到")
+        self.assertIsNotNone(front, "前端 BLOCKING_TYPES 没找到")
+        pick = lambda s: tuple(sorted(re.findall(r"[\"']([a-z_]+)[\"']", s)))  # noqa: E731
+        self.assertEqual(pick(back.group(1)), pick(front.group(1)),
+                         "前后端拦放行类型漂移了")
 
 
     def test_ingest_bible_json_plotlines_and_timelines(self):
@@ -2126,8 +2206,11 @@ class NovelApiTest(unittest.TestCase):
         types = {i.get("type") for i in (ch.get("issues") or [])}
         self.assertIn("review_unparsed", types, "评审解析失败要留痕")
         self.assertIn("archive_unparsed", types, "存档降级要留痕")
-        self.assertIsNone((ch.get("card") or {}).get("match_score"),
-                          "没解析出结论就不该凭空给匹配度")
+        # 评审解析失败也要有分：用零 LLM 的确定性检查兜底（套话 + 细纲缺项），
+        # 不能让「整章写完却没有匹配度」——但不能凭空给满分。
+        score = (ch.get("card") or {}).get("match_score")
+        self.assertIsInstance(score, int, "降级也要给一个确定性算出来的分")
+        self.assertLessEqual(score, 100)
         self.assertTrue(ch.get("summary"), "摘要兜底照旧要写")
 
     def test_batch_volume_review_when_volume_finished(self):

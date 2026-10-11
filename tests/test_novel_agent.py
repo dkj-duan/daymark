@@ -1058,13 +1058,44 @@ class AutoReviewOnWriteTest(AgentBase):
                               "匹配度也要算出来")
         self.assertIn("匹配度", r["summary"])
 
-    def test_body_change_invalidates_match_score(self):
-        """正文一改，旧匹配度作废（不许显示陈旧分）。"""
+    def test_body_change_marks_match_score_stale(self):
+        """正文一改：旧匹配度**保留但标 stale**（界面显示「待重评」）。
+
+        以前是直接删掉——用户看到分数凭空消失，以为从来没算过。"""
         self.storage.update_chapter(self.ch["id"], card={
-            "characters": ["林昭"], "conflict": "c", "match_score": 95})
+            "characters": ["林昭"], "conflict": "c", "match_score": 95,
+            "match_score_ai": 90})
         self.storage.update_chapter(self.ch["id"], body="正文被改写了")
         card = self.storage.get_chapter(self.ch["id"])["card"]
-        self.assertNotIn("match_score", card)
+        self.assertEqual(card.get("match_score"), 95, "旧分留着")
+        self.assertTrue(card.get("match_score_stale"), "但要标成待重评")
+        self.assertNotIn("match_score_ai", card, "自评分跟着作废")
+
+    def test_review_clears_stale_and_keeps_ai_score(self):
+        """重新评审后：stale 清掉，模型自评分一并落库（只作交叉校验）。"""
+        from unittest import mock
+        from vigil import novels_flow
+
+        self.storage.update_chapter(self.ch["id"], card={
+            "characters": ["林昭"], "conflict": "c", "match_score": 40,
+            "match_score_stale": True})
+        score = novels_flow._persist_review(
+            self.storage, self.ch["novel_uid"], self.ch["id"],
+            [{"type": "text", "detail": "语病"}], ai_score=88)
+        card = self.storage.get_chapter(self.ch["id"])["card"]
+        self.assertEqual(score, 95, "conflict 1 项全过 = 100，语病扣 5")
+        self.assertEqual(card.get("match_score"), 95)
+        self.assertNotIn("match_score_stale", card, "重评过就不是陈旧分了")
+        self.assertEqual(card.get("match_score_ai"), 88)
+
+        # 非法自评分：不要写进去
+        with mock.patch("vigil.novels.card_match_score", return_value=70):
+            novels_flow._persist_review(
+                self.storage, self.ch["novel_uid"], self.ch["id"], [],
+                ai_score="不是数字")
+        card = self.storage.get_chapter(self.ch["id"])["card"]
+        self.assertEqual(card.get("match_score"), 70)
+        self.assertNotIn("match_score_ai", card)
 
 
 class PolishChapterToolTest(AgentBase):
