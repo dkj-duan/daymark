@@ -110,9 +110,13 @@ function diffSnapshots(prev, next) {
   for (const [id, n] of next.chapters) {
     const o = prev.chapters.get(id);
     const no = next.order.get(id) || 0;
+    // 章节标题常自带「第N章」前缀，这里已经写了「第N章」，重复会变成
+    // 「第10章《第10章 那就都不要了》」——剥掉（与 chTitle 同款正则）
+    const tt = String(n.title || '').replace(/^第\s*\d+\s*章[\s·:：.-]*/, '').trim()
+      || '未命名';
     if (!o) {
       chapterItems.push({ kind: 'chapter', weight: 10,
-                          text: `新章节《${n.title}》`, go: { chapter: id } });
+                          text: `新章节《${tt}》`, go: { chapter: id } });
       flash[id] = { delta: 0 };
       continue;
     }
@@ -120,7 +124,7 @@ function diffSnapshots(prev, next) {
     if (delta !== 0) {
       chapterItems.push({
         kind: 'chapter', weight: 9, go: { chapter: id },
-        text: `第${no}章《${n.title}》 ${delta > 0 ? '+' : ''}${delta.toLocaleString()} 字`,
+        text: `第${no}章《${tt}》 ${delta > 0 ? '+' : ''}${delta.toLocaleString()} 字`,
       });
       flash[id] = { ...(flash[id] || {}), delta };
     }

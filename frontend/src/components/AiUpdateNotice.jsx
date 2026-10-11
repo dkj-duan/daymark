@@ -6,7 +6,7 @@
    没有动作按钮时「点整张卡」是发现不了的，所以动作明确摆出来。
    视觉与 AI 同族：毛玻璃 + AI 紫渐变，无 emoji。 */
 import React from 'react';
-import { CloseOutlined, RightOutlined } from '@ant-design/icons';
+import { RightOutlined } from '@ant-design/icons';
 
 const KIND_TAG = {
   chapter: '正文', match: '匹配度', review: '审查', bible: '设定',
@@ -86,7 +86,7 @@ export default function AiUpdateNotice({ change, onGo, onClose }) {
           </button>
         )}
         <button type="button" className="ai-upd-ok" onClick={onClose}>
-          <CloseOutlined /> 知道了
+          知道了
         </button>
       </div>
     </div>

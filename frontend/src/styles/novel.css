@@ -2221,8 +2221,12 @@ button.gp-step.done { border-color: color-mix(in srgb, var(--green) 30%, transpa
 }
 /* ===== AI 数据更新通知（右上，唯一提醒入口）=====
    结构：忙时顶部流动进度线 → 标题（✦ + 状态 + 脉冲点）→ 条目行
-   （类型标签 + 文本 + 增减上色）→ 动作（去查看 / 知道了）。 */
+   （类型标签 + 文本 + 增减上色）→ 动作（去查看 / 知道了）。
+   ⚠️ 通知是 Portal 到 body 的，拿不到 `.novel-work` 上的 --ai-grad / --ai-ink
+   （踩过：「去查看」白底白字变成空胶囊、✦ 直接消失）——必须在这里自己定义。 */
 .ant-notification-notice.ai-notify-card {
+  --ai-grad: linear-gradient(135deg, #6d5cff 0%, #2e8bff 100%);
+  --ai-ink: #4b3fd6;
   position: relative; overflow: hidden;
   border-radius: 14px; border: 1px solid rgba(109, 92, 255, .26);
   box-shadow: 0 16px 40px rgba(31, 41, 82, .18);
