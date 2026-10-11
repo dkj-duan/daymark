@@ -261,31 +261,31 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                          value={sel.base_url ?? ''}
                          onChange={(e) => patchConn(sel.id, { base_url: e.target.value })} />
                 </SettingRow>
-                <div className="llm-grid">
-                  <SettingRow label="模型名" hint="可手填，或「拉取模型」读接口列表">
-                    {/* 不用 Space：它的子项 flex:none，配 width:100% 会把输入框压成 0 宽 */}
-                    <div className="llm-inline">
-                      <AutoComplete
-                        className="llm-inline-main"
-                        allowClear
-                        placeholder="模型 ID"
-                        value={sel.model ?? ''}
-                        options={modelOptions(sel)}
-                        onChange={(v) => patchConn(sel.id, { model: v })}
-                      />
-                      <Button size="small" icon={<CloudDownloadOutlined />}
-                              loading={fetching} onClick={fetchModels}>
-                        拉取模型
-                      </Button>
-                    </div>
-                  </SettingRow>
-                  <SettingRow label="思考模式" hint="关闭＝禁用思考，推理模型提速省额度">
-                    <Select
-                            value={sel.thinking || 'auto'}
-                            options={THINKING_OPTIONS}
-                            onChange={(v) => patchConn(sel.id, { thinking: v })} />
-                  </SettingRow>
-                </div>
+                {/* 模型名/思考模式各占一整行：模型 ID 很长（mimo-v2.6-pro-ultraspeed），
+                    挤在两列里会被压到只剩几个字母 */}
+                <SettingRow label="模型名" hint="可手填，或「拉取模型」读接口列表">
+                  {/* 不用 Space：它的子项 flex:none，配 width:100% 会把输入框压成 0 宽 */}
+                  <div className="llm-inline">
+                    <AutoComplete
+                      className="llm-inline-main"
+                      allowClear
+                      placeholder="模型 ID"
+                      value={sel.model ?? ''}
+                      options={modelOptions(sel)}
+                      onChange={(v) => patchConn(sel.id, { model: v })}
+                    />
+                    <Button size="small" icon={<CloudDownloadOutlined />}
+                            loading={fetching} onClick={fetchModels}>
+                      拉取模型
+                    </Button>
+                  </div>
+                </SettingRow>
+                <SettingRow label="思考模式" hint="关闭＝禁用思考，推理模型提速省额度">
+                  <Select
+                          value={sel.thinking || 'auto'}
+                          options={THINKING_OPTIONS}
+                          onChange={(v) => patchConn(sel.id, { thinking: v })} />
+                </SettingRow>
               </SettingRows>
             </>
           )}

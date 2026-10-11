@@ -578,7 +578,8 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
 .ai-panel .sr-control > .ant-input-number { width: 180px; min-width: 180px; }
 .ai-panel .sr-control > .ant-btn { flex: none; }
 .ai-panel .llm-inline { width: 100%; }
-.ai-panel .llm-inline-main { flex: 1 1 auto; min-width: 0; max-width: none; }
+/* 输入框必须留最小宽度：min-width:0 会让它在窄列里被压到只剩几个字母（模型名被压成「mim」） */
+.ai-panel .llm-inline-main { flex: 1 1 auto; min-width: 180px; max-width: none; }
 .ai-panel .sr-control > .tpl-textarea { width: 100%; max-width: none; }
 /* 左列连接卡片：内容过长一律省略号，不许把卡片撑宽 */
 .llm-vlist .ant-radio-wrapper > span:last-child { min-width: 0; flex: 1; }
@@ -596,7 +597,7 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
    别用 antd Space——它的子项 flex:none，配 width:100% 会把输入框压成 0 宽。 */
 .llm-inline {
   display: flex; align-items: center; gap: 8px;
-  min-width: 0; width: 100%;
+  min-width: 0; width: 100%; flex-wrap: wrap;   /* 窄了就换行，绝不把输入框压扁 */
 }
 .llm-inline-main { flex: 1 1 auto; min-width: 150px; max-width: 340px; }
 .llm-inline > .ant-btn { flex: none; }
