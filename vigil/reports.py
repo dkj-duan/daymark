@@ -16,6 +16,7 @@
 """
 import datetime
 import html
+import io
 import json
 import logging
 import os
@@ -801,14 +802,63 @@ def _error_text(err: Exception) -> str:
     return f"HTTP {err.code}: {err}"
 
 
-def _thinking_block(cfg: dict) -> dict:
-    """按动作注入的思考开关（cfg["thinking"] is False → 关）。
+# ---------- 思考参数形态（按厂商） ----------
+# 先只做 MiMo（小米官方文档）：
+#  ① 思考开关是 `thinking.type = enabled|disabled`（非 OpenAI 标准参数，得放 body 里）；
+#  ② 五个模型默认开启，但要「开」就得显式发 enabled（别指望网关默认值）；
+#  ③ **Agent 多轮工具调用**：带 tool_calls 的 assistant 消息必须回传
+#     `reasoning_content`，否则 API 直接 400；缺了还会让模型上下文不完整
+#     （官方文档原话：指令遵循下降、幻觉增多）。
+#  ④ 思考开启时 temperature / top_p 被强制成 1.0 / 0.95（发了也不生效）。
+_THINK_SPECS = {
+    "mimo": {"explicit_enable": True, "echo_reasoning": True},
+}
+_MIMO_HOSTS = ("xiaomimimo.com",)
 
-    实测（mimo-v2.6-flash）：enable_thinking / reasoning_effort 都被忽略，
-    只有 thinking.type=disabled 真的关掉思考——所以只发这一种。"""
+
+def think_spec(cfg: dict) -> dict:
+    """当前连接用的思考参数形态；没覆盖的厂商返回 {}（沿用老行为）。
+
+    以 provider 为准，域名兜底——自定义连接填了 MiMo 的地址也算数。"""
+    cfg = cfg or {}
+    base = str(cfg.get("base_url") or "").lower()
+    if str(cfg.get("provider") or "") == "mimo" \
+            or any(h in base for h in _MIMO_HOSTS):
+        return _THINK_SPECS["mimo"]
+    return {}
+
+
+def _thinking_block(cfg: dict) -> dict:
+    """思考开关 → 请求参数（cfg["thinking"] is False → 关）。
+
+    关：一律发 `thinking.type=disabled`（实测 MiMo 只认这一种关法，
+    enable_thinking / reasoning_effort 都被忽略）。
+    开：MiMo 显式发 enabled；其余厂商沿用「什么都不发」（吃各自默认）。"""
     if (cfg or {}).get("thinking") is False:
         return {"thinking": {"type": "disabled"}}
+    if think_spec(cfg).get("explicit_enable"):
+        return {"thinking": {"type": "enabled"}}
     return {}
+
+
+def _echo_reasoning_once(body: dict) -> bool:
+    """把 `reasoning` 补成接口要的 `reasoning_content`（带 tool_calls 的那条）。
+
+    MiMo 只在「assistant 带工具调用」时强制要求，所以只补最后一条这种消息；
+    我们有就补，没有就返回 False——调用方据此决定要不要再重试。"""
+    msgs = body.get("messages")
+    if not isinstance(msgs, list):
+        return False
+    for m in reversed(msgs):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        if not m.get("tool_calls"):
+            continue
+        if m.get("reasoning_content") or not m.get("reasoning"):
+            return False
+        m["reasoning_content"] = m["reasoning"]
+        return True
+    return False
 
 
 def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
@@ -825,15 +875,28 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
     try:
         return post(body)
     except urllib.error.HTTPError as e:
-        if e.code != 400 or "thinking" not in body:
+        # 只在「可能与思考有关」时才读错误体：读一次就没了，而 _error_text 还要靠它
+        # 做友好文案（Max Tokens 超限等），无关的 400 原样抛出去。
+        spec = think_spec(cfg)
+        if e.code != 400 or not ("thinking" in body or spec.get("echo_reasoning")):
             raise
         try:
             raw = e.read().decode("utf-8", "replace")
         except Exception:   # noqa: BLE001
             raw = ""
-        if "thinking" not in raw:
-            # 400 与 thinking 无关：把错误体带出去，别吞成一句 Bad Request
-            raise RuntimeError(f"HTTP {e.code}：{raw[:400] or e}") from e
+        try:
+            e._dsh_body = raw        # 与 _http_body 的缓存约定对齐：上层照样能读到
+        except Exception:   # noqa: BLE001
+            pass
+        # MiMo 等：assistant 带 tool_calls 却没回传 reasoning_content 会被 400 拒。
+        # 我们回来的时候把思考存在 `reasoning` 上——就地补成接口要的字段再重试一次。
+        if "reasoning_content" in raw and _echo_reasoning_once(body):
+            logging.getLogger("vigil.llm").warning(
+                "接口要求回传 reasoning_content（多轮工具调用），已补齐后重试")
+            return post(body)
+        if "thinking" not in body or "thinking" not in raw:
+            # 与 thinking 无关：原样抛出（错误体已缓存，文案不受影响）
+            raise
         logging.getLogger("vigil.llm").warning(
             "接口不认 thinking 参数，已去掉该字段重试")
         return post({k: v for k, v in body.items() if k != "thinking"})
@@ -1060,6 +1123,10 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                 msg["tool_calls"] = tool_calls
             if reasoning:
                 msg["reasoning"] = reasoning
+                # MiMo：这一轮带了工具调用就必须原样回传 reasoning_content，
+                # 否则下一轮 400；缺了还会让模型上下文不完整（指令遵循下降/幻觉）
+                if tool_calls and think_spec(cfg or {}).get("echo_reasoning"):
+                    msg["reasoning_content"] = reasoning
             if tool_calls or content:
                 log.info("llm_tool_turn 完成 耗时%.1fs 正文%d字 思考%d字 "
                          "tool_calls=%s",

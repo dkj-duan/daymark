@@ -12,6 +12,18 @@ import { api } from '../../../api.js';
 /** 新连接的客户端 id：保存前就能被场景选中；后端保留传入 id。 */
 const newId = () => `c${Math.random().toString(16).slice(2, 10)}`;
 
+/** 思考模式那一行的说明：MiMo 思考开启时温度/top_p 会被强制（官方文档），
+    不说清用户会以为 0.2 / 0.65 的温度还在起作用。 */
+function mimoThinkingHint(conn, providerLabel) {
+  const isMimo = (conn?.provider === 'mimo')
+    || /xiaomimimo\.com/i.test(conn?.base_url || '');
+  if (isMimo && (conn?.thinking || 'auto') !== 'off') {
+    return 'MiMo：思考开启时会忽略温度与 top_p（强制 1.0 / 0.95）'
+      + '——评审这类靠低温稳定的动作建议关掉思考；关＝禁用思考，提速省额度';
+  }
+  return '关闭＝禁用思考，推理模型提速省额度';
+}
+
 /** 思考模式（连接级默认值）：off 按接口约定发 thinking.type=disabled。 */
 const THINKING_OPTIONS = [
   { value: 'auto', label: '自动（跟随模型）' },
@@ -280,7 +292,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                     </Button>
                   </div>
                 </SettingRow>
-                <SettingRow label="思考模式" hint="关闭＝禁用思考，推理模型提速省额度">
+                <SettingRow label="思考模式" hint={mimoThinkingHint(sel)}>
                   <Select
                           value={sel.thinking || 'auto'}
                           options={THINKING_OPTIONS}
