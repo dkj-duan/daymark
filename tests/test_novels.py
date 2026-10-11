@@ -1913,15 +1913,21 @@ class NovelApiTest(unittest.TestCase):
         self.assertEqual(len(self.storage.list_chapters(self.uid)), 3)
 
     def test_json_actions_retry_on_parse_fail(self):
-        """JSON 动作解析失败带「只输出 JSON」提示重试一次（不再一发定生死）。"""
+        """JSON 动作解析失败带「只输出 json」提示重试一次（不再一发定生死）。
+
+        提示里用小写 json 是有意的：DeepSeek 的 JSON Output 要求 prompt 里
+        出现 json 字样，重试时顺带把这条硬要求补上。"""
         from vigil import novels_flow
         state = {"n": 0}
 
         def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             state["n"] += 1
             if state["n"] == 1:
+                # 第一次带 JSON 模式（response_format），重试时去掉
+                self.assertTrue(kw.get("json_mode"))
                 return ("这堆不是 JSON", None)
-            self.assertIn("严格只输出一个 JSON 对象", messages[1]["content"])
+            self.assertFalse(kw.get("json_mode"), "重试不该再带 JSON 模式")
+            self.assertIn("严格只输出一个 json 对象", messages[1]["content"])
             return ('{"volumes":[{"idx":1,"title":"卷一","summary":"上"}]}',
                     None)
 

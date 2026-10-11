@@ -470,18 +470,27 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
     def _llm_json(retries=1, pr="", ch_id=None):
         """JSON 动作统一解析重试：解析不了带「只输出 JSON」提示再试一次。
 
-        首次就带 response_format=json_object（支持的厂商语法必合法）；
-        字段结构仍由提示词约束，解析不出来照样重试一次。"""
+        ① 第一次带 response_format=json_object（支持的厂商语法必合法）；
+        ② 重试时**去掉** JSON 模式——DeepSeek 的 JSON Output 有概率返回空 content，
+           一直带着它会一直空；顺带把校验/解析问题写进提示（文档建议的"强化提示词"）。
+        字段结构仍由提示词约束；schema 只做诊断（不通过也用，但会记日志）。"""
+        from . import reports
+        schema = reports.json_schema_for(action)
         hint = pr
+        problem = ""
         for _i in range(retries + 1):
-            text, err, _m = _llm(ch_id, pr=hint, want_json=True)
+            text, err, _m = _llm(ch_id, pr=hint, want_json=(_i == 0))
             if err and not text:
                 return None, err
             data = nm.parse_json_block(text)
             if isinstance(data, dict):
+                bad = reports.validate_json(data, schema)
+                if bad:
+                    log.warning("JSON 动作 %s 未过结构校验（照用）：%s", kind, bad)
                 return data, None
-            hint = ("上次输出无法解析为 JSON，请严格只输出一个 JSON 对象，"
-                    "不要任何解释文字。")
+            problem = "（模型返回了空内容）" if not (text or "").strip() else ""
+            hint = ("上次输出无法解析为 JSON，请严格只输出一个 json 对象，"
+                    "不要任何解释文字。" + problem)
         return None, "输出无法解析为 JSON"
 
     # —— 整章正文类 ——

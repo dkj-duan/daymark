@@ -4,7 +4,7 @@
 
 ## 项目定位（改代码前先对齐）
 
-- **本地优先、单人 Windows 工具**：后端尽量纯标准库；可选能力（桌面/ONNX/FFmpeg/oss2）必须可降级，主路径不因可选能力挂掉。
+- **本地优先、单人 Windows 工具**：主路径尽量少依赖（好装、好排查），但**不再禁止第三方库**——引入前说清用途，并保证「缺这个包时主路径照样能跑」（可选能力一律 try-import + 降级，见后端约定）。
 - 数据在本地 SQLite 单文件；云端只做多设备同步，不是多租户服务。
 - 对外名「日迹 Daymark」，包名/数据目录仍是 `vigil`。
 
@@ -55,7 +55,9 @@
 ③ 思考开启时采样参数失效：MiMo 强制 temperature/top_p = 1.0/0.95；DeepSeek 忽略 temperature，top_p 只在思考下生效（<0.95 按 0.95）。连接面板按厂商给了提示（`thinkingHint()`），别让人以为低温还在起作用。
 ④ DeepSeek 还有强度 `reasoning_effort = low|high|max`（默认 high，映射 minimal/low→low、medium/high→high、xhigh/ultra/max→max）——能力表里已记 `effort_levels`，**UI 暂未开放**，当前吃默认 high。
 `_open_chat` 读错误体有讲究——**只在可能与思考有关时读**，读完写进 `e._dsh_body` 缓存（`_error_text` 会复用它做友好文案，如「Max Tokens 超限」）；提前把 body 读空会让那些提示退化成「Bad Request」（踩过一次）。
-**结构化输出（JSON 模式）**：MiMo / DeepSeek 官方支持 `response_format={"type":"json_object"}`——**只保证语法合法的 JSON**，字段结构仍靠提示词（我们的 JSON 动作提示词都写了「只输出 JSON」＋字段表）。约定：只给**结果会被 `parse_json_block` 解析**的动作带（`novels_flow.run_generation_action._llm_json` → `invoke(json_mode=True)` → `reports.llm_call`），能力表 `_JSON_MODE_PROVIDERS`（mimo/deepseek/openai/zhipu/qwen/moonshot/siliconflow）＋域名兜底；**工具回合（`llm_tool_turn`）绝不带**（模型必须能正常发 tool_calls）。网关不认时 `_open_chat` 去掉字段重试并**记住这颗配置**（`_JSON_MODE_REJECTED`，按 base_url+model），否则每次 JSON 调用都白跑一趟 400。解析失败的重试（带「只输出 JSON」提示）与降级痕迹照旧。
+**结构化输出（JSON 模式）**：MiMo / DeepSeek 官方支持 `response_format={"type":"json_object"}`——**只保证语法合法的 JSON**，字段结构仍靠提示词（我们的 JSON 动作提示词都写了「只输出 JSON」＋字段表）。约定：只给**结果会被 `parse_json_block` 解析**的动作带（`novels_flow.run_generation_action._llm_json` → `invoke(json_mode=True)` → `reports.llm_call`），能力表 `_JSON_MODE_PROVIDERS`（mimo/deepseek/openai/zhipu/qwen/moonshot/siliconflow）＋域名兜底；**工具回合（`llm_tool_turn`）绝不带**（模型必须能正常发 tool_calls）。网关不认时 `_open_chat` 去掉字段重试并**记住这颗配置**（`_JSON_MODE_REJECTED`，按 base_url+model），否则每次 JSON 调用都白跑一趟 400。
+DeepSeek 还有三条硬要求，都在代码里兜住了：① **prompt 必须出现 json 字样**（`_ensure_json_word` 兜底补一句 system 说明；重试提示也用小写 json）；② **JSON Output 有概率返回空 content**（官方已知问题）→ `llm_call` 见空内容且带 JSON 模式时**去掉 response_format 重试一次**，`_llm_json` 也改成「第一次带、重试不带」——一直带着它会一直空；③ 输出上限要够（我们的按动作 `action_max_tokens` + 截断检测兜）。
+**结构校验**：`reports.validate_json(data, schema)` + `_JSON_SCHEMAS`（按动作登记：review/archive…）——装了 `jsonschema` 用它，没装走内置子集（type/required/properties/items/enum）。**只做诊断不拒绝**（不通过也照样用，因为下游各有缺字段兜底；但会写日志），符合文档「重试强化提示词 / 业务降级」的建议。
 **LLM 连接与密钥**：多厂商多 key 的连接注册表在 `llm` 域（每条连接＝厂商+接口+密钥+默认模型，各场景任选一条）；调用方一律 `settings_contract.llm_config(storage, scene)` 取扁平配置，别再读 `report.llm` 的旧连接字段（provider/base_url/model/api_key 只作迁移来源与回滚兼容）。`report.llm` 只剩报告提示词侧（persona / few-shot / 分段 / 启用）。api_key 保存走掩码约定：不传＝保持、null＝清除、非空＝覆盖。**思考开关**三级值 `auto/on/off`（连接默认 + 小说写手 `thinking` / 评审 `review_thinking` 覆盖，`off` 才发 `thinking.type=disabled`），用户显式配置优先于 `novels._ACTIONS` 的动作内置值。设置页布局：「报告与 AI」组＝`ReportAiPanel`（开发日志+周报合并，只管提示词）/ `LlmPanel`（连接与密钥）/ `AiScenePanel.jsx` 的 SSH AI、笔记 AI、小说 AI 三个独立场景面板。
 
 ## 前端约定
@@ -100,7 +102,7 @@
 
 ## 后端约定
 
-- **零/可选依赖**：核心不 import 第三方；桌面/ONNX/oss2/FFmpeg 按需 `import` 并降级。
+- **依赖策略（2026-10 起放宽）**：**不再要求"核心零第三方依赖"**，可以引入依赖（含纯 Python 库，如 `jsonschema`）。仍然遵守两条：① **可选能力必须降级**——用 `try: import x except ImportError:` 包住，缺包时用内置实现或跳过该能力，绝不让主路径挂掉（桌面/ONNX/oss2/FFmpeg/`jsonschema` 都是这个模式）；② 新增依赖要写进 `requirements.txt`（或 `requirements-desktop.txt`）并说明用途，别只在自己机器上跑得起来。
 - HTTP 层是标准库 `BaseHTTPRequestHandler`；JSON 走 `Api.handle`，裸字节流（上传/Range）走 `web_streams.py`。
 - 路由表是显式列表（`api.py` `self.routes`），handler 签名 `(match, query, body) -> (status, dict)`，参数错抛 `ApiError`。
 - Storage 单连接 + `RLock`，新代码不要开多连接；写路径经 Mixin 方法，别绕过。

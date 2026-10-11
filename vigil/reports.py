@@ -878,6 +878,101 @@ def _json_block(cfg: dict, model: str, want: bool) -> dict:
     return {}
 
 
+def _ensure_json_word(messages: list) -> list:
+    """DeepSeek 硬要求：开 JSON Output 时 prompt 里**必须出现 json 字样**。
+
+    我们的动作提示词基本都写了「只输出 JSON」，但那是大写且靠人维护——
+    这里兜一道：一条都没有就补一句 system 说明（顺带把「别加解释」讲清）。"""
+    for m in messages or []:
+        if isinstance(m, dict) and "json" in str(m.get("content") or "").lower():
+            return messages
+    note = "只输出一个 json 对象，不要任何解释文字或 Markdown 代码块。"
+    out = [dict(m) if isinstance(m, dict) else m for m in (messages or [])]
+    for m in out:
+        if isinstance(m, dict) and m.get("role") == "system":
+            m["content"] = str(m.get("content") or "") + "\n" + note
+            return out
+    out.append({"role": "system", "content": note})
+    return out
+
+
+# ---------- JSON 结构校验（可选依赖 jsonschema；缺包用内置子集） ----------
+# 提示词的字段约束靠模型自觉，这里给「结果会被当 JSON 用」的动作补一道体检。
+# **只做诊断**：不通过也照样返回数据（下游有自己的缺字段兜底），但会写日志，
+# 并按文档建议把问题带进下一次重试提示。
+_JSON_SCHEMAS = {
+    "review": {"type": "object", "required": ["ok"],
+               "properties": {"ok": {"type": "boolean"},
+                              "misses": {"type": "array"}}},
+    "archive": {"type": "object", "required": ["summary"],
+                "properties": {"summary": {"type": "string"}}},
+}
+
+try:                                    # 有 jsonschema 就用它（更全）
+    import jsonschema as _jsonschema
+except ImportError:                     # noqa: BLE001 - 缺包走内置子集
+    _jsonschema = None
+
+_TYPES = {"object": dict, "array": list, "string": str,
+          "number": (int, float), "integer": int, "boolean": bool}
+
+
+def _validate_builtin(data, schema: dict, path: str = "") -> str:
+    """内置子集校验：type / required / properties / items / enum。返回 '' 或问题描述。"""
+    if not isinstance(schema, dict):
+        return ""
+    want = schema.get("type")
+    if want:
+        want_list = want if isinstance(want, list) else [want]
+        ok = False
+        for w in want_list:
+            py = _TYPES.get(w)
+            if py and isinstance(data, py) \
+                    and not (w in ("number", "integer")
+                             and isinstance(data, bool)):
+                ok = True
+            elif w == "null" and data is None:
+                ok = True
+        if not ok:
+            return f"{path or '根'}：类型应为 {want_list}，实际 {type(data).__name__}"
+    if "enum" in schema and data not in schema["enum"]:
+        return f"{path or '根'}：取值不在 {schema['enum']} 内"
+    if isinstance(data, dict):
+        for key in schema.get("required") or []:
+            if key not in data:
+                return f"缺少字段 {path + '.' if path else ''}{key}"
+        for key, sub in (schema.get("properties") or {}).items():
+            if key in data:
+                bad = _validate_builtin(data[key], sub, f"{path}.{key}" if path
+                                        else key)
+                if bad:
+                    return bad
+    if isinstance(data, list) and isinstance(schema.get("items"), dict):
+        for i, item in enumerate(data[:20]):
+            bad = _validate_builtin(item, schema["items"], f"{path}[{i}]")
+            if bad:
+                return bad
+    return ""
+
+
+def validate_json(data, schema) -> str:
+    """按 schema 校验（诊断用）。返回 '' 表示通过，否则是人话问题描述。"""
+    if not schema:
+        return ""
+    if _jsonschema is not None:
+        try:
+            _jsonschema.validate(instance=data, schema=schema)
+            return ""
+        except Exception as e:                # noqa: BLE001 - ValidationError 等
+            return str(e).split("\n")[0][:200]
+    return _validate_builtin(data, schema)
+
+
+def json_schema_for(action: str) -> dict:
+    """动作 → JSON schema（没登记的动作返回 {}，即不校验）。"""
+    return _JSON_SCHEMAS.get(str(action or ""), {})
+
+
 def _thinking_block(cfg: dict) -> dict:
     """思考开关 → 请求参数（cfg["thinking"] is False → 关）。
 
@@ -1016,13 +1111,17 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None,
         params["temperature"] = _clamp_cfg_num(temperature, 0.0, 1.5, params["temperature"])
     if max_tokens is not None:
         params["max_tokens"] = int(_clamp_cfg_num(max_tokens, 256, 10 ** 9, params["max_tokens"]))
+    jb = _json_block(cfg, model, json_mode)
+    if jb:
+        # DeepSeek 硬要求：prompt 必须出现 json 字样，否则 JSON Output 会被拒
+        messages = _ensure_json_word(messages)
     body = {
         "model": model,
         "messages": messages,
         "temperature": params["temperature"],
         "max_tokens": params["max_tokens"],
         **_thinking_block(cfg),
-        **_json_block(cfg, model, json_mode),
+        **jb,
     }
     t0 = time.monotonic()
     log.info("llm_call 请求 model=%s temp=%s max_tokens=%s %s",
@@ -1045,6 +1144,16 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None,
                     log.info("llm_call 完成（思考中捞稿）耗时%.1fs 正文%d字",
                              time.monotonic() - t0, len(salvaged))
                     return strip_code_fence(salvaged), None
+                if jb:
+                    # DeepSeek 的 JSON Output 有概率返回空 content（官方已知问题，
+                    # 正在优化）：去掉 JSON 模式重试一次，别在这条路上死磕
+                    log.warning("llm_call JSON 模式返回空 content，"
+                                "去掉 response_format 重试")
+                    t3, e3 = llm_call(messages, cfg, temperature=temperature,
+                                      max_tokens=max_tokens, meta=meta)
+                    if t3:
+                        return t3, None
+                    last_err = last_err or RuntimeError(e3 or "空正文")
                 # 只吐思考/空正文：关思考重试一次（思考会吃光 max_tokens）
                 if not (cfg or {}).get("thinking") is False:
                     log.warning("llm_call 空正文，关思考重试（思考 %d 字）",

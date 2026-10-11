@@ -1,0 +1,13 @@
+# 日迹 Daymark / vigil — 运行依赖
+#
+# 依赖策略（2026-10 起）：不再要求「核心零第三方依赖」，可以引入依赖；
+# 但每条都必须 try-import + 降级，缺包时主路径照样能跑。
+#
+# 装法（可选，不装也能用——只是少一层校验）：
+#   python -m pip install -r requirements.txt
+
+# JSON 结构校验（reports.validate_json）：装了用它做完整校验，
+# 没装则退回内置子集实现（type/required/properties/items/enum），功能不中断。
+jsonschema>=4.0
+
+# 桌面壳与可选能力见 requirements-desktop.txt（PySide/pywebview/ONNX/oss2…）
