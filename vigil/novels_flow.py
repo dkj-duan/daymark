@@ -220,10 +220,13 @@ def _continue_truncated(storage, novel_uid: str, chapter_id, cfg: dict, scene,
     return merged, merged[-1:] in "。！？…”』」）.!?~"
 
 
-def _persist_review(storage, novel_uid: str, chapter_id: int, its: list) -> int:
+def _persist_review(storage, novel_uid: str, chapter_id: int, its: list,
+                    ai_score=None) -> int:
     """评审结论 + 细纲匹配度一起落库；返回匹配度。
 
-    正文落定的每条路径都走这里——匹配度不该只有点「审查」才有。"""
+    正文落定的每条路径都走这里——匹配度不该只有点「审查」才有。
+    `ai_score` = 评审模型的自评（0-100，可空）：**只作诊断**，分数仍按清单核算；
+    两者差 ≥20 会写一条日志，方便发现「模型说很好、清单说没做到」的偏差。"""
     from . import novels as nm
 
     ch = storage.get_chapter(chapter_id) or {}
@@ -231,6 +234,19 @@ def _persist_review(storage, novel_uid: str, chapter_id: int, its: list) -> int:
     score = nm.card_match_score(
         card, its, nm.chapter_global_no(storage, novel_uid, chapter_id) or None)
     card["match_score"] = score
+    card.pop("match_score_stale", None)          # 这一版正文已经重新核算过
+    try:
+        ai = int(ai_score) if ai_score is not None else None
+    except (TypeError, ValueError):
+        ai = None
+    if ai is None or not (0 <= ai <= 100):
+        card.pop("match_score_ai", None)
+    else:
+        card["match_score_ai"] = ai
+        if abs(ai - score) >= 20:
+            logging.getLogger("vigil.novels").info(
+                "章节 %s 匹配度：清单核算 %s%% / 模型自评 %s%%（差 %s）",
+                chapter_id, score, ai, abs(ai - score))
     storage.update_chapter(chapter_id, issues=its, card=card)
     return score
 
@@ -253,9 +269,18 @@ def _review_and_persist(storage, novel_uid: str, chapter_id: int, cfg: dict,
         return {"ok": False,
                 "summary": "评审结果解析失败（已有问题清单未改动）"}
     its = data.get("issues") or []
-    score = _persist_review(storage, novel_uid, chapter_id, its)
-    return {"ok": True, "issues": its, "score": score,
-            "summary": f"{label}完成：{len(its)} 个问题，匹配度 {score}%"
+    score = _persist_review(storage, novel_uid, chapter_id, its,
+                            ai_score=data.get("score"))
+    ai = None
+    try:
+        ai = int(data.get("score")) if data.get("score") is not None else None
+    except (TypeError, ValueError):
+        ai = None
+    summary = f"{label}完成：{len(its)} 个问题，匹配度 {score}%"
+    if ai is not None and 0 <= ai <= 100 and abs(ai - score) >= 10:
+        summary += f"（模型自评 {ai}%）"
+    return {"ok": True, "issues": its, "score": score, "score_ai": ai,
+            "summary": summary
                        + ("（详见右侧「审查」）" if its else "，未发现问题")}
 
 

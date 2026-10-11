@@ -71,6 +71,9 @@ def chapter_metrics(ch: dict) -> dict:
     m = body_metrics(ch.get("body") or "", _int(card.get("target_words")))
     m["gaps"] = nm.card_gaps(card, str(ch.get("outline") or ""))
     m["match_score"] = card.get("match_score")
+    # 正文改过 → 分数是改动前那一版的：前端据此显示「待重评」
+    m["match_stale"] = bool(card.get("match_score_stale"))
+    m["match_score_ai"] = card.get("match_score_ai")
     m["issues"] = len(ch.get("issues") or [])
     return m
 

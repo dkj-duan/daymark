@@ -604,6 +604,11 @@
 .nvc-match.good { color: var(--green); background: var(--green-bg); }
 .nvc-match.mid { color: var(--orange); background: rgba(245, 158, 11, .14); }
 .nvc-match.low { color: var(--red); background: var(--red-bg); }
+/* 正文改过 → 这个分是改动前那一版的：灰显 + 虚线，别和新鲜分抢注意力 */
+.nvc-match.stale {
+  color: var(--text2); background: var(--surface-2);
+  border: 1px dashed var(--border); font-weight: 600;
+}
 
 /* 批量生成/重写 · 导出弹窗 */
 .nbat { display: flex; flex-direction: column; gap: 14px; }

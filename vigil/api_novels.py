@@ -138,8 +138,17 @@ class NovelApiMixin:
         no_summary = sum(1 for r in chapters
                          if (r.get("word_count") or 0)
                          and not (r.get("summary") or "").strip())
-        matches = [(r.get("card") or {}).get("match_score") for r in chapters]
-        matches = [m for m in matches if isinstance(m, (int, float))]
+        # 匹配度：只统计「不是陈旧分」的章；改过正文的那些单列待重评
+        matches, match_stale = [], 0
+        for r in chapters:
+            cd = r.get("card") or {}
+            m = cd.get("match_score")
+            if not isinstance(m, (int, float)):
+                continue
+            if cd.get("match_score_stale"):
+                match_stale += 1
+            else:
+                matches.append(m)
         issue_n = sum(len(r.get("issues") or []) for r in chapters)
         chars = sum(1 for c in bible if c.get("category") == "character")
         worlds = sum(1 for c in bible if c.get("category") == "world")
@@ -211,8 +220,17 @@ class NovelApiMixin:
                         f"{str(it.get('detail') or '')[:80]}",
             })
         for i, r in enumerate(chapters, 1):
-            sc = (r.get("card") or {}).get("match_score")
-            if isinstance(sc, (int, float)) and sc < 70:
+            cd = r.get("card") or {}
+            sc = cd.get("match_score")
+            stale = bool(cd.get("match_score_stale"))
+            if isinstance(sc, (int, float)) and stale:
+                # 陈旧分不报「匹配度低」（那版正文已经不在了），只提醒该重评
+                risks.append({
+                    "level": "mid", "kind": "match_stale",
+                    "text": f"第{i}章《{r.get('title') or ''}》正文改过，"
+                            f"匹配度 {int(sc)}% 是改动前的——重新审查可刷新",
+                })
+            elif isinstance(sc, (int, float)) and sc < 70:
                 risks.append({
                     "level": "high" if sc < 50 else "mid",
                     "kind": "low_match",
@@ -237,7 +255,8 @@ class NovelApiMixin:
             "chapters": len(chapters), "words": words, "empty": empty,
             "no_card": no_card, "no_summary": no_summary,
             "match_avg": round(sum(matches) / len(matches), 1) if matches else None,
-            "match_n": len(matches), "issues": issue_n,
+            "match_n": len(matches), "match_stale": match_stale,
+            "issues": issue_n,
             "characters": chars, "worlds": worlds,
             "open_fb": len(fbs), "scheduled_fb": len(scheduled),
         }, "risks": risks[:30]}
@@ -477,12 +496,23 @@ class NovelApiMixin:
         if not ch:
             raise ApiError(404, "章节不存在")
         if "issues" in body and isinstance(body.get("issues"), list):
-            # 细纲匹配度统一由服务端按最终结论计算——前端各算一份会漂移
+            # 细纲匹配度统一由服务端按最终结论计算——前端各算一份会漂移。
+            # 前端若把评审模型的自评一并回传（verify_chapter 的 score），
+            # 就存下来做交叉校验；不传就把上一版自评清掉。
             cno = novels_mod.chapter_global_no(
                 self.storage, ch["novel_uid"], ch["id"]) or None
             card = dict(ch.get("card") or {})
             card["match_score"] = novels_mod.card_match_score(
                 card, ch.get("issues") or [], cno)
+            card.pop("match_score_stale", None)
+            try:
+                ai = int(body.get("match_score_ai"))
+            except (TypeError, ValueError):
+                ai = None
+            if ai is None or not (0 <= ai <= 100):
+                card.pop("match_score_ai", None)
+            else:
+                card["match_score_ai"] = ai
             ch = self.storage.update_chapter(ch["id"], card=card)
         return 200, {"chapter": ch}
 

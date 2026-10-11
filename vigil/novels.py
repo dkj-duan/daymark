@@ -1551,7 +1551,10 @@ _ACTIONS = {
                        "或正文新埋了账本/细纲都没有的伏笔。\n"
                        "以下不要输出：埋得不够精彩、节奏偏快、时间只是略有延伸、"
                        "已登记伏笔的自然提及、文笔润色建议，以及任何「核对无误」的条目。\n"
-                       "没有实质问题输出 {\"issues\":[]}。",
+                       "score 是你对「正文落实本章细纲」的自评（0-100 整数，"
+                       "100=细纲要求全部落实）；系统还会按清单另行核算，"
+                       "两者差得多以清单为准——请如实给分，别为了好看给满分。"
+                       "没有实质问题输出 {\"issues\":[],\"score\":100}。",
         "temperature": 0.2,
     },
     "verify_chapter": {
@@ -1559,12 +1562,12 @@ _ACTIONS = {
                        "对照【本章细纲（对照基准）】逐条核对【本章正文（待自检）】，"
                        "并用名册/硬规则/时间线/伏笔账本做一致性四查。"
                        "只输出 JSON（不要代码块包裹），两种格式之一："
-                       '{"ok":true,"misses":[]} 或 '
+                       '{"ok":true,"misses":[],"score":100} 或 '
                        '{"ok":false,"misses":[{"item":"细纲里的条目或一致性问题",'
                        '"type":"outline|missed_plant|missed_pay|text|timeline|rule|'
                        'unknown_character|foreshadow|ai_cliche",'
                        '"detail":"正文哪里没做到，指明缺口",'
-                       '"evidence":"正文原句，一字不差照抄"}]}。\n'
+                       '"evidence":"正文原句，一字不差照抄"}],"score":0-100}。\n'
                        "核对项：\n"
                        "1. 【必须埋设】每条 beat 在正文有可辨认的物件/动作/台词画面；"
                        "为凑清单硬塞的生硬摆拍不算落实，按 text 报。\n"
@@ -1980,7 +1983,14 @@ def action_max_tokens(action: str, scene_tokens=None, global_tokens=None,
 
 
 def card_match_score(card: dict, issues: list, ch_no: int = None) -> int:
-    """细纲匹配度 0-100：按本章真需求（去重 + 排除跨章条目）扣分。"""
+    """细纲匹配度 0-100：按本章真需求（去重 + 排除跨章条目）扣分。
+
+    两类扣分：
+    ① **硬缺口**（missed_plant / missed_pay / card_mismatch）按清单完成率均摊——
+       有 N 项必做、漏 M 项，得 (N-M)/N；
+    ② **软问题**（text 语病 / ai_cliche 套话）每条 −5，最多 −20：它们不占清单项，
+       但成片出现说明这一章没打磨，不该还是满分。
+    没排任何硬任务（checks=0）时按条数递减：漏 1 项就是 80。"""
     ops = _fo_ops(card)
     # 与清单同口径：去重，且 beat 写明其他章节的不算本章任务
     def _count(items, kind):
@@ -2005,9 +2015,16 @@ def card_match_score(card: dict, issues: list, ch_no: int = None) -> int:
                  if isinstance(it, dict)
                  and it.get("type") in ("missed_plant", "missed_pay",
                                         "card_mismatch"))
+    soft = sum(1 for it in (issues or [])
+               if isinstance(it, dict)
+               and it.get("type") in ("text", "ai_cliche"))
+    soft_pen = min(20, 5 * soft)
     if checks <= 0:
-        return 100 if not missed else 80
-    return max(0, min(100, round((checks - min(missed, checks)) / checks * 100)))
+        # 没排硬任务：按缺口条数递减（漏 1 项 80、2 项 60…），不再一律 80
+        base = max(0, 100 - 20 * missed)
+    else:
+        base = round((checks - min(missed, checks)) / checks * 100)
+    return max(0, min(100, base - soft_pen))
 
 
 def parse_json_block(text: str):
@@ -2660,9 +2677,13 @@ def revert_archive(storage, novel_uid: str, chapter_id: int) -> dict:
                             if (_fb_names([n]) or [""])[0] not in added]
             card["foreshadow_ops"] = ops
             storage.update_chapter(chapter_id, card=card)
-    # 本章摘要/时间线/关键事实/审查/匹配度：全部作废
+    # 本章摘要/时间线/关键事实/审查/匹配度：全部作废。
+    # 匹配度不删除，只标 stale —— 直接抹掉会让人以为「从来没算过」；
+    # 留着旧分 + 待重评标记，界面能说清「84% 是改之前那一版的」。
     card = dict(storage.get_chapter(chapter_id).get("card") or {})
-    card.pop("match_score", None)
+    if "match_score" in card:
+        card["match_score_stale"] = True
+    card.pop("match_score_ai", None)
     storage.update_chapter(
         chapter_id, summary="", timeline="", issues=[], card=card,
         archive_log=[], facts=[])

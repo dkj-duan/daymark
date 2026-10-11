@@ -39,12 +39,22 @@ export function matchScoreOf(chapter) {
   return typeof s === 'number' ? s : null;
 }
 
-export function MatchBadge({ score }) {
+/** 是不是「改动前那一版」的分：正文改过 → 旧分留着但标了 stale，等重新评审刷新 */
+export function matchStaleOf(chapter) {
+  return !!chapter?.card?.match_score_stale;
+}
+
+export function MatchBadge({ score, stale, aiScore }) {
   if (score == null) return null;
   const tone = score >= 90 ? 'good' : score >= 70 ? 'mid' : 'low';
+  const gap = (typeof aiScore === 'number' && Math.abs(aiScore - score) >= 10)
+    ? `　模型自评 ${aiScore}%` : '';
+  const title = (stale
+    ? `正文改过，${score}% 是改动前那一版的落实程度——点「审查」可刷新`
+    : '正文对细纲的落实程度（生成后自动终审计算）') + gap;
   return (
-    <span className={`nvc-match ${tone}`} title="正文对细纲的落实程度（生成后自动终审计算）">
-      匹配度 {score}%
+    <span className={`nvc-match ${tone}${stale ? ' stale' : ''}`} title={title}>
+      匹配度 {score}%{stale ? ' · 待重评' : ''}
     </span>
   );
 }
@@ -442,6 +452,7 @@ export function CardForm({ chapter, characters = [], openForeshadows = [],
   const timerRef = useRef(null);
   const [savedHint, setSavedHint] = useState(false);
   const matchScore = matchScoreOf(chapter);
+  const matchStale = matchStaleOf(chapter);
 
   const commit = useCallback(() => {
     clearTimeout(timerRef.current);
@@ -495,9 +506,12 @@ export function CardForm({ chapter, characters = [], openForeshadows = [],
   return (
     <div className="nvc-form">
       <div className="nvc-match-row">
-        <MatchBadge score={matchScore} />
+        <MatchBadge score={matchScore} stale={matchStale}
+                    aiScore={chapter?.card?.match_score_ai} />
         <span className="nvc-hint">
-          {matchScore == null ? '生成正文后自动评估匹配度' : '正文对细纲的落实程度'}
+          {matchScore == null ? '生成正文后自动评估匹配度'
+            : (matchStale ? '正文改过，点「审查」可刷新这一版的分'
+              : '正文对细纲的落实程度')}
         </span>
         {savedHint && <span className="nvc-hint">细纲已自动保存</span>}
       </div>

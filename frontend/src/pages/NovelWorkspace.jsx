@@ -704,6 +704,7 @@ export default function NovelWorkspace({ uid, go }) {
   const autoPolishRef = useRef(true);  // 过检后是否自动润色（场景设置下发）
   const polishRanRef = useRef(false);  // 本轮生成是否已跑过润色（防链路打环）
   const verdictMissesRef = useRef(null); // 本轮评审缺口（存档后随结论落库）
+  const verdictScoreRef = useRef(null);  // 本轮评审的模型自评分（一并落库，只做交叉校验）
   const pendingGenRef = useRef(false); // 细纲补全后是否接着写正文
   const chaptersRef = useRef([]);
   chaptersRef.current = chapters;
@@ -1461,7 +1462,10 @@ export default function NovelWorkspace({ uid, go }) {
       // 落库：刷新 / 退出应用后，「存档」页签仍能看到这章的问题。
       // 细纲匹配度由服务端随结论一起算进章节卡（口径只留一份）
       if (currentId) {
-        api('PUT', `/api/novels/chapters/${currentId}`, { issues: list })
+        // 评审模型的自评分一并回传：服务端仍按清单核算分数，自评只做交叉校验
+        const aiScore = typeof data.score === 'number' ? data.score : undefined;
+        api('PUT', `/api/novels/chapters/${currentId}`,
+            { issues: list, match_score_ai: aiScore })
           .then((d) => setChapters((old) => old.map(
             (c) => (c.id === currentId ? { ...c, ...d.chapter } : c))))
           .catch((e) => message.warning(`审查结果未能保存：${e.message}`));
@@ -1493,6 +1497,8 @@ export default function NovelWorkspace({ uid, go }) {
         detail: String(m.detail || m.item || ''),
         quote: String(m.evidence || ''),
       }));
+      // 模型自评分也暂存（只做交叉校验，服务端仍按清单核算）
+      verdictScoreRef.current = typeof data?.score === 'number' ? data.score : null;
       if (passed || !misses.length
           || verifyRoundRef.current >= loopRoundsRef.current) {
         verifyRoundRef.current = 0;
@@ -1805,8 +1811,11 @@ export default function NovelWorkspace({ uid, go }) {
       // 匹配度由服务端按最终结论算
       if (currentId && verdictMissesRef.current) {
         const its = verdictMissesRef.current;
+        const aiScore = verdictScoreRef.current;
         verdictMissesRef.current = null;
-        api('PUT', `/api/novels/chapters/${currentId}`, { issues: its })
+        verdictScoreRef.current = null;
+        api('PUT', `/api/novels/chapters/${currentId}`,
+            { issues: its, match_score_ai: aiScore ?? undefined })
           .then((r) => {
             setChapters((old) => old.map(
               (c) => (c.id === currentId ? { ...c, ...r.chapter } : c)));

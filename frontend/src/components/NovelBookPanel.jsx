@@ -175,8 +175,12 @@ export default function NovelBookPanel({
                   <span>万字</span>
                 </div>
                 <div className="nv-kpi"><b>{stats.empty ?? '—'}</b><span>空章</span></div>
-                <div className="nv-kpi">
-                  <b>{stats.match_avg != null ? `${stats.match_avg}%` : '—'}</b><span>匹配度</span>
+                <div className="nv-kpi"
+                     title={stats.match_stale
+                       ? `另有 ${stats.match_stale} 章正文改过、匹配度待重评`
+                       : '正文对细纲的平均落实程度'}>
+                  <b>{stats.match_avg != null ? `${stats.match_avg}%` : '—'}</b>
+                  <span>匹配度{stats.match_stale ? ` · ${stats.match_stale} 章待重评` : ''}</span>
                 </div>
                 <div className="nv-kpi"><b>{stats.open_fb ?? '—'}</b><span>未收伏笔</span></div>
                 <div className="nv-kpi"><b>{stats.issues ?? 0}</b><span>审查问题</span></div>

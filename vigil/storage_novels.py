@@ -572,13 +572,15 @@ class NovelStorageMixin:
             if issues is None:
                 sets.append("issues = ?")
                 args.append("")
-            # 旧匹配度同命运：正文一改就是陈旧分，不能留在细纲上骗人
+            # 旧匹配度：正文一改就是陈旧分，但**不删除**——只标 stale，
+            # 界面显示「84% · 待重评」，比直接消失（看起来像从没算过）清楚。
             if card is None:
                 cur = self.get_chapter(chapter_id)
                 if cur is not None and isinstance(cur.get("card"), dict) \
                         and "match_score" in cur["card"]:
                     card2 = dict(cur["card"])
-                    card2.pop("match_score", None)
+                    card2["match_score_stale"] = True
+                    card2.pop("match_score_ai", None)
                     sets.append("card = ?")
                     args.append(json.dumps(card2, ensure_ascii=False))
         if issues is not None:
