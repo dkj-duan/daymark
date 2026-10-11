@@ -127,7 +127,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
   };
 
   return (
-    <div className="set-panel card">
+    <div className="set-panel card ai-panel">
       <PanelHead
         icon={<RobotOutlined />}
         color="ico-purple"
@@ -213,7 +213,6 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                 <div className="llm-grid">
                   <SettingRow label="厂商" hint="切换自动填接口与模型">
                     <Select
-                      style={{ width: '100%', maxWidth: 260 }}
                       value={sel.provider || 'custom'}
                       options={providers.map((p) => ({
                         value: p.id,
@@ -224,7 +223,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                     />
                   </SettingRow>
                   <SettingRow label="备注名" hint="给自己看的名字">
-                    <Input style={{ width: '100%', maxWidth: 260 }}
+                    <Input
                            maxLength={60} allowClear
                            placeholder={providerLabel(sel.provider)}
                            value={sel.name ?? ''}
@@ -240,7 +239,6 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                   <div className="llm-inline">
                     <Input.Password
                       className="llm-inline-main"
-                      style={{ maxWidth: 340 }}
                       placeholder={sel.has_key ? '已设置，留空不改' : 'sk-...'}
                       value={sel.api_key ?? ''}
                       onChange={(e) => patchConn(sel.id, {
@@ -258,7 +256,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                   </div>
                 </SettingRow>
                 <SettingRow label="接口地址" hint="OpenAI 兼容协议">
-                  <Input style={{ width: '100%', maxWidth: 460 }}
+                  <Input
                          placeholder="https://api.example.com/v1"
                          value={sel.base_url ?? ''}
                          onChange={(e) => patchConn(sel.id, { base_url: e.target.value })} />
@@ -282,7 +280,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                     </div>
                   </SettingRow>
                   <SettingRow label="思考模式" hint="关闭＝禁用思考，推理模型提速省额度">
-                    <Select style={{ width: '100%', maxWidth: 220 }}
+                    <Select
                             value={sel.thinking || 'auto'}
                             options={THINKING_OPTIONS}
                             onChange={(v) => patchConn(sel.id, { thinking: v })} />

@@ -26,7 +26,7 @@ export default function ReportAiPanel({
     || '{{day}} {{weekday}} {{sections}}';
 
   return (
-    <div className="set-panel card">
+    <div className="set-panel card ai-panel">
       <PanelHead
         icon={<BookOutlined />}
         color="ico-green"

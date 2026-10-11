@@ -17,7 +17,6 @@ function ConnectionSelect({ value, onChange, connections, placeholder }) {
   return (
     <Select
       allowClear
-      style={{ width: 320, maxWidth: '100%' }}
       value={value || undefined}
       placeholder={placeholder || '默认连接'}
       options={(connections || []).map((c) => ({
@@ -41,13 +40,13 @@ function SceneRows({
                           onChange={(v) => setScene({ connection_id: v })} />
       </SettingRow>
       <SettingRow label="模型名" hint="留空 = 用连接自带的默认模型">
-        <Input allowClear style={{ width: 320 }} placeholder="跟随连接模型"
+        <Input allowClear placeholder="跟随连接模型"
                value={scene.model ?? ''}
                onChange={(e) => setScene({ model: e.target.value })} />
       </SettingRow>
       {onThinking && (
         <SettingRow label={thinkingLabel} hint={thinkingHint}>
-          <Select style={{ width: 240, maxWidth: '100%' }}
+          <Select
                   value={scene.thinking || 'auto'}
                   options={THINKING_OPTIONS}
                   onChange={(v) => onThinking(v)} />
@@ -55,7 +54,6 @@ function SceneRows({
       )}
       <SettingRow label="人设追加" hint={personaHint}>
         <Input.TextArea
-          style={{ maxWidth: 560 }}
           rows={2}
           className="tpl-textarea"
           maxLength={4000}
@@ -81,7 +79,7 @@ function SceneRows({
 /** SSH AI：SSH 终端里的运维问答。 */
 export function SshAiPanel({ scene, setScene, connections }) {
   return (
-    <div className="set-panel card">
+    <div className="set-panel card ai-panel">
       <PanelHead
         icon={<ApiOutlined />}
         color="ico-blue"
@@ -102,7 +100,7 @@ export function SshAiPanel({ scene, setScene, connections }) {
 /** 笔记 AI：笔记编辑器里的写作助手。 */
 export function NotesAiPanel({ scene, setScene, connections }) {
   return (
-    <div className="set-panel card">
+    <div className="set-panel card ai-panel">
       <PanelHead
         icon={<ReadOutlined />}
         color="ico-green"
@@ -123,7 +121,7 @@ export function NotesAiPanel({ scene, setScene, connections }) {
 /** 小说 AI：写手/评审分连接分模型 + 智能体开关。 */
 export function NovelAiPanel({ scene, setScene, connections }) {
   return (
-    <div className="set-panel card">
+    <div className="set-panel card ai-panel">
       <PanelHead
         icon={<FileTextOutlined />}
         color="ico-purple"
@@ -149,7 +147,7 @@ export function NovelAiPanel({ scene, setScene, connections }) {
                             onChange={(v) => setScene({ review_connection_id: v })} />
         </SettingRow>
         <SettingRow label="评审模型" hint="留空 = 用评审连接的默认模型；填异源模型可避免自评盲区">
-          <Input allowClear style={{ width: 320 }} placeholder="跟随评审连接模型"
+          <Input allowClear placeholder="跟随评审连接模型"
                  value={scene.review_model ?? ''}
                  onChange={(e) => setScene({ review_model: e.target.value })} />
         </SettingRow>
@@ -157,7 +155,7 @@ export function NovelAiPanel({ scene, setScene, connections }) {
           label="思考开关（评审）"
           hint="自检/评审用；自动＝跟随评审连接的思考模式。写手与评审可各要各的（如写稿开思考求质量、评审关思考提速）"
         >
-          <Select style={{ width: 240, maxWidth: '100%' }}
+          <Select
                   value={scene.review_thinking || 'auto'}
                   options={THINKING_OPTIONS}
                   onChange={(v) => setScene({ review_thinking: v })} />
@@ -169,8 +167,7 @@ export function NovelAiPanel({ scene, setScene, connections }) {
         </SettingRow>
         <SettingRow label="评审附加要求" hint="追加在评审提示之后；不改代码即可调评审严格度">
           <Input.TextArea
-            style={{ maxWidth: 560 }}
-            rows={2}
+              rows={2}
             className="tpl-textarea"
             maxLength={4000}
             value={scene.review_extra ?? ''}

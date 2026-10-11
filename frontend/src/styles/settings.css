@@ -526,6 +526,8 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
 .llm-vlist .ant-radio-wrapper {
   display: flex; align-items: center; margin-right: 0; padding: 6px 8px;
   border: 1px solid var(--border); border-radius: 10px; background: var(--card);
+  /* 宽度必须写死 100%：auto 会随「厂商名/模型名」文字长短变，一排卡片参差不齐 */
+  width: 100%; box-sizing: border-box;
 }
 .llm-vlist .ant-radio-wrapper:hover { border-color: var(--primary); }
 .llm-vlist .ant-radio-wrapper-checked {
@@ -565,6 +567,22 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
   font-size: 13px; color: var(--text); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
 }
+/* ===== AI 面板：控件统一宽度（右边缘对齐，不再长短不一） =====
+   `.ai-panel` 加在 AI 设置各面板根节点上（连接 / SSH / 笔记 / 小说 / 报告与 AI）。
+   文本类控件一律占满控制列、数字类统一 180px——比「各自 min/max-width」整齐得多。 */
+.ai-panel .sr-control > .ant-input,
+.ai-panel .sr-control > .ant-input-affix-wrapper,
+.ai-panel .sr-control > .ant-input-password,
+.ai-panel .sr-control > .ant-select,
+.ai-panel .sr-control > .ant-input-number { width: 100%; max-width: none; min-width: 0; }
+.ai-panel .sr-control > .ant-input-number { width: 180px; min-width: 180px; }
+.ai-panel .sr-control > .ant-btn { flex: none; }
+.ai-panel .llm-inline { width: 100%; }
+.ai-panel .llm-inline-main { flex: 1 1 auto; min-width: 0; max-width: none; }
+.ai-panel .sr-control > .tpl-textarea { width: 100%; max-width: none; }
+/* 左列连接卡片：内容过长一律省略号，不许把卡片撑宽 */
+.llm-vlist .ant-radio-wrapper > span:last-child { min-width: 0; flex: 1; }
+
 /* 紧凑两列：厂商/备注名一行、模型名/思考模式一行。
    必须 minmax(0, 1fr)——`1fr` 的隐式 min-width 是 min-content，
    长控件会把轨道顶宽，两列就不等宽并溢出容器（「模型这块乱了」的根因之一）。 */
