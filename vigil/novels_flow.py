@@ -128,7 +128,7 @@ def invoke(storage, novel_uid: str, chapter_id, action: str, cfg: dict,
            scene=None, *, prompt: str = "", revise: bool = False,
            use_tools: bool = True, temperature=None, max_tokens=None,
            on_event=None, on_progress=None, on_content=None, on_delta=None,
-           should_stop=None) -> tuple:
+           should_stop=None, json_mode: bool = False) -> tuple:
     """单次 AI 动作。返回 (text, err, meta)；meta 含 tool_out（走工具循环时）。
 
     on_delta 给流式直调路径（累计正文/思考）；工具循环路径用
@@ -185,7 +185,7 @@ def invoke(storage, novel_uid: str, chapter_id, action: str, cfg: dict,
         return text or "", err, dict(llm_meta)
     text, err = reports.llm_call(
         messages, acfg, temperature=temperature, max_tokens=max_tokens,
-        meta=llm_meta)
+        meta=llm_meta, json_mode=json_mode)
     return text or "", err, dict(llm_meta)
 
 
@@ -458,20 +458,23 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
         return {"ok": False, "summary": f"未知动作 {kind}"}
     action = _BUILD_ACTION[kind]
 
-    def _llm(ch_id=None, revise=False, pr=""):
+    def _llm(ch_id=None, revise=False, pr="", want_json=False):
         temp_override = _ACTION_TEMPERATURE.get(kind)
         # 单动作不嵌套工具循环：外层会话/智能体已有查证工具，
         # 嵌套只会翻倍延迟；需要闭环查证时走 generate_chapter（run_chapter_flow）
         return invoke(storage, novel_uid, ch_id, action, cfg, scene,
                       prompt=pr, revise=revise, use_tools=False,
                       temperature=temp_override,
-                      should_stop=should_stop)
+                      should_stop=should_stop, json_mode=want_json)
 
     def _llm_json(retries=1, pr="", ch_id=None):
-        """JSON 动作统一解析重试：解析不了带「只输出 JSON」提示再试一次。"""
+        """JSON 动作统一解析重试：解析不了带「只输出 JSON」提示再试一次。
+
+        首次就带 response_format=json_object（支持的厂商语法必合法）；
+        字段结构仍由提示词约束，解析不出来照样重试一次。"""
         hint = pr
         for _i in range(retries + 1):
-            text, err, _m = _llm(ch_id, pr=hint)
+            text, err, _m = _llm(ch_id, pr=hint, want_json=True)
             if err and not text:
                 return None, err
             data = nm.parse_json_block(text)

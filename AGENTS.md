@@ -55,6 +55,7 @@
 ③ 思考开启时采样参数失效：MiMo 强制 temperature/top_p = 1.0/0.95；DeepSeek 忽略 temperature，top_p 只在思考下生效（<0.95 按 0.95）。连接面板按厂商给了提示（`thinkingHint()`），别让人以为低温还在起作用。
 ④ DeepSeek 还有强度 `reasoning_effort = low|high|max`（默认 high，映射 minimal/low→low、medium/high→high、xhigh/ultra/max→max）——能力表里已记 `effort_levels`，**UI 暂未开放**，当前吃默认 high。
 `_open_chat` 读错误体有讲究——**只在可能与思考有关时读**，读完写进 `e._dsh_body` 缓存（`_error_text` 会复用它做友好文案，如「Max Tokens 超限」）；提前把 body 读空会让那些提示退化成「Bad Request」（踩过一次）。
+**结构化输出（JSON 模式）**：MiMo / DeepSeek 官方支持 `response_format={"type":"json_object"}`——**只保证语法合法的 JSON**，字段结构仍靠提示词（我们的 JSON 动作提示词都写了「只输出 JSON」＋字段表）。约定：只给**结果会被 `parse_json_block` 解析**的动作带（`novels_flow.run_generation_action._llm_json` → `invoke(json_mode=True)` → `reports.llm_call`），能力表 `_JSON_MODE_PROVIDERS`（mimo/deepseek/openai/zhipu/qwen/moonshot/siliconflow）＋域名兜底；**工具回合（`llm_tool_turn`）绝不带**（模型必须能正常发 tool_calls）。网关不认时 `_open_chat` 去掉字段重试并**记住这颗配置**（`_JSON_MODE_REJECTED`，按 base_url+model），否则每次 JSON 调用都白跑一趟 400。解析失败的重试（带「只输出 JSON」提示）与降级痕迹照旧。
 **LLM 连接与密钥**：多厂商多 key 的连接注册表在 `llm` 域（每条连接＝厂商+接口+密钥+默认模型，各场景任选一条）；调用方一律 `settings_contract.llm_config(storage, scene)` 取扁平配置，别再读 `report.llm` 的旧连接字段（provider/base_url/model/api_key 只作迁移来源与回滚兼容）。`report.llm` 只剩报告提示词侧（persona / few-shot / 分段 / 启用）。api_key 保存走掩码约定：不传＝保持、null＝清除、非空＝覆盖。**思考开关**三级值 `auto/on/off`（连接默认 + 小说写手 `thinking` / 评审 `review_thinking` 覆盖，`off` 才发 `thinking.type=disabled`），用户显式配置优先于 `novels._ACTIONS` 的动作内置值。设置页布局：「报告与 AI」组＝`ReportAiPanel`（开发日志+周报合并，只管提示词）/ `LlmPanel`（连接与密钥）/ `AiScenePanel.jsx` 的 SSH AI、笔记 AI、小说 AI 三个独立场景面板。
 
 ## 前端约定

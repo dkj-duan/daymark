@@ -849,6 +849,35 @@ def should_echo_reasoning(cfg: dict, tools_present: bool,
     return False
 
 
+# ---------- 结构化输出（JSON 模式）----------
+# MiMo / DeepSeek / OpenAI 等官方支持 response_format={"type":"json_object"}：
+# 它只保证「语法合法的 JSON」，字段结构仍靠提示词（我们的 JSON 动作提示词
+# 都写了「只输出 JSON」＋字段表）。不支持的网关会 400——拒过一次就记住，
+# 别再每次都发（否则每次 JSON 调用都要白跑一趟重试）。
+_JSON_MODE_PROVIDERS = ("mimo", "deepseek", "openai", "zhipu", "qwen",
+                        "moonshot", "siliconflow")
+_JSON_MODE_REJECTED: set = set()      # {(base_url, model)}
+
+
+def json_mode_supported(cfg: dict, model: str = "") -> bool:
+    cfg = cfg or {}
+    base = str(cfg.get("base_url") or "")
+    prov = str(cfg.get("provider") or "")
+    if prov not in _JSON_MODE_PROVIDERS \
+            and not any(h in base.lower()
+                        for h in _MIMO_HOSTS + _DEEPSEEK_HOSTS):
+        return False
+    return (base.rstrip("/"), str(model or cfg.get("model") or "")) \
+        not in _JSON_MODE_REJECTED
+
+
+def _json_block(cfg: dict, model: str, want: bool) -> dict:
+    """JSON 动作的请求参数：只给「结果会被 parse_json_block 解析」的调用。"""
+    if want and json_mode_supported(cfg, model):
+        return {"response_format": {"type": "json_object"}}
+    return {}
+
+
 def _thinking_block(cfg: dict) -> dict:
     """思考开关 → 请求参数（cfg["thinking"] is False → 关）。
 
@@ -897,7 +926,9 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
         # 只在「可能与思考有关」时才读错误体：读一次就没了，而 _error_text 还要靠它
         # 做友好文案（Max Tokens 超限等），无关的 400 原样抛出去。
         spec = think_spec(cfg)
-        if e.code != 400 or not ("thinking" in body or spec.get("echo_scope")):
+        if e.code != 400 or not ("thinking" in body
+                                 or spec.get("echo_scope")
+                                 or "response_format" in body):
             raise
         try:
             raw = e.read().decode("utf-8", "replace")
@@ -907,6 +938,15 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
             e._dsh_body = raw        # 与 _http_body 的缓存约定对齐：上层照样能读到
         except Exception:   # noqa: BLE001
             pass
+        # 网关不认 JSON 模式：记住它，去掉字段重试（下次这颗配置不再发）
+        if "response_format" in body and ("response_format" in raw
+                                          or "json_object" in raw):
+            _JSON_MODE_REJECTED.add((base.rstrip("/"),
+                                     str(body.get("model") or "")))
+            logging.getLogger("vigil.llm").warning(
+                "接口不认 response_format，已去掉该字段重试（之后不再发）")
+            return post({k: v for k, v in body.items()
+                         if k != "response_format"})
         # MiMo / DeepSeek 等：带工具调用的对话必须回传 reasoning_content，否则 400。
         # 我们回来的时候把思考存在 `reasoning` 上——就地补成接口要的字段再重试一次。
         if "reasoning_content" in raw:
@@ -959,11 +999,14 @@ def _note_llm_meta(meta, choice, data) -> None:
 
 
 def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None,
-             meta: dict | None = None) -> tuple:
+             meta: dict | None = None, json_mode: bool = False) -> tuple:
     """统一 OpenAI 兼容调用。返回 (文本|None, 错误|None)。瞬时失败自动重试一次。
 
     `meta` 为可选出参：回填 finish_reason / truncated / usage（截断检测与
-    用量统计用），不改返回值形状，老调用方零改动。"""
+    用量统计用），不改返回值形状，老调用方零改动。
+    `json_mode`：结果会被当 JSON 解析的调用（细纲卡/存档/评审/总纲…）传 True，
+    支持该能力的厂商会带上 response_format=json_object（语法必合法），
+    只靠提示词约束字段结构。"""
     if not (cfg and cfg.get("api_key")):
         return None, "未配置 API Key"
     base = (cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
@@ -979,6 +1022,7 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None,
         "temperature": params["temperature"],
         "max_tokens": params["max_tokens"],
         **_thinking_block(cfg),
+        **_json_block(cfg, model, json_mode),
     }
     t0 = time.monotonic()
     log.info("llm_call 请求 model=%s temp=%s max_tokens=%s %s",
