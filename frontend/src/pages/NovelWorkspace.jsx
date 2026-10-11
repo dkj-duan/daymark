@@ -939,7 +939,7 @@ export default function NovelWorkspace({ uid, go }) {
   /* 模型 / 思考选择器：工作台主视图与「生成向导」共用同一份节点、同一条配置
      （都写 ai.novel，就是「设置 → 小说 AI」里那份） */
   const thinkingPicker = (
-    <Select size="small" style={{ width: 64 }} value={aiThink}
+    <Select size="small" style={{ width: 84 }} value={aiThink}
             options={[
               { value: 'auto', label: '思考·自动' },
               { value: 'on', label: '思考·开' },
@@ -948,7 +948,7 @@ export default function NovelWorkspace({ uid, go }) {
             onChange={pickThinking} />
   );
   const modelPicker = (
-    <Select size="small" allowClear style={{ width: 100 }}
+    <Select size="small" allowClear style={{ width: 124 }}
             popupMatchSelectWidth={false}
             value={aiConnId || undefined}
             placeholder={connList.length ? '模型' : '未配置'}

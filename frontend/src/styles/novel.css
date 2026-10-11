@@ -1999,7 +1999,18 @@
 .nws-cbar > .nws-cspacer { flex: 1 1 0; min-width: 0; }
 .nws-cbar > .ant-select,
 .nws-cbar > .ant-btn { flex: 0 1 auto; min-width: 0; }
-.nws-cbar > .nws-send { margin-left: auto; }
+/* 工具行 + 圆形键：键放在会换行的那一行外面，任何宽度都不会被挤走 */
+.nws-cfoot {
+  display: flex; align-items: flex-end; gap: 6px; min-width: 0;
+}
+.nws-cfoot > .nws-cbar { flex: 1 1 auto; min-width: 0; }
+.nws-cfoot > .nws-send { flex: none; }
+/* 讨论开关：激活只变色，标签宽度不变（变宽会顶溢出工具行） */
+.nws-chip.on {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
 .nws-cbar > .ant-select { flex: none; }
 /* 输入条里的下拉统一成「/ 指令」同款胶囊（原来一个描边一个无边框，看着不齐） */
 .nws-cbar .ant-select-selector {

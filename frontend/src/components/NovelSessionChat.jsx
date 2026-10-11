@@ -676,22 +676,24 @@ export default function NovelSessionChat({
                   }
                 }}
               />
-              <div className="nws-cbar">
-                <button type="button" className="nws-chip" onClick={openPalette}
-                        disabled={!commands.length}>
-                  / 指令
-                </button>
-                <button type="button" className="nws-chip"
-                        style={{ padding: '4px 8px',
-                          ...(discuss ? { color: 'var(--primary)',
-                                          borderColor: 'var(--primary)' } : null) }}
-                        title="讨论模式：只聊方案、不落盘（写入类工具会被拦下）"
-                        onClick={() => setDiscuss((v) => !v)}>
-                  {discuss ? '讨论中' : '讨论'}
-                </button>
-                {extras}
-                <span className="nws-cspacer" />
-                {extrasRight}
+              <div className="nws-cfoot">
+                <div className="nws-cbar">
+                  <button type="button" className="nws-chip" onClick={openPalette}
+                          disabled={!commands.length}>
+                    / 指令
+                  </button>
+                  {/* 标签宽度恒定：激活只变色——「讨论」→「讨论中」变宽会把
+                      贴边的工具行顶溢出、圆形键被挤到第二行（真实反馈） */}
+                  <button type="button"
+                          className={`nws-chip${discuss ? ' on' : ''}`}
+                          title="讨论模式：只聊方案、不落盘（写入类工具会被拦下）"
+                          onClick={() => setDiscuss((v) => !v)}>
+                    讨论
+                  </button>
+                  {extras}
+                  <span className="nws-cspacer" />
+                  {extrasRight}
+                </div>
                 {running ? (
                   /* 生成中：圆形键变「停止」（不是在转圈的禁用按钮）——
                      停下来这段会保留，之后可以点「继续写」接着来 */
