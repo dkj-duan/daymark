@@ -796,14 +796,18 @@ def _t_get_open_issues(ctx: ToolContext, chapter_id: int = 0, **_):
 # ---------- 写回登记：自动落库 + novel_tool_writes 审计（可按 run 回滚） ----------
 
 @tool("register_foreshadow",
-      "登记新伏笔（自动分配 FB 编号并置 planted）。只登记后文还会回来牵动剧情的钩子；"
-      "一次性道具/只影响本章的悬念不要登记。",
+      "登记新伏笔。**先过定义**（novels.FORESHADOW_RULE）：先埋疑问/线索、"
+      "后文必须交代、交代后影响剧情——三条自检全过才算；环境陈设、氛围描写、"
+      "一次性道具、路人台词、只在本章了结的小悬念**都不要登记**，"
+      "它们就当普通正文写。强度 <5 的会自动进「候选池」（不排期、不强制回收），"
+      "后文真回来了才升格；宁缺毋滥。",
       {"type": "object", "properties": {
           "name": {"type": "string", "description": "伏笔名（简短）"},
-          "content": {"type": "string", "description": "伏笔内容"},
+          "content": {"type": "string", "description": "伏笔内容（物件/人物/秘密/规则）"},
           "plant_beat": {"type": "string", "description": "本章的埋设画面（物件/动作/台词）"},
-          "pay_beat": {"type": "string", "description": "建议的回收揭示（可空）"},
-          "strength": {"type": "integer", "description": "1-10：点缀1-4/卷级5-7/主线8-10"},
+          "pay_beat": {"type": "string", "description": "建议的回收揭示（说不清怎么收就别登记）"},
+          "strength": {"type": "integer",
+                       "description": "1-10：卷级 5-7 / 全书级 8-10；<5 视为点缀，进候选池"},
           "suggest_pos": {"type": "string", "description": "建议回收位置，如「10-15章后」"}},
        "required": ["name", "content"]},
       roles=("writer", "planner", "archivist"), is_write=True)
@@ -821,11 +825,17 @@ def _t_register_foreshadow(ctx: ToolContext, name: str = "", content: str = "",
         s = max(1, min(10, int(strength)))
     except (TypeError, ValueError):
         s = 5
-    extras = {"status": "planted", "fb": fb, "strength": s,
+    # 强度 < 必收门槛 = 点缀性：落候选池（不排期、不强制回收、不报悬空），
+    # 后文真回来了才升格。用户口径：无关紧要的当普通正文，不必刻意埋/收。
+    from .novels import FB_MUST_PAY_STRENGTH
+    status = "planted" if s >= FB_MUST_PAY_STRENGTH else "candidate"
+    extras = {"status": status, "fb": fb, "strength": s,
               "planted_ch": ch_no or None,
               "plant_beat": str(plant_beat or "")[:500],
               "pay_beat": str(pay_beat or "")[:500],
               "suggest_pos": str(suggest_pos or "")[:100]}
+    if status == "candidate":
+        extras["candidate_ch"] = ch_no or 0
     card = ctx.storage.add_bible(ctx.novel_uid, "foreshadow",
                                  name=name, content=str(content or "")[:2000],
                                  extras=extras)
