@@ -45,7 +45,8 @@ function letterAvatar(ch, bg) {
     + `<text x="36" y="47" font-size="30" fill="#fff" text-anchor="middle"`
     + ` font-family="PingFang SC,sans-serif">${ch}</text></svg>`)}`;
 }
-const AVATAR_AI = letterAvatar('搭', '#6d5cff');
+/* 头像用纯色 data-URI（拿不到 CSS 变量）：AI 用中性石板灰，不搞 AI 专属紫 */
+const AVATAR_AI = letterAvatar('搭', '#64748b');
 const AVATAR_ME = letterAvatar('我', '#2563eb');
 
 /** 时间戳 → 日期分隔条文案（今天 / 昨天 / M月D日）。 */

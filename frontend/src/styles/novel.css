@@ -2215,52 +2215,37 @@ button.gp-step.done { border-color: color-mix(in srgb, var(--green) 30%, transpa
    原则：变化发生在哪里，提示就出现在哪里——章节行原位闪烁 + 右上通知卡
    （纸面顶部那条变更条已删除：与通知卡重复、且压住正在写的正文）
    ============================================================ */
-.novel-work {
-  --ai-grad: linear-gradient(135deg, #6d5cff 0%, #2e8bff 100%);
-  --ai-ink: #4b3fd6;
-}
 /* ===== AI 数据更新通知（右上，唯一提醒入口）=====
-   结构：忙时顶部流动进度线 → 标题（✦ + 状态 + 脉冲点）→ 条目行
+   结构：忙时顶部细进度带 → 标题（状态 + 脉冲点）→ 条目行
    （类型标签 + 文本 + 增减上色）→ 动作（去查看 / 知道了）。
-   ⚠️ 通知是 Portal 到 body 的，拿不到 `.novel-work` 上的 --ai-grad / --ai-ink
-   （踩过：「去查看」白底白字变成空胶囊、✦ 直接消失）——必须在这里自己定义。 */
+   配色：只用全站令牌（--card/--border/--text/--text2/--surface-2/--primary），
+   **不用 AI 专属紫色渐变**（用户明确要求：不要一眼看出是 AI 配色）。
+   ⚠️ 通知是 Portal 到 body 的：这里的样式不能依赖 .novel-work 上的变量。 */
 .ant-notification-notice.ai-notify-card {
-  --ai-grad: linear-gradient(135deg, #6d5cff 0%, #2e8bff 100%);
-  --ai-ink: #4b3fd6;
   position: relative; overflow: hidden;
-  border-radius: 14px; border: 1px solid rgba(109, 92, 255, .26);
-  box-shadow: 0 16px 40px rgba(31, 41, 82, .18);
-  background: var(--card); backdrop-filter: blur(14px);
+  border-radius: 12px; border: 1px solid var(--border);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, .14);
+  background: var(--card);
 }
-.ant-notification-notice.ai-notify-card::after {   /* 左侧 AI 色条 */
-  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
-  background: var(--ai-grad); opacity: .85;
+.ai-notify-card.is-busy::after {      /* 忙：顶部一条细进度带（实色，不做渐变） */
+  content: ''; position: absolute; top: 0; height: 2px; width: 38%;
+  background: var(--primary); opacity: .55; border-radius: 0 2px 2px 0;
+  animation: ai-upd-slide 1.3s ease-in-out infinite;
 }
-.ai-notify-card.is-busy::before {                  /* 忙：顶部流动进度线 */
-  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px;
-  background: linear-gradient(90deg, transparent, #6d5cff, #2e8bff, transparent);
-  background-size: 45% 100%; background-repeat: no-repeat;
-  animation: ai-upd-flow 1.4s linear infinite;
-}
-@keyframes ai-upd-flow {
-  from { background-position: -50% 0; }
-  to { background-position: 150% 0; }
+@keyframes ai-upd-slide {
+  0% { left: -40%; }
+  100% { left: 100%; }
 }
 .ai-notify-card .ant-notification-notice-message { margin-bottom: 8px; }
 .ai-upd-title {
   display: inline-flex; align-items: center; gap: 6px;
-  font-size: 13px; font-weight: 700; color: var(--ai-ink, #4b3fd6);
+  font-size: 13px; font-weight: 600; color: var(--text);
 }
-.ai-upd-spark {
-  font-style: normal; background: var(--ai-grad);
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-  animation: ai-spark 2.2s ease-in-out infinite;
-}
+.ai-upd-spark { font-style: normal; color: var(--primary); }
 .ai-upd-dot {
-  width: 6px; height: 6px; border-radius: 50%; background: var(--ai-ink, #4b3fd6);
+  width: 6px; height: 6px; border-radius: 50%; background: var(--primary);
   animation: ai-dot 1.2s ease-in-out infinite;
 }
-@keyframes ai-spark { 0%, 100% { opacity: .6; } 50% { opacity: 1; } }
 @keyframes ai-dot {
   0%, 100% { opacity: .25; transform: scale(.8); }
   50% { opacity: 1; transform: scale(1); }
@@ -2273,24 +2258,18 @@ button.gp-step.done { border-color: color-mix(in srgb, var(--green) 30%, transpa
 }
 .ai-upd-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ai-upd-kind {
-  flex: none; min-width: 46px; text-align: center;
-  font-size: 10.5px; font-weight: 600; line-height: 18px;
-  padding: 0 6px; border-radius: 6px;
-  color: var(--ai-ink, #4b3fd6); background: rgba(109, 92, 255, .1);
+  flex: none; min-width: 44px; text-align: center;
+  font-size: 10.5px; font-weight: 500; line-height: 18px;
+  padding: 0 6px; border-radius: 4px;
+  color: var(--text2); background: var(--surface-2);
 }
-.ai-upd-kind.k-chapter, .ai-upd-kind.k-gen_chapter { color: #1d4ed8; background: rgba(37, 99, 235, .1); }
-.ai-upd-kind.k-match { color: #15803d; background: rgba(22, 163, 74, .12); }
-.ai-upd-kind.k-review { color: #b45309; background: rgba(217, 119, 6, .12); }
-.ai-upd-kind.k-bible, .ai-upd-kind.k-novel { color: #7c3aed; background: rgba(124, 58, 237, .1); }
-.ai-upd-kind.k-fb, .ai-upd-kind.k-foreshadows { color: #0e7490; background: rgba(14, 116, 144, .1); }
-.ai-upd-kind.k-misc { color: var(--text2); background: var(--surface-2); }
 .ai-upd-row {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0;
   font-size: 12px; color: var(--text2); font-family: inherit;
   background: none; border: 0; padding: 0; text-align: left; cursor: default;
 }
 button.ai-upd-row { cursor: pointer; }
-button.ai-upd-row:hover { color: var(--ai-ink, #4b3fd6); }
+button.ai-upd-row:hover { color: var(--text); }
 .ai-upd-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-upd-delta { font-variant-numeric: tabular-nums; font-weight: 700; }
 .ai-upd-delta.up { color: var(--green); }
@@ -2301,10 +2280,9 @@ button.ai-upd-row:hover { color: var(--ai-ink, #4b3fd6); }
 .ai-upd-jump {
   display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
   font-size: 12px; font-weight: 600; color: #fff; font-family: inherit;
-  background: var(--ai-grad); border: 0; border-radius: 999px; padding: 5px 14px;
-  box-shadow: 0 4px 12px rgba(109, 92, 255, .3);
+  background: var(--primary); border: 0; border-radius: 8px; padding: 5px 12px;
 }
-.ai-upd-jump:hover { filter: brightness(1.06); }
+.ai-upd-jump:hover { filter: brightness(1.08); }
 .ai-upd-ok {
   display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
   font-size: 12px; color: var(--text2); font-family: inherit;
@@ -2318,7 +2296,7 @@ button.ai-upd-row:hover { color: var(--ai-ink, #4b3fd6); }
   background: rgba(31, 174, 99, .13); border-radius: 999px;
   padding: 1px 8px; font-weight: 600;
 }
-.nwc-delta.score { color: var(--ai-ink, #4b3fd6); background: rgba(109, 92, 255, .13); }
+.nwc-delta.score { color: var(--text2); background: var(--surface-2); }
 li.flash > .nwc-row {
   animation: ai-flash 4.2s ease-out;
 }
@@ -2338,11 +2316,11 @@ li.flash > .nwc-row {
   width: 6px; height: 6px; border-radius: 50%; background: #1fae63;
 }
 .nw-ai-state.busy {
-  color: var(--ai-ink, #4b3fd6);
-  background: rgba(109, 92, 255, .12);
+  color: var(--text);
+  background: var(--surface-2);
 }
 .nw-ai-state.busy i {
-  background: #6d5cff; animation: ai-blink 1.2s infinite ease-in-out;
+  background: var(--primary); animation: ai-blink 1.2s infinite ease-in-out;
 }
 .novel-work .nwc-row {
   border-radius: 10px;
