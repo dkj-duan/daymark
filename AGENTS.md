@@ -174,6 +174,16 @@ python -m unittest tests.test_devlog tests.test_reports
 
 - PyInstaller **onedir**（onefile 有 `%TEMP%` DLL 竞态，别改成 onefile）。
 - 版本与 `update.json` 走 `tools/release.py`；ONNX 模型不进 git，见 `models/NOTICE.md`。
+- **双击安装报 `Setup was unable to create the directory ...\Temp\is-*.tmp  Error 5 拒绝访问` ＝ 项目目录被打了 Low 完整性标签**（2026-10-12 真踩过，重点看这条）：
+  - **因果链**：带沙箱的智能体工具在项目里跑过命令/构建（沙箱给工作区打 `Mandatory Label\Low:(OI)(CI)` + 一套沙箱 DACL，让 Low 沙进程能写工作区、写不了系统其它地方）→ 打包产物继承 Low → **Windows 规则：新进程 IL = min(调用者, 镜像文件标签)**，双击时 Explorer 哪怕是 High，安装进程也跑在 Low → Low 写 Medium 的 `%TEMP%` 被 no-write-up 拒 → Error 5。向导之前的外层加载器就挂了，**与安装包内容无关**；`/LOG` 都不会生成。
+  - **症状边界**：项目树内所有 exe 都中招（含 `dist\Vigil\Vigil.exe` 便携版：进程 Low 写不了 `%APPDATA%\vigil`）；已装到 `%LOCALAPPDATA%\Programs\Vigil` 的程序不回溯、不受影响；应用内升级（安装器下到数据目录再跑）也不受影响。
+  - **诊断**：`icacls "F:\dkj\project\vigil"` 和 `icacls dist\VigilSetup-*.exe` 看 `Mandatory Label` 行。**注意 `Get-Acl`/`.Sddl` 默认不读 SACL，看不到标签**——只信 `icacls`。进程侧验证：双击出错时 Setup 进程活着，读其 token IntegrityLevel 会是 `S-1-16-4096`(Low)。
+  - **解决**（两条，顺序不能反；PowerShell 下 `(OI)(CI)` 必须加引号，否则被当语法解析）：
+    ```
+    icacls "F:\dkj\project\vigil" /setintegritylevel M /T /C      # 先递归改现有 6 万+文件
+    icacls "F:\dkj\project\vigil" /setintegritylevel "(OI)(CI)M"  # 后给根目录补继承标志（前一条会把根的标志剥掉）
+    ```
+  - **复发**：只要又让沙箱智能体碰这个目录就可能再打上。打包后双击安装前先 `icacls` 看一眼；见到 Low 重跑上面两条。沙箱那套 DACL（自定义 SID、`Everyone` deny DeleteChild）与标签是配套的，改标签不影响它。
 
 ## 已知可选依赖基线
 
