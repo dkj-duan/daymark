@@ -116,9 +116,9 @@ DEFAULTS: dict[str, Any] = {
     },
     "memory": {
         "screen_enabled": False,       # 屏幕截存总开关（默认关：全屏截图+OCR 很吃 CPU）
-        "activity_enabled": True,      # 时间追踪总开关
+        "activity_enabled": False,     # 时间追踪总开关（默认关：两项采集都由用户按需开启）
         "paused": False,               # 一键暂停（应急/隐私，两项采集都停）
-        "interval_sec": 60,            # 截屏间隔 2-60（默认拉满：OCR 单帧数秒，5s 会追不上）
+        "interval_sec": 120,           # 截屏间隔 2-300 秒（默认 2 分钟：OCR 单帧数秒，太密追不上）
         "idle_skip": True,             # 空闲/锁屏期间不截屏不计时
         "idle_timeout_sec": 300,       # 判定空闲的无输入秒数 60-3600
         "jpeg_quality": 45,            # 存档画质 30-85
@@ -126,10 +126,10 @@ DEFAULTS: dict[str, Any] = {
         "dedupe_threshold": 4,         # dhash 汉明距离 ≤ 阈值视为画面未变 0-16
         "ocr_enabled": True,           # 帧文字识别（需 RapidOCR，可降级）
         "ocr_game_skip": True,         # 前台全屏/游戏进程时跳过该帧识别（画面照存）
-        "image_keep_days": 7,          # 图片保留 1-90 天（行与文字另算）
-        "text_keep_days": 180,         # 帧行与文字保留 7-3650 天
-        "activity_interval_sec": 5,    # 前台采样间隔 2-120
-        "activity_keep_days": 365,     # 活动区间保留 30-3650 天
+        "image_keep_days": 1,          # 图片保留 1-90 天（行与文字另算）
+        "text_keep_days": 1,           # 帧行与文字保留 1-3650 天
+        "activity_interval_sec": 120,  # 前台采样间隔 2-300 秒（默认 2 分钟）
+        "activity_keep_days": 1,       # 活动区间保留 1-3650 天
         "excluded_apps": [],           # 排除进程名（子串匹配，不区分大小写）
     },
     "snips": {
@@ -538,9 +538,9 @@ def memory_view(stored: dict | None) -> dict:
             excluded.append(s)
     return {
         "screen_enabled": bool(raw.get("screen_enabled", False)),
-        "activity_enabled": bool(raw.get("activity_enabled", True)),
+        "activity_enabled": bool(raw.get("activity_enabled", False)),
         "paused": bool(raw.get("paused")),
-        "interval_sec": _clamp_field(raw, "interval_sec", 2, 60, 60),
+        "interval_sec": _clamp_field(raw, "interval_sec", 2, 300, 120),
         "idle_skip": bool(raw.get("idle_skip", True)),
         "idle_timeout_sec": _clamp_field(raw, "idle_timeout_sec", 60, 3600, 300),
         "jpeg_quality": _clamp_field(raw, "jpeg_quality", 30, 85, 45),
@@ -548,10 +548,10 @@ def memory_view(stored: dict | None) -> dict:
         "dedupe_threshold": _clamp_field(raw, "dedupe_threshold", 0, 16, 4),
         "ocr_enabled": bool(raw.get("ocr_enabled", True)),
         "ocr_game_skip": bool(raw.get("ocr_game_skip", True)),
-        "image_keep_days": _clamp_field(raw, "image_keep_days", 1, 90, 7),
-        "text_keep_days": _clamp_field(raw, "text_keep_days", 7, 3650, 180),
-        "activity_interval_sec": _clamp_field(raw, "activity_interval_sec", 2, 120, 5),
-        "activity_keep_days": _clamp_field(raw, "activity_keep_days", 30, 3650, 365),
+        "image_keep_days": _clamp_field(raw, "image_keep_days", 1, 90, 1),
+        "text_keep_days": _clamp_field(raw, "text_keep_days", 1, 3650, 1),
+        "activity_interval_sec": _clamp_field(raw, "activity_interval_sec", 2, 300, 120),
+        "activity_keep_days": _clamp_field(raw, "activity_keep_days", 1, 3650, 1),
         "excluded_apps": excluded,
     }
 

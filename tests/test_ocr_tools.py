@@ -2,6 +2,7 @@
 import os
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -99,17 +100,92 @@ class SnipPhotoImageMasterTest(unittest.TestCase):
 
 class SnipOcrPanelMultiMonitorTest(unittest.TestCase):
     """识别结果浮窗（show_ocr_panel）定位必须带虚拟屏原点 (vx,vy) 偏移：
-    选区坐标是画布坐标（相对虚拟屏原点），geometry 要屏幕坐标。多显示器下
+    选区坐标是画布坐标（相对虚拟屏原点），结果窗要屏幕坐标。多显示器下
     副屏在主屏左/上时虚拟原点为负，漏加偏移结果窗就整体错开一块屏宽度，
-    不跟着截图走（prompt_text_input 的 geometry 就是正确写法）。"""
+    不跟着截图走（prompt_text_input 的坐标折算就是正确写法）。
+    折算收口在 show_ocr_panel 一处，antd 小窗 / Tk 兜底两条渲染路共用。"""
 
     def test_panel_geometry_offsets_virtual_origin(self):
         import inspect
         from vigil import ocr_tools
         src = inspect.getsource(ocr_tools)
         seg = src.split("def show_ocr_panel", 1)[1].split("\n        def ", 1)[0]
-        self.assertIn("win.geometry(f\"{w}x{h}+{px + vx}+{py + vy}\")", seg,
-                      "OCR 结果窗 geometry 漏加虚拟屏原点偏移（多显示器不跟随截图）")
+        self.assertIn('"x": px + vx', seg,
+                      "OCR 结果窗屏幕坐标漏加虚拟屏原点偏移（多显示器不跟随截图）")
+        self.assertIn('"y": py + vy', seg,
+                      "OCR 结果窗屏幕坐标漏加虚拟屏原点偏移（多显示器不跟随截图）")
+
+
+class DragTargetTest(unittest.TestCase):
+    """拖动选区的绝对定位算法（真 bug 回归锁）：
+
+    曾经把「当前指针 − 按下点」累加到已被上个事件更新过的位置上，选区
+    每个事件都多走一截、甩开鼠标越跑越偏。_drag_target 必须以按下时
+    记录的基准 (base/press) 做绝对定位。"""
+
+    def test_follows_mouse_exactly_without_accumulation(self):
+        base, press = 50, 100        # 按下时：选区原点 50、指针 100
+        # 连续拖动事件（每步 +2）：位置必须严格 = base + (cur - press)
+        for i, cur in enumerate(range(102, 112, 2)):
+            x = ocr_tools._drag_target(base, press, cur, 20, 200)
+            self.assertEqual(x, 50 + (cur - 100), f"第 {i + 1} 拖动事件位置漂移")
+
+    def test_clamps_to_bounds(self):
+        # 往左拖过头：钳在 0；往右拖过头：钳在 limit - extent
+        self.assertEqual(ocr_tools._drag_target(50, 100, 0, 20, 200), 0)
+        self.assertEqual(ocr_tools._drag_target(50, 100, 400, 20, 200), 180)
+
+    def test_grab_offset_preserved(self):
+        # 抓在选区中间拖动：抓点偏移保持不变（跟手）
+        base, press = 30, 140       # 抓点在选区内偏右 110
+        x = ocr_tools._drag_target(base, press, 150, 20, 200)
+        self.assertEqual(x, 40)     # 指针 +10，选区 +10
+
+
+class OcrPanelDispatchTest(unittest.TestCase):
+    """识别结果窗分发：antd 小窗优先，缺席/打开失败回 Tk 兜底。"""
+
+    def tearDown(self):
+        ocr_tools.set_panel_opener(None)
+
+    def test_opener_preferred_and_handle_returned(self):
+        calls = {}
+
+        def opener(text, err, geom):
+            calls["args"] = (text, err, geom)
+            return object()          # 有 close() 的句柄
+
+        ocr_tools.set_panel_opener(opener)
+        with unittest.mock.patch.object(ocr_tools, "_show_result_panel_tk") as tk:
+            handle = ocr_tools._open_result_panel("你好", "", {"x": 1, "y": 2,
+                                                              "w": 480, "h": 320})
+        self.assertIsNotNone(handle)
+        self.assertEqual(calls["args"][0], "你好")
+        self.assertEqual(calls["args"][2]["x"], 1)
+        tk.assert_not_called()
+
+    def test_opener_none_falls_back_to_tk(self):
+        ocr_tools.set_panel_opener(None)
+        with unittest.mock.patch.object(ocr_tools, "_show_result_panel_tk") as tk:
+            handle = ocr_tools._open_result_panel("你好", "", {})
+        self.assertIsNone(handle)
+        tk.assert_called_once()
+
+    def test_opener_failure_falls_back_to_tk(self):
+        def opener(text, err, geom):
+            raise RuntimeError("webview 不可用")
+
+        ocr_tools.set_panel_opener(opener)
+        with unittest.mock.patch.object(ocr_tools, "_show_result_panel_tk") as tk:
+            handle = ocr_tools._open_result_panel("你好", "", {})
+        self.assertIsNone(handle)
+        tk.assert_called_once()
+
+    def test_opener_returning_none_falls_back_to_tk(self):
+        ocr_tools.set_panel_opener(lambda text, err, geom: None)
+        with unittest.mock.patch.object(ocr_tools, "_show_result_panel_tk") as tk:
+            ocr_tools._open_result_panel("你好", "", {})
+        tk.assert_called_once()
 
 
 class OcrPanelDesignTokenTest(unittest.TestCase):
@@ -138,6 +214,49 @@ class OcrPanelDesignTokenTest(unittest.TestCase):
             self.assertEqual(getattr(ocr_tools, attr).lower(),
                              self._dark_token(token),
                              f"ocr_tools.{attr} 与 base.css --{token} 不一致")
+
+
+class OcrPanelWiringContractTest(unittest.TestCase):
+    """识字结果窗 antd 化的接线契约：desktop GUI 注入打开器、前端小窗入口
+    在构建表里、打开器加载的就是那个入口（防三处漂移成两套窗）。"""
+
+    def _read(self, *parts):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_desktop_injects_panel_opener(self):
+        src = self._read("vigil", "desktop.py")
+        self.assertIn("set_panel_opener", src,
+                      "desktop.py 未注入识别结果窗打开器（识字面板会退回 Tk）")
+        self.assertIn("desktop_ocr_panel", src)
+
+    def test_frontend_entry_registered(self):
+        vite = self._read("frontend", "vite.config.js")
+        self.assertIn("ocr-panel.html", vite, "vite 构建表缺 ocr-panel.html 入口")
+        html = self._read("frontend", "ocr-panel.html")
+        self.assertIn("/src/ocr-panel.jsx", html)
+
+    def test_opener_loads_frontend_entry(self):
+        src = self._read("vigil", "desktop_ocr_panel.py")
+        self.assertIn("/static/ocr-panel.html", src,
+                      "打开器加载的小窗地址与前端入口不一致")
+
+    def test_panel_window_not_draggable(self):
+        """无边框窗必须显式关 easy_drag（pywebview 默认 True＝任意位置按住拖动
+        都移窗，文本选区都会拽走窗口）；定位由 _place 摆，窗不许拖。"""
+        src = self._read("vigil", "desktop_ocr_panel.py")
+        self.assertIn("easy_drag=False", src)
+
+    def test_panel_layout_does_not_use_percent_height_chain(self):
+        """面板必须 position:fixed 直接铺视口——antd <App> 在 #root 与面板之间
+        包一层 .ant-app（高度 auto），height:100% 链在它那儿断掉，面板会塌成
+        内容高（正文被折叠）。"""
+        css = self._read("frontend", "src", "styles", "ocr-panel.css")
+        seg = css.split(".ocrp {", 1)[1].split("}", 1)[0]
+        self.assertIn("position: fixed", seg,
+                      ".ocrp 不再是 position:fixed——百分比高度链会随 antd 包装层塌陷")
+        self.assertIn("inset: 0", seg)
 
 
 class OcrInstallApiTest(unittest.TestCase):

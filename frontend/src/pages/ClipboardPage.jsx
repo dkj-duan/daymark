@@ -161,6 +161,8 @@ export default function ClipboardPage({ initialQ = '' }) {
   const { message } = AntApp.useApp();
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
+  /* 全部＝整个剪贴板的总数，不随类型筛选/搜索变化（total 是当前筛选下的条数，只用于分页与「N 条匹配」） */
+  const [allTotal, setAllTotal] = useState(0);
   const [stats, setStats] = useState({ text: 0, image: 0, files: 0, video: 0 });
   const [freshAt, setFreshAt] = useState(null);
   const [loadError, setLoadError] = useState(false);
@@ -211,12 +213,14 @@ export default function ClipboardPage({ initialQ = '' }) {
 
   const loadStats = useCallback(async () => {
     try {
-      const [t, i, f, v] = await Promise.all([
+      const [all, t, i, f, v] = await Promise.all([
+        api('GET', '/api/clipboard/list?page=1&page_size=1'),
         api('GET', '/api/clipboard/list?page=1&page_size=1&kind=text'),
         api('GET', '/api/clipboard/list?page=1&page_size=1&kind=image'),
         api('GET', '/api/clipboard/list?page=1&page_size=1&kind=files'),
         api('GET', '/api/clipboard/list?page=1&page_size=1&kind=video'),
       ]);
+      setAllTotal(all.total || 0);
       setStats({ text: t.total || 0, image: i.total || 0, files: f.total || 0, video: v.total || 0 });
     } catch { /* 非关键 */ }
   }, []);
@@ -325,7 +329,7 @@ export default function ClipboardPage({ initialQ = '' }) {
   const pinnedCount = items.filter((it) => it.pinned).length;
 
   const pills = [
-    { v: '', label: '全部', n: total },
+    { v: '', label: '全部', n: allTotal },
     { v: 'text', label: '文本', n: stats.text },
     { v: 'image', label: '图片', n: stats.image },
     { v: 'files', label: '文件', n: stats.files },
@@ -340,7 +344,7 @@ export default function ClipboardPage({ initialQ = '' }) {
           <div className="clip-head-text">
             <h1 className="page-title">剪贴板</h1>
             <span className="clip-head-sub">
-              共 {total} 条{pinnedCount ? ` · 置顶 ${pinnedCount}` : ''}
+              共 {allTotal} 条{pinnedCount ? ` · 置顶 ${pinnedCount}` : ''}
               <i>复制过的文字 / 图片 / 文件，点一下就能再复制</i>
             </span>
           </div>

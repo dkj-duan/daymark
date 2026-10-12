@@ -152,9 +152,11 @@
 .todo-row:hover .todo-row-acts { opacity: 1; }
 
 .todo-form { display: flex; flex-direction: column; gap: 12px; }
+/* 左列按「优先级」的自然宽（别拉伸、别定死 1fr），剩下的全给「重复」——
+   5 个重复档挤压在半宽里会把「不重复 / 工作日」截成「不… / 工…」 */
 .todo-form-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
   gap: 10px;
 }
 .todo-form-item { display: flex; flex-direction: column; gap: 5px; }

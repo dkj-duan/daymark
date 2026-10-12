@@ -1,0 +1,99 @@
+/* 识别结果窗（ocr-panel.html 小窗，desktop_ocr_panel 摆位）：
+   窗口本体即卡片，铺满无边框窗口；圆角由 DWM 完成（Win11），Win10 方角降级。
+   配色全走 base.css [data-theme=dark] 令牌——面板悬浮在压暗截图上，
+   与 Tk 兜底面板（ocr_tools._PN_*）同一套设计语言。
+
+   高度红线：.ocrp 用 position:fixed 直接铺视口，别改回 height:100% 链——
+   antd <App> 会在 #root 与面板之间包一层 .ant-app（高度 auto），百分比链
+   在它那儿断掉，面板会塌成内容高（真踩过：正文被折叠成两行、下面一大片空）。 */
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+/* base.css 的 body{background:var(--bg)} 加载顺序在本页之后，同特异性会盖掉
+   底色——html body 提一档特异性钉死：圆角外的角料必须与卡片同色 */
+html body { background: var(--card); }
+
+.ocrp {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  font-family: 'Microsoft YaHei UI', system-ui, sans-serif;
+}
+
+.ocrp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 12px 0 14px;
+  flex: none;
+}
+.ocrp-ico {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--primary);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  flex: none;
+}
+.ocrp-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.ocrp-spacer { flex: 1; }
+
+.ocrp-sep {
+  height: 1px;
+  background: var(--border);
+  flex: none;
+}
+
+.ocrp-body {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 8px;
+  display: flex;
+}
+.ocrp-body .ocrp-ta.ant-input {
+  flex: 1;
+  height: 100%;
+  padding: 6px 8px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text);
+  background: transparent;
+  resize: none;
+}
+.ocrp-body .ocrp-ta.dim { color: var(--text3); }
+
+.ocrp-body ::-webkit-scrollbar { width: 8px; }
+.ocrp-body ::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.35);
+  border-radius: 4px;
+}
+.ocrp-body ::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.55);
+}
+
+.ocrp-foot {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  font-size: 11px;
+  color: var(--text3);
+  flex: none;
+}

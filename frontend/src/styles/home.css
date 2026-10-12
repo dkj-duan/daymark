@@ -77,6 +77,12 @@
 .tag-ok, .tag-warn { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 99px; font-weight: 600; font-size: 12px; }
 .tag-ok { color: var(--green); background: var(--green-bg); }
 .tag-warn { color: var(--red); background: var(--red-bg); }
+/* 昨日基线：只报事实，不做「比昨天差」的红绿判断（今天是半天数据，早上比较本来就不公平） */
+.v4-delta {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 99px;
+  font-size: 12px; font-weight: 650; color: var(--text3); background: var(--surface-2);
+  font-variant-numeric: tabular-nums;
+}
 .v4-head-acts { display: flex; gap: 8px; }
 
 .v4-capture {
@@ -117,23 +123,37 @@
 .v4-panel-head p { margin: 3px 0 0; font-size: 12px; color: var(--text3); }
 
 .v4-chart {
-  flex: none; height: clamp(140px, 22vh, 220px);
+  flex: none; height: clamp(132px, 20vh, 208px);
   display: grid; grid-template-columns: repeat(7,minmax(0,1fr));
   gap: 8px; align-items: end; padding: 4px 0 2px;
 }
-.v4-bar { height: 100%; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
-.v4-bar-val { font-size: 11px; color: var(--text3); min-height: 14px; font-variant-numeric: tabular-nums; }
-.v4-bar-well {
-  flex: 1; width: 100%; max-width: 34px; border-radius: 10px 10px 4px 4px;
-  background: var(--surface-3); display: flex; align-items: flex-end; overflow: hidden;
+/* 柱＝按钮：悬停出当天明细、点击进当天日报（未来日禁用） */
+.v4-bar {
+  appearance: none; border: none; background: transparent; padding: 0; font: inherit;
+  height: 100%; width: 100%; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0;
 }
-.v4-bar-fill {
-  width: 100%; min-height: 4px; border-radius: 10px 10px 4px 4px;
-  background: var(--border); transform-origin: bottom;
+.v4-bar:disabled { cursor: default; }
+.v4-bar:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 10px; }
+.v4-bar:hover:not(:disabled) .v4-bar-well { background: var(--hover); }
+.v4-bar-val { font-size: 11px; color: var(--text3); min-height: 14px; font-variant-numeric: tabular-nums; }
+.v4-bar-val.today { color: var(--purple); font-weight: 700; }
+.v4-bar-well {
+  flex: 1; width: 100%; max-width: 26px; border-radius: 8px 8px 3px 3px;
+  background: var(--surface-3); display: flex; align-items: flex-end; overflow: hidden;
+  transition: background .15s ease;
+}
+/* 堆叠柱：自下而上＝随手记（蓝）/ 提交（橙）/ 待办完成（绿），高度按同一标尺 */
+.v4-bar-stack {
+  width: 100%; display: flex; flex-direction: column;
+  border-radius: 8px 8px 3px 3px; overflow: hidden;
   transition: height .55s cubic-bezier(.22,.61,.36,1);
 }
-.v4-bar-fill.on { background: var(--primary); }
-.v4-bar-fill.today { background: var(--purple); }
+.v4-seg { display: block; width: 100%; min-height: 2px; }
+.v4-seg.manual { background: var(--primary); }
+.v4-seg.git { background: var(--orange); }
+.v4-seg.todo { background: var(--green); }
+.v4-bar-stub { display: block; width: 100%; height: 4px; border-radius: 99px; background: var(--border); }
 .v4-bar-label { font-size: 11px; color: var(--text3); font-variant-numeric: tabular-nums; }
 .v4-bar-label.today { color: var(--purple); font-weight: 700; }
 /* 未来日期弱化为刻度背景：无填充、虚线槽、日期变淡 */
@@ -142,8 +162,19 @@
   border-radius: 10px;
 }
 .v4-bar.future .v4-bar-label { opacity: .5; }
-.v4-bar-well { max-width: 26px; border-radius: 8px 8px 3px 3px; }
-.v4-bar-fill { border-radius: 8px 8px 3px 3px; }
+/* 图例 + 底部明细行（默认本周概览，悬停换成当天拆解） */
+.v4-range { color: var(--text3); }
+.v4-legend { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+.v4-legend .v4-lg { width: 7px; height: 7px; border-radius: 3px; flex: none; }
+.v4-legend .v4-lg.manual { background: var(--primary); }
+.v4-legend .v4-lg.git { background: var(--orange); }
+.v4-legend .v4-lg.todo { background: var(--green); }
+.v4-chart-hint {
+  flex: none; margin-top: 6px; min-height: 16px;
+  font-size: 11.5px; color: var(--text3); font-variant-numeric: tabular-nums;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.v4-chart-hint.on { color: var(--text2); font-weight: 600; }
 
 /* 最近提交：独立面板，少量条目 + 查看全部 */
 .v4-commits { }
@@ -178,9 +209,17 @@
 .v4-count { font-style: normal; font-size: 11px; font-weight: 700; color: var(--primary); background: var(--primary-weak); border-radius: 99px; padding: 2px 7px; }
 .v4-count.warn { color: var(--red); background: var(--red-bg); }
 .v4-todo-list {
-  height: 180px; flex: none; overflow: auto; margin: 0 -4px; padding: 0 4px 2px;
+  flex: 1 1 auto; max-height: 180px; min-height: 0;
+  overflow: auto; margin: 0 -4px; padding: 0 4px 2px;
   display: flex; flex-direction: column; gap: 4px; scrollbar-width: thin;
 }
+.v4-todo-more {
+  appearance: none; border: none; background: transparent; cursor: pointer; font: inherit;
+  flex: none; width: 100%; padding: 6px 8px; border-radius: 10px; text-align: left;
+  font-size: 12px; font-weight: 600; color: var(--primary);
+}
+.v4-todo-more:hover, .v4-todo-more:focus-visible { background: var(--primary-weak); outline: none; }
+.v4-todo-more .anticon { font-size: 10px; }
 .v4-todo-empty {
   margin: auto 0; text-align: center; color: var(--text3); font-size: 12.5px; padding: 12px;
 }
@@ -300,13 +339,22 @@
   .v4-side { grid-template-rows: auto auto; overflow: visible; }
   .v4-track { min-height: 240px; }
   .v4-commits { min-height: 240px; }
-  .v4-todo-list { height: 180px; }
+  .v4-todo-list { max-height: 180px; }
 }
 @media (max-width: 720px) {
   .v4-capture-hint { display: none; }
 }
+/* 矮窗口（1366×768 / 系统缩放 125%）：一屏确实放不下时允许整页滚动，
+   否则右栏「快速添加」会被 .home-v4 的 overflow:hidden 直接裁掉 */
+@media (max-height: 780px) {
+  .app-content:has(.home-v4) { overflow: auto; }
+  .home-v4 { height: auto; overflow: visible; }
+  .v4-main, .v4-side { overflow: visible; }
+  .v4-chart { height: 150px; }
+  .v4-todo-list { max-height: 132px; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .home-v4 .enter, .v4-chip, .v4-bar-fill,
+  .home-v4 .enter, .v4-chip, .v4-bar-stack,
   .v4-btn, .v4-check, .v4-quick, .v4-panel, .cmdk {
     animation: none !important; transition: none !important;
     opacity: 1 !important; transform: none !important;

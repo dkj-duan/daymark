@@ -36,13 +36,29 @@ function greetingOf() {
   return '晚上好';
 }
 
+function dayLabel(day) {
+  const d = dayjs(day);
+  return `${d.format('M/D')} 周${WEEKDAY_CN[d.day()]}`;
+}
+
+/* 柱高标尺：把本周峰值抬到「好读的档位」。
+   直接用峰值当满格会让「全周每天都只记 1 条」的七根柱顶格、看起来像满勤 */
+function niceMax(v) {
+  const steps = [4, 6, 8, 10, 12, 16, 20, 30, 40, 60, 80, 120, 160, 240, 400];
+  const n = Math.max(4, Math.ceil(v));
+  return steps.find((s) => s >= n) || Math.ceil(n / 100) * 100;
+}
+
 export default function HomePage({ profile, go }) {
   const { message } = AntApp.useApp();
   const [home, setHome] = useState(null);
   const [gitCommits, setGitCommits] = useState([]);
+  const [gitTotal, setGitTotal] = useState(0);
   const [dailyEntries, setDailyEntries] = useState([]);
   const [todos, setTodos] = useState([]);
   const [todoCounts, setTodoCounts] = useState(null);
+  const [todoTotal, setTodoTotal] = useState(0);
+  const [hoverDay, setHoverDay] = useState(null);
   const [removingTodoId, setRemovingTodoId] = useState(null);
   const [qaInput, setQaInput] = useState('');
   const [quick, setQuick] = useState('');
@@ -54,23 +70,11 @@ export default function HomePage({ profile, go }) {
   const now = dayjs();
   const monday = now.startOf('isoWeek');
 
-  const load = useCallback(async () => {
+  /* /api/home 是首页的硬依赖（失败＝整页错误）；列表类数据慢变，单独拉、失败只降级 */
+  const loadHome = useCallback(async () => {
     try {
-      const [h, git, td, st, de] = await Promise.all([
-        api('GET', '/api/home'),
-        api('GET', '/api/report/entries?source=git&order=desc&page_size=8'),
-        api('GET', '/api/todos?view=today&page_size=5').catch(() => null),
-        api('GET', '/api/stats?range=week').catch(() => null),
-        api('GET', `/api/report/entries?source=manual&day=${dayjs().format('YYYY-MM-DD')}&order=desc&page_size=4`).catch(() => null),
-      ]);
+      const h = await api('GET', '/api/home');
       setHome(h);
-      setGitCommits(git.entries);
-      if (de) setDailyEntries(de.entries || []);
-      if (td) {
-        setTodos(td.items || []);
-        setTodoCounts(td.counts || null);
-      }
-      setStats(st);
       setLoadError(false);
       setReady(true);
     } catch {
@@ -78,11 +82,36 @@ export default function HomePage({ profile, go }) {
     }
   }, []);
 
+  const loadLists = useCallback(async () => {
+    const [git, td, st, de] = await Promise.all([
+      api('GET', '/api/report/entries?source=git&order=desc&page_size=8').catch(() => null),
+      api('GET', '/api/todos?view=today&page_size=5').catch(() => null),
+      api('GET', '/api/stats?range=week').catch(() => null),
+      api('GET', `/api/report/entries?source=manual&day=${dayjs().format('YYYY-MM-DD')}&order=desc&page_size=4`).catch(() => null),
+    ]);
+    if (git) {
+      setGitCommits(git.entries || []);
+      setGitTotal(git.total ?? 0);
+    }
+    if (td) {
+      setTodos(td.items || []);
+      setTodoCounts(td.counts || null);
+      setTodoTotal(td.total ?? 0);
+    }
+    if (st) setStats(st);
+    if (de) setDailyEntries(de.entries || []);
+  }, []);
+
+  /* 用户操作后要立刻看到结果：两类都刷新一次 */
+  const load = useCallback(() => Promise.all([loadHome(), loadLists()]), [loadHome, loadLists]);
+
   useEffect(() => {
     load();
-    const t = setInterval(() => { if (!document.hidden) load(); }, 12000);
-    return () => clearInterval(t);
-  }, [load]);
+    /* 监听状态值得高频看；列表/统计 60s 一轮就够，别每 12 秒打五个接口 */
+    const fast = setInterval(() => { if (!document.hidden) loadHome(); }, 12000);
+    const slow = setInterval(() => { if (!document.hidden) loadLists(); }, 60000);
+    return () => { clearInterval(fast); clearInterval(slow); };
+  }, [load, loadHome, loadLists]);
 
   const saveQuick = async () => {
     const content = quick.trim();
@@ -130,24 +159,52 @@ export default function HomePage({ profile, go }) {
 
   const series = stats?.series || [];
   const week = stats?.summary || {};
+  /* 依赖只放字符串键：monday 是每次渲染新建的 dayjs 对象，放进去 useMemo 恒失效 */
+  const mondayKey = monday.format('YYYY-MM-DD');
+  const weekOfDay = Math.min(7, Math.max(1, now.diff(monday, 'day') + 1));
+
   // 始终铺满 7 天：周初只有一两天数据时不留空档
   const weekSeries = useMemo(() => {
     const byDay = new Map(series.map((d) => [d.day, d]));
+    const base = dayjs(mondayKey);
     return Array.from({ length: 7 }, (_, i) => {
-      const day = monday.add(i, 'day').format('YYYY-MM-DD');
-      return byDay.get(day) || { day, entries: 0, todos_done: 0 };
+      const day = base.add(i, 'day').format('YYYY-MM-DD');
+      const hit = byDay.get(day) || {};
+      const manual = hit.manual || 0;
+      const git = hit.git || 0;
+      const done = hit.todos_done || 0;
+      return { day, manual, git, done, total: manual + git + done };
     });
-  }, [series, monday]);
-  const maxBar = useMemo(
-    () => Math.max(1, ...series.map((x) => x.entries + x.todos_done)),
-    [series],
+  }, [series, mondayKey]);
+
+  const scaleMax = useMemo(
+    () => niceMax(weekSeries.reduce((mx, x) => Math.max(mx, x.total), 0)),
+    [weekSeries],
   );
+  const weekTotal = useMemo(() => weekSeries.reduce((s, x) => s + x.total, 0), [weekSeries]);
+
+  /* 图表底部那行：默认本周概览，鼠标停在某根柱上换成当天的拆解 */
+  const chartHint = useMemo(() => {
+    const hit = hoverDay ? weekSeries.find((x) => x.day === hoverDay) : null;
+    if (hit) {
+      return `${dayLabel(hit.day)} · 随手记 ${hit.manual} · 提交 ${hit.git} · 待办 ${hit.done} · 共 ${hit.total}`;
+    }
+    if (!weekTotal) return '本周还没有记录 · 在上面速记条写一笔';
+    const peak = weekSeries.reduce((a, b) => (b.total > a.total ? b : a));
+    const avg = Math.round((weekTotal / Math.max(1, weekOfDay)) * 10) / 10;
+    return `本周 ${weekTotal} 项 · 日均 ${avg} · 峰值 ${dayLabel(peak.day)} ${peak.total}`;
+  }, [hoverDay, weekSeries, weekTotal, weekOfDay]);
+
   const todayCount = home ? home.today.manual + home.today.git : 0;
+  const yest = home?.yesterday || {};
+  const yestCount = (yest.manual || 0) + (yest.git || 0);
   const m = home?.monitors || {};
   const hasAlert = (m.down ?? 0) > 0 || (m.degraded ?? 0) > 0;
   const overdue = todoCounts?.overdue ?? 0;
   const todoToday = todoCounts?.today ?? 0;
   const incidentsWeek = week.incidents ?? 0;
+  const weekGit = stats ? (week.git ?? 0) : null;
+  const hiddenTodos = Math.max(0, todoTotal - todos.length);
 
   if (!home && loadError) return <PageError onRetry={load} />;
   if (!home) return <PageLoading minHeight={240} />;
@@ -155,7 +212,6 @@ export default function HomePage({ profile, go }) {
   const name = profile?.name || '';
   const g = greetingOf();
   const dayNum = now.date();
-  const weekOfDay = Math.min(7, Math.max(1, now.diff(monday, 'day') + 1));
   const status = hasAlert
     ? `有服务异常，优先处理监听`
     : overdue > 0
@@ -190,6 +246,14 @@ export default function HomePage({ profile, go }) {
           <h1>{g}{name ? `，${name}` : ''}</h1>
           <p>
             <span className={hasAlert ? 'tag-warn' : overdue ? 'tag-warn' : 'tag-ok'}>{status}</span>
+            {yestCount > 0 && (
+              <span
+                className="v4-delta"
+                title={`昨日全天 ${yestCount} 条（随手记 ${yest.manual || 0} / 提交 ${yest.git || 0}）`}
+              >
+                昨日 {yestCount}
+              </span>
+            )}
             <span className="v4-greet-sep">·</span>
             <span>
               本周 {week.entries ?? 0} 记录 / {week.git ?? 0} 提交 / {week.todos_done ?? 0} 完成
@@ -244,34 +308,63 @@ export default function HomePage({ profile, go }) {
             <div className="v4-panel-head">
               <div>
                 <h2>本周轨迹</h2>
-                <p>{stats?.start_day || monday.format('MM-DD')} ~ {stats?.end_day || now.format('MM-DD')}</p>
+                <p>
+                  <span className="v4-range">
+                    {stats?.start_day || monday.format('MM-DD')} ~ {stats?.end_day || now.format('MM-DD')}
+                  </span>
+                  <span className="v4-legend">
+                    <i className="v4-lg manual" />随手记
+                    <i className="v4-lg git" />提交
+                    <i className="v4-lg todo" />待办
+                  </span>
+                </p>
               </div>
               <button type="button" className="v4-link" onClick={() => go('#/generate')}>
                 周报 <ArrowRightOutlined />
               </button>
             </div>
 
-            <div className="v4-chart" aria-label="本周活跃度">
+            <div className="v4-chart" aria-label="本周活跃度（鼠标停在柱上或点击进当天日报）">
               {weekSeries.map((d, i) => {
+                const isToday = i + 1 === weekOfDay;
                 const future = i + 1 > weekOfDay;
-                const n = d.entries + d.todos_done;
-                const h = future ? 0 : Math.max(n ? 14 : 6, Math.round((n / maxBar) * 100));
+                const h = d.total ? Math.max(10, (d.total / scaleMax) * 100) : 0;
                 return (
-                  <div key={d.day} className={`v4-bar${future ? ' future' : ''}`} title={`${d.day} · ${n}`}>
-                    <span className="v4-bar-val">{n || ''}</span>
-                    <div className="v4-bar-well">
-                      <div
-                        className={`v4-bar-fill${n ? ' on' : ''}${i + 1 === weekOfDay ? ' today' : ''}`}
-                        style={{ height: `${h}%`, transitionDelay: `${120 + i * 40}ms` }}
-                      />
-                    </div>
-                    <span className={`v4-bar-label${i + 1 === weekOfDay ? ' today' : ''}`}>
+                  <button
+                    key={d.day}
+                    type="button"
+                    disabled={future}
+                    className={`v4-bar${future ? ' future' : ''}${isToday ? ' today' : ''}`}
+                    onMouseEnter={() => setHoverDay(d.day)}
+                    onMouseLeave={() => setHoverDay((v) => (v === d.day ? null : v))}
+                    onFocus={() => setHoverDay(d.day)}
+                    onBlur={() => setHoverDay((v) => (v === d.day ? null : v))}
+                    onClick={() => go(`#/daily?day=${d.day}`)}
+                    title={future
+                      ? `${dayLabel(d.day)}`
+                      : `${dayLabel(d.day)} · 随手记 ${d.manual} · 提交 ${d.git} · 待办 ${d.done} · 共 ${d.total}｜点击看当天日报`}
+                  >
+                    <span className={`v4-bar-val${isToday ? ' today' : ''}`}>{d.total || ''}</span>
+                    <span className="v4-bar-well">
+                      {d.total ? (
+                        <span
+                          className="v4-bar-stack"
+                          style={{ height: `${h}%`, transitionDelay: `${120 + i * 40}ms` }}
+                        >
+                          {d.done > 0 && <i className="v4-seg todo" style={{ flex: d.done }} />}
+                          {d.git > 0 && <i className="v4-seg git" style={{ flex: d.git }} />}
+                          {d.manual > 0 && <i className="v4-seg manual" style={{ flex: d.manual }} />}
+                        </span>
+                      ) : (!future && <i className="v4-bar-stub" />)}
+                    </span>
+                    <span className={`v4-bar-label${isToday ? ' today' : ''}`}>
                       {d.day.slice(8)}
                     </span>
-                  </div>
+                  </button>
                 );
               })}
             </div>
+            <div className={`v4-chart-hint${hoverDay ? ' on' : ''}`}>{chartHint}</div>
           </section>
 
           <section className="v4-panel v4-commits enter" style={{ '--d': '140ms' }}>
@@ -304,9 +397,9 @@ export default function HomePage({ profile, go }) {
                 </button>
               ))}
             </div>
-            {gitCommits.length > 5 && (
+            {gitTotal > 5 && (
               <button type="button" className="v4-commits-more v4-link" onClick={() => go('#/git')}>
-                查看全部 {gitCommits.length} 条 <ArrowRightOutlined />
+                查看全部 {gitTotal} 条 <ArrowRightOutlined />
               </button>
             )}
           </section>
@@ -362,6 +455,11 @@ export default function HomePage({ profile, go }) {
                 );
               })}
             </div>
+            {hiddenTodos > 0 && (
+              <button type="button" className="v4-todo-more" onClick={() => go('#/todo')}>
+                还有 {hiddenTodos} 项未显示 <ArrowRightOutlined />
+              </button>
+            )}
             <div
               className="v4-todo-quick"
               title={`默认截止 ${defaultDue().format('M月D日 HH:mm')} · 提醒前 2 小时`}
@@ -398,9 +496,14 @@ export default function HomePage({ profile, go }) {
                 <span className="k">故障</span>
                 <strong className={incidentsWeek ? 'bad' : ''}>{incidentsWeek}</strong>
               </button>
-              <button type="button" className="v4-sum-chip" onClick={() => go('#/git')}>
+              <button
+                type="button"
+                className="v4-sum-chip"
+                title="本周 Git 提交数"
+                onClick={() => go('#/git')}
+              >
                 <span className="k">提交</span>
-                <strong className="c-orange">{gitCommits.length ? (gitCommits[0].project_name || 'Git') : '—'}</strong>
+                <strong className="c-orange">{weekGit ?? '—'}</strong>
               </button>
             </div>
             <div className="v4-sum-log">

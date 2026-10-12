@@ -492,7 +492,7 @@ class MemoryService:
                 if not cfg["screen_enabled"] or cfg["paused"] or _win32() is None:
                     self._stop.wait(2.0)
                     continue
-                interval = min(60.0, max(2.0, float(cfg["interval_sec"])))
+                interval = min(300.0, max(2.0, float(cfg["interval_sec"])))
                 if now - self._last_capture_at >= interval:
                     self._last_capture_at = now
                     self._capture_once(cfg)
@@ -637,7 +637,7 @@ class MemoryService:
                     self._flush_tracker(tracker)
                     self._stop.wait(2.0)
                     continue
-                interval = min(120.0, max(2.0, float(cfg["activity_interval_sec"])))
+                interval = min(300.0, max(2.0, float(cfg["activity_interval_sec"])))
                 if now - self._last_activity_at >= interval:
                     self._last_activity_at = now
                     self._activity_sample(tracker, cfg)

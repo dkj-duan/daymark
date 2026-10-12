@@ -11,7 +11,7 @@ import {
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { useInfiniteScroll } from '../hooks.js';
-import { BackToTop } from '../ui.jsx';
+import { BackToTop, FreshAt, useSkeleton } from '../ui.jsx';
 import { Hi } from '../search.jsx';
 import '../styles/memory.css';
 
@@ -38,6 +38,8 @@ const fmtDur = (ms) => {
   return h ? `${h} 小时 ${m % 60} 分` : `${m} 分钟`;
 };
 const fmtClock = (ts) => (ts ? dayjs(ts).format('HH:mm:ss') : '');
+/* 采集间隔文案：整分钟用「每 N 分钟」，否则「每 N 秒」 */
+const fmtInterval = (sec) => (sec >= 60 && sec % 60 === 0 ? `每 ${sec / 60} 分钟` : `每 ${sec} 秒`);
 
 /* OCR 状态小标 */
 function OcrTag({ state }) {
@@ -47,14 +49,66 @@ function OcrTag({ state }) {
   return null;
 }
 
+/* ---------------- 加载骨架（出入由 useSkeleton 把关：淡入 + 最短停留，不闪） ---------------- */
+
+function MemListSkeleton({ rows = 4 }) {
+  return (
+    <div className="mem-skel" aria-hidden="true">
+      {Array.from({ length: rows }, (_, i) => (
+        <div className="mem-skel-item" key={i}>
+          <span className="mem-skel-thumb" />
+          <span className="mem-skel-lines">
+            <span className="mem-skel-bar" style={{ width: '34%' }} />
+            <span className="mem-skel-bar" style={{ width: '68%' }} />
+            <span className="mem-skel-bar" style={{ width: '52%' }} />
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MemActivitySkeleton() {
+  return (
+    <div className="mem-skel" aria-hidden="true">
+      <div className="mem-skel-cards">
+        {[0, 1, 2].map((i) => (
+          <div className="mem-skel-card" key={i}>
+            <span className="mem-skel-bar" style={{ width: '56%' }} />
+            <span className="mem-skel-bar sm" style={{ width: '34%' }} />
+          </div>
+        ))}
+      </div>
+      <div className="mem-skel-panel">
+        <span className="mem-skel-bar" style={{ width: '22%' }} />
+        <div className="mem-skel-hours">
+          {Array.from({ length: 24 }, (_, i) => <span key={i} />)}
+        </div>
+      </div>
+      <div className="mem-skel-panel">
+        <span className="mem-skel-bar" style={{ width: '18%' }} />
+        {[0, 1, 2, 3].map((i) => <span key={i} className="mem-skel-bar wide" />)}
+      </div>
+    </div>
+  );
+}
+
 export default function MemoryPage() {
   const { message, modal } = AntApp.useApp();
   const [view, setView] = useState('search');
   const [status, setStatus] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const refreshStatus = useCallback(async () => {
     try { setStatus(await api('GET', '/api/memory/status')); } catch { /* 服务未就绪 */ }
   }, []);
+
+  /* 数据版本号：清空/暂停/恢复后 bump 一次，两个视图立刻静默重拉——
+     不等切 tab 才更新（视图常驻，切 tab 本来也不重挂） */
+  const reloadAll = useCallback(() => {
+    setReloadKey((k) => k + 1);
+    refreshStatus();
+  }, [refreshStatus]);
 
   useEffect(() => {
     refreshStatus();
@@ -70,13 +124,13 @@ export default function MemoryPage() {
     : paused ? '已暂停' : '正在采集';
   const liveHint = !running ? '可在 设置 → 屏幕记忆 开启'
     : paused ? '画面与时间记录都已停下，恢复后继续'
-      : `每 ${cfg?.interval_sec ?? 60} 秒一帧 · 图片保留 ${cfg?.image_keep_days ?? 7} 天 · 数据只存本机`;
+      : `${fmtInterval(cfg?.interval_sec ?? 120)}一帧 · 图片保留 ${cfg?.image_keep_days ?? 1} 天 · 数据只存本机`;
 
   const togglePause = async () => {
     try {
       const r = await api('POST', '/api/memory/pause', { paused: !paused });
       message.success(r.paused ? '已暂停采集（画面与时间都停止记录）' : '已恢复采集');
-      refreshStatus();
+      reloadAll();
     } catch (e) { message.error(e.message); }
   };
 
@@ -91,7 +145,7 @@ export default function MemoryPage() {
         try {
           const r = await api('POST', '/api/memory/clear', { scope: key });
           message.success(`已清空 ${r.frames || 0} 帧画面、${r.activity || 0} 条时间记录`);
-          refreshStatus();
+          reloadAll();   // 列表/时间分布立刻刷新，不用切 tab
         } catch (e) { message.error(e.message); }
       },
     });
@@ -155,16 +209,18 @@ export default function MemoryPage() {
         ))}
       </div>
 
-      {view === 'search'
-        ? <SearchView status={status} />
-        : <ActivityView />}
+      {/* 两个视图常驻（隐藏用 display:none）：切 tab 零重挂零闪烁，数据也不靠切 tab 刷新 */}
+      <SearchView status={status} reloadKey={reloadKey} active={view === 'search'}
+                  hidden={view !== 'search'} />
+      <ActivityView reloadKey={reloadKey} active={view === 'activity'}
+                    hidden={view !== 'activity'} />
     </div>
   );
 }
 
 /* ---------------- 屏幕搜索 ---------------- */
 
-function SearchView({ status }) {
+function SearchView({ status, reloadKey, active, hidden }) {
   const { message } = AntApp.useApp();
   const [q, setQ] = useState('');
   const [days, setDays] = useState(7);
@@ -173,23 +229,34 @@ function SearchView({ status }) {
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);   // 后台静默刷新指示
+  const [freshAt, setFreshAt] = useState(0);
+  const [ready, setReady] = useState(false);             // 首份数据到手过（空态在此之前不露面）
   const [detail, setDetail] = useState(null); // {open, id, frame}
   const timer = useRef(null);
+  const booted = useRef(false);
   const seq = useRef(0);
   const listRef = useRef(null);
+  const itemsLenRef = useRef(0);
+  itemsLenRef.current = items.length;
 
-  useEffect(() => {
+  const refreshApps = useCallback(() => {
     api('GET', '/api/memory/apps?days=30')
       .then((d) => setApps((d.apps || []).map((a) => ({ value: a.app, label: `${a.app}（${a.n}）` }))))
       .catch(() => {});
   }, []);
 
-  const load = useCallback(async (offset, append) => {
+  useEffect(() => { refreshApps(); }, [refreshApps]);
+
+  /* silent=后台刷新：不转圈、失败不弹错，只悄悄换数据（防闪的关键） */
+  const load = useCallback(async (offset, append, opts = {}) => {
+    const silent = !!opts.silent;
+    const limit = opts.limit || PAGE_SIZE;
     const cur = ++seq.current;
-    setLoading(true);
+    if (silent) setRefreshing(true); else setLoading(true);
     try {
       const sp = new URLSearchParams({
-        q, days: String(days), limit: String(PAGE_SIZE), offset: String(offset),
+        q, days: String(days), limit: String(limit), offset: String(offset),
       });
       if (app) sp.set('app', app);
       const d = await api('GET', `/api/memory/search?${sp.toString()}`);
@@ -202,15 +269,27 @@ function SearchView({ status }) {
       } else {
         setItems(d.items || []);
       }
+      setFreshAt(Date.now());
     } catch (e) {
-      message.error(e.message);
+      if (!silent) message.error(e.message);
+    } finally {
+      if (cur === seq.current) {
+        setLoading(false);
+        setRefreshing(false);
+        if (!append) setReady(true);   // 首份数据到手：空态从此才允许显示
+      }
     }
-    setLoading(false);
   }, [q, days, app, message]);
 
-  /* 检索条件变化 → 防抖重查（浏览模式也走这里：q 为空即按时间倒序） */
+  /* 检索条件变化 → 防抖重查（浏览模式也走这里：q 为空即按时间倒序）。
+     首次进来不防抖立刻拉：不然骨架要多等 350ms，期间还会露出空态 */
   useEffect(() => {
     if (timer.current) clearTimeout(timer.current);
+    if (!booted.current) {
+      booted.current = true;
+      load(0, false);
+      return undefined;
+    }
     timer.current = setTimeout(() => load(0, false), 350);
     return () => { if (timer.current) clearTimeout(timer.current); };
   }, [load]);
@@ -222,12 +301,37 @@ function SearchView({ status }) {
     hasMore,
     loading,
   });
-  /* 首屏不满一屏时自动补页，避免无处可滚 */
+  /* 首屏不满一屏时自动补页，避免无处可滚。隐藏视图必须跳过：
+     display:none 时 scrollHeight<=clientHeight 恒成立，会在后台把所有页刷完 */
   useEffect(() => {
     const el = listRef.current;
-    if (!el || loading || !hasMore) return;
+    if (hidden || !el || loading || !hasMore) return;
     if (el.scrollHeight <= el.clientHeight + 8) load(items.length, true);
-  }, [items, loading, hasMore, load]);
+  }, [items, loading, hasMore, load, hidden]);
+
+  /* 清空/暂停/恢复 → 立刻静默重拉（按当前深度，不把已翻的页截断） */
+  useEffect(() => {
+    if (!reloadKey) return;
+    const depth = Math.max(PAGE_SIZE, Math.min(itemsLenRef.current || PAGE_SIZE, 200));
+    load(0, false, { silent: itemsLenRef.current > 0, limit: depth });
+    refreshApps();
+    /* load/refreshApps 刻意不进依赖：取当下最新闭包即可，
+       进了依赖会跟防抖重查重复触发 */
+  }, [reloadKey]);
+
+  /* 实时：15 秒静默刷一次。只在贴着列表顶部时刷（翻深处不打扰），看详情不打断 */
+  useEffect(() => {
+    if (!active || hidden) return undefined;
+    const t = setInterval(() => {
+      if (document.hidden || detail?.open) return;
+      const el = listRef.current;
+      const nearTop = !el || el.scrollTop < 240 || el.scrollHeight <= el.clientHeight + 8;
+      if (!nearTop) return;
+      const depth = Math.max(PAGE_SIZE, Math.min(itemsLenRef.current || PAGE_SIZE, 200));
+      load(0, false, { silent: true, limit: depth });
+    }, 15000);
+    return () => clearInterval(t);
+  }, [active, hidden, load, detail]);
 
   const openDetail = async (id) => {
     setDetail({ open: true, id, frame: null });
@@ -250,9 +354,13 @@ function SearchView({ status }) {
   };
 
   const searching = !!q.trim();
+  /* 骨架的进出由 useSkeleton 把关：立刻铺结构 + 最短停留 + 淡入（不闪）。
+     「还没拿到首份数据」（!ready）也算加载中——否则进场会先露
+     「还没有画面帧」再换内容；空态只在真的查完且为 0 时出现 */
+  const showSkel = useSkeleton(!items.length && (loading || !ready), { delay: 0, minShow: 460 });
 
   return (
-    <div className="mem-view">
+    <div className="mem-view" style={hidden ? { display: 'none' } : undefined}>
       <div className="mem-filters">
         <Input
           className="mem-q search-input"
@@ -272,12 +380,18 @@ function SearchView({ status }) {
           showSearch
           optionFilterProp="label"
         />
-        {!searching && <span className="mem-count">{total ? `最近 ${total} 帧` : ''}</span>}
+        {/* 计数与「更新于」定宽常驻（内容没到也只是空占位）：
+            数据到了只换字，输入框不会被挤得抖一下 */}
+        <span className="mem-count">{searching ? '' : (total ? `最近 ${total} 帧` : '')}</span>
+        <span className="mem-fresh">
+          <span className="mem-spin-slot">{refreshing && <Spin size="small" />}</span>
+          <FreshAt time={freshAt} />
+        </span>
       </div>
 
       <div className="mem-scroll" ref={listRef}>
-        {loading && !items.length ? (
-          <div className="mem-loading card"><Spin /></div>
+        {showSkel ? (
+          <MemListSkeleton />
         ) : !items.length ? (
           <div className="card mem-empty">
             <span className="mem-empty-ico"><SearchOutlined /></span>
@@ -359,27 +473,63 @@ function SearchView({ status }) {
 
 /* ---------------- 时间分布 ---------------- */
 
-function ActivityView() {
+function ActivityView({ reloadKey, active, hidden }) {
   const [date, setDate] = useState(() => dayjs());
   const [data, setData] = useState(null);
   const [trend, setTrend] = useState(null);
   const [expanded, setExpanded] = useState(null);
+  const [loading, setLoading] = useState(true);        // 当前日期数据在途
+  const [refreshing, setRefreshing] = useState(false); // 后台静默刷新指示
+  const [freshAt, setFreshAt] = useState(0);
   const scrollRef = useRef(null);
+  const seq = useRef(0);
   const dayKey = date.format('YYYY-MM-DD');
   const isToday = date.isSame(dayjs(), 'day');
 
-  useEffect(() => {
-    setData(null);
-    api('GET', `/api/memory/activity/day?date=${dayKey}`)
-      .then(setData)
-      .catch(() => setData({ apps: [], hourly: [], hourly_apps: {}, total_ms: 0 }));
+  /* silent=后台刷新：旧画面留着，数据到了直接换，不闪空白 */
+  const loadDay = useCallback(async (silent) => {
+    const cur = ++seq.current;
+    if (silent) setRefreshing(true); else setLoading(true);
+    try {
+      const d = await api('GET', `/api/memory/activity/day?date=${dayKey}`);
+      if (cur !== seq.current) return;
+      setData(d);
+      setFreshAt(Date.now());
+    } catch {
+      if (cur === seq.current) setData({ apps: [], hourly: [], hourly_apps: {}, total_ms: 0 });
+    } finally {
+      if (cur === seq.current) { setLoading(false); setRefreshing(false); }
+    }
   }, [dayKey]);
 
+  const loadTrend = useCallback(async () => {
+    try {
+      const d = await api('GET', '/api/memory/activity/range?days=7');
+      setTrend(d.days || []);
+    } catch { setTrend([]); }
+  }, []);
+
+  /* 切日期：旧数据变淡顶一会儿，新数据到了直接换（不回空白） */
+  useEffect(() => { loadDay(false); }, [loadDay]);
+  useEffect(() => { loadTrend(); }, [loadTrend]);
+
+  /* 清空/暂停/恢复 → 两块数据立刻静默重拉，不等切 tab */
   useEffect(() => {
-    api('GET', '/api/memory/activity/range?days=7')
-      .then((d) => setTrend(d.days || []))
-      .catch(() => setTrend([]));
-  }, [dayKey]);
+    if (!reloadKey) return;
+    loadDay(true);
+    loadTrend();
+  }, [reloadKey]);
+
+  /* 实时：「今天」的视图 15 秒静默刷一次（过去的日期不会变，不白跑） */
+  useEffect(() => {
+    if (!active || hidden || !isToday) return undefined;
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      loadDay(true);
+      loadTrend();
+    }, 15000);
+    return () => clearInterval(t);
+  }, [active, hidden, isToday, loadDay, loadTrend]);
 
   const colorOf = useCallback((name) => {
     const i = (data?.apps || []).findIndex((a) => a.app === name);
@@ -389,9 +539,11 @@ function ActivityView() {
   const maxHour = Math.max(1, ...(data?.hourly || [0]));
   const maxTrend = Math.max(1, ...(trend || []).map((d) => d.seconds));
   const trendSum = (trend || []).reduce((s, d) => s + (d.seconds || 0), 0);
+  /* 骨架只管「还没拿到第一份数据」这段；切日期走变淡，不回空白 */
+  const showSkel = useSkeleton(loading && !data, { delay: 0, minShow: 460 });
 
   return (
-    <div className="mem-view">
+    <div className="mem-view" style={hidden ? { display: 'none' } : undefined}>
       <div className="mem-datebar">
         <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => setDate(date.add(-1, 'day'))} aria-label="上一天" />
         <DatePicker size="small" variant="borderless" allowClear={false} value={date}
@@ -401,12 +553,18 @@ function ActivityView() {
         <Button size="small" type="text" icon={<RightOutlined />} disabled={isToday}
                 onClick={() => setDate(date.add(1, 'day'))} aria-label="下一天" />
         {!isToday && <Button size="small" type="link" onClick={() => setDate(dayjs())}>今天</Button>}
+        <span className="mem-fresh mem-fresh-right">
+          <span className="mem-spin-slot">
+            {(refreshing || (loading && !!data)) && <Spin size="small" />}
+          </span>
+          <FreshAt time={freshAt} />
+        </span>
       </div>
 
-      <div className="mem-scroll" ref={scrollRef}>
-        {!data ? (
-          <div className="mem-loading card"><Spin /></div>
-        ) : !data.total_ms ? (
+      <div className={`mem-scroll${loading && data ? ' mem-busy' : ''}`} ref={scrollRef}>
+        {showSkel ? (
+          <MemActivitySkeleton />
+        ) : !data ? null : !data.total_ms ? (
           <div className="card mem-empty">
             <span className="mem-empty-ico"><FieldTimeOutlined /></span>
             <p>这一天没有时间追踪数据</p>

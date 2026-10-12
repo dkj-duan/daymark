@@ -1,0 +1,1 @@
+import{j as r}from"./util-3zay95jE.js";const t="/static/daymark-icon.png";function n({size:a=40}){return r.jsx("span",{className:"brand-mark",style:{width:a,height:a},children:r.jsx("img",{className:"brand-mark-img",src:t,alt:"",width:a,height:a,draggable:!1})})}export{n as B};

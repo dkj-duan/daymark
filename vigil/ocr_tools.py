@@ -6,6 +6,8 @@
 - pin_image：置顶悬浮窗显示截图（tkinter）
 - SnipTool：微信式自由截图——全屏压暗、亮区框选、8 手柄缩放、区内拖动、
   悬浮工具条（标注/撤销/钉住/识字/保存/完成/关闭）
+- 识字结果窗：desktop GUI 注入的 antd 小窗优先（desktop_ocr_panel），
+  pywebview 缺席/打开失败时回退 Tk 面板（_show_result_panel_tk）
 """
 from __future__ import annotations
 
@@ -406,6 +408,139 @@ def _snip_icon(cv, act, cx, cy, c):
     return ids
 
 
+# ---------- 识别结果窗：antd 小窗（desktop.py 注入）优先，Tk 兜底 ----------
+
+_panel_opener = None   # desktop GUI 启动时注入 webview 打开器；None = 走 Tk 兜底
+
+
+def set_panel_opener(fn):
+    """注入识别结果窗打开器（桌面端用，见 desktop_ocr_panel.open_ocr_panel）。
+
+    签名 fn(text, err, geom) -> 句柄（有 close()）或 None（打开失败）。
+    geom = {"x","y","w","h","parent"}：x/y 已折算屏幕坐标（含虚拟屏原点）。
+    浏览器/CLI 模式不注入，识字面板自动走 Tk 兜底。"""
+    global _panel_opener
+    _panel_opener = fn
+
+
+def _open_result_panel(text, err, geom):
+    """识别结果窗唯一入口：优先 antd 小窗，失败/缺席回 Tk。返回句柄或 None。"""
+    opener = _panel_opener
+    if opener is not None:
+        try:
+            handle = opener(text, err, geom)
+            if handle is not None:
+                return handle
+        except Exception:
+            log.exception("antd 识别结果窗打开失败，回退 Tk 面板")
+    try:
+        _show_result_panel_tk(text, err, geom)
+    except Exception:
+        log.exception("识别结果窗显示失败")
+    return None
+
+
+def _show_result_panel_tk(text, err, geom):
+    """识别结果窗 Tk 兜底（pywebview 小窗不可用时）。
+
+    面板悬浮在压暗截图上，取 [data-theme="dark"] 令牌（_PN_*，与 base.css
+    契约测试锁定）；主操作「复制全部」primary 实心、轻操作「关闭」text 幽灵
+    按钮（AGENTS.md 按钮语义）。圆角用 -transparentcolor 把圆角外的角料透出
+    去（Win10/11 都成立），不支持时退化为同配色的方角卡片。"""
+    import tkinter as tk
+
+    w, h = int(geom.get("w") or 480), int(geom.get("h") or 320)
+    x, y = int(geom.get("x") or 0), int(geom.get("y") or 0)
+    win = tk.Toplevel(geom.get("parent"))
+    win.overrideredirect(True)
+    win.attributes("-topmost", True)
+    # x/y 由调用方折算成屏幕坐标（已含虚拟屏原点 vx,vy 偏移——多显示器下
+    # 副屏在主屏左/上时虚拟原点为负，漏加偏移结果窗就被甩到另一块屏）
+    win.geometry(f"{w}x{h}+{x}+{y}")
+
+    shaped = True
+    try:
+        win.attributes("-transparentcolor", _PN_KEY)
+    except Exception:
+        shaped = False
+    win.configure(bg=_PN_KEY if shaped else _PN_CARD)
+    card = tk.Canvas(win, bg=_PN_KEY if shaped else _PN_CARD,
+                     highlightthickness=0, bd=0)
+    card.pack(fill="both", expand=True)
+    _rrect(card, 1, 1, w - 2, h - 2, _PN_RADIUS,
+           fill=_PN_CARD, outline=_PN_BORDER, width=1)
+
+    # 子部件内缩 6px（≥ 半径的 0.29 倍）即可完全落在圆角内，不撑方角
+    pane = tk.Frame(win, bg=_PN_CARD)
+    pane.place(x=6, y=6, width=w - 12, height=h - 12)
+    pane.pack_propagate(False)
+
+    head = tk.Frame(pane, bg=_PN_CARD, height=46)
+    head.pack(fill="x")
+    head.pack_propagate(False)
+    # 彩色圆角小图标块（全站签名元素）：品牌蓝底 + 识字取景框图标
+    icv = tk.Canvas(head, width=24, height=24, bg=_PN_CARD,
+                    highlightthickness=0, bd=0)
+    icv.pack(side="left", padx=(14, 8), pady=11)
+    _rrect(icv, 2, 2, 22, 22, 6, fill=_PN_PRIMARY, outline="")
+    _snip_icon(icv, "ocr", 12, 12, "#ffffff")
+    tk.Label(head, text="识别文字", bg=_PN_CARD, fg=_PN_TEXT,
+             font=(_SNIP_FONT, 10, "bold")).pack(side="left")
+    tk.Frame(head, bg=_PN_CARD).pack(side="left", expand=True)
+
+    def mk(label, cmd, primary=False):
+        idle = _PN_PRIMARY if primary else _PN_CARD
+        hover = _PN_PRIMARY_HOVER if primary else _PN_HOVER
+        b = tk.Button(head, text=label, command=cmd, relief="flat",
+                      cursor="hand2", font=(_SNIP_FONT, 10),
+                      bg=idle,
+                      fg="#ffffff" if primary else _PN_TEXT2,
+                      activebackground=hover,
+                      activeforeground="#ffffff" if primary else _PN_TEXT,
+                      bd=0, highlightthickness=0, padx=12, pady=3)
+        b.bind("<Enter>", lambda _e, b=b, c=hover: b.configure(bg=c))
+        b.bind("<Leave>", lambda _e, b=b, c=idle: b.configure(bg=c))
+        b.pack(side="right", padx=(0, 12), pady=10)
+        return b
+
+    def copy_text():
+        _copy_text_clipboard(txt.get("1.0", "end").strip())
+    mk("关闭", win.destroy)                      # 轻操作：text 幽灵按钮
+    mk("复制全部", copy_text, primary=True)      # 主操作：primary 实心
+
+    tk.Frame(pane, bg=_PN_BORDER, height=1).pack(fill="x")   # 头/身分隔线
+
+    mid = tk.Frame(pane, bg=_PN_CARD)
+    mid.pack(fill="both", expand=True)
+    txt = tk.Text(mid, wrap="word", font=(_SNIP_FONT, 10),
+                  bg=_PN_CARD, fg=_PN_TEXT, relief="flat", bd=0,
+                  highlightthickness=0, insertbackground=_PN_TEXT,
+                  selectbackground=_PN_PRIMARY,
+                  selectforeground="#ffffff",
+                  spacing1=3, spacing3=3, padx=14, pady=10)
+    sb = tk.Scrollbar(mid, command=txt.yview, relief="flat", bd=0,
+                      highlightthickness=0, width=10,
+                      bg=_PN_TEXT3, troughcolor=_PN_BORDER,
+                      activebackground=_PN_TEXT2)
+    txt.configure(yscrollcommand=sb.set)
+    txt.pack(side="left", fill="both", expand=True)
+    sb.pack(side="right", fill="y", padx=(2, 8), pady=8)
+
+    tk.Frame(pane, bg=_PN_BORDER, height=1).pack(fill="x")   # 身/脚分隔线
+    foot = tk.Frame(pane, bg=_PN_CARD, height=28)
+    foot.pack(fill="x")
+    foot.pack_propagate(False)
+    tk.Label(foot, text="Ctrl+A 全选 · Ctrl+C 复制所选", bg=_PN_CARD,
+             fg=_PN_TEXT3, font=(_SNIP_FONT, 9)).pack(side="left", padx=14)
+
+    content = text if text else (f"[识别失败] {err}" if err else "未识别到文字")
+    txt.insert("1.0", content)
+    if not text:   # 失败/空态走次级文字色，语义同前端 placeholder
+        txt.tag_add("dim", "1.0", "end")
+        txt.tag_config("dim", foreground=_PN_TEXT3)
+    txt.focus_force()
+
+
 def _ensure_dpi_aware():
     """tk 坐标必须与 ImageGrab 的物理像素对齐，先抢 DPI 感知（已设置则静默跳过）。"""
     if not sys.platform.startswith("win"):
@@ -476,6 +611,15 @@ def _render_annotations(img, annots: list, ox: int, oy: int):
         elif t == "text":
             d.text((a["x"] - ox, a["y"] - oy), a.get("text", ""), fill=c, font=font)
     return out
+
+
+def _drag_target(base, press, cur, extent, limit):
+    """拖动位移的绝对算法：新位置 = base + (cur − press)，再钳进 [0, limit−extent]。
+
+    base/press 必须是「按下那一刻」记录的值，不随拖动更新——这样每个事件
+    都从同一个基准算，拖多远走多远；若把增量累加到当前位置，选区会甩开
+    鼠标越跑越偏。"""
+    return max(0, min(base + cur - press, limit - extent))
 
 
 class SnipTool:
@@ -565,7 +709,7 @@ class SnipTool:
         st = {"sel": None, "mode": None, "anchor": None, "tool": None,
               "color": _SNIP_COLORS[0], "annots": [], "draw_start": None,
               "draw_item": None, "pen_pts": None, "ocr_busy": False,
-              "bright_ph": None}
+              "bright_ph": None, "panel": None}   # panel=识别结果窗句柄
 
         # ---------- 选区绘制 ----------
 
@@ -820,104 +964,23 @@ class SnipTool:
             if s:
                 canvas.itemconfig(size_t,
                                   text=f"{s['w']} × {s['h']}")
-            win = tk.Toplevel(root)
-            win.overrideredirect(True)
-            win.attributes("-topmost", True)
             w, h = 480, min(440, max(200, int(vh * 0.42)))
             px = min(max(8, (s or {}).get("x", vw // 2) + (s or {}).get("w", 0) + 16),
                      vw - w - 8)
             py = max(8, min((s or {}).get("y", 0), vh - h - 8))
-            # 选区坐标是画布坐标（相对虚拟屏原点），geometry 要的是屏幕坐标——
+            # 选区坐标是画布坐标（相对虚拟屏原点），结果窗要屏幕坐标——
             # 多显示器虚拟原点 (vx,vy) 可能为负（副屏在主屏左/上），漏加偏移
-            # 结果窗就不跟着截图走，直接被甩到另一块屏（与 prompt_text_input 同一约定）
-            win.geometry(f"{w}x{h}+{px + vx}+{py + vy}")
-
-            # ---- 日迹设计语言（base.css [data-theme=dark] 令牌）----
-            # 圆角卡片 + 柔和边框；主操作「复制全部」primary 实心、轻操作
-            # 「关闭」text 幽灵按钮（AGENTS.md 按钮语义）。圆角用
-            # -transparentcolor 把圆角外的角料透出去（Win10/11 都成立），
-            # 不支持时退化为同配色的方角卡片。
-            shaped = True
-            try:
-                win.attributes("-transparentcolor", _PN_KEY)
-            except Exception:
-                shaped = False
-            win.configure(bg=_PN_KEY if shaped else _PN_CARD)
-            card = tk.Canvas(win, bg=_PN_KEY if shaped else _PN_CARD,
-                             highlightthickness=0, bd=0)
-            card.pack(fill="both", expand=True)
-            _rrect(card, 1, 1, w - 2, h - 2, _PN_RADIUS,
-                   fill=_PN_CARD, outline=_PN_BORDER, width=1)
-
-            # 子部件内缩 6px（≥ 半径的 0.29 倍）即可完全落在圆角内，不撑方角
-            pane = tk.Frame(win, bg=_PN_CARD)
-            pane.place(x=6, y=6, width=w - 12, height=h - 12)
-            pane.pack_propagate(False)
-
-            head = tk.Frame(pane, bg=_PN_CARD, height=46)
-            head.pack(fill="x")
-            head.pack_propagate(False)
-            # 彩色圆角小图标块（全站签名元素）：品牌蓝底 + 识字取景框图标
-            icv = tk.Canvas(head, width=24, height=24, bg=_PN_CARD,
-                            highlightthickness=0, bd=0)
-            icv.pack(side="left", padx=(14, 8), pady=11)
-            _rrect(icv, 2, 2, 22, 22, 6, fill=_PN_PRIMARY, outline="")
-            _snip_icon(icv, "ocr", 12, 12, "#ffffff")
-            tk.Label(head, text="识别文字", bg=_PN_CARD, fg=_PN_TEXT,
-                     font=(_SNIP_FONT, 10, "bold")).pack(side="left")
-            tk.Frame(head, bg=_PN_CARD).pack(side="left", expand=True)
-
-            def mk(label, cmd, primary=False):
-                idle = _PN_PRIMARY if primary else _PN_CARD
-                hover = _PN_PRIMARY_HOVER if primary else _PN_HOVER
-                b = tk.Button(head, text=label, command=cmd, relief="flat",
-                              cursor="hand2", font=(_SNIP_FONT, 10),
-                              bg=idle,
-                              fg="#ffffff" if primary else _PN_TEXT2,
-                              activebackground=hover,
-                              activeforeground="#ffffff" if primary else _PN_TEXT,
-                              bd=0, highlightthickness=0, padx=12, pady=3)
-                b.bind("<Enter>", lambda _e, b=b, c=hover: b.configure(bg=c))
-                b.bind("<Leave>", lambda _e, b=b, c=idle: b.configure(bg=c))
-                b.pack(side="right", padx=(0, 12), pady=10)
-                return b
-
-            def copy_text():
-                _copy_text_clipboard(txt.get("1.0", "end").strip())
-            mk("关闭", win.destroy)                      # 轻操作：text 幽灵按钮
-            mk("复制全部", copy_text, primary=True)      # 主操作：primary 实心
-
-            tk.Frame(pane, bg=_PN_BORDER, height=1).pack(fill="x")   # 头/身分隔线
-
-            mid = tk.Frame(pane, bg=_PN_CARD)
-            mid.pack(fill="both", expand=True)
-            txt = tk.Text(mid, wrap="word", font=(_SNIP_FONT, 10),
-                          bg=_PN_CARD, fg=_PN_TEXT, relief="flat", bd=0,
-                          highlightthickness=0, insertbackground=_PN_TEXT,
-                          selectbackground=_PN_PRIMARY,
-                          selectforeground="#ffffff",
-                          spacing1=3, spacing3=3, padx=14, pady=10)
-            sb = tk.Scrollbar(mid, command=txt.yview, relief="flat", bd=0,
-                              highlightthickness=0, width=10,
-                              bg=_PN_TEXT3, troughcolor=_PN_BORDER,
-                              activebackground=_PN_TEXT2)
-            txt.configure(yscrollcommand=sb.set)
-            txt.pack(side="left", fill="both", expand=True)
-            sb.pack(side="right", fill="y", padx=(2, 8), pady=8)
-
-            tk.Frame(pane, bg=_PN_BORDER, height=1).pack(fill="x")   # 身/脚分隔线
-            foot = tk.Frame(pane, bg=_PN_CARD, height=28)
-            foot.pack(fill="x")
-            foot.pack_propagate(False)
-            tk.Label(foot, text="Ctrl+A 全选 · Ctrl+C 复制所选", bg=_PN_CARD,
-                     fg=_PN_TEXT3, font=(_SNIP_FONT, 9)).pack(side="left", padx=14)
-
-            content = text if text else (f"[识别失败] {err}" if err else "未识别到文字")
-            txt.insert("1.0", content)
-            if not text:   # 失败/空态走次级文字色，语义同前端 placeholder
-                txt.tag_add("dim", "1.0", "end")
-                txt.tag_config("dim", foreground=_PN_TEXT3)
-            txt.focus_force()
+            # 结果窗就不跟着截图走，直接被甩到另一块屏（与 prompt_text_input
+            # 同一约定）。坐标在这一处折算，antd 小窗 / Tk 兜底两条路共用。
+            old = st.get("panel")
+            if old is not None:
+                try:
+                    old.close()
+                except Exception:
+                    pass
+            st["panel"] = _open_result_panel(text, err, {
+                "x": px + vx, "y": py + vy, "w": w, "h": h,
+                "parent": root})
 
         def do_pin():
             if not has_sel():
@@ -947,6 +1010,12 @@ class SnipTool:
         def finish(res):
             result.clear()
             result.update(res)
+            panel = st.get("panel")     # 结果窗随遮罩收尾（旧 Tk 面板是 root 子窗）
+            if panel is not None:
+                try:
+                    panel.close()
+                except Exception:
+                    pass
             root.destroy()
 
         def on_action(act):
@@ -1018,7 +1087,10 @@ class SnipTool:
             if i >= 0:
                 st["mode"] = ("resize", i)
             elif in_sel(e.x, e.y):
-                st["mode"] = ("move", e.x, e.y)
+                # 记下按下点 (e.x,e.y) 与按下时的选区原点——move 全程以这两点做
+                # 绝对定位，绝不把增量累加到当前位置（否则选区越拖越快、不跟鼠标）
+                s0 = st["sel"]
+                st["mode"] = ("move", e.x, e.y, s0["x"], s0["y"])
             else:
                 st["mode"] = ("new",)
                 st["sel"] = {"x": e.x, "y": e.y, "w": 0, "h": 0}
@@ -1053,8 +1125,11 @@ class SnipTool:
                 update_selection()
             elif mode[0] == "move":
                 s = st["sel"]
-                nx = max(0, min(s["x"] + e.x - mode[1], vw - s["w"]))
-                ny = max(0, min(s["y"] + e.y - mode[2], vh - s["h"]))
+                # 绝对定位：新位置 = 按下时原点 + (当前指针 − 按下点)。
+                # 曾经写成 s["x"] + (e.x − mode[1])——s["x"] 本身已被上次事件
+                # 更新过，整段增量反复累加，选区会甩开鼠标越跑越偏（真 bug）
+                nx = _drag_target(mode[3], mode[1], e.x, s["w"], vw)
+                ny = _drag_target(mode[4], mode[2], e.y, s["h"], vh)
                 dx, dy = nx - s["x"], ny - s["y"]
                 s["x"], s["y"] = nx, ny
                 if dx or dy:

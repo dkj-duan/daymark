@@ -117,10 +117,15 @@ class MemoryApiTest(unittest.TestCase):
     def test_settings_roundtrip_and_clamps(self):
         _, data = self.call("GET", "/api/settings")
         self.assertIn("memory", data)
-        self.assertEqual(data["memory"]["interval_sec"], 60)
+        self.assertEqual(data["memory"]["interval_sec"], 120)      # 默认 2 分钟
+        self.assertFalse(data["memory"]["screen_enabled"])         # 两项采集默认都关
+        self.assertFalse(data["memory"]["activity_enabled"])
+        self.assertEqual(data["memory"]["image_keep_days"], 1)     # 默认只留 1 天
+        self.assertEqual(data["memory"]["text_keep_days"], 1)
+        self.assertEqual(data["memory"]["activity_keep_days"], 1)
         status, _ = self.call("POST", "/api/settings", {"memory": {
             "screen_enabled": False,
-            "interval_sec": 999,          # 越界 → 钳到 60
+            "interval_sec": 999,          # 越界 → 钳到 300
             "ocr_game_skip": False,
             "excluded_apps": ["1Password", "  ", "银行"],
             "paused": True,
@@ -130,7 +135,7 @@ class MemoryApiTest(unittest.TestCase):
         self.assertFalse(data["memory"]["screen_enabled"])
         self.assertTrue(data["memory"]["paused"])
         self.assertFalse(data["memory"]["ocr_game_skip"])
-        self.assertEqual(data["memory"]["interval_sec"], 60)
+        self.assertEqual(data["memory"]["interval_sec"], 300)
         self.assertEqual(data["memory"]["excluded_apps"], ["1Password", "银行"])
 
 

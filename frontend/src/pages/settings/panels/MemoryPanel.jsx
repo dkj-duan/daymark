@@ -22,7 +22,7 @@ export default function MemoryPanel({ mem, setMem }) {
         </Field>
         <Field label="时间追踪" hint="记录前台应用与窗口标题，生成每日时间分布" wide>
           <FieldSwitch
-            checked={mem.activity_enabled !== false}
+            checked={!!mem.activity_enabled}
             onChange={(v) => setMem({ activity_enabled: v })}
             note="时间分布会自动写进日报与周报；不截屏、只记应用名和标题"
           />
@@ -30,8 +30,8 @@ export default function MemoryPanel({ mem, setMem }) {
         <Field label="截屏间隔">
           <Space size={8}>
             <span className="sf-unit">每</span>
-            <InputNumber min={2} max={60} style={{ width: 84 }}
-              value={mem.interval_sec ?? 60}
+            <InputNumber min={2} max={300} style={{ width: 84 }}
+              value={mem.interval_sec ?? 120}
               onChange={(v) => setMem({ interval_sec: v })} />
             <span className="sf-unit">秒一帧</span>
           </Space>
@@ -62,23 +62,23 @@ export default function MemoryPanel({ mem, setMem }) {
         <Field label="画面保留">
           <Space size={8}>
             <InputNumber min={1} max={90} style={{ width: 84 }}
-              value={mem.image_keep_days ?? 7}
+              value={mem.image_keep_days ?? 1}
               onChange={(v) => setMem({ image_keep_days: v })} />
             <span className="sf-unit">天</span>
           </Space>
         </Field>
         <Field label="文字记录保留">
           <Space size={8}>
-            <InputNumber min={7} max={3650} style={{ width: 84 }}
-              value={mem.text_keep_days ?? 180}
+            <InputNumber min={1} max={3650} style={{ width: 84 }}
+              value={mem.text_keep_days ?? 1}
               onChange={(v) => setMem({ text_keep_days: v })} />
             <span className="sf-unit">天</span>
           </Space>
         </Field>
         <Field label="时间记录保留">
           <Space size={8}>
-            <InputNumber min={30} max={3650} style={{ width: 84 }}
-              value={mem.activity_keep_days ?? 365}
+            <InputNumber min={1} max={3650} style={{ width: 84 }}
+              value={mem.activity_keep_days ?? 1}
               onChange={(v) => setMem({ activity_keep_days: v })} />
             <span className="sf-unit">天</span>
           </Space>
@@ -120,8 +120,8 @@ export default function MemoryPanel({ mem, setMem }) {
         <Field label="前台采样间隔">
           <Space size={8}>
             <span className="sf-unit">每</span>
-            <InputNumber min={2} max={120} style={{ width: 84 }}
-              value={mem.activity_interval_sec ?? 5}
+            <InputNumber min={2} max={300} style={{ width: 84 }}
+              value={mem.activity_interval_sec ?? 120}
               onChange={(v) => setMem({ activity_interval_sec: v })} />
             <span className="sf-unit">秒</span>
           </Space>

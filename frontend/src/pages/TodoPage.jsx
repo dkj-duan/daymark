@@ -296,7 +296,7 @@ function TodoModal({ open, editing, tags, onOk, onCancel }) {
     <Modal
       open={open}
       title={editing ? '编辑待办' : '新建待办'}
-      width={520}
+      width={560}
       okText={editing ? '保存' : '创建'}
       cancelText="取消"
       confirmLoading={saving}
@@ -992,7 +992,8 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
 
       <div className="td-body">
         <div className="td-panel">
-          {/* 快速捕捉条：回车即建；默认截止/提醒标在条上，点它开完整表单 */}
+          {/* 快速捕捉条：回车即建；默认截止/提醒标在条上，点它开完整表单。
+             完整表单只留页头那一个「新建待办」入口——这里再放一个同名按钮是重复的 */}
           <div className="td-capture">
             <Input
               allowClear
@@ -1011,13 +1012,6 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
             >
               截止 {defaultDue().format('M月D日 HH:mm')} · 提醒前 2 小时
             </button>
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => { setEditing(null); setModalOpen(true); }}
-            >
-              新建待办
-            </Button>
           </div>
 
           {/* 视图页签 + 筛选：待办自己的横向导航（区别于 Git/端口的侧轨结构） */}

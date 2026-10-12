@@ -203,6 +203,12 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     _JsApi = _make_js_api_class(storage, api_holder)
     use_webview_gui = deps["webview"] is not None
 
+    # 识字结果窗走 antd 小窗（pywebview）；不注入时 ocr_tools 自动 Tk 兜底
+    if use_webview_gui:
+        from . import ocr_tools as _ocr_tools
+        from .desktop_ocr_panel import open_ocr_panel
+        _ocr_tools.set_panel_opener(open_ocr_panel(url))
+
     # 功能热键：主面板呼出 + 三个小窗；popup 先于 start 注入
     hotkey_listeners = []
     feature_popups = {}

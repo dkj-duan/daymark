@@ -181,7 +181,7 @@
 .mem-filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .mem-q { flex: 1 1 320px; }
 .mem-app { min-width: 140px; }
-.mem-count { font-size: 12px; color: var(--text3); }
+.mem-count { font-size: 12px; color: var(--text3); min-width: 72px; white-space: nowrap; }
 
 .mem-list { display: flex; flex-direction: column; gap: 10px; }.mem-item {
   display: flex; gap: 14px; padding: 10px; cursor: pointer; text-align: left;
@@ -311,7 +311,68 @@
 }
 .mem-trend-label { font-size: 10.5px; color: var(--text3); font-variant-numeric: tabular-nums; }
 
+/* ---------- 加载骨架（进出由 useSkeleton 把关：淡入 + 最短停留，杜绝「闪一下」） ---------- */
+
+.mem-skel {
+  display: flex; flex-direction: column; gap: 12px;
+  animation: mem-fade .22s ease-out both;
+}
+@keyframes mem-fade { from { opacity: 0; } to { opacity: 1; } }
+.mem-skel-bar, .mem-skel-thumb, .mem-skel-hours span {
+  display: block; border-radius: 6px;
+  background: linear-gradient(90deg,
+    var(--surface-3, #eef0f4) 25%,
+    var(--surface-2, #f7f8fa) 37%,
+    var(--surface-3, #eef0f4) 63%);
+  background-size: 400% 100%;
+  animation: mem-shimmer 1.5s ease-in-out infinite;
+}
+@keyframes mem-shimmer {
+  from { background-position: 100% 50%; }
+  to { background-position: 0 50%; }
+}
+.mem-skel-bar { height: 11px; border-radius: 5px; }
+.mem-skel-bar.sm { height: 9px; }
+.mem-skel-bar.wide { width: 100%; }
+
+/* 列表骨架：与 .mem-item 同形（缩略图 + 三行文字），结构先铺出来 */
+.mem-skel-item {
+  display: flex; gap: 14px; padding: 10px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
+}
+.mem-skel-thumb { width: 148px; height: 84px; border-radius: 8px; flex-shrink: 0; }
+.mem-skel-lines { display: flex; flex-direction: column; gap: 8px; flex: 1; justify-content: center; }
+
+/* 时间分布骨架：卡片行 + 两个面板，与 .mem-card/.mem-panel 同形容器 */
+.mem-skel-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.mem-skel-card, .mem-skel-panel {
+  display: flex; flex-direction: column; gap: 12px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow-1); padding: 16px;
+}
+.mem-skel-hours { display: flex; gap: 3px; height: 130px; align-items: stretch; }
+.mem-skel-hours span { flex: 1; border-radius: 3px; }
+
+/* ---------- 静默刷新指示（数据实时：小转圈 + 「更新于 xx:xx:xx」） ----------
+   三块都是定宽占位：数据/转圈只是「往预留位里填」，
+   进场时右边不会先缺一块、加载完再冒出来把输入框挤得抖一下 */
+
+.mem-fresh {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11.5px; color: var(--text3); min-height: 20px;
+  min-width: 128px; justify-content: flex-end; white-space: nowrap;
+}
+.mem-fresh-right { margin-left: auto; padding-left: 8px; }
+.mem-spin-slot {
+  width: 16px; height: 16px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+/* 切日期换数据的空档：旧数据留着变淡顶一下，别闪回空白 */
+.mem-scroll.mem-busy > * { opacity: .5; transition: opacity .15s ease; }
+
 @media (max-width: 720px) {
   .mem-thumb { width: 104px; height: 60px; }
+  .mem-skel-thumb { width: 104px; height: 60px; }
   .mem-app-name { width: 84px; }
 }

@@ -46,7 +46,7 @@ class MemoryApiMixin:
         svc = getattr(self.scheduler, "memory", None)
         runtime = svc.status() if svc else {
             "screen_running": False, "activity_running": False, "paused": False,
-            "platform_ok": memory_tools.win32_available(), "interval_sec": 60,
+            "platform_ok": memory_tools.win32_available(), "interval_sec": 120,
             "stats": {"frames": 0, "ocr_done": 0, "events": 0, "last_frame_ts": 0},
             "pending_ocr": 0, "stopped": True,
         }
