@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import ImageCompare from '../ImageCompare.jsx';
+import PageHead from '../components/PageHead.jsx';
 import '../styles/images.css';
 import {
   AI_LABELS, AI_TOOLS, ACCEPT, MAX_FILES, PRESETS, TOOLS, TOOL_GROUPS,
@@ -1418,6 +1419,16 @@ export default function ImagesPage() {
 
   return (
     <div className="img-tools-screen">
+      <PageHead
+        icon={<PictureOutlined />}
+        title="图片处理"
+        sub="批量图片处理 · 本地执行 · 数据不出本机"
+        acts={(
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => inputRef.current?.click()}>
+            添加
+          </Button>
+        )}
+      />
       <BusyOverlay busy={busy} busyLabel={busyLabel} />
       <div className="img-tools-main">
         {/* 全屏预览 */}
@@ -1785,10 +1796,6 @@ export default function ImagesPage() {
                         {compareOn ? '看结果' : '对比'}
                       </button>
                     )}
-                    <span className="sep" />
-                    <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => inputRef.current?.click()}>
-                      添加
-                    </Button>
                   </div>
                   {items.map((it) => (
               <button
@@ -1824,16 +1831,10 @@ export default function ImagesPage() {
         {/* 底部参数坞 */}
         <aside className="img-tools-dock">
           <div className="img-tools-dock-top">
-            <div className="title">
-              <span className="ico"><PictureOutlined /></span>
-              图片处理
-            </div>
+            {/* 页头已有「图片处理」与「添加」，这里只留文件数与本页的破坏性操作 */}
             <span className="count">{items.length}/{MAX_FILES}</span>
             <div className="spacer" />
-            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => inputRef.current?.click()}>
-              添加
-            </Button>
-            <Button size="small" icon={<ClearOutlined />} disabled={!items.length} onClick={clearAll}>
+            <Button size="small" danger icon={<ClearOutlined />} disabled={!items.length} onClick={clearAll}>
               清空
             </Button>
             <input
@@ -1848,6 +1849,8 @@ export default function ImagesPage() {
               }}
             />
           </div>
+          {/* 工具切换条：留在参数坞里（分组各占一整行 + 坞内滚动）——
+              搬到页头标题行会把标题挤成好几行，工作区也少一截高度 */}
           <div className="img-tools-toolbar" role="tablist" aria-label="工具">
             {TOOL_GROUPS.map((g) => (
               <React.Fragment key={g.title}>

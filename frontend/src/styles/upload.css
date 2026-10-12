@@ -25,32 +25,8 @@
   margin: -6px 0 0;
 }
 
-/* ---------- 页头 ---------- */
-
-.fl-head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.fl-title {
-  min-width: 0;
-  margin-right: auto;
-}
-
-.fl-title h3 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--text);
-}
-
-.fl-title span {
-  display: block;
-  margin-top: 3px;
-  font-size: 12.5px;
-  color: var(--text2);
-}
+/* ---------- 页头：已统一到 components/PageHead.jsx（base.css 的 .page-head），
+   原来的 .fl-head / .fl-title / .fl-title h3 / .fl-title span 一并删除 ---------- */
 
 .fl-search {
   width: 260px;
@@ -62,7 +38,7 @@
 .fl-dragger .ant-upload-drag {
   background: var(--surface-2);
   border-color: var(--border);
-  transition: border-color var(--dur-fast, .15s);
+  transition: border-color var(--dur-fast) var(--ease);
 }
 
 .fl-dragger .ant-upload-drag:hover,
@@ -156,7 +132,7 @@
   align-items: center;
   gap: 12px;
   padding: 10px 14px;
-  transition: background var(--dur-fast, .15s);
+  transition: background var(--dur-fast) var(--ease);
 }
 
 .fl-row + .fl-row {
@@ -168,7 +144,7 @@
 }
 
 .fl-row.fresh {
-  animation: flRowFresh 2.4s var(--ease, ease);
+  animation: flRowFresh 2.4s var(--ease);
 }
 
 @keyframes flRowFresh {
@@ -306,7 +282,7 @@
   color: var(--text3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  transition: opacity var(--dur-fast, .15s);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
 .fl-row-actions {
@@ -319,7 +295,7 @@
   gap: 2px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--dur-fast, .15s);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
 .fl-row:hover .fl-row-meta {
@@ -346,9 +322,9 @@
   border: 1px solid var(--border);
   border-radius: 14px;
   overflow: hidden;
-  transition: transform var(--dur, .22s) var(--ease, ease),
-    box-shadow var(--dur, .22s) var(--ease, ease),
-    border-color var(--dur, .22s);
+  transition: transform var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
 }
 
 .fl-card:hover {
@@ -358,7 +334,7 @@
 
 .fl-card.fresh {
   border-color: var(--green);
-  animation: flCardFresh 2.4s ease;
+  animation: flCardFresh 2.4s var(--ease);
 }
 
 @keyframes flCardFresh {
@@ -388,7 +364,7 @@
 .fl-tile-glyph {
   font-size: 38px;
   opacity: .95;
-  transition: transform var(--dur, .22s);
+  transition: transform var(--dur) var(--ease);
 }
 
 .fl-card:hover .fl-tile-glyph {
@@ -445,7 +421,7 @@
   padding: 6px 8px;
   background: linear-gradient(transparent, rgba(0, 0, 0, .42));
   opacity: 0;
-  transition: opacity var(--dur-fast, .15s);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
 .fl-card:hover .fl-tile-overlay,
@@ -750,9 +726,9 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   cursor: pointer;
-  transition: transform var(--dur-fast, .15s) var(--ease, ease),
-    border-color var(--dur-fast, .15s), background var(--dur-fast, .15s),
-    box-shadow var(--dur-fast, .15s);
+  transition: transform var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 
 .fl-share-opt:hover {
@@ -793,7 +769,7 @@
 }
 
 .fl-share-result {
-  animation: flShareIn .32s var(--ease-out, cubic-bezier(.16, 1, .3, 1));
+  animation: flShareIn var(--dur-slow) var(--ease-out);
 }
 
 @keyframes flShareIn {
@@ -840,7 +816,7 @@
   background: rgba(255, 255, 255, .55);
   background: color-mix(in srgb, var(--bg) 55%, transparent);
   backdrop-filter: blur(4px);
-  animation: flMaskIn .22s var(--ease, ease);
+  animation: flMaskIn var(--dur) var(--ease);
 }
 
 @keyframes flMaskIn {
@@ -861,7 +837,7 @@
   border: 1px solid var(--border);
   border-radius: 18px;
   box-shadow: var(--shadow-3);
-  animation: flPopIn .28s var(--ease-out, ease);
+  animation: flPopIn var(--dur-slow) var(--ease-out);
 }
 
 @keyframes flPopIn {
@@ -940,7 +916,7 @@
   box-shadow: var(--shadow-2);
   cursor: pointer;
   text-align: left;
-  animation: flPopIn .28s var(--ease-out, ease);
+  animation: flPopIn var(--dur-slow) var(--ease-out);
 }
 
 .fl-upl-pill:hover {
@@ -979,8 +955,7 @@
 /* ---------- 窄屏 ---------- */
 
 @media (max-width: 720px) {
-  .fl-head { flex-wrap: wrap; }
-  .fl-search { width: 100%; order: 3; }
+  .fl-search { width: 100%; }
   /* 窄屏（触屏）没有悬停：元信息隐藏，操作按钮常显 */
   .fl-row-side { min-width: 0; }
   .fl-row-meta { display: none; }

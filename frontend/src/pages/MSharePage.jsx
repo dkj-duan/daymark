@@ -7,6 +7,7 @@ import {
   WifiOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import PageHead from '../components/PageHead.jsx';
 import '../styles/mshare.css';
 
 const fmtSize = (n) => {
@@ -174,22 +175,24 @@ export default function MSharePage() {
   return (
     <div className="page ms-screen">
       {/* 顶栏：标题 + 状态徽章 + 主开关 */}
-      <div className="ms-top">
-        <h3>手机传文件</h3>
-        <span className={`ms-pill${running ? ' on' : ''}`}>
-          <i className="dot" />
-          {running ? `会话中 · 剩余 ${fmtDur(remainSec)}` : '未开启'}
-        </span>
-        <span className="ms-sub">扫码在同一局域网互传文件，不经云端</span>
-        <div className="spacer" />
-        {running ? (
+      <PageHead
+        icon={<MobileOutlined />}
+        title="手机传文件"
+        sub="扫码在同一局域网互传文件，不经云端"
+        stats={(
+          <span className={`ms-pill${running ? ' on' : ''}`}>
+            <i className="dot" />
+            {running ? `会话中 · 剩余 ${fmtDur(remainSec)}` : '未开启'}
+          </span>
+        )}
+        acts={running ? (
           <Button danger loading={busy} onClick={stop}
             icon={<CloseOutlined />}>关闭会话</Button>
         ) : (
           <Button type="primary" loading={starting} onClick={start}
             icon={<WifiOutlined />}>开启会话（2 小时）</Button>
         )}
-      </div>
+      />
 
       <div className="ms-body">
         {/* 左：配对卡（macOS 居中构图） */}

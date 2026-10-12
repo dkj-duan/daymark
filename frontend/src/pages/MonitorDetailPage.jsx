@@ -4,13 +4,14 @@ import {
 } from 'antd';
 import {
   AlertOutlined, ArrowLeftOutlined, ClockCircleOutlined, EditOutlined,
-  HistoryOutlined, PauseCircleOutlined, PlayCircleOutlined, SettingOutlined,
+  GlobalOutlined, HistoryOutlined, PauseCircleOutlined, PlayCircleOutlined, SettingOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import * as Charts from '../charts.js';
 import { STATE_TEXT, fmtLatency, pct, uptimeColor, fmtTime, fmtAgo, fmtDuration } from '../util.js';
-import { PageLoading, FreshAt } from '../ui.jsx';
+import { PageLoadingDeferred, FreshAt } from '../ui.jsx';
+import PageHead from '../components/PageHead.jsx';
 import MonitorFormModal from '../MonitorFormModal.jsx';
 
 const RANGES = {
@@ -18,7 +19,6 @@ const RANGES = {
   '24h': { label: '24 小时', ms: 86400e3 },
   '7d': { label: '7 天', ms: 7 * 86400e3 },
 };
-const SITE_HUES = [230, 20, 160, 260, 190, 320, 45, 110];
 const STATE_COLOR = {
   up: 'var(--green)', degraded: 'var(--orange)', down: 'var(--red)',
   paused: 'var(--text3)', pending: 'var(--primary)',
@@ -171,13 +171,18 @@ export default function MonitorDetailPage({ monitorId, go }) {
         </div>
       );
     }
-    return <PageLoading minHeight={200} />;
+    return <PageLoadingDeferred minHeight={200} />;
   }
 
   const cfg = monitor.config ?? {};
   const paused = !monitor.active || monitor.state === 'paused';
-  const hue = SITE_HUES[monitor.id % SITE_HUES.length];
   const certDays = (monitor.message || '').match(/证书剩余 (\d+) 天/);
+  /* 页头副标题：目标地址 + 检查节奏（原来的 .md-hero-url / .md-hero-meta 两行并成一行） */
+  const headSub = [
+    monitor.target,
+    `最近检查 ${monitor.last_check ? fmtAgo(monitor.last_check) : '未检查'}`,
+    `每 ${cfg.interval ?? 60} 秒探测`,
+  ].filter(Boolean).join(' · ');
 
   return (
     <div className="md-detail page-enter">
@@ -186,26 +191,27 @@ export default function MonitorDetailPage({ monitorId, go }) {
           <ArrowLeftOutlined /> 返回列表
         </button>
         <span className="md-top-tip">Esc 也可返回</span>
-        <span style={{ flex: 1 }} />
-        <FreshAt time={freshAt} />
-        <Space size={8} wrap>
-          <Button icon={<ThunderboltOutlined />} onClick={forceCheck}>立即检查</Button>
-          <Button icon={monitor.active ? <PauseCircleOutlined /> : <PlayCircleOutlined />} onClick={togglePause}>
-            {monitor.active ? '暂停' : '恢复'}
-          </Button>
-          <Button icon={<EditOutlined />} onClick={() => setFormOpen(true)}>编辑</Button>
-          <Button danger onClick={del}>删除</Button>
-        </Space>
       </div>
 
-      <div className="md-hero card">
-        <span className="s-logo md-hero-logo" style={{ background: `hsl(${hue} 70% 52%)` }}>
-          {(monitor.name || '?')[0].toUpperCase()}
-        </span>
-        <div className="md-hero-main">
-          <div className="md-hero-title">
-            <h1>{monitor.name}</h1>
-            <Tag style={{ marginInlineEnd: 0 }}>{monitor.type.toUpperCase()}</Tag>
+      <PageHead
+        icon={<GlobalOutlined />}
+        title={monitor.name}
+        sub={headSub}
+        stats={(
+          <div className="md-hero-metrics">
+            <Metric
+              k="当前延迟"
+              v={paused || monitor.state === 'down' ? '—' : fmtLatency(monitor.latency)}
+              color={monitor.state === 'down' ? 'var(--red)' : undefined}
+            />
+            <Metric k="24h 在线率" v={pct(monitor.uptime?.['24h'])} color={uptimeColor(monitor.uptime?.['24h'])} />
+            <Metric k="7 天在线率" v={pct(monitor.uptime?.['7d'])} color={uptimeColor(monitor.uptime?.['7d'])} />
+            <Metric k="30 天在线率" v={pct(monitor.uptime?.['30d'])} color={uptimeColor(monitor.uptime?.['30d'])} />
+          </div>
+        )}
+        acts={(
+          <>
+            <FreshAt time={freshAt} />
             <span
               className="md-state"
               style={{ color: STATE_COLOR[paused ? 'paused' : monitor.state] }}
@@ -213,25 +219,16 @@ export default function MonitorDetailPage({ monitorId, go }) {
               <span className={`dot ${paused ? 'paused' : monitor.state}`} />
               {STATE_TEXT[paused ? 'paused' : monitor.state] || monitor.state}
             </span>
-          </div>
-          <div className="md-hero-url" title={monitor.target}>{monitor.target}</div>
-          <div className="md-hero-meta">
-            <span>最近检查 {monitor.last_check ? fmtAgo(monitor.last_check) : '未检查'}</span>
-            <span>·</span>
-            <span>每 {cfg.interval ?? 60} 秒探测</span>
-          </div>
-        </div>
-        <div className="md-hero-metrics">
-          <Metric
-            k="当前延迟"
-            v={paused || monitor.state === 'down' ? '—' : fmtLatency(monitor.latency)}
-            color={monitor.state === 'down' ? 'var(--red)' : undefined}
-          />
-          <Metric k="24h 在线率" v={pct(monitor.uptime?.['24h'])} color={uptimeColor(monitor.uptime?.['24h'])} />
-          <Metric k="7 天在线率" v={pct(monitor.uptime?.['7d'])} color={uptimeColor(monitor.uptime?.['7d'])} />
-          <Metric k="30 天在线率" v={pct(monitor.uptime?.['30d'])} color={uptimeColor(monitor.uptime?.['30d'])} />
-        </div>
-      </div>
+            <Tag style={{ marginInlineEnd: 0 }}>{monitor.type.toUpperCase()}</Tag>
+            <Button icon={<ThunderboltOutlined />} onClick={forceCheck}>立即检查</Button>
+            <Button icon={monitor.active ? <PauseCircleOutlined /> : <PlayCircleOutlined />} onClick={togglePause}>
+              {monitor.active ? '暂停' : '恢复'}
+            </Button>
+            <Button icon={<EditOutlined />} onClick={() => setFormOpen(true)}>编辑</Button>
+            <Button danger onClick={del}>删除</Button>
+          </>
+        )}
+      />
 
       {monitor.state === 'down' && (
         <Alert type="error" showIcon message="网站异常中" description={monitor.message} style={{ marginBottom: 12 }} />

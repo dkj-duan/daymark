@@ -74,7 +74,7 @@ html, body { height: 100%; margin: 0; }
   border: 1px solid var(--cb-border);
   background: var(--cb-card); color: var(--cb-text2);
   cursor: pointer;
-  transition: background .1s, color .1s, border-color .1s;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .cb-filter:hover { background: var(--cb-hover); color: var(--cb-text); }
 .cb-filter.active {
@@ -111,7 +111,7 @@ html, body { height: 100%; margin: 0; }
   padding: 9px 11px;
   margin-bottom: 8px;
   cursor: pointer;
-  transition: border-color .1s, background .1s, box-shadow .1s;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .cb-item:hover {
   border-color: var(--cb-primary);
@@ -199,4 +199,15 @@ html[data-theme="dark"] .cb-list::-webkit-scrollbar-thumb:hover { background: #4
 
 @media (prefers-reduced-motion: reduce) {
   .cb-item, .cb-filter { transition: none !important; }
+}
+
+/* ===== 动效令牌（与主窗 base.css 同源，小窗自包含；改这里等于改全项目节奏） ===== */
+:root {
+  --dur-fast: .15s;   /* 反馈：hover / 按下 / 选中换色 */
+  --dur: .22s;        /* 标准：局部进场 / 展开收起 */
+  --dur-slow: .3s;    /* 位移类：滑块、面板、整块切换 */
+  --ease: cubic-bezier(.22, .61, .36, 1);
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-slide: cubic-bezier(.645, .045, .355, 1);
+  --enter-y: 8px;
 }

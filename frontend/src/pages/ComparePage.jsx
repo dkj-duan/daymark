@@ -7,6 +7,8 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { allowUserPath } from '../util.js';
+import PageHead from '../components/PageHead.jsx';
+import SegTabs from '../components/SegTabs.jsx';
 import ImageCompare from '../ImageCompare.jsx';
 import '../styles/compare.css';
 import '../styles/images.css';
@@ -910,32 +912,33 @@ export default function ComparePage() {
 
   return (
     <div className="page-compare">
+      {/* 页头：全站统一（components/PageHead.jsx）。对比模式走第二行 tools（SegTabs），
+          「清空」是唯一破坏性动作走 acts；输入态的主操作行（.cmp-actions）留在工作台里 */}
+      <PageHead
+        icon={<DiffOutlined />}
+        title="内容对比"
+        sub={mode === 'dir'
+          ? '对比两棵目录树，找内容不同 / 仅一侧存在的文件；大目录自动走哈希预算'
+          : '支持文本、代码与 docx / xlsx / pptx / pdf（自动抽取内容）；图片支持 png / jpg / webp / gif / bmp'}
+        tools={(
+          <SegTabs
+            items={[
+              { value: 'text', label: '文本', icon: <FileTextOutlined /> },
+              { value: 'image', label: '图片', icon: <PictureOutlined /> },
+              { value: 'dir', label: '文件夹', icon: <FolderOutlined /> },
+            ]}
+            value={mode}
+            onChange={switchMode}
+            ariaLabel="对比模式"
+          />
+        )}
+        acts={(
+          <Button danger icon={<ClearOutlined />} onClick={clearAll}>清空</Button>
+        )}
+      />
+
       {view === 'input' ? (
         <>
-          <div className="cmp-topbar">
-            <div className="cmp-modes">
-              <button type="button" className={`cmp-mode${mode === 'text' ? ' on' : ''}`}
-                onClick={() => switchMode('text')}>
-                <FileTextOutlined /> 文本
-              </button>
-              <button type="button" className={`cmp-mode${mode === 'image' ? ' on' : ''}`}
-                onClick={() => switchMode('image')}>
-                <PictureOutlined /> 图片
-              </button>
-              <button type="button" className={`cmp-mode${mode === 'dir' ? ' on' : ''}`}
-                onClick={() => switchMode('dir')}>
-                <FolderOutlined /> 文件夹
-              </button>
-            </div>
-            <span className="cmp-subtitle">
-              {mode === 'dir'
-                ? '对比两棵目录树，找内容不同 / 仅一侧存在的文件；大目录自动走哈希预算'
-                : '支持文本、代码与 docx / xlsx / pptx / pdf（自动抽取内容）；图片支持 png / jpg / webp / gif / bmp'}
-            </span>
-            <div className="spacer" />
-            <Button danger icon={<ClearOutlined />} onClick={clearAll}>清空</Button>
-          </div>
-
           <div className="cmp-sources">
             {srcCard('A', srcA, setSrcA)}
             <div className="cmp-swap-wrap">

@@ -10,7 +10,8 @@ import {
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { fmtAgo } from '../util.js';
-import { PageLoading, PageEmpty, PageError, BackToTop } from '../ui.jsx';
+import PageHead from '../components/PageHead.jsx';
+import { PageLoadingDeferred, PageEmpty, PageError, BackToTop } from '../ui.jsx';
 import { useInfiniteScroll } from '../hooks.js';
 
 const PAGE_SIZE = 40;
@@ -651,33 +652,33 @@ export default function GitPage({ initialQ }) {
 
   return (
     <div className="page-screen git-screen">
-      <div className="gt-head">
-        <div className="gt-head-top">
-          <h1>
-            Git 项目
-            <span className="sub">滚动加载 · 自动进日报</span>
-          </h1>
-          <div className="td-head-acts">
-            <button
-              type="button"
-              className="v4-btn ghost sm"
-              disabled={!projects?.length || syncingAll}
-              onClick={syncAll}
-            >
-              <SyncOutlined spin={syncingAll} /> 全部同步
-            </button>
-          </div>
-        </div>
-        <div className="gt-summary-line" aria-label="Git 统计">
-          <b>{stats?.total ?? '—'}</b> 总提交
-          {' · '}
-          <b className={stats?.today ? 'hot' : ''}>{stats?.today ?? '—'}</b> 今日
-          {' · '}
-          <b>{stats?.active ?? '—'}</b> 活跃
-          {' · '}
-          <b>{stats?.projects ?? '—'}</b> 监听
-        </div>
-      </div>
+      <PageHead
+        icon={<GithubOutlined />}
+        title="Git 项目"
+        sub="滚动加载 · 自动进日报"
+        statsLabel="Git 统计"
+        stats={(
+          <>
+            <b>{stats?.total ?? '—'}</b> 总提交
+            {' · '}
+            {/* 今日提交不是告警：不加 .hot（红色留给逾期/异常那类） */}
+            <b>{stats?.today ?? '—'}</b> 今日
+            {' · '}
+            <b>{stats?.active ?? '—'}</b> 活跃
+            {' · '}
+            <b>{stats?.projects ?? '—'}</b> 监听
+          </>
+        )}
+        acts={(
+          <Button
+            icon={<SyncOutlined spin={syncingAll} />}
+            disabled={!projects?.length || syncingAll}
+            onClick={syncAll}
+          >
+            全部同步
+          </Button>
+        )}
+      />
 
       <div className="gt-body">
         <ProjectRail
@@ -733,7 +734,7 @@ export default function GitPage({ initialQ }) {
             {entries.length === 0 && loadErr ? (
               <PageError onRetry={() => fetchPage(1, { append: false })} />
             ) : entries.length === 0 && loading ? (
-              <PageLoading minHeight={120} />
+              <PageLoadingDeferred minHeight={120} />
             ) : entries.length === 0 ? (
               <PageEmpty description={hasFilter ? '没有符合条件的提交' : '还没有提交记录'} minHeight={40} />
             ) : (

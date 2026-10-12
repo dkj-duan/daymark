@@ -10,6 +10,7 @@ import {
 import { api } from '../api.js';
 import { allowUserPath } from '../util.js';
 import Particles from '../Particles.jsx';
+import PageHead from '../components/PageHead.jsx';
 import '../styles/videos.css';
 import { MAX_SRCS, ACCEPT, FRAME_COUNT, TOOLS, CROP_RATIOS, PRESETS } from './videos/constants.jsx';
 import { baseName, fmtTime, formatBytes } from './videos/utils.js';
@@ -641,6 +642,16 @@ export default function VideosPage({ initialTool = null }) {
 
   return (
     <div className="vid-tools-screen">
+      <PageHead
+        icon={<VideoCameraOutlined />}
+        title="视频处理"
+        sub="批量视频处理 · 本地 FFmpeg 执行 · 数据不出本机"
+        acts={(
+          <Button type="primary" icon={<PlusOutlined />} onClick={pickFiles}>
+            添加
+          </Button>
+        )}
+      />
       {busy && (
         <div className="vid-busy-overlay" role="status" aria-live="polite">
           <div className="vid-busy-card">
@@ -826,51 +837,45 @@ export default function VideosPage({ initialTool = null }) {
             )}
           </div>
 
-          {/* 底部源列表 */}
-          <div className="vid-tools-thumbs">
-            <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={pickFiles}>
-              添加
-            </Button>
-            {srcs.map((p, i) => (
-              <button
-                key={p}
-                type="button"
-                className={`vid-tools-thumb${i === activeIdx ? ' active' : ''}`}
-                onClick={() => setActiveIdx(i)}
-                title={p}
-              >
-                <span className="name">{baseName(p)}</span>
-                <span
-                  className="rm"
-                  role="button"
-                  aria-label="移除"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSrcs((prev) => prev.filter((x) => x !== p));
-                    if (i === activeIdx) setActiveIdx(0);
-                  }}
+          {/* 底部源列表（添加源在页头；没有源时整条不渲染，别留一个空玻璃条） */}
+          {srcs.length > 0 && (
+            <div className="vid-tools-thumbs">
+              {srcs.map((p, i) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={`vid-tools-thumb${i === activeIdx ? ' active' : ''}`}
+                  onClick={() => setActiveIdx(i)}
+                  title={p}
                 >
-                  ×
-                </span>
-              </button>
-            ))}
-          </div>
+                  <span className="name">{baseName(p)}</span>
+                  <span
+                    className="rm"
+                    role="button"
+                    aria-label="移除"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSrcs((prev) => prev.filter((x) => x !== p));
+                      if (i === activeIdx) setActiveIdx(0);
+                    }}
+                  >
+                    ×
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </section>
 
         {/* 右侧浮空工具坞 */}
         <aside className="vid-tools-dock">
           <div className="vid-tools-dock-top">
-            <div className="title">
-              <span className="ico"><VideoCameraOutlined /></span>
-              视频处理
-            </div>
+            {/* 页头已有「视频处理」与「添加」，这里只留源数量与本页的破坏性操作 */}
             <span className="count">{srcs.length}/{MAX_SRCS}</span>
             <div className="spacer" />
-            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={pickFiles}>
-              添加
-            </Button>
             <Button
               size="small"
+              danger
               icon={<ClearOutlined />}
               disabled={!srcs.length}
               onClick={() => { setSrcs([]); setResults([]); setActiveIdx(0); }}
@@ -908,6 +913,8 @@ export default function VideosPage({ initialTool = null }) {
             )}
           </div>
 
+          {/* 工具切换条：留在参数坞里（分组各占一整行 + 坞内滚动）——
+              搬到页头标题行会把标题挤成好几行，工作区也少一截高度 */}
           <div className="vid-tools-toolbar" role="tablist" aria-label="视频工具">
             <div className="tool-group-label">编辑</div>
             {TOOLS.filter((t) => !['merge', 'audio', 'frames', 'gif'].includes(t.key)).map((tb) => (

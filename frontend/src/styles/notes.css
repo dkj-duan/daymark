@@ -10,14 +10,13 @@
   z-index: 30;
 }
 
-/* ---- 列表页顶栏：标题 / 搜索 / 同步 / 新建（与详情页操作条同一套控件规格） ---- */
-.notes-top { display: flex; align-items: center; gap: 10px; }
-.notes-top-name { font-size: 14px; font-weight: 700; color: var(--text); flex: none; }
+/* ---- 页头：列表页统一走 components/PageHead.jsx（样式在 base.css 的 .page-head）；
+       这里只留页头内笔记自己的控件（搜索框 / 同步 chip） ---- */
 .notes-search {
   display: flex; align-items: center; gap: 6px; flex: none; width: 260px;
   border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px;
   background: var(--surface-2); color: var(--text3);
-  transition: border-color var(--dur-fast), box-shadow var(--dur-fast), width var(--dur), background var(--dur-fast);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), width var(--dur) var(--ease), background var(--dur-fast) var(--ease);
 }
 .notes-search:focus-within {
   width: 340px; border-color: var(--primary); background: var(--card);
@@ -34,16 +33,8 @@
   font-size: 10px; padding: 2px; display: flex; border-radius: 50%;
 }
 .ns-clear:hover { color: var(--text); background: var(--surface-3); }
-.notes-top-r { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-/* 与 .nf-ops 按钮同规格 */
-.notes-top .ant-btn-sm {
-  height: 28px;
-  border-radius: 8px;
-  padding: 0 12px;
-  font-size: 12px;
-  gap: 6px;
-}
-.notes-top .notes-sync-chip {
+/* 页头动作区一律用 antd 默认尺寸（规格在 base.css），这里只管笔记自己的同步 chip */
+.page-head .notes-sync-chip {
   height: 28px;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -54,7 +45,7 @@
   padding: 0 10px;
   gap: 6px;
 }
-.notes-top .notes-sync-chip.on {
+.page-head .notes-sync-chip.on {
   border-color: var(--primary);
   background: var(--primary-weak);
   color: var(--primary);
@@ -67,7 +58,7 @@
   cursor: default; white-space: nowrap;
 }
 .notes-sync-chip.on { color: var(--primary); border-color: var(--primary); border-style: solid; background: var(--primary-weak); }
-.notes-sync-chip.clickable { cursor: pointer; transition: color var(--dur-fast), border-color var(--dur-fast), background var(--dur-fast); }
+.notes-sync-chip.clickable { cursor: pointer; transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease); }
 .notes-sync-chip.clickable:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-weak); }
 .chip-badge {
   display: inline-flex; align-items: center; gap: 2px; margin-left: 2px;
@@ -92,11 +83,11 @@
   border: 1px solid var(--border); border-radius: 12px;
   background: var(--card); padding: 12px 14px 10px; cursor: pointer;
   display: flex; flex-direction: column; gap: 5px; min-height: 188px;
-  transition: border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .note-card:hover { border-color: var(--primary); box-shadow: var(--shadow-1); }
 .note-card:active { transform: scale(.99); }
-.note-card.focus-hit { animation: noteRing 1.2s ease 2; }
+.note-card.focus-hit { animation: noteRing 1.2s var(--ease) 2; }
 @keyframes noteRing {
   0%, 100% { box-shadow: none; }
   50% { box-shadow: 0 0 0 3px var(--primary-weak); }
@@ -117,9 +108,9 @@
 .nc-meta { display: flex; gap: 8px; font-size: 11px; color: var(--text3); white-space: nowrap; flex: none; }
 
 /* ---- 全屏编辑页：顶栏 / 附件条 / 编辑器 / 状态条 ---- */
-.notes-full { animation: nfEnter .18s ease both; }
+.notes-full { animation: nfEnter var(--dur-fast) var(--ease) both; }
 @keyframes nfEnter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.notes-full.focus-hit { animation: noteRing 1.2s ease 2; }
+.notes-full.focus-hit { animation: noteRing 1.2s var(--ease) 2; }
 .nf-top { display: flex; align-items: center; gap: 8px; }
 .nf-title {
   flex: 1; min-width: 0; font: inherit; font-weight: 700; font-size: 20px;
@@ -455,7 +446,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
   border-radius: 14px;
   box-shadow: 0 12px 40px rgba(15, 23, 42, .14), 0 2px 8px rgba(15, 23, 42, .08);
   padding: 12px; display: flex; flex-direction: column; gap: 8px;
-  animation: naiIn .16s ease both;
+  animation: naiIn var(--dur-fast) var(--ease) both;
 }
 /* 贴光标召唤（空格 / 工具栏 ✦）：left/top 由 placeFloating 按视口算好写进 style */
 .nai-panel.at-caret { right: auto; }
@@ -464,7 +455,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
   display: flex; align-items: center; gap: 8px;
   border: 1px solid var(--border); border-radius: 10px;
   padding: 8px 10px; background: var(--bg, #fff);
-  transition: border-color .15s, box-shadow .15s;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .nai-inputrow:focus-within {
   border-color: var(--primary);
@@ -531,7 +522,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
   background: var(--card); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: 0 10px 32px rgba(15, 23, 42, .16), 0 2px 8px rgba(15, 23, 42, .08);
   padding: 5px; display: flex; flex-direction: column;
-  animation: naiIn .12s ease both;
+  animation: naiIn var(--dur-fast) var(--ease) both;
 }
 .nai-ctx button {
   display: flex; align-items: center; gap: 8px;
@@ -578,7 +569,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
   box-shadow: 0 8px 28px rgba(15, 23, 42, .14), 0 1px 3px rgba(15, 23, 42, .08);
   font-size: 12px; color: var(--text2); white-space: nowrap;
   overflow: hidden;                     /* 顶部进度带裁成胶囊形 */
-  animation: naiChipIn .22s var(--ease-out) both;
+  animation: naiChipIn var(--dur) var(--ease-out) both;
 }
 @keyframes naiChipIn {
   from { opacity: 0; transform: translate(-50%, 10px) scale(.94); }
@@ -588,7 +579,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
 .nai-chip.is-busy::after {
   content: ''; position: absolute; top: 0; left: -40%; width: 38%; height: 2px;
   background: var(--primary); opacity: .55; border-radius: 0 2px 2px 0;
-  animation: naiChipSlide 1.3s ease-in-out infinite;
+  animation: naiChipSlide 1.3s var(--ease) infinite;
 }
 @keyframes naiChipSlide {
   0% { left: -40%; }
@@ -596,7 +587,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
 }
 .nai-chip-dot {
   width: 7px; height: 7px; border-radius: 50%; background: var(--primary); flex: none;
-  animation: naiChipPulse 1.2s ease-in-out infinite;
+  animation: naiChipPulse 1.2s var(--ease) infinite;
 }
 @keyframes naiChipPulse {
   0%, 100% { opacity: .25; transform: scale(.8); }
@@ -610,7 +601,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
   color: var(--primary); font-size: 12px;
   display: inline-flex; align-items: center; gap: 4px;
   border-radius: 999px; padding: 4px 10px;
-  transition: background .14s, color .14s;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .nai-chip button:hover { background: var(--primary-weak); }
 .nai-chip .nai-chip-stop { background: var(--surface-3); color: var(--text); }
@@ -635,7 +626,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
 }
 /* 工具栏/按钮/状态条仍禁止误选中 */
 .nf-ops,
-.notes-top,
+.page-head,
 .notes-statusbar,
 .nf-tags-row,
 .np-atts {

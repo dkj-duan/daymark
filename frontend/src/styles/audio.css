@@ -1,4 +1,6 @@
 /* 音频处理页（aud- 前缀）：五页签工作台。
+   页头已统一到 components/PageHead.jsx（.page-head，实色 32px 图标块），模式页签用
+   components/SegTabs.jsx。
    布局铁律：页面固定视口高度，全局滚动条消灭——
    舞台/结果托盘各自内部滚动，底部动作坞固定不随内容滚动。 */
 .app-content:has(.aud-screen) { overflow: hidden; }
@@ -27,44 +29,10 @@
 }
 .aud-scroll::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.45); }
 
-/* ---------- 顶栏：分段页签（对齐对比页 cmp-modes）+ 状态 ---------- */
-.aud-top {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.aud-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 4px;
-  background: var(--surface-3, rgba(128, 128, 128, 0.1));
-  border-radius: 10px;
-}
-.aud-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  border-radius: 8px;
-  padding: 6px 16px;
-  font-size: 13px;
-  cursor: pointer;
-  opacity: 0.72;
-  transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease,
-    box-shadow 0.15s ease;
-}
-.aud-tab:hover { opacity: 1; }
-.aud-tab.on {
-  background: var(--primary, #2563eb);
-  color: #fff;
-  opacity: 1;
-  font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
-}
+/* ---------- 页头与模式页签：已统一到 components/PageHead.jsx（base.css 的 .page-head）
+   + components/SegTabs.jsx（base.css 的 .seg-tabs）----------
+   原 .aud-top（顶栏）/ .aud-tabs / .aud-tab（自成一派、无滑动的分段）已删除；
+   FFmpeg 状态胶囊走页头 acts，错误态安装条 .aud-install 仍在页头下方。 */
 
 /* ---------- 安装条 ---------- */
 .aud-install {
@@ -109,7 +77,7 @@
   border-radius: var(--radius, 14px);
   background: var(--soft, rgba(128, 128, 128, 0.03));
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .aud-empty:hover {
   border-color: var(--primary, #2563eb);
@@ -235,7 +203,7 @@
   padding: 3px 13px;
   font-size: 12.5px;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .aud-eq-preset:hover { border-color: var(--primary, #2563eb); }
 .aud-eq-preset.on {
@@ -350,7 +318,7 @@
   flex-direction: column;
   gap: 8px;
   max-height: clamp(170px, 34vh, 300px);
-  animation: audTrayIn 0.22s var(--ease-out, ease-out);
+  animation: audTrayIn var(--dur) var(--ease-out);
 }
 @keyframes audTrayIn {
   from { opacity: 0; transform: translateY(6px); }

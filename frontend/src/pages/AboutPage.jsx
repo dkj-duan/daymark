@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Collapse, Progress, Space, Typography } from 'antd';
 import {
-  CheckCircleOutlined, CloudDownloadOutlined, LinkOutlined, ReloadOutlined, SyncOutlined,
+  CheckCircleOutlined, CloudDownloadOutlined, InfoCircleOutlined, LinkOutlined,
+  ReloadOutlined, SyncOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
-import BrandMark from '../BrandMark.jsx';
+import PageHead from '../components/PageHead.jsx';
 
 const REPO_URL = 'https://gitee.com/duan_kangjia/vigil';
 const RELEASES_URL = `${REPO_URL}/releases`;
@@ -86,12 +87,14 @@ export default function AboutPage({ version }) {
 
   return (
     <div className="about-page page-enter">
+      {/* 页头：原来卡片里的 .about-hero（BrandMark + 标题 + 副标题）已并入统一页头，
+          卡片里的版本 / 检查更新等 kv 行原样保留 */}
+      <PageHead
+        icon={<InfoCircleOutlined />}
+        title="关于"
+        sub="留下每天的轨迹 · 本地日报与效率工具"
+      />
       <div className="card">
-        <div className="about-hero">
-          <BrandMark size={56} />
-          <Typography.Title level={3} style={{ margin: 0 }}>日迹 Daymark</Typography.Title>
-          <Typography.Text type="secondary">留下每天的轨迹 · 本地日报与效率工具</Typography.Text>
-        </div>
         <div className="kv-row">
           <span className="k">当前版本</span>
           <span>v{currentVer}</span>

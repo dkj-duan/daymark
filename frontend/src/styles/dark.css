@@ -98,7 +98,6 @@ html[data-theme="dark"] .ant-btn-default:not(.port-kill-btn):hover:not(:disabled
 }
 html[data-theme="dark"] .top-date { color: var(--text2); }
 html[data-theme="dark"] .app-footer { color: var(--text3); }
-html[data-theme="dark"] .page-title .sub { color: var(--text3); }
 html[data-theme="dark"] .quick-area textarea { background: var(--surface); color: var(--text); }
 html[data-theme="dark"] .hotkey-capture { background: var(--surface-2); border-color: var(--border); }
 html[data-theme="dark"] .hotkey-capture:hover:not(.disabled) {
@@ -142,7 +141,6 @@ html[data-theme="dark"] .chart-tip {
   box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
 }
 html[data-theme="dark"] .md-metric-k,
-html[data-theme="dark"] .md-hero-meta,
 html[data-theme="dark"] .md-panel-extra,
 html[data-theme="dark"] .md-kv span,
 html[data-theme="dark"] .md-top-tip,

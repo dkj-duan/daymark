@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   App as AntApp, Button, Input, Modal, Space,
 } from 'antd';
-import { SaveOutlined } from '@ant-design/icons';
+import { SaveOutlined, SettingOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
-import { PageLoading } from '../ui.jsx';
+import { PageLoadingDeferred } from '../ui.jsx';
+import PageHead from '../components/PageHead.jsx';
 import { SECTION_GROUPS, SECTIONS, SECTION_ALIASES } from './settings/settingsMeta.js';
 import {
   fmtMb, MAX_AVATAR_MB, readImageAsDataURL, shrinkAvatar,
@@ -144,7 +145,7 @@ export default function SettingsPage({
     return () => window.removeEventListener('beforeunload', onBefore);
   }, [dirty]);
 
-  if (!s) return <PageLoading minHeight={200} />;
+  if (!s) return <PageLoadingDeferred minHeight={200} />;
 
   const set = (patch) => setS((old) => ({ ...old, ...patch }));
   const setApp = (patch) => setAppCfg((old) => ({ ...old, ...patch }));
@@ -858,24 +859,25 @@ export default function SettingsPage({
 
   return (
     <div className="settings-page">
-      <div className="settings-top">
-        <div>
-          <div className="page-title" style={{ margin: 0 }}>设置</div>
-          <div className="settings-top-sub">所有数据保存在本机，不会上传</div>
-        </div>
-        <div className="settings-top-actions">
-          {dirty && <span className="settings-dirty">● 有未保存修改</span>}
-          <Button
-            type="primary"
-            icon={<SaveOutlined />}
-            onClick={doSave}
-            loading={saving}
-            disabled={!dirty && !saving}
-          >
-            保存设置
-          </Button>
-        </div>
-      </div>
+      <PageHead
+        icon={<SettingOutlined />}
+        title="设置"
+        sub="按分组找设置项 · 所有数据保存在本机，不会上传"
+        acts={(
+          <>
+            {dirty && <span className="settings-dirty">● 有未保存修改</span>}
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              onClick={doSave}
+              loading={saving}
+              disabled={!dirty && !saving}
+            >
+              保存设置
+            </Button>
+          </>
+        )}
+      />
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">

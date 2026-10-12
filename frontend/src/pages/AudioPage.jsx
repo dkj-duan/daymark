@@ -9,6 +9,8 @@ import WaveSurfer from 'wavesurfer.js';
 import TimelinePlugin from 'wavesurfer.js/dist/plugins/timeline.esm.js';
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js';
 import { api } from '../api.js';
+import PageHead from '../components/PageHead.jsx';
+import SegTabs from '../components/SegTabs.jsx';
 import { useFfmpeg } from './videos/useFfmpeg.js';
 import { useVideoSources } from './videos/useVideoSources.js';
 import '../styles/audio.css';
@@ -946,24 +948,26 @@ export default function AudioPage() {
 
   return (
     <div className="page aud-screen">
-      {/* 顶栏：分段页签 + FFmpeg 状态 */}
-      <div className="aud-top">
-        <div className="aud-tabs">
-          {TABS.map((t) => (
-            <button key={t.key} type="button"
-              className={`aud-tab${tab === t.key ? ' on' : ''}`}
-              onClick={() => { setTab(t.key); setResults(null); }}>
-              {t.icon}<span>{t.label}</span>
-            </button>
-          ))}
-        </div>
-        <div className="spacer" />
-        {ffmpeg && (
+      {/* 页头：全站统一（components/PageHead.jsx）。模式页签走第二行 tools（SegTabs）；
+          FFmpeg 胶囊走 acts（与录屏页的 FFmpeg 状态同一个位置），故副标题不再重复「需 FFmpeg」 */}
+      <PageHead
+        icon={<AudioOutlined />}
+        title="音频处理"
+        sub="人声伴奏分离、降噪、分段裁剪、合并、渐变音量、均衡器、转码导出"
+        tools={(
+          <SegTabs
+            items={TABS.map((t) => ({ value: t.key, label: t.label, icon: t.icon }))}
+            value={tab}
+            onChange={(k) => { setTab(k); setResults(null); }}
+            ariaLabel="音频处理模式"
+          />
+        )}
+        acts={ffmpeg ? (
           <Tag color={ffmpeg.available ? 'blue' : 'red'}>
             {ffmpeg.available ? 'FFmpeg 已就绪' : 'FFmpeg 未安装'}
           </Tag>
-        )}
-      </div>
+        ) : null}
+      />
 
       <input ref={inputRef} type="file" multiple hidden
         accept=".mp3,.m4a,.aac,.wav,.flac,.opus,.ogg,.wma,audio/*"

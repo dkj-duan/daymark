@@ -9,8 +9,9 @@ import {
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../api.js';
+import FlipClock from '../components/FlipClock.jsx';
 import { fmtAgo } from '../util.js';
-import { PageLoading, PageError } from '../ui.jsx';
+import { PageLoadingDeferred, PageError } from '../ui.jsx';
 
 dayjs.extend(isoWeek);
 
@@ -207,7 +208,7 @@ export default function HomePage({ profile, go }) {
   const hiddenTodos = Math.max(0, todoTotal - todos.length);
 
   if (!home && loadError) return <PageError onRetry={load} />;
-  if (!home) return <PageLoading minHeight={240} />;
+  if (!home) return <PageLoadingDeferred minHeight={240} />;
 
   const name = profile?.name || '';
   const g = greetingOf();
@@ -227,16 +228,21 @@ export default function HomePage({ profile, go }) {
       {/* 顶栏：日期徽章 + 问候 + 主操作 */}
       <header className="v4-head enter" style={{ '--d': '0ms' }}>
         <div className="v4-date">
-          <div className="v4-daynum">{String(dayNum).padStart(2, '0')}</div>
+          {/* 左侧：实色翻页时钟（自带 1s 定时器，只它自己重渲染） */}
+          <FlipClock />
           <div className="v4-date-side">
             <div className="v4-date-top">
-              <span>{now.month() + 1}月</span>
+              <span>{now.month() + 1}月{dayNum}日</span>
               <span className="v4-dot" />
               <span>周{WEEKDAY_CN[now.day()]}</span>
             </div>
-            <div className="v4-weekpips" aria-label={`第 ${weekOfDay} / 7 天`}>
+            <div className="v4-weekpips" aria-label={`本周第 ${weekOfDay} 天，共 7 天`}>
               {Array.from({ length: 7 }, (_, i) => (
-                <i key={i} className={i + 1 <= weekOfDay ? 'on' : ''} />
+                <i
+                  key={i}
+                  style={{ '--i': i }}
+                  className={i + 1 < weekOfDay ? 'on' : (i + 1 === weekOfDay ? 'on today' : '')}
+                />
               ))}
             </div>
           </div>

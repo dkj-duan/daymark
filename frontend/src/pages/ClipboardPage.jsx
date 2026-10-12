@@ -6,7 +6,8 @@ import {
   SnippetsOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
-import { PageLoading, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import PageHead from '../components/PageHead.jsx';
 import SlideConfirm from '../SlideConfirm.jsx';
 import { useInfiniteScroll, debounce } from '../hooks.js';
 
@@ -324,7 +325,9 @@ export default function ClipboardPage({ initialQ = '' }) {
   };
 
   if (items === null && loadError) return <PageError onRetry={load} />;
-  if (items === null) return <PageLoading minHeight={200} />;
+  /* 占位延迟 220ms 才出现：本地 SQLite 几十毫秒就返回，立刻转圈会「闪一下再换内容」，
+     那一下正是头部看起来「突然冒出来」的来源（AGENTS 的加载占位约定） */
+  if (items === null) return <PageLoadingDeferred minHeight={200} />;
 
   const pinnedCount = items.filter((it) => it.pinned).length;
 
@@ -337,26 +340,22 @@ export default function ClipboardPage({ initialQ = '' }) {
   ];
 
   return (
-    <div className="page-screen clipboard-screen">
-      <header className="clip-head">
-        <div className="clip-head-title">
-          <span className="clip-head-ico"><SnippetsOutlined /></span>
-          <div className="clip-head-text">
-            <h1 className="page-title">剪贴板</h1>
-            <span className="clip-head-sub">
-              共 {allTotal} 条{pinnedCount ? ` · 置顶 ${pinnedCount}` : ''}
-              <i>复制过的文字 / 图片 / 文件，点一下就能再复制</i>
-            </span>
-          </div>
-        </div>
-        <div className="clip-head-acts">
-          <FreshAt time={freshAt} />
-          <Button icon={<ReloadOutlined spin={busy} />} loading={busy} onClick={load}>刷新</Button>
-          <SlideConfirm danger label="滑动清空历史" doneLabel="已清空" busy={false}
-            style={{ width: 210, flex: 'none' }}
-            onConfirm={runClear} />
-        </div>
-      </header>
+    /* switch-enter：内容替换占位时整块进场（头部 + 主体一起），别让头部单独「冒出来」 */
+    <div className="page-screen clipboard-screen switch-enter">
+      <PageHead
+        icon={<SnippetsOutlined />}
+        title="剪贴板"
+        sub={`共 ${allTotal} 条${pinnedCount ? ` · 置顶 ${pinnedCount}` : ''} · 复制过的文字 / 图片 / 文件，点一下就能再复制`}
+        acts={(
+          <>
+            <FreshAt time={freshAt} />
+            <Button icon={<ReloadOutlined spin={busy} />} loading={busy} onClick={load}>刷新</Button>
+            <SlideConfirm danger label="滑动清空历史" doneLabel="已清空" busy={false}
+              style={{ width: 210, flex: 'none' }}
+              onConfirm={runClear} />
+          </>
+        )}
+      />
 
       <div className="clip-body card">
         <div className="clip-toolbar">
@@ -388,33 +387,37 @@ export default function ClipboardPage({ initialQ = '' }) {
         </div>
 
         <div className="clip-list" ref={listRef}>
-          {shown.length === 0 ? (
-            <Empty
-              style={{ padding: '56px 0' }}
-              imageStyle={{ height: 72 }}
-              description={q || kind
-                ? '没有匹配的记录'
-                : '还没有记录。复制任意文字、图片或文件，就会自动出现在这里（桌面模式）。'}
-            />
-          ) : sections.map((sec) => (
-            <React.Fragment key={sec.key}>
-              <div className="clip-day">
-                <span className="clip-day-label">{sec.label}</span>
-                <span className="clip-day-count">{sec.items.length}</span>
-                <span className="clip-day-line" aria-hidden="true" />
-              </div>
-              {sec.items.map((it) => (
-                <ClipCard
-                  key={it.id}
-                  it={it}
-                  onCopy={copyItem}
-                  onPin={pinItem}
-                  onDelete={deleteItem}
-                  onRead={setReader}
-                />
-              ))}
-            </React.Fragment>
-          ))}
+          {/* 切类型 / 搜索时内容重放一次进场。不要给 .clip-list 加 key：滚动容器重挂后
+              useInfiniteScroll 的监听还挂在旧节点上，下拉加载会静默失灵 */}
+          <div className="clip-switch switch-enter" key={`${kind}|${q}`}>
+            {shown.length === 0 ? (
+              <Empty
+                style={{ padding: '56px 0' }}
+                imageStyle={{ height: 72 }}
+                description={q || kind
+                  ? '没有匹配的记录'
+                  : '还没有记录。复制任意文字、图片或文件，就会自动出现在这里（桌面模式）。'}
+              />
+            ) : sections.map((sec) => (
+              <React.Fragment key={sec.key}>
+                <div className="clip-day">
+                  <span className="clip-day-label">{sec.label}</span>
+                  <span className="clip-day-count">{sec.items.length}</span>
+                  <span className="clip-day-line" aria-hidden="true" />
+                </div>
+                {sec.items.map((it) => (
+                  <ClipCard
+                    key={it.id}
+                    it={it}
+                    onCopy={copyItem}
+                    onPin={pinItem}
+                    onDelete={deleteItem}
+                    onRead={setReader}
+                  />
+                ))}
+              </React.Fragment>
+            ))}
+          </div>
           {hasMore && !loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">下拉加载更多…</span></div>}
           {loadingMore && <div className="scroll-load-end"><span className="scroll-load-text">加载中…</span></div>}
           {!hasMore && shown.length > 0 && (

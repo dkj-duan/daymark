@@ -1,6 +1,6 @@
 /* PDF 工具集页（pdfs- 前缀）：左轨工作台 + 右舞台预览。
    布局铁律：页面固定视口高度，全局滚动条消灭——
-   文件列表 / 参数 / 舞台预览各自内部滚动，左轨底部保存与运行固定。 */
+   文件列表 / 参数 / 舞台预览各自内部滚动，左轨底部保存位置固定。 */
 .app-content:has(.pdfs-screen) { overflow: hidden; }
 
 .page.pdfs-screen {
@@ -35,14 +35,9 @@
   padding: 12px 14px;
 }
 
-/* ---------- 顶栏：工具页签（对齐音频页分段控件）+ 状态 ---------- */
-.pdfs-top {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
+/* ---------- 页头：已统一到 components/PageHead.jsx（base.css 的 .page-head）——
+   原来的 .pdfs-top 工具条外壳已删除（工具清单移进页头第二行 tools）；
+   .pdfs-tools / .pdfs-tool 仍是那排工具清单本身的样式 ---------- */
 .pdfs-tools {
   display: flex;
   gap: 4px;
@@ -60,8 +55,8 @@
   font-size: 13px;
   cursor: pointer;
   opacity: 0.72;
-  transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease,
-    box-shadow 0.15s ease;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 .pdfs-tool:hover { opacity: 1; }
 .pdfs-tool.on {
@@ -100,7 +95,7 @@
   border-radius: 12px;
 }
 
-/* 左轨：文件卡吃掉全部余量，参数/保存/运行自然沉底 */
+/* 左轨：文件卡吃掉全部余量，参数/保存位置自然沉底（运行主操作在页头 acts 里） */
 .pdfs-rail {
   flex: none;
   width: 300px;
@@ -213,7 +208,7 @@
 .pdfs-seg .ant-radio-button-wrapper { flex: 1; text-align: center; }
 .pdfs-checks { flex-direction: row; gap: 14px; flex-wrap: wrap; }
 
-/* 左轨底部：保存位置 + 运行 */
+/* 左轨底部：保存位置 */
 .pdfs-savebox {
   flex: none;
   display: flex;
@@ -226,9 +221,6 @@
   gap: 6px;
 }
 .pdfs-savebox-row .ant-input { font-size: 12px; }
-.pdfs-rail .ant-btn-primary {
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
-}
 
 /* 右舞台：预览画布 */
 .pdfs-stage {
@@ -267,7 +259,7 @@
   cursor: pointer;
   border: 1.5px dashed var(--border, rgba(128, 128, 128, 0.3));
   border-radius: 12px;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .pdfs-drop:hover {
   border-color: var(--primary, #2563eb);
@@ -444,7 +436,7 @@
   padding: 8px;
   cursor: grab;
   background: var(--card);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .pdfs-page-card:hover {
   border-color: var(--primary, #2563eb);
@@ -465,7 +457,7 @@
   max-width: 100%;
   max-height: 132px;
   object-fit: contain;
-  transition: transform 0.18s ease;
+  transition: transform var(--dur-fast) var(--ease);
 }
 .pdfs-page-card .ph .no {
   position: absolute;

@@ -5,6 +5,8 @@ import {
   QrcodeOutlined, ScanOutlined, DeleteOutlined, SaveOutlined, FolderOpenOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import PageHead from '../components/PageHead.jsx';
+import SegTabs from '../components/SegTabs.jsx';
 import { base64ToBlob } from './images/utils/fileUtils.js';
 import '../styles/qr.css';
 
@@ -212,28 +214,36 @@ export default function QrPage() {
 
   return (
     <div className="page qr-screen">
-      {/* 顶栏：分段页签 + 能力状态 */}
-      <div className="qr-top">
-        <div className="qr-tabs">
-          <button type="button" className={`qr-tab${tab === 'gen' ? ' on' : ''}`}
-            onClick={() => setTab('gen')}>
-            <QrcodeOutlined /><span>生成</span>
-          </button>
-          <button type="button" className={`qr-tab${tab === 'dec' ? ' on' : ''}`}
-            onClick={() => setTab('dec')}>
-            <ScanOutlined /><span>识别</span>
-          </button>
-        </div>
-        <div className="spacer" />
-        {probed ? (
-          <Space size={6}>
+      {/* 页头：模式切换进第二行 tools，生成/识别主操作按当前模式落在 acts 最右 */}
+      <PageHead
+        icon={<QrcodeOutlined />}
+        title="二维码"
+        sub="文本 / 链接 / Wi-Fi 生成二维码图片 · 图片、拖放或截图粘贴识别内容"
+        stats={probed ? (
+          <>
             <Tag color={canGen ? 'blue' : 'red'}>{canGen ? '生成可用' : '生成未装'}</Tag>
             <Tag color={canDec ? 'blue' : 'red'}>{canDec ? '识别可用' : '识别未装'}</Tag>
-          </Space>
-        ) : (
-          <Tag color="default">检测中…</Tag>
+          </>
+        ) : <Tag color="default">检测中…</Tag>}
+        tools={(
+          <SegTabs
+            items={[
+              { value: 'gen', label: '生成', icon: <QrcodeOutlined /> },
+              { value: 'dec', label: '识别', icon: <ScanOutlined /> },
+            ]}
+            value={tab}
+            onChange={setTab}
+            ariaLabel="二维码模式"
+          />
         )}
-      </div>
+        acts={tab === 'gen' ? (
+          <Button type="primary" loading={genBusy} disabled={!canGenerate}
+            onClick={generate}>生成二维码</Button>
+        ) : (
+          <Button type="primary" icon={<FileImageOutlined />} loading={decBusy}
+            onClick={() => fileRef.current?.click()}>选择图片识别</Button>
+        )}
+      />
 
       {probed && (!canGen || !canDec) && (
         <div className="qr-install">
@@ -327,8 +337,6 @@ export default function QrPage() {
                 </Checkbox>
                 <div className="spacer" />
                 {genMode === 'text' && <span className="qr-char-count">{text.length}/2000</span>}
-                <Button type="primary" loading={genBusy} disabled={!canGenerate}
-                  onClick={generate}>生成二维码</Button>
               </div>
             </div>
 

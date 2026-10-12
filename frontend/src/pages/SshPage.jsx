@@ -5,6 +5,7 @@ import {
   MenuUnfoldOutlined, PlusOutlined, RobotOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import PageHead from '../components/PageHead.jsx';
 import TermStreamSanitizer from '../ssh-sanitizer.js';
 import { EyeTracker } from '../EyeTracker.jsx';
 import SshAiPanel from './SshAiPanel.jsx';
@@ -583,6 +584,27 @@ export default function SshPage({ go }) {
     <div ref={screenRef}
       className={`page-screen ssh-screen${dockOpen ? '' : ' panel-closed'}`}>
       <main className="ssh-main">
+        <PageHead
+          icon={<CodeOutlined />}
+          title="SSH 终端"
+          sub="多主机多会话 · Tab 补全与控制键原样透传 · 会话保活 · SFTP 互传"
+          acts={(
+            <>
+              {activeSess?.closed && (
+                <Button type="text" onClick={() => reconnect(activeId)}>重连</Button>
+              )}
+              <Tooltip title="AI 运维助手">
+                <Button type="text" className={aiOpen ? 'on' : ''}
+                  icon={<RobotOutlined />} onClick={openAiPanel} />
+              </Tooltip>
+              <Tooltip title={dockOpen ? '收起侧栏' : '打开侧栏'}>
+                <Button type="text"
+                  icon={dockOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+                  onClick={() => (dockOpen ? setDockOpen(false) : openDock(dockTab))} />
+              </Tooltip>
+            </>
+          )}
+        />
         <div className="ssh-topbar">
           <div className="ssh-tab-list">
             {sessions.map((s) => (
@@ -603,19 +625,6 @@ export default function SshPage({ go }) {
             )}
             <button type="button" className="ssh-tab-add" title="新建连接"
               onClick={() => openHostModal(null)}><PlusOutlined /></button>
-          </div>
-          <div className="ssh-toolbar">
-            {activeSess?.closed && (
-              <Button size="small" type="text" onClick={() => reconnect(activeId)}>重连</Button>
-            )}
-            <Tooltip title="AI 运维助手"><Button size="small" type="text"
-              className={aiOpen ? 'on' : ''}
-              icon={<RobotOutlined />} onClick={openAiPanel} /></Tooltip>
-            <Tooltip title={dockOpen ? '收起侧栏' : '打开侧栏'}>
-              <Button size="small" type="text"
-                icon={dockOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-                onClick={() => (dockOpen ? setDockOpen(false) : openDock(dockTab))} />
-            </Tooltip>
           </div>
         </div>
         <div className="ssh-term-area">

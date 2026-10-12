@@ -8,6 +8,7 @@ import {
   ReloadOutlined, UndoOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import PageHead from '../components/PageHead.jsx';
 import '../styles/pdfs.css';
 
 const baseName = (p) => String(p || '').split(/[\\/]/).pop();
@@ -28,7 +29,7 @@ const fmtBytes = (n) => {
 };
 
 /** 工具箱 · PDF 工具集：合并 / 拆分 / 页面编辑 / 压缩 / 转图片 / 提取文字 / 加密解密。
- *  布局铁律：左轨（文件+参数+保存+运行）+ 右舞台（预览），全部内部滚动，无全局滚动条。 */
+ *  布局铁律：左轨（文件+参数+保存）+ 右舞台（预览），全部内部滚动，无全局滚动条。 */
 export default function PdfToolsPage() {
   const { message } = AntApp.useApp();
   const [status, setStatus] = useState(null);        // {available, version, hint, word, ppt}
@@ -570,30 +571,40 @@ export default function PdfToolsPage() {
 
   return (
     <div className="page pdfs-screen">
-      {/* 顶栏：工具页签 + 组件状态 */}
-      <div className="pdfs-top">
-        <div className="pdfs-tools">
-          {TOOL_ITEMS.map(([key, label]) => (
-            <button key={key} type="button"
-              className={`pdfs-tool${tool === key ? ' on' : ''}`}
-              onClick={() => {
-                setTool(key);
-                setResult(null);
-                if (key !== 'pages') setEditPages(null);
-              }}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="spacer" />
-        {probed ? (
+      {/* 页头：工具清单进第二行 tools，运行主操作落在 acts 最右 */}
+      <PageHead
+        icon={<FilePdfOutlined />}
+        title="PDF 工具集"
+        sub="合并 / 拆分 / 页面编辑 / 压缩 / 转图片 / 提取文字 / 加解密 · 全程本地处理"
+        stats={probed ? (
           <Tag color={ready ? 'blue' : 'red'}>
             {ready ? `PyMuPDF ${status.version || ''}` : '组件未安装'}
           </Tag>
-        ) : (
-          <Tag color="default">检测中…</Tag>
+        ) : <Tag color="default">检测中…</Tag>}
+        tools={(
+          <div className="pdfs-tools">
+            {TOOL_ITEMS.map(([key, label]) => (
+              <button key={key} type="button"
+                className={`pdfs-tool${tool === key ? ' on' : ''}`}
+                onClick={() => {
+                  setTool(key);
+                  setResult(null);
+                  if (key !== 'pages') setEditPages(null);
+                }}>
+                {label}
+              </button>
+            ))}
+          </div>
         )}
-      </div>
+        acts={(
+          <Button type="primary" icon={<PlayCircleOutlined />}
+            loading={running}
+            disabled={!ready || (tool === 'to-word' && !status?.word) || (tool === 'to-ppt' && !status?.ppt)}
+            onClick={run}>
+            开始处理
+          </Button>
+        )}
+      />
 
       {probed && !ready && (
         <div className="pdfs-install">
@@ -623,7 +634,7 @@ export default function PdfToolsPage() {
         </div>
       )}
 
-      {/* 工作台：左轨（文件/参数/保存/运行）+ 右舞台（预览），全部内滚 */}
+      {/* 工作台：左轨（文件/参数/保存）+ 右舞台（预览），全部内滚 */}
       <div
         className={`pdfs-work${dragOver ? ' drag' : ''}`}
         onDragOver={(e) => {
@@ -700,12 +711,6 @@ export default function PdfToolsPage() {
             </div>
             <div className="pdfs-hint">写入 保存位置/daymark-pdfs-日期/ 子文件夹</div>
           </div>
-          <Button type="primary" size="large" block icon={<PlayCircleOutlined />}
-            loading={running}
-            disabled={!ready || (tool === 'to-word' && !status?.word) || (tool === 'to-ppt' && !status?.ppt)}
-            onClick={run}>
-            开始处理
-          </Button>
         </div>
 
         <div className="pdfs-stage">
@@ -791,7 +796,7 @@ export default function PdfToolsPage() {
           ) : (
             <div className="pdfs-idle">
               <FilePdfOutlined className="icon" />
-              <div className="t1">已添加 {paths.length} 个文件，在左侧点「开始处理」</div>
+              <div className="t1">已添加 {paths.length} 个文件，点右上角「开始处理」</div>
               <div className="t2">也可以继续把{isImagesTool ? '图片' : ' PDF'}拖进窗口追加</div>
             </div>
           )}

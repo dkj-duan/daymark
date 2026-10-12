@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Input, Popconfirm, Segmented, Tooltip } from 'antd';
 import {
-  DeleteOutlined, EditOutlined, InfoCircleOutlined, PauseCircleOutlined,
+  DeleteOutlined, EditOutlined, GlobalOutlined, InfoCircleOutlined, PauseCircleOutlined,
   PlayCircleOutlined, PlusOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { fmtLatency, fmtAgo, STATE_TEXT } from '../util.js';
-import { PageLoading, PageEmpty, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import { PageLoadingDeferred, PageEmpty, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import PageHead from '../components/PageHead.jsx';
 import MonitorFormModal from '../MonitorFormModal.jsx';
 
 const SITE_HUES = [230, 20, 160, 260, 190, 320, 45, 110];
@@ -89,52 +90,56 @@ export default function SitesPage({ go }) {
 
   return (
     <div className="page-screen sites-screen">
-      <div className="fit-none page-bar">
-        <span className="page-title" style={{ margin: 0 }}>
-          网站监听
-          <span className="sub">全部展示 · 区域滚动</span>
-        </span>
-        <span className="overall-pill" style={{ color: overall.color, background: overall.bg }}>
-          <span className={`dot ${overall.key}`} />
-          {overall.label}
-        </span>
-        <FreshAt time={freshAt} />
-        <span style={{ flex: 1 }} />
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); setFormOpen(true); }}>
-          添加网站
-        </Button>
-      </div>
-
-      <div className="fit-none sites-toolbar">
-        <Segmented
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { value: 'all', label: `全部 ${monitors ? monitors.length : 0}` },
-            { value: 'up', label: `正常 ${counts.up}` },
-            { value: 'degraded', label: `缓慢 ${counts.degraded}` },
-            { value: 'down', label: `异常 ${counts.down}` },
-            { value: 'paused', label: `离线 ${counts.paused}` },
-          ]}
-        />
-        <Input
-          allowClear
-          className="search-input"
-          prefix={<SearchOutlined />}
-          placeholder="搜索站点名称或地址"
-          style={{ width: 240, maxWidth: '100%' }}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text3)' }}>
-          显示 {filtered.length} / {monitors?.length ?? 0}
-        </span>
-      </div>
+      <PageHead
+        className="fit-none"
+        icon={<GlobalOutlined />}
+        title="网站监听"
+        sub="全部展示 · 区域滚动"
+        acts={(
+          <>
+            <FreshAt time={freshAt} />
+            <span className="overall-pill" style={{ color: overall.color, background: overall.bg }}>
+              <span className={`dot ${overall.key}`} />
+              {overall.label}
+            </span>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); setFormOpen(true); }}>
+              添加网站
+            </Button>
+          </>
+        )}
+        tools={(
+          <>
+            <Segmented
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: 'all', label: `全部 ${monitors ? monitors.length : 0}` },
+                { value: 'up', label: `正常 ${counts.up}` },
+                { value: 'degraded', label: `缓慢 ${counts.degraded}` },
+                { value: 'down', label: `异常 ${counts.down}` },
+                { value: 'paused', label: `离线 ${counts.paused}` },
+              ]}
+            />
+            <Input
+              allowClear
+              className="search-input"
+              prefix={<SearchOutlined />}
+              placeholder="搜索站点名称或地址"
+              style={{ width: 240, maxWidth: '100%' }}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text3)' }}>
+              显示 {filtered.length} / {monitors?.length ?? 0}
+            </span>
+          </>
+        )}
+      />
 
       <div className="sites-scroll" ref={listRef}>
         <div className="sites-grid">
           {monitors === null ? (
-            loadError ? <PageError onRetry={load} /> : <PageLoading minHeight={160} />
+            loadError ? <PageError onRetry={load} /> : <PageLoadingDeferred minHeight={160} />
           ) : filtered.length === 0 ? (
             <div className="card" style={{ gridColumn: '1 / -1' }}>
               <PageEmpty

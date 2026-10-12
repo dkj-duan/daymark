@@ -12,6 +12,7 @@ import {
 import { api } from '../api.js';
 import { fmtTime } from '../util.js';
 import { useSkeleton } from '../ui.jsx';
+import PageHead from '../components/PageHead.jsx';
 import StyleLibrary from '../components/StyleLibrary.jsx';
 import {
   coverUrl, uploadCover, removeCover, COVER_ACCEPT,
@@ -198,34 +199,35 @@ export default function NovelShelf({ go }) {
 
   return (
     <div className="page-screen novel-shelf">
-      <div className="fit-none ns-hero">
-        <div className="ns-hero-l">
-          <div className="ns-hero-ico"><BookOutlined /></div>
-          <div>
-            <div className="ns-hero-title">我的小说</div>
-            <div className="ns-hero-sub">
-              {stats.count > 0
-                ? `${stats.count} 部作品 · 共 ${wan(stats.words)}字 · ${stats.serial} 部连载中`
-                : '从一段简述开始：立意 → 总纲 → 设定 → 卷纲 → 细纲，逐段确认'}
+      <PageHead
+        className="fit-none"
+        icon={<BookOutlined />}
+        title="我的小说"
+        sub={stats.count > 0
+          ? `${stats.count} 部作品 · 共 ${wan(stats.words)}字 · ${stats.serial} 部连载中`
+          : '从一段简述开始：立意 → 总纲 → 设定 → 卷纲 → 细纲，逐段确认'}
+        tools={(
+          <>
+            <div className="ns-search">
+              <SearchOutlined />
+              <input placeholder="搜索书名 / 作者 / 题材" value={q}
+                     aria-label="搜索作品"
+                     onChange={(e) => setQ(e.target.value)} />
             </div>
-          </div>
-        </div>
-        <div className="ns-hero-r">
-          <div className="ns-search">
-            <SearchOutlined />
-            <input placeholder="搜索书名 / 作者 / 题材" value={q}
-                   onChange={(e) => setQ(e.target.value)} />
-          </div>
-          <Select size="small" value={sort} options={SORTS}
-                  suffixIcon={<SortAscendingOutlined />}
-                  style={{ width: 118 }}
-                  onChange={setSort} />
+            <Select size="small" value={sort} options={SORTS}
+                    suffixIcon={<SortAscendingOutlined />}
+                    style={{ width: 118 }}
+                    aria-label="排序"
+                    onChange={setSort} />
+          </>
+        )}
+        acts={(
           <Button type="primary" icon={<PlusOutlined />}
                   onClick={() => { setForm(emptyForm()); setCreating(true); }}>
             新建小说
           </Button>
-        </div>
-      </div>
+        )}
+      />
 
       {items !== null && items.length > 0 && (
         <div className="fit-none ns-filters">

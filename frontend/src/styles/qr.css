@@ -27,44 +27,8 @@
 }
 .qr-scroll::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.45); }
 
-/* ---------- 顶栏：分段页签 + 能力状态 ---------- */
-.qr-top {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.qr-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 4px;
-  background: var(--surface-3, rgba(128, 128, 128, 0.12));
-  border-radius: 10px;
-}
-.qr-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  border-radius: 8px;
-  padding: 6px 18px;
-  font-size: 13px;
-  cursor: pointer;
-  opacity: 0.72;
-  transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease,
-    box-shadow 0.15s ease;
-}
-.qr-tab:hover { opacity: 1; }
-.qr-tab.on {
-  background: var(--primary, #2563eb);
-  color: #fff;
-  opacity: 1;
-  font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
-}
+/* ---------- 页头：已统一到 components/PageHead.jsx（base.css 的 .page-head）——
+   原来的 .qr-top / .qr-tabs / .qr-tab 手写分段控件已删除，改用 components/SegTabs.jsx ---------- */
 
 /* ---------- 安装条 ---------- */
 .qr-install {
@@ -171,7 +135,7 @@
   border-radius: 10px;
   cursor: pointer;
   overflow: hidden;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .qr-dec-zone:hover {
   border-color: var(--primary, #2563eb);

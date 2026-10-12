@@ -3,7 +3,9 @@ import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
   PartitionOutlined, FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
+import PageHead from '../components/PageHead.jsx';
 import '../styles/toolbox.css';
 
 const TOOLS = [
@@ -103,10 +105,11 @@ const TOOLS = [
 export default function ToolboxPage({ go }) {
   return (
     <div className="page-toolbox">
-      <div className="tb-head">
-        <h3>工具箱</h3>
-        <span className="tb-sub">低频工具集中收纳 · 点击卡片进入</span>
-      </div>
+      <PageHead
+        icon={<ToolOutlined />}
+        title="工具箱"
+        sub="低频工具集中收纳 · 点击卡片进入"
+      />
       <div className="tb-grid">
         {TOOLS.map((t) => (
           <button key={t.hash} type="button"

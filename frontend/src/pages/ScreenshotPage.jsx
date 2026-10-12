@@ -8,6 +8,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { fmtAgo } from '../util.js';
+import PageHead from '../components/PageHead.jsx';
 import '../styles/screenshot.css';
 
 /** 工具箱 · 截图 OCR：微信式框选 → 识别文字 → 复制；可把截图钉到桌面置顶。
@@ -265,23 +266,20 @@ export default function ScreenshotPage() {
   return (
     <div className="page ocr-screen">
       {/* 顶栏：标题 + 引擎状态 + 主操作 */}
-      <div className="ocr-top">
-        <div className="ocr-top-txt">
-          <h3>截图 OCR
-            {probed ? (
-              <Tag className="ocr-engine-tag" color={engines.length ? 'blue' : 'red'}>
-                {engineLabel}
-              </Tag>
-            ) : (
-              /* 首进未知态：中性占位，不先闪「不可用」再翻蓝 */
-              <Tag className="ocr-engine-tag" color="default">检测中…</Tag>
-            )}
-          </h3>
-          <div className="ocr-sub">微信式框选截图 · 支持标注 · 离线识别文字 · 可钉到桌面置顶</div>
-        </div>
-        <div className="spacer" />
-        <Space wrap size={8}>{snipActions('middle')}</Space>
-      </div>
+      <PageHead
+        icon={<CameraOutlined />}
+        title="截图 OCR"
+        sub="微信式框选截图 · 支持标注 · 离线识别文字 · 可钉到桌面置顶"
+        stats={probed ? (
+          <Tag className="ocr-engine-tag" color={engines.length ? 'blue' : 'red'}>
+            {engineLabel}
+          </Tag>
+        ) : (
+          /* 首进未知态：中性占位，不先闪「不可用」再翻蓝 */
+          <Tag className="ocr-engine-tag" color="default">检测中…</Tag>
+        )}
+        acts={<Space wrap size={8}>{snipActions('middle')}</Space>}
+      />
 
       <input ref={fileRef} type="file" accept="image/*" hidden onChange={onFile} />
 

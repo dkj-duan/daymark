@@ -10,7 +10,7 @@
   gap: 10px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--soft-border);
-  transition: background 0.15s var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 .todo-row:hover { background: var(--hover); }
 /* 无限滚动会让列表一直变长：视口外的行跳过渲染，滚到近处才画 */
@@ -83,7 +83,7 @@
   margin-left: auto;
   font-size: 10px;
   color: var(--text3);
-  transition: transform 0.15s var(--ease);
+  transition: transform var(--dur-fast) var(--ease);
 }
 .todo-expand-arrow.open { transform: rotate(90deg); }
 
@@ -147,7 +147,7 @@
   align-items: center;
   gap: 2px;
   opacity: 0;
-  transition: opacity 0.15s var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 .todo-row:hover .todo-row-acts { opacity: 1; }
 
@@ -258,7 +258,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   color: transparent;
   font-size: 11px;
   padding: 0;
-  transition: all 0.15s var(--ease);
+  transition: all var(--dur-fast) var(--ease);
 }
 .todo-check-btn:hover { border-color: var(--primary); }
 .todo-check-btn:disabled { opacity: 0.5; cursor: default; }
@@ -296,7 +296,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   gap: 10px;
   padding: 9px 10px;
   border-radius: 10px;
-  transition: background 0.15s var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
 .ht-row:hover { background: var(--hover); }
 .ht-row .todo-check-btn { width: 18px; height: 18px; margin-top: 2px; font-size: 10px; }
@@ -354,10 +354,10 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 .todo-row.is-out, .ht-row.is-out {
   overflow: hidden;
   pointer-events: none;
-  animation: todoOut .38s var(--ease) forwards;
+  animation: todoOut var(--dur-slow) var(--ease) forwards;
 }
 /* 待办页分组随视图切换浮现 */
-.todo-group { animation: fadeUp .3s var(--ease) both; }
+.todo-group { animation: fadeUp var(--dur-slow) var(--ease) both; }
 
 /* ===== 待办 / Git 页重构 ===== */
 .todo-screen, .git-screen {
@@ -371,23 +371,8 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   overflow: hidden;
 }
 
-/* 页头 */
-.td-head, .gt-head {
-  flex: none;
-  display: flex; flex-direction: column; gap: 10px;
-  padding: 2px 2px 0;
-}
-.td-head-top, .gt-head-top {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-}
-.td-head-top h1, .gt-head-top h1 {
-  margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.02em;
-  color: var(--text); display: flex; align-items: baseline; gap: 8px;
-}
-.td-head-top .sub, .gt-head-top .sub {
-  font-size: 12.5px; font-weight: 500; color: var(--text3); letter-spacing: 0;
-}
-.td-head-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 页头已统一到 components/PageHead.jsx（base.css 的 .page-head），
+   原来的 .td-head* / .gt-head* 与 .td-summary-line 全部删除 */
 
 /* ---------- 待办页舞台：全宽单栏（捕捉条 / 视图页签 / 分组列表 / 信息页脚） ---------- */
 .td-body {
@@ -411,37 +396,18 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   font-size: 11.5px; font-weight: 600; color: var(--text2);
   background: var(--surface-2); border: 1px solid transparent;
   border-radius: 999px; padding: 6px 12px; cursor: pointer; white-space: nowrap;
-  transition: color var(--dur-fast), border-color var(--dur-fast);
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .td-capture-def:hover { color: var(--primary); border-color: var(--primary); }
 
-/* 视图页签：下划线式横向导航（待办专属，区别于 Git/端口的侧轨） */
+/* 视图切换（SegTabs）+ 筛选：一条横向工具行，底部一条分隔线 */
 .td-tabs {
-  flex: none; display: flex; align-items: stretch; gap: 12px; flex-wrap: wrap;
-  padding: 0 14px; border-bottom: 1px solid var(--soft-border); background: var(--soft);
-  min-height: 44px;
+  flex: none; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 7px 14px; border-bottom: 1px solid var(--soft-border); background: var(--soft);
 }
-.td-tabs-main { display: flex; align-items: stretch; gap: 2px; }
-.td-tab {
-  appearance: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--text3);
-  background: transparent; border: none; border-bottom: 2px solid transparent;
-  padding: 0 10px; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 6px;
-  transition: color var(--dur-fast), border-color var(--dur-fast);
-}
-.td-tab:hover { color: var(--text); }
-.td-tab.on { color: var(--primary); border-bottom-color: var(--primary); }
-.td-tab-n {
-  font-style: normal; font-size: 11px; font-weight: 700; color: var(--text3);
-  background: var(--surface-3); border-radius: 99px; padding: 0 6px;
-  min-width: 17px; height: 15px; display: inline-grid; place-items: center;
-  font-variant-numeric: tabular-nums;
-}
-.td-tab.on .td-tab-n { color: var(--primary); background: var(--card); }
-.td-tab.warn .td-tab-n { color: var(--red); background: var(--red-bg); }
 .td-tabs-filters {
   margin-left: auto; display: flex; align-items: center; gap: 8px;
-  flex-wrap: wrap; padding: 5px 0;
+  flex-wrap: wrap;
 }
 .td-tabs-filters .ant-input-affix-wrapper,
 .td-tabs-filters .ant-select-selector {
@@ -510,19 +476,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 }
 .gt-toolbar-count b { color: var(--text); font-weight: 700; }
 
-/* 页头统计摘要行（与 Git/端口页同款一行文字） */
-.td-summary-line {
-  flex: none;
-  font-size: 12.5px;
-  color: var(--text3);
-  padding-left: 2px;
-}
-.td-summary-line b {
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--text2);
-}
-.td-summary-line b.hot { color: var(--red); }
+/* 页头统计摘要行已并入统一页头（base.css 的 .page-head-stats） */
 
 /* 新建/编辑弹窗：截止与提醒的快捷时间选择 */
 .td-chips {
@@ -535,7 +489,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   font-size: 11.5px; font-weight: 600;
   border: 1px solid var(--border); background: var(--card); color: var(--text2);
   border-radius: 999px; padding: 2px 10px; cursor: pointer;
-  transition: border-color var(--dur-fast), color var(--dur-fast), background var(--dur-fast);
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .td-chip:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
 .td-chip.on {
@@ -577,7 +531,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   display: flex; align-items: flex-start; gap: 10px;
   padding: 9px 10px; border-radius: 12px;
   border: 1px solid transparent;
-  transition: background .16s ease, border-color .16s ease, opacity .28s ease, transform .28s ease;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), opacity var(--dur-slow) var(--ease), transform var(--dur-slow) var(--ease);
 }
 .todo-row + .todo-row { margin-top: 2px; }
 .todo-row:hover { background: var(--hover); border-color: var(--soft-border); }
@@ -589,7 +543,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   width: 22px; height: 22px; border-radius: 8px; flex: none; margin-top: 2px;
   border: 1.5px solid var(--border); background: var(--card); color: #fff;
   display: grid; place-items: center; cursor: pointer; font-size: 12px;
-  transition: background .16s ease, border-color .16s ease;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .todo-check-btn:hover:not(:disabled) { border-color: var(--green); }
 .todo-row.done .todo-check-btn, .todo-check-btn.checked {
@@ -621,7 +575,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--text3);
 }
-.todo-expand-arrow { color: var(--text3); font-size: 10px; transition: transform .16s ease; }
+.todo-expand-arrow { color: var(--text3); font-size: 10px; transition: transform var(--dur-fast) var(--ease); }
 .todo-expand-arrow.open { transform: rotate(90deg); color: var(--primary); }
 .todo-subs {
   margin-top: 10px; padding: 8px 10px; border-radius: 10px;
@@ -633,7 +587,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 .todo-sub-title.done { color: var(--text3); text-decoration: line-through; }
 .todo-sub-add { max-width: 320px; border-radius: 8px !important; }
 .todo-row-acts {
-  display: flex; gap: 2px; opacity: 0; transition: opacity .15s ease; flex: none;
+  display: flex; gap: 2px; opacity: 0; transition: opacity var(--dur-fast) var(--ease); flex: none;
 }
 .todo-row:hover .todo-row-acts { opacity: 1; }
 .todo-row-acts .ant-btn { color: var(--text3); }
@@ -645,13 +599,12 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 }
 @media (max-width: 960px) {
   .gt-stats { grid-template-columns: repeat(2, minmax(0,1fr)); }
-  .td-head-acts { width: 100%; margin-left: 0; }
   .todo-screen, .git-screen { overflow: auto; height: auto; }
   .app-content:has(.todo-screen),
   .app-content:has(.git-screen) { overflow: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .todo-row, .commit-row, .td-tab, .gt-proj, .v4-bar-fill {
+  .todo-row, .commit-row, .gt-proj {
     transition: none !important;
   }
 }
@@ -715,7 +668,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 }
 .tdd-progress i {
   display: block; height: 100%; border-radius: 99px; background: var(--green);
-  transition: width .3s var(--ease);
+  transition: width var(--dur-slow) var(--ease);
 }
 
 /* 底部元信息单行 */

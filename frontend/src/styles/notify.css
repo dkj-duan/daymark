@@ -29,7 +29,7 @@ html, body, #root {
   cursor: pointer;
   overflow: hidden;
   user-select: none;
-  animation: ncIn 0.3s var(--ease-out) both;
+  animation: ncIn var(--dur-slow) var(--ease-out) both;
 }
 
 /* 事件配色：故障红 / 恢复绿 / 待办紫 / 提醒蓝 / 测试青 */
@@ -106,7 +106,7 @@ html, body, #root {
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
-  transition: background var(--dur-fast), color var(--dur-fast);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .nc-close:hover {
   background: var(--hover);

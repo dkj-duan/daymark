@@ -13,6 +13,7 @@ import {
   BibleCard, BibleEditForm, CardForm, CATEGORIES, ISSUE_TYPES, LazyInput,
   PrefsView, SynopsisView, VolumePlanView,
 } from './NovelBookViews.jsx';
+import SegTabs from './SegTabs.jsx';
 
 const TABS = [
   ['health', '健康'], ['synopsis', '总纲'], ['bible', '人设'],
@@ -134,10 +135,13 @@ export default function NovelBookPanel({
            title={`作品总览 · ${novel.title || '未命名'}`} destroyOnClose>
       <div className="nbp">
         <div className="nbp-tabs">
-          {TABS.map(([k, l]) => (
-            <button key={k} type="button" className={view === k ? 'on' : ''}
-                    onClick={() => setView(k)}>{l}</button>
-          ))}
+          <SegTabs
+            items={TABS.map(([k, l]) => ({ value: k, label: l }))}
+            value={view}
+            onChange={setView}
+            ariaLabel="总览页签"
+            size="sm"
+          />
           <span className="nbp-spacer" />
           {cats && (
             <Button size="small" type="text" icon={<PlusOutlined />}
@@ -145,7 +149,7 @@ export default function NovelBookPanel({
           )}
         </div>
 
-        <div className="nbp-body">
+        <div className="nbp-body switch-enter" key={view}>
           {/* 设定字段不完整 → 就地补齐（人物性别/年龄、剧情线节拍、时间线死线） */}
           {(view === 'bible' || view === 'plot' || view === 'timeline')
             && missing.total > 0 && (

@@ -7,6 +7,7 @@ import {
   CloudSyncOutlined, CloudUploadOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import PageHead from '../components/PageHead.jsx';
 import { fmtBytes, rowType, TYPE_LABEL } from './upload/constants.jsx';
 import {
   getUploadState, startUpload as mgrStartUpload, subscribeUpload, uploadBusy,
@@ -317,45 +318,50 @@ export default function UploadPage({ go, focus }) {
         openPickModal(e.dataTransfer.files?.[0]);
       }}
     >
-      <header className="fl-head">
-        <div className="fl-title">
-          <h3>文件库</h3>
-          <span>直传 {cfg.bucket} 桶 · 大文件自动分片 · 链接 24 小时有效</span>
-        </div>
-        <Input
-          className="fl-search search-input"
-          placeholder="搜索文件名、描述…"
-          allowClear
-          prefix={<SearchOutlined />}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <Dropdown
-          trigger={['click']}
-          menu={{
-            items: [
-              { key: 'push', icon: <CloudUploadOutlined />,
-                label: '立即上传（推送本机记录）' },
-              { key: 'pull', icon: <CloudDownloadOutlined />,
-                label: '立即拉取（合并其他设备）' },
-            ],
-            onClick: ({ key }) => triggerSync(key),
-            disabled: !!syncing,
-          }}
-        >
-          <Button icon={<CloudSyncOutlined />} loading={!!syncing}>
-            同步
-          </Button>
-        </Dropdown>
-        <Button
-          type="primary"
-          icon={<CloudUploadOutlined />}
-          disabled={busy}
-          onClick={() => openPickModal(null)}
-        >
-          上传文件
-        </Button>
-      </header>
+      <PageHead
+        icon={<CloudUploadOutlined />}
+        title="文件库"
+        sub={`直传 ${cfg.bucket} 桶 · 大文件自动分片 · 链接 24 小时有效`}
+        tools={(
+          <Input
+            className="fl-search search-input"
+            placeholder="搜索文件名、描述…"
+            allowClear
+            prefix={<SearchOutlined />}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
+        acts={(
+          <>
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  { key: 'push', icon: <CloudUploadOutlined />,
+                    label: '立即上传（推送本机记录）' },
+                  { key: 'pull', icon: <CloudDownloadOutlined />,
+                    label: '立即拉取（合并其他设备）' },
+                ],
+                onClick: ({ key }) => triggerSync(key),
+                disabled: !!syncing,
+              }}
+            >
+              <Button icon={<CloudSyncOutlined />} loading={!!syncing}>
+                同步
+              </Button>
+            </Dropdown>
+            <Button
+              type="primary"
+              icon={<CloudUploadOutlined />}
+              disabled={busy}
+              onClick={() => openPickModal(null)}
+            >
+              上传文件
+            </Button>
+          </>
+        )}
+      />
 
       {/* 分类筛选 + 统计 + 视图切换 */}
       <div className="fl-toolbar">

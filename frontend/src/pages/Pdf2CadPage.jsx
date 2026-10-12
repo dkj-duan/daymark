@@ -5,6 +5,7 @@ import {
   ScanOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import PageHead from '../components/PageHead.jsx';
 import { allowUserPath } from '../util.js';
 import Particles from '../Particles.jsx';
 
@@ -240,34 +241,30 @@ export default function Pdf2CadPage() {
         </div>
       )}
 
-      <header className="p2c-head">
-        <div className="p2c-head-main">
-          <h3>
-            <span className="p2c-head-icon"><FilePdfOutlined /></span>
-            PDF 转 CAD
-            {dxfReady !== null && (
-              <Tag className="p2c-ready-tag" color={dxfReady ? 'green' : 'orange'}>
-                {dxfReady ? 'DXF 组件就绪' : 'DXF 组件未安装'}
-              </Tag>
-            )}
-          </h3>
-          <p className="p2c-sub">
-            {mode === 'downgrade'
-              ? '任意版本 DXF 按目标版本重写 · 不兼容实体转换或移除并统计 · 数据不出本机'
-              : '矢量 PDF 图纸还原为可编辑 DXF（圆是圆、弧是弧、文字可编辑）· 支持 DXF 版本选择 · 数据不出本机'}
-          </p>
-        </div>
-        <div className="p2c-head-actions">
+      <PageHead
+        icon={<FilePdfOutlined />}
+        title="PDF 转 CAD"
+        sub={mode === 'downgrade'
+          ? '任意版本 DXF 按目标版本重写 · 不兼容实体转换或移除并统计 · 数据不出本机'
+          : '矢量 PDF 图纸还原为可编辑 DXF（圆是圆、弧是弧、文字可编辑）· 支持 DXF 版本选择 · 数据不出本机'}
+        stats={dxfReady !== null ? (
+          <Tag className="p2c-ready-tag" color={dxfReady ? 'green' : 'orange'}>
+            {dxfReady ? 'DXF 组件就绪' : 'DXF 组件未安装'}
+          </Tag>
+        ) : null}
+        tools={(
           <Segmented value={mode} onChange={switchMode} disabled={!!busy}
             options={[
               { label: 'PDF 转换', value: 'convert' },
               { label: 'DXF 降级', value: 'downgrade' },
             ]} />
-          <Button size="large" icon={<FolderOpenOutlined />} onClick={pickFile}>
+        )}
+        acts={(
+          <Button type="primary" icon={<FolderOpenOutlined />} onClick={pickFile}>
             {pdfPath ? '更换文件' : '选择文件'}
           </Button>
-        </div>
-      </header>
+        )}
+      />
 
       {dxfReady === false && (
         <div className="p2c-install">

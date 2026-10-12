@@ -70,13 +70,23 @@ export default function Launcher() {
   const { message } = AntApp.useApp();
   const [q, setQ] = useState('');
   const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(false);
+  /* 首屏就在加载：防抖那 160ms 里「列表空 + 不在加载」会先亮一帧
+     「输入关键词开始搜索」再跳成列表，看着像没数据 */
+  const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);    // 至少查过一次，空态才有意义
+  const [failed, setFailed] = useState(false);    // 取数失败（桥/接口没就绪）要明说，别装成"没结果"
+  const [reloadKey, setReloadKey] = useState(0);  // 窗口复用 / 桥就绪 → 重新拉一次默认列表
   const [active, setActive] = useState(0);
   const [mode, setMode] = useState('search');
   const [flash, setFlash] = useState('');   // 执行成功的短暂反馈
   const inputRef = useRef(null);
   const listRef = useRef(null);
+  const itemsRef = useRef([]);
+  const loadedRef = useRef(false);
   const seq = useRef(0);
+
+  useEffect(() => { itemsRef.current = items; }, [items]);
+  useEffect(() => { loadedRef.current = loaded; }, [loaded]);
 
   const runSearch = useCallback(async (text) => {
     const cur = ++seq.current;
@@ -86,21 +96,29 @@ export default function Launcher() {
       if (cur !== seq.current) return;
       setItems(list);
       setActive(0);
+      setFailed(false);
     } catch (e) {
-      if (cur === seq.current) setItems([]);
+      if (cur !== seq.current) return;
+      setItems([]);
+      setFailed(true);
     }
-    if (cur === seq.current) setLoading(false);
+    if (cur === seq.current) { setLoading(false); setLoaded(true); }
   }, []);
 
   useEffect(() => {
-    const t = setTimeout(() => runSearch(q), 160);
+    /* 空查询＝默认列表（页面直达），没必要等防抖：开机/再呼出应当立刻铺出来；
+       敲字时才需要 160ms 防抖 */
+    const t = setTimeout(() => runSearch(q), q.trim() ? 160 : 0);
     return () => clearTimeout(t);
-  }, [q, runSearch]);
+  }, [q, reloadKey, runSearch]);
 
-  /* 窗口隐藏复用：再次呼出按新窗口语义重置 */
+  /* 窗口隐藏复用：再次呼出按新窗口语义重置。
+     必须同时 bump reloadKey——上次是空查询的话 setQ('') 不改变依赖，
+     光清空会让启动器停在没有默认数据的空窗上。 */
   useEffect(() => {
     const onReshow = () => {
       setQ(''); setItems([]); setActive(0); setMode('search'); setFlash('');
+      setReloadKey((k) => k + 1);
       setTimeout(() => inputRef.current?.focus(), 40);
     };
     window.addEventListener('vigil-reshow', onReshow);
@@ -108,7 +126,12 @@ export default function Launcher() {
   }, []);
 
   useEffect(() => {
-    const focus = () => setTimeout(() => inputRef.current?.focus(), 40);
+    const focus = () => {
+      setTimeout(() => inputRef.current?.focus(), 40);
+      /* 已经查过一轮却还是空的（冷启动桥没就绪 / 取数失败）→ 借着焦点补一次；
+         首屏那几次 focus 不参与，免得反复重置防抖把首查推后 */
+      if (loadedRef.current && !itemsRef.current.length) setReloadKey((k) => k + 1);
+    };
     window.addEventListener('pywebviewready', focus);
     window.addEventListener('focus', focus);
     const t = setTimeout(focus, 120);
@@ -206,11 +229,13 @@ export default function Launcher() {
             </button>
           );
         })}
-        {!items.length && !loading && (
+        {loaded && !items.length && !loading && (
           <Empty
             className="lc-empty"
             imageStyle={{ height: 56 }}
-            description={q.trim() ? '没有匹配的结果' : '输入关键词开始搜索'}
+            description={failed
+              ? '没取到数据 · Esc 关掉再按一次热键重开'
+              : (q.trim() ? '没有匹配的结果' : '输入关键词开始搜索')}
           />
         )}
       </div>

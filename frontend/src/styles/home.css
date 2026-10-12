@@ -13,7 +13,7 @@
 @keyframes v4InY { to { opacity: 1; transform: none; } }
 .home-v4 .enter {
   opacity: 0; transform: translateY(10px);
-  animation: v4InY .42s cubic-bezier(.22,.61,.36,1) forwards;
+  animation: v4InY var(--dur-slow) cubic-bezier(.22,.61,.36,1) forwards;
   animation-delay: var(--d, 0ms);
 }
 
@@ -24,7 +24,7 @@
   font-size: 13px; font-weight: 600; cursor: pointer;
   color: var(--text2); background: var(--card);
   box-shadow: inset 0 0 0 1px var(--border), var(--shadow-1);
-  transition: transform .16s ease, box-shadow .16s ease, background .16s ease, color .16s ease;
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   white-space: nowrap;
 }
 .v4-btn .anticon { font-size: 14px; }
@@ -54,23 +54,91 @@
 .v4-link .anticon { font-size: 11px; }
 
 .v4-head { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 16px; align-items: center; }
+/* ---------- 日期徽章：实色翻页时钟 + 日期/本周进度 ----------
+   无渐变：格底一律 --primary 实色，中缝用半透明黑细线，白字。
+   动画全部只走令牌，且都有明确次数/一次性：
+   ① 徽章缩放落位（只做 transform，不再淡入一次——外层 .enter 已经在淡入了）
+   ② 每格数值变化时重挂 → 播一次翻页（fcFlip）
+   ③ 进度条逐格填满，今天那格填满后呼吸三次
+   减动效偏好由 base.css 的全局兜底关掉（animation-duration 归零）。 */
 .v4-date {
+  position: relative;
   display: flex; align-items: center; gap: 12px;
   padding: 8px 14px 8px 8px; border-radius: 18px;
   background: var(--primary-weak);
   box-shadow: inset 0 0 0 1px rgba(37,99,235,.08);
+  animation: dateSettle var(--dur-slow) var(--ease-out) both;
+  transition: box-shadow var(--dur) var(--ease);
 }
-.v4-daynum {
-  width: 56px; height: 56px; border-radius: 16px; display: grid; place-items: center;
-  font-size: 28px; font-weight: 800; letter-spacing: -0.04em; color: #fff;
-  background: var(--primary); box-shadow: 0 8px 16px rgba(37,99,235,.20);
-  font-variant-numeric: tabular-nums;
+.v4-date:hover {
+  box-shadow: inset 0 0 0 1px rgba(37,99,235,.18), 0 8px 20px rgba(37,99,235,.10);
 }
+@keyframes dateSettle {
+  from { transform: scale(.965); }
+  to { transform: none; }
+}
+
+/* ---------- 翻页时钟（components/FlipClock.jsx）---------- */
+.fc { display: flex; align-items: center; gap: 4px; perspective: 300px; }
+.fc-pair { display: inline-flex; gap: 3px; }
+.fc-digit {
+  position: relative; overflow: hidden;
+  width: 26px; height: 38px; border-radius: 7px;
+  display: grid; place-items: center;
+  background: var(--primary); color: #fff;
+  font-size: 23px; font-weight: 800; line-height: 1;
+  letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+  box-shadow: 0 3px 8px rgba(37,99,235,.20);
+  transform-origin: 50% 0;
+  animation: fcFlip var(--dur-slow) var(--ease-out) both;
+}
+/* 中缝：实色细线，充当翻页轴（不要用渐变） */
+.fc-digit::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%;
+  height: 1px; background: rgba(15, 23, 42, .22);
+}
+.fc-digit-n { display: block; animation: fcNum var(--dur-slow) var(--ease-out) both; }
+.fc-colon {
+  font-size: 19px; font-weight: 800; color: var(--primary);
+  padding: 0 1px; line-height: 1;
+}
+/* 上沿为轴往下翻：从近乎平躺折到正对读者 */
+@keyframes fcFlip {
+  from { transform: rotateX(-88deg); }
+  to { transform: none; }
+}
+/* 数字比页片稍晚一点落定，翻页才有"两片"的层次 */
+@keyframes fcNum {
+  from { opacity: 0; transform: translateY(-45%); }
+  55% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+
 .v4-date-top { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--text); }
 .v4-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--text3); }
 .v4-weekpips { display: flex; gap: 5px; margin-top: 8px; }
-.v4-weekpips i { width: 14px; height: 4px; border-radius: 99px; background: rgba(37,99,235,.16); display: block; }
+.v4-weekpips i {
+  width: 14px; height: 4px; border-radius: 99px; display: block;
+  background: rgba(37,99,235,.16);
+  transform-origin: left center;
+  animation: pipFill var(--dur) var(--ease-out) both;
+  animation-delay: calc(150ms + var(--i) * 45ms);
+}
 .v4-weekpips i.on { background: var(--primary); }
+/* 今天那格：填满后轻轻呼吸三次（有次数上限，不是常驻动画） */
+.v4-weekpips i.today {
+  animation:
+    pipFill var(--dur) var(--ease-out) calc(150ms + var(--i) * 45ms) both,
+    pipBreathe 1.7s var(--ease) 800ms 3;
+}
+@keyframes pipFill {
+  from { opacity: 0; transform: scaleX(.15); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pipBreathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(37,99,235,0); }
+  50% { box-shadow: 0 0 0 3px rgba(37,99,235,.18); }
+}
 .v4-greet h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -0.03em; color: var(--text); line-height: 1.25; }
 .v4-greet p { margin: 6px 0 0; font-size: 12.5px; color: var(--text3); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .v4-greet-sep { opacity: .45; }
@@ -89,7 +157,7 @@
   display: grid; grid-template-columns: 36px minmax(0,1fr) auto auto; gap: 10px; align-items: center;
   padding: 8px 8px 8px 10px; border-radius: 14px; background: var(--card);
   box-shadow: inset 0 0 0 1px var(--border), var(--shadow-1);
-  transition: box-shadow .2s ease;
+  transition: box-shadow var(--dur) var(--ease);
 }
 .v4-capture.on, .v4-capture:focus-within { box-shadow: inset 0 0 0 1px rgba(37,99,235,.4), 0 0 0 4px rgba(37,99,235,.08); }
 .v4-capture-icon {
@@ -141,7 +209,7 @@
 .v4-bar-well {
   flex: 1; width: 100%; max-width: 26px; border-radius: 8px 8px 3px 3px;
   background: var(--surface-3); display: flex; align-items: flex-end; overflow: hidden;
-  transition: background .15s ease;
+  transition: background var(--dur-fast) var(--ease);
 }
 /* 堆叠柱：自下而上＝随手记（蓝）/ 提交（橙）/ 待办完成（绿），高度按同一标尺 */
 .v4-bar-stack {
@@ -188,7 +256,7 @@
   appearance: none; border: none; background: transparent; cursor: pointer;
   display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 10px; align-items: center;
   width: 100%; padding: 8px 10px; border-radius: 10px; text-align: left;
-  transition: background .15s ease;
+  transition: background var(--dur-fast) var(--ease);
 }
 .v4-commit:hover { background: var(--hover); }
 .v4-commit-repo {
@@ -226,7 +294,7 @@
 .v4-todo-quick {
   flex: none; margin-top: 8px; display: flex; align-items: center; gap: 8px;
   border: 1px dashed var(--border); border-radius: 12px; padding: 0 12px;
-  transition: border-color .15s ease, background .15s ease;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .v4-todo-quick:focus-within { border-color: var(--primary); background: var(--primary-weak); }
 .v4-todo-quick > .anticon { color: var(--primary); flex: none; font-size: 12px; }
@@ -237,7 +305,7 @@
 .v4-todo-quick input::placeholder { color: var(--text3); }
 .v4-todo-row {
   display: flex; gap: 10px; align-items: flex-start; padding: 8px; border-radius: 12px;
-  transition: background .16s ease, transform .16s ease, opacity .28s ease;
+  transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease), opacity var(--dur-slow) var(--ease);
 }
 .v4-todo-row:hover { background: var(--hover); }
 .v4-todo-row.out { opacity: 0; transform: translateX(18px); }
@@ -245,7 +313,7 @@
   width: 22px; height: 22px; border-radius: 8px; border: 1.5px solid var(--border);
   background: var(--card); color: #fff; display: grid; place-items: center; cursor: pointer;
   flex: none; margin-top: 1px; font-size: 12px;
-  transition: background .16s ease, border-color .16s ease;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .v4-check:hover { border-color: var(--green); }
 .v4-todo-row.done .v4-check { background: var(--green); border-color: var(--green); }
@@ -269,7 +337,7 @@
   appearance: none; border: 1px solid var(--soft-border); background: var(--surface-2);
   border-radius: 12px; padding: 6px 8px; min-width: 0; text-align: left; cursor: pointer;
   display: flex; flex-direction: column; gap: 2px; font: inherit; color: inherit;
-  transition: border-color .15s ease, background .15s ease, transform .15s ease;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .v4-sum-chip:hover, .v4-sum-chip:focus-visible {
   border-color: rgba(37,99,235,.35); background: var(--primary-weak); outline: none;
@@ -297,7 +365,7 @@
   appearance: none; border: none; background: transparent; cursor: pointer; font: inherit;
   display: flex; gap: 8px; align-items: baseline; width: 100%; min-width: 0;
   padding: 5px 6px; border-radius: 8px; text-align: left;
-  transition: background .15s ease;
+  transition: background var(--dur-fast) var(--ease);
 }
 .v4-sum-log-row:hover { background: var(--hover); }
 .v4-sum-log-text {

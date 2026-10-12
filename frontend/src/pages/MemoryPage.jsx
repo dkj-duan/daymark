@@ -12,6 +12,8 @@ import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { useInfiniteScroll } from '../hooks.js';
 import { BackToTop, FreshAt, useSkeleton } from '../ui.jsx';
+import PageHead from '../components/PageHead.jsx';
+import SegTabs from '../components/SegTabs.jsx';
 import { Hi } from '../search.jsx';
 import '../styles/memory.css';
 
@@ -153,23 +155,29 @@ export default function MemoryPage() {
 
   return (
     <div className="page page-screen has-back-top mem-screen">
-      <header className="mem-head">
-        <div className="mem-head-main">
-          <h3>
-            <span className="mem-head-icon"><HistoryOutlined /></span>
-            屏幕记忆
-          </h3>
-          <p className="mem-sub">截存画面全文可搜 · 时间分布统计 · 数据只存本机</p>
-        </div>
-        <div className="mem-head-meta">
-          <Tag className="mem-meta-tag" color={status?.frames?.count ? 'blue' : 'default'}>
-            {status ? `${status.frames.count} 帧` : '…'}
-          </Tag>
-          <Tag className="mem-meta-tag" color={status?.ocr_available ? 'green' : 'orange'}>
-            {status?.ocr_available ? '识别引擎就绪' : '识别引擎未装'}
-          </Tag>
-        </div>
-      </header>
+      <PageHead
+        icon={<HistoryOutlined />}
+        title="屏幕记忆"
+        sub="截存画面全文可搜 · 时间分布统计 · 数据只存本机"
+        acts={(
+          <>
+            <Tag className="mem-meta-tag" color={status?.frames?.count ? 'blue' : 'default'}>
+              {status ? `${status.frames.count} 帧` : '…'}
+            </Tag>
+            <Tag className="mem-meta-tag" color={status?.ocr_available ? 'green' : 'orange'}>
+              {status?.ocr_available ? '识别引擎就绪' : '识别引擎未装'}
+            </Tag>
+          </>
+        )}
+        tools={(
+          <SegTabs
+            items={MODES.map((m) => ({ value: m.key, label: m.label, icon: m.icon }))}
+            value={view}
+            onChange={setView}
+            ariaLabel="视图切换"
+          />
+        )}
+      />
 
       <div className="mem-live">
         <span className={`mem-live-dot ${running && !paused ? 'on' : 'off'}`} />
@@ -195,18 +203,6 @@ export default function MemoryPage() {
         >
           <Button size="small" danger>清空 <DownOutlined /></Button>
         </Dropdown>
-      </div>
-
-      <div className="mem-modes" role="tablist" aria-label="视图切换">
-        {MODES.map((m) => (
-          <button key={m.key} type="button" role="tab"
-            aria-selected={view === m.key}
-            className={`mem-mode ${view === m.key ? 'on' : ''}`}
-            onClick={() => setView(m.key)}>
-            <span className="mem-mode-icon">{m.icon}</span>
-            <span>{m.label}</span>
-          </button>
-        ))}
       </div>
 
       {/* 两个视图常驻（隐藏用 display:none）：切 tab 零重挂零闪烁，数据也不靠切 tab 刷新 */}
@@ -360,7 +356,7 @@ function SearchView({ status, reloadKey, active, hidden }) {
   const showSkel = useSkeleton(!items.length && (loading || !ready), { delay: 0, minShow: 460 });
 
   return (
-    <div className="mem-view" style={hidden ? { display: 'none' } : undefined}>
+    <div className="mem-view switch-enter" style={hidden ? { display: 'none' } : undefined}>
       <div className="mem-filters">
         <Input
           className="mem-q search-input"
@@ -543,7 +539,7 @@ function ActivityView({ reloadKey, active, hidden }) {
   const showSkel = useSkeleton(loading && !data, { delay: 0, minShow: 460 });
 
   return (
-    <div className="mem-view" style={hidden ? { display: 'none' } : undefined}>
+    <div className="mem-view switch-enter" style={hidden ? { display: 'none' } : undefined}>
       <div className="mem-datebar">
         <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => setDate(date.add(-1, 'day'))} aria-label="上一天" />
         <DatePicker size="small" variant="borderless" allowClear={false} value={date}

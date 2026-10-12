@@ -4,7 +4,7 @@ import {
   Segmented, Select, Tooltip,
 } from 'antd';
 import {
-  CalendarOutlined, CheckOutlined, ClearOutlined, ClockCircleOutlined,
+  CalendarOutlined, CheckOutlined, CheckSquareOutlined, ClearOutlined, ClockCircleOutlined,
   DeleteOutlined, EditOutlined, InfoCircleOutlined, PlusOutlined, PushpinFilled,
   PushpinOutlined, ReloadOutlined, RightOutlined, SearchOutlined, StopOutlined,
   ThunderboltOutlined,
@@ -12,7 +12,9 @@ import {
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { fmtAgo } from '../util.js';
-import { PageLoading, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import SegTabs from '../components/SegTabs.jsx';
+import PageHead from '../components/PageHead.jsx';
 import { useInfiniteScroll, debounce } from '../hooks.js';
 
 const PAGE_SIZE = 50;
@@ -949,17 +951,25 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
   };
 
   if (items === null && loadError) return <PageError onRetry={load} />;
-  if (items === null) return <PageLoading minHeight={200} />;
+  if (items === null) return <PageLoadingDeferred minHeight={200} />;
 
   return (
     <div className="page-screen todo-screen">
-      <header className="td-head">
-        <div className="td-head-top">
-          <h1>
-            待办
-            <span className="sub">到点提醒 · 完成即滚动 · 专注每一天</span>
-          </h1>
-          <div className="td-head-acts">
+      <PageHead
+        icon={<CheckSquareOutlined />}
+        title="待办"
+        sub="到点提醒 · 完成即滚动 · 专注每一天"
+        stats={(
+          <>
+            <b>{counts.today + counts.upcoming}</b> 未完成
+            {' · '}
+            <b className={counts.overdue ? 'hot' : ''}>{counts.overdue}</b> 逾期
+            {' · '}
+            <b>{counts.done}</b> 累计完成
+          </>
+        )}
+        acts={(
+          <>
             <FreshAt time={freshAt} />
             <Button icon={<ReloadOutlined spin={busy} />} onClick={load} disabled={busy}>
               刷新
@@ -979,16 +989,9 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
             >
               新建待办
             </Button>
-          </div>
-        </div>
-        <div className="td-summary-line" aria-label="待办统计">
-          <b>{counts.today + counts.upcoming}</b> 未完成
-          {' · '}
-          <b className={counts.overdue ? 'hot' : ''}>{counts.overdue}</b> 逾期
-          {' · '}
-          <b>{counts.done}</b> 累计完成
-        </div>
-      </header>
+          </>
+        )}
+      />
 
       <div className="td-body">
         <div className="td-panel">
@@ -1014,23 +1017,17 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
             </button>
           </div>
 
-          {/* 视图页签 + 筛选：待办自己的横向导航（区别于 Git/端口的侧轨结构） */}
+          {/* 视图切换 + 筛选：视图走全站统一的分段控件（SegTabs），筛选留在右侧 */}
           <div className="td-tabs">
-            <div className="td-tabs-main" role="tablist" aria-label="待办视图">
-              {viewItems.map((v) => (
-                <button
-                  key={v.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === v.value}
-                  className={`td-tab${view === v.value ? ' on' : ''}${v.warn ? ' warn' : ''}`}
-                  onClick={() => setView(v.value)}
-                >
-                  {v.label}
-                  <i className="td-tab-n">{v.n}</i>
-                </button>
-              ))}
-            </div>
+            <SegTabs
+              items={viewItems.map((v) => ({
+                value: v.value, label: v.label, badge: v.n, warn: v.warn,
+              }))}
+              value={view}
+              onChange={setView}
+              ariaLabel="待办视图"
+              badgeTitle="条数"
+            />
             <div className="td-tabs-filters">
               <Segmented
                 value={priority === '' ? '' : String(priority)}

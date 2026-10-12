@@ -1,5 +1,6 @@
 /* 工具箱 · 屏幕记忆工作台（与截图 OCR / 屏幕录制同一套设计语言：
-   页头 32px 渐变图标 + 副标题、状态胶囊条、自研分段、.card + 卡片头、自制空态） */
+   页头已统一到 components/PageHead.jsx（.page-head，实色 32px 图标块）、
+   状态胶囊条、自研分段、.card + 卡片头、自制空态） */
 
 .mem-screen {
   max-width: 1200px;
@@ -29,47 +30,10 @@
   padding: 2px 2px 8px;
 }
 
-/* ---------- 页头（对齐录制页 rec-head） ---------- */
+/* ---------- 页头：已统一到 components/PageHead.jsx（base.css 的 .page-head）
+   原 .mem-head / .mem-head-main h3(18px/700) / .mem-head-icon(蓝色渐变) /
+   .mem-sub / .mem-head-meta 已删除 ---------- */
 
-.mem-head {
-  flex: none;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-.mem-head-main h3 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--text);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.mem-head-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 16px;
-  color: #fff;
-  background: linear-gradient(135deg, #3b82f6, #2563eb);
-}
-.mem-sub {
-  margin: 6px 0 0;
-  font-size: 12px;
-  color: var(--text3);
-  line-height: 1.5;
-}
-.mem-head-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 .mem-meta-tag {
   margin: 0 !important;
   font-size: 11px !important;
@@ -101,51 +65,15 @@
 }
 .mem-live-dot.on {
   background: var(--green);
-  animation: mem-blink 1.6s ease-in-out infinite;
+  animation: mem-blink 1.6s var(--ease) infinite;
 }
 .mem-live-dot.off { background: var(--text3); }
 @keyframes mem-blink { 50% { opacity: 0.3; } }
 .mem-live-hint { font-size: 11.5px; color: var(--text3); }
 .mem-live-spacer { flex: 1; }
 
-/* ---------- 视图分段（对齐录制页 rec-modes 胶囊） ---------- */
-
-.mem-modes {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--surface-3);
-  border: 1px solid var(--soft-border);
-  align-self: flex-start;
-}
-.mem-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 16px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--text2);
-  font-size: 13px;
-  font-family: inherit;
-  cursor: pointer;
-  transition: background var(--dur-fast), color var(--dur-fast), box-shadow var(--dur-fast);
-}
-.mem-mode:hover:not(.on) {
-  color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 6%, transparent);
-}
-.mem-mode.on {
-  background: var(--card);
-  color: var(--primary);
-  font-weight: 600;
-  box-shadow: var(--shadow-1);
-}
-.mem-mode-icon { display: inline-flex; font-size: 14px; opacity: 0.9; }
+/* ---------- 视图切换：改用全站统一的分段控件（components/SegTabs.jsx）
+   原来这里的 .mem-modes/.mem-mode 是自成一派的「白块 + 无滑动」，已删除 ---------- */
 
 /* ---------- 通用：加载 / 空态 ---------- */
 
@@ -315,7 +243,7 @@
 
 .mem-skel {
   display: flex; flex-direction: column; gap: 12px;
-  animation: mem-fade .22s ease-out both;
+  animation: mem-fade var(--dur) var(--ease-out) both;
 }
 @keyframes mem-fade { from { opacity: 0; } to { opacity: 1; } }
 .mem-skel-bar, .mem-skel-thumb, .mem-skel-hours span {
@@ -325,7 +253,7 @@
     var(--surface-2, #f7f8fa) 37%,
     var(--surface-3, #eef0f4) 63%);
   background-size: 400% 100%;
-  animation: mem-shimmer 1.5s ease-in-out infinite;
+  animation: mem-shimmer 1.5s var(--ease) infinite;
 }
 @keyframes mem-shimmer {
   from { background-position: 100% 50%; }
@@ -369,7 +297,7 @@
   display: inline-flex; align-items: center; justify-content: center;
 }
 /* 切日期换数据的空档：旧数据留着变淡顶一下，别闪回空白 */
-.mem-scroll.mem-busy > * { opacity: .5; transition: opacity .15s ease; }
+.mem-scroll.mem-busy > * { opacity: .5; transition: opacity var(--dur-fast) var(--ease); }
 
 @media (max-width: 720px) {
   .mem-thumb { width: 104px; height: 60px; }

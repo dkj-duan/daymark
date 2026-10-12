@@ -6,6 +6,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { PageError, FreshAt, BackToTop } from '../ui.jsx';
+import PageHead from '../components/PageHead.jsx';
 
 const TABS = [
   { label: '全部', value: 'all' },
@@ -248,6 +249,8 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
 
   const totalMem = summary?.mem_mb || 0;
   const clientQ = q.trim().toLowerCase();
+  /* CPU 语气色：hi 走 base.css 的 .page-head-stats b.hot（红），mid 由 ports.css 补橙色 */
+  const cpuCls = cpuTone(summary?.cpu_pct || 0);
 
   const byPid = useMemo(() => {
     const m = new Map();
@@ -300,85 +303,66 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
   return (
     <div className="page pm-screen">
       {/* ── 顶部工作区标题 ── */}
-      <header className="pm-hero">
-        <div className="pm-hero-main">
-          <div className="pm-title">
-            <span className="pm-title-ico"><DesktopOutlined /></span>
-            <div>
-              <div className="pm-title-main">进程管理</div>
-              <div className="pm-title-sub">主进程在上 · 子进程默认折叠 · 滚动加载</div>
+      <PageHead
+        icon={<DesktopOutlined />}
+        title="进程管理"
+        sub="主进程在上 · 子进程默认折叠 · 滚动加载"
+        stats={(
+          <>
+            <b>{summary?.count ?? '—'}</b> 进程
+            {' · '}
+            <b className={cpuCls === 'hi' ? 'hot' : cpuCls === 'mid' ? 'mid' : ''}>
+              {summary?.cpu_pct ?? 0}%
+            </b> CPU
+            {' · '}
+            <b>{fmtMem(totalMem)}</b> 内存
+            {' · '}
+            <b>{summary?.listening ?? 0}</b> 监听
+            {' · '}
+            <b>{summary?.net ?? 0}</b> 连接
+            {' · '}
+            <b>{rootStats.roots}</b> 主进程
+          </>
+        )}
+        tools={(
+          <>
+            <Segmented size="small" value={tab} onChange={setTab} options={TABS} />
+            <div className="pm-search">
+              <Input
+                allowClear
+                size="small"
+                className="search-input"
+                prefix={<SearchOutlined />}
+                placeholder="进程名 / PID / 端口…"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                onPressEnter={() => load({ force: false, reset: true })}
+              />
             </div>
-          </div>
-          <div className="pm-head-acts">
+            <Button size="small" type="text" onClick={toggleExpandAll}>
+              {expandAll ? '全部折叠' : '展开主进程'}
+            </Button>
+            <span className="pm-count">
+              显示 {viewRows.length}
+              {clientQ ? ` / 匹配` : ''}
+              {' · 共 '}
+              {filteredCount}
+            </span>
+          </>
+        )}
+        acts={(
+          <>
             <FreshAt time={freshAt} />
             <Button
               size="small"
-              className="pm-btn"
               icon={<ReloadOutlined spin={loading} />}
               onClick={() => load({ force: true, reset: true })}
             >
               刷新
             </Button>
-          </div>
-        </div>
-
-        <div className="pm-metrics">
-          <div className="pm-metric">
-            <em>进程</em>
-            <b>{summary?.count ?? '—'}</b>
-          </div>
-          <i />
-          <div className="pm-metric">
-            <em>CPU</em>
-            <b className={cpuTone(summary?.cpu_pct || 0)}>{summary?.cpu_pct ?? 0}%</b>
-          </div>
-          <i />
-          <div className="pm-metric">
-            <em>内存</em>
-            <b>{fmtMem(totalMem)}</b>
-          </div>
-          <i />
-          <div className="pm-metric">
-            <em>监听</em>
-            <b>{summary?.listening ?? 0}</b>
-          </div>
-          <i />
-          <div className="pm-metric">
-            <em>连接</em>
-            <b>{summary?.net ?? 0}</b>
-          </div>
-          <i />
-          <div className="pm-metric">
-            <em>主进程</em>
-            <b>{rootStats.roots}</b>
-          </div>
-        </div>
-
-        <div className="pm-tools">
-          <Segmented size="small" value={tab} onChange={setTab} options={TABS} />
-          <div className="pm-search">
-            <Input
-              allowClear
-              size="small"
-              className="search-input"
-              prefix={<SearchOutlined />}
-              placeholder="进程名 / PID / 端口…"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              onPressEnter={() => load({ force: false, reset: true })}
-            />
-          </div>
-          <Button size="small" type="text" onClick={toggleExpandAll}>
-            {expandAll ? '全部折叠' : '展开主进程'}
-          </Button>
-          <span className="pm-count">
-            显示 {viewRows.length}
-            {clientQ ? ` / 匹配` : ''}
-            {' · 共 '}
-            {filteredCount}
-          </span>
-        </div>
-      </header>
+          </>
+        )}
+      />
 
       <div className="pm-body">
         {/* ── 左：进程树 ── */}

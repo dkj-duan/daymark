@@ -1,4 +1,5 @@
-/* 日迹 · 图片处理 · 全屏预览为主：顶栏工具条 + 大预览 + 底部参数坞 + 底栏 */
+/* 日迹 · 图片处理 · 全屏预览为主：页头（统一 PageHead，工具切换条在第二行）
+   + 大预览 + 底部参数坞 + 底栏 */
 
 .img-tools-screen {
   display: flex;
@@ -10,7 +11,8 @@
   overflow: hidden;
 }
 
-/* tool tabs on top */
+/* 工具切换条：留在右侧参数坞里（分组标签各占一整行 + 坞内滚动）。
+   搬到页头标题行会把标题挤成好几行、工作区也少一截高度——别搬。 */
 .img-tools-toolbar {
   display: flex;
   align-items: center;
@@ -37,7 +39,7 @@
   align-items: center;
   gap: 6px;
   line-height: 1.3;
-  transition: background .15s, color .15s, border-color .15s;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .img-tool-tab:hover {
   background: var(--primary-weak);
@@ -48,7 +50,6 @@
   border-color: var(--primary);
   color: #fff;
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(22, 119, 255, .25);
 }
 
 /* main: image占满剩余视口；右侧工具浮空 */
@@ -86,6 +87,7 @@
   min-height: 0;
   overflow: hidden;
 }
+/* 坞顶只留文件数 + 「清空」（标题与「添加」已收到页头，避免同页两个同名入口） */
 .img-tools-dock-top {
   flex: none;
   display: flex;
@@ -95,28 +97,12 @@
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
 }
-.img-tools-dock-top .title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 700;
-  font-size: 13px;
-}
-.img-tools-dock-top .title .ico {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  background: var(--primary-weak);
-  color: var(--primary);
-  font-size: 12px;
-}
 .img-tools-dock-top .count {
   font-size: 11px;
   color: var(--text3);
 }
 .img-tools-dock-top .spacer { flex: 1; }
+/* 坞内工具条：分组标签各占一整行，坞内滚动（工作区高度不被它撑走） */
 .img-tools-dock .img-tools-toolbar {
   flex: none;
   display: flex;
@@ -236,7 +222,7 @@
   font-weight: 600;
   letter-spacing: .02em;
   box-shadow: 0 2px 8px rgba(16, 24, 40, .06);
-  transition: transform .15s, box-shadow .15s, background .15s;
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .img-tools-dock-foot .dock-actions .ant-btn:hover:not(:disabled) {
   transform: translateY(-1px);
@@ -265,7 +251,7 @@
   background: rgba(15, 18, 26, .42);
   backdrop-filter: blur(10px) saturate(1.2);
   -webkit-backdrop-filter: blur(10px) saturate(1.2);
-  animation: imgBusyIn .28s ease both;
+  animation: imgBusyIn var(--dur-slow) var(--ease) both;
 }
 .img-busy-card {
   min-width: min(400px, 86vw);
@@ -274,7 +260,7 @@
   background: rgba(255, 255, 255, .96);
   box-shadow: 0 24px 64px rgba(0, 0, 0, .28), 0 0 0 1px rgba(255, 255, 255, .5) inset;
   text-align: center;
-  animation: imgBusyPop .36s cubic-bezier(.16, 1, .3, 1) both;
+  animation: imgBusyPop var(--dur-slow) cubic-bezier(.16, 1, .3, 1) both;
 }
 html[data-theme="dark"] .img-busy-card {
   background: rgba(23, 26, 33, .97);
@@ -329,7 +315,7 @@ html[data-theme="dark"] .img-busy-card {
   width: 40%;
   border-radius: inherit;
   background: linear-gradient(90deg, transparent, var(--primary), transparent);
-  animation: imgBar 1.1s ease-in-out infinite;
+  animation: imgBar 1.1s var(--ease) infinite;
 }
 @keyframes imgBusyIn {
   from { opacity: 0; }
@@ -456,7 +442,7 @@ html[data-theme="dark"] .img-busy-card {
   cursor: pointer;
   padding: 0;
   position: relative;
-  transition: transform .12s, box-shadow .12s;
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .img-swatch:hover { transform: scale(1.08); }
 .img-swatch.on {
@@ -530,7 +516,7 @@ html[data-theme="dark"] .img-busy-card {
   padding: 4px 10px;
   border-radius: 999px;
   cursor: pointer;
-  transition: all .15s;
+  transition: all var(--dur-fast) var(--ease);
   line-height: 1.4;
 }
 .img-tools-chip:hover {
@@ -581,7 +567,7 @@ html[data-theme="dark"] .img-busy-card {
   display: flex;
   align-items: center;
   gap: 8px;
-  transition: background .15s, color .15s;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   line-height: 1.3;
 }
 .img-tools-rail-btn:hover { background: var(--primary-weak); color: var(--primary); }
@@ -679,7 +665,7 @@ html[data-theme="dark"] .img-busy-card {
   border-radius: 14px;
   cursor: pointer;
   max-width: 340px;
-  transition: border-color .15s, box-shadow .15s;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .img-tools-drop:hover {
   border-color: var(--primary);
@@ -790,7 +776,7 @@ html[data-theme="dark"] .img-busy-card {
   display: inline-block;
   line-height: 0;
   transform-origin: center center;
-  transition: transform .2s ease;
+  transition: transform var(--dur) var(--ease);
 }
 
 /* 合并所见即所得：外层画布 = 输出像素 × scale，子项绝对定位按原图尺寸 */
@@ -929,7 +915,7 @@ html[data-theme="dark"] .img-busy-card {
   display: grid;
   place-items: center;
   font-size: 15px;
-  transition: background .12s;
+  transition: background var(--dur-fast) var(--ease);
   flex: none;
   white-space: nowrap;
   overflow: hidden;
@@ -1059,12 +1045,6 @@ html[data-theme="dark"] .img-busy-card {
   opacity: 0.35;
   cursor: not-allowed;
 }
-.img-quick-acts .sep {
-  width: 1px;
-  height: 18px;
-  background: var(--border);
-  margin: 0 2px;
-}
 .img-tools-thumb {
   position: relative;
   width: 52px;
@@ -1076,7 +1056,7 @@ html[data-theme="dark"] .img-busy-card {
   flex: none;
   background: var(--bg, #f0f0f0);
   padding: 0;
-  transition: border-color .12s, transform .12s;
+  transition: border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .img-tools-thumb:hover { transform: translateY(-1px); }
 .img-tools-thumb.active {
@@ -1274,7 +1254,7 @@ html[data-theme="dark"] .img-busy-card {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  transition: border-color .12s, background .12s, color .12s;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   min-height: 48px;
 }
 .img-tools-pos-cell:hover {

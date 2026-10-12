@@ -2,51 +2,10 @@
 
 .ports-screen { gap: 0; }
 
-.ports-head {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-.ports-head-top {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.ports-head-title {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1;
-}
-.ports-head-ico {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  font-size: 18px;
-  background: var(--primary-weak);
-  color: var(--primary);
-  flex: none;
-}
-.ports-head-top .page-title { margin: 0; font-size: 18px; }
-.ports-head-top .page-title .sub { display: inline; }
-
-.ports-summary-line {
-  font-size: 12.5px;
-  color: var(--text3);
-  letter-spacing: .01em;
-  padding-left: 52px;
-}
-.ports-summary-line b {
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--text2);
-}
-.ports-summary-filter { color: var(--primary); font-weight: 600; }
+/* 页头：已统一到 components/PageHead.jsx（base.css 的 .page-head）
+   原 .ports-head / .ports-head-top / .ports-head-title / .ports-head-ico(40px) /
+   .ports-head-top .page-title(18px 覆写) / .ports-summary-line / .ports-summary-filter
+   已删除（摘要行改走 PageHead 的 stats，数字用 <b>）。 */
 
 .ports-body {
   flex: 1;
@@ -128,7 +87,7 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background var(--dur-fast), border-color var(--dur-fast), box-shadow var(--dur-fast);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .ports-row-btn:hover {
   background: var(--hover);
@@ -270,7 +229,7 @@
   font-size: 11.5px;
   font-family: Consolas, monospace;
   cursor: pointer;
-  transition: background var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .ports-quick-chip:hover {
   background: var(--primary-weak);
@@ -427,7 +386,7 @@
   cursor: pointer;
   font: inherit;
   color: var(--text);
-  transition: background var(--dur-fast), border-color var(--dur-fast);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .ports-sib:hover {
   background: var(--hover);
@@ -466,7 +425,6 @@
 @media (max-width: 1100px) {
   .ports-body { grid-template-columns: 1fr; }
   .ports-inspector { min-height: 280px; }
-  .ports-summary-line { padding-left: 0; }
 }
 @media (max-width: 720px) {
   .ports-list-toolbar { flex-wrap: wrap; }
@@ -578,7 +536,7 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
   height: 100%;
   border-radius: 99px;
   background: var(--text3);
-  transition: width .3s;
+  transition: width var(--dur-slow) var(--ease);
 }
 .mbar-mid i { background: var(--orange); }
 .mbar-hi i { background: var(--red); }
@@ -590,8 +548,8 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
   min-width: 52px;
   text-align: right;
 }
-.ports-summary-line b.hi { color: var(--red); }
-.ports-summary-line b.mid { color: var(--orange); }
+/* 页头统计里的 CPU 中档语气色（高档走 base.css 的 .page-head-stats b.hot） */
+.page-head-stats b.mid { color: var(--orange); }
 .ports-sum-sep { opacity: 0.4; margin: 0 4px; }
 .ports-list-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 
@@ -603,67 +561,8 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
   min-height: 0;
   height: 100%;
 }
-.pm-head {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--card);
-  flex: none;
-}
-.pm-head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.pm-title { display: flex; align-items: center; gap: 12px; }
-.pm-title-ico {
-  width: 40px; height: 40px; border-radius: 12px;
-  display: grid; place-items: center;
-  background: var(--primary-weak); color: var(--primary); font-size: 18px;
-}
-.pm-title-main { font-size: 17px; font-weight: 700; color: var(--text); line-height: 1.2; }
-.pm-title-sub { font-size: 12px; color: var(--text3); margin-top: 2px; }
-.pm-head-acts { display: flex; align-items: center; gap: 10px; }
-
-.pm-stats {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
-}
-.pm-stat {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 8px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.pm-stat .k { font-size: 11px; color: var(--text3); }
-.pm-stat strong {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pm-stat strong.hi { color: var(--red); }
-.pm-stat strong.mid { color: var(--orange); }
-
-.pm-tools {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
+/* 页头旧的一套（.pm-head / .pm-head-row / .pm-title* / .pm-head-acts / .pm-stats /
+   .pm-stat* / .pm-tools）已删除：页头走 PageHead，指标进 stats、工具条进 tools */
 .pm-search { flex: 1; min-width: 180px; max-width: 320px; }
 .pm-count { font-size: 12px; color: var(--text3); margin-left: auto; }
 
@@ -767,7 +666,7 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
 .pm-bar b {
   display: block; height: 100%;
   background: var(--text3); border-radius: 99px;
-  transition: width .35s;
+  transition: width var(--dur-slow) var(--ease);
 }
 .pm-bar-mid b { background: var(--orange); }
 .pm-bar-hi b { background: var(--red); }
@@ -836,7 +735,6 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
 @media (max-width: 960px) {
   .pm-body { grid-template-columns: 1fr; }
   .pm-detail { min-height: 180px; }
-  .pm-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .pm-col-head, .pm-row {
     grid-template-columns: minmax(100px, 1.4fr) 56px minmax(70px, 1fr) minmax(70px, 1fr) 36px;
   }
@@ -900,63 +798,9 @@ html[data-theme="dark"] .ports-dot-loop { background: var(--text3); }
 .pm-row.child .pm-name-text { font-weight: 500; color: var(--text2); }
 .pm-row.child .pm-tag { display: none; }
 
-/* ===== UI 重构：顶部指标条 + 树形折叠 ===== */
-.pm-hero {
-  flex: none;
-  padding: 16px 18px 12px;
-  border-radius: 16px;
-  border: 1px solid var(--border);
-  background:
-    linear-gradient(180deg, var(--primary-weak) 0%, transparent 48%),
-    var(--card);
-}
-.pm-hero-main {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
-}
-.pm-metrics {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  margin-bottom: 12px;
-}
-.pm-metrics > i {
-  width: 1px;
-  height: 22px;
-  background: var(--border);
-  flex: none;
-}
-.pm-metric {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 64px;
-  padding: 0 12px;
-}
-.pm-metric em {
-  font-style: normal;
-  font-size: 11px;
-  color: var(--text3);
-}
-.pm-metric b {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-}
-.pm-metric b.hi { color: var(--red); }
-.pm-metric b.mid { color: var(--orange); }
-.pm-btn { color: var(--primary); }   /* 旧深底头部的白描边已随卡片改白而失效，白边在白卡上等于隐形 */
+/* ===== 树形折叠 ===== */
+/* 页头旧的一套（.pm-hero 渐变底 / .pm-hero-main / .pm-metrics / .pm-metric* / .pm-btn）
+   已删除：页头走 PageHead，指标进 stats（.page-head-stats b） */
 
 /* 树形 twisty */
 .pm-twisty {

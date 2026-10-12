@@ -7,9 +7,10 @@ import {
 import dayjs from 'dayjs';
 import { api } from '../api.js';
 import EntryModal from '../EntryModal.jsx';
+import PageHead from '../components/PageHead.jsx';
 import { useFocusScroll } from '../TabSearch.jsx';
 import { Hi } from '../search.jsx';
-import { PageLoading, PageEmpty, BackToTop } from '../ui.jsx';
+import { PageLoadingDeferred, PageEmpty, BackToTop } from '../ui.jsx';
 
 /* 贴纸配色与微倾斜（按条目 id 伪随机分配，视觉自然） */
 const NOTE_COLORS = ['#fff9c4', '#e8f4fd', '#fde8ef', '#e6f7e9', '#f1ecfd', '#fff2e3'];
@@ -133,16 +134,21 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
           </Button>
         </div>
       ) : (
-        <div className="fit-none" style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '10px 0 14px' }}>
-          <span className="page-title" style={{ margin: 0 }}>日报<span className="sub">快速记录今天的工作与思考</span></span>
-          <span style={{ flex: 1 }} />
-          <DatePicker allowClear={false} value={day} onChange={(v) => v && setOwnDay(v)} format="YYYY年MM月DD日 dddd" />
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setModal({})}>新增日报</Button>
-        </div>
+        <PageHead
+          icon={<FileTextOutlined />}
+          title="日报"
+          sub="快速记录今天的工作与思考"
+          tools={(
+            <DatePicker allowClear={false} value={day} onChange={(v) => v && setOwnDay(v)} format="YYYY年MM月DD日 dddd" />
+          )}
+          acts={(
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setModal({})}>新增日报</Button>
+          )}
+        />
       )}
 
       {entries === null ? (
-        <PageLoading minHeight={160} />
+        <PageLoadingDeferred minHeight={160} />
       ) : isEmpty ? (
         <PageEmpty description="这一天还没有记录，快随手记一条吧" minHeight={70} />
       ) : (

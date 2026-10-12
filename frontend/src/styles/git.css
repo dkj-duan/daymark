@@ -29,7 +29,7 @@
   appearance: none; width: 100%; text-align: left; font: inherit;
   flex: none; border: 1px solid transparent; background: transparent;
   border-radius: 10px; padding: 7px 8px; cursor: pointer; min-width: 0;
-  transition: background var(--dur-fast), border-color var(--dur-fast);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .gt-proj:hover { background: var(--hover); border-color: var(--soft-border); }
 .gt-proj.on {
@@ -67,7 +67,7 @@
 }
 .gt-proj-switch {
   flex: none; display: inline-flex;
-  opacity: 0; transition: opacity var(--dur-fast);
+  opacity: 0; transition: opacity var(--dur-fast) var(--ease);
 }
 .gt-proj:hover .gt-proj-switch,
 .gt-proj.on .gt-proj-switch { opacity: 1; }
@@ -173,7 +173,7 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--brand-gradient);
+  background: var(--primary);   /* 实色：全站不许渐变 */
   display: inline-block;
   flex: none;
 }
@@ -194,7 +194,7 @@
 }
 .stat-cell {
   padding: 14px 18px; display: flex; align-items: center; gap: 13px;
-  transition: transform .2s var(--ease), box-shadow .2s var(--ease), border-color .2s;
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 .stat-cell:hover {
   transform: translateY(-2px);
@@ -214,7 +214,7 @@
 .proj-row {
   display: flex; align-items: center; gap: 13px; padding: 11px 8px; border-radius: 10px;
   transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
-  animation: fadeUp .26s var(--ease) both;
+  animation: fadeUp var(--dur) var(--ease) both;
 }
 .proj-row:nth-child(1) { animation-delay: .03s; }
 .proj-row:nth-child(2) { animation-delay: .07s; }
@@ -259,7 +259,7 @@
   background: var(--card); border: 1px solid var(--border);
   border-radius: 12px; padding: 12px 16px;
   display: flex; align-items: baseline; gap: 8px;
-  animation: fadeUp .32s var(--ease) both;
+  animation: fadeUp var(--dur-slow) var(--ease) both;
 }
 .git-stat:nth-child(1) { animation-delay: .03s; }
 .git-stat:nth-child(2) { animation-delay: .07s; }
@@ -274,7 +274,7 @@
 }
 .commits-toolbar-title { font-size: 13.5px; font-weight: 700; }
 .commits-timeline { padding: 4px 8px 8px; }
-.commit-day { animation: fadeUp .28s var(--ease) both; }
+.commit-day { animation: fadeUp var(--dur-slow) var(--ease) both; }
 .day-count {
   margin-left: auto; font-weight: 500; color: var(--text3);
   font-size: 12px;
@@ -300,19 +300,8 @@
   .git-stat-strip { grid-template-columns: repeat(2, 1fr); }
 }
 
-/* Git 页：标题下一行纯文字统计 */
-.gt-summary-line {
-  flex: none;
-  font-size: 12.5px;
-  color: var(--text3);
-  padding-left: 2px;
-}
-.gt-summary-line b {
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--text2);
-}
-.gt-summary-line b.hot { color: var(--primary); }
+/* Git 页页头已统一到 components/PageHead.jsx（base.css 的 .page-head），
+   原来的 .gt-head* 与 .gt-summary-line* 全部删除 */
 
 .commits-card, .gt-panel {
   flex: 1; min-height: 0; display: flex; flex-direction: column;
@@ -364,7 +353,7 @@
   font-family: ui-monospace, Consolas, monospace; font-size: 11px;
   background: var(--surface-2); border: 1px solid var(--soft-border);
   border-radius: 6px; padding: 1px 6px; color: var(--text2);
-  cursor: pointer; transition: border-color var(--dur-fast), color var(--dur-fast);
+  cursor: pointer; transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .c-hash-pill:hover { border-color: var(--primary); color: var(--primary); }
 .c-hash-pill:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }

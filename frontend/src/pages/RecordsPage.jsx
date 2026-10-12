@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, DatePicker, Segmented } from 'antd';
-import { LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { BookOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../api.js';
+import PageHead from '../components/PageHead.jsx';
 import TabSearch, { useFocusScroll } from '../TabSearch.jsx';
 import { Hi, searchSnippet } from '../search.jsx';
 import DailyPage from './DailyPage.jsx';
@@ -170,44 +171,49 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
 
   return (
     <div className="page-screen records-page">
-      <div className="fit-none rec-bar">
-        <Segmented className="rec-tabs" options={TABS} value={tab} onChange={pickTab} />
-        <div className="rec-nav">
-          <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => step(-1)} aria-label="上一天" />
-          <DatePicker
-            size="small" variant="borderless" allowClear={false} value={day}
-            picker={tab === 'weekly' ? 'week' : 'date'}
-            format={tab === 'weekly' ? 'YYYY-[W]WW' : 'YYYY-MM-DD'}
-            onChange={(v) => v && request({ day: tab === 'weekly' ? mondayOf(v) : v })}
-          />
-          {tab === 'weekly' && <span className="rec-nav-text">{navLabel}</span>}
-          <Button size="small" type="text" icon={<RightOutlined />} onClick={() => step(1)} aria-label="下一天" />
-          {!isNow && <Button size="small" type="link" onClick={backToNow}>{tab === 'weekly' ? '本周' : '今天'}</Button>}
-        </div>
-        <div className="rec-bar-r">
-          <TabSearch
-            q={q}
-            onQ={(v) => { setQ(v); runSearch(v); }}
-            onSearch={runSearch}
-            items={hits}
-            busy={hitBusy}
-            align="right"
-            placeholder={`${SEARCH_LABEL[tab]}（空格分词）`}
-            hint={searching ? ' · 点一条跳到那天' : ''}
-            renderItem={(it) => (
-              <>
-                <span className="tss-day">{String(it.day).slice(5)}</span>
-                <span className="tss-main">
-                  <span className="tss-t"><Hi text={it.title} q={q} /></span>
-                  <span className="tss-sub"><Hi text={searchSnippet(it.sub, q, 80)} q={q} /></span>
-                </span>
-                <span className="tss-tag">{it.tag}</span>
-              </>
-            )}
-            onPick={pickHit}
-          />
-        </div>
-      </div>
+      <PageHead
+        icon={<BookOutlined />}
+        title="记录"
+        sub="日报 / 开发日志 / 周报"
+        tools={(
+          <>
+            <Segmented className="rec-tabs" options={TABS} value={tab} onChange={pickTab} />
+            <div className="rec-nav">
+              <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => step(-1)} aria-label="上一天" />
+              <DatePicker
+                size="small" variant="borderless" allowClear={false} value={day}
+                picker={tab === 'weekly' ? 'week' : 'date'}
+                format={tab === 'weekly' ? 'YYYY-[W]WW' : 'YYYY-MM-DD'}
+                onChange={(v) => v && request({ day: tab === 'weekly' ? mondayOf(v) : v })}
+              />
+              {tab === 'weekly' && <span className="rec-nav-text">{navLabel}</span>}
+              <Button size="small" type="text" icon={<RightOutlined />} onClick={() => step(1)} aria-label="下一天" />
+              {!isNow && <Button size="small" type="link" onClick={backToNow}>{tab === 'weekly' ? '本周' : '今天'}</Button>}
+            </div>
+            <TabSearch
+              q={q}
+              onQ={(v) => { setQ(v); runSearch(v); }}
+              onSearch={runSearch}
+              items={hits}
+              busy={hitBusy}
+              align="right"
+              placeholder={`${SEARCH_LABEL[tab]}（空格分词）`}
+              hint={searching ? ' · 点一条跳到那天' : ''}
+              renderItem={(it) => (
+                <>
+                  <span className="tss-day">{String(it.day).slice(5)}</span>
+                  <span className="tss-main">
+                    <span className="tss-t"><Hi text={it.title} q={q} /></span>
+                    <span className="tss-sub"><Hi text={searchSnippet(it.sub, q, 80)} q={q} /></span>
+                  </span>
+                  <span className="tss-tag">{it.tag}</span>
+                </>
+              )}
+              onPick={pickHit}
+            />
+          </>
+        )}
+      />
 
       <div className="rec-body">
         {tab === 'daily' && <DailyPage embedded day={day} focus={focusId} hl={hlTerm} />}

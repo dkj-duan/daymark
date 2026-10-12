@@ -6,6 +6,8 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { prettyHotkey } from '../HotkeyInput.jsx';
+import PageHead from '../components/PageHead.jsx';
+import SegTabs from '../components/SegTabs.jsx';
 import '../styles/record.css';
 
 const fmtDur = (ms) => {
@@ -230,20 +232,24 @@ export default function RecordPage() {
 
   return (
     <div className="page rec-screen">
-      <header className="rec-head">
-        <div className="rec-head-main">
-          <h3>
-            <span className="rec-head-icon"><VideoCameraAddOutlined /></span>
-            屏幕录制
-          </h3>
-          <p className="rec-sub">全屏 / 窗口 / 区域 · 倒计时与悬浮条控制 · H.264 MP4</p>
-        </div>
-        <div className="rec-head-meta">
-          {ffmpegOk
-            ? <Tag color="green" className="rec-engine-tag">FFmpeg 就绪</Tag>
-            : <Tag color="orange" className="rec-engine-tag">缺少 FFmpeg</Tag>}
-        </div>
-      </header>
+      <PageHead
+        icon={<VideoCameraAddOutlined />}
+        title="屏幕录制"
+        sub="全屏 / 窗口 / 区域 · 倒计时与悬浮条控制 · H.264 MP4"
+        acts={ffmpegOk
+          ? <Tag color="green" className="rec-engine-tag">FFmpeg 就绪</Tag>
+          : <Tag color="orange" className="rec-engine-tag">缺少 FFmpeg</Tag>}
+        tools={(
+          <SegTabs
+            items={MODES.map((m) => ({
+              value: m.key, label: m.label, icon: m.icon, disabled: active,
+            }))}
+            value={mode}
+            onChange={setMode}
+            ariaLabel="录制模式"
+          />
+        )}
+      />
 
       {active && (
         <div className="rec-live">
@@ -274,18 +280,6 @@ export default function RecordPage() {
           </span>
         </div>
       )}
-
-      <div className="rec-modes" role="tablist" aria-label="录制模式">
-        {MODES.map((m) => (
-          <button key={m.key} type="button" role="tab" disabled={active}
-            aria-selected={mode === m.key}
-            className={`rec-mode ${mode === m.key ? 'on' : ''}`}
-            onClick={() => setMode(m.key)}>
-            <span className="rec-mode-icon">{m.icon}</span>
-            <span>{m.label}</span>
-          </button>
-        ))}
-      </div>
 
       <div className="rec-split">
         <section className="rec-preview card">

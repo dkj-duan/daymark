@@ -27,23 +27,8 @@
 }
 .ms-scroll::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.45); }
 
-/* ---------- 顶栏：标题 + 呼吸状态徽章 + 主开关 ---------- */
-.ms-top {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.ms-top h3 {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-.ms-sub { font-size: 12px; color: var(--text3); }
-@media (max-width: 1080px) { .ms-sub { display: none; } }
-.ms-top .ant-btn { border-radius: 10px; }
+/* ---------- 顶栏：已统一到 components/PageHead.jsx（base.css 的 .page-head），
+   原来的 .ms-top / .ms-top h3 / .ms-sub 一并删除 ---------- */
 
 /* 状态徽章：呼吸灯圆点 + 等宽倒计时 */
 .ms-pill {
@@ -70,7 +55,7 @@
 }
 .ms-pill.on .dot {
   background: var(--green, #16a34a);
-  animation: msBreath 2s ease-in-out infinite;
+  animation: msBreath 2s var(--ease) infinite;
 }
 @keyframes msBreath {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--green) 45%, transparent); }
@@ -108,7 +93,7 @@
   min-height: 0;
   overflow: hidden;
   box-shadow: var(--shadow-1);
-  animation: msRise 0.24s var(--ease-out, ease-out) both;
+  animation: msRise var(--dur) var(--ease-out) both;
 }
 .ms-share, .ms-recv { animation-delay: 0.05s; }
 @keyframes msRise {
@@ -282,7 +267,7 @@
   padding: 6px 4px;
   border-radius: 9px;
   font-size: 13px;
-  transition: background 0.12s ease;
+  transition: background var(--dur-fast) var(--ease);
 }
 .ms-row:hover { background: var(--hover, rgba(128, 128, 128, 0.05)); }
 .ms-row .nm {
@@ -309,7 +294,7 @@
   display: flex;
   align-items: center;
   gap: 0;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--dur-fast) var(--ease);
 }
 .ms-tile {
   flex: none;
@@ -357,7 +342,7 @@
   display: flex;
   flex-direction: column;
   padding: 18px;
-  animation: msPreviewIn 0.16s ease;
+  animation: msPreviewIn var(--dur-fast) var(--ease);
 }
 @keyframes msPreviewIn {
   from { opacity: 0; }

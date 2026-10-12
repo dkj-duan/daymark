@@ -32,46 +32,9 @@
   font-size: 13px;
 }
 
-/* ---------- 页头（对齐截图 OCR / 工具箱） ---------- */
-.rec-head {
-  flex: none;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-.rec-head-main h3 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--text);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.rec-head-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 16px;
-  color: #fff;
-  background: linear-gradient(135deg, #818cf8, #4f46e5);
-}
-.rec-sub {
-  margin: 6px 0 0;
-  font-size: 12px;
-  color: var(--text3);
-  line-height: 1.5;
-}
-.rec-head-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+/* ---------- 页头：已统一到 components/PageHead.jsx（base.css 的 .page-head）
+   原 .rec-head / .rec-head-main h3(18px/700) / .rec-head-icon(靛蓝渐变) /
+   .rec-sub / .rec-head-meta 已删除 ---------- */
 .rec-engine-tag {
   margin: 0 !important;
   font-size: 11px !important;
@@ -105,7 +68,7 @@
 .rec-live-dot.pick { background: var(--orange); }
 .rec-live-dot.rec {
   background: var(--red);
-  animation: rec-blink 1s ease-in-out infinite;
+  animation: rec-blink 1s var(--ease) infinite;
 }
 @keyframes rec-blink { 50% { opacity: 0.25; } }
 .rec-live-spacer { flex: 1; }
@@ -127,48 +90,8 @@
   align-items: center;
 }
 
-/* ---------- 模式选择：统一胶囊分段（与参数 seg 同语言） ---------- */
-.rec-modes {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--surface-3);
-  border: 1px solid var(--soft-border);
-  align-self: flex-start;
-}
-.rec-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 16px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--text2);
-  font-size: 13px;
-  font-family: inherit;
-  cursor: pointer;
-  transition: background var(--dur-fast), color var(--dur-fast), box-shadow var(--dur-fast);
-}
-.rec-mode:hover:not(:disabled):not(.on) {
-  color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 6%, transparent);
-}
-.rec-mode.on {
-  background: var(--card);
-  color: var(--primary);
-  font-weight: 600;
-  box-shadow: var(--shadow-1);
-}
-.rec-mode:disabled { opacity: 0.5; cursor: not-allowed; }
-.rec-mode-icon {
-  display: inline-flex;
-  font-size: 14px;
-  opacity: 0.9;
-}
+/* ---------- 模式选择：改用全站统一的分段控件（components/SegTabs.jsx）
+   原来这里的 .rec-modes/.rec-mode 与记忆页一样是自成一派的「白块 + 无滑动」，已删除 ---------- */
 
 /* ---------- 双栏主体 ---------- */
 .rec-split {
@@ -230,7 +153,7 @@
   cursor: pointer;
   font-family: inherit;
   text-align: left;
-  transition: border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .rec-mon:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--primary) 55%, transparent);
@@ -274,7 +197,7 @@
   border: 2px solid rgba(255, 255, 255, 0.85);
   background: transparent;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
-  transition: background var(--dur-fast), border-color var(--dur-fast);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .rec-mon.on .rec-mon-check {
   background: var(--primary);
@@ -331,7 +254,7 @@
   cursor: pointer;
   font-family: inherit;
   text-align: left;
-  transition: background var(--dur-fast), border-color var(--dur-fast);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .rec-win:hover:not(:disabled) {
   background: var(--hover);
@@ -473,7 +396,7 @@
   font-size: 12.5px;
   font-family: inherit;
   cursor: pointer;
-  transition: background var(--dur-fast), color var(--dur-fast), box-shadow var(--dur-fast);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .rec-seg button:hover:not(:disabled):not(.on) {
   color: var(--primary);

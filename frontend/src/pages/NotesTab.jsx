@@ -6,7 +6,7 @@ import {
 import {
   ArrowLeftOutlined, CloudDownloadOutlined, CloseOutlined, CloudUploadOutlined,
   DeleteOutlined, DownloadOutlined, ExclamationCircleFilled,
-  FileOutlined, FolderOpenOutlined,
+  FileOutlined, FileTextOutlined, FolderOpenOutlined,
   PictureOutlined, PlayCircleOutlined, PlusOutlined, PushpinOutlined,
   SearchOutlined, SyncOutlined,
   TagOutlined,
@@ -19,6 +19,7 @@ import { useFocusScroll } from '../TabSearch.jsx';
 import { debounce } from '../hooks.js';
 import { BackToTop } from '../ui.jsx';
 import NoteAiBar from '../components/NoteAiBar.jsx';
+import PageHead from '../components/PageHead.jsx';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 
 const AUTOSAVE_MS = 1500;
@@ -846,30 +847,37 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   if (!openUid) {
     return (
       <div className="notes-home">
-        <div className="fit-none notes-top">
-          <span className="notes-top-name">笔记</span>
-          <div className="notes-search">
-            <SearchOutlined className="ns-ico" />
-            <input
-              value={q}
-              onChange={onSearch}
-              placeholder="搜标题或正文…"
-              aria-label="搜索笔记"
-            />
-            {q && (
-              <button type="button" className="ns-clear" aria-label="清空搜索"
-                      onClick={() => onSearch('')}>
-                <CloseOutlined />
-              </button>
-            )}
-          </div>
-          <div className="notes-top-r">
-            <SyncChip syncInfo={syncInfo} syncBusy={syncBusy} onRun={runSync} />
-            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={createNote}>
-              新建
-            </Button>
-          </div>
-        </div>
+        <PageHead
+          className="fit-none"
+          icon={<FileTextOutlined />}
+          title="笔记"
+          stats={items && items.length > 0 ? (<><b>{items.length}</b> 篇笔记</>) : null}
+          tools={(
+            <div className="notes-search">
+              <SearchOutlined className="ns-ico" />
+              <input
+                value={q}
+                onChange={onSearch}
+                placeholder="搜标题或正文…"
+                aria-label="搜索笔记"
+              />
+              {q && (
+                <button type="button" className="ns-clear" aria-label="清空搜索"
+                        onClick={() => onSearch('')}>
+                  <CloseOutlined />
+                </button>
+              )}
+            </div>
+          )}
+          acts={(
+            <>
+              <SyncChip syncInfo={syncInfo} syncBusy={syncBusy} onRun={runSync} />
+              <Button type="primary" icon={<PlusOutlined />} onClick={createNote}>
+                新建
+              </Button>
+            </>
+          )}
+        />
 
         {conflicts.length > 0 && (
           <Alert
