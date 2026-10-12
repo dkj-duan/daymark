@@ -269,7 +269,14 @@
 .dl-toolbar .tb-t { font-size: 11px; font-weight: 700; }
 .dl-tools-hint { margin-left: auto; font-size: 11.5px; color: var(--text3); }
 .dl-work { flex: 1; min-height: 0; display: flex; gap: 12px; position: relative; }
-.dl-edit { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* 滚动由这一层接管（与笔记页 .ne-editor 同一约定）：.ntt-root 是 flex:1 0 auto，
+   只跟随内容生长、不肯收缩，不给它一个滚动祖先就会溢出到全局 .app-content，
+   顶栏/标题行跟着一起滚。不让 ProseMirror 自己当滚动容器，是因为 WebView2
+   对可编辑元素内的滚动不走合成器（滚一格瞬移）。工具栏已在 .ntt-toolbar sticky。 */
+.dl-edit {
+  flex: 1; min-width: 0; display: flex; flex-direction: column;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+}
 .dl-area {
   flex: 1; width: 100%; resize: none; padding: 12px 14px; min-height: 0;
   border: 1px solid var(--border); border-radius: 10px; background: var(--surface);

@@ -5,6 +5,7 @@ import dayjs from 'dayjs';
 import { api } from '../api.js';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 import { useFocusScroll } from '../TabSearch.jsx';
+import { BackToTop } from '../ui.jsx';
 import ReportDiffConfirm from '../ReportDiffConfirm.jsx';
 import AiProgress from '../AiProgress.jsx';
 
@@ -34,6 +35,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
   const [generating, setGenerating] = useState(false);
   const timerRef = useRef(null);
   const dayRef = useRef(day);
+  const editRef = useRef(null);
   const snapRef = useRef({ title: '', content: '' });
 
   const dayKey = day.format('YYYY-MM-DD');
@@ -268,7 +270,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
 
       {/* 所见即所得：TipTap 渲染即编辑，不再有编辑/分栏/预览三态 */}
       <div className={`dl-work${ring ? ' focus-hit' : ''}`}>
-        <div className="dl-edit">
+        <div className="dl-edit" ref={editRef}>
           <TiptapEditor
             value={content}
             placeholder="今天做了什么？记下来。"
@@ -276,6 +278,8 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
             onChange={(md) => edit(setContent)(md)}
           />
         </div>
+        {/* 滚动在 .dl-edit 这一层，按钮挂在它外面（.dl-work 已是 relative）才不会跟着滚走 */}
+        <BackToTop containerRef={editRef} />
         {generating && <AiProgress title="正在生成开发日志" />}
       </div>
 

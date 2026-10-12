@@ -172,9 +172,12 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
   const [edReady, setEdReady] = useState(false);     // 编辑器就绪（决定加载遮罩）
   // 笔记页打开即编辑（2026-10-07 用户定稿）：不再有预览/编辑双态与「编辑」「完成」按钮
   const [aiOpen, setAiOpen] = useState(false);       // AI 写作助手浮层（仅编辑态）
+  const [aiPos, setAiPos] = useState(null);          // 召唤点（视口坐标），面板贴它出现
   const editorRef = useRef(null);                    // TipTap 实例
   const cardsRef = useRef(null);                     // 列表滚动容器（返回顶部用）
   const editorScrollRef = useRef(null);              // 编辑器滚动容器（返回顶部用）
+  const followRef = useRef(true);                    // AI 流式插入时是否把最新一块带进视野
+  const autoScrollAtRef = useRef(0);                 // 上一次「我们自己」滚动的时间戳
   const timerRef = useRef(null);
   const targetRef = useRef(null);
   const snapRef = useRef({ title: '', body: '' });
@@ -528,6 +531,39 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
 
   /* ---------- TipTap AI 桥（面板与 chip 状态都在 NoteAiBar 内部） ---------- */
 
+  /* AI 流式「跟写」：刚插入的那一块贴着容器底边时，把视野往下带一格。
+     用户往上翻阅就停手（别拽人），滚回生成位置自动恢复——与小说工作台同一口径。
+     用时间戳区分「自己滚出来的 scroll 事件」和用户意图：scroll 不冒泡，绑在容器上。 */
+  const anchorNodeRef = useRef(null);
+
+  const anchorSeen = useCallback(() => {
+    const box = editorScrollRef.current?.getBoundingClientRect();
+    const node = anchorNodeRef.current;
+    if (!box || !node || !node.isConnected) return true;   // 还没插过/节点已换 → 默认继续跟
+    const r = node.getBoundingClientRect();
+    return r.bottom > box.top && r.top < box.bottom;
+  }, []);
+
+  const onEditorScroll = useCallback(() => {
+    if (Date.now() - autoScrollAtRef.current < 200) return;
+    followRef.current = anchorSeen();
+  }, [anchorSeen]);
+
+  const revealAnchor = useCallback((node) => {
+    const el = editorScrollRef.current;
+    if (!node || !node.isConnected) return;
+    anchorNodeRef.current = node;
+    if (!el || !followRef.current) return;
+    const box = el.getBoundingClientRect();
+    const r = node.getBoundingClientRect();
+    let delta = 0;
+    if (r.bottom > box.bottom - 16) delta = r.bottom - box.bottom + 16;
+    else if (r.top < box.top) delta = r.top - box.top;
+    if (!delta) return;
+    el.scrollTop += delta;                    // 不用 smooth：跟写要即时到位，缓动会落在内容后面
+    autoScrollAtRef.current = Date.now();
+  }, []);
+
   /* 选区快照 + 应用：位置与文本在快照时冻结，应用时校验没被编辑挪走。
      insertContentAt 已被 tiptap-markdown 接管，Markdown 字符串原子写入，
      表格/代码块内也成立；流式插入用 stream()（块级，位置内部推进）。 */
@@ -563,14 +599,25 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
       stream(md) {
         if (!ed || ed.isDestroyed) return false;
         const size = ed.state.doc.content.size;
-        if (streamPos == null) streamPos = Math.min(empty ? from : to, size);
+        if (streamPos == null) {
+          streamPos = Math.min(empty ? from : to, size);
+          followRef.current = true;            // 本轮开始：先按「跟着走」处理
+        }
         const before = ed.state.doc.content.size;
         ed.chain().insertContentAt(streamPos, md).run();
         streamPos += ed.state.doc.content.size - before;
+        /* 视野跟到刚插入的顶层块：从插入点前一位取节点，向上爬到 ProseMirror 直属子 */
+        try {
+          const pm = ed.view.dom;
+          let n = ed.view.domAtPos(Math.max(0, streamPos - 1)).node;
+          if (n && n.nodeType !== 1) n = n.parentElement;
+          while (n && n.parentElement && n.parentElement !== pm) n = n.parentElement;
+          if (n && n !== pm && pm.contains(n)) revealAnchor(n);
+        } catch { /* 跟写失败绝不能拖垮生成 */ }
         return true;
       },
     };
-  }, []);
+  }, [revealAnchor]);
 
   /* AI 流式撤销：恢复快照正文（编辑器经 value 同步全量重解析） */
   const resetBodyText = useCallback((text) => {
@@ -579,8 +626,26 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     scheduleSave();
   }, [scheduleSave]);
 
+  /* 召唤点：光标在屏幕上的位置，AI 面板贴着它出现。
+     用 ProseMirror 的 coordsAtPos 而不是 DOM getSelection——面板一打开编辑器就失焦，
+     原生选区会给出别处甚至空值。拿不到就返回 null，面板退回右上角老位置。 */
+  const caretPoint = useCallback(() => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed) return null;
+    try {
+      const r = ed.view.coordsAtPos(ed.state.selection.from);
+      return { x: Math.round(r.left), y: Math.round(r.bottom) + 8 };
+    } catch { return null; }
+  }, []);
+
   /* 空行按空格召唤（TiptapEditor 的 handleKeyDown 判定空块后回调） */
-  const summonAi = useCallback(() => { setAiOpen(true); }, []);
+  const summonAi = useCallback(() => { setAiPos(caretPoint()); setAiOpen(true); }, [caretPoint]);
+
+  /* 工具栏 ✦：开的时候同样贴光标，关就干净地关 */
+  const toggleAi = useCallback(() => {
+    if (!aiOpenRef.current) setAiPos(caretPoint());
+    setAiOpen(!aiOpenRef.current);
+  }, [caretPoint]);
 
   /* 选区右键转发给 NoteAiBar（无选区时 TiptapEditor 已放行原生菜单） */
   const onCtxRelay = useCallback((e) => {
@@ -910,7 +975,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
         />
       </div>
 
-      <div className="ne-editor" ref={editorScrollRef}>
+      <div className="ne-editor" ref={editorScrollRef} onScroll={onEditorScroll}>
         {loadingNote && (
           <div className="ne-loading" aria-label="正在加载笔记">
             <Spin size="large" />
@@ -924,7 +989,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
           onImages={handleFiles}
           onSpaceSummon={summonAi}
           onContextMenuRelay={onCtxRelay}
-          onAiToggle={() => setAiOpen((v) => !v)}
+          onAiToggle={toggleAi}
           onPickImages={() => imgInputRef.current?.click()}
         />
       </div>
@@ -943,6 +1008,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
           ref={noteAiRef}
           open={aiOpen}
           uid={current.uid}
+          summonPoint={aiPos}
           getAiSelection={getAiSelection}
           getBody={() => bodyRef.current}
           resetBody={resetBodyText}

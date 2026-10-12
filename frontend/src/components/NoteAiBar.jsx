@@ -5,14 +5,16 @@
    重复 insertContentAt 安全（vditor 的逐层嵌套问题不存在），块边界=空行/
    下一行是新块标记，围栏代码块内不切；撤销恢复快照正文。 */
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { Button, Modal, Tooltip } from 'antd';
+import { createPortal } from 'react-dom';
+import { Button, Modal, Space, Tooltip } from 'antd';
 import {
-  ArrowUpOutlined, CloseOutlined, CopyOutlined, FileTextOutlined, FormOutlined,
-  HighlightOutlined, ExpandOutlined, LoadingOutlined, QuestionCircleOutlined,
+  ArrowUpOutlined, CheckCircleFilled, CloseOutlined, CopyOutlined, FileTextOutlined,
+  FormOutlined, HighlightOutlined, ExpandOutlined, QuestionCircleOutlined,
   SettingOutlined, ShrinkOutlined, StopOutlined, SwapOutlined,
   TranslationOutlined, UndoOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import { api } from '../api.js';
+import AiText from './AiText.jsx';
 
 const POLL_MS = 250;   // 与 SSH AI 面板同节奏
 
@@ -32,6 +34,12 @@ const STYLE_PRESETS = [
   { label: '更口语', prompt: '更口语、轻松一些' },
 ];
 
+/* 预览弹窗标题用的动作中文名：从 ACTIONS 派生，别再抄一份清单（restyle/custom 不在快捷按钮里） */
+const ACTION_LABEL = {
+  ...Object.fromEntries(ACTIONS.map((a) => [a.key, a.label])),
+  restyle: '切换风格', custom: '自定义指令',
+};
+
 /* 右键菜单里的 AI 动作（都作用于选区；继续写作无选区语义不进右键） */
 const CTX_ACTIONS = [
   { key: 'summarize', icon: <FileTextOutlined />, label: '总结' },
@@ -48,11 +56,45 @@ const CTX_ACTIONS = [
 const SETTINGS_HASH = '#/settings?section=llm';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/* 浮层通用定位（右键菜单与 AI 面板共用一套，两处的手感必须一致）：
+   候选位置按「越贴召唤点越优先」排——召唤点右下 → 翻上 → 翻左 → 左上，
+   每个先钳进视口，再取第一个不压到浮着的胶囊/返回顶部的解；
+   四个方向都躲不开，才把浮层沿最小位移推出障碍。先保贴手，再谈避让。 */
+const floatingObstacles = (sel = '.nai-chip, .back-to-top') =>
+  [...document.querySelectorAll(sel)]
+    .map((n) => n.getBoundingClientRect())
+    .filter((r) => r.width > 0 && r.height > 0);
+
+function placeFloating({ w, h, x, y, obstacles = [] }) {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const fit = (px, py) => ({
+    x: Math.max(8, Math.min(px, vw - w - 8)),
+    y: Math.max(8, Math.min(py, vh - h - 8)),
+    w, h,
+  });
+  const cands = [fit(x, y), fit(x, y - h - 8), fit(x - w - 8, y), fit(x - w - 8, y - h - 8)];
+  const clash = (c) => obstacles.some((o) => !(c.x + c.w <= o.x - 6 || c.x >= o.x + o.width + 6
+    || c.y + c.h <= o.y - 6 || c.y >= o.y + o.height + 6));
+  let best = cands.find((c) => !clash(c));
+  if (!best) {
+    best = cands[0];
+    for (const o of obstacles) {
+      if (!clash(best)) break;
+      const up = best.y + best.h - o.y + 6;
+      const down = o.y + o.height + 6 - best.y;
+      best = up <= down ? fit(best.x, best.y - up) : fit(best.x, best.y + down);
+    }
+  }
+  return best;
+}
+
 /* 改写类动作：预览的默认主按钮是「替换选中内容」；其余（总结/摘要/解释）默认「插入到后面」 */
 const REWRITE_ACTIONS = new Set(['polish', 'shorten', 'expand', 'restyle', 'translate']);
 
 const NoteAiBar = forwardRef(function NoteAiBar({
   open, uid, getAiSelection, getBody, resetBody, onUndoAi, onClose, go, message,
+  summonPoint = null,
 }, ref) {
   const [keyState, setKeyState] = useState('checking');   // checking | ok | nokey
   const [prompt, setPrompt] = useState('');
@@ -65,7 +107,9 @@ const NoteAiBar = forwardRef(function NoteAiBar({
   const [preview, setPreview] = useState(null);
   const [ctx, setCtx] = useState(null);     // 右键菜单：光标原始点 {x, y}
   const [ctxPos, setCtxPos] = useState(null); // 实测尺寸后钳制的最终坐标
+  const [panelPos, setPanelPos] = useState(null); // 面板贴光标时的最终坐标（null=角落老位置）
   const ctxRef = useRef(null);
+  const panelRef = useRef(null);
   const stopRef = useRef(false);
   const aiSelRef = useRef(null);            // 打开面板/右键时的选区快照
 
@@ -94,31 +138,43 @@ const NoteAiBar = forwardRef(function NoteAiBar({
     setCtx(null);
   }, [uid]);
 
-  /* 右键菜单定位：先隐藏渲染、量真实尺寸再定位——光标下方放不下优先向上翻
-     （标准右键菜单行为），两头都不够才贴边；下一帧再校准一次，防图标/字体
-     晚到导致的尺寸变化。配合 CSS max-height(100vh-16px)+内部滚动双保险。 */
+  /* 右键菜单定位：先隐藏渲染、量真实尺寸再交给 placeFloating（贴光标 + 避让 + 钳视口）。
+     下一帧再校准一次，防图标/字体晚到导致的尺寸变化。
+     配合 CSS max-height(100vh-16px)+内部滚动双保险。 */
   useLayoutEffect(() => {
     if (!ctx) { setCtxPos(null); return undefined; }
     const place = () => {
       const el = ctxRef.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      const below = window.innerHeight - ctx.y - 8;
-      let y;
-      if (r.height <= below) {
-        y = ctx.y;                                  // 下方放得下：贴光标
-      } else if (ctx.y - 8 >= r.height) {
-        y = Math.max(8, ctx.y - r.height - 8);      // 上方放得下：向上翻
-      } else {
-        y = Math.max(8, Math.min(ctx.y, window.innerHeight - r.height - 8));
-      }
-      const x = Math.max(8, Math.min(ctx.x, window.innerWidth - r.width - 8));
-      setCtxPos((old) => (old && old.x === x && old.y === y ? old : { x, y }));
+      const best = placeFloating({ w: r.width, h: r.height, x: ctx.x, y: ctx.y,
+                                   obstacles: floatingObstacles() });
+      setCtxPos((old) => (old && old.x === best.x && old.y === best.y ? old : { x: best.x, y: best.y }));
     };
     place();
     const raf = requestAnimationFrame(place);   // 二次校准
     return () => cancelAnimationFrame(raf);
   }, [ctx]);
+
+  /* 面板定位：空格/工具栏召唤时贴着光标出现（与右键菜单同一套算法）。
+     拿不到光标位置就退回右上角的老位置。useLayoutEffect 在绘制前校正，
+     所以不会「先在角落闪一下再跳过来」——也因此不能用 visibility:hidden
+     预隐藏，那样输入框的 autoFocus 会拿不到焦点。
+     keyState / selLen 会改变面板高度，一起进依赖重定位。 */
+  useLayoutEffect(() => {
+    if (!open || !summonPoint) { setPanelPos(null); return undefined; }
+    const place = () => {
+      const el = panelRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const best = placeFloating({ w: r.width, h: r.height, x: summonPoint.x, y: summonPoint.y,
+                                   obstacles: floatingObstacles() });
+      setPanelPos((old) => (old && old.x === best.x && old.y === best.y ? old : { x: best.x, y: best.y }));
+    };
+    place();
+    const raf = requestAnimationFrame(place);
+    return () => cancelAnimationFrame(raf);
+  }, [open, summonPoint, keyState, selLen]);
 
   /* 右键菜单开着时点到外面 / Esc / 滚动都关 */
   useEffect(() => {
@@ -345,7 +401,16 @@ const NoteAiBar = forwardRef(function NoteAiBar({
       {open && (
         <div className="nai-layer">
           <div className="nai-mask" onClick={onClose} />
-          <div className="nai-panel" role="dialog" aria-label="AI 写作助手">
+          {/* 面板与右键菜单都要 Portal 到 body：.notes-full / .page 的入场动画把 transform
+              留成了单位矩阵 matrix(1,0,0,1,0,0)，单位矩阵照样劫持 position: fixed——
+              不 portal 时坐标是相对 .notes-full 算的，实测右偏一个侧栏宽、下偏一个顶栏高，
+              贴着底部召唤还会溢出 .app-content 撑出全局滚动条。 */}
+          {createPortal(
+            <div
+              className={`nai-panel${panelPos ? ' at-caret' : ''}`}
+              role="dialog" aria-label="AI 写作助手" ref={panelRef}
+              style={panelPos ? { left: panelPos.x, top: panelPos.y } : undefined}
+            >
             <div className="nai-inputrow">
               {spark}
               <input
@@ -421,10 +486,12 @@ const NoteAiBar = forwardRef(function NoteAiBar({
                 </div>
               </>
             )}
-          </div>
+            </div>,
+            document.body,
+          )}
         </div>
       )}
-      {ctx && (
+      {ctx && createPortal(
         <div
           className="nai-ctx" role="menu" aria-label="AI 处理选中文本"
           ref={ctxRef}
@@ -442,21 +509,35 @@ const NoteAiBar = forwardRef(function NoteAiBar({
               {a.icon} {a.label}
             </button>
           ))}
-        </div>
+        </div>,
+        document.body,
       )}
-      {chip && (
-        <div className="nai-chip" role="status">
+      {/* 完成态胶囊只是上一次生成的回执——右键菜单一开就先让位，别和菜单叠在一起。
+          生成中的那颗不藏：停止键要一直够得着，躲不开由上面的避障定位去让。 */}
+      {chip && !(ctx && chip.phase === 'done') && (
+        <div className={`nai-chip${chip.phase === 'running' ? ' is-busy' : ' is-done'}`}
+             role="status" aria-live="polite">
           {chip.phase === 'running' ? (
             <>
-              <LoadingOutlined />
-              {chip.thinking
-                ? <span>AI 思考中…（已思考 {chip.thinkChars} 字）</span>
-                : <span>AI 生成中… 已生成 {chip.chars} 字</span>}
-              <button onClick={stop}><StopOutlined /> 停止</button>
+              <span className="nai-chip-dot" aria-hidden="true" />
+              <span className="nai-chip-label">
+                {chip.thinking ? 'AI 思考中' : 'AI 生成中'}
+              </span>
+              {/* 一个字节都还没回来时不报「已生成 0 字」——那是故障观感，不是进度 */}
+              {(chip.thinkChars || chip.chars) > 0 && (
+                <span className="nai-chip-num">
+                  {chip.thinking ? `已思考 ${chip.thinkChars} 字` : `已生成 ${chip.chars} 字`}
+                </span>
+              )}
+              <button className="nai-chip-stop" onClick={stop}>
+                <StopOutlined /> 停止
+              </button>
             </>
           ) : (
             <>
-              <span>{chip.where}（{chip.chars} 字）</span>
+              <CheckCircleFilled className="nai-chip-ok" />
+              <span className="nai-chip-label">{chip.where}</span>
+              <span className="nai-chip-num">{chip.chars} 字</span>
               <button onClick={undo}><UndoOutlined /> 撤销</button>
               <button className="nai-chip-x" aria-label="关闭提示"
                       onClick={() => setChip(null)}>
@@ -469,33 +550,40 @@ const NoteAiBar = forwardRef(function NoteAiBar({
       {preview && (
         <Modal
           open
-          title="AI 结果预览"
-          width={720}
+          title={`AI 结果预览 · ${ACTION_LABEL[preview.action] || preview.action}`}
+          width={1100}
           onCancel={() => setPreview(null)}
-          footer={[
-            <Button key="copy" onClick={copyPreview}>复制</Button>,
-            <Button key="retry" onClick={retryPreview}>重试</Button>,
-            <Button key="insert" type={REWRITE_ACTIONS.has(preview.action) ? 'default' : 'primary'}
-                    onClick={applyInsertAfter}>
-              插入到后面
-            </Button>,
-            <Button key="replace" type={REWRITE_ACTIONS.has(preview.action) ? 'primary' : 'default'}
-                    onClick={applyReplace}>
-              替换选中内容
-            </Button>,
-          ]}
+          footer={
+            <Space wrap>
+              <Button onClick={copyPreview}>复制</Button>
+              <Button onClick={retryPreview}>重试</Button>
+              <Button type={REWRITE_ACTIONS.has(preview.action) ? 'default' : 'primary'}
+                      onClick={applyInsertAfter}>
+                插入到后面
+              </Button>
+              <Button type={REWRITE_ACTIONS.has(preview.action) ? 'primary' : 'default'}
+                      onClick={applyReplace}>
+                替换选中内容
+              </Button>
+            </Space>
+          }
         >
-          <div className="nai-preview">
+          {/* 左右分栏沿用周报/日志润色对比那一套（.gen-diff-*）；两栏都走 AiText，
+              否则模型返回的 **加粗** 会原样显示成星号。
+              外面套一层固定高度的壳：弹窗尺寸不随内容长短变，两栏各自内部滚动。 */}
+          <div className="nai-diff-shell">
             {preview.failed && (
-              <div className="nai-prev-warn">AI 提前中断，以下仅为收到的部分结果</div>
+              <div className="gen-diff-warn">AI 提前中断，以下仅为收到的部分结果</div>
             )}
-            <div className="nai-prev-sec">
-              <div className="nai-prev-head">原文（选中 {preview.sel.length} 字）</div>
-              <div className="nai-prev-body">{preview.sel}</div>
-            </div>
-            <div className="nai-prev-sec">
-              <div className="nai-prev-head">AI 结果（{preview.text.length} 字）</div>
-              <div className="nai-prev-body nai-prev-ai">{preview.text}</div>
+            <div className="gen-diff-grid nai-diff-grid">
+              <div className="gen-diff-col">
+                <div className="gen-diff-label">选中原文 · {preview.sel.length} 字</div>
+                <div className="gen-diff-body"><AiText text={preview.sel} /></div>
+              </div>
+              <div className="gen-diff-col">
+                <div className="gen-diff-label">AI 结果 · {preview.text.length} 字</div>
+                <div className="gen-diff-body"><AiText text={preview.text} /></div>
+              </div>
             </div>
           </div>
         </Modal>

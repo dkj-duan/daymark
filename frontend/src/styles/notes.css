@@ -443,16 +443,22 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
 /* ---------- AI 写作助手浮层（NoteAiBar） ---------- */
 .nai-layer { position: absolute; inset: 0; z-index: 40; pointer-events: none; }
 .nai-mask { position: absolute; inset: 0; pointer-events: auto; background: transparent; }
+/* 面板与右键菜单都 Portal 到 body（原因见 NoteAiBar 里的注释），
+   所以层级要自带：45 压在 .nai-layer 的 40 之上、antd 弹窗（1000）之下。
+   max-height + 内部滚动：矮窗口里贴底召唤时也要能滚到全部动作，不许被裁。 */
 .nai-panel {
   pointer-events: auto;
-  position: absolute; top: 112px; right: 28px;
+  position: fixed; top: 112px; right: 28px; z-index: 45;
   width: 400px; max-width: calc(100% - 40px);
+  max-height: calc(100vh - 16px); overflow-y: auto;
   background: var(--card); border: 1px solid var(--border);
   border-radius: 14px;
   box-shadow: 0 12px 40px rgba(15, 23, 42, .14), 0 2px 8px rgba(15, 23, 42, .08);
   padding: 12px; display: flex; flex-direction: column; gap: 8px;
   animation: naiIn .16s ease both;
 }
+/* 贴光标召唤（空格 / 工具栏 ✦）：left/top 由 placeFloating 按视口算好写进 style */
+.nai-panel.at-caret { right: auto; }
 @keyframes naiIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 .nai-inputrow {
   display: flex; align-items: center; gap: 8px;
@@ -550,24 +556,67 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
 }
 .nai-prev-ai { color: var(--text); border-color: var(--primary); }
 
-/* 生成中 / 已插入 chip：悬浮在底部状态条上方居中（右侧有返回顶部按钮，避让） */
+/* 笔记 AI 预览弹窗：尺寸固定，不随内容长短变化——短结果也撑满这个框，
+   长结果两栏各自内部滚动。分栏本身用 records.css 的 .gen-diff-*（周报/日志同一套），
+   这里只加限高的壳，不去改那份共用样式。 */
+.nai-diff-shell { height: min(56vh, 480px); display: flex; flex-direction: column; }
+.nai-diff-shell .gen-diff-warn { margin: 0 0 10px; flex: none; }
+.nai-diff-grid { flex: 1; min-height: 0; max-height: none; }
+@media (max-width: 800px) {
+  .nai-diff-shell { height: auto; }   /* 窄屏 .gen-diff-grid 会堆成单列，定高会把第二栏挤没 */
+}
+
+/* 生成中 / 已插入 chip：悬浮在底部状态条上方居中（右侧有返回顶部按钮，避让）。
+   ⚠️ 入场动画的 transform 里必须自带 translateX(-50%)：keyframes 的 transform 是整条
+   覆盖，只写 translateY 的话动画一结束居中就没了（历史偏移半个胶囊就是这么来的）。 */
 .nai-chip {
   position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%);
   z-index: 39;
-  display: inline-flex; align-items: center; gap: 10px;
+  display: inline-flex; align-items: center; gap: 8px;
   background: var(--card); border: 1px solid var(--border);
-  border-radius: 999px; padding: 6px 14px;
-  box-shadow: 0 6px 24px rgba(15, 23, 42, .12);
+  border-radius: 999px; padding: 6px 6px 6px 14px;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, .14), 0 1px 3px rgba(15, 23, 42, .08);
   font-size: 12px; color: var(--text2); white-space: nowrap;
-  animation: naiIn .16s ease both;
+  overflow: hidden;                     /* 顶部进度带裁成胶囊形 */
+  animation: naiChipIn .22s var(--ease-out) both;
 }
+@keyframes naiChipIn {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(.94); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+/* 忙：顶部一条细进度带 + 脉冲点，与小说右上通知卡同一套语言（实色，不做 AI 紫渐变） */
+.nai-chip.is-busy::after {
+  content: ''; position: absolute; top: 0; left: -40%; width: 38%; height: 2px;
+  background: var(--primary); opacity: .55; border-radius: 0 2px 2px 0;
+  animation: naiChipSlide 1.3s ease-in-out infinite;
+}
+@keyframes naiChipSlide {
+  0% { left: -40%; }
+  100% { left: 100%; }
+}
+.nai-chip-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--primary); flex: none;
+  animation: naiChipPulse 1.2s ease-in-out infinite;
+}
+@keyframes naiChipPulse {
+  0%, 100% { opacity: .25; transform: scale(.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.nai-chip-label { font-weight: 600; color: var(--text); }
+.nai-chip-num { font-variant-numeric: tabular-nums; color: var(--text3); }
+.nai-chip-ok { color: var(--green); font-size: 13px; }
 .nai-chip button {
-  border: none; background: none; cursor: pointer; padding: 0;
+  border: none; background: none; cursor: pointer;
   color: var(--primary); font-size: 12px;
   display: inline-flex; align-items: center; gap: 4px;
+  border-radius: 999px; padding: 4px 10px;
+  transition: background .14s, color .14s;
 }
-.nai-chip button:hover { color: var(--primary); filter: brightness(1.1); }
-.nai-chip button.nai-chip-x { color: var(--text3); }
+.nai-chip button:hover { background: var(--primary-weak); }
+.nai-chip .nai-chip-stop { background: var(--surface-3); color: var(--text); }
+.nai-chip .nai-chip-stop:hover { background: var(--primary-weak); color: var(--primary); }
+.nai-chip button.nai-chip-x { padding: 4px 8px; color: var(--text3); }
+.nai-chip button.nai-chip-x:hover { background: var(--surface-3); color: var(--text); }
 
 
 /* 笔记正文/摘要必须可选中复制：WebView2 下 vditor-reset 或全局样式
