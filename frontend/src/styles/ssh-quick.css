@@ -52,8 +52,8 @@ body {
 
 /* 顶栏：跟随主题，主机名醒目，操作靠右。
    nowrap 是硬要求：窗口拖窄时宁可让会话选择器变窄，也不许换行把终端压没。
-   这个窗口是无边框的，所以这一条同时兼任「标题栏」——拖动区是里面标了
-   .pywebview-drag-region 的空白（状态点 / 中间空档），按钮与下拉不受影响。 */
+   这个窗口是无边框的，所以这一条同时兼任「标题栏」——中间那块 .sshq-grip 空档
+   按住左键可拖窗口（前端自己接的手势，见 SshQuick.onDragStart）。 */
 .sshq-bar {
   flex: none;
   display: flex;
@@ -65,7 +65,6 @@ body {
   border-bottom: 1px solid var(--soft-border);
   user-select: none;      /* 拖窗口时别把文字选起来 */
 }
-.sshq-bar .pywebview-drag-region { cursor: grab; }
 .sshq-bar .dot {
   width: 8px; height: 8px; border-radius: 50%; flex: none;
   background: var(--soft-border);
@@ -75,6 +74,16 @@ body {
   background: var(--green);
   box-shadow: 0 0 6px color-mix(in srgb, var(--green) 55%, transparent);
 }
+/* 拖动区：无边框窗没有标题栏，按住这块空档拖窗口。
+   必须 align-self: stretch——空 span 在 flex 行里高度是 0，鼠标根本命中不到它
+   （第一版就是这么拖不动的）。 */
+.sshq-grip {
+  flex: 1 1 auto;
+  min-width: 40px;
+  align-self: stretch;
+  cursor: grab;
+}
+.sshq-grip:active { cursor: grabbing; }
 /* 图标/文字按钮一律不参与伸缩（固定 24px 上下），剩下的宽度全给选择器 */
 .sshq-bar .ant-btn { flex: none; }
 .sshq-bar .sshq-abtn {

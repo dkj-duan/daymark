@@ -30,6 +30,8 @@ def _make_js_api_class(storage, api_holder=None):
     class _JsApi:
         feature_windows = {}  # feature.key -> [打开中的窗口]
         popups = {}           # feature.key -> WebviewFeaturePopup（run_desktop 注入）
+        drag_pos = {}         # feature.key -> (x, y)：一次拖动会话里累计的位置
+        drag_at = {}          # feature.key -> 上次拖动的时间戳（隔得久＝新手势，重新读窗口位置）
 
         @classmethod
         def _dismiss_feature(cls, key):
@@ -329,6 +331,47 @@ def _make_js_api_class(storage, api_holder=None):
 
         def close_ssh_quick(self):
             _JsApi._dismiss_feature("ssh")
+
+        def move_ssh_quick(self, dx, dy):
+            """无边框 SSH 小窗的拖动：按位移移动窗口，返回 {ok, x, y}。
+
+            为什么不用 pywebview 的 easy_drag / `.pywebview-drag-region`：这个版本的
+            `js/customize.js` 会调 `_jsApiCallback('pywebviewMoveWindow', …)`，但
+            **Python 侧没有任何接收者**（整包搜不到），按下去安安静静什么都不发生
+            （真实反馈："拖动不了"）。所以自己接一条：前端按住拖动 → 报位移 → 这里
+            调 pywebview 的 `Window.move()`。
+
+            位置在一次手势里累计（`drag_pos`），避免每个像素都去读 GUI 线程上的
+            `win.x/win.y`；隔 1.2s 没动就当作新手势，重新以窗口真实位置为基准。
+            """
+            import time as _time
+            key = "ssh"
+            wins = list(_JsApi.feature_windows.get(key, []))
+            win = next((w for w in reversed(wins) if w is not None), None)
+            if win is None:
+                return {"ok": False, "error": "窗口不在"}
+            try:
+                step = (int(round(float(dx))), int(round(float(dy))))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "位移无效"}
+            now = _time.monotonic()
+            fresh = now - float(_JsApi.drag_at.get(key) or 0) > 1.2
+            base = None if fresh else _JsApi.drag_pos.get(key)
+            if base is None:
+                try:
+                    base = (int(win.x), int(win.y))
+                except Exception:  # noqa: BLE001 - 读不到位置就这一手势不动
+                    log.debug("读取 %s 小窗位置失败", key, exc_info=True)
+                    return {"ok": False, "error": "读不到窗口位置"}
+            x, y = base[0] + step[0], base[1] + step[1]
+            try:
+                win.move(x, y)
+            except Exception as e:  # noqa: BLE001 - 移动失败只回执，不打断前端
+                log.debug("移动 %s 小窗失败", key, exc_info=True)
+                return {"ok": False, "error": str(e) or "移动失败"}
+            _JsApi.drag_pos[key] = (x, y)
+            _JsApi.drag_at[key] = now
+            return {"ok": True, "x": x, "y": y}
 
         def todo_list_today(self):
             """待办小窗：今日（含逾期）+ 即将到来列表（免鉴权，本地进程直读）。"""

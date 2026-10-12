@@ -348,7 +348,40 @@ export default function SshQuick() {
     try { localStorage.setItem(FONT_KEY, String(next)); } catch { /* ignore */ }
   };
 
-  /* 快捷键：工具条收起后这些操作不能没入口。用 ref 存最新回调，订阅只挂一次。
+  /* 无边框窗的拖动。pywebview 的 `.pywebview-drag-region` 在这个版本**是断的**
+     （customize.js 调 pywebviewMoveWindow，Python 侧没有接收者，按下去毫无反应），
+     所以自己接：按住 → 记位移 → 调本地桥的 move_ssh_quick(dx, dy)。
+     位移用 rAF 合并，避免鼠标每移动一个像素就跨一次桥。 */
+  const onDragStart = (e) => {
+    const api = window.pywebview?.api;
+    if (!api?.move_ssh_quick || e.button !== 0) return;
+    e.preventDefault();
+    let lastX = e.screenX;
+    let lastY = e.screenY;
+    let dx = 0;
+    let dy = 0;
+    let raf = 0;
+    const flush = () => {
+      raf = 0;
+      if (dx || dy) { api.move_ssh_quick(dx, dy); dx = 0; dy = 0; }
+    };
+    const onMove = (ev) => {
+      dx += ev.screenX - lastX;
+      dy += ev.screenY - lastY;
+      lastX = ev.screenX;
+      lastY = ev.screenY;
+      if (!raf) raf = requestAnimationFrame(flush);
+    };
+    const onUp = () => {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; flush(); }
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  /* 快捷键：工具条上的操作都有键盘入口。用 ref 存最新回调，订阅只挂一次。
      Ctrl+Shift+C/V（避开终端的 Ctrl+C = SIGINT）、Ctrl +/- 调字号。 */
   const actRef = useRef({});
   actRef.current = { copySel, pasteToTerm, setFont, fontSize };
@@ -370,10 +403,10 @@ export default function SshQuick() {
   return (
     <div ref={boxRef} className="sshq">
       {/* 小窗是无边框的（后端 frameless=True）：原生标题栏没了，整条工具条就是窗口的
-          「标题位」。拖动只认标了 .pywebview-drag-region 的空白处（状态点 + 中间空档），
-          按钮/下拉照常点击——依赖后端 webview.settings 的 DRAG_REGION_DIRECT_TARGET_ONLY。 */}
+          「标题位」。中间这块空档是**拖动区**（按住左键拖窗口）——见 onDragStart；
+          两边的按钮/下拉不受影响。 */}
       <div className="sshq-bar">
-        <span className={`dot pywebview-drag-region${activeSess ? ' on' : ''}`} />
+        <span className={`dot${activeSess ? ' on' : ''}`} />
         <Select
           className="sshq-pick"
           size="small"
@@ -412,7 +445,7 @@ export default function SshQuick() {
         <Tooltip title="粘贴剪贴板内容到当前会话">
           <Button size="small" type="text" icon={<SnippetsOutlined />} onClick={pasteToTerm} />
         </Tooltip>
-        <span className="flex1 pywebview-drag-region" />
+        <span className="sshq-grip" onMouseDown={onDragStart} title="按住拖动窗口" />
         <Tooltip title="刷新会话与主机">
           <Button size="small" type="text" icon={<ReloadOutlined />}
             onClick={async () => {

@@ -484,10 +484,10 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         log.warning("托盘不可用：关闭窗口即退出。")
 
     try:
-        # 无边框小窗（SSH 快捷终端）靠页面里标了 .pywebview-drag-region 的元素拖动。
-        # 默认 False 时「子元素上的按下」也算拖动（那会把工具条里的按钮/下拉一起吞掉），
-        # 打开它＝只有直接按在那块空白上才拖窗，按钮照常点击。
-        wv.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True
+        # 无边框小窗（SSH 快捷终端）的拖动**不走 pywebview 的 drag-region**：
+        # 这个版本的 js/customize.js 会调 _jsApiCallback('pywebviewMoveWindow', …)，
+        # 但 Python 侧没有接收者，按下去毫无反应。改为前端自己接手势 → 本地桥的
+        # move_ssh_quick(dx, dy) → Window.move()。这里只保留关掉 easy_drag。
         # private_mode 默认是 True＝WebView2 的 InPrivate：**localStorage 与 cookie 都不保留**，
         # 于是每次启动界面状态全丢（真实反馈：「深色模式不会自动保存」就是它）。
         # 关掉并把网站数据落在数据目录里，localStorage 才真正跨启动留存。
