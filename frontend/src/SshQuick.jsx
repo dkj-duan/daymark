@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Dropdown, Input, Select, Tooltip } from 'antd';
 import {
-  ApiOutlined, ClearOutlined, CloseOutlined, CopyOutlined, DeleteOutlined, DownOutlined,
-  LinkOutlined, PlayCircleOutlined, ReloadOutlined, RobotOutlined, SnippetsOutlined,
+  ApiOutlined, ClearOutlined, CloseOutlined, CopyOutlined, DownOutlined, LinkOutlined,
+  PlayCircleOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SnippetsOutlined,
   ThunderboltOutlined, UpOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
@@ -392,7 +392,55 @@ export default function SshQuick() {
   const [chat, setChat] = useState([]);              // [{role, content, error?, streaming?}]
   const [aiInput, setAiInput] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
+  const [chatSid, setChatSid] = useState(null);      // 存档会话 id（与主窗共用同一份）
   const aiLogRef = useRef(null);
+  const aiStickRef = useRef(true);                   // 是否贴底跟滚（用户往上翻时不要拽他）
+
+  /* 存档一条消息：与主窗 SshAiPanel 同一套接口与口径（不带 session_id 时后端建新会话）；
+     失败只提示、绝不打断聊天。会话已被删除（404）时回 null，下一条自动建新会话。 */
+  const saveAiMsg = async (sid, msg) => {
+    try {
+      const d = await api('POST', '/api/ssh/ai/session/save', {
+        session_id: sid || undefined,
+        host_key: activeSess?.host_key || '',
+        host_label: activeSess?.label || '',
+        ...msg,
+      });
+      return d.session_id;
+    } catch (e) {
+      message.warning('历史保存失败');
+      return String(e.message || '').includes('不存在') ? null : sid;
+    }
+  };
+
+  /* 切会话/切主机：默认载入该主机**最新一条**存档会话（列表按 updated_at DESC，第一条即最新），
+     这样主窗问过的东西在小窗能接着问，反过来也一样。读不到存档不影响聊天。 */
+  useEffect(() => {
+    if (!aiOpen) return undefined;
+    const hostKey = activeSess?.host_key || '';
+    if (!hostKey) return undefined;
+    let alive = true;
+    (async () => {
+      try {
+        const d = await api('GET',
+          `/api/ssh/ai/sessions?host=${encodeURIComponent(hostKey)}`);
+        const first = (d.sessions || [])[0];
+        if (!first) {
+          if (alive) { setChat([]); setChatSid(null); }
+          return;
+        }
+        const m = await api('GET',
+          `/api/ssh/ai/session/messages?session_id=${first.id}`);
+        if (!alive) return;
+        setChat((m.messages || []).map((x) => ({
+          role: x.role, content: x.content, error: !!x.error, streaming: false,
+        })));
+        setChatSid(first.id);
+        aiStickRef.current = true;
+      } catch { /* 存档接口不可用时照样能问，只是不留档 */ }
+    })();
+    return () => { alive = false; };
+  }, [aiOpen, activeSess?.host_key]);
 
   /* 回答渲染：```bash 代码块 → 可复制 / 可一键发到终端的命令卡（与主窗同语言） */
   const renderReply = (text) => String(text || '')
@@ -442,6 +490,9 @@ export default function SshQuick() {
     setChat((prev) => [...prev,
       { role: 'user', content: prompt },
       { role: 'assistant', content: '', streaming: true }]);
+    // 存档与主窗共用一份：首条消息会建会话拿回 session_id；终态才落库（中间态不落）
+    let sid = await saveAiMsg(chatSid, { role: 'user', content: prompt });
+    setChatSid(sid);
     try {
       const d = await api('POST', '/api/ssh/ai', {
         prompt,
@@ -449,6 +500,8 @@ export default function SshQuick() {
         session_id: activeRef.current || '',
         include_screen: aiCtx && !!activeRef.current,
       });
+      let finalText = '';
+      let finalErr = false;
       for (;;) {
         const r = await api('GET', `/api/ssh/ai/result?job_id=${encodeURIComponent(d.job_id)}`);
         setChat((prev) => prev.map((m, i) => (
@@ -456,6 +509,8 @@ export default function SshQuick() {
             ? { ...m, content: r.text || m.content }
             : m)));
         if (r.done) {
+          finalText = r.error ? `AI 出错：${r.error}` : (r.text || '');
+          finalErr = !!r.error;
           setChat((prev) => prev.map((m, i) => (
             i === prev.length - 1
               ? (r.error
@@ -466,18 +521,24 @@ export default function SshQuick() {
         }
         await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式跟手
       }
+      if (finalText.trim() || finalErr) {
+        sid = await saveAiMsg(sid, { role: 'assistant', content: finalText, error: finalErr });
+        setChatSid(sid);
+      }
     } catch (e) {
+      const text = e.message || 'AI 调用失败';
       setChat((prev) => prev.map((m, i) => (
         i === prev.length - 1
-          ? { role: 'assistant', error: true, content: e.message || 'AI 调用失败' }
+          ? { role: 'assistant', error: true, content: text }
           : m)));
+      sid = await saveAiMsg(sid, { role: 'assistant', content: text, error: true });
+      setChatSid(sid);
     } finally {
       setAiBusy(false);
     }
   };
 
   /* 回答进来自动贴底——但**只在用户本来就贴着底**时跟（否则往上翻看历史会被一直拽回去） */
-  const aiStickRef = useRef(true);
   const onAiScroll = () => {
     const el = aiLogRef.current;
     if (el) aiStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
@@ -653,9 +714,9 @@ export default function SshQuick() {
                     icon={aiLogOpen ? <DownOutlined /> : <UpOutlined />}
                     onClick={() => setAiLogOpen((v) => !v)} />
                 </Tooltip>
-                <Tooltip title="清空这段对话">
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                    onClick={() => { setChat([]); setAiInput(''); }} />
+                <Tooltip title="新对话（当前这段留在主窗历史里）">
+                  <Button size="small" type="text" icon={<PlusOutlined />}
+                    onClick={() => { setChat([]); setChatSid(null); setAiInput(''); }} />
                 </Tooltip>
               </>
             )}

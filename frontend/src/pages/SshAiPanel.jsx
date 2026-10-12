@@ -124,13 +124,21 @@ export default function SshAiPanel({
     try {
       const d = await api('GET',
         `/api/ssh/ai/sessions?host=${encodeURIComponent(hostKey || '')}`);
-      setHist(d.sessions || []);
+      const list = d.sessions || [];
+      setHist(list);
+      return list;               // 调用方要用它做「默认载入最新一条」
     } catch (e) {
       message.warning(e.message || '历史加载失败');
+      return [];
     } finally {
       setHistLoading(false);
     }
   };
+
+  // 当前在用会话的镜像：自动载入只发生在「还没接上任何会话」时，
+  // 免得面板一开一关就把用户正在聊的那段顶掉
+  const chatSidRef = useRef(null);
+  chatSidRef.current = chatSid;
 
   // 面板打开或切换终端主机时刷新列表
   useEffect(() => {
@@ -142,7 +150,22 @@ export default function SshAiPanel({
   useEffect(() => {
     setChat([]);
     setChatSid(null);
+    chatSidRef.current = null;
   }, [hostKey]);
+
+  // 面板打开 / 切主机：**默认载入最新一条存档会话**（列表按 updated_at DESC，
+  // 第一条就是最新）——不再让面板打开是一片空白（真实反馈：希望默认接着上次聊）。
+  useEffect(() => {
+    if (!open) return undefined;
+    let alive = true;
+    (async () => {
+      const list = await loadHist();
+      if (!alive || !list.length || chatSidRef.current) return;
+      await openSession(list[0].id);
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, hostKey]);
 
   const toggleHist = () => {
     if (view === 'hist') { setView('chat'); return; }
