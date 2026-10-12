@@ -35,7 +35,7 @@
   padding: 20px 20px 16px;
   border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
   border-radius: 14px;
-  background: var(--ant-color-bg-container, rgba(255, 255, 255, 0.7));
+  background: var(--card);
   cursor: pointer;
   transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
@@ -45,7 +45,7 @@
 .tb-card:hover {
   transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-3px);
   border-color: var(--primary, #2563eb);
-  box-shadow: 0 8px 22px rgba(16, 24, 40, 0.1);
+  box-shadow: var(--shadow-2);
 }
 .tb-card:hover .tb-go { opacity: 1; }
 .tb-card:hover .tb-go .arrow { transform: translateX(3px); }

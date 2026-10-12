@@ -6,6 +6,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import PageHead from '../components/PageHead.jsx';
+import { BUILTIN_SNIPS } from '../sshSnips.js';
 import TermStreamSanitizer from '../ssh-sanitizer.js';
 import { EyeTracker } from '../EyeTracker.jsx';
 import SshAiPanel from './SshAiPanel.jsx';
@@ -20,16 +21,6 @@ import SshSnipCard from './SshSnipCard.jsx';
 import SshSnipModal from './SshSnipModal.jsx';
 import SshTermView from './SshTermView.jsx';
 import '../styles/ssh.css';
-
-/* 内置排查命令模板（用户自定义存库） */
-const BUILTIN_SNIPS = [
-  ['磁盘', 'df -h'],
-  ['内存', 'free -m'],
-  ['失败的服务', 'systemctl list-units --state=failed'],
-  ['端口监听', 'ss -tlnp'],
-  ['最近日志', 'journalctl -n 100 --no-pager'],
-  ['容器列表', 'docker ps -a'],
-];
 
 const DOCK_TABS = [
   { key: 'servers', label: '服务器' },

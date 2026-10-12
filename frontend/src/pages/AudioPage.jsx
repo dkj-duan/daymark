@@ -3,7 +3,7 @@ import { App as AntApp, Button, Checkbox, Input, InputNumber, Progress, Radio, S
 import {
   AudioOutlined, BlockOutlined, ClearOutlined, CustomerServiceOutlined, FileAddOutlined,
   FolderOpenOutlined, PauseOutlined, PlayCircleOutlined, SaveOutlined, ScissorOutlined,
-  SlidersOutlined, SwapOutlined, UndoOutlined,
+  SlidersOutlined, SwapOutlined, UndoOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import WaveSurfer from 'wavesurfer.js';
 import TimelinePlugin from 'wavesurfer.js/dist/plugins/timeline.esm.js';
@@ -558,8 +558,12 @@ export default function AudioPage() {
   const { ffmpeg, installing, installFfmpeg, pickFfmpegLocal } = useFfmpeg({ message, modal });
   const {
     srcs, setSrcs, activeIdx, setActiveIdx, dragOver, setDragOver,
-    onFiles, pickFiles, inputRef,
+    addPaths, importDroppedFile, onFiles, pickFiles, inputRef,
   } = useVideoSources({ message, setResults: () => {} });
+
+  /* 从视频提取音频：全程留在本页，提取产物作为新的源直接可处理（不落用户输出目录） */
+  const videoInputRef = useRef(null);
+  const [extracting, setExtracting] = useState(false);
 
   const [tab, setTab] = useState('edit');
   const [running, setRunning] = useState(false);
@@ -847,8 +851,51 @@ export default function AudioPage() {
   }[tab];
   const runDisabled = stageEmpty || !ffmpegReady || primaryAction.disabled;
 
+  /* ---------- 从视频提取音频（就地成为本页素材） ---------- */
+  const extractAudio = async (src) => {
+    setExtracting(true);
+    const hide = message.loading('正在从视频提取音频…', 0);
+    try {
+      const d = await api('POST', '/api/audio/extract', { src });
+      if (!d?.path) throw new Error('没有取到音频');
+      const idx = srcs.length;          // 追加到源列表末尾，并选中它（随后自动 probe / 画波形）
+      addPaths([d.path]);
+      if (!srcs.includes(d.path)) setActiveIdx(idx);   // 已在列表里就别改选中项
+      message.success(`已提取音频${d.name ? `：${d.name}` : ''} · 可直接处理`);
+    } catch (e) {
+      message.error(e.message || '提取失败');
+    } finally {
+      hide();
+      setExtracting(false);
+    }
+  };
+
+  const pickVideoForExtract = async () => {
+    const apiObj = window.pywebview?.api;
+    if (apiObj?.pick_video_files) {
+      const files = await apiObj.pick_video_files();
+      const first = Array.isArray(files) ? files[0] : files;
+      if (!first) return;               // 用户取消
+      await extractAudio(first);
+      return;
+    }
+    videoInputRef.current?.click();     // 浏览器降级：隐藏 input + 流式导入换取本机路径
+  };
+
+  const onVideoPicked = async (fileList) => {
+    const f = Array.from(fileList || [])[0];
+    if (!f) return;
+    try {
+      const p = String(f.path || '');
+      const src = /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('/') ? p : await importDroppedFile(f);
+      if (src) await extractAudio(src);
+    } catch (e) {
+      message.error(e.message || '导入失败');
+    }
+  };
+
   const EMPTY_TEXT = {
-    edit: ['请先添加音频', 'MP3 / M4A / WAV / FLAC / OPUS / OGG / AAC / WMA，也可直接拖入'],
+    edit: ['请先添加音频', 'MP3 / M4A / WAV / FLAC / OPUS / OGG / AAC / WMA，也可直接拖入（视频可点右上角「从视频提取音频」）'],
     convert: ['添加要转换的音频', '为每个文件单独选格式、采样率与码率，然后一键全部转换'],
     merge: ['添加至少两段音频进行合并', '拖动时间线上的波形块：首尾相接即拼接，重叠即混音'],
     separate: ['请先添加音频', '相位抵消法分离人声 / 伴奏，对居中人声效果最好'],
@@ -964,11 +1011,30 @@ export default function AudioPage() {
             ariaLabel="音频处理模式"
           />
         )}
-        acts={ffmpeg ? (
-          <Tag color={ffmpeg.available ? 'blue' : 'red'}>
-            {ffmpeg.available ? 'FFmpeg 已就绪' : 'FFmpeg 未安装'}
-          </Tag>
-        ) : null}
+        acts={(
+          <>
+            {ffmpeg ? (
+              <Tag color={ffmpeg.available ? 'blue' : 'red'}>
+                {ffmpeg.available ? 'FFmpeg 已就绪' : 'FFmpeg 未安装'}
+              </Tag>
+            ) : null}
+            <Tooltip title="把视频里的音轨抽出来，直接作为本页素材处理（不用先保存）">
+              <Button icon={<VideoCameraOutlined />} loading={extracting}
+                disabled={!ffmpegReady}
+                onClick={pickVideoForExtract}>
+                从视频提取音频
+              </Button>
+            </Tooltip>
+          </>
+        )}
+      />
+      {/* 浏览器降级用的视频选择器（桌面端走原生 pick_video_files 对话框） */}
+      <input
+        ref={videoInputRef}
+        type="file"
+        accept="video/*"
+        style={{ display: 'none' }}
+        onChange={(e) => { onVideoPicked(e.target.files); e.target.value = ''; }}
       />
 
       <input ref={inputRef} type="file" multiple hidden

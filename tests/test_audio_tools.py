@@ -306,6 +306,20 @@ class AudioApiTest(unittest.TestCase):
         with self.assertRaises(ApiError):
             self._call("GET", "/api/audio/progress", query={"job_id": ["missing"]})
 
+    def test_extract_audio_validation(self):
+        """从视频提取音频（/api/audio/extract）：缺路径 / 不存在 / 非视频扩展名都同步 4xx。
+
+        刻意在 require_ffmpeg 之前做输入校验，所以这条测试不依赖本机有没有 FFmpeg。
+        顺带锁住路由：拿到的报错必须是 audio_extract 自己的文案（否则说明没打到该 handler）。"""
+        with self.assertRaises(ApiError) as cm:
+            self._call("POST", "/api/audio/extract", {})
+        self.assertIn("视频路径", cm.exception.message)
+        with self.assertRaises(ApiError):
+            self._call("POST", "/api/audio/extract", {"src": "C:\\不存在的视频.mp4"})
+        # 音频/任意文件不该从这里进（音频走「添加音频」那条路）
+        with self.assertRaises(ApiError):
+            self._call("POST", "/api/audio/extract", {"src": __file__})
+
     def test_save_copies_tmp_results_into_output_dir(self):
         """保存模型：处理产物先在临时目录，/api/audio/save 才写入数据目录。"""
         import os

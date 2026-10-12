@@ -245,6 +245,38 @@ class ApiTest(unittest.TestCase):
             self.call("GET", "/api/nothing")
         self.assertEqual(cm.exception.status, 404)
 
+    def test_app_theme_contract(self):
+        """主题上报：只认 dark/light；浏览器模式（没有 pywebview）窗口数为 0；
+        并且**必须落库到 app.theme**——那是唯一能跨启动留存的那份
+        （WebView 的 localStorage 在 InPrivate 下不保留，真实反馈：切了黑夜模式重启就没了）。"""
+        status, data = self.call("POST", "/api/app/theme", {"theme": "dark"})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["theme"], "dark")
+        self.assertEqual(data["windows"], 0)      # 测试环境没有 pywebview 窗口
+        _, settings = self.call("GET", "/api/settings")
+        self.assertEqual(settings["app"]["theme"], "dark")
+        status, data = self.call("POST", "/api/app/theme", {"theme": "light"})
+        self.assertEqual(data["theme"], "light")
+        _, settings = self.call("GET", "/api/settings")
+        self.assertEqual(settings["app"]["theme"], "light")
+        with self.assertRaises(ApiError) as cm:
+            self.call("POST", "/api/app/theme", {"theme": "chartreuse"})
+        self.assertEqual(cm.exception.status, 400)
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/app/theme", {})
+        # 标题栏颜色：只收 #RRGGBB（会直接进 DWM），非法值被丢掉而不是原样下发
+        status, data = self.call("POST", "/api/app/theme", {
+            "theme": "dark", "caption": "#0f1115", "text": "#e8eaed", "border": "red"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["theme"], "dark")
+        # 保存设置那条路也要认 theme（设置页用同一份契约）
+        self.call("POST", "/api/settings", {"app": {"theme": "dark"}})
+        _, settings = self.call("GET", "/api/settings")
+        self.assertEqual(settings["app"]["theme"], "dark")
+        # 别的 app 字段不能被主题写丢
+        self.assertIn("hotkey", settings["app"])
+
 
 class IntegrationTest(unittest.TestCase):
     """起真实调度线程，验证 添加→自动检查→心跳落库 全链路。"""

@@ -1,21 +1,12 @@
-/* 日迹 · 待办热键小窗（todo-quick 独立入口的全量样式：全局变量 + 品牌标 + .tqw） */
+/* 日迹 · 待办热键小窗（todo-quick 独立入口的全量样式：全局变量 + .tqw） */
 
 /* ====== 日迹 Daymark · 设计语言 ======
    浅色纯白底、白卡片、圆角、柔和边框；主色 #2563eb；
    彩色圆角小图标块（蓝/紫/橙/绿）贯穿全站。黑夜模式用 [data-theme="dark"]。 */
 
-/* 主界面入场：在 boot-splash 淡出后轻轻浮现（克制，无位移夸张） */
-.app-shell {
-  animation: appShellIn .5s var(--ease) both;
-  animation-delay: 1.7s;
-}
-@keyframes appShellIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .app-shell { animation: none; }
-}
+/* 主界面入场动画（.app-shell / @keyframes appShellIn）原先在这里抄了一份，
+   但这个小窗没有 .app-shell —— 是死代码，已删（真源在 base.css，别往回加）。
+   小窗的原则：**进来就能用**，不加多余动效。 */
 
 :root {
   --bg: #ffffff;
@@ -146,19 +137,17 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
   background: var(--bg);
   overflow: hidden;
 }
+/* 头部瘦条：只留状态与 Esc 提示（品牌标与「待办」二字已删——原生标题栏已有） */
 .tqw-head {
   flex: none;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 16px 12px;
+  padding: 7px 14px;
   background: var(--card);
   border-bottom: 1px solid var(--border);
 }
-.tqw-brand { display: flex; align-items: center; }
-.tqw-head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.tqw-head-text > b { font-size: 15px; color: var(--text); line-height: 1.2; }
-.tqw-head-sub { font-size: 12px; color: var(--text3); }
+.tqw-head-sub { flex: 1; min-width: 0; font-size: 12px; color: var(--text3); }
 .tqw-overdue-num { font-style: normal; color: var(--red); }
 .tqw-esc {
   flex: none;
@@ -220,27 +209,54 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
 .tqw-add-btn:disabled { opacity: 0.45; cursor: default; }
 .tqw-add-btn:not(:disabled):hover { background: var(--primary-hover); }
 
-/* 快捷选项：截止时间 / 提醒 / 优先级 */
+/* 常用路径常驻一行：不定时 / 三枚预设截止时间 + 右侧「更多」开关。
+   常用的一步到位，冷门的（自定义时间 / 提醒 / 优先级）收进下面那张面板里。 */
+.tqw-quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tqw-grow { flex: 1 1 auto; min-width: 0; }
+.tqw-more {
+  flex: none;
+  max-width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tqw-more:hover { color: var(--primary); }
+.tqw-more.on { color: var(--primary); font-weight: 600; }
+
+/* 展开面板：自定义时间 / 提醒 / 优先级 / 重置 */
 .tqw-opts {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 10px 8px;
+  padding: 10px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
 }
-.tqw-opt-toggle {
-  align-self: flex-start;
+.tqw-reset {
+  flex: none;
   border: none;
   background: transparent;
-  color: var(--primary);
+  color: var(--text3);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  padding: 0;
+  padding: 3px 6px;
+  border-radius: 7px;
 }
-.tqw-opt-toggle:hover { text-decoration: underline; }
+.tqw-reset:hover { color: var(--primary); background: var(--hover); }
 .tqw-opt-row {
   display: flex;
   flex-wrap: wrap;

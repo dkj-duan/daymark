@@ -11,7 +11,7 @@ import './styles/index.css';
 import Particles from './Particles.jsx';
 import App from './App.jsx';
 import ErrorBoundary from './ErrorBoundary.jsx';
-import { antdTheme as brandTheme, applyTheme, getStoredTheme } from './util.js';
+import { antdTheme as brandTheme, applyTheme, getStoredTheme, reportTheme, watchTheme } from './util.js';
 
 /* 致命错误兜底：React 挂载失败时把错误显示出来而不是白屏 */
 function showFatal(text) {
@@ -43,11 +43,31 @@ function Root() {
   const [mode, setMode] = useState(() => getStoredTheme());
   const [splashHost] = useState(() => document.getElementById('boot-particles'));
   const [splashGone, setSplashGone] = useState(false);
+  // 本次启动里用户是否手动切过主题（切过就不再被服务端那份覆盖）
+  const userToggled = useRef(false);
   const toggle = useCallback(() => {
+    userToggled.current = true;
     setMode((prev) => applyTheme(prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  useEffect(() => { applyTheme(mode); }, [mode]);
+  useEffect(() => { applyTheme(mode); reportTheme(mode); }, [mode]);
+
+  // 主题可能在别的窗口被改（例如小窗启动时报的主题）——跟上，免得多窗配色打架
+  useEffect(() => watchTheme(setMode), []);
+
+  // 主题以**服务端设置**为准：localStorage 只是快取（WebView 在 InPrivate 下不保留它），
+  // 真正的持久化那份在 app.theme 里。用户在本次启动里手动切过就别再覆盖他。
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/settings')
+      .then((r) => r.json())
+      .then((d) => {
+        const t = d?.app?.theme;
+        if (alive && !userToggled.current && (t === 'dark' || t === 'light')) setMode(t);
+      })
+      .catch(() => { /* 浏览器模式/未登录：用本地那份 */ });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     const el = document.getElementById('boot-splash');

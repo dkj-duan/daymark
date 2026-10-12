@@ -4,7 +4,6 @@ import {
   FileOutlined, FileTextOutlined, PictureOutlined, SearchOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
-import BrandMark from './BrandMark.jsx';
 import { useInfiniteScroll } from './hooks.js';
 
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
@@ -182,11 +181,8 @@ export default function ClipboardPopup() {
     <div className="cb-root">
       <div className="cb-shell">
         <header className="cb-header">
-          <BrandMark size={32} />
-          <div className="cb-brand">
-            <span className="cb-title">剪贴板历史</span>
-            <span className="cb-sub">点击条目复制并粘回原窗口</span>
-          </div>
+          {/* 不再放品牌标与「剪贴板历史」标题：原生标题栏已经有「日迹 · 剪贴板历史」 */}
+          <span className="cb-sub">点击条目复制并粘回原窗口</span>
           <span className="cb-kbd">Esc 关闭</span>
         </header>
 

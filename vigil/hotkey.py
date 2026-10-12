@@ -133,8 +133,9 @@ FEATURE_RECORD = HotkeyFeature(
 
 FEATURE_SSH = HotkeyFeature(
     "ssh", "SSH 终端", _ssh_hotkey_config, "ctrl+alt+s",
-    # 快捷终端：单会话小窗，连上即用
-    "/ssh-quick", "日迹 · SSH 终端", 760, 500, True)
+    # 快捷终端：单会话小窗，连上即用。760×500 被用户反馈"太小了"——
+    # 终端是宽度敏感的东西（一行命令 + 日志），给到 1060×660，仍可拖拽缩放
+    "/ssh-quick", "日迹 · SSH 终端", 1060, 660, True)
 
 FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
             FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD, FEATURE_SSH)

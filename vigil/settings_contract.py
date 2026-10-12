@@ -25,6 +25,9 @@ DEFAULTS: dict[str, Any] = {
         "palette_hotkey": "ctrl+k",
         "snip_hotkey_enabled": True,
         "snip_hotkey": "ctrl+shift+s",
+        # 界面主题：前端 localStorage 只是快取，**这里才是能跨启动/跨设备留存的那份**
+        # （WebView 的 localStorage 在 InPrivate 下不保留，2026-10 真踩过）
+        "theme": "light",
     },
     "clipboard": {
         "enabled": True,
@@ -453,6 +456,7 @@ def app_view(stored: dict | None) -> dict:
         "palette_hotkey": str(raw.get("palette_hotkey") or "ctrl+k"),
         "snip_hotkey_enabled": bool(raw.get("snip_hotkey_enabled", True)),
         "snip_hotkey": str(raw.get("snip_hotkey") or "ctrl+shift+s"),
+        "theme": "dark" if str(raw.get("theme") or "").lower() == "dark" else "light",
     }
 
 

@@ -18,7 +18,7 @@ function ConnectionSelect({ value, onChange, connections, placeholder }) {
     <Select
       allowClear
       value={value || undefined}
-      placeholder={placeholder || '默认连接'}
+      placeholder={placeholder || '留空则用默认连接'}
       options={(connections || []).map((c) => ({
         value: c.id,
         label: `${c.name || c.provider}${c.model ? ` · ${c.model}` : ''}${c.has_key || (c.api_key || '').trim() ? '' : '（未配 Key）'}`,
@@ -40,22 +40,22 @@ function SceneRows({
                           onChange={(v) => setScene({ connection_id: v })} />
       </SettingRow>
       <SettingRow label="模型名" hint="留空 = 用连接自带的默认模型">
-        <Input allowClear placeholder="跟随连接模型"
+        <Input allowClear placeholder="留空则跟随连接模型"
                value={scene.model ?? ''}
                onChange={(e) => setScene({ model: e.target.value })} />
       </SettingRow>
       {onThinking && (
         <SettingRow label={thinkingLabel} hint={thinkingHint}>
           <Select
-                  value={scene.thinking || 'auto'}
-                  options={THINKING_OPTIONS}
-                  onChange={(v) => onThinking(v)} />
+            value={scene.thinking || 'auto'}
+            options={THINKING_OPTIONS}
+            onChange={(v) => onThinking(v)} />
         </SettingRow>
       )}
       <SettingRow label="人设追加" hint={personaHint}>
         <Input.TextArea
           rows={2}
-          className="tpl-textarea"
+          className="tpl-textarea w-full"
           maxLength={4000}
           value={scene.system_extra ?? ''}
           onChange={(e) => setScene({ system_extra: e.target.value })}
@@ -67,7 +67,7 @@ function SceneRows({
                      value={scene.temperature ?? -1}
                      onChange={(v) => setScene({ temperature: v ?? -1 })} />
       </SettingRow>
-      <SettingRow label="输出上限 (Max Tokens)" hint={tokensHint}>
+      <SettingRow label="输出上限" hint={tokensHint}>
         <InputNumber min={256} step={256}
                      value={scene.max_tokens ?? 4000}
                      onChange={(v) => setScene({ max_tokens: v ?? 4000 })} />
@@ -89,9 +89,9 @@ export function SshAiPanel({ scene, setScene, connections }) {
       <SceneRows
         scene={scene} setScene={setScene} connections={connections}
         personaHint="追加在内置运维专家人设之后；留空只用内置"
-        personaPlaceholder="例：生产环境全是 Ubuntu 22.04；不得建议直接改 /etc/hosts"
+        personaPlaceholder="例如 生产环境全是 Ubuntu 22.04；不得建议直接改 /etc/hosts"
         tempHint="-1 = 跟随内置值（0.4）；0 更稳定，越高越发散"
-        tokensHint="跟随全局；填更高则以更高者为准"
+        tokensHint="跟随全局 Max Tokens；填更高则以更高者为准"
       />
     </div>
   );
@@ -110,9 +110,9 @@ export function NotesAiPanel({ scene, setScene, connections }) {
       <SceneRows
         scene={scene} setScene={setScene} connections={connections}
         personaHint="追加在内置写作助手人设之后；留空只用内置"
-        personaPlaceholder="例：语气轻松些，多用列表；技术名词保留英文"
+        personaPlaceholder="例如 语气轻松些，多用列表；技术名词保留英文"
         tempHint="-1 = 跟随各动作内置值（续写 0.6、翻译 0.2 等）"
-        tokensHint="跟随全局；填更高则以更高者为准"
+        tokensHint="跟随全局 Max Tokens；填更高则以更高者为准"
       />
     </div>
   );
@@ -131,11 +131,11 @@ export function NovelAiPanel({ scene, setScene, connections }) {
       <SceneRows
         scene={scene} setScene={setScene} connections={connections}
         personaHint="追加在内置小说家人设之后；留空只用内置"
-        personaPlaceholder="例：文风偏严肃文学，少用网文套路；每章 4000 字左右"
+        personaPlaceholder="例如 文风偏严肃文学，少用网文套路；每章 4000 字左右"
         tempHint="-1 = 跟随各动作内置值（正文 0.65、审查 0.2 等）"
-        tokensHint="跟随全局；整章生成建议 ≥8000，填更高以更高者为准"
+        tokensHint="跟随全局 Max Tokens；整章生成建议 ≥8000，填更高以更高者为准"
         onThinking={(v) => setScene({ thinking: v })}
-        thinkingLabel="思考开关（写手）"
+        thinkingLabel="写手思考"
         thinkingHint="写正文/规划用；自动＝跟随所选连接的思考模式。「强制关闭」发 thinking.type=disabled 提速省额度"
       />
 
@@ -143,22 +143,22 @@ export function NovelAiPanel({ scene, setScene, connections }) {
       <SettingRows>
         <SettingRow label="评审连接" hint="留空 = 同写手连接">
           <ConnectionSelect value={scene.review_connection_id} connections={connections}
-                            placeholder="同写手连接"
+                            placeholder="留空则用写手连接"
                             onChange={(v) => setScene({ review_connection_id: v })} />
         </SettingRow>
         <SettingRow label="评审模型" hint="留空 = 用评审连接的默认模型；填异源模型可避免自评盲区">
-          <Input allowClear placeholder="跟随评审连接模型"
+          <Input allowClear placeholder="留空则跟随评审连接模型"
                  value={scene.review_model ?? ''}
                  onChange={(e) => setScene({ review_model: e.target.value })} />
         </SettingRow>
         <SettingRow
-          label="思考开关（评审）"
+          label="评审思考"
           hint="自检/评审用；自动＝跟随评审连接的思考模式。写手与评审可各要各的（如写稿开思考求质量、评审关思考提速）"
         >
           <Select
-                  value={scene.review_thinking || 'auto'}
-                  options={THINKING_OPTIONS}
-                  onChange={(v) => setScene({ review_thinking: v })} />
+            value={scene.review_thinking || 'auto'}
+            options={THINKING_OPTIONS}
+            onChange={(v) => setScene({ review_thinking: v })} />
         </SettingRow>
         <SettingRow label="评审轮次" hint="写手→评审→定向修稿的上限（含首轮评审），用尽放行">
           <InputNumber min={1} max={10}
@@ -167,12 +167,12 @@ export function NovelAiPanel({ scene, setScene, connections }) {
         </SettingRow>
         <SettingRow label="评审附加要求" hint="追加在评审提示之后；不改代码即可调评审严格度">
           <Input.TextArea
-              rows={2}
-            className="tpl-textarea"
+            rows={2}
+            className="tpl-textarea w-full"
             maxLength={4000}
             value={scene.review_extra ?? ''}
             onChange={(e) => setScene({ review_extra: e.target.value })}
-            placeholder="例：字数不足 80% 一律报缺口；对话比例低于 30% 报节奏问题"
+            placeholder="例如 字数不足 80% 一律报缺口；对话比例低于 30% 报节奏问题"
           />
         </SettingRow>
         <SettingRow label="过检自动润色" hint="评审通过后整章去 AI 味润色（每章约 +1 次调用）">
@@ -196,13 +196,13 @@ export function NovelAiPanel({ scene, setScene, connections }) {
                        value={scene.tool_turns ?? 0}
                        onChange={(v) => setScene({ tool_turns: v ?? 0 })} />
         </SettingRow>
-        <SettingRow label="每回合生成类动作"
+        <SettingRow label="生成类动作"
                     hint="一回合最多起几个大活（写章 / 生成总纲 / 规划伏笔…）；0 = 用内置 6">
           <InputNumber min={0} max={40}
                        value={scene.max_actions ?? 0}
                        onChange={(v) => setScene({ max_actions: v ?? 0 })} />
         </SettingRow>
-        <SettingRow label="每回合手术刀动作"
+        <SettingRow label="小改动动作"
                     hint="一回合最多改几处正文（本地字符串操作，不额外花钱）；0 = 用内置 20">
           <InputNumber min={0} max={200}
                        value={scene.max_cheap_actions ?? 0}

@@ -484,7 +484,16 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         log.warning("托盘不可用：关闭窗口即退出。")
 
     try:
-        wv.start(gui=None)
+        # private_mode 默认是 True＝WebView2 的 InPrivate：**localStorage 与 cookie 都不保留**，
+        # 于是每次启动界面状态全丢（真实反馈：「深色模式不会自动保存」就是它）。
+        # 关掉并把网站数据落在数据目录里，localStorage 才真正跨启动留存。
+        try:
+            store = os.path.join(os.path.dirname(storage.path), "webview")
+            os.makedirs(store, exist_ok=True)
+            wv.start(gui=None, private_mode=False, storage_path=store)
+        except Exception:  # noqa: BLE001 - 建目录/换存储失败就退回原行为，不让启动挂掉
+            log.warning("持久化 WebView 存储失败，退回 InPrivate 模式", exc_info=True)
+            wv.start(gui=None)
     finally:
         cleanup(server_holder.get("s"))
     return 0

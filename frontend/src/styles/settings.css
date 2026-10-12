@@ -54,7 +54,7 @@ html[data-theme="dark"] .hotkey-row {
 }
 /* 页头已统一到 components/PageHead.jsx（base.css 的 .page-head）：
    原 .settings-top / .settings-top-sub / .settings-top-actions 与内置的
-   .page-title 覆写已删除；.settings-dirty 仍用于右下保存栏 */
+   .page-title 覆写已删除；未保存提示 .settings-dirty 现在只出现在页头（保存按钮旁） */
 .settings-dirty {
   display: inline-flex; align-items: center; gap: 6px;
   font-size: 12px; color: var(--orange);
@@ -190,19 +190,9 @@ html[data-theme="dark"] .hotkey-row {
   background: var(--soft); border: 1px solid var(--border);
 }
 .webhook-row .ant-input { flex: 1; min-width: 160px; }
-.settings-savebar {
-  flex: none;
-  margin-top: 14px;
-  display: flex; align-items: center; justify-content: flex-end; gap: 14px;
-  padding: 12px 16px;
-  background: rgba(255, 255, 255, .92);
-  backdrop-filter: blur(8px);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--shadow-2);
-  animation: fadeUp var(--dur-slow) var(--ease) both;
-}
-html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
+/* webhook 类型下拉：定宽 + 不收缩——否则「通用 JSON」↔「钉钉」切换时宽度抖动，会把地址输入框推来推去 */
+.webhook-row .ant-select { width: 120px; min-width: 120px; flex: none; }
+/* .settings-savebar 已删除：保存入口只留页头那一个（页头常驻，底部浮条是重复的 primary） */
 .set-field { animation: fadeUp var(--dur-slow) var(--ease) both; }
 .set-field:nth-child(1) { animation-delay: .03s; }
 .set-field:nth-child(2) { animation-delay: .06s; }
@@ -392,21 +382,8 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
   align-items: flex-start;
   gap: 8px;
 }
-.set-mini-btn {
-  border: 1px solid var(--border);
-  background: var(--card, #fff);
-  color: var(--text2);
-  border-radius: 8px;
-  padding: 4px 10px;
-  font-size: 12px;
-  cursor: pointer;
-  line-height: 1.5;
-}
-.set-mini-btn:hover:not(:disabled) {
-  border-color: var(--primary);
-  color: var(--primary);
-}
-.set-mini-btn:disabled { opacity: .5; cursor: not-allowed; }
+/* .set-mini-btn 已删除：设置页的自绘小按钮全部换成 antd `<Button size="small">`
+   （统一按钮语言；危险动作用 danger）——别再引入第二种按钮样式 */
 
 /* 预设 chips 稍紧凑，一行排开 */
 .set-preset-row { gap: 6px; }
@@ -469,26 +446,37 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
   gap: 8px;
   min-height: 32px;
 }
-.sr-control > .ant-input,
-.sr-control > .ant-input-password,
-.sr-control > .ant-input-affix-wrapper,
-.sr-control > .ant-select,
-.sr-control > .ant-input-number {
-  width: 100%;
-}
-.sr-control > .ant-input:not(.ant-input-affix-wrapper),
-.sr-control > .ant-input-affix-wrapper {
+/* 基础自适应宽度：一律用 :where() 把优先级归零——
+   好让下面的宽度词表（.w-*，一层类）与面板级规则无条件覆盖，不再需要 !important。
+   历史坑：这里曾用 `.sr-control > .ant-input:not(...)`（:not() 计优先级）达到 0,3,0，
+   把后加的 `.w-num` 全压死了（2026-10 设置页统一时踩到）。 */
+:where(.sr-control) > :where(.ant-input, .ant-input-password, .ant-input-affix-wrapper,
+  .ant-select, .ant-input-number) { width: 100%; }
+:where(.sr-control) > :where(.ant-input:not(.ant-input-affix-wrapper), .ant-input-affix-wrapper) {
   width: auto;
   min-width: 200px;
   max-width: 480px;
 }
-.sr-control > .ant-select { width: auto; min-width: 180px; }
-.sr-control > .ant-input-number { width: auto; min-width: 100px; }
+:where(.sr-control) > :where(.ant-select) { width: auto; min-width: 180px; }
+:where(.sr-control) > :where(.ant-input-number) { width: auto; min-width: 100px; }
+/* 控件宽度只有这一套词汇（别再写 style={{ width: N }}）：
+   不写类就吃上面的自适应宽度；确需固定宽度时按语义挑一个。
+   每档都锁 min/max + flex:none，否则会被上面的 min-width 顶回去、或在窄行里被压缩。 */
+.sr-control > .w-num, .sf-control > .w-num { width: 96px; min-width: 96px; max-width: 96px; flex: none; }
+.sr-control > .w-time, .sf-control > .w-time { width: 104px; min-width: 104px; max-width: 104px; flex: none; }
+.sr-control > .w-sm, .sf-control > .w-sm { width: 140px; min-width: 140px; max-width: 140px; flex: none; }
+.sr-control > .w-md, .sf-control > .w-md { width: 220px; min-width: 220px; max-width: 220px; flex: none; }
+.sr-control > .w-lg, .sf-control > .w-lg { width: 320px; min-width: 320px; max-width: 320px; flex: none; }
+.sr-control > .w-full, .sf-control > .w-full { width: 100%; min-width: 0; max-width: 100%; flex: 1 1 auto; }
+/* 极窄场景（如行内进度条）让词表也能用百分比 */
+.sr-control > .w-half, .sf-control > .w-half { width: 50%; min-width: 0; max-width: 50%; flex: none; }
 .sr-hint {
   font-size: 12px;
   color: var(--text3);
   line-height: 1.5;
 }
+/* 行内说明块：整行铺满、去掉 .sf-note 自带的上边距（.sr-control 自己有 gap） */
+.sr-control > .sf-note { width: 100%; margin-top: 0; }
 
 /* 模板块嵌在 panel 内时左右对齐 */
 .set-panel > .set-grid.set-grid-stack {
@@ -565,13 +553,11 @@ html[data-theme="dark"] .settings-savebar { background: rgba(23, 26, 33, .92); }
 }
 /* ===== AI 面板：控件统一宽度（右边缘对齐，不再长短不一） =====
    `.ai-panel` 加在 AI 设置各面板根节点上（连接 / SSH / 笔记 / 小说 / 报告与 AI）。
-   文本类控件一律占满控制列、数字类统一 180px——比「各自 min/max-width」整齐得多。 */
-.ai-panel .sr-control > .ant-input,
-.ai-panel .sr-control > .ant-input-affix-wrapper,
-.ai-panel .sr-control > .ant-input-password,
-.ai-panel .sr-control > .ant-select,
-.ai-panel .sr-control > .ant-input-number { width: 100%; max-width: none; min-width: 0; }
-.ai-panel .sr-control > .ant-input-number { width: 180px; min-width: 180px; }
+   文本类控件一律占满控制列、数字类统一 180px——比「各自 min/max-width」整齐得多。
+   同样用 :where() 归零优先级：宽度词表（.w-*）与面板内个别控件要能覆盖它。 */
+:where(.ai-panel .sr-control) > :where(.ant-input, .ant-input-affix-wrapper, .ant-input-password,
+  .ant-select, .ant-input-number) { width: 100%; max-width: none; min-width: 0; }
+:where(.ai-panel .sr-control) > :where(.ant-input-number) { width: 180px; min-width: 180px; }
 .ai-panel .sr-control > .ant-btn { flex: none; }
 .ai-panel .llm-inline { width: 100%; }
 /* 输入框必须留最小宽度：min-width:0 会让它在窄列里被压到只剩几个字母（模型名被压成「mim」） */

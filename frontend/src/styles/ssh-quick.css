@@ -50,11 +50,13 @@ body {
   background: var(--bg);
 }
 
-/* 顶栏：跟随主题，主机名醒目，操作靠右 */
+/* 顶栏：跟随主题，主机名醒目，操作靠右。
+   nowrap 是硬要求：窗口拖窄时宁可让会话选择器变窄，也不许换行把终端压没 */
 .sshq-bar {
   flex: none;
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 8px;
   padding: 8px 10px;
   background: var(--card);
@@ -69,8 +71,35 @@ body {
   background: var(--green);
   box-shadow: 0 0 6px color-mix(in srgb, var(--green) 55%, transparent);
 }
-.sshq-pick { flex: 1; min-width: 0; }
+/* 图标/文字按钮一律不参与伸缩（固定 24px 上下），剩下的宽度全给选择器 */
+.sshq-bar .ant-btn { flex: none; }
+.sshq-bar .sshq-abtn {
+  min-width: 30px;
+  padding: 0 3px;
+  font-size: 13px;
+  line-height: 1;
+  font-family: inherit;
+}
+.sshq-pick { flex: 1; min-width: 120px; }
 .flex1 { flex: 1; }
+
+/* 常用命令下拉：菜单项＝名称 + 命令预览（长命令省略号，悬停看全）
+   菜单本体走 antd 主题（ThemeRoot 的 darkAlgorithm），这里只排布文本 */
+.sshq-snip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  max-width: 460px;
+}
+.sshq-snip-name { flex: none; }
+.sshq-snip-cmd {
+  color: var(--text3);
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* 终端区：恒深色（与主窗口 SSH 页一致），xterm 绝对充满 */
 .sshq-term {

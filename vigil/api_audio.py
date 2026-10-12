@@ -191,3 +191,45 @@ class AudioApiMixin:
         if job.get("result") is not None:
             out["result"] = job["result"]
         return 200, out
+
+    def audio_extract(self, match, query, body):
+        """从视频里抽出音轨 → 落到**临时工作目录**，直接当音频页的素材用。
+
+        与 /api/videos/process（另存到用户输出目录）刻意分开：这里不需要用户先选保存位置，
+        提取只是「把视频变成音频页能处理的源」，同步返回文件路径，前端塞进源列表即可，
+        随后照常 probe / 画波形 / 走五种处理模式。产物在 <data>/tmp/audio-results/imports，
+        随临时结果一起按 TTL 清理（那是工作副本，不是用户的成品）。"""
+        body = body or {}
+        src = str(body.get("src") or "").strip().strip('"')
+        if not src:
+            raise ApiError(400, "缺少视频路径")
+        fmt = str(body.get("format") or "mp3").lower().lstrip(".")
+        if fmt not in video_tools.AUDIO_FORMATS:
+            fmt = "mp3"
+        options = {"format": fmt}
+        if fmt in ("mp3", "m4a", "aac", "opus"):
+            options["bitrate"] = str(body.get("bitrate") or "192k")
+        self._audio_cleanup_tmp()
+        out_dir = os.path.join(self._audio_tmp_root(), "imports")
+        try:
+            # 只收视频扩展名：音频文件本身走「添加音频」，别在这里绕一圈
+            paths = video_tools.validate_srcs([src])
+            video_tools.require_ffmpeg()
+            os.makedirs(out_dir, exist_ok=True)
+            res = video_tools.run("audio", options, paths, out_dir)
+        except video_tools.VideoToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        except OSError as e:
+            raise ApiError(500, f"无法创建临时目录：{e}") from e
+        first = next(iter(res.get("results") or []), None)
+        if not first or not first.get("path"):
+            raise ApiError(422, "提取失败：没有产出音频（视频里可能没有音轨）")
+        return 200, {
+            "ok": True,
+            "path": first["path"],
+            "name": first.get("name") or os.path.basename(first["path"]),
+            "bytes": first.get("bytes") or 0,
+            "duration": first.get("duration"),
+            "format": fmt,
+            "failed": res.get("failed") or [],
+        }

@@ -1,29 +1,17 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { ConfigProvider, App as AntApp, theme as antdTheme } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
 import 'antd/dist/reset.css';
 import './quick.css';
 import Launcher from './Launcher.jsx';
-import { antdTheme as brandTheme, getStoredTheme, applyTheme } from './util.js';
+import ThemeRoot from './ThemeRoot.jsx';
 
 document.title = '日迹 · 启动器';
 
-// 不设 html[data-theme] 的话 quick.css 里那套变量永远停在浅色，
-// 暗色下就成了"antd 组件黑底 + 小窗白底"的花脸
-const mode = getStoredTheme();
-applyTheme(mode);
-const isDark = mode === 'dark';
-
+// 主题交给 ThemeRoot（跟随跨窗口切换）：它负责写 html[data-theme]（quick.css 那套变量靠它）
+// 并在主窗切主题后重渲染 antd 算法。旧写法只在启动时读一次 localStorage，
+// 深色切回浅色后这个隐藏复用的窗口不会跟着变。
 createRoot(document.getElementById('root')).render(
-  <ConfigProvider
-    locale={zhCN}
-        theme={brandTheme(mode, {
-      algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-    })}
-  >
-    <AntApp>
-      <Launcher />
-    </AntApp>
-  </ConfigProvider>,
+  <ThemeRoot>
+    <Launcher />
+  </ThemeRoot>,
 );

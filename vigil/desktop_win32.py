@@ -91,6 +91,99 @@ def window_hwnd(win):
     return _handle_to_int(handle)
 
 
+# ── 原生标题栏深浅（DWM immersive dark mode）─────────────────────────────
+# 标题栏是 Windows 画的，页面 CSS 令牌管不到：浅色主题下是白条，深色主题下
+# 如果不设这个属性就**还是白条**（真实反馈：深色模式"上面的工具条不会变"）。
+# 只能通过 DwmSetWindowAttribute 告诉 DWM。属性号 20 是 20H1+，更老的 build 用 19。
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
+# Win11 起还能直接给标题栏/文字/边框上色——不加这三条的话系统给的是近黑色，
+# 比项目深色底（--bg #0f1115）更黑，看着就不是一套（真实反馈："窗口更黑"）。
+_DWMWA_BORDER_COLOR = 34
+_DWMWA_CAPTION_COLOR = 35
+_DWMWA_TEXT_COLOR = 36
+
+
+def _colorref(hex_color: str):
+    """'#RRGGBB' → COLORREF(0x00BBGGRR)；不合法返回 None。"""
+    s = str(hex_color or "").strip().lstrip("#")
+    if len(s) != 6:
+        return None
+    try:
+        r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    except ValueError:
+        return None
+    return (b << 16) | (g << 8) | r
+
+
+def _dwm_set(hwnd, attr: int, value: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    v = ctypes.c_uint(value)
+    try:
+        res = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd), ctypes.c_uint(attr), ctypes.byref(v), ctypes.sizeof(v),
+        )
+    except Exception:  # noqa: BLE001 - 属性号不被支持
+        return False
+    return res == 0
+
+
+def set_titlebar_theme(hwnd, dark: bool, caption: str = "", text: str = "", border: str = "") -> bool:
+    """把某个窗口的原生标题栏切成深/浅色（尽量连颜色也对齐项目令牌）。
+
+    `caption`/`text`/`border` 是 `#RRGGBB`：Win11 支持就直接上色，让标题栏和
+    `--bg` 一致；Win10 只认 immersive dark（近黑），此时退化成系统深色。
+    非 Windows 或调用失败返回 False。
+    """
+    if not hwnd:
+        return False
+    try:
+        ok = False
+        for attr in (_DWMWA_USE_IMMERSIVE_DARK_MODE, _DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
+            if _dwm_set(hwnd, attr, 1 if dark else 0):
+                ok = True
+                break
+        for hex_color, attr in ((border, _DWMWA_BORDER_COLOR),
+                                (caption, _DWMWA_CAPTION_COLOR),
+                                (text, _DWMWA_TEXT_COLOR)):
+            ref = _colorref(hex_color)
+            if ref is not None:
+                ok = _dwm_set(hwnd, attr, ref) or ok
+        return ok
+    except Exception:  # noqa: BLE001 - 非 Windows / ctypes 不可用
+        log.debug("设置标题栏主题失败 hwnd=%s dark=%s", hwnd, dark, exc_info=True)
+        return False
+
+
+def apply_theme_to_windows(theme: str, colors: dict | None = None) -> int:
+    """把主题应用到**所有已打开的窗口**的原生标题栏，返回处理成功的窗口数。
+
+    `colors` 形如 `{"caption": "#0f1115", "text": "#e8eaed", "border": "#2a2f3a"}`
+    （前端从 CSS 令牌里读出来，保证标题栏与页面同一套颜色）。
+    浏览器模式（没有 pywebview）直接返回 0，调用方不需要分支。
+    """
+    dark = str(theme or "").strip().lower() == "dark"
+    c = colors or {}
+    try:
+        import webview  # 只在桌面模式存在
+    except Exception:  # noqa: BLE001
+        return 0
+    done = 0
+    try:
+        windows = list(getattr(webview, "windows", None) or [])
+    except Exception:  # noqa: BLE001
+        return 0
+    for win in windows:
+        if set_titlebar_theme(window_hwnd(win), dark,
+                              caption=str(c.get("caption") or ""),
+                              text=str(c.get("text") or ""),
+                              border=str(c.get("border") or "")):
+            done += 1
+    return done
+
+
 _FOCUS_INPUT_JS = (
     "(function(){var d=document;"
     "var e=d.querySelector('textarea')"

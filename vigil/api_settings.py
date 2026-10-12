@@ -315,6 +315,11 @@ class SettingsApiMixin:
                 if combo == main_combo:
                     raise ApiError(400, "命令面板热键不能与主面板热键相同")
                 new["palette_hotkey"] = combo
+        if "theme" in a_in:
+            theme = str(a_in["theme"] or "").strip().lower()
+            if theme not in ("dark", "light"):
+                raise ApiError(400, "主题只能是 dark 或 light")
+            new["theme"] = theme
         self.storage.set_setting("app", new)
 
     def _reload_hotkey_listeners(self):

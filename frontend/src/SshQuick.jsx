@@ -1,15 +1,84 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Select, Tooltip } from 'antd';
+import { App as AntApp, Button, Dropdown, Select, Tooltip } from 'antd';
 import {
-  ApiOutlined, CloseOutlined, LinkOutlined, PlusOutlined, ReloadOutlined,
+  ApiOutlined, ClearOutlined, CloseOutlined, CopyOutlined, LinkOutlined,
+  ReloadOutlined, SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
+import { BUILTIN_SNIPS } from './sshSnips.js';
 import TermStreamSanitizer from './ssh-sanitizer.js';
 import { getStoredTheme } from './util.js';
+import { termTheme, watchTermTheme } from './sshTermTheme.js';
 
 function closeWin() {
   if (window.pywebview?.api?.close_ssh_quick) window.pywebview.api.close_ssh_quick();
   else window.close();
+}
+
+/* ── 字号缩放（11–18，默认 12.5 与终端创建时一致） ──
+   小窗是**隐藏复用**的（进程内只挂载一次，不重新走初始化），所以字号只存
+   localStorage + 内存 state；改字号要对**所有已挂载终端**生效（多会话切换后
+   回来还是新字号），fit() 会触发 onResize → 后端 pty 的行列跟着重算。 */
+const FONT_KEY = 'vigil_sshq_font';
+const FONT_MIN = 11;
+const FONT_MAX = 18;
+const FONT_DEF = 13;   // 整数档：A−/A+ 走 12/13/14…，不会出现 12.5/13.5 这种半档
+
+function readFontSize() {
+  try {
+    const n = Number.parseFloat(localStorage.getItem(FONT_KEY));
+    if (Number.isFinite(n)) return Math.round(Math.min(FONT_MAX, Math.max(FONT_MIN, n)));
+  } catch { /* 存储不可用就用默认值 */ }
+  return FONT_DEF;
+}
+
+/* 对一组 {term, fit} 改字号并重排。xterm 6 走 term.options.fontSize；
+   老版本没有 options 时退回 setOption('fontSize', n)。 */
+function applyFontSize(items, n) {
+  items.forEach(({ term, fit } = {}) => {
+    if (!term) return;
+    try {
+      if (term.options) term.options.fontSize = n;
+      else term.setOption?.('fontSize', n);
+    } catch { /* ignore */ }
+    try { fit?.fit(); } catch { /* 隐藏容器里 fit 会抛，忽略 */ }
+  });
+}
+
+/* 常用命令下拉的菜单项：名称 + 命令预览（命令太长时省略号），
+   同时回传 key → 命令文本的映射（菜单项 key 是唯一身份）。 */
+function snipLabel(name, command) {
+  return (
+    <span className="sshq-snip" title={command}>
+      <span className="sshq-snip-name">{name}</span>
+      <span className="sshq-snip-cmd">{command}</span>
+    </span>
+  );
+}
+
+function snipMenu(mySnips) {
+  const cmds = {};
+  const items = [{
+    key: 'g-builtin',
+    type: 'group',
+    label: '常用',
+    children: BUILTIN_SNIPS.map(([name, command], i) => {
+      cmds[`b${i}`] = command;
+      return { key: `b${i}`, label: snipLabel(name, command) };
+    }),
+  }, {
+    key: 'g-mine',
+    type: 'group',
+    label: '我的命令',
+    children: mySnips.length
+      ? mySnips.map((s, i) => {
+        const key = `u${s.id ?? i}`;
+        cmds[key] = s.command;
+        return { key, label: snipLabel(s.name || s.command, s.command) };
+      })
+      : [{ key: 'g-mine-empty', disabled: true, label: '还没有保存的命令，先去主窗口 SSH 页添加' }],
+  }];
+  return { items, cmds };
 }
 
 /* SSH 快捷终端小窗：热键呼出即用，会话与主窗口共享（后端会话管理器在
@@ -22,6 +91,8 @@ export default function SshQuick() {
   const [activeId, setActiveId] = useState('');
   const [connecting, setConnecting] = useState('');   // 正在连接的 host_id
   const [needAuth, setNeedAuth] = useState(false);
+  const [mySnips, setMySnips] = useState([]);         // /api/ssh/snips 我的命令
+  const [fontSize, setFontSize] = useState(readFontSize);
   const boxRef = useRef(null);
 
   const termsRef = useRef({});
@@ -32,8 +103,10 @@ export default function SshQuick() {
   const resizeRef = useRef(null);
   const pendingRef = useRef({});
   const pollAbort = useRef(null);
+  const fontRef = useRef(fontSize);                   // 供 SshTerm 创建时读取当前字号
   sessionsRef.current = sessions;
   activeRef.current = activeId;
+  fontRef.current = fontSize;
 
   const writeB64 = useCallback((sid, b64) => {
     const t = termsRef.current[sid];
@@ -112,9 +185,19 @@ export default function SshQuick() {
 
   const onTermReady = useCallback((sid, term, fit) => {
     termsRef.current[sid] = { term, fit };
+    // 后挂载的终端跟上当前字号（SshTerm 创建时已按 fontRef 取过，这里兜一次）
+    applyFontSize([{ term, fit }], fontRef.current);
   }, []);
   const onTermDispose = useCallback((sid) => {
     delete termsRef.current[sid];
+  }, []);
+
+  /* 我的命令：进小窗拉一次（之后每次打开下拉再刷新一次，主窗口存的新命令立刻可见） */
+  const loadSnips = useCallback(async () => {
+    try {
+      const d = await api('GET', '/api/ssh/snips');
+      setMySnips(d.snips || []);
+    } catch { /* 拉不到就只显示内置命令 */ }
   }, []);
 
   /* ── 初始化：鉴权检查 + 主机/会话加载 + 自动附着/回连 ── */
@@ -179,6 +262,9 @@ export default function SshQuick() {
     })();
   }, [loadSessions]);
 
+  /* 我的命令：挂载时拉一次（小窗是隐藏复用的，所以下拉每次打开还会再刷一次） */
+  useEffect(() => { loadSnips(); }, [loadSnips]);
+
   /* 隐藏 = 再按一次呼出热键（Quake 式切换，实现在弹窗层 WebviewFeaturePopup）。
      小窗内不监听 Esc：vim 等全屏程序里 Esc 是刚需键，不能被小窗抢走。 */
 
@@ -212,6 +298,55 @@ export default function SshQuick() {
   };
 
   const activeSess = sessions.find((s) => s.id === activeId);
+  const snip = snipMenu(mySnips);
+
+  /* ── 终端操作：都作用于「当前活动会话」，没有会话只提示，不抛 ── */
+
+  /* 常用命令：与主窗口 sendSnip 用同一个换行符（主窗是 `\n`）——两处语义必须一致，
+     否则同一条命令在主窗能跑、在小窗不执行（\r 在个别 shell 下只算回车不换行）。 */
+  const runSnip = ({ key }) => {
+    const cmd = snip.cmds[key];
+    if (!cmd) return;
+    if (!activeRef.current) { message.warning('先连接一台主机'); return; }
+    sendRef.current?.(activeRef.current, `${cmd}\n`);
+    termsRef.current[activeRef.current]?.term?.focus?.();   // 发完把键盘交回终端
+  };
+
+  /* 清屏：只清本地显示（当前行变首行），不打扰远端 shell */
+  const clearTerm = () => {
+    const t = termsRef.current[activeRef.current];
+    if (!t?.term) { message.warning('先连接一台主机'); return; }
+    try { t.term.clear(); } catch { /* ignore */ }
+  };
+
+  /* 复制选区 */
+  const copySel = async () => {
+    const sel = termsRef.current[activeRef.current]?.term?.getSelection?.() || '';
+    if (!sel) { message.warning('先选中终端里的文字'); return; }
+    try {
+      await navigator.clipboard.writeText(sel);
+      message.success('已复制');
+    } catch { message.warning('写剪贴板被系统拒绝，请用 Ctrl+Shift+C'); }
+  };
+
+  /* 粘贴：原样发到当前会话，**不追加回车**（粘贴是往命令行里贴内容） */
+  const pasteToTerm = async () => {
+    if (!activeRef.current) { message.warning('先连接一台主机'); return; }
+    let text = '';
+    try { text = await navigator.clipboard.readText(); }
+    catch { message.warning('系统不允许读取剪贴板，请用 Ctrl+Shift+V'); return; }
+    if (!text) { message.warning('剪贴板里没有文字'); return; }
+    sendRef.current?.(activeRef.current, text);
+    termsRef.current[activeRef.current]?.term?.focus?.();     // 粘完能接着敲
+  };
+
+  /* 字号：写 state + 所有已挂载终端 + localStorage */
+  const setFont = (n) => {
+    const next = Math.round(Math.min(FONT_MAX, Math.max(FONT_MIN, n)));
+    setFontSize(next);
+    applyFontSize(Object.values(termsRef.current), next);
+    try { localStorage.setItem(FONT_KEY, String(next)); } catch { /* ignore */ }
+  };
 
   return (
     <div ref={boxRef} className="sshq">
@@ -227,6 +362,35 @@ export default function SshQuick() {
           notFoundContent="暂无会话与主机"
           popupMatchSelectWidth={false}
         />
+        <Dropdown
+          trigger={['click']}
+          placement="bottomLeft"
+          onOpenChange={(open) => { if (open) loadSnips(); }}
+          menu={{ items: snip.items, onClick: runSnip }}
+        >
+          {/* 触发键用原生 title 而非 antd Tooltip：Tooltip 是 forwardRef 组件，
+              rc-trigger 会把它当触发节点（拿到的是 imperative handle 不是 DOM），
+              两层弹层嵌套会让下拉定位失效 */}
+          <Button size="small" type="text" icon={<ThunderboltOutlined />} title="常用命令" />
+        </Dropdown>
+        <Tooltip title={`减小字号（当前 ${fontSize}）`}>
+          <Button className="sshq-abtn" size="small" type="text"
+            onClick={() => setFont(fontSize - 1)}>A−</Button>
+        </Tooltip>
+        <Tooltip title={`放大字号（当前 ${fontSize}）`}>
+          <Button className="sshq-abtn" size="small" type="text"
+            onClick={() => setFont(fontSize + 1)}>A+</Button>
+        </Tooltip>
+        <Tooltip title="清屏（只清本地显示，不动 shell）">
+          <Button size="small" type="text" icon={<ClearOutlined />} onClick={clearTerm} />
+        </Tooltip>
+        <Tooltip title="复制选中文字">
+          <Button size="small" type="text" icon={<CopyOutlined />} onClick={copySel} />
+        </Tooltip>
+        <Tooltip title="粘贴剪贴板内容到当前会话">
+          <Button size="small" type="text" icon={<SnippetsOutlined />} onClick={pasteToTerm} />
+        </Tooltip>
+        <span className="flex1" />
         <Tooltip title="刷新会话与主机">
           <Button size="small" type="text" icon={<ReloadOutlined />}
             onClick={async () => {
@@ -235,6 +399,7 @@ export default function SshQuick() {
                 setHosts(d.hosts || []);
               } catch { /* ignore */ }
               await loadSessions();
+              await loadSnips();
             }} />
         </Tooltip>
         {activeSess && (
@@ -246,7 +411,6 @@ export default function SshQuick() {
               }} />
           </Tooltip>
         )}
-        <span className="flex1" />
         <Tooltip title="在主窗口打开完整 SSH 工作台">
           <Button size="small" type="text" icon={<ApiOutlined />}
             onClick={() => window.pywebview?.api?.activate?.()} />
@@ -262,7 +426,7 @@ export default function SshQuick() {
             <SshTerm
               sid={s.id} active={activeId === s.id}
               onReady={onTermReady} onDispose={onTermDispose}
-              sendRef={sendRef} resizeRef={resizeRef} />
+              sendRef={sendRef} resizeRef={resizeRef} fontRef={fontRef} />
           </div>
         ))}
         {!sessions.length && (
@@ -279,30 +443,27 @@ export default function SshQuick() {
   );
 }
 
-/* xterm 终端视图：与主窗口同款生命周期（挂载创建一次，卸载销毁） */
-function SshTerm({ sid, active, onReady, onDispose, sendRef, resizeRef }) {
+/* xterm 终端视图：与主窗口同款生命周期（挂载创建一次，卸载销毁）。
+   fontRef 是稳定 ref，只用来在创建时读当前字号——不进每次改字号的路径
+   （改字号对已存在的 term 生效，不重建实例） */
+function SshTerm({ sid, active, onReady, onDispose, sendRef, resizeRef, fontRef }) {
   const boxRef = useRef(null);
   useEffect(() => {
     let term;
     let fit;
     let ro;
+    let unwatchTheme;
     (async () => {
       const [{ Terminal }, { FitAddon }] = await Promise.all([
         import('@xterm/xterm'), import('@xterm/addon-fit'),
       ]);
       await import('@xterm/xterm/css/xterm.css');
-      // 终端配色跟随项目主题（挂载时读取；浅色=白底深字，深色=现款）
-      const dark = getStoredTheme() === 'dark';
+      // 配色与字号都取「当前值」，创建后由 watchTermTheme 跟随主题刷新
+      //（xterm 的颜色是创建时写进实例的，切主题不会自己重绘）
       term = new Terminal({
         fontFamily: 'ui-monospace, Consolas, "Courier New", monospace',
-        fontSize: 12.5, cursorBlink: true, scrollback: 3000,
-        theme: dark ? {
-          background: '#171a21', foreground: '#e8eaed',
-          cursor: '#3b82f6', selectionBackground: 'rgba(59, 130, 246, 0.4)',
-        } : {
-          background: '#ffffff', foreground: '#1d2129',
-          cursor: '#2563eb', selectionBackground: 'rgba(37, 99, 235, 0.25)',
-        },
+        fontSize: fontRef?.current ?? FONT_DEF, cursorBlink: true, scrollback: 3000,
+        theme: termTheme(getStoredTheme()),
       });
       fit = new FitAddon();
       term.loadAddon(fit);
@@ -311,15 +472,17 @@ function SshTerm({ sid, active, onReady, onDispose, sendRef, resizeRef }) {
       term.onData((data) => sendRef.current?.(sid, data));
       term.onResize(({ cols, rows }) => resizeRef.current?.(sid, cols, rows));
       onReady(sid, term, fit);
+      unwatchTheme = watchTermTheme(() => [term]);
       ro = new ResizeObserver(() => { try { fit.fit(); } catch { /* ignore */ } });
       ro.observe(boxRef.current);
     })();
     return () => {
+      unwatchTheme?.();
       ro?.disconnect();
       try { term?.dispose(); } catch { /* ignore */ }
       onDispose(sid);
     };
-  }, [sid, onReady, onDispose, sendRef, resizeRef]);
+  }, [sid, onReady, onDispose, sendRef, resizeRef, fontRef]);
 
   return (
     <div ref={boxRef}

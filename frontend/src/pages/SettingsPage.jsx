@@ -908,12 +908,8 @@ export default function SettingsPage({
         </div>
       </div>
 
-      {dirty && (
-        <div className="settings-savebar" role="region" aria-label="保存栏">
-          <span className="settings-dirty">● 有未保存修改</span>
-          <Button type="primary" icon={<SaveOutlined />} onClick={doSave} loading={saving}>保存设置</Button>
-        </div>
-      )}
+      {/* 保存入口只有页头那一个：页头常驻（只有 .settings-main 滚动），
+          底部再浮一条同名 primary 只是重复（2026-10 统一） */}
 
       <Modal
         open={!!pickTarget} onCancel={() => setPickTarget(null)} width={520}
@@ -925,7 +921,7 @@ export default function SettingsPage({
           </Space>
         }
       >
-        <div style={{ fontSize: 12.5, color: 'var(--text3)', marginBottom: 10 }}>
+        <div className="sf-note" style={{ marginTop: 0 }}>
           当前运行在浏览器模式，无法打开系统文件夹选择器；请粘贴目标文件夹的完整路径。
           使用桌面端可直接选择文件夹。
         </div>

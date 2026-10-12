@@ -26,6 +26,58 @@ export function applyTheme(theme) {
   return t;
 }
 
+/** 把当前主题报给后端：桌面模式顺便让**原生标题栏**跟着切深浅、并染成项目自己的颜色。
+ *  标题栏是 Windows 画的，CSS 令牌管不到：只设 immersive dark 的话系统给的是近黑色，
+ *  比项目深色底（--bg）更黑（真实反馈："窗口更黑"）。所以把 --bg/--text/--border
+ *  的实际值一起报上去，由 DWM 的 caption/text/border color 对齐（Win11 支持，Win10 退化成系统深色）。
+ *  只在「跟随用户设置」的窗口里调；强制深色的小窗（OCR 面板）不要调。 */
+export function reportTheme(theme) {
+  const t = theme === 'dark' ? 'dark' : 'light';
+  let colors = {};
+  try {
+    const cs = getComputedStyle(document.documentElement);
+    const hex = (name) => {
+      const v = cs.getPropertyValue(name).trim();
+      // 令牌必须是 #RRGGBB 才能交给 DWM（有 rgba/颜色函数的令牌不下发）
+      return /^#[0-9a-fA-F]{6}$/.test(v) ? v : '';
+    };
+    colors = { caption: hex('--bg'), text: hex('--text'), border: hex('--border') };
+  } catch { /* 拿不到就算，后端会退化成系统深浅 */ }
+  try {
+    fetch('/api/app/theme', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme: t, ...colors }),
+    }).catch(() => { /* 浏览器模式/未登录：忽略 */ });
+  } catch { /* ignore */ }
+  return t;
+}
+
+/** 监听主题变化（**跨窗口**生效）：小窗是隐藏复用的，只在启动时读一次
+ *  localStorage 的话，用户在主窗切回浅色后小窗会一直停在深色。
+ *  `storage` 事件在同源多 WebView2 实例之间不保证送达，所以再挂
+ *  focus / visibilitychange 与 2.5s 轮询兜底（读 localStorage 极廉价）。 */
+export function watchTheme(onChange) {
+  let cur = getStoredTheme();
+  const check = () => {
+    const next = getStoredTheme();
+    if (next === cur) return;
+    cur = next;
+    onChange(next);
+  };
+  const onStorage = (e) => { if (!e.key || e.key === 'vigil_theme') check(); };
+  window.addEventListener('storage', onStorage);
+  window.addEventListener('focus', check);
+  document.addEventListener('visibilitychange', check);
+  const timer = setInterval(check, 2500);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener('focus', check);
+    document.removeEventListener('visibilitychange', check);
+    clearInterval(timer);
+  };
+}
+
 export function fmtLatency(l) {
   if (l == null) return '—';
   return l >= 10000 ? (l / 1000).toFixed(1) + ' s' : Math.round(l) + ' ms';

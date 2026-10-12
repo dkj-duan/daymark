@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 
@@ -12,8 +13,47 @@ from .api_common import (
     ApiError,
 )
 
+# 标题栏颜色只收 #RRGGBB（会直接塞进 DWM，不能让前端随便传）
+_HEX6 = re.compile(r"^#[0-9a-fA-F]{6}$")
+
 
 class AppApiMixin:
+
+    # ---------- 外观 ----------
+
+    def app_theme(self, match, query, body):
+        """前端把当前主题报上来 → 存进设置 + 把所有窗口的**原生标题栏**切成深/浅。
+
+        两件事都在这里做，是因为前端**每次启动、每次切换**都会报一次：
+        - 存 `app.theme`：这是能跨启动/跨设备留存的那份（WebView 的 localStorage
+          在 InPrivate 下不保留；而且设置快照同步也会带上它）；
+        - 标题栏是 Windows 自己画的，页面里的 CSS 令牌管不到它：不设 DWM 的
+          immersive dark 属性，深色模式下顶部那条永远是白的（真实反馈）。
+        浏览器模式 / 非 Windows 静默返回 `windows: 0`，调用方不用分支。
+        """
+        theme = str((body or {}).get("theme") or "").strip().lower()
+        if theme not in ("dark", "light"):
+            raise ApiError(400, "主题只能是 dark 或 light")
+
+        def _hex(key: str) -> str:
+            """只接受 #RRGGBB——这几个值会被塞进 DWM，别让前端随便传。"""
+            raw = str((body or {}).get(key) or "").strip()
+            return raw if _HEX6.match(raw) else ""
+
+        app = dict(self.storage.get_setting("app", {}) or {})
+        if app.get("theme") != theme:
+            app["theme"] = theme
+            self.storage.set_setting("app", app)
+        from . import desktop_win32
+        return 200, {
+            "ok": True,
+            "theme": theme,
+            "windows": desktop_win32.apply_theme_to_windows(theme, {
+                "caption": _hex("caption"),
+                "text": _hex("text"),
+                "border": _hex("border"),
+            }),
+        }
 
     # ---------- 数据目录迁移 / 应用重启 ----------
 

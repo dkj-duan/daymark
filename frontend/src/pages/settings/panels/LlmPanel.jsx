@@ -215,18 +215,12 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                 </Space>
                 <Space size={2}>
                   {llm.default_id !== sel.id && (
-                    <Button type="text" size="small"
-                            onClick={() => setLlm({ default_id: sel.id })}>
+                    <Button size="small" onClick={() => setLlm({ default_id: sel.id })}>
                       设为默认
                     </Button>
                   )}
-                  <Button type="text" size="small" loading={testing} onClick={testConn}>
-                    测试连接
-                  </Button>
-                  <Button type="text" size="small" danger
-                          onClick={() => removeConn(sel)}>
-                    删除
-                  </Button>
+                  <Button size="small" loading={testing} onClick={testConn}>测试连接</Button>
+                  <Button size="small" danger onClick={() => removeConn(sel)}>删除</Button>
                 </Space>
               </div>
               <SettingRows>
@@ -242,12 +236,12 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                       onChange={(v) => pickProvider(sel, v)}
                     />
                   </SettingRow>
-                  <SettingRow label="备注名" hint="给自己看的名字">
+                  <SettingRow label="备注名" hint="给自己看的名字；留空则用厂商名">
                     <Input
-                           maxLength={60} allowClear
-                           placeholder={providerLabel(sel.provider)}
-                           value={sel.name ?? ''}
-                           onChange={(e) => patchConn(sel.id, { name: e.target.value })} />
+                      maxLength={60} allowClear
+                      placeholder="请输入备注名"
+                      value={sel.name ?? ''}
+                      onChange={(e) => patchConn(sel.id, { name: e.target.value })} />
                   </SettingRow>
                 </div>
                 <SettingRow
@@ -259,7 +253,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                   <div className="llm-inline">
                     <Input.Password
                       className="llm-inline-main"
-                      placeholder={sel.has_key ? '已设置，留空不改' : 'sk-...'}
+                      placeholder={sel.has_key ? '留空则保持已存 Key' : '请输入 API Key'}
                       value={sel.api_key ?? ''}
                       onChange={(e) => patchConn(sel.id, {
                         api_key: e.target.value,
@@ -267,7 +261,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                       })}
                     />
                     {sel.has_key && (
-                      <Button size="small" type="text" danger onClick={() => patchConn(sel.id, {
+                      <Button size="small" danger onClick={() => patchConn(sel.id, {
                         api_key: null, has_key: false,
                       })}>
                         清除
@@ -277,9 +271,9 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                 </SettingRow>
                 <SettingRow label="接口地址" hint="OpenAI 兼容协议">
                   <Input
-                         placeholder="https://api.example.com/v1"
-                         value={sel.base_url ?? ''}
-                         onChange={(e) => patchConn(sel.id, { base_url: e.target.value })} />
+                    placeholder="例如 https://api.example.com/v1"
+                    value={sel.base_url ?? ''}
+                    onChange={(e) => patchConn(sel.id, { base_url: e.target.value })} />
                 </SettingRow>
                 {/* 模型名/思考模式各占一整行：模型 ID 很长（mimo-v2.6-pro-ultraspeed），
                     挤在两列里会被压到只剩几个字母 */}
@@ -289,7 +283,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                     <AutoComplete
                       className="llm-inline-main"
                       allowClear
-                      placeholder="模型 ID"
+                      placeholder="请输入模型 ID"
                       value={sel.model ?? ''}
                       options={modelOptions(sel)}
                       onChange={(v) => patchConn(sel.id, { model: v })}
@@ -302,9 +296,9 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                 </SettingRow>
                 <SettingRow label="思考模式" hint={thinkingHint(sel)}>
                   <Select
-                          value={sel.thinking || 'auto'}
-                          options={THINKING_OPTIONS}
-                          onChange={(v) => patchConn(sel.id, { thinking: v })} />
+                    value={sel.thinking || 'auto'}
+                    options={THINKING_OPTIONS}
+                    onChange={(v) => patchConn(sel.id, { thinking: v })} />
                 </SettingRow>
               </SettingRows>
             </>
@@ -319,15 +313,16 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                        value={llm.temperature ?? 0.3}
                        onChange={(v) => setLlm({ temperature: v ?? 0.3 })} />
         </SettingRow>
-        <SettingRow label="Max Tokens" hint="全局输出上限；场景填更高则以更高者为准">
+        <SettingRow label="输出上限" hint="全局输出上限（Max Tokens）；场景填更高则以更高者为准">
           <InputNumber min={256} step={256}
                        value={llm.max_tokens ?? 4096}
                        onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
         </SettingRow>
-        <SettingRow label="超时（秒）" hint="超时自动重试/回落；大输出会自动抬高">
+        <SettingRow label="超时" hint="超时自动重试/回落；大输出会自动抬高">
           <InputNumber min={5}
                        value={llm.timeout_sec ?? 60}
                        onChange={(v) => setLlm({ timeout_sec: v ?? 60 })} />
+          <span className="sf-unit">秒</span>
         </SettingRow>
       </SettingRows>
     </div>

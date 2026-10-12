@@ -22,18 +22,9 @@ function atTime(dayOffset, hh, mm) {
   return d.getTime();
 }
 
-/** 默认截止：今天 18:00（已过则明天 18:00） */
-function defaultDueMs() {
-  const now = Date.now();
-  let t = atTime(0, 18, 0);
-  if (t <= now) t = atTime(1, 18, 0);
-  return t;
-}
-
 /* 小窗里不用原生 datetime-local：它的日历+时分面板约 430px 宽，
    在 480px 的窗口里会被裁掉一半；改用 antd 的日期时间选择器，
    日期与时间合在同一个面板里选。 */
-import BrandMark from './BrandMark.jsx';
 
 function closeWin() {
   if (window.pywebview?.api?.close_todo) {
@@ -137,10 +128,11 @@ export default function TodoQuick() {
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [dueMs, setDueMs] = useState(() => defaultDueMs());
+  // 默认「不定时」：输入框回车＝一条干净的待办，不静默带上 18:00 截止与提醒（时间是点一下才有的选择）
+  const [dueMs, setDueMs] = useState(null);
   const [priority, setPriority] = useState(1);
   const [remind, setRemind] = useState(true);
-  const [showOpts, setShowOpts] = useState(true);
+  const [showOpts, setShowOpts] = useState(false);   // 高级项默认收起：常用路径已经在常驻那一行里
   const inputRef = useRef(null);
   const listRef = useRef(null);
 
@@ -159,6 +151,9 @@ export default function TodoQuick() {
   useEffect(() => {
     const onReshow = () => {
       setTitle('');                                    // 与销毁重建一致：上次没发的草稿不留
+      // 截止/优先级/折叠状态也一起复位——小窗每次呼出都是「干净的一笔」，不会把上一次
+      // 选的「明天 9:00」静默带到这一条上（选项常驻可见，但复位更不容易出错）
+      setDueMs(null); setPriority(1); setRemind(true); setShowOpts(false);
       if (listRef.current) listRef.current.scrollTop = 0;
       load();                                          // 勾掉/新加的待办要立刻看见
     };
@@ -228,20 +223,29 @@ export default function TodoQuick() {
     ? data.items.filter((x) => !x.done && x.due_at && x.due_at < now).length
     : 0;
 
+  /* 当前截止时间在常驻 chips 里对应哪一枚（复用列表徽标的同一套「今天/明天 HH:MM」口径）。
+     自定义时间（不在三枚预设里）会落到 moreSummary，收起面板也看得见。 */
+  const curDue = dueMs ? (dueChip({ due_at: dueMs }, now)?.text || '') : '';
+  const isPresetDue = curDue === '今天 18:00' || curDue === '明天 9:00' || curDue === '明天 18:00';
+  const moreSummary = [
+    dueMs && !isPresetDue ? curDue : null,
+    priority !== 1 ? `优先级 ${(PRIORITY.find((p) => p.v === priority) || {}).label || ''}` : null,
+    dueMs && remind ? '提醒' : null,
+  ].filter(Boolean).join(' · ');
+
+  const resetOpts = () => { setDueMs(null); setPriority(1); setRemind(true); };
+
   return (
     <div className="tqw">
       <header className="tqw-head">
-        <span className="tqw-brand"><BrandMark size={34} /></span>
-        <div className="tqw-head-text">
-          <b>待办</b>
-          <span className="tqw-head-sub">
-            {data
-              ? (todayCount > 0
-                ? <>今日 {todayCount}{overdueCount > 0 && <i className="tqw-overdue-num"> · 逾期 {overdueCount}</i>}</>
-                : '今天没有安排')
-              : '加载中…'}
-          </span>
-        </div>
+        {/* 不再放品牌标与「待办」二字：原生标题栏已经有「日迹 · 待办」，小窗要的是快 */}
+        <span className="tqw-head-sub">
+          {data
+            ? (todayCount > 0
+              ? <>今日 {todayCount}{overdueCount > 0 && <i className="tqw-overdue-num"> · 逾期 {overdueCount}</i>}</>
+              : '今天没有安排')
+            : '加载中…'}
+        </span>
         <span className="tqw-esc">Esc 关闭</span>
       </header>
 
@@ -263,66 +267,77 @@ export default function TodoQuick() {
           </button>
         </div>
 
-        <div className="tqw-opts" data-open={showOpts || undefined}>
+        {/* 常用路径常驻一行：不定时 / 今天 18:00 / 明天 9:00 / 明天 18:00 —— 一次点击选定，
+            不必先展开面板（这是"新增"里最常走的岔路）。默认＝不定时：输入框回车就是一条
+            干净的待办，不会静默带上 18:00 截止与提醒。 */}
+        <div className="tqw-quick" role="group" aria-label="截止时间">
+          <button type="button" className={`tqw-chip${!dueMs ? ' on' : ''}`}
+            onClick={() => setDueMs(null)}>不定时</button>
+          <button type="button" className={`tqw-chip${curDue === '今天 18:00' ? ' on' : ''}`}
+            onClick={() => setDueMs(atTime(0, 18, 0))}>今天 18:00</button>
+          <button type="button" className={`tqw-chip${curDue === '明天 9:00' ? ' on' : ''}`}
+            onClick={() => setDueMs(atTime(1, 9, 0))}>明天 9:00</button>
+          <button type="button" className={`tqw-chip${curDue === '明天 18:00' ? ' on' : ''}`}
+            onClick={() => setDueMs(atTime(1, 18, 0))}>明天 18:00</button>
+          <span className="tqw-grow" />
           <button
             type="button"
-            className="tqw-opt-toggle"
+            className={`tqw-more${showOpts ? ' on' : ''}`}
             onClick={() => setShowOpts((v) => !v)}
             aria-expanded={showOpts}
+            title="自定义时间 · 提醒 · 优先级"
           >
-            {showOpts ? '收起选项' : '时间 / 优先级'}
+            更多{moreSummary ? ` · ${moreSummary}` : ''}
           </button>
-
-          {showOpts && (
-            <>
-              <div className="tqw-opt-row" role="group" aria-label="快捷截止时间">
-                <button type="button" className={`tqw-chip${dueMs && new Date(dueMs).toDateString() === new Date().toDateString() && new Date(dueMs).getHours() === 18 ? ' on' : ''}`}
-                  onClick={() => setDueMs(atTime(0, 18, 0))}>今天 18:00</button>
-                <button type="button" className={`tqw-chip${dueMs && new Date(dueMs).getDate() === new Date().getDate() + 1 && new Date(dueMs).getHours() === 9 ? ' on' : ''}`}
-                  onClick={() => setDueMs(atTime(1, 9, 0))}>明天 9:00</button>
-                <button type="button" className={`tqw-chip${dueMs && new Date(dueMs).getDate() === new Date().getDate() + 1 && new Date(dueMs).getHours() === 18 ? ' on' : ''}`}
-                  onClick={() => setDueMs(atTime(1, 18, 0))}>明天 18:00</button>
-                <button type="button" className={`tqw-chip${!dueMs ? ' on' : ''}`}
-                  onClick={() => setDueMs(null)}>不定时</button>
-              </div>
-
-              <div className="tqw-opt-row">
-                <DatePicker
-                  size="small"
-                  className="tqw-due-picker"
-                  placeholder="不定时"
-                  format="YYYY-MM-DD HH:mm"
-                  showTime={{ format: 'HH:mm', minuteStep: 15 }}
-                  value={dueMs ? dayjs(dueMs) : null}
-                  onChange={(d) => setDueMs(d ? d.valueOf() : null)}
-                />
-                <button
-                  type="button"
-                  className={`tqw-remind${remind && dueMs ? ' on' : ''}`}
-                  disabled={!dueMs}
-                  onClick={() => setRemind((v) => !v)}
-                  title="截止前 2 小时提醒"
-                >
-                  <BellOutlined /> 提醒
-                </button>
-              </div>
-
-              <div className="tqw-opt-row" role="group" aria-label="优先级">
-                <span className="tqw-opt-label">优先级</span>
-                {PRIORITY.map((p) => (
-                  <button
-                    key={p.v}
-                    type="button"
-                    className={`tqw-pri pri-${p.v}${priority === p.v ? ' on' : ''}`}
-                    onClick={() => setPriority(p.v)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
         </div>
+
+        {showOpts && (
+          <div className="tqw-opts">
+            <div className="tqw-opt-row">
+              <DatePicker
+                size="small"
+                className="tqw-due-picker"
+                placeholder="自定义时间"
+                format="YYYY-MM-DD HH:mm"
+                showTime={{ format: 'HH:mm', minuteStep: 15 }}
+                value={dueMs ? dayjs(dueMs) : null}
+                onChange={(d) => setDueMs(d ? d.valueOf() : null)}
+              />
+              <button
+                type="button"
+                className={`tqw-remind${remind && dueMs ? ' on' : ''}`}
+                disabled={!dueMs}
+                onClick={() => setRemind((v) => !v)}
+                title="截止前 2 小时提醒"
+              >
+                <BellOutlined /> 提醒
+              </button>
+              <span className="tqw-grow" />
+              <button
+                type="button"
+                className="tqw-reset"
+                onClick={resetOpts}
+                title="回到默认：不定时 · 中优先级"
+              >
+                重置
+              </button>
+            </div>
+
+            <div className="tqw-opt-row" role="group" aria-label="优先级">
+              <span className="tqw-opt-label">优先级</span>
+              {PRIORITY.map((p) => (
+                <button
+                  key={p.v}
+                  type="button"
+                  className={`tqw-pri pri-${p.v}${priority === p.v ? ' on' : ''}`}
+                  onClick={() => setPriority(p.v)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <main className="tqw-list" ref={listRef}>

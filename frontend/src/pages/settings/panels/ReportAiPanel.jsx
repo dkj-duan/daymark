@@ -1,5 +1,5 @@
 import React from 'react';
-import { Input, Select, Space, TimePicker } from 'antd';
+import { Button, Input, Select, TimePicker } from 'antd';
 import { BookOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { WEEKDAY_OPTIONS } from '../settingsMeta.js';
@@ -37,15 +37,14 @@ export default function ReportAiPanel({
       <GroupHead title="开发日志 · 提醒与草稿" desc="到点提醒走「通知渠道」；草稿骨架不调模型" />
       <SettingRows>
         <SettingRow label="到点提醒" hint="当天还没写就提醒（走「通知渠道」）">
-          <Space size={10} wrap>
-            <FieldSwitch checked={devlog.enabled !== false} onChange={(v) => setDevlog({ enabled: v })} />
-            <TimePicker
-              allowClear={false}
-              format="HH:mm:ss"
-              value={dayjs(devlog.time || '18:00:00', 'HH:mm:ss')}
-              onChange={(v) => v && setDevlog({ time: v.format('HH:mm:ss') })}
-            />
-          </Space>
+          <FieldSwitch checked={devlog.enabled !== false} onChange={(v) => setDevlog({ enabled: v })} />
+          <TimePicker
+            className="w-time"
+            allowClear={false}
+            format="HH:mm:ss"
+            value={dayjs(devlog.time || '18:00:00', 'HH:mm:ss')}
+            onChange={(v) => v && setDevlog({ time: v.format('HH:mm:ss') })}
+          />
         </SettingRow>
         <SettingRow label="自动草稿" hint="提醒时若当天为空，先按「草稿骨架」出一版">
           <FieldSwitch checked={!!devlog.auto_generate} onChange={(v) => setDevlog({ auto_generate: v })} />
@@ -63,12 +62,13 @@ export default function ReportAiPanel({
           placeholder={devlog.default_draft_template || DEVLOG_DRAFT_PRESETS[0].body}
           actions={(
             <>
-              <button type="button" className="set-mini-btn" onClick={() => setDevlog({ draft_template: devlog.default_draft_template || '' })}>
+              <Button size="small"
+                      onClick={() => setDevlog({ draft_template: devlog.default_draft_template || '' })}>
                 恢复默认
-              </button>
-              <button type="button" className="set-mini-btn" onClick={() => setDevlog({ draft_template: '' })}>
+              </Button>
+              <Button size="small" danger onClick={() => setDevlog({ draft_template: '' })}>
                 清空
-              </button>
+              </Button>
             </>
           )}
         />
@@ -87,12 +87,14 @@ export default function ReportAiPanel({
           placeholder={devlog.default_prompt || ''}
           actions={(
             <>
-              <button type="button" className="set-mini-btn" disabled={!devlog.prompt} onClick={() => setDevlog({ prompt: '' })}>
-                清空回落默认
-              </button>
-              <button type="button" className="set-mini-btn" onClick={() => setDevlog({ prompt: devlog.default_prompt || '' })}>
-                填入默认
-              </button>
+              <Button size="small" danger disabled={!devlog.prompt}
+                      onClick={() => setDevlog({ prompt: '' })}>
+                清空
+              </Button>
+              <Button size="small"
+                      onClick={() => setDevlog({ prompt: devlog.default_prompt || '' })}>
+                恢复默认
+              </Button>
             </>
           )}
           extra={(
@@ -113,9 +115,9 @@ export default function ReportAiPanel({
           maxLength={8000}
           placeholder={DEVLOG_EXAMPLE_PRESETS[0].body}
           actions={(
-            <button type="button" className="set-mini-btn" onClick={() => setDevlog({ examples: '' })}>
+            <Button size="small" danger onClick={() => setDevlog({ examples: '' })}>
               清空
-            </button>
+            </Button>
           )}
         />
       </div>
@@ -123,26 +125,24 @@ export default function ReportAiPanel({
       <GroupHead title="周报 · 生成与模板" desc="按项目归纳的一周总结；{{range}} 周期 · {{overview}} 概览 · {{work}} 本周工作 · {{todos}} 待办 · {{monitor}} 监控" />
       <SettingRows>
         <SettingRow label="生成" hint="按所选星期自动生成上一完整周（周一～周日）">
-          <Space size={8} wrap>
-            <span className="sf-unit">每</span>
-            <Select
-              style={{ width: 100 }}
-              value={report.weekly_day ?? 5}
-              options={WEEKDAY_OPTIONS}
-              onChange={(v) => setReport({ weekly_day: v })}
-            />
-            <Input
-              style={{ width: 96 }}
-              placeholder="18:00"
-              value={report.weekly_time ?? '18:00'}
-              onChange={(e) => setReport({ weekly_time: e.target.value })}
-            />
-            <PresetChips
-              items={TIME_PRESETS}
-              activeKey={report.weekly_time || '18:00'}
-              onPick={(t) => setReport({ weekly_time: t.value })}
-            />
-          </Space>
+          <span className="sf-unit">每</span>
+          <Select
+            className="w-num"
+            value={report.weekly_day ?? 5}
+            options={WEEKDAY_OPTIONS}
+            onChange={(v) => setReport({ weekly_day: v })}
+          />
+          <Input
+            className="w-time"
+            placeholder="18:00"
+            value={report.weekly_time ?? '18:00'}
+            onChange={(e) => setReport({ weekly_time: e.target.value })}
+          />
+          <PresetChips
+            items={TIME_PRESETS}
+            activeKey={report.weekly_time || '18:00'}
+            onPick={(t) => setReport({ weekly_time: t.value })}
+          />
         </SettingRow>
         <SettingRow label="邮件推送" hint="生成后自动发送（SMTP 在「邮件」）">
           <FieldSwitch checked={!!report.email_enabled} onChange={(v) => setReport({ email_enabled: v })} />
@@ -160,8 +160,10 @@ export default function ReportAiPanel({
           placeholder={WEEKLY_TEMPLATES[0].body}
           actions={(
             <>
-              <button type="button" className="set-mini-btn" onClick={() => setTpl(WEEKLY_TEMPLATES[0].body)}>恢复默认</button>
-              <button type="button" className="set-mini-btn" onClick={() => setTpl('')}>清空</button>
+              <Button size="small" onClick={() => setTpl(WEEKLY_TEMPLATES[0].body)}>
+                恢复默认
+              </Button>
+              <Button size="small" danger onClick={() => setTpl('')}>清空</Button>
             </>
           )}
         />
@@ -175,9 +177,9 @@ export default function ReportAiPanel({
         <SettingRow label="使用连接" hint="留空 = 用「AI 设置」里的默认连接">
           <Select
             allowClear
-            style={{ width: 320, maxWidth: '100%' }}
+            className="w-lg"
             value={reportLlm.connection_id || undefined}
-            placeholder="默认连接"
+            placeholder="留空则用默认连接"
             options={(connections || []).map((c) => ({
               value: c.id,
               label: `${c.name || c.provider}${c.model ? ` · ${c.model}` : ''}${c.has_key || (c.api_key || '').trim() ? '' : '（未配 Key）'}`,
@@ -194,8 +196,8 @@ export default function ReportAiPanel({
         </SettingRow>
         <SettingRow label="角色">
           <Input
-            style={{ maxWidth: 320 }}
-            placeholder="后端工程师"
+            className="w-lg"
+            placeholder="例如 后端工程师"
             maxLength={80}
             value={reportLlm.persona_role ?? ''}
             onChange={(e) => setReportLlm({ persona_role: e.target.value })}
@@ -203,8 +205,8 @@ export default function ReportAiPanel({
         </SettingRow>
         <SettingRow label="汇报对象">
           <Input
-            style={{ maxWidth: 320 }}
-            placeholder="技术负责人"
+            className="w-lg"
+            placeholder="例如 技术负责人"
             maxLength={80}
             value={reportLlm.persona_audience ?? ''}
             onChange={(e) => setReportLlm({ persona_audience: e.target.value })}
@@ -212,8 +214,7 @@ export default function ReportAiPanel({
         </SettingRow>
         <SettingRow label="文风">
           <Input
-            style={{ maxWidth: 480 }}
-            placeholder="简报体：结论先行，少形容词，每条带结果"
+            placeholder="例如 简报体：结论先行，少形容词，每条带结果"
             maxLength={200}
             value={reportLlm.persona_style ?? ''}
             onChange={(e) => setReportLlm({ persona_style: e.target.value })}
@@ -221,13 +222,12 @@ export default function ReportAiPanel({
         </SettingRow>
         <SettingRow label="附加要求" hint="追加到 system，硬约束之前">
           <Input.TextArea
-            style={{ maxWidth: 560 }}
             rows={2}
-            className="tpl-textarea"
+            className="tpl-textarea w-full"
             maxLength={2000}
             value={reportLlm.system_extra ?? ''}
             onChange={(e) => setReportLlm({ system_extra: e.target.value })}
-            placeholder="例如：风险单独成节；不要 emoji"
+            placeholder="例如 风险单独成节；不要 emoji"
           />
         </SettingRow>
         <SettingRow label="分段润色" hint="周报按 ## 分块，单段失败保留原文">
@@ -249,9 +249,9 @@ export default function ReportAiPanel({
           maxLength={8000}
           placeholder={EXAMPLE_PRESETS[0].body}
           actions={(
-            <button type="button" className="set-mini-btn" onClick={() => setReportLlm({ examples: '' })}>
+            <Button size="small" danger onClick={() => setReportLlm({ examples: '' })}>
               清空
-            </button>
+            </Button>
           )}
         />
       </div>
