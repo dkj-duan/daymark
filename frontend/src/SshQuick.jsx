@@ -348,10 +348,32 @@ export default function SshQuick() {
     try { localStorage.setItem(FONT_KEY, String(next)); } catch { /* ignore */ }
   };
 
+  /* 快捷键：工具条收起后这些操作不能没入口。用 ref 存最新回调，订阅只挂一次。
+     Ctrl+Shift+C/V（避开终端的 Ctrl+C = SIGINT）、Ctrl +/- 调字号。 */
+  const actRef = useRef({});
+  actRef.current = { copySel, pasteToTerm, setFont, fontSize };
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      const act = actRef.current;
+      if (e.shiftKey && k === 'c') { e.preventDefault(); act.copySel?.(); return; }
+      if (e.shiftKey && k === 'v') { e.preventDefault(); act.pasteToTerm?.(); return; }
+      if (e.shiftKey) return;
+      if (k === '=' || k === '+') { e.preventDefault(); act.setFont?.(act.fontSize + 1); return; }
+      if (k === '-' || k === '_') { e.preventDefault(); act.setFont?.(act.fontSize - 1); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   return (
     <div ref={boxRef} className="sshq">
+      {/* 小窗是无边框的（后端 frameless=True）：原生标题栏没了，整条工具条就是窗口的
+          「标题位」。拖动只认标了 .pywebview-drag-region 的空白处（状态点 + 中间空档），
+          按钮/下拉照常点击——依赖后端 webview.settings 的 DRAG_REGION_DIRECT_TARGET_ONLY。 */}
       <div className="sshq-bar">
-        <span className={`dot${activeSess ? ' on' : ''}`} />
+        <span className={`dot pywebview-drag-region${activeSess ? ' on' : ''}`} />
         <Select
           className="sshq-pick"
           size="small"
@@ -390,7 +412,7 @@ export default function SshQuick() {
         <Tooltip title="粘贴剪贴板内容到当前会话">
           <Button size="small" type="text" icon={<SnippetsOutlined />} onClick={pasteToTerm} />
         </Tooltip>
-        <span className="flex1" />
+        <span className="flex1 pywebview-drag-region" />
         <Tooltip title="刷新会话与主机">
           <Button size="small" type="text" icon={<ReloadOutlined />}
             onClick={async () => {

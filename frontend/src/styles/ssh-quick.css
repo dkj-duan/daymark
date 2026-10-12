@@ -51,7 +51,9 @@ body {
 }
 
 /* 顶栏：跟随主题，主机名醒目，操作靠右。
-   nowrap 是硬要求：窗口拖窄时宁可让会话选择器变窄，也不许换行把终端压没 */
+   nowrap 是硬要求：窗口拖窄时宁可让会话选择器变窄，也不许换行把终端压没。
+   这个窗口是无边框的，所以这一条同时兼任「标题栏」——拖动区是里面标了
+   .pywebview-drag-region 的空白（状态点 / 中间空档），按钮与下拉不受影响。 */
 .sshq-bar {
   flex: none;
   display: flex;
@@ -61,7 +63,9 @@ body {
   padding: 8px 10px;
   background: var(--card);
   border-bottom: 1px solid var(--soft-border);
+  user-select: none;      /* 拖窗口时别把文字选起来 */
 }
+.sshq-bar .pywebview-drag-region { cursor: grab; }
 .sshq-bar .dot {
   width: 8px; height: 8px; border-radius: 50%; flex: none;
   background: var(--soft-border);

@@ -87,10 +87,10 @@ class HotkeyFeature:
     """
 
     __slots__ = ("key", "label", "config_fn", "default_hotkey",
-                 "path", "title", "width", "height", "resizable")
+                 "path", "title", "width", "height", "resizable", "frameless")
 
     def __init__(self, key, label, config_fn, default_hotkey,
-                 path, title, width, height, resizable=False):
+                 path, title, width, height, resizable=False, frameless=False):
         self.key = key
         self.label = label
         self.config_fn = config_fn
@@ -100,6 +100,9 @@ class HotkeyFeature:
         self.width = width
         self.height = height
         self.resizable = resizable
+        # 无边框（去掉原生标题栏那条）：只有「进来就用」的终端小窗要它——
+        # 终端要的是整窗面积。拖动改由页面里的 .pywebview-drag-region 区域负责。
+        self.frameless = frameless
 
     @property
     def is_main_panel(self) -> bool:
@@ -134,8 +137,10 @@ FEATURE_RECORD = HotkeyFeature(
 FEATURE_SSH = HotkeyFeature(
     "ssh", "SSH 终端", _ssh_hotkey_config, "ctrl+alt+s",
     # 快捷终端：单会话小窗，连上即用。760×500 被用户反馈"太小了"——
-    # 终端是宽度敏感的东西（一行命令 + 日志），给到 1060×660，仍可拖拽缩放
-    "/ssh-quick", "日迹 · SSH 终端", 1060, 660, True)
+    # 终端是宽度敏感的东西（一行命令 + 日志），给到 1060×660。
+    # 并且**无边框**：原生标题栏那条（含窗口按钮）在纯终端窗口里只是浪费一行高度，
+    # 拖动交给页面里标了 .pywebview-drag-region 的空档区。
+    "/ssh-quick", "日迹 · SSH 终端", 1060, 660, True, True)
 
 FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
             FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD, FEATURE_SSH)

@@ -96,6 +96,10 @@ class WebviewFeaturePopup:
             win = wv.create_window(
                 feat.title, self._url, width=feat.width, height=feat.height,
                 resizable=feat.resizable, on_top=True,
+                frameless=bool(getattr(feat, "frameless", False)),
+                # easy_drag 会把整窗都变成拖动区（终端里选字就废了）；无边框窗改由
+                # 页面里标了 .pywebview-drag-region 的元素拖动，见前端的 .sshq-bar。
+                easy_drag=False,
                 js_api=self._js_api_factory())
             self._win = win
 
