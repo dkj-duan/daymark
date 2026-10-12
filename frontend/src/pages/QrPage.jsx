@@ -214,7 +214,8 @@ export default function QrPage() {
 
   return (
     <div className="page qr-screen">
-      {/* 页头：模式切换进第二行 tools，生成/识别主操作按当前模式落在 acts 最右 */}
+      {/* 页头：模式切换进第二行 tools；「生成二维码」留在参数行末尾（紧挨它要生成的输入），
+          只有识别模式的「选择图片识别」是页面级入口，放 acts */}
       <PageHead
         icon={<QrcodeOutlined />}
         title="二维码"
@@ -236,13 +237,10 @@ export default function QrPage() {
             ariaLabel="二维码模式"
           />
         )}
-        acts={tab === 'gen' ? (
-          <Button type="primary" loading={genBusy} disabled={!canGenerate}
-            onClick={generate}>生成二维码</Button>
-        ) : (
+        acts={tab === 'dec' ? (
           <Button type="primary" icon={<FileImageOutlined />} loading={decBusy}
             onClick={() => fileRef.current?.click()}>选择图片识别</Button>
-        )}
+        ) : null}
       />
 
       {probed && (!canGen || !canDec) && (
@@ -337,6 +335,8 @@ export default function QrPage() {
                 </Checkbox>
                 <div className="spacer" />
                 {genMode === 'text' && <span className="qr-char-count">{text.length}/2000</span>}
+                <Button type="primary" loading={genBusy} disabled={!canGenerate}
+                  onClick={generate}>生成二维码</Button>
               </div>
             </div>
 

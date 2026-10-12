@@ -955,7 +955,9 @@ export default function AudioPage() {
         title="音频处理"
         sub="人声伴奏分离、降噪、分段裁剪、合并、渐变音量、均衡器、转码导出"
         tools={(
+          /* 紧凑尺寸：5 档默认宽约 636px，加上右侧 FFmpeg 胶囊会在最小窗口（内容区 ~704px）换行 */
           <SegTabs
+            size="sm"
             items={TABS.map((t) => ({ value: t.key, label: t.label, icon: t.icon }))}
             value={tab}
             onChange={(k) => { setTab(k); setResults(null); }}

@@ -193,6 +193,10 @@
   gap: 8px;
   padding: 10px 12px;
 }
+/* 左轨底部的「开始处理」主按钮（工作区内的流程按钮，别搬到页头） */
+.pdfs-rail .ant-btn-primary {
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+}
 .pdfs-params-body {
   display: flex;
   flex-direction: column;

@@ -571,7 +571,8 @@ export default function PdfToolsPage() {
 
   return (
     <div className="page pdfs-screen">
-      {/* 页头：工具清单进第二行 tools，运行主操作落在 acts 最右 */}
+      {/* 页头：工具清单进第二行 tools。运行主操作（开始处理）留在左轨底部——
+          它依赖左轨的参数/文件，属于工作区内的流程按钮，别搬到页头 */}
       <PageHead
         icon={<FilePdfOutlined />}
         title="PDF 工具集"
@@ -595,14 +596,6 @@ export default function PdfToolsPage() {
               </button>
             ))}
           </div>
-        )}
-        acts={(
-          <Button type="primary" icon={<PlayCircleOutlined />}
-            loading={running}
-            disabled={!ready || (tool === 'to-word' && !status?.word) || (tool === 'to-ppt' && !status?.ppt)}
-            onClick={run}>
-            开始处理
-          </Button>
         )}
       />
 
@@ -711,6 +704,12 @@ export default function PdfToolsPage() {
             </div>
             <div className="pdfs-hint">写入 保存位置/daymark-pdfs-日期/ 子文件夹</div>
           </div>
+          <Button type="primary" size="large" block icon={<PlayCircleOutlined />}
+            loading={running}
+            disabled={!ready || (tool === 'to-word' && !status?.word) || (tool === 'to-ppt' && !status?.ppt)}
+            onClick={run}>
+            开始处理
+          </Button>
         </div>
 
         <div className="pdfs-stage">
@@ -796,7 +795,7 @@ export default function PdfToolsPage() {
           ) : (
             <div className="pdfs-idle">
               <FilePdfOutlined className="icon" />
-              <div className="t1">已添加 {paths.length} 个文件，点右上角「开始处理」</div>
+              <div className="t1">已添加 {paths.length} 个文件，在左侧点「开始处理」</div>
               <div className="t2">也可以继续把{isImagesTool ? '图片' : ' PDF'}拖进窗口追加</div>
             </div>
           )}

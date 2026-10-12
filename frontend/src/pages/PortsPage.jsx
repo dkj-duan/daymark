@@ -305,8 +305,8 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
       {/* ── 顶部工作区标题 ── */}
       <PageHead
         icon={<DesktopOutlined />}
-        title="进程管理"
-        sub="主进程在上 · 子进程默认折叠 · 滚动加载"
+        title="端口监听"
+        sub="本机 LISTEN 端口扫描 · 进程视角：主进程在上、子进程默认折叠、滚动加载"
         stats={(
           <>
             <b>{summary?.count ?? '—'}</b> 进程
