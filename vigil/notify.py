@@ -304,7 +304,7 @@ class Notifier:
             lines += [f"提醒时间：{ctx['start_str']}", ""]
             if ctx["url"]:
                 lines += [f"打开待办：{ctx['url']}", ""]
-            lines.append(f"—— 由 日迹 待办提醒自动发送 · {ctx['time_str']}")
+            lines.append(f"日迹 · 待办提醒 · {ctx['time_str']}")
             return "\n".join(lines)
         if ctx["event"] != "test":
             mon = ctx["mon"]
@@ -323,132 +323,147 @@ class Notifier:
                 lines.append(f"  {_hms(b['time'])}  {result}  {lat}  {(b['msg'] or '')[:40]}")
         if ctx["url"]:
             lines += ["", f"监控面板：{ctx['url']}"]
-        lines += ["", f"—— 由 日迹 监控自动发送 · {ctx['time_str']}"]
+        lines += ["", f"日迹 · 服务监控 · {ctx['time_str']}"]
         return "\n".join(lines)
 
     def _email_html(self, ctx: dict) -> str:
         e = html.escape
         theme = {
-            "down": {"color": "#dc2626", "bg": "#fef2f2", "border": "#fecaca",
-                     "banner": "故障告警 · 服务不可用"},
-            "up": {"color": "#16a34a", "bg": "#ecfdf5", "border": "#a7f3d0",
-                   "banner": "服务已恢复"},
-            "todo": {"color": "#7c3aed", "bg": "#f5f3ff", "border": "#ddd6fe",
+            "down": {"color": "#c62828", "bg": "#fdf3f3", "border": "#f0d4d4",
+                     "banner": "故障 · 服务不可用"},
+            "up": {"color": "#1b7f4b", "bg": "#f1faf4", "border": "#cfe8d9",
+                     "banner": "已恢复"},
+            "todo": {"color": "#4a3fd0", "bg": "#f4f3fd", "border": "#dbd8f4",
                      "banner": "待办提醒"},
-            "test": {"color": "#2563eb", "bg": "#eff6ff", "border": "#bfdbfe",
+            "test": {"color": "#1a56c4", "bg": "#f1f5fd", "border": "#d3e0f5",
                      "banner": "测试通知"},
         }.get(ctx["event"], {
-            "color": "#2563eb", "bg": "#eff6ff", "border": "#bfdbfe",
+            "color": "#1a56c4", "bg": "#f1f5fd", "border": "#d3e0f5",
             "banner": "通知",
         })
         mon = ctx["mon"]
-        font = "font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;"
+        font = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;"
 
-        def detail_row(label, value):
+        def detail_row(label, value, last=False):
             if value is None:
                 return ""
+            border = "" if last else "border-bottom:1px solid #f0f2f5;"
             return (f'<tr>'
-                    f'<td style="padding:7px 14px;color:#667085;font-size:13px;width:110px;'
-                    f'border-bottom:1px solid #f0f3f7;">{label}</td>'
-                    f'<td style="padding:7px 14px;color:#17212b;font-size:13px;'
-                    f'border-bottom:1px solid #f0f3f7;word-break:break-all;">{value}</td>'
+                    f'<td style="padding:9px 16px;color:#86909c;font-size:13px;width:110px;'
+                    f'{border}vertical-align:top;">{label}</td>'
+                    f'<td style="padding:9px 16px;color:#1d2129;font-size:13px;'
+                    f'{border}word-break:break-all;">{value}</td>'
                     f'</tr>')
+
+        def section_title(text):
+            return (f'<div style="font-size:13px;font-weight:600;color:#1d2129;'
+                    f'margin:20px 0 8px;">{text}</div>')
+
+        # 各类提醒统一的「概要区」：标题行 + 类型标签 + 正文，扁平底色不渐变
+        badge = (f'<span style="display:inline-block;font-size:11px;font-weight:600;'
+                 f'color:{theme["color"]};background:{theme["bg"]};'
+                 f'border:1px solid {theme["border"]};border-radius:4px;'
+                 f'padding:2px 8px;vertical-align:middle;margin-left:8px;'
+                 f'letter-spacing:.02em;">{theme["banner"]}</span>')
+        head_row = (f'<tr><td style="padding:20px 24px 0;">'
+                    f'<div style="font-size:17px;font-weight:700;color:#1d2129;'
+                    f'line-height:1.4;">{e(ctx["title"])}{badge}</div>'
+                    f'<div style="font-size:13px;color:#4e5969;line-height:1.7;'
+                    f'margin-top:8px;word-break:break-all;">{e(ctx["body"])}</div>'
+                    f'</td></tr>')
 
         details = ""
         if ctx["event"] == "todo":
-            details = (
-                '<div style="font-size:13px;font-weight:700;color:#17212b;margin:0 0 8px;">提醒信息</div>'
-                '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-                'style="border:1px solid #e7ebf1;border-radius:8px;background:#ffffff;">'
-                + detail_row("提醒时间", ctx["start_str"])
-                + '</table>')
+            rows = detail_row("提醒时间", ctx["start_str"], last=True)
+            details = (section_title("提醒详情")
+                       + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                         'style="border:1px solid #e8ecf4;border-radius:8px;background:#fff;'
+                         'border-collapse:separate;">'
+                         + rows + '</table>')
         elif ctx["event"] != "test":
             interval = ctx.get("interval")
             retries = ctx.get("retries")
-            details = (
-                '<div style="font-size:13px;font-weight:700;color:#17212b;margin:0 0 8px;">详细信息</div>'
-                '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-                'style="border:1px solid #e7ebf1;border-radius:8px;background:#ffffff;">'
-                + detail_row("监控目标", e(str(mon.get("target", "-"))))
+            rows = (
+                detail_row("监控目标", e(str(mon.get("target", "-"))))
                 + detail_row("监控类型", e(str(mon.get("type", "-")).upper()))
                 + detail_row("发生时间", ctx["start_str"])
                 + (detail_row("故障持续", fmt_duration(ctx["duration_ms"])) if ctx["event"] == "up" else "")
                 + (detail_row("24h 在线率", f"{ctx['uptime24']:.2f}%") if ctx["uptime24"] is not None else "")
                 + detail_row("检查间隔", f"{interval} 秒" if interval else None)
                 + detail_row("故障判定", f"连续失败 {retries} 次" if retries else None)
-                + '</table>')
+            )
+            details = (section_title("详细信息")
+                       + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                         'style="border:1px solid #e8ecf4;border-radius:8px;background:#fff;'
+                         'border-collapse:separate;">'
+                         + rows + '</table>')
 
             beat_rows = ""
-            for b in ctx["recent"]:
+            for i, b in enumerate(ctx["recent"]):
+                last = 'border-bottom:none;' if i == len(ctx["recent"]) - 1 else 'border-bottom:1px solid #f0f2f5;'
                 if b["status"] == 0:
-                    dot, result, lat = "#dc2626", "失败", "—"
+                    dot, result, lat = "#e5484d", "失败", "—"
                 elif b["status"] == 2:
-                    dot, result, lat = "#d97706", "缓慢", f"{b['latency']:.0f} ms"
+                    dot, result, lat = "#f59e0b", "缓慢", f"{b['latency']:.0f} ms"
                 else:
                     dot, result, lat = "#16a34a", "正常", f"{b['latency']:.0f} ms"
                 note = e((b["msg"] or "")[:46])
                 beat_rows += (
                     '<tr>'
-                    f'<td style="padding:6px 12px;font-size:12px;color:#667085;border-bottom:1px solid #f0f3f7;white-space:nowrap;">{_hms(b["time"])}</td>'
-                    f'<td style="padding:6px 12px;font-size:12px;border-bottom:1px solid #f0f3f7;white-space:nowrap;">'
-                    f'<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:{dot};margin-right:6px;"></span>'
-                    f'<span style="color:{dot};">{result}</span></td>'
-                    f'<td style="padding:6px 12px;font-size:12px;color:#17212b;border-bottom:1px solid #f0f3f7;white-space:nowrap;">{lat}</td>'
-                    f'<td style="padding:6px 12px;font-size:12px;color:#98a2b3;border-bottom:1px solid #f0f3f7;">{note}</td>'
+                    f'<td style="padding:7px 14px;font-size:12px;color:#86909c;{last}white-space:nowrap;">{_hms(b["time"])}</td>'
+                    f'<td style="padding:7px 14px;font-size:12px;{last}white-space:nowrap;">'
+                    f'<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:{dot};margin-right:6px;vertical-align:middle;"></span>'
+                    f'<span style="color:{dot};vertical-align:middle;">{result}</span></td>'
+                    f'<td style="padding:7px 14px;font-size:12px;color:#1d2129;{last}white-space:nowrap;">{lat}</td>'
+                    f'<td style="padding:7px 14px;font-size:12px;color:#86909c;{last};">{note}</td>'
                     '</tr>')
             if beat_rows:
                 details += (
-                    '<div style="font-size:13px;font-weight:700;color:#17212b;margin:18px 0 8px;">最近检查记录</div>'
-                    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-                    'style="border:1px solid #e7ebf1;border-radius:8px;background:#ffffff;">'
-                    '<tr style="background:#f8fafc;">'
-                    '<td style="padding:6px 12px;font-size:12px;color:#98a2b3;">时间</td>'
-                    '<td style="padding:6px 12px;font-size:12px;color:#98a2b3;">结果</td>'
-                    '<td style="padding:6px 12px;font-size:12px;color:#98a2b3;">延迟</td>'
-                    '<td style="padding:6px 12px;font-size:12px;color:#98a2b3;">备注</td>'
-                    '</tr>' + beat_rows + '</table>')
+                    section_title("最近检查记录")
+                    + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                      'style="border:1px solid #e8ecf4;border-radius:8px;background:#fff;'
+                      'border-collapse:separate;">'
+                      '<tr style="background:#f7f8fa;">'
+                      '<td style="padding:7px 14px;font-size:12px;color:#86909c;font-weight:600;">时间</td>'
+                      '<td style="padding:7px 14px;font-size:12px;color:#86909c;font-weight:600;">结果</td>'
+                      '<td style="padding:7px 14px;font-size:12px;color:#86909c;font-weight:600;">延迟</td>'
+                      '<td style="padding:7px 14px;font-size:12px;color:#86909c;font-weight:600;">备注</td>'
+                      '</tr>' + beat_rows + '</table>')
 
         button = ""
         if ctx["url"]:
             href = ctx["url"]
             label = "打开待办" if ctx["event"] == "todo" else "打开监控面板"
-            accent = theme["color"] if ctx["event"] == "todo" else "#2563eb"
-            button = (f'<a href="{e(href)}" '
-                      f'style="display:inline-block;background:{accent};color:#ffffff;text-decoration:none;'
-                      f'padding:10px 32px;border-radius:8px;font-size:14px;font-weight:600;">{label}</a>')
+            button = (f'<tr><td align="left" style="padding:20px 24px 4px;">'
+                      f'<a href="{e(href)}" '
+                      f'style="display:inline-block;background:{theme["color"]};color:#ffffff;'
+                      f'text-decoration:none;padding:9px 20px;border-radius:6px;font-size:13px;'
+                      f'font-weight:600;">{label}</a></td></tr>')
 
-        brand = "日迹 · 待办提醒" if ctx["event"] == "todo" else "日迹 · 服务监控"
-        brand_sub = "本地待办" if ctx["event"] == "todo" else "本地服务监控"
-        brand_style = (
-            "background:#7c3aed;background-image:linear-gradient(135deg,#a78bfa,#7c3aed);"
-            if ctx["event"] == "todo"
-            else "background:#2563eb;background-image:linear-gradient(135deg,#0ea5e9,#6366f1);"
-        )
+        # 头部：单色底（无渐变），左侧产品名右侧时间
+        header = (f'<tr><td style="background:#1d2129;padding:14px 24px;">'
+                  f'<span style="color:#ffffff;font-size:15px;font-weight:700;">日迹</span>'
+                  f'<span style="color:#86909c;font-size:12px;margin-left:8px;">'
+                  f'{"待办提醒" if ctx["event"] == "todo" else "服务监控"}</span>'
+                  f'<span style="float:right;color:#86909c;font-size:12px;">{ctx["time_str"]}</span>'
+                  f'</td></tr>')
+
+        footer = (f'<tr><td style="padding:12px 24px;background:#f7f8fa;'
+                  f'border-top:1px solid #e8ecf4;">'
+                  f'<span style="color:#86909c;font-size:12px;">'
+                  f'日迹 · 本地记录与监控</span></td></tr>')
+
         return f"""<!doctype html><html><body style="margin:0;padding:0;background:#f4f6f9;">
-<div style="margin:0;padding:24px 12px;background:#f4f6f9;">
+<div style="padding:24px 12px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0"
-       style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e7ebf1;border-radius:12px;overflow:hidden;{font}">
-  <tr><td style="{brand_style}padding:14px 24px;">
-    <span style="color:#ffffff;font-size:16px;font-weight:700;">{brand}</span>
-    <span style="color:rgba(255,255,255,.75);font-size:12px;">&nbsp;&nbsp;{brand_sub}</span>
-  </td></tr>
-  <tr><td style="padding:22px 24px 0;">
-    <div style="background:{theme['bg']};border:1px solid {theme['border']};border-left:4px solid {theme['color']};
-                border-radius:10px;padding:16px 20px;">
-      <div style="color:{theme['color']};font-size:20px;font-weight:700;">{e(ctx['title'])}</div>
-      <div style="color:{theme['color']};font-size:12px;margin-top:3px;letter-spacing:1px;">{theme['banner']}</div>
-    </div>
-  </td></tr>
-  <tr><td style="padding:14px 24px 0;">
-    <div style="background:#f8fafc;border:1px solid #e7ebf1;border-radius:8px;padding:10px 14px;
-                font-size:13px;color:#17212b;word-break:break-all;line-height:1.6;">{e(ctx['body'])}</div>
-  </td></tr>
-  <tr><td style="padding:18px 24px 0;">{details}</td></tr>
-  <tr><td style="padding:24px;" align="center">{button}</td></tr>
-  <tr><td style="padding:12px 24px;background:#f8fafc;border-top:1px solid #e7ebf1;text-align:center;">
-    <span style="color:#98a2b3;font-size:12px;">此邮件由 {'日迹 待办提醒' if ctx['event']=='todo' else '日迹 服务监控'}自动发送 · {ctx['time_str']}</span>
-  </td></tr>
+       style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e8ecf4;
+              border-radius:10px;overflow:hidden;{font}">
+  {header}
+  {head_row}
+  <tr><td style="padding:0 24px;">{details}</td></tr>
+  {button}
+  {footer}
 </table>
 </td></tr></table>
 </div>

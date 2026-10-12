@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Dropdown, Input, Select, Tooltip } from 'antd';
 import {
-  ApiOutlined, ClearOutlined, CloseOutlined, CopyOutlined, DownOutlined, LinkOutlined,
-  PlayCircleOutlined, ReloadOutlined, RobotOutlined, SnippetsOutlined,
+  ApiOutlined, ClearOutlined, CloseOutlined, CopyOutlined, DeleteOutlined, DownOutlined,
+  LinkOutlined, PlayCircleOutlined, ReloadOutlined, RobotOutlined, SnippetsOutlined,
   ThunderboltOutlined, UpOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
@@ -437,6 +437,7 @@ export default function SshQuick() {
       .map((m) => ({ role: m.role, content: m.content }));
     setAiInput('');
     setAiLogOpen(true);
+    aiStickRef.current = true;      // 主动提问后重新贴底跟滚
     setAiBusy(true);
     setChat((prev) => [...prev,
       { role: 'user', content: prompt },
@@ -475,10 +476,15 @@ export default function SshQuick() {
     }
   };
 
-  /* 回答进来自动贴底 */
+  /* 回答进来自动贴底——但**只在用户本来就贴着底**时跟（否则往上翻看历史会被一直拽回去） */
+  const aiStickRef = useRef(true);
+  const onAiScroll = () => {
+    const el = aiLogRef.current;
+    if (el) aiStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  };
   useEffect(() => {
     const el = aiLogRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && aiStickRef.current) el.scrollTop = el.scrollHeight;
   }, [chat, aiLogOpen]);
 
   /* 快捷键：工具条上的操作都有键盘入口。用 ref 存最新回调，订阅只挂一次。
@@ -599,25 +605,35 @@ export default function SshQuick() {
         )}
       </div>
 
-      {/* AI 运维助手：终端**下方**一条，默认关（关了整窗给终端）；开着时对话区最多半屏、
-          可单独收起，输入行永远一行。回答里的 bash 命令可一键发到当前会话。 */}
+      {/* AI 运维助手：终端**下方**一条，默认关（关了整窗给终端）；开着时回答区最多 1/3 窗高、
+          可单独收起，输入行恒定一行。回答里的 bash 命令可一键发到当前会话。 */}
       {aiOpen && (
         <div className="sshq-ai">
           {aiLogOpen && chat.length > 0 && (
-            <div className="sshq-ai-log" ref={aiLogRef}>
+            <div className="sshq-ai-log" ref={aiLogRef} onScroll={onAiScroll}>
               {chat.map((m, i) => (
                 m.role === 'user' ? (
                   <div key={i} className="sshq-ai-q">{m.content}</div>
                 ) : (
                   <div key={i} className={`sshq-ai-a${m.error ? ' err' : ''}`}>
                     {m.content ? renderReply(m.content) : null}
-                    {m.streaming && <span className="sshq-ai-dots">…</span>}
+                    {m.streaming && <span className="sshq-ai-dots">思考中…</span>}
                   </div>
                 )
               ))}
             </div>
           )}
           <div className="sshq-ai-row">
+            <RobotOutlined className="sshq-ai-mark" title="AI 运维助手" />
+            <Input
+              className="sshq-ai-input"
+              size="small"
+              value={aiInput}
+              placeholder={activeId ? '问 AI：这台机器怎么了…（Enter 发送）' : '先连接一台主机'}
+              onChange={(e) => setAiInput(e.target.value)}
+              onPressEnter={sendAi}
+              disabled={aiBusy}
+            />
             <Tooltip title={activeId
               ? '把当前终端最近输出一起发给 AI（排查更准）'
               : '先连接一台主机才能附带终端输出'}>
@@ -630,21 +646,18 @@ export default function SshQuick() {
                 附终端输出
               </button>
             </Tooltip>
-            <Input
-              className="sshq-ai-input"
-              size="small"
-              value={aiInput}
-              placeholder={activeId ? '问 AI：这台机器怎么了…（Enter 发送）' : '先连接一台主机'}
-              onChange={(e) => setAiInput(e.target.value)}
-              onPressEnter={sendAi}
-              disabled={aiBusy}
-            />
             {chat.length > 0 && (
-              <Tooltip title={aiLogOpen ? '收起对话（终端多一截）' : '展开对话'}>
-                <Button size="small" type="text"
-                  icon={aiLogOpen ? <DownOutlined /> : <UpOutlined />}
-                  onClick={() => setAiLogOpen((v) => !v)} />
-              </Tooltip>
+              <>
+                <Tooltip title={aiLogOpen ? '收起回答（终端多一截）' : '展开回答'}>
+                  <Button size="small" type="text"
+                    icon={aiLogOpen ? <DownOutlined /> : <UpOutlined />}
+                    onClick={() => setAiLogOpen((v) => !v)} />
+                </Tooltip>
+                <Tooltip title="清空这段对话">
+                  <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                    onClick={() => { setChat([]); setAiInput(''); }} />
+                </Tooltip>
+              </>
             )}
             <Button size="small" type="primary" loading={aiBusy}
               disabled={!aiInput.trim()} onClick={sendAi}>发送</Button>

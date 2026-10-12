@@ -1613,7 +1613,10 @@ def md_to_html(md: str) -> str:
     def inline(s: str) -> str:
         s = html.escape(s)
         s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
-        s = re.sub(r"`(.+?)`", r'<code style="background:#f1f5f9;">\1</code>', s)
+        s = re.sub(r"`(.+?)`",
+                   r'<code style="background:#f2f4f7;border:1px solid #e8ecf4;'
+                   r'border-radius:3px;padding:1px 5px;font-size:13px;'
+                   r'color:#1d2129;">\1</code>', s)
         return s
 
     out, table_open, list_open = [], False, False
@@ -1635,34 +1638,51 @@ def md_to_html(md: str) -> str:
                 continue  # 表头分隔行
             if not table_open:
                 close_open()
-                out.append('<table border="0" cellpadding="7" cellspacing="0" '
-                           'style="border-collapse:collapse;border:1px solid #e7ebf1;">')
+                out.append('<table border="0" cellpadding="8" cellspacing="0" '
+                           'style="border-collapse:collapse;border:1px solid #e8ecf4;'
+                           'border-radius:8px;overflow:hidden;margin:8px 0;width:100%;">')
                 table_open = True
-                out.append('<tr style="background:#f8fafc;">'
-                           + "".join(f"<th style='text-align:left;'>{inline(c)}</th>" for c in cells)
+                out.append('<tr style="background:#f7f8fa;">'
+                           + "".join(
+                               "<th style='text-align:left;padding:8px 12px;font-size:13px;"
+                               "font-weight:600;color:#4e5969;border-bottom:1px solid #e8ecf4;'>"
+                               f"{inline(c)}</th>" for c in cells)
                            + "</tr>")
             else:
-                out.append("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in cells) + "</tr>")
+                out.append("<tr>"
+                           + "".join(
+                               "<td style='padding:8px 12px;font-size:13px;color:#1d2129;"
+                               "border-bottom:1px solid #f0f2f5;'>"
+                               f"{inline(c)}</td>" for c in cells)
+                           + "</tr>")
             continue
         m = re.match(r"^(#{1,6})\s+(.*)$", s)
         if m:
             close_open()
             lvl = min(4, len(m.group(1)) + 1)
-            out.append(f"<h{lvl} style='margin:18px 0 6px;'>{inline(m.group(2))}</h{lvl}>")
+            size = {2: 17, 3: 15, 4: 14}.get(lvl, 16)
+            top = 20 if lvl <= 3 else 16
+            out.append(f"<h{lvl} style='margin:{top}px 0 6px;font-size:{size}px;"
+                       f"font-weight:700;color:#1d2129;line-height:1.4;'>"
+                       f"{inline(m.group(2))}</h{lvl}>")
         elif s.startswith("- "):
             if not list_open:
                 close_open()
                 out.append("<ul style='margin:6px 0;padding-left:22px;'>")
                 list_open = True
-            out.append(f"<li style='margin:3px 0;'>{inline(s[2:])}</li>")
+            out.append("<li style='margin:4px 0;font-size:14px;color:#1d2129;"
+                       "line-height:1.7;'>" + inline(s[2:]) + "</li>")
         elif s.startswith(">"):
             close_open()
-            out.append(f"<blockquote style='color:#667488;margin:8px 0;'>{inline(s.lstrip('> '))}</blockquote>")
+            out.append("<blockquote style='color:#4e5969;margin:8px 0;padding:8px 14px;"
+                       "background:#f7f8fa;border-left:3px solid #c9ced8;"
+                       "font-size:13px;line-height:1.7;'>" + inline(s.lstrip('> ')) + "</blockquote>")
         elif not s:
             close_open()
         else:
             close_open()
-            out.append(f"<p style='margin:6px 0;'>{inline(s)}</p>")
+            out.append("<p style='margin:6px 0;font-size:14px;color:#1d2129;"
+                       "line-height:1.7;'>" + inline(s) + "</p>")
     close_open()
     return "\n".join(out)
 
@@ -1670,19 +1690,23 @@ def md_to_html(md: str) -> str:
 def report_email_html(kind: str, md: str) -> str:
     body = md_to_html(md)
     title = "工作日报" if kind == "daily" else "工作周报"
+    sub = "今日工作记录汇总" if kind == "daily" else "本周工作记录汇总"
+    # 单色深底页头（不用渐变）；正文各节间距、配色随 md_to_html 一并重写
     return f"""<!doctype html><html><body style="margin:0;padding:0;background:#f4f6f9;">
 <div style="padding:24px 12px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
 <table role="presentation" width="640" cellpadding="0" cellspacing="0"
-       style="max-width:640px;width:100%;background:#ffffff;border:1px solid #e7ebf1;border-radius:12px;
-              overflow:hidden;font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;
-              color:#17212b;font-size:14px;line-height:1.6;">
-  <tr><td style="background:#2563eb;background-image:linear-gradient(135deg,#0ea5e9,#6366f1);padding:14px 24px;">
-    <span style="color:#ffffff;font-size:16px;font-weight:700;">日迹 · {title}</span>
+       style="max-width:640px;width:100%;background:#ffffff;border:1px solid #e8ecf4;border-radius:10px;
+              overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;
+              color:#1d2129;font-size:14px;line-height:1.7;">
+  <tr><td style="background:#1d2129;padding:16px 24px;">
+    <span style="color:#ffffff;font-size:15px;font-weight:700;">日迹</span>
+    <span style="color:#86909c;font-size:12px;margin-left:8px;">{title}</span>
+    <span style="float:right;color:#86909c;font-size:12px;">{sub}</span>
   </td></tr>
-  <tr><td style="padding:8px 28px 28px;">{body}</td></tr>
-  <tr><td style="padding:12px 24px;background:#f8fafc;border-top:1px solid #e7ebf1;text-align:center;">
-    <span style="color:#98a2b3;font-size:12px;">由 日迹 自动发送</span>
+  <tr><td style="padding:18px 28px 26px;">{body}</td></tr>
+  <tr><td style="padding:12px 24px;background:#f7f8fa;border-top:1px solid #e8ecf4;">
+    <span style="color:#86909c;font-size:12px;">日迹 · 本地记录与报告</span>
   </td></tr>
 </table>
 </td></tr></table></div></body></html>"""

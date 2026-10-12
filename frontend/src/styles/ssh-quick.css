@@ -157,17 +157,29 @@ body {
   background: var(--card);
   border-top: 1px solid var(--soft-border);
 }
+/* 回答区：最多 1/3 窗高（再高就把终端压得太小，"效果不好"就是它），
+   细滚动条、回答左侧一条主色竖线做归属，正文与命令卡之间留白。 */
 .sshq-ai-log {
-  max-height: 42vh;
+  max-height: 33vh;
   overflow-y: auto;
-  padding: 10px 12px 4px;
+  padding: 10px 12px 6px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--soft-border) transparent;
+}
+.sshq-ai-log::-webkit-scrollbar { width: 8px; }
+.sshq-ai-log::-webkit-scrollbar-track { background: transparent; }
+.sshq-ai-log::-webkit-scrollbar-thumb {
+  background: var(--soft-border);
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background-clip: content-box;
 }
 .sshq-ai-q {
   align-self: flex-end;
-  max-width: 88%;
+  max-width: 82%;
   padding: 5px 10px;
   border-radius: 10px;
   background: var(--primary-weak);
@@ -177,9 +189,26 @@ body {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.sshq-ai-a { font-size: 12.5px; line-height: 1.62; color: var(--text); }
-.sshq-ai-a.err { color: var(--red); }
-.sshq-ai-dots { color: var(--text3); }
+/* 回答：左侧主色竖线 = 「这是 AI 说的」，与右侧用户气泡一眼分得开 */
+.sshq-ai-a {
+  border-left: 2px solid var(--primary-weak);
+  padding-left: 9px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text);
+}
+.sshq-ai-a.err { border-left-color: var(--red); color: var(--red); }
+.sshq-ai-a p { margin: 0 0 8px; }
+.sshq-ai-a p:last-child { margin-bottom: 0; }
+.sshq-ai-a :is(ul, ol) { margin: 0 0 8px; padding-left: 20px; }
+.sshq-ai-a code {
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 12px;
+}
+.sshq-ai-dots { color: var(--text3); font-size: 12px; }
 .sshq-ai-row {
   display: flex;
   align-items: center;
@@ -187,6 +216,7 @@ body {
   flex-wrap: nowrap;
   padding: 8px 10px;
 }
+.sshq-ai-mark { flex: none; color: var(--primary); font-size: 14px; }
 .sshq-ai-input { flex: 1 1 auto; min-width: 120px; }
 .sshq-ai-ctx {
   flex: none;
@@ -208,10 +238,11 @@ body {
 .sshq-ai-ctx:disabled { opacity: .45; cursor: default; }
 /* 命令卡：与主窗 SSH AI 的 .code-card 同一套语言，但更紧凑 */
 .sshq-aicard {
-  margin: 6px 0;
-  border: 1px solid var(--soft-border);
+  margin: 4px 0 8px;
+  border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
+  background: var(--bg);
 }
 .sshq-aicard-head {
   display: flex;
@@ -219,8 +250,9 @@ body {
   gap: 6px;
   padding: 2px 4px 2px 10px;
   background: var(--surface-2);
-  color: var(--text3);
+  color: var(--text2);
   font-size: 11px;
+  letter-spacing: .04em;
 }
 .sshq-aicard-head .ops { margin-left: auto; display: flex; gap: 2px; }
 .sshq-aicard pre {
@@ -230,7 +262,7 @@ body {
   color: var(--text);
   font-family: ui-monospace, Consolas, "Courier New", monospace;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-all;
 }
