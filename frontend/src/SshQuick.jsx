@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Dropdown, Select, Tooltip } from 'antd';
+import { App as AntApp, Button, Dropdown, Input, Select, Tooltip } from 'antd';
 import {
-  ApiOutlined, ClearOutlined, CloseOutlined, CopyOutlined, LinkOutlined,
-  ReloadOutlined, SnippetsOutlined, ThunderboltOutlined,
+  ApiOutlined, ClearOutlined, CloseOutlined, CopyOutlined, DownOutlined, LinkOutlined,
+  PlayCircleOutlined, ReloadOutlined, RobotOutlined, SnippetsOutlined,
+  ThunderboltOutlined, UpOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
 import { BUILTIN_SNIPS } from './sshSnips.js';
 import TermStreamSanitizer from './ssh-sanitizer.js';
 import { getStoredTheme } from './util.js';
 import { termTheme, watchTermTheme } from './sshTermTheme.js';
+import { Markdown } from './markdown.jsx';
 
 function closeWin() {
   if (window.pywebview?.api?.close_ssh_quick) window.pywebview.api.close_ssh_quick();
@@ -381,6 +383,104 @@ export default function SshQuick() {
     window.addEventListener('mouseup', onUp);
   };
 
+  /* ── AI 运维助手（复用主窗同一套接口：/api/ssh/ai 流式 + 会话历史由前端持有） ──
+     小窗里刻意只做「问一句 + 看回答 + 一键把命令发到终端」，不做会话存档/列表
+     （那套留在主窗），保持这里一屏能装下。 */
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiLogOpen, setAiLogOpen] = useState(true);
+  const [aiCtx, setAiCtx] = useState(true);          // 附上终端最近输出当上下文
+  const [chat, setChat] = useState([]);              // [{role, content, error?, streaming?}]
+  const [aiInput, setAiInput] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const aiLogRef = useRef(null);
+
+  /* 回答渲染：```bash 代码块 → 可复制 / 可一键发到终端的命令卡（与主窗同语言） */
+  const renderReply = (text) => String(text || '')
+    .split(/```(?:bash|sh|shell)?\n?/).map((part, i) => {
+      if (i % 2 === 1) {
+        const cmd = part.trim();
+        if (!cmd) return null;
+        return (
+          <div key={i} className="sshq-aicard">
+            <div className="sshq-aicard-head">
+              <span>bash</span>
+              <div className="ops">
+                <Button size="small" type="text" icon={<CopyOutlined />} title="复制"
+                  onClick={() => {
+                    navigator.clipboard.writeText(cmd).then(
+                      () => message.success('已复制'),
+                      () => message.warning('复制失败'));
+                  }} />
+                <Tooltip title={activeId ? '发送到终端' : '先连接一台主机'}>
+                  <Button size="small" type="text" icon={<PlayCircleOutlined />}
+                    disabled={!activeId}
+                    onClick={() => {
+                      sendRef.current?.(activeRef.current, `${cmd}\n`);
+                      termsRef.current[activeRef.current]?.term?.focus?.();
+                      message.success('已发送到终端');
+                    }} />
+                </Tooltip>
+              </div>
+            </div>
+            <pre>{cmd}</pre>
+          </div>
+        );
+      }
+      if (!String(part).trim()) return null;
+      return <Markdown key={i} text={part} />;
+    });
+
+  const sendAi = async () => {
+    const prompt = aiInput.trim();
+    if (!prompt || aiBusy) return;
+    const history = chat.filter((m) => !m.error).slice(-12)
+      .map((m) => ({ role: m.role, content: m.content }));
+    setAiInput('');
+    setAiLogOpen(true);
+    setAiBusy(true);
+    setChat((prev) => [...prev,
+      { role: 'user', content: prompt },
+      { role: 'assistant', content: '', streaming: true }]);
+    try {
+      const d = await api('POST', '/api/ssh/ai', {
+        prompt,
+        history,
+        session_id: activeRef.current || '',
+        include_screen: aiCtx && !!activeRef.current,
+      });
+      for (;;) {
+        const r = await api('GET', `/api/ssh/ai/result?job_id=${encodeURIComponent(d.job_id)}`);
+        setChat((prev) => prev.map((m, i) => (
+          i === prev.length - 1 && m.role === 'assistant'
+            ? { ...m, content: r.text || m.content }
+            : m)));
+        if (r.done) {
+          setChat((prev) => prev.map((m, i) => (
+            i === prev.length - 1
+              ? (r.error
+                ? { ...m, error: true, streaming: false, content: `AI 出错：${r.error}` }
+                : { ...m, streaming: false })
+              : m)));
+          break;
+        }
+        await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式跟手
+      }
+    } catch (e) {
+      setChat((prev) => prev.map((m, i) => (
+        i === prev.length - 1
+          ? { role: 'assistant', error: true, content: e.message || 'AI 调用失败' }
+          : m)));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  /* 回答进来自动贴底 */
+  useEffect(() => {
+    const el = aiLogRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chat, aiLogOpen]);
+
   /* 快捷键：工具条上的操作都有键盘入口。用 ref 存最新回调，订阅只挂一次。
      Ctrl+Shift+C/V（避开终端的 Ctrl+C = SIGINT）、Ctrl +/- 调字号。 */
   const actRef = useRef({});
@@ -445,6 +545,10 @@ export default function SshQuick() {
         <Tooltip title="粘贴剪贴板内容到当前会话">
           <Button size="small" type="text" icon={<SnippetsOutlined />} onClick={pasteToTerm} />
         </Tooltip>
+        <Tooltip title={aiOpen ? '收起 AI 运维助手' : 'AI 运维助手（问一句，命令可一键发到终端）'}>
+          <Button size="small" type="text" className={aiOpen ? 'on' : ''}
+            icon={<RobotOutlined />} onClick={() => setAiOpen((v) => !v)} />
+        </Tooltip>
         <span className="sshq-grip" onMouseDown={onDragStart} title="按住拖动窗口" />
         <Tooltip title="刷新会话与主机">
           <Button size="small" type="text" icon={<ReloadOutlined />}
@@ -494,6 +598,59 @@ export default function SshQuick() {
           </div>
         )}
       </div>
+
+      {/* AI 运维助手：终端**下方**一条，默认关（关了整窗给终端）；开着时对话区最多半屏、
+          可单独收起，输入行永远一行。回答里的 bash 命令可一键发到当前会话。 */}
+      {aiOpen && (
+        <div className="sshq-ai">
+          {aiLogOpen && chat.length > 0 && (
+            <div className="sshq-ai-log" ref={aiLogRef}>
+              {chat.map((m, i) => (
+                m.role === 'user' ? (
+                  <div key={i} className="sshq-ai-q">{m.content}</div>
+                ) : (
+                  <div key={i} className={`sshq-ai-a${m.error ? ' err' : ''}`}>
+                    {m.content ? renderReply(m.content) : null}
+                    {m.streaming && <span className="sshq-ai-dots">…</span>}
+                  </div>
+                )
+              ))}
+            </div>
+          )}
+          <div className="sshq-ai-row">
+            <Tooltip title={activeId
+              ? '把当前终端最近输出一起发给 AI（排查更准）'
+              : '先连接一台主机才能附带终端输出'}>
+              <button
+                type="button"
+                className={`sshq-ai-ctx${aiCtx && activeId ? ' on' : ''}`}
+                disabled={!activeId}
+                onClick={() => setAiCtx((v) => !v)}
+              >
+                附终端输出
+              </button>
+            </Tooltip>
+            <Input
+              className="sshq-ai-input"
+              size="small"
+              value={aiInput}
+              placeholder={activeId ? '问 AI：这台机器怎么了…（Enter 发送）' : '先连接一台主机'}
+              onChange={(e) => setAiInput(e.target.value)}
+              onPressEnter={sendAi}
+              disabled={aiBusy}
+            />
+            {chat.length > 0 && (
+              <Tooltip title={aiLogOpen ? '收起对话（终端多一截）' : '展开对话'}>
+                <Button size="small" type="text"
+                  icon={aiLogOpen ? <DownOutlined /> : <UpOutlined />}
+                  onClick={() => setAiLogOpen((v) => !v)} />
+              </Tooltip>
+            )}
+            <Button size="small" type="primary" loading={aiBusy}
+              disabled={!aiInput.trim()} onClick={sendAi}>发送</Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
