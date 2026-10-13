@@ -343,6 +343,18 @@ CREATE TABLE IF NOT EXISTS ssh_ai_messages (
 CREATE INDEX IF NOT EXISTS idx_ssh_ai_messages_session
     ON ssh_ai_messages (session_id, id);
 
+-- SSH AI 记忆：主机画像（scope=host_key）与全局回答偏好（scope='*'）。
+-- 每次问答自动拼进 system 的【主机画像与偏好】块；管理入口在 AI 面板。
+CREATE TABLE IF NOT EXISTS ssh_ai_memory (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope      TEXT NOT NULL,              -- host_key 或 '*'（全局偏好）
+    content    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_ai_memory_scope
+    ON ssh_ai_memory (scope, updated_at);
+
 -- SSH 端口转发配置（挂主机，重启仍在）；运行态在会话内存里，不落库。
 CREATE TABLE IF NOT EXISTS ssh_forwards (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,

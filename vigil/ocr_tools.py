@@ -316,7 +316,7 @@ _SNIP_FONT = "Microsoft YaHei UI"
 _SNIP_TOOLS = [("矩形", "rect"), ("椭圆", "ellipse"), ("箭头", "arrow"),
                ("画笔", "pen"), ("马赛克", "mosaic"), ("文字", "text")]
 _SNIP_ACTIONS = [("撤销", "undo"), ("钉住", "pin"), ("识字", "ocr"),
-                 ("保存", "save"), ("确认", "done"), ("关闭", "close")]
+                 ("保存", "save"), ("关闭", "close"), ("确认", "done")]
 
 _HANDLE_CURSORS = ["top_left_corner", "top_side", "top_right_corner", "right_side",
                    "bottom_right_corner", "bottom_side", "bottom_left_corner", "left_side"]

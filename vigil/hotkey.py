@@ -246,6 +246,11 @@ def _parse_combo(combo: str) -> tuple:
 # RegisterHotKey 只认组合键，双击检测需要低级键盘钩子（_WinDoubleTapThread）。
 # 只允许修饰键：字母/数字双击（如 "vv"）会在打字时误触发，不允许录制。
 
+# 双击的判定窗口：两次「按下-松开-再按下」必须挤在 300ms 内才算一次双击。
+# 以前是 500ms——用户反馈「两次单击隔了挺久还能呼出」，500ms 对连续敲修饰键的
+# 手感来说太长（随手点两下就会误触发小窗）。300ms 是双击的常规手感阈值。
+DOUBLE_TAP_WINDOW_MS = 300
+
 _DOUBLE_TAP_RE = re.compile(r"^double[-_](ctrl|control|alt|shift|win|super)$")
 _MOD_VARIANTS = {
     "ctrl": (0xA2, 0xA3, 0x11),   # Left/Right Control 及通用 VK_CONTROL
@@ -340,6 +345,9 @@ class _WinDoubleTapThread:
     钩子被动观察（始终 CallNextHookEx，不吞键），只允许修饰键——
     字母/数字双击会在打字时误触发。要求两次按下之间有松开事件，
     长按产生的连发（无 keyup）不会触发。
+
+    窗口 = DOUBLE_TAP_WINDOW_MS（300ms）：从**第一次按下**算到**第二次按下**，
+    超过就重新开始计数（长间隔的两下单击绝不呼出）。
     """
 
     WH_KEYBOARD_LL = 13
@@ -347,7 +355,7 @@ class _WinDoubleTapThread:
     WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0104, 0x0105
     WM_QUIT = 0x0012
 
-    def __init__(self, combo: str, on_fire, window_ms: int = 500):
+    def __init__(self, combo: str, on_fire, window_ms: int = DOUBLE_TAP_WINDOW_MS):
         import ctypes
         self._ct = ctypes
         self._vks = frozenset(double_tap_vks(combo))
@@ -424,15 +432,24 @@ class _WinDoubleTapThread:
         up = w_param in (self.WM_KEYUP, self.WM_SYSKEYUP)
         if not (down or up):
             return
+        # 合成（注入）按键不算用户手势：程序自己抢前台会点 Alt、剪贴板回粘会点
+        # Ctrl+V，低级钩子同样收得到——不排除的话，两次自身注入就会凑成
+        # 「双击修饰键」把剪贴板/待办小窗自己弹出来（LLKHF_INJECTED = 0x10）。
+        if getattr(kb, "flags", 0) & 0x10:
+            return
         vk, t = kb.vkCode, kb.time
         if down:
             if vk in self._vks:
                 st = self._state
-                if st and st[0] == vk and st[2] and (t - st[1]) <= self._window_ms:
-                    self._state = None
-                    threading.Thread(target=self._on_fire, name="vigil-hotkey-fire",
-                                     daemon=True).start()
-                    return
+                if st and st[0] == vk and st[2]:
+                    # kb.time 是 32 位系统毫秒计数（约 49.7 天回绕），差值可能是负数：
+                    # 必须要求 0 <= delta <= 窗口，否则回绕那一下会被当成「刚刚双击」误触发。
+                    delta = t - st[1]
+                    if 0 <= delta <= self._window_ms:
+                        self._state = None
+                        threading.Thread(target=self._on_fire, name="vigil-hotkey-fire",
+                                         daemon=True).start()
+                        return
                 self._state = (vk, t, False)
             else:
                 self._state = None  # 中间按了别的键：重置
@@ -497,6 +514,17 @@ class HotkeyListener:
         if popup is None:
             log.warning("热键 %s 已触发但目标未就绪：%s", combo, self.label)
             return
+        # 程序自身刚注入过合成按键（抢前台要点 Alt、剪贴板回粘要点 Ctrl+V）：
+        # 此时若用户正在打字，键盘状态可能凑出本热键的组合，窗口就会「自己」
+        # 弹出来。与自身注入贴这么近的触发一律当噪声丢掉。
+        try:
+            from . import desktop_win32 as _dw
+            if _dw.synthetic_input_recently():
+                log.info("忽略热键 %s → %s：与程序自身合成按键过近（防误弹出）",
+                         combo, self.label)
+                return
+        except Exception:  # noqa: BLE001 - 非桌面模式/导入失败都不该拦住热键
+            pass
         log.info("热键触发：%s → %s", combo, self.label)
         try:
             popup.show()

@@ -14,6 +14,7 @@ import { api } from '../api.js';
 import { fmtAgo } from '../util.js';
 import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../ui.jsx';
 import SegTabs from '../components/SegTabs.jsx';
+import SearchInput from '../components/SearchInput.jsx';
 import PageHead from '../components/PageHead.jsx';
 import { useInfiniteScroll, debounce } from '../hooks.js';
 
@@ -1047,10 +1048,7 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
                 style={{ width: 130 }}
                 options={tags.map((t) => ({ value: t, label: `#${t}` }))}
               />
-              <Input
-                allowClear
-                className="search-input"
-                prefix={<SearchOutlined />}
+              <SearchInput
                 placeholder="搜索标题或备注…"
                 value={qInput}
                 onChange={(e) => setQInput(e.target.value)}

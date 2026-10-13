@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import secrets
 import socket
 import threading
@@ -351,7 +352,13 @@ class SshSession:
         except Exception as e:  # noqa: BLE001 - 服务器拒绝/参数错误
             raise SshError(400, f"服务器开监听失败（{listen_port}）：{e}") from e
         self.forwards[fid] = info
-        return {"listen_port": info["listen_port"], "error": ""}
+        if bind_public:
+            # sshd 对 GatewayPorts=off 的 0.0.0.0 请求会「成功但静默降级成
+            # 127.0.0.1」，协议层毫无信号——登服务器核实实际绑定，别让人以为公网通了
+            info.update(self.probe_public_forward(listen_port))
+        return {"listen_port": info["listen_port"], "error": info["error"],
+                "public_bind": info.get("public_bind", ""),
+                "warning": info.get("warning", "")}
 
     def stop_forward(self, fid: int) -> bool:
         info = self.forwards.pop(int(fid), None)
@@ -379,11 +386,93 @@ class SshSession:
                     pass
         return True
 
+    # ---- 内网穿透公网可用性探测（GatewayPorts 静默降级的唯一可靠判据是实际绑定） ----
+
+    _PUBLIC_FIX = (
+        "在服务器执行 echo 'GatewayPorts clientspecified' >> /etc/ssh/sshd_config "
+        "&& systemctl reload sshd，然后重连 SSH 会话再启动转发"
+        "（已建立的会话不会读新配置，必须重连）")
+
+    @staticmethod
+    def _parse_public_bind(out: str, listen_port: int) -> str:
+        """解析 ss / netstat 输出里 listen_port 的实际绑定：
+        "0.0.0.0"=通配地址（公网可访问）；"127.0.0.1"=被 sshd 静默降级成仅服务器
+        本机（公网访问不到）；"unknown"=没查到（工具缺失 / 端口没列出）。"""
+        wild = {"0.0.0.0", "*", "::"}
+        loop = {"127.0.0.1", "::1", "localhost"}
+        suffix = f":{int(listen_port)}"
+        addrs = set()
+        for line in (out or "").splitlines():
+            for tok in line.split():
+                if tok.endswith(suffix):
+                    addrs.add(tok[:-len(suffix)].strip("[]"))
+        if addrs & wild:
+            return "0.0.0.0"
+        if addrs and addrs <= loop:
+            return "127.0.0.1"
+        return "unknown"
+
+    def probe_public_forward(self, listen_port: int, timeout: float = 6) -> dict:
+        """启动公网穿透后登服务器核实端口实际绑定 + 读 sshd 的 GatewayPorts。
+        返回 {"public_bind", "warning"}；探测是锦上添花，失败只降级为
+        unknown，绝不挡转发建立。"""
+        try:
+            _, stdout, _ = self.client.exec_command(
+                "ss -lnt 2>/dev/null; netstat -lnt 2>/dev/null; "
+                "echo __GP__; sshd -T 2>/dev/null | grep -i '^gatewayports'",
+                timeout=timeout)
+            out = stdout.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001 - 探测失败不影响转发本身
+            return {"public_bind": "unknown", "warning": ""}
+        port_part, _, gp_part = out.partition("__GP__")
+        bind = self._parse_public_bind(port_part, listen_port)
+        gp = ""
+        for line in gp_part.splitlines():
+            parts = line.split()
+            if parts and parts[0].lower() == "gatewayports":
+                gp = parts[1].lower() if len(parts) > 1 else ""
+        warning = ""
+        if bind == "127.0.0.1" or (bind == "unknown" and gp == "no"):
+            warning = (
+                f"公网穿透没生效：端口 {listen_port} 只绑在服务器本机"
+                f"（127.0.0.1），外面访问不到——服务器 sshd 的 GatewayPorts 未开放"
+                f"（当前值：{gp or '未知'}）。修复：{self._PUBLIC_FIX}。")
+        return {"public_bind": bind, "warning": warning}
+
     def list_forwards(self) -> dict:
         return {str(fid): {"listen_port": v["listen_port"],
                            "direction": v.get("direction", "L"),
-                           "error": v["error"]}
+                           "error": v["error"],
+                           "public_bind": v.get("public_bind", ""),
+                           "warning": v.get("warning", "")}
                 for fid, v in self.forwards.items()}
+
+    def run_and_capture(self, command: str, timeout: float = 12.0,
+                        quiet: float = 0.8) -> dict:
+        """把命令发进终端（用户看得见它跑），截取它产生的输出：直到输出
+        静默 quiet 秒（提示符回来）或 timeout 到点。返回 {"output", "timed_out"}。
+        AI 分析闭环的下半段（命令卡「发送并分析」用）；游标用与
+        read_since 同一套 _trimmed 语义，缓冲被裁也不丢。"""
+        mark = self._trimmed + len(self.buffer)
+        self.send(str(command) + "\n")
+        deadline = time.time() + timeout
+        last_len = len(self.buffer)
+        last_change = time.time()
+        timed_out = False
+        while True:
+            time.sleep(0.15)
+            cur = len(self.buffer)
+            if cur != last_len:
+                last_len = cur
+                last_change = time.time()
+            elif time.time() - last_change >= quiet:
+                break
+            if time.time() >= deadline:
+                timed_out = True
+                break
+        start = max(0, mark - self._trimmed)
+        out = bytes(self.buffer[start:]).decode("utf-8", "replace")
+        return {"output": out, "timed_out": timed_out}
 
     # ---------- 连接统计 ----------
 
@@ -411,6 +500,65 @@ class SshSession:
         self.latency.append({"t": int(time.time() * 1000), "ms": ms})
         if len(self.latency) > 60:
             del self.latency[:-60]
+
+
+# ---------- 危险命令护栏（零 LLM 确定性扫描，发送到终端前必过） ----------
+# (正则, 级别, 说明)：danger=毁数据/锁死机器（红色强确认），warn=需留意（黄色提醒）
+# 边界一律用 lookahead 钉死：`rm -f /tmp/a.log`、`mount x /mnt` 这类日常命令不许误报
+_DANGER_RULES: list[tuple] = [
+    (r"\brm\s+(?:-[a-zA-Z]*[rRf][a-zA-Z]*\s+)*(?:--\S+\s+)*"
+     r"(?:/\*|/\.\.?(?=\s|$|[|;&])|\.\.?(?=\s|$|[|;&])|~(?=\s|$|[|;&])"
+     r"|\$HOME(?=\s|$|[|;&])"
+     r"|(?:/etc|/usr|/var|/boot|/bin|/sbin|/lib)(?=/|\s|$|[|;&])"
+     r"|/(?=\s|$|[|;&]))",
+     "danger", "删除系统关键路径（rm 指向 /、/etc、/usr 等）"),
+    (r"\bmkfs(?:\.\w+)?\b", "danger", "格式化文件系统（mkfs）"),
+    (r"\bdd\b[^|;&]*\bof=/dev/(?:sd|vd|hd|xvd|nvme)\w*",
+     "danger", "dd 直写块设备，可能毁盘"),
+    (r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:", "danger", "fork 炸弹"),
+    (r"\bkill\s+-9\s+-1\b", "danger", "杀掉系统所有进程"),
+    (r">\s*/dev/(?:sd|vd|hd|xvd|nvme)\w*", "danger", "重定向直写块设备"),
+    (r"\bchmod\s+(?:-R\s+)?777\s+/(?=\s|$|[|;&])", "danger", "给根目录开 777 权限"),
+    (r"\bchown\s+-R\s+\S+\s+/(?=\s|$|[|;&])", "danger", "递归改根目录属主"),
+    (r"\bsystemctl\s+(?:stop|disable|mask)\s+(?:ssh|sshd)\b",
+     "danger", "停 SSH 服务可能把自己锁在外面"),
+    (r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b",
+     "warn", "下载脚本直接管道执行，建议先看内容再跑"),
+    (r"\b(?:reboot|shutdown|halt|poweroff|init\s+0)\b", "warn", "重启/关机"),
+    (r"\biptables\s+(?:-F|-X)\b|\bufw\s+disable\b"
+     r"|\bsystemctl\s+stop\s+(?:firewalld|nftables)\b",
+     "warn", "清空/关闭防火墙"),
+    (r"\bmount\s+(?:-o\s+\S+\s+)*\S+\s+/(?=\s|$|[|;&])", "warn", "挂载到根目录"),
+]
+
+
+def scan_dangerous_command(command: str) -> dict:
+    """危险命令护栏：零 LLM 正则扫描（发往终端的完整命令都该过一遍）。
+    返回 {"warned", "danger", "reasons"}。只提示不拦截执行——终端是用户的，
+    护栏的职责是「按下前让你多看一眼」，不是越权说不。"""
+    text = str(command or "")
+    reasons: list[str] = []
+    danger = False
+    for pat, level, why in _DANGER_RULES:
+        if re.search(pat, text):
+            danger = danger or level == "danger"
+            reasons.append(("【危险】" if level == "danger" else "【留意】") + why)
+    return {"warned": bool(reasons), "danger": danger, "reasons": reasons}
+
+
+# ---------- AI 诊断快照：一组只读命令，一次体检看清整台机器 ----------
+DIAG_SNAPSHOT_CMDS = (
+    ("系统", "uname -a; cat /etc/os-release 2>/dev/null | head -3"),
+    ("运行时长与负载", "uptime"),
+    ("内存", "free -m"),
+    ("磁盘", "df -h"),
+    ("失败的服务", "systemctl --failed --no-pager 2>/dev/null | head -15"),
+    ("最近错误日志",
+     "journalctl -p err -n 15 --no-pager 2>/dev/null || dmesg 2>/dev/null | tail -15"),
+    ("监听端口",
+     "ss -lntp 2>/dev/null | head -25 || netstat -lntp 2>/dev/null | head -25"),
+    ("内存占用 Top", "ps aux --sort=-%mem 2>/dev/null | head -12"),
+)
 
 
 class SshSessionManager:
@@ -582,6 +730,25 @@ class SshSessionManager:
 
     # ---- 服务器信息 ----
 
+    def diag_snapshot(self, sid: str, force: bool = False) -> str:
+        """AI 诊断快照：跑一组只读命令采集整机状态拼成文本，给 AI 当上下文
+        （「帮我看看这台机器」一次问透）。缓存 60s；某段失败留空不让整体报废。"""
+        session = self.get(sid)
+        now = time.time()
+        if not force and getattr(session, "diag_cache", None) \
+                and now - getattr(session, "diag_cache_at", 0) < 60:
+            return session.diag_cache
+        cmd = "; ".join(
+            f"echo '## {name}'; {c} 2>/dev/null" for name, c in DIAG_SNAPSHOT_CMDS)
+        try:
+            _, stdout, _ = session.client.exec_command(cmd, timeout=20)
+            out = stdout.read().decode("utf-8", "replace")
+        except Exception as e:  # noqa: BLE001 - 快照失败不挡问答
+            out = f"（诊断快照采集失败：{e}）"
+        session.diag_cache = out
+        session.diag_cache_at = now
+        return out
+
     def server_info(self, sid: str, force: bool = False) -> dict:
         """exec 采集服务器概要（一次往返）：系统/内核/运行时长/核心/内存/磁盘
         + 负载/CPU 占比/交换/网卡累计流量（可视化面板用），缓存 60s。"""
@@ -611,8 +778,13 @@ class SshSessionManager:
             'load': g(7), 'cpu': g(8), 'swap': g(9),
         }
         # 网卡累计流量 + 相对上次采集的速率（B/s）
+        # awk 大数会打成科学计数法（7.91356e+10），int() 会炸，先 float 再取整
         net = g(10).split()
-        rx, tx = (int(net[0]), int(net[1])) if len(net) == 2 else (None, None)
+        try:
+            rx, tx = ((int(float(net[0])), int(float(net[1])))
+                      if len(net) == 2 else (None, None))
+        except ValueError:
+            rx, tx = (None, None)
         prev = getattr(session, "net_prev", None)
         if rx is not None:
             if prev and now - prev[2] > 0.5:
@@ -632,6 +804,20 @@ class SshSessionManager:
             return session.client.open_sftp()
         except Exception as e:   # noqa: BLE001
             raise SshError(502, f"SFTP 通道打开失败：{e}") from e
+
+    def sftp_read_head(self, sid: str, remote_path: str,
+                       limit: int = 8192) -> str:
+        """读远端文件开头一小段给 AI 当上下文：只读、限长（默认 8KB）、
+        二进制被替换字符占位，失败给中文可执行提示。"""
+        session = self.get(sid)
+        try:
+            sftp = self._sftp(session)
+            with sftp.open(str(remote_path), "rb") as f:
+                data = f.read(max(256, int(limit)))
+            sftp.close()
+        except Exception as e:  # noqa: BLE001 - 路径错/无权限
+            raise SshError(400, f"读取文件失败（{remote_path}）：{e}") from e
+        return data.decode("utf-8", "replace")
 
     def sftp_list(self, sid: str, path: str) -> dict:
         session = self.get(sid)

@@ -628,6 +628,10 @@ class SettingsApiMixin:
                 cur["temperature"] = _ai_temperature(s_in["temperature"])
             if "max_tokens" in s_in and s_in["max_tokens"] is not None:
                 cur["max_tokens"] = _clamp_int(s_in["max_tokens"], 256, 10 ** 9, 4000)
+            if scene == "ssh":
+                # 「附终端输出」上限（KB）
+                if "screen_kb" in s_in and s_in["screen_kb"] is not None:
+                    cur["screen_kb"] = _clamp_int(s_in["screen_kb"], 4, 256, 32)
             if scene == "novel":
                 # 智能体字段：评审连接/模型 / 思考开关 / 循环轮次 / 评审附加 / 润色与工具开关
                 if "review_connection_id" in s_in:

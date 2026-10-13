@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { Input, Spin } from 'antd';
-import { SearchOutlined } from '@ant-design/icons';
+import { Spin } from 'antd';
+import SearchInput from './components/SearchInput.jsx';
 
 /* 标签页内搜索：输入即搜（防抖交给调用方），结果跨天时由用户点一条决定看哪天 */
 export default function TabSearch({
@@ -11,12 +11,10 @@ export default function TabSearch({
   const searching = !!String(q || '').trim();
   return (
     <div className={`tab-search${align === 'right' ? ' right' : ''}`}>
-      <Input
+      <SearchInput
         size="small"
-        allowClear
         className="tab-search-input"
         placeholder={placeholder}
-        prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
         value={q}
         onChange={(e) => { onQ(e.target.value); onSearch(e.target.value); }}
         onPressEnter={() => onSearch(q)}

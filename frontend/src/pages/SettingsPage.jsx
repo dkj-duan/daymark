@@ -564,6 +564,7 @@ export default function SettingsPage({
             system_extra: s.ai?.ssh?.system_extra || '',
             temperature: s.ai?.ssh?.temperature ?? -1,
             max_tokens: s.ai?.ssh?.max_tokens ?? 4000,
+            screen_kb: s.ai?.ssh?.screen_kb ?? 32,
           },
           notes: {
             ...(s.ai?.notes ?? {}),

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Empty, Input, Spin } from 'antd';
+import SearchInput from './components/SearchInput.jsx';
 import {
   FileOutlined, FileTextOutlined, PictureOutlined, SearchOutlined,
   VideoCameraOutlined,
@@ -187,11 +188,8 @@ export default function ClipboardPopup() {
         </header>
 
         <div className="cb-search">
-          <Input
+          <SearchInput
             ref={inputRef}
-            allowClear
-            className="cb-search-input"
-            prefix={<SearchOutlined />}
             placeholder="搜索复制过的内容…"
             value={q}
             onChange={(e) => setQ(e.target.value)}

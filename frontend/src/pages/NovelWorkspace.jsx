@@ -5,6 +5,7 @@ import React, {
   memo, useCallback, useEffect, useImperativeHandle, useRef, useState,
 } from 'react';
 import { App as AntApp, Button, Collapse, Dropdown, Input, InputNumber, Modal, Popover, Select, Switch, Tooltip } from 'antd';
+import SearchInput from '../components/SearchInput.jsx';
 import {
   ArrowLeftOutlined, CheckOutlined, CloseOutlined, DeleteOutlined,
   SearchOutlined, MoreOutlined, MenuUnfoldOutlined, PlusOutlined, HistoryOutlined,
@@ -2374,11 +2375,9 @@ export default function NovelWorkspace({ uid, go }) {
         </Modal>
         {!hideCh && (
         <aside className="nw-chapters" ref={navListRef}>
-          <div className="nwc-search">
-            <SearchOutlined />
-            <input placeholder="搜索章节…" value={chQuery}
-                   onChange={(e) => setChQuery(e.target.value)} />
-          </div>
+          <SearchInput size="small" className="nwc-search"
+                       placeholder="搜索章节…" value={chQuery}
+                       onChange={(e) => setChQuery(e.target.value)} />
           {/* 新建章节只在头部保留一个入口，列表里不再重复 */}
           {(novel.volumes || []).length > 0 && (
             <div className="nwc-groups">
@@ -2685,7 +2684,7 @@ export default function NovelWorkspace({ uid, go }) {
                            共 {chapters.length} 章 · 点任意一章切换
                          </div>
                          {chapters.length > 12 && (
-                           <Input size="small" allowClear value={chSwQ}
+                           <SearchInput size="small" value={chSwQ}
                                   placeholder="搜索章节"
                                   onChange={(e) => setChSwQ(e.target.value)} />
                          )}

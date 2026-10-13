@@ -1455,6 +1455,10 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
             with _record_lock:
                 st["state"], st["proc"] = "idle", None
                 st["started_at"] = 0
+            # 成功保存 → 立刻自动打开所在目录（不等产物校验：校验要解码
+            # 整条片子，长录像会拖十几秒，目录早开早见文件）
+            if ok and not discard:
+                reveal_in_explorer(out_path)
             # 产物校验：视频帧数/音轨——有声音没画面的事故必须当场暴露
             check = None
             if ok and not discard:
@@ -1476,15 +1480,16 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
                 with _record_lock:
                     st["last_check"] = check
             cmd_q.put({"cmd": "close"})
-            if ok and not discard and _storage is not None:
-                try:
-                    _storage.add_capture(
-                        os.path.basename(out_path), out_path,
-                        os.path.getsize(out_path), duration,
-                        (st["meta"] or {}).get("mode") or "screen")
-                except Exception:
-                    log.exception("录制历史落库失败")
-                log.info("录制完成：%s（%s）", out_path, f"{duration/1000:.1f}s")
+            if ok and not discard:
+                if _storage is not None:
+                    try:
+                        _storage.add_capture(
+                            os.path.basename(out_path), out_path,
+                            os.path.getsize(out_path), duration,
+                            (st["meta"] or {}).get("mode") or "screen")
+                    except Exception:
+                        log.exception("录制历史落库失败")
+                    log.info("录制完成：%s（%s）", out_path, f"{duration/1000:.1f}s")
         except Exception:
             log.exception("录制线程异常")
             with _record_lock:
@@ -1596,6 +1601,24 @@ def _cleanup_temp_files(out_path: str, wav_specs=None, errlog_path=None) -> None
                 os.remove(pth)
         except OSError:
             pass
+
+
+def reveal_in_explorer(path: str) -> bool:
+    """在资源管理器中打开 path 所在目录并选中该文件（Windows）。
+
+    录制成功保存后自动调用（页面录制与热键录制都走这条），也供
+    /api/record/reveal 复用。失败只记日志返回 False，绝不影响录制收尾。"""
+    if not path or not os.path.exists(path):
+        return False
+    if os.name != "nt":
+        return False
+    try:
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)],
+                         creationflags=0x08000000)
+        return True
+    except Exception:
+        log.warning("打开所在目录失败：%s", path, exc_info=True)
+        return False
 
 
 def stop_record(discard: bool = False) -> dict:

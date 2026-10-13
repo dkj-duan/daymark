@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 
 from .api_common import ApiError
 from .settings_contract import record_view
@@ -143,11 +142,10 @@ class RecordApiMixin:
 
 
     def record_reveal(self, match, query, body):
-        """在资源管理器中定位文件（桌面端也可走 pywebview 的 open_path）。"""
+        """在资源管理器中定位文件（与录制完成后的自动打开同一实现）。"""
+        from . import record_tools as rt
         path = str(body.get("path") or "")
         if not path or not os.path.exists(path):
             raise ApiError(404, "文件不存在")
-        if os.name == "nt":
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)],
-                             creationflags=0x08000000)
+        rt.reveal_in_explorer(path)
         return 200, {"ok": True}

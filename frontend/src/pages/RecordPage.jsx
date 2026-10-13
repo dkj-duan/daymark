@@ -88,7 +88,7 @@ export default function RecordPage() {
           if (d.check && d.check.ok === false) {
             message.error('录制产物校验未通过：没有有效画面');
           } else {
-            message.success('录制已保存到所选目录');
+            message.success('录制已保存 · 已打开所在目录');
           }
         }
       } catch { /* ignore */ }

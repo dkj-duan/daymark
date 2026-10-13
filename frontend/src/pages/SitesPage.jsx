@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Input, Popconfirm, Segmented, Tooltip } from 'antd';
+import SearchInput from '../components/SearchInput.jsx';
 import {
   DeleteOutlined, EditOutlined, GlobalOutlined, InfoCircleOutlined, PauseCircleOutlined,
   PlayCircleOutlined, PlusOutlined, SearchOutlined,
@@ -120,10 +121,7 @@ export default function SitesPage({ go }) {
                 { value: 'paused', label: `离线 ${counts.paused}` },
               ]}
             />
-            <Input
-              allowClear
-              className="search-input"
-              prefix={<SearchOutlined />}
+            <SearchInput
               placeholder="搜索站点名称或地址"
               style={{ width: 240, maxWidth: '100%' }}
               value={search}

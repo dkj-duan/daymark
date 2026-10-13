@@ -63,9 +63,11 @@ DEFAULTS: dict[str, Any] = {
     "ai": {
         # 场景级 AI 设置（区别于 llm 域的连接注册表）：连接/模型选择 +
         # 人设追加 / 温度 / 输出上限。temperature < 0（默认 -1）= 跟随各动作
-        # 内置值（notes 各动作 0.2~0.6，ssh 0.4）。
+        # 内置值（notes 各动作 0.2~0.6，ssh 0.4）。ssh 场景另多个 screen_kb：
+        # 「附终端输出」的上限（KB，默认 32，4~256）——一轮跑很多命令时 4KB 只剩尾巴。
         "ssh": {"connection_id": "", "model": "",
-                "system_extra": "", "temperature": -1, "max_tokens": 4000},
+                "system_extra": "", "temperature": -1, "max_tokens": 4000,
+                "screen_kb": 32},
         "notes": {"connection_id": "", "model": "",
                   "system_extra": "", "temperature": -1, "max_tokens": 4000},
         # novel 场景：写手/评审分连接分模型、评审轮次、工具与润色开关（智能体）。
@@ -659,7 +661,10 @@ def ai_view(stored: dict | None) -> dict:
         # 每回合推进几个框架阶段（0 = 内置 1：做完一个停下来给用户过目）
         "stage_per_turn": _clamp_field(novel_raw, "stage_per_turn", 0, 8, 0),
     })
-    return {"ssh": scene(raw.get("ssh") or {}),
+    ssh_raw = raw.get("ssh") or {}
+    ssh = scene(ssh_raw)
+    ssh["screen_kb"] = _clamp_field(ssh_raw, "screen_kb", 4, 256, 32)
+    return {"ssh": ssh,
             "notes": scene(raw.get("notes") or {}),
             "novel": novel}
 

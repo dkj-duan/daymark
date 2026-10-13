@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Input, Tooltip } from 'antd';
-import { DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { Button, Tooltip } from 'antd';
+import SearchInput from '../components/SearchInput.jsx';
+import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
 
 const fmtAgo = (ms) => {
   if (!ms) return '';
@@ -11,7 +12,9 @@ const fmtAgo = (ms) => {
   return `${Math.floor(diff / 86400000)} 天前`;
 };
 
-/* 左栏：搜索 + 主机分组树 + 最近连接。折叠/搜索词为会话级，不持久化。 */
+/* 主机列表（连接选择器与资源侧栏共用）：搜索 + 分组树，行内带
+   「最近连接」时间与编辑/删除。折叠/搜索词为会话级，不持久化。
+   原来树下那块独立的「最近连接」已删——同一批主机在一张表里只出现一次。 */
 export default function SshHostRail({
   hosts, sessions, connecting, onConnect, onEdit, onDelete, onNew,
 }) {
@@ -37,13 +40,12 @@ export default function SshHostRail({
       if (!map.has(g)) map.set(g, []);
       map.get(g).push(h);
     }
+    // 组内按最近连接排：常用的自然在上，代替单独的「最近连接」区块
+    for (const list of map.values()) {
+      list.sort((a, b) => (b.last_connected_at || 0) - (a.last_connected_at || 0));
+    }
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh'));
   }, [matched]);
-
-  const recent = useMemo(
-    () => [...hosts].sort((a, b) =>
-      (b.last_connected_at || 0) - (a.last_connected_at || 0)).slice(0, 6),
-    [hosts]);
 
   const isOnline = (h) => onlineLabels.has(h.name)
     || onlineLabels.has(`${h.username}@${h.host}`);
@@ -51,11 +53,11 @@ export default function SshHostRail({
   return (
     <>
       <div className="ssh-rail-search">
-        <Input size="small" prefix={<SearchOutlined />} allowClear
+        <SearchInput size="small"
           placeholder="搜索主机、备注、IP…" value={q}
           onChange={(e) => setQ(e.target.value)} />
         <Button size="small" type="text" icon={<PlusOutlined />}
-          onClick={onNew} title="新建连接" />
+          onClick={onNew} title="录入新主机" />
       </div>
 
       <div className="ssh-rail-sec">
@@ -78,6 +80,9 @@ export default function SshHostRail({
                   <span className="nm">{h.name || h.host}</span>
                   <span className="addr">{h.host}:{h.port}</span>
                 </span>
+                {h.last_connected_at
+                  ? <span className="ago">{fmtAgo(h.last_connected_at)}</span>
+                  : null}
                 {h.os && <em className="os">{h.os.includes('Windows') ? 'Win' : 'Linux'}</em>}
                 <span className="acts" onClick={(e) => e.stopPropagation()}>
                   <Tooltip title="编辑">
@@ -95,20 +100,6 @@ export default function SshHostRail({
         ))}
         {!groups.length && <div className="ssh-side-empty">没有匹配的主机</div>}
       </div>
-
-      {!!recent.length && (
-        <div className="ssh-rail-sec">
-          <div className="ssh-grp"><span>最近连接</span></div>
-          {recent.map((h, i) => (
-            <button key={h.id} type="button" className="ssh-recent"
-              style={{ '--stagger-i': i }}
-              onClick={() => onConnect(h)}>
-              <span className="nm">{h.name || h.host}</span>
-              <span className="ago">{fmtAgo(h.last_connected_at)}</span>
-            </button>
-          ))}
-        </div>
-      )}
     </>
   );
 }

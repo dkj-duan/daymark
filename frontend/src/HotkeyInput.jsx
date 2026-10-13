@@ -97,7 +97,11 @@ function resolveModifierToken(e) {
  * 支持 Ctrl+Alt+D、F9 / A 单键，以及双击修饰键（double-ctrl 等）。
  * 值格式与后端一致：小写 + 号连接
  */
-const DOUBLE_WINDOW_MS = 600;
+
+/* 双击录入窗口必须与运行时一致（后端 hotkey.DOUBLE_TAP_WINDOW_MS = 300）：
+   录入给 600ms 会让用户用 ~500ms 的慢双击录出一个 double-*，而桌面端跑起来
+   只认 300ms，于是「录了却按不出来」。两边同步改。 */
+const DOUBLE_WINDOW_MS = 300;
 
 export default function HotkeyInput({ value, onChange, disabled, width = 220 }) {
   const [recording, setRecording] = useState(false);

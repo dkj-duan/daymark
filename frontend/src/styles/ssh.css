@@ -1,14 +1,13 @@
 /* SSH 终端页（ssh- 前缀）：舞台化工作台。
-   结构：终端永远占满中栏（topbar + 终端区 + 命令栏），
-   右侧唯一悬浮坞（服务器/信息/文件 三页签，滑动指示器）承载列表与操作，
-   铁律：固定视口高度、无全局滚动——内部各自滚动。 */
+   结构：左终端舞台（topbar + 终端区 + 命令栏）+ 右 AI 常驻栏（开合只改宽度、不遮挡），
+   会话仪表是终端区上的悬浮坞；铁律：固定视口高度、无全局滚动——内部各自滚动。 */
 
 .page-screen.ssh-screen {
   position: relative;
   height: 100%;
   min-height: 0;
   display: flex;
-  flex-direction: column;   /* 舞台化单列：上 topbar、中终端、下命令栏，悬浮坞锚在终端区 */
+  flex-direction: row;   /* 双栏工作台：左终端舞台 + 右 AI 常驻栏（不遮挡、不悬浮） */
   overflow: hidden;
   background: var(--bg);
 }
@@ -30,8 +29,7 @@
    .ssh-panel 是盖在终端区上的悬浮坞（开合不挤压终端），定位锚在
    .ssh-term-area（relative）内，随工具栏/命令栏高度自适应。 */
 .ssh-main {
-  flex: 1;
-  width: 100%;
+  flex: 1 1 0%;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -137,15 +135,6 @@
   from { opacity: 0; transform: translateX(12px); }
   to { opacity: 1; transform: none; }
 }
-.ssh-dock-servers {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.ssh-dock-servers .ssh-rail-search { flex: none; }
-.ssh-dock-servers .ssh-rail-sec { min-height: 0; }
 @media (prefers-reduced-motion: reduce) {
   .ssh-dock-pane { animation: none; }
 }
@@ -312,28 +301,10 @@
 }
 .ssh-tree-host .acts { display: none; }
 .ssh-tree-host:hover .acts { display: inline-flex; }
-.ssh-recent {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: none;
-  background: none;
-  cursor: pointer;
-  padding: 5px 8px;
-  border-radius: 8px;
-  font-size: 12px;
-  transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease-out);
-  animation: sshRowIn var(--dur-slow) var(--ease-out) both;
-  animation-delay: calc(var(--stagger-i, 0) * 45ms);
+/* 主机行内「最近连接」时间（原来树下那块独立的「最近连接」已删，主机只出现一次） */
+.ssh-tree-host .ago {
+  color: var(--text3); font-size: 11px; flex: none; white-space: nowrap;
 }
-.ssh-recent:hover { background: var(--hover); transform: translateX(2px); }
-.ssh-recent .nm {
-  flex: 1; text-align: left;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  color: var(--text);
-}
-.ssh-recent .ago { color: var(--text3); font-size: 11px; flex: none; }
 
 /* ---------- 分组头 / 主机行 / 快捷命令 / 安装条 ---------- */
 .ssh-side-sec {
@@ -804,40 +775,34 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   pointer-events: none;
 }
 
-/* ---------- AI 聊天窗（视觉层） ---------- */
+/* ---------- AI 运维助手：右侧常驻分栏（方案 A，替代旧悬浮聊天窗） ---------- */
 .ssh-ai-panel {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  width: 440px;
-  height: min(760px, calc(100% - 40px));
-  z-index: 30;
+  position: relative;
+  flex: none;
+  width: 384px;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--card, #fff);
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
-  border-radius: 16px;
-  box-shadow: var(--shadow-3, 0 16px 40px rgba(16, 24, 40, 0.18));
+  border-left: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
   overflow: hidden;
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(18px) scale(0.96);
-  transform-origin: bottom right;
-  pointer-events: none;
-  transition: opacity var(--dur) var(--ease-out),
-              transform var(--dur) var(--ease-out),
-              visibility 0s linear var(--dur) var(--ease);
+  transition: width var(--dur-slow) var(--ease-out),
+              opacity var(--dur) var(--ease-out),
+              visibility 0s linear var(--dur-slow) var(--ease);
 }
-.ssh-ai-panel.open {
-  opacity: 1; visibility: visible; transform: none; pointer-events: auto;
-  transition: opacity var(--dur) var(--ease-out),
-              transform var(--dur) var(--ease-out),
-              visibility 0s linear 0s;
+/* 满高舞台：内容区别再整页滚动/留白边，否则开合 AI 栏会把高度链搅乱 */
+.app-content:has(.ssh-screen),
+.page-fit:has(.ssh-screen) {
+  overflow: hidden;
 }
-.ssh-ai-panel.dragging {
-  transition: none; cursor: grabbing;
-  box-shadow: var(--shadow-3, 0 16px 40px rgba(16, 24, 40, 0.24)),
-              0 0 0 1px color-mix(in srgb, var(--primary) 26%, transparent);
+.app-content:has(.ssh-screen) {
+  padding: 0;
+}
+.ssh-ai-panel:not(.open) {
+  width: 0; opacity: 0; visibility: hidden; pointer-events: none;
+  border-left: none;
 }
 
 .ssh-ai-head {
@@ -846,9 +811,8 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   padding: 10px 12px;
   border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
   background: var(--surface-2, rgba(128, 128, 128, 0.04));
-  cursor: grab; user-select: none; touch-action: none;
+  user-select: none;
 }
-.ssh-ai-panel.dragging .ssh-ai-head { cursor: grabbing; }
 .ssh-ai-avatar {
   flex: none; width: 34px; height: 34px;
   border-radius: 11px; display: grid; place-items: center;
@@ -865,11 +829,13 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-ai-head .ant-btn { border-radius: 7px; color: var(--text3); }
 .ssh-ai-head .ant-btn:hover { color: var(--text); background: var(--hover); }
 
-/* 消息流 */
+/* 消息流：384px 里 16/14 的边距 + 14 的行距偏挤，长回复（分点列表）
+   读起来发闷。收到 14/12 边距、12 行距——读宽多出 4px，同时行数没少。
+   底部多留一点，最后一条气泡不会贴住工具行。 */
 .ssh-ai-list {
   flex: 1; min-height: 0;
-  display: flex; flex-direction: column; gap: 14px;
-  padding: 16px 14px;
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 14px 12px 16px;
 }
 .bubble-row { display: flex; gap: 8px; align-items: flex-end; }
 .bubble-row.user { justify-content: flex-end; }
@@ -881,8 +847,11 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .bubble-row.assistant .bub-avatar .eyt {
   width: var(--eyt-size, 24px); height: var(--eyt-size, 24px);
 }
+/* 气泡：助手侧放宽到 84%（384px 栏里长句子少折两三行，是「更流畅」的主要来源）；
+   助手侧留出头像 30 + gap 8，故实际可用约 84%。用户侧仍是 78%——
+   短句右对齐时太宽反而失去「一句话」的形态。`overflow-wrap: anywhere` 保留不动。 */
 .bubble {
-  max-width: 78%;
+  max-width: 84%;
   padding: 9px 12px;
   border-radius: 14px;
   font-size: 13px;
@@ -891,6 +860,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   overflow-wrap: anywhere;
 }
 .bubble-row.user .bubble {
+  max-width: 78%;
   background: var(--primary, #3b82f6);
   color: #fff;
   border-bottom-right-radius: 5px;
@@ -928,7 +898,10 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   padding-left: 8px;
 }
 
-/* 代码卡 */
+/* 代码卡：截图里命令卡是视觉重点，做成「一块可操作的对象」——
+   头部与代码区分明（头部实底 + 细分隔线）、命令区用面板底色留出层次、
+   横向滚动条对齐 .ssh-scroll 的 8px 细条写法（同宽同色同圆角），
+   操作按钮平时低调、hover 卡片或聚焦时才明显。 */
 .bubble .code-card {
   margin: 8px 0;
   border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.16));
@@ -938,21 +911,40 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .bubble .code-head {
   display: flex; align-items: center; justify-content: space-between;
+  gap: 6px;
   padding: 2px 6px 2px 10px;
-  background: var(--surface-2, rgba(128, 128, 128, 0.08));
+  background: var(--surface-3, rgba(128, 128, 128, 0.1));
   border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
 }
 .bubble .code-head .lang {
-  font-size: 10.5px; color: var(--text3);
+  font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--text3);
   font-family: ui-monospace, Consolas, monospace;
 }
-.bubble .code-head .ops { display: inline-flex; gap: 0; }
+.bubble .code-head .ops { display: inline-flex; gap: 0; margin-left: auto; }
+/* 操作按钮：默认柔和，hover 卡片 / 聚焦时才变实——密集四键不抢命令的视线 */
+.bubble .code-head .ops .ant-btn {
+  color: var(--text3);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.bubble .code-card:hover .code-head .ops .ant-btn { color: var(--text2); }
+.bubble .code-head .ops .ant-btn:hover { color: var(--primary); background: var(--hover); }
+.bubble .code-head .ops .ant-btn:disabled { color: var(--text3); }
 .bubble .code-card pre {
   margin: 0; padding: 10px 12px; overflow-x: auto;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 12px; line-height: 1.65; color: var(--text);
   white-space: pre;
+  scrollbar-width: thin;
 }
+/* 与 .ssh-scroll 同款细滚动条（8px / rgba(128,128,128,.28) / 圆角 4px / hover 加深） */
+.bubble .code-card pre::-webkit-scrollbar { height: 8px; width: 8px; }
+.bubble .code-card pre::-webkit-scrollbar-track { background: transparent; }
+.bubble .code-card pre::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.28);
+  border-radius: 4px;
+}
+.bubble .code-card pre::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.42); }
 .bubble code, .bubble .txt code {
   font-family: ui-monospace, Consolas, monospace; font-size: 0.92em;
   background: color-mix(in srgb, var(--text) 8%, transparent);
@@ -976,8 +968,29 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-ai-welcome .icon { font-size: 40px; }
 .ssh-ai-welcome p { font-size: 14px; font-weight: 700; color: var(--text); margin: 2px 0 0; }
 .ssh-ai-welcome span { font-size: 12px; line-height: 1.8; max-width: 300px; }
-.ssh-ai-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 10px; }
+/* 快捷提问行（空会话时出现）：它是 `.ssh-ai-panel` 的**第 3 个直接子项**，
+   夹在可伸缩的 `.ssh-ai-list` 与钉底的 `.ssh-ai-input` 之间。
+   这里必须显式 `flex: none`：不写就是 CSS 默认的 `flex: 0 1 auto`
+   （`flex-shrink: 1`），空间紧张时它会被压扁，而屏内是 `flex-wrap` 的按钮，
+   内容不会跟着缩、只会溢出自己的盒子 → 视觉上压住下面的输入区，再叠加
+   面板的 `overflow: hidden`，底部就表现为「半截文字压在窗口水印上」。
+   （`.ssh-ai-head` / `.ssh-ai-input` 早就写了 `flex: none`，唯独这里漏了。）
+   同时把「换行两行」改成**一行横向滚动**：384px 里 6 个问题排两行要 ~62px，
+   收成一行约 31px，直接省下 31px 给消息流——与工具行同一套做法，
+   既不隐藏任何提问入口，也不缩字号。 */
+.ssh-ai-chips {
+  flex: none;
+  display: flex; flex-wrap: nowrap; gap: 6px;
+  padding: 0 14px 10px;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+}
+.ssh-ai-chips::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .ssh-ai-chips button {
+  flex: none; white-space: nowrap;
   border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.2));
   background: none; cursor: pointer;
   border-radius: 999px; padding: 5px 12px;
@@ -990,20 +1003,70 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .ssh-ai-chips button:disabled { opacity: 0.5; cursor: default; }
 
-/* 输入区（CommandBar 液体输入条） */
+/* 输入区（CommandBar 液体输入条）——面板里**最不能被裁**的一段。
+   面板的直接子项共 4 个，**全部**显式 `flex: none`（head 55 / list / chips 23 /
+   input 144，高度为 Chromium 实测值，900px 视口）：剩余高度整块给
+   `.ssh-ai-list`（`flex: 1; min-height: 0`），所以「内容多了先压列表、
+   绝不反推下段固定项」这条链是闭合的——面板 `overflow: hidden` 下若真有一段
+   超预算，被裁的只会是可滚动的列表，输入区永远完整。
+   `max-height: 100%` 是双保险：将来若有人给某个子项加内边距把它顶高，
+   它会先撑到面板高度再自己内部收，而不是溢出到面板外被裁。
+   注：`.ssh-ai-input` 自身**不设** overflow，否则 Popover/液态发送键会被切。 */
 .ssh-ai-input {
-  flex: none; padding: 10px 12px 12px;
+  flex: none;
+  flex-basis: auto;
+  max-height: 100%;
+  padding: 10px 12px 12px;
   border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  background: var(--card, #fff);   /* 与面板同色：列表滚上来时不透字 */
 }
 /* goo 的填充就是 --card，与面板同色——给一块略深的凹槽当
-   「地面」，液体 bar 才读得出来 */
+   「地面」，液体 bar 才读得出来。这是刻意设计，别推翻：
+   这里只把凹槽**内缩 1px 并加一圈极淡的内描边**，让「地面」的边界
+   读得更清楚（原来凹槽与面板同宽，边缘几乎看不出来，液体条的
+   起始位置因此显得飘）。颜色全走令牌，深浅两主题自动对齐。 */
 .ssh-ai-input .cmd-root {
   background: var(--surface-2, rgba(128, 128, 128, 0.06));
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
   border-radius: 999px;
-  padding: 7px 8px;
+  padding: 6px 7px;
+  transition: border-color var(--dur-fast) var(--ease),
+              background var(--dur-fast) var(--ease);
 }
+/* 聚焦时凹槽微微加深 + 描边提亮：这一栏是「正在输入」的唯一反馈 */
+.ssh-ai-input .cmd-root:focus-within {
+  border-color: var(--primary);
+  background: var(--surface-3, rgba(128, 128, 128, 0.09));
+}
+/* 提示行：**只允许整行显示或整行不显示，绝不允许半截**。
+   它是输入区最后一行，一旦被压就会变成截图里那种「半行文字压在窗口水印上」。
+   三道闸：
+   ① `flex: none` + 固定高度（显式 16px，不随窗口变——只要它是固定高度，
+      就永远不会出现「高度够放 12px 却渲染出 5px」的半截状态）；
+   ② 矮窗口按两档 media 直接 `display: none` 整行摘掉（宁可没有）；
+   ③ `overflow: hidden` 兜底——`display: none` 之外任何意外都只裁这一行，
+      不会把上面的输入条一起推出去。 */
 .ssh-ai-hint {
-  margin-top: 6px; font-size: 10.5px; color: var(--text3); text-align: center;
+  flex: none;
+  height: 16px;
+  margin-top: 6px;
+  overflow: hidden;
+  font-size: 10.5px; line-height: 16px; color: var(--text3);
+  text-align: center;
+  white-space: nowrap; text-overflow: ellipsis;
+}
+/* 矮窗口：先收提示行（信息量最低），保住输入条与工具行。
+   阈值的来由：900 是设计基准高度；768 = head 55 + 工具行 31 + 输入区 165
+   + 列表最小可读 240 + SSH 页自身占的 ~277，再往下就到「列表只剩一两行」，
+   那时提示行的 22px 比它值钱。 */
+@media (max-height: 780px) {
+  .ssh-ai-hint { display: none; }
+}
+/* 更矮：列表已经很局促，连凹槽与工具行间距也一并收紧，把高度让给消息流 */
+@media (max-height: 640px) {
+  .ssh-ai-input { padding: 8px 10px 8px; }
+  .ssh-ai-input .cmd-root { padding: 5px 6px; }
+  .ssh-ai-tools { margin-bottom: 4px; }
 }
 
 /* 会话列表（历史）换皮 */
@@ -1047,6 +1110,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 
 /* ---------- 底部命令输入栏 ---------- */
 .ssh-cmdbar {
+  position: relative;                    /* 联想面板的定位锚（绝对定位浮在命令栏之上） */
   display: flex;
   align-items: flex-end;
   gap: 8px;
@@ -1056,33 +1120,131 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .ssh-cmdbar .prompt { color: var(--primary); font-weight: 700; padding-bottom: 6px; }
 .ssh-cmdbar .ant-input { flex: 1; }
-.ssh-cmdhist {
-  width: 360px;
-  max-height: 320px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+
+/* 命令中心联想面板：快捷命令 + 历史（聚焦或点「历史」弹出，Esc 关）
+   全站令牌：--card/--border/--text2/--text3/--hover/--primary/--primary-weak/
+   --soft-border/--shadow-2/--dur-fast/--dur/--ease/--ease-out/--enter-y，
+   不写死颜色与时长（深色模式靠令牌自动对齐）。 */
+.ssh-cmdsug {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 40;
+  display: flex; flex-direction: column; max-height: 300px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: var(--shadow-2);
+  overflow: hidden;                      /* 圆角里兜住滚动区，滚动条不出框 */
+  transform-origin: bottom center;
+  animation: sshCmdsugIn var(--dur) var(--ease-out) both;
+  scrollbar-width: thin;
 }
-.ssh-cmdhist .row { display: flex; align-items: center; gap: 4px; }
-.ssh-cmdhist .pick {
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-  border: none;
-  background: none;
-  cursor: pointer;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 12px;
-  color: var(--text);
-  padding: 5px 8px;
+/* 向上展开的小位移（--enter-y 唯一一档），别用大位移 */
+@keyframes sshCmdsugIn {
+  from { opacity: 0; transform: translateY(var(--enter-y)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+/* 滚动条对齐 .ssh-scroll：8px、rgba(128,128,128,.28)、圆角 4px、hover 加深 */
+.ssh-cmdsug .sug-body::-webkit-scrollbar { width: 8px; }
+.ssh-cmdsug .sug-body::-webkit-scrollbar-track { background: transparent; }
+.ssh-cmdsug .sug-body::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.28);
+  border-radius: 4px;
+}
+.ssh-cmdsug .sug-body::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.42); }
+/* 减少动效偏好下关掉进场（base.css 的全局兜底要保得住） */
+@media (prefers-reduced-motion: reduce) {
+  .ssh-cmdsug { animation: none; }
+}
+
+.ssh-cmdsug .sug-body { min-height: 0; overflow-y: auto; padding: 4px; }
+
+/* 分组标题＝分隔条：细线 + 小字重，两段之间视觉分明；右上角带计数 */
+.ssh-cmdsug .grp {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--text3);
+  padding: 6px 8px 5px;
+  border-bottom: 1px solid var(--soft-border);
+}
+.ssh-cmdsug .grp > span { flex: none; }
+.ssh-cmdsug .grp > b {
+  flex: none; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--text3); background: var(--hover);
+  border-radius: 999px; padding: 0 6px; line-height: 16px; font-size: 10.5px;
+}
+.ssh-cmdsug .sug-sec + .sug-sec { margin-top: 4px; }
+
+.ssh-cmdsug .row {
+  display: flex; align-items: center; gap: 4px;
   border-radius: 8px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  transition: background var(--dur-fast) var(--ease);
 }
-.ssh-cmdhist .pick:hover { background: var(--hover); }
-.ssh-cmdhist .empty { color: var(--text3); font-size: 12px; padding: 12px; text-align: center; }
+/* 悬停 / 键盘高亮同一套语言：--hover 底 + 左侧主色条 */
+.ssh-cmdsug .row:hover,
+.ssh-cmdsug .row.on {
+  background: var(--hover);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+/* 历史序号列：固定宽度 + 等宽数字，长短命令不会左右跳 */
+.ssh-cmdsug .idx {
+  flex: none; width: 22px; text-align: center;
+  font-size: 11px; color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.ssh-cmdsug .pick {
+  flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px;
+  border: none; background: none; cursor: pointer; font: inherit; text-align: left;
+  padding: 6px 8px; border-radius: 8px;
+  transition: color var(--dur-fast) var(--ease);
+}
+.ssh-cmdsug .pick:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.ssh-cmdsug .nm {
+  flex: none; max-width: 110px; font-size: 12px; font-weight: 600; color: var(--text2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ssh-cmdsug .cmd {
+  flex: 1; min-width: 0; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+  color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ssh-cmdsug .row:hover .cmd,
+.ssh-cmdsug .row.on .cmd { color: var(--text2); }
+/* 删除：只在行悬停/键盘聚焦时显现，别一直占视觉；仍是 text+danger 行内小操作 */
+.ssh-cmdsug .row .ant-btn.ant-btn-dangerous {
+  flex: none;
+  opacity: 0; pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.ssh-cmdsug .row:hover .ant-btn.ant-btn-dangerous,
+.ssh-cmdsug .row:focus-within .ant-btn.ant-btn-dangerous {
+  opacity: 1; pointer-events: auto;
+}
+/* 触摸/键盘用户拿不到 hover：聚焦到删除键时也要看得见 */
+.ssh-cmdsug .row .ant-btn.ant-btn-dangerous:focus-visible { opacity: 1; pointer-events: auto; }
+
+/* 空态：整块不渲染会更让人以为坏掉，给一行居中说明 */
+.ssh-cmdsug .sug-empty {
+  padding: 14px 12px; text-align: center;
+  font-size: 12px; color: var(--text3);
+}
+
+/* 底部提示行：只写真正实现的三个键（↑↓ / Enter / Esc） */
+.ssh-cmdsug .sug-foot {
+  flex: none; border-top: 1px solid var(--soft-border);
+  padding: 6px 10px; font-size: 11px; color: var(--text3);
+}
+
+/* 主机选择器弹层（Tab 行 ＋ 打开）：搜索 + 分组树 + 录入新主机 */
+.ssh-picker { width: 320px; display: flex; flex-direction: column; gap: 6px; }
+.ssh-picker .ssh-rail-search { flex: none; }
+.ssh-picker .ssh-rail-sec { min-height: 0; max-height: 320px; overflow-y: auto; }
+.ssh-picker-foot {
+  border-top: 1px solid var(--soft-border, #eef0f4); padding-top: 8px;
+  font-size: 11px; color: var(--text3);
+}
+
+/* 坞内仪表（信息/文件/转发）的未连接空态 */
+.ssh-dock-empty { padding: 32px 14px; text-align: center; color: var(--text3); font-size: 12.5px; line-height: 2; }
+.ssh-dock-empty b { color: var(--primary); }
 
 /* ---------- 右栏：信息卡 / 快捷命令 / 连接统计 ---------- */
 .ssh-pcard {
@@ -1256,11 +1418,21 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   color: var(--text3);
   line-height: 1.4;
 }
-.fwd-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 2px;
+/* 转发新建/编辑弹窗（SshForwardFormModal）：开关行 + 实时链路预览 */
+.fwdf-switch { display: flex; align-items: center; gap: 8px; }
+.fwdf-preview {
+  display: flex; align-items: center; gap: 8px;
+  border: 1px dashed var(--border, #c9ced6); border-radius: 10px;
+  padding: 9px 12px; background: var(--soft, transparent);
+}
+.fwdf-tag {
+  flex: none; font-size: 11px; font-weight: 700; border-radius: 999px;
+  padding: 2px 8px; background: var(--primary-weak, #eef4ff); color: var(--primary, #2563eb);
+}
+.fwdf-tag.r { background: var(--purple-bg, #f1edff); color: var(--purple, #7c5cfc); }
+.fwdf-flow {
+  min-width: 0; font-size: 12px; color: var(--text2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .snip-list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
 .snip-row { display: flex; align-items: center; gap: 4px; }
@@ -1313,28 +1485,228 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .dir-L .fwd-dir-tag { background: var(--primary-weak, #eef4ff); color: var(--primary, #2563eb); }
 .fwd-group-empty { color: var(--text3); font-size: 11.5px; padding: 4px 2px 8px; }
 
-/* 行：方向色左条 + 流向行 */
+/* 行：两行结构——头部（状态点 + 名称 + 状态 + 操作）+ 全宽链路（数据流轨道） */
 .dir-R .fwd-row { border-left: 3px solid var(--purple, #7c5cfc); }
 .dir-L .fwd-row { border-left: 3px solid var(--primary, #2563eb); }
-.fwd-row .flow { display: flex; align-items: center; gap: 5px; }
-.fwd-row .flow-dir {
-  flex: none;
-  font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 4px;
-}
-.dir-R .flow-dir { background: var(--purple-bg, #f1edff); color: var(--purple, #7c5cfc); }
-.dir-L .flow-dir { background: var(--primary-weak, #eef4ff); color: var(--primary, #2563eb); }
 .fwd-row {
-  display: flex; align-items: center; gap: 8px;
+  display: flex; flex-direction: column; gap: 7px;
   border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
-  border-radius: 10px; padding: 8px 10px;
+  border-radius: 10px; padding: 9px 11px;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
 }
 .fwd-row.err { border-color: var(--red, #dc2626); }
-.fwd-row .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border, #c9ced6); flex: none; }
-.fwd-row .dot.on { background: var(--green, #16a34a); }
-.fwd-row .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.fwd-row .t b { font-size: 12.5px; }
-.fwd-row .t span {
+/* 运行中：绿描边淡绿底；启动/停止中：主色描边 */
+.fwd-row.live {
+  border-color: color-mix(in srgb, var(--green, #16a34a) 45%, transparent);
+  background: color-mix(in srgb, var(--green, #16a34a) 5%, transparent);
+}
+.fwd-row.starting { border-color: color-mix(in srgb, var(--primary, #2563eb) 45%, transparent); }
+
+.fwd-head { display: flex; align-items: center; gap: 8px; }
+.fwd-head .nm {
+  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 700; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 状态标签固定不抢宽，超长（错误原文）截断 + title 看全文 */
+.fwd-head .ant-tag {
+  flex: none; max-width: 116px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* 链路行：全宽拓扑（等宽字体）+ 底部「数据流」虚线轨道 */
+.fwd-flowline {
+  position: relative; padding: 1px 2px 6px;
   font-size: 11px; color: var(--text3);
   font-family: ui-monospace, Consolas, monospace;
 }
-.fwd-empty { color: var(--text3); font-size: 12px; text-align: center; padding: 16px 0; }
+.fwd-flowline .flow { word-break: break-word; }
+.fwd-row.live .fwd-flowline::after,
+.fwd-row.starting .fwd-flowline::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  border-radius: 2px; background-size: 28px 2px;
+  animation: fwdFlow 1s linear infinite;
+}
+.fwd-row.live .fwd-flowline::after {
+  background-image: repeating-linear-gradient(90deg,
+    color-mix(in srgb, var(--green, #16a34a) 70%, transparent) 0 6px,
+    transparent 6px 14px);
+}
+.fwd-row.starting .fwd-flowline::after {
+  background-image: repeating-linear-gradient(90deg,
+    color-mix(in srgb, var(--primary, #2563eb) 55%, transparent) 0 6px,
+    transparent 6px 14px);
+  animation-duration: 1.6s;
+}
+
+/* ---- 状态点：停止灰 / 运行绿（呼吸光环）/ 过渡主色闪烁 ---- */
+.fwd-row .dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--border, #c9ced6);
+  flex: none; position: relative;
+}
+.fwd-row .dot.on { background: var(--green, #16a34a); }
+.fwd-row .dot.on::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%;
+  background: var(--green, #16a34a);
+  animation: fwdPing 2s var(--ease) infinite;
+}
+.fwd-row .dot.starting {
+  background: var(--primary, #2563eb);
+  animation: fwdBlink .9s ease infinite;
+}
+
+@keyframes fwdPing {
+  0% { transform: scale(1); opacity: .5; }
+  70%, 100% { transform: scale(2.8); opacity: 0; }
+}
+@keyframes fwdBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .25; }
+}
+@keyframes fwdFlow {
+  from { background-position: 0 0; }
+  to { background-position: 28px 0; }
+}
+
+/* ---- AI 面板增强：工具行 chips / 记忆弹层 / 附文件弹层 / 气泡动作 ---- */
+/* 工具行 6 个 chips：384px 面板里排两行要吃掉 ~64px，是本轮「输入区被顶掉」
+   的元凶之一。改**一行横向滚动**（不换行、不缩字、不隐藏任何入口）：
+   - `flex-wrap: nowrap` + `overflow-x: auto` → 恒定一行 31px；
+   - 滚动条全隐（Firefox scrollbar-width / WebKit ::-webkit-scrollbar），
+     但滚动能力保留，鼠标滚轮与触控板横向都能滚到（见下面 @media 的
+     `overflow-x` 兜底说明）——**没有任何 chip 够不着**；
+   - 右边缘 `mask-image` 渐隐：明确提示「右边还有」，且不依赖任何新颜色
+     令牌（用 transparent → black 的 alpha 遮罩，深浅两主题同款）。
+   为什么选横向滚动而不是「更多」Popover：低频项（画像/导出）也是**一眼可见、
+   一次点击**，Popover 会把它们变成二次点击，且要新增一套浮层样式。 */
+.ssh-ai-tools {
+  flex: none;
+  display: flex; flex-wrap: nowrap; gap: 4px;
+  margin-bottom: 6px;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none;               /* Firefox：整条隐掉 */
+  -webkit-overflow-scrolling: touch;
+  /* 右侧 18px 渐隐：内容溢出的提示，滚到底自动消失 */
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+}
+.ssh-ai-tools::-webkit-scrollbar { display: none; width: 0; height: 0; }
+/* 每个 chip 不许被压扁：横向滚动的前提是 flex 子项 `flex: none`，
+   否则它们会先尝试收缩、文字换行，反而长高成两行。 */
+.ssh-ai-tools .chip {
+  flex: none;
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, .2));
+  background: transparent; color: var(--text2);
+  font-size: 11px; line-height: 1; padding: 5px 9px; border-radius: 999px;
+  cursor: pointer; white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease);
+}
+.ssh-ai-tools .chip:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.ssh-ai-tools .chip:disabled { opacity: .45; cursor: not-allowed; }
+.ssh-ai-tools .chip.on {
+  background: var(--primary-weak); border-color: transparent;
+  color: var(--primary); font-weight: 600;
+}
+/* 键盘可达性：横向滚动容器里 Tab 到屏幕外的 chip 要能自己滚进来 */
+.ssh-ai-tools .chip:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: 1px;
+}
+.ssh-ai-filepop { display: flex; gap: 6px; width: 320px; }
+.ssh-ai-filepop .ant-input { flex: 1; min-width: 0; }
+
+.ssh-ai-mem { width: 320px; }
+.ssh-ai-mem .mem-list {
+  max-height: 240px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.ssh-ai-mem .mem-item {
+  display: flex; gap: 6px; align-items: flex-start;
+  font-size: 12px; padding: 5px 6px; border-radius: 8px; background: var(--soft);
+}
+.ssh-ai-mem .mem-item em {
+  flex: none; font-style: normal; font-size: 10px; padding: 1px 5px;
+  border-radius: 4px; background: var(--primary-weak); color: var(--primary);
+}
+.ssh-ai-mem .mem-item span {
+  flex: 1; min-width: 0; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.ssh-ai-mem .mem-empty {
+  color: var(--text3); font-size: 12px; padding: 10px; text-align: center;
+}
+.ssh-ai-mem .mem-add { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.ssh-ai-mem .mem-add-acts { display: flex; gap: 6px; justify-content: flex-end; }
+
+.bubble-acts { margin-top: 4px; }
+
+/* ---- 执行记录行 / 断线灰条 / 命令卡执行状态 ---- */
+.exec-row {
+  display: flex; align-items: center; gap: 8px; margin: 6px 0;
+  padding: 5px 10px; border-radius: 8px;
+  background: var(--soft, rgba(128, 128, 128, .08));
+  font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--text2);
+}
+.exec-row .cmd {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exec-row .st { flex: none; color: var(--text3); }
+.exec-row .st.err { color: var(--red, #dc2626); }
+.sys-row {
+  margin: 8px 0; padding: 6px 10px; border-radius: 8px; text-align: center;
+  font-size: 11px; color: var(--text3);
+  background: var(--surface-2, rgba(128, 128, 128, .08));
+}
+.code-head .run-st { flex: none; font-size: 10px; color: var(--primary); }
+.code-head .run-st.err { color: var(--red, #dc2626); }
+
+/* ---- AI 视野预览弹层（透明化：AI 这次会看到什么） ---- */
+.ssh-ai-ctx { width: 360px; max-height: 320px; overflow-y: auto; }
+.ssh-ai-ctx .ctx-sec { margin-bottom: 8px; }
+.ssh-ai-ctx .ctx-sec b {
+  display: block; font-size: 11px; color: var(--text3); margin-bottom: 3px;
+}
+.ssh-ai-ctx pre {
+  margin: 0; padding: 6px 8px; border-radius: 8px; max-height: 130px; overflow: auto;
+  background: var(--surface-2, rgba(128, 128, 128, .1));
+  font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-all;
+}
+.ssh-ai-ctx .ctx-empty {
+  color: var(--text3); font-size: 12px; padding: 10px; text-align: center;
+}
+.ssh-ai-ctx .ctx-foot {
+  font-size: 10.5px; color: var(--text3);
+  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, .12)); padding-top: 6px;
+}
+
+/* ---- 报错感知提示条 / 选中即问浮标 / 悬浮球报警脉冲 ---- */
+.ssh-ai-alert {
+  position: absolute; right: 18px; bottom: 96px; z-index: 60;
+  display: flex; align-items: center; gap: 8px; max-width: 380px;
+  padding: 8px 10px; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--red, #dc2626);
+  box-shadow: var(--shadow-2, 0 10px 28px rgba(0, 0, 0, .16));
+  font-size: 12px;
+}
+.ssh-ai-alert.shift { right: 402px; }   /* AI 栏展开时让开右栏 */
+.ssh-ai-alert .txt { min-width: 0; color: var(--text); }
+.ssh-ai-alert .txt em {
+  display: block; margin-top: 2px; font-style: normal; font-size: 10.5px;
+  color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ssh-sel-chip {
+  position: absolute; z-index: 60; display: flex; gap: 2px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow-2, 0 10px 28px rgba(0, 0, 0, .16)); padding: 3px;
+}
+.ssh-sel-chip button {
+  border: none; background: none; cursor: pointer; font: inherit; font-size: 11.5px;
+  color: var(--text2); padding: 5px 10px; border-radius: 7px;
+}
+.ssh-sel-chip button:hover { background: var(--primary-weak); color: var(--primary); }
+.ssh-ai-fab.alert { animation: fabAlert 1.6s var(--ease) infinite; }
+@keyframes fabAlert {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--red, #dc2626) 45%, transparent); }
+  60% { box-shadow: 0 0 0 14px transparent; }
+}

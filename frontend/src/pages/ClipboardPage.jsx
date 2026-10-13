@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Empty, Image, Input, Modal, Popconfirm, Tooltip } from 'antd';
+import SearchInput from '../components/SearchInput.jsx';
 import {
   CopyOutlined, DeleteOutlined, FileOutlined, FileTextOutlined,
   PictureOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SearchOutlined,
@@ -359,10 +360,7 @@ export default function ClipboardPage({ initialQ = '' }) {
 
       <div className="clip-body card">
         <div className="clip-toolbar">
-          <Input
-            allowClear
-            className="search-input"
-            prefix={<SearchOutlined />}
+          <SearchInput
             placeholder="搜索复制过的内容…"
             value={qInput}
             onChange={(e) => setQInput(e.target.value)}

@@ -76,6 +76,32 @@ class FeaturePopupReuseTest(unittest.TestCase):
         time.sleep(0.35)
         self.assertFalse(win.destroyed, "呼出之后不能再被上一次隐藏起的定时器销毁")
 
+    def test_duplicate_show_right_after_show_is_ignored(self):
+        """热键连发/注入会在刚呼出后又来一发「呼出」：不能真的把窗收起来。
+
+        否则窗口「开一下就被关」，用户看到的是一块空白/近黑的窗一闪
+        （真实反馈：『连接或取消时会出现黑色终端弹窗』）。
+        """
+        popup = make_popup()
+        win = FakeWin()
+        popup._win = win
+        popup._onscreen = True
+        popup._shown_at = time.monotonic()          # 刚刚呼出过
+        popup.show()
+        self.assertFalse(win.hidden, "去抖窗口内的重复呼出必须被丢弃，不许闪窗")
+        self.assertTrue(popup._onscreen, "仍然在屏")
+
+    def test_show_after_debounce_still_toggles_hide(self):
+        """去抖只针对「刚呼出」；隔开足够久的再按一次仍要能收起（Quake 切换）。"""
+        popup = make_popup()
+        win = FakeWin()
+        popup._win = win
+        popup._onscreen = True
+        popup._shown_at = time.monotonic() - (popup.DUP_SHOW_MS / 1000.0) - 0.5
+        popup.show()
+        self.assertTrue(win.hidden, "超过去抖窗口的正常再按仍应收起窗口")
+        self.assertFalse(popup._onscreen)
+
     def test_destroy_marks_force_close_so_teardown_is_not_blocked(self):
         """退出/回收时 X 的拦截必须放行，否则窗口关不掉、进程收不了尾。"""
         popup = make_popup()

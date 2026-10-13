@@ -488,8 +488,9 @@
 .nt-body { min-width: 0; flex: 1; }
 .nt-time { font-size: 11px; color: var(--text3); margin-top: 2px; }
 
-/* ---------- 统一搜索框规格（六页同款）：浅灰底、10px 圆角、
-   放大镜前缀、悬浮转白；Input.Search 的后缀死按钮已退役 ---------- */
+/* ---------- 统一搜索框规格（全站唯一，组件是 components/SearchInput.jsx）：
+   浅灰底、10px 圆角（small 8）、放大镜前缀、悬浮转白、聚焦主色描边；
+   Input.Search 的后缀死按钮已退役。剪贴板小窗独立包 clipboard-popup.css 有同规格副本。 */
 .search-input.ant-input-affix-wrapper {
   border-radius: 10px;
   background: var(--surface-2);

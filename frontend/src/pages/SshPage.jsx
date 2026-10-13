@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Tooltip } from 'antd';
+import { App as AntApp, Button, Popover, Tooltip } from 'antd';
 import {
   CloseOutlined, CodeOutlined, MenuFoldOutlined,
   MenuUnfoldOutlined, PlusOutlined, RobotOutlined,
@@ -23,17 +23,16 @@ import SshTermView from './SshTermView.jsx';
 import '../styles/ssh.css';
 
 const DOCK_TABS = [
-  { key: 'servers', label: '服务器' },
   { key: 'info', label: '信息' },
   { key: 'sftp', label: '文件' },
   { key: 'cmds', label: '命令' },
   { key: 'fwd', label: '转发' },
 ];
 
-/** 菜单 · SSH 终端：舞台化布局——终端与 AI 是页面主角，其余全部收进
- *  右侧悬浮坞（服务器/信息/文件 三页签，滑动指示器）。连接成功后坞自动
- *  滑走把舞台还给终端；Ctrl+K 命令面板聚合主机/命令/动作。
- *  键盘原样透传远端 shell；凭据只存本地库，API 永不回传明文。 */
+/** 菜单 · SSH 终端：舞台化布局——终端与 AI 是页面主角。会话仪表收进右侧
+ *  悬浮坞（信息/文件/命令/转发，滑动指示器）；「连谁」走 Tab 行的 ＋ 主机
+ *  选择器（与 Ctrl+K 聚合搜索同一份主机列表）。连接成功后坞自动滑走把
+ *  舞台还给终端。键盘原样透传远端 shell；凭据只存本地库，API 永不回传明文。 */
 export default function SshPage({ go }) {
   const { message } = AntApp.useApp();
   const [hosts, setHosts] = useState([]);
@@ -100,30 +99,21 @@ export default function SshPage({ go }) {
       });
     }
   };
-  /* 打开 AI 面板：面板贴着悬浮球定位（球被拖走就跟到哪），
-     展开源点设在球心 —— 视觉上面板从图标"长出来"，关闭时缩回去 */
+  /* 打开 AI 面板：右侧常驻分栏，宽度由 CSS 收放——不要再写 left/top
+     （那是旧悬浮窗的定位方式，会给 position:relative 的分栏加偏移，把终端挤没） */
   const openAiPanel = () => {
-    const ball = document.querySelector('.ssh-ai-fab');
-    const panel = document.querySelector('.ssh-ai-panel');
-    const scr = screenRef.current?.getBoundingClientRect();
-    if (ball && panel && scr) {
-      const br = ball.getBoundingClientRect();
-      const pr = panel.getBoundingClientRect();
-      const ballCx = br.left + br.width / 2 - scr.left;
-      const ballCy = br.top + br.height / 2 - scr.top;
-      const left = Math.round(Math.max(8, Math.min(
-        ballCx - pr.width + 26, scr.width - pr.width - 8)));
-      const top = Math.round(Math.max(8, Math.min(
-        ballCy - pr.height + 26, scr.height - pr.height - 8)));
-      panel.style.left = `${left}px`;
-      panel.style.top = `${top}px`;
-      panel.style.right = 'auto';
-      panel.style.bottom = 'auto';
-      panel.style.transformOrigin =
-        `${Math.round(ballCx - left)}px ${Math.round(ballCy - top)}px`;
-    }
     setAiOpen(true);
   };
+  // 自愈：清掉旧悬浮窗时代写在面板上的 inline 定位（left/top/right/bottom）
+  useEffect(() => {
+    const panel = document.querySelector('.ssh-ai-panel');
+    if (!panel) return;
+    panel.style.left = '';
+    panel.style.top = '';
+    panel.style.right = '';
+    panel.style.bottom = '';
+    panel.style.transformOrigin = '';
+  }, [aiOpen]);
   const onFabClick = () => {
     if (fabDrag.current.moved) { fabDrag.current.moved = false; return; }
     openAiPanel();
@@ -133,14 +123,21 @@ export default function SshPage({ go }) {
   // 右侧悬浮坞：唯一的信息/操作聚合区。终端优先 → 记住用户的开合选择
   const [dockOpen, setDockOpen] = useState(
     () => localStorage.getItem('vigil_ssh_panel') !== '0');
-  const [dockTab, setDockTab] = useState(
-    () => localStorage.getItem('vigil_ssh_docktab') || 'servers');
+  const [dockTab, setDockTab] = useState(() => {
+    const saved = localStorage.getItem('vigil_ssh_docktab') || '';
+    return DOCK_TABS.some((t) => t.key === saved) ? saved : 'info';   // 旧值 servers → info
+  });
   useEffect(() => {
     try { localStorage.setItem('vigil_ssh_panel', dockOpen ? '1' : '0'); } catch { /* ignore */ }
   }, [dockOpen]);
   useEffect(() => {
     try { localStorage.setItem('vigil_ssh_docktab', dockTab); } catch { /* ignore */ }
   }, [dockTab]);
+  const [pickerOpen, setPickerOpen] = useState(false);   // ＋ 主机选择器弹层
+  const [selChip, setSelChip] = useState(null);        // 终端选中即问浮标 {x,y,text}
+  const [errAlert, setErrAlert] = useState(null);      // 报错感知提示 {text}
+  const [askReq, setAskReq] = useState(null);          // 唤起 AI 面板 {n,text,mode}
+
   const openDock = (tab) => {
     setDockOpen(true);
     setDockTab(tab);
@@ -256,6 +253,9 @@ export default function SshPage({ go }) {
   };
 
   /* ---------- 终端会话 ---------- */
+  const activeIdRef = useRef('');
+  activeIdRef.current = activeId;
+  const errScanAtRef = useRef(0);                       // 报错感知去抖（60s）
   const writeB64 = useCallback((sid, b64) => {
     const t = termsRef.current[sid];
     if (!t || !b64) return;
@@ -265,6 +265,17 @@ export default function SshPage({ go }) {
     t.sanitizer ??= new TermStreamSanitizer();
     const bytes = t.sanitizer.feed(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)));
     if (bytes.length) t.term.write(bytes);
+    // 报错感知：活动会话输出里扫到典型错误标记 → 浮出「要 AI 分析吗」
+    if (bytes.length && sid === activeIdRef.current) {
+      const text = new TextDecoder('utf-8').decode(bytes);
+      if (/\b(error|failed|failure|fatal|panic|traceback|exception|refused|denied)\b|失败|错误|拒绝/i.test(text)) {
+        const now = Date.now();
+        if (now - errScanAtRef.current > 60000) {
+          errScanAtRef.current = now;
+          setErrAlert({ text: text.replace(/\s+/g, ' ').trim().slice(-160) });
+        }
+      }
+    }
   }, []);
 
   // 从前端会话表摘除（服务端 gone/closed 或主动关闭）。同步改 ref：
@@ -614,11 +625,53 @@ export default function SshPage({ go }) {
                 <span className="ssh-tab-dot pulse" /><span className="t">连接中…</span>
               </span>
             )}
-            <button type="button" className="ssh-tab-add" title="新建连接"
-              onClick={() => openHostModal(null)}><PlusOutlined /></button>
+            <Popover
+              trigger="click" placement="bottomRight"
+              open={pickerOpen} onOpenChange={setPickerOpen}
+              title="连接主机"
+              content={(
+                <div className="ssh-picker">
+                  {sshReady === false && (
+                    <div className="ssh-install">
+                      <span>SSH 终端需要 paramiko 组件（含依赖约 10MB，国内镜像）</span>
+                      <Button size="small" type="primary" ghost loading={installing}
+                        onClick={installParamiko}>一键安装</Button>
+                    </div>
+                  )}
+                  <SshHostRail
+                    hosts={hosts}
+                    sessions={sessions}
+                    connecting={connecting}
+                    onConnect={(h) => { setPickerOpen(false); connectHost(h); }}
+                    onEdit={(h) => { setPickerOpen(false); openHostModal(h); }}
+                    onDelete={deleteHost}
+                    onNew={() => { setPickerOpen(false); openHostModal(null); }}
+                  />
+                  <div className="ssh-picker-foot">点主机即连接 · Ctrl+K 可全局搜索主机 / 命令 / 动作</div>
+                </div>
+              )}>
+              <button type="button" className="ssh-tab-add" title="选择主机连接"
+                aria-label="选择主机连接"><PlusOutlined /></button>
+            </Popover>
           </div>
         </div>
-        <div className="ssh-term-area">
+        <div className="ssh-term-area"
+          onMouseUp={(e) => {
+            if (e.target.closest('.ssh-sel-chip')) return;
+            const sel = String(
+              termsRef.current[activeId]?.term?.getSelection() || '').trim();
+            if (!sel) { setSelChip(null); return; }
+            const rect = screenRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            setSelChip({
+              x: Math.min(e.clientX - rect.left + 8, rect.width - 150),
+              y: Math.min(e.clientY - rect.top + 8, rect.height - 40),
+              text: sel,
+            });
+          }}
+          onMouseDown={(e) => {
+            if (!e.target.closest('.ssh-sel-chip')) setSelChip(null);
+          }}>
           {sessions.map((s) => (
             <SshTermView key={s.id} sid={s.id} active={activeId === s.id}
               onReady={onTermReady} onDispose={onTermDispose}
@@ -627,7 +680,7 @@ export default function SshPage({ go }) {
           {!sessions.length && (
             <div className="ssh-welcome">
               <CodeOutlined className="icon" />
-              <p>从右侧「服务器」选择主机连接，或按 Ctrl+K 搜索</p>
+              <p>点上方 ＋ 选择主机连接，或按 Ctrl+K 搜索</p>
               <span>
                 支持密码 / 私钥登录 · Tab 补全与控制键原样透传 ·
                 会话保活 · 断线提示 · SFTP 文件互传
@@ -655,27 +708,14 @@ export default function SshPage({ go }) {
             </div>
             <div className="ssh-dock-body ssh-scroll">
               <div key={dockTab} className="ssh-dock-pane">
-                {dockTab === 'servers' && (
-                  <div className="ssh-dock-servers">
-                    {sshReady === false && (
-                      <div className="ssh-install">
-                        <span>SSH 终端需要 paramiko 组件（含依赖约 10MB，国内镜像）</span>
-                        <Button size="small" type="primary" ghost loading={installing}
-                          onClick={installParamiko}>一键安装</Button>
-                      </div>
-                    )}
-                    <SshHostRail
-                      hosts={hosts}
-                      sessions={sessions}
-                      connecting={connecting}
-                      onConnect={connectHost}
-                      onEdit={openHostModal}
-                      onDelete={deleteHost}
-                      onNew={() => openHostModal(null)}
-                    />
+                {['info', 'sftp', 'fwd'].includes(dockTab) && !activeSess && (
+                  <div className="ssh-dock-empty">
+                    未连接：点上方 <b>＋</b> 选择主机连接<br />
+                    连接后这里显示{dockTab === 'info' ? '服务器信息'
+                      : dockTab === 'sftp' ? '文件互传' : '端口转发'}
                   </div>
                 )}
-                {dockTab === 'info' && (
+                {dockTab === 'info' && activeSess && (
                   <SshSidePanel
                     host={hosts.find((h) => h.name === activeSess?.label
                       || `${h.username}@${h.host}` === activeSess?.label)}
@@ -691,7 +731,7 @@ export default function SshPage({ go }) {
                     onOpenForwards={() => openDock('fwd')}
                   />
                 )}
-                {dockTab === 'sftp' && (
+                {dockTab === 'sftp' && activeSess && (
                   <SshSftpPanel
                     list={sftpList} busy={sftpBusy} connected={!!activeId}
                     onNavigate={sftpLoad}
@@ -707,7 +747,7 @@ export default function SshPage({ go }) {
                     onDeleteSnip={deleteSnip} onNewSnip={() => setSnipForm({ name: '', command: '' })}
                   />
                 )}
-                {dockTab === 'fwd' && (
+                {dockTab === 'fwd' && activeSess && (
                   <SshForwardCard
                     hostKey={activeSess?.host_key || ''}
                     sessionId={activeId} live={live}
@@ -720,6 +760,7 @@ export default function SshPage({ go }) {
         <div className="ssh-cmdbar-slot">
           <SshCommandBar
             sessionId={activeId}
+            snips={allSnips}
             sendToTerminal={(t) => sendRef.current?.(activeId, t)}
           />
         </div>
@@ -737,9 +778,50 @@ export default function SshPage({ go }) {
       <SshHostModal form={hostModal} hosts={hosts} onChange={setHostModal}
         onSave={saveHost} onClose={() => setHostModal(null)} />
 
+      {/* 报错感知提示条 + 选中即问浮标（都贴 AI 悬浮球一侧出现） */}
+      {errAlert && (
+        <div className={`ssh-ai-alert${aiOpen ? ' shift' : ''}`}>
+          <span className="txt">
+            发现报错，要 AI 分析吗？<em>{errAlert.text}</em>
+          </span>
+          <Button size="small" type="primary"
+            onClick={() => {
+              setAskReq({ n: Date.now(), mode: 'ask',
+                text: '分析我屏幕上最近的报错：定位根因并给出处理命令' });
+              setAiOpen(true);
+              setErrAlert(null);
+            }}>
+            分析
+          </Button>
+          <Button size="small" type="text" onClick={() => setErrAlert(null)}>忽略</Button>
+        </div>
+      )}
+      {selChip && (
+        <div className="ssh-sel-chip" style={{ left: selChip.x, top: selChip.y }}>
+          <button type="button" onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setAskReq({ n: Date.now(), mode: 'fill',
+                text: `> 选中的终端内容：\n${selChip.text}\n` });
+              setAiOpen(true);
+              setSelChip(null);
+            }}>
+            问 AI
+          </button>
+          <button type="button" onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setAskReq({ n: Date.now(), mode: 'ask',
+                text: `解释这段终端输出（可能截断）：\n\`\`\`\n${selChip.text}\n\`\`\`` });
+              setAiOpen(true);
+              setSelChip(null);
+            }}>
+            解释这段
+          </button>
+        </div>
+      )}
+
       {/* AI 悬浮球（右下角）：不跟鼠标，自带随机意识四处看；可拖动挪位（位置记忆） */}
       <button type="button"
-        className={`ssh-ai-fab${aiOpen ? ' hide' : ''}${fabDragging ? ' dragging' : ''}`}
+        className={`ssh-ai-fab${aiOpen ? ' hide' : ''}${fabDragging ? ' dragging' : ''}${errAlert ? ' alert' : ''}`}
         style={fabPos ? { left: fabPos.left, top: fabPos.top,
                           right: 'auto', bottom: 'auto' } : undefined}
         onPointerDown={onFabPointerDown} onPointerMove={onFabPointerMove}
@@ -750,16 +832,18 @@ export default function SshPage({ go }) {
         <EyeTracker size={44} shape="Cube" eyes="Slant" idle />
       </button>
 
-      {/* AI 悬浮聊天窗：常驻 DOM 双向过渡；会话/历史逻辑在组件内 */}
+      {/* AI 运维助手：右侧常驻分栏；会话/历史逻辑在组件内 */}
       <SshAiPanel
         open={aiOpen} onOpenChange={setAiOpen}
-        containerRef={screenRef}
         sessionId={activeId}
         sessionLabel={live ? activeSess?.label || '' : ''}
         hostKey={activeSess?.host_key || ''}
         hostLabel={activeSess?.label || ''}
         llmHasKey={llmHasKey}
         sendToTerminal={(cmd) => sendRef.current?.(activeId, `${cmd}\n`)}
+        getSelection={() => termsRef.current[activeId]?.term?.getSelection() || ''}
+        askReq={askReq}
+        sessionDown={!!activeSess?.closed}
         go={go}
       />
     </div>

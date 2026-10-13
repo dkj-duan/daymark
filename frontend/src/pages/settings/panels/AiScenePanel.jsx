@@ -31,7 +31,7 @@ function ConnectionSelect({ value, onChange, connections, placeholder }) {
 /** 场景通用行：连接 / 模型覆盖 / 思考开关（可选）/ 人设追加 / 温度 / 输出上限。 */
 function SceneRows({
   scene, setScene, connections, tempHint, tokensHint, personaHint, personaPlaceholder,
-  onThinking, thinkingLabel = '思考开关', thinkingHint,
+  onThinking, thinkingLabel = '思考开关', thinkingHint, screenKb = false,
 }) {
   return (
     <SettingRows>
@@ -72,6 +72,14 @@ function SceneRows({
                      value={scene.max_tokens ?? 4000}
                      onChange={(v) => setScene({ max_tokens: v ?? 4000 })} />
       </SettingRow>
+      {screenKb && (
+        <SettingRow label="屏幕上下文"
+          hint="「附终端输出」带多少 KB 终端尾部给 AI（4~256）；一轮跑很多命令就调大">
+          <InputNumber min={4} max={256} step={4}
+                       value={scene.screen_kb ?? 32}
+                       onChange={(v) => setScene({ screen_kb: v ?? 32 })} />
+        </SettingRow>
+      )}
     </SettingRows>
   );
 }
@@ -92,6 +100,7 @@ export function SshAiPanel({ scene, setScene, connections }) {
         personaPlaceholder="例如 生产环境全是 Ubuntu 22.04；不得建议直接改 /etc/hosts"
         tempHint="-1 = 跟随内置值（0.4）；0 更稳定，越高越发散"
         tokensHint="跟随全局 Max Tokens；填更高则以更高者为准"
+        screenKb
       />
     </div>
   );

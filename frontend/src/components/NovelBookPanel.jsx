@@ -4,6 +4,7 @@
    阅读优先：每个页签先给结论，要动手就地展开（失焦保存 / 就地弹窗）。 */
 import React, { useEffect, useMemo, useState } from 'react';
 import { App as AntApp, Button, Empty, Modal, Tag } from 'antd';
+import SearchInput from './SearchInput.jsx';
 import {
   CheckOutlined, CloseOutlined, PlusOutlined, RobotOutlined, SearchOutlined,
   ThunderboltOutlined,
@@ -222,11 +223,9 @@ export default function NovelBookPanel({
           {cats && (
             <div className="nbp-sec">
               <div className="nvb-tools">
-                <div className="nvb-search">
-                  <SearchOutlined />
-                  <input placeholder="搜索设定…" value={query} maxLength={50}
-                         onChange={(e) => setQuery(e.target.value)} />
-                </div>
+                <SearchInput size="small" className="nvb-search"
+                             placeholder="搜索设定…" value={query} maxLength={50}
+                             onChange={(e) => setQuery(e.target.value)} />
               </div>
               {cats.length > 1 && (
                 <div className="nvb-chips">

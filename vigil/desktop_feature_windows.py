@@ -6,6 +6,7 @@
 """
 import logging
 import threading
+import time
 
 from .desktop_win32 import (
     _foreground_hwnd,
@@ -28,6 +29,13 @@ class WebviewFeaturePopup:
 
     HIDE_TTL = 600.0
 
+    # 同一方向的重复触发去抖：热键「刚开就又被关」时窗口会闪一下（用户看到的是
+    # 一个空白/近黑的窗一闪而过）。RegisterHotKey 的热键在长按/连发、以及某些
+    # 输入法或宏软件注入按键时会连发；两次「呼出」间隔小于这个阈值不可能是有意
+    # 的 Quake 切换（人类连按不会这么快），按重复信号丢弃。
+    # 只去抖同方向的「再次呼出」——hide→show（想立刻唤回）不受影响。
+    DUP_SHOW_MS = 260
+
     def __init__(self, base_url, feature, js_api_factory, force_topmost):
         self._url = base_url.rstrip("/") + feature.path
         self._feature = feature
@@ -38,6 +46,7 @@ class WebviewFeaturePopup:
         self._lock = threading.Lock()
         self._idle = None
         self._force_close = False
+        self._shown_at = 0.0     # 上次「呼出」的单调时刻（同方向去抖用）
         # 剪贴板小窗：呼出前记下用户所在窗口；点条目复制后关窗时粘回去
         self._prev_hwnd = None
         self._pending_paste = False
@@ -72,6 +81,13 @@ class WebviewFeaturePopup:
                 # 注意必须内联隐藏、不能调 self.hide()——它会同线程重入
                 # 这把 _lock 直接死锁（热键线程冻结、窗口永远关不上）。
                 if self._onscreen:
+                    # 去抖：刚呼出就又来一发「呼出」＝热键连发/注入的重复信号，
+                    # 不是用户想收起。直接忽略，否则窗口开一下就被关（闪黑窗）。
+                    now = time.monotonic()
+                    if (now - self._shown_at) * 1000.0 < self.DUP_SHOW_MS:
+                        log.info("忽略 %s 小窗的重复呼出（间隔 %.0fms < %dms，防闪窗）",
+                                 self.key, (now - self._shown_at) * 1000.0, self.DUP_SHOW_MS)
+                        return
                     self._onscreen = False
                     try:
                         win.hide()
@@ -87,7 +103,9 @@ class WebviewFeaturePopup:
                     pass
                 self._force_topmost(win)
                 self._onscreen = True
+                self._shown_at = time.monotonic()
                 self._notify_reshow(win)
+                log.info("呼出 %s 小窗（复用已存在的窗口）", self.key)
                 return
             # 复用路径不碰 webview；只有真要新建窗口才 import（缺包时也只影响新建）
             import webview as wv
@@ -96,6 +114,11 @@ class WebviewFeaturePopup:
             win = wv.create_window(
                 feat.title, self._url, width=feat.width, height=feat.height,
                 resizable=feat.resizable, on_top=True,
+                # 先隐藏创建、由 _force_topmost 在 WebView2 就绪后调 pywebview 的
+                # show() 显示：可见创建的窗在首帧绘制前就已在屏上，用户看到的是一块
+                # 空白/近黑的窗一闪（本文件顶注与 desktop_popup._place 都记着这个坑：
+                # hidden 窗里 WebView2 渲染挂起，也绝不能靠原生 ShowWindow 显示）。
+                hidden=True,
                 frameless=bool(getattr(feat, "frameless", False)),
                 # easy_drag 会把整窗都变成拖动区（终端里选字就废了）；无边框窗改由
                 # 页面里标了 .pywebview-drag-region 的元素拖动，见前端的 .sshq-bar。
@@ -125,6 +148,8 @@ class WebviewFeaturePopup:
             windows_registry.setdefault(feat.key, []).append(win)
             self._force_topmost(win)
             self._onscreen = True
+            self._shown_at = time.monotonic()
+            log.info("呼出 %s 小窗（新建窗口，隐藏创建后由 _force_topmost 显示）", self.key)
 
     def hide(self) -> bool:
         """隐藏当前窗口并起超时销毁；没有窗口可隐藏时返回 False。

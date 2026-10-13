@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Empty, Input, Popconfirm, Space, Spin, Tag, Tooltip } from 'antd';
+import SearchInput from '../components/SearchInput.jsx';
 import { Image as AntImage } from 'antd';
 import {
   AimOutlined, CameraOutlined, ClearOutlined, CopyOutlined, FileImageOutlined,
@@ -385,12 +386,10 @@ export default function ScreenshotPage() {
             )}
           </span>
           <Space size={6}>
-            <Input
+            <SearchInput
               size="small"
-              allowClear
               value={libQ}
               placeholder="搜图里的文字…"
-              prefix={<SearchOutlined />}
               style={{ width: 200 }}
               onChange={(e) => setLibQ(e.target.value)}
               onPressEnter={() => loadLib()}

@@ -5,8 +5,34 @@
 import logging
 import os
 import threading
+import time
 
 log = logging.getLogger("vigil.desktop")
+
+# 程序自身合成按键的时刻（monotonic）。小窗抢前台会点一下 Alt、剪贴板回粘会点
+# Ctrl+V，这些注入事件同样会进低级键盘钩子与 RegisterHotKey 的判定：如果用户刚好
+# 在打字（比如敲 s），就会凑出 Ctrl+Alt+S 这类组合，把热键小窗「自己」弹出来
+# （真实反馈：没按热键却闪出黑色终端小窗）。这里记一笔，供 hotkey/_fire 与
+# 双击钩子忽略紧随其后的「非用户本意」触发。
+_synthetic_at = 0.0
+
+
+def note_synthetic_input():
+    """标记：刚刚注入了合成按键。"""
+    global _synthetic_at
+    _synthetic_at = time.monotonic()
+
+
+def synthetic_input_age_ms():
+    """距上次合成按键的毫秒数；从未注入返回一个很大的值。"""
+    if not _synthetic_at:
+        return float("inf")
+    return (time.monotonic() - _synthetic_at) * 1000.0
+
+
+def synthetic_input_recently(ms=350.0) -> bool:
+    """最近的合成按键是否近到可能污染热键判定。"""
+    return synthetic_input_age_ms() < ms
 
 
 def _handle_to_int(handle):
@@ -231,6 +257,7 @@ def _send_ctrl_v(u32=None, sleep=None) -> bool:
     sleep = sleep or _time.sleep
     VK_CONTROL, VK_V, KEYUP = 0x11, 0x56, 0x0002
     try:
+        note_synthetic_input()
         u32.keybd_event(VK_CONTROL, 0, 0, 0)
         u32.keybd_event(VK_V, 0, 0, 0)
         u32.keybd_event(VK_V, 0, KEYUP, 0)
@@ -301,6 +328,7 @@ def _steal_foreground(raw, u32=None, k32=None, sleep=None, attempts=6):
                         and u32.AttachThreadInput(cur_tid, fg_tid, True))
         try:
             if i >= 2:
+                note_synthetic_input()
                 u32.keybd_event(0x12, 0, 0, 0)       # VK_MENU 按下
                 u32.keybd_event(0x12, 0, 0x0002, 0)  # KEYEVENTF_KEYUP 抬起
             u32.SetForegroundWindow(hwnd)
@@ -350,6 +378,24 @@ def _force_topmost(win_target):
         # 句柄型返回值必须显式声明 c_void_p，否则 ctypes 按 c_int 截断，
         # 副屏（句柄常落在 32 位以上）上就会拿到错的 HMONITOR / HWND
         u32.MonitorFromPoint.restype = ctypes.c_void_p
+        revealed = False
+
+        def _reveal():
+            """用 pywebview 的 show() 显示（不能靠原生 SW_SHOW/SWP_SHOWWINDOW）。
+
+            小窗现在是 hidden 创建的：hidden 窗里 WebView2 的渲染是挂起的，
+            原生显示不会同步控制器可见性，窗口会停在空白/近黑不绘制
+            （同 desktop_popup._place / desktop_ocr_panel 的说明）。
+            """
+            nonlocal revealed
+            if revealed:
+                return
+            revealed = True
+            try:
+                win_target.show()
+            except Exception:
+                log.debug("显示小窗失败（窗口可能已销毁）", exc_info=True)
+
         for _ in range(60):  # 最多等 3 秒句柄就绪
             raw = window_hwnd(win_target)
             if not raw:
@@ -358,6 +404,7 @@ def _force_topmost(win_target):
             hwnd = ctypes.c_void_p(raw)
             rect = RECT()
             if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                _reveal()
                 return
             pt = POINT()
             u32.GetCursorPos(ctypes.byref(pt))
@@ -365,20 +412,25 @@ def _force_topmost(win_target):
             mi = MONITORINFO()
             mi.cbSize = ctypes.sizeof(MONITORINFO)
             if not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
+                _reveal()
                 return
             w, h = rect.right - rect.left, rect.bottom - rect.top
             x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) // 2
             y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) // 2
-            # NOSIZE|SHOWWINDOW —— 不能带 SWP_NOMOVE，否则算好的居中坐标会被
-            # Windows 忽略，双屏下小窗永远停在创建时那块屏；也不要 NOACTIVATE：
-            # 热键小窗就是要抢激活，显示时顺手激活比事后补更可靠
-            u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, 0, 0,
-                             0x0001 | 0x0040)
+            # NOSIZE —— 不能带 SWP_NOMOVE，否则算好的居中坐标会被 Windows 忽略，
+            # 双屏下小窗永远停在创建时那块屏；也不要 NOACTIVATE：热键小窗就是要
+            # 抢激活，显示时顺手激活比事后补更可靠。
+            # 这里不带 SWP_SHOWWINDOW：先把位置/置顶摆好，再用 pywebview 的
+            # show() 露出来，避免「原生显示但未绘制」的空白窗。
+            u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, 0, 0, 0x0001)
+            _reveal()
             # 前台锁下 SetForegroundWindow 静默失败是常态（窗口弹出来了、打字还
             # 落在别的程序上），必须校验重试，见 _steal_foreground
             if not _steal_foreground(raw):
                 log.debug("小窗未抢到前台焦点（前台可能被高权限/全屏程序锁住）")
             _focus_page_input(win_target)  # DOM 焦点再钉一次输入框
             return
+        # 3 秒还没等到句柄：兜底也要把窗显示出来，别让热键看起来毫无反应
+        _reveal()
 
     threading.Thread(target=_poll, name="vigil-popup-summon", daemon=True).start()

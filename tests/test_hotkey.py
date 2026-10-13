@@ -1,6 +1,7 @@
 """热键格式解析：组合键 / 单键 / 双击修饰键（double-ctrl 等）。"""
 import os
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -170,6 +171,154 @@ class DoubleTapHookTest(unittest.TestCase):
         self._feed(t, False, 0xA0, 40100)
         self._feed(t, True, 0xA0, 40200)
         self.assertEqual(fired, [1, 1])
+
+    def test_injected_keys_do_not_trigger(self):
+        """合成按键不算用户手势：抢前台的 Alt 点按 + 回粘的 Ctrl+V 都是注入的，
+        不排除的话两次自身注入就会凑成「双击修饰键」把剪贴板/待办小窗自己弹出来。
+        """
+        from vigil.hotkey import _WinDoubleTapThread
+
+        class KB:
+            pass
+
+        fired = []
+        t = _WinDoubleTapThread("double-alt", lambda: fired.append(1), window_ms=500)
+        alt = 0xA4
+        injected = 0x10  # LLKHF_INJECTED
+        # 两次「注入的」Alt 按下-松开-按下，本该凑成双击，但必须被忽略
+        for time_ms in (1000, 1100, 1200):
+            kb = KB()
+            kb.vkCode = alt
+            kb.time = time_ms
+            kb.flags = injected
+            t._observe(t.WM_KEYDOWN if time_ms in (1000, 1200) else t.WM_KEYUP, kb)
+        self.assertEqual(fired, [], "注入事件不能触发双击热键")
+
+
+class DoubleTapWindowTest(unittest.TestCase):
+    """双击窗口＝300ms：从第一次按下算到第二次按下，超时那两下单击绝不呼出。
+
+    真实反馈：「两次单击很长时间了，还能呼出小窗」——旧窗口 500ms 对手感太长。
+    """
+
+    def test_default_window_is_300ms(self):
+        from vigil.hotkey import DOUBLE_TAP_WINDOW_MS
+        self.assertEqual(DOUBLE_TAP_WINDOW_MS, 300)
+
+    @staticmethod
+    def _fires(gap_ms, window_ms=None):
+        from vigil.hotkey import _WinDoubleTapThread
+
+        class KB:
+            pass
+
+        fired = []
+        kwargs = {} if window_ms is None else {"window_ms": window_ms}
+        t = _WinDoubleTapThread("double-ctrl", lambda: fired.append(1), **kwargs)
+        t._on_fire = lambda: fired.append(1)      # 同步化，避免线程竞态
+        ctrl = 0xA2
+        seq = [(True, 1000), (False, 1010), (True, 1000 + gap_ms), (False, 1010 + gap_ms)]
+        for keydown, tm in seq:
+            kb = KB()
+            kb.vkCode, kb.time, kb.flags = ctrl, tm, 0
+            t._observe(t.WM_KEYDOWN if keydown else t.WM_KEYUP, kb)
+        return bool(fired)
+
+    def test_boundary_300_fires_301_does_not(self):
+        self.assertTrue(self._fires(300), "恰好 300ms 内的两下应触发")
+        self.assertFalse(self._fires(301), "超过 300ms 就不能再触发")
+
+    def test_long_gap_never_fires(self):
+        for gap in (500, 800, 5000, 60000):
+            self.assertFalse(self._fires(gap), f"{gap}ms 的两下单击不该呼出小窗")
+
+    def test_short_gap_fires(self):
+        for gap in (80, 150, 250):
+            self.assertTrue(self._fires(gap), f"{gap}ms 的连击应触发")
+
+    def test_wrapped_timestamp_does_not_fire(self):
+        """kb.time 是 32 位系统毫秒计数（约 49.7 天回绕），差值可能为负；
+        负数必须当无效，否则回绕那一下会被当成「刚刚双击」误触发。"""
+        from vigil.hotkey import _WinDoubleTapThread
+
+        class KB:
+            pass
+
+        fired = []
+        t = _WinDoubleTapThread("double-ctrl", lambda: None)
+        t._on_fire = lambda: fired.append(1)
+        wrap = 2 ** 32
+        near = wrap - 200
+        seq = [(True, near), (False, near + 50), (True, 300), (False, 350)]
+        for keydown, tm in seq:
+            kb = KB()
+            kb.vkCode, kb.time, kb.flags = 0xA2, tm, 0
+            t._observe(t.WM_KEYDOWN if keydown else t.WM_KEYUP, kb)
+        self.assertEqual(fired, [], "时间戳回绕不得触发双击")
+
+    def test_frontend_recorder_window_matches_runtime(self):
+        """录入端的双击窗口必须与运行时一致。
+
+        契约测试（文本）：前端 HotkeyInput.jsx 的 DOUBLE_WINDOW_MS 若与后端
+        DOUBLE_TAP_WINDOW_MS 漂移，就会出现「用慢双击录出 double-ctrl，
+        运行时却按不出来」——录了等于没录。
+        """
+        import re
+        from vigil.hotkey import DOUBLE_TAP_WINDOW_MS
+
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "frontend", "src", "HotkeyInput.jsx")
+        with open(path, encoding="utf-8") as fh:
+            src = fh.read()
+        m = re.search(r"const\s+DOUBLE_WINDOW_MS\s*=\s*(\d+)", src)
+        self.assertIsNotNone(m, "HotkeyInput.jsx 里找不到 DOUBLE_WINDOW_MS")
+        self.assertEqual(int(m.group(1)), DOUBLE_TAP_WINDOW_MS,
+                         "前端录入窗口与后端运行时窗口必须一致")
+
+
+class SyntheticInputGuardTest(unittest.TestCase):
+    """程序自身注入按键后，紧跟其后的热键触发要当噪声丢掉。"""
+
+    def setUp(self):
+        from vigil import desktop_win32 as dw
+        self.dw = dw
+        self._saved = dw._synthetic_at
+        dw._synthetic_at = 0.0
+
+    def tearDown(self):
+        self.dw._synthetic_at = self._saved
+
+    def test_idle_is_not_recent(self):
+        self.assertFalse(self.dw.synthetic_input_recently())
+        self.assertEqual(self.dw.synthetic_input_age_ms(), float("inf"))
+
+    def test_just_injected_is_recent(self):
+        self.dw.note_synthetic_input()
+        self.assertTrue(self.dw.synthetic_input_recently())
+        self.assertLess(self.dw.synthetic_input_age_ms(), 350.0)
+
+    def test_old_injection_is_not_recent(self):
+        self.dw.note_synthetic_input()
+        self.dw._synthetic_at -= 10.0          # 10 秒前
+        self.assertFalse(self.dw.synthetic_input_recently())
+
+    def test_fire_skips_when_synthetic_input_is_close(self):
+        """_fire 在自身注入近旁必须直接返回，不呼出窗口。"""
+        from vigil.hotkey import HotkeyListener
+
+        shown = []
+        popup = type("P", (), {"show": lambda self: shown.append(1)})()
+        listener = HotkeyListener(types.SimpleNamespace(), popup=popup,
+                                  config_fn=lambda s: (True, "ctrl+alt+s"))
+        listener._combo = "ctrl+alt+s"
+        self.dw.note_synthetic_input()
+        listener._fire()
+        self.assertEqual(shown, [], "自身注入近旁的热键触发必须被丢弃")
+        listener._fire()  # 仍然在窗口内
+        self.assertEqual(shown, [])
+        self.dw._synthetic_at = 0.0        # 恢复正常
+        listener._fire()
+        self.assertEqual(shown, [1], "正常热键必须照旧呼出")
 
 
 if __name__ == "__main__":

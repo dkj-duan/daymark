@@ -11,28 +11,8 @@
 }
 
 /* ---- 页头：列表页统一走 components/PageHead.jsx（样式在 base.css 的 .page-head）；
-       这里只留页头内笔记自己的控件（搜索框 / 同步 chip） ---- */
-.notes-search {
-  display: flex; align-items: center; gap: 6px; flex: none; width: 260px;
-  border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px;
-  background: var(--surface-2); color: var(--text3);
-  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), width var(--dur) var(--ease), background var(--dur-fast) var(--ease);
-}
-.notes-search:focus-within {
-  width: 340px; border-color: var(--primary); background: var(--card);
-  box-shadow: 0 0 0 2px var(--primary-weak);
-}
-.notes-search .ns-ico { font-size: 12px; }
-.notes-search input {
-  flex: 1; min-width: 0; border: none; outline: none; background: transparent;
-  font: inherit; font-size: 12.5px; color: var(--text);
-}
-.notes-search input::placeholder { color: var(--text3); }
-.ns-clear {
-  border: none; background: none; cursor: pointer; color: var(--text3);
-  font-size: 10px; padding: 2px; display: flex; border-radius: 50%;
-}
-.ns-clear:hover { color: var(--text); background: var(--surface-3); }
+       搜索框已统一走 components/SearchInput.jsx（规格在 misc.css 的 .search-input，
+       自绘 .notes-search 胶囊与 .ns-clear 已删）；这里只剩笔记自己的同步 chip ---- */
 /* 页头动作区一律用 antd 默认尺寸（规格在 base.css），这里只管笔记自己的同步 chip */
 .page-head .notes-sync-chip {
   height: 28px;

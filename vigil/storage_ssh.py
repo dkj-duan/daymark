@@ -220,6 +220,46 @@ class SshStorageMixin:
         self._execute("UPDATE ssh_hosts SET os = ? WHERE id = ?",
                       (str(os_name or "")[:40], int(hid)))
 
+    # ---------- SSH AI 记忆（主机画像 / 全局回答偏好） ----------
+
+    def add_ssh_ai_memory(self, scope: str, content: str) -> int:
+        now = _now_ms()
+        cur = self._execute(
+            "INSERT INTO ssh_ai_memory (scope, content, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (str(scope or "*"), str(content or "").strip()[:2000], now, now))
+        return int(cur.lastrowid)
+
+    def update_ssh_ai_memory(self, mid: int, content: str) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE ssh_ai_memory SET content = ?, updated_at = ? "
+                "WHERE id = ?",
+                (str(content or "").strip()[:2000], _now_ms(), int(mid)))
+            self._db.commit()
+        return cur.rowcount > 0
+
+    def list_ssh_ai_memory(self, scope: str) -> list[dict]:
+        rows = self._fetch_all(
+            "SELECT id, scope, content, updated_at FROM ssh_ai_memory "
+            "WHERE scope = ? ORDER BY updated_at DESC LIMIT 50",
+            (str(scope or "*"),))
+        return [dict(r) for r in rows]
+
+    def list_ssh_ai_memory_all(self) -> list[dict]:
+        """主机画像 + 全局偏好一起取（问答时注入 system 用）。"""
+        rows = self._fetch_all(
+            "SELECT id, scope, content FROM ssh_ai_memory "
+            "ORDER BY scope, updated_at DESC LIMIT 100")
+        return [dict(r) for r in rows]
+
+    def delete_ssh_ai_memory(self, mid: int) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "DELETE FROM ssh_ai_memory WHERE id = ?", (int(mid),))
+            self._db.commit()
+        return cur.rowcount > 0
+
     # ---------- 端口转发配置 ----------
 
     def add_ssh_forward(self, host_key: str, name: str, listen_port: int,

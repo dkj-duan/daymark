@@ -11,6 +11,7 @@ import dayjs from 'dayjs';
 import { api } from '../api.js';
 import { fmtAgo } from '../util.js';
 import PageHead from '../components/PageHead.jsx';
+import SearchInput from '../components/SearchInput.jsx';
 import { PageLoadingDeferred, PageEmpty, PageError, BackToTop } from '../ui.jsx';
 import { useInfiniteScroll } from '../hooks.js';
 
@@ -320,11 +321,9 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
           <span className="proj-n">{list.length}</span>
         </button>
         {expandable && (
-          <Input
-            allowClear
+          <SearchInput
             size="small"
             className="proj-filter"
-            prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
             placeholder="筛选项目"
             value={pq}
             onChange={(e) => setPq(e.target.value)}
@@ -710,11 +709,8 @@ export default function GitPage({ initialQ }) {
               onChange={setRange}
               style={{ minWidth: 200 }}
             />
-            <Input
-              allowClear
-              className="search-input"
+            <SearchInput
               style={{ width: 200 }}
-              prefix={<SearchOutlined />}
               placeholder="搜索提交"
               value={q}
               onChange={(e) => setQ(e.target.value)}

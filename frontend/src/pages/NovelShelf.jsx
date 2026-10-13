@@ -13,6 +13,7 @@ import { api } from '../api.js';
 import { fmtTime } from '../util.js';
 import { useSkeleton } from '../ui.jsx';
 import PageHead from '../components/PageHead.jsx';
+import SearchInput from '../components/SearchInput.jsx';
 import StyleLibrary from '../components/StyleLibrary.jsx';
 import {
   coverUrl, uploadCover, removeCover, COVER_ACCEPT,
@@ -208,12 +209,13 @@ export default function NovelShelf({ go }) {
           : '从一段简述开始：立意 → 总纲 → 设定 → 卷纲 → 细纲，逐段确认'}
         tools={(
           <>
-            <div className="ns-search">
-              <SearchOutlined />
-              <input placeholder="搜索书名 / 作者 / 题材" value={q}
-                     aria-label="搜索作品"
-                     onChange={(e) => setQ(e.target.value)} />
-            </div>
+            <SearchInput
+              style={{ width: 210, maxWidth: '100%' }}
+              placeholder="搜索书名 / 作者 / 题材"
+              aria-label="搜索作品"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
             <Select size="small" value={sort} options={SORTS}
                     suffixIcon={<SortAscendingOutlined />}
                     style={{ width: 118 }}

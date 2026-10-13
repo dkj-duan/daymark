@@ -11,6 +11,7 @@ import TermStreamSanitizer from './ssh-sanitizer.js';
 import { getStoredTheme } from './util.js';
 import { termTheme, watchTermTheme } from './sshTermTheme.js';
 import { Markdown } from './markdown.jsx';
+import SshCommandCards from './components/SshCommandCards.jsx';
 
 function closeWin() {
   if (window.pywebview?.api?.close_ssh_quick) window.pywebview.api.close_ssh_quick();
@@ -442,41 +443,20 @@ export default function SshQuick() {
     return () => { alive = false; };
   }, [aiOpen, activeSess?.host_key]);
 
-  /* 回答渲染：```bash 代码块 → 可复制 / 可一键发到终端的命令卡（与主窗同语言） */
-  const renderReply = (text) => String(text || '')
-    .split(/```(?:bash|sh|shell)?\n?/).map((part, i) => {
-      if (i % 2 === 1) {
-        const cmd = part.trim();
-        if (!cmd) return null;
-        return (
-          <div key={i} className="sshq-aicard">
-            <div className="sshq-aicard-head">
-              <span>bash</span>
-              <div className="ops">
-                <Button size="small" type="text" icon={<CopyOutlined />} title="复制"
-                  onClick={() => {
-                    navigator.clipboard.writeText(cmd).then(
-                      () => message.success('已复制'),
-                      () => message.warning('复制失败'));
-                  }} />
-                <Tooltip title={activeId ? '发送到终端' : '先连接一台主机'}>
-                  <Button size="small" type="text" icon={<PlayCircleOutlined />}
-                    disabled={!activeId}
-                    onClick={() => {
-                      sendRef.current?.(activeRef.current, `${cmd}\n`);
-                      termsRef.current[activeRef.current]?.term?.focus?.();
-                      message.success('已发送到终端');
-                    }} />
-                </Tooltip>
-              </div>
-            </div>
-            <pre>{cmd}</pre>
-          </div>
-        );
-      }
-      if (!String(part).trim()) return null;
-      return <Markdown key={i} text={part} />;
-    });
+  /* 回复渲染：共用主窗的 SshCommandCards（命令卡带危险护栏 / 存为快捷命令 / 预判影响） */
+  const renderReply = (text) => (
+    <SshCommandCards
+      text={text}
+      terminalReady={!!activeId}
+      sendToTerminal={(cmd) => {
+        sendRef.current?.(activeRef.current, `${cmd}\n`);
+        termsRef.current[activeRef.current]?.term?.focus?.();
+      }}
+      onAskImpact={(cmd) => setAiInput(
+        '先别执行。分析这条命令会改动什么、有什么风险、如何回退：\n```bash\n'
+        + cmd + '\n```')}
+    />
+  );
 
   const sendAi = async () => {
     const prompt = aiInput.trim();
@@ -498,6 +478,7 @@ export default function SshQuick() {
         prompt,
         history,
         session_id: activeRef.current || '',
+        host_key: activeSess?.host_key || '',
         include_screen: aiCtx && !!activeRef.current,
       });
       let finalText = '';

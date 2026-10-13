@@ -60,7 +60,25 @@ html, body { height: 100%; margin: 0; }
 }
 
 .cb-search { padding: 10px 12px 4px; }
-.cb-search-input.ant-input-affix-wrapper { border-radius: 10px; }
+/* 搜索框与主窗同规格（组件 components/SearchInput.jsx，真源 styles/misc.css 的
+   .search-input）；独立样式包自带 --cb-* 变量，故此处是同规格副本而非直接引用 */
+.search-input.ant-input-affix-wrapper {
+  border-radius: 10px;
+  background: var(--cb-hover);
+  border-color: transparent;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.search-input.ant-input-affix-wrapper:hover {
+  background: var(--cb-card);
+  border-color: var(--cb-border);
+}
+.search-input.ant-input-affix-wrapper-focused,
+.search-input.ant-input-affix-wrapper:focus-within {
+  background: var(--cb-card);
+  border-color: var(--cb-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cb-primary) 18%, transparent);
+}
+.search-input .anticon { color: var(--cb-text3); }
 
 /* 类型筛选：与主页面同一套枚举，激活态沿用条目徽标配色 */
 .cb-filters {

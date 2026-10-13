@@ -13,6 +13,7 @@ import { api } from '../api.js';
 import { useInfiniteScroll } from '../hooks.js';
 import { BackToTop, FreshAt, useSkeleton } from '../ui.jsx';
 import PageHead from '../components/PageHead.jsx';
+import SearchInput from '../components/SearchInput.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import { Hi } from '../search.jsx';
 import '../styles/memory.css';
@@ -358,11 +359,9 @@ function SearchView({ status, reloadKey, active, hidden }) {
   return (
     <div className="mem-view switch-enter" style={hidden ? { display: 'none' } : undefined}>
       <div className="mem-filters">
-        <Input
-          className="mem-q search-input"
+        <SearchInput
+          className="mem-q"
           placeholder="搜索画面里的文字、窗口标题或应用名（空格分词）"
-          allowClear
-          prefix={<SearchOutlined />}
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />

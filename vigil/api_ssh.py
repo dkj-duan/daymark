@@ -1,4 +1,4 @@
-﻿"""SSH 终端 API：主机管理 / 会话 / 终端 IO / SFTP / 快捷命令。
+"""SSH 终端 API：主机管理 / 会话 / 终端 IO / SFTP / 快捷命令。
 
 凭据安全约定：密码与私钥口令只落本地库、只在服务端用于连接，
 任何 list/get 输出只给 has_password / has_key_passphrase；
@@ -290,13 +290,27 @@ class SshApiMixin:
         history = body.get("history")
         if not isinstance(history, list):
             history = []
+        from .settings_contract import ai_scene_settings
+        scene = ai_scene_settings(self.storage, "ssh")
         sid = str(body.get("session_id") or "")
         screen = ""
         if sid and body.get("include_screen"):
+            # 屏幕上下文上限可调（设置 → AI 设置 → SSH AI，screen_kb 默认 32KB）
+            kb = max(4, min(256, int(scene.get("screen_kb") or 32)))
             session = self._ssh_manager().get(sid)
             with session.cond:
-                screen = bytes(session.buffer[-4000:]).decode(
+                screen = bytes(session.buffer[-1024 * kb:]).decode(
                     "utf-8", "replace")
+        # 诊断快照（一键体检）：整机只读命令采集，比屏幕上下文全面得多
+        snapshot = ""
+        if sid and body.get("include_snapshot"):
+            snapshot = self._ssh_call(self._ssh_manager().diag_snapshot, sid)
+        # 附文件：读远端文件开头一小段（限长，二进制自行降级）
+        fpath = str(body.get("include_file") or "").strip()
+        ftext = ""
+        if sid and fpath:
+            ftext = self._ssh_call(
+                self._ssh_manager().sftp_read_head, sid, fpath)
         from .settings_contract import llm_config
         cfg = llm_config(self.storage, "ssh")
         cfg["enabled"] = True
@@ -309,12 +323,23 @@ class SshApiMixin:
             "建议执行的命令用 ```bash 代码块给出（每次不超过 5 条）；"
             "rm -rf、mkfs、reboot 等危险操作必须显著警告；"
             "用户提供的终端输出可能截断，判断时注意上下文完整性。")
-        # 场景设置（设置 → AI 设置）：人设追加 / 温度 / 输出上限
-        from .settings_contract import ai_scene_settings
-        scene = ai_scene_settings(self.storage, "ssh")
+        # 场景设置（设置 → AI 设置）：人设追加 / 温度 / 输出上限（scene 见上）
         extra = str(scene.get("system_extra") or "").strip()
         if extra:
             system += "\n" + extra
+        # 主机画像与长期偏好（ssh_ai_memory）：越用越懂这台机器和这个人
+        mem = self.storage.list_ssh_ai_memory_all()
+        host_key = str(body.get("host_key") or "")
+        profile = [m["content"] for m in mem
+                   if host_key and m["scope"] == host_key][:10]
+        prefs = [m["content"] for m in mem if m["scope"] == "*"][:10]
+        if profile or prefs:
+            system += "\n【主机画像与长期偏好】"
+            if profile:
+                system += ("\n该主机档案（此前排查沉淀，可直接引用）：\n- "
+                           + "\n- ".join(profile))
+            if prefs:
+                system += ("\n用户偏好（始终遵守）：\n- " + "\n- ".join(prefs))
         temperature = scene.get("temperature")
         messages = [{"role": "system", "content": system}]
         for item in history[-12:]:
@@ -329,6 +354,16 @@ class SshApiMixin:
                 "role": "system",
                 "content": "以下是用户终端最近的屏幕输出（可能截断），排查时优先参考：\n"
                            + screen})
+        if snapshot:
+            messages.append({
+                "role": "system",
+                "content": "以下是这台服务器的诊断快照（一组只读命令的输出），"
+                           "体检/排查时优先参考：\n" + snapshot[:12000]})
+        if ftext:
+            messages.append({
+                "role": "system",
+                "content": f"以下是用户提供的文件 {fpath} 开头内容（可能截断）：\n"
+                           + ftext})
         messages.append({"role": "user", "content": prompt})
 
         # 流式 job：立即返回 job_id，产出经 /api/ssh/ai/result 增量拉取
@@ -437,6 +472,83 @@ class SshApiMixin:
             raise ApiError(404, "会话不存在或已删除")
         return 200, {"ok": True}
 
+    # ---------- SSH AI 记忆（主机画像 / 全局偏好） + 危险命令护栏 ----------
+
+    def ssh_check_command(self, match, query, body):
+        """危险命令护栏：发往终端前的确定性扫描（零 LLM，前端弹确认用）。"""
+        r = ssh_tools.scan_dangerous_command(
+            str((body or {}).get("command") or ""))
+        return 200, {"ok": True, **r}
+
+    def ssh_run_capture(self, match, query, body):
+        """「发送并分析」下半段：命令发进终端并截取它产生的输出
+        （输出静默即收口），回给前端追加一轮 AI 分析。"""
+        body = body or {}
+        sid = str(body.get("session_id") or "")
+        cmd = str(body.get("command") or "").strip()
+        if not cmd:
+            raise ApiError(400, "command 不能为空")
+        session = self._ssh_call(self._ssh_manager().get, sid)
+        r = self._ssh_call(session.run_and_capture, cmd,
+                           float(body.get("timeout") or 12.0))
+        return 200, {"ok": True, **r}
+
+    def ssh_ai_context(self, match, query, body):
+        """AI 视野预览：把「这次提问 AI 实际会看到的内容」原样吐出来（透明化）。"""
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+        from .settings_contract import ai_scene_settings
+        kb = max(4, min(256, int(
+            ai_scene_settings(self.storage, "ssh").get("screen_kb") or 32)))
+        sid = q("session_id")
+        session = self._ssh_call(self._ssh_manager().get, sid)
+        out = {"ok": True, "screen": "", "snapshot": "", "file": "",
+               "screen_kb": kb}
+        with session.cond:
+            out["screen"] = bytes(session.buffer[-1024 * kb:]).decode(
+                "utf-8", "replace")
+        if q("snapshot") in ("1", "true"):
+            out["snapshot"] = self._ssh_call(
+                self._ssh_manager().diag_snapshot, sid)[:12000]
+        fpath = q("file").strip()
+        if fpath:
+            out["file"] = self._ssh_call(
+                self._ssh_manager().sftp_read_head, sid, fpath)
+        return 200, out
+
+    def ssh_ai_memory(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+        scope = q("scope", "*")
+        return 200, {"ok": True,
+                     "memory": self.storage.list_ssh_ai_memory(scope)}
+
+    def ssh_ai_memory_save(self, match, query, body):
+        body = body or {}
+        content = str(body.get("content") or "").strip()
+        if not content:
+            raise ApiError(400, "内容不能为空")
+        scope = str(body.get("scope") or "*")
+        mid = body.get("id")
+        if mid:
+            if not self.storage.update_ssh_ai_memory(int(mid), content):
+                raise ApiError(404, "记忆不存在")
+        else:
+            self.storage.add_ssh_ai_memory(scope, content)
+        return 200, {"ok": True,
+                     "memory": self.storage.list_ssh_ai_memory(scope)}
+
+    def ssh_ai_memory_delete(self, match, query, body):
+        body = body or {}
+        try:
+            mid = int(body.get("id") or 0)
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, "id 无效") from e
+        self.storage.delete_ssh_ai_memory(mid)
+        return 200, {"ok": True,
+                     "memory": self.storage.list_ssh_ai_memory(
+                         str(body.get("scope") or "*"))}
+
     # ---------- 端口转发 ----------
 
     def ssh_forwards(self, match, query, body):
@@ -512,12 +624,13 @@ class SshApiMixin:
 
     def ssh_forward_start(self, match, query, body):
         session, row = self._ssh_forward_running(body)
-        self._ssh_call(session.start_forward,
+        r = self._ssh_call(session.start_forward,
                        row["id"], row["listen_port"],
                        row["remote_host"], row["remote_port"],
                        direction=row.get("direction") or "L",
                        public=bool(row.get("public")))
-        return 200, {"ok": True}
+        # r 可带 public_bind / warning（公网穿透被 sshd 静默降级时前端要弹提示）
+        return 200, {"ok": True, **r}
 
     def ssh_forward_stop(self, match, query, body):
         session, row = self._ssh_forward_running(body)

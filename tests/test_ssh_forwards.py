@@ -243,3 +243,75 @@ class ForwardEngineTest(unittest.TestCase):
         call("POST", "/api/ssh/forward/delete", {"id": fid})
         _, d = call("GET", "/api/ssh/forwards", query={"host_key": ["h1"]})
         self.assertEqual(d["forwards"], [])
+
+
+class _FakeStdout:
+    def __init__(self, data):
+        self._d = data
+
+    def read(self):
+        return self._d
+
+
+class _ExecClient(FakeClient):
+    """带 exec_command 的假客户端：公网绑定探测用。"""
+
+    def __init__(self, transport, out):
+        super().__init__(transport)
+        self.out = out
+
+    def exec_command(self, cmd, timeout=None):
+        return None, _FakeStdout(self.out.encode("utf-8")), None
+
+
+class PublicBindProbeTest(unittest.TestCase):
+    """公网穿透必须自证可达：sshd 的 GatewayPorts=off 会把 0.0.0.0 的 -R
+    请求「成功但静默降级」成 127.0.0.1，协议层毫无信号——启动后必须登
+    服务器核实实际绑定，降级就带修复命令告警（真实踩过：界面显示运行中、
+    公网却积极拒绝）。"""
+
+    LOOPBACK = ("LISTEN 0 128 127.0.0.1:8888 0.0.0.0:*\n"
+                "LISTEN 0 128 [::1]:8888 [::]:*\n"
+                "__GP__\ngatewayports no\n")
+    PUBLIC = ("LISTEN 0 128 0.0.0.0:8888 0.0.0.0:*\n"
+              "__GP__\ngatewayports clientspecified\n")
+
+    def test_parse_public_bind(self):
+        p = SshSession._parse_public_bind
+        self.assertEqual(p("LISTEN 0 128 0.0.0.0:8888 0.0.0.0:*", 8888), "0.0.0.0")
+        self.assertEqual(p("tcp 0 0 0.0.0.0:8888 0.0.0.0:* LISTEN", 8888), "0.0.0.0")
+        self.assertEqual(p("LISTEN 0 128 [::]:8888 [::]:*", 8888), "0.0.0.0")
+        self.assertEqual(
+            p("LISTEN 0 128 127.0.0.1:8888 0.0.0.0:*\nLISTEN 0 128 [::1]:8888 [::]:*",
+              8888), "127.0.0.1")
+        self.assertEqual(p("", 8888), "unknown")
+        self.assertEqual(p("LISTEN 0 128 0.0.0.0:18888 0.0.0.0:*", 8888), "unknown")
+
+    def test_downgraded_bind_is_warned(self):
+        t = FakeTransport()
+        s = SshSession(_ExecClient(t, self.LOOPBACK), FakeChannel(), "test@host")
+        info = s.start_forward(3, 8888, "127.0.0.1", 8890, direction="R", public=True)
+        self.assertEqual(t.forwarded[0][0], "0.0.0.0")     # 请求的确实是公网绑定
+        self.assertEqual(info["public_bind"], "127.0.0.1")
+        self.assertIn("GatewayPorts", info["warning"])
+        self.assertIn("重连", info["warning"])              # 修复提示必须点名重连
+        self.assertIn("warning", s.list_forwards()["3"])
+        s.stop_forward(3)
+
+    def test_wildcard_bind_has_no_warning(self):
+        t = FakeTransport()
+        s = SshSession(_ExecClient(t, self.PUBLIC), FakeChannel(), "test@host")
+        info = s.start_forward(3, 8888, "127.0.0.1", 8890, direction="R", public=True)
+        self.assertEqual(info["public_bind"], "0.0.0.0")
+        self.assertFalse(info["warning"])
+        s.stop_forward(3)
+
+    def test_probe_failure_does_not_block_forward(self):
+        """探测是锦上添花：exec 不可用也要把转发建起来，只标 unknown。"""
+        t = FakeTransport()
+        s = SshSession(FakeClient(t), FakeChannel(), "test@host")  # 无 exec_command
+        info = s.start_forward(3, 8888, "127.0.0.1", 8890, direction="R", public=True)
+        self.assertEqual(info["public_bind"], "unknown")
+        self.assertFalse(info["warning"])
+        self.assertIn(3, s.forwards)
+        s.stop_forward(3)

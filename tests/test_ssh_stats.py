@@ -53,12 +53,26 @@ class FakeTransport:
         return FakeChannel()
 
 
+class _FakeStdout:
+    def __init__(self, data):
+        self._d = data
+
+    def read(self):
+        return self._d
+
+
 class FakeClient:
     def __init__(self, transport):
         self._t = transport
 
     def get_transport(self):
         return self._t
+
+    def exec_command(self, cmd, timeout=None):
+        # 真实踩过：awk 大数打成科学计数法（7.91356e+10），int() 直接崩
+        out = ("host\nOS X\n6.0.0\n2 days\n8\n100/200\n20/100\n"
+               "0.5 0.5 0.5\n5.0\n10/20\n7.91356e+10 8.02313e+10\n")
+        return None, _FakeStdout(out.encode("utf-8")), None
 
 
 class StatsTest(unittest.TestCase):
@@ -122,3 +136,22 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(len(d["latency"]), 1)
         with self.assertRaises(Exception):
             api.handle("GET", "/api/ssh/stats", {"session_id": ["nope"]}, {})
+
+    def test_server_info_sci_notation_counters(self):
+        """awk 大数打成科学计数法（7.91356e+10）不能让 /api/ssh/info 崩掉。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        storage = Storage(os.path.join(tmp.name, "t.db"))
+        self.addCleanup(storage.close)
+        notifier = Notifier(storage)
+        scheduler = Scheduler(storage, notifier, threading.Event())
+        self.addCleanup(scheduler.stop)
+        api = Api(storage, scheduler, notifier, self_port=8686)
+        manager = api._ssh_manager()
+        s = SshSession(FakeClient(FakeTransport()), FakeChannel(), "u@h")
+        manager.sessions[s.id] = s
+        status, d = api.handle("GET", "/api/ssh/info",
+                               {"session_id": [s.id], "force": ["1"]}, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(d["net_rx"], 79135600000)     # 7.91356e+10 → int
+        self.assertEqual(d["net_tx"], 80231300000)

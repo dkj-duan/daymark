@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Empty, Input, Segmented, Spin, Tooltip } from 'antd';
+import SearchInput from '../components/SearchInput.jsx';
 import {
   DesktopOutlined, ReloadOutlined,
   SearchOutlined, StopOutlined, DownOutlined, RightOutlined,
@@ -328,11 +329,8 @@ export default function PortsPage({ initialQ = '', selectedPid = null }) {
           <>
             <Segmented size="small" value={tab} onChange={setTab} options={TABS} />
             <div className="pm-search">
-              <Input
-                allowClear
+              <SearchInput
                 size="small"
-                className="search-input"
-                prefix={<SearchOutlined />}
                 placeholder="进程名 / PID / 端口…"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}

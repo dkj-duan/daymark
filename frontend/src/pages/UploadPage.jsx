@@ -8,6 +8,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import PageHead from '../components/PageHead.jsx';
+import SearchInput from '../components/SearchInput.jsx';
 import { fmtBytes, rowType, TYPE_LABEL } from './upload/constants.jsx';
 import {
   getUploadState, startUpload as mgrStartUpload, subscribeUpload, uploadBusy,
@@ -323,11 +324,9 @@ export default function UploadPage({ go, focus }) {
         title="文件库"
         sub={`直传 ${cfg.bucket} 桶 · 大文件自动分片 · 链接 24 小时有效`}
         tools={(
-          <Input
-            className="fl-search search-input"
+          <SearchInput
+            className="fl-search"
             placeholder="搜索文件名、描述…"
-            allowClear
-            prefix={<SearchOutlined />}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />

@@ -261,6 +261,59 @@ class StopCleanupTest(unittest.TestCase):
         self.assertNotEqual("recording", rt._st["state"])
 
 
+class RevealTest(unittest.TestCase):
+    """录制成功保存后自动打开所在目录（reveal_in_explorer）。"""
+
+    def test_missing_path_returns_false(self):
+        """路径不存在（或为空）→ 不起进程，返回 False。"""
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.assertFalse(rt.reveal_in_explorer(""))
+        self.assertFalse(rt.reveal_in_explorer(os.path.join(d, "nope.mp4")))
+
+    def test_existing_file_spawns_explorer_select(self):
+        """文件存在 → explorer /select, 定位到该文件；异常只记日志不外抛。"""
+        import tempfile
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "daymark-rec-x.mp4")
+        with open(p, "wb") as f:
+            f.write(b"x")
+        calls = []
+        orig = rt.subprocess.Popen
+
+        def fake_popen(cmd, **kw):
+            calls.append(list(cmd))
+            raise RuntimeError("boom")     # 打开失败也不许抛给录制收尾
+
+        rt.subprocess.Popen = fake_popen
+        try:
+            self.assertFalse(rt.reveal_in_explorer(p))
+        finally:
+            rt.subprocess.Popen = orig
+        self.assertEqual(calls[0][0], "explorer")
+        self.assertEqual(calls[0][1], "/select,")
+        self.assertEqual(calls[0][2], os.path.normpath(p))
+
+    def test_worker_opens_folder_after_successful_save(self):
+        """收尾契约：成功保存（ok 且未丢弃）必须调用 reveal_in_explorer。"""
+        import inspect
+        src = inspect.getsource(rt)
+        self.assertIn("reveal_in_explorer(out_path)", src)
+        # 调用点在 discard 判定之内：取消/丢弃不许弹目录
+        i = src.index("reveal_in_explorer(out_path)")
+        self.assertIn("if ok and not discard:", src[:i][-400:])
+
+
+class RecordRevealApiTest(unittest.TestCase):
+    """/api/record/reveal 复用同一实现（不再各写一份 explorer 调用）。"""
+
+    def test_api_reveal_delegates_to_helper(self):
+        from vigil.api_record import RecordApiMixin
+        import inspect
+        src = inspect.getsource(RecordApiMixin.record_reveal)
+        self.assertIn("reveal_in_explorer", src)
+
+
 class OutputPathTest(unittest.TestCase):
     def test_under_dir_and_named(self):
         import tempfile
