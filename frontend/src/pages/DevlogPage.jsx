@@ -244,17 +244,17 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
         <div className="dl-actions-r">
           <span className={`dl-status${dirty ? ' dirty' : ''}`}>{status}</span>
           <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（与「AI 设置」里的开关同步）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
-            <button
-              type="button"
-              className={`gen-pill${useLlm && llmCfg ? ' on' : ''}`}
+            <Button
+              size="small"
+              type={useLlm && llmCfg ? 'primary' : 'default'}
+              icon={<RobotOutlined />}
               disabled={!llmCfg || busy || llmSaving}
               onClick={toggleLlm}
               aria-pressed={!!(useLlm && llmCfg)}
             >
-              <RobotOutlined />
-              <span>AI</span>
-              <span className="gen-pill-dot" aria-hidden="true" />
-            </button>
+              AI
+              <span className="dl-ai-dot" aria-hidden="true" />
+            </Button>
           </Tooltip>
           <Tooltip title="用当天的日报记录、Git 提交、完成待办拼出结构化草稿">
             <Button size="small" icon={<RobotOutlined />} loading={busy} onClick={askAuto}>

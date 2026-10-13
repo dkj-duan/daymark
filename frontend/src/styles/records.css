@@ -253,6 +253,11 @@
 .dl-actions-r { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .dl-status { font-size: 12px; color: var(--text3); min-width: 96px; text-align: right; }
 .dl-status.dirty { color: var(--orange); }
+/* AI 成文开关的状态点：跟随按钮文字色（关＝灰、开＝随 primary 白），antd 按钮内联排布 */
+.dl-ai-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; opacity: .55; margin-left: 6px; vertical-align: middle;
+}
 .dl-title {
   flex: 1; min-width: 200px; border: 0; border-bottom: 1px solid var(--border);
   padding: 2px 2px 7px; font-size: 17px; font-weight: 600; color: var(--text);

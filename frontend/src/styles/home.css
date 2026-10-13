@@ -278,7 +278,9 @@
 .v4-count.warn { color: var(--red); background: var(--red-bg); }
 .v4-todo-list {
   flex: 1 1 auto; max-height: 180px; min-height: 0;
-  overflow: auto; margin: 0 -4px; padding: 0 4px 2px;
+  /* 横向必须裁掉：完成退场动画 translateX(18px) 会短暂超出右缘，
+     overflow:auto 会因此冒出横向滚动条（与 .v4-commit-feed / .todo-list 同口径） */
+  overflow-y: auto; overflow-x: hidden; margin: 0 -4px; padding: 0 4px 2px;
   display: flex; flex-direction: column; gap: 4px; scrollbar-width: thin;
 }
 .v4-todo-more {

@@ -388,7 +388,7 @@ export default function HomePage({ profile, go }) {
                   <PlusOutlined />
                   <span>添加本地仓库，提交会自动进日报</span>
                 </button>
-              ) : gitCommits.slice(0, 5).map((c) => (
+              ) : gitCommits.slice(0, 8).map((c) => (
                 <button
                   key={c.id}
                   type="button"
@@ -403,7 +403,7 @@ export default function HomePage({ profile, go }) {
                 </button>
               ))}
             </div>
-            {gitTotal > 5 && (
+            {gitTotal > 8 && (
               <button type="button" className="v4-commits-more v4-link" onClick={() => go('#/git')}>
                 查看全部 {gitTotal} 条 <ArrowRightOutlined />
               </button>
