@@ -5,6 +5,7 @@
   display: flex; align-items: center; gap: 11px;
   width: 100%; padding: 2px 8px 16px; cursor: pointer;
   border: none; background: transparent; text-align: left; font-family: inherit; color: inherit;
+  transition: padding var(--dur) var(--ease);
 }
 .nav-brand:focus-visible { outline: 2px solid rgba(37, 99, 235, .45); outline-offset: 2px; }
 .brand-mark {
@@ -36,7 +37,8 @@
   border: none; background: transparent; text-align: left;
   color: var(--text2); font-size: 13.5px; font-weight: 500; user-select: none;
   font-family: inherit;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+              padding var(--dur) var(--ease), gap var(--dur) var(--ease);
 }
 .nav-item:focus-visible,
 .side-user:focus-visible,
@@ -61,7 +63,7 @@
   border: 1px solid var(--border); background: transparent; text-align: left;
   font-family: inherit; color: inherit;
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease),
-              box-shadow var(--dur-fast) var(--ease);
+              box-shadow var(--dur-fast) var(--ease), padding var(--dur) var(--ease);
 }
 .side-user:hover { background: var(--hover); border-color: var(--border); transform: translateY(-1px); box-shadow: var(--shadow-1); }
 .side-user .avatar {

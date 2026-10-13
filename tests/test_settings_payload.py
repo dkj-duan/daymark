@@ -28,10 +28,10 @@ def _ai_block() -> str:
 class SettingsPayloadContractTest(unittest.TestCase):
     def test_scene_payload_covers_all_contract_fields(self):
         # 按场景切段：\n          ssh: { ... \n          },
-        parts = re.split(r"\n          (ssh|notes|novel): \{", _ai_block())
+        parts = re.split(r"\n          (ssh|notes|novel|github): \{", _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
-        for scene in ("ssh", "notes", "novel"):
+        for scene in ("ssh", "notes", "novel", "github"):
             with self.subTest(scene=scene):
                 self.assertIn(scene, bodies, f"payload 里找不到 {scene} 段")
                 body = bodies[scene]
@@ -45,7 +45,7 @@ class SettingsPayloadContractTest(unittest.TestCase):
 
     def test_new_agent_limits_are_sent(self):
         """四个智能体上限必须显式在 payload 里（这次踩过的坑）。"""
-        parts = re.split(r"\n          (ssh|notes|novel): \{", _ai_block())
+        parts = re.split(r"\n          (ssh|notes|novel|github): \{", _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
         body = bodies["novel"]

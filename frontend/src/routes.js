@@ -4,19 +4,26 @@
  * 2. 在 PAGES 注册 hash/label/icon；
  * 3. 需要进侧栏的，加入 MAIN_NAV_KEYS 或 BOTTOM_NAV_EXTRA；工具页进 TOOLBOX_TOOLS；
  * 4. parseHashRoute 补一条 hash 分支（含旧链接重定向）；
- * 5. App.jsx 的 lazy import + 页面渲染分支各加一行。
+ * 5. App.jsx 的 lazy import + 页面渲染分支各加一行；
+ * 6. 启动器 launcher.py 的 ACTIONS 加一条 page 动作 + 命令面板 CommandPalette.jsx
+ *    加 go-* 条目（两张手写清单，漏了就搜不到——真实反馈踩过两次）；
+ * 7. 有「可搜的内容数据」才接全局搜索 /api/search（纯页面入口不用）；
+ * 8. AboutPage.jsx 功能全景补一行，README 功能总览同步（两边口径一致）。
  */
 import { createElement } from 'react';
 import {
   HomeOutlined, FileTextOutlined, EditOutlined, CheckSquareOutlined, SnippetsOutlined,
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ToolOutlined, GithubOutlined,
   GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined, BookOutlined,
-  VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined,
-  FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined,
+  VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined, FireOutlined,
+  FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
 
+/* 侧栏标签一律 2 个汉字——长短对齐，一排节奏才齐（2026-10 真实反馈：
+   「Git 项目 / GitHub 热榜 / SSH 终端」带英文前缀，宽度长短不一）。
+   被缩掉的语义写进 tip（hover 全称），别把英文前缀写回 label。 */
 export const PAGES = {
   home: { hash: '#/', label: '首页', icon: ico(HomeOutlined) },
   records: { hash: '#/records', label: '记录', icon: ico(FileTextOutlined) },
@@ -27,9 +34,9 @@ export const PAGES = {
   images: { hash: '#/images', label: '图片处理', icon: ico(PictureOutlined) },
   videos: { hash: '#/videos', label: '视频处理', icon: ico(VideoCameraOutlined) },
   compare: { hash: '#/compare', label: '内容对比', icon: ico(DiffOutlined) },
-  toolbox: { hash: '#/toolbox', label: '工具箱', icon: ico(ToolOutlined) },
-  git: { hash: '#/git', label: 'Git 项目', icon: ico(GithubOutlined) },
-  sites: { hash: '#/sites', label: '网站监听', icon: ico(GlobalOutlined) },
+  toolbox: { hash: '#/toolbox', label: '工具', tip: '工具箱', icon: ico(ToolOutlined) },
+  git: { hash: '#/git', label: '仓库', tip: 'Git 项目', icon: ico(GithubOutlined) },
+  sites: { hash: '#/sites', label: '站点', tip: '网站监听', icon: ico(GlobalOutlined) },
   ports: { hash: '#/ports', label: '端口监听', icon: ico(ApiOutlined) },
   upload: { hash: '#/upload', label: '文件上传', icon: ico(CloudUploadOutlined) },
   screenshot: { hash: '#/screenshot', label: '截图 OCR', icon: ico(CameraOutlined) },
@@ -40,12 +47,15 @@ export const PAGES = {
   qr: { hash: '#/qr', label: '二维码', icon: ico(QrcodeOutlined) },
   audio: { hash: '#/audio', label: '音频处理', icon: ico(AudioOutlined) },
   mshare: { hash: '#/mshare', label: '手机传文件', icon: ico(MobileOutlined) },
-  ssh: { hash: '#/ssh', label: 'SSH 终端', icon: ico(CodeOutlined) },
+  ip: { hash: '#/ip', label: 'IP', tip: 'IP 工具', icon: ico(WifiOutlined) },
+  ssh: { hash: '#/ssh', label: '终端', tip: 'SSH 终端', icon: ico(CodeOutlined) },
+  trending: { hash: '#/trending', label: '热榜', tip: 'GitHub 热榜', icon: ico(FireOutlined) },
 };
 
-/* 主导航：日报 / 开发日志 / 周报 合并为「记录」页，笔记独立成页；
-   低频工具收进「工具箱」独立页，控制菜单长度 */
-export const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'novel', 'clipboard', 'toolbox', 'git', 'ssh', 'sites'];
+/* 主导航分四段心智：日常记录（首页/记录/待办/笔记）→ 创作（小说）→
+   代码（Git 项目/热榜）→ 运维（SSH/监听）→ 收纳（工具箱收尾）。
+   剪贴板已收进工具箱：热键小窗 + 顶栏搜索是主入口，全量历史页低频。 */
+export const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'novel', 'git', 'trending', 'ssh', 'sites', 'toolbox'];
 /* 底部组：设置 + 关于 */
 export const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: ico(SettingOutlined) },
@@ -53,7 +63,7 @@ export const BOTTOM_NAV_EXTRA = [
 ];
 
 /* 工具箱入口页：从工具箱进入时顶部显示返回条，Esc 也可返回 */
-export const TOOLBOX_TOOLS = ['images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare'];
+export const TOOLBOX_TOOLS = ['clipboard', 'images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare', 'ip'];
 
 export function parseHash() {
   const base = parseHashRoute();
@@ -130,6 +140,12 @@ export function parseHashRoute() {
   if (h.startsWith('#/audio')) return { page: 'audio' };
   if (h.startsWith('#/qr')) return { page: 'qr' };
   if (h.startsWith('#/mshare')) return { page: 'mshare' };
+  if (h.startsWith('#/ip')) return { page: 'ip' };
+  if (h.startsWith('#/trending')) {
+    const qi = h.indexOf('?');
+    const sp = qi >= 0 ? new URLSearchParams(h.slice(qi + 1)) : null;
+    return { page: 'trending', date: sp ? sp.get('date') : null };
+  }
   if (h.startsWith('#/ssh')) return { page: 'ssh' };
   if (h.startsWith('#/videos')) {
     const qi = h.indexOf('?');

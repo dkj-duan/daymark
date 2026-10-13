@@ -39,7 +39,9 @@ const Pdf2CadPage = lazy(() => import('./pages/Pdf2CadPage.jsx'));
 const PdfToolsPage = lazy(() => import('./pages/PdfToolsPage.jsx'));
 const QrPage = lazy(() => import('./pages/QrPage.jsx'));
 const MSharePage = lazy(() => import('./pages/MSharePage.jsx'));
+const IpPage = lazy(() => import('./pages/IpPage.jsx'));
 const SshPage = lazy(() => import('./pages/SshPage.jsx'));
+const TrendingPage = lazy(() => import('./pages/TrendingPage.jsx'));
 const AudioPage = lazy(() => import('./pages/AudioPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
@@ -149,10 +151,12 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     location.hash = hash;
   }, []);
 
-  /* 从工具箱进入的工具页：Esc 返回工具箱。
+  /* 工具页（TOOLBOX_TOOLS 成员）恒可 Esc 返回工具箱——不依赖入口来源：
+     从工具箱、启动器、命令面板、直达链接进来都该有出口（2026-10 反馈：
+     启动器进入后返回条与 Esc 双双失效，因为 from=toolbox 只有工具箱页会带）。
      页面内部想先消费 Esc 的（如对比页返回输入态）调用 e.preventDefault()，
      这里只在未被消费时兜底。 */
-  const escBack = route.from === 'toolbox' && TOOLBOX_TOOLS.includes(route.page);
+  const escBack = TOOLBOX_TOOLS.includes(route.page);
   useEffect(() => {
     if (!escBack) return undefined;
     const onKey = (e) => {
@@ -176,7 +180,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
     || page === 'pdftools' || page === 'qr' || page === 'audio'
-    || page === 'mshare' || page === 'ssh';
+    || page === 'mshare' || page === 'ssh' || page === 'trending' || page === 'ip';
 
   return (
     <div className="app-shell">
@@ -194,7 +198,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
         <div className="app-content">
           <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
             <ErrorBoundary key={page}>
-            {TOOLBOX_TOOLS.includes(page) && route.from === 'toolbox' && (
+            {TOOLBOX_TOOLS.includes(page) && (
               <div className="tb-backbar">
                 <Button size="small" icon={<ArrowLeftOutlined />}
                   onClick={() => go('#/toolbox')}>
@@ -233,7 +237,9 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'qr' && <QrPage />}
             {page === 'audio' && <AudioPage />}
             {page === 'mshare' && <MSharePage />}
+            {page === 'ip' && <IpPage />}
             {page === 'ssh' && <SshPage />}
+            {page === 'trending' && <TrendingPage initialDate={route.date} />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

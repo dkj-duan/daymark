@@ -105,15 +105,19 @@ class ResultsAndExecTest(unittest.TestCase):
     def test_empty_query_actions_only(self):
         items = launcher.build_results(self.storage, "")
         self.assertTrue(items)
-        self.assertTrue(all(i["kind"] == "page" or i["kind"] in ("todo-new", "form")
+        self.assertTrue(all(i["kind"] in ("page", "todo-new", "form", "app-rescan")
                             for i in items))
         self.assertNotIn("act-memory-toggle", [i["id"] for i in items])
+        # 尾部固定「重新扫描本机应用」，不占页面直达语义（无 href）
+        self.assertEqual(items[-1]["kind"], "app-rescan")
+        self.assertFalse(items[-1].get("href"))
         # 页面直达契约：路由表里的每个页面（含设置/关于）都能从启动器到达，
         # 以后加新页面忘了补动作，这条会先红
         covered = {i["href"].split("?")[0] for i in items if i.get("href")}
         expected = {"#/", "#/records", "#/notes", "#/todo", "#/clipboard", "#/memory",
                     "#/toolbox", "#/git", "#/sites", "#/images", "#/videos", "#/compare",
-                    "#/ports", "#/upload", "#/screenshot", "#/record", "#/settings", "#/about"}
+                    "#/ports", "#/upload", "#/screenshot", "#/record", "#/settings", "#/about",
+                    "#/trending", "#/ip"}
         self.assertEqual(expected - covered, set(),
                          f"启动器缺页面直达：{expected - covered}")
 
@@ -140,16 +144,19 @@ class ResultsAndExecTest(unittest.TestCase):
     def test_free_text_and_content(self):
         self.storage.add_todo("修复登录页的验证码 bug", source="manual")
         items = launcher.build_results(self.storage, "修一下登录验证码")
-        # 自由文本动作永远在最前（整句不命中内容也照样能一键入库/建待办）
+        # 整句没有真命中：自由文本出口就是全部结果，回车＝速记（老习惯不破）
         self.assertEqual(items[0]["kind"], "quick-save")
         self.assertEqual(items[1]["kind"], "todo-add")
         self.assertEqual(items[0]["text"], "修一下登录验证码")
-        # 关键词命中待办内容
+        # 有真命中时让路：命中项在前，速记/待办固定沉底（回车＝打开命中）
         items = launcher.build_results(self.storage, "验证码")
         todo_hits = [i for i in items if i["kind"] == "todo"]
         self.assertEqual(len(todo_hits), 1)
         self.assertIn("验证码", todo_hits[0]["title"])
         self.assertTrue(todo_hits[0]["href"].startswith("#/todo"))
+        self.assertEqual(items[-2]["kind"], "quick-save")
+        self.assertEqual(items[-1]["kind"], "todo-add")
+        self.assertLess(items.index(todo_hits[0]), len(items) - 2)
 
     def test_exec_quick_save(self):
         r = launcher.execute(self.storage, {"kind": "quick-save",
@@ -159,26 +166,45 @@ class ResultsAndExecTest(unittest.TestCase):
         self.assertEqual(
             self.storage.count_report_entries(day=today, source="manual"), 1)
         entry = self.storage.report_entries(day=today)[0]
-        # 一句话速记进标题、不进正文（列表直接可见）
-        self.assertEqual(entry["title"], "上午对齐了启动器交互")
-        self.assertEqual(entry["content"], "")
-        # 超长截断到 100 字并有提示
+        # 纯内容速记：标题留空、全文进 content（列表标题位由渲染首行兜底）
+        self.assertEqual(entry["title"], "")
+        self.assertEqual(entry["content"], "上午对齐了启动器交互")
+        # 超长也全文保留，不再截断丢数据
         long_text = "长" * 150
         r = launcher.execute(self.storage, {"kind": "quick-save", "text": long_text})
         self.assertTrue(r["ok"])
-        self.assertIn("截断", r["message"])
+        self.assertEqual(r["message"], "已记录")
         entry = self.storage.report_entries(day=today, order="desc")[0]
-        self.assertEqual(len(entry["title"]), 100)
+        self.assertEqual(entry["title"], "")
+        self.assertEqual(entry["content"], long_text)
 
     def test_exec_todo_add(self):
         before = len(self.storage.todos("all", limit=100))
         r = launcher.execute(self.storage, {"kind": "todo-add", "text": "买咖啡豆"})
         self.assertTrue(r["ok"])
         self.assertEqual(r["navigate"], "#/todo")
+        self.assertIn("提前 2 小时提醒", r["message"])
         after = self.storage.todos("all", limit=100)
         self.assertEqual(len(after), before + 1)
-        self.assertEqual(after[-1]["title"], "买咖啡豆")
-        self.assertTrue(after[-1]["due_at"])   # 默认截止今天/明天 18:00
+        row = after[-1]
+        self.assertEqual(row["title"], "买咖啡豆")
+        # 启动器口径（产品要求）：今天 18:00 截止 + 提前 2 小时提醒
+        self.assertTrue(row["due_at"])
+        self.assertTrue(row["remind_at"])
+        self.assertEqual(row["due_at"] - row["remind_at"], 2 * 3600 * 1000)
+        self.assertEqual(row["priority"], 1)
+
+    def test_default_todo_due_roll_after_18(self):
+        """18:00 前=今天截止；到点后顺延明天；提醒恒为截止前 2 小时。"""
+        import datetime as dt
+        before = dt.datetime(2026, 10, 13, 10, 0)
+        after = dt.datetime(2026, 10, 13, 18, 0)   # 到点即顺延
+        due1, remind1 = launcher._default_todo_due(before)
+        due2, remind2 = launcher._default_todo_due(after)
+        self.assertEqual(due1, int(dt.datetime(2026, 10, 13, 18, 0).timestamp() * 1000))
+        self.assertEqual(due2, int(dt.datetime(2026, 10, 14, 18, 0).timestamp() * 1000))
+        self.assertEqual(remind1, due1 - 2 * 3600 * 1000)
+        self.assertEqual(remind2, due2 - 2 * 3600 * 1000)
 
     def test_exec_memory_toggle(self):
         r1 = launcher.execute(self.storage, {"kind": "memory-toggle"})
@@ -194,6 +220,100 @@ class ResultsAndExecTest(unittest.TestCase):
         self.assertFalse(r["ok"])
         r = launcher.execute(self.storage, {"kind": "nope"})
         self.assertFalse(r["ok"])
+
+    def test_exec_todo_new(self):
+        """todo-new 是页面直达的一种：曾漏出白名单、点了直接报错，回归锁。"""
+        r = launcher.execute(self.storage, {"kind": "todo-new",
+                                            "href": "#/todo?new=1",
+                                            "title": "新建待办"})
+        self.assertEqual(r, {"ok": True, "navigate": "#/todo?new=1"})
+
+
+class MruAndInitialsTest(unittest.TestCase):
+    """第二梯队：MRU 最近使用 / 查询加权 / 首字母缩写 / 重新扫描。"""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.storage = Storage(os.path.join(self._td.name, "v.db"))
+        launcher.scan_apps(roots=[], force=True)
+
+    def tearDown(self):
+        self.storage.close()
+        launcher.scan_apps(roots=[], force=True)
+        self._td.cleanup()
+
+    def test_usage_touch_dedupe_and_order(self):
+        self.storage.touch_launcher_usage("page", "#/notes", "打开笔记")
+        self.storage.touch_launcher_usage("page", "#/ssh", "打开 SSH 终端")
+        self.storage.touch_launcher_usage("page", "#/notes", "打开笔记")  # 再用一次
+        rows = self.storage.recent_launcher_usage(10)
+        self.assertEqual(len(rows), 2)                # 同键覆盖，不越攒越多
+        self.assertEqual(rows[0]["key"], "#/notes")   # 最近用的排最前
+        self.assertEqual(rows[0]["hits"], 2)
+
+    def test_empty_query_mru_on_top_no_dup(self):
+        launcher.execute(self.storage, {"kind": "page", "href": "#/notes",
+                                        "title": "打开笔记"})
+        items = launcher.build_results(self.storage, "")
+        self.assertEqual(items[0]["href"], "#/notes")           # MRU 置顶
+        self.assertEqual(len([i for i in items if i.get("href") == "#/notes"]), 1)
+        self.assertEqual(items[-1]["kind"], "app-rescan")       # rescan 永远收尾
+
+    def test_quick_save_and_todo_add_not_recorded(self):
+        """速记/待办内容一次一义，不进 MRU（否则空查询被一次性动作刷屏）。"""
+        launcher.execute(self.storage, {"kind": "quick-save", "text": "记一条"})
+        launcher.execute(self.storage, {"kind": "todo-add", "text": "买牛奶"})
+        self.assertEqual(self.storage.recent_launcher_usage(10), [])
+
+    def test_query_weighting_recent_page_first(self):
+        """7 天内用过的命中项上浮到最前。
+
+        q='图片' 命中 act-images / act-toolbox / act-compare，ACTIONS 表序里
+        compare 排最后；最近用过 compare 后它必须第一（未加权时是第三）。
+        """
+        self.storage.touch_launcher_usage("page", "#/compare", "打开内容对比")
+        items = launcher.build_results(self.storage, "图片")
+        self.assertGreater(len(items), 3)
+        self.assertEqual(items[0]["href"], "#/compare")
+        self.assertEqual(items[-2]["kind"], "quick-save")   # 自由文本出口仍沉底
+
+    def test_initials_helpers(self):
+        self.assertEqual(launcher._initials("Visual Studio Code"), "vsc")
+        self.assertEqual(launcher._initials("VisualStudioCode"), "vsc")  # 驼峰切分
+        self.assertEqual(launcher._initials("NotePad++"), "np")
+        self.assertEqual(launcher._initials("微信"), "")                 # 非 ASCII 不造缩写
+        # 评分档：前缀 0 > 词首 1 > 子串 2 > 缩写 3；无缩写信息不猜
+        self.assertEqual(launcher._score("Visual Studio Code", "vis"), 0)
+        self.assertEqual(launcher._score("Visual Studio Code", "vsc", "vsc"), 3)
+        self.assertIsNone(launcher._score("Visual Studio Code", "vsc"))
+
+    def test_search_apps_by_initials(self):
+        fake = [{"name": "Visual Studio Code", "path": "a.lnk",
+                 "initials": launcher._initials("Visual Studio Code")},
+                {"name": "Vim", "path": "b.lnk",
+                 "initials": launcher._initials("Vim")}]
+        with patch.object(launcher, "scan_apps", return_value=fake):
+            hits = launcher.search_apps("vsc")
+        self.assertEqual([h["name"] for h in hits], ["Visual Studio Code"])
+        # 缩写档排在真实词面命中之后
+        with patch.object(launcher, "scan_apps", return_value=fake):
+            hits = launcher.search_apps("vim")
+        self.assertEqual([h["name"] for h in hits][0], "Vim")
+
+    def test_rescan_action(self):
+        items = launcher.build_results(self.storage, "")
+        self.assertEqual(items[-1]["kind"], "app-rescan")
+        called = {}
+
+        def fake_scan(roots=None, force=False):
+            called["force"] = force
+            return [{"name": "X", "path": "x.lnk"}, {"name": "Y", "path": "y.lnk"}]
+
+        with patch.object(launcher, "scan_apps", side_effect=fake_scan):
+            r = launcher.execute(self.storage, dict(items[-1]))
+        self.assertTrue(r["ok"])
+        self.assertTrue(called.get("force"))            # 必须绕过 10 分钟缓存
+        self.assertIn("2 个应用", r["message"])
 
 
 class LauncherApiTest(unittest.TestCase):

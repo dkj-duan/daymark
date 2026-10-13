@@ -1,0 +1,328 @@
+"""IP 工具：内网 / 公网归属 / 站点延迟 / DNS 出口探测。
+
+全部只读探测，纯标准库：
+- 内网：UDP 试连 + hostname 解析并集（过滤回环）；
+- 公网：ipwho.is（HTTPS 主源）+ ip-api.com（HTTP 备源），两源出口不同
+  视为存在代理/分流，第二条按「代理出口」呈现；
+- 延迟：固定站点表并发 TCP connect 443 计时（3s 超时）；
+- DNS 出口：手搓 DNS TXT 查询 ``o-o.myaddr.l.google.com`` 到几个公共 DNS——
+  「不同 DNS 看到不同出口」即存在分流（参考各类 IP 检测站的 DNS out 语义）。
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import logging
+import re
+import socket
+import struct
+import time
+import urllib.request
+
+log = logging.getLogger("vigil.ip")
+
+UA = "Daymark/1.0 (local-first ip tool)"
+TIMEOUT_S = 6.0
+LATENCY_TIMEOUT_S = 3.0
+
+# (显示名, 类别, 探测域名)
+LATENCY_TARGETS = [
+    ("百度", "境内", "www.baidu.com"),
+    ("网易云", "境内", "music.163.com"),
+    ("GitHub", "境外", "github.com"),
+    ("Google", "境外", "www.google.com"),
+    ("阿里云", "境内", "www.aliyun.com"),
+    ("腾讯云", "境内", "www.qq.com"),
+    ("Youtube", "境外", "www.youtube.com"),
+    ("亚马逊", "境外", "www.amazon.com"),
+]
+
+DNS_PROBES = [
+    ("1.1.1.1", "Cloudflare DNS"),
+    ("8.8.8.8", "Google DNS"),
+    ("223.5.5.5", "阿里 DNS"),
+    ("119.29.29.29", "腾讯 DNS"),
+]
+_DNS_TXT_NAME = "o-o.myaddr.l.google.com"
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def _fetch_json(url: str, timeout: float = TIMEOUT_S) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": UA,
+                                               "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def _fetch_text(url: str, timeout: float = TIMEOUT_S) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", "replace").strip()
+
+
+# ------------------------------- 内网 -------------------------------
+
+def local_ips() -> list[dict]:
+    """本机内网 IPv4：UDP 试连得到的主网卡地址优先，hostname 解析并集补充。"""
+    seen: dict = {}
+
+    def _add(ip: str, via: str):
+        if ip and not ip.startswith("127.") and ip not in seen:
+            seen[ip] = via
+
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("223.5.5.5", 443))     # 不发包，只让内核选源地址
+            _add(s.getsockname()[0], "主网卡")
+        finally:
+            s.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None,
+                                       socket.AF_INET, socket.SOCK_STREAM):
+            _add(info[4][0], "本机名")
+    except OSError:
+        pass
+    return [{"ip": ip, "via": via} for ip, via in seen.items()]
+
+
+# ------------------------------- 公网 -------------------------------
+
+def _from_ipwho() -> dict:
+    d = _fetch_json("https://ipwho.is/")
+    if d.get("success") is False:
+        raise ValueError(d.get("message") or "ipwho.is 查询失败")
+    conn = d.get("connection") or {}
+    return {
+        "ip": d.get("ip") or "", "country": d.get("country") or "",
+        "region": d.get("region") or "", "city": d.get("city") or "",
+        "lat": d.get("latitude"), "lon": d.get("longitude"),
+        "isp": conn.get("isp") or "", "org": conn.get("org") or "",
+        "asn": conn.get("asn") or 0,
+    }
+
+
+def _from_ipapi() -> dict:
+    fields = "status,message,country,regionName,city,lat,lon,isp,org,as,query"
+    d = _fetch_json(f"http://ip-api.com/json/?lang=zh-CN&fields={fields}")
+    if d.get("status") != "success":
+        raise ValueError(d.get("message") or "ip-api 查询失败")
+    return {
+        "ip": d.get("query") or "", "country": d.get("country") or "",
+        "region": d.get("regionName") or "", "city": d.get("city") or "",
+        "lat": d.get("lat"), "lon": d.get("lon"),
+        "isp": d.get("isp") or "", "org": d.get("org") or "",
+        "asn": (d.get("as") or "").split(" ")[0].replace("AS", ""),
+    }
+
+
+def _from_domestic() -> dict:
+    """国内出口：境内站 myip.ipip.net（分流网络下走直连，通常 <0.3s）。
+
+    响应形如「当前 IP：39.151.124.249  来自于：中国 河南 郑州  移动」。
+    失败回落 ip.3322.net（只有 IP，无归属）。
+    """
+    try:
+        txt = _fetch_text("https://myip.ipip.net/", timeout=5)
+        m = re.search(r"当前 IP：\s*((?:\d{1,3}\.){3}\d{1,3})", txt)
+        if not m:
+            raise ValueError("myip.ipip.net 响应格式异常")
+        pm = re.search(r"来自于：\s*(.+)", txt)
+        return {"ip": m.group(1), "place": (pm.group(1).strip() if pm else "")}
+    except Exception as e:   # noqa: BLE001
+        log.debug("myip.ipip.net 失败，回落 ip.3322.net：%s", e)
+    txt = _fetch_text("http://ip.3322.net/", timeout=5)
+    m = _IPV4_RE.search(txt)
+    if not m:
+        raise ValueError("国内出口源均不可用")
+    return {"ip": m.group(0), "place": ""}
+
+
+def _from_foreign() -> dict | None:
+    """国外出口：ipwho.is 主源（含 ISP/ASN/经纬），ip-api 备源。"""
+    try:
+        return _from_ipwho()
+    except Exception as e:   # noqa: BLE001
+        log.debug("ipwho.is 失败：%s", e)
+    try:
+        return _from_ipapi()
+    except Exception as e:   # noqa: BLE001
+        log.debug("ip-api 失败：%s", e)
+    return None
+
+
+def public_info() -> dict:
+    """国内 / 国外双出口：分流网络下两源可能看到不同 IP。
+
+    返回 {success, domestic, foreign, dual}：
+    - domestic {ip, place}（境内源）、foreign {ip,country,region,city,isp,asn,…}（境外源）；
+    - dual = 两侧都有且 IP 不同（国内直连 + 国外代理的分流形态）。
+    """
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_dom = pool.submit(_from_domestic)
+        f_for = pool.submit(_from_foreign)
+        try:
+            dom = f_dom.result(timeout=TIMEOUT_S + 1)
+        except Exception as e:   # noqa: BLE001
+            log.debug("国内出口获取失败：%s", e)
+            dom = None
+        forx = f_for.result(timeout=TIMEOUT_S + 1)
+    if not dom and not forx:
+        return {"success": False,
+                "error": "公网出口查询失败（境内与境外源均不可用），稍后重试"}
+    dual = bool(dom and forx and dom["ip"] != forx["ip"])
+    return {"success": True, "domestic": dom, "foreign": forx, "dual": dual}
+
+
+# ------------------------------- 延迟 -------------------------------
+
+# 站点探测超时：被墙域名境内基本必超时，用短探针省 1.5s（否则整体总被拖满）
+_FAST_FAIL_HOSTS = {"www.google.com", "www.youtube.com"}
+
+
+def _tcp_latency(host: str) -> int | None:
+    timeout = 1.5 if host in _FAST_FAIL_HOSTS else LATENCY_TIMEOUT_S
+    t0 = time.perf_counter()
+    try:
+        with socket.create_connection((host, 443), timeout=timeout):
+            return int((time.perf_counter() - t0) * 1000)
+    except OSError:
+        return None
+
+
+def probe_latency() -> list[dict]:
+    """并发 TCP 握手计时；超时/不可达 ms 为 None（页面显示超时）。
+
+    逐 future 收结果（单个最多等 LATENCY_TIMEOUT_S+1s），慢域名的
+    getaddrinfo 卡住也不拖累整体；残留线程随池退出，不 join。
+    """
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    futs = [pool.submit(_tcp_latency, h)
+            for _n, _c, h in LATENCY_TARGETS]
+    # 一轮 wait 统一收割（2.8s 封顶）：多个卡在 getaddrinfo 的被墙域名
+    # 若逐个 f.result() 会串行各等一轮超时，总时长被累加拖垮
+    done, _pending = concurrent.futures.wait(futs, timeout=2.8)
+    ms: list = []
+    for f in futs:
+        if f in done:
+            try:
+                ms.append(f.result())
+            except Exception:   # noqa: BLE001 - 线程内异常按超时展示
+                ms.append(None)
+        else:
+            ms.append(None)
+    pool.shutdown(wait=False)
+    return [{"name": n, "cat": c, "host": h, "ms": ms[i]}
+            for i, (n, c, h) in enumerate(LATENCY_TARGETS)]
+
+
+# ------------------------------- DNS 出口 -------------------------------
+
+def _read_name(buf: bytes, off: int) -> tuple[str, int]:
+    """解 DNS 名（支持 0xC0 指针）；返回 (名字, 新 offset)。"""
+    parts = []
+    jumped = False
+    end = off
+    while True:
+        if off >= len(buf):
+            break
+        ln = buf[off]
+        if ln == 0:
+            off += 1
+            break
+        if ln & 0xC0 == 0xC0:
+            ptr = ((ln & 0x3F) << 8) | buf[off + 1]
+            if not jumped:
+                end = off + 2
+                jumped = True
+            off = ptr
+            continue
+        off += 1
+        parts.append(buf[off:off + ln].decode("ascii", "replace"))
+        off += ln
+        if not jumped:
+            end = off
+    return ".".join(parts), (end if jumped else off)
+
+
+def _dns_txt(server: str, name: str, timeout: float = 2.5) -> str:
+    """向指定 DNS 发一条 TXT 查询，返回拼接的 TXT 文本（失败返回 ''）。"""
+    tid = int.from_bytes(b"\x12\x34", "big")  # 单查询固定 id，够用
+    qname = b"".join(bytes([len(p)]) + p.encode("ascii")
+                     for p in name.split(".")) + b"\x00"
+    packet = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0) \
+        + qname + struct.pack(">HH", 16, 1)     # QTYPE=TXT(16)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.settimeout(timeout)
+        sock.sendto(packet, (server, 53))
+        buf, _ = sock.recvfrom(512)
+    except OSError:
+        return ""
+    finally:
+        sock.close()
+    try:
+        _tid, flags, qd, an, _ns, _ar = struct.unpack(">HHHHHH", buf[:12])
+        if not (flags & 0x8000) or an == 0:     # 无响应/无答案
+            return ""
+        off = 12
+        for _ in range(qd):                      # 跳过 question
+            _n, off = _read_name(buf, off)
+            off += 4
+        texts = []
+        for _ in range(an):
+            _n, off = _read_name(buf, off)
+            rtype, _cls, _ttl, rdlen = struct.unpack(">HHIH", buf[off:off + 10])
+            off += 10
+            rdata = buf[off:off + rdlen]
+            off += rdlen
+            if rtype == 16:                      # TXT
+                i = 0
+                while i < len(rdata):
+                    ln = rdata[i]
+                    texts.append(rdata[i + 1:i + 1 + ln].decode("utf-8", "replace"))
+                    i += 1 + ln
+        return " ".join(texts)
+    except Exception:   # noqa: BLE001 - 报文解析失败按无结果处理
+        log.debug("DNS TXT 解析失败 %s", server, exc_info=True)
+        return ""
+
+
+def dns_out() -> list[dict]:
+    """公共 DNS 看到的「你的出口」：不同 DNS 返回不同 IP = 存在分流。"""
+    out: list = [None] * len(DNS_PROBES)
+
+    def _one(i: int, server: str):
+        txt = _dns_txt(server, _DNS_TXT_NAME)
+        m = _IPV4_RE.search(txt)
+        out[i] = m.group(0) if m else ""
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(_one, i, s)
+                for i, (s, _l) in enumerate(DNS_PROBES)]
+        concurrent.futures.wait(futs)
+    return [{"server": s, "label": lab, "ip": out[i] or ""}
+            for i, (s, lab) in enumerate(DNS_PROBES)]
+
+
+# ------------------------------- 汇总 -------------------------------
+
+def info_report() -> dict:
+    """IP 信息一屏：内网 + 双出口 + DNS 出口（三块并行，压总时长）。"""
+    import concurrent.futures
+    t0 = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        f_pub = pool.submit(public_info)
+        f_dns = pool.submit(dns_out)
+        pub = f_pub.result(timeout=TIMEOUT_S + 3)
+        dns = f_dns.result(timeout=TIMEOUT_S + 3)
+    return {
+        "ok": True,
+        "local": local_ips(),
+        "public": pub,
+        "dns": dns,
+        "elapsed_ms": int((time.time() - t0) * 1000),
+    }

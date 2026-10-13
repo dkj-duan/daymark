@@ -616,6 +616,29 @@ def _partial_reply(raw: str) -> str:
             .replace("\\\\", "\\"))
 
 
+def _history_msgs(history: list, cfg: dict) -> list[dict]:
+    """把持久化历史折回 LLM messages。
+
+    assistant 带思考时按厂商口径补 `reasoning_content`（判定复用
+    `reports.should_echo_reasoning`：DeepSeek 是 tools 口径——请求带工具
+    就必须回传，否则 400；MiMo 是 calls 口径——历史里没有 tool_calls 不需要；
+    无 thinking 能力的厂商不带）。老行没存过思考就照旧纯文本，
+    交给 `_open_chat` 的关思考重试兜底。
+    """
+    from . import reports as rp
+    echo = rp.should_echo_reasoning(cfg or {}, True, False)
+    out: list[dict] = []
+    for h in history:
+        if h.get("role") not in ("user", "assistant") or not h.get("content"):
+            continue
+        m = {"role": h["role"], "content": h["content"][:20000]}
+        r = str(h.get("reasoning") or "")
+        if echo and h["role"] == "assistant" and r:
+            m["reasoning_content"] = r[:20000]
+        out.append(m)
+    return out
+
+
 def run_session_turn(storage, novel_uid: str, session_id: int,
                      user_text: str, cfg: dict, scene: dict,
                      on_event=None, on_progress=None,
@@ -650,9 +673,8 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
             "查证类工具（看名册/账本/章节/备忘）可以正常用。")
     msgs = [{"role": "system", "content": system_text + "\n\n【本书现状】\n"
              + book_context(storage, novel_uid)}]
-    for h in history:
-        if h.get("role") in ("user", "assistant") and h.get("content"):
-            msgs.append({"role": h["role"], "content": h["content"][:20000]})
+    for h in _history_msgs(history, cfg):
+        msgs.append(h)
     msgs.append({"role": "user", "content": str(user_text or "")[:4000]})
 
     ctx = na.ToolContext(storage=storage, novel_uid=novel_uid, run_id="session",
@@ -683,9 +705,11 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     content = (out.get("text") or "").strip()
     events = list(out.get("events") or [])
     thinking = list(out.get("thinking") or [])
+    reasoning_text = str(out.get("reasoning") or "")
     if not content and out.get("error"):
         reply = f"我这边出错了：{out['error']}"
-        storage.add_session_msg(session_id, "assistant", reply, events)
+        storage.add_session_msg(session_id, "assistant", reply, events,
+                                reasoning=reasoning_text)
         return {"reply": reply, "events": events, "thinking": thinking}
 
     data = nm.parse_json_block(content)
@@ -789,5 +813,6 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
     log.info("会话轮次结束 session=%s 动作=%d 回复=%d字 事件=%d",
              session_id, len(selected), len(reply),
              len(events))
-    storage.add_session_msg(session_id, "assistant", reply, events)
+    storage.add_session_msg(session_id, "assistant", reply, events,
+                            reasoning=reasoning_text)
     return {"reply": reply, "events": events, "thinking": thinking}

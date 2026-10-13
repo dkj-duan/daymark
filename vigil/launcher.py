@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import subprocess
 import threading
 import time
@@ -49,6 +50,23 @@ def _clean_shortcut_name(stem: str) -> str:
     return name
 
 
+# 词边界：空格/分隔符 + ASCII 驼峰（VisualStudioCode → Visual Studio Code）
+_WORD_SPLIT = re.compile(r"[\s\-_\.]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _initials(name: str) -> str:
+    """词首字母缩写：'Visual Studio Code' → 'vsc'（供 _score 缩写匹配）。
+
+    只保留纯 ASCII 字母数字结果；中文名等无缩写语义的返回 ''。
+    """
+    out = []
+    for part in _WORD_SPLIT.split(name or ""):
+        if part:
+            out.append(part[0])
+    s = "".join(out).lower()
+    return s if s.isascii() and s.isalnum() else ""
+
+
 def scan_apps(roots=None, force=False) -> list:
     """扫描快捷方式 → [{name, path}]，同名去重（先扫到的优先：用户目录在前）。
     roots 可注入（测试用）；生产用 app_roots()。"""
@@ -70,7 +88,8 @@ def scan_apps(roots=None, force=False) -> list:
                     key = stem.lower()
                     if key in seen:
                         continue
-                    seen[key] = {"name": stem, "path": os.path.join(dirpath, name)}
+                    seen[key] = {"name": stem, "path": os.path.join(dirpath, name),
+                                 "initials": _initials(stem)}
         except OSError:
             continue
     items = sorted(seen.values(), key=lambda a: a["name"].lower())
@@ -80,25 +99,31 @@ def scan_apps(roots=None, force=False) -> list:
     return items
 
 
-def _score(name: str, q: str):
-    """简单匹配评分：前缀 > 词首 > 子串；不命中返回 None。小写比较。"""
+def _score(name: str, q: str, initials: str = ""):
+    """简单匹配评分：前缀 > 词首 > 子串 > 首字母缩写；不命中返回 None。小写比较。
+
+    缩写档要求 q 纯 ASCII 字母数字且 ≥2 位（单字母子串已能命中，缩写太泛）。
+    """
     n, k = name.lower(), q.lower()
     if not k:
         return 0
     if n.startswith(k):
         return 0
     idx = n.find(k)
-    if idx < 0:
-        return None
-    # 词首匹配（前面是分隔符或驼峰）略优于普通子串
-    word_start = idx == 0 or not (n[idx - 1].isalnum())
-    return 1 if word_start else 2
+    if idx >= 0:
+        # 词首匹配（前面是分隔符或驼峰）略优于普通子串
+        word_start = idx == 0 or not (n[idx - 1].isalnum())
+        return 1 if word_start else 2
+    if initials and len(k) >= 2 and k.isascii() and k.isalnum() \
+            and initials.startswith(k):
+        return 3
+    return None
 
 
 def search_apps(q: str, limit: int = APP_RESULT_MAX) -> list:
     hits = []
     for app in scan_apps():
-        s = _score(app["name"], q)
+        s = _score(app["name"], q, app.get("initials") or "")
         if s is None:
             continue
         hits.append((s, app["name"], app))
@@ -196,6 +221,10 @@ ACTIONS = [
      "href": "#/qr"},
     {"id": "act-mshare", "kind": "page", "title": "打开手机传文件", "sub": "扫码局域网直传，不经云端",
      "href": "#/mshare"},
+    {"id": "act-ip", "kind": "page", "title": "打开 IP 工具", "sub": "内网 / 公网 / 延迟 / DNS 出口",
+     "href": "#/ip"},
+    {"id": "act-trending", "kind": "page", "title": "打开 GitHub 热榜", "sub": "新贵榜 / 总榜 · AI 总结",
+     "href": "#/trending"},
     {"id": "act-refine", "kind": "page", "title": "周报 AI 精修", "sub": "压缩 / 补成果 / 拆结构",
      "href": "#/generate?refine=1"},
     {"id": "act-todo-new", "kind": "todo-new", "title": "新建待办",
@@ -215,12 +244,63 @@ _KIND_LABEL = {
     "entry": "日报", "devlog": "开发日志", "report": "报告", "project": "Git 项目",
     "clip": "剪贴板", "file": "文件库", "quick-save": "速记", "todo-new": "待办",
     "form": "速记", "memory-toggle": "屏幕记忆",
-    "monitor": "监听", "port": "端口",
+    "monitor": "监听", "port": "端口", "app-rescan": "扫描", "trending": "热榜",
 }
+
+
+def _default_todo_due(now: datetime.datetime | None = None):
+    """启动器新建待办的默认截止（产品口径，别当 bug 改）：
+    今天 18:00，过了 18:00 顺延明天；提醒 = 截止前 2 小时。
+    返回 (due_ms, remind_ms)。提醒时间已过也照发——调度器扫 remind_at<=now
+    会立即触发（30 秒一轮），语义是「马上截止」。"""
+    now = now or datetime.datetime.now()
+    due = now.replace(hour=18, minute=0, second=0, microsecond=0)
+    if due <= now:
+        due += datetime.timedelta(days=1)
+    remind = due - datetime.timedelta(hours=2)
+    return int(due.timestamp() * 1000), int(remind.timestamp() * 1000)
 
 
 def kind_label(kind: str) -> str:
     return _KIND_LABEL.get(kind, kind)
+
+
+# 记 MRU 的执行类动作：页面直达（可回放）；速记/待办内容一次一义不记
+_MRU_KINDS = ("page", "todo-new", "monitor", "app")
+
+# 空查询尾部固定一条「重新扫描」：新装应用不用等 10 分钟缓存过期
+_RESCAN = {"id": "act-rescan", "kind": "app-rescan",
+           "title": "重新扫描本机应用",
+           "sub": "新装的应用默认要等 10 分钟缓存过期，这里立即生效", "href": ""}
+
+
+def _touch_usage(storage, kind: str, key: str, title: str) -> None:
+    """记一次使用；记录失败只打 debug，绝不影响「打开」本身。"""
+    try:
+        storage.touch_launcher_usage(kind, key, title)
+    except Exception:   # noqa: BLE001
+        log.debug("启动器使用记录失败（忽略）", exc_info=True)
+
+
+def _mru_item(u: dict):
+    """usage 行 → 可回放的结果项；识别不了返回 None。"""
+    kind = str(u.get("kind") or "")
+    key = str(u.get("key") or "")
+    if not key:
+        return None
+    if kind == "app":
+        return {"id": f"app-{key}", "kind": "app",
+                "title": u.get("title") or os.path.basename(key),
+                "sub": "启动本机应用 · 最近使用", "href": "", "path": key}
+    if kind == "page":
+        for a in ACTIONS:                      # 优先回内置动作（拿到完整 sub/图标语义）
+            if a.get("href") == key:
+                return dict(a)
+    title = u.get("title") or ""
+    if not title:
+        return None
+    return {"id": f"mru-{kind}-{key}", "kind": kind, "title": title,
+            "sub": "最近使用", "href": key}
 
 
 # ---------- 聚合搜索 ----------
@@ -241,21 +321,31 @@ def build_results(storage, q: str, limit: int = 18) -> list:
         return (not k) or k in a["title"].lower() or k in (a.get("sub") or "").lower()
 
     if not q:
-        # 空查询展示全部页面动作：路由表里的每个页面都能从这里直达（列表可滚动）
-        return [dict(a) for a in ACTIONS if a["id"] != "act-memory-toggle"]
+        # 空查询：最近用过的置顶（最多 5 条，去掉与后面重复的页面动作），
+        # 再铺全部页面动作（路由表里的每个页面都能从这里直达，列表可滚动），
+        # 尾部固定「重新扫描本机应用」
+        out, used_hrefs = [], set()
+        try:
+            for u in storage.recent_launcher_usage(5):
+                it = _mru_item(u)
+                if it:
+                    out.append(it)
+                    if it.get("href"):
+                        used_hrefs.add(it["href"])
+        except Exception:   # noqa: BLE001
+            log.debug("启动器 MRU 读取失败（跳过）", exc_info=True)
+        out += [dict(a) for a in ACTIONS
+                if a["id"] != "act-memory-toggle" and a.get("href") not in used_hrefs]
+        out.append(dict(_RESCAN))
+        return out
 
-    # 1) 自由文本动作：随手一段话直接入库，uTools 式的默认出口
-    out.append({"id": "q-quick", "kind": "quick-save", "title": f"速记：{_clip1(q, 40)}",
-                "sub": "保存为今天的工作记录", "href": "", "text": q})
-    out.append({"id": "q-todo", "kind": "todo-add", "title": f"新建待办：{_clip1(q, 40)}",
-                "sub": "截止今天 18:00 · 中优先级", "href": "", "text": q})
-    # 2) 内置动作
+    # 1) 内置动作
     out += [dict(a) for a in ACTIONS if hit(a) and a["id"] not in ("act-quick-form", "act-memory-toggle")]
-    # 3) 本机应用
+    # 2) 本机应用
     for app in search_apps(q):
         out.append({"id": f"app-{app['path']}", "kind": "app", "title": app["name"],
                     "sub": "启动本机应用", "href": "", "path": app["path"]})
-    # 4) 日迹内容（分组与条数对齐命令面板 / 全局搜索的口径）
+    # 3) 日迹内容（分组与条数对齐命令面板 / 全局搜索的口径）
     try:
         k = q.lower()
         for t in storage.search_todos(q, limit=5):
@@ -306,6 +396,16 @@ def build_results(storage, q: str, limit: int = 18) -> list:
         for f in storage.search_uploads(q, limit=4):
             out.append({"id": f"file-{f['id']}", "kind": "file", "title": f.get("name") or "文件",
                         "sub": "文件库", "href": f"#/upload?focus={f['id']}"})
+        # GitHub 热榜命中：跳到项目所在日期的榜单（近期缓存子串匹配）
+        try:
+            from . import trending as gh
+            for t in gh.search_items(storage, q, limit=4):
+                out.append({"id": f"gh-{t['date']}-{t['full_name']}",
+                            "kind": "trending", "title": t["full_name"],
+                            "sub": f"GitHub 热榜 · ★{t['stars']} · {t['date']}",
+                            "href": f"#/trending?date={t['date']}"})
+        except Exception:
+            log.debug("启动器热榜搜索失败（跳过）", exc_info=True)
         # 端口占用（复用全局搜索的 netstat 缓存；查端口号/进程名都可）
         try:
             from .api_home import HomeApiMixin
@@ -319,7 +419,37 @@ def build_results(storage, q: str, limit: int = 18) -> list:
             log.debug("启动器端口搜索失败（跳过）", exc_info=True)
     except Exception:
         log.exception("启动器内容搜索失败（跳过该分组）")
-    return out[:max(4, int(limit or 18))]
+    # 查询加权：7 天内用过的 page/app 提到最前（按最近使用倒序），其余保持原序——
+    # 「你开过的命令永远比陌生命中靠前」；内容类结果不参与，免得旧数据压掉新命中
+    try:
+        week_ago = time.time() * 1000 - 7 * 86400 * 1000
+        fresh = {u["key"]: u["used_at"]
+                 for u in storage.recent_launcher_usage(30)
+                 if u.get("kind") in ("page", "app")
+                 and int(u.get("used_at") or 0) >= week_ago}
+
+        def _ukey(it):
+            return it.get("path") if it.get("kind") == "app" else it.get("href")
+
+        if fresh:
+            hot = sorted([i for i in out if _ukey(i) in fresh],
+                         key=lambda i: -fresh[_ukey(i)])
+            hot_ids = {i["id"] for i in hot}
+            out = hot + [i for i in out if i["id"] not in hot_ids]
+    except Exception:   # noqa: BLE001
+        log.debug("启动器使用加权失败（跳过）", exc_info=True)
+    # 自由文本出口固定沉底：有真命中时第一行让给命中项（回车＝打开/跳转）；
+    # 没有命中时列表就这两条、它们自然排在第 0 位（回车＝速记，口播照旧）
+    cap = max(4, int(limit or 18)) - 2
+    # 副标题与 _default_todo_due 同口径：18:00 后新建顺延到明天
+    _now = datetime.datetime.now()
+    _due_day = "今天" if _now.hour < 18 else "明天"
+    return out[:cap] + [
+        {"id": "q-quick", "kind": "quick-save", "title": f"速记：{_clip1(q, 40)}",
+         "sub": "保存为今天的工作记录", "href": "", "text": q},
+        {"id": "q-todo", "kind": "todo-add", "title": f"新建待办：{_clip1(q, 40)}",
+         "sub": f"截止{_due_day} 18:00 · 提前 2 小时提醒", "href": "", "text": q},
+    ]
 
 
 # ---------- 执行分发 ----------
@@ -333,29 +463,27 @@ def execute(storage, item: dict) -> dict:
         text = text.removeprefix("速记：").strip() if text.startswith("速记：") else text
         if not text:
             return {"ok": False, "error": "内容为空"}
-        # 一句话速记进标题字段：日报列表直接可见可搜，不用展开正文（与标题上限 100 字对齐）
+        # 一句话速记＝纯内容（与 QuickNote「标题可留空」同口径）：
+        # 全文进 content、title 留空，列表标题位由渲染侧用首行兜底，不再截断丢数据
         storage.add_report_entry(
             day=datetime.datetime.now().strftime("%Y-%m-%d"),
-            content="", source="manual", title=text[:100])
-        msg = "已记录" if len(text) <= 100 else "已记录（超过 100 字的部分已截断）"
-        return {"ok": True, "message": msg}
+            content=text, source="manual", title="")
+        return {"ok": True, "message": "已记录"}
 
     if kind == "todo-add":
         text = str(item.get("text") or item.get("title") or "").strip()
         text = text.removeprefix("新建待办：").strip() if text.startswith("新建待办：") else text
         if not text:
             return {"ok": False, "error": "标题为空"}
-        # 与待办小窗同一套默认：截止今天 18:00、提醒提前 2 小时
-        now = datetime.datetime.now()
-        due = now.replace(hour=18, minute=0, second=0, microsecond=0)
-        if due <= now:
-            due += datetime.timedelta(days=1)
+        # 启动器口径（与待办小窗的「干净捕获」不同，是产品明确要求的默认值）：
+        # 今天 18:00 截止（过点顺延明天）+ 提前 2 小时提醒
+        due, remind = _default_todo_due()
         storage.add_todo(
             text[:200], notes="", priority=1,
-            due_at=int(due.timestamp() * 1000),
-            remind_at=int((due - datetime.timedelta(hours=2)).timestamp() * 1000),
-            source="launcher")
-        return {"ok": True, "message": "待办已创建", "navigate": "#/todo"}
+            due_at=due, remind_at=remind, source="launcher")
+        due_s = datetime.datetime.fromtimestamp(due / 1000).strftime("%m-%d %H:%M")
+        return {"ok": True, "message": f"待办已创建 · 截止 {due_s}（提前 2 小时提醒）",
+                "navigate": "#/todo"}
 
     if kind == "memory-toggle":
         from .settings_contract import memory_view
@@ -365,15 +493,24 @@ def execute(storage, item: dict) -> dict:
         return {"ok": True,
                 "message": "屏幕记忆已暂停" if cfg["paused"] else "屏幕记忆已恢复"}
 
+    if kind == "app-rescan":
+        items = scan_apps(force=True)
+        return {"ok": True, "message": f"已重新扫描 · 共 {len(items)} 个应用"}
+
     if kind == "app":
         r = safe_open_app(item.get("path"))
+        if r.get("ok"):
+            _touch_usage(storage, "app", str(item.get("path") or ""),
+                         str(item.get("title") or ""))
         return r
 
-    if kind in ("page", "todo", "note", "entry", "devlog", "report", "project",
-                "clip", "file", "monitor", "port"):
+    if kind in ("page", "todo-new", "todo", "note", "entry", "devlog", "report",
+                "project", "clip", "file", "monitor", "port", "trending"):
         href = str(item.get("href") or "").strip()
         if not href.startswith("#/"):
             return {"ok": False, "error": "无效的跳转目标"}
+        if kind in _MRU_KINDS:      # 可回放的直达动作才记 MRU（内容类一次一义不记）
+            _touch_usage(storage, kind, href, str(item.get("title") or ""))
         return {"ok": True, "navigate": href}
 
     # form / 未知：form 由前端切换视图，不需要后端

@@ -43,6 +43,11 @@ DEFAULTS: dict[str, Any] = {
         "quick_hotkey_enabled": True,
         "quick_hotkey": "ctrl+alt+s",
     },
+    # IP 工具小窗热键（页面 #/ip、小窗 /ip-quick）
+    "ip": {
+        "hotkey_enabled": True,
+        "hotkey": "ctrl+alt+i",
+    },
     "report": {
         "hotkey_enabled": True,
         "hotkey": "ctrl+alt+d",
@@ -84,6 +89,9 @@ DEFAULTS: dict[str, Any] = {
                   "tool_calls": 0, "tool_turns": 0,
                   "max_actions": 0, "max_cheap_actions": 0,
                   "stage_per_turn": 0},
+        # github 场景：GitHub 热榜的 LLM 中文总结（trending.summarize）。
+        "github": {"connection_id": "", "model": "",
+                   "system_extra": "", "temperature": -1, "max_tokens": 4000},
     },
     "notify": {
         "toast": True,
@@ -666,7 +674,8 @@ def ai_view(stored: dict | None) -> dict:
     ssh["screen_kb"] = _clamp_field(ssh_raw, "screen_kb", 4, 256, 32)
     return {"ssh": ssh,
             "notes": scene(raw.get("notes") or {}),
-            "novel": novel}
+            "novel": novel,
+            "github": scene(raw.get("github") or {})}
 
 
 def ai_scene_settings(storage, scene: str) -> dict:

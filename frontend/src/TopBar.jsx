@@ -36,7 +36,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
       // 后端少回任何一组都不该让面板渲染时 .length 崩掉，这里统一补齐
       const panel = { entries: [], projects: [], monitors: [], ports: [], todos: [],
                  clips: [], devlogs: [], notes: [], reports: [], files: [],
-                 snips: [], frames: [], ...d };
+                 snips: [], frames: [], trending: [], ...d };
       // 查询涉及 ssh/终端/remote 时置顶「打开 SSH 终端」功能入口
       panel.sshEntry = /ssh|终端|remote/i.test(v.trim());
       setPanel(panel);
@@ -118,6 +118,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
     else if (kind === 'snip') go('#/screenshot');
     else if (kind === 'frame') go('#/memory');
     else if (kind === 'file') go(`#/upload?focus=${encodeURIComponent(item.id)}`);
+    else if (kind === 'trending') go(`#/trending?date=${item.date || ''}`);
     else if (kind === 'port') {
       const sp = new URLSearchParams();
       if (item.port != null) sp.set('q', String(item.port));
@@ -134,7 +135,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
         <input
           value={q}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="搜索笔记、日报、待办、文件、剪贴板、截图、画面、Git 项目、网站、端口..."
+          placeholder="搜索笔记、日报、待办、文件、剪贴板、截图、画面、Git 项目、热榜、网站、端口..."
           aria-label="全局搜索"
         />
         {panel && (
@@ -144,7 +145,8 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
               && (panel.todos || []).length === 0 && (panel.clips || []).length === 0
               && (panel.devlogs || []).length === 0 && (panel.reports || []).length === 0
               && (panel.notes || []).length === 0 && (panel.files || []).length === 0
-              && (panel.snips || []).length === 0 && (panel.frames || []).length === 0) && (
+              && (panel.snips || []).length === 0 && (panel.frames || []).length === 0
+              && (panel.trending || []).length === 0) && (
               <div className="search-empty">没有找到「{q}」相关内容</div>
             )}
             {(panel.notes || []).length > 0 && <div className="search-sec">笔记</div>}
@@ -367,6 +369,26 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
                   </div>
                   {fr.snippet && (
                     <div className="search-item-content"><Hi text={fr.snippet} q={q} /></div>
+                  )}
+                </div>
+              </div>
+            ))}
+            {(panel.trending || []).length > 0 && <div className="search-sec">GitHub 热榜</div>}
+            {(panel.trending || []).map((t) => (
+              <div
+                key={`gh-${t.date}-${t.full_name}`}
+                className="search-item"
+                onClick={() => gotoItem('trending', t)}
+                title="打开热榜中该项目所在的日期"
+              >
+                <GithubOutlined style={{ color: 'var(--text2)', marginTop: 3 }} />
+                <div className="search-item-body">
+                  <div className="search-item-title">
+                    <span className="si-title"><Hi text={t.full_name} q={q} /></span>
+                    <span className="s-sub">★ {t.stars} · {t.date}</span>
+                  </div>
+                  {t.desc && (
+                    <div className="search-item-content"><Hi text={t.desc} q={q} /></div>
                   )}
                 </div>
               </div>

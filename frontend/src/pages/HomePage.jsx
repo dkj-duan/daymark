@@ -122,7 +122,7 @@ export default function HomePage({ profile, go }) {
     setSaving(true);
     try {
       await api('POST', '/api/report/entries', {
-        title: content.slice(0, 100),
+        title: '',            // 纯内容速记：不写主题（与启动器同一口径，列表首行兜底显示）
         content,
         day: now.format('YYYY-MM-DD'),
       });

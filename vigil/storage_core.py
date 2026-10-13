@@ -12,6 +12,7 @@ import threading
 from .storage_blobs import BlobStorageMixin
 from .storage_cal import CalStorageMixin
 from .storage_clipboard import ClipboardStorageMixin
+from .storage_launcher import LauncherStorageMixin
 from .storage_memory import MemoryStorageMixin
 from .storage_monitor import MonitorStorageMixin
 from .storage_novels import NovelStorageMixin
@@ -20,6 +21,7 @@ from .storage_report import ReportStorageMixin
 from .storage_stats import StatsStorageMixin
 from .storage_ssh import SshStorageMixin
 from .storage_sync import SyncStorageMixin
+from .storage_trending import TrendingStorageMixin
 from .storage_schema import FTS_SCHEMA, SCHEMA
 from .storage_todo import TodoStorageMixin
 from .storage_upload import UploadStorageMixin
@@ -44,6 +46,8 @@ class Storage(
     SshStorageMixin,
     NovelStorageMixin,
     CalStorageMixin,
+    LauncherStorageMixin,
+    TrendingStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
@@ -172,7 +176,9 @@ class Storage(
                     "ALTER TABLE uploads ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE novel_chapters ADD COLUMN facts TEXT NOT NULL DEFAULT ''",
                     # 生成中会把半截正文写进 body：覆盖前先留一份上一版，可还原
-                    "ALTER TABLE novel_chapters ADD COLUMN body_prev TEXT NOT NULL DEFAULT ''"):
+                    "ALTER TABLE novel_chapters ADD COLUMN body_prev TEXT NOT NULL DEFAULT ''",
+                    # 会话历史存思考：跨轮回传 reasoning_content（DeepSeek tools 口径）
+                    "ALTER TABLE novel_session_msgs ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''"):
             try:
                 self._db.execute(ddl)
             except sqlite3.OperationalError:

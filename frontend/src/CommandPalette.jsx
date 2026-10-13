@@ -5,7 +5,7 @@ import {
   CodeOutlined, FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
   HomeOutlined, MobileOutlined, PictureOutlined, QrcodeOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
-  ProfileOutlined, VideoCameraOutlined,
+  ProfileOutlined, VideoCameraOutlined, WifiOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
 import { Hi, searchSnippet, dueShort } from './search.jsx';
@@ -14,6 +14,7 @@ import { fmtBytes, rowType, TYPE_GLYPH } from './pages/upload/constants.jsx';
 const TYPE_LABEL = {
   action: '操作', todo: '待办', entry: '日报', devlog: '开发日志', report: '报告归档',
   project: '项目', monitor: '站点', clip: '剪贴板', note: '笔记', file: '文件',
+  trending: '热榜',
 };
 const CLIP_KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 
@@ -33,6 +34,8 @@ const ACTIONS = [
   { id: 'go-qr', title: '打开二维码', sub: '生成 / 识别，全程本地处理', icon: <QrcodeOutlined />, href: '#/qr' },
   { id: 'go-mshare', title: '打开手机传文件', sub: '扫码局域网直传，不经云端', icon: <MobileOutlined />, href: '#/mshare' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
+  { id: 'go-trending', title: '打开 GitHub 热榜', sub: '新贵榜 / 总榜 · AI 解读', icon: <GithubOutlined />, href: '#/trending' },
+  { id: 'go-ip', title: '打开 IP 工具', sub: '内网 / 公网 / 延迟 / DNS 出口', icon: <WifiOutlined />, href: '#/ip' },
   { id: 'go-sites', title: '打开网站监听', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
   { id: 'go-memory', title: '打开屏幕记忆', sub: '搜索看过的画面 · 时间分布', icon: <HistoryOutlined />, href: '#/memory' },
   { id: 'go-ssh', title: '打开 SSH 终端', sub: '多标签远程终端 · SFTP · 端口转发', icon: <CodeOutlined />, href: '#/ssh' },
@@ -148,6 +151,16 @@ export default function CommandPalette({ open, onClose, go }) {
           icon: TYPE_GLYPH[t] || TYPE_GLYPH.other,
           detail: f.desc ? searchSnippet(f.desc, key, 90) : '',
           href: `#/upload?focus=${encodeURIComponent(f.id)}`,
+        });
+      }
+      for (const g of (d.trending || []).slice(0, 4)) {
+        out.push({
+          id: `gh-${g.date}-${g.full_name}`, type: 'trending',
+          title: g.full_name,
+          sub: `GitHub 热榜 · ★${g.stars} · ${g.date}`,
+          icon: <GithubOutlined />,
+          detail: g.desc ? searchSnippet(g.desc, key, 90) : '',
+          href: `#/trending?date=${g.date || ''}`,
         });
       }
       for (const a of ACTIONS) {

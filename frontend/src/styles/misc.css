@@ -80,7 +80,7 @@
 /* ---------- 关于 ---------- */
 /* 页头已统一到 components/PageHead.jsx（base.css 的 .page-head）——
    原来的 .about-hero（居中 BrandMark 56 + 标题 + 副标题）与 heroIn 进场一并删除 */
-.about-page { max-width: 620px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.about-page { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 .kv-row {
   display: flex; padding: 11px 20px; border-top: 1px solid var(--border); font-size: 13px;
   transition: background var(--dur-fast) var(--ease);
@@ -89,12 +89,28 @@
 .kv-row:hover { background: var(--soft); }
 .kv-row .k { width: 120px; color: var(--text3); flex: none; }
 .kv-row.stack { display: block; }
-.about-link {
-  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  color: var(--primary); font-size: 13px; word-break: break-all;
-}
-.about-link:hover { text-decoration: underline; }
 .about-sub { font-size: 12px; color: var(--text3); margin-top: 4px; }
+
+/* 功能全景：分组标题 + 两列列表（中屏起两列，窄屏自动落回一列） */
+.about-feat-title {
+  font-size: 13.5px; font-weight: 700; padding: 14px 20px 4px;
+}
+.about-feat-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 14px 24px; padding: 8px 20px 18px;
+}
+.about-feat-group-name {
+  font-size: 12px; font-weight: 700; color: var(--primary);
+  padding-bottom: 6px; margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.about-feat-list { display: flex; flex-direction: column; gap: 7px; }
+.about-feat-item {
+  display: flex; flex-direction: column; gap: 1px;
+  font-size: 12.5px; line-height: 1.55;
+}
+.about-feat-item b { font-size: 13px; color: var(--text); }
+.about-feat-item span { color: var(--text2); }
 
 /* ---------- 标签页内搜索 ---------- */
 .tab-search { position: relative; flex: none; }

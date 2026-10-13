@@ -72,6 +72,14 @@ def _ssh_hotkey_config(storage) -> tuple:
     return enabled, combo
 
 
+def _ip_hotkey_config(storage) -> tuple:
+    """IP 工具小窗热键的配置（默认 Ctrl+Alt+I，存 ip 域）。"""
+    cfg = storage.get_setting("ip", {}) or {}
+    enabled = bool(cfg.get("hotkey_enabled", True))
+    combo = str(cfg.get("hotkey") or "ctrl+alt+i").strip().lower()
+    return enabled, combo
+
+
 def _main_hotkey_config(storage) -> tuple:
     """主面板呼出热键的配置（默认 Ctrl+Alt+H）。"""
     cfg = storage.get_setting("app", {}) or {}
@@ -142,8 +150,15 @@ FEATURE_SSH = HotkeyFeature(
     # 拖动交给页面里标了 .pywebview-drag-region 的空档区。
     "/ssh-quick", "日迹 · SSH 终端", 1060, 660, True, True)
 
+FEATURE_IP = HotkeyFeature(
+    "ip", "IP 工具", _ip_hotkey_config, "ctrl+alt+i",
+    # 880 高：实测 760 仍溢出约一行 DNS——内容压紧后总高约 830，外框 880
+    # （内容区 ≈ 848）保证双出口 + 内网 + 8 站延迟 + 4 行 DNS 一屏全显、无滚动条
+    "/ip-quick", "日迹 · IP 工具", 560, 880, True)
+
 FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
-            FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD, FEATURE_SSH)
+            FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD, FEATURE_SSH,
+            FEATURE_IP)
 
 
 class QuickEntryPopup:

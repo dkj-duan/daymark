@@ -389,6 +389,24 @@ CREATE TABLE IF NOT EXISTS cal_meta (
     value      TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+-- 启动器最近使用（MRU）：execute 成功的 page/app 落一条，空查询首屏
+-- 置顶 + 查询结果加权用。key = href（页面类）或 path（应用类），同键覆盖。
+CREATE TABLE IF NOT EXISTS launcher_usage (
+    key     TEXT PRIMARY KEY,
+    kind    TEXT NOT NULL DEFAULT '',
+    title   TEXT NOT NULL DEFAULT '',
+    used_at INTEGER NOT NULL DEFAULT 0,
+    hits    INTEGER NOT NULL DEFAULT 0
+);
+
+-- GitHub 热榜按天缓存：key = 'YYYY-MM-DD|scope'（scope = new 新贵榜 / top 总榜）。
+-- 成功即缓存当天不重复打 API；payload = {items, summary, llm, fetched_at}。
+CREATE TABLE IF NOT EXISTS gh_trending (
+    key        TEXT PRIMARY KEY,
+    payload    TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA
@@ -708,6 +726,7 @@ CREATE TABLE IF NOT EXISTS novel_session_msgs (
     role       TEXT NOT NULL,                  -- user / assistant
     content    TEXT NOT NULL DEFAULT '',
     events     TEXT NOT NULL DEFAULT '[]',     -- [{name,args_brief,ok,ms,preview}]
+    reasoning  TEXT NOT NULL DEFAULT '',       -- 本轮思考（跨轮回传 reasoning_content）
     created_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_nsm_sess ON novel_session_msgs (session_id, id);

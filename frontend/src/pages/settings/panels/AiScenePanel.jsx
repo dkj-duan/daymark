@@ -1,7 +1,7 @@
 import React from 'react';
 import { Input, InputNumber, Select } from 'antd';
 import {
-  ApiOutlined, FileTextOutlined, ReadOutlined,
+  ApiOutlined, FileTextOutlined, GithubOutlined, ReadOutlined,
 } from '@ant-design/icons';
 import { FieldSwitch, GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 
@@ -121,6 +121,27 @@ export function NotesAiPanel({ scene, setScene, connections }) {
         personaHint="追加在内置写作助手人设之后；留空只用内置"
         personaPlaceholder="例如 语气轻松些，多用列表；技术名词保留英文"
         tempHint="-1 = 跟随各动作内置值（续写 0.6、翻译 0.2 等）"
+        tokensHint="跟随全局 Max Tokens；填更高则以更高者为准"
+      />
+    </div>
+  );
+}
+
+/** GitHub 热榜 AI：热门项目榜单的中文总结。 */
+export function GithubAiPanel({ scene, setScene, connections }) {
+  return (
+    <div className="set-panel card ai-panel">
+      <PanelHead
+        icon={<GithubOutlined />}
+        color="ico-blue"
+        title="GitHub 热榜 AI"
+        desc="热门项目榜单的中文总结（模型连接在「AI 设置」；未配置时只显示榜单）"
+      />
+      <SceneRows
+        scene={scene} setScene={setScene} connections={connections}
+        personaHint="追加在内置技术编辑人设之后；留空只用内置"
+        personaPlaceholder="例如 偏关注 AI Agent 与本地推理方向；面向中文开发者，术语保留英文"
+        tempHint="-1 = 跟随内置值（0.6）；越低越收敛"
         tokensHint="跟随全局 Max Tokens；填更高则以更高者为准"
       />
     </div>

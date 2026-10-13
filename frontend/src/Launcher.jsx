@@ -3,7 +3,7 @@ import { App as AntApp, Empty, Input } from 'antd';
 import {
   ApiOutlined, BookOutlined, CheckSquareOutlined, DesktopOutlined, EditOutlined,
   FileTextOutlined, FolderOpenOutlined, GithubOutlined, GlobalOutlined,
-  HistoryOutlined, ProfileOutlined, SearchOutlined, SnippetsOutlined,
+  HistoryOutlined, ProfileOutlined, ReloadOutlined, SearchOutlined, SnippetsOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import QuickNote from './QuickNote.jsx';
@@ -26,6 +26,8 @@ const KIND_META = {
   'quick-save': { icon: <EditOutlined />, label: '速记' },
   form: { icon: <EditOutlined />, label: '速记' },
   'memory-toggle': { icon: <HistoryOutlined />, label: '记忆' },
+  'app-rescan': { icon: <ReloadOutlined />, label: '扫描' },
+  trending: { icon: <GithubOutlined />, label: '热榜' },
 };
 
 const hasBridge = () => typeof window !== 'undefined' && !!window.pywebview?.api?.launcher_search;
@@ -201,7 +203,7 @@ export default function Launcher() {
         <input
           ref={inputRef}
           className="lc-input"
-          placeholder="搜索应用、笔记、待办、剪贴板… 直接回车速记一句话"
+          placeholder="搜索应用、笔记、待办、剪贴板… 没有匹配时回车速记一句话"
           value={q}
           spellCheck={false}
           onChange={(e) => setQ(e.target.value)}

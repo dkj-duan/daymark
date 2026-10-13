@@ -40,6 +40,9 @@ echo [2/4] Ensuring desktop deps in isolated venv...
 rem onnxruntime ships with the package for AI features at runtime.
 "%VENV_PY%" -m pip install -U pip -q -i https://mirrors.aliyun.com/pypi/simple/ || goto :err
 "%VENV_PY%" -m pip install -r requirements-desktop.txt -q -i https://mirrors.aliyun.com/pypi/simple/ || goto :err
+rem 基础可选依赖也要装进 venv：jsonschema / lunar_python 这类 try-import 能力
+rem 不在 requirements-desktop.txt 里，漏装 = 打出来的包静默降级（黄历、JSON 校验缺失）
+"%VENV_PY%" -m pip install -r requirements.txt -q -i https://mirrors.aliyun.com/pypi/simple/ || goto :err
 "%VENV_PY%" -m pip install pyinstaller -q -i https://mirrors.aliyun.com/pypi/simple/ || goto :err
 
 echo [3/4] Packaging exe...

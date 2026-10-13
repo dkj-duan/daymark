@@ -61,11 +61,11 @@ class FeatureRegistryTest(unittest.TestCase):
 
     def test_features_distinct_hotkeys(self):
         from vigil.hotkey import FEATURE_PALETTE, FEATURE_RECORD
-        self.assertEqual(len(FEATURES), 8)
+        self.assertEqual(len(FEATURES), 9)
         combos = {f.default_hotkey for f in FEATURES}
         self.assertEqual(combos, {
             "ctrl+alt+h", "ctrl+alt+d", "ctrl+alt+v", "ctrl+alt+t", "ctrl+k",
-            "ctrl+shift+s", "ctrl+alt+r", "ctrl+alt+s",
+            "ctrl+shift+s", "ctrl+alt+r", "ctrl+alt+s", "ctrl+alt+i",
         })
         self.assertIs(FEATURES[0], FEATURE_MAIN)
         self.assertTrue(FEATURE_MAIN.is_main_panel)
@@ -83,7 +83,8 @@ class FeatureRegistryTest(unittest.TestCase):
         self.assertIsNone(FEATURE_RECORD.path)
         self.assertTrue(FEATURE_PALETTE.is_main_panel)  # 走主窗口 + 前端事件
         paths = {f.path for f in FEATURES if not f.is_main_panel}
-        self.assertEqual(paths, {"/quick", "/clipboard", "/todo-quick", "/ssh-quick"})
+        self.assertEqual(paths, {"/quick", "/clipboard", "/todo-quick", "/ssh-quick",
+                                 "/ip-quick"})
 
     def test_fire_without_popup_is_noop(self):
         class DummyStorage:

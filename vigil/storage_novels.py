@@ -922,12 +922,13 @@ class NovelStorageMixin:
         return cur.rowcount > 0
 
     def add_session_msg(self, session_id: int, role: str, content: str,
-                        events=None) -> dict:
+                        events=None, reasoning: str = "") -> dict:
         self._execute(
             "INSERT INTO novel_session_msgs (session_id, role, content, events,"
-            " created_at) VALUES (?, ?, ?, ?, ?)",
+            " reasoning, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (session_id, str(role)[:20], str(content or ""),
-             json.dumps(events or [], ensure_ascii=False), now_ms()))
+             json.dumps(events or [], ensure_ascii=False),
+             str(reasoning or "")[:20000], now_ms()))
         self.touch_session(session_id)
         row = self._fetch_one(
             "SELECT id FROM novel_session_msgs WHERE session_id = ? "

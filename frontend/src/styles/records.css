@@ -120,11 +120,19 @@
   background: rgba(255, 255, 255, .22);
   border-color: rgba(255, 255, 255, .08);
 }
-.note-card .e-head { display: flex; align-items: center; gap: 7px; padding-right: 40px; }
+.note-card .e-head { display: flex; align-items: flex-start; gap: 7px; padding-right: 40px; }
+/* head 顶对齐（多行标题时图标不悬在文字中间）：图标下移半行高，单行时仍在视觉居中 */
+.note-card .e-head > .anticon { margin-top: 3px; }
 .note-card .e-title {
   font-weight: 700; font-size: 13.5px; color: var(--note-title); flex: 1;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   letter-spacing: .01em;
+}
+/* 无主题条目：内容当卡片主体，多行显示（数据长不止一行），最多 4 行 */
+.note-card .e-title.flow {
+  white-space: normal; display: -webkit-box;
+  -webkit-line-clamp: 4; -webkit-box-orient: vertical;
+  line-height: 1.55;
 }
 .note-card .e-content {
   font-size: 12.5px; color: var(--note-body); margin-top: 6px; white-space: pre-wrap;

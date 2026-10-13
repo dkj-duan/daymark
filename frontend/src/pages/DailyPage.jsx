@@ -62,6 +62,11 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
     const isGit = e.source === 'git';
     const color = isGit ? 'var(--note-git)' : NOTE_COLORS[(e.id || i) % NOTE_COLORS.length];
     const rot = NOTE_ROTS[(e.id || i) % NOTE_ROTS.length];
+    /* 纯内容条目（速记没写主题）：内容整段当卡片主体、最多 4 行——
+       数据长时也多露几行，不再挤成一行省略号；点开详情看全文。
+       有主题的照旧：标题一行 + 正文区。 */
+    const noTitle = !e.title;
+    const label = e.title || '（无主题）';
     return (
       <div
         key={e.id}
@@ -82,9 +87,11 @@ export default function DailyPage({ initialDay, embedded = false, day: dayProp,
         </div>
         <div className="e-head">
           <FileTextOutlined style={{ color: isGit ? 'var(--orange)' : 'var(--primary)' }} />
-          <span className="e-title"><Hi text={e.title || '（无主题）'} q={hl} /></span>
+          <span className={`e-title${noTitle ? ' flow' : ''}`}>
+            <Hi text={noTitle ? (e.content || label) : label} q={hl} />
+          </span>
         </div>
-        {e.content && e.content !== e.title && (
+        {!noTitle && e.content && e.content !== e.title && (
           <div className="e-content"><Hi text={e.content} q={hl} /></div>
         )}
         <div className="e-foot">

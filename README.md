@@ -1,21 +1,23 @@
 # 日迹 Daymark — 本地优先的日报周报与个人效率工具箱
 
-留下每天的轨迹。日迹（Daymark）是一个跑在你自己电脑上的「日报/周报 + 笔记 + 待办 + 工具箱 + 网站监听」工具：
+留下每天的轨迹。日迹（Daymark）是一个跑在你自己电脑上的「日报/周报 + 笔记 + 待办 + 小说创作 + SSH 运维 + 工具箱 + 网站监听」工具：
 
 - **写日报不用回忆**：工作内容随手记、Git 仓库提交自动收集，到点自动汇总成日报/周报，可选用大模型润色，一键复制或邮件发送；
 - **笔记跨设备**：vditor 所见即所得 Markdown，图片/视频附件内容寻址去重，经你自己的阿里云 OSS 桶同步到所有设备；
-- **低频工具收进工具箱**：截图 OCR（微信式框选 + 标注 + 离线识字 + 钉桌面）、图片批量处理与 AI 增强、视频处理、文本/文档/图片对比、端口占用排查、大文件直传文件库、屏幕记忆（截存可搜 + 时间追踪）——一张卡片一个工具；
+- **AI 小说工作台**：书架进三栏写作台，总纲/设定/伏笔/卷纲细纲四阶段生成向导，对话式命令驱动「写整章 → 审查 → 存档」闭环，参考风格库统一全书文风；
+- **SSH 一台管到底**：主机库与多会话终端、SFTP、端口转发（-L/-R 隧道），AI 运维助手拿终端输出与整机诊断当上下文、命令卡一键发到终端，热键呼出无边框快捷终端；
+- **低频工具收进工具箱**：截图 OCR（微信式框选 + 标注 + 离线识字 + 钉桌面）、图片批量处理与 AI 增强、视频/音频处理、屏幕录制、文本/文档/图片对比、PDF 工具集与 PDF 转 CAD、二维码、端口占用排查、大文件直传文件库、手机传文件、屏幕记忆（截存可搜 + 时间追踪）——一张卡片一个工具；
 - **顺手盯服务**：把你关心的网站、端口监控起来，挂了弹桌面提醒、发 Webhook，恢复后自动告诉你；
-- **Windows 桌面端**：原生窗口 + 托盘常驻 + 全局热键速记/呼出/自由截图，应用内自更新，还能打包成双击安装的安装包。
+- **Windows 桌面端**：原生窗口 + 托盘常驻 + 全局热键速记/呼出/截图/录制，应用内自更新，还能打包成双击安装的安装包。
 
-后端 **纯 Python 标准库零依赖**，前端 **React 18 + Ant Design 5**（路由级代码分割，主包 gzip 65KB），数据 **SQLite 单文件全在本地**，不经过任何第三方。
+后端主路径只用 **Python 标准库**（JSON 校验、黄历、SSH、PDF/二维码等是可选能力，按需装包、缺包自动降级），前端 **React 18 + Ant Design 5**（路由级代码分割，主包 gzip 约 50KB），数据 **SQLite 单文件全在本地**，不经过任何第三方。
 
-> **English (brief):** Daymark is a local-first daily/weekly report & personal productivity toolbox for Windows — work log + notes + todos + Git commit collection + screenshot OCR + image/video tools + file library + clipboard history + service monitoring. Pure-stdlib Python backend, React UI, SQLite storage on your machine. Contributions welcome via [CONTRIBUTING.md](CONTRIBUTING.md).
+> **English (brief):** Daymark is a local-first daily/weekly report & personal productivity toolbox for Windows — work log + notes + todos + Git commit collection + AI novel writing workspace + SSH terminal with AI ops assistant + screenshot OCR + image/video/audio tools + file library + clipboard history + service monitoring. Standard-library Python core (optional deps degrade gracefully), React UI, SQLite storage on your machine. Contributions welcome via [CONTRIBUTING.md](CONTRIBUTING.md).
 
 > 代码包名与数据目录仍为 `vigil`（兼容已部署数据）；对外展示名为 **日迹 Daymark**。
 
 ```bash
-python vigil.py            # 零依赖直接运行，打开 http://127.0.0.1:8686
+python vigil.py            # 标准库直跑，打开 http://127.0.0.1:8686
 python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局热键
 ```
 
@@ -30,7 +32,7 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 - [打包与发布](#打包与发布)
 - [REST API](#rest-api)
 - [项目结构](#项目结构)
-- [设计说明](#设计说明)
+- [设计说明](#设计说明给会读源码的你)
 - [已知边界](#已知边界)
 - [开源与贡献](#开源与贡献)
 
@@ -39,9 +41,11 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 ### 记录与报告
 
 - **日报随手记**：首页快速记录今天做了什么，支持标题与标签；全局热键（默认 `Ctrl+Alt+D`）召唤**全局启动器**——uTools 式聚合搜索：本机应用（开始菜单/桌面快捷方式，回车启动）、笔记/待办/日报/剪贴板/文件库内容直达，输入一句话回车即速记入库，也可一键新建待办、暂停/恢复屏幕记忆。
+- **首页日历**：点首页日期徽章打开月历总览——休/班徽标、当天记录数与待办完成小点，右侧「当天做了什么 / 接下来要做什么」一眼回看；节假日与调休一次拉取即永久缓存在本地（之后不重复调 API），黄历（农历/干支/宜忌/节气）纯本地计算，缺包自动降级。
 - **日报/周报自动生成**：到点自动汇总工作记录 + Git 提交 + 服务运行情况（故障事件与在线率）。默认日报每天 22:00、周报每周五 18:00，可在设置里改成周一～周日任意一天与任意时刻；自动生成的周报周期是**上一完整周**（周一～周日）。周报支持 5 套预设模板与自定义占位符（`{{range}}/{{overview}}/{{work}}/{{todos}}/{{monitor}}`）。
 - **开发日志**：按天成文的长篇 Markdown 日志（`今日完成 / 进行中 / 问题与风险 / 明日计划` 四段结构），一键从当天的工作记录、Git 提交、完成待办里生成结构化草稿，配置了 LLM 再润色成文（失败自动回落模板），每天到点提醒补写。
 - **Git 提交收集**：监听本地 git 仓库（桌面端可用原生文件夹选择器），每 5 分钟自动同步，按 commit hash 去重，按天归入日报；支持按上传人过滤。
+- **GitHub 热榜**（与 Git 项目相邻的独立导航项）：新贵榜（近 7 天创建按星标）与星标总榜两个口径，GitHub 官方 Search API 按天缓存、可翻历史日期（只读）；每个项目可单独「AI 解读」——读该仓库 README 全文 + 榜单字段生成中文总结与解释，结果随缓存保存，未配置 AI 时纯列表展示；可设环境变量 `GITHUB_TOKEN` 提额。
 - **AI 对话精修**：周报页支持预设指令（压缩/补成果/拆结构/润色）与自定义要求，确认后保存到存档。
 - **LLM 智能润色**：OpenAI 兼容协议，内置 DeepSeek / 智谱 GLM / 通义千问 / 小米 MiMo / 自定义预设；API Key 掩码保存，连通性一键测试，润色带结构校验（跑偏自动重试并回落模板）——大模型挂了也不会丢日报。日报固定走模板不进 LLM。
 - **邮件推送**：生成即发信（SMTP，SSL/STARTTLS），内置品牌化 Markdown→HTML 排版。
@@ -58,30 +62,55 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 - **待办事项**：全宽单栏舞台（捕捉条 + 下划线页签 + 粘性日期头），优先级 / 标签 / 置顶 / 子任务 / 截止时间，按「已逾期 / 今天 / 稍后」分组；支持每天 / 每周 / 工作日 / **每月**重复（月度任务完成即滚动，月末 31 号防漂移）；完成项自动写入日报/周报。
 - **到点提醒**：Windows 桌面右上角弹提醒卡片（不抢键盘焦点），未装桌面端时回退系统 Toast，并可走 Webhook、邮件。
 
+### 剪贴板与全局效率
+
+- **剪贴板历史**：桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；热键（默认 `Ctrl+Alt+V` 或双击 Ctrl）呼出小窗，点击即再复制并关窗后自动粘回原输入处；可置顶收藏，默认保留 7 天自动清理。全量历史页从**工具箱首卡**进入（主侧栏不再直挂，顶栏搜索/命令面板/启动器直达不受影响）。
+- **命令面板**：`Ctrl+K` 或顶栏闪电按钮（组合键可配），全局搜索待办/日报/笔记/剪贴板/Git/网站/端口/文件，直达页面与操作。
+
+### 小说创作
+
+- **书架**：题材色书脊封面（可上传换封面）、状态/风格/篇幅标签、目标字数进度、搜索 / 排序 / 题材过滤；
+- **三栏写作台**：左＝作品章节与「作品总览」（健康 / 总纲 / 人设 / 剧情 / 时间线 / 章纲 / 细纲 / 存档 / 偏好，可就地编辑），中＝纸面正文（自动保存、改动历史、可一键还原上一版），右＝AI 助手对话；
+- **生成向导**：总纲 → 设定 → 伏笔 → 卷纲细纲四阶段搭骨架，缺字段自动补齐、进度可视；
+- **对话式写作**：输入框打 `/` 唤出快捷命令表，驱动「写整章 / 续写 / 审查 / 存档 / 起草细纲」闭环；生成可停止（断点续写、部分结果保留），AI 写正文时视野自动跟写；
+- **参考风格库**：上传范文让 AI 总结成「风格说明书」（也可手写），总纲/细纲/正文/评审全动作统一套用，改说明书立刻影响已引用的书；
+- **质量机制**：细纲匹配度（清单核算 + 改动后自动重评）、反 AI 套话与重复哨兵扫描、健康体检与伏笔账本——放行只拦「时间断裂 / 违反硬规则 / 名册外人物 / 重大转折缺失」这类硬伤。
+
+### SSH 运维
+
+- **主机与终端**：本地凭据库 + 多会话终端舞台；右侧悬浮坞四页签——信息（系统概要、连接时长/收发字节/延迟曲线）、文件（SFTP 浏览 / 上传 / 下载）、命令（内置 + 自定义快捷命令库）、转发（本地 -L 隧道与内网穿透 -R，可起停）；
+- **AI 运维助手**：终端旁悬浮面板流式对话，可附带整机只读诊断快照与最近终端输出当上下文；回答里的 `bash` 代码块渲染成命令卡，过危险命令护栏后一键发送到终端或存为快捷命令；会话按主机存档，主窗与快捷终端共用同一份、切页可续聊；
+- **快捷终端小窗**：热键（默认 `Ctrl+Alt+S`，可改）呼出**无边框**终端小窗，多会话切换、字号调节、命令下拉与同一套 AI 条/命令卡，进来就用；
+- 依赖 `paramiko`（页内一键安装；缺包时只影响 SSH，其余功能照常）。
+
 ### 工具箱（低频工具集中收纳）
 
 ![工具箱](docs/screenshots/toolbox.png)
 
 - **截图 OCR**（微信式自由截图）：
-  - `F1`（可在设置改）或工具箱进入，全屏压暗、亮区框选，8 手柄缩放、区内拖动、区外重框；
+  - `Ctrl+Shift+S`（可在设置改）或工具箱进入，全屏压暗、亮区框选，8 手柄缩放、区内拖动、区外重框；
   - 悬浮工具条：矩形 / 椭圆 / 箭头 / 画笔 / 马赛克 / 文字标注 + 红黄蓝色板 + 撤销，标注随导出烙进成图；
   - **识字**：RapidOCR（PaddleOCR 模型 + onnxruntime）离线识别，中英效果远好于系统引擎；未安装时页内一键安装（走国内 pip 镜像链，模型随包）；
   - **钉到桌面**：无边框置顶悬浮，拖动移位、双击 / 右键 / Esc 关闭；
   - 从页面发起的框选完成后，截图与识别文字自动回传页面，可编辑后复制。
 - **图片处理**：批量压缩 / 转格式 / 修尺寸 / 水印 / 变换 / 圆角 / 拼接，ZIP 或另存；**AI 增强**——去水印（框选水印区域）、物体消除（涂抹路人/杂物/电线）、旧照修复（划痕/折痕/污渍）、人像抠图，LaMa 本地推理。
 - **视频处理**（需 FFmpeg，页内一键安装）：压缩、时长/画面裁剪、转格式、改尺寸、旋转翻转、封面、GIF、音频提取、抽帧。
+- **音频处理**（走 FFmpeg，复用视频的探测与页内安装链）：分段裁剪/音量渐变/六段均衡、格式转换、多轨合并（时间线拖动，重叠即混音）、人声伴奏分离（相位抵消，非 AI 模型）、降噪三档；先预览再保存。
+- **屏幕录制**（需 FFmpeg）：全屏（多屏可选）/ 指定窗口 / 框选区域三种模式，倒计时起录、悬浮条控制（F10 停止）、窗口移动自动跟踪，输出 H.264 MP4，可选录系统声音（缺采集组件页内一键安装）。
 - **内容对比**：文本/粘贴对比（行级对齐 + 行内字符级高亮、变更导航、相同行折叠、只看差异），图片对比（并排 / 差异热区 / 滑块混合三视图、差异像素占比）；docx（原文样式预览）/ xlsx（网格）/ pptx / pdf（逐页位图）自动抽取进同一 diff 引擎；对比引擎纯标准库。
 - **PDF 转 CAD**：矢量 PDF 图纸（CAD 软件导出）还原为可编辑 DXF——贝塞尔曲线最小二乘拟合还原圆/圆弧（微米级精度，不是打散成折线）、TrueType 文字还原为可编辑 TEXT 实体（编码不可靠自动转几何）、颜色/线宽/虚线映射为图层与线型、单位换算（mm/cm/inch/pt）、首页预览与实体统计；扫描件/图片型 PDF 明确识别并拒绝（不硬转垃圾）；结果文件本机保留 1 小时自动清理。
+- **PDF 工具集**：合并、拆分（按页码抽取 / 每页一份）、页面编辑、压缩、转图片、提取文字、加密 / 解密、图片转 PDF、转 Word、转 PPT 共十一种，全程本地处理（依赖可选 PyMuPDF，缺包给中文安装提示）——与 PDF 转 CAD 的分工：那是矢量图纸还原 DXF 的专用工具。
 - **端口监听**：进程管理器式界面——树形折叠、CPU/内存/监听端口/连接列，一键扫描本机 TCP LISTEN，找到占用端口的进程并结束它。
 - **文件上传（文件库）**：软件商店式页面——列表/网格双视图、分类筛选、在线预览（文本/docx/pdf）、删除连云端对象一起删；大文件直传你自己的阿里云 OSS（流式落盘 → 分片上传 → 全局进度浮层），**上传前先设置名称/类型/描述**；记录跨设备同步，可生成自定义时效的签名分享链接。
-- **剪贴板历史**：桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；热键（默认 `Ctrl+Alt+V` 或双击 Ctrl）呼出小窗，点击即再复制并关窗后自动粘回原输入处；可置顶收藏，默认保留 7 天自动清理。
+- **二维码**：生成文本 / 链接 / Wi-Fi 码，PNG 或 SVG（矢量印刷不糊）与可选纠错级别（依赖可选 segno）；识别支持选图 / 拖放 / 粘贴截图，一图可解多码（依赖 OpenCV）——两个能力独立降级、状态标签分别给一键安装。
+- **手机传文件**：局域网直连不经云端——开启会话（默认 2 小时）才在临时端口起独立 HTTP 服务（与主应用隔离），手机扫码即可互传：上传单文件上限 500MB 落 `mobile-inbox/`，或下载电脑端显式共享的文件；会话到期即失效。
+- **IP 工具**：内网 / 公网归属与代理出口（双源比对）/ 8 站点并发延迟 / 各公共 DNS 看到的出口（不同即分流），点 IP 一键复制；页面 `#/ip` 与热键小窗（`Ctrl+Alt+I`）同一套面板。
 - **屏幕记忆**（本地版「看过即可搜」，**截存与时间追踪默认都关闭**，在设置里按需开启）：
   - 后台默认每 2 分钟静默截一帧（画面没变不存档，dhash 感知去重），RapidOCR 异步识别画面文字入全文索引；
   - 搜索你看过的任何东西：页面文字、窗口标题、应用名，命中出缩略图与上下文，点开看整帧与识别文本；
   - **时间追踪**：记录前台应用与窗口标题（默认每 2 分钟采样一次），生成 24 小时分布（按应用分色堆叠）、应用排行、近 7 天趋势，并自动写进日报/周报的「时间分布」段；
   - 隐私可控：数据只存本机不参与云同步；一键暂停、按进程名排除应用（密码管理器/银行客户端）、图片与文字分开设保留期（**默认全部只留 1 天自动清理**）、页面一键清空；空闲（无键鼠输入）自动跳过；
   - **打游戏不掉帧**：前台是全屏窗口或游戏平台（Steam/Epic/WeGame 等）进程时自动跳过该帧文字识别，画面照存、标题照搜（可在设置关闭）。
-- **命令面板**：`Ctrl+K` 或顶栏闪电按钮（组合键可配），全局搜索待办/日报/笔记/剪贴板/Git/网站/端口/文件，直达页面与操作。
 
 ### 网站监听
 
@@ -104,8 +133,11 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 | `Ctrl+Alt+D` | 全局启动器（搜应用 / 笔记 / 待办，回车速记） |
 | `Ctrl+Alt+V` | 剪贴板历史小窗 |
 | `Ctrl+Alt+T` | 今日待办小窗 |
-| `Ctrl+Alt+K` | 命令面板 |
-| `Ctrl+Alt+S`（默认） | 自由截图（框选 / 标注 / 识字 / 钉桌面） |
+| `Ctrl+K` | 命令面板 |
+| `Ctrl+Shift+S` | 自由截图（框选 / 标注 / 识字 / 钉桌面，默认已避开 `Ctrl+Alt+S`） |
+| `Ctrl+Alt+S` | SSH 快捷终端（无边框小窗，连上即用） |
+| `Ctrl+Alt+R` | 屏幕录制（开始上次参数 / 录制中再按停止） |
+| `Ctrl+Alt+I` | IP 工具小窗（内网 / 公网 / 延迟 / DNS 出口） |
 
 - **应用内自更新**：启动时检查 update.json，有新版在「关于」页一键下载（带进度条、sha256 校验），点「立即安装」退出并拉起安装向导。
 - **开机自启**：设置里开关，写 HKCU Run 注册表键（默认打开主窗口），与安装器选项互通。
@@ -195,7 +227,7 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 
 | 场景 | 要求 |
 | --- | --- |
-| CLI 模式（浏览器使用） | Python 3.10+，核心**尽量零第三方依赖** |
+| CLI 模式（浏览器使用） | Python 3.10+，主路径**标准库直跑**；可选能力按需装包（`requirements.txt`，缺包自动降级、不拖垮主路径） |
 | 前端开发 | Node.js ≥ 18（只在改界面时需要） |
 | 桌面模式 | 上面的 Python + `pip install -r requirements-desktop.txt`（pywebview / pystray / Pillow / oss2 / rapidocr 等） |
 | 视频处理（可选） | 系统 **FFmpeg**（PATH 或 imageio-ffmpeg）；无则页内引导，一键安装自动走国内 pip 镜像（清华/阿里云），无需代理 |
@@ -203,7 +235,7 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 
 桌面模式渲染依赖 **Edge WebView2 运行时**（Win10/11 一般自带；没有时安装器会自动引导安装）。
 
-### CLI 模式（零依赖）
+### CLI 模式（标准库直跑）
 
 ```bash
 python vigil.py                    # 默认 127.0.0.1:8686，自动开浏览器
@@ -280,7 +312,7 @@ grep "热键\|桌面\|ERROR" /d/软件/Vigil/data/logs/vigil.log
 
 1. **浏览器调试（推荐）**：桌面端本质是本地 HTTP 服务 + WebView2，桌面端跑起来后直接用浏览器打开 `http://127.0.0.1:<端口>`（端口看数据目录 `port.txt`），就是同一个界面，浏览器 DevTools 全套可用。开发模式走 [5173 热更新](#前端开发模式热更新)。
 2. **WebView2 内调试**：把 `vigil/desktop.py` 末尾的 `wv.start(gui=None)` 临时改成 `wv.start(gui=None, debug=True)`，pywebview 会启用 WebView2 DevTools（窗口内右键 → 检查）。
-3. **热键小窗页面**也是普通 Vite 入口（`quick.html` / `clipboard.html` / `todo-quick.html` / `notify.html`），浏览器直接访问 `/static/clipboard.html` 即可调（数据自动降级走 HTTP 接口）。
+3. **热键小窗页面**也是普通 Vite 入口（`quick.html` / `clipboard.html` / `todo-quick.html` / `notify.html` / `ssh-quick.html` / `ip-quick.html`），浏览器直接访问 `/static/clipboard.html` 即可调（数据自动降级走 HTTP 接口）。
 
 ### 后端调试
 
@@ -328,18 +360,19 @@ build_desktop_lite.bat     # 轻量包：剔除旧照修复的上色(436MB)与�
 
 两个脚本走同一条流水线（PyInstaller spec 读 `VIGIL_PACK_MODE` 环境变量区分）。
 
-它是三步流水线，失败即停：
+它是四步流水线，失败即停：
 
 1. `cd frontend && npm run build` — 构建前端到 `vigil/static/`；
-2. `python -m PyInstaller vigil_desktop.spec --noconfirm` — 打包程序目录；
-3. 自动找 Inno Setup 6 的 `ISCC.exe` 编译安装包（找不到会跳过并提示）。
+2. **独立 venv 装依赖**（`.venv-desktop`，每次打包都跑，走阿里云镜像）— `requirements-desktop.txt` + `requirements.txt`（jsonschema / lunar_python 这类基础可选依赖也在包内，漏装会静默降级）+ pyinstaller；
+3. `python -m PyInstaller vigil_desktop.spec --noconfirm` — 打包程序目录；
+4. 自动找 Inno Setup 6 的 `ISCC.exe` 编译安装包（找不到会跳过并提示）。
 
 | 产物 | 说明 |
 | --- | --- |
 | `dist/Vigil/` | 程序目录（Vigil.exe + 运行库），目录模式运行、无临时解压 |
 | `dist/VigilSetup-<版本>.exe` | 安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
 
-版本号取自 `vigil/__init__.py` 的 `__version__`（当前 2.0.9）。
+版本号取自 `vigil/__init__.py` 的 `__version__`（当前 2.2.0）。
 
 模型分发分两类：`models/*.onnx`（去水印/修复/抠图/上色 AI 模型）不入 git，发布前放到仓库 `models/` 目录，spec 按文件存在与否条件打包、缺失自动降级；**RapidOCR 识别模型随 pip 包自带**，装了依赖就自动进安装包。**录屏/视频 FFmpeg**：构建环境装了 `imageio-ffmpeg` 时，spec 会把自带的 `ffmpeg.exe` 打进包内 `bin/`，目标机开箱可录；**扬声器采集** `PyAudioWPatch` 一并收包，缺包会在构建日志里告警。
 
@@ -350,8 +383,8 @@ build_desktop_lite.bat     # 轻量包：剔除旧照修复的上色(436MB)与�
 推荐一条命令（改版本号 → 打包 → 生成 update.json）：
 
 ```bash
-python tools/release.py 2.0.9 --notes "修复xxx，新增yyy"
-python tools/release.py 2.0.9 --dry-run   # 只打印将执行的步骤
+python tools/release.py 2.2.0 --notes "修复xxx，新增yyy"
+python tools/release.py 2.2.0 --dry-run   # 只打印将执行的步骤
 ```
 
 手动等价流程：
@@ -437,6 +470,58 @@ GET    /api/uploads                          # 文件库列表（上传历史，
 DELETE /api/uploads/<id>                     # 删除记录（done 状态连云端对象一起删）
 POST   /api/uploads/<id>/share               # 生成自定义时效签名分享链接
 
+# 首页日历 / 启动器
+GET    /api/calendar/month · /api/calendar/day        # 月历（节假日/班次/小点）· 单日「做了什么/要做什么」
+GET    /api/launcher/search · POST /api/launcher/exec # 全局启动器：搜本机应用与内容、回车启动
+GET    /api/hotkeys/status                            # 各功能热键注册状态
+
+# 屏幕录制 / 屏幕记忆
+GET    /api/record/config|monitors|windows|status|list
+POST   /api/record/start|stop|delete|reveal|install-speaker
+GET    /api/memory/status|search|apps|frame/{id}|activity/day|activity/range
+POST   /api/memory/pause|clear
+
+# SSH 运维
+GET    /api/ssh/status|hosts|output|output/multi|info|snips|stats|sessions|forwards
+POST   /api/ssh/host/save|host/delete|connect|input|resize|close|install
+POST   /api/ssh/forward/save|delete|start|stop · GET /api/ssh/forward/status
+GET    /api/ssh/sftp/list · POST /api/ssh/sftp/download|upload
+POST   /api/ssh/ai · GET /api/ssh/ai/result|sessions|memory|context|session/messages
+POST   /api/ssh/ai/session/save|delete · /api/ssh/ai/memory/save|memory/delete
+POST   /api/ssh/check-command|run-capture
+
+# AI 任务流（小说 / 笔记等场景共用的 job 模型；SSH AI 走 /api/ssh/ai）
+GET    /api/ai/status · POST /api/ai/chat|chat/stop · GET /api/ai/chat/result
+
+# 小说创作
+GET|POST /api/novels · GET|PUT|DELETE /api/novels/{uid} · GET .../health|bible|prefs|sessions|gen-status|batch-status|run
+POST   /api/novels/{uid}/chapters|bible|cover|generate-all|plan-volume|bible-fill|generate-batch|book-review|export
+PUT|DELETE /api/novels/chapters/{id} · POST /api/novels/chapters/{id}/move|rewrite|restore-prev · POST /api/novels/{uid}/batch-stop|run/start|run/stop
+POST   /api/novels/ai · GET /api/novels/ai/active · POST /api/novels/ai/archive · POST /api/novels/feedback
+GET|POST /api/novels/{uid}/sessions · GET|POST /api/novels/sessions/{id}/messages
+GET|POST /api/novel-styles · POST /api/novel-styles/digest · PUT|DELETE /api/novel-styles/{uid}
+
+# 工具箱新增（音频 / PDF / 二维码 / 手机传文件）
+POST   /api/audio/probe|process|save|extract · GET /api/audio/progress
+GET    /api/pdfs/status|progress · POST /api/pdfs/install|process|save|thumbs
+GET    /api/pdf2cad/status · POST /api/pdf2cad/convert|preview|install|save|downgrade
+GET    /api/qr/status · POST /api/qr/install|generate|decode|save
+GET    /api/lan/status · POST /api/lan/start|stop|shared/add|shared/remove|received/delete
+
+# GitHub 热榜（当天缓存，refresh=1 强制重抓；AI 解读按项目单独生成）
+GET    /api/trending?scope=new|top&date=YYYY-MM-DD&refresh=1
+POST   /api/trending/item-summarize {scope, date?, repo}  # 单项解读写回 items[i].ai
+
+# IP 工具（两条只读探测）
+GET    /api/ip/info                              # 内网 + 公网归属/代理出口 + DNS 出口
+GET    /api/ip/latency                           # 8 站点并发 TCP 握手计时（约 0~4s）
+
+# 进程与杂项
+GET    /api/processes|processes/detail|processes/icons · POST /api/processes/kill
+GET    /api/devlogs · DELETE /api/devlogs/{id}         # 开发日志列表 / 删单篇（单篇读写仍是 /api/devlog）
+GET    /api/report/authors                            # 日报条目按上传人
+POST   /api/compare/dirs                              # 目录对比
+
 # 系统
 GET|POST /api/settings                       # 全部设置
 GET|POST /api/home · GET /api/search?q=      # 首页聚合 / 全局搜索
@@ -461,14 +546,22 @@ vigil/
 ├── api.py              # REST 路由门面（域实现在 api_*.py Mixin）
 ├── api_*.py            # 按域拆分：monitor/report/todo/notes/clipboard/compare/
 │                       #   video/upload/sync/app/settings/images/ocr/auth/common
+│                       #   ssh/calendar/record/memory/audio/novels/ai/pdfs/pdf2cad/qr/lan/trending/ip/…（共 31 个）
 ├── settings_contract.py # 设置契约：各域默认值 / 前端形状 / 敏感字段脱敏的唯一来源
 ├── storage.py          # SQLite 持久层门面（域实现在 storage_*.py Mixin，WAL）
 ├── storage_*.py        # 持久层按域拆分：schema/util 基础件 + core 组合 +
-│                       #   monitor/report/clipboard/todo/stats/notes/blobs/sync/upload 域 Mixin
+│                       #   monitor/report/clipboard/todo/stats/notes/blobs/sync/upload
+│                       #   novels/ssh/cal/memory/snips/capture/launcher/trending 域 Mixin
 ├── checker.py          # HTTP / TCP / Ping 检查器（超时强制、重定向、证书解析）
 ├── scheduler.py        # 调度循环 + 线程池 + 防抖状态机 + 报告定时生成 + 同步单飞线程 + 每周备份
 ├── reports.py          # 日报/周报：Git 收集、模板汇总、LLM 润色（结构校验）、邮件推送
 ├── devlog.py           # 开发日志：素材成文、LLM 润色、到点提醒
+├── novels.py · novels_flow/agent/session/run.py · novel_quality.py  # 小说域：数据模型、生成闭环、会话工具、批量续写、质检
+├── ssh_tools.py        # SSH：会话 / SFTP / 端口转发（paramiko 可选，缺包只降级 SSH）
+├── cal_tools.py         # 首页日历：节假日 API 缓存 + 黄历本地计算（lunar_python 可选）
+├── record_tools.py      # 屏幕录制：FFmpeg gdigrab 采集（全屏/窗口/框选）
+├── trending.py          # GitHub 热榜：Search API 抓取 + 按天缓存 + LLM 中文总结
+├── ip_tools.py           # IP 工具：内网/双源公网/站点延迟/DNS TXT 出口探测
 ├── notes.py            # 笔记附件摄取：流式 sha256、魔数嗅探、内容寻址存储（notes/files/）
 ├── cloud.py            # 云对象存储薄封装（oss2）+ provider 注册表 + 错误翻译
 ├── sync.py             # 跨设备同步：gzip 快照 push/pull、LWW 合并（纯函数）、附件队列
@@ -495,7 +588,7 @@ vigil/
 └── static/             # 前端构建产物（已预构建，无需 Node）
 frontend/               # 前端源码（Vite + React 18 + Ant Design 5，路由级代码分割）
 ├── index.html          # 主应用（首页/记录/笔记/待办/工具箱/Git/监听/端口/设置…）
-├── quick|clipboard|todo-quick|notify.html  # 四个热键小窗 / 提醒卡片入口
+├── quick|clipboard|todo-quick|notify|ssh-quick.html  # 热键小窗与提醒卡片入口
 └── src/
     ├── routes.js       # 路由表 + hash 解析（App.jsx 只剩壳）
     ├── SideNav.jsx · TopBar.jsx  # 侧栏导航 / 顶栏（全局搜索 + 通知中心）
@@ -520,6 +613,7 @@ tests/                  # 单元/集成测试（unittest，自带 fixture，跑�
 - **截图遮罩（tkinter）**：全屏截图打底 + 暗化图层 + 选区亮块双图层叠加；tkinter 颜色不支持 8 位 alpha、PhotoImage 必须显式绑 master（跨线程 `_default_root` 陷阱）、工具条重画要全量登记删除——这三条都有源码级测试锁定。框选经 API 发起时是长轮询，用户点「确认」后截图与文字一并回传页面。
 - **设置契约**：`settings_contract.py` 是设置项默认值/前端形状/敏感字段脱敏的唯一来源；读写副作用（热键热重载等）仍留在 api_settings。
 - **图表降采样**：7 天原始心跳可能上万点，接口按 300 桶聚合（延迟取均值、状态取最坏）；图表为手写 SVG（平滑贝塞尔 + 渐变面积），不引图表库。
+- **日历数据两级来源**：节假日/调休走年度接口且**成功即永久缓存**（`cal_days`/`cal_meta`），之后只读本地、失败退避 30 分钟、不预取明年——不会每次都调 API；黄历（农历/干支/宜忌/节气）由 `lunar_python` 纯本地算，缺包只降级为「公历 + 节假日」。
 - **通知隔离**：通知失败永不影响监控主流程，逐渠道返回结果（设置里的"发送测试通知"能直接看每个渠道的成败）。
 - **桌面小窗隐藏复用**：pywebview 的 destroy 会连 WebView2 控制器一起拆掉，下次呼出要全额重建（进程 + 渲染 + 首帧）——小窗关闭走"隐藏"，超时才真销毁；最小化的主面板唤回必须走 UI 线程恢复 `WindowState`，跨线程 `ShowWindow(SW_RESTORE)` 只能恢复窗框，WebView2 已停帧，出来就是白屏。
 - **笔记同步的合并语义**：每台设备只写自己那一个云端快照对象（无并发写冲突），全量 gzip 快照不做增量日志；合并胜出 = `max(rev_at, device_id)`（LWW），`rev_at` 是混合逻辑钟（HLC），本机时钟回拨不会倒退，uploads 时间戳同机制；跨设备 2 分钟内的互写判并发冲突，本地被覆盖的版本进 `note_revisions`（每篇 20 条）可恢复；删除是墓碑且永不清理。`merge_rows` 是不碰 storage 的纯函数，表驱动测试覆盖。附件内容寻址（sha256），同图两台各传一次只占云端一份。
@@ -530,10 +624,10 @@ tests/                  # 单元/集成测试（unittest，自带 fixture，跑�
 - 访问密码的会话存在内存里，重启服务后需重新登录。
 - 邮箱授权码、LLM API Key 与云同步 AccessKey 明文存本地 SQLite（本工具定位是单机自用，请勿把数据目录提交进仓库；日志与导出侧已做打码）。
 - 云同步走你自己的阿里云 OSS 桶：标准存储约 ¥0.12/GB/月，**外网下行约 ¥0.5/GB 才是大头**——这正是"视频不自动拉、大图手动拉"的原因。
-- 截图框选支持多显示器（抓的是整个虚拟桌面）；**混合 DPI**（两块屏缩放比例不同）时副屏选区可能有偏移，同缩放比例无碍。
+- 截图框选支持多显示器（抓的是整个虚拟桌面），混合 DPI（两块屏缩放比例不同）也可正常选区。
 - Windows 安装包未签名，首次运行会有 SmartScreen 提示（「仍要运行」即可）。
 - **平台**：深度集成 Windows（托盘、全局热键、剪贴板、WebView2）。其它系统可跑 CLI + 浏览器模式，但桌面体验不保证。
-- **可选依赖**：云同步需 `oss2`；截图识字推荐 rapidocr（页内一键安装）；图片 AI / 视频工具需 OpenCV、ONNX、FFmpeg 等。缺包时功能降级并提示安装，**全量测试在缺包环境应显示为 skip 而不是 fail**。
+- **可选依赖**：云同步需 `oss2`；截图识字推荐 `rapidocr`（页内一键安装）；图片 AI / 视频 / 录制 / 音频需 OpenCV、ONNX、FFmpeg 等；SSH 需 `paramiko`；PDF 工具集需 `PyMuPDF`；二维码生成需 `segno`、识别需 OpenCV；黄历需 `lunar_python`；JSON 结构校验可装 `jsonschema`。缺包时功能降级并提示安装，**全量测试在缺包环境应显示为 skip 而不是 fail**。
 
 ## 开源与贡献
 

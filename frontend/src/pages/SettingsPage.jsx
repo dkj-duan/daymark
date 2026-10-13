@@ -16,7 +16,7 @@ import HotkeysPanel from './settings/panels/HotkeysPanel.jsx';
 import DailyPanel from './settings/panels/DailyPanel.jsx';
 import ReportAiPanel from './settings/panels/ReportAiPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
-import { SshAiPanel, NotesAiPanel, NovelAiPanel } from './settings/panels/AiScenePanel.jsx';
+import { SshAiPanel, NotesAiPanel, NovelAiPanel, GithubAiPanel } from './settings/panels/AiScenePanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
@@ -315,6 +315,14 @@ export default function SettingsPage({
         quick_hotkey_enabled: next.quick_hotkey_enabled !== false,
         quick_hotkey: next.quick_hotkey || 'ctrl+alt+s',
       };
+    } else if (kind === 'ip') {
+      const base = s.ip || {};
+      const next = { ...base, ...patch };
+      setS((old) => ({ ...old, ip: { ...old.ip, ...patch } }));
+      payload.ip = {
+        hotkey_enabled: next.hotkey_enabled !== false,
+        hotkey: next.hotkey || 'ctrl+alt+i',
+      };
     }
     try {
       setHotkeySaving(true);
@@ -596,6 +604,14 @@ export default function SettingsPage({
             max_cheap_actions: s.ai?.novel?.max_cheap_actions ?? 0,
             stage_per_turn: s.ai?.novel?.stage_per_turn ?? 0,
           },
+          github: {
+            ...(s.ai?.github ?? {}),
+            connection_id: s.ai?.github?.connection_id || '',
+            model: s.ai?.github?.model || '',
+            system_extra: s.ai?.github?.system_extra || '',
+            temperature: s.ai?.github?.temperature ?? -1,
+            max_tokens: s.ai?.github?.max_tokens ?? 4000,
+          },
         },
         ...(uiPass ? { ui_password: uiPass } : {}),
       });
@@ -742,6 +758,7 @@ export default function SettingsPage({
         todoCfg={todoCfg}
         recordCfg={recordCfg}
         sshCfg={s.ssh ?? {}}
+        ipCfg={s.ip ?? {}}
         hotkeySaving={hotkeySaving}
         applyHotkeyChange={applyHotkeyChange}
       />
@@ -787,6 +804,13 @@ export default function SettingsPage({
       <NovelAiPanel
         scene={s.ai?.novel ?? {}}
         setScene={setScene('novel')}
+        connections={llmReg.connections ?? []}
+      />
+    ),
+    'ai-github': () => (
+      <GithubAiPanel
+        scene={s.ai?.github ?? {}}
+        setScene={setScene('github')}
         connections={llmReg.connections ?? []}
       />
     ),

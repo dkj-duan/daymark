@@ -94,7 +94,8 @@ class HomeApiMixin:
             # 空查询也要回齐所有分组，前端按固定键渲染，少一个就会整块崩
             return 200, {"entries": [], "projects": [], "monitors": [], "ports": [],
                          "todos": [], "clips": [], "devlogs": [], "notes": [],
-                         "reports": [], "files": [], "snips": [], "frames": []}
+                         "reports": [], "files": [], "snips": [], "frames": [],
+                         "trending": []}
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
                     if q.lower() in p["name"].lower() or q.lower() in p["path"].lower()][:5]
@@ -121,7 +122,13 @@ class HomeApiMixin:
                      "devlogs": devlogs, "notes": notes, "reports": reports,
                      "files": files,
                      "snips": self._search_snips(q),
-                     "frames": self._search_frames(q)}
+                     "frames": self._search_frames(q),
+                     "trending": self._search_trending(q)}
+
+    def _search_trending(self, q: str) -> list:
+        """GitHub 热榜命中：近期缓存里的项目（含所在日期，供跳转回放）。"""
+        from . import trending
+        return trending.search_items(self.storage, q, limit=4)
 
     def _search_snips(self, q: str) -> list:
         """截图库全文命中：凭内容找到截图（图片走 /api/snips/<id>.png）。"""

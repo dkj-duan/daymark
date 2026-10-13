@@ -82,6 +82,8 @@ class SettingsApiMixin:
             "record": record_view(self.storage.get_setting("record", {})),
             "ssh": {**domain_defaults("ssh"),
                     **(self.storage.get_setting("ssh", {}) or {})},
+            "ip": {**domain_defaults("ip"),
+                   **(self.storage.get_setting("ip", {}) or {})},
             "memory": memory_view(self.storage.get_setting("memory", {})),
             "snips": snips_view(self.storage.get_setting("snips", {})),
             "audio": audio_view(self.storage.get_setting("audio", {})),
@@ -254,7 +256,7 @@ class SettingsApiMixin:
                         ("app", "hotkey"), ("app", "palette_hotkey"),
                         ("app", "snip_hotkey"), ("report", "hotkey"),
                         ("clipboard", "hotkey"), ("todo", "hotkey"),
-                        ("record", "record_hotkey"),
+                        ("record", "record_hotkey"), ("ip", "hotkey"),
                     ):
                         # 域默认值 + 用户覆盖都要参与冲突判定（launcher 的
                         # ctrl+alt+d 默认存在 report 域默认里，库里可能还没存过）
@@ -266,6 +268,33 @@ class SettingsApiMixin:
                         raise ApiError(400, "SSH 热键与已有功能热键冲突")
                     ssh["quick_hotkey"] = combo
             self.storage.set_setting("ssh", ssh)
+        ip_in = body.get("ip") if isinstance(body.get("ip"), dict) else None
+        if ip_in is not None:
+            ip = {**domain_defaults("ip"),
+                  **(self.storage.get_setting("ip", {}) or {})}
+            if "hotkey_enabled" in ip_in:
+                ip["hotkey_enabled"] = bool(ip_in.get("hotkey_enabled"))
+            if "hotkey" in ip_in:
+                from .hotkey import valid_combo
+                combo = str(ip_in.get("hotkey") or "").strip().lower()
+                if combo:
+                    if not valid_combo(combo):
+                        raise ApiError(400, f"无效热键：{combo}")
+                    taken = set()
+                    for dom, key in (
+                        ("app", "hotkey"), ("app", "palette_hotkey"),
+                        ("app", "snip_hotkey"), ("report", "hotkey"),
+                        ("clipboard", "hotkey"), ("todo", "hotkey"),
+                        ("record", "record_hotkey"), ("ssh", "quick_hotkey"),
+                    ):
+                        cfg = {**domain_defaults(dom),
+                               **(self.storage.get_setting(dom, {}) or {})}
+                        taken.add(str(cfg.get(key) or "").strip().lower())
+                    taken.discard("")
+                    if combo in taken:
+                        raise ApiError(400, "IP 工具热键与已有功能热键冲突")
+                    ip["hotkey"] = combo
+            self.storage.set_setting("ip", ip)
         if "autostart" in body:
             from . import autostart
             if autostart.supported():
@@ -612,8 +641,8 @@ class SettingsApiMixin:
             return
         old = ai_view(self.storage.get_setting("ai", {}))
         new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"]),
-               "novel": dict(old["novel"])}
-        for scene in ("ssh", "notes", "novel"):
+               "novel": dict(old["novel"]), "github": dict(old["github"])}
+        for scene in ("ssh", "notes", "novel", "github"):
             s_in = a_in.get(scene)
             if not isinstance(s_in, dict):
                 continue

@@ -811,6 +811,11 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
       await api('DELETE', `/api/todos/${it.id}`);
       setItems((prev) => (prev || []).filter((x) => x.id !== it.id));
       setTotal((t) => Math.max(0, t - 1));
+      // 顶部统计与页签计数是服务端真值，删完必须重拉——
+      // 只本地过滤列表会留下旧计数（真实反馈：删光了还显示「1 未完成」）
+      refreshCounts();
+      loadRecentDone();
+      loadWeek();
       message.success('已删除');
     } catch (e) {
       message.error(e.message || '删除失败');

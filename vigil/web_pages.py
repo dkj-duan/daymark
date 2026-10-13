@@ -45,6 +45,11 @@ def todo_quick_page_html() -> str:
     return _page_html("todo-quick.html", _FALLBACK_TODO_QUICK_HTML)
 
 
+def ip_quick_page_html() -> str:
+    """IP 工具小窗页：优先读取构建产物 static/ip-quick.html。"""
+    return _page_html("ip-quick.html", _FALLBACK_IP_QUICK_HTML)
+
+
 def _page_html(name: str, fallback: str) -> str:
     path = os.path.join(STATIC_DIR, name)
     if os.path.isfile(path):
@@ -110,6 +115,15 @@ document.addEventListener('keydown', (e) => {
 });
 setTimeout(() => title.focus(), 200);
 </script></body></html>"""
+
+# 构建产物缺失时的极简兜底（正常运行读 static/ip-quick.html，不会走到这里）
+_FALLBACK_IP_QUICK_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>日迹 · IP 工具</title>
+<style>
+html, body { height: 100%; margin: 0; background: #f6f7f9; color: #64748b;
+  font: 13px/1.6 system-ui, "Microsoft YaHei", sans-serif; }
+body { display: grid; place-items: center; }
+</style></head><body><div>IP 工具小窗 · 前端尚未构建（npm run build）</div></body></html>"""
 
 _FALLBACK_TODO_QUICK_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>日迹 · 待办</title>

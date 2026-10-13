@@ -42,7 +42,7 @@ function HotkeyStatusBar({ hotkeys }) {
   );
 }
 
-export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg, sshCfg = {}, hotkeySaving, applyHotkeyChange }) {
+export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg, sshCfg = {}, ipCfg = {}, hotkeySaving, applyHotkeyChange }) {
   const hotkeys = useHotkeyStatus();
   return (
     <div className="set-panel card">
@@ -130,6 +130,16 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
             busy={hotkeySaving}
             onEnabled={(v) => applyHotkeyChange('ssh', { quick_hotkey_enabled: v })}
             onCombo={(v) => applyHotkeyChange('ssh', { quick_hotkey: v })}
+          />
+          <HotkeyRow
+            label="IP 工具"
+            hint="呼出 IP 工具小窗：内网/公网/延迟/DNS 出口一键探测（默认 Ctrl+Alt+I）"
+            enabled={ipCfg.hotkey_enabled !== false}
+            combo={ipCfg.hotkey || 'ctrl+alt+i'}
+            defaultCombo="ctrl+alt+i"
+            busy={hotkeySaving}
+            onEnabled={(v) => applyHotkeyChange('ip', { hotkey_enabled: v })}
+            onCombo={(v) => applyHotkeyChange('ip', { hotkey: v })}
           />
         </div>
         <div className="sf-note">

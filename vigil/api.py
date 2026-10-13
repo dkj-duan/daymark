@@ -25,6 +25,7 @@ from .api_compare import CompareApiMixin
 from .api_devlog import DevlogApiMixin
 from .api_home import HomeApiMixin
 from .api_images import ImagesApiMixin
+from .api_ip import IpApiMixin
 from .api_lan import LanApiMixin
 from .api_ssh import SshApiMixin
 from .api_launcher import LauncherApiMixin
@@ -41,6 +42,7 @@ from .api_report import ReportApiMixin
 from .api_settings import SettingsApiMixin
 from .api_sync import SyncApiMixin
 from .api_todo import TodoApiMixin
+from .api_trending import TrendingApiMixin
 from .api_upload import UploadApiMixin
 from .api_video import VideoApiMixin
 
@@ -84,6 +86,8 @@ class Api(
     LanApiMixin,
     AiApiMixin,
     SshApiMixin,
+    TrendingApiMixin,
+    IpApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
         from . import record_tools
@@ -163,6 +167,11 @@ class Api(
             ("GET", re.compile(r"^/api/home$"), self.home),
             ("GET", re.compile(r"^/api/calendar/month$"), self.calendar_month),
             ("GET", re.compile(r"^/api/calendar/day$"), self.calendar_day),
+            ("GET", re.compile(r"^/api/trending$"), self.trending_get),
+            ("POST", re.compile(r"^/api/trending/item-summarize$"),
+             self.trending_item_summarize),
+            ("GET", re.compile(r"^/api/ip/info$"), self.ip_info),
+            ("GET", re.compile(r"^/api/ip/latency$"), self.ip_latency),
             ("GET", re.compile(r"^/api/search$"), self.search),
             ("GET", re.compile(r"^/api/ports$"), self.list_ports),
             ("POST", re.compile(r"^/api/ports/kill$"), self.kill_port),

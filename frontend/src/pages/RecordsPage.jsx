@@ -32,7 +32,9 @@ const SEARCH_SOURCE = {
     rows: (d) => d.entries,
     row: (e) => ({
       key: `entry-${e.id}`, day: e.day, focus: `entry-${e.id}`,
-      title: e.title || '（无主题）', sub: e.content,
+      // 纯内容条目（速记无标题）：首行兜底，别显示「无主题」
+      title: e.title || (e.content || '').split('\n')[0] || '（无主题）',
+      sub: e.content,
       tag: e.source === 'git' ? 'Git' : '记录',
     }),
   },

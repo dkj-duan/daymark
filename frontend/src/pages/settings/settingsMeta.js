@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import {
   ApiOutlined, BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
-  CameraOutlined, EditOutlined, FileTextOutlined, HistoryOutlined, LockOutlined, MailOutlined,
-  ReadOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined, UserOutlined,
+  CameraOutlined, EditOutlined, FileTextOutlined, GithubOutlined, HistoryOutlined, LockOutlined,
+  MailOutlined, ReadOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined, UserOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -39,6 +39,7 @@ const SECTION_GROUPS = [
     { key: 'ai-ssh', label: 'SSH AI', icon: ico(ApiOutlined), desc: 'SSH 运维助手的提示词与参数' },
     { key: 'ai-notes', label: '笔记 AI', icon: ico(ReadOutlined), desc: '笔记写作助手的提示词与参数' },
     { key: 'ai-novel', label: '小说 AI', icon: ico(FileTextOutlined), desc: '写手/评审模型、润色与工具开关' },
+    { key: 'ai-github', label: 'GitHub 热榜 AI', icon: ico(GithubOutlined), desc: '热门项目榜单的中文总结参数' },
   ]},
   { label: '记录', items: [
     { key: 'daily', label: '日报', icon: ico(EditOutlined), desc: '每天汇总入库（结构固定）' },

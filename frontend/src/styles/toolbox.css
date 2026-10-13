@@ -1,66 +1,76 @@
-/* ---------- 工具箱页 ---------- */
+/* ---------- 工具箱页：分组 + 横排紧凑卡 ---------- */
 .page-toolbox {
   height: 100%;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  max-width: 1080px;
-  margin: 0 auto;
-  /* 卡片悬停有 3D 倾斜：翘向观察者的一角会超出内容盒约 3px，
-     这点内边距把它吸收掉，避免撑出横向滚动条/被裁切 */
-  padding: 0 6px 6px;
+  /* 不设 max-width：铺满工作区（外层 .page-fit 已解除 1280 限宽） */
+  padding: 0 6px 12px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
 }
 
-/* 页头已统一到 components/PageHead.jsx（base.css 的 .page-head），
-   原来的 .tb-head / .tb-sub 删除 */
+/* 分组标题：组名 + 数量胶囊 */
+.tb-group { display: flex; flex-direction: column; gap: 10px; }
+.tb-group-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 0 4px;
+}
+.tb-group-title {
+  font-size: 13px; font-weight: 700; color: var(--text);
+  letter-spacing: .02em;
+}
+.tb-group-count {
+  min-width: 20px; height: 18px; padding: 0 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 600; color: var(--text3);
+  background: var(--surface-3); border-radius: 999px;
+}
+.tb-group-head::after {
+  content: ""; flex: 1; height: 1px; background: var(--border);
+}
 
+/* 横排紧凑卡：图标 + 标题/描述 + 箭头，一屏可见全部工具 */
 .tb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 10px;
   align-content: start;
 }
-
 .tb-card {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 14px;
   text-align: left;
   font-family: inherit;
   color: inherit;
-  padding: 20px 20px 16px;
+  padding: 18px 18px;
   border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--card);
   cursor: pointer;
-  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
-}
-.tb-card {
-  transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  min-width: 0;
+  min-height: 78px;
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease);
 }
 .tb-card:hover {
-  transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-3px);
+  transform: translateY(-2px);
   border-color: var(--primary, #2563eb);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-1);
 }
-.tb-card:hover .tb-go { opacity: 1; }
-.tb-card:hover .tb-go .arrow { transform: translateX(3px); }
-.tb-card:active {
-  transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) scale(.97);
-}
+.tb-card:active { transform: translateY(0) scale(.99); }
 
 .tb-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 21px;
+  font-size: 20px;
   color: #fff;
 }
 .tb-icon.blue { background: linear-gradient(135deg, #3b82f6, #2563eb); }
@@ -73,23 +83,31 @@
 .tb-icon.red { background: linear-gradient(135deg, #f87171, #dc2626); }
 .tb-icon.teal { background: linear-gradient(135deg, #2dd4bf, #0d9488); }
 
-.tb-title { font-size: 15px; font-weight: 700; color: var(--text); }
+.tb-body {
+  flex: 1; min-width: 0;
+  display: flex; flex-direction: column; gap: 1px;
+}
+.tb-title {
+  font-size: 13.5px; font-weight: 700; color: var(--text);
+  line-height: 1.3;
+}
 .tb-desc {
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: 12px;
+  line-height: 1.45;
   color: var(--text3);
-  min-height: 40px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.tb-go {
-  font-size: 12.5px;
-  font-weight: 600;
+.tb-arrow {
+  flex: none;
+  font-size: 18px; font-weight: 600; color: var(--text3);
+  transition: transform var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.tb-card:hover .tb-arrow {
+  transform: translateX(3px);
   color: var(--primary, #2563eb);
-  opacity: 0.75;
-  transition: opacity var(--dur-fast) var(--ease);
 }
-.tb-go .arrow { display: inline-block; transition: transform var(--dur-fast) var(--ease); }
 
-/* 从工具箱进入的工具页：页顶返回条 */
+/* 从工具箱进入的工具页：页眉返回条 */
 .tb-backbar {
   flex: none;
   margin-bottom: 8px;
