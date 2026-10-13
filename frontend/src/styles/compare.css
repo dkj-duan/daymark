@@ -734,17 +734,21 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
 }
 
 /* ---------- 目录对比 ---------- */
-.cmp-dir-input {
+/* 文件夹模式的 A/B 卡片与文本、图片共用同一套空态/已选态语言：
+   空态复用 .cmp-upload 的大号虚线热区（图标坐在色调圆角块里），已选复用 .cmp-loaded，
+   这里只把热区的外边距收掉，让它与路径输入框在同一个内边距里对齐
+   （否则会叠出双份 12px，与另两种模式的卡片错位）。 */
+.cmp-dir-pick {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  justify-content: center;
-  min-height: 96px;
-  padding: 0 12px 12px;
+  gap: 10px;
+  padding: 12px;
 }
-.cmp-dir-input .sub {
-  font-size: 12px;
-  opacity: 0.55;
+.cmp-dir-pick .cmp-upload {
+  margin: 0;
+  min-height: 140px;
 }
 .cmp-dir-tabs {
   display: flex;

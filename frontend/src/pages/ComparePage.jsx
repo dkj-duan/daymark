@@ -480,12 +480,19 @@ const DIR_TABS = [
   ['left_only', '仅在 A', 'del'],
   ['right_only', '仅在 B', 'add'],
 ];
+/* 每个页签自己的总数键。必须按「页签自身」取，不能按当前选中的页签取——
+   否则三个页签会一起显示当前页签的数字（曾经就是这样：截图里
+   chips 写着 11 仅在 A / 16 仅在 B，三个页签却全是 0）。 */
+const DIR_TOTAL_KEY = {
+  changed: 'changed_total',
+  left_only: 'left_only_total',
+  right_only: 'right_only_total',
+};
 
 function DirResult({ result, onBack, onOpenDiff }) {
   const s = result.stats;
   const [tab, setTab] = useState('changed');
   const rows = result[tab] || [];
-  const totalKey = { changed: 'changed_total', left_only: 'left_only_total', right_only: 'right_only_total' }[tab];
   const rowOf = (r, kind) => (
     <div key={`${kind}-${r.rel}`} className="cmp-dir-row">
       <span className="rel" title={r.rel}>{r.rel}</span>
@@ -530,7 +537,7 @@ function DirResult({ result, onBack, onOpenDiff }) {
             <button key={key} type="button"
               className={`cmp-chip btn${tab === key ? ` on ${tone}` : ''}`}
               onClick={() => setTab(key)}>
-              {label} {s[totalKey]}
+              {label} {s[DIR_TOTAL_KEY[key]]}
             </button>
           ))}
           {result.truncated[tab] && (
@@ -559,7 +566,13 @@ function DirResult({ result, onBack, onOpenDiff }) {
           </div>
         ) : (
           <div className="cmp-dir-empty">
-            {tab === 'changed' ? '两个目录没有内容不同的文件' : '这一侧没有独有文件'}
+            {tab !== 'changed'
+              ? '这一侧没有独有文件'
+              : (s.left_only_total || s.right_only_total)
+                /* 没有「同名但内容不同」的文件时，别只说「没有不同」——
+                   两侧各自独有的文件恰恰是这次对比的主要结论，要指路。 */
+                ? `没有内容不同的同名文件；仅 A 独有 ${s.left_only_total} 个、仅 B 独有 ${s.right_only_total} 个（见上方面签）`
+                : '两个目录没有内容不同的文件'}
           </div>
         )}
       </div>
@@ -863,15 +876,32 @@ export default function ComparePage() {
           onClick={() => clearSide(side)} title="清空" />
       </div>
       {mode === 'dir' ? (
-        <div className="cmp-dir-input">
-          <Input
-            value={src.path}
-            placeholder="粘贴文件夹路径，或点右上角「选择文件夹」"
-            onChange={(e) => setSrc((prev) => ({ ...prev, path: e.target.value, name: baseName(e.target.value) }))}
-            allowClear
-          />
-          <div className="sub">对比两棵目录树：内容不同 / 仅一侧存在的文件，点「对比」进入逐行差异</div>
-        </div>
+        src.path ? (
+          /* 已填路径：与文本模式 .cmp-loaded 同款，一眼看出这侧已就绪 */
+          <div className="cmp-loaded">
+            <FolderOpenOutlined className="icon" />
+            <div className="meta">
+              <div className="fn">{src.name || baseName(src.path) || src.path}</div>
+              <div className="sub">对比两棵目录树：内容不同 / 仅一侧存在的文件</div>
+            </div>
+          </div>
+        ) : (
+          /* 未填：与文本 / 图片空态同一套大号虚线热区，路径输入并排在热区上方。
+             文件夹不支持拖放，所以文案说破「点选 / 粘贴」两条路。 */
+          <div className="cmp-dir-pick">
+            <Input
+              value={src.path}
+              placeholder="粘贴文件夹路径，或点下方选择"
+              onChange={(e) => setSrc((prev) => ({ ...prev, path: e.target.value, name: baseName(e.target.value) }))}
+              allowClear
+            />
+            <div className="cmp-upload" onClick={() => pickFolder(side)}>
+              <FolderOpenOutlined className="icon" />
+              <div className="t1">点击选择文件夹</div>
+              <div className="t2">内容不同 / 仅一侧存在的文件 · 不支持拖放</div>
+            </div>
+          </div>
+        )
       ) : mode === 'text' ? (
         src.path ? (
           <div className="cmp-loaded">

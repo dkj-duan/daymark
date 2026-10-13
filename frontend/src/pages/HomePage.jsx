@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { App as AntApp } from 'antd';
 import {
-  ArrowRightOutlined, CheckOutlined, CheckSquareOutlined,
+  ArrowRightOutlined, CalendarOutlined, CheckOutlined, CheckSquareOutlined,
   ClockCircleOutlined, FileTextOutlined, FundProjectionScreenOutlined,
   GithubOutlined, PictureOutlined, PlusOutlined, SendOutlined,
   SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
@@ -10,6 +10,7 @@ import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../api.js';
 import FlipClock from '../components/FlipClock.jsx';
+import CalendarPanel from '../components/CalendarPanel.jsx';
 import { fmtAgo } from '../util.js';
 import { PageLoadingDeferred, PageError } from '../ui.jsx';
 
@@ -67,6 +68,7 @@ export default function HomePage({ profile, go }) {
   const [loadError, setLoadError] = useState(false);
   const [stats, setStats] = useState(null);
   const [ready, setReady] = useState(false);
+  const [calOpen, setCalOpen] = useState(false);
 
   const now = dayjs();
   const monday = now.startOf('isoWeek');
@@ -227,7 +229,19 @@ export default function HomePage({ profile, go }) {
     <div className={`home-v4${ready ? ' is-ready' : ''}`} data-ready={ready ? '1' : '0'}>
       {/* 顶栏：日期徽章 + 问候 + 主操作 */}
       <header className="v4-head enter" style={{ '--d': '0ms' }}>
-        <div className="v4-date">
+        <div
+          className="v4-date"
+          role="button"
+          tabIndex={0}
+          title="打开日历"
+          onClick={() => setCalOpen(true)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setCalOpen(true);
+            }
+          }}
+        >
           {/* 左侧：实色翻页时钟（自带 1s 定时器，只它自己重渲染） */}
           <FlipClock />
           <div className="v4-date-side">
@@ -235,6 +249,7 @@ export default function HomePage({ profile, go }) {
               <span>{now.month() + 1}月{dayNum}日</span>
               <span className="v4-dot" />
               <span>周{WEEKDAY_CN[now.day()]}</span>
+              <CalendarOutlined className="v4-cal-ico" />
             </div>
             <div className="v4-weekpips" aria-label={`本周第 ${weekOfDay} 天，共 7 天`}>
               {Array.from({ length: 7 }, (_, i) => (
@@ -278,6 +293,9 @@ export default function HomePage({ profile, go }) {
           </button>
         </div>
       </header>
+
+      {/* 日历弹窗：点日期徽章打开（做了什么 / 要做什么 总览 + 节假日与黄历，只读） */}
+      <CalendarPanel open={calOpen} onClose={() => setCalOpen(false)} />
 
       {/* 速记条 */}
       <div className={`v4-capture enter${quick ? ' on' : ''}`} style={{ '--d': '60ms' }}>

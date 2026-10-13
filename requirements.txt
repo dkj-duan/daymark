@@ -10,4 +10,10 @@
 # 没装则退回内置子集实现（type/required/properties/items/enum），功能不中断。
 jsonschema>=4.0
 
+# 黄历/农历（cal_tools.lunar_info）：本地计算农历、干支、宜忌、冲煞、节气与传统节日，
+# 纯 Python 零网络（节假日/调休走公共 API 缓存，与它互补）。缺包时日历自动降级为
+# 只显示公历 + 节假日，主路径不挂。
+# 国内网络直连 PyPI 不稳时：pip install lunar_python -i https://mirrors.aliyun.com/pypi/simple/
+lunar_python>=1.4
+
 # 桌面壳与可选能力见 requirements-desktop.txt（PySide/pywebview/ONNX/oss2…）

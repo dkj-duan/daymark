@@ -19,6 +19,7 @@ from .api_auth import AuthApiMixin
 from .api_ai import AiApiMixin
 from .api_app import AppApiMixin
 from .api_audio import AudioApiMixin
+from .api_calendar import CalendarApiMixin
 from .api_clipboard import ClipboardApiMixin
 from .api_compare import CompareApiMixin
 from .api_devlog import DevlogApiMixin
@@ -64,6 +65,7 @@ class Api(
     ReportApiMixin,
     DevlogApiMixin,
     HomeApiMixin,
+    CalendarApiMixin,
     AppApiMixin,
     ClipboardApiMixin,
     CompareApiMixin,
@@ -159,6 +161,8 @@ class Api(
             ("POST", re.compile(r"^/api/devlog/auto$"), self.devlog_auto),
             ("DELETE", re.compile(r"^/api/devlog/(\d+)$"), self.devlog_delete),
             ("GET", re.compile(r"^/api/home$"), self.home),
+            ("GET", re.compile(r"^/api/calendar/month$"), self.calendar_month),
+            ("GET", re.compile(r"^/api/calendar/day$"), self.calendar_day),
             ("GET", re.compile(r"^/api/search$"), self.search),
             ("GET", re.compile(r"^/api/ports$"), self.list_ports),
             ("POST", re.compile(r"^/api/ports/kill$"), self.kill_port),

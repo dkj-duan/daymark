@@ -10,6 +10,7 @@ import sqlite3
 import threading
 
 from .storage_blobs import BlobStorageMixin
+from .storage_cal import CalStorageMixin
 from .storage_clipboard import ClipboardStorageMixin
 from .storage_memory import MemoryStorageMixin
 from .storage_monitor import MonitorStorageMixin
@@ -42,6 +43,7 @@ class Storage(
     SnipsStorageMixin,
     SshStorageMixin,
     NovelStorageMixin,
+    CalStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)

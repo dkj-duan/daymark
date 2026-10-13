@@ -82,6 +82,8 @@ class Scheduler:
                                # 开了自动同步时也在这里静默提交 push/pull（_auto_sync_kinds）
     BACKUP_CHECK_EVERY = 3600  # 每周全库备份的检查周期（小时级任务每小时看一眼）
     MEMORY_CLEAN_EVERY = 3600  # 屏幕记忆/时间追踪的保留期清理（小时级任务每小时看一眼）
+    CAL_WARM_EVERY = 6 * 3600   # 日历节假日预热周期：库里没有的年份后台拉取
+                                # （已缓存年份零网络；失败走 cal_tools 的 30 分钟退避）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         self.storage = storage
@@ -108,6 +110,7 @@ class Scheduler:
         self._last_sync_check = time.time()
         self._last_backup_check = time.time()
         self._last_memory_clean = time.time()
+        self._last_cal_warm = 0.0    # 0 = 启动第一拍就预热一次日历节假日
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
         self._devlog_fired = set()   # 本次运行已提醒过的日期
         self._thread = None
@@ -213,9 +216,29 @@ class Scheduler:
                 if now - self._last_memory_clean >= self.MEMORY_CLEAN_EVERY:
                     self._last_memory_clean = now
                     self._pool.submit(self._memory_cleanup)
+                if now - self._last_cal_warm >= self.CAL_WARM_EVERY:
+                    self._last_cal_warm = now
+                    self._pool.submit(self._calendar_warmup)
             except Exception:
                 log.exception("调度循环异常")
             self.stop_event.wait(self.TICK)
+
+    def _calendar_warmup(self):
+        """日历节假日预热：启动即查本地库，没有数据的年份后台直接拉取。
+
+        只拉「去年 + 今年」——**下一年不预取**（安排年底才发布，提前拉是白打接口）；
+        已缓存年份在 ensure_year 里直接返回，零网络——所以这个周期任务
+        绝不重复调用公共 API，失败也只是记日志。
+        """
+        try:
+            from . import cal_tools
+            y = datetime.date.today().year
+            for year in (y - 1, y):
+                r = cal_tools.ensure_year(self.storage, year)
+                if r.get("error"):
+                    log.warning("日历节假日预热 %d：%s", year, r["error"])
+        except Exception:
+            log.exception("日历节假日预热失败")
 
     def _check_todo_reminders(self):
         """待办到期提醒：到提醒时间的未完成项走全局通知渠道，并打上已提醒标记。"""

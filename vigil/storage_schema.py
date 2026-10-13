@@ -368,6 +368,27 @@ CREATE TABLE IF NOT EXISTS ssh_forwards (
     created_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ssh_forwards_host ON ssh_forwards (host_key);
+
+-- 日历：节假日/调休补班缓存（公共 API 按年拉取，见 cal_tools.ensure_year）。
+-- 普通日不落行——无行即「普通班/周末」；只有节日放假日与补班上班日才写入。
+CREATE TABLE IF NOT EXISTS cal_days (
+    date        TEXT PRIMARY KEY,               -- YYYY-MM-DD
+    day_type    TEXT NOT NULL DEFAULT 'work',   -- work=普通 | holiday=放假 | makeup=调休补班（上班）
+    holiday     TEXT NOT NULL DEFAULT '',       -- 节日名（元旦/春节/初一…）
+    target      TEXT NOT NULL DEFAULT '',       -- 补班所属节日（春节/国庆节…）
+    wage        INTEGER NOT NULL DEFAULT 1,     -- 加薪倍数（1/2/3，信息性）
+    source      TEXT NOT NULL DEFAULT '',       -- 数据来源（如 api:timor.tech）
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cal_days_date ON cal_days (date);
+
+-- 日历抓取台账：year:YYYY=成功（永久缓存，绝不重复调公共 API）；
+-- year:YYYY:fail=失败时间戳（30 分钟退避后再试）。
+CREATE TABLE IF NOT EXISTS cal_meta (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA

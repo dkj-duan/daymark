@@ -149,5 +149,35 @@ class CompareDirsApiTest(unittest.TestCase):
                             {"left": "C:\\不存在的目录", "right": "C:\\也不存在"})
 
 
+class DirTabCountContractTest(unittest.TestCase):
+    """前端目录对比：三个页签各自显示自己的总数（契约测试）。
+
+    真实 bug（截图复现）：totalKey 按「当前选中的页签」取，导致三个页签一起显示
+    当前页签的数字——chips 明明写着「11 仅在 A / 16 仅在 B」，页签却全是 0，
+    看起来就像对比结果算错了。
+    """
+
+    @staticmethod
+    def _jsx() -> str:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "frontend", "src", "pages", "ComparePage.jsx")
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_tab_count_follows_its_own_key(self):
+        src = self._jsx()
+        self.assertIn("s[DIR_TOTAL_KEY[key]]", src,
+                      "页签总数必须按该页签自己的 key 取")
+        self.assertNotIn("s[totalKey]", src,
+                         "三个页签不能共用「当前页签」的总数键")
+
+    def test_total_key_map_covers_all_three_tabs(self):
+        src = self._jsx()
+        for key, total in (("changed", "changed_total"),
+                           ("left_only", "left_only_total"),
+                           ("right_only", "right_only_total")):
+            self.assertIn(f"{key}: '{total}'", src, f"{key} 缺少总数键映射")
+
+
 if __name__ == "__main__":
     unittest.main()
