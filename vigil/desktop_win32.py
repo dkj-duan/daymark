@@ -51,11 +51,42 @@ def _handle_to_int(handle):
     return None
 
 
+def _dpi_for_monitor(hmon) -> int:
+    """该显示器的有效 DPI（96=100%，120=125%…）。
+
+    优先 shcore.GetDpiForMonitor（PMv2 下每个屏可能不同），
+    失败退 GetDpiForSystem，再退 96。
+    """
+    try:
+        import ctypes
+        dpi_x = ctypes.c_uint(0)
+        dpi_y = ctypes.c_uint(0)
+        hr = ctypes.windll.shcore.GetDpiForMonitor(
+            ctypes.c_void_p(hmon), 0,  # MDT_EFFECTIVE_DPI
+            ctypes.byref(dpi_x), ctypes.byref(dpi_y))
+        if hr == 0 and dpi_x.value:
+            return int(dpi_x.value)
+    except Exception:   # noqa: BLE001 - 老系统无 shcore 导出
+        pass
+    try:
+        import ctypes
+        d = ctypes.windll.user32.GetDpiForSystem()
+        if d and int(d) > 0:
+            return int(d)
+    except Exception:   # noqa: BLE001
+        pass
+    return 96
+
+
 def _center_xy(width: int, height: int):
     """主窗口在鼠标所在显示器工作区居中的左上角坐标；失败返回 (None, None)。
 
     pywebview 不传 x/y 时 Windows 会用级联默认位置，启动看起来“没居中”；
     这里在 create_window 前算好坐标，与小窗 _force_topmost 的居中口径一致。
+
+    单位（2026-10 真踩）：GetMonitorInfo 的 rcWork 在 PMv2 进程返回**物理像素**，
+    而窗体 width/height（以及 x/y）是**逻辑像素**——>100% 缩放下直接拿物理
+    工作区减逻辑宽高会把窗口算得偏右/偏下，必须先按该显示器 DPI 换算。
     """
     if os.name != "nt":
         return None, None
@@ -84,8 +115,13 @@ def _center_xy(width: int, height: int):
         if not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
             return None, None
         work = mi.rcWork
-        x = work.left + ((work.right - work.left) - width) // 2
-        y = work.top + ((work.bottom - work.top) - height) // 2
+        dpi = _dpi_for_monitor(mon)
+        work_l = int(work.left * 96 / dpi)
+        work_t = int(work.top * 96 / dpi)
+        work_w = int((work.right - work.left) * 96 / dpi)
+        work_h = int((work.bottom - work.top) * 96 / dpi)
+        x = work_l + (work_w - width) // 2
+        y = work_t + (work_h - height) // 2
         return x, y
     except Exception:
         log.debug("计算主窗口居中坐标失败", exc_info=True)

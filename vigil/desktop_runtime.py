@@ -123,3 +123,104 @@ def _persist_port(port_file: str, port: int) -> None:
             f.write(str(port))
     except OSError:
         pass
+
+
+# ---------- 主窗口默认尺寸（按屏幕工作区自适应） ----------
+
+def fit_window(pref_w: int, pref_h: int, work_w: int, work_h: int,
+               min_w: int = 1120, min_h: int = 720) -> tuple[int, int]:
+    """把期望尺寸收进工作区（逻辑像素）：大屏用大窗、小屏等比缩、绝不超界。
+
+    规则：min(期望, 工作区×比例)；不足下限时抬到下限，
+    但下限本身也不超过工作区的 95%（超小屏宁可小也不裁切）。
+    """
+    w = min(pref_w, int(work_w * 0.92))
+    h = min(pref_h, int(work_h * 0.94))
+    if w < min_w:
+        w = min(min_w, int(work_w * 0.95))
+    if h < min_h:
+        h = min(min_h, int(work_h * 0.95))
+    return max(w, 640), max(h, 480)
+
+
+def _system_dpi() -> int:
+    """**当前**主屏 DPI（96=100%，120=125%…）。
+
+    不能用 GetDpiForSystem——那是「登录时」DPI，运行中改缩放（100%→125%）
+    不会更新，会把物理像素当逻辑算、窗口照样超界（2026-10 真实反馈）。
+    优先 GetDpiForMonitor(主屏)，失败才逐级退系统 DPI / 96。
+    """
+    try:
+        import ctypes
+
+        class _Point(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        u32 = ctypes.windll.user32
+        u32.MonitorFromPoint.restype = ctypes.c_void_p
+        # (0,0) 点所在的监视器 = 主屏（虚拟桌面原点在主屏左上）
+        mon = u32.MonitorFromPoint(_Point(0, 0), 2)  # MONITOR_DEFAULTTONEAREST
+        dpi_x = ctypes.c_uint(0)
+        dpi_y = ctypes.c_uint(0)
+        hr = ctypes.windll.shcore.GetDpiForMonitor(
+            ctypes.c_void_p(mon), 0,  # MDT_EFFECTIVE_DPI = 实时有效 DPI
+            ctypes.byref(dpi_x), ctypes.byref(dpi_y))
+        if hr == 0 and dpi_x.value:
+            return int(dpi_x.value)
+    except Exception:   # noqa: BLE001 - 老系统无 shcore 导出
+        pass
+    try:
+        import ctypes
+        dpi = ctypes.windll.user32.GetDpiForSystem()
+        if dpi and int(dpi) > 0:
+            return int(dpi)
+    except Exception:   # noqa: BLE001
+        pass
+    try:
+        import ctypes
+        hdc = ctypes.windll.user32.GetDC(0)
+        dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
+        ctypes.windll.user32.ReleaseDC(0, hdc)
+        if dpi and int(dpi) > 0:
+            return int(dpi)
+    except Exception:   # noqa: BLE001
+        pass
+    return 96
+
+
+def _work_area_logical() -> tuple[int, int]:
+    """主屏工作区（不含任务栏）的**逻辑**像素尺寸；失败返回 (0, 0)。
+
+    本进程是 PerMonitor-V2 DPI aware：SPI_GETWORKAREA 返回物理像素，
+    而 pywebview（WinForms）窗体尺寸单位是逻辑像素——按系统 DPI 换算。
+    """
+    try:
+        import ctypes
+
+        class _Rect(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        rc = _Rect()
+        # SPI_GETWORKAREA = 0x0030：工作区矩形（排除任务栏/停靠条）
+        ok = ctypes.windll.user32.SystemParametersInfoW(
+            0x0030, 0, ctypes.byref(rc), 0)
+        if not ok:
+            return 0, 0
+        phys_w = int(rc.right - rc.left)
+        phys_h = int(rc.bottom - rc.top)
+        dpi = _system_dpi()
+        return int(phys_w * 96 / dpi), int(phys_h * 96 / dpi)
+    except Exception:   # noqa: BLE001 - 非 Windows / API 失败
+        return 0, 0
+
+
+def pick_main_window_size(pref_w: int = 1600, pref_h: int = 1000) -> tuple[int, int]:
+    """主窗默认尺寸：按当前屏工作区与 DPI 自适应；任何失败回落期望值。"""
+    work_w, work_h = _work_area_logical()
+    if work_w <= 0 or work_h <= 0:
+        return pref_w, pref_h
+    w, h = fit_window(pref_w, pref_h, work_w, work_h)
+    log.info("主窗默认尺寸 %dx%d（工作区逻辑 %dx%d，DPI %d）",
+             w, h, work_w, work_h, _system_dpi())
+    return w, h

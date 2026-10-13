@@ -57,6 +57,7 @@ from .desktop_runtime import (
     can_bind,
     default_data_dir,
     free_port,
+    pick_main_window_size,
     port_in_use,
 )
 from .desktop_win32 import (
@@ -408,9 +409,9 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         if not tray_ready:
             log.warning("托盘图标加载失败（daymark-icon.png/vigil.ico 均未找到或解码失败）")
     # 启动时在屏幕工作区居中：不传 x/y 时 Windows 会给级联默认位置
-    # 1600x1000：适配 2048x1152 逻辑宽的主流 125% 缩放屏（工作区高约 1104），
-    # 初始即可三栏舒展，避免一开窗就要手动最大化
-    main_w, main_h = 1600, 1000
+    # 默认期望 1600x1000，按当前屏工作区与 DPI 自动收放（见 pick_main_window_size）：
+    # 大屏顶格舒展、小屏/高缩放屏不超界（此前写死 1600x1000 会在 768 高屏被裁）
+    main_w, main_h = pick_main_window_size()
     cx, cy = _center_xy(main_w, main_h)
     pos = {}
     if cx is not None and cy is not None:
