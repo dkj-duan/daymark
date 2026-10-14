@@ -7,7 +7,7 @@ import {
   CloudDownloadOutlined, PlusOutlined, RobotOutlined,
 } from '@ant-design/icons';
 import { GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
-import { api } from '../../../api.js';
+import { api } from '../../../lib/api.js';
 
 /** 新连接的客户端 id：保存前就能被场景选中；后端保留传入 id。 */
 const newId = () => `c${Math.random().toString(16).slice(2, 10)}`;

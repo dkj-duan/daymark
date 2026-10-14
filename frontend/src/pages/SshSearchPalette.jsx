@@ -4,7 +4,7 @@ import {
   PlusOutlined, RobotOutlined, SearchOutlined, SettingOutlined,
   DisconnectOutlined, ReloadOutlined, AppstoreOutlined,
 } from '@ant-design/icons';
-import { Hi } from '../search.jsx';
+import { Hi } from '../lib/search.jsx';
 
 /* SSH 页内命令面板：主机 / 快捷命令 / 页面动作，纯本地过滤。
    视觉与交互复用全局 cmdk 体系（↑↓ 选择 · Enter 执行 · Esc 关闭）。 */

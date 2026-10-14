@@ -3,7 +3,7 @@
    小说对话气泡、生成过程窗、SSH 助手共用这一份——否则会出现
    「报告页渲染 Markdown，对话里 `**结论**` 原样显示」这种不一致。 */
 import React, { useState } from 'react';
-import { Markdown } from '../markdown.jsx';
+import { Markdown } from '../lib/markdown.jsx';
 
 export function AiText({ text, streaming = false, className = 'ai-text' }) {
   const t = String(text || '');

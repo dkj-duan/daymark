@@ -8,12 +8,12 @@ import {
   SearchOutlined, SyncOutlined, UserOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../api.js';
-import { fmtAgo } from '../util.js';
+import { api } from '../lib/api.js';
+import { fmtAgo } from '../lib/util.js';
 import PageHead from '../components/PageHead.jsx';
 import SearchInput from '../components/SearchInput.jsx';
-import { PageLoadingDeferred, PageEmpty, PageError, BackToTop } from '../ui.jsx';
-import { useInfiniteScroll } from '../hooks.js';
+import { PageLoadingDeferred, PageEmpty, PageError, BackToTop } from '../lib/ui.jsx';
+import { useInfiniteScroll } from '../hooks/index.js';
 
 const PAGE_SIZE = 40;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];

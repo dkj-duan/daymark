@@ -1,4 +1,4 @@
-import { getStoredTheme, watchTheme } from './util.js';
+import { getStoredTheme, watchTheme } from '../../lib/util.js';
 
 /* 终端配色：跟随项目主题（浅色 = 白底深字，深色 = 现款），与 ssh.css / ssh-quick.css
  * 的 `--term-bg` 令牌保持一致。两份消费方（主窗口 SshTermView、快捷终端 SshQuick）

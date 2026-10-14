@@ -4,7 +4,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Descriptions, Input, Modal, Select, Tag } from 'antd';
 import { DeleteOutlined } from '@ant-design/icons';
-import { fmtTime } from '../../util.js';
+import { fmtTime } from '../../lib/util.js';
 import { fmtBytes, rowType, STATE_TAG, TYPE_GLYPH, TYPE_OPTIONS } from './constants.jsx';
 
 export default function FileDetailModal({

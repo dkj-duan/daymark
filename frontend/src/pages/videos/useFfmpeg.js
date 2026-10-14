@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from '../../api.js';
+import { api } from '../../lib/api.js';
 
 /**
  * FFmpeg 探测 / 安装 / 自定义路径。

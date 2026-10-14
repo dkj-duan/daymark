@@ -5,11 +5,11 @@ import {
   ArrowLeftOutlined, FolderOpenOutlined, ClearOutlined, DiffOutlined, InboxOutlined,
   FolderOutlined, SearchOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { allowUserPath } from '../util.js';
+import { api } from '../lib/api.js';
+import { allowUserPath } from '../lib/util.js';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
-import ImageCompare from '../ImageCompare.jsx';
+import ImageCompare from '../components/ImageCompare.jsx';
 import '../styles/compare.css';
 import '../styles/images.css';
 

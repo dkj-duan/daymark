@@ -5,8 +5,8 @@ import {
   DesktopOutlined, ReloadOutlined,
   SearchOutlined, StopOutlined, DownOutlined, RightOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { PageError, FreshAt, BackToTop } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import { PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
 
 const TABS = [

@@ -8,11 +8,11 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import FlipClock from '../components/FlipClock.jsx';
 import CalendarPanel from '../components/CalendarPanel.jsx';
-import { fmtAgo } from '../util.js';
-import { PageLoadingDeferred, PageError } from '../ui.jsx';
+import { fmtAgo } from '../lib/util.js';
+import { PageLoadingDeferred, PageError } from '../lib/ui.jsx';
 
 dayjs.extend(isoWeek);
 

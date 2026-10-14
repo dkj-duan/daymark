@@ -3,7 +3,7 @@ import { Button, Input, Slider, Space } from 'antd';
 import { FolderOpenOutlined } from '@ant-design/icons';
 import { CROP_RATIOS } from './constants.jsx';
 import { fmtTime } from './utils.js';
-import { allowUserPath } from '../../util.js';
+import { allowUserPath } from '../../lib/util.js';
 
 /**
  * 各工具的参数面板（原 VideosPage.renderParams 的 11 个 case）。

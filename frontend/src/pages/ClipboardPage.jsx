@@ -6,11 +6,11 @@ import {
   PictureOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SearchOutlined,
   SnippetsOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
-import SlideConfirm from '../SlideConfirm.jsx';
-import { useInfiniteScroll, debounce } from '../hooks.js';
+import SlideConfirm from '../components/SlideConfirm.jsx';
+import { useInfiniteScroll, debounce } from '../hooks/index.js';
 
 const PAGE_SIZE = 50;
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };

@@ -8,8 +8,8 @@ import {
   PlayCircleOutlined, RedoOutlined, RotateLeftOutlined,
   SwapOutlined, PlusOutlined, StopOutlined, CheckOutlined, UndoOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import ImageCompare from '../ImageCompare.jsx';
+import { api } from '../lib/api.js';
+import ImageCompare from '../components/ImageCompare.jsx';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/images.css';
 import {

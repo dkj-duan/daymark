@@ -2,12 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Tooltip } from 'antd';
 import { DeleteOutlined, RobotOutlined, SaveOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import TiptapEditor from '../components/TiptapEditor.jsx';
-import { useFocusScroll } from '../TabSearch.jsx';
-import { BackToTop } from '../ui.jsx';
-import ReportDiffConfirm from '../ReportDiffConfirm.jsx';
-import AiProgress from '../AiProgress.jsx';
+import { useFocusScroll } from '../components/TabSearch.jsx';
+import { BackToTop } from '../lib/ui.jsx';
+import ReportDiffConfirm from '../components/ReportDiffConfirm.jsx';
+import AiProgress from '../components/AiProgress.jsx';
 
 const AUTOSAVE_MS = 1500;
 

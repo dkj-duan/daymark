@@ -12,12 +12,12 @@ import {
   TagOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../api.js';
-import { fmtTime } from '../util.js';
-import { Hi } from '../search.jsx';
-import { useFocusScroll } from '../TabSearch.jsx';
-import { debounce } from '../hooks.js';
-import { BackToTop } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import { fmtTime } from '../lib/util.js';
+import { Hi } from '../lib/search.jsx';
+import { useFocusScroll } from '../components/TabSearch.jsx';
+import { debounce } from '../hooks/index.js';
+import { BackToTop } from '../lib/ui.jsx';
 import NoteAiBar from '../components/NoteAiBar.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SearchInput from '../components/SearchInput.jsx';

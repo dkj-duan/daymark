@@ -1,6 +1,6 @@
 /* 小说封面：读图 → base64 上传（后端落盘到数据目录 novels/covers/）→ 取图 URL。
    书架卡片与工作台书籍卡共用这一份，别各写一套。 */
-import { api } from './api.js';
+import { api } from '../../lib/api.js';
 
 /** 封面 URL；文件名带 token，所以用 v= 做缓存失效。没有封面返回空串。 */
 export const coverUrl = (novel) => (

@@ -8,7 +8,7 @@ import {
   DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined,
   ShareAltOutlined,
 } from '@ant-design/icons';
-import { fmtTime } from '../../util.js';
+import { fmtTime } from '../../lib/util.js';
 import { fmtBytes, STATE_TAG, TYPE_GLYPH } from './constants.jsx';
 
 export default function FileGridView({ rows, freshId, onPreview, onDetail, onShare, onRemove }) {

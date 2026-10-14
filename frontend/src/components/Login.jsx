@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Card, Input, Button, Space, Typography, App as AntApp } from 'antd';
-import { api } from './api.js';
+import { api } from '../lib/api.js';
 import BrandMark from './BrandMark.jsx';
 
 export default function Login({ onOk }) {

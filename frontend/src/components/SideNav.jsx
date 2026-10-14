@@ -2,7 +2,7 @@ import React from 'react';
 import { Tooltip } from 'antd';
 import { LeftOutlined, RightOutlined } from '@ant-design/icons';
 import BrandMark from './BrandMark.jsx';
-import { PAGES, MAIN_NAV_KEYS, BOTTOM_NAV_EXTRA } from './routes.js';
+import { PAGES, MAIN_NAV_KEYS, BOTTOM_NAV_EXTRA } from '../lib/routes.js';
 
 export default function SideNav({ route, profile, go, collapsed, onToggle }) {
   const name = profile?.name || '本地用户';

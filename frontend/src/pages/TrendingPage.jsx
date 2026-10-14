@@ -4,11 +4,11 @@ import dayjs from 'dayjs';
 import {
   GithubOutlined, ReloadOutlined, StarOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import { AiText } from '../components/AiText.jsx';
-import { BackToTop, FreshAt, PageEmpty, useSkeleton } from '../ui.jsx';
+import { BackToTop, FreshAt, PageEmpty, useSkeleton } from '../lib/ui.jsx';
 import '../styles/trending.css';
 
 const SCOPES = [

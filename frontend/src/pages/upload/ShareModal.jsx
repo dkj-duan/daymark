@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { App as AntApp, Button, Input, Modal, Spin } from 'antd';
 import { CheckOutlined, LinkOutlined, ShareAltOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../../api.js';
+import { api } from '../../lib/api.js';
 
 const EXPIRY_OPTIONS = [
   { value: 3600, label: '1 小时', hint: '临时给同事看一眼' },

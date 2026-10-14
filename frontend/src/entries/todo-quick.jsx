@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
 import 'antd/dist/reset.css';
-import './styles/todo-quick.css';
-import TodoQuick from './TodoQuick.jsx';
-import ThemeRoot from './ThemeRoot.jsx';
+import '../styles/todo-quick.css';
+import TodoQuick from '../components/TodoQuick.jsx';
+import ThemeRoot from '../components/ThemeRoot.jsx';
 
 // 独立入口不继承 main.jsx 的设置；不设语言包，日期面板的月份和星期会是英文
 dayjs.locale('zh-cn');

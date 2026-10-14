@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button } from 'antd';
 import { CheckOutlined, CloudSyncOutlined, LoadingOutlined } from '@ant-design/icons';
-import { api } from './api.js';
+import { api } from '../lib/api.js';
 
 /* 顶栏「动态岛」同步胶囊（交互参考 Bencho 的 Dynamic island）：
    平时隐藏；轮询发现同步在跑就弹出胶囊显示阶段与进度，点击展开

@@ -6,7 +6,7 @@ import {
   AppstoreOutlined, BarsOutlined, CloudDownloadOutlined, CloudServerOutlined,
   CloudSyncOutlined, CloudUploadOutlined, SearchOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import SearchInput from '../components/SearchInput.jsx';
 import { fmtBytes, rowType, TYPE_LABEL } from './upload/constants.jsx';

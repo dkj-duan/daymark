@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { App as AntApp, Button, Dropdown, Modal, Space, Switch, Tooltip } from 'antd';
 import { CopyOutlined, DownOutlined, FileTextOutlined, MailOutlined, ReloadOutlined } from '@ant-design/icons';
-import { api } from './api.js';
-import { Markdown } from './markdown.jsx';
-import { PageLoading } from './ui.jsx';
+import { api } from '../lib/api.js';
+import { Markdown } from '../lib/markdown.jsx';
+import { PageLoading } from '../lib/ui.jsx';
 import ReportDiffConfirm from './ReportDiffConfirm.jsx';
 import AiProgress from './AiProgress.jsx';
 

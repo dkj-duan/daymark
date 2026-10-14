@@ -7,9 +7,9 @@ import {
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
   ProfileOutlined, VideoCameraOutlined, WifiOutlined,
 } from '@ant-design/icons';
-import { api } from './api.js';
-import { Hi, searchSnippet, dueShort } from './search.jsx';
-import { fmtBytes, rowType, TYPE_GLYPH } from './pages/upload/constants.jsx';
+import { api } from '../lib/api.js';
+import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
+import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
 
 const TYPE_LABEL = {
   action: '操作', todo: '待办', entry: '日报', devlog: '开发日志', report: '报告归档',

@@ -7,14 +7,14 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
-import { api } from '../api.js';
-import { fmtTime } from '../util.js';
-import { PageLoading, PageEmpty } from '../ui.jsx';
-import { Markdown } from '../markdown.jsx';
+import { api } from '../lib/api.js';
+import { fmtTime } from '../lib/util.js';
+import { PageLoading, PageEmpty } from '../lib/ui.jsx';
+import { Markdown } from '../lib/markdown.jsx';
 import TiptapEditor from '../components/TiptapEditor.jsx';
-import ReportPreviewModal from '../ReportPreviewModal.jsx';
-import ReportDiffConfirm from '../ReportDiffConfirm.jsx';
-import AiProgress from '../AiProgress.jsx';
+import ReportPreviewModal from '../components/ReportPreviewModal.jsx';
+import ReportDiffConfirm from '../components/ReportDiffConfirm.jsx';
+import AiProgress from '../components/AiProgress.jsx';
 
 dayjs.extend(isoWeek);
 

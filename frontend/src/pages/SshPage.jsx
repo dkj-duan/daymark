@@ -4,11 +4,11 @@ import {
   CloseOutlined, CodeOutlined, MenuFoldOutlined,
   MenuUnfoldOutlined, PlusOutlined, RobotOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
-import { BUILTIN_SNIPS } from '../sshSnips.js';
-import TermStreamSanitizer from '../ssh-sanitizer.js';
-import { EyeTracker } from '../EyeTracker.jsx';
+import { BUILTIN_SNIPS } from '../features/ssh/sshSnips.js';
+import TermStreamSanitizer from '../features/ssh/ssh-sanitizer.js';
+import { EyeTracker } from '../components/EyeTracker.jsx';
 import SshAiPanel from './SshAiPanel.jsx';
 import SshCommandBar from './SshCommandBar.jsx';
 import SshForwardCard from './SshForwardCard.jsx';

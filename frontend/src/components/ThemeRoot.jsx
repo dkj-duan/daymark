@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ConfigProvider, App as AntApp } from 'antd';
 import { theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { antdTheme as brandTheme, getStoredTheme, applyTheme, reportTheme, watchTheme } from './util.js';
+import { antdTheme as brandTheme, getStoredTheme, applyTheme, reportTheme, watchTheme } from '../lib/util.js';
 
 /**
  * 多窗主题根：小窗/小面板都用它替代各自那份 `ConfigProvider`。

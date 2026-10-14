@@ -1,7 +1,7 @@
 import React from 'react';
 import { Modal, Space } from 'antd';
 import { CheckOutlined } from '@ant-design/icons';
-import { Markdown } from './markdown.jsx';
+import { Markdown } from '../lib/markdown.jsx';
 
 /**
  * LLM 润色结果 Diff 确认弹窗（周报 / 开发日志 / 预览弹窗共用）：

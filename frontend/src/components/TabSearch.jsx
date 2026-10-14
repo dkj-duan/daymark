@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Spin } from 'antd';
-import SearchInput from './components/SearchInput.jsx';
+import SearchInput from './SearchInput.jsx';
 
 /* 标签页内搜索：输入即搜（防抖交给调用方），结果跨天时由用户点一条决定看哪天 */
 export default function TabSearch({

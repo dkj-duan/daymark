@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { allowUserPath } from '../../util.js';
+import { allowUserPath } from '../../lib/util.js';
 import { MAX_SRCS } from './constants.jsx';
 
 /**

@@ -6,12 +6,12 @@ import {
   GithubOutlined, HistoryOutlined, ProfileOutlined, SearchOutlined, SettingOutlined,
   SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
-import { api } from './api.js';
-import { fmtTime } from './util.js';
-import { debounce } from './hooks.js';
+import { api } from '../lib/api.js';
+import { fmtTime } from '../lib/util.js';
+import { debounce } from '../hooks/index.js';
 import SyncPill from './SyncPill.jsx';
-import { fmtBytes, rowType, TYPE_GLYPH } from './pages/upload/constants.jsx';
-import { Hi, searchSnippet, dueShort } from './search.jsx';
+import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
+import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
 
 /* 搜索结果里文件条目的图标配色，与文件库磁贴的类型色一致 */
 const FILE_TYPE_COLOR = {

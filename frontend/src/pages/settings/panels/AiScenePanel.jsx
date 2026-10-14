@@ -3,7 +3,7 @@ import { Button, Input, InputNumber, Select } from 'antd';
 import {
   ApiOutlined, FileTextOutlined, GithubOutlined, ReadOutlined,
 } from '@ant-design/icons';
-import { api } from '../../../api.js';
+import { api } from '../../../lib/api.js';
 import { FieldSwitch, GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 
 /** 思考模式三级值：auto = 跟随上一层，on/off = 强制开/关。 */

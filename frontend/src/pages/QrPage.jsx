@@ -4,7 +4,7 @@ import {
   CopyOutlined, FileImageOutlined, ClearOutlined,
   QrcodeOutlined, ScanOutlined, DeleteOutlined, SaveOutlined, FolderOpenOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import { base64ToBlob } from './images/utils/fileUtils.js';

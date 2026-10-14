@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import './styles/base.css';   // 设计语言变量（--bg/--red/... 与暗色模式），卡片配色全靠它
-import './styles/notify.css';
-import DesktopNotify from './DesktopNotify.jsx';
-import { getStoredTheme, applyTheme, reportTheme, watchTheme } from './util.js';
+import '../styles/base.css';   // 设计语言变量（--bg/--red/... 与暗色模式），卡片配色全靠它
+import '../styles/notify.css';
+import DesktopNotify from '../components/DesktopNotify.jsx';
+import { getStoredTheme, applyTheme, reportTheme, watchTheme } from '../lib/util.js';
 
 document.title = '日迹 · 提醒';
 

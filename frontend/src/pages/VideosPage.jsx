@@ -7,9 +7,9 @@ import {
   PlusOutlined, StopOutlined, VideoCameraOutlined,
   CloudDownloadOutlined, CheckCircleOutlined, ReloadOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { allowUserPath } from '../util.js';
-import Particles from '../Particles.jsx';
+import { api } from '../lib/api.js';
+import { allowUserPath } from '../lib/util.js';
+import Particles from '../components/Particles.jsx';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/videos.css';
 import { MAX_SRCS, ACCEPT, FRAME_COUNT, TOOLS, CROP_RATIOS, PRESETS } from './videos/constants.jsx';

@@ -7,12 +7,12 @@ import {
   GlobalOutlined, HistoryOutlined, PauseCircleOutlined, PlayCircleOutlined, SettingOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import * as Charts from '../charts.js';
-import { STATE_TEXT, fmtLatency, pct, uptimeColor, fmtTime, fmtAgo, fmtDuration } from '../util.js';
-import { PageLoadingDeferred, FreshAt } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import * as Charts from '../lib/charts.js';
+import { STATE_TEXT, fmtLatency, pct, uptimeColor, fmtTime, fmtAgo, fmtDuration } from '../lib/util.js';
+import { PageLoadingDeferred, FreshAt } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
-import MonitorFormModal from '../MonitorFormModal.jsx';
+import MonitorFormModal from '../components/MonitorFormModal.jsx';
 
 const RANGES = {
   '1h': { label: '1 小时', ms: 3600e3 },

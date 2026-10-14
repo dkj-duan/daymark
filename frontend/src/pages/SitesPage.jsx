@@ -5,11 +5,11 @@ import {
   DeleteOutlined, EditOutlined, GlobalOutlined, InfoCircleOutlined, PauseCircleOutlined,
   PlayCircleOutlined, PlusOutlined, SearchOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { fmtLatency, fmtAgo, STATE_TEXT } from '../util.js';
-import { PageLoadingDeferred, PageEmpty, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import { fmtLatency, fmtAgo, STATE_TEXT } from '../lib/util.js';
+import { PageLoadingDeferred, PageEmpty, PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
-import MonitorFormModal from '../MonitorFormModal.jsx';
+import MonitorFormModal from '../components/MonitorFormModal.jsx';
 
 const SITE_HUES = [230, 20, 160, 260, 190, 320, 45, 110];
 const STATE_COLOR = { up: 'var(--green)', degraded: 'var(--orange)', down: 'var(--red)', paused: 'var(--text3)', pending: 'var(--primary)' };

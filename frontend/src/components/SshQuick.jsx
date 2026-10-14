@@ -5,13 +5,13 @@ import {
   PlayCircleOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SnippetsOutlined,
   ThunderboltOutlined, UpOutlined,
 } from '@ant-design/icons';
-import { api } from './api.js';
-import { BUILTIN_SNIPS } from './sshSnips.js';
-import TermStreamSanitizer from './ssh-sanitizer.js';
-import { getStoredTheme } from './util.js';
-import { termTheme, watchTermTheme } from './sshTermTheme.js';
-import { Markdown } from './markdown.jsx';
-import SshCommandCards from './components/SshCommandCards.jsx';
+import { api } from '../lib/api.js';
+import { BUILTIN_SNIPS } from '../features/ssh/sshSnips.js';
+import TermStreamSanitizer from '../features/ssh/ssh-sanitizer.js';
+import { getStoredTheme } from '../lib/util.js';
+import { termTheme, watchTermTheme } from '../features/ssh/sshTermTheme.js';
+import { Markdown } from '../lib/markdown.jsx';
+import SshCommandCards from './SshCommandCards.jsx';
 
 function closeWin() {
   if (window.pywebview?.api?.close_ssh_quick) window.pywebview.api.close_ssh_quick();

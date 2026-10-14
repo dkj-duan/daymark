@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 
 const fmtBytes = (n) => {
   if (n == null) return '—';

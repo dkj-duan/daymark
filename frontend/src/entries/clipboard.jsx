@@ -1,9 +1,9 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import 'antd/dist/reset.css';
-import './clipboard-popup.css';
-import ClipboardPopup from './ClipboardPopup.jsx';
-import ThemeRoot from './ThemeRoot.jsx';
+import '../styles/clipboard-popup.css';
+import ClipboardPopup from '../components/ClipboardPopup.jsx';
+import ThemeRoot from '../components/ThemeRoot.jsx';
 
 document.title = '日迹 · 剪贴板历史';
 

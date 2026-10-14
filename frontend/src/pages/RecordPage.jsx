@@ -4,8 +4,8 @@ import {
   CameraOutlined, CloseCircleOutlined, FolderOpenOutlined, PlayCircleOutlined,
   ReloadOutlined, SoundOutlined, StopOutlined, VideoCameraAddOutlined, WindowsOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { prettyHotkey } from '../HotkeyInput.jsx';
+import { api } from '../lib/api.js';
+import { prettyHotkey } from '../components/HotkeyInput.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import '../styles/record.css';

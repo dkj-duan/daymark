@@ -9,7 +9,7 @@ import {
   CheckOutlined, CloseOutlined, PlusOutlined, RobotOutlined, SearchOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import {
   BibleCard, BibleEditForm, CardForm, CATEGORIES, ISSUE_TYPES, LazyInput,
   PrefsView, SynopsisView, VolumePlanView,

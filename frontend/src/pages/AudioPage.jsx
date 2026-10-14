@@ -8,7 +8,7 @@ import {
 import WaveSurfer from 'wavesurfer.js';
 import TimelinePlugin from 'wavesurfer.js/dist/plugins/timeline.esm.js';
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import { useFfmpeg } from './videos/useFfmpeg.js';

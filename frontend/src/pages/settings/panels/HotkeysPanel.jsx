@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Tag } from 'antd';
 import { ThunderboltOutlined } from '@ant-design/icons';
-import { api } from '../../../api.js';
+import { api } from '../../../lib/api.js';
 import { HotkeyRow, PanelHead } from '../fields.jsx';
 
 /* 热键实际注册状态：注册失败的会自动重试，这里只负责把现状亮出来 */

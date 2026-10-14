@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { App as AntApp, Button, Empty, Modal, Tag } from 'antd';
 import { CheckOutlined, RightOutlined, ArrowRightOutlined } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 
 const STEPS = [
   { key: 1, name: '总纲', desc: '结构骨架与结局', icon: '纲' },

@@ -10,7 +10,7 @@ import {
   ArrowUpOutlined, CloseOutlined, DownOutlined, LoadingOutlined, MessageOutlined,
   PlusOutlined, RightOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import AiTurns, { toolLabel } from './AiTimeline.jsx';
 import { AiFoldText } from './AiText.jsx';
 

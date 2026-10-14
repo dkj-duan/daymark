@@ -2,7 +2,7 @@ import React from 'react';
 import { Button, InputNumber } from 'antd';
 import { DatabaseOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import { PanelHead, SettingRow, SettingRows } from '../fields.jsx';
-import SlideConfirm from '../../../SlideConfirm.jsx';
+import SlideConfirm from '../../../components/SlideConfirm.jsx';
 
 export default function DataPanel({ dataDir, changeFolder, moving, exporting, downloadExport, retentionDays, set, orphans, purging, doPurge, fmtMb }) {
   return (

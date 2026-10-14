@@ -1,7 +1,7 @@
 import React from 'react';
 import { WifiOutlined } from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
-import IpPanel from '../IpPanel.jsx';
+import IpPanel from '../components/IpPanel.jsx';
 import '../styles/ip.css';
 
 /** IP 工具主页面：内网 / 公网归属 / 站点延迟 / DNS 出口。 */

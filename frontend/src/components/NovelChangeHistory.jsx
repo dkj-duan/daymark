@@ -6,7 +6,7 @@ import { App as AntApp, Button, Empty, Modal, Spin, Tag, Tooltip } from 'antd';
 import {
   HistoryOutlined, UndoOutlined, DeleteOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 
 const TOOL_LABEL = {
   edit_text: '替换',

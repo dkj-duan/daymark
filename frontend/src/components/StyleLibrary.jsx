@@ -8,7 +8,7 @@ import {
   PlusOutlined, DeleteOutlined, RobotOutlined, UploadOutlined, SaveOutlined,
   FileTextOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 
 const blank = () => ({ uid: '', name: '', card: '', note: '', samples: [] });
 

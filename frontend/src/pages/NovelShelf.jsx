@@ -9,19 +9,19 @@ import {
   FireOutlined, ReadOutlined, EditOutlined, ClockCircleOutlined,
   FontSizeOutlined, SortAscendingOutlined, BgColorsOutlined, PictureOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { fmtTime } from '../util.js';
-import { useSkeleton } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import { fmtTime } from '../lib/util.js';
+import { useSkeleton } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SearchInput from '../components/SearchInput.jsx';
 import StyleLibrary from '../components/StyleLibrary.jsx';
 import {
   coverUrl, uploadCover, removeCover, COVER_ACCEPT,
-} from '../novelCover.js';
+} from '../features/novel/novelCover.js';
 import {
   GENRE_PRESETS, STYLE_PRESETS, LENGTH_PRESETS,
   styleLabel, lengthLabel, genreColor, lengthTarget,
-} from '../novelPresets.js';
+} from '../features/novel/novelPresets.js';
 
 const emptyForm = () => ({
   title: '', author: '', genres: [], style: 'fanqie', length_type: 'medium',

@@ -14,8 +14,8 @@ import {
   ProfileOutlined, UnorderedListOutlined, InboxOutlined, BgColorsOutlined,
   LoadingOutlined, PictureOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { BackToTop, useSkeleton } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import { BackToTop, useSkeleton } from '../lib/ui.jsx';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 import NovelSessionChat from '../components/NovelSessionChat.jsx';
 import GenesisProgress from '../components/GenesisProgress.jsx';
@@ -26,11 +26,11 @@ import NovelExportModal from '../components/NovelExportModal.jsx';
 import NovelChangeHistory from '../components/NovelChangeHistory.jsx';
 import NovelBookPanel from '../components/NovelBookPanel.jsx';
 import StyleLibrary from '../components/StyleLibrary.jsx';
-import { coverUrl, uploadCover, COVER_ACCEPT } from '../novelCover.js';
-import { styleLabel, lengthLabel } from '../novelPresets.js';
+import { coverUrl, uploadCover, COVER_ACCEPT } from '../features/novel/novelCover.js';
+import { styleLabel, lengthLabel } from '../features/novel/novelPresets.js';
 import {
   cardGaps, makeSplitBlocks, normParagraphs, stripMetaTail, tryJson,
-} from '../novelRules.js';
+} from '../features/novel/novelRules.js';
 
 const AUTOSAVE_MS = 1500;
 // 保底落盘间隔：纯防抖会被连续改动一直顺延——AI 流式写入 400ms 一拍，

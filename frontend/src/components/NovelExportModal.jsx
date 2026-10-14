@@ -2,7 +2,7 @@
 import React, { useMemo, useState } from 'react';
 import { Modal, Button, Checkbox, Radio, Tag } from 'antd';
 import { DownloadOutlined, FolderOpenOutlined } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 
 const hasPicker = () => typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 

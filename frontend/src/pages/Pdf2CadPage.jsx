@@ -4,10 +4,10 @@ import {
   DownloadOutlined, FilePdfOutlined, FolderOpenOutlined, ReloadOutlined,
   ScanOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
-import { allowUserPath } from '../util.js';
-import Particles from '../Particles.jsx';
+import { allowUserPath } from '../lib/util.js';
+import Particles from '../components/Particles.jsx';
 
 const hasBridge = () => typeof window !== 'undefined' && !!window.pywebview?.api;
 

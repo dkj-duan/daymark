@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { App as AntApp, Button, Popconfirm, Tag } from 'antd';
 import { DeleteOutlined, EditOutlined, PlusOutlined, SyncOutlined } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import SshForwardFormModal from './SshForwardFormModal.jsx';
 
 /* 端口转发卡（坞「转发」页签）：配置挂主机（host_key），启停作用于当前会话。

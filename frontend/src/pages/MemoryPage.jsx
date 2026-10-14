@@ -9,13 +9,13 @@ import {
   RightOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../api.js';
-import { useInfiniteScroll } from '../hooks.js';
-import { BackToTop, FreshAt, useSkeleton } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import { useInfiniteScroll } from '../hooks/index.js';
+import { BackToTop, FreshAt, useSkeleton } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SearchInput from '../components/SearchInput.jsx';
 import SegTabs from '../components/SegTabs.jsx';
-import { Hi } from '../search.jsx';
+import { Hi } from '../lib/search.jsx';
 import '../styles/memory.css';
 
 /* 前台应用在图表里的固定配色（按活跃排行分配） */

@@ -4,7 +4,7 @@
    里本行 progress（真实 OSS 进度）；状态变化通过 subscribe 广播。
    event 带自增 seq，订阅方用它跳过挂载前的旧事件（避免重复提示）。 */
 
-import { api } from '../../api.js';
+import { api } from '../../lib/api.js';
 
 const state = {
   phase: 'idle',    // idle | send | put

@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Input } from 'antd';
 import { DeleteOutlined, HistoryOutlined, SendOutlined } from '@ant-design/icons';
-import { api } from '../api.js';
-import { guardedSend } from '../sshGuard.js';
+import { api } from '../lib/api.js';
+import { guardedSend } from '../features/ssh/sshGuard.js';
 
 const HKEY = 'vigil_ssh_cmdhist';
 const HMAX = 50;

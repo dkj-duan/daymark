@@ -6,7 +6,7 @@ import {
   MobileOutlined, QrcodeOutlined, ReloadOutlined, VideoCameraOutlined,
   WifiOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/mshare.css';
 

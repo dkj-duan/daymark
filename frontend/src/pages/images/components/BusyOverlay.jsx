@@ -1,4 +1,4 @@
-import Particles from '../../../Particles.jsx';
+import Particles from '../../../components/Particles.jsx';
 
 export default function BusyOverlay({ busy, busyLabel }) {
   if (!busy) return null;

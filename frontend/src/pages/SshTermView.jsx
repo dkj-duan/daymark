@@ -2,8 +2,8 @@ import React, { useEffect, useRef } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { getStoredTheme } from '../util.js';
-import { termTheme, watchTermTheme } from '../sshTermTheme.js';
+import { getStoredTheme } from '../lib/util.js';
+import { termTheme, watchTermTheme } from '../features/ssh/sshTermTheme.js';
 
 /* 单个终端：只在挂载时创建一次（放在内联 ref 里会被每次重渲染销毁重建，
    表现为终端空白、打字无效）；send/resize 经父级 ref 转发，避免依赖变更重建。

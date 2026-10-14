@@ -1,9 +1,9 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import 'antd/dist/reset.css';
-import './quick.css';
-import Launcher from './Launcher.jsx';
-import ThemeRoot from './ThemeRoot.jsx';
+import '../styles/quick.css';
+import Launcher from '../components/Launcher.jsx';
+import ThemeRoot from '../components/ThemeRoot.jsx';
 
 document.title = '日迹 · 启动器';
 

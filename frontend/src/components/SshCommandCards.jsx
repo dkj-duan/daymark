@@ -4,9 +4,9 @@ import {
   CopyOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { Markdown } from '../markdown.jsx';
-import { guardedSend } from '../sshGuard.js';
+import { api } from '../lib/api.js';
+import { Markdown } from '../lib/markdown.jsx';
+import { guardedSend } from '../features/ssh/sshGuard.js';
 
 /* 「发送并分析」的卡片状态文案 */
 const RUN_ST = {

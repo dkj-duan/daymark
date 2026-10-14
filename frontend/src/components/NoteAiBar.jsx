@@ -13,7 +13,7 @@ import {
   SettingOutlined, ShrinkOutlined, StopOutlined, SwapOutlined,
   TranslationOutlined, UndoOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import AiText from './AiText.jsx';
 
 const POLL_MS = 250;   // 与 SSH AI 面板同节奏

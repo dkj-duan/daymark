@@ -1,15 +1,15 @@
 import React, { useEffect, useState, useCallback, useRef, Suspense, lazy } from 'react';
 import { Button } from 'antd';
 import { ArrowLeftOutlined, StarFilled } from '@ant-design/icons';
-import { api, setUnauthorizedHandler } from './api.js';
-import CommandPalette from './CommandPalette.jsx';
+import { api, setUnauthorizedHandler } from './lib/api.js';
+import CommandPalette from './components/CommandPalette.jsx';
 import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
-import Login from './Login.jsx';
-import ErrorBoundary from './ErrorBoundary.jsx';
-import { PageLoadingDeferred } from './ui.jsx';
-import { parseHash, TOOLBOX_TOOLS } from './routes.js';
-import SideNav from './SideNav.jsx';
-import TopBar from './TopBar.jsx';
+import Login from './components/Login.jsx';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
+import { PageLoadingDeferred } from './lib/ui.jsx';
+import { parseHash, TOOLBOX_TOOLS } from './lib/routes.js';
+import SideNav from './components/SideNav.jsx';
+import TopBar from './components/TopBar.jsx';
 
 /* ---------- 路由页面按需加载 ----------
    每个页面单独一个 chunk，切到才拉；主包只留壳 + 常驻组件

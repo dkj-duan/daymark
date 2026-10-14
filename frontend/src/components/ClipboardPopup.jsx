@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Empty, Input, Spin } from 'antd';
-import SearchInput from './components/SearchInput.jsx';
+import SearchInput from './SearchInput.jsx';
 import {
   FileOutlined, FileTextOutlined, PictureOutlined, SearchOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
-import { useInfiniteScroll } from './hooks.js';
+import { useInfiniteScroll } from '../hooks/index.js';
 
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 

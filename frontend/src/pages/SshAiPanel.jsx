@@ -5,8 +5,8 @@ import {
   HistoryOutlined, PlusOutlined, RobotOutlined, SelectOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../api.js';
-import { EyeTracker } from '../EyeTracker.jsx';
+import { api } from '../lib/api.js';
+import { EyeTracker } from '../components/EyeTracker.jsx';
 import CommandBar from '../components/CommandBar.jsx';
 import SshCommandCards from '../components/SshCommandCards.jsx';
 

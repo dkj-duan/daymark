@@ -8,10 +8,10 @@ import 'dayjs/locale/zh-cn';
 dayjs.locale('zh-cn');
 import 'antd/dist/reset.css';
 import './styles/index.css';
-import Particles from './Particles.jsx';
+import Particles from './components/Particles.jsx';
 import App from './App.jsx';
-import ErrorBoundary from './ErrorBoundary.jsx';
-import { antdTheme as brandTheme, applyTheme, getStoredTheme, reportTheme, watchTheme } from './util.js';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
+import { antdTheme as brandTheme, applyTheme, getStoredTheme, reportTheme, watchTheme } from './lib/util.js';
 
 /* 致命错误兜底：React 挂载失败时把错误显示出来而不是白屏 */
 function showFatal(text) {

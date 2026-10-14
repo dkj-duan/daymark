@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Modal, Form, Input, InputNumber, Select, Switch, Segmented, Row, Col, Alert, Space, Button, App as AntApp } from 'antd';
 import { DownOutlined, GlobalOutlined, SettingOutlined, ThunderboltOutlined, BellOutlined } from '@ant-design/icons';
-import { api } from './api.js';
-import { headersText, parseHeadersText } from './util.js';
+import { api } from '../lib/api.js';
+import { headersText, parseHeadersText } from '../lib/util.js';
 
 const TARGET_HINT = {
   http: '请输入网址，例如：https://www.baidu.com',

@@ -10,13 +10,13 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../api.js';
-import { fmtAgo } from '../util.js';
-import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import { fmtAgo } from '../lib/util.js';
+import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import SearchInput from '../components/SearchInput.jsx';
 import PageHead from '../components/PageHead.jsx';
-import { useInfiniteScroll, debounce } from '../hooks.js';
+import { useInfiniteScroll, debounce } from '../hooks/index.js';
 
 const PAGE_SIZE = 50;
 const REPEAT_LABEL = { daily: '每天', weekly: '每周', weekdays: '工作日', monthly: '每月' };

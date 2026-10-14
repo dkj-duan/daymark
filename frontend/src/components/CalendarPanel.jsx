@@ -5,7 +5,7 @@ import {
   LeftOutlined, RightOutlined, SnippetsOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 import '../styles/calendar.css';
 
 const WEEKDAY_CN = ['日', '一', '二', '三', '四', '五', '六'];

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { App as AntApp, Button, Input, Progress, Segmented, Slider, Switch } from 'antd';
 import { DownloadOutlined, DownOutlined, RightOutlined } from '@ant-design/icons';
-import { api } from '../../../api.js';
+import { api } from '../../../lib/api.js';
 import EngineChips from '../components/EngineChips.jsx';
 
 export default function RestoreParams({

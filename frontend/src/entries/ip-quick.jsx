@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import 'antd/dist/reset.css';
-import './styles/base.css';      // 设计令牌（--bg/--text/--card…），与 notify/ocr 小窗同模式
-import './styles/ip.css';
-import './styles/ip-quick.css';
-import IpPanel from './IpPanel.jsx';
-import ThemeRoot from './ThemeRoot.jsx';
+import '../styles/base.css';      // 设计令牌（--bg/--text/--card…），与 notify/ocr 小窗同模式
+import '../styles/ip.css';
+import '../styles/ip-quick.css';
+import IpPanel from '../components/IpPanel.jsx';
+import ThemeRoot from '../components/ThemeRoot.jsx';
 
 document.title = '日迹 · IP 工具';
 

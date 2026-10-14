@@ -5,12 +5,12 @@ import {
   FileTextOutlined, PlusOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../api.js';
-import EntryModal from '../EntryModal.jsx';
+import { api } from '../lib/api.js';
+import EntryModal from '../components/EntryModal.jsx';
 import PageHead from '../components/PageHead.jsx';
-import { useFocusScroll } from '../TabSearch.jsx';
-import { Hi } from '../search.jsx';
-import { PageLoadingDeferred, PageEmpty, BackToTop } from '../ui.jsx';
+import { useFocusScroll } from '../components/TabSearch.jsx';
+import { Hi } from '../lib/search.jsx';
+import { PageLoadingDeferred, PageEmpty, BackToTop } from '../lib/ui.jsx';
 
 /* 贴纸配色与微倾斜（按条目 id 伪随机分配，视觉自然） */
 const NOTE_COLORS = ['#fff9c4', '#e8f4fd', '#fde8ef', '#e6f7e9', '#f1ecfd', '#fff2e3'];

@@ -3,8 +3,8 @@ import {
   App as AntApp, Button, Input, Modal, Space,
 } from 'antd';
 import { SaveOutlined, SettingOutlined } from '@ant-design/icons';
-import { api } from '../api.js';
-import { PageLoadingDeferred } from '../ui.jsx';
+import { api } from '../lib/api.js';
+import { PageLoadingDeferred } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
 import { SECTION_GROUPS, SECTIONS, SECTION_ALIASES } from './settings/settingsMeta.js';
 import {

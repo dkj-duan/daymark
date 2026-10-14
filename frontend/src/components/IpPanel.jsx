@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { App as AntApp, Button, Tooltip } from 'antd';
 import { CopyOutlined, ReloadOutlined } from '@ant-design/icons';
-import { api } from './api.js';
+import { api } from '../lib/api.js';
 
 const msClass = (ms) => {
   if (ms == null) return 'bad';

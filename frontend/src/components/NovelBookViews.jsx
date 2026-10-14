@@ -7,7 +7,7 @@ import {
   ApartmentOutlined, CheckOutlined, DeleteOutlined, FieldTimeOutlined,
   GlobalOutlined, HourglassOutlined, RobotOutlined, UserOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
+import { api } from '../lib/api.js';
 
 export const CATEGORIES = [
   { value: 'character', label: '人物', icon: <UserOutlined /> },

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Switch } from 'antd';
-import HotkeyInput from '../../HotkeyInput.jsx';
+import HotkeyInput from '../../components/HotkeyInput.jsx';
 
 /* 标签在上、控件在下 —— 适合模板等复杂块；普通选项用 SettingRow */
 function Field({ label, hint, children, wide }) {

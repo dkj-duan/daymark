@@ -7,8 +7,8 @@ import {
   FolderOpenOutlined, AppstoreOutlined, PushpinOutlined, ReloadOutlined,
   ScissorOutlined, SearchOutlined, DeleteOutlined,
 } from '@ant-design/icons';
-import { api } from '../api.js';
-import { fmtAgo } from '../util.js';
+import { api } from '../lib/api.js';
+import { fmtAgo } from '../lib/util.js';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/screenshot.css';
 
