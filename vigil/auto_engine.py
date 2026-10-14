@@ -41,6 +41,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from shutil import which
 from urllib.parse import urlencode
 from datetime import datetime
 
@@ -201,7 +202,7 @@ def _compile_system_prompt(schema_digest: str, project_digest: str,
         "6. 节点控制在 2~5 个，别为了凑数拆分；edges 把数据流串起来；\n"
         "7. 数据必须真实：提示词里要写明只能用上游数据里的事实，查不到就写「无数据」；\n"
         "8. 需要在本机执行命令（构建 / 查询 / 导出）时用 shell_run；多步取数、"
-        "格式转换、组合调用这类逻辑写成 script_run 脚本（Python 随应用自带，"
+        "格式转换、组合调用这类逻辑写成 script_run 脚本（Python 走系统解释器，"
         "JavaScript 需本机 Node）——但**只能写安全可逆的命令与脚本**：递归强制"
         "删档、格式化磁盘、关机重启、改注册表/引导、下载即执行这类危险内容会被"
         "安全策略直接拒绝，整个编译都会失败；\n"
@@ -727,6 +728,35 @@ def _exec_shell(node: dict, inputs: list | None = None) -> str:
     return _proc_text(proc, limit=limit)
 
 
+def _python_executable() -> str:
+    """脚本节点的 Python 解释器解析。
+
+    开发机：sys.executable 就是 python.exe，直接用。
+    打包版（PyInstaller）：sys.executable 是应用自身（Vigil.exe）——
+    拿它跑 .py 等于再开一个桌面端，会被单例锁拒绝（真实事故 2026-10-15：
+    脚本节点全部报「桌面端已在运行」）。所以打包版按序找真实解释器：
+    安装目录内捆绑的 python.exe → 系统 PATH 上的 python.exe；
+    都没有返回空串，由调用方给出可执行的中文提示。
+    """
+    if not getattr(sys, "frozen", False):
+        return sys.executable
+    exe_dir = os.path.dirname(sys.executable)
+    meipass = getattr(sys, "_MEIPASS", "")
+    candidates = [
+        os.path.join(exe_dir, "python", "python.exe"),
+        os.path.join(exe_dir, "runtime", "python.exe"),
+        os.path.join(meipass, "python.exe") if meipass else "",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    for name in ("python.exe", "python3.exe"):
+        found = which(name)
+        if found:
+            return found
+    return ""
+
+
 def _exec_script(node: dict, inputs: list | None = None) -> str:
     """执行一段脚本（Python 随应用自带 / JavaScript 走 Node）。
 
@@ -749,7 +779,12 @@ def _exec_script(node: dict, inputs: list | None = None) -> str:
     if language == "javascript":
         argv0, suffix = "node", ".js"
     else:
-        argv0, suffix = sys.executable, ".py"
+        argv0, suffix = _python_executable(), ".py"
+        if not argv0:
+            raise RuntimeError(
+                "找不到可用的 Python 解释器：打包版应用未捆绑 Python，"
+                "本机也未安装。请安装 Python 3 并加入 PATH 后重试，"
+                "或把该节点改用 JavaScript / 命令实现")
     payload = _stdin_payload(inputs)
     log.info("脚本开始 lang=%s timeout=%ss stdin=%d字 cwd=%s 开头=%s",
              language, timeout, len(payload), cwd,

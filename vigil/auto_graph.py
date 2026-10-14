@@ -298,10 +298,11 @@ NODE_TYPES: dict = {
         "fields": [
             {"key": "language", "label": "脚本语言", "type": "select", "required": True,
              "default": "python", "options": [
-                 {"value": "python", "label": "Python（随应用自带，无需安装）"},
+                 {"value": "python", "label": "Python（用系统解释器）"},
                  {"value": "javascript", "label": "JavaScript（需本机装了 Node.js 并加入 PATH）"},
              ],
-             "help": "Python 随应用自带；JavaScript 需要本机装了 Node.js 并加入 PATH。"},
+             "help": "Python 走系统解释器（安装版应用未捆绑时需本机装有 Python 3）；"
+                     "JavaScript 需要本机装了 Node.js 并加入 PATH。"},
             {"key": "script", "label": "脚本", "type": "textarea", "required": True,
              "default": "", "max_len": MAX_SCRIPT,
              "placeholder": "例如：打印当前目录下最大的 5 个文件 / 汇总多个日志文件…",

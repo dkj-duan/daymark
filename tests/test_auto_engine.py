@@ -580,6 +580,30 @@ class ScriptRunTest(EngineTestBase):
         if os.name == "nt":
             self.assertTrue(seen["cmd"].startswith("chcp 65001"), seen["cmd"])
 
+    def test_python_executable_resolution(self):
+        """开发机用 sys.executable；打包版 sys.executable 是 Vigil.exe——
+        拿它跑 .py 会再开一个桌面端被单例锁拒绝（2026-10-15 真实事故），
+        必须解析真实解释器。"""
+        self.assertEqual(E._python_executable(), sys.executable)   # 非 frozen
+        with mock.patch.object(E.sys, "frozen", True, create=True), \
+                mock.patch.object(E.sys, "executable", r"C:\App\Vigil.exe"), \
+                mock.patch.object(E.sys, "_MEIPASS", "", create=True), \
+                mock.patch("vigil.auto_engine.which",
+                           side_effect=lambda n: (
+                               r"C:\Python311\python.exe"
+                               if n == "python.exe" else None)):
+            self.assertEqual(E._python_executable(),
+                             r"C:\Python311\python.exe")
+
+    def test_frozen_without_python_gives_actionable_hint(self):
+        with mock.patch.object(E.sys, "frozen", True, create=True), \
+                mock.patch.object(E.sys, "executable", r"C:\App\Vigil.exe"), \
+                mock.patch.object(E.sys, "_MEIPASS", "", create=True), \
+                mock.patch("vigil.auto_engine.which", return_value=None):
+            with self.assertRaises(RuntimeError) as ctx:
+                E._exec_script({"params": {"script": "print(1)"}})
+        self.assertIn("Python 3", str(ctx.exception))
+
 
 class ExecuteGraphTest(EngineTestBase):
     """execute_graph：单步调试（stop_at）与 AI 填参的契约。"""
