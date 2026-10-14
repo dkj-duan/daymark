@@ -1,0 +1,184 @@
+"""自动化任务的存取 Mixin：任务本体 + 每次执行留痕，由 storage_core.Storage 组合。
+
+职责：auto_tasks / auto_runs 两张表的读写。数据源、调度、投递三类配置以 JSON
+文本落库——形状随功能演进（加数据源类型、加投递方式）不需要动表结构；读取时
+统一解析回 dict/list。
+
+依赖方向：只依赖 .util 与 core 提供的 _execute / _fetch_* / _patch_row，
+不反向引用 api/ 或领域层。
+
+为什么产物与步骤要限长：AI 现场编排可能死循环或吐超长正文，直接入库会把
+单行撑到几十 MB，同步与备份都跟着遭殃。超限只截断不报错——留痕宁可残缺，
+不能因为写不进去把整次执行判为失败。
+"""
+import json
+import logging
+
+from .util import bool_int, now_ms
+
+log = logging.getLogger("vigil.storage.auto")
+
+STEP_MAX = 200          # 单次执行的步骤条数上限
+STEP_TEXT_MAX = 4000    # 单条步骤内文本字段上限（字符）
+OUTPUT_MAX = 200_000    # 产物正文上限（字符）
+
+
+def _loads(text, fallback):
+    """JSON 文本 → 对象；解析失败或类型不符时回落默认值并留痕。"""
+    if not text:
+        return fallback
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        log.warning("自动化任务配置解析失败，回落默认值：%r", str(text)[:80])
+        return fallback
+    return value if isinstance(value, type(fallback)) else fallback
+
+
+def _dump(value) -> str:
+    return json.dumps(value if value is not None else {}, ensure_ascii=False)
+
+
+def _clip(text, limit: int) -> str:
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n…（已截断，原长 {len(text)} 字符）"
+
+
+class AutoStorageMixin:
+    # ---------- 任务 ----------
+
+    def _auto_task_row(self, row) -> dict:
+        return {
+            "id": row["id"],
+            "name": row["name"] or "",
+            "goal": row["goal"] or "",
+            "sources": _loads(row["sources"], []),
+            "schedule": _loads(row["schedule"], {}),
+            "deliver": _loads(row["deliver"], {}),
+            "enabled": bool(row["enabled"]),
+            "last_run": int(row["last_run"] or 0),
+            "last_status": row["last_status"] or "",
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def add_auto_task(self, name: str, goal: str = "", sources=None,
+                      schedule=None, deliver=None, enabled: bool = True) -> int:
+        t = now_ms()
+        cur = self._execute(
+            "INSERT INTO auto_tasks (name, goal, sources, schedule, deliver,"
+            " enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(name or "")[:120], str(goal or ""),
+             _dump(sources if sources is not None else []),
+             _dump(schedule if schedule is not None else {}),
+             _dump(deliver if deliver is not None else {}),
+             1 if enabled else 0, t, t))
+        return cur.lastrowid
+
+    def get_auto_task(self, task_id):
+        return self._fetch_one("SELECT * FROM auto_tasks WHERE id = ?",
+                               (task_id,), self._auto_task_row)
+
+    def list_auto_tasks(self):
+        return self._fetch_all("SELECT * FROM auto_tasks ORDER BY id DESC",
+                               mapper=self._auto_task_row)
+
+    def list_enabled_auto_tasks(self):
+        return self._fetch_all(
+            "SELECT * FROM auto_tasks WHERE enabled = 1 ORDER BY id",
+            mapper=self._auto_task_row)
+
+    def update_auto_task(self, task_id: int, **fields) -> bool:
+        """白名单部分更新；sources/schedule/deliver 以 JSON 序列化入库。"""
+        return self._patch_row(
+            "auto_tasks", task_id, fields,
+            {"name": lambda v: str(v or "")[:120], "goal": lambda v: str(v or ""),
+             "sources": _dump, "schedule": _dump, "deliver": _dump,
+             "enabled": bool_int},
+            touch="updated_at")
+
+    def delete_auto_task(self, task_id: int, delete_runs: bool = True):
+        """删除任务；delete_runs=True 时连同执行记录一并清掉（避免孤儿行）。"""
+        with self._lock:
+            if delete_runs:
+                self._db.execute("DELETE FROM auto_runs WHERE task_id = ?", (task_id,))
+            self._db.execute("DELETE FROM auto_tasks WHERE id = ?", (task_id,))
+            self._db.commit()
+
+    def mark_auto_task_run(self, task_id: int, status: str):
+        """回写最近一次执行的状态与时刻（任务列表据此显示「上次跑得怎么样」）。"""
+        self._execute("UPDATE auto_tasks SET last_run = ?, last_status = ? WHERE id = ?",
+                      (now_ms(), str(status or "")[:20], task_id))
+
+    # ---------- 执行记录 ----------
+
+    def _auto_run_row(self, row, with_steps: bool = True) -> dict:
+        data = {
+            "id": row["id"],
+            "task_id": row["task_id"],
+            "trigger": row["trigger"] or "schedule",
+            "status": row["status"] or "running",
+            "output_md": row["output_md"] or "",
+            "deliver_ok": bool(row["deliver_ok"]),
+            "deliver_msg": row["deliver_msg"] or "",
+            "error": row["error"] or "",
+            "started_at": row["started_at"],
+            "finished_at": int(row["finished_at"] or 0),
+        }
+        data["steps"] = _loads(row["steps"], []) if with_steps else []
+        data["step_count"] = len(_loads(row["steps"], []))
+        return data
+
+    def start_auto_run(self, task_id: int, trigger: str = "schedule") -> int:
+        cur = self._execute(
+            "INSERT INTO auto_runs (task_id, trigger, status, started_at)"
+            " VALUES (?, ?, 'running', ?)",
+            (task_id, str(trigger or "schedule")[:20], now_ms()))
+        return cur.lastrowid
+
+    def save_auto_run_steps(self, run_id: int, steps):
+        """增量写步骤：AI 编排每走一步就落一次，前端轮询即可看到实时进度。"""
+        items = list(steps or [])[:STEP_MAX]
+        for item in items:
+            if isinstance(item, dict):
+                for key in ("title", "detail", "result"):
+                    if key in item:
+                        item[key] = _clip(item.get(key), STEP_TEXT_MAX)
+        self._execute("UPDATE auto_runs SET steps = ? WHERE id = ?",
+                      (_dump(items), run_id))
+
+    def finish_auto_run(self, run_id: int, status: str, steps=None,
+                        output_md: str = "", deliver_ok: bool = False,
+                        deliver_msg: str = "", error: str = ""):
+        self._execute(
+            "UPDATE auto_runs SET status = ?, steps = ?, output_md = ?,"
+            " deliver_ok = ?, deliver_msg = ?, error = ?, finished_at = ?"
+            " WHERE id = ?",
+            (str(status or "failed")[:20], _dump(list(steps or [])[:STEP_MAX]),
+             _clip(output_md, OUTPUT_MAX), 1 if deliver_ok else 0,
+             _clip(deliver_msg, STEP_TEXT_MAX), _clip(error, STEP_TEXT_MAX),
+             now_ms(), run_id))
+
+    def get_auto_run(self, run_id: int):
+        return self._fetch_one("SELECT * FROM auto_runs WHERE id = ?",
+                               (run_id,), self._auto_run_row)
+
+    def list_auto_runs(self, task_id=None, limit: int = 50):
+        limit = max(1, min(int(limit or 50), 200))
+        if task_id is None:
+            return self._fetch_all(
+                "SELECT * FROM auto_runs ORDER BY id DESC LIMIT ?",
+                (limit,), lambda r: self._auto_run_row(r, with_steps=False))
+        return self._fetch_all(
+            "SELECT * FROM auto_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?",
+            (task_id, limit), lambda r: self._auto_run_row(r, with_steps=False))
+
+    def prune_auto_runs(self, task_id: int, keep: int = 50):
+        """每个任务只留最近 keep 次执行：留痕有价值但不必无限增长。"""
+        keep = max(1, int(keep or 50))
+        self._execute(
+            "DELETE FROM auto_runs WHERE task_id = ? AND id NOT IN ("
+            " SELECT id FROM auto_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?)",
+            (task_id, task_id, keep))

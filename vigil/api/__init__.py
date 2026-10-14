@@ -18,6 +18,7 @@ from .common import (
 )
 from .auth import AuthApiMixin
 from .ai import AiApiMixin
+from .auto import AutoApiMixin
 from .app import AppApiMixin
 from .audio import AudioApiMixin
 from .calendar import CalendarApiMixin
@@ -59,6 +60,7 @@ __all__ = [
 
 
 class Api(
+    AutoApiMixin,
     MonitorApiMixin,
     AudioApiMixin,
     OcrApiMixin,
@@ -165,6 +167,15 @@ class Api(
             ("GET", re.compile(r"^/api/report/llm/providers$"), self.llm_providers),
             ("POST", re.compile(r"^/api/report/llm/models$"), self.llm_models),
             ("POST", re.compile(r"^/api/report/llm/test$"), self.llm_test),
+            ("GET", re.compile(r"^/api/auto/tasks$"), self.auto_tasks),
+            ("GET", re.compile(r"^/api/auto/tasks/(\d+)$"), self.auto_task_get),
+            ("POST", re.compile(r"^/api/auto/tasks/save$"), self.auto_task_save),
+            ("POST", re.compile(r"^/api/auto/tasks/delete$"), self.auto_task_delete),
+            ("POST", re.compile(r"^/api/auto/tasks/toggle$"), self.auto_task_toggle),
+            ("POST", re.compile(r"^/api/auto/tasks/run$"), self.auto_task_run),
+            ("GET", re.compile(r"^/api/auto/runs$"), self.auto_runs),
+            ("GET", re.compile(r"^/api/auto/runs/(\d+)$"), self.auto_run_get),
+            ("GET", re.compile(r"^/api/auto/sources$"), self.auto_sources),
             ("GET", re.compile(r"^/api/devlogs$"), self.devlog_list),
             ("GET", re.compile(r"^/api/devlog/month$"), self.devlog_month),
             ("GET", re.compile(r"^/api/devlog$"), self.devlog_get),

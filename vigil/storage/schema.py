@@ -81,6 +81,39 @@ CREATE TABLE IF NOT EXISTS reports (
     UNIQUE(kind, period)
 );
 
+-- 自动化任务：一条任务一行。sources/schedule/deliver 三类配置以 JSON 文本落库，
+-- 形状随功能演进（加数据源类型、加投递方式）不需要改表结构。
+CREATE TABLE IF NOT EXISTS auto_tasks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    goal        TEXT NOT NULL DEFAULT '',      -- 自然语言目标，喂给 AI 的指令
+    sources     TEXT NOT NULL DEFAULT '[]',    -- 数据源清单 JSON
+    schedule    TEXT NOT NULL DEFAULT '{}',    -- 调度 JSON
+    deliver     TEXT NOT NULL DEFAULT '{}',    -- 投递配置 JSON
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    last_run    INTEGER NOT NULL DEFAULT 0,
+    last_status TEXT NOT NULL DEFAULT '',      -- ok / failed / running
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+
+-- 每次执行留痕：AI 现场编排的结果不可复现，这行记录是唯一的事后凭据。
+-- steps 存「AI 调了哪些工具、拿到什么」的序列，前端据此展示执行步骤。
+CREATE TABLE IF NOT EXISTS auto_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id     INTEGER NOT NULL,
+    trigger     TEXT NOT NULL DEFAULT 'schedule',  -- schedule / manual
+    status      TEXT NOT NULL DEFAULT 'running',   -- running / ok / failed
+    steps       TEXT NOT NULL DEFAULT '[]',        -- 步骤 JSON 数组
+    output_md   TEXT NOT NULL DEFAULT '',          -- AI 产出的报告正文
+    deliver_ok  INTEGER NOT NULL DEFAULT 0,
+    deliver_msg TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT '',
+    started_at  INTEGER NOT NULL,
+    finished_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_auto_runs_task ON auto_runs (task_id, started_at);
+
 CREATE TABLE IF NOT EXISTS clipboard_items (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     kind         TEXT NOT NULL,              -- text / image / files / video

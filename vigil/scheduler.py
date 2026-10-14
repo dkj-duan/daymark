@@ -78,6 +78,7 @@ class Scheduler:
     REPORT_CHECK_EVERY = 60    # 报告自动生成时刻检查周期（秒）
     TODO_CHECK_EVERY = 30      # 待办到期提醒检查周期（秒）
     DEVLOG_CHECK_EVERY = 30    # 开发日志提醒时刻检查周期（秒）
+    AUTO_CHECK_EVERY = 30      # 自动化任务到点检查周期（秒）
     SYNC_CHECK_EVERY = 30      # 云同步收尾检查周期（秒）：补标 missing 小图、跑下载队列；
                                # 开了自动同步时也在这里静默提交 push/pull（_auto_sync_kinds）
     BACKUP_CHECK_EVERY = 3600  # 每周全库备份的检查周期（小时级任务每小时看一眼）
@@ -107,12 +108,15 @@ class Scheduler:
         self._last_report_check = time.time()
         self._last_todo_check = time.time()
         self._last_devlog_check = time.time()
+        self._last_auto_check = time.time()
         self._last_sync_check = time.time()
         self._last_backup_check = time.time()
         self._last_memory_clean = time.time()
         self._last_cal_warm = 0.0    # 0 = 启动第一拍就预热一次日历节假日
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
         self._devlog_fired = set()   # 本次运行已提醒过的日期
+        self._auto_fired = set()     # 本次运行已触发的 (task_id, 日期)
+        self._auto_inflight = set()  # 正在执行的自动化任务 id（防并发重入）
         self._thread = None
         self.memory = None           # MemoryService（屏幕记忆/时间追踪采集线程）
 
@@ -207,6 +211,9 @@ class Scheduler:
                 if now - self._last_devlog_check >= self.DEVLOG_CHECK_EVERY:
                     self._last_devlog_check = now
                     self._pool.submit(self._check_devlog_reminder)
+                if now - self._last_auto_check >= self.AUTO_CHECK_EVERY:
+                    self._last_auto_check = now
+                    self._pool.submit(self._check_auto_tasks)
                 if now - self._last_sync_check >= self.SYNC_CHECK_EVERY:
                     self._last_sync_check = now
                     self._pool.submit(self._check_sync)
@@ -497,6 +504,72 @@ class Scheduler:
                     self._send_report_email(kind, period)
         except Exception:
             log.exception("自动生成报告失败")
+
+    def _check_auto_tasks(self):
+        """到点执行用户配置的自动化任务。
+
+        防重有两层，缺一不可：
+        - `auto_tasks.last_run` **已落库**，跨进程重启（自动升级、换数据目录）
+          不会把当天已经跑过的任务重跑一遍；
+        - `_auto_fired` / `_auto_inflight` 管进程内：30 秒一轮的检查在任务
+          跑完（可能几十秒）之前会反复看到同一个到点任务，没有这两层就会重复入队。
+        """
+        try:
+            now = datetime.datetime.now()
+            today = now.strftime("%Y-%m-%d")
+            # 这个集合按天滚动，别让它随运行时长无限长大
+            if len(self._auto_fired) > 200:
+                self._auto_fired = {k for k in self._auto_fired if k[1] == today}
+            for task in self.storage.list_enabled_auto_tasks():
+                task_id = task["id"]
+                if task_id in self._auto_inflight:
+                    continue
+                schedule = task.get("schedule") or {}
+                kind = str(schedule.get("kind") or "daily")
+                if kind == "weekly":
+                    try:
+                        want_day = int(schedule.get("day", 0))
+                    except (TypeError, ValueError):
+                        want_day = 0
+                    if now.weekday() != want_day:
+                        continue
+                hh, mm = _parse_hhmm(schedule.get("time"), 9, 0)
+                due_at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                if now < due_at:
+                    continue                     # 今天还没到点
+                due_ms = int(due_at.timestamp() * 1000)
+                if int(task.get("last_run") or 0) >= due_ms:
+                    continue                     # 这个周期已经跑过
+                key = (task_id, today)
+                if key in self._auto_fired:
+                    continue
+                self._auto_fired.add(key)        # 先打标再干活，防两轮调度叠一起
+                self._auto_inflight.add(task_id)
+                log.info("自动化任务到点执行 id=%s name=%s", task_id, task.get("name"))
+                self._pool.submit(self._run_auto_task, task_id)
+        except Exception:
+            log.exception("自动化任务调度失败")
+
+    def submit_auto_run(self, task_id: int, run_id: int, trigger: str = "manual"):
+        """把一次自动化任务执行交给调度线程池（界面「立即运行」用）。
+
+        走 _pool 而不是裸线程：与定时触发共用同一个受管线程池，
+        inflight 口径一致，不会出现「手动跑着、定时又起一个」。
+        """
+        self._auto_inflight.add(task_id)
+        self._pool.submit(self._run_auto_task, task_id, run_id, trigger)
+
+    def _run_auto_task(self, task_id: int, run_id=None, trigger: str = "schedule"):
+        try:
+            task = self.storage.get_auto_task(task_id)
+            if not task or not task["enabled"]:
+                return
+            from . import auto_agent
+            auto_agent.run_task(self.storage, task, trigger=trigger, run_id=run_id)
+        except Exception:
+            log.exception("自动化任务执行异常 id=%s", task_id)
+        finally:
+            self._auto_inflight.discard(task_id)
 
     def _mail_key(self, kind: str, period: str) -> str:
         return f"{kind}:{period}"

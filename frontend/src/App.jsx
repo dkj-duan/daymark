@@ -28,6 +28,7 @@ const ImagesPage = lazy(() => import('./pages/ImagesPage.jsx'));
 const VideosPage = lazy(() => import('./pages/VideosPage.jsx'));
 const MonitorDetailPage = lazy(() => import('./pages/MonitorDetailPage.jsx'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage.jsx'));
+const AutoPage = lazy(() => import('./pages/AutoPage.jsx'));
 const AboutPage = lazy(() => import('./pages/AboutPage.jsx'));
 const ComparePage = lazy(() => import('./pages/ComparePage.jsx'));
 const ToolboxPage = lazy(() => import('./pages/ToolboxPage.jsx'));
@@ -240,6 +241,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'ip' && <IpPage />}
             {page === 'ssh' && <SshPage />}
             {page === 'trending' && <TrendingPage initialDate={route.date} />}
+            {page === 'auto' && <AutoPage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

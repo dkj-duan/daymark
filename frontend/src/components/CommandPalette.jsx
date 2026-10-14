@@ -35,6 +35,7 @@ const ACTIONS = [
   { id: 'go-mshare', title: '打开手机传文件', sub: '扫码局域网直传，不经云端', icon: <MobileOutlined />, href: '#/mshare' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
   { id: 'go-trending', title: '打开 GitHub 热榜', sub: '新贵榜 / 总榜 · AI 解读', icon: <GithubOutlined />, href: '#/trending' },
+  { id: 'go-auto', title: '打开自动化任务', sub: '定时取数 · AI 生成报告并提交', icon: <ThunderboltOutlined />, href: '#/auto' },
   { id: 'go-ip', title: '打开 IP 工具', sub: '内网 / 公网 / 延迟 / DNS 出口', icon: <WifiOutlined />, href: '#/ip' },
   { id: 'go-sites', title: '打开网站监听', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
   { id: 'go-memory', title: '打开屏幕记忆', sub: '搜索看过的画面 · 时间分布', icon: <HistoryOutlined />, href: '#/memory' },

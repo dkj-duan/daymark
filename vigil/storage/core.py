@@ -10,6 +10,7 @@ import os
 import sqlite3
 import threading
 
+from .auto import AutoStorageMixin
 from .blobs import BlobStorageMixin
 from .cal import CalStorageMixin
 from .clipboard import ClipboardStorageMixin
@@ -32,6 +33,7 @@ from .util import fts_match, fts_seg_text, like_all, now_ms
 
 
 class Storage(
+    AutoStorageMixin,
     MonitorStorageMixin,
     ReportStorageMixin,
     ClipboardStorageMixin,

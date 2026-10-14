@@ -17,6 +17,7 @@ import {
   GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined, BookOutlined,
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined, FireOutlined,
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -50,12 +51,13 @@ export const PAGES = {
   ip: { hash: '#/ip', label: 'IP', tip: 'IP 工具', icon: ico(WifiOutlined) },
   ssh: { hash: '#/ssh', label: '终端', tip: 'SSH 终端', icon: ico(CodeOutlined) },
   trending: { hash: '#/trending', label: '热榜', tip: 'GitHub 热榜', icon: ico(FireOutlined) },
+  auto: { hash: '#/auto', label: '自动', tip: '自动化任务', icon: ico(ThunderboltOutlined) },
 };
 
 /* 主导航分四段心智：日常记录（首页/记录/待办/笔记）→ 创作（小说）→
    代码（Git 项目/热榜）→ 运维（SSH/监听）→ 收纳（工具箱收尾）。
    剪贴板已收进工具箱：热键小窗 + 顶栏搜索是主入口，全量历史页低频。 */
-export const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'novel', 'git', 'trending', 'ssh', 'sites', 'toolbox'];
+export const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'novel', 'git', 'trending', 'auto', 'ssh', 'sites', 'toolbox'];
 /* 底部组：设置 + 关于 */
 export const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: ico(SettingOutlined) },
@@ -146,6 +148,7 @@ export function parseHashRoute() {
     const sp = qi >= 0 ? new URLSearchParams(h.slice(qi + 1)) : null;
     return { page: 'trending', date: sp ? sp.get('date') : null };
   }
+  if (h.startsWith('#/auto')) return { page: 'auto' };
   if (h.startsWith('#/ssh')) return { page: 'ssh' };
   if (h.startsWith('#/videos')) {
     const qi = h.indexOf('?');
