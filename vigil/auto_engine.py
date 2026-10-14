@@ -796,7 +796,10 @@ def _exec_script(node: dict, inputs: list | None = None) -> str:
                 "w", suffix=suffix, encoding="utf-8", delete=False) as handle:
             handle.write(script)
             script_path = handle.name
-        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+        # PYTHONNOUSERSITE：内嵌/系统解释器一律忽略用户站点目录——
+        # 开发机的 %APPDATA% 用户站点若混进来，脚本环境就不跨机器可复现
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
+               "PYTHONNOUSERSITE": "1"}
         started = time.time()
         try:
             proc = subprocess.run(

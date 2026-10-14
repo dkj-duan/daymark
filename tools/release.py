@@ -128,9 +128,14 @@ def ensure_embedded_python(dist_vigil: str) -> None:
                                     timeout=120) as resp, \
                 open(getpip, "wb") as f:
             f.write(resp.read())
-        run([exe, getpip, "--no-warn-script-location", "--quiet"])
-        run([exe, "-m", "pip", "install", "--quiet",
-             "--no-warn-script-location", "requests"])
+        # 构建期忽略用户站点目录：别把开发机的包（及其缺失依赖的告警）掺进内嵌环境
+        os.environ["PYTHONNOUSERSITE"] = "1"
+        try:
+            run([exe, getpip, "--no-warn-script-location", "--quiet"])
+            run([exe, "-m", "pip", "install", "--quiet",
+                 "--no-warn-script-location", "requests"])
+        finally:
+            os.environ.pop("PYTHONNOUSERSITE", None)
         os.remove(getpip)
         print(f"✓ 内嵌 Python 已捆绑：{target}（含 pip 与 requests）")
     except Exception as exc:  # noqa: BLE001 - 捆绑失败不该中断发布
