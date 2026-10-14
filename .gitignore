@@ -40,3 +40,6 @@ docs/compose/
 .preview-auto/
 daily-notes/
 项目笔记/
+
+# 打包缓存（内嵌 Python zip 等）
+/build/

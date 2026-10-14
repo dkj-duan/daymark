@@ -301,7 +301,8 @@ NODE_TYPES: dict = {
                  {"value": "python", "label": "Python（用系统解释器）"},
                  {"value": "javascript", "label": "JavaScript（需本机装了 Node.js 并加入 PATH）"},
              ],
-             "help": "Python 走系统解释器（安装版应用未捆绑时需本机装有 Python 3）；"
+             "help": "Python 优先用安装版捆绑的解释器（release 已内置），"
+                     "未捆绑时走本机系统 Python；"
                      "JavaScript 需要本机装了 Node.js 并加入 PATH。"},
             {"key": "script", "label": "脚本", "type": "textarea", "required": True,
              "default": "", "max_len": MAX_SCRIPT,

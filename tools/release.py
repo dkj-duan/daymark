@@ -19,14 +19,23 @@
        附件没传好就会 404。
 """
 import argparse
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INIT_PY = os.path.join(ROOT, "vigil", "__init__.py")
 MANIFEST_PY = os.path.join(ROOT, "tools", "make_manifest.py")
+
+# 脚本节点捆绑的内嵌 Python（与应用同 3.11 系；PSF 许可允许再分发）。
+# zip 缓存在 build/ 下，重复打包不重复下载。
+PYTHON_EMBED_VERSION = "3.11.9"
+PYTHON_EMBED_URL = ("https://www.python.org/ftp/python/{ver}/"
+                    "python-{ver}-embed-amd64.zip")
 
 
 def run(cmd, cwd=None):
@@ -73,6 +82,62 @@ def find_iscc() -> str:
     sys.exit("✗ 未找到 Inno Setup 6，请先安装：winget install -e --id JRSoftware.InnoSetup")
 
 
+def ensure_embedded_python(dist_vigil: str) -> None:
+    """把内嵌 Python 捆绑进 dist/Vigil/python/（脚本节点开箱即用）。
+
+    打包版里 sys.executable 是 Vigil.exe，脚本节点的 Python 必须有真实
+    解释器——捆绑官方 embeddable 包（auto_engine._python_executable 会
+    优先找 安装目录/python/python.exe）。流程：缓存下载 → 解压 →
+    ._pth 启用 import site → get-pip → 预装 requests（用户脚本最常见依赖）。
+    任何一步失败只警告并清掉半成品，安装包照常出——脚本节点退回
+    「找系统 Python」的口径（_python_executable 有明确提示）。
+    """
+    target = os.path.join(dist_vigil, "python")
+    if os.path.isdir(os.path.join(target, "python.exe")):
+        print("✓ 内嵌 Python 已捆绑，跳过（重新捆绑请先删 dist/Vigil/python）")
+        return
+    zip_path = os.path.join(
+        ROOT, "build", f"python-{PYTHON_EMBED_VERSION}-embed-amd64.zip")
+    os.makedirs(os.path.dirname(zip_path), exist_ok=True)
+    if not os.path.isfile(zip_path):
+        url = PYTHON_EMBED_URL.format(ver=PYTHON_EMBED_VERSION)
+        print(f"↓ 下载内嵌 Python {PYTHON_EMBED_VERSION}（缓存到 build/）…")
+        try:
+            with urllib.request.urlopen(url, timeout=120) as resp, \
+                    open(zip_path, "wb") as f:
+                f.write(resp.read())
+        except Exception as exc:  # noqa: BLE001 - 网络失败不该中断发布
+            print(f"⚠ 下载失败（{exc}），跳过捆绑：脚本节点将退回系统 Python")
+            return
+    try:
+        import zipfile
+        with zipfile.ZipFile(zip_path) as zf:
+            zf.extractall(target)
+        # embeddable 默认禁用 site（python311._pth 里注释掉 import site），
+        # 不启用则 site-packages 不进 sys.path，pip 装的库全部无效
+        tag = "".join(PYTHON_EMBED_VERSION.split(".")[:2])   # 311
+        pth = os.path.join(target, f"python{tag}._pth")
+        with open(pth, encoding="utf-8") as f:
+            text = f.read()
+        if "#import site" in text:
+            with open(pth, "w", encoding="utf-8") as f:
+                f.write(text.replace("#import site", "import site"))
+        exe = os.path.join(target, "python.exe")
+        getpip = os.path.join(target, "get-pip.py")
+        with urllib.request.urlopen("https://bootstrap.pypa.io/get-pip.py",
+                                    timeout=120) as resp, \
+                open(getpip, "wb") as f:
+            f.write(resp.read())
+        run([exe, getpip, "--no-warn-script-location", "--quiet"])
+        run([exe, "-m", "pip", "install", "--quiet",
+             "--no-warn-script-location", "requests"])
+        os.remove(getpip)
+        print(f"✓ 内嵌 Python 已捆绑：{target}（含 pip 与 requests）")
+    except Exception as exc:  # noqa: BLE001 - 捆绑失败不该中断发布
+        print(f"⚠ 捆绑内嵌 Python 失败（{exc}），跳过——脚本节点将退回系统 Python")
+        shutil.rmtree(target, ignore_errors=True)   # 清半成品，防下次误判已捆绑
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="一键发布：改版本 → 打包 → 生成更新清单")
     ap.add_argument("version", help="新版本号，如 1.0.4")
@@ -102,14 +167,16 @@ def main() -> int:
     else:
         set_version(args.version)
 
-    # 2. 打包（与 build_desktop.bat 相同三步）
+    # 2. 打包（与 build_desktop.bat 相同三步 + 捆绑内嵌 Python）
     if args.dry_run:
         print("[dry] cd frontend && npm run build")
         print("[dry] python -m PyInstaller vigil_desktop.spec --noconfirm")
+        print("[dry] 捆绑内嵌 Python 到 dist/Vigil/python（缓存下载 + 解压 + pip 装 requests）")
         print(f"[dry] ISCC /DAPP_VERSION={args.version} installer/vigil.iss")
     else:
         run("npm run build", cwd=os.path.join(ROOT, "frontend"))
         run([sys.executable, "-m", "PyInstaller", "vigil_desktop.spec", "--noconfirm"])
+        ensure_embedded_python(os.path.join(ROOT, "dist", "Vigil"))
         run([iscc, f"/DAPP_VERSION={args.version}", os.path.join("installer", "vigil.iss")])
         if not os.path.isfile(installer):
             sys.exit(f"✗ 编译完成但找不到安装包：{installer}")
