@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import urllib.request
+from shutil import which
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INIT_PY = os.path.join(ROOT, "vigil", "__init__.py")
@@ -69,23 +70,40 @@ def set_version(new_ver: str):
     print(f"✓ 版本号已写入 vigil/__init__.py：{new_ver}")
 
 
-def _ensure_build_deps() -> None:
-    """PyInstaller 构建依赖预检：缺 PyInstaller/packaging 时自动补装。
+def ensure_build_env(dry_run: bool = False) -> None:
+    """构建环境自举——新打包机只要装了 Python 3 / Node.js / Inno Setup 6，
+    其余依赖全部自动补齐，不必记得「上次装过什么」：
 
-    真实事故（2026-10-15）：packaging 只剩在内嵌 Python 的 site-packages
-    里，用户/系统站点都没有——PyInstaller（装在用户站点）一启动就
-    ModuleNotFoundError。预检直接用 sys.executable 试导入，缺什么装什么，
-    不依赖「上次构建时它还在」的记忆。
+    1. PyInstaller / packaging：试导入，缺了自动 pip 补装；
+    2. 应用依赖 requirements-desktop.txt：缺了自动补装——漏了它
+       PyInstaller 分析 import 时会报英文栈（2026-10-15 真实发生）；
+    3. npm：前端构建的前提，缺失直接给出带安装命令的中文提示。
     """
     probe = ("import importlib.util, sys; ok = all("
              "importlib.util.find_spec(m) for m in ('PyInstaller', 'packaging')); "
              "sys.exit(0 if ok else 1)")
-    r = subprocess.run([sys.executable, "-c", probe])
-    if r.returncode == 0:
+    missing = subprocess.run([sys.executable, "-c", probe]).returncode != 0
+    req = os.path.join(ROOT, "requirements-desktop.txt")
+    need_req = os.path.isfile(req) and subprocess.run(
+        [sys.executable, "-m", "pip", "show", "pywebview"],
+        capture_output=True).returncode != 0
+    has_npm = which("npm") is not None
+    if dry_run:
+        print(f"[dry] 构建依赖预检：PyInstaller/packaging "
+              f"{'缺失' if missing else '就绪'}；"
+              f"应用依赖 {'需补装' if need_req else '就绪'}；"
+              f"npm {'缺失' if not has_npm else '就绪'}")
         return
-    print("⚠ 构建依赖缺失（PyInstaller / packaging），自动补装…")
-    run([sys.executable, "-m", "pip", "install", "--quiet",
-         "pyinstaller", "packaging"])
+    if missing:
+        print("⚠ 构建依赖缺失（PyInstaller / packaging），自动补装…")
+        run([sys.executable, "-m", "pip", "install", "--quiet",
+             "pyinstaller", "packaging"])
+    if need_req:
+        print("⚠ 应用依赖缺失，自动补装 requirements-desktop.txt …")
+        run([sys.executable, "-m", "pip", "install", "--quiet", "-r", req])
+    if not has_npm:
+        sys.exit("✗ 未找到 npm（Node.js），前端构建需要它："
+                 "winget install -e --id OpenJS.NodeJS.LTS（装完重开终端再跑）")
 
 
 def find_iscc() -> str:
@@ -184,6 +202,9 @@ def main() -> int:
     iscc = None if args.dry_run else find_iscc()
 
     print(f"\n=== 发布 {args.version}（当前 {current}） ===")
+
+    # 1. 构建环境自举（新机器只需 Python/Node/Inno，其余自动补齐）
+    ensure_build_env(dry_run=args.dry_run)
 
     # 1. 版本号
     if args.dry_run:
