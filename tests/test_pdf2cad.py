@@ -366,5 +366,111 @@ class ApiContractTest(unittest.TestCase):
         self.assertEqual(cm.exception.status, 400)
 
 
+class DwgInputTest(unittest.TestCase):
+    """DWG 输入支持：文件头判定、可选转换器降级提示、读入分流、前后端契约。"""
+
+    def _fake_dwg(self, td, name="part.dwg"):
+        p = os.path.join(td, name)
+        with open(p, "wb") as f:
+            f.write(b"AC1032" + b"\x00" * 32)      # DWG 版本签名（R2018）
+        return p
+
+    def test_is_dwg_file_by_magic(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertTrue(p2c.is_dwg_file(self._fake_dwg(td)))
+            self.assertTrue(p2c.is_dwg_file(self._fake_dwg(td, "renamed.bin")))  # 签名优先
+            dxf = os.path.join(td, "a.dxf")
+            with open(dxf, "w", encoding="utf-8") as f:
+                f.write("0\nSECTION\n")
+            self.assertFalse(p2c.is_dwg_file(dxf))
+            empty = os.path.join(td, "empty.dwg")   # 空文件回落扩展名
+            open(empty, "wb").close()
+            self.assertTrue(p2c.is_dwg_file(empty))
+
+    def test_dwg_without_converter_gives_actionable_hint(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            p = self._fake_dwg(td)
+            with mock.patch.object(p2c, "dwg_converter", return_value=None):
+                with self.assertRaises(p2c.Pdf2CadError) as cm:
+                    p2c._read_dwg(p)
+        self.assertEqual(cm.exception.status, 503)
+        self.assertIn("ODA File Converter", cm.exception.message)   # 中文可执行提示
+        self.assertIn("dwg2dxf", cm.exception.message)
+
+    @unittest.skipUnless(p2c.ezdxf_available(), "需要 ezdxf")
+    def test_dwg_routes_to_converter_and_reports_source_format(self):
+        from unittest import mock
+        import ezdxf
+        doc = ezdxf.new("R2010")
+        doc.modelspace().add_line((0, 0), (10, 0))
+        with tempfile.TemporaryDirectory() as td:
+            p = self._fake_dwg(td)
+            out = os.path.join(td, "out.dxf")
+            with mock.patch.object(p2c, "_read_dwg", return_value=doc) as m:
+                stat = p2c.downgrade_dxf(p, out, "R2000")
+            m.assert_called_once()                  # DWG 走转换器分流，不是 ezdxf.readfile
+        self.assertEqual(stat["source_format"], "dwg")
+        self.assertEqual(stat["target_version"], "R2000")
+
+    @unittest.skipUnless(p2c.ezdxf_available(), "需要 ezdxf")
+    def test_api_downgrade_accepts_dwg(self):
+        from unittest import mock
+        import ezdxf
+        from vigil.api import Api
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        from vigil.storage import Storage
+        doc = ezdxf.new("R2010")
+        doc.modelspace().add_line((0, 0), (10, 0))
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        storage = Storage(os.path.join(td.name, "v.db"))
+        scheduler = Scheduler(storage, Notifier(storage), threading.Event())
+        self.addCleanup(scheduler.stop)
+        self.addCleanup(storage.close)
+        api = Api(storage, scheduler, Notifier(storage), self_port=8686)
+        p = os.path.join(td.name, "part.dwg")
+        with open(p, "wb") as f:
+            f.write(b"AC1032" + b"\x00" * 32)
+        with mock.patch.object(p2c, "_read_dwg", return_value=doc):
+            status, data = api.handle(
+                "POST", "/api/pdf2cad/downgrade", {},
+                {"path": p, "dxf_version": "R2000"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["source_format"], "dwg")
+
+    def test_status_route_exposes_dwg_converter(self):
+        from vigil.api import Api
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        from vigil.storage import Storage
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        storage = Storage(os.path.join(td.name, "v.db"))
+        scheduler = Scheduler(storage, Notifier(storage), threading.Event())
+        self.addCleanup(scheduler.stop)
+        self.addCleanup(storage.close)
+        api = Api(storage, scheduler, Notifier(storage), self_port=8686)
+        status, data = api.handle("GET", "/api/pdf2cad/status", {}, {})
+        self.assertEqual(status, 200)
+        self.assertIn(data["dwg"], (None, "odafc", "libredwg"))
+
+    def test_dwg_contract_frontend_backend(self):
+        """前后端 DWG 口径契约：上传白名单 / 降级接口 / 前端选择校验三处都收 .dwg。"""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "vigil", "web_streams.py"), encoding="utf-8") as f:
+            streams = f.read()
+        self.assertIn('".pdf", ".dxf", ".dwg"', streams)          # 上传白名单
+        with open(os.path.join(root, "vigil", "api_pdf2cad.py"), encoding="utf-8") as f:
+            api_src = f.read()
+        self.assertIn('(".dxf", ".dwg")', api_src)                # 降级接口
+        with open(os.path.join(root, "frontend", "src", "pages", "Pdf2CadPage.jsx"),
+                  encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn(r"\.(dxf|dwg)$", page)                      # 前端选择校验
+        self.assertIn(".dxf,.dwg", page)                          # input accept
+
+
 if __name__ == "__main__":
     unittest.main()

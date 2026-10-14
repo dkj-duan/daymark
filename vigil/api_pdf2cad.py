@@ -50,9 +50,11 @@ class Pdf2CadApiMixin:
         return 200, {"ok": True}
 
     def pdf2cad_status(self, match, query, body):
-        """组件探测：前端据此显示状态标签与安装条。"""
+        """组件探测：前端据此显示状态标签与安装条。
+        dwg = DWG→DXF 转换器（odafc/libredwg/None，DWG 降级依赖它）。"""
         from . import pdf2cad
-        return 200, {"ok": True, "ezdxf": pdf2cad.ezdxf_available()}
+        return 200, {"ok": True, "ezdxf": pdf2cad.ezdxf_available(),
+                     "dwg": pdf2cad.dwg_converter()}
 
     def pdf2cad_convert(self, match, query, body):
         from . import pdf2cad
@@ -90,11 +92,12 @@ class Pdf2CadApiMixin:
         }
 
     def pdf2cad_downgrade(self, match, query, body):
-        """上传的 DXF 按目标版本重写（降级/规范化），源文件不动。"""
+        """上传的 DXF/DWG 按目标版本重写（降级/规范化），源文件不动。
+        DWG 先经可选转换器（ODA File Converter / dwg2dxf）读入，缺了报可执行提示。"""
         from . import pdf2cad
         path = str(body.get("path") or "").strip()
-        if not path or not path.lower().endswith(".dxf"):
-            raise ApiError(400, "请选择 DXF 文件")
+        if not path or not path.lower().endswith((".dxf", ".dwg")):
+            raise ApiError(400, "请选择 DXF 或 DWG 文件")
         if not os.path.isfile(path):
             raise ApiError(404, "文件不存在或已过期，请重新上传")
         if not pdf2cad.ezdxf_available():

@@ -57,6 +57,7 @@ export default function Pdf2CadPage() {
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState(null);
   const [dxfReady, setDxfReady] = useState(null);     // null=未知 / true / false
+  const [dwgConv, setDwgConv] = useState('');         // ''=未知 / 'none' / 'odafc' / 'libredwg'
   const fileRef = useRef(null);
   const dropRef = useRef(null);
   const [mode, setMode] = useState('convert');   // convert=PDF→DXF / downgrade=DXF 版本重写
@@ -64,7 +65,10 @@ export default function Pdf2CadPage() {
 
   /* 组件探测：决定状态标签与安装条是否出现（失败保持未知，不打扰） */
   useEffect(() => {
-    api('GET', '/api/pdf2cad/status').then((d) => setDxfReady(!!d.ezdxf)).catch(() => {});
+    api('GET', '/api/pdf2cad/status').then((d) => {
+      setDxfReady(!!d.ezdxf);
+      setDwgConv(d.dwg || 'none');
+    }).catch(() => {});
   }, []);
 
   const loadPreview = useCallback(async (path) => {
@@ -91,9 +95,13 @@ export default function Pdf2CadPage() {
       ? f.split(/[\\/]/).pop()
       : (f.name || '');
     const wantDxf = mode === 'downgrade';
-    if (wantDxf ? !/\.dxf$/i.test(nameOf) : !/\.pdf$/i.test(nameOf)) {
-      message.warning(`请选择 ${wantDxf ? 'DXF' : 'PDF'} 文件（拿到的是 ${nameOf || typeof f}）`);
+    const ok = wantDxf ? /\.(dxf|dwg)$/i.test(nameOf) : /\.pdf$/i.test(nameOf);
+    if (!ok) {
+      message.warning(`请选择 ${wantDxf ? 'DXF / DWG' : 'PDF'} 文件（拿到的是 ${nameOf || typeof f}）`);
       return;
+    }
+    if (wantDxf && /\.dwg$/i.test(nameOf) && dwgConv === 'none') {
+      message.warning('未检测到 DWG 转换器（ODA File Converter 或 dwg2dxf），降级时会给出安装提示');
     }
     setBusy('upload');
     setResult(null);
@@ -153,9 +161,10 @@ export default function Pdf2CadPage() {
                             { path: pdfPath, dxf_version: dxfVer });
         setResult({ ...d, kind: 'downgrade' });
         const dropN = Object.values(d.dropped || {}).reduce((a, b) => a + b, 0);
+        const viaDwg = d.source_format === 'dwg' ? '（DWG 已转 DXF）' : '';
         message.success(dropN
-          ? `已降级为 ${d.target_version}（移除 ${dropN} 个不兼容实体）`
-          : `已降级为 ${d.target_version}：${d.entities} 个图元`);
+          ? `已降级为 ${d.target_version}${viaDwg}（移除 ${dropN} 个不兼容实体）`
+          : `已降级为 ${d.target_version}${viaDwg}：${d.entities} 个图元`);
       } else {
         const d = await api('POST', '/api/pdf2cad/convert', {
           path: pdfPath, unit, text_mode: fitText ? textMode : 'path',
@@ -245,12 +254,19 @@ export default function Pdf2CadPage() {
         icon={<FilePdfOutlined />}
         title="PDF 转 CAD"
         sub={mode === 'downgrade'
-          ? '任意版本 DXF 按目标版本重写 · 不兼容实体转换或移除并统计 · 数据不出本机'
+          ? '任意版本 DXF / DWG 按目标版本重写 · 不兼容实体转换或移除并统计 · 数据不出本机'
           : '矢量 PDF 图纸还原为可编辑 DXF（圆是圆、弧是弧、文字可编辑）· 支持 DXF 版本选择 · 数据不出本机'}
         stats={dxfReady !== null ? (
-          <Tag className="p2c-ready-tag" color={dxfReady ? 'green' : 'orange'}>
-            {dxfReady ? 'DXF 组件就绪' : 'DXF 组件未安装'}
-          </Tag>
+          <>
+            <Tag className="p2c-ready-tag" color={dxfReady ? 'green' : 'orange'}>
+              {dxfReady ? 'DXF 组件就绪' : 'DXF 组件未安装'}
+            </Tag>
+            {mode === 'downgrade' && dwgConv !== '' && (
+              <Tag className="p2c-ready-tag" color={dwgConv === 'none' ? 'orange' : 'green'}>
+                {dwgConv === 'none' ? 'DWG 需装转换器' : 'DWG 可用'}
+              </Tag>
+            )}
+          </>
         ) : null}
         tools={(
           <Segmented value={mode} onChange={switchMode} disabled={!!busy}
@@ -288,7 +304,8 @@ export default function Pdf2CadPage() {
             )}
           </div>
 
-          <input ref={fileRef} type="file" accept=".pdf" hidden
+          <input ref={fileRef} type="file"
+                 accept={mode === 'downgrade' ? '.dxf,.dwg' : '.pdf'} hidden
                  onChange={(e) => { pickFiles(e.target.files); e.target.value = ''; }} />
 
           <div ref={dropRef} className="p2c-body"
@@ -296,9 +313,9 @@ export default function Pdf2CadPage() {
             {!pdfPath && (
               <div className="p2c-drop" onClick={pickFile}>
                 <span className="p2c-drop-ico"><ScanOutlined /></span>
-                <p>{mode === 'downgrade' ? '拖入 DXF 图纸，或点击选择' : '拖入 PDF 图纸，或点击选择'}</p>
+                <p>{mode === 'downgrade' ? '拖入 DXF / DWG 图纸，或点击选择' : '拖入 PDF 图纸，或点击选择'}</p>
                 <span>{mode === 'downgrade'
-                  ? '任意版本的 DXF 都可读取；按所选目标版本重写，不兼容实体会转换或移除并统计'
+                  ? '任意版本的 DXF / DWG 都可读取；按所选目标版本重写，不兼容实体会转换或移除并统计'
                   : '矢量 PDF（CAD 软件导出）可完美还原；扫描件无法转换，会明确提示'}</span>
               </div>
             )}
@@ -307,8 +324,11 @@ export default function Pdf2CadPage() {
             )}
             {pdfPath && !preview && !loadingNow && (mode === 'downgrade' ? (
               <div className="p2c-nopreview">
-                <p>DXF 文件已就绪</p>
+                <p>图纸文件已就绪</p>
                 <span>选择右侧目标版本后点击「降级」，源文件不会被修改</span>
+                {dwgConv === 'none' && /\.dwg$/i.test(pdfName || '') && (
+                  <span>未检测到 DWG 转换器（ODA File Converter 或 dwg2dxf），降级时会给出安装提示</span>
+                )}
               </div>
             ) : (
               <div className="p2c-nopreview">
@@ -330,7 +350,7 @@ export default function Pdf2CadPage() {
                 <Tag color="green">{result.kind === 'downgrade' ? '降级完成' : '转换完成'}</Tag>
                 <span className="p2c-result-sum">
                   {result.kind === 'downgrade'
-                    ? `${result.source_version} → ${result.target_version} · ${result.entities} 个图元`
+                    ? `${result.source_format === 'dwg' ? 'DWG ' : ''}${result.source_version} → ${result.target_version} · ${result.entities} 个图元`
                     : `${result.pages} 页 · ${result.entities} 个图元`}
                 </span>
                 <div className="p2c-stats">
@@ -368,7 +388,7 @@ export default function Pdf2CadPage() {
           ) : (
             <div className="p2c-foot">
               {mode === 'downgrade'
-                ? (pdfName ? '选择目标版本后点击「降级」· 源文件不会被修改' : '选择 DXF 后选择目标版本即可降级')
+                ? (pdfName ? '选择目标版本后点击「降级」· 源文件不会被修改' : '选择 DXF / DWG 后选择目标版本即可降级')
                 : (pdfName ? '预览为第 1 页 · 转换后可保存 DXF' : '选择 PDF 后自动渲染首页预览')}
             </div>
           )}

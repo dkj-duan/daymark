@@ -882,10 +882,84 @@ def _map_true_colors_aci(doc) -> int:
     return n
 
 
+# ---- DWG 输入支持（DWG 是 AutoCAD 专有二进制格式，ezdxf 读不了）----
+# 走可选外部转换器：优先 ODA File Converter（ezdxf 自带 odafc 封装，装完
+# 自动识别），退回 LibreDWG 的 dwg2dxf（PATH 里有就用）。都没有时降级为
+# 中文可执行提示，不拖垮 DXF 主路径。
+
+_DWG_HINT = (
+    "DWG 是 AutoCAD 专有格式，需要先转成 DXF 才能重写版本："
+    "安装免费的 ODA File Converter（opendesign.com 官网下载，装完自动识别），"
+    "或把 LibreDWG 的 dwg2dxf 加入 PATH 后重试；也可以先在 CAD 里另存为 DXF 再降级")
+
+
+def is_dwg_file(path) -> bool:
+    """DWG 判定：文件头签名 AC10xx（二进制格式，偏移 0 即版本签名），扩展名兜底。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(6)
+        if head:
+            return head.startswith(b"AC10")
+    except OSError:
+        return False
+    return str(path).lower().endswith(".dwg")
+
+
+def dwg_converter() -> str | None:
+    """可用的 DWG→DXF 转换器："odafc" / "libredwg" / None（都没有＝降级提示）。"""
+    if not ezdxf_available():
+        return None
+    try:
+        from ezdxf.addons import odafc
+        if odafc.is_installed():
+            return "odafc"
+    except Exception:
+        pass
+    import shutil
+    return "libredwg" if shutil.which("dwg2dxf") else None
+
+
+def _read_dwg(path):
+    """DWG → ezdxf 文档（外部转换器）；没有转换器抛 503 中文可执行提示。"""
+    conv = dwg_converter()
+    if conv is None:
+        raise Pdf2CadError(_DWG_HINT, 503)
+    try:
+        if conv == "odafc":
+            from ezdxf.addons import odafc
+            return odafc.readfile(path)
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "conv.dxf")
+            r = subprocess.run(["dwg2dxf", "-o", out, path],
+                               capture_output=True, text=True, timeout=600)
+            if r.returncode != 0 or not os.path.isfile(out):
+                raise Pdf2CadError(
+                    f"DWG 转换失败：{(r.stderr or r.stdout or '').strip()[:200]}", 422)
+            import ezdxf
+            return ezdxf.readfile(out)
+    except Pdf2CadError:
+        raise
+    except Exception as e:
+        raise Pdf2CadError(f"DWG 读取失败：{e}", 422) from e
+
+
+def _read_drawing(path):
+    """读入 DXF 或 DWG → ezdxf 文档（按文件头自动分流）。"""
+    import ezdxf
+    if is_dwg_file(path):
+        return _read_dwg(path)
+    try:
+        return ezdxf.readfile(path)
+    except Exception as e:
+        raise Pdf2CadError(f"不是有效的 DXF/DWG 文件：{e}", 422) from e
+
+
 def downgrade_dxf(path: str, out_path: str,
                   dxf_version: str = DEFAULT_DXF_VERSION) -> dict:
-    """读入已有 DXF → 按目标版本重写（必要时转换实体），回读校验后落盘。
-    返回 {source_version, target_version, entities, converted, dropped}；
+    """读入已有 DXF/DWG → 按目标版本重写（必要时转换实体），回读校验后落盘。
+    返回 {source_format, source_version, target_version, entities, converted, dropped}；
     converted/dropped 按实体类型计数，dropped 为目标版本写盘时被移除的实体。"""
     ver = normalize_dxf_version(dxf_version)
     if not ezdxf_available():
@@ -895,10 +969,8 @@ def downgrade_dxf(path: str, out_path: str,
         raise Pdf2CadError("文件不存在", 404)
     import ezdxf
     from collections import Counter
-    try:
-        doc = ezdxf.readfile(path)
-    except Exception as e:
-        raise Pdf2CadError(f"不是有效的 DXF 文件：{e}", 422) from e
+    src_format = "dwg" if is_dwg_file(path) else "dxf"
+    doc = _read_drawing(path)
     try:
         src_rel = doc.acad_release
     except Exception:
@@ -927,9 +999,11 @@ def downgrade_dxf(path: str, out_path: str,
         for e in space:
             after[e.dxftype()] += 1
     dropped = {t: before[t] - after[t] for t in before if after[t] < before[t]}
-    log.info("DXF 版本转换 %s→%s：实体 %d，转换 %s，移除 %s",
-             src_rel, ver, sum(after.values()), converted or "无", dropped or "无")
+    log.info("DXF 版本转换 %s(%s)→%s：实体 %d，转换 %s，移除 %s",
+             src_rel, src_format, ver, sum(after.values()), converted or "无",
+             dropped or "无")
     return {
+        "source_format": src_format,
         "source_version": src_rel,
         "target_version": ver,
         "entities": sum(after.values()),
