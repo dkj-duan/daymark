@@ -41,6 +41,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 from datetime import datetime
 
 from . import auto_graph, auto_sql
@@ -61,6 +62,28 @@ GIT_TIMEOUT_S = 15
 GIT_MAX_COMMITS = 300
 FILE_MAX_BYTES = 2_000_000
 DELIVER_TIMEOUT_S = 30
+MEMORY_MAX_CHARS = 8000       # 「参考上次产出」注入提示词的截断长度
+CONDITION_DATA_MAX = 4000     # 条件判断拿到上游数据的截断长度
+
+# AI 自愈：只服务「确定性失败」的节点——SQL 写错表、路径拼错、命令退出码非零、
+# 接口地址拼错。ai_generate / condition 的失败多是网络或配置，参数没修的价值。
+REPAIRABLE_TYPES = ("local_fetch", "shell_run", "script_run", "http_fetch")
+MAX_REPAIRS_PER_RUN = 3       # 单次运行的自愈总预算，防长链路烧钱
+
+# 「AI 查证」工具模式（ai_generate with_tools=on）：只读三件套，次数/轮次有上限
+AI_TOOL_CALLS_MAX = 8         # 单节点最多工具调用次数
+AI_TOOL_TURNS_MAX = 6         # 模型↔工具最多往复轮次
+TOOL_RESULT_MAX = 4000        # 单次工具结果截断，防撑爆上下文
+
+# 取数的「空结果」标记：skip_empty=skip 时命中即整次运行标记 skipped
+_EMPTY_FETCH_RESULTS = frozenset({
+    "", "（查询无结果）", "（该时间范围内没有提交记录）",
+})
+
+# 编译自检（dry run）：只真跑 local_fetch（SQL/路径是高频错误源），
+# 其余节点占位——shell/脚本/http 有真实副作用，必须等用户确认后再跑
+_DRYRUN_SKIP_TYPES = ("ai_generate", "condition", "shell_run", "script_run",
+                      "http_fetch", "notify")
 
 # 「7d / 2w / 12h / 3m」→ git 认识的自然语言
 _SINCE_UNITS = {"h": "hours", "d": "days", "w": "weeks", "m": "months"}
@@ -148,12 +171,25 @@ def _project_digest(storage) -> str:
     return "\n".join(lines)
 
 
-def _compile_system_prompt(schema_digest: str, project_digest: str) -> str:
+def _compile_system_prompt(schema_digest: str, project_digest: str,
+                           base_graph: dict | None = None) -> str:
+    if base_graph:
+        head = (
+            "你是自动化流程的**修改器**。下面给你一张当前流程图和用户的调整要求，"
+            "你要输出修改后的**完整**节点图，然后调用 emit_graph 提交。\n\n"
+            "规则：\n"
+            "1. 用户没提到的地方**原样保留**——包括节点 id、标题、参数与画布坐标；\n"
+            "2. 需要增删改节点时直接在图上动手，输出的是改完后的整张图；\n"
+        )
+    else:
+        head = (
+            "你是自动化任务的编排器。用户用一句自然语言描述他想要什么，"
+            "你要把它翻译成一张**可复用的节点图**，然后调用 emit_graph 提交。\n\n"
+            "规则：\n"
+        )
     return (
-        "你是自动化任务的编排器。用户用一句自然语言描述他想要什么，"
-        "你要把它翻译成一张**可复用的节点图**，然后调用 emit_graph 提交。\n\n"
-        "规则：\n"
-        "1. 节点必须具体、可直接执行——每个参数都要填好，不要留空让用户去猜；\n"
+        head
+        + "1. 节点必须具体、可直接执行——每个参数都要填好，不要留空让用户去猜；\n"
         "2. 典型形状是「本地取数 → AI 生成」。数据从哪来用 local_fetch；"
         "需要模型加工、总结、成文就再接 ai_generate；\n"
         "3. 要读数据库时：local_fetch 的 source 选 sqlite，sql 里写**一条完整的"
@@ -171,7 +207,16 @@ def _compile_system_prompt(schema_digest: str, project_digest: str) -> str:
         "安全策略直接拒绝，整个编译都会失败；\n"
         "9. 要把结果落成文件时**必须显式 UTF-8**：Python 脚本用 "
         "open(..., encoding='utf-8')，PowerShell 用 Set-Content -Encoding UTF8"
-        "（不写就会按系统 GBK 落盘，中文全变乱码）。\n\n"
+        "（不写就会按系统 GBK 落盘，中文全变乱码）；\n"
+        "10. 需要按数据内容走不同后续时用 **condition** 条件分支：它有两个出口，"
+        "连线时用 branch 字段区分——满足=\"yes\"、不满足=\"no\"（普通连线不填）；"
+        "判断标准写在 criteria 字段里，两条分支各自接后续节点。\n\n"
+        "示例（需求「把我这周在 F:/code/app 的提交整理成周报」）：\n"
+        "nodes=[{id:\"n1\", type:\"local_fetch\", title:\"取本周提交\", "
+        "params:{source:\"git\", path:\"F:/code/app\", since:\"7d\"}}, "
+        "{id:\"n2\", type:\"ai_generate\", title:\"写周报\", params:{prompt:"
+        "\"按「本周完成/进行中/风险」三节写周报，只使用上游提交记录里的事实，"
+        "没有就写无\"}}]；edges=[{from:\"n1\", to:\"n2\"}]。\n\n"
         "可用节点类型：\n" + auto_graph.describe_for_prompt() + "\n\n"
         "本项目数据库可用表（只读）：\n" + schema_digest + "\n\n"
         "已配置的 Git 项目：\n" + (project_digest or "（无）") + "\n\n"
@@ -193,7 +238,10 @@ def _emit_graph_tool() -> dict:
                           "required": ["id", "type", "params"]}},
             "edges": {"type": "array", "description": "连线，from 的输出喂给 to",
                       "items": {"type": "object", "properties": {
-                          "from": {"type": "string"}, "to": {"type": "string"}},
+                          "from": {"type": "string"}, "to": {"type": "string"},
+                          "branch": {"type": "string", "enum": ["yes", "no"],
+                                     "description": "condition 节点的出口分支："
+                                                    "yes=满足 / no=不满足；普通连线不填"}},
                           "required": ["from", "to"]}},
             "notes": {"type": "string", "description": "给用户的一句话说明"}},
             "required": ["nodes"]}}}
@@ -217,7 +265,8 @@ def _auto_layout(graph: dict) -> dict:
     for node in graph.get("nodes") or []:
         d = depth.get(node["id"], 0)
         row = columns[d].index(node["id"])
-        node["x"] = 60 + d * 320
+        # x 从 250 起排：画布左上是常驻的节点面板（150px 宽），别让首个节点被压住
+        node["x"] = 250 + d * 320
         node["y"] = 70 + row * 180
     return graph
 
@@ -236,6 +285,7 @@ def _step(on_step, title: str, status: str) -> None:
 _STEP_CONTEXT = "整理数据源与 Git 项目"
 _STEP_COMPILE = "模型正在编排节点图（通常 5~20 秒）"
 _STEP_VERIFY = "校验并排布节点图"
+_STEP_DRYRUN = "试跑取数节点（验证 SQL 与路径）"
 
 
 def _strip_code_fence(text) -> str:
@@ -306,10 +356,69 @@ def _parse_emit_args(text):
     return first
 
 
+def _compile_self_heal(storage, goal: str, graph: dict, error: str) -> tuple:
+    """试跑失败后的自动修图：失败原因 + 当前图回喂给模型，输出修复后的完整图。
+
+    只修一轮；修不好返回 (None, "")——图照常交给人，警告由调用方写进 notes。
+    """
+    from . import reports
+
+    cfg, scene = _llm_cfg(storage)
+    system = (
+        "你是自动化流程的修复器。下面这张节点图在试跑中失败了（试跑只执行"
+        "取数节点，验证 SQL 与路径是否真实可用），你根据失败原因输出修改后的"
+        "**完整**节点图，然后调用 emit_graph 提交。\n"
+        "规则：\n"
+        "1. 只修正与失败原因有关的部分，其余节点（包括 id、标题、参数、坐标）"
+        "原样保留；\n"
+        "2. SQL 只能查下面列出的真实表；路径只能用真实存在的路径，"
+        "没有把握就不要硬填，并在 notes 里说明需要人工补什么；\n"
+        "3. 不要输出解释文字，直接调用 emit_graph。\n\n"
+        "本项目数据库可用表（只读）：\n" + _schema_digest(storage.path) + "\n\n"
+        "已配置的 Git 项目：\n" + (_project_digest(storage) or "（无）") + "\n"
+    )
+    user = (f"原始需求：{str(goal or '')[:400]}\n\n"
+            f"当前流程图：\n{json.dumps(graph, ensure_ascii=False)}\n\n"
+            f"试跑失败原因：\n{error}")
+    msg, err = reports.llm_tool_turn(
+        [{"role": "system", "content": _append_persona(system, scene)},
+         {"role": "user", "content": user}],
+        cfg, tools=[_emit_graph_tool()],
+        temperature=_scene_temp(scene, COMPILE_TEMPERATURE),
+        max_tokens=_scene_tokens(scene, COMPILE_MAX_TOKENS))
+    if err:
+        log.warning("编译自修复调用失败：%s", err)
+        return None, ""
+    raw = None
+    for call in (msg or {}).get("tool_calls") or []:
+        fn = call.get("function") or {}
+        if str(fn.get("name") or "") != "emit_graph":
+            continue
+        try:
+            raw = _parse_emit_args(fn.get("arguments") or "")
+        except ValueError as exc:
+            log.warning("编译自修复返回的不是合法 JSON：%s", exc)
+            return None, ""
+        break
+    if not isinstance(raw, dict) or not raw.get("nodes"):
+        return None, ""
+    try:
+        fixed = auto_graph.normalize({"nodes": raw.get("nodes"),
+                                      "edges": raw.get("edges")})
+    except auto_graph.GraphInvalid as exc:
+        log.warning("编译自修复的图不合法：%s", exc)
+        return None, ""
+    log.info("编译自修复产出新图（%d 节点），重新试跑",
+             len(fixed.get("nodes") or []))
+    return _auto_layout(fixed), ""
+
+
 def compile_graph(storage, goal: str, *, name: str = "",
-                  on_step=None) -> dict:
+                  on_step=None, base_graph: dict | None = None) -> dict:
     """把一句自然语言需求编译成节点图。
 
+    传 base_graph 时是**增量改图**：goal 是调整要求，模型在现有图的基础上
+    输出修改后的完整图（未提到的节点原样保留）。
     返回 {"graph": {...}, "notes": "...", "error": ""}；error 非空即失败，
     此时 graph 为空 dict。**不落库**——先给用户看，确认或改完再保存。
     on_step(title, status) 每个阶段开始/结束时回调，给界面画进度用。
@@ -320,18 +429,32 @@ def compile_graph(storage, goal: str, *, name: str = "",
     if not text:
         return {"graph": {}, "notes": "", "error": "请先描述你想要的任务"}
 
+    base = None
+    if base_graph:
+        try:
+            base = auto_graph.normalize(base_graph)
+        except auto_graph.GraphInvalid as exc:
+            return {"graph": {}, "notes": "",
+                    "error": f"当前流程不合法，无法在此基础上调整：{exc}"}
+
     cfg, scene = _llm_cfg(storage)
     if not str(cfg.get("api_key") or "").strip():
         return {"graph": {}, "notes": "", "error": _NO_KEY_HINT}
 
     _step(on_step, _STEP_CONTEXT, "running")
     system = _compile_system_prompt(_schema_digest(storage.path),
-                                    _project_digest(storage))
+                                    _project_digest(storage), base_graph=base)
     _step(on_step, _STEP_CONTEXT, "ok")
+    if base is not None:
+        user_content = (f"任务名称：{name or '（未命名）'}\n\n"
+                        "当前流程图：\n"
+                        f"{json.dumps(base, ensure_ascii=False)}\n\n"
+                        f"调整要求：{text}")
+    else:
+        user_content = f"任务名称：{name or '（未命名）'}\n我的需求：{text}"
     messages = [
         {"role": "system", "content": _append_persona(system, scene)},
-        {"role": "user",
-         "content": f"任务名称：{name or '（未命名）'}\n我的需求：{text}"},
+        {"role": "user", "content": user_content},
     ]
 
     _step(on_step, _STEP_COMPILE, "running")
@@ -371,9 +494,38 @@ def compile_graph(storage, goal: str, *, name: str = "",
                 "error": f"AI 编排的流程不合法：{exc}"}
 
     _step(on_step, _STEP_VERIFY, "ok")
-    return {"graph": _auto_layout(graph),
-            "notes": str(raw.get("notes") or "").strip()[:500],
-            "error": ""}
+    graph = _auto_layout(graph)
+
+    # 编译自检：真跑取数节点（SQL/路径是高频错误源，真实报错 2026-10 踩过）；
+    # 失败把原因回喂给模型修一轮，修不好图照常返回、警告写进 notes——
+    # 用户不再当「第一个测试员」，但也绝不静默吞掉试跑问题。
+    _step(on_step, _STEP_DRYRUN, "running")
+    dry = execute_graph(storage, graph, dry_run=True)
+    notes = str(raw.get("notes") or "").strip()[:500]
+    if dry["status"] in ("ok", "skipped"):
+        _step(on_step, _STEP_DRYRUN, "ok")
+    else:
+        _step(on_step, _STEP_DRYRUN, "failed")
+        log.warning("编译自检未通过：%s", dry["error"])
+        fixed_graph, _fix_note = _compile_self_heal(
+            storage, text, graph, dry["error"])
+        if fixed_graph is not None:
+            redry = execute_graph(storage, fixed_graph, dry_run=True)
+            if redry["status"] in ("ok", "skipped"):
+                _step(on_step, _STEP_DRYRUN, "ok")
+                graph = fixed_graph
+                notes = (notes + "｜已自动修复试跑发现的问题").strip()[:500]
+            else:
+                _step(on_step, _STEP_DRYRUN, "failed")
+                notes = (notes
+                         + f"｜试跑仍未通过：{redry['error'][:160]}"
+                           "（请人工检查相关节点）").strip()[:500]
+        else:
+            notes = (notes
+                     + f"｜试跑未通过：{dry['error'][:160]}"
+                       "（自动修复未成功，请人工检查相关节点）").strip()[:500]
+
+    return {"graph": graph, "notes": notes, "error": ""}
 
 
 # ==================== 取数节点 ====================
@@ -402,10 +554,14 @@ def _since_to_git(raw) -> str:
 
 
 def _format_rows(result: dict) -> str:
-    """只读查询结果 → 紧凑表格文本（喂给下游提示词）。"""
+    """只读查询结果 → 紧凑表格文本（喂给下游提示词）。
+
+    0 行直接给「（查询无结果）」标记串——下游 AI 拿到明确的无数据信号，
+    skip_empty 也靠这个标记判定「整次跳过」。
+    """
     columns = [str(c) for c in (result.get("columns") or [])]
     rows = result.get("rows") or []
-    if not columns:
+    if not rows:
         return "（查询无结果）"
     lines = [" | ".join(columns), " | ".join("-" * 6 for _ in columns)]
     for row in rows:
@@ -635,6 +791,143 @@ def _exec_script(node: dict, inputs: list | None = None) -> str:
                 log.debug("临时脚本清理失败：%s", script_path)
 
 
+# ==================== 本机动作节点（HTTP / 文件 / 通知） ====================
+
+
+def _exec_http(node: dict, inputs: list | None = None) -> str:
+    """HTTP 请求节点：响应正文（带状态码前缀）即节点产出。
+
+    仅 http(s)；非 2xx 按失败处理（错误里带状态码与响应开头，自愈靠它改参数）。
+    """
+    params = node.get("params") or {}
+    method = str(params.get("method") or "GET").upper()
+    if method not in ("GET", "POST", "PUT", "DELETE"):
+        method = "GET"
+    url = str(params.get("url") or "").strip()
+    if not url:
+        raise RuntimeError("没有填写请求地址")
+    if not url.lower().startswith(("http://", "https://")):
+        raise RuntimeError("仅支持 http(s) 地址")
+    headers = {}
+    for line in str(params.get("headers") or "").splitlines():
+        if ":" not in line:
+            continue
+        name, _, value = line.partition(":")
+        name = name.strip()
+        if name:
+            headers[name] = value.strip()
+    # URL 参数：每行 key=value → 查询串（自动转义），追加到地址后面
+    query = []
+    for line in str(params.get("params") or "").splitlines():
+        line = line.strip()
+        if not line or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        if name.strip():
+            query.append((name.strip(), value.strip()))
+    if query:
+        url = f"{url}{'&' if '?' in url else '?'}{urlencode(query)}"
+    # 请求体编码：json（校验格式 + 自动 Content-Type）/ form（每行 key=value）/
+    # text（原样）。请求头里已写 Content-Type 时以用户写的为准。
+    body_type = str(params.get("body_type") or "json").strip()
+    body = str(params.get("body") or "") if method != "GET" else None
+    if body is not None and body.strip():
+        if body_type == "json":
+            try:
+                json.loads(body)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(f"请求体不是合法 JSON：{exc}") from None
+            if not any(h.lower() == "content-type" for h in headers):
+                headers["Content-Type"] = "application/json; charset=utf-8"
+        elif body_type == "form":
+            pairs = []
+            for line in body.splitlines():
+                line = line.strip()
+                if not line or "=" not in line:
+                    continue
+                name, _, value = line.partition("=")
+                if name.strip():
+                    pairs.append((name.strip(), value.strip()))
+            body = urlencode(pairs)
+            if not any(h.lower() == "content-type" for h in headers):
+                headers["Content-Type"] = "application/x-www-form-urlencoded"
+    timeout = max(1, min(int(params.get("timeout_sec") or 15), 60))
+    limit = int(params.get("max_chars") or 8000)
+    req = urllib.request.Request(
+        url, data=body.encode("utf-8") if body else None, method=method,
+        headers=headers)
+    log.info("HTTP 开始 %s %s（超时 %ss）", method, url[:120], timeout)
+    started = time.time()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            code = getattr(resp, "status", 200)
+            raw = resp.read(2_000_000)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read(300).decode("utf-8", "replace").strip()
+        except Exception:  # noqa: BLE001 - 读错误正文失败不影响报错
+            pass
+        raise RuntimeError(f"HTTP {exc.code}：{detail[:200] or '请求被拒绝'}") from None
+    except Exception as exc:  # noqa: BLE001 - 网络类异常统一成可读错误
+        raise RuntimeError(f"请求失败：{exc}") from None
+    text = raw.decode("utf-8", "replace").strip()
+    log.info("HTTP 返回 %s 耗时=%dms 正文=%d字",
+             code, int((time.time() - started) * 1000), len(text))
+    if not text:
+        return f"（HTTP {code}，空响应）"
+    return f"HTTP {code}\n{text[:limit]}"
+
+
+def _exec_save_file(node: dict, inputs: list) -> str:
+    """写文件节点：上游产出（或自定义内容）落成 UTF-8 文本文件。
+
+    编码由节点保证（encoding='utf-8'），不用每次让模型在脚本里写对。
+    """
+    params = node.get("params") or {}
+    mode = str(params.get("content_mode") or "upstream")
+    content = (str(params.get("content") or "") if mode == "fixed"
+               else _join_inputs(inputs))
+    if not content.strip():
+        raise RuntimeError("没有要写入的内容（上游为空或未填自定义内容）")
+    path = _resolve_path(params.get("path"))
+    if not path:
+        raise RuntimeError("没有填写文件路径")
+    if auto_graph.path_is_sensitive(path):
+        raise RuntimeError(f"出于安全考虑，不写入凭据类路径：{path}")
+    append = str(params.get("write_mode") or "overwrite") == "append"
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "a" if append else "w", encoding="utf-8") as handle:
+        handle.write(content)
+    log.info("写文件 %s（%d 字，%s）", path, len(content),
+             "追加" if append else "覆盖")
+    return f"已{'追加到' if append else '写入'} {path}（{len(content)} 字）"
+
+
+def _exec_notify(node: dict, inputs: list, notifier) -> str:
+    """通知节点：流程中途发一条通知，走「设置 → 通知渠道」的现有管线。
+
+    notifier 由调度器/API 传入；调试（单步执行）不传——只留痕，不真的打扰人。
+    """
+    params = node.get("params") or {}
+    title = str(params.get("title") or "").strip() or node.get("title") or "自动化任务"
+    mode = str(params.get("content_mode") or "upstream_digest")
+    if mode == "fixed":
+        text = str(params.get("content") or "").strip()
+    else:
+        text = " ".join(_join_inputs(inputs).split())[:int(params.get("digest_len") or 120)]
+    if not text:
+        raise RuntimeError("没有可发送的通知内容")
+    if notifier is None:
+        log.info("通知节点未接入渠道（调试/测试），仅留痕：%s", text[:80])
+        return f"（通知已留痕，未接入渠道）{text[:120]}"
+    try:
+        notifier.send_state({"name": title, "id": None}, "auto", text[:500])
+    except Exception as exc:  # noqa: BLE001 - 发送失败要可见，不能静默
+        raise RuntimeError(f"通知发送失败：{exc}") from None
+    return f"已发送通知：{text[:120]}"
+
+
 # ==================== 生成节点 ====================
 
 
@@ -643,7 +936,9 @@ def _tokens_for(chars: int) -> int:
     return max(512, min(16000, int(max(1, chars) / 1.5)))
 
 
-def _exec_ai_generate(node: dict, inputs: list, cfg: dict, scene: dict | None = None) -> str:
+def _exec_ai_generate(node: dict, inputs: list, cfg: dict,
+                      scene: dict | None = None, memories: dict | None = None,
+                      storage=None) -> str:
     from . import reports
 
     params = node.get("params") or {}
@@ -651,26 +946,303 @@ def _exec_ai_generate(node: dict, inputs: list, cfg: dict, scene: dict | None = 
     if not prompt:
         raise RuntimeError("没有填写生成要求")
     limit = int(params.get("max_chars") or 6000)
+    memories = memories if isinstance(memories, dict) else {}
 
     data = "\n\n".join(t for t in (str(x or "") for x in inputs) if t.strip())
+    # 「参考上次产出」：本任务上一次（last）或指定任务（other）最近一次成功运行
+    # 的产出附进提示词，让周报能做「对比上周 / 基于日报写周报」这类增量总结
+    memory_text = ""
+    memory_mode = str(params.get("memory") or "off")
+    if memory_mode == "last":
+        memory_text = str(memories.get("last") or "")
+    elif memory_mode == "other":
+        memory_text = str(memories.get("external") or "")
+    prev_block = ""
+    if memory_text.strip():
+        prev_block = ("\n\n参考产出（供对比或只写新增，"
+                      "不要原样重复它）：\n" + memory_text.strip()[:MEMORY_MAX_CHARS])
+
+    with_tools = str(params.get("with_tools") or "off") == "on"
+    json_mode = (not with_tools
+                 and str(params.get("output_format") or "text") == "json")
+
+    if with_tools and storage is not None:
+        text, _used = _exec_ai_generate_with_tools(
+            node, inputs, cfg, scene, storage, memory_text)
+        return str(text or "")[:limit]
+
     now = datetime.now()
     system = _append_persona(
         "你是自动化任务里的内容生成节点。按「生成要求」处理「上游数据」，"
         "直接输出结果本身——不要寒暄、不要解释你在做什么、不要复述要求。\n"
         "数据必须真实：只能用上游数据里出现的事实与数字，查不到就如实写「无数据」，"
         "绝对不要编造。\n"
-        f"当前时间：{now.strftime('%Y-%m-%d %H:%M')}（{now.strftime('%A')}）",
+        + ("只输出一个语法合法的 JSON 对象，不要包代码围栏、不要解释。\n"
+           if json_mode else "")
+        + f"当前时间：{now.strftime('%Y-%m-%d %H:%M')}（{now.strftime('%A')}）",
         scene or {})
     user = (f"生成要求：\n{prompt}\n\n"
-            f"上游数据：\n{data if data.strip() else '（上游没有提供数据）'}")
+            f"上游数据：\n{data if data.strip() else '（上游没有提供数据）'}"
+            f"{prev_block}")
     text, err = reports.llm_call(
         [{"role": "system", "content": system},
          {"role": "user", "content": user}],
         cfg, temperature=_scene_temp(scene or {}, NODE_TEMPERATURE),
-        max_tokens=_scene_tokens(scene or {}, _tokens_for(limit)))
+        max_tokens=_scene_tokens(scene or {}, _tokens_for(limit)),
+        json_mode=json_mode)
     if err:
         raise RuntimeError(f"AI 调用失败：{err}")
     return str(text or "")[:limit]
+
+
+# ==================== 「AI 查证」工具模式（只读三件套） ====================
+
+
+def _auto_readonly_tools() -> list:
+    """ai_generate 工具模式的白名单：全是只读操作，与取数节点同一套安全边界。"""
+    return [
+        {"type": "function", "function": {
+            "name": "query_db",
+            "description": "只读查询本应用 SQLite 数据库（单条 SELECT，凭据表不可查）",
+            "parameters": {"type": "object", "properties": {
+                "sql": {"type": "string", "description": "一条完整的只读 SELECT"}},
+                "required": ["sql"]}}},
+        {"type": "function", "function": {
+            "name": "read_file",
+            "description": "读取本机一个文本文件（凭据类路径会被拒绝）",
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "文件绝对路径"}},
+                "required": ["path"]}}},
+        {"type": "function", "function": {
+            "name": "git_log",
+            "description": "读取一个 Git 仓库的提交记录",
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "仓库路径"},
+                "since": {"type": "string",
+                          "description": "如 7d / 30d，留空不限"},
+                "author": {"type": "string", "description": "作者，留空不限"}}}}}
+    ]
+
+
+def _dispatch_readonly_tool(storage, name: str, args: dict) -> str:
+    """工具分发：全部只读，异常转成文字交给模型（它据此换姿势重试）。"""
+    try:
+        if name == "query_db":
+            sql = str((args or {}).get("sql") or "").strip()
+            if not sql:
+                return "错误：sql 不能为空"
+            result = auto_sql.query(storage.path, sql)
+            return _format_rows(result)[:TOOL_RESULT_MAX]
+        if name == "read_file":
+            path = _resolve_path((args or {}).get("path"))
+            if not path:
+                return "错误：path 不能为空"
+            if auto_graph.path_is_sensitive(path):
+                return f"错误：凭据类路径不可读取：{path}"
+            return _read_text_file(path, TOOL_RESULT_MAX)
+        if name == "git_log":
+            path = _resolve_path((args or {}).get("path"))
+            if not path:
+                return "错误：path 不能为空"
+            if auto_graph.path_is_sensitive(path):
+                return f"错误：凭据类路径不可读取：{path}"
+            return _read_git_log(path, (args or {}).get("since"),
+                                 (args or {}).get("author"), TOOL_RESULT_MAX)
+        return f"未知工具：{name}"
+    except Exception as exc:  # noqa: BLE001 - 工具错误要喂回模型而不是炸掉生成
+        return f"工具错误：{exc}"
+
+
+def _exec_ai_generate_with_tools(node: dict, inputs: list, cfg: dict,
+                                 scene: dict | None, storage,
+                                 memory_text: str) -> tuple:
+    """带查证的生成：模型可调只读工具自行取数，再产出最终结果。
+
+    预算：AI_TOOL_CALLS_MAX 次工具调用 / AI_TOOL_TURNS_MAX 轮往复；
+    次数用尽时明确告知模型「直接输出结果」。返回 (产出文本, 工具调用次数)。
+    """
+    from . import reports
+
+    params = node.get("params") or {}
+    prompt = str(params.get("prompt") or "").strip()
+    limit = int(params.get("max_chars") or 6000)
+    data = "\n\n".join(t for t in (str(x or "") for x in inputs) if t.strip())
+    now = datetime.now()
+    system = _append_persona(
+        "你是自动化任务里的内容生成节点。按「生成要求」处理「上游数据」，"
+        "直接输出结果本身——不要寒暄、不要解释你在做什么。\n"
+        "你可以调用只读工具查证事实（数据库 / 文件 / 提交记录）；"
+        "只能用真实查到的事实与数字，查不到就如实写「无数据」，绝对不要编造。\n"
+        f"当前时间：{now.strftime('%Y-%m-%d %H:%M')}（{now.strftime('%A')}）",
+        scene or {})
+    user = (f"生成要求：\n{prompt}\n\n"
+            f"上游数据：\n{data if data.strip() else '（上游没有提供数据）'}"
+            + (f"\n\n参考产出（供对比或只写新增，不要原样重复它）：\n"
+               f"{memory_text.strip()[:MEMORY_MAX_CHARS]}" if memory_text.strip() else ""))
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": user}]
+    tools = _auto_readonly_tools()
+    used = 0
+    for _turn in range(AI_TOOL_TURNS_MAX):
+        msg, err = reports.llm_tool_turn(
+            messages, cfg, tools=tools,
+            temperature=_scene_temp(scene or {}, NODE_TEMPERATURE),
+            max_tokens=_scene_tokens(scene or {}, _tokens_for(limit)))
+        if err:
+            raise RuntimeError(f"AI 调用失败：{err}")
+        calls = (msg or {}).get("tool_calls") or []
+        content = str((msg or {}).get("content") or "")
+        if not calls:
+            if not content.strip():
+                raise RuntimeError("AI 没有返回内容")
+            return content, used
+        messages.append(msg)
+        for call in calls[:4]:
+            if used >= AI_TOOL_CALLS_MAX:
+                break
+            fn = call.get("function") or {}
+            name = str(fn.get("name") or "")
+            try:
+                args = _parse_json_object(fn.get("arguments") or "")
+            except ValueError:
+                args = {}
+            result = _dispatch_readonly_tool(storage, name, args)
+            used += 1
+            log.info("AI 查证 [%s] %s → %d 字", node.get("id"), name, len(result))
+            messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                             "content": result})
+        if used >= AI_TOOL_CALLS_MAX:
+            messages.append({"role": "system",
+                             "content": "工具调用次数已用完，请立即基于已有信息"
+                                        "直接输出最终结果，不要再调用工具。"})
+    raise RuntimeError(f"AI 查证超过 {AI_TOOL_TURNS_MAX} 轮仍没有产出")
+
+
+# ==================== 条件判断与 AI 自愈 ====================
+
+
+def _exec_condition(node: dict, inputs: list, cfg: dict,
+                    scene: dict | None = None) -> tuple:
+    """条件分支节点：AI 按「判断标准」检查上游数据 → (是否满足, 一句话理由)。
+
+    只依据上游数据里的事实判断；数据为空或拿不准一律不满足——
+    无人值守场景下，漏跑一个分支比误跑一个分支好补救。
+    """
+    from . import reports
+
+    params = node.get("params") or {}
+    criteria = str(params.get("criteria") or "").strip()
+    if not criteria:
+        raise RuntimeError("没有填写判断标准")
+    data = _join_inputs(inputs)[:CONDITION_DATA_MAX]
+    now = datetime.now()
+    system = _append_persona(
+        "你是自动化流程里的条件判断节点。按「判断标准」检查「上游数据」，"
+        "判断标准是否满足。\n"
+        "只输出一个 JSON 对象：{\"result\": true 或 false, "
+        "\"reason\": \"一句话理由\"}，不要输出其他文字。\n"
+        "只能依据上游数据里的事实判断；数据为空或拿不准一律 result=false。\n"
+        f"当前时间：{now.strftime('%Y-%m-%d %H:%M')}",
+        scene or {})
+    user = (f"判断标准：\n{criteria}\n\n"
+            f"上游数据：\n{data if data.strip() else '（上游没有提供数据）'}")
+    out, err = reports.llm_call(
+        [{"role": "system", "content": system},
+         {"role": "user", "content": user}],
+        cfg, temperature=_scene_temp(scene or {}, COMPILE_TEMPERATURE),
+        max_tokens=_scene_tokens(scene or {}, 800), json_mode=True)
+    if err:
+        raise RuntimeError(f"AI 调用失败：{err}")
+    parsed = _parse_json_object(out)
+    decided = bool(parsed.get("result"))
+    reason = str(parsed.get("reason") or "").strip()[:200]
+    return decided, reason
+
+
+def _run_node_once(node: dict, storage, inputs: list, cfg: dict, scene,
+                   branch_of: dict, memories: dict | None = None,
+                   notifier=None) -> tuple:
+    """执行单个节点一次，返回 (产出, 结果摘要)。condition 会就地写入 branch_of。
+
+    execute_graph 的重试循环与自愈重跑共用这一份——改执行语义只改这里。
+    """
+    kind = node.get("type")
+    if kind == "ai_generate":
+        return _exec_ai_generate(node, inputs, cfg, scene,
+                                 memories=memories, storage=storage), ""
+    if kind == "condition":
+        decided, reason = _exec_condition(node, inputs, cfg, scene)
+        branch_of[node["id"]] = "yes" if decided else "no"
+        text = ("满足" if decided else "不满足") + (f"：{reason}" if reason else "")
+        return _join_inputs(inputs), text
+    if kind == "shell_run":
+        return _exec_shell(node, inputs), ""
+    if kind == "script_run":
+        return _exec_script(node, inputs), ""
+    if kind == "http_fetch":
+        return _exec_http(node, inputs), ""
+    if kind == "save_file":
+        return _exec_save_file(node, inputs), ""
+    if kind == "notify":
+        return _exec_notify(node, inputs, notifier), ""
+    return _exec_local_fetch(node, storage, inputs), ""
+
+
+def repair_node_params(storage, node: dict, error: str, inputs_brief: str) -> dict:
+    """AI 自愈：按失败原因修正节点参数，返回修正后的**完整参数**。
+
+    只服务 REPAIRABLE_TYPES 三类「确定性失败」节点。修正后的参数照常过
+    clean_params 归一与危险命令闸门——自愈不能成为绕过安全边界的口子。
+    修不动（调用失败 / JSON 不合法 / 命令被拒）抛 RuntimeError，
+    调用方保持原失败即可，不要把自愈失败混进业务错误里。
+    """
+    from . import reports
+
+    type_key = node["type"]
+    spec = auto_graph.NODE_TYPES.get(type_key)
+    if not spec:
+        raise RuntimeError(f"未知节点类型：{type_key}")
+    field_lines = []
+    for f in spec["fields"]:
+        bits = [f"- {f['key']}（{f['label']}，{f['type']}"]
+        if f.get("options"):
+            bits.append("，取值：" + "/".join(o["value"] for o in f["options"]))
+        if f.get("required"):
+            bits.append("，必填")
+        if f.get("help"):
+            bits.append(f"，{f['help']}")
+        field_lines.append("".join(bits) + "）")
+    system = (
+        "你是自动化流程的修复器。一个节点执行失败了，你根据失败原因判断参数哪里"
+        "不对，输出修正后的**完整参数**。只输出一个 JSON 对象（键=字段名），"
+        "不要解释、不要代码围栏。\n"
+        f"节点类型：{spec['label']}（{spec['desc']}）\n"
+        "字段：\n" + "\n".join(field_lines) + "\n"
+        "要求：\n"
+        "1. 只修正与失败原因有关的部分，其余字段原样保留；\n"
+        "2. 如果问题不在参数（文件确实不存在、命令本身合理只是环境缺东西），"
+        "原样返回现有参数；\n"
+        "3. 涉及 SQL/表名/路径时只能依据失败原因里出现的真实信息，不许编造。\n"
+    )
+    user = (f"当前参数：\n{json.dumps(node.get('params') or {}, ensure_ascii=False)}\n\n"
+            f"上游数据开头：\n{inputs_brief or '（无）'}\n\n"
+            f"失败原因：\n{error}")
+    cfg, scene = _llm_cfg(storage)
+    out, err = reports.llm_call(
+        [{"role": "system", "content": system},
+         {"role": "user", "content": user}],
+        cfg, temperature=COMPILE_TEMPERATURE,
+        max_tokens=_scene_tokens(scene, 2000), json_mode=True)
+    if err:
+        raise RuntimeError(f"AI 修复调用失败：{err}")
+    raw = _parse_json_object(out)
+    params = auto_graph.clean_params(type_key, raw)
+    if type_key in ("shell_run", "script_run"):
+        key = "command" if type_key == "shell_run" else "script"
+        reason = auto_graph.command_reject_reason(params.get(key))
+        if reason:
+            raise RuntimeError(f"AI 修正后的内容被安全策略拒绝：{reason}")
+    return params
 
 
 # ==================== 投递（保留能力，界面默认不暴露） ====================
@@ -755,11 +1327,13 @@ def _node_brief(node: dict) -> str:
                 f" 范围={p.get('since') or ''}")
     if kind == "ai_generate":
         return f" 要求={str(p.get('prompt') or '')[:120]!r}"
+    if kind == "condition":
+        return f" 标准={str(p.get('criteria') or '')[:120]!r}"
     return ""
 
 
 def _retry_limit(node: dict) -> int:
-    """节点重试次数：显式 retry 优先（0-3）；缺字段时 AI 节点默认 1 次
+    """节点重试次数：显式 retry 优先（0-3）；缺字段时 AI 类节点默认 1 次
     （网络抖动最常见），命令/脚本默认 0（非零退出码是确定性失败，重试白等）。"""
     raw = (node.get("params") or {}).get("retry")
     if raw is not None and str(raw).strip() != "":
@@ -767,20 +1341,27 @@ def _retry_limit(node: dict) -> int:
             return max(0, min(int(float(raw)), 3))
         except (TypeError, ValueError):
             pass
-    return 1 if node.get("type") == "ai_generate" else 0
+    return 1 if node.get("type") in ("ai_generate", "condition") else 0
 
 
 def execute_graph(storage, graph, *, on_step=None, should_stop=None,
-                  stop_at=None, cached_outputs=None) -> dict:
+                  stop_at=None, cached_outputs=None, memories=None,
+                  allow_repair=False, dry_run=False, notifier=None) -> dict:
     """按拓扑序执行一张已规范化的图，**不落库**。
 
     正式留痕（run_task）与节点单步调试（/api/auto/run-node）共用这一份：
     stop_at=只跑到指定节点，且只执行它的上游闭包（调试「这一格到底行不行」）；
-    cached_outputs=续跑：这些节点的产出上次已经算出来，直接复用不再执行。
+    cached_outputs=续跑：这些节点的产出上次已经算出来，直接复用不再执行；
+    memories={"last":…, "external":…}=跨次记忆，供 ai_generate 按节点设置取用；
+    allow_repair=节点失败后允许 AI 自愈改参重跑一次（单步调试保持确定性，不开）；
+    dry_run=编译自检：只真跑 local_fetch（SQL/路径高频错误源），其余节点占位——
+    shell/脚本/http 有真实副作用，必须等用户确认图之后才会执行；
+    notifier=通知节点的发送渠道（调试不传，只留痕）。
     on_step(steps) 每次步骤变化后回调（live 列表，末条就是刚变化的那步）。
     返回 {status, error, steps, outputs, output}。
     """
     cached = dict(cached_outputs or {})
+    memories = memories if isinstance(memories, dict) else {}
     order = auto_graph.topo_order(graph)
     upstream = auto_graph.upstream_map(graph)
     by_id = {node["id"]: node for node in graph["nodes"]}
@@ -797,6 +1378,21 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
             stack.extend(upstream.get(nid, []))
         order = [nid for nid in order if nid in needed]
 
+    # ---- 分支感知：condition 决定后，只挂在被选出口上的下游保持活跃 ----
+    branch_of: dict = {}      # condition 节点 id → "yes" / "no"
+    active: dict = {}         # 节点 id → 是否在本分支路径上
+    ins: dict = {}
+    for edge in graph.get("edges") or []:
+        ins.setdefault(edge["to"], []).append(edge)
+
+    def edge_is_active(edge) -> bool:
+        if not active.get(edge["from"]):
+            return False
+        decided = branch_of.get(edge["from"])
+        # 普通连线（source 不是 condition）永远活跃；condition 的出口线
+        # 只有 branch 与判定结果一致才活跃
+        return decided is None or decided == edge.get("branch", "")
+
     log.info("执行开始：共 %d 个节点%s 顺序=%s",
              len(order),
              f"（只跑到 {stop_at} 及其上游）" if stop_at else "",
@@ -807,6 +1403,7 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
     error = ""
     cfg = None
     scene = None
+    repair_left = [MAX_REPAIRS_PER_RUN]
 
     def touch(**fields) -> None:
         """带 node_id 时就地更新该节点那条——先落 running 让界面看到「正在跑谁」，
@@ -836,6 +1433,23 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
             log.warning("执行被停止（should_stop）于节点 %s 之前", node_id)
             break
         node = by_id[node_id]
+        # 分支活性：拓扑序保证判定到本节点时所有上游都已处理完
+        incoming = ins.get(node_id) or []
+        active[node_id] = (not incoming) or any(edge_is_active(e) for e in incoming)
+        if not active[node_id]:
+            touch(node_id=node_id, type=node["type"], title=node["title"],
+                  status="skipped", detail="上游条件未满足，本分支已跳过", ms=0)
+            log.info("节点未执行（分支未选中）id=%s title=%s", node_id, node["title"])
+            continue
+        if dry_run and node["type"] in _DRYRUN_SKIP_TYPES:
+            # 编译自检：有副作用的节点只占位不执行（见函数 docstring）
+            placeholder = f"（试跑占位：{node['title']}）"
+            outputs[node_id] = placeholder
+            touch(node_id=node_id, type=node["type"], title=node["title"],
+                  status="ok", detail="编译自检：该节点不在此阶段执行",
+                  result="试跑占位", ms=0)
+            log.info("试跑占位 id=%s type=%s", node_id, node["type"])
+            continue
         if cached.get(node_id):
             # 续跑：这一格的产出上次已经算出来，直接复用（不重复烧钱/耗时）
             outputs[node_id] = cached[node_id]
@@ -853,27 +1467,25 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
                  len(_join_inputs(inputs)), retries, _node_brief(node))
         touch(node_id=node_id, type=node["type"], title=node["title"],
               status="running", detail=_brief(_join_inputs(inputs)))
+        repair_note = ""
+        healed_fixed = None
         try:
             # 配置类检查放重试之外：没配 Key 是确定性失败，重试没意义还会
             # 把「去哪配」（_NO_KEY_HINT）的提示换成模型的裸报错
-            if node["type"] == "ai_generate" and cfg is None:
+            if node["type"] in ("ai_generate", "condition") and cfg is None:
                 cfg, scene = _llm_cfg(storage)
                 if not str(cfg.get("api_key") or "").strip():
                     raise RuntimeError(_NO_KEY_HINT)
             produced = ""
+            result_text = ""
             for attempt in range(retries + 1):
                 try:
-                    if node["type"] == "ai_generate":
-                        if attempt == 0:
-                            log.info("节点 %s 调用模型生成（temperature=%s）…",
-                                     node_id, _scene_temp(scene, NODE_TEMPERATURE))
-                        produced = _exec_ai_generate(node, inputs, cfg, scene)
-                    elif node["type"] == "shell_run":
-                        produced = _exec_shell(node, inputs)
-                    elif node["type"] == "script_run":
-                        produced = _exec_script(node, inputs)
-                    else:
-                        produced = _exec_local_fetch(node, storage, inputs)
+                    if node["type"] == "ai_generate" and attempt == 0:
+                        log.info("节点 %s 调用模型生成（temperature=%s）…",
+                                 node_id, _scene_temp(scene, NODE_TEMPERATURE))
+                    produced, result_text = _run_node_once(
+                        node, storage, inputs, cfg, scene, branch_of,
+                        memories=memories, notifier=notifier)
                     break
                 except Exception as exc:
                     if attempt >= retries:
@@ -881,23 +1493,75 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
                     log.warning("节点 %s 第 %d/%d 次尝试失败，将重试：%s",
                                 node_id, attempt + 1, retries + 1, exc)
                     time.sleep(min(1.0 + attempt, 3.0))
-            produced = str(produced or "")[:NODE_OUTPUT_MAX]
-            outputs[node_id] = produced
-            ms = int((time.time() - started) * 1000)
-            log.info("节点完成 [%s] id=%s title=%s 耗时=%dms 产出=%d字",
-                     node["type"], node_id, node["title"], ms, len(produced))
+        except Exception as exc:  # noqa: BLE001 - 重试耗尽，给自愈一次机会
+            healed = False
+            if (allow_repair and repair_left[0] > 0
+                    and node["type"] in REPAIRABLE_TYPES):
+                repair_left[0] -= 1
+                try:
+                    if cfg is None:
+                        cfg, scene = _llm_cfg(storage)
+                    if not str(cfg.get("api_key") or "").strip():
+                        log.info("节点 %s 自愈跳过：未配置 AI", node_id)
+                    else:
+                        fixed = repair_node_params(
+                            storage, node, str(exc),
+                            _brief(_join_inputs(inputs), 600))
+                        if fixed and fixed != (node.get("params") or {}):
+                            log.info("节点 %s AI 自愈生效，按修正参数重跑一次",
+                                     node_id)
+                            produced, result_text = _run_node_once(
+                                {**node, "params": fixed}, storage, inputs,
+                                cfg, scene, branch_of,
+                                memories=memories, notifier=notifier)
+                            healed = True
+                            healed_fixed = fixed
+                        else:
+                            log.info("节点 %s 自愈：参数无需修改，保持原失败",
+                                     node_id)
+                except Exception:
+                    log.warning("节点 %s AI 自愈失败：%s", node_id,
+                                sys.exc_info()[1])
+            if not healed:
+                log.exception("节点失败 [%s] id=%s title=%s", node["type"],
+                              node_id, node["title"])
+                touch(node_id=node_id, type=node["type"], title=node["title"],
+                      status="failed", detail=_brief(_join_inputs(inputs)),
+                      error=str(exc),
+                      ms=int((time.time() - started) * 1000))
+                error = f"节点「{node['title']}」执行失败：{exc}"
+                break
+            repair_note = (f"首次失败：{_brief(str(exc), 200)}\n"
+                           "AI 自愈：已修正参数并重跑成功")
+        else:
+            repair_note = ""
+
+        # 「取不到数据就跳过」：定时任务没新数据时不跑下游、不发失败通知
+        if (node["type"] == "local_fetch"
+                and str((node.get("params") or {}).get("skip_empty") or "off") == "skip"
+                and produced.strip() in _EMPTY_FETCH_RESULTS):
             touch(node_id=node_id, type=node["type"], title=node["title"],
-                  status="ok", detail=_brief(_join_inputs(inputs)),
-                  result=_brief(produced), ms=ms)
-        except Exception as exc:  # noqa: BLE001 - 单节点失败即中止，但要留痕
-            log.exception("节点失败 [%s] id=%s title=%s", node["type"],
-                          node_id, node["title"])
-            touch(node_id=node_id, type=node["type"], title=node["title"],
-                  status="failed", detail=_brief(_join_inputs(inputs)),
-                  error=str(exc),
+                  status="skipped",
+                  detail="取不到数据，已按节点设置跳过本次执行",
                   ms=int((time.time() - started) * 1000))
-            error = f"节点「{node['title']}」执行失败：{exc}"
-            break
+            log.info("取数为空，整次运行标记 skipped id=%s", node_id)
+            return {"status": "skipped", "error": "", "steps": steps,
+                    "outputs": outputs, "output": ""}
+
+        produced = str(produced or "")[:NODE_OUTPUT_MAX]
+        outputs[node_id] = produced
+        ms = int((time.time() - started) * 1000)
+        log.info("节点完成 [%s] id=%s title=%s 耗时=%dms 产出=%d字",
+                 node["type"], node_id, node["title"], ms, len(produced))
+        tools_note = ("　· AI 已查证"
+                      if (node["type"] == "ai_generate" and str(
+                          (node.get("params") or {}).get("with_tools")
+                          or "off") == "on") else "")
+        success_extra = {"fixed_params": healed_fixed} if healed_fixed else {}
+        touch(node_id=node_id, type=node["type"], title=node["title"],
+              status="ok",
+              detail=(repair_note or _brief(_join_inputs(inputs))) + tools_note,
+              result=_brief(result_text or produced), ms=ms, **success_extra)
 
     output_md = ""
     if not error:
@@ -915,6 +1579,145 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
              status, len(output_md), f" error={error}" if error else "")
     return {"status": status, "error": error, "steps": steps,
             "outputs": outputs, "output": output_md}
+
+
+# ==================== 对话式编排（flow chat） ====================
+
+FLOW_CHAT_MAX_HISTORY = 20      # 每轮携带的历史消息上限（前端持有会话）
+FLOW_CHAT_CONTENT_MAX = 4000    # 单条消息内容上限
+FLOW_CHAT_TURNS_MAX = 4         # 出图→试跑→修正→总结 的往复轮次上限
+
+
+def _flow_chat_system_prompt(name: str, base: dict | None,
+                             schema_digest: str, project_digest: str) -> str:
+    """对话式编排助手：先检查、不确定就问、确认后出图、出图自动试跑。"""
+    head = (
+        "你是自动化流程的**编排助手**，和用户对话式地搭建与修改节点图。\n"
+        "行为准则：\n"
+        "1. 用户提出需求后，先对照当前流程检查：缺什么节点、参数是否可执行"
+        "（表名/路径是否真实）、有没有歧义；\n"
+        "2. 有不确定的地方**先问用户**——一次最多 2 个问题，问题要具体、"
+        "尽量给出可选项，不要猜着编；\n"
+        "3. 检查确认没问题后，调用 emit_graph 提交**完整**节点图"
+        "（修改模式下未提到的节点原样保留，包括 id/标题/坐标）；\n"
+        "4. 图提交后会自动试跑（取数节点真实执行），失败你会收到原因——"
+        "据此修正后重新提交，或如实向用户说明问题；\n"
+        "5. 流程提交成功后，用一两句话向用户总结改了什么；有需要用户"
+        "确认的事项直接在回复里提出。\n"
+    )
+    graph_ctx = (f"\n当前流程图：\n{json.dumps(base, ensure_ascii=False)}\n"
+                 if base is not None
+                 else "\n当前还没有流程图，用户通常会从一句需求开始。\n")
+    return (
+        head + graph_ctx
+        + "\n可用节点类型：\n" + auto_graph.describe_for_prompt() + "\n\n"
+        + "本项目数据库可用表（只读）：\n" + schema_digest + "\n\n"
+        + "已配置的 Git 项目：\n" + (project_digest or "（无）") + "\n\n"
+        + f"任务名称：{name or '（未命名）'}\n"
+    )
+
+
+def flow_chat_turn(storage, history, *, name: str = "", base_graph=None) -> dict:
+    """对话式编排一轮：检查 → 澄清/提问 → 出图（自动试跑校验）→ 总结。
+
+    history 是前端持有的会话（[{"role": "user"|"assistant", "content": str}]，
+    不含 system）；base_graph 是当前画布的图（可空 = 初始编排）。
+    模型用 emit_graph 提交图，提交后**立刻试跑**：通过则要求模型总结；
+    失败把原因作为工具结果回喂，模型可修正重提或向用户说明。
+    返回 {"reply": 助手回复, "graph": 产出图或 None, "error": ""}。
+    """
+    from . import reports
+
+    clean_history = []
+    for item in (history or [])[-FLOW_CHAT_MAX_HISTORY:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "")
+        content = str(item.get("content") or "").strip()[:FLOW_CHAT_CONTENT_MAX]
+        if role in ("user", "assistant") and content:
+            clean_history.append({"role": role, "content": content})
+    if not any(m["role"] == "user" for m in clean_history):
+        return {"reply": "", "graph": None, "error": "请先说一句你想要什么"}
+
+    base = None
+    if base_graph:
+        try:
+            base = auto_graph.normalize(base_graph)
+        except auto_graph.GraphInvalid as exc:
+            return {"reply": "", "graph": None,
+                    "error": f"当前流程不合法：{exc}"}
+    cfg, scene = _llm_cfg(storage)
+    if not str(cfg.get("api_key") or "").strip():
+        return {"reply": "", "graph": None, "error": _NO_KEY_HINT}
+
+    messages = [{"role": "system", "content": _append_persona(
+        _flow_chat_system_prompt(name, base, _schema_digest(storage.path),
+                                 _project_digest(storage)), scene)}]
+    messages.extend(clean_history)
+
+    tools = [_emit_graph_tool()]
+    graph = None
+    reply = ""
+    log.info("对话编排开始：%d 条历史，base=%s", len(clean_history),
+             "有" if base is not None else "无")
+    for _turn in range(FLOW_CHAT_TURNS_MAX):
+        msg, err = reports.llm_tool_turn(
+            messages, cfg, tools=tools,
+            temperature=_scene_temp(scene, COMPILE_TEMPERATURE),
+            max_tokens=_scene_tokens(scene, COMPILE_MAX_TOKENS))
+        if err:
+            return {"reply": reply, "graph": graph,
+                    "error": f"AI 调用失败：{err}"}
+        calls = (msg or {}).get("tool_calls") or []
+        emit_call = None
+        for call in calls:
+            fn = call.get("function") or {}
+            if str(fn.get("name") or "") == "emit_graph":
+                emit_call = call
+                break
+        if emit_call is None:
+            reply = str((msg or {}).get("content") or "").strip()
+            if not reply:
+                reply = "（AI 没有返回内容，请重试）"
+            break
+
+        # 提交了图：normalize + 试跑，结果作为工具结果回喂
+        try:
+            raw = _parse_emit_args((emit_call.get("function") or {}).get("arguments")
+                                   or "")
+        except ValueError as exc:
+            feedback = f"emit_graph 参数不是合法 JSON：{exc}，请修正后重新提交。"
+            raw = None
+        submitted = None
+        if raw is not None:
+            try:
+                submitted = auto_graph.normalize({"nodes": raw.get("nodes"),
+                                                  "edges": raw.get("edges")})
+            except auto_graph.GraphInvalid as exc:
+                feedback = (f"流程不合法：{exc}。请修正后重新调用 emit_graph，"
+                            "或向用户说明问题。")
+        if submitted is not None:
+            dry = execute_graph(storage, submitted, dry_run=True)
+            if dry["status"] in ("ok", "skipped"):
+                graph = _auto_layout(submitted)
+                feedback = ("流程已提交并通过试跑校验（取数节点真实执行通过）。"
+                            "请用一两句话向用户总结这次改了什么；"
+                            "还有需要确认的问题就直接在回复里提出。")
+            else:
+                feedback = (f"流程已提交，但试跑失败：{dry['error']}。"
+                            "请修正后重新调用 emit_graph，或如实向用户说明。")
+        messages.append(msg)
+        messages.append({"role": "tool",
+                         "tool_call_id": emit_call.get("id"),
+                         "content": feedback})
+        log.info("对话编排：模型提交图（%d 节点）→ %s",
+                 len((submitted or {}).get("nodes") or []),
+                 "试跑通过" if submitted is not None and graph is not None
+                 else "试跑失败/不合法，已回喂")
+    if graph is not None and not reply:
+        reply = "流程已更新并通过试跑校验。"
+    log.info("对话编排结束：%s", "已出图" if graph is not None else "仅回复")
+    return {"reply": reply[:2000], "graph": graph, "error": ""}
 
 
 def generate_node_params(storage, type_key: str, hint: str, current=None,
@@ -1012,15 +1815,46 @@ def generate_node_params(storage, type_key: str, hint: str, current=None,
         return {"params": {}, "error": f"参数不合法：{exc}"}
 
 
+def _resolve_memory_source(storage, name: str) -> str:
+    """跨任务记忆：按名称找到来源任务的最近一次成功产出。
+
+    精确匹配优先，其次包含匹配；找不到或它还没成功产出过就返回空串
+    （节点按「不参考」跑，绝不报错挡流程）。
+    """
+    text = str(name or "").strip()
+    if not text:
+        return ""
+    match = None
+    for task in storage.list_auto_tasks():
+        if str(task.get("name") or "").strip() == text:
+            match = task
+            break
+    if match is None:
+        for task in storage.list_auto_tasks():
+            if text in str(task.get("name") or ""):
+                match = task
+                break
+    if match is None:
+        log.warning("跨任务记忆：没找到名为 %r 的来源任务", text)
+        return ""
+    for row in storage.list_auto_runs(match["id"], 5):
+        if row["status"] == "ok" and str(row.get("output_md") or "").strip():
+            return str(row["output_md"])[:MEMORY_MAX_CHARS]
+    log.info("跨任务记忆：任务「%s」还没有成功产出", text)
+    return ""
+
+
 def run_task(storage, task: dict, *, trigger: str = "schedule", run_id=None,
-             on_step=None, should_stop=None, resume_run_id=None) -> dict:
+             on_step=None, should_stop=None, resume_run_id=None,
+             allow_repair: bool = True, notifier=None) -> dict:
     """按任务的节点图执行一次，逐节点留痕（执行核心在 execute_graph）。
 
     返回 {run_id, status, output_md, error, deliver_ok, deliver_msg}。
     run_id 由调用方传入时复用它（界面「立即运行」要先把 id 给前端轮询进度）；
     不传则内部新建。on_step(step) 每完成一个节点回调一次；should_stop() 返回
     True 时在当前节点边界收尾。resume_run_id：从那次执行的产出缓存续跑
-    （已算过的节点直接复用，不重新烧钱）。
+    （已算过的节点直接复用，不重新烧钱）。allow_repair：节点失败后允许
+    AI 自愈改参重跑一次（默认开）。notifier：通知节点的发送渠道（调度器传入）。
     """
     if run_id is None:
         run_id = storage.start_auto_run(task["id"], trigger)
@@ -1077,8 +1911,32 @@ def run_task(storage, task: dict, *, trigger: str = "schedule", run_id=None,
             log.exception("读取续跑缓存失败 run=%s", resume_run_id)
         log.info("续跑：复用 run#%s 的 %d 个节点产出", resume_run_id, len(cached))
 
+    # 跨次记忆：last=本任务最近一次成功产物（不含本次）；
+    # external=节点显式引用的其他任务产出（按名称解析，惰性——有节点用到才找）。
+    memories = {"last": "", "external": ""}
+    try:
+        for row in storage.list_auto_runs(task["id"], 5):
+            if (row["id"] != run_id and row["status"] == "ok"
+                    and str(row.get("output_md") or "").strip()):
+                memories["last"] = str(row["output_md"])[:MEMORY_MAX_CHARS]
+                break
+    except Exception:  # noqa: BLE001 - 记忆拿不到不该挡住执行
+        log.exception("读取上次产出失败 task=%s", task.get("id"))
+    try:
+        for node in (graph.get("nodes") or []):
+            params = node.get("params") or {}
+            if (node.get("type") == "ai_generate"
+                    and str(params.get("memory") or "") == "other"):
+                memories["external"] = _resolve_memory_source(
+                    storage, str(params.get("memory_source") or ""))
+                break
+    except Exception:  # noqa: BLE001 - 记忆拿不到不该挡住执行
+        log.exception("解析跨任务记忆失败 task=%s", task.get("id"))
+
     outcome = execute_graph(storage, graph, on_step=persist,
-                            should_stop=should_stop, cached_outputs=cached)
+                            should_stop=should_stop, cached_outputs=cached,
+                            memories=memories, allow_repair=allow_repair,
+                            notifier=notifier)
     steps[:] = outcome["steps"]
     status = outcome["status"]
     error = outcome["error"]

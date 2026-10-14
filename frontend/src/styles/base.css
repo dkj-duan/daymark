@@ -33,6 +33,8 @@
   --red: #e5484d;     --red-bg: #feeceb;
   --purple: #7c5cfc;  --purple-bg: #f1edff;
   --cyan: #0aa5c2;    --cyan-bg: #e6f7fb;
+  --gold: #ca8a04;    --gold-bg: #fdf6e3;
+  --pink: #db2777;    --pink-bg: #fdeef5;
   --surface: #ffffff;
   --surface-2: #f7f8fa;
   --surface-3: #f0f2f5;
@@ -80,6 +82,8 @@ html[data-theme="dark"] {
   --red: #f87171;     --red-bg: #2a1518;
   --purple: #a78bfa;  --purple-bg: #1f1a33;
   --cyan: #22d3ee;    --cyan-bg: #0f2430;
+  --gold: #eab308;    --gold-bg: #2a2410;
+  --pink: #f472b6;    --pink-bg: #2a1520;
   --surface: #171a21;
   --surface-2: #1e222b;
   --surface-3: #262b36;

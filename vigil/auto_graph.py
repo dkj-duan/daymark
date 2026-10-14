@@ -40,13 +40,14 @@ MAX_CMD = 4000
 MAX_SCRIPT = 16000
 MAX_PROMPT = 8000
 MAX_PATH = 500
+MAX_URL = 1000
 
 # ---------- 节点类型注册表 ----------
 
 _SOURCE_OPTIONS = [
-    {"value": "git", "label": "Git 提交记录"},
-    {"value": "file", "label": "本地文件"},
-    {"value": "sqlite", "label": "本项目数据库（只读）"},
+    {"value": "git", "label": "Git 提交记录（读仓库的提交历史）"},
+    {"value": "file", "label": "本地文件（读文本文件内容）"},
+    {"value": "sqlite", "label": "本项目数据库（只读 SQL 查询）"},
 ]
 
 NODE_TYPES: dict = {
@@ -62,11 +63,11 @@ NODE_TYPES: dict = {
             {"key": "path", "label": "仓库 / 文件路径", "type": "text", "default": "",
              "placeholder": "如 F:/code/my-project 或 F:/logs/today.log",
              "max_len": MAX_PATH, "show_if": {"source": ["git", "file"]},
-             "help": "本地绝对路径。填相对路径会按本项目目录解析。"},
+             "help": "点右侧「选择」按钮直接选文件夹/文件；相对路径会按本项目目录解析。"},
             {"key": "since", "label": "时间范围", "type": "text", "default": "7d",
              "placeholder": "如 7d / 30d / 2026-10-01", "max_len": 40,
              "show_if": {"source": ["git"]},
-             "help": "7d 表示最近 7 天；也可写具体日期。"},
+             "help": "7d = 最近 7 天，也支持 12h / 2w / 3m 或具体日期；留空不限时间。"},
             {"key": "author", "label": "只看作者", "type": "text", "default": "",
              "placeholder": "留空表示不限", "max_len": 120,
              "show_if": {"source": ["git"]}},
@@ -77,6 +78,132 @@ NODE_TYPES: dict = {
             {"key": "max_chars", "label": "最多取多少字符", "type": "number",
              "default": 8000, "min": 200, "max": 200_000,
              "help": "超出会截断，避免下游提示词过长。"},
+            {"key": "skip_empty", "label": "取不到数据时", "type": "select",
+             "default": "off", "options": [
+                 {"value": "off", "label": "照常继续（下游按「无数据」生成）"},
+                 {"value": "skip", "label": "跳过本次执行（不跑下游）"},
+             ],
+             "help": "定时任务取不到新数据时的省流选项：整次运行标记为「已跳过」，"
+                     "不调下游模型、也不发失败通知。"},
+        ],
+    },
+    "http_fetch": {
+        "label": "HTTP 请求",
+        "desc": "请求一个 HTTP(S) 接口，把响应正文（带状态码前缀）交给下游",
+        "tone": "green",
+        "icon": "api",
+        "fields": [
+            {"key": "method", "label": "方法", "type": "select", "required": True,
+             "default": "GET", "options": [
+                 {"value": "GET", "label": "GET"},
+                 {"value": "POST", "label": "POST"},
+                 {"value": "PUT", "label": "PUT"},
+                 {"value": "DELETE", "label": "DELETE"},
+             ]},
+            {"key": "url", "label": "地址", "type": "text", "required": True,
+             "default": "", "max_len": MAX_URL,
+             "placeholder": "https://api.example.com/v1/status",
+             "help": "仅支持 http(s)；响应非 2xx 按节点失败处理（错误里带状态码与响应开头）。"},
+            {"key": "headers", "label": "请求头", "type": "textarea",
+             "default": "", "max_len": 2000,
+             "placeholder": "每行一个，如 Authorization: Bearer xxx",
+             "help": "每行「名称: 值」；鉴权 token 存在本机任务里，不外发。"},
+            {"key": "params", "label": "URL 参数", "type": "textarea",
+             "default": "", "max_len": 2000,
+             "placeholder": "每行一个，如 page=2",
+             "help": "每行「名称=值」，自动拼到地址后面的查询串（?a=1&b=2），值无需自己转义。"},
+            {"key": "body_type", "label": "请求体类型", "type": "select",
+             "default": "json", "options": [
+                 {"value": "json", "label": "JSON（自动带 Content-Type，发送前校验格式）"},
+                 {"value": "form", "label": "表单（每行 key=value）"},
+                 {"value": "text", "label": "纯文本（原样发送）"},
+             ],
+             "show_if": {"method": ["POST", "PUT", "DELETE"]},
+             "help": "决定请求体怎么编码；请求头里已写 Content-Type 时以你写的为准。"},
+            {"key": "body", "label": "请求体", "type": "textarea",
+             "default": "", "max_len": 8000,
+             "show_if": {"method": ["POST", "PUT", "DELETE"]},
+             "help": "随请求发送的内容：类型选 JSON 时必须是合法 JSON（发送前会校验），"
+                     "选表单时每行 key=value，选纯文本时原样发送。"},
+            {"key": "timeout_sec", "label": "超时秒数", "type": "number",
+             "default": 15, "min": 1, "max": 60,
+             "help": "到点自动终止。"},
+            {"key": "max_chars", "label": "最多取多少字符", "type": "number",
+             "default": 8000, "min": 200, "max": 200_000,
+             "help": "响应正文超出会截断。"},
+            {"key": "retry", "label": "失败重试", "type": "number",
+             "default": 1, "min": 0, "max": 3,
+             "help": "网络抖动最常见，默认重试 1 次。"},
+        ],
+    },
+    "save_file": {
+        "label": "写入文件",
+        "desc": "把上游产出（或自定义内容）写成 UTF-8 文本文件，目录不存在会自动创建",
+        "tone": "pink",
+        "icon": "save",
+        "fields": [
+            {"key": "path", "label": "文件路径", "type": "text", "required": True,
+             "default": "", "max_len": MAX_PATH,
+             "placeholder": "如 D:/notes/report.md",
+             "picker": "save",
+             "help": "点右侧「选择」按钮挑保存位置（可另存新文件）；"
+                     "相对路径按本项目目录解析；凭据类路径不可写入。"},
+            {"key": "content_mode", "label": "写入内容", "type": "select",
+             "required": True, "default": "upstream", "options": [
+                 {"value": "upstream", "label": "上游节点的产出"},
+                 {"value": "fixed", "label": "自定义内容"},
+             ]},
+            {"key": "content", "label": "自定义内容", "type": "textarea",
+             "default": "", "max_len": MAX_PROMPT,
+             "show_if": {"content_mode": ["fixed"]},
+             "help": "固定写入的文本；上游模式则写上游产出。"},
+            {"key": "write_mode", "label": "写入方式", "type": "select",
+             "default": "overwrite", "options": [
+                 {"value": "overwrite", "label": "覆盖"},
+                 {"value": "append", "label": "追加"},
+             ]},
+        ],
+    },
+    "notify": {
+        "label": "发送通知",
+        "desc": "流程跑到这里时发一条通知（桌面弹窗/Toast/Webhook/邮件，"
+                "走「设置 → 通知渠道」），不用等整个任务跑完",
+        "tone": "orange",
+        "icon": "bell",
+        "fields": [
+            {"key": "title", "label": "通知标题", "type": "text",
+             "default": "", "max_len": 120,
+             "placeholder": "留空则显示节点名"},
+            {"key": "content_mode", "label": "通知内容", "type": "select",
+             "required": True, "default": "upstream_digest", "options": [
+                 {"value": "upstream_digest", "label": "上游产出摘要"},
+                 {"value": "fixed", "label": "自定义内容"},
+             ]},
+            {"key": "content", "label": "自定义内容", "type": "textarea",
+             "default": "", "max_len": 2000,
+             "show_if": {"content_mode": ["fixed"]}},
+            {"key": "digest_len", "label": "摘要长度", "type": "number",
+             "default": 120, "min": 50, "max": 500,
+             "show_if": {"content_mode": ["upstream_digest"]},
+             "help": "取上游产出的开头一段作为通知正文。"},
+        ],
+    },
+    "condition": {
+        "label": "条件分支",
+        "desc": "AI 按你写的判断标准检查上游数据：满足走「满足」出口，"
+                "不满足走「不满足」出口，两个分支各自接后续节点",
+        "tone": "gold",
+        "icon": "branch",
+        "outputs": 2,
+        "fields": [
+            {"key": "criteria", "label": "判断标准", "type": "textarea", "required": True,
+             "default": "", "max_len": MAX_PROMPT,
+             "placeholder": "例如：上游数据里出现了未解决的风险或阻塞项",
+             "help": "每次执行都按这段标准判断上游数据；满足走绿色出口，"
+                     "不满足走红色出口。数据是唯一依据，拿不准按不满足处理。"},
+            {"key": "retry", "label": "失败重试", "type": "number",
+             "default": 1, "min": 0, "max": 3,
+             "help": "AI 调用失败（网络抖动/超时）自动重试几次；默认 1 次。"},
         ],
     },
     "ai_generate": {
@@ -92,15 +219,46 @@ NODE_TYPES: dict = {
              "help": "每次执行都用这段要求。想改风格直接改这里，不用重新编排。"},
             {"key": "max_chars", "label": "最多输出多少字符", "type": "number",
              "default": 6000, "min": 200, "max": 100_000},
+            {"key": "memory", "label": "参考上次产出", "type": "select",
+             "default": "off", "options": [
+                 {"value": "off", "label": "不参考"},
+                 {"value": "last", "label": "带上本任务上一次的产出"},
+                 {"value": "other", "label": "引用其他任务的产出"},
+             ],
+             "help": "开启后每次执行都会把（本任务或指定任务的）最近一次成功运行"
+                     "的产出附进提示词，适合「对比上周 / 基于日报写周报」这类增量总结。"},
+            {"key": "memory_source", "label": "来源任务名", "type": "text",
+             "default": "", "max_len": 120,
+             "show_if": {"memory": ["other"]},
+             "help": "按名称匹配另一个任务：精确匹配优先，其次包含匹配；"
+                     "取它最近一次成功产出。"},
+            {"key": "with_tools", "label": "AI 查证", "type": "select",
+             "default": "off", "options": [
+                 {"value": "off", "label": "只用上游数据"},
+                 {"value": "on", "label": "允许 AI 自主查证"},
+             ],
+             "help": "上游已经接了取数节点时优先用上游（结果稳定可复现）；"
+                     "查证适合补充核对——生成过程中 AI 可调用只读工具"
+                     "（查数据库 / 读文件 / 读提交记录）自行取数，"
+                     "更准但更慢、更耗额度；次数有上限。"},
+            {"key": "output_format", "label": "输出格式", "type": "select",
+             "default": "text", "options": [
+                 {"value": "text", "label": "文本"},
+                 {"value": "json", "label": "JSON"},
+             ],
+             "help": "JSON：产出单个合法 JSON 对象（语法由接口保证），"
+                     "下游脚本可直接解析；开启 AI 查证时不生效（工具回合不适用）。"},
             {"key": "retry", "label": "失败重试", "type": "number",
              "default": 1, "min": 0, "max": 3,
              "help": "AI 调用失败（网络抖动/超时）自动重试几次；默认 1 次。"},
         ],
     },
     "shell_run": {
-        "label": "执行本地命令",
+        "label": "执行命令",
         "desc": "在本机跑一条命令（构建 / 查询 / 导出类），输出接给下游；"
-                "破坏性命令被安全策略直接拒绝",
+                "破坏性命令被安全策略直接拒绝。读文件用「本地取数」、"
+                "写文件用「写入文件」、调接口用「HTTP 请求」——"
+                "这三个专用节点有安全与编码保障，命令留给它们覆盖不了的场景",
         "tone": "orange",
         "icon": "terminal",
         "fields": [
@@ -115,7 +273,9 @@ NODE_TYPES: dict = {
                      "执行两道门都会被拒绝。"},
             {"key": "cwd", "label": "工作目录", "type": "text", "default": "",
              "placeholder": "留空 = 本项目目录", "max_len": MAX_PATH,
-             "help": "相对路径按本项目目录解析；凭据目录不可用作工作目录。"},
+             "picker": "dir",
+             "help": "命令在哪个目录里跑（相对路径按本项目目录解析；"
+                     "点「选择」按钮选文件夹；凭据目录不可用作工作目录）。"},
             {"key": "timeout_sec", "label": "超时秒数", "type": "number",
              "default": 30, "min": 1, "max": 300,
              "help": "到点自动终止，防命令挂住把整次任务拖死。"},
@@ -128,16 +288,18 @@ NODE_TYPES: dict = {
         ],
     },
     "script_run": {
-        "label": "执行本地脚本",
+        "label": "执行脚本",
         "desc": "写一小段脚本在本机跑（多步取数 / 格式转换 / 组合调用），"
-                "标准输出即节点产出；脚本全文过危险检查，破坏性内容直接拒绝",
+                "标准输出即节点产出；脚本全文过危险检查，破坏性内容直接拒绝。"
+                "单次读文件用「本地取数」、落盘用「写入文件」——"
+                "专用节点有安全与编码保障，脚本留给组合逻辑",
         "tone": "blue",
         "icon": "function",
         "fields": [
             {"key": "language", "label": "脚本语言", "type": "select", "required": True,
              "default": "python", "options": [
-                 {"value": "python", "label": "Python"},
-                 {"value": "javascript", "label": "JavaScript（Node）"},
+                 {"value": "python", "label": "Python（随应用自带，无需安装）"},
+                 {"value": "javascript", "label": "JavaScript（需本机装了 Node.js 并加入 PATH）"},
              ],
              "help": "Python 随应用自带；JavaScript 需要本机装了 Node.js 并加入 PATH。"},
             {"key": "script", "label": "脚本", "type": "textarea", "required": True,
@@ -149,7 +311,9 @@ NODE_TYPES: dict = {
                      "内容在落图与执行两道门都会被拒绝。"},
             {"key": "cwd", "label": "工作目录", "type": "text", "default": "",
              "placeholder": "留空 = 本项目目录", "max_len": MAX_PATH,
-             "help": "相对路径按本项目目录解析；凭据目录不可用作工作目录。"},
+             "picker": "dir",
+             "help": "脚本在哪个目录里跑（相对路径按本项目目录解析；"
+                     "点「选择」按钮选文件夹；凭据目录不可用作工作目录）。"},
             {"key": "timeout_sec", "label": "超时秒数", "type": "number",
              "default": 30, "min": 1, "max": 300,
              "help": "到点自动终止，防脚本挂住把整次任务拖死。"},
@@ -163,11 +327,12 @@ NODE_TYPES: dict = {
     },
 }
 
-# 单入单出：本版不支持分支/并行，节点按拓扑序串行执行。
-# 保留字段是为了前端能画出「输入口 / 输出口」两个圆点。
+# 单入（所有类型）：不支持多上游合并语义之外的东西，节点按拓扑序串行执行。
+# 出口数默认 1；condition 有两个出口（满足/不满足），由类型自带声明。
+# 保留字段是为了前端能画出「输入口 / 输出口」圆点。
 for _spec in NODE_TYPES.values():
-    _spec["inputs"] = 1
-    _spec["outputs"] = 1
+    _spec.setdefault("inputs", 1)
+    _spec.setdefault("outputs", 1)
 
 DEFAULT_NODE_TYPE = "local_fetch"
 
@@ -405,7 +570,11 @@ def _clean_edge(raw, index: int, ids: set) -> dict:
         raise GraphInvalid(f"连线指向了不存在的节点：{src} → {dst}")
     if src == dst:
         raise GraphInvalid(f"节点不能连到自己：{src}")
-    return {"id": str(raw.get("id") or f"e{index + 1}")[:MAX_ID], "from": src, "to": dst}
+    # branch 只对 condition 节点的出口有意义（yes=满足 / no=不满足）；
+    # 普通连线该字段为空串，执行器不会按分支裁剪它们。
+    branch = str(raw.get("branch") or "").strip()
+    return {"id": str(raw.get("id") or f"e{index + 1}")[:MAX_ID], "from": src,
+            "to": dst, "branch": branch if branch in ("yes", "no") else ""}
 
 
 def normalize(graph) -> dict:

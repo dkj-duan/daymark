@@ -6,34 +6,41 @@
  *
  * 交互约定：
  *   · 拖节点卡空白处移动节点；拖画布空白处平移；滚轮缩放（向光标中心）
- *   · **点一下节点卡（没拖动）= 打开编辑弹窗**（onOpenNode）；拖动超过 4px
- *     判定为移动、不触发弹窗——port / 删除叉上的 mousedown 已 stopPropagation
+ *   · **点一下节点卡（没拖动）= 选中并打开右侧检查器**（onOpenNode）；拖动
+ *     超过 4px 判定为移动、不触发——port / 删除叉上的 mousedown 已 stopPropagation
  *   · 指针在节点卡的可滚动正文上时，滚轮先滚卡片（滚到边界才交给画布缩放）
  *   · 点节点右侧圆点 → 再点另一个节点左侧圆点 = 连线（点两次，比拖拽稳）
  *   · 连线中点的小 × 删除该连线；节点卡右上角 × 删除节点
  *   · 客户端就拦掉成环与重复连线，不用等后端报错
  *
  * 节点卡高度**按内容实测**（useLayoutEffect 量 offsetHeight），连线锚点、
- * 画布边界都用实测高度——卡片正文完整展示（不截断，超高内部滚动），
- * 端口仍然钉在卡片垂直中点。
+ * 画布边界都用实测高度——卡片正文是**摘要**（最多 3 行截断，meta 只放
+ * 非默认参数），全文悬停 title 或开右侧检查器看；正文不内部滚动，滚轮
+ * 在任何卡上都直接缩放画布。拖动画布 / 拖节点时（is-dragging）正文淡出，
+ * 只剩卡片骨架跟着走，几何尺寸不变、连线锚点不跳。
  */
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from 'react';
 import {
+  ApiOutlined,
+  BellOutlined,
   CheckCircleFilled,
   CloseCircleFilled,
   CloseOutlined,
   CodeOutlined,
+  CompressOutlined,
   DatabaseOutlined,
   FunctionOutlined,
+  MinusOutlined,
+  NodeIndexOutlined,
   PlusOutlined,
+  SaveOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 
 const NODE_W = 216;
 const NODE_MIN_H = 96;          // 量到高度前的兜底，也是最矮的卡
-const DETAIL_MAX_H = 300;       // 正文内部滚动上限，防一张卡占满画布
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 1.8;
 
@@ -42,12 +49,18 @@ const ICONS = {
   sparkles: <ThunderboltOutlined />,
   terminal: <CodeOutlined />,
   function: <FunctionOutlined />,
+  branch: <NodeIndexOutlined />,
+  api: <ApiOutlined />,
+  save: <SaveOutlined />,
+  bell: <BellOutlined />,
 };
 
 const TONE = {
   cyan: 'var(--cyan)',
   purple: 'var(--purple)',
   blue: 'var(--primary)',
+  gold: 'var(--gold)',
+  pink: 'var(--pink)',
   green: 'var(--green)',
   orange: 'var(--orange)',
 };
@@ -58,56 +71,82 @@ const STATUS_COLOR = {
   failed: 'var(--red)',
 };
 
-/** 节点卡上显示的一行摘要——让人不点开也知道这步在干什么。 */
-export function nodeSummary(node) {
-  return nodeDetail(node).main.replace(/\s+/g, ' ').trim();
-}
-
-/**
- * 卡片正文（完整信息）：main = 主内容不截断，meta = 参数脚注行。
- * 与检查器字段一一对应——卡片上看得全，不用点开也知道超时/截断是多少。
- */
+/** 卡片正文摘要：main 最多 3 行（CSS 截断，悬停 title 看全文）。
+ *  meta 只放**非默认**的关键参数——整段 SQL/脚本怼在卡上、默认值刷屏
+ *  是「参数很乱」的根源；全文与完整参数在右侧检查器里看。 */
 export function nodeDetail(node) {
   const p = node.params || {};
-  const clip = p.max_chars ? `截断 ${p.max_chars} 字` : '';
+  const oneLine = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+  const clip = p.max_chars && p.max_chars !== 8000 ? `截断 ${p.max_chars} 字` : '';
+  const timeout = p.timeout_sec && p.timeout_sec !== 30 ? `超时 ${p.timeout_sec}s` : '';
+  const cwd = p.cwd ? oneLine(p.cwd) : '';
   if (node.type === 'local_fetch') {
     if (p.source === 'sqlite') {
-      return {
-        main: p.sql || '未填写 SQL',
-        meta: p.sql ? [clip] : [],
-        mono: !!p.sql,
-      };
+      return { main: String(p.sql || '').trim() || '未填写 SQL',
+               meta: [clip].filter(Boolean), mono: true };
     }
     if (p.source === 'file') {
-      return { main: p.path || '未填写文件路径', meta: p.path ? [clip] : [] };
+      return { main: oneLine(p.path) || '未填写文件路径',
+               meta: [clip].filter(Boolean) };
     }
     return {
-      main: p.path || '未填写仓库路径',
-      meta: [p.since, p.author ? `作者 ${p.author}` : '', clip]
+      main: oneLine(p.path) || '未填写仓库路径',
+      meta: [p.since ? `近 ${p.since}` : '', p.author ? `作者 ${p.author}` : '', clip]
         .filter(Boolean),
     };
   }
   if (node.type === 'ai_generate') {
     return {
-      main: p.prompt || '未填写生成要求',
-      meta: p.prompt && p.max_chars ? [`输出上限 ${p.max_chars} 字`] : [],
+      main: oneLine(p.prompt) || '未填写生成要求',
+      meta: [
+        p.max_chars && p.max_chars !== 6000 ? `输出上限 ${p.max_chars} 字` : '',
+        p.memory === 'last' ? '参考上次产出' : '',
+      ].filter(Boolean),
+    };
+  }
+  if (node.type === 'condition') {
+    return { main: oneLine(p.criteria) || '未填写判断标准', meta: [] };
+  }
+  if (node.type === 'http_fetch') {
+    return {
+      main: oneLine(p.url) || '未填写地址',
+      meta: [p.method && p.method !== 'GET' ? p.method : '',
+             p.timeout_sec && p.timeout_sec !== 15 ? `超时 ${p.timeout_sec}s` : '',
+             clip].filter(Boolean),
+      mono: true,
+    };
+  }
+  if (node.type === 'save_file') {
+    return {
+      main: oneLine(p.path) || '未填写文件路径',
+      meta: [p.write_mode === 'append' ? '追加' : '覆盖',
+             p.content_mode === 'fixed' ? '自定义内容' : '上游产出'].filter(Boolean),
+    };
+  }
+  if (node.type === 'notify') {
+    return {
+      main: p.content_mode === 'fixed'
+        ? (oneLine(p.content) || '未填写通知内容')
+        : '发送上游产出摘要',
+      meta: [p.title ? `标题：${oneLine(p.title)}` : ''].filter(Boolean),
     };
   }
   if (node.type === 'shell_run') {
     return {
-      main: p.command || '未填写命令',
-      meta: [p.cwd || '本项目目录', `超时 ${p.timeout_sec ?? 30}s`, clip]
-        .filter(Boolean),
-      mono: !!p.command,
+      main: oneLine(p.command) || '未填写命令',
+      meta: [cwd, timeout, clip].filter(Boolean),
+      mono: true,
     };
   }
   if (node.type === 'script_run') {
-    const lang = p.language === 'javascript' ? 'JavaScript' : 'Python';
+    // 只露第一行有效代码（跳过注释与空行），整段脚本进检查器看
+    const first = String(p.script || '').split('\n').map((l) => l.trim())
+      .find((l) => l && !l.startsWith('#')) || '';
     return {
-      main: p.script || '未填写脚本',
-      meta: [lang, p.cwd || '本项目目录', `超时 ${p.timeout_sec ?? 30}s`, clip]
-        .filter(Boolean),
-      mono: !!p.script,
+      main: first || (p.script ? '（脚本已填写）' : '未填写脚本'),
+      meta: [p.language === 'javascript' ? 'JavaScript' : 'Python',
+             cwd, timeout, clip].filter(Boolean),
+      mono: true,
     };
   }
   return { main: '', meta: [] };
@@ -132,6 +171,7 @@ export default function AutoCanvas({
   onOpenNode,
   selectedId,
   statusById,
+  onDraggingChange,
 }) {
   const wrapRef = useRef(null);
   const dragRef = useRef(null);
@@ -140,7 +180,14 @@ export default function AutoCanvas({
   const [heights, setHeights] = useState({});
   const [view, setView] = useState({ x: 28, y: 20, k: 1 });
   const [pending, setPending] = useState(null);
+  const [pendingBranch, setPendingBranch] = useState('');
+  const [dragging, setDragging] = useState(false);
   const [hint, setHint] = useState('');
+
+  // 拖动状态上抛（右侧检查器拖动期间隐藏）——在事件回调里同步调，
+  // 不走 effect：慢一帧就会让面板闪现
+  const onDraggingChangeRef = useRef(onDraggingChange);
+  onDraggingChangeRef.current = onDraggingChange;
 
   const specOf = useCallback(
     (key) => (types || []).find((t) => t.type === key) || {},
@@ -207,6 +254,8 @@ export default function AutoCanvas({
     function onUp() {
       const drag = dragRef.current;
       dragRef.current = null;
+      setDragging(false);
+      onDraggingChangeRef.current?.(false);
       if (drag && drag.kind === 'node' && !drag.moved) {
         const node = nodes.find((n) => n.id === drag.id);
         if (node) onOpenNode?.(node);
@@ -221,20 +270,10 @@ export default function AutoCanvas({
   }, [nodes, edges, onChange, onOpenNode]);
 
   // 滚轮缩放要 preventDefault，React 的 onWheel 在部分浏览器里是被动监听。
-  // 指针落在「可滚动的节点正文」上时先让卡片滚（到边界再交给画布缩放）。
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return undefined;
     function onWheel(event) {
-      const detail = event.target && event.target.closest
-        ? event.target.closest('.auto-node-detail')
-        : null;
-      if (detail && detail.scrollHeight > detail.clientHeight + 1) {
-        const atTop = detail.scrollTop <= 0 && event.deltaY < 0;
-        const atBottom = detail.scrollTop + detail.clientHeight
-          >= detail.scrollHeight - 1 && event.deltaY > 0;
-        if (!atTop && !atBottom) return;   // 卡片还有滚动余量，别抢它的轮子
-      }
       event.preventDefault();
       const rect = el.getBoundingClientRect();
       const mx = event.clientX - rect.left;
@@ -262,9 +301,10 @@ export default function AutoCanvas({
     if (pending) {
       if (pending === node.id) {
         setPending(null);
+        setPendingBranch('');
         flash('已取消连线');
       } else {
-        tryConnect(pending, node.id);
+        tryConnect(pending, node.id, pendingBranch);
       }
       return;
     }
@@ -273,38 +313,54 @@ export default function AutoCanvas({
       kind: 'node', id: node.id, sx: event.clientX, sy: event.clientY,
       ox: node.x || 0, oy: node.y || 0, k: view.k, moved: false,
     };
+    setDragging(true);
+    onDraggingChangeRef.current?.(true);
   }
 
   function startPan(event) {
     if (event.button !== 0) return;
     if (event.target !== event.currentTarget && event.target.dataset?.pan !== '1') return;
     setPending(null);
+    setPendingBranch('');
     onSelect(null);
     dragRef.current = {
       kind: 'pan', sx: event.clientX, sy: event.clientY, ox: view.x, oy: view.y,
     };
+    setDragging(true);
+    onDraggingChangeRef.current?.(true);
   }
 
-  function pickOutput(event, node) {
+  function pickOutput(event, node, branch = '') {
     event.stopPropagation();
     setPending(node.id);
-    flash('再点目标节点（卡片或左侧圆点）完成连线');
+    setPendingBranch(branch);
+    if (branch) {
+      flash(branch === 'yes' ? '再点下游节点完成「满足」连线' : '再点下游节点完成「不满足」连线');
+    } else {
+      flash('再点目标节点（卡片或左侧圆点）完成连线');
+    }
   }
 
   /** 连线公共校验：去重 + 拦成环；都过了才落边。 */
-  function tryConnect(fromId, toId) {
-    if (edges.some((e) => e.from === fromId && e.to === toId)) {
+  function tryConnect(fromId, toId, branch = '') {
+    if (edges.some((e) => e.from === fromId && e.to === toId
+      && (e.branch || '') === (branch || ''))) {
       flash('这两步已经连过了');
       setPending(null);
+      setPendingBranch('');
       return;
     }
     if (reaches(edges, toId, fromId)) {
       flash('这条连线会让流程成环，已阻止');
       setPending(null);
+      setPendingBranch('');
       return;
     }
-    onChange(nodes, [...edges, { id: `e${Date.now()}`, from: fromId, to: toId }]);
+    const edge = { id: `e${Date.now()}`, from: fromId, to: toId };
+    if (branch) edge.branch = branch;
+    onChange(nodes, [...edges, edge]);
     setPending(null);
+    setPendingBranch('');
     flash('已连接');
   }
 
@@ -316,9 +372,10 @@ export default function AutoCanvas({
     }
     if (pending === node.id) {
       setPending(null);
+      setPendingBranch('');
       return;
     }
-    tryConnect(pending, node.id);
+    tryConnect(pending, node.id, pendingBranch);
   }
 
   function removeNode(event, nodeId) {
@@ -343,7 +400,8 @@ export default function AutoCanvas({
       id: `n${Date.now().toString(36)}`,
       type: typeKey,
       title: spec.label || typeKey,
-      x: 60 + column * 280,
+      // x 从 240 起排：左上是常驻节点面板，别让新节点被压在面板底下
+      x: 240 + column * 280,
       y: 70 + row * 170,
       params: Object.fromEntries(
         (spec.fields || []).map((f) => [f.key, f.default ?? (f.type === 'number' ? 0 : '')]),
@@ -353,22 +411,52 @@ export default function AutoCanvas({
     onSelect(node.id);
   }
 
-  const center = (node) => {
+  /** 适应画布：把所有节点缩放平移到视口内（Coze 同款「fit view」）。 */
+  function fitView() {
+    const el = wrapRef.current;
+    if (!el || !nodes.length) {
+      setView({ x: 28, y: 20, k: 1 });
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const maxX = Math.max(...nodes.map((n) => (n.x || 0) + NODE_W));
+    const maxY = Math.max(...nodes.map((n) => (n.y || 0) + heightOf(n)));
+    const pad = 48;
+    const k = Math.min(MAX_ZOOM,
+      Math.max(MIN_ZOOM,
+        Math.min((rect.width - pad * 2) / (maxX + pad),
+                 (rect.height - pad * 2) / (maxY + pad), 1)));
+    setView({
+      x: (rect.width - maxX * k) / 2,
+      y: Math.max(pad, (rect.height - maxY * k) / 2),
+      k,
+    });
+  }
+
+  /** 出口锚点：普通节点在垂直中点；condition 双出口在 1/3（满足）与 2/3（不满足）。 */
+  const outAnchor = (node, branch) => {
     const h = heightOf(node);
-    return {
-      inX: node.x || 0,
-      inY: (node.y || 0) + h / 2,
-      outX: (node.x || 0) + NODE_W,
-      outY: (node.y || 0) + h / 2,
-    };
+    const two = ((specOf(node.type).outputs) || 1) >= 2;
+    if (two) {
+      const y = node.y || 0;
+      return branch === 'no'
+        ? { x: (node.x || 0) + NODE_W, y: y + h * 0.68 }
+        : { x: (node.x || 0) + NODE_W, y: y + h * 0.32 };
+    }
+    return { x: (node.x || 0) + NODE_W, y: (node.y || 0) + h / 2 };
   };
+
+  const inAnchor = (node) => ({
+    x: node.x || 0,
+    y: (node.y || 0) + heightOf(node) / 2,
+  });
 
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
 
   return (
     <div
       ref={wrapRef}
-      className="auto-canvas"
+      className={`auto-canvas${dragging ? ' is-dragging' : ''}`}
       onMouseDown={startPan}
       data-pan="1"
       style={{
@@ -378,21 +466,24 @@ export default function AutoCanvas({
         backgroundPosition: `${view.x}px ${view.y}px`,
       }}
     >
-      <div className="auto-toolbar">
+      <aside className="auto-palette" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="auto-palette-head">节点</div>
         {(types || []).map((t) => (
           <button
             key={t.type}
             type="button"
-            className="auto-add-btn"
+            className="auto-palette-item"
             title={t.desc}
-            onMouseDown={(e) => e.stopPropagation()}
+            style={{ '--tone': TONE[t.tone] || 'var(--primary)' }}
             onClick={() => addNode(t.type)}
           >
-            <PlusOutlined className="auto-add-ico" />
-            {t.label}
+            <span className="auto-palette-ico">{ICONS[t.icon] || <PlusOutlined />}</span>
+            <span className="auto-palette-label">{t.label}</span>
+            <PlusOutlined className="auto-palette-plus" />
           </button>
         ))}
-      </div>
+        <div className="auto-palette-tip">点节点卡打开编辑 · 拖空白处平移</div>
+      </aside>
 
       <div className="auto-zoom">
         <button
@@ -402,7 +493,7 @@ export default function AutoCanvas({
           onClick={() => setView((v) => ({ ...v, k: Math.max(MIN_ZOOM, v.k * 0.89) }))}
           title="缩小"
         >
-          −
+          <MinusOutlined />
         </button>
         <span className="auto-zoom-val">{Math.round(view.k * 100)}%</span>
         <button
@@ -412,7 +503,17 @@ export default function AutoCanvas({
           onClick={() => setView((v) => ({ ...v, k: Math.min(MAX_ZOOM, v.k * 1.12) }))}
           title="放大"
         >
-          +
+          <PlusOutlined />
+        </button>
+        <button
+          type="button"
+          className="auto-zoom-btn auto-zoom-fit"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={fitView}
+          title="把所有节点收进视野"
+        >
+          <CompressOutlined />
+          适应
         </button>
         <button
           type="button"
@@ -427,7 +528,7 @@ export default function AutoCanvas({
       {hint && <div className="auto-hint">{hint}</div>}
 
       {!nodes.length && (
-        <div className="auto-empty">
+        <div className="auto-empty" data-pan="1">
           <div>画布还是空的</div>
           <div className="auto-empty-sub">
             用上面一句话生成流程，或点左上角按钮手动加节点；点节点卡打开编辑
@@ -436,6 +537,7 @@ export default function AutoCanvas({
       )}
 
       <div
+        data-pan="1"
         style={{
           position: 'absolute', left: 0, top: 0,
           width: bounds.w, height: bounds.h,
@@ -452,16 +554,20 @@ export default function AutoCanvas({
             const a = byId[edge.from];
             const b = byId[edge.to];
             if (!a || !b) return null;
-            const p1 = center(a);
-            const p2 = center(b);
-            const mid = (p1.outX + p2.inX) / 2;
-            const d = `M ${p1.outX} ${p1.outY} C ${mid} ${p1.outY}, ${mid} ${p2.inY}, ${p2.inX} ${p2.inY}`;
-            const mx = (p1.outX + p2.inX) / 2;
-            const my = (p1.outY + p2.inY) / 2;
+            const p1 = outAnchor(a, edge.branch);
+            const p2 = inAnchor(b);
+            const mid = (p1.x + p2.x) / 2;
+            const d = `M ${p1.x} ${p1.y} C ${mid} ${p1.y}, ${mid} ${p2.y}, ${p2.x} ${p2.y}`;
+            const mx = (p1.x + p2.x) / 2;
+            const my = (p1.y + p2.y) / 2;
             // 目标节点正在跑 = 流向它的线做「推进」动画；两端跑完 = 线转绿
             const toStatus = statusById?.[edge.to];
             const lineClass = toStatus === 'running' ? ' auto-edge-live'
-              : toStatus === 'ok' ? ' auto-edge-done' : '';
+              : toStatus === 'ok' ? ' auto-edge-done'
+                : edge.branch === 'yes' ? ' auto-edge-yes'
+                  : edge.branch === 'no' ? ' auto-edge-no' : '';
+            const marker = edge.branch === 'yes' ? 'autoArrowYes'
+              : edge.branch === 'no' ? 'autoArrowNo' : 'autoArrow';
             return (
               <g key={edge.id}>
                 <path
@@ -469,7 +575,7 @@ export default function AutoCanvas({
                   d={d}
                   fill="none"
                   strokeWidth={1.6}
-                  markerEnd="url(#autoArrow)"
+                  markerEnd={`url(#${marker})`}
                 />
                 <g
                   className="auto-edge-del"
@@ -498,10 +604,32 @@ export default function AutoCanvas({
             >
               <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--text3)" />
             </marker>
+            <marker
+              id="autoArrowYes"
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--green)" />
+            </marker>
+            <marker
+              id="autoArrowNo"
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--red)" />
+            </marker>
           </defs>
         </svg>
 
-        {nodes.map((node) => {
+        {nodes.map((node, index) => {
           const spec = specOf(node.type);
           const status = statusById?.[node.id];
           const selected = node.id === selectedId;
@@ -521,6 +649,7 @@ export default function AutoCanvas({
                 left: node.x || 0,
                 top: node.y || 0,
                 '--tone': tone,
+                animationDelay: `${Math.min(index * 35, 420)}ms`,
               }}
             >
               <div className="auto-node-head">
@@ -562,7 +691,6 @@ export default function AutoCanvas({
                 <div className="auto-node-type">{spec.label || node.type}</div>
                 <div
                   className={`auto-node-detail${detail.mono ? ' is-mono' : ''}`}
-                  style={{ maxHeight: DETAIL_MAX_H }}
                   title={detail.main}
                 >
                   {detail.main}
@@ -585,7 +713,28 @@ export default function AutoCanvas({
                   title="点这里接收上游"
                 />
               )}
-              {spec.outputs > 0 && (
+              {spec.outputs >= 2 ? (
+                <>
+                  <span
+                    className={`auto-port auto-port-out is-yes${pending === node.id && pendingBranch === 'yes' ? ' is-active' : ''}`}
+                    style={{ top: h * 0.32 - 5 }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => pickOutput(e, node, 'yes')}
+                    title="满足 →"
+                  >
+                    <span className="auto-port-tag">满足</span>
+                  </span>
+                  <span
+                    className={`auto-port auto-port-out is-no${pending === node.id && pendingBranch === 'no' ? ' is-active' : ''}`}
+                    style={{ top: h * 0.68 - 5 }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => pickOutput(e, node, 'no')}
+                    title="不满足 →"
+                  >
+                    <span className="auto-port-tag">不满足</span>
+                  </span>
+                </>
+              ) : spec.outputs > 0 && (
                 <span
                   className={`auto-port auto-port-out${pending === node.id ? ' is-active' : ''}`}
                   style={{ top: h / 2 - 5 }}

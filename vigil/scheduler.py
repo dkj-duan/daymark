@@ -532,6 +532,25 @@ class Scheduler:
                     continue
                 schedule = task.get("schedule") or {}
                 kind = str(schedule.get("kind") or "daily")
+                if kind == "chain":
+                    continue       # 链式不由时间调度点燃（见 _fire_chain_tasks）
+                if kind == "interval":
+                    # 间隔调度：按「上次跑完的时刻 + N 小时」判定。_auto_fired
+                    # 的按天 key 挡不住一天多次，这里的防重靠 last_run（只在
+                    # 跑完时回写）+ inflight 两个就够。
+                    try:
+                        hours = max(1, min(int(float(schedule.get("hours", 24))), 72))
+                    except (TypeError, ValueError):
+                        hours = 24
+                    last = int(task.get("last_run") or 0)
+                    now_ms = int(now.timestamp() * 1000)
+                    if last and now_ms - last < hours * 3_600_000:
+                        continue                 # 间隔未到
+                    self._auto_inflight.add(task_id)
+                    log.info("自动化任务间隔到点执行 id=%s name=%s（每 %d 小时）",
+                             task_id, task.get("name"), hours)
+                    self._pool.submit(self._run_auto_task, task_id)
+                    continue
                 if kind == "weekly":
                     try:
                         want_day = int(schedule.get("day", 0))
@@ -568,8 +587,10 @@ class Scheduler:
         self._pool.submit(self._run_auto_task, task_id, run_id, trigger,
                           resume_run_id)
 
+    CHAIN_DEPTH_MAX = 5         # 链式触发深度上限：防 A→B→A 成环互相点燃
+
     def _run_auto_task(self, task_id: int, run_id=None, trigger: str = "schedule",
-                       resume_run_id=None):
+                       resume_run_id=None, depth: int = 0):
         started = time.time()
         try:
             task = self.storage.get_auto_task(task_id)
@@ -578,13 +599,42 @@ class Scheduler:
             from . import auto_engine
             result = auto_engine.run_task(self.storage, task, trigger=trigger,
                                           run_id=run_id,
-                                          resume_run_id=resume_run_id)
+                                          resume_run_id=resume_run_id,
+                                          notifier=self.notifier)
             self._notify_auto_result(
                 task, result, int((time.time() - started) * 1000))
+            # 任务链：成功后点燃把它配置为「上游」的任务（深度封顶防环）
+            if result.get("status") == "ok":
+                self._fire_chain_tasks(task_id, depth)
         except Exception:
             log.exception("自动化任务执行异常 id=%s", task_id)
         finally:
             self._auto_inflight.discard(task_id)
+
+    def _fire_chain_tasks(self, finished_task_id: int, depth: int = 0):
+        """任务链：某任务成功后，触发 schedule.kind=chain 且指向它的下游任务。
+
+        防重三层，缺一不可：只认 ok（失败的链不往下传）、
+        深度封顶（CHAIN_DEPTH_MAX，防 A→B→A 死循环互相点燃）、
+        inflight（下游正在跑就不重复点火——与时间调度同一套口径）。
+        """
+        if depth >= self.CHAIN_DEPTH_MAX:
+            log.warning("链式触发达到深度上限（%d），停止继续点燃", depth)
+            return
+        for task in self.storage.list_enabled_auto_tasks():
+            schedule = task.get("schedule") or {}
+            if (str(schedule.get("kind") or "") != "chain"
+                    or int(schedule.get("task_id") or 0) != finished_task_id):
+                continue
+            if task["id"] in self._auto_inflight:
+                log.info("链式触发跳过：任务 %s 正在执行", task["id"])
+                continue
+            run_id = self.storage.start_auto_run(task["id"], "chain")
+            self._auto_inflight.add(task["id"])
+            log.info("链式触发 id=%s name=%s（上游任务 %s 成功）",
+                     task["id"], task.get("name"), finished_task_id)
+            self._pool.submit(self._run_auto_task, task["id"], run_id,
+                              "chain", None, depth + 1)
 
     def _notify_auto_result(self, task: dict, result: dict, duration_ms: int):
         """跑完按任务设置发通知：deliver.notify = never / failure（默认）/ always。
@@ -592,6 +642,7 @@ class Scheduler:
         定时任务是无人值守的——成败必须能推到人；失败还带上原因，
         用户不用专门回应用里翻记录。走 Notifier 现有渠道（桌面弹窗/Toast/
         Webhook/邮件，由「设置 → 通知渠道」控制）。
+        成功时附产物开头一段摘要，失败时附原因——光看「执行成功」不知道跑出了啥。
         """
         conf = task.get("deliver") if isinstance(task.get("deliver"), dict) else {}
         mode = str((conf or {}).get("notify") or "failure")
@@ -601,10 +652,17 @@ class Scheduler:
         if mode == "failure" and status == "ok":
             return
         ok = status == "ok"
-        bits = [f"{'执行成功' if ok else '执行失败'}"
-                f" · 耗时 {max(1, int(duration_ms / 1000))}s"]
+        skipped = status == "skipped"
+        head = "执行成功" if ok else ("已跳过" if skipped else "执行失败")
+        bits = [f"{head} · 耗时 {max(1, int(duration_ms / 1000))}s"]
         if ok:
             bits.append(f"产出 {len(result.get('output_md') or '')} 字")
+            digest = str(result.get("output_md") or "").strip()
+            digest = " ".join(digest.split())[:120]
+            if digest:
+                bits.append(digest)
+        elif skipped:
+            bits.append("上游无数据，已按节点设置跳过本次执行")
         else:
             bits.append(str(result.get("error") or "未知原因")[:300])
         name = task.get("name") or f"#{task.get('id')}"

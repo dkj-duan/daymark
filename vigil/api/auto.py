@@ -100,8 +100,21 @@ def _merge_deliver(old, incoming) -> dict:
 def _valid_schedule(raw) -> dict:
     src = raw if isinstance(raw, dict) else {}
     kind = str(src.get("kind") or "daily").strip()
-    if kind not in ("daily", "weekly"):
-        raise ApiError(400, "调度类型只支持 daily / weekly")
+    if kind not in ("daily", "weekly", "interval", "chain"):
+        raise ApiError(400, "调度类型只支持 daily / weekly / interval / 链式")
+    if kind == "chain":
+        ref = _clamp_int(src.get("task_id"), 1, 10 ** 9, 0)
+        if not ref:
+            raise ApiError(400, "链式调度需要指定上游任务")
+        return {"kind": "chain", "task_id": ref}
+    if kind == "interval":
+        try:
+            hours = int(float(src.get("hours", 24)))
+        except (TypeError, ValueError):
+            raise ApiError(400, "间隔执行需要指定小时数") from None
+        if not 1 <= hours <= 72:
+            raise ApiError(400, "执行间隔请在 1~72 小时之间")
+        return {"kind": "interval", "hours": hours}
     time_text = str(src.get("time") or "").strip() or "09:00"
     if not _HHMM.match(time_text):
         raise ApiError(400, "执行时间格式应为 HH:MM（如 09:30）")
@@ -117,12 +130,31 @@ def _valid_schedule(raw) -> dict:
     return out
 
 
+def _task_health_stats(storage, task_id: int) -> dict:
+    """任务健康度：最近 20 次运行的成功率 / 平均耗时 / 发生过自愈的运行次数。
+
+    自愈次数按 steps 里的 fixed_params 标记统计（一次运行算一次），
+    由 storage.count_auto_repairs 用 LIKE 扫描，不解析全量 steps JSON。
+    """
+    runs = storage.list_auto_runs(task_id, 20)
+    if not runs:
+        return {"runs": 0, "ok_rate": None, "avg_ms": None, "repairs": 0}
+    ok = sum(1 for r in runs if r["status"] == "ok")
+    durs = [r["finished_at"] - r["started_at"] for r in runs
+            if r.get("finished_at") and r["finished_at"] > r["started_at"]]
+    return {"runs": len(runs),
+            "ok_rate": round(ok * 100 / len(runs)),
+            "avg_ms": round(sum(durs) / len(durs)) if durs else None,
+            "repairs": storage.count_auto_repairs(task_id, 20)}
+
+
 class AutoApiMixin:
 
     # ---------- 任务 ----------
 
     def auto_tasks(self, match, query, body):
-        tasks = [dict(t, deliver=_mask_deliver(t["deliver"]))
+        tasks = [dict(t, deliver=_mask_deliver(t["deliver"]),
+                      stats=_task_health_stats(self.storage, t["id"]))
                  for t in self.storage.list_auto_tasks()]
         return 200, {"tasks": tasks}
 
@@ -149,6 +181,13 @@ class AutoApiMixin:
         if len(goal) > GOAL_MAX:
             raise ApiError(400, f"需求描述请控制在 {GOAL_MAX} 字以内")
         schedule = _valid_schedule(body.get("schedule"))
+        if schedule.get("kind") == "chain":
+            ref = int(schedule["task_id"])
+            own_id = _clamp_int(body.get("id"), 1, 10 ** 9, 0)
+            if own_id and ref == own_id:
+                raise ApiError(400, "不能把链式调度的上游任务设成自己")
+            if not self.storage.get_auto_task(ref):
+                raise ApiError(400, "链式调度的上游任务不存在")
 
         graph_given = "graph" in body
         graph = {}
@@ -181,11 +220,12 @@ class AutoApiMixin:
         return 200, {"ok": True, "task": task}
 
     def auto_compile(self, match, query, body):
-        """把一句自然语言需求编译成节点图：**启动后台 job，立即返回 job_id**。
+        """把需求编译成节点图：**启动后台 job，立即返回 job_id**。
 
-        前端拿 job_id 轮询 /api/auto/compile/status 看分步进度；完成后的图
-        **不落库**——先回给前端画在画布上，用户确认或改完再走 save。
-        这样「AI 编排的结果」始终经过人眼，不会被直接执行。
+        带 base_graph 时是**增量改图**：goal 是调整要求，模型在现有图基础上
+        输出修改后的完整图。前端拿 job_id 轮询 /api/auto/compile/status 看
+        分步进度；完成后的图**不落库**——先回给前端画在画布上，用户确认或
+        改完再走 save。这样「AI 编排的结果」始终经过人眼，不会被直接执行。
         """
         from .. import auto_engine
 
@@ -195,6 +235,9 @@ class AutoApiMixin:
         if len(goal) > GOAL_MAX:
             raise ApiError(400, f"需求描述请控制在 {GOAL_MAX} 字以内")
         name = str(body.get("name") or "")[:120]
+        base_graph = body.get("base_graph")
+        if not (isinstance(base_graph, dict) and base_graph.get("nodes")):
+            base_graph = None
 
         job_id = uuid.uuid4().hex
         job = {"status": "running", "steps": [], "created": time.time(),
@@ -216,7 +259,8 @@ class AutoApiMixin:
                         job["steps"].append({"title": title, "status": status})
             try:
                 result = auto_engine.compile_graph(
-                    storage, goal, name=name, on_step=on_step)
+                    storage, goal, name=name, on_step=on_step,
+                    base_graph=base_graph)
             except Exception as exc:  # noqa: BLE001 - job 线程兜底，状态不许卡 running
                 log.exception("自动化编译 job 异常")
                 with _COMPILE_LOCK:
@@ -236,8 +280,69 @@ class AutoApiMixin:
                          daemon=True).start()
         return 200, {"job_id": job_id}
 
+    def auto_flow_chat(self, match, query, body):
+        """对话式编排一轮：检查 → 澄清/提问 → 出图（试跑校验）→ 总结。
+
+        会话由前端持有（messages 随请求带上，不含 system）；base_graph 是
+        当前画布的图。出图不落库——回给前端画在画布上（自动保存接管落库）。
+        job 机制与编译共用（同字典、同状态接口），status 里多带 reply。
+        """
+        from .. import auto_engine
+
+        history = body.get("messages")
+        if not isinstance(history, list) or not history:
+            raise ApiError(400, "缺少对话内容")
+        cleaned = []
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "")
+            content = str(item.get("content") or "").strip()[:4000]
+            if role in ("user", "assistant") and content:
+                cleaned.append({"role": role, "content": content})
+        if not any(m["role"] == "user" for m in cleaned):
+            raise ApiError(400, "请先说一句你想要什么")
+        name = str(body.get("name") or "")[:120]
+        base_graph = body.get("base_graph")
+        if not (isinstance(base_graph, dict) and base_graph.get("nodes")):
+            base_graph = None
+
+        job_id = uuid.uuid4().hex
+        job = {"status": "running", "steps": [], "created": time.time(),
+               "graph": {}, "notes": "", "error": "", "reply": ""}
+        with _COMPILE_LOCK:
+            _prune_compile_jobs()
+            _COMPILE_JOBS[job_id] = job
+
+        storage = self.storage
+
+        def _work():
+            try:
+                result = auto_engine.flow_chat_turn(
+                    storage, cleaned, name=name, base_graph=base_graph)
+            except Exception as exc:  # noqa: BLE001 - job 线程兜底
+                log.exception("对话编排 job 异常")
+                with _COMPILE_LOCK:
+                    _fail_running_steps(job)
+                    job.update(status="error", error=f"对话编排失败：{exc}")
+                return
+            with _COMPILE_LOCK:
+                if result.get("error"):
+                    _fail_running_steps(job)
+                    job.update(status="error", error=result["error"],
+                               reply=str(result.get("reply") or ""))
+                else:
+                    job.update(status="done",
+                               graph=result.get("graph") or {},
+                               reply=str(result.get("reply") or ""),
+                               notes=str(result.get("reply") or ""))
+
+        threading.Thread(target=_work, name=f"auto-flowchat-{job_id[:6]}",
+                         daemon=True).start()
+        return 200, {"job_id": job_id}
+
     def auto_compile_status(self, match, query, body):
-        """编译进度快照：分步状态 + 已用时；完成/失败时带图或错误。"""
+        """编译/对话编排进度快照：分步状态 + 已用时；完成/失败时带图或错误。"""
         job_id = str((query.get("job_id") or [""])[0] or "")
         with _COMPILE_LOCK:
             job = _COMPILE_JOBS.get(job_id)
@@ -248,6 +353,7 @@ class AutoApiMixin:
                 "steps": [dict(s) for s in job["steps"]],
                 "graph": job["graph"],
                 "notes": job["notes"],
+                "reply": job.get("reply", ""),
                 "error": job["error"],
                 "elapsed_ms": int((time.time() - job["created"]) * 1000),
             }
@@ -299,6 +405,52 @@ class AutoApiMixin:
         outcome = auto_engine.execute_graph(self.storage, graph, stop_at=target)
         return 200, {"status": outcome["status"], "error": outcome["error"],
                      "output": outcome["output"], "steps": outcome["steps"]}
+
+    def auto_task_apply_repair(self, match, query, body):
+        """把一次执行里 AI 自愈修正过的参数固化进任务图。
+
+        自愈改的参数只活在那次运行里（改图必须经过人眼）——用户在收尾条上
+        点「固化」才回写。只更新带 fixed_params 标记的节点，其余原样。
+        """
+        from .. import auto_graph
+
+        run_id = _clamp_int(body.get("run_id"), 1, 10 ** 9, 0)
+        if not run_id:
+            raise ApiError(400, "缺少执行记录 id")
+        run = self.storage.get_auto_run(run_id)
+        if not run:
+            raise ApiError(404, "执行记录不存在")
+        task = self.storage.get_auto_task(run["task_id"])
+        if not task:
+            raise ApiError(404, "任务不存在")
+        fixes = {s["node_id"]: s["fixed_params"]
+                 for s in (run.get("steps") or [])
+                 if s.get("fixed_params") and s.get("node_id")}
+        if not fixes:
+            raise ApiError(400, "这次执行没有可固化的自愈参数")
+        graph = task.get("graph") or {}
+        applied = 0
+        for node in graph.get("nodes") or []:
+            fixed = fixes.get(node.get("id"))
+            if not fixed:
+                continue
+            try:
+                node["params"] = auto_graph.clean_params(node.get("type"), fixed)
+                applied += 1
+            except auto_graph.GraphInvalid:
+                continue
+        if not applied:
+            raise ApiError(400, "自愈修正的节点已不在当前流程里，无法固化")
+        try:
+            auto_graph.normalize(graph)
+        except auto_graph.GraphInvalid as exc:
+            raise ApiError(400, f"固化后的流程不合法：{exc}") from None
+        self.storage.update_auto_task(task["id"], graph=graph)
+        updated = self.storage.get_auto_task(task["id"])
+        updated["deliver"] = _mask_deliver(updated["deliver"])
+        log.info("自愈参数已固化 task=%s run=%s（%d 处）",
+                 task["id"], run_id, applied)
+        return 200, {"ok": True, "applied": applied, "task": updated}
 
     def auto_task_delete(self, match, query, body):
         task_id = _clamp_int(body.get("id"), 1, 10 ** 9, 0)

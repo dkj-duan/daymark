@@ -10,12 +10,14 @@
    失败时错误必须可见，绝不静默；
 4. **安全边界真的生效**——敏感路径拒读、写 SQL 被拒、AI 节点缺 Key 报错。
 """
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -715,6 +717,811 @@ class ExecuteGraphTest(EngineTestBase):
         self.assertIn("Git 项目", seen["system"])     # 真实项目路径口径也在
         self.assertIn("绝不留空", seen["system"])      # 空路径防线写进要求
         self.assertEqual(res["params"]["sql"], "SELECT 1")
+
+
+# ==================== 条件分支 ====================
+
+
+class ConditionNodeTest(EngineTestBase):
+    """condition 节点：AI 按标准判定，只有被选中的分支真的执行。"""
+
+    def _graph(self):
+        return {"nodes": [
+            {"id": "n1", "type": "shell_run", "title": "产数据",
+             "params": {"command": "echo risk-99"}},
+            {"id": "nc", "type": "condition", "title": "有无风险",
+             "params": {"criteria": "出现了风险"}},
+            {"id": "n2", "type": "shell_run", "title": "满足分支",
+             "params": {"command": "echo YES-BRANCH"}},
+            {"id": "n3", "type": "shell_run", "title": "不满足分支",
+             "params": {"command": "echo NO-BRANCH"}}],
+            "edges": [
+                {"from": "n1", "to": "nc"},
+                {"from": "nc", "to": "n2", "branch": "yes"},
+                {"from": "nc", "to": "n3", "branch": "no"}]}
+
+    def _judge(self, decided: bool, reason="因为测试"):
+        payload = json.dumps({"result": decided, "reason": reason},
+                             ensure_ascii=False)
+        return mock.patch("vigil.reports.llm_call", return_value=(payload, None))
+
+    def _steps_of(self, run_id):
+        return {s["node_id"]: s
+                for s in self.storage.get_auto_run(run_id)["steps"]}
+
+    def test_yes_branch_runs_and_no_branch_skipped(self):
+        with self._judge(True, "数据里有 risk-99"), self.cfg():
+            result = E.run_task(self.storage, self.make_task(self._graph()))
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertIn("YES-BRANCH", result["output_md"])
+        self.assertNotIn("NO-BRANCH", result["output_md"])
+        steps = self._steps_of(result["run_id"])
+        self.assertEqual(steps["n2"]["status"], "ok")
+        self.assertEqual(steps["n3"]["status"], "skipped")
+        self.assertIn("满足", steps["nc"]["result"])
+        self.assertIn("risk-99", steps["nc"]["result"])
+
+    def test_no_branch_runs_and_yes_branch_skipped(self):
+        with self._judge(False), self.cfg():
+            result = E.run_task(self.storage, self.make_task(self._graph()))
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertIn("NO-BRANCH", result["output_md"])
+        steps = self._steps_of(result["run_id"])
+        self.assertEqual(steps["n2"]["status"], "skipped")
+        self.assertEqual(steps["n3"]["status"], "ok")
+        self.assertIn("不满足", steps["nc"]["result"])
+
+    def test_condition_judgement_sees_upstream_data(self):
+        seen = {}
+
+        def fake_call(messages, cfg, **kw):
+            seen["user"] = messages[-1]["content"]
+            seen["system"] = messages[0]["content"]
+            return json.dumps({"result": True, "reason": "ok"}), None
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_call), self.cfg():
+            E.run_task(self.storage, self.make_task(self._graph()))
+        self.assertIn("出现了风险", seen["user"])
+        self.assertIn("risk-99", seen["user"])
+        self.assertIn("json", seen["system"].lower())   # 结构化输出契约
+
+    def test_condition_without_key_fails_with_hint(self):
+        graph = {"nodes": [{"id": "nc", "type": "condition",
+                            "params": {"criteria": "x"}}]}
+        with mock.patch("vigil.settings_contract.llm_config",
+                        return_value={"api_key": ""}):
+            result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("AI 设置", result["error"])
+
+    def test_condition_without_criteria_fails_loudly(self):
+        graph = {"nodes": [{"id": "nc", "type": "condition", "params": {}}]}
+        with self.cfg():
+            result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("判断标准", result["error"])
+
+    def test_edge_branch_preserved_and_sanitized(self):
+        graph = G.normalize({"nodes": [
+            {"id": "a", "type": "ai_generate", "params": {"prompt": "x"}},
+            {"id": "b", "type": "ai_generate", "params": {"prompt": "y"}},
+            {"id": "c", "type": "ai_generate", "params": {"prompt": "z"}}],
+            "edges": [{"from": "a", "to": "b", "branch": "yes"},
+                      {"from": "b", "to": "c", "branch": "weird"}]})
+        edges = {e["from"]: e for e in graph["edges"]}
+        self.assertEqual(edges["a"]["branch"], "yes")     # 合法分支保留
+        self.assertEqual(edges["b"]["branch"], "")        # 非法值清空
+
+
+# ==================== AI 自愈 ====================
+
+
+class SelfHealTest(EngineTestBase):
+    """节点重试耗尽后的 AI 自愈：错误+参数 → 模型改参 → 重跑一次。"""
+
+    def test_repair_fixes_params_and_reruns(self):
+        graph = {"nodes": [{"id": "n1", "type": "shell_run", "title": "坏命令",
+                            "params": {"command": "exit 3", "retry": 0}}]}
+        with mock.patch("vigil.reports.llm_call", return_value=(
+                json.dumps({"command": "echo healed-ok"}), None)), self.cfg():
+            result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertIn("healed-ok", result["output_md"])
+        run = self.storage.get_auto_run(result["run_id"])
+        self.assertEqual(len(run["steps"]), 1)            # 一个节点一行，不翻倍
+        self.assertIn("自愈", run["steps"][0]["detail"])
+
+    def test_repair_disabled_keeps_failure(self):
+        graph = {"nodes": [{"id": "n1", "type": "shell_run",
+                            "params": {"command": "exit 3", "retry": 0}}]}
+        with mock.patch("vigil.reports.llm_call") as m, self.cfg():
+            result = E.run_task(self.storage, self.make_task(graph),
+                                allow_repair=False)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("退出码 3", result["error"])
+        m.assert_not_called()
+
+    def test_repair_without_key_keeps_failure(self):
+        graph = {"nodes": [{"id": "n1", "type": "shell_run",
+                            "params": {"command": "exit 3", "retry": 0}}]}
+        result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("退出码 3", result["error"])
+
+    def test_repair_same_params_keeps_failure(self):
+        """模型认为参数没问题（原样返回）→ 不做无意义的重跑，保持原失败。"""
+        graph = {"nodes": [{"id": "n1", "type": "shell_run",
+                            "params": {"command": "exit 3", "retry": 0}}]}
+        with mock.patch("vigil.reports.llm_call", return_value=(
+                json.dumps({"command": "exit 3"}), None)), self.cfg():
+            result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "failed")
+
+    def test_repair_respects_safety_gate(self):
+        """自愈不能成为绕过危险命令闸门的口子。"""
+        graph = {"nodes": [{"id": "n1", "type": "shell_run",
+                            "params": {"command": "exit 3", "retry": 0}}]}
+        with mock.patch("vigil.reports.llm_call", return_value=(
+                json.dumps({"command": "shutdown /s /t 0"}), None)), self.cfg():
+            result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("退出码 3", result["error"])        # 保持原失败原因
+
+    def test_ai_node_failure_skips_repair(self):
+        """ai_generate 的失败是网络/配置问题，参数没得修——不进自愈。"""
+        graph = {"nodes": [{"id": "n1", "type": "ai_generate",
+                            "params": {"prompt": "x", "retry": 0}}]}
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=(None, "网络抖动")) as m, self.cfg():
+            result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(m.call_count, 1)                 # 只有一次模型调用
+
+
+# ==================== 跨次记忆 ====================
+
+
+class MemoryTest(EngineTestBase):
+    """ai_generate 的 memory=last：把本任务上一次成功产出注入提示词。"""
+
+    def _graph(self, memory):
+        return {"nodes": [{"id": "n1", "type": "ai_generate",
+                           "params": {"prompt": "写周报", "memory": memory}}]}
+
+    def test_last_output_injected_into_prompt(self):
+        task = self.make_task(self._graph("last"))
+        with self.llm("上周的周报内容"), self.cfg():
+            first = E.run_task(self.storage, task)
+        self.assertEqual(first["status"], "ok")
+        seen = {}
+
+        def fake_call(messages, cfg, **kw):
+            seen["user"] = messages[-1]["content"]
+            return "这周的周报", None
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_call), \
+                self.cfg():
+            second = E.run_task(self.storage, task)
+        self.assertEqual(second["status"], "ok")
+        self.assertIn("参考产出", seen["user"])
+        self.assertIn("上周的周报内容", seen["user"])
+        self.assertNotIn("参考产出", first["output_md"])  # 产物不受污染
+
+    def test_memory_off_has_no_previous_output(self):
+        task = self.make_task(self._graph("off"))
+        with self.llm("上周的周报内容"), self.cfg():
+            E.run_task(self.storage, task)
+        seen = {}
+        with mock.patch("vigil.reports.llm_call",
+                        side_effect=lambda m, c, **k: (
+                            seen.update(user=m[-1]["content"]),
+                            ("x", None))[1]), self.cfg():
+            E.run_task(self.storage, task)
+        self.assertNotIn("参考产出", seen["user"])
+
+    def test_memory_skips_failed_history(self):
+        """上次失败没有产物——不该把空串/失败信息当「上次产出」注入。"""
+        task = self.make_task(self._graph("last"))
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=(None, "网络抖动")), self.cfg():
+            E.run_task(self.storage, task)                 # 第一次失败
+        seen = {}
+        with mock.patch("vigil.reports.llm_call",
+                        side_effect=lambda m, c, **k: (
+                            seen.update(user=m[-1]["content"]),
+                            ("x", None))[1]), self.cfg():
+            E.run_task(self.storage, task)
+        self.assertNotIn("参考产出", seen["user"])
+
+    def test_external_memory_from_other_task(self):
+        """memory=other：按名称引用另一个任务的最近一次成功产出。"""
+        src_graph = {"nodes": [{"id": "n1", "type": "ai_generate",
+                                "params": {"prompt": "写日报"}}]}
+        src_id = self.storage.add_auto_task(
+            "每日日报", "日报", graph=G.normalize(src_graph))
+        with self.llm("今天的日报内容"), self.cfg():
+            E.run_task(self.storage, self.storage.get_auto_task(src_id))
+        seen = {}
+        ref_graph = {"nodes": [{"id": "n1", "type": "ai_generate",
+                                "params": {"prompt": "写周报", "memory": "other",
+                                           "memory_source": "每日日报"}}]}
+
+        def fake_call(messages, cfg, **kw):
+            seen["user"] = messages[-1]["content"]
+            return "周报", None
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_call), self.cfg():
+            result = E.run_task(self.storage, self.make_task(ref_graph))
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("参考产出", seen["user"])
+        self.assertIn("今天的日报内容", seen["user"])
+
+    def test_external_memory_missing_source_stays_silent(self):
+        """来源任务不存在/没产出——节点按「不参考」跑，绝不挡流程。"""
+        ref_graph = {"nodes": [{"id": "n1", "type": "ai_generate",
+                                "params": {"prompt": "x", "memory": "other",
+                                           "memory_source": "不存在的任务"}}]}
+        with self.llm("正文"), self.cfg():
+            result = E.run_task(self.storage, self.make_task(ref_graph))
+        self.assertEqual(result["status"], "ok")
+
+
+# ==================== 空数据跳过 ====================
+
+
+class SkipEmptyTest(EngineTestBase):
+    """local_fetch skip_empty=skip：取不到数据整次运行标记 skipped。"""
+
+    def _graph(self, skip_empty):
+        return {"nodes": [
+            {"id": "n1", "type": "local_fetch", "title": "查空表",
+             "params": {"source": "sqlite", "sql": "SELECT title FROM todos",
+                        "skip_empty": skip_empty}},
+            {"id": "n2", "type": "ai_generate", "params": {"prompt": "x"}}],
+            "edges": [{"from": "n1", "to": "n2"}]}
+
+    def test_empty_fetch_skips_run(self):
+        with self.llm(), self.cfg():
+            result = E.run_task(self.storage, self.make_task(self._graph("skip")))
+        self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["output_md"], "")
+        steps = self.storage.get_auto_run(result["run_id"])["steps"]
+        self.assertEqual([s["status"] for s in steps], ["skipped"])  # 下游没跑
+        self.assertEqual(
+            self.storage.list_auto_tasks()[0]["last_status"], "skipped")
+
+    def test_empty_fetch_without_skip_still_runs(self):
+        with self.llm("按无数据生成"), self.cfg():
+            result = E.run_task(self.storage, self.make_task(self._graph("off")))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["output_md"], "按无数据生成")
+
+    def test_nonempty_fetch_not_skipped(self):
+        self.storage.add_todo("有数据的一条")
+        with self.llm(), self.cfg():
+            result = E.run_task(self.storage, self.make_task(self._graph("skip")))
+        self.assertEqual(result["status"], "ok", result["error"])
+
+    def test_format_rows_empty_marker(self):
+        self.assertEqual(E._format_rows({"columns": ["t"], "rows": []}),
+                         "（查询无结果）")
+
+
+# ==================== AI 查证（工具模式） ====================
+
+
+class ToolsModeTest(EngineTestBase):
+    """ai_generate with_tools=on：模型可调只读工具查证后再产出。"""
+
+    def _task(self):
+        return self.make_task({"nodes": [{
+            "id": "n1", "type": "ai_generate",
+            "params": {"prompt": "汇总待办", "with_tools": "on"}}]})
+
+    def test_tool_loop_feeds_results_and_produces(self):
+        calls = {"n": 0}
+        seen = {"tool_msgs": []}
+
+        def fake_turn(messages, cfg, **kw):
+            calls["n"] += 1
+            seen["tool_msgs"] = [m for m in messages if m.get("role") == "tool"]
+            if calls["n"] == 1:
+                return {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "t1", "type": "function",
+                    "function": {"name": "query_db",
+                                 "arguments": json.dumps(
+                                     {"sql": "SELECT title FROM todos"})}}]}, None
+            return {"role": "assistant", "content": "查证后的结论"}, None
+
+        self.storage.add_todo("工具模式待办")
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.run_task(self.storage, self._task())
+
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertIn("查证后的结论", result["output_md"])
+        self.assertEqual(calls["n"], 2)                # 查证一轮 + 最终产出
+        # 工具结果真的回灌给了模型
+        self.assertTrue(any("工具模式待办" in m["content"]
+                            for m in seen["tool_msgs"]))
+
+    def test_tool_error_feeds_back_not_crash(self):
+        """工具抛错转成文字回喂模型（它据此换姿势），不炸整次生成。"""
+        def fake_turn(messages, cfg, **kw):
+            if not any(m.get("role") == "tool" for m in messages):
+                return {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "t1", "type": "function",
+                    "function": {"name": "read_file",
+                                 "arguments": json.dumps({"path": "/nope/x.txt"})}}]}, None
+            return {"role": "assistant", "content": "兜底结论"}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.run_task(self.storage, self._task())
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertIn("兜底结论", result["output_md"])
+
+    def test_sensitive_path_refused_inside_tool(self):
+        def fake_turn(messages, cfg, **kw):
+            if not any(m.get("role") == "tool" for m in messages):
+                return {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "t1", "type": "function",
+                    "function": {"name": "read_file",
+                                 "arguments": json.dumps({"path": "/root/.ssh/id_rsa"})}}]}, None
+            return {"role": "assistant", "content": "结论"}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.run_task(self.storage, self._task())
+        self.assertEqual(result["status"], "ok")
+        run = self.storage.get_auto_run(result["run_id"])
+        self.assertEqual(run["steps"][0]["status"], "ok")
+
+
+class StructuredOutputTest(EngineTestBase):
+    """output_format=json：无工具回合走 json_mode；工具回合绝不带。"""
+
+    def test_json_format_passes_json_mode(self):
+        seen = {}
+
+        def fake_call(messages, cfg, **kw):
+            seen.update(kw)
+            return '{"a": 1}', None
+
+        graph = {"nodes": [{"id": "n1", "type": "ai_generate",
+                            "params": {"prompt": "x", "output_format": "json"}}]}
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_call), self.cfg():
+            result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(seen.get("json_mode"))
+        self.assertIn('"a": 1', result["output_md"])
+
+    def test_tools_turn_never_carries_json_mode(self):
+        seen = {}
+
+        def fake_turn(messages, cfg, **kw):
+            seen.update(kw)
+            return {"role": "assistant", "content": "文本"}, None
+
+        graph = {"nodes": [{"id": "n1", "type": "ai_generate",
+                            "params": {"prompt": "x", "output_format": "json",
+                                       "with_tools": "on"}}]}
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "ok")
+        self.assertNotIn("json_mode", seen)            # 工具回合不带 json_mode
+
+
+# ==================== HTTP 请求节点 ====================
+
+
+class HttpNodeTest(EngineTestBase):
+    def _task(self, params):
+        return self.make_task({"nodes": [{"id": "n1", "type": "http_fetch",
+                                          "params": params}]})
+
+    def _fake_urlopen(self, code=200, body=b"hello-http"):
+        resp = mock.Mock()
+        resp.status = code
+        resp.read = mock.Mock(return_value=body)
+        cm = mock.MagicMock()
+        cm.__enter__.return_value = resp
+        cm.__exit__.return_value = False
+        return mock.patch("vigil.auto_engine.urllib.request.urlopen",
+                          return_value=cm)
+
+    def test_get_returns_body_with_status(self):
+        with self._fake_urlopen(200, b"payload-42"), self.cfg():
+            result = E.run_task(self.storage, self._task({
+                "method": "GET", "url": "http://example.com/x"}))
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertIn("HTTP 200", result["output_md"])
+        self.assertIn("payload-42", result["output_md"])
+
+    def test_http_error_fails_loudly_with_body(self):
+        # 每次重试都要一个**新**异常实例——HTTPError 的 body 流只能读一次，
+        # 共享实例会在重试时读空（错误详情丢成「请求被拒绝」）
+        def fresh_error(*args, **kwargs):
+            raise urllib.error.HTTPError("http://x", 500, "boom", {},
+                                         io.BytesIO(b"server-down"))
+
+        with mock.patch("vigil.auto_engine.urllib.request.urlopen",
+                        side_effect=fresh_error), self.cfg():
+            result = E.run_task(self.storage, self._task({
+                "method": "GET", "url": "http://example.com/x"}))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("HTTP 500", result["error"])
+        self.assertIn("server-down", result["error"])
+
+    def test_non_http_url_rejected(self):
+        with self.cfg():
+            result = E.run_task(self.storage, self._task({
+                "method": "GET", "url": "ftp://example.com/x"}))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("http", result["error"])
+
+    def test_post_sends_body_and_parsed_headers(self):
+        seen = {}
+
+        def fake_request(url, data=None, method=None, headers=None):
+            seen.update(url=url, data=data, method=method, headers=headers)
+            return mock.Mock()
+
+        with mock.patch("vigil.auto_engine.urllib.request.Request",
+                        side_effect=fake_request), \
+                self._fake_urlopen(200, b"ok"), self.cfg():
+            result = E.run_task(self.storage, self._task({
+                "method": "POST", "url": "http://example.com/api",
+                "headers": "X-Token: abc\nBad-Line",
+                "body": '{"k": 1}'}))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(seen["method"], "POST")
+        self.assertEqual(seen["headers"].get("X-Token"), "abc")   # 坏行忽略
+        self.assertEqual(seen["data"], '{"k": 1}'.encode("utf-8"))
+
+    def test_is_repairable(self):
+        self.assertIn("http_fetch", E.REPAIRABLE_TYPES)
+
+    def test_body_json_invalid_fails_before_send(self):
+        """类型选 JSON 时发送前校验格式——坏请求体不该发出去。
+
+        self.cfg() 会让 AI 自愈尝试介入，而 patch auto_engine 的 urlopen
+        实际是全局 patch（同一 urllib 模块）——把 reports.llm_call 一并
+        mock 掉，自愈路径确定化，才能断言「请求根本没发出去」。"""
+        with self._fake_urlopen(200, b"ok") as fake_open, self.cfg(), \
+                mock.patch("vigil.reports.llm_call",
+                           return_value=(None, "AI 调用失败")):
+            result = E.run_task(self.storage, self._task({
+                "method": "POST", "url": "http://example.com/api",
+                "body_type": "json", "body": '{"k": 不是JSON'}))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("不是合法 JSON", result["error"])
+        fake_open.assert_not_called()            # 校验拦住，没发出去
+
+    def test_body_json_sets_content_type(self):
+        seen = {}
+
+        def fake_request(url, data=None, method=None, headers=None):
+            seen.update(headers=headers)
+            return mock.Mock()
+
+        with mock.patch("vigil.auto_engine.urllib.request.Request",
+                        side_effect=fake_request), \
+                self._fake_urlopen(200, b"ok"), self.cfg():
+            E.run_task(self.storage, self._task({
+                "method": "POST", "url": "http://example.com/api",
+                "body_type": "json", "body": '{"k": 1}'}))
+        self.assertEqual(seen["headers"].get("Content-Type"),
+                         "application/json; charset=utf-8")
+
+    def test_body_form_urlencoded(self):
+        seen = {}
+
+        def fake_request(url, data=None, method=None, headers=None):
+            seen.update(data=data, headers=headers)
+            return mock.Mock()
+
+        with mock.patch("vigil.auto_engine.urllib.request.Request",
+                        side_effect=fake_request), \
+                self._fake_urlopen(200, b"ok"), self.cfg():
+            E.run_task(self.storage, self._task({
+                "method": "POST", "url": "http://example.com/api",
+                "body_type": "form", "body": "name=张三\npage=2"}))
+        self.assertEqual(seen["data"], "name=%E5%BC%A0%E4%B8%89&page=2".encode("utf-8"))
+        self.assertEqual(seen["headers"].get("Content-Type"),
+                         "application/x-www-form-urlencoded")
+
+    def test_query_params_appended_to_url(self):
+        seen = {}
+
+        def fake_request(url, data=None, method=None, headers=None):
+            seen["url"] = url
+            return mock.Mock()
+
+        with mock.patch("vigil.auto_engine.urllib.request.Request",
+                        side_effect=fake_request), \
+                self._fake_urlopen(200, b"ok"), self.cfg():
+            E.run_task(self.storage, self._task({
+                "method": "GET", "url": "http://example.com/list",
+                "params": "page=2\nq=测试 值"}))
+        self.assertIn("page=2", seen["url"])
+        self.assertIn("q=", seen["url"])         # 值已转义，不再含空格
+
+
+# ==================== 写文件节点 ====================
+
+
+class SaveFileTest(EngineTestBase):
+    def test_writes_upstream_output_utf8(self):
+        path = os.path.join(self.workdir, "out", "note.md")
+        graph = {"nodes": [
+            {"id": "n1", "type": "shell_run",
+             "params": {"command": "echo upstream-content"}},
+            {"id": "n2", "type": "save_file",
+             "params": {"path": path, "content_mode": "upstream"}}],
+            "edges": [{"from": "n1", "to": "n2"}]}
+        result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "ok", result["error"])
+        with open(path, "rb") as handle:
+            self.assertIn(b"upstream-content", handle.read())
+        self.assertIn("已写入", result["output_md"])
+
+    def test_append_mode_accumulates(self):
+        path = os.path.join(self.workdir, "log.txt")
+
+        def task():
+            return self.make_task({"nodes": [
+                {"id": "n1", "type": "shell_run",
+                 "params": {"command": "echo line"}},
+                {"id": "n2", "type": "save_file",
+                 "params": {"path": path, "content_mode": "upstream",
+                            "write_mode": "append"}}],
+                "edges": [{"from": "n1", "to": "n2"}]})
+
+        E.run_task(self.storage, task())
+        result = E.run_task(self.storage, task())
+        self.assertEqual(result["status"], "ok", result["error"])
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read().count("line"), 2)
+
+    def test_fixed_content_written_and_sensitive_path_refused(self):
+        path = os.path.join(self.workdir, "fixed.txt")
+        graph = {"nodes": [{"id": "n1", "type": "save_file",
+                            "params": {"path": path, "content_mode": "fixed",
+                                       "content": "固定内容"}}]}
+        result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "ok")
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "固定内容")
+
+        bad = self.make_task({"nodes": [{"id": "n1", "type": "save_file",
+                                         "params": {"path": "/home/u/.ssh/id_rsa",
+                                                    "content_mode": "fixed",
+                                                    "content": "x"}}]})
+        r2 = E.run_task(self.storage, bad)
+        self.assertEqual(r2["status"], "failed")
+        self.assertIn("凭据", r2["error"])
+
+    def test_empty_content_fails_loudly(self):
+        graph = {"nodes": [{"id": "n1", "type": "save_file",
+                            "params": {"path": os.path.join(self.workdir, "e.txt"),
+                                       "content_mode": "upstream"}}]}
+        result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("没有要写入的内容", result["error"])
+
+
+# ==================== 通知节点 ====================
+
+
+class NotifyNodeTest(EngineTestBase):
+    def test_notify_sends_via_notifier(self):
+        sent = []
+
+        class _Notifier:
+            def send_state(self, mon, event, message, duration_ms=None):
+                sent.append((mon, event, message))
+
+        graph = {"nodes": [
+            {"id": "n1", "type": "shell_run",
+             "params": {"command": "echo hello-mid"}},
+            {"id": "n2", "type": "notify",
+             "params": {"title": "中途提醒", "content_mode": "upstream_digest"}}],
+            "edges": [{"from": "n1", "to": "n2"}]}
+        result = E.run_task(self.storage, self.make_task(graph),
+                            notifier=_Notifier())
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertEqual(len(sent), 1)
+        mon, event, message = sent[0]
+        self.assertEqual(event, "auto")
+        self.assertEqual(mon["name"], "中途提醒")
+        self.assertIn("hello-mid", message)
+        self.assertIn("已发送通知", result["output_md"])
+
+    def test_notify_without_notifier_leaves_trail(self):
+        """调试（单步执行）不接渠道——留痕不真的打扰人。"""
+        graph = {"nodes": [{"id": "n1", "type": "notify",
+                            "params": {"content_mode": "fixed",
+                                       "content": "纯留痕"}}]}
+        result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("留痕", result["output_md"])
+
+    def test_notify_failure_is_visible(self):
+        class _Boom:
+            def send_state(self, *args, **kwargs):
+                raise RuntimeError("渠道挂了")
+
+        graph = {"nodes": [{"id": "n1", "type": "notify",
+                            "params": {"content_mode": "fixed", "content": "x"}}]}
+        result = E.run_task(self.storage, self.make_task(graph),
+                            notifier=_Boom())
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("通知发送失败", result["error"])
+
+
+# ==================== 编译自检（试跑 + 自修复） ====================
+
+
+class CompileSelfHealTest(EngineTestBase):
+    def test_dry_run_failure_triggers_repair(self):
+        """SQL 查了不存在的表 → 试跑失败 → 回喂修复器 → 修好再交付。"""
+        self.storage.add_todo("待办一条")
+        bad = [{"id": "n1", "type": "local_fetch",
+                "params": {"source": "sqlite", "sql": "SELECT * FROM nope"}}]
+        good = [{"id": "n1", "type": "local_fetch",
+                 "params": {"source": "sqlite",
+                            "sql": "SELECT title FROM todos"}}]
+        calls = {"n": 0}
+
+        def fake_turn(messages, cfg, **kw):
+            calls["n"] += 1
+            return _emit_graph(bad if calls["n"] == 1 else good), None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.compile_graph(self.storage, "查一下待办")
+
+        self.assertEqual(result["error"], "")
+        self.assertEqual(calls["n"], 2)                # 编译 + 自修复
+        self.assertIn("已自动修复试跑发现的问题", result["notes"])
+        self.assertEqual(result["graph"]["nodes"][0]["params"]["sql"],
+                         "SELECT title FROM todos")
+
+    def test_unrepairable_keeps_graph_with_visible_warning(self):
+        """修不好图照常返回（人看人改），但试跑问题必须写在 notes 里。"""
+        bad = [{"id": "n1", "type": "local_fetch",
+                "params": {"source": "sqlite", "sql": "SELECT * FROM nope"}}]
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        return_value=(_emit_graph(bad), None)), self.cfg():
+            result = E.compile_graph(self.storage, "查一下")
+        self.assertEqual(result["error"], "")
+        self.assertIn("试跑仍未通过", result["notes"])    # 修过但仍失败
+        self.assertIn("SELECT * FROM nope",
+                      result["graph"]["nodes"][0]["params"]["sql"])
+
+    def test_dry_run_skips_side_effect_nodes(self):
+        """shell/脚本/AI 在自检中只占位——exit 9 若真跑会让编译失败。"""
+        msg = _emit_graph([
+            {"id": "n1", "type": "shell_run", "params": {"command": "exit 9"}},
+            {"id": "n2", "type": "ai_generate", "params": {"prompt": "x"}}],
+            [{"from": "n1", "to": "n2"}])
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        return_value=(msg, None)), self.cfg():
+            result = E.compile_graph(self.storage, "随便")
+        self.assertEqual(result["error"], "")
+
+
+# ==================== 对话式编排 ====================
+
+
+class FlowChatTest(EngineTestBase):
+    """flow_chat_turn：检查 → 澄清/提问 → 出图（试跑校验）→ 总结。"""
+
+    def test_asks_question_without_tool_call(self):
+        seen = {}
+
+        def fake_turn(messages, cfg, **kw):
+            seen["msgs"] = messages
+            return {"role": "assistant",
+                    "content": "要统计哪个项目的提交？给我仓库路径或项目名"}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.flow_chat_turn(self.storage, [
+                {"role": "user", "content": "给我做一份周报"}])
+
+        self.assertEqual(result["error"], "")
+        self.assertIn("哪个项目", result["reply"])
+        self.assertIsNone(result["graph"])             # 只回复，不动流程
+        # 用户消息透传 + 编排上下文（节点类型/真实表）进了 system
+        self.assertIn("给我做一份周报", seen["msgs"][1]["content"])
+        self.assertTrue(any("可用节点类型" in m.get("content", "")
+                            for m in seen["msgs"] if m["role"] == "system"))
+
+    def test_commits_graph_then_summarizes(self):
+        self.storage.add_todo("待办一条")
+        good = [{"id": "n1", "type": "local_fetch",
+                 "params": {"source": "sqlite",
+                            "sql": "SELECT title FROM todos"}}]
+        calls = {"n": 0}
+        seen = {"tool_msgs": []}
+
+        def fake_turn(messages, cfg, **kw):
+            calls["n"] += 1
+            seen["tool_msgs"] = [m for m in messages if m.get("role") == "tool"]
+            if calls["n"] == 1:
+                return {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "t1", "type": "function",
+                    "function": {"name": "emit_graph",
+                                 "arguments": json.dumps(
+                                     {"nodes": good, "edges": [],
+                                      "notes": "加一个取数节点"},
+                                     ensure_ascii=False)}}]}, None
+            return {"role": "assistant", "content": "已加一个查待办的取数节点"}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.flow_chat_turn(self.storage, [
+                {"role": "user", "content": "统计我的待办"}])
+
+        self.assertEqual(result["error"], "")
+        self.assertEqual(calls["n"], 2)                # 提交 → 试跑通过 → 总结
+        self.assertIsNotNone(result["graph"])
+        self.assertEqual(len(result["graph"]["nodes"]), 1)
+        self.assertIn("取数节点", result["reply"])
+        self.assertTrue(any("试跑校验" in m["content"]
+                            for m in seen["tool_msgs"]))
+
+    def test_dry_failure_feeds_back_then_fixes(self):
+        """试跑失败回喂：模型修正后重新提交，才允许总结。"""
+        bad = [{"id": "n1", "type": "local_fetch",
+                "params": {"source": "sqlite", "sql": "SELECT * FROM nope"}}]
+        good = [{"id": "n1", "type": "local_fetch",
+                 "params": {"source": "sqlite",
+                            "sql": "SELECT title FROM todos"}}]
+        calls = {"n": 0}
+        seen = {"tool_msgs": []}
+
+        def fake_turn(messages, cfg, **kw):
+            calls["n"] += 1
+            seen["tool_msgs"] = [m for m in messages if m.get("role") == "tool"]
+            graph = bad if calls["n"] == 1 else good
+            if calls["n"] == 3:
+                return {"role": "assistant", "content": "已改成真实存在的表"}, None
+            return {"role": "assistant", "content": None, "tool_calls": [{
+                "id": f"t{calls['n']}", "type": "function",
+                "function": {"name": "emit_graph",
+                             "arguments": json.dumps({"nodes": graph, "edges": []},
+                                                     ensure_ascii=False)}}]}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.flow_chat_turn(self.storage, [
+                {"role": "user", "content": "查待办"}])
+
+        self.assertEqual(result["error"], "")
+        self.assertEqual(calls["n"], 3)                # 提交 → 失败回喂 → 修正 → 总结
+        self.assertEqual(result["graph"]["nodes"][0]["params"]["sql"],
+                         "SELECT title FROM todos")
+        self.assertTrue(any("试跑失败" in m["content"]
+                            for m in seen["tool_msgs"]))
+        self.assertIn("已改成真实存在的表", result["reply"])
+
+    def test_missing_user_message_rejected(self):
+        result = E.flow_chat_turn(
+            self.storage, [{"role": "assistant", "content": "你好"}])
+        self.assertIn("说一句", result["error"])
+
+    def test_invalid_base_graph_surfaces(self):
+        result = E.flow_chat_turn(
+            self.storage, [{"role": "user", "content": "x"}],
+            base_graph={"nodes": [{"id": "a", "type": "ai_generate"},
+                                  {"id": "b", "type": "ai_generate"}],
+                        "edges": [{"from": "a", "to": "b"},
+                                  {"from": "b", "to": "a"}]})
+        self.assertIn("不合法", result["error"])
 
 
 if __name__ == "__main__":

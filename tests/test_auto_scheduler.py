@@ -103,6 +103,97 @@ class AutoSchedulerTest(unittest.TestCase):
             self.scheduler._check_auto_tasks()
             self.assertEqual(submit.call_count, 1)
 
+    # ---------- 间隔调度（kind=interval） ----------
+
+    def test_interval_never_run_fires_immediately(self):
+        """间隔任务从未跑过：启用后第一轮检查就跑（不等某个固定时刻）。"""
+        self._task(kind="interval", hours=6)
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._check_auto_tasks()
+            self.assertEqual(submit.call_count, 1)
+
+    def test_interval_within_gap_skipped(self):
+        task_id = self._task(kind="interval", hours=6)
+        self.storage.mark_auto_task_run(task_id, "ok")   # last_run=现在
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._check_auto_tasks()
+            self.scheduler._check_auto_tasks()
+            self.assertEqual(submit.call_count, 0)       # 间隔未到，绝不重入
+
+    def test_interval_due_after_gap(self):
+        task_id = self._task(kind="interval", hours=1)
+        old = int((datetime.datetime.now()
+                   - datetime.timedelta(hours=2)).timestamp() * 1000)
+        self.storage._execute("UPDATE auto_tasks SET last_run = ? WHERE id = ?",
+                              (old, task_id))
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._check_auto_tasks()
+            self.assertEqual(submit.call_count, 1)
+
+    def test_time_scheduler_ignores_chain_kind(self):
+        """链式任务没有时刻表，绝不从时间调度点燃（由 _fire_chain_tasks 负责）。"""
+        self._task(kind="chain", task_id=999)
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._check_auto_tasks()
+            self.assertEqual(submit.call_count, 0)
+
+    # ---------- 任务链（kind=chain） ----------
+
+    def _mk(self, name, schedule=None):
+        return self.storage.add_auto_task(
+            name, "目标", schedule=schedule or {"kind": "daily", "time": "00:00"},
+            graph={"nodes": [{"id": "n1", "type": "shell_run",
+                              "params": {"command": "echo x"}}]})
+
+    def test_chain_fires_after_upstream_ok(self):
+        up = self._mk("上游任务")
+        down = self._mk("下游任务", schedule={"kind": "chain", "task_id": up})
+        with mock.patch("vigil.auto_engine.run_task",
+                        return_value={"status": "ok"}), \
+                mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._run_auto_task(up)
+        self.assertEqual(submit.call_count, 1)
+        args = submit.call_args.args
+        self.assertEqual(args[1], down)                # 下游任务被点燃
+        self.assertEqual(args[3], "chain")             # trigger=chain
+        self.assertEqual(args[5], 1)                   # 深度 +1
+
+    def test_chain_not_fired_on_failure(self):
+        """失败的链不往下传——下游等上游真正成功。"""
+        up = self._mk("上游任务")
+        self._mk("下游任务", schedule={"kind": "chain", "task_id": up})
+        with mock.patch("vigil.auto_engine.run_task",
+                        return_value={"status": "failed"}), \
+                mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._run_auto_task(up)
+        self.assertEqual(submit.call_count, 0)
+
+    def test_chain_depth_guard(self):
+        """A→B→A 这类环：深度封顶后不再点燃，绝不互相点燃到天荒地老。"""
+        up = self._mk("上游任务")
+        self._mk("下游任务", schedule={"kind": "chain", "task_id": up})
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._fire_chain_tasks(
+                up, depth=self.scheduler.CHAIN_DEPTH_MAX)
+        self.assertEqual(submit.call_count, 0)
+
+    def test_chain_skipped_when_downstream_busy(self):
+        up = self._mk("上游任务")
+        down = self._mk("下游任务", schedule={"kind": "chain", "task_id": up})
+        self.scheduler._auto_inflight.add(down)
+        with mock.patch("vigil.auto_engine.run_task",
+                        return_value={"status": "ok"}), \
+                mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._run_auto_task(up)
+        self.assertEqual(submit.call_count, 0)
+
+    def test_run_task_receives_notifier(self):
+        """通知节点靠 run_task 的 notifier 线程——断开就只剩留痕。"""
+        task_id = self._mk("带通知的任务")
+        with mock.patch("vigil.auto_engine.run_task", return_value={"status": "ok"}) as run:
+            self.scheduler._run_auto_task(task_id)
+        self.assertIs(run.call_args.kwargs.get("notifier"), self.notifier)
+
     # ---------- 执行入口 ----------
 
     def test_run_auto_task_calls_agent_and_clears_inflight(self):
@@ -188,6 +279,23 @@ class AutoNotifyTest(unittest.TestCase):
         bad = {"status": "failed", "output_md": "", "error": "x"}
         self.scheduler._notify_auto_result(self._task("never"), bad, 500)
         self.assertEqual(self.sent, [])
+
+    def test_success_notification_carries_output_digest(self):
+        """成功通知要带产物开头一段——光看「执行成功」不知道跑出了啥。"""
+        ok = {"status": "ok", "output_md": "本日新增待办 3 条，全部完成。\n详情略",
+              "error": ""}
+        self.scheduler._notify_auto_result(self._task("always"), ok, 900)
+        self.assertIn("本日新增待办 3 条", self.sent[0][2])
+
+    def test_skipped_notified_under_failure_mode(self):
+        """skip_empty 跳过不算失败，但「等着产出却啥都没有」必须让用户知道。"""
+        skipped = {"status": "skipped", "output_md": "", "error": ""}
+        self.scheduler._notify_auto_result(self._task("failure"), skipped, 800)
+        self.assertEqual(len(self.sent), 1)
+        mon, event, message = self.sent[0]
+        self.assertEqual(event, "auto")
+        self.assertIn("已跳过", message)
+        self.assertIn("无数据", message)
 
 
 if __name__ == "__main__":

@@ -31,8 +31,9 @@ class NodeTypesTest(unittest.TestCase):
     def test_registry_shape(self):
         types = G.node_types()
         keys = {t["type"] for t in types}
-        self.assertEqual(keys, {"local_fetch", "ai_generate",
-                                "shell_run", "script_run"})
+        self.assertEqual(keys, {"local_fetch", "ai_generate", "condition",
+                                "shell_run", "script_run", "http_fetch",
+                                "save_file", "notify"})
         for item in types:
             self.assertTrue(item["label"])
             self.assertTrue(item["desc"])
@@ -66,6 +67,21 @@ class NodeTypesTest(unittest.TestCase):
     def test_clean_params_rejects_unknown_type(self):
         with self.assertRaises(G.GraphInvalid):
             G.clean_params("nope", {})
+
+    def test_path_fields_have_pickers(self):
+        """所有要填本地路径的字段都必须带选择框标记——漏一个用户就得手敲路径。"""
+        for key in ("shell_run", "script_run"):
+            cwd = next(f for f in G.NODE_TYPES[key]["fields"]
+                       if f["key"] == "cwd")
+            self.assertEqual(cwd.get("picker"), "dir")
+        save_path = next(f for f in G.NODE_TYPES["save_file"]["fields"]
+                         if f["key"] == "path")
+        self.assertEqual(save_path.get("picker"), "save")
+        fetch_paths = [f for f in G.NODE_TYPES["local_fetch"]["fields"]
+                       if f["key"] == "path"]
+        # 取数的 path 只有一个字段，由 source 动态决定 dir/file（不走静态标记）
+        self.assertEqual(len(fetch_paths), 1)
+        self.assertIsNone(fetch_paths[0].get("picker"))
 
 
 class NormalizeTest(unittest.TestCase):

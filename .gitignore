@@ -35,3 +35,8 @@ scratch_*.py
 
 .playwright-cli/
 docs/compose/
+
+# 本地运行输出与预览数据（不入库）
+.preview-auto/
+daily-notes/
+项目笔记/

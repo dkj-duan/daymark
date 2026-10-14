@@ -208,8 +208,9 @@ class AutoApiTest(unittest.TestCase):
     def test_node_types_endpoint(self):
         _, data = self.call("GET", "/api/auto/node_types")
         keys = {t["type"] for t in data["types"]}
-        self.assertEqual(keys, {"local_fetch", "ai_generate",
-                                "shell_run", "script_run"})
+        self.assertEqual(keys, {"local_fetch", "ai_generate", "condition",
+                                "shell_run", "script_run", "http_fetch",
+                                "save_file", "notify"})
 
     def test_compile_requires_goal(self):
         with self.assertRaises(ApiError):
@@ -266,7 +267,58 @@ class AutoApiTest(unittest.TestCase):
             self.call("GET", "/api/auto/compile/status",
                       query={"job_id": ["nope"]})
 
+    def test_compile_revise_sends_base_graph(self):
+        """增量改图：base_graph 进模型提示词，产物仍不落库。"""
+        from tests.test_auto_engine import _emit_graph
+        base = {"nodes": [{"id": "n1", "type": "local_fetch",
+                           "params": {"source": "git",
+                                      "path": os.path.dirname(
+                                          os.path.dirname(os.path.abspath(__file__))),
+                                      "since": "3650d"}}],
+                "edges": []}
+        msg = _emit_graph(base["nodes"] + [
+            {"id": "n2", "type": "ai_generate", "params": {"prompt": "写周报"}}],
+            [{"from": "n1", "to": "n2"}], notes="已补生成节点")
+        seen = {}
+
+        def fake_turn(messages, cfg, **kw):
+            seen["user"] = messages[-1]["content"]
+            seen["system"] = messages[0]["content"]
+            return msg, None
+
+        with mock.patch("vigil.reports.llm_tool_turn", side_effect=fake_turn), \
+                mock.patch("vigil.settings_contract.llm_config",
+                           return_value={"api_key": "sk", "model": "m"}):
+            _, data = self.call("POST", "/api/auto/compile",
+                                {"goal": "后面接一个生成周报的节点",
+                                 "base_graph": base})
+            status = self._poll_compile(data["job_id"])
+
+        self.assertEqual(status["status"], "done")
+        self.assertEqual(len(status["graph"]["nodes"]), 2)
+        self.assertIn("当前流程图", seen["user"])
+        self.assertIn("n1", seen["user"])                 # 原图进了上下文
+        self.assertIn("修改器", seen["system"])           # 用的是修改器提示词
+
     # ---------- 节点级：AI 填参 / 单步执行 ----------
+
+    def test_flow_chat_job_returns_reply(self):
+        """对话式编排：一轮 = 一个后台 job，status 带回复；空消息 400。"""
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        return_value=({"role": "assistant",
+                                       "content": "要统计哪个项目的提交？"}, None)), \
+                mock.patch("vigil.settings_contract.llm_config",
+                           return_value={"api_key": "sk", "model": "m"}):
+            _, data = self.call("POST", "/api/auto/flow-chat",
+                                {"messages": [{"role": "user",
+                                               "content": "做一份周报"}],
+                                 "name": "测试"})
+            status = self._poll_compile(data["job_id"])
+        self.assertEqual(status["status"], "done")
+        self.assertIn("哪个项目", status["reply"])
+        self.assertEqual(status["graph"], {})
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/auto/flow-chat", {"messages": []})
 
     def test_node_generate_requires_hint(self):
         with self.assertRaises(ApiError):
@@ -336,9 +388,15 @@ class AutoApiTest(unittest.TestCase):
             self._create(schedule={"kind": "daily", "time": "25:00"})
         with self.assertRaises(ApiError):
             self._create(schedule={"kind": "weekly", "day": 7, "time": "09:00"})
+        with self.assertRaises(ApiError):
+            self._create(schedule={"kind": "interval", "hours": 0})
+        with self.assertRaises(ApiError):
+            self._create(schedule={"kind": "interval", "hours": 73})
         # 不传 time 时落到默认 09:00，不算错
         task = self._create(schedule={"kind": "daily"})
         self.assertEqual(task["schedule"]["time"], "09:00")
+        task = self._create(schedule={"kind": "interval", "hours": 6})
+        self.assertEqual(task["schedule"], {"kind": "interval", "hours": 6})
 
     # ---------- 投递密钥掩码 ----------
 
@@ -408,6 +466,64 @@ class AutoApiTest(unittest.TestCase):
         self.assertIn("不存在", str(ctx.exception))   # 归属校验（不是 409）
 
     # ---------- 数据源预览 ----------
+
+    def test_chain_schedule_validation(self):
+        """链式调度：必须指向上游任务，且不能引用自己或不存在/将来才建的任务。"""
+        with self.assertRaises(ApiError):
+            self._create(schedule={"kind": "chain"})                 # 缺 task_id
+        with self.assertRaises(ApiError):
+            self._create(name="x",
+                         schedule={"kind": "chain", "task_id": 424242})
+        other = self._create(name="上游任务")
+        task = self._create(name="下游任务",
+                            schedule={"kind": "chain", "task_id": other["id"]})
+        self.assertEqual(task["schedule"],
+                         {"kind": "chain", "task_id": other["id"]})
+        with self.assertRaises(ApiError):                            # 自己引用自己
+            self.call("POST", "/api/auto/tasks/save",
+                      {"id": other["id"], "name": other["name"],
+                       "schedule": {"kind": "chain", "task_id": other["id"]}})
+
+    def test_tasks_payload_carries_health_stats(self):
+        task = self._create()
+        run_id = self.storage.start_auto_run(task["id"], "manual")
+        self.storage.finish_auto_run(run_id, "ok", steps=[], output_md="x")
+        _, data = self.call("GET", "/api/auto/tasks")
+        stats = data["tasks"][0]["stats"]
+        self.assertEqual(stats["runs"], 1)
+        self.assertEqual(stats["ok_rate"], 100)
+        self.assertIn("avg_ms", stats)
+        self.assertIn("repairs", stats)
+
+    def test_apply_repair_fixes_graph_params(self):
+        """自愈固化：只回写带 fixed_params 标记的节点，参数照常过归一。"""
+        task = self._create(graph={"nodes": [{"id": "n1",
+                                              "type": "local_fetch",
+                                              "params": {"source": "sqlite",
+                                                         "sql": "SELECT * FROM nope"}}],
+                                   "edges": []})
+        run_id = self.storage.start_auto_run(task["id"], "manual")
+        self.storage.save_auto_run_steps(run_id, [
+            {"node_id": "n1", "title": "取数", "status": "ok",
+             "fixed_params": {"source": "sqlite",
+                              "sql": "SELECT title FROM todos",
+                              "max_chars": 5000}}])
+        _, data = self.call("POST", "/api/auto/tasks/apply-repair",
+                            {"run_id": run_id})
+        self.assertEqual(data["applied"], 1)
+        node = data["task"]["graph"]["nodes"][0]
+        self.assertEqual(node["params"]["sql"], "SELECT title FROM todos")
+        self.assertLessEqual(node["params"]["max_chars"], 200_000)
+
+        # 没有可固化内容 → 400
+        run_id2 = self.storage.start_auto_run(task["id"], "manual")
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/auto/tasks/apply-repair",
+                      {"run_id": run_id2})
+
+    def test_apply_repair_unknown_run(self):
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/auto/tasks/apply-repair", {"run_id": 424242})
 
     def test_sources_preview_hides_credential_tables(self):
         _, data = self.call("GET", "/api/auto/sources")
@@ -499,6 +615,22 @@ class AutoPagePayloadContractTest(unittest.TestCase):
         src = self.PAGE.read_text(encoding="utf-8")
         self.assertIn("resume_run_id", src,
                       "失败续跑的 resume_run_id 没进运行 payload")
+
+    def test_payload_sends_interval_schedule_and_base_graph(self):
+        src = self.PAGE.read_text(encoding="utf-8")
+        self.assertIn("interval", src,
+                      "间隔调度没进前端（保存不上 interval）")
+        self.assertIn("base_graph", src,
+                      "增量改图的 base_graph 没进编译 payload")
+
+    def test_payload_covers_chain_and_apply_repair(self):
+        src = self.PAGE.read_text(encoding="utf-8")
+        self.assertIn("chain", src,
+                      "链式调度没进前端（保存不上 chain）")
+        self.assertIn("apply-repair", src,
+                      "自愈固化的 apply-repair 调用没进前端")
+        self.assertIn("flow-chat", src,
+                      "对话式编排的 flow-chat 调用没进前端")
 
 
 if __name__ == "__main__":

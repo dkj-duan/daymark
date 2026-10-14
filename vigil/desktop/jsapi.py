@@ -86,9 +86,44 @@ def _make_js_api_class(storage, api_holder=None):
 
         def pick_folder(self, start_dir=""):
             """原生文件夹选择对话框，返回绝对路径（取消返回空串）。"""
-            paths = self._pick_paths(what="文件夹", folder=True,
-                                     start_dir=str(start_dir or "").strip())
+            start = str(start_dir or "").strip()
+            if start and os.path.isfile(start):
+                start = os.path.dirname(start)
+            elif start and not os.path.isdir(start):
+                start = ""
+            paths = self._pick_paths(what="文件夹", folder=True, start_dir=start)
             return paths[0] if paths else ""
+
+        def pick_save_path(self, start_dir="", default_name=""):
+            """另存为对话框，返回目标文件路径（取消返回空串）。
+
+            写文件节点用：选「保存到哪」，可带默认文件名。SAVE_DIALOG 返回
+            单个字符串（与 OPEN 的列表不同），旧版 pywebview 不认识
+            save_filename 参数时退回基础对话框。
+            """
+            try:
+                import webview as wv
+                win = wv.windows[0] if wv.windows else None
+                kind = getattr(wv, "SAVE_DIALOG", None)
+                if not win or kind is None:
+                    return ""
+                kwargs = {}
+                start = str(start_dir or "").strip()
+                if start and os.path.isfile(start):
+                    start = os.path.dirname(start)
+                if start and os.path.isdir(start):
+                    kwargs["directory"] = start
+                if str(default_name or "").strip():
+                    kwargs["save_filename"] = str(default_name).strip()
+                try:
+                    result = (win.create_file_dialog(kind, **kwargs) if kwargs
+                              else win.create_file_dialog(kind))
+                except (TypeError, ValueError):
+                    result = win.create_file_dialog(kind)
+                return str(result or "").strip()
+            except Exception:
+                log.exception("选择保存位置失败")
+                return ""
 
         def open_path(self, path):
             """在系统资源管理器中打开目录；若为文件则定位到该文件。"""

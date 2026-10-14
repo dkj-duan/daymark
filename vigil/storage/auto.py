@@ -226,6 +226,18 @@ class AutoStorageMixin:
             "SELECT * FROM auto_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?",
             (task_id, limit), lambda r: self._auto_run_row(r, with_steps=False))
 
+    def count_auto_repairs(self, task_id: int, limit: int = 20) -> int:
+        """统计最近 N 次运行里发生过 AI 自愈的次数（一次运行算一次）。
+
+        steps JSON 里带 fixed_params 标记即发生过自愈；用 LIKE 扫描
+        而不是解析全量 steps——健康度是列表页的轻量聚合。
+        """
+        limit = max(1, min(int(limit or 20), 100))
+        rows = self._fetch_all(
+            "SELECT steps FROM auto_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?",
+            (task_id, limit))
+        return sum(1 for r in rows if '"fixed_params"' in (r["steps"] or ""))
+
     def prune_auto_runs(self, task_id: int, keep: int = 50):
         """每个任务只留最近 keep 次执行：留痕有价值但不必无限增长。"""
         keep = max(1, int(keep or 50))
