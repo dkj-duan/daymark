@@ -81,13 +81,17 @@ CREATE TABLE IF NOT EXISTS reports (
     UNIQUE(kind, period)
 );
 
--- 自动化任务：一条任务一行。sources/schedule/deliver 三类配置以 JSON 文本落库，
--- 形状随功能演进（加数据源类型、加投递方式）不需要改表结构。
+-- 自动化任务：一条任务一行。
+--   goal     用户最初那句自然语言需求（编译的输入，留档便于重新编排）
+--   graph    节点图 JSON {nodes:[{id,type,title,x,y,params}],edges:[{id,from,to}]}
+--            这是任务的**本体**：执行时严格按它跑，用户可在画布上改。
+--   schedule/deliver/sources 为 JSON 文本，形状演进不改表结构。
 CREATE TABLE IF NOT EXISTS auto_tasks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     name        TEXT NOT NULL,
-    goal        TEXT NOT NULL DEFAULT '',      -- 自然语言目标，喂给 AI 的指令
-    sources     TEXT NOT NULL DEFAULT '[]',    -- 数据源清单 JSON
+    goal        TEXT NOT NULL DEFAULT '',      -- 自然语言需求，编译成 graph 的输入
+    graph       TEXT NOT NULL DEFAULT '{}',    -- 节点图 JSON（任务本体）
+    sources     TEXT NOT NULL DEFAULT '[]',    -- 数据源清单 JSON（旧字段，保留兼容）
     schedule    TEXT NOT NULL DEFAULT '{}',    -- 调度 JSON
     deliver     TEXT NOT NULL DEFAULT '{}',    -- 投递配置 JSON
     enabled     INTEGER NOT NULL DEFAULT 1,
@@ -97,8 +101,8 @@ CREATE TABLE IF NOT EXISTS auto_tasks (
     updated_at  INTEGER NOT NULL
 );
 
--- 每次执行留痕：AI 现场编排的结果不可复现，这行记录是唯一的事后凭据。
--- steps 存「AI 调了哪些工具、拿到什么」的序列，前端据此展示执行步骤。
+-- 每次执行留痕：逐节点记录「这一步读了什么、产出了什么、花了多久」。
+-- steps 是节点执行序列 JSON，前端据此画执行进度与排查。
 CREATE TABLE IF NOT EXISTS auto_runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id     INTEGER NOT NULL,

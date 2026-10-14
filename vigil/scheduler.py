@@ -564,8 +564,8 @@ class Scheduler:
             task = self.storage.get_auto_task(task_id)
             if not task or not task["enabled"]:
                 return
-            from . import auto_agent
-            auto_agent.run_task(self.storage, task, trigger=trigger, run_id=run_id)
+            from . import auto_engine
+            auto_engine.run_task(self.storage, task, trigger=trigger, run_id=run_id)
         except Exception:
             log.exception("自动化任务执行异常 id=%s", task_id)
         finally:

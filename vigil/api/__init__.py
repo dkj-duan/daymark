@@ -170,6 +170,8 @@ class Api(
             ("GET", re.compile(r"^/api/auto/tasks$"), self.auto_tasks),
             ("GET", re.compile(r"^/api/auto/tasks/(\d+)$"), self.auto_task_get),
             ("POST", re.compile(r"^/api/auto/tasks/save$"), self.auto_task_save),
+            ("POST", re.compile(r"^/api/auto/compile$"), self.auto_compile),
+            ("GET", re.compile(r"^/api/auto/node_types$"), self.auto_node_types),
             ("POST", re.compile(r"^/api/auto/tasks/delete$"), self.auto_task_delete),
             ("POST", re.compile(r"^/api/auto/tasks/toggle$"), self.auto_task_toggle),
             ("POST", re.compile(r"^/api/auto/tasks/run$"), self.auto_task_run),

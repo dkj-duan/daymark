@@ -1,6 +1,9 @@
-"""自动化任务：对话创建、任务管理、执行留痕与只读数据源预览。
+"""自动化任务：把需求编译成节点图、任务管理、执行留痕。
 
 方法定义在 Mixin 上，由 vigil.api.Api 继承，对外仍是 Api 实例方法。
+
+任务的**本体是节点图**（`auto_tasks.graph`）：用户在画布上改节点参数，
+执行时严格按图跑。`goal` 只是最初那句自然语言需求，用来重新编排。
 
 安全约定：deliver.headers 里通常放鉴权 token，接口输出一律掩码成 ***；
 保存时值为 *** 或空串表示「保持原值」，null 表示删除该 header。
@@ -18,6 +21,7 @@ from .common import (
 _MASK = "***"
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _DELIVER_FIELDS = ("type", "url", "method", "body_template")
+GOAL_MAX = 2000
 
 
 def _mask_deliver(deliver) -> dict:
@@ -76,16 +80,6 @@ def _valid_schedule(raw) -> dict:
     return out
 
 
-def _valid_sources(raw) -> list:
-    """数据源清单。当前只支持「本应用 SQLite（只读）」一种，形状留列表以便扩展。"""
-    items = raw if isinstance(raw, list) else []
-    out = []
-    for item in items:
-        if isinstance(item, dict) and str(item.get("type") or "") == "sqlite":
-            out.append({"type": "sqlite"})
-    return out or [{"type": "sqlite"}]
-
-
 class AutoApiMixin:
 
     # ---------- 任务 ----------
@@ -103,15 +97,29 @@ class AutoApiMixin:
         return 200, {"task": task}
 
     def auto_task_save(self, match, query, body):
-        """新建或更新任务。带 id 走更新，否则新建。"""
+        """新建或更新任务。带 id 走更新，否则新建。
+
+        `graph` 是任务本体，经 auto_graph.normalize 清洗校验（类型、参数区间、
+        连线指向、成环）后才落库——执行器拿到的永远是可直接跑的图。
+        允许先建空任务、再在画布上搭流程，所以 graph 可以为空。
+        """
+        from .. import auto_graph
+
         name = str(body.get("name") or "").strip()
         if not name:
             raise ApiError(400, "任务名称不能为空")
         goal = str(body.get("goal") or "").strip()
-        if not goal:
-            raise ApiError(400, "请填写任务目标，告诉 AI 要做什么")
-        sources = _valid_sources(body.get("sources"))
+        if len(goal) > GOAL_MAX:
+            raise ApiError(400, f"需求描述请控制在 {GOAL_MAX} 字以内")
         schedule = _valid_schedule(body.get("schedule"))
+
+        graph_given = "graph" in body
+        graph = {}
+        if graph_given and body.get("graph"):
+            try:
+                graph = auto_graph.normalize(body.get("graph"))
+            except auto_graph.GraphInvalid as exc:
+                raise ApiError(400, f"流程不合法：{exc}") from None
 
         raw_id = body.get("id")
         if raw_id:
@@ -119,20 +127,46 @@ class AutoApiMixin:
             old = self.storage.get_auto_task(task_id)
             if not old:
                 raise ApiError(404, "任务不存在")
-            deliver = _merge_deliver(old["deliver"], body.get("deliver"))
-            self.storage.update_auto_task(
-                task_id, name=name, goal=goal, sources=sources,
-                schedule=schedule, deliver=deliver,
-                enabled=bool(body.get("enabled", old["enabled"])))
-            task = self.storage.get_auto_task(task_id)
+            fields = {"name": name, "goal": goal, "schedule": schedule,
+                      "deliver": _merge_deliver(old["deliver"], body.get("deliver")),
+                      "enabled": bool(body.get("enabled", old["enabled"]))}
+            # 不传 graph 就保持原流程——只改名字/调度不该把画布清空
+            if graph_given:
+                fields["graph"] = graph
+            self.storage.update_auto_task(task_id, **fields)
         else:
             deliver = _merge_deliver({}, body.get("deliver"))
             task_id = self.storage.add_auto_task(
-                name, goal, sources, schedule, deliver,
-                bool(body.get("enabled", True)))
-            task = self.storage.get_auto_task(task_id)
+                name, goal, sources=[], schedule=schedule, deliver=deliver,
+                enabled=bool(body.get("enabled", True)), graph=graph)
+        task = self.storage.get_auto_task(task_id)
         task["deliver"] = _mask_deliver(task["deliver"])
         return 200, {"ok": True, "task": task}
+
+    def auto_compile(self, match, query, body):
+        """把一句自然语言需求编译成节点图。
+
+        **不落库**——先回给前端画在画布上，用户确认或改完再走 save。
+        这样「AI 编排的结果」始终经过人眼，不会被直接执行。
+        """
+        from .. import auto_engine
+
+        goal = str(body.get("goal") or "").strip()
+        if not goal:
+            raise ApiError(400, "请先描述你想要的任务")
+        if len(goal) > GOAL_MAX:
+            raise ApiError(400, f"需求描述请控制在 {GOAL_MAX} 字以内")
+        result = auto_engine.compile_graph(
+            self.storage, goal, name=str(body.get("name") or "")[:120])
+        if result.get("error"):
+            raise ApiError(400, result["error"])
+        return 200, {"graph": result.get("graph") or {},
+                     "notes": result.get("notes") or ""}
+
+    def auto_node_types(self, match, query, body):
+        """节点类型清单：前端据此泛型渲染参数表单，不在前端写死字段。"""
+        from .. import auto_graph
+        return 200, {"types": auto_graph.node_types()}
 
     def auto_task_delete(self, match, query, body):
         task_id = _clamp_int(body.get("id"), 1, 10 ** 9, 0)

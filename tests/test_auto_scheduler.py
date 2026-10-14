@@ -108,7 +108,7 @@ class AutoSchedulerTest(unittest.TestCase):
     def test_run_auto_task_calls_agent_and_clears_inflight(self):
         task_id = self._task()
         self.scheduler._auto_inflight.add(task_id)
-        with mock.patch("vigil.auto_agent.run_task",
+        with mock.patch("vigil.auto_engine.run_task",
                         return_value={"status": "ok"}) as run:
             self.scheduler._run_auto_task(task_id)
         run.assert_called_once()
@@ -119,14 +119,14 @@ class AutoSchedulerTest(unittest.TestCase):
         """引擎抛异常不能把调度线程带走，inflight 也要清干净。"""
         task_id = self._task()
         self.scheduler._auto_inflight.add(task_id)
-        with mock.patch("vigil.auto_agent.run_task", side_effect=RuntimeError("boom")):
+        with mock.patch("vigil.auto_engine.run_task", side_effect=RuntimeError("boom")):
             self.scheduler._run_auto_task(task_id)     # 不该抛出
         self.assertNotIn(task_id, self.scheduler._auto_inflight)
 
     def test_run_auto_task_skips_disabled(self):
         task_id = self._task()
         self.storage.update_auto_task(task_id, enabled=False)
-        with mock.patch("vigil.auto_agent.run_task") as run:
+        with mock.patch("vigil.auto_engine.run_task") as run:
             self.scheduler._run_auto_task(task_id)
         run.assert_not_called()
 

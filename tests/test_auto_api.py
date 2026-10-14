@@ -112,10 +112,77 @@ class AutoApiTest(unittest.TestCase):
         with self.assertRaises(ApiError):
             self.call("POST", "/api/auto/tasks/run", {"id": task["id"]})
 
-    def test_required_fields(self):
-        for body in ({"goal": "x"}, {"name": "x"}):
-            with self.assertRaises(ApiError):
-                self.call("POST", "/api/auto/tasks/save", body)
+    def test_name_required_but_goal_optional(self):
+        """goal 只是编译用的原始需求，任务本体是 graph，所以可以为空。"""
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/auto/tasks/save", {"goal": "x"})
+        _, data = self.call("POST", "/api/auto/tasks/save", {"name": "只有名字"})
+        self.assertTrue(data["task"]["id"])
+        self.assertEqual(data["task"]["goal"], "")
+
+    def test_oversized_goal_rejected(self):
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/auto/tasks/save",
+                      {"name": "x", "goal": "字" * 3000})
+
+    # ---------- 节点图 ----------
+
+    def test_save_normalizes_graph(self):
+        _, data = self.call("POST", "/api/auto/tasks/save", {
+            "name": "带流程", "goal": "统计待办",
+            "graph": {"nodes": [{"id": "n1", "type": "local_fetch",
+                                 "params": {"source": "sqlite",
+                                            "sql": "SELECT 1",
+                                            "max_chars": 10 ** 9}}],
+                      "edges": []}})
+        node = data["task"]["graph"]["nodes"][0]
+        self.assertLessEqual(node["params"]["max_chars"], 200_000)   # 已夹回
+        self.assertEqual(node["params"]["since"], "7d")              # 已补默认
+
+    def test_invalid_graph_rejected(self):
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", "/api/auto/tasks/save", {
+                "name": "成环", "goal": "x",
+                "graph": {"nodes": [{"id": "a", "type": "ai_generate"},
+                                    {"id": "b", "type": "ai_generate"}],
+                          "edges": [{"from": "a", "to": "b"},
+                                    {"from": "b", "to": "a"}]}})
+        self.assertIn("流程不合法", str(ctx.exception))
+
+    def test_update_without_graph_keeps_existing_flow(self):
+        """只改名字/调度时不该把画布清空——这是很容易踩的坑。"""
+        task = self._create(graph={"nodes": [{"id": "n1", "type": "ai_generate",
+                                              "params": {"prompt": "写"}}],
+                                   "edges": []})
+        self.assertEqual(len(task["graph"]["nodes"]), 1)
+        self.call("POST", "/api/auto/tasks/save",
+                  {"id": task["id"], "name": "改了名字", "goal": task["goal"],
+                   "schedule": task["schedule"]})
+        _, data = self.call("GET", f"/api/auto/tasks/{task['id']}")
+        self.assertEqual(data["task"]["name"], "改了名字")
+        self.assertEqual(len(data["task"]["graph"]["nodes"]), 1)
+
+    def test_node_types_endpoint(self):
+        _, data = self.call("GET", "/api/auto/node_types")
+        keys = {t["type"] for t in data["types"]}
+        self.assertEqual(keys, {"local_fetch", "ai_generate"})
+
+    def test_compile_requires_goal(self):
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/auto/compile", {"goal": "  "})
+
+    def test_compile_returns_graph_without_saving(self):
+        from tests.test_auto_engine import _emit_graph
+        msg = _emit_graph([{"id": "n1", "type": "ai_generate",
+                            "params": {"prompt": "写周报"}}], notes="一步到位")
+        with mock.patch("vigil.reports.llm_tool_turn", return_value=(msg, None)), \
+                mock.patch("vigil.settings_contract.llm_config",
+                           return_value={"api_key": "sk", "model": "m"}):
+            _, data = self.call("POST", "/api/auto/compile",
+                                {"goal": "帮我写周报"})
+        self.assertEqual(len(data["graph"]["nodes"]), 1)
+        self.assertEqual(data["notes"], "一步到位")
+        self.assertEqual(self.storage.list_auto_tasks(), [])   # 没落库
 
     # ---------- 调度校验 ----------
 

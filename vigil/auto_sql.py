@@ -5,7 +5,7 @@
 也不可能改坏用户的数据。工具面就三个——list_tables / describe_table / query。
 
 ## 依赖方向
-只依赖标准库。上层（auto_agent）传库路径进来，本模块不反向引用 api/ 或 storage/。
+只依赖标准库。上层（auto_engine）传库路径进来，本模块不反向引用 api/ 或 storage/。
 
 ## 为什么另开连接，而不是复用 Storage
 Storage 是读写单连接。AI 生成的 SQL 一旦带上写语句（幻觉、或用户诱导），

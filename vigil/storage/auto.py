@@ -1,15 +1,15 @@
 """自动化任务的存取 Mixin：任务本体 + 每次执行留痕，由 storage_core.Storage 组合。
 
-职责：auto_tasks / auto_runs 两张表的读写。数据源、调度、投递三类配置以 JSON
-文本落库——形状随功能演进（加数据源类型、加投递方式）不需要动表结构；读取时
-统一解析回 dict/list。
+职责：auto_tasks / auto_runs 两张表的读写。任务的 `graph`（节点图）与
+sources/schedule/deliver 三类配置都以 JSON 文本落库——形状随功能演进
+（加节点类型、加调度方式）不需要动表结构；读取时统一解析回 dict/list。
 
 依赖方向：只依赖 .util 与 core 提供的 _execute / _fetch_* / _patch_row，
 不反向引用 api/ 或领域层。
 
-为什么产物与步骤要限长：AI 现场编排可能死循环或吐超长正文，直接入库会把
-单行撑到几十 MB，同步与备份都跟着遭殃。超限只截断不报错——留痕宁可残缺，
-不能因为写不进去把整次执行判为失败。
+为什么产物与步骤要限长：节点可能产出超长正文（整份文件、大查询结果），直接
+入库会把单行撑到几十 MB，同步与备份都跟着遭殃。超限只截断不报错——留痕宁可
+残缺，不能因为写不进去把整次执行判为失败。
 """
 import json
 import logging
@@ -54,6 +54,7 @@ class AutoStorageMixin:
             "id": row["id"],
             "name": row["name"] or "",
             "goal": row["goal"] or "",
+            "graph": _loads(row["graph"], {}),
             "sources": _loads(row["sources"], []),
             "schedule": _loads(row["schedule"], {}),
             "deliver": _loads(row["deliver"], {}),
@@ -65,12 +66,14 @@ class AutoStorageMixin:
         }
 
     def add_auto_task(self, name: str, goal: str = "", sources=None,
-                      schedule=None, deliver=None, enabled: bool = True) -> int:
+                      schedule=None, deliver=None, enabled: bool = True,
+                      graph=None) -> int:
         t = now_ms()
         cur = self._execute(
-            "INSERT INTO auto_tasks (name, goal, sources, schedule, deliver,"
-            " enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO auto_tasks (name, goal, graph, sources, schedule, deliver,"
+            " enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (str(name or "")[:120], str(goal or ""),
+             _dump(graph if graph is not None else {}),
              _dump(sources if sources is not None else []),
              _dump(schedule if schedule is not None else {}),
              _dump(deliver if deliver is not None else {}),
@@ -91,11 +94,11 @@ class AutoStorageMixin:
             mapper=self._auto_task_row)
 
     def update_auto_task(self, task_id: int, **fields) -> bool:
-        """白名单部分更新；sources/schedule/deliver 以 JSON 序列化入库。"""
+        """白名单部分更新；graph/sources/schedule/deliver 以 JSON 序列化入库。"""
         return self._patch_row(
             "auto_tasks", task_id, fields,
             {"name": lambda v: str(v or "")[:120], "goal": lambda v: str(v or ""),
-             "sources": _dump, "schedule": _dump, "deliver": _dump,
+             "graph": _dump, "sources": _dump, "schedule": _dump, "deliver": _dump,
              "enabled": bool_int},
             touch="updated_at")
 
@@ -139,11 +142,17 @@ class AutoStorageMixin:
         return cur.lastrowid
 
     def save_auto_run_steps(self, run_id: int, steps):
-        """增量写步骤：AI 编排每走一步就落一次，前端轮询即可看到实时进度。"""
+        """增量写步骤：每跑完一个节点就落一次，前端轮询即可看到实时进度。
+
+        步骤形状（按节点）：{node_id, type, title, status, detail, result,
+        error, ms}。多留几个字段是为了让界面能画出「哪个节点、什么状态、
+        输入输出各是什么」，而不仅是流水账。
+        """
         items = list(steps or [])[:STEP_MAX]
         for item in items:
             if isinstance(item, dict):
-                for key in ("title", "detail", "result"):
+                for key in ("node_id", "type", "title", "status",
+                            "detail", "result", "error"):
                     if key in item:
                         item[key] = _clip(item.get(key), STEP_TEXT_MAX)
         self._execute("UPDATE auto_runs SET steps = ? WHERE id = ?",
