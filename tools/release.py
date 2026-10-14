@@ -69,6 +69,25 @@ def set_version(new_ver: str):
     print(f"✓ 版本号已写入 vigil/__init__.py：{new_ver}")
 
 
+def _ensure_build_deps() -> None:
+    """PyInstaller 构建依赖预检：缺 PyInstaller/packaging 时自动补装。
+
+    真实事故（2026-10-15）：packaging 只剩在内嵌 Python 的 site-packages
+    里，用户/系统站点都没有——PyInstaller（装在用户站点）一启动就
+    ModuleNotFoundError。预检直接用 sys.executable 试导入，缺什么装什么，
+    不依赖「上次构建时它还在」的记忆。
+    """
+    probe = ("import importlib.util, sys; ok = all("
+             "importlib.util.find_spec(m) for m in ('PyInstaller', 'packaging')); "
+             "sys.exit(0 if ok else 1)")
+    r = subprocess.run([sys.executable, "-c", probe])
+    if r.returncode == 0:
+        return
+    print("⚠ 构建依赖缺失（PyInstaller / packaging），自动补装…")
+    run([sys.executable, "-m", "pip", "install", "--quiet",
+         "pyinstaller", "packaging"])
+
+
 def find_iscc() -> str:
     """按 build_desktop.bat 同样的顺序找 Inno Setup 6。"""
     candidates = [
