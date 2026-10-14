@@ -56,6 +56,9 @@ export default function IpPanel() {
   const local = info?.local || [];
   const dns = info?.dns || [];
   const main = forx || (dom ? { ip: dom.ip } : null);
+  // 整个 /api/ip/info 失败（如 502）时也要有失败态：pub 是空对象，
+  // 只判 pub.success === false 会让公网卡片整个空白、看不出发生了什么
+  const apiError = info && info.ok === false ? (info.error || '获取失败') : null;
 
   return (
     <div className="ip-panel">
@@ -72,9 +75,9 @@ export default function IpPanel() {
           </Tooltip>
         </div>
         {loading && <div className="ip-lat-loading">正在探测国内/国外出口与 DNS…</div>}
-        {!loading && pub.success === false && (
+        {!loading && (pub.success === false || apiError) && (
           <div className="ip-hero-error">
-            <span>{pub.error || '公网出口查询失败'}</span>
+            <span>{pub.error || apiError || '公网出口查询失败'}</span>
             <Button size="small" onClick={() => setReloadKey((k) => k + 1)}>重试</Button>
           </div>
         )}

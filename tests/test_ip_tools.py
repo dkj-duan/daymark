@@ -6,6 +6,7 @@ import os
 import struct
 import sys
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -111,6 +112,29 @@ class PublicInfoTest(unittest.TestCase):
         self.assertFalse(out["dual"])
         self.assertEqual(out["foreign"]["ip"], "103.151.172.34")
 
+    def test_foreign_fail_still_ok(self):
+        # 回归：国外源 result 曾没包 try，单源超时会冲出去把整页打成 502
+        with mock.patch.object(ip_tools, "_from_domestic",
+                               return_value=dict(self.DOM)), \
+                mock.patch.object(ip_tools, "_from_foreign",
+                                  side_effect=TimeoutError("t")):
+            out = ip_tools.public_info()
+        self.assertTrue(out["success"])
+        self.assertIsNone(out["foreign"])
+        self.assertEqual(out["domestic"]["ip"], self.DOM["ip"])
+
+    def test_hanging_source_cut_by_budget(self):
+        def _hang(*a, **k):
+            time.sleep(2)
+            return None
+        with mock.patch.object(ip_tools, "_from_domestic", side_effect=_hang), \
+                mock.patch.object(ip_tools, "_from_foreign", side_effect=_hang), \
+                mock.patch.object(ip_tools, "_PUB_SRC_BUDGET", 0.2):
+            t0 = time.time()
+            out = ip_tools.public_info()
+        self.assertLess(time.time() - t0, 1.0)     # 到点返回，不 join 残留线程
+        self.assertFalse(out["success"])
+
     def test_both_fail_returns_error_shape(self):
         with mock.patch.object(ip_tools, "_from_domestic",
                                side_effect=OSError("net")), \
@@ -118,6 +142,125 @@ class PublicInfoTest(unittest.TestCase):
             out = ip_tools.public_info()
         self.assertFalse(out["success"])
         self.assertIn("失败", out["error"])
+
+
+class InfoReportTest(unittest.TestCase):
+    """info_report 的降级与封顶：任一源挂掉/挂起都不拖垮整页。"""
+
+    def test_degrades_per_block_when_sources_fail(self):
+        with mock.patch.object(ip_tools, "_from_domestic",
+                               side_effect=OSError("net")), \
+                mock.patch.object(ip_tools, "_from_foreign",
+                                  side_effect=TimeoutError("t")), \
+                mock.patch.object(ip_tools, "dns_out", side_effect=OSError("udp")):
+            out = ip_tools.info_report()
+        self.assertTrue(out["ok"])                  # 200 形状，不整体抛
+        self.assertFalse(out["public"]["success"])
+        self.assertIn("失败", out["public"]["error"])
+        self.assertEqual(out["dns"], [])
+        self.assertIsInstance(out["local"], list)   # 内网块是本地探测，不受牵连
+
+    def test_hanging_sources_do_not_block_report(self):
+        # 模拟境外源 getaddrinfo 被黑洞挂死：整屏按 INFO_BUDGET_S 到点返回
+        def _hang(*a, **k):
+            time.sleep(3)
+            return None
+        with mock.patch.object(ip_tools, "_from_domestic", side_effect=_hang), \
+                mock.patch.object(ip_tools, "_from_foreign", side_effect=_hang), \
+                mock.patch.object(ip_tools, "dns_out", side_effect=_hang), \
+                mock.patch.object(ip_tools, "INFO_BUDGET_S", 0.3):
+            t0 = time.time()
+            out = ip_tools.info_report()
+        self.assertLess(time.time() - t0, 1.5)      # 绝不能拖到 20s+
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["public"]["success"])  # 超时占位文案
+        self.assertEqual(out["dns"], [])
+
+
+class RaceSourcesTest(unittest.TestCase):
+    """双源竞速：慢源不拖累、快源先用、偏好源 grace 内到则升级。"""
+
+    RICH = {"ip": "1.2.3.4", "place": "中国 河南 郑州  移动"}
+    BARE = {"ip": "5.6.7.8", "place": ""}
+
+    def test_fast_fallback_used_immediately(self):
+        # 慢主源（实测 16s 的那种）绝不拖累 0.1s 就回的备源
+        def _slow():
+            time.sleep(2)
+            return dict(self.RICH)
+        with mock.patch.object(ip_tools, "_dom_ipip", side_effect=_slow), \
+                mock.patch.object(ip_tools, "_dom_3322",
+                                  return_value=dict(self.BARE)):
+            t0 = time.time()
+            out = ip_tools._from_domestic()
+        self.assertEqual(out["ip"], "5.6.7.8")
+        self.assertLess(time.time() - t0, 1.8)       # 只等 grace 补胜窗口
+
+    def test_preferred_wins_within_grace(self):
+        # 带归属的偏好源在 grace 内到 → 升级用它
+        def _slow_rich():
+            time.sleep(0.3)
+            return dict(self.RICH)
+        with mock.patch.object(ip_tools, "_dom_ipip", side_effect=_slow_rich), \
+                mock.patch.object(ip_tools, "_dom_3322",
+                                  return_value=dict(self.BARE)):
+            out = ip_tools._from_domestic()
+        self.assertEqual(out["ip"], "1.2.3.4")
+
+    def test_all_fail_raises(self):
+        with mock.patch.object(ip_tools, "_dom_ipip", side_effect=OSError("a")), \
+                mock.patch.object(ip_tools, "_dom_3322", side_effect=OSError("b")):
+            with self.assertRaises(Exception):
+                ip_tools._from_domestic()
+
+
+class _FakeResp:
+    def __init__(self, body=b""):
+        self._b = body
+
+    def read(self, n=-1):
+        return self._b
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class ProxyPathTest(unittest.TestCase):
+    """探测路径语义：国内出口绕过系统代理直连，国外出口显式走系统代理。
+    （回归：urllib 读注册表代理，走分流代理慢链路时 myip 16s / ipwho 24s 失败）"""
+
+    def test_default_fetch_bypasses_system_proxy(self):
+        opener = mock.Mock()
+        opener.open.return_value = _FakeResp(b"ok")
+        with mock.patch.object(ip_tools, "_DIRECT_OPENER", opener), \
+                mock.patch.object(ip_tools.urllib.request, "urlopen",
+                                  side_effect=AssertionError("不该走系统代理")):
+            self.assertEqual(ip_tools._fetch_text("https://x/"), "ok")
+        opener.open.assert_called_once()
+
+    def test_domestic_direct_foreign_via_proxy(self):
+        captured = []
+
+        def _ft(url, timeout=6.0, via_proxy=False):
+            captured.append((url, via_proxy))
+            return "当前 IP：1.2.3.4  来自于：中国 河南 郑州  移动"
+
+        with mock.patch.object(ip_tools, "_fetch_text", side_effect=_ft):
+            ip_tools._dom_ipip()
+        self.assertFalse(captured[0][1])            # 国内＝直连
+
+        captured.clear()
+
+        def _fj(url, timeout=6.0, via_proxy=False):
+            captured.append((url, via_proxy))
+            return {"status": "success", "query": "1.2.3.4", "as": "AS1 X"}
+
+        with mock.patch.object(ip_tools, "_fetch_json", side_effect=_fj):
+            ip_tools._from_ipapi()
+        self.assertTrue(captured[0][1])             # 国外＝走系统代理
 
 
 class LatencyTest(unittest.TestCase):
