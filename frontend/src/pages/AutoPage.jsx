@@ -1,430 +1,599 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+/* 自动化任务页：一句话生成节点图 → 在画布上改节点 → 按图定时执行 → 看执行记录。
+ *
+ * 页面职责边界：
+ *   · 画布交互（拖动/连线/缩放）全在 components/AutoCanvas.jsx；
+ *   · 本页只管「任务」这层：选任务、改名字与调度、编译、保存、运行、看记录；
+ *   · 节点参数表单按 GET /api/auto/node_types 的 schema 泛型渲染——
+ *     后端加一个字段，这里不用改代码。
+ */
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  App as AntApp, Button, Drawer, Empty, Form, Input, Modal, Popconfirm,
-  Select, Space, Switch, Tag, TimePicker, Tooltip,
+  App as AntApp, Button, Drawer, Empty, Input, InputNumber, Popconfirm,
+  Segmented, Select, Switch, Tag, Tooltip,
 } from 'antd';
 import {
-  CaretRightOutlined, DeleteOutlined, EditOutlined, HistoryOutlined,
-  PlusOutlined, ReloadOutlined, ThunderboltOutlined,
+  CopyOutlined, DeleteOutlined, HistoryOutlined, PlusOutlined,
+  ReloadOutlined, SaveOutlined, ThunderboltOutlined, PlayCircleOutlined,
 } from '@ant-design/icons';
-import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
+import { fmtAgo, fmtDuration } from '../lib/util.js';
+import { PageError, PageLoadingDeferred } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
+import AutoCanvas from '../components/AutoCanvas.jsx';
 
-/**
- * 自动化任务：对话/表单创建任务，到点由 Scheduler 触发 AI 现场取数生成报告，
- * 按投递配置回传。这里负责任务管理与「执行步骤」查看。
- *
- * 现场编排的结果不可复现，所以执行步骤是唯一的事后凭据——运行中的任务
- * 每 2 秒拉一次步骤，让用户能看见 AI 正在查什么、拿到了什么。
- */
-
-const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const POLL_MS = 2000;
+const EMPTY_GRAPH = { nodes: [], edges: [] };
+const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const DAILY_SCHEDULE = { kind: 'daily', time: '09:00' };
 
-const MUTED = { color: 'var(--text-3, #8c8c8c)', fontSize: 12 };
+const RUN_TAG = { ok: 'success', failed: 'error', running: 'processing' };
+const RUN_TEXT = { ok: '成功', failed: '失败', running: '执行中' };
+const NODE_TAG = { ok: 'success', failed: 'error', running: 'processing' };
 
-function scheduleText(s) {
-  const t = (s && s.time) || '09:00';
-  if (s && s.kind === 'weekly') return `每周${WEEKDAYS[(Number(s.day) || 0) % 7]} ${t}`;
-  return `每天 ${t}`;
+function scheduleText(schedule) {
+  const kind = schedule?.kind || 'daily';
+  const time = schedule?.time || '09:00';
+  if (kind === 'weekly') return `每周${WEEKDAYS[schedule?.day ?? 0]} ${time}`;
+  return `每天 ${time}`;
 }
 
-/* header 值在后端是掩码的（***），原样回传表示「保持原值」——
-   用户改 URL 时不必重填 token。 */
-function headersToText(headers) {
-  return Object.entries(headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
-}
-
-function textToHeaders(text) {
-  const out = {};
-  for (const line of String(text || '').split('\n')) {
-    const i = line.indexOf(':');
-    if (i <= 0) continue;
-    const key = line.slice(0, i).trim();
-    const value = line.slice(i + 1).trim();
-    if (key) out[key] = value;
-  }
-  return out;
-}
-
-function StatusTag({ status }) {
-  if (!status) return <Tag>未运行</Tag>;
-  if (status === 'running') return <Tag color="processing">执行中</Tag>;
-  if (status === 'ok') return <Tag color="success">成功</Tag>;
-  return <Tag color="error">失败</Tag>;
-}
-
-function StepList({ run }) {
-  const steps = (run && run.steps) || [];
-  if (!steps.length) return <div style={MUTED}>暂无步骤</div>;
-  return (
-    <div>
-      {steps.map((s, i) => (
-        <div key={i} style={{ display: 'flex', gap: 10, padding: '6px 0' }}>
-          <div style={{
-            flex: '0 0 22px', height: 22, borderRadius: 11, textAlign: 'center',
-            lineHeight: '22px', fontSize: 12, background: 'var(--bg-2, #f0f0f0)',
-          }}>{i + 1}</div>
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontWeight: 500 }}>{s.title}</div>
-            {s.detail ? (
-              <pre style={{
-                margin: '4px 0 0', padding: '6px 8px', fontSize: 12,
-                background: 'var(--bg-2, #f6f6f6)', borderRadius: 6,
-                whiteSpace: 'pre-wrap', wordBreak: 'break-all',
-              }}>{s.detail}</pre>
-            ) : null}
-            {s.result ? <div style={{ ...MUTED, marginTop: 4 }}>{s.result}</div> : null}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+/** 按 show_if 判断字段当前是否该显示（如 SQL 只在来源=sqlite 时出现）。 */
+function fieldVisible(field, params) {
+  if (!field?.show_if) return true;
+  return Object.entries(field.show_if).every(([key, values]) =>
+    (values || []).includes((params || {})[key]));
 }
 
 export default function AutoPage() {
-  const { message } = AntApp.useApp();
-  const [form] = Form.useForm();
-  const [tasks, setTasks] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
-  const [current, setCurrent] = useState(null);
-  const [runsOpen, setRunsOpen] = useState(false);
-  const [runsTask, setRunsTask] = useState(null);
-  const [runs, setRuns] = useState([]);
-  const [detail, setDetail] = useState(null);
-  const detailIdRef = useRef(null);
+  const { message, modal } = AntApp.useApp();
 
-  const load = useCallback(async () => {
+  const [types, setTypes] = useState([]);
+  const [tasks, setTasks] = useState([]);
+  const [current, setCurrent] = useState(null);
+  const [nodes, setNodes] = useState([]);
+  const [edges, setEdges] = useState([]);
+  const [dirty, setDirty] = useState(false);
+  const [selectedId, setSelectedId] = useState(null);
+  const [notes, setNotes] = useState('');
+
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [compiling, setCompiling] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const [runOpen, setRunOpen] = useState(false);
+  const [runs, setRuns] = useState([]);
+  const [activeRun, setActiveRun] = useState(null);
+  const [runId, setRunId] = useState(null);
+
+  const applyTask = useCallback((task) => {
+    setCurrent({
+      id: task.id,
+      name: task.name || '',
+      goal: task.goal || '',
+      schedule: task.schedule && task.schedule.kind ? task.schedule : DAILY_SCHEDULE,
+      enabled: !!task.enabled,
+    });
+    const graph = task.graph && Array.isArray(task.graph.nodes) ? task.graph : EMPTY_GRAPH;
+    setNodes(graph.nodes || []);
+    setEdges(graph.edges || []);
+    setDirty(false);
+    setSelectedId(null);
+    setNotes('');
+  }, []);
+
+  const startDraft = useCallback(() => {
+    setCurrent({ id: null, name: '', goal: '', schedule: DAILY_SCHEDULE, enabled: true });
+    setNodes([]);
+    setEdges([]);
+    setDirty(false);
+    setSelectedId(null);
+    setNotes('');
+  }, []);
+
+  const loadAll = useCallback(async (keepId) => {
+    setLoading(true);
+    setLoadError('');
     try {
-      const d = await api('GET', '/api/auto/tasks');
-      setTasks(d.tasks || []);
-    } catch (e) {
-      message.error(e.message);
+      const [taskRes, typeRes] = await Promise.all([
+        api('GET', '/api/auto/tasks'),
+        api('GET', '/api/auto/node_types').catch(() => ({ types: [] })),
+      ]);
+      setTypes(typeRes.types || []);
+      const list = taskRes.tasks || [];
+      setTasks(list);
+      const pick = keepId ? list.find((t) => t.id === keepId) : list[0];
+      if (pick) applyTask(pick);
+      else startDraft();
+    } catch (err) {
+      setLoadError(err.message || '加载失败');
     } finally {
       setLoading(false);
     }
-  }, [message]);
+  }, [applyTask, startDraft]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { loadAll(); }, [loadAll]);
 
-  const loadRuns = useCallback(async (task) => {
-    const d = await api('GET', `/api/auto/runs?task_id=${task.id}`);
-    setRuns(d.runs || []);
-    return d.runs || [];
+  // 运行中轮询：先让界面看到「正在跑哪个节点」，跑完再拉一次记录列表
+  useEffect(() => {
+    if (!runId) return undefined;
+    let stopped = false;
+    let timer = null;
+    async function tick() {
+      try {
+        const res = await api('GET', `/api/auto/runs/${runId}`);
+        if (stopped) return;
+        setActiveRun(res.run);
+        if (res.run.status === 'running') {
+          timer = window.setTimeout(tick, POLL_MS);
+        } else {
+          api('GET', '/api/auto/tasks').then((t) => setTasks(t.tasks || [])).catch(() => {});
+          if (current?.id) {
+            api('GET', `/api/auto/runs?task_id=${current.id}&limit=30`)
+              .then((r) => setRuns(r.runs || [])).catch(() => {});
+          }
+        }
+      } catch {
+        if (!stopped) timer = window.setTimeout(tick, POLL_MS * 2);
+      }
+    }
+    tick();
+    return () => { stopped = true; if (timer) window.clearTimeout(timer); };
+  }, [runId, current?.id]);
+
+  useEffect(() => {
+    if (!runOpen || !current?.id) return;
+    api('GET', `/api/auto/runs?task_id=${current.id}&limit=30`)
+      .then((r) => setRuns(r.runs || []))
+      .catch(() => setRuns([]));
+  }, [runOpen, current?.id]);
+
+  const selectedNode = useMemo(
+    () => nodes.find((n) => n.id === selectedId) || null, [nodes, selectedId]);
+  const selectedSpec = useMemo(
+    () => (selectedNode ? types.find((t) => t.type === selectedNode.type) : null),
+    [selectedNode, types]);
+
+  const statusById = useMemo(() => {
+    const map = {};
+    (activeRun?.steps || []).forEach((step) => {
+      if (step.node_id) map[step.node_id] = step.status;
+    });
+    return map;
+  }, [activeRun]);
+
+  const patchCurrent = useCallback((fields) => {
+    setCurrent((c) => (c ? { ...c, ...fields } : c));
+    setDirty(true);
   }, []);
 
-  const openRuns = useCallback(async (task) => {
-    setRunsTask(task);
-    setRunsOpen(true);
-    setDetail(null);
-    detailIdRef.current = null;
-    try {
-      await loadRuns(task);
-    } catch (e) {
-      message.error(e.message);
-    }
-  }, [loadRuns, message]);
+  const handleGraphChange = useCallback((nextNodes, nextEdges) => {
+    setNodes(nextNodes);
+    setEdges(nextEdges);
+    setDirty(true);
+  }, []);
 
-  /* 有任务在跑就轮询：让「执行步骤」逐条长出来，而不是跑完才一次性出现 */
-  const hasRunning = runs.some((r) => r.status === 'running');
-  useEffect(() => {
-    if (!runsOpen || !hasRunning || !runsTask) return undefined;
-    const timer = setInterval(async () => {
-      try {
-        await loadRuns(runsTask);
-        if (detailIdRef.current) {
-          const d = await api('GET', `/api/auto/runs/${detailIdRef.current}`);
-          setDetail(d.run);
-        }
-      } catch (e) {
-        console.warn('轮询执行进度失败', e);   // 留痕，不静默吞掉
-      }
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [runsOpen, hasRunning, runsTask, loadRuns]);
-
-  const openEdit = (task) => {
-    setCurrent(task || null);
-    form.setFieldsValue(task ? {
-      name: task.name,
-      goal: task.goal,
-      kind: (task.schedule && task.schedule.kind) || 'daily',
-      time: dayjs((task.schedule && task.schedule.time) || '09:00', 'HH:mm'),
-      day: (task.schedule && task.schedule.day) || 0,
-      url: (task.deliver && task.deliver.url) || '',
-      method: (task.deliver && task.deliver.method) || 'POST',
-      headers: headersToText(task.deliver && task.deliver.headers),
-    } : {
-      name: '', goal: '', kind: 'daily', time: dayjs('09:00', 'HH:mm'),
-      day: 0, url: '', method: 'POST', headers: '',
+  const askConfirm = useCallback((title) => new Promise((resolve) => {
+    modal.confirm({
+      title, okText: '继续', cancelText: '取消',
+      onOk: () => resolve(true), onCancel: () => resolve(false),
     });
-    setEditOpen(true);
-  };
+  }), [modal]);
 
-  const submit = async () => {
-    let v;
+  const compile = useCallback(async () => {
+    const goal = (current?.goal || '').trim();
+    if (!goal) { message.warning('先用一句话写下你想要什么'); return; }
+    if (nodes.length && !(await askConfirm('生成流程会替换画布上现有的节点，继续？'))) return;
+    setCompiling(true);
     try {
-      v = await form.validateFields();
-    } catch (e) {
-      return;   // 校验失败 antd 已在字段上标红
+      const res = await api('POST', '/api/auto/compile',
+        { goal, name: current?.name || '' });
+      setNodes(res.graph.nodes || []);
+      setEdges(res.graph.edges || []);
+      setSelectedId(null);
+      setNotes(res.notes || '');
+      setDirty(true);
+      message.success(res.notes ? `已生成：${res.notes}` : '已生成流程，检查一下再保存');
+    } catch (err) {
+      message.error(err.message || '生成失败');
+    } finally {
+      setCompiling(false);
     }
-    const schedule = {
-      kind: v.kind,
-      time: (v.time || dayjs('09:00', 'HH:mm')).format('HH:mm'),
-    };
-    if (v.kind === 'weekly') schedule.day = Number(v.day) || 0;
-    const body = {
-      name: v.name,
-      goal: v.goal,
-      schedule,
-      deliver: {
-        type: v.url ? 'http' : 'none',
-        url: v.url || '',
-        method: v.method || 'POST',
-        headers: textToHeaders(v.headers),
-      },
-    };
-    if (current) body.id = current.id;
+  }, [current?.goal, current?.name, nodes.length, askConfirm, message]);
+
+  const save = useCallback(async () => {
+    const name = (current?.name || '').trim();
+    if (!name) { message.warning('先给任务起个名字'); return; }
     setSaving(true);
     try {
-      await api('POST', '/api/auto/tasks/save', body);
-      message.success(current ? '已保存' : '任务已创建');
-      setEditOpen(false);
-      await load();
-    } catch (e) {
-      message.error(e.message);
+      const res = await api('POST', '/api/auto/tasks/save', {
+        id: current.id || undefined,
+        name,
+        goal: current.goal || '',
+        graph: { nodes, edges },
+        schedule: current.schedule,
+        enabled: current.enabled,
+      });
+      const list = await api('GET', '/api/auto/tasks');
+      setTasks(list.tasks || []);
+      applyTask(res.task);
+      message.success('已保存');
+    } catch (err) {
+      message.error(err.message || '保存失败');
     } finally {
       setSaving(false);
     }
-  };
+  }, [current, nodes, edges, applyTask, message]);
 
-  const runNow = async (task) => {
+  const runNow = useCallback(async () => {
+    if (!current?.id) { message.warning('先保存任务，再运行'); return; }
+    if (dirty) { message.warning('有未保存的改动，先保存再运行'); return; }
+    if (!nodes.length) { message.warning('画布是空的，先加节点或生成流程'); return; }
     try {
-      const d = await api('POST', '/api/auto/tasks/run', { id: task.id });
-      message.success('已开始执行，正在显示步骤');
-      await openRuns(task);
-      detailIdRef.current = d.run_id;
-      const r = await api('GET', `/api/auto/runs/${d.run_id}`);
-      setDetail(r.run);
-      load();
-    } catch (e) {
-      message.error(e.message);
+      const res = await api('POST', '/api/auto/tasks/run', { id: current.id });
+      setRunOpen(true);
+      setActiveRun(null);
+      setRunId(res.run_id);
+    } catch (err) {
+      message.error(err.message || '启动失败');
     }
-  };
+  }, [current?.id, dirty, nodes.length, message]);
 
-  const toggle = async (task, enabled) => {
+  const toggleTask = useCallback(async (task, enabled) => {
     try {
       await api('POST', '/api/auto/tasks/toggle', { id: task.id, enabled });
-      await load();
-    } catch (e) {
-      message.error(e.message);
+      setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, enabled } : t)));
+      setCurrent((c) => (c && c.id === task.id ? { ...c, enabled } : c));
+    } catch (err) {
+      message.error(err.message || '操作失败');
     }
-  };
+  }, [message]);
 
-  const remove = async (task) => {
+  const removeTask = useCallback(async (task) => {
     try {
       await api('POST', '/api/auto/tasks/delete', { id: task.id });
+      const rest = tasks.filter((t) => t.id !== task.id);
+      setTasks(rest);
+      if (current?.id === task.id) {
+        if (rest[0]) applyTask(rest[0]);
+        else startDraft();
+      }
       message.success('已删除');
-      await load();
-    } catch (e) {
-      message.error(e.message);
+    } catch (err) {
+      message.error(err.message || '删除失败');
     }
-  };
+  }, [tasks, current?.id, applyTask, startDraft, message]);
 
-  const openDetail = async (run) => {
-    detailIdRef.current = run.id;
-    try {
-      const d = await api('GET', `/api/auto/runs/${run.id}`);
-      setDetail(d.run);
-    } catch (e) {
-      message.error(e.message);
-    }
-  };
+  function updateNode(patch) {
+    setNodes((prev) => prev.map((n) => (n.id === selectedId ? { ...n, ...patch } : n)));
+    setDirty(true);
+  }
+
+  function updateParam(key, value) {
+    setNodes((prev) => prev.map((n) => (
+      n.id === selectedId ? { ...n, params: { ...n.params, [key]: value } } : n)));
+    setDirty(true);
+  }
+
+  if (loading) return <PageLoadingDeferred minHeight={280} />;
+  if (loadError) return <PageError description={loadError} onRetry={() => loadAll()} />;
+
+  const enabledCount = tasks.filter((t) => t.enabled).length;
 
   return (
-    <div className="auto-page">
-      <PageHead
-        icon={<ThunderboltOutlined />}
-        title="自动化任务"
-        sub="到点由 AI 查本应用数据、生成报告并提交到指定接口"
-        acts={(
-          <Space>
-            <Button icon={<ReloadOutlined />} loading={loading} onClick={load}>刷新</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => openEdit(null)}>
-              新建任务
-            </Button>
-          </Space>
-        )}
-      />
+    <div className="auto-screen">
+      <aside className="auto-side">
+        <div className="auto-side-head">
+          <span className="auto-side-title">任务</span>
+          <Tooltip title="刷新">
+            <Button size="small" type="text" icon={<ReloadOutlined />}
+              onClick={() => loadAll(current?.id)} />
+          </Tooltip>
+          <Tooltip title="新建任务">
+            <Button size="small" type="text" icon={<PlusOutlined />} onClick={startDraft} />
+          </Tooltip>
+        </div>
+        <div className="auto-list">
+          {!tasks.length && (
+            <div style={{ fontSize: 12, color: 'var(--text3)', padding: '12px 4px', lineHeight: 1.8 }}>
+              还没有任务。<br />在右侧写下需求，让 AI 生成第一个流程。
+            </div>
+          )}
+          {tasks.map((task) => (
+            <div key={task.id}
+              className={`auto-item${current?.id === task.id ? ' on' : ''}`}
+              onClick={() => {
+                if (dirty && current?.id !== task.id
+                    && !window.confirm('当前任务有未保存的改动，确定切换？')) return;
+                applyTask(task);
+              }}>
+              <div className="auto-item-top">
+                <span className="auto-dot" style={{
+                  background: task.last_status === 'ok' ? 'var(--green)'
+                    : task.last_status === 'failed' ? 'var(--red)'
+                      : task.enabled ? 'var(--primary)' : 'var(--text3)',
+                }} />
+                <span className="auto-item-name">{task.name}</span>
+                <Switch size="small" checked={!!task.enabled}
+                  onClick={(_, event) => event.stopPropagation()}
+                  onChange={(checked) => toggleTask(task, checked)} />
+              </div>
+              <div className="auto-item-meta">
+                <span>{scheduleText(task.schedule)}</span>
+                {task.last_run ? <span>· {fmtAgo(task.last_run)}</span> : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      </aside>
 
-      {!loading && !tasks.length ? (
-        <Empty description="还没有自动化任务">
-          <Button type="primary" onClick={() => openEdit(null)}>新建第一个任务</Button>
-        </Empty>
-      ) : null}
-
-      <div style={{ padding: '0 4px' }}>
-        {tasks.map((task) => (
-          <div key={task.id} style={{
-            border: '1px solid var(--border-1, #eee)', borderRadius: 10,
-            padding: '12px 14px', marginBottom: 10,
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <b style={{ fontSize: 14 }}>{task.name}</b>
-              <Tag>{scheduleText(task.schedule)}</Tag>
-              <StatusTag status={task.last_status} />
-              {task.last_run ? (
-                <span style={MUTED}>
-                  上次 {dayjs(task.last_run).format('MM-DD HH:mm')}
-                </span>
-              ) : null}
-              <span style={{ flex: 1 }} />
-              <Tooltip title={task.enabled ? '点击暂停' : '点击启用'}>
-                <Switch size="small" checked={task.enabled}
-                  onChange={(v) => toggle(task, v)} />
+      <main className="auto-main">
+        <PageHead
+          icon={<ThunderboltOutlined />}
+          title="自动化任务"
+          sub={current?.id ? `#${current.id}` : '未保存的草稿'}
+          acts={(
+            <>
+              <Tooltip title="查看执行记录">
+                <Button icon={<HistoryOutlined />} disabled={!current?.id}
+                  onClick={() => setRunOpen(true)}>记录</Button>
               </Tooltip>
-              <Button size="small" icon={<CaretRightOutlined />}
-                onClick={() => runNow(task)}>立即运行</Button>
-              <Button size="small" icon={<HistoryOutlined />}
-                onClick={() => openRuns(task)}>执行记录</Button>
-              <Button size="small" icon={<EditOutlined />}
-                onClick={() => openEdit(task)}>编辑</Button>
-              <Popconfirm title="删除这个任务？" description="执行记录会一并删除。"
-                okText="删除" cancelText="取消" okButtonProps={{ danger: true }}
-                onConfirm={() => remove(task)}>
-                <Button size="small" danger type="text" icon={<DeleteOutlined />} />
+              <Button icon={<PlayCircleOutlined />} disabled={!current?.id || dirty}
+                onClick={runNow}>立即运行</Button>
+              <Button type="primary" icon={<SaveOutlined />}
+                loading={saving} onClick={save}>保存</Button>
+            </>
+          )}
+          stats={(
+            <>
+              <span>{tasks.length} 个任务 · {enabledCount} 个启用</span>
+              {dirty ? <span style={{ color: 'var(--orange)' }}>· 有未保存改动</span> : null}
+            </>
+          )}
+        />
+
+        <div className="auto-compile">
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <Input size="small" style={{ width: 190 }}
+                placeholder="任务名称" value={current?.name || ''}
+                onChange={(e) => patchCurrent({ name: e.target.value })} />
+              <Segmented size="small" value={current?.schedule?.kind || 'daily'}
+                options={[{ label: '每天', value: 'daily' }, { label: '每周', value: 'weekly' }]}
+                onChange={(kind) => patchCurrent({
+                  schedule: { ...(current?.schedule || DAILY_SCHEDULE), kind },
+                })} />
+              {current?.schedule?.kind === 'weekly' && (
+                <Select size="small" style={{ width: 92 }}
+                  value={current?.schedule?.day ?? 0}
+                  options={WEEKDAYS.map((label, value) => ({ label, value }))}
+                  onChange={(day) => patchCurrent({
+                    schedule: { ...(current?.schedule || DAILY_SCHEDULE), day },
+                  })} />
+              )}
+              <Input size="small" style={{ width: 78 }} placeholder="09:00"
+                value={current?.schedule?.time || '09:00'}
+                onChange={(e) => patchCurrent({
+                  schedule: { ...(current?.schedule || DAILY_SCHEDULE), time: e.target.value },
+                })} />
+              <span style={{ fontSize: 12, color: 'var(--text3)' }}>
+                启用
+                <Switch size="small" style={{ marginLeft: 6 }}
+                  checked={!!current?.enabled}
+                  onChange={(enabled) => patchCurrent({ enabled })} />
+              </span>
+            </div>
+            <Input.TextArea
+              value={current?.goal || ''}
+              onChange={(e) => patchCurrent({ goal: e.target.value })}
+              placeholder="用一句话描述你想要什么，例如：把我这周在 vigil 项目里的提交整理成一份周报"
+              autoSize={{ minRows: 1, maxRows: 4 }}
+            />
+          </div>
+          <Button type="primary" ghost icon={<ThunderboltOutlined />}
+            loading={compiling} onClick={compile}
+            style={{ flex: '0 0 auto', alignSelf: 'stretch', height: 'auto' }}>
+            AI 生成流程
+          </Button>
+        </div>
+
+        {notes ? (
+          <div style={{ fontSize: 12, color: 'var(--text3)', padding: '0 2px' }}>
+            AI 说明：{notes}
+          </div>
+        ) : null}
+
+        <div className="auto-stage">
+          <div className="auto-canvas-wrap">
+            <AutoCanvas
+              nodes={nodes}
+              edges={edges}
+              types={types}
+              onChange={handleGraphChange}
+              onSelect={setSelectedId}
+              selectedId={selectedId}
+              statusById={statusById}
+            />
+          </div>
+
+          {selectedNode && selectedSpec && (
+            <div className="auto-inspector">
+              <div className="auto-insp-title">
+                {selectedSpec.label}
+                <span style={{ fontWeight: 400, color: 'var(--text3)', marginLeft: 6 }}>
+                  {selectedNode.id}
+                </span>
+              </div>
+              <div className="auto-insp-sub">{selectedSpec.desc}</div>
+
+              <div className="auto-field">
+                <div className="auto-field-label">节点名称</div>
+                <Input size="small" value={selectedNode.title || ''}
+                  onChange={(e) => updateNode({ title: e.target.value })} />
+              </div>
+
+              {(selectedSpec.fields || [])
+                .filter((field) => fieldVisible(field, selectedNode.params))
+                .map((field) => (
+                  <div className="auto-field" key={field.key}>
+                    <div className="auto-field-label">
+                      {field.label}
+                      {field.required ? <span style={{ color: 'var(--red)' }}>*</span> : null}
+                    </div>
+                    {field.type === 'select' && (
+                      <Select size="small" style={{ width: '100%' }}
+                        value={selectedNode.params?.[field.key]}
+                        options={(field.options || []).map((o) => (
+                          { label: o.label, value: o.value }))}
+                        onChange={(value) => updateParam(field.key, value)} />
+                    )}
+                    {field.type === 'number' && (
+                      <InputNumber size="small" style={{ width: '100%' }}
+                        min={field.min} max={field.max}
+                        value={selectedNode.params?.[field.key]}
+                        onChange={(value) => updateParam(field.key, value ?? 0)} />
+                    )}
+                    {field.type === 'textarea' && (
+                      <Input.TextArea size="small" value={selectedNode.params?.[field.key] || ''}
+                        placeholder={field.placeholder}
+                        autoSize={{ minRows: 3, maxRows: 10 }}
+                        onChange={(e) => updateParam(field.key, e.target.value)} />
+                    )}
+                    {field.type === 'text' && (
+                      <Input size="small" value={selectedNode.params?.[field.key] || ''}
+                        placeholder={field.placeholder}
+                        onChange={(e) => updateParam(field.key, e.target.value)} />
+                    )}
+                    {field.help ? <div className="auto-field-help">{field.help}</div> : null}
+                  </div>
+                ))}
+
+              <Popconfirm title="删除这个节点？" okText="删除" cancelText="取消"
+                onConfirm={() => {
+                  handleGraphChange(
+                    nodes.filter((n) => n.id !== selectedNode.id),
+                    edges.filter((e) => e.from !== selectedNode.id && e.to !== selectedNode.id),
+                  );
+                  setSelectedId(null);
+                }}>
+                <Button size="small" danger block icon={<DeleteOutlined />}>删除节点</Button>
               </Popconfirm>
             </div>
-            <div style={{ ...MUTED, marginTop: 6 }}>{task.goal}</div>
-            {task.deliver && task.deliver.url ? (
-              <div style={{ ...MUTED, marginTop: 4 }}>
-                提交到 {task.deliver.method || 'POST'} {task.deliver.url}
-              </div>
-            ) : (
-              <div style={{ ...MUTED, marginTop: 4 }}>未配置提交接口，仅本地留档</div>
-            )}
-          </div>
-        ))}
-      </div>
+          )}
+        </div>
+      </main>
 
-      <Modal
-        open={editOpen}
-        title={current ? '编辑任务' : '新建任务'}
-        onCancel={() => setEditOpen(false)}
-        onOk={submit}
-        confirmLoading={saving}
-        okText={current ? '保存' : '创建'}
-        width={560}
-        destroyOnClose
-      >
-        <Form form={form} layout="vertical" preserve={false}>
-          <Form.Item name="name" label="任务名称"
-            rules={[{ required: true, message: '给任务起个名字' }]}>
-            <Input placeholder="例如：每日开发进展汇总" maxLength={120} />
-          </Form.Item>
-          <Form.Item name="goal" label="任务目标"
-            extra="用一句话说清要做什么，AI 按这句话决定查什么数据、怎么组织报告"
-            rules={[{ required: true, message: '告诉 AI 要做什么' }]}>
-            <Input.TextArea rows={3} maxLength={1000}
-              placeholder="例如：汇总今天的开发进展，按项目分组，列出完成的待办" />
-          </Form.Item>
-          <Space size={12} align="start">
-            <Form.Item name="kind" label="执行频率">
-              <Select style={{ width: 110 }}
-                options={[{ value: 'daily', label: '每天' },
-                  { value: 'weekly', label: '每周' }]} />
-            </Form.Item>
-            <Form.Item noStyle shouldUpdate={(p, c) => p.kind !== c.kind}>
-              {({ getFieldValue }) => getFieldValue('kind') === 'weekly' ? (
-                <Form.Item name="day" label="星期">
-                  <Select style={{ width: 110 }}
-                    options={WEEKDAYS.map((label, value) => ({ value, label }))} />
-                </Form.Item>
-              ) : null}
-            </Form.Item>
-            <Form.Item name="time" label="执行时刻">
-              <TimePicker format="HH:mm" minuteStep={5} allowClear={false} />
-            </Form.Item>
-          </Space>
-          <Form.Item name="url" label="提交接口（留空则只本地留档）"
-            extra="报告生成后以 JSON 提交到这个地址">
-            <Input placeholder="https://example.com/hook" />
-          </Form.Item>
-          <Form.Item noStyle shouldUpdate={(p, c) => p.url !== c.url}>
-            {({ getFieldValue }) => getFieldValue('url') ? (
-              <Space size={12} align="start">
-                <Form.Item name="method" label="请求方法">
-                  <Select style={{ width: 110 }}
-                    options={[{ value: 'POST', label: 'POST' },
-                      { value: 'PUT', label: 'PUT' }]} />
-                </Form.Item>
-                <Form.Item name="headers" label="请求头（每行一条 Key: Value）"
-                  extra="值为 *** 表示保持已存的密钥，不改动">
-                  <Input.TextArea rows={2} style={{ width: 320 }}
-                    placeholder={'Authorization: Bearer xxx'} />
-                </Form.Item>
-              </Space>
-            ) : null}
-          </Form.Item>
-        </Form>
-      </Modal>
+      <Drawer title={current ? `执行记录 · ${current.name || '未命名'}` : '执行记录'}
+        width={560} open={runOpen} onClose={() => setRunOpen(false)}>
+        {!current?.id ? (
+          <Empty description="先保存任务" />
+        ) : (
+          <>
+            <div className="auto-run-head">
+              <span style={{ fontSize: 12, color: 'var(--text3)' }}>最近执行</span>
+              <Select size="small" style={{ minWidth: 190 }}
+                value={activeRun?.id ?? (runs[0]?.id ?? undefined)}
+                placeholder="选择一次执行"
+                options={runs.map((r) => ({
+                  value: r.id,
+                  label: `#${r.id} ${r.trigger === 'manual' ? '手动' : '定时'} `
+                    + `${RUN_TEXT[r.status] || r.status} · ${fmtAgo(r.started_at)}`,
+                }))}
+                onChange={(id) => {
+                  setRunId(null);
+                  api('GET', `/api/auto/runs/${id}`)
+                    .then((res) => setActiveRun(res.run)).catch(() => {});
+                }} />
+              <Button size="small" type="text" icon={<ReloadOutlined />}
+                onClick={() => {
+                  api('GET', `/api/auto/runs?task_id=${current.id}&limit=30`)
+                    .then((r) => setRuns(r.runs || [])).catch(() => {});
+                }} />
+            </div>
 
-      <Drawer
-        open={runsOpen}
-        title={runsTask ? `${runsTask.name} · 执行记录` : '执行记录'}
-        width={720}
-        onClose={() => setRunsOpen(false)}
-        destroyOnClose
-      >
-        <div style={{ display: 'flex', gap: 16 }}>
-          <div style={{ flex: '0 0 260px', overflow: 'auto', maxHeight: '70vh' }}>
-            {runs.length ? runs.map((r) => (
-              <div key={r.id} onClick={() => openDetail(r)} style={{
-                padding: '8px 10px', borderRadius: 8, cursor: 'pointer',
-                marginBottom: 6,
-                background: detail && detail.id === r.id ? 'var(--bg-2, #f0f0f0)' : 'transparent',
-              }}>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <StatusTag status={r.status} />
-                  <span style={MUTED}>{r.trigger === 'manual' ? '手动' : '定时'}</span>
-                </div>
-                <div style={MUTED}>{dayjs(r.started_at).format('MM-DD HH:mm:ss')}</div>
-                <div style={MUTED}>{r.step_count} 步</div>
-              </div>
-            )) : <Empty description="暂无执行记录" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
-          </div>
-          <div style={{ flex: 1, minWidth: 0, maxHeight: '70vh', overflow: 'auto' }}>
-            {detail ? (
+            {!activeRun && !runs.length && <Empty description="还没有执行过" />}
+
+            {activeRun && (
               <>
-                <div style={{ marginBottom: 10 }}>
-                  <StatusTag status={detail.status} />
-                  {detail.error ? (
-                    <div style={{ color: 'var(--danger, #d4380d)', marginTop: 6 }}>
-                      {detail.error}
-                    </div>
-                  ) : null}
-                  {detail.deliver_msg ? (
-                    <div style={MUTED}>投递：{detail.deliver_msg}</div>
-                  ) : null}
+                <div className="auto-run-head">
+                  <Tag color={RUN_TAG[activeRun.status] || 'default'}>
+                    {RUN_TEXT[activeRun.status] || activeRun.status}
+                  </Tag>
+                  <span style={{ fontSize: 12, color: 'var(--text3)' }}>
+                    {activeRun.trigger === 'manual' ? '手动触发' : '定时触发'} ·{' '}
+                    {fmtAgo(activeRun.started_at)}
+                    {activeRun.finished_at
+                      ? ` · 耗时 ${fmtDuration(activeRun.finished_at - activeRun.started_at)}`
+                      : ''}
+                  </span>
                 </div>
-                <StepList run={detail} />
-                {detail.output_md ? (
-                  <div style={{ marginTop: 16 }}>
-                    <b>生成结果</b>
-                    <pre style={{
-                      marginTop: 6, padding: 10, fontSize: 12, borderRadius: 6,
-                      background: 'var(--bg-2, #f6f6f6)', whiteSpace: 'pre-wrap',
-                      wordBreak: 'break-word', maxHeight: 320, overflow: 'auto',
-                    }}>{detail.output_md}</pre>
+
+                {activeRun.error ? (
+                  <div style={{ color: 'var(--red)', fontSize: 12.5, marginBottom: 12 }}>
+                    {activeRun.error}
                   </div>
                 ) : null}
+
+                <div className="auto-steps">
+                  {(activeRun.steps || []).map((step, index) => (
+                    <div className="auto-step" key={`${step.node_id || 'x'}-${index}`}>
+                      <div className="auto-step-head">
+                        <Tag color={NODE_TAG[step.status] || 'default'}>
+                          {RUN_TEXT[step.status] || step.status || '—'}
+                        </Tag>
+                        <span>{step.title || step.type || '步骤'}</span>
+                        {step.ms ? (
+                          <span style={{ fontWeight: 400, color: 'var(--text3)', fontSize: 11.5 }}>
+                            {step.ms} ms
+                          </span>
+                        ) : null}
+                      </div>
+                      {(step.detail || step.result || step.error) && (
+                        <div className="auto-step-body">
+                          {step.detail ? (
+                            <>
+                              <span className="auto-step-key">输入</span>
+                              <span className="auto-step-val">{step.detail}</span>
+                            </>
+                          ) : null}
+                          {step.result ? (
+                            <>
+                              <span className="auto-step-key">产出</span>
+                              <span className="auto-step-val">{step.result}</span>
+                            </>
+                          ) : null}
+                          {step.error ? (
+                            <>
+                              <span className="auto-step-key" style={{ color: 'var(--red)' }}>错误</span>
+                              <span className="auto-step-val" style={{ color: 'var(--red)' }}>
+                                {step.error}
+                              </span>
+                            </>
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {activeRun.output_md ? (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', margin: '16px 0 8px' }}>
+                      <span style={{ flex: 1, fontSize: 12.5, fontWeight: 600 }}>最终结果</span>
+                      <Button size="small" type="text" icon={<CopyOutlined />}
+                        onClick={() => {
+                          navigator.clipboard?.writeText(activeRun.output_md)
+                            .then(() => message.success('已复制'))
+                            .catch(() => message.warning('复制失败，请手动选中'));
+                        }}>复制</Button>
+                    </div>
+                    <div className="auto-out">{activeRun.output_md}</div>
+                  </>
+                ) : null}
               </>
-            ) : <div style={MUTED}>选择左侧一次执行查看步骤</div>}
-          </div>
-        </div>
+            )}
+          </>
+        )}
       </Drawer>
     </div>
   );

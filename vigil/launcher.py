@@ -225,7 +225,7 @@ ACTIONS = [
      "href": "#/ip"},
     {"id": "act-trending", "kind": "page", "title": "打开 GitHub 热榜", "sub": "新贵榜 / 总榜 · AI 总结",
      "href": "#/trending"},
-    {"id": "act-auto", "kind": "page", "title": "打开自动化任务", "sub": "定时取数 · AI 生成报告并提交",
+    {"id": "act-auto", "kind": "page", "title": "打开自动化任务", "sub": "一句话编排节点图 · 定时执行 · 逐节点留痕",
      "href": "#/auto"},
     {"id": "act-refine", "kind": "page", "title": "周报 AI 精修", "sub": "压缩 / 补成果 / 拆结构",
      "href": "#/generate?refine=1"},

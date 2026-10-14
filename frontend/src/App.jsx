@@ -181,7 +181,8 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
     || page === 'pdftools' || page === 'qr' || page === 'audio'
-    || page === 'mshare' || page === 'ssh' || page === 'trending' || page === 'ip';
+    || page === 'mshare' || page === 'ssh' || page === 'trending' || page === 'ip'
+    || page === 'auto';
 
   return (
     <div className="app-shell">

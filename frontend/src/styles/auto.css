@@ -1,0 +1,256 @@
+/* 日迹 · 自动化任务（节点画布页）
+ *
+ * 满高舞台：画布要撑满内容区，整页不能滚动（滚动交给画布内部的平移/缩放）。
+ * 高度链：.app-content（flex:1，有确定高度）→ .page（height:100%）
+ *        → .auto-screen（flex:1）→ 画布容器。缺任何一环画布都会塌成 0 高。
+ *
+ * 命名一律 auto- 前缀，避免和别的领域文件撞类名。 */
+
+.app-content:has(.auto-screen) { overflow: hidden; }
+
+.page:has(.auto-screen) {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.auto-screen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 14px;
+}
+
+/* ---------- 左侧任务列表 ---------- */
+
+.auto-side {
+  flex: 0 0 232px;
+  width: 232px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-side-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 4px;
+}
+
+.auto-side-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.auto-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.auto-item {
+  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: 10px;
+  padding: 9px 11px;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease),
+              background-color var(--dur-fast) var(--ease);
+}
+
+.auto-item:hover { background: var(--hover); }
+
+.auto-item.on {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+}
+
+.auto-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.auto-item-name {
+  flex: 1;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-item-meta {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--text3);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+/* ---------- 右侧主区 ---------- */
+
+.auto-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auto-compile {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.auto-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 12px;
+}
+
+.auto-canvas-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.auto-inspector {
+  flex: 0 0 272px;
+  width: 272px;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: 12px;
+}
+
+.auto-insp-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+
+.auto-insp-sub {
+  font-size: 11.5px;
+  color: var(--text3);
+  line-height: 1.6;
+  margin-bottom: 12px;
+}
+
+.auto-field { margin-bottom: 12px; }
+
+.auto-field-label {
+  font-size: 12px;
+  color: var(--text2);
+  margin-bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.auto-field-help {
+  font-size: 11px;
+  color: var(--text3);
+  margin-top: 4px;
+  line-height: 1.55;
+}
+
+/* ---------- 执行记录 ---------- */
+
+.auto-run-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.auto-steps { display: flex; flex-direction: column; gap: 10px; }
+
+.auto-step {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--soft);
+}
+
+.auto-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.auto-step-body {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 4px 8px;
+  font-size: 11.5px;
+  color: var(--text2);
+  line-height: 1.6;
+}
+
+.auto-step-key { color: var(--text3); }
+
+.auto-step-val {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 132px;
+  overflow-y: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.auto-out {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--text);
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+@media (max-width: 1080px) {
+  .auto-side { flex-basis: 190px; width: 190px; }
+  .auto-inspector { flex-basis: 232px; width: 232px; }
+}
