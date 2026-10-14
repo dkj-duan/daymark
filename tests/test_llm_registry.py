@@ -237,6 +237,20 @@ class LlmRegistryTest(unittest.TestCase):
         self.assertEqual(data["llm"]["default_id"], "c1")
         self.assertNotIn("sk-", repr(data["llm"]))
 
+    def test_ai_status_gate_reads_registry_not_legacy(self):
+        """AI 门禁只看连接注册表：只配连接、没碰旧版字段，也算「已配置」。
+
+        开发日志 / 周报页的 AI 开关读 /api/ai/status.has_key；若退回读旧版
+        report.llm.has_key（新版安装下恒为 false），配好 Key 也会一直提示
+        「未配置模型或密钥」——本测试把这个契约钉死。
+        """
+        self.call("POST", "/api/settings", {"llm": {"connections": [
+            {"id": "c1", "provider": "deepseek", "api_key": "sk-new"}]}})
+        _, data = self.call("GET", "/api/settings")
+        self.assertFalse(data["report"]["llm"]["has_key"])   # 旧版字段：没配过就是 false
+        _, status = self.call("GET", "/api/ai/status")
+        self.assertTrue(status["has_key"])                   # 门禁：认注册表里的连接
+
     def test_save_connection_key_semantics(self):
         """api_key：不传 = 保持，null = 清除，非空 = 覆盖。"""
         self._two_conns()

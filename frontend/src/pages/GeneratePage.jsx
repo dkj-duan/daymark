@@ -106,17 +106,20 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
 
   const load = useCallback(async () => {
     try {
-      const [list, view, settings] = await Promise.all([
+      const [list, view, settings, aiStatus] = await Promise.all([
         api('GET', '/api/report/list?kind=weekly'),
         api('GET', `/api/report/view?kind=weekly&period=${period}`),
         api('GET', '/api/settings').catch(() => null),
+        api('GET', '/api/ai/status').catch(() => null),
       ]);
       setRecords(list.reports);
       setMd({ md: view.md, exists: view.exists });
       setDraft(null);
       setShowDiff(true);
       const llm = settings?.report?.llm || {};
-      setLlmCfg(!!(llm.has_key || llm.api_key));
+      /* 「是否已配好 AI」看连接注册表（/api/ai/status → has_any_key），
+         不是旧版 report.llm.has_key——在「AI 设置」里配的 Key 不体现在后者 */
+      setLlmCfg(aiStatus ? !!aiStatus.has_key : !!(llm.has_key || llm.api_key));
       setUseLlm(!!llm.enabled);
     } catch (e) { message.error(e.message); }
   }, [period, message]);

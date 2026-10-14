@@ -39,13 +39,17 @@ export default function ReportPreviewModal({ state, onClose }) {
     if (!state) return;
     setData(null);
     try {
-      const [view, settings] = await Promise.all([
+      const [view, settings, aiStatus] = await Promise.all([
         api('GET', `/api/report/view?kind=${kind}&period=${period}`),
         api('GET', '/api/settings').catch(() => null),
+        api('GET', '/api/ai/status').catch(() => null),
       ]);
       setData(view);
       const llm = settings?.report?.llm || {};
-      const ready = !!(llm.enabled && (llm.has_key || llm.api_key));
+      /* 是否配好 Key 以连接注册表为准（/api/ai/status → has_any_key）：
+         旧版 report.llm.has_key 在新版「AI 设置」的连接列表下恒为 false */
+      const hasKey = aiStatus ? !!aiStatus.has_key : !!(llm.has_key || llm.api_key);
+      const ready = !!(llm.enabled && hasKey);
       setLlmReady(ready);
       setUseLlm(ready);
     } catch (e) { message.error(e.message); }

@@ -116,12 +116,19 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     scheduleSave();
   };
 
-  /* LLM 开关与设置页共用 report.llm.enabled：进来读一次，切换即写回 */
+  /* LLM 开关与设置页共用 report.llm.enabled：进来读一次，切换即写回。
+     「AI 是否已配置」一律以连接注册表为准（/api/ai/status → has_any_key）：
+     report.llm.has_key 只是旧版单连接字段的脱敏标记，用户在「AI 设置」里
+     新增的连接落在 llm.connections，读旧字段会永远显示「未配置」。
+     页面每次挂载都重读，所以在设置页配好 Key 后返回本页即生效。 */
   useEffect(() => {
-    api('GET', '/api/settings')
-      .then((d) => {
+    Promise.all([
+      api('GET', '/api/settings'),
+      api('GET', '/api/ai/status').catch(() => null),
+    ])
+      .then(([d, st]) => {
         const llm = (d && d.report && d.report.llm) || {};
-        setLlmCfg(!!(llm.has_key || llm.api_key));
+        setLlmCfg(st ? !!st.has_key : !!(llm.has_key || llm.api_key));
         setUseLlm(!!llm.enabled);
       })
       .catch((e) => console.warn('读取 LLM 配置失败', e));
