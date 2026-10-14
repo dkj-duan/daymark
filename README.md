@@ -311,12 +311,12 @@ grep "热键\|桌面\|ERROR" /d/软件/Vigil/data/logs/vigil.log
 ### 前端调试
 
 1. **浏览器调试（推荐）**：桌面端本质是本地 HTTP 服务 + WebView2，桌面端跑起来后直接用浏览器打开 `http://127.0.0.1:<端口>`（端口看数据目录 `port.txt`），就是同一个界面，浏览器 DevTools 全套可用。开发模式走 [5173 热更新](#前端开发模式热更新)。
-2. **WebView2 内调试**：把 `vigil/desktop.py` 末尾的 `wv.start(gui=None)` 临时改成 `wv.start(gui=None, debug=True)`，pywebview 会启用 WebView2 DevTools（窗口内右键 → 检查）。
+2. **WebView2 内调试**：把 `vigil/desktop/__init__.py` 末尾的 `wv.start(gui=None)` 临时改成 `wv.start(gui=None, debug=True)`，pywebview 会启用 WebView2 DevTools（窗口内右键 → 检查）。
 3. **热键小窗页面**也是普通 Vite 入口（`quick.html` / `clipboard.html` / `todo-quick.html` / `notify.html` / `ssh-quick.html` / `ip-quick.html`），浏览器直接访问 `/static/clipboard.html` 即可调（数据自动降级走 HTTP 接口）。
 
 ### 后端调试
 
-- 纯标准库 HTTP 服务（`http.server` 线程池），直接在 `vigil/api.py` 的 `Api.handle` 打断点/加日志即可；路由表在 `Api.__init__` 里集中注册。
+- 纯标准库 HTTP 服务（`http.server` 线程池），直接在 `vigil/api/__init__.py` 的 `Api.handle` 打断点/加日志即可；路由表在 `Api.__init__` 里集中注册。
 - 调度器、通知、同步都在后台线程，日志里按 `vigil.scheduler` / `vigil.notify` / `vigil.sync` 等 logger 名过滤。
 
 ### 跑测试
@@ -542,64 +542,100 @@ vigil.py                # CLI 入口（--desktop 进入桌面模式）
 desktop.py              # 桌面端独立入口
 vigil/
 ├── __init__.py         # 版本号 __version__
-├── app.py              # HTTP 服务：跨站防护 / 会话 / 静态资源 / 流式路由前置
-├── api.py              # REST 路由门面（域实现在 api_*.py Mixin）
-├── api_*.py            # 按域拆分：monitor/report/todo/notes/clipboard/compare/
-│                       #   video/upload/sync/app/settings/images/ocr/auth/common
-│                       #   ssh/calendar/record/memory/audio/novels/ai/pdfs/pdf2cad/qr/lan/trending/ip/…（共 31 个）
-├── settings_contract.py # 设置契约：各域默认值 / 前端形状 / 敏感字段脱敏的唯一来源
-├── storage.py          # SQLite 持久层门面（域实现在 storage_*.py Mixin，WAL）
-├── storage_*.py        # 持久层按域拆分：schema/util 基础件 + core 组合 +
-│                       #   monitor/report/clipboard/todo/stats/notes/blobs/sync/upload
-│                       #   novels/ssh/cal/memory/snips/capture/launcher/trending 域 Mixin
-├── checker.py          # HTTP / TCP / Ping 检查器（超时强制、重定向、证书解析）
+├── paths.py            # 资源路径唯一真源：仓库根 / 打包根 / 静态与模型目录（别再自己数 __file__ 层数）
+├── app.py              # HTTP 服务：静态资源、API 分发、访问密码会话、状态徽章
+├── settings_contract.py # 设置契约：默认值 / 前端可见形状 / 敏感字段脱敏的唯一来源
 ├── scheduler.py        # 调度循环 + 线程池 + 防抖状态机 + 报告定时生成 + 同步单飞线程 + 每周备份
-├── reports.py          # 日报/周报：Git 收集、模板汇总、LLM 润色（结构校验）、邮件推送
-├── devlog.py           # 开发日志：素材成文、LLM 润色、到点提醒
-├── novels.py · novels_flow/agent/session/run.py · novel_quality.py  # 小说域：数据模型、生成闭环、会话工具、批量续写、质检
-├── ssh_tools.py        # SSH：会话 / SFTP / 端口转发（paramiko 可选，缺包只降级 SSH）
-├── cal_tools.py         # 首页日历：节假日 API 缓存 + 黄历本地计算（lunar_python 可选）
-├── record_tools.py      # 屏幕录制：FFmpeg gdigrab 采集（全屏/窗口/框选）
-├── trending.py          # GitHub 热榜：Search API 抓取 + 按天缓存 + LLM 中文总结
-├── ip_tools.py           # IP 工具：内网/双源公网/站点延迟/DNS TXT 出口探测
-├── notes.py            # 笔记附件摄取：流式 sha256、魔数嗅探、内容寻址存储（notes/files/）
-├── cloud.py            # 云对象存储薄封装（oss2）+ provider 注册表 + 错误翻译
-├── sync.py             # 跨设备同步：gzip 快照 push/pull、LWW 合并（纯函数）、附件队列
-├── notify.py           # Windows Toast(PowerShell) / Webhook / SMTP 分发
-├── desktop_popup.py    # 桌面提醒弹窗：右上角卡片堆叠（不抢焦点，10 秒自毁）
-├── clipboard.py        # 剪贴板历史：监听线程 + 三类内容捕获 + 写回剪贴板
-├── ports.py            # 本机 TCP LISTEN 扫描 + 结束占用进程（netstat/taskkill）
-├── image_tools.py      # 图片处理管线（Pillow）+ 去水印修补（OpenCV/LaMa 可选）
-├── video_tools.py      # 视频处理：FFmpeg 探测与参数构建（可选外部依赖）
-├── compare.py          # 对比引擎：文本行级+行内字符级 diff、图片像素差分（纯标准库）
-├── colorizer/restorer/face_restorer/lama/cutout.py  # 可选 ONNX AI 引擎族
-├── ocr_tools.py        # 截图 OCR：RapidOCR→winocr→系统 OCR 引擎链 +
-│                       #   微信式框选遮罩（标注/工具条/钉图，tkinter）
-├── hotkey.py           # 全局热键（Windows 原生 RegisterHotKey，纯标准库）+ 功能小窗注册表
-├── desktop.py          # 桌面模式装配门面：run_desktop 主流程 + 托盘图标 +
-│                       #   re-export 历史导入路径
-├── desktop_runtime.py  # 桌面基座：数据目录定位、单实例锁、端口挑选（无 GUI 依赖）
-├── desktop_win32.py    # Win32 辅助：句柄、前台抢焦点、置顶居中、关窗自动粘贴
-├── desktop_feature_windows.py  # 热键小窗与主面板唤起（隐藏复用状态机）
-├── desktop_jsapi.py    # window.pywebview.api 桥：速记/剪贴板/待办/附件/对话框
-├── web_streams.py      # 流式路由 Mixin：视频 Range、裸字节上传、文件下载
-├── autostart.py        # 开机自启（HKCU Run 注册表键）
-├── updater.py          # 应用自更新：检查 update.json → 下载（sha256 校验）→ 安装向导
+├── reports.py          # 日报/周报：LLM 润色层 + 报告编排
+├── reports_build.py    # 报告构建层：git 提交收集、日/周报组装与 HTML 渲染
+├── devlog.py           # 开发日志：按天成文的长篇 Markdown 日志
+├── checker.py          # 检查器：HTTP / TCP / Ping 一次探测（纯标准库）
+├── ssh_tools.py        # SSH 会话管理：paramiko 连接 / 终端通道 / SFTP
+├── cal_tools.py        # 日历公共数据：节假日/调休抓取缓存 + 黄历本地计算
+├── record_tools.py     # 屏幕录制：FFmpeg gdigrab 采集 → H.264 MP4
+├── trending.py         # GitHub 热门项目：按天抓取 + 本地缓存 + 单项 LLM 解读
+├── ip_tools.py         # IP 工具：内网 / 公网归属 / 站点延迟 / DNS 出口探测
+├── notes.py            # 笔记附件：内容寻址存储（sha256 即身份）与摄取流水线
+├── cloud.py            # 云对象存储接入：oss2 薄封装 + provider 注册表
+├── sync.py             # 跨设备同步：快照 push / pull + LWW 合并 + 附件队列
+├── notify.py           # 通知渠道：Windows Toast / Webhook（钉钉/飞书/企微/Discord/Slack）/ SMTP
+├── clipboard.py        # 剪贴板历史：后台监听 + 写回剪贴板
+├── ports.py            # 本机 TCP LISTEN 端口扫描与「关闭端口」
+├── process_mgr.py      # 本机进程管理：进程列表 + TCP 连接聚合 + 结束进程
+├── launcher.py         # 全局启动器（uTools 式）：聚合搜索 + 动作执行
+├── hotkey.py           # 全局热键（Windows 原生 RegisterHotKey，纯标准库）
+├── memory_tools.py     # 屏幕记忆 + 自动时间追踪（memory 域的采集侧）
+├── snip_tools.py       # 截图库：截图 OCR 后的存档与保留期清理
+├── lan_share.py        # 手机传文件（LocalSend 极简版）：局域网二维码握手 + 浏览器收发
+├── autostart.py        # 开机自启动：读写 HKCU Run 注册表键
+├── updater.py          # 应用自更新：检查更新清单 → 下载 → 安装向导
+├── deps.py             # 可选依赖自助安装：pip 镜像链统一入口
+├── vigil_logging.py    # 统一日志装配：stderr + 数据目录下的轮转文件
+├── web_pages.py        # 小窗兜底页与状态徽章：构建产物缺失时的内联 HTML、SVG 徽章
+├── web_streams.py      # HTTP 流式/文件路由：视频 Range、裸字节上传、附件、头像、静态资源
+│
+├── api/                # ① REST 层：路由门面 + 31 个域 Mixin
+│   ├── __init__.py     #   路由表 routes + Api 组装（原 api.py）
+│   ├── common.py       #   ApiError / MONITOR_TYPES / RANGES 等共享件
+│   └── *.py            #   monitor/report/todo/notes/clipboard/compare/video/upload/
+│                       #   sync/app/settings/images/ocr/auth/ssh/calendar/record/
+│                       #   memory/audio/novels/ai/pdfs/pdf2cad/qr/lan/trending/ip/
+│                       #   home/launcher/devlog —— 每域一个 Mixin
+│
+├── storage/            # ② SQLite 持久层（WAL）
+│   ├── __init__.py     #   门面：组装 Storage + 历史导出名（原 storage.py）
+│   ├── schema.py       #   DDL（含 FTS 触发器）    ├── util.py  # 时间/过滤/分词基础件
+│   ├── core.py         #   连接、迁移、RLock、_execute
+│   └── *.py            #   monitor/report/clipboard/todo/stats/notes/blobs/sync/upload/
+│                       #   novels/ssh/cal/memory/snips/capture/launcher/trending 域 Mixin
+│
+├── tools/              # ③ 重依赖工具（缺包即降级，主路径不受影响）
+│   ├── image_tools.py  #   图片处理管线（Pillow）+ 去水印修补（OpenCV/LaMa 可选）
+│   ├── video_tools.py  #   视频处理：FFmpeg 探测与参数构建
+│   ├── audio_tools.py  #   音频处理
+│   ├── compare.py      #   对比引擎：文本行级+行内字符级 diff、图片像素差分（纯标准库）
+│   ├── pdf_tools.py    #   PDF 转 Word/PPT        ├── pdf2cad.py  # PDF → DXF/DWG
+│   ├── ocr_tools.py    #   截图 OCR：RapidOCR→winocr→系统引擎链 + 微信式框选遮罩
+│   ├── qr_tools.py     #   二维码生成 / 识别
+│   └── *.py            #   colorizer/restorer/face_restorer/lama/cutout/perler/pixelate
+│                       #   —— 可选 ONNX AI 引擎族
+│
+├── novels/             # ④ 小说创作域
+│   ├── __init__.py     #   数据模型与提示词（原 novels.py）
+│   ├── flow.py         #   生成闭环（原 novels_flow.py）
+│   ├── agent.py        #   会话工具循环（原 novels_agent.py）
+│   ├── session.py      #   会话上下文与历史重建
+│   ├── run.py          #   批量续写
+│   └── quality.py      #   质检（原 novel_quality.py）
+│
+├── desktop/            # ⑤ 桌面壳（pywebview）
+│   ├── __init__.py     #   run_desktop 主流程 + 托盘 + re-export（原 desktop.py）
+│   ├── runtime.py      #   数据目录定位、单实例锁、端口挑选（无 GUI 依赖）
+│   ├── win32.py        #   Win32 辅助：句柄、前台抢焦点、置顶居中、关窗自动粘贴
+│   ├── feature_windows.py # 热键小窗与主面板唤起（隐藏复用状态机）
+│   ├── popup.py        #   桌面提醒弹窗：右上角卡片堆叠（不抢焦点，10 秒自毁）
+│   ├── jsapi.py        #   window.pywebview.api 桥：速记/剪贴板/待办/附件/对话框
+│   └── ocr_panel.py    #   识别结果小窗
+│
 └── static/             # 前端构建产物（已预构建，无需 Node）
 frontend/               # 前端源码（Vite + React 18 + Ant Design 5，路由级代码分割）
 ├── index.html          # 主应用（首页/记录/笔记/待办/工具箱/Git/监听/端口/设置…）
-├── quick|clipboard|todo-quick|notify|ssh-quick.html  # 热键小窗与提醒卡片入口
+├── quick|clipboard|todo-quick|ssh-quick|ip-quick|notify|ocr-panel.html  # 热键小窗与提醒卡片入口
+├── vite.config.js      # 多页构建表（8 个入口）
 └── src/
-    ├── routes.js       # 路由表 + hash 解析（App.jsx 只剩壳）
-    ├── SideNav.jsx · TopBar.jsx  # 侧栏导航 / 顶栏（全局搜索 + 通知中心）
-    └── pages/          # 页面组件（upload/ images/ settings/ 等按域分子目录）
+    ├── main.jsx · App.jsx  # 壳：会话 / 路由 / 守卫 / 页面装配
+    ├── entries/        # 各 HTML 入口的挂载点（7 个）
+    ├── lib/            # api.js · routes.js · ui.jsx · util.js · charts.js · markdown.jsx · search.jsx
+    ├── components/     # 通用组件（49 个）
+    ├── pages/          # 页面组件（upload/ images/ settings/ videos/ 按域分子目录）
+    ├── features/       # 域内逻辑：ssh/（终端主题·命令守卫·片段）· novel/（封面·预设·规则）
+    ├── hooks/          # 复用 hooks
+    └── styles/         # 样式与设计令牌（42 个）
 installer/vigil.iss     # Inno Setup 安装包脚本（含 WebView2 引导安装）
 tools/
 ├── release.py          # 一键发布：改版本号 → 打包 → 生成 update.json
 ├── make_manifest.py    # 生成带 sha256 的 update.json
 └── make_icon.py        # 应用图标生成（assets/vigil.ico）
-build_desktop.bat       # 打包流水线：前端 → PyInstaller → Inno Setup
-tests/                  # 单元/集成测试（unittest，自带 fixture，跑临时目录）
 ```
 
 ## 设计说明（给会读源码的你）
@@ -611,7 +647,7 @@ tests/                  # 单元/集成测试（unittest，自带 fixture，跑�
 - **报告双保险**：模板汇总为底，LLM 润色带结构校验（日期锚点/章节保留率），跑偏自动带纠错提示重试一次，仍失败回落模板文本。
 - **OCR 引擎链**：rapidocr（模型随包，离线）→ winocr → pytesseract → Windows.Media.OCR 兜底。系统 OCR 在部分机器上"引擎可建但识别恒空"，所以主引擎必须是自带模型的 RapidOCR；引擎按可用性动态探测，页内一键安装走镜像链。
 - **截图遮罩（tkinter）**：全屏截图打底 + 暗化图层 + 选区亮块双图层叠加；tkinter 颜色不支持 8 位 alpha、PhotoImage 必须显式绑 master（跨线程 `_default_root` 陷阱）、工具条重画要全量登记删除——这三条都有源码级测试锁定。框选经 API 发起时是长轮询，用户点「确认」后截图与文字一并回传页面。
-- **设置契约**：`settings_contract.py` 是设置项默认值/前端形状/敏感字段脱敏的唯一来源；读写副作用（热键热重载等）仍留在 api_settings。
+- **设置契约**：`settings_contract.py` 是设置项默认值/前端形状/敏感字段脱敏的唯一来源；读写副作用（热键热重载等）仍留在 `vigil/api/settings.py`。
 - **图表降采样**：7 天原始心跳可能上万点，接口按 300 桶聚合（延迟取均值、状态取最坏）；图表为手写 SVG（平滑贝塞尔 + 渐变面积），不引图表库。
 - **日历数据两级来源**：节假日/调休走年度接口且**成功即永久缓存**（`cal_days`/`cal_meta`），之后只读本地、失败退避 30 分钟、不预取明年——不会每次都调 API；黄历（农历/干支/宜忌/节气）由 `lunar_python` 纯本地算，缺包只降级为「公历 + 节假日」。
 - **通知隔离**：通知失败永不影响监控主流程，逐渠道返回结果（设置里的"发送测试通知"能直接看每个渠道的成败）。

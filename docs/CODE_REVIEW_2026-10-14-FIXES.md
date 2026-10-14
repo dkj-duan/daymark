@@ -5,6 +5,8 @@
 - **修复原则**：只修"明确缺陷 / 明确隐患"，**不改动任何功能语义**；所有修复均通过全量回归测试验证
 - **回归结果**：`Ran 1321 tests in 113.857s` → **`OK (skipped=98)`**（基线：`1305 tests / FAILED (errors=18, skipped=77)`）
 
+> **路径快照说明（2026-10-14 补记）**：本记录写于同日**目录重构之前**，文中 `vigil/api_*.py` / `vigil/storage_*.py` / `vigil/api.py` 等路径为**当时的扁平布局**；重构后已收进同名子包（`vigil/api/`、`vigil/storage/` 等），映射见 `AGENTS.md` 与 `README.md`「项目结构」。
+
 ---
 
 ## 一、修复总览

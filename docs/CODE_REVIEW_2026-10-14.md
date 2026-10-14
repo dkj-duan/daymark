@@ -7,6 +7,8 @@
 
 > 本报告所有结论均来自实际代码，附 `文件:行号` 证据。凡属推断或无法确证的内容已明确标注。
 
+> **路径快照说明（2026-10-14 补记）**：本报告写于同日**目录重构之前**，文中出现的 `vigil/api_*.py` / `vigil/storage_*.py` / `vigil/novels_*.py` / `vigil/novel_*.py` / `vigil/desktop_*.py` 等路径是**当时的扁平布局**。重构后这些文件已按域收进同名子包（`vigil/api/`、`vigil/storage/`、`vigil/novels/`、`vigil/desktop/`、`vigil/tools/`），一一对应关系见 `AGENTS.md`「分层与新代码落点」与 `README.md`「项目结构」。**行号已随重构失效，引用时请以模块名为准。**
+
 ---
 
 ## 一、审计范围与量化基线

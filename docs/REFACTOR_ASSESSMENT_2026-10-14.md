@@ -7,6 +7,8 @@
 
 > 核心判据：**一个重构"能否保证不破坏功能"，取决于它有没有回归网。** 有测试的模块拆错了会立刻变红；没测试的模块拆错了只能靠用户发现。本报告据此分级。
 
+> **路径快照说明（2026-10-14 补记）**：本报告写于同日**目录重构之前**，表中的 `vigil/novels_flow.py` / `vigil/api_novels.py` / `vigil/novels_agent.py` 等为**当时的扁平路径**。重构后对应 `vigil/novels/flow.py`、`vigil/api/novels.py`、`vigil/novels/agent.py`（映射见 `AGENTS.md`）。**未完成项与当前行数见 `docs/REFACTOR_REMAINING_2026-10-14.md`。**
+
 ---
 
 ## 一、汇总：风险分级与建议顺序

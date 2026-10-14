@@ -5,6 +5,8 @@
 - **结果**：`reports.py` 1712 行 → **`reports.py` 1175 行 + `reports_build.py` 606 行**
 - **回归**：`Ran 1321 tests in 117.762s` → **`OK (skipped=98)`**
 
+> **路径快照说明（2026-10-14 补记）**：本记录写于同日**目录重构之前**，正文提到的 `vigil/novels_flow.py` / `vigil/novels_agent.py` / `vigil/api_novels.py` 等为**当时的扁平路径**；重构后对应 `vigil/novels/flow.py`、`vigil/novels/agent.py`、`vigil/api/novels.py`。
+
 ---
 
 ## 一、拆分结果
