@@ -867,7 +867,8 @@ def _parse_ffmpeg_info(text: str, out: dict) -> None:
         out["duration"] = int(h) * 3600 + int(mi) * 60 + float(s)
     for line in text.splitlines():
         if " Video: " in line and out.get("width") is None:
-            out["video"] = re.split(r"[ (,]", line.split("Video:", 1)[1].strip(), 1)[0] or None
+            out["video"] = re.split(r"[ (,]", line.split("Video:", 1)[1].strip(),
+                                    maxsplit=1)[0] or None
             mres = re.search(r"(\d{2,5})x(\d{2,5})", line)
             if mres:
                 out["width"], out["height"] = int(mres.group(1)), int(mres.group(2))
@@ -878,7 +879,8 @@ def _parse_ffmpeg_info(text: str, out: dict) -> None:
                 except ValueError:
                     pass
         elif " Audio: " in line and out.get("audio") is None:
-            out["audio"] = re.split(r"[ (,]", line.split("Audio:", 1)[1].strip(), 1)[0] or None
+            out["audio"] = re.split(r"[ (,]", line.split("Audio:", 1)[1].strip(),
+                                    maxsplit=1)[0] or None
 
 
 def _ffmpeg_info_meta(src: str, out: dict) -> None:

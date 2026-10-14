@@ -1,9 +1,15 @@
 """人脸修复引擎：检测兜底与无人脸时原样返回。"""
+import importlib.util
 import os
 import sys
 import unittest
 
-import numpy as np
+# 缺可选依赖时整文件 skip：导入期报错会被 unittest 计成 error，
+# 淹没真实的回归失败（README「已知边界」承诺的是 skip）。
+if importlib.util.find_spec("numpy") is None:
+    raise unittest.SkipTest("本机未安装 numpy")
+
+import numpy as np  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

@@ -1,4 +1,5 @@
 """OCR / 截图工具：状态探测与 base64 编解码（不真截图、不真 OCR）。"""
+import importlib.util
 import os
 import sys
 import unittest
@@ -7,6 +8,8 @@ import unittest.mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil import ocr_tools
+
+HAS_PIL = importlib.util.find_spec("PIL") is not None
 
 
 class OcrToolsTest(unittest.TestCase):
@@ -26,6 +29,7 @@ class OcrToolsTest(unittest.TestCase):
             ocr_tools.base64_to_bytes("!!!not-b64")
 
 
+@unittest.skipUnless(HAS_PIL, "需要 Pillow")
 class RenderAnnotationsTest(unittest.TestCase):
     """标注烙图：矩形描边落在坐标上、裁剪原点平移正确、马赛克区域被像素化。"""
 

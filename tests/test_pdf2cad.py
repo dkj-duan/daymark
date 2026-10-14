@@ -3,6 +3,7 @@
 夹具是运行时合成的矢量 PDF（圆=4 段贝塞尔、弧=3 段贝塞尔、直线/折线/
 虚线/矩形/文字），验证「CAD 导出 PDF → 可编辑 DXF」的核心质量指标。
 """
+import importlib.util
 import io
 import math
 import os
@@ -14,6 +15,11 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil import pdf2cad as p2c
+
+# 夹具用 PyMuPDF 合成矢量 PDF；缺它时相关用例 skip（而不是导入/运行期
+# 报错计成 error，见 README「已知边界」）。ezdxf 已有逐用例守卫。
+HAS_FITZ = (importlib.util.find_spec("pymupdf") is not None
+            or importlib.util.find_spec("fitz") is not None)
 
 
 def _make_fixture(path: str):
@@ -125,6 +131,7 @@ class FitterTest(unittest.TestCase):
         self.assertAlmostEqual(fit[1], 1.0, delta=0.02)
 
 
+@unittest.skipUnless(HAS_FITZ, "需要 PyMuPDF")
 class ConvertTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -236,6 +243,7 @@ class ApiContractTest(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertIsInstance(data["ezdxf"], bool)
 
+    @unittest.skipUnless(HAS_FITZ, "需要 PyMuPDF")
     def test_convert_route(self):
         pdf = os.path.join(self._td.name, "f.pdf")
         _make_fixture(pdf)
@@ -247,6 +255,7 @@ class ApiContractTest(unittest.TestCase):
         self.assertGreater(data["entities"], 0)
         self.assertTrue(data["download"].startswith("/api/pdf2cad/file/"))
 
+    @unittest.skipUnless(HAS_FITZ, "需要 PyMuPDF")
     def test_convert_rejects_scan(self):
         import fitz
         p = os.path.join(self._td.name, "scan.pdf")
@@ -275,6 +284,7 @@ class ApiContractTest(unittest.TestCase):
         return os.path.join(os.path.dirname(os.path.abspath(self.storage.path)),
                             "tmp", "pdf2cad", fname)
 
+    @unittest.skipUnless(HAS_FITZ, "需要 PyMuPDF")
     def test_convert_dxf_version(self):
         import ezdxf
         pdf = os.path.join(self._td.name, "f.pdf")
@@ -287,6 +297,7 @@ class ApiContractTest(unittest.TestCase):
         d = ezdxf.readfile(self._out_file(data["file"]))
         self.assertEqual(d.dxfversion, "AC1015")
 
+    @unittest.skipUnless(HAS_FITZ, "需要 PyMuPDF")
     def test_convert_rejects_bad_version(self):
         from vigil.api import ApiError
         pdf = os.path.join(self._td.name, "f.pdf")
@@ -296,6 +307,7 @@ class ApiContractTest(unittest.TestCase):
                             {"path": pdf, "dxf_version": "R999"})
         self.assertEqual(cm.exception.status, 400)
 
+    @unittest.skipUnless(p2c.ezdxf_available(), "需要 ezdxf")
     def test_downgrade_keeps_entities_at_r2000(self):
         import ezdxf
         from collections import Counter
@@ -314,6 +326,7 @@ class ApiContractTest(unittest.TestCase):
         for t in ("LWPOLYLINE", "MTEXT", "HATCH"):
             self.assertIn(t, types)
 
+    @unittest.skipUnless(p2c.ezdxf_available(), "需要 ezdxf")
     def test_downgrade_r12_converts_and_reports(self):
         import ezdxf
         from collections import Counter
@@ -337,6 +350,7 @@ class ApiContractTest(unittest.TestCase):
         self.assertNotIn("MTEXT", types)
         self.assertNotIn("HATCH", types)
 
+    @unittest.skipUnless(HAS_FITZ, "需要 PyMuPDF")
     def test_downgrade_rejects_bad_input(self):
         from vigil.api import ApiError
         # 非 DXF 扩展 → 400

@@ -3,6 +3,7 @@
 各域增删改查在 storage_*.py 的 Mixin 上，这里组合继承；跨域方法调用
 一律经 self 在运行期解析（与 api_*.py Mixin 同一模式）。
 """
+import contextlib
 import json
 import logging
 import os
@@ -52,6 +53,7 @@ class Storage(
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
         self._lock = threading.RLock()
+        self._txn_depth = 0   # >0 表示正处在 transaction() 块内，写操作不单独提交
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         # fts_seg 必须先于任何触发器执行注册：触发器随库持久化，
@@ -89,68 +91,43 @@ class Storage(
                     f"WHERE search_index MATCH ? AND kind = ?)", [match, kind])
         return like_all(like_cols, q)
 
+    def _add_column(self, table: str, col: str, ddl: str):
+        """给老库补列：列已存在时静默跳过，其它错误记 warning。
+
+        以前每处都是 `except OperationalError: pass`——锁超时、磁盘满、DDL
+        写错都会被当成"列已存在"吞掉，迁移静默失效且没有任何痕迹。现在只
+        忽略 duplicate column，其余落日志。
+        """
+        try:
+            self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                logging.getLogger("vigil.storage").warning(
+                    "迁移补列失败 %s.%s：%s", table, col, e)
+
     def _migrate(self):
         """轻量迁移：给老库补新列（IF NOT EXISTS 建表只对新建库生效）。"""
-        try:
-            self._db.execute(
-                "ALTER TABLE report_projects ADD COLUMN author_filter TEXT NOT NULL DEFAULT ''")
-        except sqlite3.OperationalError:
-            pass
+        self._add_column("report_projects", "author_filter", "TEXT NOT NULL DEFAULT ''")
         for col in ("style", "length_type", "agent_note", "pov"):
-            try:
-                self._db.execute(
-                    f"ALTER TABLE novels ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
-            except sqlite3.OperationalError:
-                pass  # 列已存在
+            self._add_column("novels", col, "TEXT NOT NULL DEFAULT ''")
         # 参考风格库引用（老库补列；表本身由 SCHEMA 的 IF NOT EXISTS 建）
-        try:
-            self._db.execute(
-                "ALTER TABLE novels ADD COLUMN style_ref TEXT NOT NULL DEFAULT ''")
-        except sqlite3.OperationalError:
-            pass  # 列已存在
+        self._add_column("novels", "style_ref", "TEXT NOT NULL DEFAULT ''")
         # 封面文件名（老库补列；图片本体在数据目录 novels/covers/）
-        try:
-            self._db.execute(
-                "ALTER TABLE novels ADD COLUMN cover TEXT NOT NULL DEFAULT ''")
-        except sqlite3.OperationalError:
-            pass  # 列已存在
+        self._add_column("novels", "cover", "TEXT NOT NULL DEFAULT ''")
         # 智能体任务计划（JSON 数组）：老库补列
-        try:
-            self._db.execute(
-                "ALTER TABLE novels ADD COLUMN agent_plan "
-                "TEXT NOT NULL DEFAULT '[]'")
-        except sqlite3.OperationalError:
-            pass  # 列已存在
+        self._add_column("novels", "agent_plan", "TEXT NOT NULL DEFAULT '[]'")
         # 用户偏好沉淀 / 全书审读报告：老库补列
-        for col, ddl in (("agent_prefs", "TEXT NOT NULL DEFAULT '[]'"),
-                         ("book_review", "TEXT NOT NULL DEFAULT ''")):
-            try:
-                self._db.execute(
-                    f"ALTER TABLE novels ADD COLUMN {col} {ddl}")
-            except sqlite3.OperationalError:
-                pass  # 列已存在
+        self._add_column("novels", "agent_prefs", "TEXT NOT NULL DEFAULT '[]'")
+        self._add_column("novels", "book_review", "TEXT NOT NULL DEFAULT ''")
         # 章节的一致性审查结果（持久化；正文一变就地失效）
-        try:
-            self._db.execute(
-                "ALTER TABLE novel_chapters ADD COLUMN issues "
-                "TEXT NOT NULL DEFAULT ''")
-        except sqlite3.OperationalError:
-            pass  # 列已存在
+        self._add_column("novel_chapters", "issues", "TEXT NOT NULL DEFAULT ''")
         # 存档写回回滚日志（重写正文前据此撤销侧效应）
-        try:
-            self._db.execute(
-                "ALTER TABLE novel_chapters ADD COLUMN archive_log "
-                "TEXT NOT NULL DEFAULT ''")
-        except sqlite3.OperationalError:
-            pass  # 列已存在
+        self._add_column("novel_chapters", "archive_log", "TEXT NOT NULL DEFAULT ''")
         for col, ddl in (("title", "TEXT NOT NULL DEFAULT ''"),
                          ("tags", "TEXT NOT NULL DEFAULT ''"),
                          ("author", "TEXT NOT NULL DEFAULT ''"),
                          ("committed_at", "INTEGER NOT NULL DEFAULT 0")):
-            try:
-                self._db.execute(f"ALTER TABLE report_entries ADD COLUMN {col} {ddl}")
-            except sqlite3.OperationalError:
-                pass  # 列已存在
+            self._add_column("report_entries", col, ddl)
         # 老库 idx_entry_ref 用 (project_id, ref)：project_id 为 NULL 时互不排斥，
         # 重复任务条目会重复插入。换成 IFNULL(project_id,0) 后重建。
         try:
@@ -162,41 +139,26 @@ class Storage(
                 self._db.execute(
                     "CREATE UNIQUE INDEX idx_entry_ref"
                     " ON report_entries (IFNULL(project_id, 0), ref) WHERE ref != ''")
-        except sqlite3.OperationalError:
-            pass
-        try:
-            self._db.execute(
-                "ALTER TABLE todos ADD COLUMN repeat_dom INTEGER NOT NULL DEFAULT 0")
-        except sqlite3.OperationalError:
-            pass
+        except sqlite3.OperationalError as e:
+            logging.getLogger("vigil.storage").warning("重建 idx_entry_ref 失败：%s", e)
+        self._add_column("todos", "repeat_dom", "INTEGER NOT NULL DEFAULT 0")
         self._backfill_clipboard_image_kind()
         # 文件库元数据列：老库（这些列进 CREATE 之前建的）补列
-        for ddl in ("ALTER TABLE uploads ADD COLUMN desc TEXT NOT NULL DEFAULT ''",
-                    "ALTER TABLE uploads ADD COLUMN type TEXT NOT NULL DEFAULT ''",
-                    "ALTER TABLE uploads ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0",
-                    "ALTER TABLE novel_chapters ADD COLUMN facts TEXT NOT NULL DEFAULT ''",
-                    # 生成中会把半截正文写进 body：覆盖前先留一份上一版，可还原
-                    "ALTER TABLE novel_chapters ADD COLUMN body_prev TEXT NOT NULL DEFAULT ''",
-                    # 会话历史存思考：跨轮回传 reasoning_content（DeepSeek tools 口径）
-                    "ALTER TABLE novel_session_msgs ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''"):
-            try:
-                self._db.execute(ddl)
-            except sqlite3.OperationalError:
-                pass
+        for col, ddl in (("desc", "TEXT NOT NULL DEFAULT ''"),
+                         ("type", "TEXT NOT NULL DEFAULT ''"),
+                         ("deleted_at", "INTEGER NOT NULL DEFAULT 0")):
+            self._add_column("uploads", col, ddl)
+        self._add_column("novel_chapters", "facts", "TEXT NOT NULL DEFAULT ''")
+        # 生成中会把半截正文写进 body：覆盖前先留一份上一版，可还原
+        self._add_column("novel_chapters", "body_prev", "TEXT NOT NULL DEFAULT ''")
+        # 会话历史存思考：跨轮回传 reasoning_content（DeepSeek tools 口径）
+        self._add_column("novel_session_msgs", "reasoning", "TEXT NOT NULL DEFAULT ''")
         # SSH 主机分组与系统徽标：老库补列
-        for ddl in ("ALTER TABLE ssh_hosts ADD COLUMN group_name TEXT NOT NULL DEFAULT ''",
-                    "ALTER TABLE ssh_hosts ADD COLUMN os TEXT NOT NULL DEFAULT ''"):
-            try:
-                self._db.execute(ddl)
-            except sqlite3.OperationalError:
-                pass
+        self._add_column("ssh_hosts", "group_name", "TEXT NOT NULL DEFAULT ''")
+        self._add_column("ssh_hosts", "os", "TEXT NOT NULL DEFAULT ''")
         # SSH 转发方向与公网绑定（内网穿透 -R）：老库补列
-        for ddl in ("ALTER TABLE ssh_forwards ADD COLUMN direction TEXT NOT NULL DEFAULT 'L'",
-                    "ALTER TABLE ssh_forwards ADD COLUMN public INTEGER NOT NULL DEFAULT 0"):
-            try:
-                self._db.execute(ddl)
-            except sqlite3.OperationalError:
-                pass  # 列已存在  # 列已存在
+        self._add_column("ssh_forwards", "direction", "TEXT NOT NULL DEFAULT 'L'")
+        self._add_column("ssh_forwards", "public", "INTEGER NOT NULL DEFAULT 0")
         if self._fts_ok and not self.get_setting("search_index_v1"):
             self._rebuild_search_index()
             self.set_setting("search_index_v1", True)
@@ -302,13 +264,52 @@ class Storage(
     # ---------- 读写样板 ----------
     # 单条写用 _execute（自带锁与提交），读路径用 _fetch_one/_fetch_all
     # （锁内取行、锁外做行转换），白名单部分更新用 _patch_row。
-    # 多语句事务仍手写 with self._lock，保证多条语句同事务提交。
+    # 多语句事务用 transaction()；需要在事务里手写多语句时，块内也一律走
+    # _execute / set_setting，别直接 self._db.commit()——那样会提前收口。
+    #
+    # 全部写路径最终都经 _commit()：事务外立刻提交（与历史行为一致），
+    # 事务内跳过，由 transaction() 统一提交或回滚。
+
+    def _commit(self):
+        """提交写操作；处于 transaction() 块内时交给外层统一收口。"""
+        if self._txn_depth == 0:
+            self._db.commit()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """把一组写操作收成一个事务：块内不提交，异常整体回滚。
+
+        连接是共享单连接（check_same_thread=False），本方法**全程持锁**——
+        块内其它线程的写会排队等待，因此 _txn_depth 用普通计数器即可。
+        适合「一次保存一批设置」这类短小场景；不要在块内做网络/慢 IO，
+        否则会阻塞所有其它读写线程。
+
+        sqlite3 默认在第一条 DML 前隐式 BEGIN，所以这里不需要显式 BEGIN；
+        块内没有任何写操作时 commit/rollback 都是空操作，安全。
+        """
+        with self._lock:
+            self._txn_depth += 1
+            try:
+                yield
+            except BaseException:
+                self._txn_depth -= 1
+                if self._txn_depth == 0:
+                    try:
+                        self._db.rollback()
+                    except sqlite3.Error:
+                        logging.getLogger("vigil.storage").exception(
+                            "设置事务回滚失败（连接可能已失效）")
+                raise
+            else:
+                self._txn_depth -= 1
+                if self._txn_depth == 0:
+                    self._db.commit()
 
     def _execute(self, sql: str, args=()):
         """单条写语句：持锁执行并提交，返回 cursor。"""
         with self._lock:
             cur = self._db.execute(sql, args)
-            self._db.commit()
+            self._commit()
             return cur
 
     def _fetch_one(self, sql: str, args=(), mapper=dict):
@@ -360,4 +361,4 @@ class Storage(
                 "INSERT INTO settings (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, json.dumps(value, ensure_ascii=False)))
-            self._db.commit()
+            self._commit()

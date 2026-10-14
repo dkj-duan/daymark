@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from urllib.parse import quote
 
 from .api import ApiError
@@ -288,8 +289,6 @@ class FileStreamsMixin:
         ".webp": "image/webp",
         ".gif": "image/gif",
         ".bmp": "image/bmp",
-        ".gif": "image/gif",
-        ".bmp": "image/bmp",
         # 音频（剪辑 BGM 预览）
         ".mp3": "audio/mpeg",
         ".m4a": "audio/mp4",
@@ -312,31 +311,58 @@ class FileStreamsMixin:
         ".xml": "text/xml; charset=utf-8",
     }
 
-    # 会话级允许目录：用户通过原生对话框/拖放主动选择的文件，其父目录注册进来。
-    # 进程生命周期内有效，重启即清空——不持久放宽任意读。
-    _user_dirs: set = set()
-    _user_dirs_lock = threading.Lock()
+    # 会话级允许文件：用户通过原生对话框/拖放**主动选择的单个文件**。
+    # 只登记文件本身、不登记父目录——目录级白名单等于把该目录下所有白名单
+    # 扩展名（含 .txt/.json/.log 等文本类）的文件一并开放读，一次点击就换走
+    # 一个目录的读权限，暴露面太大。
+    # 进程生命周期内有效，重启即清空（不持久放宽任意读）；另加 TTL 与容量
+    # 上限，避免长期运行后无限累积。
+    _user_files: dict = {}          # normcase(abspath) -> 登记时刻(ms)
+    _user_files_lock = threading.Lock()
+    _USER_FILES_MAX = 256
+    _USER_FILE_TTL_MS = 6 * 3600 * 1000
+
+    @staticmethod
+    def _path_key(path: str) -> str:
+        """白名单键：绝对路径 + normcase（Windows 上统一大小写与分隔符）。"""
+        return os.path.normcase(os.path.abspath(os.path.expanduser(path)))
 
     @classmethod
     def allow_user_path(cls, path: str):
-        """前端拿到用户主动选择的本地路径后调用：该文件父目录进入会话白名单。"""
+        """前端拿到用户主动选择的本地路径后调用：该文件进入本会话媒体白名单。
+
+        只收已存在的文件；目录/不存在的路径一律忽略（拒绝"登记一个目录、
+        再读目录下任意文件"的用法）。
+        """
         try:
-            d = os.path.dirname(os.path.abspath(str(path or "").strip().strip('"')))
-            if d and os.path.isdir(d):
-                with cls._user_dirs_lock:
-                    cls._user_dirs.add(d)
+            p = os.path.abspath(os.path.expanduser(
+                str(path or "").strip().strip('"')))
+            if not p or not os.path.isfile(p):
+                return
+            key = os.path.normcase(p)
+            now = time.time() * 1000
+            with cls._user_files_lock:
+                cls._user_files[key] = now
+                if len(cls._user_files) > cls._USER_FILES_MAX:
+                    alive = {k: v for k, v in cls._user_files.items()
+                             if now - v <= cls._USER_FILE_TTL_MS}
+                    cls._user_files = alive
+                    if len(alive) > cls._USER_FILES_MAX:
+                        # 仍超限：丢最早登记的那些（dict 保持插入序）
+                        for k in list(alive)[:len(alive) - cls._USER_FILES_MAX]:
+                            cls._user_files.pop(k, None)
         except OSError:
             pass
 
     @classmethod
-    def _user_dir_allowed(cls, full: str) -> bool:
-        with cls._user_dirs_lock:
-            dirs = list(cls._user_dirs)
-        return any(full == d or full.startswith(d + os.sep) for d in dirs)
+    def _user_file_allowed(cls, full: str) -> bool:
+        with cls._user_files_lock:
+            seen = cls._user_files.get(os.path.normcase(full))
+        return seen is not None and time.time() * 1000 - seen <= cls._USER_FILE_TTL_MS
 
     def _video_file_allowed(self, full: str) -> bool:
         """媒体流只开放：数据目录 / 系统临时导入目录 / 用户本会话主动选择的
-        目录（原生对话框/拖放）。防的是路径探测，不拦用户亲手选的文件。"""
+        **具体文件**（原生对话框/拖放）。防的是路径探测，不拦用户亲手选的文件。"""
         try:
             base = os.path.dirname(os.path.abspath(self.app.storage.path))
         except Exception:
@@ -355,7 +381,7 @@ class FileStreamsMixin:
             extra = os.path.abspath(extra)
             if full == extra or full.startswith(extra + os.sep):
                 return True
-        return self._user_dir_allowed(full)
+        return self._user_file_allowed(full)
 
     def _video_file(self, query: dict):
         """按本地绝对路径流式返回视频/封面图（Range/206）。仅限应用数据目录内。"""
@@ -445,7 +471,7 @@ class FileStreamsMixin:
         self.end_headers()
         self.wfile.write(data)
 
-    # ---------- 对比差异图 ----------
+    # ---------- PDF 转 CAD / 对比页拖放上传 ----------
 
     _UPLOAD_EXTS = {
         ".txt", ".md", ".log", ".json", ".xml", ".csv", ".yml", ".yaml", ".ini",

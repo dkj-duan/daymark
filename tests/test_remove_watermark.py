@@ -1,12 +1,18 @@
 """去水印管线：掩膜构造 / 校验防御 / 真实 inpaint 修复质量。"""
+import importlib.util
 import base64
 import io
 import os
 import sys
 import unittest
 
-import numpy as np
-from PIL import Image
+# 缺可选依赖时整文件 skip（详见 test_face_restorer 的说明）
+if (importlib.util.find_spec("numpy") is None
+        or importlib.util.find_spec("PIL") is None):
+    raise unittest.SkipTest("本机未安装 numpy / Pillow")
+
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

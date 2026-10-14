@@ -96,6 +96,29 @@ class SettingsApiMixin:
         }
 
     def save_settings(self, match, query, body):
+        """设置保存入口：整体一个事务，中途任何校验失败都不落库。
+
+        以前是顺序 set_setting，每条独立提交——后面的热键冲突校验一旦失败，
+        前面十几个域已经写进去了，用户看到"保存失败"却不知道哪些改动生效了。
+        现在 _apply_settings 里的写全在一个事务里，异常回滚成"什么都没改"。
+        进程内副作用（ffmpeg 覆盖、热键热重载）一律推迟到提交之后，避免
+        "内存改了、库里没改"的错位。
+        """
+        with self.storage.transaction():
+            pending_ffmpeg = self._apply_settings(body)
+        if pending_ffmpeg is not None:
+            from . import video_tools
+            video_tools.set_ffmpeg_override(pending_ffmpeg)
+        self._reload_hotkey_listeners()
+        return 200, {"ok": True}
+
+    def _apply_settings(self, body):
+        """把请求体写进各设置域（事务内执行，只做校验与落库，不碰进程状态）。
+
+        返回 None 表示 ffmpeg 路径未改动；返回字符串（可为空串 = 清除）表示
+        提交成功后需要把该值应用到 video_tools 的内存覆盖。
+        """
+        pending_ffmpeg = None
         old = self.notifier.settings()
         new = dict(old)
         n = body.get("notify") or {}
@@ -138,7 +161,7 @@ class SettingsApiMixin:
             if body["ui_password"] is None:
                 self.storage.set_setting("ui_password_hash", None)
                 self.storage.set_setting("ui_salt", None)
-                self.sessions.clear()
+                self._clear_sessions()
             elif str(body["ui_password"]):
                 self._set_password(str(body["ui_password"]))
 
@@ -186,7 +209,9 @@ class SettingsApiMixin:
                     except video_tools.VideoToolsError as e:
                         raise ApiError(400, e.message) from e
                 vid_cfg["ffmpeg_path"] = raw_ff
-                video_tools.set_ffmpeg_override(raw_ff)
+                # 内存里的 ffmpeg 覆盖等到事务提交后再生效：中途校验失败回滚时，
+                # 进程内设置不能已经指向一个没落库的路径
+                pending_ffmpeg = raw_ff
             if "output_dir" in body["videos"]:
                 vid_cfg["output_dir"] = str(body["videos"].get("output_dir") or "").strip()[:500]
             self.storage.set_setting("videos", vid_cfg)
@@ -307,8 +332,7 @@ class SettingsApiMixin:
             name = str(body["profile"].get("name") or "").strip()[:30]
             profile["name"] = name
             self.storage.set_setting("profile", profile)
-        self._reload_hotkey_listeners()
-        return 200, {"ok": True}
+        return pending_ffmpeg
 
     def _save_app_settings(self, a_in):
         """主面板 / 命令面板等应用级热键（存 settings.app）。"""

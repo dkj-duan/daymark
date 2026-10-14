@@ -1,4 +1,5 @@
 """像素图测试：块数/限色/硬边放大/网格线/API 契约。"""
+import importlib.util
 import base64
 import io
 import os
@@ -8,6 +9,10 @@ import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# 缺可选依赖时整文件 skip（详见 test_face_restorer 的说明）
+if importlib.util.find_spec("PIL") is None:
+    raise unittest.SkipTest("本机未安装 Pillow")
 
 from PIL import Image  # noqa: E402
 

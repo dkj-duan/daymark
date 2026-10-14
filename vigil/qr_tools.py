@@ -129,10 +129,10 @@ def generate(text: str, scale: int = 8, border: int = 2, ecc: str = "m",
 
 
 def _wifi_escape(value: str) -> str:
-    """WIFI: 载荷转义：\ ; , : " 五个字符前加反斜杠（Wi-Fi Alliance 规范）。"""
+    r"""WIFI: 载荷转义：\ ; , : " 五个字符前加反斜杠（Wi-Fi Alliance 规范）。"""
     out = []
     for ch in value:
-        out.append("\\" + ch if ch in '\;,:"' else ch)
+        out.append("\\" + ch if ch in r'\;,:"' else ch)
     return "".join(out)
 
 

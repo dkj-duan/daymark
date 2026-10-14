@@ -40,8 +40,10 @@ def _gc_dir(d: str):
 class Pdf2CadApiMixin:
 
     def paths_allow(self, match, query, body):
-        """注册用户主动选择的本地路径（父目录进入本会话媒体白名单）。
-        桌面端桥选择/拖放落盘后由前端调用；服务端校验文件存在。"""
+        """注册用户主动选择的本地路径（该文件进入本会话媒体白名单）。
+        桌面端桥选择/拖放落盘后由前端调用；服务端校验文件存在。
+        只登记这一个文件、不登记其父目录——避免一次点击把整个目录的
+        读权限都交出去（详见 web_streams.allow_user_path）。"""
         from .web_streams import FileStreamsMixin
         path = str(body.get("path") or "").strip().strip('"')
         if not path or not os.path.isfile(os.path.abspath(os.path.expanduser(path))):

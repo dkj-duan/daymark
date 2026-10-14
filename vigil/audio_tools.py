@@ -280,7 +280,7 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str,
             if has_cut:
                 # 剪掉所选区间、保留两侧：aselect 剔除后重排时间戳
                 chain_parts.insert(0,
-                    f"aselect=not(between(t\,{start:.3f}\,{end:.3f})),asetpts=N/SR/TB")
+                    rf"aselect=not(between(t\,{start:.3f}\,{end:.3f})),asetpts=N/SR/TB")
             args += ["-af", ",".join(chain_parts)]
         args += ["-vn"]
         args += _codec_args(fmt, str(options.get("bitrate") or ""))

@@ -290,7 +290,7 @@ class CompareApiContractTest(unittest.TestCase):
 
 
 class CompareFileRouteTest(unittest.TestCase):
-    """对比缓存文件路由：名字含连字符（p1-a.png）曾因 \w+ 不含 - 全部 404。"""
+    r"""对比缓存文件路由：名字含连字符（p1-a.png）曾因 \w+ 不含 - 全部 404。"""
 
     def test_regex_matches_hyphenated_names(self):
         import re

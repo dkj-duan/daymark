@@ -110,8 +110,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
             return None
         if time.time() > share.expires_at:
-            self._send(410, b"<meta charset='utf-8'><body style='font-family:system-ui;text-align:center;padding-top:18vh'><h2>\u4f1a\u8bdd\u5df2\u8fc7\u671f</h2><p>\u8bf7\u5728\u7535\u8111\u7aef\u91cd\u65b0\u5f00\u542f\u300c\u624b\u673a\u4f20\u6587\u4ef6\u300d</p>",
-                       "text/html; charset=utf-8")
+            # 注意：bytes 字面量不认 \uXXXX 转义（反斜杠会原样留下，手机上
+            # 显示成 "\u4f1a\u8bdd…"）。中文必须走 str.encode("utf-8")。
+            self._send(410, (
+                "<meta charset='utf-8'><body style='font-family:system-ui;"
+                "text-align:center;padding-top:18vh'><h2>会话已过期</h2>"
+                "<p>请在电脑端重新开启「手机传文件」</p>").encode("utf-8"),
+                "text/html; charset=utf-8")
             return None
         return share
 
@@ -432,7 +437,7 @@ a.dl:active { background:var(--pri-weak); }
 <script>
 function fmt(n){ if(n<1024)return n+' B'; if(n<1048576)return (n/1024).toFixed(1)+' KB';
   if(n<1073741824)return (n/1048576).toFixed(1)+' MB'; return (n/1073741824).toFixed(2)+' GB'; }
-function tile(name){ var e=name.toLowerCase().replace(/^.*(?=\.[^.]+$)/,'');
+function tile(name){ var e=name.toLowerCase().replace(/^.*(?=\\.[^.]+$)/,'');
   if(['.png','.jpg','.jpeg','.webp','.gif','.bmp','.heic'].indexOf(e)>=0) return '🖼️';
   if(['.mp4','.mov','.m4v','.webm','.mkv','.avi'].indexOf(e)>=0) return '🎬';
   if(['.mp3','.wav','.m4a','.flac','.aac','.ogg'].indexOf(e)>=0) return '🎵';

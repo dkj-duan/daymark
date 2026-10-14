@@ -7,6 +7,7 @@ handle(method, path, query, body) -> (status:int, data:dict)
 from __future__ import annotations
 
 import re
+import threading
 
 from .api_common import (
     ApiError,
@@ -97,6 +98,12 @@ class Api(
         self.notifier = notifier
         self.self_port = self_port
         self.sessions = {}  # token -> 最近一次使用时间（毫秒）；重启需重新登录
+        # 会话表由 ThreadingHTTPServer 的多线程并发访问，读写都要持锁
+        # （原先整体重建 dict，与并发的 session_touch 抢同一引用）
+        self._session_lock = threading.Lock()
+        # 登录失败退避（见 api_auth）：纯内存计数，进程重启即清零
+        self._login_lock = threading.Lock()
+        self._login_state = {"fails": 0, "until": 0.0}
         self.routes = [
             ("GET", re.compile(r"^/api/overview$"), self.overview),
             ("POST", re.compile(r"^/api/seed$"), self.seed),

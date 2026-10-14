@@ -6,6 +6,7 @@ data/
 frontend/node_modules/
 .zcode/
 .mimocode/
+.workbuddy-ai/
 /dist/
 /build/
 

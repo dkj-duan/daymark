@@ -20,6 +20,11 @@ from vigil.storage import Storage  # noqa: E402
 
 HAS_PARAMIKO = importlib.util.find_spec("paramiko") is not None
 
+# 缺 paramiko 时整文件 skip：下面的 _FakeServerInterface 直接继承
+# paramiko.ServerInterface，模块级就会 NameError（计成 error 而非 skip）
+if not HAS_PARAMIKO:
+    raise unittest.SkipTest("本机未安装 paramiko")
+
 if HAS_PARAMIKO:
     import paramiko
 

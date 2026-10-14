@@ -1,4 +1,5 @@
 """memory_tools 纯逻辑单测：dhash 去重、区间合并、聚合、排除匹配、保留期清理。"""
+import importlib.util
 import os
 import sys
 import tempfile
@@ -7,7 +8,11 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PIL import Image
+# 缺可选依赖时整文件 skip（详见 test_face_restorer 的说明）
+if importlib.util.find_spec("PIL") is None:
+    raise unittest.SkipTest("本机未安装 Pillow")
+
+from PIL import Image  # noqa: E402
 
 from vigil import memory_tools as mt
 from vigil.storage import Storage
