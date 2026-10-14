@@ -16,4 +16,14 @@ jsonschema>=4.0
 # 国内网络直连 PyPI 不稳时：pip install lunar_python -i https://mirrors.aliyun.com/pypi/simple/
 lunar_python>=1.4
 
+# 二维码生成（qr_tools）：segno 生成 QR 码。缺包只影响生成（识别照常），
+# 界面降级为只给链接文本。
+segno>=0.15
+
+# PDF 转 CAD / DXF 版本降级（pdf2cad）：ezdxf 读写 DXF（矢量还原落地、按目标
+# 版本重写）。缺包时页面显示「DXF 组件未安装」并给一键安装按钮，主路径不挂。
+# 注意 DWG 输入还需要外部转换器（非 pip 依赖）：ODA File Converter（opendesign.com
+# 免费下载，装完自动识别）或 LibreDWG 的 dwg2dxf 加入 PATH，缺了给中文提示。
+ezdxf>=1.1
+
 # 桌面壳与可选能力见 requirements-desktop.txt（PySide/pywebview/ONNX/oss2…）
