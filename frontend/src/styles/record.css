@@ -146,6 +146,12 @@
   flex-direction: column;
   gap: 0;
   padding: 0;
+  /* flex: none 不能删。.rec-mon-list 是定高（flex:1）的纵向 flex 容器，
+     默认 flex-shrink:1 会把卡片压扁，连带把里面的 .rec-mon-shot 从
+     16:9 压成 4:1，object-fit 再一裁就"显示不完整"了；而且被压缩后
+     内容永远不溢出，.rec-mon-list 的 overflow-y:auto 也就永远不滚动。
+     这里不收缩，滚动才是原本设计的行为。 */
+  flex: none;
   border: 2px solid var(--border);
   border-radius: 12px;
   background: var(--card);
@@ -168,14 +174,18 @@
 .rec-mon-shot {
   position: relative;
   width: 100%;
+  /* 16/9 只是兜底；真实比例由 RecordPage 按 m.w / m.h 内联写入，
+     竖屏、16:10、带鱼屏才不会又被拉伸一次。 */
   aspect-ratio: 16 / 9;
+  flex: none;
   background: var(--surface-2);
   overflow: hidden;
 }
 .rec-mon-shot img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  /* contain 而非 cover：宁可留边也绝不裁掉画面（cover 会切掉上下）。 */
+  object-fit: contain;
   display: block;
 }
 .rec-mon-fallback {

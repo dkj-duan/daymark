@@ -306,7 +306,10 @@ export default function RecordPage() {
                   className={`rec-mon ${selMonitor === m.index ? 'on' : ''}`}
                   disabled={active}
                   onClick={() => { setSelMonitor(m.index); persist({ monitor: m.index }); }}>
-                  <div className="rec-mon-shot">
+                  {/* 真实宽高比：预览框必须按屏幕自身比例走。
+                      写死 16/9 会让 16:10 / 带鱼屏 / 竖屏又被拉伸一次。 */}
+                  <div className="rec-mon-shot"
+                    style={m.w && m.h ? { aspectRatio: `${m.w} / ${m.h}` } : undefined}>
                     {m.preview
                       ? <img src={`data:image/jpeg;base64,${m.preview}`}
                           alt={`屏幕 ${m.index + 1}`} draggable={false} />
