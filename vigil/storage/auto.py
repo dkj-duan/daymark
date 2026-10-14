@@ -115,6 +115,27 @@ class AutoStorageMixin:
         self._execute("UPDATE auto_tasks SET last_run = ?, last_status = ? WHERE id = ?",
                       (now_ms(), str(status or "")[:20], task_id))
 
+    def mark_interrupted_runs(self, note: str = "应用被关闭，任务中断") -> int:
+        """启动时收尾孤儿 running 行——job 只活在内存里，进程一死它们永远转圈，
+        还会把「立即运行」顶成 409「正在执行中」。涉及的任务 last_status 同步标
+        failed（列表红点能看出上次没跑成）。幂等，可重复调。返回收尾条数。"""
+        with self._lock:
+            task_ids = [row[0] for row in self._db.execute(
+                "SELECT DISTINCT task_id FROM auto_runs WHERE status = 'running'")]
+            cur = self._db.execute(
+                "UPDATE auto_runs SET status = 'failed', error = ?, finished_at = ?"
+                " WHERE status = 'running'",
+                (str(note)[:500], now_ms()))
+            runs = cur.rowcount or 0
+            for task_id in task_ids:
+                self._db.execute(
+                    "UPDATE auto_tasks SET last_status = 'failed' WHERE id = ?",
+                    (task_id,))
+            self._db.commit()
+        if runs:
+            log.warning("收尾 %d 条中断的自动化执行记录：%s", runs, note)
+        return runs
+
     # ---------- 执行记录 ----------
 
     def _auto_run_row(self, row, with_steps: bool = True) -> dict:
@@ -173,6 +194,27 @@ class AutoStorageMixin:
     def get_auto_run(self, run_id: int):
         return self._fetch_one("SELECT * FROM auto_runs WHERE id = ?",
                                (run_id,), self._auto_run_row)
+
+    def save_auto_run_outputs(self, run_id: int, outputs):
+        """把本次各节点的**完整产出**落库（单节点截 6 万字）——失败续跑靠它复用
+        上游产出，排查时也能看到全文（steps 里只有 300 字摘要）。总长超 80 万字
+        就整份放弃并留日志：宁可续跑退化成整跑，也不让单行撑爆数据库。"""
+        if not isinstance(outputs, dict):
+            return
+        clipped = {str(k): _clip(v, 60_000)
+                   for k, v in outputs.items() if str(v or "").strip()}
+        blob = _dump(clipped)
+        if len(blob) > 800_000:
+            log.warning("节点产出合计 %d 字，超出缓存上限，本次不落库 run=%s",
+                        len(blob), run_id)
+            return
+        self._execute("UPDATE auto_runs SET node_outputs = ? WHERE id = ?",
+                      (blob, run_id))
+
+    def get_auto_run_outputs(self, run_id: int) -> dict:
+        row = self._fetch_one("SELECT node_outputs FROM auto_runs WHERE id = ?",
+                              (run_id,), lambda r: _loads(r["node_outputs"], {}))
+        return row if isinstance(row, dict) else {}
 
     def list_auto_runs(self, task_id=None, limit: int = 50):
         limit = max(1, min(int(limit or 50), 200))

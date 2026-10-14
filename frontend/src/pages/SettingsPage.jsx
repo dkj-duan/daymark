@@ -16,7 +16,7 @@ import HotkeysPanel from './settings/panels/HotkeysPanel.jsx';
 import DailyPanel from './settings/panels/DailyPanel.jsx';
 import ReportAiPanel from './settings/panels/ReportAiPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
-import { SshAiPanel, NotesAiPanel, NovelAiPanel, GithubAiPanel } from './settings/panels/AiScenePanel.jsx';
+import { SshAiPanel, NotesAiPanel, NovelAiPanel, GithubAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
@@ -620,6 +620,14 @@ export default function SettingsPage({
             temperature: s.ai?.github?.temperature ?? -1,
             max_tokens: s.ai?.github?.max_tokens ?? 4000,
           },
+          auto: {
+            ...(s.ai?.auto ?? {}),
+            connection_id: s.ai?.auto?.connection_id || '',
+            model: s.ai?.auto?.model || '',
+            system_extra: s.ai?.auto?.system_extra || '',
+            temperature: s.ai?.auto?.temperature ?? -1,
+            max_tokens: s.ai?.auto?.max_tokens ?? 4000,
+          },
         },
         ...(uiPass ? { ui_password: uiPass } : {}),
       });
@@ -828,6 +836,13 @@ export default function SettingsPage({
         onAuthorized={() => setS((prev) => (prev
           ? { ...prev, github: { ...(prev.github || {}), has_token: true } }
           : prev))}
+      />
+    ),
+    'ai-auto': () => (
+      <AutoAiPanel
+        scene={s.ai?.auto ?? {}}
+        setScene={setScene('auto')}
+        connections={llmReg.connections ?? []}
       />
     ),
     notify: () => (

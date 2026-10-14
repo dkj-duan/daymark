@@ -114,7 +114,8 @@ CREATE TABLE IF NOT EXISTS auto_runs (
     deliver_msg TEXT NOT NULL DEFAULT '',
     error       TEXT NOT NULL DEFAULT '',
     started_at  INTEGER NOT NULL,
-    finished_at INTEGER NOT NULL DEFAULT 0
+    finished_at INTEGER NOT NULL DEFAULT 0,
+    node_outputs TEXT NOT NULL DEFAULT '{}'        -- 各节点完整产出 JSON（失败续跑复用）
 );
 CREATE INDEX IF NOT EXISTS idx_auto_runs_task ON auto_runs (task_id, started_at);
 

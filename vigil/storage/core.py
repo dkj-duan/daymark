@@ -112,6 +112,8 @@ class Storage(
         # 自动化任务从「AI 现场编排」改成「节点图」：老库补 graph 列，
         # 存量任务 graph 为空——界面会提示「还没有流程，用一句话生成一个」。
         self._add_column("auto_tasks", "graph", "TEXT NOT NULL DEFAULT '{}'")
+        # 各节点完整产出缓存：失败续跑复用上游产出（steps 里只有 300 字摘要）
+        self._add_column("auto_runs", "node_outputs", "TEXT NOT NULL DEFAULT '{}'")
         self._add_column("report_projects", "author_filter", "TEXT NOT NULL DEFAULT ''")
         for col in ("style", "length_type", "agent_note", "pov"):
             self._add_column("novels", col, "TEXT NOT NULL DEFAULT ''")

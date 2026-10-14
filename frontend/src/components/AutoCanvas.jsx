@@ -1,31 +1,47 @@
 /* 自动化任务的节点画布：手写 SVG 连线 + 绝对定位节点卡。
  *
  * 为什么不用 reactflow：本项目前端只收「确实需要」的依赖，而这里要的东西
- * 很有限——拖动、连线、缩放平移。手写约 300 行就够，样式还能跟主题变量
- * （--card / --border / --cyan …）完全统一，不引入第二套设计语言。
+ * 很有限——拖动、连线、缩放平移。手写就够，样式走 auto.css 的设计令牌
+ * （--card / --border / --tone …），不引入第二套设计语言。
  *
  * 交互约定：
  *   · 拖节点卡空白处移动节点；拖画布空白处平移；滚轮缩放（向光标中心）
+ *   · **点一下节点卡（没拖动）= 打开编辑弹窗**（onOpenNode）；拖动超过 4px
+ *     判定为移动、不触发弹窗——port / 删除叉上的 mousedown 已 stopPropagation
+ *   · 指针在节点卡的可滚动正文上时，滚轮先滚卡片（滚到边界才交给画布缩放）
  *   · 点节点右侧圆点 → 再点另一个节点左侧圆点 = 连线（点两次，比拖拽稳）
  *   · 连线中点的小 × 删除该连线；节点卡右上角 × 删除节点
  *   · 客户端就拦掉成环与重复连线，不用等后端报错
+ *
+ * 节点卡高度**按内容实测**（useLayoutEffect 量 offsetHeight），连线锚点、
+ * 画布边界都用实测高度——卡片正文完整展示（不截断，超高内部滚动），
+ * 端口仍然钉在卡片垂直中点。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+} from 'react';
+import {
+  CheckCircleFilled,
+  CloseCircleFilled,
   CloseOutlined,
+  CodeOutlined,
   DatabaseOutlined,
+  FunctionOutlined,
   PlusOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 
 const NODE_W = 216;
-const NODE_H = 96;
+const NODE_MIN_H = 96;          // 量到高度前的兜底，也是最矮的卡
+const DETAIL_MAX_H = 300;       // 正文内部滚动上限，防一张卡占满画布
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 1.8;
 
 const ICONS = {
   database: <DatabaseOutlined />,
   sparkles: <ThunderboltOutlined />,
+  terminal: <CodeOutlined />,
+  function: <FunctionOutlined />,
 };
 
 const TONE = {
@@ -44,18 +60,57 @@ const STATUS_COLOR = {
 
 /** 节点卡上显示的一行摘要——让人不点开也知道这步在干什么。 */
 export function nodeSummary(node) {
+  return nodeDetail(node).main.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 卡片正文（完整信息）：main = 主内容不截断，meta = 参数脚注行。
+ * 与检查器字段一一对应——卡片上看得全，不用点开也知道超时/截断是多少。
+ */
+export function nodeDetail(node) {
   const p = node.params || {};
+  const clip = p.max_chars ? `截断 ${p.max_chars} 字` : '';
   if (node.type === 'local_fetch') {
     if (p.source === 'sqlite') {
-      return p.sql ? p.sql.replace(/\s+/g, ' ').trim() : '未填写 SQL';
+      return {
+        main: p.sql || '未填写 SQL',
+        meta: p.sql ? [clip] : [],
+        mono: !!p.sql,
+      };
     }
-    if (p.source === 'file') return p.path || '未填写文件路径';
-    return [p.path, p.since].filter(Boolean).join(' · ') || '未填写仓库路径';
+    if (p.source === 'file') {
+      return { main: p.path || '未填写文件路径', meta: p.path ? [clip] : [] };
+    }
+    return {
+      main: p.path || '未填写仓库路径',
+      meta: [p.since, p.author ? `作者 ${p.author}` : '', clip]
+        .filter(Boolean),
+    };
   }
   if (node.type === 'ai_generate') {
-    return p.prompt ? p.prompt.replace(/\s+/g, ' ').trim() : '未填写生成要求';
+    return {
+      main: p.prompt || '未填写生成要求',
+      meta: p.prompt && p.max_chars ? [`输出上限 ${p.max_chars} 字`] : [],
+    };
   }
-  return '';
+  if (node.type === 'shell_run') {
+    return {
+      main: p.command || '未填写命令',
+      meta: [p.cwd || '本项目目录', `超时 ${p.timeout_sec ?? 30}s`, clip]
+        .filter(Boolean),
+      mono: !!p.command,
+    };
+  }
+  if (node.type === 'script_run') {
+    const lang = p.language === 'javascript' ? 'JavaScript' : 'Python';
+    return {
+      main: p.script || '未填写脚本',
+      meta: [lang, p.cwd || '本项目目录', `超时 ${p.timeout_sec ?? 30}s`, clip]
+        .filter(Boolean),
+      mono: !!p.script,
+    };
+  }
+  return { main: '', meta: [] };
 }
 
 /** 判断 from 能否顺着边走到 target——用来在客户端拦掉成环。 */
@@ -74,11 +129,15 @@ export default function AutoCanvas({
   types,
   onChange,
   onSelect,
+  onOpenNode,
   selectedId,
   statusById,
 }) {
   const wrapRef = useRef(null);
   const dragRef = useRef(null);
+  const nodeRefs = useRef(new Map());
+  const heightsRef = useRef({});
+  const [heights, setHeights] = useState({});
   const [view, setView] = useState({ x: 28, y: 20, k: 1 });
   const [pending, setPending] = useState(null);
   const [hint, setHint] = useState('');
@@ -88,14 +147,40 @@ export default function AutoCanvas({
     [types],
   );
 
+  const heightOf = useCallback(
+    (node) => heights[node.id] || NODE_MIN_H,
+    [heights],
+  );
+
+  // 实测卡片高度：正文完整展示后卡有高有矮，连线锚点必须跟着走。
+  // 卡片本体不写死 height（内容自然撑开），量的是卡的 offsetHeight；
+  // 只在高度真的变了才 setState，拖动时每帧测量但不触发多余渲染。
+  useLayoutEffect(() => {
+    const next = {};
+    nodes.forEach((node) => {
+      const el = nodeRefs.current.get(node.id);
+      if (el) next[node.id] = Math.max(NODE_MIN_H, el.offsetHeight);
+    });
+    const prev = heightsRef.current;
+    const same = Object.keys(next).length === Object.keys(prev).length
+      && Object.keys(next).every((k) => prev[k] === next[k]);
+    if (!same) {
+      heightsRef.current = next;
+      setHeights(next);
+    }
+  }, [nodes]);
+
   const bounds = useMemo(() => {
     if (!nodes.length) return { w: 960, h: 520 };
     const maxX = Math.max(...nodes.map((n) => (n.x || 0) + NODE_W)) + 240;
-    const maxY = Math.max(...nodes.map((n) => (n.y || 0) + NODE_H)) + 200;
+    const maxY = Math.max(
+      ...nodes.map((n) => (n.y || 0) + heightOf(n)),
+    ) + 200;
     return { w: Math.max(960, maxX), h: Math.max(520, maxY) };
-  }, [nodes]);
+  }, [nodes, heightOf]);
 
-  // 拖动：节点移动 / 画布平移共用一条 window 监听
+  // 拖动：节点移动 / 画布平移共用一条 window 监听；
+  // 抬手时若节点位移 < 4px 视为「点了一下」→ 打开编辑弹窗
   useEffect(() => {
     function onMove(event) {
       const drag = dragRef.current;
@@ -105,6 +190,9 @@ export default function AutoCanvas({
       if (drag.kind === 'pan') {
         setView((v) => ({ ...v, x: drag.ox + dx, y: drag.oy + dy }));
         return;
+      }
+      if (!drag.moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+        drag.moved = true;
       }
       const k = drag.k || 1;
       onChange(
@@ -117,7 +205,12 @@ export default function AutoCanvas({
       );
     }
     function onUp() {
+      const drag = dragRef.current;
       dragRef.current = null;
+      if (drag && drag.kind === 'node' && !drag.moved) {
+        const node = nodes.find((n) => n.id === drag.id);
+        if (node) onOpenNode?.(node);
+      }
     }
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -125,13 +218,23 @@ export default function AutoCanvas({
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [nodes, edges, onChange]);
+  }, [nodes, edges, onChange, onOpenNode]);
 
-  // 滚轮缩放要 preventDefault，React 的 onWheel 在部分浏览器里是被动监听
+  // 滚轮缩放要 preventDefault，React 的 onWheel 在部分浏览器里是被动监听。
+  // 指针落在「可滚动的节点正文」上时先让卡片滚（到边界再交给画布缩放）。
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return undefined;
     function onWheel(event) {
+      const detail = event.target && event.target.closest
+        ? event.target.closest('.auto-node-detail')
+        : null;
+      if (detail && detail.scrollHeight > detail.clientHeight + 1) {
+        const atTop = detail.scrollTop <= 0 && event.deltaY < 0;
+        const atBottom = detail.scrollTop + detail.clientHeight
+          >= detail.scrollHeight - 1 && event.deltaY > 0;
+        if (!atTop && !atBottom) return;   // 卡片还有滚动余量，别抢它的轮子
+      }
       event.preventDefault();
       const rect = el.getBoundingClientRect();
       const mx = event.clientX - rect.left;
@@ -154,11 +257,21 @@ export default function AutoCanvas({
   function startNodeDrag(event, node) {
     if (event.button !== 0) return;
     event.stopPropagation();
+    // 连线进行中：点目标节点卡片即可完成连接（不用瞄准小圆点）；
+    // 点上游自己 = 取消。绝不在这里清 pending——那是「连不上」的元凶
+    if (pending) {
+      if (pending === node.id) {
+        setPending(null);
+        flash('已取消连线');
+      } else {
+        tryConnect(pending, node.id);
+      }
+      return;
+    }
     onSelect(node.id);
-    setPending(null);
     dragRef.current = {
       kind: 'node', id: node.id, sx: event.clientX, sy: event.clientY,
-      ox: node.x || 0, oy: node.y || 0, k: view.k,
+      ox: node.x || 0, oy: node.y || 0, k: view.k, moved: false,
     };
   }
 
@@ -175,7 +288,24 @@ export default function AutoCanvas({
   function pickOutput(event, node) {
     event.stopPropagation();
     setPending(node.id);
-    flash('再点目标节点左侧的圆点完成连线');
+    flash('再点目标节点（卡片或左侧圆点）完成连线');
+  }
+
+  /** 连线公共校验：去重 + 拦成环；都过了才落边。 */
+  function tryConnect(fromId, toId) {
+    if (edges.some((e) => e.from === fromId && e.to === toId)) {
+      flash('这两步已经连过了');
+      setPending(null);
+      return;
+    }
+    if (reaches(edges, toId, fromId)) {
+      flash('这条连线会让流程成环，已阻止');
+      setPending(null);
+      return;
+    }
+    onChange(nodes, [...edges, { id: `e${Date.now()}`, from: fromId, to: toId }]);
+    setPending(null);
+    flash('已连接');
   }
 
   function pickInput(event, node) {
@@ -188,18 +318,7 @@ export default function AutoCanvas({
       setPending(null);
       return;
     }
-    if (edges.some((e) => e.from === pending && e.to === node.id)) {
-      flash('这两步已经连过了');
-      setPending(null);
-      return;
-    }
-    if (reaches(edges, node.id, pending)) {
-      flash('这条连线会让流程成环，已阻止');
-      setPending(null);
-      return;
-    }
-    onChange(nodes, [...edges, { id: `e${Date.now()}`, from: pending, to: node.id }]);
-    setPending(null);
+    tryConnect(pending, node.id);
   }
 
   function removeNode(event, nodeId) {
@@ -234,109 +353,84 @@ export default function AutoCanvas({
     onSelect(node.id);
   }
 
-  const center = (node) => ({
-    inX: node.x || 0,
-    inY: (node.y || 0) + NODE_H / 2,
-    outX: (node.x || 0) + NODE_W,
-    outY: (node.y || 0) + NODE_H / 2,
-  });
+  const center = (node) => {
+    const h = heightOf(node);
+    return {
+      inX: node.x || 0,
+      inY: (node.y || 0) + h / 2,
+      outX: (node.x || 0) + NODE_W,
+      outY: (node.y || 0) + h / 2,
+    };
+  };
 
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
 
   return (
     <div
       ref={wrapRef}
+      className="auto-canvas"
       onMouseDown={startPan}
       data-pan="1"
       style={{
-        position: 'relative',
-        height: '100%',
-        minHeight: 380,
-        overflow: 'hidden',
-        borderRadius: 'var(--radius)',
-        border: '1px solid var(--border)',
-        background: 'var(--surface-2)',
         backgroundImage:
           'radial-gradient(circle, var(--soft-border) 1px, transparent 1px)',
         backgroundSize: `${24 * view.k}px ${24 * view.k}px`,
         backgroundPosition: `${view.x}px ${view.y}px`,
-        cursor: 'grab',
-        userSelect: 'none',
       }}
     >
-      <div style={{ position: 'absolute', left: 12, top: 12, zIndex: 6, display: 'flex', gap: 8 }}>
+      <div className="auto-toolbar">
         {(types || []).map((t) => (
           <button
             key={t.type}
             type="button"
+            className="auto-add-btn"
+            title={t.desc}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={() => addNode(t.type)}
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: 6,
-              padding: '5px 11px', borderRadius: 999, fontSize: 12, cursor: 'pointer',
-              border: '1px solid var(--border)', background: 'var(--card)',
-              color: 'var(--text2)',
-            }}
           >
-            <PlusOutlined style={{ fontSize: 11 }} />
+            <PlusOutlined className="auto-add-ico" />
             {t.label}
           </button>
         ))}
       </div>
 
-      <div style={{ position: 'absolute', right: 12, top: 12, zIndex: 6, display: 'flex', gap: 6, alignItems: 'center' }}>
+      <div className="auto-zoom">
         <button
           type="button"
+          className="auto-zoom-btn"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={() => setView((v) => ({ ...v, k: Math.max(MIN_ZOOM, v.k * 0.89) }))}
-          style={zoomBtn}
+          title="缩小"
         >
           −
         </button>
-        <span style={{ fontSize: 11, color: 'var(--text3)', minWidth: 34, textAlign: 'center' }}>
-          {Math.round(view.k * 100)}%
-        </span>
+        <span className="auto-zoom-val">{Math.round(view.k * 100)}%</span>
         <button
           type="button"
+          className="auto-zoom-btn"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={() => setView((v) => ({ ...v, k: Math.min(MAX_ZOOM, v.k * 1.12) }))}
-          style={zoomBtn}
+          title="放大"
         >
           +
         </button>
         <button
           type="button"
+          className="auto-zoom-btn auto-zoom-reset"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={() => setView({ x: 28, y: 20, k: 1 })}
-          style={{ ...zoomBtn, width: 'auto', padding: '0 10px' }}
         >
           复位
         </button>
       </div>
 
-      {hint && (
-        <div
-          style={{
-            position: 'absolute', left: '50%', bottom: 16, transform: 'translateX(-50%)',
-            zIndex: 7, padding: '6px 14px', borderRadius: 999, fontSize: 12,
-            background: 'var(--card)', border: '1px solid var(--border)',
-            color: 'var(--text2)', boxShadow: 'var(--shadow-2)',
-          }}
-        >
-          {hint}
-        </div>
-      )}
+      {hint && <div className="auto-hint">{hint}</div>}
 
       {!nodes.length && (
-        <div
-          style={{
-            position: 'absolute', inset: 0, display: 'grid', placeContent: 'center',
-            color: 'var(--text3)', fontSize: 13, textAlign: 'center', lineHeight: 2,
-          }}
-        >
+        <div className="auto-empty">
           <div>画布还是空的</div>
-          <div style={{ fontSize: 12 }}>
-            用上面一句话生成流程，或点左上角按钮手动加节点
+          <div className="auto-empty-sub">
+            用上面一句话生成流程，或点左上角按钮手动加节点；点节点卡打开编辑
           </div>
         </div>
       )}
@@ -364,29 +458,28 @@ export default function AutoCanvas({
             const d = `M ${p1.outX} ${p1.outY} C ${mid} ${p1.outY}, ${mid} ${p2.inY}, ${p2.inX} ${p2.inY}`;
             const mx = (p1.outX + p2.inX) / 2;
             const my = (p1.outY + p2.inY) / 2;
+            // 目标节点正在跑 = 流向它的线做「推进」动画；两端跑完 = 线转绿
+            const toStatus = statusById?.[edge.to];
+            const lineClass = toStatus === 'running' ? ' auto-edge-live'
+              : toStatus === 'ok' ? ' auto-edge-done' : '';
             return (
               <g key={edge.id}>
                 <path
+                  className={`auto-edge-line${lineClass}`}
                   d={d}
                   fill="none"
-                  stroke="var(--text3)"
                   strokeWidth={1.6}
                   markerEnd="url(#autoArrow)"
                 />
                 <g
+                  className="auto-edge-del"
                   style={{ pointerEvents: 'all', cursor: 'pointer' }}
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => removeEdge(e, edge.id)}
                 >
                   <title>点击删除这条连线</title>
-                  <circle cx={mx} cy={my} r={9} fill="var(--card)" stroke="var(--border)" />
-                  <text
-                    x={mx}
-                    y={my + 3.5}
-                    textAnchor="middle"
-                    fontSize={11}
-                    fill="var(--text3)"
-                  >
+                  <circle cx={mx} cy={my} r={9} />
+                  <text x={mx} y={my + 3.5} textAnchor="middle" fontSize={11}>
                     ×
                   </text>
                 </g>
@@ -413,98 +506,92 @@ export default function AutoCanvas({
           const status = statusById?.[node.id];
           const selected = node.id === selectedId;
           const tone = TONE[spec.tone] || 'var(--primary)';
+          const detail = nodeDetail(node);
+          const h = heightOf(node);
           return (
             <div
               key={node.id}
+              className={`auto-node${selected ? ' is-selected' : ''}${status ? ` st-${status}` : ''}`}
+              ref={(el) => {
+                if (el) nodeRefs.current.set(node.id, el);
+                else nodeRefs.current.delete(node.id);
+              }}
               onMouseDown={(e) => startNodeDrag(e, node)}
               style={{
-                position: 'absolute',
                 left: node.x || 0,
                 top: node.y || 0,
-                width: NODE_W,
-                height: NODE_H,
-                borderRadius: 12,
-                background: 'var(--card)',
-                border: `1.5px solid ${selected ? tone : 'var(--border)'}`,
-                boxShadow: selected ? 'var(--shadow-3)' : 'var(--shadow-1)',
-                cursor: 'grab',
-                overflow: 'hidden',
+                '--tone': tone,
               }}
             >
-              <div
-                style={{
-                  display: 'flex', alignItems: 'center', gap: 7,
-                  padding: '7px 10px', borderBottom: '1px solid var(--soft-border)',
-                }}
-              >
-                <span
-                  style={{
-                    width: 20, height: 20, borderRadius: 6, display: 'grid',
-                    placeContent: 'center', fontSize: 11, color: '#fff',
-                    background: tone, flex: '0 0 auto',
-                  }}
-                >
+              <div className="auto-node-head">
+                <span className="auto-node-ico">
                   {ICONS[spec.icon] || <ThunderboltOutlined />}
                 </span>
-                <span
-                  style={{
-                    flex: 1, fontSize: 12.5, fontWeight: 600, color: 'var(--text)',
-                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                  }}
-                >
+                <span className="auto-node-title" title={node.title}>
                   {node.title || spec.label || node.type}
                 </span>
-                {status && (
+                {status === 'running' && (
                   <span
-                    title={status}
+                    className="auto-node-status"
+                    title="正在执行"
                     style={{
-                      width: 7, height: 7, borderRadius: '50%',
-                      background: STATUS_COLOR[status] || 'var(--text3)',
-                      boxShadow: status === 'running' ? '0 0 0 3px var(--primary-weak)' : 'none',
-                      flex: '0 0 auto',
+                      background: STATUS_COLOR.running,
+                      boxShadow: '0 0 0 3px var(--primary-weak)',
                     }}
                   />
                 )}
+                {status === 'ok' && (
+                  <CheckCircleFilled className="auto-node-badge is-ok"
+                    title="已完成" />
+                )}
+                {status === 'failed' && (
+                  <CloseCircleFilled className="auto-node-badge is-failed"
+                    title="执行失败" />
+                )}
                 <button
                   type="button"
+                  className="auto-node-x"
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => removeNode(e, node.id)}
                   title="删除这个节点"
-                  style={{
-                    border: 'none', background: 'transparent', cursor: 'pointer',
-                    color: 'var(--text3)', fontSize: 10, padding: 2, lineHeight: 1,
-                    flex: '0 0 auto',
-                  }}
                 >
                   <CloseOutlined />
                 </button>
               </div>
-              <div
-                style={{
-                  padding: '8px 10px', fontSize: 11.5, color: 'var(--text3)',
-                  lineHeight: 1.5, height: NODE_H - 35, overflow: 'hidden',
-                }}
-              >
-                <div style={{ color: 'var(--text2)', marginBottom: 3 }}>{spec.label || node.type}</div>
-                <div style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                  {nodeSummary(node)}
+              <div className="auto-node-body">
+                <div className="auto-node-type">{spec.label || node.type}</div>
+                <div
+                  className={`auto-node-detail${detail.mono ? ' is-mono' : ''}`}
+                  style={{ maxHeight: DETAIL_MAX_H }}
+                  title={detail.main}
+                >
+                  {detail.main}
                 </div>
+                {detail.meta.length > 0 && (
+                  <div className="auto-node-meta">
+                    {detail.meta.map((m) => (
+                      <span key={m}>{m}</span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {spec.inputs > 0 && (
                 <span
+                  className={`auto-port auto-port-in${pending && pending !== node.id ? ' is-active' : ''}`}
+                  style={{ top: h / 2 - 5 }}
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => pickInput(e, node)}
                   title="点这里接收上游"
-                  style={portStyle(-5, tone, pending && pending !== node.id)}
                 />
               )}
               {spec.outputs > 0 && (
                 <span
+                  className={`auto-port auto-port-out${pending === node.id ? ' is-active' : ''}`}
+                  style={{ top: h / 2 - 5 }}
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => pickOutput(e, node)}
                   title="点这里开始连线"
-                  style={{ ...portStyle(NODE_W - 5, tone, pending === node.id), right: -5, left: 'auto' }}
                 />
               )}
             </div>
@@ -513,25 +600,4 @@ export default function AutoCanvas({
       </div>
     </div>
   );
-}
-
-const zoomBtn = {
-  width: 24, height: 24, borderRadius: 7, border: '1px solid var(--border)',
-  background: 'var(--card)', color: 'var(--text2)', cursor: 'pointer',
-  fontSize: 12, lineHeight: 1, padding: 0,
-};
-
-function portStyle(left, tone, active) {
-  return {
-    position: 'absolute',
-    top: NODE_H / 2 - 5,
-    left,
-    width: 10,
-    height: 10,
-    borderRadius: '50%',
-    background: active ? tone : 'var(--card)',
-    border: `1.6px solid ${tone}`,
-    cursor: 'crosshair',
-    boxShadow: active ? `0 0 0 4px var(--primary-weak)` : 'none',
-  };
 }

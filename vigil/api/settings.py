@@ -663,13 +663,14 @@ class SettingsApiMixin:
         self.storage.set_setting("report", new)
 
     def _save_ai_settings(self, a_in):
-        """SSH / 笔记两个 AI 场景的设置：人设追加 / 温度 / 输出上限。"""
+        """各 AI 场景的设置：连接 / 模型 / 人设追加 / 温度 / 输出上限。"""
         if not isinstance(a_in, dict):
             return
         old = ai_view(self.storage.get_setting("ai", {}))
         new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"]),
-               "novel": dict(old["novel"]), "github": dict(old["github"])}
-        for scene in ("ssh", "notes", "novel", "github"):
+               "novel": dict(old["novel"]), "github": dict(old["github"]),
+               "auto": dict(old["auto"])}
+        for scene in ("ssh", "notes", "novel", "github", "auto"):
             s_in = a_in.get(scene)
             if not isinstance(s_in, dict):
                 continue

@@ -117,6 +117,12 @@ class Scheduler:
         self._devlog_fired = set()   # 本次运行已提醒过的日期
         self._auto_fired = set()     # 本次运行已触发的 (task_id, 日期)
         self._auto_inflight = set()  # 正在执行的自动化任务 id（防并发重入）
+        # 上次进程死掉时可能留下 running 的执行记录（job 只在内存）：
+        # 启动先收尾，否则界面永远「执行中」、再点运行还会 409
+        try:
+            self.storage.mark_interrupted_runs()
+        except Exception:
+            log.exception("收尾中断的自动化执行记录失败")
         self._thread = None
         self.memory = None           # MemoryService（屏幕记忆/时间追踪采集线程）
 
@@ -550,26 +556,63 @@ class Scheduler:
         except Exception:
             log.exception("自动化任务调度失败")
 
-    def submit_auto_run(self, task_id: int, run_id: int, trigger: str = "manual"):
-        """把一次自动化任务执行交给调度线程池（界面「立即运行」用）。
+    def submit_auto_run(self, task_id: int, run_id: int, trigger: str = "manual",
+                        resume_run_id=None):
+        """把一次自动化任务执行交给调度线程池（界面「立即运行 / 失败续跑」用）。
 
         走 _pool 而不是裸线程：与定时触发共用同一个受管线程池，
         inflight 口径一致，不会出现「手动跑着、定时又起一个」。
+        resume_run_id 透传给执行器=复用那次已算出的节点产出续跑。
         """
         self._auto_inflight.add(task_id)
-        self._pool.submit(self._run_auto_task, task_id, run_id, trigger)
+        self._pool.submit(self._run_auto_task, task_id, run_id, trigger,
+                          resume_run_id)
 
-    def _run_auto_task(self, task_id: int, run_id=None, trigger: str = "schedule"):
+    def _run_auto_task(self, task_id: int, run_id=None, trigger: str = "schedule",
+                       resume_run_id=None):
+        started = time.time()
         try:
             task = self.storage.get_auto_task(task_id)
             if not task or not task["enabled"]:
                 return
             from . import auto_engine
-            auto_engine.run_task(self.storage, task, trigger=trigger, run_id=run_id)
+            result = auto_engine.run_task(self.storage, task, trigger=trigger,
+                                          run_id=run_id,
+                                          resume_run_id=resume_run_id)
+            self._notify_auto_result(
+                task, result, int((time.time() - started) * 1000))
         except Exception:
             log.exception("自动化任务执行异常 id=%s", task_id)
         finally:
             self._auto_inflight.discard(task_id)
+
+    def _notify_auto_result(self, task: dict, result: dict, duration_ms: int):
+        """跑完按任务设置发通知：deliver.notify = never / failure（默认）/ always。
+
+        定时任务是无人值守的——成败必须能推到人；失败还带上原因，
+        用户不用专门回应用里翻记录。走 Notifier 现有渠道（桌面弹窗/Toast/
+        Webhook/邮件，由「设置 → 通知渠道」控制）。
+        """
+        conf = task.get("deliver") if isinstance(task.get("deliver"), dict) else {}
+        mode = str((conf or {}).get("notify") or "failure")
+        if mode not in ("failure", "always"):
+            return
+        status = str(result.get("status") or "")
+        if mode == "failure" and status == "ok":
+            return
+        ok = status == "ok"
+        bits = [f"{'执行成功' if ok else '执行失败'}"
+                f" · 耗时 {max(1, int(duration_ms / 1000))}s"]
+        if ok:
+            bits.append(f"产出 {len(result.get('output_md') or '')} 字")
+        else:
+            bits.append(str(result.get("error") or "未知原因")[:300])
+        name = task.get("name") or f"#{task.get('id')}"
+        try:
+            self.notifier.send_state({"name": name, "id": None}, "auto",
+                                     " · ".join(bits))
+        except Exception:  # noqa: BLE001 - 通知失败不该影响执行收尾
+            log.exception("自动化结果通知失败 task=%s", task.get("id"))
 
     def _mail_key(self, kind: str, period: str) -> str:
         return f"{kind}:{period}"

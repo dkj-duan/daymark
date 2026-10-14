@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, Input, InputNumber, Select } from 'antd';
 import {
-  ApiOutlined, FileTextOutlined, GithubOutlined, ReadOutlined,
+  ApiOutlined, FileTextOutlined, GithubOutlined, ReadOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../../../lib/api.js';
 import { FieldSwitch, GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
@@ -246,6 +246,27 @@ export function GithubAiPanel({
           </div>
         </SettingRow>
       </SettingRows>
+    </div>
+  );
+}
+
+/** 自动化 AI：一句话编排节点图 + 生成节点的产出参数。 */
+export function AutoAiPanel({ scene, setScene, connections }) {
+  return (
+    <div className="set-panel card ai-panel">
+      <PanelHead
+        icon={<ThunderboltOutlined />}
+        color="ico-purple"
+        title="自动化 AI"
+        desc="自动化任务：AI 编排节点图与生成节点产出（模型连接在「AI 设置」）"
+      />
+      <SceneRows
+        scene={scene} setScene={setScene} connections={connections}
+        personaHint="追加在内置编排器/生成节点人设之后；留空只用内置"
+        personaPlaceholder="例如 汇总只看 vigil 项目的提交；周报语气正式、分三节"
+        tempHint="-1 = 跟随内置值（编排 0.2、生成 0.4）；越低越稳定"
+        tokensHint="跟随全局 Max Tokens；填更高则以更高者为准（节点自身输出上限仍生效）"
+      />
     </div>
   );
 }

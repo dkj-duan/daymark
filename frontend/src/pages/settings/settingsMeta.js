@@ -25,7 +25,8 @@ const WEEKDAY_OPTIONS = [
 /* 设置分类：先分大组，组内再细分小类；左侧导航按组渲染。
  *
  * 「报告与 AI」一组是 AI 设置的归属：开发日志/周报只管自己的提示词与模板，
- * 模型连接与密钥集中在「AI 设置」，SSH / 笔记 / 小说各有一个独立场景面板。 */
+ * 模型连接与密钥集中在「AI 设置」，SSH / 笔记 / 小说 / 热榜 / 自动化
+ * 各有一个独立场景面板。 */
 
 const SECTION_GROUPS = [
   { label: '通用', items: [
@@ -40,6 +41,7 @@ const SECTION_GROUPS = [
     { key: 'ai-notes', label: '笔记 AI', icon: ico(ReadOutlined), desc: '笔记写作助手的提示词与参数' },
     { key: 'ai-novel', label: '小说 AI', icon: ico(FileTextOutlined), desc: '写手/评审模型、润色与工具开关' },
     { key: 'ai-github', label: 'GitHub 热榜 AI', icon: ico(GithubOutlined), desc: '热门项目榜单的中文总结参数' },
+    { key: 'ai-auto', label: '自动化 AI', icon: ico(ThunderboltOutlined), desc: '自动化任务的编排与节点生成参数' },
   ]},
   { label: '记录', items: [
     { key: 'daily', label: '日报', icon: ico(EditOutlined), desc: '每天汇总入库（结构固定）' },

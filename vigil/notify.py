@@ -153,6 +153,8 @@ class Notifier:
             return title, (message or "到提醒时间了").strip()
         if event == "remind":
             return str(name), (message or "该记一笔了").strip()
+        if event == "auto":
+            return f"自动化任务「{name}」", (message or "跑完了").strip()
         if event == "down":
             return f"{name} 已宕机", (message or "检查失败").strip()
         dur = fmt_duration(duration_ms)
@@ -168,6 +170,8 @@ class Notifier:
             subject = f"【日迹 已恢复】{name}（故障持续 {fmt_duration(duration_ms)}）"
         elif event == "todo":
             subject = f"【日迹 待办提醒】{name}"
+        elif event == "auto":
+            subject = f"【日迹 自动化】{name}：{body}"
         else:
             subject = "【日迹】测试通知 —— 邮件渠道工作正常"
         now_ms = int(time.time() * 1000)
@@ -183,6 +187,8 @@ class Notifier:
         if self.dashboard_url:
             if event == "todo":
                 url = f"{self.dashboard_url}/#/todo"
+            elif event == "auto":
+                url = f"{self.dashboard_url}/#/auto"
             elif mid and event != "test":
                 url = f"{self.dashboard_url}/#/m/{mid}"
             else:

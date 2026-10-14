@@ -92,6 +92,11 @@ DEFAULTS: dict[str, Any] = {
         # github 场景：GitHub 热榜的 LLM 中文总结（trending.summarize）。
         "github": {"connection_id": "", "model": "",
                    "system_extra": "", "temperature": -1, "max_tokens": 4000},
+        # auto 场景：自动化任务的 AI 编排（compile_graph）与节点生成（ai_generate）。
+        # temperature -1 = 跟随引擎内置（编排 0.2、生成 0.4）；max_tokens 只抬高
+        # 节点自身 max_chars 推出的额度，不压低（见 auto_engine._llm_cfg）。
+        "auto": {"connection_id": "", "model": "",
+                 "system_extra": "", "temperature": -1, "max_tokens": 4000},
     },
     "notify": {
         "toast": True,
@@ -397,7 +402,7 @@ def _global_llm_params(storage, legacy: dict) -> dict:
 def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) -> dict:
     """调用方统一入口：扁平连接配置（给 reports.llm_call 系列）。
 
-    scene: report / devlog / ssh / notes / novel / novel_review。
+    scene: report / devlog / ssh / notes / novel / novel_review / github / auto。
     = 注册表里选中的连接（厂商/接口/密钥/默认模型）+ 场景的模型覆盖
     + 思考开关（场景→连接→模型默认）+ 全局调用参数 + 报告侧提示词字段。
     scene_cfg 传入时用它代替从存储读场景（novels_flow 按动作重算评审角色用）。
@@ -653,7 +658,8 @@ def _merge_novel(novel_raw: dict | None) -> dict:
 
 
 def ai_view(stored: dict | None) -> dict:
-    """ai 域（SSH / 笔记 / 小说三个场景）输出形状：类型归一 + 区间钳制。
+    """ai 域（SSH / 笔记 / 小说 / GitHub 热榜 / 自动化五个场景）输出形状：
+    类型归一 + 区间钳制。
 
     每个场景可选连接（connection_id，空 = 默认连接）与模型覆盖（model，
     空 = 连接自带模型）。novel 场景多出智能体字段：评审连接/模型、评审轮次、
@@ -694,7 +700,8 @@ def ai_view(stored: dict | None) -> dict:
     return {"ssh": ssh,
             "notes": scene(raw.get("notes") or {}),
             "novel": novel,
-            "github": scene(raw.get("github") or {})}
+            "github": scene(raw.get("github") or {}),
+            "auto": scene(raw.get("auto") or {})}
 
 
 def ai_scene_settings(storage, scene: str) -> dict:

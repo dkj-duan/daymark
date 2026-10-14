@@ -36,6 +36,8 @@ MAX_EDGES = 60
 MAX_TITLE = 60
 MAX_ID = 40
 MAX_SQL = 4000
+MAX_CMD = 4000
+MAX_SCRIPT = 16000
 MAX_PROMPT = 8000
 MAX_PATH = 500
 
@@ -90,6 +92,73 @@ NODE_TYPES: dict = {
              "help": "每次执行都用这段要求。想改风格直接改这里，不用重新编排。"},
             {"key": "max_chars", "label": "最多输出多少字符", "type": "number",
              "default": 6000, "min": 200, "max": 100_000},
+            {"key": "retry", "label": "失败重试", "type": "number",
+             "default": 1, "min": 0, "max": 3,
+             "help": "AI 调用失败（网络抖动/超时）自动重试几次；默认 1 次。"},
+        ],
+    },
+    "shell_run": {
+        "label": "执行本地命令",
+        "desc": "在本机跑一条命令（构建 / 查询 / 导出类），输出接给下游；"
+                "破坏性命令被安全策略直接拒绝",
+        "tone": "orange",
+        "icon": "terminal",
+        "fields": [
+            {"key": "command", "label": "命令", "type": "textarea", "required": True,
+             "default": "", "max_len": MAX_CMD,
+             "placeholder": "如 npm run build 或 git -C F:/code/x log --oneline -n 20",
+             "help": "每次执行都跑这条。**上游节点的产出会通过标准输入（stdin）"
+                     "喂给命令**（如 PowerShell 的 [Console]::In.ReadToEnd() 能读到）；"
+                     "没有上游则 stdin 立即到 EOF。写文件要显式 UTF-8"
+                     "（PowerShell 用 Set-Content -Encoding UTF8，否则中文变乱码）。"
+                     "删除系统文件、格式化、关机、改注册表这类危险命令在落图与"
+                     "执行两道门都会被拒绝。"},
+            {"key": "cwd", "label": "工作目录", "type": "text", "default": "",
+             "placeholder": "留空 = 本项目目录", "max_len": MAX_PATH,
+             "help": "相对路径按本项目目录解析；凭据目录不可用作工作目录。"},
+            {"key": "timeout_sec", "label": "超时秒数", "type": "number",
+             "default": 30, "min": 1, "max": 300,
+             "help": "到点自动终止，防命令挂住把整次任务拖死。"},
+            {"key": "max_chars", "label": "最多取多少字符", "type": "number",
+             "default": 8000, "min": 200, "max": 200_000,
+             "help": "超出会截断，避免输出撑爆下游提示词。"},
+            {"key": "retry", "label": "失败重试", "type": "number",
+             "default": 0, "min": 0, "max": 3,
+             "help": "非零退出码通常是确定性问题，重试意义不大；超时类可设 1 次。"},
+        ],
+    },
+    "script_run": {
+        "label": "执行本地脚本",
+        "desc": "写一小段脚本在本机跑（多步取数 / 格式转换 / 组合调用），"
+                "标准输出即节点产出；脚本全文过危险检查，破坏性内容直接拒绝",
+        "tone": "blue",
+        "icon": "function",
+        "fields": [
+            {"key": "language", "label": "脚本语言", "type": "select", "required": True,
+             "default": "python", "options": [
+                 {"value": "python", "label": "Python"},
+                 {"value": "javascript", "label": "JavaScript（Node）"},
+             ],
+             "help": "Python 随应用自带；JavaScript 需要本机装了 Node.js 并加入 PATH。"},
+            {"key": "script", "label": "脚本", "type": "textarea", "required": True,
+             "default": "", "max_len": MAX_SCRIPT,
+             "placeholder": "例如：打印当前目录下最大的 5 个文件 / 汇总多个日志文件…",
+             "help": "每次执行都跑这段，print / console.log 的输出就是节点产出；"
+                     "**上游节点的产出从标准输入（stdin）读**（sys.stdin.read()），"
+                     "没有上游则立即读到空串。删系统文件、格式化、关机这类破坏性"
+                     "内容在落图与执行两道门都会被拒绝。"},
+            {"key": "cwd", "label": "工作目录", "type": "text", "default": "",
+             "placeholder": "留空 = 本项目目录", "max_len": MAX_PATH,
+             "help": "相对路径按本项目目录解析；凭据目录不可用作工作目录。"},
+            {"key": "timeout_sec", "label": "超时秒数", "type": "number",
+             "default": 30, "min": 1, "max": 300,
+             "help": "到点自动终止，防脚本挂住把整次任务拖死。"},
+            {"key": "max_chars", "label": "最多取多少字符", "type": "number",
+             "default": 8000, "min": 200, "max": 200_000,
+             "help": "超出会截断，避免输出撑爆下游提示词。"},
+            {"key": "retry", "label": "失败重试", "type": "number",
+             "default": 0, "min": 0, "max": 3,
+             "help": "失败后自动重试几次（0 = 不重试）；超时类命令可设 1 次。"},
         ],
     },
 }
@@ -121,6 +190,91 @@ _RE_SENSITIVE = re.compile(
 
 class GraphInvalid(ValueError):
     """图不合法（结构错、有环、参数越界）。消息直接给用户看。"""
+
+
+# ---------- 危险命令拒跑 ----------
+
+# shell_run 能操作本机，但执行期是无人值守的（定时触发），命令还可能由 AI 在
+# 编译期生成——所以用确定性规则在「落图」（normalize）与「执行」（auto_engine）
+# 两道门上直接拒绝，不靠模型自觉、也不靠用户会看一眼。
+#
+# 取舍：**宁可误杀，不可放行**（echo 里带 rm -rf 字样也会被拒）；规则只收
+# 破坏性 / 不可逆操作，日常构建、查询、导出一律放行。规则是底线不是全部——
+# 图本身仍要经用户在画布上确认才保存。
+
+_DANGER_RULES = (
+    # 递归 / 强制删除
+    (re.compile(r"\brm\s+-[a-z]*[rf][a-z]*\b", re.I), "递归或强制删除文件（rm -r/-f）"),
+    (re.compile(r"\b(?:rd|rmdir)\s+/s\b", re.I), "递归删除目录（rd /s）"),
+    (re.compile(r"\b(?:del|erase)\b[^\r\n]*\s/[a-z]*s(?=\s|$)", re.I),
+     "递归删除文件（del /s）"),
+    (re.compile(r"\bremove-item\b[^\r\n]*-recurse\b", re.I),
+     "递归删除（Remove-Item -Recurse）"),
+    (re.compile(r"\bshred\b", re.I), "抹除文件内容（shred）"),
+    # 磁盘级破坏
+    (re.compile(r"(?:^|\s)format\s+[a-z]:", re.I), "格式化磁盘（format 盘符）"),
+    (re.compile(r"(?:^|\s)format\b[^\r\n]*/fs:", re.I), "格式化磁盘（format /fs:）"),
+    (re.compile(r"\bdiskpart\b", re.I), "磁盘分区操作（diskpart）"),
+    (re.compile(r"\bmkfs\w*", re.I), "格式化文件系统（mkfs）"),
+    (re.compile(r"\bdd\b[^\r\n]*\bof=/dev/", re.I), "低级写块设备（dd of=/dev/…）"),
+    (re.compile(r"\bcipher\b\s+/w", re.I), "擦除磁盘剩余空间（cipher /w）"),
+    # 关机 / 重启
+    (re.compile(r"\bshutdown\b", re.I), "关机或重启（shutdown）"),
+    (re.compile(r"\b(?:restart|stop)-computer\b", re.I), "关机或重启（PowerShell）"),
+    # 注册表 / 引导 / 日志 / 卷影 / 服务
+    (re.compile(r"\breg\s+(?:delete|import|restore)\b", re.I), "修改注册表（reg）"),
+    (re.compile(r"\bregedit\b", re.I), "注册表编辑（regedit）"),
+    (re.compile(r"\bbcdedit\b", re.I), "修改引导配置（bcdedit）"),
+    (re.compile(r"\bvssadmin\s+delete\b", re.I), "删除卷影副本（vssadmin delete）"),
+    (re.compile(r"\bwevtutil\s+cl\b", re.I), "清空事件日志（wevtutil cl）"),
+    (re.compile(r"\bsc\s+delete\b", re.I), "删除系统服务（sc delete）"),
+    # 账号提权
+    (re.compile(r"(?:^|\s)net\s+localgroup\s+administrators\b", re.I),
+     "修改管理员组（net localgroup administrators）"),
+    (re.compile(r"\bnet\s+user\b[^\r\n]*/add\b", re.I), "新建系统用户（net user /add）"),
+    (re.compile(r"\bstart-process\b[^\r\n]*-verb\s+runas\b", re.I),
+     "以管理员身份提权（runas）"),
+    # 下载即执行 / 混淆执行
+    (re.compile(r"\|\s*(?:sh|bash|zsh)\b", re.I), "下载脚本直接执行（… | sh）"),
+    (re.compile(r"\b(?:iex|invoke-expression)\b", re.I), "执行字符串代码（Invoke-Expression）"),
+    (re.compile(r"\bcertutil\b[^\r\n]*-urlcache\b", re.I), "用 certutil 下载文件"),
+    (re.compile(r"\bbitsadmin\b[^\r\n]*/transfer\b", re.I), "用 bitsadmin 下载文件"),
+    (re.compile(r"\bpowershell\b[^\r\n]*\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{16,}",
+                re.I), "编码混淆的 PowerShell 命令（-EncodedCommand）"),
+    # 破坏工作区的 git 操作（丢掉未提交的改动不可逆）
+    (re.compile(r"\bgit\s+reset\s+--hard\b", re.I), "丢弃本地改动（git reset --hard）"),
+    (re.compile(r"\bgit\s+clean\b[^\r\n]*-[a-z]*[fdx][a-z]*", re.I),
+     "删除未跟踪文件（git clean）"),
+    # 系统目录 + 删除动词（兜底：目标敏感就算动词变体没单列也拦）
+    (re.compile(
+        r"(?:^|\s)(?:rm|del|erase|rd|rmdir|remove-item)\b[^\r\n]*"
+        r"(?:/etc/|/usr/|/bin/|/boot/|/var/|"
+        r"c:[\\/]windows|c:[\\/]program files|%windir%|system32)",
+        re.I), "删除系统目录下的文件"),
+    # 脚本级删除：script_run 的**源码全文**也过这张表（命令行扫描拦不住的
+    # 库级递归删除在这里补上；再刁钻的拼接绕过依然依赖「用户在画布上过眼」）
+    (re.compile(r"\bshutil\.rmtree\b", re.I), "递归删除目录（shutil.rmtree）"),
+    (re.compile(r"\bfs\.rm(?:Sync)?\b[^\r\n]*recursive", re.I),
+     "递归删除（fs.rm recursive）"),
+    (re.compile(r"\brimraf\b", re.I), "递归删除（rimraf）"),
+    # fork 炸弹
+    (re.compile(r":\(\)\s*\{"), "fork 炸弹"),
+)
+
+
+def command_reject_reason(command: str) -> str:
+    """危险命令判定：返回拒绝理由，空串 = 放行。
+
+    落图（normalize）与执行（auto_engine._exec_shell）两处都调它——
+    安全闸门允许冗余，别因为「normalize 已经查过」就把执行端那道删掉。
+    """
+    text = str(command or "")
+    if not text.strip():
+        return ""
+    for pattern, reason in _DANGER_RULES:
+        if pattern.search(text):
+            return reason
+    return ""
 
 
 def node_types() -> list:
@@ -278,6 +432,13 @@ def normalize(graph) -> dict:
         if node["id"] in seen:
             raise GraphInvalid(f"节点 id 重复：{node['id']}")
         seen.add(node["id"])
+        if node["type"] in ("shell_run", "script_run"):
+            key = "command" if node["type"] == "shell_run" else "script"
+            reason = command_reject_reason(node["params"].get(key))
+            if reason:
+                raise GraphInvalid(
+                    f"第 {i + 1} 个节点的{'命令' if key == 'command' else '脚本'}"
+                    f"被安全策略拒绝：{reason}")
         nodes.append(node)
 
     edges, pairs = [], set()

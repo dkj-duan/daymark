@@ -11,17 +11,51 @@
 """
 from __future__ import annotations
 
+import logging
 import re
+import threading
+import time
+import uuid
 
 from .common import (
     ApiError,
     _clamp_int,
 )
 
+log = logging.getLogger("vigil.api.auto")
+
 _MASK = "***"
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
-_DELIVER_FIELDS = ("type", "url", "method", "body_template")
+# deliver.notify：跑完要不要发通知（定时任务无人值守，成败得能推到人）
+_NOTIFY_MODES = ("never", "failure", "always")
+_DELIVER_FIELDS = ("type", "url", "method", "body_template", "notify")
 GOAL_MAX = 2000
+
+# 编译 job：一次模型调用要 5~20 秒，同步 HTTP 只能干等——改成后台线程 +
+# 前端轮询状态，把「整理上下文 → 模型编排 → 校验排布」的分步进度亮出来。
+# 进程级字典（单进程桌面端够用），30 分钟过期、最多留 20 条防膨胀。
+_COMPILE_JOBS: dict = {}
+_COMPILE_LOCK = threading.Lock()
+_JOB_TTL_SEC = 1800
+_JOB_MAX = 20
+
+
+def _prune_compile_jobs():
+    """调用方须已持锁：清过期、封顶条数，防字典无限膨胀。"""
+    now = time.time()
+    for key in [k for k, v in _COMPILE_JOBS.items()
+                if now - v["created"] > _JOB_TTL_SEC]:
+        del _COMPILE_JOBS[key]
+    while len(_COMPILE_JOBS) > _JOB_MAX:
+        oldest = min(_COMPILE_JOBS, key=lambda k: _COMPILE_JOBS[k]["created"])
+        del _COMPILE_JOBS[oldest]
+
+
+def _fail_running_steps(job):
+    """异常收尾时把仍在 running 的步骤标失败——界面不许永远转圈。"""
+    for item in job.get("steps") or []:
+        if item.get("status") == "running":
+            item["status"] = "failed"
 
 
 def _mask_deliver(deliver) -> dict:
@@ -41,7 +75,10 @@ def _merge_deliver(old, incoming) -> dict:
         return base
     for key in _DELIVER_FIELDS:
         if key in incoming and incoming[key] is not None:
-            base[key] = str(incoming[key])[:2000]
+            value = str(incoming[key])[:2000]
+            if key == "notify" and value not in _NOTIFY_MODES:
+                value = "failure"          # 非法值回落默认：失败才提醒
+            base[key] = value
     if "headers" in incoming:
         old_headers = base.get("headers")
         old_headers = old_headers if isinstance(old_headers, dict) else {}
@@ -144,8 +181,9 @@ class AutoApiMixin:
         return 200, {"ok": True, "task": task}
 
     def auto_compile(self, match, query, body):
-        """把一句自然语言需求编译成节点图。
+        """把一句自然语言需求编译成节点图：**启动后台 job，立即返回 job_id**。
 
+        前端拿 job_id 轮询 /api/auto/compile/status 看分步进度；完成后的图
         **不落库**——先回给前端画在画布上，用户确认或改完再走 save。
         这样「AI 编排的结果」始终经过人眼，不会被直接执行。
         """
@@ -156,17 +194,111 @@ class AutoApiMixin:
             raise ApiError(400, "请先描述你想要的任务")
         if len(goal) > GOAL_MAX:
             raise ApiError(400, f"需求描述请控制在 {GOAL_MAX} 字以内")
-        result = auto_engine.compile_graph(
-            self.storage, goal, name=str(body.get("name") or "")[:120])
-        if result.get("error"):
-            raise ApiError(400, result["error"])
-        return 200, {"graph": result.get("graph") or {},
-                     "notes": result.get("notes") or ""}
+        name = str(body.get("name") or "")[:120]
+
+        job_id = uuid.uuid4().hex
+        job = {"status": "running", "steps": [], "created": time.time(),
+               "graph": {}, "notes": "", "error": ""}
+        with _COMPILE_LOCK:
+            _prune_compile_jobs()
+            _COMPILE_JOBS[job_id] = job
+
+        storage = self.storage
+
+        def _work():
+            def on_step(title, status):
+                with _COMPILE_LOCK:
+                    for item in reversed(job["steps"]):
+                        if item["title"] == title:
+                            item["status"] = status
+                            break
+                    else:
+                        job["steps"].append({"title": title, "status": status})
+            try:
+                result = auto_engine.compile_graph(
+                    storage, goal, name=name, on_step=on_step)
+            except Exception as exc:  # noqa: BLE001 - job 线程兜底，状态不许卡 running
+                log.exception("自动化编译 job 异常")
+                with _COMPILE_LOCK:
+                    _fail_running_steps(job)
+                    job.update(status="error", error=f"编译失败：{exc}")
+                return
+            with _COMPILE_LOCK:
+                if result.get("error"):
+                    _fail_running_steps(job)
+                    job.update(status="error", error=result["error"])
+                else:
+                    job.update(status="done",
+                               graph=result.get("graph") or {},
+                               notes=str(result.get("notes") or ""))
+
+        threading.Thread(target=_work, name=f"auto-compile-{job_id[:6]}",
+                         daemon=True).start()
+        return 200, {"job_id": job_id}
+
+    def auto_compile_status(self, match, query, body):
+        """编译进度快照：分步状态 + 已用时；完成/失败时带图或错误。"""
+        job_id = str((query.get("job_id") or [""])[0] or "")
+        with _COMPILE_LOCK:
+            job = _COMPILE_JOBS.get(job_id)
+            if not job:
+                raise ApiError(404, "编译任务不存在或已过期，请重新生成")
+            return 200, {
+                "status": job["status"],
+                "steps": [dict(s) for s in job["steps"]],
+                "graph": job["graph"],
+                "notes": job["notes"],
+                "error": job["error"],
+                "elapsed_ms": int((time.time() - job["created"]) * 1000),
+            }
 
     def auto_node_types(self, match, query, body):
         """节点类型清单：前端据此泛型渲染参数表单，不在前端写死字段。"""
         from .. import auto_graph
         return 200, {"types": auto_graph.node_types()}
+
+    def auto_node_generate(self, match, query, body):
+        """节点弹窗「AI 帮你写」：一句话 → 该节点的参数（同步，按钮 loading）。
+
+        upstream 传画布上该节点的上级卡片（type/title/params），让模型知道
+        数据从哪来；返回的参数已过 clean_params 归一。
+        """
+        from .. import auto_engine
+
+        hint = str(body.get("hint") or "").strip()
+        if not hint:
+            raise ApiError(400, "请先用一句话描述这个节点要做什么")
+        if len(hint) > 600:
+            raise ApiError(400, "描述请控制在 600 字以内")
+        upstream = body.get("upstream")
+        result = auto_engine.generate_node_params(
+            self.storage, str(body.get("type") or ""), hint,
+            body.get("params") if isinstance(body.get("params"), dict) else {},
+            upstream=upstream if isinstance(upstream, list) else [],
+            goal=str(body.get("goal") or "")[:600])
+        if result.get("error"):
+            raise ApiError(400, result["error"])
+        return 200, {"params": result.get("params") or {}}
+
+    def auto_run_node(self, match, query, body):
+        """单步执行：按当前画布的图只跑到 target_id（含其上游），**不落库**。
+
+        调试用——改完参数先试跑这一格，通了再往下接卡片。
+        """
+        from .. import auto_engine, auto_graph
+
+        target = str(body.get("target_id") or "").strip()
+        if not target:
+            raise ApiError(400, "缺少节点 id")
+        if not body.get("graph"):
+            raise ApiError(400, "缺少流程图")
+        try:
+            graph = auto_graph.normalize(body.get("graph"))
+        except auto_graph.GraphInvalid as exc:
+            raise ApiError(400, f"流程不合法：{exc}") from None
+        outcome = auto_engine.execute_graph(self.storage, graph, stop_at=target)
+        return 200, {"status": outcome["status"], "error": outcome["error"],
+                     "output": outcome["output"], "steps": outcome["steps"]}
 
     def auto_task_delete(self, match, query, body):
         task_id = _clamp_int(body.get("id"), 1, 10 ** 9, 0)
@@ -189,6 +321,8 @@ class AutoApiMixin:
 
         先落 run 行再把 run_id 还给前端，界面立刻就能轮询 /api/auto/runs/<id>
         看 AI 每一步在做什么；执行本身交给调度线程池，不阻塞 HTTP。
+        带 resume_run_id 时=**失败续跑**：复用那次执行已算出的节点产出，
+        只把没跑成的部分接着跑（缓存来自 auto_runs.node_outputs）。
         """
         task_id = _clamp_int(body.get("id"), 1, 10 ** 9, 0)
         if not task_id:
@@ -198,8 +332,15 @@ class AutoApiMixin:
         if any(r["status"] == "running"
                for r in self.storage.list_auto_runs(task_id, 5)):
             raise ApiError(409, "该任务正在执行中，请稍候")
-        run_id = self.storage.start_auto_run(task_id, "manual")
-        self.scheduler.submit_auto_run(task_id, run_id, "manual")
+        resume_run_id = _clamp_int(body.get("resume_run_id"), 1, 10 ** 9, 0)
+        if resume_run_id:
+            prev = self.storage.get_auto_run(resume_run_id)
+            if not prev or prev["task_id"] != task_id:
+                raise ApiError(404, "要续跑的执行记录不存在")
+        trigger = "resume" if resume_run_id else "manual"
+        run_id = self.storage.start_auto_run(task_id, trigger)
+        self.scheduler.submit_auto_run(task_id, run_id, trigger,
+                                       resume_run_id=resume_run_id or None)
         return 200, {"ok": True, "run_id": run_id}
 
     # ---------- 执行记录 ----------

@@ -1,0 +1,371 @@
+﻿/* 节点编辑弹窗——全站唯一的节点参数编辑入口。
+ *
+ * 不是「一列简单的几个输入框」：按节点类型分形态的表单（命令/脚本/SQL 是
+ * 代码编辑器质感），外加两件调试利器：
+ *   · **AI 带你写**：一句话生成本节点参数——会带上上级卡片（type/title/params）
+ *     与任务目标，让模型知道数据从哪来；
+ *   · **单步执行**：按当前画布的图只跑到本节点（含上游），结果就地展示，
+ *     调通了再往下接卡片（不落库，纯调试）。
+ *
+ * 字段 schema 来自 GET /api/auto/node_types——后端加字段这里不写死。
+ */
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  App as AntApp, Button, Input, InputNumber, Modal, Popconfirm, Select, Tag,
+} from 'antd';
+import {
+  CodeOutlined, DatabaseOutlined, DeleteOutlined, FunctionOutlined,
+  PlayCircleOutlined, ThunderboltOutlined,
+} from '@ant-design/icons';
+import { api } from '../lib/api.js';
+import AutoResult from './AutoResult.jsx';
+
+const TONE = {
+  cyan: 'var(--cyan)',
+  purple: 'var(--purple)',
+  blue: 'var(--primary)',
+  green: 'var(--green)',
+  orange: 'var(--orange)',
+};
+
+const TYPE_ICON = {
+  database: <DatabaseOutlined />,
+  sparkles: <ThunderboltOutlined />,
+  terminal: <CodeOutlined />,
+  function: <FunctionOutlined />,
+};
+
+const LANG_CHIP = {
+  python: 'PYTHON',
+  javascript: 'JS',
+};
+
+/** 按 show_if 判断字段当前是否该显示（如 SQL 只在来源=sqlite 时出现）。 */
+function fieldVisible(field, params) {
+  if (!field?.show_if) return true;
+  return Object.entries(field.show_if).every(([key, values]) =>
+    (values || []).includes((params || {})[key]));
+}
+
+function Field({ label, required, help, children }) {
+  return (
+    <div className="auto-fm">
+      <div className="auto-fm-label">
+        {label}
+        {required ? <span className="auto-fm-req">*</span> : null}
+      </div>
+      {children}
+      {help ? <div className="auto-fm-help">{help}</div> : null}
+    </div>
+  );
+}
+
+export default function AutoNodeModal({
+  node, spec, graph, goal, onClose, onPatch, onDelete,
+}) {
+  const { message } = AntApp.useApp();
+  const [hint, setHint] = useState('');
+  const [genBusy, setGenBusy] = useState(false);
+  const [testBusy, setTestBusy] = useState(false);
+  const [testRes, setTestRes] = useState(null);
+
+  // 换节点编辑时，AI 描述与试跑结果都要清干净
+  useEffect(() => {
+    setHint('');
+    setTestRes(null);
+  }, [node?.id]);
+
+  // 上级卡片：连了线才有——AI 填参时把它们喂给模型（知道数据从哪来）
+  const upNodes = useMemo(() => {
+    if (!node || !graph) return [];
+    return (graph.edges || [])
+      .filter((e) => e.to === node.id)
+      .map((e) => (graph.nodes || []).find((n) => n.id === e.from))
+      .filter(Boolean)
+      .map((n) => ({ type: n.type, title: n.title, params: n.params }));
+  }, [node, graph]);
+
+  if (!node || !spec) return null;
+  const p = node.params || {};
+  const isShell = node.type === 'shell_run';
+  const isScript = node.type === 'script_run';
+  const isCode = isShell || isScript;
+  const tone = TONE[spec.tone] || 'var(--primary)';
+
+  const setParam = (key, value) => onPatch({ params: { ...p, [key]: value } });
+  const fields = (spec.fields || []).filter((f) => fieldVisible(f, p));
+
+  const generate = async () => {
+    const text = (hint || '').trim();
+    if (!text) { message.warning('先用一句话写下这个节点要做什么'); return; }
+    setGenBusy(true);
+    try {
+      const res = await api('POST', '/api/auto/node-generate', {
+        type: node.type,
+        hint: text,
+        params: p,
+        upstream: upNodes,
+        goal: goal || '',
+      });
+      onPatch({ params: res.params || {} });
+      setTestRes(null);
+      message.success('已按你的描述填好参数，检查一下或单步试跑');
+    } catch (err) {
+      message.error(err.message || '生成失败');
+    } finally {
+      setGenBusy(false);
+    }
+  };
+
+  const runOnce = async () => {
+    if (!graph?.nodes?.length) { message.warning('画布是空的'); return; }
+    setTestBusy(true);
+    setTestRes(null);
+    try {
+      const res = await api('POST', '/api/auto/run-node', {
+        graph: { nodes: graph.nodes, edges: graph.edges },
+        target_id: node.id,
+      });
+      setTestRes(res);
+    } catch (err) {
+      setTestRes({ status: 'failed', error: err.message || '试跑失败',
+                   output: '', steps: [] });
+    } finally {
+      setTestBusy(false);
+    }
+  };
+
+  /** 代码型大输入区（命令 / 脚本 / SQL 共用一种质感）。 */
+  const codeBox = (chip, hint2, key, placeholder, rows = 6) => (
+    <div className="auto-code-box">
+      <div className="auto-code-head">
+        <span className="auto-code-chip">{chip}</span>
+        <span className="auto-code-hint">{hint2}</span>
+      </div>
+      <Input.TextArea
+        className="auto-code-area"
+        value={p[key] || ''}
+        placeholder={placeholder}
+        spellCheck={false}
+        autoSize={{ minRows: rows, maxRows: 16 }}
+        onChange={(e) => setParam(key, e.target.value)}
+      />
+    </div>
+  );
+
+  /** 短参数的紧凑网格（超时 / 截断 / 时间范围这类数字与短文本）。 */
+  const gridRow = (field) => {
+    if (field.type === 'number') {
+      return (
+        <Field key={field.key} label={field.label} help={field.help}>
+          <InputNumber
+            style={{ width: '100%' }}
+            min={field.min} max={field.max}
+            value={p[field.key]}
+            onChange={(v) => setParam(field.key, v ?? field.default ?? 0)}
+          />
+        </Field>
+      );
+    }
+    return (
+      <Field key={field.key} label={field.label} required={field.required}
+        help={field.help}>
+        <Input
+          value={p[field.key] || ''}
+          placeholder={field.placeholder}
+          onChange={(e) => setParam(field.key, e.target.value)}
+        />
+      </Field>
+    );
+  };
+
+  const renderBody = () => {
+    if (isCode || node.type === 'ai_generate') {
+      const mainField = isShell
+        ? fields.find((f) => f.key === 'command')
+        : isScript
+          ? fields.find((f) => f.key === 'script')
+          : fields.find((f) => f.key === 'prompt');
+      // language 已在上方单独渲染，别再进网格出第二遍
+      const rest = fields.filter((f) => f !== mainField && f.key !== 'language');
+      return (
+        <>
+          <Field label="节点名称">
+            <Input value={node.title || ''}
+              onChange={(e) => onPatch({ title: e.target.value })} />
+          </Field>
+
+          {isScript && (
+            <Field label="脚本语言" help={fields.find((f) => f.key === 'language')?.help}>
+              <Select
+                style={{ width: '100%' }}
+                value={p.language || 'python'}
+                options={(fields.find((f) => f.key === 'language')?.options || [])}
+                onChange={(v) => setParam('language', v)}
+              />
+            </Field>
+          )}
+
+          <Field label={mainField?.label || '内容'} required={mainField?.required}
+            help={mainField?.help}>
+            {isShell && codeBox(
+              'SHELL', '输出即节点产出 · 危险命令两道门都会拒绝',
+              'command', mainField?.placeholder,
+            )}
+            {isScript && codeBox(
+              LANG_CHIP[p.language || 'PYTHON'] || 'SCRIPT',
+              'print / console.log 的输出即节点产出',
+              'script', mainField?.placeholder, 8,
+            )}
+            {node.type === 'ai_generate' && (
+              <Input.TextArea
+                value={p.prompt || ''}
+                placeholder={mainField?.placeholder}
+                autoSize={{ minRows: 5, maxRows: 14 }}
+                onChange={(e) => setParam('prompt', e.target.value)}
+              />
+            )}
+          </Field>
+
+          {rest.length > 0 && (
+            <div className="auto-fm-grid">{rest.map(gridRow)}</div>
+          )}
+        </>
+      );
+    }
+
+    // local_fetch：数据来源 → 条件字段（show_if），SQL 与路径占整行，短参数进网格
+    return (
+      <>
+        <Field label="节点名称">
+          <Input value={node.title || ''}
+            onChange={(e) => onPatch({ title: e.target.value })} />
+        </Field>
+        <Field label="数据来源" required
+          help={fields.find((f) => f.key === 'source')?.help}>
+          <Select
+            style={{ width: '100%' }}
+            value={p.source}
+            options={fields.find((f) => f.key === 'source')?.options || []}
+            onChange={(v) => setParam('source', v)}
+          />
+        </Field>
+        {p.source === 'sqlite' && fields.some((f) => f.key === 'sql') && (
+          <Field label="只读 SQL 查询" required
+            help={fields.find((f) => f.key === 'sql')?.help}>
+            {codeBox('SQL', '单条 SELECT · 凭据表不可查', 'sql',
+              fields.find((f) => f.key === 'sql')?.placeholder, 5)}
+          </Field>
+        )}
+        {fields.filter((f) => f.key === 'path').map((field) => (
+          <Field key={field.key} label={field.label} help={field.help}>
+            <Input value={p.path || ''} placeholder={field.placeholder}
+              onChange={(e) => setParam('path', e.target.value)} />
+          </Field>
+        ))}
+        <div className="auto-fm-grid">
+          {fields.filter((f) => !['source', 'sql', 'path'].includes(f.key))
+            .map(gridRow)}
+        </div>
+      </>
+    );
+  };
+
+  return (
+    <Modal
+      open
+      width={isCode ? 700 : 560}
+      centered
+      onCancel={onClose}
+      footer={(
+        <div className="auto-modal-foot">
+          <Popconfirm
+            title="删除这个节点？"
+            okText="删除"
+            cancelText="取消"
+            okButtonProps={{ danger: true }}
+            onConfirm={onDelete}
+          >
+            <Button danger icon={<DeleteOutlined />}>删除节点</Button>
+          </Popconfirm>
+          <div className="auto-modal-foot-right">
+            <Button
+              icon={<PlayCircleOutlined />}
+              loading={testBusy}
+              onClick={runOnce}
+            >
+              单步执行
+            </Button>
+            <Button type="primary" onClick={onClose}>完成</Button>
+          </div>
+        </div>
+      )}
+      title={(
+        <div className="auto-modal-head" style={{ '--tone': tone }}>
+          <span className="auto-modal-ico">
+            {TYPE_ICON[spec.icon] || <ThunderboltOutlined />}
+          </span>
+          <span className="auto-modal-title">
+            {spec.label}
+            <span className="auto-modal-id">{node.id}</span>
+          </span>
+        </div>
+      )}
+    >
+      <div className="auto-modal-desc">{spec.desc}</div>
+      {renderBody()}
+
+      {/* AI 带你写：一句话生成本节点参数（带上级卡片上下文） */}
+      <div className="auto-aibox">
+        <div className="auto-aibox-head">
+          <ThunderboltOutlined className="auto-aibox-ico" />
+          <span className="auto-aibox-title">AI 帮你写</span>
+          <span className="auto-aibox-sub">一句话生成这个节点的参数</span>
+        </div>
+        <div className="auto-aibox-row">
+          <Input
+            value={hint}
+            placeholder={isScript ? '例如：帮我写一个获取当前 Wi-Fi 密码的脚本'
+              : isShell ? '例如：查一下本机今天的 IP 连接数'
+                : node.type === 'ai_generate' ? '例如：把上游数据整理成三段式周报'
+                  : '例如：统计最近 7 天每天的待办完成数'}
+            onChange={(e) => setHint(e.target.value)}
+            onPressEnter={generate}
+            disabled={genBusy}
+          />
+          <Button
+            type="primary"
+            ghost
+            loading={genBusy}
+            disabled={!hint.trim()}
+            onClick={generate}
+          >
+            生成
+          </Button>
+        </div>
+        {upNodes.length > 0 && (
+          <div className="auto-aibox-up">
+            已带上 {upNodes.length} 个上级节点：{upNodes.map((u) => u.title).join('、')}
+          </div>
+        )}
+      </div>
+
+      {/* 单步执行结果：就地看，不进抽屉 */}
+      {testRes && (
+        <div className={`auto-testout is-${testRes.status}`}>
+          <div className="auto-testout-head">
+            <Tag color={testRes.status === 'ok' ? 'success' : 'error'}>
+              {testRes.status === 'ok' ? '成功' : '失败'}
+            </Tag>
+            <span className="auto-testout-title">单步执行结果</span>
+            <span className="auto-testout-note">只跑到本节点（含上游），不落库</span>
+          </div>
+          {testRes.error ? (
+            <div className="auto-testout-err">{testRes.error}</div>
+          ) : null}
+          {testRes.output ? <AutoResult text={testRes.output} /> : null}
+        </div>
+      )}
+    </Modal>
+  );
+}

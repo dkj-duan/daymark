@@ -131,5 +131,64 @@ class AutoSchedulerTest(unittest.TestCase):
         run.assert_not_called()
 
 
+class AutoNotifyTest(unittest.TestCase):
+    """跑完的结果通知（deliver.notify：never / failure（默认）/ always）。
+
+    定时任务无人值守——成败必须推得到人，所以门控逻辑要钉死：
+    默认只在失败时提醒（成功不打扰），失败通知要带原因。
+    """
+
+    def setUp(self):
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self.storage = Storage(self.db_path)
+        self.sent = []
+
+        class _Recorder:
+            def send_state(self, mon, event, message, duration_ms=None):
+                self.calls.append((mon, event, message))
+                return []
+
+        self.recorder = _Recorder()
+        self.recorder.calls = self.sent
+        self.scheduler = Scheduler(self.storage, self.recorder,
+                                   threading.Event())
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+        try:
+            os.unlink(self.db_path)
+        except OSError:
+            pass
+
+    def _task(self, notify):
+        return {"id": 1, "name": "流程测试", "deliver": {"notify": notify}}
+
+    def test_default_notifies_only_on_failure(self):
+        ok = {"status": "ok", "output_md": "x" * 50, "error": ""}
+        self.scheduler._notify_auto_result(self._task("failure"), ok, 1200)
+        self.assertEqual(self.sent, [])                       # 成功不打扰
+        bad = {"status": "failed", "output_md": "", "error": "命令退出码 3：boom"}
+        self.scheduler._notify_auto_result(self._task("failure"), bad, 3000)
+        self.assertEqual(len(self.sent), 1)
+        mon, event, message = self.sent[0]
+        self.assertEqual(event, "auto")
+        self.assertEqual(mon["name"], "流程测试")
+        self.assertIn("执行失败", message)
+        self.assertIn("命令退出码 3", message)                 # 失败带原因
+        self.assertIn("3s", message)
+
+    def test_always_and_never_modes(self):
+        ok = {"status": "ok", "output_md": "y" * 20, "error": ""}
+        self.scheduler._notify_auto_result(self._task("always"), ok, 500)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("执行成功", self.sent[0][2])
+        self.sent.clear()
+        bad = {"status": "failed", "output_md": "", "error": "x"}
+        self.scheduler._notify_auto_result(self._task("never"), bad, 500)
+        self.assertEqual(self.sent, [])
+
+
 if __name__ == "__main__":
     unittest.main()

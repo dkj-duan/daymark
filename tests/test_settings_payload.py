@@ -28,10 +28,10 @@ def _ai_block() -> str:
 class SettingsPayloadContractTest(unittest.TestCase):
     def test_scene_payload_covers_all_contract_fields(self):
         # 按场景切段：\n          ssh: { ... \n          },
-        parts = re.split(r"\n          (ssh|notes|novel|github): \{", _ai_block())
+        parts = re.split(r"\n          (ssh|notes|novel|github|auto): \{", _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
-        for scene in ("ssh", "notes", "novel", "github"):
+        for scene in ("ssh", "notes", "novel", "github", "auto"):
             with self.subTest(scene=scene):
                 self.assertIn(scene, bodies, f"payload 里找不到 {scene} 段")
                 body = bodies[scene]
@@ -45,7 +45,7 @@ class SettingsPayloadContractTest(unittest.TestCase):
 
     def test_new_agent_limits_are_sent(self):
         """四个智能体上限必须显式在 payload 里（这次踩过的坑）。"""
-        parts = re.split(r"\n          (ssh|notes|novel|github): \{", _ai_block())
+        parts = re.split(r"\n          (ssh|notes|novel|github|auto): \{", _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
         body = bodies["novel"]
@@ -67,6 +67,17 @@ class SettingsPayloadContractTest(unittest.TestCase):
         self.assertIn("onTokenClear", panel)
         self.assertIn("/api/trending/github/device-code", panel)
         self.assertIn("/api/trending/github/device-token", panel)
+
+    def test_auto_scene_panel_registered(self):
+        """自动化 AI 面板必须同时挂在设置页渲染表与左侧导航里——
+        只写 payload 不挂面板（或只挂面板不进 settingsMeta）都会让
+        这一格在界面上根本出现不了。"""
+        src = JS.read_text(encoding="utf-8")
+        self.assertIn("AutoAiPanel", src, "SettingsPage 没挂 AutoAiPanel")
+        self.assertIn("'ai-auto'", src, "渲染表里找不到 ai-auto")
+        meta = (JS.parent / "settings" / "settingsMeta.js") \
+            .read_text(encoding="utf-8")
+        self.assertIn("'ai-auto'", meta, "settingsMeta 左侧导航没有 ai-auto 入口")
 
 
 if __name__ == "__main__":

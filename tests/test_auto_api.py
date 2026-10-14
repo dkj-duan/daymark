@@ -1,15 +1,19 @@
 """自动化任务 API 契约。
 
-钉住三件容易漂移的事：
+钉住五件容易漂移的事：
 - 任务的增删改查与调度校验（时间格式、星期范围）；
 - 投递 header 的密钥掩码语义：输出只回 ***，留空/*** 保存时保持原值，
   显式 null 才删除（否则用户每次编辑都得重填 token）；
-- 数据源预览不得吐出凭据表。
+- 数据源预览不得吐出凭据表；
+- 自动化自己的 AI 场景（ai.auto）五件套：DEFAULTS / ai_view / 保存 / 引擎读同一场景；
+- 编译是后台 job：POST 拿 job_id、状态接口带分步进度、结果不落库、错误走状态。
 """
 import os
+import pathlib
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -149,6 +153,45 @@ class AutoApiTest(unittest.TestCase):
                                     {"from": "b", "to": "a"}]}})
         self.assertIn("流程不合法", str(ctx.exception))
 
+    def test_save_rejects_dangerous_shell_command(self):
+        """危险命令在落图门就被拒——图存不进去，定时任务永远跑不到它。"""
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", "/api/auto/tasks/save", {
+                "name": "危险任务", "goal": "x",
+                "graph": {"nodes": [{"id": "n1", "type": "shell_run",
+                                     "params": {"command": "rm -rf /"}}],
+                          "edges": []}})
+        self.assertIn("安全策略", str(ctx.exception))
+
+    def test_save_allows_safe_shell_command(self):
+        _, data = self.call("POST", "/api/auto/tasks/save", {
+            "name": "构建任务", "goal": "跑构建",
+            "graph": {"nodes": [{"id": "n1", "type": "shell_run",
+                                 "params": {"command": "npm run build"}}],
+                      "edges": []}})
+        node = data["task"]["graph"]["nodes"][0]
+        self.assertEqual(node["type"], "shell_run")
+        self.assertEqual(node["params"]["timeout_sec"], 30)   # 默认已补
+
+    def test_save_script_node_and_reject_dangerous_script(self):
+        _, data = self.call("POST", "/api/auto/tasks/save", {
+            "name": "脚本任务", "goal": "跑脚本",
+            "graph": {"nodes": [{"id": "n1", "type": "script_run",
+                                 "params": {"script": "print('ok')"}}],
+                      "edges": []}})
+        node = data["task"]["graph"]["nodes"][0]
+        self.assertEqual(node["params"]["language"], "python")
+        self.assertEqual(node["params"]["max_chars"], 8000)
+
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", "/api/auto/tasks/save", {
+                "name": "危险脚本", "goal": "x",
+                "graph": {"nodes": [{"id": "n1", "type": "script_run",
+                                     "params": {"script":
+                                         "import shutil; shutil.rmtree('x')"}}],
+                          "edges": []}})
+        self.assertIn("安全策略", str(ctx.exception))
+
     def test_update_without_graph_keeps_existing_flow(self):
         """只改名字/调度时不该把画布清空——这是很容易踩的坑。"""
         task = self._create(graph={"nodes": [{"id": "n1", "type": "ai_generate",
@@ -165,11 +208,23 @@ class AutoApiTest(unittest.TestCase):
     def test_node_types_endpoint(self):
         _, data = self.call("GET", "/api/auto/node_types")
         keys = {t["type"] for t in data["types"]}
-        self.assertEqual(keys, {"local_fetch", "ai_generate"})
+        self.assertEqual(keys, {"local_fetch", "ai_generate",
+                                "shell_run", "script_run"})
 
     def test_compile_requires_goal(self):
         with self.assertRaises(ApiError):
             self.call("POST", "/api/auto/compile", {"goal": "  "})
+
+    def _poll_compile(self, job_id: str, timeout: float = 5.0) -> dict:
+        """等编译 job 收尾（mock 下毫秒级完成，5 秒是保险丝）。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            _, data = self.call("GET", "/api/auto/compile/status",
+                                query={"job_id": [job_id]})
+            if data["status"] != "running":
+                return data
+            time.sleep(0.05)
+        self.fail("编译 job 超时未结束")
 
     def test_compile_returns_graph_without_saving(self):
         from tests.test_auto_engine import _emit_graph
@@ -180,9 +235,95 @@ class AutoApiTest(unittest.TestCase):
                            return_value={"api_key": "sk", "model": "m"}):
             _, data = self.call("POST", "/api/auto/compile",
                                 {"goal": "帮我写周报"})
-        self.assertEqual(len(data["graph"]["nodes"]), 1)
-        self.assertEqual(data["notes"], "一步到位")
+            self.assertIn("job_id", data)
+            status = self._poll_compile(data["job_id"])
+
+        self.assertEqual(status["status"], "done")
+        self.assertEqual(len(status["graph"]["nodes"]), 1)
+        self.assertEqual(status["notes"], "一步到位")
+        # 分步进度：三步都在且都 ok——界面靠它画「进度和过程」
+        titles = [s["title"] for s in status["steps"]]
+        self.assertTrue(any("模型" in t for t in titles), titles)
+        self.assertTrue(all(s["status"] == "ok" for s in status["steps"]),
+                        status["steps"])
         self.assertEqual(self.storage.list_auto_tasks(), [])   # 没落库
+
+    def test_compile_error_surfaces_via_status(self):
+        """错误不许 HTTP 400 吞掉——job 状态里带回失败步骤与原因。"""
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        return_value=(None, "连接超时")), \
+                mock.patch("vigil.settings_contract.llm_config",
+                           return_value={"api_key": "sk", "model": "m"}):
+            _, data = self.call("POST", "/api/auto/compile", {"goal": "写周报"})
+            status = self._poll_compile(data["job_id"])
+        self.assertEqual(status["status"], "error")
+        self.assertIn("连接超时", status["error"])
+        self.assertTrue(any(s["status"] == "failed" for s in status["steps"]),
+                        status["steps"])
+
+    def test_compile_status_unknown_job_rejected(self):
+        with self.assertRaises(ApiError):
+            self.call("GET", "/api/auto/compile/status",
+                      query={"job_id": ["nope"]})
+
+    # ---------- 节点级：AI 填参 / 单步执行 ----------
+
+    def test_node_generate_requires_hint(self):
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/auto/node-generate",
+                      {"type": "script_run", "hint": "  "})
+
+    def test_node_generate_fills_params(self):
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=('{"command": "echo hi", '
+                                      '"max_chars": 99999999, "junk": 1}', None)), \
+                mock.patch("vigil.settings_contract.llm_config",
+                           return_value={"api_key": "sk", "model": "m"}):
+            _, data = self.call("POST", "/api/auto/node-generate", {
+                "type": "shell_run", "hint": "echo hi",
+                "upstream": [{"type": "local_fetch", "title": "取数",
+                              "params": {"path": "F:/code/x"}}]})
+        self.assertEqual(data["params"]["command"], "echo hi")
+        self.assertLessEqual(data["params"]["max_chars"], 200_000)
+        self.assertNotIn("junk", data["params"])
+
+    def test_run_node_single_step_without_persisting(self):
+        graph = {"nodes": [{"id": "n1", "type": "shell_run",
+                            "params": {"command": "echo step-ok"}}]}
+        _, data = self.call("POST", "/api/auto/run-node",
+                            {"graph": graph, "target_id": "n1"})
+        self.assertEqual(data["status"], "ok")
+        self.assertIn("step-ok", data["output"])
+        self.assertEqual(len(data["steps"]), 1)
+        self.assertEqual(data["steps"][0]["status"], "ok")
+        # 调试试跑不落库：执行记录里不该多行
+        self.assertEqual(self.storage.list_auto_runs(), [])
+
+    def test_run_node_rejects_unknown_target(self):
+        graph = {"nodes": [{"id": "n1", "type": "shell_run",
+                            "params": {"command": "echo x"}}]}
+        _, data = self.call("POST", "/api/auto/run-node",
+                            {"graph": graph, "target_id": "nope"})
+        self.assertEqual(data["status"], "failed")
+        self.assertIn("节点不存在", data["error"])
+
+    # ---------- 孤儿 running 收尾（进程死掉后的僵尸行） ----------
+
+    def test_interrupted_runs_closed_on_startup(self):
+        """上次进程死掉留下的 running 行必须启动时收尾——否则界面永远
+        「执行中」，再点「立即运行」还会 409（真实踩过）。"""
+        task = self._create()
+        run_id = self.storage.start_auto_run(task["id"], "manual")
+        self.assertEqual(self.storage.mark_interrupted_runs(), 1)
+
+        run = self.storage.get_auto_run(run_id)
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("中断", run["error"])
+        self.assertGreater(run["finished_at"], 0)
+        # 任务状态同步收尾 + 幂等（第二次没有新孤儿）
+        self.assertEqual(self.storage.get_auto_task(task["id"])["last_status"],
+                         "failed")
+        self.assertEqual(self.storage.mark_interrupted_runs(), 0)
 
     # ---------- 调度校验 ----------
 
@@ -233,6 +374,39 @@ class AutoApiTest(unittest.TestCase):
         stored = self.storage.get_auto_task(task["id"])["deliver"]
         self.assertEqual(stored["headers"], {})
 
+    def test_deliver_notify_mode_sanitized(self):
+        """跑完通知档位：非法值回落 failure（失败才提醒），合法值原样保留。"""
+        task = self._create(deliver={"notify": "always"})
+        self.assertEqual(
+            self.storage.get_auto_task(task["id"])["deliver"]["notify"], "always")
+        self.call("POST", "/api/auto/tasks/save", {
+            "id": task["id"], "name": task["name"], "goal": task["goal"],
+            "schedule": task["schedule"], "deliver": {"notify": "总是"}})
+        self.assertEqual(
+            self.storage.get_auto_task(task["id"])["deliver"]["notify"], "failure")
+
+    def test_run_with_resume_marks_trigger_and_validates_owner(self):
+        task = self._create(graph={"nodes": [{"id": "n1", "type": "shell_run",
+                                              "params": {"command": "echo x"}}],
+                                   "edges": []})
+        prev = self.storage.start_auto_run(task["id"], "manual")
+        self.storage.finish_auto_run(prev, "failed", steps=[], error="上次挂了")
+        with mock.patch.object(self.scheduler, "submit_auto_run") as submit:
+            _, data = self.call("POST", "/api/auto/tasks/run",
+                                {"id": task["id"], "resume_run_id": prev})
+        self.assertEqual(
+            self.storage.get_auto_run(data["run_id"])["trigger"], "resume")
+        self.assertEqual(submit.call_args.kwargs.get("resume_run_id"), prev)
+
+        # 收尾本次 run，免得下面的调用先撞上 409
+        self.storage.finish_auto_run(data["run_id"], "ok", steps=[])
+        other = self._create(name="别的任务")
+        foreign = self.storage.start_auto_run(other["id"], "manual")
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", "/api/auto/tasks/run",
+                      {"id": task["id"], "resume_run_id": foreign})
+        self.assertIn("不存在", str(ctx.exception))   # 归属校验（不是 409）
+
     # ---------- 数据源预览 ----------
 
     def test_sources_preview_hides_credential_tables(self):
@@ -269,6 +443,62 @@ class AutoApiTest(unittest.TestCase):
         run_id = self.storage.start_auto_run(task["id"], "manual")
         self.call("POST", "/api/auto/tasks/delete", {"id": task["id"]})
         self.assertIsNone(self.storage.get_auto_run(run_id))
+
+    # ---------- AI 场景（设置 → 报告与 AI → 自动化 AI） ----------
+
+    def test_auto_ai_scene_contract(self):
+        """auto 场景五件套：DEFAULTS / ai_view / llm_config / 保存 / 读回。"""
+        from vigil.settings_contract import DEFAULTS, ai_view, llm_config
+        self.assertIn("auto", DEFAULTS["ai"])
+        v = ai_view(DEFAULTS["ai"])
+        self.assertEqual(v["auto"]["max_tokens"], 4000)
+        self.assertEqual(v["auto"]["temperature"], -1)
+        cfg = llm_config(self.storage, "auto")
+        self.assertIn("api_key", cfg)
+        self.assertTrue(cfg["enabled"])          # 非 report 口径：有 key 即可用
+
+        self.call("POST", "/api/settings", {"ai": {"auto": {
+            "model": "auto-model", "system_extra": "只汇总 vigil 项目",
+            "temperature": 0.7, "max_tokens": 8000}}})
+        _, data = self.call("GET", "/api/settings")
+        scene = data["ai"]["auto"]
+        self.assertEqual(scene["model"], "auto-model")
+        self.assertEqual(scene["system_extra"], "只汇总 vigil 项目")
+        self.assertEqual(scene["temperature"], 0.7)
+        self.assertEqual(scene["max_tokens"], 8000)
+
+    def test_auto_ai_scene_clamped_and_persistent(self):
+        """越界值钳到区间；未提交的场景在保存后保持原值（不被清空）。"""
+        self.call("POST", "/api/settings", {"ai": {"auto": {
+            "temperature": 9.9, "max_tokens": 1, "model": "m1"}}})
+        _, data = self.call("GET", "/api/settings")
+        self.assertEqual(data["ai"]["auto"]["temperature"], 1.5)
+        self.assertEqual(data["ai"]["auto"]["max_tokens"], 256)
+
+        self.call("POST", "/api/settings", {"ai": {"notes": {"temperature": 0.3}}})
+        _, data = self.call("GET", "/api/settings")
+        self.assertEqual(data["ai"]["auto"]["model"], "m1")   # 未提交场景不丢
+
+
+class AutoPagePayloadContractTest(unittest.TestCase):
+    """前端 payload 的文本契约：任务级新字段必须真的发给后端。
+
+    与 SettingsPage 的 payload 契约同一套路——漏了就是「保存后还是旧值」，
+    后端测试全绿也发现不了（auto 的 deliver.notify / resume_run_id 都属这类）。
+    """
+
+    PAGE = (pathlib.Path(__file__).resolve().parent.parent
+            / "frontend" / "src" / "pages" / "AutoPage.jsx")
+
+    def test_save_payload_sends_deliver_notify(self):
+        src = self.PAGE.read_text(encoding="utf-8")
+        self.assertIn("deliver: { notify:", src,
+                      "跑完提醒档位没进保存 payload（改了保存不上）")
+
+    def test_run_payload_sends_resume_run_id(self):
+        src = self.PAGE.read_text(encoding="utf-8")
+        self.assertIn("resume_run_id", src,
+                      "失败续跑的 resume_run_id 没进运行 payload")
 
 
 if __name__ == "__main__":
