@@ -5,10 +5,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import novels_agent as na
-from vigil import novels_flow
-from vigil import novels_run
-from vigil import novels_session as ns
+from vigil.novels import agent as na
+from vigil.novels import flow as novels_flow
+from vigil.novels import run as novels_run
+from vigil.novels import session as ns
 from vigil.storage import Storage
 
 
@@ -142,7 +142,7 @@ class NovelBusyClaimTest(unittest.TestCase):
         novels_run.release("u-x")          # 测试间不串占用
 
     def test_claim_is_atomic_and_released(self):
-        from vigil import novels_run as run
+        from vigil.novels import run as run
         self.assertEqual(run.claim(self.uid, "批量生成"), "")
         self.assertEqual(run.busy(self.uid), "批量生成")
         # 第二次占用被拒，返回占用者（前端据此提示）
@@ -153,7 +153,7 @@ class NovelBusyClaimTest(unittest.TestCase):
 
     def test_agent_started_run_blocks_batch(self):
         """会话里让智能体开的续写，也要挡住批量入口（以前两张表互相看不见）。"""
-        from vigil import novels_run as run
+        from vigil.novels import run as run
         self.assertEqual(run.claim(self.uid, run.CLAIM_RUN), "")
         self.assertEqual(run.busy(self.uid), run.CLAIM_RUN)
         with self.assertRaises(RuntimeError):
@@ -165,7 +165,7 @@ class NovelBusyClaimTest(unittest.TestCase):
         from vigil.notify import Notifier
         from vigil.scheduler import Scheduler
         import threading as _th
-        from vigil import novels_run as run
+        from vigil.novels import run as run
         self.storage.add_chapter(self.uid, title="第1章")
         scheduler = Scheduler(self.storage, Notifier(self.storage),
                               _th.Event())

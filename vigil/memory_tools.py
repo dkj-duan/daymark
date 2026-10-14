@@ -22,7 +22,7 @@ import os
 import threading
 import time
 
-from .storage_util import now_ms
+from .storage.util import now_ms
 
 log = logging.getLogger("vigil.memory")
 
@@ -562,7 +562,7 @@ class MemoryService:
         """一轮回填：新帧永远优先（此处只在实时队列为空时被调）。
         帧间 0.25s 让路前台；单帧反复失败记入 _backfill_tried 不再重试。"""
         if self._ocr_available is None:
-            from . import ocr_tools
+            from .tools import ocr_tools
             try:
                 self._ocr_available = ocr_tools.rapid_ocr_available()
             except Exception:
@@ -594,7 +594,7 @@ class MemoryService:
 
     def _ocr_frame(self, fid: int, path: str) -> str:
         """识别一帧并回填；返回落库的 ocr_state（done/off/error）。"""
-        from . import ocr_tools
+        from .tools import ocr_tools
         if not os.path.isfile(path):
             self.storage.update_frame_ocr(fid, "", 0, "error")
             return "error"

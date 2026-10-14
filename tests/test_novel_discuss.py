@@ -11,8 +11,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import novels_agent as na
-from vigil import novels_session as ns
+from vigil.novels import agent as na
+from vigil.novels import session as ns
 from vigil.storage import Storage
 
 

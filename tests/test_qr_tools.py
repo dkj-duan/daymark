@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil.api import Api, ApiError  # noqa: E402
 from vigil.notify import Notifier  # noqa: E402
-from vigil.qr_tools import (  # noqa: E402
+from vigil.tools.qr_tools import (  # noqa: E402
     QrError,
     decode,
     generate,
@@ -73,7 +73,7 @@ class QrWifiSvgTest(unittest.TestCase):
     BS = chr(92)
 
     def test_wifi_payload_escape(self):
-        from vigil.qr_tools import _wifi_payload
+        from vigil.tools.qr_tools import _wifi_payload
         assert _wifi_payload("家里", "pwd;123", "WPA", False) == (
             "WIFI:T:WPA;S:家里;P:pwd" + self.BS + ";123;;")
         assert _wifi_payload("cafe", "", "nopass", True) == "WIFI:T:nopass;S:cafe;H:true;;"

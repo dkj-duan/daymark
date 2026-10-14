@@ -6,7 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil.desktop_runtime import fit_window, pick_main_window_size
+from vigil.desktop.runtime import fit_window, pick_main_window_size
 
 
 class FitWindowTest(unittest.TestCase):
@@ -49,12 +49,12 @@ class FitWindowTest(unittest.TestCase):
 
 class PickMainSizeTest(unittest.TestCase):
     def test_fallback_when_screen_unknown(self):
-        with mock.patch("vigil.desktop_runtime._work_area_logical",
+        with mock.patch("vigil.desktop.runtime._work_area_logical",
                         return_value=(0, 0)):
             self.assertEqual(pick_main_window_size(1600, 1000), (1600, 1000))
 
     def test_uses_workarea_when_available(self):
-        with mock.patch("vigil.desktop_runtime._work_area_logical",
+        with mock.patch("vigil.desktop.runtime._work_area_logical",
                         return_value=(1366, 728)):
             w, h = pick_main_window_size()
             self.assertEqual(w, 1256)

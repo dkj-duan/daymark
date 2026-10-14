@@ -208,7 +208,7 @@ class LlmRegistryTest(unittest.TestCase):
 
     def test_review_role_thinking_recalc_in_flow(self):
         """novels_flow 按评审角色重算连接与思考（写手的显式开关不带进评审）。"""
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
         self._thinking_conns()
         self.call("POST", "/api/settings", {"ai": {"novel": {
             "connection_id": "c2", "thinking": "on", "review_thinking": "auto"}}})

@@ -131,7 +131,7 @@ class ResultsAndExecTest(unittest.TestCase):
         # 端口源：打桩 netstat 缓存，避免测试跑真扫描
         fake = [{"port": 8686, "addr": "0.0.0.0", "pid": 4242,
                  "process": "python.exe", "name": "python"}]
-        from vigil.api_home import HomeApiMixin
+        from vigil.api.home import HomeApiMixin
         with patch.object(HomeApiMixin, "_search_ports", staticmethod(lambda q: fake)):
             items = launcher.build_results(self.storage, "8686")
         ports = [i for i in items if i["kind"] == "port"]

@@ -16,7 +16,7 @@ from vigil.api import Api, ApiError  # noqa: E402
 from vigil.notify import Notifier  # noqa: E402
 from vigil.scheduler import Scheduler  # noqa: E402
 from vigil.storage import Storage  # noqa: E402
-from vigil.storage_util import now_ms  # noqa: E402
+from vigil.storage.util import now_ms  # noqa: E402
 
 PNG_1PX = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"

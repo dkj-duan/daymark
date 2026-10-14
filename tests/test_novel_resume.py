@@ -126,7 +126,7 @@ class NovelResumeTest(unittest.TestCase):
         novels_run 的内存镜像里——不带上下发，切页回来就看不到「自动续写中」，
         用户会以为根本没在写（真实反馈）。
         """
-        from vigil import novels_run
+        from vigil.novels import run as novels_run
         uid = self.storage.add_novel(title="糖砂与灶台")["uid"]
         self.storage.add_run(uid, goal="推进", volume_idx=0, max_chapters=5)
         with mock.patch.object(novels_run, "is_running", return_value=True), \
@@ -143,7 +143,7 @@ class NovelResumeTest(unittest.TestCase):
 
     def test_run_keeps_progress_mirror_without_job(self):
         """没传 job（智能体起跑）也要有进度镜像，否则 /run 的 live 全空。"""
-        from vigil import novels_run
+        from vigil.novels import run as novels_run
         uid = self.storage.add_novel(title="糖砂与灶台")["uid"]
         gate = threading.Event()
         with mock.patch.object(novels_run, "_loop_inner",

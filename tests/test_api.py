@@ -486,7 +486,7 @@ class AiApiTest(unittest.TestCase):
 
     def test_ai_scene_registers_rewrite_actions(self):
         """改写组动作（polish/shorten/expand/restyle）必须注册且选区优先。"""
-        from vigil.api_ai import AI_SCENES
+        from vigil.api.ai import AI_SCENES
         actions = AI_SCENES["notes"]["actions"]
         for key in ("polish", "shorten", "expand", "restyle"):
             self.assertTrue(actions[key]["uses_selection"], key)

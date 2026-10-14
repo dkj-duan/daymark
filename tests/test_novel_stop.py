@@ -8,9 +8,9 @@
 import unittest
 from unittest import mock
 
-from vigil import novels_agent as na
-from vigil import novels_flow
-from vigil import novels_session as ns
+from vigil.novels import agent as na
+from vigil.novels import flow as novels_flow
+from vigil.novels import session as ns
 from vigil import reports
 from vigil.storage import Storage
 
@@ -23,7 +23,7 @@ class SessionStopTest(unittest.TestCase):
         self.sess = self.storage.add_session(self.novel["uid"], title="主会话")
 
     def _run(self, out):
-        with mock.patch("vigil.novels_agent.run_tool_loop", return_value=out):
+        with mock.patch("vigil.novels.agent.run_tool_loop", return_value=out):
             return ns.run_session_turn(
                 self.storage, self.novel["uid"], self.sess["id"],
                 "继续写第 4 章", {"api_key": "k", "model": "m"}, {})

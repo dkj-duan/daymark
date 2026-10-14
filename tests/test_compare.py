@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import compare as cmp_mod
+from vigil.tools import compare as cmp_mod
 
 _HAS_PIL = importlib.util.find_spec("PIL") is not None
 

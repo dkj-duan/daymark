@@ -408,7 +408,7 @@ def build_results(storage, q: str, limit: int = 18) -> list:
             log.debug("启动器热榜搜索失败（跳过）", exc_info=True)
         # 端口占用（复用全局搜索的 netstat 缓存；查端口号/进程名都可）
         try:
-            from .api_home import HomeApiMixin
+            from .api.home import HomeApiMixin
             for p in HomeApiMixin._search_ports(q)[:3]:
                 name = p.get("name") or p.get("process") or ""
                 out.append({"id": f"port-{p.get('port')}-{p.get('pid')}", "kind": "port",

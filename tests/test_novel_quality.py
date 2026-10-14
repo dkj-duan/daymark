@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import novel_quality as nq
+from vigil.novels import quality as nq
 from vigil.storage import Storage
 
 

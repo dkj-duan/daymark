@@ -6,6 +6,8 @@
 import os
 import sys
 
+from .paths import repo_root
+
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _VALUE_NAME = "Vigil"
 
@@ -18,8 +20,8 @@ def _command() -> str:
     """自启动命令。默认直接打开主窗口（不带 --tray），开机即可进入界面。"""
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}"'
-    app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    desktop_py = os.path.join(app_dir, "desktop.py")
+    root = repo_root()
+    desktop_py = os.path.join(root, "desktop.py")
     pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     py = pythonw if os.path.isfile(pythonw) else sys.executable
     return f'"{py}" "{desktop_py}" --desktop'

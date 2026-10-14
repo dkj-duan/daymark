@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import colorizer as cz
+from vigil.tools import colorizer as cz
 
 
 class ColorizeDownloadTest(unittest.TestCase):

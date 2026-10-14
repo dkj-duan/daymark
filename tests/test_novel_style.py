@@ -10,7 +10,8 @@ import unittest
 from unittest import mock
 
 from vigil import novels as nm
-from vigil import novels_session, storage_schema
+from vigil.novels import session as novels_session
+from vigil.storage import schema as storage_schema
 from vigil.api import Api, ApiError
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler
@@ -338,7 +339,7 @@ class StyleInWizardTest(unittest.TestCase):
         self.uid = self.novel["uid"]
 
     def test_gen_synopsis_and_gate_carry_style(self):
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
 
         calls = []
 
@@ -359,7 +360,7 @@ class StyleInWizardTest(unittest.TestCase):
             self.assertIn("句子不超过 20 字", messages[0]["content"])
 
     def test_without_style_ref_no_injection(self):
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
 
         plain = self.storage.add_novel(title="另一本")
         calls = []

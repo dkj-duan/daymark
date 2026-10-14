@@ -127,7 +127,7 @@ class ClipboardAutoPasteTest(unittest.TestCase):
         pasted = []
         # hide() 在 desktop_feature_windows 里定义，晚绑定查的是定义模块的全局，
         # patch 必须打在它身上（patch vigil.desktop 的 re-export 名不生效）
-        import vigil.desktop_feature_windows as popup_mod
+        import vigil.desktop.feature_windows as popup_mod
         original_restore = popup_mod._restore_focus_and_paste
         done = threading.Event()
 
@@ -153,7 +153,7 @@ class ClipboardAutoPasteTest(unittest.TestCase):
         popup._win = win
         popup._prev_hwnd = 0xABCD
 
-        import vigil.desktop_feature_windows as popup_mod
+        import vigil.desktop.feature_windows as popup_mod
         original = popup_mod._restore_focus_and_paste
         called = []
 

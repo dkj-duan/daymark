@@ -86,7 +86,7 @@ class FileStreamsMixin:
         """POST /api/videos/import?name=clip.mp4 — body 为裸字节，流式落盘。
         桌面拖放拿不到绝对路径时，前端把 File 传到本机服务换回 path。
         写入系统临时目录，避免在输出 videos/ 下留下 _import。"""
-        from . import video_tools
+        from .tools import video_tools
         name = (query.get("name") or [""])[0]
         try:
             safe = video_tools.safe_import_name(name)
@@ -587,8 +587,8 @@ class FileStreamsMixin:
         成功后交给 api.upload_begin 起后台线程转存 OSS。
         与 _note_file_put 同款约束：Content-Length 必带、超限必须断链，
         否则没读完的 body 会污染 keep-alive 的下一个请求。"""
-        from .api_common import ApiError
-        from .api_upload import UPLOAD_MAX
+        from .api.common import ApiError
+        from .api.upload import UPLOAD_MAX
         # 配置门禁在读 body 之前：请求还在飞，拒绝必须关连接
         try:
             self.app.api.upload_precheck()
@@ -681,7 +681,7 @@ class FileStreamsMixin:
 
     def _novel_cover(self, uid: str):
         """封面图：文件名带 token（cover-<token>.<ext>），URL 带 v= → 可按 token 缓存。"""
-        from .api_novels import cover_ctype_of
+        from .api.novels import cover_ctype_of
         novel = self.app.storage.get_novel(uid)
         path = self.app.api.novel_cover_file(novel) if novel else ""
         if not path or not os.path.isfile(path):

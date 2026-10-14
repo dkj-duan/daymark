@@ -7,7 +7,7 @@ import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import ocr_tools
+from vigil.tools import ocr_tools
 
 HAS_PIL = importlib.util.find_spec("PIL") is not None
 
@@ -38,7 +38,7 @@ class RenderAnnotationsTest(unittest.TestCase):
         return Image.new("RGB", (100, 100), "white")
 
     def test_rect_border_rendered(self):
-        from vigil.ocr_tools import _render_annotations
+        from vigil.tools.ocr_tools import _render_annotations
         out = _render_annotations(self._img(), [
             {"type": "rect", "x0": 10, "y0": 10, "x1": 50, "y1": 40,
              "color": "#ff0000"}], 0, 0)
@@ -48,7 +48,7 @@ class RenderAnnotationsTest(unittest.TestCase):
         self.assertLess(px[1], 120)
 
     def test_origin_offset(self):
-        from vigil.ocr_tools import _render_annotations
+        from vigil.tools.ocr_tools import _render_annotations
         base = self._img()
         annot = {"type": "rect", "x0": 10, "y0": 10, "x1": 50, "y1": 40,
                  "color": "#ff0000"}
@@ -58,7 +58,7 @@ class RenderAnnotationsTest(unittest.TestCase):
         self.assertGreater(px[0], 180)
 
     def test_mosaic_pixelates(self):
-        from vigil.ocr_tools import _render_annotations
+        from vigil.tools.ocr_tools import _render_annotations
         img = self._img()
         for x in range(30, 70):
             for y in range(30, 70):
@@ -69,7 +69,7 @@ class RenderAnnotationsTest(unittest.TestCase):
         self.assertNotEqual(out.getpixel((35, 35)), img.getpixel((35, 35)))
 
     def test_unknown_type_no_crash(self):
-        from vigil.ocr_tools import _render_annotations
+        from vigil.tools.ocr_tools import _render_annotations
         out = _render_annotations(self._img(), [{"type": "???", "x0": 0}], 0, 0)
         self.assertEqual(out.size, (100, 100))
 
@@ -81,7 +81,7 @@ class SnipCanvasColorTest(unittest.TestCase):
     def test_no_alpha_hex_colors(self):
         import inspect
         import re
-        from vigil import ocr_tools
+        from vigil.tools import ocr_tools
         src = inspect.getsource(ocr_tools)
         bad = re.findall(r'["\']#[0-9a-fA-F]{8}["\']', src)
         self.assertEqual(bad, [], f"tk 颜色不允许 8 位 alpha：{bad}")
@@ -95,7 +95,7 @@ class SnipPhotoImageMasterTest(unittest.TestCase):
     def test_photomaster_always_explicit(self):
         import inspect
         import re
-        from vigil import ocr_tools
+        from vigil.tools import ocr_tools
         src = inspect.getsource(ocr_tools)
         for m in re.finditer(r"ImageTk\.PhotoImage\(([^)]*)\)", src, re.S):
             self.assertIn("master=", m.group(1),
@@ -111,7 +111,7 @@ class SnipOcrPanelMultiMonitorTest(unittest.TestCase):
 
     def test_panel_geometry_offsets_virtual_origin(self):
         import inspect
-        from vigil import ocr_tools
+        from vigil.tools import ocr_tools
         src = inspect.getsource(ocr_tools)
         seg = src.split("def show_ocr_panel", 1)[1].split("\n        def ", 1)[0]
         self.assertIn('"x": px + vx', seg,
@@ -209,7 +209,7 @@ class OcrPanelDesignTokenTest(unittest.TestCase):
         return m.group(1).lower()
 
     def test_panel_tokens_match_dark_theme(self):
-        from vigil import ocr_tools
+        from vigil.tools import ocr_tools
         pairs = [("_PN_CARD", "card"), ("_PN_BORDER", "border"),
                  ("_PN_TEXT", "text"), ("_PN_TEXT2", "text2"),
                  ("_PN_TEXT3", "text3"), ("_PN_PRIMARY", "primary"),
@@ -230,26 +230,26 @@ class OcrPanelWiringContractTest(unittest.TestCase):
             return f.read()
 
     def test_desktop_injects_panel_opener(self):
-        src = self._read("vigil", "desktop.py")
+        src = self._read("vigil", "desktop", "__init__.py")
         self.assertIn("set_panel_opener", src,
                       "desktop.py 未注入识别结果窗打开器（识字面板会退回 Tk）")
-        self.assertIn("desktop_ocr_panel", src)
+        self.assertIn("ocr_panel", src)
 
     def test_frontend_entry_registered(self):
         vite = self._read("frontend", "vite.config.js")
         self.assertIn("ocr-panel.html", vite, "vite 构建表缺 ocr-panel.html 入口")
         html = self._read("frontend", "ocr-panel.html")
-        self.assertIn("/src/ocr-panel.jsx", html)
+        self.assertIn("/src/entries/ocr-panel.jsx", html)
 
     def test_opener_loads_frontend_entry(self):
-        src = self._read("vigil", "desktop_ocr_panel.py")
+        src = self._read("vigil", "desktop", "ocr_panel.py")
         self.assertIn("/static/ocr-panel.html", src,
                       "打开器加载的小窗地址与前端入口不一致")
 
     def test_panel_window_not_draggable(self):
         """无边框窗必须显式关 easy_drag（pywebview 默认 True＝任意位置按住拖动
         都移窗，文本选区都会拽走窗口）；定位由 _place 摆，窗不许拖。"""
-        src = self._read("vigil", "desktop_ocr_panel.py")
+        src = self._read("vigil", "desktop", "ocr_panel.py")
         self.assertIn("easy_drag=False", src)
 
     def test_panel_layout_does_not_use_percent_height_chain(self):
@@ -272,7 +272,7 @@ class OcrInstallApiTest(unittest.TestCase):
         import importlib.util
         if importlib.util.find_spec("rapidocr_onnxruntime") is None:
             self.skipTest("rapidocr 未安装")
-        from vigil.api_ocr import OcrApiMixin
+        from vigil.api.ocr import OcrApiMixin
         code, body = OcrApiMixin().ocr_install(None, None, {})
         self.assertEqual(code, 200)
         self.assertTrue(body["ok"])

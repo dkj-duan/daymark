@@ -533,7 +533,7 @@ class HotkeyListener:
         # 此时若用户正在打字，键盘状态可能凑出本热键的组合，窗口就会「自己」
         # 弹出来。与自身注入贴这么近的触发一律当噪声丢掉。
         try:
-            from . import desktop_win32 as _dw
+            from .desktop import win32 as _dw
             if _dw.synthetic_input_recently():
                 log.info("忽略热键 %s → %s：与程序自身合成按键过近（防误弹出）",
                          combo, self.label)

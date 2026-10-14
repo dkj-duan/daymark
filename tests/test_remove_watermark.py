@@ -16,7 +16,7 @@ from PIL import Image  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import image_tools as it
+from vigil.tools import image_tools as it
 
 _HAS_CV2 = it.cv2_available()
 
@@ -197,7 +197,7 @@ class RemoveWatermarkTest(unittest.TestCase):
     @unittest.skipUnless(it.cv2_available(), "需要 OpenCV")
     def test_restorer_enhance_smoke(self):
         """Real-ESRGAN 增强：输出同尺寸 uint8，且非恒等（有实际处理）。"""
-        from vigil import restorer
+        from vigil.tools import restorer
         if not restorer.available():
             self.skipTest("需要 Real-ESRGAN 模型")
         arr = (np.random.rand(48, 72, 3) * 255).astype("uint8")
@@ -207,7 +207,7 @@ class RemoveWatermarkTest(unittest.TestCase):
 
     def test_cutout_smoke(self):
         """人像抠图冒烟：RGBA 输出、尺寸不变。"""
-        from vigil import cutout
+        from vigil.tools import cutout
         if not cutout.available():
             self.skipTest("需要 onnxruntime 与人像分割模型")
         img = _gradient(120, 180)

@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import compare  # noqa: E402
+from vigil.tools import compare  # noqa: E402
 from vigil.api import Api, ApiError  # noqa: E402
 from vigil.notify import Notifier  # noqa: E402
 from vigil.scheduler import Scheduler  # noqa: E402

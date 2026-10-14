@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import novels_flow
+from vigil.novels import flow as novels_flow
 from vigil.api import Api
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler

@@ -421,7 +421,7 @@ class MonthlyRepeatDomTest(unittest.TestCase):
         """1/31 滚到 2/28 后，下一次应能回到 3/31，而不是永久 28。"""
         import calendar
         import datetime
-        from vigil.storage_util import next_repeat_due
+        from vigil.storage.util import next_repeat_due
         jan31 = int(datetime.datetime(2026, 1, 31, 9, 0).timestamp() * 1000)
         feb = next_repeat_due("monthly", jan31, dom=31)
         self.assertEqual(datetime.datetime.fromtimestamp(feb / 1000).day,

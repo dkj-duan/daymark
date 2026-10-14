@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 import os
 
-from vigil import novels_agent as na
+from vigil.novels import agent as na
 from vigil.storage import Storage
 
 
@@ -323,7 +323,8 @@ class SessionAgentTest(AgentBase):
     """会话智能体：reply+actions 解析、动作执行、消息持久化。"""
 
     def test_session_turn_executes_actions(self):
-        from vigil import novels_session, reports
+        from vigil.novels import session as novels_session
+        from vigil import reports
         sess = self.storage.add_session(self.uid, "主会话")
         turn_out = {"role": "assistant", "content": json.dumps({
             "reply": "好，先把总纲写上。",
@@ -352,7 +353,8 @@ class SessionAgentTest(AgentBase):
 
     def test_session_volumes_actions_clamp_to_preset(self):
         """gen_volumes / set_volumes 落库前都按篇幅档位硬截断（短篇=1 卷）。"""
-        from vigil import novels_session, reports
+        from vigil.novels import session as novels_session
+        from vigil import reports
         self.storage.update_novel(self.uid, length_type="short")
         sess = self.storage.add_session(self.uid, "卷纲会话")
         over_plan = json.dumps({"volumes": [
@@ -401,7 +403,7 @@ class SessionAgentTest(AgentBase):
         self.assertIn("截断", out2["reply"])
 
     def test_resolve_chapter_by_number_and_empty(self):
-        from vigil.novels_session import _resolve_chapter
+        from vigil.novels.session import _resolve_chapter
         ch2 = self.storage.add_chapter(self.uid, title="第二章")
         r = _resolve_chapter(self.storage, self.uid, hint="改一下第二章")
         self.assertEqual(r["id"], ch2["id"])
@@ -609,7 +611,7 @@ class SessionBodyActionTest(AgentBase):
     """会话动作：手术刀 kind 经 _do_action 落库并摘要。"""
 
     def test_edit_chapter_action(self):
-        from vigil import novels_session as ns
+        from vigil.novels import session as ns
         logs: list = []
         ns._do_action(self.storage, self.uid,
                       {"kind": "edit_chapter", "old": "熟悉的身影",
@@ -621,7 +623,7 @@ class SessionBodyActionTest(AgentBase):
                       self.storage.get_chapter(self.ch["id"])["body"])
 
     def test_revise_passage_action(self):
-        from vigil import novels_session as ns
+        from vigil.novels import session as ns
         quote = "他看见了一个熟悉的身影。"
         logs: list = []
 
@@ -639,7 +641,8 @@ class SessionBodyActionTest(AgentBase):
 
     def test_session_turn_action_limits(self):
         """重活封顶 6、手术刀封顶 20，且互不挤占。"""
-        from vigil import novels_session as ns, reports
+        from vigil.novels import session as ns
+        from vigil import reports
         self.assertEqual(ns.MAX_ACTIONS, 6)
         self.assertEqual(ns.MAX_CHEAP_ACTIONS, 20)
         self.assertIn("edit_chapter", ns.CHEAP_ACTION_KINDS)
@@ -665,14 +668,14 @@ class SessionBodyActionTest(AgentBase):
 
     def test_partial_reply_stream(self):
         """流式 JSON 抠 reply 预览（未闭合也能出字）。"""
-        from vigil.novels_session import _partial_reply
+        from vigil.novels.session import _partial_reply
         self.assertEqual(_partial_reply('{"reply": "你好'), "你好")
         self.assertEqual(_partial_reply('{"reply": "他说\\"好\\"了'), '他说"好"了')
         self.assertEqual(_partial_reply('{"actions": []}'), "")
 
     def test_bible_crud_actions(self):
         """设定卡增删改 action：模型说改设定时必须能真落库。"""
-        from vigil import novels_session as ns
+        from vigil.novels import session as ns
         logs: list = []
         ns._do_action(self.storage, self.uid,
                       {"kind": "upsert_bible", "category": "character",
@@ -706,7 +709,7 @@ class SessionBodyActionTest(AgentBase):
 
     def test_chapter_full_perm_actions(self):
         """完全权限：建章/改元数据/删章（需 confirm）。"""
-        from vigil import novels_session as ns
+        from vigil.novels import session as ns
         logs: list = []
         ns._do_action(self.storage, self.uid,
                       {"kind": "create_chapter", "title": "第二章",
@@ -885,7 +888,8 @@ class FrameworkStageGateTest(AgentBase):
 
     def test_session_stage_gate_actions(self):
         """动作层同款闸：gen_synopsis 做了、gen_bible 被推迟并写进回复。"""
-        from vigil import novels_session, reports
+        from vigil.novels import session as novels_session
+        from vigil import reports
         self.storage.set_setting("ai", {"novel": {"tools_enabled": False}})
         n_bible = len(self.storage.list_bible(self.uid))   # fixture 自带 1 张
         sess = self.storage.add_session(self.uid, "框架会话")
@@ -915,7 +919,7 @@ class FrameworkStageGateTest(AgentBase):
 
     def test_create_chapter_card_and_volume_clamp(self):
         """落章可带细纲卡；卷号按篇幅档位钳制（短篇=1 卷）。"""
-        from vigil import novels_session as ns
+        from vigil.novels import session as ns
         self.storage.update_novel(self.uid, length_type="short")
         logs: list = []
         ns._do_action(self.storage, self.uid,
@@ -952,7 +956,7 @@ class FrameworkStageGateTest(AgentBase):
 
     def test_replace_foreshadows_assigns_fb(self):
         """replace_foreshadows 重做账本必须发 FB 编号（漏发过两回）。"""
-        from vigil import novels_session as ns
+        from vigil.novels import session as ns
         logs: list = []
         ns._do_action(self.storage, self.uid,
                       {"kind": "replace_foreshadows", "items": [
@@ -1081,7 +1085,7 @@ class AutoReviewOnWriteTest(AgentBase):
     def test_review_clears_stale_and_keeps_ai_score(self):
         """重新评审后：stale 清掉，模型自评分一并落库（只作交叉校验）。"""
         from unittest import mock
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
 
         self.storage.update_chapter(self.ch["id"], card={
             "characters": ["林昭"], "conflict": "c", "match_score": 40,
@@ -1160,7 +1164,7 @@ class ApplyActionResultTest(AgentBase):
     def test_delete_foreshadow_action_scrubs_schedule(self):
         """会话删伏笔卡 → 后续章节细纲里的悬空回收排期一起清掉。"""
         from vigil import novels as nm
-        from vigil import novels_session as ns
+        from vigil.novels import session as ns
         ch2 = self.storage.add_chapter(self.uid, title="第二章")
         # 规划中的伏笔被正文认领 → 正式伏笔，才会排期
         self.storage.add_bible(self.uid, "foreshadow", "坑A", "x",
@@ -1229,7 +1233,7 @@ class AgentRunToolsTest(AgentBase):
     def test_auto_write_and_preference_tools(self):
         """auto_write/stop_auto_run/note_preference 进工具箱并可用。"""
         import time as _t
-        from vigil import novels_run
+        from vigil.novels import run as novels_run
         names = {t["function"]["name"] for t in na.visible_tools_schema("session")}
         for name in ("auto_write", "stop_auto_run", "book_review",
                      "note_preference"):

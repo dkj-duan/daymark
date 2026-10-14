@@ -93,7 +93,7 @@ class NovelCoverTest(unittest.TestCase):
         self.assertEqual(self.api.novel_cover_file(None), "")
 
     def test_cover_type_detection(self):
-        from vigil.api_novels import cover_ctype_of, cover_ext_of
+        from vigil.api.novels import cover_ctype_of, cover_ext_of
         self.assertEqual(cover_ctype_of(PNG_BYTES), "image/png")
         self.assertEqual(cover_ctype_of(JPEG_BYTES), "image/jpeg")
         self.assertEqual(cover_ctype_of(b"RIFF\x00\x00\x00\x00WEBPVP8 "),

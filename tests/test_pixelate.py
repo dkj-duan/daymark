@@ -16,7 +16,7 @@ if importlib.util.find_spec("PIL") is None:
 
 from PIL import Image  # noqa: E402
 
-from vigil import pixelate  # noqa: E402
+from vigil.tools import pixelate  # noqa: E402
 from vigil.api import Api  # noqa: E402
 from vigil.notify import Notifier  # noqa: E402
 from vigil.scheduler import Scheduler  # noqa: E402
@@ -92,7 +92,7 @@ class PixelateRenderTest(unittest.TestCase):
         self.assertEqual(a, b)
 
     def test_invalid_image(self):
-        from vigil.image_tools import ImageToolsError
+        from vigil.tools.image_tools import ImageToolsError
         with self.assertRaises(ImageToolsError):
             pixelate.process([("bad.png", b"junk")], {})
 

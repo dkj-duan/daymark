@@ -20,7 +20,7 @@ import pymupdf  # noqa: E402
 
 from vigil.api import Api, ApiError  # noqa: E402
 from vigil.notify import Notifier  # noqa: E402
-from vigil.pdf_tools import (  # noqa: E402
+from vigil.tools.pdf_tools import (  # noqa: E402
     PdfToolsError,
     run,
 )
@@ -184,7 +184,7 @@ class PdfToolsTest(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("pdf2docx"), "未安装 pdf2docx")
     def test_to_word_missing_component_message(self):
         """组件未装时给可执行的中文安装提示（不抛裸英文栈）。"""
-        import vigil.pdf_tools as pt
+        import vigil.tools.pdf_tools as pt
         original = pt.word_available
         pt.word_available = lambda: False
         try:
@@ -230,7 +230,8 @@ class PdfToolsTest(unittest.TestCase):
         three = _make_pdf(os.path.join(self.dir, "th.pdf"), 3)
         out = os.path.join(self.dir, "thumbs-out")
         os.makedirs(out, exist_ok=True)
-        thumbs = __import__("vigil").pdf_tools.page_thumbs(three, out)
+        from vigil.tools import pdf_tools
+        thumbs = pdf_tools.page_thumbs(three, out)
         self.assertEqual(len(thumbs), 3)
         self.assertTrue(all(os.path.isfile(t["path"]) for t in thumbs))
         self.assertEqual([t["page"] for t in thumbs], [1, 2, 3])

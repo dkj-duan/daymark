@@ -1,0 +1,504 @@
+"""桌面模式：原生窗口 + 托盘常驻 + 全局热键。
+
+与 CLI 模式（vigil.py）共用同一套 storage/scheduler/notifier 装配，
+区别在于：
+- 数据目录默认 %APPDATA%/vigil（首次启动自动迁移旧位置的 data/vigil.db）；
+- 端口自动挑选空闲端口；
+- 关闭窗口 = 隐藏到托盘，监控继续；托盘菜单"退出"才真正停止；
+- 三个功能小窗各绑一个全局热键（速记 Ctrl+Alt+D / 剪贴板 V / 待办 T）；
+- pywebview / pystray / keyboard 缺任一时自动降级为 CLI 行为（开浏览器）。
+
+拆分布局：数据目录/单实例/端口在 desktop_runtime，Win32 辅助在
+desktop_win32，小窗类在 desktop_feature_windows，JS 桥在 desktop_jsapi。
+本文件保留 run_desktop 主装配与托盘图标，并 re-export 历史导入路径
+（from vigil.desktop import window_hwnd / free_port / ...）。
+"""
+import logging
+import os
+import sys
+import threading
+import time
+
+
+def _enable_per_monitor_dpi() -> None:
+    """进程升级为 Per-Monitor-V2 DPI 感知（必须在任何窗口/HWND 创建之前）。
+
+    pywebview 的 WinForms 后端用的是老 API SetProcessDPIAware()（系统级
+    感知，DPI 固定为登录时的值）。在 >100% 缩放的显示器上，WebView2 的
+    布局按显示器 DPI 算（2560÷1.25=2048 CSS px）而渲染按 1:1，窗口
+    最大化（尺寸剧变）时暴露成右侧大片空白——表现为「最大化后还是
+    半屏」。升级为 PMv2 后三方（WinForms/WebView2/Chromium）DPI 一致。
+    DPI 感知设置进程内先到先得：这里先调，pywebview 后面的
+    SetProcessDPIAware 会静默失败，无害。"""
+    try:
+        import ctypes
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        if not ctypes.windll.user32.SetProcessDpiAwarenessContext(
+                ctypes.c_void_p(-4)):
+            # Win10 1703 前没有该 API：退回 per-monitor v1（Win8.1+）
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except Exception:  # noqa: BLE001 - Win7/8 无 shcore
+                ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:  # noqa: BLE001 - 非 Windows/调用失败按原样跑
+        pass
+
+
+_enable_per_monitor_dpi()
+
+from .feature_windows import MainPanelPopup, PalettePopup, WebviewFeaturePopup
+from ..paths import assets_dir, static_dir
+from ..tools.ocr_tools import SnipTool
+from ..record_tools import RecordHotkey
+from .jsapi import _file_dialog_kind, _make_js_api_class
+from .runtime import (
+    SingleInstance,
+    _persist_port,
+    app_base_dir,
+    can_bind,
+    default_data_dir,
+    free_port,
+    pick_main_window_size,
+    port_in_use,
+)
+from .win32 import (
+    _FOCUS_INPUT_JS,
+    _center_xy,
+    _focus_page_input,
+    _foreground_hwnd,
+    _force_topmost,
+    _handle_to_int,
+    _restore_focus_and_paste,
+    _send_ctrl_v,
+    _steal_foreground,
+    window_hwnd,
+)
+
+log = logging.getLogger("vigil.desktop")
+
+
+# ---------- 托盘图标 ----------
+
+def _daymark_icon_path():
+    """定位日迹应用图标（开发目录 / 打包目录 / static 兜底）。"""
+    names = ("daymark-icon.png", "vigil.ico")
+    roots = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
+        meipass = getattr(sys, "_MEIPASS", exe_dir)
+        roots += [
+            os.path.join(exe_dir, "assets"),
+            os.path.join(meipass, "assets"),
+            os.path.join(exe_dir, "vigil", "static"),
+            os.path.join(meipass, "vigil", "static"),
+        ]
+    # 开发态候选：<仓库根>/assets（去水印版）与 vigil/static（构建产物随包）。
+    # 别再用 __file__ 数层数——本文件从 vigil/desktop.py 搬成 vigil/desktop/__init__.py
+    # 后深了一层，`dirname(here)` 会算成 vigil/assets 而静默失配（2026-10 托盘丢图标）。
+    roots += [assets_dir(), static_dir()]
+    for root in roots:
+        for name in names:
+            path = os.path.join(root, name)
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def tray_icon_image():
+    """托盘图标：使用日迹 AI 应用图标（去水印版）。"""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    path = _daymark_icon_path()
+    if not path:
+        return None
+    try:
+        im = Image.open(path).convert("RGBA")
+        return im.resize((64, 64), Image.LANCZOS)
+    except OSError:
+        return None
+
+
+# ---------- 主入口 ----------
+
+def _set_app_user_model_id():
+    """显式注册 AppUserModelID。开机自启（HKCU Run）启动的进程没有快捷方式
+    的 AID 上下文，Windows 托盘/任务栏会落到宿主默认图标（Python 图标）；
+    在创建任何窗口与托盘之前设置，图标才稳定归属到日迹。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("vigil.Daymark")
+    except Exception:
+        log.debug("设置 AppUserModelID 失败", exc_info=True)
+
+
+def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
+                start_hidden: bool = False) -> int:
+    """桌面模式主流程。返回退出码。"""
+    import webbrowser
+
+    _set_app_user_model_id()
+
+    import vigil.app as app_mod
+    from vigil.hotkey import FEATURES, HotkeyListener, QuickEntryPopup
+    from vigil.notify import Notifier
+    from vigil.scheduler import Scheduler
+    from vigil.storage import Storage
+
+    if os.name == "nt":
+        # 命名互斥体：安装器（Inno Setup AppMutex）靠它检测正在运行的实例
+        import ctypes
+        ctypes.windll.kernel32.CreateMutexW(None, False, "VigilDesktopMutex")
+
+    data_dir = data_dir or default_data_dir()
+    os.makedirs(data_dir, exist_ok=True)
+    # windowed exe 没有 stderr，文件日志是唯一的排查入口；要在拿单实例锁之前挂上，
+    # 否则"已在运行"这条最该留痕的失败只会打到看不见的地方
+    from .. import vigil_logging
+    log_file = vigil_logging.setup(data_dir)
+    lock = SingleInstance(data_dir)
+    if not lock.acquire():
+        log.error("日迹 桌面端已在运行（数据目录 %s 被锁定）。", data_dir)
+        return 1
+
+    storage = Storage(os.path.join(data_dir, "vigil.db"))
+    # 旧版自启命令带 --tray（隐藏启动）：若开关仍开着，按当前格式重写为打开主窗口
+    try:
+        from .. import autostart
+        if autostart.is_enabled():
+            autostart.set_enabled(True)
+    except Exception:
+        log.debug("刷新开机自启命令失败", exc_info=True)
+    # 端口：记住上次使用的，重启后窗口地址不变；被占用才换新的
+    port_file = os.path.join(data_dir, "port.txt")
+    preferred = 0
+    try:
+        with open(port_file, encoding="utf-8") as f:
+            preferred = int(f.read().strip())
+    except (OSError, ValueError):
+        pass
+    port = port or free_port(preferred)
+    _persist_port(port_file, port)
+    notifier = Notifier(storage, dashboard_url=f"http://{host}:{port}")
+    stop_event = threading.Event()
+    scheduler = Scheduler(storage, notifier, stop_event)
+    url = f"http://{host}:{port}"
+
+    deps = {}
+    for name in ("webview", "pystray", "keyboard"):
+        try:
+            deps[name] = __import__(name)
+        except ImportError:
+            deps[name] = None
+            log.warning("未安装 %s，相关桌面能力不可用（pip install -r requirements-desktop.txt）", name)
+
+    # 剪贴板历史监听（与热键解耦：有 Windows 就监听，热键可在设置里关）
+    if os.name == "nt":
+        from vigil.clipboard import ClipboardMonitor
+        ClipboardMonitor(storage, data_dir, stop_event).start()
+
+    api_holder = {"api": None}
+    _JsApi = _make_js_api_class(storage, api_holder)
+    use_webview_gui = deps["webview"] is not None
+
+    # 识字结果窗走 antd 小窗（pywebview）；不注入时 ocr_tools 自动 Tk 兜底
+    if use_webview_gui:
+        from ..tools import ocr_tools as _ocr_tools
+        from .ocr_panel import open_ocr_panel
+        _ocr_tools.set_panel_opener(open_ocr_panel(url))
+
+    # 功能热键：主面板呼出 + 三个小窗；popup 先于 start 注入
+    hotkey_listeners = []
+    feature_popups = {}
+    used_combos = set()
+    win_holder = {"win": None}
+    for feature in FEATURES:
+        if os.name != "nt":
+            if feature.key != "quick" or not deps.get("keyboard"):
+                continue
+        if feature.key == "palette":
+            popup = PalettePopup(win_holder, _force_topmost, url=url)
+        elif feature.key == "snip":
+            popup = SnipTool()
+        elif feature.key == "record":
+            popup = RecordHotkey()
+        elif feature.is_main_panel:
+            popup = MainPanelPopup(win_holder, _force_topmost, url=url)
+        elif use_webview_gui:
+            popup = WebviewFeaturePopup(url, feature, _JsApi, _force_topmost)
+        elif feature.key == "quick":
+            popup = QuickEntryPopup(storage)
+        else:
+            continue
+        feature_popups[feature.key] = popup
+        listener = HotkeyListener(storage, popup=popup, feature=feature)
+        # 热键冲突时不重复注册：后注册的会抢系统热键，先到先得并告警。
+        # 冲突被跳过的 listener 也必须进重载清单——否则用户在设置里改掉
+        # 冲突组合保存后，这个功能的热键永远救不回来（只能重启应用）
+        try:
+            enabled, combo = feature.config_fn(storage)
+        except Exception:
+            enabled, combo = True, feature.default_hotkey
+        if enabled and combo:
+            key = (combo or "").strip().lower()
+            if key in used_combos:
+                log.warning("热键冲突：%s 与已有功能都用 %s，跳过注册 %s（改掉其一并保存即可恢复）",
+                            feature.label, key, feature.key)
+                hotkey_listeners.append(listener)
+                continue
+            used_combos.add(key)
+        listener.start()
+        hotkey_listeners.append(listener)
+        log.info("功能热键已准备：%s → %s（默认 %s）",
+                 feature.label, listener.combo or "未注册", feature.default_hotkey)
+
+    # 让小窗的 close_* 能走"隐藏复用"而不是销毁（见 _JsApi._dismiss_feature）
+    _JsApi.popups = {k: p for k, p in feature_popups.items()
+                     if isinstance(p, WebviewFeaturePopup)}
+
+    # 桌面提醒弹窗：提醒触发时在屏幕右上角弹卡片（弹窗不可用时 Notifier 自行回退系统 Toast）
+    def _focus_main_panel():
+        w = win_holder.get("win")
+        hwnd = window_hwnd(w) if w is not None else None
+        if hwnd:
+            try:
+                MainPanelPopup._win32_show(w, hwnd)
+            except Exception:
+                log.exception("唤回主面板失败")
+
+    # 启动器执行的跳转：先唤回主窗口（含最小化恢复），再改 hash 导航。
+    # evaluate_js 在热键/JS 线程上调用与 PalettePopup 同一模式。
+    def _navigate_main(hash_path):
+        import json as _json
+        _focus_main_panel()
+        w = win_holder.get("win")
+        if w is not None:
+            w.evaluate_js(f"location.hash = {_json.dumps(str(hash_path))}")
+    _JsApi.navigate_main = _navigate_main
+
+    from .popup import DesktopPopupManager
+    notifier.desktop_popup = DesktopPopupManager(
+        url, win_holder, focus_main=_focus_main_panel).notify
+
+    cleanup_done = []
+    quitting = []  # 真退出标记：升级/托盘退出时置位，on_closing 不再把关闭拦截成隐藏
+
+    def cleanup(server=None):
+        if cleanup_done:
+            return
+        cleanup_done.append(True)
+        stop_event.set()
+        for popup in feature_popups.values():
+            if isinstance(popup, WebviewFeaturePopup):
+                popup.destroy()   # 退出要真销毁：别让"关闭=隐藏"的拦截卡住收尾
+        if server is not None:
+            server.shutdown()
+        scheduler.stop()
+        for listener in hotkey_listeners:
+            try:
+                listener.stop()
+            except Exception:
+                log.exception("退出时注销热键失败（可能残留 Win32 线程）")
+        storage.close()
+        lock.release()
+        log.info("已退出，数据已保存。")
+
+    if not use_webview_gui:
+        # ---------- 降级：无 GUI 依赖，等同 CLI ----------
+        log.warning("未安装 pywebview，降级为浏览器模式。")
+        try:
+            app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
+            server = app_mod.VigilServer((host, port), app)
+        except OSError as e:
+            new_port = free_port(0)
+            log.warning("绑定 %s:%s 失败（%s），改用端口 %s", host, port, e, new_port)
+            port = new_port
+            _persist_port(port_file, port)
+            url = f"http://{host}:{port}"
+            notifier.dashboard_url = url
+            try:
+                app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
+                server = app_mod.VigilServer((host, port), app)
+            except OSError as e2:
+                log.error("监听失败：%s", e2)
+                cleanup()
+                return 1
+        app.api.hotkey_listeners = hotkey_listeners
+        api_holder["api"] = app.api
+        scheduler.start()
+        log.info("日迹 已启动：%s（数据目录 %s）", url, data_dir)
+        threading.Timer(0.8, webbrowser.open, (url,)).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            cleanup(server)
+        return 0
+
+    # ---------- 桌面模式 ----------
+    import webview as wv
+
+    server_holder = {}
+
+    def serve():
+        nonlocal port, url
+        app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
+        app.api.hotkey_listeners = hotkey_listeners  # 设置保存后热重载
+        api_holder["api"] = app.api
+
+        def _do_restart():
+            lock.release()  # 释放单实例锁，避免新进程抢锁失败
+            if getattr(sys, "frozen", False):
+                os.execv(sys.argv[0], sys.argv)
+            os.execv(sys.executable, [sys.executable] + sys.argv)
+
+        app.api.restart_callback = _do_restart
+
+        def _exit_for_update():
+            """自更新：本应用完全退出，升级脚本随后弹出安装向导。"""
+            quitting.append(True)  # 否则 destroy 触发 closing 事件被 on_closing 拦成隐藏
+            stop_event.set()
+            try:
+                win.destroy()
+            except Exception:
+                # 旧进程赖着不走，安装器就会去覆盖正在运行的 exe —— 这是最难复现的
+                # 升级故障，销毁失败必须强退兜底
+                log.exception("自更新：主窗口销毁失败，1.5 秒后强制退出")
+                threading.Timer(1.5, lambda: os._exit(0)).start()
+
+        app.api.app_exit_callback = _exit_for_update
+        try:
+            server = app_mod.VigilServer((host, port), app)
+        except OSError as e:
+            # free_port 到 bind 之间端口被抢 / 排除段竞态：换端口重试一次
+            new_port = free_port(0)
+            log.warning("绑定 %s:%s 失败（%s），改用端口 %s", host, port, e, new_port)
+            port = new_port
+            url = f"http://{host}:{port}"
+            _persist_port(port_file, port)
+            notifier.dashboard_url = url
+            app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
+            app.api.hotkey_listeners = hotkey_listeners
+            api_holder["api"] = app.api
+            app.api.restart_callback = _do_restart
+            app.api.app_exit_callback = _exit_for_update
+            server = app_mod.VigilServer((host, port), app)
+            w = win_holder.get("win")
+            if w is not None:
+                try:
+                    w.load_url(url)
+                except Exception:
+                    log.exception("切换端口后刷新窗口失败，请手动打开 %s", url)
+        server_holder["s"] = server
+        server.serve_forever()
+
+    scheduler.start()
+    threading.Thread(target=serve, name="vigil-http", daemon=True).start()
+    log.info("日迹 桌面端已启动：%s（数据目录 %s；日志 %s）",
+             url, data_dir, log_file or "仅 stderr")
+
+    tray_ready = deps["pystray"] is not None and tray_icon_image() is not None
+    if deps["pystray"] is not None and not tray_ready:
+        # 开机 IO 拥挤时图标读取偶发失败：重试一次，仍失败留痕
+        time.sleep(0.5)
+        tray_ready = tray_icon_image() is not None
+        if not tray_ready:
+            log.warning("托盘图标加载失败（daymark-icon.png/vigil.ico 均未找到或解码失败）")
+    # 启动时在屏幕工作区居中：不传 x/y 时 Windows 会给级联默认位置
+    # 默认期望 1600x1000，按当前屏工作区与 DPI 自动收放（见 pick_main_window_size）：
+    # 大屏顶格舒展、小屏/高缩放屏不超界（此前写死 1600x1000 会在 768 高屏被裁）
+    main_w, main_h = pick_main_window_size()
+    cx, cy = _center_xy(main_w, main_h)
+    pos = {}
+    if cx is not None and cy is not None:
+        pos = {"x": cx, "y": cy}
+    win = wv.create_window("日迹 Daymark", url, width=main_w, height=main_h,
+                           min_size=(980, 640), js_api=_JsApi(),
+                           hidden=bool(start_hidden and tray_ready),
+                           **pos)
+    win_holder["win"] = win
+    log.info("主窗口已创建，功能热键可呼出主面板")
+    for f, l in zip(FEATURES, hotkey_listeners):
+        log.info("  · %s：%s", f.label, l.combo or "未注册")
+
+    def feature_popup_show(key):
+        popup = feature_popups.get(key)
+        if popup is not None:
+            try:
+                popup.show()
+            except Exception:
+                log.exception("打开 %s 小窗失败", key)
+
+    def on_closing():  # 返回 False 取消关闭 -> 隐藏到托盘
+        if quitting:
+            return None
+        if tray_holder.get("tray") is not None:
+            try:
+                win.hide()
+                return False
+            except Exception:
+                return None
+        return None  # 无托盘：允许正常关闭退出
+
+    win.events.closing += on_closing
+
+    tray_holder = {"tray": None}
+    if deps["pystray"]:
+        import pystray
+
+        image = tray_icon_image()
+        if image is not None:
+            def open_panel(icon, item):
+                try:
+                    win.show()
+                except Exception:
+                    pass
+
+            def quit_app(icon, item):
+                quitting.append(True)
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+                icon.stop()
+
+            tray = pystray.Icon("daymark", image, "日迹 Daymark",
+                                menu=pystray.Menu(
+                                    pystray.MenuItem("打开面板", open_panel, default=True),
+                                    pystray.MenuItem("主面板",
+                                                     lambda icon, item: feature_popup_show("main")),
+                                    pystray.MenuItem("日报速记",
+                                                     lambda icon, item: feature_popup_show("quick")),
+                                    pystray.MenuItem("剪贴板历史",
+                                                     lambda icon, item: feature_popup_show("clipboard")),
+                                    pystray.MenuItem("今日待办",
+                                                     lambda icon, item: feature_popup_show("todo")),
+                                    pystray.MenuItem("退出", quit_app)))
+            tray_holder["tray"] = tray
+            threading.Thread(target=tray.run, name="vigil-tray", daemon=True).start()
+            log.info("托盘已启动：关闭窗口即最小化到托盘。")
+    if tray_holder["tray"] is None:
+        log.warning("托盘不可用：关闭窗口即退出。")
+
+    try:
+        # 无边框小窗（SSH 快捷终端）的拖动**不走 pywebview 的 drag-region**：
+        # 这个版本的 js/customize.js 会调 _jsApiCallback('pywebviewMoveWindow', …)，
+        # 但 Python 侧没有接收者，按下去毫无反应。改为前端自己接手势 → 本地桥的
+        # move_ssh_quick(dx, dy) → Window.move()。这里只保留关掉 easy_drag。
+        # private_mode 默认是 True＝WebView2 的 InPrivate：**localStorage 与 cookie 都不保留**，
+        # 于是每次启动界面状态全丢（真实反馈：「深色模式不会自动保存」就是它）。
+        # 关掉并把网站数据落在数据目录里，localStorage 才真正跨启动留存。
+        try:
+            store = os.path.join(os.path.dirname(storage.path), "webview")
+            os.makedirs(store, exist_ok=True)
+            wv.start(gui=None, private_mode=False, storage_path=store)
+        except Exception:  # noqa: BLE001 - 建目录/换存储失败就退回原行为，不让启动挂掉
+            log.warning("持久化 WebView 存储失败，退回 InPrivate 模式", exc_info=True)
+            wv.start(gui=None)
+    finally:
+        cleanup(server_holder.get("s"))
+    return 0

@@ -232,6 +232,12 @@ class CleanupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             storage = Storage(os.path.join(td, "v.db"))
             try:
+                # 显式钉住两档保留期：图片 1 天、帧行 30 天。
+                # 不能吃 DEFAULTS（那里两档都是 1 天）——那样 10 天的帧行也会被删，
+                # 就分不出「释放图片」与「删除整行」两种清理，本用例的意图落空。
+                storage.set_setting("memory", {
+                    "image_keep_days": 1, "text_keep_days": 30,
+                    "activity_keep_days": 1})
                 root = mt.memory_root(storage)
                 now = int(time.time() * 1000)
                 day_ms = mt.DAY_MS

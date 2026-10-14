@@ -13,7 +13,7 @@ import numpy as np  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import face_restorer as fr
+from vigil.tools import face_restorer as fr
 
 
 class FaceRestorerTest(unittest.TestCase):

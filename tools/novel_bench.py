@@ -86,8 +86,8 @@ def main(argv=None) -> int:
         return compare(args.compare)
 
     from vigil.storage import Storage
-    from vigil import novels_flow
-    from vigil import novel_quality as nq
+    from vigil.novels import flow as novels_flow
+    from vigil.novels import quality as nq
 
     cfg = load_cfg(args)
     ts = time.strftime("%Y%m%d-%H%M%S")

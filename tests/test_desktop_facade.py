@@ -100,9 +100,9 @@ class FileDialogFiltersTest(unittest.TestCase):
     def test_all_file_types_match_pywebview_format(self):
         import re
 
-        import vigil.desktop_jsapi
+        import vigil.desktop.jsapi
 
-        source = Path(vigil.desktop_jsapi.__file__).read_text(encoding="utf-8")
+        source = Path(vigil.desktop.jsapi.__file__).read_text(encoding="utf-8")
         tree = ast.parse(source)
         # 不按 file_types 关键字定位（可能经变量/字典中转），直接扫描模块内
         # 所有形如 "描述 (含 * 的模式串)" 的字符串常量——那就是过滤器

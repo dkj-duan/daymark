@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil.storage import Storage
-from vigil.storage_util import fts_match, fts_seg_text
+from vigil.storage.util import fts_match, fts_seg_text
 
 
 class FtsMatchTest(unittest.TestCase):

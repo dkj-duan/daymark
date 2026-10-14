@@ -12,12 +12,12 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import audio_tools as at  # noqa: E402
+from vigil.tools import audio_tools as at  # noqa: E402
 from vigil.api import Api, ApiError  # noqa: E402
 from vigil.notify import Notifier  # noqa: E402
 from vigil.scheduler import Scheduler  # noqa: E402
 from vigil.storage import Storage  # noqa: E402
-from vigil.video_tools import VideoToolsError, find_ffmpeg  # noqa: E402
+from vigil.tools.video_tools import VideoToolsError, find_ffmpeg  # noqa: E402
 
 HAS_FFMPEG = find_ffmpeg() is not None
 
@@ -168,7 +168,7 @@ class EndToEndTest(unittest.TestCase):
         res = at.run("trim", {"mode": "range", "start": 0.5, "end": 1.5,
                               "format": "wav"}, [self.wav_a], out)
         meta_path = res["results"][0]["path"]
-        from vigil.video_tools import ffprobe_meta
+        from vigil.tools.video_tools import ffprobe_meta
         meta = ffprobe_meta(meta_path)
         self.assertAlmostEqual(float(meta["duration"]), 1.0, delta=0.15)
 
@@ -176,7 +176,7 @@ class EndToEndTest(unittest.TestCase):
         out = self._out()
         res = at.run("merge", {"format": "wav"}, [self.wav_a, self.wav_b], out)
         self.assertEqual(res["count"], 1)
-        from vigil.video_tools import ffprobe_meta
+        from vigil.tools.video_tools import ffprobe_meta
         meta = ffprobe_meta(res["results"][0]["path"])
         self.assertAlmostEqual(float(meta["duration"]), 4.0, delta=0.2)
 
@@ -194,7 +194,7 @@ class EndToEndTest(unittest.TestCase):
         out = self._out()
         res = at.run("edit", {"start": 1, "end": 2, "keep": "sides", "format": "wav"},
                      [self.wav_a], out)   # 2s 源剪掉 1-2s → ~1s
-        from vigil.video_tools import ffprobe_meta
+        from vigil.tools.video_tools import ffprobe_meta
         d = float(ffprobe_meta(res["results"][0]["path"])["duration"])
         self.assertAlmostEqual(d, 1.0, delta=0.2)
 
@@ -208,7 +208,7 @@ class EndToEndTest(unittest.TestCase):
         out = self._out()
         res = at.run("edit", {"gain": -6, "gains": [4, 0, 0, 0, 0, 0],
                               "format": "wav"}, [self.wav_a], out)
-        from vigil.video_tools import ffprobe_meta
+        from vigil.tools.video_tools import ffprobe_meta
         d = float(ffprobe_meta(res["results"][0]["path"])["duration"])
         self.assertAlmostEqual(d, 2.0, delta=0.2)
 
@@ -251,7 +251,7 @@ class EndToEndTest(unittest.TestCase):
         out = self._out()
         res = at.run("merge", {"starts": [0, 0.5], "format": "wav"},
                      [self.wav_a, self.wav_b], out)   # 2s + 2s 错开 0.5s → 2.5s
-        from vigil.video_tools import ffprobe_meta
+        from vigil.tools.video_tools import ffprobe_meta
         d = float(ffprobe_meta(res["results"][0]["path"])["duration"])
         self.assertAlmostEqual(d, 2.5, delta=0.2)
 

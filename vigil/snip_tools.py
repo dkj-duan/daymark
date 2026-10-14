@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 
-from .storage_util import now_ms
+from .storage.util import now_ms
 
 log = logging.getLogger("vigil.snips")
 

@@ -14,7 +14,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import pdf2cad as p2c
+from vigil.tools import pdf2cad as p2c
 
 # 夹具用 PyMuPDF 合成矢量 PDF；缺它时相关用例 skip（而不是导入/运行期
 # 报错计成 error，见 README「已知边界」）。ezdxf 已有逐用例守卫。
@@ -476,7 +476,7 @@ class DwgInputTest(unittest.TestCase):
         with open(os.path.join(root, "vigil", "web_streams.py"), encoding="utf-8") as f:
             streams = f.read()
         self.assertIn('".pdf", ".dxf", ".dwg"', streams)          # 上传白名单
-        with open(os.path.join(root, "vigil", "api_pdf2cad.py"), encoding="utf-8") as f:
+        with open(os.path.join(root, "vigil", "api", "pdf2cad.py"), encoding="utf-8") as f:
             api_src = f.read()
         self.assertIn('(".dxf", ".dwg")', api_src)                # 降级接口
         with open(os.path.join(root, "frontend", "src", "pages", "Pdf2CadPage.jsx"),

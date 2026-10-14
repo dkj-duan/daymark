@@ -12,8 +12,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil import novels_agent as na
-from vigil import novels_flow, novels_session
+from vigil.novels import agent as na
+from vigil.novels import flow as novels_flow, session as novels_session
 from vigil.api import Api
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler

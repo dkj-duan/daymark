@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil.desktop_popup import DesktopPopupManager
+from vigil.desktop.popup import DesktopPopupManager
 from vigil.notify import Notifier
 
 
@@ -95,7 +95,7 @@ class DesktopPopupTest(unittest.TestCase):
 class DesktopPopupManagerTest(unittest.TestCase):
     def test_notify_returns_false_on_error(self):
         """GUI 不可用（webview 缺失）时 notify 返回 False，让 Notifier 回退 Toast。"""
-        from vigil.desktop_popup import DesktopPopupManager
+        from vigil.desktop.popup import DesktopPopupManager
 
         class Holder(dict):
             pass
@@ -106,7 +106,7 @@ class DesktopPopupManagerTest(unittest.TestCase):
         self.assertFalse(m.notify("标题", "正文", "#/todo"))
 
     def test_notify_returns_true_on_success(self):
-        from vigil.desktop_popup import DesktopPopupManager
+        from vigil.desktop.popup import DesktopPopupManager
 
         m = DesktopPopupManager("http://127.0.0.1:1", {}, focus_main=None)
         m._spawn = lambda *a: None
@@ -115,7 +115,7 @@ class DesktopPopupManagerTest(unittest.TestCase):
 
     def test_stack_layout_closes_gap_after_middle_closes(self):
         """关掉中间那张，下面的必须立刻补位——不能屏幕上留个空洞。"""
-        from vigil.desktop_popup import GAP, MARGIN, stack_layout
+        from vigil.desktop.popup import GAP, MARGIN, stack_layout
 
         work = (1920, 0)
         plan = [("a", 400, 120, work), ("b", 400, 120, work), ("c", 400, 120, work)]
@@ -130,7 +130,7 @@ class DesktopPopupManagerTest(unittest.TestCase):
         self.assertEqual(after["c"], MARGIN + 120 + GAP)
 
     def test_stack_layout_skips_unmeasured_and_groups_by_monitor(self):
-        from vigil.desktop_popup import GAP, MARGIN, stack_layout
+        from vigil.desktop.popup import GAP, MARGIN, stack_layout
 
         w1, w2 = (1920, 0), (1280, 100)
         out = stack_layout([("a", 400, 90, w1), ("b", 0, 0, w1), ("c", 400, 60, w2)])
@@ -141,7 +141,7 @@ class DesktopPopupManagerTest(unittest.TestCase):
                          "另一块显示器的工作区要独立起算")
 
     def test_close_relayouts_remaining(self):
-        from vigil.desktop_popup import DesktopPopupManager
+        from vigil.desktop.popup import DesktopPopupManager
 
         m = DesktopPopupManager("http://127.0.0.1:1", {}, focus_main=None)
         m._popups = [{"id": "notify-1", "win": None, "link": "", "timer": None}]

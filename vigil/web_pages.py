@@ -8,9 +8,11 @@ import html
 import logging
 import os
 
+from .paths import static_dir
+
 log = logging.getLogger("vigil.web")
 
-STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+STATIC_DIR = static_dir()
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",

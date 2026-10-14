@@ -677,7 +677,8 @@ class NovelApiTest(unittest.TestCase):
 
     def test_review_action_failure_keeps_issues(self):
         """review_chapter 失败时绝不动已有问题清单（不许误报「未发现问题」）。"""
-        from vigil import novels_flow, reports
+        from vigil.novels import flow as novels_flow
+        from vigil import reports
         self.storage.update_chapter(
             self.cid, issues=[{"type": "rule", "detail": "老问题"}])
         with mock.patch.object(reports, "llm_call",
@@ -761,7 +762,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_tool_writes_list_and_revert_api(self):
         """改动历史：列表带 hunk，单条 LIFO 回滚后正文还原。"""
-        from vigil import novels_agent as na
+        from vigil.novels import agent as na
         self.storage.update_chapter(self.cid, body="甲乙丙丁戊。" * 20 + "句末唯一处")
         ctx = na.ToolContext(storage=self.storage, novel_uid=self.uid,
                              chapter_id=self.cid, run_id="api-t",
@@ -1544,7 +1545,7 @@ class NovelApiTest(unittest.TestCase):
     def test_continue_chapter_appends_not_overwrites(self):
         """续写 = 现稿 + 新增拼接：整章覆盖会吞掉旧正文（真实会话踩过）。"""
         from vigil import novels as nm
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
         self.storage.update_chapter(self.cid, body="旧正文开头。" * 5)
         # 续写上下文必须带本章现稿，否则模型只能凭细纲瞎接
         _, user, _ = nm.build_messages(self.storage, self.uid, self.cid,
@@ -1706,7 +1707,7 @@ class NovelApiTest(unittest.TestCase):
         import os
         import re
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, "vigil", "novels.py"), encoding="utf-8") as f:
+        with open(os.path.join(root, "vigil", "novels", "__init__.py"), encoding="utf-8") as f:
             back = re.search(r"_BLOCKING_ISSUE_TYPES = \(([^)]*)\)", f.read())
         with open(os.path.join(root, "frontend", "src", "pages",
                                "NovelWorkspace.jsx"), encoding="utf-8") as f:
@@ -1854,7 +1855,7 @@ class NovelApiTest(unittest.TestCase):
     def test_replan_inserts_and_guards_deletes(self):
         """结构复盘：插章直接落；删章只动未写章且需 confirm；有正文的绝不删。"""
         from vigil import novels as nm
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
         self.assertIn("replan", novels_flow.generation_kinds())
         _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
                          {"title": "拖沓章", "outline": "与下章重复"})
@@ -1888,7 +1889,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_replan_action_parses_llm_json(self):
         """replan 动作：LLM 复盘 JSON → 落地层（会话/工具同一条路）。"""
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
 
         def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             return ('{"verdict":"shrink","reason":"拖了","inserts":[],'
@@ -1921,7 +1922,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_synopsis_gate_revises_then_passes(self):
         """第一读者：挑刺 → 定向修订 → 复审通过；终稿是修订版。"""
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
         state = {"verify": 0, "draft": 0}
 
         def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
@@ -1950,7 +1951,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_synopsis_gate_fails_open(self):
         """校验器解析不了 → 放行初稿（绝不把总纲卡死在门里）。"""
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
 
         def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
             user = messages[1]["content"]
@@ -1967,7 +1968,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_gen_volumes_places_chapters(self):
         """gen_volumes：卷纲 + 细纲落位一次完成（会话/工具/生成全书共用一条路）。"""
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
         plan = ('{"volumes":[{"idx":1,"title":"卷一","summary":"上"},'
                 '{"idx":2,"title":"卷二","summary":"中"}],'
                 '"chapters":[{"volume_idx":1,"title":"加一章","outline":"a",'
@@ -1997,7 +1998,7 @@ class NovelApiTest(unittest.TestCase):
 
         提示里用小写 json 是有意的：DeepSeek 的 JSON Output 要求 prompt 里
         出现 json 字样，重试时顺带把这条硬要求补上。"""
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
         state = {"n": 0}
 
         def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
@@ -2020,7 +2021,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_run_engine_target_driven_with_checkpoint(self):
         """目标驱动续写：逐章闭环推进、checkpoint 落库、额度用满暂停、断点可续。"""
-        from vigil import novels_run
+        from vigil.novels import run as novels_run
         _, d = self.call("POST", f"/api/novels/{self.uid}/chapters",
                          {"title": "第二章"})
         state = {"n": 0}
@@ -2081,7 +2082,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_run_engine_stop_and_prefs_tools(self):
         """空书立刻收束（不烧 LLM）；停止旗/偏好记忆可用。"""
-        from vigil import novels_run
+        from vigil.novels import run as novels_run
         uid2 = self.storage.add_novel(title="空书")["uid"]
         run = novels_run.start(self.storage, uid2, {"api_key": "k"}, None,
                                max_chapters=3)
@@ -2100,7 +2101,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_book_review_persists_report(self):
         """全书审读：跨章问题落库（book_review），健康度直接可见。"""
-        from vigil import novels_flow
+        from vigil.novels import flow as novels_flow
         self.storage.update_chapter(self.cid, body="正文")
 
         def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
@@ -2122,7 +2123,7 @@ class NovelApiTest(unittest.TestCase):
 
     def test_preference_context_for_session(self):
         """偏好进会话上下文（写作时被带上）；显式偏好动作可记。"""
-        from vigil import novels_session as ns
+        from vigil.novels import session as ns
         self.call("POST", "/api/novels/feedback",
                   {"novel_uid": self.uid, "kind": "reject",
                    "scope": "fix_preview", "note": "别用排比句"})
@@ -2250,7 +2251,7 @@ class NovelApiTest(unittest.TestCase):
         with mock.patch("vigil.reports.llm_call", side_effect=fake_llm), \
              mock.patch("vigil.reports.llm_call_stream",
                         side_effect=fake_stream), \
-             mock.patch("vigil.novels_flow.run_generation_action",
+             mock.patch("vigil.novels.flow.run_generation_action",
                         side_effect=fake_action):
             self.call("POST", f"/api/novels/{self.uid}/generate-batch",
                       {"from": 2, "to": 2})

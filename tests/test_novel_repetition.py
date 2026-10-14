@@ -36,7 +36,7 @@ class ScanRepetitionTest(unittest.TestCase):
                         issues)
 
     def test_scan_merge_in_quality_checks(self):
-        from vigil import novels_agent as na
+        from vigil.novels import agent as na
         st = Storage(":memory:")
         uid = st.add_novel(title="书")["uid"]
         cid = st.add_chapter(uid, title="第一章")["id"]

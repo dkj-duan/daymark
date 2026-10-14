@@ -97,6 +97,54 @@ class ResolveRectTest(unittest.TestCase):
             rt._resolve_rect({"mode": "region", "region": None})
 
 
+class OverlayGeometryTest(unittest.TestCase):
+    """悬浮层几何：rect 是屏幕坐标，Toplevel 的 geometry 也吃屏幕坐标。
+
+    回归：曾经在算红框/控制条位置时又减了一次虚拟原点 vx/vy。单屏（vx=0）
+    看不出问题；双屏且副屏在主屏左/上时（vx=-1920）整层被推到虚拟桌面之外——
+    窗口 IsWindowVisible 仍是 True，屏幕上却什么都看不见（用户反馈
+    "录屏时没有红框、没有计时和停止按钮"，2026-10）。
+    """
+
+    def test_border_uses_screen_coords_verbatim(self):
+        # 主屏 (0,0)：红框就该落在 (0,0)，不能被 vx 推走
+        self.assertEqual(rt._border_geometry((0, 0, 1920, 1080)),
+                         "1920x1080+0+0")
+
+    def test_border_keeps_negative_screen_coords(self):
+        # 副屏在主屏左侧：rect 为负，红框跟着为负（不是 0，也不是 +1920）
+        self.assertEqual(rt._border_geometry((-1920, 0, 1920, 1080)),
+                         "1920x1080+-1920+0")
+
+    def test_bar_lands_inside_virtual_desktop(self):
+        """控制条必须落在虚拟桌面内——这是本条 bug 的判据。"""
+        d = rt.desktop_rect()
+        for rect in ((0, 0, 1920, 1080),          # 主屏整屏
+                     (-1920, 0, 1920, 1080),      # 左副屏整屏
+                     (d["x"], d["y"], d["w"], d["h"]),   # 整个虚拟桌面
+                     (d["x"], d["y"], 200, 200)):        # 贴左上角的小区域
+            with self.subTest(rect=rect):
+                bx, by = rt._bar_screen_pos(rect, 190, 40)
+                self.assertGreaterEqual(bx, d["x"])
+                self.assertLessEqual(bx + 190, d["x"] + d["w"])
+                self.assertGreaterEqual(by, d["y"])
+                self.assertLessEqual(by + 40, d["y"] + d["h"])
+
+    def test_bar_sits_at_top_right_of_region(self):
+        """常规情形：贴在录制区域右上角外侧（而不是被 vx 平移出去）。"""
+        bx, by = rt._bar_screen_pos((0, 0, 1920, 1080), 190, 40)
+        self.assertEqual(bx, 1920 - 190 - 14)
+        self.assertEqual(by, 8)
+
+    def test_bar_never_offsets_by_virtual_origin(self):
+        """显式钉住：结果里不许出现 rect[0]-vx 那种平移。"""
+        d = rt.desktop_rect()
+        if d["x"] == 0:
+            self.skipTest("本机虚拟原点为 0，复现不出该回归")
+        bx, _ = rt._bar_screen_pos((0, 0, 1920, 1080), 190, 40)
+        self.assertNotEqual(bx, 0 - d["x"] + 1920 - 190 - 14)
+
+
 class PickRegionContractTest(unittest.TestCase):
     def test_pick_region_defined(self):
         self.assertTrue(callable(rt.pick_region))
@@ -308,7 +356,7 @@ class RecordRevealApiTest(unittest.TestCase):
     """/api/record/reveal 复用同一实现（不再各写一份 explorer 调用）。"""
 
     def test_api_reveal_delegates_to_helper(self):
-        from vigil.api_record import RecordApiMixin
+        from vigil.api.record import RecordApiMixin
         import inspect
         src = inspect.getsource(RecordApiMixin.record_reveal)
         self.assertIn("reveal_in_explorer", src)

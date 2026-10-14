@@ -20,7 +20,7 @@ import subprocess
 import threading
 import time
 
-from .ocr_tools import _ensure_dpi_aware, _virtual_origin
+from .tools.ocr_tools import _ensure_dpi_aware, _virtual_origin
 
 log = logging.getLogger("vigil.record")
 
@@ -1734,7 +1734,7 @@ class RecordHotkey:
     def show(self):
         if _st["state"] == "idle":
             cfg = hotkey_cfg()
-            from . import video_tools
+            from .tools import video_tools
             try:
                 ffmpeg = video_tools.find_ffmpeg()
             except Exception as e:
@@ -1786,6 +1786,39 @@ for _i in range(12):
     _VK_NAMES[0x70 + _i] = f"F{_i + 1}"
 
 _VK_MOD_ORDER = [(0x11, "Ctrl"), (0x10, "Shift"), (0x12, "Alt"), (0x5B, "Win"), (0x5C, "Win")]
+
+
+# ---------- 悬浮层几何（纯函数） ----------
+#
+# **坐标系约定**（2026-10 踩坑，别搞混）：
+#   * `rect`（录制区域）是 **Win32 屏幕坐标**：原点 = 主屏左上角，副屏在主屏
+#     左/上时该轴为负（`_resolve_rect` / `desktop_rect` / `monitors` 都按此口径）。
+#   * Toplevel 的 `wm geometry()` **也吃屏幕坐标** → 直接用 rect，**不要**再减
+#     虚拟原点 vx/vy。多减一次会整体平移出去：副屏在主屏左侧时 vx=-1920，
+#     红框被推到 x=1920..3840、控制条到 x=3636，而虚拟桌面只到 x=1920 →
+#     窗口 `IsWindowVisible` 仍为 True，**屏幕上却什么都看不见**（2026-10 反馈：
+#     "录屏时没有红框和停止按钮"）。
+#   * 只有 `place()`（父窗口**相对**坐标）才需要减 vx/vy 折算——遮罩 root/act
+#     自己就在屏幕 (vx,vy)，子控件用相对坐标（见 `num.place` / `key_label.place`）。
+
+def _border_geometry(rect: tuple[int, int, int, int]) -> str:
+    """红框窗口的 geometry 串：与录制区域同尺寸同位置（屏幕坐标）。"""
+    return f"{rect[2]}x{rect[3]}+{rect[0]}+{rect[1]}"
+
+
+def _bar_screen_pos(rect: tuple[int, int, int, int],
+                    bar_w: int, bar_h: int) -> tuple[int, int]:
+    """控制条左上角的**屏幕坐标**：贴录制区域右上角外侧，并夹进虚拟桌面。
+
+    夹取只为兜底：小区域贴着屏幕左/上边缘时，条会算到屏幕外，夹回来保证
+    用户始终看得到「计时 + 停止」。
+    """
+    d = desktop_rect()
+    left, top = d["x"] + 8, d["y"] + 8
+    bx = rect[0] + rect[2] - bar_w - 14
+    by = max(top, rect[1] - bar_h - 12)
+    bx = min(max(bx, left), max(left, d["x"] + d["w"] - bar_w - 8))
+    return bx, by
 
 
 def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
@@ -1913,8 +1946,9 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
         _exclude_from_capture(hwnd)
 
     def _place_bar(rect):
-        bx = rect[0] - vx + rect[2] - BW - 14
-        by = max(8, rect[1] - vy - BH - 12)
+        # 屏幕坐标直接用（见模块内「坐标系约定」）——曾经多减一次虚拟原点，
+        # 副屏在主屏左侧时把控制条推到屏幕外，用户看不到计时与停止按钮。
+        bx, by = _bar_screen_pos(rect, BW, BH)
         bar.geometry(f"{BW}x{BH}+{bx}+{by}")
 
     # ---- 操作注解层（recording 且开启时；不加 LAYERED，会被录进画面） ----
@@ -1981,6 +2015,9 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
                     parts += [_VK_NAMES[vk] for vk in sorted(ks["down"])
                               if vk not in _MOD_VKS]
                     key_label.config(text=" + ".join(parts))
+                    # 这里减 vx 是**对的**：place() 用父窗口（act 遮罩，已在
+                    # 屏幕原点 vx,vy）的相对坐标，rect 是屏幕坐标，故要折算。
+                    # 别照抄到 Toplevel 的 geometry() 上——那里是屏幕坐标（见 _place_bar）。
                     key_label.place(x=(rect[0] - vx + rect[2] / 2),
                                     y=vh - 96, anchor="center")
             elif (not ks["down"]) and ks["shown_at"] and \
@@ -2014,6 +2051,7 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
                                "meta": msg["meta"], "rect": msg["rect"]})
                     st["hwnd"] = int((msg["meta"] or {}).get("window_hwnd") or 0)
                     rect = msg["rect"]
+                    # 同 key_label：place() 相对 root 遮罩（已在 vx,vy），故减 vx/vy 折算
                     num.place(x=rect[0] - vx + rect[2] / 2,
                               y=rect[1] - vy + rect[3] / 2, anchor="center")
                     root.deiconify()
@@ -2033,9 +2071,9 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
                     st["hwnd"] = int((msg["meta"] or {}).get("window_hwnd") or 0)
                     rect = msg["rect"]
                     if not st["hwnd"]:
-                        # 红框画在区域外圈；WDA_EXCLUDEFROMCAPTURE 保证不进成片
-                        border.geometry(f"{rect[2]}x{rect[3]}"
-                                        f"+{rect[0] - vx}+{rect[1] - vy}")
+                        # 红框画在区域外圈；WDA_EXCLUDEFROMCAPTURE 保证不进成片。
+                        # 屏幕坐标直接用，别减 vx/vy（见「坐标系约定」）。
+                        border.geometry(_border_geometry(rect))
                         _place_border(rect[2], rect[3])
                         border.deiconify()
                         border.update_idletasks()

@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil import cloud
 from vigil.api import Api, ApiError
-from vigil.api_upload import UPLOAD_MAX, upload_key
+from vigil.api.upload import UPLOAD_MAX, upload_key
 from vigil.app import VigilApp, VigilServer
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler
@@ -372,7 +372,7 @@ class UploadLibraryTest(unittest.TestCase):
 
     def test_merge_same_ms_tombstone_wins(self):
         """同步合并同毫秒平局墓碑优先：删除不能被同时戳的旧写"复活"。"""
-        from vigil.storage_util import now_ms
+        from vigil.storage.util import now_ms
         t = now_ms()
         self.storage.add_upload("abcdef1234567890", "平局.txt", key="k", size=1)
         self.storage._execute(

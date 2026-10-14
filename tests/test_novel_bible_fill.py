@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from vigil import novels as nm
-from vigil import novels_flow
+from vigil.novels import flow as novels_flow
 from vigil.api import Api
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler

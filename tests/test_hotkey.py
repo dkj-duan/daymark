@@ -268,7 +268,7 @@ class DoubleTapWindowTest(unittest.TestCase):
         from vigil.hotkey import DOUBLE_TAP_WINDOW_MS
 
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "frontend", "src", "HotkeyInput.jsx")
+                            "frontend", "src", "components", "HotkeyInput.jsx")
         with open(path, encoding="utf-8") as fh:
             src = fh.read()
         m = re.search(r"const\s+DOUBLE_WINDOW_MS\s*=\s*(\d+)", src)
@@ -281,7 +281,7 @@ class SyntheticInputGuardTest(unittest.TestCase):
     """程序自身注入按键后，紧跟其后的热键触发要当噪声丢掉。"""
 
     def setUp(self):
-        from vigil import desktop_win32 as dw
+        from vigil.desktop import win32 as dw
         self.dw = dw
         self._saved = dw._synthetic_at
         dw._synthetic_at = 0.0

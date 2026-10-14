@@ -11,8 +11,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vigil import novels_session, reports
-from vigil.novels_session import _history_msgs
+from vigil.novels import session as novels_session
+from vigil import reports
+from vigil.novels.session import _history_msgs
 from vigil.storage import Storage
 
 

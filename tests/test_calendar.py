@@ -253,7 +253,7 @@ class CalendarApiTest(unittest.TestCase):
     def test_routes_registered(self):
         """路由契约：日历两条路由在 api.py 注册（防漂移）。"""
         api_py = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), "vigil", "api.py")
+            os.path.abspath(__file__))), "vigil", "api", "__init__.py")
         with open(api_py, encoding="utf-8") as f:
             src = f.read()
         self.assertIn("/api/calendar/month", src)

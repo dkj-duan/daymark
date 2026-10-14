@@ -10,7 +10,7 @@
 import unittest
 from unittest import mock
 
-from vigil import novels_flow, novels_session
+from vigil.novels import flow as novels_flow, session as novels_session
 from vigil.storage import Storage
 
 

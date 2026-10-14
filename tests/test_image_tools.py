@@ -18,7 +18,7 @@ except ImportError:
     HAS_PIL = False
 
 from vigil.api import Api, ApiError
-from vigil import image_tools
+from vigil.tools import image_tools
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler
 from vigil.storage import Storage

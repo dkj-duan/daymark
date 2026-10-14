@@ -15,8 +15,8 @@ from vigil.api import Api
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler
 from vigil.storage import Storage
-from vigil import api_novels
-from vigil import novels_flow
+from vigil.api import novels as api_novels
+from vigil.novels import flow as novels_flow
 
 
 class AutoReviewTest(unittest.TestCase):
@@ -96,7 +96,7 @@ class AutoReviewTest(unittest.TestCase):
         """书在跑任务时不抢（那边的收尾终审会刷新分）。"""
         self._put({"body": "改过的正文。"})
         with mock.patch.object(novels_flow, "_review_and_persist") as spy, \
-             mock.patch("vigil.novels_run.busy", return_value=True):
+             mock.patch("vigil.novels.run.busy", return_value=True):
             self.api._auto_review_now(self.uid, self.cid)
         spy.assert_not_called()
 
