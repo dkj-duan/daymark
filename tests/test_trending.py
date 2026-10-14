@@ -46,11 +46,14 @@ class FetchAndCacheTest(unittest.TestCase):
         self.assertTrue(it["url"].startswith("https://github.com/"))
 
     def test_get_day_caches_per_day(self):
-        with mock.patch.object(trending, "fetch_items",
-                               return_value=[{"full_name": "a/b", "stars": 1,
-                                              "desc": "", "forks": 0, "lang": "",
-                                              "topics": [], "url": "", "avatar": "",
-                                              "created_at": "2026-10-12"}]) as m:
+        # 钉住「今天」：get_day 有历史日期只读缓存的闸，写死日期的用例
+        # 不 mock _today_str 会在第二天全挂（2026-10-14 真踩过）
+        with mock.patch.object(trending, "_today_str", return_value="2026-10-13"), \
+                mock.patch.object(trending, "fetch_items",
+                                  return_value=[{"full_name": "a/b", "stars": 1,
+                                                 "desc": "", "forks": 0, "lang": "",
+                                                 "topics": [], "url": "", "avatar": "",
+                                                 "created_at": "2026-10-12"}]) as m:
             first = trending.get_day(self.storage, "new", "2026-10-13")
             second = trending.get_day(self.storage, "new", "2026-10-13")
             again = trending.get_day(self.storage, "new", "2026-10-13",
@@ -65,7 +68,8 @@ class FetchAndCacheTest(unittest.TestCase):
     def test_fetch_failure_returns_error_shape(self):
         def boom(scope, date):
             raise TimeoutError("timed out")
-        with mock.patch.object(trending, "fetch_items", side_effect=boom):
+        with mock.patch.object(trending, "_today_str", return_value="2026-10-13"), \
+                mock.patch.object(trending, "fetch_items", side_effect=boom):
             out = trending.get_day(self.storage, "top", "2026-10-13")
         self.assertFalse(out["ok"])
         self.assertIn("失败", out["error"])
@@ -76,8 +80,9 @@ class FetchAndCacheTest(unittest.TestCase):
         self.storage.gh_trending_set(key, {"items": [{"full_name": "a/b"}],
                                            "summary": "旧总结", "llm": "ok",
                                            "fetched_at": 1})
-        with mock.patch.object(trending, "fetch_items",
-                               side_effect=TimeoutError("x")):
+        with mock.patch.object(trending, "_today_str", return_value="2026-10-13"), \
+                mock.patch.object(trending, "fetch_items",
+                                  side_effect=TimeoutError("x")):
             out = trending.get_day(self.storage, "new", "2026-10-13",
                                    refresh=True)
         self.assertTrue(out["ok"])
@@ -95,6 +100,13 @@ class FetchAndCacheTest(unittest.TestCase):
         self.assertEqual(out["llm"], "no_key")
         # 没 Key 不写 ai、不报错，页面引导去设置
         self.assertFalse(out["items"][0].get("ai"))
+
+    def test_item_prompt_contract(self):
+        """解读提示词契约：四节结构（含怎么使用/部署方式）+ 命令不许编造。"""
+        s = trending._ITEM_SYSTEM
+        for sec in ("## 是什么", "## 值得看吗", "## 怎么使用", "## 部署方式"):
+            self.assertIn(sec, s)
+        self.assertIn("绝不编造命令", s)          # 命令/参数必须照抄 README
 
     def test_item_summarize_writes_back(self):
         self.storage.set_setting("llm", {
@@ -129,6 +141,31 @@ class FetchAndCacheTest(unittest.TestCase):
         # 杂键不落 payload
         self.assertNotIn("ok", row)
         self.assertNotIn("scope", row)
+
+    def test_item_summarize_regen_overwrites(self):
+        """重新解读：regen=True 跳过「已解读直接回读」，覆盖旧结果并落库。"""
+        self.storage.set_setting("llm", {
+            "connections": [{"id": "c1", "name": "t", "provider": "deepseek",
+                             "base_url": "https://api.deepseek.com",
+                             "model": "deepseek-chat", "api_key": "sk-test",
+                             "enabled": True}],
+            "default_id": "c1",
+        })
+        self.storage.gh_trending_set("2026-10-13|new", {
+            "items": [{"full_name": "a/b", "desc": "d", "stars": 9, "lang": "Py",
+                       "created_at": "2026-10-12", "topics": [],
+                       "ai": "旧解读"}],
+            "summary": "", "llm": "ok", "fetched_at": 1})
+        with mock.patch("vigil.trending.fetch_readme",
+                        return_value="# demo"), \
+                mock.patch("vigil.reports.llm_call",
+                           return_value=("## 是什么\n新解读", None)) as m:
+            out = trending.summarize_item(self.storage, "new", "a/b",
+                                          "2026-10-13", regen=True)
+        self.assertEqual(m.call_count, 1)            # 不是回读，真打了 LLM
+        self.assertIn("新解读", out["items"][0]["ai"])
+        row = self.storage.gh_trending_get("2026-10-13|new")
+        self.assertIn("新解读", row["items"][0]["ai"])  # 覆盖已落库
 
     def test_item_summarize_unknown_repo(self):
         self.storage.gh_trending_set("2026-10-13|new", {

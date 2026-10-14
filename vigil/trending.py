@@ -43,11 +43,18 @@ SCOPE_LABEL = {"new": "新贵榜", "top": "总榜"}
 
 _ITEM_SYSTEM = (
     "你是资深技术编辑，用简体中文解读一个 GitHub 项目。"
-    "输入含榜单字段与 README 全文：**「是什么」以 README 为主要依据**"
+    "输入含榜单字段与 README 全文：**「是什么」「怎么使用」「部署方式」以 README 为主要依据**"
     "（没有 README 时才凭描述与话题推断，且点到为止）。"
-    "输出 Markdown，两节：`## 是什么`（两三句：解决什么问题、核心亮点），"
-    "`## 值得看吗`（两三句：适合谁、与同类比的差异、结合星标与创建时间说说为什么值得关注）。"
-    "不要编造星标数、贡献者或不存在的特性；语言精炼，不要客套话，不要复述字段。"
+    "输出 Markdown，四节，每节 3~5 句或要点列表："
+    "`## 是什么`（解决什么问题、核心亮点、技术栈与形态〔库/CLI/服务/插件/模板〕）；"
+    "`## 值得看吗`（适合谁、与同类比的差异、结合星标与创建时间说说为什么值得关注）；"
+    "`## 怎么使用`（上手路径：安装或引入方式 → 最小可用示例或常用命令 → 典型使用场景；"
+    "命令与参数必须照抄 README，README 没给就明写「README 未给出具体命令」并建议去"
+    "Quick Start / Docs / 官网找，绝不编造命令、参数或版本号）；"
+    "`## 部署方式`（怎么跑起来：按 README 实际提供的写——Docker/Compose、包管理器安装、"
+    "二进制下载、源码运行、作为库引入等；要指出前置依赖：数据库、环境变量、API Key、"
+    "中间件；README 完全没提部署就写「引入即用，README 未提供独立部署说明」）。"
+    "不要编造星标数、贡献者、命令或不存在的特性；语言精炼，不要客套话，不要复述字段。"
 )
 
 
@@ -177,12 +184,13 @@ def search_items(storage, q: str, limit: int = 5) -> list[dict]:
 
 
 def summarize_item(storage, scope: str, repo: str,
-                   date: str | None = None) -> dict:
+                   date: str | None = None, regen: bool = False) -> dict:
     """对榜单里的单个项目生成解读，写回缓存 items[i].ai 并返回。
 
     返回 {ok, date, scope, items, llm, cached, ..., error?}；
     llm: ok / no_key / error（no_key 时给页面引导去设置）。
     repo 是 full_name（acme/demo），必须命中当天该榜缓存。
+    regen=True 强制重新解读并覆盖旧结果（默认已解读的直接回读不重复花钱）。
     """
     scope = scope if scope in SCOPES else "new"
     date = date or _today_str()
@@ -202,8 +210,8 @@ def summarize_item(storage, scope: str, repo: str,
                 "summary": "", "llm": row.get("llm", ""),
                 "cached": True, "fetched_at": row.get("fetched_at", 0),
                 "error": f"榜单里没有 {repo}（可能已刷新换榜）"}
-    if target.get("ai"):
-        # 已解读过：直接回读，不重复花钱
+    if target.get("ai") and not regen:
+        # 已解读过：直接回读，不重复花钱（要换新结果走 regen=True 重新解读）
         row.update({"ok": True, "date": date, "scope": scope,
                     "cached": True})
         row.pop("error", None)
@@ -220,7 +228,7 @@ def summarize_item(storage, scope: str, repo: str,
         "lang": target.get("lang"), "created": target.get("created_at"),
         "topics": target.get("topics"),
     }
-    # README 节选：解读「是做什么的」的主要依据；抓失败降级为纯榜单字段
+    # README 全文：「是什么/怎么使用/部署方式」的主要依据；抓失败降级为纯榜单字段
     readme = ""
     try:
         readme = fetch_readme(str(target.get("full_name") or repo))
@@ -231,7 +239,7 @@ def summarize_item(storage, scope: str, repo: str,
     user = (f"榜单口径：{SCOPE_LABEL.get(scope, scope)}（统计日 {date}）\n"
             f"项目数据（JSON）：\n{json.dumps(payload, ensure_ascii=False)}")
     if readme:
-        user += (f"\n\nREADME（解读「是做什么的」的主要依据"
+        user += (f"\n\nREADME（解读「是什么/怎么使用/部署方式」的主要依据"
                  f"{'，仅超长时截断' if len(readme) >= README_MAX_CHARS else ''}）：\n{readme}")
     else:
         user += "\n\n（README 不可用，仅凭以上数据解读；信息不足时点到为止，别编造。）"
@@ -239,7 +247,7 @@ def summarize_item(storage, scope: str, repo: str,
     text, err = reports.llm_call(
         [{"role": "system", "content": system},
          {"role": "user", "content": user}],
-        cfg, temperature=0.6)
+        cfg, temperature=0.6, max_tokens=6000)   # 四节详解要留足输出额度
     if err:
         log.warning("GitHub 热榜单项解读失败（%s）：%s", repo, err)
         return {"ok": False, "date": date, "scope": scope, "items": items,

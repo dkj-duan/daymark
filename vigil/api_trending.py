@@ -27,8 +27,9 @@ class TrendingApiMixin:
         return 200, out
 
     def trending_item_summarize(self, match, query, body):
-        """POST /api/trending/item-summarize {scope, date?, repo}：
-        对榜单里的单个项目生成 AI 解读，写回缓存后返回整包。"""
+        """POST /api/trending/item-summarize {scope, date?, repo, regen?}：
+        对榜单里的单个项目生成 AI 解读，写回缓存后返回整包。
+        regen=true 强制重新解读并覆盖旧结果（默认已解读的直接回读）。"""
         from . import trending
         body = body or {}
         scope = str(body.get("scope") or "new")
@@ -38,5 +39,6 @@ class TrendingApiMixin:
         if not repo or "/" not in repo:
             raise ApiError(400, "缺少 repo（owner/name）")
         date = str(body.get("date") or "").strip() or None
-        out = trending.summarize_item(self.storage, scope, repo, date)
+        out = trending.summarize_item(self.storage, scope, repo, date,
+                                      regen=bool(body.get("regen")))
         return 200, out

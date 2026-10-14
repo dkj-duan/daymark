@@ -20,7 +20,8 @@ const fmtStars = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k
 
 /** GitHub 热门项目：新贵榜 / 总榜，本地按天缓存。
  *  设计：先出榜；每个项目「AI 解读」按钮——首次点击生成（README 全文 + 榜单字段），
- *  成功后以**弹窗卡片**展示；已生成的点「查看解读」直接弹窗，结果随缓存保存。 */
+ *  成功后以**弹窗卡片**展示；已生成的点「查看解读」直接弹窗，结果随缓存保存；
+ *  弹窗里「重新解读」强制覆盖旧结果（regen，供提示词升级后刷新旧解读）。 */
 export default function TrendingPage({ initialDate = null }) {
   const { message } = AntApp.useApp();
   const [scope, setScope] = useState('new');
@@ -65,23 +66,20 @@ export default function TrendingPage({ initialDate = null }) {
     setBusy(false);
   };
 
-  const toggleAi = async (item) => {
+  const genAi = async (item, regen) => {
     const repo = item.full_name;
     if (!repo) return;
-    if (item.ai) {                       // 已解读：直接弹窗
-      setView(item);
-      return;
-    }
     setAiRepo(repo);
     try {
       const d = await api('POST', '/api/trending/item-summarize',
-        { scope, date, repo });
+        { scope, date, repo, ...(regen ? { regen: true } : {}) });
       const mine = (d.items || []).find((x) => x.full_name === repo);
       if (d.llm === 'no_key') {
         message.info('还没配置 AI：到「设置 → 报告与 AI → GitHub 热榜 AI」添加模型连接');
       } else if (mine?.ai) {
         setData((prev) => ({ ...(prev || {}), ...d }));
         setView(mine);                   // 生成成功 → 弹窗卡片展示
+        if (regen) message.success('已重新解读');
       } else if (d.error) {
         message.error(d.error);
       }
@@ -89,6 +87,15 @@ export default function TrendingPage({ initialDate = null }) {
       message.error(e.message || 'AI 解读失败');
     }
     setAiRepo(null);
+  };
+
+  const toggleAi = async (item) => {
+    if (!item.full_name) return;
+    if (item.ai) {                       // 已解读：直接弹窗（重新解读在弹窗里）
+      setView(item);
+      return;
+    }
+    await genAi(item, false);
   };
 
   const copyAi = async () => {
@@ -227,6 +234,10 @@ export default function TrendingPage({ initialDate = null }) {
               <Button href={view.url} target="_blank">在 GitHub 打开</Button>
             )}
             <Button onClick={copyAi}>复制解读</Button>
+            <Button loading={aiRepo === view?.full_name}
+                    onClick={() => view && genAi(view, true)}>
+              重新解读
+            </Button>
             <Button type="primary" onClick={() => setView(null)}>关闭</Button>
           </Space>
         )}
