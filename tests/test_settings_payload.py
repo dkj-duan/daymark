@@ -54,6 +54,20 @@ class SettingsPayloadContractTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(f"{key}:", body)
 
+    def test_github_token_payload_sent(self):
+        """顶层 github.token（抓取提额）必须在 doSave 手写清单里，否则永远保存不上。"""
+        src = JS.read_text(encoding="utf-8")
+        self.assertIn("github: {", src, "payload 里找不到 github 段")
+        self.assertIn("token: ghTokenClear", src,
+                      "github.token 没进 payload（保存后不会生效）")
+        # 面板要接上输入态（输入框改动 + 显式清除两条线）+ 一键授权入口
+        panel = (JS.parent / "settings" / "panels" / "AiScenePanel.jsx") \
+            .read_text(encoding="utf-8")
+        self.assertIn("onTokenChange", panel)
+        self.assertIn("onTokenClear", panel)
+        self.assertIn("/api/trending/github/device-code", panel)
+        self.assertIn("/api/trending/github/device-token", panel)
+
 
 if __name__ == "__main__":
     unittest.main()

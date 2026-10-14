@@ -201,6 +201,32 @@ class ApiTest(unittest.TestCase):
         self.call("POST", "/api/settings", {"ui_password": None})
         self.assertFalse(self.api.verify_password("pw123"))
 
+    def test_github_token_mask_and_save(self):
+        """GitHub 抓取 Token：出口只回 has_token + 保存三态（掩码约定）。"""
+        from vigil.settings_contract import github_token
+        _, data = self.call("GET", "/api/settings")
+        self.assertIn("github", data)
+        self.assertFalse(data["github"]["has_token"])
+        self.assertNotIn("token", data["github"])       # 明文永不回前端
+        # 非空 = 覆盖
+        self.call("POST", "/api/settings", {"github": {"token": "ghp_abc123"}})
+        _, data = self.call("GET", "/api/settings")
+        self.assertTrue(data["github"]["has_token"])
+        self.assertNotIn("token", data["github"])
+        self.assertEqual((self.storage.get_setting("github", {}) or {}).get("token"),
+                         "ghp_abc123")
+        self.assertEqual(github_token(self.storage), "ghp_abc123")
+        # 不传 token / 空串 = 保持
+        self.call("POST", "/api/settings", {"github": {}})
+        self.call("POST", "/api/settings", {"github": {"token": ""}})
+        self.assertEqual((self.storage.get_setting("github", {}) or {}).get("token"),
+                         "ghp_abc123")
+        # null = 清除
+        self.call("POST", "/api/settings", {"github": {"token": None}})
+        _, data = self.call("GET", "/api/settings")
+        self.assertFalse(data["github"]["has_token"])
+        self.assertEqual(github_token(self.storage), "")
+
     def test_login(self):
         self.call("POST", "/api/settings", {"ui_password": "abc"})
         with self.assertRaises(ApiError) as cm:

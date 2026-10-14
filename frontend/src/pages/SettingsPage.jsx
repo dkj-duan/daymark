@@ -46,6 +46,8 @@ export default function SettingsPage({
   }, [section]);
   const [mailPass, setMailPass] = useState('');
   const [uiPass, setUiPass] = useState('');
+  const [ghToken, setGhToken] = useState('');
+  const [ghTokenClear, setGhTokenClear] = useState(false);
   const [syncAk, setSyncAk] = useState('');
   const [syncSk, setSyncSk] = useState('');
   const [syncAkDirty, setSyncAkDirty] = useState(false);
@@ -110,8 +112,10 @@ export default function SettingsPage({
       || name !== baseline.name
       || tpl !== baseline.tpl
       || !!mailPass || !!uiPass
+      || !!ghToken.trim() || ghTokenClear
       || syncAkDirty || syncSkDirty;
-  }, [s, baseline, name, tpl, mailPass, uiPass, syncAkDirty, syncSkDirty]);
+  }, [s, baseline, name, tpl, mailPass, uiPass, ghToken, ghTokenClear,
+      syncAkDirty, syncSkDirty]);
 
   const loadSyncStatus = useCallback(() => {
     api('GET', '/api/sync/status').then(setSyncStatus).catch(() => {});
@@ -560,6 +564,10 @@ export default function SettingsPage({
             segmented: !!reportLlm.segmented,
           },
         },
+        // GitHub 抓取提额 Token：掩码约定（不传 = 保持 / null = 清除 / 非空 = 覆盖）
+        github: {
+          token: ghTokenClear ? null : (ghToken.trim() || undefined),
+        },
         ai: {
           /* 注意：这里是手写字段清单，**新增场景字段必须同时加进来**，
              否则前端根本不发给后端（保存后一看还是旧值/0）。
@@ -617,6 +625,7 @@ export default function SettingsPage({
       });
       message.success('设置已保存');
       setMailPass(''); setUiPass('');
+      setGhToken(''); setGhTokenClear(false);
       setSyncAk(''); setSyncSk(''); setSyncAkDirty(false); setSyncSkDirty(false);
       const d = await api('GET', '/api/settings');
       setS(d);
@@ -812,6 +821,13 @@ export default function SettingsPage({
         scene={s.ai?.github ?? {}}
         setScene={setScene('github')}
         connections={llmReg.connections ?? []}
+        hasToken={!!s.github?.has_token}
+        token={ghToken}
+        onTokenChange={(v) => { setGhToken(v); setGhTokenClear(false); }}
+        onTokenClear={() => { setGhToken(''); setGhTokenClear(true); }}
+        onAuthorized={() => setS((prev) => (prev
+          ? { ...prev, github: { ...(prev.github || {}), has_token: true } }
+          : prev))}
       />
     ),
     notify: () => (

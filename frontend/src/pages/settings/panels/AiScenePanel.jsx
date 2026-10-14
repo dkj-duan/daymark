@@ -1,8 +1,9 @@
-import React from 'react';
-import { Input, InputNumber, Select } from 'antd';
+import React, { useEffect, useRef, useState } from 'react';
+import { Button, Input, InputNumber, Select } from 'antd';
 import {
   ApiOutlined, FileTextOutlined, GithubOutlined, ReadOutlined,
 } from '@ant-design/icons';
+import { api } from '../../../api.js';
 import { FieldSwitch, GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 
 /** 思考模式三级值：auto = 跟随上一层，on/off = 强制开/关。 */
@@ -127,8 +128,62 @@ export function NotesAiPanel({ scene, setScene, connections }) {
   );
 }
 
-/** GitHub 热榜 AI：热门项目榜单的中文总结。 */
-export function GithubAiPanel({ scene, setScene, connections }) {
+/** GitHub 热榜 AI：热门项目榜单的中文总结 + 抓取提额 Token（一键授权 / 手填）。 */
+export function GithubAiPanel({
+  scene, setScene, connections, hasToken, token, onTokenChange, onTokenClear,
+  onAuthorized,
+}) {
+  // 设备授权会话只活在本组件：{user_code, verification_uri, device_code, interval, deadline}
+  const [auth, setAuth] = useState(null);
+  const [authMsg, setAuthMsg] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const timerRef = useRef(0);
+  useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  const stopAuth = (msg) => {
+    clearTimeout(timerRef.current);
+    setAuth(null);
+    setAuthBusy(false);
+    if (msg) setAuthMsg(msg);
+  };
+
+  const pollAuth = async (s) => {
+    if (Date.now() > s.deadline) { stopAuth('授权码已过期，请重新申请'); return; }
+    try {
+      const d = await api('POST', '/api/trending/github/device-token',
+                          { device_code: s.device_code });
+      if (d.status === 'ok') {
+        stopAuth(d.rate_limit
+          ? `授权成功，Token 已保存（配额 ${d.rate_limit} 次/时）`
+          : '授权成功，Token 已保存');
+        onAuthorized?.();
+        return;
+      }
+      if (d.status === 'error') { stopAuth(d.detail || '授权失败，请重试'); return; }
+    } catch { /* 网络抖动不打断轮询，过期会自然收束 */ }
+    timerRef.current = setTimeout(() => pollAuth(s), (s.interval + 1) * 1000);
+  };
+
+  const startAuth = async () => {
+    clearTimeout(timerRef.current);
+    setAuthBusy(true);
+    setAuthMsg('正在向 GitHub 申请授权码…');
+    try {
+      const d = await api('POST', '/api/trending/github/device-code', {});
+      const s = {
+        ...d,
+        interval: d.interval || 5,
+        deadline: Date.now() + (d.expires_in || 900) * 1000,
+      };
+      setAuth(s);
+      setAuthMsg('在浏览器打开授权页并输入上面的码，确认后会自动保存…');
+      timerRef.current = setTimeout(() => pollAuth(s), s.interval * 1000);
+    } catch (e) {
+      setAuthBusy(false);
+      setAuthMsg(e.message || '申请授权码失败');
+    }
+  };
+
   return (
     <div className="set-panel card ai-panel">
       <PanelHead
@@ -144,6 +199,53 @@ export function GithubAiPanel({ scene, setScene, connections }) {
         tempHint="-1 = 跟随内置值（0.6）；越低越收敛"
         tokensHint="跟随全局 Max Tokens；填更高则以更高者为准"
       />
+      <SettingRows>
+        <SettingRow
+          label="一键授权"
+          hint="走 GitHub 官方设备授权，只申请公开读权限；成功后自动保存，无需手动建 Token"
+        >
+          <div className="llm-inline">
+            <Button
+              type={auth ? 'default' : 'primary'}
+              danger={!!auth}
+              loading={authBusy && !auth}
+              onClick={() => (auth ? stopAuth('已取消授权') : startAuth())}
+            >
+              {auth ? '取消' : '开始授权'}
+            </Button>
+            {auth && (
+              <span>
+                码 <b>{auth.user_code}</b>
+                {' · '}
+                <a href={auth.verification_uri} target="_blank" rel="noreferrer">
+                  打开授权页
+                </a>
+              </span>
+            )}
+          </div>
+          {authMsg && <div className="sf-note">{authMsg}</div>}
+        </SettingRow>
+        <SettingRow
+          label="抓取提额"
+          hint={hasToken
+            ? '已保存，留空不修改；「清除」删除已存 Token'
+            : '也可以手动粘贴 Token（github.com/settings/tokens 生成，无需勾选权限）'}
+        >
+          <div className="llm-inline">
+            <Input.Password
+              className="llm-inline-main"
+              placeholder={hasToken ? '留空则保持已存 Token' : 'ghp_…（可选，一键授权成功后无需填写）'}
+              value={token ?? ''}
+              onChange={(e) => onTokenChange?.(e.target.value)}
+            />
+            {hasToken && (
+              <Button size="small" danger onClick={() => onTokenClear?.()}>
+                清除
+              </Button>
+            )}
+          </div>
+        </SettingRow>
+      </SettingRows>
     </div>
   );
 }

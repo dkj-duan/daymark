@@ -42,3 +42,21 @@ class TrendingApiMixin:
         out = trending.summarize_item(self.storage, scope, repo, date,
                                       regen=bool(body.get("regen")))
         return 200, out
+
+    def trending_github_device_code(self, match, query, body):
+        """POST /api/trending/github/device-code：发起 GitHub 设备授权，回授权码。"""
+        from . import trending
+        try:
+            out = trending.device_auth_start()
+        except Exception as e:   # noqa: BLE001 - GitHub 侧故障统一成 502 中文提示
+            raise ApiError(502, f"GitHub 授权服务不可用：{e}") from e
+        return 200, out
+
+    def trending_github_device_token(self, match, query, body):
+        """POST /api/trending/github/device-token {device_code}：
+        轮询授权结果；成功时后端直接校验并把 token 落进设置。"""
+        from . import trending
+        code = str((body or {}).get("device_code") or "").strip()
+        if not code:
+            raise ApiError(400, "缺少 device_code")
+        return 200, trending.device_auth_poll(self.storage, code)

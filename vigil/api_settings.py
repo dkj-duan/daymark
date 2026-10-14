@@ -24,6 +24,7 @@ from .settings_contract import (
     domain_defaults,
     audio_view,
     clipboard_view,
+    github_view,
     llm_registry,
     llm_registry_view,
     pdfs_view,
@@ -89,6 +90,7 @@ class SettingsApiMixin:
             "audio": audio_view(self.storage.get_setting("audio", {})),
             "pdfs": pdfs_view(self.storage.get_setting("pdfs", {})),
             "qr": qr_view(self.storage.get_setting("qr", {})),
+            "github": github_view(self.storage.get_setting("github", {})),
             "ai": ai_view(self.storage.get_setting("ai", {})),
             "llm": llm_registry_view(llm_registry(self.storage)),
         }
@@ -151,6 +153,7 @@ class SettingsApiMixin:
         self._save_sync_settings(body.get("sync"))
         self._save_memory_settings(body.get("memory"))
         self._save_snips_settings(body.get("snips"))
+        self._save_github_settings(body.get("github"))
         if isinstance(body.get("images"), dict):
             img_cfg = self.storage.get_setting("images", {}) or {}
             if "output_dir" in body["images"]:
@@ -796,6 +799,22 @@ class SettingsApiMixin:
             **s_in,
         })
         self.storage.set_setting("snips", new)
+
+    def _save_github_settings(self, g_in):
+        """github 域：热榜抓取 Token，走「密码掩码」约定。
+
+        不传 token = 保持原值，传 null = 清除，传非空 = 覆盖（同 LLM api_key）。
+        """
+        if not isinstance(g_in, dict) or "token" not in g_in:
+            return
+        old = self.storage.get_setting("github", {}) or {}
+        new = dict(old) if isinstance(old, dict) else {}
+        v = g_in.get("token")
+        if v is None:
+            new["token"] = ""
+        elif str(v).strip():
+            new["token"] = str(v).strip()[:200]
+        self.storage.set_setting("github", new)
 
     # ---------- 通知测试 / 登录 ----------
 

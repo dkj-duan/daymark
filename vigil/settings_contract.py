@@ -158,6 +158,11 @@ DEFAULTS: dict[str, Any] = {
     "qr": {
         "output_dir": "",              # 二维码保存位置（空 = 数据目录/qr）
     },
+    # GitHub 热榜抓取凭证：Search/README 接口提额（匿名 60 次/时 → 5000 次/时）。
+    # 明文存库（同 LLM api_key 口径），API 出口一律掩码成 has_token（github_view）。
+    "github": {
+        "token": "",
+    },
 }
 
 # report.llm 的提示词侧默认形状（report 是顶层 domain，llm 是它里面的子块）。
@@ -595,6 +600,20 @@ def snips_view(stored: dict | None) -> dict:
         "enabled": bool(raw.get("enabled", True)),
         "keep_days": _clamp_field(raw, "keep_days", 0, 3650, 180),
     }
+
+
+def github_view(stored: dict | None) -> dict:
+    """github 域（热榜抓取凭证）输出形状：token 永不回前端，只给 has_token 标记。"""
+    raw = stored or {}
+    return {"has_token": bool(str(raw.get("token") or "").strip())}
+
+
+def github_token(storage) -> str:
+    """热榜抓取用的 GitHub Token（设置里填的；环境变量回落在 trending._headers）。"""
+    raw = storage.get_setting("github", {}) if storage is not None else None
+    if not isinstance(raw, dict):
+        raw = {}
+    return str(raw.get("token") or DEFAULTS["github"]["token"]).strip()[:200]
 
 
 def _ai_temperature(raw) -> float:

@@ -193,10 +193,10 @@
 .md-view a { color: var(--primary); }
 .md-view pre {
   margin: 10px 0; padding: 10px 12px; overflow-x: auto;
-  background: #0f172a; border-radius: 8px;
+  background: var(--surface-3); border-radius: 8px;
 }
 .md-view pre code {
-  background: none; border: 0; padding: 0; color: #e2e8f0;
+  background: none; border: 0; padding: 0; color: var(--text);
   font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace; font-size: 12px; line-height: 1.6;
   white-space: pre;
 }
