@@ -252,6 +252,26 @@ class OcrPanelWiringContractTest(unittest.TestCase):
         src = self._read("vigil", "desktop", "ocr_panel.py")
         self.assertIn("easy_drag=False", src)
 
+    def test_forced_dark_panel_does_not_poison_shared_theme(self):
+        """识字面板强制深色，但不许写共享的 localStorage 主题快取：桌面所有窗口
+        共用一份 WebView2 存储（private_mode=False + storage_path），同源小窗写进去
+        会被主窗 watchTheme 当成「用户切了主题」，接着 reportTheme 落库
+        app.theme=dark——截图一次，整个界面永久变深色（2026-10 真实反馈）。"""
+        src = self._read("frontend", "src", "entries", "ocr-panel.jsx")
+        self.assertIn("applyTheme('dark', { persist: false })", src)
+        util = self._read("frontend", "src", "lib", "util.js")
+        self.assertIn("persist = true", util)
+        self.assertIn("if (!persist) return t;", util)
+
+    def test_result_panel_waits_for_js_bridge(self):
+        """取识别文字必须等桥真的能用：一次性调用失败就降级读 URL，而生产路径
+        URL 里根本没有文字 → 第一次识字显示「未识别到文字」（2026-10 真实反馈）。
+        要求：有等待预算 + 单次调用超时（未就绪的 Promise 可能永不 settle）。"""
+        src = self._read("frontend", "src", "components", "OcrResultPanel.jsx")
+        self.assertIn("BRIDGE_WAIT_MS", src)
+        self.assertIn("CALL_TIMEOUT_MS", src)
+        self.assertIn("isResult", src)
+
     def test_panel_layout_does_not_use_percent_height_chain(self):
         """面板必须 position:fixed 直接铺视口——antd <App> 在 #root 与面板之间
         包一层 .ant-app（高度 auto），height:100% 链在它那儿断掉，面板会塌成

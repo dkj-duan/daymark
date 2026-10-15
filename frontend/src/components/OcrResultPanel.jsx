@@ -12,20 +12,55 @@ import { ScanOutlined } from '@ant-design/icons';
 
 const bridge = () => window.pywebview?.api || null;
 
+/* pywebview 的桥是「对象先出现、方法后挂上」的，而且方法在未就绪时返回的 Promise
+   可能永不 settle。旧写法只试一次、失败就静默降级读 URL 参数，而生产路径压根不把
+   文字塞进 URL → 第一次识字看到的是「未识别到文字」，第二次桥热了才正常
+   （2026-10 真实反馈）。所以这里等桥真的能用，单次调用还配超时防挂死。 */
+const BRIDGE_WAIT_MS = 4000;
+const BRIDGE_RETRY_MS = 200;
+const CALL_TIMEOUT_MS = 1500;
+
+// 后端 get_result() 固定回 {text, err}，两个都是字符串——形状不对就是桥还没通
+const isResult = (r) => !!r && typeof r === 'object'
+  && typeof r.text === 'string' && typeof r.err === 'string';
+
+const sleep = (ms) => new Promise((res) => { window.setTimeout(res, ms); });
+
+function callWithTimeout(fn, ms) {
+  return Promise.race([
+    Promise.resolve().then(fn),
+    new Promise((_, reject) => {
+      window.setTimeout(() => reject(new Error('bridge-timeout')), ms);
+    }),
+  ]);
+}
+
 async function fetchResult() {
-  const a = bridge();
-  if (a?.get_result) {
-    try {
-      const r = await a.get_result();
-      return { text: String(r?.text || ''), err: String(r?.err || '') };
-    } catch {
-      /* 桥不可用：降级 URL 参数 */
+  const deadline = Date.now() + BRIDGE_WAIT_MS;
+  let sawBridge = false;
+  for (;;) {
+    const a = bridge();
+    if (a) {
+      sawBridge = true;
+      if (a.get_result) {
+        try {
+          const r = await callWithTimeout(() => a.get_result(), CALL_TIMEOUT_MS);
+          if (isResult(r)) return { text: r.text, err: r.err };
+        } catch { /* 桥还没热：下一轮再试 */ }
+      }
     }
+    if (Date.now() >= deadline) break;
+    await sleep(BRIDGE_RETRY_MS);
   }
-  return {
-    text: new URLSearchParams(window.location.search).get('text') || '',
-    err: '',
-  };
+  // 没有桥＝浏览器直开（仅供调试），按 URL 取字；有桥却没读到结果要如实报错，
+  // 绝不能报成「未识别到文字」——那会把「没拿到结果」伪装成「图上本来没字」。
+  if (!sawBridge) {
+    return {
+      text: new URLSearchParams(window.location.search).get('text') || '',
+      err: '',
+    };
+  }
+  return { text: '', err: '结果窗未取到识别文字，请重新点一次识字' };
 }
 
 export default function OcrResultPanel() {
@@ -51,7 +86,8 @@ export default function OcrResultPanel() {
     }
   };
 
-  // 取识别结果：桥在就绪后是一次性拉取（pywebviewready 晚于 React 挂载时靠事件补）
+  // 取识别结果：fetchResult 自己会等桥就绪（含超时重试），这里不再靠
+  // pywebviewready 补一次——事件早于/晚于挂载都能被轮询兜住
   useEffect(() => {
     let alive = true;
     const load = async () => {
@@ -60,12 +96,8 @@ export default function OcrResultPanel() {
       setValue(r.text || (r.err ? `[识别失败] ${r.err}` : '未识别到文字'));
       setDim(!r.text);
     };
-    if (bridge()) load();
-    else window.addEventListener('pywebviewready', load, { once: true });
-    return () => {
-      alive = false;
-      window.removeEventListener('pywebviewready', load);
-    };
+    load();
+    return () => { alive = false; };
   }, []);
 
   useEffect(() => {

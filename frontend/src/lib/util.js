@@ -19,9 +19,15 @@ export function getStoredTheme() {
   }
 }
 
-export function applyTheme(theme) {
+/** 把主题落到 `<html data-theme>`（CSS 令牌的真源），默认顺手写一份 localStorage 快取。
+ *  `persist:false` **只改本窗口、不写快取**：桌面端所有窗口共用同一份 WebView2 存储
+ *  （private_mode=False + storage_path），同源小窗写进去会被主窗的 `watchTheme` 当成
+ *  「用户换了主题」，接着 `reportTheme` 把 `app.theme` 落库——强制深色的截图识字面板
+ *  就是这么把用户界面悄悄切成深色的（2026-10 真实反馈："截图关闭之后变成深色"）。 */
+export function applyTheme(theme, { persist = true } = {}) {
   const t = theme === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = t;
+  if (!persist) return t;
   try { localStorage.setItem('vigil_theme', t); } catch { /* ignore */ }
   return t;
 }
