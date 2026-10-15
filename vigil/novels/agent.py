@@ -15,6 +15,8 @@ import logging
 import time
 from dataclasses import dataclass, field
 
+from ..settings_contract import int_limit
+
 log = logging.getLogger("vigil.novel_agent")
 
 # 角色 → 单次 run 的工具调用上限（每章总闸由调用方预算再收一层）
@@ -30,14 +32,11 @@ FAIL_CIRCUIT = 3              # 同工具连续失败熔断
 def limit_of(scene, key: str, default: int) -> int:
     """场景设置里的一个智能体上限；**0 / 缺省 = 用 default（内置值）**。
 
-    把 0 当「没设」是刻意的：默认行为必须和没有这个设置时一模一样，
-    用户想放开或收紧再填数字（设置页 → 小说 AI）。
+    薄委托到 `settings_contract.int_limit`（全仓同一份口径，自动化 AI 也用它）：
+    默认行为必须和没有这个设置时一模一样，用户想放开或收紧再填数字
+    （设置页 → 小说 AI）。
     """
-    try:
-        v = int((scene or {}).get(key) or 0)
-    except (TypeError, ValueError):
-        v = 0
-    return v or default
+    return int_limit(scene, key, default)
 
 
 def scene_limits(scene, *, turns: int = MAX_TURNS) -> dict:

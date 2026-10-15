@@ -324,6 +324,24 @@ export default function LlmPanel({ llm, setLlm, providers }) {
                        onChange={(v) => setLlm({ timeout_sec: v ?? 60 })} />
           <span className="sf-unit">秒</span>
         </SettingRow>
+        <SettingRow
+          label="会话上下文"
+          hint="模型上下文窗口（token），例如 10000000；填 0 则长会话不压缩，可能撞上限报错"
+        >
+          <InputNumber min={0} step={100000} className="w-md"
+                       value={llm.max_context ?? 0}
+                       onChange={(v) => setLlm({ max_context: v ?? 0 })} />
+          <span className="sf-unit">token</span>
+        </SettingRow>
+        <SettingRow
+          label="压缩临界"
+          hint="会话历史累计到多少 token 就把最早几轮压成摘要（摘要继续带着走）；填 0 = 按上面的窗口取八成"
+        >
+          <InputNumber min={0} step={100000} className="w-md"
+                       value={llm.compress_at ?? 0}
+                       onChange={(v) => setLlm({ compress_at: v ?? 0 })} />
+          <span className="sf-unit">token</span>
+        </SettingRow>
       </SettingRows>
     </div>
   );

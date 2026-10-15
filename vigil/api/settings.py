@@ -552,6 +552,10 @@ class SettingsApiMixin:
         if "timeout_sec" in l_in and l_in["timeout_sec"] is not None:
             # 超时不设上限（大输出要跑多久由用户定），只防误填成 0/负数
             new["timeout_sec"] = _clamp_int(l_in["timeout_sec"], 5, 10 ** 9, 60)
+        for key in ("max_context", "compress_at"):
+            if key in l_in and l_in[key] is not None:
+                # 0 = 不压缩（长会话照旧直接发）；上限防到 10 亿 token 明显误填
+                new[key] = _clamp_int(l_in[key], 0, 10 ** 9, 0)
         if "connections" in l_in and isinstance(l_in["connections"], list):
             prev = {str(c.get("id") or ""): c
                     for c in (old.get("connections") or []) if isinstance(c, dict)}
@@ -689,6 +693,14 @@ class SettingsApiMixin:
                 # 「附终端输出」上限（KB）
                 if "screen_kb" in s_in and s_in["screen_kb"] is not None:
                     cur["screen_kb"] = _clamp_int(s_in["screen_kb"], 4, 256, 32)
+            if scene == "auto":
+                # 自动化 AI 的超时与几道上限（0 = 用引擎内置值，见 auto_engine.limit_of）
+                if "timeout_sec" in s_in and s_in["timeout_sec"] is not None:
+                    cur["timeout_sec"] = _clamp_int(s_in["timeout_sec"], 0, 600, 0)
+                for key, hi in (("tool_calls", 100), ("tool_turns", 30),
+                                ("flow_turns", 20), ("max_repairs", 10)):
+                    if key in s_in and s_in[key] is not None:
+                        cur[key] = _clamp_int(s_in[key], 0, hi, 0)
             if scene == "novel":
                 # 智能体字段：评审连接/模型 / 思考开关 / 循环轮次 / 评审附加 / 润色与工具开关
                 if "review_connection_id" in s_in:
@@ -826,20 +838,38 @@ class SettingsApiMixin:
         self.storage.set_setting("snips", new)
 
     def _save_github_settings(self, g_in):
-        """github 域：热榜抓取 Token，走「密码掩码」约定。
+        """github 域：热榜抓取 Token（掩码约定）+ 每日自动落榜开关。
 
-        不传 token = 保持原值，传 null = 清除，传非空 = 覆盖（同 LLM api_key）。
+        Token 走「密码」约定：不传 = 保持、传 null = 清除、传非空 = 覆盖
+        （同 LLM api_key）。**字段各自独立判定**——以前整块靠 `"token" in g_in`
+        提前 return，面板只改 auto_fetch 时会被丢掉（保存了也不生效）。
         """
-        if not isinstance(g_in, dict) or "token" not in g_in:
+        if not isinstance(g_in, dict):
             return
         old = self.storage.get_setting("github", {}) or {}
         new = dict(old) if isinstance(old, dict) else {}
-        v = g_in.get("token")
-        if v is None:
-            new["token"] = ""
-        elif str(v).strip():
-            new["token"] = str(v).strip()[:200]
-        self.storage.set_setting("github", new)
+        changed = False
+        if "token" in g_in:
+            v = g_in.get("token")
+            if v is None:
+                new["token"] = ""
+            elif str(v).strip():
+                new["token"] = str(v).strip()[:200]
+            changed = True
+        if "auto_fetch" in g_in:
+            new["auto_fetch"] = bool(g_in.get("auto_fetch"))
+            changed = True
+        if "fetch_time" in g_in:
+            # TimePicker 给的是 "HH:mm"，宽容收 "H:MM"/"HH:MM:SS"，归一成 HH:MM 存
+            m = re.match(r"^(\d{1,2}):(\d{2})(?::\d{2})?$",
+                         str(g_in.get("fetch_time") or "").strip())
+            if not m:
+                raise ApiError(400, "落榜时间格式应为 HH:MM")
+            new["fetch_time"] = (f"{min(23, int(m.group(1))):02d}"
+                                 f":{min(59, int(m.group(2))):02d}")
+            changed = True
+        if changed:
+            self.storage.set_setting("github", new)
 
     # ---------- 通知测试 / 登录 ----------
 

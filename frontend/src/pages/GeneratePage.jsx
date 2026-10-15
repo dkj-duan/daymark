@@ -230,7 +230,8 @@ export default function GeneratePage({ openRefine = false, embedded = false, wee
         period,
         md: draft || md?.md || '',
         instruction: text,
-        history: chat.slice(-4),
+        // 历史整段带上，由后端上下文预算决定留几轮（超临界会压成摘要）
+        history: chat.slice(-40),
       };
       if (usePreset) body.preset = usePreset;
       const r = await api('POST', '/api/report/refine', body);

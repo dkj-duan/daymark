@@ -388,7 +388,9 @@ export default function SshAiPanel({
     if (llmHasKey === false) {
       message.warning('未配置 AI API Key，请到「设置 → AI 设置」填写'); return;
     }
-    const history = chat.filter((m) => !m.error).slice(-12)
+    // 条数上限与后端 SSH_HISTORY_MAX 对齐：谁该退出上下文由「设置 → AI 设置 →
+    // 会话上下文」的预算决定（超临界会压成摘要），别在这里再掐一次小的
+    const history = chat.filter((m) => !m.error).slice(-60)
       .map((m) => ({ role: m.role, content: m.content }));
     setChat((prev) => [...prev,
       { role: 'user', content: prompt },
@@ -404,6 +406,7 @@ export default function SshAiPanel({
         prompt,
         history,
         session_id: sessionId,
+        chat_session: sid || '',
         host_key: hostKey || '',
         include_screen: aiCtx && !!sessionId,
         include_snapshot: snap && !!sessionId,

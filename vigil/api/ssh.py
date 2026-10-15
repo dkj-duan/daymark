@@ -14,7 +14,12 @@ import uuid
 
 from .common import ApiError
 from .. import ssh_tools
+from ..context_budget import estimate_tokens, fit_history, summary_block
 from ..ssh_tools import SshError
+
+# 一次请求最多携带的历史条数（真源是上下文预算，这里只是防超长会话每轮全量估算）
+SSH_HISTORY_MAX = 60
+SSH_CONTENT_MAX = 6000
 
 
 class SshApiMixin:
@@ -293,6 +298,9 @@ class SshApiMixin:
         from ..settings_contract import ai_scene_settings
         scene = ai_scene_settings(self.storage, "ssh")
         sid = str(body.get("session_id") or "")
+        # AI 聊天会话 id：只当上下文压缩的缓存键用（终端 sid 每次重连都换，
+        # 拿它做键等于每轮都重压一次摘要）
+        chat_sid = str(body.get("chat_session") or "")
         screen = ""
         if sid and body.get("include_screen"):
             # 屏幕上下文上限可调（设置 → AI 设置 → SSH AI，screen_kb 默认 32KB）
@@ -341,14 +349,23 @@ class SshApiMixin:
             if prefs:
                 system += ("\n用户偏好（始终遵守）：\n- " + "\n- ".join(prefs))
         temperature = scene.get("temperature")
-        messages = [{"role": "system", "content": system}]
-        for item in history[-12:]:
+        hist = []
+        for item in history[-SSH_HISTORY_MAX:]:
             if not isinstance(item, dict):
                 continue
             role = item.get("role")
-            content = str(item.get("content") or "")[:6000]
+            content = str(item.get("content") or "")[:SSH_CONTENT_MAX]
             if role in ("user", "assistant") and content:
-                messages.append({"role": role, "content": content})
+                hist.append({"role": role, "content": content})
+        # 上下文预算：屏幕输出/快照/文件这些固定开销一起算，越过临界就把最早的
+        # 几轮压成摘要（摘要拼进 system；口径唯一实现在 context_budget）
+        side = "\n".join(x for x in (screen, snapshot[:12000], ftext, prompt) if x)
+        kept, summary = fit_history(
+            hist, cfg=cfg, storage=self.storage, tag="SSH 会话",
+            cache_key=f"ssh:{host_key}:{chat_sid or sid}",
+            overhead_tokens=estimate_tokens(system) + estimate_tokens(side))
+        messages = [{"role": "system", "content": system + summary_block(summary)}]
+        messages.extend(kept)
         if screen:
             messages.append({
                 "role": "system",

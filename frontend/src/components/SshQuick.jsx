@@ -461,7 +461,8 @@ export default function SshQuick() {
   const sendAi = async () => {
     const prompt = aiInput.trim();
     if (!prompt || aiBusy) return;
-    const history = chat.filter((m) => !m.error).slice(-12)
+    // 条数与后端 SSH_HISTORY_MAX 对齐，长会话由上下文预算决定压缩（见设置 → AI 设置）
+    const history = chat.filter((m) => !m.error).slice(-60)
       .map((m) => ({ role: m.role, content: m.content }));
     setAiInput('');
     setAiLogOpen(true);
@@ -478,6 +479,7 @@ export default function SshQuick() {
         prompt,
         history,
         session_id: activeRef.current || '',
+        chat_session: sid || '',
         host_key: activeSess?.host_key || '',
         include_screen: aiCtx && !!activeRef.current,
       });

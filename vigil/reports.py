@@ -1110,20 +1110,38 @@ REFINE_PRESETS = {
 }
 
 
-def llm_refine(md: str, instruction: str, cfg: dict, history: list = None) -> tuple:
-    """对话式精修报告。history: [{role, content}]；返回 (结果|None, 错误|None)。"""
+REFINE_HISTORY_MAX = 40     # 最多携带的历史条数（真闸门是上下文预算，见 context_budget）
+REFINE_CONTENT_MAX = 8000   # 单条历史正文上限
+
+
+def llm_refine(md: str, instruction: str, cfg: dict, history: list = None,
+               *, storage=None, chat_key: str = "") -> tuple:
+    """对话式精修报告。history: [{role, content}]；返回 (结果|None, 错误|None)。
+
+    带 `storage` 时走统一上下文预算（`context_budget`）：越过临界就把最早的几轮
+    折成摘要拼进 system。当前报告全文每次都占大头，所以把它算进固定开销——
+    光看历史条数会误判「还没超限」。devlog 的单次润色没有历史，不传 storage。
+    """
     if not (cfg and cfg.get("enabled") and cfg.get("api_key")):
         return None, "未配置可用的 LLM，请到设置 → LLM 润色填写"
     if not (instruction or "").strip():
         return None, "请填写精修要求"
     system = build_system("refine", cfg)
-    messages = [{"role": "system", "content": system}]
-    for h in (history or [])[-6:]:
-        role = "assistant" if h.get("role") == "assistant" else "user"
-        content = str(h.get("content") or "")[:8000]
-        if content:
-            messages.append({"role": role, "content": content})
     body = f"{_few_shot_block(cfg)}【当前报告】\n{md}\n\n【精修要求】\n{instruction.strip()}"
+    hist = []
+    for h in (history or [])[-REFINE_HISTORY_MAX:]:
+        if not isinstance(h, dict):
+            continue
+        role = "assistant" if h.get("role") == "assistant" else "user"
+        content = str(h.get("content") or "")[:REFINE_CONTENT_MAX]
+        if content:
+            hist.append({"role": role, "content": content})
+    from . import context_budget as cb
+    kept, summary = cb.fit_history(
+        hist, cfg=cfg, storage=storage, tag="报告精修", cache_key=chat_key,
+        overhead_tokens=cb.estimate_tokens(system) + cb.estimate_tokens(body))
+    messages = [{"role": "system", "content": system + cb.summary_block(summary)}]
+    messages.extend(kept)
     messages.append({"role": "user", "content": body})
     # 精修预设允许改结构（如「拆结构」），温度略高一点
     text, err = llm_call(messages, cfg, temperature=0.35)

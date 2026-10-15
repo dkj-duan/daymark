@@ -1606,7 +1606,11 @@
    已换成我们自己的 .nws-jump2（只在真的离开底部且新增了消息时出现） */
 .nws-main .BackBottom { display: none; }
 .nws-jump2 {
-  position: absolute; left: 50%; bottom: 104px; transform: translateX(-50%);
+  /* 居中走 left/right + margin，不用 translateX(-50%)：这是原生 <button>，
+     base.css 的 :active 按压反馈写 transform，一按就把居中整条覆盖——
+     按钮跳走半个身位、mouseup 落到别处、click 不触发（「回到最新」点不动） */
+  position: absolute; left: 0; right: 0; bottom: 104px;
+  margin-inline: auto; width: max-content; max-width: calc(100% - 24px);
   z-index: 6; display: inline-flex; align-items: center; gap: 4px;
   border: 1px solid var(--border); border-radius: 999px;
   background: var(--card); color: var(--primary);

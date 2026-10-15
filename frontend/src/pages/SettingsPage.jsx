@@ -544,6 +544,9 @@ export default function SettingsPage({
           temperature: llmReg.temperature ?? 0.3,
           max_tokens: llmReg.max_tokens ?? 4096,
           timeout_sec: llmReg.timeout_sec ?? 60,
+          // 会话上下文预算：0 = 不压缩（带会话记忆的 AI 链都读这两个值）
+          max_context: llmReg.max_context ?? 0,
+          compress_at: llmReg.compress_at ?? 0,
         },
         report: {
           hotkey_enabled: report.hotkey_enabled !== false,
@@ -565,8 +568,13 @@ export default function SettingsPage({
           },
         },
         // GitHub 抓取提额 Token：掩码约定（不传 = 保持 / null = 清除 / 非空 = 覆盖）
+        // auto_fetch / fetch_time 必须显式列出——这一段是手写清单，不在清单里的字段
+        // 后端收不到（保存了也不生效）
         github: {
+          ...(s.github ?? {}),
           token: ghTokenClear ? null : (ghToken.trim() || undefined),
+          auto_fetch: s.github?.auto_fetch !== false,
+          fetch_time: s.github?.fetch_time || '09:00',
         },
         ai: {
           /* 注意：这里是手写字段清单，**新增场景字段必须同时加进来**，
@@ -627,6 +635,12 @@ export default function SettingsPage({
             system_extra: s.ai?.auto?.system_extra || '',
             temperature: s.ai?.auto?.temperature ?? -1,
             max_tokens: s.ai?.auto?.max_tokens ?? 4000,
+            // 超时与各道上限：0 = 引擎内置值
+            timeout_sec: s.ai?.auto?.timeout_sec ?? 0,
+            tool_calls: s.ai?.auto?.tool_calls ?? 0,
+            tool_turns: s.ai?.auto?.tool_turns ?? 0,
+            flow_turns: s.ai?.auto?.flow_turns ?? 0,
+            max_repairs: s.ai?.auto?.max_repairs ?? 0,
           },
         },
         ...(uiPass ? { ui_password: uiPass } : {}),
@@ -833,6 +847,14 @@ export default function SettingsPage({
         token={ghToken}
         onTokenChange={(v) => { setGhToken(v); setGhTokenClear(false); }}
         onTokenClear={() => { setGhToken(''); setGhTokenClear(true); }}
+        autoFetch={s.github?.auto_fetch}
+        setAutoFetch={(v) => setS((prev) => (prev
+          ? { ...prev, github: { ...(prev.github || {}), auto_fetch: v } }
+          : prev))}
+        fetchTime={s.github?.fetch_time}
+        setFetchTime={(v) => setS((prev) => (prev
+          ? { ...prev, github: { ...(prev.github || {}), fetch_time: v } }
+          : prev))}
         onAuthorized={() => setS((prev) => (prev
           ? { ...prev, github: { ...(prev.github || {}), has_token: true } }
           : prev))}

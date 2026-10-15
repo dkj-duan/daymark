@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 # 各 domain 的默认形状。get_setting 读出的是用户已存的子集；
@@ -63,6 +64,12 @@ DEFAULTS: dict[str, Any] = {
         "temperature": 0.3,        # 全局默认温度（场景可覆盖）
         "max_tokens": 4096,        # 全局输出上限（场景区只抬高、不压低）
         "timeout_sec": 60,         # 全局超时
+        # 会话上下文预算（实际压缩逻辑唯一实现在 context_budget）：
+        #   max_context  模型上下文窗口（token），例如 10000000
+        #   compress_at  会话历史累计到多少 token 就压成摘要；0 = 按窗口取八成
+        # 两个都留 0 = 不压缩（带会话记忆的链：小说会话 / SSH AI / 自动化编排 / 报告精修）。
+        "max_context": 0,
+        "compress_at": 0,
     },
     # report.llm 的提示词侧形状见 REPORT_LLM_DEFAULTS（报告域不是顶层 domain）。
     "ai": {
@@ -95,8 +102,17 @@ DEFAULTS: dict[str, Any] = {
         # auto 场景：自动化任务的 AI 编排（compile_graph）与节点生成（ai_generate）。
         # temperature -1 = 跟随引擎内置（编排 0.2、生成 0.4）；max_tokens 只抬高
         # 节点自身 max_chars 推出的额度，不压低（见 auto_engine._llm_cfg）。
+        # 下面五个上限/超时全部 **0 = 用引擎内置值**（与小说 AI 同一口径，
+        # 见 int_limit）：默认行为必须和没有这些设置时一模一样。
+        #   timeout_sec  单次模型调用读超时（0 = 跟随全局 AI 设置）
+        #   tool_calls   AI 查证节点的工具调用次数上限（内置 8）
+        #   tool_turns   AI 查证的模型↔工具轮次上限（内置 6）
+        #   flow_turns   对话编排一次请求里的往复轮次（内置 5）
+        #   max_repairs  单次运行的 AI 自愈次数（内置 3）
         "auto": {"connection_id": "", "model": "",
-                 "system_extra": "", "temperature": -1, "max_tokens": 4000},
+                 "system_extra": "", "temperature": -1, "max_tokens": 4000,
+                 "timeout_sec": 0, "tool_calls": 0, "tool_turns": 0,
+                 "flow_turns": 0, "max_repairs": 0},
     },
     "notify": {
         "toast": True,
@@ -165,8 +181,14 @@ DEFAULTS: dict[str, Any] = {
     },
     # GitHub 热榜抓取凭证：Search/README 接口提额（匿名 60 次/时 → 5000 次/时）。
     # 明文存库（同 LLM api_key 口径），API 出口一律掩码成 has_token（github_view）。
+    # auto_fetch：每天由调度器把各口径榜单落一次库——星标增量、排名升降、连续在榜
+    # 都要跟**上一期的历史**比，只靠用户打开页面抓的话，没打开的那天直接缺失。
+    # fetch_time：每天几点抓（"HH:MM"，00:00 = 应用一起来就抓）。过了点还没抓到
+    # 的（应用当时没开、或抓取失败在退避），当天之后每轮检查都会补，不用等第二天。
     "github": {
         "token": "",
+        "auto_fetch": True,
+        "fetch_time": "09:00",
     },
 }
 
@@ -264,6 +286,8 @@ def llm_registry_view(stored: dict | None) -> dict:
         "temperature": _clamp_float(raw.get("temperature"), 0.0, 1.5, 0.3),
         "max_tokens": _clamp_field(raw, "max_tokens", 256, 10 ** 9, 4096),
         "timeout_sec": _clamp_field(raw, "timeout_sec", 5, 10 ** 9, 60),
+        "max_context": _clamp_field(raw, "max_context", 0, 10 ** 9, 0),
+        "compress_at": _clamp_field(raw, "compress_at", 0, 10 ** 9, 0),
     }
 
 
@@ -608,9 +632,31 @@ def snips_view(stored: dict | None) -> dict:
 
 
 def github_view(stored: dict | None) -> dict:
-    """github 域（热榜抓取凭证）输出形状：token 永不回前端，只给 has_token 标记。"""
+    """github 域输出形状：token 永不回前端，只给 has_token 标记。"""
     raw = stored or {}
-    return {"has_token": bool(str(raw.get("token") or "").strip())}
+    return {"has_token": bool(str(raw.get("token") or "").strip()),
+            "auto_fetch": bool(raw.get("auto_fetch",
+                                       DEFAULTS["github"]["auto_fetch"])),
+            "fetch_time": _hhmm(raw.get("fetch_time"))}
+
+
+_HHMM_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def _hhmm(value) -> str:
+    """"HH:MM" 归一（补零、非法回落默认值）——面板存进去的形状在这里一次定死。"""
+    m = _HHMM_RE.match(str(value or "").strip())
+    if not m:
+        return DEFAULTS["github"]["fetch_time"]
+    return f"{min(23, int(m.group(1))):02d}:{min(59, int(m.group(2))):02d}"
+
+
+def github_fetch_time(storage) -> str:
+    """每日落榜的时刻（"HH:MM"）。缺字段或存过脏值都回落默认，调用方不必再校验。"""
+    raw = storage.get_setting("github", {}) if storage is not None else None
+    if not isinstance(raw, dict):
+        raw = {}
+    return _hhmm(raw.get("fetch_time", DEFAULTS["github"]["fetch_time"]))
 
 
 def github_token(storage) -> str:
@@ -619,6 +665,14 @@ def github_token(storage) -> str:
     if not isinstance(raw, dict):
         raw = {}
     return str(raw.get("token") or DEFAULTS["github"]["token"]).strip()[:200]
+
+
+def github_auto_fetch(storage) -> bool:
+    """每日自动落榜开关（缺字段回落 DEFAULTS，别在调度器里写死默认值）。"""
+    raw = storage.get_setting("github", {}) if storage is not None else None
+    if not isinstance(raw, dict):
+        raw = {}
+    return bool(raw.get("auto_fetch", DEFAULTS["github"]["auto_fetch"]))
 
 
 def _ai_temperature(raw) -> float:
@@ -697,11 +751,50 @@ def ai_view(stored: dict | None) -> dict:
     ssh_raw = raw.get("ssh") or {}
     ssh = scene(ssh_raw)
     ssh["screen_kb"] = _clamp_field(ssh_raw, "screen_kb", 4, 256, 32)
+    auto_raw = raw.get("auto") or {}
+    auto = scene(auto_raw)
+    # 自动化 AI 的五个可调上限：0 = 引擎内置（见 int_limit），钳制区间与
+    # api.settings._save_ai_settings 保持一致
+    auto.update({
+        "timeout_sec": _clamp_field(auto_raw, "timeout_sec", 0, 600, 0),
+        "tool_calls": _clamp_field(auto_raw, "tool_calls", 0, 100, 0),
+        "tool_turns": _clamp_field(auto_raw, "tool_turns", 0, 30, 0),
+        "flow_turns": _clamp_field(auto_raw, "flow_turns", 0, 20, 0),
+        "max_repairs": _clamp_field(auto_raw, "max_repairs", 0, 10, 0),
+    })
     return {"ssh": ssh,
             "notes": scene(raw.get("notes") or {}),
             "novel": novel,
             "github": scene(raw.get("github") or {}),
-            "auto": scene(raw.get("auto") or {})}
+            "auto": auto}
+
+
+def context_settings(storage) -> dict:
+    """会话上下文预算（llm 域原值）：`{max_context, compress_at}`，0 = 未启用。
+
+    带会话记忆的 AI 链都从这里取数，判定与压缩一律交给 `context_budget`——
+    临界比例、保底尾块这些口径只在那一个模块里算，别再在各域里各写一份。
+    """
+    reg = llm_registry(storage)
+    return {
+        "max_context": _clamp_field(reg, "max_context", 0, 10 ** 9, 0),
+        "compress_at": _clamp_field(reg, "compress_at", 0, 10 ** 9, 0),
+    }
+
+
+def int_limit(scene: dict | None, key: str, default: int) -> int:
+    """场景设置里的一个「上限」；**0 / 缺省 = 用 default（引擎内置值）**。
+
+    把 0 当「没设」是刻意的：默认行为必须和没有这个设置时一模一样，用户想放开
+    或收紧再填数字。全仓所有「智能体上限」类设置都走这一个函数（小说 AI 的
+    `novels.agent.limit_of` 是本函数的薄委托，自动化 AI 的 `auto_engine.limit_of`
+    同理）——别再在哪个域里各写一份 int 兜底。
+    """
+    try:
+        value = int((scene or {}).get(key) or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value or default
 
 
 def ai_scene_settings(storage, scene: str) -> dict:

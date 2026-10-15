@@ -245,7 +245,9 @@ class ReportApiMixin:
         from ..settings_contract import llm_config
         cfg = llm_config(self.storage, "report")
         cfg["enabled"] = True
-        result, err = reports_mod.llm_refine(str(md), instruction, cfg, history)
+        result, err = reports_mod.llm_refine(
+            str(md), instruction, cfg, history,
+            storage=self.storage, chat_key=f"report:{kind}:{period}")
         if err and not result:
             return 200, {"ok": False, "error": err, "md": None}
         # 精修允许改章节（如「拆结构」），只拦空稿/严重跑短

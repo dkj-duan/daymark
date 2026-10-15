@@ -12,6 +12,9 @@ import logging
 import re
 import time
 
+from ..context_budget import (estimate_tokens, fit_history, msg_tokens,
+                              summary_block)
+
 log = logging.getLogger("vigil.novel_session")
 
 # 单回合动作上限（防止一次塞一打生成任务烧预算）
@@ -671,11 +674,18 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
             "不写正文、不改设定、不落存档、不规划落库——只分析剧情、给建议、"
             "提问题、说取舍。讨论定稿后用户会关掉「讨论」开关再来执行。"
             "查证类工具（看名册/账本/章节/备忘）可以正常用。")
-    msgs = [{"role": "system", "content": system_text + "\n\n【本书现状】\n"
-             + book_context(storage, novel_uid)}]
-    for h in _history_msgs(history, cfg):
-        msgs.append(h)
-    msgs.append({"role": "user", "content": str(user_text or "")[:4000]})
+    head = (system_text + "\n\n【本书现状】\n"
+            + book_context(storage, novel_uid))
+    turn = {"role": "user", "content": str(user_text or "")[:4000]}
+    # 会话历史越过「设置 → AI 设置 → 会话上下文」临界时，最早的几轮折成摘要拼进
+    # system（口径唯一实现在 context_budget，四条带记忆的链共用）
+    kept, summary = fit_history(
+        _history_msgs(history, cfg), cfg=cfg, storage=storage, tag="小说会话",
+        cache_key=f"novel:{session_id}",
+        overhead_tokens=estimate_tokens(head) + msg_tokens(turn))
+    msgs = [{"role": "system", "content": head + summary_block(summary)}]
+    msgs.extend(kept)
+    msgs.append(turn)
 
     ctx = na.ToolContext(storage=storage, novel_uid=novel_uid, run_id="session",
                          cfg=cfg or {})
