@@ -46,7 +46,7 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 - **开发日志**：按天成文的长篇 Markdown 日志（`今日完成 / 进行中 / 问题与风险 / 明日计划` 四段结构），一键从当天的工作记录、Git 提交、完成待办里生成结构化草稿，配置了 LLM 再润色成文（失败自动回落模板），每天到点提醒补写。
 - **Git 提交收集**：监听本地 git 仓库（桌面端可用原生文件夹选择器），每 5 分钟自动同步，按 commit hash 去重，按天归入日报；支持按上传人过滤。
 - **自动化任务**：用一句话描述需求（如「把我这周的提交整理成周报」），AI 把它**编译成一张可复用的节点图**（本地取数 → 本地命令/脚本 → AI 生成），在画布上可逐节点查看、拖拽连线、改参数；之后每天按这张图执行，逐节点留痕（取到什么、产出什么、耗时多久）全程可查，AI 编译过程**分步显示进度**。取数只读：Git 提交记录 / 本地文件 / 本应用数据库，凭据表与私钥路径一律拒读；「执行本地命令 / 脚本」节点可跑构建 / 查询 / 导出类命令与 Python（自带）/ JavaScript（Node）脚本（带超时与输出截断），**危险指令（递归删档、格式化、关机、改注册表、下载即执行等）在落图与执行两道门都被硬性拒绝**。最终结果按内容智能渲染：Markdown 富文本、shell/脚本输出等宽保行。
-- **GitHub 热榜**（与 Git 项目相邻的独立导航项）：新贵榜（近 7 天创建按星标）与星标总榜两个口径，GitHub 官方 Search API 按天缓存、可翻历史日期（只读）；每个项目可单独「AI 解读」——读该仓库 README 全文 + 榜单字段生成中文总结与解释，结果随缓存保存，未配置 AI 时纯列表展示；README 走 raw/jsdelivr/官方 API 三级抓取，可在「设置 → GitHub 热榜 AI」一键 GitHub 官方设备授权（或手动填 Token / 环境变量 `GITHUB_TOKEN`）把接口配额从 60 次/时提到数千次/时。
+- **GitHub 热榜**（与 Git 项目相邻的独立导航项）：**五个口径 × 语言筛选**——**今日榜 / 本周榜 / 本月榜**（GitHub 官方 Trending，按「近 N 天新增 star」排，**不限建库时间**，所以四月的老仓库这周爆火也看得见；官方不提供这三个榜的 API，只能读页面）＋ 新贵榜（近 7 天新建）＋ AI 主题榜（`topic:llm`），语言可切 Python / TypeScript / Rust / Go / Java / JavaScript / C++。按天缓存进本地库、可翻历史日期（只读），调度器**每天按设定时刻自动落榜**（默认 09:00，开关与时刻都在设置里；过了点没抓到的当天会自动补）——「与上一期相比」的字段全靠连续历史。列表带**官方新增星标**、星标日增、**排名升降 / 新进榜 / 连续在榜**，并给疑似刷星的项打**「数据存疑」标注**（fork 反超 star、新建仓库 issue 爆量、爆星却几乎无 fork、同作者多仓库霸榜、**官方标称增量与我们自己两次快照对不上**——2026-10 实测官方 Trending 榜首就是这种农场：标称本周 +21 万★、24.6 万★ 只有 833 个 watcher；一律**只标注不排除**）。官方改了页面结构时**自动降级让 AI 读页面**（抽出的仓库名必须能在原始 HTML 里找到，否则丢弃——防它凭记忆编项目）；没配 AI 就用已解析出的部分，全解析不出来才明确报错，不出空榜。每个项目还能单独「AI 解读」——读该仓库 README 全文 + 榜单字段生成中文四节解读（是什么 / 值得看吗 / 怎么使用 / 部署方式），结果随缓存保存不重复花钱，未配置 AI 时纯列表照常可用；README 走 raw/官方 API/jsdelivr 三级抓取，可在「设置 → 报告与 AI → GitHub 热榜 AI」一键 GitHub 官方设备授权（或手动填 Token / 环境变量 `GITHUB_TOKEN`）把接口配额从 60 次/时提到数千次/时。
 - **AI 对话精修**：周报页支持预设指令（压缩/补成果/拆结构/润色）与自定义要求，确认后保存到存档。
 - **LLM 智能润色**：OpenAI 兼容协议，内置 DeepSeek / 智谱 GLM / 通义千问 / 小米 MiMo / 自定义预设；API Key 掩码保存，连通性一键测试，润色带结构校验（跑偏自动重试并回落模板）——大模型挂了也不会丢日报。日报固定走模板不进 LLM。
 - **邮件推送**：生成即发信（SMTP，SSL/STARTTLS），内置品牌化 Markdown→HTML 排版。
@@ -509,9 +509,10 @@ GET    /api/pdf2cad/status · POST /api/pdf2cad/convert|preview|install|save|dow
 GET    /api/qr/status · POST /api/qr/install|generate|decode|save
 GET    /api/lan/status · POST /api/lan/start|stop|shared/add|shared/remove|received/delete
 
-# GitHub 热榜（当天缓存，refresh=1 强制重抓；AI 解读按项目单独生成）
-GET    /api/trending?scope=new|top&date=YYYY-MM-DD&refresh=1
-POST   /api/trending/item-summarize {scope, date?, repo}  # 单项解读写回 items[i].ai
+# GitHub 热榜（当天缓存，refresh=1 强制重抓；口径与语言的真源是 trending._SCOPE_SPECS/LANGS，清单随接口回传）
+# scope：hot|week|month 走官方 Trending 页（HTML），new|ai 走 Search API
+GET    /api/trending?scope=hot|week|month|new|ai&lang=Python&date=YYYY-MM-DD&refresh=1
+POST   /api/trending/item-summarize {scope, lang?, date?, repo, regen?}  # 单项解读写回 items[i].ai
 
 # IP 工具（两条只读探测）
 GET    /api/ip/info                              # 内网 + 公网归属/代理出口 + DNS 出口
@@ -546,6 +547,7 @@ vigil/
 ├── paths.py            # 资源路径唯一真源：仓库根 / 打包根 / 静态与模型目录（别再自己数 __file__ 层数）
 ├── app.py              # HTTP 服务：静态资源、API 分发、访问密码会话、状态徽章
 ├── settings_contract.py # 设置契约：默认值 / 前端可见形状 / 敏感字段脱敏的唯一来源
+├── context_budget.py   # 会话上下文预算与自动压缩：所有带会话记忆的 AI 链共用这一套
 ├── scheduler.py        # 调度循环 + 线程池 + 防抖状态机 + 报告定时生成 + 同步单飞线程 + 每周备份
 ├── reports.py          # 日报/周报：LLM 润色层 + 报告编排
 ├── reports_build.py    # 报告构建层：git 提交收集、日/周报组装与 HTML 渲染
@@ -649,6 +651,7 @@ tools/
 - **OCR 引擎链**：rapidocr（模型随包，离线）→ winocr → pytesseract → Windows.Media.OCR 兜底。系统 OCR 在部分机器上"引擎可建但识别恒空"，所以主引擎必须是自带模型的 RapidOCR；引擎按可用性动态探测，页内一键安装走镜像链。
 - **截图遮罩（tkinter）**：全屏截图打底 + 暗化图层 + 选区亮块双图层叠加；tkinter 颜色不支持 8 位 alpha、PhotoImage 必须显式绑 master（跨线程 `_default_root` 陷阱）、工具条重画要全量登记删除——这三条都有源码级测试锁定。框选经 API 发起时是长轮询，用户点「确认」后截图与文字一并回传页面。
 - **设置契约**：`settings_contract.py` 是设置项默认值/前端形状/敏感字段脱敏的唯一来源；读写副作用（热键热重载等）仍留在 `vigil/api/settings.py`。
+- **长会话自动压缩**：小说会话、SSH AI、自动化编排、报告精修四条带记忆的链每轮都要把历史一起发出去，越聊越长迟早撞模型上下文上限。`context_budget.py` 是唯一实现：按 UTF-8 字节粗估 token，越过「设置 → AI 设置 → 压缩临界」就把**最早**的若干轮压成一段中文摘要拼进 system（近期原文保底留住），滚动 memo 只压新滑出去的那几轮；摘要失败退回直接截断并写日志。窗口与临界都留 0 = 完全不压，行为与没有这个设置时一致。
 - **图表降采样**：7 天原始心跳可能上万点，接口按 300 桶聚合（延迟取均值、状态取最坏）；图表为手写 SVG（平滑贝塞尔 + 渐变面积），不引图表库。
 - **日历数据两级来源**：节假日/调休走年度接口且**成功即永久缓存**（`cal_days`/`cal_meta`），之后只读本地、失败退避 30 分钟、不预取明年——不会每次都调 API；黄历（农历/干支/宜忌/节气）由 `lunar_python` 纯本地算，缺包只降级为「公历 + 节假日」。
 - **通知隔离**：通知失败永不影响监控主流程，逐渠道返回结果（设置里的"发送测试通知"能直接看每个渠道的成败）。
