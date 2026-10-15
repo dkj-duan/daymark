@@ -10,6 +10,7 @@
    失败时错误必须可见，绝不静默；
 4. **安全边界真的生效**——敏感路径拒读、写 SQL 被拒、AI 节点缺 Key 报错。
 """
+import ast
 import io
 import json
 import os
@@ -1785,6 +1786,58 @@ class FlowChatTest(EngineTestBase):
                         "edges": [{"from": "a", "to": "b"},
                                   {"from": "b", "to": "a"}]})
         self.assertIn("不合法", result["error"])
+
+
+class ChildConsoleGuardTest(unittest.TestCase):
+    """架构守卫：自动化链里每个子进程都必须戴上 CREATE_NO_WINDOW。
+
+    打包版是无控制台的 GUI 进程，spawn git / cmd.exe / python.exe / node.exe
+    这类控制台程序时不带这个标志，Windows 会给子进程新分配一个控制台——
+    用户看到的就是「定时任务到点弹黑窗」。2026-10 漏的是 git 取数节点
+    （shell_run / script_run 当时都已经戴帽），所以这道闸按 spawn 点逐个钉。
+    """
+
+    _MODULES = ("auto_engine.py", "notify.py", "scheduler.py")
+    _SPAWN_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
+
+    def _spawn_calls(self, node):
+        """识别 subprocess 的 spawn 调用：`subprocess.run(...)` 与直接导入的 `run(...)`。"""
+        f = node.func
+        if isinstance(f, ast.Attribute):
+            holder = f.value
+            if isinstance(holder, ast.Name) and holder.id == "subprocess":
+                return f.attr if f.attr in self._SPAWN_FUNCS else None
+            return None
+        if isinstance(f, ast.Name):
+            return f.id if f.id in self._SPAWN_FUNCS else None
+        return None
+
+    def test_every_spawn_hides_the_console(self):
+        pkg = os.path.join(ROOT, "vigil")
+        offenders = []
+        scanned = 0
+        for fn in self._MODULES:
+            path = os.path.join(pkg, fn)
+            self.assertTrue(os.path.isfile(path), f"自动化链模块不见了：{path}")
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read(), filename=path)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = self._spawn_calls(node)
+                if not name:
+                    continue
+                scanned += 1
+                # 显式 creationflags，或经 **kwargs 走 deps/video_tools 那种公共参数
+                covered = any(kw.arg == "creationflags" or kw.arg is None
+                              for kw in node.keywords)
+                if not covered:
+                    offenders.append(f"{fn}:{node.lineno} subprocess.{name}()")
+        self.assertGreaterEqual(scanned, 4, "扫描没命中 spawn 点，守卫已失效")
+        self.assertFalse(
+            offenders,
+            "以下子进程调用没带 creationflags，打包版会闪黑控制台窗：\n  "
+            + "\n  ".join(offenders))
 
 
 if __name__ == "__main__":

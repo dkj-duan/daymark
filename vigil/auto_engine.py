@@ -67,6 +67,11 @@ DELIVER_TIMEOUT_S = 30
 MEMORY_MAX_CHARS = 8000       # 「参考上次产出」注入提示词的截断长度
 CONDITION_DATA_MAX = 4000     # 条件判断拿到上游数据的截断长度
 
+# 子进程一律「戴帽」：打包版是无控制台的 GUI 进程，spawn git / cmd / python / node
+# 这类控制台程序时不带 CREATE_NO_WINDOW，Windows 就给每一个新分配控制台黑窗
+# （定时任务无人值守时尤其明显——用户看到的是「到点就弹黑框」）。
+_CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
 # AI 自愈：只服务「确定性失败」的节点——SQL 写错表、路径拼错、命令退出码非零、
 # 接口地址拼错。ai_generate / condition 的失败多是网络或配置，参数没修的价值。
 REPAIRABLE_TYPES = ("local_fetch", "shell_run", "script_run", "http_fetch")
@@ -615,7 +620,7 @@ def _read_git_log(path: str, since, author, limit: int) -> str:
         args.append(f"--author={author}")
     try:
         proc = subprocess.run(args, capture_output=True, timeout=GIT_TIMEOUT_S,
-                              check=False)
+                              check=False, creationflags=_CREATE_NO_WINDOW)
     except FileNotFoundError:
         raise RuntimeError("找不到 git 命令，请确认已安装并加入 PATH") from None
     except subprocess.TimeoutExpired:
@@ -665,11 +670,8 @@ def _exec_local_fetch(node: dict, storage, inputs: list) -> str:
     raise RuntimeError(f"未知的数据来源：{source}")
 
 
-# Windows 控制台默认 GBK（chcp 936），纯 utf-8 解中文输出会整段乱码
-_CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-
-
 def _decode_cmd_output(data) -> str:
+    """Windows 控制台默认 GBK（chcp 936），纯 utf-8 解中文输出会整段乱码。"""
     raw = data or b""
     try:
         return raw.decode("utf-8")
