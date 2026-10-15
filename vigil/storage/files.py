@@ -100,7 +100,7 @@ class FilesStorageMixin:
         return len(keys)
 
     def file_index_stat_map(self, root: str) -> dict:
-        """一整根文件的 (size, mtime, is_dir, 有内容?) 快照：增量扫描据此跳过未变行。
+        """一整根文件的 (size, mtime, is_dir, 有内容?, 有拼音?) 快照：增量扫描据此跳过未变行。
 
         分块读取、块间释放锁——百万级索引一次性 fetchall 会把全局锁按住数秒
         （每小时的增量刷新都会来一发），分块后其它请求能插空执行。
@@ -111,14 +111,15 @@ class FilesStorageMixin:
             with self._lock:
                 rows = self._db.execute(
                     "SELECT id, path_key, size, mtime, is_dir,"
-                    " (content != '') AS has_content"
+                    " (content != '') AS has_content,"
+                    " (py_init != '') AS has_py"
                     " FROM file_index WHERE root = ? AND id > ? ORDER BY id LIMIT 20000",
                     (root, last_id)).fetchall()
             if not rows:
                 break
             for row in rows:
                 out[row["path_key"]] = (row["size"], row["mtime"], row["is_dir"],
-                                        row["has_content"])
+                                        row["has_content"], row["has_py"])
             last_id = rows[-1]["id"]
         return out
 

@@ -70,11 +70,15 @@ def pinyin_available() -> bool:
         return False
 
 
+def _has_hanzi(name: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in name)
+
+
 def _pinyin_columns(name: str) -> tuple:
     """(首字母, 全拼)。仅对含汉字的名称计算；缺 pypinyin / 计算异常都返回空串
     （降级为纯名称匹配，不挡索引）。全拼/首字母都取名字主名（去扩展名）。"""
     stem = os.path.splitext(str(name or ""))[0]
-    if not any("\u4e00" <= ch <= "\u9fff" for ch in stem):
+    if not _has_hanzi(stem):
         return "", ""
     try:
         from pypinyin import lazy_pinyin
@@ -137,7 +141,8 @@ def scan(storage, roots, custom_excludes=(), on_progress=None, should_stop=None,
 def _scan_root(storage, root, excludes, stats, on_progress, should_stop,
                index_content: bool):
     root_norm = os.path.normcase(root.rstrip("\\/"))
-    known = storage.file_index_stat_map(root_norm)     # path_key -> (size,mtime,dir,内容?)
+    known = storage.file_index_stat_map(root_norm)     # path_key -> (size,mtime,dir,内容?,拼音?)
+    pinyin_ok = pinyin_available()                     # 装了 pypinyin：缺拼音的旧行本轮补上
     storage.file_index_scan_begin()
     rows, seen = [], []
     stack = [(root, 1)]
@@ -164,7 +169,7 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop,
             mtime = int(st.st_mtime * 1000)
             seen.append((key,))
             if _is_changed(known.get(key), size, mtime, is_dir, index_content,
-                           entry.name if not is_dir else ""):
+                           entry.name if not is_dir else "", pinyin_ok=pinyin_ok):
                 content = ""
                 if index_content and not is_dir:
                     content = _fm.read_text_snippet(path)
@@ -191,17 +196,20 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop,
 
 
 def _is_changed(known_row, size: int, mtime: int, is_dir: bool,
-                index_content: bool = False, name: str = "") -> bool:
-    """增量比对：与库中 (size, mtime, is_dir, 有内容?) 快照判断该行是否要重写。
+                index_content: bool = False, name: str = "",
+                pinyin_ok: bool = False) -> bool:
+    """增量比对：与库中 (size, mtime, is_dir, 有内容?, 有拼音?) 快照判断该行是否要重写。
 
     文件按毫秒精确比对；目录的 mtime 会被子项增删拨动，且 NTFS 目录元数据
     存在毫秒级懒写（stat 可能先读到旧值、稍后才落定）——给 2 秒容差，
     否则每次重扫都会为同一目录空转重写。真变化（≥2s）照常刷新。
     开启了内容索引时，「文本类文件但库里没有内容」也要补写一次（首扫/开关打开后）。
+    拼音同理自愈：装了 pypinyin 后，「中文名但库里没有拼音」补写一次——
+    否则旧索引（装包前建的）永远不会出现拼音命中，而增量扫描平时跳过未变行。
     """
     if known_row is None:
         return True
-    k_size, k_mtime, k_dir, k_has_content = known_row
+    k_size, k_mtime, k_dir, k_has_content, k_has_py = known_row
     if k_dir != (1 if is_dir else 0):
         return True
     if is_dir:
@@ -209,6 +217,8 @@ def _is_changed(known_row, size: int, mtime: int, is_dir: bool,
     if (k_size, k_mtime) != (size, mtime):
         return True
     if index_content and not k_has_content and _ext_of(name) in _CONTENT_EXTS:
+        return True
+    if pinyin_ok and not k_has_py and _has_hanzi(os.path.splitext(str(name or ""))[0]):
         return True
     return False
 

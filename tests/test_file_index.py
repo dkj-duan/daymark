@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -195,6 +196,34 @@ class SearchTest(ScanBase):
             self.skipTest("未安装 pypinyin，拼音搜索按设计降级")
         self.assertEqual(self._names("jdbg"), {"季度报告.md"})
         self.assertEqual(self._names("jidubaogao"), {"季度报告.md"})
+
+    def test_pinyin_backfill_after_install(self):
+        """先按「没装 pypinyin」扫一遍（拼音列为空），再按装上后的口径重扫：
+        中文名行必须自愈补写拼音——否则装包前建的旧索引永远搜不到拼音
+        （增量扫描平时跳过未变行，不做这个补写就永远补不上）。"""
+        storage2 = Storage(":memory:")
+
+        def _scan2():
+            self.assertTrue(FI.try_begin_scan())
+            try:
+                return FI.scan(storage2, [self.root])
+            finally:
+                FI.end_scan()
+
+        with mock.patch.object(FI, "pinyin_available", return_value=False), \
+                mock.patch.object(FI, "_pinyin_columns", return_value=("", "")):
+            _scan2()
+        self.assertEqual(
+            {r["name"] for r in FI.search(storage2, "jdbg")["results"]}, set())
+        if not FI.pinyin_available():
+            storage2.close()
+            self.skipTest("未安装 pypinyin，自愈回填按设计降级")
+        stats = _scan2()
+        self.assertGreaterEqual(stats["updated"], 1)   # 只有汉字名行被补写
+        self.assertEqual(
+            {r["name"] for r in FI.search(storage2, "jdbg")["results"]},
+            {"季度报告.md"})
+        storage2.close()
 
 
 class ContentSearchTest(ScanBase):
