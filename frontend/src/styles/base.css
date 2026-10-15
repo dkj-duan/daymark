@@ -133,7 +133,12 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4d5668; b
 }
 .ant-btn:not(.ant-btn-loading):not(:disabled):active { transform: scale(.96); }
 /* 自定义交互按钮（mem-item / lc-item / trend-col / rec-mon 等原生 button）；
-   side-toggle 依赖 transform 定位、tb-card 有 3D 倾斜组合，各自处理 */
+   side-toggle 依赖 transform 定位、tb-card 有 3D 倾斜组合，各自处理。
+   ⚠️ 这条会**整条覆盖**元素自己的 transform：凡靠 `left:50% + translateX(-50%)`
+   居中的原生按钮，一按就被拽离原位、mouseup 落到别处、click 再也不触发
+   （2026-10-15 自动编排胶囊「点好几次打不开」即此）。所以浮层居中**别用 transform**，
+   改写 `left/right:0 + margin-inline:auto`。这里不能换成独立 `scale` 属性——
+   首页 / 小说 / SSH 另有 6 处自己写 `:active{transform}` 的按压，换了会双重缩放。 */
 button:not(.ant-btn):not(.side-toggle):not(.tb-card):not(:disabled):active {
   transform: scale(.98);
 }
