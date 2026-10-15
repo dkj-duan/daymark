@@ -1,4 +1,5 @@
-"""同步核心：merge_rows 纯函数表驱动 + 快照往返 + push/pull 闭环（内存云）。
+"""同步核心：merge_rows 纯函数表驱动 + 快照往返 + push/pull 闭环（内存云）
++ 脏字段容错（2026-10-15 日期字符串把整轮 pull 打死的事故回归）。
 
 merge_rows 是全方案唯一"错了会丢用户数据"的地方，测试密度最高。
 """
@@ -6,17 +7,27 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.fixture_cloud import MemoryCloud
 from vigil.cloud import CloudError
-from vigil.storage import Storage
+from vigil.storage import Storage, to_int
 from vigil.sync import (SNAPSHOT_FORMAT, SnapshotError, auto_sync_on,
                         build_snapshot, cfg_ready, discover_spaces, device_id,
                         merge_rows, note_content, parse_snapshot, run_once,
                         settings, snapshot_bytes)
+
+# 真实事故里的两种脏时间格式（rookie-f09505 快照 16 行 created_at 就长这样）
+DIRTY_DT = "2026-10-14 23:52:36"
+DIRTY_ISO = "2026-10-15T01:24:27"
+
+
+def ms_of(text, fmt="%Y-%m-%d %H:%M:%S"):
+    """测试期望值：日期字符串 → 本地时区毫秒（与 to_int 同一把尺，独立算）。"""
+    return int(time.mktime(time.strptime(text, fmt))) * 1000
 
 
 def mkrow(uid, rev_at, device, title="t", body="b", deleted=None):
@@ -296,6 +307,167 @@ class DiscoverTest(unittest.TestCase):
         }
         spaces = discover_spaces(cloud, {"prefix": "daymark"})
         self.assertEqual(spaces, ["sp1", "sp2"])
+
+
+class ToIntGateTest(unittest.TestCase):
+    """storage.to_int：同步收/发两端共用的脏标量归一唯一闸。"""
+
+    def test_numeric_passthrough(self):
+        self.assertEqual(to_int(1791993181850), 1791993181850)
+        self.assertEqual(to_int("1791993181850"), 1791993181850)
+        self.assertEqual(to_int(1791993181850.0), 1791993181850)
+        self.assertEqual(to_int(True), 1)
+        self.assertEqual(to_int(None), 0)
+        self.assertEqual(to_int(""), 0)
+
+    def test_datetime_strings_become_ms(self):
+        """事故的两种格式都转毫秒；带毫秒尾巴的 ISO 也能转。"""
+        self.assertEqual(to_int(DIRTY_DT), ms_of(DIRTY_DT))
+        self.assertEqual(to_int(DIRTY_ISO), ms_of(DIRTY_ISO, "%Y-%m-%dT%H:%M:%S"))
+        self.assertEqual(to_int(DIRTY_ISO + ".123"), ms_of(DIRTY_ISO, "%Y-%m-%dT%H:%M:%S"))
+
+    def test_unparseable_falls_back_and_logs(self):
+        """解析不了回落 default 并记 warning——不许静默吞（也不许抛）。"""
+        with self.assertLogs("vigil.storage", level="WARNING") as cm:
+            got = to_int("不是时间", default=7)
+        self.assertEqual(got, 7)
+        self.assertTrue(any("不是时间" in line for line in cm.output))
+
+
+class DirtyRowTest(unittest.TestCase):
+    """对端/本机行混进日期字符串：落库各 int() 触点与 LWW 裁决都不许抛
+    （2026-10-15 事故：rookie-f09505 的 16 行 created_at 是字符串，
+    `int()` 让此后每一轮 pull 全部失败）。"""
+
+    def _storage(self):
+        s = Storage(os.path.join(tempfile.mkdtemp(), "t.db"))
+        self.addCleanup(s.close)
+        return s
+
+    def test_merge_rows_dirty_rev_at(self):
+        """rev_at 是日期字符串：merge_rows 不抛，按解析后的毫秒走 LWW。"""
+        rem = mkrow("u1", DIRTY_DT, "B")
+        loc_older = mkrow("u1", ms_of(DIRTY_DT) - 1000, "", title="本地稍旧")
+        plan = merge_rows({"u1": loc_older}, [rem])
+        self.assertEqual(plan["apply"], [rem])          # 远端新 → 应用
+        loc_newer = mkrow("u1", ms_of(DIRTY_DT) + 60_000, "", title="本地更新")
+        plan2 = merge_rows({"u1": loc_newer}, [rem])
+        self.assertEqual(plan2["apply"], [])            # 本地新 → 远端跳过
+        self.assertEqual(plan2["skipped"], 1)
+
+    def test_apply_remote_note_dirty_times_land_as_integer_ms(self):
+        s = self._storage()
+        row = mkrow("u1", DIRTY_DT, "B", title="远端")
+        row["created_at"] = DIRTY_DT
+        row["updated_at"] = DIRTY_ISO
+        s.apply_remote_note(row)
+        got = s.get_note("u1")
+        self.assertEqual(got["rev_at"], ms_of(DIRTY_DT))
+        self.assertEqual(got["created_at"], ms_of(DIRTY_DT))
+        self.assertEqual(got["updated_at"], ms_of(DIRTY_ISO, "%Y-%m-%dT%H:%M:%S"))
+        self.assertFalse(got["deleted"])
+        cols = s._db.execute(
+            "SELECT typeof(rev_at) a, typeof(created_at) b, typeof(updated_at) c "
+            "FROM notes WHERE uid = 'u1'").fetchone()
+        self.assertEqual((cols["a"], cols["b"], cols["c"]),
+                         ("integer", "integer", "integer"))
+
+    def test_apply_remote_note_dirty_tombstone_stays_deleted(self):
+        """脏 deleted_at：能转毫秒按毫秒记删除；转不了也按"已删"保守处理
+        （墓碑永不清理的既有口径——宁可留墓碑，不赌复活）。"""
+        s = self._storage()
+        row_a = mkrow("u2", 1000, "B", deleted=DIRTY_DT)
+        s.apply_remote_note(row_a)
+        got_a = s.get_note("u2")
+        self.assertTrue(got_a["deleted"])
+        self.assertEqual(got_a["deleted_at"], ms_of(DIRTY_DT))
+        row_b = mkrow("u3", 1000, "B", deleted="乱码值")
+        with self.assertLogs("vigil.storage", level="WARNING"):
+            s.apply_remote_note(row_b)
+        got_b = s.get_note("u3")
+        self.assertTrue(got_b["deleted"])               # 有值即已删
+        typeof = s._db.execute(
+            "SELECT typeof(deleted_at) t FROM notes WHERE uid = 'u3'").fetchone()
+        self.assertEqual(typeof["t"], "integer")         # 库里不留 TEXT
+
+    def test_apply_remote_attachment_dirty_fields(self):
+        s = self._storage()
+        att = {"id": "a1", "note_uid": "n1", "sha256": "ab" * 32, "kind": "file",
+               "name": "f.txt", "caption": "", "position": "3",
+               "device_id": "B", "rev_at": DIRTY_DT,
+               "created_at": DIRTY_ISO, "deleted_at": None, "size": 7}
+        self.assertEqual(s.apply_remote_attachment(att), "added")
+        rows = s.note_attachments("n1")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["position"], 3)
+        self.assertEqual(rows[0]["rev_at"], ms_of(DIRTY_DT))
+        self.assertEqual(rows[0]["created_at"], ms_of(DIRTY_ISO, "%Y-%m-%dT%H:%M:%S"))
+        # 同一行再拉一次（rev_at 相等）→ 幂等 unchanged
+        self.assertEqual(s.apply_remote_attachment(att), "unchanged")
+
+
+class PushPullDirtyTest(unittest.TestCase):
+    """push/pull 闭环两端的脏字段护栏（复用 PushPullTest 的内存云骨架）。"""
+
+    def setUp(self):
+        self.dir_a = tempfile.mkdtemp(prefix="a-")
+        self.dir_b = tempfile.mkdtemp(prefix="b-")
+        self.a = Storage(os.path.join(self.dir_a, "vigil.db"))
+        self.b = Storage(os.path.join(self.dir_b, "vigil.db"))
+        self.cloud = MemoryCloud()
+        cfg = {"enabled": True, "provider": "oss", "bucket": "bk",
+               "prefix": "daymark", "space_id": "sp1", "region": "oss-cn-x",
+               "access_key_id": "ak", "access_key_secret": "sk",
+               "image_pull_max_mb": 20}
+        self.a.set_setting("sync", cfg)
+        self.b.set_setting("sync", cfg)
+
+    def tearDown(self):
+        self.a.close()
+        self.b.close()
+
+    def test_pull_survives_dirty_device_snapshot(self):
+        """对端快照混进日期字符串：整轮 pull 照常完成、last_error 干净。
+        这是 2026-10-15「同步任务 pull 失败：invalid literal for int()…」
+        的直接回归——修前 apply_remote_note 的 int(created_at) 必抛。"""
+        note = mkrow("ghost-1", DIRTY_DT, "ghost-dev", title="远端脏行")
+        note["created_at"] = DIRTY_DT
+        note["updated_at"] = DIRTY_ISO
+        upload = {"id": "up-1", "name": "u.txt", "desc": "", "type": "txt",
+                  "key": "k", "size": 4, "done": 4, "progress": 100,
+                  "state": "done", "url": "", "error": "",
+                  "created_at": DIRTY_ISO, "updated_at": DIRTY_DT,
+                  "deleted_at": 0}
+        snap = {"format": SNAPSHOT_FORMAT, "app": "daymark",
+                "device_id": "ghost-dev", "space_id": "sp1",
+                "generated_at": 1792005510007, "notes": [note],
+                "attachments": [], "blobs": [], "uploads": [upload]}
+        self.cloud.store["daymark/sp1/v1/devices/ghost-dev.json"] = snapshot_bytes(snap)
+
+        out = run_once(self.b, "pull", client=self.cloud)
+        self.assertEqual(out["applied"], 1)
+        self.assertEqual(out["files"], 1)                # 脏 updated_at 解析后参与 LWW
+        self.assertEqual(self.b.get_sync_state("last_error"), "")
+        got = self.b.get_note("ghost-1")
+        self.assertIsInstance(got["created_at"], int)
+        self.assertEqual(got["created_at"], ms_of(DIRTY_DT))
+
+    def test_push_strips_dirty_local_fields(self):
+        """本机库混进日期字符串（仓库外直写库）：出快照归一成毫秒，
+        别把脏值推上云——对端老版本的 int() 同样会炸。"""
+        n = self.a.add_note(title="本机", body="x")
+        # SQLite INTEGER 亲和：非数字文本按 TEXT 存，模拟脚本节点/手工改库
+        self.a._db.execute(
+            "UPDATE notes SET created_at = ?, rev_at = ? WHERE uid = ?",
+            (DIRTY_DT, DIRTY_ISO, n["uid"]))
+        self.a._db.commit()
+        run_once(self.a, "push", client=self.cloud)
+        back = parse_snapshot(
+            self.cloud.store[f"daymark/sp1/v1/devices/{device_id(self.a)}.json"])
+        got = back["notes"][0]
+        self.assertEqual(got["created_at"], ms_of(DIRTY_DT))
+        self.assertEqual(got["rev_at"], ms_of(DIRTY_ISO, "%Y-%m-%dT%H:%M:%S"))
+        self.assertIsInstance(got["created_at"], int)
 
 
 if __name__ == "__main__":

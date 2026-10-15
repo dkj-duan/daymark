@@ -1,10 +1,55 @@
-"""存储层纯函数工具：时间戳、LIKE 搜索片段、作者过滤、重复规则、数据目录标记。"""
+"""存储层纯函数工具：时间戳、脏标量归一 to_int、LIKE 搜索片段、作者过滤、重复规则、数据目录标记。"""
+import logging
 import os
 import time
+
+log = logging.getLogger("vigil.storage")
+
+# to_int 认的日期时间格式：快照里真实出现过空格与 T 两种分隔（2026-10-15 事故
+# 的 16 行里两种都有），分钟精度兜底、带秒常见；都按本地时区转毫秒。
+_DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S",
+               "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d")
 
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def to_int(value, default=0) -> int:
+    """脏标量 → int 的唯一闸（时间字段还能吃日期字符串）。
+
+    2026-10-15 真实事故：设备 rookie-f09505 的云端快照里 16 行 created_at 是
+    '2026-10-14 23:52:36' 这类日期字符串，pull 侧 `int()` 抛 ValueError →
+    此后每一轮拉取全灭，日志只剩 scheduler 一行「同步任务 pull 失败」。
+    规则：数字照转；常见日期格式按本地时区转毫秒；都不行回落 default 并记
+    warning——一行脏数据既不许拖垮整轮同步，也不许静默吞掉。
+    调用点覆盖同步收端（apply_remote_* / merge_rows）与出端（snapshot_rows），
+    别再出现第四种散装 int() 强转。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):        # bool 是 int 子类，脏 JSON true/false 单独走
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value)
+    s = str(value).strip()
+    if not s:
+        return default
+    try:
+        return int(s)
+    except ValueError:
+        pass
+    try:
+        return int(float(s))           # "1791993181850.0" / 科学计数法
+    except ValueError:
+        pass
+    base = s.split(".")[0]             # "…01:24:27.123" 丢掉毫秒尾巴再试
+    for fmt in _DT_FORMATS:
+        try:
+            return int(time.mktime(time.strptime(base, fmt))) * 1000
+        except ValueError:
+            continue
+    log.warning("同步字段无法按整数/日期解析，按 %s 处理：%r", default, s[:60])
+    return default
 
 
 def normalize_author_filter(value) -> str:

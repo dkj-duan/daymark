@@ -1,5 +1,5 @@
 """内容寻址 blob 与笔记附件的存取 Mixin，由 storage_core.Storage 组合。"""
-from .util import now_ms
+from .util import now_ms, to_int
 
 
 class BlobStorageMixin:
@@ -11,7 +11,8 @@ class BlobStorageMixin:
     def ensure_blob(self, sha256: str, size=None, mime="", ext="",
                     rel_path="", download_state=None):
         """blob 行不存在则建（同步合并附件可能先于字节到达本机）；
-        已存在则只补空缺的元数据，绝不覆盖本机的上传/下载状态。"""
+        已存在则只补空缺的元数据，绝不覆盖本机的上传/下载状态。
+        size 过 to_int：可能来自对端快照的脏字段。"""
         with self._lock:
             row = self._db.execute(
                 "SELECT * FROM blobs WHERE sha256 = ?", (sha256,)).fetchone()
@@ -19,13 +20,13 @@ class BlobStorageMixin:
                 self._db.execute(
                     "INSERT INTO blobs (sha256, size, mime, ext, rel_path, download_state, "
                     "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (sha256, int(size or 0), mime or "", ext or "", rel_path or "",
+                    (sha256, to_int(size), mime or "", ext or "", rel_path or "",
                      download_state or "missing", now_ms()))
                 self._db.commit()
                 return self.get_blob(sha256)
             fixes = {}
             if not row["size"] and size:
-                fixes["size"] = int(size)
+                fixes["size"] = to_int(size)
             if not row["mime"] and mime:
                 fixes["mime"] = mime
             if not row["ext"] and ext:

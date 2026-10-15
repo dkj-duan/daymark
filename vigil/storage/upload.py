@@ -2,8 +2,14 @@
 
 跨设备同步：非 uploading 行（含删除墓碑）进快照，拉取端按 updated_at LWW
 合并（merge_remote_uploads）；文件本体始终留在 OSS，其他机器点链接即取。
+对端行的数字/时间字段一律过 to_int（脏值转毫秒/回落并留 warning，
+不许拖垮整轮拉取）。
 """
-from .util import like_all, now_ms
+import logging
+
+from .util import like_all, now_ms, to_int
+
+log = logging.getLogger("vigil.storage.upload")
 
 
 class UploadStorageMixin:
@@ -86,7 +92,7 @@ class UploadStorageMixin:
                 if not rid or r.get("state") == "uploading":
                     continue
                 try:
-                    r_updated = int(r.get("updated_at") or 0)
+                    r_updated = to_int(r.get("updated_at"))
                     if r_updated > max_remote:
                         max_remote = r_updated
                     if r_updated <= 0:
@@ -95,14 +101,14 @@ class UploadStorageMixin:
                         "SELECT updated_at, deleted_at FROM uploads WHERE id = ?",
                         (rid,)).fetchone()
                     if local is not None:
-                        l_updated = int(local["updated_at"] or 0)
+                        l_updated = to_int(local["updated_at"])
                         if r_updated < l_updated:
                             continue
                         if r_updated == l_updated:
                             # 同毫秒平局：墓碑优先——把已删文件"复活"比
                             # 多应用一次删除糟糕得多（跨设备时钟本就可能撞）
-                            r_del = int(r.get("deleted_at") or 0)
-                            l_del = int(local["deleted_at"] or 0)
+                            r_del = to_int(r.get("deleted_at"))
+                            l_del = to_int(local["deleted_at"])
                             if not (r_del and not l_del):
                                 continue
                     self._db.execute(
@@ -112,14 +118,16 @@ class UploadStorageMixin:
                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)",
                         (rid, str(r.get("name") or ""), str(r.get("desc") or ""),
                          str(r.get("type") or ""), str(r.get("key") or ""),
-                         int(r.get("size") or 0), int(r.get("done") or 0),
-                         int(r.get("progress") or 0),
+                         to_int(r.get("size")), to_int(r.get("done")),
+                         to_int(r.get("progress")),
                          str(r.get("state") or "done"), str(r.get("url") or ""),
                          str(r.get("error") or ""),
-                         int(r.get("created_at") or 0), r_updated,
-                         int(r.get("deleted_at") or 0)))
-                except (TypeError, ValueError):
-                    continue    # 单行脏数据跳过，不拖垮整轮拉取
+                         to_int(r.get("created_at")), r_updated,
+                         to_int(r.get("deleted_at"))))
+                except (TypeError, ValueError) as e:
+                    # 单行脏数据跳过，不拖垮整轮拉取；必须留痕（静默丢行＝玄学丢文件）
+                    log.warning("同步跳过无法解析的文件行 %s：%s", rid, e)
+                    continue
                 applied += 1
             if max_remote > 0:
                 cur = self._db.execute(

@@ -26,7 +26,7 @@ import logging
 import os
 import threading
 
-from .storage import now_ms
+from .storage import now_ms, to_int
 
 log = logging.getLogger("vigil.sync")
 
@@ -205,7 +205,9 @@ def note_content(row: dict) -> tuple:
 
 
 def _lww_key(row: dict) -> tuple:
-    return (int(row.get("rev_at") or 0), str(row.get("device_id") or ""))
+    # rev_at 过 to_int：对端/本机脏行可能是日期字符串，直接 int() 会让
+    # merge_rows（纯函数、拉取第一步）抛 ValueError 打死整轮 pull
+    return (to_int(row.get("rev_at")), str(row.get("device_id") or ""))
 
 
 def merge_rows(local_by_uid: dict, remote_rows: list, my_device: str = "") -> dict:

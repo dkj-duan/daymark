@@ -1,10 +1,33 @@
 """跨设备同步的存取 Mixin：混合逻辑钟、设备身份、远端行落库与快照读取。
 
 _hlc_next / sync_device_id 是同步语义（被 notes/blobs 域经 self 调用），归本域。
+
+数字/时间字段（对端行、本机库脏值）一律过 `util.to_int` 再用——远端快照混进
+日期字符串会把整轮 pull 打死（见 to_int 的 2026-10-15 事故注释），出端
+snapshot_rows 同样归一，别把脏值推上云给老版本对端埋雷。
 """
 import sqlite3
 
-from .util import now_ms
+from .util import now_ms, to_int
+
+# 快照出端要归一的数字/时间列（按表）。deleted_at 只对值非 NULL 时归一——
+# notes/attachments 活 = NULL、uploads 活 = 0，两种约定都靠"NULL/0 原样过"
+# 保住，不让护栏改写生死语义。
+_SNAPSHOT_INT_COLS = {
+    "notes": ("pinned", "rev", "rev_at", "created_at", "updated_at", "deleted_at"),
+    "attachments": ("position", "rev_at", "created_at", "deleted_at"),
+    "blobs": ("size",),
+    "uploads": ("size", "done", "progress", "created_at", "updated_at", "deleted_at"),
+}
+
+
+def _coerce_out_row(row: dict, cols: tuple) -> dict:
+    """出端护栏：脏（非 int）数字列过 to_int；NULL 原样保留 NULL 语义。"""
+    for c in cols:
+        v = row.get(c)
+        if v is not None and not isinstance(v, int):
+            row[c] = to_int(v)
+    return row
 
 
 class SyncStorageMixin:
@@ -53,8 +76,12 @@ class SyncStorageMixin:
 
     def apply_remote_note(self, row: dict) -> str:
         """远端笔记按原样落库（保留它的 rev/rev_at，后续比较才稳定）。
-        返回 'applied'。调用方保证已经过 merge_rows 判定。"""
-        t = row.get("updated_at") or row.get("rev_at") or now_ms()
+        返回 'applied'。调用方保证已经过 merge_rows 判定。
+        时间/数字列过 to_int：对端可能推来日期字符串（rookie 事故），脏值
+        转毫秒、转不了回落——NULL 语义只保留给 deleted_at（活= NULL）。"""
+        t = to_int(row.get("updated_at")) or to_int(row.get("rev_at")) or now_ms()
+        raw_deleted = row.get("deleted_at")
+        deleted_ms = None if raw_deleted is None else to_int(raw_deleted)
         self._execute(
             "INSERT INTO notes (uid, title, body, tags, day, pinned, word_count, "
             "device_id, rev, rev_at, created_at, updated_at, deleted_at) "
@@ -67,10 +94,11 @@ class SyncStorageMixin:
             "deleted_at = excluded.deleted_at",
             (row["uid"], row.get("title") or "", row.get("body") or "",
              row.get("tags") or "", row.get("day") or "",
-             1 if row.get("pinned") else 0, self._note_word_count(row.get("body") or ""),
-             row.get("device_id") or "", int(row.get("rev") or 1),
-             int(row.get("rev_at") or 0), int(row.get("created_at") or t), t,
-             row.get("deleted_at")))
+             1 if to_int(row.get("pinned")) else 0,
+             self._note_word_count(row.get("body") or ""),
+             row.get("device_id") or "", to_int(row.get("rev")) or 1,
+             to_int(row.get("rev_at")), to_int(row.get("created_at")) or t, t,
+             deleted_ms))
         return "applied"
 
     def apply_remote_attachment(self, row: dict) -> str:
@@ -100,24 +128,26 @@ class SyncStorageMixin:
                     "position, device_id, rev_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (aid, note_uid, key_sha, row.get("kind") or "file",
                      row.get("name") or "", row.get("caption") or "",
-                     int(row.get("position") or 0), row.get("device_id") or "",
-                     int(row.get("rev_at") or 0),
-                     int(row.get("created_at") or now_ms())))
+                     to_int(row.get("position")), row.get("device_id") or "",
+                     to_int(row.get("rev_at")),
+                     to_int(row.get("created_at")) or now_ms()))
                 self._blob_ref(key_sha, 1)
                 self._db.commit()
                 return "added"
-            if int(row.get("rev_at") or 0) <= int(local["rev_at"] or 0):
+            if to_int(row.get("rev_at")) <= to_int(local["rev_at"]):
                 return "unchanged"
             # 远端更新：应用内容；活跃状态变化要修 refs
             if bool(local["deleted_at"] is None) != remote_alive:
                 self._blob_ref(key_sha, 1 if remote_alive else -1)
+            upd_deleted = (None if row.get("deleted_at") is None
+                           else to_int(row.get("deleted_at")))
             self._db.execute(
                 "UPDATE attachments SET kind = ?, name = ?, caption = ?, position = ?, "
                 "device_id = ?, rev_at = ?, deleted_at = ? WHERE id = ?",
                 (row.get("kind") or "file", row.get("name") or "",
-                 row.get("caption") or "", int(row.get("position") or 0),
-                 row.get("device_id") or "", int(row.get("rev_at") or 0),
-                 row.get("deleted_at"), local["id"]))
+                 row.get("caption") or "", to_int(row.get("position")),
+                 row.get("device_id") or "", to_int(row.get("rev_at")),
+                 upd_deleted, local["id"]))
             self.ensure_blob(key_sha, size=row.get("size"))
             self._db.commit()
             return "tombstoned" if not remote_alive else "updated"
@@ -137,7 +167,7 @@ class SyncStorageMixin:
                 self._db.execute(
                     "INSERT INTO blobs (sha256, size, mime, ext, download_state, created_at) "
                     "VALUES (?, ?, ?, ?, 'missing', ?)",
-                    (sha, int(r.get("size") or 0), r.get("mime") or "",
+                    (sha, to_int(r.get("size")), r.get("mime") or "",
                      r.get("ext") or "", now_ms()))
                 added += 1
             self._db.commit()
@@ -146,7 +176,10 @@ class SyncStorageMixin:
     def snapshot_rows(self) -> dict:
         """全量快照行：笔记含墓碑，附件含墓碑，blob 只带元数据。
         文件库记录含墓碑但不含 uploading 瞬态（还在传的行等终态再同步，
-        也避免把本机临时文件路径带给别的设备）。"""
+        也避免把本机临时文件路径带给别的设备）。
+        出端护栏：数字/时间列过 to_int 归一（NULL 保留），本机库里若混进
+        日期字符串（仓库外脚本直写库），也绝不带上云——对端老版本的
+        `int()` 同样会炸。"""
         with self._lock:
             notes = [dict(r) for r in self._db.execute(
                 "SELECT uid, title, body, tags, day, pinned, device_id, rev, rev_at, "
@@ -162,6 +195,10 @@ class SyncStorageMixin:
                 "SELECT id, name, desc, type, key, size, done, progress, state, "
                 "url, error, created_at, updated_at, deleted_at FROM uploads "
                 "WHERE state != 'uploading'").fetchall()]
-        return {"notes": notes, "attachments": atts, "blobs": blobs,
-                "uploads": files}
+        return {"notes": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["notes"]) for r in notes],
+                "attachments": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["attachments"])
+                                for r in atts],
+                "blobs": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["blobs"]) for r in blobs],
+                "uploads": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["uploads"])
+                            for r in files]}
 
