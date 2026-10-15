@@ -17,6 +17,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.parse
 
 log = __import__("logging").getLogger("vigil.launcher")
 
@@ -398,14 +399,17 @@ def build_results(storage, q: str, limit: int = 18) -> list:
         for f in storage.search_uploads(q, limit=4):
             out.append({"id": f"file-{f['id']}", "kind": "file", "title": f.get("name") or "文件",
                         "sub": "文件库", "href": f"#/upload?focus={f['id']}"})
-        # GitHub 热榜命中：跳到项目所在日期的榜单（近期缓存子串匹配）
+        # GitHub 热榜命中：跳到项目所在日期/语言的那份榜（近期缓存子串匹配）
+        # lang 必须 URL 编码——"C++" 不编码的话，前端 URLSearchParams 会把 + 当空格
         try:
             from . import trending as gh
             for t in gh.search_items(storage, q, limit=4):
-                out.append({"id": f"gh-{t['date']}-{t['full_name']}",
+                lang_qs = (f"&lang={urllib.parse.quote(t['lang'])}"
+                           if t.get("lang") else "")
+                out.append({"id": f"gh-{t['date']}-{t['lang']}-{t['full_name']}",
                             "kind": "trending", "title": t["full_name"],
                             "sub": f"GitHub 热榜 · ★{t['stars']} · {t['date']}",
-                            "href": f"#/trending?date={t['date']}"})
+                            "href": f"#/trending?date={t['date']}{lang_qs}"})
         except Exception:
             log.debug("启动器热榜搜索失败（跳过）", exc_info=True)
         # 端口占用（复用全局搜索的 netstat 缓存；查端口号/进程名都可）

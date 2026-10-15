@@ -445,6 +445,26 @@ CREATE TABLE IF NOT EXISTS gh_trending (
     payload    TEXT NOT NULL,
     fetched_at INTEGER NOT NULL
 );
+
+-- 自动化任务的 AI 编排会话（flow-chat 落库）：一个任务一份「最近会话」，
+-- task_id 可空 = 画布还没保存成任务（第一句话往往发生在那之前，之后随
+-- auto_chat_touch 挂到任务上）。任务删除时级联清掉，不留孤儿会话。
+CREATE TABLE IF NOT EXISTS auto_chat_sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auto_chat_msgs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    role       TEXT NOT NULL,              -- user / assistant
+    content    TEXT NOT NULL,
+    applied    INTEGER NOT NULL DEFAULT 0, -- 这条回复是否更新了画布
+    is_err     INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auto_chat_msgs ON auto_chat_msgs (session_id, id);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA

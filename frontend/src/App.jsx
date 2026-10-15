@@ -241,7 +241,9 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'mshare' && <MSharePage />}
             {page === 'ip' && <IpPage />}
             {page === 'ssh' && <SshPage />}
-            {page === 'trending' && <TrendingPage initialDate={route.date} />}
+            {page === 'trending' && (
+              <TrendingPage initialDate={route.date} initialLang={route.lang} />
+            )}
             {page === 'auto' && <AutoPage />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (

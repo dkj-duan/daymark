@@ -5,6 +5,49 @@
   position: relative;   /* 返回顶部 absolute 的定位祖先 */
 }
 .trend-date { width: 130px; }
+.trend-lang-select { width: 140px; }
+
+/* 口径/语言的真源在后端注册表、随首屏接口回：等它期间先占三个灰条，
+   别在页签位置空一截（二次进入走 metaCache，不经过这里） */
+.trend-tabs-skel { display: flex; gap: 6px; }
+.trend-tabs-skel i {
+  width: 64px; height: 30px; border-radius: 8px; background: var(--surface-3);
+}
+
+/* 飙升榜缺前一天历史时的说明——宁可明说「这次不是按增量排的」，
+   也不要默默按星标序冒充飙升榜（用户看不出来就是假数据） */
+.trend-note {
+  font-size: 12.5px; line-height: 1.6; color: var(--text2);
+  background: var(--orange-bg); border: 1px solid var(--orange);
+  border-radius: 10px; padding: 8px 12px;
+}
+
+/* 日环比：涨=绿、跌=红、持平=次级（tabular-nums 让右缘对齐） */
+.trend-delta {
+  font-size: 12px; font-weight: 700; color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.trend-delta.up { color: var(--green); }
+.trend-delta.down { color: var(--red); }
+
+.trend-tag-new {
+  margin: 0; font-size: 11px; color: var(--primary);
+  background: var(--primary-weak); border-color: transparent;
+}
+/* 排名升降：与上一期同口径榜单比出来的（升=绿、降=红，与增量同色系） */
+.trend-tag-up {
+  margin: 0; font-size: 11px; color: var(--green);
+  background: var(--green-bg); border-color: transparent;
+}
+.trend-tag-down {
+  margin: 0; font-size: 11px; color: var(--red);
+  background: var(--red-bg, var(--surface-3)); border-color: transparent;
+}
+/* 疑似刷星：只标注、不排除，判定理由挂在 title 上给人自己判断 */
+.trend-tag-suspect {
+  margin: 0; font-size: 11px; cursor: help; color: var(--orange);
+  background: var(--orange-bg); border-color: transparent;
+}
 
 .trend-body {
   flex: 1; min-height: 0; overflow-y: auto;

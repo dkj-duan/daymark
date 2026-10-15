@@ -146,7 +146,12 @@ export function parseHashRoute() {
   if (h.startsWith('#/trending')) {
     const qi = h.indexOf('?');
     const sp = qi >= 0 ? new URLSearchParams(h.slice(qi + 1)) : null;
-    return { page: 'trending', date: sp ? sp.get('date') : null };
+    // lang 一起带：搜索命中的可能是某语言榜里的项，不带语言跳过去会在「全部」那份里找不到
+    return {
+      page: 'trending',
+      date: sp ? sp.get('date') : null,
+      lang: sp ? sp.get('lang') : null,
+    };
   }
   if (h.startsWith('#/auto')) return { page: 'auto' };
   if (h.startsWith('#/ssh')) return { page: 'ssh' };

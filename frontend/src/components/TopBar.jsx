@@ -118,7 +118,13 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
     else if (kind === 'snip') go('#/screenshot');
     else if (kind === 'frame') go('#/memory');
     else if (kind === 'file') go(`#/upload?focus=${encodeURIComponent(item.id)}`);
-    else if (kind === 'trending') go(`#/trending?date=${item.date || ''}`);
+    else if (kind === 'trending') {
+      const sp = new URLSearchParams();
+      if (item.date) sp.set('date', item.date);
+      if (item.lang) sp.set('lang', item.lang);
+      const qs = sp.toString();
+      go(qs ? `#/trending?${qs}` : '#/trending');
+    }
     else if (kind === 'port') {
       const sp = new URLSearchParams();
       if (item.port != null) sp.set('q', String(item.port));

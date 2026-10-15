@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, DatePicker, Modal, Space, Tag, Tooltip } from 'antd';
+import { App as AntApp, Button, DatePicker, Modal, Select, Space, Tag, Tooltip } from 'antd';
 import dayjs from 'dayjs';
 import {
   GithubOutlined, ReloadOutlined, StarOutlined, ThunderboltOutlined,
@@ -11,20 +11,35 @@ import { AiText } from '../components/AiText.jsx';
 import { BackToTop, FreshAt, PageEmpty, useSkeleton } from '../lib/ui.jsx';
 import '../styles/trending.css';
 
-const SCOPES = [
-  { value: 'new', label: '新贵榜' },
-  { value: 'top', label: '总榜' },
-];
+/* GitHub 热榜：多口径 + 语言维度 + 日环比，本地按天缓存。
+ *
+ * 口径与语言的**真源在后端**（vigil/trending.py 的 _SCOPE_SPECS / LANGS），随接口一起回，
+ * 页签与下拉都由它渲染——以前前端自己手写一份 SCOPES 清单，加一个榜要改两处、迟早漂移
+ * （AGENTS.md「同一件事只允许一种实现」）。metaCache 走模块级：二次进入不必等接口
+ * 回来才出页签（同截图页 enginesCached 的打法）。
+ *
+ * 设计：先出榜（不做整榜总结）；每个项目「AI 解读」按钮——首次点击生成（README 全文 +
+ * 榜单字段），成功后以**弹窗卡片**展示；已生成的点「查看解读」直接弹窗，结果随缓存保存；
+ * 弹窗里「重新解读」强制覆盖旧结果（regen，供提示词升级后刷新旧解读）。 */
+
+let metaCache = null;
 
 const fmtStars = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
 
-/** GitHub 热门项目：新贵榜 / 总榜，本地按天缓存。
- *  设计：先出榜；每个项目「AI 解读」按钮——首次点击生成（README 全文 + 榜单字段），
- *  成功后以**弹窗卡片**展示；已生成的点「查看解读」直接弹窗，结果随缓存保存；
- *  弹窗里「重新解读」强制覆盖旧结果（regen，供提示词升级后刷新旧解读）。 */
-export default function TrendingPage({ initialDate = null }) {
+const fmtDelta = (n) => {
+  const a = Math.abs(n);
+  const s = a >= 1000 ? `${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}k` : String(a);
+  if (n > 0) return `+${s}`;
+  return n < 0 ? `-${s}` : '0';
+};
+
+export default function TrendingPage({ initialDate = null, initialLang = null }) {
   const { message } = AntApp.useApp();
-  const [scope, setScope] = useState('new');
+  const [meta, setMeta] = useState(metaCache);    // {scopes, langs}：后端注册表给的
+  // 初值只是「首屏用哪个口径请求」（与后端 DEFAULT_SCOPE 同一份）；
+  // meta 到位后由下面的 effect 校正，口径真源始终在后端
+  const [scope, setScope] = useState('hot');
+  const [lang, setLang] = useState(initialLang || '');
   const [date, setDate] = useState(() => initialDate || dayjs().format('YYYY-MM-DD'));
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -35,34 +50,54 @@ export default function TrendingPage({ initialDate = null }) {
   const showSkeleton = useSkeleton(loading, { delay: 200, minShow: 260 });
   const today = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
   const isToday = date === today;
+  const scopeMeta = useMemo(
+    () => (meta?.scopes || []).find((s) => s.value === scope) || null,
+    [meta, scope]);
 
-  const load = useCallback(async (s, d, force = false) => {
+  const load = useCallback(async (s, d, l, force = false) => {
     setLoading(true);
     try {
-      const q = `scope=${s}&date=${d}${force ? '&refresh=1' : ''}`;
-      const res = await api('GET', `/api/trending?${q}`);
+      const sp = new URLSearchParams({ scope: s, date: d });
+      if (l) sp.set('lang', l);
+      if (force) sp.set('refresh', '1');
+      const res = await api('GET', `/api/trending?${sp}`);
       setData(res);
+      if (res.scopes?.length) {
+        const m = { scopes: res.scopes, langs: res.langs || [] };
+        metaCache = m;
+        setMeta(m);
+      }
       if (force && res.ok) message.success(res.cached ? '已读取缓存' : '榜单已刷新');
       if (res.stale_error) message.warning('刷新失败，已回退到当天缓存');
     } catch (e) {
-      setData({ ok: false, scope: s, date: d, items: [], llm: '', error: e.message });
+      setData({
+        ok: false, scope: s, date: d, lang: l, items: [], llm: '', error: e.message,
+      });
     } finally {
       setLoading(false);
     }
   }, [message]);
 
-  useEffect(() => { load(scope, date); }, [scope, date, load]);
-  useEffect(() => { setView(null); }, [scope, date]); // 切口径/日期关弹窗
-  // 搜索/启动器带 ?date= 跳进来：同步日期（同页再点另一条会更新 prop）
+  useEffect(() => { load(scope, date, lang); }, [scope, date, lang, load]);
+  useEffect(() => { setView(null); }, [scope, date, lang]); // 切口径/语言/日期关弹窗
+  // 搜索/启动器带 ?date=&lang= 跳进来：同步到本地状态（同页再点另一条会更新 prop）
   useEffect(() => {
     if (initialDate && initialDate !== date) setDate(initialDate);
+    setLang(initialLang || '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialDate]);
+  }, [initialDate, initialLang]);
+
+  // 口径清单的真源在后端注册表：万一它改了自己的默认/键名，本地那个初值就作废，
+  // 回落到接口给的第一项，别让页签和请求参数对不上
+  useEffect(() => {
+    const list = meta?.scopes;
+    if (list?.length && !list.some((s) => s.value === scope)) setScope(list[0].value);
+  }, [meta, scope]);
 
   const refresh = async () => {
     if (!isToday) return;                          // 历史只读，别覆盖
     setBusy(true);
-    await load(scope, date, true);
+    await load(scope, date, lang, true);
     setBusy(false);
   };
 
@@ -72,7 +107,7 @@ export default function TrendingPage({ initialDate = null }) {
     setAiRepo(repo);
     try {
       const d = await api('POST', '/api/trending/item-summarize',
-        { scope, date, repo, ...(regen ? { regen: true } : {}) });
+        { scope, lang, date, repo, ...(regen ? { regen: true } : {}) });
       const mine = (d.items || []).find((x) => x.full_name === repo);
       if (d.llm === 'no_key') {
         message.info('还没配置 AI：到「设置 → 报告与 AI → GitHub 热榜 AI」添加模型连接');
@@ -108,9 +143,9 @@ export default function TrendingPage({ initialDate = null }) {
   };
 
   const items = data?.items || [];
-  const sub = scope === 'new'
-    ? `近 7 天创建、按星标排序 · ${date}${isToday ? '（今天）' : '（历史）'}`
-    : `全局星标 Top · ${date}${isToday ? '（今天）' : '（历史）'}`;
+  const sub = `${scopeMeta?.sub || 'GitHub 热门项目'} · ${date}`
+    + `${isToday ? '（今天）' : '（历史）'}`
+    + (lang ? ` · ${lang}` : '');
 
   return (
     <div className="page-screen trend-page">
@@ -120,7 +155,20 @@ export default function TrendingPage({ initialDate = null }) {
         sub={sub}
         tools={(
           <>
-            <SegTabs items={SCOPES} value={scope} onChange={setScope} ariaLabel="榜单口径" />
+            {meta ? (
+              <SegTabs items={meta.scopes} value={scope}
+                       onChange={setScope} ariaLabel="榜单口径" />
+            ) : (
+              <div className="trend-tabs-skel" aria-hidden="true"><i /><i /><i /></div>
+            )}
+            {(meta?.langs?.length || 0) > 1 && (
+              <Select
+                className="trend-lang-select"
+                value={lang}
+                onChange={setLang}
+                options={meta.langs.map((l) => ({ value: l.value, label: l.label }))}
+              />
+            )}
             <DatePicker
               className="trend-date"
               value={dayjs(date)}
@@ -155,10 +203,20 @@ export default function TrendingPage({ initialDate = null }) {
         </div>
       ) : (
         <div className="trend-body" ref={bodyRef}>
+          {/* 缺上一期榜单时后端会给一句 note：如实说明哪些字段算不出来，别默默少掉 */}
+          {!!items.length && data?.note && (
+            <div className="trend-note">{data.note}</div>
+          )}
           <section className="trend-list">
             {items.map((it, i) => {
               const repo = it.full_name || '';
               const busyOne = aiRepo === repo;
+              const hasDelta = typeof it.delta_stars === 'number';
+              // 官方榜自带 gained（页面标注的「今日/本周/本月新增」），有就用它，
+              // 没有再退回我们自己两次快照的差
+              const gained = Number(it.gained || 0);
+              const rank = Number(it.rank_change || 0);
+              const streak = Number(it.streak_days || 0);
               return (
                 <div key={repo || i} className="trend-card card">
                   <div className="trend-row">
@@ -173,6 +231,27 @@ export default function TrendingPage({ initialDate = null }) {
                         {it.desc && <span className="trend-desc">{it.desc}</span>}
                         <span className="trend-meta">
                           {it.lang && <Tag className="trend-lang">{it.lang}</Tag>}
+                          {it.new_entry ? <Tag className="trend-tag-new">新进榜</Tag> : null}
+                          {rank > 0 ? (
+                            <Tag className="trend-tag-up" title={`上一期第 ${i + 1 + rank} 位`}>
+                              ↑{rank}
+                            </Tag>
+                          ) : null}
+                          {rank < 0 ? (
+                            <Tag className="trend-tag-down" title={`上一期第 ${i + 1 + rank} 位`}>
+                              ↓{-rank}
+                            </Tag>
+                          ) : null}
+                          {streak > 0 ? (
+                            <Tag className="trend-topic" title={`连续 ${streak} 天都在榜`}>
+                              连续 {streak} 天
+                            </Tag>
+                          ) : null}
+                          {it.suspect ? (
+                            <Tooltip title={`疑似刷星：${it.suspect}`}>
+                              <Tag className="trend-tag-suspect">数据存疑</Tag>
+                            </Tooltip>
+                          ) : null}
                           {(it.topics || []).slice(0, 4).map((t) => (
                             <Tag key={t} className="trend-topic">{t}</Tag>
                           ))}
@@ -184,6 +263,17 @@ export default function TrendingPage({ initialDate = null }) {
                       <span className="trend-stars" title={`${it.stars} stars`}>
                         <StarOutlined /> {fmtStars(it.stars || 0)}
                       </span>
+                      {(gained > 0 || hasDelta) && (
+                        <span className={`trend-delta${
+                          gained > 0 || it.delta_stars > 0 ? ' up' : ' down'
+                        }`}
+                              title={gained > 0
+                                ? `官方标注：${gained.toLocaleString()} stars ${it.gain_window || ''}`
+                                : `与上一期相比 ${fmtDelta(it.delta_stars)} ★`}>
+                          {gained > 0 ? `+${fmtStars(gained)}`
+                            : (it.delta_stars === 0 ? '持平' : fmtDelta(it.delta_stars))}
+                        </span>
+                      )}
                       <Button
                         size="small"
                         type={it.ai ? 'default' : 'primary'}
@@ -226,6 +316,11 @@ export default function TrendingPage({ initialDate = null }) {
             {view.full_name}
             <Tag className="trend-lang"><StarOutlined /> {fmtStars(view.stars || 0)}</Tag>
             {view.lang && <Tag className="trend-lang">{view.lang}</Tag>}
+            {view.suspect ? (
+              <Tooltip title={`疑似刷星：${view.suspect}`}>
+                <Tag className="trend-tag-suspect">数据存疑</Tag>
+              </Tooltip>
+            ) : null}
           </span>
         ) : ''}
         footer={(

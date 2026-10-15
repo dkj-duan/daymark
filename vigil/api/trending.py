@@ -7,40 +7,51 @@ from .common import ApiError
 class TrendingApiMixin:
 
     def trending_get(self, match, query, body):
-        """GET /api/trending?scope=new|top&date=YYYY-MM-DD&refresh=1
+        """GET /api/trending?scope=new|rising|top|ai&lang=Python&date=YYYY-MM-DD&refresh=1
 
         读当天缓存（无则现场抓取并落库）；refresh=1 强制重抓。
+        **scopes / langs 随包返回**：口径与语言的真源只有 trending._SCOPE_SPECS /
+        LANGS 一处，前端页签按它渲染——加一个榜要改两处迟早漂移。
         永远 200：错误放 body.error 由页面内展示（对齐启动器的失败态）。
         """
         from .. import trending
 
         def q(k, d=""):
             return str((query.get(k) or [d])[0] or d).strip()
-        scope = q("scope", "new")
+        scope = q("scope", trending.DEFAULT_SCOPE)
         if scope not in trending.SCOPES:
-            raise ApiError(400, "scope 必须是 new / top")
+            raise ApiError(400, f"scope 必须是 {' / '.join(trending.SCOPES)}")
+        lang = q("lang")
+        if lang and lang not in trending.LANGS:
+            raise ApiError(400, "语言不在支持列表里")
         date = q("date") or None
         if date and len(date) != 10:
             raise ApiError(400, "date 需为 YYYY-MM-DD")
         refresh = q("refresh") in ("1", "true", "yes")
-        out = trending.get_day(self.storage, scope, date, refresh=refresh)
+        out = trending.get_day(self.storage, scope, date,
+                               refresh=refresh, lang=lang)
+        out["scopes"] = trending.scope_specs()
+        out["langs"] = trending.lang_specs()
         return 200, out
 
     def trending_item_summarize(self, match, query, body):
-        """POST /api/trending/item-summarize {scope, date?, repo, regen?}：
+        """POST /api/trending/item-summarize {scope, lang?, date?, repo, regen?}：
         对榜单里的单个项目生成 AI 解读，写回缓存后返回整包。
         regen=true 强制重新解读并覆盖旧结果（默认已解读的直接回读）。"""
         from .. import trending
         body = body or {}
-        scope = str(body.get("scope") or "new")
+        scope = str(body.get("scope") or trending.DEFAULT_SCOPE)
         if scope not in trending.SCOPES:
-            raise ApiError(400, "scope 必须是 new / top")
+            raise ApiError(400, f"scope 必须是 {' / '.join(trending.SCOPES)}")
+        lang = str(body.get("lang") or "").strip()
+        if lang and lang not in trending.LANGS:
+            raise ApiError(400, "语言不在支持列表里")
         repo = str(body.get("repo") or "").strip()
         if not repo or "/" not in repo:
             raise ApiError(400, "缺少 repo（owner/name）")
         date = str(body.get("date") or "").strip() or None
         out = trending.summarize_item(self.storage, scope, repo, date,
-                                      regen=bool(body.get("regen")))
+                                      regen=bool(body.get("regen")), lang=lang)
         return 200, out
 
     def trending_github_device_code(self, match, query, body):

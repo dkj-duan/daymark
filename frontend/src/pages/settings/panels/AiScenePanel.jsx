@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Input, InputNumber, Select } from 'antd';
+import { Button, Input, InputNumber, Select, TimePicker } from 'antd';
+import dayjs from 'dayjs';
 import {
   ApiOutlined, FileTextOutlined, GithubOutlined, ReadOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -128,10 +129,12 @@ export function NotesAiPanel({ scene, setScene, connections }) {
   );
 }
 
-/** GitHub 热榜 AI：热门项目榜单的中文总结 + 抓取提额 Token（一键授权 / 手填）。 */
+/** GitHub 热榜 AI：热门项目榜单的中文解读 + 抓取提额 Token（一键授权 / 手填）
+ *  + 每日自动落榜（开关与时刻；增量/排名变化都靠这份连续历史，
+ *    见 Scheduler._trending_daily_fetch 与 github.fetch_time）。 */
 export function GithubAiPanel({
   scene, setScene, connections, hasToken, token, onTokenChange, onTokenClear,
-  onAuthorized,
+  onAuthorized, autoFetch, setAutoFetch, fetchTime, setFetchTime,
 }) {
   // 设备授权会话只活在本组件：{user_code, verification_uri, device_code, interval, deadline}
   const [auth, setAuth] = useState(null);
@@ -245,12 +248,26 @@ export function GithubAiPanel({
             )}
           </div>
         </SettingRow>
+        <SettingRow
+          label="每日落榜"
+          hint="到点自动抓一次各口径榜单存进本地库——星标增量、排名升降、连续在榜都靠这份连续历史；关掉就只有打开过页面的那天有数据。时刻过了还没抓到（应用没开、抓取失败），当天之后会自动补"
+        >
+          <FieldSwitch checked={autoFetch !== false}
+                       onChange={(v) => setAutoFetch?.(v)} />
+          <TimePicker
+            className="w-time"
+            allowClear={false}
+            format="HH:mm"
+            value={dayjs(fetchTime || '09:00', 'HH:mm')}
+            onChange={(v) => v && setFetchTime?.(v.format('HH:mm'))}
+          />
+        </SettingRow>
       </SettingRows>
     </div>
   );
 }
 
-/** 自动化 AI：一句话编排节点图 + 生成节点的产出参数。 */
+/** 自动化 AI：一句话编排节点图 + 生成节点的产出参数 + 超时与各道上限。 */
 export function AutoAiPanel({ scene, setScene, connections }) {
   return (
     <div className="set-panel card ai-panel">
@@ -267,6 +284,50 @@ export function AutoAiPanel({ scene, setScene, connections }) {
         tempHint="-1 = 跟随内置值（编排 0.2、生成 0.4）；越低越稳定"
         tokensHint="跟随全局 Max Tokens；填更高则以更高者为准（节点自身输出上限仍生效）"
       />
+      {/* 超时与上限：0 一律表示「用引擎内置值」，默认行为与没有这些设置时完全一致 */}
+      <GroupHead title="超时与上限" desc="填 0 = 用引擎内置值；只有填数字才生效" />
+      <SettingRows>
+        <SettingRow
+          label="请求超时"
+          hint="单次模型调用的读超时（秒），0 = 跟随全局 AI 设置。对话编排开深度思考一次实测要 2~3 分钟，全局 60 秒会在模型还在想的时候掐断连接"
+        >
+          <InputNumber min={0} max={600} step={30}
+                       value={scene.timeout_sec ?? 0}
+                       onChange={(v) => setScene({ timeout_sec: v ?? 0 })} />
+        </SettingRow>
+        <SettingRow
+          label="编排轮次"
+          hint="一次对话里「出图 → 试跑 → 修正 → 总结」允许往复几轮（内置 5）；它反复提交不通过或被催办占掉轮次时调大"
+        >
+          <InputNumber min={0} max={20}
+                       value={scene.flow_turns ?? 0}
+                       onChange={(v) => setScene({ flow_turns: v ?? 0 })} />
+        </SettingRow>
+        <SettingRow
+          label="查证工具次数"
+          hint="生成节点开「AI 查证」时，单节点最多调几次只读工具（内置 8）"
+        >
+          <InputNumber min={0} max={100}
+                       value={scene.tool_calls ?? 0}
+                       onChange={(v) => setScene({ tool_calls: v ?? 0 })} />
+        </SettingRow>
+        <SettingRow
+          label="查证轮次"
+          hint="「模型 → 工具 → 模型」最多往复几轮（内置 6）；超了就直接报错而不是无限烧额度"
+        >
+          <InputNumber min={0} max={30}
+                       value={scene.tool_turns ?? 0}
+                       onChange={(v) => setScene({ tool_turns: v ?? 0 })} />
+        </SettingRow>
+        <SettingRow
+          label="自愈次数"
+          hint="一次运行里，失败节点交给 AI 改参数重试的总预算（内置 3），防长链路反复烧钱"
+        >
+          <InputNumber min={0} max={10}
+                       value={scene.max_repairs ?? 0}
+                       onChange={(v) => setScene({ max_repairs: v ?? 0 })} />
+        </SettingRow>
+      </SettingRows>
     </div>
   );
 }
