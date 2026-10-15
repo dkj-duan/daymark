@@ -158,6 +158,9 @@
   font-size: 13px;
 }
 .pdfs-file-row:last-child { border-bottom: none; }
+/* 可排序工具（合并 / 图片转PDF）的行：整行可拖，抓取光标提示可拖拽 */
+.pdfs-file-row.can-order { cursor: grab; }
+.pdfs-file-row.can-order:active { cursor: grabbing; }
 .pdfs-file-row .idx {
   font-size: 12px;
   opacity: 0.5;

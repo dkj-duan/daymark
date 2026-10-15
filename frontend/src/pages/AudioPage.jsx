@@ -13,6 +13,7 @@ import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import { useFfmpeg } from './videos/useFfmpeg.js';
 import { useVideoSources } from './videos/useVideoSources.js';
+import { stripInParam } from '../features/files/fmShared.jsx';
 import '../styles/audio.css';
 
 const baseName = (p) => String(p || '').split(/[\\/]/).pop();
@@ -553,13 +554,22 @@ const TABS = [
 ];
 const SINGLE_TABS = ['edit', 'separate', 'denoise'];
 
-export default function AudioPage() {
+export default function AudioPage({ initialIns }) {
   const { message, modal } = AntApp.useApp();
   const { ffmpeg, installing, installFfmpeg, pickFfmpegLocal } = useFfmpeg({ message, modal });
   const {
     srcs, setSrcs, activeIdx, setActiveIdx, dragOver, setDragOver,
     addPaths, importDroppedFile, onFiles, pickFiles, inputRef,
   } = useVideoSources({ message, setResults: () => {} });
+
+  /* 文件管理「发去音频处理」交棒：?in=<路径>（可多条，多选发送）→ 直接进源列表
+     （addPaths 自带白名单登记与按路径去重，和拖放/对话框同一条入列链） */
+  useEffect(() => {
+    if (!initialIns || !initialIns.length) return undefined;
+    addPaths(initialIns);
+    stripInParam();
+    return undefined;
+  }, [initialIns]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   /* 从视频提取音频：全程留在本页，提取产物作为新的源直接可处理（不落用户输出目录） */
   const videoInputRef = useRef(null);

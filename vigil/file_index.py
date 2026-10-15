@@ -1,0 +1,410 @@
+"""文件索引：目录扫描 / 增量同步 / 查询语法解析（本地文件搜索的业务层）。
+
+依赖方向：api/files.py、scheduler → file_index → storage（file_index_* Mixin
+是唯一写路径）。可选依赖：pypinyin（拼音搜索；缺包自动降级为仅名称匹配，
+不报错不挡扫描）。
+
+单飞：try_begin_scan/end_scan 保证「首次建立 / 定时增量 / 手动刷新」同一
+时刻只有一个扫描在跑；扫描是长任务，进度与停止由 api 层封装成 job
+（本模块只暴露 on_progress / should_stop 回调）。
+
+增量口径：同一走法全量遍历（os.scandir 只取元数据），与库中 (size, mtime)
+比对后只写变化行——重复扫描不产生写放大；被删/移走的行由 seen 集合比对
+清除（storage.file_index_scan_finish）。
+"""
+import logging
+import os
+import re
+import threading
+import time
+
+from .tools import file_manager as _fm
+
+log = logging.getLogger("vigil.file_index")
+
+BATCH_ROWS = 800          # 每批落库条数
+BATCH_TOUCH = 400         # seen 集合写入批次
+MAX_ROOTS = 20
+MAX_ERRORS = 50           # 扫描错误回执的条数上限（超出只计数）
+
+# 目录名排除（任意层级命中即整棵跳过）：版本控制 / 依赖 / 缓存噪音。
+# appdata / temp 是为「一键全盘」兜底的——整盘索引不收 Windows 与用户目录里的
+# 缓存区，否则首扫慢一大截、结果里全是没用的中间文件（真要搜它们再手动加根）。
+DEFAULT_EXCLUDES = frozenset((
+    "$recycle.bin", "system volume information", "node_modules", ".git", ".svn",
+    ".hg", "__pycache__", ".venv", "venv", ".idea", ".vscode", ".mypy_cache",
+    ".pytest_cache", ".tox", "appdata", "temp",
+))
+# 盘根一级目录排除（扫 C:\ 时跳过系统区；用户把根描述直接选到里面则照扫）
+ROOT_LEVEL_EXCLUDES = frozenset((
+    "windows", "program files", "program files (x86)", "programdata", "recovery",
+    "$windows.~bt", "$windows.~ws",
+))
+
+_scan_lock = threading.Lock()
+
+# 内容索引可摄取的扩展名（不带点）：从 tools/file_manager 的预览注册表派生
+_CONTENT_EXTS = _fm.content_exts()
+
+
+def scan_active() -> bool:
+    return _scan_lock.locked()
+
+
+def try_begin_scan() -> bool:
+    return _scan_lock.acquire(blocking=False)
+
+
+def end_scan():
+    try:
+        _scan_lock.release()
+    except RuntimeError:
+        log.debug("索引单飞锁重复释放（调用方未持锁）")
+
+
+def pinyin_available() -> bool:
+    try:
+        import pypinyin  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _pinyin_columns(name: str) -> tuple:
+    """(首字母, 全拼)。仅对含汉字的名称计算；缺 pypinyin / 计算异常都返回空串
+    （降级为纯名称匹配，不挡索引）。全拼/首字母都取名字主名（去扩展名）。"""
+    stem = os.path.splitext(str(name or ""))[0]
+    if not any("\u4e00" <= ch <= "\u9fff" for ch in stem):
+        return "", ""
+    try:
+        from pypinyin import lazy_pinyin
+    except ImportError:
+        return "", ""
+    try:
+        syllables = lazy_pinyin(stem)
+    except Exception:
+        # pypinyin 对极端输入可能抛内部异常：单个文件降级为无拼音，不中断扫描
+        log.warning("拼音计算失败：%s", name, exc_info=True)
+        return "", ""
+    return ("".join(s[0] for s in syllables if s).lower(),
+            "".join(syllables).lower())
+
+
+def _ext_of(name: str) -> str:
+    """索引里的扩展名不带点（与查询语法 ext:pdf 对齐；file_manager 的展示口径另算）。"""
+    ext = os.path.splitext(str(name or ""))[1].lower()
+    return ext[1:] if ext else ""
+
+
+def _skip_dir(name: str, depth: int, excludes: frozenset) -> bool:
+    key = str(name or "").lower()
+    if key in excludes or key in DEFAULT_EXCLUDES:
+        return True
+    return depth == 1 and key in ROOT_LEVEL_EXCLUDES
+
+
+# ---------- 扫描 ----------
+
+def scan(storage, roots, custom_excludes=(), on_progress=None, should_stop=None,
+         index_content: bool = False) -> dict:
+    """全量遍历 roots 并增量落库。
+
+    storage        Storage（file_index_* 唯一写路径）
+    roots          索引根目录列表（绝对路径；不存在记错误跳过）
+    index_content  是否摄取文本类文件的正文（前 64KB；查询语法「内容:词」）
+    on_progress(scanned, current_dir)  节流回调（扫描线程里调用）
+    should_stop() -> bool              返回 True 时在当前目录边界收尾
+    """
+    stats = {"scanned": 0, "updated": 0, "removed": 0, "errors": [],
+             "sources": [], "stopped": False}
+    excludes = frozenset(str(x).strip().lower() for x in (custom_excludes or []) if str(x).strip())
+    for raw_root in roots:
+        root = os.path.abspath(os.path.expanduser(str(raw_root or "")))
+        if not os.path.isdir(root):
+            stats["errors"].append(f"目录不存在：{root}")
+            continue
+        stats["sources"].append(root)
+        _scan_root(storage, root, excludes, stats, on_progress, should_stop,
+                   index_content)
+        if should_stop and should_stop():
+            stats["stopped"] = True
+            break
+    if on_progress:
+        on_progress(stats["scanned"], "")
+    return stats
+
+
+def _scan_root(storage, root, excludes, stats, on_progress, should_stop,
+               index_content: bool):
+    root_norm = os.path.normcase(root.rstrip("\\/"))
+    known = storage.file_index_stat_map(root_norm)     # path_key -> (size,mtime,dir,内容?)
+    storage.file_index_scan_begin()
+    rows, seen = [], []
+    stack = [(root, 1)]
+    while stack:
+        if should_stop and should_stop():
+            break
+        current, depth = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError as e:
+            _note_error(stats, f"无法读取：{current}（{e}）")
+            continue
+        for entry in entries:
+            try:
+                st = entry.stat(follow_symlinks=False)
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue    # 单个条目 stat 失败（被占用/损坏）：跳过，下轮再遇
+            if is_dir and _skip_dir(entry.name, depth, excludes):
+                continue
+            path = entry.path
+            key = os.path.normcase(path)
+            size = 0 if is_dir else int(st.st_size)
+            mtime = int(st.st_mtime * 1000)
+            seen.append((key,))
+            if _is_changed(known.get(key), size, mtime, is_dir, index_content,
+                           entry.name if not is_dir else ""):
+                content = ""
+                if index_content and not is_dir:
+                    content = _fm.read_text_snippet(path)
+                rows.append((key, path, entry.name, os.path.dirname(path),
+                             "" if is_dir else _ext_of(entry.name),
+                             size, mtime, 1 if is_dir else 0, root_norm,
+                             *(_pinyin_columns(entry.name)), content))
+            stats["scanned"] += 1
+            if is_dir:
+                stack.append((path, depth + 1))
+            if len(rows) >= BATCH_ROWS:
+                stats["updated"] += storage.file_index_upsert_batch(rows)
+                rows = []
+            if len(seen) >= BATCH_TOUCH:
+                storage.file_index_scan_touch(seen)
+                seen = []
+            if on_progress and stats["scanned"] % 400 == 0:
+                on_progress(stats["scanned"], current)
+    if rows:
+        stats["updated"] += storage.file_index_upsert_batch(rows)
+    if seen:
+        storage.file_index_scan_touch(seen)
+    stats["removed"] += storage.file_index_scan_finish(root_norm)
+
+
+def _is_changed(known_row, size: int, mtime: int, is_dir: bool,
+                index_content: bool = False, name: str = "") -> bool:
+    """增量比对：与库中 (size, mtime, is_dir, 有内容?) 快照判断该行是否要重写。
+
+    文件按毫秒精确比对；目录的 mtime 会被子项增删拨动，且 NTFS 目录元数据
+    存在毫秒级懒写（stat 可能先读到旧值、稍后才落定）——给 2 秒容差，
+    否则每次重扫都会为同一目录空转重写。真变化（≥2s）照常刷新。
+    开启了内容索引时，「文本类文件但库里没有内容」也要补写一次（首扫/开关打开后）。
+    """
+    if known_row is None:
+        return True
+    k_size, k_mtime, k_dir, k_has_content = known_row
+    if k_dir != (1 if is_dir else 0):
+        return True
+    if is_dir:
+        return abs(k_mtime - mtime) > 2000
+    if (k_size, k_mtime) != (size, mtime):
+        return True
+    if index_content and not k_has_content and _ext_of(name) in _CONTENT_EXTS:
+        return True
+    return False
+
+
+def _note_error(stats, message):
+    if len(stats["errors"]) < MAX_ERRORS:
+        stats["errors"].append(message)
+    elif len(stats["errors"]) == MAX_ERRORS:
+        stats["errors"].append("（更多错误已省略）")
+
+
+def reindex_paths(storage, roots, paths):
+    """对少量已知路径做即席统计并落库（文件页操作后让搜索立即跟上）。
+
+    root 归属必须按 roots 前缀反查——root='' 的行不属于任何扫描根，
+    删改之后永远清不掉，会变成幽灵结果。不在任何根下的路径直接跳过
+    （它们本来就不该出现在索引里）。目录不递归（下一轮全量扫描收敛）。
+    """
+    roots_norm = []
+    for raw in roots or []:
+        full = os.path.abspath(os.path.expanduser(str(raw or "")))
+        roots_norm.append((os.path.normcase(full.rstrip("\\/")), full))
+    rows = []
+    for raw in paths:
+        path = os.path.abspath(os.path.expanduser(str(raw or "")))
+        key = os.path.normcase(path)
+        root_norm = next((kn for kn, _ in roots_norm
+                          if key == kn or key.startswith(kn + os.sep)), None)
+        if root_norm is None:
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        is_dir = os.path.isdir(path)
+        rows.append((key, path, os.path.basename(path), os.path.dirname(path),
+                     "" if is_dir else _ext_of(path),
+                     0 if is_dir else int(st.st_size), int(st.st_mtime * 1000),
+                     1 if is_dir else 0, root_norm,
+                     *(_pinyin_columns(os.path.basename(path))),
+                     "" if is_dir else _fm.read_text_snippet(path)))
+    return storage.file_index_upsert_batch(rows)
+
+
+def drop_paths(storage, paths):
+    """索引里直接删掉这些路径的行（删除/改名/移动的源路径；成败由下一轮扫描兜底）。"""
+    keys = [os.path.normcase(os.path.abspath(os.path.expanduser(str(p)))) for p in paths or []]
+    return storage.file_index_delete_paths(keys)
+
+
+# ---------- 查询语法 ----------
+
+# 语法关键词注册表：加一个前缀 = 改这一处 + parse_query 的分支 + 提示文案
+_KEYWORDS = ("ext", "size", "mtime", "path", "内容", "content")
+
+_SIZE_RE = re.compile(r"^(>=|<=|>|<)?(\d+(?:\.\d+)?)\s*([kmgt]?)b?$", re.IGNORECASE)
+_MDATE_RE = re.compile(r"^(>=|<=|>|<)?(\d{4})-(\d{1,2})-(\d{1,2})$")
+_SIZE_UNITS = {"": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3, "t": 1024 ** 4}
+
+
+def parse_query(text: str) -> dict:
+    """查询文本 → 结构化条件。
+
+    语法：`ext:pdf,doc`、`size:>10M` / `size:<500K`、`mtime:>2026-01-01`、
+    `path:报告`、`内容:预算`（正文检索，先索引过的文本/代码类）；不带前缀的
+    词按名称（含拼音）匹配，多词 AND。无法理解的表达式记进 errors
+    （前端提示），不静默当普通词。
+    """
+    out = {"tokens": [], "exts": [], "size_min": None, "size_max": None,
+           "mtime_min": None, "mtime_max": None, "path_like": "",
+           "content_tokens": [], "errors": []}
+    for raw in str(text or "").split():
+        token = raw.strip()
+        if not token:
+            continue
+        key, sep, value = token.partition(":")
+        key_l = key.lower()
+        if sep and key_l in _KEYWORDS and value:
+            if key_l == "ext":
+                out["exts"] += [e.strip().lstrip(".").lower()
+                                for e in value.split(",") if e.strip()]
+            elif key_l == "size":
+                m = _SIZE_RE.match(value)
+                if not m:
+                    out["errors"].append(f"无法理解的大小条件：{token}")
+                    continue
+                num = int(float(m.group(2)) * _SIZE_UNITS[m.group(3).lower()])
+                if (m.group(1) or ">") in (">", ">="):
+                    out["size_min"] = num
+                else:
+                    out["size_max"] = num
+            elif key_l == "mtime":
+                m = _MDATE_RE.match(value)
+                if not m:
+                    out["errors"].append(f"无法理解的日期条件：{token}（示例 mtime:>2026-01-01）")
+                    continue
+                try:
+                    ts = int(time.mktime((int(m.group(2)), int(m.group(3)),
+                                          int(m.group(4)), 0, 0, 0, 0, 0, -1)) * 1000)
+                except (ValueError, OverflowError):
+                    out["errors"].append(f"无效日期：{token}")
+                    continue
+                if (m.group(1) or ">") in (">", ">="):
+                    out["mtime_min"] = ts
+                else:
+                    out["mtime_max"] = ts + 86_400_000 - 1   # <日期 含当天整天
+            elif key_l in ("内容", "content"):
+                out["content_tokens"].append(value)
+            else:   # path
+                out["path_like"] = value
+        else:
+            out["tokens"].append(token)   # 未知前缀 / 裸词都按名称匹配
+    return out
+
+
+def search(storage, text: str, limit: int = 200) -> dict:
+    """执行查询：语法解析 → 条件拼 SQL（全部参数化）→ 行结果。
+
+    排序 = 命中质量（前缀 > 子串 > 其余）→ 目录在前 → 打开过的最多
+    （file_usage）→ 最近修改 → 名称。找得快不止靠索引，排序同样关键：
+    字典序会把真正想要的埋在 100 条上限之外。
+    """
+    from .storage import _like_token
+    parsed = parse_query(text)
+    conds, args = [], []
+    name_sql, name_args = storage.file_index_name_cond(parsed["tokens"])
+    if name_sql:
+        conds.append(name_sql)
+        args += name_args
+    content_sql, content_args = storage.file_index_content_cond(parsed["content_tokens"])
+    if content_sql:
+        conds.append(content_sql)
+        args += content_args
+    if parsed["exts"]:
+        marks = ",".join("?" * len(parsed["exts"]))
+        conds.append(f"fi.ext IN ({marks})")
+        args += parsed["exts"]
+    if parsed["size_min"] is not None:
+        conds.append("fi.size >= ?")
+        args.append(parsed["size_min"])
+    if parsed["size_max"] is not None:
+        conds.append("fi.size <= ?")
+        args.append(parsed["size_max"])
+    if parsed["mtime_min"] is not None:
+        conds.append("fi.mtime >= ?")
+        args.append(parsed["mtime_min"])
+    if parsed["mtime_max"] is not None:
+        conds.append("fi.mtime <= ?")
+        args.append(parsed["mtime_max"])
+    if parsed["path_like"]:
+        conds.append("fi.path LIKE ?")
+        args.append(f"%{_like_token(parsed['path_like'])}%")
+    where = " AND ".join(conds)
+    # 相关度：每个词各算一档（前缀 0 / 子串 1 / 其余 2），多词求和（越小越靠前）
+    rank_parts, order_args = [], []
+    for token in parsed["tokens"]:
+        token_like = _like_token(token)
+        rank_parts.append(
+            "CASE WHEN fi.name LIKE ? THEN 0 WHEN fi.name LIKE ? THEN 1 ELSE 2 END")
+        order_args += [f"{token_like}%", f"%{token_like}%"]
+    order_sql = ""
+    if rank_parts:
+        order_sql = (f"({'+'.join(rank_parts)}), fi.is_dir DESC,"
+                     " COALESCE(u.hits, 0) DESC, fi.mtime DESC,"
+                     " fi.name COLLATE NOCASE ASC")
+    rows = storage.file_index_query(where, args, limit,
+                                    order_sql=order_sql, order_args=order_args)
+    total = storage.file_index_count_where(where, args)
+    return {"parsed": parsed, "results": rows, "total": total,
+            "accounted": len(rows)}
+
+
+def dir_size_breakdown(rows, directory) -> dict:
+    """目录占用一级汇总：索引行的 path 前缀聚合（递归大小并入第一段）。
+
+    rows 来自 storage.file_index_subtree_rows（目录前缀下的全部索引行）。
+    返回 {items: [{name, is_dir, size, files}], total}——目录大小是
+    「已索引文件」的和，未建索引的目录不在其中（前端会提示先建立索引）。
+    """
+    base = os.path.abspath(str(directory or "")).rstrip("\\/")
+    base_len = len(base) + 1
+    agg = {}
+    total = 0
+    for path, size, is_dir in rows or []:
+        text = str(path)
+        rest = text[base_len:]
+        if not rest:
+            continue
+        seg = rest.split(os.sep, 1)[0]
+        item = agg.setdefault(seg, {"name": seg, "is_dir": False,
+                                    "size": 0, "files": 0})
+        if rest == seg and is_dir:
+            item["is_dir"] = True
+        if not is_dir:
+            item["size"] += int(size or 0)
+            item["files"] += 1
+            total += int(size or 0)
+    items = sorted(agg.values(), key=lambda x: -x["size"])
+    return {"items": items[:300], "total": total, "count": len(items)}

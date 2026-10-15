@@ -3,7 +3,7 @@ import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
   PartitionOutlined, FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined,
-  SnippetsOutlined, WifiOutlined, ToolOutlined,
+  SnippetsOutlined, WifiOutlined, ToolOutlined, FolderOpenOutlined,
 } from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/toolbox.css';
@@ -74,6 +74,12 @@ const GROUPS = [
       icon: <PartitionOutlined />, tone: 'rose',
       title: 'PDF 转 CAD',
       desc: '矢量图纸还原可编辑 DXF：圆弧微米级拟合、文字与图层线型保留',
+    },
+    {
+      hash: '#/files',
+      icon: <FolderOpenOutlined />, tone: 'blue',
+      title: '文件管理',
+      desc: '任意目录浏览整理，空格快速预览，索引秒搜（Ctrl+Alt+F），批量重命名与空间分析，删除进回收站',
     },
   ]],
   ['网络与传输', [

@@ -451,6 +451,169 @@ class FileStreamsMixin:
                 return
             raise
 
+    # ---------- 文件管理（FilesPage）：原始流 / PDF 页渲染 ----------
+
+    # 本会话浏览过的目录：文件页每列一个目录就登记一次，预览接口据此放行。
+    # 比 _user_files（逐文件白名单）宽一档——「浏览目录」本身就是用户主动选择；
+    # 仍挡跨站探测：恶意页面拿不到用户没在应用里看过的路径。同样带 TTL 与上限。
+    _fm_dirs: dict = {}             # normcase(目录) -> 登记时刻(ms)
+    _fm_dirs_lock = threading.Lock()
+    _FM_DIRS_MAX = 512
+    _FM_DIR_TTL_MS = 6 * 3600 * 1000
+
+    @classmethod
+    def allow_fm_dir(cls, path: str):
+        """登记浏览过的目录（只收存在的目录；登记是尽力而为，失败只留痕）。
+        键去掉结尾分隔符（盘根 C:\\ 与 C: 归一），前缀匹配才不会漏。"""
+        try:
+            p = os.path.abspath(os.path.expanduser(str(path or "").strip().strip('"')))
+            if not p or not os.path.isdir(p):
+                return
+            key = os.path.normcase(p.rstrip("\\/"))
+            now = time.time() * 1000
+            with cls._fm_dirs_lock:
+                cls._fm_dirs[key] = now
+                if len(cls._fm_dirs) > cls._FM_DIRS_MAX:
+                    alive = {k: v for k, v in cls._fm_dirs.items()
+                             if now - v <= cls._FM_DIR_TTL_MS}
+                    cls._fm_dirs = alive
+                    if len(alive) > cls._FM_DIRS_MAX:
+                        for k in list(alive)[:len(alive) - cls._FM_DIRS_MAX]:
+                            cls._fm_dirs.pop(k, None)
+        except OSError as e:
+            log.debug("文件页目录登记跳过（%s）：%s", path, e)
+
+    @classmethod
+    def fm_dir_allowed(cls, full: str) -> bool:
+        fk = os.path.normcase(os.path.abspath(full))
+        now = time.time() * 1000
+        with cls._fm_dirs_lock:
+            dirs = [d for d, t in cls._fm_dirs.items() if now - t <= cls._FM_DIR_TTL_MS]
+        return any(fk.startswith(d + os.sep) for d in dirs)
+
+    @classmethod
+    def files_read_allowed(cls, full: str, data_dir: str = "") -> bool:
+        """文件管理读放行：数据目录 / 导入临时目录 / 用户选过的单个文件 /
+        本会话浏览过的目录（files API 与流式分支共用这一处判定）。"""
+        full = os.path.abspath(full)
+        if data_dir:
+            base = os.path.abspath(data_dir)
+            if full == base or full.startswith(base + os.sep):
+                return True
+        imp = os.path.abspath(os.path.join(tempfile.gettempdir(), "vigil-import"))
+        if full.startswith(imp + os.sep):
+            return True
+        if cls._user_file_allowed(full):
+            return True
+        return cls.fm_dir_allowed(full)
+
+    def _data_dir(self) -> str:
+        path = str(getattr(self.app.storage, "path", "") or "")
+        if not path or path == ":memory:":
+            return ""
+        return os.path.dirname(os.path.abspath(path))
+
+    def _files_raw(self, query: dict):
+        """文件页按绝对路径流式返回文件（Range/206；图片/音视频/PDF 内嵌预览都走它）。
+
+        与 /api/videos/file 的差别在放行口径：允许「本会话浏览过的目录」下的
+        文件——文件页的核心就是任意浏览，逐文件白名单会让预览不可用；放行名单
+        仍挡跨站探测。缓存一律 no-store：本地路径会随改名/移动失效。"""
+        from .tools import file_manager
+        raw = str((query.get("path") or [""])[0] or "").strip().strip('"')
+        if not raw:
+            return self._send_json(400, {"error": "缺少 path"})
+        full = os.path.abspath(os.path.expanduser(raw))
+        if not self.files_read_allowed(full, self._data_dir()):
+            return self._send_json(403, {"error": "路径未放行：请先在文件页浏览该文件所在目录"})
+        if not os.path.isfile(full):
+            return self._send_json(404, {"error": "文件不存在"})
+        size = os.path.getsize(full)
+
+        start, end, partial = 0, size - 1, False
+        range_hdr = (self.headers.get("Range") or "").strip()
+        if range_hdr and size > 0:
+            rng = re.match(r"bytes=(\d*)-(\d*)$", range_hdr)
+            if not rng:
+                return self._send_json(400, {"error": "无效的 Range 请求"})
+            a, b = rng.group(1), rng.group(2)
+            try:
+                if a:
+                    start = int(a)
+                    if b:
+                        end = min(int(b), size - 1)
+                elif b:
+                    start = max(0, size - int(b))
+            except ValueError:
+                return self._send_json(400, {"error": "无效的 Range 请求"})
+            partial = True
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", file_manager.mime_for(os.path.basename(full)))
+        self.send_header("Content-Length", str(max(0, end - start + 1)))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        remaining = end - start + 1
+        if remaining <= 0:
+            return
+        try:
+            with open(full, "rb") as f:
+                f.seek(start)
+                while remaining > 0:
+                    block = f.read(min(1024 * 1024, remaining))
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    remaining -= len(block)
+        except Exception as e:
+            # 播放器/图片预览中途掐连接是预期行为（与 _video_file 同款处理）
+            if self._is_client_abort(e):
+                self._client_abort = True
+                self.close_connection = True
+                return
+            raise
+
+    def _files_pdf_page(self, query: dict):
+        """文件页 PDF 预览：渲染指定页为 PNG（PyMuPDF 可选依赖，缺包给安装提示）。
+        总页数走 X-Pdf-Pages 响应头（图片响应没处塞 JSON）。"""
+        from .tools import file_manager
+        raw = str((query.get("path") or [""])[0] or "").strip().strip('"')
+        if not raw:
+            return self._send_json(400, {"error": "缺少 path"})
+        full = os.path.abspath(os.path.expanduser(raw))
+        if not self.files_read_allowed(full, self._data_dir()):
+            return self._send_json(403, {"error": "路径未放行：请先在文件页浏览该文件所在目录"})
+        if not os.path.isfile(full):
+            return self._send_json(404, {"error": "文件不存在"})
+        try:
+            page = int((query.get("page") or ["1"])[0])
+        except ValueError:
+            page = 1
+        try:
+            zoom = float((query.get("zoom") or ["1.5"])[0])
+        except ValueError:
+            zoom = 1.5
+        try:
+            data, pages = file_manager.render_pdf_page(full, page=page, zoom=zoom)
+        except file_manager.FileManagerError as e:
+            return self._send_json(e.status, {"error": e.message})
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Pdf-Pages", str(pages))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     # ---------- 对比差异图 ----------
 
     def _compare_file(self, h: str, name: str):

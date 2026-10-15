@@ -167,6 +167,37 @@
 }
 .cmp-loaded .fn { font-size: 14px; font-weight: 600; word-break: break-all; }
 .cmp-loaded .sub { font-size: 12px; opacity: 0.6; margin-top: 5px; }
+.cmp-loaded .sub.err { color: var(--red, #d4380d); opacity: 0.85; }
+
+/* 选中即预览（2026-10-16 用户口径）：文本文件载入后直接铺内容——
+   与 .cmp-loaded 同占满卡片体；行数脚注贴底。字体对齐 .cmp-grid 的行文本 */
+.cmp-peek {
+  flex: 1;
+  min-height: 140px;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 12px 14px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.03));
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text2, #444);
+}
+.cmp-peek::-webkit-scrollbar { width: 8px; }
+.cmp-peek::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.28);
+  border-radius: 4px;
+}
+.cmp-peek-foot {
+  flex: none;
+  padding: 5px 12px;
+  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
+  background: var(--soft, rgba(128, 128, 128, 0.04));
+  font-size: 12px;
+  color: var(--text3, rgba(0, 0, 0, 0.45));
+}
 
 /* 图片空态大热区 */
 .cmp-img-slot {
@@ -566,10 +597,24 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   background: rgba(128, 128, 128, 0.28);
   border-radius: 4px;
 }
-.cmp-docx-pane .docx-wrapper {
-  background: transparent;
-  padding: 0;
+/* 与文件页预览同一套纸面样式：压掉 docx-preview 默认灰底 / 72pt-90pt 打印边距 /
+   浓阴影；column flex 下 width:auto 会让短文档缩窄，必须显式撑满分栏 */
+.cmp-docx-pane .cmp-docx-doc-wrapper { background: transparent !important; padding: 0 !important; }
+.cmp-docx-pane .cmp-docx-doc {
+  background: #fff !important;
+  color: #1f2328;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  padding: 18px 22px !important;
+  margin: 0 0 10px !important;
+  border-radius: 8px;
+  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05)) !important;
+  font-size: 13px;
+  line-height: 1.65;
 }
+.cmp-docx-pane .cmp-docx-doc table { border-collapse: collapse; }
+.cmp-docx-pane .cmp-docx-doc td,
+.cmp-docx-pane .cmp-docx-doc th { border: 1px solid #d0d7de; padding: 3px 6px; }
 .cmp-docx-pane p.cmp-docx-mod,
 .cmp-docx-pane table.cmp-docx-mod {
   background: color-mix(in srgb, var(--orange, #f59e0b) 20%, transparent);

@@ -42,7 +42,7 @@ function HotkeyStatusBar({ hotkeys }) {
   );
 }
 
-export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg, sshCfg = {}, ipCfg = {}, hotkeySaving, applyHotkeyChange }) {
+export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg, sshCfg = {}, ipCfg = {}, filesCfg = {}, hotkeySaving, applyHotkeyChange }) {
   const hotkeys = useHotkeyStatus();
   return (
     <div className="set-panel card">
@@ -140,6 +140,16 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
             busy={hotkeySaving}
             onEnabled={(v) => applyHotkeyChange('ip', { hotkey_enabled: v })}
             onCombo={(v) => applyHotkeyChange('ip', { hotkey: v })}
+          />
+          <HotkeyRow
+            label="文件搜索"
+            hint="呼出文件搜索小窗：本地索引即时搜索，Enter 打开、Ctrl+Enter 定位（默认 Ctrl+Alt+F）"
+            enabled={filesCfg.hotkey_enabled !== false}
+            combo={filesCfg.hotkey || 'ctrl+alt+f'}
+            defaultCombo="ctrl+alt+f"
+            busy={hotkeySaving}
+            onEnabled={(v) => applyHotkeyChange('files', { hotkey_enabled: v })}
+            onCombo={(v) => applyHotkeyChange('files', { hotkey: v })}
           />
         </div>
         <div className="sf-note">

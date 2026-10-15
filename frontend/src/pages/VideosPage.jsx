@@ -18,12 +18,13 @@ import { buildVideoOptions } from './videos/buildVideoOptions.js';
 import ParamPanels from './videos/ParamPanels.jsx';
 import { useFfmpeg } from './videos/useFfmpeg.js';
 import { useVideoSources } from './videos/useVideoSources.js';
+import { stripInParam } from '../features/files/fmShared.jsx';
 
 /**
  * 视频处理：对齐图片处理设计语言——顶栏工具 + 大预览 + 右侧浮空坞 + 底栏。
  * 时长截取 = 缩略图时间轴拖选；画面裁剪 = 预览上框选（同图片变换）。
  */
-export default function VideosPage({ initialTool = null }) {
+export default function VideosPage({ initialTool = null, initialIns = null }) {
   const { message, modal } = AntApp.useApp();
   const videoRef = useRef(null);
   const layerRef = useRef(null);
@@ -51,8 +52,17 @@ export default function VideosPage({ initialTool = null }) {
   // 源列表（含 inputRef / 拖放）
   const {
     inputRef, srcs, setSrcs, activeIdx, setActiveIdx,
-    dragOver, setDragOver, importDroppedFile, onFiles, pickFiles,
+    dragOver, setDragOver, addPaths, importDroppedFile, onFiles, pickFiles,
   } = useVideoSources({ message, setResults });
+
+  /* 文件管理「发去视频处理」交棒：?in=<路径>（可多条，多选发送）→ 直接进源列表
+     （addPaths 自带白名单登记与按路径去重，和拖放/对话框同一条入列链） */
+  useEffect(() => {
+    if (!initialIns || !initialIns.length) return undefined;
+    addPaths(initialIns);
+    stripInParam();
+    return undefined;
+  }, [initialIns]);  // eslint-disable-line react-hooks/exhaustive-deps
 
 
   // 记忆保存目录（localStorage + 服务端 settings）——与图片处理一致
@@ -905,11 +915,6 @@ export default function VideosPage({ initialTool = null }) {
                   title="重新探测"
                 />
               </span>
-            )}
-            {ffmpeg?.custom_path && (
-              <Button size="small" icon={<FolderOpenOutlined />} onClick={pickFfmpegLocal}>
-                FFmpeg 路径
-              </Button>
             )}
           </div>
 

@@ -25,6 +25,7 @@ from .calendar import CalendarApiMixin
 from .clipboard import ClipboardApiMixin
 from .compare import CompareApiMixin
 from .devlog import DevlogApiMixin
+from .files import FilesApiMixin
 from .home import HomeApiMixin
 from .images import ImagesApiMixin
 from .ip import IpApiMixin
@@ -74,6 +75,7 @@ class Api(
     AppApiMixin,
     ClipboardApiMixin,
     CompareApiMixin,
+    FilesApiMixin,
     TodoApiMixin,
     NotesApiMixin,
     NovelApiMixin,
@@ -274,9 +276,39 @@ class Api(
             ("POST", re.compile(r"^/api/sync/discover$"), self.sync_discover),
             ("POST", re.compile(r"^/api/sync/clean-cloud$"), self.sync_clean_cloud),
             ("POST", re.compile(r"^/api/compare/text$"), self.compare_text),
+            ("POST", re.compile(r"^/api/compare/peek$"), self.compare_peek),
             ("POST", re.compile(r"^/api/compare/dirs$"), self.compare_dirs),
             ("POST", re.compile(r"^/api/compare/image$"), self.compare_image),
             ("POST", re.compile(r"^/api/compare/install-pdf$"), self.compare_install_pdf),
+            # 文件管理：浏览 / 预览读取 / 基础操作 / 打开定位（流式在 web_streams）
+            ("GET", re.compile(r"^/api/files/list$"), self.files_list),
+            ("GET", re.compile(r"^/api/files/info$"), self.files_info),
+            ("GET", re.compile(r"^/api/files/text$"), self.files_text),
+            ("GET", re.compile(r"^/api/files/xlsx$"), self.files_xlsx),
+            ("GET", re.compile(r"^/api/files/zip$"), self.files_zip),
+            ("POST", re.compile(r"^/api/files/mkdir$"), self.files_mkdir),
+            ("POST", re.compile(r"^/api/files/rename$"), self.files_rename),
+            ("POST", re.compile(r"^/api/files/rename-plan$"), self.files_rename_plan),
+            ("POST", re.compile(r"^/api/files/rename-apply$"), self.files_rename_apply),
+            ("POST", re.compile(r"^/api/files/rename-ai$"), self.files_rename_ai),
+            ("POST", re.compile(r"^/api/files/copy$"), self.files_copy),
+            ("POST", re.compile(r"^/api/files/move$"), self.files_move),
+            ("POST", re.compile(r"^/api/files/delete$"), self.files_delete),
+            ("GET", re.compile(r"^/api/files/clipboard$"), self.files_clipboard_get),
+            ("POST", re.compile(r"^/api/files/clipboard$"), self.files_clipboard_set),
+            ("POST", re.compile(r"^/api/files/open$"), self.files_open),
+            ("POST", re.compile(r"^/api/files/reveal$"), self.files_reveal),
+            ("GET", re.compile(r"^/api/files/search$"), self.files_search),
+            ("GET", re.compile(r"^/api/files/recent$"), self.files_recent),
+            ("GET", re.compile(r"^/api/files/index/status$"), self.files_index_status),
+            ("POST", re.compile(r"^/api/files/index/start$"), self.files_index_start),
+            ("POST", re.compile(r"^/api/files/index/stop$"), self.files_index_stop),
+            ("POST", re.compile(r"^/api/files/index/cfg$"), self.files_index_cfg),
+            ("POST", re.compile(r"^/api/files/dupes/scan$"), self.files_dupes_start),
+            ("GET", re.compile(r"^/api/files/dupes/status$"), self.files_dupes_status),
+            ("POST", re.compile(r"^/api/files/dupes/stop$"), self.files_dupes_stop),
+            ("GET", re.compile(r"^/api/files/large$"), self.files_large),
+            ("POST", re.compile(r"^/api/files/dirsize$"), self.files_dirsize),
             ("GET", re.compile(r"^/api/upload/config$"), self.upload_config),
             ("GET", re.compile(r"^/api/upload/progress$"), self.upload_progress),
             ("POST", re.compile(r"^/api/upload/cancel$"), self.upload_cancel),

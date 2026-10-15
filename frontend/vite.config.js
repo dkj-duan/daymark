@@ -6,7 +6,7 @@ import react from '@vitejs/plugin-react';
 //   npm run build  →  vigil/static/  →  python vigil.py 即可访问
 // 多页：主应用 index.html + 热键速记 quick.html + 剪贴板历史 clipboard.html
 //       + 待办小窗 todo-quick.html + SSH 小窗 ssh-quick.html + IP 小窗 ip-quick.html
-//       + 提醒 notify.html + 截图识字结果窗 ocr-panel.html
+//       + 文件搜索 search-quick.html + 提醒 notify.html + 截图识字结果窗 ocr-panel.html
 export default defineConfig({
   plugins: [react()],
   base: '/static/',
@@ -22,6 +22,7 @@ export default defineConfig({
         todoQuick: resolve(__dirname, 'todo-quick.html'),
         sshQuick: resolve(__dirname, 'ssh-quick.html'),
         ipQuick: resolve(__dirname, 'ip-quick.html'),
+        searchQuick: resolve(__dirname, 'search-quick.html'),
         notify: resolve(__dirname, 'notify.html'),
         ocrPanel: resolve(__dirname, 'ocr-panel.html'),
       },

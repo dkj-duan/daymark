@@ -17,7 +17,7 @@ import {
   GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined, BookOutlined,
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined, FireOutlined,
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
-  ThunderboltOutlined,
+  ThunderboltOutlined, FolderOpenOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -46,6 +46,7 @@ export const PAGES = {
   pdf2cad: { hash: '#/pdf2cad', label: 'PDF 转 CAD', icon: ico(PartitionOutlined) },
   pdftools: { hash: '#/pdftools', label: 'PDF 工具集', icon: ico(FilePdfOutlined) },
   qr: { hash: '#/qr', label: '二维码', icon: ico(QrcodeOutlined) },
+  files: { hash: '#/files', label: '文件', tip: '文件管理', icon: ico(FolderOpenOutlined) },
   audio: { hash: '#/audio', label: '音频处理', icon: ico(AudioOutlined) },
   mshare: { hash: '#/mshare', label: '手机传文件', icon: ico(MobileOutlined) },
   ip: { hash: '#/ip', label: 'IP', tip: 'IP 工具', icon: ico(WifiOutlined) },
@@ -65,13 +66,23 @@ export const BOTTOM_NAV_EXTRA = [
 ];
 
 /* 工具箱入口页：从工具箱进入时顶部显示返回条，Esc 也可返回 */
-export const TOOLBOX_TOOLS = ['clipboard', 'images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare', 'ip'];
+export const TOOLBOX_TOOLS = ['clipboard', 'images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare', 'ip', 'files'];
 
 export function parseHash() {
   const base = parseHashRoute();
+  const qi = location.hash.indexOf('?');
+  const sp = new URLSearchParams(qi >= 0 ? location.hash.slice(qi + 1) : '');
   // 从工具箱进入的工具页带 ?from=toolbox：工具页顶部显示返回按钮
-  const from = /[?&]from=toolbox/.test(location.hash) ? 'toolbox' : null;
-  return from ? { ...base, from } : base;
+  const from = sp.get('from') === 'toolbox' ? 'toolbox' : null;
+  /* 工具间文件交棒（文件管理「发去图片处理 / 音频 / 视频 / 二维码 / 内容对比」）：
+     ?in=<绝对路径>，可重复出现（多选发送）；目标页消费后自行 replaceState 清参，
+     避免重进重复触发。`in` 保留为第一条（旧单文件逻辑兼容），`ins` 是全量数组 */
+  const ins = sp.getAll('in').filter(Boolean);
+  return {
+    ...base,
+    ...(from ? { from } : null),
+    ...(ins.length ? { in: ins[0], ins } : null),
+  };
 }
 
 export function parseHashRoute() {
@@ -127,6 +138,7 @@ export function parseHashRoute() {
     return { page: 'clipboard', q: cm2 ? decodeURIComponent(cm2[1]) : '' };
   }
   if (h.startsWith('#/compare')) return { page: 'compare' };
+  if (h.startsWith('#/files')) return { page: 'files' };
   if (h.startsWith('#/toolbox')) return { page: 'toolbox' };
   if (h.startsWith('#/upload')) {
     const qi = h.indexOf('?');

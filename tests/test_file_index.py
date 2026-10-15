@@ -1,0 +1,534 @@
+"""文件索引的契约：扫描 / 增量 / 排除 / 查询语法 / 单飞 / 接口接线。
+
+索引是「搜索找得到」的根：重复扫描不许产生写放大（增量按 size+mtime 比对）、
+删改后的陈旧行必须被下一轮清除、查询语法解析错误要报出来而不是当普通词吞掉。
+"""
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil import file_index as FI
+from vigil.api import Api, ApiError
+from vigil.storage import Storage
+from vigil.web_streams import FileStreamsMixin
+
+
+def _write(path, text="x"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
+
+
+class ScanBase(unittest.TestCase):
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+
+    def tearDown(self):
+        self.storage.close()
+        self._tmp.cleanup()
+
+    def _scan(self, **kw):
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            return FI.scan(self.storage, [self.root], **kw)
+        finally:
+            FI.end_scan()
+
+
+class ScanTest(ScanBase):
+    def test_scan_and_incremental(self):
+        _write(os.path.join(self.root, "docs", "报告.md"), "hello world")
+        _write(os.path.join(self.root, "a.txt"), "aaa")
+        stats = self._scan()
+        self.assertEqual(stats["scanned"], 3)      # docs 目录 + 2 个文件
+        self.assertEqual(stats["updated"], 3)
+        self.assertEqual(self.storage.file_index_count(), 3)
+
+        stats = self._scan()                       # 无变化：零写入、零删除
+        self.assertEqual(stats["updated"], 0)
+        self.assertEqual(stats["removed"], 0)
+
+        _write(os.path.join(self.root, "a.txt"), "aaaaa")
+        self.assertEqual(self._scan()["updated"], 1)
+
+        os.remove(os.path.join(self.root, "a.txt"))
+        stats = self._scan()
+        self.assertEqual(stats["removed"], 1)
+        self.assertEqual(self.storage.file_index_count(), 2)
+
+    def test_excludes_default_and_custom(self):
+        _write(os.path.join(self.root, "node_modules", "x.js"), "x")
+        # 整盘索引的兜底排除：系统/缓存区（AppData、Temp）与依赖目录
+        _write(os.path.join(self.root, "AppData", "Roaming", "c.json"), "c")
+        _write(os.path.join(self.root, "Temp", "t.tmp"), "t")
+        _write(os.path.join(self.root, "keep", "y.txt"), "y")
+        _write(os.path.join(self.root, "skipme", "z.txt"), "z")
+        self._scan(custom_excludes=["skipme"])
+        names = {r["name"] for r in self.storage.file_index_query("", [], 100)}
+        self.assertEqual(names, {"keep", "y.txt"})
+
+    def test_missing_root_reported(self):
+        wrong = FI.scan(self.storage, [os.path.join(self.root, "nope")])
+        self.assertTrue(any("不存在" in e for e in wrong["errors"]))
+
+    def test_single_flight(self):
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            self.assertTrue(FI.scan_active())
+            self.assertFalse(FI.try_begin_scan())
+        finally:
+            FI.end_scan()
+        self.assertFalse(FI.scan_active())
+
+    def test_fts_rows_use_rowid_mapping(self):
+        """FTS 行必须以 rowid = file_index.id 关联，增删后零残留。
+
+        回归锁：按 path_key 删 FTS 行是逐条全表扫描（fts5 对 UNINDEXED 列无索引），
+        整盘建索时每批 800 条要持全局锁数秒~数十秒、所有页面卡「加载中」；行号
+        口径一旦被改回去，这条先红。
+        """
+        f = _write(os.path.join(self.root, "a.txt"), "hello")
+        self._scan()
+        with self.storage._lock:
+            pairs = self.storage._db.execute(
+                "SELECT f.rowid AS rid, i.id AS iid FROM file_fts f"
+                " JOIN file_index i ON i.path_key = f.path_key").fetchall()
+        self.assertTrue(pairs)
+        self.assertTrue(all(p["rid"] == p["iid"] for p in pairs))
+
+        _write(f, "hello world, changed")
+        self._scan()                                    # 更新后：rowid 不变、无重复行
+        with self.storage._lock:
+            n_fts = self.storage._db.execute(
+                "SELECT COUNT(*) AS n FROM file_fts").fetchone()["n"]
+            n_idx = self.storage._db.execute(
+                "SELECT COUNT(*) AS n FROM file_index").fetchone()["n"]
+        self.assertEqual(n_fts, n_idx)
+
+        FI.drop_paths(self.storage, [f])                # 删除后 FTS 无残留
+        with self.storage._lock:
+            leftover = self.storage._db.execute(
+                "SELECT COUNT(*) AS n FROM file_fts").fetchone()["n"]
+        self.assertEqual(leftover, 0)
+
+    def test_reindex_and_drop_paths(self):
+        f = _write(os.path.join(self.root, "a.txt"), "x")
+        self._scan()
+        # 改名（复制+删源）后热更新：新路径进索引、旧路径删掉
+        new = os.path.join(self.root, "b.txt")
+        os.replace(f, new)
+        FI.reindex_paths(self.storage, [self.root], [new])
+        FI.drop_paths(self.storage, [f])
+        names = {r["name"] for r in self.storage.file_index_query("", [], 100)}
+        self.assertEqual(names, {"b.txt"})
+        # 不在任何索引根下的路径不产生孤儿行
+        with tempfile.TemporaryDirectory() as outside:
+            _write(os.path.join(outside, "x.txt"), "x")
+            FI.reindex_paths(self.storage, [self.root], [os.path.join(outside, "x.txt")])
+        self.assertEqual(self.storage.file_index_count(), 1)
+
+
+class QueryParseTest(unittest.TestCase):
+    def test_tokens_and_filters(self):
+        p = FI.parse_query("报告 ext:pdf,doc size:>10M mtime:>2026-01-01 path:下载")
+        self.assertEqual(p["tokens"], ["报告"])
+        self.assertEqual(p["exts"], ["pdf", "doc"])
+        self.assertEqual(p["size_min"], 10 * 1024 ** 2)
+        self.assertGreater(p["mtime_min"], 0)
+        self.assertEqual(p["path_like"], "下载")
+        self.assertEqual(p["errors"], [])
+
+    def test_bad_values_reported_not_swallowed(self):
+        p = FI.parse_query("size:abc mtime:2026/01/01")
+        self.assertEqual(len(p["errors"]), 2)
+        self.assertEqual(p["tokens"], [])
+
+    def test_unknown_prefix_treated_as_name(self):
+        p = FI.parse_query("http://example.com")
+        self.assertIn("http://example.com", p["tokens"])
+
+
+class SearchTest(ScanBase):
+    def setUp(self):
+        super().setUp()
+        _write(os.path.join(self.root, "项目", "季度报告.md"), "内容")
+        _write(os.path.join(self.root, "项目", "notes.txt"), "n")
+        _write(os.path.join(self.root, "misc", "big.bin"), "b" * 4000)
+        self._scan()
+
+    def _names(self, q):
+        return {r["name"] for r in FI.search(self.storage, q)["results"]}
+
+    def test_name_token(self):
+        self.assertEqual(self._names("报告"), {"季度报告.md"})
+
+    def test_ext_filter(self):
+        self.assertEqual(self._names("ext:md"), {"季度报告.md"})
+        self.assertEqual(self._names("ext:txt,bin") & {"notes.txt", "big.bin"},
+                         {"notes.txt", "big.bin"})
+
+    def test_size_filter(self):
+        self.assertIn("big.bin", self._names("size:>1000"))
+        self.assertNotIn("notes.txt", self._names("size:>1000"))
+
+    def test_path_filter(self):
+        names = self._names("path:项目")
+        # 目录本身也带「项目」路径，搜索口径目录文件都返回（与资源管理器一致）
+        self.assertEqual(names, {"季度报告.md", "notes.txt", "项目"})
+
+    def test_multi_token_and(self):
+        self.assertEqual(self._names("季度 md"), {"季度报告.md"})
+        self.assertEqual(self._names("季度 txt"), set())
+
+    def test_punctuation_falls_back_to_like(self):
+        self.assertEqual(self._names("季度报告.md"), {"季度报告.md"})
+
+    def test_pinyin_optional(self):
+        if not FI.pinyin_available():
+            self.skipTest("未安装 pypinyin，拼音搜索按设计降级")
+        self.assertEqual(self._names("jdbg"), {"季度报告.md"})
+        self.assertEqual(self._names("jidubaogao"), {"季度报告.md"})
+
+
+class ContentSearchTest(ScanBase):
+    def setUp(self):
+        super().setUp()
+        _write(os.path.join(self.root, "a.txt"), "预算方案：明年营销预算 120 万")
+        _write(os.path.join(self.root, "b.txt"), "与花销无关的杂记")
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            FI.scan(self.storage, [self.root], index_content=True)
+        finally:
+            FI.end_scan()
+
+    def _names(self, q):
+        return {r["name"] for r in FI.search(self.storage, q)["results"]}
+
+    def test_content_token_matches_body(self):
+        self.assertEqual(self._names("内容:预算"), {"a.txt"})
+
+    def test_content_combined_with_ext(self):
+        self.assertEqual(self._names("内容:预算 ext:md"), set())
+        self.assertEqual(self._names("内容:预算 ext:txt"), {"a.txt"})
+
+    def test_content_not_confused_with_name(self):
+        # 名称里没有「预算」，不带 内容: 前缀就搜不到——正文只在内容通道命中
+        self.assertEqual(self._names("预算"), set())
+
+    def test_content_backfill_after_toggle(self):
+        """先无内容口径扫一遍，再开内容重扫：既有行要补上正文（不漏）。"""
+        storage2 = Storage(":memory:")
+
+        def _scan2(content):
+            self.assertTrue(FI.try_begin_scan())
+            try:
+                return FI.scan(storage2, [self.root], index_content=content)
+            finally:
+                FI.end_scan()
+
+        _scan2(False)
+        self.assertEqual(
+            {r["name"] for r in FI.search(storage2, "内容:预算")["results"]}, set())
+        stats = _scan2(True)
+        self.assertGreaterEqual(stats["updated"], 1)   # 只有内容要补的行被重写
+        self.assertEqual(
+            {r["name"] for r in FI.search(storage2, "内容:预算")["results"]},
+            {"a.txt"})
+        storage2.close()
+
+
+class DirSizeTest(unittest.TestCase):
+    def test_breakdown_aggregates_subtree(self):
+        rows = [
+            (r"C:\p\docs\a.txt", 100, 0),
+            (r"C:\p\docs\deep\b.txt", 200, 0),
+            (r"C:\p\docs", 0, 1),
+            (r"C:\p\media", 0, 1),
+            (r"C:\p\root.txt", 50, 0),
+        ]
+        out = FI.dir_size_breakdown(rows, r"C:\p")
+        by = {i["name"]: i for i in out["items"]}
+        self.assertEqual(by["docs"]["size"], 300)     # 递归并入
+        self.assertEqual(by["docs"]["files"], 2)
+        self.assertTrue(by["docs"]["is_dir"])
+        self.assertEqual(by["root.txt"]["size"], 50)
+        self.assertEqual(by["media"]["files"], 0)
+        self.assertEqual(out["total"], 350)
+
+
+class DupeScanTest(unittest.TestCase):
+    def test_finds_and_groups(self):
+        from vigil.tools import file_manager as FM
+        with tempfile.TemporaryDirectory() as d:
+            blob = "same-content-" * 4000            # > 16KB
+            os.makedirs(os.path.join(d, "sub"))
+            for rel in ("a.bin", "sub/b.bin", "c.bin"):
+                with open(os.path.join(d, rel), "w", encoding="utf-8") as f:
+                    f.write(blob + rel)              # c.bin 不同内容（后缀区分）
+            # a 与 b 完全一致：重写让内容相同
+            with open(os.path.join(d, "sub", "b.bin"), "w", encoding="utf-8") as f:
+                f.write(blob + "a.bin")
+            out = FM.scan_duplicates(d, excludes=["node_modules"], min_size=1024)
+        self.assertEqual(out["group_total"], 1)
+        group = out["groups"][0]
+        self.assertEqual(len(group["paths"]), 2)
+        self.assertGreater(out["wasted"], 0)
+
+    def test_groups_capped_with_total_kept(self):
+        """整盘查重动辄上万组：只下发头部（MAX_DUPE_GROUPS），总数照报——
+        前端全量渲染会拖死滚动（2026-10 真实反馈）。"""
+        from vigil.tools import file_manager as FM
+        with tempfile.TemporaryDirectory() as d:
+            for i in range(105):
+                for k in (1, 2):
+                    with open(os.path.join(d, f"g{i}-{k}.bin"), "w") as f:
+                        f.write(f"content-{i}-" * 200)
+            out = FM.scan_duplicates(d, min_size=1024)
+        self.assertEqual(out["group_total"], 105)
+        self.assertEqual(len(out["groups"]), FM.MAX_DUPE_GROUPS)
+        self.assertGreater(out["wasted"], 0)
+
+    def test_ignores_small_and_excluded(self):
+        from vigil.tools import file_manager as FM
+        with tempfile.TemporaryDirectory() as d:
+            for rel in ("x.txt", "y.txt", "node_modules/z.txt", "node_modules/w.txt"):
+                _write(os.path.join(d, rel), "tiny")
+            out = FM.scan_duplicates(d, excludes=["node_modules"], min_size=1024)
+        self.assertEqual(out["group_total"], 0)     # 小文件与排除目录都不看
+
+
+class AnalysisApiTest(unittest.TestCase):
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.api = Api(self.storage, None, None)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        _write(os.path.join(self.root, "big.bin"), "b" * 5000)
+        _write(os.path.join(self.root, "小.txt"), "s")
+
+    def tearDown(self):
+        self.storage.close()
+        self._tmp.cleanup()
+
+    def _index(self):
+        self.api.handle("POST", "/api/files/index/start", {}, {"roots": [self.root]})
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            _, s = self.api.handle("GET", "/api/files/index/status", {}, {})
+            if not s["running"]:
+                return
+            time.sleep(0.05)
+        self.fail("索引未在时限内完成")
+
+    def test_large_and_dirsize(self):
+        self._index()
+        status, data = self.api.handle("GET", "/api/files/large", {}, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["results"][0]["name"], "big.bin")
+        status, data = self.api.handle("POST", "/api/files/dirsize", {},
+                                       {"dir": self.root})
+        self.assertEqual(status, 200)
+        by = {i["name"]: i for i in data["items"]}
+        self.assertEqual(by["big.bin"]["size"], 5000)
+
+    def test_dupes_endpoint(self):
+        status, _ = self.api.handle("POST", "/api/files/dupes/scan", {},
+                                    {"dir": self.root, "min_kb": 1})
+        self.assertEqual(status, 200)
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            _, s = self.api.handle("GET", "/api/files/dupes/status", {}, {})
+            if not s["running"]:
+                break
+            time.sleep(0.05)
+        self.assertIn(s["phase"], ("done", "error"))
+        self.assertEqual(s["phase"], "done")
+
+
+class FileUsageTest(unittest.TestCase):
+    def test_touch_and_top(self):
+        st = Storage(":memory:")
+        try:
+            st.file_usage_touch(r"C:\a\1.txt")
+            st.file_usage_touch(r"C:\a\2.txt")
+            st.file_usage_touch(r"C:\a\1.txt")
+            top = st.file_usage_top(10)
+            self.assertEqual(top[0]["path"], r"C:\a\1.txt")
+            self.assertEqual(top[0]["hits"], 2)          # 重复打开累加
+            self.assertEqual(top[1]["path"], r"C:\a\2.txt")
+        finally:
+            st.close()
+
+    def test_touch_prunes_table(self):
+        """表尾顺手裁剪：只留最近 500 条，别无限长。"""
+        st = Storage(":memory:")
+        try:
+            for i in range(510):
+                st.file_usage_touch(f"C:\\x\\f{i}.txt")
+            self.assertLessEqual(len(st.file_usage_top(600)), 500)
+        finally:
+            st.close()
+
+
+class SearchOrderTest(unittest.TestCase):
+    """排序口径：命中质量优先于一切（前缀 > 子串），同档再看使用频率。"""
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+
+    def tearDown(self):
+        self.storage.close()
+        self._tmp.cleanup()
+
+    def _scan(self):
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            FI.scan(self.storage, [self.root])
+        finally:
+            FI.end_scan()
+
+    def _names(self, q):
+        return [r["name"] for r in FI.search(self.storage, q)["results"]]
+
+    def test_prefix_beats_substring(self):
+        _write(os.path.join(self.root, "report-now.txt"), "x")
+        _write(os.path.join(self.root, "old-report.txt"), "x")
+        self._scan()
+        names = self._names("report")
+        self.assertLess(names.index("report-now.txt"), names.index("old-report.txt"))
+
+    def test_usage_tiebreaks_same_rank(self):
+        _write(os.path.join(self.root, "r-one.txt"), "x")
+        _write(os.path.join(self.root, "r-two.txt"), "x")
+        self._scan()
+        for _ in range(3):
+            self.storage.file_usage_touch(os.path.join(self.root, "r-two.txt"))
+        self.assertEqual(self._names("r-")[0], "r-two.txt")
+
+    def test_total_reported(self):
+        for i in range(5):
+            _write(os.path.join(self.root, f"t{i}.txt"), "x")
+        self._scan()
+        out = FI.search(self.storage, "t", limit=2)
+        self.assertEqual(len(out["results"]), 2)
+        self.assertGreaterEqual(out["total"], 5)
+
+
+class ApiIndexTest(unittest.TestCase):
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.api = Api(self.storage, None, None)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        _write(os.path.join(self.root, "报告A.md"), "x")
+
+    def tearDown(self):
+        self.storage.close()
+        self._tmp.cleanup()
+
+    def _wait_done(self, timeout=15):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            _, s = self.api.handle("GET", "/api/files/index/status", {}, {})
+            if not s["running"]:
+                return s
+            time.sleep(0.05)
+        self.fail("索引未在时限内完成")
+
+    def test_cfg_validation(self):
+        status, data = self.api.handle("POST", "/api/files/index/cfg", {},
+                                       {"roots": [self.root], "auto_interval_min": 5})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["auto_interval_min"], 5)
+        self.assertEqual(len(data["roots"]), 1)
+        with self.assertRaises(ApiError):
+            self.api.handle("POST", "/api/files/index/cfg", {},
+                            {"roots": [os.path.join(self.root, "nope")]})
+
+    def test_search_empty_then_indexed(self):
+        status, data = self.api.handle("GET", "/api/files/search",
+                                       {"q": ["报告"]}, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["results"], [])
+        status, _ = self.api.handle("POST", "/api/files/index/start", {},
+                                    {"roots": [self.root]})
+        self.assertEqual(status, 200)
+        state = self._wait_done()
+        self.assertEqual(state["phase"], "done")
+        self.assertGreaterEqual(state["count"], 1)
+        status, data = self.api.handle("GET", "/api/files/search",
+                                       {"q": ["报告"]}, {})
+        self.assertTrue(any("报告A" in r["name"] for r in data["results"]))
+        self.assertTrue(all(r["kind"] for r in data["results"]))
+        self.assertGreaterEqual(data["total"], 1)
+        self.assertTrue(all(r["match"] == "name" for r in data["results"]))
+
+    def test_recent_endpoint(self):
+        f = os.path.join(self.root, "报告A.md")
+        self.storage.file_usage_touch(f)
+        self.storage.file_usage_touch(f)
+        status, data = self.api.handle("GET", "/api/files/recent", {}, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["results"][0]["path"], f)
+        self.assertEqual(data["results"][0]["hits"], 2)
+        self.assertEqual(data["results"][0]["kind"], "markdown")
+
+    def test_empty_root_reports_built_but_empty(self):
+        """扫空目录：任务成功但 count=0——last_at 必须落库。
+
+        前端据此区分「从没建过」与「建了但没扫到文件」（真实反馈：选到空目录后
+        界面原样重复「还没建立索引」，看起来像什么都没发生）。
+        """
+        saved = self.storage.get_setting("files", {})
+        try:
+            with tempfile.TemporaryDirectory() as empty:
+                status, _ = self.api.handle("POST", "/api/files/index/start", {},
+                                            {"roots": [empty]})
+                self.assertEqual(status, 200)
+                state = self._wait_done()
+                self.assertEqual(state["count"], 0)
+                self.assertGreater(state["last_at"], 0)
+                self.assertEqual(state["last_stats"]["scanned"], 0)
+                self.assertEqual(state["last_error"], "")
+        finally:
+            self.storage.set_setting("files", saved or {})
+
+    def test_search_registers_index_roots_for_read(self):
+        """搜索接口把索引根登记进会话读放行——搜索小窗点开结果不该被 403。
+
+        回归锁：搜索出的文件按定义都在索引根下，但读闸原本只认「文件页浏览过
+        的目录」，小窗里点结果/定位会弹「路径未放行」（2026-10 真实反馈）。
+        """
+        status, _ = self.api.handle("POST", "/api/files/index/start", {},
+                                    {"roots": [self.root]})
+        self.assertEqual(status, 200)
+        self._wait_done()
+        f = os.path.join(self.root, "报告A.md")
+        with FileStreamsMixin._fm_dirs_lock:
+            FileStreamsMixin._fm_dirs.clear()   # 模拟：主界面没浏览过这个目录
+        try:
+            self.assertFalse(FileStreamsMixin.fm_dir_allowed(f))
+            status, _ = self.api.handle("GET", "/api/files/search",
+                                        {"q": ["报告"]}, {})
+            self.assertEqual(status, 200)
+            self.assertTrue(FileStreamsMixin.fm_dir_allowed(f))
+        finally:
+            with FileStreamsMixin._fm_dirs_lock:
+                FileStreamsMixin._fm_dirs.clear()
+
+    def test_start_without_roots_rejected(self):
+        with self.assertRaises(ApiError):
+            self.api.handle("POST", "/api/files/index/start", {}, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

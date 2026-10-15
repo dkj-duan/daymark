@@ -5,6 +5,7 @@ import {
   QrcodeOutlined, ScanOutlined, DeleteOutlined, SaveOutlined, FolderOpenOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { stripInParam } from '../features/files/fmShared.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import { base64ToBlob } from './images/utils/fileUtils.js';
@@ -13,7 +14,7 @@ import '../styles/qr.css';
 /** 工具箱 · 二维码：文本生成 PNG / SVG、图片识别内容。
  *  布局铁律：固定视口工作台，无全局滚动条——左右两卡各自内滚。
  *  保存与音频/PDF 页统一：生成先预览，点「保存」写入 保存位置/daymark-qr-日期/。 */
-export default function QrPage() {
+export default function QrPage({ initialIn }) {
   const { message } = AntApp.useApp();
   const [tab, setTab] = useState('gen');
   const [status, setStatus] = useState(null);       // {generate, decode, hints}
@@ -198,6 +199,30 @@ export default function QrPage() {
       setDecBusy(false);
     }
   };
+
+  /* 文件管理「发去二维码识别」交棒：?in=<路径> → 载入图片直接识别 */
+  useEffect(() => {
+    if (!initialIn) return undefined;
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch(`/api/files/raw?path=${encodeURIComponent(initialIn)}`);
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.error || '读取文件失败');
+        }
+        const blob = await res.blob();
+        const name = String(initialIn).split(/[\\/]/).pop() || 'image';
+        setTab('dec');
+        if (alive) decodeBlob(new File([blob], name, { type: blob.type || 'image/png' }));
+      } catch (e) {
+        message.error(e.message);
+      } finally {
+        if (alive) stripInParam();
+      }
+    })();
+    return () => { alive = false; };
+  }, [initialIn]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const copyOne = async (t) => {
     try {

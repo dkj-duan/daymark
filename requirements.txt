@@ -26,4 +26,9 @@ segno>=0.15
 # 免费下载，装完自动识别）或 LibreDWG 的 dwg2dxf 加入 PATH，缺了给中文提示。
 ezdxf>=1.1
 
+# 文件搜索的拼音匹配（file_index._pinyin_columns）：纯 Python，把中文文件名
+# 换成全拼与首字母（「季度报告」→ jidubaogao / jdbg），索引时写入、搜索时命中。
+# 缺包时拼音搜索自动消失（名称搜索照常），不报错不挡索引。
+pypinyin>=0.50
+
 # 桌面壳与可选能力见 requirements-desktop.txt（PySide/pywebview/ONNX/oss2…）

@@ -24,6 +24,7 @@ from ..settings_contract import (
     domain_defaults,
     audio_view,
     clipboard_view,
+    files_view,
     github_view,
     llm_registry,
     llm_registry_view,
@@ -91,6 +92,7 @@ class SettingsApiMixin:
             "pdfs": pdfs_view(self.storage.get_setting("pdfs", {})),
             "qr": qr_view(self.storage.get_setting("qr", {})),
             "github": github_view(self.storage.get_setting("github", {})),
+            "files": files_view(self.storage.get_setting("files", {})),
             "ai": ai_view(self.storage.get_setting("ai", {})),
             "llm": llm_registry_view(llm_registry(self.storage)),
         }
@@ -177,6 +179,7 @@ class SettingsApiMixin:
         self._save_memory_settings(body.get("memory"))
         self._save_snips_settings(body.get("snips"))
         self._save_github_settings(body.get("github"))
+        self._save_files_settings(body.get("files"))
         if isinstance(body.get("images"), dict):
             img_cfg = self.storage.get_setting("images", {}) or {}
             if "output_dir" in body["images"]:
@@ -673,8 +676,8 @@ class SettingsApiMixin:
         old = ai_view(self.storage.get_setting("ai", {}))
         new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"]),
                "novel": dict(old["novel"]), "github": dict(old["github"]),
-               "auto": dict(old["auto"])}
-        for scene in ("ssh", "notes", "novel", "github", "auto"):
+               "files": dict(old["files"]), "auto": dict(old["auto"])}
+        for scene in ("ssh", "notes", "novel", "github", "files", "auto"):
             s_in = a_in.get(scene)
             if not isinstance(s_in, dict):
                 continue
@@ -870,6 +873,39 @@ class SettingsApiMixin:
             changed = True
         if changed:
             self.storage.set_setting("github", new)
+
+    def _save_files_settings(self, f_in):
+        """files 域（文件索引 + 搜索小窗热键）：经 files_view 钳制后整域落库。
+
+        热键改动与 ssh/ip 同口径：valid_combo 校验 + 与其它功能热键冲突拒绝。
+        """
+        if not isinstance(f_in, dict):
+            return
+        new = files_view({
+            **files_view(self.storage.get_setting("files", {})),
+            **f_in,
+        })
+        if "hotkey" in f_in:
+            combo = str(new.get("hotkey") or "").strip().lower()
+            if combo:
+                from ..hotkey import valid_combo
+                if not valid_combo(combo):
+                    raise ApiError(400, f"无效热键：{combo}")
+                taken = set()
+                for dom, key in (
+                    ("app", "hotkey"), ("app", "palette_hotkey"),
+                    ("app", "snip_hotkey"), ("report", "hotkey"),
+                    ("clipboard", "hotkey"), ("todo", "hotkey"),
+                    ("record", "record_hotkey"), ("ssh", "quick_hotkey"),
+                    ("ip", "hotkey"),
+                ):
+                    cfg = {**domain_defaults(dom),
+                           **(self.storage.get_setting(dom, {}) or {})}
+                    taken.add(str(cfg.get(key) or "").strip().lower())
+                taken.discard("")
+                if combo in taken:
+                    raise ApiError(400, "文件搜索热键与已有功能热键冲突")
+        self.storage.set_setting("files", new)
 
     # ---------- 通知测试 / 登录 ----------
 

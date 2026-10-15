@@ -80,6 +80,14 @@ def _ip_hotkey_config(storage) -> tuple:
     return enabled, combo
 
 
+def _files_hotkey_config(storage) -> tuple:
+    """文件搜索小窗热键的配置（默认 Ctrl+Alt+F，存 files 域）。"""
+    cfg = storage.get_setting("files", {}) or {}
+    enabled = bool(cfg.get("hotkey_enabled", True))
+    combo = str(cfg.get("hotkey") or "ctrl+alt+f").strip().lower()
+    return enabled, combo
+
+
 def _main_hotkey_config(storage) -> tuple:
     """主面板呼出热键的配置（默认 Ctrl+Alt+H）。"""
     cfg = storage.get_setting("app", {}) or {}
@@ -156,9 +164,14 @@ FEATURE_IP = HotkeyFeature(
     # （内容区 ≈ 848）保证双出口 + 内网 + 8 站延迟 + 4 行 DNS 一屏全显、无滚动条
     "/ip-quick", "日迹 · IP 工具", 560, 880, True)
 
+FEATURE_SEARCH = HotkeyFeature(
+    "search", "文件搜索", _files_hotkey_config, "ctrl+alt+f",
+    # 搜索小窗：输入即搜（本地索引）、↑↓ 选择、Enter 打开、Esc 关闭
+    "/search-quick", "日迹 · 文件搜索", 720, 560, True)
+
 FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
             FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD, FEATURE_SSH,
-            FEATURE_IP)
+            FEATURE_IP, FEATURE_SEARCH)
 
 
 class QuickEntryPopup:

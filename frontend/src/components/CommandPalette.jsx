@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioOutlined, BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FilePdfOutlined,
-  FileTextOutlined,
+  FileTextOutlined, FolderOpenOutlined,
   CodeOutlined, FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
   HomeOutlined, MobileOutlined, PictureOutlined, QrcodeOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
@@ -33,6 +33,7 @@ const ACTIONS = [
   { id: 'go-audio', title: '打开音频处理', sub: '剪辑 / 转换 / 合并 / 分离 / 降噪', icon: <AudioOutlined />, href: '#/audio' },
   { id: 'go-qr', title: '打开二维码', sub: '生成 / 识别，全程本地处理', icon: <QrcodeOutlined />, href: '#/qr' },
   { id: 'go-mshare', title: '打开手机传文件', sub: '扫码局域网直传，不经云端', icon: <MobileOutlined />, href: '#/mshare' },
+  { id: 'go-files', title: '打开文件管理', sub: '浏览 · 预览 · 整理本地文件', icon: <FolderOpenOutlined />, href: '#/files' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
   { id: 'go-trending', title: '打开 GitHub 热榜', sub: '新贵榜 / 总榜 · AI 解读', icon: <GithubOutlined />, href: '#/trending' },
   { id: 'go-auto', title: '打开自动化任务', sub: '定时取数 · AI 生成报告并提交', icon: <ThunderboltOutlined />, href: '#/auto' },

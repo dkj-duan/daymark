@@ -465,6 +465,38 @@ CREATE TABLE IF NOT EXISTS auto_chat_msgs (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_auto_chat_msgs ON auto_chat_msgs (session_id, id);
+
+-- 文件索引（文件管理页的本地搜索）：唯一写路径是索引器（file_index.scan），
+-- path_key = normcase(绝对路径) 作 UPSERT 键（Windows 大小写不敏感）；
+-- py_init/py_full 是拼音列（pypinyin 可选依赖，缺包为空串）。
+-- 视图字段（星标增量那种）没有，索引里只放能在本机复核的硬事实。
+CREATE TABLE IF NOT EXISTS file_index (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    path_key   TEXT NOT NULL UNIQUE,
+    path       TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    dir        TEXT NOT NULL DEFAULT '',
+    ext        TEXT NOT NULL DEFAULT '',
+    size       INTEGER NOT NULL DEFAULT 0,
+    mtime      INTEGER NOT NULL DEFAULT 0,
+    is_dir     INTEGER NOT NULL DEFAULT 0,
+    root       TEXT NOT NULL DEFAULT '',
+    py_init    TEXT NOT NULL DEFAULT '',
+    py_full    TEXT NOT NULL DEFAULT '',
+    content    TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_file_index_root ON file_index (root);
+CREATE INDEX IF NOT EXISTS idx_file_index_name ON file_index (name);
+
+-- 文件使用记录（搜索小窗「最近打开」+ 结果排序加权）：只记近期打开过的路径，
+-- touch 时顺手裁剪到最近 500 条；不参与云同步（本机习惯数据）。
+CREATE TABLE IF NOT EXISTS file_usage (
+    path_key TEXT PRIMARY KEY,
+    path     TEXT NOT NULL DEFAULT '',
+    used_at  INTEGER NOT NULL DEFAULT 0,
+    hits     INTEGER NOT NULL DEFAULT 0
+);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA
@@ -788,4 +820,23 @@ CREATE TABLE IF NOT EXISTS novel_session_msgs (
     created_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_nsm_sess ON novel_session_msgs (session_id, id);
+
+-- 文件索引 FTS（名称 + 拼音三列，逐字切分口径与 search_index 一致）。
+-- 行由索引器与主表同事务双写（不设触发器：这里只有索引器一个写者）。
+-- SQLite 缺 FTS5 时这张表建不出来，查询侧回落主表 LIKE（file_index_name_cond）。
+CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(
+    path_key UNINDEXED,
+    name,
+    py_init,
+    py_full,
+    tokenize = 'unicode61'
+);
+
+-- 全文内容索引（仅 txt/md/代码类的前 64KB，随索引器双写）。
+-- 查询语法「内容:词」；缺 FTS5 时回落 file_index.content 的 LIKE。
+CREATE VIRTUAL TABLE IF NOT EXISTS file_content_fts USING fts5(
+    path_key UNINDEXED,
+    body,
+    tokenize = 'unicode61'
+);
 """

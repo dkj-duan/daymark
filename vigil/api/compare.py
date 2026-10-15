@@ -90,6 +90,20 @@ class CompareApiMixin:
         except compare.CompareError as e:
             raise ApiError(e.status, e.message) from e
 
+    def compare_peek(self, match, query, body):
+        """选中即预览：单侧文件抽成文本给输入卡片看（与对比同一条解析链）。"""
+        body = body or {}
+        path = str(body.get("path") or "").strip().strip('"')
+        if not path:
+            raise ApiError(400, "缺少文件路径")
+        p = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isfile(p):
+            raise ApiError(400, f"文件不存在：{path}")
+        try:
+            return 200, compare.peek_text(p)
+        except compare.CompareError as e:
+            raise ApiError(e.status, e.message) from e
+
     def compare_dirs(self, match, query, body):
         """目录树对比：文件清单对齐 + size/mtime 快路径 + 按需内容哈希。
         明细条数有上限，总数精确；changed 文件的逐个 diff 由前端

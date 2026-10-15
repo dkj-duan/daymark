@@ -9,6 +9,7 @@ import {
   SwapOutlined, PlusOutlined, StopOutlined, CheckOutlined, UndoOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { stripInParam } from '../features/files/fmShared.jsx';
 import ImageCompare from '../components/ImageCompare.jsx';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/images.css';
@@ -32,7 +33,7 @@ const { Text } = Typography;
 /**
  * 图片处理：顶栏预设 + 左工具 + 中大预览（悬浮快捷）+ 右参数 + 底操作
  */
-export default function ImagesPage() {
+export default function ImagesPage({ initialIn, initialIns }) {
   const { message } = AntApp.useApp();
   const inputRef = useRef(null);
   const imgRef = useRef(null);
@@ -876,6 +877,34 @@ export default function ImagesPage() {
       }));
     }
   }, [items.length, message, activeKey, commitHistory]);
+
+  /* 文件管理「发去图片处理」交棒：?in=<路径>（可多条，多选发送）→ 拉字节转 File，整批入列 */
+  useEffect(() => {
+    const ins = (initialIns && initialIns.length) ? initialIns : (initialIn ? [initialIn] : []);
+    if (!ins.length) return undefined;
+    let alive = true;
+    (async () => {
+      const files = [];
+      try {
+        for (const p of ins) {
+          const res = await fetch(`/api/files/raw?path=${encodeURIComponent(p)}`);
+          if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            throw new Error(d.error || '读取文件失败');
+          }
+          const blob = await res.blob();
+          const name = String(p).split(/[\\/]/).pop() || 'image';
+          files.push(new File([blob], name, { type: blob.type || 'image/png' }));
+        }
+        if (alive && files.length) await addFiles(files);
+      } catch (e) {
+        message.error(e.message);
+      } finally {
+        if (alive) stripInParam();
+      }
+    })();
+    return () => { alive = false; };
+  }, [initialIn, initialIns]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const removeItem = (key) => {
     setItems((prev) => {

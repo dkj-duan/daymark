@@ -208,6 +208,8 @@ ACTIONS = [
      "href": "#/ports"},
     {"id": "act-upload", "kind": "page", "title": "打开文件上传", "sub": "文件库 · OSS 直传 · 分享链接",
      "href": "#/upload"},
+    {"id": "act-files", "kind": "page", "title": "打开文件管理", "sub": "浏览 / 预览 / 整理本地文件",
+     "href": "#/files"},
     {"id": "act-screenshot", "kind": "page", "title": "打开截图 OCR", "sub": "框选 / 识字 / 钉桌面",
      "href": "#/screenshot"},
     {"id": "act-record", "kind": "page", "title": "打开屏幕录制", "sub": "全屏 / 窗口 / 区域",

@@ -87,6 +87,7 @@ class Scheduler:
                                 # （已缓存年份零网络；失败走 cal_tools 的 30 分钟退避）
     TRENDING_CHECK_EVERY = 600   # 热榜自动落库的检查周期（每天一轮，失败按退避再来）
     TRENDING_RETRY_AFTER = 1800  # 抓取失败后的退避（秒）——别每 10 分钟重打一次 API
+    FILES_INDEX_CHECK_EVERY = 60  # 文件索引增量刷新的检查周期（秒）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         self.storage = storage
@@ -116,6 +117,8 @@ class Scheduler:
         self._last_memory_clean = time.time()
         self._last_cal_warm = 0.0    # 0 = 启动第一拍就预热一次日历节假日
         self._last_trending_check = time.time()
+        self._files_index_retry_at = 0.0   # 增量扫描失败后的退避截止（秒）
+        self._last_files_index_check = time.time()
         self._trending_retry_at = 0.0
         self._trending_fired = set()  # 本次运行已自动落库的日期（防重复打 API）
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
@@ -240,9 +243,59 @@ class Scheduler:
                 if now - self._last_trending_check >= self.TRENDING_CHECK_EVERY:
                     self._last_trending_check = now
                     self._pool.submit(self._trending_daily_fetch)
+                if now - self._last_files_index_check >= self.FILES_INDEX_CHECK_EVERY:
+                    self._last_files_index_check = now
+                    self._pool.submit(self._files_index_incremental)
             except Exception:
                 log.exception("调度循环异常")
             self.stop_event.wait(self.TICK)
+
+    def _files_index_incremental(self):
+        """文件索引的定时增量：间隔到了才扫（间隔 = 设置 files.auto_interval_min，0 关）。
+
+        单飞：手动重建/刷新在跑时 try_begin_scan 拿不到锁，直接跳过本轮。
+        失败按 30 分钟退避重试（半盘/half 权限的目录会持续报错，别每分钟重扫）；
+        扫描本身是增量口径（size+mtime 比对），没有改动就不产生写放大。
+        """
+        import time as _time
+        from . import file_index
+        from .settings_contract import files_settings
+        now = _time.time()
+        if now < self._files_index_retry_at:
+            return
+        cfg = files_settings(self.storage)
+        interval = int(cfg.get("auto_interval_min") or 0)
+        if interval <= 0 or not cfg.get("roots"):
+            return
+        meta = self.storage.get_setting("files_index_meta", {}) or {}
+        last_at = int(meta.get("last_at") or 0)
+        if last_at and (now * 1000 - last_at) < interval * 60_000:
+            return
+        if not file_index.try_begin_scan():
+            return
+        try:
+            stats = file_index.scan(self.storage, cfg["roots"],
+                                    cfg.get("custom_excludes") or [])
+            # 与手动扫描写同一份 meta（含 last_error*）：只写 last_at/last_stats 会把
+            # 上次的跳过记录抹掉，前端 tooltip/弹窗口径跟着失真
+            self.storage.set_setting("files_index_meta", {
+                "last_at": int(_time.time() * 1000),
+                "last_stats": {k: stats[k] for k in ("scanned", "updated", "removed")},
+                "last_error": stats["errors"][0] if stats["errors"] else "",
+                "last_error_count": len(stats["errors"]),
+            })
+            if stats["errors"]:
+                log.warning("文件索引增量完成，%d 条目录读取失败（首条：%s）",
+                            len(stats["errors"]), stats["errors"][0])
+            else:
+                log.info("文件索引增量完成：扫 %d 项，更新 %d，清除 %d",
+                         stats["scanned"], stats["updated"], stats["removed"])
+            self._files_index_retry_at = 0.0
+        except Exception:
+            self._files_index_retry_at = now + 1800
+            log.exception("文件索引增量失败（30 分钟后重试）")
+        finally:
+            file_index.end_scan()
 
     def _trending_due(self, now) -> bool:
         """到没到设定的落榜时刻（github.fetch_time，"HH:MM"；00:00 = 一起来就抓）。

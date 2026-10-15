@@ -39,6 +39,7 @@ const MemoryPage = lazy(() => import('./pages/MemoryPage.jsx'));
 const Pdf2CadPage = lazy(() => import('./pages/Pdf2CadPage.jsx'));
 const PdfToolsPage = lazy(() => import('./pages/PdfToolsPage.jsx'));
 const QrPage = lazy(() => import('./pages/QrPage.jsx'));
+const FilesPage = lazy(() => import('./pages/FilesPage.jsx'));
 const MSharePage = lazy(() => import('./pages/MSharePage.jsx'));
 const IpPage = lazy(() => import('./pages/IpPage.jsx'));
 const SshPage = lazy(() => import('./pages/SshPage.jsx'));
@@ -180,7 +181,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
-    || page === 'pdftools' || page === 'qr' || page === 'audio'
+    || page === 'pdftools' || page === 'qr' || page === 'audio' || page === 'files'
     || page === 'mshare' || page === 'ssh' || page === 'trending' || page === 'ip'
     || page === 'auto';
 
@@ -226,18 +227,19 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
               <PortsPage initialQ={route.q || ''} selectedPid={route.pid ?? null} />
             )}
             {page === 'clipboard' && <ClipboardPage initialQ={route.q} />}
-            {page === 'images' && <ImagesPage />}
-            {page === 'videos' && <VideosPage initialTool={route.tool} />}
-            {page === 'compare' && <ComparePage />}
+            {page === 'images' && <ImagesPage initialIn={route.in} initialIns={route.ins} />}
+            {page === 'videos' && <VideosPage initialTool={route.tool} initialIns={route.ins} />}
+            {page === 'compare' && <ComparePage initialIn={route.in} initialIns={route.ins} />}
             {page === 'toolbox' && <ToolboxPage go={go} />}
             {page === 'upload' && <UploadPage go={go} focus={route.focus} />}
             {page === 'screenshot' && <ScreenshotPage />}
             {page === 'record' && <RecordPage />}
             {page === 'memory' && <MemoryPage />}
             {page === 'pdf2cad' && <Pdf2CadPage />}
-            {page === 'pdftools' && <PdfToolsPage />}
-            {page === 'qr' && <QrPage />}
-            {page === 'audio' && <AudioPage />}
+            {page === 'pdftools' && <PdfToolsPage initialIn={route.in} initialIns={route.ins} />}
+            {page === 'qr' && <QrPage initialIn={route.in} />}
+            {page === 'files' && <FilesPage go={go} />}
+            {page === 'audio' && <AudioPage initialIns={route.ins} />}
             {page === 'mshare' && <MSharePage />}
             {page === 'ip' && <IpPage />}
             {page === 'ssh' && <SshPage />}

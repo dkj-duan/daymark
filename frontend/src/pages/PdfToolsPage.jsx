@@ -9,6 +9,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
+import { clearPdfInbox, loadPdfInbox, stripInParam } from '../features/files/fmShared.jsx';
 import '../styles/pdfs.css';
 
 const baseName = (p) => String(p || '').split(/[\\/]/).pop();
@@ -30,7 +31,7 @@ const fmtBytes = (n) => {
 
 /** 工具箱 · PDF 工具集：合并 / 拆分 / 页面编辑 / 压缩 / 转图片 / 提取文字 / 加密解密。
  *  布局铁律：左轨（文件+参数+保存）+ 右舞台（预览），全部内部滚动，无全局滚动条。 */
-export default function PdfToolsPage() {
+export default function PdfToolsPage({ initialIn, initialIns }) {
   const { message } = AntApp.useApp();
   const [status, setStatus] = useState(null);        // {available, version, hint, word, ppt}
   const [installingTool, setInstallingTool] = useState('');
@@ -53,6 +54,7 @@ export default function PdfToolsPage() {
   const [thumbsLoading, setThumbsLoading] = useState(false);
   const [thumbsErr, setThumbsErr] = useState('');
   const dragIdxRef = useRef(null);
+  const dragRowRef = useRef(null);   // 文件列表拖拽排序的源下标（合并 / 图片转PDF）
   const isImagesTool = tool === 'images';
   const [savedMap, setSavedMap] = useState({});   // 临时路径 -> 保存后路径
   const [savingAll, setSavingAll] = useState(false);
@@ -178,12 +180,35 @@ export default function PdfToolsPage() {
     setResult(null);
   };
 
+  /* 文件页「发去 PDF 工具」交棒：收集篮（localStorage，跨目录累积）与 ?in= 一并并入文件列表；
+     只有图片时自动落在「图片转 PDF」——进来就能按序合成（用户口径：不自动跳转，收完自己点「去处理」）。
+     收集篮在并入后即清空（回文件页的常驻卡随之消失），与对比页槽位的「消费即清」同语义 */
+  useEffect(() => {
+    const inbox = loadPdfInbox();
+    const ins = (initialIns && initialIns.length) ? initialIns : (initialIn ? [initialIn] : []);
+    const all = [...inbox, ...ins];
+    if (!all.length) return undefined;
+    addPaths(all);
+    const pdfCount = all.filter((p) => /\.pdf$/i.test(p)).length;
+    if (pdfCount === 0) setTool('images');
+    if (inbox.length) clearPdfInbox();
+    if (ins.length) stripInParam();
+    return undefined;
+  }, [initialIn, initialIns]);  // eslint-disable-line react-hooks/exhaustive-deps
+
   const removeAt = (i) => { setPaths((prev) => prev.filter((_, k) => k !== i)); setResult(null); };
   const move = (i, d) => setPaths((prev) => {
     const next = [...prev];
     const j = i + d;
     if (j < 0 || j >= next.length) return prev;
     [next[i], next[j]] = [next[j], next[i]];
+    return next;
+  });
+  const reorderRows = (from, to) => setPaths((prev) => {
+    if (from == null || to == null || from === to) return prev;
+    const next = [...prev];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
     return next;
   });
 
@@ -658,24 +683,47 @@ export default function PdfToolsPage() {
             </div>
             {paths.length ? (
               <div className="pdfs-file-list pdfs-scroll">
-                {paths.map((p, i) => (
-                  <div key={p} className="pdfs-file-row">
-                    <span className="idx">{i + 1}</span>
-                    <span className="name" title={p}>{baseName(p)}</span>
-                    <Space size={0}>
-                      {tool === 'merge' && (
-                        <>
-                          <Button size="small" type="text" icon={<ArrowUpOutlined />}
-                            disabled={i === 0} onClick={() => move(i, -1)} title="上移" />
-                          <Button size="small" type="text" icon={<ArrowDownOutlined />}
-                            disabled={i === paths.length - 1} onClick={() => move(i, 1)} title="下移" />
-                        </>
-                      )}
-                      <Button size="small" type="text" danger icon={<ClearOutlined />}
-                        onClick={() => removeAt(i)} title="移除" />
-                    </Space>
-                  </div>
-                ))}
+                {paths.map((p, i) => {
+                  const canOrder = tool === 'merge' || tool === 'images';   // 这两类工具按列表顺序生效
+                  return (
+                    <div key={p} className={`pdfs-file-row${canOrder ? ' can-order' : ''}`}
+                      draggable={canOrder}
+                      onDragStart={(e) => {
+                        dragRowRef.current = i;
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragOver={(e) => {
+                        if (dragRowRef.current == null) return;   // 外来的文件拖放走页面级处理
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onDrop={(e) => {
+                        if (dragRowRef.current == null) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const from = dragRowRef.current;
+                        dragRowRef.current = null;
+                        reorderRows(from, i);
+                        setResult(null);
+                      }}
+                      onDragEnd={() => { dragRowRef.current = null; }}>
+                      <span className="idx">{i + 1}</span>
+                      <span className="name" title={p}>{baseName(p)}</span>
+                      <Space size={0}>
+                        {canOrder && (
+                          <>
+                            <Button size="small" type="text" icon={<ArrowUpOutlined />}
+                              disabled={i === 0} onClick={() => move(i, -1)} title="上移" />
+                            <Button size="small" type="text" icon={<ArrowDownOutlined />}
+                              disabled={i === paths.length - 1} onClick={() => move(i, 1)} title="下移" />
+                          </>
+                        )}
+                        <Button size="small" type="text" danger icon={<ClearOutlined />}
+                          onClick={() => removeAt(i)} title="移除" />
+                      </Space>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <div className="pdfs-rail-empty">

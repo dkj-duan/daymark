@@ -16,7 +16,7 @@ import HotkeysPanel from './settings/panels/HotkeysPanel.jsx';
 import DailyPanel from './settings/panels/DailyPanel.jsx';
 import ReportAiPanel from './settings/panels/ReportAiPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
-import { SshAiPanel, NotesAiPanel, NovelAiPanel, GithubAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
+import { SshAiPanel, NotesAiPanel, NovelAiPanel, GithubAiPanel, FilesAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
@@ -327,6 +327,14 @@ export default function SettingsPage({
         hotkey_enabled: next.hotkey_enabled !== false,
         hotkey: next.hotkey || 'ctrl+alt+i',
       };
+    } else if (kind === 'files') {
+      const base = s.files || {};
+      const next = { ...base, ...patch };
+      setS((old) => ({ ...old, files: { ...old.files, ...patch } }));
+      payload.files = {
+        hotkey_enabled: next.hotkey_enabled !== false,
+        hotkey: next.hotkey || 'ctrl+alt+f',
+      };
     }
     try {
       setHotkeySaving(true);
@@ -628,6 +636,14 @@ export default function SettingsPage({
             temperature: s.ai?.github?.temperature ?? -1,
             max_tokens: s.ai?.github?.max_tokens ?? 4000,
           },
+          files: {
+            ...(s.ai?.files ?? {}),
+            connection_id: s.ai?.files?.connection_id || '',
+            model: s.ai?.files?.model || '',
+            system_extra: s.ai?.files?.system_extra || '',
+            temperature: s.ai?.files?.temperature ?? -1,
+            max_tokens: s.ai?.files?.max_tokens ?? 2000,
+          },
           auto: {
             ...(s.ai?.auto ?? {}),
             connection_id: s.ai?.auto?.connection_id || '',
@@ -790,6 +806,7 @@ export default function SettingsPage({
         recordCfg={recordCfg}
         sshCfg={s.ssh ?? {}}
         ipCfg={s.ip ?? {}}
+        filesCfg={s.files ?? {}}
         hotkeySaving={hotkeySaving}
         applyHotkeyChange={applyHotkeyChange}
       />
@@ -858,6 +875,13 @@ export default function SettingsPage({
         onAuthorized={() => setS((prev) => (prev
           ? { ...prev, github: { ...(prev.github || {}), has_token: true } }
           : prev))}
+      />
+    ),
+    'ai-files': () => (
+      <FilesAiPanel
+        scene={s.ai?.files ?? {}}
+        setScene={setScene('files')}
+        connections={llmReg.connections ?? []}
       />
     ),
     'ai-auto': () => (

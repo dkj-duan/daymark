@@ -52,6 +52,11 @@ def ip_quick_page_html() -> str:
     return _page_html("ip-quick.html", _FALLBACK_IP_QUICK_HTML)
 
 
+def search_quick_page_html() -> str:
+    """文件搜索小窗页：优先读取构建产物 static/search-quick.html。"""
+    return _page_html("search-quick.html", _FALLBACK_SEARCH_QUICK_HTML)
+
+
 def _page_html(name: str, fallback: str) -> str:
     path = os.path.join(STATIC_DIR, name)
     if os.path.isfile(path):
@@ -126,6 +131,14 @@ html, body { height: 100%; margin: 0; background: #f6f7f9; color: #64748b;
   font: 13px/1.6 system-ui, "Microsoft YaHei", sans-serif; }
 body { display: grid; place-items: center; }
 </style></head><body><div>IP 工具小窗 · 前端尚未构建（npm run build）</div></body></html>"""
+
+_FALLBACK_SEARCH_QUICK_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>日迹 · 文件搜索</title>
+<style>
+html, body { height: 100%; margin: 0; background: #f6f7f9; color: #64748b;
+  font: 13px/1.6 system-ui, "Microsoft YaHei", sans-serif; }
+body { display: grid; place-items: center; }
+</style></head><body><div>文件搜索小窗 · 前端尚未构建（npm run build）</div></body></html>"""
 
 _FALLBACK_TODO_QUICK_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>日迹 · 待办</title>

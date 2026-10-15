@@ -367,6 +367,28 @@ def _make_js_api_class(storage, api_holder=None):
         def close_ssh_quick(self):
             _JsApi._dismiss_feature("ssh")
 
+        def close_search(self):
+            _JsApi._dismiss_feature("search")
+
+        def nav_main(self, target=""):
+            """小窗请求唤起主窗口并跳到指定 hash（搜索小窗「发去工具 / 去建立索引」）。
+
+            走与启动器 execute 相同的 navigate_main 注入（desktop.run_desktop）；
+            只收 #/ 开头的站内路由，别的当无效请求拒绝。
+            """
+            nav = str(target or "").strip()
+            if not nav.startswith("#/") or len(nav) > 2000:
+                return {"ok": False, "error": "无效的跳转目标"}
+            navigate = type(self).navigate_main
+            if not callable(navigate):
+                return {"ok": False, "error": "浏览器模式不支持唤起主窗口"}
+            try:
+                navigate(nav)
+            except Exception:
+                log.exception("小窗唤起主窗口失败：%s", nav)
+                return {"ok": False, "error": "唤回主窗口失败"}
+            return {"ok": True}
+
         def move_ssh_quick(self, dx, dy):
             """无边框 SSH 小窗的拖动：按位移移动窗口，返回 {ok, x, y}。
 

@@ -86,6 +86,35 @@ class ReadTextFileTest(unittest.TestCase):
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_peek_text_truncates_at_line_boundary(self):
+        """选中即预览：与 read_text_file 同链、超限截到行边界、行数按全文报。"""
+        tmp = tempfile.mkdtemp()
+        try:
+            small = os.path.join(tmp, "small.txt")
+            with open(small, "w", encoding="utf-8", newline="") as f:
+                f.write("第一行\n第二行\n第三行")
+            d = cmp_mod.peek_text(small)
+            self.assertEqual(d["text"], "第一行\n第二行\n第三行")
+            self.assertFalse(d["truncated"])
+            self.assertEqual(d["total_lines"], 3)
+            self.assertEqual(d["shown_lines"], 3)
+
+            big = os.path.join(tmp, "big.txt")
+            line = "x" * 99 + "\n"          # 每行 100 字符，好算边界
+            with open(big, "w", encoding="utf-8", newline="") as f:
+                f.write(line * 5000)         # 50 万字符 > PEEK_MAX_CHARS
+            d = cmp_mod.peek_text(big)
+            self.assertTrue(d["truncated"])
+            self.assertLessEqual(len(d["text"]), cmp_mod.PEEK_MAX_CHARS)
+            self.assertTrue(d["text"].endswith("x"))   # 截到行边界：不带半个换行
+            self.assertEqual(d["text"].count("\n"), cmp_mod.PEEK_MAX_CHARS // 100 - 1)
+            # 行数口径 = 编辑器行号口径（结尾换行不算新行）
+            self.assertEqual(d["total_lines"], 5000)
+            self.assertEqual(d["shown_lines"], 2000)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 @unittest.skipUnless(_HAS_PIL, "需要 Pillow")
 class DiffImagesTest(unittest.TestCase):
@@ -287,6 +316,22 @@ class CompareApiContractTest(unittest.TestCase):
         self.assertFalse(d["same"])
         rep = next(b for b in d["blocks"] if b["type"] == "replace")
         self.assertEqual(rep["left"][0][2], [["你好", "eq"], ["世界", "del"]])
+
+    def test_peek_200_and_400(self):
+        """选中即预览契约：200 带 text/truncated/shown_lines/total_lines；缺路径/缺文件 400。"""
+        p = os.path.join(self.tmp, "peek.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("一行\n二行")
+        code, d = self.api.compare_peek(None, {}, {"path": p})
+        self.assertEqual(code, 200)
+        for key in ("text", "truncated", "shown_lines", "total_lines"):
+            self.assertIn(key, d, f"响应缺少字段：{key}")
+        self.assertEqual(d["total_lines"], 2)
+        with self.assertRaises(Exception) as ctx:
+            self.api.compare_peek(None, {}, {"path": ""})
+        self.assertIn("400", str(getattr(ctx.exception, "status", ctx.exception)))
+        with self.assertRaises(Exception):
+            self.api.compare_peek(None, {}, {"path": os.path.join(self.tmp, "gone.txt")})
 
 
 class CompareFileRouteTest(unittest.TestCase):

@@ -1,7 +1,8 @@
 import { createElement } from 'react';
 import {
   ApiOutlined, BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
-  CameraOutlined, EditOutlined, FileTextOutlined, GithubOutlined, HistoryOutlined, LockOutlined,
+  CameraOutlined, EditOutlined, FileTextOutlined, FolderOpenOutlined, GithubOutlined,
+  HistoryOutlined, LockOutlined,
   MailOutlined, ReadOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined, UserOutlined,
 } from '@ant-design/icons';
 
@@ -41,6 +42,7 @@ const SECTION_GROUPS = [
     { key: 'ai-notes', label: '笔记 AI', icon: ico(ReadOutlined), desc: '笔记写作助手的提示词与参数' },
     { key: 'ai-novel', label: '小说 AI', icon: ico(FileTextOutlined), desc: '写手/评审模型、润色与工具开关' },
     { key: 'ai-github', label: 'GitHub 热榜 AI', icon: ico(GithubOutlined), desc: '热门项目榜单的中文总结参数' },
+    { key: 'ai-files', label: '文件命名 AI', icon: ico(FolderOpenOutlined), desc: 'AI 批量起名的提示词与参数' },
     { key: 'ai-auto', label: '自动化 AI', icon: ico(ThunderboltOutlined), desc: '自动化任务的编排与节点生成参数' },
   ]},
   { label: '记录', items: [

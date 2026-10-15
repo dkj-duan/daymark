@@ -139,6 +139,38 @@ def read_text_file(path: str) -> str:
     return raw.decode("utf-8", "replace")
 
 
+PEEK_MAX_CHARS = 200_000   # 选中即预览的单侧字符上限（完整对比不受此限）
+
+
+def peek_text(path: str) -> dict:
+    """选中即预览：单侧文件抽成文本给输入卡片看。
+
+    与 diff 走同一条解析链（read_text_file，唯一实现）——预览里看到的就是
+    对比将使用的文本；只截前 PEEK_MAX_CHARS 字符（收尾到行边界），避免
+    整本小说灌进卡片。行数按全文报，截断与否用 truncated 标明。
+    行数口径 = 编辑器行号口径：结尾换行不算新行（"a\\nb\\n" 是 2 行）。"""
+    full = read_text_file(path)
+
+    def _lines(text: str) -> int:
+        if not text:
+            return 0
+        return text.count("\n") + (0 if text.endswith("\n") else 1)
+
+    total_lines = _lines(full)
+    text = full
+    truncated = len(full) > PEEK_MAX_CHARS
+    if truncated:
+        cut = full[:PEEK_MAX_CHARS]
+        nl = cut.rfind("\n")
+        text = cut[:nl] if nl > 0 else cut
+    return {
+        "text": text,
+        "truncated": truncated,
+        "shown_lines": _lines(text),
+        "total_lines": total_lines,
+    }
+
+
 # ---------- OOXML 解析（纯标准库：zipfile + ElementTree，零新依赖） ----------
 
 _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -213,7 +245,7 @@ def extract_xlsx_text(path: str) -> str:
     """xlsx → 行文本（标准库 diff 通道）：每表 `══ 表名 ══` + `值 | 值` 行。"""
     lines: list[str] = []
     try:
-        for name, rows in _xlsx_sheets(path):
+        for name, rows in xlsx_sheets(path):
             lines.append(f"══ {name} ══")
             lines.extend(" | ".join(cells) for _, cells in rows)
     except (zipfile.BadZipFile, ET.ParseError) as e:
@@ -223,9 +255,11 @@ def extract_xlsx_text(path: str) -> str:
     return "\n".join(lines)
 
 
-def _xlsx_sheets(path: str) -> list[tuple[str, list[tuple[int, list[str]]]]]:
+def xlsx_sheets(path: str) -> list[tuple[str, list[tuple[int, list[str]]]]]:
     """每个工作表 → (表名, [(原始行号, [单元格文本])])。保留真实行号，
-    跳过全空行；优先 openpyxl，未装/解析失败用标准库兜底（表名取自 workbook.xml）。"""
+    跳过全空行；优先 openpyxl，未装/解析失败用标准库兜底（表名取自 workbook.xml）。
+
+    公开给文件预览（file_manager.read_xlsx_preview）——表格提取全项目只此一份。"""
     try:
         import openpyxl
     except ImportError:
@@ -338,8 +372,8 @@ def col_letter(idx0: int) -> str:
 def diff_xlsx(left_path: str, right_path: str) -> dict:
     """表格网格对比：按工作表名配对，行用内容签名 LCS 对齐；
     对齐行逐格比较 → 变更列精确描色；整行增删单独标记。"""
-    ls = _xlsx_sheets(left_path)
-    rs = _xlsx_sheets(right_path)
+    ls = xlsx_sheets(left_path)
+    rs = xlsx_sheets(right_path)
     lmap, rmap = dict(ls), dict(rs)
     names = [n for n, _ in ls] + [n for n, _ in rs if n not in lmap]
     sheets = []

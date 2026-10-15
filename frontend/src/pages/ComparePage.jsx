@@ -7,6 +7,10 @@ import {
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { allowUserPath } from '../lib/util.js';
+import {
+  cmpSide, cmpSlotEmpty, emptyCmpSlots, loadCmpMode, loadCmpSlots, placeCmpSlots,
+  saveCmpMode, saveCmpSlots, stripInParam,
+} from '../features/files/fmShared.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import ImageCompare from '../components/ImageCompare.jsx';
@@ -243,6 +247,8 @@ function DocxResult({ result, pathA, pathB, onBack }) {
   const { message } = AntApp.useApp();
   const [view, setView] = useState('preview');
   const [overlayDone, setOverlayDone] = useState(null);
+  const [renderFailed, setRenderFailed] = useState(false);
+  const fellBack = useRef(false);
   const leftRef = useRef(null);
   const rightRef = useRef(null);
   const syncing = useRef(false);
@@ -267,13 +273,24 @@ function DocxResult({ result, pathA, pathB, onBack }) {
         };
         const [bufA, bufB] = await Promise.all([loadBuf(pathA), loadBuf(pathB)]);
         if (!alive) return;
-        await renderAsync(bufA, le);
-        await renderAsync(bufB, re);
+        // 与文件页预览同款选项：跟随分栏宽度、不分页——列窄，固定 A4 纸宽会横向滚动
+        const renderOpts = {
+          className: 'cmp-docx-doc',
+          inWrapper: true,
+          ignoreWidth: true,
+          ignoreHeight: true,
+          breakPages: false,
+          ignoreLastRenderedPageBreak: true,
+        };
+        await renderAsync(bufA, le, le, renderOpts);
+        await renderAsync(bufB, re, re, renderOpts);
         if (!alive) return;
         const apply = (el, items) => {
-          const sec = el.querySelector('.docx-wrapper > section')
+          const sec = el.querySelector('.cmp-docx-doc-wrapper > section')
             || el.querySelector('section') || el;
-          const blocks = [...sec.children].filter(
+          // docx-preview 0.4 起段落包在 section > article 里，块级描色要认 article 这一层
+          const container = sec.querySelector('article') || sec;
+          const blocks = [...container.children].filter(
             (n) => n.tagName === 'P' || n.tagName === 'TABLE');
           if (blocks.length !== items.length) return false; // 结构对不上就不描色
           blocks.forEach((node, i) => {
@@ -288,7 +305,14 @@ function DocxResult({ result, pathA, pathB, onBack }) {
         const b = apply(re, result.right);
         setOverlayDone(a && b);
       } catch (e) {
-        message.error(`文档预览渲染失败：${e.message || e}`);
+        // 样式渲染失败不给白板：docx 响应里随包带着完整文本 diff（result.text），
+        // 首次失败自动切「逐行对比」；用户手动切回来时用状态条说明原因
+        setRenderFailed(true);
+        if (!fellBack.current) {
+          fellBack.current = true;
+          setView('lines');
+          message.warning(`文档样式渲染失败（${e.message || e}），已自动切换到「逐行对比」`);
+        }
       }
     })();
     return () => { alive = false; };
@@ -309,7 +333,10 @@ function DocxResult({ result, pathA, pathB, onBack }) {
         <span className="cmp-chip mod">~{result.stats.changed} 修改</span>
         {result.same && <span className="cmp-chip ok">两份内容完全相同</span>}
         <div className="spacer" />
-        {overlayDone === false && (
+        {renderFailed && view === 'preview' && (
+          <span className="cmp-chip del">样式渲染不可用，请用「逐行对比」查看</span>
+        )}
+        {overlayDone === false && !renderFailed && (
           <span className="cmp-chip">文档结构特殊，改动描色不可用（预览仍可查看）</span>
         )}
         <button type="button" className={`cmp-chip btn${view === 'preview' ? ' on' : ''}`}
@@ -581,9 +608,21 @@ function DirResult({ result, onBack, onOpenDiff }) {
 }
 
 /* ---------- 主页面：全屏两态工作台（输入态 ⇄ 结果态） ---------- */
-export default function ComparePage() {
+export default function ComparePage({ initialIn, initialIns }) {
   const { message } = AntApp.useApp();
-  const [mode, setMode] = useState('text');
+  /* 默认页签：上次用的还在就用它；否则落「有内容」的那个页签——
+     一次选两个图片自动跳过来时（URL 不带模式），不能停在空的文本页签上 */
+  const [mode, setMode] = useState(() => {
+    const saved = loadCmpMode();
+    const slots = loadCmpSlots();
+    const has = (m) => !cmpSlotEmpty(slots[m].A) || !cmpSlotEmpty(slots[m].B);
+    if ((saved === 'text' || saved === 'image' || saved === 'dir') && (saved === 'dir' || has(saved))) {
+      return saved;
+    }
+    if (has('text')) return 'text';
+    if (has('image')) return 'image';
+    return 'text';
+  });
   const [view, setView] = useState('input');
   // 每个 tab 的 A/B 源相互独立：切模式不带文件过去，切回来也不丢
   const [srcs, setSrcs] = useState(() => {
@@ -591,8 +630,21 @@ export default function ComparePage() {
       A: { text: '', path: '', name: '' },
       B: { text: '', path: '', name: '' },
     });
-    return { text: slot(), image: slot(), dir: slot() };
+    const saved = loadCmpSlots();   // 上次「发去内容对比」留下的 A/B（跨页跨目录收集）
+    return {
+      text: { A: cmpSide(saved?.text?.A), B: cmpSide(saved?.text?.B) },
+      image: { A: cmpSide(saved?.image?.A), B: cmpSide(saved?.image?.B) },
+      dir: slot(),
+    };
   });
+
+  /* 槽位随编辑实时回写（清空一侧 → 下次「发去」补那一侧；换 A/B 也跟随） */
+  useEffect(() => { saveCmpSlots(srcs); }, [srcs]);
+  useEffect(() => { saveCmpMode(mode); }, [mode]);
+  /* 退出对比页 = 这次对比结束：清掉 A/B 槽位（2026-10 用户口径）——否则旧的 A/B
+     一直占位，「发去内容对比」新文件会被「两格已满」挡住；文件页的收集通知卡也随之消失。
+     收集阶段本来就发生在文件页（单发不跳转），不会打断收集流程 */
+  useEffect(() => () => { saveCmpSlots(emptyCmpSlots()); }, []);
   const srcA = srcs[mode].A;
   const srcB = srcs[mode].B;
   const setSide = (side, updater) => setSrcs((prev) => ({
@@ -604,6 +656,28 @@ export default function ComparePage() {
   }));
   const setSrcA = (u) => setSide('A', u);
   const setSrcB = (u) => setSide('B', u);
+
+  /* 文件管理「发去内容对比」交棒（走 ?in= 的入口：搜索小窗 / 旧链接）：
+     填充规则与文件页共用 placeCmpSlots——按类型填「第一个空槽」，两格已满不覆盖。
+     （文件页单个发送留在那边只提醒，不会经过这里；一次选两个才会直接跳来） */
+  useEffect(() => {
+    const ins = (initialIns && initialIns.length) ? initialIns : (initialIn ? [initialIn] : []);
+    if (!ins.length) return undefined;
+    const plan = placeCmpSlots(srcs, ins);
+    if (plan.placed) setSrcs(plan.next);
+    if (plan.mode) setMode(plan.mode);
+    if (plan.leftover > 0) {
+      message.info(plan.placed
+        ? `已填入 ${plan.placed} 个；对比页两格已满，其余 ${plan.leftover} 个未覆盖`
+        : '对比页 A / B 已就位——本次发送未覆盖已选好的文件');
+    } else if (plan.complete) {
+      message.success('A / B 已就位，可以开始对比');
+    } else if (plan.placed) {
+      message.success('已放入对比——再发一个文件即凑齐（可从任意目录再发）');
+    }
+    stripInParam();
+    return undefined;
+  }, [initialIn, initialIns]);  // eslint-disable-line react-hooks/exhaustive-deps
   const [textResult, setTextResult] = useState(null);
   const [imgResult, setImgResult] = useState(null);
   const [dirResult, setDirResult] = useState(null);
@@ -612,6 +686,43 @@ export default function ComparePage() {
   const [installingPdf, setInstallingPdf] = useState(false);
   const [dragSide, setDragSide] = useState(null);
   const autoRunRef = useRef(false);   // 目录→文件对比跳转后自动执行一次
+
+  /* 选中即预览（2026-10-16 用户口径）：文本模式下每侧载入文件后，直接把
+     抽取出的内容铺进卡片——不用先点「开始对比」才看得到。预览与对比走
+     同一条解析链（/api/compare/peek → compare.peek_text），所见即将比。
+     防抖 200ms（连换文件只拉最后一次）；序号防串台（过期响应直接丢）。 */
+  const [peek, setPeek] = useState({ A: null, B: null });
+  const [peekBump, setPeekBump] = useState(0);   // 装完 PDF 支持后 +1 强制重拉
+  const peekRef = useRef(peek);
+  peekRef.current = peek;
+  const peekSeq = useRef({ A: 0, B: 0 });
+  useEffect(() => {
+    if (mode !== 'text') return undefined;
+    const timers = [];
+    const load = (side, path) => {
+      const seq = (peekSeq.current[side] += 1);
+      setPeek((p) => ({ ...p, [side]: { path, status: 'loading' } }));
+      api('POST', '/api/compare/peek', { path }).then((d) => {
+        if (peekSeq.current[side] !== seq) return;
+        setPdfMissing(false);
+        setPeek((p) => ({ ...p, [side]: { path, status: 'ok', ...d } }));
+      }).catch((e) => {
+        if (peekSeq.current[side] !== seq) return;
+        if (/pymupdf/i.test(e.message || '')) setPdfMissing(true);
+        setPeek((p) => ({ ...p, [side]: { path, status: 'err', error: e.message } }));
+      });
+    };
+    for (const [side, src] of [['A', srcA], ['B', srcB]]) {
+      const cur = peekRef.current[side];
+      if (!src.path) {
+        if (cur) setPeek((p) => ({ ...p, [side]: null }));
+        continue;
+      }
+      if (cur && cur.path === src.path && cur.status !== 'err') continue;
+      timers.push(setTimeout(() => load(side, src.path), 200));
+    }
+    return () => timers.forEach((t) => clearTimeout(t));
+  }, [mode, srcA.path, srcB.path, peekBump]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const hasResult = !!(textResult || imgResult || dirResult);
 
@@ -682,6 +793,8 @@ export default function ComparePage() {
       if (d.ok) {
         message.success(d.message || 'PDF 支持安装成功');
         setPdfMissing(false);
+        setPeek({ A: null, B: null });          // 之前因缺 PyMuPDF 报错的预览重拉
+        setPeekBump((x) => x + 1);
         if (retry) await run();
       } else {
         message.error(d.message || '安装失败');
@@ -719,7 +832,10 @@ export default function ComparePage() {
     (side === 'A' ? setSrcA : setSrcB)((prev) => ({ ...prev, path: p, name: baseName(p) }));
   };
 
-  const swap = () => { setSrcA(srcB); setSrcB(srcA); };
+  const swap = () => {
+    setSrcA(srcB); setSrcB(srcA);
+    setPeek((p) => ({ A: p.B, B: p.A }));   // 预览跟着换侧（路径没变，不重拉）
+  };
   const clearSide = (side) => (side === 'A' ? setSrcA : setSrcB)({ text: '', path: '', name: '' });
   const clearAll = () => {
     setSrcA({ text: '', path: '', name: '' });
@@ -841,6 +957,13 @@ export default function ComparePage() {
     autoRunRef.current = false;
   };
 
+  /* 选中即预览的内容条目：只认「与当前 src.path 对得上」的缓存——
+     换文件后旧预览绝不能挂在卡片上（防抖窗口里会短暂对不上） */
+  const peekFor = (side, src) => {
+    const pk = peek[side];
+    return pk && pk.path === src.path ? pk : null;
+  };
+
   const srcCard = (side, src, setSrc) => (
     <div
       className={`cmp-card side-${side.toLowerCase()}${dragSide === side ? ' drag' : ''}`}
@@ -904,13 +1027,28 @@ export default function ComparePage() {
         )
       ) : mode === 'text' ? (
         src.path ? (
-          <div className="cmp-loaded">
-            <FileTextOutlined className="icon" />
-            <div className="meta">
-              <div className="fn">{src.name}</div>
-              <div className="sub">将自动抽取全文逐行对比 · 拖入新文件可直接替换</div>
+          peekFor(side, src)?.status === 'ok' ? (
+            <>
+              <div className="cmp-peek">{peekFor(side, src).text || '（空文件）'}</div>
+              <div className="cmp-peek-foot">
+                {peekFor(side, src).truncated
+                  ? `仅预览前 ${peekFor(side, src).shown_lines} 行（共 ${peekFor(side, src).total_lines} 行）`
+                  : `共 ${peekFor(side, src).total_lines} 行`}
+              </div>
+            </>
+          ) : (
+            <div className="cmp-loaded">
+              <FileTextOutlined className="icon" />
+              <div className="meta">
+                <div className="fn">{src.name}</div>
+                <div className={`sub${peekFor(side, src)?.status === 'err' ? ' err' : ''}`}>
+                  {peekFor(side, src)?.status === 'err'
+                    ? peekFor(side, src).error
+                    : '正在读取内容预览…'}
+                </div>
+              </div>
             </div>
-          </div>
+          )
         ) : src.text ? (
           <Input.TextArea
             value={src.text}

@@ -14,6 +14,7 @@ from .auto import AutoStorageMixin
 from .blobs import BlobStorageMixin
 from .cal import CalStorageMixin
 from .clipboard import ClipboardStorageMixin
+from .files import FilesStorageMixin
 from .launcher import LauncherStorageMixin
 from .memory import MemoryStorageMixin
 from .monitor import MonitorStorageMixin
@@ -51,6 +52,7 @@ class Storage(
     CalStorageMixin,
     LauncherStorageMixin,
     TrendingStorageMixin,
+    FilesStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
@@ -177,6 +179,13 @@ class Storage(
         if self._fts_ok and not self.get_setting("novel_fts_v1"):
             self._rebuild_novel_fts()
             self.set_setting("novel_fts_v1", True)
+        # 文件索引的内容列（老库补列；FTS 内容索引随下一轮扫描回填）
+        self._add_column("file_index", "content", "TEXT NOT NULL DEFAULT ''")
+        # 文件索引 FTS 行号口径改为 rowid = file_index.id（必须排在补列之后：
+        # 重建要读 content 列）；老库一次性重建，见 _rebuild_file_fts
+        if self._fts_ok and not self.get_setting("file_fts_rowid_v1"):
+            self._rebuild_file_fts()
+            self.set_setting("file_fts_rowid_v1", True)
 
     def _rebuild_search_index(self):
         """全量重建全文索引（首次启用或索引缺失时）。含 notes 墓碑行——
@@ -215,6 +224,26 @@ class Storage(
                 "INSERT INTO novel_fts (ref, title, body) "
                 "SELECT CAST(id AS TEXT), fts_seg(title || ' ' || outline), "
                 "fts_seg(summary || char(10) || body) FROM novel_chapters")
+            self._db.commit()
+
+    def _rebuild_file_fts(self):
+        """文件索引 FTS 重建：行号口径为 rowid = file_index.id。
+
+        老版本按 path_key 删 FTS 行——fts5 对 UNINDEXED 列没有索引，每条 DELETE
+        都是全表线性扫描（实测 3 万行 3.7ms/条，整盘建索每批 800 条要持锁数秒
+        ~数十秒，把 Storage 全局锁拖死、所有页面卡「加载中」）。改为 rowid
+        关联后老库在这里一次性重建自愈。
+        """
+        with self._lock:
+            self._db.execute("DELETE FROM file_fts")
+            self._db.execute(
+                "INSERT INTO file_fts (rowid, path_key, name, py_init, py_full) "
+                "SELECT id, path_key, fts_seg(name), fts_seg(py_init), fts_seg(py_full) "
+                "FROM file_index")
+            self._db.execute("DELETE FROM file_content_fts")
+            self._db.execute(
+                "INSERT INTO file_content_fts (rowid, path_key, body) "
+                "SELECT id, path_key, fts_seg(content) FROM file_index WHERE content != ''")
             self._db.commit()
 
     def _backfill_clipboard_image_kind(self):

@@ -17,7 +17,8 @@ from .web_pages import (  # noqa: F401  历史导入路径仍从 vigil.app 可�
     ip_quick_page_html,
     quick_page_html,
     todo_quick_page_html,
-    ssh_quick_page_html,)
+    ssh_quick_page_html,
+    search_quick_page_html,)
 from .web_streams import FileStreamsMixin
 
 
@@ -143,6 +144,8 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
                 return self._send_html(200, ssh_quick_page_html())
             if path == "/ip-quick":
                 return self._send_html(200, ip_quick_page_html())
+            if path == "/search-quick":
+                return self._send_html(200, search_quick_page_html())
             if path in ("/", "/index.html"):
                 return self._static_file("index.html")
             if path == "/favicon.svg":
@@ -220,6 +223,11 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         # 本地视频预览：按绝对路径流式返回（含 Range，WebView2 拖进度条需要）
         if path == "/api/videos/file" and method == "GET":
             return self._video_file(query)
+        # 文件管理：任意文件流式预览（Range）+ PDF 页渲染（PNG）
+        if path == "/api/files/raw" and method == "GET":
+            return self._files_raw(query)
+        if path == "/api/files/pdf-page" and method == "GET":
+            return self._files_pdf_page(query)
         # 对比差异图 / PDF 页渲染图（compare 落盘缓存）
         m = COMPARE_FILE_RE.match(path)
         if m and method == "GET":

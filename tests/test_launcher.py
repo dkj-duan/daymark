@@ -117,7 +117,7 @@ class ResultsAndExecTest(unittest.TestCase):
         expected = {"#/", "#/records", "#/notes", "#/todo", "#/clipboard", "#/memory",
                     "#/toolbox", "#/git", "#/sites", "#/images", "#/videos", "#/compare",
                     "#/ports", "#/upload", "#/screenshot", "#/record", "#/settings", "#/about",
-                    "#/trending", "#/ip"}
+                    "#/trending", "#/ip", "#/files"}
         self.assertEqual(expected - covered, set(),
                          f"启动器缺页面直达：{expected - covered}")
 

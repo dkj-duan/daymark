@@ -1,0 +1,493 @@
+/* 文件预览渲染器：空格浮层的唯一实现（FmPreview large）。
+   图片/音视频走 /api/files/raw 流；文本 / Office / zip 走 JSON 接口；
+   docx / pptx 走前端渲染库（docx-preview / pptx-preview，动态 import、
+   失败或超大自动回退到提取文本）；xlsx 走 /api/files/xlsx 单格网格（数据
+   与对比页同一份提取）；PDF 走后端按页渲染 PNG（可选依赖 PyMuPDF，
+   缺包时错误文案自带安装提示）。 */
+import React, { useEffect, useRef, useState } from 'react';
+import { Button, Spin } from 'antd';
+import {
+  CopyOutlined, FolderOpenOutlined, LeftOutlined, RightOutlined,
+} from '@ant-design/icons';
+import { api } from '../../lib/api.js';
+import { Markdown } from '../../lib/markdown.jsx';
+import { useSkeleton } from '../../lib/ui.jsx';
+import { fmtBytes } from '../../pages/upload/constants.jsx';
+import { fmtStamp } from './fmShared.jsx';
+
+const rawUrl = (p) => `/api/files/raw?path=${encodeURIComponent(p)}`;
+
+function PaneMsg({ children }) {
+  return <div className="fm-pane-msg">{children}</div>;
+}
+
+/* ---------- 图片（浮层里支持滚轮缩放） ---------- */
+
+function ImagePane({ file, large }) {
+  const [scale, setScale] = useState(1);
+  const [err, setErr] = useState(false);
+  const wrapRef = useRef(null);
+
+  useEffect(() => { setScale(1); setErr(false); }, [file.path]);
+
+  /* 浮层里用原生监听：React 的 onWheel 在根节点是 passive，preventDefault 无效 */
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || !large) return undefined;
+    const onWheel = (e) => {
+      e.preventDefault();
+      setScale((s) => Math.min(5, Math.max(0.2, s * (e.deltaY > 0 ? 0.9 : 1.1))));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [large]);
+
+  if (err) return <PaneMsg>图片加载失败</PaneMsg>;
+  return (
+    <div className="fm-img-wrap" ref={wrapRef}>
+      <img
+        className="fm-img"
+        src={rawUrl(file.path)}
+        alt={file.name}
+        draggable={false}
+        style={large ? { transform: `scale(${scale})` } : undefined}
+        onError={() => setErr(true)}
+      />
+    </div>
+  );
+}
+
+/* ---------- 文本 / Markdown / Office（提取文本） ---------- */
+
+function TextPane({ file }) {
+  const [state, setState] = useState({ loading: true, data: null, error: '' });
+  const showLoading = useSkeleton(state.loading, { delay: 160, minShow: 200 });
+
+  useEffect(() => {
+    let alive = true;
+    setState({ loading: true, data: null, error: '' });
+    api('GET', `/api/files/text?path=${encodeURIComponent(file.path)}`)
+      .then((d) => { if (alive) setState({ loading: false, data: d, error: '' }); })
+      .catch((e) => { if (alive) setState({ loading: false, data: null, error: e.message }); });
+    return () => { alive = false; };
+  }, [file.path]);
+
+  if (state.error) return <PaneMsg>{state.error}</PaneMsg>;
+  if (!state.data || showLoading) return <PaneMsg><Spin size="small" /> 加载中…</PaneMsg>;
+  const { data } = state;
+  return (
+    <div className="fm-text-wrap">
+      {data.note ? <div className="fm-prev-note">{data.note}</div> : null}
+      {data.kind === 'markdown' ? (
+        <div className="fm-md fm-scroll"><Markdown text={data.text} /></div>
+      ) : (
+        <pre className="fm-text fm-scroll">{data.text}</pre>
+      )}
+      {data.truncated ? (
+        <div className="fm-prev-note">内容较大，仅展示开头（用「打开」看全文）</div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ---------- docx / pptx：前端库原文渲染（失败自动回退提取文本） ---------- */
+
+const DOCX_RENDER_MAX = 15 * 1024 * 1024;   // 超过就直出文本，别让渲染库卡住浮层
+const PPTX_RENDER_MAX = 30 * 1024 * 1024;
+const RICH_OFFICE_EXTS = ['.docx', '.pptx', '.xlsx'];   // 有专属渲染器、不再走提取文本
+
+/* 渲染库的原始报错多是英文（JSZip 的「is this a zip file」等）——给用户看人话 */
+function friendlyDocError(e) {
+  const msg = String((e && e.message) || e || '渲染失败');
+  if (/zip file|central directory/i.test(msg)) return '文件不是有效的 Office 文档';
+  if (/Cannot convert undefined or null|Cannot read properties of undefined/i.test(msg)) {
+    return '文件结构异常（部分必需元素缺失或写法非常规）';
+  }
+  return msg;
+}
+
+/* pptx-preview 的手写 XML 解析器有两个脆点（2026-10-16 拿真实微信文件定位）：
+   ① 空元素写成 `<tag attr>空白</tag>`（非自闭合）时，节点会退化成裸字符串、attrs 全丢，
+      主题解析对 undefined 读 .val 直接崩——而库把异常静默吞掉，现象是「10 页的 PPT 全空白」；
+   ② 有的生成器不写 `p:defaultTextStyle`，库读它时 Object.keys(undefined) 抛错。
+   喂给库之前先归一化：纯空白内容的元素收成自闭合（`a:t` 除外——空格可能是真实文本），
+   缺 defaultTextStyle 就补一段最小可用的。没改到任何东西就原样返回（好文件零开销）。 */
+const PP_EMPTY_EL = /<([A-Za-z_][\w:.-]*)((?:[^<>"']|"[^"]*"|'[^']*')*?)>\s*<\/\1>/g;
+const PP_DEFAULT_TEXT_STYLE = '<p:defaultTextStyle><a:lvl1pPr/></p:defaultTextStyle>';
+
+async function sanitizePptx(buf) {
+  try {
+    const { default: JSZip } = await import('jszip');
+    const zip = await JSZip.loadAsync(buf);
+    let touched = 0;
+    const jobs = [];
+    zip.forEach((path, entry) => {
+      if (entry.dir || !/\.(xml|rels)$/i.test(path)) return;
+      jobs.push(entry.async('string').then((text) => {
+        let fixed = text.replace(PP_EMPTY_EL, (m, tag, attrs) => {
+          if (tag === 'a:t') return m;
+          touched += 1;
+          return `<${tag}${attrs}/>`;
+        });
+        if (path === 'ppt/presentation.xml' && !fixed.includes('p:defaultTextStyle')) {
+          fixed = fixed.replace('</p:presentation>', PP_DEFAULT_TEXT_STYLE + '</p:presentation>');
+          touched += 1;
+        }
+        if (fixed !== text) zip.file(path, fixed);
+      }));
+    });
+    await Promise.all(jobs);
+    if (!touched) return buf;
+    return await zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
+  } catch {
+    return buf;   // 归一化失败不拦路：原样喂给渲染库，行为与没有它时一致
+  }
+}
+
+function OfficeFallback({ file, reason }) {
+  return (
+    <div className="fm-text-wrap">
+      <div className="fm-prev-note">{reason}，已回退为提取文本预览</div>
+      <TextPane file={file} />
+    </div>
+  );
+}
+
+function DocxPane({ file }) {
+  const hostRef = useRef(null);
+  const [state, setState] = useState({ loading: true, error: '' });
+  const tooBig = Number(file.size || 0) > DOCX_RENDER_MAX;
+  const showLoading = useSkeleton(state.loading, { delay: 200, minShow: 240 });
+
+  useEffect(() => {
+    if (tooBig) return undefined;
+    let alive = true;
+    const host = hostRef.current;
+    if (host) host.innerHTML = '';   // 换文件先清上一份——动态 import / 取数期间别挂着旧内容
+    setState({ loading: true, error: '' });
+    (async () => {
+      try {
+        const { renderAsync } = await import('docx-preview');
+        const res = await fetch(rawUrl(file.path));
+        if (!res.ok) throw new Error(`取文件失败（HTTP ${res.status}）`);
+        const buf = await res.arrayBuffer();
+        if (!alive || !host) return;
+        // 连续流式：跟随容器宽度、不分页——浮层里滚动阅读比重建 A4 纸页更顺；
+        // docx-preview 0.4 对字符串不当 fetch（当 base64 解析报「不是 zip」），必须先取 ArrayBuffer
+        await renderAsync(buf, host, host, {
+          className: 'fm-docx-doc',
+          inWrapper: true,
+          ignoreWidth: true,
+          ignoreHeight: true,
+          breakPages: false,
+          ignoreLastRenderedPageBreak: true,
+        });
+        if (alive) setState({ loading: false, error: '' });
+      } catch (e) {
+        if (alive) setState({ loading: false, error: friendlyDocError(e) });
+      }
+    })();
+    return () => { alive = false; };
+  }, [file.path, tooBig]);
+
+  if (tooBig) {
+    return <OfficeFallback file={file}
+      reason={`文件超过 ${Math.round(DOCX_RENDER_MAX / 1024 / 1024)}MB`} />;
+  }
+  if (state.error) return <OfficeFallback file={file} reason={`样式渲染失败（${state.error}）`} />;
+  return (
+    <div className="fm-office-wrap">
+      <div className="fm-docx fm-scroll" ref={hostRef} />
+      {showLoading ? (
+        <div className="fm-office-loading"><Spin size="small" /> 渲染中…</div>
+      ) : null}
+    </div>
+  );
+}
+
+function PptxPane({ file }) {
+  const hostRef = useRef(null);
+  const [state, setState] = useState({ loading: true, error: '' });
+  const tooBig = Number(file.size || 0) > PPTX_RENDER_MAX;
+  const showLoading = useSkeleton(state.loading, { delay: 200, minShow: 240 });
+
+  useEffect(() => {
+    if (tooBig) return undefined;
+    let alive = true;
+    const host = hostRef.current;
+    if (host) host.innerHTML = '';   // 换文件先清上一份
+    setState({ loading: true, error: '' });
+    (async () => {
+      try {
+        const { init } = await import('pptx-preview');
+        const res = await fetch(rawUrl(file.path));
+        if (!res.ok) throw new Error(`取文件失败（HTTP ${res.status}）`);
+        const buf = await sanitizePptx(await res.arrayBuffer());
+        if (!alive || !host) return;
+        // list 模式：所有幻灯片按序堆叠、滚动阅读（slide 模式自带的翻页按钮样式不跟主题）。
+        // 宽度要预留纵向滚动条——幻灯片插入后撑出滚动条，可用宽会缩 8px，按满宽算会多出横向滚动条
+        const viewer = init(host, {
+          width: Math.max(320, host.clientWidth - 16),
+          mode: 'list',
+        });
+        await viewer.preview(buf);
+        if (alive) setState({ loading: false, error: '' });
+      } catch (e) {
+        if (alive) setState({ loading: false, error: friendlyDocError(e) });
+      }
+    })();
+    return () => { alive = false; };
+  }, [file.path, tooBig]);
+
+  if (tooBig) {
+    return <OfficeFallback file={file}
+      reason={`文件超过 ${Math.round(PPTX_RENDER_MAX / 1024 / 1024)}MB`} />;
+  }
+  if (state.error) return <OfficeFallback file={file} reason={`样式渲染失败（${state.error}）`} />;
+  return (
+    <div className="fm-office-wrap">
+      <div className="fm-pptx fm-scroll" ref={hostRef} />
+      {showLoading ? (
+        <div className="fm-office-loading"><Spin size="small" /> 渲染中…</div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ---------- xlsx：工作表网格（单格只读渲染，复用对比页的提取数据） ---------- */
+
+function XlsxPane({ file }) {
+  const [state, setState] = useState({ loading: true, data: null, error: '' });
+  const [si, setSi] = useState(0);
+  const showLoading = useSkeleton(state.loading, { delay: 160, minShow: 220 });
+
+  useEffect(() => {
+    let alive = true;
+    setState({ loading: true, data: null, error: '' });
+    setSi(0);
+    api('GET', `/api/files/xlsx?path=${encodeURIComponent(file.path)}`)
+      .then((d) => { if (alive) setState({ loading: false, data: d, error: '' }); })
+      .catch((e) => { if (alive) setState({ loading: false, data: null, error: e.message }); });
+    return () => { alive = false; };
+  }, [file.path]);
+
+  if (state.error) return <PaneMsg>{state.error}</PaneMsg>;
+  if (!state.data || showLoading) return <PaneMsg><Spin size="small" /> 加载中…</PaneMsg>;
+  const sheets = state.data.sheets || [];
+  const sheet = sheets[Math.min(si, sheets.length - 1)];
+  if (!sheet) return <PaneMsg>没有可显示的工作表</PaneMsg>;
+  const cols = Math.max(sheet.cols, 1);
+  const letters = Array.from({ length: cols }, (_, i) => {
+    let s = '';
+    let n = i + 1;
+    while (n) {
+      n -= 1;
+      s = String.fromCharCode(65 + (n % 26)) + s;
+      n = Math.floor(n / 26);
+    }
+    return s;
+  });
+  return (
+    <div className="fm-xlsx">
+      {sheets.length > 1 ? (
+        <div className="fm-xlsx-tabs">
+          {sheets.map((s, i) => (
+            <button type="button" key={s.name}
+              className={`fm-xlsx-tab${i === si ? ' on' : ''}`}
+              onClick={() => setSi(i)}>{s.name}</button>
+          ))}
+        </div>
+      ) : null}
+      <div className="fm-xlsx-grid fm-scroll">
+        <div className="fm-xlsx-inner"
+          style={{ gridTemplateColumns: `44px repeat(${cols}, minmax(64px, max-content))` }}>
+          <div className="fm-xlsx-head corner">行</div>
+          {letters.map((l) => <div key={`h${l}`} className="fm-xlsx-head">{l}</div>)}
+          {sheet.rows.map((row) => (
+            <React.Fragment key={row.n}>
+              <div className="fm-xlsx-num">{row.n}</div>
+              {Array.from({ length: cols }, (_, k) => (
+                <div className="fm-xlsx-cell" key={k}
+                  title={row.cells[k] || ''}>{row.cells[k] ?? ''}</div>
+              ))}
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+      <div className="fm-xlsx-note">
+        {sheet.name} · 第 {sheet.rows[0]?.n ?? 0}–{sheet.rows[sheet.rows.length - 1]?.n ?? 0} 行
+        （该表共 {sheet.total_rows} 行{sheet.truncated ? '，预览已截断——完整内容请「打开」' : ''}）
+      </div>
+    </div>
+  );
+}
+
+/* ---------- PDF：后端按页渲染 PNG ---------- */
+
+function PdfPane({ file }) {
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(0);
+  const [zoom, setZoom] = useState(1.5);
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const showLoading = useSkeleton(loading, { delay: 160, minShow: 200 });
+
+  useEffect(() => { setPage(1); setZoom(1.5); }, [file.path]);
+
+  useEffect(() => {
+    let alive = true;
+    let objUrl = '';
+    setLoading(true);
+    setError('');
+    fetch(`/api/files/pdf-page?path=${encodeURIComponent(file.path)}&page=${page}&zoom=${zoom}`)
+      .then(async (res) => {
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.error || `HTTP ${res.status}`);
+        }
+        const blob = await res.blob();
+        if (!alive) return undefined;
+        objUrl = URL.createObjectURL(blob);
+        setPages(Number(res.headers.get('X-Pdf-Pages')) || 0);
+        setUrl(objUrl);
+        setLoading(false);
+        return undefined;
+      })
+      .catch((e) => {
+        if (alive) { setError(e.message); setLoading(false); }
+      });
+    return () => { alive = false; if (objUrl) URL.revokeObjectURL(objUrl); };
+  }, [file.path, page, zoom]);
+
+  if (error) return <PaneMsg>{error}</PaneMsg>;
+
+  return (
+    <div className="fm-pdf">
+      <div className="fm-pdf-bar">
+        <Button size="small" type="text" icon={<LeftOutlined />} disabled={page <= 1}
+          onClick={() => setPage((p) => Math.max(1, p - 1))} title="上一页" />
+        <span className="fm-pdf-page">{page} / {pages || '…'}</span>
+        <Button size="small" type="text" icon={<RightOutlined />}
+          disabled={!pages || page >= pages}
+          onClick={() => setPage((p) => Math.min(pages, p + 1))} title="下一页" />
+        <span className="fm-spacer" />
+        <Button size="small" type="text" disabled={zoom <= 0.6}
+          onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}>−</Button>
+        <span className="fm-pdf-page">{Math.round(zoom * 100)}%</span>
+        <Button size="small" type="text" disabled={zoom >= 3}
+          onClick={() => setZoom((z) => Math.min(3, z + 0.25))}>＋</Button>
+      </div>
+      <div className="fm-pdf-view fm-scroll">
+        {showLoading || !url ? <PaneMsg><Spin size="small" /> 渲染中…</PaneMsg>
+          : <img className="fm-pdf-img" src={url} alt={`${file.name} 第 ${page} 页`} />}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- zip 清单 ---------- */
+
+function ZipPane({ file }) {
+  const [state, setState] = useState({ loading: true, data: null, error: '' });
+  const showLoading = useSkeleton(state.loading, { delay: 160, minShow: 200 });
+
+  useEffect(() => {
+    let alive = true;
+    setState({ loading: true, data: null, error: '' });
+    api('GET', `/api/files/zip?path=${encodeURIComponent(file.path)}`)
+      .then((d) => { if (alive) setState({ loading: false, data: d, error: '' }); })
+      .catch((e) => { if (alive) setState({ loading: false, data: null, error: e.message }); });
+    return () => { alive = false; };
+  }, [file.path]);
+
+  if (state.error) return <PaneMsg>{state.error}</PaneMsg>;
+  if (!state.data || showLoading) return <PaneMsg><Spin size="small" /> 加载中…</PaneMsg>;
+  const { data } = state;
+  return (
+    <div className="fm-zip">
+      <div className="fm-zip-head">
+        共 {data.total} 项
+        {data.truncated ? `（仅列出前 ${data.entries.length} 项）` : ''}
+      </div>
+      <div className="fm-scroll fm-zip-list">
+        {data.entries.map((e, i) => (
+          <div className="fm-zip-row" key={`${e.name}-${i}`}>
+            <span className="fm-zip-name" title={e.name}>{e.name}</span>
+            {!e.is_dir && <span className="fm-zip-size">{fmtBytes(e.size)}</span>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- 无内置预览：元信息 ---------- */
+
+function MetaPane({ file }) {
+  const rows = [
+    ['名称', file.name],
+    ['类型', file.kind === 'dir' ? '文件夹' : (file.ext || '未知')],
+    ['大小', file.is_dir ? '—' : fmtBytes(file.size)],
+    ['修改时间', fmtStamp(file.mtime)],
+    ['路径', file.path],
+  ];
+  return (
+    <div className="fm-meta">
+      {rows.map(([k, v]) => (
+        <div className="fm-meta-row" key={k}>
+          <span className="fm-meta-k">{k}</span>
+          <span className="fm-meta-v" title={String(v)}>{String(v)}</span>
+        </div>
+      ))}
+      {file.kind !== 'dir' ? (
+        <div className="fm-prev-note">该类型暂无内置预览，可「打开」用默认程序查看</div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ---------- 顶层分发 ---------- */
+
+export default function FmPreview({ file, large = false, onOpen, onReveal, onCopyPath }) {
+  if (!file) {
+    return <PaneMsg>选中文件后在这里预览</PaneMsg>;
+  }
+  const kind = file.kind;
+  // ext 两种口径都来：浏览条目带点（.docx），搜索结果不带点（docx）——统一成带点比较
+  const ext = `.${String(file.ext || '').replace(/^\./, '').toLowerCase()}`;
+  return (
+    <div className={`fm-prev${large ? ' fm-prev-large' : ''}`}>
+      <div className="fm-prev-meta">
+        <span className="fm-prev-name" title={file.name}>{file.name}</span>
+        <span className="fm-prev-dim">
+          {file.is_dir ? '文件夹' : fmtBytes(file.size)} · {fmtStamp(file.mtime)}
+        </span>
+      </div>
+      <div className="fm-prev-body">
+        {kind === 'image' && <ImagePane file={file} large={large} />}
+        {kind === 'video' && <video className="fm-media" src={rawUrl(file.path)} controls />}
+        {kind === 'audio' && <audio className="fm-audio" src={rawUrl(file.path)} controls />}
+        {kind === 'office' && ext === '.docx' && <DocxPane file={file} />}
+        {kind === 'office' && ext === '.pptx' && <PptxPane file={file} />}
+        {kind === 'office' && ext === '.xlsx' && <XlsxPane file={file} />}
+        {(kind === 'text' || kind === 'markdown'
+          || (kind === 'office' && !RICH_OFFICE_EXTS.includes(ext)))
+          && <TextPane file={file} />}
+        {kind === 'pdf' && <PdfPane file={file} />}
+        {kind === 'zip' && <ZipPane file={file} />}
+        {(kind === 'unknown' || kind === 'dir') && <MetaPane file={file} />}
+      </div>
+      {!file.is_dir ? (
+        <div className="fm-prev-foot">
+          <Button size="small" icon={<FolderOpenOutlined />} onClick={() => onOpen?.(file)}>
+            打开
+          </Button>
+          <Button size="small" onClick={() => onReveal?.(file)}>定位</Button>
+          <Button size="small" icon={<CopyOutlined />}
+            onClick={() => onCopyPath?.(file)}>复制路径</Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

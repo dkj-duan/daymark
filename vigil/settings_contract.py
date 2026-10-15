@@ -99,6 +99,9 @@ DEFAULTS: dict[str, Any] = {
         # github 场景：GitHub 热榜的 LLM 中文总结（trending.summarize）。
         "github": {"connection_id": "", "model": "",
                    "system_extra": "", "temperature": -1, "max_tokens": 4000},
+        # files 场景：文件管理的「AI 批量起名」（api.files.files_rename_ai）。
+        "files": {"connection_id": "", "model": "",
+                  "system_extra": "", "temperature": -1, "max_tokens": 2000},
         # auto 场景：自动化任务的 AI 编排（compile_graph）与节点生成（ai_generate）。
         # temperature -1 = 跟随引擎内置（编排 0.2、生成 0.4）；max_tokens 只抬高
         # 节点自身 max_chars 推出的额度，不压低（见 auto_engine._llm_cfg）。
@@ -189,6 +192,21 @@ DEFAULTS: dict[str, Any] = {
         "token": "",
         "auto_fetch": True,
         "fetch_time": "09:00",
+    },
+    # 文件管理 / 本地搜索索引。roots = 要扫描建立索引的根目录（绝对路径，最多
+    # 20 个；「一键全盘」= 全部本地磁盘的盘符根）；auto_interval_min = 定时增量
+    # 扫描间隔（分钟，0 = 关闭自动，只手动刷新）；custom_excludes = 在默认排除表
+    # （Windows / Program Files / AppData / Temp / node_modules 等）之外追加的目录名。
+    # 索引本体在 file_index 表，最近一次结果记在 files_index_meta。
+    # hotkey 是文件搜索小窗的热键（见 hotkey.FEATURE_SEARCH）。
+    "files": {
+        "roots": [],
+        "auto_interval_min": 60,
+        "custom_excludes": [],
+        # 内容索引：文本/代码类文件摄取前 64KB 供「内容:词」正文检索
+        "index_content": True,
+        "hotkey_enabled": True,
+        "hotkey": "ctrl+alt+f",
     },
 }
 
@@ -622,6 +640,46 @@ def qr_view(stored: dict | None) -> dict:
     return {"output_dir": str(raw.get("output_dir") or "")}
 
 
+def files_view(stored: dict | None) -> dict:
+    """files 域（文件索引）输出形状与钳制：根目录去重限长、间隔夹回、排除去空。
+
+    set_setting 是整域覆盖，所以所有入口（设置页整包保存 / 文件页内联配置）
+    都必须先过这里再落库，形状永远只有这一份。
+    """
+    raw = dict(DEFAULTS["files"])
+    raw.update(stored or {})
+    roots, seen = [], set()
+    for item in (raw.get("roots") or [])[:64]:
+        text = str(item or "").strip().strip('"')
+        if not text:
+            continue
+        key = text.lower().replace("/", "\\").rstrip("\\")
+        if key in seen:
+            continue
+        seen.add(key)
+        roots.append(text)
+    excludes = []
+    for item in (raw.get("custom_excludes") or [])[:100]:
+        text = str(item or "").strip().lower()
+        if text and text not in excludes:
+            excludes.append(text)
+    return {
+        "roots": roots[:20],
+        "auto_interval_min": _clamp_field(raw, "auto_interval_min", 0, 1440, 60),
+        "custom_excludes": excludes,
+        "index_content": bool(raw.get("index_content", True)),
+        # 热键字段原样透传：files 域是整域覆盖保存，view 不带就会被静默抹掉
+        "hotkey_enabled": bool(raw.get("hotkey_enabled", True)),
+        "hotkey": (str(raw.get("hotkey") or "ctrl+alt+f").strip().lower()
+                   or "ctrl+alt+f"),
+    }
+
+
+def files_settings(storage) -> dict:
+    """文件索引设置的读取口径（调用方统一走这里，别再各自读 storage）。"""
+    return files_view(storage.get_setting("files", {}))
+
+
 def snips_view(stored: dict | None) -> dict:
     """snips 域（截图库）输出形状：入库开关 + 保留期（0 = 永久）。"""
     raw = stored or {}
@@ -766,6 +824,7 @@ def ai_view(stored: dict | None) -> dict:
             "notes": scene(raw.get("notes") or {}),
             "novel": novel,
             "github": scene(raw.get("github") or {}),
+            "files": scene(raw.get("files") or {}),
             "auto": auto}
 
 
