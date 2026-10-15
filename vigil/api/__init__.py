@@ -172,6 +172,8 @@ class Api(
             ("POST", re.compile(r"^/api/auto/tasks/save$"), self.auto_task_save),
             ("POST", re.compile(r"^/api/auto/compile$"), self.auto_compile),
             ("POST", re.compile(r"^/api/auto/flow-chat$"), self.auto_flow_chat),
+            ("GET", re.compile(r"^/api/auto/chat$"), self.auto_chat_get),
+            ("POST", re.compile(r"^/api/auto/chat/new$"), self.auto_chat_new),
             ("GET", re.compile(r"^/api/auto/compile/status$"), self.auto_compile_status),
             ("GET", re.compile(r"^/api/auto/node_types$"), self.auto_node_types),
             ("POST", re.compile(r"^/api/auto/node-generate$"), self.auto_node_generate),

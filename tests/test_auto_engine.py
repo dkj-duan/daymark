@@ -1440,6 +1440,82 @@ class CompileSelfHealTest(EngineTestBase):
 # ==================== 对话式编排 ====================
 
 
+class AutoLimitsTest(EngineTestBase):
+    """自动化 AI 的超时与各道上限走「设置里调、0 = 引擎内置」（对齐小说 AI 口径）。"""
+
+    _CONN = {"id": "c1", "name": "t", "provider": "deepseek",
+             "base_url": "https://api.deepseek.com", "model": "deepseek-chat",
+             "api_key": "sk-test", "enabled": True}
+
+    def test_limit_of_zero_means_builtin(self):
+        self.assertEqual(E.limit_of({}, "tool_calls", 8), 8)
+        self.assertEqual(E.limit_of(None, "tool_calls", 8), 8)
+        self.assertEqual(E.limit_of({"tool_calls": 0}, "tool_calls", 8), 8)
+        self.assertEqual(E.limit_of({"tool_calls": "坏值"}, "tool_calls", 8), 8)
+        self.assertEqual(E.limit_of({"tool_calls": 3}, "tool_calls", 8), 3)
+
+    def test_scene_timeout_overrides_global(self):
+        """场景超时 >0 才覆盖；0 = 跟随全局，默认行为与没有这项设置时一致。"""
+        self.storage.set_setting("llm", {"connections": [self._CONN],
+                                         "default_id": "c1", "timeout_sec": 60})
+        self.storage.set_setting("ai", {"auto": {"timeout_sec": 300}})
+        cfg, _scene = E._llm_cfg(self.storage)
+        self.assertEqual(cfg["timeout_sec"], 300)
+        self.storage.set_setting("ai", {"auto": {"timeout_sec": 0}})
+        cfg2, _s2 = E._llm_cfg(self.storage)
+        self.assertEqual(cfg2["timeout_sec"], 60)
+
+    def test_ai_tool_loop_honours_settings(self):
+        """AI 查证节点的轮次/次数上限取设置值（内置是 6 轮 / 8 次）。"""
+        node = {"id": "n1", "type": "ai_generate",
+                "params": {"prompt": "查一下再写", "max_chars": 500}}
+        calls = {"n": 0}
+        seen = {"msgs": []}
+
+        def fake_turn(messages, cfg, **kw):
+            calls["n"] += 1
+            seen["msgs"] = list(messages)
+            return {"role": "assistant", "content": None, "tool_calls": [{
+                "id": f"c{calls['n']}", "type": "function",
+                "function": {"name": "query_db",
+                             "arguments": '{"sql": "SELECT 1"}'}}]}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn", side_effect=fake_turn):
+            with self.assertRaises(RuntimeError) as ctx:
+                E._exec_ai_generate_with_tools(node, [], {}, {"tool_turns": 2,
+                                                              "tool_calls": 1},
+                                               self.storage, "")
+        self.assertEqual(calls["n"], 2)
+        self.assertIn("超过 2 轮", str(ctx.exception))
+        # 「次数用尽」的提示要带上真实上限，别写死数字（用户改了设置提示要跟着变）
+        self.assertTrue(any("工具调用次数（1 次）已用完" in str(m.get("content") or "")
+                            for m in seen["msgs"]),
+                        [m.get("content") for m in seen["msgs"]])
+
+    def test_flow_chat_turns_come_from_settings(self):
+        """对话编排的轮次上限可在设置里收紧（内置 5 轮）。"""
+        seen = {"n": 0}
+
+        def fake_turn(messages, cfg, **kw):
+            seen["n"] += 1
+            return {"role": "assistant", "content": None, "tool_calls": [{
+                "id": f"t{seen['n']}", "type": "function",
+                "function": {"name": "emit_graph",
+                             "arguments": '{"nodes": []}'}}]}, None
+
+        cfg = {"api_key": "sk-test", "base_url": "https://api.deepseek.com",
+               "model": "deepseek-chat"}
+        with mock.patch("vigil.reports.llm_tool_turn", side_effect=fake_turn), \
+                mock.patch.object(E, "_llm_cfg",
+                                  return_value=(cfg, {"flow_turns": 2})):
+            res = E.flow_chat_turn(self.storage,
+                                   [{"role": "user", "content": "做个流程"}])
+        self.assertEqual(seen["n"], 2)
+        self.assertIsNone(res["graph"])
+        self.assertIn("没通过校验", res["reply"])     # 轮次用尽也要说清
+
+
+
 class FlowChatTest(EngineTestBase):
     """flow_chat_turn：检查 → 澄清/提问 → 出图（试跑校验）→ 总结。"""
 
@@ -1532,6 +1608,169 @@ class FlowChatTest(EngineTestBase):
         self.assertTrue(any("试跑失败" in m["content"]
                             for m in seen["tool_msgs"]))
         self.assertIn("已改成真实存在的表", result["reply"])
+
+    def test_go_signal_makes_it_act(self):
+        """用户明确说「开始执行」后模型只回文本 → 服务端催办一次，模型就交了图。
+
+        （2026-10-15 实测：讨论轮它每轮都问是正常行为；执行指令才是催办的扳机。）
+        """
+        self.storage.add_todo("待办一条")
+        nodes = [{"id": "n1", "type": "local_fetch",
+                  "params": {"source": "sqlite", "sql": "SELECT title FROM todos"}}]
+        seen = {"n": 0, "msgs": []}
+
+        def fake_turn(messages, cfg, **kw):
+            seen["n"] += 1
+            seen["msgs"] = messages
+            if seen["n"] == 1:
+                return {"role": "assistant", "content": "方案确认：加一个取数节点。"}, None
+            if seen["n"] == 2:
+                return {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "t1", "type": "function",
+                    "function": {"name": "emit_graph",
+                                 "arguments": json.dumps({"nodes": nodes, "edges": []},
+                                                         ensure_ascii=False)}}]}, None
+            return {"role": "assistant", "content": "已加上取数节点"}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.flow_chat_turn(self.storage, [
+                {"role": "user", "content": "统计待办"},
+                {"role": "assistant", "content": "方案：加一个查待办的取数节点，可以吗？"},
+                {"role": "user", "content": "可以，开始执行"}])
+        self.assertEqual(seen["n"], 3)                    # 讨论 → 催办 → 交图 → 总结
+        self.assertIsNotNone(result["graph"])
+        self.assertTrue([m for m in seen["msgs"] if m["role"] == "user"
+                         and "不要再提问" in m["content"]], "催办话术没喂给模型")
+
+    def test_discussion_turn_never_nudges(self):
+        """讨论轮（无执行指令）模型只回文本 = 正确行为，绝不催办、绝不假装交图。"""
+        calls = {"n": 0}
+
+        def fake_turn(messages, cfg, **kw):
+            calls["n"] += 1
+            return {"role": "assistant",
+                    "content": "方案：在取数后接一个 AI 生成节点做汇总。"}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.flow_chat_turn(self.storage, [
+                {"role": "user", "content": "统计待办"},
+                {"role": "assistant", "content": "要写到哪？"},
+                {"role": "user", "content": "先把方案说说看"}])
+        self.assertEqual(calls["n"], 1)                   # 只聊了一轮，没催办
+        self.assertIsNone(result["graph"])
+        self.assertIn("方案", result["reply"])
+
+    def test_go_signal_still_refused_reports_honestly(self):
+        """执行指令下催办一次后仍只回文本：如实结束，绝不假装画布已更新。"""
+        def fake_turn(messages, cfg, **kw):
+            return {"role": "assistant", "content": "我还是需要你确认路径"}, None
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.flow_chat_turn(self.storage, [
+                {"role": "user", "content": "统计待办"},
+                {"role": "assistant", "content": "写到哪里？"},
+                {"role": "user", "content": "随便，开始执行吧"}])
+        self.assertIsNone(result["graph"])
+        self.assertIn("确认路径", result["reply"])
+
+    def test_go_signal_wording(self):
+        """执行信号的措辞表：常见说法都要认得，讨论措辞不能误触发。"""
+        for yes in ("开始执行", "可以了，动手吧", "就这样办", "出图吧",
+                    "开始编排", "按方案提交", "OK go"):
+            self.assertTrue(E._is_go_signal(yes), yes)
+        for no in ("先把方案说说看", "为什么这么设计", "什么是 local_fetch"):
+            self.assertFalse(E._is_go_signal(no), no)
+
+    def test_bad_emit_args_feedback_names_the_reason(self):
+        """提交失败的**真因**要写进回喂与日志：以前三种失败混成一行「0 节点」，排查靠猜。"""
+        seen = {"n": 0, "tool": []}
+
+        def fake_turn(messages, cfg, **kw):
+            seen["n"] += 1
+            seen["tool"] = [m for m in messages if m.get("role") == "tool"]
+            if seen["n"] == 1:
+                return {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "t1", "type": "function",
+                    "function": {"name": "emit_graph",
+                                 "arguments": '{"nodes": ['}}]}, None   # 半截 JSON
+            return {"role": "assistant", "content": "我再想想"}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.flow_chat_turn(self.storage, [{"role": "user", "content": "查待办"}])
+        self.assertTrue(seen["tool"])
+        self.assertIn("不是合法 JSON", seen["tool"][0]["content"])
+        self.assertIsNone(result["graph"])
+        self.assertTrue(result["reply"])                  # 绝不回空串让界面显示「已处理」
+
+    def test_modify_mode_warns_about_dropped_nodes(self):
+        """模型改图时漏带节点 → 回复里点名（丢了必须看得见）。"""
+        self.storage.add_todo("待办一条")
+        base = {"nodes": [
+            {"id": "n1", "type": "local_fetch", "x": 1, "y": 1,
+             "params": {"source": "sqlite", "sql": "SELECT title FROM todos"}},
+            {"id": "n2", "type": "ai_generate", "x": 2, "y": 2,
+             "params": {"prompt": "写点啥"}}],
+            "edges": [{"from": "n1", "to": "n2"}]}
+
+        def fake_turn(messages, cfg, **kw):
+            return {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "t1", "type": "function",
+                "function": {"name": "emit_graph",
+                             "arguments": json.dumps({"nodes": [base["nodes"][0]],
+                                                      "edges": []},
+                                                     ensure_ascii=False)}}]}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            result = E.flow_chat_turn(self.storage, [{"role": "user", "content": "改一下"}],
+                                      base_graph=base)
+        self.assertIsNotNone(result["graph"])
+        self.assertIn("少了 1 个节点", result["reply"])
+        self.assertIn("n2", result["reply"])
+
+    def test_on_progress_streams_draft_to_ui(self):
+        """对话框要流式：每次 llm_tool_turn 的正文增量都得冒给 on_progress。"""
+        events = []
+
+        def fake_turn(messages, cfg, **kw):
+            cb = kw.get("on_content")
+            if cb:
+                cb("正在检查")
+                cb("正在检查流程")
+            return {"role": "assistant", "content": "你想加哪一步？"}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            E.flow_chat_turn(self.storage, [{"role": "user", "content": "帮我加一步"}],
+                             on_progress=lambda **kw: events.append(kw))
+        self.assertEqual(events[0]["state"], "thinking")
+        drafts = [e for e in events if e.get("state") == "drafting"]
+        self.assertEqual(len(drafts), 2)
+        self.assertEqual(drafts[-1]["text"], "正在检查流程")
+
+    def test_on_progress_streams_reasoning_text(self):
+        """思考过程要给界面（默认折叠展示），截断在 12000 字防爆轮询包。"""
+        events = []
+
+        def fake_turn(messages, cfg, **kw):
+            rb = kw.get("on_reasoning")
+            if rb:
+                rb("先看一遍当前图")
+                rb("先看一遍当前图，然后决定加什么节点")
+            return {"role": "assistant", "content": "方案是加一个写入节点"}, None
+
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=fake_turn), self.cfg():
+            E.flow_chat_turn(self.storage, [{"role": "user", "content": "加个节点"}],
+                             on_progress=lambda **kw: events.append(kw))
+        thinks = [e for e in events if e.get("state") == "drafting"
+                  and e.get("reasoning")]
+        self.assertEqual(thinks[-1]["reasoning"],
+                         "先看一遍当前图，然后决定加什么节点")
+        self.assertEqual(thinks[-1]["reasoning_chars"], 17)
 
     def test_missing_user_message_rejected(self):
         result = E.flow_chat_turn(

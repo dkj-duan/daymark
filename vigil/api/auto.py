@@ -307,9 +307,25 @@ class AutoApiMixin:
         if not (isinstance(base_graph, dict) and base_graph.get("nodes")):
             base_graph = None
 
+        # 会话落库（用户点名要的：以前只在前端内存里，切页/重启就丢）。
+        # 本条 user 消息先进库；助手回复在 job 收尾时落——历史里的旧消息早已
+        # 落过，别把整段 history 重存一遍。
+        task_id = _clamp_int(body.get("task_id"), 1, 10 ** 9, 0) or None
+        session_id = _clamp_int(body.get("session_id"), 1, 10 ** 9, 0)
+        if not session_id:
+            sess = self.storage.auto_chat_latest(task_id)
+            session_id = (sess["id"] if sess
+                          else self.storage.auto_chat_create(task_id))
+        self.storage.auto_chat_touch(session_id, task_id)
+        self.storage.auto_chat_add(session_id, "user", cleaned[-1]["content"])
+
         job_id = uuid.uuid4().hex
         job = {"status": "running", "steps": [], "created": time.time(),
-               "graph": {}, "notes": "", "error": "", "reply": ""}
+               "graph": {}, "notes": "", "error": "", "reply": "",
+               # 流式草稿 + 思考过程：模型还没说完的正文与 reasoning（思考截 12000 字，
+               # 只进内存 job，不落库不进历史）
+               "draft": "", "reasoning": "", "reasoning_chars": 0,
+               "state": "", "turn": 0}
         with _COMPILE_LOCK:
             _prune_compile_jobs()
             _COMPILE_JOBS[job_id] = job
@@ -317,9 +333,28 @@ class AutoApiMixin:
         storage = self.storage
 
         def _work():
+            def on_progress(**kw):
+                state = str(kw.get("state") or "")
+                with _COMPILE_LOCK:
+                    if state == "thinking":       # 新一轮开始，上一轮草稿作废
+                        job["draft"] = ""
+                        job["reasoning"] = ""
+                        job["reasoning_chars"] = 0
+                    elif state == "nudge":        # 催办重跑，同理
+                        job["draft"] = "（正在整理成节点图…）"
+                        job["reasoning"] = ""
+                    if kw.get("text") is not None:
+                        job["draft"] = kw["text"]
+                    if kw.get("reasoning") is not None:
+                        job["reasoning"] = kw["reasoning"]
+                    if kw.get("reasoning_chars") is not None:
+                        job["reasoning_chars"] = kw["reasoning_chars"]
+                    job["state"] = state
+                    job["turn"] = int(kw.get("turn") or job.get("turn") or 0)
             try:
                 result = auto_engine.flow_chat_turn(
-                    storage, cleaned, name=name, base_graph=base_graph)
+                    storage, cleaned, name=name, base_graph=base_graph,
+                    on_progress=on_progress, chat_key=f"auto:{session_id}")
             except Exception as exc:  # noqa: BLE001 - job 线程兜底
                 log.exception("对话编排 job 异常")
                 with _COMPILE_LOCK:
@@ -327,22 +362,53 @@ class AutoApiMixin:
                     job.update(status="error", error=f"对话编排失败：{exc}")
                 return
             with _COMPILE_LOCK:
-                if result.get("error"):
-                    _fail_running_steps(job)
-                    job.update(status="error", error=result["error"],
-                               reply=str(result.get("reply") or ""))
+                job["draft"] = ""
+                err = str(result.get("error") or "")
+                reply = str(result.get("reply") or "")
+                graph = result.get("graph") or {}
+                try:
+                    self.storage.auto_chat_add(
+                        session_id, "assistant", err or reply or "已处理。",
+                        applied=bool(graph.get("nodes")), is_err=bool(err))
+                except Exception:  # noqa: BLE001 - 会话落库失败不影响本次回复
+                    log.exception("编排会话回复落库失败")
+                if err:
+                    job.update(status="error", error=err, reply=reply)
                 else:
-                    job.update(status="done",
-                               graph=result.get("graph") or {},
-                               reply=str(result.get("reply") or ""),
-                               notes=str(result.get("reply") or ""))
+                    job.update(status="done", graph=graph, reply=reply,
+                               notes=reply)
 
         threading.Thread(target=_work, name=f"auto-flowchat-{job_id[:6]}",
                          daemon=True).start()
-        return 200, {"job_id": job_id}
+        return 200, {"job_id": job_id, "session_id": session_id}
+
+    def auto_chat_get(self, match, query, body):
+        """GET /api/auto/chat?task_id=N：取该任务最近的编排会话与消息。
+
+        任务还没保存成任务（task_id 空）时回落到「无主」的那份——第一句话常常
+        发生在那之前。没有会话返回 session=None，前端等首次发言时再建。
+        """
+        raw = str((query.get("task_id") or [""])[0] or "").strip()
+        task_id = _clamp_int(raw, 1, 10 ** 9, 0) if raw else None
+        sess = self.storage.auto_chat_latest(task_id)
+        if not sess:
+            return 200, {"session": None, "messages": []}
+        return 200, {"session": sess,
+                     "messages": self.storage.auto_chat_msgs(sess["id"])}
+
+    def auto_chat_new(self, match, query, body):
+        """POST /api/auto/chat/new {task_id?}：开一段新会话（旧对话留在历史里）。"""
+        body = body or {}
+        raw = body.get("task_id")
+        task_id = _clamp_int(raw, 1, 10 ** 9, 0) if raw else None
+        return 200, {"session_id": self.storage.auto_chat_create(task_id)}
 
     def auto_compile_status(self, match, query, body):
-        """编译/对话编排进度快照：分步状态 + 已用时；完成/失败时带图或错误。"""
+        """编译/对话编排进度快照：分步状态 + 已用时；完成/失败时带图或错误。
+
+        对话编排还带 draft（本轮模型正在说的正文）与 state/turn——一次 MiMo 深思
+        实测要 117~164 秒，只回「running」的话界面像卡死，前端靠 draft 做流式打字。
+        """
         job_id = str((query.get("job_id") or [""])[0] or "")
         with _COMPILE_LOCK:
             job = _COMPILE_JOBS.get(job_id)
@@ -354,6 +420,11 @@ class AutoApiMixin:
                 "graph": job["graph"],
                 "notes": job["notes"],
                 "reply": job.get("reply", ""),
+                "draft": job.get("draft", ""),
+                "reasoning": job.get("reasoning", ""),
+                "reasoning_chars": job.get("reasoning_chars", 0),
+                "state": job.get("state", ""),
+                "turn": job.get("turn", 0),
                 "error": job["error"],
                 "elapsed_ms": int((time.time() - job["created"]) * 1000),
             }
@@ -473,6 +544,10 @@ class AutoApiMixin:
 
         先落 run 行再把 run_id 还给前端，界面立刻就能轮询 /api/auto/runs/<id>
         看 AI 每一步在做什么；执行本身交给调度线程池，不阻塞 HTTP。
+        **任务停用了也照样手动跑**：enabled 只管定时与链式自动触发，用户点
+        「立即运行」是这一次的执行意图，不该被调度开关挡掉（见
+        Scheduler.MANUAL_TRIGGERS——那边同时负责把没跑起来的 run 行收尾，
+        否则前端会永远轮询 running、再点就是 409）。
         带 resume_run_id 时=**失败续跑**：复用那次执行已算出的节点产出，
         只把没跑成的部分接着跑（缓存来自 auto_runs.node_outputs）。
         """

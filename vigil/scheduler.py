@@ -85,6 +85,8 @@ class Scheduler:
     MEMORY_CLEAN_EVERY = 3600  # 屏幕记忆/时间追踪的保留期清理（小时级任务每小时看一眼）
     CAL_WARM_EVERY = 6 * 3600   # 日历节假日预热周期：库里没有的年份后台拉取
                                 # （已缓存年份零网络；失败走 cal_tools 的 30 分钟退避）
+    TRENDING_CHECK_EVERY = 600   # 热榜自动落库的检查周期（每天一轮，失败按退避再来）
+    TRENDING_RETRY_AFTER = 1800  # 抓取失败后的退避（秒）——别每 10 分钟重打一次 API
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         self.storage = storage
@@ -113,6 +115,9 @@ class Scheduler:
         self._last_backup_check = time.time()
         self._last_memory_clean = time.time()
         self._last_cal_warm = 0.0    # 0 = 启动第一拍就预热一次日历节假日
+        self._last_trending_check = time.time()
+        self._trending_retry_at = 0.0
+        self._trending_fired = set()  # 本次运行已自动落库的日期（防重复打 API）
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
         self._devlog_fired = set()   # 本次运行已提醒过的日期
         self._auto_fired = set()     # 本次运行已触发的 (task_id, 日期)
@@ -232,9 +237,65 @@ class Scheduler:
                 if now - self._last_cal_warm >= self.CAL_WARM_EVERY:
                     self._last_cal_warm = now
                     self._pool.submit(self._calendar_warmup)
+                if now - self._last_trending_check >= self.TRENDING_CHECK_EVERY:
+                    self._last_trending_check = now
+                    self._pool.submit(self._trending_daily_fetch)
             except Exception:
                 log.exception("调度循环异常")
             self.stop_event.wait(self.TICK)
+
+    def _trending_due(self, now) -> bool:
+        """到没到设定的落榜时刻（github.fetch_time，"HH:MM"；00:00 = 一起来就抓）。
+
+        判定只看「现在 >= 今天的那个时刻」，不设一次性窗口——过了点而当天还没抓到
+        （应用当时没开、或抓取失败正在退避），之后每轮检查都会补上，不用等第二天。
+        """
+        from .settings_contract import github_fetch_time
+        hh, mm = _parse_hhmm(github_fetch_time(self.storage), 9, 0)
+        return now >= now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+
+    def _trending_daily_fetch(self):
+        """每天按设定时刻把各口径热榜落库一次——增量与排名变化都需要**连续的历史**。
+
+        只靠用户打开页面抓取的话，「哪天没打开就哪天没数据」：上一期缺失时
+        trending.attach_history 宁可不写增量也不假装是 0，排名类字段就整列空掉。
+        开关与时刻都在「设置 → 报告与 AI → GitHub 热榜 AI」（auto_fetch / fetch_time）。
+        防重两层：进程内按天打标；跨重启看当天缓存行在不在（用户自己打开过也算）。
+        日期一律取 trending._today_str()——它就是缓存 key 的那份，别另算一个时区。
+        """
+        from . import trending
+        from .settings_contract import github_auto_fetch
+        today = trending._today_str()
+        if today in self._trending_fired:
+            return
+        try:
+            if not github_auto_fetch(self.storage):
+                return
+        except Exception:  # noqa: BLE001 - 读不到设置就不抓，更别把主循环带崩
+            log.exception("读取 GitHub 热榜自动落库设置失败")
+            return
+        if not self._trending_due(datetime.datetime.now()):
+            return
+        if time.time() < self._trending_retry_at:
+            return
+        failed = []
+        for scope in trending.SCOPES:
+            if self.storage.gh_trending_get(
+                    trending.cache_key(today, scope)) is not None:
+                continue
+            out = trending.get_day(self.storage, scope, today)
+            if out.get("ok"):
+                log.info("热榜自动落库 scope=%s（%d 项）",
+                         scope, len(out.get("items") or []))
+            else:
+                failed.append(f"{scope}: {out.get('error') or '无数据'}")
+        if failed:
+            self._trending_retry_at = time.time() + self.TRENDING_RETRY_AFTER
+            log.warning("热榜自动落库还有 %d 个口径没成功，%d 分钟后重试：%s",
+                        len(failed), self.TRENDING_RETRY_AFTER // 60,
+                        "；".join(failed)[:300])
+        else:
+            self._trending_fired.add(today)
 
     def _calendar_warmup(self):
         """日历节假日预热：启动即查本地库，没有数据的年份后台直接拉取。
@@ -588,13 +649,36 @@ class Scheduler:
                           resume_run_id)
 
     CHAIN_DEPTH_MAX = 5         # 链式触发深度上限：防 A→B→A 成环互相点燃
+    # 用户显式按下的触发方式：认的是「这一次」的执行意图。enabled 只管定时与
+    # 链式自动触发，停用的任务照样该能手动跑（2026-10 真实反馈：任务关掉之后
+    # 点「立即运行」跑不起来）。
+    MANUAL_TRIGGERS = ("manual", "resume")
+
+    def _abandon_run(self, run_id, task_id: int, reason: str) -> None:
+        """没进执行引擎就退出时，收尾调用方那条 running 记录。
+
+        绝不许留 running：前端一直在轮询这一行，HUD 永远转圈、没有任何提示，
+        再点「立即运行」又被并发检查顶成 409，任务等于锁死——只有重启应用
+        才会被 mark_interrupted_runs 清掉，而它只覆盖「进程死了」那种。"""
+        log.warning("自动化任务未执行 id=%s run=%s：%s", task_id, run_id, reason)
+        if not run_id:
+            return
+        try:
+            self.storage.finish_auto_run(run_id, "failed", error=reason)
+            self.storage.mark_auto_task_run(task_id, "failed")
+        except Exception:  # noqa: BLE001 - 收尾失败不能再抛到调度线程外
+            log.exception("收尾未执行的自动化记录失败 run=%s", run_id)
 
     def _run_auto_task(self, task_id: int, run_id=None, trigger: str = "schedule",
                        resume_run_id=None, depth: int = 0):
         started = time.time()
         try:
             task = self.storage.get_auto_task(task_id)
-            if not task or not task["enabled"]:
+            if not task:
+                self._abandon_run(run_id, task_id, "任务已删除，未执行")
+                return
+            if not task["enabled"] and trigger not in self.MANUAL_TRIGGERS:
+                self._abandon_run(run_id, task_id, "任务已停用，未执行")
                 return
             from . import auto_engine
             result = auto_engine.run_task(self.storage, task, trigger=trigger,

@@ -107,6 +107,12 @@ class AutoStorageMixin:
         with self._lock:
             if delete_runs:
                 self._db.execute("DELETE FROM auto_runs WHERE task_id = ?", (task_id,))
+            # AI 编排会话跟着任务走：不级联就是一堆永远打不开的孤儿会话
+            self._db.execute(
+                "DELETE FROM auto_chat_msgs WHERE session_id IN"
+                " (SELECT id FROM auto_chat_sessions WHERE task_id = ?)", (task_id,))
+            self._db.execute("DELETE FROM auto_chat_sessions WHERE task_id = ?",
+                             (task_id,))
             self._db.execute("DELETE FROM auto_tasks WHERE id = ?", (task_id,))
             self._db.commit()
 
@@ -114,6 +120,69 @@ class AutoStorageMixin:
         """回写最近一次执行的状态与时刻（任务列表据此显示「上次跑得怎么样」）。"""
         self._execute("UPDATE auto_tasks SET last_run = ?, last_status = ? WHERE id = ?",
                       (now_ms(), str(status or "")[:20], task_id))
+
+    # ---------- AI 编排会话（flow-chat 落库：一个任务一份「最近会话」） ----------
+
+    def auto_chat_latest(self, task_id: int | None) -> dict | None:
+        """该任务最近的会话；没有返回 None。task_id 空时找「无主」那份
+        （画布还没保存成任务就开始聊的那段，稍后会被挂到任务上）。"""
+        if task_id:
+            return self._fetch_one(
+                "SELECT * FROM auto_chat_sessions WHERE task_id = ?"
+                " ORDER BY updated_at DESC, id DESC LIMIT 1", (task_id,),
+                self._auto_chat_session_row)
+        return self._fetch_one(
+            "SELECT * FROM auto_chat_sessions WHERE task_id IS NULL"
+            " ORDER BY updated_at DESC, id DESC LIMIT 1", (),
+            self._auto_chat_session_row)
+
+    def auto_chat_create(self, task_id: int | None = None) -> int:
+        cur = self._execute(
+            "INSERT INTO auto_chat_sessions (task_id, created_at, updated_at)"
+            " VALUES (?, ?, ?)", (task_id, now_ms(), now_ms()))
+        return cur.lastrowid
+
+    def auto_chat_touch(self, session_id: int, task_id: int | None = None) -> None:
+        """刷新会话时刻；带 task_id 时把「无主」会话挂到任务上——第一句话常常
+        发生在画布还没保存成任务之前。**只挂没主的**：已归属某任务的会话不搬家，
+        前端跨任务发消息时不带旧 session_id（AutoPage 的 sameTask 判定），双保险。"""
+        if task_id:
+            self._execute(
+                "UPDATE auto_chat_sessions SET task_id = ?, updated_at = ?"
+                " WHERE id = ? AND task_id IS NULL", (task_id, now_ms(), session_id))
+        else:
+            self._execute("UPDATE auto_chat_sessions SET updated_at = ? WHERE id = ?",
+                          (now_ms(), session_id))
+
+    def auto_chat_msgs(self, session_id: int) -> list[dict]:
+        cur = self._execute(
+            "SELECT * FROM auto_chat_msgs WHERE session_id = ? ORDER BY id",
+            (session_id,))
+        return [self._auto_chat_msg_row(r) for r in cur.fetchall()]
+
+    def auto_chat_add(self, session_id: int, role: str, content: str,
+                      applied: bool = False, is_err: bool = False) -> int:
+        """落一条消息并顺带把会话顶到「最近」；内容超长截断（编排回复可能很长）。"""
+        cur = self._execute(
+            "INSERT INTO auto_chat_msgs (session_id, role, content, applied,"
+            " is_err, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (session_id, str(role)[:12], str(content or "")[:20000],
+             1 if applied else 0, 1 if is_err else 0, now_ms()))
+        self._execute("UPDATE auto_chat_sessions SET updated_at = ? WHERE id = ?",
+                      (now_ms(), session_id))
+        return cur.lastrowid
+
+    @staticmethod
+    def _auto_chat_session_row(row) -> dict:
+        return {"id": row["id"], "task_id": row["task_id"],
+                "created_at": row["created_at"], "updated_at": row["updated_at"]}
+
+    @staticmethod
+    def _auto_chat_msg_row(row) -> dict:
+        return {"id": row["id"], "session_id": row["session_id"],
+                "role": row["role"], "content": row["content"],
+                "applied": bool(row["applied"]), "is_err": bool(row["is_err"]),
+                "created_at": row["created_at"]}
 
     def mark_interrupted_runs(self, note: str = "应用被关闭，任务中断") -> int:
         """启动时收尾孤儿 running 行——job 只活在内存里，进程一死它们永远转圈，

@@ -8,6 +8,7 @@
 - 自动化自己的 AI 场景（ai.auto）五件套：DEFAULTS / ai_view / 保存 / 引擎读同一场景；
 - 编译是后台 job：POST 拿 job_id、状态接口带分步进度、结果不落库、错误走状态。
 """
+import json
 import os
 import pathlib
 import sys
@@ -115,6 +116,19 @@ class AutoApiTest(unittest.TestCase):
         self.storage.start_auto_run(task["id"], "manual")   # 已有一条在跑
         with self.assertRaises(ApiError):
             self.call("POST", "/api/auto/tasks/run", {"id": task["id"]})
+
+    def test_manual_run_allowed_on_disabled_task(self):
+        """enabled 只管定时/链式自动触发——手动「立即运行」必须照常受理。
+        （停用态点运行曾既不执行又不收尾 run 行，界面就永远卡在转圈。）"""
+        task = self._create()
+        self.call("POST", "/api/auto/tasks/toggle",
+                  {"id": task["id"], "enabled": False})
+        self.assertEqual(self.storage.list_enabled_auto_tasks(), [])
+        with mock.patch.object(self.scheduler, "submit_auto_run") as submit:
+            _, data = self.call("POST", "/api/auto/tasks/run", {"id": task["id"]})
+        submit.assert_called_once()
+        self.assertEqual(data["run_id"], submit.call_args[0][1])
+        self.assertEqual(submit.call_args[0][2], "manual")
 
     def test_name_required_but_goal_optional(self):
         """goal 只是编译用的原始需求，任务本体是 graph，所以可以为空。"""
@@ -319,6 +333,64 @@ class AutoApiTest(unittest.TestCase):
         self.assertEqual(status["graph"], {})
         with self.assertRaises(ApiError):
             self.call("POST", "/api/auto/flow-chat", {"messages": []})
+
+    def test_flow_chat_persists_session(self):
+        """会话落库：user 消息随请求进库、助手回复在 job 收尾进库；
+        GET /api/auto/chat 取得回；新对话另开一段；任务删除级联清掉。"""
+        task = self._create()
+        good = [{"id": "n1", "type": "local_fetch",
+                 "params": {"source": "sqlite", "sql": "SELECT 1"}}]
+        emit = {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "t1", "type": "function",
+            "function": {"name": "emit_graph",
+                         "arguments": json.dumps({"nodes": good, "edges": []},
+                                                 ensure_ascii=False)}}]}
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=[(emit, None),
+                                     ({"role": "assistant",
+                                       "content": "已加上取数节点"}, None)]), \
+                mock.patch("vigil.settings_contract.llm_config",
+                           return_value={"api_key": "sk", "model": "m"}):
+            _, start = self.call("POST", "/api/auto/flow-chat",
+                                 {"messages": [{"role": "user",
+                                                "content": "做个取数流程"}],
+                                  "task_id": task["id"], "name": "x"})
+            self.assertTrue(start["session_id"])
+            status = self._poll_compile(start["job_id"])
+        self.assertEqual(status["status"], "done")
+        _, d = self.call("GET", "/api/auto/chat",
+                         query={"task_id": [str(task["id"])]})
+        self.assertEqual(d["session"]["id"], start["session_id"])
+        self.assertEqual([m["role"] for m in d["messages"]], ["user", "assistant"])
+        self.assertTrue(d["messages"][1]["applied"])       # 出了图
+        self.assertIn("取数节点", d["messages"][1]["content"])
+        # 再聊一轮（只回文本不交图也要落库），仍归同一会话
+        history = ([{"role": m["role"], "content": m["content"]}
+                    for m in d["messages"]]
+                   + [{"role": "user", "content": "再改改"}])
+        with mock.patch("vigil.reports.llm_tool_turn",
+                        side_effect=[({"role": "assistant",
+                                       "content": "你想怎么改？"}, None),
+                                     ({"role": "assistant",
+                                       "content": "好吧我直接改"}, None)]), \
+                mock.patch("vigil.settings_contract.llm_config",
+                           return_value={"api_key": "sk", "model": "m"}):
+            _, start2 = self.call("POST", "/api/auto/flow-chat",
+                                  {"messages": history,
+                                   "session_id": start["session_id"],
+                                   "task_id": task["id"]})
+            self._poll_compile(start2["job_id"])
+        _, d2 = self.call("GET", "/api/auto/chat",
+                          query={"task_id": [str(task["id"])]})
+        self.assertEqual(len(d2["messages"]), 4)           # 同一会话续着记
+        # 新对话另开一段；删任务时两段会话一起清掉
+        _, nw = self.call("POST", "/api/auto/chat/new", {"task_id": task["id"]})
+        self.assertNotEqual(nw["session_id"], start["session_id"])
+        self.call("POST", "/api/auto/tasks/delete", {"id": task["id"]})
+        _, d3 = self.call("GET", "/api/auto/chat",
+                          query={"task_id": [str(task["id"])]})
+        self.assertIsNone(d3["session"])
+        self.assertEqual(d3["messages"], [])
 
     def test_node_generate_requires_hint(self):
         with self.assertRaises(ApiError):

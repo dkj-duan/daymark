@@ -214,12 +214,44 @@ class AutoSchedulerTest(unittest.TestCase):
             self.scheduler._run_auto_task(task_id)     # 不该抛出
         self.assertNotIn(task_id, self.scheduler._auto_inflight)
 
-    def test_run_auto_task_skips_disabled(self):
+    def test_run_auto_task_skips_disabled_for_schedule(self):
+        """定时触发下停用不跑——但传入的 run 行必须收尾。
+        留 running 的后果是前端永远转圈 + 再点「立即运行」变 409。"""
         task_id = self._task()
         self.storage.update_auto_task(task_id, enabled=False)
+        run_id = self.storage.start_auto_run(task_id, "schedule")
         with mock.patch("vigil.auto_engine.run_task") as run:
-            self.scheduler._run_auto_task(task_id)
+            self.scheduler._run_auto_task(task_id, run_id, "schedule")
         run.assert_not_called()
+        row = self.storage.get_auto_run(run_id)
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("停用", row["error"])
+        self.assertNotIn(task_id, self.scheduler._auto_inflight)
+
+    def test_run_auto_task_allows_manual_on_disabled_task(self):
+        """停用只关自动调度：用户点「立即运行」是显式意图，必须照跑。"""
+        task_id = self._task()
+        self.storage.update_auto_task(task_id, enabled=False)
+        run_id = self.storage.start_auto_run(task_id, "manual")
+        self.scheduler._auto_inflight.add(task_id)
+        with mock.patch("vigil.auto_engine.run_task",
+                        return_value={"status": "ok"}) as run:
+            self.scheduler._run_auto_task(task_id, run_id, "manual")
+        run.assert_called_once()
+        self.assertEqual(run.call_args[1]["trigger"], "manual")
+        self.assertNotIn(task_id, self.scheduler._auto_inflight)
+
+    def test_run_auto_task_abandons_run_when_task_gone(self):
+        """任务不在（执行前被删）同样不许把 run 行丢在半路。"""
+        task_id = self._task()
+        run_id = self.storage.start_auto_run(task_id, "manual")
+        self.storage.delete_auto_task(task_id, delete_runs=False)
+        with mock.patch("vigil.auto_engine.run_task") as run:
+            self.scheduler._run_auto_task(task_id, run_id, "manual")
+        run.assert_not_called()
+        row = self.storage.get_auto_run(run_id)
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("删除", row["error"])
 
 
 class AutoNotifyTest(unittest.TestCase):

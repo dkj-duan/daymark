@@ -172,6 +172,7 @@ export default function AutoCanvas({
   selectedId,
   statusById,
   onDraggingChange,
+  onBlankPress,
 }) {
   const wrapRef = useRef(null);
   const dragRef = useRef(null);
@@ -188,6 +189,9 @@ export default function AutoCanvas({
   // 不走 effect：慢一帧就会让面板闪现
   const onDraggingChangeRef = useRef(onDraggingChange);
   onDraggingChangeRef.current = onDraggingChange;
+  // 点到画布空白处（含平移起手）：上抛给页面收起悬浮层，规则同上走 ref
+  const onBlankPressRef = useRef(onBlankPress);
+  onBlankPressRef.current = onBlankPress;
 
   const specOf = useCallback(
     (key) => (types || []).find((t) => t.type === key) || {},
@@ -320,6 +324,8 @@ export default function AutoCanvas({
   function startPan(event) {
     if (event.button !== 0) return;
     if (event.target !== event.currentTarget && event.target.dataset?.pan !== '1') return;
+    // 空白处按下＝「我要动图，不看对话了」：上抛让页面收起 AI 编排面板
+    onBlankPressRef.current?.();
     setPending(null);
     setPendingBranch('');
     onSelect(null);
@@ -453,6 +459,15 @@ export default function AutoCanvas({
 
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
 
+  // SVG 视口必须覆盖负坐标区：节点可以拖到 y<0（容器 overflow:hidden 只裁视口，
+  // 平移就能把卡看回来），但 svg 默认 overflow:hidden 且视口从 (0,0) 起，会把
+  // 负坐标那半段线裁掉——看起来就是「线从半空开始、连不上」（2026-10 用户截图
+  // 实锤）。viewBox 与世界坐标对齐、原点外扩到最小坐标，线在多上面都画全。
+  const svgOrigin = useMemo(() => ({
+    x: Math.min(0, ...nodes.map((n) => (n.x || 0))) - 160,
+    y: Math.min(0, ...nodes.map((n) => (n.y || 0))) - 160,
+  }), [nodes]);
+
   return (
     <div
       ref={wrapRef}
@@ -546,9 +561,11 @@ export default function AutoCanvas({
         }}
       >
         <svg
-          width={bounds.w}
-          height={bounds.h}
-          style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }}
+          width={bounds.w - svgOrigin.x}
+          height={bounds.h - svgOrigin.y}
+          viewBox={`${svgOrigin.x} ${svgOrigin.y} ${bounds.w - svgOrigin.x} ${bounds.h - svgOrigin.y}`}
+          style={{ position: 'absolute', left: svgOrigin.x, top: svgOrigin.y,
+                   overflow: 'visible', pointerEvents: 'none' }}
         >
           {edges.map((edge) => {
             const a = byId[edge.from];

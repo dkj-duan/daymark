@@ -46,6 +46,7 @@ from urllib.parse import urlencode
 from datetime import datetime
 
 from . import auto_graph, auto_sql
+from .context_budget import estimate_tokens, fit_history, summary_block
 from .paths import repo_root
 
 log = logging.getLogger("vigil.auto_engine")
@@ -98,10 +99,28 @@ def _llm_cfg(storage) -> tuple:
     """auto 场景的 (扁平连接配置, 场景设置)——设置 → 报告与 AI → 自动化 AI。
 
     temperature >= 0 时覆盖内置值（编排 0.2 / 生成 0.4），-1 = 跟随内置；
-    max_tokens 只抬高调用点算出的额度、不压低（与全局「只抬高」口径一致）。
+    max_tokens 只抬高调用点算出的额度、不压低（与全局「只抬高」口径一致）；
+    timeout_sec > 0 时按场景覆盖全局请求超时——对话编排一次深度思考实测要
+    117~164 秒，全局默认 60s 会在模型还在想的时候把连接掐掉。
     """
     from .settings_contract import ai_scene_settings, llm_config
-    return llm_config(storage, "auto"), ai_scene_settings(storage, "auto")
+    cfg = llm_config(storage, "auto")
+    scene = ai_scene_settings(storage, "auto")
+    try:
+        timeout = int(scene.get("timeout_sec") or 0)
+    except (TypeError, ValueError):
+        timeout = 0
+    if timeout > 0:
+        cfg["timeout_sec"] = timeout
+    return cfg, scene
+
+
+def limit_of(scene: dict | None, key: str, default: int) -> int:
+    """自动化 AI 的一个可调上限；**0 = 用内置 default**（与小说 AI 同一口径，
+    真源在 `settings_contract.int_limit`）：默认行为要和没有这些设置时完全一致。
+    """
+    from .settings_contract import int_limit
+    return int_limit(scene, key, default)
 
 
 def _scene_temp(scene: dict, fallback: float) -> float:
@@ -1096,8 +1115,9 @@ def _exec_ai_generate_with_tools(node: dict, inputs: list, cfg: dict,
                                  memory_text: str) -> tuple:
     """带查证的生成：模型可调只读工具自行取数，再产出最终结果。
 
-    预算：AI_TOOL_CALLS_MAX 次工具调用 / AI_TOOL_TURNS_MAX 轮往复；
-    次数用尽时明确告知模型「直接输出结果」。返回 (产出文本, 工具调用次数)。
+    预算：`tool_calls` 次工具调用 / `tool_turns` 轮往复（设置 → 报告与 AI →
+    自动化 AI，0 = 内置 8 / 6）；次数用尽时明确告知模型「直接输出结果」。
+    返回 (产出文本, 工具调用次数)。
     """
     from . import reports
 
@@ -1120,8 +1140,10 @@ def _exec_ai_generate_with_tools(node: dict, inputs: list, cfg: dict,
     messages = [{"role": "system", "content": system},
                 {"role": "user", "content": user}]
     tools = _auto_readonly_tools()
+    calls_max = limit_of(scene, "tool_calls", AI_TOOL_CALLS_MAX)
+    turns_max = limit_of(scene, "tool_turns", AI_TOOL_TURNS_MAX)
     used = 0
-    for _turn in range(AI_TOOL_TURNS_MAX):
+    for _turn in range(turns_max):
         msg, err = reports.llm_tool_turn(
             messages, cfg, tools=tools,
             temperature=_scene_temp(scene or {}, NODE_TEMPERATURE),
@@ -1136,7 +1158,7 @@ def _exec_ai_generate_with_tools(node: dict, inputs: list, cfg: dict,
             return content, used
         messages.append(msg)
         for call in calls[:4]:
-            if used >= AI_TOOL_CALLS_MAX:
+            if used >= calls_max:
                 break
             fn = call.get("function") or {}
             name = str(fn.get("name") or "")
@@ -1149,11 +1171,12 @@ def _exec_ai_generate_with_tools(node: dict, inputs: list, cfg: dict,
             log.info("AI 查证 [%s] %s → %d 字", node.get("id"), name, len(result))
             messages.append({"role": "tool", "tool_call_id": call.get("id"),
                              "content": result})
-        if used >= AI_TOOL_CALLS_MAX:
+        if used >= calls_max:
             messages.append({"role": "system",
-                             "content": "工具调用次数已用完，请立即基于已有信息"
-                                        "直接输出最终结果，不要再调用工具。"})
-    raise RuntimeError(f"AI 查证超过 {AI_TOOL_TURNS_MAX} 轮仍没有产出")
+                             "content": f"工具调用次数（{calls_max} 次）已用完，"
+                                        "请立即基于已有信息直接输出最终结果，"
+                                        "不要再调用工具。"})
+    raise RuntimeError(f"AI 查证超过 {turns_max} 轮仍没有产出")
 
 
 # ==================== 条件判断与 AI 自愈 ====================
@@ -1441,7 +1464,11 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
     error = ""
     cfg = None
     scene = None
-    repair_left = [MAX_REPAIRS_PER_RUN]
+    # 自愈预算可在「设置 → 报告与 AI → 自动化 AI」放宽（0 = 内置 3 次）。
+    # 这里只读场景设置——连接配置仍然延迟到真要用模型时再取（cfg/scene）。
+    from .settings_contract import ai_scene_settings
+    repair_left = [limit_of(ai_scene_settings(storage, "auto"), "max_repairs",
+                             MAX_REPAIRS_PER_RUN)]
 
     def touch(**fields) -> None:
         """带 node_id 时就地更新该节点那条——先落 running 让界面看到「正在跑谁」，
@@ -1621,27 +1648,48 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
 
 # ==================== 对话式编排（flow chat） ====================
 
-FLOW_CHAT_MAX_HISTORY = 20      # 每轮携带的历史消息上限（前端持有会话）
+FLOW_CHAT_MAX_HISTORY = 200     # 每轮最多携带的历史条数（真源是上下文预算，见 context_budget）
 FLOW_CHAT_CONTENT_MAX = 4000    # 单条消息内容上限
-FLOW_CHAT_TURNS_MAX = 4         # 出图→试跑→修正→总结 的往复轮次上限
+FLOW_CHAT_TURNS_MAX = 5         # 出图→试跑→修正→总结 的往复轮次上限
+# 服务端催办话术。**只在用户明确要求动手时才发**：对话框的定位是「先谈方案、
+# 说『开始执行』才动图」的真智能体——讨论轮模型只回文本是正确行为，绝不能催；
+# 2026-10-15 实测过反面：无差别催办前，模型每轮都问、画布永远不动。
+FLOW_CHAT_NUDGE = (
+    "用户已经明确要求开始执行。不要再提问、也不要再解释方案——现在就用合理默认值"
+    "补全你还没确认的细节，调用 emit_graph 提交修改后的**完整**节点图"
+    "（用户没提到的节点必须原样保留，包括 id、标题、参数、画布坐标）；"
+    "需要用户后续确认的点写在 notes 里。"
+)
+
+# 用户在明确要求「动手执行」的信号词。触发时模型若仍只回文本，服务端追一次催办；
+# 讨论轮（无信号）绝不催——「和他沟通具体方案」本身就是产品行为。
+_GO_RE = re.compile(
+    r"开始执行|开始编排|开始吧|执行吧|动手|提交吧|就这样|可以了|出图吧|"
+    r"生成流程|按方案|提交完整|go", re.IGNORECASE)
+
+
+def _is_go_signal(text: str) -> bool:
+    """最后一条用户消息是不是「开始执行」类指令——只有它才触发催办。"""
+    return bool(_GO_RE.search(str(text or "")))
 
 
 def _flow_chat_system_prompt(name: str, base: dict | None,
                              schema_digest: str, project_digest: str) -> str:
-    """对话式编排助手：先检查、不确定就问、确认后出图、出图自动试跑。"""
+    """对话式编排智能体：先谈方案、说「开始执行」才动图、出图自动试跑。"""
     head = (
-        "你是自动化流程的**编排助手**，和用户对话式地搭建与修改节点图。\n"
-        "行为准则：\n"
-        "1. 用户提出需求后，先对照当前流程检查：缺什么节点、参数是否可执行"
-        "（表名/路径是否真实）、有没有歧义；\n"
-        "2. 有不确定的地方**先问用户**——一次最多 2 个问题，问题要具体、"
-        "尽量给出可选项，不要猜着编；\n"
-        "3. 检查确认没问题后，调用 emit_graph 提交**完整**节点图"
-        "（修改模式下未提到的节点原样保留，包括 id/标题/坐标）；\n"
-        "4. 图提交后会自动试跑（取数节点真实执行），失败你会收到原因——"
+        "你是自动化流程的**编排智能体**，和用户对话式地搭建与修改节点图。"
+        "工作方式是「**先谈方案，用户说开始执行才动图**」：\n"
+        "1. 用户在描述需求、讨论细节、提出疑问时：用文本回复你的方案——打算加/改"
+        "哪些节点、参数怎么填、有什么取舍，这一阶段**不要调用 emit_graph**，"
+        "等用户确认或继续讨论；关键信息（表名/路径/写到哪里）没把握就直接问，"
+        "一次最多 2 个问题，尽量给出可选项；\n"
+        "2. 用户说「开始执行 / 开始编排 / 动手吧 / 可以了」这类执行指令时："
+        "**必须立即调用 emit_graph** 提交**完整**节点图——修改模式下用户没提到的"
+        "节点原样保留（包括 id/标题/参数/坐标），还没确认的细节用合理默认值补全，"
+        "需要用户后续确认的点写在 notes 里，绝不在这个时候再反问；\n"
+        "3. 图提交后会自动试跑（取数节点真实执行），失败你会收到原因——"
         "据此修正后重新提交，或如实向用户说明问题；\n"
-        "5. 流程提交成功后，用一两句话向用户总结改了什么；有需要用户"
-        "确认的事项直接在回复里提出。\n"
+        "4. 提交成功后，用一两句话向用户总结改了什么。\n"
     )
     graph_ctx = (f"\n当前流程图：\n{json.dumps(base, ensure_ascii=False)}\n"
                  if base is not None
@@ -1655,13 +1703,18 @@ def _flow_chat_system_prompt(name: str, base: dict | None,
     )
 
 
-def flow_chat_turn(storage, history, *, name: str = "", base_graph=None) -> dict:
+def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
+                   on_progress=None, chat_key: str = "") -> dict:
     """对话式编排一轮：检查 → 澄清/提问 → 出图（自动试跑校验）→ 总结。
 
     history 是前端持有的会话（[{"role": "user"|"assistant", "content": str}]，
-    不含 system）；base_graph 是当前画布的图（可空 = 初始编排）。
+    不含 system）；base_graph 是当前画布的图（可空 = 初始编排）；
+    chat_key 是这段会话的标识（`auto:<会话id>`），只用于上下文压缩的滚动摘要缓存。
     模型用 emit_graph 提交图，提交后**立刻试跑**：通过则要求模型总结；
     失败把原因作为工具结果回喂，模型可修正重提或向用户说明。
+    **说「开始执行」才动图**：讨论轮只回文本是正确行为；用户明确要动手而模型仍
+    只回文本时，服务端在同一回合里催办重跑一次。
+    on_progress(state=..., turn=N, **kw) 逐阶段回调（drafting 带累计正文，给界面做流式）。
     返回 {"reply": 助手回复, "graph": 产出图或 None, "error": ""}。
     """
     from . import reports
@@ -1688,72 +1741,135 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None) -> dict
     if not str(cfg.get("api_key") or "").strip():
         return {"reply": "", "graph": None, "error": _NO_KEY_HINT}
 
-    messages = [{"role": "system", "content": _append_persona(
+    head = _append_persona(
         _flow_chat_system_prompt(name, base, _schema_digest(storage.path),
-                                 _project_digest(storage)), scene)}]
-    messages.extend(clean_history)
+                                 _project_digest(storage)), scene)
+    # 编排会话也会越聊越长（图 JSON + 表结构本身就占地方）：越过设置里的上下文
+    # 临界就把最早几轮压成摘要，拼进 system 继续带着走
+    kept, summary = fit_history(
+        clean_history, cfg=cfg, storage=storage, tag="编排会话",
+        cache_key=chat_key, overhead_tokens=estimate_tokens(head))
+    messages = [{"role": "system", "content": head + summary_block(summary)}]
+    messages.extend(kept)
+
+    def _progress(**kw):
+        if not on_progress:
+            return
+        try:
+            on_progress(**kw)
+        except Exception:  # noqa: BLE001 - 进度只是展示，绝不让它拖垮编排本身
+            log.exception("对话编排进度回调失败")
 
     tools = [_emit_graph_tool()]
     graph = None
     reply = ""
-    log.info("对话编排开始：%d 条历史，base=%s", len(clean_history),
-             "有" if base is not None else "无")
-    for _turn in range(FLOW_CHAT_TURNS_MAX):
+    # 「先谈方案，说开始执行才动图」：只有用户最后一条消息带执行指令时，
+    # 模型只回文本才需要催办；讨论轮只回文本是**正确行为**，绝不催
+    last_user = next((m["content"] for m in reversed(kept)
+                      if m["role"] == "user"), "")
+    go = _is_go_signal(last_user)
+    nudged = not go
+    # 一次问答要几轮：出图 → 试跑 → 修正 → 总结（+ 可能的催办），设置里可放宽
+    turns_max = limit_of(scene, "flow_turns", FLOW_CHAT_TURNS_MAX)
+    log.info("对话编排开始：%d 条历史，base=%s，本轮%s（预算 %d 轮）",
+             len(clean_history), "有" if base is not None else "无",
+             "执行（用户明确要求动手）" if go else "讨论方案", turns_max)
+    for turn in range(turns_max):
+        _progress(state="thinking", turn=turn + 1)
+        meta: dict = {}
         msg, err = reports.llm_tool_turn(
             messages, cfg, tools=tools,
             temperature=_scene_temp(scene, COMPILE_TEMPERATURE),
-            max_tokens=_scene_tokens(scene, COMPILE_MAX_TOKENS))
+            max_tokens=_scene_tokens(scene, COMPILE_MAX_TOKENS),
+            on_content=lambda text: _progress(state="drafting", turn=turn + 1,
+                                              text=text[:2000]),
+            on_reasoning=lambda text: _progress(state="drafting", turn=turn + 1,
+                                                reasoning=text[:12000],
+                                                reasoning_chars=len(text)),
+            meta=meta)
         if err:
             return {"reply": reply, "graph": graph,
                     "error": f"AI 调用失败：{err}"}
         calls = (msg or {}).get("tool_calls") or []
-        emit_call = None
-        for call in calls:
-            fn = call.get("function") or {}
-            if str(fn.get("name") or "") == "emit_graph":
-                emit_call = call
-                break
+        emit_call = next((c for c in calls
+                          if str((c.get("function") or {}).get("name") or "")
+                          == "emit_graph"), None)
         if emit_call is None:
-            reply = str((msg or {}).get("content") or "").strip()
-            if not reply:
-                reply = "（AI 没有返回内容，请重试）"
+            text = str((msg or {}).get("content") or "").strip()
+            if not nudged:
+                nudged = True
+                log.info("对话编排第 %d 轮只回复未提交，服务端催办重跑（回复：%s）",
+                         turn + 1, text[:60] or "（空）")
+                _progress(state="nudge", turn=turn + 1)
+                messages.append(msg)
+                messages.append({"role": "user", "content": FLOW_CHAT_NUDGE})
+                continue
+            reply = text or "（AI 没有返回内容，请重试）"
             break
 
-        # 提交了图：normalize + 试跑，结果作为工具结果回喂
+        # 提交了图：解析 → normalize → 试跑，结果作为工具结果回喂。
+        # 每一步失败都要留下「到底败在哪」的日志——以前只打一行「提交图（0 节点）」，
+        # 参数不是 JSON / 没有 nodes / 结构不合法三种失败根本分不开，排查全靠猜。
+        args = str((emit_call.get("function") or {}).get("arguments") or "")
+        raw = None
+        problem = ""
         try:
-            raw = _parse_emit_args((emit_call.get("function") or {}).get("arguments")
-                                   or "")
+            raw = _parse_emit_args(args)
         except ValueError as exc:
-            feedback = f"emit_graph 参数不是合法 JSON：{exc}，请修正后重新提交。"
-            raw = None
+            problem = f"emit_graph 的参数不是合法 JSON：{exc}"
+        if not problem and not (isinstance(raw, dict) and raw.get("nodes")):
+            problem = "emit_graph 的参数里没有 nodes 节点列表"
         submitted = None
-        if raw is not None:
+        if not problem:
             try:
                 submitted = auto_graph.normalize({"nodes": raw.get("nodes"),
                                                   "edges": raw.get("edges")})
             except auto_graph.GraphInvalid as exc:
-                feedback = (f"流程不合法：{exc}。请修正后重新调用 emit_graph，"
-                            "或向用户说明问题。")
-        if submitted is not None:
+                problem = f"流程不合法：{exc}"
+        if problem:
+            truncated = str(meta.get("finish_reason") or "") == "length"
+            log.warning("对话编排第 %d 轮提交失败：%s（arguments %d 字，"
+                        "finish_reason=%s）", turn + 1, problem, len(args),
+                        meta.get("finish_reason"))
+            feedback = problem + (
+                "——输出被长度上限切断了，请调大「设置 → AI 设置」的 Max Tokens "
+                "或把流程拆成两次提交" if truncated else "")
+            feedback += "。请修正后重新调用 emit_graph，或如实向用户说明问题。"
+        else:
             dry = execute_graph(storage, submitted, dry_run=True)
             if dry["status"] in ("ok", "skipped"):
                 graph = _auto_layout(submitted)
                 feedback = ("流程已提交并通过试跑校验（取数节点真实执行通过）。"
                             "请用一两句话向用户总结这次改了什么；"
                             "还有需要确认的问题就直接在回复里提出。")
+                log.info("对话编排第 %d 轮：提交 %d 节点，试跑通过",
+                         turn + 1, len(submitted.get("nodes") or []))
             else:
                 feedback = (f"流程已提交，但试跑失败：{dry['error']}。"
                             "请修正后重新调用 emit_graph，或如实向用户说明。")
+                log.warning("对话编排第 %d 轮：试跑失败：%s",
+                            turn + 1, str(dry["error"])[:200])
+        _progress(state="submitted", turn=turn + 1,
+                  nodes=len((submitted or {}).get("nodes") or []))
         messages.append(msg)
         messages.append({"role": "tool",
                          "tool_call_id": emit_call.get("id"),
                          "content": feedback})
-        log.info("对话编排：模型提交图（%d 节点）→ %s",
-                 len((submitted or {}).get("nodes") or []),
-                 "试跑通过" if submitted is not None and graph is not None
-                 else "试跑失败/不合法，已回喂")
     if graph is not None and not reply:
         reply = "流程已更新并通过试跑校验。"
+    if graph is None and not reply:
+        # 轮次用尽仍没拿到合法图：给一句人话，别让用户对着空白猜
+        reply = "我几次提交的图都没通过校验，画布没动。把需求说得更具体些，" \
+                "或先手动加节点、再让我补参数。"
+    if graph is not None and base is not None:
+        # 修改模式下模型常漏带「用户没提到的节点」——丢了就是丢了，界面必须看得出来
+        gone = sorted({str(n.get("id")) for n in (base.get("nodes") or [])}
+                      - {str(n.get("id")) for n in (graph.get("nodes") or [])})
+        if gone:
+            ids = "、".join(gone)
+            reply += (f"\n\n⚠️ 新图比原图少了 {len(gone)} 个节点（{ids}）："
+                      "确认这正是你要删的再保存。")
+            log.warning("对话编排：新图丢了 %d 个节点（%s）", len(gone), ids)
     log.info("对话编排结束：%s", "已出图" if graph is not None else "仅回复")
     return {"reply": reply[:2000], "graph": graph, "error": ""}
 
