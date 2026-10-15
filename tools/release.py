@@ -70,37 +70,78 @@ def set_version(new_ver: str):
     print(f"✓ 版本号已写入 vigil/__init__.py：{new_ver}")
 
 
+def _missing_distributions(req_path: str) -> list:
+    """返回依赖清单里「没装」的发行包名单（空 = 全就绪）。
+
+    用 pip show 而不是 import 探测——发行名与导入名不一致的包（PyMuPDF→fitz、
+    python-pptx→pptx）也认；清单里加新依赖不用改这里的代码。"""
+    if not os.path.isfile(req_path):
+        return []
+    names = []
+    with open(req_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line or line.startswith("-"):
+                continue
+            name = re.split(r"[<>=!~;\[]", line, maxsplit=1)[0].strip()
+            if name:
+                names.append(name)
+    if not names:
+        return []
+    r = subprocess.run([sys.executable, "-m", "pip", "show", *names],
+                       capture_output=True)
+    # pip show 的退出码不可靠（「部分命中、部分缺失」时仍返回 0），
+    # 缺失名单只能从它的 WARNING 文本里解析
+    missing = []
+    for blob in (r.stdout or b"", r.stderr or b""):
+        m = re.search(r"not found:\s*(.+)", blob.decode("utf-8", "replace"))
+        if m:
+            missing += [x.strip() for x in m.group(1).split(",") if x.strip()]
+    if missing:
+        return missing
+    return [] if r.returncode == 0 else names   # 整体失败（pip 崩了）→ 整份当缺失
+
+
 def ensure_build_env(dry_run: bool = False) -> None:
     """构建环境自举——新打包机只要装了 Python 3 / Node.js / Inno Setup 6，
     其余依赖全部自动补齐，不必记得「上次装过什么」：
 
     1. PyInstaller / packaging：试导入，缺了自动 pip 补装；
-    2. 应用依赖 requirements-desktop.txt：缺了自动补装——漏了它
-       PyInstaller 分析 import 时会报英文栈（2026-10-15 真实发生）；
-    3. npm：前端构建的前提，缺失直接给出带安装命令的中文提示。
+    2. requirements-desktop.txt：缺了自动补装——漏了它 PyInstaller 分析
+       import 时会报英文栈（2026-10-15 真实发生）；
+    3. requirements.txt（基础可选依赖：黄历 / 二维码 / DXF / JSON 校验 /
+       拼音搜索……）：与 build_desktop.bat 同一口径补装——漏装 = 打出来的包
+       静默降级（拼音搜索这类能力直接消失），而且单看桌面那份探测不出来；
+    4. npm：前端构建的前提，缺失直接给出带安装命令的中文提示。
     """
     probe = ("import importlib.util, sys; ok = all("
              "importlib.util.find_spec(m) for m in ('PyInstaller', 'packaging')); "
              "sys.exit(0 if ok else 1)")
     missing = subprocess.run([sys.executable, "-c", probe]).returncode != 0
     req = os.path.join(ROOT, "requirements-desktop.txt")
-    need_req = os.path.isfile(req) and subprocess.run(
-        [sys.executable, "-m", "pip", "show", "pywebview"],
-        capture_output=True).returncode != 0
+    base_req = os.path.join(ROOT, "requirements.txt")
+    miss_desktop = _missing_distributions(req)
+    miss_base = _missing_distributions(base_req)
     has_npm = which("npm") is not None
     if dry_run:
         print(f"[dry] 构建依赖预检：PyInstaller/packaging "
               f"{'缺失' if missing else '就绪'}；"
-              f"应用依赖 {'需补装' if need_req else '就绪'}；"
+              f"桌面依赖 {'需补装（' + '、'.join(miss_desktop) + '）' if miss_desktop else '就绪'}；"
+              f"基础可选依赖 {'需补装（' + '、'.join(miss_base) + '）' if miss_base else '就绪'}；"
               f"npm {'缺失' if not has_npm else '就绪'}")
         return
     if missing:
         print("⚠ 构建依赖缺失（PyInstaller / packaging），自动补装…")
         run([sys.executable, "-m", "pip", "install", "--quiet",
              "pyinstaller", "packaging"])
-    if need_req:
-        print("⚠ 应用依赖缺失，自动补装 requirements-desktop.txt …")
+    if miss_desktop:
+        print(f"⚠ 桌面依赖缺失（{'、'.join(miss_desktop)}），"
+              "自动补装 requirements-desktop.txt …")
         run([sys.executable, "-m", "pip", "install", "--quiet", "-r", req])
+    if miss_base:
+        print(f"⚠ 基础可选依赖缺失（{'、'.join(miss_base)}），"
+              "自动补装 requirements.txt …")
+        run([sys.executable, "-m", "pip", "install", "--quiet", "-r", base_req])
     if not has_npm:
         sys.exit("✗ 未找到 npm（Node.js），前端构建需要它："
                  "winget install -e --id OpenJS.NodeJS.LTS（装完重开终端再跑）")
