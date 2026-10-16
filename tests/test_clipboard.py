@@ -264,6 +264,40 @@ class ClipboardRoundtripTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(calls, [cb.CF_HDROP])  # 只写 HDROP，绝不能写成 PNG
 
+    def test_write_image_roundtrip(self):
+        """write_image 写进剪贴板后能被标准读取方拿回（截图必须真进剪贴板，
+        这是「截图确认不卡顿」改造后保住的核心契约）。"""
+        from PIL import Image, ImageGrab
+        from vigil.clipboard import write_image
+        img = Image.new("RGB", (64, 48), (200, 30, 60))
+        self.assertTrue(write_image(img))
+        got = ImageGrab.grabclipboard()
+        self.assertIsNotNone(got, "剪贴板里没有图片")
+        self.assertEqual(tuple(got.size), (64, 48))
+
+    def test_write_text_roundtrip(self):
+        from vigil.clipboard import write_text
+        payload = f"native clipboard write {time.time()}"
+        self.assertTrue(write_text(payload))
+        self.assertEqual(read_text(), payload)
+
+    def test_image_writes_dib_and_png(self):
+        # 截图进剪贴板的格式契约：CF_DIB（通用粘贴）+ 注册 "PNG"（微信/QQ/Office）
+        from unittest.mock import patch
+        from PIL import Image
+        from vigil import clipboard as cb
+        img = Image.new("RGB", (4, 2), (255, 0, 0))
+        captured = {}
+        with patch.object(cb, "_put_formats",
+                          side_effect=lambda *pairs: captured.update(pairs=pairs) or True):
+            with patch.object(cb, "_png_format_id", return_value=49508):
+                self.assertTrue(cb.write_image(img))
+        fmts = [f for f, _ in captured["pairs"]]
+        self.assertIn(cb.CF_DIB, fmts)
+        self.assertIn(49508, fmts)
+        dib = dict(captured["pairs"])[cb.CF_DIB]
+        self.assertEqual(dib[:4], b"\x28\x00\x00\x00")  # BITMAPINFOHEADER 40 字节
+
 
 @unittest.skipIf(os.name != "nt", "仅 Windows")
 class ClipboardMonitorTest(unittest.TestCase):

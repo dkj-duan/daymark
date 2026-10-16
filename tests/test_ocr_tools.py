@@ -305,5 +305,51 @@ class OcrInstallApiTest(unittest.TestCase):
         self.assertIn("^/api/ocr/install$", inspect.getsource(api.Api.__init__))
 
 
+class SnipClipboardNativeTest(unittest.TestCase):
+    """截图/识字的剪贴板写入必须走原生直写（clipboard.write_*），不许起子进程：
+    曾经拉起 powershell.exe 写剪贴板，启动 + 加载 WinForms/Drawing 实测 0.5~1.5s，
+    且 subprocess.run 阻塞 Tk 主线程——截图点「确认」后遮罩卡 ~1s 才收就是它。
+    写失败必须降级（图片存文件），不许静默丢截图。"""
+
+    def test_copy_image_delegates_without_subprocess(self):
+        from vigil import clipboard
+        calls = []
+        with unittest.mock.patch.object(
+                clipboard, "write_image",
+                side_effect=lambda img: calls.append(img) or True):
+            with unittest.mock.patch.object(
+                    ocr_tools.subprocess, "run",
+                    side_effect=AssertionError("剪贴板写入不许起子进程")):
+                ok = ocr_tools._copy_image_clipboard(object())
+        self.assertTrue(ok)
+        self.assertEqual(len(calls), 1)
+
+    def test_copy_image_falls_back_to_file(self):
+        from vigil import clipboard
+        saved = []
+        with unittest.mock.patch.object(clipboard, "write_image", return_value=False):
+            with unittest.mock.patch.object(
+                    ocr_tools, "_save_image_file",
+                    side_effect=lambda img: saved.append(img) or "C:/x.png"):
+                ok = ocr_tools._copy_image_clipboard(object())
+        self.assertFalse(ok)
+        self.assertEqual(len(saved), 1)
+
+    def test_copy_text_delegates_without_subprocess(self):
+        from vigil import clipboard
+        calls = []
+        with unittest.mock.patch.object(
+                clipboard, "write_text",
+                side_effect=lambda t: calls.append(t) or True):
+            with unittest.mock.patch.object(
+                    ocr_tools.subprocess, "run",
+                    side_effect=AssertionError("剪贴板写入不许起子进程")):
+                ok = ocr_tools._copy_text_clipboard("hello")
+        self.assertTrue(ok)
+        self.assertEqual(calls, ["hello"])
+        self.assertFalse(ocr_tools._copy_text_clipboard(""))
+
+
+
 if __name__ == "__main__":
     unittest.main()

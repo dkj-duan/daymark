@@ -232,11 +232,9 @@ def _make_thumb(data_dir: str, src_path: str) -> str:
         return ""
 
 
-def dib_bytes_from_png(png_path: str) -> bytes:
-    """PNG -> CF_DIB 字节串（40 字节 BITMAPINFOHEADER + 自下而上 BGR(A) 像素，行 4 字节对齐）。"""
+def dib_bytes_from_image(img) -> bytes:
+    """PIL Image -> CF_DIB 字节串（40 字节 BITMAPINFOHEADER + 自下而上 BGR(A) 像素，行 4 字节对齐）。"""
     import struct
-    from PIL import Image
-    img = Image.open(png_path)
     if img.mode not in ("RGB", "RGBA"):
         img = img.convert("RGBA")
     w, h = img.size
@@ -257,6 +255,13 @@ def dib_bytes_from_png(png_path: str) -> bytes:
         out += pack_row(pixels[y * row:(y + 1) * row]) + pad
     header = struct.pack("<IiiHHIIiiII", 40, w, h, 1, bpp * 8, 0, len(out), 0, 0, 0, 0)
     return header + bytes(out)
+
+
+def dib_bytes_from_png(png_path: str) -> bytes:
+    """PNG -> CF_DIB 字节串。"""
+    from PIL import Image
+    with Image.open(png_path) as img:
+        return dib_bytes_from_image(img)
 
 
 # ---------- 写回 ----------
@@ -350,6 +355,55 @@ def write_to_clipboard(item: dict, data_dir: str = None) -> bool:
 def _active_monitor_ref():
     with _active_lock:
         return _active_monitor
+
+
+def _put_formats(*pairs) -> bool:
+    """清空剪贴板后依次写入 (格式, 字节) 组；至少一组写成功返回 True。
+
+    全失败时剪贴板是空的（EmptyClipboard 已清），调用方必须降级兜底，
+    别让用户以为复制成功了。"""
+    import ctypes
+    u, k = _win()
+    if not _open_clipboard():
+        return False
+    try:
+        u.EmptyClipboard()
+        ok = False
+        for fmt, data in pairs:
+            ok = _set_clip_data(u, k, ctypes, fmt, data) or ok
+        return ok
+    finally:
+        u.CloseClipboard()
+
+
+def write_text(text: str) -> bool:
+    """文字 -> 系统剪贴板（CF_UNICODETEXT）。原生直写、无子进程。
+
+    新内容写入，不抑制监听——该进剪贴板历史（与历史回写 write_to_clipboard 不同）。"""
+    if os.name != "nt" or not text:
+        return False
+    return _put_formats((CF_UNICODETEXT, text.encode("utf-16-le") + b"\x00\x00"))
+
+
+def write_image(img) -> bool:
+    """PIL Image -> 系统剪贴板（CF_DIB + 注册 "PNG" 双格式，微信/QQ/Office 兼容）。
+
+    与历史回写 write_to_clipboard 共用 _set_clip_data 原语；不抑制监听（截图/OCR
+    复制是新内容，该进历史）。刻意不起 PowerShell 子进程：截图确认卡 1s 就是它。"""
+    if os.name != "nt":
+        return False
+    import io
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    pairs = []
+    try:
+        dib = dib_bytes_from_image(img)
+        if dib:
+            pairs.append((CF_DIB, dib))
+    except Exception:
+        log.debug("CF_DIB 转换失败，仅 PNG 格式可用", exc_info=True)
+    pairs.append((_png_format_id(), buf.getvalue()))
+    return _put_formats(*pairs)
 
 
 # ---------- 监听线程 ----------

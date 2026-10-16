@@ -1004,8 +1004,9 @@ class SnipTool:
             except Exception:
                 path = None
             if path:
-                render_final().save(path, format="PNG")
-                finish({"ok": True, "png": _img_bytes(render_final())})
+                img = render_final()
+                img.save(path, format="PNG")
+                finish({"ok": True, "png": _img_bytes(img)})
 
         def finish(res):
             result.clear()
@@ -1029,9 +1030,9 @@ class SnipTool:
                 do_save()
             elif act == "done":
                 if has_sel():
-                    png = _img_bytes(render_final())
-                    _copy_image_clipboard(render_final())
-                    finish({"ok": True, "png": png})
+                    img = render_final()
+                    _copy_image_clipboard(img)
+                    finish({"ok": True, "png": _img_bytes(img)})
             elif act == "close":
                 finish({"ok": False, "cancelled": True})
 
@@ -1214,32 +1215,19 @@ class SnipTool:
 
 
 def _copy_text_clipboard(text: str) -> bool:
+    """文字进系统剪贴板。原生直写（clipboard.write_text），不起 PowerShell
+    子进程——shell 启动 0.5~1.5s，识字窗的「复制文字」会跟着卡。"""
     if not text:
         return False
-    fd, path = tempfile.mkstemp(suffix=".txt")
-    os.close(fd)
+    from .. import clipboard
     try:
-        # stdin 编码不可控（此前用 utf-16le 直灌必乱码），落 UTF-8 BOM 文件最稳
-        with open(path, "w", encoding="utf-8-sig") as f:
-            f.write(text)
-        ps = (f"Set-Clipboard -Value (Get-Content -Raw "
-              f"-LiteralPath {_ps_quote(path)})")
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output=True, timeout=15,
-            creationflags=0x08000000 if os.name == "nt" else 0,
-        )
-        if proc.returncode != 0:
-            log.warning("复制文字失败：%s", _ps_err(proc))
-        return proc.returncode == 0
+        if clipboard.write_text(text):
+            return True
+        log.warning("复制文字失败：剪贴板写入未成功")
+        return False
     except Exception as e:
         log.warning("复制文字失败：%s", e)
         return False
-    finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
 
 
 def root_screen_w():
@@ -1271,49 +1259,24 @@ def _ps_quote(path: str) -> str:
     return "'" + path.replace("'", "''") + "'"
 
 
-def _ps_err(proc) -> str:
-    raw = (proc.stderr or b"") + (proc.stdout or b"")
-    for enc in ("gbk", "utf-8"):
-        try:
-            return raw.decode(enc, "replace").strip()[:300]
-        except Exception:
-            continue
-    return repr(raw[:200])
-
-
 def _copy_image_clipboard(img) -> bool:
-    """Windows：图片写入系统剪贴板。失败则保存文件。"""
-    fd, path = tempfile.mkstemp(suffix=".png")
-    os.close(fd)
+    """Windows：图片写入系统剪贴板（原生直写 CF_DIB + "PNG" 双格式，clipboard.write_image）。
+
+    不起 PowerShell 子进程：截图确认卡的那 ~1s 就是 powershell.exe 启动 +
+    加载 WinForms/Drawing（实测热启动 0.5s+，冷启动 1s+），且它阻塞 Tk 主线程。
+    失败则保存文件兜底，绝不让截图静默丢失。"""
+    from .. import clipboard
     try:
-        img.save(path, format="PNG")
-        ps = (
-            "Add-Type -AssemblyName System.Windows.Forms;"
-            f"$img = [System.Drawing.Image]::FromFile({_ps_quote(path)});"
-            "[System.Windows.Forms.Clipboard]::SetImage($img);$img.Dispose()"
-        )
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output=True, timeout=15,
-            creationflags=0x08000000 if os.name == "nt" else 0,
-        )
-        if proc.returncode == 0:
+        if clipboard.write_image(img):
             return True
-        log.warning("剪贴板写入失败: %s", _ps_err(proc))
-        _save_image_file(img)
-        return False
+        log.warning("剪贴板写入失败，改存图片文件")
     except Exception as e:
         log.warning("写剪贴板异常：%s", e)
-        try:
-            _save_image_file(img)
-        except Exception:
-            pass
-        return False
-    finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    try:
+        _save_image_file(img)
+    except Exception:
+        log.exception("剪贴板不可用且存文件也失败")
+    return False
 
 
 def _save_image_file(img) -> str:
