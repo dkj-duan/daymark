@@ -350,6 +350,33 @@ class SnipClipboardNativeTest(unittest.TestCase):
         self.assertFalse(ocr_tools._copy_text_clipboard(""))
 
 
+class SnipTextCommitContractTest(unittest.TestCase):
+    """文字标注不许丢 + 标注可编辑的接线契约（源码级，Tk 闭环无头测不了）：
+
+    失焦=提交（点击别处不再消失）、动作/取消前先落盘、双击再编辑、Delete 删除。"""
+
+    def _src(self):
+        import inspect
+        return inspect.getsource(ocr_tools)
+
+    def test_focus_out_commits_text(self):
+        # 曾经只绑 Return/Esc：点击别处输入框被丢弃，打的字直接消失（真反馈）
+        self.assertIn('entry.bind("<FocusOut>", on_focus_out)', self._src())
+
+    def test_pending_text_flushed_before_action(self):
+        src = self._src()
+        self.assertIn("flush_text_prompt()          # 正在输入的文字先落盘，绝不静默丢", src)
+        self.assertIn("flush_text_prompt()          # 正在输入的文字先落盘，再执行动作", src)
+
+    def test_double_click_edits_text(self):
+        self.assertIn('canvas.bind("<Double-Button-1>", on_double)', self._src())
+
+    def test_delete_key_removes_selected_annot(self):
+        src = self._src()
+        self.assertIn('root.bind("<Delete>", on_delete)', src)
+        self.assertIn('root.bind("<BackSpace>", on_delete)', src)
+
+
 
 if __name__ == "__main__":
     unittest.main()

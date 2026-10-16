@@ -20,6 +20,10 @@ import sys
 import tempfile
 import threading
 
+from .snip_annot import (
+    TEXT_FONT_PX, annot_bbox, annot_hit, annot_move_to, annot_snapshot,
+    shift_annot, text_commit_action)
+
 log = logging.getLogger("vigil.ocr")
 
 
@@ -573,7 +577,7 @@ def _render_annotations(img, annots: list, ox: int, oy: int):
     out = img.convert("RGB")
     d = ImageDraw.Draw(out)
     try:
-        font = ImageFont.truetype("msyh.ttc", 16)
+        font = ImageFont.truetype("msyh.ttc", TEXT_FONT_PX)
     except Exception:
         font = ImageFont.load_default()
     for a in annots:
@@ -628,6 +632,10 @@ class SnipTool:
     全屏展示截图 → 外侧压暗、框选区保持高亮 → 8 手柄缩放、区内拖动移位、
     区外拖拽重选 → 选区旁悬浮工具条：矩形/椭圆/箭头/画笔/马赛克/文字/撤销 +
     钉住/识字/保存/完成/关闭。标注随导出烙进成图。Esc/右键取消。
+
+    标注编辑对齐微信：点标注选中（虚线框）、拖动移动、Delete/Backspace 删除；
+    文字点击别处即提交、Enter 提交、Esc 才丢弃、双击已有文字就地再编辑。
+    几何判定（命中/包围盒/位移/文字收尾策略）在 snip_annot.py 纯函数里。
     """
 
     TOOL_H = 46
@@ -709,7 +717,9 @@ class SnipTool:
         st = {"sel": None, "mode": None, "anchor": None, "tool": None,
               "color": _SNIP_COLORS[0], "annots": [], "draw_start": None,
               "draw_item": None, "pen_pts": None, "ocr_busy": False,
-              "bright_ph": None, "panel": None}   # panel=识别结果窗句柄
+              "bright_ph": None, "panel": None,   # panel=识别结果窗句柄
+              "text_prompt": None, "sel_annot": None, "sel_box": None,
+              "move_base": None}
 
         # ---------- 选区绘制 ----------
 
@@ -838,7 +848,7 @@ class SnipTool:
                 st["draw_item"] = canvas.create_rectangle(
                     x, y, x, y, outline="#ffffff", width=1, dash=(4, 3))
             elif tool == "text":
-                prompt_text_input(x, y)
+                open_text_editor(x, y)
 
         def move_draw(x, y):
             tool, it = st["tool"], st["draw_item"]
@@ -868,6 +878,7 @@ class SnipTool:
                     return
                 st["annots"].append({"type": "pen", "pts": pts,
                                      "color": st["color"], "items": [it]})
+                select_annot(len(st["annots"]) - 1)
             elif tool == "text":
                 return
             else:
@@ -883,6 +894,7 @@ class SnipTool:
                 st["annots"].append({"type": tool, "x0": box[0], "y0": box[1],
                                      "x1": box[2], "y1": box[3],
                                      "color": st["color"], "items": [it]})
+                select_annot(len(st["annots"]) - 1)
 
         def pixelate_region(box):
             x0, y0, x1, y1 = [int(v) for v in box]
@@ -897,7 +909,82 @@ class SnipTool:
             st.setdefault("mosaic_ph", []).append(ph)   # 防 GC
             return canvas.create_image(x0, y0, image=ph, anchor="nw")
 
-        def prompt_text_input(x, y):
+        # ---------- 标注选中/移动/删除（微信手感） ----------
+
+        def select_annot(i):
+            if i is None or not (0 <= i < len(st["annots"])):
+                return
+            st["sel_annot"] = i
+            update_sel_box()
+
+        def deselect_annot():
+            st["sel_annot"] = None
+            update_sel_box()
+
+        def update_sel_box():
+            it = st.get("sel_box")
+            if it is not None:
+                canvas.delete(it)
+                st["sel_box"] = None
+            i = st.get("sel_annot")
+            if i is None or not (0 <= i < len(st["annots"])):
+                st["sel_annot"] = None
+                return
+            bb = annot_bbox(st["annots"][i])
+            if not bb:
+                return
+            st["sel_box"] = canvas.create_rectangle(
+                bb[0] - 3, bb[1] - 3, bb[2] + 3, bb[3] + 3,
+                outline=_SNIP_BORDER, width=1, dash=(3, 3))
+
+        def sync_annot_canvas(a):
+            """标注坐标写回画布——dict 与画布不同步会「人走了图没走」。"""
+            items = a.get("items") or []
+            if not items:
+                return
+            it = items[0]
+            t = a["type"]
+            if t == "pen":
+                flat = [c for p in a["pts"] for c in p]
+                if len(flat) >= 4:
+                    canvas.coords(it, *flat)
+            elif t == "text":
+                canvas.coords(it, a["x"], a["y"])
+            elif t == "mosaic":
+                canvas.coords(it, a["x0"], a["y0"])
+            else:
+                canvas.coords(it, a["x0"], a["y0"], a["x1"], a["y1"])
+
+        def remove_annot(a):
+            try:
+                st["annots"].remove(a)
+            except ValueError:
+                return
+            for it in a.get("items", []):
+                canvas.delete(it)
+            deselect_annot()
+
+        # ---------- 文字标注 ----------
+
+        def flush_text_prompt():
+            """有正在输入的文字先落盘——点工具条/确认/保存前必调，文字绝不静默丢。
+
+            commit 内部任何异常都只记日志、并清掉挂起的输入框：这是每次点击的
+            必经路，一次 TclError（窗口已销毁之类的竞态）就能让整条工具条从此
+            「点了没反应」（识字面板不出现的真凶类型）。"""
+            pr = st.get("text_prompt")
+            if not pr:
+                return
+            try:
+                pr[2]()     # commit（自清 st["text_prompt"]，二次调用是 no-op）
+            except Exception:
+                log.exception("文字落盘失败（丢弃本次输入，不影响后续操作）")
+                st["text_prompt"] = None
+
+        def open_text_editor(x, y, annot=None):
+            """文字输入（微信手感）：点击别处/失焦 = 提交，Enter = 提交，
+            Esc = 丢弃；annot 非空是双击已有文字的就地再编辑。"""
+            flush_text_prompt()
             win = tk.Toplevel(root)
             win.overrideredirect(True)
             win.attributes("-topmost", True)
@@ -905,21 +992,52 @@ class SnipTool:
             entry = tk.Entry(win, font=(_SNIP_FONT, 13), bg="#1d2129", fg="#ffffff",
                              insertbackground="#ffffff", relief="flat", width=24)
             entry.pack(padx=8, pady=8)
+            if annot is not None:
+                entry.insert(0, annot.get("text", ""))
+            done = {"v": False}
 
             def commit(_e=None):
-                text = entry.get().strip()
+                if done["v"]:
+                    return
+                done["v"] = True
+                if st.get("text_prompt") and st["text_prompt"][0] is win:
+                    st["text_prompt"] = None
+                text = entry.get()
                 pos = (win.winfo_x() + 8 - vx, win.winfo_y() + 8 - vy)
                 win.destroy()
-                if not text:
+                action = text_commit_action(text, annot is not None)
+                if action == "delete":
+                    remove_annot(annot)
+                elif action == "update":
+                    annot["text"] = text.strip()
+                    canvas.itemconfig(annot["items"][0], text=annot["text"])
+                    update_sel_box()
+                elif action == "create":
+                    item = canvas.create_text(pos[0], pos[1], text=text.strip(),
+                                              anchor="nw", fill=st["color"],
+                                              font=(_SNIP_FONT, TEXT_FONT_PX, "bold"))
+                    st["annots"].append({
+                        "type": "text", "x": pos[0], "y": pos[1],
+                        "text": text.strip(), "color": st["color"],
+                        "items": [item]})
+                    select_annot(len(st["annots"]) - 1)
+
+            def discard(_e=None):
+                if done["v"]:
                     return
-                item = canvas.create_text(pos[0], pos[1], text=text, anchor="nw",
-                                          fill=st["color"],
-                                          font=(_SNIP_FONT, 16, "bold"))
-                st["annots"].append({"type": "text", "x": pos[0], "y": pos[1],
-                                     "text": text, "color": st["color"],
-                                     "items": [item]})
+                done["v"] = True
+                if st.get("text_prompt") and st["text_prompt"][0] is win:
+                    st["text_prompt"] = None
+                win.destroy()
+
+            def on_focus_out(_e=None):
+                # 点击别处 = 提交（微信同款）：文字只在显式 Esc 时才丢
+                win.after(1, commit)
+
             entry.bind("<Return>", commit)
-            entry.bind("<Escape>", lambda _e: win.destroy())
+            entry.bind("<FocusOut>", on_focus_out)
+            entry.bind("<Escape>", discard)
+            st["text_prompt"] = (win, entry, commit)
             win.geometry(f"+{x + vx - 4}+{y + vy + 10}")
             entry.focus_force()
 
@@ -936,8 +1054,7 @@ class SnipTool:
         def do_undo():
             a = st["annots"]
             if a:
-                for it in a.pop().get("items", []):
-                    canvas.delete(it)
+                remove_annot(a[-1])
 
         def do_ocr():
             if st["ocr_busy"] or not has_sel():
@@ -970,7 +1087,7 @@ class SnipTool:
             py = max(8, min((s or {}).get("y", 0), vh - h - 8))
             # 选区坐标是画布坐标（相对虚拟屏原点），结果窗要屏幕坐标——
             # 多显示器虚拟原点 (vx,vy) 可能为负（副屏在主屏左/上），漏加偏移
-            # 结果窗就不跟着截图走，直接被甩到另一块屏（与 prompt_text_input
+            # 结果窗就不跟着截图走，直接被甩到另一块屏（与 open_text_editor
             # 同一约定）。坐标在这一处折算，antd 小窗 / Tk 兜底两条路共用。
             old = st.get("panel")
             if old is not None:
@@ -1020,6 +1137,7 @@ class SnipTool:
             root.destroy()
 
         def on_action(act):
+            flush_text_prompt()          # 正在输入的文字先落盘，再执行动作
             if act == "undo":
                 do_undo()
             elif act == "pin":
@@ -1069,8 +1187,10 @@ class SnipTool:
             return {"x": nx, "y": ny, "w": nw, "h": nh}
 
         def on_press(e):
+            flush_text_prompt()          # 正在输入的文字先落盘，绝不静默丢
             act, kind, _bbox = hit_toolbar(e.x, e.y)
             if act:
+                deselect_annot()
                 if kind == "tool":
                     st["tool"] = act
                     layout_toolbar()
@@ -1080,14 +1200,28 @@ class SnipTool:
                 else:
                     on_action(act)
                 return
-            if st["tool"] and in_sel(e.x, e.y):
-                canvas.configure(cursor="crosshair")
-                start_draw(e.x, e.y)
-                return
             i = handle_at(e.x, e.y)
             if i >= 0:
+                deselect_annot()
                 st["mode"] = ("resize", i)
-            elif in_sel(e.x, e.y):
+                st["anchor"] = (e.x, e.y)
+                return
+            if in_sel(e.x, e.y):
+                hit = annot_hit(st["annots"], e.x, e.y)
+                if hit >= 0:
+                    # 标注点选优先于画新标注（微信手感）：命中即选中、拖动即移动，
+                    # 描边类只认边线，圈内空白照常画新标注
+                    select_annot(hit)
+                    st["mode"] = ("move_annot", e.x, e.y)
+                    st["move_base"] = annot_snapshot(st["annots"][hit])
+                    return
+                if st["tool"]:
+                    deselect_annot()
+                    canvas.configure(cursor="crosshair")
+                    start_draw(e.x, e.y)
+                    return
+            deselect_annot()
+            if in_sel(e.x, e.y):
                 # 记下按下点 (e.x,e.y) 与按下时的选区原点——move 全程以这两点做
                 # 绝对定位，绝不把增量累加到当前位置（否则选区越拖越快、不跟鼠标）
                 s0 = st["sel"]
@@ -1099,16 +1233,7 @@ class SnipTool:
 
         def shift_annots(dx, dy):
             for a in st["annots"]:
-                if a["type"] == "pen":
-                    a["pts"] = [(x + dx, y + dy) for x, y in a["pts"]]
-                elif a["type"] == "text":
-                    a["x"] += dx
-                    a["y"] += dy
-                else:
-                    a["x0"] += dx
-                    a["x1"] += dx
-                    a["y0"] += dy
-                    a["y1"] += dy
+                shift_annot(a, dx, dy)
                 for it in a["items"]:
                     canvas.move(it, dx, dy)
 
@@ -1124,6 +1249,14 @@ class SnipTool:
                      "w": abs(e.x - x0), "h": abs(e.y - y0)}
                 st["sel"] = s
                 update_selection()
+            elif mode[0] == "move_annot":
+                i = st["sel_annot"]
+                if i is None or not (0 <= i < len(st["annots"])):
+                    return
+                a = st["annots"][i]
+                annot_move_to(a, st["move_base"], e.x - mode[1], e.y - mode[2])
+                sync_annot_canvas(a)
+                update_sel_box()
             elif mode[0] == "move":
                 s = st["sel"]
                 # 绝对定位：新位置 = 按下时原点 + (当前指针 − 按下点)。
@@ -1147,6 +1280,7 @@ class SnipTool:
                 return
             mode = st["mode"]
             st["mode"] = None
+            st["move_base"] = None
             if mode and mode[0] == "new":
                 s = st["sel"]
                 if s["w"] < 4 or s["h"] < 4:
@@ -1181,6 +1315,9 @@ class SnipTool:
                 show_tooltip(act, kind, bbox)
                 return
             hide_tooltip()
+            if in_sel(e.x, e.y) and annot_hit(st["annots"], e.x, e.y) >= 0:
+                canvas.configure(cursor="fleur")   # 悬停标注：提示可拖动
+                return
             if st["tool"] and in_sel(e.x, e.y):
                 canvas.configure(cursor="crosshair")
                 return
@@ -1192,15 +1329,37 @@ class SnipTool:
             else:
                 canvas.configure(cursor="crosshair")
 
+        def on_double(e):
+            """双击已有文字 = 就地再编辑（微信同款）。
+
+            双击第二下只触发 <Double-Button-1>、不会再走 on_press（同 bindtag
+            最具体的序列独占，实测确认）——所以编辑器不会被 flush_text_prompt
+            秒提交，可以放心在 press 里落盘。"""
+            hit = annot_hit(st["annots"], e.x, e.y) if in_sel(e.x, e.y) else -1
+            if hit >= 0 and st["annots"][hit]["type"] == "text":
+                a = st["annots"][hit]
+                select_annot(hit)
+                open_text_editor(a["x"], a["y"], annot=a)
+
+        def on_delete(_e=None):
+            """Delete/Backspace 删除选中标注。"""
+            i = st.get("sel_annot")
+            if i is not None and 0 <= i < len(st["annots"]):
+                remove_annot(st["annots"][i])
+
         def on_cancel(_e=None):
+            flush_text_prompt()          # 失焦语义一致：点别处落盘的文字不随取消丢
             finish({"ok": False, "cancelled": True})
 
         canvas.bind("<ButtonPress-1>", on_press)
         canvas.bind("<B1-Motion>", on_drag)
         canvas.bind("<ButtonRelease-1>", on_release)
+        canvas.bind("<Double-Button-1>", on_double)
         canvas.bind("<Motion>", on_motion)
         canvas.bind("<Button-3>", on_cancel)
         root.bind("<Escape>", on_cancel)
+        root.bind("<Delete>", on_delete)
+        root.bind("<BackSpace>", on_delete)
         root.focus_force()
         def _shown():
             # 全屏游戏/控制台在前时 focus_force 可能抢不到，再顶一次并留痕
