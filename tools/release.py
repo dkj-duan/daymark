@@ -160,6 +160,45 @@ def find_iscc() -> str:
     sys.exit("✗ 未找到 Inno Setup 6，请先安装：winget install -e --id JRSoftware.InnoSetup")
 
 
+def _safe(text: str) -> str:
+    """把带 `✓`/`⚠` 的日志行适配成当前控制台编码能打出来的样子。
+
+    中文 Windows 的默认代码页是 936（GBK），`print("✓ …")` 会抛
+    UnicodeEncodeError——日志不该反过来把流程带崩，所以打印前先按
+    stdout 的实际编码试编一次，编不过就丢掉这些装饰符号。"""
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        text.encode(enc)
+        return text
+    except (UnicodeEncodeError, LookupError):
+        return text.replace("✓", "[OK]").replace("⚠", "[!]").replace("↓", ">") \
+                   .replace("…", "...").replace("✗", "[X]")
+
+
+def _embed_ready(target: str) -> bool:
+    """内嵌 Python 是否真的可用（python.exe + site-packages 里的 pip）。
+
+    只看 python.exe 会把「解压完就失败」的半成品当成已捆绑静默跳过；
+    而 pip 缺失时脚本节点仍能用，所以 pip 存在与否当成品判据是够的。"""
+    if not os.path.isfile(os.path.join(target, "python.exe")):
+        return False
+    return os.path.isdir(os.path.join(target, "Lib", "site-packages", "pip"))
+
+
+def _drop_embed_halfway(target: str, exc: Exception) -> None:
+    """捆绑失败后的收尾：清半成品 + 把真实原因说出来。
+
+    清目录失败**不能静默**——半成品留着会被下次发布当成「已捆绑」跳过，
+    所以要把「还剩什么、为什么剩」讲清楚，让人知道该删哪个目录。"""
+    try:
+        shutil.rmtree(target, ignore_errors=True)
+    except OSError as drop_exc:      # 被别的进程占着（杀软/资源管理器）也别炸
+        print(_safe(f"⚠ 清理半成品目录失败（{drop_exc}），请手工删除 {target}"))
+    tail = "，半成品已清理" if not os.path.exists(target) else \
+           f"，但残目录没清掉（{target}）——下次重新捆绑前请手工删除它"
+    print(_safe(f"⚠ 捆绑内嵌 Python 失败（{exc}）{tail}；脚本节点将退回系统 Python"))
+
+
 def ensure_embedded_python(dist_vigil: str) -> None:
     """把内嵌 Python 捆绑进 dist/Vigil/python/（脚本节点开箱即用）。
 
@@ -169,24 +208,36 @@ def ensure_embedded_python(dist_vigil: str) -> None:
     ._pth 启用 import site → get-pip → 预装 requests（用户脚本最常见依赖）。
     任何一步失败只警告并清掉半成品，安装包照常出——脚本节点退回
     「找系统 Python」的口径（_python_executable 有明确提示）。
+
+    两个坑（2026-10-17 真踩过，一次发布白折腾了半小时）：
+    ① **只有最终那一行 print 留在 try 里**。成功提示里带 `✓`，而 GBK 控制台
+       打印它会抛 UnicodeEncodeError（cp936 编码不了 U+2713）——旧写法把这行
+       放在 try 内、异常处理顺手 rmtree，于是「捆绑其实全成功（pip 与 requests
+       都装好了）却被当成失败、目录被删」，用户看到的是那张吓人的失败提示；
+       连失败提示自己的 `⚠` 也会同样炸掉，真正的失败原因反而消失。
+       入口 release.py 会先把 stdout 转成 UTF-8，但**别的调用方（手工
+       `python tools/release.py`、老终端）不保证**，所以这里不靠入口自觉。
+    ② **判断「已捆绑」要看到成品**（python.exe + site-packages 里的 pip），
+       只看 python.exe 会把上面那种半成品当成已捆绑静默跳过。
     """
     target = os.path.join(dist_vigil, "python")
-    if os.path.isdir(os.path.join(target, "python.exe")):
-        print("✓ 内嵌 Python 已捆绑，跳过（重新捆绑请先删 dist/Vigil/python）")
+    if _embed_ready(target):
+        print(_safe("✓ 内嵌 Python 已捆绑，跳过（重新捆绑请先删 dist/Vigil/python）"))
         return
     zip_path = os.path.join(
         ROOT, "build", f"python-{PYTHON_EMBED_VERSION}-embed-amd64.zip")
     os.makedirs(os.path.dirname(zip_path), exist_ok=True)
     if not os.path.isfile(zip_path):
         url = PYTHON_EMBED_URL.format(ver=PYTHON_EMBED_VERSION)
-        print(f"↓ 下载内嵌 Python {PYTHON_EMBED_VERSION}（缓存到 build/）…")
+        print(_safe(f"↓ 下载内嵌 Python {PYTHON_EMBED_VERSION}（缓存到 build/）…"))
         try:
             with urllib.request.urlopen(url, timeout=120) as resp, \
                     open(zip_path, "wb") as f:
                 f.write(resp.read())
         except Exception as exc:  # noqa: BLE001 - 网络失败不该中断发布
-            print(f"⚠ 下载失败（{exc}），跳过捆绑：脚本节点将退回系统 Python")
+            print(_safe(f"⚠ 下载失败（{exc}），跳过捆绑：脚本节点将退回系统 Python"))
             return
+    getpip = os.path.join(target, "get-pip.py")
     try:
         import zipfile
         with zipfile.ZipFile(zip_path) as zf:
@@ -201,7 +252,6 @@ def ensure_embedded_python(dist_vigil: str) -> None:
             with open(pth, "w", encoding="utf-8") as f:
                 f.write(text.replace("#import site", "import site"))
         exe = os.path.join(target, "python.exe")
-        getpip = os.path.join(target, "get-pip.py")
         with urllib.request.urlopen("https://bootstrap.pypa.io/get-pip.py",
                                     timeout=120) as resp, \
                 open(getpip, "wb") as f:
@@ -214,14 +264,34 @@ def ensure_embedded_python(dist_vigil: str) -> None:
                  "--no-warn-script-location", "requests"])
         finally:
             os.environ.pop("PYTHONNOUSERSITE", None)
-        os.remove(getpip)
-        print(f"✓ 内嵌 Python 已捆绑：{target}（含 pip 与 requests）")
     except Exception as exc:  # noqa: BLE001 - 捆绑失败不该中断发布
-        print(f"⚠ 捆绑内嵌 Python 失败（{exc}），跳过——脚本节点将退回系统 Python")
-        shutil.rmtree(target, ignore_errors=True)   # 清半成品，防下次误判已捆绑
+        _drop_embed_halfway(target, exc)
+        return
+    finally:
+        # 这个文件跟捆绑成败无关，别让它留进安装包（写残了也一样）
+        try:
+            if os.path.exists(getpip):
+                os.remove(getpip)
+        except OSError as exc:
+            print(_safe(f"⚠ 删不掉 {getpip}（{exc}），它会留在 dist/Vigil/python 里"))
+    print(_safe(f"✓ 内嵌 Python 已捆绑：{target}（含 pip 与 requests）"))
+
+
+def _force_utf8_console() -> None:
+    """发布日志全中文 + `✓`/`⚠`/`…`：中文 Windows 控制台默认 cp936 会
+    UnicodeEncodeError（2026-10-17 就是这么把一次成功的捆绑打成「失败」的）。
+    build_desktop.bat 靠 PYTHONIOENCODING 兜着，直接 `python tools/release.py`
+    没有——这里自己兜，与 desktop.py / vigil.py 同一写法。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError) as exc:
+            print(f"[warn] 无法把输出切到 UTF-8（{exc}），"
+                  "中文日志可能显示为乱码", file=sys.stderr)
 
 
 def main() -> int:
+    _force_utf8_console()
     ap = argparse.ArgumentParser(description="一键发布：改版本 → 打包 → 生成更新清单")
     ap.add_argument("version", help="新版本号，如 1.0.4")
     ap.add_argument("--notes", default=None, help="更新说明（缺省沿用旧清单）")
