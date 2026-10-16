@@ -127,9 +127,14 @@ def _place(panel, win, x, y, w, h):
         if not raw:
             log.warning("识别结果窗句柄未就绪，放弃摆位（窗不会显示）")
             return
-        # 物理尺寸 = CSS × dpr（页面按 CSS px 设计，窗口按 dpr 放大）
+        # 物理尺寸 = CSS × dpr（页面按 CSS px 设计，窗口按 dpr 放大）。
+        # dpr 必须走 Win32 GetDpiForWindow——pywebview 的 evaluate_js 在隐藏窗上
+        # 可能永远等不到 JS 回包（hidden 窗的 WebView 渲染是挂起的），本线程一挂死
+        # win.show() 就永远不执行，现象是「识字面板不出现、日志零报错」（2026-10
+        # 真实反馈）。Win32 取 DPI 不依赖页面执行 JS，天然拿得到。
         try:
-            dpr = float(win.evaluate_js("window.devicePixelRatio || 1") or 1)
+            import ctypes as _ct
+            dpr = float(_ct.windll.user32.GetDpiForWindow(raw)) / 96.0
         except Exception:
             dpr = 1.0
         hwnd = ctypes.c_void_p(raw)
@@ -143,6 +148,7 @@ def _place(panel, win, x, y, w, h):
         if panel._closed:
             return
         win.show()                    # pywebview 显示：同步 WebView2 可见性
+        log.info("识别结果窗已显示 %sx%s @%s,%s（dpr %.2f）", w, h, x, y, dpr)
     except Exception:
         log.exception("识别结果窗摆位失败")
 

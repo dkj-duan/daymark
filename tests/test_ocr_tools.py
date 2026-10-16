@@ -377,6 +377,41 @@ class SnipTextCommitContractTest(unittest.TestCase):
         self.assertIn('root.bind("<BackSpace>", on_delete)', src)
 
 
+class SnipPanelRegressionContractTest(unittest.TestCase):
+    """识字结果窗「不出现」事故的防回归契约（2026-10 真实反馈）：
+
+    ① 摆位线程不许在隐藏窗上调 evaluate_js——JS 永不回包时 win.show() 永远
+    执行不到，现象是「面板不出现、日志零报错」；dpr 必须走 Win32；
+    ② flush_text_prompt 是每次点击的必经路，commit 抛错只许记日志并清挂起
+    输入框，绝不能把工具条点击整个打断（识字按钮从此点了没反应）；
+    ③ 识字结果回不到主线程时必须自愈 ocr_busy 并留痕（按钮不许永久卡死）。"""
+
+    def _src(self, *parts):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_place_takes_dpr_without_evaluate_js(self):
+        src = self._src("vigil", "desktop", "ocr_panel.py")
+        place = src[src.index("def _place"):]
+        self.assertNotIn("win.evaluate_js", place,
+                         "摆位不许依赖页面 JS（隐藏窗 evaluate_js 可能永不返回）")
+        self.assertIn("GetDpiForWindow", place)
+
+    def test_flush_text_prompt_never_breaks_clicks(self):
+        src = self._src("vigil", "tools", "ocr_tools.py")
+        block = src[src.index("def flush_text_prompt"):]
+        block = block[:block.index("def ", 1)]
+        self.assertIn("except Exception", block)
+        self.assertIn('st["text_prompt"] = None', block)
+
+    def test_do_ocr_selfheals_when_thread_cannot_report(self):
+        src = self._src("vigil", "tools", "ocr_tools.py")
+        block = src[src.index("def do_ocr"):]
+        block = block[:block.index("def show_ocr_panel")]
+        self.assertIn('st["ocr_busy"] = False', block)
+        self.assertIn("log.exception", block)
+
 
 if __name__ == "__main__":
     unittest.main()

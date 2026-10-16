@@ -434,11 +434,13 @@ def _open_result_panel(text, err, geom):
         try:
             handle = opener(text, err, geom)
             if handle is not None:
+                log.info("识别结果窗：antd 小窗已创建")
                 return handle
         except Exception:
             log.exception("antd 识别结果窗打开失败，回退 Tk 面板")
     try:
         _show_result_panel_tk(text, err, geom)
+        log.info("识别结果窗：Tk 兜底面板已创建")
     except Exception:
         log.exception("识别结果窗显示失败")
     return None
@@ -1067,11 +1069,17 @@ class SnipTool:
                     r = ocr_image(_img_bytes(render_final()))
                     text, err = r.get("text") or "", ""
                 except Exception as e:
+                    log.exception("识字识别失败")
                     text, err = "", str(e)
+                log.info("识字完成：chars=%d%s", len(text),
+                         f"（{err}）" if err else "")
                 try:
                     root.after(0, lambda: show_ocr_panel(text, err))
                 except Exception:
-                    pass   # 用户已取消（遮罩销毁），结果直接丢弃
+                    # 结果回不到主线程 = 结果窗永远不弹 + 按钮永久卡死：
+                    # 必须自愈 ocr_busy 并留痕，绝不静默吞掉
+                    log.exception("识字结果未能回到主线程，结果窗不会弹出")
+                    st["ocr_busy"] = False
             threading.Thread(target=work, name="vigil-ocr-snip",
                              daemon=True).start()
 
