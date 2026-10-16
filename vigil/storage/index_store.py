@@ -374,6 +374,17 @@ class FileIndexStore:
         不可用时调用方必须把原因报进 parsed.errors，不许静默吞掉查询词。"""
         return self._fts_ok
 
+    def file_index_content_bytes(self) -> int:
+        """已摄取正文的近似字节（预算记账用）：has_content 行按摄取截断上限
+        求和。contentless FTS 读不回原文长度，这是唯一便宜的口径——上限必须
+        与 file_manager.CONTENT_SNIPPET_CHARS（64KB）一致，否则账永远偏小。"""
+        cap = 64 * 1024
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COALESCE(SUM(CASE WHEN size > ? THEN ? ELSE size END), 0)"
+                " FROM file_index WHERE has_content = 1", (cap, cap)).fetchone()
+        return int(row[0]) if row else 0
+
     def file_index_roots_stats(self) -> list:
         with self._lock:
             rows = self._db.execute(

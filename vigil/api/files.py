@@ -95,10 +95,11 @@ class FilesApiMixin:
                 file_index.drop_paths(self.storage, removed)
             if added:
                 cfg = files_settings(self.storage)
-                # 与 scan 同一份内容口径（此前 reindex 无条件读正文，设置关着也照读）
+                # 与 scan 同一份内容口径（按根 + 预算；此前 reindex 无条件读正文）
                 file_index.reindex_paths(
                     self.storage, cfg["roots"], added,
-                    index_content=bool(cfg.get("index_content", True)))
+                    content_roots=cfg["content_roots"],
+                    content_budget_mb=cfg["content_budget_mb"])
         except Exception:
             log.warning("索引热更新失败（%s），下一轮扫描会自动收敛", note, exc_info=True)
 
@@ -483,8 +484,16 @@ class FilesApiMixin:
             "roots": cfg["roots"],
             "auto_interval_min": cfg["auto_interval_min"],
             "custom_excludes": cfg["custom_excludes"],
-            "index_content": cfg.get("index_content", True),
+            "content_roots": cfg["content_roots"],
+            "content_budget_mb": cfg["content_budget_mb"],
             "count": self.storage.file_index_count(),
+            "db_size": self.storage.file_index_db_size(),
+            "content_used_bytes": self.storage.file_index_content_bytes(),
+            "content_capped": bool(
+                (meta.get("last_stats") or {}).get("content_capped")),
+            # schema 升级把 meta 置成的标记：横幅据此提示「需重建」（重建完成
+            # 时 meta 被扫描收尾整字典覆盖，标记自然清除）
+            "needs_rebuild": bool(meta.get("schema_upgraded")),
             "last_at": int(meta.get("last_at") or 0),
             "last_stats": meta.get("last_stats") or {},
             "last_error": str(meta.get("last_error") or ""),
@@ -523,7 +532,7 @@ class FilesApiMixin:
                     target=self._index_work,
                     args=(roots, cfg.get("custom_excludes") or [],
                           bool(body.get("rebuild")),
-                          bool(cfg.get("index_content", True))),
+                          cfg["content_roots"], cfg["content_budget_mb"]),
                     daemon=True, name="file-index")
                 thread = _index_thread["t"]
             thread.start()
@@ -534,7 +543,7 @@ class FilesApiMixin:
             raise
         return 200, {"ok": True, "roots": roots}
 
-    def _index_work(self, roots, excludes, rebuild, index_content):
+    def _index_work(self, roots, excludes, rebuild, content_roots, content_budget_mb):
         from .. import file_index
         try:
             if rebuild:
@@ -547,10 +556,12 @@ class FilesApiMixin:
             stats = file_index.scan(self.storage, roots, excludes,
                                     on_progress=on_progress,
                                     should_stop=lambda: _index_state.get("stop"),
-                                    index_content=index_content)
+                                    content_roots=content_roots,
+                                    content_budget_mb=content_budget_mb)
             self.storage.set_setting("files_index_meta", {
                 "last_at": int(time.time() * 1000),
-                "last_stats": {k: stats[k] for k in ("scanned", "updated", "removed")},
+                "last_stats": {k: stats[k] for k in
+                               ("scanned", "updated", "removed", "content_capped")},
                 "last_error": stats["errors"][0] if stats["errors"] else "",
                 "last_error_count": len(stats["errors"]),
             })
@@ -630,15 +641,21 @@ class FilesApiMixin:
             cur["auto_interval_min"] = body["auto_interval_min"]
         if "custom_excludes" in body:
             cur["custom_excludes"] = body["custom_excludes"]
+        if "content_roots" in body:
+            cur["content_roots"] = body.get("content_roots") or []
+        if "content_budget_mb" in body:
+            cur["content_budget_mb"] = body.get("content_budget_mb")
         if "index_content" in body:
-            cur["index_content"] = bool(body["index_content"])
+            # 旧字段兼容：老 payload 的全局开关映射成「全部根开/全关」
+            cur["content_roots"] = list(cur["roots"]) if body["index_content"] else []
         new = files_view(cur)
         self.storage.set_setting("files", new)
         self._allow_index_roots(new)
         return 200, {"ok": True, "roots": new["roots"],
                      "auto_interval_min": new["auto_interval_min"],
                      "custom_excludes": new["custom_excludes"],
-                     "index_content": new["index_content"]}
+                     "content_roots": new["content_roots"],
+                     "content_budget_mb": new["content_budget_mb"]}
 
     def _clean_roots(self, roots) -> list:
         """校验索引根：必须存在目录、去重（normcase）、条目数与 file_index 对齐。"""

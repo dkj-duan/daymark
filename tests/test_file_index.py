@@ -239,7 +239,7 @@ class ContentSearchTest(ScanBase):
         _write(os.path.join(self.root, "b.txt"), "与花销无关的杂记")
         self.assertTrue(FI.try_begin_scan())
         try:
-            FI.scan(self.storage, [self.root], index_content=True)
+            FI.scan(self.storage, [self.root], content_roots=[self.root])
         finally:
             FI.end_scan()
 
@@ -267,7 +267,8 @@ class ContentSearchTest(ScanBase):
         def _scan2(content):
             self.assertTrue(FI.try_begin_scan())
             try:
-                return FI.scan(storage2, [self.root], index_content=content)
+                return FI.scan(storage2, [self.root],
+                               content_roots=[self.root] if content else [])
             finally:
                 FI.end_scan()
 
@@ -292,20 +293,20 @@ class ContentSearchTest(ScanBase):
     def test_incremental_keeps_content_for_changed_file(self):
         """开了内容口径的增量扫描：改动文件的正文必须还在（洗掉即回归）。
 
-        回归锁（2026-10）：调度器增量曾不传 index_content（scan 默认 False），
+        回归锁（2026-10）：调度器增量曾不传内容口径（scan 默认不摄取正文），
         改动文件重写时正文被写空、FTS 行删了不补——设置开着内容索引却持续
         失效。这里用「两轮都按配置开」的口径锁住正确行为。"""
         a = os.path.join(self.root, "a.txt")
         _write(a, "预算方案 v1")
         self.assertTrue(FI.try_begin_scan())
         try:
-            FI.scan(self.storage, [self.root], index_content=True)
+            FI.scan(self.storage, [self.root], content_roots=[self.root])
         finally:
             FI.end_scan()
         _write(a, "预算方案 v2 已修订")
         self.assertTrue(FI.try_begin_scan())
         try:
-            FI.scan(self.storage, [self.root], index_content=True)
+            FI.scan(self.storage, [self.root], content_roots=[self.root])
         finally:
             FI.end_scan()
         self.assertEqual(
@@ -549,6 +550,30 @@ class ApiIndexTest(unittest.TestCase):
             self.api.handle("POST", "/api/files/index/cfg", {},
                             {"roots": [os.path.join(self.root, "nope")]})
 
+    def test_status_exposes_index_gate_fields(self):
+        """status 必须透出体积/预算/需重建这些可见性字段（前端横幅与弹窗靠它们）。"""
+        status, data = self.api.handle("GET", "/api/files/index/status", {}, {})
+        self.assertEqual(status, 200)
+        for key in ("content_roots", "content_budget_mb", "db_size",
+                    "content_used_bytes", "content_capped", "needs_rebuild"):
+            self.assertIn(key, data)
+        self.assertFalse(data["needs_rebuild"])   # 新库不带升级标记
+
+    def test_cfg_saves_content_gate_and_clamps(self):
+        """cfg 接新字段并钳制；旧 index_content 字段映射成按根开/关。"""
+        status, data = self.api.handle(
+            "POST", "/api/files/index/cfg", {},
+            {"content_roots": [self.root], "content_budget_mb": 512})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["content_roots"], [self.root])
+        self.assertEqual(data["content_budget_mb"], 512)
+        _, data = self.api.handle("POST", "/api/files/index/cfg", {},
+                                  {"content_budget_mb": 999999})
+        self.assertEqual(data["content_budget_mb"], 65536)      # 上限夹回
+        _, data = self.api.handle("POST", "/api/files/index/cfg", {},
+                                  {"index_content": False})     # 旧字段兼容
+        self.assertEqual(data["content_roots"], [])
+
     def test_search_empty_then_indexed(self):
         status, data = self.api.handle("GET", "/api/files/search",
                                        {"q": ["报告"]}, {})
@@ -739,17 +764,19 @@ class PathRebuildTest(ScanBase):
 
 
 class ReindexContentPolicyTest(ScanBase):
-    """热更新（reindex_paths）与 scan 同一份内容口径（2026-10 修复：以前无条件读正文）。"""
+    """热更新（reindex_paths）与 scan 同一份内容口径：按根开关（2026-10 修复：
+    以前无条件读正文、设置关着也照读）。"""
 
     def _names(self):
         return {r["name"] for r in FI.search(self.storage, "内容:预算")["results"]}
 
     def test_switch_controls_ingest_and_cleanup(self):
         f = _write(os.path.join(self.root, "a.txt"), "预算正文")
-        FI.reindex_paths(self.storage, [self.root], [f], index_content=True)
+        FI.reindex_paths(self.storage, [self.root], [f],
+                         content_roots=[self.root])
         self.assertEqual(self._names(), {"a.txt"})
-        # 显式关：已索引正文一并清掉（与「下一轮按关的口径扫」保持一致）
-        FI.reindex_paths(self.storage, [self.root], [f], index_content=False)
+        # 根关掉正文：已索引正文一并清掉（与「下一轮按关的口径扫」保持一致）
+        FI.reindex_paths(self.storage, [self.root], [f], content_roots=[])
         self.assertEqual(self._names(), set())
 
 
@@ -834,7 +861,7 @@ class FtsCapabilityTest(ScanBase):
     def _scan_with_content(self, storage):
         self.assertTrue(FI.try_begin_scan())
         try:
-            FI.scan(storage, [self.root], index_content=True)
+            FI.scan(storage, [self.root], content_roots=[self.root])
         finally:
             FI.end_scan()
 
@@ -892,13 +919,23 @@ class PolicyWiringContractTest(unittest.TestCase):
         with open(os.path.join(root, rel), encoding="utf-8") as f:
             return f.read()
 
-    def test_scheduler_passes_index_content(self):
-        """调度器增量必须把内容口径传给 scan——漏传 = 默认 False =
-        改动文件正文被写空、新文件永不回填（2026-10 真实 bug）。"""
+    def test_scheduler_passes_content_policy(self):
+        """调度器增量必须把内容口径（按根 + 预算）传给 scan——漏传 = 默认不摄取
+        正文 = 改动文件正文被写空、新文件永不回填（2026-10 真实 bug）。"""
         src = self._read(os.path.join("vigil", "scheduler.py"))
         body = src.split("def _files_index_incremental", 1)[1]
         body = body.split("\n    def ", 1)[0]
-        self.assertIn("index_content=", body)
+        self.assertIn("content_roots=", body)
+        self.assertIn("content_budget_mb=", body)
+
+    def test_filespage_payload_carries_content_gate(self):
+        """设置保存是前端手写 payload：漏字段 = 后端全绿也保存不上（同
+        test_settings_payload 的坑）。saveIndexCfg 必须带新字段、不带旧开关。"""
+        src = self._read(os.path.join("frontend", "src", "pages", "FilesPage.jsx"))
+        body = src.split("const saveIndexCfg", 1)[1].split("\n  };", 1)[0]
+        self.assertIn("content_roots:", body)
+        self.assertIn("content_budget_mb:", body)
+        self.assertNotIn("index_content:", body)
 
     def test_fts_column_values_never_read(self):
         """contentless FTS 读列值得到的是 None（不报错）——源码里对 FTS 的
@@ -907,6 +944,120 @@ class PolicyWiringContractTest(unittest.TestCase):
         for bad in ("path_key FROM file_fts", "path_key FROM file_content_fts",
                     "SELECT body FROM", "fi.content"):
             self.assertNotIn(bad, src, f"FTS 读法越界：{bad}")
+
+
+class ContentBudgetTest(ScanBase):
+    """内容索引预算闸：到顶即停 + 明示 content_capped + 零写放大。
+
+    回写放大防线：预算到顶后 has_content=0 的行不许再被回填判定打回重写
+    （否则每轮全量重写一遍，增量扫描的「零写放大全家桶」直接破功）。"""
+
+    def _scan(self, **kw):
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            return FI.scan(self.storage, [self.root], **kw)
+        finally:
+            FI.end_scan()
+
+    def _flagged_count(self):
+        return self.storage._index_store()._db.execute(
+            "SELECT count(*) FROM file_index WHERE has_content = 1").fetchone()[0]
+
+    def test_budget_caps_ingest_and_reports(self):
+        # 20 个 70KB 文本（摄取截断 64KB/个 = 64K×20 ≈ 1.28MB > 1MB 预算）
+        for i in range(20):
+            _write(os.path.join(self.root, f"f{i}.txt"), "x" * 70_000)
+        stats = self._scan(content_roots=[self.root], content_budget_mb=1)
+        self.assertTrue(stats["content_capped"])             # 到顶明示
+        self.assertEqual(self._flagged_count(), 16)          # 1MB / 64KB = 16 个
+        self.assertGreater(self.storage.file_index_content_bytes(), 0)
+        # 零写放大：预算满后的下一轮一行都不重写
+        stats2 = self._scan(content_roots=[self.root], content_budget_mb=1)
+        self.assertTrue(stats2["content_capped"])
+        self.assertEqual(stats2["updated"], 0)
+        # 名称索引不受预算影响：20 个都搜得到
+        self.assertEqual(
+            {r["name"] for r in FI.search(self.storage, "f19")["results"]},
+            {"f19.txt"})
+
+    def test_budget_zero_means_unlimited(self):
+        for i in range(3):
+            _write(os.path.join(self.root, f"u{i}.txt"), "y" * 70_000)
+        stats = self._scan(content_roots=[self.root], content_budget_mb=0)
+        self.assertFalse(stats["content_capped"])
+        self.assertEqual(self._flagged_count(), 3)
+
+
+class ContentRootsTest(ScanBase):
+    """内容索引按根开关：开着的根可搜正文、没开的只有名称；关掉后旧正文要清。"""
+
+    def _names(self, q):
+        return {r["name"] for r in FI.search(self.storage, q)["results"]}
+
+    def _scan(self, content_roots):
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            return FI.scan(self.storage, [self.ra, self.rb],
+                           content_roots=content_roots)
+        finally:
+            FI.end_scan()
+
+    def setUp(self):
+        super().setUp()
+        self.ra = os.path.join(self.root, "ra")
+        self.rb = os.path.join(self.root, "rb")
+        _write(os.path.join(self.ra, "a.txt"), "正文甲")
+        _write(os.path.join(self.rb, "b.txt"), "正文乙")
+
+    def test_isolation_and_shutdown_cleanup(self):
+        self._scan([self.ra])
+        self.assertEqual(self._names("内容:甲"), {"a.txt"})
+        self.assertEqual(self._names("内容:乙"), set())       # rb 未开：无正文
+        self.assertEqual(self._names("txt"), {"a.txt", "b.txt"})  # 名称照常
+        # 关掉 ra 的正文口径重扫：已有正文被清掉（一次性，之后零写放大）
+        stats = self._scan([])
+        self.assertGreaterEqual(stats["updated"], 1)
+        self.assertEqual(self._names("内容:甲"), set())
+        # 清正文只清正文：行还在，名称照常可搜
+        self.assertEqual(self._names("txt"), {"a.txt", "b.txt"})
+        stats2 = self._scan([])
+        self.assertEqual(stats2["updated"], 0)                # 清完不再重写
+
+    def test_root_path_normalization(self):
+        # content_roots 写法（大小写/尾分隔符差异）归一后照样对上
+        self._scan([self.ra.upper() + "\\"])
+        self.assertEqual(self._names("内容:甲"), {"a.txt"})
+
+
+class FilesSettingsViewTest(unittest.TestCase):
+    """files 设置视图：老 index_content 一次性派生、预算钳制、新装默认关。"""
+
+    @staticmethod
+    def _view(stored):
+        from vigil.settings_contract import files_view
+        return files_view(stored)
+
+    def test_legacy_index_content_derives_content_roots(self):
+        roots = [r"D:\proj"]
+        self.assertEqual(self._view({"roots": roots,
+                                     "index_content": True})["content_roots"], roots)
+        self.assertEqual(self._view({"roots": roots,
+                                     "index_content": False})["content_roots"], [])
+        v = self._view({"roots": roots, "index_content": True})
+        self.assertNotIn("index_content", v)          # 旧键经 view 洗掉，不再回显
+
+    def test_new_install_defaults_content_off(self):
+        v = self._view({})
+        self.assertEqual(v["content_roots"], [])       # 新装默认只建名称索引
+        self.assertEqual(v["content_budget_mb"], 1024)
+
+    def test_budget_clamped(self):
+        self.assertEqual(self._view({"content_budget_mb": 999999}
+                                    )["content_budget_mb"], 65536)
+        self.assertEqual(self._view({"content_budget_mb": -5}
+                                    )["content_budget_mb"], 0)   # 负数夹到 0=不限
+        self.assertEqual(self._view({"content_budget_mb": "abc"}
+                                    )["content_budget_mb"], 1024)
 
 
 if __name__ == "__main__":

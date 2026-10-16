@@ -68,7 +68,8 @@ export default function FilesPage({ go }) {
   const [rootInput, setRootInput] = useState('');
   const [intervalMin, setIntervalMin] = useState(60);
   const [excludesText, setExcludesText] = useState('');
-  const [indexContent, setIndexContent] = useState(true);
+  const [contentRoots, setContentRoots] = useState([]);  // 开启正文索引的根（按根开关）
+  const [budgetMb, setBudgetMb] = useState(1024);        // 正文索引预算（MB，0=不限）
   const [batchOpen, setBatchOpen] = useState(false);
   const [analysisOpen, setAnalysisOpen] = useState(false);
   const [slotTick, setSlotTick] = useState(0);      // 对比槽位变更信号（常驻通知卡跟着刷新）
@@ -268,6 +269,31 @@ export default function FilesPage({ go }) {
       },
     });
   }, [idx, refreshIndex, message, modal]);
+
+  const rebuildIndex = useCallback(() => {
+    // schema 升级后旧索引已被清空：横幅上的一键重建（后端 rebuild=true 先清再全量）
+    modal.confirm({
+      title: '重建本地搜索索引',
+      content: (
+        <div className="fm-confirm">
+          <div className="fm-confirm-row">
+            索引结构已升级，需要按当前目录设置全量重建（期间搜索暂不可用，
+            重建耗时按索引规模约数十秒到几分钟）。
+          </div>
+        </div>
+      ),
+      okText: '开始重建',
+      onOk: async () => {
+        try {
+          await api('POST', '/api/files/index/start', { rebuild: true });
+          message.success('重建已开始');
+        } catch (e) {
+          message.error(e.message || '重建失败');
+        }
+        await refreshIndex();
+      },
+    });
+  }, [refreshIndex, message, modal]);
 
   /* 起始页也要有「位置」：进过目录后回不去的场景不存在（左栏常驻），不设额外返回 */
 
@@ -938,7 +964,8 @@ export default function FilesPage({ go }) {
     });
     setIntervalMin(idx?.auto_interval_min ?? 60);
     setExcludesText((idx?.custom_excludes || []).join(', '));
-    setIndexContent(idx?.index_content !== false);
+    setContentRoots((idx?.content_roots || []).slice());
+    setBudgetMb(idx?.content_budget_mb ?? 1024);
     setRootInput('');
     setRootsOpen(true);
   }, [idx, fixedDrives]);
@@ -994,7 +1021,10 @@ export default function FilesPage({ go }) {
         roots: rootDraft,
         auto_interval_min: intervalMin,
         custom_excludes: excludesText.split(/[,，]/).map((x) => x.trim()).filter(Boolean),
-        index_content: indexContent,
+        // 正文开关挂在根上：删掉的根顺手从 content_roots 里摘掉，别留孤儿
+        content_roots: contentRoots.filter((c) =>
+          rootDraft.some((r) => r.toLowerCase() === c.toLowerCase())),
+        content_budget_mb: budgetMb,
       });
       if (start) {
         await api('POST', '/api/files/index/start', { roots: rootDraft });
@@ -1215,6 +1245,14 @@ export default function FilesPage({ go }) {
         <div className="fm-index-bar fm-index-warn">
           <span>索引任务出错：{idx.error}</span>
           <Button size="small" onClick={() => openRoots(false)}>调整目录并重试</Button>
+        </div>
+      ) : (!searchRes && idx?.needs_rebuild && !idx?.running) ? (
+        <div className="fm-index-bar fm-index-warn">
+          <span>
+            索引结构已升级，需要重建后才能搜索（旧索引已清空；
+            60 分钟定时增量也会自动重建，点右侧不用等）。
+          </span>
+          <Button size="small" type="primary" onClick={rebuildIndex}>一键重建</Button>
         </div>
       ) : (!searchRes && idx && !idx.count && idx.last_at > 0) ? (
         <div className="fm-index-bar fm-index-warn">
@@ -1642,13 +1680,28 @@ export default function FilesPage({ go }) {
           </Button>,
         ]}>
         <div className="fm-idx-modal">
-          <div className="fm-idx-sec">索引目录</div>
+          <div className="fm-idx-sec">
+            索引目录
+            <span className="fm-muted" style={{ fontWeight: 400 }}>
+              （右侧开关 = 该目录建正文索引，供「内容:词」检索）
+            </span>
+          </div>
           {rootDraft.length ? (
             <div className="fm-idx-roots">
               {rootDraft.map((r) => (
                 <div className="fm-idx-root" key={r}>
                   <FolderOutlined className="fm-idx-root-ico" />
                   <span className="fm-idx-path" title={r}>{r}</span>
+                  <Switch
+                    checked={contentRoots.some(
+                      (c) => c.toLowerCase() === r.toLowerCase())}
+                    onChange={(on) => setContentRoots((p) => {
+                      const k = r.toLowerCase();
+                      const has = p.some((x) => x.toLowerCase() === k);
+                      if (on && !has) return [...p, r];
+                      if (!on && has) return p.filter((x) => x.toLowerCase() !== k);
+                      return p;
+                    })} />
                   <Button size="small" type="text" danger icon={<DeleteOutlined />}
                     title="移除" onClick={() => setRootDraft((p) => p.filter((x) => x !== r))} />
                 </div>
@@ -1688,14 +1741,24 @@ export default function FilesPage({ go }) {
               onChange={(e) => setExcludesText(e.target.value)} />
           </div>
           <div className="fm-idx-line">
-            <span className="fm-idx-label">内容索引</span>
-            <Switch checked={indexContent} onChange={setIndexContent} />
-            <span className="fm-muted">文本 / 代码类正文可被「内容:词」检索（每文件 64KB）</span>
+            <span className="fm-idx-label">正文预算</span>
+            <InputNumber min={0} max={65536} value={budgetMb}
+              onChange={(v) => setBudgetMb(v ?? 1024)} addonAfter="MB" />
+            <span className="fm-muted">
+              0 = 不限
+              {idx?.content_used_bytes
+                ? ` · 已用 ${(idx.content_used_bytes / 1048576).toFixed(1)}MB`
+                : ''}
+              {idx?.content_capped ? ' · 已到上限（超出部分只索引名称）' : ''}
+            </span>
           </div>
 
           {idx?.last_at ? (
             <div className="fm-confirm-note">
               上次扫描：{fmtStamp(idx.last_at)} · 收录 {idx.count} 项
+              {idx?.db_size
+                ? ` · 索引库 ${fmtBytes(idx.db_size)}`
+                : ''}
               {idx.last_error_count ? (
                 <span title={idx.last_error}>
                   {' '}· 跳过 {idx.last_error_count} 个无法读取的目录
@@ -1705,7 +1768,8 @@ export default function FilesPage({ go }) {
             </div>
           ) : null}
           <div className="fm-confirm-note">
-            索引只把文件名 / 路径 / 大小 / 时间存进本地数据库；建立期间可以正常浏览其它目录。
+            索引只把文件名 / 路径 / 大小 / 时间存进本地数据库
+            （正文仅对开启的根、按预算摄取）；建立期间可以正常浏览其它目录。
           </div>
         </div>
       </Modal>

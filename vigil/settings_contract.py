@@ -201,14 +201,20 @@ DEFAULTS: dict[str, Any] = {
     # 20 个；「一键全盘」= 全部本地磁盘的盘符根）；auto_interval_min = 定时增量
     # 扫描间隔（分钟，0 = 关闭自动，只手动刷新）；custom_excludes = 在默认排除表
     # （Windows / Program Files / AppData / Temp / node_modules 等）之外追加的目录名。
-    # 索引本体在 file_index 表，最近一次结果记在 files_index_meta。
+    # 索引本体在独立库 file_index.db（可重建缓存，schema 版本见 storage.index_store），
+    # 最近一次结果记在 files_index_meta。
     # hotkey 是文件搜索小窗的热键（见 hotkey.FEATURE_SEARCH）。
     "files": {
         "roots": [],
         "auto_interval_min": 60,
         "custom_excludes": [],
-        # 内容索引：文本/代码类文件摄取前 64KB 供「内容:词」正文检索
-        "index_content": True,
+        # 内容索引按根开关：正文（每文件前 64KB）只对这些根摄取供「内容:词」
+        # 检索，空 = 只建名称索引——正文索引是库体积主凶（8.4 万文件 ≈ 1GB 原文，
+        # FTS 化后再放大数倍），Windows Search / DocFetcher 这类成熟工具的
+        # 内容索引也都是范围可配。
+        "content_roots": [],
+        # 正文索引全局预算（MB，0 = 不限）：摄取到顶即停，状态明示 content_capped
+        "content_budget_mb": 1024,
         "hotkey_enabled": True,
         "hotkey": "ctrl+alt+f",
     },
@@ -651,7 +657,8 @@ def files_view(stored: dict | None) -> dict:
     都必须先过这里再落库，形状永远只有这一份。
     """
     raw = dict(DEFAULTS["files"])
-    raw.update(stored or {})
+    stored = stored or {}
+    raw.update(stored)
     roots, seen = [], set()
     for item in (raw.get("roots") or [])[:64]:
         text = str(item or "").strip().strip('"')
@@ -662,6 +669,21 @@ def files_view(stored: dict | None) -> dict:
             continue
         seen.add(key)
         roots.append(text)
+    # 老设置没有 content_roots：由旧的全局 index_content 一次性派生
+    # （True → 所有现根开，存量行为原样迁移；新装默认空 = 内容索引关）。
+    # view 不再输出 index_content——下一次保存后旧键自然消失，口径只剩按根这一份。
+    if "content_roots" not in stored:
+        raw["content_roots"] = list(roots) if stored.get("index_content") else []
+    content_roots, seen_cr = [], set()
+    for item in (raw.get("content_roots") or [])[:64]:
+        text = str(item or "").strip().strip('"')
+        if not text:
+            continue
+        key = text.lower().replace("/", "\\").rstrip("\\")
+        if key in seen_cr:
+            continue
+        seen_cr.add(key)
+        content_roots.append(text)
     excludes = []
     for item in (raw.get("custom_excludes") or [])[:100]:
         text = str(item or "").strip().lower()
@@ -671,7 +693,8 @@ def files_view(stored: dict | None) -> dict:
         "roots": roots[:20],
         "auto_interval_min": _clamp_field(raw, "auto_interval_min", 0, 1440, 60),
         "custom_excludes": excludes,
-        "index_content": bool(raw.get("index_content", True)),
+        "content_roots": content_roots[:20],
+        "content_budget_mb": _clamp_field(raw, "content_budget_mb", 0, 65536, 1024),
         # 热键字段原样透传：files 域是整域覆盖保存，view 不带就会被静默抹掉
         "hotkey_enabled": bool(raw.get("hotkey_enabled", True)),
         "hotkey": (str(raw.get("hotkey") or "ctrl+alt+f").strip().lower()

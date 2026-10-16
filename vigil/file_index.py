@@ -110,21 +110,21 @@ def _skip_dir(name: str, depth: int, excludes: frozenset) -> bool:
 # ---------- 扫描 ----------
 
 def scan(storage, roots, custom_excludes=(), on_progress=None, should_stop=None,
-         index_content: bool = False) -> dict:
+         content_roots=(), content_budget_mb=0) -> dict:
     """全量遍历 roots 并增量落库。
 
-    storage        Storage（file_index_* 唯一写路径）
-    roots          索引根目录列表（绝对路径；不存在记错误跳过）
-    index_content  是否摄取文本类文件的正文（前 64KB；查询语法「内容:词」）
+    storage           Storage（file_index_* 唯一写路径）
+    roots             索引根目录列表（绝对路径；不存在记错误跳过）
+    content_roots     开启正文摄取的根（设置 files.content_roots 同形；空 =
+                      只建名称索引）。按根判定，路径写法差异在内部 normcase 归一。
+    content_budget_mb 正文索引全局预算（MB，0 = 不限）：到顶本轮停止摄取并置
+                      stats["content_capped"]（明示，不静默）
     on_progress(scanned, current_dir)  节流回调（扫描线程里调用）
     should_stop() -> bool              返回 True 时在当前目录边界收尾
     """
     stats = {"scanned": 0, "updated": 0, "removed": 0, "errors": [],
-             "sources": [], "stopped": False}
-    # 正文只进 FTS（v3）：FTS5 缺失时读了也没地方放，直接按关闭处理——
-    # 缺能力即降级，主路径不挂；查询侧会把「内容检索不可用」报给用户。
-    if index_content and not storage.file_index_content_available():
-        index_content = False
+             "sources": [], "stopped": False, "content_capped": False}
+    ctx = _content_ctx(storage, content_roots, content_budget_mb)
     excludes = frozenset(str(x).strip().lower() for x in (custom_excludes or []) if str(x).strip())
     for raw_root in roots:
         root = os.path.abspath(os.path.expanduser(str(raw_root or "")))
@@ -132,19 +132,35 @@ def scan(storage, roots, custom_excludes=(), on_progress=None, should_stop=None,
             stats["errors"].append(f"目录不存在：{root}")
             continue
         stats["sources"].append(root)
-        _scan_root(storage, root, excludes, stats, on_progress, should_stop,
-                   index_content)
+        _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx)
         if should_stop and should_stop():
             stats["stopped"] = True
             break
+    stats["content_capped"] = ctx["capped"]
     if on_progress:
         on_progress(stats["scanned"], "")
     return stats
 
 
-def _scan_root(storage, root, excludes, stats, on_progress, should_stop,
-               index_content: bool):
+def _content_ctx(storage, content_roots, content_budget_mb) -> dict:
+    """本轮正文摄取的共享上下文：按根开关 + 全局预算（跨根共享一份）。
+
+    正文只进 FTS：FTS5 缺失时读了也没地方放，直接当全关——缺能力即降级，
+    查询侧会把「内容检索不可用」报给用户。预算基线 = 已摄取正文的近似字节
+    （file_index_content_bytes）。capped 置位后本轮既不摄取也不触发回填——
+    否则 has_content=0 的行会每轮被回填判定打回重写，写放大。"""
+    enabled = set()
+    if content_roots and storage.file_index_content_available():
+        enabled = {os.path.normcase(os.path.abspath(str(r).rstrip("\\/")))
+                   for r in content_roots if str(r).strip()}
+    budget = max(0, int(content_budget_mb or 0)) * 1024 * 1024
+    used = storage.file_index_content_bytes() if (enabled and budget) else 0
+    return {"roots": enabled, "budget": budget, "used": used, "capped": False}
+
+
+def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
     root_norm = os.path.normcase(root.rstrip("\\/"))
+    root_on = root_norm in ctx["roots"]
     known = storage.file_index_stat_map(root_norm)     # path_key -> (size,mtime,dir,内容?,拼音?)
     pinyin_ok = pinyin_available()                     # 装了 pypinyin：缺拼音的旧行本轮补上
     storage.file_index_scan_begin()
@@ -172,11 +188,24 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop,
             size = 0 if is_dir else int(st.st_size)
             mtime = int(st.st_mtime * 1000)
             seen.append((key,))
-            if _is_changed(known.get(key), size, mtime, is_dir, index_content,
-                           entry.name if not is_dir else "", pinyin_ok=pinyin_ok):
+            known_row = known.get(key)
+            # 预算到顶：先摘掉本轮后续行的内容口径（含回填触发，防写放大）
+            content_on = root_on and not ctx["capped"]
+            if content_on and ctx["budget"] and ctx["used"] >= ctx["budget"]:
+                ctx["capped"] = True
+                content_on = False
+            # 内容口径关闭的根：库里已有的正文要清掉（一次性，清完不再触发）
+            need_clear = (not root_on) and known_row is not None and known_row[3]
+            if need_clear or _is_changed(known_row, size, mtime, is_dir,
+                                         content_on,
+                                         entry.name if not is_dir else "",
+                                         pinyin_ok=pinyin_ok):
                 content = ""
-                if index_content and not is_dir:
+                if content_on and not is_dir:
                     content = _fm.read_text_snippet(path)
+                    ctx["used"] += len(content)
+                    if ctx["budget"] and ctx["used"] >= ctx["budget"]:
+                        ctx["capped"] = True
                 # 列序 = storage.index_store.FILE_ROW_COLS（唯一真源）；
                 # path 不再入库——显示路径由 dir+name 合成。
                 rows.append((key, entry.name, os.path.dirname(path),
@@ -236,22 +265,23 @@ def _note_error(stats, message):
         stats["errors"].append("（更多错误已省略）")
 
 
-def reindex_paths(storage, roots, paths, index_content: bool = False):
+def reindex_paths(storage, roots, paths, content_roots=(), content_budget_mb=0):
     """对少量已知路径做即席统计并落库（文件页操作后让搜索立即跟上）。
 
     root 归属必须按 roots 前缀反查——root='' 的行不属于任何扫描根，
     删改之后永远清不掉，会变成幽灵结果。不在任何根下的路径直接跳过
     （它们本来就不该出现在索引里）。目录不递归（下一轮全量扫描收敛）。
-    index_content 走与 scan 同一份配置（此前无条件读正文，设置关着也照读，
-    两套口径）；FTS5 缺失时正文无处可去，同样跳过。
+    内容口径与 scan 完全同源（content_roots 按根 + 预算；此前无条件读正文，
+    设置关着也照读，两套口径）；FTS5 缺失 / 预算到顶 / 根未开正文都只写空串
+    ——顺带把已索引正文清掉，与增量扫描的关闸语义一致。
     """
-    if index_content and not storage.file_index_content_available():
-        index_content = False
+    ctx = _content_ctx(storage, content_roots, content_budget_mb)
     roots_norm = []
     for raw in roots or []:
         full = os.path.abspath(os.path.expanduser(str(raw or "")))
         roots_norm.append((os.path.normcase(full.rstrip("\\/")), full))
     rows = []
+    budget_logged = False
     for raw in paths:
         path = os.path.abspath(os.path.expanduser(str(raw or "")))
         key = os.path.normcase(path)
@@ -264,13 +294,24 @@ def reindex_paths(storage, roots, paths, index_content: bool = False):
         except OSError:
             continue
         is_dir = os.path.isdir(path)
+        content = ""
+        want = (not is_dir and root_norm in ctx["roots"]
+                and not ctx["capped"]
+                and (not ctx["budget"] or ctx["used"] < ctx["budget"]))
+        if want:
+            content = _fm.read_text_snippet(path)
+            ctx["used"] += len(content)
+            if ctx["budget"] and ctx["used"] >= ctx["budget"]:
+                ctx["capped"] = True
+                if not budget_logged:
+                    budget_logged = True
+                    log.info("内容索引预算已满（%dMB），后续热更新不再摄取正文",
+                             content_budget_mb)
         rows.append((key, os.path.basename(path), os.path.dirname(path),
                      "" if is_dir else _ext_of(path),
                      0 if is_dir else int(st.st_size), int(st.st_mtime * 1000),
                      1 if is_dir else 0, root_norm,
-                     *(_pinyin_columns(os.path.basename(path))),
-                     "" if is_dir or not index_content
-                     else _fm.read_text_snippet(path)))
+                     *(_pinyin_columns(os.path.basename(path))), content))
     return storage.file_index_upsert_batch(rows)
 
 

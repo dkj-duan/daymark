@@ -85,6 +85,10 @@ class FilesStorageMixin:
         """内容检索是否可用（依赖索引库的 FTS5；不可用时搜索侧要显式报错）。"""
         return self._index_store().file_index_content_available()
 
+    def file_index_content_bytes(self) -> int:
+        """已摄取正文的近似字节（内容索引预算的记账口径）。"""
+        return self._index_store().file_index_content_bytes()
+
     def file_index_roots_stats(self) -> list:
         return self._index_store().file_index_roots_stats()
 
