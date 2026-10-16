@@ -1,7 +1,8 @@
 /* 文件管理（工具箱工具页）：左侧常用位置 / 中间列表 / 右侧预览的三栏工作台。
 
    交互对齐资源管理器：单击选中（Ctrl 多选 / Shift 连选）、双击进入或打开、
-   ↑↓ 移动、空格浮层预览（←→ 切换）、F2 改名；操作按钮常驻工具栏不藏 hover。
+   ↑↓ 移动、空格浮层预览（←→ 切换）、选中后再单击名称进改名（资源管理器同款
+   慢二次单击，F2 同效）；操作按钮常驻工具栏不藏 hover。
    删除走回收站（后端保证）；「发去工具」把选中文件交棒给图片处理 / 二维码 /
    内容对比（先登记单文件白名单再带 ?in= 跳转）。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -83,6 +84,12 @@ export default function FilesPage({ go }) {
   const listRef = useRef(null);
   const anchorRef = useRef(null);
   const sAnchorRef = useRef(null);         // 搜索结果 Shift 连选的锚点（path）
+  const SLOW_CLICK_MS = 500;               // 「选中后再单击改名」的判据：约等于系统双击间隔
+  const renameTimerRef = useRef(null);     // 慢二次单击的改名定时器（到期才进改名，双击交给 dblclick）
+  const lastClickRef = useRef(null);       // 上一次行内单击 {name, at}——区分双击前奏与慢二次单击
+  const selRef = useRef(sel);              // 定时器回调要看「此刻」是不是仍是这行的单选
+  useEffect(() => { selRef.current = sel; }, [sel]);
+  useEffect(() => () => clearTimeout(renameTimerRef.current), []);   // 卸载清理
 
   /* ---------- 数据加载 ---------- */
 
@@ -624,7 +631,27 @@ export default function FilesPage({ go }) {
 
   /* ---------- 选择 ---------- */
 
+  /* 行内改名（选中后再单击 / F2 / 重命名按钮 / 右键菜单）：列表行直接变输入框——
+     比弹窗少一层跳转，也省掉一个 Modal。Enter / 失焦提交，Esc 取消。
+     声明必须在 handleRowClick 之前（它的 deps 数组渲染期就求值 startRename）。 */
+  const startRename = useCallback((entry) => {
+    clearTimeout(renameTimerRef.current);   // 手动触发时撤掉挂着的慢二次单击定时
+    setRenaming({ key: entry.name, value: entry.name });
+  }, []);
+
   const handleRowClick = useCallback((ev, entry) => {
+    const now = Date.now();
+    const last = lastClickRef.current;
+    // 双击前奏（500ms 内同一行的第二击）交给 onDoubleClick 打开，不许改名
+    const rapid = !!last && last.name === entry.name && now - last.at < SLOW_CLICK_MS;
+    const cur = selRef.current;
+    // 资源管理器口径：只有「名称上、无修饰键、这行本来就是唯一选中」的慢二次
+    // 单击才触发改名——首次单击只负责选中，多选里的点击先收成单行（下次再改名）
+    const onName = !!(ev.target.closest && ev.target.closest('.fm-name'));
+    const wasSole = onName && cur.size === 1 && cur.has(entry.name)
+      && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey;
+    lastClickRef.current = { name: entry.name, at: now };
+    clearTimeout(renameTimerRef.current);
     listRef.current?.focus({ preventScroll: true });
     setActiveName(entry.name);
     setSel((prev) => {
@@ -648,7 +675,16 @@ export default function FilesPage({ go }) {
       }
       return next;
     });
-  }, [visible]);
+    // 「单击之后没有操作」才进改名：到期再确认仍是这行的单选（中途任何
+    // 其它点击/按键都已 clearTimeout 取消）
+    if (wasSole && !rapid && !renaming && viewer == null) {
+      renameTimerRef.current = setTimeout(() => {
+        renameTimerRef.current = null;
+        const s = selRef.current;
+        if (s.size === 1 && s.has(entry.name)) startRename(entry);
+      }, SLOW_CLICK_MS);
+    }
+  }, [visible, renaming, viewer, startRename]);
 
   const handleSearchRowClick = useCallback((ev, hit, index) => {
     listRef.current?.focus({ preventScroll: true });
@@ -693,12 +729,6 @@ export default function FilesPage({ go }) {
     const idx = files.findIndex((f) => (f.path || f.name) === (entry.path || entry.name));
     if (idx >= 0) setViewer(idx);
   }, [visibleFiles]);
-
-  /* 行内改名（F2 / 重命名按钮 / 右键菜单）：列表行直接变输入框——
-     比弹窗少一层跳转，也省掉一个 Modal。Enter / 失焦提交，Esc 取消。 */
-  const startRename = useCallback((entry) => {
-    setRenaming({ key: entry.name, value: entry.name });
-  }, []);
 
   /* 搜索结果里「空格预览」的唯一定义：把结果下标映射到 viewer 的 files-only 下标。
      目录 / 越界返回 false（调用方据此决定要不要吃掉空格）。 */
@@ -802,6 +832,7 @@ export default function FilesPage({ go }) {
   }, [sActive]);
 
   const onListKey = useCallback((ev) => {
+    clearTimeout(renameTimerRef.current);   // 键盘动作 = 有操作了，撤销待触发的改名
     if (viewer != null || renaming) return;   // 浮层 / 行内改名期间键盘归它们
     if (ev.key === 'ArrowDown') { ev.preventDefault(); moveActive(1); }
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); moveActive(-1); }
@@ -1500,7 +1531,10 @@ export default function FilesPage({ go }) {
                 ) : (
                   <div className="fm-list fm-scroll switch-enter" ref={listRef} tabIndex={0}
                     key={loc.path} onKeyDown={onListKey}
-                    onClick={(e) => { if (e.target === e.currentTarget) { setSel(new Set()); setActiveName(null); } }}>
+                    onClick={(e) => {
+                      clearTimeout(renameTimerRef.current);
+                      if (e.target === e.currentTarget) { setSel(new Set()); setActiveName(null); }
+                    }}>
                     {visible.length === 0 ? (
                       <div className="fm-empty">
                         {q ? '没有匹配的文件' : '这个目录是空的'}
@@ -1522,7 +1556,7 @@ export default function FilesPage({ go }) {
                                 anchorRef.current = entry.name;
                               }
                             }}
-                            onDoubleClick={() => enterOrOpen(entry)}>
+                            onDoubleClick={() => { clearTimeout(renameTimerRef.current); enterOrOpen(entry); }}>
                             <span className={`fm-ico fm-t-${tone}`}>{icon}</span>
                             <span className="fm-name"
                               title={renaming?.key === entry.name ? undefined : entry.name}>
@@ -1567,7 +1601,7 @@ export default function FilesPage({ go }) {
                   <span className="fm-warn"> · 单目录最多显示前 5000 项，还有 {loc.truncated} 项未列出（用过滤缩小范围）</span>
                 ) : null}
                 <span className="fm-spacer" />
-                <span className="fm-status-tip">双击打开 · 空格预览 · Ctrl / Shift 多选 · F2 改名 · 右键更多</span>
+                <span className="fm-status-tip">双击打开 · 空格预览 · Ctrl / Shift 多选 · 再单击改名 · 右键更多</span>
               </div>
             </>
           ) : (
