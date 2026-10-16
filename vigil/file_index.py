@@ -121,6 +121,10 @@ def scan(storage, roots, custom_excludes=(), on_progress=None, should_stop=None,
     """
     stats = {"scanned": 0, "updated": 0, "removed": 0, "errors": [],
              "sources": [], "stopped": False}
+    # 正文只进 FTS（v3）：FTS5 缺失时读了也没地方放，直接按关闭处理——
+    # 缺能力即降级，主路径不挂；查询侧会把「内容检索不可用」报给用户。
+    if index_content and not storage.file_index_content_available():
+        index_content = False
     excludes = frozenset(str(x).strip().lower() for x in (custom_excludes or []) if str(x).strip())
     for raw_root in roots:
         root = os.path.abspath(os.path.expanduser(str(raw_root or "")))
@@ -173,7 +177,9 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop,
                 content = ""
                 if index_content and not is_dir:
                     content = _fm.read_text_snippet(path)
-                rows.append((key, path, entry.name, os.path.dirname(path),
+                # 列序 = storage.index_store.FILE_ROW_COLS（唯一真源）；
+                # path 不再入库——显示路径由 dir+name 合成。
+                rows.append((key, entry.name, os.path.dirname(path),
                              "" if is_dir else _ext_of(entry.name),
                              size, mtime, 1 if is_dir else 0, root_norm,
                              *(_pinyin_columns(entry.name)), content))
@@ -230,13 +236,17 @@ def _note_error(stats, message):
         stats["errors"].append("（更多错误已省略）")
 
 
-def reindex_paths(storage, roots, paths):
+def reindex_paths(storage, roots, paths, index_content: bool = False):
     """对少量已知路径做即席统计并落库（文件页操作后让搜索立即跟上）。
 
     root 归属必须按 roots 前缀反查——root='' 的行不属于任何扫描根，
     删改之后永远清不掉，会变成幽灵结果。不在任何根下的路径直接跳过
     （它们本来就不该出现在索引里）。目录不递归（下一轮全量扫描收敛）。
+    index_content 走与 scan 同一份配置（此前无条件读正文，设置关着也照读，
+    两套口径）；FTS5 缺失时正文无处可去，同样跳过。
     """
+    if index_content and not storage.file_index_content_available():
+        index_content = False
     roots_norm = []
     for raw in roots or []:
         full = os.path.abspath(os.path.expanduser(str(raw or "")))
@@ -254,12 +264,13 @@ def reindex_paths(storage, roots, paths):
         except OSError:
             continue
         is_dir = os.path.isdir(path)
-        rows.append((key, path, os.path.basename(path), os.path.dirname(path),
+        rows.append((key, os.path.basename(path), os.path.dirname(path),
                      "" if is_dir else _ext_of(path),
                      0 if is_dir else int(st.st_size), int(st.st_mtime * 1000),
                      1 if is_dir else 0, root_norm,
                      *(_pinyin_columns(os.path.basename(path))),
-                     "" if is_dir else _fm.read_text_snippet(path)))
+                     "" if is_dir or not index_content
+                     else _fm.read_text_snippet(path)))
     return storage.file_index_upsert_batch(rows)
 
 
@@ -343,12 +354,21 @@ def search(storage, text: str, limit: int = 200) -> dict:
     """
     from .storage import _like_token
     parsed = parse_query(text)
+    # 内容检索依赖 FTS5（v3 起正文只进 FTS）：不可用必须报出来并返回空——
+    # 把条件丢掉返回全量结果是静默错，比报错糟得多。
+    if parsed["content_tokens"] and not storage.file_index_content_available():
+        parsed["errors"].append(
+            "内容检索不可用：当前 SQLite 缺少 FTS5，正文未建立索引")
+        return {"parsed": parsed, "results": [], "total": 0, "accounted": 0}
     conds, args = [], []
     name_sql, name_args = storage.file_index_name_cond(parsed["tokens"])
     if name_sql:
         conds.append(name_sql)
         args += name_args
     content_sql, content_args = storage.file_index_content_cond(parsed["content_tokens"])
+    if content_sql is None:     # FTS 不可用 / 词里没有可检索片段（上面已兜 FTS 缺失）
+        parsed["errors"].append("无法用于内容检索的词（只有标点/符号）")
+        return {"parsed": parsed, "results": [], "total": 0, "accounted": 0}
     if content_sql:
         conds.append(content_sql)
         args += content_args
@@ -369,7 +389,10 @@ def search(storage, text: str, limit: int = 200) -> dict:
         conds.append("fi.mtime <= ?")
         args.append(parsed["mtime_max"])
     if parsed["path_like"]:
-        conds.append("fi.path LIKE ?")
+        # v3 主表不存 path 原文，过滤走 path_key（normcase 的小写全路径）：
+        # SQLite LIKE 对 ASCII 大小写不敏感，语义与旧 fi.path LIKE 等价；
+        # 仅「非 ASCII 字符大小写不同」这一种命中差异（normcase 会 lower 整串）。
+        conds.append("fi.path_key LIKE ?")
         args.append(f"%{_like_token(parsed['path_like'])}%")
     where = " AND ".join(conds)
     # 相关度：每个词各算一档（前缀 0 / 子串 1 / 其余 2），多词求和（越小越靠前）

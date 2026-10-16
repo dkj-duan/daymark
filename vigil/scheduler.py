@@ -289,8 +289,13 @@ class Scheduler:
         if not file_index.try_begin_scan():
             return
         try:
+            # 内容口径必须与手动扫描一致地传进来：scan 默认 index_content=False，
+            # 不传的后果是「设置开着也持续失效」——改动文件的已索引正文被写空、
+            # 新文件永不回填（2026-10 修复的静默洗正文 bug）。
             stats = file_index.scan(self.storage, cfg["roots"],
-                                    cfg.get("custom_excludes") or [])
+                                    cfg.get("custom_excludes") or [],
+                                    index_content=bool(
+                                        cfg.get("index_content", True)))
             # 与手动扫描写同一份 meta（含 last_error*）：只写 last_at/last_stats 会把
             # 上次的跳过记录抹掉，前端 tooltip/弹窗口径跟着失真
             self.storage.set_setting("files_index_meta", {

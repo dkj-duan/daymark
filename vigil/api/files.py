@@ -94,8 +94,11 @@ class FilesApiMixin:
             if removed:
                 file_index.drop_paths(self.storage, removed)
             if added:
+                cfg = files_settings(self.storage)
+                # 与 scan 同一份内容口径（此前 reindex 无条件读正文，设置关着也照读）
                 file_index.reindex_paths(
-                    self.storage, files_settings(self.storage)["roots"], added)
+                    self.storage, cfg["roots"], added,
+                    index_content=bool(cfg.get("index_content", True)))
         except Exception:
             log.warning("索引热更新失败（%s），下一轮扫描会自动收敛", note, exc_info=True)
 

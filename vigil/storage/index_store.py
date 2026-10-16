@@ -7,6 +7,27 @@
 自己的锁之后，主库与索引维护互不影响（与 Everything / Windows Search 的
 「索引独立存储」同一架构方向）。
 
+schema v3（2026-10 存储瘦身，对齐成熟工具的「最小字段集」原则）：
+- 主表**不存 path 原文、不存 content 正文**：显示路径由 dir+name 合成
+  （_path_expr，name 为空的盘根行直接是 dir），正文只进 FTS，主表留
+  has_content 标记位供增量回填判定。同一路径曾存 4 份（path / path_key /
+  dir / FTS 的 path_key 列），33.8 万行实测 279MB，瘦身后约 185MB；内容
+  索引全开时省下的原文副本约 1GB（FTS contentless 再省一份，见下）。
+- 两张 FTS 表**不带 path_key 列**：FTS 行以 rowid = file_index.id 关联
+  （条件是 `fi.id IN (SELECT rowid …)`）。fts5 对 UNINDEXED 列没有索引，
+  按 path_key 查/删是逐条全表线性扫描（实测 3 万行时 3.7ms/条）。
+- FTS 按能力阶梯创建（_probe_fts_mode，缺能力即降级，主路径不挂）：
+  2 = contentless（content='' + contentless_delete=1，SQLite≥3.43：只存
+  倒排不存正文副本，中文语料实测 1.39× 原文 vs 存正文的 4.22×）；
+  1 = 普通 FTS（照旧存正文，只少 path_key 列）；0 = 无 FTS5（名称回落
+  主表 LIKE，内容检索显式不可用，由调用方在 parsed.errors 报出来）。
+  contentless 表读列值只会拿到 None（不报错），所以本模块对 FTS 的读法
+  只允许 rowid / MATCH——测试 test_fts_column_values_never_read 钉住。
+- user_version=3：版本不符的旧库**整库清空重建**（旧列没法原地改，索引是
+  可重建缓存，绝不 ALTER 用户数据），重建后 VACUUM 让瘦身真正落盘（DROP
+  只挂 freelist 不缩文件），并置 upgraded 标记——门面收到后把主库
+  files_index_meta 置为 schema_upgraded，前端横幅提示「需重建」。
+
 - 唯一写者仍是索引器（vigil/file_index.py 的 scan），一律走 Storage 门面的
   file_index_* 方法进来；本类不对 storage 之外直接暴露。
 - 排序用的「最近打开」记录在主库（file_usage，≤500 行）：查询时由门面读出
@@ -21,60 +42,116 @@ import os
 import sqlite3
 import threading
 
-from .util import _like_token, fts_match, fts_seg_text, now_ms
+from .util import _like_token, fts_match, fts_seg_text
 
 log = logging.getLogger("vigil.storage")
 
 # （收尾分块行数 FINISH_CHUNK 是 FileIndexStore 的类属性：测试要按实例收窄
 # 强制走分块路径）
 
-FILE_ROW_COLS = ("path_key", "path", "name", "dir", "ext", "size", "mtime",
+# 索引库结构版本。bump = 旧库清空重建（见模块 docstring），门面负责把
+# upgraded 翻译成主库 meta 的「需重建」标记。
+SCHEMA_VERSION = 3
+
+# 索引器构造元组的列序（vigil/file_index.py 的 scan / reindex_paths 按它对齐；
+# 这是唯一真源，storage/files.py 门面只 re-export）。content 是**入参载体**：
+# 读出来的正文经它进 FTS，主表只落 has_content 标记，不存原文。
+FILE_ROW_COLS = ("path_key", "name", "dir", "ext", "size", "mtime",
                  "is_dir", "root", "py_init", "py_full", "content")
 
 SCHEMA = """
 -- 文件索引（文件管理页的本地搜索）：唯一写路径是索引器（file_index.scan），
 -- path_key = normcase(绝对路径) 作 UPSERT 键（Windows 大小写不敏感）；
 -- py_init/py_full 是拼音列（pypinyin 可选依赖，缺包为空串）。
+-- v3：path 原文改由 dir+name 合成；content 原文删除，has_content 只是
+-- 「正文已在 FTS」的标记（增量回填判定的信号源）；updated_at 只写不读，删。
 CREATE TABLE IF NOT EXISTS file_index (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    path_key   TEXT NOT NULL UNIQUE,
-    path       TEXT NOT NULL,
-    name       TEXT NOT NULL,
-    dir        TEXT NOT NULL DEFAULT '',
-    ext        TEXT NOT NULL DEFAULT '',
-    size       INTEGER NOT NULL DEFAULT 0,
-    mtime      INTEGER NOT NULL DEFAULT 0,
-    is_dir     INTEGER NOT NULL DEFAULT 0,
-    root       TEXT NOT NULL DEFAULT '',
-    py_init    TEXT NOT NULL DEFAULT '',
-    py_full    TEXT NOT NULL DEFAULT '',
-    content    TEXT NOT NULL DEFAULT '',
-    updated_at INTEGER NOT NULL DEFAULT 0
+    id          INTEGER PRIMARY KEY,
+    path_key    TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    dir         TEXT NOT NULL DEFAULT '',
+    ext         TEXT NOT NULL DEFAULT '',
+    size        INTEGER NOT NULL DEFAULT 0,
+    mtime       INTEGER NOT NULL DEFAULT 0,
+    is_dir      INTEGER NOT NULL DEFAULT 0,
+    root        TEXT NOT NULL DEFAULT '',
+    py_init     TEXT NOT NULL DEFAULT '',
+    py_full     TEXT NOT NULL DEFAULT '',
+    has_content INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_file_index_root ON file_index (root);
-CREATE INDEX IF NOT EXISTS idx_file_index_name ON file_index (name);
+-- v2 还有个 idx_file_index_name：排序用 COLLATE NOCASE、LIKE 是通配前缀，
+-- 都用不上二进制序的 name 索引——纯死重（33.8 万行约 9.5MB），迁移时随
+-- DROP TABLE 一起消失（CREATE INDEX IF NOT EXISTS 不会删存量索引，别加回来）。
 """
 
-FTS_SCHEMA = """
--- 文件索引 FTS（名称 + 拼音三列，逐字切分口径与 search_index 一致）。
--- 行由索引器与主表同事务双写（不设触发器：这里只有索引器一个写者）。
--- SQLite 缺 FTS5 时这张表建不出来，查询侧回落主表 LIKE（file_index_name_cond）。
-CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(
-    path_key UNINDEXED,
-    name,
-    py_init,
-    py_full,
-    tokenize = 'unicode61'
-);
+# FTS 表的列（文本都来自索引器）。path_key 列已删——FTS 行靠 rowid 关联主表 id。
+_FTS_COLS = "name, py_init, py_full"
+_CONTENT_COLS = "body"
 
--- 全文内容索引（仅 txt/md/代码类的前 64KB，随索引器双写）。
--- 查询语法「内容:词」；缺 FTS5 时回落 file_index.content 的 LIKE。
-CREATE VIRTUAL TABLE IF NOT EXISTS file_content_fts USING fts5(
-    path_key UNINDEXED,
-    body,
-    tokenize = 'unicode61'
-);
-"""
+
+def _fts_ddl(mode: int) -> str:
+    """按能力模式生成 FTS 建表语句（mode 0 = 不建，走 LIKE 回落）。"""
+    if mode <= 0:
+        return ""
+    # contentless（mode 2）：正文/拼音副本一概不存，只留倒排——省一半以上体积。
+    extra = ", content='', contentless_delete=1" if mode == 2 else ""
+    return (
+        "CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5("
+        f"{_FTS_COLS}, tokenize='unicode61'{extra});"
+        "CREATE VIRTUAL TABLE IF NOT EXISTS file_content_fts USING fts5("
+        f"{_CONTENT_COLS}, tokenize='unicode61'{extra});"
+    )
+
+
+def _probe_fts_mode() -> int:
+    """探测本机 SQLite 的 FTS5 能力：2=contentless / 1=普通 FTS5 / 0=没有。
+
+    用独立内存连接探测，不污染索引库；contentless_delete 是 SQLite 3.43+ 的
+    选项，打包版 Python 的 sqlite 版本可能更老——探测不到就降级到 1（照旧存
+    正文），功能不缺只是体积收益少一档。"""
+    con = sqlite3.connect(":memory:")
+    try:
+        try:
+            con.execute("CREATE VIRTUAL TABLE p USING fts5"
+                        "(x, content='', contentless_delete=1)")
+            return 2
+        except sqlite3.OperationalError:
+            pass
+        try:
+            con.execute("CREATE VIRTUAL TABLE p USING fts5(x)")
+            return 1
+        except sqlite3.OperationalError:
+            return 0
+    finally:
+        con.close()
+
+
+def _path_expr(alias: str = "") -> str:
+    """显示路径的 SQL 合成式（主表已不存 path 列）：dir + 分隔符 + name。
+
+    name 为空的行（盘根/极端 reindex）直接返回 dir——不能拼
+    dir || sep || ''，那会多出一个反斜杠。别在别处各写一份这个表达式。"""
+    a = f"{alias}." if alias else ""
+    return (f"CASE WHEN {a}name = '' THEN {a}dir"
+            f" ELSE {a}dir || '\\' || {a}name END")
+
+
+def _alnum_runs(token: str) -> list:
+    """把一个查询词切成字母数字片段（标点只作边界，不进片段）。
+
+    与 fts_match 的「纯字母数字才包短语」同因：unicode61 会丢标点，带标点
+    的短语会失真——内容检索按片段共现处理（见 file_index_content_cond）。"""
+    runs, cur = [], []
+    for ch in str(token or ""):
+        if ch.isalnum():
+            cur.append(ch)
+        elif cur:
+            runs.append("".join(cur))
+            cur = []
+    if cur:
+        runs.append("".join(cur))
+    return runs
 
 
 def index_db_path(main_db_path: str) -> str:
@@ -101,15 +178,58 @@ class FileIndexStore:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
-        self._db.executescript(SCHEMA)
-        self._fts_ok = self._create_fts_schema()
+        # upgraded：本次打开把旧版结构清空重建了。门面（storage/files.py）负责
+        # 把它翻译成主库 meta 的 schema_upgraded 标记——index_store 不碰主库。
+        self.upgraded = False
+        self._fts_mode = _probe_fts_mode()
+        self._init_schema()
 
-    def _create_fts_schema(self) -> bool:
+    def _init_schema(self):
+        """按 user_version 决定「建新 / 清旧重建」，并落 FTS 能力模式。
+
+        迁移只清索引行、绝不碰用户的文件；清旧后显式 VACUUM（否则 DROP 出来
+        的页只挂 freelist，磁盘上一点不瘦，用户看不到任何收益）。首开旧库的
+        这几秒 VACUUM 会让同一次的 status/搜索请求排队——一次性代价，可接受。"""
+        ver = int(self._db.execute("PRAGMA user_version").fetchone()[0])
+        had_tables = self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'file_index'"
+        ).fetchone() is not None
+        if ver != SCHEMA_VERSION:
+            # 老结构（v1/v2 或无版本标记的老库）：列没了、FTS 形态换了，原地
+            # 改等于手改用户库——整库重建才是缓存库的正确姿势。
+            self._db.executescript(
+                "DROP TABLE IF EXISTS file_fts;"
+                "DROP TABLE IF EXISTS file_content_fts;"
+                "DROP TABLE IF EXISTS file_index;")
+            self._db.commit()
+            if had_tables:
+                self._db.execute("VACUUM")    # 瘦身要真正缩文件
+                # WAL 模式下 VACUUM 后主文件还带着旧尾部（page_count 已是新值、
+                # getsize 却是旧字节），checkpoint(TRUNCATE) 才把它截断——否则
+                # 用户本次会话看到的库体积永远是升级前的旧数。
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.upgraded = had_tables
+        self._db.executescript(SCHEMA)
+        self._fts_ok = self._create_fts_schema(self._fts_mode)
+        self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        self._db.commit()
+
+    def _create_fts_schema(self, mode: int) -> bool:
+        if mode <= 0:
+            log.warning("SQLite 不支持 FTS5，文件搜索回落 LIKE、内容检索不可用")
+            return False
         try:
-            self._db.executescript(FTS_SCHEMA)
+            self._db.executescript(_fts_ddl(mode))
             return True
         except sqlite3.OperationalError:
-            log.warning("SQLite 不支持 FTS5，文件搜索回落 LIKE", exc_info=True)
+            # 半途失败可能留下缺胳膊少腿的表：清掉再回落，宁可没有也别半残
+            log.warning("FTS 建表失败，文件搜索回落 LIKE、内容检索不可用",
+                        exc_info=True)
+            for table in ("file_fts", "file_content_fts"):
+                try:
+                    self._db.execute(f"DROP TABLE IF EXISTS {table}")
+                except sqlite3.OperationalError:
+                    log.warning("残留 FTS 表 %s 清除失败", table, exc_info=True)
             return False
 
     def close(self):
@@ -139,26 +259,26 @@ class FileIndexStore:
 
     def file_index_upsert_batch(self, rows) -> int:
         """批量 upsert；主表 + 名称 FTS + 内容 FTS 同事务（FTS 按 rowid 双写）。
-        rows = FILE_ROW_COLS 顺序的元组列表（content 可空串）。"""
+        rows = FILE_ROW_COLS 顺序的元组列表（content 可空串；正文只进 FTS，
+        主表落 has_content 标记——contentless 模式下连正文副本都不存）。"""
         if not rows:
             return 0
         dedup = {}
         for row in rows:
             dedup[row[0]] = row          # 批内同 path_key 去重（重复 rowid 插入会约束报错）
         rows = list(dedup.values())
-        ts = now_ms()
         with self._lock:
             self._db.executemany(
-                "INSERT INTO file_index (path_key, path, name, dir, ext, size, mtime,"
-                " is_dir, root, py_init, py_full, content, updated_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                "INSERT INTO file_index (path_key, name, dir, ext, size, mtime,"
+                " is_dir, root, py_init, py_full, has_content)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(path_key) DO UPDATE SET"
-                " path=excluded.path, name=excluded.name, dir=excluded.dir,"
-                " ext=excluded.ext, size=excluded.size, mtime=excluded.mtime,"
-                " is_dir=excluded.is_dir, root=excluded.root, py_init=excluded.py_init,"
-                " py_full=excluded.py_full, content=excluded.content,"
-                " updated_at=excluded.updated_at",
-                [(*row, ts) for row in rows])
+                " name=excluded.name, dir=excluded.dir, ext=excluded.ext,"
+                " size=excluded.size, mtime=excluded.mtime, is_dir=excluded.is_dir,"
+                " root=excluded.root, py_init=excluded.py_init,"
+                " py_full=excluded.py_full, has_content=excluded.has_content",
+                [(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9],
+                  1 if (r[10] and self._fts_ok) else 0) for r in rows])
             if self._fts_ok:
                 id_map = self._file_ids_map([row[0] for row in rows])
                 old_ids = [(id_map[row[0]],) for row in rows if row[0] in id_map]
@@ -166,17 +286,17 @@ class FileIndexStore:
                 self._db.executemany("DELETE FROM file_content_fts WHERE rowid = ?",
                                      old_ids)
                 self._db.executemany(
-                    "INSERT INTO file_fts (rowid, path_key, name, py_init, py_full)"
-                    " VALUES (?,?,?,?,?)",
-                    [(id_map[row[0]], row[0], fts_seg_text(row[2]),
-                      fts_seg_text(row[9]), fts_seg_text(row[10]))
+                    "INSERT INTO file_fts (rowid, name, py_init, py_full)"
+                    " VALUES (?,?,?,?)",
+                    [(id_map[row[0]], fts_seg_text(row[1]),
+                      fts_seg_text(row[8]), fts_seg_text(row[9]))
                      for row in rows if row[0] in id_map])
-                content_rows = [(id_map[row[0]], row[0], fts_seg_text(row[11]))
-                                for row in rows if row[0] in id_map and row[11]]
+                content_rows = [(id_map[row[0]], fts_seg_text(row[10]))
+                                for row in rows if row[0] in id_map and row[10]]
                 if content_rows:
                     self._db.executemany(
-                        "INSERT INTO file_content_fts (rowid, path_key, body)"
-                        " VALUES (?,?,?)", content_rows)
+                        "INSERT INTO file_content_fts (rowid, body)"
+                        " VALUES (?,?)", content_rows)
             self._commit()
         return len(rows)
 
@@ -201,6 +321,7 @@ class FileIndexStore:
 
         分块读取、块间释放锁——百万级索引一次性 fetchall 会把锁按住数秒
         （每小时的增量刷新都会来一发），分块后其它请求能插空执行。
+        has_content 是 v3 的标记列（正文本身在 FTS，主表不存原文）。
         """
         out = {}
         last_id = 0
@@ -208,7 +329,7 @@ class FileIndexStore:
             with self._lock:
                 rows = self._db.execute(
                     "SELECT id, path_key, size, mtime, is_dir,"
-                    " (content != '') AS has_content,"
+                    " has_content,"
                     " (py_init != '') AS has_py"
                     " FROM file_index WHERE root = ? AND id > ? ORDER BY id LIMIT 20000",
                     (root, last_id)).fetchall()
@@ -247,6 +368,11 @@ class FileIndexStore:
         with self._lock:
             row = self._db.execute("SELECT COUNT(*) AS n FROM file_index").fetchone()
         return int(row["n"]) if row else 0
+
+    def file_index_content_available(self) -> bool:
+        """内容检索（「内容:词」）当前是否可用：依赖 FTS5（正文只进 FTS）。
+        不可用时调用方必须把原因报进 parsed.errors，不许静默吞掉查询词。"""
+        return self._fts_ok
 
     def file_index_roots_stats(self) -> list:
         with self._lock:
@@ -316,14 +442,14 @@ class FileIndexStore:
         """名称 / 拼音匹配条件 → (sql, args)。FTS 可用且词形干净走 MATCH
         （短语对逐字切分索引 = 子串匹配，且覆盖 py_init / py_full 两列）；
         否则回落主表 LIKE（同样带上拼音列）。列名带 fi. 前缀：查询会 LEFT JOIN
-        usage_mirror（列名会撞）。"""
+        usage_mirror（列名会撞）。FTS 子查询按 rowid 关联（FTS 表没有 path_key 列）。"""
         tokens = [str(t) for t in (tokens or []) if str(t).strip()]
         if not tokens:
             return "", []
         if self._fts_ok:
             match = fts_match(" ".join(tokens))
             if match:
-                return ("fi.path_key IN (SELECT path_key FROM file_fts"
+                return ("fi.id IN (SELECT rowid FROM file_fts"
                         " WHERE file_fts MATCH ?)", [match])
         sql, args = [], []
         for token in tokens:
@@ -333,21 +459,26 @@ class FileIndexStore:
         return "(" + " AND ".join(sql) + ")", args
 
     def file_index_content_cond(self, tokens) -> tuple:
-        """正文匹配条件（语法「内容:词」）→ (sql, args)。FTS 走 file_content_fts，
-        否则回落 file_index.content 的 LIKE。"""
+        """正文匹配条件（语法「内容:词」）→ (sql, args)。
+
+        v3 起主表不存正文原文，内容检索**只存在于 FTS5**：不可用时返回
+        (None, None)，调用方（file_index.search）要把「内容检索不可用」报进
+        parsed.errors——绝不能把条件丢掉返回全量结果（静默错比报错糟得多）。
+        词形不干净（含标点）的词没法整词进 MATCH：切成字母数字片段 AND
+        （旧版是 LIKE 字面量，正文列已删换不到；片段共现对内容检索够用）。"""
         tokens = [str(t) for t in (tokens or []) if str(t).strip()]
         if not tokens:
             return "", []
-        if self._fts_ok:
-            match = fts_match(" ".join(tokens))
-            if match:
-                return ("fi.path_key IN (SELECT path_key FROM file_content_fts"
-                        " WHERE file_content_fts MATCH ?)", [match])
-        sql, args = [], []
-        for token in tokens:
-            sql.append("fi.content LIKE ?")
-            args.append(f"%{_like_token(token)}%")
-        return "(" + " AND ".join(sql) + ")", args
+        if not self._fts_ok:
+            return None, None
+        parts = []
+        for t in tokens:
+            for run in _alnum_runs(t):
+                parts.append('"' + " ".join(run) + '"')
+        if not parts:
+            return None, None
+        return ("fi.id IN (SELECT rowid FROM file_content_fts"
+                " WHERE file_content_fts MATCH ?)", [" ".join(parts)])
 
     def file_index_query(self, where_sql: str, args, limit: int = 200,
                          order_sql: str = "", order_args=(), usage_rows=()) -> list:
@@ -365,8 +496,9 @@ class FileIndexStore:
                 self._db.executemany(
                     "INSERT OR REPLACE INTO usage_mirror (path_key, hits) VALUES (?,?)",
                     [(r["path_key"], r["hits"]) for r in usage_rows])
-            sql = ("SELECT fi.path, fi.name, fi.dir, fi.ext, fi.size, fi.mtime,"
-                   " fi.is_dir, fi.py_init, fi.py_full FROM file_index fi"
+            sql = (f"SELECT {_path_expr('fi')} AS path, fi.name, fi.dir, fi.ext,"
+                   " fi.size, fi.mtime, fi.is_dir, fi.py_init, fi.py_full"
+                   " FROM file_index fi"
                    " LEFT JOIN usage_mirror u ON u.path_key = fi.path_key")
             if where_sql:
                 sql += f" WHERE {where_sql}"
@@ -392,7 +524,8 @@ class FileIndexStore:
         """大文件榜（索引是唯一数据源；未建索引时前端会先引导建立）。"""
         with self._lock:
             rows = self._db.execute(
-                "SELECT path, name, dir, ext, size, mtime FROM file_index"
+                f"SELECT {_path_expr()} AS path, name, dir, ext, size, mtime"
+                " FROM file_index"
                 " WHERE is_dir = 0 AND size > 0 ORDER BY size DESC LIMIT ?",
                 (int(limit),)).fetchall()
         return [dict(r) for r in rows]
@@ -403,7 +536,7 @@ class FileIndexStore:
         lo = base + os.sep
         with self._lock:
             rows = self._db.execute(
-                "SELECT path, size, is_dir FROM file_index"
+                f"SELECT {_path_expr()} AS path, size, is_dir FROM file_index"
                 " WHERE path_key >= ? AND path_key < ?",
                 (lo, lo + "\uffff")).fetchall()
         return [tuple(r) for r in rows]

@@ -4,6 +4,7 @@
 删改后的陈旧行必须被下一轮清除、查询语法解析错误要报出来而不是当普通词吞掉。
 """
 import os
+import sqlite3
 import sys
 import tempfile
 import time
@@ -91,17 +92,21 @@ class ScanTest(ScanBase):
     def test_fts_rows_use_rowid_mapping(self):
         """FTS 行必须以 rowid = file_index.id 关联，增删后零残留。
 
-        回归锁：按 path_key 删 FTS 行是逐条全表扫描（fts5 对 UNINDEXED 列无索引），
-        整盘建索时每批 800 条要持锁数秒~数十秒；行号口径一旦被改回去，这条先红。
+        回归锁：v2 按 path_key 关联（fts5 对 UNINDEXED 列无索引，按 path_key
+        删是逐条全表线性扫描，整盘建索每批 800 条要持锁数秒）；v3 起 FTS 表
+        连 path_key 列都没有——哪天 FTS 再带 path_key 列、或两边行号对不上，
+        这条先红。
         索引三表在独立库（FileIndexStore），直接查它的连接。
         """
         f = _write(os.path.join(self.root, "a.txt"), "hello")
         self._scan()
         store = self.storage._index_store()
         with store._lock:
+            cols = [r[1] for r in store._db.execute("PRAGMA table_info(file_fts)")]
+            self.assertNotIn("path_key", cols)      # FTS 不带 path_key 列（v3）
             pairs = store._db.execute(
                 "SELECT f.rowid AS rid, i.id AS iid FROM file_fts f"
-                " JOIN file_index i ON i.path_key = f.path_key").fetchall()
+                " JOIN file_index i ON i.id = f.rowid").fetchall()
         self.assertTrue(pairs)
         self.assertTrue(all(p["rid"] == p["iid"] for p in pairs))
 
@@ -253,7 +258,10 @@ class ContentSearchTest(ScanBase):
         self.assertEqual(self._names("预算"), set())
 
     def test_content_backfill_after_toggle(self):
-        """先无内容口径扫一遍，再开内容重扫：既有行要补上正文（不漏）。"""
+        """先无内容口径扫一遍，再开内容重扫：既有行要补上正文（不漏）。
+
+        v3 起正文在 FTS、主表只有 has_content 标记——回填判定与「正文可搜」
+        两件事都必须跟着翻转（老实现看 content 原文列是否非空）。"""
         storage2 = Storage(":memory:")
 
         def _scan2(content):
@@ -263,15 +271,48 @@ class ContentSearchTest(ScanBase):
             finally:
                 FI.end_scan()
 
+        def _flag():
+            row = storage2._index_store()._db.execute(
+                "SELECT has_content FROM file_index WHERE name = 'a.txt'"
+            ).fetchone()
+            return int(row["has_content"]) if row else -1
+
         _scan2(False)
+        self.assertEqual(_flag(), 0)
         self.assertEqual(
             {r["name"] for r in FI.search(storage2, "内容:预算")["results"]}, set())
         stats = _scan2(True)
         self.assertGreaterEqual(stats["updated"], 1)   # 只有内容要补的行被重写
+        self.assertEqual(_flag(), 1)
         self.assertEqual(
             {r["name"] for r in FI.search(storage2, "内容:预算")["results"]},
             {"a.txt"})
         storage2.close()
+
+    def test_incremental_keeps_content_for_changed_file(self):
+        """开了内容口径的增量扫描：改动文件的正文必须还在（洗掉即回归）。
+
+        回归锁（2026-10）：调度器增量曾不传 index_content（scan 默认 False），
+        改动文件重写时正文被写空、FTS 行删了不补——设置开着内容索引却持续
+        失效。这里用「两轮都按配置开」的口径锁住正确行为。"""
+        a = os.path.join(self.root, "a.txt")
+        _write(a, "预算方案 v1")
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            FI.scan(self.storage, [self.root], index_content=True)
+        finally:
+            FI.end_scan()
+        _write(a, "预算方案 v2 已修订")
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            FI.scan(self.storage, [self.root], index_content=True)
+        finally:
+            FI.end_scan()
+        self.assertEqual(
+            {r["name"] for r in FI.search(self.storage, "内容:已修订")["results"]},
+            {"a.txt"})
+        self.assertEqual(
+            {r["name"] for r in FI.search(self.storage, "内容:v1")["results"]}, set())
 
 
 class DirSizeTest(unittest.TestCase):
@@ -667,6 +708,205 @@ class SeparateStoreTest(unittest.TestCase):
             n_fts = store._db.execute(
                 "SELECT COUNT(*) AS n FROM file_fts").fetchone()["n"]
         self.assertEqual(n_fts, 6)
+
+
+class PathRebuildTest(ScanBase):
+    """v3 主表不存 path 原文：显示路径由 dir+name 合成，必须逐字节一致。
+
+    盘符一级（dir='d:'）绝不能拼成 d:foo.txt（os.path.join 的经典坑）；
+    盘根行（name=''）直接是 dir、不许多出一个反斜杠。"""
+
+    def test_paths_byte_identical_after_rebuild(self):
+        deep = _write(os.path.join(self.root, "a b", "中文 目录", "Mixed.报告.md"), "x")
+        top = _write(os.path.join(self.root, "top file.TXT"), "y")
+        self._scan()
+        rows = {r["name"]: r for r in self.storage.file_index_query("", [], 50)}
+        self.assertEqual(rows["Mixed.报告.md"]["path"], deep)
+        self.assertEqual(rows["top file.TXT"]["path"], top)
+        self.assertEqual(rows["a b"]["path"], os.path.join(self.root, "a b"))
+        # 目录/文件都带 dir 键（前端与 API 的形状不变）
+        self.assertTrue(all("dir" in r for r in rows.values()))
+
+    def test_drive_root_and_depth_one_edges(self):
+        self.storage.file_index_upsert_batch([
+            (os.path.normcase("d:\\"), "", "d:\\", "", 0, 0, 1, "d:\\", "", "", ""),
+            (os.path.normcase("d:\\Mixed.TXT"), "Mixed.TXT", "d:", "",
+             0, 0, 0, "d:", "", "", ""),
+        ])
+        paths = {r["path"] for r in self.storage.file_index_query("", [], 50)}
+        self.assertIn("d:\\", paths)                   # name='' 分支：就是 dir
+        self.assertIn("d:\\Mixed.TXT", paths)          # 深度 1：'d:' + sep + name
+
+
+class ReindexContentPolicyTest(ScanBase):
+    """热更新（reindex_paths）与 scan 同一份内容口径（2026-10 修复：以前无条件读正文）。"""
+
+    def _names(self):
+        return {r["name"] for r in FI.search(self.storage, "内容:预算")["results"]}
+
+    def test_switch_controls_ingest_and_cleanup(self):
+        f = _write(os.path.join(self.root, "a.txt"), "预算正文")
+        FI.reindex_paths(self.storage, [self.root], [f], index_content=True)
+        self.assertEqual(self._names(), {"a.txt"})
+        # 显式关：已索引正文一并清掉（与「下一轮按关的口径扫」保持一致）
+        FI.reindex_paths(self.storage, [self.root], [f], index_content=False)
+        self.assertEqual(self._names(), set())
+
+
+class SchemaMigrationTest(unittest.TestCase):
+    """索引库 schema 版本迁移：v2 老库打开即清空重建 + VACUUM 缩盘 +
+    主库 meta 转「需重建」标记；对齐版本后重开不再触发。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self._tmp.name, "vigil.db")
+        self.index_path = os.path.join(self._tmp.name, "file_index.db")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write_legacy_index_db(self):
+        """手工搭 v2 结构索引库（path/content/updated_at 列 + 死索引 +
+        带 path_key 的 FTS），塞足量行让 VACUUM 的缩盘效果可测。"""
+        con = sqlite3.connect(self.index_path)
+        con.executescript(
+            "CREATE TABLE file_index ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, path_key TEXT UNIQUE,"
+            " path TEXT, name TEXT, dir TEXT DEFAULT '', ext TEXT DEFAULT '',"
+            " size INTEGER DEFAULT 0, mtime INTEGER DEFAULT 0,"
+            " is_dir INTEGER DEFAULT 0, root TEXT DEFAULT '',"
+            " py_init TEXT DEFAULT '', py_full TEXT DEFAULT '',"
+            " content TEXT DEFAULT '', updated_at INTEGER DEFAULT 0);"
+            "CREATE INDEX idx_file_index_name ON file_index (name);"
+            "CREATE VIRTUAL TABLE file_fts USING fts5(path_key UNINDEXED, name,"
+            " py_init, py_full, tokenize='unicode61');")
+        filler = "x" * 160
+        con.executemany(
+            "INSERT INTO file_index (path_key, path, name, dir) VALUES (?,?,?,?)",
+            [(f"d:\\junk\\{filler}{i}.txt", f"d:\\junk\\{filler}{i}.txt",
+              f"{filler}{i}.txt", "d:\\junk") for i in range(3000)])
+        con.commit()
+        con.close()
+
+    def test_v2_index_db_migrated_to_v3(self):
+        self._write_legacy_index_db()
+        before = os.path.getsize(self.index_path)
+        st = Storage(self.db_path)
+        try:
+            st.set_setting("files_index_meta", {"last_at": 123})
+            st.file_index_count()                       # 触发惰性打开 → 迁移
+            store = st._index_store()
+            with store._lock:
+                cols = [r[1] for r in store._db.execute(
+                    "PRAGMA table_info(file_index)")]
+                ver = store._db.execute("PRAGMA user_version").fetchone()[0]
+                idx = {r[0] for r in store._db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index'"
+                    " AND tbl_name='file_index'")}
+            self.assertEqual(ver, 3)
+            self.assertNotIn("path", cols)
+            self.assertNotIn("content", cols)
+            self.assertNotIn("updated_at", cols)
+            self.assertIn("has_content", cols)
+            self.assertNotIn("idx_file_index_name", idx)   # 死索引随迁移消失
+            # meta 被门面置为「需重建」标记（升级不许静默）
+            self.assertEqual(st.get_setting("files_index_meta", {}) or {},
+                             {"schema_upgraded": 1})
+            # VACUUM 真正缩了盘（3000 行长路径被清掉）
+            self.assertLess(os.path.getsize(self.index_path), before)
+            st.set_setting("files_index_meta", {"last_at": 999})
+        finally:
+            st.close()
+        st2 = Storage(self.db_path)                     # 重开：版本已对齐，不再升级
+        try:
+            st2.file_index_count()
+            self.assertFalse(st2._index_store().upgraded)
+            meta = st2.get_setting("files_index_meta", {}) or {}
+            self.assertEqual(int(meta.get("last_at") or 0), 999)
+        finally:
+            st2.close()
+
+
+class FtsCapabilityTest(ScanBase):
+    """FTS 能力阶梯：探测不到 contentless 降级存正文；连 FTS5 都没有时
+    名称走 LIKE 回落、内容检索显式报错（不静默、不返回全量）。"""
+
+    def _scan_with_content(self, storage):
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            FI.scan(storage, [self.root], index_content=True)
+        finally:
+            FI.end_scan()
+
+    def test_l1_plain_fts_still_indexes_content(self):
+        with mock.patch("vigil.storage.index_store._probe_fts_mode",
+                        return_value=1):
+            st = Storage(":memory:")
+            try:
+                _write(os.path.join(self.root, "预算报告.txt"), "正文里的预算")
+                self._scan_with_content(st)
+                self.assertEqual(
+                    {r["name"] for r in FI.search(st, "内容:预算")["results"]},
+                    {"预算报告.txt"})
+                self.assertEqual(
+                    {r["name"] for r in FI.search(st, "预算")["results"]},
+                    {"预算报告.txt"})
+                # L1 = 普通 FTS：正文副本落在 fts 自己的 content 表里
+                n = st._index_store()._db.execute(
+                    "SELECT count(*) FROM file_content_fts_content").fetchone()[0]
+                self.assertGreaterEqual(n, 1)
+            finally:
+                st.close()
+
+    def test_l0_no_fts5_reports_content_unavailable(self):
+        with mock.patch("vigil.storage.index_store._probe_fts_mode",
+                        return_value=0):
+            st = Storage(":memory:")
+            try:
+                _write(os.path.join(self.root, "预算报告.txt"), "正文里的预算")
+                self._scan_with_content(st)
+                # 名称照常（LIKE 回落）
+                self.assertEqual(
+                    {r["name"] for r in FI.search(st, "预算")["results"]},
+                    {"预算报告.txt"})
+                # 内容检索：空结果 + 明确报错——绝不能把条件丢掉返回全量
+                out = FI.search(st, "内容:预算")
+                self.assertEqual(out["results"], [])
+                self.assertTrue(any("内容检索不可用" in e
+                                    for e in out["parsed"]["errors"]))
+                # 正文根本没读（FTS5 缺失时不白读 64KB/文件）
+                n = st._index_store()._db.execute(
+                    "SELECT count(*) FROM file_index WHERE has_content = 1"
+                ).fetchone()[0]
+                self.assertEqual(n, 0)
+            finally:
+                st.close()
+
+
+class PolicyWiringContractTest(unittest.TestCase):
+    """文本契约：两处「必须传内容口径 / 不许读 FTS 列值」的接线，漏了就回归。"""
+
+    @staticmethod
+    def _read(rel):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, rel), encoding="utf-8") as f:
+            return f.read()
+
+    def test_scheduler_passes_index_content(self):
+        """调度器增量必须把内容口径传给 scan——漏传 = 默认 False =
+        改动文件正文被写空、新文件永不回填（2026-10 真实 bug）。"""
+        src = self._read(os.path.join("vigil", "scheduler.py"))
+        body = src.split("def _files_index_incremental", 1)[1]
+        body = body.split("\n    def ", 1)[0]
+        self.assertIn("index_content=", body)
+
+    def test_fts_column_values_never_read(self):
+        """contentless FTS 读列值得到的是 None（不报错）——源码里对 FTS 的
+        读法只允许 rowid / MATCH，出现按列读（或按 path_key 关联）即红。"""
+        src = self._read(os.path.join("vigil", "storage", "index_store.py"))
+        for bad in ("path_key FROM file_fts", "path_key FROM file_content_fts",
+                    "SELECT body FROM", "fi.content"):
+            self.assertNotIn(bad, src, f"FTS 读法越界：{bad}")
 
 
 if __name__ == "__main__":

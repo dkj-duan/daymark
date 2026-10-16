@@ -18,26 +18,35 @@ from __future__ import annotations
 
 import os
 
+from .index_store import FILE_ROW_COLS as _FILE_ROW_COLS
 from .util import now_ms
 
 
 class FilesStorageMixin:
 
-    # file_index 的列序（索引器构造元组按它对齐；改动要同步 file_index.py）。
-    # 真身与实现都在 index_store.FileIndexStore，这里保留常量兼容既有引用。
-    FILE_ROW_COLS = ("path_key", "path", "name", "dir", "ext", "size", "mtime",
-                     "is_dir", "root", "py_init", "py_full", "content")
+    # 索引器构造元组的列序：唯一真源是 index_store.FILE_ROW_COLS，这里只挂到
+    # 类上兼容 `storage.FILE_ROW_COLS` 形态的既有引用——别再抄一份字面量。
+    FILE_ROW_COLS = _FILE_ROW_COLS
 
     # ---------- 独立索引库句柄 ----------
 
     def _index_store(self):
         """惰性创建独立索引库（谁先用文件搜索谁才建 file_index.db；
-        双检锁防并发首调重复建连）。"""
+        双检锁防并发首调重复建连）。
+
+        索引库 schema 升级（清旧重建）时把主库 files_index_meta 置为
+        schema_upgraded 标记——跨库的这一步只能在门面做（index_store 刻意
+        不碰主库）；重建完成时 meta 被扫描收尾整字典覆盖，标记自然清除。"""
         if self._idx is None:
             with self._idx_init_lock:
                 if self._idx is None:
                     from .index_store import FileIndexStore, index_db_path
-                    self._idx = FileIndexStore(index_db_path(self.path))
+                    store = FileIndexStore(index_db_path(self.path))
+                    self._idx = store
+                    if store.upgraded:
+                        store.upgraded = False
+                        self.set_setting("files_index_meta",
+                                         {"schema_upgraded": 1})
         return self._idx
 
     # ---------- 索引读写（索引器唯一写路径，委托独立库） ----------
@@ -71,6 +80,10 @@ class FilesStorageMixin:
 
     def file_index_count(self) -> int:
         return self._index_store().file_index_count()
+
+    def file_index_content_available(self) -> bool:
+        """内容检索是否可用（依赖索引库的 FTS5；不可用时搜索侧要显式报错）。"""
+        return self._index_store().file_index_content_available()
 
     def file_index_roots_stats(self) -> list:
         return self._index_store().file_index_roots_stats()
