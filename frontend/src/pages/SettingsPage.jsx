@@ -16,7 +16,7 @@ import HotkeysPanel from './settings/panels/HotkeysPanel.jsx';
 import DailyPanel from './settings/panels/DailyPanel.jsx';
 import ReportAiPanel from './settings/panels/ReportAiPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
-import { SshAiPanel, NotesAiPanel, NovelAiPanel, GithubAiPanel, FilesAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
+import { SshAiPanel, NotesAiPanel, NovelAiPanel, GithubAiPanel, FilesAiPanel, TranslateAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
@@ -644,6 +644,15 @@ export default function SettingsPage({
             temperature: s.ai?.files?.temperature ?? -1,
             max_tokens: s.ai?.files?.max_tokens ?? 2000,
           },
+          translate: {
+            ...(s.ai?.translate ?? {}),
+            connection_id: s.ai?.translate?.connection_id || '',
+            model: s.ai?.translate?.model || '',
+            system_extra: s.ai?.translate?.system_extra || '',
+            temperature: s.ai?.translate?.temperature ?? -1,
+            max_tokens: s.ai?.translate?.max_tokens ?? 4000,
+            target_lang: s.ai?.translate?.target_lang || 'auto',
+          },
           auto: {
             ...(s.ai?.auto ?? {}),
             connection_id: s.ai?.auto?.connection_id || '',
@@ -883,6 +892,13 @@ export default function SettingsPage({
       <FilesAiPanel
         scene={s.ai?.files ?? {}}
         setScene={setScene('files')}
+        connections={llmReg.connections ?? []}
+      />
+    ),
+    'ai-translate': () => (
+      <TranslateAiPanel
+        scene={s.ai?.translate ?? {}}
+        setScene={setScene('translate')}
         connections={llmReg.connections ?? []}
       />
     ),

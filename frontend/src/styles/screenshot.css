@@ -129,6 +129,22 @@
 }
 .ocr-err { color: var(--red, #e5484d); font-size: 12px; text-align: right; }
 
+/* AI 译文块：贴在识别文本下方（原文变了旧译文即作废） */
+.ocr-trans {
+  flex: none; max-height: 42%; display: flex; flex-direction: column;
+  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+}
+.ocr-trans-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 8px 2px 12px; font-size: 12px; font-weight: 600; color: var(--text2);
+}
+.ocr-trans-head span { display: inline-flex; align-items: center; gap: 6px; }
+.ocr-trans-body {
+  flex: 1; min-height: 0; overflow: auto; padding: 2px 12px 10px;
+  font-size: 13px; line-height: 1.7; color: var(--text);
+  white-space: pre-wrap; word-break: break-word;
+}
+
 /* ---------- 截图库：固定高度抽屉 + 内滚（ocr-lib-*，独立前缀避免页面 chunk 撞名） ---------- */
 .ocr-lib {
   flex: none;

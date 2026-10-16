@@ -102,6 +102,12 @@ DEFAULTS: dict[str, Any] = {
         # files 场景：文件管理的「AI 批量起名」（api.files.files_rename_ai）。
         "files": {"connection_id": "", "model": "",
                   "system_extra": "", "temperature": -1, "max_tokens": 2000},
+        # translate 场景：AI 翻译（vigil/translate.py，截图识字「翻译」按钮等）。
+        # target_lang: auto = 中英互译（原文是中文翻英文，否则翻中文）/
+        # zh = 译成中文 / en = 译成英文。
+        "translate": {"connection_id": "", "model": "",
+                      "system_extra": "", "temperature": -1, "max_tokens": 4000,
+                      "target_lang": "auto"},
         # auto 场景：自动化任务的 AI 编排（compile_graph）与节点生成（ai_generate）。
         # temperature -1 = 跟随引擎内置（编排 0.2、生成 0.4）；max_tokens 只抬高
         # 节点自身 max_chars 推出的额度，不压低（见 auto_engine._llm_cfg）。
@@ -454,7 +460,8 @@ def _global_llm_params(storage, legacy: dict) -> dict:
 def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) -> dict:
     """调用方统一入口：扁平连接配置（给 reports.llm_call 系列）。
 
-    scene: report / devlog / ssh / notes / novel / novel_review / github / auto。
+    scene: report / devlog / ssh / notes / novel / novel_review / github /
+    files / translate / auto。
     = 注册表里选中的连接（厂商/接口/密钥/默认模型）+ 场景的模型覆盖
     + 思考开关（场景→连接→模型默认）+ 全局调用参数 + 报告侧提示词字段。
     scene_cfg 传入时用它代替从存储读场景（novels_flow 按动作重算评审角色用）。
@@ -796,9 +803,15 @@ def _merge_novel(novel_raw: dict | None) -> dict:
     return n
 
 
+def _target_lang_val(v) -> str:
+    """翻译目标语种：auto（中英互译）/ zh / en；其他值一律回落 auto。"""
+    v = str(v or "auto").strip().lower()
+    return v if v in ("auto", "zh", "en") else "auto"
+
+
 def ai_view(stored: dict | None) -> dict:
-    """ai 域（SSH / 笔记 / 小说 / GitHub 热榜 / 自动化五个场景）输出形状：
-    类型归一 + 区间钳制。
+    """ai 域（SSH / 笔记 / 小说 / GitHub 热榜 / 文件命名 / 翻译 / 自动化七个场景）
+    输出形状：类型归一 + 区间钳制。
 
     每个场景可选连接（connection_id，空 = 默认连接）与模型覆盖（model，
     空 = 连接自带模型）。novel 场景多出智能体字段：评审连接/模型、评审轮次、
@@ -855,6 +868,9 @@ def ai_view(stored: dict | None) -> dict:
             "novel": novel,
             "github": scene(raw.get("github") or {}),
             "files": scene(raw.get("files") or {}),
+            "translate": dict(scene(raw.get("translate") or {}),
+                              target_lang=_target_lang_val(
+                                  (raw.get("translate") or {}).get("target_lang"))),
             "auto": auto}
 
 

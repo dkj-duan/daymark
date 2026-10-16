@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { App as AntApp, Button, Input } from 'antd';
-import { ScanOutlined } from '@ant-design/icons';
+import { CopyOutlined, ScanOutlined, TranslationOutlined } from '@ant-design/icons';
 
 /* 识别结果窗（pywebview 无边框小窗加载，入口 ocr-panel.html，desktop_ocr_panel
    摆位）。识别文字经 window.pywebview.api.get_result() 取——不塞 URL，识别
@@ -67,6 +67,8 @@ export default function OcrResultPanel() {
   const { message } = AntApp.useApp();
   const [value, setValue] = useState('');
   const [dim, setDim] = useState(false);   // 空态/失败态占位文字（次级文字色）
+  const [trans, setTrans] = useState('');  // 译文（空 = 未翻译/已收起）
+  const [transBusy, setTransBusy] = useState(false);
 
   const close = () => {
     const a = bridge();
@@ -83,6 +85,46 @@ export default function OcrResultPanel() {
       message.success('识别文字已复制');
     } catch {
       message.error('复制失败，可在文本区 Ctrl+A / Ctrl+C 手动复制');
+    }
+  };
+
+  const copyTrans = async () => {
+    const a = bridge();
+    try {
+      if (a?.copy_text) await a.copy_text(trans);
+      else await navigator.clipboard.writeText(trans);
+      message.success('译文已复制');
+    } catch {
+      message.error('复制失败，请手动选中译文');
+    }
+  };
+
+  const doTranslate = async () => {
+    const src = (value || '').trim();
+    if (!src || transBusy) return;
+    setTransBusy(true);
+    try {
+      const a = bridge();
+      if (a?.translate) {
+        // 翻译走后端注入的 AI（js_api）：本窗是独立无边框小窗，访问密码的
+        // 会话 token 不在它手里，fetch /api 会被密码闸拦下
+        const r = await a.translate(src);
+        if (r?.err) throw new Error(r.err);
+        setTrans(r?.translation || '');
+      } else {
+        const resp = await fetch('/api/ocr/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: src }),
+        });
+        const d = await resp.json().catch(() => ({}));
+        if (!resp.ok || !d.translation) throw new Error(d.error || d.message || '翻译失败');
+        setTrans(d.translation);
+      }
+    } catch (e) {
+      message.error(String(e?.message || e).replace(/^Error:\s*/, '') || '翻译失败');
+    } finally {
+      setTransBusy(false);
     }
   };
 
@@ -112,11 +154,15 @@ export default function OcrResultPanel() {
         <span className="ocrp-ico"><ScanOutlined /></span>
         <span className="ocrp-title">识别文字</span>
         <span className="ocrp-spacer" />
+        <Button size="small" icon={<TranslationOutlined />} loading={transBusy}
+          disabled={!value.trim() || dim} onClick={doTranslate}>
+          {transBusy ? '翻译中…' : '翻译'}
+        </Button>
         <Button type="text" size="small" onClick={close}>关闭</Button>
         <Button type="primary" onClick={copyAll}>复制全部</Button>
       </div>
       <div className="ocrp-sep" />
-      <div className="ocrp-body">
+      <div className={`ocrp-body${trans ? ' split' : ''}`}>
         <Input.TextArea
           className={`ocrp-ta${dim ? ' dim' : ''}`}
           variant="borderless"
@@ -124,6 +170,20 @@ export default function OcrResultPanel() {
           onChange={(e) => setValue(e.target.value)}
           autoFocus
         />
+        {trans && (
+          <div className="ocrp-trans">
+            <div className="ocrp-trans-head">
+              <TranslationOutlined />
+              <span>译文</span>
+              <span className="ocrp-spacer" />
+              <Button type="text" size="small" icon={<CopyOutlined />}
+                onClick={copyTrans}>
+                复制译文
+              </Button>
+            </div>
+            <div className="ocrp-trans-body">{trans}</div>
+          </div>
+        )}
       </div>
       <div className="ocrp-sep" />
       <div className="ocrp-foot">Ctrl+A 全选 · Ctrl+C 复制所选</div>

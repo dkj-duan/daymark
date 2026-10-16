@@ -79,6 +79,43 @@ html body { background: var(--card); }
 }
 .ocrp-body .ocrp-ta.dim { color: var(--text3); }
 
+/* 译文块：翻译后原文/译文上下分栏（原文可继续编辑，译文只读） */
+.ocrp-body.split { flex-direction: column; }
+.ocrp-body.split .ocrp-ta.ant-input {
+  height: auto;
+  flex: 1 1 55%;
+  min-height: 0;
+}
+.ocrp-trans {
+  flex: 1 1 45%;
+  min-height: 0;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+.ocrp-trans-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text2);
+  flex: none;
+}
+.ocrp-trans-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 8px 6px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .ocrp-body ::-webkit-scrollbar { width: 8px; }
 .ocrp-body ::-webkit-scrollbar-thumb {
   background: rgba(128, 128, 128, 0.35);

@@ -415,6 +415,7 @@ def _snip_icon(cv, act, cx, cy, c):
 # ---------- 识别结果窗：antd 小窗（desktop.py 注入）优先，Tk 兜底 ----------
 
 _panel_opener = None   # desktop GUI 启动时注入 webview 打开器；None = 走 Tk 兜底
+_translator = None     # desktop GUI 注入 AI 翻译；None = 翻译不可用（按钮隐藏）
 
 
 def set_panel_opener(fn):
@@ -425,6 +426,24 @@ def set_panel_opener(fn):
     浏览器/CLI 模式不注入，识字面板自动走 Tk 兜底。"""
     global _panel_opener
     _panel_opener = fn
+
+
+def set_translator(fn):
+    """注入 AI 翻译函数 fn(text) -> (译文|None, 错误|None)（desktop 用，
+    实现是 vigil/translate.translate_text）。不注入时识字面板不显示翻译入口。"""
+    global _translator
+    _translator = fn
+
+
+def run_translate(text):
+    """识字结果的翻译入口（唯一）：antd 小窗与 Tk 兜底共用。失败永远带文案。"""
+    if _translator is None:
+        return None, "翻译需要桌面端的 AI 连接（设置 → 报告与 AI → 翻译 AI）"
+    try:
+        return _translator(text)
+    except Exception as e:
+        log.exception("翻译调用失败")
+        return None, f"翻译失败：{e}"
 
 
 def _open_result_panel(text, err, geom):
@@ -511,8 +530,39 @@ def _show_result_panel_tk(text, err, geom):
 
     def copy_text():
         _copy_text_clipboard(txt.get("1.0", "end").strip())
+
+    def do_translate():
+        src = txt.get("1.0", "end").strip()
+        if not src:
+            return
+        b_translate.configure(state="disabled", text="翻译中…")
+        status.configure(text="翻译中…")
+
+        def work():
+            out, err = run_translate(src)
+
+            def done():
+                if not win.winfo_exists():
+                    return
+                b_translate.configure(state="normal", text="翻译")
+                if err:
+                    status.configure(text=err)   # 失败必须留痕，不许静默
+                    return
+                txt.insert("end", "\n\n——— 译文 ——\n" + out)
+                status.configure(text="译文已追加在末尾 · Ctrl+A 全选可整体复制")
+
+            try:
+                win.after(0, done)
+            except Exception:
+                pass   # 窗口已销毁，翻译结果丢弃（关闭即结束，不是失败）
+
+        threading.Thread(target=work, name="vigil-ocr-trans",
+                         daemon=True).start()
+
+    mk("复制全部", copy_text, primary=True)      # 主操作：primary 最右
     mk("关闭", win.destroy)                      # 轻操作：text 幽灵按钮
-    mk("复制全部", copy_text, primary=True)      # 主操作：primary 实心
+    b_translate = (mk("翻译", do_translate)      # 没注入翻译器就不占位置
+                   if _translator is not None else None)
 
     tk.Frame(pane, bg=_PN_BORDER, height=1).pack(fill="x")   # 头/身分隔线
 
@@ -538,6 +588,9 @@ def _show_result_panel_tk(text, err, geom):
     foot.pack_propagate(False)
     tk.Label(foot, text="Ctrl+A 全选 · Ctrl+C 复制所选", bg=_PN_CARD,
              fg=_PN_TEXT3, font=(_SNIP_FONT, 9)).pack(side="left", padx=14)
+    status = tk.Label(foot, text="", bg=_PN_CARD,
+                      fg=_PN_TEXT3, font=(_SNIP_FONT, 9))
+    status.pack(side="right", padx=14)
 
     content = text if text else (f"[识别失败] {err}" if err else "未识别到文字")
     txt.insert("1.0", content)

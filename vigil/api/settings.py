@@ -18,6 +18,7 @@ from .common import (
 )
 from ..settings_contract import (
     _ai_temperature,
+    _target_lang_val,
     _thinking_val,
     ai_view,
     app_view,
@@ -676,8 +677,9 @@ class SettingsApiMixin:
         old = ai_view(self.storage.get_setting("ai", {}))
         new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"]),
                "novel": dict(old["novel"]), "github": dict(old["github"]),
-               "files": dict(old["files"]), "auto": dict(old["auto"])}
-        for scene in ("ssh", "notes", "novel", "github", "files", "auto"):
+               "files": dict(old["files"]), "translate": dict(old["translate"]),
+               "auto": dict(old["auto"])}
+        for scene in ("ssh", "notes", "novel", "github", "files", "translate", "auto"):
             s_in = a_in.get(scene)
             if not isinstance(s_in, dict):
                 continue
@@ -696,6 +698,10 @@ class SettingsApiMixin:
                 # 「附终端输出」上限（KB）
                 if "screen_kb" in s_in and s_in["screen_kb"] is not None:
                     cur["screen_kb"] = _clamp_int(s_in["screen_kb"], 4, 256, 32)
+            if scene == "translate":
+                # 翻译目标语种：auto（中英互译）/ zh / en
+                if "target_lang" in s_in:
+                    cur["target_lang"] = _target_lang_val(s_in.get("target_lang"))
             if scene == "auto":
                 # 自动化 AI 的超时与几道上限（0 = 用引擎内置值，见 auto_engine.limit_of）
                 if "timeout_sec" in s_in and s_in["timeout_sec"] is not None:

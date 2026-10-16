@@ -47,6 +47,15 @@ class _PanelApi:
         from ..tools.ocr_tools import _copy_text_clipboard
         return bool(_copy_text_clipboard(str(text or "")))
 
+    def translate(self, text):
+        """AI 翻译一段文字（面板「翻译」按钮）。返回 {translation, err}。
+
+        走 desktop 注入的翻译器（vigil/translate），不在前端 fetch——
+        页面是独立无边框小窗，带访问密码的会话 token 不在它手里。"""
+        from ..tools.ocr_tools import run_translate
+        out, err = run_translate(str(text or ""))
+        return {"translation": out or "", "err": err or ""}
+
     def close(self):
         self._close_requested = True
         if self._panel is not None:

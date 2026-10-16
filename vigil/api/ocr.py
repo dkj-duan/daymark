@@ -102,6 +102,18 @@ class OcrApiMixin:
         self._snip_archive(png, text, ocr_ms)
         return 200, out
 
+    def ocr_translate(self, match, query, body):
+        """AI 翻译一段文字（截图识字「翻译」按钮等，实现唯一在 vigil/translate.py）。
+
+        目标语种 target 留空 = 跟随设置（翻译 AI 场景，auto = 中英互译）。"""
+        from .. import translate as translate_mod
+        text = str(body.get("text") or "")
+        target = str(body.get("target") or "").strip()
+        out, err = translate_mod.translate_text(self.storage, text, target)
+        if err:
+            raise ApiError(400, err)
+        return 200, {"ok": True, "translation": out}
+
     # ---------- 截图库（snips） ----------
 
     def _snip_archive(self, png: bytes, text: str, ocr_ms: int) -> None:

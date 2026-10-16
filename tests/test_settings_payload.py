@@ -28,10 +28,11 @@ def _ai_block() -> str:
 class SettingsPayloadContractTest(unittest.TestCase):
     def test_scene_payload_covers_all_contract_fields(self):
         # 按场景切段：\n          ssh: { ... \n          },
-        parts = re.split(r"\n          (ssh|notes|novel|github|auto): \{", _ai_block())
+        parts = re.split(r"\n          (ssh|notes|novel|github|files|translate|auto): \{",
+                         _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
-        for scene in ("ssh", "notes", "novel", "github", "auto"):
+        for scene in ("ssh", "notes", "novel", "github", "files", "translate", "auto"):
             with self.subTest(scene=scene):
                 self.assertIn(scene, bodies, f"payload 里找不到 {scene} 段")
                 body = bodies[scene]
@@ -45,7 +46,8 @@ class SettingsPayloadContractTest(unittest.TestCase):
 
     def test_new_agent_limits_are_sent(self):
         """四个智能体上限必须显式在 payload 里（这次踩过的坑）。"""
-        parts = re.split(r"\n          (ssh|notes|novel|github|auto): \{", _ai_block())
+        parts = re.split(r"\n          (ssh|notes|novel|github|files|translate|auto): \{",
+                         _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
         body = bodies["novel"]
@@ -56,7 +58,8 @@ class SettingsPayloadContractTest(unittest.TestCase):
 
     def test_auto_scene_limits_are_sent(self):
         """自动化 AI 的超时与几道上限同样要显式在 payload 里。"""
-        parts = re.split(r"\n          (ssh|notes|novel|github|auto): \{", _ai_block())
+        parts = re.split(r"\n          (ssh|notes|novel|github|files|translate|auto): \{",
+                         _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
         body = bodies["auto"]
@@ -120,6 +123,22 @@ class SettingsPayloadContractTest(unittest.TestCase):
         meta = (JS.parent / "settings" / "settingsMeta.js") \
             .read_text(encoding="utf-8")
         self.assertIn("'ai-auto'", meta, "settingsMeta 左侧导航没有 ai-auto 入口")
+
+
+    def test_translate_scene_panel_registered(self):
+        """翻译 AI 面板必须同时挂在渲染表、左侧导航与 payload 里——
+        漏 target_lang 就是「选了译成英文也不生效」。"""
+        src = JS.read_text(encoding="utf-8")
+        self.assertIn("TranslateAiPanel", src, "SettingsPage 没挂 TranslateAiPanel")
+        self.assertIn("'ai-translate'", src, "渲染表里找不到 ai-translate")
+        self.assertIn("target_lang: s.ai?.translate?.target_lang || 'auto'", src,
+                      "translate.target_lang 没进 payload（保存后不会生效）")
+        meta = (JS.parent / "settings" / "settingsMeta.js") \
+            .read_text(encoding="utf-8")
+        self.assertIn("'ai-translate'", meta, "settingsMeta 左侧导航没有 ai-translate 入口")
+        panel = (JS.parent / "settings" / "panels" / "AiScenePanel.jsx") \
+            .read_text(encoding="utf-8")
+        self.assertIn("targetLang", panel, "翻译 AI 面板缺目标语种选择行")
 
 
 if __name__ == "__main__":

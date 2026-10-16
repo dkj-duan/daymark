@@ -1,0 +1,144 @@
+"""AI 翻译：提示词拼装 / 目标语种解析 / 场景契约 / API。
+
+LLM 调用一律打桩（mock vigil.reports.llm_call）——单测不发真网络请求。
+"""
+import os
+import sys
+import threading
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vigil.api import Api, ApiError
+from vigil.notify import Notifier
+from vigil.scheduler import Scheduler
+from vigil.settings_contract import ai_scene_settings
+from vigil.storage import Storage
+from vigil.translate import (
+    MAX_INPUT_CHARS, build_messages, target_instruction, translate_text)
+
+
+class PromptBuildTest(unittest.TestCase):
+    def test_target_instruction(self):
+        self.assertIn("中文", target_instruction("zh"))
+        self.assertIn("英文", target_instruction("en"))
+        self.assertIn("中文就翻成英文", target_instruction("auto"))
+        self.assertIn("中文就翻成英文", target_instruction(""))    # 空 = auto
+
+    def test_system_rules_and_extra(self):
+        msgs = build_messages("hello", "zh", system_extra="保留产品名")
+        self.assertEqual([m["role"] for m in msgs], ["system", "user"])
+        self.assertIn("只输出译文本身", msgs[0]["content"])
+        self.assertIn("保留产品名", msgs[0]["content"])
+        self.assertIn("译成中文", msgs[1]["content"])
+        self.assertIn("hello", msgs[1]["content"])
+
+    def test_system_extra_absent_when_empty(self):
+        msgs = build_messages("hello", "auto", system_extra="  ")
+        self.assertEqual(msgs[0]["content"].count("\n"), 0)
+
+
+class TranslateTextTest(unittest.TestCase):
+    def setUp(self):
+        self.storage = Storage(":memory:")
+
+    def tearDown(self):
+        self.storage.close()
+
+    def _cfg(self, **kw):
+        self.storage.set_setting("llm", {"connections": [dict(
+            {"id": "c1", "name": "x", "provider": "openai",
+             "base_url": "https://x/v1", "api_key": "sk-t", "model": "m"}, **kw)],
+            "default_id": "c1"})
+
+    def test_no_connection_is_explicit_error(self):
+        out, err = translate_text(self.storage, "hello")
+        self.assertIsNone(out)
+        self.assertIn("连接", err)
+
+    def test_empty_and_too_long_rejected(self):
+        self._cfg()
+        self.assertIn("没有可翻译", translate_text(self.storage, "  ")[1])
+        self.assertIn("文字太长",
+                      translate_text(self.storage, "x" * (MAX_INPUT_CHARS + 1))[1])
+
+    def test_llm_called_with_scene_and_defaults(self):
+        self._cfg()
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=("你好", None)) as m:
+            out, err = translate_text(self.storage, "hello")
+        self.assertEqual(out, "你好")
+        self.assertIsNone(err)
+        messages, cfg = m.call_args.args
+        self.assertIn("中文就翻成英文", messages[1]["content"])   # auto：非中文→中文
+        self.assertEqual(cfg["model"], "m")
+        self.assertEqual(m.call_args.kwargs.get("temperature"), 0.2)
+        self.assertEqual(m.call_args.kwargs.get("max_tokens"), 4000)
+
+    def test_scene_target_lang_and_override(self):
+        self._cfg()
+        self.storage.set_setting(
+            "ai", {"translate": {"target_lang": "en", "temperature": 0.5}})
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=("hi", None)) as m:
+            translate_text(self.storage, "你好")
+        self.assertIn("译成英文", m.call_args.args[0][1]["content"])
+        self.assertEqual(m.call_args.kwargs.get("temperature"), 0.5)
+        # 显式 target 覆盖场景设置
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=("你好", None)) as m2:
+            translate_text(self.storage, "hi", target="zh")
+        self.assertIn("译成中文", m2.call_args.args[0][1]["content"])
+
+    def test_llm_error_surfaces(self):
+        self._cfg()
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=(None, "boom")):
+            out, err = translate_text(self.storage, "hello")
+        self.assertIsNone(out)
+        self.assertIn("翻译失败", err)
+
+    def test_scene_roundtrip_target_lang(self):
+        """保存落库 → ai_scene_settings 读回；非法值回落 auto（不静默成别的语种）。"""
+        self.storage.set_setting("ai", {"translate": {"target_lang": "zzz"}})
+        self.assertEqual(ai_scene_settings(self.storage, "translate")["target_lang"],
+                         "auto")
+
+
+class TranslateApiTest(unittest.TestCase):
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.notifier = Notifier(self.storage)
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+        self.api = Api(self.storage, self.scheduler, self.notifier, self_port=8687)
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def test_route_registered(self):
+        import inspect
+        from vigil import api
+        self.assertIn("^/api/ocr/translate$",
+                      inspect.getsource(api.Api.__init__))
+
+    def test_translate_endpoint(self):
+        self.storage.set_setting("llm", {"connections": [{
+            "id": "c1", "name": "x", "provider": "openai",
+            "base_url": "https://x/v1", "api_key": "sk-t", "model": "m"}],
+            "default_id": "c1"})
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=("你好世界", None)):
+            code, body = self.api.handle(
+                "POST", "/api/ocr/translate", {}, {"text": "hello world"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["translation"], "你好世界")
+
+    def test_translate_endpoint_reports_error(self):
+        with self.assertRaises(ApiError):
+            self.api.handle("POST", "/api/ocr/translate", {}, {"text": "hi"})
+
+
+if __name__ == "__main__":
+    unittest.main()

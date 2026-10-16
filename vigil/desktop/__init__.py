@@ -205,10 +205,14 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     use_webview_gui = deps["webview"] is not None
 
     # 识字结果窗走 antd 小窗（pywebview）；不注入时 ocr_tools 自动 Tk 兜底
+    from ..tools import ocr_tools as _ocr_tools
     if use_webview_gui:
-        from ..tools import ocr_tools as _ocr_tools
         from .ocr_panel import open_ocr_panel
         _ocr_tools.set_panel_opener(open_ocr_panel(url))
+    # AI 翻译（识字结果窗「翻译」按钮）：antd 小窗与 Tk 兜底共用这条注入
+    from .. import translate as _translate
+    _ocr_tools.set_translator(
+        lambda text: _translate.translate_text(storage, text))
 
     # 功能热键：主面板呼出 + 三个小窗；popup 先于 start 注入
     hotkey_listeners = []

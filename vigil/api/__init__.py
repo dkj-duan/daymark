@@ -227,6 +227,7 @@ class Api(
             ("POST", re.compile(r"^/api/ocr/pin$"), self.ocr_pin),
             ("POST", re.compile(r"^/api/ocr/pin/close$"), self.ocr_pin_close),
             ("POST", re.compile(r"^/api/ocr/snip$"), self.ocr_snip_start),
+            ("POST", re.compile(r"^/api/ocr/translate$"), self.ocr_translate),
             ("POST", re.compile(r"^/api/ocr/install$"), self.ocr_install),
             ("GET", re.compile(r"^/api/snips/stats$"), self.snips_stats),
             ("POST", re.compile(r"^/api/snips/clear$"), self.snips_clear),

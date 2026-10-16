@@ -5,7 +5,7 @@ import { Image as AntImage } from 'antd';
 import {
   AimOutlined, CameraOutlined, ClearOutlined, CopyOutlined, FileImageOutlined,
   FolderOpenOutlined, AppstoreOutlined, PushpinOutlined, ReloadOutlined,
-  ScissorOutlined, SearchOutlined, DeleteOutlined,
+  ScissorOutlined, SearchOutlined, DeleteOutlined, TranslationOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { fmtAgo } from '../lib/util.js';
@@ -30,6 +30,8 @@ export default function ScreenshotPage() {
   const [installing, setInstalling] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);
   const [ocrErr, setOcrErr] = useState('');
+  const [trans, setTrans] = useState('');       // AI 译文（空 = 未翻译）
+  const [transBusy, setTransBusy] = useState(false);
   // null = 未知（首进且接口未回），[] = 确认无引擎
   const [engines, setEngines] = useState(enginesCached);
   const applyEngines = (list) => { enginesCached = list; setEngines(list); };
@@ -47,6 +49,7 @@ export default function ScreenshotPage() {
 
   const applyOcr = (r) => {
     setText(r.text || '');
+    setTrans('');   // 原文换了，旧译文跟着作废（别挂着上一张图的译文）
     setEngine(r.engine || '');
     setOcrErr(r.ocr_error || '');
     if (r.text) message.success('已识别文字');
@@ -122,6 +125,7 @@ export default function ScreenshotPage() {
       const r = await api('POST', '/api/ocr/image', { image: img.split(',')[1] || '' });
       setEngine(r.engine || '');
       setText(r.text || '');
+      setTrans('');
       setOcrErr('');
       if (r.text) message.success('已识别文字');
     } catch (e) {
@@ -136,6 +140,29 @@ export default function ScreenshotPage() {
     try {
       await navigator.clipboard.writeText(text);
       message.success('已复制文字');
+    } catch {
+      message.warning('复制失败，请手动选中');
+    }
+  };
+
+  const translateText = async () => {
+    if (!text.trim() || transBusy) return;
+    setTransBusy(true);
+    try {
+      const r = await api('POST', '/api/ocr/translate', { text });
+      setTrans(r.translation || '');
+    } catch (e) {
+      message.error(e.message || '翻译失败');
+    } finally {
+      setTransBusy(false);
+    }
+  };
+
+  const copyTrans = async () => {
+    if (!trans) return;
+    try {
+      await navigator.clipboard.writeText(trans);
+      message.success('已复制译文');
     } catch {
       message.warning('复制失败，请手动选中');
     }
@@ -350,6 +377,11 @@ export default function ScreenshotPage() {
           <div className="ocr-text-head">
             <span><FileImageOutlined /> 识别结果</span>
             <Space size={4}>
+              <Button size="small" type="text" icon={<TranslationOutlined />}
+                disabled={!text.trim() || transBusy} loading={transBusy}
+                onClick={translateText}>
+                {transBusy ? '翻译中…' : '翻译'}
+              </Button>
               <Button size="small" type="text" icon={<CopyOutlined />}
                 disabled={!text} onClick={copyText}>
                 复制
@@ -367,6 +399,18 @@ export default function ScreenshotPage() {
             placeholder="识别出的文字会出现在这里，可编辑后复制"
             spellCheck={false}
           />
+          {trans && (
+            <div className="ocr-trans">
+              <div className="ocr-trans-head">
+                <span><TranslationOutlined /> 译文</span>
+                <Button size="small" type="text" icon={<CopyOutlined />}
+                  onClick={copyTrans}>
+                  复制译文
+                </Button>
+              </div>
+              <div className="ocr-trans-body">{trans}</div>
+            </div>
+          )}
           <div className="ocr-text-foot">
             <span>{text ? `${text.length} 字` : ''}</span>
             {ocrErr && <span className="ocr-err">{ocrErr}</span>}

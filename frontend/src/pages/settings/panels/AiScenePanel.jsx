@@ -3,7 +3,7 @@ import { Button, Input, InputNumber, Select, TimePicker } from 'antd';
 import dayjs from 'dayjs';
 import {
   ApiOutlined, FileTextOutlined, FolderOpenOutlined, GithubOutlined,
-  ReadOutlined, ThunderboltOutlined,
+  ReadOutlined, ThunderboltOutlined, TranslationOutlined,
 } from '@ant-design/icons';
 import { api } from '../../../lib/api.js';
 import { FieldSwitch, GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
@@ -13,6 +13,13 @@ const THINKING_OPTIONS = [
   { value: 'auto', label: '自动（跟随连接）' },
   { value: 'on', label: '强制开启' },
   { value: 'off', label: '强制关闭' },
+];
+
+/** 翻译目标语种：auto = 中英互译（原文是中文翻英文，否则翻中文）。 */
+const TARGET_LANG_OPTIONS = [
+  { value: 'auto', label: '自动（中英互译）' },
+  { value: 'zh', label: '译成中文' },
+  { value: 'en', label: '译成英文' },
 ];
 
 /** 连接下拉：空 = 默认连接；已配 Key 的连接排前面标注。 */
@@ -35,6 +42,7 @@ function ConnectionSelect({ value, onChange, connections, placeholder }) {
 function SceneRows({
   scene, setScene, connections, tempHint, tokensHint, personaHint, personaPlaceholder,
   onThinking, thinkingLabel = '思考开关', thinkingHint, screenKb = false,
+  targetLang = false,
 }) {
   return (
     <SettingRows>
@@ -81,6 +89,15 @@ function SceneRows({
           <InputNumber min={4} max={256} step={4}
                        value={scene.screen_kb ?? 32}
                        onChange={(v) => setScene({ screen_kb: v ?? 32 })} />
+        </SettingRow>
+      )}
+      {targetLang && (
+        <SettingRow label="目标语种"
+          hint="自动 = 中英互译：原文是中文翻英文，否则翻中文">
+          <Select
+            value={scene.target_lang || 'auto'}
+            options={TARGET_LANG_OPTIONS}
+            onChange={(v) => setScene({ target_lang: v })} />
         </SettingRow>
       )}
     </SettingRows>
@@ -146,6 +163,28 @@ export function FilesAiPanel({ scene, setScene, connections }) {
         personaPlaceholder="例如 按 项目_类型_日期 的格式命名；不要用英文缩写"
         tempHint="-1 = 跟随内置值（0.3）；命名建议稳定优先，不建议调高"
         tokensHint="一次最多 50 个文件的建议清单，2000 够用"
+      />
+    </div>
+  );
+}
+
+/** 翻译 AI：截图识字结果的「翻译」按钮（vigil/translate.py 共用）。 */
+export function TranslateAiPanel({ scene, setScene, connections }) {
+  return (
+    <div className="set-panel card ai-panel">
+      <PanelHead
+        icon={<TranslationOutlined />}
+        color="ico-green"
+        title="翻译 AI"
+        desc="识别文字的 AI 翻译：截图识字结果窗与截图页的「翻译」按钮都走这里"
+      />
+      <SceneRows
+        scene={scene} setScene={setScene} connections={connections}
+        personaHint="追加在内置翻译引擎规则之后；留空只用内置"
+        personaPlaceholder="例如 保留产品名不译；技术文档用书面语"
+        tempHint="-1 = 跟随内置值（0.2）；翻译要稳定，不建议调高"
+        tokensHint="跟随全局 Max Tokens；填更高则以更高者为准"
+        targetLang
       />
     </div>
   );
