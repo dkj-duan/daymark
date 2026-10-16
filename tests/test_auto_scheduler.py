@@ -47,7 +47,30 @@ class AutoSchedulerTest(unittest.TestCase):
     def _task(self, **schedule):
         conf = {"kind": "daily", "time": "00:00"}
         conf.update(schedule)
-        return self.storage.add_auto_task("每日任务", "目标", schedule=conf)
+        task_id = self.storage.add_auto_task("每日任务", "目标", schedule=conf)
+        # 存量任务口径：created_at 回拨到昨天，才代表「今天到点之前就已存在」。
+        # 新建任务不参与补跑（见 scheduler._missed_today），今天建的任务当今天
+        # 那次已错过——用「刚建好」的时间去测到点判定只会测出「不跑」。
+        self._backdate(task_id, 25 * 3_600_000)
+        return task_id
+
+    def _new_task(self, **schedule):
+        """刚保存的新任务（created_at=现在），测「新建不补跑」。"""
+        conf = {"kind": "daily", "time": "00:00"}
+        conf.update(schedule)
+        return self.storage.add_auto_task("新任务", "目标", schedule=conf)
+
+    def _backdate(self, task_id, ms: int):
+        """把 created_at 往前拨，模拟「这个任务早就建好了」。"""
+        t = int(datetime.datetime.now().timestamp() * 1000) - ms
+        self.storage._execute("UPDATE auto_tasks SET created_at = ? WHERE id = ?",
+                              (t, task_id))
+
+    def _today_due_ms(self, hour: int, minute: int) -> int:
+        """今天 HH:MM 的毫秒时间戳（用来摆「创建在到点之前 / 之后」）。"""
+        due = datetime.datetime.now().replace(hour=hour, minute=minute,
+                                              second=0, microsecond=0)
+        return int(due.timestamp() * 1000)
 
     # ---------- 到点判定 ----------
 
@@ -103,10 +126,52 @@ class AutoSchedulerTest(unittest.TestCase):
             self.scheduler._check_auto_tasks()
             self.assertEqual(submit.call_count, 1)
 
+    # ---------- 新建任务不补跑 ----------
+
+    def test_new_task_does_not_catch_up_today(self):
+        """新建任务：今天的到点时刻在创建之前 → 今天不补跑，等下一个周期。
+
+        2026-10 真实反馈：09:00 的任务下午建好，30 秒内它自己就跑了一次，
+        用户以为「保存会执行」（日志里正是 `trigger=schedule`）。"""
+        task_id = self._new_task()
+        self.assertGreater(int(self.storage.get_auto_task(task_id)["created_at"]),
+                           self._today_due_ms(0, 0))
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._check_auto_tasks()
+            self.assertEqual(submit.call_count, 0)
+            # 也别把「今天已触发」打上标：否则明天正常那次会被自己挡掉
+            self.assertEqual(self.scheduler._auto_fired, set())
+
+    def test_task_created_before_due_still_catches_up(self):
+        """创建在到点之前、进程到点之后才扫到（重启/休眠）→ 照旧补跑。
+
+        这是「补跑」本身的存在理由：不补，错过的那一刻就永远丢了。"""
+        task_id = self._new_task()
+        self.storage._execute("UPDATE auto_tasks SET created_at = ? WHERE id = ?",
+                              (self._today_due_ms(0, 0) - 60_000, task_id))
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._check_auto_tasks()
+            self.assertEqual(submit.call_count, 1)
+
+    def test_new_weekly_task_does_not_catch_up_today(self):
+        """每周任务同一口径：今天正是那一天、但时刻已过且任务是刚建的 → 不跑。"""
+        today = datetime.datetime.now().weekday()
+        self._new_task(kind="weekly", day=today)
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._check_auto_tasks()
+            self.assertEqual(submit.call_count, 0)
+
     # ---------- 间隔调度（kind=interval） ----------
 
-    def test_interval_never_run_fires_immediately(self):
-        """间隔任务从未跑过：启用后第一轮检查就跑（不等某个固定时刻）。"""
+    def test_new_interval_task_waits_one_interval(self):
+        """间隔任务同理：从**创建时刻**起算一个完整间隔，不立刻首跑。"""
+        self._new_task(kind="interval", hours=6)
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._check_auto_tasks()
+            self.assertEqual(submit.call_count, 0)
+
+    def test_interval_never_run_fires_after_created_gap(self):
+        """存量间隔任务从未跑过（last_run=0）→ 到点就补跑，别被新建口径误伤。"""
         self._task(kind="interval", hours=6)
         with mock.patch.object(self.scheduler._pool, "submit") as submit:
             self.scheduler._check_auto_tasks()

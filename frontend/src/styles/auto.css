@@ -359,6 +359,16 @@
   min-width: 100px;
 }
 
+/* 「今天这次不补跑」的提示：新建任务保存后不立刻执行，得让人知道为什么 */
+.auto-sched-note {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--orange-bg);
+  color: var(--orange);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
 /* 舞台：画布吃满剩余高度；检查器是右侧一列 */
 .auto-work-stage {
   flex: 1;

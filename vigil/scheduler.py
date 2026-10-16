@@ -56,6 +56,21 @@ def _retries_of(mon: dict) -> int:
         return 2
 
 
+def _missed_today(due_ms: int, created_ms: int) -> bool:
+    """新建任务不参与补跑：到点时刻**早于任务创建**就是今天已经错过的那一次。
+
+    `created_ms=0`（老库脏数据）当到期处理，宁可补跑也别静默漏掉；老任务正常
+    创建在前（`due_ms > created_ms`）→ 照旧补跑，跨重启防重仍靠
+    `last_run >= due_ms` 那条。
+    """
+    return bool(created_ms) and due_ms < created_ms
+
+
+# 新建的间隔任务要「新建满一个间隔」才首跑，这中间必然跨一次 30 秒扫表——
+# 30 秒的余量纯粹是给测试里「建完立刻查」留的，不影响真实调度语义。
+_SCHED_CLOCK_SKEW_MS = 30_000
+
+
 class Runtime:
     """单个监控的运行时状态（与数据库记录分离，重启即重建）。"""
 
@@ -628,11 +643,14 @@ class Scheduler:
     def _check_auto_tasks(self):
         """到点执行用户配置的自动化任务。
 
-        防重有两层，缺一不可：
+        防重有三层：
         - `auto_tasks.last_run` **已落库**，跨进程重启（自动升级、换数据目录）
           不会把当天已经跑过的任务重跑一遍；
-        - `_auto_fired` / `_auto_inflight` 管进程内：30 秒一轮的检查在任务
-          跑完（可能几十秒）之前会反复看到同一个到点任务，没有这两层就会重复入队。
+        - `_auto_fired` / `_auto_inflight` 管进程内：30 秒一轮的检查在任务跑完
+          （可能几十秒）之前会反复看到同一个到点任务，没有这两层就会重复入队；
+        - **新建任务不参与补跑**：今天那一刻在任务创建之前就过去了，就当今天那次
+          已经错过、等下一个周期（2026-10 真实反馈：新建任务保存完它自己就跑了一次，
+          用户以为「保存会执行」；见 `_missed_today`）。
         """
         try:
             now = datetime.datetime.now()
@@ -656,10 +674,19 @@ class Scheduler:
                         hours = max(1, min(int(float(schedule.get("hours", 24))), 72))
                     except (TypeError, ValueError):
                         hours = 24
+                    period_ms = hours * 3_600_000
                     last = int(task.get("last_run") or 0)
                     now_ms = int(now.timestamp() * 1000)
-                    if last and now_ms - last < hours * 3_600_000:
-                        continue                 # 间隔未到
+                    if last:
+                        if now_ms - last < period_ms:
+                            continue             # 间隔未到
+                    else:
+                        # 从未跑过：**以创建时刻起算一个完整间隔**，新建任务不
+                        # 立刻首跑（否则保存完 30 秒内就自己跑一次，见
+                        # `_check_auto_tasks` 的防重第三层）。
+                        if now_ms - int(task.get("created_at") or 0) \
+                                < period_ms - _SCHED_CLOCK_SKEW_MS:
+                            continue             # 新建未满一个间隔
                     self._auto_inflight.add(task_id)
                     log.info("自动化任务间隔到点执行 id=%s name=%s（每 %d 小时）",
                              task_id, task.get("name"), hours)
@@ -677,6 +704,8 @@ class Scheduler:
                 if now < due_at:
                     continue                     # 今天还没到点
                 due_ms = int(due_at.timestamp() * 1000)
+                if _missed_today(due_ms, int(task.get("created_at") or 0)):
+                    continue                     # 新建任务不补跑今天已过的那次
                 if int(task.get("last_run") or 0) >= due_ms:
                     continue                     # 这个周期已经跑过
                 key = (task_id, today)

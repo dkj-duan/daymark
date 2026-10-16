@@ -76,6 +76,25 @@ function scheduleText(schedule, tasks) {
   return `每天 ${time}`;
 }
 
+/** 今天这个时刻已经过去、而本周期还没跑过 → 今天不会再有定时执行。
+ *  「新建任务不参与补跑」后这是正常状态（等明天/下周），但用户会以为
+ *  「保存了怎么还没跑」，所以要在调度气泡里点明。（口径与
+ *  `vigil/scheduler._missed_today` + `last_run >= due_ms` 一致。） */
+function todayDuePassed(task) {
+  const schedule = task?.schedule || {};
+  const kind = schedule.kind || 'daily';
+  if (kind !== 'daily' && kind !== 'weekly') return false;
+  if (kind === 'weekly' && Number(schedule.day ?? 0) !== (new Date().getDay() + 6) % 7) {
+    return false;                       // 今天不是它的星期几
+  }
+  const [hh, mm] = String(schedule.time || '09:00').split(':').map((n) => parseInt(n, 10));
+  const due = new Date();
+  due.setHours(hh || 0, mm || 0, 0, 0);
+  if (Date.now() < due.getTime()) return false;
+  const last = Number(task?.lastRun || 0);
+  return !(last && last >= due.getTime());
+}
+
 const sleep = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
 
 export default function AutoPage() {
@@ -966,6 +985,12 @@ export default function AutoPage() {
           onChange={(enabled) => patchCurrent({ enabled })} />
         {!current?.enabled ? <span className="auto-sched-hint">停用后不再定时执行</span> : null}
       </div>
+      {current?.enabled && todayDuePassed(current) ? (
+        <div className="auto-sched-note">
+          今天 {current?.schedule?.time || '09:00'} 已经过了，这次不补跑——首次自动执行
+          在明天这个时刻（想立刻验证就点「立即运行」）
+        </div>
+      ) : null}
     </div>
   );
 
