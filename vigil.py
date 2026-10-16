@@ -39,6 +39,11 @@ def main():
                         help="桌面模式：原生窗口 + 托盘常驻 + 全局热键（需 pip install -r requirements-desktop.txt）")
     args = parser.parse_args()
 
+    # 出网代理在发第一个请求之前接管：先开程序、后开代理也能即时生效
+    # （urllib 默认 opener 会缓存第一次出网时的代理快照，见 vigil/net.py）
+    from vigil.net import install as _install_net
+    _install_net()
+
     if args.desktop:
         from vigil.desktop import run_desktop
         logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s",

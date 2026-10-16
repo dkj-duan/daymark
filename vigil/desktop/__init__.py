@@ -140,6 +140,12 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     """桌面模式主流程。返回退出码。"""
     import webbrowser
 
+    # 出网代理要在任何请求之前接管：应用是常驻托盘进程，用户「先开程序、
+    # 后开代理」是常态（2026-10 真实反馈），而 urllib 的默认 opener 会把
+    # 第一次出网时的代理快照永久缓存下来（详见 vigil/net.py）
+    from ..net import install as _install_net
+    _install_net()
+
     _set_app_user_model_id()
 
     import vigil.app as app_mod
