@@ -572,6 +572,50 @@ class FilesApiMixin:
             _index_state["stop"] = True
         return 200, {"ok": True}
 
+    def files_index_clear(self, match, query, body):
+        """删除整个索引并压缩索引库回收磁盘（后台 job，进度走 status 的
+        phase=clearing）。扫描/删除互斥（同一把单飞锁）；清除后 meta 归零，
+        界面回到「未建立」态，可随时重新建立。"""
+        from .. import file_index
+        if not file_index.try_begin_scan():
+            raise ApiError(409, "索引正在运行中，请先停止扫描再删除索引")
+        try:
+            with _index_lock:
+                _index_state.update(running=True, stop=False, phase="clearing",
+                                    scanned=0, current="", error="")
+                _index_thread["t"] = threading.Thread(
+                    target=self._index_clear_work,
+                    daemon=True, name="file-index-clear")
+                thread = _index_thread["t"]
+            thread.start()
+        except Exception:
+            file_index.end_scan()
+            with _index_lock:
+                _index_state.update(running=False, phase="error")
+            raise
+        return 200, {"ok": True}
+
+    def _index_clear_work(self):
+        from .. import file_index
+        try:
+            size0 = self.storage.file_index_db_size()
+            self.storage.file_index_clear()
+            self.storage.file_index_vacuum()
+            size1 = self.storage.file_index_db_size()
+            self.storage.set_setting("files_index_meta", {
+                "last_at": 0, "last_stats": {},
+                "last_error": "", "last_error_count": 0})
+            log.info("文件索引已删除并压缩：%.1f MB → %.1f MB",
+                     size0 / 1048576, size1 / 1048576)
+            with _index_lock:
+                _index_state.update(running=False, phase="done", current="")
+        except Exception as e:
+            log.exception("删除文件索引失败")
+            with _index_lock:
+                _index_state.update(running=False, phase="error", error=str(e))
+        finally:
+            file_index.end_scan()
+
     def files_index_cfg(self, match, query, body):
         """索引设置的独立保存口（文件页内联配置用；设置页走整包 payload 同样生效）。"""
         from ..settings_contract import files_view

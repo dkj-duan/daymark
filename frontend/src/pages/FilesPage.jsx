@@ -240,6 +240,35 @@ export default function FilesPage({ go }) {
       .catch(() => message.warning('停止请求失败，可稍后重试'));
   }, [message]);
 
+  /* 删除整个索引（后台 job：清行 + 压缩索引库释放磁盘；进度走 status 轮询） */
+  const clearIndex = useCallback(() => {
+    modal.confirm({
+      title: '删除整个搜索索引？',
+      content: (
+        <div className="fm-confirm">
+          <div className="fm-confirm-row">
+            将清空已收录的 {Number(idx?.count || 0).toLocaleString()} 项索引数据，
+            并压缩索引数据库、立即释放磁盘空间。
+          </div>
+          <div className="fm-confirm-note">
+            删除后名称 / 拼音 / 「内容:」检索在重新建立索引前不可用，可随时重建。
+          </div>
+        </div>
+      ),
+      okText: '删除索引',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api('POST', '/api/files/index/clear', {});
+          message.success('已开始删除索引');
+        } catch (e) {
+          message.error(e.message || '删除失败');
+        }
+        await refreshIndex();
+      },
+    });
+  }, [idx, refreshIndex, message, modal]);
+
   /* 起始页也要有「位置」：进过目录后回不去的场景不存在（左栏常驻），不设额外返回 */
 
   /* ---------- 派生：过滤 + 排序 ---------- */
@@ -1158,7 +1187,9 @@ export default function FilesPage({ go }) {
                 : (idx?.last_at
                   ? `上次索引（${fmtStamp(idx.last_at)}）没有扫到文件——点开检查目录设置`
                   : '一键全盘或自选目录建立本地索引，完成即可全盘秒搜（Ctrl+Alt+F）')}>
-              {idx?.running ? `索引中 ${Number(idx.scanned || 0).toLocaleString()}`
+              {idx?.running ? (idx.phase === 'clearing'
+                ? '正在删除索引…'
+                : `索引中 ${Number(idx.scanned || 0).toLocaleString()}`)
                 : (idx?.count ? `索引 ${Number(idx.count).toLocaleString()} 项`
                   : (idx?.last_at ? '索引为空' : '建立索引'))}
             </Button>
@@ -1168,11 +1199,17 @@ export default function FilesPage({ go }) {
 
       {idx?.running ? (
         <div className="fm-index-bar">
-          <span>
-            正在建立索引：已扫描 {idx.scanned} 项
-            {idx.current ? `（${idx.current}）` : ''}
-          </span>
-          <Button size="small" onClick={stopIndex}>停止</Button>
+          {idx.phase === 'clearing' ? (
+            <span>正在删除索引并压缩数据库（大索引约需数分钟，期间搜索暂不可用）…</span>
+          ) : (
+            <span>
+              正在建立索引：已扫描 {idx.scanned} 项
+              {idx.current ? `（${idx.current}）` : ''}
+            </span>
+          )}
+          {idx.phase !== 'clearing' && (
+            <Button size="small" onClick={stopIndex}>停止</Button>
+          )}
         </div>
       ) : (idx && idx.error && !searchRes) ? (
         <div className="fm-index-bar fm-index-warn">
@@ -1594,8 +1631,13 @@ export default function FilesPage({ go }) {
         onCancel={() => setRootsOpen(false)}
         footer={[
           <Button key="cancel" onClick={() => setRootsOpen(false)}>取消</Button>,
+          <Button key="clear" danger type="text" onClick={clearIndex}
+            disabled={idx?.running || (!idx?.count && !idx?.last_at)}>
+            删除索引
+          </Button>,
           <Button key="save" onClick={() => saveIndexCfg(false)} loading={busy}>保存</Button>,
-          <Button key="start" type="primary" onClick={() => saveIndexCfg(true)} loading={busy}>
+          <Button key="start" type="primary" onClick={() => saveIndexCfg(true)} loading={busy}
+            disabled={idx?.running}>
             {idx?.count ? '重新建立' : '建立索引'}
           </Button>,
         ]}>

@@ -92,13 +92,14 @@ class ScanTest(ScanBase):
         """FTS 行必须以 rowid = file_index.id 关联，增删后零残留。
 
         回归锁：按 path_key 删 FTS 行是逐条全表扫描（fts5 对 UNINDEXED 列无索引），
-        整盘建索时每批 800 条要持全局锁数秒~数十秒、所有页面卡「加载中」；行号
-        口径一旦被改回去，这条先红。
+        整盘建索时每批 800 条要持锁数秒~数十秒；行号口径一旦被改回去，这条先红。
+        索引三表在独立库（FileIndexStore），直接查它的连接。
         """
         f = _write(os.path.join(self.root, "a.txt"), "hello")
         self._scan()
-        with self.storage._lock:
-            pairs = self.storage._db.execute(
+        store = self.storage._index_store()
+        with store._lock:
+            pairs = store._db.execute(
                 "SELECT f.rowid AS rid, i.id AS iid FROM file_fts f"
                 " JOIN file_index i ON i.path_key = f.path_key").fetchall()
         self.assertTrue(pairs)
@@ -106,16 +107,16 @@ class ScanTest(ScanBase):
 
         _write(f, "hello world, changed")
         self._scan()                                    # 更新后：rowid 不变、无重复行
-        with self.storage._lock:
-            n_fts = self.storage._db.execute(
+        with store._lock:
+            n_fts = store._db.execute(
                 "SELECT COUNT(*) AS n FROM file_fts").fetchone()["n"]
-            n_idx = self.storage._db.execute(
+            n_idx = store._db.execute(
                 "SELECT COUNT(*) AS n FROM file_index").fetchone()["n"]
         self.assertEqual(n_fts, n_idx)
 
         FI.drop_paths(self.storage, [f])                # 删除后 FTS 无残留
-        with self.storage._lock:
-            leftover = self.storage._db.execute(
+        with store._lock:
+            leftover = store._db.execute(
                 "SELECT COUNT(*) AS n FROM file_fts").fetchone()["n"]
         self.assertEqual(leftover, 0)
 
@@ -380,6 +381,30 @@ class AnalysisApiTest(unittest.TestCase):
         self.assertIn(s["phase"], ("done", "error"))
         self.assertEqual(s["phase"], "done")
 
+    def test_index_clear_endpoint(self):
+        """删除索引接口：清空行 + 重置 meta + 压缩索引库；扫描进行中 409。"""
+        self._index()
+        self.assertGreater(self.storage.file_index_count(), 0)
+        status, data = self.api.handle("POST", "/api/files/index/clear", {}, {})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            _, s = self.api.handle("GET", "/api/files/index/status", {}, {})
+            if not s["running"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(s["phase"], "done")
+        self.assertEqual(self.storage.file_index_count(), 0)
+        meta = self.storage.get_setting("files_index_meta", {}) or {}
+        self.assertEqual(int(meta.get("last_at") or 0), 0)
+        # 清空后可以立刻重建（单飞锁已释放）
+        self._index()
+        self.assertGreater(self.storage.file_index_count(), 0)
+        # 索引库文件被 VACUUM 后仍存在（文件库场景；:memory: 测试库无文件）
+        if os.path.basename(self.storage.path) != ":memory:":
+            self.assertTrue(self.storage.file_index_db_size() > 0)
+
 
 class FileUsageTest(unittest.TestCase):
     def test_touch_and_top(self):
@@ -557,6 +582,91 @@ class ApiIndexTest(unittest.TestCase):
     def test_start_without_roots_rejected(self):
         with self.assertRaises(ApiError):
             self.api.handle("POST", "/api/files/index/start", {}, {})
+
+
+class SeparateStoreTest(unittest.TestCase):
+    """索引独立库（file_index.db）契约：索引与主库解耦、老库迁移、分块收尾。
+
+    回归锁：索引维护（百万行 + 内容 FTS 数 GB）曾把主库全局锁按住 53 秒，
+    截图/剪贴板/页面轮询全部排队（2026-10-16 真库实测）。三表一旦被搬回
+    主库、或收尾改回反连接全表扫，这里的任何一条都会红。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self._tmp.name, "vigil.db")
+        self.storage = Storage(self.db_path)
+        self.root = os.path.join(self._tmp.name, "root")
+        os.makedirs(self.root)
+
+    def tearDown(self):
+        self.storage.close()
+        self._tmp.cleanup()
+
+    def _scan(self, **kw):
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            return FI.scan(self.storage, [self.root], **kw)
+        finally:
+            FI.end_scan()
+
+    def test_index_lives_in_own_db_file(self):
+        _write(os.path.join(self.root, "a.txt"), "x")
+        self._scan()
+        self.assertTrue(os.path.isfile(
+            os.path.join(self._tmp.name, "file_index.db")))
+        self.assertGreater(self.storage.file_index_count(), 0)
+        # 主库里不再有索引三表
+        names = {r["name"] for r in self.storage._db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertNotIn("file_index", names)
+        self.assertNotIn("file_fts", names)
+        self.assertNotIn("file_content_fts", names)
+        # file_usage 仍在主库（排序加权的数据源）
+        self.assertIn("file_usage", names)
+
+    def test_legacy_main_db_tables_dropped_and_meta_reset(self):
+        # 模拟老版本主库：手工建旧表 + 塞一行 + 索引 meta
+        with self.storage._lock:
+            self.storage._db.executescript(
+                "CREATE TABLE file_index (id INTEGER PRIMARY KEY,"
+                " path_key TEXT UNIQUE, path TEXT, name TEXT,"
+                " dir TEXT DEFAULT '', ext TEXT DEFAULT '', size INTEGER DEFAULT 0,"
+                " mtime INTEGER DEFAULT 0, is_dir INTEGER DEFAULT 0,"
+                " root TEXT DEFAULT '', py_init TEXT DEFAULT '',"
+                " py_full TEXT DEFAULT '', content TEXT DEFAULT '',"
+                " updated_at INTEGER DEFAULT 0);"
+                "INSERT INTO file_index (path_key, path, name)"
+                " VALUES ('x', 'X:\\\\x', 'x');")
+            self.storage._db.commit()
+        self.storage.set_setting("files_index_meta", {"last_at": 123})
+        self.storage.close()
+        self.storage = Storage(self.db_path)     # 重开：迁移清旧表 + 清 meta
+        names = {r["name"] for r in self.storage._db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertNotIn("file_index", names)
+        self.assertEqual(self.storage.get_setting("files_index_meta", {}) or {}, {})
+
+    def test_scan_finish_chunked_exact_delete(self):
+        # 缩小分块粒度强制走分块路径：删除仍按 id 精确、FTS 零残留
+        files = [_write(os.path.join(self.root, f"f{i}.txt"), "x")
+                 for i in range(10)]
+        self._scan()
+        store = self.storage._index_store()
+        old_chunk = store.FINISH_CHUNK
+        store.FINISH_CHUNK = 3
+        try:
+            for f in files[:4]:
+                os.remove(f)
+            stats = self._scan()
+        finally:
+            store.FINISH_CHUNK = old_chunk
+        self.assertEqual(stats["removed"], 4)
+        self.assertEqual(self.storage.file_index_count(), 6)
+        with store._lock:
+            n_fts = store._db.execute(
+                "SELECT COUNT(*) AS n FROM file_fts").fetchone()["n"]
+        self.assertEqual(n_fts, 6)
 
 
 if __name__ == "__main__":

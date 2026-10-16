@@ -60,6 +60,9 @@ class Storage(
         self._txn_depth = 0   # >0 表示正处在 transaction() 块内，写操作不单独提交
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        # 文件索引独立库（file_index.db）：惰性创建，见 FilesStorageMixin._index_store
+        self._idx = None
+        self._idx_init_lock = threading.Lock()
         # fts_seg 必须先于任何触发器执行注册：触发器随库持久化，
         # 本连接一写表就会调它（缺失即 no such function）
         self._db.create_function("fts_seg", 1, fts_seg_text, deterministic=True)
@@ -179,13 +182,8 @@ class Storage(
         if self._fts_ok and not self.get_setting("novel_fts_v1"):
             self._rebuild_novel_fts()
             self.set_setting("novel_fts_v1", True)
-        # 文件索引的内容列（老库补列；FTS 内容索引随下一轮扫描回填）
-        self._add_column("file_index", "content", "TEXT NOT NULL DEFAULT ''")
-        # 文件索引 FTS 行号口径改为 rowid = file_index.id（必须排在补列之后：
-        # 重建要读 content 列）；老库一次性重建，见 _rebuild_file_fts
-        if self._fts_ok and not self.get_setting("file_fts_rowid_v1"):
-            self._rebuild_file_fts()
-            self.set_setting("file_fts_rowid_v1", True)
+        # 文件索引已迁独立库（file_index.db）：清掉主库里的三张旧表
+        self._drop_legacy_file_index()
 
     def _rebuild_search_index(self):
         """全量重建全文索引（首次启用或索引缺失时）。含 notes 墓碑行——
@@ -226,25 +224,29 @@ class Storage(
                 "fts_seg(summary || char(10) || body) FROM novel_chapters")
             self._db.commit()
 
-    def _rebuild_file_fts(self):
-        """文件索引 FTS 重建：行号口径为 rowid = file_index.id。
+    def _drop_legacy_file_index(self):
+        """文件索引已迁独立库（file_index.db）：清除主库里的三张旧表。
 
-        老版本按 path_key 删 FTS 行——fts5 对 UNINDEXED 列没有索引，每条 DELETE
-        都是全表线性扫描（实测 3 万行 3.7ms/条，整盘建索每批 800 条要持锁数秒
-        ~数十秒，把 Storage 全局锁拖死、所有页面卡「加载中」）。改为 rowid
-        关联后老库在这里一次性重建自愈。
-        """
+        DROP 只把页挂上 freelist（秒级，不逐页清零），主库文件大小不变、
+        空间被后续写入复用；要真正瘦身需手工 VACUUM（不自动跑，避免启动期
+        长时间独占）。顺带清 files_index_meta：调度器半秒内就会把新库重建
+        起来（last_at 没了，增量判定直接放行）。没有旧表（新装库）时静默。"""
+        rows = self._db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+            " AND name IN ('file_index', 'file_fts', 'file_content_fts')").fetchall()
+        if not rows:
+            return
+        logging.getLogger("vigil.storage").warning(
+            "文件索引已迁往独立库 file_index.db：开始清除主库旧表"
+            "（%s；大库首次迁移约需一分钟，仅此一次）",
+            "、".join(r["name"] for r in rows))
         with self._lock:
-            self._db.execute("DELETE FROM file_fts")
-            self._db.execute(
-                "INSERT INTO file_fts (rowid, path_key, name, py_init, py_full) "
-                "SELECT id, path_key, fts_seg(name), fts_seg(py_init), fts_seg(py_full) "
-                "FROM file_index")
-            self._db.execute("DELETE FROM file_content_fts")
-            self._db.execute(
-                "INSERT INTO file_content_fts (rowid, path_key, body) "
-                "SELECT id, path_key, fts_seg(content) FROM file_index WHERE content != ''")
+            for t in ("file_fts", "file_content_fts", "file_index"):
+                self._db.execute(f"DROP TABLE IF EXISTS {t}")
+            self._db.execute("DELETE FROM settings WHERE key = 'files_index_meta'")
             self._db.commit()
+        logging.getLogger("vigil.storage").warning(
+            "文件索引已迁往独立库 file_index.db：主库旧表已清除，索引随后自动重建")
 
     def _backfill_clipboard_image_kind(self):
         """一次性：把旧规则写成 files 的纯图片条目重分类为 image，并重算 hash。
@@ -283,6 +285,9 @@ class Storage(
 
     def close(self):
         with self._lock:
+            if self._idx is not None:
+                self._idx.close()
+                self._idx = None
             self._db.close()
 
     def backup_to(self, target_db_path: str):
