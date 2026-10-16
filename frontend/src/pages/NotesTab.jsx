@@ -673,8 +673,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
     if (att.kind !== 'image') return;
     const ed = editorRef.current;
     if (!ed || ed.isDestroyed) return;
-    const node = { type: 'image', alt: att.name || '图片',
-                   src: `/api/notes/file/${att.sha256}` };
+    // ProseMirror JSON 的 attrs 必须嵌套：扁平写 {type, alt, src} 顶层字段会被
+    // nodeFromJSON 静默丢弃 → 插进 src=null 的空图（且 getMarkdown 对 null src
+    // 直接抛错，连带自动保存整条死掉——2026-10 图片上传后不显示的真凶）
+    const node = { type: 'image',
+                   attrs: { alt: att.name || '图片', src: `/api/notes/file/${att.sha256}` } };
     if (pos != null) ed.chain().insertContentAt(pos, node).run();
     else ed.chain().focus().insertContent(node).run();
   }, []);
