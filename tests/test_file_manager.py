@@ -309,6 +309,31 @@ class MkdirRenameTest(unittest.TestCase):
         self.assertFalse(out["renamed"])
         self.assertTrue(os.path.exists(src))
 
+    def test_rename_appends_original_ext_when_missing(self):
+        """没填后缀自动补回原后缀（防手滑改丢）；显式后缀则尊重；原文件无后缀不硬造。"""
+        src = _write(os.path.join(self.root, "old.txt"), "x")
+        out = FM.rename(src, "new")                    # 没写后缀 → 自动补 .txt
+        self.assertEqual(out["name"], "new.txt")
+        out = FM.rename(out["path"], "final.md")       # 显式给了后缀 → 尊重用户
+        self.assertEqual(out["name"], "final.md")
+        src2 = _write(os.path.join(self.root, "Makefile"), "x")
+        out2 = FM.rename(src2, "Makefile2")            # 原本就没后缀：不硬造
+        self.assertEqual(out2["name"], "Makefile2")
+        # 补出来的名字照常走冲突去重
+        _write(os.path.join(self.root, "clash.txt"), "1")
+        src3 = _write(os.path.join(self.root, "other.txt"), "2")
+        out3 = FM.rename(src3, "clash")
+        self.assertEqual(out3["name"], "clash (2).txt")
+
+    def test_rename_missing_ext_keeps_validation(self):
+        """补后缀不能把原本非法的名字洗成合法：空名 / 尾点照旧报错。"""
+        src = _write(os.path.join(self.root, "keep.txt"), "x")
+        with self.assertRaises(FM.FileManagerError):
+            FM.rename(src, "")
+        with self.assertRaises(FM.FileManagerError):
+            FM.rename(src, "dot.")
+        self.assertTrue(os.path.exists(src))
+
 
 class CopyMoveTest(unittest.TestCase):
     def setUp(self):

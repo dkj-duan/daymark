@@ -551,6 +551,12 @@ def rename(path, new_name: str) -> dict:
     if not os.path.lexists(src):
         raise FileManagerError(404, f"路径不存在：{src}")
     name = validate_name(new_name)
+    # 没填后缀就自动补回原后缀（2026-10 用户口径：防止手滑把 .txt/.md 改丢）；
+    # 显式给了后缀则尊重用户（与 plan_renames 的 ai 模式同口径）。校验先行：
+    # 空名 / 尾点照旧报错，不会被补成 ".txt" 洗成合法名。
+    orig_ext = os.path.splitext(os.path.basename(src))[1]
+    if orig_ext and not os.path.splitext(name)[1]:
+        name = validate_name(name + orig_ext)
     parent = os.path.dirname(src)
     if not parent or parent == src:
         raise FileManagerError(400, "不允许修改盘符根目录")
