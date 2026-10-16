@@ -125,16 +125,49 @@ class AutoStorageMixin:
 
     def auto_chat_latest(self, task_id: int | None) -> dict | None:
         """该任务最近的会话；没有返回 None。task_id 空时找「无主」那份
-        （画布还没保存成任务就开始聊的那段，稍后会被挂到任务上）。"""
-        if task_id:
-            return self._fetch_one(
-                "SELECT * FROM auto_chat_sessions WHERE task_id = ?"
-                " ORDER BY updated_at DESC, id DESC LIMIT 1", (task_id,),
-                self._auto_chat_session_row)
-        return self._fetch_one(
-            "SELECT * FROM auto_chat_sessions WHERE task_id IS NULL"
-            " ORDER BY updated_at DESC, id DESC LIMIT 1", (),
+        （画布还没保存成任务就开始聊的那段，稍后会被挂到任务上）。
+
+        默认落点**跳过 0 消息的空会话**：点「新对话」留下的空段 updated_at 更大，
+        纯按时间取就会永远落在空会话上，把有内容的历史整个盖掉（2026-10 真实
+        反馈「会话历史怎么看不到了」）。全是空会话时才回落到最近那条——
+        「新对话后接着聊」的行为不变。"""
+        cond, args = (("task_id = ?", (task_id,)) if task_id
+                      else ("task_id IS NULL", ()))
+        row = self._fetch_one(
+            f"SELECT * FROM auto_chat_sessions WHERE {cond}"
+            " AND EXISTS (SELECT 1 FROM auto_chat_msgs m"
+            "  WHERE m.session_id = auto_chat_sessions.id)"
+            " ORDER BY updated_at DESC, id DESC LIMIT 1", args,
             self._auto_chat_session_row)
+        if row:
+            return row
+        return self._fetch_one(
+            f"SELECT * FROM auto_chat_sessions WHERE {cond}"
+            " ORDER BY updated_at DESC, id DESC LIMIT 1", args,
+            self._auto_chat_session_row)
+
+    def auto_chat_session(self, session_id: int) -> dict | None:
+        """按 id 取指定会话（历史列表切换回看用）。"""
+        return self._fetch_one(
+            "SELECT * FROM auto_chat_sessions WHERE id = ?",
+            (int(session_id),), self._auto_chat_session_row)
+
+    def auto_chat_list(self, task_id: int | None, limit: int = 30) -> list[dict]:
+        """任务的历史会话列表：条数 + 首句用户消息摘要，最新在前。
+        「新对话」开新段后旧段靠它回看（没有这个入口时旧会话等于丢了）。"""
+        cond, args = (("s.task_id = ?", (task_id,)) if task_id
+                      else ("s.task_id IS NULL", ()))
+        return self._fetch_all(
+            f"SELECT s.id, s.task_id, s.created_at, s.updated_at,"
+            f" COUNT(m.id) AS msg_count,"
+            f" (SELECT substr(m2.content, 1, 60) FROM auto_chat_msgs m2"
+            f"   WHERE m2.session_id = s.id AND m2.role = 'user'"
+            f"   ORDER BY m2.id LIMIT 1) AS excerpt"
+            " FROM auto_chat_sessions s"
+            " LEFT JOIN auto_chat_msgs m ON m.session_id = s.id"
+            f" WHERE {cond}"
+            " GROUP BY s.id ORDER BY s.updated_at DESC, s.id DESC LIMIT ?",
+            (*args, int(limit)))
 
     def auto_chat_create(self, task_id: int | None = None) -> int:
         cur = self._execute(

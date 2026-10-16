@@ -349,7 +349,7 @@
 }
 
 .auto-sched-field { min-width: 118px; }
-.auto-sched-time { width: 88px; }
+.auto-sched-time { width: 96px; }
 .auto-sched-hours { width: 136px; }
 
 .auto-sched-hint {
@@ -557,6 +557,51 @@
 .auto-aibar-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
 
 .auto-aibar-count { font-size: 11.5px; color: var(--text3); }
+
+/* 历史会话弹层（头部「历史」按钮）：最新在前，当前会话主色淡底高亮。
+   行语言对齐菜单收紧口径（细行高、省略号摘要），别用 antd 默认 32px 行 */
+.auto-chat-hist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 320px;
+  max-height: 300px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.auto-chat-hist-empty { padding: 6px 8px; font-size: 12px; color: var(--text3); }
+
+.auto-chat-hist-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text2);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.auto-chat-hist-item:hover { background: var(--hover); }
+.auto-chat-hist-item.on { background: var(--primary-weak); color: var(--primary); }
+
+.auto-chat-hist-when { flex: none; color: var(--text3); }
+.auto-chat-hist-item.on .auto-chat-hist-when { color: inherit; }
+.auto-chat-hist-n { flex: none; }
+
+.auto-chat-hist-ex {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .auto-aibar-spacer { flex: 1 1 auto; }
 
@@ -1092,6 +1137,28 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+.auto-zoom-follow {
+  width: auto;
+  padding: 0 9px;
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 跟随开着时用主色淡底表示「正在跟着跑」，关了就退回普通灰（状态可见） */
+.auto-zoom-follow.on {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+
+/* 焦点跟随的平移只在这一下带过渡：手动平移时挂着 transition，
+   画布会跟在鼠标后面（AutoCanvas 的 startPan / startNodeDrag 会摘掉这个类） */
+.auto-layer.is-gliding {
+  transition: transform var(--dur-slow) var(--ease);
 }
 
 .auto-hint {

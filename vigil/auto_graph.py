@@ -33,6 +33,9 @@ import re
 
 MAX_NODES = 30
 MAX_EDGES = 60
+# 传给 normalize 表示「这一侧不查数量」：存量图执行/载入/改图底稿用
+# （闸只在新图落库处生效，见 normalize 的 docstring）
+NO_LIMIT = (10 ** 9, 10 ** 9)
 MAX_TITLE = 60
 MAX_ID = 40
 MAX_SQL = 4000
@@ -579,12 +582,20 @@ def _clean_edge(raw, index: int, ids: set) -> dict:
             "to": dst, "branch": branch if branch in ("yes", "no") else ""}
 
 
-def normalize(graph) -> dict:
+def normalize(graph, limits=None) -> dict:
     """清洗成规范图并做结构校验；不合法抛 GraphInvalid。
 
     「规范」的含义：节点 id 唯一、参数已按注册表归一、连线去重且成环即报错。
     调用方（API / 执行器）拿到的永远是可直接执行的图。
+
+    limits = (max_nodes, max_edges)：数量闸由上层从设置算好传进来（本模块
+    不引用 settings_contract——「纯标准库、不碰 storage」的依赖方向），不传
+    用内置 MAX_NODES/MAX_EDGES。传 NO_LIMIT 表示**这一侧不查数量**：存量图
+    在执行 / 载入 / 作为改图底稿时不该被拦（用户事后把上限调小，不该让已经
+    保存的任务跑不动），闸只在「新图落库」处生效。
     """
+    max_nodes, max_edges = (limits if isinstance(limits, (tuple, list))
+                            and len(limits) == 2 else (MAX_NODES, MAX_EDGES))
     raw = graph if isinstance(graph, dict) else {}
     raw_nodes = raw.get("nodes")
     raw_edges = raw.get("edges")
@@ -592,10 +603,10 @@ def normalize(graph) -> dict:
     edges_in = raw_edges if isinstance(raw_edges, list) else []
     if not nodes_in:
         raise GraphInvalid("任务里至少要有 1 个节点")
-    if len(nodes_in) > MAX_NODES:
-        raise GraphInvalid(f"节点数不能超过 {MAX_NODES} 个")
-    if len(edges_in) > MAX_EDGES:
-        raise GraphInvalid(f"连线数不能超过 {MAX_EDGES} 条")
+    if len(nodes_in) > max_nodes:
+        raise GraphInvalid(f"节点数不能超过 {max_nodes} 个")
+    if len(edges_in) > max_edges:
+        raise GraphInvalid(f"连线数不能超过 {max_edges} 条")
 
     nodes, seen = [], set()
     for i, item in enumerate(nodes_in):

@@ -349,6 +349,26 @@ export function AutoAiPanel({ scene, setScene, connections }) {
                        value={scene.max_repairs ?? 0}
                        onChange={(v) => setScene({ max_repairs: v ?? 0 })} />
         </SettingRow>
+        <SettingRow
+          label="节点上限"
+          hint="保存流程 / AI 出图时一张图最多几个节点，留空或 0 = 内置 30，可填到 200；流程越长，编排与执行的提示词也越长"
+        >
+          <InputNumber min={0} max={200}
+                       value={scene.max_nodes ?? 0}
+                       onChange={(v) => setScene({ max_nodes: v ?? 0 })}
+                       placeholder="30" />
+          <span className="sf-unit">个</span>
+        </SettingRow>
+        <SettingRow
+          label="连线上限"
+          hint="同一张图最多几条连线，留空或 0 = 内置 60，可填到 400。这两道闸只管新图落库——调小之后已保存的长流程照常执行与改图"
+        >
+          <InputNumber min={0} max={400}
+                       value={scene.max_edges ?? 0}
+                       onChange={(v) => setScene({ max_edges: v ?? 0 })}
+                       placeholder="60" />
+          <span className="sf-unit">条</span>
+        </SettingRow>
       </SettingRows>
     </div>
   );

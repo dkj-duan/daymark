@@ -172,7 +172,7 @@ class AutoApiMixin:
         连线指向、成环）后才落库——执行器拿到的永远是可直接跑的图。
         允许先建空任务、再在画布上搭流程，所以 graph 可以为空。
         """
-        from .. import auto_graph
+        from .. import auto_engine, auto_graph
 
         name = str(body.get("name") or "").strip()
         if not name:
@@ -193,7 +193,8 @@ class AutoApiMixin:
         graph = {}
         if graph_given and body.get("graph"):
             try:
-                graph = auto_graph.normalize(body.get("graph"))
+                graph = auto_graph.normalize(body.get("graph"),
+                                             auto_engine.graph_limits(self.storage))
             except auto_graph.GraphInvalid as exc:
                 raise ApiError(400, f"流程不合法：{exc}") from None
 
@@ -387,14 +388,34 @@ class AutoApiMixin:
 
         任务还没保存成任务（task_id 空）时回落到「无主」的那份——第一句话常常
         发生在那之前。没有会话返回 session=None，前端等首次发言时再建。
+        带 session_id 时载入指定历史会话（「历史会话」列表切换回看），归属
+        不符直接拒绝——别把 A 任务的对话装进 B 任务的面板。
         """
         raw = str((query.get("task_id") or [""])[0] or "").strip()
         task_id = _clamp_int(raw, 1, 10 ** 9, 0) if raw else None
+        sid_raw = str((query.get("session_id") or [""])[0] or "").strip()
+        if sid_raw:
+            sid = _clamp_int(sid_raw, 1, 10 ** 9, 0)
+            sess = self.storage.auto_chat_session(sid) if sid else None
+            if not sess:
+                raise ApiError(404, "会话不存在（可能已随任务删除）")
+            if task_id and sess["task_id"] != task_id:
+                raise ApiError(403, "该会话不属于这个任务")
+            return 200, {"session": sess,
+                         "messages": self.storage.auto_chat_msgs(sess["id"])}
         sess = self.storage.auto_chat_latest(task_id)
         if not sess:
             return 200, {"session": None, "messages": []}
         return 200, {"session": sess,
                      "messages": self.storage.auto_chat_msgs(sess["id"])}
+
+    def auto_chats(self, match, query, body):
+        """GET /api/auto/chats?task_id=N：历史会话列表（条数 + 首句摘要，最新
+        在前）。「新对话」开新段后旧段靠它回看；空会话也列出（标注 0 条）。"""
+        raw = str((query.get("task_id") or [""])[0] or "").strip()
+        task_id = _clamp_int(raw, 1, 10 ** 9, 0) if raw else None
+        return 200, {"ok": True,
+                     "sessions": self.storage.auto_chat_list(task_id or None)}
 
     def auto_chat_new(self, match, query, body):
         """POST /api/auto/chat/new {task_id?}：开一段新会话（旧对话留在历史里）。"""
@@ -470,7 +491,7 @@ class AutoApiMixin:
         if not body.get("graph"):
             raise ApiError(400, "缺少流程图")
         try:
-            graph = auto_graph.normalize(body.get("graph"))
+            graph = auto_graph.normalize(body.get("graph"), auto_graph.NO_LIMIT)
         except auto_graph.GraphInvalid as exc:
             raise ApiError(400, f"流程不合法：{exc}") from None
         outcome = auto_engine.execute_graph(self.storage, graph, stop_at=target)
@@ -483,7 +504,7 @@ class AutoApiMixin:
         自愈改的参数只活在那次运行里（改图必须经过人眼）——用户在收尾条上
         点「固化」才回写。只更新带 fixed_params 标记的节点，其余原样。
         """
-        from .. import auto_graph
+        from .. import auto_engine, auto_graph
 
         run_id = _clamp_int(body.get("run_id"), 1, 10 ** 9, 0)
         if not run_id:
@@ -513,7 +534,7 @@ class AutoApiMixin:
         if not applied:
             raise ApiError(400, "自愈修正的节点已不在当前流程里，无法固化")
         try:
-            auto_graph.normalize(graph)
+            auto_graph.normalize(graph, auto_engine.graph_limits(self.storage))
         except auto_graph.GraphInvalid as exc:
             raise ApiError(400, f"固化后的流程不合法：{exc}") from None
         self.storage.update_auto_task(task["id"], graph=graph)

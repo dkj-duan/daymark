@@ -134,6 +134,27 @@ class NormalizeTest(unittest.TestCase):
         with self.assertRaises(G.GraphInvalid):
             G.normalize({"nodes": nodes})
 
+    def test_limits_come_from_caller(self):
+        """数量闸读调用方传进来的限额（设置可调），报错文案的数字跟着变；
+        NO_LIMIT = 这一侧不查（存量图执行 / 改图底稿不该被调小的上限卡死）。"""
+        nodes = [_gen(f"n{i}") for i in range(5)]
+        with self.assertRaises(G.GraphInvalid) as ctx:
+            G.normalize({"nodes": nodes, "edges": []}, limits=(3, 60))
+        self.assertIn("不能超过 3 个", str(ctx.exception))
+        self.assertEqual(len(G.normalize({"nodes": nodes, "edges": []},
+                                         limits=(5, 60))["nodes"]), 5)
+        self.assertEqual(len(G.normalize({"nodes": nodes, "edges": []},
+                                         limits=G.NO_LIMIT)["nodes"]), 5)
+
+    def test_edge_limit_follows_caller(self):
+        nodes = [_gen("a"), _gen("b")]
+        edges = [{"from": "a", "to": "b"}]
+        with self.assertRaises(G.GraphInvalid) as ctx:
+            G.normalize({"nodes": nodes, "edges": edges}, limits=(30, 0))
+        self.assertIn("连线数不能超过 0 条", str(ctx.exception))
+        self.assertEqual(len(G.normalize({"nodes": nodes, "edges": edges},
+                                         limits=G.NO_LIMIT)["edges"]), 1)
+
 
 class TopoOrderTest(unittest.TestCase):
     def test_linear_order(self):

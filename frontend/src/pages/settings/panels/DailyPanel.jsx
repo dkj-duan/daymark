@@ -1,5 +1,6 @@
 import React from 'react';
-import { Input } from 'antd';
+import { TimePicker } from 'antd';
+import dayjs from 'dayjs';
 import { CalendarOutlined } from '@ant-design/icons';
 import { PanelHead, PresetChips, SettingRow, SettingRows } from '../fields.jsx';
 import { TIME_PRESETS } from '../reportPresets.js';
@@ -17,11 +18,12 @@ export default function DailyPanel({ report, setReport }) {
       <SettingRows>
         <SettingRow label="生成" hint="汇总工作记录、Git 提交与完成待办">
           <span className="sf-unit">每天</span>
-          <Input
+          <TimePicker
             className="w-time"
-            placeholder="例如 22:00"
-            value={report.daily_time ?? '22:00'}
-            onChange={(e) => setReport({ daily_time: e.target.value })}
+            allowClear={false}
+            format="HH:mm"
+            value={dayjs(report.daily_time || '22:00', 'HH:mm')}
+            onChange={(v) => v && setReport({ daily_time: v.format('HH:mm') })}
           />
           <span className="sf-unit">生成</span>
           <PresetChips

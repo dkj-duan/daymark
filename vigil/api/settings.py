@@ -701,7 +701,10 @@ class SettingsApiMixin:
                 if "timeout_sec" in s_in and s_in["timeout_sec"] is not None:
                     cur["timeout_sec"] = _clamp_int(s_in["timeout_sec"], 0, 600, 0)
                 for key, hi in (("tool_calls", 100), ("tool_turns", 30),
-                                ("flow_turns", 20), ("max_repairs", 10)):
+                                ("flow_turns", 20), ("max_repairs", 10),
+                                # 节点/连线数量闸：上限给得宽（用户点单「别怕
+                                # token」），但留硬顶防误填天文数字
+                                ("max_nodes", 200), ("max_edges", 400)):
                     if key in s_in and s_in[key] is not None:
                         cur[key] = _clamp_int(s_in[key], 0, hi, 0)
             if scene == "novel":

@@ -392,6 +392,43 @@ class AutoApiTest(unittest.TestCase):
         self.assertIsNone(d3["session"])
         self.assertEqual(d3["messages"], [])
 
+    def test_chat_history_switches_sessions(self):
+        """会话历史回看（2026-10 真实反馈「会话历史怎么看不到了」）：
+        「新对话」留下的空段 updated_at 更大，不许当默认落点盖掉有内容的旧段；
+        GET /api/auto/chats 列全部会话（条数 + 首句摘要）；
+        GET /api/auto/chat 带 session_id 可精确载入，跨任务归属拒绝。"""
+        task = self._create()
+        s_old = self.storage.auto_chat_create(task["id"])
+        self.storage.auto_chat_add(s_old, "user", "帮我做个每天跑的流程")
+        self.storage.auto_chat_add(s_old, "assistant", "好的，方案如下")
+        _, nw = self.call("POST", "/api/auto/chat/new", {"task_id": task["id"]})
+        s_new = nw["session_id"]
+        _, d = self.call("GET", "/api/auto/chat", query={"task_id": [str(task["id"])]})
+        self.assertEqual(d["session"]["id"], s_old)        # 空的新段不抢落点
+        self.assertEqual(len(d["messages"]), 2)
+        _, ls = self.call("GET", "/api/auto/chats", query={"task_id": [str(task["id"])]})
+        by = {s["id"]: s for s in ls["sessions"]}
+        self.assertEqual(set(by), {s_old, s_new})
+        self.assertEqual(by[s_old]["msg_count"], 2)
+        self.assertEqual(by[s_new]["msg_count"], 0)
+        self.assertIn("每天跑", by[s_old]["excerpt"])
+        self.assertIsNone(by[s_new]["excerpt"])
+        _, one = self.call("GET", "/api/auto/chat",
+                           query={"task_id": [str(task["id"])],
+                                  "session_id": [str(s_new)]})
+        self.assertEqual(one["session"]["id"], s_new)      # 显式选空段也拿得到
+        self.assertEqual(one["messages"], [])
+        other = self._create(name="另一个任务")
+        with self.assertRaises(ApiError):                  # 跨任务载入被拒
+            self.call("GET", "/api/auto/chat",
+                      query={"task_id": [str(other["id"])],
+                             "session_id": [str(s_old)]})
+        # 全是空会话时回落最近那条——「新对话后接着聊」的行为不变
+        self.storage._execute("DELETE FROM auto_chat_msgs WHERE session_id = ?",
+                              (s_old,))
+        _, d2 = self.call("GET", "/api/auto/chat", query={"task_id": [str(task["id"])]})
+        self.assertEqual(d2["session"]["id"], s_new)
+
     def test_node_generate_requires_hint(self):
         with self.assertRaises(ApiError):
             self.call("POST", "/api/auto/node-generate",
@@ -667,6 +704,48 @@ class AutoApiTest(unittest.TestCase):
         _, data = self.call("GET", "/api/settings")
         self.assertEqual(data["ai"]["auto"]["model"], "m1")   # 未提交场景不丢
 
+    def test_graph_size_limits_setting_and_gate(self):
+        """节点/连线数量上限走设置（0 = 内置 30/60，硬顶 200/400）：
+        保存钳制 → 读回 → graph_limits 生效 → 新图落库被拦（报错数字跟着设置）
+        → 存量图在执行侧不卡（事后调小上限不该让已保存的任务跑不动）。"""
+        from vigil import auto_engine
+        self.assertEqual(auto_engine.graph_limits(self.storage), (30, 60))
+
+        self.call("POST", "/api/settings", {"ai": {"auto": {
+            "max_nodes": 5000, "max_edges": 9000}}})
+        _, data = self.call("GET", "/api/settings")
+        self.assertEqual(data["ai"]["auto"]["max_nodes"], auto_engine.HARD_MAX_NODES)
+        self.assertEqual(data["ai"]["auto"]["max_edges"], auto_engine.HARD_MAX_EDGES)
+        self.assertEqual(auto_engine.graph_limits(self.storage),
+                         (auto_engine.HARD_MAX_NODES, auto_engine.HARD_MAX_EDGES))
+        self.call("POST", "/api/settings", {"ai": {"auto": {
+            "max_nodes": 80, "max_edges": 150}}})
+        self.assertEqual(auto_engine.graph_limits(self.storage), (80, 150))
+        self.call("POST", "/api/settings", {"ai": {"auto": {
+            "max_nodes": 0, "max_edges": 0}}})
+        self.assertEqual(auto_engine.graph_limits(self.storage), (30, 60))
+
+        nodes = [{"id": f"n{i}", "type": "local_fetch",
+                  "params": {"source": "sqlite", "sql": "SELECT 1"}}
+                 for i in range(3)]
+        graph = {"nodes": nodes, "edges": []}
+        self.call("POST", "/api/settings", {"ai": {"auto": {"max_nodes": 2}}})
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", "/api/auto/tasks/save",
+                      {"name": "超限图", "goal": "g", "graph": graph,
+                       "schedule": {"kind": "daily", "time": "22:00"}})
+        self.assertIn("不能超过 2 个", ctx.exception.message)
+
+        # 上限 30 时存下三节点图，再调回 2：执行侧照样跑
+        self.call("POST", "/api/settings", {"ai": {"auto": {"max_nodes": 30}}})
+        _, saved = self.call("POST", "/api/auto/tasks/save",
+                             {"name": "三个节点", "goal": "g", "graph": graph,
+                              "schedule": {"kind": "daily", "time": "22:00"}})
+        self.call("POST", "/api/settings", {"ai": {"auto": {"max_nodes": 2}}})
+        outcome = auto_engine.execute_graph(self.storage, saved["task"]["graph"],
+                                            dry_run=True)
+        self.assertNotIn("不合法", str(outcome.get("error") or ""))
+
 
 class AutoPagePayloadContractTest(unittest.TestCase):
     """前端 payload 的文本契约：任务级新字段必须真的发给后端。
@@ -703,6 +782,14 @@ class AutoPagePayloadContractTest(unittest.TestCase):
                       "自愈固化的 apply-repair 调用没进前端")
         self.assertIn("flow-chat", src,
                       "对话式编排的 flow-chat 调用没进前端")
+
+    def test_payload_covers_chat_history_switching(self):
+        """历史会话回看的接线：列表接口 + 按 session_id 载入，缺一旧会话就找不回。"""
+        src = self.PAGE.read_text(encoding="utf-8")
+        self.assertIn("/api/auto/chats", src,
+                      "历史会话列表没接线（新对话后旧会话没入口回看）")
+        self.assertIn("session_id=${sid}", src,
+                      "按 session_id 载入指定会话没接线（切不回历史段）")
 
 
 if __name__ == "__main__":

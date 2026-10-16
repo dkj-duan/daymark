@@ -128,6 +128,23 @@ def limit_of(scene: dict | None, key: str, default: int) -> int:
     return int_limit(scene, key, default)
 
 
+# 画布/落图数量闸的设置硬顶：上限放得宽（用户点单「别怕 token」），留硬顶
+# 只为防误填天文数字把执行与提示词拖死
+HARD_MAX_NODES = 200
+HARD_MAX_EDGES = 400
+
+
+def graph_limits(storage) -> tuple:
+    """节点/连线数量闸（设置「自动化 AI → 超时与上限」，0 = 内置 30/60）。
+
+    只给「新图落库」那一侧的 `auto_graph.normalize(..., limits)`——存量图在
+    执行、载入、作为改图底稿时不查数量（事后把上限调小，不该让已保存的
+    任务跑不动；见 auto_graph.NO_LIMIT）。"""
+    scene = (storage.get_setting("ai", {}) or {}).get("auto") or {}
+    return (min(limit_of(scene, "max_nodes", auto_graph.MAX_NODES), HARD_MAX_NODES),
+            min(limit_of(scene, "max_edges", auto_graph.MAX_EDGES), HARD_MAX_EDGES))
+
+
 def _scene_temp(scene: dict, fallback: float) -> float:
     try:
         value = float((scene or {}).get("temperature", -1))
@@ -197,7 +214,8 @@ def _project_digest(storage) -> str:
 
 
 def _compile_system_prompt(schema_digest: str, project_digest: str,
-                           base_graph: dict | None = None) -> str:
+                           base_graph: dict | None = None,
+                           node_limit: int | None = None) -> str:
     if base_graph:
         head = (
             "你是自动化流程的**修改器**。下面给你一张当前流程图和用户的调整要求，"
@@ -212,6 +230,7 @@ def _compile_system_prompt(schema_digest: str, project_digest: str,
             "你要把它翻译成一张**可复用的节点图**，然后调用 emit_graph 提交。\n\n"
             "规则：\n"
         )
+    limit = node_limit or auto_graph.MAX_NODES
     return (
         head
         + "1. 节点必须具体、可直接执行——每个参数都要填好，不要留空让用户去猜；\n"
@@ -223,7 +242,11 @@ def _compile_system_prompt(schema_digest: str, project_digest: str,
         "**真实路径**，绝对不要编造路径；since 用 7d / 30d 这类相对写法；\n"
         "5. ai_generate 的 prompt 要写清楚「产出什么、什么结构、什么口吻」——"
         "这段文字每次执行都会用到，用户之后也只会改这里，所以要写得自足；\n"
-        "6. 节点控制在 2~5 个，别为了凑数拆分；edges 把数据流串起来；\n"
+        # 上限来自设置（graph_limits），别写死数字：模型照着旧数字自我限制，
+        # 用户调到 200 也只会交 5 个节点（AGENTS 里小说那条同坑）
+        f"6. 节点数按需求来：简单流程 2~5 个就够，别为了凑数拆分；"
+        f"用户明确要长链路、多分支就照做——**这张图最多 {limit} 个节点**，"
+        f"超出会被校验拒绝；edges 把数据流串起来；\n"
         "7. 数据必须真实：提示词里要写明只能用上游数据里的事实，查不到就写「无数据」；\n"
         "8. 需要在本机执行命令（构建 / 查询 / 导出）时用 shell_run；多步取数、"
         "格式转换、组合调用这类逻辑写成 script_run 脚本（Python 走系统解释器，"
@@ -429,7 +452,8 @@ def _compile_self_heal(storage, goal: str, graph: dict, error: str) -> tuple:
         return None, ""
     try:
         fixed = auto_graph.normalize({"nodes": raw.get("nodes"),
-                                      "edges": raw.get("edges")})
+                                      "edges": raw.get("edges")},
+                                     graph_limits(storage))
     except auto_graph.GraphInvalid as exc:
         log.warning("编译自修复的图不合法：%s", exc)
         return None, ""
@@ -457,7 +481,7 @@ def compile_graph(storage, goal: str, *, name: str = "",
     base = None
     if base_graph:
         try:
-            base = auto_graph.normalize(base_graph)
+            base = auto_graph.normalize(base_graph, auto_graph.NO_LIMIT)
         except auto_graph.GraphInvalid as exc:
             return {"graph": {}, "notes": "",
                     "error": f"当前流程不合法，无法在此基础上调整：{exc}"}
@@ -468,7 +492,8 @@ def compile_graph(storage, goal: str, *, name: str = "",
 
     _step(on_step, _STEP_CONTEXT, "running")
     system = _compile_system_prompt(_schema_digest(storage.path),
-                                    _project_digest(storage), base_graph=base)
+                                    _project_digest(storage), base_graph=base,
+                                    node_limit=graph_limits(storage)[0])
     _step(on_step, _STEP_CONTEXT, "ok")
     if base is not None:
         user_content = (f"任务名称：{name or '（未命名）'}\n\n"
@@ -512,7 +537,8 @@ def compile_graph(storage, goal: str, *, name: str = "",
     _step(on_step, _STEP_VERIFY, "running")
     try:
         graph = auto_graph.normalize({"nodes": raw.get("nodes"),
-                                      "edges": raw.get("edges")})
+                                      "edges": raw.get("edges")},
+                                     graph_limits(storage))
     except auto_graph.GraphInvalid as exc:
         _step(on_step, _STEP_VERIFY, "failed")
         return {"graph": {}, "notes": "",
@@ -1676,7 +1702,8 @@ def _is_go_signal(text: str) -> bool:
 
 
 def _flow_chat_system_prompt(name: str, base: dict | None,
-                             schema_digest: str, project_digest: str) -> str:
+                             schema_digest: str, project_digest: str,
+                             node_limit: int | None = None) -> str:
     """对话式编排智能体：先谈方案、说「开始执行」才动图、出图自动试跑。"""
     head = (
         "你是自动化流程的**编排智能体**，和用户对话式地搭建与修改节点图。"
@@ -1702,6 +1729,10 @@ def _flow_chat_system_prompt(name: str, base: dict | None,
         + "本项目数据库可用表（只读）：\n" + schema_digest + "\n\n"
         + "已配置的 Git 项目：\n" + (project_digest or "（无）") + "\n\n"
         + f"任务名称：{name or '（未命名）'}\n"
+        # 数字来自设置（graph_limits）：写死会让模型照着旧数字自我限制
+        + f"\n节点数上限：{node_limit or auto_graph.MAX_NODES} 个"
+          "（超出提交会被校验拒绝）——用户要长链路、多分支就照做，"
+          "别自己把流程掐小。\n"
     )
 
 
@@ -1735,7 +1766,7 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
     base = None
     if base_graph:
         try:
-            base = auto_graph.normalize(base_graph)
+            base = auto_graph.normalize(base_graph, auto_graph.NO_LIMIT)
         except auto_graph.GraphInvalid as exc:
             return {"reply": "", "graph": None,
                     "error": f"当前流程不合法：{exc}"}
@@ -1745,7 +1776,8 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
 
     head = _append_persona(
         _flow_chat_system_prompt(name, base, _schema_digest(storage.path),
-                                 _project_digest(storage)), scene)
+                                 _project_digest(storage),
+                                 node_limit=graph_limits(storage)[0]), scene)
     # 编排会话也会越聊越长（图 JSON + 表结构本身就占地方）：越过设置里的上下文
     # 临界就把最早几轮压成摘要，拼进 system 继续带着走
     kept, summary = fit_history(
@@ -1825,7 +1857,8 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
         if not problem:
             try:
                 submitted = auto_graph.normalize({"nodes": raw.get("nodes"),
-                                                  "edges": raw.get("edges")})
+                                                  "edges": raw.get("edges")},
+                                                 graph_limits(storage))
             except auto_graph.GraphInvalid as exc:
                 problem = f"流程不合法：{exc}"
         if problem:
@@ -2045,7 +2078,10 @@ def run_task(storage, task: dict, *, trigger: str = "schedule", run_id=None,
                 "deliver_msg": deliver_msg}
 
     try:
-        graph = auto_graph.normalize(task.get("graph") or {})
+        # 存量图不再查数量闸（闸在保存/提交那一侧，见 graph_limits）：
+        # 事后把上限调小，不该让已经保存好的任务跑不动
+        graph = auto_graph.normalize(task.get("graph") or {},
+                                     auto_graph.NO_LIMIT)
     except auto_graph.GraphInvalid as exc:
         error = f"任务流程不合法：{exc}"
         step = {"node_id": "", "type": "", "title": "检查流程", "status": "failed",

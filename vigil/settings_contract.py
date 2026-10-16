@@ -115,7 +115,11 @@ DEFAULTS: dict[str, Any] = {
         "auto": {"connection_id": "", "model": "",
                  "system_extra": "", "temperature": -1, "max_tokens": 4000,
                  "timeout_sec": 0, "tool_calls": 0, "tool_turns": 0,
-                 "flow_turns": 0, "max_repairs": 0},
+                 "flow_turns": 0, "max_repairs": 0,
+                 # 画布/落图的节点与连线数量闸（0 = 内置 30/60，见
+                 # auto_engine.graph_limits）；只管「新图落库」那一侧，
+                 # 存量任务照常执行与改图
+                 "max_nodes": 0, "max_edges": 0},
     },
     "notify": {
         "toast": True,
@@ -819,6 +823,9 @@ def ai_view(stored: dict | None) -> dict:
         "tool_turns": _clamp_field(auto_raw, "tool_turns", 0, 30, 0),
         "flow_turns": _clamp_field(auto_raw, "flow_turns", 0, 20, 0),
         "max_repairs": _clamp_field(auto_raw, "max_repairs", 0, 10, 0),
+        # 节点/连线数量闸（0 = 内置 30/60；区间与 auto_engine 的硬顶一致）
+        "max_nodes": _clamp_field(auto_raw, "max_nodes", 0, 200, 0),
+        "max_edges": _clamp_field(auto_raw, "max_edges", 0, 400, 0),
     })
     return {"ssh": ssh,
             "notes": scene(raw.get("notes") or {}),

@@ -1840,5 +1840,53 @@ class ChildConsoleGuardTest(unittest.TestCase):
             + "\n  ".join(offenders))
 
 
+class GraphSizeLimitTest(EngineTestBase):
+    """节点/连线数量闸读设置（ai.auto.max_nodes/max_edges，0 = 内置 30/60）：
+    提示词里的数字必须由设置算出来（写死会让模型照着旧数字自我限制），
+    闸只拦「新图落库」，存量图在执行侧照常跑。"""
+
+    def _nodes(self, n):
+        return [{"id": f"n{i}", "type": "ai_generate", "params": {"prompt": "x"}}
+                for i in range(n)]
+
+    def test_compile_prompt_carries_configured_limit(self):
+        captured = {}
+        def spy(messages, *a, **kw):
+            captured["system"] = messages[0]["content"]
+            return _emit_graph(self._nodes(1)), None
+        self.storage.set_setting("ai", {"auto": {"max_nodes": 120}})
+        with mock.patch("vigil.reports.llm_tool_turn", side_effect=spy), self.cfg():
+            E.compile_graph(self.storage, "写周报")
+        self.assertIn("120", captured.get("system", ""))
+        self.assertNotIn("最多 30 个节点", captured.get("system", ""))
+
+    def test_flow_chat_prompt_carries_configured_limit(self):
+        captured = {}
+        def spy(messages, *a, **kw):
+            captured["system"] = messages[0]["content"]
+            return {"role": "assistant", "content": "好的"}, None
+        self.storage.set_setting("ai", {"auto": {"max_nodes": 250}})   # 超硬顶 → 收顶
+        with mock.patch("vigil.reports.llm_tool_turn", side_effect=spy), self.cfg():
+            E.flow_chat_turn(self.storage, [{"role": "user", "content": "先聊聊"}],
+                             name="t")
+        self.assertIn(str(E.HARD_MAX_NODES), captured.get("system", ""))
+
+    def test_compile_submit_over_limit_rejected_with_real_number(self):
+        """模型交了超限的图：回执要点名真实上限，不能只说「不合法」。"""
+        self.storage.set_setting("ai", {"auto": {"max_nodes": 2}})
+        with self.llm_tool(_emit_graph(self._nodes(3))), self.cfg():
+            result = E.compile_graph(self.storage, "长流程")
+        self.assertIn("不能超过 2 个", result["error"])
+
+    def test_run_task_executes_existing_graph_over_limit(self):
+        """已保存的图在上限被调小之后照样能跑（闸在新图落库那一侧）。"""
+        task = self.make_task({"nodes": self._nodes(3), "edges": []})
+        self.storage.set_setting("ai", {"auto": {"max_nodes": 2}})
+        with self.llm("周报正文"), self.cfg():
+            out = E.run_task(self.storage, task, trigger="manual")
+        self.assertNotIn("不合法", str(out.get("error") or ""))
+
+
+
 if __name__ == "__main__":
     unittest.main()

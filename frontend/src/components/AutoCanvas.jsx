@@ -23,6 +23,7 @@ import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from 'react';
 import {
+  AimOutlined,
   ApiOutlined,
   BellOutlined,
   CheckCircleFilled,
@@ -184,6 +185,48 @@ export default function AutoCanvas({
   const [pendingBranch, setPendingBranch] = useState('');
   const [dragging, setDragging] = useState(false);
   const [hint, setHint] = useState('');
+  /* 焦点跟随：执行时把正在跑的节点平移到视野正中（缩放不动）。
+     开关持久化在 localStorage，默认开。三条例外让画布不乱跳：
+     ① 节点整个已经在视野里 → 不动（同小说「跟写」只在需要时才动的口径）；
+     ② 用户正在拖（平移 / 拖节点）→ 暂停跟随，手动的优先；
+     ③ 只有程序化移动才挂 transition——手动平移时若带着过渡，画布会跟在
+        鼠标后面（所以 startPan / startNodeDrag 里要把 glide 立刻摘掉）。 */
+  const [follow, setFollow] = useState(
+    () => localStorage.getItem('vigil_auto_follow') !== '0');
+  const [glide, setGlide] = useState(false);
+  const glideTimer = useRef(0);
+
+  const runningId = useMemo(() => {
+    const byId = statusById || {};
+    const hit = nodes.find((n) => byId[n.id] === 'running');
+    return hit ? hit.id : '';
+  }, [nodes, statusById]);
+
+  useEffect(() => {
+    if (!follow || dragging || !runningId) return;
+    const el = wrapRef.current;
+    const node = nodes.find((n) => n.id === runningId);
+    if (!el || !node) return;
+    const rect = el.getBoundingClientRect();
+    const k = view.k;
+    const w = NODE_W * k;
+    const h = (heightsRef.current[runningId] || NODE_MIN_H) * k;
+    const sx = view.x + (node.x || 0) * k;
+    const sy = view.y + (node.y || 0) * k;
+    const margin = 24;      // 只防「贴边被裁」：整卡可见就不动（刚点过「适应」不该被拉回正中）
+    if (sx >= margin && sy >= margin
+      && sx + w <= rect.width - margin && sy + h <= rect.height - margin) return;
+    setGlide(true);
+    setView((v) => ({
+      ...v,
+      x: (rect.width - w) / 2 - (node.x || 0) * v.k,
+      y: (rect.height - h) / 2 - (node.y || 0) * v.k,
+    }));
+    clearTimeout(glideTimer.current);
+    glideTimer.current = setTimeout(() => setGlide(false), 380);
+  }, [runningId, follow, dragging, nodes, view]);
+
+  useEffect(() => () => clearTimeout(glideTimer.current), []);
 
   // 拖动状态上抛（右侧检查器拖动期间隐藏）——在事件回调里同步调，
   // 不走 effect：慢一帧就会让面板闪现
@@ -313,6 +356,7 @@ export default function AutoCanvas({
       return;
     }
     onSelect(node.id);
+    setGlide(false);        // 手动拖：过渡必须立刻摘掉，不然画布跟在鼠标后面
     dragRef.current = {
       kind: 'node', id: node.id, sx: event.clientX, sy: event.clientY,
       ox: node.x || 0, oy: node.y || 0, k: view.k, moved: false,
@@ -329,6 +373,7 @@ export default function AutoCanvas({
     setPending(null);
     setPendingBranch('');
     onSelect(null);
+    setGlide(false);        // 同上：平移起手就取消程序化过渡
     dragRef.current = {
       kind: 'pan', sx: event.clientX, sy: event.clientY, ox: view.x, oy: view.y,
     };
@@ -522,6 +567,22 @@ export default function AutoCanvas({
         </button>
         <button
           type="button"
+          className={`auto-zoom-btn auto-zoom-follow${follow ? ' on' : ''}`}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={() => setFollow((f) => {
+            const next = !f;
+            localStorage.setItem('vigil_auto_follow', next ? '1' : '0');
+            return next;
+          })}
+          title={follow
+            ? '执行时自动把正在跑的节点移到视野正中（点击关闭跟随）'
+            : '当前不会自动移动画布，点击开启「跟随执行节点」'}
+        >
+          <AimOutlined />
+          跟随
+        </button>
+        <button
+          type="button"
           className="auto-zoom-btn auto-zoom-fit"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={fitView}
@@ -553,6 +614,7 @@ export default function AutoCanvas({
 
       <div
         data-pan="1"
+        className={`auto-layer${glide ? ' is-gliding' : ''}`}
         style={{
           position: 'absolute', left: 0, top: 0,
           width: bounds.w, height: bounds.h,

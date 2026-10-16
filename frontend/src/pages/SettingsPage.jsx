@@ -657,6 +657,8 @@ export default function SettingsPage({
             tool_turns: s.ai?.auto?.tool_turns ?? 0,
             flow_turns: s.ai?.auto?.flow_turns ?? 0,
             max_repairs: s.ai?.auto?.max_repairs ?? 0,
+            max_nodes: s.ai?.auto?.max_nodes ?? 0,
+            max_edges: s.ai?.auto?.max_edges ?? 0,
           },
         },
         ...(uiPass ? { ui_password: uiPass } : {}),

@@ -55,13 +55,13 @@ class SettingsPayloadContractTest(unittest.TestCase):
                 self.assertIn(f"{key}:", body)
 
     def test_auto_scene_limits_are_sent(self):
-        """自动化 AI 的超时与四道上限同样要显式在 payload 里。"""
+        """自动化 AI 的超时与几道上限同样要显式在 payload 里。"""
         parts = re.split(r"\n          (ssh|notes|novel|github|auto): \{", _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
         body = bodies["auto"]
         for key in ("timeout_sec", "tool_calls", "tool_turns",
-                    "flow_turns", "max_repairs"):
+                    "flow_turns", "max_repairs", "max_nodes", "max_edges"):
             with self.subTest(key=key):
                 self.assertIn(f"{key}:", body)
         panel = (JS.parent / "settings" / "panels" / "AiScenePanel.jsx") \

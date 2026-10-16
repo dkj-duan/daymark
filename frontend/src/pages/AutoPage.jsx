@@ -18,8 +18,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   App as AntApp, Button, Dropdown, Input, InputNumber, Modal, Popconfirm,
-  Popover, Segmented, Select, Switch, Tag, Tooltip,
+  Popover, Segmented, Select, Switch, Tag, TimePicker, Tooltip,
 } from 'antd';
+import dayjs from 'dayjs';
 import {
   ArrowLeftOutlined, ArrowUpOutlined, ClockCircleOutlined, CloseOutlined,
   DeleteOutlined, DownOutlined, HistoryOutlined, MoreOutlined,
@@ -94,6 +95,7 @@ export default function AutoPage() {
 
   // 自动保存：saved / saving / dirty / error 四态，顶栏显示状态字
   const [saveState, setSaveState] = useState('saved');
+  const [saveErr, setSaveErr] = useState('');   // 最近一次保存失败的原因（状态字 tooltip）
   const [savedAt, setSavedAt] = useState(0);
   const savingRef = useRef(false);
   const pendingSaveRef = useRef(false);
@@ -303,6 +305,7 @@ export default function AutoPage() {
         setEdges(res.task.graph?.edges || []);
         setDirty(false);
         setSaveState('saved');
+        setSaveErr('');
         setSavedAt(Date.now());
       } else {
         setSaveState('dirty');
@@ -310,6 +313,8 @@ export default function AutoPage() {
       return res.task;
     } catch (err) {
       setSaveState('error');
+      // 原因挂到状态字上（超限/成环这些是带数字的具体提示，只标红等于没说）
+      setSaveErr(err.message || '保存失败');
       if (!quiet) message.error(err.message || '保存失败');
       return null;
     } finally {
@@ -609,6 +614,35 @@ export default function AutoPage() {
     }
   }, [current?.id, message]);
 
+  /* 历史会话回看：「新对话」开新段后，旧段全靠这个列表找回（没有入口时
+     旧会话等于丢了——2026-10 真实反馈「会话历史怎么看不到了」）。
+     列表在弹层打开时才拉，切到某段即整段载入。 */
+  const [histOpen, setHistOpen] = useState(false);
+  const [chatSessions, setChatSessions] = useState(null);
+  const loadChatSessions = useCallback(async () => {
+    if (!current?.id) return;
+    try {
+      const d = await api('GET', `/api/auto/chats?task_id=${current.id}`);
+      setChatSessions(d.sessions || []);
+    } catch { setChatSessions([]); }
+  }, [current?.id]);
+  const openChatSession = useCallback(async (sid) => {
+    try {
+      const d = await api('GET',
+        `/api/auto/chat?task_id=${current?.id}&session_id=${sid}`);
+      if (!d.session) return;
+      setChatSessionId(d.session.id);
+      chatSessionTaskRef.current = current?.id ?? null;
+      chatLoadedRef.current = current?.id ?? null;
+      setChatMsgs((d.messages || []).map((m) => ({
+        role: m.role, content: m.content,
+        applied: !!m.applied, isErr: !!m.is_err,
+      })));
+    } catch (err) {
+      message.error(err.message || '载入历史会话失败');
+    }
+  }, [current?.id, message]);
+
   // ---------- 运行 / 任务管理 ----------
 
   const runNow = useCallback(async () => {
@@ -904,10 +938,14 @@ export default function AutoPage() {
               schedule: { kind: 'interval', hours: hours || 24 },
             })} />
         ) : (
-          <Input size="small" className="auto-sched-time" placeholder="09:00"
-            value={current?.schedule?.time || '09:00'}
-            onChange={(e) => patchCurrent({
-              schedule: { ...(current?.schedule || DAILY_SCHEDULE), time: e.target.value },
+          /* 时刻用选择器，别让人手敲「09:00」——手写框能存进任何字符串，
+             还得靠后端 _valid_schedule 兜底报错 */
+          <TimePicker size="small" className="auto-sched-time" format="HH:mm"
+            allowClear={false}
+            value={dayjs(current?.schedule?.time || '09:00', 'HH:mm')}
+            onChange={(v) => patchCurrent({
+              schedule: { ...(current?.schedule || DAILY_SCHEDULE),
+                          time: (v || dayjs('09:00', 'HH:mm')).format('HH:mm') },
             })} />
         )}
       </div>
@@ -949,7 +987,8 @@ export default function AutoPage() {
         <span className="auto-work-meta">{lastText}</span>
         <span className="auto-work-gap" />
         <span className={`auto-work-save${saveState === 'error' ? ' is-err' : ''}`}
-          onClick={saveState === 'error' ? () => doSaveRef.current?.(true) : undefined}
+          title={saveState === 'error' ? (saveErr || '保存失败，点击重试') : undefined}
+          onClick={saveState === 'error' ? () => doSaveRef.current?.() : undefined}
           role={saveState === 'error' ? 'button' : undefined}
           tabIndex={saveState === 'error' ? 0 : undefined}>
           {saveText}
@@ -1066,9 +1105,38 @@ export default function AutoPage() {
                   <span className="auto-aibar-count">{chatMsgs.length} 条对话</span>
                 )}
                 <span className="auto-aibar-spacer" />
+                {current?.id && (
+                  <Popover key={`hist-${current.id}`} open={histOpen}
+                    onOpenChange={(o) => { setHistOpen(o); if (o) loadChatSessions(); }}
+                    trigger="click" placement="topRight"
+                    content={
+                      <div className="auto-chat-hist">
+                        {chatSessions === null && (
+                          <div className="auto-chat-hist-empty">加载中…</div>
+                        )}
+                        {chatSessions?.length === 0 && (
+                          <div className="auto-chat-hist-empty">还没有历史会话</div>
+                        )}
+                        {(chatSessions || []).map((s) => (
+                          <button type="button" key={s.id}
+                            className={`auto-chat-hist-item${s.id === chatSessionId ? ' on' : ''}`}
+                            onClick={() => { setHistOpen(false); openChatSession(s.id); }}>
+                            <span className="auto-chat-hist-when">{fmtAgo(s.updated_at)}</span>
+                            <span className="auto-chat-hist-n">{s.msg_count} 条</span>
+                            <span className="auto-chat-hist-ex">{s.excerpt || '（空会话）'}</span>
+                          </button>
+                        ))}
+                      </div>
+                    }>
+                    <Button type="text" size="small" icon={<HistoryOutlined />}
+                            title="回看这个任务的历史编排会话">
+                      历史
+                    </Button>
+                  </Popover>
+                )}
                 {chatMsgs.length > 0 && (
                   <Button type="text" size="small" onClick={newChat}
-                          title="旧对话保留在库里，任务里随时可回看">
+                          title="开一段新会话（旧的可在「历史」里回看）">
                     新对话
                   </Button>
                 )}

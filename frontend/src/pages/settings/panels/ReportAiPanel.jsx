@@ -132,11 +132,12 @@ export default function ReportAiPanel({
             options={WEEKDAY_OPTIONS}
             onChange={(v) => setReport({ weekly_day: v })}
           />
-          <Input
+          <TimePicker
             className="w-time"
-            placeholder="18:00"
-            value={report.weekly_time ?? '18:00'}
-            onChange={(e) => setReport({ weekly_time: e.target.value })}
+            allowClear={false}
+            format="HH:mm"
+            value={dayjs(report.weekly_time || '18:00', 'HH:mm')}
+            onChange={(v) => v && setReport({ weekly_time: v.format('HH:mm') })}
           />
           <PresetChips
             items={TIME_PRESETS}
