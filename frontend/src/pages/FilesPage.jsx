@@ -1532,8 +1532,12 @@ export default function FilesPage({ go }) {
                   <div className="fm-list fm-scroll switch-enter" ref={listRef} tabIndex={0}
                     key={loc.path} onKeyDown={onListKey}
                     onClick={(e) => {
-                      clearTimeout(renameTimerRef.current);
-                      if (e.target === e.currentTarget) { setSel(new Set()); setActiveName(null); }
+                      // 只有点空白处才撤销改名定时——点行的点击会冒泡到这里，
+                      // 不加 if 会把行内刚挂上的改名定时器当场杀掉（2026-10 实测复现）
+                      if (e.target === e.currentTarget) {
+                        clearTimeout(renameTimerRef.current);
+                        setSel(new Set()); setActiveName(null);
+                      }
                     }}>
                     {visible.length === 0 ? (
                       <div className="fm-empty">
