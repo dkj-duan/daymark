@@ -645,10 +645,10 @@ export default function FilesPage({ go }) {
     // 双击前奏（500ms 内同一行的第二击）交给 onDoubleClick 打开，不许改名
     const rapid = !!last && last.name === entry.name && now - last.at < SLOW_CLICK_MS;
     const cur = selRef.current;
-    // 资源管理器口径：只有「名称上、无修饰键、这行本来就是唯一选中」的慢二次
-    // 单击才触发改名——首次单击只负责选中，多选里的点击先收成单行（下次再改名）
-    const onName = !!(ev.target.closest && ev.target.closest('.fm-name'));
-    const wasSole = onName && cur.size === 1 && cur.has(entry.name)
+    // 资源管理器口径：「无修饰键、这行本来就是唯一选中」的慢二次单击才触发改名。
+    // 整行可触发、不限名称区域——短文件名右侧的空白点不到 .fm-name 就会没反应
+    // （2026-10 用户反馈）。首次单击只负责选中，多选里的点击先收成单行（下次再改名）。
+    const wasSole = cur.size === 1 && cur.has(entry.name)
       && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey;
     lastClickRef.current = { name: entry.name, at: now };
     clearTimeout(renameTimerRef.current);
