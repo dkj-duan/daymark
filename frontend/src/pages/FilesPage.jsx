@@ -1246,7 +1246,8 @@ export default function FilesPage({ go }) {
           <span>索引任务出错：{idx.error}</span>
           <Button size="small" onClick={() => openRoots(false)}>调整目录并重试</Button>
         </div>
-      ) : (!searchRes && idx?.needs_rebuild && !idx?.running) ? (
+      ) : (!searchRes && idx?.needs_rebuild && !idx?.running
+        && (idx?.roots || []).length) ? (
         <div className="fm-index-bar fm-index-warn">
           <span>
             索引结构已升级，需要重建后才能搜索（旧索引已清空；

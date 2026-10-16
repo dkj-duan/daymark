@@ -23,6 +23,10 @@ schema v3（2026-10 存储瘦身，对齐成熟工具的「最小字段集」原
   主表 LIKE，内容检索显式不可用，由调用方在 parsed.errors 报出来）。
   contentless 表读列值只会拿到 None（不报错），所以本模块对 FTS 的读法
   只允许 rowid / MATCH——测试 test_fts_column_values_never_read 钉住。
+- 正文分词（util.content_seg / _content_runs，两边同改）＝ **CJK 逐字 +
+  字母数字整词/前缀**：内容检索因此是「词 + CJK 子串」语义、不是 ASCII
+  子串——全逐字会把超热单字母（如 import 的 i）当短语位置锚，932MB 真库
+  实测一次 MATCH 1.2 秒；名称分词保持全逐字（子串语义、且名字短不热）。
 - user_version=3：版本不符的旧库**整库清空重建**（旧列没法原地改，索引是
   可重建缓存，绝不 ALTER 用户数据），重建后 VACUUM 让瘦身真正落盘（DROP
   只挂 freelist 不缩文件），并置 upgraded 标记——门面收到后把主库
@@ -42,7 +46,8 @@ import os
 import sqlite3
 import threading
 
-from .util import _like_token, fts_match, fts_seg_text
+from .util import (_like_token, content_seg, fts_match, fts_seg_text,
+                   is_hanzi)
 
 log = logging.getLogger("vigil.storage")
 
@@ -137,20 +142,32 @@ def _path_expr(alias: str = "") -> str:
             f" ELSE {a}dir || '\\' || {a}name END")
 
 
-def _alnum_runs(token: str) -> list:
-    """把一个查询词切成字母数字片段（标点只作边界，不进片段）。
+def _content_runs(token: str) -> list:
+    """把正文查询词切成 (kind, run)：'cjk'（逐字片段）/ 'word'（字母数字整词）。
 
-    与 fts_match 的「纯字母数字才包短语」同因：unicode61 会丢标点，带标点
-    的短语会失真——内容检索按片段共现处理（见 file_index_content_cond）。"""
-    runs, cur = [], []
+    与 util.content_seg 的**正文索引侧分词**同口径，两边必须一起改：CJK 片段
+    在查询里拼成逐字短语（= 子串语义），整词走前缀（边打边搜也能中）。
+    替代了旧的 _alnum_runs（全文逐字切分 + 短语：热字母位置扫描 1.2s/查，
+    2026-10 全面验收在 932MB 真库语料上实测）。"""
+    runs = []
+    cur_kind, cur = None, []
+
+    def flush():
+        nonlocal cur_kind, cur
+        if cur:
+            runs.append((cur_kind, "".join(cur)))
+        cur_kind, cur = None, []
+
     for ch in str(token or ""):
-        if ch.isalnum():
-            cur.append(ch)
-        elif cur:
-            runs.append("".join(cur))
-            cur = []
-    if cur:
-        runs.append("".join(cur))
+        kind = "cjk" if is_hanzi(ch) else ("word" if ch.isalnum() else None)
+        if kind is None:
+            flush()
+            continue
+        if kind != cur_kind:
+            flush()
+            cur_kind = kind
+        cur.append(ch)
+    flush()
     return runs
 
 
@@ -204,15 +221,17 @@ class FileIndexStore:
             self._db.commit()
             if had_tables:
                 self._db.execute("VACUUM")    # 瘦身要真正缩文件
-                # WAL 模式下 VACUUM 后主文件还带着旧尾部（page_count 已是新值、
-                # getsize 却是旧字节），checkpoint(TRUNCATE) 才把它截断——否则
-                # 用户本次会话看到的库体积永远是升级前的旧数。
-                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.upgraded = had_tables
         self._db.executescript(SCHEMA)
         self._fts_ok = self._create_fts_schema(self._fts_mode)
         self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._db.commit()
+        if had_tables and self.upgraded:
+            # 清旧后主文件还带着旧尾部（page_count 已是新值、getsize 却是旧
+            # 字节），checkpoint(TRUNCATE) 才把它截断——放在建表之后，把 VACUUM
+            # 与新 schema 的页一并落定，否则本次会话 status 的 db_size 读到的
+            # 是失真值（真库副本实测读到过 4KB）。schema 升级只付这一次。
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def _create_fts_schema(self, mode: int) -> bool:
         if mode <= 0:
@@ -291,7 +310,7 @@ class FileIndexStore:
                     [(id_map[row[0]], fts_seg_text(row[1]),
                       fts_seg_text(row[8]), fts_seg_text(row[9]))
                      for row in rows if row[0] in id_map])
-                content_rows = [(id_map[row[0]], fts_seg_text(row[10]))
+                content_rows = [(id_map[row[0]], content_seg(row[10]))
                                 for row in rows if row[0] in id_map and row[10]]
                 if content_rows:
                     self._db.executemany(
@@ -475,8 +494,11 @@ class FileIndexStore:
         v3 起主表不存正文原文，内容检索**只存在于 FTS5**：不可用时返回
         (None, None)，调用方（file_index.search）要把「内容检索不可用」报进
         parsed.errors——绝不能把条件丢掉返回全量结果（静默错比报错糟得多）。
-        词形不干净（含标点）的词没法整词进 MATCH：切成字母数字片段 AND
-        （旧版是 LIKE 字面量，正文列已删换不到；片段共现对内容检索够用）。"""
+        查询口径与 util.content_seg 的正文分词同改：CJK 片段 = 逐字短语
+        （子串语义），字母数字整词 = 前缀（≥2 字）/精确（单字母）——
+        **ASCII 中段子串不再命中**（`内容:mport` 不中 import），与
+        Lucene / Windows Search 的内容检索同为词/前缀语义；这是把热字母
+        从短语位置锚上摘下来的关键（逐字短语在 932MB 真库上 1.2s/查）。"""
         tokens = [str(t) for t in (tokens or []) if str(t).strip()]
         if not tokens:
             return "", []
@@ -484,8 +506,12 @@ class FileIndexStore:
             return None, None
         parts = []
         for t in tokens:
-            for run in _alnum_runs(t):
-                parts.append('"' + " ".join(run) + '"')
+            for kind, run in _content_runs(t):
+                if kind == "cjk":
+                    parts.append('"' + " ".join(run) + '"')
+                else:
+                    parts.append('"' + run + '"*' if len(run) >= 2
+                                 else '"' + run + '"')
         if not parts:
             return None, None
         return ("fi.id IN (SELECT rowid FROM file_content_fts"

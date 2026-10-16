@@ -257,6 +257,25 @@ class ContentSearchTest(ScanBase):
         # 名称里没有「预算」，不带 内容: 前缀就搜不到——正文只在内容通道命中
         self.assertEqual(self._names("预算"), set())
 
+    def test_content_word_prefix_and_cjk_substring_semantics(self):
+        """正文检索 = ASCII 词/前缀 + CJK 子串（正文分词改词级后的锁定口径）。
+
+        动机：逐字短语会把超热单字母当位置锚（`内容:import` 的 MATCH 在
+        932MB 真库语料上 1.2s），词级后毫秒。副作用是 ASCII 中段子串不再
+        命中（`内容:mport` 不中 import）——这个取舍在此钉死，改语义先改这里。"""
+        _write(os.path.join(self.root, "code.py"), "import os  # TODO: 导入模块")
+        self.assertTrue(FI.try_begin_scan())
+        try:
+            FI.scan(self.storage, [self.root], content_roots=[self.root])
+        finally:
+            FI.end_scan()
+        self.assertEqual(self._names("内容:import"), {"code.py"})   # 整词
+        self.assertEqual(self._names("内容:impor"), {"code.py"})    # 前缀（边打边搜）
+        self.assertEqual(self._names("内容:IMPORT"), {"code.py"})   # 大小写折叠
+        self.assertEqual(self._names("内容:mport"), set())          # 中段子串：词级语义下不再命中
+        self.assertEqual(self._names("内容:导入"), {"code.py"})     # CJK 子串保留
+        self.assertEqual(self._names("内容:入模"), {"code.py"})     # CJK 中段子串同样保留
+
     def test_content_backfill_after_toggle(self):
         """先无内容口径扫一遍，再开内容重扫：既有行要补上正文（不漏）。
 
@@ -1027,6 +1046,25 @@ class ContentRootsTest(ScanBase):
         # content_roots 写法（大小写/尾分隔符差异）归一后照样对上
         self._scan([self.ra.upper() + "\\"])
         self.assertEqual(self._names("内容:甲"), {"a.txt"})
+
+    def test_drive_root_content_keys(self):
+        """盘符根必须归一到 'c:'——与 _scan_root 的 root_norm 同口径。
+
+        回归锁（2026-10 全面验收在真库副本上抓到）：归一若先 rstrip 再
+        abspath，`C:\` 会被削成裸 `C:`，而 abspath('C:') 是「盘符相对当前
+        目录」语义——真机索引根就是 C:\\ D:\\，键错位 = 内容索引静默全不
+        生效（单测当时只用普通临时目录，没拦住）。"""
+        class _St:
+            @staticmethod
+            def file_index_content_available():
+                return True
+
+            @staticmethod
+            def file_index_content_bytes():
+                return 0
+
+        ctx = FI._content_ctx(_St(), ["C:\\", "D:/", "C:"], 0)
+        self.assertEqual(ctx["roots"], {"c:", "d:"})
 
 
 class FilesSettingsViewTest(unittest.TestCase):

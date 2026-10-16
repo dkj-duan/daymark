@@ -18,6 +18,7 @@ import re
 import threading
 import time
 
+from .storage.util import is_hanzi
 from .tools import file_manager as _fm
 
 log = logging.getLogger("vigil.file_index")
@@ -71,7 +72,7 @@ def pinyin_available() -> bool:
 
 
 def _has_hanzi(name: str) -> bool:
-    return any("\u4e00" <= ch <= "\u9fff" for ch in name)
+    return any(is_hanzi(ch) for ch in name)
 
 
 def _pinyin_columns(name: str) -> tuple:
@@ -142,6 +143,22 @@ def scan(storage, roots, custom_excludes=(), on_progress=None, should_stop=None,
     return stats
 
 
+def _norm_root_key(raw) -> str:
+    """content_roots 条目 → 与 `_scan_root` 的 root_norm 同口径的键。
+
+    顺序必须是「（裸盘符补分隔符）→ expanduser → abspath → rstrip → normcase」：
+    先 rstrip 会把 `C:\` 削成裸 `C:`，而 `abspath('C:')` 是**盘符相对当前目录**
+    的语义（cwd 在别的盘时键直接错位）——真机的索引根就是盘符根，键错位 =
+    内容索引静默全不生效（2026-10 全面验收在真库副本上抓到，单测当时只用了
+    普通临时目录没拦住）。`_scan_root` 侧已经是 abspath→rstrip→normcase 的
+    顺序，两侧必须一直同口径。"""
+    text = str(raw or "").strip().strip('"')
+    if len(text) == 2 and text[1] == ":":
+        text += os.sep          # 裸 'C:'：先补成绝对路径再交给 abspath
+    text = os.path.abspath(os.path.expanduser(text))
+    return os.path.normcase(text.rstrip("\\/"))
+
+
 def _content_ctx(storage, content_roots, content_budget_mb) -> dict:
     """本轮正文摄取的共享上下文：按根开关 + 全局预算（跨根共享一份）。
 
@@ -151,8 +168,7 @@ def _content_ctx(storage, content_roots, content_budget_mb) -> dict:
     否则 has_content=0 的行会每轮被回填判定打回重写，写放大。"""
     enabled = set()
     if content_roots and storage.file_index_content_available():
-        enabled = {os.path.normcase(os.path.abspath(str(r).rstrip("\\/")))
-                   for r in content_roots if str(r).strip()}
+        enabled = {_norm_root_key(r) for r in content_roots if str(r).strip()}
     budget = max(0, int(content_budget_mb or 0)) * 1024 * 1024
     used = storage.file_index_content_bytes() if (enabled and budget) else 0
     return {"roots": enabled, "budget": budget, "used": used, "capped": False}
@@ -203,7 +219,10 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
                 content = ""
                 if content_on and not is_dir:
                     content = _fm.read_text_snippet(path)
-                    ctx["used"] += len(content)
+                    # 按实际摄取的 utf8 字节记账（与 file_index_content_bytes
+                    # 的字节基线同单位；用 len(chars) 会让中文语料差 3 倍，
+                    # 跨重启一个数一个单位，预算闸就成了一笔糊涂账）
+                    ctx["used"] += len(content.encode("utf-8", "ignore"))
                     if ctx["budget"] and ctx["used"] >= ctx["budget"]:
                         ctx["capped"] = True
                 # 列序 = storage.index_store.FILE_ROW_COLS（唯一真源）；
@@ -300,7 +319,7 @@ def reindex_paths(storage, roots, paths, content_roots=(), content_budget_mb=0):
                 and (not ctx["budget"] or ctx["used"] < ctx["budget"]))
         if want:
             content = _fm.read_text_snippet(path)
-            ctx["used"] += len(content)
+            ctx["used"] += len(content.encode("utf-8", "ignore"))   # 字节口径，同 scan
             if ctx["budget"] and ctx["used"] >= ctx["budget"]:
                 ctx["capped"] = True
                 if not budget_logged:

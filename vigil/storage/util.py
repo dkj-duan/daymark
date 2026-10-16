@@ -109,8 +109,41 @@ def fts_seg_text(text) -> str:
     拆成单字后查询侧用同款切分包成短语，才能得到与 LIKE 一致的子串匹配
     （"日志" 能命中 "开发日志"）。作为 SQLite 函数 fts_seg 注册在连接上，
     同步触发器与回填都走它，保证索引与查询两侧切分口径永远一致。
-    """
+    （名称索引用这份；正文索引用 content_seg——全逐字会把热字母当短语位置
+    锚，真库实测一次 1.2 秒，见 content_seg。）"""
     return " ".join(text or "")
+
+
+def is_hanzi(ch: str) -> bool:
+    """单字是否汉字。放 storage.util 是因为 domain（file_index 的拼音自愈）与
+    storage（正文分词）两侧都要用，storage 不许反向 import domain。"""
+    return "一" <= ch <= "鿿"
+
+
+def content_seg(text) -> str:
+    """正文索引侧分词：**CJK 逐字、字母数字串整段**（词 + 前缀语义）。
+
+    与名称索引的 fts_seg_text（全程逐字）刻意不同：正文若也全逐字，查询短语
+    会把超热的单字母（如 import 的 i）当位置锚逐个扫——932MB 真库语料实测
+    一次 MATCH 1.2 秒（2026-10 全面验收）。改成词级后 ASCII 走词/前缀
+    （与 Lucene / Windows Search 的内容检索同口径；中段子串不再命中——
+    `内容:mport` 不中 import），CJK 保持逐字（"预算" 短语 = 子串语义不变）。
+    查询侧口径在 index_store._content_runs，两边必须一起改（有测试锁）。"""
+    out, word = [], []
+    for ch in str(text or ""):
+        if is_hanzi(ch):
+            if word:
+                out.append("".join(word))
+                word = []
+            out.append(ch)
+        elif ch.isalnum():
+            word.append(ch)
+        elif word:
+            out.append("".join(word))
+            word = []
+    if word:
+        out.append("".join(word))
+    return " ".join(out)
 
 
 def fts_match(q: str):
