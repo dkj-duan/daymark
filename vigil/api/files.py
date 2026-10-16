@@ -276,7 +276,8 @@ class FilesApiMixin:
         if err or not text:
             raise ApiError(400, f"AI 起名失败：{err or '空回复'}")
         try:
-            parsed = reports.parse_json_block(text)
+            from ..novels import parse_json_block   # JSON 抠取唯一实现（reports 没有它，
+            parsed = parse_json_block(text)         # 旧引用 AttributeError 被吞成「回包不是 JSON」）
         except Exception:
             log.warning("AI 起名回包不是 JSON：%s", str(text)[:200])
             parsed = None
