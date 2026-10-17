@@ -668,5 +668,57 @@ class ImageToolsApiTest(unittest.TestCase):
             self.assertEqual(sizes, [(80, 120), (80, 120)])
 
 
+@unittest.skipUnless(HAS_PIL and image_tools.cv2_available(), "需要 Pillow + OpenCV")
+class WatermarkBatchResilienceTest(unittest.TestCase):
+    """坏图不许毁整批：旧照修复 / 去水印两条批处理链要把单张错误收进 failed。
+    以前两个循环只捕 ImageToolsError，坏图抛 PIL.UnidentifiedImageError
+    （OSError 子类）直接穿透 → 整批 500、已处理结果全丢。"""
+
+    def test_auto_restore_bad_image_only_fails_that_row(self):
+        files = [
+            ("good1.png", _png_bytes(64, 48, (200, 190, 180, 255))),
+            ("bad.png", b"this is not an image"),
+            ("good2.png", _png_bytes(64, 48, (30, 60, 90, 255))),
+        ]
+        outputs, failed = image_tools.process_watermark_remove(files, {
+            "auto": True, "algo": "telea", "mode": "light",
+            "sensitivity": 28, "sharpen": 80, "face": False,
+        })
+        self.assertEqual(len(outputs), 2, f"其余图应照常产出：{failed}")
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["name"], "bad.png")   # 行级错误点名到文件
+        self.assertTrue(failed[0]["error"])
+        names = {n for n, _ in outputs}
+        self.assertTrue(any(n.startswith("good1") for n in names))
+        self.assertTrue(any(n.startswith("good2") for n in names))
+
+    def test_inpaint_bad_image_only_fails_that_row(self):
+        files = [
+            ("good1.png", _png_bytes(64, 48)),
+            ("bad.png", b"\x00\x01 not an image"),
+            ("good2.png", _png_bytes(64, 48, (10, 200, 10, 255))),
+        ]
+        outputs, failed = image_tools.process_watermark_remove(files, {
+            "algo": "telea",
+            "areas": [{"type": "rect", "x": 8, "y": 8, "w": 20, "h": 12}],
+        })
+        self.assertEqual(len(outputs), 2, f"其余图应照常产出：{failed}")
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["name"], "bad.png")
+        self.assertTrue(failed[0]["error"])
+
+    def test_inpaint_first_image_unreadable_is_422(self):
+        """选区坐标锚定在首图上，首图读不出来就没有坐标基准 → 整单 422
+        说明白，而不是静默错位修补。"""
+        files = [("bad.png", b"junk"), ("good.png", _png_bytes(64, 48))]
+        with self.assertRaises(image_tools.ImageToolsError) as ctx:
+            image_tools.process_watermark_remove(files, {
+                "algo": "telea",
+                "areas": [{"type": "rect", "x": 8, "y": 8, "w": 20, "h": 12}],
+            })
+        self.assertEqual(ctx.exception.status, 422)
+        self.assertIn("首图", ctx.exception.message)
+
+
 if __name__ == "__main__":
     unittest.main()

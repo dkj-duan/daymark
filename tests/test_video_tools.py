@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -231,6 +232,23 @@ class BuildArgsTest(unittest.TestCase):
             vt.build_args("not-a-tool", {}, [r"C:\a.mp4"], r"C:\b.mp4", "ffmpeg")
         self.assertEqual(ctx.exception.status, 400)
 
+    def test_trim_end_before_start_is_400(self):
+        """end <= start 必须报错：以前静默跳过 -t，输出 [start→文件尾]，
+        用户看到的是「裁剪没生效」。与音频 _trim_windows 同口径。"""
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            for opt in ({"start": 5, "end": 3}, {"start": 3, "end": 3}):
+                with self.assertRaises(vt.VideoToolsError) as ctx:
+                    vt.build_args("trim", opt, [src],
+                                  os.path.join(tempfile.gettempdir(), "t.mp4"),
+                                  "ffmpeg")
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertIn("结束时间必须大于开始时间", ctx.exception.message)
+        finally:
+            os.unlink(src)
+
     def test_audio_extract_mp3(self):
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
             src = f.name
@@ -447,6 +465,63 @@ class FfmpegRealTest(unittest.TestCase):
             self.assertIn("-vf", argv2)
         finally:
             os.unlink(src)
+
+
+class UniqueOutputPathTest(unittest.TestCase):
+    """输出名唯一化（音频批量 / 视频 process_one 共用一份实现）。"""
+
+    def test_existing_names_get_numeric_suffix(self):
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "out.mp3")
+            self.assertEqual(vt.unique_output_path(p), p)   # 不存在 → 原样
+            open(p, "wb").close()
+            p1 = vt.unique_output_path(p)
+            self.assertEqual(p1, os.path.join(d, "out-1.mp3"))
+            open(p1, "wb").close()
+            self.assertEqual(vt.unique_output_path(p),
+                             os.path.join(d, "out-2.mp3"))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class RunFfmpegTimeoutTest(unittest.TestCase):
+    """run_ffmpeg 超时必须真的生效：进度模式的读循环是阻塞的，ffmpeg 卡死时
+    它永不返回，排在后面的 proc.wait(timeout) 根本排不上队（timeout_sec 曾
+    因此形同虚设）。用 sleep 型假 ffmpeg（sys.executable）验证超时与正常
+    路径，不依赖真 ffmpeg。"""
+
+    _SLEEP = "import time; time.sleep(30)"
+    _PROGRESS = ("import sys; sys.stdout.write('out_time_us=5000000\\n');"
+                 "sys.stdout.flush()")
+
+    def test_progress_mode_timeout_kills_and_raises(self):
+        started = time.monotonic()
+        with self.assertRaises(vt.VideoToolsError) as ctx:
+            vt.run_ffmpeg(
+                [sys.executable, "-c", self._SLEEP, "out.tmp"],
+                timeout=1, progress_cb=lambda p: None, duration=10.0)
+        self.assertEqual(ctx.exception.status, 500)
+        self.assertIn("超时", ctx.exception.message)
+        # 没干等 30s 的假 ffmpeg：watchdog 到点就杀
+        self.assertLess(time.monotonic() - started, 15)
+
+    def test_no_progress_timeout_raises(self):
+        with self.assertRaises(vt.VideoToolsError) as ctx:
+            vt.run_ffmpeg([sys.executable, "-c", self._SLEEP, "out.tmp"],
+                          timeout=1)
+        self.assertEqual(ctx.exception.status, 500)
+        self.assertIn("超时", ctx.exception.message)
+
+    def test_success_path_still_reports_progress(self):
+        seen = []
+        vt.run_ffmpeg(
+            [sys.executable, "-c", self._PROGRESS, "out.tmp"],
+            timeout=30, progress_cb=seen.append, duration=10.0)
+        self.assertEqual(seen, [0.5])
+
+    def test_no_progress_success_unaffected(self):
+        vt.run_ffmpeg([sys.executable, "-c", "pass", "out.tmp"], timeout=30)
 
 
 class VideoApiContractTest(unittest.TestCase):

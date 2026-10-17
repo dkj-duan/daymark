@@ -422,8 +422,11 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str, ffmpeg:
         args += ["-i", src]
         if end is not None and end != "":
             to = _sec(end)
-            if to > start:
-                args += ["-t", f"{(to - start):.3f}"]
+            # end <= start 以前被静默跳过 → 输出 [start→文件尾]，用户看到的
+            # 是「裁剪没生效」；与音频 _trim_windows 同口径直接报错
+            if to <= start:
+                raise VideoToolsError(400, "结束时间必须大于开始时间")
+            args += ["-t", f"{(to - start):.3f}"]
         elif duration is not None and duration != "":
             args += ["-t", f"{_sec(duration):.3f}"]
         else:
@@ -733,6 +736,22 @@ def write_concat_list(paths: list[str], list_path: str) -> str:
     return list_path
 
 
+def unique_output_path(out_path: str) -> str:
+    """输出路径唯一化：目标已存在则 stem 后加 -1/-2…，绝不覆盖已有文件。
+
+    ffmpeg argv 带 -y，同名输出会无声覆盖——视频 process_one 与音频批量
+    （同名不同目录的源 → 同一输出名）共用这一份，别再各写一份。与文件
+    管理的 plan_renames/_unique_dest 不是同一语义（那边是改名计划表），
+    不必合并。"""
+    if not os.path.exists(out_path):
+        return out_path
+    stem, ext = os.path.splitext(out_path)
+    i = 1
+    while os.path.exists(f"{stem}-{i}{ext}"):
+        i += 1
+    return f"{stem}-{i}{ext}"
+
+
 def output_name(src: str, tool: str, out_format: str = "mp4") -> str:
     stem = os.path.splitext(os.path.basename(src))[0]
     stem = re.sub(r"[^\w.\-一-鿿]+", "_", stem).strip("._") or "video"
@@ -825,6 +844,26 @@ def run_ffmpeg(
     t_err = threading.Thread(target=_drain_stderr, daemon=True)
     t_err.start()
 
+    # 超时必须独立于读循环：进度模式下 `for line in proc.stdout` 是阻塞读，
+    # ffmpeg 卡死时它永不返回，排在后面的 proc.wait(timeout) 根本排不上队
+    # ——timeout_sec 曾因此形同虚设。watchdog 到点 kill，管道随进程死亡关闭，
+    # 读循环收到 EOF 退出，主流程按超时收尾（kill + 500）。
+    finished = threading.Event()
+    deadline_hit = threading.Event()
+
+    def _watchdog():
+        if finished.wait(timeout):
+            return          # 正常收尾，不打扰
+        if proc.poll() is None:
+            deadline_hit.set()
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    if timeout and timeout > 0:
+        threading.Thread(target=_watchdog, daemon=True).start()
+
     last_pct = -1
     try:
         if want_progress and proc.stdout:
@@ -849,12 +888,18 @@ def run_ffmpeg(
             pass
         raise VideoToolsError(500, f"处理超时（{timeout}s）") from e
     finally:
+        finished.set()
         if proc.stdout:
             try:
                 proc.stdout.close()
             except Exception:
                 pass
         t_err.join(timeout=1)
+
+    if deadline_hit.is_set():
+        # watchdog 到点杀的进程：读循环与 wait 都"正常"返回，
+        # 超时只能在这里报（收尾语义与 TimeoutExpired 分支一致）
+        raise VideoToolsError(500, f"处理超时（{timeout}s）")
 
     if proc.returncode != 0:
         msg = "\n".join(x.rstrip("\n") for x in stderr_tail[-8:]).strip()
@@ -1076,13 +1121,8 @@ def process_one(
         stem, ext = os.path.splitext(out_path)
         out_path = f"{stem}-out{ext}"
     # 同名已存在：加序号，避免覆盖上一批（目录已按时间戳隔离时一般不触发）
-    if os.path.exists(out_path):
-        stem, ext = os.path.splitext(out_path)
-        i = 1
-        while os.path.exists(f"{stem}-{i}{ext}"):
-            i += 1
-        out_path = f"{stem}-{i}{ext}"
-        name = os.path.basename(out_path)
+    out_path = unique_output_path(out_path)
+    name = os.path.basename(out_path)
     os.makedirs(out_dir, exist_ok=True)
     argv = build_args(tool, options, [src], out_path, ffmpeg)
     run_ffmpeg(

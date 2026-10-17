@@ -18,6 +18,7 @@ from .video_tools import (
     VideoToolsError,
     ffprobe_meta,
     run_ffmpeg,
+    unique_output_path,
 )
 
 MAX_SRCS = 20                 # 合并单次最多 20 个音频
@@ -168,6 +169,31 @@ def _trim_windows(options: dict, duration: float) -> list[tuple[float, float]]:
     return [(i * seg, min(seg, duration - i * seg)) for i in range(n)]
 
 
+def _segment_args(windows: list[tuple[float, float]]) -> list[str]:
+    """分段窗口（(起点, 段长) 列表）→ segment muxer 的分段参数。
+
+    均匀段（末段允许是余数、偏短）用 -segment_time=段长；不均匀段用
+    -segment_times=分割点时刻表——注意它是「在哪些时刻切开」（各段的
+    结束时刻），不是段长列表，这是 ffmpeg segment muxer 的语义。
+    这两个参数以前根本没进 argv，ffmpeg 吃默认 segment_time=2，
+    「每段 5 分钟」会切出上千个 2 秒碎片。"""
+    if not windows:
+        raise VideoToolsError(400, "没有可分段的区间")
+    lengths = [max(0.0, float(ln)) for _, ln in windows]
+    head = lengths[:-1]
+    if not head:
+        # 只有一段 = 整段不切：显式给不小于全长的段长，别吃默认 2 秒
+        return ["-segment_time", f"{max(lengths[0], 0.001):.3f}"]
+    if all(abs(x - head[0]) <= 0.005 for x in head):
+        return ["-segment_time", f"{head[0]:.3f}"]
+    cuts = []
+    acc = 0.0
+    for ln in head:
+        acc += ln
+        cuts.append(f"{acc:.3f}")
+    return ["-segment_times", ",".join(cuts)]
+
+
 def _separate_filters(mode: str) -> dict:
     """中置声道相位抵消：人声≈中置（L+R），伴奏≈两侧（L-R）。
     返回 mode -> 滤镜链（both 时两条都跑）。"""
@@ -243,6 +269,8 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str,
         if str(options.get("mode") or "range") == "split":
             # segment muxer：输出名必须是 %03d 模式（out_path 已由 run() 准备好）
             args += ["-i", src, "-f", "segment", "-reset_timestamps", "1"]
+            # 段长/段数必须进 argv（_segment_args），否则吃默认 2 秒一段
+            args += _segment_args(windows)
         else:
             start, dur = windows[0]
             if start > 0:
@@ -355,9 +383,11 @@ def run(tool: str, options: dict, srcs: list[str], out_dir: str,
         first_stem = os.path.splitext(os.path.basename(srcs[0]))[0]
         first_stem = re.sub(r"[^\w.\-一-鿿]+", "_", first_stem).strip("._") or "audio"
         name = f"{first_stem}-合并.{fmt}"
-        argv = build_args(tool, options, srcs, os.path.join(out_dir, name), ffmpeg)
+        out_path = unique_output_path(os.path.join(out_dir, name))
+        name = os.path.basename(out_path)
+        argv = build_args(tool, options, srcs, out_path, ffmpeg)
         run_ffmpeg(argv)
-        files.append({"name": name, "path": os.path.join(out_dir, name)})
+        files.append({"name": name, "path": out_path})
         _bump()
     elif tool == "separate":
         mode = str(options.get("mode") or "both")
@@ -365,16 +395,22 @@ def run(tool: str, options: dict, srcs: list[str], out_dir: str,
         for src in srcs:
             for item in spec.values():
                 name = _out_name(src, item["suffix"], fmt)
+                # 输出名只带源 basename：不同目录同名源会撞名，argv 又带 -y
+                # 会无声互覆——统一走 video_tools.unique_output_path 唯一化
+                out_path = unique_output_path(os.path.join(out_dir, name))
+                name = os.path.basename(out_path)
                 argv = [ffmpeg, "-y", "-hide_banner", "-nostdin",
                         "-i", src, "-af", item["filter"], "-vn"]
                 argv += _codec_args(fmt, str(options.get("bitrate") or ""))
-                argv += [os.path.join(out_dir, name)]
+                argv += [out_path]
                 _encode(argv, name)
     else:
         for src in srcs:
             name = _out_name(src, _suffix_of(tool, options), fmt)
-            argv = build_args(tool, options, [src],
-                              os.path.join(out_dir, name), ffmpeg)
+            # 同上：批量里同名源的输出不许互覆
+            out_path = unique_output_path(os.path.join(out_dir, name))
+            name = os.path.basename(out_path)
+            argv = build_args(tool, options, [src], out_path, ffmpeg)
             _encode(argv, name)
 
     if not files:

@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import os
 import re
 import zipfile
 from datetime import date
+
+# 单张失败降级进 failed 时留痕（静默吞错的失败迟早变成玄学 bug）
+log = logging.getLogger("vigil.images")
 
 MAX_FILES = 50
 # 图片大小不设限：本机自用，文件多大给多大；
@@ -1247,8 +1251,9 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
                 if face_fn:
                     try:
                         out_arr = face_fn(out_arr)
-                    except Exception:
-                        pass  # 人脸失败不拖垮整张修复
+                    except Exception as e:
+                        # 人脸失败不拖垮整张修复（降级只丢人脸增强），但留痕
+                        log.warning("人脸修复失败 %s：%s", name, e)
                 im = Image.fromarray(out_arr)
                 buf = io.BytesIO()
                 im.save(buf, "PNG")
@@ -1260,6 +1265,12 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
                 if e.status == 400 and i == 0:
                     raise
                 failed.append({"name": os.path.basename(name), "error": e.message})
+            except Exception as e:
+                # 坏图（PIL.UnidentifiedImageError 等 OSError）/ numpy·cv2 错误
+                # 只废这一张：行级收进 failed，别让一张坏图毁掉整批
+                log.warning("旧照修复单张失败 %s：%s", name, e)
+                failed.append({"name": os.path.basename(name),
+                               "error": str(e) or "处理失败"})
         if not outputs and failed:
             raise ImageToolsError(422, f"全部失败：{failed[0]['error']}")
         return outputs, failed
@@ -1267,13 +1278,26 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
     require_opencv()
     import numpy as np
     from PIL import Image
-    sizes = []
-    for _, data in files:
-        with Image.open(io.BytesIO(data)) as im:
-            sizes.append(im.size)
-    (spec,), algo, radius = validate_inpaint_options(options, sizes)
     outputs, failed = [], []
+    sizes = []
+    for name, data in files:
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                sizes.append(im.size)
+        except Exception as e:
+            # 坏图在预扫就可能炸（UnidentifiedImageError 是 OSError 子类）：
+            # 摘出去记 failed、占位 None，别让它毁掉整批的其余图
+            log.warning("读取图片尺寸失败 %s：%s", name, e)
+            failed.append({"name": os.path.basename(name),
+                           "error": str(e) or "无法识别的图片"})
+            sizes.append(None)
+    if sizes and sizes[0] is None:
+        # 选区坐标锚定在首图上，首图读不出来就没有坐标基准，整单没法套用
+        raise ImageToolsError(422, f"首图无法识别：{failed[0]['error']}")
+    (spec,), algo, radius = validate_inpaint_options(options, sizes)
     for i, (name, data) in enumerate(files):
+        if sizes[i] is None:
+            continue    # 预扫已记 failed
         try:
             w, h = sizes[i]
             if (w, h) != spec["size"]:
@@ -1301,6 +1325,11 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
             if e.status == 400 and i == 0:
                 raise  # 首图的用户输入错误直接报出去
             failed.append({"name": os.path.basename(name), "error": e.message})
+        except Exception as e:
+            # 坏图 / numpy·cv2 错误只废这一张（与旧照修复链同口径）
+            log.warning("去水印单张失败 %s：%s", name, e)
+            failed.append({"name": os.path.basename(name),
+                           "error": str(e) or "处理失败"})
     if not outputs and failed:
         raise ImageToolsError(422, f"全部失败：{failed[0]['error']}")
     return outputs, failed

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -131,6 +132,39 @@ class BuildArgsTest(unittest.TestCase):
         wins = at._trim_windows({"mode": "split", "segment_by": "count",
                                  "segments": 4}, 8.0)
         self.assertEqual(len(wins), 4)
+
+    def test_trim_split_segment_params_in_argv(self):
+        """回归：分段的段长/段数必须真进 argv——以前 windows 算完就被丢弃，
+        ffmpeg 吃 segment muxer 默认 segment_time=2，「每段 5 分钟」切 1 小时
+        会产出约 1800 个 2 秒碎片。"""
+        with patch.object(at, "ffprobe_meta", return_value={"duration": 300.0}):
+            argv = at.build_args("trim", {"mode": "split", "segment_by": "time",
+                                          "segment_time": 30, "format": "mp3"},
+                                 [self.wav], "o-%03d.mp3", "ffmpeg")
+            self.assertIn("-f", argv)
+            self.assertIn("segment", argv)
+            self.assertIn("-segment_time", argv)
+            self.assertEqual(argv[argv.index("-segment_time") + 1], "30.000")
+            self.assertNotIn("-segment_times", argv)
+
+            argv = at.build_args("trim", {"mode": "split", "segment_by": "count",
+                                          "segments": 5, "format": "mp3"},
+                                 [self.wav], "o-%03d.mp3", "ffmpeg")
+        # 300s 平均 5 段 = 每段 60s，与 segments=5 的语义一致
+        self.assertEqual(argv[argv.index("-segment_time") + 1], "60.000")
+
+    def test_segment_args_cut_times_for_non_uniform(self):
+        """不均匀段用 -segment_times：它是「分割点时刻表」（各段结束时刻），
+        不是段长列表（ffmpeg segment muxer 语义）。"""
+        # 末段是余数、偏短 → 仍算均匀，走 -segment_time
+        self.assertEqual(at._segment_args([(0, 30), (30, 30), (60, 10)]),
+                         ["-segment_time", "30.000"])
+        # 中间段不等长 → 分割点 10s、30s
+        self.assertEqual(at._segment_args([(0, 10), (10, 20), (30, 5)]),
+                         ["-segment_times", "10.000,30.000"])
+        # 只有一段 = 整段不切，也不能吃默认 2 秒
+        self.assertEqual(at._segment_args([(0, 300)]),
+                         ["-segment_time", "300.000"])
 
     def test_separate_modes(self):
         self.assertEqual(set(at._separate_filters("vocal")), {"vocal"})
@@ -272,6 +306,30 @@ class EndToEndTest(unittest.TestCase):
         names = {r["name"] for r in res["results"]}
         self.assertTrue(any("人声" in n for n in names))
         self.assertTrue(any("伴奏" in n for n in names))
+
+    def test_batch_same_name_sources_no_overwrite(self):
+        """不同目录同名源 → 输出名只带源 basename 必撞，argv 又带 -y：
+        后者曾无声覆盖前者。唯一化后两个产物都必须在、清单各自正确。"""
+        d1 = os.path.join(self.tmp.name, "same-a")
+        d2 = os.path.join(self.tmp.name, "same-b")
+        os.makedirs(d1, exist_ok=True)
+        os.makedirs(d2, exist_ok=True)
+        a = _make_wav(os.path.join(d1, "same.wav"), 1.0)
+        b = _make_wav(os.path.join(d2, "same.wav"), 1.5)
+        out = self._out()
+        res = at.run("convert", {"format": "wav"}, [a, b], out)
+        self.assertEqual(res["count"], 2)
+        names = [r["name"] for r in res["results"]]
+        self.assertEqual(len(set(names)), 2, f"输出名互撞：{names}")
+        for r in res["results"]:
+            self.assertTrue(os.path.isfile(r["path"]),
+                            f"产物丢失：{r['path']}")
+        # separate 链同样只带源 basename，也要唯一化
+        out = self._out()
+        res = at.run("separate", {"mode": "vocal", "format": "wav"},
+                     [a, b], out)
+        self.assertEqual(res["count"], 2)
+        self.assertEqual(len({r["name"] for r in res["results"]}), 2)
 
 
 class AudioApiTest(unittest.TestCase):
