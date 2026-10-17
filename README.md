@@ -380,7 +380,8 @@ build_desktop_lite.bat     # 轻量包：剔除旧照修复的上色(436MB)与�
 | 产物 | 说明 |
 | --- | --- |
 | `dist/Vigil/` | 程序目录（Vigil.exe + 运行库），目录模式运行、无临时解压 |
-| `dist/VigilSetup-<版本>.exe` | 安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
+| `dist/VigilSetup-<版本>.exe` | 完整安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
+| `dist/VigilSetup-lite-<版本>.exe` | 轻量安装包（`release.py --lite`）：剔除上色/人脸增强模型 |
 
 版本号取自 `vigil/__init__.py` 的 `__version__`（当前 2.2.0）。
 
@@ -395,7 +396,12 @@ build_desktop_lite.bat     # 轻量包：剔除旧照修复的上色(436MB)与�
 ```bash
 python tools/release.py 2.2.0 --notes "修复xxx，新增yyy"
 python tools/release.py 2.2.0 --dry-run   # 只打印将执行的步骤
+python tools/release.py 2.2.0 --lite      # 轻量包：独立安装包 + update-lite.json
 ```
+
+`--lite` 产物是 `dist/VigilSetup-lite-<版本>.exe`，清单写入 `update-lite.json`；
+它**不会改动 `update.json`**，所以应用内自动更新仍指向完整包。轻量包适合单独
+分发或留档；如果希望已装用户自动切到轻量版，需要另做更新通道。
 
 手动等价流程：
 
