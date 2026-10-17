@@ -59,6 +59,12 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "Daymark/1.0"
     SLOW_MS = 800          # 本地服务，慢请求本身就是异常信号
+    # socket 超时：默认 None 时 self.rfile.read(length) 会对「只发一半
+    # Content-Length 就停住」的连接永久阻塞，ThreadingHTTPServer 一线程一请求，
+    # 停滞客户端会把线程挂死（lan_share 的 Handler 同款设了 600）。
+    # 语义：超时只作用于阻塞的读/写调用本身，不掐处理耗时——长轮询是服务端
+    # 处理完才写，写发生在调用瞬间；每 1MiB 一块的上传读也各有 300s 余量。
+    timeout = 300
 
     @property
     def app(self) -> VigilApp:

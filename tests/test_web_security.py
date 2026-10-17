@@ -127,5 +127,142 @@ class ApiHardeningTest(unittest.TestCase):
         self.assertNotIn(token, self.api.sessions)
 
 
+class HandlerTimeoutTest(unittest.TestCase):
+    def test_socket_timeout_bounds_stalled_clients(self):
+        """停滞客户端（只发一半 Content-Length 就停住）不许挂死线程：默认 None 时
+        self.rfile.read(length) 会永久阻塞，ThreadingHTTPServer 一线程一请求。
+        timeout 只作用于阻塞的读/写调用本身，不掐处理耗时——长轮询是服务端
+        处理完才写，不受影响。"""
+        from vigil.app import Handler
+        self.assertEqual(Handler.timeout, 300)
+
+
+class UserContentSecurityTest(unittest.TestCase):
+    """用户内容同源内联 = 应用源内 XSS：.svg/.xml 顶层导航可执行脚本并 fetch
+    /api/settings 外发明文 Key。契约：用户内容响应一律 nosniff + CSP sandbox，
+    可执行 MIME/扩展名强制 Content-Disposition: attachment（<img src> 渲染不受
+    attachment 影响，png 仍可内嵌预览）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        cls.tmp = tempfile.mkdtemp()
+        cls.storage = Storage(os.path.join(cls.tmp, "t.db"))
+        cls.notifier = Notifier(cls.storage)
+        cls.scheduler = Scheduler(cls.storage, cls.notifier, threading.Event())
+        cls.app = VigilApp(cls.storage, cls.scheduler, cls.notifier, self_port=0)
+        cls.server = VigilServer(("127.0.0.1", 0), cls.app)
+        cls.host, cls.port = cls.server.server_address[0], cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.data_dir = cls.tmp     # Storage 库所在目录 = 文件流的读放行区
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.scheduler.stop()
+        cls.storage.close()
+
+    def get(self, path):
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
+        conn.request("GET", path)
+        r = conn.getresponse()
+        data = r.read()
+        conn.close()
+        return r, data
+
+    def post(self, path, body):
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
+        conn.request("POST", path, json.dumps(body),
+                     {"Content-Type": "application/json"})
+        r = conn.getresponse()
+        data = r.read()
+        conn.close()
+        return r.status, data
+
+    def put_raw(self, path, body):
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
+        conn.request("PUT", path, body,
+                     {"Content-Type": "application/octet-stream"})
+        r = conn.getresponse()
+        data = r.read()
+        conn.close()
+        return r.status, data
+
+    @staticmethod
+    def _assert_guarded(test, resp, name):
+        test.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff", name)
+        test.assertEqual(resp.getheader("Content-Security-Policy"), "sandbox", name)
+
+    def test_files_raw_svg_and_xml_forced_attachment(self):
+        from urllib.parse import quote
+        svg = os.path.join(self.data_dir, "evil.svg")
+        with open(svg, "w", encoding="utf-8") as f:
+            f.write('<svg xmlns="http://www.w3.org/2000/svg">'
+                    "<script>fetch('/api/settings')</script></svg>")
+        xml = os.path.join(self.data_dir, "evil.xml")
+        with open(xml, "w", encoding="utf-8") as f:
+            f.write('<?xml version="1.0"?><x>hi</x>')
+        for p in (svg, xml):
+            resp, _ = self.get("/api/files/raw?path=" + quote(p))
+            self.assertEqual(resp.status, 200, p)
+            self._assert_guarded(self, resp, p)
+            self.assertTrue(
+                (resp.getheader("Content-Disposition") or "").startswith("attachment"),
+                f"{p} 必须强制 attachment")
+
+    def test_files_raw_png_stays_inline(self):
+        from urllib.parse import quote
+        png = os.path.join(self.data_dir, "ok.png")
+        with open(png, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"fakepng")
+        resp, _ = self.get("/api/files/raw?path=" + quote(png))
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.getheader("Content-Type"), "image/png")
+        self._assert_guarded(self, resp, "png")
+        self.assertIsNone(resp.getheader("Content-Disposition"),
+                          "图片内嵌预览不许被 attachment 打断")
+
+    def test_video_file_xml_forced_attachment(self):
+        from urllib.parse import quote
+        xml = os.path.join(self.data_dir, "clip.xml")   # _VIDEO_MIME 有 .xml → text/xml
+        with open(xml, "w", encoding="utf-8") as f:
+            f.write("<?xml version='1.0'?><x/>")
+        resp, _ = self.get("/api/videos/file?path=" + quote(xml))
+        self.assertEqual(resp.status, 200)
+        self._assert_guarded(self, resp, "xml")
+        self.assertTrue(
+            (resp.getheader("Content-Disposition") or "").startswith("attachment"))
+
+    def test_note_attachment_svg_forced_attachment(self):
+        """笔记图片附件（.svg 合法）是用户内容：顶层导航不许在其源内执行脚本。"""
+        status, raw = self.post("/api/notes", {"title": "笔记", "body": ""})
+        self.assertEqual(status, 200)
+        uid = json.loads(raw)["note"]["uid"]
+        status, raw = self.put_raw(
+            f"/api/notes/file?note={uid}&name=evil.svg",
+            b'<svg xmlns="http://www.w3.org/2000/svg"><script>x</script></svg>')
+        self.assertEqual(status, 200)
+        sha = json.loads(raw)["blob"]["sha256"]
+        resp, _ = self.get(f"/api/notes/file/{sha}")
+        self.assertEqual(resp.status, 200)
+        self._assert_guarded(self, resp, "note svg")
+        self.assertTrue(
+            (resp.getheader("Content-Disposition") or "").startswith("attachment"))
+
+    def test_note_attachment_png_stays_inline(self):
+        status, raw = self.post("/api/notes", {"title": "笔记", "body": ""})
+        self.assertEqual(status, 200)
+        uid = json.loads(raw)["note"]["uid"]
+        status, raw = self.put_raw(
+            f"/api/notes/file?note={uid}&name=p.png",
+            b"\x89PNG\r\n\x1a\n" + b"fakepng")
+        self.assertEqual(status, 200)
+        sha = json.loads(raw)["blob"]["sha256"]
+        resp, _ = self.get(f"/api/notes/file/{sha}")
+        self.assertEqual(resp.status, 200)
+        self._assert_guarded(self, resp, "note png")
+        self.assertIsNone(resp.getheader("Content-Disposition"))
+
+
 if __name__ == "__main__":
     unittest.main()

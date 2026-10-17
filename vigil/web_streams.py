@@ -18,9 +18,59 @@ from .web_pages import CONTENT_TYPES, STATIC_DIR, badge_svg
 
 log = logging.getLogger("vigil.web")
 
+# ---- 用户内容响应的统一安全头（应用源内 XSS 面，2026-10 修复）----
+# 用户可控内容（笔记附件 / 文件流 / 上传件）从应用同源内联返回：顶层导航到
+# .svg/.xml/.html 直链时，脚本会在 127.0.0.1 源内执行，可 fetch('/api/settings')
+# 取明文 Key 外发——绕过整套鉴权/跨站防线。所以这类响应一律加
+# X-Content-Type-Options: nosniff + Content-Security-Policy: sandbox，可执行
+# MIME/扩展名再强制 Content-Disposition: attachment（<img src> 渲染不受
+# attachment 影响，图片内嵌预览不坏；坏的只是顶层导航 = 攻击面）。
+# /badge*.svg 是自家生成的，不在此列；API 的 JSON 响应也不动。
+_EXECUTABLE_MIMES = frozenset((
+    "image/svg+xml", "text/xml", "application/xml", "text/xsl",
+    "application/xslt+xml", "text/html", "application/xhtml+xml",
+    "text/javascript", "application/javascript", "application/x-javascript",
+    "text/vbscript", "application/x-vbs", "application/hta",
+))
+# 扩展名兜底：有的分支按扩展名给 text/plain（file_manager.mime_for 的 .xml/.html），
+# 光看 MIME 会漏，顶层导航时浏览器照样按扩展名当 HTML/XML 解析
+_EXECUTABLE_EXTS = frozenset((
+    ".svg", ".svgz", ".xml", ".xsl", ".xslt", ".html", ".htm", ".xhtml",
+    ".xht", ".mhtml", ".mht", ".shtml", ".js", ".mjs", ".hta",
+))
+
+
+def _is_executable_content(ctype: str, name: str) -> bool:
+    mime = str(ctype or "").split(";")[0].strip().lower()
+    if mime in _EXECUTABLE_MIMES:
+        return True
+    return os.path.splitext(str(name or ""))[1].lower() in _EXECUTABLE_EXTS
+
 
 class FileStreamsMixin:
     """文件与二进制响应路由；依赖 Handler 提供的 send_response/end_headers/wfile/_send_html 等。"""
+
+    # ---------- 用户内容安全头（唯一实现，各分支调用）----------
+
+    @staticmethod
+    def _attachment_header(name: str) -> str:
+        """Content-Disposition: attachment 的值。HTTP 头只允许 latin-1，中文名走
+        RFC 5987 filename*；去掉 CR/LF 等控制字符防头注入（全仓唯一实现）。"""
+        safe = "".join(ch for ch in str(name or "")
+                       if ch.isprintable() and ch not in '"\\')
+        ascii_name = safe.encode("ascii", "ignore").decode() or "file"
+        return (f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''"
+                f"{quote(safe)}")
+
+    def _user_content_headers(self, ctype: str, name: str = "",
+                              force_attachment: bool = False) -> str:
+        """用户内容响应的统一安全头，返回要设的 Content-Disposition 值（空串 = 内联）。
+        为什么加这两个头见模块头 _EXECUTABLE_MIMES 的注释。"""
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "sandbox")
+        if force_attachment or _is_executable_content(ctype, name):
+            return self._attachment_header(name or "file")
+        return ""
 
     # ---------- 剪贴板图片 ----------
 
@@ -39,6 +89,7 @@ class FileStreamsMixin:
         self.send_header("Content-Type", "image/png")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self._user_content_headers("image/png")
         self.end_headers()
         self.wfile.write(data)
 
@@ -58,6 +109,7 @@ class FileStreamsMixin:
         self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "private, max-age=86400")
+        self._user_content_headers("image/jpeg")
         self.end_headers()
         self.wfile.write(data)
 
@@ -225,14 +277,13 @@ class FileStreamsMixin:
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("ETag", f'"{sha}"')
         self.send_header("Cache-Control", "private, max-age=31536000, immutable")
-        if (query.get("download") or [""])[0] in ("1", "true"):
-            # 文件名进响应头：去掉 CR/LF 等控制字符，防头注入
-            safe = "".join(ch for ch in name if ch.isprintable() and ch not in '"\\')
-            ascii_name = safe.encode("ascii", "ignore").decode() or "file"
-            self.send_header(
-                "Content-Disposition",
-                f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''"
-                f"{quote(safe)}")
+        # 用户附件（含 .svg 这类合法图片附件）统一安全头；可执行内容强制 attachment
+        force_dl = (query.get("download") or [""])[0] in ("1", "true")
+        disp = self._user_content_headers(
+            ctype, name or ("file" + str(blob.get("ext") or "")),
+            force_attachment=force_dl)
+        if disp:
+            self.send_header("Content-Disposition", disp)
         self.end_headers()
         try:
             with open(full, "rb") as f:
@@ -411,6 +462,11 @@ class FileStreamsMixin:
         self.send_header("Accept-Ranges", "bytes")
         # 本地路径会变（换文件/重命名），不要长缓存
         self.send_header("Cache-Control", "no-store")
+        # 媒体流也是用户内容（_VIDEO_MIME 里有 .xml 这类可执行 MIME）→ 统一安全头
+        disp = self._user_content_headers(self._VIDEO_MIME[ext],
+                                          os.path.basename(full))
+        if disp:
+            self.send_header("Content-Disposition", disp)
         self.end_headers()
         try:
             with open(full, "rb") as f:
@@ -534,12 +590,17 @@ class FileStreamsMixin:
                 return
 
         self.send_response(206 if partial else 200)
-        self.send_header("Content-Type", file_manager.mime_for(os.path.basename(full)))
+        ctype = file_manager.mime_for(os.path.basename(full))
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(max(0, end - start + 1)))
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-store")
+        # 文件页任意文件流 = 最大的用户内容面：.svg/.xml/.html 一律强制 attachment
+        disp = self._user_content_headers(ctype, os.path.basename(full))
+        if disp:
+            self.send_header("Content-Disposition", disp)
         self.end_headers()
         remaining = end - start + 1
         if remaining <= 0:
@@ -590,6 +651,7 @@ class FileStreamsMixin:
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Pdf-Pages", str(pages))
         self.send_header("Cache-Control", "no-store")
+        self._user_content_headers("image/png")   # 用户 PDF 渲染出的图，同口径加头
         self.end_headers()
         self.wfile.write(data)
 
@@ -610,6 +672,7 @@ class FileStreamsMixin:
         self.send_header("Content-Type", "image/png")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "private, max-age=86400")
+        self._user_content_headers("image/png")   # 上传件比对出的差异图，同口径加头
         self.end_headers()
         self.wfile.write(data)
 
@@ -669,15 +732,13 @@ class FileStreamsMixin:
         with open(full, "rb") as f:
             data = f.read()
         self.send_response(200)
-        self.send_header("Content-Type",
-                         "application/dxf")
+        self.send_header("Content-Type", "application/dxf")
         self.send_header("Content-Length", str(len(data)))
-        # HTTP 头只允许 latin-1：中文名走 RFC 5987 filename*（与笔记附件同款）
-        disp_name = "".join(ch for ch in safe if ch.isprintable() and ch not in '"\\')
-        ascii_name = disp_name.encode("ascii", "ignore").decode() or "drawing.dxf"
+        # 转换结果是下载语义（强制 attachment）；文件名走共用的 RFC 5987 编码
         self.send_header(
             "Content-Disposition",
-            f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(disp_name)}')
+            self._user_content_headers("application/dxf", safe,
+                                       force_attachment=True))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
@@ -865,6 +926,7 @@ class FileStreamsMixin:
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "private, max-age=60")
+        self._user_content_headers(ctype)   # 用户上传头像，同口径加安全头
         self.end_headers()
         self.wfile.write(data)
 
@@ -884,9 +946,11 @@ class FileStreamsMixin:
         with open(path, "rb") as f:
             data = f.read()
         self.send_response(200)
-        self.send_header("Content-Type", cover_ctype_of(data))
+        ctype = cover_ctype_of(data)
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+        self._user_content_headers(ctype)   # 用户上传封面
         self.end_headers()
         self.wfile.write(data)
 
@@ -900,9 +964,11 @@ class FileStreamsMixin:
         with open(path, "rb") as f:
             data = f.read()
         self.send_response(200)
-        self.send_header("Content-Type", cover_ctype_of(data))
+        ctype = cover_ctype_of(data)
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "private, max-age=86400")
+        self._user_content_headers(ctype)   # 用户上传封面
         self.end_headers()
         self.wfile.write(data)
 
