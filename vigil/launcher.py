@@ -226,6 +226,8 @@ ACTIONS = [
      "href": "#/decision"},
     {"id": "act-countdown", "kind": "page", "title": "打开倒数日", "sub": "纪念日 / 倒数日 · 封面与提醒",
      "href": "#/countdown"},
+    {"id": "act-life", "kind": "page", "title": "打开人生进度", "sub": "一年一格 · 今天 / 本周 / 本月 / 本年",
+     "href": "#/life"},
     {"id": "act-mshare", "kind": "page", "title": "打开手机传文件", "sub": "扫码局域网直传，不经云端",
      "href": "#/mshare"},
     {"id": "act-ip", "kind": "page", "title": "打开 IP 工具", "sub": "内网 / 公网 / 延迟 / DNS 出口",

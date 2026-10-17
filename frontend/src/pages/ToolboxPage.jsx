@@ -4,6 +4,7 @@ import {
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
   PartitionOutlined, FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined,
   SnippetsOutlined, WifiOutlined, ToolOutlined, FolderOpenOutlined, AimOutlined, CalendarOutlined,
+  HourglassOutlined,
 } from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/toolbox.css';
@@ -121,6 +122,12 @@ const GROUPS = [
     },
   ]],
   ['趣味与决策', [
+    {
+      hash: '#/life',
+      icon: <HourglassOutlined />, tone: 'teal',
+      title: '人生进度',
+      desc: '一年一格的点阵轴 + 今天 / 本周 / 本月 / 本年，生日可按农历录入，还有退休倒计时与「紧迫感模式」，纯本地不联网',
+    },
     {
       hash: '#/decision',
       icon: <AimOutlined />, tone: 'purple',

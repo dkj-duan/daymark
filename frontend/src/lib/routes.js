@@ -17,7 +17,7 @@ import {
   GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined, BookOutlined,
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined, FireOutlined, CalendarOutlined,
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
-  ThunderboltOutlined, FolderOpenOutlined, AimOutlined,
+  ThunderboltOutlined, FolderOpenOutlined, AimOutlined, HourglassOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -48,6 +48,7 @@ export const PAGES = {
   qr: { hash: '#/qr', label: '二维码', icon: ico(QrcodeOutlined) },
   decision: { hash: '#/decision', label: '决策', tip: '决策器', icon: ico(AimOutlined) },
   countdown: { hash: '#/countdown', label: '倒数日', icon: ico(CalendarOutlined) },
+  life: { hash: '#/life', label: '人生', tip: '人生进度', icon: ico(HourglassOutlined) },
   files: { hash: '#/files', label: '文件', tip: '文件管理', icon: ico(FolderOpenOutlined) },
   audio: { hash: '#/audio', label: '音频处理', icon: ico(AudioOutlined) },
   mshare: { hash: '#/mshare', label: '手机传文件', icon: ico(MobileOutlined) },
@@ -68,7 +69,7 @@ export const BOTTOM_NAV_EXTRA = [
 ];
 
 /* 工具箱入口页：从工具箱进入时顶部显示返回条，Esc 也可返回 */
-export const TOOLBOX_TOOLS = ['clipboard', 'images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare', 'ip', 'files', 'decision', 'countdown'];
+export const TOOLBOX_TOOLS = ['clipboard', 'images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare', 'ip', 'files', 'decision', 'countdown', 'life'];
 
 export function parseHash() {
   const base = parseHashRoute();
@@ -162,6 +163,7 @@ export function parseHashRoute() {
   }
   if (h.startsWith('#/mshare')) return { page: 'mshare' };
   if (h.startsWith('#/countdown')) return { page: 'countdown' };
+  if (h.startsWith('#/life')) return { page: 'life' };
   if (h.startsWith('#/ip')) return { page: 'ip' };
   if (h.startsWith('#/trending')) {
     const qi = h.indexOf('?');

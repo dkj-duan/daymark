@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Any
 
 # 各 domain 的默认形状。get_setting 读出的是用户已存的子集；
@@ -220,6 +221,23 @@ DEFAULTS: dict[str, Any] = {
         "hotkey_enabled": True,
         "hotkey": "ctrl+alt+f",
     },
+    # 人生进度页（#/life）。只存输入，全部计算在 vigil/life.py：
+    # birth_day 空 = 还没填（页面给设置态，不画半条进度）；lifespan 只是「按人均
+    # 口径估算」的那根轴，不是预测；retire_age / work_days 供退休倒计时那一块用。
+    # birth_mode=lunar 时公历由农历反推并写回 birth_day（见 life_view）——人生轴、
+    # 周岁、退休全只认公历那一份，农历只是**录入方式**，不是第二个生日口径。
+    # urgency = 紧迫感模式（暖色 + 剩余优先），纯显示，不参与任何计算。
+    "life": {
+        "birth_day": "",
+        "birth_mode": "solar",
+        "lunar_year": 0,
+        "lunar_month": 0,        # 负数 = 闰月（与倒数日同口径）
+        "lunar_day": 0,
+        "urgency": False,
+        "lifespan": 80,
+        "retire_age": 60,
+        "work_days": 5,
+    },
 }
 
 # report.llm 的提示词侧默认形状（report 是顶层 domain，llm 是它里面的子块）。
@@ -324,6 +342,14 @@ def llm_registry_view(stored: dict | None) -> dict:
 def _clamp_float(value, lo: float, hi: float, default: float) -> float:
     try:
         v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, v))
+
+
+def _clamp_int(value, lo: int, hi: int, default: int) -> int:
+    try:
+        v = int(float(value))
     except (TypeError, ValueError):
         return default
     return max(lo, min(hi, v))
@@ -651,6 +677,52 @@ def qr_view(stored: dict | None) -> dict:
     """qr 域（二维码）输出形状：与 audio/pdfs 的 output_dir 同款。"""
     raw = stored or {}
     return {"output_dir": str(raw.get("output_dir") or "")}
+
+
+def life_view(stored: dict | None) -> dict:
+    """life 域（人生进度）输出形状与钳制——页面与 /api/life 读到的永远是这一份形状。
+
+    公历 `birth_day` 是唯一真源：农历录入（birth_mode=lunar）时由农历年月日**反推**
+    公历写回它，缺 lunar_python 或该农历日换算不出来就留空（宁可页面说「换算不了」，
+    也不悄悄拿农历数字当公历存——那会把生日算错几十年）。
+    日期不接未来、岁数夹在合理区间、每周工作日 0~7，都在这唯一一道闸里。
+    """
+    from . import life as life_mod
+
+    raw = dict(DEFAULTS["life"])
+    raw.update(stored or {})
+    mode = "lunar" if str(raw.get("birth_mode") or "").lower() == "lunar" else "solar"
+    raw_year = _clamp_int(raw.get("lunar_year"), 0, date.today().year, 0)
+    lunar = {
+        # 0 = 还没选；1~1899 也是没选（不能把它夹成 1900——那会让「没填」与
+        # 「填了 1900」分不开，还会凭空造出一个 125 岁的生日）
+        "lunar_year": raw_year if raw_year >= 1900 else 0,
+        "lunar_month": _clamp_int(raw.get("lunar_month"), -12, 12, 0),
+        "lunar_day": _clamp_int(raw.get("lunar_day"), 0, 30, 0),
+    }
+    # 刚切到农历、三段还没选齐：拿已有的公历反推一份种进去。不种的话一切换生日就
+    # 清空、整条轴消失（用户看到的是「我一切农历我数据没了」）
+    if (mode == "lunar" and not (lunar["lunar_year"] and lunar["lunar_month"] and lunar["lunar_day"])
+            and life_mod.lunar_available()):
+        seed = life_mod.solar_to_lunar(raw.get("birth_day"))
+        seed_year = life_mod.lunar_year_of(raw.get("birth_day"))
+        if seed and seed_year:
+            lunar = {"lunar_year": seed_year, "lunar_month": seed[0], "lunar_day": seed[1]}
+    if mode == "lunar" and lunar["lunar_year"] and lunar["lunar_month"] and lunar["lunar_day"]:
+        birth = life_mod.lunar_to_solar(lunar["lunar_year"], lunar["lunar_month"],
+                                        lunar["lunar_day"])
+    else:
+        birth = life_mod.parse_day(raw.get("birth_day"))
+    today = date.today()
+    return {
+        "birth_day": birth.isoformat() if birth and birth < today else "",
+        "birth_mode": mode,
+        **lunar,
+        "urgency": bool(raw.get("urgency", DEFAULTS["life"]["urgency"])),
+        "lifespan": _clamp_int(raw.get("lifespan"), 40, 120, DEFAULTS["life"]["lifespan"]),
+        "retire_age": _clamp_int(raw.get("retire_age"), 40, 75, DEFAULTS["life"]["retire_age"]),
+        "work_days": _clamp_int(raw.get("work_days"), 0, 7, DEFAULTS["life"]["work_days"]),
+    }
 
 
 def files_view(stored: dict | None) -> dict:

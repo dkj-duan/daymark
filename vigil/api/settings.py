@@ -27,6 +27,7 @@ from ..settings_contract import (
     clipboard_view,
     files_view,
     github_view,
+    life_view,
     llm_registry,
     llm_registry_view,
     pdfs_view,
@@ -90,6 +91,7 @@ class SettingsApiMixin:
             "audio": audio_view(self.storage.get_setting("audio", {})),
             "pdfs": pdfs_view(self.storage.get_setting("pdfs", {})),
             "qr": qr_view(self.storage.get_setting("qr", {})),
+            "life": life_view(self.storage.get_setting("life", {})),
             "github": github_view(self.storage.get_setting("github", {})),
             "files": files_view(self.storage.get_setting("files", {})),
             "ai": ai_view(self.storage.get_setting("ai", {})),
@@ -178,6 +180,7 @@ class SettingsApiMixin:
         self._save_memory_settings(body.get("memory"))
         self._save_github_settings(body.get("github"))
         self._save_files_settings(body.get("files"))
+        self._save_life_settings(body.get("life"))
         if isinstance(body.get("images"), dict):
             img_cfg = self.storage.get_setting("images", {}) or {}
             if "output_dir" in body["images"]:
@@ -902,6 +905,19 @@ class SettingsApiMixin:
                 if combo in taken:
                     raise ApiError(400, "文件搜索热键与已有功能热键冲突")
         self.storage.set_setting("files", new)
+
+    def _save_life_settings(self, l_in):
+        """life 域（人生进度）：只接这四个字段，日期与岁数的校验钳制交给 life_view。
+
+        编辑入口在 #/life 底部的参数条，不在设置页重复做一个面板（同一功能只留一处）。
+        """
+        if not isinstance(l_in, dict):
+            return
+        new = life_view({
+            **life_view(self.storage.get_setting("life", {})),
+            **l_in,
+        })
+        self.storage.set_setting("life", new)
 
     # ---------- 通知测试 / 登录 ----------
 

@@ -1,0 +1,54 @@
+/* 进度轨（LifeBar）——人生页的节奏条 / 退休卡与首页迷你卡共用这一份样式，
+   由组件自己 import，两个页面才不会各写一套条。
+   配色档位（primary / cyan / purple / gold / green）全部由令牌 mix 出来，
+   深浅两套主题都成立；填充与百分比药丸共用同一时长与缓动，骑出去才不脱节。 */
+
+.lf-bar { position: relative; height: 12px; border-radius: 999px; background: var(--surface-3); }
+.lf-bar.thin { height: 8px; }
+.lf-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  animation: lfGrow var(--dur-slow) var(--ease-out) both;
+}
+.lf-bar-pct {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  background: var(--surface-3);
+  animation: lfRide var(--dur-slow) var(--ease-out) both;
+}
+@keyframes lfGrow { from { width: 0; } }
+@keyframes lfRide { from { left: 0; opacity: 0; } }
+
+.lf-bar.primary .lf-bar-fill { background: linear-gradient(90deg, var(--primary), var(--primary-hover)); }
+.lf-bar.cyan .lf-bar-fill { background: linear-gradient(90deg, var(--cyan), color-mix(in srgb, var(--cyan) 55%, var(--primary))); }
+.lf-bar.purple .lf-bar-fill { background: linear-gradient(90deg, var(--purple), color-mix(in srgb, var(--purple) 55%, var(--pink))); }
+.lf-bar.gold .lf-bar-fill { background: linear-gradient(90deg, var(--gold), color-mix(in srgb, var(--gold) 55%, var(--orange))); }
+.lf-bar.green .lf-bar-fill { background: linear-gradient(90deg, var(--green), color-mix(in srgb, var(--green) 55%, var(--cyan))); }
+
+/* 紧迫感模式的暖色档位：走得越多越红（填充仍是「已过」，只有颜色在报警），
+   低档留给 green——刚过 1% 的今天不该一脸警报 */
+.lf-bar.red .lf-bar-fill { background: linear-gradient(90deg, var(--orange), var(--red)); }
+.lf-bar.orange .lf-bar-fill { background: linear-gradient(90deg, var(--gold), var(--orange)); }
+.lf-bar.red .lf-bar-pct { background: var(--red-bg); }
+.lf-bar.orange .lf-bar-pct { background: var(--orange-bg); }
+
+/* 药丸用「淡底 + 主文字色」（与 .tag-soft 同一套语言）：白字压在 cyan/gold 上
+   只有 2~3:1，深浅两档都糊；淡底色仍然跟得住那条填充色的调性 */
+.lf-bar.primary .lf-bar-pct { background: var(--primary-weak); }
+.lf-bar.cyan .lf-bar-pct { background: var(--cyan-bg); }
+.lf-bar.purple .lf-bar-pct { background: var(--purple-bg); }
+.lf-bar.gold .lf-bar-pct { background: var(--gold-bg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .lf-bar-fill, .lf-bar-pct { animation: none; }
+}

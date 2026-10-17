@@ -33,6 +33,7 @@ from .ip import IpApiMixin
 from .lan import LanApiMixin
 from .ssh import SshApiMixin
 from .launcher import LauncherApiMixin
+from .life import LifeApiMixin
 from .memory import MemoryApiMixin
 from .monitor import MonitorApiMixin
 from .notes import NotesApiMixin
@@ -79,6 +80,7 @@ class Api(
     FilesApiMixin,
     TodoApiMixin,
     CountdownApiMixin,
+    LifeApiMixin,
     NotesApiMixin,
     NovelApiMixin,
     SyncApiMixin,
@@ -262,6 +264,9 @@ class Api(
             ("DELETE", re.compile(r"^/api/countdowns/([\w\-]{8,64})$"), self.delete_countdown),
             ("POST", re.compile(r"^/api/countdowns/([\w\-]{8,64})/cover$"), self.countdown_cover_upload),
             ("DELETE", re.compile(r"^/api/countdowns/([\w\-]{8,64})/cover$"), self.countdown_cover_delete),
+            # 人生进度（页面 #/life）：只有读接口，参数保存走 /api/settings 的 life 域
+            ("GET", re.compile(r"^/api/life$"), self.life_overview),
+            ("GET", re.compile(r"^/api/life/quote$"), self.life_quote),
             ("GET", re.compile(r"^/api/notes/tags$"), self.note_tags_list),
             ("GET", re.compile(r"^/api/notes/blobs/orphans$"), self.note_orphan_stats),
             ("POST", re.compile(r"^/api/notes/blobs/purge$"), self.note_orphan_purge),
