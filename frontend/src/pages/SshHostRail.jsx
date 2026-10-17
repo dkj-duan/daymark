@@ -16,7 +16,7 @@ const fmtAgo = (ms) => {
    「最近连接」时间与编辑/删除。折叠/搜索词为会话级，不持久化。
    原来树下那块独立的「最近连接」已删——同一批主机在一张表里只出现一次。 */
 export default function SshHostRail({
-  hosts, sessions, connecting, onConnect, onEdit, onDelete, onNew,
+  hosts, sessions, connecting, onConnect, onEdit, onDelete, onNew, showNew = true,
 }) {
   const [q, setQ] = useState('');
   const [collapsed, setCollapsed] = useState({});   // {组名: bool}
@@ -56,8 +56,10 @@ export default function SshHostRail({
         <SearchInput size="small"
           placeholder="搜索主机、备注、IP…" value={q}
           onChange={(e) => setQ(e.target.value)} />
-        <Button size="small" type="text" icon={<PlusOutlined />}
-          onClick={onNew} title="录入新主机" />
+        {showNew ? (
+          <Button size="small" type="text" icon={<PlusOutlined />}
+            onClick={onNew} title="录入新主机" />
+        ) : null}
       </div>
 
       <div className="ssh-rail-sec">

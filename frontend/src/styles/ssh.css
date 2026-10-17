@@ -498,20 +498,113 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   background-color: var(--term-bg) !important;
 }
 
-.ssh-welcome {
+/* 未连接空态：不摆一屏欢迎语，直接把已保存的服务器铺出来 */
+.ssh-hosts {
   position: absolute;
-  inset: 0;
+  top: 16px;
+  bottom: 16px;
+  left: 24px;
+  right: 24px;
+  max-width: 920px;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+  border: 1px solid var(--soft-border);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow-1);
+  color: var(--text);
+  overflow: hidden;
+}
+.ssh-hosts-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.ssh-hosts-ico {
+  flex: none;
+  width: 38px; height: 38px;
+  display: grid; place-items: center;
+  border-radius: 11px;
+  color: var(--primary);
+  background: var(--primary-weak);
+  font-size: 19px;
+}
+.ssh-hosts-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ssh-hosts-title b { font-size: 16px; font-weight: 750; color: var(--text); }
+.ssh-hosts-title span { font-size: 11.5px; color: var(--text3); }
+.ssh-hosts-install {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--orange) 25%, var(--border));
+  border-radius: 9px;
+  background: var(--orange-bg);
+  color: var(--text2);
+  font-size: 11.5px;
+}
+.ssh-hosts .ssh-rail-search { flex: none; padding: 0; }
+.ssh-hosts .ssh-rail-sec {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px;
+  padding: 0 2px 4px;
+  align-content: start;
+}
+.ssh-hosts .ssh-tree-grp { margin: 0; min-width: 0; }
+.ssh-hosts .ssh-tree-grp-head { padding: 4px 6px; }
+.ssh-hosts .ssh-tree-host {
+  padding: 9px 11px;
+  margin-bottom: 6px;
+  border: 1px solid var(--soft-border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  animation: none;
+}
+.ssh-hosts .ssh-tree-host:hover {
+  transform: none;
+  border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+  background: var(--hover);
+}
+.ssh-hosts .ssh-tree-host .nm { font-size: 13px; }
+.ssh-hosts .ssh-tree-host .addr { font-size: 10.5px; }
+.ssh-hosts .ssh-tree-host .acts { display: inline-flex; opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.ssh-hosts .ssh-tree-host:hover .acts { opacity: 1; }
+.ssh-hosts-empty {
+  flex: 1 1 auto;
+  min-height: 220px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 8px;
+  padding: 28px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--soft);
   text-align: center;
-  color: var(--term-muted);
+  color: var(--text3);
 }
-.ssh-welcome .icon { font-size: 44px; color: var(--term-icon); }
-.ssh-welcome p { font-size: 15px; font-weight: 600; color: var(--term-muted); margin: 0; }
-.ssh-welcome span { font-size: 12.5px; max-width: 420px; line-height: 1.8; }
+.ssh-hosts-empty .anticon { font-size: 38px; color: var(--text3); opacity: .55; }
+.ssh-hosts-empty b { font-size: 15px; color: var(--text); }
+.ssh-hosts-empty span { font-size: 12px; line-height: 1.7; max-width: 420px; }
+.ssh-hosts-empty .ant-btn { margin-top: 4px; }
+.ssh-hosts-foot {
+  flex: none;
+  padding-top: 2px;
+  border-top: 1px solid var(--soft-border);
+  font-size: 10.5px;
+  color: var(--text3);
+}
 
 /* 状态条：连接状态 + 服务器信息胶囊 + AI 入口 */
 .ssh-status {

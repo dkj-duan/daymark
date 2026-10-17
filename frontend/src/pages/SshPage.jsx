@@ -615,7 +615,7 @@ export default function SshPage({ go }) {
 
   return (
     <div ref={screenRef}
-      className={`page-screen ssh-screen${dockOpen ? '' : ' panel-closed'}`}>
+      className={`page-screen ssh-screen${dockOpen && sessions.length ? '' : ' panel-closed'}`}>
       <main className="ssh-main">
         <PageHead
           icon={<CodeOutlined />}
@@ -630,11 +630,13 @@ export default function SshPage({ go }) {
                 <Button type="text" className={aiOpen ? 'on' : ''}
                   icon={<RobotOutlined />} onClick={openAiPanel} />
               </Tooltip>
-              <Tooltip title={dockOpen ? '收起侧栏' : '打开侧栏'}>
-                <Button type="text"
-                  icon={dockOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-                  onClick={() => (dockOpen ? setDockOpen(false) : openDock(dockTab))} />
-              </Tooltip>
+              {sessions.length ? (
+                <Tooltip title={dockOpen ? '收起侧栏' : '打开侧栏'}>
+                  <Button type="text"
+                    icon={dockOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+                    onClick={() => (dockOpen ? setDockOpen(false) : openDock(dockTab))} />
+                </Tooltip>
+              ) : null}
             </>
           )}
         />
@@ -709,13 +711,52 @@ export default function SshPage({ go }) {
               sendRef={sendRef} resizeRef={resizeRef} />
           ))}
           {!sessions.length && (
-            <div className="ssh-welcome">
-              <CodeOutlined className="icon" />
-              <p>点上方 ＋ 选择主机连接，或按 Ctrl+K 搜索</p>
-              <span>
-                支持密码 / 私钥登录 · Tab 补全与控制键原样透传 ·
-                会话保活 · 断线提示 · SFTP 文件互传
-              </span>
+            <div className="ssh-hosts">
+              <div className="ssh-hosts-head">
+                <span className="ssh-hosts-ico"><CodeOutlined /></span>
+                <div className="ssh-hosts-title">
+                  <b>{hosts.length ? '选择服务器开始' : '还没有保存的服务器'}</b>
+                  <span>
+                    {hosts.length
+                      ? `已保存 ${hosts.length} 台 · 点主机即连接`
+                      : '录入一台服务器，或按 Ctrl+K 搜索主机 / 命令'}
+                  </span>
+                </div>
+                {hosts.length ? (
+                  <Button size="small" type="primary" icon={<PlusOutlined />}
+                    onClick={() => openHostModal(null)}>新建主机</Button>
+                ) : null}
+              </div>
+              {sshReady === false ? (
+                <div className="ssh-hosts-install">
+                  <span>SSH 终端需要 paramiko 组件（含依赖约 10MB，国内镜像）</span>
+                  <Button size="small" type="primary" ghost loading={installing}
+                    onClick={installParamiko}>一键安装</Button>
+                </div>
+              ) : null}
+              {hosts.length ? (
+                <SshHostRail
+                  hosts={hosts}
+                  sessions={sessions}
+                  connecting={connecting}
+                  onConnect={connectHost}
+                  onEdit={openHostModal}
+                  onDelete={deleteHost}
+                  onNew={() => openHostModal(null)}
+                  showNew={false}
+                />
+              ) : (
+                <div className="ssh-hosts-empty">
+                  <CodeOutlined />
+                  <b>还没有保存的服务器</b>
+                  <span>支持密码 / 私钥登录，连接后自动打开终端。</span>
+                  <Button type="primary" icon={<PlusOutlined />}
+                    onClick={() => openHostModal(null)}>新建主机</Button>
+                </div>
+              )}
+              <div className="ssh-hosts-foot">
+                点主机即连接 · Tab 补全与控制键原样透传 · 会话保活 · SFTP 文件互传
+              </div>
             </div>
           )}
 
