@@ -328,7 +328,8 @@ def _make_js_api_class(storage, api_holder=None):
             from vigil import launcher
             if not isinstance(item, dict):
                 return {"ok": False, "error": "无效的结果"}
-            r = launcher.execute(storage, item)
+            api = (api_holder or {}).get("api")
+            r = launcher.execute(storage, item, scheduler=getattr(api, "scheduler", None))
             nav = str(r.get("navigate") or "")
             if nav and r.get("ok"):
                 navigate = type(self).navigate_main

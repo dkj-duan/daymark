@@ -10,7 +10,7 @@ import { fmtAgo, fmtDuration } from '../lib/util.js';
 const RUN_TAG = { ok: 'success', failed: 'error', running: 'processing', skipped: 'default' };
 const RUN_TEXT = { ok: '成功', failed: '失败', running: '执行中', skipped: '已跳过' };
 const NODE_TAG = { ok: 'success', failed: 'error', running: 'processing', skipped: 'default' };
-const TRIGGER_TEXT = { manual: '手动', schedule: '定时', resume: '续跑' };
+const TRIGGER_TEXT = { manual: '手动', schedule: '定时', resume: '续跑', launcher: '启动器' };
 
 export function triggerText(trigger) {
   return TRIGGER_TEXT[trigger] || trigger || '手动';

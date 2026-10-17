@@ -1,10 +1,11 @@
 """全局启动器（uTools 式）：聚合搜索 + 动作执行。
 
-quick 热键小窗升级而来。三个结果源：
+quick 热键小窗升级而来。四个结果源：
 1. 内置动作：页面导航 / 新建待办 / 速记 / 屏幕记忆暂停恢复……（静态表）；
 2. 本机应用：开始菜单 + 桌面的 .lnk 快捷方式（TTL 缓存，纯标准库扫描）；
 3. 日迹内容：待办 / 笔记 / 日报 / 开发日志 / 报告 / Git 项目 / 剪贴板 / 文件库，
-   查询口径与主应用全局搜索一致（storage 直读）。
+   查询口径与主应用全局搜索一致（storage 直读）；
+4. 自动化任务：输入命中任务名称 / 需求描述 / 节点标题时，直接给出「运行」入口。
 
 执行分发 execute() 只认白名单 kind，动作路由到对应域；页面类结果返回
 navigate href，由调用方（桌面桥 / API）负责把主窗口唤起并跳转。
@@ -261,6 +262,7 @@ _KIND_LABEL = {
     "clip": "剪贴板", "file": "文件库", "quick-save": "速记", "todo-new": "待办",
     "form": "速记", "memory-toggle": "屏幕记忆",
     "monitor": "监听", "port": "端口", "app-rescan": "扫描", "trending": "热榜",
+    "auto-run": "自动化",
 }
 
 
@@ -326,6 +328,129 @@ def _clip1(text, limit: int = 60) -> str:
     return s[:limit] + ("…" if len(s) > limit else "")
 
 
+# ---------- 自动化任务匹配 ----------
+
+AUTO_RESULT_MAX = 3
+_AUTO_STATUS = {"ok": "成功", "failed": "失败", "running": "执行中",
+                "skipped": "已跳过"}
+_AUTO_WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def _auto_int(value, default: int = 0) -> int:
+    """任务配置来自历史库，展示层不能因为一个坏数字把整次搜索打挂。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _auto_schedule_text(schedule) -> str:
+    src = schedule if isinstance(schedule, dict) else {}
+    kind = str(src.get("kind") or "daily")
+    if kind == "chain":
+        return "链式触发"
+    if kind == "interval":
+        return f"每 {_auto_int(src.get('hours'), 24)} 小时"
+    time_text = str(src.get("time") or "09:00")
+    if kind == "weekly":
+        day = _auto_int(src.get("day")) % 7
+        return f"每周{_AUTO_WEEKDAYS[day]} {time_text}"
+    return f"每天 {time_text}"
+
+
+def _auto_status_text(task) -> str:
+    last_run = _auto_int(task.get("last_run"))
+    if not last_run:
+        return "未运行过"
+    try:
+        when = datetime.datetime.fromtimestamp(last_run / 1000).strftime("%m-%d %H:%M")
+    except (OSError, OverflowError, ValueError):
+        return "上次运行时间未知"
+    status = _AUTO_STATUS.get(str(task.get("last_status") or ""), "运行")
+    return f"上次{status} {when}"
+
+
+def _auto_item(task) -> dict:
+    """任务行 → 启动器结果。标题动词化，用户一眼看出「回车会执行」。"""
+    task_id = _auto_int(task.get("id"))
+    name = str(task.get("name") or f"任务 {task_id}")
+    bits = ["自动化", _auto_schedule_text(task.get("schedule")),
+            _auto_status_text(task)]
+    if not task.get("enabled"):
+        bits.insert(1, "已停用 · 手动仍可执行")
+    return {
+        "id": f"auto-{task_id}",
+        "kind": "auto-run",
+        "title": f"运行自动化：{name}",
+        "sub": " · ".join(bits),
+        "task_id": task_id,
+        "href": "",
+    }
+
+
+def _auto_haystack(task) -> tuple[str, str, str]:
+    name = str(task.get("name") or "").lower()
+    goal = str(task.get("goal") or "").lower()
+    graph = task.get("graph") if isinstance(task.get("graph"), dict) else {}
+    nodes = graph.get("nodes") if isinstance(graph.get("nodes"), list) else []
+    titles = " ".join(str(n.get("title") or "") for n in nodes
+                      if isinstance(n, dict)).lower()
+    return name, goal, titles
+
+
+def _auto_match_score(name: str, goal: str, titles: str,
+                      raw: str, tokens: list[str]):
+    """0 名称全等 / 1 名称前缀 / 2 名称子串 / 3 需求 / 4 节点标题。"""
+    if name == raw:
+        return 0
+    if name.startswith(raw):
+        return 1
+    if raw in name:
+        return 2
+    best = 5
+    for token in tokens:
+        if token in name:
+            best = min(best, 1 if name.startswith(token) else 2)
+        elif token in goal:
+            best = min(best, 3)
+        elif token in titles:
+            best = min(best, 4)
+    return best if best < 5 else None
+
+
+def search_auto_tasks(storage, q: str, limit: int = AUTO_RESULT_MAX) -> list:
+    """按名称 / 需求描述 / 节点标题匹配自动化任务。
+
+    多个空格分隔的词要求全部出现（可以分散在三个字段里）；单字符只认
+    名称前缀，否则 goal 里随便带这个字的任务会把列表刷满。
+    """
+    raw = " ".join(str(q or "").split()).lower()
+    if not raw:
+        return []
+    tokens = raw.split(" ")
+    try:
+        tasks = storage.list_auto_tasks()
+    except Exception:   # noqa: BLE001 - 匹配是可选源，失败不能拖垮启动器搜索
+        log.debug("启动器自动化任务读取失败（跳过）", exc_info=True)
+        return []
+    hits = []
+    for task in tasks:
+        name, goal, titles = _auto_haystack(task)
+        if len(raw) < 2:
+            if not name.startswith(raw):
+                continue
+        elif not all(t in f"{name} {goal} {titles}" for t in tokens):
+            continue
+        score = _auto_match_score(name, goal, titles, raw, tokens)
+        if score is None:
+            continue
+        hits.append((score, -_auto_int(task.get("last_run")),
+                     -_auto_int(task.get("id")), task))
+    hits.sort(key=lambda row: row[:3])
+    cap = max(1, int(limit or AUTO_RESULT_MAX))
+    return [_auto_item(task) for _score, _last_run, _task_id, task in hits[:cap]]
+
+
 def build_results(storage, q: str, limit: int = 18) -> list:
     """启动器结果列表（顺序即默认优先级）：
     q 为空 → 只回内置动作；有词 → 自由文本动作 + 应用 + 内容各取若干。"""
@@ -354,6 +479,10 @@ def build_results(storage, q: str, limit: int = 18) -> list:
                 if a["id"] != "act-memory-toggle" and a.get("href") not in used_hrefs]
         out.append(dict(_RESCAN))
         return out
+
+    # 自动化任务是「输入了什么就跑什么」的直接动作，命中时压过泛化的页面入口；
+    # 先单独收集，等 MRU 加权结束后再置顶（否则最近用过的页面会把它挤下去）。
+    auto_hits = search_auto_tasks(storage, q)
 
     # 1) 内置动作
     out += [dict(a) for a in ACTIONS if hit(a) and a["id"] not in ("act-quick-form", "act-memory-toggle")]
@@ -463,7 +592,7 @@ def build_results(storage, q: str, limit: int = 18) -> list:
     # 副标题与 _default_todo_due 同口径：18:00 后新建顺延到明天
     _now = datetime.datetime.now()
     _due_day = "今天" if _now.hour < 18 else "明天"
-    return out[:cap] + [
+    return (auto_hits + out)[:cap] + [
         {"id": "q-quick", "kind": "quick-save", "title": f"速记：{_clip1(q, 40)}",
          "sub": "保存为今天的工作记录", "href": "", "text": q},
         {"id": "q-todo", "kind": "todo-add", "title": f"新建待办：{_clip1(q, 40)}",
@@ -473,13 +602,46 @@ def build_results(storage, q: str, limit: int = 18) -> list:
 
 # ---------- 执行分发 ----------
 
-def execute(storage, item: dict) -> dict:
+def _execute_auto_task(storage, item: dict, scheduler) -> dict:
+    """启动器里点「运行自动化」：与主界面「立即运行」同一条调度链。
+
+    先落 run 行再提交线程池，前端跳过去能立刻接上轮询；提交失败必须
+    收尾那条 running 行，否则任务会一直显示执行中、再点又被 409 顶死。
+    """
+    try:
+        task_id = int(item.get("task_id") or 0)
+    except (TypeError, ValueError):
+        task_id = 0
+    task = storage.get_auto_task(task_id) if task_id else None
+    if not task:
+        return {"ok": False, "error": "自动化任务不存在或已删除"}
+    if any(r["status"] == "running" for r in storage.list_auto_runs(task_id, 5)):
+        return {"ok": False, "error": f"「{task['name']}」正在执行中，请稍候"}
+    if scheduler is None:
+        return {"ok": False, "error": "自动化调度器未就绪，请打开主窗口后重试"}
+    run_id = storage.start_auto_run(task_id, "launcher")
+    try:
+        scheduler.submit_auto_run(task_id, run_id, "launcher")
+    except Exception as exc:  # noqa: BLE001 - 执行体已起，run 行必须收尾
+        log.exception("启动器提交自动化任务失败 task=%s", task_id)
+        storage.finish_auto_run(run_id, "failed", error=f"提交执行失败：{exc}")
+        return {"ok": False, "error": f"启动失败：{exc}"}
+    return {
+        "ok": True,
+        "navigate": f"#/auto?task={task_id}&run={run_id}",
+        "message": f"已开始执行「{task['name']}」",
+    }
+
+
+def execute(storage, item: dict, scheduler=None) -> dict:
     """执行一条结果。返回 {ok, navigate?, message?}：
     navigate 非空表示要「唤起主窗口并跳 hash」，由调用方完成窗口层动作。"""
     kind = str((item or {}).get("kind") or "")
     if kind == "content-open":
         from . import launcher_content
         return launcher_content.execute_content(storage, item)
+    if kind == "auto-run":
+        return _execute_auto_task(storage, item, scheduler)
     if kind == "quick-save":
         text = str(item.get("text") or item.get("title") or "").strip()
         text = text.removeprefix("速记：").strip() if text.startswith("速记：") else text

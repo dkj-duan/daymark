@@ -255,7 +255,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'trending' && (
               <TrendingPage initialDate={route.date} initialLang={route.lang} />
             )}
-            {page === 'auto' && <AutoPage />}
+            {page === 'auto' && <AutoPage route={route} />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'settings' && (
               <SettingsPage

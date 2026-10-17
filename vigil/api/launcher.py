@@ -20,7 +20,7 @@ class LauncherApiMixin:
         item = body.get("item")
         if not isinstance(item, dict):
             raise ApiError(400, "缺少 result 对象")
-        return 200, launcher.execute(self.storage, item)
+        return 200, launcher.execute(self.storage, item, scheduler=self.scheduler)
 
     def launcher_clipboard(self, match, query, body):
         """打开启动器时读一次系统剪贴板：返回识别后的内容卡与动作。"""

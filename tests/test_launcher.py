@@ -229,6 +229,78 @@ class ResultsAndExecTest(unittest.TestCase):
         self.assertEqual(r, {"ok": True, "navigate": "#/todo?new=1"})
 
 
+class AutoTaskMatchTest(unittest.TestCase):
+    """启动器自动化匹配：名称 / 需求 / 节点标题 → 置顶运行入口 → 调度执行。"""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.storage = Storage(os.path.join(self._td.name, "v.db"))
+        launcher.scan_apps(roots=[], force=True)
+        self.task_id = self.storage.add_auto_task(
+            "每日开发日志",
+            goal="汇总当天的 git 提交，生成开发日志",
+            graph={"nodes": [{"id": "n1", "type": "ai_generate",
+                              "title": "生成日报正文", "params": {}}],
+                   "edges": []},
+            schedule={"kind": "daily", "time": "09:00"})
+
+    def tearDown(self):
+        self.storage.close()
+        launcher.scan_apps(roots=[], force=True)
+        self._td.cleanup()
+
+    def _auto_items(self, q):
+        return [i for i in launcher.build_results(self.storage, q)
+                if i["kind"] == "auto-run"]
+
+    def test_matches_name_goal_and_node_title(self):
+        for q in ("开发日志", "git 提交", "生成日报"):
+            items = self._auto_items(q)
+            self.assertEqual(len(items), 1, q)
+            self.assertEqual(items[0]["task_id"], self.task_id)
+            self.assertIn("运行自动化", items[0]["title"])
+            self.assertIn("每天 09:00", items[0]["sub"])
+        # 命中项置顶，自由文本出口仍然沉底
+        items = launcher.build_results(self.storage, "开发日志")
+        self.assertEqual(items[0]["kind"], "auto-run")
+        self.assertEqual(items[-2]["kind"], "quick-save")
+        self.assertEqual(items[-1]["kind"], "todo-add")
+
+    def test_single_char_only_matches_name_prefix(self):
+        other = self.storage.add_auto_task("截图归档", goal="整理图片")
+        self.assertEqual([i["task_id"] for i in self._auto_items("截")], [other])
+        # 「图」只在另一个任务的 goal 里，不能把整张列表刷满
+        self.assertEqual(self._auto_items("图"), [])
+
+    def test_exec_starts_scheduler_and_blocks_duplicate(self):
+        calls = []
+
+        class FakeScheduler:
+            def submit_auto_run(self, *args, **kwargs):
+                calls.append((args, kwargs))
+
+        item = self._auto_items("开发日志")[0]
+        r = launcher.execute(self.storage, item, scheduler=FakeScheduler())
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(calls), 1)
+        task_id, run_id, trigger = calls[0][0]
+        self.assertEqual((task_id, trigger), (self.task_id, "launcher"))
+        self.assertEqual(r["navigate"], f"#/auto?task={task_id}&run={run_id}")
+        self.assertEqual(len(self.storage.list_auto_runs(self.task_id, 5)), 1)
+        run = self.storage.list_auto_runs(self.task_id, 5)[0]
+        self.assertEqual((run["status"], run["trigger"]), ("running", "launcher"))
+
+        # 同任务还在跑：前端再点必须明确拒绝，不能起第二条
+        again = launcher.execute(self.storage, item, scheduler=FakeScheduler())
+        self.assertFalse(again["ok"])
+        self.assertIn("正在执行中", again["error"])
+        self.assertEqual(len(calls), 1)
+
+    def test_launcher_trigger_counts_as_manual(self):
+        """停用任务也能被启动器手动跑：触发类型必须进 MANUAL_TRIGGERS。"""
+        self.assertIn("launcher", Scheduler.MANUAL_TRIGGERS)
+
+
 class MruAndInitialsTest(unittest.TestCase):
     """第二梯队：MRU 最近使用 / 查询加权 / 首字母缩写 / 重新扫描。"""
 
@@ -347,6 +419,16 @@ class LauncherApiTest(unittest.TestCase):
         self.assertTrue(data["ok"])
         with self.assertRaises(ApiError):
             self.call("POST", "/api/launcher/exec", {"item": 42})
+
+    def test_exec_auto_run_uses_api_scheduler(self):
+        task_id = self.storage.add_auto_task("启动器执行", goal="路由契约")
+        with patch.object(self.scheduler, "submit_auto_run") as submit:
+            status, data = self.call("POST", "/api/launcher/exec", {
+                "item": {"kind": "auto-run", "task_id": task_id}})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertTrue(submit.called)
+        self.assertIn(f"#/auto?task={task_id}&run=", data["navigate"])
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ const KIND_META = {
   'memory-toggle': { icon: <HistoryOutlined />, label: '记忆' },
   'app-rescan': { icon: <ReloadOutlined />, label: '扫描' },
   trending: { icon: <GithubOutlined />, label: '热榜' },
+  'auto-run': { icon: <ThunderboltOutlined />, label: '自动化' },
   'content-open': { icon: <ThunderboltOutlined />, label: '打开' },
 };
 

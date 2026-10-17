@@ -97,7 +97,7 @@ function todayDuePassed(task) {
 
 const sleep = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
 
-export default function AutoPage() {
+export default function AutoPage({ route }) {
   const { message, modal } = AntApp.useApp();
 
   const [view, setView] = useState('browse');       // browse 列表 / detail 工作台
@@ -120,6 +120,7 @@ export default function AutoPage() {
   const pendingSaveRef = useRef(false);
   const changeVerRef = useRef(0);      // 每次内容改动 +1：保存期间再改动就不回写画布
   const doSaveRef = useRef(null);
+  const linkedTaskRef = useRef('');    // 已消费的深链，防列表刷新时重复打开
 
   // AI 对话式编排：会话由前端持有，每轮带 base_graph（画布是图的真源）
   const [chatMsgs, setChatMsgs] = useState([]);
@@ -367,7 +368,15 @@ export default function AutoPage() {
 
   // ---------- 列表 ↔ 工作台 ----------
 
+  /** 启动器深链只负责「进来」：离开详情就把它从地址栏摘掉，避免后退/刷新又弹回任务。 */
+  const clearLinkedHash = useCallback(() => {
+    if (location.hash.startsWith('#/auto?')) {
+      history.replaceState(null, '', '#/auto');
+    }
+  }, []);
+
   const leaveDetail = useCallback(() => {
+    clearLinkedHash();
     setView('browse');
     setSelectedId(null);
     setRunId(null);
@@ -375,7 +384,7 @@ export default function AutoPage() {
     setResultRun(null);
     setResultOpen(false);
     loadAll();
-  }, [loadAll]);
+  }, [loadAll, clearLinkedHash]);
 
   const openTask = useCallback((task) => {
     applyTask(task);
@@ -387,6 +396,26 @@ export default function AutoPage() {
     setChatInput('');
     setView('detail');
   }, [applyTask]);
+
+  /* 启动器「运行自动化」深链：#/auto?task=<id>&run=<id>。
+     任务列表就绪后再打开，run id 直接接给轮询——用户落地就能看到执行进度，
+     而不是落在列表页自己再点一次。 */
+  useEffect(() => {
+    if (loading) return;
+    const taskId = Number(route?.taskId || 0);
+    if (!taskId) return;
+    const deepRunId = Number(route?.runId || 0);
+    const key = `${taskId}:${deepRunId}`;
+    if (linkedTaskRef.current === key) return;
+    linkedTaskRef.current = key;   // 找不到也只提示一次，别被后续刷新反复弹
+    const task = tasks.find((t) => t.id === taskId);
+    if (!task) {
+      if (!loadError) message.warning('要打开的自动化任务不存在或已删除');
+      return;
+    }
+    openTask(task);
+    if (deepRunId) setRunId(deepRunId);
+  }, [loading, loadError, route?.taskId, route?.runId, tasks, openTask, message]);
 
   const startDraft = useCallback(() => {
     setCurrent({ id: null, name: '', goal: '', schedule: DAILY_SCHEDULE,

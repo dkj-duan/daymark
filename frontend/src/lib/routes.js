@@ -181,7 +181,16 @@ export function parseHashRoute() {
       lang: sp ? sp.get('lang') : null,
     };
   }
-  if (h.startsWith('#/auto')) return { page: 'auto' };
+  if (h.startsWith('#/auto')) {
+    const qi = h.indexOf('?');
+    const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
+    // 启动器「运行自动化」深链：打开对应任务并接上这次执行的轮询
+    return {
+      page: 'auto',
+      taskId: Number(sp.get('task')) || null,
+      runId: Number(sp.get('run')) || null,
+    };
+  }
   if (h.startsWith('#/ssh')) return { page: 'ssh' };
   if (h.startsWith('#/videos')) {
     const qi = h.indexOf('?');

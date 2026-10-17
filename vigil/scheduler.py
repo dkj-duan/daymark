@@ -774,7 +774,7 @@ class Scheduler:
     # 用户显式按下的触发方式：认的是「这一次」的执行意图。enabled 只管定时与
     # 链式自动触发，停用的任务照样该能手动跑（2026-10 真实反馈：任务关掉之后
     # 点「立即运行」跑不起来）。
-    MANUAL_TRIGGERS = ("manual", "resume")
+    MANUAL_TRIGGERS = ("manual", "resume", "launcher")
 
     def _abandon_run(self, run_id, task_id: int, reason: str) -> None:
         """没进执行引擎就退出时，收尾调用方那条 running 记录。
