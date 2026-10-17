@@ -101,6 +101,34 @@ class RefuseReasonTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(FM.refuse_reason(d), "")
 
+    def test_short_name_cannot_bypass_system_dirs(self):
+        """8.3 短名（C:\\PROGRA~1）不许绕过结构拒写区：判定前必须展开长路径。"""
+        for p in (f"{_SYS_DRIVE}\\PROGRA~1\\x", f"{_SYS_DRIVE}\\PROGRA~2\\x",
+                  f"{_SYS_DRIVE}\\PROGRA~3\\x",
+                  f"{_SYS_DRIVE}\\$RECYC~1.BIN\\x", f"{_SYS_DRIVE}\\SYSTEMV~1\\x"):
+            self.assertNotEqual(FM.refuse_reason(p), "", p)
+
+    def test_short_name_user_dirs_not_flagged(self):
+        """短名兜底不许误伤普通用户目录（词干不指向系统目录的照旧可写）。"""
+        for p in (f"{_SYS_DRIVE}\\MYDATA~1\\x", f"{_SYS_DRIVE}\\PROJE~1\\x",
+                  f"{_SYS_DRIVE}\\w~1\\x"):
+            self.assertEqual(FM.refuse_reason(p), "", p)
+
+    @unittest.skipUnless(os.name == "nt", "8.3 短名仅 Windows")
+    def test_expand_long_path_resolves_existing_short_name(self):
+        """真实存在的短名展开成长名（不存在的尾段原样保留——预检先于建文件）。"""
+        import ctypes
+        with tempfile.TemporaryDirectory() as d:
+            long_dir = os.path.join(d, "长目录名测试")
+            os.makedirs(long_dir, exist_ok=True)
+            buf = ctypes.create_unicode_buffer(520)
+            n = ctypes.windll.kernel32.GetShortPathNameW(long_dir, buf, 520)
+            if not n or buf.value == long_dir:
+                self.skipTest("该卷未启用 8.3 短名")
+            expanded = FM.expand_long_path(os.path.join(buf.value, "还不存在.txt"))
+            self.assertNotIn("~", expanded)
+            self.assertTrue(expanded.endswith("还不存在.txt"))
+
 
 class ListDirTest(unittest.TestCase):
     def setUp(self):
@@ -449,6 +477,25 @@ class DeleteItemsTest(unittest.TestCase):
         FM._recycle(f)
         self.assertFalse(os.path.exists(f))
 
+    def test_recycle_flags_want_nuke_warning(self):
+        """FOF_WANTNUKEWARNING(0x2000) 必须在：回收站满/超配额时 shell 会直接
+        销毁文件，而 NOCONFIRMATION 会吞掉「是否永久删除」的警告（2026-10 缺陷）。"""
+        self.assertTrue(FM._RECYCLE_FLAGS & 0x2000, "缺 FOF_WANTNUKEWARNING")
+        self.assertTrue(FM._RECYCLE_FLAGS & 0x40, "缺 FOF_ALLOWUNDO")
+        self.assertTrue(FM._RECYCLE_FLAGS & 0x10, "缺 FOF_NOCONFIRMATION")
+
+    def test_cancelled_recycle_reported_not_silent(self):
+        """用户在 nuke 警告上点「否」→ 报「已取消」、文件原样留下，绝不假装成功。"""
+        f = _write(os.path.join(self.root, "keep.txt"), "x")
+        with mock.patch.object(FM, "_recycle",
+                               side_effect=FM.FileManagerError(
+                                   400, "回收站操作被取消（未删除）")):
+            out = FM.delete_items([f])
+        self.assertEqual(out["deleted"], [])
+        self.assertEqual(len(out["failed"]), 1)
+        self.assertIn("取消", out["failed"][0]["error"])
+        self.assertTrue(os.path.exists(f))
+
 
 class ApiGateTest(unittest.TestCase):
     """api 层的组合闸：结构拒写区 + 凭据区 + 数据目录根。"""
@@ -475,6 +522,20 @@ class ApiGateTest(unittest.TestCase):
     def test_data_dir_root_blocked(self):
         with self.assertRaises(ApiError):
             self.api._reject_write(os.path.abspath(self.root))
+
+    @unittest.skipUnless(os.name == "nt", "8.3 短名仅 Windows")
+    def test_data_dir_root_short_name_blocked(self):
+        """数据目录根的 8.3 短名形态也要拦（_is_data_dir_root 与 refuse_reason 同口径：
+        两侧都过长路径展开）。"""
+        import ctypes
+        root = os.path.abspath(self.root)
+        buf = ctypes.create_unicode_buffer(520)
+        n = ctypes.windll.kernel32.GetShortPathNameW(root, buf, 520)
+        if not n or buf.value == root:
+            self.skipTest("该卷未启用 8.3 短名")
+        with self.assertRaises(ApiError) as ctx:
+            self.api._reject_write(buf.value)
+        self.assertEqual(ctx.exception.status, 403)
 
     def test_normal_paths_pass(self):
         self.api._reject_write(os.path.join(self.root, "sub", "a.txt"))
@@ -562,6 +623,25 @@ class BatchRenameTest(unittest.TestCase):
         self.assertTrue(rows[0]["error"])
         self.assertEqual(rows[0]["new"], "")
 
+    def test_bad_regex_reported_per_row(self):
+        """非法正则是行级输入错误（400 文案），不许穿透成 500。"""
+        rows = FM.plan_renames(self._entries("a.txt"),
+                               {"mode": "replace", "find": "[bad(", "replace": "x",
+                                "use_regex": True})["rows"]
+        self.assertTrue(rows[0]["error"])
+        self.assertIn("正则", rows[0]["error"])
+        self.assertEqual(rows[0]["new"], "")
+
+    def test_template_ext_token_preview_matches_apply(self):
+        """report{ext} 模板：预览名必须就是最终落盘名（补后缀规则两端同一份实现，
+        预览 reporttxt、实改 reporttxt.txt 的分叉不许再出现）。"""
+        e = self._entries("a.txt")
+        rows = FM.plan_renames(e, {"mode": "template",
+                                   "template": "report{ext}"})["rows"]
+        self.assertEqual(rows[0]["new"], "reporttxt.txt")
+        out = FM.rename(e[0]["path"], rows[0]["new"])
+        self.assertEqual(out["name"], rows[0]["new"], "预览与实改必须一致")
+
     def test_ai_mode_uses_given_names(self):
         e = self._entries("dsc_0001.jpg")
         rows = FM.plan_renames(
@@ -598,6 +678,18 @@ class BatchRenameApiTest(unittest.TestCase):
         self.assertEqual(out["renamed"], 2)
         self.assertTrue(os.path.exists(os.path.join(self.root, "第01_一.txt")))
         self.assertFalse(os.path.exists(a))
+
+    def test_apply_preflight_blocks_whole_batch(self):
+        """混进一个拒写路径：整单不改名、报 403（两阶段，与移动/删除同口径——
+        预检先行，绝不「前面的项已改名才炸」留半截改名）。"""
+        a = _write(os.path.join(self.root, "一.txt"), "1")
+        with self.assertRaises(ApiError) as ctx:
+            self.api.handle("POST", "/api/files/rename-apply", {}, {"items": [
+                {"path": a, "name": "改过.txt"},
+                {"path": f"{_SYS_DRIVE}\\Windows\\renameme.txt", "name": "x.txt"}]})
+        self.assertEqual(ctx.exception.status, 403)
+        self.assertTrue(os.path.exists(a))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "改过.txt")))
 
     def test_ai_without_connection_reports_hint(self):
         f = _write(os.path.join(self.root, "x.txt"), "x")

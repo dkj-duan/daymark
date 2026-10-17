@@ -103,6 +103,73 @@ _SYSTEM_ROOT_DIRS = frozenset(
 # 任意层级出现即拦（每个卷根都有，出现在别处也几乎不可能是用户数据）
 _SYSTEM_ANY_DIRS = frozenset(("$recycle.bin", "system volume information"))
 
+# 8.3 短名段的形态：词干（4-7 字符）+ ~ + 数字（如 PROGRA~1 / RECYC~1）。
+# 词干下限 4 字符：太短的（w~1 这种）当用户目录放行，别把短名兜底做成误伤源。
+_SHORT_NAME_RE = re.compile(r"^(.{4,7})~\d+$")
+
+
+def expand_long_path(path: str) -> str:
+    """把 8.3 短名展开成长路径——拒写判定前必须过它（C:\\PROGRA~1\\x 直接按
+    字面段匹配不到「program files」，等于系统目录全裸奔，2026-10 缺陷）。
+
+    路径可能还不存在（预检发生在操作之前）：realpath 非严格模式会展开已有前缀段、
+    把不存在的尾段原样拼回，正好够用；realpath 不可用时兜底走
+    GetLongPathNameW 的「最长存在前缀展开」。展开不出来就返回原路径——
+    少拦不误伤（下面 _seg_is_short_of_system 还有一层短名形态兜底）。"""
+    text = str(path or "")
+    if not text:
+        return text
+    try:
+        long_path = os.path.realpath(text)
+    except OSError as e:
+        log.debug("长路径展开失败（%s）：%s", text, e)
+        long_path = text
+    if "~" in long_path and os.name == "nt":
+        walked = _long_path_prefix_walk(long_path)
+        if walked:
+            long_path = walked
+    return long_path
+
+
+def _long_path_prefix_walk(path: str) -> str:
+    """GetLongPathNameW 只认存在的路径：按「最长存在前缀」逐段展开，尾段原样拼回。"""
+    try:
+        import ctypes
+        drive, tail = os.path.splitdrive(path)
+        segs = [s for s in tail.split(os.sep) if s]
+        out, prefix = [], drive + os.sep if drive else ""
+        for seg in segs:
+            candidate = os.path.join(prefix, seg) if prefix else seg
+            buf = ctypes.create_unicode_buffer(max(520, len(candidate) + 2))
+            n = ctypes.windll.kernel32.GetLongPathNameW(candidate, buf, len(buf))
+            if n and n < len(buf):
+                candidate = buf.value
+            out.append(os.path.basename(candidate.rstrip("\\/")) or seg)
+            prefix = candidate
+        return os.path.join(drive + os.sep, *out) if drive else os.path.join(*out)
+    except (OSError, AttributeError, TypeError, ValueError) as e:
+        log.debug("短名前缀展开失败（%s）：%s", path, e)
+        return ""
+
+
+def _seg_is_short_of_system(seg: str) -> bool:
+    """形如 PROGRA~1 的 8.3 短名段：展开不出来时的兜底判定（规则只加不松）。
+
+    取 ~ 前的词干（去扩展名）对系统目录名（去空格）做前缀匹配——
+    progra~N 命中 program files / program files (x86) / programdata，
+    recove~1 命中 recovery、systemv~1 命中 system volume information。
+    短名即使展开不了（卷没启用 8.3 时它压根不是别名），长得像系统短名的
+    目录也照拦：误伤一个「progra~1」用户目录，远好过放行一次系统目录写入。"""
+    stem = seg.split(".")[0]
+    m = _SHORT_NAME_RE.match(stem)
+    if not m:
+        return False
+    word = m.group(1)
+    for name in _SYSTEM_ROOT_DIRS | _SYSTEM_ANY_DIRS:
+        if name.replace(" ", "").startswith(word):
+            return True
+    return False
+
 
 def refuse_reason(path) -> str:
     """结构拒写区：命中返回中文原因，可写返回空串。规则只加不松。"""
@@ -110,14 +177,15 @@ def refuse_reason(path) -> str:
         full = clean_path(path)
     except FileManagerError:
         return ""   # 路径本身不合法交给后续校验报具体错
+    full = expand_long_path(full)   # 8.3 短名先展开，否则 C:\PROGRA~1\ 绕过匹配
     tail = os.path.splitdrive(full)[1]
     dirs = [seg.lower() for seg in tail.split(os.sep) if seg]
     if not dirs:
         return "不允许修改盘符根目录"
-    if dirs[0] in _SYSTEM_ROOT_DIRS:
+    if dirs[0] in _SYSTEM_ROOT_DIRS or _seg_is_short_of_system(dirs[0]):
         return f"「{dirs[0]}」是系统目录，不允许修改"
     for seg in dirs:
-        if seg in _SYSTEM_ANY_DIRS:
+        if seg in _SYSTEM_ANY_DIRS or _seg_is_short_of_system(seg):
             return f"「{seg}」是系统目录，不允许修改"
     return ""
 
@@ -546,17 +614,24 @@ def mkdir(base_dir, name: str) -> dict:
     return {"path": dest, "name": os.path.basename(dest)}
 
 
+def _ensure_orig_ext(name: str, src: str) -> str:
+    """没填后缀就自动补回原后缀（2026-10 用户口径：防止手滑把 .txt/.md 改丢）；
+    显式给了后缀则尊重用户。plan_renames 的预览渲染完也过这一遍——预览名必须
+    就是最终落盘名（2026-10 缺陷：report{ext} 模板预览 reporttxt、实改却落盘
+    reporttxt.txt，两端各写一份「补后缀」就是这么分叉的）。"""
+    orig_ext = os.path.splitext(os.path.basename(src))[1]
+    if orig_ext and not os.path.splitext(name)[1]:
+        return name + orig_ext
+    return name
+
+
 def rename(path, new_name: str) -> dict:
     src = clean_path(path)
     if not os.path.lexists(src):
         raise FileManagerError(404, f"路径不存在：{src}")
     name = validate_name(new_name)
-    # 没填后缀就自动补回原后缀（2026-10 用户口径：防止手滑把 .txt/.md 改丢）；
-    # 显式给了后缀则尊重用户（与 plan_renames 的 ai 模式同口径）。校验先行：
-    # 空名 / 尾点照旧报错，不会被补成 ".txt" 洗成合法名。
-    orig_ext = os.path.splitext(os.path.basename(src))[1]
-    if orig_ext and not os.path.splitext(name)[1]:
-        name = validate_name(name + orig_ext)
+    # 校验先行：空名 / 尾点照旧报错，不会被补成 ".txt" 洗成合法名。
+    name = validate_name(_ensure_orig_ext(name, src))
     parent = os.path.dirname(src)
     if not parent or parent == src:
         raise FileManagerError(400, "不允许修改盘符根目录")
@@ -627,13 +702,18 @@ def plan_renames(entries, rule) -> dict:
                 new_name = str(ai_names.get(path) or "").strip()
                 if not new_name:
                     raise FileManagerError(400, "AI 未给出这个文件的名称")
-                if not os.path.splitext(new_name)[1] and ext:
-                    new_name += ext
             elif mode == "replace":
                 if not find:
                     raise FileManagerError(400, "请填写要查找的内容")
-                new_stem = (re.sub(find, repl, stem) if use_regex
-                            else stem.replace(find, repl))
+                if use_regex:
+                    try:
+                        new_stem = re.sub(find, repl, stem)
+                    except re.error as e:
+                        # 非法正则是行级输入错误，报这一行就好——穿透成 500
+                        # 只会让人看到「服务器内部错误」，不知道是哪填错了
+                        raise FileManagerError(400, f"正则表达式无效：{e}") from e
+                else:
+                    new_stem = stem.replace(find, repl)
                 new_name = new_stem + ext
             else:
                 date_str = time.strftime(
@@ -642,6 +722,8 @@ def plan_renames(entries, rule) -> dict:
                 new_name = _render_template(template, stem, ext,
                                             str(num).zfill(pad), date_str, parent)
                 num += step
+            # 与 rename() 同一份补后缀规则：预览名 = 最终落盘名（见 _ensure_orig_ext）
+            new_name = _ensure_orig_ext(new_name, name)
             validate_name(new_name)
             row["new"] = new_name
         except FileManagerError as e:
@@ -767,6 +849,15 @@ def _recycle_unavailable_reason(path: str) -> str:
     return ""
 
 
+# FOF_* 位：ALLOWUNDO 进回收站 | NOCONFIRMATION 不逐项问 | SILENT 不显示进度 |
+# NOERRORUI 不弹错误 | WANTNUKEWARNING（0x2000）必须加——ALLOWUNDO 的语义是
+# 「可能才进回收站」：回收站放不下 / 超配额时 shell 会直接销毁文件，而
+# NOCONFIRMATION 会把「是否永久删除」的警告吞掉；0x2000 正是为此存在（文档注明
+# 它 partially overrides FOF_NOCONFIRMATION），让用户还有一次拦住销毁的机会。
+# 真机超配额时的具体表现留给用户验收。
+_RECYCLE_FLAGS = 0x40 | 0x10 | 0x4 | 0x400 | 0x2000
+
+
 def _recycle(full: str):
     """SHFileOperationW + FOF_ALLOWUNDO：移入回收站（可还原）。
     返回非零即报错，绝不静默转成永久删除。"""
@@ -790,12 +881,13 @@ def _recycle(full: str):
     op = _SHFILEOPSTRUCTW()
     op.wFunc = 3          # FO_DELETE
     op.pFrom = ctypes.cast(buf, wt.LPCWSTR)
-    op.fFlags = 0x40 | 0x10 | 0x4 | 0x400   # ALLOWUNDO|NOCONFIRMATION|SILENT|NOERRORUI
+    op.fFlags = _RECYCLE_FLAGS
     res = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
     if res != 0:
         raise FileManagerError(400, f"无法移入回收站（错误码 {res & 0xFFFF}）")
+    # WANTNUKEWARNING 下用户点「否」就走这里：报「已取消」，绝不假装删除成功
     if op.fAnyOperationsAborted:
-        raise FileManagerError(400, "回收站操作被取消")
+        raise FileManagerError(400, "回收站操作被取消（未删除）")
 
 
 def delete_items(paths, permanent: bool = False) -> dict:

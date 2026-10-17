@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import secrets
@@ -24,6 +25,8 @@ import time
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
+
+log = logging.getLogger("vigil.lan_share")
 
 MAX_FILENAME_LEN = 120
 DEFAULT_SESSION_MIN = 120          # 会话默认时长（分钟）
@@ -217,20 +220,52 @@ def parse_multipart(rfile, length: int, boundary: bytes,
                     out_dir: str) -> list[dict]:
     """边收边写的 multipart 解析：正文直接落盘，不占内存。
     实现是经典的"保留尾部窗口"扫描：缓冲区始终保留最后 len(delim)+3 字节，
-    避免边界被块边界劈开。"""
+    避免边界被块边界劈开。
+
+    中断不许留半截：任何异常/早退都走 finally（关句柄 + 删掉没写完的 dest）——
+    半截文件留在收件箱会被 received_list() 当成完整文件展示（2026-10 缺陷）。"""
     delim = b"--" + boundary
     saved: list[dict] = []
     os.makedirs(out_dir, exist_ok=True)
 
     remaining = length
     buf = b""
-    state = {"fh": None, "name": "", "size": 0}
+    state = {"fh": None, "name": "", "dest": "", "size": 0}
 
-    def open_part(headers: bytes):
+    def read_chunk(max_bytes: int) -> bytes:
+        """读一块正文。声明长度没到却读空 = 客户端断了，直接判「上传数据不完整」
+        （少了这个守卫，读空但 remaining>0 的循环会原地空转、线程永不返回）。"""
+        nonlocal remaining
+        chunk = rfile.read(min(max_bytes, remaining))
+        if not chunk:
+            raise ValueError("上传数据不完整")
+        remaining -= len(chunk)
+        return chunk
+
+    def discard_part():
+        """丢弃未收完的 part：关句柄 + 删半截文件（留痕写日志，不静默）。"""
+        fh, dest = state["fh"], state.get("dest") or ""
         state["fh"] = None
         state["name"] = ""
         state["dest"] = ""
         state["size"] = 0
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError as e:
+                log.warning("上传临时文件关闭失败（%s）：%s", dest, e)
+        if not dest:
+            return
+        try:
+            os.remove(dest)
+            log.warning("上传中断，已删除未完成文件：%s", os.path.basename(dest))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.warning("上传中断，未完成文件删除失败：%s（%s）", dest, e)
+
+    def open_part(headers: bytes):
+        discard_part()   # 上一 part 没关就开新 part：先把半截丢掉，别让句柄流失
         cd = ""
         for line in headers.split(b"\r\n"):
             if line[:20].lower() == b"content-disposition:":
@@ -240,10 +275,10 @@ def parse_multipart(rfile, length: int, boundary: bytes,
         fname = _safe_name(unquote(m.group(1).strip('"'))) if m else ""
         if fname:
             dest = _dedupe_path(out_dir, fname)
-            state["fh"] = open(dest, "wb")   # noqa: SIM115 - 生命周期跟随本函数
             state["name"] = fname
-            state["dest"] = dest
+            state["dest"] = dest      # 先记 dest 再 open：open 失败也能清掉残文件
             state["size"] = 0
+            state["fh"] = open(dest, "wb")
 
     def close_part():
         fh, dest = state["fh"], state["dest"]
@@ -263,66 +298,54 @@ def parse_multipart(rfile, length: int, boundary: bytes,
         state["fh"].write(data)
         state["size"] += len(data)
 
-    # 先读出第一块，找首个边界
-    first = rfile.read(min(64 * 1024, remaining))
-    remaining -= len(first)
-    buf = first
-    idx = buf.find(delim)
-    while idx < 0 and remaining > 0:
-        chunk = rfile.read(min(64 * 1024, remaining))
-        remaining -= len(chunk)
-        buf += chunk
+    try:
+        # 先读出第一块，找首个边界
+        buf = read_chunk(64 * 1024)
         idx = buf.find(delim)
-    if idx < 0:
-        raise ValueError("不是有效的 multipart 数据")
-    buf = buf[idx + len(delim):]
+        while idx < 0 and remaining > 0:
+            buf += read_chunk(64 * 1024)
+            idx = buf.find(delim)
+        if idx < 0:
+            raise ValueError("不是有效的 multipart 数据")
+        buf = buf[idx + len(delim):]
 
-    finished = False
-    while not finished:
-        # 边界后应是 --（结束）或 \r\n（新 part）
-        while len(buf) < 4 and remaining > 0:
-            chunk = rfile.read(min(64 * 1024, remaining))
-            remaining -= len(chunk)
-            buf += chunk
-        if buf.startswith(b"--"):
-            finished = True
-            break
-        if buf.startswith(b"\r\n"):
-            buf = buf[2:]
-        # 读 part 头（\r\n\r\n 截止）
-        while b"\r\n\r\n" not in buf and remaining > 0:
-            chunk = rfile.read(min(64 * 1024, remaining))
-            remaining -= len(chunk)
-            buf += chunk
-        head, _, buf = buf.partition(b"\r\n\r\n")
-        open_part(head)
-        # 流式写正文，直到下一个 delim
-        keep = len(delim) + 3
-        while True:
-            pos = buf.find(delim)
-            if pos >= 0:
-                end = pos
-                if buf[end - 2:end] == b"\r\n":
-                    end -= 2   # 正文结尾的 \r\n 属于边界编码（RFC 2046）
-                write_body(buf[:end])
-                buf = buf[pos + len(delim):]
-                close_part()
+        finished = False
+        while not finished:
+            # 边界后应是 --（结束）或 \r\n（新 part）
+            while len(buf) < 4 and remaining > 0:
+                buf += read_chunk(64 * 1024)
+            if buf.startswith(b"--"):
+                finished = True
                 break
-            # 没扫到边界：把除尾巴窗口以外的字节安全写出
-            safe = len(buf) - keep
-            if safe > 0:
-                write_body(buf[:safe])
-                buf = buf[safe:]
-            if remaining <= 0:
-                raise ValueError("上传数据不完整")
-            chunk = rfile.read(min(256 * 1024, remaining))
-            if not chunk:
-                raise ValueError("上传数据不完整")
-            remaining -= len(chunk)
-            buf += chunk
-
-    if state["fh"] is not None:
-        state["fh"].close()
+            if buf.startswith(b"\r\n"):
+                buf = buf[2:]
+            # 读 part 头（\r\n\r\n 截止）
+            while b"\r\n\r\n" not in buf and remaining > 0:
+                buf += read_chunk(64 * 1024)
+            head, _, buf = buf.partition(b"\r\n\r\n")
+            open_part(head)
+            # 流式写正文，直到下一个 delim
+            keep = len(delim) + 3
+            while True:
+                pos = buf.find(delim)
+                if pos >= 0:
+                    end = pos
+                    if buf[end - 2:end] == b"\r\n":
+                        end -= 2   # 正文结尾的 \r\n 属于边界编码（RFC 2046）
+                    write_body(buf[:end])
+                    buf = buf[pos + len(delim):]
+                    close_part()
+                    break
+                # 没扫到边界：把除尾巴窗口以外的字节安全写出
+                safe = len(buf) - keep
+                if safe > 0:
+                    write_body(buf[:safe])
+                    buf = buf[safe:]
+                if remaining <= 0:
+                    raise ValueError("上传数据不完整")
+                buf += read_chunk(256 * 1024)
+    finally:
+        discard_part()   # 成功路径上 part 都已 close_part，这里自然无事可做
     return saved
 
 

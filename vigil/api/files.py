@@ -58,8 +58,13 @@ class FilesApiMixin:
         return [self._clean_or_error(p) for p in paths]
 
     def _is_data_dir_root(self, full: str) -> bool:
+        fm = self._fm()
         data_dir = os.path.dirname(os.path.abspath(self.storage.path))
-        return bool(data_dir) and os.path.normcase(full) == os.path.normcase(data_dir)
+        # 两侧都过短名展开（refuse_reason 同口径）：否则 C:\PROGRA~1 这类 8.3
+        # 短名指到数据目录根时，字面比较会漏拦
+        left = fm.expand_long_path(full)
+        right = fm.expand_long_path(data_dir)
+        return bool(data_dir) and os.path.normcase(left) == os.path.normcase(right)
 
     def _reject_write(self, full: str):
         """写闸：结构拒写区 → 凭据区 → 数据目录根。命中直接 403。"""
@@ -212,19 +217,24 @@ class FilesApiMixin:
             raise ApiError(e.status, e.message) from e
 
     def files_rename_apply(self, match, query, body):
-        """应用重命名计划：逐项过写闸后走 file_manager.rename（去重口径与预览一致）。"""
+        """应用重命名计划：先全量预检写闸、再逐项改名（两阶段，与 files_move /
+        files_delete 同口径）。预检必须整批先行——否则混进一个拒写路径会
+        「前面的项已改名才 403」，批量改名留半截（2026-10 缺陷）。"""
         fm = self._fm()
         items = (body or {}).get("items")
         if not isinstance(items, list) or not items:
             raise ApiError(400, "没有要应用的重命名")
         if len(items) > MAX_MUTATE_ITEMS:
             raise ApiError(400, f"一次最多处理 {MAX_MUTATE_ITEMS} 项")
-        results, touched = [], []
+        plan = []
         for item in items:
             src = self._clean_or_error((item or {}).get("path"))
-            name = str((item or {}).get("name") or "")
+            plan.append((src, str((item or {}).get("name") or "")))
+        for src, _name in plan:
+            self._reject_write(src)    # 预检全过才动手；任一不过整单不动
+        results, touched = [], []
+        for src, name in plan:
             try:
-                self._reject_write(src)
                 out = fm.rename(src, name)
                 results.append({"src": src, "ok": True, "name": out["name"],
                                 "path": out["path"], "renamed": out["renamed"]})
@@ -492,6 +502,9 @@ class FilesApiMixin:
             "content_used_bytes": self.storage.file_index_content_bytes(),
             "content_capped": bool(
                 (meta.get("last_stats") or {}).get("content_capped")),
+            # 上次扫描是「停止」中断收尾的：陈旧行没清，用户要能看见（不许静默）
+            "last_scan_aborted": bool(
+                (meta.get("last_stats") or {}).get("aborted")),
             # schema 升级把 meta 置成的标记：横幅据此提示「需重建」（重建完成
             # 时 meta 被扫描收尾整字典覆盖，标记自然清除）
             "needs_rebuild": bool(meta.get("schema_upgraded")),
@@ -561,8 +574,10 @@ class FilesApiMixin:
                                     content_budget_mb=content_budget_mb)
             self.storage.set_setting("files_index_meta", {
                 "last_at": int(time.time() * 1000),
+                # aborted=中途停止：陈旧行没清，弹窗要能看见「本次为中断」
                 "last_stats": {k: stats[k] for k in
-                               ("scanned", "updated", "removed", "content_capped")},
+                               ("scanned", "updated", "removed", "content_capped",
+                                "aborted")},
                 "last_error": stats["errors"][0] if stats["errors"] else "",
                 "last_error_count": len(stats["errors"]),
             })
