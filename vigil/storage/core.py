@@ -145,18 +145,9 @@ class Storage(
                          ("committed_at", "INTEGER NOT NULL DEFAULT 0")):
             self._add_column("report_entries", col, ddl)
         # 老库 idx_entry_ref 用 (project_id, ref)：project_id 为 NULL 时互不排斥，
-        # 重复任务条目会重复插入。换成 IFNULL(project_id,0) 后重建。
-        try:
-            row = self._db.execute(
-                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_entry_ref'"
-            ).fetchone()
-            if row and row["sql"] and "IFNULL" not in row["sql"]:
-                self._db.execute("DROP INDEX IF EXISTS idx_entry_ref")
-                self._db.execute(
-                    "CREATE UNIQUE INDEX idx_entry_ref"
-                    " ON report_entries (IFNULL(project_id, 0), ref) WHERE ref != ''")
-        except sqlite3.OperationalError as e:
-            logging.getLogger("vigil.storage").warning("重建 idx_entry_ref 失败：%s", e)
+        # 重复任务条目会重复插入。换成 IFNULL(project_id,0) 的重建收口在
+        # _rebuild_entry_ref_index（探测重复后才建，绝不删用户数据）。
+        self._rebuild_entry_ref_index()
         self._add_column("todos", "repeat_dom", "INTEGER NOT NULL DEFAULT 0")
         self._backfill_clipboard_image_kind()
         # 文件库元数据列：老库（这些列进 CREATE 之前建的）补列
@@ -188,6 +179,56 @@ class Storage(
             self.set_setting("novel_fts_v1", True)
         # 文件索引已迁独立库（file_index.db）：清掉主库里的三张旧表
         self._drop_legacy_file_index()
+
+    def _rebuild_entry_ref_index(self):
+        """按 IFNULL(project_id, 0) 口径建/重建 report_entries 的 ref 去重唯一索引。
+
+        为什么建索引要走这里而不是 schema 的静态 DDL：老库里的重复 (NULL, ref)
+        行是**合法用户数据**（重复任务条目会重复插入），直接 CREATE UNIQUE INDEX
+        会抛 IntegrityError——它不是 OperationalError 的子类，2026-10 真实事故里
+        异常从 Storage.__init__ 逸出＝每次启动都失败；而且老实现 DROP 在前、
+        CREATE 在后，失败后旧索引丢失、守卫条件不再满足＝永久不再重试。
+
+        语义：先探测重复（(IFNULL(project_id,0), ref) 分组计数>1）——
+        无重复才 DROP+CREATE；有重复则保留旧索引（或不建）、WARNING 留痕、
+        启动继续（去重约束降级为无，绝不删行去重）。幂等：已是新口径即跳过。
+        """
+        log = logging.getLogger("vigil.storage")
+        old_sql = ""
+        try:
+            row = self._db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_entry_ref'"
+            ).fetchone()
+            old_sql = (row["sql"] or "") if row else ""
+            if "IFNULL" in old_sql:
+                return                      # 已是新口径：重复执行也不破坏
+            dup = self._db.execute(
+                "SELECT IFNULL(project_id, 0) AS pid, ref, COUNT(*) AS n"
+                " FROM report_entries WHERE ref != ''"
+                " GROUP BY IFNULL(project_id, 0), ref HAVING COUNT(*) > 1"
+                " LIMIT 1").fetchone()
+            if dup:
+                log.warning(
+                    "report_entries 存在重复 (project_id, ref)（project_id=%s ref=%r ×%s）："
+                    "保留用户数据不自动去重，%s——ref 去重唯一索引暂缺，程序照常启动",
+                    dup["pid"], dup["ref"], dup["n"],
+                    "旧索引原样保留" if old_sql else "跳过建索引")
+                return
+            if old_sql:
+                self._db.execute("DROP INDEX IF EXISTS idx_entry_ref")
+            self._db.execute(
+                "CREATE UNIQUE INDEX idx_entry_ref"
+                " ON report_entries (IFNULL(project_id, 0), ref) WHERE ref != ''")
+        except sqlite3.Error as e:
+            # IntegrityError 也归 sqlite3.Error 管（接 OperationalError 接不住它）。
+            # DROP 后 CREATE 仍失败（如探测与建索引之间插进了新重复）：用事先
+            # 捕获的旧索引 SQL 恢复原状，否则旧索引丢失＝永久不再重试。
+            log.warning("重建 idx_entry_ref 失败：%s", e)
+            if old_sql:
+                try:
+                    self._db.execute(old_sql)
+                except sqlite3.Error as e2:
+                    log.warning("恢复旧 idx_entry_ref 也失败：%s", e2)
 
     def _rebuild_search_index(self):
         """全量重建全文索引（首次启用或索引缺失时）。含 notes 墓碑行——

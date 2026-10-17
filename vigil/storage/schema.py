@@ -67,10 +67,11 @@ CREATE TABLE IF NOT EXISTS report_entries (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entry_day ON report_entries (day);
--- ref 去重：SQLite 唯一索引把 NULL 当互不相等，project_id 为空时
--- 同一 ref 可反复插入。用 IFNULL(...,0) 把空项目收成同一桶。
-CREATE UNIQUE INDEX IF NOT EXISTS idx_entry_ref
-    ON report_entries (IFNULL(project_id, 0), ref) WHERE ref != '';
+-- ref 去重：SQLite 唯一索引把 NULL 当互不相等，project_id 为空时同一 ref
+-- 可反复插入，需用 IFNULL(...,0) 把空项目收成同一桶。但老库里的重复
+-- (NULL, ref) 行是合法用户数据（重复任务条目会重复插入），静态 DDL 直接建
+-- 唯一索引会 IntegrityError 启动即崩——建索引因此收口在启动迁移
+-- core._rebuild_entry_ref_index（先探测重复，无重复才建；绝不删行去重）。
 
 CREATE TABLE IF NOT EXISTS reports (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -263,6 +264,21 @@ CREATE TABLE IF NOT EXISTS uploads (
     deleted_at INTEGER NOT NULL DEFAULT 0   -- 删除墓碑（跨设备同步删除用，0=未删）
 );
 CREATE INDEX IF NOT EXISTS idx_uploads_created ON uploads (created_at);
+
+-- 分享链接（限次/限时，挂在 uploads 上）。与 FTS 毫无关系，必须建在主
+-- SCHEMA：曾寄居 FTS_SCHEMA 中段，无 FTS5 的环境 executescript 首句失败
+-- 即中止整段，这张表连带不建，创建分享链接直接 no such table
+-- （缺能力要降级，不是主路径挂掉——2026-10 存储层审查）。
+CREATE TABLE IF NOT EXISTS share_links (
+    token      TEXT PRIMARY KEY,
+    upload_id  TEXT NOT NULL,
+    max_visits INTEGER NOT NULL DEFAULT 0,  -- 0=不限次
+    visits     INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,            -- Unix 秒
+    revoked    INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_share_upload ON share_links (upload_id);
 
 -- 屏幕录制历史（工具箱 → 屏幕录制）：文件本体在用户选定目录，这里只记账
 CREATE TABLE IF NOT EXISTS captures (
@@ -464,148 +480,10 @@ CREATE TABLE IF NOT EXISTS file_usage (
     used_at  INTEGER NOT NULL DEFAULT 0,
     hits     INTEGER NOT NULL DEFAULT 0
 );
-"""
-
-# FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA
-# 不能被它拖垮，由 storage_core 降级执行（搜索回落 LIKE）。
-#
-# - 列 kind/ref 只定位来源行不参与分词；title/body 存 fts_seg 后的逐字文本
-# - 同步靠触发器：任何写路径（含 storage_sync 的裸 SQL）都会过这里，行改即重索引
-# - DELETE 按 kind+ref 全表扫描：个人库规模下每次编辑几毫秒，不值得为此加映射表
-# - notes 墓碑（deleted_at）刻意不进 UPDATE 触发列：索引保留原文，查询侧
-#   join 过滤；这样 LWW 合并把笔记"复活"时无需重写索引也不会搜不到
-FTS_SCHEMA = """
-CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
-    kind UNINDEXED,
-    ref  UNINDEXED,
-    title,
-    body,
-    tokenize = 'unicode61'
-);
-
-CREATE TRIGGER IF NOT EXISTS trg_sidx_entry_ai AFTER INSERT ON report_entries BEGIN
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'entry', CAST(new.id AS TEXT), fts_seg(new.title),
-        fts_seg(new.content || ' ' || new.detail || ' ' || new.tags || ' ' || new.author));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_entry_au
-AFTER UPDATE OF title, content, detail, tags, author ON report_entries BEGIN
-    DELETE FROM search_index WHERE kind = 'entry' AND ref = CAST(old.id AS TEXT);
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'entry', CAST(new.id AS TEXT), fts_seg(new.title),
-        fts_seg(new.content || ' ' || new.detail || ' ' || new.tags || ' ' || new.author));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_entry_ad AFTER DELETE ON report_entries BEGIN
-    DELETE FROM search_index WHERE kind = 'entry' AND ref = CAST(old.id AS TEXT);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_sidx_report_ai AFTER INSERT ON reports BEGIN
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'report', CAST(new.id AS TEXT), fts_seg(new.kind || ' ' || new.period),
-        fts_seg(new.content_md));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_report_au
-AFTER UPDATE OF kind, period, content_md ON reports BEGIN
-    DELETE FROM search_index WHERE kind = 'report' AND ref = CAST(old.id AS TEXT);
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'report', CAST(new.id AS TEXT), fts_seg(new.kind || ' ' || new.period),
-        fts_seg(new.content_md));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_report_ad AFTER DELETE ON reports BEGIN
-    DELETE FROM search_index WHERE kind = 'report' AND ref = CAST(old.id AS TEXT);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_sidx_devlog_ai AFTER INSERT ON devlogs BEGIN
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'devlog', CAST(new.id AS TEXT), fts_seg(new.title), fts_seg(new.content));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_devlog_au
-AFTER UPDATE OF title, content ON devlogs BEGIN
-    DELETE FROM search_index WHERE kind = 'devlog' AND ref = CAST(old.id AS TEXT);
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'devlog', CAST(new.id AS TEXT), fts_seg(new.title), fts_seg(new.content));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_devlog_ad AFTER DELETE ON devlogs BEGIN
-    DELETE FROM search_index WHERE kind = 'devlog' AND ref = CAST(old.id AS TEXT);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_sidx_clip_ai AFTER INSERT ON clipboard_items BEGIN
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'clip', CAST(new.id AS TEXT), fts_seg(new.text_preview), fts_seg(new.content));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_clip_au
-AFTER UPDATE OF content, text_preview ON clipboard_items BEGIN
-    DELETE FROM search_index WHERE kind = 'clip' AND ref = CAST(old.id AS TEXT);
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'clip', CAST(new.id AS TEXT), fts_seg(new.text_preview), fts_seg(new.content));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_clip_ad AFTER DELETE ON clipboard_items BEGIN
-    DELETE FROM search_index WHERE kind = 'clip' AND ref = CAST(old.id AS TEXT);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_sidx_todo_ai AFTER INSERT ON todos BEGIN
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'todo', CAST(new.id AS TEXT), fts_seg(new.title),
-        fts_seg(new.notes || ' ' || new.tags));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_todo_au
-AFTER UPDATE OF title, notes, tags ON todos BEGIN
-    DELETE FROM search_index WHERE kind = 'todo' AND ref = CAST(old.id AS TEXT);
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'todo', CAST(new.id AS TEXT), fts_seg(new.title),
-        fts_seg(new.notes || ' ' || new.tags));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_todo_ad AFTER DELETE ON todos BEGIN
-    DELETE FROM search_index WHERE kind = 'todo' AND ref = CAST(old.id AS TEXT);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_sidx_note_ai AFTER INSERT ON notes BEGIN
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'note', new.uid, fts_seg(new.title), fts_seg(new.body || ' ' || new.tags));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_note_au
-AFTER UPDATE OF title, body, tags ON notes BEGIN
-    DELETE FROM search_index WHERE kind = 'note' AND ref = old.uid;
-    INSERT INTO search_index (kind, ref, title, body) VALUES (
-        'note', new.uid, fts_seg(new.title), fts_seg(new.body || ' ' || new.tags));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sidx_note_ad AFTER DELETE ON notes BEGIN
-    DELETE FROM search_index WHERE kind = 'note' AND ref = old.uid;
-END;
-CREATE TABLE IF NOT EXISTS share_links (
-    token      TEXT PRIMARY KEY,
-    upload_id  TEXT NOT NULL,
-    max_visits INTEGER NOT NULL DEFAULT 0,  -- 0=不限次
-    visits     INTEGER NOT NULL DEFAULT 0,
-    expires_at INTEGER NOT NULL,            -- Unix 秒
-    revoked    INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_share_upload ON share_links (upload_id);
-
--- 屏幕记忆全文索引（独立于 search_index，见 screen_frames 表注释）。
--- 同样靠触发器同步：OCR 异步回填 text 时 UPDATE 触发重索引。
-CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-    ref  UNINDEXED,
-    title,
-    body,
-    tokenize = 'unicode61'
-);
-CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_ai AFTER INSERT ON screen_frames BEGIN
-    INSERT INTO memory_fts (ref, title, body) VALUES (
-        CAST(new.id AS TEXT), fts_seg(new.app || ' ' || new.title), fts_seg(new.text));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_au
-AFTER UPDATE OF app, title, text ON screen_frames BEGIN
-    DELETE FROM memory_fts WHERE ref = CAST(old.id AS TEXT);
-    INSERT INTO memory_fts (ref, title, body) VALUES (
-        CAST(new.id AS TEXT), fts_seg(new.app || ' ' || new.title), fts_seg(new.text));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_ad AFTER DELETE ON screen_frames BEGIN
-    DELETE FROM memory_fts WHERE ref = CAST(old.id AS TEXT);
-END;
 
 -- 小说（AI 长篇写作）：书 = 总纲 + 卷纲 + 章节集 + 设定集（v1 本机，留同步列）
+-- 这一组普通表与 FTS 无关，住主 SCHEMA（FTS_SCHEMA 只留虚拟表与触发器，
+-- 无 FTS5 时才不至于整批消失——同 share_links 的教训）。
 CREATE TABLE IF NOT EXISTS novels (
     uid        TEXT PRIMARY KEY,
     title      TEXT NOT NULL DEFAULT '',
@@ -718,32 +596,6 @@ CREATE INDEX IF NOT EXISTS idx_ntw_chapter ON novel_tool_writes (novel_uid, chap
 CREATE INDEX IF NOT EXISTS idx_ntw_run ON novel_tool_writes (run_id);
 CREATE INDEX IF NOT EXISTS idx_ntw_novel ON novel_tool_writes (novel_uid, created_at);
 
--- 小说全文索引（章标题/章纲/摘要/正文）：智能体 full_text_search 取证主路径。
--- 独立于全局 search_index（小说章量级与检索语义不同，见 screen_frames 注释同理）。
-CREATE VIRTUAL TABLE IF NOT EXISTS novel_fts USING fts5(
-    ref  UNINDEXED,
-    title,
-    body,
-    tokenize = 'unicode61'
-);
-CREATE TRIGGER IF NOT EXISTS trg_nfts_ch_ai AFTER INSERT ON novel_chapters BEGIN
-    INSERT INTO novel_fts (ref, title, body) VALUES (
-        CAST(new.id AS TEXT),
-        fts_seg(new.title || ' ' || new.outline),
-        fts_seg(new.summary || char(10) || new.body));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_nfts_ch_au
-AFTER UPDATE OF title, outline, summary, body ON novel_chapters BEGIN
-    DELETE FROM novel_fts WHERE ref = CAST(old.id AS TEXT);
-    INSERT INTO novel_fts (ref, title, body) VALUES (
-        CAST(new.id AS TEXT),
-        fts_seg(new.title || ' ' || new.outline),
-        fts_seg(new.summary || char(10) || new.body));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_nfts_ch_ad AFTER DELETE ON novel_chapters BEGIN
-    DELETE FROM novel_fts WHERE ref = CAST(old.id AS TEXT);
-END;
-
 -- 小说会话（MiMoCode 式对话智能体）：一本书多个持久会话，消息可续聊；
 -- events=工具调用/动作执行轨迹 JSON（Codex 式展示用）
 CREATE TABLE IF NOT EXISTS novel_sessions (
@@ -793,4 +645,163 @@ CREATE TABLE IF NOT EXISTS countdowns (
     deleted_at  INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_cd_day ON countdowns (day);
+"""
+
+# FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA
+# 不能被它拖垮，由 storage_core 降级执行（搜索回落 LIKE）。
+#
+# - **本段只放虚拟表与触发器**：普通表（share_links / novels / countdowns…）
+#   一律住主 SCHEMA——无 FTS5 时 executescript 在首句就中止，寄居这里的表会
+#   整批不建（share_links 曾因此 no such table，2026-10 存储层审查）
+# - 列 kind/ref 只定位来源行不参与分词；title/body 存 fts_seg 后的逐字文本
+# - 同步靠触发器：任何写路径（含 storage_sync 的裸 SQL）都会过这里，行改即重索引
+# - DELETE 按 kind+ref 全表扫描：个人库规模下每次编辑几毫秒，不值得为此加映射表
+# - notes 墓碑（deleted_at）刻意不进 UPDATE 触发列：索引保留原文，查询侧
+#   join 过滤；这样 LWW 合并把笔记"复活"时无需重写索引也不会搜不到
+FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+    kind UNINDEXED,
+    ref  UNINDEXED,
+    title,
+    body,
+    tokenize = 'unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_sidx_entry_ai AFTER INSERT ON report_entries BEGIN
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'entry', CAST(new.id AS TEXT), fts_seg(new.title),
+        fts_seg(new.content || ' ' || new.detail || ' ' || new.tags || ' ' || new.author));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_entry_au
+AFTER UPDATE OF title, content, detail, tags, author ON report_entries BEGIN
+    DELETE FROM search_index WHERE kind = 'entry' AND ref = CAST(old.id AS TEXT);
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'entry', CAST(new.id AS TEXT), fts_seg(new.title),
+        fts_seg(new.content || ' ' || new.detail || ' ' || new.tags || ' ' || new.author));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_entry_ad AFTER DELETE ON report_entries BEGIN
+    DELETE FROM search_index WHERE kind = 'entry' AND ref = CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sidx_report_ai AFTER INSERT ON reports BEGIN
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'report', CAST(new.id AS TEXT), fts_seg(new.kind || ' ' || new.period),
+        fts_seg(new.content_md));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_report_au
+AFTER UPDATE OF kind, period, content_md ON reports BEGIN
+    DELETE FROM search_index WHERE kind = 'report' AND ref = CAST(old.id AS TEXT);
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'report', CAST(new.id AS TEXT), fts_seg(new.kind || ' ' || new.period),
+        fts_seg(new.content_md));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_report_ad AFTER DELETE ON reports BEGIN
+    DELETE FROM search_index WHERE kind = 'report' AND ref = CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sidx_devlog_ai AFTER INSERT ON devlogs BEGIN
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'devlog', CAST(new.id AS TEXT), fts_seg(new.title), fts_seg(new.content));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_devlog_au
+AFTER UPDATE OF title, content ON devlogs BEGIN
+    DELETE FROM search_index WHERE kind = 'devlog' AND ref = CAST(old.id AS TEXT);
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'devlog', CAST(new.id AS TEXT), fts_seg(new.title), fts_seg(new.content));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_devlog_ad AFTER DELETE ON devlogs BEGIN
+    DELETE FROM search_index WHERE kind = 'devlog' AND ref = CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sidx_clip_ai AFTER INSERT ON clipboard_items BEGIN
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'clip', CAST(new.id AS TEXT), fts_seg(new.text_preview), fts_seg(new.content));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_clip_au
+AFTER UPDATE OF content, text_preview ON clipboard_items BEGIN
+    DELETE FROM search_index WHERE kind = 'clip' AND ref = CAST(old.id AS TEXT);
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'clip', CAST(new.id AS TEXT), fts_seg(new.text_preview), fts_seg(new.content));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_clip_ad AFTER DELETE ON clipboard_items BEGIN
+    DELETE FROM search_index WHERE kind = 'clip' AND ref = CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sidx_todo_ai AFTER INSERT ON todos BEGIN
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'todo', CAST(new.id AS TEXT), fts_seg(new.title),
+        fts_seg(new.notes || ' ' || new.tags));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_todo_au
+AFTER UPDATE OF title, notes, tags ON todos BEGIN
+    DELETE FROM search_index WHERE kind = 'todo' AND ref = CAST(old.id AS TEXT);
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'todo', CAST(new.id AS TEXT), fts_seg(new.title),
+        fts_seg(new.notes || ' ' || new.tags));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_todo_ad AFTER DELETE ON todos BEGIN
+    DELETE FROM search_index WHERE kind = 'todo' AND ref = CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sidx_note_ai AFTER INSERT ON notes BEGIN
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'note', new.uid, fts_seg(new.title), fts_seg(new.body || ' ' || new.tags));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_note_au
+AFTER UPDATE OF title, body, tags ON notes BEGIN
+    DELETE FROM search_index WHERE kind = 'note' AND ref = old.uid;
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'note', new.uid, fts_seg(new.title), fts_seg(new.body || ' ' || new.tags));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_note_ad AFTER DELETE ON notes BEGIN
+    DELETE FROM search_index WHERE kind = 'note' AND ref = old.uid;
+END;
+
+-- 屏幕记忆全文索引（独立于 search_index，见 screen_frames 表注释）。
+-- 同样靠触发器同步：OCR 异步回填 text 时 UPDATE 触发重索引。
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+    ref  UNINDEXED,
+    title,
+    body,
+    tokenize = 'unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_ai AFTER INSERT ON screen_frames BEGIN
+    INSERT INTO memory_fts (ref, title, body) VALUES (
+        CAST(new.id AS TEXT), fts_seg(new.app || ' ' || new.title), fts_seg(new.text));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_au
+AFTER UPDATE OF app, title, text ON screen_frames BEGIN
+    DELETE FROM memory_fts WHERE ref = CAST(old.id AS TEXT);
+    INSERT INTO memory_fts (ref, title, body) VALUES (
+        CAST(new.id AS TEXT), fts_seg(new.app || ' ' || new.title), fts_seg(new.text));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_ad AFTER DELETE ON screen_frames BEGIN
+    DELETE FROM memory_fts WHERE ref = CAST(old.id AS TEXT);
+END;
+
+-- 小说全文索引（章标题/章纲/摘要/正文）：智能体 full_text_search 取证主路径。
+-- 独立于全局 search_index（小说章量级与检索语义不同，见 screen_frames 注释同理）。
+CREATE VIRTUAL TABLE IF NOT EXISTS novel_fts USING fts5(
+    ref  UNINDEXED,
+    title,
+    body,
+    tokenize = 'unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS trg_nfts_ch_ai AFTER INSERT ON novel_chapters BEGIN
+    INSERT INTO novel_fts (ref, title, body) VALUES (
+        CAST(new.id AS TEXT),
+        fts_seg(new.title || ' ' || new.outline),
+        fts_seg(new.summary || char(10) || new.body));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_nfts_ch_au
+AFTER UPDATE OF title, outline, summary, body ON novel_chapters BEGIN
+    DELETE FROM novel_fts WHERE ref = CAST(old.id AS TEXT);
+    INSERT INTO novel_fts (ref, title, body) VALUES (
+        CAST(new.id AS TEXT),
+        fts_seg(new.title || ' ' || new.outline),
+        fts_seg(new.summary || char(10) || new.body));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_nfts_ch_ad AFTER DELETE ON novel_chapters BEGIN
+    DELETE FROM novel_fts WHERE ref = CAST(old.id AS TEXT);
+END;
 """

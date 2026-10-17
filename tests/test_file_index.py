@@ -2,6 +2,8 @@
 
 索引是「搜索找得到」的根：重复扫描不许产生写放大（增量按 size+mtime 比对）、
 删改后的陈旧行必须被下一轮清除、查询语法解析错误要报出来而不是当普通词吞掉。
+扫描中途停止/异常也不许拿不完整的 seen 集合去清行——那会把没遍历到的、
+仍存在的文件整批删出索引（P1：点「停止扫描」后搜索结果大面积消失）。
 """
 import os
 import sqlite3
@@ -140,6 +142,108 @@ class ScanTest(ScanBase):
             _write(os.path.join(outside, "x.txt"), "x")
             FI.reindex_paths(self.storage, [self.root], [os.path.join(outside, "x.txt")])
         self.assertEqual(self.storage.file_index_count(), 1)
+
+
+class ScanStopSafetyTest(ScanBase):
+    """中断/异常不许拿不完整的 seen 集合去删行（P1 数据丢失回归锁）。
+
+    file_index_scan_finish 的语义是「本轮 seen 里没有 = 磁盘上已删除」——
+    中断时 seen 只有半棵树，finish 会把没遍历到的、仍存在的文件整批从索引里
+    删掉（2026-10 实测复现：33 个文件的目录停在第 3 次目录边界后 removed=20，
+    用户点「停止扫描」后搜索结果大面积消失，要等下一轮完整扫描才恢复）。
+    中断只落已扫到的行 + stats 留痕，未见行留给下一轮完整扫描清理；完整走完
+    才清陈旧行——修复不许把清理能力也修没了。
+    """
+
+    def _tree(self):
+        # 单链目录树：每层只有一个子目录，DFS 顺序唯一 →「停在第几次目录
+        # 边界」确定（root → lvl1 → lvl2 → lvl3），断言不依赖 scandir 条目顺序
+        _write(os.path.join(self.root, "lvl1", "f1.txt"), "x")
+        _write(os.path.join(self.root, "lvl1", "lvl2", "f2.txt"), "x")
+        _write(os.path.join(self.root, "lvl1", "lvl2", "lvl3", "f3.txt"), "x")
+
+    def _rows(self):
+        return {r["name"]: r for r in self.storage.file_index_query("", [], 50)}
+
+    @staticmethod
+    def _stop_after(dir_boundaries):
+        """按 api 停止入口的同一语义造 should_stop：粘性标志，置位后不翻回
+        （api/files.py 是 _index_state["stop"] = True 一路到收尾）。"""
+        state = {"stop": False, "n": 0}
+
+        def should_stop():
+            state["n"] += 1
+            if state["n"] > dir_boundaries:
+                state["stop"] = True
+            return state["stop"]
+
+        return should_stop
+
+    def test_stop_mid_scan_keeps_unvisited_rows(self):
+        self._tree()
+        self._scan()                                  # 先建满索引：3 目录 + 3 文件
+        self.assertEqual(self.storage.file_index_count(), 6)
+        _write(os.path.join(self.root, "lvl1", "f1.txt"), "changed-content")
+        # 第 3 次目录边界停：只走完 root、lvl1，lvl2/lvl3 与 f2/f3 没遍历到
+        stats = self._scan(should_stop=self._stop_after(2))
+        self.assertEqual(stats["scanned"], 3)         # lvl1 + f1.txt + lvl2
+        self.assertEqual(stats["removed"], 0)         # 中断这一轮一个都不许删
+        self.assertEqual(self.storage.file_index_count(), 6)
+        rows = self._rows()
+        self.assertEqual(set(rows), {"lvl1", "f1.txt", "lvl2",
+                                    "f2.txt", "lvl3", "f3.txt"})
+        # 已扫到的行照常更新：f1.txt 的新大小已落库
+        self.assertEqual(stats["updated"], 1)
+        self.assertEqual(rows["f1.txt"]["size"], len("changed-content"))
+        # 未遍历文件的索引行仍在（修复前这里是凭空消失的 4 行）
+        self.assertIn("f2.txt", rows)
+        self.assertIn("f3.txt", rows)
+
+    def test_full_scan_still_cleans_stale_rows(self):
+        self._tree()
+        self._scan()
+        os.remove(os.path.join(self.root, "lvl1", "f1.txt"))
+        os.remove(os.path.join(self.root, "lvl1", "lvl2", "lvl3", "f3.txt"))
+        stats = self._scan()
+        self.assertFalse(stats["aborted"])
+        self.assertEqual(stats["removed"], 2)
+        self.assertEqual(set(self._rows()),
+                         {"lvl1", "lvl2", "f2.txt", "lvl3"})
+
+    def test_abort_trace_recorded_in_stats(self):
+        """中断留痕走真实入口（FI.scan 的返回 stats），不许静默收尾。"""
+        self._tree()
+        self._scan()
+        _write(os.path.join(self.root, "lvl1", "f1.txt"), "changed-content")
+        stats = self._scan(should_stop=self._stop_after(2))
+        self.assertTrue(stats["aborted"])     # 本轮跳过了陈旧行清理
+        self.assertTrue(stats["stopped"])     # api 靠它把 phase 置成 "stopped"
+        self.assertEqual(stats["removed"], 0)
+        stats2 = self._scan()                 # 完整扫完不留痕
+        self.assertFalse(stats2["aborted"])
+        self.assertFalse(stats2["stopped"])
+
+    def test_exception_mid_scan_never_cleans_stale(self):
+        """中途抛异常同样不许拿不完整的 seen 去清行（异常直接抛出、走不到收尾
+        的 finish）。锁住的是「安全方向」：哪天收尾被改成 try/finally 里顺手
+        finish，没走到的活文件就会被批量删掉（本类 docstring 的 P1）。"""
+        self._tree()
+        self._scan()
+        real_changed = FI._is_changed
+        calls = {"n": 0}
+
+        def boom(*a, **k):
+            calls["n"] += 1
+            if calls["n"] >= 2:               # 第 2 个条目处炸：seen 已不完整
+                raise RuntimeError("模拟扫描中途失败")
+            return real_changed(*a, **k)
+
+        with mock.patch.object(FI, "_is_changed", boom), \
+                mock.patch.object(self.storage, "file_index_scan_finish") as fin:
+            with self.assertRaises(RuntimeError):
+                self._scan()
+        fin.assert_not_called()
+        self.assertEqual(self.storage.file_index_count(), 6)   # 行都还在
 
 
 class QueryParseTest(unittest.TestCase):
@@ -1096,6 +1200,33 @@ class FilesSettingsViewTest(unittest.TestCase):
                                     )["content_budget_mb"], 0)   # 负数夹到 0=不限
         self.assertEqual(self._view({"content_budget_mb": "abc"}
                                     )["content_budget_mb"], 1024)
+
+
+class NameLikeEscapeTest(ScanBase):
+    """名称 LIKE 回落的通配符转义必须与 ESCAPE 子句成对（2026-10 存储层审查）：
+
+    只转义不写 ESCAPE 时 `\%` 变成「字面反斜杠 + 通配符」，搜 "100%" 反而
+    命不中 "100%.txt"——转义与 ESCAPE 必须同进同出。
+    """
+
+    def setUp(self):
+        super().setUp()
+        _write(os.path.join(self.root, "100%.txt"), "x")
+        _write(os.path.join(self.root, "1000.txt"), "x")
+        _write(os.path.join(self.root, "a_b.txt"), "x")
+        _write(os.path.join(self.root, "axb.txt"), "x")
+        self._scan()
+
+    def _names(self, q):
+        return {r["name"] for r in FI.search(self.storage, q)["results"]}
+
+    def test_percent_is_literal_not_wildcard(self):
+        self.assertEqual(self._names("100%"), {"100%.txt"})
+        self.assertEqual(self._names("1000"), {"1000.txt"})   # 普通词不受影响
+
+    def test_underscore_is_literal_not_single_char(self):
+        self.assertEqual(self._names("a_b"), {"a_b.txt"})     # 不许命中 axb.txt
+        self.assertEqual(self._names("axb"), {"axb.txt"})
 
 
 if __name__ == "__main__":

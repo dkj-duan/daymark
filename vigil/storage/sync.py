@@ -34,20 +34,26 @@ def _coerce_out_row(row: dict, cols: tuple) -> dict:
 
 class SyncStorageMixin:
     def _hlc_next(self) -> int:
-        """混合逻辑钟：max(当前毫秒, 上次值+1)。本机时钟被 NTP 回拨也不会产生倒退的 rev_at。"""
-        prev = 0
-        try:
-            row = self._db.execute(
-                "SELECT value FROM sync_state WHERE key = 'hlc_last'").fetchone()
-            if row:
-                prev = int(row["value"] or 0)
-        except (sqlite3.Error, ValueError):
+        """混合逻辑钟：max(当前毫秒, 上次值+1)。本机时钟被 NTP 回拨也不会产生倒退的 rev_at。
+
+        读-改-写全程持锁（RLock 可重入，锁内调用点不受影响）：锁外并发时两个
+        线程会读到同一个 prev、算出同一个 rev_at——LWW 同毫秒裁决会静默丢掉
+        本机写入；且共享连接的写会插进别的线程持锁事务中间。
+        """
+        with self._lock:
             prev = 0
-        val = max(now_ms(), prev + 1)
-        self._db.execute(
-            "INSERT INTO sync_state (key, value) VALUES ('hlc_last', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(val),))
-        return val
+            try:
+                row = self._db.execute(
+                    "SELECT value FROM sync_state WHERE key = 'hlc_last'").fetchone()
+                if row:
+                    prev = int(row["value"] or 0)
+            except (sqlite3.Error, ValueError):
+                prev = 0
+            val = max(now_ms(), prev + 1)
+            self._db.execute(
+                "INSERT INTO sync_state (key, value) VALUES ('hlc_last', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(val),))
+            return val
 
     def sync_device_id(self) -> str:
         """本机在同步空间的身份：主机名 + 随机尾巴，生成一次永久使用。

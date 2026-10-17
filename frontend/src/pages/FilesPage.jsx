@@ -1810,6 +1810,11 @@ export default function FilesPage({ go }) {
               {idx?.db_size
                 ? ` · 索引库 ${fmtBytes(idx.db_size)}`
                 : ''}
+              {idx?.last_scan_aborted ? (
+                <span title="停止时只保留已扫到的结果，未遍历的陈旧记录留给下一轮完整扫描清理">
+                  {' '}· 上次为中途停止（陈旧记录未清理）
+                </span>
+              ) : null}
               {idx.last_error_count ? (
                 <span title={idx.last_error}>
                   {' '}· 跳过 {idx.last_error_count} 个无法读取的目录

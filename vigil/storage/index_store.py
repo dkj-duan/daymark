@@ -484,7 +484,11 @@ class FileIndexStore:
         sql, args = [], []
         for token in tokens:
             like = f"%{_like_token(token)}%"
-            sql.append("(fi.name LIKE ? OR fi.py_init LIKE ? OR fi.py_full LIKE ?)")
+            # 转义与 ESCAPE 必须成对：只转义不写 ESCAPE 时 `\%` 变成「字面反斜杠
+            # + 通配符」，搜 "100%" 反而命不中 "100%.txt"（2026-10 踩过）。
+            sql.append("(fi.name LIKE ? ESCAPE '\\'"
+                       " OR fi.py_init LIKE ? ESCAPE '\\'"
+                       " OR fi.py_full LIKE ? ESCAPE '\\')")
             args += [like, like, like]
         return "(" + " AND ".join(sql) + ")", args
 

@@ -10,7 +10,9 @@
 
 增量口径：同一走法全量遍历（os.scandir 只取元数据），与库中 (size, mtime)
 比对后只写变化行——重复扫描不产生写放大；被删/移走的行由 seen 集合比对
-清除（storage.file_index_scan_finish）。
+清除（storage.file_index_scan_finish）。清除只在**完整走完一棵树**后做：
+中断（should_stop）/异常时 seen 只有半棵树，拿它删行会把没走到的活文件
+整批删出索引（见 _scan_root 收尾注释）。
 """
 import logging
 import os
@@ -121,10 +123,13 @@ def scan(storage, roots, custom_excludes=(), on_progress=None, should_stop=None,
     content_budget_mb 正文索引全局预算（MB，0 = 不限）：到顶本轮停止摄取并置
                       stats["content_capped"]（明示，不静默）
     on_progress(scanned, current_dir)  节流回调（扫描线程里调用）
-    should_stop() -> bool              返回 True 时在当前目录边界收尾
+    should_stop() -> bool              返回 True 时在当前目录边界收尾；中断的
+                                       这一轮跳过陈旧行清理并置 stats["aborted"]
+                                       （语义见 _scan_root 收尾注释）
     """
     stats = {"scanned": 0, "updated": 0, "removed": 0, "errors": [],
-             "sources": [], "stopped": False, "content_capped": False}
+             "sources": [], "stopped": False, "aborted": False,
+             "content_capped": False}
     ctx = _content_ctx(storage, content_roots, content_budget_mb)
     excludes = frozenset(str(x).strip().lower() for x in (custom_excludes or []) if str(x).strip())
     for raw_root in roots:
@@ -182,8 +187,10 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
     storage.file_index_scan_begin()
     rows, seen = [], []
     stack = [(root, 1)]
+    aborted = False
     while stack:
         if should_stop and should_stop():
+            aborted = True
             break
         current, depth = stack.pop()
         try:
@@ -246,6 +253,18 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
         stats["updated"] += storage.file_index_upsert_batch(rows)
     if seen:
         storage.file_index_scan_touch(seen)
+    if aborted:
+        # 中断收尾只落已扫到的行，绝不做陈旧行清理：file_index_scan_finish 的
+        # 语义是「本轮 seen 里没有 = 磁盘上已删除」，而中断时 seen 只有半棵树
+        # ——拿它去 finish 会把没遍历到的、仍存在的文件整批删出索引（2026-10
+        # 实测复现：33 个文件的目录停在第 3 次目录边界后 removed=20，用户点
+        # 「停止扫描」搜索结果大面积消失，要等下一轮完整扫描才恢复）。未见行
+        # 留给下一轮完整扫描清理。异常路径同理安全：异常直接抛出、走不到这里，
+        # 同样不会拿不完整的 seen 去删行。
+        stats["aborted"] = True
+        log.warning("索引扫描被停止：%s 未走完（已扫 %d 项），本轮跳过陈旧行清理，"
+                    "未遍历到的行留给下一轮完整扫描", root_norm, stats["scanned"])
+        return
     stats["removed"] += storage.file_index_scan_finish(root_norm)
 
 
@@ -452,7 +471,9 @@ def search(storage, text: str, limit: int = 200) -> dict:
         # v3 主表不存 path 原文，过滤走 path_key（normcase 的小写全路径）：
         # SQLite LIKE 对 ASCII 大小写不敏感，语义与旧 fi.path LIKE 等价；
         # 仅「非 ASCII 字符大小写不同」这一种命中差异（normcase 会 lower 整串）。
-        conds.append("fi.path_key LIKE ?")
+        # ESCAPE 必须与 _like_token 的 \ 转义成对出现，否则 \% 会被当成
+        # 「字面反斜杠 + 通配符」，搜 100% / a_b 一条也命不中（与 like_all 同口径）
+        conds.append("fi.path_key LIKE ? ESCAPE '\\'")
         args.append(f"%{_like_token(parsed['path_like'])}%")
     where = " AND ".join(conds)
     # 相关度：每个词各算一档（前缀 0 / 子串 1 / 其余 2），多词求和（越小越靠前）
@@ -460,7 +481,8 @@ def search(storage, text: str, limit: int = 200) -> dict:
     for token in parsed["tokens"]:
         token_like = _like_token(token)
         rank_parts.append(
-            "CASE WHEN fi.name LIKE ? THEN 0 WHEN fi.name LIKE ? THEN 1 ELSE 2 END")
+            "CASE WHEN fi.name LIKE ? ESCAPE '\\' THEN 0"
+            " WHEN fi.name LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END")
         order_args += [f"{token_like}%", f"%{token_like}%"]
     order_sql = ""
     if rank_parts:

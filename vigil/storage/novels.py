@@ -7,7 +7,7 @@ import json
 import re
 import uuid
 
-from .util import fts_match, now_ms
+from .util import _like_token, fts_match, now_ms
 
 NOVEL_BIBLE_CATEGORIES = ("character", "world", "plotline", "foreshadow", "timeline")
 
@@ -796,12 +796,14 @@ class NovelStorageMixin:
                 "WHERE novel_fts MATCH ? AND c.novel_uid = ? "
                 "ORDER BY bm25(novel_fts) LIMIT ?",
                 (match, novel_uid, limit), self._search_row)
-        rows = self._fetch_all(
+        like = f"%{_like_token(q)}%"   # 与 _like_token 同口径转义 + ESCAPE 成对：
+        rows = self._fetch_all(        # 搜 "100%" / "a_b" 按字面，不当通配符
             "SELECT id AS chapter_id, title, idx, volume_idx, summary, body "
             "FROM novel_chapters WHERE novel_uid = ? AND "
-            "(title LIKE ? OR outline LIKE ? OR summary LIKE ? OR body LIKE ?) "
+            "(title LIKE ? ESCAPE '\\' OR outline LIKE ? ESCAPE '\\'"
+            " OR summary LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') "
             "ORDER BY volume_idx, idx LIMIT ?",
-            (novel_uid, f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%", limit))
+            (novel_uid, like, like, like, like, limit))
         out = []
         for r in rows:
             body = r.get("summary") or ""
