@@ -12,7 +12,11 @@ set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
 chcp 65001 >nul
 
+set "PACK_TAG="
+set "PACK_TAG_ARG="
 if /i "%VIGIL_PACK_MODE%"=="lite" (
+    set "PACK_TAG=-lite"
+    set "PACK_TAG_ARG=/DPACK_TAG=-lite"
     echo ============================================
     echo  打包模式：LITE 轻量包（不含上色/人脸增强模型）
     echo ============================================
@@ -61,12 +65,12 @@ if not defined ISCC (
     echo     winget install -e --id JRSoftware.InnoSetup
     goto :eof
 )
-"%ISCC%" /DAPP_VERSION=%APPVER% installer\vigil.iss || goto :err
+"%ISCC%" /DAPP_VERSION=%APPVER% %PACK_TAG_ARG% installer\vigil.iss || goto :err
 
 echo.
 echo Done:
 echo   Portable dir: dist\Vigil\ (Vigil.exe + bundled libs)
-echo   Installer:    dist\VigilSetup-%APPVER%.exe (shortcuts/uninstall/options)
+echo   Installer:    dist\VigilSetup%PACK_TAG%-%APPVER%.exe (shortcuts/uninstall/options)
 echo   Venv:         .venv-desktop\ (packaging only; not shipped)
 pause
 goto :eof

@@ -25,6 +25,12 @@
 #define APP_VERSION "0.0.0"
 #endif
 
+; 轻量包发布时传 /DPACK_TAG=-lite，产物为 VigilSetup-lite-<版本>.exe；
+; 完整包不传，保持 VigilSetup-<版本>.exe（两个安装包可同时存在）。
+#ifndef PACK_TAG
+#define PACK_TAG ""
+#endif
+
 [Setup]
 AppId={{8E7B6F2A-4C3D-4E8A-9B5F-1A2C3D4E5F60}
 AppName={#AppName} ({#AppNameEn})
@@ -37,7 +43,7 @@ DefaultDirName={autopf}\{#AppNameEn}
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
 OutputDir=..\dist
-OutputBaseFilename=VigilSetup-{#APP_VERSION}
+OutputBaseFilename=VigilSetup{#PACK_TAG}-{#APP_VERSION}
 ; 安装包自身图标 + 卸载项图标（与 exe / 快捷方式同源 assets\vigil.ico）
 SetupIconFile=..\assets\vigil.ico
 UninstallDisplayIcon={app}\{#AppExe}

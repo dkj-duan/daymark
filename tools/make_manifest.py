@@ -4,6 +4,7 @@
 用法：
     python tools/make_manifest.py dist/VigilSetup-1.0.2.exe --notes "本次更新说明"
     python tools/make_manifest.py dist/VigilSetup-1.0.3.exe --out update.json
+    python tools/make_manifest.py dist/VigilSetup-lite-1.0.3.exe --out update-lite.json
 
 发布流程：
     1. build_desktop.bat 出安装包；
@@ -31,7 +32,7 @@ def sha256_file(path: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="生成 update.json 发布清单")
-    ap.add_argument("installer", help="安装包路径（VigilSetup-<版本>.exe）")
+    ap.add_argument("installer", help="安装包路径（VigilSetup-[lite-]<版本>.exe）")
     ap.add_argument("--notes", default=None, help="更新说明（缺省沿用旧清单）")
     ap.add_argument("--url", default=None, help="下载地址（默认按 Gitee Release 约定生成）")
     ap.add_argument("--out", default=None, help="输出路径（默认仓库根 update.json）")
@@ -41,9 +42,10 @@ def main() -> int:
     if not os.path.isfile(path):
         print(f"找不到安装包：{path}", file=sys.stderr)
         return 1
-    m = re.search(r"VigilSetup-(.+?)\.exe$", os.path.basename(path))
+    m = re.search(r"VigilSetup-(?:lite-)?(.+?)\.exe$", os.path.basename(path))
     if not m:
-        print("文件名应符合 VigilSetup-<版本>.exe", file=sys.stderr)
+        print("文件名应符合 VigilSetup-<版本>.exe（轻量包为 VigilSetup-lite-<版本>.exe）",
+              file=sys.stderr)
         return 1
     version = m.group(1)
 
