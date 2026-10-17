@@ -304,6 +304,66 @@ class TodoApiTest(unittest.TestCase):
         self.scheduler._check_todo_reminders()
         self.assertEqual(len(sent), 1)
 
+    def test_todo_reminder_marks_only_on_delivery(self):
+        """送达成功才打已提醒标记（以前无条件 mark：渠道抖一下提醒就永远丢了）。"""
+        sent = []
+        self.notifier.dispatch = lambda *a, **kw: (sent.append(a) or [("toast", "ok")])
+        _, d = self._create(title="成功件", remind_at=_ms(minutes=-1),
+                            due_at=_ms(hours=2))
+        tid = d["item"]["id"]
+        self.scheduler._check_todo_reminders()
+        self.assertTrue(self.st.get_todo(tid)["reminded"])
+        self.assertEqual(self.st.due_todo_reminders(), [])   # 打了标才不再入选
+        self.scheduler._check_todo_reminders()
+        self.assertEqual(len(sent), 1)                       # 只发一次
+
+    def test_todo_reminder_not_marked_when_all_channels_fail(self):
+        """全渠道失败 → 不标记、下一轮还会再发（与倒数日同一口径，失败留给下一轮）。"""
+        calls = []
+
+        def fail(mon, event, message, duration_ms=None):
+            calls.append(event)
+            return [("toast", "失败：x"), ("email", "失败：y")]
+
+        self.notifier.dispatch = fail
+        _, d = self._create(title="失败件", remind_at=_ms(minutes=-1),
+                            due_at=_ms(hours=2))
+        tid = d["item"]["id"]
+        self.scheduler._check_todo_reminders()
+        self.assertFalse(self.st.get_todo(tid)["reminded"])
+        self.assertEqual([t["id"] for t in self.st.due_todo_reminders()], [tid])
+        self.scheduler._check_todo_reminders()               # 下一轮继续重试
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(self.st.get_todo(tid)["reminded"])
+
+    def test_todo_and_countdown_empty_channels_same_caliber(self):
+        """一个渠道都没配（results 为空）：待办与倒数日同口径——不打标、下一轮重试。
+
+        取舍（与 scheduler._check_todo_reminders docstring 同步）：空渠道期间该条
+        暂不进「系统通知」面板（面板认 reminded=1），但提醒不会丢，渠道一通立刻
+        补发；空转零噪音——dispatch 无渠道直接返回空列表，不弹任何通知。
+        """
+        sent = []
+        self.notifier.dispatch = lambda *a, **kw: (sent.append(a) or [])
+        _, d = self._create(title="空渠道件", remind_at=_ms(minutes=-1),
+                            due_at=_ms(hours=2))
+        tid = d["item"]["id"]
+        import datetime as _dt
+        tomorrow = (_dt.date.today() + _dt.timedelta(days=1)).isoformat()
+        cd = self.st.add_countdown("倒数件", tomorrow, kind="countdown", remind=1,
+                                   remind_at="00:00")   # 任意时刻都算到点（默认 09:00 会挑时辰）
+        today_iso = _dt.date.today().isoformat()
+        self.scheduler._check_todo_reminders()
+        self.scheduler._check_countdown_reminders()
+        self.assertFalse(self.st.get_todo(tid)["reminded"])
+        self.assertEqual([t["id"] for t in self.st.due_todo_reminders()], [tid])
+        self.assertEqual([c["uid"] for c in
+                          self.st.due_countdown_reminders(today_iso, "23:59")],
+                         [cd["uid"]])                        # 倒数日同样没打标
+        self.scheduler._check_todo_reminders()
+        self.scheduler._check_countdown_reminders()
+        self.assertEqual(len(sent), 4)                       # 下一轮两个都还会再发
+
     def test_toast_default_enabled(self):
         settings = self.notifier.settings()
         self.assertTrue(settings.get("toast"))

@@ -318,6 +318,177 @@ class AutoSchedulerTest(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertIn("删除", row["error"])
 
+    # ---------- 异常收尾（僵尸 run 行） ----------
+
+    def test_run_auto_task_engine_crash_finishes_run_row(self):
+        """执行引擎中途抛异常：run 行必须收尾成 failed、错误信息可见。
+
+        留 running 的后果：前端永远轮询转圈，再点「立即运行」被并发检查顶成
+        409（api/auto.py 按最近 5 条 run 有无 running 判），任务等于锁死。
+        """
+        task_id = self._task()
+        run_id = self.storage.start_auto_run(task_id, "manual")
+        self.scheduler._auto_inflight.add(task_id)
+        with mock.patch("vigil.auto_engine.run_task",
+                        side_effect=RuntimeError("boom")):
+            self.scheduler._run_auto_task(task_id, run_id, "manual")  # 不该抛出
+        row = self.storage.get_auto_run(run_id)
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("执行异常", row["error"])
+        self.assertNotIn(task_id, self.scheduler._auto_inflight)
+        # 「立即运行」的 409 判定口径（api/auto.py）：最近 5 条 run 不许有 running
+        self.assertFalse(any(r["status"] == "running"
+                             for r in self.storage.list_auto_runs(task_id, 5)))
+
+    def test_engine_crash_without_run_id_sweeps_engine_created_row(self):
+        """定时触发的 run 行是引擎内部新建的，异常抛出时调度器手里 run_id=None——
+        按任务找最近一条 running 收尾，别把僵尸留给「立即运行」。"""
+        task_id = self._task()
+        run_id = self.storage.start_auto_run(task_id, "schedule")
+        with mock.patch("vigil.auto_engine.run_task",
+                        side_effect=RuntimeError("boom")):
+            self.scheduler._run_auto_task(task_id)          # run_id=None（定时口径）
+        row = self.storage.get_auto_run(run_id)
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("执行异常", row["error"])
+
+    def test_crash_after_run_finished_keeps_real_result(self):
+        """run_task 自己收尾之后才炸（通知/链式环节）：真实结果不许被改写成 failed。"""
+        task_id = self._task()
+        run_id = self.storage.start_auto_run(task_id, "manual")
+
+        def done_engine(storage, task, **kw):
+            storage.finish_auto_run(run_id, "ok", output_md="干完了")
+            return {"status": "ok"}
+
+        with mock.patch("vigil.auto_engine.run_task", done_engine), \
+                mock.patch.object(self.scheduler, "_notify_auto_result",
+                                  side_effect=RuntimeError("notify boom")):
+            self.scheduler._run_auto_task(task_id, run_id, "manual")
+        self.assertEqual(self.storage.get_auto_run(run_id)["status"], "ok")
+
+    # ---------- 入队失败收尾（_pool.submit 保护） ----------
+
+    def test_submit_auto_run_pool_failure_cleans_up(self):
+        """submit 抛错（shutdown/池满）：inflight 清掉、run 行收尾，别留锁死。"""
+        task_id = self._task()
+        run_id = self.storage.start_auto_run(task_id, "manual")
+        with mock.patch.object(
+                self.scheduler._pool, "submit",
+                side_effect=RuntimeError("cannot schedule new futures after shutdown")):
+            self.scheduler.submit_auto_run(task_id, run_id, "manual")
+        self.assertNotIn(task_id, self.scheduler._auto_inflight)
+        row = self.storage.get_auto_run(run_id)
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("入队", row["error"])
+
+    def test_schedule_submit_failure_retries_next_round(self):
+        """定时入队失败：当天防重标要撤掉，下一轮还能再触发（不静默丢今天的这一次）。"""
+        self._task()
+        with mock.patch.object(self.scheduler._pool, "submit",
+                               side_effect=RuntimeError("shutdown")):
+            self.scheduler._check_auto_tasks()
+        self.assertEqual(self.scheduler._auto_inflight, set())
+        self.assertEqual(self.scheduler._auto_fired, set())
+        with mock.patch.object(self.scheduler._pool, "submit") as submit:
+            self.scheduler._check_auto_tasks()
+            self.assertEqual(submit.call_count, 1)           # 下一轮照常入队
+
+    def test_chain_submit_failure_cleans_up(self):
+        """链式入队同口径：下游的 run 行收尾、inflight 清掉。"""
+        up = self._mk("上游任务")
+        down = self._mk("下游任务", schedule={"kind": "chain", "task_id": up})
+        with mock.patch("vigil.auto_engine.run_task",
+                        return_value={"status": "ok"}), \
+                mock.patch.object(self.scheduler._pool, "submit",
+                                  side_effect=RuntimeError("shutdown")):
+            self.scheduler._run_auto_task(up)
+        self.assertNotIn(down, self.scheduler._auto_inflight)
+        rows = self.storage.list_auto_runs(down, 5)
+        self.assertTrue(rows)
+        self.assertEqual(rows[0]["status"], "failed")        # 链式新建的那条已收尾
+        self.assertIn("入队", rows[0]["error"])
+
+
+class DevlogReminderTest(unittest.TestCase):
+    """开发日志到点提醒：干完活才打标、日志按结果措辞。
+
+    以前 _devlog_fired 先打标再 generate：generate 抛异常当天就永远不会再提醒；
+    「已发送」日志也写在结果判断之前，渠道全失败照样报成功。
+    """
+
+    def setUp(self):
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self.storage = Storage(self.db_path)
+        self.sent = []
+
+        class _Recorder:
+            def __init__(self, sent):
+                self.sent = sent
+                self.result = [("toast", "ok")]
+
+            def send_state(self, mon, event, message, duration_ms=None):
+                self.sent.append((event, message))
+                return list(self.result)
+
+        self.recorder = _Recorder(self.sent)
+        self.scheduler = Scheduler(self.storage, self.recorder, threading.Event())
+        self.storage.set_setting(
+            "devlog", {"enabled": True, "time": "00:00:00", "auto_generate": True})
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+        try:
+            os.unlink(self.db_path)
+        except OSError:
+            pass
+
+    def _today(self):
+        return datetime.datetime.now().strftime("%Y-%m-%d")
+
+    def test_generate_crash_does_not_mark_fired(self):
+        """generate 抛异常当天还要能再提醒（先打标 = 抛异常就永远哑火）。"""
+        with mock.patch("vigil.devlog.generate", side_effect=RuntimeError("boom")):
+            self.scheduler._check_devlog_reminder()
+        self.assertNotIn(self._today(), self.scheduler._devlog_fired)
+        self.assertEqual(self.sent, [])
+
+    def test_marks_only_after_delivery_and_log_by_result(self):
+        """送达成功才打标；没送达的轮次绝不写「已发送」。"""
+        self.recorder.result = [("toast", "失败：x")]
+        with mock.patch("vigil.devlog.generate",
+                        return_value={"source": "template"}):
+            with self.assertLogs("vigil.scheduler", level="INFO") as cm:
+                self.scheduler._check_devlog_reminder()
+        self.assertNotIn(self._today(), self.scheduler._devlog_fired)
+        self.assertFalse(any("已发送" in line for line in cm.output))
+        self.assertTrue(any("均未成功" in line for line in cm.output))
+        self.recorder.result = [("toast", "ok")]
+        with mock.patch("vigil.devlog.generate",
+                        return_value={"source": "template"}):
+            with self.assertLogs("vigil.scheduler", level="INFO") as cm:
+                self.scheduler._check_devlog_reminder()
+        self.assertIn(self._today(), self.scheduler._devlog_fired)
+        self.assertTrue(any("已发送" in line for line in cm.output))
+        self.sent.clear()
+        self.scheduler._check_devlog_reminder()   # 打了标就不再重复提醒
+        self.assertEqual(self.sent, [])
+
+    def test_no_channel_warns_and_retries(self):
+        """一个渠道都没配：措辞点明没发送、不打标（与待办/倒数日同口径）。"""
+        self.recorder.result = []
+        with mock.patch("vigil.devlog.generate",
+                        return_value={"source": "template"}):
+            with self.assertLogs("vigil.scheduler", level="INFO") as cm:
+                self.scheduler._check_devlog_reminder()
+        self.assertNotIn(self._today(), self.scheduler._devlog_fired)
+        self.assertTrue(any("没有可用通知渠道" in line for line in cm.output))
+        self.assertFalse(any("已发送" in line for line in cm.output))
+        self.scheduler._check_devlog_reminder()   # 下一轮还会再试
+        self.assertEqual(len(self.sent), 2)
+
 
 class AutoNotifyTest(unittest.TestCase):
     """跑完的结果通知（deliver.notify：never / failure（默认）/ always）。

@@ -305,8 +305,10 @@ class Scheduler:
             # 上次的跳过记录抹掉，前端 tooltip/弹窗口径跟着失真
             self.storage.set_setting("files_index_meta", {
                 "last_at": int(_time.time() * 1000),
+                # aborted=中途停止：陈旧行没清，弹窗要能看见「本次为中断」
                 "last_stats": {k: stats[k] for k in
-                               ("scanned", "updated", "removed", "content_capped")},
+                               ("scanned", "updated", "removed", "content_capped",
+                                "aborted")},
                 "last_error": stats["errors"][0] if stats["errors"] else "",
                 "last_error_count": len(stats["errors"]),
             })
@@ -432,7 +434,15 @@ class Scheduler:
             log.exception("倒数日提醒检查失败")
 
     def _check_todo_reminders(self):
-        """待办到期提醒：到提醒时间的未完成项走全局通知渠道，并打上已提醒标记。"""
+        """待办到期提醒：到提醒时间的未完成项走全局通知渠道，**送达成功才**打已提醒标记。
+
+        与倒数日（_check_countdown_reminders）同一口径：全渠道失败 / 发送抛异常 /
+        一个渠道都没配（results 为空）一律不打标，留给下一轮（30 秒）重试——以前
+        无条件 mark，渠道抖一下这条提醒就永远丢了。空渠道的取舍：重试是零噪音的
+        （dispatch 没渠道直接返回空列表，不弹任何通知；「系统通知」面板是拉取式
+        查询，也不会反复抖），代价是空渠道期间该条暂不进通知面板（面板认
+        reminded=1）——渠道一通立刻补发并补进面板，提醒不会凭空消失。
+        """
         try:
             now_ms = int(time.time() * 1000)
             for todo in self.storage.due_todo_reminders(now_ms):
@@ -456,15 +466,24 @@ class Scheduler:
                     if results and not ok:
                         log.warning("待办提醒「%s」渠道均未成功：%s", title, results)
                     elif results:
+                        # 成功才打标（与倒数日同一分支形状）：失败/空渠道不标，
+                        # 下一轮 30 秒还会再发
                         log.info("待办提醒已发送：%s", title)
+                        self.storage.mark_todo_reminded(todo["id"])
                 except Exception:
                     log.exception("待办提醒处理失败")
-                self.storage.mark_todo_reminded(todo["id"])
         except Exception:
             log.exception("待办提醒轮次失败")
 
     def _check_devlog_reminder(self):
-        """到点检查今天的开发日志：没写就提醒，开了自动生成则先落一份草稿。"""
+        """到点检查今天的开发日志：没写就提醒，开了自动生成则先落一份草稿。
+
+        打标（_devlog_fired）在**活干完之后**：原来先打标再 generate，generate
+        抛异常当天就永远不会再提醒（标已经打了，30 秒一轮只会看见标直接 return）。
+        发送口径与待办/倒数日一致——有渠道送达才打标，全失败/没渠道留给下一轮。
+        已知取舍：auto_generate 落了草稿后，下一轮会被「今天已有内容」短路，
+        发送失败的重试只对「草稿还没落」的情况生效（草稿本身已经是提醒的产物）。
+        """
         try:
             from . import devlog as devlog_mod
             cfg = devlog_mod.settings(self.storage)
@@ -476,7 +495,6 @@ class Scheduler:
             today = time.strftime("%Y-%m-%d", now)
             if today in self._devlog_fired:
                 return
-            self._devlog_fired.add(today)
             if not devlog_mod.is_empty(self.storage, today):
                 return
             source = None
@@ -486,9 +504,16 @@ class Scheduler:
                     if source else "还没写今天的开发日志，抽两分钟记一笔")
             results = self.notifier.send_state(
                 {"name": f"开发日志 · {today}", "notify": {}}, "remind", body)
-            log.info("开发日志提醒已发送（%s，自动生成=%s）", today, bool(source))
-            if results and not any(r == "ok" for _, r in results):
-                log.warning("开发日志提醒渠道均未成功：%s", results)
+            # 日志按结果措辞：没送达绝不写「已发送」（以前先写日志再看结果）
+            if any(r == "ok" for _, r in (results or [])):
+                log.info("开发日志提醒已发送（%s，自动生成=%s）", today, bool(source))
+                self._devlog_fired.add(today)
+            elif results:
+                log.warning("开发日志提醒渠道均未成功（%s，不打标，下一轮重试）：%s",
+                            today, results)
+            else:
+                log.warning("开发日志提醒未发送（%s，不打标，下一轮重试）："
+                            "没有可用通知渠道", today)
         except Exception:
             log.exception("开发日志提醒检查失败")
 
@@ -727,10 +752,9 @@ class Scheduler:
                         if now_ms - int(task.get("created_at") or 0) \
                                 < period_ms - _SCHED_CLOCK_SKEW_MS:
                             continue             # 新建未满一个间隔
-                    self._auto_inflight.add(task_id)
                     log.info("自动化任务间隔到点执行 id=%s name=%s（每 %d 小时）",
                              task_id, task.get("name"), hours)
-                    self._pool.submit(self._run_auto_task, task_id)
+                    self._submit_auto(task_id)
                     continue
                 if kind == "weekly":
                     try:
@@ -752,11 +776,34 @@ class Scheduler:
                 if key in self._auto_fired:
                     continue
                 self._auto_fired.add(key)        # 先打标再干活，防两轮调度叠一起
-                self._auto_inflight.add(task_id)
                 log.info("自动化任务到点执行 id=%s name=%s", task_id, task.get("name"))
-                self._pool.submit(self._run_auto_task, task_id)
+                self._submit_auto(task_id, fired_key=key)
         except Exception:
             log.exception("自动化任务调度失败")
+
+    def _submit_auto(self, task_id: int, run_id=None, trigger: str = "schedule",
+                     resume_run_id=None, depth: int = 0, fired_key=None) -> bool:
+        """把 _run_auto_task 入队线程池；提交失败就地收尾，成功返回 True。
+
+        ThreadPoolExecutor.submit 在 shutdown（应用正在退出）或线程池被打满时
+        会抛 RuntimeError——而 inflight 占位、run 行、当天防重标都发生在 submit
+        之前，不收尾就是「任务从此锁死 + run 行永远 running + 今天的执行机会
+        整丢」。四处自动化入队（手动/续跑、间隔、每日每周、链式）统一走这里。
+        fired_key 是定时触发打的 (task_id, 日期) 防重标：提交失败要撤掉，留给
+        下一轮 30 秒重试，别静默丢掉今天的这一次。
+        """
+        self._auto_inflight.add(task_id)
+        try:
+            self._pool.submit(self._run_auto_task, task_id, run_id, trigger,
+                              resume_run_id, depth)
+        except Exception as exc:  # noqa: BLE001 - 提交失败必须就地收尾，不能带崩调度循环
+            self._auto_inflight.discard(task_id)
+            if fired_key is not None:
+                self._auto_fired.discard(fired_key)
+            log.exception("自动化任务入队失败 id=%s run=%s", task_id, run_id)
+            self._abandon_run(run_id, task_id, f"入队执行失败：{exc}")
+            return False
+        return True
 
     def submit_auto_run(self, task_id: int, run_id: int, trigger: str = "manual",
                         resume_run_id=None):
@@ -766,9 +813,7 @@ class Scheduler:
         inflight 口径一致，不会出现「手动跑着、定时又起一个」。
         resume_run_id 透传给执行器=复用那次已算出的节点产出续跑。
         """
-        self._auto_inflight.add(task_id)
-        self._pool.submit(self._run_auto_task, task_id, run_id, trigger,
-                          resume_run_id)
+        self._submit_auto(task_id, run_id, trigger, resume_run_id)
 
     CHAIN_DEPTH_MAX = 5         # 链式触发深度上限：防 A→B→A 成环互相点燃
     # 用户显式按下的触发方式：认的是「这一次」的执行意图。enabled 只管定时与
@@ -777,19 +822,44 @@ class Scheduler:
     MANUAL_TRIGGERS = ("manual", "resume", "launcher")
 
     def _abandon_run(self, run_id, task_id: int, reason: str) -> None:
-        """没进执行引擎就退出时，收尾调用方那条 running 记录。
+        """执行没能正常收尾时（没进引擎就退出 / 中途抛异常），把 running 的 run 行收成 failed。
 
         绝不许留 running：前端一直在轮询这一行，HUD 永远转圈、没有任何提示，
         再点「立即运行」又被并发检查顶成 409，任务等于锁死——只有重启应用
-        才会被 mark_interrupted_runs 清掉，而它只覆盖「进程死了」那种。"""
-        log.warning("自动化任务未执行 id=%s run=%s：%s", task_id, run_id, reason)
-        if not run_id:
+        才会被 mark_interrupted_runs 清掉，而它只覆盖「进程死了」那种。
+
+        两个边界：
+        - run_id 可能是 None（定时触发的 run 行是 auto_engine.run_task 在引擎内部
+          新建的，异常抛出来时调度器手里没有 id）→ 按任务找最近一条 running 收尾；
+          _auto_inflight 单飞保证同一任务此刻没有第二个执行，找到的只会是这次
+          （或更早遗留）的僵尸行。
+        - 只收还挂着 running 的行：run_task 自己 wrap_up 之后才炸（通知/链式
+          环节）时，那次执行的真实结果不该被改写成 failed。已有的 steps 一并
+          保留——排查「执行到哪一步炸的」全靠它。
+        """
+        log.warning("自动化任务未正常完成 id=%s run=%s：%s", task_id, run_id, reason)
+        target = run_id or self._latest_running_run(task_id)
+        if not target:
             return
         try:
-            self.storage.finish_auto_run(run_id, "failed", error=reason)
+            row = self.storage.get_auto_run(target)
+            if not row or row["status"] != "running":
+                return
+            self.storage.finish_auto_run(target, "failed", steps=row.get("steps"),
+                                         error=reason)
             self.storage.mark_auto_task_run(task_id, "failed")
         except Exception:  # noqa: BLE001 - 收尾失败不能再抛到调度线程外
-            log.exception("收尾未执行的自动化记录失败 run=%s", run_id)
+            log.exception("收尾未完成的自动化记录失败 run=%s", target)
+
+    def _latest_running_run(self, task_id):
+        """找这个任务最近一条 running 的 run 行（引擎内部新建、调度器不知 id 时用）。"""
+        try:
+            for row in self.storage.list_auto_runs(task_id, 5):
+                if row["status"] == "running":
+                    return row["id"]
+        except Exception:  # noqa: BLE001 - 查不到就当没有，不能挡住收尾
+            log.exception("查找进行中的执行记录失败 task=%s", task_id)
+        return None
 
     def _run_auto_task(self, task_id: int, run_id=None, trigger: str = "schedule",
                        resume_run_id=None, depth: int = 0):
@@ -812,8 +882,12 @@ class Scheduler:
             # 任务链：成功后点燃把它配置为「上游」的任务（深度封顶防环）
             if result.get("status") == "ok":
                 self._fire_chain_tasks(task_id, depth)
-        except Exception:
+        except Exception as exc:
             log.exception("自动化任务执行异常 id=%s", task_id)
+            # 中途炸掉时 run 行还挂在 running：必须收尾（错误信息进 run 行，
+            # 用户在执行记录里看得见原因），否则前端永远转圈、再点「立即运行」
+            # 被 409 顶回——同 _abandon_run 的铁律。
+            self._abandon_run(run_id, task_id, f"执行异常：{exc}")
         finally:
             self._auto_inflight.discard(task_id)
 
@@ -836,11 +910,9 @@ class Scheduler:
                 log.info("链式触发跳过：任务 %s 正在执行", task["id"])
                 continue
             run_id = self.storage.start_auto_run(task["id"], "chain")
-            self._auto_inflight.add(task["id"])
             log.info("链式触发 id=%s name=%s（上游任务 %s 成功）",
                      task["id"], task.get("name"), finished_task_id)
-            self._pool.submit(self._run_auto_task, task["id"], run_id,
-                              "chain", None, depth + 1)
+            self._submit_auto(task["id"], run_id, "chain", None, depth + 1)
 
     def _notify_auto_result(self, task: dict, result: dict, duration_ms: int):
         """跑完按任务设置发通知：deliver.notify = never / failure（默认）/ always。
