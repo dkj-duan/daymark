@@ -48,6 +48,10 @@
   gap: 10px;
   align-content: start;
 }
+/* 超宽屏固定 5 列：每个分组的 5 张卡正好铺满一行，不再留出一列空档 */
+@media (min-width: 2100px) {
+  .tb-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
 .tb-card {
   display: flex;
   align-items: center;
@@ -117,13 +121,4 @@
   color: var(--primary, #2563eb);
 }
 
-/* 从工具箱进入的工具页：页眉返回条 */
-.tb-backbar {
-  flex: none;
-  margin-bottom: 8px;
-}
-.tb-backbar .ant-btn {
-  border-radius: 999px;
-  font-size: 12.5px;
-}
-.page-fit:has(.tb-backbar) { height: calc(100% - 40px); }
+/* 从工具箱进入的工具页返回条：样式在 base.css（直达链接也要生效） */

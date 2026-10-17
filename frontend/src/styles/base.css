@@ -304,10 +304,8 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 @media (min-width: 1600px) {
   .page { max-width: 1760px; }
   .page.page-fit { max-width: none; }
-  .page .page-toolbox { max-width: 1760px; }
-  /* 工具箱里的工作台页（App 外壳带 page-tool）铺满全屏：页内的根节点通常也带
-     .page，会被上面那条 1760 再夹一次——用户反馈「工具箱有些没适配全屏」就是它
-     （2559 下左右各空 ~520）。常规内容页（记录/笔记/小说…）仍然保持 1760。 */
+  /* 工具箱首页本身也铺满：不要再给它套 1760——2559 下右侧会空出一大块。
+     工具箱里的工作台页（App 外壳带 page-tool）同理，页内根节点也解除限宽。 */
   .page.page-tool > .page { max-width: none; }
 }
 /* 旧页头类（.page-title / .page-title .sub / .page-bar）已随「页头唯一实现」下线，
@@ -348,6 +346,24 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 .page-head-tools-r { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* 第二行只有工具、没有统计时（记录页/日报页）整排靠左，别被 margin-left:auto 顶到右边 */
 .page-head-tools > .page-head-tools-r:only-child { margin-left: 0; }
+
+/* 工具箱工具页的返回条：属于 App 外壳，必须在直达链接（启动器 / 命令面板）
+   下也生效——放在 toolbox.css 里只有先进过工具箱页才加载，直达时返回条没样式、
+   高度也没有为它让位，页面底部会被页脚压住（2026-10 直达 #/json 实测）。 */
+.tb-backbar { flex: none; margin-bottom: 8px; }
+.tb-backbar .ant-btn { border-radius: 999px; font-size: 12.5px; }
+.page-fit:has(.tb-backbar) {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.page-fit:has(.tb-backbar) > .page {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  width: 100%;
+  align-self: stretch;
+}
 /* 窄窗口：动作区整体下移一行，别和标题抢同一行的宽度 */
 @media (max-width: 960px) {
   .page-head-acts { width: 100%; margin-left: 0; }
