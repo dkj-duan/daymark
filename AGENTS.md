@@ -243,6 +243,15 @@ DeepSeek 还有三条硬要求，都在代码里兜住了：① **prompt 必须�
 - **界面**：内容卡只占一行（图标/缩略图 + 标题/大小 + 预览 + ×），有识别结果时列表**只展示相关动作**，不把默认页面入口堆在下面；开始输入或点 × 就回到普通搜索/默认入口。CSS 在 `styles/quick.css` 的 `.lc-content*` 与 `.lc-drop`。
 - **测试**：`python -m unittest tests.test_launcher_content tests.test_launcher`；改识别/分流先补这一份。前端改动跑 `npm run build`，启动器窗口 660×540 验收。
 
+## 启动器自动化匹配（`quick` / `Ctrl+Alt+D`）
+
+- **匹配口径**：`launcher.search_auto_tasks` 按 `auto_tasks.name / goal / 节点标题` 匹配，多词要求全部出现（可分散在三个字段），单字符只认名称前缀（否则 goal 里带该字的所有任务会刷屏）。命中结果 `kind=auto-run` 置顶，标题「运行自动化：<任务名>」，副标题带调度与上次结果。
+- **不要拿剪贴板正文去猜任务**：自动化任务没有输入参数契约，把粘贴的正文匹配成某个任务再直接跑，用户会以为内容被喂进去了。内容识别只做工具分流（见上节），任务匹配只认搜索词。
+- **执行链**：`launcher.execute(storage, item, scheduler=...)` → `start_auto_run(trigger="launcher")` → `scheduler.submit_auto_run`；`launcher` 属于显式手动触发（`Scheduler.MANUAL_TRIGGERS`），停用任务也能手动跑。提交失败必须收尾 run 行，不能留 running 僵尸把任务锁死。
+- **两条执行入口都要传 scheduler**：`api/launcher.py` 用 `self.scheduler`，桌面桥从 `api_holder["api"].scheduler` 取；漏传时启动器会明确报「调度器未就绪」，不许假装成功。
+- **深链**：返回 `#/auto?task=<id>&run=<id>`，`routes.js` 解析、`AutoPage` 打开对应任务并接上这次执行的轮询；`linkedTaskRef` 防列表刷新重复打开，离开详情时把 hash 清回 `#/auto`。`AutoRunView` 的 `launcher` 触发显示为「启动器」。
+- **测试**：`tests/test_launcher.AutoTaskMatchTest` 锁名称/需求/节点标题匹配、命中置顶、重复执行拦截与手动触发口径；改这块先跑它。
+
 ## SSH 终端（`#/ssh`）
 
 - **未连接空态直接显示已保存服务器列表**（`SshPage` 的 `.ssh-hosts` + `SshHostRail`，`showNew={false}`，新建按钮在卡头）：分组 / 搜索 / 最近连接 / 在线状态、点主机即连，不要再改回一条居中欢迎语。没有主机时才显示「还没有保存的服务器」CTA。
