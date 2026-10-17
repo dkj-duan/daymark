@@ -682,6 +682,55 @@ class FileStreamsMixin:
         self.end_headers()
         self.wfile.write(data)
 
+    def _launcher_import(self, query: dict):
+        """启动器拖放：任意文件落 temp/vigil-import，返回路径。
+
+        WebView2 的 drop 事件拿不到绝对路径；这里流式落盘，目标工具随后按
+        `?in=` 读取（该目录已在文件/媒体流白名单内）。
+        """
+        import uuid as _uuid
+        raw_name = str((query.get("name") or [""])[0]).replace("\\", "/")
+        name = os.path.basename(raw_name).strip().strip(" .")
+        name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name)[:160]
+        if not name:
+            name = "clipboard.bin"
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少 Content-Length"})
+        if length > 2 * 1024 * 1024 * 1024:
+            self.close_connection = True
+            return self._send_json(413, {"error": "文件超过 2GB 导入上限"})
+        out_dir = os.path.join(tempfile.gettempdir(), "vigil-import")
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except OSError as e:
+            self.close_connection = True
+            return self._send_json(500, {"error": f"无法创建导入目录：{e}"})
+        final = os.path.join(out_dir, f"launcher-{_uuid.uuid4().hex[:10]}-{name}")
+        received = 0
+        try:
+            with open(final, "wb") as f:
+                while received < length:
+                    block = self.rfile.read(min(1024 * 1024, length - received))
+                    if not block:
+                        raise ConnectionError("客户端中断了上传")
+                    f.write(block)
+                    received += len(block)
+        except (ConnectionError, OSError) as e:
+            self.close_connection = True
+            try:
+                os.remove(final)
+            except OSError:
+                pass
+            return self._send_json(400, {"error": f"导入接收失败：{e}"})
+        return self._send_json(200, {
+            "ok": True, "path": final, "name": name, "bytes": received,
+        })
+
     def _compare_upload(self, query: dict):
         """拖放上传：WebView2 的 drop 事件拿不到文件路径，前端把文件字节
         流上来，落盘到数据目录换回路径供对比使用。"""

@@ -8,6 +8,9 @@ quick 热键小窗升级而来。三个结果源：
 
 执行分发 execute() 只认白名单 kind，动作路由到对应域；页面类结果返回
 navigate href，由调用方（桌面桥 / API）负责把主窗口唤起并跳转。
+
+剪贴板/粘贴/拖入的内容识别（JSON、图片、任意文件、CSV、代码、URL）在
+launcher_content.py；那里的动作以 kind=content-open 回到本文件 execute。
 """
 from __future__ import annotations
 
@@ -228,6 +231,8 @@ ACTIONS = [
      "href": "#/countdown"},
     {"id": "act-life", "kind": "page", "title": "打开人生进度", "sub": "一年一格 · 今天 / 本周 / 本月 / 本年",
      "href": "#/life"},
+    {"id": "act-json", "kind": "page", "title": "打开 JSON 处理", "sub": "格式化 · 查询 · 转换 · 结构对比，全程本地",
+     "href": "#/json"},
     {"id": "act-mshare", "kind": "page", "title": "打开手机传文件", "sub": "扫码局域网直传，不经云端",
      "href": "#/mshare"},
     {"id": "act-ip", "kind": "page", "title": "打开 IP 工具", "sub": "内网 / 公网 / 延迟 / DNS 出口",
@@ -472,6 +477,9 @@ def execute(storage, item: dict) -> dict:
     """执行一条结果。返回 {ok, navigate?, message?}：
     navigate 非空表示要「唤起主窗口并跳 hash」，由调用方完成窗口层动作。"""
     kind = str((item or {}).get("kind") or "")
+    if kind == "content-open":
+        from . import launcher_content
+        return launcher_content.execute_content(storage, item)
     if kind == "quick-save":
         text = str(item.get("text") or item.get("title") or "").strip()
         text = text.removeprefix("速记：").strip() if text.startswith("速记：") else text

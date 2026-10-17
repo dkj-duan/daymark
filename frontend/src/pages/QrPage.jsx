@@ -14,7 +14,7 @@ import '../styles/qr.css';
 /** 工具箱 · 二维码：文本生成 PNG / SVG、图片识别内容。
  *  布局铁律：固定视口工作台，无全局滚动条——左右两卡各自内滚。
  *  保存与音频/PDF 页统一：生成先预览，点「保存」写入 保存位置/daymark-qr-日期/。 */
-export default function QrPage({ initialIn }) {
+export default function QrPage({ initialIn, initialText }) {
   const { message } = AntApp.useApp();
   const [tab, setTab] = useState('gen');
   const [status, setStatus] = useState(null);       // {generate, decode, hints}
@@ -199,6 +199,21 @@ export default function QrPage({ initialIn }) {
       setDecBusy(false);
     }
   };
+
+  /* 启动器「生成二维码」交棒：?text=<文本> → 预填生成框 */
+  useEffect(() => {
+    if (!initialText) return;
+    setTab('gen');
+    setText(initialText);
+    const h = location.hash;
+    const qi = h.indexOf('?');
+    if (qi >= 0) {
+      const sp = new URLSearchParams(h.slice(qi + 1));
+      sp.delete('text');
+      const rest = sp.toString();
+      history.replaceState(null, '', h.slice(0, qi) + (rest ? `?${rest}` : ''));
+    }
+  }, [initialText]);
 
   /* 文件管理「发去二维码识别」交棒：?in=<路径> → 载入图片直接识别 */
   useEffect(() => {

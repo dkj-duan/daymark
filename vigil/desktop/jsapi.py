@@ -308,6 +308,20 @@ def _make_js_api_class(storage, api_holder=None):
             from vigil import launcher
             return {"items": launcher.build_results(storage, str(q or ""))}
 
+        def launcher_clipboard(self):
+            """启动器打开时识别剪贴板（免鉴权，本地直读）。"""
+            from vigil import launcher_content
+            return {"content": launcher_content.clipboard_content(storage)}
+
+        def launcher_detect(self, payload=None):
+            """粘贴/拖放后的内容识别。"""
+            from vigil import launcher_content
+            data = payload if isinstance(payload, dict) else {}
+            return {"content": launcher_content.detect_content(
+                storage,
+                text=str(data.get("text") or ""),
+                paths=data.get("paths") if isinstance(data.get("paths"), list) else None)}
+
         def launcher_exec(self, item):
             """执行启动器结果。带 navigate 的结果先唤起主窗口再跳 hash，
             主窗口可能最小化——必须走 _win32_show 那套恢复（WebView2 白屏坑）。"""

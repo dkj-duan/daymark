@@ -4,7 +4,7 @@ import {
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
   PartitionOutlined, FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined,
   SnippetsOutlined, WifiOutlined, ToolOutlined, FolderOpenOutlined, AimOutlined, CalendarOutlined,
-  HourglassOutlined,
+  HourglassOutlined, CodeOutlined,
 } from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/toolbox.css';
@@ -87,6 +87,12 @@ const GROUPS = [
       icon: <FolderOpenOutlined />, tone: 'blue',
       title: '文件管理',
       desc: '任意目录浏览整理，空格快速预览，索引秒搜（Ctrl+Alt+F），批量重命名与空间分析，删除进回收站',
+    },
+    {
+      hash: '#/json',
+      icon: <CodeOutlined />, tone: 'teal',
+      title: 'JSON 处理',
+      desc: '格式化 / 压缩 / 校验、树视图编辑、JSONPath 查询、YAML / CSV / TS / Schema 转换、结构对比与批量处理，全程本地',
     },
   ]],
   ['网络与传输', [

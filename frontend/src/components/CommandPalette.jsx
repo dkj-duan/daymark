@@ -35,6 +35,7 @@ const ACTIONS = [
   { id: 'go-decision', title: '打开决策器', sub: '抛硬币 / 掷骰子 / 转盘', icon: <AimOutlined />, href: '#/decision' },
   { id: 'go-countdown', title: '打开倒数日', sub: '纪念日 / 倒数日 · 封面与提醒', icon: <CalendarOutlined />, href: '#/countdown' },
   { id: 'go-life', title: '打开人生进度', sub: '一年一格 · 今天 / 本周 / 本月 / 本年', icon: <HourglassOutlined />, href: '#/life' },
+  { id: 'go-json', title: '打开 JSON 处理', sub: '格式化 · 查询 · 转换 · 结构对比 · 全程本地', icon: <CodeOutlined />, href: '#/json' },
   { id: 'go-mshare', title: '打开手机传文件', sub: '扫码局域网直传，不经云端', icon: <MobileOutlined />, href: '#/mshare' },
   { id: 'go-files', title: '打开文件管理', sub: '浏览 · 预览 · 整理本地文件', icon: <FolderOpenOutlined />, href: '#/files' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },

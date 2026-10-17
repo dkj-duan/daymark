@@ -1,0 +1,421 @@
+/* JSON 工作台（#/json，json- / jt- / jq- / jc- / js- / jst- / jd- / jb- / jlf- 前缀）。
+ *
+ * 版面：页头 → 工作台卡片（工具行 / 选项行 / 左编辑右面板 / 状态行）。
+ * 桌面是左右分栏（可拖动），窄窗切成上下两段；每一块自己滚动，整页不横滚。
+ * 颜色全部吃 base.css 令牌，深浅两套都要成立。
+ */
+
+.app-content:has(.json-screen) { overflow: hidden; }
+
+.page.json-screen {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.json-head-hint { font-size: 12px; color: var(--text3); }
+
+/* ---------- 工作台 ---------- */
+.json-work {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow-1);
+}
+
+.json-topbar {
+  flex: none;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.json-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.json-file-ico {
+  flex: none;
+  width: 26px; height: 26px;
+  display: grid; place-items: center;
+  border-radius: 8px;
+  color: var(--primary);
+  background: var(--primary-weak);
+  font-size: 14px;
+}
+.json-file > b {
+  min-width: 0;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+.json-file-size { font-size: 11.5px; color: var(--text3); white-space: nowrap; }
+.json-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.json-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--text3);
+  background: var(--surface-3);
+  white-space: nowrap;
+}
+.json-badge.busy::before {
+  content: '';
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: jsonPulse 1s var(--ease) infinite;
+}
+.json-badge.ok { color: var(--green); background: var(--green-bg); }
+.json-badge.error { color: var(--red); background: var(--red-bg); }
+.json-badge.busy { color: var(--primary); background: var(--primary-weak); }
+.json-badge.warn { color: var(--orange); background: var(--orange-bg); }
+.json-badge.idle { color: var(--text3); background: var(--surface-3); }
+.json-badge.jsonl { color: var(--purple); background: var(--purple-bg); }
+
+.json-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text2);
+  white-space: nowrap;
+}
+.json-switch { cursor: pointer; user-select: none; }
+
+
+/* 左编辑 / 右面板：没有有效 JSON 时编辑器独占整幅，有内容才分栏 */
+.json-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+}
+.json-body.has-insp {
+  grid-template-columns: minmax(0, var(--json-split, 56%)) 7px minmax(0, 1fr);
+}
+.json-editor-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--card);
+}
+.json-editor-pane.is-drop { outline: 2px dashed color-mix(in srgb, var(--primary) 55%, transparent); outline-offset: -8px; }
+.json-drop {
+  position: absolute;
+  inset: 8px;
+  z-index: 9;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 650;
+}
+.json-editor-pane .json-cm,
+.json-editor-pane .json-cm > div,
+.json-editor-pane .cm-editor { height: 100%; }
+.json-editor-pane .cm-editor { background: var(--card); }
+.json-editor-pane .cm-editor.cm-focused { outline: none; }
+.json-editor-pane .cm-scroller {
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.json-editor-pane .cm-gutters {
+  background: var(--soft);
+  border-right: 1px solid var(--soft-border);
+  color: var(--text3);
+}
+.json-editor-pane .cm-activeLine,
+.json-editor-pane .cm-activeLineGutter { background: transparent; }
+
+.json-splitter {
+  width: 7px;
+  min-width: 7px;
+  padding: 0;
+  border: none;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  background: var(--surface-2);
+  cursor: col-resize;
+  transition: background var(--dur-fast) var(--ease);
+}
+.json-splitter:hover, .json-splitter:active { background: var(--primary-weak); }
+body.json-resizing { cursor: col-resize; user-select: none; }
+body.json-resizing * { cursor: col-resize !important; }
+
+.json-inspector {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--card);
+}
+.json-insp-tabs {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--soft-border);
+  background: var(--soft);
+}
+.json-insp-busy {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 10.5px;
+  color: var(--primary);
+}
+.json-insp-busy i {
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: jsonPulse 1s var(--ease) infinite;
+}
+.json-insp-progress {
+  position: absolute;
+  left: 0; right: 0; bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.json-insp-progress::after {
+  content: '';
+  display: block;
+  width: 34%;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--primary);
+  animation: jsonProgress 1.05s var(--ease-slide) infinite;
+}
+@keyframes jsonProgress {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(400%); }
+}
+@keyframes jsonPulse {
+  0%, 100% { opacity: .35; transform: scale(.8); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+.json-insp-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.json-insp-body > * { flex: 1 1 auto; min-height: 0; min-width: 0; }
+.json-panel-wrap { display: none; min-height: 0; min-width: 0; }
+.json-panel-wrap.on { display: flex; flex: 1 1 auto; flex-direction: column; }
+.json-panel-wrap > * { flex: 1 1 auto; min-height: 0; min-width: 0; }
+
+/* 解析中：保留上一版内容，只在顶部走一条进度线；首次输入才铺骨架 */
+.json-insp-skel {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 12px;
+  pointer-events: none;
+  background: var(--card);
+}
+.json-insp-skel i {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 37%, var(--surface-2) 63%);
+  background-size: 400% 100%;
+  animation: jsonShimmer 1.25s var(--ease) infinite;
+}
+.json-insp-skel i:nth-child(1) { width: 62%; }
+.json-insp-skel i:nth-child(2) { width: 88%; }
+.json-insp-skel i:nth-child(3) { width: 74%; }
+.json-insp-skel i:nth-child(4) { width: 92%; }
+.json-insp-skel i:nth-child(5) { width: 55%; }
+@keyframes jsonShimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+/* 解析失败：工具栏留在原位，用错误卡盖住过期结果 */
+.json-insp-error {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  padding: 12px;
+  overflow: auto;
+  background: var(--card);
+}
+.json-insp-error-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--red) 24%, var(--border));
+  border-radius: 10px;
+  background: var(--red-bg);
+  color: var(--red);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.json-insp-error-card .anticon { font-size: 16px; }
+.json-insp-error-card b { font-size: 12px; }
+.json-insp-error-card span { color: var(--text2); }
+.json-insp-error-card code {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--card) 60%, transparent);
+  color: var(--text2);
+  font-size: 11px;
+}
+
+/* 空文档：一条提示带，下方编辑器整幅可粘贴；不再盖一层居中的空态 */
+.json-emptybar {
+  flex: none;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--soft-border);
+  background: var(--soft);
+  font-size: 12px;
+  color: var(--text3);
+  cursor: text;
+}
+.json-emptybar kbd {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--text2);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 17px;
+}
+.json-emptybar-samples {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.json-emptybar-samples button {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text2);
+  padding: 1px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.json-emptybar-samples button:hover { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
+
+.json-parsing {
+  position: absolute;
+  right: 12px; bottom: 10px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--primary);
+  background: var(--primary-weak);
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.json-parsing::before {
+  content: '';
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: jsonPulse 1s var(--ease) infinite;
+}
+.json-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text2);
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+/* 底部状态行 */
+.json-status {
+  flex: none;
+  min-height: 29px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 11.5px;
+  color: var(--text3);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.json-status > b { color: var(--text2); font-weight: 650; }
+.json-status-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text3); }
+.json-status-dot.ok { background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 14%, transparent); }
+.json-status-dot.error { background: var(--red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 14%, transparent); }
+.json-status-dot.busy { background: var(--primary); }
+.json-status-dot.warn { background: var(--orange); }
+.json-status-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--text3);
+  font-size: 10.5px;
+}
+.json-status-note { color: var(--text3); overflow: hidden; text-overflow: ellipsis; max-width: 38%; }
+.json-status-spacer { margin-left: auto; }

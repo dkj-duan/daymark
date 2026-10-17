@@ -42,6 +42,7 @@ const QrPage = lazy(() => import('./pages/QrPage.jsx'));
 const DecisionPage = lazy(() => import('./pages/DecisionPage.jsx'));
 const CountdownPage = lazy(() => import('./pages/CountdownPage.jsx'));
 const LifePage = lazy(() => import('./pages/LifePage.jsx'));
+const JsonPage = lazy(() => import('./pages/JsonPage.jsx'));
 const FilesPage = lazy(() => import('./pages/FilesPage.jsx'));
 const MSharePage = lazy(() => import('./pages/MSharePage.jsx'));
 const IpPage = lazy(() => import('./pages/IpPage.jsx'));
@@ -185,7 +186,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
     || page === 'pdftools' || page === 'qr' || page === 'audio' || page === 'files'
-    || page === 'decision' || page === 'countdown' || page === 'life'
+    || page === 'decision' || page === 'countdown' || page === 'life' || page === 'json'
     || page === 'mshare' || page === 'ssh' || page === 'trending' || page === 'ip'
     || page === 'auto';
 
@@ -241,10 +242,11 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'memory' && <MemoryPage />}
             {page === 'pdf2cad' && <Pdf2CadPage />}
             {page === 'pdftools' && <PdfToolsPage initialIn={route.in} initialIns={route.ins} />}
-            {page === 'qr' && <QrPage initialIn={route.in} />}
+            {page === 'qr' && <QrPage initialIn={route.in} initialText={route.text} />}
             {page === 'decision' && <DecisionPage initialTool={route.tool} />}
             {page === 'countdown' && <CountdownPage />}
             {page === 'life' && <LifePage profile={profile} onProfileSaved={refreshProfile} go={go} />}
+            {page === 'json' && <JsonPage initialIn={route.in} initialIns={route.ins} />}
             {page === 'files' && <FilesPage go={go} />}
             {page === 'audio' && <AudioPage initialIns={route.ins} />}
             {page === 'mshare' && <MSharePage />}

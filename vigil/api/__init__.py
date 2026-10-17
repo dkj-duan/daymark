@@ -30,6 +30,7 @@ from .files import FilesApiMixin
 from .home import HomeApiMixin
 from .images import ImagesApiMixin
 from .ip import IpApiMixin
+from .json_tools import JsonToolsApiMixin
 from .lan import LanApiMixin
 from .ssh import SshApiMixin
 from .launcher import LauncherApiMixin
@@ -78,6 +79,7 @@ class Api(
     ClipboardApiMixin,
     CompareApiMixin,
     FilesApiMixin,
+    JsonToolsApiMixin,
     TodoApiMixin,
     CountdownApiMixin,
     LifeApiMixin,
@@ -321,6 +323,7 @@ class Api(
             ("GET", re.compile(r"^/api/files/dupes/status$"), self.files_dupes_status),
             ("POST", re.compile(r"^/api/files/dupes/stop$"), self.files_dupes_stop),
             ("GET", re.compile(r"^/api/files/large$"), self.files_large),
+            ("POST", re.compile(r"^/api/json/large$"), self.json_large),
             ("POST", re.compile(r"^/api/files/dirsize$"), self.files_dirsize),
             ("GET", re.compile(r"^/api/upload/config$"), self.upload_config),
             ("GET", re.compile(r"^/api/upload/progress$"), self.upload_progress),
@@ -339,6 +342,8 @@ class Api(
             ("POST", re.compile(r"^/api/memory/clear$"), self.memory_clear),
             ("GET", re.compile(r"^/api/launcher/search$"), self.launcher_search),
             ("POST", re.compile(r"^/api/launcher/exec$"), self.launcher_exec),
+            ("GET", re.compile(r"^/api/launcher/clipboard$"), self.launcher_clipboard),
+            ("POST", re.compile(r"^/api/launcher/detect$"), self.launcher_detect),
             ("GET", re.compile(r"^/api/hotkeys/status$"), self.hotkeys_status),
             ("GET", re.compile(r"^/api/pdf2cad/status$"), self.pdf2cad_status),
             ("POST", re.compile(r"^/api/pdf2cad/convert$"), self.pdf2cad_convert),

@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Empty, Input } from 'antd';
+import { App as AntApp, Empty } from 'antd';
 import {
-  ApiOutlined, BookOutlined, CheckSquareOutlined, DesktopOutlined, EditOutlined,
-  FileTextOutlined, FolderOpenOutlined, GithubOutlined, GlobalOutlined,
-  HistoryOutlined, ProfileOutlined, ReloadOutlined, SearchOutlined, SnippetsOutlined,
-  ThunderboltOutlined,
+  ApiOutlined, AudioOutlined, BookOutlined, CheckSquareOutlined, CodeOutlined,
+  DesktopOutlined, DiffOutlined, EditOutlined, FilePdfOutlined, FileTextOutlined,
+  FolderOpenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
+  PictureOutlined, ProfileOutlined, QrcodeOutlined, ReloadOutlined, SearchOutlined,
+  SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined, CloseOutlined,
 } from '@ant-design/icons';
 import QuickNote from './QuickNote.jsx';
 
@@ -28,7 +29,78 @@ const KIND_META = {
   'memory-toggle': { icon: <HistoryOutlined />, label: '记忆' },
   'app-rescan': { icon: <ReloadOutlined />, label: '扫描' },
   trending: { icon: <GithubOutlined />, label: '热榜' },
+  'content-open': { icon: <ThunderboltOutlined />, label: '打开' },
 };
+
+/* 识别动作按工具显示图标与徽标（内容卡和结果行共用） */
+const CONTENT_TOOL_META = {
+  json: { icon: <CodeOutlined />, label: 'JSON' },
+  images: { icon: <PictureOutlined />, label: '图片' },
+  videos: { icon: <VideoCameraOutlined />, label: '视频' },
+  audio: { icon: <AudioOutlined />, label: '音频' },
+  pdf: { icon: <FilePdfOutlined />, label: 'PDF' },
+  compare: { icon: <DiffOutlined />, label: '对比' },
+  qr: { icon: <QrcodeOutlined />, label: '二维码' },
+  note: { icon: <EditOutlined />, label: '笔记' },
+  url: { icon: <GlobalOutlined />, label: '链接' },
+  open: { icon: <FolderOpenOutlined />, label: '打开' },
+  reveal: { icon: <FolderOpenOutlined />, label: '定位' },
+};
+
+const CLIP_DISMISS_KEY = 'vigil_launcher_clip_dismiss';
+
+const hasClipboardBridge = () => typeof window !== 'undefined'
+  && !!window.pywebview?.api?.launcher_clipboard;
+
+async function fetchClipboardContent() {
+  if (hasClipboardBridge()) {
+    const r = await window.pywebview.api.launcher_clipboard();
+    return r?.content || null;
+  }
+  const res = await fetch('/api/launcher/clipboard');
+  if (!res.ok) return null;
+  const d = await res.json();
+  return d?.content || null;
+}
+
+async function detectPayloadContent(payload) {
+  if (window.pywebview?.api?.launcher_detect) {
+    const r = await window.pywebview.api.launcher_detect(payload);
+    return r?.content || null;
+  }
+  const res = await fetch('/api/launcher/detect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+  return d?.content || null;
+}
+
+async function importLauncherFile(file) {
+  if (file?.path && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(file.path)) return file.path;
+  const name = file?.name || 'clipboard.bin';
+  const res = await fetch(`/api/launcher/import?name=${encodeURIComponent(name)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: file,
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.error || `导入失败（HTTP ${res.status}）`);
+  return d.path;
+}
+
+function itemMeta(it) {
+  if (it.kind === 'content-open') {
+    return CONTENT_TOOL_META[it.tool] || { icon: <ThunderboltOutlined />, label: '打开' };
+  }
+  return KIND_META[it.kind] || { icon: <ThunderboltOutlined />, label: it.kind };
+}
+
+function fileUrl(path) {
+  return `/api/files/raw?path=${encodeURIComponent(path)}`;
+}
 
 const hasBridge = () => typeof window !== 'undefined' && !!window.pywebview?.api?.launcher_search;
 
@@ -81,14 +153,152 @@ export default function Launcher() {
   const [active, setActive] = useState(0);
   const [mode, setMode] = useState('search');
   const [flash, setFlash] = useState('');   // 执行成功的短暂反馈
+  const [content, setContent] = useState(null);   // 剪贴板/粘贴识别结果
+  const [clipLoading, setClipLoading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef(null);
   const listRef = useRef(null);
   const itemsRef = useRef([]);
   const loadedRef = useRef(false);
+  const qRef = useRef('');
   const seq = useRef(0);
+  const dismissedSeqRef = useRef((() => {
+    try { return Number(localStorage.getItem(CLIP_DISMISS_KEY)) || 0; } catch { return 0; }
+  })());
 
   useEffect(() => { itemsRef.current = items; }, [items]);
   useEffect(() => { loadedRef.current = loaded; }, [loaded]);
+  useEffect(() => { qRef.current = q; }, [q]);
+
+  const showContent = useCallback((next, force = false) => {
+    if (!next) return;
+    if (!force && qRef.current.trim()) return;   // 已经在搜索了，别被迟到的剪贴板结果打断
+    if (!force && next.seq && Number(next.seq) === dismissedSeqRef.current) return;
+    setContent(next);
+    setActive(0);
+    if (force) setQ('');
+  }, []);
+
+  const scanClipboard = useCallback(async (force = false) => {
+    setClipLoading(true);
+    try {
+      const next = await fetchClipboardContent();
+      if (next) showContent(next, force);
+    } catch (e) {
+      // 剪贴板读失败不打扰用户：启动器仍可正常搜索
+      console.debug?.('launcher clipboard scan failed', e?.message);
+    } finally {
+      setClipLoading(false);
+    }
+  }, [showContent]);
+
+  const clearContent = useCallback(() => {
+    if (content?.seq) {
+      dismissedSeqRef.current = Number(content.seq);
+      try {
+        localStorage.setItem(CLIP_DISMISS_KEY, String(content.seq));
+      } catch { /* ignore */ }
+    }
+    setContent(null);
+    setActive(0);
+    setTimeout(() => inputRef.current?.focus(), 0);
+  }, [content]);
+
+  const insertIntoInput = useCallback((text) => {
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? q.length;
+    const end = el?.selectionEnd ?? q.length;
+    const next = `${q.slice(0, start)}${text}${q.slice(end)}`;
+    setQ(next);
+    setTimeout(() => {
+      el?.focus();
+      const pos = start + text.length;
+      el?.setSelectionRange?.(pos, pos);
+    }, 0);
+  }, [q]);
+
+  const importDroppedFiles = useCallback(async (files) => {
+    if (!files?.length) return;
+    setClipLoading(true);
+    try {
+      const paths = [];
+      for (const file of files.slice(0, 50)) {
+        paths.push(await importLauncherFile(file));
+      }
+      const next = await detectPayloadContent({ paths });
+      if (next) showContent(next, true);
+      else message.warning('没有识别出可处理的文件');
+    } catch (e) {
+      message.error(e.message || '文件导入失败');
+    } finally {
+      setClipLoading(false);
+    }
+  }, [message, showContent]);
+
+  const onPaste = useCallback(async (e) => {
+    const dt = e.clipboardData;
+    const text = dt?.getData('text/plain') || '';
+    const files = Array.from(dt?.files || []);
+    const imageItem = [...(dt?.items || [])].find(
+      (x) => x.kind === 'file' && String(x.type || '').startsWith('image/'));
+    if (!files.length && imageItem) {
+      const file = imageItem.getAsFile();
+      if (file) files.push(file);
+    }
+    e.preventDefault();
+    setClipLoading(true);
+    try {
+      // 桌面端直接读系统剪贴板：图片/文件路径都能拿到；普通搜索文字返回 null
+      const snap = await fetchClipboardContent();
+      if (snap) {
+        showContent(snap, true);
+        return;
+      }
+      if (files.length) {
+        await importDroppedFiles(files);
+        return;
+      }
+      if (text) {
+        const next = await detectPayloadContent({ text });
+        if (next) {
+          showContent(next, true);
+          return;
+        }
+        insertIntoInput(text);
+      }
+    } catch (err) {
+      if (text) insertIntoInput(text);
+      else message.error(err.message || '粘贴识别失败');
+    } finally {
+      setClipLoading(false);
+    }
+  }, [importDroppedFiles, insertIntoInput, message, showContent]);
+
+  const onDrop = useCallback(async (e) => {
+    e.preventDefault();
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length) {
+      await importDroppedFiles(files);
+      return;
+    }
+    const text = e.dataTransfer?.getData('text/plain') || '';
+    if (!text) return;
+    setClipLoading(true);
+    try {
+      const next = await detectPayloadContent({ text });
+      if (next) showContent(next, true);
+      else message.info('没有识别出可处理的内容');
+    } catch (err) {
+      message.error(err.message || '内容识别失败');
+    } finally {
+      setClipLoading(false);
+    }
+  }, [importDroppedFiles, message, showContent]);
+
+  const contentActions = content?.actions || [];
+  // 识别动作置顶，下面仍保留常规搜索/默认入口；开始输入或点 × 就回到普通搜索
+  const shownItems = [...contentActions, ...items];
 
   const runSearch = useCallback(async (text) => {
     const cur = ++seq.current;
@@ -114,12 +324,21 @@ export default function Launcher() {
     return () => clearTimeout(t);
   }, [q, reloadKey, runSearch]);
 
+  /* 每次呼出自动看一次剪贴板：有 JSON/图片/文件就直接出内容卡。
+     只读剪贴板、不写、不上云；用户点 × 后同一序号不再自动弹。 */
+  useEffect(() => {
+    setContent(null);
+    const t = setTimeout(() => scanClipboard(false), 140);
+    return () => clearTimeout(t);
+  }, [reloadKey, scanClipboard]);
+
   /* 窗口隐藏复用：再次呼出按新窗口语义重置。
      必须同时 bump reloadKey——上次是空查询的话 setQ('') 不改变依赖，
      光清空会让启动器停在没有默认数据的空窗上。 */
   useEffect(() => {
     const onReshow = () => {
       setQ(''); setItems([]); setActive(0); setMode('search'); setFlash('');
+      setContent(null); setClipLoading(false); setDragOver(false);
       setReloadKey((k) => k + 1);
       setTimeout(() => inputRef.current?.focus(), 40);
     };
@@ -174,47 +393,89 @@ export default function Launcher() {
       closeWin();
       return;
     }
-    if (!items.length) return;
+    if (!shownItems.length) return;
     if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) {
       e.preventDefault();
-      setActive((i) => Math.min(i + 1, items.length - 1));
+      setActive((i) => Math.min(i + 1, shownItems.length - 1));
     } else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) {
       e.preventDefault();
       setActive((i) => Math.max(i - 1, 0));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      commit(items[active]);
+      commit(shownItems[active]);
     }
   };
 
   useEffect(() => {
     const el = listRef.current?.querySelector('.lc-item.active');
     el?.scrollIntoView({ block: 'nearest' });
-  }, [active, items]);
+  }, [active, shownItems]);
 
   if (mode === 'form') {
     return <QuickNote embedded onBack={() => { setMode('search'); setTimeout(() => inputRef.current?.focus(), 30); }} />;
   }
 
   return (
-    <div className="lc-root">
+    <div
+      className={`lc-root${dragOver ? ' is-drag' : ''}`}
+      onPaste={onPaste}
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={onDrop}
+    >
       <div className="lc-inputbar">
-        <SearchOutlined className="lc-search-ico" />
-        <input
-          ref={inputRef}
-          className="lc-input"
-          placeholder="搜索应用、笔记、待办、剪贴板… 没有匹配时回车速记一句话"
-          value={q}
-          spellCheck={false}
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={onKeyDown}
-        />
-        {loading && <span className="lc-loading-dot" />}
+        <div className="lc-query">
+          <SearchOutlined className="lc-search-ico" />
+          <input
+            ref={inputRef}
+            className="lc-input"
+            placeholder="搜索，或直接粘贴 JSON / 图片 / 文件…"
+            value={q}
+            spellCheck={false}
+            onChange={(e) => {
+              const next = e.target.value;
+              setQ(next);
+              // 开始输入即回到搜索语义：剪贴板动作不抢回车
+              if (next.trim() && content) {
+                setContent(null);
+                setActive(0);
+              }
+            }}
+            onKeyDown={onKeyDown}
+          />
+          {(loading || clipLoading) && <span className="lc-loading-dot" />}
+        </div>
       </div>
 
+      {content ? (
+        <div className="lc-content">
+          {content.image_path ? (
+            <img className="lc-content-thumb" src={fileUrl(content.image_path)} alt="" />
+          ) : (
+            <span className="lc-content-ico">
+              {(CONTENT_TOOL_META[content.actions?.[0]?.tool] || CONTENT_TOOL_META.open).icon}
+            </span>
+          )}
+          <span className="lc-content-main">
+            <span className="lc-content-head">
+              <b className="lc-content-title">{content.title}</b>
+              <span className="lc-content-sub">{content.sub}</span>
+              <i className="lc-content-tag">{content.source === 'clipboard' ? '剪贴板' : '已识别'}</i>
+            </span>
+            {!content.image_path && content.preview ? (
+              <code className="lc-content-preview">{content.preview}</code>
+            ) : null}
+          </span>
+          <button type="button" className="lc-content-x" title="清除识别结果" onClick={clearContent}>
+            <CloseOutlined />
+          </button>
+        </div>
+      ) : null}
+
       <div className="lc-list" ref={listRef}>
-        {items.map((it, i) => {
-          const meta = KIND_META[it.kind] || { icon: <ThunderboltOutlined />, label: it.kind };
+        {contentActions.length ? <div className="lc-section">识别结果</div> : null}
+        {contentActions.map((it, i) => {
+          const meta = itemMeta(it);
           return (
             <button
               type="button" key={it.id}
@@ -231,7 +492,27 @@ export default function Launcher() {
             </button>
           );
         })}
-        {loaded && !items.length && !loading && (
+        {contentActions.length && items.length ? <div className="lc-section">继续搜索</div> : null}
+        {items.map((it, i) => {
+          const idx = contentActions.length + i;
+          const meta = itemMeta(it);
+          return (
+            <button
+              type="button" key={it.id}
+              className={`lc-item${idx === active ? ' active' : ''}`}
+              onMouseMove={() => setActive(idx)}
+              onClick={() => commit(it)}
+            >
+              <span className="lc-item-ico">{meta.icon}</span>
+              <span className="lc-item-main">
+                <span className="lc-item-title">{it.title}</span>
+                {it.sub && <span className="lc-item-sub">{it.sub}</span>}
+              </span>
+              <span className="lc-item-kind">{meta.label}</span>
+            </button>
+          );
+        })}
+        {loaded && !shownItems.length && !loading && (
           <Empty
             className="lc-empty"
             imageStyle={{ height: 56 }}
@@ -241,6 +522,8 @@ export default function Launcher() {
           />
         )}
       </div>
+
+      {dragOver ? <div className="lc-drop">松开以识别文件</div> : null}
 
       <footer className="lc-foot">
         <span className="lc-foot-hint">

@@ -21,3 +21,18 @@ class LauncherApiMixin:
         if not isinstance(item, dict):
             raise ApiError(400, "缺少 result 对象")
         return 200, launcher.execute(self.storage, item)
+
+    def launcher_clipboard(self, match, query, body):
+        """打开启动器时读一次系统剪贴板：返回识别后的内容卡与动作。"""
+        from .. import launcher_content
+        return 200, {"content": launcher_content.clipboard_content(self.storage)}
+
+    def launcher_detect(self, match, query, body):
+        """粘贴/拖放的内容识别（浏览器或桥拿不到系统剪贴板时用）。"""
+        from .. import launcher_content
+        text = str((body or {}).get("text") or "")
+        paths = (body or {}).get("paths")
+        if paths is not None and not isinstance(paths, list):
+            raise ApiError(400, "paths 必须是数组")
+        return 200, {"content": launcher_content.detect_content(
+            self.storage, text=text, paths=paths)}
