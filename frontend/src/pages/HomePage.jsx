@@ -117,7 +117,7 @@ export default function HomePage({ profile, go }) {
       api('GET', '/api/report/entries?source=git&order=desc&page_size=40').catch(() => null),
       api('GET', '/api/todos?view=today&page_size=5').catch(() => null),
       api('GET', '/api/stats?range=week').catch(() => null),
-      api('GET', `/api/report/entries?source=manual&day=${dayjs().format('YYYY-MM-DD')}&order=desc&page_size=4`).catch(() => null),
+      api('GET', `/api/report/entries?source=manual&day=${dayjs().format('YYYY-MM-DD')}&order=desc&page_size=30`).catch(() => null),
       api('GET', '/api/countdowns').catch(() => null),
       api('GET', '/api/life').catch(() => null),
     ]);

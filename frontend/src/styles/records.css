@@ -440,8 +440,6 @@
 }
 
 /* 周报页工具条与工作区 */
-.app-content:has(.home-v4), .page-fit:has(.home-v4) { overflow: hidden; }
-.app-content:has(.home-v4) { padding: 14px 22px 12px; }
 
 .gen-screen { display: flex; flex-direction: column; min-height: 0; }
 .gen-head {

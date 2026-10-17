@@ -3,6 +3,12 @@
 /* 整屏适配：页面本身不产生滚动条 */
 .page-fit { height: 100%; min-height: 0; }
 
+/* 首页整屏：默认不产生页面滚动条（矮窗口的例外在本文件末尾的媒体查询里开）。
+   这两条从 records.css 搬过来——放在别的页面的样式表里，会被它后面的规则
+   按级联顺序压掉，矮窗口的 overflow:auto 就永远不生效（2026-10 真踩过）。 */
+.app-content:has(.home-v4), .page-fit:has(.home-v4) { overflow: hidden; }
+.app-content:has(.home-v4) { padding: 14px 22px 12px; }
+
 /* ===== 首页 v4：一屏 + 实色控件 ===== */
 .home-v4 {
   --v4-radius: 16px; --v4-gap: 12px;
@@ -194,9 +200,13 @@
 .v4-rail { display: flex; flex-direction: column; gap: var(--v4-gap); min-height: 0; overflow: hidden; }
 .v4-side, .v4-mid { display: flex; flex-direction: column; gap: var(--v4-gap); min-height: 0; }
 .v4-side { order: -1; flex: none; }
+/* 窄屏两栏：待办与状态卡**共享**中栏高度，各自内部的列表滚动。
+   两个 min-height 是「骨架不许被压没」的底线（待办＝头+一行+快速添加，
+   状态卡＝统计条+日报标题+快捷入口）——没有它们时 1394×984 且今天有 3 条待办，
+   状态卡会被压成一条缝（2026-10 实拍）。 */
 .v4-mid { flex: 1 1 auto; min-height: 0; }
-.v4-mid > .v4-todo { flex: none; }
-.v4-mid > .v4-sum { flex: 1 1 auto; min-height: 0; }
+.v4-mid > .v4-todo { flex: 1 1 auto; min-height: 150px; }
+.v4-mid > .v4-sum { flex: 1 1 auto; min-height: 180px; }
 .v4-panel {
   border-radius: var(--v4-radius); background: var(--card); border: 1px solid var(--border);
   box-shadow: var(--shadow-1); padding: 14px 16px; min-height: 0; overflow: hidden;
@@ -424,11 +434,25 @@
   .v4-mid { order: 1; }
   .v4-side { order: 2; }
   .v4-side, .v4-mid { flex: none; overflow: hidden; }
-  /* 中栏：待办吃掉剩余高度；右栏：倒数日吃掉剩余高度（列表自己滚） */
-  .v4-mid > .v4-todo { flex: 1 1 auto; min-height: 0; }
-  .v4-mid > .v4-sum { flex: none; }
+  /* 中栏：**状态/日报那块**吃掉剩余高度（日报列表自己滚），待办保持自然高度——
+     待办今天只有几条时把整列撑满会是一大片空白（2026-10 用户圈出来的就是这块）。
+     flex-basis: 0 让「吃掉剩余」与内容多少无关，宽屏下不会出现两块互相挤。 */
+  .v4-mid > .v4-todo { flex: 0 0 auto; }
+  .v4-mid > .v4-sum { flex: 1 1 0; min-height: 0; }
+  /* 右栏：倒数日吃掉剩余高度 */
   .v4-side > .v4-cd { flex: 1 1 auto; min-height: 0; }
   .v4-cd-list { overflow-y: auto; }
+}
+
+/* 两栏（窄屏）：状态卡固定成「统计 + 日报标题 + 最近一条 + 快捷入口」，
+   **列表不滚**（2026-10 用户点名：这块不要出现滚动条）。只留一条是为了把高度
+   让给下面的待办——1394×984 实测中栏 380px，两块只能二选一多给谁；日报的箭头
+   与上方「日报 16」仍然通向完整列表。 */
+@media (max-width: 2099px) {
+  .v4-mid > .v4-sum { flex: 0 0 auto; }
+  .v4-sum-log { flex: 0 0 auto; min-height: 0; }
+  /* flex-basis 必须是长度：只写 height 的话 flex: 1 的基数是 0%、height 会被忽略 */
+  .v4-sum-log-list { flex: 0 0 30px; height: 30px; min-height: 0; overflow: hidden; }
 }
 
 /* 中等窗口：右栏略收窄，给主栏让位 */
@@ -452,12 +476,21 @@
 @media (max-width: 720px) {
   .v4-capture-hint { display: none; }
 }
-/* 矮窗口（1366×768 / 系统缩放 125%）：一屏确实放不下时允许整页滚动，
-   否则右栏「快速添加」会被 .home-v4 的 overflow:hidden 直接裁掉 */
-@media (max-height: 780px) {
+/* 矮窗口：一屏确实放不下时允许整页滚动，否则右栏「快速添加 / 快捷入口」会被
+   .home-v4 的 overflow:hidden 直接裁掉。阈值 960 是量出来的：右栏至少要
+   「时间两卡 335 + 待办 150 + 状态卡 200 + 间距 ≈ 709」，窗高 < ~966 就装不下
+   （1394 宽两栏口径）。比这更矮时宁可整页滚，也不把卡片裁掉半张。 */
+@media (max-height: 960px) {
   .app-content:has(.home-v4) { overflow: auto; }
   .home-v4 { height: auto; overflow: visible; }
-  .v4-main, .v4-rail, .v4-side, .v4-mid { overflow: visible; }
+  .v4-body, .v4-main, .v4-rail, .v4-side, .v4-mid { overflow: visible; }
+  /* 外层还有一层 App 给的 .page-fit（height:100%）——不放成 auto，子元素再高
+     也只会溢出它、而不会撑出 .app-content 的滚动高度（量过：scrollHeight 停在 clientHeight） */
+  .page.page-fit:has(.home-v4) { height: auto; }
+  /* 页面改为滚动后高度是 auto，再让卡片 flex:1 会按内容乱撑——一律回自然高度 */
+  .v4-mid > .v4-todo, .v4-mid > .v4-sum { flex: 0 0 auto; }
+}
+@media (max-height: 780px) {
   .v4-chart { height: 150px; }
   .v4-todo-list { max-height: 132px; }
 }
