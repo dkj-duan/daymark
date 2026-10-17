@@ -26,6 +26,7 @@ AI 只在两处出现：编译期（把需求翻译成图）、`ai_generate` 节
 """
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 
@@ -687,6 +688,44 @@ def path_is_sensitive(path: str) -> bool:
     if name in _SENSITIVE_NAMES:
         return True
     return name.endswith(_SENSITIVE_SUFFIX)
+
+
+def path_reject_reason(path: str, guard_dirs=()) -> str:
+    """自动化文件边界的单一闸门：凭据区 → 日迹数据目录（根及内部）。
+
+    返回拒绝原因短语（空串 = 放行），调用方拼进自己的报错文案。
+    `guard_dirs` 由调用方按运行环境算好传进来——本模块保持纯标准库，
+    不自己去读标记文件/环境变量（见模块 docstring 的依赖方向）。
+
+    为什么数据目录连**读**一起拒：库里明文存着 LLM Key / SMTP 密码
+    （settings_contract 的落盘注记），read_file 把 vigil.db 读出来就等于
+    把密钥拼进 ai_generate 的提示词、发给模型厂商；save_file 能覆盖
+    库文件/笔记附件/备份。文件管理 API 的写闸只拦数据目录**根**（人在
+    界面上逐项看着操作），自动化是无人值守 + 产出直接进提示词，口径更严：
+    根及内部全拒。项目工作目录、其它用户目录不在拒绝范围——取数、写产出
+    是自动化的正当能力，只拦数据目录与凭据区。已知残余风险：shell_run /
+    script_run 无法沙箱化，命令/脚本仍能读写数据目录（危险命令闸门挡得住
+    破坏、挡不住 `type vigil.db` 这类读取），见 auto_engine 的边界注记。
+    """
+    if not str(path or "").strip():
+        return ""            # 空路径由调用方自己报「没有填写」，别当 cwd 处理
+    if path_is_sensitive(path):
+        return "凭据类路径"
+    text = _norm_for_compare(path)
+    for root in guard_dirs:
+        base = _norm_for_compare(root)
+        if not base:
+            continue
+        # 前缀比较必须带分隔符：`…/vigil` 管不到 `…/vigilx` 这类同前缀兄弟目录
+        if text == base or text.startswith(base.rstrip("\\/") + os.sep):
+            return "日迹数据目录内的路径"
+    return ""
+
+
+def _norm_for_compare(path) -> str:
+    """路径比较口径：展开 ~ → 绝对化 → 大小写/斜杠归一（Windows 不分大小写）。"""
+    text = str(path or "").strip()
+    return os.path.normcase(os.path.abspath(os.path.expanduser(text))) if text else ""
 
 
 def summarize(graph) -> str:

@@ -18,8 +18,14 @@
 ## 安全边界
 
 - SQL 走 `auto_sql`：单条 SELECT、凭据表拒查、只读连接；
-- 文件/Git 路径先过 `auto_graph.path_is_sensitive`：私钥、`.env`、凭据目录一律拒读
-  （编译期由模型填路径、执行期无人值守，只靠「用户会看一眼」不够）；
+- 文件/Git 路径统一过 `auto_graph.path_reject_reason`（唯一闸门）：私钥、`.env`、
+  凭据目录一律拒读（编译期由模型填路径、执行期无人值守，只靠「用户会看一眼」
+  不够）；**日迹数据目录（根及内部）拒读写**——库里明文存着 LLM Key / SMTP
+  密码，read_file 读出 vigil.db 就是随 ai_generate 把密钥发给模型厂商，
+  save_file 能覆盖库文件/笔记附件/备份。项目工作目录、其它用户目录不拦
+  （取数、写产出是自动化的正当能力）。数据目录集合的解析见 `_guard_dirs`；
+- 已知残余风险：`shell_run` / `script_run` 无法沙箱化，命令/脚本仍能读写
+  数据目录——危险命令闸门挡得住破坏类操作，挡不住 `type vigil.db` 这类读取；
 - `shell_run` 命令先过 `auto_graph.command_reject_reason`（落图 + 执行两道门）：
   递归删档 / 格式化 / 关机 / 改注册表这类危险指令一律拒绝，另有时限与输出截断；
 - 节点产出、步骤文本都有长度上限，防单行撑爆数据库。
@@ -582,6 +588,29 @@ def compile_graph(storage, goal: str, *, name: str = "",
 # ==================== 取数节点 ====================
 
 
+def _guard_dirs(storage) -> tuple:
+    """自动化文件边界要拦的数据目录集合（消费方是 auto_graph.path_reject_reason）。
+
+    运行期真源 = **库文件所在目录**：桌面（默认 %APPDATA%/vigil 或标记文件指定的
+    自定义目录）、服务端（--data-dir / <仓库根>/data）三种启动方式的 vigil.db
+    都在它下面，与 api/files 的数据目录闸、GET /api/app/data-dir 同一口径。
+    另补两处残留：`move_data_dir` 是「复制 + 打标记、重启后才切换」——重启前
+    新目录里已有整份备份，重启后旧目录里的旧副本还在，两边都算数据目录。
+    内存库不落盘，跳过库目录（否则 abspath(':memory:') 会把运行目录误当数据目录）。
+    """
+    dirs = []
+    db_path = str(getattr(storage, "path", "") or "")
+    if db_path and not db_path.endswith(":memory:"):
+        dirs.append(os.path.dirname(os.path.abspath(db_path)))
+    # 标记/默认目录的解析复用 storage 的唯一实现（APPDATA/~ 的取法只在那边写一次）
+    from .storage import data_dir_marker, read_data_dir_marker
+    custom = read_data_dir_marker()
+    if custom:
+        dirs.append(custom)
+    dirs.append(os.path.dirname(data_dir_marker()))
+    return tuple(dict.fromkeys(dirs))
+
+
 def _resolve_path(raw) -> str:
     """把用户/模型给的路径规范成绝对路径；相对路径按仓库根解析。"""
     text = str(raw or "").strip().strip('"').strip("'")
@@ -686,8 +715,9 @@ def _exec_local_fetch(node: dict, storage, inputs: list) -> str:
     path = _resolve_path(params.get("path"))
     if not path:
         raise RuntimeError("没有填写路径")
-    if auto_graph.path_is_sensitive(path):
-        raise RuntimeError(f"出于安全考虑，不读取凭据类路径：{path}")
+    reason = auto_graph.path_reject_reason(path, _guard_dirs(storage))
+    if reason:
+        raise RuntimeError(f"出于安全考虑，不读取{reason}：{path}")
 
     if source == "file":
         return _read_text_file(path, limit)
@@ -705,11 +735,15 @@ def _decode_cmd_output(data) -> str:
         return raw.decode("gbk", "replace")
 
 
-def _resolve_cwd(raw) -> str:
-    """工作目录统一校验：相对路径按仓库根解析 + 凭据目录拒用 + 必须存在。"""
+def _resolve_cwd(raw, storage=None) -> str:
+    """工作目录统一校验：相对路径按仓库根解析 + 凭据/数据目录拒用 + 必须存在。
+
+    storage 可缺省（调试直调）：缺省时只按标记/默认数据目录兜底拦。
+    """
     cwd = _resolve_path(raw) or _ROOT
-    if auto_graph.path_is_sensitive(cwd):
-        raise RuntimeError(f"出于安全考虑，不用凭据类路径作工作目录：{cwd}")
+    reason = auto_graph.path_reject_reason(cwd, _guard_dirs(storage))
+    if reason:
+        raise RuntimeError(f"出于安全考虑，不用{reason}作工作目录：{cwd}")
     if not os.path.isdir(cwd):
         raise RuntimeError(f"工作目录不存在：{cwd}")
     return cwd
@@ -736,7 +770,7 @@ def _stdin_payload(inputs) -> str:
     return _join_inputs(inputs or [])
 
 
-def _exec_shell(node: dict, inputs: list | None = None) -> str:
+def _exec_shell(node: dict, inputs: list | None = None, storage=None) -> str:
     """执行一条本地命令。上游产出经 **stdin** 喂入（没有上游 = DEVNULL 立即 EOF，
     绝不继承控制台 stdin 干等——真实卡死：`[Console]::In.ReadToEnd()` 等到天荒地老）。
     危险判定在落图（normalize）已过一道，这里是执行边界兜底。"""
@@ -747,7 +781,7 @@ def _exec_shell(node: dict, inputs: list | None = None) -> str:
     reason = auto_graph.command_reject_reason(command)
     if reason:
         raise RuntimeError(f"出于安全考虑，拒绝执行：{reason}")
-    cwd = _resolve_cwd(params.get("cwd"))
+    cwd = _resolve_cwd(params.get("cwd"), storage)
     timeout = max(1, min(int(params.get("timeout_sec") or 30), 300))
     limit = int(params.get("max_chars") or 8000)
     payload = _stdin_payload(inputs)
@@ -804,7 +838,7 @@ def _python_executable() -> str:
     return ""
 
 
-def _exec_script(node: dict, inputs: list | None = None) -> str:
+def _exec_script(node: dict, inputs: list | None = None, storage=None) -> str:
     """执行一段脚本（Python 随应用自带 / JavaScript 走 Node）。
 
     上游产出经 **stdin** 喂入（没有上游 = DEVNULL 立即 EOF，脚本里
@@ -819,7 +853,7 @@ def _exec_script(node: dict, inputs: list | None = None) -> str:
     reason = auto_graph.command_reject_reason(script)
     if reason:
         raise RuntimeError(f"出于安全考虑，拒绝执行：{reason}")
-    cwd = _resolve_cwd(params.get("cwd"))
+    cwd = _resolve_cwd(params.get("cwd"), storage)
     timeout = max(1, min(int(params.get("timeout_sec") or 30), 300))
     limit = int(params.get("max_chars") or 8000)
 
@@ -964,7 +998,7 @@ def _exec_http(node: dict, inputs: list | None = None) -> str:
     return f"HTTP {code}\n{text[:limit]}"
 
 
-def _exec_save_file(node: dict, inputs: list) -> str:
+def _exec_save_file(node: dict, inputs: list, storage=None) -> str:
     """写文件节点：上游产出（或自定义内容）落成 UTF-8 文本文件。
 
     编码由节点保证（encoding='utf-8'），不用每次让模型在脚本里写对。
@@ -978,8 +1012,9 @@ def _exec_save_file(node: dict, inputs: list) -> str:
     path = _resolve_path(params.get("path"))
     if not path:
         raise RuntimeError("没有填写文件路径")
-    if auto_graph.path_is_sensitive(path):
-        raise RuntimeError(f"出于安全考虑，不写入凭据类路径：{path}")
+    reason = auto_graph.path_reject_reason(path, _guard_dirs(storage))
+    if reason:
+        raise RuntimeError(f"出于安全考虑，不写入{reason}：{path}")
     append = str(params.get("write_mode") or "overwrite") == "append"
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "a" if append else "w", encoding="utf-8") as handle:
@@ -1094,7 +1129,7 @@ def _auto_readonly_tools() -> list:
                 "required": ["sql"]}}},
         {"type": "function", "function": {
             "name": "read_file",
-            "description": "读取本机一个文本文件（凭据类路径会被拒绝）",
+            "description": "读取本机一个文本文件（凭据类路径、日迹数据目录会被拒绝）",
             "parameters": {"type": "object", "properties": {
                 "path": {"type": "string", "description": "文件绝对路径"}},
                 "required": ["path"]}}},
@@ -1122,15 +1157,17 @@ def _dispatch_readonly_tool(storage, name: str, args: dict) -> str:
             path = _resolve_path((args or {}).get("path"))
             if not path:
                 return "错误：path 不能为空"
-            if auto_graph.path_is_sensitive(path):
-                return f"错误：凭据类路径不可读取：{path}"
+            reason = auto_graph.path_reject_reason(path, _guard_dirs(storage))
+            if reason:
+                return f"错误：{reason}不可读取：{path}"
             return _read_text_file(path, TOOL_RESULT_MAX)
         if name == "git_log":
             path = _resolve_path((args or {}).get("path"))
             if not path:
                 return "错误：path 不能为空"
-            if auto_graph.path_is_sensitive(path):
-                return f"错误：凭据类路径不可读取：{path}"
+            reason = auto_graph.path_reject_reason(path, _guard_dirs(storage))
+            if reason:
+                return f"错误：{reason}不可读取：{path}"
             return _read_git_log(path, (args or {}).get("since"),
                                  (args or {}).get("author"), TOOL_RESULT_MAX)
         return f"未知工具：{name}"
@@ -1265,13 +1302,13 @@ def _run_node_once(node: dict, storage, inputs: list, cfg: dict, scene,
         text = ("满足" if decided else "不满足") + (f"：{reason}" if reason else "")
         return _join_inputs(inputs), text
     if kind == "shell_run":
-        return _exec_shell(node, inputs), ""
+        return _exec_shell(node, inputs, storage), ""
     if kind == "script_run":
-        return _exec_script(node, inputs), ""
+        return _exec_script(node, inputs, storage), ""
     if kind == "http_fetch":
         return _exec_http(node, inputs), ""
     if kind == "save_file":
-        return _exec_save_file(node, inputs), ""
+        return _exec_save_file(node, inputs, storage), ""
     if kind == "notify":
         return _exec_notify(node, inputs, notifier), ""
     return _exec_local_fetch(node, storage, inputs), ""

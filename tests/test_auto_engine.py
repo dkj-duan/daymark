@@ -8,7 +8,8 @@
    不再由模型临场决定查什么；
 3. **逐节点留痕**——每个节点一条记录（状态 / 输入 / 产出 / 耗时 / 错误），
    失败时错误必须可见，绝不静默；
-4. **安全边界真的生效**——敏感路径拒读、写 SQL 被拒、AI 节点缺 Key 报错。
+4. **安全边界真的生效**——敏感路径拒读、日迹数据目录拒读写、写 SQL 被拒、
+   AI 节点缺 Key 报错。
 """
 import ast
 import io
@@ -41,18 +42,18 @@ def _emit_graph(nodes, edges=None, notes="ok") -> dict:
 
 class EngineTestBase(unittest.TestCase):
     def setUp(self):
-        fd, self.db_path = tempfile.mkstemp(suffix=".db")
-        os.close(fd)
+        # 库放进独立的「数据目录」文件夹、与工作目录平级：自动化边界把
+        # 库所在目录整棵拒读写（见 DataDirBoundaryTest），库直接丢 %TEMP%
+        # 根会把同在 %TEMP% 下的工作目录划进禁区，正常用例全被误伤
+        self.data_dir = tempfile.mkdtemp(prefix="vigil-data-")
+        self.db_path = os.path.join(self.data_dir, "vigil.db")
         self.storage = Storage(self.db_path)
         self.workdir = tempfile.mkdtemp(prefix="vigil-auto-")
 
     def tearDown(self):
         self.storage.close()
         shutil.rmtree(self.workdir, ignore_errors=True)
-        try:
-            os.unlink(self.db_path)
-        except OSError:
-            pass
+        shutil.rmtree(self.data_dir, ignore_errors=True)
 
     def write_file(self, name, text):
         path = os.path.join(self.workdir, name)
@@ -1335,6 +1336,95 @@ class SaveFileTest(EngineTestBase):
         result = E.run_task(self.storage, self.make_task(graph))
         self.assertEqual(result["status"], "failed")
         self.assertIn("没有要写入的内容", result["error"])
+
+
+# ==================== 数据目录边界 ====================
+
+
+class DataDirBoundaryTest(EngineTestBase):
+    """自动化读写要拦「日迹数据目录（根及内部）」。
+
+    库里明文存着 LLM Key / SMTP 密码（settings_contract 的落盘注记）：
+    read_file 把 vigil.db 读出去就等于把密钥拼进 ai_generate 的提示词发给
+    模型厂商；save_file 能覆盖库文件、笔记附件、备份。项目工作目录/其它
+    用户目录不在拒读范围——取数、写产出是自动化的正当能力，别误伤。
+    """
+
+    def data_file(self, *parts) -> str:
+        path = os.path.join(self.data_dir, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("secret")
+        return path
+
+    def test_save_file_refused_inside_data_dir(self):
+        target = os.path.join(self.data_dir, "notes", "x.md")
+        graph = {"nodes": [{"id": "n1", "type": "save_file",
+                            "params": {"path": target, "content_mode": "fixed",
+                                       "content": "覆盖试试"}}]}
+        result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("数据目录", result["error"])
+        self.assertFalse(os.path.exists(target))
+
+    def test_save_file_refused_on_database_file(self):
+        graph = {"nodes": [{"id": "n1", "type": "save_file",
+                            "params": {"path": self.db_path,
+                                       "content_mode": "fixed",
+                                       "content": "x"}}]}
+        result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("数据目录", result["error"])
+
+    def test_read_file_refused_inside_data_dir(self):
+        secret = self.data_file("backups", "b.txt")
+        task = self.make_task({"nodes": [{
+            "id": "n1", "type": "local_fetch",
+            "params": {"source": "file", "path": secret}}]})
+        result = E.run_task(self.storage, task)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("数据目录", result["error"])
+        self.assertNotIn("secret", result.get("output_md", ""))
+
+    def test_readonly_tool_refused_for_database_file(self):
+        out = E._dispatch_readonly_tool(self.storage, "read_file",
+                                        {"path": self.db_path})
+        self.assertIn("错误", out)
+        self.assertIn("数据目录", out)
+
+    def test_normal_project_dirs_still_pass(self):
+        """别误伤：项目工作目录/临时目录的读写照常。"""
+        path = self.write_file("ok.txt", "正常内容")
+        task = self.make_task({"nodes": [{
+            "id": "n1", "type": "local_fetch",
+            "params": {"source": "file", "path": path}}]})
+        result = E.run_task(self.storage, task)
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertIn("正常内容", result["output_md"])
+
+        out_target = os.path.join(self.workdir, "out", "done.md")
+        graph = {"nodes": [{"id": "n1", "type": "save_file",
+                            "params": {"path": out_target,
+                                       "content_mode": "fixed",
+                                       "content": "产出"}}]}
+        result = E.run_task(self.storage, self.make_task(graph))
+        self.assertEqual(result["status"], "ok", result["error"])
+        self.assertTrue(os.path.exists(out_target))
+
+    def test_marked_data_dir_also_guarded(self):
+        """换过数据目录时（move_data_dir 是复制+打标记、重启后才切换），
+        重启前新目录里已有整份备份——标记目录同样拒读。"""
+        marker_dir = tempfile.mkdtemp(prefix="vigil-moved-")
+        self.addCleanup(shutil.rmtree, marker_dir, True)
+        secret = os.path.join(marker_dir, "vigil.db")
+        with open(secret, "w", encoding="utf-8") as handle:
+            handle.write("secret")
+        with mock.patch("vigil.storage.read_data_dir_marker",
+                        return_value=marker_dir):
+            out = E._dispatch_readonly_tool(self.storage, "read_file",
+                                            {"path": secret})
+        self.assertIn("数据目录", out)
+        self.assertNotIn("secret", out)
 
 
 # ==================== 通知节点 ====================

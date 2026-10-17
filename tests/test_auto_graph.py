@@ -194,6 +194,41 @@ class SensitivePathTest(unittest.TestCase):
             self.assertFalse(G.path_is_sensitive(path), path)
 
 
+class PathRejectReasonTest(unittest.TestCase):
+    """自动化文件边界的第二层：日迹数据目录（根及内部）拒读写。
+
+    库里明文存着 LLM Key / SMTP 密码——read_file 把 vigil.db 读出去就等于随
+    ai_generate 提示词把密钥发给模型厂商；save_file 能覆盖库文件/笔记附件/
+    备份。项目工作目录、其它用户目录不在拒读范围（取数、写产出是正当能力）。
+    """
+
+    DIRS = ("C:/Users/u/AppData/Roaming/vigil",)
+
+    def test_data_dir_root_and_inside_rejected(self):
+        for path in ("C:/Users/u/AppData/Roaming/vigil",
+                     "C:/Users/u/AppData/Roaming/vigil/vigil.db",
+                     "C:/Users/u/AppData/Roaming/vigil/notes/a.md",
+                     "C:/Users/u/AppData/Roaming/vigil/backups"):
+            self.assertEqual(G.path_reject_reason(path, self.DIRS),
+                             "日迹数据目录内的路径", path)
+
+    def test_prefix_sibling_and_normal_dirs_pass(self):
+        for path in ("C:/Users/u/AppData/Roaming/vigilx/a.txt",
+                     "C:/Users/u/AppData/Roaming/vigil-2/x.md",
+                     "D:/proj/notes.md", "C:/Users/u/Documents/x.txt"):
+            self.assertEqual(G.path_reject_reason(path, self.DIRS), "", path)
+
+    def test_credentials_refused_without_guard_dirs(self):
+        self.assertEqual(G.path_reject_reason("/home/u/.ssh/id_rsa", ()),
+                         "凭据类路径")
+        self.assertEqual(G.path_reject_reason("/home/u/.ssh/id_rsa"),
+                         "凭据类路径")
+
+    def test_empty_path_is_not_treated_as_cwd(self):
+        """空路径由调用方单独报「没有填写」，这里别把运行目录当路径拒掉。"""
+        self.assertEqual(G.path_reject_reason("", self.DIRS), "")
+
+
 class CommandSafetyTest(unittest.TestCase):
     """shell_run 的安全闸门：危险指令一律拒绝，日常命令一律放行。
 

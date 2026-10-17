@@ -17,8 +17,13 @@ Storage 是读写单连接。AI 生成的 SQL 一旦带上写语句（幻觉、�
 2. 再叠 `PRAGMA query_only`——双保险，且能拦住只读连接上意外的临时表写；
 3. 只放行单条 SELECT/WITH，写关键字与多语句一律拒绝（防拼接）；
 4. **屏蔽敏感表**：settings / ssh_hosts / share_links 里存着 API Key、
-   SSH 密码、分享 token 的明文。AI 查得到就会把它们塞进 prompt，
-   等于把密钥发给了外部模型厂商。这是本模块最重要的一条。
+   SSH 密码、分享 token 的明文；auto_tasks / auto_runs 是自动化自己的表——
+   deliver.headers 通常放鉴权 token（api/auto.py 的安全约定），graph 里
+   http_fetch headers / shell_run 命令可内嵌凭据，node_outputs 存着各节点
+   原始产出（含上面这些的解析结果）；sqlite_master 的 sql 列会吐出全部表
+   DDL（凭据表的列名本身就是线索）。AI 查得到就会把它们塞进 prompt，等于
+   把密钥发给了外部模型厂商。这是本模块最重要的一条——**整表拒**，
+   不靠列名掩码（`SELECT deliver AS d` 这类取别名能绕过掩码，表名绕不开）。
 5. 敏感列名在结果里再抹一遍（表屏蔽挡不住 JOIN 出来的别名）。
 另外行数、字符数、执行时长三处限流，防一次查询把上下文或进程拖垮。
 """
@@ -35,8 +40,16 @@ MAX_CHARS = 20_000      # 单次查询结果字符上限（防撑爆 prompt 上�
 TIMEOUT_S = 5.0         # 单条查询最长执行时间
 _PROGRESS_EVERY = 10_000  # 每 N 条 VM 指令回调一次，用于超时判定
 
-# 含凭据明文的表：AI 一律不可见（见模块 docstring 第 4 条）
-DENY_TABLES = ("settings", "ssh_hosts", "share_links")
+# 含凭据/敏感数据的表：AI 一律不可见（见模块 docstring 第 4 条）。
+# 整表拒而不是按列拒：列名掩码会被 `SELECT deliver AS d` 这类取别名绕过，
+# 表名出现在语句里则绕不开。
+DENY_TABLES = ("settings", "ssh_hosts", "share_links",
+               # 自动化自己的表：deliver.headers 通常放鉴权 token
+               # （api/auto.py 的安全约定），graph 里 http_fetch headers /
+               # shell_run 命令可内嵌凭据，node_outputs 是各节点原始产出
+               "auto_tasks", "auto_runs",
+               # sql 列吐出全部表 DDL，掩码列同样会被取别名绕过
+               "sqlite_master")
 # 结果列名命中即抹值（表屏蔽挡不住 `SELECT *` 或别名 JOIN 出来的敏感列）
 _DENY_COL = re.compile(
     r"(api_key|apikey|password|passwd|token|secret|passphrase|private)", re.I)
@@ -78,7 +91,8 @@ def validate_readonly(sql: str) -> str:
     for table in DENY_TABLES:
         if re.search(rf"\b{table}\b", body, re.I):
             raise SqlRejected(
-                f"表 {table} 含凭据信息，不可查询。可查业务数据表（日报/待办/笔记等）")
+                f"表 {table} 含凭据或敏感数据，不可查询。"
+                "可查业务数据表（日报/待办/笔记等）")
     return text
 
 
@@ -159,7 +173,7 @@ def describe_table(db_path: str, table: str) -> dict:
     if not _IDENT.match(name):
         raise SqlRejected(f"表名不合法：{name!r}")
     if name in DENY_TABLES:
-        raise SqlRejected(f"表 {name} 含凭据信息，不可查询")
+        raise SqlRejected(f"表 {name} 含凭据或敏感数据，不可查询")
     conn = connect_readonly(db_path)
     try:
         rows = conn.execute(f"PRAGMA table_info({name})").fetchall()

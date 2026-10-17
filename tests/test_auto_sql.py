@@ -3,6 +3,9 @@
 AI 现场编排会自己写 SQL，所以这层的边界必须钉死：
 - 只能读，写语句/多语句/PRAGMA 一律拒绝；
 - 含凭据的表（settings / ssh_hosts / share_links）不可见、不可查；
+- 自动化自己的表（auto_tasks / auto_runs）与 sqlite_master 的 DDL 同样不可查
+  （deliver.headers 的鉴权 token、graph/node_outputs 内嵌的凭据、全部表结构
+  都会随 ai_generate 提示词外发给模型厂商）；
 - 敏感列即使被 JOIN 或别名带出来，结果里也要抹成 ***；
 - 行数、字符数、时长三处限流生效。
 """
@@ -92,6 +95,35 @@ class AutoSqlTest(unittest.TestCase):
         self.assertEqual(result["row_count"], 1)
         self.assertEqual(result["rows"][0]["api_key"], "***")
         self.assertEqual(result["rows"][0]["name"], "deepseek")
+
+    def test_auto_task_tables_blocked(self):
+        """auto_tasks / auto_runs 整表拒：deliver.headers 通常放鉴权 token，
+        graph 里 http_fetch headers / shell_run 命令、node_outputs 的原始产出
+        都可能内嵌凭据——查出来就随 ai_generate 提示词发给模型厂商了。
+        整表拒而不是列名掩码：`SELECT deliver AS d` 这类取别名能绕过掩码，
+        表名出现在语句里则绕不开。"""
+        for sql in ("SELECT deliver FROM auto_tasks",
+                    "SELECT graph FROM auto_tasks",
+                    "SELECT name, deliver FROM auto_tasks",
+                    "SELECT node_outputs FROM auto_runs",
+                    "SELECT * FROM auto_runs"):
+            with self.assertRaises(SqlRejected, msg=sql):
+                auto_sql.query(self.db_path, sql)
+        with self.assertRaises(SqlRejected):
+            auto_sql.describe_table(self.db_path, "auto_tasks")
+        tables = auto_sql.list_tables(self.db_path)
+        self.assertNotIn("auto_tasks", tables)
+        self.assertNotIn("auto_runs", tables)
+
+    def test_sqlite_master_ddl_not_exposed(self):
+        """SELECT name, sql FROM sqlite_master 能拿到全部表 DDL（凭据表的列名
+        本身就是线索）；只掩码 sql 列会被 `SELECT sql AS ddl` 绕过，所以整表拒。"""
+        for sql in ("SELECT name, sql FROM sqlite_master",
+                    "SELECT sql FROM sqlite_master",
+                    "SELECT sql AS ddl FROM sqlite_master",
+                    "SELECT * FROM sqlite_master"):
+            with self.assertRaises(SqlRejected, msg=sql):
+                auto_sql.query(self.db_path, sql)
 
     # ---------- 正常查询与限流 ----------
 
