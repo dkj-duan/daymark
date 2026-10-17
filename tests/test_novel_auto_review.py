@@ -107,6 +107,36 @@ class AutoReviewTest(unittest.TestCase):
         with api_novels._AUTO_REVIEW_LOCK:
             self.assertNotIn(self.cid, api_novels._AUTO_REVIEW_TIMERS)
 
+    def test_re_save_during_review_keeps_stale(self):
+        """评审期间用户又保存了一次：旧评审不许清 stale、不许写这轮分数。
+
+        评审是 10~60s 的 LLM 调用——期间新正文被标 stale + 排新定时，而旧评审
+        落库时若清掉 stale、写上旧分：15 秒后新定时看到 stale 已清直接 return，
+        新正文就永远挂着上一版的分（2026-10 真实竞态）。"""
+        self._put({"body": "改过的正文。"})       # V2：标 stale + 排防抖定时
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
+            # 评审 LLM 跑的这几秒里，用户又保存了第三版正文
+            self._put({"body": "评审期间又保存的第三版正文。"})
+            return ('{"issues":[{"type":"text","detail":"一句语病",'
+                    '"quote":"改过的正文。"}],"score":90}', None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            self.api._auto_review_now(self.uid, self.cid)
+        card = self.storage.get_chapter(self.cid)["card"]
+        self.assertTrue(card.get("match_score_stale"),
+                        "正文被改过：stale 保留，等对新正文重评")
+        self.assertEqual(card.get("match_score"), 88,
+                         "这轮分数对应上一版正文，不许落库冒充新分")
+        # 新定时（防抖重评）随后跑一次：新正文拿到自己的新分、stale 清掉
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=('{"issues":[],"score":95}', None)):
+            self.api._auto_review_now(self.uid, self.cid)
+        card = self.storage.get_chapter(self.cid)["card"]
+        self.assertNotIn("match_score_stale", card)
+        self.assertEqual(card.get("match_score"), 100)
+        self.assertEqual(card.get("match_score_ai"), 95)
+
 
 if __name__ == "__main__":
     unittest.main()

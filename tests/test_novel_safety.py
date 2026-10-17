@@ -2,6 +2,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -182,6 +183,155 @@ class NovelBusyClaimTest(unittest.TestCase):
         finally:
             run.release(self.uid)
             scheduler.stop()
+
+
+class RunStartClaimRaceTest(unittest.TestCase):
+    """novel_run_start 并发双发：败者的失败分支只许释放**自己**的占用。
+
+    老实现的 busy 快筛与 run.start 内部 claim 不原子（ThreadingHTTPServer 下
+    双击/双窗并发是常态）：两个请求同时过检查 → 一个占上、另一个 claim 抛
+    RuntimeError → except 却把**胜者**的任务镜像 pop 掉、占位 release 掉 →
+    互斥失效（两个线程写同一批章）+ 正在跑的任务 batch-status 404。
+    """
+
+    def setUp(self):
+        import threading as _th
+        from vigil.api import Api
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        self.storage = Storage(":memory:")
+        self.uid = self.storage.add_novel(title="糖砂与灶台")["uid"]
+        self.scheduler = Scheduler(self.storage, Notifier(self.storage),
+                                   _th.Event())
+        self.api = Api(self.storage, self.scheduler, Notifier(self.storage),
+                       self_port=1)
+        self.storage.set_setting("llm", {
+            "default_id": "c1",
+            "connections": [{"id": "c1", "name": "假", "provider": "openai",
+                             "base_url": "https://api.openai.com",
+                             "model": "m", "api_key": "k"}]})
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.api._novel_batch_jobs().clear()
+        novels_run.release(self.uid)      # 测试间不串占用
+        self.storage.close()
+
+    def test_loser_never_releases_winner_claim_or_mirror(self):
+        """模拟 TOCTOU：败者任何失败分支都不许动胜者的占用与镜像。"""
+        winner_job = {"kind": "run", "running": True, "done": False,
+                      "error": None}
+        # 模拟胜者 A：已完成「占位 + 登记镜像」、正要起跑（并发窗口）
+        self.assertEqual(novels_run.claim(self.uid, novels_run.CLAIM_RUN), "")
+        self.api._novel_batch_jobs()[self.uid] = winner_job
+        # B 与 A 同时过了 busy 快筛（TOCTOU：快筛时 A 还没占上）
+        with mock.patch.object(self.api, "_novel_busy", return_value=""):
+            with self.assertRaises(Exception) as cm:
+                self.api.handle("POST", f"/api/novels/{self.uid}/run/start",
+                                {}, {"max_chapters": 1})
+        self.assertIn("已有任务", str(cm.exception))
+        self.assertEqual(novels_run.busy(self.uid), novels_run.CLAIM_RUN,
+                         "败者不许释放胜者的占用")
+        self.assertIs(self.api._novel_batch_jobs().get(self.uid), winner_job,
+                      "败者不许覆盖/弹掉胜者的任务镜像")
+
+    def test_failed_launch_releases_only_its_own_claim_and_mirror(self):
+        """已占上但起跑失败：放掉自己的位、不留僵尸镜像。"""
+        with mock.patch.object(novels_run, "start",
+                               side_effect=RuntimeError("起跑炸了")):
+            with self.assertRaises(Exception):
+                self.api.handle("POST", f"/api/novels/{self.uid}/run/start",
+                                {}, {"max_chapters": 1})
+        self.assertEqual(novels_run.busy(self.uid), "",
+                         "起跑失败要放掉自己占的位")
+        self.assertNotIn(self.uid, self.api._novel_batch_jobs(),
+                         "起跑失败不留僵尸镜像")
+
+    def test_concurrent_double_send_keeps_single_winner(self):
+        """真·并发双发（屏障卡在「快筛后、占位前」）：只有一个赢家，败者不拆台。"""
+        import threading as _th
+        import time as _time
+        barrier = _th.Barrier(2)
+        release_run = _th.Event()
+        results = {}
+
+        def fake_llm(action=""):
+            barrier.wait(timeout=5)      # 两个请求同时停在「快筛之后、占位之前」
+            return ({"api_key": "k", "model": "m"}, {})
+
+        def hold_loop(*_a, **_kw):
+            release_run.wait(timeout=5)  # 占位一直挂着，模拟任务进行中
+
+        def send(i):
+            try:
+                results[i] = ("ok", self.api.handle(
+                    "POST", f"/api/novels/{self.uid}/run/start", {},
+                    {"max_chapters": 1}))
+            except Exception as e:   # noqa: BLE001 - 测试收集败者回执
+                results[i] = ("err", e)
+
+        try:
+            with mock.patch.object(self.api, "_novel_llm",
+                                   side_effect=fake_llm), \
+                 mock.patch.object(novels_run, "_loop_inner",
+                                   side_effect=hold_loop):
+                ts = [_th.Thread(target=send, args=(i,)) for i in (1, 2)]
+                for t in ts:
+                    t.start()
+                for t in ts:
+                    t.join(timeout=5)
+                self.assertEqual(sorted(r[0] for r in results.values()),
+                                 ["err", "ok"], results)
+                errs = [r for r in results.values() if r[0] == "err"]
+                self.assertIn("已有任务", str(errs[0][1]))
+                self.assertEqual(novels_run.busy(self.uid),
+                                 novels_run.CLAIM_RUN,
+                                 "赢家的占用必须还在")
+                mirror = self.api._novel_batch_jobs().get(self.uid)
+                self.assertTrue(mirror and mirror.get("running"),
+                                "赢家的镜像必须还在（batch-status 可查）")
+        finally:
+            release_run.set()
+        for _ in range(100):
+            if not novels_run.is_running(self.uid):
+                break
+            _time.sleep(0.02)
+
+
+class SessionJobHygieneTest(unittest.TestCase):
+    """会话 job 登记顺序：配置解析在前、登记在后，没登记成功就不许有残留。
+
+    老实现先 `self._ai_jobs()[job_id] = job` 再 `self._novel_llm()`——未配 Key
+    抛错后 _ai_jobs 留下 done:False 的僵尸，/api/novels/ai/active 永远吐
+    「进行中」，前端挂上一个根本不存在的任务一直轮询。"""
+
+    def setUp(self):
+        import threading as _th
+        from vigil.api import Api
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+        self.storage = Storage(":memory:")
+        self.notifier = Notifier(self.storage)
+        self.scheduler = Scheduler(self.storage, self.notifier, _th.Event())
+        self.api = Api(self.storage, self.scheduler, self.notifier, self_port=1)
+        self.novel = self.storage.add_novel(title="糖砂与灶台")
+        self.sess = self.storage.add_session(self.novel["uid"], "主会话")
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def test_no_key_leaves_no_zombie_job(self):
+        with self.assertRaises(Exception) as cm:
+            self.api.handle(
+                "POST", f"/api/novels/sessions/{self.sess['id']}/messages",
+                {}, {"text": "写第2章"})
+        self.assertIn("未配置", str(cm.exception))
+        self.assertEqual(self.api._ai_jobs(), {},
+                         "配置解析失败就不许登记出僵尸 job")
+        _, d = self.api.handle("GET", "/api/novels/ai/active",
+                               {"uid": self.novel["uid"]}, {})
+        self.assertEqual(d["jobs"], [], "ai/active 不该吐「进行中」")
 
 
 if __name__ == "__main__":

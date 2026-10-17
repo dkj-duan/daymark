@@ -1636,6 +1636,7 @@ class NovelApiMixin:
         from ..novels import run as novels_run
         busy = self._novel_busy(novel_uid)
         if busy:
+            # 只是快筛（省掉无谓的配置解析）；互斥由下面 _claim_novel_job 原子把关
             raise ApiError(400, f"这本书已有任务在进行（{busy}）")
         try:
             volume_idx = int(body.get("volume_idx") or 0)
@@ -1646,6 +1647,7 @@ class NovelApiMixin:
         except (TypeError, ValueError):
             max_ch = 5
         goal = str(body.get("goal") or "").strip()[:200]
+        # 配置解析必须在占位之前：未配 Key 会抛，占位后再抛会留僵尸镜像
         cfg, scene = self._novel_llm()
         # 进度镜像复用批量 job 的形状：batch-status / batch-stop / 批量面板直接可用
         job = {"kind": "run", "running": True, "done": False, "error": None,
@@ -1653,12 +1655,20 @@ class NovelApiMixin:
                "current_id": None, "current_title": "", "chars": 0,
                "phase": "", "issues": [], "live": None, "messages": [],
                "stop_reason": ""}
-        self._novel_batch_jobs()[novel_uid] = job
+        # 原子「占位 + 登记镜像」（与批量/整书/细纲/补齐/审读五个入口同一把锁）。
+        # 以前这里先登记镜像、再让 run.start 内部 claim，两步不原子：并发双发时
+        # 败者的 except 会 pop 掉胜者的镜像（正在跑的任务 batch-status 404）、
+        # release 掉胜者的占用（互斥失效，两个线程写同一批章）。
+        cur = self._claim_novel_job(novel_uid, job, novels_run.CLAIM_RUN)
+        if cur:
+            raise ApiError(400, f"这本书已有任务在进行（{cur}）")
         try:
             run = novels_run.start(self.storage, novel_uid, cfg, scene,
                                    goal=goal, volume_idx=volume_idx,
-                                   max_chapters=max_ch, job=job)
+                                   max_chapters=max_ch, job=job,
+                                   claimed=True)
         except Exception as e:
+            # 占位是本入口自己拿的（claimed=True），失败只释放自己刚占的位
             self._novel_batch_jobs().pop(novel_uid, None)   # 起不来别留镜像
             self._release_novel_job(novel_uid)
             if isinstance(e, RuntimeError):
@@ -1881,6 +1891,10 @@ class NovelApiMixin:
     def _session_job(self, session_id: int, novel_uid: str, text: str,
                      discuss_only: bool = False) -> str:
         from ..novels import session as novels_session
+        # 配置解析必须在登记 job 之前（对照 novel_ai 的顺序）：未配 Key 时
+        # _novel_llm 抛 ApiError，先登记会在 _ai_jobs 留下 done:False 的僵尸，
+        # /api/novels/ai/active 永远吐「进行中」
+        cfg, scene = self._novel_llm()
         job_id = self._ai_job_id()
         job = {"text": "", "reasoning": "", "done": False, "error": None,
                "events": [], "stop": False, "created": time.time(),
@@ -1888,7 +1902,6 @@ class NovelApiMixin:
                "meta": {"kind": "session", "novel_uid": novel_uid,
                         "session_id": session_id}}
         self._ai_jobs()[job_id] = job
-        cfg, scene = self._novel_llm()
 
         def _work():
             try:

@@ -110,6 +110,62 @@ class FlowBodyPrevTest(unittest.TestCase):
                           if i.get("type") == "concurrent_edit"])
 
 
+class ActionBodyGuardTest(unittest.TestCase):
+    """写整章/润色收尾同一道并发闸：用户保存过的正文不许被 AI 终稿盖掉。
+
+    以前这道闸只有 run_chapter_flow 终稿一处：会话/智能体走
+    run_generation_action 的整章覆盖写是无条件 update_chapter，用户在编辑器
+    里的并发保存会被静默盖掉。"""
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.uid = self.storage.add_novel(title="糖砂与灶台")["uid"]
+        self.cid = self.storage.add_chapter(self.uid, title="第1章")["id"]
+        self.storage.update_chapter(self.cid, body=OLD_BODY)
+
+    def tearDown(self):
+        self.storage.close()
+
+    def _fake_llm(self, messages, cfg, temperature=None, max_tokens=None,
+                  **kw):
+        # 模拟「LLM 在生成的这几秒里，用户在编辑器里保存了一版」
+        self.storage.update_chapter(self.cid, body="用户手改的这一版" * 20)
+        return (NEW_BODY, None)
+
+    def test_write_chapter_does_not_clobber_concurrent_save(self):
+        with mock.patch("vigil.reports.llm_call", side_effect=self._fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "write_chapter",
+                {"chapter_id": self.cid, "prompt": "改写"},
+                {"api_key": "k", "model": "m"})
+        self.assertTrue(r["ok"], r)
+        self.assertIn("未覆盖", r["summary"])     # 不许静默当成写成功
+        ch = self.storage.get_chapter(self.cid)
+        self.assertIn("用户手改的这一版", ch["body"], "并发保存的正文要保住")
+        self.assertNotIn("林昭把火关到最小", ch["body"])
+
+    def test_polish_chapter_does_not_clobber_concurrent_save(self):
+        with mock.patch("vigil.reports.llm_call", side_effect=self._fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "polish_chapter",
+                {"chapter_id": self.cid, "prompt": "润色"},
+                {"api_key": "k", "model": "m"})
+        self.assertIn("未覆盖", r["summary"])
+        ch = self.storage.get_chapter(self.cid)
+        self.assertIn("用户手改的这一版", ch["body"])
+
+    def test_no_external_edit_still_writes(self):
+        with mock.patch("vigil.reports.llm_call",
+                        return_value=(NEW_BODY, None)):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "write_chapter",
+                {"chapter_id": self.cid, "prompt": "改写"},
+                {"api_key": "k", "model": "m"})
+        self.assertIn("已改写", r["summary"])
+        self.assertIn("林昭把火关到最小",
+                      self.storage.get_chapter(self.cid)["body"])
+
+
 class RestorePrevApiTest(unittest.TestCase):
     def setUp(self):
         self.storage = Storage(":memory:")

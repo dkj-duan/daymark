@@ -15,6 +15,7 @@ novels_session._do_action 的生成类分支）：
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -197,6 +198,35 @@ def norm_body(text: str) -> str:
     return nm.strip_meta_tail(t)
 
 
+def _guarded_overwrite(storage, chapter_id, body: str, expect: str,
+                       *, rep=None) -> tuple:
+    """整章覆盖统一过并发闸。返回 (库里现在的正文, 本次是否已覆盖)。
+
+    expect = 本链路最后写进库的值；库里与它不一致 ＝ 生成期间有第三方改动
+    （用户保存 / 别的任务 / 工具手术刀）→ **不覆盖**，保留库里现值并记一条
+    concurrent_edit（rep 给了才记，不许静默）。以前只有 run_chapter_flow 终稿
+    一处有闸：写整章/润色收尾的 `update_chapter(body=…)` 全是无条件覆盖，
+    用户在编辑器里的并发保存会被静默盖掉。
+    返回的正文与写库的是**同一变换后的值**（strip 元尾巴）——记两套值会让
+    后续比对恒不相等（截断续写丢稿就是这么来的）。
+    """
+    from .. import novels as nm
+
+    cur = (storage.get_chapter(chapter_id) or {}).get("body") or ""
+    if expect is not None and cur != expect:
+        log.warning("终稿未覆盖：正文生成期间被外部改动（库里 %d 字 / 新稿 %d 字）",
+                    len(cur), len(body or ""))
+        if rep is not None:
+            rep.issue({
+                "type": "concurrent_edit",
+                "detail": "正文在生成期间被外部改动，AI 终稿未覆盖（已保留现有版本）",
+                "evidence": cur[:120]})
+        return cur, False
+    written = nm.strip_meta_tail(body or "")
+    storage.update_chapter(chapter_id, body=written)
+    return written, True
+
+
 def _continue_truncated(storage, novel_uid: str, chapter_id, cfg: dict, scene,
                         body: str, rep) -> tuple:
     """截断后的自动续写：只接着末尾往下写并拼接，返回 (正文, 是否已补齐)。
@@ -213,23 +243,42 @@ def _continue_truncated(storage, novel_uid: str, chapter_id, cfg: dict, scene,
     if err or len(more) < 120:
         log.warning("截断续写无有效产出（%s）", err or f"{len(more)} 字")
         return body, False
-    if len(more) >= 40 and more[:40] in body[-80:]:
+    # 基底先剥掉元信息尾巴再拼：尾巴留在拼接处的话，norm_body 的
+    # strip_meta_tail 会从【本章存档…】一路裁到尾，续稿连着尾巴一起被吃掉
+    from .. import novels as nm
+    base = nm.strip_meta_tail((body or "").rstrip())
+    if len(more) >= 40 and more[:40] in base[-80:]:
         log.warning("截断续写疑似重写前文，放弃拼接")
         return body, False
-    merged = norm_body(body.rstrip() + "\n\n" + more)
+    merged = norm_body(base + "\n\n" + more)
     return merged, merged[-1:] in "。！？…”』」）.!?~"
 
 
+def _body_fp(text: str) -> str:
+    """正文指纹：评审是 10~60s 的 LLM 调用，落库前靠它确认「审的还是这一版」。"""
+    return hashlib.sha1((text or "").encode("utf-8")).hexdigest()
+
+
 def _persist_review(storage, novel_uid: str, chapter_id: int, its: list,
-                    ai_score=None) -> int:
-    """评审结论 + 细纲匹配度一起落库；返回匹配度。
+                    ai_score=None, body_fp=None):
+    """评审结论 + 细纲匹配度一起落库；返回匹配度（正文被改过时不落、返回 None）。
 
     正文落定的每条路径都走这里——匹配度不该只有点「审查」才有。
     `ai_score` = 评审模型的自评（0-100，可空）：**只作诊断**，分数仍按清单核算；
-    两者差 ≥20 会写一条日志，方便发现「模型说很好、清单说没做到」的偏差。"""
+    两者差 ≥20 会写一条日志，方便发现「模型说很好、清单说没做到」的偏差。
+    `body_fp` = 评审发起时的正文指纹（`_body_fp`）：**落库前比对**——评审期间
+    正文又被保存过就什么都不写（分数/问题清单/stale 全不动）。这轮结论对应的是
+    上一版正文，写进去就会「旧评审清掉 stale、旧分标新鲜」：防抖重评的定时看到
+    stale 已清直接 return，新正文永远挂着旧分（2026-10 真实竞态）。「写分但保留
+    stale」也不行——并发的前端保存可能刚给新正文算过**新鲜分**并清了 stale，
+    被这轮旧分覆盖后界面反而把旧分当新分。"""
     from .. import novels as nm
 
     ch = storage.get_chapter(chapter_id) or {}
+    if body_fp is not None and _body_fp(ch.get("body") or "") != body_fp:
+        log.warning("评审结论未落库：正文在评审期间被改动 chapter=%s"
+                    "（保留「待重评」，等自动重评或人工重审）", chapter_id)
+        return None
     card = dict(ch.get("card") or {})
     score = nm.card_match_score(
         card, its, nm.chapter_global_no(storage, novel_uid, chapter_id) or None)
@@ -258,6 +307,15 @@ def _review_and_persist(storage, novel_uid: str, chapter_id: int, cfg: dict,
     写正文/润色落定后自动跑：正文与细纲的匹配度不点「审查」也要有。"""
     from .. import novels as nm
 
+    # 停止在步骤边界收尾：正文/润色已落库就到此为止，别再补一次终审 LLM
+    # （run_chapter_flow 的 ②d/④ 同一口径——「停止不是丢弃」但不再开新调用）
+    if should_stop and should_stop():
+        return {"ok": True, "issues": [], "score": None, "score_ai": None,
+                "note": "",
+                "summary": "收到停止请求：终审未执行（已写入的正文保留）"}
+    # 评审发起时记正文指纹：期间用户再保存 → 这轮结论作废（见 _persist_review）
+    body_fp = _body_fp(
+        (storage.get_chapter(chapter_id) or {}).get("body") or "")
     text, err, _m = invoke(storage, novel_uid, chapter_id, "review", cfg,
                            scene, use_tools=False, temperature=0.2,
                            should_stop=should_stop)
@@ -270,7 +328,13 @@ def _review_and_persist(storage, novel_uid: str, chapter_id: int, cfg: dict,
                 "summary": "评审结果解析失败（已有问题清单未改动）"}
     its = data.get("issues") or []
     score = _persist_review(storage, novel_uid, chapter_id, its,
-                            ai_score=data.get("score"))
+                            ai_score=data.get("score"), body_fp=body_fp)
+    if score is None:
+        return {"ok": True, "issues": [], "score": None, "score_ai": None,
+                "note": "",
+                "summary": "评审完成，但正文在评审期间被改动——本轮结论对应的是"
+                           "上一版正文，未落库（「待重评」保留，会由防抖自动重评"
+                           "或手动「审查」对新正文重算）"}
     ai = None
     try:
         ai = int(data.get("score")) if data.get("score") is not None else None
@@ -491,6 +555,11 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
     if kind not in _BUILD_ACTION:
         return {"ok": False, "summary": f"未知动作 {kind}"}
     action = _BUILD_ACTION[kind]
+    # 停止在动作/轮次边界收尾（不硬砍 socket）：钩子已置位就不再开新动作。
+    # 钩子是 callable，要**问一次**——直接 `not should_stop` 对 callable 恒 False
+    if should_stop and should_stop():
+        return {"ok": False, "stopped": True,
+                "summary": "收到停止请求：动作未执行"}
 
     def _llm(ch_id=None, revise=False, pr="", want_json=False):
         temp_override = _ACTION_TEMPERATURE.get(kind)
@@ -563,6 +632,8 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
             body = (base + "\n\n" + body) if (base and body) else (body or base)
         cut_note = ""
         stashed = {"done": False}
+        # 并发闸的比对基准：本链路最后写进库的值（截断半稿落库后要跟上）
+        mine = {"v": prev_body}
 
         def stash_prev_once():
             """覆盖前留一份上一版正文（一次动作只留一份，供一键还原）。"""
@@ -571,28 +642,43 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
             storage.update_chapter(ch["id"], body_prev=prev_body)
             stashed["done"] = True
 
+        def _conflict_note(kept_body: str, note: str) -> dict:
+            """被并发闸拦下：不覆盖、回执说清（绝不能静默当成写成功）。"""
+            return {"ok": True, "chapter_id": ch["id"],
+                    "body": kept_body,
+                    "data": {"issues": [], "match_score": None},
+                    "summary": f"第{ch['id']}章正文在生成期间被外部改动——"
+                               f"{note}（已保留现有版本）"}
+
         if (meta or {}).get("truncated") and body.strip():
             # 撞输出上限：先落已有部分（续写要看得见现稿），再自动补一次；
             # 补不齐就在摘要里明说，别让用户以为这就是完整一章
             log.warning("写正文被输出上限截断（%d 字），自动续写补全", len(body))
             stash_prev_once()
-            storage.update_chapter(ch["id"], body=norm_body(body))
+            written, wrote = _guarded_overwrite(
+                storage, ch["id"], norm_body(body), mine["v"], rep=reporter)
+            if not wrote:
+                return _conflict_note(written, "截断草稿未覆盖")
+            mine["v"] = written
             body, complete = _continue_truncated(
-                storage, novel_uid, ch["id"], cfg, scene, body,
+                storage, novel_uid, ch["id"], cfg, scene, written,
                 reporter or FlowReporter())
             if not complete:
                 cut_note = "；⚠正文被输出上限截断且未能补齐，" \
                            "建议调大 Max Tokens 后重写本章"
         stash_prev_once()
-        storage.update_chapter(ch["id"], body=body)
+        final, wrote = _guarded_overwrite(
+            storage, ch["id"], body, mine["v"], rep=reporter)
+        if not wrote:
+            return _conflict_note(final, "AI 终稿未覆盖")
         verb = {"write_chapter": "改写", "revise_chapter": "修改",
                 "continue_chapter": "续写"}[kind]
         summary = (f"已{verb}第{ch['id']}章《{ch.get('title') or ''}》"
-                   f"（现 {len(body)} 字）")
+                   f"（现 {len(final)} 字）")
         # 正文落定即终审：匹配度与审查结论不点「审查」也得有
         rev = _review_and_persist(storage, novel_uid, ch["id"], cfg, scene,
                                   should_stop=should_stop)
-        return {"ok": True, "chapter_id": ch["id"], "body": body,
+        return {"ok": True, "chapter_id": ch["id"], "body": final,
                 "data": {"issues": rev.get("issues") or [],
                          "match_score": rev.get("score")},
                 "summary": summary + cut_note + "；" + rev["summary"]}
@@ -704,7 +790,9 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
         # 完整性兜底：模型常漏「人物性别年龄 / 剧情线目标节拍 / 时间线跨度死线」，
         # 缺了立刻补一轮（只填空字段、不新增卡）——设定页签空着就是这里漏的
         miss = nm.bible_missing_fields(storage, novel_uid)
-        if miss["total"] and not should_stop:
+        # should_stop 是**钩子**不是旗子：`not should_stop` 对 callable 恒 False，
+        # 真实调用链全都传 callable → 这个兜底从不执行（得调用一次问「停没停」）
+        if miss["total"] and not (should_stop and should_stop()):
             t3, e3, _m3 = invoke(storage, novel_uid, None, "bible_fill",
                                  cfg, scene, use_tools=False,
                                  prompt=nm.bible_fill_todo(storage, novel_uid),
@@ -835,18 +923,24 @@ def run_generation_action(storage, novel_uid: str, kind: str, args: dict,
         if err and not text:
             return {"ok": False, "summary": f"润色失败：{err}（已保留原正文）"}
         txt = norm_body(text)
-        orig_len = len(ch.get("body") or "")
-        if len(txt) < max(200, int(orig_len * 0.5)):
+        orig_body = ch.get("body") or ""
+        if len(txt) < max(200, int(len(orig_body) * 0.5)):
             return {"ok": False,
                     "summary": "润色输出过短/异常，已保留原正文"}
-        storage.update_chapter(ch["id"], body=txt)
+        final, wrote = _guarded_overwrite(storage, ch["id"], txt, orig_body,
+                                          rep=reporter)
+        if not wrote:
+            return {"ok": True, "chapter_id": ch["id"], "body": final,
+                    "data": {"issues": [], "match_score": None},
+                    "summary": f"第{ch['id']}章正文在生成期间被外部改动——"
+                               "润色结果未覆盖（已保留现有版本）"}
         # 润色也是改正文：落定即终审，匹配度跟着终稿走
         rev = _review_and_persist(storage, novel_uid, ch["id"], cfg, scene,
                                   should_stop=should_stop)
-        return {"ok": True, "chapter_id": ch["id"], "body": txt,
+        return {"ok": True, "chapter_id": ch["id"], "body": final,
                 "data": {"issues": rev.get("issues") or [],
                          "match_score": rev.get("score")},
-                "summary": f"第{ch['id']}章已润色（{len(txt)} 字，只改措辞不改情节）"
+                "summary": f"第{ch['id']}章已润色（{len(final)} 字，只改措辞不改情节）"
                            "；" + rev["summary"]}
 
     # —— 最小修复（评审缺口 → 登记人物/登记伏笔/手术刀重写）——
@@ -1109,6 +1203,11 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
         live = {"t": 0.0, "mine": None, "stashed": False}
         start_body = (storage.get_chapter(chapter_id) or {}).get("body") or ""
 
+        def _mine():
+            """并发闸的比对基准：本链路最后写进库的值；一次没写过就是生成前现稿
+            （快生成/短正文从不触发 live_write，也要有基准才拦得住并发保存）。"""
+            return live["mine"] if live["mine"] is not None else start_body
+
         def stash_prev_once():
             """覆盖前把「生成前的正文」留一份 body_prev（一次生成只留一份）。
 
@@ -1171,10 +1270,16 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
                         "自动续写补全", len(body_text))
             rep.phase("补全截断正文")
             stash_prev_once()
-            storage.update_chapter(chapter_id, body=nm.strip_meta_tail(body_text))
-            live["mine"] = body_text
+            # 半稿落库也过并发闸；written 是 strip 元尾巴后的值，live["mine"]
+            # 与续写基底都用**同一个**值（记两套值会让终稿闸恒不相等 →
+            # _continue_truncated 拼好的续稿被丢掉，带【本章存档…】尾巴时必现）
+            written, wrote = _guarded_overwrite(
+                storage, chapter_id, body_text, _mine(), rep=rep)
+            if not wrote:
+                return written      # 生成期间被外部改动：半稿与续写都不盖
+            live["mine"] = written
             merged, complete = _continue_truncated(
-                storage, novel_uid, chapter_id, cfg, scene, body_text, rep)
+                storage, novel_uid, chapter_id, cfg, scene, written, rep)
             body_text = merged
             if complete:
                 log.info("截断补全成功：%d 字", len(body_text))
@@ -1189,21 +1294,14 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
             log.info("正文：工具已改 %d 处，跳过短终稿覆盖（%d 字）",
                      body_writes, len(body_text))
             return body_text
-        # 终稿保护：生成期间若正文被「别人」改过（用户保存、别的任务、工具手术刀），
-        # 不用这次的终稿盖掉它——live 写入早有这道闸，定稿不能没有。
-        cur = (storage.get_chapter(chapter_id) or {}).get("body") or ""
-        if live["mine"] is not None and cur != live["mine"]:
-            log.warning("终稿未覆盖：正文生成期间被外部改动（库里 %d 字 / 终稿 %d 字）",
-                        len(cur), len(body_text))
-            rep.issue({
-                "type": "concurrent_edit",
-                "detail": "正文在生成期间被外部改动，AI 终稿未覆盖（已保留现有版本）",
-                "evidence": cur[:120]})
-            return cur
+        # 终稿保护（统一走 _guarded_overwrite）：生成期间若正文被「别人」改过
+        # （用户保存、别的任务、工具手术刀），不用这次的终稿盖掉它——live 写入
+        # 早有这道闸，定稿不能没有。stash 放在写前：留「生成前的正文」是写盘
+        # 前的安全动作，被闸拦下时留着也无害（还能拿来回滚误编辑）。
         stash_prev_once()
-        storage.update_chapter(
-            chapter_id, body=nm.strip_meta_tail(body_text))
-        return body_text
+        final, _wrote = _guarded_overwrite(
+            storage, chapter_id, body_text, _mine(), rep=rep)
+        return final
 
     if rep.stopped():
         out["stopped"] = True
@@ -1277,17 +1375,20 @@ def run_chapter_flow(storage, novel_uid: str, chapter_id: int, cfg: dict,
     polished_applied = False
     if bool(scene.get("auto_polish", True)) and not rep.stopped():
         rep.phase("润色")
-        orig_len = len((storage.get_chapter(chapter_id) or {}).get("body") or "")
+        cur_body = (storage.get_chapter(chapter_id) or {}).get("body") or ""
+        orig_len = len(cur_body)
         try:
             polished, _ = _call("polish_chapter", 0.4)
         except Exception:   # noqa: BLE001 - 润色是锦上添花，绝不许砸锅
             polished = ""
         txt = re.sub(r"(?<!\n)\n(?!\n)", "\n\n", (polished or "").strip())
         if len(txt) >= max(200, int(orig_len * 0.5)):
-            storage.update_chapter(
-                chapter_id, body=nm.strip_meta_tail(txt))
-            out["body"] = txt
-            polished_applied = True
+            # 润色拍也要过并发闸：基线＝润色开始时的现稿（=polish 的输入版本）
+            final, wrote = _guarded_overwrite(
+                storage, chapter_id, txt, cur_body, rep=rep)
+            if wrote:
+                out["body"] = final
+                polished_applied = True
 
     # ②d 终审：润色改过正文 → 对终稿再审一遍（只审不改）。
     # 审查结论必须对应最终文本；终审发现的缺口落「审查」页签待人工处理

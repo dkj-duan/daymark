@@ -69,18 +69,29 @@ def progress(novel_uid: str) -> dict | None:
 
 
 def start(storage, novel_uid: str, cfg: dict, scene=None, *, goal: str = "",
-          volume_idx: int = 0, max_chapters: int = 5, job=None) -> dict:
-    """开跑：建 run 行 + 起后台线程。同一本书同时只跑一个续写任务。"""
+          volume_idx: int = 0, max_chapters: int = 5, job=None,
+          claimed: bool = False) -> dict:
+    """开跑：建 run 行 + 起后台线程。同一本书同时只跑一个续写任务。
+
+    claimed=True 表示调用方已 `claim()` 占好位（api 层要把占位和任务镜像
+    登记原子完成，得自己先占）——本函数不再 claim/release，失败分支由调用方
+    释放**它自己**的占用。谁占的位谁负责放：占位与释放不是同一个所有者时，
+    失败方会把胜者的占用/镜像一起清掉（2026-10 双击起跑踩过：互斥失效 +
+    正在跑的任务 batch-status 404）。
+    """
     if is_running(novel_uid):
         raise RuntimeError("这本书已有续写任务在跑")
-    cur = claim(novel_uid, CLAIM_RUN)
-    if cur:
-        raise RuntimeError(f"这本书已有任务在跑（{cur}）——先等它跑完或叫停")
+    owned = not claimed    # 本函数自己占的位才由本函数释放（别动别人的）
+    if owned:
+        cur = claim(novel_uid, CLAIM_RUN)
+        if cur:
+            raise RuntimeError(f"这本书已有任务在跑（{cur}）——先等它跑完或叫停")
     try:
         run = storage.add_run(novel_uid, goal=goal, volume_idx=volume_idx,
                               max_chapters=max_chapters)
     except Exception:
-        release(novel_uid)      # 建行失败别把书锁死
+        if owned:
+            release(novel_uid)      # 建行失败别把书锁死
         raise
     st = _state(novel_uid)
     st["stop"] = False
@@ -92,7 +103,12 @@ def start(storage, novel_uid: str, cfg: dict, scene=None, *, goal: str = "",
                          args=(storage, novel_uid, run["id"], cfg, scene),
                          name=f"novel-run-{novel_uid[:6]}", daemon=True)
     st["thread"] = t
-    t.start()
+    try:
+        t.start()
+    except Exception:
+        if owned:
+            release(novel_uid)   # 线程起不来就没有 _loop 收尾释放，占位必须还
+        raise
     log.info("续写任务开跑 run=%s novel=%s 目标=%s 卷=%s 限额=%s",
              run["id"], novel_uid[:8], goal or "（推进即可）",
              volume_idx or "不限", max_chapters or "不设限")

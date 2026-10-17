@@ -110,6 +110,52 @@ class StopPropagationTest(unittest.TestCase):
             na._run_and_audit(ctx, "review_chapter", "review_chapter", {})
         self.assertIs(seen["should_stop"], ctx.should_stop)
 
+    def test_apply_action_hands_over_stop_hook(self):
+        """apply_action 也要把 ctx.should_stop 交给 _do_action（对照 _run_and_audit）。"""
+        seen = {}
+
+        def fake_do(_st, _uid, _act, _cfg, _scene, logs, should_stop=None):
+            seen["hook"] = should_stop
+            return True
+
+        ctx = self._ctx(lambda: True)
+        with mock.patch.object(ns, "_do_action", fake_do):
+            na._t_apply_action(ctx, kind="write_chapter",
+                               chapter_id=self.ch["id"], prompt="写一章")
+        self.assertIs(seen["hook"], ctx.should_stop)
+
+    def test_apply_action_aborts_when_hook_set(self):
+        """钩子置位后动作中止：不再发起任何 LLM 调用（动作边界收尾）。"""
+        ctx = self._ctx(lambda: True)
+        with mock.patch("vigil.reports.llm_call") as llm, \
+             mock.patch("vigil.reports.llm_call_stream") as stream:
+            r = na._t_apply_action(ctx, kind="write_chapter",
+                                   chapter_id=self.ch["id"], prompt="写一章")
+        self.assertFalse(r["ok"])
+        self.assertIn("停止", r["summary"])
+        llm.assert_not_called()
+        stream.assert_not_called()
+
+    def test_stopped_mid_action_skips_trailing_review(self):
+        """动作中途点停止：正文照落（停止不是丢弃），但不再补终审。"""
+        flag = {"stop": False}
+        calls = []
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
+            calls.append(messages[-1]["content"][:10])
+            flag["stop"] = True      # 写正文那次返回后用户点了停止
+            return ("他关掉火，先把汤端到窗边。" * 20, None)
+
+        ctx = self._ctx(lambda: flag["stop"])
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = na._t_apply_action(ctx, kind="write_chapter",
+                                   chapter_id=self.ch["id"], prompt="写一章")
+        self.assertTrue(r["ok"], r)
+        self.assertIn("终审未执行", r["summary"])
+        self.assertEqual(len(calls), 1, "终审那次不该再发出去")
+        body = (self.storage.get_chapter(self.ch["id"]) or {}).get("body") or ""
+        self.assertIn("他关掉火", body, "已写入的正文必须保留")
+
     def test_tool_loop_injects_hook_into_ctx(self):
         """工具循环要把 should_stop 塞进 ctx，工具才查得到。"""
         captured = {}

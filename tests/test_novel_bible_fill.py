@@ -164,6 +164,64 @@ class BibleFillTest(unittest.TestCase):
         self.assertEqual(nm.bible_missing_fields(self.storage, self.uid)["total"], 0)
         self.assertTrue(len(calls) >= 2)
 
+    def test_gen_bible_auto_fill_runs_with_stop_hook(self):
+        """should_stop 是钩子不是旗子：传 callable 时补全兜底照样要跑。
+
+        老实现 `if miss and not should_stop` 对 callable 恒 False——真实调用链
+        全都传 callable → 「缺字段自动补一轮」从不执行，设定页签就这么空着。"""
+        bible = json.dumps({
+            "characters": [{"name": "老陈", "role": "配角"}],
+            "worlds": [{"name": "旧食街", "content": "老街"}],
+        }, ensure_ascii=False)
+        fill = json.dumps({
+            "characters": [{"name": "Rookie", "gender": "男", "age": "29"},
+                           {"name": "老陈", "gender": "男", "age": "55"}],
+            "plotlines": [{"name": "腕伤线", "goal": "手术成功",
+                           "progress": "藏单子",
+                           "beats": [{"at": "第1章", "event": "手抖"}]}],
+            "timelines": [{"name": "三个月倒计时", "span": "三个月",
+                           "anchors": [{"name": "梅雨季", "by_chapter": 5}]}],
+        }, ensure_ascii=False)
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
+            return (fill if "待补清单" in messages[-1]["content"] else bible,
+                    None)
+
+        flag = {"stop": False}
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "gen_bible", {"prompt": "都市美食文"},
+                {"api_key": "k", "model": "m"},
+                should_stop=lambda: flag["stop"])
+        self.assertTrue(r["ok"], r)
+        self.assertIn("字段补全", r["summary"])
+        self.assertEqual(nm.bible_missing_fields(self.storage, self.uid)["total"],
+                         0)
+
+    def test_gen_bible_auto_fill_skipped_when_stopped(self):
+        """动作中途点停止 → 主产物照落（停止不是丢弃），但不再发补全调用。"""
+        bible = json.dumps({
+            "characters": [{"name": "老陈", "role": "配角"}],
+            "worlds": [{"name": "旧食街", "content": "老街"}],
+        }, ensure_ascii=False)
+        prompts = []
+        flag = {"stop": False}
+
+        def fake_llm(messages, cfg, temperature=None, max_tokens=None, **kw):
+            prompts.append(messages[-1]["content"])
+            flag["stop"] = True      # 首个调用返回后用户点了停止
+            return (bible, None)
+
+        with mock.patch("vigil.reports.llm_call", side_effect=fake_llm):
+            r = novels_flow.run_generation_action(
+                self.storage, self.uid, "gen_bible", {"prompt": "都市美食文"},
+                {"api_key": "k", "model": "m"},
+                should_stop=lambda: flag["stop"])
+        self.assertTrue(r["ok"], r)          # 设定照常入库
+        self.assertNotIn("字段补全", r["summary"])
+        self.assertFalse(any("待补清单" in p for p in prompts),
+                         "中途停止后不该再发补全调用")
+
 
 class BibleFillApiTest(unittest.TestCase):
 

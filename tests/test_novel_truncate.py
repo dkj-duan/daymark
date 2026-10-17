@@ -128,6 +128,24 @@ class FlowTruncationTest(unittest.TestCase):
         self.assertIn("continue", calls)          # 自动续写确实发生
         self.assertEqual(self.issues, [])         # 补齐了就不报缺口
 
+    def test_truncated_with_meta_tail_keeps_continuation(self):
+        """半稿带【本章存档…】元尾巴：续稿要拼进正文、不报假 concurrent_edit。
+
+        库写值是 strip 元尾巴之后的，旧代码 live["mine"] 记 strip 前的原文 →
+        终稿闸 cur != live["mine"] 恒不相等 → 误判「被外部改动」，
+        _continue_truncated 拼好的续稿整个被丢掉。"""
+        head = ("他掀开锅盖，蒸汽扑了满脸，糖已经化了一半。" * 6
+                + "\n【本章存档】糖浆熬好了，灶台擦过了。")
+        tail = ("他把火关小，盯着锅底那层琥珀色的糖浆慢慢鼓起来，"
+                "等最后一点稠意挂上勺背，才把锅端下来，稳稳放回灶台。") * 3
+        _out, _calls = self._run(head, tail)
+        body = (self.storage.get_chapter(self.cid) or {}).get("body") or ""
+        self.assertIn("挂上勺背", body, "合格续稿不许被丢")
+        self.assertNotIn("【本章存档", body, "元尾巴不许进正文")
+        self.assertFalse(any(i.get("type") == "concurrent_edit"
+                             for i in self.issues), self.issues)
+        self.assertFalse(any(i.get("type") == "truncated" for i in self.issues))
+
     def test_unresolved_truncation_records_issue(self):
         head = "他掀开锅盖，蒸汽扑了满脸" * 8
         _out, _calls = self._run(head, "太短")     # 续稿太短：不拼、报缺口

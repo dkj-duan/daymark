@@ -1471,10 +1471,13 @@ def _t_apply_action(ctx: ToolContext, kind: str = "", **args):
     from . import session as novels_session
 
     logs: list = []
-    # 成败走 _do_action 的结构化返回值——别再从摘要文案关键字反推
+    # 成败走 _do_action 的结构化返回值——别再从摘要文案关键字反推；
+    # should_stop 必须接上 ctx 的钩子（对照 _run_and_audit）——漏传时会话里
+    # 点停止对 apply_action 跑的 write_chapter 等重活完全无效
     ok = novels_session._do_action(ctx.storage, ctx.novel_uid,
                                    {"kind": str(kind or ""), **args},
-                                   ctx.cfg or {}, None, logs)
+                                   ctx.cfg or {}, None, logs,
+                                   should_stop=ctx.should_stop)
     return {"ok": bool(ok), "summary": "；".join(logs) or "已执行"}
 
 
