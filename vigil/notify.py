@@ -153,6 +153,8 @@ class Notifier:
             return title, (message or "到提醒时间了").strip()
         if event == "remind":
             return str(name), (message or "该记一笔了").strip()
+        if event == "countdown":
+            return f"倒数日：{name}", (message or "到日期了").strip()
         if event == "auto":
             return f"自动化任务「{name}」", (message or "跑完了").strip()
         if event == "down":
@@ -172,6 +174,8 @@ class Notifier:
             subject = f"【日迹 待办提醒】{name}"
         elif event == "auto":
             subject = f"【日迹 自动化】{name}：{body}"
+        elif event == "countdown":
+            subject = f"【日迹 倒数日】{name}：{body}"
         else:
             subject = "【日迹】测试通知 —— 邮件渠道工作正常"
         now_ms = int(time.time() * 1000)
@@ -189,6 +193,8 @@ class Notifier:
                 url = f"{self.dashboard_url}/#/todo"
             elif event == "auto":
                 url = f"{self.dashboard_url}/#/auto"
+            elif event == "countdown":
+                url = f"{self.dashboard_url}/#/countdown"
             elif mid and event != "test":
                 url = f"{self.dashboard_url}/#/m/{mid}"
             else:
@@ -341,6 +347,8 @@ class Notifier:
                      "banner": "已恢复"},
             "todo": {"color": "#4a3fd0", "bg": "#f4f3fd", "border": "#dbd8f4",
                      "banner": "待办提醒"},
+            "countdown": {"color": "#b4691e", "bg": "#fdf7ef", "border": "#f0e2cc",
+                          "banner": "倒数日提醒"},
             "test": {"color": "#1a56c4", "bg": "#f1f5fd", "border": "#d3e0f5",
                      "banner": "测试通知"},
         }.get(ctx["event"], {
@@ -379,7 +387,7 @@ class Notifier:
                     f'</td></tr>')
 
         details = ""
-        if ctx["event"] == "todo":
+        if ctx["event"] in ("todo", "countdown"):
             rows = detail_row("提醒时间", ctx["start_str"], last=True)
             details = (section_title("提醒详情")
                        + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
@@ -439,7 +447,8 @@ class Notifier:
         button = ""
         if ctx["url"]:
             href = ctx["url"]
-            label = "打开待办" if ctx["event"] == "todo" else "打开监控面板"
+            label = {"todo": "打开待办", "countdown": "打开倒数日"}.get(
+                ctx["event"], "打开监控面板")
             button = (f'<tr><td align="left" style="padding:20px 24px 4px;">'
                       f'<a href="{e(href)}" '
                       f'style="display:inline-block;background:{theme["color"]};color:#ffffff;'
@@ -450,7 +459,7 @@ class Notifier:
         header = (f'<tr><td style="background:#1d2129;padding:14px 24px;">'
                   f'<span style="color:#ffffff;font-size:15px;font-weight:700;">日迹</span>'
                   f'<span style="color:#86909c;font-size:12px;margin-left:8px;">'
-                  f'{"待办提醒" if ctx["event"] == "todo" else "服务监控"}</span>'
+                  f'{"待办提醒" if ctx["event"] == "todo" else "倒数日提醒" if ctx["event"] == "countdown" else "服务监控"}</span>'
                   f'<span style="float:right;color:#86909c;font-size:12px;">{ctx["time_str"]}</span>'
                   f'</td></tr>')
 

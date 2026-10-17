@@ -18,7 +18,7 @@ import re
 import threading
 import time
 
-from . import checker
+from . import checker, countdowns
 from .storage import STATUS_DEGRADED, STATUS_DOWN, STATUS_UP, now_ms
 
 log = logging.getLogger("vigil.scheduler")
@@ -92,6 +92,7 @@ class Scheduler:
     REPORT_SYNC_EVERY = 300    # git 提交收集周期（秒）
     REPORT_CHECK_EVERY = 60    # 报告自动生成时刻检查周期（秒）
     TODO_CHECK_EVERY = 30      # 待办到期提醒检查周期（秒）
+    COUNTDOWN_CHECK_EVERY = 30 # 倒数日/纪念日提醒检查周期（秒）
     DEVLOG_CHECK_EVERY = 30    # 开发日志提醒时刻检查周期（秒）
     AUTO_CHECK_EVERY = 30      # 自动化任务到点检查周期（秒）
     SYNC_CHECK_EVERY = 30      # 云同步收尾检查周期（秒）：补标 missing 小图、跑下载队列；
@@ -125,6 +126,7 @@ class Scheduler:
         self._last_report_sync = time.time()
         self._last_report_check = time.time()
         self._last_todo_check = time.time()
+        self._last_countdown_check = time.time()
         self._last_devlog_check = time.time()
         self._last_auto_check = time.time()
         self._last_sync_check = time.time()
@@ -237,6 +239,9 @@ class Scheduler:
                 if now - self._last_todo_check >= self.TODO_CHECK_EVERY:
                     self._last_todo_check = now
                     self._pool.submit(self._check_todo_reminders)
+                if now - self._last_countdown_check >= self.COUNTDOWN_CHECK_EVERY:
+                    self._last_countdown_check = now
+                    self._pool.submit(self._check_countdown_reminders)
                 if now - self._last_devlog_check >= self.DEVLOG_CHECK_EVERY:
                     self._last_devlog_check = now
                     self._pool.submit(self._check_devlog_reminder)
@@ -387,6 +392,44 @@ class Scheduler:
                     log.warning("日历节假日预热 %d：%s", year, r["error"])
         except Exception:
             log.exception("日历节假日预热失败")
+
+    def _check_countdown_reminders(self):
+        """倒数日 / 纪念日到点提醒：触发日与剩余天数都走 vigil.countdowns（唯一口径）。
+
+        纪念日按年循环，所以「已提醒」记的是**触发日**而不是条目本身——
+        明年同一天会自然再提醒一次。推失败不打标记，下一轮（30 秒后）会重试。
+        """
+        try:
+            today = datetime.date.today()
+            hhmm = datetime.datetime.now().strftime("%H:%M")
+            for cd in self.storage.due_countdown_reminders(today.isoformat(), hhmm):
+                title = (cd.get("title") or "记念").strip()
+                left = countdowns.days_left(cd.get("day"), cd.get("kind"), today)
+                if cd.get("kind") == "anniversary":
+                    when = f"今天是第 {left} 天" if left is not None else "今天"
+                elif left is None:
+                    when = "到日期了"
+                elif left == 0:
+                    when = "就是今天"
+                elif left > 0:
+                    when = f"还有 {left} 天"
+                else:
+                    when = f"已经过去 {abs(left)} 天"
+                note = (cd.get("note") or "").strip()
+                if note:
+                    when = f"{when}；{note[:60]}"
+                fake = {"name": title, "notify": {}}
+                try:
+                    results = self.notifier.send_state(fake, "countdown", when)
+                    ok = any(r == "ok" for _, r in (results or []))
+                    if results and not ok:
+                        log.warning("倒数日提醒「%s」渠道均未成功：%s", title, results)
+                    elif results:
+                        self.storage.mark_countdown_reminded(cd["uid"], today.isoformat())
+                except Exception:
+                    log.exception("倒数日提醒发送失败：%s", title)
+        except Exception:
+            log.exception("倒数日提醒检查失败")
 
     def _check_todo_reminders(self):
         """待办到期提醒：到提醒时间的未完成项走全局通知渠道，并打上已提醒标记。"""
@@ -549,7 +592,7 @@ class Scheduler:
             log.exception("同步检查失败")
 
     def _memory_cleanup(self):
-        """保留期清理：屏幕记忆（过期图片/帧行/孤儿 JPEG/活动区间）+ 截图库。"""
+        """保留期清理：屏幕记忆（过期图片/帧行/孤儿 JPEG/活动区间）。"""
         try:
             from . import memory_tools
             out = memory_tools.cleanup(self.storage)
@@ -557,15 +600,6 @@ class Scheduler:
                 log.info("屏幕记忆清理：%s", out)
         except Exception:
             log.exception("屏幕记忆清理失败")
-        try:
-            from .settings_contract import snips_view
-            from . import snip_tools
-            cfg = snips_view(self.storage.get_setting("snips", {}))
-            out = snip_tools.cleanup(self.storage, cfg["keep_days"])
-            if any(out.values()):
-                log.info("截图库清理：%s", out)
-        except Exception:
-            log.exception("截图库清理失败")
 
     def _weekly_backup(self):
         """每周一次全库备份到 <data_dir>/backups/，保留最近 4 份。

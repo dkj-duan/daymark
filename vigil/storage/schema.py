@@ -297,22 +297,6 @@ CREATE TABLE IF NOT EXISTS screen_frames (
 CREATE INDEX IF NOT EXISTS idx_frames_ts ON screen_frames (ts);
 CREATE INDEX IF NOT EXISTS idx_frames_day ON screen_frames (day);
 
--- 截图库：SnipTool 截图 OCR 后的存档（手动截图不落库就"用完即丢"了）。
--- 文件本体在数据目录 snips/YYYY-MM/ 下，行里只存相对路径与 OCR 文本；
--- 不参与云同步，删除为硬删（FTS 触发器同步清索引）。
-CREATE TABLE IF NOT EXISTS snips (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts         INTEGER NOT NULL,              -- 截图时刻（Unix ms）
-    name       TEXT NOT NULL DEFAULT '',      -- 展示名（snip-YYYYMMDD-HHMMSS.png）
-    file       TEXT NOT NULL DEFAULT '',      -- PNG 相对路径 snips/...
-    size       INTEGER NOT NULL DEFAULT 0,    -- 文件字节数
-    ocr_state  TEXT NOT NULL DEFAULT 'done',  -- done/off/error（入库时 OCR 已同步完成）
-    ocr_ms     INTEGER NOT NULL DEFAULT 0,
-    text       TEXT NOT NULL DEFAULT '',      -- OCR 识别文本
-    created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_snips_ts ON snips (ts);
-
 -- 时间追踪：前台窗口区间（进程+标题不变则合并成一段）。
 -- seconds 冗余存储，聚合统计不用每行做减法；闲置/锁屏不产生区间。
 CREATE TABLE IF NOT EXISTS activity_events (
@@ -621,27 +605,6 @@ CREATE TRIGGER IF NOT EXISTS trg_mfts_frame_ad AFTER DELETE ON screen_frames BEG
     DELETE FROM memory_fts WHERE ref = CAST(old.id AS TEXT);
 END;
 
--- 截图库全文索引（与 memory_fts 同款触发器同步；软删行靠查询侧过滤）
-CREATE VIRTUAL TABLE IF NOT EXISTS snips_fts USING fts5(
-    ref  UNINDEXED,
-    title,
-    body,
-    tokenize = 'unicode61'
-);
-CREATE TRIGGER IF NOT EXISTS trg_sfts_snip_ai AFTER INSERT ON snips BEGIN
-    INSERT INTO snips_fts (ref, title, body) VALUES (
-        CAST(new.id AS TEXT), fts_seg(new.name), fts_seg(new.text));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sfts_snip_au
-AFTER UPDATE OF name, text ON snips BEGIN
-    DELETE FROM snips_fts WHERE ref = CAST(old.id AS TEXT);
-    INSERT INTO snips_fts (ref, title, body) VALUES (
-        CAST(new.id AS TEXT), fts_seg(new.name), fts_seg(new.text));
-END;
-CREATE TRIGGER IF NOT EXISTS trg_sfts_snip_ad AFTER DELETE ON snips BEGIN
-    DELETE FROM snips_fts WHERE ref = CAST(old.id AS TEXT);
-END;
-
 -- 小说（AI 长篇写作）：书 = 总纲 + 卷纲 + 章节集 + 设定集（v1 本机，留同步列）
 CREATE TABLE IF NOT EXISTS novels (
     uid        TEXT PRIMARY KEY,
@@ -803,4 +766,31 @@ CREATE TABLE IF NOT EXISTS novel_session_msgs (
     created_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_nsm_sess ON novel_session_msgs (session_id, id);
+
+-- 倒数日 / 纪念日：倒数日算「还有 N 天」、纪念日算「已经 N 天」并每年循环提醒。
+-- 封面走 blobs（cover_sha，内容寻址）→ 直接搭现成的 OSS 上传/下载队列；
+-- rev_at/device_id/deleted_at 三件套让它参与与笔记同一套 LWW 同步。
+CREATE TABLE IF NOT EXISTS countdowns (
+    uid         TEXT PRIMARY KEY,
+    title       TEXT NOT NULL DEFAULT '',
+    day         TEXT NOT NULL DEFAULT '',          -- YYYY-MM-DD：倒数=目标日，纪念=起始日
+    kind        TEXT NOT NULL DEFAULT 'countdown', -- countdown | anniversary
+    note        TEXT NOT NULL DEFAULT '',
+    cover_sha   TEXT NOT NULL DEFAULT '',          -- blobs.sha256，空 = 无封面
+    remind      INTEGER NOT NULL DEFAULT 0,        -- 0 不提醒；1/2/3/7 = 提前 N 天
+    remind_at   TEXT NOT NULL DEFAULT '09:00',     -- HH:MM
+    reminded_on TEXT NOT NULL DEFAULT '',          -- 已提醒的触发日，防同一天重复推
+    repeat      TEXT NOT NULL DEFAULT 'none',      -- none / week / month / year
+    lunar       INTEGER NOT NULL DEFAULT 0,        -- 1 = 按农历重复（只对 repeat=year 有意义）
+    lunar_m     INTEGER NOT NULL DEFAULT 0,        -- 农历月（闰月为负，lunar_python 约定）
+    lunar_d     INTEGER NOT NULL DEFAULT 0,        -- 农历日
+    sort        INTEGER NOT NULL DEFAULT 0,
+    device_id   TEXT NOT NULL DEFAULT '',
+    rev         INTEGER NOT NULL DEFAULT 1,
+    rev_at      INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL DEFAULT 0,
+    updated_at  INTEGER NOT NULL DEFAULT 0,
+    deleted_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_cd_day ON countdowns (day);
 """

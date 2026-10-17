@@ -295,7 +295,14 @@ def queue_policy_for(storage, sha256: str, size: int,
         row = storage._db.execute(
             "SELECT GROUP_CONCAT(DISTINCT kind) AS kinds FROM attachments "
             "WHERE sha256 = ?", (sha256,)).fetchone()
+        # 倒数日封面也是图片：没有 attachment 行，不单独判一次就会被当成
+        # "非图片"→ missing，换设备后封面永远要手动拉（2026-10-17 发现并补上）
+        cover = storage._db.execute(
+            "SELECT COUNT(*) AS n FROM countdowns WHERE cover_sha = ? AND deleted_at IS NULL",
+            (sha256,)).fetchone()
     kinds = set((row["kinds"] or "").split(",")) if row and row["kinds"] else set()
+    if cover and cover["n"]:
+        kinds.add("image")
     if "image" in kinds and size and size <= limit_bytes:
         return "pending"
     if "image" in kinds:

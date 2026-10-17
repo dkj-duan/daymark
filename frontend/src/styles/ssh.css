@@ -16,14 +16,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
 }
-.ssh-scroll::-webkit-scrollbar { width: 8px; }
-.ssh-scroll::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
-  border-radius: 4px;
-}
-.ssh-scroll::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.42); }
 
 /* ---------- 舞台化：终端满舞台，右侧唯一悬浮坞 ----------
    .ssh-panel 是盖在终端区上的悬浮坞（开合不挤压终端），定位锚在
@@ -156,7 +149,6 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
-.ssh-tab-list::-webkit-scrollbar { display: none; }
 .ssh-tab-add {
   border: none;
   background: none;
@@ -935,16 +927,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   font-family: ui-monospace, Consolas, monospace;
   font-size: 12px; line-height: 1.65; color: var(--text);
   white-space: pre;
-  scrollbar-width: thin;
 }
-/* 与 .ssh-scroll 同款细滚动条（8px / rgba(128,128,128,.28) / 圆角 4px / hover 加深） */
-.bubble .code-card pre::-webkit-scrollbar { height: 8px; width: 8px; }
-.bubble .code-card pre::-webkit-scrollbar-track { background: transparent; }
-.bubble .code-card pre::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
-  border-radius: 4px;
-}
-.bubble .code-card pre::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.42); }
 .bubble code, .bubble .txt code {
   font-family: ui-monospace, Consolas, monospace; font-size: 0.92em;
   background: color-mix(in srgb, var(--text) 8%, transparent);
@@ -988,7 +971,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
   mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
 }
-.ssh-ai-chips::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .ssh-ai-chips button {
   flex: none; white-space: nowrap;
   border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.2));
@@ -1133,21 +1115,12 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   overflow: hidden;                      /* 圆角里兜住滚动区，滚动条不出框 */
   transform-origin: bottom center;
   animation: sshCmdsugIn var(--dur) var(--ease-out) both;
-  scrollbar-width: thin;
 }
 /* 向上展开的小位移（--enter-y 唯一一档），别用大位移 */
 @keyframes sshCmdsugIn {
   from { opacity: 0; transform: translateY(var(--enter-y)); }
   to { opacity: 1; transform: translateY(0); }
 }
-/* 滚动条对齐 .ssh-scroll：8px、rgba(128,128,128,.28)、圆角 4px、hover 加深 */
-.ssh-cmdsug .sug-body::-webkit-scrollbar { width: 8px; }
-.ssh-cmdsug .sug-body::-webkit-scrollbar-track { background: transparent; }
-.ssh-cmdsug .sug-body::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
-  border-radius: 4px;
-}
-.ssh-cmdsug .sug-body::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.42); }
 /* 减少动效偏好下关掉进场（base.css 的全局兜底要保得住） */
 @media (prefers-reduced-motion: reduce) {
   .ssh-cmdsug { animation: none; }
@@ -1566,30 +1539,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   from { background-position: 0 0; }
   to { background-position: 28px 0; }
 }
-
-/* ---- AI 面板增强：工具行 chips / 记忆弹层 / 附文件弹层 / 气泡动作 ---- */
-/* 工具行 6 个 chips：384px 面板里排两行要吃掉 ~64px，是本轮「输入区被顶掉」
-   的元凶之一。改**一行横向滚动**（不换行、不缩字、不隐藏任何入口）：
-   - `flex-wrap: nowrap` + `overflow-x: auto` → 恒定一行 31px；
-   - 滚动条全隐（Firefox scrollbar-width / WebKit ::-webkit-scrollbar），
-     但滚动能力保留，鼠标滚轮与触控板横向都能滚到（见下面 @media 的
-     `overflow-x` 兜底说明）——**没有任何 chip 够不着**；
-   - 右边缘 `mask-image` 渐隐：明确提示「右边还有」，且不依赖任何新颜色
-     令牌（用 transparent → black 的 alpha 遮罩，深浅两主题同款）。
-   为什么选横向滚动而不是「更多」Popover：低频项（画像/导出）也是**一眼可见、
-   一次点击**，Popover 会把它们变成二次点击，且要新增一套浮层样式。 */
-.ssh-ai-tools {
-  flex: none;
-  display: flex; flex-wrap: nowrap; gap: 4px;
-  margin-bottom: 6px;
-  overflow-x: auto; overflow-y: hidden;
-  scrollbar-width: none;               /* Firefox：整条隐掉 */
-  -webkit-overflow-scrolling: touch;
-  /* 右侧 18px 渐隐：内容溢出的提示，滚到底自动消失 */
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
-}
-.ssh-ai-tools::-webkit-scrollbar { display: none; width: 0; height: 0; }
 /* 每个 chip 不许被压扁：横向滚动的前提是 flex 子项 `flex: none`，
    否则它们会先尝试收缩、文字换行，反而长高成两行。 */
 .ssh-ai-tools .chip {

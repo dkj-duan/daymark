@@ -1,0 +1,293 @@
+/* 倒数日页（cd- 前缀）：卡片墙。封面优先，没封面时用标题哈希出的色相做底 +
+   首两字，整面墙不会「一半是图片一半是空白」。
+   卡片是「点开编辑」的整块按钮：编辑/删除常驻在右上角（不靠 hover 才出现）。 */
+
+.page.cd-screen {
+  position: relative;              /* 返回顶部按钮绝对定位的锚点 */
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+.cd-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 8px;
+}
+
+.cd-group { margin-bottom: 20px; }
+.cd-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.cd-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text2);
+}
+.cd-group-title .anticon { color: var(--gold); }
+.cd-group-count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text3);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.cd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+  gap: 14px;
+}
+
+/* ---------- 卡片 ---------- */
+.cd-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
+              border-color var(--dur) var(--ease);
+}
+.cd-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--primary);
+  box-shadow: var(--shadow-2);
+}
+.cd-card.is-today {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 1px var(--gold), var(--shadow-2);
+}
+
+.cd-cover {
+  position: relative;
+  aspect-ratio: 1 / 1;             /* 方形：横竖图都居中裁切，墙面最整齐 */
+  flex: none;                      /* 定高 flex 里靠 aspect-ratio 定高的子项必须 flex:none */
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: hsl(var(--hue, 210) 62% 92%);
+}
+.cd-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;               /* 方形裁切：不留空边、不放模糊 */
+  display: block;
+}
+.cd-initial {
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  color: hsl(var(--hue, 210) 52% 38%);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .6);
+}
+.cd-bell {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  left: 8px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, .55);
+  color: #fff;
+  font-size: 11px;
+  backdrop-filter: blur(2px);
+}
+
+.cd-info { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.cd-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 52px;             /* 给右上角的编辑/删除让位 */
+}
+.cd-num { display: flex; align-items: baseline; gap: 5px; }
+.cd-num b {
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.05;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.cd-num span { font-size: 12px; color: var(--text3); }
+.cd-tag {
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--purple-bg);
+  color: var(--purple);
+  font-size: 10.5px;
+  font-style: normal;
+  line-height: 17px;
+}
+.cd-meta {
+  font-size: 11.5px;
+  color: var(--text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cd-acts {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;                      /* 封面图有 z-index:1，操作区不抬起来会被图盖住、点不动 */
+  display: flex;
+  gap: 2px;
+  opacity: .55;
+  transition: opacity var(--dur) var(--ease);
+}
+.cd-card:hover .cd-acts, .cd-card:focus-within .cd-acts { opacity: 1; }
+.cd-acts .ant-btn { color: #fff; background: rgba(15, 23, 42, .42); }
+.cd-acts .ant-btn:hover { background: rgba(15, 23, 42, .66) !important; }
+
+/* ---------- 空态 ---------- */
+.cd-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+.cd-empty em { font-style: normal; color: var(--text3); font-size: 12px; }
+
+/* ---------- 编辑弹层 ---------- */
+.cd-form { display: flex; flex-direction: column; gap: 14px; }
+/* 封面横幅（编辑弹层 / 详情弹层共用）：图按原比例摆放，背景是中性底色。
+   这里不做裁切也不做模糊铺底——大图就该完整看，留白交给底色。 */
+.cd-banner {
+  position: relative;
+  min-height: 120px;
+  padding: 10px;
+  border-radius: 12px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.cd-banner-img {
+  max-width: 100%;
+  max-height: 200px;
+  width: auto;
+  height: auto;
+  display: block;
+  border-radius: 8px;
+  object-fit: contain;
+}
+.cd-banner-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 140px;
+  color: var(--text3);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.cd-banner-empty .anticon { font-size: 22px; opacity: .8; }
+.cd-banner-empty em { font-style: normal; font-size: 11px; opacity: .75; }
+.cd-banner-acts { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 6px; z-index: 2; }
+.cd-banner-acts .ant-btn { background: rgba(15, 23, 42, .55); color: #fff; border-color: transparent; }
+.cd-form-sec {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: var(--text3);
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+.cd-upload { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.cd-hint { font-size: 11.5px; color: var(--text3); }
+
+.cd-field { display: flex; align-items: flex-start; gap: 10px; }
+.cd-field > span {
+  flex: none;
+  width: 68px;
+  padding-top: 6px;
+  font-size: 12.5px;
+  color: var(--text2);
+}
+.cd-field > .ant-input, .cd-field > .ant-input-affix-wrapper,
+.cd-field > .ant-picker, .cd-field > .ant-segmented { flex: 1 1 auto; }
+.cd-field-row { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; }
+
+/* 深色主题下无封面卡片换成深底浅字，别在暗色界面里糊一块亮色 */
+html[data-theme="dark"] .cd-cover {
+  background: hsl(var(--hue, 210) 26% 20%);
+}
+html[data-theme="dark"] .cd-initial {
+  color: hsl(var(--hue, 210) 58% 72%);
+  text-shadow: none;
+}
+html[data-theme="dark"] .cd-cover-prev {
+  background: hsl(var(--hue, 210) 26% 20%);
+  color: hsl(var(--hue, 210) 58% 72%);
+}
+
+.cd-lunar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text2);
+  white-space: nowrap;
+}
+
+.cd-field-col { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-width: 0; }
+
+/* 农历换算结果单独一行：三个下拉已经占满一行，挤在右边会被折断成两行 */
+.cd-lunar-preview { display: block; color: var(--text3); }
+
+
+/* ---------- 详情弹层 ---------- */
+.cd-detail { display: flex; flex-direction: column; gap: 14px; }
+.cd-detail .cd-banner { min-height: 160px; }
+.cd-detail .cd-banner-img { max-height: 360px; }
+.cd-detail-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.cd-detail-head h3 { margin: 0; font-size: 18px; font-weight: 800; color: var(--text); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cd-detail-num { display: flex; align-items: baseline; gap: 4px; flex: none; }
+.cd-detail-num b { font-size: 34px; font-weight: 800; line-height: 1; color: var(--text);
+  font-variant-numeric: tabular-nums; }
+.cd-detail-num span { font-size: 12.5px; color: var(--text3); }
+.cd-detail-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.cd-detail-meta > div { display: flex; gap: 12px; font-size: 13px; }
+.cd-detail-meta span { flex: none; width: 44px; color: var(--text3); }
+.cd-detail-meta b { color: var(--text); font-weight: 600; word-break: break-word; }
+.cd-detail-acts { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.cd-detail-right { display: flex; gap: 10px; }

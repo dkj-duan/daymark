@@ -35,7 +35,6 @@ from ..settings_contract import (
     llm_view,
     memory_view,
     record_view,
-    snips_view,
     todo_view,
     videos_view,
 )
@@ -88,7 +87,6 @@ class SettingsApiMixin:
             "ip": {**domain_defaults("ip"),
                    **(self.storage.get_setting("ip", {}) or {})},
             "memory": memory_view(self.storage.get_setting("memory", {})),
-            "snips": snips_view(self.storage.get_setting("snips", {})),
             "audio": audio_view(self.storage.get_setting("audio", {})),
             "pdfs": pdfs_view(self.storage.get_setting("pdfs", {})),
             "qr": qr_view(self.storage.get_setting("qr", {})),
@@ -178,7 +176,6 @@ class SettingsApiMixin:
         self._save_app_settings(body.get("app"))
         self._save_sync_settings(body.get("sync"))
         self._save_memory_settings(body.get("memory"))
-        self._save_snips_settings(body.get("snips"))
         self._save_github_settings(body.get("github"))
         self._save_files_settings(body.get("files"))
         if isinstance(body.get("images"), dict):
@@ -838,16 +835,6 @@ class SettingsApiMixin:
                                     if str(x).strip()]
         new = memory_view(new)
         self.storage.set_setting("memory", new)
-
-    def _save_snips_settings(self, s_in):
-        """截图库设置：入库开关 + 保留期，经 snips_view 钳制后整域落库。"""
-        if not isinstance(s_in, dict):
-            return
-        new = snips_view({
-            **snips_view(self.storage.get_setting("snips", {})),
-            **s_in,
-        })
-        self.storage.set_setting("snips", new)
 
     def _save_github_settings(self, g_in):
         """github 域：热榜抓取 Token（掩码约定）+ 每日自动落榜开关。

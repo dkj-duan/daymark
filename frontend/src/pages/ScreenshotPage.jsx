@@ -1,19 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Empty, Input, Popconfirm, Space, Spin, Tag, Tooltip } from 'antd';
-import SearchInput from '../components/SearchInput.jsx';
-import { Image as AntImage } from 'antd';
+import { App as AntApp, Button, Popconfirm, Space, Spin, Tag, Tooltip } from 'antd';
 import {
-  AimOutlined, CameraOutlined, ClearOutlined, CopyOutlined, FileImageOutlined,
-  FolderOpenOutlined, AppstoreOutlined, PushpinOutlined, ReloadOutlined,
-  ScissorOutlined, SearchOutlined, DeleteOutlined, TranslationOutlined,
+  AimOutlined, CameraOutlined, CopyOutlined, FileImageOutlined,
+  PushpinOutlined, ReloadOutlined, ScissorOutlined, TranslationOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
-import { fmtAgo } from '../lib/util.js';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/screenshot.css';
 
-/** 工具箱 · 截图 OCR：微信式框选 → 识别文字 → 复制；可把截图钉到桌面置顶。
-    识别成功的截图按设置自动入库（截图库），支持按图里的文字检索 */
+/** 工具箱 · 截图 OCR：微信式框选 → 识别文字 → 复制；可把截图钉到桌面置顶。 */
 
 /* 引擎状态模块级缓存：状态接口要现场 import 引擎（首次可达秒级），
    二次进入直接渲染上次终态、接口回来再校准——进场不闪「不可用」/安装条 */
@@ -208,62 +203,6 @@ export default function ScreenshotPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /* ---------- 截图库（snips） ---------- */
-  const [libItems, setLibItems] = useState(null);   // null = 首次加载中
-  const [libTotal, setLibTotal] = useState(0);
-  const [libFrames, setLibFrames] = useState(null); // 搜索时附带的屏幕记忆帧命中
-  const [libStats, setLibStats] = useState(null);   // {count, bytes}
-  const [libQ, setLibQ] = useState('');
-  const [libLoading, setLibLoading] = useState(false);
-
-  const loadLib = async (q = libQ) => {
-    setLibLoading(true);
-    try {
-      const d = await api('GET', `/api/snips?q=${encodeURIComponent(q)}&limit=60`);
-      setLibItems(d.items || []);
-      setLibTotal(d.total || 0);
-      setLibFrames(d.frames || null);
-      const s = await api('GET', '/api/snips/stats');
-      setLibStats(s || null);
-    } catch {
-      setLibItems([]);
-      setLibFrames(null);
-    } finally {
-      setLibLoading(false);
-    }
-  };
-
-  useEffect(() => { loadLib(''); /* 首次进入拉一次 */ }, []);  // eslint-disable-line react-hooks/exhaustive-deps
-
-  const deleteSnip = async (id) => {
-    try {
-      await api('DELETE', `/api/snips/${id}`);
-      message.success('已删除');
-      loadLib();
-    } catch (e) {
-      message.error(e.message || '删除失败');
-    }
-  };
-
-  const clearLib = async () => {
-    try {
-      const r = await api('POST', '/api/snips/clear', {});
-      message.success(`已清空 ${r.removed} 张入库截图`);
-      loadLib();
-    } catch (e) {
-      message.error(e.message || '清空失败');
-    }
-  };
-
-  const openOutDir = async () => {
-    const apiObj = window.pywebview?.api;
-    if (!apiObj?.open_path || !libStats?.path) {
-      message.info(libStats?.path ? `入库截图在：${libStats.path}` : '打开目录需在桌面端使用');
-      return;
-    }
-    await apiObj.open_path(libStats.path);
-  };
-
   const probed = engines !== null;   // 接口已返回才下发结论
   const engineLabel = engines?.includes('rapidocr') ? '本地模型引擎'
     : engines?.[0] || '不可用';
@@ -418,126 +357,6 @@ export default function ScreenshotPage() {
         </div>
       </div>
 
-      {/* 截图库：固定高度抽屉，内部滚动 */}
-      <div className="ocr-lib card">
-        <div className="ocr-lib-head">
-          <span>
-            <AppstoreOutlined /> 截图库
-            {libStats && (
-              <span className="ocr-lib-meta">
-                {libStats.count} 张 · {(libStats.bytes / 1024 / 1024).toFixed(1)} MB · 识别成功自动入库
-              </span>
-            )}
-          </span>
-          <Space size={6}>
-            <SearchInput
-              size="small"
-              value={libQ}
-              placeholder="搜图里的文字…"
-              style={{ width: 200 }}
-              onChange={(e) => setLibQ(e.target.value)}
-              onPressEnter={() => loadLib()}
-            />
-            <Button size="small" type="text" icon={<SearchOutlined />}
-              onClick={() => loadLib()} title="搜索" />
-            <Tooltip title="打开所在文件夹">
-              <Button size="small" type="text" icon={<FolderOpenOutlined />} onClick={openOutDir} />
-            </Tooltip>
-            <Tooltip title="刷新">
-              <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => loadLib()} />
-            </Tooltip>
-            <Popconfirm
-              title="清空截图库？"
-              description="所有入库截图（含文件）都会删除，不可恢复"
-              okText="清空"
-              cancelText="取消"
-              okButtonProps={{ danger: true }}
-              onConfirm={clearLib}
-            >
-              <Button size="small" type="text" danger icon={<ClearOutlined />} title="清空" />
-            </Popconfirm>
-          </Space>
-        </div>
-        <div className="ocr-lib-body ocr-scroll">
-          {/* 跨库搜索：一句话同时命中截图与屏幕记忆帧，胶片条点开看原图 */}
-          {libQ && libFrames?.items?.length > 0 && (
-            <div className="ocr-lib-frames">
-              <div className="ocr-lib-frames-head">
-                <span>屏幕记忆也命中 <b>{libFrames.total}</b> 帧</span>
-                <span className="ocr-lib-meta">后台屏幕记忆 · 点开看原图</span>
-              </div>
-              <div className="ocr-lib-frames-row">
-                {libFrames.items.map((f) => (
-                  <a key={f.id} className="ocr-lib-frame" target="_blank" rel="noreferrer"
-                    href={`/api/memory/frame/${f.id}.jpg`}
-                    title={[f.app, f.title].filter(Boolean).join(' · ')}>
-                    <img loading="lazy" src={`/api/memory/frame/${f.id}.jpg`} alt="" />
-                    <span className="t">{f.excerpt || f.title || f.app}</span>
-                  </a>
-                ))}
-              </div>
-            </div>
-          )}
-          {libItems === null || libLoading ? (
-            <div className="ocr-lib-loading"><Spin size="small" /></div>
-          ) : libItems.length ? (
-            <>
-              <div className="ocr-lib-grid">
-                {libItems.map((s) => (
-                  <div key={s.id} className="ocr-lib-card">
-                    <div className="ocr-lib-thumb">
-                      <AntImage
-                        src={`/api/snips/${s.id}.png`}
-                        alt={s.name}
-                        width={150}
-                        style={{ borderRadius: 6, objectFit: 'cover' }}
-                      />
-                    </div>
-                    <div className="ocr-lib-info">
-                      <div className="time">{fmtAgo(s.ts)}</div>
-                      <div className="txt" title={s.text}>{s.text || '（无识别文字）'}</div>
-                      <div className="ops">
-                        <Button size="small" type="text" icon={<CopyOutlined />}
-                          disabled={!s.text}
-                          onClick={async () => {
-                            try {
-                              const d = await api('GET', `/api/snips/${s.id}`);
-                              await navigator.clipboard.writeText(d.snip.text || '');
-                              message.success('已复制文字');
-                            } catch {
-                              message.warning('复制失败');
-                            }
-                          }} title="复制文字" />
-                        <Popconfirm
-                          title="删除这张截图？"
-                          description="文件与记录会一起删除"
-                          okText="删除"
-                          cancelText="取消"
-                          okButtonProps={{ danger: true }}
-                          onConfirm={() => deleteSnip(s.id)}
-                        >
-                          <Button size="small" type="text" danger icon={<DeleteOutlined />} title="删除" />
-                        </Popconfirm>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              {libTotal > libItems.length && (
-                <div className="ocr-lib-more">
-                  共 {libTotal} 条，当前显示 {libItems.length} 条（可输入关键词缩小范围）
-                </div>
-              )}
-            </>
-          ) : !(libQ && libFrames?.items?.length) && (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={libQ ? '没有命中的截图，换个关键词试试' : '还没有入库截图——识别成功后会自动存进来'}
-              style={{ margin: '24px 0' }}
-            />
-          )}
-        </div>
-      </div>
     </div>
   );
 }

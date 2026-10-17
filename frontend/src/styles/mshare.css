@@ -18,14 +18,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
 }
-.ms-scroll::-webkit-scrollbar { width: 8px; }
-.ms-scroll::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
-  border-radius: 4px;
-}
-.ms-scroll::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.45); }
 
 /* ---------- 顶栏：已统一到 components/PageHead.jsx（base.css 的 .page-head），
    原来的 .ms-top / .ms-top h3 / .ms-sub 一并删除 ---------- */

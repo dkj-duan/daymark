@@ -259,8 +259,7 @@
 .v4-commits { }
 .v4-commits-more { align-self: flex-end; margin-top: 6px; flex: none; }
 .v4-commit-feed {
-  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  scrollbar-width: thin; display: flex; flex-direction: column; gap: 2px;
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px;
   margin: 0 -4px; padding: 0 4px 2px;
 }
 .v4-commit {
@@ -292,7 +291,7 @@
   /* 横向必须裁掉：完成退场动画 translateX(18px) 会短暂超出右缘，
      overflow:auto 会因此冒出横向滚动条（与 .v4-commit-feed / .todo-list 同口径） */
   overflow-y: auto; overflow-x: hidden; margin: 0 -4px; padding: 0 4px 2px;
-  display: flex; flex-direction: column; gap: 4px; scrollbar-width: thin;
+  display: flex; flex-direction: column; gap: 4px;
 }
 .v4-todo-more {
   appearance: none; border: none; background: transparent; cursor: pointer; font: inherit;
@@ -344,7 +343,7 @@
 .v4-empty-cta:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-weak); }
 
 /* 状态摘要 + 快捷入口（合并面板，快捷行贴底） */
-.v4-sum { gap: 8px; overflow-y: auto; scrollbar-width: thin; }
+.v4-sum { gap: 8px; overflow-y: auto; }
 .v4-sum-chips { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 6px; flex: none; }
 .v4-sum-chip {
   appearance: none; border: 1px solid var(--soft-border); background: var(--surface-2);
@@ -371,7 +370,7 @@
 .v4-sum-log-title .anticon { color: var(--primary); }
 .v4-sum-log-title .v4-link { margin-left: auto; font-size: 11.5px; }
 .v4-sum-log-list {
-  flex: 1; min-height: 48px; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin;
+  flex: 1; min-height: 48px; overflow-y: auto; overflow-x: hidden;
   display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px;
 }
 .v4-sum-log-row {
@@ -441,3 +440,30 @@
     opacity: 1 !important; transform: none !important;
   }
 }
+
+/* ---------- 首页 · 倒数日（最近的三个；没有条目时整块不出现） ---------- */
+.v4-cd-list { display: flex; flex-direction: column; gap: 6px; }
+.v4-cd-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--surface-2);
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.v4-cd-row:hover { background: var(--surface-3); border-color: var(--border); }
+.v4-cd-row.today { border-color: var(--gold); background: var(--gold-bg); }
+.v4-cd-num { display: flex; align-items: baseline; gap: 3px; min-width: 66px; }
+.v4-cd-num b { font-size: 22px; font-weight: 800; line-height: 1; color: var(--text); font-variant-numeric: tabular-nums; }
+.v4-cd-num em { font-style: normal; font-size: 11px; color: var(--text3); }
+.v4-cd-main { display: flex; flex-direction: column; min-width: 0; }
+.v4-cd-title {
+  font-size: 13px; font-weight: 600; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.v4-cd-date { font-size: 11px; color: var(--text3); }

@@ -14,6 +14,7 @@ from .auto import AutoStorageMixin
 from .blobs import BlobStorageMixin
 from .cal import CalStorageMixin
 from .clipboard import ClipboardStorageMixin
+from .countdowns import CountdownStorageMixin
 from .files import FilesStorageMixin
 from .launcher import LauncherStorageMixin
 from .memory import MemoryStorageMixin
@@ -29,11 +30,11 @@ from .schema import FTS_SCHEMA, SCHEMA
 from .todo import TodoStorageMixin
 from .upload import UploadStorageMixin
 from .capture import CaptureStorageMixin
-from .snips import SnipsStorageMixin
 from .util import fts_match, fts_seg_text, like_all, now_ms
 
 
 class Storage(
+    CountdownStorageMixin,
     AutoStorageMixin,
     MonitorStorageMixin,
     ReportStorageMixin,
@@ -46,7 +47,6 @@ class Storage(
     UploadStorageMixin,
     CaptureStorageMixin,
     MemoryStorageMixin,
-    SnipsStorageMixin,
     SshStorageMixin,
     NovelStorageMixin,
     CalStorageMixin,
@@ -122,6 +122,10 @@ class Storage(
         self._add_column("report_projects", "author_filter", "TEXT NOT NULL DEFAULT ''")
         for col in ("style", "length_type", "agent_note", "pov"):
             self._add_column("novels", col, "TEXT NOT NULL DEFAULT ''")
+        # 倒数日：循环与农历（老库补列后默认不循环、公历，行为与之前一致）
+        self._add_column("countdowns", "repeat", "TEXT NOT NULL DEFAULT 'none'")
+        for col in ("lunar", "lunar_m", "lunar_d"):
+            self._add_column("countdowns", col, "INTEGER NOT NULL DEFAULT 0")
         # 参考风格库引用（老库补列；表本身由 SCHEMA 的 IF NOT EXISTS 建）
         self._add_column("novels", "style_ref", "TEXT NOT NULL DEFAULT ''")
         # 封面文件名（老库补列；图片本体在数据目录 novels/covers/）

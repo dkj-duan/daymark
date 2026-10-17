@@ -204,16 +204,6 @@ html[data-theme="dark"] .cb-kind-video { color: #2dd4bf; }
   color: var(--cb-text3);
 }
 
-/* 细滚动条：浮动式（与启动器/待办小窗同款） */
-.cb-list::-webkit-scrollbar { width: 8px; height: 8px; }
-.cb-list::-webkit-scrollbar-thumb {
-  background: #cfd6e4; border-radius: 8px;
-  border: 2px solid transparent; background-clip: content-box;
-}
-.cb-list::-webkit-scrollbar-thumb:hover { background: #a8b3c5; background-clip: content-box; }
-html[data-theme="dark"] .cb-list::-webkit-scrollbar-thumb { background: #3a4150; }
-html[data-theme="dark"] .cb-list::-webkit-scrollbar-thumb:hover { background: #4d5668; }
-
 @media (prefers-reduced-motion: reduce) {
   .cb-item, .cb-filter { transition: none !important; }
 }

@@ -18,6 +18,8 @@ _SNAPSHOT_INT_COLS = {
     "attachments": ("position", "rev_at", "created_at", "deleted_at"),
     "blobs": ("size",),
     "uploads": ("size", "done", "progress", "created_at", "updated_at", "deleted_at"),
+    "countdowns": ("remind", "lunar", "lunar_m", "lunar_d", "sort", "rev", "rev_at",
+                   "created_at", "updated_at", "deleted_at"),
 }
 
 
@@ -195,7 +197,14 @@ class SyncStorageMixin:
                 "SELECT id, name, desc, type, key, size, done, progress, state, "
                 "url, error, created_at, updated_at, deleted_at FROM uploads "
                 "WHERE state != 'uploading'").fetchall()]
+            # reminded_on 不进快照：它是本机的"今天推过了"标记，跟着走会让另一台
+            # 设备以为自己也提醒过了（跨设备漏提醒）
+            cds = [dict(r) for r in self._db.execute(
+                "SELECT uid, title, day, kind, note, cover_sha, remind, remind_at, repeat, "
+                "lunar, lunar_m, lunar_d, sort, device_id, rev, rev_at, created_at, "
+                "updated_at, deleted_at FROM countdowns").fetchall()]
         return {"notes": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["notes"]) for r in notes],
+                "countdowns": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["countdowns"]) for r in cds],
                 "attachments": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["attachments"])
                                 for r in atts],
                 "blobs": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["blobs"]) for r in blobs],

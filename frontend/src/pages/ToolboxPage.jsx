@@ -3,7 +3,7 @@ import {
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ApiOutlined,
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
   PartitionOutlined, FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined,
-  SnippetsOutlined, WifiOutlined, ToolOutlined, FolderOpenOutlined,
+  SnippetsOutlined, WifiOutlined, ToolOutlined, FolderOpenOutlined, AimOutlined, CalendarOutlined,
 } from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/toolbox.css';
@@ -11,6 +11,12 @@ import '../styles/toolbox.css';
 /* 按用途分组（与侧栏四段心智呼应）：组内顺序 = 使用频率直觉序 */
 const GROUPS = [
   ['记录与捕捉', [
+    {
+      hash: '#/countdown',
+      icon: <CalendarOutlined />, tone: 'amber',
+      title: '倒数日',
+      desc: '纪念日与倒数日卡片墙：封面、剩余天数、到点提醒，跨设备经 OSS 同步',
+    },
     {
       hash: '#/clipboard',
       icon: <SnippetsOutlined />, tone: 'blue',
@@ -114,6 +120,14 @@ const GROUPS = [
       desc: '大文件直传你自己的阿里云 OSS，分片上传并生成分享链接',
     },
   ]],
+  ['趣味与决策', [
+    {
+      hash: '#/decision',
+      icon: <AimOutlined />, tone: 'purple',
+      title: '决策器',
+      desc: '抛硬币 / 掷骰子 / 转盘：硬币两面能自己写字，转盘选项随填随转，纯本地不联网',
+    },
+  ]],
 ];
 
 export default function ToolboxPage({ go }) {
@@ -124,6 +138,8 @@ export default function ToolboxPage({ go }) {
         title="工具箱"
         sub="按用途分组 · 点击进入"
       />
+      {/* 页头固定，只让分组区域滚动（与其他工具页一致） */}
+      <div className="tb-scroll">
       {GROUPS.map(([group, tools]) => (
         <section key={group} className="tb-group">
           <div className="tb-group-head">
@@ -149,6 +165,7 @@ export default function ToolboxPage({ go }) {
           </div>
         </section>
       ))}
+      </div>
     </div>
   );
 }

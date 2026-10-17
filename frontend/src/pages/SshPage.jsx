@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Popover, Tooltip } from 'antd';
 import {
   CloseOutlined, CodeOutlined, MenuFoldOutlined,
@@ -29,6 +29,9 @@ const DOCK_TABS = [
   { key: 'fwd', label: '转发' },
 ];
 
+const FAB_SIZE = 52;   // .ssh-ai-fab 的边长
+const FAB_EDGE = 4;    // 贴边留出的最小间距
+
 /** 菜单 · SSH 终端：舞台化布局——终端与 AI 是页面主角。会话仪表收进右侧
  *  悬浮坞（信息/文件/命令/转发，滑动指示器）；「连谁」走 Tab 行的 ＋ 主机
  *  选择器（与 Ctrl+K 聚合搜索同一份主机列表）。连接成功后坞自动滑走把
@@ -56,8 +59,7 @@ export default function SshPage({ go }) {
     try {
       const pos = JSON.parse(localStorage.getItem('vigil_ssh_fab_pos') || 'null');
       if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
-        return { left: Math.max(4, Math.min(pos.left, window.innerWidth - 64)),
-                 top: Math.max(4, Math.min(pos.top, window.innerHeight - 64)) };
+        return { left: pos.left, top: pos.top };
       }
     } catch { /* ignore */ }
     return null;
@@ -72,7 +74,7 @@ export default function SshPage({ go }) {
     fabDrag.current = {
       on: true, moved: false, px: e.clientX, py: e.clientY,
       ox: r.left - (scr?.left ?? 0), oy: r.top - (scr?.top ?? 0),
-      mx: (scr?.width ?? 0) - r.width - 4, my: (scr?.height ?? 0) - r.height - 4,
+      mx: (scr?.width ?? 0) - r.width - FAB_EDGE, my: (scr?.height ?? 0) - r.height - FAB_EDGE,
     };
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
@@ -83,8 +85,8 @@ export default function SshPage({ go }) {
     if (!d.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
     if (!d.moved) { d.moved = true; setFabDragging(true); }
     setFabPos({
-      left: Math.round(Math.max(4, Math.min(d.ox + dx, d.mx))),
-      top: Math.round(Math.max(4, Math.min(d.oy + dy, d.my))),
+      left: Math.round(Math.max(FAB_EDGE, Math.min(d.ox + dx, d.mx))),
+      top: Math.round(Math.max(FAB_EDGE, Math.min(d.oy + dy, d.my))),
     });
   };
   const onFabPointerUp = () => {
@@ -119,6 +121,35 @@ export default function SshPage({ go }) {
     openAiPanel();
   };
   const screenRef = useRef(null);
+
+  /* 悬浮球锚在 .ssh-screen（overflow:hidden）里，记忆的是拖放时的原始位置。
+     显示前按容器**实时**尺寸夹一次：全屏下拖到右下角、再切成小窗口，老位置会掉到
+     容器外被整块裁掉——用户看到的就是「窗口模式下 AI 按钮不见了，全屏才有」（真实反馈）。
+     窗口拉大时球自动回到原位，不用重新拖。 */
+  const [scrBox, setScrBox] = useState({ w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const el = screenRef.current;
+    if (!el) return undefined;
+    const measure = () => setScrBox({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const fabStyle = (() => {
+    if (!fabPos || !scrBox.w || !scrBox.h) return undefined;   // 还没量到容器 → 先吃 CSS 右下角
+    const maxLeft = Math.max(FAB_EDGE, scrBox.w - FAB_SIZE - FAB_EDGE);
+    const maxTop = Math.max(FAB_EDGE, scrBox.h - FAB_SIZE - FAB_EDGE);
+    return {
+      left: Math.round(Math.max(FAB_EDGE, Math.min(fabPos.left, maxLeft))),
+      top: Math.round(Math.max(FAB_EDGE, Math.min(fabPos.top, maxTop))),
+      right: 'auto', bottom: 'auto',
+    };
+  })();
 
   // 右侧悬浮坞：唯一的信息/操作聚合区。终端优先 → 记住用户的开合选择
   const [dockOpen, setDockOpen] = useState(
@@ -822,8 +853,7 @@ export default function SshPage({ go }) {
       {/* AI 悬浮球（右下角）：不跟鼠标，自带随机意识四处看；可拖动挪位（位置记忆） */}
       <button type="button"
         className={`ssh-ai-fab${aiOpen ? ' hide' : ''}${fabDragging ? ' dragging' : ''}${errAlert ? ' alert' : ''}`}
-        style={fabPos ? { left: fabPos.left, top: fabPos.top,
-                          right: 'auto', bottom: 'auto' } : undefined}
+        style={fabStyle}
         onPointerDown={onFabPointerDown} onPointerMove={onFabPointerMove}
         onPointerUp={onFabPointerUp} onPointerCancel={onFabPointerUp}
         onClick={onFabClick}

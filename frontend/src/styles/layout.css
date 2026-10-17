@@ -289,12 +289,3 @@ html[data-theme="dark"] .sync-pill-main.err { background: var(--red-bg); color: 
    components/PageHead.jsx 的 .page-head；留此注释防复活） ---------- */
 
 /* 全局搜索：截图库命中带缩略图（TopBar 分组「截图库」） */
-.top-search .search-snip-thumb {
-  width: 40px;
-  height: 30px;
-  object-fit: cover;
-  border-radius: 4px;
-  flex: none;
-  margin-top: 3px;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
-}

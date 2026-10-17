@@ -22,18 +22,7 @@ body { background: var(--bg); }
 .ipq-hint { font-variant-numeric: tabular-nums; }
 .ipq-body {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  padding: 10px;
-  scrollbar-width: thin;
-  scrollbar-color: #4d5668 transparent;
-}
-/* 滚动条显式可见：内容变长（延迟加载完）必须能滚到底 */
-.ipq-body::-webkit-scrollbar { width: 8px; }
-.ipq-body::-webkit-scrollbar-track { background: transparent; }
-.ipq-body::-webkit-scrollbar-thumb {
-  background: #4d5668; border-radius: 4px; border: 2px solid transparent;
-  background-clip: content-box;
-}
-.ipq-body::-webkit-scrollbar-thumb:hover { background: #5d6575; background-clip: content-box; }
+  padding: 10px; }
 /* 紧凑排版（一屏全显，不留滚动条）：窗口 880 高，内容压到 ~830 */
 .ipq-body { padding: 8px; }
 .ipq-body .ip-panel { gap: 6px; }

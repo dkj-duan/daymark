@@ -61,27 +61,6 @@ class FileStreamsMixin:
         self.end_headers()
         self.wfile.write(data)
 
-    def _snip_image(self, sid: int):
-        """截图库 PNG。入库后文件不可变，允许长缓存（同 memory 帧）。"""
-        from . import snip_tools
-        row = self.app.storage.get_snip(sid)
-        full = snip_tools.file_abspath(self.app.storage, row.get("file")) if row else None
-        if not full:
-            return self._send_html(404, "not found")
-        try:
-            with open(full, "rb") as f:
-                data = f.read()
-        except OSError:
-            return self._send_html(404, "not found")
-        self.send_response(200)
-        self.send_header("Content-Type", "image/png")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "private, max-age=86400")
-        self.end_headers()
-        self.wfile.write(data)
-
-    # ---------- 笔记附件（流式上传 / Range 下载） ----------
-
     def _video_import(self, query: dict):
         """POST /api/videos/import?name=clip.mp4 — body 为裸字节，流式落盘。
         桌面拖放拿不到绝对路径时，前端把 File 传到本机服务换回 path。
@@ -841,6 +820,26 @@ class FileStreamsMixin:
         self.wfile.write(data)
 
     # ---------- 小说封面 ----------
+
+    def _countdown_cover(self, uid: str):
+        """倒数日封面：blob 内容寻址，sha 变了 URL 就变 → 可按 sha 长缓存。"""
+        from . import notes as notes_mod
+        from .api.novels import cover_ctype_of
+        row = self.app.storage.get_countdown(uid)
+        blob = self.app.storage.get_blob(row["cover_sha"]) if row and row.get("cover_sha") else None
+        if not blob or not blob.get("rel_path"):
+            return self._send_html(404, "no cover")
+        path = notes_mod.blob_abspath(self.app.storage, blob)
+        if not os.path.isfile(path):
+            return self._send_html(404, "no cover")
+        with open(path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", cover_ctype_of(data))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+        self.end_headers()
+        self.wfile.write(data)
 
     def _novel_cover(self, uid: str):
         """封面图：文件名带 token（cover-<token>.<ext>），URL 带 v= → 可按 token 缓存。"""

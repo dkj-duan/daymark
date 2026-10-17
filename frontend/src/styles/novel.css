@@ -395,7 +395,6 @@
   display: flex; flex-wrap: nowrap; gap: 6px;
   overflow-x: auto; scrollbar-width: none; padding-bottom: 2px;
 }
-.nvb-chips::-webkit-scrollbar { display: none; }
 .nvb-chip {
   flex: none; white-space: nowrap;
   border: 1px solid var(--border); background: none; cursor: pointer;

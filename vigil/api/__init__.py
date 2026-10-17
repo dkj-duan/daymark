@@ -23,6 +23,7 @@ from .app import AppApiMixin
 from .audio import AudioApiMixin
 from .calendar import CalendarApiMixin
 from .clipboard import ClipboardApiMixin
+from .countdowns import CountdownApiMixin
 from .compare import CompareApiMixin
 from .devlog import DevlogApiMixin
 from .files import FilesApiMixin
@@ -77,6 +78,7 @@ class Api(
     CompareApiMixin,
     FilesApiMixin,
     TodoApiMixin,
+    CountdownApiMixin,
     NotesApiMixin,
     NovelApiMixin,
     SyncApiMixin,
@@ -229,11 +231,6 @@ class Api(
             ("POST", re.compile(r"^/api/ocr/snip$"), self.ocr_snip_start),
             ("POST", re.compile(r"^/api/ocr/translate$"), self.ocr_translate),
             ("POST", re.compile(r"^/api/ocr/install$"), self.ocr_install),
-            ("GET", re.compile(r"^/api/snips/stats$"), self.snips_stats),
-            ("POST", re.compile(r"^/api/snips/clear$"), self.snips_clear),
-            ("GET", re.compile(r"^/api/snips$"), self.snips_list),
-            ("GET", re.compile(r"^/api/snips/(\d+)$"), self.snip_get),
-            ("DELETE", re.compile(r"^/api/snips/(\d+)$"), self.snip_delete),
             ("GET", re.compile(r"^/api/record/config$"), self.record_config),
             ("GET", re.compile(r"^/api/record/monitors$"), self.record_monitors),
             ("GET", re.compile(r"^/api/record/windows$"), self.record_windows),
@@ -257,6 +254,14 @@ class Api(
             ("POST", re.compile(r"^/api/todos/(\d+)/end-repeat$"), self.todo_end_repeat),
             ("POST", re.compile(r"^/api/todos/(\d+)/pin$"), self.todo_pin),
             ("DELETE", re.compile(r"^/api/todos/(\d+)$"), self.todo_delete),
+            ("GET", re.compile(r"^/api/countdowns$"), self.list_countdowns),
+            ("GET", re.compile(r"^/api/countdowns/status$"), self.countdown_status),
+            ("GET", re.compile(r"^/api/countdowns/lunar$"), self.countdown_lunar_preview),
+            ("POST", re.compile(r"^/api/countdowns$"), self.create_countdown),
+            ("PUT", re.compile(r"^/api/countdowns/([\w\-]{8,64})$"), self.update_countdown),
+            ("DELETE", re.compile(r"^/api/countdowns/([\w\-]{8,64})$"), self.delete_countdown),
+            ("POST", re.compile(r"^/api/countdowns/([\w\-]{8,64})/cover$"), self.countdown_cover_upload),
+            ("DELETE", re.compile(r"^/api/countdowns/([\w\-]{8,64})/cover$"), self.countdown_cover_delete),
             ("GET", re.compile(r"^/api/notes/tags$"), self.note_tags_list),
             ("GET", re.compile(r"^/api/notes/blobs/orphans$"), self.note_orphan_stats),
             ("POST", re.compile(r"^/api/notes/blobs/purge$"), self.note_orphan_purge),

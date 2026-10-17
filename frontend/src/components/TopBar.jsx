@@ -36,7 +36,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
       // 后端少回任何一组都不该让面板渲染时 .length 崩掉，这里统一补齐
       const panel = { entries: [], projects: [], monitors: [], ports: [], todos: [],
                  clips: [], devlogs: [], notes: [], reports: [], files: [],
-                 snips: [], frames: [], trending: [], ...d };
+                 frames: [], trending: [], ...d };
       // 查询涉及 ssh/终端/remote 时置顶「打开 SSH 终端」功能入口
       panel.sshEntry = /ssh|终端|remote/i.test(v.trim());
       setPanel(panel);
@@ -115,7 +115,6 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
     else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
     else if (kind === 'monitor') go('#/sites');
     else if (kind === 'page-ssh') go('#/ssh');
-    else if (kind === 'snip') go('#/screenshot');
     else if (kind === 'frame') go('#/memory');
     else if (kind === 'file') go(`#/upload?focus=${encodeURIComponent(item.id)}`);
     else if (kind === 'trending') {
@@ -151,7 +150,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
               && (panel.todos || []).length === 0 && (panel.clips || []).length === 0
               && (panel.devlogs || []).length === 0 && (panel.reports || []).length === 0
               && (panel.notes || []).length === 0 && (panel.files || []).length === 0
-              && (panel.snips || []).length === 0 && (panel.frames || []).length === 0
+              && (panel.frames || []).length === 0
               && (panel.trending || []).length === 0) && (
               <div className="search-empty">没有找到「{q}」相关内容</div>
             )}
@@ -342,23 +341,6 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
                 </div>
               );
             })}
-            {(panel.snips || []).length > 0 && <div className="search-sec">截图库</div>}
-            {(panel.snips || []).map((s) => (
-              <div
-                key={`s${s.id}`}
-                className="search-item"
-                onClick={() => gotoItem('snip', s)}
-                title="打开截图库"
-              >
-                <img className="search-snip-thumb" src={`/api/snips/${s.id}.png`} alt="" />
-                <div className="search-item-body">
-                  <div className="search-item-title">
-                    <span className="si-title"><Hi text={s.excerpt || s.name} q={q} /></span>
-                    <span className="s-sub">{fmtTime(s.ts)}</span>
-                  </div>
-                </div>
-              </div>
-            ))}
             {(panel.frames || []).length > 0 && <div className="search-sec">屏幕记忆</div>}
             {(panel.frames || []).map((fr) => (
               <div

@@ -21,10 +21,19 @@ import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
 import MemoryPanel from './settings/panels/MemoryPanel.jsx';
-import SnipsPanel from './settings/panels/SnipsPanel.jsx';
 import DataPanel from './settings/panels/DataPanel.jsx';
 import SyncPanel from './settings/panels/SyncPanel.jsx';
 import SecurityPanel from './settings/panels/SecurityPanel.jsx';
+
+/** 深链 section → 合法页签名。
+ *  旧键走别名（devlog/weekly → report-ai、report → daily）；
+ *  不认识的键（包括已删除的功能页，如 snips）一律回落「个人资料」——
+ *  以前这里只校验初始值、effect 里直接 setSection，旧链接会落到 panels[未知]()
+ *  直接白屏「页面出错了」（2026-10 删截图库时踩到）。 */
+function resolveSection(raw) {
+  const key = SECTION_ALIASES[raw] || raw;
+  return SECTIONS.some((x) => x.key === key) ? key : 'profile';
+}
 
 export default function SettingsPage({
   profile, onSaved, themeMode = 'light', onToggleTheme, initialSection = null,
@@ -32,12 +41,7 @@ export default function SettingsPage({
   const { message, modal } = AntApp.useApp();
   const [s, setS] = useState(null);
   const [baseline, setBaseline] = useState(null);
-  const [section, setSection] = useState(() => {
-    const keys = new Set(SECTIONS.map((x) => x.key));
-    // 旧深链不删：devlog/weekly → 开发日志与周报；report → 日报
-    const raw = SECTION_ALIASES[initialSection] || initialSection;
-    return keys.has(raw) ? raw : 'profile';
-  });
+  const [section, setSection] = useState(() => resolveSection(initialSection));
 
   /* 深链/切分类后把当前项滚进导航可视区（分组变多后可能折叠在下面） */
   useEffect(() => {
@@ -79,7 +83,7 @@ export default function SettingsPage({
   const [purging, setPurging] = useState(false);
 
   useEffect(() => {
-    if (initialSection) setSection(initialSection);
+    if (initialSection) setSection(resolveSection(initialSection));
   }, [initialSection]);
 
   useEffect(() => {
@@ -165,7 +169,6 @@ export default function SettingsPage({
   }));
   const setClip = (patch) => setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
   const setMem = (patch) => setS((old) => ({ ...old, memory: { ...(old.memory ?? {}), ...patch } }));
-  const setSnips = (patch) => setS((old) => ({ ...old, snips: { ...(old.snips ?? {}), ...patch } }));
   const setTodoCfg = (patch) => setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
   const setDevlog = (patch) => setS((old) => ({ ...old, devlog: { ...(old.devlog ?? {}), ...patch } }));
   const setNotify = (patch) => set({ notify: { ...s.notify, ...patch } });
@@ -175,7 +178,6 @@ export default function SettingsPage({
   const llmReg = s.llm ?? {};
   const clip = s.clipboard ?? {};
   const mem = s.memory ?? {};
-  const snips = s.snips ?? {};
   const todoCfg = s.todo ?? {};
   const recordCfg = s.record ?? {};
   const devlog = s.devlog ?? {};
@@ -517,10 +519,6 @@ export default function SettingsPage({
           activity_interval_sec: mem.activity_interval_sec ?? 120,
           activity_keep_days: mem.activity_keep_days ?? 1,
           excluded_apps: mem.excluded_apps ?? [],
-        },
-        snips: {
-          enabled: snips.enabled !== false,
-          keep_days: snips.keep_days ?? 180,
         },
         todo: {
           hotkey_enabled: todoCfg.hotkey_enabled !== false,
@@ -931,9 +929,6 @@ export default function SettingsPage({
     ),
     memory: () => (
       <MemoryPanel mem={mem} setMem={setMem} />
-    ),
-    snips: () => (
-      <SnipsPanel snips={snips} setSnips={setSnips} />
     ),
     data: () => (
       <DataPanel

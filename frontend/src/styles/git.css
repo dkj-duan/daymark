@@ -21,8 +21,7 @@
 }
 .gt-add:hover { background: var(--primary-weak); border-color: var(--primary); }
 .gt-rail-list {
-  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  scrollbar-width: thin; display: flex; flex-direction: column; gap: 6px;
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 6px;
   margin: 0 -4px; padding: 0 4px;
 }
 .gt-proj {
@@ -310,7 +309,6 @@
 }
 .commit-list, .git-scroll {
   flex: 1; min-height: 0; overflow: auto; padding: 8px 12px 14px;
-  scrollbar-width: thin;
 }
 .commit-day + .commit-day { margin-top: 6px; }
 .entry-day-head {

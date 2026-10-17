@@ -32,16 +32,8 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
 }
 .fm-scroll-x { overflow-y: hidden; overflow-x: auto; scrollbar-width: none; }
-.fm-scroll-x::-webkit-scrollbar { display: none; }
-.fm-scroll::-webkit-scrollbar { width: 8px; }
-.fm-scroll::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
-  border-radius: 4px;
-}
-.fm-scroll::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.45); }
 
 /* ---------- 两个面板 ---------- */
 .fm-rail, .fm-main {

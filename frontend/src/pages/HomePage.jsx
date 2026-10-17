@@ -7,6 +7,7 @@ import {
   SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
+import { leftNumber, nextDayText } from '../features/countdown/dates.js';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../lib/api.js';
 import FlipClock from '../components/FlipClock.jsx';
@@ -69,9 +70,32 @@ export default function HomePage({ profile, go }) {
   const [stats, setStats] = useState(null);
   const [ready, setReady] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
+  const [cDays, setCDays] = useState([]);          // 倒数日：最近要到的几个
 
   const now = dayjs();
   const monday = now.startOf('isoWeek');
+
+  /* 首页只放「接下来要发生的三个」：今天到的排最前，其余按剩余天数。
+     排序与天数都用后端给的 days_left——循环条目（每周/每月/农历生日）在那边已经
+     折算成「下次发生日」，前端再算一遍会漏掉农历与月末夹取。 */
+  const nearestDays = useMemo(() => {
+    const rows = [];
+    for (const it of cDays) {
+      if (it.days_left == null || it.days_left < 0) continue;   // 一次性且已过的不进榜
+      const { big, unit } = leftNumber(it);
+      rows.push({
+        uid: it.uid,
+        title: it.title,
+        big,
+        unit,
+        today: it.days_left === 0,
+        left: it.days_left,
+        dateStr: nextDayText(it),
+      });
+    }
+    rows.sort((a, b) => (Number(b.today) - Number(a.today)) || (a.left - b.left));
+    return rows.slice(0, 3);
+  }, [cDays]);
 
   /* /api/home 是首页的硬依赖（失败＝整页错误）；列表类数据慢变，单独拉、失败只降级 */
   const loadHome = useCallback(async () => {
@@ -86,11 +110,12 @@ export default function HomePage({ profile, go }) {
   }, []);
 
   const loadLists = useCallback(async () => {
-    const [git, td, st, de] = await Promise.all([
+    const [git, td, st, de, cds] = await Promise.all([
       api('GET', '/api/report/entries?source=git&order=desc&page_size=8').catch(() => null),
       api('GET', '/api/todos?view=today&page_size=5').catch(() => null),
       api('GET', '/api/stats?range=week').catch(() => null),
       api('GET', `/api/report/entries?source=manual&day=${dayjs().format('YYYY-MM-DD')}&order=desc&page_size=4`).catch(() => null),
+      api('GET', '/api/countdowns').catch(() => null),
     ]);
     if (git) {
       setGitCommits(git.entries || []);
@@ -103,6 +128,7 @@ export default function HomePage({ profile, go }) {
     }
     if (st) setStats(st);
     if (de) setDailyEntries(de.entries || []);
+    if (cds) setCDays(cds.items || []);
   }, []);
 
   /* 用户操作后要立刻看到结果：两类都刷新一次 */
@@ -430,6 +456,36 @@ export default function HomePage({ profile, go }) {
         </div>
 
         <div className="v4-side">
+          {nearestDays.length ? (
+            <section className="v4-panel v4-cd enter" style={{ '--d': '150ms' }}>
+              <div className="v4-panel-head">
+                <div>
+                  <h2>
+                    <CalendarOutlined />
+                    倒数日
+                  </h2>
+                </div>
+                <button type="button" className="v4-link" onClick={() => go('#/countdown')}>
+                  全部 <ArrowRightOutlined />
+                </button>
+              </div>
+              <div className="v4-cd-list">
+                {nearestDays.map((d) => (
+                  <button key={d.uid} type="button" className={`v4-cd-row${d.today ? ' today' : ''}`}
+                    onClick={() => go('#/countdown')}>
+                    <span className="v4-cd-num">
+                      <b>{d.big}</b>
+                      <em>{d.unit}</em>
+                    </span>
+                    <span className="v4-cd-main">
+                      <span className="v4-cd-title">{d.title}</span>
+                      <span className="v4-cd-date">{d.dateStr}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : null}
           <section className={`v4-panel v4-todo enter${overdue ? ' warn' : ''}`} style={{ '--d': '180ms' }}>
             <div className="v4-panel-head">
               <div>

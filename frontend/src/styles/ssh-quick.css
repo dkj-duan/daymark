@@ -165,18 +165,7 @@ body {
   padding: 10px 12px 6px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--soft-border) transparent;
-}
-.sshq-ai-log::-webkit-scrollbar { width: 8px; }
-.sshq-ai-log::-webkit-scrollbar-track { background: transparent; }
-.sshq-ai-log::-webkit-scrollbar-thumb {
-  background: var(--soft-border);
-  border: 2px solid transparent;
-  border-radius: 8px;
-  background-clip: content-box;
-}
+  gap: 10px; }
 .sshq-ai-q {
   align-self: flex-end;
   max-width: 82%;

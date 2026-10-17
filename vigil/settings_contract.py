@@ -179,10 +179,6 @@ DEFAULTS: dict[str, Any] = {
         "activity_keep_days": 1,       # 活动区间保留 1-3650 天
         "excluded_apps": [],           # 排除进程名（子串匹配，不区分大小写）
     },
-    "snips": {
-        "enabled": True,               # 截图 OCR 后自动入库（可全文检索）
-        "keep_days": 180,              # 入库截图保留天数，0 = 永久
-    },
     "audio": {
         "output_dir": "",              # 音频处理输出目录（空 = 数据目录/audio）
     },
@@ -712,15 +708,6 @@ def files_view(stored: dict | None) -> dict:
 def files_settings(storage) -> dict:
     """文件索引设置的读取口径（调用方统一走这里，别再各自读 storage）。"""
     return files_view(storage.get_setting("files", {}))
-
-
-def snips_view(stored: dict | None) -> dict:
-    """snips 域（截图库）输出形状：入库开关 + 保留期（0 = 永久）。"""
-    raw = stored or {}
-    return {
-        "enabled": bool(raw.get("enabled", True)),
-        "keep_days": _clamp_field(raw, "keep_days", 0, 3650, 180),
-    }
 
 
 def github_view(stored: dict | None) -> dict:

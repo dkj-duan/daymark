@@ -116,15 +116,6 @@ html body { background: var(--card); }
   word-break: break-word;
 }
 
-.ocrp-body ::-webkit-scrollbar { width: 8px; }
-.ocrp-body ::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.35);
-  border-radius: 4px;
-}
-.ocrp-body ::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.55);
-}
-
 .ocrp-foot {
   height: 28px;
   display: flex;

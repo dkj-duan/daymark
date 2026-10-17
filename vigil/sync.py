@@ -30,7 +30,7 @@ from .storage import now_ms, to_int
 
 log = logging.getLogger("vigil.sync")
 
-SNAPSHOT_FORMAT = 1
+SNAPSHOT_FORMAT = 2      # 2 = 快照里多了 countdowns 域（1 时代只有笔记/附件/文件）
 CONFLICT_WINDOW_MS = 120_000          # 2 分钟内的跨设备互写按"并发冲突"处理
 PROGRESS_STALE_MS = 5 * 60_000
 
@@ -169,6 +169,9 @@ def build_snapshot(storage, device: str, space_id: str) -> dict:
     for a in snap["attachments"]:
         if not a.get("device_id"):
             a["device_id"] = device
+    for c in snap.get("countdowns") or []:
+        if not c.get("device_id"):
+            c["device_id"] = device
     return snap
 
 
@@ -204,13 +207,21 @@ def note_content(row: dict) -> tuple:
             row.get("day") or "", bool(row.get("pinned")))
 
 
+def countdown_content(row: dict) -> tuple:
+    """倒数日的冲突判定内容（没有正文，字段少）。"""
+    return (row.get("title") or "", row.get("day") or "", row.get("kind") or "",
+            row.get("note") or "", row.get("cover_sha") or "",
+            int(row.get("remind") or 0), row.get("remind_at") or "")
+
+
 def _lww_key(row: dict) -> tuple:
     # rev_at 过 to_int：对端/本机脏行可能是日期字符串，直接 int() 会让
     # merge_rows（纯函数、拉取第一步）抛 ValueError 打死整轮 pull
     return (to_int(row.get("rev_at")), str(row.get("device_id") or ""))
 
 
-def merge_rows(local_by_uid: dict, remote_rows: list, my_device: str = "") -> dict:
+def merge_rows(local_by_uid: dict, remote_rows: list, my_device: str = "",
+               content=note_content) -> dict:
     """LWW 合并计划（纯函数，不碰 storage）。
 
     my_device：本机在同步空间的设备 ID；device_id 为空串的行也视为本机写
@@ -229,7 +240,7 @@ def merge_rows(local_by_uid: dict, remote_rows: list, my_device: str = "") -> di
         if loc is None:
             plan["apply"].append(rem)
             continue
-        same_state = (note_content(loc) == note_content(rem)
+        same_state = (content(loc) == content(rem)
                       and bool(loc.get("deleted_at")) == bool(rem.get("deleted_at")))
         if _lww_key(loc) == _lww_key(rem) and same_state:
             plan["skipped"] += 1          # 同一次写入的两份拷贝：幂等
@@ -283,7 +294,9 @@ def is_dirty(storage) -> bool:
             "AND refs > 0").fetchone()
         r3 = storage._db.execute(
             "SELECT COUNT(*) AS n FROM uploads WHERE updated_at > ?", (last,)).fetchone()
-    return r1["n"] > 0 or r2["n"] > 0 or r3["n"] > 0
+        r4 = storage._db.execute(
+            "SELECT COUNT(*) AS n FROM countdowns WHERE updated_at > ?", (last,)).fetchone()
+    return r1["n"] > 0 or r2["n"] > 0 or r3["n"] > 0 or r4["n"] > 0
 
 
 def run_push(storage, client, cfg: dict) -> dict:
@@ -330,7 +343,7 @@ def run_pull(storage, client, cfg: dict) -> dict:
     root = f"{root_prefix(cfg)}/devices"
     keys = [k for k in client.list_keys(root) if k.endswith(".json")]
     others = [k for k in keys if os.path.basename(k)[:-len(".json")] != device]
-    applied = conflict_total = att_changed = 0
+    applied = conflict_total = att_changed = cd_applied = 0
     files_merged = 0
     infos_all = []
     for i, key in enumerate(others):
@@ -344,6 +357,15 @@ def run_pull(storage, client, cfg: dict) -> dict:
         applied += n
         conflict_total += len(infos)
         infos_all.extend(infos)
+        # 倒数日：同一台设备的快照里一次取本地表，逐条 LWW 落库（冲突不写版本历史，
+        # 字段少且没有正文，远端为准就够；两边的编辑冲突会自然以时间新者胜）
+        local_cd = {r["uid"]: r for r in storage.snapshot_rows()["countdowns"]}
+        for c in snap.get("countdowns") or []:
+            plan_cd = merge_rows(local_cd, [c], my_device=device, content=countdown_content)
+            for row in plan_cd["apply"]:
+                storage.apply_remote_countdown(row)
+                local_cd[row["uid"]] = row
+                cd_applied += 1
         for a in snap.get("attachments") or []:
             storage.apply_remote_attachment(a)
             att_changed += 1
@@ -357,6 +379,8 @@ def run_pull(storage, client, cfg: dict) -> dict:
     storage.set_sync_state("conflict_notice",
                            json.dumps(infos_all, ensure_ascii=False) if infos_all else "")
     pull_msg = f"合并 {applied} 篇"
+    if cd_applied:
+        pull_msg += f"、{cd_applied} 个倒数日"
     if files_merged:
         pull_msg += f"、{files_merged} 个文件"
     if conflict_total:

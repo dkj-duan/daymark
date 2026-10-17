@@ -325,14 +325,6 @@ html[data-theme="dark"] .qn-chip:not(.ant-tag-checkable-checked):hover {
   overflow-x: hidden;
   padding: 8px;
 }
-.lc-list::-webkit-scrollbar { width: 8px; height: 8px; }
-.lc-list::-webkit-scrollbar-thumb {
-  background: #cfd6e4; border-radius: 8px;
-  border: 2px solid transparent; background-clip: content-box;
-}
-.lc-list::-webkit-scrollbar-thumb:hover { background: #a8b3c5; background-clip: content-box; }
-html[data-theme="dark"] .lc-list::-webkit-scrollbar-thumb { background: #3a4150; }
-html[data-theme="dark"] .lc-list::-webkit-scrollbar-thumb:hover { background: #4d5668; }
 
 .lc-item {
   display: flex;

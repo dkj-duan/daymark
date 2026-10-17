@@ -175,7 +175,6 @@
   flex: 1;
   min-height: 140px;
   overflow: auto;
-  scrollbar-width: thin;
   padding: 12px 14px;
   background: var(--surface-2, rgba(128, 128, 128, 0.03));
   font-family: ui-monospace, Consolas, "Courier New", monospace;
@@ -184,11 +183,6 @@
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text2, #444);
-}
-.cmp-peek::-webkit-scrollbar { width: 8px; }
-.cmp-peek::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
-  border-radius: 4px;
 }
 .cmp-peek-foot {
   flex: none;
@@ -327,13 +321,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  scrollbar-width: thin;
   padding-right: 2px;
-}
-.cmp-result-body::-webkit-scrollbar { width: 8px; height: 8px; }
-.cmp-result-body::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
-  border-radius: 4px;
 }
 .cmp-nav-num {
   font-size: 12px;
@@ -411,14 +399,7 @@
   align-items: stretch;
   background: var(--surface, rgba(255, 255, 255, 0.6));
   box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
-  scrollbar-width: thin;
 }
-.cmp-grid::-webkit-scrollbar { width: 8px; height: 8px; }
-.cmp-grid::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
-  border-radius: 4px;
-}
-.cmp-grid::-webkit-scrollbar-corner { background: transparent; }
 .cmp-head {
   position: sticky;
   top: 0;
@@ -590,12 +571,6 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   padding: 10px;
   min-height: 0;
   box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
-  scrollbar-width: thin;
-}
-.cmp-docx-pane::-webkit-scrollbar { width: 8px; }
-.cmp-docx-pane::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
-  border-radius: 4px;
 }
 /* 与文件页预览同一套纸面样式：压掉 docx-preview 默认灰底 / 72pt-90pt 打印边距 /
    浓阴影；column flex 下 width:auto 会让短文档缩窄，必须显式撑满分栏 */

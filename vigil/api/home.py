@@ -94,7 +94,7 @@ class HomeApiMixin:
             # 空查询也要回齐所有分组，前端按固定键渲染，少一个就会整块崩
             return 200, {"entries": [], "projects": [], "monitors": [], "ports": [],
                          "todos": [], "clips": [], "devlogs": [], "notes": [],
-                         "reports": [], "files": [], "snips": [], "frames": [],
+                         "reports": [], "files": [], "frames": [],
                          "trending": []}
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
@@ -121,7 +121,6 @@ class HomeApiMixin:
                      "todos": todos, "clips": clips,
                      "devlogs": devlogs, "notes": notes, "reports": reports,
                      "files": files,
-                     "snips": self._search_snips(q),
                      "frames": self._search_frames(q),
                      "trending": self._search_trending(q)}
 
@@ -129,14 +128,6 @@ class HomeApiMixin:
         """GitHub 热榜命中：近期缓存里的项目（含所在日期，供跳转回放）。"""
         from .. import trending
         return trending.search_items(self.storage, q, limit=4)
-
-    def _search_snips(self, q: str) -> list:
-        """截图库全文命中：凭内容找到截图（图片走 /api/snips/<id>.png）。"""
-        rows, _total = self.storage.list_snips(q=q, limit=4)
-        return [{"id": r["id"], "ts": r["ts"], "name": r["name"],
-                 "text_len": len(r["text"] or ""),
-                 "excerpt": self._snippet(r["text"], q)}
-                for r in rows]
 
     def _search_frames(self, q: str) -> list:
         """屏幕记忆帧命中：画面 OCR 文本与窗口标题（图走 /api/memory/frame）。"""

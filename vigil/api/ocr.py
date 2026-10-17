@@ -1,8 +1,6 @@
-"""截图 OCR / 桌面钉图 / 截图库 API。
+"""截图 OCR / 桌面钉图 API。
 
 方法定义在 Mixin 上，由 vigil.api.Api 继承。
-截图库（snips）检索与清理是纯查询/删除；截图 PNG 本体走 app.py 的
-二进制分支（/api/snips/<id>.png）。
 """
 from __future__ import annotations
 
@@ -99,7 +97,6 @@ class OcrApiMixin:
             out.update({"text": text, "engine": engine})
         except ocr_tools.OcrError as e:
             out.update({"text": "", "ocr_error": e.message})
-        self._snip_archive(png, text, ocr_ms)
         return 200, out
 
     def ocr_translate(self, match, query, body):
@@ -113,79 +110,6 @@ class OcrApiMixin:
         if err:
             raise ApiError(400, err)
         return 200, {"ok": True, "translation": out}
-
-    # ---------- 截图库（snips） ----------
-
-    def _snip_archive(self, png: bytes, text: str, ocr_ms: int) -> None:
-        """截图入库开关收敛在这里：关着/失败都静默，绝不拖累截图主流程。"""
-        try:
-            from ..settings_contract import snips_view
-            cfg = snips_view(self.storage.get_setting("snips", {}))
-            if not cfg["enabled"]:
-                return
-            from .. import snip_tools
-            snip_tools.archive(self.storage, png, text=text, ocr_ms=ocr_ms)
-        except Exception:
-            pass  # 入库是锦上添花，主流程不受影响
-
-    def snips_list(self, match, query, body):
-        """截图库列表/检索：q 走全文索引，days 过滤时间窗。
-        q 非空时附带屏幕记忆帧命中——跨库搜索：一句话同时找到截图与记忆帧。"""
-        q = _q_str(query, "q")
-        days = _clamp_int(_q_str(query, "days", "0") or "0", 0, 3650, 0)
-        limit = _clamp_int(_q_str(query, "limit", "50") or "50", 1, 200, 50)
-        offset = _clamp_int(_q_str(query, "offset", "0") or "0", 0, 100000, 0)
-        rows, total = self.storage.list_snips(q=q, days=days,
-                                              limit=limit, offset=offset)
-        payload = {"total": total, "items": [
-            {"id": r["id"], "ts": r["ts"], "name": r["name"], "size": r["size"],
-             "ocr_state": r["ocr_state"], "ocr_ms": r["ocr_ms"],
-             "text": (r["text"] or "")[:400], "text_len": len(r["text"] or ""),
-             "has_image": bool(r["file"])}
-            for r in rows], "limit": limit, "offset": offset, "q": q}
-        if q:
-            try:
-                frames, f_total = self.storage.search_frames(q=q, limit=24)
-            except Exception:
-                frames, f_total = [], 0
-            payload["frames"] = {"total": f_total, "items": [
-                {"id": f["id"], "ts": f["ts"], "app": f["app"],
-                 "title": f["title"], "excerpt": _excerpt(f["text"], q)}
-                for f in frames]}
-        return 200, payload
-
-    def snip_get(self, match, query, body):
-        """截图详情：完整 OCR 文本 + 元信息（图片本体走 .png 二进制路由）。"""
-        r = self.storage.get_snip(int(match.group(1)))
-        if not r:
-            raise ApiError(404, "截图不存在或已删除")
-        return 200, {"snip": {
-            "id": r["id"], "ts": r["ts"], "name": r["name"], "size": r["size"],
-            "ocr_state": r["ocr_state"], "ocr_ms": r["ocr_ms"],
-            "text": (r["text"] or "")[:20000],
-        }}
-
-    def snip_delete(self, match, query, body):
-        """删除一张入库截图（行 + 文件一起清）。"""
-        from .. import snip_tools
-        row = self.storage.delete_snip(int(match.group(1)))
-        if not row:
-            raise ApiError(404, "截图不存在或已删除")
-        snip_tools.remove_file(self.storage, row.get("file"))
-        return 200, {"ok": True, "id": row["id"]}
-
-    def snips_clear(self, match, query, body):
-        """清空截图库（行 + 文件一起清，危险操作由前端二次确认）。"""
-        from .. import snip_tools
-        rows = self.storage.purge_snips()
-        for r in rows:
-            snip_tools.remove_file(self.storage, r.get("file"))
-        return 200, {"ok": True, "removed": len(rows)}
-
-    def snips_stats(self, match, query, body):
-        from .. import snip_tools
-        return 200, {"ok": True, **self.storage.snips_stats(),
-                     "path": snip_tools.snips_root(self.storage)}
 
     def ocr_install(self, match, query, body):
         """一键安装本地识别引擎 rapidocr-onnxruntime（公共镜像链）。
