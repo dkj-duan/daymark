@@ -47,7 +47,7 @@ const THINKING_OPTIONS = [
  * 模型（预设 + 拉取的模型列表）/ 思考模式。api_key 走掩码约定：
  * 留空不改、「清除」删除、填了覆盖。
  */
-export default function LlmPanel({ llm, setLlm, providers }) {
+export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
   const { message, modal } = AntApp.useApp();
   const [selId, setSelId] = useState(null);
   const [testing, setTesting] = useState(false);
@@ -78,7 +78,7 @@ export default function LlmPanel({ llm, setLlm, providers }) {
 
   const removeConn = (conn) => modal.confirm({
     title: `删除连接「${conn.name || providerLabel(conn.provider)}」？`,
-    content: '选用它的场景会回落到默认连接。此操作保存后生效。',
+    content: '选用它的场景会自动清空引用、回落到默认连接。此操作保存后生效。',
     okText: '删除',
     okButtonProps: { danger: true },
     cancelText: '取消',
@@ -88,6 +88,9 @@ export default function LlmPanel({ llm, setLlm, providers }) {
         connections: rest,
         ...(llm.default_id === conn.id ? { default_id: rest[0]?.id || '' } : {}),
       });
+      // 联动清空各场景对这条连接的引用：留着旧引用，保存时会整单报
+      // 「所选的模型连接不存在」回滚（删除后设置再也保存不了）
+      onConnRemoved?.(conn.id);
       setSelId(rest[0]?.id || null);
     },
   });

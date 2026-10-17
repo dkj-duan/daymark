@@ -80,9 +80,11 @@ export default function RecordPage() {
 
   useEffect(() => {
     if (state.state === 'idle') return undefined;
+    let fails = 0;
     const t = setInterval(async () => {
       try {
         const d = await api('GET', '/api/record/status');
+        fails = 0;
         setState(d);
         if (d.state === 'idle') {
           if (d.check && d.check.ok === false) {
@@ -91,7 +93,16 @@ export default function RecordPage() {
             message.success('录制已保存 · 已打开所在目录');
           }
         }
-      } catch { /* ignore */ }
+      } catch (e) {
+        // 轮询失败不许静默（对照 FilesPage/AutoPage 的口径）：连续 3 次
+        // 读不到状态就收尾报错——吞掉的话后端重启后界面永远停在「录制中」
+        fails += 1;
+        if (fails >= 3) {
+          clearInterval(t);
+          setState({ state: 'idle' });
+          message.error(`录制状态查询失败：${e?.message || '后端可能已重启'}，请到输出目录确认录像文件`);
+        }
+      }
     }, 1000);
     return () => clearInterval(t);
   }, [state.state, message]);
@@ -101,7 +112,9 @@ export default function RecordPage() {
     patch(fields);
     clearTimeout(outDirTimer.current);
     outDirTimer.current = setTimeout(() => {
-      api('POST', '/api/settings', { record: fields }).catch(() => { /* ignore */ });
+      // 保存失败至少要出声：静默吞掉会让参数「改了但没存上」变成玄学
+      api('POST', '/api/settings', { record: fields })
+        .catch((e) => message.error(`录制参数保存失败：${e?.message || '请稍后重试'}`));
     }, 400);
   };
 

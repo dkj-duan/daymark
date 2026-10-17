@@ -877,17 +877,23 @@ def ai_view(stored: dict | None) -> dict:
     评审附加要求、润色与工具开关。"""
     raw = stored or {}
 
-    def scene(s_raw: dict) -> dict:
+    def scene(s_raw: dict, key: str) -> dict:
         return {
             "connection_id": str(s_raw.get("connection_id") or "")[:40],
             "model": str(s_raw.get("model") or "")[:100],
             "system_extra": str(s_raw.get("system_extra") or "")[:4000],
             "temperature": _ai_temperature(s_raw.get("temperature")),
-            "max_tokens": _clamp_field(s_raw, "max_tokens", 256, 10 ** 9, 4000),
+            # 默认值单源：未设时回落 DEFAULTS（files 是 2000、其余 4000、
+            # novel 16000），别在 clamp 里再写一份魔法默认——曾写死 4000，
+            # files 场景「没保存过显示 4000、保存一次又按 2000 落库」，
+            # 三处默认值漂移（2026-10）
+            "max_tokens": _clamp_field(
+                s_raw, "max_tokens", 256, 10 ** 9,
+                DEFAULTS["ai"][key]["max_tokens"]),
         }
 
     novel_raw = _merge_novel(raw.get("novel"))
-    novel = scene(novel_raw)
+    novel = scene(novel_raw, "novel")
     novel.update({
         "review_connection_id": str(novel_raw.get("review_connection_id") or "")[:40],
         "review_model": str(novel_raw.get("review_model") or "")[:100],
@@ -906,10 +912,10 @@ def ai_view(stored: dict | None) -> dict:
         "stage_per_turn": _clamp_field(novel_raw, "stage_per_turn", 0, 8, 0),
     })
     ssh_raw = raw.get("ssh") or {}
-    ssh = scene(ssh_raw)
+    ssh = scene(ssh_raw, "ssh")
     ssh["screen_kb"] = _clamp_field(ssh_raw, "screen_kb", 4, 256, 32)
     auto_raw = raw.get("auto") or {}
-    auto = scene(auto_raw)
+    auto = scene(auto_raw, "auto")
     # 自动化 AI 的五个可调上限：0 = 引擎内置（见 int_limit），钳制区间与
     # api.settings._save_ai_settings 保持一致
     auto.update({
@@ -923,11 +929,11 @@ def ai_view(stored: dict | None) -> dict:
         "max_edges": _clamp_field(auto_raw, "max_edges", 0, 400, 0),
     })
     return {"ssh": ssh,
-            "notes": scene(raw.get("notes") or {}),
+            "notes": scene(raw.get("notes") or {}, "notes"),
             "novel": novel,
-            "github": scene(raw.get("github") or {}),
-            "files": scene(raw.get("files") or {}),
-            "translate": dict(scene(raw.get("translate") or {}),
+            "github": scene(raw.get("github") or {}, "github"),
+            "files": scene(raw.get("files") or {}, "files"),
+            "translate": dict(scene(raw.get("translate") or {}, "translate"),
                               target_lang=_target_lang_val(
                                   (raw.get("translate") or {}).get("target_lang"))),
             "auto": auto}

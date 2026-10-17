@@ -1,6 +1,8 @@
 """启动器：应用扫描/评分/安全启动、聚合搜索、执行分发、API 路由契约。"""
 import datetime
 import os
+import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,22 @@ from vigil.api import Api, ApiError
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler
 from vigil.storage import Storage, now_ms
+
+ROUTES_JS = (pathlib.Path(__file__).resolve().parent.parent
+             / "frontend" / "src" / "lib" / "routes.js")
+
+
+def route_page_hashes():
+    """页面直达契约的期望集合，从 routes.js 的 hash 字段派生（PAGES + 底部导航）。
+
+    别再手写第二份清单：手写的那份落后了（缺 #/novel / #/auto / #/ssh 等）
+    一直没人发现，契约就形同虚设。routes.js 是路由唯一真源——加新页面忘了
+    补启动器动作时，这条派生出来的集合会让测试先红。"""
+    src = ROUTES_JS.read_text(encoding="utf-8")
+    hashes = set(re.findall(r"hash:\s*['\"](#[^'\"]*)['\"]", src))
+    assert "#/" in hashes and len(hashes) > 20, \
+        f"routes.js 解析出的 hash 异常（解析方式过期？）：{sorted(hashes)}"
+    return hashes
 
 
 def _touch(path):
@@ -112,12 +130,9 @@ class ResultsAndExecTest(unittest.TestCase):
         self.assertEqual(items[-1]["kind"], "app-rescan")
         self.assertFalse(items[-1].get("href"))
         # 页面直达契约：路由表里的每个页面（含设置/关于）都能从启动器到达，
-        # 以后加新页面忘了补动作，这条会先红
+        # 以后加新页面忘了补动作，这条会先红（expected 从 routes.js 派生）
         covered = {i["href"].split("?")[0] for i in items if i.get("href")}
-        expected = {"#/", "#/records", "#/notes", "#/todo", "#/clipboard", "#/memory",
-                    "#/toolbox", "#/git", "#/sites", "#/images", "#/videos", "#/compare",
-                    "#/ports", "#/upload", "#/screenshot", "#/record", "#/settings", "#/about",
-                    "#/trending", "#/ip", "#/files", "#/json", "#/decision", "#/countdown", "#/life"}
+        expected = route_page_hashes()
         self.assertEqual(expected - covered, set(),
                          f"启动器缺页面直达：{expected - covered}")
 

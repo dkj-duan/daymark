@@ -35,6 +35,38 @@ function resolveSection(raw) {
   return SECTIONS.some((x) => x.key === key) ? key : 'profile';
 }
 
+/** 热键保存后回填的「热键相关字段」（与 applyHotkeyChange 各 kind 的 payload
+    字段清单一致）。回填只允许动这些字段——热键是即改即存的，但用户可能同时
+    在别的面板攒着没保存的修改（日报时刻、剪贴板天数…），整域替换回填会把它们
+    无声回滚、脏标记也跟着消失（2026-10 真实反馈）。 */
+const HOTKEY_FIELDS = {
+  app: ['hotkey_enabled', 'hotkey', 'palette_hotkey_enabled', 'palette_hotkey',
+    'snip_hotkey_enabled', 'snip_hotkey'],
+  report: ['hotkey_enabled', 'hotkey'],
+  clipboard: ['hotkey_enabled', 'hotkey'],
+  todo: ['hotkey_enabled', 'hotkey'],
+  record: ['record_hotkey_enabled', 'record_hotkey'],
+  ssh: ['quick_hotkey_enabled', 'quick_hotkey'],
+  ip: ['hotkey_enabled', 'hotkey'],
+  files: ['hotkey_enabled', 'hotkey'],
+};
+
+/** 把 fresh 设置里的热键字段合并进一份设置快照（s 或 baseline 共用同一口径，
+    两边字段一致才不会凭空产生/消掉脏标记）。 */
+function mergeHotkeyFields(target, fresh) {
+  const next = { ...target };
+  for (const [domain, fields] of Object.entries(HOTKEY_FIELDS)) {
+    const src = fresh?.[domain];
+    if (!src) continue;
+    const cur = { ...(next[domain] ?? {}) };
+    for (const f of fields) {
+      if (f in src) cur[f] = src[f];
+    }
+    next[domain] = cur;
+  }
+  return next;
+}
+
 export default function SettingsPage({
   profile, onSaved, themeMode = 'light', onToggleTheme, initialSection = null,
 }) {
@@ -49,6 +81,9 @@ export default function SettingsPage({
       ?.scrollIntoView({ block: 'nearest' });
   }, [section]);
   const [mailPass, setMailPass] = useState('');
+  // SMTP 密码三态里的「清除」标记（对齐 LLM Key / GitHub Token 的掩码约定）：
+  // 不传 = 保持已存、null = 清除、非空 = 覆盖——只靠 mailPass 空串分不出后两种
+  const [mailPassClear, setMailPassClear] = useState(false);
   const [uiPass, setUiPass] = useState('');
   const [ghToken, setGhToken] = useState('');
   const [ghTokenClear, setGhTokenClear] = useState(false);
@@ -115,10 +150,10 @@ export default function SettingsPage({
     return JSON.stringify(s) !== baseline.data
       || name !== baseline.name
       || tpl !== baseline.tpl
-      || !!mailPass || !!uiPass
+      || !!mailPass || mailPassClear || !!uiPass
       || !!ghToken.trim() || ghTokenClear
       || syncAkDirty || syncSkDirty;
-  }, [s, baseline, name, tpl, mailPass, uiPass, ghToken, ghTokenClear,
+  }, [s, baseline, name, tpl, mailPass, mailPassClear, uiPass, ghToken, ghTokenClear,
       syncAkDirty, syncSkDirty]);
 
   const loadSyncStatus = useCallback(() => {
@@ -146,13 +181,6 @@ export default function SettingsPage({
     return () => window.removeEventListener('beforeunload', onBefore);
   }, [dirty]);
 
-  useEffect(() => {
-    if (!dirty) return;
-    const onBefore = (e) => { e.preventDefault(); e.returnValue = ''; };
-    window.addEventListener('beforeunload', onBefore);
-    return () => window.removeEventListener('beforeunload', onBefore);
-  }, [dirty]);
-
   if (!s) return <PageLoadingDeferred minHeight={200} />;
 
   const set = (patch) => setS((old) => ({ ...old, ...patch }));
@@ -163,6 +191,25 @@ export default function SettingsPage({
   const setReportLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
   /** LLM 连接注册表（llm 域）：多厂商多 key + 全局调用参数 */
   const setLlmReg = (patch) => setS((old) => ({ ...old, llm: { ...(old.llm ?? {}), ...patch } }));
+  /** 删除模型连接后联动清空各场景对它的引用（ai.<scene>.connection_id /
+      review_connection_id 与 report.llm.connection_id）：不清的话保存时后端
+      会按「连接不存在」拦下——整单回滚，用户改什么设置都保存不了（死锁）。 */
+  const clearConnRefs = (connId) => setS((old) => {
+    if (!old || !connId) return old;
+    const ai = {};
+    for (const [key, sc] of Object.entries(old.ai ?? {})) {
+      if (!sc || typeof sc !== 'object') { ai[key] = sc; continue; }
+      const next = { ...sc };
+      if (next.connection_id === connId) next.connection_id = '';
+      if (next.review_connection_id === connId) next.review_connection_id = '';
+      ai[key] = next;
+    }
+    const rl = old.report?.llm;
+    const report = rl && typeof rl === 'object' && rl.connection_id === connId
+      ? { ...old.report, llm: { ...rl, connection_id: '' } }
+      : old.report;
+    return { ...old, ai, report };
+  });
   const setScene = (scene) => (patch) => setS((old) => ({
     ...old,
     ai: { ...(old.ai ?? {}), [scene]: { ...(old.ai?.[scene] ?? {}), ...patch } },
@@ -353,27 +400,18 @@ export default function SettingsPage({
           snip_hotkey_enabled: d.app?.snip_hotkey_enabled !== false,
           snip_hotkey: d.app?.snip_hotkey || 'ctrl+shift+s',
         });
-        setS((old) => ({
-          ...old,
-          report: d.report ?? old.report,
-          clipboard: d.clipboard ?? old.clipboard,
-          todo: d.todo ?? old.todo,
-          app: d.app ?? old.app,
-          record: d.record ?? old.record,
-          ssh: d.ssh ?? old.ssh,
-        }));
-        setBaseline((b) => (b ? {
-          ...b,
-          data: JSON.stringify({
-            ...d,
-            report: d.report,
-            clipboard: d.clipboard,
-            todo: d.todo,
-            app: d.app,
-            record: d.record,
-            ssh: d.ssh,
-          }),
-        } : b));
+        // 只把热键相关字段合并进 s 与 baseline（两边同口径）：保住用户在
+        // 其它面板 pending 的修改与「有未保存修改」标记，别整域替换回填
+        setS((old) => (old ? mergeHotkeyFields(old, d) : old));
+        setBaseline((b) => {
+          if (!b) return b;
+          try {
+            return { ...b, data: JSON.stringify(mergeHotkeyFields(JSON.parse(b.data), d)) };
+          } catch {
+            // baseline 快照解析不了就别动它——错的基线会让脏标记永久失真
+            return b;
+          }
+        });
       }
     } catch (e) {
       message.error(e.message || '热键保存失败');
@@ -484,7 +522,8 @@ export default function SettingsPage({
           email: {
             enabled: mail.enabled, host: mail.host, port: mail.port, ssl: mail.ssl,
             user: mail.user, from: mail.from, to: mail.to,
-            ...(mailPass ? { password: mailPass } : {}),
+            // 密码三态（掩码约定）：不传 = 保持已存、null = 清除、非空 = 覆盖
+            ...(mailPass ? { password: mailPass } : mailPassClear ? { password: null } : {}),
           },
         },
         retention_days: s.retention_days,
@@ -671,7 +710,7 @@ export default function SettingsPage({
         ...(uiPass ? { ui_password: uiPass } : {}),
       });
       message.success('设置已保存');
-      setMailPass(''); setUiPass('');
+      setMailPass(''); setMailPassClear(false); setUiPass('');
       setGhToken(''); setGhTokenClear(false);
       setSyncAk(''); setSyncSk(''); setSyncAkDirty(false); setSyncSkDirty(false);
       const d = await api('GET', '/api/settings');
@@ -841,6 +880,7 @@ export default function SettingsPage({
         llm={llmReg}
         setLlm={setLlmReg}
         providers={providers}
+        onConnRemoved={clearConnRefs}
       />
     ),
     'ai-ssh': () => (
@@ -918,7 +958,9 @@ export default function SettingsPage({
         mail={mail}
         setMail={setMail}
         mailPass={mailPass}
-        setMailPass={setMailPass}
+        passClear={mailPassClear}
+        onPassChange={(v) => { setMailPass(v); setMailPassClear(false); }}
+        onPassClear={() => { setMailPass(''); setMailPassClear(true); }}
       />
     ),
     clipboard: () => (

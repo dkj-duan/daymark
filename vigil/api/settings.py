@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import traceback
@@ -40,6 +41,8 @@ from ..settings_contract import (
     videos_view,
 )
 from ..storage import now_ms
+
+log = logging.getLogger("vigil.api.settings")
 
 
 class SettingsApiMixin:
@@ -528,13 +531,20 @@ class SettingsApiMixin:
         return 200, {"ok": True, "profile": profile}
 
     def _valid_conn_id(self, value) -> str:
-        """场景/报告选用的连接 id：空 = 默认连接；不在注册表里则报错。"""
+        """场景/报告选用的连接 id：空 = 默认连接。
+
+        查不到的 id **回落空串 + WARNING**，不再 raise：连接被删后，各场景
+        里残留的旧引用会让「保存设置」整个事务回滚——用户只是删了条连接，
+        之后改任何设置都保存不了（死锁，2026-10 真实反馈）。回落语义与运行期
+        `pick_connection` 对齐（找不到就用默认连接），前端 removeConn 也会
+        联动清引用，这里兜住没清干净的旧数据。"""
         cid = str(value or "").strip()[:40]
         if not cid:
             return ""
         conns = llm_registry(self.storage).get("connections") or []
         if not any(str((c or {}).get("id") or "") == cid for c in conns):
-            raise ApiError(400, "所选的模型连接不存在，请先在「AI 设置」里添加")
+            log.warning("场景引用的模型连接 %s 已不存在，回落默认连接", cid)
+            return ""
         return cid
 
     def _save_llm_settings(self, l_in):

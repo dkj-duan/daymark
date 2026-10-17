@@ -22,6 +22,7 @@ const ACTIONS = [
   { id: 'go-home', title: '打开首页', sub: '工作台', icon: <HomeOutlined />, href: '#/' },
   { id: 'go-daily', title: '打开日报', sub: '随手记与 Git', icon: <EditOutlined />, href: '#/daily' },
   { id: 'go-notes', title: '打开笔记', sub: '图文记录 · 跨设备同步', icon: <FileTextOutlined />, href: '#/notes' },
+  { id: 'go-novel', title: '打开小说', sub: '书架 · 写作台 · AI 搭子', icon: <BookOutlined />, href: '#/novel' },
   { id: 'go-devlog', title: '打开开发日志', sub: '按天写长文与自动总结', icon: <BookOutlined />, href: '#/devlog' },
   { id: 'go-generate', title: '打开周报', sub: '生成与精修', icon: <FundProjectionScreenOutlined />, href: '#/generate' },
   { id: 'go-todo', title: '打开待办', sub: '任务管理', icon: <CheckSquareOutlined />, href: '#/todo' },

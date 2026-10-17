@@ -276,12 +276,15 @@ class LlmRegistryTest(unittest.TestCase):
                 {"id": "c1", "provider": "not-a-vendor", "api_key": "k"}]}})
 
     def test_scene_connection_id_validated(self):
+        """未知连接 id 归一成空串（= 默认连接），不再 raise——连接被删后
+        残留的旧引用会把保存整体拦回滚，用户改什么设置都存不上（死锁）。"""
         self._two_conns()
-        with self.assertRaises(ApiError):
-            self.call("POST", "/api/settings", {"ai": {"ssh": {"connection_id": "nope"}}})
-        with self.assertRaises(ApiError):
-            self.call("POST", "/api/settings",
-                      {"report": {"llm": {"connection_id": "nope"}}})
+        self.call("POST", "/api/settings", {"ai": {"ssh": {"connection_id": "nope"}}})
+        self.call("POST", "/api/settings",
+                  {"report": {"llm": {"connection_id": "nope"}}})
+        _, view = self.call("GET", "/api/settings")
+        self.assertEqual(view["ai"]["ssh"]["connection_id"], "")
+        self.assertEqual(view["report"]["llm"]["connection_id"], "")
         # 空 = 默认连接，合法
         self.call("POST", "/api/settings", {"ai": {"ssh": {"connection_id": ""}}})
 

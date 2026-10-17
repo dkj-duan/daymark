@@ -140,6 +140,60 @@ class SettingsPayloadContractTest(unittest.TestCase):
             .read_text(encoding="utf-8")
         self.assertIn("targetLang", panel, "翻译 AI 面板缺目标语种选择行")
 
+    def test_remove_conn_clears_scene_refs(self):
+        """删除模型连接必须联动清空场景引用（ai.<scene>.connection_id /
+        review_connection_id 与 report.llm.connection_id）——不清的话后端
+        保存时按「连接不存在」整单回滚，设置再也保存不了（死锁）。"""
+        panel = (JS.parent / "settings" / "panels" / "LlmPanel.jsx") \
+            .read_text(encoding="utf-8")
+        self.assertIn("onConnRemoved", panel, "removeConn 没有回调清场景引用")
+        src = JS.read_text(encoding="utf-8")
+        self.assertIn("clearConnRefs", src, "SettingsPage 没接删除连接的引用清理")
+        self.assertIn("onConnRemoved={clearConnRefs}", src, "LlmPanel 没接上 clearConnRefs")
+        api = (pathlib.Path(__file__).resolve().parent.parent
+               / "vigil" / "api" / "settings.py").read_text(encoding="utf-8")
+        self.assertNotIn('raise ApiError(400, "所选的模型连接不存在', api,
+                         "_valid_conn_id 还在 raise：陈旧引用会把保存整体拦下")
+
+    def test_hotkey_save_backfill_is_field_scoped(self):
+        """热键保存的回填只合热键相关字段：整域替换会把用户在其它面板
+        未保存的修改无声回滚，「有未保存修改」标记也跟着消失（真实反馈）。"""
+        src = JS.read_text(encoding="utf-8")
+        self.assertIn("HOTKEY_FIELDS", src, "热键回填缺字段清单")
+        self.assertIn("mergeHotkeyFields", src, "热键回填没有走字段级合并")
+        # 踩过的坑：setS 整域替换 + baseline 整体重置
+        self.assertNotIn("report: d.report ?? old.report", src,
+                         "热键回填又在整域替换 report（会回滚未保存的修改）")
+        self.assertNotIn("clipboard: d.clipboard ?? old.clipboard", src,
+                         "热键回填又在整域替换 clipboard")
+        self.assertNotIn("JSON.stringify({\n            ...d,", src,
+                         "热键回填又把 baseline 整体重置（脏标记会凭空消失）")
+
+    def test_mail_password_clear_channel(self):
+        """SMTP 密码要有「清除」通道（password: null），与 LLM Key / GitHub
+        Token 同一掩码约定：不传 = 保持、null = 清除、非空 = 覆盖。"""
+        src = JS.read_text(encoding="utf-8")
+        self.assertIn("password: null", src,
+                      "doSave 没有发 password:null（旧密码永远删不掉）")
+        self.assertIn("mailPassClear", src, "SettingsPage 没有清除标记（分不出「保持/清除」）")
+        panel = (JS.parent / "settings" / "panels" / "MailPanel.jsx") \
+            .read_text(encoding="utf-8")
+        self.assertIn("onPassClear", panel, "MailPanel 没有「清除」按钮")
+
+    def test_beforeunload_guard_registered_once(self):
+        """beforeunload 守卫只挂一份（曾复制粘贴连排两个相同 effect）。"""
+        src = JS.read_text(encoding="utf-8")
+        self.assertEqual(src.count("beforeunload"), 2,
+                         "beforeunload 应恰好一对 add/remove，别重复注册")
+
+    def test_files_scene_max_tokens_default_is_2000(self):
+        """files 场景的 max_tokens 回落必须与 DEFAULTS 同值（2000）——
+        三处默认值漂移过：没保存过显示 4000、保存一次变 2000。"""
+        self.assertEqual(DEFAULTS["ai"]["files"]["max_tokens"], 2000)
+        src = JS.read_text(encoding="utf-8")
+        self.assertIn("max_tokens: s.ai?.files?.max_tokens ?? 2000", src,
+                      "files 的 payload 回落不是 2000（与 DEFAULTS 漂移）")
+
 
 if __name__ == "__main__":
     unittest.main()

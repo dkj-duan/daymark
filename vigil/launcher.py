@@ -188,6 +188,8 @@ ACTIONS = [
      "href": "#/records"},
     {"id": "act-notes", "kind": "page", "title": "打开笔记", "sub": "图文记录 · 跨设备同步",
      "href": "#/notes"},
+    {"id": "act-novel", "kind": "page", "title": "打开小说", "sub": "书架 / 写作台 / AI 搭子",
+     "href": "#/novel"},
     {"id": "act-todo", "kind": "page", "title": "打开待办", "sub": "任务管理",
      "href": "#/todo"},
     {"id": "act-clipboard", "kind": "page", "title": "打开剪贴板", "sub": "历史与置顶",
