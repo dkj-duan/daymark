@@ -3,8 +3,7 @@
    状态胶囊条、自研分段、.card + 卡片头、自制空态） */
 
 .mem-screen {
-  max-width: 1200px;
-  margin: 0 auto;
+  max-width: none;
   display: flex;
   flex-direction: column;
   gap: 14px;

@@ -203,7 +203,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : '（已关闭）'}
         />
         <div className="app-content">
-          <div className={`page page-enter${fit ? ' page-fit' : ''}`} key={page}>
+          <div className={`page page-enter${fit ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}`} key={page}>
             <ErrorBoundary key={page}>
             {TOOLBOX_TOOLS.includes(page) && (
               <div className="tb-backbar">

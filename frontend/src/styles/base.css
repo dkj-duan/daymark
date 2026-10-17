@@ -305,6 +305,10 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
   .page { max-width: 1760px; }
   .page.page-fit { max-width: none; }
   .page .page-toolbox { max-width: 1760px; }
+  /* 工具箱里的工作台页（App 外壳带 page-tool）铺满全屏：页内的根节点通常也带
+     .page，会被上面那条 1760 再夹一次——用户反馈「工具箱有些没适配全屏」就是它
+     （2559 下左右各空 ~520）。常规内容页（记录/笔记/小说…）仍然保持 1760。 */
+  .page.page-tool > .page { max-width: none; }
 }
 /* 旧页头类（.page-title / .page-title .sub / .page-bar）已随「页头唯一实现」下线，
    统一走 components/PageHead.jsx 的 .page-head —— 别再往回加 */

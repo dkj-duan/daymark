@@ -3,8 +3,7 @@
    字段分隔虚线、底部主操作区渐变托底） */
 
 .p2c-screen {
-  max-width: 1200px;
-  margin: 0 auto;
+  max-width: none;
   display: flex;
   flex-direction: column;
   gap: 14px;
