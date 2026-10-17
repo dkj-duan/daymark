@@ -188,8 +188,15 @@
   min-height: 0; overflow: hidden;
   display: grid; grid-template-rows: auto minmax(0,1fr); gap: var(--v4-gap);
 }
-/* 右栏：待办按内容自适应，状态/快捷面板填满剩余 */
-.v4-side { display: grid; grid-template-rows: auto minmax(0,1fr); gap: var(--v4-gap); min-height: 0; overflow: hidden; }
+/* 右栏两段：.v4-side＝时间（倒数日 / 人生进度），.v4-mid＝今天（待办 / 状态·日报·快捷）。
+   窄屏（两栏）时由 .v4-rail 把它们竖着并成一条右栏，顺序仍是「时间在前」；
+   超宽屏（≥2100）由媒体查询把 .v4-rail 拆开，两段各占一列。 */
+.v4-rail { display: flex; flex-direction: column; gap: var(--v4-gap); min-height: 0; overflow: hidden; }
+.v4-side, .v4-mid { display: flex; flex-direction: column; gap: var(--v4-gap); min-height: 0; }
+.v4-side { order: -1; flex: none; }
+.v4-mid { flex: 1 1 auto; min-height: 0; }
+.v4-mid > .v4-todo { flex: none; }
+.v4-mid > .v4-sum { flex: 1 1 auto; min-height: 0; }
 .v4-panel {
   border-radius: var(--v4-radius); background: var(--card); border: 1px solid var(--border);
   box-shadow: var(--shadow-1); padding: 14px 16px; min-height: 0; overflow: hidden;
@@ -202,7 +209,9 @@
 .v4-panel-head p { margin: 3px 0 0; font-size: 12px; color: var(--text3); }
 
 .v4-chart {
-  flex: none; height: clamp(132px, 20vh, 208px);
+  flex: none; height: clamp(132px, 20vh, 208px); width: 100%;
+  /* 7 根柱子不需要整屏宽：大屏上封顶并居中，否则每格被拉到 200px+，柱间空隙比柱还宽 */
+  max-width: 1040px; margin-inline: auto;
   display: grid; grid-template-columns: repeat(7,minmax(0,1fr));
   gap: 8px; align-items: end; padding: 4px 0 2px;
 }
@@ -218,7 +227,7 @@
 .v4-bar-val { font-size: 11px; color: var(--text3); min-height: 14px; font-variant-numeric: tabular-nums; }
 .v4-bar-val.today { color: var(--purple); font-weight: 700; }
 .v4-bar-well {
-  flex: 1; width: 100%; max-width: 26px; border-radius: 8px 8px 3px 3px;
+  flex: 1; width: 100%; max-width: 40px; border-radius: 8px 8px 3px 3px;
   background: var(--surface-3); display: flex; align-items: flex-end; overflow: hidden;
   transition: background var(--dur-fast) var(--ease);
 }
@@ -403,6 +412,25 @@
 .c-blue { color: var(--primary) !important; }
 .c-orange { color: var(--orange) !important; }
 
+/* 超宽屏（≥2100）：右栏拆成两列——中＝今天（待办 / 状态·日报·快捷），右＝时间（倒数日 / 人生）。
+   原来是「1fr + 292 固定右栏」，2559 下主栏被拉到 1987、柱子槽 272px、右栏仍是一条细缝；
+   拆三栏后各列都在可读宽度内。
+   阈值定 2100 而不是 1680：三栏会让主栏从「1fr」缩到六成，1680 时主栏只剩 ~640
+   （比 1600 的两栏还窄），图表和提交行都被挤扁；2100 起主栏才稳在 900 以上。 */
+@media (min-width: 2100px) {
+  .v4-body { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 320px; }
+  .v4-rail { display: contents; }
+  /* DOM 里 .v4-side 在前（窄屏顺序需要），宽屏要「今天」在中、「时间」在最右 */
+  .v4-mid { order: 1; }
+  .v4-side { order: 2; }
+  .v4-side, .v4-mid { flex: none; overflow: hidden; }
+  /* 中栏：待办吃掉剩余高度；右栏：倒数日吃掉剩余高度（列表自己滚） */
+  .v4-mid > .v4-todo { flex: 1 1 auto; min-height: 0; }
+  .v4-mid > .v4-sum { flex: none; }
+  .v4-side > .v4-cd { flex: 1 1 auto; min-height: 0; }
+  .v4-cd-list { overflow-y: auto; }
+}
+
 /* 中等窗口：右栏略收窄，给主栏让位 */
 @media (max-width: 1280px) {
   .home-v4 { --v4-gap: 10px; }
@@ -416,7 +444,7 @@
   .v4-head-acts { justify-content: flex-start; }
   .v4-body { grid-template-columns: 1fr; overflow: visible; }
   .v4-main { grid-template-rows: auto auto; overflow: visible; }
-  .v4-side { grid-template-rows: auto auto; overflow: visible; }
+  .v4-rail, .v4-side, .v4-mid { overflow: visible; }
   .v4-track { min-height: 240px; }
   .v4-commits { min-height: 240px; }
   .v4-todo-list { max-height: 180px; }
@@ -429,7 +457,7 @@
 @media (max-height: 780px) {
   .app-content:has(.home-v4) { overflow: auto; }
   .home-v4 { height: auto; overflow: visible; }
-  .v4-main, .v4-side { overflow: visible; }
+  .v4-main, .v4-rail, .v4-side, .v4-mid { overflow: visible; }
   .v4-chart { height: 150px; }
   .v4-todo-list { max-height: 132px; }
 }
@@ -467,3 +495,29 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .v4-cd-date { font-size: 11px; color: var(--text3); }
+
+/* 迷你人生进度：条本体是 LifeBar（样式在 life-bar.css，组件自带），这里只管排版 */
+.v4-life-num { display: flex; align-items: baseline; gap: 8px; margin-bottom: 9px; }
+.v4-life-num b {
+  font-size: 26px; font-weight: 800; line-height: 1; letter-spacing: -.02em;
+  color: var(--text); font-variant-numeric: tabular-nums;
+}
+.v4-life-num span { font-size: 12px; color: var(--text3); }
+.v4-life-foot {
+  display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  margin-top: 7px; font-size: 11.5px; color: var(--text3);
+}
+.v4-life-set {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text3);
+  font-size: 12.5px;
+  line-height: 1.6;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.v4-life-set:hover { color: var(--primary); border-color: var(--primary); }

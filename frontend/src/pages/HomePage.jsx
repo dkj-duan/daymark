@@ -3,11 +3,13 @@ import { App as AntApp } from 'antd';
 import {
   ArrowRightOutlined, CalendarOutlined, CheckOutlined, CheckSquareOutlined,
   ClockCircleOutlined, FileTextOutlined, FundProjectionScreenOutlined,
-  GithubOutlined, PictureOutlined, PlusOutlined, SendOutlined,
+  GithubOutlined, HourglassOutlined, PictureOutlined, PlusOutlined, SendOutlined,
   SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { leftNumber, nextDayText } from '../features/countdown/dates.js';
+import { fmtDays, fmtPct } from '../features/life/format.js';
+import LifeBar from '../features/life/LifeBar.jsx';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../lib/api.js';
 import FlipClock from '../components/FlipClock.jsx';
@@ -71,6 +73,7 @@ export default function HomePage({ profile, go }) {
   const [ready, setReady] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
   const [cDays, setCDays] = useState([]);          // 倒数日：最近要到的几个
+  const [lifeData, setLifeData] = useState(null);  // 人生进度：迷你那一条
 
   const now = dayjs();
   const monday = now.startOf('isoWeek');
@@ -110,12 +113,13 @@ export default function HomePage({ profile, go }) {
   }, []);
 
   const loadLists = useCallback(async () => {
-    const [git, td, st, de, cds] = await Promise.all([
-      api('GET', '/api/report/entries?source=git&order=desc&page_size=8').catch(() => null),
+    const [git, td, st, de, cds, lf] = await Promise.all([
+      api('GET', '/api/report/entries?source=git&order=desc&page_size=40').catch(() => null),
       api('GET', '/api/todos?view=today&page_size=5').catch(() => null),
       api('GET', '/api/stats?range=week').catch(() => null),
       api('GET', `/api/report/entries?source=manual&day=${dayjs().format('YYYY-MM-DD')}&order=desc&page_size=4`).catch(() => null),
       api('GET', '/api/countdowns').catch(() => null),
+      api('GET', '/api/life').catch(() => null),
     ]);
     if (git) {
       setGitCommits(git.entries || []);
@@ -129,6 +133,7 @@ export default function HomePage({ profile, go }) {
     if (st) setStats(st);
     if (de) setDailyEntries(de.entries || []);
     if (cds) setCDays(cds.items || []);
+    if (lf) setLifeData(lf);
   }, []);
 
   /* 用户操作后要立刻看到结果：两类都刷新一次 */
@@ -432,7 +437,7 @@ export default function HomePage({ profile, go }) {
                   <PlusOutlined />
                   <span>添加本地仓库，提交会自动进日报</span>
                 </button>
-              ) : gitCommits.slice(0, 8).map((c) => (
+              ) : gitCommits.map((c) => (
                 <button
                   key={c.id}
                   type="button"
@@ -447,7 +452,7 @@ export default function HomePage({ profile, go }) {
                 </button>
               ))}
             </div>
-            {gitTotal > 8 && (
+            {gitTotal > gitCommits.length && (
               <button type="button" className="v4-commits-more v4-link" onClick={() => go('#/git')}>
                 查看全部 {gitTotal} 条 <ArrowRightOutlined />
               </button>
@@ -455,6 +460,9 @@ export default function HomePage({ profile, go }) {
           </section>
         </div>
 
+        {/* 宽屏（≥1680）拆三栏：左＝轨迹+提交，中＝今日待办+日报状态，右＝时间（倒数日/人生）。
+            窄屏由 .v4-rail 把中/右两组合并成一条右栏，顺序仍是「时间在前、今天在后」。 */}
+        <div className="v4-rail">
         <div className="v4-side">
           {nearestDays.length ? (
             <section className="v4-panel v4-cd enter" style={{ '--d': '150ms' }}>
@@ -486,6 +494,38 @@ export default function HomePage({ profile, go }) {
               </div>
             </section>
           ) : null}
+          <section className="v4-panel v4-life enter" style={{ '--d': '165ms' }}>
+            <div className="v4-panel-head">
+              <div>
+                <h2>
+                  <HourglassOutlined />
+                  人生进度
+                </h2>
+              </div>
+              <button type="button" className="v4-link" onClick={() => go('#/life')}>
+                细看 <ArrowRightOutlined />
+              </button>
+            </div>
+            {lifeData?.life?.ok ? (
+              <>
+                <div className="v4-life-num">
+                  <b>{fmtPct(lifeData.life.pct)}</b>
+                  <span>{lifeData.life.age} 岁 · 走过 {fmtDays(lifeData.life.lived_days)} 天</span>
+                </div>
+                <LifeBar pct={lifeData.life.pct} tone="primary" thin showPct={false} />
+                <div className="v4-life-foot">
+                  <span>还剩 {fmtDays(lifeData.life.left_days)} 天</span>
+                  <span>距 {lifeData.life.milestone.label} 还有 {lifeData.life.milestone.text}</span>
+                </div>
+              </>
+            ) : (
+              <button type="button" className="v4-life-set" onClick={() => go('#/life')}>
+                填一个出生日期，看看这一生长度走到了哪儿
+              </button>
+            )}
+          </section>
+        </div>
+        <div className="v4-mid">
           <section className={`v4-panel v4-todo enter${overdue ? ' warn' : ''}`} style={{ '--d': '180ms' }}>
             <div className="v4-panel-head">
               <div>
@@ -633,6 +673,7 @@ export default function HomePage({ profile, go }) {
               </button>
             </div>
           </section>
+        </div>
         </div>
       </div>
     </div>
