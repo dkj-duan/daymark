@@ -144,13 +144,14 @@ export default function DecisionPage({ initialTool }) {
       <>
         <div className="dc-field">
           <span>正面</span>
+          {/* 允许清空（真实反馈）：默认值只在展示/抛掷时回落，别在输入时顶回去 */}
           <Input maxLength={8} value={faces[0]} className="dc-w-sm"
-            onChange={(e) => setFaces([e.target.value || '正面', faces[1]])} />
+            onChange={(e) => setFaces([e.target.value, faces[1]])} />
         </div>
         <div className="dc-field">
           <span>反面</span>
           <Input maxLength={8} value={faces[1]} className="dc-w-sm"
-            onChange={(e) => setFaces([faces[0], e.target.value || '反面'])} />
+            onChange={(e) => setFaces([faces[0], e.target.value])} />
         </div>
         <div className="dc-chips">
           {COIN_PRESETS.map((p) => (
@@ -234,7 +235,13 @@ export default function DecisionPage({ initialTool }) {
       />
 
       <div className="dc-stage">
-        {tool === 'coin' && <CoinStage faces={faces} onResult={onResult} play={play} />}
+        {tool === 'coin' && (
+          <CoinStage
+            faces={[(faces[0] || '').trim() || '正面', (faces[1] || '').trim() || '反面']}
+            onResult={onResult}
+            play={play}
+          />
+        )}
         {tool === 'dice' && <DiceStage count={diceCount} onResult={onResult} play={play} />}
         {tool === 'wheel' && <WheelStage items={wheelItems} onResult={onResult} play={play} />}
         {/* 结果就放在台面底部：物件再大也压不到它（6 颗骰子那版压过） */}
