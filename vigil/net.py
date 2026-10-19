@@ -134,7 +134,7 @@ def refresh() -> bool:
         if cur == _seen:         # 别的线程已经刷过了
             return False
         urllib.request.install_opener(urllib.request.build_opener(
-            _BypassHandler(), urllib.request.ProxyHandler(cur)))
+            _BypassHandler(), _VigilProxyHandler(cur)))
         _seen = dict(cur)
     if cur:
         shown = cur.get("https") or cur.get("http") or next(iter(cur.values()))
@@ -208,3 +208,22 @@ class _BypassHandler(urllib.request.BaseHandler):
         req.set_proxy(host, req.type)
         req._tunnel_host = None
         return req
+
+
+class _VigilProxyHandler(urllib.request.ProxyHandler):
+    """ProxyHandler，但「该不该绕过」用本项目口径判定。
+
+    stdlib 的 `proxy_open` 自己也做了一次 bypass 检查，用的是 stdlib 的
+    `proxy_bypass()`——Windows 上只认注册表 ProxyOverride。用户没配
+    `127.*`（默认空就是没配）时，`_BypassHandler` 刚把本机请求还原成直连，
+    ProxyHandler 又按「不绕过」把死代理套回去，本机请求照样连不上。
+    2026-10-19 实测：系统代理指向已关闭的端口时，`http://127.0.0.1:PORT/`
+    直接被丢给死代理（WinError 10061），局域网共享/自更新回环全断。
+
+    所以这里覆写 proxy_open，让绕过判定统一走模块级的 `proxy_bypass()`
+    （先认本机地址，再问 ProxyOverride/no_proxy）。"""
+
+    def proxy_open(self, req, proxy, type):
+        if proxy_bypass(_host_of(req)):
+            return None
+        return super().proxy_open(req, proxy, type)

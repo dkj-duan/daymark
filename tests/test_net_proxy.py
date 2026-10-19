@@ -213,6 +213,31 @@ class BypassAndSwitchTest(unittest.TestCase):
         self.assertEqual(errors, [], f"并发刷新下出现撕裂/错误：{errors[:5]}")
 
 
+class ProxyHandlerBypassTest(unittest.TestCase):
+    """ProxyHandler 自己的 bypass 判定必须用项目口径，而不是 stdlib 的。
+
+    2026-10-19 实测：注册表 ProxyOverride 为空（用户没配 127.*）时，stdlib
+    proxy_bypass 对本机返回 False，ProxyHandler 会把刚还原成直连的请求重新
+    套上代理——系统代理一挂，局域网共享和自更新回环全断。"""
+
+    def setUp(self):
+        self.proxy = "http://127.0.0.1:9"     # 端口 9 必然连不上，只关心判定
+        self.handler = net._VigilProxyHandler({"http": self.proxy})
+
+    def test_local_host_bypasses_even_without_proxy_override(self):
+        req = urllib.request.Request("http://127.0.0.1:8686/api/x")
+        with mock.patch("urllib.request.proxy_bypass", return_value=False):
+            # 返回 None 只是「链上继续」，真正要看的是 req 有没有被改写
+            self.assertIsNone(self.handler.proxy_open(req, self.proxy, "http"))
+        self.assertEqual(req.host, "127.0.0.1:8686")
+
+    def test_public_host_still_uses_proxy(self):
+        req = urllib.request.Request("http://example.com/a")
+        with mock.patch("urllib.request.proxy_bypass", return_value=False):
+            self.handler.proxy_open(req, self.proxy, "http")
+        self.assertEqual(req.host, "127.0.0.1:9")
+
+
 class InstallTest(unittest.TestCase):
     """install()：替换全局 urlopen 且幂等；入口必须真的调用它。"""
 
