@@ -152,8 +152,13 @@ DEFAULTS: dict[str, Any] = {
         "window_hwnd": 0,          # 窗口模式：上次录的窗口句柄
         "speaker": False,          # 系统声音（WASAPI loopback）
         "show_cursor": True,       # 操作录制：鼠标高亮圈
-        "show_click": True,        # 操作录制：点击高亮（半透明圆，淡出）
+        "show_click": True,        # 操作录制：点击高亮（录制时实时画在注解层上）
         "show_keys": True,         # 操作录制：按键气泡
+        # 采集链（2026-10 采集核心改造）：auto 一律按机器实测探测，探测不过就降级
+        "engine": "auto",          # auto / ddagrab（桌面复制）/ gdigrab
+        "encoder": "auto",         # auto / x264 / nvenc / amf / qsv
+        "quality": "balanced",     # fast / balanced / high
+        "segment_sec": 300,        # 分段秒数：崩溃/断电只丢当前段；0 = 单文件老行为
         "record_hotkey": "ctrl+alt+r",
         "record_hotkey_enabled": True,
     },
@@ -620,6 +625,17 @@ def record_view(stored: dict | None) -> dict:
         "show_cursor": bool(raw.get("show_cursor", True)),
         "show_click": bool(raw.get("show_click", True)),
         "show_keys": bool(raw.get("show_keys", True)),
+        # 采集链：值域收在这里，调用方（record_tools）不再各自兜底
+        "engine": (str(raw.get("engine") or "auto").lower()
+                   if str(raw.get("engine") or "auto").lower()
+                   in ("auto", "ddagrab", "gdigrab") else "auto"),
+        "encoder": (str(raw.get("encoder") or "auto").lower()
+                    if str(raw.get("encoder") or "auto").lower()
+                    in ("auto", "x264", "nvenc", "amf", "qsv") else "auto"),
+        "quality": (str(raw.get("quality") or "balanced").lower()
+                    if str(raw.get("quality") or "balanced").lower()
+                    in ("fast", "balanced", "high") else "balanced"),
+        "segment_sec": _clamp_field(raw, "segment_sec", 0, 3600, 300),
         "record_hotkey": str(raw.get("record_hotkey") or "ctrl+alt+r"),
         "record_hotkey_enabled": bool(raw.get("record_hotkey_enabled", True)),
     }

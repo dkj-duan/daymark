@@ -1,11 +1,16 @@
-"""屏幕录制：FFmpeg gdigrab 采集 → H.264 MP4。
+"""屏幕录制：DXGI 桌面复制（ddagrab）优先 → H.264 MP4，分段落盘 + 秒级收尾。
 
 - monitors()：EnumDisplayMonitors 枚举（物理像素，虚拟桌面坐标体系，
   与截图遮罩一致；gdigrab 实测按物理像素采样）
-- build_ffmpeg_cmd()：纯函数参数组装（表驱动测试覆盖）
+- vigil/tools/record_capture.py：采集源/编码器探测与 ffmpeg 参数组装（纯函数）
 - start/stop：状态机 idle → selecting(区域) → countdown(倒计时) → recording
 - 悬浮条：tkinter 无边框置顶小窗（倒计时/计时/停止/取消），线程内自洽
 - pick_region()：微信式亮区框选（复用截图遮罩的视觉语言），确认后回调
+
+长录制的三条硬要求（都是这轮的设计约束，别再改回去）：
+① 分段写盘（默认 5 分钟一段，碎片化 MP4）——进程被杀最多丢当前段；
+② ffmpeg 意外退出自动续段重启，并在状态里留痕（不许静默变短）；
+③ 收尾只做 concat + 视频流 copy，不重编码——一小时的录像也是秒级。
 
 录制与截图 OCR 互不持锁，但同一时刻全局只允许一个录制任务（_record_lock）。
 """
@@ -20,12 +25,19 @@ import subprocess
 import threading
 import time
 
+from .tools import record_capture as cap
 from .tools.ocr_tools import _ensure_dpi_aware, _virtual_origin
 
 log = logging.getLogger("vigil.record")
 
 _SNIP_FONT = "Microsoft YaHei UI"
 _BORDER = "#2e7cf6"
+# 采集进程意外退出的自动重启上限（超过就说明不是偶发，别死磕）
+_MAX_RESTARTS = 3
+# 磁盘守卫：剩余空间不够再录 60 秒，或不足 300MB，就优雅收尾保住已有内容
+_MIN_FREE_SEC = 60
+_MIN_FREE_BYTES = 300 * 1024 * 1024
+_DISK_CHECK_SEC = 15
 
 
 class RecordError(Exception):
@@ -522,46 +534,149 @@ def _exclude_from_capture(widget_or_hwnd) -> bool:
 
 # ============================ 参数组装（纯函数） ============================
 
-def build_ffmpeg_cmd(ffmpeg: str, out_path: str, *, x: int, y: int, w: int, h: int,
-                     fps: int = 30, window_hwnd: int | None = None,
-                     capture_size: tuple | None = None) -> list[str]:
-    """视频采集命令。屏幕/区域 = gdigrab desktop；窗口模式给 capture_size
-    （_window_capture_size 的结果）时走 PrintWindow 管道采集——gdigrab 的
-    hwnd 模式抓 GPU 合成窗口（Chrome/WebView2 等）是全黑，已弃用为主路径，
-    仅保留为取不到窗口尺寸时的回落（capture_size=None 时走旧 hwnd 命令）。
+def build_ffmpeg_cmd(ffmpeg: str, out_path: str, *, x: int = 0, y: int = 0,
+                     w: int = 0, h: int = 0, fps: int = 30,
+                     window_hwnd: int | None = None,
+                     capture_size: tuple | None = None,
+                     src: dict | None = None, encoder: str = "libx264",
+                     quality: str = "balanced", segment_sec: int = 0,
+                     start_number: int = 0) -> list[str]:
+    """录制命令组装——真正的组装在 record_capture，这里只做新旧两套入参的映射。
 
-    时基用 -fps_mode cfr 恒定帧率：实测 vfr 时基错乱（22fps/60tbr）会让
-    Windows 媒体播放器等严格播放器黑屏只剩声音。
-    候选引擎取舍记录：ddagrab（Desktop Duplication）GPU 抓帧静止桌面不产帧
-    （AcquireNextFrame 超时丢帧，产物时长只到最后一次画面变化）；nvenc 接
-    gdigrab 的 bgra 系统内存帧上传低效（~16fps，实测）——均弃用。"""
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
-    if window_hwnd and capture_size:
-        # 窗口模式（PrintWindow 管道）：Python 侧 _window_capture_thread 按
-        # 墙钟把 BGRA 帧写进 stdin；尺寸取启动时的扩展框架边界
-        cw, ch = int(capture_size[0]), int(capture_size[1])
-        cmd += ["-f", "rawvideo", "-pixel_format", "bgra",
-                "-video_size", f"{cw}x{ch}",
-                "-framerate", str(int(fps)), "-i", "pipe:0"]
-    elif window_hwnd:
-        # 回落：取不到窗口尺寸（窗口刚关/被沙箱挡住）走旧 gdigrab hwnd，
-        # GPU 窗口会黑但经典窗口仍有内容
-        cmd += ["-f", "gdigrab", "-framerate", str(int(fps)),
-                "-i", f"hwnd={int(window_hwnd)}"]
+    老调用（x/y/w/h + window_hwnd/capture_size）保持兼容：单文件、libx264。
+    新链路传 src + encoder + quality + segment_sec（分段 + 硬件编码器）。
+
+    引擎取舍更新（2026-10 实测，别再照旧注释回退）：
+    - ddagrab（DXGI 桌面复制）升为主路径：静止桌面不产帧的老毛病出在
+      dup_frames 的默认值上，现版本默认 true，实测 6 秒满 179 帧、时长正确；
+      同场景 gdigrab 只有 168 帧（28fps，掉帧）。
+    - 硬件编码器**必须探测**：本机 RTX 2060 的驱动只提供 NVENC API 13.0，
+      ffmpeg 9 要求 13.1，直接不可用；探测不过就用 libx264。
+    - 窗口模式仍走 PrintWindow 管道（要能跟住被移动的窗口），取不到尺寸时
+      回落 gdigrab hwnd（GPU 合成窗口会黑，但总比录不到强）。"""
+    if src is None:
+        if window_hwnd and capture_size:
+            src = cap.pipe_source(capture_size[0], capture_size[1])
+        elif window_hwnd:
+            src = cap.hwnd_source(window_hwnd)
+        else:
+            src = cap.gdigrab_source(x, y, w, h)
+    return cap.build_record_cmd(ffmpeg, out_path, src, fps=fps, encoder=encoder,
+                                quality=quality, segment_sec=segment_sec,
+                                start_number=start_number)
+
+
+_probe_cache: dict = {"key": "", "dda_map": {}, "encoders": {}}
+
+
+def _dda_map(ffmpeg: str) -> dict[int, int]:
+    """显示器索引 → DDA 输出号。进程内缓存，屏幕布局变了才重探。"""
+    ms = monitors()
+    key = ffmpeg + "|" + ";".join(
+        f"{m['x']},{m['y']},{m['w']}x{m['h']}" for m in ms)
+    if _probe_cache["key"] != key:
+        try:
+            _probe_cache["dda_map"] = cap.probe_dda_map(ffmpeg, ms)
+        except Exception:
+            log.warning("桌面复制探测异常，本轮录制走 gdigrab", exc_info=True)
+            _probe_cache["dda_map"] = {}
+        _probe_cache["key"] = key
+    return _probe_cache["dda_map"]
+
+
+def _pick_encoder(ffmpeg: str, src: dict, prefer: str, fps: int,
+                  quality: str, block: bool = True) -> str:
+    """编码器探测缓存：同一（偏好, 源类型, 画质, 帧率）只探一次（每个候选 1 秒）。
+
+    block=False 时**绝不等探测**：拿不到缓存就先用 libx264 开录，同时把探测
+    丢到后台线程——探测三个硬件候选要 3 秒，卡在开录前就是把用户开头 3 秒
+    录丢了（长录制改造首先不能丢内容）。用户显式点名硬件编码器时（block=True）
+    才同步等，那是他选的，等一秒也要照办。"""
+    key = (prefer, src["kind"], quality, fps)
+    cached = _probe_cache["encoders"].get(key)
+    if cached:
+        return cached
+    if not block:
+        threading.Thread(target=_pick_encoder,
+                         args=(ffmpeg, src, prefer, fps, quality),
+                         name="vigil-enc-probe", daemon=True).start()
+        return "libx264"
+    try:
+        _probe_cache["encoders"][key] = cap.pick_encoder(
+            ffmpeg, src, prefer, fps, quality)
+    except Exception:
+        log.warning("编码器探测异常，用 libx264", exc_info=True)
+        _probe_cache["encoders"][key] = "libx264"
+    return _probe_cache["encoders"][key]
+
+
+def warm_capture_probe(ffmpeg: str) -> None:
+    """录制页加载时预热探测：显示器映射 + 自动档编码器，都缓存起来。"""
+    if not ffmpeg:
+        return
+
+    def _warm():
+        try:
+            _dda_map(ffmpeg)
+            # 只预热默认档：硬件支持与否与画质参数无关，三档都探一遍是白烧 CPU
+            _pick_encoder(ffmpeg, cap.gdigrab_source(0, 0, 640, 360),
+                          "auto", 30, "balanced")
+        except Exception:
+            log.info("采集能力预热失败（录制时再按需探测）", exc_info=True)
+
+    threading.Thread(target=_warm, name="vigil-cap-warm", daemon=True).start()
+
+
+def capture_info(ffmpeg: str) -> dict:
+    """录制页要显示的采集能力（探测结果进程内缓存，不重复花钱）。
+
+    只报「这台机器有什么」，不报「这次用了什么」——后者在 status().pipeline。"""
+    if not ffmpeg:
+        return {"ffmpeg": False, "ddagrab": [], "encoders": ["libx264"]}
+    try:
+        mapped = _dda_map(ffmpeg)
+    except Exception:
+        log.warning("采集能力探测失败，界面按无桌面复制显示", exc_info=True)
+        mapped = {}
+    try:
+        hw = cap.built_in_encoders(ffmpeg)
+    except Exception:
+        log.warning("编码器清单读取失败", exc_info=True)
+        hw = []
+    return {"ffmpeg": True,
+            "ddagrab_monitors": sorted(mapped),
+            "ddagrab_available": bool(mapped),
+            "encoders": ["libx264"] + hw}
+
+
+def _pipeline_for(ffmpeg: str, meta: dict, rect: tuple, capture_size) -> dict:
+    """这一录的采集源 / 编码器 / 分段秒数。探测失败一律降级，绝不录不了。"""
+    mode = str(meta.get("mode") or "screen")
+    engine = str(meta.get("engine") or "auto")
+    quality = str(meta.get("quality") or "balanced")
+    prefer = str(meta.get("encoder") or "auto")
+    fps = int(meta.get("fps") or 30)
+    try:
+        seg_sec = int(meta.get("segment_sec") or cap.DEFAULT_SEGMENT_SEC)
+    except (TypeError, ValueError):
+        seg_sec = cap.DEFAULT_SEGMENT_SEC
+    if seg_sec and seg_sec < cap.MIN_SEGMENT_SEC:
+        seg_sec = cap.MIN_SEGMENT_SEC
+    if mode == "window":
+        src = (cap.pipe_source(capture_size[0], capture_size[1])
+               if capture_size else cap.hwnd_source(int(meta.get("window_hwnd") or 0)))
     else:
-        cmd += ["-f", "gdigrab", "-framerate", str(int(fps)),
-                "-offset_x", str(int(x)), "-offset_y", str(int(y)),
-                "-video_size", f"{int(w)}x{int(h)}",
-                "-i", "desktop"]
-    # 恒定帧率输出（输出选项！放 -i 之后会被归给下一个输入而秒退）；
-    # 奇数宽高会让 yuv420p 编码器打不开（窗口尺寸不可预知，已实翻车），
-    # 偶数化裁一行/列像素无感知
-    cmd += ["-fps_mode", "cfr", "-r", str(int(fps)),
-            "-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-pix_fmt", "yuv420p"]
-    cmd += ["-movflags", "+faststart", "-y", out_path]
-    return cmd
+        src = cap.pick_source(mode, rect, monitors(),
+                              {} if engine == "gdigrab" else _dda_map(ffmpeg),
+                              engine=engine)
+    encoder = _pick_encoder(ffmpeg, src, prefer, fps, quality,
+                            block=(prefer != "auto"))
+    info = {"source": src["kind"], "output_idx": src.get("output_idx"),
+            "encoder": encoder, "quality": quality, "segment_sec": seg_sec,
+            "fps": fps}
+    log.info("采集链：%s", info)
+    return {"src": src, "encoder": encoder, "quality": quality,
+            "segment_sec": seg_sec, "info": info}
 
 
 def speaker_loopback() -> tuple | None:
@@ -727,73 +842,22 @@ def mic_devices(ffmpeg: str) -> list[str]:
         return []
 
 
-# ---------- 点击高亮：事件收集 + 收尾混流时烧进成片 ----------
+# ---------- 点击高亮：录制时实时画在注解层上 ----------
 #
-# gdigrab 实测采不到逐像素 alpha 的分层窗口（ULW 推帧成功但成片零命中），
-# 画布点阵同样进不了视频。所以点击高亮不在屏幕上画：录制约 0.3 秒的注解
-# 轮询只记录点击事件（相对视频时间 + 画面坐标），收尾混流时用 ffmpeg
-# overlay 把软边光斑按时间轴合成进视频——确定性进成片，三种模式通吃。
-
-_click_events: list[tuple[float, int, int]] = []
-_CLICK_EVENTS_MAX = 24       # overlay 滤镜链上限（3 段/次 × 24 次 = 72 个节点）
-_FX_PNG_SIZE = 96
-
-
-def _render_fx_pngs(directory: str) -> list[str]:
-    """三段淡出光斑 PNG（直通 alpha，ffmpeg overlay 用）：
-    出现（小而亮）→ 扩散（中）→ 消散（大而淡）。"""
-    from PIL import Image
-    half = _FX_PNG_SIZE / 2
-    stages = ((0.32, 0.92), (0.46, 0.50), (0.60, 0.20))   # (半径系数, alpha 峰值)
-    paths = []
-    for i, (r_k, a_peak) in enumerate(stages):
-        radius = half * r_k
-        img = Image.new("RGBA", (_FX_PNG_SIZE, _FX_PNG_SIZE), (0, 0, 0, 0))
-        px = img.load()
-        for y in range(_FX_PNG_SIZE):
-            dy = y - half + 0.5
-            for x in range(_FX_PNG_SIZE):
-                dx = x - half + 0.5
-                d2 = (dx * dx + dy * dy) / (radius * radius)
-                if d2 < 1.0:
-                    a = int(255 * a_peak * ((1 - d2) ** 1.4))
-                    px[x, y] = (255, 205, 60, a)
-        path = os.path.join(directory, f"vigil-fx-{i}.png")
-        img.save(path)
-        paths.append(path)
-    return paths
-
-
-_FX_STAGE_TTL = 0.44   # 单次点击动画总时长（秒）
-
-
-def _click_overlay_filter(events: list, png_start_idx: int) -> tuple[str, str]:
-    """点击事件 → overlay 滤镜段。返回 (滤镜串, 末视频标签)。
-    每次点击 3 段（出现/扩散/消散），按 enable=时间窗切换三张 PNG。
-    同一输入垫只能被消费一次：PNG 先 split 出每个点击一份。"""
-    n = max(1, len(events))
-    seg = _FX_STAGE_TTL / 3
-    parts = []
-    for k in range(3):
-        outs = "".join(f"[s{k}_{i}]" for i in range(n))
-        parts.append(f"[{png_start_idx + k}:v]split={n}{outs}")
-    label = "[0:v]"
-    for i, (t, x, y) in enumerate(events):
-        px, py = int(x) - _FX_PNG_SIZE // 2, int(y) - _FX_PNG_SIZE // 2
-        for k in range(3):
-            t0, t1 = t + k * seg, t + (k + 1) * seg
-            nxt = f"[cv{i}_{k}]"
-            parts.append(f"{label}[s{k}_{i}]overlay=x={px}:y={py}"
-                         f":enable='between(t,{t0:.3f},{t1:.3f})'{nxt}")
-            label = nxt
-    return ";".join(parts), label
+# 以前只记事件、收尾用 ffmpeg overlay 烧进成片，代价是**整条视频重编码**
+# （长录像要等几分钟）。现在采集走桌面复制合成后的画面，注解层（色键窗口）
+# 本来就会被录进去——按键气泡就是这么进的成片，点击高亮同理，直接实时画，
+# 收尾永远只做 concat + 流拷贝。见 _record_ui_thread 的 _show_click_ring。
 
 
 _record_lock = threading.RLock()
 _st: dict = {"state": "idle", "proc": None, "out_path": "", "started_at": 0,
              "abort": None, "ui_q": None, "ui_thread": None, "meta": {},
              "tmp_path": "", "errlog": None, "errlog_path": None,
-             "last_check": None}
+             "last_check": None,
+             # 长录制守护用：段目录、下一段序号、重启次数、是否收到停止请求
+             "seg_dir": "", "seg_next": 0, "restarts": 0, "stopping": False,
+             "pipeline": {}, "note": ""}
 _storage = None
 
 
@@ -809,7 +873,14 @@ def status() -> dict:
         out = {"state": st, "elapsed_ms": 0,
                "output": _st["out_path"] if st in ("recording", "finalizing") else "",
                "mode": (_st.get("meta") or {}).get("mode", ""),
-               "check": _st.get("last_check")}
+               "check": _st.get("last_check"),
+               # 采集链与守护状态：用户要能看见「现在用的是哪条链、断过没有」，
+               # 不许出问题时只能靠猜
+               "pipeline": _st.get("pipeline") or {},
+               "segments": len(_st.get("seg_dir") and
+                               cap.list_segments(_st["seg_dir"]) or []),
+               "restarts": int(_st.get("restarts") or 0),
+               "note": _st.get("note") or ""}
         if st == "countdown":
             out["countdown_left_ms"] = max(
                 0, int((_st["countdown_until"] - time.time()) * 1000))
@@ -880,7 +951,6 @@ def start_record(cfg: dict, ffmpeg: str) -> dict:
             raise RecordError("已有录制任务进行中", 409)
         if not ffmpeg:
             raise RecordError("未找到 FFmpeg：请到「视频处理」页一键安装")
-        _click_events.clear()
         fps = int(cfg.get("fps") or 30)
         if fps not in (15, 24, 25, 30, 60):
             fps = 30
@@ -908,6 +978,11 @@ def start_record(cfg: dict, ffmpeg: str) -> dict:
                 "show_cursor": bool(cfg.get("show_cursor", True)),
                 "show_click": bool(cfg.get("show_click", True)),
                 "show_keys": bool(cfg.get("show_keys", True)),
+                "engine": str(cfg.get("engine") or "auto"),
+                "encoder": str(cfg.get("encoder") or "auto"),
+                "quality": str(cfg.get("quality") or "balanced"),
+                "segment_sec": int(cfg.get("segment_sec") or
+                                   cap.DEFAULT_SEGMENT_SEC),
                 "output_dir": str(cfg.get("output_dir") or "")}
         _st["meta"] = meta
         _st["ffmpeg"] = ffmpeg
@@ -1196,6 +1271,253 @@ def _pick_region_flow():
             _st["state"] = "idle"
 
 
+def _seg_dir_of(out_path: str, segment_sec: int) -> str:
+    return os.path.dirname(cap.segment_pattern(out_path, segment_sec))
+
+
+def _launch_capture(ffmpeg: str, out_path: str, meta: dict, pipeline: dict,
+                    seg_start: int, errlog) -> subprocess.Popen:
+    """起一个采集进程；分段模式下从 seg_start 号接着写。"""
+    cmd = build_ffmpeg_cmd(ffmpeg, out_path, src=pipeline["src"],
+                           encoder=pipeline["encoder"],
+                           quality=pipeline["quality"],
+                           fps=int(meta.get("fps") or 30),
+                           segment_sec=pipeline["segment_sec"],
+                           start_number=seg_start)
+    log.debug("采集命令：%s", subprocess.list2cmdline(cmd))
+    return subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errlog,
+        creationflags=0x08000000 if os.name == "nt" else 0)
+
+
+def _start_cap_thread(pipeline: dict, meta: dict, proc, st) -> None:
+    """窗口模式：Python 抓帧线程按墙钟喂 BGRA 帧（PrintWindow 能跟住移动窗口）。"""
+    if pipeline["src"]["kind"] != "pipe":
+        return
+    st["video_pipe"] = True
+    st["cap_stop"] = threading.Event()
+    hwnd = int(meta.get("window_hwnd") or 0)
+    st["cap_thread"] = threading.Thread(
+        target=_window_capture_thread,
+        args=(hwnd, pipeline["src"]["w"], pipeline["src"]["h"],
+              int(meta.get("fps") or 30), proc.stdin, st["cap_stop"],
+              threading.Event()),
+        name="vigil-rec-cap", daemon=True)
+    st["cap_thread"].start()
+
+
+def _disk_watch(out_path: str, meta: dict, pipeline: dict,
+                stop_ev: threading.Event, low_ev: threading.Event) -> None:
+    """磁盘守卫：剩余空间撑不到下一秒就提前收尾，别把成片写成半个坏文件。"""
+    fps = int(meta.get("fps") or 30)
+    while not stop_ev.wait(_DISK_CHECK_SEC):
+        free = cap.free_bytes(out_path)
+        sec = cap.seconds_until_full_disk(pipeline["src"], fps,
+                                          pipeline["quality"], out_path)
+        if free >= _MIN_FREE_BYTES and sec >= _MIN_FREE_SEC:
+            continue
+        log.warning("磁盘空间不足（剩余 %.1f MB，约够录 %.0f 秒），主动收尾",
+                    free / 1048576, sec)
+        low_ev.set()
+        return
+
+
+def _graceful_stop(proc, st) -> None:
+    """优雅收尾：管道输入下 'q' 只是像素字节，要关 stdin；其余发 'q'。"""
+    try:
+        if st.get("video_pipe"):
+            proc.stdin.close()
+        else:
+            proc.stdin.write(b"q")
+            proc.stdin.flush()
+        proc.wait(timeout=10)
+    except Exception:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                log.warning("采集进程 terminate 也失败，已 kill", exc_info=True)
+
+
+def _content_ready(out_path: str, st, seg_sec: int) -> bool:
+    """有没有可交付的内容：分段看段数，单文件看大小。"""
+    if seg_sec:
+        return bool(cap.list_segments(st.get("seg_dir") or ""))
+    return os.path.exists(out_path) and os.path.getsize(out_path) > 1024
+
+
+def _run_capture(ffmpeg: str, out_path: str, meta: dict, pipeline: dict,
+                 errlog, st) -> tuple[float, int, str]:
+    """采集主循环：跑完返回 (t0, 录制毫秒, 需要告诉用户的说明)。
+
+    两条长录制保障都在这里：
+    ① 进程意外退出（驱动抽风、DDA 被别的程序抢走、OOM）→ 自动重启接着录，
+       段号往后排；重启上限内都不算失败，但说明会挂到状态上（不许静默变短）；
+    ② 磁盘不足 → 守卫线程置标记，这里主动收尾保已有内容。"""
+    t0 = time.time()
+    st["started_at"] = t0
+    restarts = 0
+    note = ""
+    stop_ev = threading.Event()
+    low_ev = threading.Event()
+    guard = threading.Thread(target=_disk_watch,
+                             args=(out_path, meta, pipeline, stop_ev, low_ev),
+                             name="vigil-record-disk", daemon=True)
+    guard.start()
+    proc = st["proc"]
+    try:
+        while True:
+            code = proc.wait()
+            if st.get("stopping") or st.get("discard"):
+                break
+            if low_ev.is_set():
+                note = "磁盘空间不足，已提前收尾保存"
+                break
+            if restarts >= _MAX_RESTARTS:
+                note = f"采集进程反复退出（已重试 {restarts} 次），已保存此前内容"
+                log.error("采集进程反复退出，停止重试：退出码 %s", code)
+                break
+            restarts += 1
+            st["restarts"] = restarts
+            # 当场就把话挂到状态上：用户正在录，"刚才断过一次"不能等收尾才说
+            note = f"采集中断过 {restarts} 次，已自动续录"
+            st["note"] = note
+            log.warning("采集进程意外退出（码 %s），第 %d 次自动续录", code, restarts)
+            seg_start = len(cap.list_segments(st.get("seg_dir") or ""))
+            try:
+                proc = _launch_capture(ffmpeg, out_path, meta, pipeline,
+                                       seg_start, errlog)
+                st["proc"] = proc
+                _start_cap_thread(pipeline, meta, proc, st)
+            except OSError:
+                log.exception("采集进程重启失败，按已录内容收尾")
+                break
+    finally:
+        stop_ev.set()
+    duration = int((time.time() - t0) * 1000)
+    return t0, duration, note
+
+
+def _collect_wavs(st, t0: float, vdur: float) -> list[dict]:
+    """量出各路 WAV 的开头偏移与漂移倍率（收尾对齐用）。"""
+    import wave as _wave
+    out: list[dict] = []
+    for spec in st.get("wav_specs") or []:
+        path = spec["path"]
+        if not (os.path.exists(path) and os.path.getsize(path) > 44):
+            log.warning("音轨缺失或为空，成片将不带这一路：%s", path)
+            continue
+        first_ts = spec.get("first_ts") or (t0 - 0.001)
+        offset = round(max(0.0, t0 - first_ts), 3)     # >0：音频比视频早开始
+        try:
+            with _wave.open(path, "rb") as w:
+                wdur = w.getnframes() / max(1, w.getframerate())
+        except Exception:
+            log.warning("WAV 头读不了，跳过漂移校正：%s", path, exc_info=True)
+            wdur = 0.0
+        tempo = 1.0
+        content = wdur - offset
+        if content > 0.5 and vdur > 0.5:
+            tempo = max(0.25, min(4.0, content / max(0.1, vdur)))
+        out.append({"path": path, "offset": offset, "tempo": tempo})
+    return out
+
+
+def _finalize_record(ffmpeg: str, out_path: str, st, meta: dict, t0: float,
+                     duration: int, pipeline: dict) -> bool:
+    """段文件 + WAV → 成品：**视频流 copy，不重编码**，一小时的录像也是秒级。
+
+    点击高亮/按键气泡改到录制过程中实时画在注解层上（见 _record_ui_thread），
+    以前收尾 overlay 要整条重编码，长录像等几分钟——那条路已经删了。"""
+    seg_sec = int(pipeline.get("segment_sec") or 0)
+    segments: list[str] = []
+    dropped: list[str] = []
+    if seg_sec:
+        # 逐段探一次时长：被 kill 的那一段往往连 fragment 头都没写完，
+        # 留着它 concat 会整体失败（实测），必须当场挑出去
+        for seg in cap.list_segments(st.get("seg_dir") or _seg_dir_of(out_path, seg_sec)):
+            dur_ms = _probe_duration_ms(ffmpeg, seg)
+            if dur_ms > 100:
+                segments.append(seg)
+            else:
+                dropped.append(seg)
+    for spec in st.get("wav_specs") or []:
+        try:
+            spec["thread"].join(3)      # WAV 关掉才有正确头
+        except Exception:
+            log.warning("音频线程未在 3 秒内退出，继续收尾", exc_info=True)
+    cap_thread = st.get("cap_thread")
+    if cap_thread is not None:
+        if st.get("cap_stop"):
+            st["cap_stop"].set()
+        cap_thread.join(2)
+    if dropped:
+        log.warning("中断导致 %d 段不可用（已跳过）：%s",
+                    len(dropped), [os.path.basename(p) for p in dropped])
+        with _record_lock:
+            st["note"] = (f"中断丢了 {len(dropped)} 段（约 "
+                          f"{len(dropped) * int(seg_sec)} 秒内），其余已保存")
+    # 视频总时长：分段就逐段累加（也是漂移校正的分母），单文件直接探
+    if segments:
+        vdur = sum(_probe_duration_ms(ffmpeg, s) for s in segments) / 1000.0
+    else:
+        vdur = _probe_duration_ms(ffmpeg, out_path) / 1000.0
+    wavs = _collect_wavs(st, t0, vdur)
+    tmp_out = out_path + ".mux"
+    if segments:
+        list_path = os.path.join(st.get("seg_dir") or os.path.dirname(out_path),
+                                 "concat.txt")
+        with open(list_path, "w", encoding="utf-8") as fh:
+            fh.write(cap.concat_list_text(segments))
+        cmd = cap.build_finalize_cmd(ffmpeg, list_path, tmp_out, wavs,
+                                     duration_sec=vdur)
+    else:
+        cmd = cap.build_finalize_cmd(ffmpeg, out_path, tmp_out, wavs,
+                                     concat=False, duration_sec=vdur)
+    log.info("收尾合成：%d 段 / %d 路音频，视频流 copy（不重编码）",
+             len(segments) or 1, len(wavs))
+    rem = subprocess.run(cmd, capture_output=True, timeout=600,
+                         creationflags=0x08000000 if os.name == "nt" else 0)
+    if rem.returncode == 0 and os.path.exists(tmp_out):
+        os.replace(tmp_out, out_path)
+        for wv in wavs:
+            try:
+                os.remove(wv["path"])
+            except OSError:
+                log.warning("临时 WAV 清理失败：%s", wv["path"], exc_info=True)
+        _remove_seg_dir(st.get("seg_dir") or "")
+        return True
+    log.warning("收尾合成失败（%s）：%s", rem.returncode,
+                (rem.stderr or b"").decode("gbk", "replace")[:300])
+    if segments:
+        # 合成失败也不能丢内容：挑**最大**那段直接当成品交还给用户
+        # （丢帧/重启后段大小差很多，第一段往往不是最长的那段）
+        biggest = max(segments, key=lambda p: os.path.getsize(p))
+        try:
+            os.replace(biggest, out_path)
+            _remove_seg_dir(st.get("seg_dir") or "")
+            with _record_lock:
+                st["note"] = "分段合并失败，已保留其中最长的一段"
+            return True
+        except OSError:
+            log.exception("段文件转存成品失败：%s", biggest)
+    return False
+
+
+def _remove_seg_dir(seg_dir: str) -> None:
+    """成品写成就清掉段目录——留着就是双份磁盘占用，用户看得见。"""
+    if not seg_dir or not os.path.isdir(seg_dir):
+        return
+    try:
+        import shutil
+        shutil.rmtree(seg_dir, ignore_errors=False)
+    except OSError:
+        log.warning("段目录清理失败（不影响成品）：%s", seg_dir, exc_info=True)
+
+
 def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
     """持锁调用。起唯一 UI 线程（倒计时遮罩 + 悬浮条 + 操作注解层共用一个
     Tcl 解释器），到点拉起 ffmpeg。"""
@@ -1272,7 +1594,6 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
             meta = st["meta"] or {}
             x, y, w, h = st["rect"]
             hwnd = int(meta.get("window_hwnd") or 0)
-            fps = int(meta.get("fps") or 30)
             capture_size = None
             video_origin = (x, y)
             if hwnd:
@@ -1284,190 +1605,44 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
                     log.info("窗口模式：PrintWindow 管道采集 %dx%d", *capture_size)
                 except Exception as e:
                     log.warning("取窗口尺寸失败（%s），回落 gdigrab hwnd", e)
-            cmd = build_ffmpeg_cmd(ffmpeg, out_path, x=x, y=y, w=w, h=h,
-                                   fps=fps, window_hwnd=hwnd or None,
-                                   capture_size=capture_size)
+            pipeline = _pipeline_for(ffmpeg, meta, st["rect"], capture_size)
+            seg_sec = int(pipeline["segment_sec"] or 0)
+            with _record_lock:
+                st["pipeline"] = pipeline["info"]
+                st["seg_dir"] = _seg_dir_of(out_path, seg_sec) if seg_sec else ""
+                st["seg_next"] = 0
+                st["restarts"] = 0
+                st["note"] = ""
+                st["stopping"] = False
+            if seg_sec:
+                os.makedirs(st["seg_dir"], exist_ok=True)
             errlog_path = _ffmpeg_errlog_path(out_path)
             errlog = open(errlog_path, "w", encoding="utf-8")
             auds = [s2 for s2 in st.get("wav_specs") or [] if s2["ready"].is_set()]
-            log.info("开始录制：%dx%d @%d,%d → %s（音频 %s 路）",
-                     w, h, x, y, out_path, len(auds))
-            proc = subprocess.Popen(
-                cmd, stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL, stderr=errlog,
-                creationflags=0x08000000 if os.name == "nt" else 0)
+            log.info("开始录制：%dx%d @%d,%d → %s（音频 %s 路，采集链 %s）",
+                     w, h, x, y, out_path, len(auds), pipeline["info"])
+            proc = _launch_capture(ffmpeg, out_path, meta, pipeline, 0, errlog)
             with _record_lock:
                 st["proc"] = proc
                 st["errlog"] = errlog
                 st["errlog_path"] = errlog_path
-                t0 = time.time()
-                st["started_at"] = t0
                 st["state"] = "recording"
-                if hwnd and capture_size:
-                    # 窗口管道模式：抓帧线程按墙钟喂 BGRA 帧；停止时关 stdin
-                    # （管道输入下 'q' 只是普通像素字节，不能当停止命令）
-                    st["video_pipe"] = True
-                    st["cap_stop"] = threading.Event()
-                    ready_ev = threading.Event()
-                    st["cap_thread"] = threading.Thread(
-                        target=_window_capture_thread,
-                        args=(hwnd, capture_size[0], capture_size[1], fps,
-                              proc.stdin, st["cap_stop"], ready_ev),
-                        name="vigil-rec-cap", daemon=True)
-                    st["cap_thread"].start()
+                _start_cap_thread(pipeline, meta, proc, st)
             # UI：撤遮罩、条转计时，并按设置叠操作注解层（同一解释器）
             cmd_q.put({"cmd": "recording", "meta": meta,
                        "rect": (x, y, w, h), "origin": video_origin})
-            proc.wait()   # 阻塞到 stdin 'q' 收尾或外部退出
+            t0, duration, note = _run_capture(ffmpeg, out_path, meta, pipeline,
+                                              errlog, st)
+            with _record_lock:
+                st["note"] = note
             # stop_record 会与这里并发清状态：时长/落库判断只用本地值，
             # started_at 被清零不能当"没录过"
-            ok = os.path.exists(out_path) and os.path.getsize(out_path) > 1024
-            duration = int((time.time() - t0) * 1000)
             discard = bool(st.get("discard"))
-            log.info("收尾：file_exists=%s discard=%s，混流音频",
-                     ok, discard)
+            ok = _content_ready(out_path, st, seg_sec)
+            log.info("收尾：内容就绪=%s discard=%s", ok, discard)
             if ok and not discard:
-                # 等 WAV writer 退出（文件关闭才有效头），再混流音轨
-                for spec in st.get("wav_specs") or []:
-                    try:
-                        spec["thread"].join(3)
-                    except Exception:
-                        pass
-                cap_thread = st.get("cap_thread")
-                if cap_thread is not None:
-                    st.get("cap_stop") and st["cap_stop"].set()
-                    cap_thread.join(2)
-                # 起始对齐：WAV 从倒计时就开始录（audio first_ts 早于视频
-                # video_t0），混流前按 first_ts 裁掉开头的提前量；视频晚于
-                # 音频时用 adelay 补（理论不出现，兜底）
-                vdur = _probe_duration_ms(ffmpeg, out_path) / 1000.0
-                wavs = []
-                for s2 in (st.get("wav_specs") or []):
-                    log.info("WAV 检查：%s 存在=%s 大小=%s first_ts=%s 线程存活=%s",
-                             s2["path"], os.path.exists(s2["path"]),
-                             os.path.getsize(s2["path"]) if os.path.exists(s2["path"]) else "-",
-                             s2.get("first_ts"), s2["thread"].is_alive())
-                    if not (os.path.exists(s2["path"])
-                            and os.path.getsize(s2["path"]) > 44):
-                        continue
-                    first_ts = s2.get("first_ts") or (t0 - 0.001)
-                    offset = round(max(0.0, t0 - first_ts), 3)   # >0：音频提前了
-                    # 丢帧漂移校正：WAV 实录时长（裁掉提前量后）与视频时长的
-                    # 比值 → atempo 微变速（1% 级别人耳不可感知）
-                    import wave as _wave
-                    try:
-                        with _wave.open(s2["path"], "rb") as _w:
-                            wdur = _w.getnframes() / max(1, _w.getframerate())
-                    except Exception:
-                        wdur = 0.0
-                    tempo = 1.0
-                    content = wdur - offset
-                    if content > 0.5 and vdur > 0.5:
-                        tempo = max(0.25, min(4.0, content / max(0.1, vdur)))
-                    wavs.append({"path": s2["path"], "offset": offset,
-                                 "tempo": tempo})
-                clicks = list(_click_events)
-                fx_dir = None
-                try:
-                    # 所有 -i 必须连续在前：per-file 选项（如 -c:v）夹在
-                    # 两个 -i 之间会被当成前一个输入的解码选项（已实翻车）
-                    mux = [ffmpeg, "-hide_banner", "-loglevel", "error",
-                           "-i", out_path]
-                    for wv in wavs:
-                        if wv["offset"] > 0.05:
-                            mux += ["-ss", f"{wv['offset']:.3f}"]
-                        mux += ["-i", wv["path"]]
-                    n_wav = len(wavs)
-
-                    # --- 音频滤镜段：单路 adelay/atempo，多路 amix ---
-                    def _audio_af(idx):
-                        w0 = wavs[idx]
-                        af = []
-                        if w0["offset"] < -0.05:
-                            af.append(f"adelay={int(-w0['offset'] * 1000)}:all=1")
-                        if abs(w0["tempo"] - 1.0) >= 0.01:
-                            af += _atempo_chain(w0["tempo"])
-                        af.append("aresample=48000,"
-                                  "aformat=sample_fmts=s16:channel_layouts=stereo")
-                        return ",".join(af)
-
-                    flt_audio = None
-                    if n_wav == 1:
-                        flt_audio = f"[1:a]{_audio_af(0)}[aout]"
-                    elif n_wav >= 2:
-                        chains = [f"[{i2 + 1}:a]" + _audio_af(i2)
-                                  for i2 in range(n_wav)]
-                        flt_audio = (";".join(chains) + ";" +
-                                     "".join(f"[a{i2}]" for i2 in range(n_wav)) +
-                                     f"amix=inputs={n_wav}:duration=longest:"
-                                     "normalize=0[aout]")
-
-                    if clicks:
-                        # --- 点击高亮烧进成片：gdigrab 采不到 alpha 分层窗口，
-                        #     录制时只记事件，这里 overlay 按时间轴合成（需重编码）
-                        import tempfile as _tempfile
-                        fx_dir = _tempfile.mkdtemp(prefix="vigil-fx-")
-                        pngs = _render_fx_pngs(fx_dir)
-                        for pn in pngs:
-                            mux += ["-i", pn]
-                        vflt, vlast = _click_overlay_filter(clicks, 1 + n_wav)
-                        if flt_audio:
-                            mux += ["-filter_complex", vflt + ";" + flt_audio,
-                                    "-map", vlast, "-map", "[aout]"]
-                        else:
-                            mux += ["-filter_complex", vflt, "-map", vlast]
-                        mux += ["-c:v", "libx264", "-preset", "veryfast",
-                                "-crf", "20", "-pix_fmt", "yuv420p",
-                                "-c:a", "aac", "-b:a", "128k"]
-                        inside = [e for e in clicks
-                                  if -_FX_PNG_SIZE <= e[1] <= w and -_FX_PNG_SIZE <= e[2] <= h]
-                        outside = len(clicks) - len(inside)
-                        log.info("点击高亮：%d 次点击（画面 %dx%d，画面外 %d）：%s",
-                                 len(clicks), w, h, outside, clicks)
-                    else:
-                        # 无点击：保持原 copy 路径
-                        mux += ["-map", "0:v:0"]
-                        if n_wav == 1:
-                            legacy = _audio_af(0).rsplit(",aresample=48000", 1)[0]
-                            mux += ["-af", legacy] if legacy else []
-                            mux += ["-map", "1:a:0", "-c:v", "copy",
-                                    "-c:a", "aac", "-b:a", "128k"]
-                        elif n_wav >= 2:
-                            mux += ["-filter_complex", flt_audio, "-map", "[aout]",
-                                    "-c:v", "copy", "-c:a", "aac", "-b:a", "128k"]
-                    # 音频以视频时长为准封口（writer 停得略晚也干净）
-                    log.info("音视频对齐：video_t0=%s，各路 -ss/atempo=%s",
-                             f"{t0:.3f}",
-                             [(wv["offset"], wv["tempo"]) for wv in wavs])
-                    log.debug("混流命令：%s", subprocess.list2cmdline(mux))
-                    mux += ["-t", f"{duration / 1000:.3f}",
-                            "-f", "mp4", "-movflags", "+faststart",
-                            "-y", out_path + ".mux"]
-                    rem = subprocess.run(
-                        mux, capture_output=True, timeout=120,
-                        creationflags=0x08000000 if os.name == "nt" else 0)
-                    if rem.returncode == 0 and os.path.exists(out_path + ".mux"):
-                        os.replace(out_path + ".mux", out_path)
-                        for wv in wavs:
-                            try:
-                                os.remove(wv["path"])
-                            except OSError:
-                                pass
-                    if fx_dir:
-                        for i in range(3):
-                            try:
-                                os.remove(os.path.join(fx_dir, f"vigil-fx-{i}.png"))
-                            except OSError:
-                                pass
-                        try:
-                            os.rmdir(fx_dir)
-                        except OSError:
-                            pass
-                    else:
-                        log.warning("混流失败（保留无声视频与 WAV）：%s",
-                                    rem.stderr.decode("gbk", "replace")[:200])
-                except Exception:
-                    log.exception("混流异常（保留无声视频与 WAV）")
+                ok = _finalize_record(ffmpeg, out_path, st, meta, t0, duration,
+                                      pipeline)
             elif discard:
                 errlog = st.get("errlog")
                 if errlog:
@@ -1551,19 +1726,6 @@ def _probe_duration_ms(ffmpeg: str, path: str) -> int:
     return 0
 
 
-def _atempo_chain(tempo: float) -> list[str]:
-    """atempo 单实例只支持 0.5~2，越界串联。"""
-    out = []
-    while tempo > 2.0:
-        out.append(2.0)
-        tempo /= 2.0
-    while tempo < 0.5:
-        out.append(0.5)
-        tempo /= 0.5
-    out.append(round(tempo, 4))
-    return ["atempo=" + ":".join(str(t) for t in out)]
-
-
 def _validate_output(ffmpeg: str, out_path: str) -> dict:
     """停止后校验产物：视频轨/音轨/视频帧数。有声音没画面的事故
     （GDI 抓屏时基错乱那回）必须在录完当场暴露，而不是用户播放时才发现。"""
@@ -1617,7 +1779,7 @@ def _ffmpeg_errlog_path(out_path: str) -> str:
 
 
 def _cleanup_temp_files(out_path: str, wav_specs=None, errlog_path=None) -> None:
-    """删除录制中间产物：mp4/mux/历史 ffmpeg.log/WAV。路径不存在则忽略。"""
+    """删除录制中间产物：mp4/mux/段目录/历史 ffmpeg.log/WAV。路径不存在则忽略。"""
     if not out_path:
         return
     paths = [out_path, out_path + ".mux", out_path + ".ffmpeg.log"]
@@ -1628,14 +1790,17 @@ def _cleanup_temp_files(out_path: str, wav_specs=None, errlog_path=None) -> None
             if pth and os.path.exists(pth):
                 os.remove(pth)
         except OSError:
-            pass
+            log.warning("中间产物删除失败：%s", pth, exc_info=True)
+    # 段目录名只由成品文件名推出（.seg-<stem>/），不必知道分段秒数
+    stem = os.path.splitext(os.path.basename(out_path))[0]
+    _remove_seg_dir(os.path.join(os.path.dirname(out_path), f".seg-{stem}"))
     for s in wav_specs or []:
         pth = s.get("path") if isinstance(s, dict) else str(s or "")
         try:
             if pth and os.path.exists(pth):
                 os.remove(pth)
         except OSError:
-            pass
+            log.warning("临时 WAV 删除失败：%s", pth, exc_info=True)
 
 
 def reveal_in_explorer(path: str) -> bool:
@@ -1676,36 +1841,16 @@ def stop_record(discard: bool = False) -> dict:
         proc = st.get("proc")
         out_path = st.get("out_path") or ""
         if state == "recording" and proc is not None:
+            # 先立 stopping 标记：worker 的重启守护靠它区分「用户停」与
+            # 「进程抽风」，漏了就会在停止后又被拉起一段
+            st["stopping"] = True
             if discard:
                 try:
                     proc.kill()
                 except Exception:
-                    pass
-            elif st.get("video_pipe"):
-                # 窗口管道模式：关 stdin 结束 rawvideo 输入，ffmpeg 收尾
-                try:
-                    proc.stdin.close()
-                except Exception:
-                    try:
-                        proc.terminate()
-                    except Exception:
-                        pass
+                    log.warning("丢弃时 kill 采集进程失败", exc_info=True)
             else:
-                try:
-                    proc.stdin.write(b"q")
-                    proc.stdin.flush()
-                except Exception:
-                    try:
-                        proc.terminate()
-                    except Exception:
-                        pass
-            try:
-                proc.wait(timeout=10)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+                _graceful_stop(proc, st)
         st["proc"] = None
         if discard or state != "recording":
             st["state"] = "idle"
@@ -1755,6 +1900,10 @@ def hotkey_cfg() -> dict:
         "show_cursor": base.get("show_cursor", True),
         "show_click": base.get("show_click", True),
         "show_keys": base.get("show_keys", True),
+        "engine": base.get("engine") or "auto",
+        "encoder": base.get("encoder") or "auto",
+        "quality": base.get("quality") or "balanced",
+        "segment_sec": base.get("segment_sec") or cap.DEFAULT_SEGMENT_SEC,
         "output_dir": base.get("output_dir") or _default_records_dir(),
     }
     cfg.update({k: v for k, v in _last_cfg.items() if v not in (None, "", 0)})
@@ -1980,6 +2129,20 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
             pass
         _exclude_from_capture(hwnd)
 
+    def _mouse_passthrough(_w):
+        """只加 WS_EX_TRANSPARENT（点击穿透），**不加** WDA 排除采集。
+
+        注解层要能被录进画面，但环/气泡正好压在用户要点的东西上时，
+        不能替用户吃掉那一笔点击。"""
+        hwnd = _toplevel_hwnd(_w)
+        if not hwnd:
+            return
+        try:
+            style = user32.GetWindowLongW(hwnd, -20)
+            user32.SetWindowLongW(hwnd, -20, style | 0x00080000 | 0x00000020)
+        except Exception:
+            log.warning("注解层设置点击穿透失败", exc_info=True)
+
     def _place_bar(rect):
         # 屏幕坐标直接用（见模块内「坐标系约定」）——曾经多减一次虚拟原点，
         # 副屏在主屏左侧时把控制条推到屏幕外，用户看不到计时与停止按钮。
@@ -2014,14 +2177,44 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
         key_label.config(text="")
         ks["shown_at"] = 0.0
 
-    def poll_action():
-        """操作注解：点击事件收集 / 按键气泡。
+    _FX_RADII = (12, 20, 29)          # 三帧扩散半径（px，物理像素）
+    _FX_STEP_MS = 110                 # 每帧停留：总共约 0.33s，跟手又不糊
 
-        - 点击高亮**不画在屏幕上**：gdigrab 采不到逐像素 alpha 分层窗口
-          （实测 ULW 窗口零命中），屏幕上画了也进不了成片。这里只记录
-          点击事件（相对视频的时间与坐标），收尾混流时由 ffmpeg overlay
-          把软边光斑直接合成进视频——所见即所得且三种模式通吃
-        - 按键气泡只在有键按下时出现，松开后短暂停留再隐藏（不留空白框）"""
+    def _show_click_ring(cx: int, cy: int) -> None:
+        """点击高亮：在注解层上画一圈扩散环，三帧后消失。
+
+        画在这里就会被录进画面（色键层是被合成进桌面的），所以收尾不需要
+        再整条重编码贴光斑——那是长录像等几分钟的根源。"""
+        ring = canvas.create_oval(cx - _FX_RADII[0], cy - _FX_RADII[0],
+                                  cx + _FX_RADII[0], cy + _FX_RADII[0],
+                                  outline="#ffe08a", width=4)
+        dot = canvas.create_oval(cx - 5, cy - 5, cx + 5, cy + 5,
+                                 fill="#f5c343", outline="")
+
+        def step(i):
+            if i >= len(_FX_RADII):
+                for it in (ring, dot):
+                    try:
+                        canvas.delete(it)
+                    except tk.TclError:
+                        return      # 层已随录制结束销毁
+                return
+            r = _FX_RADII[i]
+            try:
+                canvas.coords(ring, cx - r, cy - r, cx + r, cy + r)
+                canvas.itemconfig(ring, width=max(1, 4 - i))
+            except tk.TclError:
+                return
+            act.after(_FX_STEP_MS, lambda: step(i + 1))
+        step(0)
+
+    def poll_action():
+        """操作注解：点击高亮 + 按键气泡，都画在注解层上（会被录进成片）。
+
+        - 点击环按**画面坐标**判定在不在录制范围内，按**屏幕坐标**画在
+          注解层上（注解层铺满虚拟桌面，原点 vx,vy）——窗口模式下光标移出
+          窗口就不该出现环；
+        - 按键气泡只在有键按下时出现，松开后短暂停留再隐藏（不留空白框）。"""
         meta = st["meta"] or {}
         rect = st["rect"] or (0, 0, vw, vh)
         if meta.get("show_click"):
@@ -2032,9 +2225,15 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
                     t_rel = time.time() - st.get("t0") if st.get("t0") else -1.0
                     ox, oy = st.get("video_origin") or (rect[0], rect[1])
                     x, y = pt.x - ox, pt.y - oy
-                    # 视频开始后、且落在画面内（边缘留一个光斑半径的余量）
-                    if -0.05 <= t_rel and -60 <= x and -60 <= y                             and len(_click_events) < _CLICK_EVENTS_MAX:
-                        _click_events.append((round(t_rel, 3), int(x), int(y)))
+                    # 视频已开始、且光标落在录制画面内（环半径留余量）
+                    if -0.05 <= t_rel and -30 <= x <= rect[2] + 30 \
+                            and -30 <= y <= rect[3] + 30:
+                        log.debug("点击环：屏幕(%d,%d) 画面(%d,%d) 层内(%d,%d)",
+                                  pt.x, pt.y, x, y, pt.x - vx, pt.y - vy)
+                        _show_click_ring(pt.x - vx, pt.y - vy)
+                    else:
+                        log.debug("点击未画环：t_rel=%.2f 画面坐标=(%d,%d) 画面=%dx%d",
+                                  t_rel, x, y, rect[2], rect[3])
                 last_btn[vk] = down
         if meta.get("show_keys"):
             down_now = {vk for vk in _VK_NAMES
@@ -2119,7 +2318,9 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
                     if meta.get("show_click") or meta.get("show_keys"):
                         # 按键气泡/点击高亮按需出现，这里不再预置空白框
                         act.deiconify()
-                        # 注解层要录进画面：刻意不加 LAYERED
+                        # 注解层要录进画面：刻意不加 WDA 排除采集；
+                        # 但必须点击穿透，否则环/气泡压住的地方用户点不动
+                        _mouse_passthrough(act)
                 elif cmd == "close":
                     cleanup_and_quit()
                     return

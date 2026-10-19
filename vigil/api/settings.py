@@ -254,6 +254,14 @@ class SettingsApiMixin:
             for flag in ("show_cursor", "show_click", "show_keys"):
                 if flag in rec_in:
                     rec[flag] = bool(rec_in.get(flag))
+            for field in ("engine", "encoder", "quality"):
+                if field in rec_in:
+                    rec[field] = str(rec_in.get(field) or "").strip().lower()
+            if "segment_sec" in rec_in:
+                try:
+                    rec["segment_sec"] = int(rec_in.get("segment_sec"))
+                except (TypeError, ValueError):
+                    pass
             if "record_hotkey_enabled" in rec_in:
                 rec["record_hotkey_enabled"] = bool(rec_in.get("record_hotkey_enabled"))
             if "record_hotkey" in rec_in:

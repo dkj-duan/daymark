@@ -409,6 +409,124 @@ class RecordRouteTest(unittest.TestCase):
             self.assertIn(path, src, path)
 
 
+class CapturePipelineTest(unittest.TestCase):
+    """采集链选择：能用桌面复制就用，探测不过一律降级，不许录不了。"""
+
+    def _pipeline(self, meta, rect, capture_size=None, dda=None):
+        import unittest.mock as mock
+        with mock.patch.object(rt, "_dda_map", lambda ff: dda or {}), \
+                mock.patch.object(rt, "_pick_encoder",
+                                  lambda *a, **k: "libx264"):
+            return rt._pipeline_for("ffmpeg", meta, rect, capture_size)
+
+    def test_region_inside_mapped_monitor_uses_ddagrab(self):
+        p = self._pipeline({"mode": "region", "fps": 30}, (0, 0, 800, 600),
+                           dda={0: 1})
+        self.assertEqual(p["src"]["kind"], "ddagrab")
+        self.assertEqual(p["info"]["source"], "ddagrab")
+
+    def test_unmapped_monitor_falls_back_to_gdigrab(self):
+        p = self._pipeline({"mode": "screen", "fps": 30}, (0, 0, 1920, 1080),
+                           dda={})
+        self.assertEqual(p["src"]["kind"], "gdigrab")
+
+    def test_window_mode_keeps_pipe_and_hwnd_fallback(self):
+        p = self._pipeline({"mode": "window", "fps": 30, "window_hwnd": 7},
+                           (0, 0, 0, 0), capture_size=(1280, 720))
+        self.assertEqual(p["src"]["kind"], "pipe")
+        p2 = self._pipeline({"mode": "window", "fps": 30, "window_hwnd": 7},
+                            (0, 0, 0, 0), capture_size=None)
+        self.assertEqual(p2["src"]["kind"], "hwnd")
+
+    def test_segment_floor_and_default(self):
+        from vigil.tools import record_capture as cap
+        p = self._pipeline({"mode": "screen", "fps": 30, "segment_sec": 1},
+                           (0, 0, 1920, 1080))
+        self.assertEqual(p["segment_sec"], cap.MIN_SEGMENT_SEC)
+        p2 = self._pipeline({"mode": "screen", "fps": 30}, (0, 0, 1920, 1080))
+        self.assertEqual(p2["segment_sec"], cap.DEFAULT_SEGMENT_SEC)
+
+    def test_encoder_probe_is_cached(self):
+        import unittest.mock as mock
+        from vigil.tools import record_capture as cap
+        src = cap.gdigrab_source(0, 0, 640, 360)
+        with mock.patch.object(cap, "pick_encoder",
+                               side_effect=lambda *a, **k: "libx264") as pe:
+            rt._probe_cache["encoders"].clear()
+            first = rt._pick_encoder("ffmpeg", src, "auto", 30, "balanced")
+            second = rt._pick_encoder("ffmpeg", src, "auto", 30, "balanced")
+        self.assertEqual((first, second), ("libx264", "libx264"))
+        self.assertEqual(pe.call_count, 1)     # 每次探测要 1 秒，不能重复付
+
+    def test_auto_encoder_never_blocks_the_start(self):
+        """自动档没探测过时：本次先用 x264 开录，探测放后台——不能把用户
+        开头几秒等掉（三个硬件候选各要 1 秒）。"""
+        import unittest.mock as mock
+        from vigil.tools import record_capture as cap
+        src = cap.gdigrab_source(0, 0, 640, 360)
+        rt._probe_cache["encoders"].clear()
+        with mock.patch.object(cap, "pick_encoder",
+                               side_effect=lambda *a, **k: "h264_nvenc") as pe, \
+                mock.patch.object(rt.threading, "Thread") as th:
+            got = rt._pick_encoder("ffmpeg", src, "auto", 30, "balanced",
+                                   block=False)
+        self.assertEqual(got, "libx264")
+        self.assertEqual(th.return_value.start.call_count, 1)
+        self.assertEqual(pe.call_count, 0)     # 没在调用线程里等探测
+
+    def test_explicit_encoder_does_wait(self):
+        """用户点名硬件编码器时同步探测：这是他显式选的，等也要照办。"""
+        import unittest.mock as mock
+        from vigil.tools import record_capture as cap
+        src = cap.gdigrab_source(0, 0, 640, 360)
+        rt._probe_cache["encoders"].clear()
+        with mock.patch.object(cap, "pick_encoder",
+                               return_value="h264_nvenc") as pe:
+            got = rt._pick_encoder("ffmpeg", src, "nvenc", 30, "balanced",
+                                   block=True)
+        self.assertEqual(got, "h264_nvenc")
+        self.assertEqual(pe.call_count, 1)
+
+
+class LongRecordContractTest(unittest.TestCase):
+    """长录制三件事的防回归：分段、自动续录、收尾不重编码。"""
+
+    def _src(self):
+        import inspect
+        return inspect.getsource(rt)
+
+    def test_finalize_copies_video_stream(self):
+        from vigil.tools import record_capture as cap
+        cmd = cap.build_finalize_cmd("ffmpeg", "list.txt", "out.mp4",
+                                     [{"path": "a.wav", "offset": 0, "tempo": 1}])
+        joined = " ".join(cmd)
+        self.assertIn("-c:v copy", joined)
+        self.assertNotIn("libx264", joined)
+
+    def test_post_render_click_fx_is_gone(self):
+        src = self._src()
+        # 收尾贴光斑要整条重编码（长录像等几分钟），已改成录制时实时画环
+        self.assertNotIn("_click_overlay_filter", src)
+        self.assertNotIn("_render_fx_pngs", src)
+        self.assertIn("_show_click_ring", src)
+
+    def test_restart_guard_and_disk_guard_present(self):
+        src = self._src()
+        self.assertIn("_MAX_RESTARTS", src)
+        self.assertIn("_disk_watch", src)
+        self.assertIn("st[\"stopping\"] = True", src)   # 用户停止不许被当成抽风重启
+
+    def test_segments_are_fragmented_mp4(self):
+        from vigil.tools import record_capture as cap
+        args = cap.segment_args("s-%03d.mp4", 300)
+        self.assertIn("frag_keyframe+empty_moov+default_base_moof", " ".join(args))
+
+    def test_status_reports_pipeline_and_note(self):
+        st = rt.status()
+        for key in ("pipeline", "segments", "restarts", "note"):
+            self.assertIn(key, st)
+
+
 class SettingsContractTest(unittest.TestCase):
     def test_record_view_defaults(self):
         from vigil.settings_contract import record_view
@@ -428,6 +546,23 @@ class SettingsContractTest(unittest.TestCase):
         self.assertTrue(v2["show_keys"])
         self.assertFalse(v2["speaker"])
         self.assertEqual(v2["record_hotkey"], "ctrl+alt+r")
+
+    def test_capture_chain_fields_are_clamped(self):
+        """采集链四项走五步契约：默认值、非法值回落、范围夹取都收在 view 里。"""
+        from vigil.settings_contract import record_view
+        v = record_view(None)
+        self.assertEqual(v["engine"], "auto")
+        self.assertEqual(v["encoder"], "auto")
+        self.assertEqual(v["quality"], "balanced")
+        self.assertEqual(v["segment_sec"], 300)
+        bad = record_view({"engine": "bogus", "quality": "ultra",
+                           "segment_sec": -5})
+        self.assertEqual(bad["engine"], "auto")          # 非法回落
+        self.assertEqual(bad["quality"], "balanced")
+        self.assertEqual(bad["segment_sec"], 0)          # 夹到下限（0=单文件）
+        big = record_view({"encoder": "nvenc", "segment_sec": 99999})
+        self.assertEqual(big["encoder"], "nvenc")
+        self.assertEqual(big["segment_sec"], 3600)       # 夹到上限
 
 
 if __name__ == "__main__":

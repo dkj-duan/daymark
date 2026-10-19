@@ -24,12 +24,19 @@ class RecordApiMixin:
                 ff_path = video_tools.find_ffmpeg(custom)
             except video_tools.VideoToolsError:
                 ff_ok = False
+        if ff_ok and ff_path:
+            # 打开录制页就把探测预热（显示器映射 / 硬件编码器）：这些每次要
+            # 一两秒，留在「点开始录制」那一刻做，等于把用户开头几秒录丢了
+            rt.warm_capture_probe(ff_path)
         return 200, {
             "ffmpeg": {"ok": ff_ok, "path": ff_path},
             "monitors": rt.monitors() if os.name == "nt" else [],
             "mic_devices": rt.mic_devices(ff_path) if (ff_ok and ff_path) else [],
             "speaker_available": rt.speaker_available(),
             "record": record_view(self.storage.get_setting("record", {})),
+            # 这台机器的采集能力（桌面复制可用屏、编译进的编码器）；
+            # 探测结果进程内缓存，页面刷新不会重复付代价
+            "capture": rt.capture_info(ff_path) if ff_ok else {},
             # storage.path 是 db 文件，默认目录取其所在的数据目录
             "default_dir": os.path.join(os.path.dirname(self.storage.path), "records"),
             "state": rt.status(),
@@ -72,6 +79,7 @@ class RecordApiMixin:
         """开始录制。mode=region 且无 region 时后端弹框选遮罩（状态 selecting）。"""
         from .. import record_tools as rt
         from ..tools import video_tools
+        saved = record_view(self.storage.get_setting("record", {}))
         cfg = {
             "mode": body.get("mode") if body.get("mode") in (
                 "screen", "region", "window") else "screen",
@@ -86,6 +94,13 @@ class RecordApiMixin:
             "show_cursor": bool(body.get("show_cursor", True)),
             "show_click": bool(body.get("show_click", True)),
             "show_keys": bool(body.get("show_keys", True)),
+            # 采集链：请求没带就用设置里的值（设置是唯一真源）
+            "engine": str(body.get("engine") or saved.get("engine") or "auto"),
+            "encoder": str(body.get("encoder") or saved.get("encoder") or "auto"),
+            "quality": str(body.get("quality") or saved.get("quality") or "balanced"),
+            "segment_sec": int(body.get("segment_sec")
+                               if body.get("segment_sec") is not None
+                               else saved.get("segment_sec") or 300),
             "output_dir": str(body.get("output_dir") or "").strip()[:500],
         }
         if not cfg["output_dir"]:

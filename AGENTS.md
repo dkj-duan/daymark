@@ -307,6 +307,18 @@ DeepSeek 还有三条硬要求，都在代码里兜住了：① **prompt 必须�
 - **每日一句是本地清单**（`life.QUOTES`，按「年内第几天」取，同一天永远同一句）——离线可开页，**不要**改成调 AI、也别把每日那句改成联网（断网就没得看）。只有旁边那个「换一句」按钮才走外部接口：一言 `v1.hitokoto.cn`（公开、无需 Key，`life.swap_quote`），失败**静默**回落本地、且与当天那句错开一条，所以接口**永远返回一句能显示的话**，只用 `online` 标记走没走成网。前端手动换的那句跨轮询保留（`quote.day === data.today` 才用），跨天自动回到当日那句。
 - **头像与昵称**：页头身份胶囊打开「个人信息」弹窗改（`ProfileModal`），走的是**设置页个人资料同一份数据与接口**（`profile` 域 + `POST/DELETE /api/profile/avatar`，客户端压缩复用 `pages/settings/avatarUtils.js`）。改完调 App 的 `refreshProfile`，侧栏与登录卡片跟着变。这是刻意给的快捷入口，**不要**再往 life 域里存一份名字/头像。
 
+## 屏幕录制（采集核心 2026-10 改造）
+
+`vigil/record_tools.py` 管进程 / UI / 收尾，**采集源与 ffmpeg 参数组装的唯一真源是 `vigil/tools/record_capture.py`**（纯函数 + 探测，表驱动测试 `tests/test_record_capture.py`）。别在 record_tools 里再拼一套命令。
+
+- **采集优先桌面复制（ddagrab）**：实测 1080p30 满帧（同场景 gdigrab 只有 28fps 且掉帧），GPU 合成窗口不会黑。显示器 ↔ DXGI 输出**必须靠缩略图比对**（`probe_dda_map`）：枚举顺序不保证一致（本机还插着 Oray / Todesk 两个虚拟显示器适配器），猜序号就是把 A 屏录成 B 屏。跨屏区域 / 整个虚拟桌面只能 gdigrab（DXGI 复制是逐输出的）；窗口模式仍走 PrintWindow 管道（要能跟住被移动的窗口），取不到尺寸才回落 `hwnd=`。
+- **编码器一律实测**：`-encoders` 清单里有 ≠ 能用（本机 RTX 2060 驱动只给 NVENC API 13.0，ffmpeg 9 要 13.1，直接开不起来）。`probe_encoder` 用真实源跑 1 秒看产物；`auto` 档**不许在开录前同步等探测**（三个候选各 1 秒 = 把用户开头几秒录丢），没缓存就先用 x264 开录、探测丢后台线程，录制页加载时 `warm_capture_probe` 预热。用户显式点名硬件编码器时才同步等（`block=True`）。
+- **长录制三件套**：① 分段 `-f segment` + **碎片化 MP4**（`frag_keyframe+empty_moov+default_base_moof`）——普通 mp4 被 kill 就是缺 moov 的废文件；② 采集进程意外退出**自动续录**（`_run_capture` 循环 + `_MAX_RESTARTS` 上限，段号接着排），中断信息**当场**写 `st["note"]`，不许等收尾才说；③ 磁盘守卫 `_disk_watch` 每 15 秒查一次，剩余空间撑不到 `_MIN_FREE_SEC` 就主动收尾。
+- **收尾只做 concat + `-c:v copy`**（音频重编 AAC）：一小时录制也是秒级。所以**点击高亮改成录制时实时画在色键注解层**（`_show_click_ring`）——色键层 ddagrab 与 gdigrab 都采得到（红框描边正是靠这个事实才需要 WDA 排除），PIL `ImageGrab` 反而采不到；旧「收尾 overlay 烧光斑」要整条重编码，已删，别加回来。
+- **被 kill 的那一段不可读**：收尾要逐段 `_probe_duration_ms` 挑掉时长为 0 的段再 concat（实测不挑就整体失败），并告诉用户丢了哪几段。成品先写 `out_path + ".mux"` 再原子替换——**这文件名没有可识别扩展名，收尾命令必须显式 `-f mp4`**（漏了报 "Unable to choose an output format"）。
+- **注解层必须点击穿透**（`_mouse_passthrough`：只加 `WS_EX_TRANSPARENT`，**不加** WDA 排除，否则录不进画面）。
+- 设置走五步契约：`record` 域新增 `engine` / `encoder` / `quality` / `segment_sec`（值域收在 `settings_contract.record_view`，调用方别各自兜底）；`status()` 回显 `pipeline`（实际用了哪条链）+ `segments` + `restarts` + `note`，录制页状态条直接显示——用户问"录出来怎么这么糊/少了开头"时先看这里。
+
 ## 后端约定
 
 - **依赖策略（2026-10 起放宽）**：**不再要求"核心零第三方依赖"**，可以引入依赖（含纯 Python 库，如 `jsonschema`）。仍然遵守两条：① **可选能力必须降级**——用 `try: import x except ImportError:` 包住，缺包时用内置实现或跳过该能力，绝不让主路径挂掉（桌面/ONNX/oss2/FFmpeg/`jsonschema` 都是这个模式）；② 新增依赖要写进 `requirements.txt`（或 `requirements-desktop.txt`）并说明用途，别只在自己机器上跑得起来。

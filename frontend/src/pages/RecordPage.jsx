@@ -24,6 +24,28 @@ const MODES = [
   { key: 'region', label: '区域', icon: <CameraOutlined /> },
 ];
 
+const QUALITY_OPTS = [
+  { value: 'fast', label: '省空间' },
+  { value: 'balanced', label: '标准' },
+  { value: 'high', label: '高画质' },
+];
+const ENGINE_OPTS = [
+  { value: 'auto', label: '采集：自动' },
+  { value: 'ddagrab', label: '采集：桌面复制' },
+  { value: 'gdigrab', label: '采集：兼容' },
+];
+const SEGMENT_OPTS = [
+  { value: 0, label: '不分段' },
+  { value: 120, label: '2 分' },
+  { value: 300, label: '5 分' },
+  { value: 600, label: '10 分' },
+];
+const HW_ENCODERS = [
+  { value: 'nvenc', label: '编码：NVENC' },
+  { value: 'amf', label: '编码：AMF' },
+  { value: 'qsv', label: '编码：QSV' },
+];
+
 /** 工具箱 · 屏幕录制工作台：模式 + 预览/参数 双栏（与截图 OCR 同构） */
 export default function RecordPage() {
   const { message } = AntApp.useApp();
@@ -175,6 +197,11 @@ export default function RecordPage() {
         speaker: !!cfg.record.speaker,
         show_click: cfg.record.show_click !== false,
         show_keys: cfg.record.show_keys !== false,
+        // 采集链参数一并带上：页面上的即时改动即使还没落库也按当前选择录
+        engine: cfg.record.engine || 'auto',
+        encoder: cfg.record.encoder || 'auto',
+        quality: cfg.record.quality || 'balanced',
+        segment_sec: cfg.record.segment_sec ?? 300,
         output_dir: outDir || '',
       };
       const res = await api('POST', '/api/record/start', body);
@@ -233,6 +260,22 @@ export default function RecordPage() {
   const r = cfg.record;
   const ffmpegOk = !!cfg.ffmpeg?.ok;
   const canStart = !active && ffmpegOk;
+  // 编码下拉只列「这台 ffmpeg 编译进的」硬件编码器；能不能真跑由后端实测探测
+  const hwList = (cfg.capture?.encoders || []).filter((e) => e !== 'libx264');
+  const encoderOpts = [
+    { value: 'auto', label: '编码：自动' },
+    { value: 'x264', label: '编码：x264' },
+    ...HW_ENCODERS.filter((o) => hwList.some((e) => e.endsWith(o.value))),
+  ];
+  const qualityHint = {
+    fast: '码率较低，适合长时间录屏后自己再剪',
+    balanced: '默认：清晰且体积可控，1080p 约 10 Mbps',
+    high: '高码率，适合要发出去或放大看的素材',
+  }[r.quality || 'balanced'];
+  const captureHint = !ffmpegOk ? '安装 FFmpeg 后才能探测采集能力'
+    : cfg.capture?.ddagrab_available
+      ? `本机支持桌面复制（${(cfg.capture.ddagrab_monitors || []).length} 块屏），优先用它：不掉帧、GPU 窗口也清楚`
+      : '本机桌面复制不可用（多为虚拟显示器驱动），已自动改用兼容采集';
   const startHotkey = r.record_hotkey_enabled !== false
     ? prettyHotkey(r.record_hotkey || 'ctrl+alt+r')
     : '';
@@ -242,6 +285,15 @@ export default function RecordPage() {
     recording: `录制中 ${fmtDur(state.elapsed_ms)}`,
     finalizing: '正在保存…',
   }[state.state] || '';
+  const SOURCE_LABEL = { ddagrab: '桌面复制', gdigrab: '兼容采集', pipe: '窗口跟踪', hwnd: '窗口跟踪' };
+  const ENC_LABEL = { libx264: 'x264', h264_nvenc: 'NVENC', h264_amf: 'AMF', h264_qsv: 'QSV' };
+  const chain = state.pipeline || {};
+  // 采集链 + 断线提示：自动续录过必须让人看见，否则「少了 30 秒」会变成无从查起的玄学
+  const chainText = [
+    chain.source ? `${SOURCE_LABEL[chain.source] || chain.source} · ${ENC_LABEL[chain.encoder] || chain.encoder || ''}` : '',
+    state.segments ? `已写 ${state.segments} 段` : '',
+    state.note || '',
+  ].filter(Boolean).join(' · ');
 
   return (
     <div className="page rec-screen">
@@ -275,6 +327,8 @@ export default function RecordPage() {
           {state.state === 'recording' && (
             <Button size="small" danger icon={<StopOutlined />} onClick={() => stop(false)}>停止</Button>
           )}
+          {/* 这次实际用了哪条采集/编码链、有没有断过——出问题时不用猜，当场看得见 */}
+          {!!chainText && <span className="rec-chain">{chainText}</span>}
           <span className="rec-live-hint">
             <kbd>{STOP_KEY_LABEL}</kbd> 结束
             {startHotkey ? <> · <kbd>{startHotkey}</kbd> 开关</> : null}
@@ -404,6 +458,51 @@ export default function RecordPage() {
             </div>
 
             <div className="rec-field">
+              <label>画质</label>
+              <div className="rec-seg">
+                {QUALITY_OPTS.map((q) => (
+                  <button key={q.value} type="button"
+                    className={(r.quality || 'balanced') === q.value ? 'on' : ''}
+                    disabled={active} onClick={() => persist({ quality: q.value })}>
+                    {q.label}
+                  </button>
+                ))}
+              </div>
+              <div className="rec-note">{qualityHint}</div>
+            </div>
+
+            <div className="rec-field">
+              <label>采集 / 编码</label>
+              <div className="rec-inline">
+                <Select size="small" style={{ minWidth: 108 }} disabled={active}
+                  value={r.engine || 'auto'}
+                  onChange={(v) => persist({ engine: v })}
+                  options={ENGINE_OPTS} />
+                <Select size="small" style={{ minWidth: 108 }} disabled={active}
+                  value={r.encoder || 'auto'}
+                  onChange={(v) => persist({ encoder: v })}
+                  options={encoderOpts} />
+              </div>
+              <div className="rec-note">{captureHint}</div>
+            </div>
+
+            <div className="rec-field">
+              <label>分段</label>
+              <div className="rec-seg">
+                {SEGMENT_OPTS.map((s) => (
+                  <button key={s.value} type="button"
+                    className={Number(r.segment_sec ?? 300) === s.value ? 'on' : ''}
+                    disabled={active} onClick={() => persist({ segment_sec: s.value })}>
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+              <div className="rec-note">
+                分段只在断电/程序被杀时少丢一点内容，成品仍是单个文件、合并不重编码
+              </div>
+            </div>
+
+            <div className="rec-field">
               <label><SoundOutlined /> 声音</label>
               <div className="rec-checks">
                 <Tooltip title={cfg.speaker_available ? '录制电脑播放的声音' : '首次使用需安装采集组件'}>
@@ -433,7 +532,7 @@ export default function RecordPage() {
               <div className="rec-checks">
                 <Checkbox checked={r.show_click !== false} disabled={active}
                   onChange={(e) => persist({ show_click: e.target.checked })}>
-                  点击高亮（存片时合成）
+                  点击高亮
                 </Checkbox>
                 <Checkbox checked={r.show_keys !== false} disabled={active}
                   onChange={(e) => persist({ show_keys: e.target.checked })}>
