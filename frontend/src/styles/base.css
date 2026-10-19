@@ -64,6 +64,9 @@
   --radius: 14px;
   /* 品牌渐变（侧栏 logo、设置头部、Git 头像等共用，别再各写一份） */
   --brand-gradient: linear-gradient(135deg, #60a5fa, #7c5cfc);
+  /* 品牌字：日迹＝楷体，Daymark＝人文衬线（与开屏口径一致） */
+  --font-brand-cn: "KaiTi", "楷体", "STKaiti", "Kaiti SC", serif;
+  --font-brand-en: "Palatino Linotype", "Palatino", "Book Antiqua", Georgia, "Times New Roman", serif;
   color-scheme: light;
 }
 

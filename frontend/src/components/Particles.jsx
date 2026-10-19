@@ -184,9 +184,11 @@ const angle = (x, y) => Math.atan2(y - CY, x - CX);
 const KNOWN_SHAPES = [...SHAPES, "Text", "Photo", "Play"];
 
 /* ── ↓ 本地适配：文字形状「日迹」 ──
-   宋体字形画在离屏画布上，按 alpha 取样成点阵 home。
+   楷体字形画在离屏画布上，按 alpha 取样成点阵 home。
    两遍扫描：先数字形像素总数定六边形网格步长（点数≈N），
-   再按奇偶错行的六边网格取样——与形状路径同一种排布语言。 */
+   再按奇偶错行的六边网格取样——与形状路径同一种排布语言。
+   楷体是 Windows 中文环境的「KaiTi / 楷体」（STKaiti / Kaiti SC 兜底
+   macOS），缺字体时回落到衬线，开屏照常出字。 */
 function textHomes() {
   const c = document.createElement("canvas");
   c.width = W;
@@ -195,7 +197,7 @@ function textHomes() {
   g.fillStyle = "#000";
   g.textAlign = "center";     /* fillText 的 x 是字形中心（默认左缘会把整行推出画布） */
   g.textBaseline = "middle";
-  g.font = '400 215px "SimSun", "NSimSun", "Songti SC", serif';
+  g.font = '400 215px "KaiTi", "楷体", "STKaiti", "Kaiti SC", serif';
   /* 两字分开落笔，字距与字标的 .26em 印刷感一致 */
   g.fillText("日", CX - 118, CY - 14);
   g.fillText("迹", CX + 118, CY - 14);

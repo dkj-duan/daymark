@@ -117,7 +117,11 @@ body {
   display: block;
 }
 .brand-mark svg { display: none; }
-.brand-name { font-size: 17px; font-weight: 700; line-height: 1.25; color: var(--text); }
+.brand-name {
+  font-family: "KaiTi", "楷体", "STKaiti", "Kaiti SC", serif;
+  font-size: 18px; font-weight: 500; line-height: 1.25; letter-spacing: .04em;
+  color: var(--text);
+}
 .brand-sub { font-size: 11px; color: var(--text3); }
 
 
