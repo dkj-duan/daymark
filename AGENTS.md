@@ -152,7 +152,7 @@ python -m unittest tests.test_auto_engine.ChildConsoleGuardTest
 4. 前端面板 `pages/settings/panels/`，分类 `settingsMeta.js`；
 5. 调用方用 `storage.get_setting(domain)`，缺字段回落 `DEFAULTS`，**不要**各自写死魔法默认值。
 
-敏感字段（API Key、SMTP 密码）在 view 里抹成 `has_*` 标记，明文永不回前端。**落盘现状（2026-10-19 核实）**：LLM Key / SMTP 密码 / SSH `password`+`key_passphrase` 都是**明文进 SQLite**（`settings_contract.py` 注释亦写明），只有 UI 登录密码是 PBKDF2 哈希（`api/auth.py` 的 `AuthApiMixin._set_password`）；访问密码的会话 token 在内存 `Api.sessions`（`vigil/api/__init__.py`，`token -> 最近使用时间`），重启即失效、要重新登录。要上 DPAPI/加密是待办，别在文档或宣传里说成「已加密」。
+敏感字段（API Key、SMTP 密码）在 view 里抹成 `has_*` 标记，明文永不回前端。**落盘现状（2026-10-20 更新，此前是明文）**：LLM `api_key` / `notify.email.password` / `github.token` / SSH `password`+`key_passphrase` 已走 **Windows DPAPI 加密**（`vigil/secrets.py`，按「当前用户 + 本机」加封，密文带 `dpapi:v1:` 前缀）；读写边界透明加解密（`Storage.get_setting/set_setting`、`storage/ssh.py`），**调用方拿到的仍是明文**，所以业务代码不需要改。启动时 `Storage._migrate_secrets()` 幂等迁移老库明文，失败保留明文并记日志。换 Windows 用户/换机器后密文解不开 → `secrets.unprotect` 返回空串 + WARNING（界面显示"未配置"，让用户重填，**绝不把密文当密钥发出去**）；跨机迁移用 `python tools/secrets_backup.py export/import`（口令 scrypt + AES-GCM，依赖可选包 `cryptography`，缺包只影响导出）。**新增敏感字段时**：把它加进 `secrets.SECRET_DOMAINS`（域）或 `SECRET_KEYS`（精确键名，**别做子串匹配**——`max_tokens`/`hotkey` 会被误伤）；UI 登录密码仍是 PBKDF2 哈希（`api/auth.py` 的 `AuthApiMixin._set_password`）；访问密码的会话 token 在内存 `Api.sessions`（`vigil/api/__init__.py`，`token -> 最近使用时间`），重启即失效、要重新登录。
 
 **思考参数按厂商区分（`reports._THINK_SPECS` / `think_spec(cfg)` / `should_echo_reasoning(...)`，唯一开关处）**：目前覆盖 **MiMo（小米）** 与 **DeepSeek**，官方文档两条硬要求（两家**回传触发条件不同**，别一刀切）：
   
