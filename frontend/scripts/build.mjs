@@ -12,7 +12,16 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const tmp = path.join(root, '.tmp');
 mkdirSync(tmp, { recursive: true });
 
-const env = { ...process.env, TEMP: tmp, TMP: tmp };
+const env = {
+  ...process.env,
+  TEMP: tmp,
+  TMP: tmp,
+  // 链接命令里的 `vite` 靠 shell 查 PATH：某些机器（本机实测）npm run 之后
+  // 这个 shell 里并没有 node_modules\.bin，报「'vite' 不是内部或外部命令」。
+  // 显式把本地 bin 放到最前面，构建不再依赖 npm 帮忙改 PATH。
+  PATH: [path.join(root, 'node_modules', '.bin'), process.env.PATH]
+    .filter(Boolean).join(path.delimiter),
+};
 const r = spawnSync('npm run check && vite build && node scripts/copy-vditor.mjs', {
   cwd: root,
   env,
