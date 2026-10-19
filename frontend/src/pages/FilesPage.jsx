@@ -78,6 +78,7 @@ export default function FilesPage({ go }) {
   const [pdfTick, setPdfTick] = useState(0);        // PDF 收集篮变更信号
   const [pdfDismissed, setPdfDismissed] = useState('');
   const searchTimer = useRef(null);
+  const searchSeq = useRef(0);             // 搜索请求序号：退出搜索/换词后丢弃迟到的旧结果
   const pendingFocusRef = useRef(null);
   const pendingRenameRef = useRef(null);   // 「搜索结果里改名」：跳到所在目录后再触发行内改名
 
@@ -155,6 +156,9 @@ export default function FilesPage({ go }) {
 
   const runSearch = useCallback(async (text) => {
     const q = String(text || '').trim();
+    // 每次进入搜索先领号：请求回来时若号已过期（用户已清空/换词/点了侧栏跳目录），
+    // 直接丢弃——否则迟到的响应会把刚跳进去的目录视图又顶回结果列表
+    const seq = (searchSeq.current += 1);
     if (!q) {
       setSearchRes(null);
       setSearching(false);
@@ -166,16 +170,18 @@ export default function FilesPage({ go }) {
     setSearching(true);
     try {
       const d = await api('GET', `/api/files/search?q=${encodeURIComponent(q)}`);
+      if (seq !== searchSeq.current) return;
       setSearchRes({ results: d.results || [], parsed: d.parsed, total: d.total || 0 });
       setSActive(-1);
       setSSel(new Set());          // 新一批结果：旧的 path 选中不再对应任何行
       sAnchorRef.current = null;
       setViewer(null);
     } catch (e) {
+      if (seq !== searchSeq.current) return;
       setSearchRes({ results: [], parsed: null, total: 0, error: e.message || '搜索失败' });
       message.error(e.message || '搜索失败');
     } finally {
-      setSearching(false);
+      if (seq === searchSeq.current) setSearching(false);
     }
   }, [message]);
 
@@ -207,19 +213,28 @@ export default function FilesPage({ go }) {
   /* 搜索结果视图优先级最高（searchRes 非空就显示结果）：进目录 / 定位必须先
      清搜索退出结果视图，否则 load() 了但界面纹丝不动——「双击没反应」的真因 */
   const leaveSearch = useCallback(() => {
+    searchSeq.current += 1;      // 在途搜索的响应立刻作废（否则迟到结果把目录视图顶回结果列表）
     setSearchQ('');
     setSearchRes(null);
+    setSearching(false);
   }, []);
+
+  /* 左栏（位置 / 驱动器 / 书签）跳转统一走这里：点侧栏 = 明确「要去那个目录」，
+     所以先退出搜索再加载。只 load() 不清搜索的话，结果视图优先级更高会把目录盖住
+     ——用户看到的就是「点了没反应」（2026-10 反馈） */
+  const browseTo = useCallback((path) => {
+    leaveSearch();
+    load(path);
+  }, [leaveSearch, load]);
 
   const openSearchHit = useCallback((hit) => {
     if (hit.is_dir) {
-      leaveSearch();
-      load(hit.path);
+      browseTo(hit.path);
       return;
     }
     api('POST', '/api/files/open', { path: hit.path })
       .catch((e) => message.error(e.message || '打开失败'));
-  }, [leaveSearch, load, message]);
+  }, [browseTo, message]);
 
   const revealSearchHit = useCallback((hit) => {
     if (!hit.dir) {
@@ -227,9 +242,8 @@ export default function FilesPage({ go }) {
       return;
     }
     pendingFocusRef.current = hit.name;
-    leaveSearch();
-    load(hit.dir);
-  }, [leaveSearch, load, message]);
+    browseTo(hit.dir);
+  }, [browseTo, message]);
 
   /* 搜索结果里改名没有行可编——跳到所在目录，落位后由既有的行内改名接管 */
   const renameFromSearch = useCallback((hit) => {
@@ -239,9 +253,8 @@ export default function FilesPage({ go }) {
     }
     pendingFocusRef.current = hit.name;
     pendingRenameRef.current = hit.name;
-    leaveSearch();
-    load(hit.dir);
-  }, [leaveSearch, load, message]);
+    browseTo(hit.dir);
+  }, [browseTo, message]);
 
   const stopIndex = useCallback(() => {
     api('POST', '/api/files/index/stop', {})
@@ -1328,7 +1341,7 @@ export default function FilesPage({ go }) {
             {home.quick.map((r) => (
               <button type="button" key={r.path}
                 className={`fm-rail-item${samePath(loc?.path, r.path) ? ' on' : ''}`}
-                onClick={() => load(r.path)} title={r.path}>
+                onClick={() => browseTo(r.path)} title={r.path}>
                 <DesktopOutlined />
                 <span className="fm-rail-name">{r.name}</span>
               </button>
@@ -1339,7 +1352,7 @@ export default function FilesPage({ go }) {
             {home.drives.map((d) => (
               <button type="button" key={d.path}
                 className={`fm-rail-item${samePath(loc?.path, d.path) ? ' on' : ''}`}
-                onClick={() => load(d.path)}
+                onClick={() => browseTo(d.path)}
                 title={`${d.path} ${d.type}${d.total ? ` · 剩余 ${fmtBytes(d.free)} / ${fmtBytes(d.total)}` : ''}`}>
                 <HddOutlined />
                 <span className="fm-rail-name">
@@ -1360,7 +1373,7 @@ export default function FilesPage({ go }) {
             </div>
             {marks.map((m) => (
               <div key={m.path} className={`fm-rail-item fm-mark${samePath(loc?.path, m.path) ? ' on' : ''}`}>
-                <button type="button" className="fm-rail-open" onClick={() => load(m.path)} title={m.path}>
+                <button type="button" className="fm-rail-open" onClick={() => browseTo(m.path)} title={m.path}>
                   <StarOutlined />
                   <span className="fm-rail-name">{m.name}</span>
                 </button>
