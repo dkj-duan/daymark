@@ -33,4 +33,8 @@ openpyxl>=3.1
 # only Linux/macOS need: keyboard>=0.13
 imageio-ffmpeg>=0.4.9   # 打包时自带 ffmpeg.exe，录屏/视频处理开箱可用
 
+# 凭据备份导出/导入（tools/secrets_backup.py）：可选。
+# 日常的 DPAPI 加密不依赖它（走 ctypes 调 crypt32）；只有「导出到跨机备份」才需要。
+# pip install cryptography
+
 # Packaging also needs: pip install pyinstaller

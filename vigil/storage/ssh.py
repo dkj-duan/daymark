@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import time
 
+from .. import secrets
+
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
@@ -28,7 +30,8 @@ class SshStorageMixin:
             "key_path, key_passphrase, group_name, created_at, last_connected_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             (name[:100], host[:255], int(port), username[:120], auth_type,
-             str(password or ""), key_path[:500], str(key_passphrase or ""),
+             secrets.protect(str(password or "")), key_path[:500],
+             secrets.protect(str(key_passphrase or "")),
              str(group_name or "")[:60], _now_ms()))
         return int(cur.lastrowid)
 
@@ -44,7 +47,8 @@ class SshStorageMixin:
         for k in ("password", "key_passphrase"):
             if fields.get(k) is not None:
                 sets.append(f"{k} = ?")
-                args.append(str(fields[k]))
+                # 空串＝用户主动清除，不加密；非空一律 DPAPI
+                args.append(secrets.protect(str(fields[k])))
         if not sets:
             return False
         cur = self._execute(
@@ -87,9 +91,10 @@ class SshStorageMixin:
             return None
         return {"id": row["id"], "name": row["name"], "host": row["host"],
                 "port": row["port"], "username": row["username"],
-                "auth_type": row["auth_type"], "password": row["password"],
+                "auth_type": row["auth_type"],
+                "password": secrets.unprotect(row["password"] or ""),
                 "key_path": row["key_path"],
-                "key_passphrase": row["key_passphrase"],
+                "key_passphrase": secrets.unprotect(row["key_passphrase"] or ""),
                 "host_key": row["host_key"],
                 "group_name": row["group_name"],
                 "os": row["os"]}

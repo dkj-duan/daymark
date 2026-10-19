@@ -697,9 +697,9 @@ def path_reject_reason(path: str, guard_dirs=()) -> str:
     `guard_dirs` 由调用方按运行环境算好传进来——本模块保持纯标准库，
     不自己去读标记文件/环境变量（见模块 docstring 的依赖方向）。
 
-    为什么数据目录连**读**一起拒：库里明文存着 LLM Key / SMTP 密码
-    （settings_contract 的落盘注记），read_file 把 vigil.db 读出来就等于
-    把密钥拼进 ai_generate 的提示词、发给模型厂商；save_file 能覆盖
+    为什么数据目录连**读**一起拒：库里存着 LLM Key / SMTP 密码
+    （DPAPI 加密，同用户进程仍可解，见 secrets.py），read_file 把 vigil.db
+    读出来再解开就等于把密钥拼进 ai_generate 的提示词、发给模型厂商；save_file 能覆盖
     库文件/笔记附件/备份。文件管理 API 的写闸只拦数据目录**根**（人在
     界面上逐项看着操作），自动化是无人值守 + 产出直接进提示词，口径更严：
     根及内部全拒。项目工作目录、其它用户目录不在拒绝范围——取数、写产出

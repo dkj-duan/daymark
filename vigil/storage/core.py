@@ -28,6 +28,8 @@ from .sync import SyncStorageMixin
 from .trending import TrendingStorageMixin
 from .schema import FTS_SCHEMA, SCHEMA
 from .todo import TodoStorageMixin
+
+from .. import secrets
 from .upload import UploadStorageMixin
 from .capture import CaptureStorageMixin
 from .util import fts_match, fts_seg_text, like_all, now_ms
@@ -71,6 +73,7 @@ class Storage(
         self._db.executescript(SCHEMA)
         self._fts_ok = self._create_fts_schema()
         self._migrate()
+        self._migrate_secrets()
         self._db.commit()
 
     def _create_fts_schema(self) -> bool:
@@ -331,6 +334,54 @@ class Storage(
             logging.getLogger("vigil.storage").exception(
                 "剪贴板图片分类回填失败，跳过（不影响启动）")
 
+    def _migrate_secrets(self) -> None:
+        """把历史明文密钥就地换成 DPAPI 密文（幂等；非 Windows 直接跳过）。
+
+        放在启动迁移里而不是"首次保存时"：升级后第一次打开就得生效，且必须
+        保证"还读得出来"——任何失败都保留明文并留日志，绝不能让设置页变空。
+        """
+        if not secrets.available():
+            return
+        log = logging.getLogger("vigil.storage")
+        changed = 0
+        try:
+            rows = self._db.execute("SELECT key, value FROM settings").fetchall()
+            for row in rows:
+                key = row["key"]
+                if key not in secrets.SECRET_DOMAINS:
+                    continue
+                try:
+                    payload = json.loads(row["value"])
+                except ValueError:
+                    continue
+                sealed = secrets.encrypt_tree(payload)
+                if sealed == payload:
+                    continue
+                self._db.execute(
+                    "UPDATE settings SET value = ? WHERE key = ?",
+                    (json.dumps(sealed, ensure_ascii=False), key))
+                changed += 1
+            hosts = self._db.execute(
+                "SELECT id, password, key_passphrase FROM ssh_hosts").fetchall()
+            for row in hosts:
+                updates = {}
+                for col in ("password", "key_passphrase"):
+                    value = row[col] or ""
+                    if value and not secrets.is_protected(value):
+                        updates[col] = secrets.protect(value)
+                if not updates:
+                    continue
+                sets = ", ".join(f"{col} = ?" for col in updates)
+                self._db.execute(
+                    f"UPDATE ssh_hosts SET {sets} WHERE id = ?",
+                    (*updates.values(), row["id"]))
+                changed += 1
+        except Exception:  # noqa: BLE001 - 迁移失败不许挡住启动
+            log.exception("凭据加密迁移失败，本次保留明文（下次启动重试）")
+            return
+        if changed:
+            log.info("凭据加密迁移完成：%s 项", changed)
+
     def close(self):
         with self._lock:
             if self._idx is not None:
@@ -440,14 +491,20 @@ class Storage(
         if row is None:
             return default
         try:
-            return json.loads(row["value"])
+            value = json.loads(row["value"])
         except ValueError:
             return default
+        # 凭据域：落盘是密文，对调用方永远给明文（老库的明文原样返回）
+        if key in secrets.SECRET_DOMAINS:
+            value = secrets.decrypt_tree(value)
+        return value
 
     def set_setting(self, key: str, value):
+        stored = (secrets.encrypt_tree(value)
+                  if key in secrets.SECRET_DOMAINS else value)
         with self._lock:
             self._db.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, json.dumps(value, ensure_ascii=False)))
+                (key, json.dumps(stored, ensure_ascii=False)))
             self._commit()

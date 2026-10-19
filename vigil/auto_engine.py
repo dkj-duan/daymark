@@ -20,8 +20,9 @@
 - SQL 走 `auto_sql`：单条 SELECT、凭据表拒查、只读连接；
 - 文件/Git 路径统一过 `auto_graph.path_reject_reason`（唯一闸门）：私钥、`.env`、
   凭据目录一律拒读（编译期由模型填路径、执行期无人值守，只靠「用户会看一眼」
-  不够）；**日迹数据目录（根及内部）拒读写**——库里明文存着 LLM Key / SMTP
-  密码，read_file 读出 vigil.db 就是随 ai_generate 把密钥发给模型厂商，
+  不够）；**日迹数据目录（根及内部）拒读写**——库里存着 LLM Key / SMTP
+  密码（DPAPI 加密，但同一 Windows 用户下的进程仍可解），read_file 读出
+  vigil.db 再解开就是随 ai_generate 把密钥发给模型厂商，
   save_file 能覆盖库文件/笔记附件/备份。项目工作目录、其它用户目录不拦
   （取数、写产出是自动化的正当能力）。数据目录集合的解析见 `_guard_dirs`；
 - 已知残余风险：`shell_run` / `script_run` 无法沙箱化，命令/脚本仍能读写

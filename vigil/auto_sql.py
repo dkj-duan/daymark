@@ -17,7 +17,8 @@ Storage 是读写单连接。AI 生成的 SQL 一旦带上写语句（幻觉、�
 2. 再叠 `PRAGMA query_only`——双保险，且能拦住只读连接上意外的临时表写；
 3. 只放行单条 SELECT/WITH，写关键字与多语句一律拒绝（防拼接）；
 4. **屏蔽敏感表**：settings / ssh_hosts / share_links 里存着 API Key、
-   SSH 密码、分享 token 的明文；auto_tasks / auto_runs 是自动化自己的表——
+   SSH 密码、分享 token（DPAPI 密文，但同用户进程可解，见 secrets.py）；
+   auto_tasks / auto_runs 是自动化自己的表——
    deliver.headers 通常放鉴权 token（api/auto.py 的安全约定），graph 里
    http_fetch headers / shell_run 命令可内嵌凭据，node_outputs 存着各节点
    原始产出（含上面这些的解析结果）；sqlite_master 的 sql 列会吐出全部表

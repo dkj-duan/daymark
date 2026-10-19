@@ -57,7 +57,8 @@ DEFAULTS: dict[str, Any] = {
     },
     # LLM 连接注册表：多厂商多 key，各场景任选一条连接（见 llm_config）。
     # 每条连接 {id, name, provider, base_url, model, api_key, thinking, enabled}；
-    # api_key 是明文存库、API 出口一律脱敏（llm_registry_view）；
+    # api_key 落库由 Storage 边界用 DPAPI 加密（见 secrets.py），API 出口一律脱敏
+    # （llm_registry_view），调用方拿到的仍是明文；
     # thinking 是该模型的思考开关默认值（auto/on/off，见 THINKING_VALUES）。
     "llm": {
         "connections": [],
@@ -195,7 +196,7 @@ DEFAULTS: dict[str, Any] = {
         "output_dir": "",              # 二维码保存位置（空 = 数据目录/qr）
     },
     # GitHub 热榜抓取凭证：Search/README 接口提额（匿名 60 次/时 → 5000 次/时）。
-    # 明文存库（同 LLM api_key 口径），API 出口一律掩码成 has_token（github_view）。
+    # 落库同样走 DPAPI 加密（同 LLM api_key 口径），API 出口一律掩码成 has_token（github_view）。
     # auto_fetch：每天由调度器把各口径榜单落一次库——星标增量、排名升降、连续在榜
     # 都要跟**上一期的历史**比，只靠用户打开页面抓的话，没打开的那天直接缺失。
     # fetch_time：每天几点抓（"HH:MM"，00:00 = 应用一起来就抓）。过了点还没抓到
