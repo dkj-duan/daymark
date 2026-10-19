@@ -202,7 +202,9 @@ class AutoReportPeriodTest(unittest.TestCase):
         today = datetime.date.today()
         self.storage.set_setting("report", {
             "weekly_day": today.weekday(),   # 今天就是生成日
-            "weekly_time": "00:01",          # 时刻已过，必然触发
+            # 时刻必须是 00:00：写成 "00:01" 会让每天 00:00~00:01 跑用例时
+            # 「还没到点」而不触发（2026-10-20 零点实测踩到），是时间依赖不是回归
+            "weekly_time": "00:00",
             "email_enabled": False,
         })
         self.scheduler._auto_generate_reports()
