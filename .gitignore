@@ -7,6 +7,8 @@ frontend/node_modules/
 .zcode/
 .mimocode/
 .workbuddy-ai/
+# AI 助手的工作区（记忆/会话），含本机运维信息，只留在本地
+.workbuddy/
 /dist/
 /build/
 
