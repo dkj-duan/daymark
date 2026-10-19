@@ -4,7 +4,7 @@
    失败或超大自动回退到提取文本）；xlsx 走 /api/files/xlsx 单格网格（数据
    与对比页同一份提取）；PDF 走后端按页渲染 PNG（可选依赖 PyMuPDF，
    缺包时错误文案自带安装提示）。 */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Spin } from 'antd';
 import {
   CopyOutlined, FolderOpenOutlined, LeftOutlined, RightOutlined,
@@ -16,6 +16,11 @@ import { fmtBytes } from '../../pages/upload/constants.jsx';
 import { fmtStamp } from './fmShared.jsx';
 
 const rawUrl = (p) => `/api/files/raw?path=${encodeURIComponent(p)}`;
+
+// CodeMirror 只在代码类文本命中语言时按需加载（与 JSON 编辑器同一套依赖），
+// 大文本仍走 <pre>——把 10 万行日志塞进编辑器会把浮层拖死。
+const CodeMirror = React.lazy(() => import('@uiw/react-codemirror'));
+const CODE_HIGHLIGHT_MAX = 200_000;
 
 function PaneMsg({ children }) {
   return <div className="fm-pane-msg">{children}</div>;
@@ -59,8 +64,47 @@ function ImagePane({ file, large }) {
 
 /* ---------- 文本 / Markdown / Office（提取文本） ---------- */
 
+function useDarkTheme() {
+  const read = () => document.documentElement.getAttribute('data-theme') === 'dark';
+  const [dark, setDark] = useState(read);
+  useEffect(() => {
+    const el = document.documentElement;
+    const obs = new MutationObserver(() => setDark(read()));
+    obs.observe(el, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => obs.disconnect();
+  }, []);
+  return dark;
+}
+
+/* 按文件名匹配 CodeMirror 语言；匹配不到（纯文本 / 日志 / 字幕）返回 null，
+   调用方回落 <pre>。语言包在 load() 时才按需下载，不进主包。 */
+function useLanguageExtension(file) {
+  const [lang, setLang] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    setLang(null);
+    const name = String(file.name || '');
+    if (!name) return undefined;
+    import('@codemirror/language-data').then(async ({ languages }) => {
+      const lower = name.toLowerCase();
+      const desc = languages.find((d) =>
+        (d.extensions || []).some((e) => lower.endsWith(`.${String(e).toLowerCase()}`))
+        || (d.filename && d.filename.test(name)));
+      if (!desc) return;
+      const support = await desc.load();
+      if (alive) setLang(support.extension || null);
+    }).catch((e) => {
+      console.warn('代码高亮加载失败，回退纯文本：', e);
+    });
+    return () => { alive = false; };
+  }, [file.path, file.name]);
+  return lang;
+}
+
 function TextPane({ file }) {
   const [state, setState] = useState({ loading: true, data: null, error: '' });
+  const dark = useDarkTheme();
+  const lang = useLanguageExtension(file);
   const showLoading = useSkeleton(state.loading, { delay: 160, minShow: 200 });
 
   useEffect(() => {
@@ -75,13 +119,36 @@ function TextPane({ file }) {
   if (state.error) return <PaneMsg>{state.error}</PaneMsg>;
   if (!state.data || showLoading) return <PaneMsg><Spin size="small" /> 加载中…</PaneMsg>;
   const { data } = state;
+  const text = data.text || '';
+  const highlight = lang && data.kind !== 'markdown' && text.length <= CODE_HIGHLIGHT_MAX;
   return (
     <div className="fm-text-wrap">
       {data.note ? <div className="fm-prev-note">{data.note}</div> : null}
       {data.kind === 'markdown' ? (
         <div className="fm-md fm-scroll"><Markdown text={data.text} /></div>
+      ) : highlight ? (
+        <div className="fm-code">
+          <React.Suspense fallback={<pre className="fm-text fm-scroll">{text}</pre>}>
+            <CodeMirror
+              value={text}
+              height="100%"
+              theme={dark ? 'dark' : 'light'}
+              extensions={[lang]}
+              editable={false}
+              basicSetup={{
+                lineNumbers: true,
+                foldGutter: false,
+                highlightActiveLine: false,
+                autocompletion: false,
+                bracketMatching: false,
+                closeBrackets: false,
+                searchKeymap: false,
+              }}
+            />
+          </React.Suspense>
+        </div>
       ) : (
-        <pre className="fm-text fm-scroll">{data.text}</pre>
+        <pre className="fm-text fm-scroll">{text}</pre>
       )}
       {data.truncated ? (
         <div className="fm-prev-note">内容较大，仅展示开头（用「打开」看全文）</div>
@@ -148,7 +215,7 @@ function OfficeFallback({ file, reason }) {
   return (
     <div className="fm-text-wrap">
       <div className="fm-prev-note">{reason}，已回退为提取文本预览</div>
-      <TextPane file={file} />
+      <TextPane key={file.path} file={file} />
     </div>
   );
 }
@@ -254,27 +321,37 @@ function PptxPane({ file }) {
   );
 }
 
-/* ---------- xlsx：工作表网格（单格只读渲染，复用对比页的提取数据） ---------- */
+/* ---------- xlsx / CSV / TSV：工作表网格（同一份只读渲染） ---------- */
 
-function XlsxPane({ file }) {
-  const [state, setState] = useState({ loading: true, data: null, error: '' });
+const XLSX_ROW_H = 24;   // 与 files.css 的 --fm-xlsx-row-h 保持一致
+
+function SheetGrid({ data }) {
   const [si, setSi] = useState(0);
-  const showLoading = useSkeleton(state.loading, { delay: 160, minShow: 220 });
-
-  useEffect(() => {
-    let alive = true;
-    setState({ loading: true, data: null, error: '' });
-    setSi(0);
-    api('GET', `/api/files/xlsx?path=${encodeURIComponent(file.path)}`)
-      .then((d) => { if (alive) setState({ loading: false, data: d, error: '' }); })
-      .catch((e) => { if (alive) setState({ loading: false, data: null, error: e.message }); });
-    return () => { alive = false; };
-  }, [file.path]);
-
-  if (state.error) return <PaneMsg>{state.error}</PaneMsg>;
-  if (!state.data || showLoading) return <PaneMsg><Spin size="small" /> 加载中…</PaneMsg>;
-  const sheets = state.data.sheets || [];
+  const gridRef = useRef(null);
+  const [fill, setFill] = useState({ rows: 0, tail: 0 });
+  const sheets = data.sheets || [];
   const sheet = sheets[Math.min(si, sheets.length - 1)];
+  const rowCount = sheet?.rows.length || 0;
+
+  /* 数据区没占满预览高度时补空白行（Excel 同款观感）；宽度由 1fr 列自适应铺满。
+     最后不足一行的余量用 tail 行补齐（否则底部会留一条没有格线的白边）。
+     用 ResizeObserver 跟预览窗口尺寸，切换工作表时重算。 */
+  useLayoutEffect(() => {
+    const el = gridRef.current;
+    if (!el) return undefined;
+    const update = () => {
+      const used = (rowCount + 1) * XLSX_ROW_H;
+      const remaining = Math.max(0, el.clientHeight - used);
+      const rows = Math.floor(remaining / XLSX_ROW_H);
+      const tail = remaining - rows * XLSX_ROW_H;
+      setFill((cur) => (cur.rows === rows && cur.tail === tail ? cur : { rows, tail }));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [rowCount, sheet?.name, si]);
+
   if (!sheet) return <PaneMsg>没有可显示的工作表</PaneMsg>;
   const cols = Math.max(sheet.cols, 1);
   const letters = Array.from({ length: cols }, (_, i) => {
@@ -287,6 +364,19 @@ function XlsxPane({ file }) {
     }
     return s;
   });
+  /* 按每列最长内容给权重：内容长的列多分宽度、短的列少分，
+     总宽仍由 1fr 吃满预览区；列多到放不下时按 64px 下限横向滚动。 */
+  const colWeights = Array.from({ length: cols }, (_, k) => {
+    let max = 4;
+    for (const row of sheet.rows) {
+      const len = String(row.cells[k] ?? '').length;
+      if (len > max) max = len;
+    }
+    return Math.min(28, max);
+  });
+  const colTemplate = `44px ${colWeights.map((w) => `minmax(64px, ${w}fr)`).join(' ')}`;
+  const first = sheet.rows[0]?.n ?? 0;
+  const last = sheet.rows[sheet.rows.length - 1]?.n ?? 0;
   return (
     <div className="fm-xlsx">
       {sheets.length > 1 ? (
@@ -298,28 +388,82 @@ function XlsxPane({ file }) {
           ))}
         </div>
       ) : null}
-      <div className="fm-xlsx-grid fm-scroll">
-        <div className="fm-xlsx-inner"
-          style={{ gridTemplateColumns: `44px repeat(${cols}, minmax(64px, max-content))` }}>
+      <div className="fm-xlsx-grid fm-scroll" ref={gridRef}>
+        <div className="fm-xlsx-inner" style={{ gridTemplateColumns: colTemplate }}>
           <div className="fm-xlsx-head corner">行</div>
           {letters.map((l) => <div key={`h${l}`} className="fm-xlsx-head">{l}</div>)}
           {sheet.rows.map((row) => (
             <React.Fragment key={row.n}>
               <div className="fm-xlsx-num">{row.n}</div>
               {Array.from({ length: cols }, (_, k) => (
-                <div className="fm-xlsx-cell" key={k}
-                  title={row.cells[k] || ''}>{row.cells[k] ?? ''}</div>
+                <div className="fm-xlsx-cell" key={k} title={row.cells[k] || ''}>
+                  <span className="fm-xlsx-cell-txt">{row.cells[k] ?? ''}</span>
+                </div>
               ))}
             </React.Fragment>
           ))}
+          {Array.from({ length: fill.rows }, (_, r) => (
+            <React.Fragment key={`fill${r}`}>
+              <div className="fm-xlsx-num" />
+              {Array.from({ length: cols }, (_, k) => (
+                <div className="fm-xlsx-cell" key={k} />
+              ))}
+            </React.Fragment>
+          ))}
+          {fill.tail > 0 ? (
+            <React.Fragment key="fill-tail">
+              <div className="fm-xlsx-num" style={{ height: fill.tail }} />
+              {Array.from({ length: cols }, (_, k) => (
+                <div className="fm-xlsx-cell" key={k} style={{ height: fill.tail }} />
+              ))}
+            </React.Fragment>
+          ) : null}
         </div>
       </div>
       <div className="fm-xlsx-note">
-        {sheet.name} · 第 {sheet.rows[0]?.n ?? 0}–{sheet.rows[sheet.rows.length - 1]?.n ?? 0} 行
-        （该表共 {sheet.total_rows} 行{sheet.truncated ? '，预览已截断——完整内容请「打开」' : ''}）
+        {sheet.rows.length
+          ? `${sheet.name} · 第 ${first}–${last} 行（该表共 ${sheet.total_rows} 行${
+            sheet.truncated ? '，预览已截断——完整内容请「打开」' : ''}）`
+          : `${sheet.name} · 空表`}
       </div>
     </div>
   );
+}
+
+function XlsxPane({ file }) {
+  const [state, setState] = useState({ loading: true, data: null, error: '' });
+  const showLoading = useSkeleton(state.loading, { delay: 160, minShow: 220 });
+
+  useEffect(() => {
+    let alive = true;
+    setState({ loading: true, data: null, error: '' });
+    api('GET', `/api/files/xlsx?path=${encodeURIComponent(file.path)}`)
+      .then((d) => { if (alive) setState({ loading: false, data: d, error: '' }); })
+      .catch((e) => { if (alive) setState({ loading: false, data: null, error: e.message }); });
+    return () => { alive = false; };
+  }, [file.path]);
+
+  if (state.error) return <PaneMsg>{state.error}</PaneMsg>;
+  if (!state.data || showLoading) return <PaneMsg><Spin size="small" /> 加载中…</PaneMsg>;
+  return <SheetGrid key={file.path} data={state.data} />;
+}
+
+function DelimitedPane({ file }) {
+  const [state, setState] = useState({ loading: true, data: null, error: '' });
+  const showLoading = useSkeleton(state.loading, { delay: 160, minShow: 220 });
+
+  useEffect(() => {
+    let alive = true;
+    setState({ loading: true, data: null, error: '' });
+    api('GET', `/api/files/table?path=${encodeURIComponent(file.path)}`)
+      .then((d) => { if (alive) setState({ loading: false, data: d, error: '' }); })
+      .catch((e) => { if (alive) setState({ loading: false, data: null, error: e.message }); });
+    return () => { alive = false; };
+  }, [file.path]);
+
+  if (state.error) return <PaneMsg>{state.error}</PaneMsg>;
+  if (!state.data || showLoading) return <PaneMsg><Spin size="small" /> 加载中…</PaneMsg>;
+  return <SheetGrid key={file.path} data={state.data} />;
 }
 
 /* ---------- PDF：后端按页渲染 PNG ---------- */
@@ -386,16 +530,16 @@ function PdfPane({ file }) {
   );
 }
 
-/* ---------- zip 清单 ---------- */
+/* ---------- 压缩包清单（zip / tar 系 / gz / bz2 / xz / 7z） ---------- */
 
-function ZipPane({ file }) {
+function ArchivePane({ file }) {
   const [state, setState] = useState({ loading: true, data: null, error: '' });
   const showLoading = useSkeleton(state.loading, { delay: 160, minShow: 200 });
 
   useEffect(() => {
     let alive = true;
     setState({ loading: true, data: null, error: '' });
-    api('GET', `/api/files/zip?path=${encodeURIComponent(file.path)}`)
+    api('GET', `/api/files/archive?path=${encodeURIComponent(file.path)}`)
       .then((d) => { if (alive) setState({ loading: false, data: d, error: '' }); })
       .catch((e) => { if (alive) setState({ loading: false, data: null, error: e.message }); });
     return () => { alive = false; };
@@ -407,7 +551,7 @@ function ZipPane({ file }) {
   return (
     <div className="fm-zip">
       <div className="fm-zip-head">
-        共 {data.total} 项
+        {data.format ? `${data.format} · ` : ''}共 {data.total} 项
         {data.truncated ? `（仅列出前 ${data.entries.length} 项）` : ''}
       </div>
       <div className="fm-scroll fm-zip-list">
@@ -473,9 +617,10 @@ export default function FmPreview({ file, large = false, onOpen, onReveal, onCop
         {kind === 'office' && ext === '.xlsx' && <XlsxPane file={file} />}
         {(kind === 'text' || kind === 'markdown'
           || (kind === 'office' && !RICH_OFFICE_EXTS.includes(ext)))
-          && <TextPane file={file} />}
+          && <TextPane key={file.path} file={file} />}
+        {kind === 'table' && <DelimitedPane file={file} />}
         {kind === 'pdf' && <PdfPane file={file} />}
-        {kind === 'zip' && <ZipPane file={file} />}
+        {(kind === 'archive' || kind === 'zip') && <ArchivePane file={file} />}
         {(kind === 'unknown' || kind === 'dir') && <MetaPane file={file} />}
       </div>
       {!file.is_dir ? (

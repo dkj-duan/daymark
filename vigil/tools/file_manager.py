@@ -6,7 +6,8 @@
 
 依赖方向：api/files.py、web_streams.py → tools/file_manager.py → 标准库。
 可选依赖：PyMuPDF（PDF 页渲染，装载与安装提示复用 tools/pdf_tools._fitz）；
-Office 文本提取复用 tools/compare.py 的纯标准库 OOXML 解析，零新依赖。
+py7zr（7z 清单预览，缺包给安装提示）；Office 文本提取复用 tools/compare.py
+的纯标准库 OOXML 解析，零新依赖。
 
 安全口径：
 - 写操作先过 refuse_reason()（盘根 / 系统目录 / 回收站这些结构拒写区，
@@ -16,10 +17,14 @@ Office 文本提取复用 tools/compare.py 的纯标准库 OOXML 解析，零新
   等无法回收的目标先整单拦下让人确认，永久删除必须显式二次确认。
 - 复制 / 移动 / 改名遇重名自动加「 (2)」后缀，绝不覆盖任何现有文件。
 """
+import csv
+import io
 import logging
+import lzma
 import os
 import re
 import shutil
+import tarfile
 import time
 import zipfile
 import xml.etree.ElementTree as ET
@@ -30,7 +35,10 @@ MAX_LIST_ENTRIES = 5000            # 单目录返回条数上限（超出截断�
 TEXT_MAX_BYTES = 512 * 1024        # 文本预览读取上限（读前 512KB，不整读大日志）
 OFFICE_MAX_BYTES = 20 * 1024 * 1024    # Office 文本提取的源文件大小上限
 OFFICE_PREVIEW_MAX_CHARS = 200_000     # Office 提取结果字符上限
-ZIP_ENTRY_MAX = 2000               # zip 清单条数上限
+ZIP_ENTRY_MAX = 2000               # 压缩包清单条数上限（zip / tar / 7z 共用）
+TABLE_MAX_BYTES = 20 * 1024 * 1024    # CSV/TSV 表格预览的源文件大小上限
+TABLE_PREVIEW_ROWS = 300              # 表格预览最多行数
+TABLE_PREVIEW_COLS = 40               # 表格预览最多列数
 
 # 文件属性位（st_file_attributes）
 _ATTR_HIDDEN = 0x2
@@ -344,15 +352,34 @@ _AUDIO_EXTS = frozenset((".mp3", ".m4a", ".wav", ".aac", ".flac", ".opus", ".ogg
                          ".wma"))
 _MARKDOWN_EXTS = frozenset((".md", ".markdown"))
 _OFFICE_EXTS = frozenset((".docx", ".xlsx", ".pptx"))
-_ARCHIVE_EXTS = frozenset((".zip",))
+_ARCHIVE_EXTS = frozenset((".zip", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2",
+                           ".xz", ".txz", ".7z"))
+_TABLE_EXTS = frozenset((".csv", ".tsv", ".tab"))
 # 注意：.ts 在这里按「代码」走（文件页里 TypeScript 比 mpegts 常见得多），
 # 与视频处理页的媒体注册表口径不同——两处服务的场景不同，各自为准。
 _TEXT_EXTS = frozenset((
-    ".txt", ".log", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".env", ".yml", ".yaml",
-    ".toml", ".json", ".xml", ".html", ".htm", ".css", ".js", ".mjs", ".jsx", ".ts",
-    ".tsx", ".vue", ".py", ".java", ".c", ".cpp", ".h", ".hpp", ".go", ".rs", ".cs",
-    ".php", ".rb", ".sql", ".sh", ".bat", ".ps1", ".cmd", ".gitignore", ".properties",
+    ".txt", ".log", ".csv", ".tsv", ".tab", ".ini", ".cfg", ".conf", ".yml", ".yaml",
+    ".toml", ".json", ".xml", ".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".jsx",
+    ".ts", ".tsx", ".vue", ".svelte", ".astro", ".mdx", ".py", ".java", ".kt", ".kts",
+    ".c", ".cpp", ".h", ".hpp", ".cs", ".go", ".rs", ".php", ".rb", ".swift", ".scala",
+    ".dart", ".lua", ".pl", ".pm", ".r", ".sql", ".sh", ".zsh", ".fish", ".bat", ".ps1",
+    ".psm1", ".psd1", ".cmd", ".properties", ".gradle", ".groovy", ".tex", ".graphql",
+    ".gql", ".proto", ".srt", ".ass", ".ssa", ".vtt", ".eml", ".ipynb", ".diff", ".patch",
+    ".cmake", ".mk", ".reg", ".nfo", ".env", ".gitignore",
 ))
+# splitext 对「纯点文件」返回空扩展（".env" / ".gitignore"），无扩展名的
+# Dockerfile / LICENSE 同理——这些只能按 basename 认，别指望 _TEXT_EXTS。
+_TEXT_BASENAMES = frozenset((
+    "dockerfile", "makefile", "gnumakefile", "cmakelists.txt", "procfile",
+    "gemfile", "rakefile", "vagrantfile", "brewfile", "justfile", "codeowners",
+    "license", "licence", "readme", "changelog", "authors", "notice", "copying",
+    ".env", ".gitignore", ".gitattributes", ".gitmodules", ".gitconfig",
+    ".editorconfig", ".npmrc", ".yarnrc", ".prettierrc", ".eslintrc", ".babelrc",
+    ".dockerignore", ".htaccess", ".bashrc", ".zshrc", ".profile", ".vimrc",
+    ".nvmrc", ".python-version", ".tool-versions",
+))
+_TEXT_NAME_PREFIXES = (".env.", "dockerfile.", "makefile.", "license.", "licence.",
+                       "license-", "licence-", "copying.", "readme.", "changelog.")
 
 # 流式预览的 Content-Type（媒体类与 web_streams._VIDEO_MIME 同口径，
 # 文档 / 代码类是文件页的补充；.ts 按代码给 text/plain）
@@ -372,26 +399,76 @@ _MIME = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".zip": "application/zip",
+    ".tar": "application/x-tar",
+    ".gz": "application/gzip",
+    ".tgz": "application/gzip",
+    ".bz2": "application/x-bzip2",
+    ".tbz": "application/x-bzip2",
+    ".tbz2": "application/x-bzip2",
+    ".xz": "application/x-xz",
+    ".txz": "application/x-xz",
+    ".7z": "application/x-7z-compressed",
 }
 _TEXT_MIMES = frozenset((".txt", ".log", ".csv", ".tsv", ".ini", ".cfg", ".conf",
                          ".yml", ".yaml", ".toml", ".md", ".markdown", ".json", ".xml",
                          ".ts"))
 
 
+def _base_lower(name: str) -> str:
+    return os.path.basename(str(name or "")).lower()
+
+
+def _is_archive_name(name: str) -> bool:
+    lower = _base_lower(name)
+    if lower.endswith((".tar.gz", ".tar.bz2", ".tar.xz")):
+        return True
+    return os.path.splitext(lower)[1] in _ARCHIVE_EXTS
+
+
+def _is_text_name(name: str) -> bool:
+    base = _base_lower(name)
+    if not base:
+        return False
+    ext = os.path.splitext(base)[1].lower()
+    if ext in _TEXT_EXTS:
+        return True
+    if base in _TEXT_BASENAMES:
+        return True
+    return any(base.startswith(prefix) for prefix in _TEXT_NAME_PREFIXES)
+
+
+def _archive_mime(name: str) -> str:
+    lower = _base_lower(name)
+    if lower.endswith((".tar.gz", ".tgz")):
+        return "application/gzip"
+    if lower.endswith((".tar.bz2", ".tbz", ".tbz2")):
+        return "application/x-bzip2"
+    if lower.endswith((".tar.xz", ".txz")):
+        return "application/x-xz"
+    return _MIME.get(os.path.splitext(lower)[1], "application/octet-stream")
+
+
 def mime_for(name: str) -> str:
-    ext = os.path.splitext(str(name or ""))[1].lower()
+    ext = os.path.splitext(_base_lower(name))[1]
+    if _is_archive_name(name):
+        return _archive_mime(name)
+    if ext in _TABLE_EXTS:
+        if ext == ".csv":
+            return "text/csv; charset=utf-8"
+        return "text/tab-separated-values; charset=utf-8"
     if ext in _MIME:
         return _MIME[ext]
-    if ext in _TEXT_MIMES:
-        return "text/plain; charset=utf-8"
-    if ext in _TEXT_EXTS:
+    if ext in _TEXT_MIMES or _is_text_name(name):
         return "text/plain; charset=utf-8"
     return "application/octet-stream"
 
 
 def kind_of(name: str) -> str:
-    """预览类型注册表：image / video / audio / markdown / office / pdf / zip / text / unknown。"""
-    ext = os.path.splitext(str(name or ""))[1].lower()
+    """预览类型注册表：image / video / audio / markdown / office / pdf /
+    archive / table / text / unknown。archive 含 zip 与 tar 系/gz/bz2/xz/7z；
+    table 含 csv/tsv（前端用网格渲染，而不是纯文本）。"""
+    base = _base_lower(name)
+    ext = os.path.splitext(base)[1]
     if ext in _IMAGE_EXTS:
         return "image"
     if ext in _VIDEO_EXTS:
@@ -404,9 +481,11 @@ def kind_of(name: str) -> str:
         return "office"
     if ext == ".pdf":
         return "pdf"
-    if ext in _ARCHIVE_EXTS:
-        return "zip"
-    if ext in _TEXT_EXTS:
+    if _is_archive_name(base):
+        return "archive"
+    if ext in _TABLE_EXTS:
+        return "table"
+    if _is_text_name(base):
         return "text"
     return "unknown"
 
@@ -480,12 +559,12 @@ def _office_text_preview(full: str) -> dict:
 
 
 def read_text_preview(path) -> dict:
-    """文本类预览：纯文本 / Markdown 直接读，Office 走 OOXML 提取。"""
+    """文本类预览：纯文本 / Markdown / CSV 直接读，Office 走 OOXML 提取。"""
     full = resolve_file(path)
     kind = kind_of(full)
     if kind == "office":
         return _office_text_preview(full)
-    if kind not in ("text", "markdown"):
+    if kind not in ("text", "markdown", "table"):
         raise FileManagerError(400, "该文件类型不支持文本预览")
     return _plain_text_preview(full)
 
@@ -526,9 +605,93 @@ def read_xlsx_preview(path) -> dict:
     return {"sheets": out, "sheet_total": len(sheets)}
 
 
-def list_zip(path) -> dict:
-    """zip 清单：文件名 / 原大小 / 压缩后大小（不读内容，不涉压缩炸弹）。"""
+def _sniff_delimiter(text: str, full: str) -> str:
+    """嗅探分隔符；样本不足/无法判定时按扩展名回落（.tsv/.tab → 制表符）。"""
+    ext = os.path.splitext(full)[1].lower()
+    default = "\t" if ext in (".tsv", ".tab") else ","
+    sample = text[:65536]
+    if not sample.strip():
+        return default
+    try:
+        return csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+    except csv.Error:
+        return default
+
+
+def read_table_preview(path) -> dict:
+    """CSV/TSV 表格预览：编码复用 _decode_text，分隔符嗅探失败按扩展名回落。
+
+    只保留前 TABLE_PREVIEW_ROWS 行 / TABLE_PREVIEW_COLS 列进回包，总行数照报——
+    大表整包塞给前端会把浮层拖死（与 xlsx 网格同一套上限口径）。
+    """
     full = resolve_file(path)
+    if kind_of(full) != "table":
+        raise FileManagerError(400, "该文件类型不支持表格预览")
+    size = os.path.getsize(full)
+    if size > TABLE_MAX_BYTES:
+        mb = TABLE_MAX_BYTES // (1024 * 1024)
+        raise FileManagerError(400, f"表格超过 {mb}MB，暂不支持网格预览，可「打开」查看")
+    try:
+        with open(full, "rb") as f:
+            raw = f.read(TABLE_MAX_BYTES)
+    except OSError as e:
+        raise FileManagerError(400, f"读取失败：{e}") from e
+    if raw[:2] not in (b"\xff\xfe", b"\xfe\xff") and b"\0" in raw[:8192]:
+        raise FileManagerError(400, "这是一个二进制文件，无法按表格预览")
+    text, encoding = _decode_text(raw)
+    delimiter = _sniff_delimiter(text, full)
+    total = 0
+    cols = 0
+    rows = []
+    try:
+        for cells in csv.reader(io.StringIO(text), delimiter=delimiter):
+            total += 1
+            cols = max(cols, len(cells))
+            if len(rows) < TABLE_PREVIEW_ROWS:
+                rows.append({"n": total, "cells": cells[:TABLE_PREVIEW_COLS]})
+    except csv.Error as e:
+        raise FileManagerError(400, f"CSV 解析失败：{e}") from e
+    name = "CSV" if delimiter == "," else ("TSV" if delimiter == "\t" else "表格")
+    return {
+        "sheets": [{
+            "name": name,
+            "cols": min(cols, TABLE_PREVIEW_COLS),
+            "rows": rows,
+            "total_rows": total,
+            "truncated": total > TABLE_PREVIEW_ROWS or cols > TABLE_PREVIEW_COLS,
+        }],
+        "sheet_total": 1,
+        "delimiter": delimiter,
+        "encoding": encoding,
+    }
+
+
+# ---------- 压缩包清单（zip / tar 系 / gz / bz2 / xz / 7z） ----------
+
+def _archive_format(full: str) -> str:
+    lower = full.lower()
+    if lower.endswith(".zip"):
+        return "ZIP"
+    if lower.endswith((".tar.gz", ".tgz")):
+        return "TAR.GZ"
+    if lower.endswith((".tar.bz2", ".tbz2", ".tbz")):
+        return "TAR.BZ2"
+    if lower.endswith((".tar.xz", ".txz")):
+        return "TAR.XZ"
+    if lower.endswith(".tar"):
+        return "TAR"
+    if lower.endswith(".7z"):
+        return "7Z"
+    if lower.endswith(".gz"):
+        return "GZ"
+    if lower.endswith(".bz2"):
+        return "BZ2"
+    if lower.endswith(".xz"):
+        return "XZ"
+    return "压缩包"
+
+
+def _zip_entries(full: str) -> tuple:
     try:
         with zipfile.ZipFile(full) as zf:
             infos = zf.infolist()
@@ -541,8 +704,141 @@ def list_zip(path) -> dict:
             } for info in infos[:ZIP_ENTRY_MAX]]
     except (zipfile.BadZipFile, OSError) as e:
         raise FileManagerError(400, f"不是有效的 zip 压缩包：{e}") from e
-    return {"entries": entries, "total": total,
-            "truncated": max(0, total - ZIP_ENTRY_MAX)}
+    return total, entries
+
+
+def _tar_entries(full: str) -> tuple:
+    """tar / tar.gz / tar.bz2 / tar.xz 共用：只读成员元数据，不解压任何内容。"""
+    total = 0
+    entries = []
+    try:
+        with tarfile.open(full, "r:*") as tf:
+            for info in tf:
+                total += 1
+                if len(entries) >= ZIP_ENTRY_MAX:
+                    continue
+                name = info.name
+                if info.isdir() and not name.endswith("/"):
+                    name += "/"
+                entries.append({"name": name, "is_dir": info.isdir(),
+                                "size": None if info.isdir() else info.size,
+                                "compressed": None})
+    except (tarfile.TarError, OSError, EOFError, lzma.LZMAError) as e:
+        raise FileManagerError(400, f"不是有效的 tar 压缩包：{e}") from e
+    return total, entries
+
+
+def _gzip_original_name(head: bytes) -> str:
+    """读 gzip 头里的 FNAME（原始文件名）；没有就返回空串。"""
+    if len(head) < 10 or head[:2] != b"\x1f\x8b":
+        return ""
+    flags = head[3]
+    pos = 10
+    if flags & 0x04:   # FEXTRA
+        if pos + 2 > len(head):
+            return ""
+        xlen = head[pos] | (head[pos + 1] << 8)
+        pos += 2 + xlen
+    if not flags & 0x08:   # FNAME
+        return ""
+    end = head.find(b"\x00", pos)
+    if end <= pos:
+        return ""
+    return head[pos:end].decode("latin-1", "replace")
+
+
+def _gzip_entries(full: str) -> tuple:
+    size = os.path.getsize(full)
+    try:
+        with open(full, "rb") as f:
+            head = f.read(4096)
+            tail = b""
+            if size >= 4:
+                f.seek(-4, os.SEEK_END)
+                tail = f.read(4)
+    except OSError as e:
+        raise FileManagerError(400, f"读取压缩包失败：{e}") from e
+    if len(head) < 10 or head[:2] != b"\x1f\x8b":
+        raise FileManagerError(400, "不是有效的 gzip 压缩包")
+    name = (_gzip_original_name(head) or os.path.basename(full)[:-3]
+            or os.path.basename(full))
+    # ISIZE 是解压后大小对 2^32 取模：>4GB 的条目会不准，但不影响列表预览
+    raw_size = int.from_bytes(tail, "little") if len(tail) == 4 else None
+    return 1, [{"name": name, "is_dir": False, "size": raw_size, "compressed": size}]
+
+
+def _single_compressed_entries(full: str, suffix: str) -> tuple:
+    """单文件 bz2/xz：没有可靠的原始文件名与大小，按去掉后缀的名字展示。"""
+    try:
+        with open(full, "rb") as f:
+            head = f.read(6)
+    except OSError as e:
+        raise FileManagerError(400, f"读取压缩包失败：{e}") from e
+    if suffix == ".bz2":
+        valid = len(head) >= 4 and head[:3] == b"BZh" and 0x31 <= head[3] <= 0x39
+    else:
+        valid = head == b"\xfd7zXZ\x00"
+    if not valid:
+        raise FileManagerError(400, f"不是有效的 {suffix[1:]} 压缩包")
+    name = os.path.basename(full)
+    if name.lower().endswith(suffix):
+        name = name[:-len(suffix)]
+    return 1, [{"name": name or os.path.basename(full), "is_dir": False,
+                "size": None, "compressed": os.path.getsize(full)}]
+
+
+def _seven_zip_entries(full: str) -> tuple:
+    try:
+        import py7zr
+    except ImportError as e:
+        raise FileManagerError(
+            400, "7z 预览需要安装 py7zr：pip install py7zr（装完重开日迹）") from e
+    try:
+        with py7zr.SevenZipFile(full, mode="r") as zf:
+            infos = zf.list()
+    except Exception as e:   # py7zr 的异常层级随版本变动，统一转中文 4xx 并留日志
+        log.warning("7z 清单读取失败：%s（%s）", full, e)
+        if e.__class__.__name__ == "PasswordRequired":
+            raise FileManagerError(400, "7z 压缩包已加密，暂不支持预览") from e
+        raise FileManagerError(400, f"不是有效的 7z 压缩包：{e}") from e
+    total = len(infos)
+    entries = []
+    for info in infos[:ZIP_ENTRY_MAX]:
+        name = info.filename
+        if info.is_directory and not name.endswith("/"):
+            name += "/"
+        entries.append({"name": name, "is_dir": bool(info.is_directory),
+                        "size": None if info.is_directory else info.uncompressed,
+                        "compressed": info.compressed})
+    return total, entries
+
+
+def list_archive(path) -> dict:
+    """压缩包清单：文件名 / 原大小 / 压缩后大小（只读元数据，不涉解压炸弹）。"""
+    full = resolve_file(path)
+    lower = full.lower()
+    if lower.endswith(".zip"):
+        total, entries = _zip_entries(full)
+    elif lower.endswith(".7z"):
+        total, entries = _seven_zip_entries(full)
+    elif lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz",
+                         ".tar.xz", ".txz")):
+        total, entries = _tar_entries(full)
+    elif lower.endswith(".gz"):
+        total, entries = _gzip_entries(full)
+    elif lower.endswith(".bz2"):
+        total, entries = _single_compressed_entries(full, ".bz2")
+    elif lower.endswith(".xz"):
+        total, entries = _single_compressed_entries(full, ".xz")
+    else:
+        raise FileManagerError(400, "该压缩格式暂不支持预览")
+    return {"format": _archive_format(full), "entries": entries, "total": total,
+            "truncated": max(0, total - len(entries))}
+
+
+def list_zip(path) -> dict:
+    """旧名兼容：压缩包清单统一走 list_archive（/api/files/zip 路径仍可用）。"""
+    return list_archive(path)
 
 
 def render_pdf_page(path, page: int = 1, zoom: float = 1.5) -> tuple:
@@ -1122,7 +1418,7 @@ def read_text_snippet(path, max_chars: int = CONTENT_SNIPPET_CHARS) -> str:
     二进制（含 NUL 嗅探）/ 超大（>2MB）/ 读失败都返回空串——索引摄取不能
     因为个别文件挂掉，这里刻意不抛异常；截断按字符数（不是字节数）。
     """
-    if kind_of(path) not in ("text", "markdown"):
+    if kind_of(path) not in ("text", "markdown", "table"):
         return ""
     try:
         if os.path.getsize(path) > 2 * 1024 * 1024:

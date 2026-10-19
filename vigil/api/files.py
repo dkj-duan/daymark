@@ -156,14 +156,29 @@ class FilesApiMixin:
         except fm.FileManagerError as e:
             raise ApiError(e.status, e.message) from e
 
-    def files_zip(self, match, query, body):
+    def files_table(self, match, query, body):
+        """CSV/TSV 网格预览（分隔符嗅探、行列上限与大小闸都在业务层）。"""
         fm = self._fm()
         full = self._clean_or_error((query.get("path") or [""])[0])
         self._reject_read(full)
         try:
-            return 200, fm.list_zip(full)
+            return 200, fm.read_table_preview(full)
         except fm.FileManagerError as e:
             raise ApiError(e.status, e.message) from e
+
+    def files_archive(self, match, query, body):
+        """压缩包清单：zip / tar 系 / gz / bz2 / xz / 7z（只读元数据）。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        self._reject_read(full)
+        try:
+            return 200, fm.list_archive(full)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_zip(self, match, query, body):
+        """旧接口兼容：统一转发到 archive（旧前端/旧链接仍可用）。"""
+        return self.files_archive(match, query, body)
 
     # ---------- 写操作 ----------
 
@@ -268,7 +283,7 @@ class FilesApiMixin:
         for i, full in enumerate(paths):
             name = os.path.basename(full)
             hint = ""
-            if fm.kind_of(name) in ("text", "markdown"):
+            if fm.kind_of(name) in ("text", "markdown", "table"):
                 try:
                     data = fm.read_text_preview(full)
                     excerpt = " ".join(str(data.get("text") or "")[:200].split())

@@ -5,8 +5,13 @@
 - 删除默认走回收站，网络位置整单拦下等确认，绝不静默永久删；
 - 重名自动加「 (2)」后缀，绝不覆盖任何现有文件。
 """
+import bz2
+import gzip
+import io
+import lzma
 import os
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -229,6 +234,12 @@ class TextPreviewTest(unittest.TestCase):
         p = _write(os.path.join(self.root, "a.md"), "# 标题")
         self.assertEqual(FM.read_text_preview(p)["kind"], "markdown")
 
+    def test_dotfile_and_noext(self):
+        p = _write(os.path.join(self.root, ".env"), "A=1")
+        self.assertEqual(FM.read_text_preview(p)["text"], "A=1")
+        q = _write(os.path.join(self.root, "Dockerfile"), "FROM python:3")
+        self.assertEqual(FM.read_text_preview(q)["kind"], "text")
+
     def test_unsupported_kind(self):
         p = os.path.join(self.root, "x.bin")
         with open(p, "wb") as f:
@@ -281,6 +292,7 @@ class ZipListTest(unittest.TestCase):
             zf.writestr("a.txt", "hello")
             zf.writestr("dir/b.txt", "world")
         out = FM.list_zip(p)
+        self.assertEqual(out["format"], "ZIP")
         self.assertEqual(out["total"], 2)
         self.assertEqual(out["truncated"], 0)
         names = {e["name"] for e in out["entries"]}
@@ -293,6 +305,129 @@ class ZipListTest(unittest.TestCase):
         p = _write(os.path.join(self.root, "bad.zip"), "nope")
         with self.assertRaises(FM.FileManagerError):
             FM.list_zip(p)
+
+    def test_tar_and_dir(self):
+        p = os.path.join(self.root, "a.tar")
+        with tarfile.open(p, "w") as tf:
+            data = b"hello"
+            info = tarfile.TarInfo("a.txt")
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+            folder = tarfile.TarInfo("dir/")
+            folder.type = tarfile.DIRTYPE
+            tf.addfile(folder)
+        out = FM.list_archive(p)
+        self.assertEqual(out["format"], "TAR")
+        self.assertEqual(out["total"], 2)
+        by_name = {e["name"]: e for e in out["entries"]}
+        self.assertTrue(by_name["dir/"]["is_dir"])
+        self.assertEqual(by_name["a.txt"]["size"], 5)
+
+    def test_tar_gz_format(self):
+        p = os.path.join(self.root, "a.tar.gz")
+        with tarfile.open(p, "w:gz") as tf:
+            data = b"x"
+            info = tarfile.TarInfo("x.txt")
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        self.assertEqual(FM.kind_of(p), "archive")
+        out = FM.list_archive(p)
+        self.assertEqual(out["format"], "TAR.GZ")
+        self.assertEqual([e["name"] for e in out["entries"]], ["x.txt"])
+
+    def test_single_gzip(self):
+        p = os.path.join(self.root, "note.txt.gz")
+        with gzip.open(p, "wb") as f:
+            f.write(b"hello")
+        out = FM.list_archive(p)
+        self.assertEqual(out["format"], "GZ")
+        self.assertEqual(out["entries"][0]["name"], "note.txt")
+        self.assertEqual(out["entries"][0]["size"], 5)
+
+    def test_single_bz2_and_xz(self):
+        p = os.path.join(self.root, "note.txt.bz2")
+        with bz2.open(p, "wb") as f:
+            f.write(b"hello")
+        out = FM.list_archive(p)
+        self.assertEqual(out["format"], "BZ2")
+        self.assertEqual(out["entries"][0]["name"], "note.txt")
+        q = os.path.join(self.root, "note.txt.xz")
+        with lzma.open(q, "wb") as f:
+            f.write(b"hello")
+        self.assertEqual(FM.list_archive(q)["format"], "XZ")
+
+    def test_bad_single_compressed(self):
+        p = _write(os.path.join(self.root, "bad.bz2"), "nope")
+        with self.assertRaises(FM.FileManagerError):
+            FM.list_archive(p)
+        q = _write(os.path.join(self.root, "bad.xz"), "nope")
+        with self.assertRaises(FM.FileManagerError):
+            FM.list_archive(q)
+
+    def test_bad_tar(self):
+        p = _write(os.path.join(self.root, "bad.tar"), "nope")
+        with self.assertRaises(FM.FileManagerError) as ctx:
+            FM.list_archive(p)
+        self.assertEqual(ctx.exception.status, 400)
+
+
+class TablePreviewTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_csv_grid(self):
+        p = _write(os.path.join(self.root, "a.csv"),
+                   'name,age\n"王, 小",30\n')
+        out = FM.read_table_preview(p)
+        self.assertEqual(out["delimiter"], ",")
+        sheet = out["sheets"][0]
+        self.assertEqual(sheet["name"], "CSV")
+        self.assertEqual(sheet["total_rows"], 2)
+        self.assertEqual(sheet["rows"][1]["cells"], ["王, 小", "30"])
+
+    def test_tsv_detected(self):
+        p = _write(os.path.join(self.root, "a.tsv"), "a\tb\n1\t2\n")
+        out = FM.read_table_preview(p)
+        self.assertEqual(out["delimiter"], "\t")
+        self.assertEqual(out["sheets"][0]["name"], "TSV")
+
+    def test_truncate_rows_and_cols(self):
+        p = _write(os.path.join(self.root, "a.csv"), "a,b,c\n1,2,3\n4,5,6\n")
+        with mock.patch.object(FM, "TABLE_PREVIEW_ROWS", 2), \
+                mock.patch.object(FM, "TABLE_PREVIEW_COLS", 2):
+            out = FM.read_table_preview(p)
+        sheet = out["sheets"][0]
+        self.assertTrue(sheet["truncated"])
+        self.assertEqual(sheet["total_rows"], 3)
+        self.assertEqual(len(sheet["rows"]), 2)
+        self.assertEqual(sheet["rows"][0]["cells"], ["a", "b"])
+        self.assertEqual(sheet["cols"], 2)
+
+    def test_empty_and_gbk(self):
+        p = _write(os.path.join(self.root, "empty.csv"), "")
+        sheet = FM.read_table_preview(p)["sheets"][0]
+        self.assertEqual(sheet["total_rows"], 0)
+        self.assertFalse(sheet["truncated"])
+        g = os.path.join(self.root, "gbk.csv")
+        with open(g, "wb") as f:
+            f.write("姓名,年龄\n张三,30\n".encode("gbk"))
+        self.assertEqual(FM.read_table_preview(g)["sheets"][0]["total_rows"], 2)
+
+    def test_binary_and_oversize(self):
+        p = os.path.join(self.root, "bin.csv")
+        with open(p, "wb") as f:
+            f.write(b"\x00\x01binary")
+        with self.assertRaises(FM.FileManagerError):
+            FM.read_table_preview(p)
+        q = _write(os.path.join(self.root, "big.csv"), "a,b\n")
+        with mock.patch.object(FM, "TABLE_MAX_BYTES", 1):
+            with self.assertRaises(FM.FileManagerError) as ctx:
+                FM.read_table_preview(q)
+        self.assertIn("超过", ctx.exception.message)
 
 
 class MkdirRenameTest(unittest.TestCase):
@@ -706,15 +841,36 @@ class KindAndMimeTest(unittest.TestCase):
         self.assertEqual(FM.kind_of("a.md"), "markdown")
         self.assertEqual(FM.kind_of("a.docx"), "office")
         self.assertEqual(FM.kind_of("a.pdf"), "pdf")
-        self.assertEqual(FM.kind_of("a.zip"), "zip")
+        self.assertEqual(FM.kind_of("a.zip"), "archive")
+        self.assertEqual(FM.kind_of("a.tar.gz"), "archive")
+        self.assertEqual(FM.kind_of("a.7z"), "archive")
+        self.assertEqual(FM.kind_of("a.csv"), "table")
+        self.assertEqual(FM.kind_of("a.tsv"), "table")
         self.assertEqual(FM.kind_of("a.py"), "text")
         self.assertEqual(FM.kind_of("a.ts"), "text")   # TypeScript 归代码
+        self.assertEqual(FM.kind_of("a.kt"), "text")
+        self.assertEqual(FM.kind_of("a.srt"), "text")
         self.assertEqual(FM.kind_of("a.weird"), "unknown")
+
+    def test_text_by_basename(self):
+        # splitext 对纯点文件/无扩展名文件给空扩展：靠 basename 白名单认
+        self.assertEqual(FM.kind_of("Dockerfile"), "text")
+        self.assertEqual(FM.kind_of("Makefile"), "text")
+        self.assertEqual(FM.kind_of("LICENSE"), "text")
+        self.assertEqual(FM.kind_of("README"), "text")
+        self.assertEqual(FM.kind_of(".env"), "text")
+        self.assertEqual(FM.kind_of(".env.local"), "text")
+        self.assertEqual(FM.kind_of(".gitignore"), "text")
+        self.assertEqual(FM.kind_of("ffmpeg"), "unknown")   # 无扩展名的二进制不猜
 
     def test_mime_for(self):
         self.assertEqual(FM.mime_for("a.jpg"), "image/jpeg")
         self.assertEqual(FM.mime_for("a.pdf"), "application/pdf")
         self.assertTrue(FM.mime_for("a.ts").startswith("text/plain"))
+        self.assertEqual(FM.mime_for("a.zip"), "application/zip")
+        self.assertEqual(FM.mime_for("a.tar.gz"), "application/gzip")
+        self.assertEqual(FM.mime_for("a.csv"), "text/csv; charset=utf-8")
+        self.assertTrue(FM.mime_for("Dockerfile").startswith("text/plain"))
         self.assertEqual(FM.mime_for("a.weird"), "application/octet-stream")
 
     def test_info_for_dir_and_file(self):

@@ -42,13 +42,15 @@
   border-radius: 12px;
   box-shadow: var(--shadow-1);
   min-height: 0;
-  overflow: hidden;
 }
 .fm-rail {
   padding: 10px 8px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  /* 书签多了整栏内部滚动；overflow:hidden 会让后面的组被直接裁掉 */
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .fm-main {
   display: flex;
@@ -56,13 +58,15 @@
   padding: 10px 12px 8px;
   gap: 8px;
   position: relative;   /* 「返回顶部」浮钮的定位锚（见下） */
+  overflow: hidden;
 }
 /* 列表滚过一屏后浮现的返回顶部：压在底部状态行之上、右栏内缘 */
 .fm-main .back-to-top { right: 20px; bottom: 46px; }
 
 /* ---------- 左栏：位置 / 驱动器 / 书签 ---------- */
 
-.fm-rail-group { display: flex; flex-direction: column; gap: 2px; }
+/* flex: none —— 可滚动容器里别让各分组被压缩，高度不够时整栏滚动 */
+.fm-rail-group { flex: none; display: flex; flex-direction: column; gap: 2px; }
 .fm-rail-head {
   display: flex;
   align-items: center;
@@ -347,6 +351,31 @@
   word-break: break-word;
   overflow: auto;
 }
+/* 代码高亮预览（CodeMirror 只读）：外壳负责圆角与底色，滚动交给 .cm-scroller */
+.fm-code {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+/* @uiw 在 .fm-code 与 .cm-editor 之间还包了一层 .cm-theme-*（height:auto）——
+   不给它定高，.cm-editor 的 100% 就没有参照，整段内容会把编辑器撑到全文高度、
+   被 .fm-code 裁掉，滚轮失效（2026-10 真实反馈）。 */
+.fm-code > .cm-theme-dark, .fm-code > .cm-theme-light { height: 100%; }
+.fm-code .cm-editor { height: 100%; background: transparent; font-size: 12.5px; }
+.fm-code .cm-editor.cm-focused { outline: none; }
+.fm-code .cm-scroller {
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  line-height: 1.65;
+  overflow: auto;
+}
+.fm-code .cm-gutters {
+  background: transparent;
+  border-right: 1px solid var(--soft-border);
+  color: var(--text3);
+}
+.fm-code .cm-activeLine, .fm-code .cm-activeLineGutter { background: transparent; }
 .fm-md { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13px; }
 .fm-prev-note {
   flex: none;
@@ -399,7 +428,14 @@
 }
 
 /* ---------- xlsx 工作表网格（白纸格线，深浅主题一致） ---------- */
-.fm-xlsx { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.fm-xlsx {
+  --fm-xlsx-row-h: 24px;   /* 与 FmPreview.XLSX_ROW_H 保持一致（补空白行要按它算） */
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .fm-xlsx-tabs { flex: none; display: flex; gap: 6px; flex-wrap: wrap; }
 .fm-xlsx-tab {
   border: 1px solid var(--border);
@@ -422,8 +458,9 @@
 }
 .fm-xlsx-inner {
   display: grid;
-  width: max-content;
-  min-width: 100%;
+  /* 宽度跟容器走：列少时 1fr 把剩余空间分掉；列多时轨道溢出、由外层横向滚动 */
+  width: 100%;
+  /* 行高由单元格固定高度决定；补齐行可按剩余高度做尾部半行，不留白边 */
   font-size: 12.5px;
   color: #1f2328;
 }
@@ -431,35 +468,52 @@
   position: sticky;
   top: 0;
   z-index: 2;
+  height: var(--fm-xlsx-row-h);
+  box-sizing: border-box;
   background: #f3f4f6;
   border-bottom: 1px solid #d0d7de;
   border-right: 1px solid #e5e7eb;
-  padding: 3px 8px;
+  padding: 0 8px;
+  line-height: calc(var(--fm-xlsx-row-h) - 1px);
   font-weight: 600;
   text-align: center;
   color: #57606a;
 }
+.fm-xlsx-head:not(.corner) { min-width: 64px; }
 .fm-xlsx-head.corner { left: 0; z-index: 3; }
 .fm-xlsx-num {
   position: sticky;
   left: 0;
   z-index: 1;
+  height: var(--fm-xlsx-row-h);
+  box-sizing: border-box;
   background: #f3f4f6;
   border-right: 1px solid #d0d7de;
   border-bottom: 1px solid #e5e7eb;
-  padding: 3px 8px;
+  padding: 0 8px;
+  line-height: calc(var(--fm-xlsx-row-h) - 1px);
   text-align: right;
   color: #57606a;
   font-variant-numeric: tabular-nums;
 }
 .fm-xlsx-cell {
+  height: var(--fm-xlsx-row-h);
+  min-width: 64px;
+  box-sizing: border-box;
   border-right: 1px solid #e5e7eb;
   border-bottom: 1px solid #e5e7eb;
-  padding: 3px 8px;
+  padding: 0 8px;
+  line-height: calc(var(--fm-xlsx-row-h) - 1px);
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+/* 长内容仍封顶 320px；外壳拉满列宽，格线才不会在列中间断掉 */
+.fm-xlsx-cell-txt {
+  display: block;
   max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .fm-xlsx-note { flex: none; font-size: 12px; color: var(--text3); }
 

@@ -8,9 +8,11 @@ import {
   VideoCameraOutlined,
 } from '@ant-design/icons';
 
-const CODE_EXTS = new Set(['js', 'mjs', 'jsx', 'ts', 'tsx', 'vue', 'py', 'java',
-  'c', 'cpp', 'h', 'hpp', 'go', 'rs', 'cs', 'php', 'rb', 'sql', 'sh', 'bat',
-  'ps1', 'cmd', 'html', 'htm', 'css', 'json', 'xml', 'yml', 'yaml']);
+const CODE_EXTS = new Set(['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'vue', 'svelte',
+  'astro', 'mdx', 'py', 'java', 'kt', 'kts', 'dart', 'lua', 'swift', 'scala', 'r', 'pl',
+  'c', 'cpp', 'h', 'hpp', 'go', 'rs', 'cs', 'php', 'rb', 'sql', 'sh', 'zsh', 'fish',
+  'bat', 'ps1', 'psm1', 'cmd', 'html', 'htm', 'css', 'json', 'xml', 'yml', 'yaml',
+  'gradle', 'groovy', 'tex', 'graphql', 'gql', 'proto', 'cmake', 'mk']);
 
 const DOC_ICON = {
   docx: <FileWordOutlined />,
@@ -27,7 +29,8 @@ export function fmIcon(kind, ext) {
   if (kind === 'audio') return [<CustomerServiceOutlined />, 'aud'];
   if (kind === 'pdf') return [<FilePdfOutlined />, 'pdf'];
   if (kind === 'office') return [DOC_ICON[e] || <FileTextOutlined />, 'doc'];
-  if (kind === 'zip') return [<FileZipOutlined />, 'zip'];
+  if (kind === 'archive' || kind === 'zip') return [<FileZipOutlined />, 'zip'];
+  if (kind === 'table') return [<FileExcelOutlined />, 'doc'];
   if (kind === 'markdown') return [<FileMarkdownOutlined />, 'md'];
   if (kind === 'text') return [CODE_EXTS.has(e) ? <CodeOutlined /> : <FileTextOutlined />, 'txt'];
   return [<FileUnknownOutlined />, 'other'];
