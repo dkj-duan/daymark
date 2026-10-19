@@ -699,8 +699,9 @@ class Scheduler:
             for old in files[:-4]:
                 try:
                     os.remove(old)
-                except OSError:
-                    pass
+                except OSError as e:
+                    # 保留策略失败不影响本次备份，但必须留痕：旧备份会一直堆着
+                    log.warning("清理旧备份失败 %s：%s", old, e)
             log.info("已创建每周备份 %s", name)
         except Exception:
             log.exception("每周备份失败")

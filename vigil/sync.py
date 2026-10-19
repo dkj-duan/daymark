@@ -509,8 +509,9 @@ def process_download_queue(storage, client, cfg: dict) -> dict:
             log.warning("附件补拉失败 %s：%s", b["sha256"][:12], e)
             try:
                 os.remove(tmp)
-            except OSError:
-                pass
+            except OSError as e:
+                # 临时文件清不掉通常是杀软占用；不让它打断补拉队列，但要能查到
+                log.debug("清理临时文件失败 %s：%s", tmp, e)
         done = base + (b["size"] or 0)
     set_progress(kind="download", status="done", phase="done", percent=100,
                  bytes_done=total, bytes_total=max(total, 1),
