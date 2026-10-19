@@ -214,7 +214,16 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     from ..tools import ocr_tools as _ocr_tools
     if use_webview_gui:
         from .ocr_panel import open_ocr_panel
-        _ocr_tools.set_panel_opener(open_ocr_panel(url))
+
+        def _panel_theme():
+            # 识字面板跟随「设置 → 外观」主题；读不到就按浅色（DEFAULTS 同口径）
+            try:
+                app_cfg = storage.get_setting("app", {}) or {}
+                return "dark" if app_cfg.get("theme") == "dark" else "light"
+            except Exception:
+                return "light"
+
+        _ocr_tools.set_panel_opener(open_ocr_panel(url, theme_getter=_panel_theme))
     # AI 翻译（识字结果窗「翻译」按钮）：antd 小窗与 Tk 兜底共用这条注入
     from .. import translate as _translate
     _ocr_tools.set_translator(

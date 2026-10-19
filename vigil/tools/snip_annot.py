@@ -8,15 +8,23 @@ SnipTool 遮罩（ocr_tools._snip_overlay）是 Tk 交互闭环、没法单测�
 """
 from __future__ import annotations
 
-TEXT_FONT_PX = 16          # 与 ocr_tools._render_annotations 的文字字号同源
-TEXT_LINE_PX = 22          # 文字行占位（bold 16 的实际行高）
+TEXT_FONT_PX = 16          # 默认文字字号（与 ocr_tools._render_annotations 同源）
+TEXT_LINE_PX = 22          # 默认行高（bold 16 的实际行高）
+MOSAIC_BRUSH = 28          # 马赛克画笔直径（像素）
 
 
-def text_width(text: str) -> int:
+def text_line_px(size=None) -> int:
+    """按字号换算行高；默认字号保持旧的 22px 行为。"""
+    s = int(size or TEXT_FONT_PX)
+    return max(1, int(round(TEXT_LINE_PX * s / TEXT_FONT_PX)))
+
+
+def text_width(text: str, size=None) -> int:
     """文字标注估宽：CJK 按整字号、ASCII 按 0.6 字号（命中用，误差靠 pad 吸收）。"""
+    s = float(size or TEXT_FONT_PX)
     w = 0.0
     for ch in str(text or ""):
-        w += TEXT_FONT_PX if ord(ch) > 0x2E80 else TEXT_FONT_PX * 0.6
+        w += s if ord(ch) > 0x2E80 else s * 0.6
     return int(w) + 4
 
 
@@ -32,8 +40,18 @@ def annot_bbox(a) -> tuple | None:
         return (min(xs), min(ys), max(xs), max(ys))
     if t == "text":
         x, y = a["x"], a["y"]
-        return (x, y, x + text_width(a.get("text", "")), y + TEXT_LINE_PX)
-    if t in ("rect", "ellipse", "arrow", "mosaic"):
+        size = a.get("size") or TEXT_FONT_PX
+        return (x, y, x + text_width(a.get("text", ""), size),
+                y + text_line_px(size))
+    if t == "mosaic":
+        pts = a.get("pts") or []
+        if not pts:
+            return None
+        r = (a.get("size") or MOSAIC_BRUSH) / 2.0
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return (min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r)
+    if t in ("rect", "ellipse", "arrow"):
         return (min(a["x0"], a["x1"]), min(a["y0"], a["y1"]),
                 max(a["x0"], a["x1"]), max(a["y0"], a["y1"]))
     return None
@@ -52,9 +70,9 @@ def _seg_dist(x0, y0, x1, y1, x, y) -> float:
 
 def _annot_hit_one(a, x, y, pad) -> bool:
     t = a.get("type")
-    if t == "pen":
+    if t in ("pen", "mosaic"):
         pts = a.get("pts") or []
-        r = pad + 2
+        r = pad + (a.get("size") or MOSAIC_BRUSH) / 2.0 if t == "mosaic" else pad + 2
         for i in range(len(pts) - 1):
             if _seg_dist(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], x, y) <= r:
                 return True
@@ -63,7 +81,7 @@ def _annot_hit_one(a, x, y, pad) -> bool:
     if bb is None:
         return False
     x0, y0, x1, y1 = bb
-    if t in ("text", "mosaic"):
+    if t == "text":
         return x0 - pad <= x <= x1 + pad and y0 - pad <= y <= y1 + pad
     if t == "arrow":
         return _seg_dist(a["x0"], a["y0"], a["x1"], a["y1"], x, y) <= pad + 2
@@ -85,7 +103,9 @@ def shift_annot(a, dx, dy) -> None:
     """标注整体相对位移（选区拖动时整批平移用）。"""
     if not dx and not dy:
         return
-    if a.get("type") == "pen":
+    if a.get("type") in ("pen", "mosaic"):
+        # 马赛克的画布贴图由 ocr_tools 单独 move；这里只改路径点。
+        # origin/origin_pt 保持创建时的基准，sync_annot_canvas 用它算绝对位移。
         a["pts"] = [(px + dx, py + dy) for px, py in (a.get("pts") or [])]
     elif a.get("type") == "text":
         a["x"] += dx
@@ -100,8 +120,8 @@ def shift_annot(a, dx, dy) -> None:
 def annot_snapshot(a) -> dict:
     """按下那一刻的几何快照，作 annot_move_to 的 base。"""
     t = a.get("type")
-    if t == "pen":
-        return {"type": "pen", "pts": [tuple(p) for p in (a.get("pts") or [])]}
+    if t in ("pen", "mosaic"):
+        return {"type": t, "pts": [tuple(p) for p in (a.get("pts") or [])]}
     if t == "text":
         return {"type": "text", "x": a["x"], "y": a["y"]}
     return {"type": t, "x0": a["x0"], "y0": a["y0"], "x1": a["x1"], "y1": a["y1"]}
@@ -112,7 +132,7 @@ def annot_move_to(a, base, dx, dy) -> None:
 
     base 是按下那一刻的快照，每次事件都从同一个基准算（同 _drag_target 的
     教训）：把增量累计到当前位置会越拖越快、甩开鼠标。"""
-    if base.get("type") == "pen":
+    if base.get("type") in ("pen", "mosaic"):
         a["pts"] = [tuple(p) for p in (base.get("pts") or [])]
     elif base.get("type") == "text":
         a["x"], a["y"] = base["x"], base["y"]

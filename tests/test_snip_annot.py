@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil.tools.snip_annot import (
     TEXT_LINE_PX, annot_bbox, annot_hit, annot_move_to, annot_snapshot,
-    shift_annot, text_commit_action, text_width)
+    shift_annot, text_commit_action, text_line_px, text_width)
 
 
 def _rect(x0=10, y0=10, x1=100, y1=80):
@@ -41,6 +41,15 @@ class AnnotBboxTest(unittest.TestCase):
 
     def test_text_width_cjk_wider_than_ascii(self):
         self.assertGreater(text_width("中文"), text_width("ab"))
+
+    def test_text_size_scales_box(self):
+        small = annot_bbox({"type": "text", "x": 0, "y": 0,
+                            "text": "你好", "size": 14})
+        large = annot_bbox({"type": "text", "x": 0, "y": 0,
+                            "text": "你好", "size": 26})
+        self.assertGreater(large[3] - large[1], small[3] - small[1])
+        self.assertGreater(large[2] - large[0], small[2] - small[0])
+        self.assertGreater(text_line_px(26), text_line_px(14))
 
 
 class AnnotHitTest(unittest.TestCase):
@@ -80,9 +89,12 @@ class AnnotHitTest(unittest.TestCase):
         self.assertEqual(annot_hit(a, 50, 3), 0)
         self.assertEqual(annot_hit(a, 50, 30), -1)
 
-    def test_mosaic_filled(self):
-        a = [{"type": "mosaic", "x0": 10, "y0": 10, "x1": 60, "y1": 60}]
-        self.assertEqual(annot_hit(a, 35, 35), 0)
+    def test_mosaic_brush_path(self):
+        a = [{"type": "mosaic", "pts": [(10, 10), (60, 60)], "size": 20}]
+        self.assertEqual(annot_hit(a, 35, 35), 0)     # 笔刷轨迹上
+        self.assertEqual(annot_hit(a, 35, 80), -1)    # 远离轨迹
+        bb = annot_bbox(a[0])
+        self.assertEqual(bb, (0, 0, 70, 70))          # 路径外扩笔刷半径
 
 
 class AnnotMoveTest(unittest.TestCase):
@@ -113,6 +125,17 @@ class AnnotMoveTest(unittest.TestCase):
         base = annot_snapshot(a)
         a["pts"][0] = (9, 9)
         self.assertEqual(base["pts"], [(1, 1)])
+
+    def test_mosaic_path_shift_and_snapshot(self):
+        a = {"type": "mosaic", "pts": [(0, 0), (10, 10)], "size": 20,
+             "origin": (0, 0), "origin_pt": (0, 0)}
+        base = annot_snapshot(a)
+        shift_annot(a, 5, -3)
+        self.assertEqual(a["pts"], [(5, -3), (15, 7)])
+        # origin/origin_pt 是画笔贴图的创建基准，不参与单次位移
+        self.assertEqual(a["origin"], (0, 0))
+        annot_move_to(a, base, 0, 0)
+        self.assertEqual(a["pts"], [(0, 0), (10, 10)])
 
 
 class TextCommitActionTest(unittest.TestCase):

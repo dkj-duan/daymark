@@ -64,14 +64,56 @@ class RenderAnnotationsTest(unittest.TestCase):
             for y in range(30, 70):
                 img.putpixel((x, y), (x * 4 % 256, y * 4 % 256, 128))
         out = _render_annotations(img, [
-            {"type": "mosaic", "x0": 30, "y0": 30, "x1": 70, "y1": 70}], 0, 0)
-        # 像素化后细节丢失：小区域内部不再等于原值
-        self.assertNotEqual(out.getpixel((35, 35)), img.getpixel((35, 35)))
+            {"type": "mosaic", "pts": [(30, 30), (70, 70)],
+             "size": 28, "block": 10}], 0, 0)
+        # 像素化后细节丢失：区域内至少有一处像素被替换
+        changed = any(out.getpixel((x, y)) != img.getpixel((x, y))
+                      for x in range(32, 68) for y in range(32, 68))
+        self.assertTrue(changed)
 
     def test_unknown_type_no_crash(self):
         from vigil.tools.ocr_tools import _render_annotations
         out = _render_annotations(self._img(), [{"type": "???", "x0": 0}], 0, 0)
         self.assertEqual(out.size, (100, 100))
+
+
+class OcrImageNormalizationTest(unittest.TestCase):
+    def test_ocr_image_normalizes_line_breaks(self):
+        """识别引擎的视觉折行要在返回前合并并断句，面板/接口拿到的是整理稿。"""
+        from vigil.tools import ocr_tools
+        raw = "模型图片审核的时候删\n除、流程优化\n10-19"
+        with unittest.mock.patch.object(ocr_tools, "_ocr_rapidocr",
+                                        return_value=raw):
+            out = ocr_tools.ocr_image(b"\x89PNG\r\n\x1a\nfake")
+        self.assertEqual(out["text"],
+                         "模型图片审核的时候删除、流程优化\n10-19")
+
+
+class SnipWindowPickContractTest(unittest.TestCase):
+    """遮罩打开时枚举窗口，悬停高亮、单击截整窗；拖动仍走自由框选。"""
+
+    def test_overlay_uses_window_candidates(self):
+        import inspect
+        from vigil.tools import ocr_tools
+        src = inspect.getsource(ocr_tools)
+        self.assertIn("snip_windows.window_candidates", src)
+        self.assertIn("update_window_hover", src)
+        self.assertIn('("window", win, e.x, e.y)', src)
+        self.assertIn('mode[0] == "window"', src)
+
+
+class SnipMosaicBrushContractTest(unittest.TestCase):
+    """马赛克是画笔轨迹而不是矩形：改回去会丢掉涂抹预览与路径命中。"""
+
+    def test_mosaic_uses_path_brush(self):
+        import inspect
+        from vigil.tools import ocr_tools
+        src = inspect.getsource(ocr_tools)
+        self.assertIn("def start_mosaic", src)
+        self.assertIn("def mosaic_add", src)
+        self.assertIn("def mosaic_render", src)
+        self.assertIn('"type": "mosaic", "pts"', src)
+        self.assertNotIn("pixelate_region", src)
 
 
 class SnipCanvasColorTest(unittest.TestCase):
@@ -252,16 +294,32 @@ class OcrPanelWiringContractTest(unittest.TestCase):
         src = self._read("vigil", "desktop", "ocr_panel.py")
         self.assertIn("easy_drag=False", src)
 
-    def test_forced_dark_panel_does_not_poison_shared_theme(self):
-        """识字面板强制深色，但不许写共享的 localStorage 主题快取：桌面所有窗口
+    def test_panel_follows_theme_without_poisoning_shared_cache(self):
+        """识字面板跟随 app.theme，但绝不写共享 localStorage 快取：桌面所有窗口
         共用一份 WebView2 存储（private_mode=False + storage_path），同源小窗写进去
         会被主窗 watchTheme 当成「用户切了主题」，接着 reportTheme 落库
-        app.theme=dark——截图一次，整个界面永久变深色（2026-10 真实反馈）。"""
+        app.theme——截图一次，整个界面就被改了主题（2026-10 真实反馈）。"""
         src = self._read("frontend", "src", "entries", "ocr-panel.jsx")
-        self.assertIn("applyTheme('dark', { persist: false })", src)
+        self.assertIn("getStoredTheme", src)
+        self.assertIn("watchTheme", src)
+        self.assertIn("applyTheme(mode, { persist: false })", src)
+        self.assertNotIn("applyTheme('dark'", src)
         util = self._read("frontend", "src", "lib", "util.js")
         self.assertIn("persist = true", util)
         self.assertIn("if (!persist) return t;", util)
+
+    def test_opener_passes_current_theme(self):
+        panel = self._read("vigil", "desktop", "ocr_panel.py")
+        self.assertIn("theme_getter", panel)
+        self.assertIn("?theme=", panel)
+        desktop = self._read("vigil", "desktop", "__init__.py")
+        self.assertIn("theme_getter=_panel_theme", desktop)
+
+    def test_panel_marks_auto_sentence_format(self):
+        src = self._read("frontend", "src", "components", "OcrResultPanel.jsx")
+        self.assertIn("自动断句", src)
+        self.assertIn("charCount", src)
+        self.assertIn("setEdited(true)", src)
 
     def test_result_panel_waits_for_js_bridge(self):
         """取识别文字必须等桥真的能用：一次性调用失败就降级读 URL，而生产路径
@@ -411,6 +469,58 @@ class SnipPanelRegressionContractTest(unittest.TestCase):
         block = block[:block.index("def show_ocr_panel")]
         self.assertIn('st["ocr_busy"] = False', block)
         self.assertIn("log.exception", block)
+
+
+class SnipTkThreadCleanupContractTest(unittest.TestCase):
+    """2026-10 闪退事故防回归：后台线程里的 Tk 必须在创建线程收尾。
+
+    Tk 控件/绑定/闭包容易残留引用环（文字编辑器的 (win, entry, commit) →
+    st → commit 是典型），root.destroy() 拆不干净；环被主线程的 cycle GC
+    回收时，_tkinter 在错误线程 dealloc Tcl 解释器 → Tcl_AsyncDelete →
+    整个进程 0x80000003（崩在 tcl86t!Tcl_PanicVA）。所以遮罩/钉图销毁后
+    要清掉 state 里的闭包引用并在本线程 gc.collect()，且后台线程不许用
+    tkfont.Font（无 master 时会绑定全局 _default_root）。"""
+
+    def _src(self, fn):
+        import inspect
+        return inspect.getsource(fn)
+
+    def test_overlay_releases_cycles_in_own_thread(self):
+        src = self._src(ocr_tools.SnipTool._snip_overlay)
+        self.assertIn("def release_tk_refs", src)
+        self.assertIn('st["text_prompt"] = None', src)
+        self.assertIn("root.destroy()", src)
+        self.assertIn("gc.collect()", src)
+
+    def test_pin_releases_cycles_in_own_thread(self):
+        src = self._src(ocr_tools.pin_image)
+        self.assertIn("gc.collect()", src)
+        self.assertIn("_pin_windows.remove(root)", src)
+
+    def test_overlay_has_no_tkfont_objects(self):
+        src = self._src(ocr_tools.SnipTool._snip_overlay)
+        self.assertNotIn("tkfont.Font(", src)
+        self.assertNotIn("import font as tkfont", src)
+        self.assertIn('"font", "measure"', src)
+
+    def test_hover_photo_released_after_canvas_update(self):
+        # 反例：先置 win_ph["ph"]=None 再 itemconfig(state=...)，Tcl 会报
+        # image "pyimageN" doesn't exist；回调异常会把 Tk root 留成环（闪退源）
+        src = self._src(ocr_tools.SnipTool._snip_overlay)
+        hide = src[src.index("def hide_window_hover"):src.index("def hide_hint")]
+        self.assertLess(hide.index('canvas.itemconfig(item, state="hidden")'),
+                        hide.index('win_ph["ph"] = None'))
+        show = src[src.index("def show_window_hover"):src.index("def update_window_hover")]
+        self.assertLess(show.index('canvas.itemconfig(win_bright, image=ph'),
+                        show.index('win_ph["ph"] = ph'))
+
+    def test_toolbar_sticks_to_bottom_not_above_selection(self):
+        # 选满屏/贴底框选时旧逻辑会翻到选区上方（全屏时就是顶部），
+        # 用户要求「尽量放下面」：放不下就贴屏幕底部，绝不翻上去。
+        src = self._src(ocr_tools.SnipTool._snip_overlay)
+        block = src[src.index("def layout_toolbar"):src.index("def hit_toolbar")]
+        self.assertNotIn('s["y"] - tb["h"] - gap', block)
+        self.assertIn('vh - tb["h"] - margin', block)
 
 
 if __name__ == "__main__":

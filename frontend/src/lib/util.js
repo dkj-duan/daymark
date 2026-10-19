@@ -22,8 +22,9 @@ export function getStoredTheme() {
 /** 把主题落到 `<html data-theme>`（CSS 令牌的真源），默认顺手写一份 localStorage 快取。
  *  `persist:false` **只改本窗口、不写快取**：桌面端所有窗口共用同一份 WebView2 存储
  *  （private_mode=False + storage_path），同源小窗写进去会被主窗的 `watchTheme` 当成
- *  「用户换了主题」，接着 `reportTheme` 把 `app.theme` 落库——强制深色的截图识字面板
- *  就是这么把用户界面悄悄切成深色的（2026-10 真实反馈："截图关闭之后变成深色"）。 */
+ *  「用户换了主题」，接着 `reportTheme` 把 `app.theme` 落库——截图识字面板曾因为
+ *  固定深色并写快取，把用户界面悄悄切成深色（2026-10 真实反馈："截图关闭之后变成深色"）。
+ *  现在它跟随 `app.theme`，但仍只用 `persist:false` 应用，绝不回写快取。 */
 export function applyTheme(theme, { persist = true } = {}) {
   const t = theme === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = t;
@@ -36,7 +37,8 @@ export function applyTheme(theme, { persist = true } = {}) {
  *  标题栏是 Windows 画的，CSS 令牌管不到：只设 immersive dark 的话系统给的是近黑色，
  *  比项目深色底（--bg）更黑（真实反馈："窗口更黑"）。所以把 --bg/--text/--border
  *  的实际值一起报上去，由 DWM 的 caption/text/border color 对齐（Win11 支持，Win10 退化成系统深色）。
- *  只在「跟随用户设置」的窗口里调；强制深色的小窗（OCR 面板）不要调。 */
+ *  只在「跟随用户设置」的窗口里调；OCR 面板是无边框小窗、没有原生标题栏，
+ *  也不需要调（但它仍要用 `watchTheme` 跟随深浅色）。 */
 export function reportTheme(theme) {
   const t = theme === 'dark' ? 'dark' : 'light';
   let colors = {};

@@ -19,10 +19,12 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
+from .ocr_text import normalize_ocr_text
 from .snip_annot import (
-    TEXT_FONT_PX, annot_bbox, annot_hit, annot_move_to, annot_snapshot,
-    shift_annot, text_commit_action)
+    MOSAIC_BRUSH, TEXT_FONT_PX, annot_bbox, annot_hit, annot_move_to,
+    annot_snapshot, shift_annot, text_commit_action, text_line_px, text_width)
 
 log = logging.getLogger("vigil.ocr")
 
@@ -221,7 +223,8 @@ def ocr_image(png: bytes) -> dict:
         ("windows-media-ocr", lambda: _ocr_windows_media(png)),
     ):
         try:
-            return {"ok": True, "text": fn() or "", "engine": name}
+            return {"ok": True, "text": normalize_ocr_text(fn() or ""),
+                    "engine": name}
         except ImportError:
             continue
         except OcrError as e:
@@ -259,39 +262,58 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
         img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
 
     def _open():
+        import gc
         root = tk.Tk()
-        root.title(title)
-        # 无边框钉图：只留图片本体（微信钉图同款）。关闭走双击/右键/Esc
-        root.overrideredirect(True)
-        root.attributes("-topmost", True)
-        root.resizable(False, False)
-        ph = ImageTk.PhotoImage(img, master=root)
-        lbl = tk.Label(root, image=ph, cursor="fleur",
-                       highlightthickness=1, highlightbackground="#3a3f4b",
-                       highlightcolor="#3a3f4b")
-        lbl.image = ph
-        lbl.pack()
-        def start(e):
-            root._dx, root._dy = e.x, e.y
-        def drag(e):
-            x = root.winfo_x() + (e.x - getattr(root, "_dx", 0))
-            y = root.winfo_y() + (e.y - getattr(root, "_dy", 0))
-            root.geometry(f"+{x}+{y}")
-        lbl.bind("<Button-1>", start)
-        lbl.bind("<B1-Motion>", drag)
-        lbl.bind("<Double-Button-1>", lambda e: root.destroy())
-        lbl.bind("<Button-3>", lambda e: root.destroy())
-        root.bind("<Escape>", lambda e: root.destroy())
-        with _pin_lock:
-            _pin_windows.append(root)
+        try:
+            root.title(title)
+            # 无边框钉图：只留图片本体（微信钉图同款）。关闭走双击/右键/Esc
+            root.overrideredirect(True)
+            root.attributes("-topmost", True)
+            root.resizable(False, False)
+            ph = ImageTk.PhotoImage(img, master=root)
+            lbl = tk.Label(root, image=ph, cursor="fleur",
+                           highlightthickness=1, highlightbackground="#3a3f4b",
+                           highlightcolor="#3a3f4b")
+            lbl.image = ph
+            lbl.pack()
 
-        def _ready():
-            # 无边框窗不进任务栏，也常抢不到焦点——显式置顶抢焦，Esc 才有靶子
-            root.lift()
-            root.focus_force()
-            lbl.focus_set()
-        root.after(50, _ready)
-        root.mainloop()
+            def start(e):
+                root._dx, root._dy = e.x, e.y
+
+            def drag(e):
+                x = root.winfo_x() + (e.x - getattr(root, "_dx", 0))
+                y = root.winfo_y() + (e.y - getattr(root, "_dy", 0))
+                root.geometry(f"+{x}+{y}")
+
+            lbl.bind("<Button-1>", start)
+            lbl.bind("<B1-Motion>", drag)
+            lbl.bind("<Double-Button-1>", lambda e: root.destroy())
+            lbl.bind("<Button-3>", lambda e: root.destroy())
+            root.bind("<Escape>", lambda e: root.destroy())
+            with _pin_lock:
+                _pin_windows.append(root)
+
+            def _ready():
+                # 无边框窗不进任务栏，也常抢不到焦点——显式置顶抢焦，Esc 才有靶子
+                root.lift()
+                root.focus_force()
+                lbl.focus_set()
+            root.after(50, _ready)
+            root.mainloop()
+        finally:
+            with _pin_lock:
+                try:
+                    _pin_windows.remove(root)
+                except ValueError:
+                    pass
+            try:
+                root.destroy()
+            except tk.TclError:
+                log.debug("钉图已销毁，跳过重复 destroy", exc_info=True)
+            lbl = ph = None
+            # 与截图遮罩同一条纪律：Tk 控件/绑定容易残留 Python 引用环，必须
+            # 在创建它的本线程回收；留给别的线程 → Tcl_AsyncDelete → 进程闪退。
+            gc.collect()
 
     threading.Thread(target=_open, name="vigil-pin", daemon=True).start()
     return {"ok": True, "w": img.size[0], "h": img.size[1]}
@@ -313,9 +335,15 @@ def close_all_pins() -> dict:
 
 _snip_lock = threading.Lock()      # 全屏遮罩全局只允许一个（热键与 API 共用）
 
-_SNIP_BORDER = "#2e7cf6"
-_SNIP_COLORS = ["#e5484d", "#f5b609", "#2e7cf6"]
+_SNIP_BORDER = "#10b981"
+# 参考主流截图工具：白/灰/红/黄/绿/蓝/黑/粉，白与黑在浅色/深色内容上都能用
+_SNIP_COLORS = ["#ffffff", "#9aa0a6", "#e5484d", "#f5b609",
+                "#22c55e", "#3b82f6", "#1f2328", "#f472b6"]
+_SNIP_DEFAULT_COLOR = "#e5484d"
+_SNIP_TEXT_SIZES = [("小", 14), ("中", 18), ("大", 26)]
+_SNIP_TEXT_SIZE = 18
 _SNIP_FONT = "Microsoft YaHei UI"
+MOSAIC_BLOCK = 10          # 马赛克像素块边长（预览与导出同口径）
 
 _SNIP_TOOLS = [("矩形", "rect"), ("椭圆", "ellipse"), ("箭头", "arrow"),
                ("画笔", "pen"), ("马赛克", "mosaic"), ("文字", "text")]
@@ -628,13 +656,23 @@ def _virtual_origin():
 
 def _render_annotations(img, annots: list, ox: int, oy: int):
     """把画布上的标注烙进成图。annots 坐标为屏幕坐标，ox/oy 为裁剪原点。"""
-    from PIL import ImageDraw, ImageFont
-    out = img.convert("RGB")
+    from PIL import Image, ImageDraw, ImageFont
+    src = img.convert("RGB")
+    out = src.copy()
     d = ImageDraw.Draw(out)
-    try:
-        font = ImageFont.truetype("msyh.ttc", TEXT_FONT_PX)
-    except Exception:
-        font = ImageFont.load_default()
+    fonts = {}
+
+    def text_font(size):
+        size = max(8, int(size or TEXT_FONT_PX))
+        f = fonts.get(size)
+        if f is None:
+            try:
+                f = ImageFont.truetype("msyh.ttc", size)
+            except Exception:
+                f = ImageFont.load_default()
+            fonts[size] = f
+        return f
+
     for a in annots:
         t, c = a["type"], a.get("color", "#e5484d")
         if t == "rect":
@@ -658,17 +696,28 @@ def _render_annotations(img, annots: list, ox: int, oy: int):
             if len(pts) > 1:
                 d.line(pts, fill=c, width=3, joint="curve")
         elif t == "mosaic":
-            bx0, by0 = min(a["x0"], a["x1"]) - ox, min(a["y0"], a["y1"]) - oy
-            bx1, by1 = max(a["x0"], a["x1"]) - ox, max(a["y0"], a["y1"]) - oy
-            bx0, by0 = max(0, bx0), max(0, by0)
-            bx1, by1 = min(out.size[0], bx1), min(out.size[1], by1)
-            if bx1 - bx0 > 2 and by1 - by0 > 2:
-                region = out.crop((bx0, by0, bx1, by1))
-                small = region.resize(
-                    (max(1, (bx1 - bx0) // 14), max(1, (by1 - by0) // 14)))
-                out.paste(small.resize((bx1 - bx0, by1 - by0)), (bx0, by0))
+            pts = [(x - ox, y - oy) for x, y in (a.get("pts") or [])]
+            if pts:
+                w, h = out.size
+                mask = Image.new("L", (w, h), 0)
+                md = ImageDraw.Draw(mask)
+                brush = max(2, int(a.get("size") or MOSAIC_BRUSH))
+                r = brush / 2.0
+                if len(pts) == 1:
+                    px, py = pts[0]
+                    md.ellipse([px - r, py - r, px + r, py + r], fill=255)
+                else:
+                    md.line(pts, fill=255, width=brush, joint="curve")
+                    for px, py in (pts[0], pts[-1]):
+                        md.ellipse([px - r, py - r, px + r, py + r], fill=255)
+                block = max(2, int(a.get("block") or MOSAIC_BLOCK))
+                small = src.resize(
+                    (max(1, w // block), max(1, h // block)),
+                    Image.NEAREST)
+                out.paste(small.resize((w, h), Image.NEAREST), (0, 0), mask)
         elif t == "text":
-            d.text((a["x"] - ox, a["y"] - oy), a.get("text", ""), fill=c, font=font)
+            d.text((a["x"] - ox, a["y"] - oy), a.get("text", ""), fill=c,
+                   font=text_font(a.get("size")))
     return out
 
 
@@ -692,8 +741,6 @@ class SnipTool:
     文字点击别处即提交、Enter 提交、Esc 才丢弃、双击已有文字就地再编辑。
     几何判定（命中/包围盒/位移/文字收尾策略）在 snip_annot.py 纯函数里。
     """
-
-    TOOL_H = 46
 
     def __init__(self):
         self._lock = threading.Lock()   # 兼容旧字段；互斥实际用模块级 _snip_lock
@@ -735,15 +782,22 @@ class SnipTool:
     # ---------- 主遮罩 ----------
 
     def _snip_overlay(self) -> dict:
+        import gc
         import tkinter as tk
-        from PIL import ImageEnhance, ImageGrab, ImageTk
+        from PIL import Image, ImageDraw, ImageEnhance, ImageGrab, ImageTk
+
+        from . import snip_toolbar, snip_windows
 
         _ensure_dpi_aware()
+        ui_scale = snip_toolbar.dpi_scale()
         full = ImageGrab.grab(all_screens=True)
         vx, vy = _virtual_origin()
         vw, vh = full.size
+        # 必须在创建遮罩前枚举：遮罩是全屏置顶窗口，WindowFromPoint 永远命中自己
+        win_candidates = snip_windows.window_candidates(vx, vy, vw, vh)
         dim = ImageEnhance.Brightness(full).enhance(0.45)
-        log.info("框选遮罩：截屏就绪 %sx%s（虚拟屏原点 %s,%s）", vw, vh, vx, vy)
+        log.info("框选遮罩：截屏就绪 %sx%s（虚拟屏原点 %s,%s，窗口候选 %d 个）",
+                 vw, vh, vx, vy, len(win_candidates))
         result = {"ok": False, "cancelled": True}
 
         root = tk.Tk()
@@ -766,15 +820,185 @@ class SnipTool:
         handle_items = [canvas.create_rectangle(0, 0, 0, 0, fill="#ffffff",
                                                 outline=_SNIP_BORDER, state="hidden")
                         for _ in range(8)]
+        # 窗口快选层：亮块（窗口原图）+ 绿框 + 标题胶囊；另外顶部一条操作提示
+        win_bright = canvas.create_image(0, 0, anchor="nw", state="hidden")
+        win_frame = canvas.create_rectangle(0, 0, 0, 0, outline=_SNIP_BORDER,
+                                            width=2, state="hidden")
+        win_tag_bg = canvas.create_rectangle(0, 0, 0, 0, fill=_SNIP_BORDER,
+                                             outline="", state="hidden")
+        win_tag = canvas.create_text(0, 0, text="", fill="#ffffff", anchor="nw",
+                                     font=(_SNIP_FONT, 10, "bold"), state="hidden")
+        hint_bg = canvas.create_rectangle(0, 0, 0, 0, fill="#1d2129",
+                                          outline="#3a3f4b", state="hidden")
+        hint_text = canvas.create_text(0, 0, text="", fill="#e8eaed", anchor="nw",
+                                       font=(_SNIP_FONT, 10), state="hidden")
+        win_ph = {"ph": None}
         tb_items = {"items": [], "btns": [], "key": None,
-                "tip": None, "tip_act": None}   # 画布元素 / 布局签名 / 悬停提示
+                    "tip": None, "tip_act": None,
+                    "ph": None, "img": None, "img_key": None,
+                    "tip_ph": None, "bar": None}   # 画布元素 / 布局签名 / 悬停提示
+        tb_cache = {"key": None, "tb": None}
 
+        # 每个工具各自记颜色：文字/箭头/矩形互不影响（选中已有标注时色板
+        # 改的是那条标注，同时记回该工具的下次默认色）
         st = {"sel": None, "mode": None, "anchor": None, "tool": None,
-              "color": _SNIP_COLORS[0], "annots": [], "draw_start": None,
+              "colors": {"rect": _SNIP_DEFAULT_COLOR, "ellipse": "#f5b609",
+                         "arrow": "#3b82f6", "pen": _SNIP_DEFAULT_COLOR,
+                         "mosaic": _SNIP_DEFAULT_COLOR,
+                         "text": _SNIP_DEFAULT_COLOR},
+              "color_tool": "rect", "text_size": _SNIP_TEXT_SIZE,
+              "annots": [], "draw_start": None,
               "draw_item": None, "pen_pts": None, "ocr_busy": False,
               "bright_ph": None, "panel": None,   # panel=识别结果窗句柄
               "text_prompt": None, "sel_annot": None, "sel_box": None,
-              "move_base": None}
+              "move_base": None, "hover": None, "mosaic": None,
+              "brush_ring": None, "hover_win": None}
+
+        def tool_color(tool=None):
+            return st["colors"].get(tool or st["tool"] or "rect",
+                                    _SNIP_DEFAULT_COLOR)
+
+        def active_color():
+            """色板当前高亮色：选中标注时跟标注走，否则跟当前工具走。"""
+            i = st.get("sel_annot")
+            if i is not None and 0 <= i < len(st["annots"]):
+                return st["annots"][i].get("color") or _SNIP_DEFAULT_COLOR
+            return st["colors"].get(
+                st.get("tool") or st.get("color_tool") or "rect",
+                _SNIP_DEFAULT_COLOR)
+
+        def active_text_size():
+            i = st.get("sel_annot")
+            if i is not None and 0 <= i < len(st["annots"]):
+                a = st["annots"][i]
+                if a.get("type") == "text":
+                    return int(a.get("size") or _SNIP_TEXT_SIZE)
+            return int(st.get("text_size") or _SNIP_TEXT_SIZE)
+
+        def toolbar_context():
+            """双行工具条第二行显示什么：文字=字号+色板，其它可着色=色板。"""
+            i = st.get("sel_annot")
+            if i is not None and 0 <= i < len(st["annots"]):
+                t = st["annots"][i].get("type")
+                if t == "text":
+                    return "text"
+                return "none" if t == "mosaic" else "color"
+            t = st.get("tool") or st.get("color_tool") or "rect"
+            if t == "text":
+                return "text"
+            return "none" if t == "mosaic" else "color"
+
+        # ---------- 窗口快选（悬停高亮，单击截整窗） ----------
+
+        # 字体只用「字体描述 + 显式 root 的 Tcl font 命令」测量：tkfont.Font
+        # 会创建具名字体对象，它的 __del__ 一旦在别的线程执行，同样会把进程
+        # 打进 Tcl_AsyncDelete panic（与 release_tk_refs 里记的是同一类坑）。
+        hover_font = (_SNIP_FONT, 10, "bold")
+        hint_font = (_SNIP_FONT, 10)
+
+        def font_measure(spec, text):
+            return int(root.tk.call("font", "measure", spec, text))
+
+        def font_linespace(spec):
+            return int(root.tk.call("font", "metrics", spec, "-linespace"))
+
+        tag_h = font_linespace(hover_font) + 8
+        hint_h = font_linespace(hint_font) + 8
+        hint_pad = 8
+        hint_str = ("单击窗口快截 · 拖动框选" if win_candidates
+                    else "拖动框选截图")
+        hint_w = font_measure(hint_font, hint_str) + hint_pad * 2
+        hint_x = max(8, (vw - hint_w) // 2)
+        hint_y = 16
+        canvas.coords(hint_bg, hint_x, hint_y, hint_x + hint_w, hint_y + hint_h)
+        canvas.coords(hint_text, hint_x + hint_pad,
+                      hint_y + (hint_h - font_linespace(hint_font)) // 2)
+        canvas.itemconfig(hint_text, text=hint_str)
+
+        def _fit_title(title, max_w):
+            text = " ".join(str(title or "").split())
+            if not text:
+                return ""
+            if font_measure(hover_font, text) <= max_w:
+                return text
+            cut = text
+            while cut and font_measure(hover_font, cut + "…") > max_w:
+                cut = cut[:-1]
+            return (cut + "…") if cut else ""
+
+        def hide_window_hover():
+            if st.get("hover_win") is None and win_ph["ph"] is None:
+                return
+            st["hover_win"] = None
+            # 先把画布项藏掉再放 PhotoImage：反过来会先删掉 Tcl 图片，
+            # 而 item 还引用它，itemconfig 立刻抛
+            # `image "pyimageN" doesn't exist`——这个回调异常会把
+            # Tk 控件/mainloop 帧连同 traceback 留成环（真踩，闪退源之一）。
+            for item in (win_bright, win_frame, win_tag_bg, win_tag):
+                canvas.itemconfig(item, state="hidden")
+            win_ph["ph"] = None
+
+        def hide_hint():
+            canvas.itemconfig(hint_bg, state="hidden")
+            canvas.itemconfig(hint_text, state="hidden")
+
+        def show_hint():
+            if st.get("sel") is not None or st.get("hover_win") is not None:
+                return
+            canvas.itemconfig(hint_bg, state="normal")
+            canvas.itemconfig(hint_text, state="normal")
+            canvas.tag_raise(hint_bg)
+            canvas.tag_raise(hint_text)
+
+        def show_window_hover(win):
+            if st.get("sel") is not None or not win:
+                hide_window_hover()
+                show_hint()
+                return
+            if st.get("hover_win") and st["hover_win"].get("hwnd") == win.get("hwnd"):
+                return
+            x, y, w, h = win["x"], win["y"], win["w"], win["h"]
+            try:
+                crop = full.crop((x, y, x + w, y + h))
+                ph = ImageTk.PhotoImage(crop, master=root)
+            except Exception:
+                log.debug("窗口亮块生成失败：%s", win.get("title"), exc_info=True)
+                hide_window_hover()
+                return
+            st["hover_win"] = win
+            # 先让画布切到新图，再替换引用（反过来会提前删掉旧 Tcl 图片，
+            # item 短暂指向已不存在的 image，后续 itemconfig 直接炸）
+            canvas.itemconfig(win_bright, image=ph, state="normal")
+            win_ph["ph"] = ph
+            canvas.coords(win_bright, x, y)
+            canvas.coords(win_frame, x, y, x + w, y + h)
+            canvas.itemconfig(win_frame, state="normal")
+
+            title = _fit_title(win["title"], max(120, min(w - 16, 420)))
+            tw = font_measure(hover_font, title) + 16
+            lx = min(max(8, x + 8), max(8, vw - tw - 8))
+            ly = y + 8
+            if ly + tag_h > vh - 8:
+                ly = max(8, y + h - tag_h - 8)
+            canvas.coords(win_tag_bg, lx, ly, lx + tw, ly + tag_h)
+            canvas.coords(win_tag, lx + 8, ly + 4)
+            canvas.itemconfig(win_tag, text=title, state="normal")
+            canvas.itemconfig(win_tag_bg, state="normal")
+            for item in (win_bright, win_frame, win_tag_bg, win_tag):
+                canvas.tag_raise(item)
+            hide_hint()
+
+        def update_window_hover(x, y):
+            if st.get("sel") is not None:
+                hide_window_hover()
+                hide_hint()
+                return
+            win = snip_windows.window_at(win_candidates, x, y)
+            if win:
+                show_window_hover(win)
+            else:
+                hide_window_hover()
+                show_hint()
 
         # ---------- 选区绘制 ----------
 
@@ -785,6 +1009,12 @@ class SnipTool:
 
         def update_selection():
             s = st["sel"]
+            if s:
+                hide_window_hover()
+                hide_hint()
+            else:
+                hide_window_hover()
+                show_hint()
             if not s:
                 canvas.itemconfig(bright_item, state="hidden")
                 canvas.itemconfig(border, state="hidden")
@@ -794,8 +1024,11 @@ class SnipTool:
                 layout_toolbar()
                 return
             crop = full.crop((s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"]))
-            st["bright_ph"] = ImageTk.PhotoImage(crop, master=root)
-            canvas.itemconfig(bright_item, image=st["bright_ph"], state="normal")
+            ph = ImageTk.PhotoImage(crop, master=root)
+            # 先切画布再替换引用：提前释放旧 PhotoImage 会让 bright_item
+            # 短暂指向已删除的 Tcl 图片，后续任何 itemconfig 都可能报错。
+            canvas.itemconfig(bright_item, image=ph, state="normal")
+            st["bright_ph"] = ph
             canvas.coords(bright_item, s["x"], s["y"])
             canvas.coords(border, s["x"], s["y"],
                           s["x"] + s["w"], s["y"] + s["h"])
@@ -810,98 +1043,218 @@ class SnipTool:
         # ---------- 工具条 ----------
 
         def layout_toolbar():
-            # 全部画布元素登记进 items，重画前统一删除——旧实现只删文字，
-            # 矩形/色块泄漏堆叠成满屏"花屏"
-            key = None
+            # 贴图只在视觉状态变化时重渲染；拖选区/缩放只移动已有图片——
+            # 否则每个 mousemove 都过一次 PIL 超采样 + 阴影模糊，拖动会卡
             s = st["sel"]
-            if s:
-                pad, gap, chip_r, btn_w = 12, 6, 7, 40
-                spec = ([(t[0], t[1], "tool") for t in _SNIP_TOOLS]
-                        + [(None, "sep", None)]
-                        + [(c, f"chip:{c}", "chip") for c in _SNIP_COLORS]
-                        + [(None, "sep", None)]
-                        + [(t[0], t[1], "action") for t in _SNIP_ACTIONS])
-                widths = [btn_w if kind in ("tool", "action")
-                          else (chip_r * 2 + gap) if kind == "chip" else 0
-                          for label, act, kind in spec]
-                tb_w = pad * 2 + sum(widths) + gap * (len(widths) - 1)
-                tb_h = self.TOOL_H
-                tx = min(max(8, s["x"] + s["w"] - tb_w), vw - tb_w - 8)
-                ty = s["y"] + s["h"] + 10
-                if ty + tb_h > vh - 8:
-                    ty = s["y"] - tb_h - 10
-                ty = max(8, ty)
-                key = (tx, ty, tb_w, st["tool"])
-            if key == tb_items.get("key") and tb_items["items"]:
-                return                      # 位置与选中态没变，不重画
-            for it in tb_items["items"] + ([tb_items["tip"]] if tb_items.get("tip") else []):
-                canvas.delete(it)
-            tb_items.update(items=[], btns=[], key=key, tip=None, tip_act=None)
             if not s:
+                st["hover"] = None
+                if not tb_items.get("items") and not tb_items.get("tip"):
+                    return
+                for it in tb_items["items"] + ([tb_items["tip"]] if tb_items.get("tip") else []):
+                    canvas.delete(it)
+                tb_items.update(items=[], btns=[], key=None, tip=None, tip_act=None,
+                                tip_ph=None, ph=None, img=None, img_key=None,
+                                bar=None)
                 return
 
-            bg = canvas.create_polygon(
-                tx, ty + 8, tx + 8, ty, tx + tb_w - 8, ty, tx + tb_w, ty + 8,
-                tx + tb_w, ty + tb_h - 8, tx + tb_w - 8, ty + tb_h,
-                tx + 8, ty + tb_h, tx, ty + tb_h - 8,
-                fill="#1d2129", outline="#3a3f4b", smooth=True, width=1)
-            tb_items["items"].append(bg)
-            x = tx + pad
-            cy = ty + tb_h / 2
-            for i, (label, act, kind) in enumerate(spec):
-                w = widths[i]
-                if kind == "sep":
-                    x += 6
-                    continue
-                if kind == "chip":
-                    oid = canvas.create_oval(
-                        x, cy - chip_r, x + chip_r * 2, cy + chip_r,
-                        fill=act.split(":")[1], outline="",
-                        tags=f"tbb{i}")      # tk 颜色不支持 8 位 alpha
-                    tb_items["items"].append(oid)
-                else:
-                    active = (kind == "tool" and st["tool"] == act)
-                    primary = act == "done"
-                    if active or primary:
-                        oid = canvas.create_rectangle(
-                            x + 3, ty + 7, x + w - 3, ty + tb_h - 7,
-                            fill=_SNIP_BORDER, outline="", tags=f"tbb{i}")
-                        tb_items["items"].append(oid)
-                    icon_c = "#ffffff" if (active or primary) else "#c9cdd4"
-                    for oid in _snip_icon(canvas, act, x + w / 2, cy, icon_c):
-                        tb_items["items"].append(oid)
-                tb_items["btns"].append((x, x + w, ty, ty + tb_h, act, kind))
-                x += w + gap
+            undo_enabled = bool(st["annots"])
+            color = active_color()
+            context = toolbar_context()
+            text_size = active_text_size() if context == "text" else None
+            state_key = (st["tool"], color, st.get("hover"),
+                         undo_enabled, round(ui_scale, 2), context, text_size)
+            if state_key != tb_cache["key"] or tb_cache["tb"] is None:
+                tb_cache["tb"] = snip_toolbar.build(
+                    [act for _label, act in _SNIP_TOOLS],
+                    _SNIP_COLORS,
+                    [act for _label, act in _SNIP_ACTIONS
+                     if act not in ("close", "done")],
+                    selected_tool=st["tool"],
+                    selected_color=color,
+                    hover=st.get("hover"),
+                    undo_enabled=undo_enabled,
+                    scale=ui_scale,
+                    context=context,
+                    text_sizes=_SNIP_TEXT_SIZES if context == "text" else None,
+                    text_size=text_size)
+                tb_cache["key"] = state_key
+            tb = tb_cache["tb"]
+
+            margin = int(round(8 * ui_scale))
+            gap = int(round(10 * ui_scale))
+            tx = int(round(s["x"] + s["w"] / 2 - tb["w"] / 2))
+            tx = min(max(margin, tx), vw - tb["w"] - margin)
+            # 优先贴在选区下方；下方放不下就贴屏幕底部，**不再翻到选区上方**
+            # ——翻上去会挡住用户正在看的内容（2026-10 用户要求「尽量放下面」）
+            ty = int(round(s["y"] + s["h"] + gap))
+            if ty + tb["h"] > vh - margin:
+                ty = vh - tb["h"] - margin
+            ty = max(margin, ty)
+            key = (tx, ty, state_key)
+            if key == tb_items.get("key") and tb_items.get("items"):
+                return
+
+            redraw = (tb_items.get("ph") is None
+                      or tb_items.get("img_key") != state_key)
+            if redraw:
+                for it in tb_items["items"] + ([tb_items["tip"]] if tb_items.get("tip") else []):
+                    canvas.delete(it)
+                ph = ImageTk.PhotoImage(tb["image"], master=root)
+                img_id = canvas.create_image(tx - tb["pad"], ty - tb["pad"],
+                                             image=ph, anchor="nw")
+                tb_items.update(items=[img_id], key=key, tip=None, tip_act=None,
+                                tip_ph=None, ph=ph, img=img_id,
+                                img_key=state_key)
+            else:
+                canvas.coords(tb_items["img"], tx - tb["pad"], ty - tb["pad"])
+                canvas.tag_raise(tb_items["img"])
+                if tb_items.get("tip"):
+                    canvas.delete(tb_items["tip"])
+                    tb_items["tip"], tb_items["tip_act"] = None, None
+                    tb_items["tip_ph"] = None
+                tb_items["key"] = key
+            tb_items["btns"] = []
+            for b in tb["buttons"]:
+                x0, y0 = tx + b["x"], ty + b["y"]
+                tb_items["btns"].append((x0, x0 + b["w"], y0, y0 + b["h"],
+                                         b["act"], b["kind"]))
+            tb_items["bar"] = (tx, ty, tx + tb["w"], ty + tb["h"])
 
         def hit_toolbar(x, y):
             for bx0, bx1, by0, by1, act, kind in tb_items["btns"]:
                 if bx0 <= x <= bx1 and by0 <= y <= by1:
                     return act, kind, (bx0, bx1, by0, by1)
+            bar = tb_items.get("bar")
+            if bar and bar[0] <= x <= bar[2] and bar[1] <= y <= bar[3]:
+                # 点在工具条底色/分隔缝上：吞掉，不能穿透成「重新框选」
+                return "", "bar", (bar[0], bar[2], bar[1], bar[3])
             return None, None, None
 
         # ---------- 标注绘制 ----------
+
+        mosaic_brush = max(8, int(round(MOSAIC_BRUSH * ui_scale)))
+        mosaic_block = max(4, int(round(MOSAIC_BLOCK * ui_scale)))
+
+        def mosaic_add(state, px, py):
+            """往遮罩里画一段笔刷轨迹（局部坐标；超出选区的部分自然裁掉）。"""
+            s = state["sel"]
+            pts = state["pts"]
+            prev = pts[-1] if pts else None
+            pts.append((px, py))
+            md = state["md"]
+            r = state["brush"] / 2.0
+            lx, ly = px - s[0], py - s[1]
+            if prev is not None:
+                qx, qy = prev[0] - s[0], prev[1] - s[1]
+                md.line([(qx, qy), (lx, ly)], fill=255, width=state["brush"])
+                md.ellipse([qx - r, qy - r, qx + r, qy + r], fill=255)
+            md.ellipse([lx - r, ly - r, lx + r, ly + r], fill=255)
+
+        def mosaic_render(state, force=False):
+            """把遮罩区域替换成像素化底图；节流 35ms，且只渲染笔迹包围盒。
+
+            整张选区做 RGBA 图在 4K 全屏选区上太重；裁剪到当前笔迹范围，
+            选区底图/像素化网格仍然锚在选区原点，和导出结果同口径。
+            """
+            now = time.monotonic()
+            if not force and now - state["last"] < 0.035:
+                return None
+            pts = state["pts"]
+            s = state["sel"]
+            r = state["brush"] / 2.0
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            bw, bh = state["base"].size
+            x0 = max(0, int(min(xs) - r) - s[0])
+            y0 = max(0, int(min(ys) - r) - s[1])
+            x1 = min(bw, int(max(xs) + r) + 1 - s[0])
+            y1 = min(bh, int(max(ys) + r) + 1 - s[1])
+            if x1 <= x0 or y1 <= y0:
+                return None
+            box = (x0, y0, x1, y1)
+            overlay = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+            overlay.paste(state["pix"].crop(box), (0, 0), state["mask"].crop(box))
+            ph = ImageTk.PhotoImage(overlay, master=root)
+            pos = (s[0] + x0, s[1] + y0)
+            state["pos"] = pos
+            if state["item"] is None:
+                state["item"] = canvas.create_image(
+                    pos[0], pos[1], image=ph, anchor="nw")
+            else:
+                canvas.coords(state["item"], pos[0], pos[1])
+                canvas.itemconfig(state["item"], image=ph)
+            state["ph"] = ph
+            state["last"] = now
+            return state["item"]
+
+        def start_mosaic(x, y):
+            s = st["sel"]
+            base = full.crop((s["x"], s["y"],
+                              s["x"] + s["w"], s["y"] + s["h"])).convert("RGB")
+            w, h = base.size
+            block = mosaic_block
+            pix = base.resize((max(1, w // block), max(1, h // block)),
+                              Image.NEAREST).resize((w, h), Image.NEAREST)
+            mask = Image.new("L", (w, h), 0)
+            state = {"pts": [], "sel": (s["x"], s["y"], s["w"], s["h"]),
+                     "brush": mosaic_brush, "block": block,
+                     "base": base, "pix": pix, "mask": mask,
+                     "md": ImageDraw.Draw(mask), "item": None, "ph": None,
+                     "last": 0.0}
+            st["mosaic"] = state
+            mosaic_add(state, x, y)
+            st["draw_item"] = mosaic_render(state, force=True)
+            # 预览图铺在亮块上；选区边框/手柄/工具条要重新抬到它上面
+            canvas.tag_raise(border)
+            for h_item in handle_items:
+                canvas.tag_raise(h_item)
+            if tb_items.get("img"):
+                canvas.tag_raise(tb_items["img"])
+            if tb_items.get("tip"):
+                canvas.tag_raise(tb_items["tip"])
+
+        def update_brush_ring(x, y, visible):
+            """马赛克画笔大小提示：黑白双环，深浅内容上都看得见。"""
+            ring = st.get("brush_ring")
+            if ring is None:
+                if not visible:
+                    return
+                ring = [
+                    canvas.create_oval(0, 0, 0, 0, outline="#000000", width=1),
+                    canvas.create_oval(0, 0, 0, 0, outline="#ffffff",
+                                       width=1, dash=(3, 3)),
+                ]
+                st["brush_ring"] = ring
+            r = mosaic_brush / 2.0
+            for it in ring:
+                if visible:
+                    canvas.coords(it, x - r, y - r, x + r, y + r)
+                    canvas.itemconfig(it, state="normal")
+                    canvas.tag_raise(it)
+                else:
+                    canvas.itemconfig(it, state="hidden")
 
         def start_draw(x, y):
             st["draw_start"] = (x, y)
             st["pen_pts"] = [(x, y)]
             tool = st["tool"]
+            color = tool_color(tool)
             if tool == "rect":
                 st["draw_item"] = canvas.create_rectangle(
-                    x, y, x, y, outline=st["color"], width=3)
+                    x, y, x, y, outline=color, width=3)
             elif tool == "ellipse":
                 st["draw_item"] = canvas.create_oval(
-                    x, y, x, y, outline=st["color"], width=3)
+                    x, y, x, y, outline=color, width=3)
             elif tool == "arrow":
                 st["draw_item"] = canvas.create_line(
-                    x, y, x, y, fill=st["color"], width=3, arrow="last",
+                    x, y, x, y, fill=color, width=3, arrow="last",
                     arrowshape=(14, 16, 5))
             elif tool == "pen":
                 st["draw_item"] = canvas.create_line(
-                    x, y, x, y, fill=st["color"], width=3, smooth=True,
+                    x, y, x, y, fill=color, width=3, smooth=True,
                     splinesteps=18)
             elif tool == "mosaic":
-                st["draw_item"] = canvas.create_rectangle(
-                    x, y, x, y, outline="#ffffff", width=1, dash=(4, 3))
+                start_mosaic(x, y)
             elif tool == "text":
                 open_text_editor(x, y)
 
@@ -911,7 +1264,10 @@ class SnipTool:
                 return
             x0, y0 = st["draw_start"]
             if tool == "mosaic":
-                canvas.coords(it, min(x0, x), min(y0, y), max(x0, x), max(y0, y))
+                state = st.get("mosaic")
+                if state:
+                    mosaic_add(state, x, y)
+                    mosaic_render(state)
             elif tool == "pen":
                 st["pen_pts"].append((x, y))
                 flat = [c for p in st["pen_pts"] for c in p]
@@ -925,14 +1281,32 @@ class SnipTool:
             if not it:
                 return
             x0, y0 = st["draw_start"]
-            if tool == "pen":
+            if tool == "mosaic":
+                state = st.get("mosaic")
+                st["mosaic"] = None
+                st["pen_pts"] = None
+                if not state:
+                    canvas.delete(it)
+                    return
+                if not state["pts"] or state["pts"][-1] != (x, y):
+                    mosaic_add(state, x, y)
+                mosaic_render(state, force=True)
+                pts = state["pts"]
+                st["annots"].append({
+                    "type": "mosaic", "pts": pts, "size": state["brush"],
+                    "block": state["block"],
+                    "origin": state.get("pos") or (state["sel"][0], state["sel"][1]),
+                    "origin_pt": tuple(pts[0]),
+                    "items": [it], "ph": state["ph"]})
+                select_annot(len(st["annots"]) - 1)
+            elif tool == "pen":
                 pts = list(st["pen_pts"])
                 st["pen_pts"] = None
                 if len(pts) < 2:
                     canvas.delete(it)
                     return
                 st["annots"].append({"type": "pen", "pts": pts,
-                                     "color": st["color"], "items": [it]})
+                                     "color": tool_color(tool), "items": [it]})
                 select_annot(len(st["annots"]) - 1)
             elif tool == "text":
                 return
@@ -941,28 +1315,11 @@ class SnipTool:
                 if box[2] - box[0] < 3 or box[3] - box[1] < 3:
                     canvas.delete(it)
                     return
-                if tool == "mosaic":
-                    px = pixelate_region(box)
-                    if px is not None:
-                        canvas.delete(it)
-                        it = px
                 st["annots"].append({"type": tool, "x0": box[0], "y0": box[1],
                                      "x1": box[2], "y1": box[3],
-                                     "color": st["color"], "items": [it]})
+                                     "color": tool_color(tool), "items": [it]})
                 select_annot(len(st["annots"]) - 1)
-
-        def pixelate_region(box):
-            x0, y0, x1, y1 = [int(v) for v in box]
-            x0, y0 = max(0, x0), max(0, y0)
-            x1, y1 = min(vw, x1), min(vh, y1)
-            if x1 - x0 < 3 or y1 - y0 < 3:
-                return None
-            region = full.crop((x0, y0, x1, y1))
-            small = region.resize((max(1, (x1 - x0) // 14), max(1, (y1 - y0) // 14)))
-            big = small.resize((x1 - x0, y1 - y0))
-            ph = ImageTk.PhotoImage(big, master=root)
-            st.setdefault("mosaic_ph", []).append(ph)   # 防 GC
-            return canvas.create_image(x0, y0, image=ph, anchor="nw")
+            layout_toolbar()   # 有标注后撤销按钮从灰变亮
 
         # ---------- 标注选中/移动/删除（微信手感） ----------
 
@@ -970,10 +1327,53 @@ class SnipTool:
             if i is None or not (0 <= i < len(st["annots"])):
                 return
             st["sel_annot"] = i
+            a = st["annots"][i]
+            t = a.get("type")
+            if t == "text":
+                st["text_size"] = int(a.get("size") or _SNIP_TEXT_SIZE)
+                st["color_tool"] = "text"
+            elif t and t != "mosaic":
+                st["color_tool"] = t   # 色板跟着选中标注的类型走
             update_sel_box()
+            layout_toolbar()           # 色板/字号切到这条标注自己的状态
 
         def deselect_annot():
             st["sel_annot"] = None
+            update_sel_box()
+            layout_toolbar()           # 色板回到当前工具的默认色
+
+        def recolor_annot(a, color):
+            """改已有标注的颜色（画布 item 与 dict 同步）；马赛克没有颜色，
+            只记 dict 让色板有反馈，不影响最终像素化结果。"""
+            t = a.get("type")
+            if not t or a.get("color") == color:
+                return
+            a["color"] = color
+            if t == "mosaic":
+                return
+            opt = "fill" if t in ("pen", "text", "arrow") else "outline"
+            for it in a.get("items") or []:
+                try:
+                    canvas.itemconfig(it, **{opt: color})
+                except tk.TclError:
+                    log.debug("标注重着色失败（条目已不存在）", exc_info=True)
+
+        def apply_text_size(size):
+            """字号只作用于文字：选中已有文字时直接改它，否则作为下次默认。"""
+            size = max(8, min(96, int(size or _SNIP_TEXT_SIZE)))
+            st["text_size"] = size
+            i = st.get("sel_annot")
+            if i is None or not (0 <= i < len(st["annots"])):
+                return
+            a = st["annots"][i]
+            if a.get("type") != "text":
+                return
+            a["size"] = size
+            for it in a.get("items") or []:
+                try:
+                    canvas.itemconfig(it, font=(_SNIP_FONT, size, "bold"))
+                except tk.TclError:
+                    log.debug("文字字号更新失败（条目已不存在）", exc_info=True)
             update_sel_box()
 
         def update_sel_box():
@@ -1006,7 +1406,13 @@ class SnipTool:
             elif t == "text":
                 canvas.coords(it, a["x"], a["y"])
             elif t == "mosaic":
-                canvas.coords(it, a["x0"], a["y0"])
+                pts = a.get("pts") or []
+                origin = a.get("origin")
+                origin_pt = a.get("origin_pt")
+                if pts and origin and origin_pt:
+                    canvas.coords(it,
+                                  origin[0] + pts[0][0] - origin_pt[0],
+                                  origin[1] + pts[0][1] - origin_pt[1])
             else:
                 canvas.coords(it, a["x0"], a["y0"], a["x1"], a["y1"])
 
@@ -1018,6 +1424,7 @@ class SnipTool:
             for it in a.get("items", []):
                 canvas.delete(it)
             deselect_annot()
+            layout_toolbar()   # 撤到没有标注时按钮变灰
 
         # ---------- 文字标注 ----------
 
@@ -1037,19 +1444,76 @@ class SnipTool:
                 st["text_prompt"] = None
 
         def open_text_editor(x, y, annot=None):
-            """文字输入（微信手感）：点击别处/失焦 = 提交，Enter = 提交，
-            Esc = 丢弃；annot 非空是双击已有文字的就地再编辑。"""
+            """就地文字编辑：透明色键 Toplevel 盖在文字位置，只留文字和光标。
+
+            参考截图工具的做法——不再弹独立白色输入框；输入中的文字直接
+            出现在画布位置上（底层文字先隐藏，避免双重影）。点击别处/失焦
+            = 提交，Enter = 提交，Esc = 丢弃；annot 非空是双击再编辑。
+            """
             flush_text_prompt()
+            size = int(annot.get("size") if annot is not None
+                       else st.get("text_size") or _SNIP_TEXT_SIZE)
+            size = max(10, min(72, size))
+            color = (annot.get("color") if annot is not None
+                     else tool_color("text")) or _SNIP_DEFAULT_COLOR
+
             win = tk.Toplevel(root)
             win.overrideredirect(True)
             win.attributes("-topmost", True)
-            win.configure(bg="#1d2129")
-            entry = tk.Entry(win, font=(_SNIP_FONT, 13), bg="#1d2129", fg="#ffffff",
-                             insertbackground="#ffffff", relief="flat", width=24)
-            entry.pack(padx=8, pady=8)
+            keyed = True
+            try:
+                win.attributes("-transparentcolor", _PN_KEY)
+            except Exception:
+                keyed = False       # 非 Windows/老 Tk：退回浅色小输入框
+            win.configure(bg=_PN_KEY if keyed else "#ffffff")
+            entry = tk.Entry(
+                win, font=(_SNIP_FONT, size, "bold"),
+                bg=_PN_KEY if keyed else "#ffffff", fg=color,
+                insertbackground=color, insertwidth=2,
+                selectbackground="#d1fae5", relief="flat", bd=0,
+                highlightthickness=0 if keyed else 1,
+                highlightbackground="#d7dce2", width=10)
+            entry.pack()
             if annot is not None:
                 entry.insert(0, annot.get("text", ""))
+
+            hidden = None
+            if annot is not None and annot.get("items"):
+                hidden = annot["items"][0]
+                canvas.itemconfig(hidden, state="hidden")
+            if st.get("sel_box") is not None:
+                try:
+                    canvas.itemconfig(st["sel_box"], state="hidden")
+                except tk.TclError:
+                    st["sel_box"] = None
+
+            border = canvas.create_rectangle(
+                x - 3, y - 3, x + 40, y + text_line_px(size) + 3,
+                outline=_SNIP_BORDER, width=1, dash=(3, 3))
             done = {"v": False}
+
+            def sync_editor(_e=None):
+                text = entry.get()
+                try:
+                    char_w = max(1, int(root.tk.call(
+                        "font", "measure", entry["font"], "0")))
+                except Exception:
+                    char_w = max(8, size // 2)
+                cols = (max(8, min(80, int(text_width(text, size) / char_w) + 2))
+                        if text else 8)
+                entry.configure(width=cols)
+                w = text_width(text, size) if text else 40
+                canvas.coords(border, x - 3, y - 3,
+                              x + w + 3, y + text_line_px(size) + 3)
+
+            def cleanup():
+                canvas.delete(border)
+                if hidden is not None:
+                    try:
+                        canvas.itemconfig(hidden, state="normal")
+                    except tk.TclError:
+                        log.debug("文字条目已不存在，跳过恢复", exc_info=True)
+                update_sel_box()      # 恢复被临时隐藏的虚线选框
 
             def commit(_e=None):
                 if done["v"]:
@@ -1058,7 +1522,7 @@ class SnipTool:
                 if st.get("text_prompt") and st["text_prompt"][0] is win:
                     st["text_prompt"] = None
                 text = entry.get()
-                pos = (win.winfo_x() + 8 - vx, win.winfo_y() + 8 - vy)
+                cleanup()
                 win.destroy()
                 action = text_commit_action(text, annot is not None)
                 if action == "delete":
@@ -1068,14 +1532,15 @@ class SnipTool:
                     canvas.itemconfig(annot["items"][0], text=annot["text"])
                     update_sel_box()
                 elif action == "create":
-                    item = canvas.create_text(pos[0], pos[1], text=text.strip(),
-                                              anchor="nw", fill=st["color"],
-                                              font=(_SNIP_FONT, TEXT_FONT_PX, "bold"))
+                    item = canvas.create_text(x, y, text=text.strip(), anchor="nw",
+                                              fill=color,
+                                              font=(_SNIP_FONT, size, "bold"))
                     st["annots"].append({
-                        "type": "text", "x": pos[0], "y": pos[1],
-                        "text": text.strip(), "color": st["color"],
-                        "items": [item]})
+                        "type": "text", "x": x, "y": y,
+                        "text": text.strip(), "color": color,
+                        "size": size, "items": [item]})
                     select_annot(len(st["annots"]) - 1)
+                    layout_toolbar()
 
             def discard(_e=None):
                 if done["v"]:
@@ -1083,6 +1548,7 @@ class SnipTool:
                 done["v"] = True
                 if st.get("text_prompt") and st["text_prompt"][0] is win:
                     st["text_prompt"] = None
+                cleanup()
                 win.destroy()
 
             def on_focus_out(_e=None):
@@ -1092,9 +1558,14 @@ class SnipTool:
             entry.bind("<Return>", commit)
             entry.bind("<FocusOut>", on_focus_out)
             entry.bind("<Escape>", discard)
+            entry.bind("<KeyRelease>", sync_editor)
+            entry.bind("<<Paste>>", lambda _e: win.after(1, sync_editor))
+            entry.bind("<<Cut>>", lambda _e: win.after(1, sync_editor))
             st["text_prompt"] = (win, entry, commit)
-            win.geometry(f"+{x + vx - 4}+{y + vy + 10}")
+            off = max(1, int(round(2 * ui_scale)))
+            win.geometry(f"+{x + vx - off}+{y + vy - off}")
             entry.focus_force()
+            sync_editor()
 
         # ---------- 导出与动作 ----------
 
@@ -1250,16 +1721,41 @@ class SnipTool:
         def on_press(e):
             flush_text_prompt()          # 正在输入的文字先落盘，绝不静默丢
             act, kind, _bbox = hit_toolbar(e.x, e.y)
+            if kind == "bar":
+                return                   # 工具条底色/分隔缝：吞掉，别开始新框选
             if act:
-                deselect_annot()
                 if kind == "tool":
+                    deselect_annot()
                     st["tool"] = act
+                    st["color_tool"] = act
                     layout_toolbar()
                 elif kind == "chip":
-                    st["color"] = act.split(":")[1]
+                    color = act.split(":")[1]
+                    i = st.get("sel_annot")
+                    if i is not None and 0 <= i < len(st["annots"]):
+                        a = st["annots"][i]
+                        t = a.get("type")
+                        if t:
+                            recolor_annot(a, color)
+                            st["colors"][t] = color
+                    else:
+                        st["colors"][st.get("tool")
+                                     or st.get("color_tool") or "rect"] = color
+                    layout_toolbar()
+                elif kind == "size":
+                    apply_text_size(int(act.split(":")[1]))
                     layout_toolbar()
                 else:
+                    deselect_annot()
                     on_action(act)
+                return
+            win = st.get("hover_win")
+            if (st.get("sel") is None and win
+                    and win["x"] <= e.x <= win["x"] + win["w"]
+                    and win["y"] <= e.y <= win["y"] + win["h"]):
+                # 单击/拖动由 release/drag 判定：原地松开=截整窗，拖开=自由框选
+                st["mode"] = ("window", win, e.x, e.y)
+                st["anchor"] = (e.x, e.y)
                 return
             i = handle_at(e.x, e.y)
             if i >= 0:
@@ -1269,7 +1765,9 @@ class SnipTool:
                 return
             if in_sel(e.x, e.y):
                 hit = annot_hit(st["annots"], e.x, e.y)
-                if hit >= 0:
+                # 马赛克是画笔：落在旧标注上也要继续涂，不抢去拖动标注。
+                # 想选中/移动马赛克时先换一个非画笔工具。
+                if hit >= 0 and st.get("tool") != "mosaic":
                     # 标注点选优先于画新标注（微信手感）：命中即选中、拖动即移动，
                     # 描边类只认边线，圈内空白照常画新标注
                     select_annot(hit)
@@ -1288,6 +1786,8 @@ class SnipTool:
                 s0 = st["sel"]
                 st["mode"] = ("move", e.x, e.y, s0["x"], s0["y"])
             else:
+                hide_window_hover()
+                hide_hint()
                 st["mode"] = ("new",)
                 st["sel"] = {"x": e.x, "y": e.y, "w": 0, "h": 0}
             st["anchor"] = (e.x, e.y)
@@ -1303,6 +1803,19 @@ class SnipTool:
             if not mode:
                 if st["tool"] and st["draw_start"]:
                     move_draw(e.x, e.y)
+                return
+            if mode[0] == "window":
+                win, px, py = mode[1], mode[2], mode[3]
+                if abs(e.x - px) <= 4 and abs(e.y - py) <= 4:
+                    return
+                # 在窗口上按下后拖开＝放弃整窗快选，回到自由框选
+                st["mode"] = ("new",)
+                st["anchor"] = (px, py)
+                st["sel"] = {"x": min(px, e.x), "y": min(py, e.y),
+                             "w": abs(e.x - px), "h": abs(e.y - py)}
+                hide_window_hover()
+                hide_hint()
+                update_selection()
                 return
             if mode[0] == "new":
                 x0, y0 = st["anchor"]
@@ -1342,6 +1855,14 @@ class SnipTool:
             mode = st["mode"]
             st["mode"] = None
             st["move_base"] = None
+            if mode and mode[0] == "window":
+                win = mode[1]
+                st["sel"] = {"x": win["x"], "y": win["y"],
+                             "w": win["w"], "h": win["h"]}
+                hide_window_hover()
+                hide_hint()
+                update_selection()
+                return
             if mode and mode[0] == "new":
                 s = st["sel"]
                 if s["w"] < 4 or s["h"] < 4:
@@ -1349,32 +1870,68 @@ class SnipTool:
                 update_selection()
 
         def show_tooltip(act, kind, bbox):
-            """图标按钮悬停提示：中文名浮在按钮上方（色板不提示）。"""
+            """图标按钮悬停提示：深色圆角气泡浮在按钮上方（色板不提示）。"""
             if kind == "chip" or not bbox:
+                hide_tooltip()
+                return
+            label = _SNIP_LABELS.get(act, "")
+            if not label:
                 hide_tooltip()
                 return
             if tb_items.get("tip_act") == act and tb_items.get("tip"):
                 return
             hide_tooltip()
             bx0, bx1, by0, by1 = bbox
-            ty_pos = by0 - 22 if by0 > 30 else by1 + 6
-            tid = canvas.create_text((bx0 + bx1) / 2, ty_pos,
-                                     text=_SNIP_LABELS.get(act, ""),
-                                     fill="#e8eaed", font=(_SNIP_FONT, 10))
+            img = snip_toolbar.render_tooltip(label, ui_scale)
+            ph = ImageTk.PhotoImage(img, master=root)
+            tw, th = img.size
+            cx = (bx0 + bx1) / 2
+            ty_pos = by0 - th - 6 if by0 > th + 14 else by1 + 6
+            tx_pos = min(max(4, cx - tw / 2), vw - tw - 4)
+            tid = canvas.create_image(tx_pos, ty_pos, image=ph, anchor="nw")
+            canvas.tag_raise(tid)
             tb_items["tip"] = tid
+            tb_items["tip_ph"] = ph
             tb_items["tip_act"] = act
 
         def hide_tooltip():
             if tb_items.get("tip"):
                 canvas.delete(tb_items["tip"])
             tb_items["tip"], tb_items["tip_act"] = None, None
+            tb_items["tip_ph"] = None
 
         def on_motion(e):
             act, kind, bbox = hit_toolbar(e.x, e.y)
+            update_brush_ring(
+                e.x, e.y,
+                bool(st.get("tool") == "mosaic" and in_sel(e.x, e.y)
+                     and not act and kind != "bar"))
+            if kind == "bar":
+                canvas.configure(cursor="arrow")
+                if st.get("hover") is not None:
+                    st["hover"] = None
+                    layout_toolbar()
+                hide_tooltip()
+                return
             if act:
                 canvas.configure(cursor="hand2")
-                show_tooltip(act, kind, bbox)
+                if st.get("hover") != act:
+                    st["hover"] = act
+                    layout_toolbar()
+                if kind in ("chip", "size"):
+                    hide_tooltip()
+                else:
+                    show_tooltip(act, kind, bbox)
                 return
+            if st.get("sel") is None:
+                update_window_hover(e.x, e.y)
+                canvas.configure(cursor="hand2" if st.get("hover_win") else "crosshair")
+                return
+            hide_window_hover()
+            hide_hint()
+            if st.get("hover") is not None:
+                st["hover"] = None
+                layout_toolbar()
             hide_tooltip()
             if in_sel(e.x, e.y) and annot_hit(st["annots"], e.x, e.y) >= 0:
                 canvas.configure(cursor="fleur")   # 悬停标注：提示可拖动
@@ -1422,6 +1979,15 @@ class SnipTool:
         root.bind("<Delete>", on_delete)
         root.bind("<BackSpace>", on_delete)
         root.focus_force()
+        try:
+            px = root.winfo_pointerx() - vx
+            py = root.winfo_pointery() - vy
+        except Exception:
+            px = py = -1
+        if 0 <= px < vw and 0 <= py < vh:
+            update_window_hover(px, py)
+        else:
+            show_hint()
         def _shown():
             # 全屏游戏/控制台在前时 focus_force 可能抢不到，再顶一次并留痕
             root.deiconify()
@@ -1429,8 +1995,51 @@ class SnipTool:
             root.attributes("-topmost", True)
             root.focus_force()
             log.info("框选遮罩：窗口已显示，等待框选")
+
+        def release_tk_refs():
+            """断开 Tk 引用环，并在本线程把解释器回收掉。
+
+            Tk 的控件/绑定/闭包很容易形成引用环；文字编辑器再把
+            (win, entry, commit) 挂进 st、commit 闭包又引用 st，就是典型一环。
+            root.destroy() 只删 Tcl 命令，不保证 Python 环都断干净。环若被
+            主线程的 cycle GC 回收，_tkinter 就在非创建线程里 dealloc Tcl
+            解释器，Tcl_AsyncDelete 直接 panic、进程 0x80000003 闪退（崩溃
+            dump 落在 tcl86t!Tcl_PanicVA）——2026-10 真实故障，必须在截图
+            线程收干净。
+            """
+            pr = st.get("text_prompt")
+            st["text_prompt"] = None
+            if pr:
+                try:
+                    if pr[0].winfo_exists():
+                        pr[0].destroy()
+                except tk.TclError:
+                    log.debug("文字编辑窗已随遮罩销毁", exc_info=True)
+            st.update(panel=None, mosaic=None, draw_item=None, pen_pts=None,
+                      annots=[], bright_ph=None, brush_ring=None, sel=None,
+                      hover_win=None, sel_annot=None, sel_box=None)
+            # 先清画布项再放掉 PhotoImage 引用：canvas 项还引用着 Tcl 图片时
+            # 直接置 None，后续任何 itemconfig 都会报 image doesn't exist。
+            try:
+                canvas.delete("all")
+            except tk.TclError:
+                log.debug("画布已随遮罩销毁", exc_info=True)
+            win_ph["ph"] = None
+            tb_items.update(items=[], btns=[], key=None, tip=None, tip_act=None,
+                            tip_ph=None, ph=None, img=None, img_key=None,
+                            bar=None)
+            tb_cache.update(key=None, tb=None)
+
         root.after(50, _shown)
-        root.mainloop()
+        try:
+            root.mainloop()
+        finally:
+            release_tk_refs()
+            try:
+                root.destroy()
+            except tk.TclError:
+                log.debug("遮罩已销毁，跳过重复 destroy", exc_info=True)
+            gc.collect()
         return result
 
 

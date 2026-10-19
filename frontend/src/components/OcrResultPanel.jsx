@@ -66,6 +66,7 @@ async function fetchResult() {
 export default function OcrResultPanel() {
   const { message } = AntApp.useApp();
   const [value, setValue] = useState('');
+  const [edited, setEdited] = useState(false);  // 手动改过就不再标「自动断句」
   const [dim, setDim] = useState(false);   // 空态/失败态占位文字（次级文字色）
   const [trans, setTrans] = useState('');  // 译文（空 = 未翻译/已收起）
   const [transBusy, setTransBusy] = useState(false);
@@ -148,18 +149,26 @@ export default function OcrResultPanel() {
     return () => document.removeEventListener('keydown', onKey);
   }, []);
 
+  const charCount = (value || '').replace(/\s+/g, '').length;
+
   return (
     <div className="ocrp">
       <div className="ocrp-head">
         <span className="ocrp-ico"><ScanOutlined /></span>
         <span className="ocrp-title">识别文字</span>
+        {!dim && !edited && value.trim() ? (
+          <span className="ocrp-badge" title="OCR 换行已自动合并并按句断行">
+            自动断句
+          </span>
+        ) : null}
         <span className="ocrp-spacer" />
         <Button size="small" icon={<TranslationOutlined />} loading={transBusy}
           disabled={!value.trim() || dim} onClick={doTranslate}>
           {transBusy ? '翻译中…' : '翻译'}
         </Button>
         <Button type="text" size="small" onClick={close}>关闭</Button>
-        <Button type="primary" onClick={copyAll}>复制全部</Button>
+        <Button type="primary" onClick={copyAll}
+          disabled={dim || !value.trim()}>复制全部</Button>
       </div>
       <div className="ocrp-sep" />
       <div className={`ocrp-body${trans ? ' split' : ''}`}>
@@ -167,7 +176,7 @@ export default function OcrResultPanel() {
           className={`ocrp-ta${dim ? ' dim' : ''}`}
           variant="borderless"
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => { setValue(e.target.value); setEdited(true); }}
           autoFocus
         />
         {trans && (
@@ -186,7 +195,11 @@ export default function OcrResultPanel() {
         )}
       </div>
       <div className="ocrp-sep" />
-      <div className="ocrp-foot">Ctrl+A 全选 · Ctrl+C 复制所选</div>
+      <div className="ocrp-foot">
+        <span>Ctrl+A 全选 · Ctrl+C 复制所选</span>
+        <span className="ocrp-foot-spacer" />
+        {!dim && charCount ? <span>{charCount} 字</span> : null}
+      </div>
     </div>
   );
 }

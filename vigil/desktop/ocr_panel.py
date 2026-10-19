@@ -26,7 +26,8 @@ log = logging.getLogger("vigil.desktop.ocr_panel")
 
 PANEL_WIDTH = 480          # 与 Tk 兜底一致的默认宽（CSS px）
 PANEL_MAX_H = 440
-BG_COLOR = "#171a21"       # base.css [data-theme=dark] --card（防渲染前露白）
+BG_LIGHT = "#ffffff"       # base.css [data-theme=light] --card（防渲染前露白）
+BG_DARK = "#171a21"        # base.css [data-theme=dark] --card
 
 
 class _PanelApi:
@@ -80,18 +81,26 @@ class OcrResultPanel:
             log.debug("结果窗已销毁或销毁失败", exc_info=True)
 
 
-def open_ocr_panel(base_url):
-    """返回 opener(text, err, geom) -> OcrResultPanel | None，供 set_panel_opener。"""
+def open_ocr_panel(base_url, theme_getter=None):
+    """返回 opener(text, err, geom) -> OcrResultPanel | None，供 set_panel_opener。
+
+    theme_getter 由桌面壳注入（读 app.theme）；页面按 ?theme= 初次上色，
+    之后 watchTheme 跟着主窗切换。取不到就按浅色，和设置默认值一致。
+    """
     base = (base_url or "").rstrip("/")
 
     def opener(text, err, geom):
         import webview
 
+        try:
+            theme = "dark" if (theme_getter and theme_getter() == "dark") else "light"
+        except Exception:
+            theme = "light"
         api = _PanelApi(text, err)
         w = max(280, int(geom.get("w") or PANEL_WIDTH))
         h = max(160, int(geom.get("h") or PANEL_MAX_H))
         win = webview.create_window(
-            "识别文字", f"{base}/static/ocr-panel.html?theme=dark",
+            "识别文字", f"{base}/static/ocr-panel.html?theme={theme}",
             width=w, height=h,
             resizable=False, frameless=True, on_top=True,
             hidden=True, js_api=api,
@@ -99,7 +108,7 @@ def open_ocr_panel(base_url):
             # 按住拖动都会移窗（文本选区也把窗口拽走，真反馈）。面板定位由
             # _place 一次摆好，窗不许拖。
             easy_drag=False,
-            background_color=BG_COLOR,   # 内容渲染前/边角不露白
+            background_color=BG_DARK if theme == "dark" else BG_LIGHT,
         )
         panel = OcrResultPanel(win, api)
         api._panel = panel

@@ -184,8 +184,30 @@ def _window_icon_b64(hwnd: int) -> str:
         return ""
 
 
-def list_windows() -> list[dict]:
-    """可见、未最小化、有标题的顶层窗口（录制候选），含 32px 图标。"""
+_DWMWA_CLOAKED = 14
+
+
+def _is_cloaked(hwnd: int) -> bool:
+    """DWM 隐藏窗口（其它虚拟桌面 / UWP 挂起）：可见性为真但不该被截/录。"""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        flag = wintypes.DWORD()
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(
+                ctypes.c_void_p(int(hwnd)), _DWMWA_CLOAKED,
+                ctypes.byref(flag), ctypes.sizeof(flag)) == 0:
+            return bool(flag.value)
+    except Exception:
+        pass
+    return False
+
+
+def list_windows(with_icons: bool = True) -> list[dict]:
+    """可见、未最小化、有标题的顶层窗口（录制/截图候选）。
+
+    EnumWindows 的顺序就是 Z 序（上到下）。截图窗口快选只要矩形，传
+    with_icons=False 跳过 32px 图标提取（省一次 GDI 图标读取）。
+    """
     import ctypes
     _ensure_dpi_aware()
     user32 = ctypes.windll.user32
@@ -197,6 +219,8 @@ def list_windows() -> list[dict]:
                 return 1
             if user32.GetWindowLongW(hwnd, -20) & 0x80:   # WS_EX_TOOLWINDOW
                 return 1
+            if _is_cloaked(int(hwnd)):
+                return 1
             n = user32.GetWindowTextLengthW(hwnd)
             if n <= 0:
                 return 1
@@ -205,8 +229,10 @@ def list_windows() -> list[dict]:
             title = buf.value.strip()
             if not title:
                 return 1
-            out.append({"hwnd": int(hwnd), "title": title[:120],
-                        "icon": _window_icon_b64(int(hwnd))})
+            item = {"hwnd": int(hwnd), "title": title[:120]}
+            if with_icons:
+                item["icon"] = _window_icon_b64(int(hwnd))
+            out.append(item)
         except Exception:
             pass
         return 1
@@ -232,6 +258,15 @@ def window_rect(hwnd: int) -> dict:
         pass
     d = desktop_rect()
     return {"x": d["x"], "y": d["y"], "w": d["w"], "h": d["h"]}
+
+
+def window_frame_rect(hwnd: int) -> dict:
+    """窗口可见区域（DWM 扩展框架，去阴影）；取不到回落 window_rect。"""
+    eb = _dwm_frame_bounds(int(hwnd))
+    if eb is not None:
+        return {"x": eb[0], "y": eb[1],
+                "w": max(1, eb[2] - eb[0]), "h": max(1, eb[3] - eb[1])}
+    return window_rect(hwnd)
 
 
 # ---------- 窗口模式：PrintWindow 管道采集 ----------
