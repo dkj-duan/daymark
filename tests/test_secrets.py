@@ -48,6 +48,21 @@ class SettingsSecretTest(unittest.TestCase):
         else:
             self.assertNotIn(secrets.PREFIX, raw)
 
+    def test_oss_keys_are_covered_but_bucket_is_not(self):
+        """云同步的 AccessKey 在 `sync` 域，字段名不含 password/token，必须单独覆盖。"""
+        payload = {"enabled": True, "provider": "oss", "bucket": "my-bucket",
+                   "region": "oss-cn-hangzhou", "access_key_id": "LTAI-test",
+                   "access_key_secret": "sk-oss-test"}
+        self.storage.set_setting("sync", payload)
+        got = self.storage.get_setting("sync")
+        self.assertEqual(got["access_key_id"], "LTAI-test")
+        self.assertEqual(got["access_key_secret"], "sk-oss-test")
+        self.assertEqual(got["bucket"], "my-bucket")      # 非密钥字段保持可读
+        raw = self._raw("sync")
+        if ENCRYPTED:
+            self.assertNotIn("LTAI-test", raw)
+            self.assertIn("my-bucket", raw)               # 桶名不加密，便于排查
+
     def test_plaintext_legacy_row_is_migrated_on_open(self):
         self.storage._db.execute(
             "INSERT INTO settings (key, value) VALUES (?, ?)",

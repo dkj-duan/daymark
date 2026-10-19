@@ -34,10 +34,12 @@ PREFIX = "dpapi:v1:"
 # 这些域里的敏感键才加密：整域递归，但**只认精确键名**。
 # 不能做子串匹配——`llm.max_tokens` / `app.hotkey` 都含关键词，误伤就是把数字和
 # 快捷键加密了，启动配置直接坏掉。
-SECRET_DOMAINS = frozenset(("llm", "github", "notify"))
+SECRET_DOMAINS = frozenset(("llm", "github", "notify", "sync"))
 SECRET_KEYS = frozenset((
     "api_key", "password", "token", "secret", "client_secret",
     "access_token", "refresh_token", "key_passphrase", "passphrase",
+    # 云同步（阿里云 OSS）：字段名不带 password/token，单独列出
+    "access_key_id", "access_key_secret",
 ))
 # 域分隔：别的程序即使在同一用户下也解不开这份密文
 _ENTROPY = b"vigil.daymark.secrets.v1"
