@@ -246,6 +246,64 @@ export default function HomePage({ profile, go }) {
   const name = profile?.name || '';
   const g = greetingOf();
   const dayNum = now.date();
+
+  /* 倒数日在两种布局里各挂一次：常规/宽屏在右栏，矮而宽的 1K 屏幕挪到图表右侧
+     （见 home.css 的 main+cd 媒体查询）。同一份 JSX 渲染两处，靠 display:none
+     二选一——纯 CSS 切换，拖窗口时不需要 JS 监听 resize。 */
+  const countdownCard = nearestDays.length ? (
+    <section className="v4-panel v4-cd enter" style={{ '--d': '150ms' }}>
+      <div className="v4-panel-head">
+        <div>
+          <h2>
+            <CalendarOutlined />
+            倒数日
+          </h2>
+        </div>
+        <button type="button" className="v4-link" onClick={() => go('#/countdown')}>
+          全部 <ArrowRightOutlined />
+        </button>
+      </div>
+      <div className="v4-cd-list">
+        {nearestDays.map((d) => (
+          <button key={d.uid} type="button" className={`v4-cd-row${d.today ? ' today' : ''}`}
+            onClick={() => go('#/countdown')}>
+            <span className="v4-cd-num">
+              <b>{d.big}</b>
+              <em>{d.unit}</em>
+            </span>
+            <span className="v4-cd-main">
+              <span className="v4-cd-title">{d.title}</span>
+              <span className="v4-cd-date">{d.dateStr}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  ) : (
+    <section className="v4-panel v4-cd v4-cd-empty enter" style={{ '--d': '150ms' }}>
+      <div className="v4-panel-head">
+        <div>
+          <h2>
+            <CalendarOutlined />
+            倒数日
+          </h2>
+        </div>
+        <button type="button" className="v4-link" onClick={() => go('#/countdown')}>
+          新增 <PlusOutlined />
+        </button>
+      </div>
+      <button
+        type="button"
+        className="v4-cd-empty-cta"
+        onClick={() => go('#/countdown')}
+        title="去倒数日页新增"
+      >
+        <span className="v4-cd-empty-ico"><PlusOutlined /></span>
+        <b>还没有倒数日</b>
+        <span>生日、纪念日、发薪日，记下一个</span>
+      </button>
+    </section>
+  );
   const status = hasAlert
     ? `有服务异常，优先处理监听`
     : overdue > 0
@@ -359,6 +417,7 @@ export default function HomePage({ profile, go }) {
       {/* 一屏主体：左侧轨迹+提交两面板，右侧待办+状态/快捷合并面板 */}
       <div className="v4-body">
         <div className="v4-main">
+          <div className="v4-main-cd">{countdownCard}</div>
           <section className="v4-panel v4-track enter" style={{ '--d': '100ms' }}>
             <div className="v4-panel-head">
               <div>
@@ -464,36 +523,7 @@ export default function HomePage({ profile, go }) {
             窄屏由 .v4-rail 把中/右两组合并成一条右栏，顺序仍是「时间在前、今天在后」。 */}
         <div className="v4-rail">
         <div className="v4-side">
-          {nearestDays.length ? (
-            <section className="v4-panel v4-cd enter" style={{ '--d': '150ms' }}>
-              <div className="v4-panel-head">
-                <div>
-                  <h2>
-                    <CalendarOutlined />
-                    倒数日
-                  </h2>
-                </div>
-                <button type="button" className="v4-link" onClick={() => go('#/countdown')}>
-                  全部 <ArrowRightOutlined />
-                </button>
-              </div>
-              <div className="v4-cd-list">
-                {nearestDays.map((d) => (
-                  <button key={d.uid} type="button" className={`v4-cd-row${d.today ? ' today' : ''}`}
-                    onClick={() => go('#/countdown')}>
-                    <span className="v4-cd-num">
-                      <b>{d.big}</b>
-                      <em>{d.unit}</em>
-                    </span>
-                    <span className="v4-cd-main">
-                      <span className="v4-cd-title">{d.title}</span>
-                      <span className="v4-cd-date">{d.dateStr}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          ) : null}
+          {countdownCard}
           <section className="v4-panel v4-life enter" style={{ '--d': '165ms' }}>
             <div className="v4-panel-head">
               <div>

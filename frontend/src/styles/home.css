@@ -194,6 +194,8 @@
   min-height: 0; overflow: hidden;
   display: grid; grid-template-rows: auto minmax(0,1fr); gap: var(--v4-gap);
 }
+/* 倒数日的第二份（矮而宽的 1K 屏挪到图表右侧）；默认不占位 */
+.v4-main-cd { display: none; }
 /* 右栏两段：.v4-side＝时间（倒数日 / 人生进度），.v4-mid＝今天（待办 / 状态·日报·快捷）。
    窄屏（两栏）时由 .v4-rail 把它们竖着并成一条右栏，顺序仍是「时间在前」；
    超宽屏（≥2100）由媒体查询把 .v4-rail 拆开，两段各占一列。 */
@@ -476,19 +478,78 @@
 @media (max-width: 720px) {
   .v4-capture-hint { display: none; }
 }
-/* 矮窗口：一屏确实放不下时允许整页滚动，否则右栏「快速添加 / 快捷入口」会被
-   .home-v4 的 overflow:hidden 直接裁掉。阈值 960 是量出来的：右栏至少要
-   「时间两卡 335 + 待办 150 + 状态卡 200 + 间距 ≈ 709」，窗高 < ~966 就装不下
-   （1394 宽两栏口径）。比这更矮时宁可整页滚，也不把卡片裁掉半张。 */
-@media (max-height: 960px) {
+/* 矮窗口兜底：宽度不够拆三栏（<1280）或实在太矮（<720）时才允许整页滚动，
+   否则右栏「快速添加 / 快捷入口」会被 .home-v4 的 overflow:hidden 直接裁掉。
+   阈值 1024 是量出来的：两栏右栏压到底也要约 750（时间两卡 396 + 待办 150 +
+   状态卡 180 + 间距），加上顶栏/页脚/头部/速记条约 257，窗高 < ~1025 就装不下
+   （1394 宽两栏口径；2026-10-19 在 1584×1000 实测裁掉 16px）。能给横向空间时
+   优先改布局（见下），拆不开才整页滚——比把卡片裁掉半张强。 */
+@media (max-height: 1024px) {
   .app-content:has(.home-v4) { overflow: auto; }
   .home-v4 { height: auto; overflow: visible; }
   .v4-body, .v4-main, .v4-rail, .v4-side, .v4-mid { overflow: visible; }
   /* 外层还有一层 App 给的 .page-fit（height:100%）——不放成 auto，子元素再高
      也只会溢出它、而不会撑出 .app-content 的滚动高度（量过：scrollHeight 停在 clientHeight） */
   .page.page-fit:has(.home-v4) { height: auto; }
-  /* 页面改为滚动后高度是 auto，再让卡片 flex:1 会按内容乱撑——一律回自然高度 */
+  /* 整页变成滚动后高度是 auto，「最近提交」的 1fr 行会按内容全展开（40 条实测
+     把页面撑到 2143px，可视只有 832px），右栏也会被 grid 拉成同样高、多出一大块
+     空白。这里把提交列表重新收回卡内滚动、右栏按自然高度排——整页只滚真正
+     放不下的那一截。 */
+  .v4-main { grid-template-rows: auto auto; }
+  .v4-commit-feed { max-height: min(46vh, 430px); }
+  .v4-rail { align-self: start; }
+  .v4-mid { flex: 0 0 auto; }
+  /* 再让卡片 flex:1 会按内容乱撑——一律回自然高度 */
   .v4-mid > .v4-todo, .v4-mid > .v4-sum { flex: 0 0 auto; }
+}
+/* 矮但够宽（≥1280，860~1010 高）：保持两栏——倒数日挪到图表右侧，
+   右栏只留「人生 / 待办 / 状态」。931 高两栏时右栏自然高度 856、可视只有
+   674，只能整页滚；这样右栏降到 598、主栏顶部用横向空间并排，一屏装得下，
+   也不会像三栏那样把右半边留成一大片空白（2026-10-19 用户反馈「太空了」）。 */
+@media (max-height: 1024px) and (min-height: 860px) and (min-width: 1280px) and (max-width: 2099px) {
+  .app-content:has(.home-v4) { overflow: hidden; }
+  .home-v4 { height: 100%; overflow: hidden; }
+  .page.page-fit:has(.home-v4) { height: 100%; }
+  .v4-body { grid-template-columns: minmax(0,1fr) 292px; overflow: hidden; }
+  .v4-rail { align-self: stretch; min-height: 0; overflow: visible; }
+  .v4-main {
+    grid-template-columns: minmax(0,1fr) 264px;
+    grid-template-rows: auto minmax(0,1fr); overflow: hidden;
+  }
+  .v4-track { grid-column: 1; grid-row: 1; }
+  .v4-main-cd { display: flex; grid-column: 2; grid-row: 1; min-height: 0; }
+  .v4-main-cd > .v4-cd { flex: 1; min-height: 0; }
+  .v4-commits { grid-column: 1 / -1; grid-row: 2; }
+  .v4-side { order: -1; flex: none; overflow: visible; }
+  .v4-side > .v4-cd { display: none; }
+  .v4-mid { order: 0; align-self: auto; flex: 1 1 auto; min-height: 0; overflow: visible; }
+  .v4-mid > .v4-todo { flex: 0 0 auto; }
+  /* 状态卡吃掉右栏剩余高度，快捷入口压到底部当底栏；分隔线让多出来的
+     空间看起来是有意的留白，而不是卡片没画完。 */
+  .v4-mid > .v4-sum { flex: 1 1 0; min-height: 0; gap: 6px; overflow: hidden; }
+  .v4-sum > .v4-quick-row { border-top: 1px solid var(--border); padding-top: 6px; }
+}
+/* 更矮（720~859）时右栏三卡叠放也装不下：右栏拆成「今天 / 时间」两列。 */
+@media (max-height: 859px) and (min-height: 720px) and (min-width: 1280px) and (max-width: 2099px) {
+  .app-content:has(.home-v4) { overflow: hidden; }
+  .home-v4 { height: 100%; overflow: hidden; }
+  .page.page-fit:has(.home-v4) { height: 100%; }
+  .v4-body { grid-template-columns: minmax(0,1fr) 264px 264px; overflow: hidden; }
+  .v4-rail { display: contents; }
+  .v4-main { grid-template-rows: auto minmax(0,1fr); overflow: hidden; }
+  .v4-mid { order: 1; align-self: start; flex: none; min-height: 0; overflow: visible; }
+  .v4-side { order: 2; align-self: start; flex: none; min-height: 0; overflow: visible; }
+  .v4-mid > .v4-todo, .v4-mid > .v4-sum { flex: 0 0 auto; }
+  .v4-side > .v4-cd { flex: 0 0 auto; }
+}
+/* 超宽 + 矮窗口：沿用 ≥2100 的三栏比例，只把页面重新收回一屏 */
+@media (max-height: 1024px) and (min-height: 720px) and (min-width: 2100px) {
+  .app-content:has(.home-v4) { overflow: hidden; }
+  .home-v4 { height: 100%; overflow: hidden; }
+  .page.page-fit:has(.home-v4) { height: 100%; }
+  .v4-body { overflow: hidden; }
+  .v4-main { grid-template-rows: auto minmax(0,1fr); overflow: hidden; }
+  .v4-mid, .v4-side { overflow: hidden; }
 }
 @media (max-height: 780px) {
   .v4-chart { height: 150px; }
@@ -528,6 +589,26 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .v4-cd-date { font-size: 11px; color: var(--text3); }
+/* 没有倒数日时不留空白：卡片内给一块明确的「新增」占位 */
+.v4-cd-empty-cta {
+  appearance: none; width: 100%; flex: 1; min-height: 104px;
+  border: 1px dashed var(--border); background: var(--soft); border-radius: 12px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  padding: 14px 12px; cursor: pointer; text-align: center; font: inherit;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.v4-cd-empty-ico {
+  width: 34px; height: 34px; border-radius: 12px;
+  display: grid; place-items: center;
+  background: var(--primary-weak); color: var(--primary); font-size: 16px;
+}
+.v4-cd-empty-cta b { font-size: 13px; font-weight: 700; color: var(--text); }
+.v4-cd-empty-cta > span:last-child { font-size: 11.5px; line-height: 1.5; color: var(--text3); }
+.v4-cd-empty-cta:hover, .v4-cd-empty-cta:focus-visible {
+  border-color: var(--primary); background: var(--primary-weak); outline: none;
+}
+.v4-cd-empty-cta:hover .v4-cd-empty-ico,
+.v4-cd-empty-cta:focus-visible .v4-cd-empty-ico { background: var(--card); }
 
 /* 迷你人生进度：条本体是 LifeBar（样式在 life-bar.css，组件自带），这里只管排版 */
 .v4-life-num { display: flex; align-items: baseline; gap: 8px; margin-bottom: 9px; }
