@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS heartbeats (
     time       INTEGER NOT NULL,
     status     INTEGER NOT NULL,
     latency    REAL NOT NULL DEFAULT 0,
-    msg        TEXT NOT NULL DEFAULT ''
+    msg        TEXT NOT NULL DEFAULT '',
+    info       TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_hb_monitor_time ON heartbeats (monitor_id, time);
 

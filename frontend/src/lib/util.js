@@ -102,6 +102,14 @@ export function fmtTime(ms) {
   return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+/** 带年份的日期。证书/域名到期动辄一两年后，只显示月日会看错年。 */
+export function fmtDay(ms) {
+  if (!ms) return '—';
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 export function fmtAgo(ms) {
   if (!ms) return '—';
   const diff = Math.round((Date.now() - ms) / 1000);

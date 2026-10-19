@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, App as AntApp, Button, Empty, Segmented, Space, Tag, Timeline,
+  Alert, App as AntApp, Button, Empty, Modal, Segmented, Space, Tag, Timeline,
 } from 'antd';
 import {
   AlertOutlined, ArrowLeftOutlined, ClockCircleOutlined, EditOutlined,
-  GlobalOutlined, HistoryOutlined, PauseCircleOutlined, PlayCircleOutlined, SettingOutlined,
-  ThunderboltOutlined,
+  GlobalOutlined, HistoryOutlined, PauseCircleOutlined, PlayCircleOutlined,
+  SafetyCertificateOutlined, SettingOutlined, SyncOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import * as Charts from '../lib/charts.js';
-import { STATE_TEXT, fmtLatency, pct, uptimeColor, fmtTime, fmtAgo, fmtDuration } from '../lib/util.js';
+import { STATE_TEXT, fmtLatency, pct, uptimeColor, fmtTime, fmtAgo, fmtDuration, fmtDay } from '../lib/util.js';
 import { PageLoadingDeferred, FreshAt } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
 import MonitorFormModal from '../components/MonitorFormModal.jsx';
@@ -22,6 +22,14 @@ const RANGES = {
 const STATE_COLOR = {
   up: 'var(--green)', degraded: 'var(--orange)', down: 'var(--red)',
   paused: 'var(--text3)', pending: 'var(--primary)',
+};
+
+/** 探测节奏要说人话：21600 秒没人看得出来是 6 小时。 */
+const fmtInterval = (sec) => {
+  const s = Number(sec) || 60;
+  if (s >= 3600) return `每 ${+(s / 3600).toFixed(1)} 小时探测`;
+  if (s >= 60) return `每 ${Math.round(s / 60)} 分钟探测`;
+  return `每 ${s} 秒探测`;
 };
 
 function useRedraw(draw, data) {
@@ -79,6 +87,8 @@ export default function MonitorDetailPage({ monitorId, go }) {
   const [incidents, setIncidents] = useState([]);
   const [freshAt, setFreshAt] = useState(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [renewing, setRenewing] = useState(false);
+  const [renewResult, setRenewResult] = useState(null);
 
   const load = useCallback(async () => {
     if (!monitorId) return;
@@ -103,9 +113,11 @@ export default function MonitorDetailPage({ monitorId, go }) {
 
   useEffect(() => {
     load();
-    const t = setInterval(() => { if (!document.hidden) load(); }, 5000);
+    // 编辑弹窗开着时不刷新：既省掉无谓的 overview 轮询，也避免背景数据在用户
+    // 输入时反复重绘（表单初始化本身已有 initKey 守卫，这里是第二道保险）
+    const t = setInterval(() => { if (!document.hidden && !formOpen) load(); }, 5000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, formOpen]);
 
   useEffect(() => {
     const onEsc = (e) => { if (e.key === 'Escape') go('#/sites'); };
@@ -137,6 +149,39 @@ export default function MonitorDetailPage({ monitorId, go }) {
       message.success(monitor.active ? '已暂停' : '已恢复');
       load();
     } catch (e) { message.error(e.message); }
+  };
+
+  const doRenew = () => {
+    const cmd = monitor?.config?.renew_cmd;
+    if (!monitor || !cmd) return;
+    modal.confirm({
+      title: '执行续期命令？',
+      content: (
+        <div style={{ fontSize: 12, color: 'var(--text2)' }}>
+          将以当前用户身份在本机执行这条命令（需要管理员权限的命令，请以管理员身份运行日迹）：
+          <pre style={{
+            margin: '8px 0 0', padding: 8, borderRadius: 6, background: 'var(--surface-3)',
+            fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+          }}>{cmd}</pre>
+        </div>
+      ),
+      okText: '执行',
+      cancelText: '取消',
+      onOk: async () => {
+        setRenewing(true);
+        try {
+          const r = await api('POST', `/api/monitors/${monitor.id}/renew`);
+          setRenewResult(r);
+          message[r.ok ? 'success' : 'error'](
+            r.ok ? '续期命令执行成功，正在重新探测' : `续期命令失败（退出码 ${r.code}）`);
+          load();
+        } catch (e) {
+          message.error(e.message);
+        } finally {
+          setRenewing(false);
+        }
+      },
+    });
   };
 
   const del = () => {
@@ -176,12 +221,16 @@ export default function MonitorDetailPage({ monitorId, go }) {
 
   const cfg = monitor.config ?? {};
   const paused = !monitor.active || monitor.state === 'paused';
-  const certDays = (monitor.message || '').match(/证书剩余 (\d+) 天/);
+  /* 证书/域名到期信息来自最近一次探测的结构化结果（overview 附带），不再从提示文本里正则抠 */
+  const cert = monitor.cert;
+  const domain = monitor.domain;
+  const warnDays = cfg.warn_days ?? 30;
+  const expiry = cert || domain;
   /* 页头副标题：目标地址 + 检查节奏（原来的 .md-hero-url / .md-hero-meta 两行并成一行） */
   const headSub = [
     monitor.target,
     `最近检查 ${monitor.last_check ? fmtAgo(monitor.last_check) : '未检查'}`,
-    `每 ${cfg.interval ?? 60} 秒探测`,
+    fmtInterval(cfg.interval),
   ].filter(Boolean).join(' · ');
 
   return (
@@ -234,13 +283,21 @@ export default function MonitorDetailPage({ monitorId, go }) {
         <Alert type="error" showIcon message="网站异常中" description={monitor.message} style={{ marginBottom: 12 }} />
       )}
       {monitor.state === 'degraded' && (
-        <Alert type="warning" showIcon message="响应缓慢（超过缓慢阈值）" description={monitor.message} style={{ marginBottom: 12 }} />
-      )}
-      {certDays && (
         <Alert
-          type={+certDays[1] < 14 ? 'error' : 'info'}
+          type="warning" showIcon
+          message={domain?.days != null && domain.days <= warnDays ? '域名临近到期' : '响应缓慢（超过缓慢阈值）'}
+          description={monitor.message}
+          style={{ marginBottom: 12 }}
+        />
+      )}
+      {cert?.days != null && cert.days <= warnDays && (
+        <Alert
+          type={cert.days <= 14 ? 'warning' : 'info'}
           showIcon
-          message={`TLS 证书剩余 ${certDays[1]} 天${+certDays[1] < 14 ? '，即将过期' : ''}`}
+          message={`TLS 证书剩余 ${Math.round(cert.days)} 天（${fmtDay(cert.expire_at)} 到期）`}
+          description={cfg.renew_cmd
+            ? '可在下方「TLS 证书」面板里点「立即续期」'
+            : '还没配续期命令：编辑 → 高级选项里填写后，这里会出现一键续期按钮'}
           style={{ marginBottom: 12 }}
         />
       )}
@@ -278,9 +335,53 @@ export default function MonitorDetailPage({ monitorId, go }) {
             : <BeatStrip beats={beats} />}
         </Panel>
 
+        {expiry && (
+          <Panel
+            icon={<SafetyCertificateOutlined />}
+            color="ico-orange"
+            title={domain ? '域名到期' : 'TLS 证书'}
+            extra={monitor.type === 'http' && cfg.renew_cmd ? (
+              <Button size="small" icon={<SyncOutlined />} loading={renewing} onClick={doRenew}>
+                立即续期
+              </Button>
+            ) : null}
+          >
+            <div className="md-kv">
+              <div><span>到期时间</span><b>{fmtDay(expiry.expire_at)}</b></div>
+              <div>
+                <span>剩余天数</span>
+                <b style={{
+                  color: expiry.days <= 7 ? 'var(--red)'
+                    : expiry.days <= warnDays ? 'var(--orange)' : 'var(--green)',
+                }}>
+                  {expiry.days < 0
+                    ? `已过期 ${Math.abs(Math.round(expiry.days))} 天`
+                    : `${Math.round(expiry.days)} 天`}
+                </b>
+              </div>
+              {cert?.issuer && <div><span>颁发者</span><b>{cert.issuer}</b></div>}
+              {cert?.subject && <div><span>证书主体</span><b>{cert.subject}</b></div>}
+              {cert?.sans?.length > 0 && (
+                <div>
+                  <span>覆盖域名</span>
+                  <b>
+                    {cert.sans.slice(0, 4).join(', ')}
+                    {cert.sans.length > 4 ? ` 等 ${cert.sans.length} 个` : ''}
+                  </b>
+                </div>
+              )}
+              {domain?.registrar && <div><span>注册商</span><b>{domain.registrar}</b></div>}
+              {monitor.type === 'http' && (
+                <div><span>续期命令</span><b>{cfg.renew_cmd || '未配置'}</b></div>
+              )}
+              <div><span>提前提醒</span><b>剩余 {warnDays} 天起</b></div>
+            </div>
+          </Panel>
+        )}
+
         <Panel icon={<SettingOutlined />} color="ico-purple" title="监控配置">
           <div className="md-kv">
-            <div><span>监控频率</span><b>每 {cfg.interval ?? 60} 秒一次</b></div>
+            <div><span>监控频率</span><b>{fmtInterval(cfg.interval)}一次</b></div>
             <div><span>故障判定</span><b>连续失败 {cfg.retries ?? 2} 次</b></div>
             <div><span>超时时间</span><b>{cfg.timeout ?? 10} 秒</b></div>
             {monitor.type === 'http' && (
@@ -326,6 +427,24 @@ export default function MonitorDetailPage({ monitorId, go }) {
       <div className="md-foot">
         <HistoryOutlined /> 数据每 5 秒自动刷新
       </div>
+
+      <Modal
+        open={!!renewResult}
+        title={renewResult?.ok ? '续期命令执行成功' : '续期命令执行失败'}
+        onCancel={() => setRenewResult(null)}
+        footer={<Button type="primary" onClick={() => setRenewResult(null)}>关闭</Button>}
+        width={720}
+      >
+        <pre style={{
+          margin: 0, maxHeight: 420, overflow: 'auto', padding: 12, borderRadius: 8,
+          background: 'var(--surface-3)', fontSize: 12, whiteSpace: 'pre-wrap',
+          wordBreak: 'break-all',
+        }}>{renewResult?.output || '(命令没有任何输出)'}</pre>
+        <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 8 }}>
+          退出码 {renewResult?.code} · 用时 {((renewResult?.duration_ms ?? 0) / 1000).toFixed(1)} 秒
+          {renewResult?.ok ? ' · 已触发重新探测，稍后刷新看新的到期时间' : ''}
+        </div>
+      </Modal>
 
       <MonitorFormModal
         open={formOpen}

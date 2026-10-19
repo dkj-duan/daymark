@@ -160,6 +160,9 @@ class Storage(
         self._add_column("novel_chapters", "body_prev", "TEXT NOT NULL DEFAULT ''")
         # 会话历史存思考：跨轮回传 reasoning_content（DeepSeek tools 口径）
         self._add_column("novel_session_msgs", "reasoning", "TEXT NOT NULL DEFAULT ''")
+        # 心跳存结构化探测结果（证书/域名到期等）：老库补列，历史心跳没有 info，
+        # 读取端一律按 '{}' 处理，不能假设每条都有
+        self._add_column("heartbeats", "info", "TEXT NOT NULL DEFAULT '{}'")
         # SSH 主机分组与系统徽标：老库补列
         self._add_column("ssh_hosts", "group_name", "TEXT NOT NULL DEFAULT ''")
         self._add_column("ssh_hosts", "os", "TEXT NOT NULL DEFAULT ''")

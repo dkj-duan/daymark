@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from ..checker import split_host_port  # noqa: F401  # monitor 校验使用
 
-MONITOR_TYPES = ("http", "tcp", "ping")
+MONITOR_TYPES = ("http", "tcp", "ping", "domain")
 HTTP_METHODS = ("GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS")
 RANGES = {"1h": 3_600_000, "24h": 86_400_000, "7d": 7 * 86_400_000}
 SAMPLE_MONITORS = None  # 延迟初始化（需要 self_port）

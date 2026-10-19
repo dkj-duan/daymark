@@ -124,6 +124,7 @@ class Api(
             ("POST", re.compile(r"^/api/monitors/(\d+)/pause$"), self.pause_monitor),
             ("POST", re.compile(r"^/api/monitors/(\d+)/resume$"), self.resume_monitor),
             ("POST", re.compile(r"^/api/monitors/(\d+)/check$"), self.force_check),
+            ("POST", re.compile(r"^/api/monitors/(\d+)/renew$"), self.renew_cert),
             ("GET", re.compile(r"^/api/monitors/(\d+)/heartbeats$"), self.heartbeats),
             ("GET", re.compile(r"^/api/monitors/(\d+)/beats$"), self.beats),
             ("GET", re.compile(r"^/api/incidents$"), self.incidents),

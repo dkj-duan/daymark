@@ -15,6 +15,7 @@ import glob
 import logging
 import os
 import re
+import subprocess
 import threading
 import time
 
@@ -54,6 +55,49 @@ def _retries_of(mon: dict) -> int:
         return max(1, int(cfg.get("retries", 2)))
     except (TypeError, ValueError):
         return 2
+
+
+def _warn_days_of(mon: dict) -> float:
+    """证书/域名提前多少天提醒（用户可按自己的续期流程调大调小）。"""
+    cfg = mon.get("config") or {}
+    try:
+        return max(1.0, float(cfg.get("warn_days", 30)))
+    except (TypeError, ValueError):
+        return 30.0
+
+
+def _decode_output(raw: bytes) -> str:
+    """命令输出解码：Windows 中文环境下 cmd 吐 GBK，纯 UTF-8 解码会花屏。"""
+    for enc in ("utf-8", "gbk"):
+        try:
+            return (raw or b"").decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return (raw or b"").decode("utf-8", "replace")
+
+
+def _kill_tree(pid: int):
+    """连子进程一起杀：续期脚本常是 shell/bat 包一层，只杀 shell 会留下孤儿。"""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=8,
+                           creationflags=0x08000000)  # CREATE_NO_WINDOW
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("结束进程树 %s 失败：%s", pid, e)
+        return
+    try:
+        os.killpg(os.getpgid(pid), 9)
+    except OSError as e:
+        log.warning("结束进程组 %s 失败：%s", pid, e)
+
+
+def _clip_output(text: str, limit: int = 8000) -> str:
+    """只留尾部：certbot 这类工具的结论在最后几行，前面全是进度点。"""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return f"…（前面还有 {len(text) - limit} 字已省略）\n" + text[-limit:]
 
 
 def _missed_today(due_ms: int, created_ms: int) -> bool:
@@ -142,6 +186,8 @@ class Scheduler:
         self._devlog_fired = set()   # 本次运行已提醒过的日期
         self._auto_fired = set()     # 本次运行已触发的 (task_id, 日期)
         self._auto_inflight = set()  # 正在执行的自动化任务 id（防并发重入）
+        self._renewing = set()       # 正在跑续期命令的监控 id（同目标不许并发）
+        self._expiry = self._load_expiry_flags()  # 已发过的到期提醒（落库，重启不重发）
         # 上次进程死掉时可能留下 running 的执行记录（job 只在内存）：
         # 启动先收尾，否则界面永远「执行中」、再点运行还会 409
         try:
@@ -152,6 +198,15 @@ class Scheduler:
         self.memory = None           # MemoryService（屏幕记忆/时间追踪采集线程）
 
     # ---------- 生命周期 ----------
+
+    def _load_expiry_flags(self) -> dict:
+        """读回已发过的到期提醒——重启进程不该把同一张证书再提醒一遍。"""
+        try:
+            raw = self.storage.get_setting("expiry_fired", {})
+        except Exception:
+            log.exception("读取到期提醒状态失败，本次按未发送处理")
+            return {}
+        return raw if isinstance(raw, dict) else {}
 
     def start(self):
         self.reload()
@@ -676,7 +731,10 @@ class Scheduler:
             # 周期取上周一；取本周一会变成"本周至今"，与设置页承诺不符
             week_start = (now.date() - datetime.timedelta(days=now.date().weekday())
                           - datetime.timedelta(days=7))
-            weekly_day = int(cfg.get("weekly_day", 5) or 5)   # 0=周一 ... 6=周日
+            # 0=周一 ... 6=周日。不能写 `or 5`：0 是假值，会把"周一"错当成周五，
+            # 于是周报生成日选周一的人永远收不到周报（test_weekly_period_is_last_complete_week 守这个）
+            weekly_day = cfg.get("weekly_day")
+            weekly_day = 5 if weekly_day is None else max(0, min(6, int(weekly_day)))
             if now.date().weekday() == weekly_day:
                 jobs.append(("weekly", week_start.strftime("%Y-%m-%d"),
                              _parse_hhmm(cfg.get("weekly_time"), 18, 0)))
@@ -1035,7 +1093,8 @@ class Scheduler:
             hb = STATUS_DEGRADED
         else:
             hb = STATUS_DOWN
-        self.storage.insert_heartbeat(mid, t, hb, result.latency_ms, result.message[:500])
+        self.storage.insert_heartbeat(mid, t, hb, result.latency_ms, result.message[:500],
+                                      result.info)
 
         if rt.state == "down" and prev != "down":
             self.storage.open_incident(mid, t, result.message[:500])
@@ -1043,6 +1102,9 @@ class Scheduler:
         elif result.ok and recovered:
             duration = self.storage.close_incidents(mid, t)
             self._notify(mon, "up", result.message, duration)
+        # 证书/域名临期提醒独立于 up/down：站点能访问，不代表证书没过期
+        if result.ok:
+            self._maybe_notify_expiry(mon, result.info)
 
     def _notify(self, mon: dict, event: str, message: str, duration_ms):
         if not mon.get("notify"):
@@ -1051,6 +1113,123 @@ class Scheduler:
             self.notifier.send_state(mon, event, message, duration_ms)
         except Exception:
             log.exception("通知发送失败")
+
+    # ---------- 证书 / 域名到期 ----------
+
+    EXPIRY_HARD_STAGE = 7  # 距到期 7 天内再提醒一次
+
+    def _maybe_notify_expiry(self, mon: dict, info):
+        """证书/域名临期提醒：每个到期日、每个档位只发一次。
+
+        两个档位：用户设的 warn_days（默认 30）和 7 天。到期日一变（续费或续
+        签成功）就重新开始计算——否则同一张证书续过一次，明年就永久静音了。
+        """
+        if not isinstance(info, dict):
+            return
+        warn_days = _warn_days_of(mon)
+        stages = {warn_days}
+        if warn_days > self.EXPIRY_HARD_STAGE:
+            stages.add(float(self.EXPIRY_HARD_STAGE))
+        stages = sorted(stages)   # 升序：先命中更紧急的档
+        for kind in ("cert", "domain"):
+            data = info.get(kind)
+            if not isinstance(data, dict):
+                continue
+            try:
+                expire_at = int(data.get("expire_at") or 0)
+                days = float(data.get("days"))
+            except (TypeError, ValueError):
+                continue
+            if not expire_at:
+                continue
+            stage = next((s for s in stages if days <= s), 0)
+            if not stage or not self._claim_expiry(mon["id"], kind, expire_at, stage):
+                continue
+            self._notify(mon, "expiry", self._expiry_text(kind, data, days, expire_at), None)
+
+    def _claim_expiry(self, monitor_id: int, kind: str, expire_at: int, stage: float) -> bool:
+        """占位：这次该不该发。True 表示这个档位还没发过。"""
+        key = f"{kind}:{monitor_id}"
+        with self._lock:
+            prev = self._expiry.get(key) or {}
+            if int(prev.get("exp") or 0) == expire_at and stage >= float(prev.get("stage") or 0):
+                return False   # 同一到期日的同一档（或更宽松的档）已经发过
+            self._expiry[key] = {"exp": expire_at, "stage": stage}
+            snapshot = dict(self._expiry)
+        if len(snapshot) > 200:   # 只留最近 200 条，防这个键无限膨胀
+            keep = sorted(snapshot.items(), key=lambda kv: int(kv[1].get("exp") or 0))[-200:]
+            snapshot = dict(keep)
+        try:
+            self.storage.set_setting("expiry_fired", snapshot)
+        except Exception:
+            log.exception("记录到期提醒状态失败（下次可能重复提醒）")
+        return True
+
+    @staticmethod
+    def _expiry_text(kind: str, data: dict, days: float, expire_at: int) -> str:
+        day = time.strftime("%Y-%m-%d", time.localtime(expire_at / 1000))
+        if kind == "cert":
+            return f"TLS 证书将于 {day} 到期（还剩 {days:.0f} 天），记得续期"
+        registrar = str(data.get("registrar") or "").strip()
+        tail = f"（注册商：{registrar}）" if registrar else ""
+        return f"域名将于 {day} 到期（还剩 {days:.0f} 天），记得续费{tail}"
+
+    # ---------- 证书续期 ----------
+
+    RENEW_TIMEOUT = 180
+
+    def run_renew(self, monitor_id: int) -> dict:
+        """执行该监控配置的续期命令，返回 {ok, code, output, duration_ms}。
+
+        命令由用户自己填（如 certbot renew --deploy-hook "nginx -s reload"）；
+        同一监控同时只允许一个续期进程——续期脚本常要 reload web server，
+        并发跑会互相踩。失败不抛异常：输出要原样带回界面给用户看。
+        """
+        with self._lock:
+            mon = self.monitors.get(monitor_id)
+            if mon is None:
+                return {"error": "监控不存在或尚未加载"}
+            cmd = str((mon.get("config") or {}).get("renew_cmd") or "").strip()
+            if not cmd:
+                return {"error": "该监控还没配置续期命令，先到「编辑 → 高级选项」里填写"}
+            if monitor_id in self._renewing:
+                return {"error": "上一次续期还在执行中，等它结束再试"}
+            self._renewing.add(monitor_id)
+        start = time.perf_counter()
+        try:
+            code, output = self._exec_shell(cmd, self.RENEW_TIMEOUT)
+        finally:
+            with self._lock:
+                self._renewing.discard(monitor_id)
+        duration = int((time.perf_counter() - start) * 1000)
+        log.info("续期命令结束 monitor=%s 退出码=%s 用时=%sms", monitor_id, code, duration)
+        if code == 0:
+            # 续完立刻探一次，把新的到期日刷到界面上（异步，不等它跑完）
+            self.force_check(monitor_id)
+        return {"ok": code == 0, "code": code, "output": output, "duration_ms": duration}
+
+    @staticmethod
+    def _exec_shell(cmd: str, timeout: int) -> tuple:
+        """跑一条 shell 命令，超时连子进程树一起杀。返回 (退出码, 尾部输出)。"""
+        if os.name == "nt":
+            proc = subprocess.Popen(
+                cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                creationflags=0x08000000)  # CREATE_NO_WINDOW
+        else:
+            # 独立进程组：超时才能把 shell 及其子进程一起收掉
+            proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc.pid)
+            try:
+                out, _ = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                out = b""
+            return -1, _clip_output(_decode_output(out) +
+                                    f"\n[超时] 超过 {timeout} 秒未结束，已终止进程")
+        return proc.returncode, _clip_output(_decode_output(out))
 
     # ---------- 对外查询 / 操作 ----------
 

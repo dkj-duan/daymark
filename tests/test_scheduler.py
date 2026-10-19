@@ -212,5 +212,112 @@ class AutoReportPeriodTest(unittest.TestCase):
         self.assertIsNone(self.storage.get_report("weekly", this_monday.isoformat()))
 
 
+class ExpiryNotifyTest(unittest.TestCase):
+    """到期提醒：同一到期日每档只发一次；续期后（到期日变了）能重新提醒。"""
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.notifier = FakeNotifier()
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def add_mon(self, notify=True, **cfg):
+        mid = self.storage.add_monitor("m", "http", "https://example.com/",
+                                       {"interval": 60, "retries": 2, **cfg}, notify=notify)
+        mon = self.storage.get_monitor(mid)
+        self.scheduler.monitors[mid] = mon
+        self.scheduler.runtime[mid] = Runtime(next_run=0)
+        return mon
+
+    def expiry_events(self):
+        return [e for e in self.notifier.sent if e[0] == "expiry"]
+
+    def test_same_stage_only_once(self):
+        mon = self.add_mon(warn_days=30)
+        info = {"cert": {"expire_at": int((time.time() + 20 * 86400) * 1000), "days": 20}}
+        self.scheduler._maybe_notify_expiry(mon, info)
+        self.scheduler._maybe_notify_expiry(mon, info)
+        self.assertEqual(len(self.expiry_events()), 1)
+
+    def test_escalates_to_seven_day_stage(self):
+        """进 7 天档要再提醒一次——30 天那次容易被忽略掉。"""
+        mon = self.add_mon(warn_days=30)
+        expire = int((time.time() + 20 * 86400) * 1000)
+        self.scheduler._maybe_notify_expiry(mon, {"cert": {"expire_at": expire, "days": 20}})
+        self.scheduler._maybe_notify_expiry(mon, {"cert": {"expire_at": expire, "days": 6}})
+        self.assertEqual(len(self.expiry_events()), 2)
+        self.assertIn("还剩 6 天", self.expiry_events()[-1][1])
+
+    def test_renewed_cert_starts_over(self):
+        """续期把到期日推后了，同一个监控要能按新日期重新提醒（明年还得提醒）。"""
+        mon = self.add_mon(warn_days=30)
+        old = int((time.time() + 5 * 86400) * 1000)
+        self.scheduler._maybe_notify_expiry(mon, {"cert": {"expire_at": old, "days": 5}})
+        new = int((time.time() + 85 * 86400) * 1000)
+        self.scheduler._maybe_notify_expiry(mon, {"cert": {"expire_at": new, "days": 85}})
+        self.assertEqual(len(self.expiry_events()), 1)   # 85 天还早，不发
+        self.scheduler._maybe_notify_expiry(mon, {"cert": {"expire_at": new, "days": 25}})
+        self.assertEqual(len(self.expiry_events()), 2)
+
+    def test_notify_disabled(self):
+        mon = self.add_mon(notify=False, warn_days=30)
+        self.scheduler._maybe_notify_expiry(
+            mon, {"cert": {"expire_at": int((time.time() + 2 * 86400) * 1000), "days": 2}})
+        self.assertEqual(self.expiry_events(), [])
+
+    def test_domain_message_has_registrar(self):
+        mon = self.add_mon(warn_days=15)
+        info = {"domain": {"expire_at": int((time.time() + 10 * 86400) * 1000),
+                           "days": 10, "registrar": "测试注册商"}}
+        self.scheduler._maybe_notify_expiry(mon, info)
+        msg = self.expiry_events()[0][1]
+        self.assertIn("域名", msg)
+        self.assertIn("测试注册商", msg)
+
+
+class RenewTest(unittest.TestCase):
+    """一键续期：命令由用户配置，失败也要把输出/退出码如实带回界面。"""
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.notifier = FakeNotifier()
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+        # 别真去探测 example.com
+        self.scheduler.force_check = lambda mid: True
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def add_mon(self, renew_cmd=""):
+        mid = self.storage.add_monitor("m", "http", "https://example.com/",
+                                       {"interval": 60, "renew_cmd": renew_cmd})
+        mon = self.storage.get_monitor(mid)
+        self.scheduler.monitors[mid] = mon
+        return mon
+
+    def test_no_command_configured(self):
+        mon = self.add_mon()
+        self.assertIn("error", self.scheduler.run_renew(mon["id"]))
+
+    def test_unknown_monitor(self):
+        self.assertIn("error", self.scheduler.run_renew(999))
+
+    def test_runs_command_and_returns_output(self):
+        mon = self.add_mon(renew_cmd=f'"{sys.executable}" -c "print(42)"')
+        r = self.scheduler.run_renew(mon["id"])
+        self.assertTrue(r["ok"], msg=r)
+        self.assertIn("42", r["output"])
+
+    def test_failure_carries_exit_code(self):
+        mon = self.add_mon(renew_cmd=f'"{sys.executable}" -c "raise SystemExit(3)"')
+        r = self.scheduler.run_renew(mon["id"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["code"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

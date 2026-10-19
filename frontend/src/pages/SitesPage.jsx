@@ -6,7 +6,7 @@ import {
   PlayCircleOutlined, PlusOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
-import { fmtLatency, fmtAgo, STATE_TEXT } from '../lib/util.js';
+import { fmtLatency, fmtAgo, fmtDay, STATE_TEXT } from '../lib/util.js';
 import { PageLoadingDeferred, PageEmpty, PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
 import MonitorFormModal from '../components/MonitorFormModal.jsx';
@@ -153,6 +153,13 @@ export default function SitesPage({ go }) {
             const hue = SITE_HUES[m.id % SITE_HUES.length];
             const paused = !m.active || m.state === 'paused';
             const st = paused ? 'paused' : m.state;
+            /* 域名监控没有"延迟"概念，卡片上换成到期倒计时 */
+            const isDomain = m.type === 'domain';
+            const dom = m.domain;
+            const warnDays = m.config?.warn_days ?? 30;
+            const expiryText = isDomain && dom?.days != null
+              ? (dom.days < 0 ? '已过期' : dom.days <= warnDays ? '临期' : null)
+              : null;
             return (
               <div
                 key={m.id}
@@ -175,19 +182,32 @@ export default function SitesPage({ go }) {
                   </div>
                   <span className="site-card-state" style={{ color: STATE_COLOR[st] }}>
                     <span className={`dot ${st}`} />
-                    {STATE_TEXT[st] || m.state}
+                    {expiryText || STATE_TEXT[st] || m.state}
                   </span>
                 </div>
 
                 <div className="site-card-metrics">
                   <div className="metric">
-                    <span className="metric-k">延迟</span>
-                    <span className="metric-v">{paused || m.state === 'down' ? '—' : fmtLatency(m.latency)}</span>
+                    <span className="metric-k">{isDomain ? '到期' : '延迟'}</span>
+                    <span
+                      className="metric-v"
+                      style={isDomain && dom?.days != null && dom.days <= 7 ? { color: 'var(--red)' } : undefined}
+                    >
+                      {isDomain
+                        ? (dom?.days != null
+                          ? (dom.days < 0 ? `过期 ${Math.abs(Math.round(dom.days))} 天` : `${Math.round(dom.days)} 天`)
+                          : '—')
+                        : (paused || m.state === 'down' ? '—' : fmtLatency(m.latency))}
+                    </span>
                   </div>
                   <div className="metric">
-                    <span className="metric-k">24h</span>
+                    <span className="metric-k">{isDomain ? '到期日' : '24h'}</span>
                     <span className="metric-v">
-                      {m.uptime?.['24h'] != null ? `${(Math.round(m.uptime['24h'] * 100) / 100).toFixed(2)}%` : '—'}
+                      {isDomain
+                        ? (dom?.expire_at ? fmtDay(dom.expire_at) : '—')
+                        : (m.uptime?.['24h'] != null
+                          ? `${(Math.round(m.uptime['24h'] * 100) / 100).toFixed(2)}%`
+                          : '—')}
                     </span>
                   </div>
                   <div className="metric">

@@ -1,4 +1,5 @@
-"""checker 模块单元测试：HTTP / TCP / Ping 三种检查器。"""
+"""checker 模块单元测试：HTTP / TCP / Ping / 域名 WHOIS 检查器。"""
+import datetime
 import os
 import sys
 import unittest
@@ -133,6 +134,50 @@ class PingCheckerTest(unittest.TestCase):
         if r.ok:
             self.skipTest("当前 DNS 可解析 .invalid，无法做不可达断言")
         self.assertFalse(r.ok)
+
+
+class DomainParseTest(unittest.TestCase):
+    """WHOIS 解析全是纯函数，不联网——各注册局的格式靠固定样本守住。"""
+
+    def test_normalize_domain(self):
+        self.assertEqual(checker.normalize_domain("https://www.Example.com:443/a?b=1"), "example.com")
+        self.assertEqual(checker.normalize_domain("  example.com.  "), "example.com")
+        self.assertEqual(checker.normalize_domain("example.com:8080"), "example.com")
+        self.assertEqual(checker.normalize_domain("1.1.1.1"), "")   # IP 不走域名到期
+        self.assertEqual(checker.normalize_domain("不是域名"), "")
+        self.assertEqual(checker.normalize_domain(""), "")
+
+    def test_parse_when_formats(self):
+        for raw in ("2027-03-08T19:12:48Z", "2027-03-08", "08-Mar-2027",
+                    "2027.03.08", "20270308", "2027-03-08 19:12:48"):
+            ts = checker.parse_when(raw)
+            self.assertIsNotNone(ts, msg=raw)
+            self.assertEqual(datetime.datetime.fromtimestamp(ts / 1000).year, 2027, msg=raw)
+        self.assertIsNone(checker.parse_when("不是日期"))
+
+    def test_expire_field_names(self):
+        """各注册局的到期字段名都要认：Verisign / CNNIC / 部分注册商。"""
+        samples = [
+            "Registry Expiry Date: 2027-03-08T19:12:48Z",
+            "Expiration Time: 2027-03-21 22:42:05",
+            "Registrar Registration Expiration Date: 2027-01-02",
+            "expiry date: 2027-05-06",
+        ]
+        for line in samples:
+            hit = checker._WHOIS_EXPIRE_RE.search(line)
+            self.assertIsNotNone(hit, msg=line)
+            self.assertIsNotNone(checker.parse_when(hit.group(1)), msg=line)
+
+    def test_expire_not_confused_by_notice(self):
+        """注册局的免责声明里也出现 expiration date，不能被当成字段值。"""
+        text = ("NOTICE: The expiration date displayed in this record is the date the\n"
+                "Registry Expiry Date: 2027-07-26T04:00:00Z\n")
+        hit = checker._WHOIS_EXPIRE_RE.search(text)
+        self.assertEqual(hit.group(1), "2027-07-26T04:00:00Z")
+
+    def test_no_match_and_rate_limit(self):
+        self.assertTrue(checker._WHOIS_NOMATCH_RE.search('No match for "NOPE.COM".'))
+        self.assertTrue(checker._WHOIS_RATE_RE.search("WHOIS LIMIT EXCEEDED"))
 
 
 if __name__ == "__main__":

@@ -1,11 +1,17 @@
-"""检查器：对监控目标执行一次探测（HTTP / TCP / Ping），纯标准库。
+"""检查器：对监控目标执行一次探测（HTTP / TCP / Ping / 域名 WHOIS），纯标准库。
 
 每次检查返回 CheckResult：
 - ok       布尔，是否视为"通过"（up 与 degraded 都算通过）；
 - status   "up" / "degraded" / "down"；
-- latency  毫秒；失败时也尽量带上到失败为止的耗时，方便在曲线里看到尖刺。
+- latency  毫秒；失败时也尽量带上到失败为止的耗时，方便在曲线里看到尖刺；
+- info     结构化结果（证书/域名到期等），落进心跳表驱动趋势与告警。
+
+WHOIS 查询失败（网络不通、请求被限流）一律记为 degraded 而不是 down：
+查不到不等于域名出事，把它判成故障会让"域名到期监控"变成误报机器。
 """
+import datetime
 import http.client
+import logging
 import os
 import re
 import socket
@@ -14,6 +20,8 @@ import subprocess
 import sys
 import time
 from urllib.parse import urljoin, urlsplit
+
+log = logging.getLogger("vigil.checker")
 
 USER_AGENT = "Daymark/1.0 (+local-work-journal)"
 MAX_BODY_BYTES = 2_000_000  # 读响应体上限，防止大响应撑爆内存
@@ -42,6 +50,8 @@ def check(monitor: dict) -> CheckResult:
         return check_tcp(monitor)
     if mtype == "ping":
         return check_ping(monitor)
+    if mtype == "domain":
+        return check_domain(monitor)
     return CheckResult(False, "down", 0, f"未知监控类型：{mtype}")
 
 
@@ -144,15 +154,43 @@ def _error_text(e: Exception, timeout: float) -> str:
     return f"{type(e).__name__}: {text[:200]}"
 
 
-def _cert_days_left(conn) -> float | None:
+def _dn_value(field, key: str = "commonName") -> str:
+    """从 getpeercert() 的 ((('commonName', 'x'),),) 结构里取一个值。"""
+    for rdn in field or ():
+        for k, v in rdn:
+            if k == key:
+                return str(v)
+    return ""
+
+
+def _cert_info(conn) -> dict | None:
+    """读 TLS 证书：到期时间、颁发者、主体、SAN。
+
+    verify_mode=CERT_NONE（勾了"忽略证书错误"）时 Python 不解证书，
+    getpeercert() 返回空 dict —— 此时返回 None，界面显示"未取得证书信息"，
+    而不是编一个"0 天"。
+    """
     try:
         cert = conn.sock.getpeercert() or {}
-        not_after = cert.get("notAfter")
-        if not not_after:
-            return None
-        return round((ssl.cert_time_to_seconds(not_after) - time.time()) / 86400, 1)
-    except Exception:
+    except (AttributeError, ValueError) as e:
+        log.warning("读取 TLS 证书失败：%s", e)
         return None
+    not_after = cert.get("notAfter")
+    if not not_after:
+        return None
+    try:
+        expire_at = int(ssl.cert_time_to_seconds(not_after) * 1000)
+    except ValueError as e:
+        log.warning("证书到期时间无法解析（%s）：%s", not_after, e)
+        return None
+    sans = [str(v) for k, v in cert.get("subjectAltName", ()) if k == "DNS"][:20]
+    return {
+        "expire_at": expire_at,
+        "days": round((expire_at / 1000 - time.time()) / 86400, 1),
+        "issuer": _dn_value(cert.get("issuer"), "organizationName") or _dn_value(cert.get("issuer")),
+        "subject": _dn_value(cert.get("subject")),
+        "sans": sans,
+    }
 
 
 # ---------- HTTP ----------
@@ -210,9 +248,9 @@ def check_http(monitor: dict) -> CheckResult:
                 code, reason = resp.status, resp.reason
                 ctype = resp.getheader("Content-Type") or ""
                 if scheme == "https":
-                    days = _cert_days_left(conn)
-                    if days is not None:
-                        info["cert_days"] = days
+                    cert = _cert_info(conn)
+                    if cert:
+                        info["cert"] = cert
             finally:
                 conn.close()
 
@@ -241,8 +279,10 @@ def check_http(monitor: dict) -> CheckResult:
             return _down(latency, f"关键词「{keyword}」未在响应中找到", info)
 
     msg = f"HTTP {code} {reason} · {latency:.0f}ms"
-    if info.get("cert_days") is not None:
-        msg += f" · 证书剩余 {info['cert_days']:.0f} 天"
+    cert = info.get("cert")
+    if cert:
+        days = cert["days"]
+        msg += f" · 证书{'已过期' if days < 0 else '剩余'} {abs(days):.0f} 天"
     status = "degraded" if degraded_ms and latency > degraded_ms else "up"
     return CheckResult(True, status, latency, msg, info)
 
@@ -317,3 +357,187 @@ def check_ping(monitor: dict) -> CheckResult:
         ms = float(m.group(1))
         return CheckResult(True, "up", ms, f"Ping 正常 · {ms:.0f}ms")
     return CheckResult(True, "up", latency, "Ping 正常")
+
+
+# ---------- 域名（WHOIS） ----------
+
+WHOIS_PORT = 43
+WHOIS_IANA = "whois.iana.org"
+WHOIS_MAX_BYTES = 256 * 1024  # 单次响应上限：有的注册局会吐几十 KB 免责声明
+WHOIS_MAX_HOPS = 3            # IANA -> 注册局 -> 注册商，再深就是环了
+
+# 各家注册局的到期字段名不一样：Verisign 系 Registry Expiry Date、
+# CNNIC Expiration Time、部分注册局 expiry date / paid-till、日语注册局 有効期限。
+_WHOIS_EXPIRE_RE = re.compile(
+    r"(?im)^\s*(?:registry\s+expiry\s+date|registrar\s+registration\s+expiration\s+date|"
+    r"expiration\s+time|expiry\s+date|expire\s+date|expires?(?:\s+on)?|paid-till|"
+    r"到期时间|过期时间|有效期至)\s*:\s*(.+?)\s*$")
+_WHOIS_REFER_RE = re.compile(
+    r"(?im)^\s*(?:refer|whois|registrar\s+whois\s+server)\s*:\s*([a-z0-9][a-z0-9.-]*\.[a-z]{2,})\s*$")
+_WHOIS_NOMATCH_RE = re.compile(
+    r"(?i)(no\s+match|not\s+found|no\s+entries\s+found|no\s+data\s+found|"
+    r"domain\s+not\s+exist|not\s+been\s+registered|no\s+object\s+found)")
+_WHOIS_RATE_RE = re.compile(
+    r"(?i)(limit\s+exceeded|queries\s+exceeded|exceeded\s+the\s+maximum|"
+    r"too\s+many\s+requests|try\s+again\s+later|请求过于频繁|查询超限)")
+_WHOIS_REGISTRAR_RE = re.compile(
+    r"(?im)^\s*(?:sponsoring\s+registrar|registrar)\s*:\s*(.+?)\s*$")
+
+_MONTHS = {name: i for i, name in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
+def normalize_domain(raw) -> str:
+    """把用户输入收拾成能查 WHOIS 的裸域名；非法返回空串。
+
+    WHOIS 注册的是裸域：查 www.example.com 多数注册局返回 no match，所以剥掉
+    www。协议/端口/路径一律丢掉——用户直接粘整条 URL 过来是常态。
+    """
+    text = str(raw or "").strip().lower()
+    if "://" in text:
+        text = urlsplit(text).hostname or ""
+    else:
+        text = re.split(r"[/?#\s]", text, maxsplit=1)[0]
+        if text.count(":") == 1:
+            text = text.split(":", 1)[0]
+    text = text.rstrip(".")
+    if text.startswith("www."):
+        text = text[4:]
+    if re.fullmatch(r"[\d.]+", text):   # IP 不该走域名到期那条路
+        return ""
+    if not re.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+", text):
+        return ""
+    return text
+
+
+def _whois_query(server: str, domain: str, timeout: float) -> str:
+    with socket.create_connection((server, WHOIS_PORT), timeout=timeout) as sock:
+        sock.sendall((domain + "\r\n").encode("ascii", "ignore"))
+        chunks, total = [], 0
+        while total < WHOIS_MAX_BYTES:
+            data = sock.recv(8192)
+            if not data:
+                break
+            chunks.append(data)
+            total += len(data)
+    return _decode_proc_output(b"".join(chunks))
+
+
+def _whois_refer(text: str) -> str:
+    m = _WHOIS_REFER_RE.search(text)
+    if not m:
+        return ""
+    server = m.group(1).strip().lower().rstrip(".")
+    return "" if server == WHOIS_IANA else server
+
+
+def _whois_lookup(domain: str, timeout: float) -> str:
+    """IANA -> 注册局 -> 注册商 逐级追问，直到拿到到期时间或用完跳数。"""
+    text, server, seen = "", WHOIS_IANA, set()
+    for _ in range(WHOIS_MAX_HOPS):
+        if not server or server in seen:
+            break
+        seen.add(server)
+        chunk = _whois_query(server, domain, timeout)
+        text += chunk + "\n"
+        if _WHOIS_EXPIRE_RE.search(chunk):
+            break
+        server = _whois_refer(chunk)
+    return text
+
+
+def _whois_registrar(text: str) -> str:
+    for m in _WHOIS_REGISTRAR_RE.finditer(text):
+        name = m.group(1).strip()
+        if name and not name.lower().startswith("whois"):  # 别把 "Registrar WHOIS Server" 当注册商
+            return name[:80]
+    return ""
+
+
+def parse_when(raw) -> int | None:
+    """把各家 WHOIS 的到期时间写法归一成毫秒时间戳；认不出返回 None。
+
+    见过的写法：2027-03-08T19:12:48Z、2027-03-21 22:42:05、2027.03.08（.jp）、
+    08-Mar-2027（部分注册局）、20270308。带 Z/时区偏移的按 UTC，不带标记的按
+    本地时区——CNNIC 的 Expiration Time 给的就是北京时间，按 UTC 解会整整差一天。
+    """
+    s = str(raw or "").strip()
+    s = re.sub(r"\s*\([^)]*\)\s*$", "", s)              # 去掉尾部 "(UTC)" 之类备注
+    s = re.sub(r"\s+(?:UTC|GMT|CST|JST|KST)$", "", s, flags=re.I)
+    aware = bool(re.search(r"(?:Z|[+-]\d{2}:?\d{2})$", s, flags=re.I))
+    year = month = day = None
+    hour = minute = second = 0
+    m = re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?", s)
+    if m:
+        year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        hour, minute, second = int(m.group(4) or 0), int(m.group(5) or 0), int(m.group(6) or 0)
+    else:
+        m = re.match(r"(\d{4})[./](\d{1,2})[./](\d{1,2})", s)
+        if m:
+            year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        else:
+            m = re.match(r"(\d{1,2})-([A-Za-z]{3})-(\d{4})", s)
+            if m and m.group(2).lower() in _MONTHS:
+                day, month, year = int(m.group(1)), _MONTHS[m.group(2).lower()], int(m.group(3))
+            else:
+                m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})", s)
+                if m:
+                    year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not year:
+        return None
+    try:
+        if aware:
+            when = datetime.datetime(year, month, day, hour, minute, second,
+                                     tzinfo=datetime.timezone.utc)
+        else:
+            when = datetime.datetime(year, month, day, hour, minute, second)
+    except ValueError:
+        return None
+    return int(when.timestamp() * 1000)
+
+
+def check_domain(monitor: dict) -> CheckResult:
+    """查域名 WHOIS 到期时间。临期记 degraded、已过期记 down。
+
+    WHOIS 查询失败（网络不通、被限流、格式没覆盖）一律算 degraded 并说明原因：
+    查不到不等于域名出事，判成 down 会让这个监控变成误报机器。
+    """
+    cfg = monitor.get("config") or {}
+    domain = normalize_domain(monitor.get("target"))
+    timeout = _num(cfg.get("timeout"), 10, 1, 60)
+    warn_days = _num(cfg.get("warn_days"), 30, 1, 365)
+    if not domain:
+        return _down(0, "域名格式不对，应形如 example.com")
+
+    start = time.perf_counter()
+    try:
+        text = _whois_lookup(domain, timeout)
+    except (OSError, ValueError) as e:
+        return CheckResult(True, "degraded", (time.perf_counter() - start) * 1000,
+                           f"WHOIS 查询失败：{_error_text(e, timeout)}")
+    latency = (time.perf_counter() - start) * 1000
+
+    if _WHOIS_RATE_RE.search(text):
+        return CheckResult(True, "degraded", latency,
+                           "WHOIS 服务器限流，本次没取到到期时间（把检查频率放慢些）")
+    if _WHOIS_NOMATCH_RE.search(text):
+        return _down(latency, f"域名 {domain} 未注册或已被删除",
+                     {"domain": {"name": domain}})
+
+    hit = _WHOIS_EXPIRE_RE.search(text)
+    expire_at = parse_when(hit.group(1)) if hit else None
+    if not expire_at:
+        return CheckResult(True, "degraded", latency,
+                           f"查到了 {domain} 的记录，但没识别出到期时间（该注册局格式未覆盖）")
+
+    days = round((expire_at / 1000 - time.time()) / 86400, 1)
+    info = {"domain": {"name": domain, "expire_at": expire_at, "days": days,
+                       "registrar": _whois_registrar(text)}}
+    day_text = time.strftime("%Y-%m-%d", time.localtime(expire_at / 1000))
+    if days < 0:
+        return _down(latency, f"域名已于 {day_text} 过期（{-days:.0f} 天前）", info)
+    if days <= warn_days:
+        return CheckResult(True, "degraded", latency,
+                           f"域名 {day_text} 到期，还剩 {days:.0f} 天", info)
+    return CheckResult(True, "up", latency, f"域名有效至 {day_text}（还剩 {days:.0f} 天）", info)

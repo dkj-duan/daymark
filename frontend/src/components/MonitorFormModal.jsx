@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Modal, Form, Input, InputNumber, Select, Switch, Segmented, Row, Col, Alert, Space, Button, App as AntApp } from 'antd';
 import { DownOutlined, GlobalOutlined, SettingOutlined, ThunderboltOutlined, BellOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
@@ -8,8 +8,11 @@ const TARGET_HINT = {
   http: '请输入网址，例如：https://www.baidu.com',
   tcp: '主机:端口，如 db.local:5432',
   ping: '主机或 IP，如 1.1.1.1',
+  domain: '域名，如 example.com（查 WHOIS 到期时间，不要带 http://）',
 };
-const TARGET_PLACEHOLDER = { http: 'https://www.baidu.com', tcp: '127.0.0.1:3306', ping: '1.1.1.1' };
+const TARGET_PLACEHOLDER = {
+  http: 'https://www.baidu.com', tcp: '127.0.0.1:3306', ping: '1.1.1.1', domain: 'example.com',
+};
 const INTERVAL_OPTIONS = [
   { value: 30, label: '30 秒' },
   { value: 60, label: '1 分钟' },
@@ -17,7 +20,10 @@ const INTERVAL_OPTIONS = [
   { value: 600, label: '10 分钟' },
   { value: 1800, label: '30 分钟' },
   { value: 3600, label: '1 小时' },
+  { value: 21600, label: '6 小时' },
 ];
+/* 域名走 WHOIS：注册局会限流，默认 6 小时一次就够，没必要跟网站一样勤 */
+const DEFAULT_INTERVAL = { http: 60, tcp: 60, ping: 60, domain: 21600 };
 
 export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
   const { message } = AntApp.useApp();
@@ -32,18 +38,31 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
     : (intervalValue ? [{ value: intervalValue, label: `${intervalValue} 秒` }, ...INTERVAL_OPTIONS] : INTERVAL_OPTIONS);
 
   /* HTTP 高级选项默认折叠；编辑时若已有非默认配置则自动展开 */
-  const hasAdvanced = (c) => !!(c.keyword || c.headersText || c.body
+  const hasAdvanced = (c) => !!(c.keyword || c.headersText || c.body || c.renew_cmd
     || c.invert_keyword || c.ignore_tls || !c.follow_redirects
+    || (c.warn_days && c.warn_days !== 30)
     || (c.method && c.method !== 'GET') || (c.expected && c.expected !== '200-299'));
   const [advanced, setAdvanced] = useState(false);
 
+  /* 只在「打开弹窗」或「换了一个监控」时初始化一次表单。
+     详情页每 5 秒轮询会把 editing 换成新对象，若直接依赖 editing 初始化，
+     用户展开的高级选项会被 hasAdvanced() 折叠回去，正在输入的内容也会被
+     setFieldsValue 用旧值覆盖——这是"填到一半忽然弹回"的根因。 */
+  const initKey = useRef(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initKey.current = null;
+      return;
+    }
+    const key = editing?.id == null ? 'new' : `id:${editing.id}`;
+    if (initKey.current === key) return;
+    initKey.current = key;
     const c = editing?.config ?? {};
+    const initType = editing?.type ?? 'http';
     form.setFieldsValue({
       name: editing?.name,
       target: editing?.target,
-      interval: c.interval ?? 60,
+      interval: c.interval ?? DEFAULT_INTERVAL[initType] ?? 60,
       retries: c.retries ?? 2,
       timeout: c.timeout ?? 10,
       method: c.method ?? 'GET',
@@ -55,12 +74,21 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
       ignore_tls: c.ignore_tls ?? false,
       headersText: headersText(c.headers),
       body: c.body,
+      warn_days: c.warn_days ?? 30,
+      renew_cmd: c.renew_cmd,
       notify: editing ? editing.notify : true,
     });
-    setType(editing?.type ?? 'http');
+    setType(initType);
     setTestResult(null);
     setAdvanced(hasAdvanced({ ...c, headersText: headersText(c.headers) }));
   }, [open, editing, form]);
+
+  /* 新建时切类型顺手换默认频率：域名 6 小时一次，别的 1 分钟 */
+  const changeType = (t) => {
+    setType(t);
+    if (!editing) form.setFieldsValue({ interval: DEFAULT_INTERVAL[t] ?? 60 });
+    setTestResult(null);
+  };
 
   const buildPayload = (v) => ({
     name: v.name?.trim(),
@@ -69,11 +97,13 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
     notify: v.notify,
     config: {
       interval: v.interval, retries: v.retries, timeout: v.timeout,
+      ...(type === 'http' || type === 'domain' ? { warn_days: v.warn_days } : {}),
       ...(type === 'http' ? {
         method: v.method, expected: v.expected?.trim(), degraded_ms: v.degraded_ms,
         keyword: v.keyword?.trim(), invert_keyword: v.invert,
         follow_redirects: v.follow, ignore_tls: v.ignore_tls,
         headers: parseHeadersText(v.headersText), body: v.body,
+        renew_cmd: v.renew_cmd?.trim() || '',
       } : {}),
     },
   });
@@ -130,18 +160,23 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
       <Form form={form} layout="vertical" className="site-form" style={{ marginTop: 10 }}>
         {section(<GlobalOutlined />, '基本信息')}
         <Row gutter={12}>
-          <Col span={14}>
+          <Col span={12}>
             <Form.Item name="name" label="网站名称" rules={[{ required: true, message: '请输入网站名称' }]}>
               <Input placeholder="请输入网站名称" />
             </Form.Item>
           </Col>
-          <Col span={10}>
+          <Col span={12}>
             <Form.Item label="监控类型">
               <Segmented
                 block
                 value={type}
-                onChange={(t) => setType(t)}
-                options={[{ label: '网站', value: 'http' }, { label: '端口', value: 'tcp' }, { label: 'Ping', value: 'ping' }]}
+                onChange={changeType}
+                options={[
+                  { label: '网页', value: 'http' },
+                  { label: '端口', value: 'tcp' },
+                  { label: 'Ping', value: 'ping' },
+                  { label: '域名', value: 'domain' },
+                ]}
               />
             </Form.Item>
           </Col>
@@ -172,6 +207,15 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
             </Form.Item>
           </Col>
         </Row>
+
+        {type === 'domain' && (
+          <Form.Item
+            name="warn_days" label="到期提醒"
+            extra="距离到期还剩这么多天时开始提醒（桌面通知 / Webhook / 邮件）"
+          >
+            <InputNumber min={1} max={365} style={{ width: '100%' }} addonAfter="天前" />
+          </Form.Item>
+        )}
 
         {type === 'http' && (
           <>
@@ -214,14 +258,20 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
                   </Col>
                 </Row>
                 <Row gutter={12}>
-                  <Col span={12}>
+                  <Col span={8}>
                     <Form.Item name="follow" label="跟随重定向" valuePropName="checked">
                       <Switch defaultChecked />
                     </Form.Item>
                   </Col>
-                  <Col span={12}>
-                    <Form.Item name="ignore_tls" label="忽略证书错误（自签）" valuePropName="checked">
+                  <Col span={8}>
+                    <Form.Item name="ignore_tls" label="忽略证书错误" valuePropName="checked"
+                      extra="自签证书时打开">
                       <Switch />
+                    </Form.Item>
+                  </Col>
+                  <Col span={8}>
+                    <Form.Item name="warn_days" label="证书到期提醒">
+                      <InputNumber min={1} max={365} style={{ width: '100%' }} addonAfter="天前" />
                     </Form.Item>
                   </Col>
                 </Row>
@@ -230,6 +280,12 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
                 </Form.Item>
                 <Form.Item name="body" label="请求体（POST / PUT 时发送）">
                   <Input.TextArea rows={2} placeholder='{"key": "value"}' />
+                </Form.Item>
+                <Form.Item
+                  name="renew_cmd" label="续期命令（可选）"
+                  extra='详情页的「立即续期」按钮会以当前用户身份在本机执行它，输出会回执到界面；留空则不显示该按钮'
+                >
+                  <Input placeholder='certbot renew --deploy-hook "nginx -s reload"' />
                 </Form.Item>
               </>
             )}

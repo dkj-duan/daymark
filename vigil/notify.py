@@ -159,6 +159,8 @@ class Notifier:
             return f"自动化任务「{name}」", (message or "跑完了").strip()
         if event == "down":
             return f"{name} 已宕机", (message or "检查失败").strip()
+        if event == "expiry":
+            return f"{name} 即将到期", (message or "证书或域名快到期了").strip()
         dur = fmt_duration(duration_ms)
         return f"{name} 已恢复", f"故障持续 {dur}；最近检查：{(message or '-').strip()}"
 
@@ -170,6 +172,8 @@ class Notifier:
             subject = f"【日迹 故障告警】{name} 已宕机"
         elif event == "up":
             subject = f"【日迹 已恢复】{name}（故障持续 {fmt_duration(duration_ms)}）"
+        elif event == "expiry":
+            subject = f"【日迹 到期提醒】{name}：{body}"
         elif event == "todo":
             subject = f"【日迹 待办提醒】{name}"
         elif event == "auto":

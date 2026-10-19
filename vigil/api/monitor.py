@@ -17,7 +17,7 @@ from .common import (
     _clamp,
     _clamp_int,
 )
-from ..checker import parse_headers, split_host_port
+from ..checker import normalize_domain, parse_headers, split_host_port
 from ..storage import now_ms
 
 
@@ -38,15 +38,28 @@ class MonitorApiMixin:
                 split_host_port(target)
             except ValueError as e:
                 raise ApiError(400, f"TCP 目标格式应为 主机:端口（{e}）")
+        elif mtype == "domain":
+            domain = normalize_domain(target)
+            if not domain:
+                raise ApiError(400, "域名格式应为 example.com（不要带 http:// 或路径）")
+            target = domain
 
         cfg_in = payload.get("config") or {}
+        # 域名走 WHOIS：慢查询且注册局会限流，默认 6 小时一次，最短也不许 5 秒一次
+        if mtype == "domain":
+            interval = _clamp_int(cfg_in.get("interval", 21600), 300, 86400, 21600)
+        else:
+            interval = _clamp_int(cfg_in.get("interval", 60), 5, 86400, 60)
         cfg = {
-            "interval": _clamp_int(cfg_in.get("interval", 60), 5, 86400, 60),
+            "interval": interval,
             "retries": _clamp_int(cfg_in.get("retries", 2), 1, 10, 2),
             "timeout": _clamp(cfg_in.get("timeout", 10), 1, 300, 10),
         }
         if mtype in ("http", "tcp"):
             cfg["degraded_ms"] = _clamp(cfg_in.get("degraded_ms", 1500), 0, 600000, 1500)
+        if mtype in ("http", "domain"):
+            # 证书 / 域名到期提前多少天开始提醒
+            cfg["warn_days"] = _clamp_int(cfg_in.get("warn_days", 30), 1, 365, 30)
         if mtype == "http":
             method = str(cfg_in.get("method") or "GET").upper()
             if method not in HTTP_METHODS:
@@ -60,6 +73,7 @@ class MonitorApiMixin:
                 ignore_tls=bool(cfg_in.get("ignore_tls", False)),
                 headers=parse_headers(cfg_in.get("headers")),
                 body=str(cfg_in.get("body") or ""),
+                renew_cmd=str(cfg_in.get("renew_cmd") or "").strip()[:600],
             )
         return {
             "name": str(payload.get("name") or "").strip() or target,
@@ -119,7 +133,36 @@ class MonitorApiMixin:
         started = self.scheduler.force_check(mid)
         return 200, {"started": started}
 
+    def renew_cert(self, match, query, body):
+        """执行该监控配置的续期命令，把命令输出原样回执给界面。
+
+        命令由用户自己在监控配置里填写，以当前用户身份在本机执行——等同于
+        用户自己开个终端敲一遍；服务端不生成也不改写命令内容。
+        """
+        mid = int(match.group(1))
+        if not self.storage.get_monitor(mid):
+            raise ApiError(404, "监控不存在")
+        result = self.scheduler.run_renew(mid)
+        if result.get("error"):
+            raise ApiError(400, result["error"])
+        return 200, result
+
     # ---------- 仪表盘 ----------
+
+    @staticmethod
+    def _last_info(beats: list) -> dict:
+        """最近一跳的结构化探测结果（证书/域名到期）。
+
+        老库心跳没有 info 值（迁移补列默认 '{}'），坏 JSON 一律当空——这是
+        展示增强，不值得为它让整个 overview 挂掉。
+        """
+        if not beats:
+            return {}
+        try:
+            info = json.loads(beats[-1].get("info") or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return info if isinstance(info, dict) else {}
 
     def overview(self, match, query, body):
         t = now_ms()
@@ -132,6 +175,7 @@ class MonitorApiMixin:
         down_count = degraded_count = active_count = 0
         for m in monitors:
             st = self.scheduler.get_state(m["id"])
+            beats = sparks.get(m["id"]) or []
             if m["active"]:
                 active_count += 1
                 if st["state"] == "down":
@@ -145,8 +189,9 @@ class MonitorApiMixin:
                 "last_check": st["last_check"],
                 "message": st["message"],
                 "uptime": {"24h": up24.get(m["id"]), "7d": up7.get(m["id"]), "30d": up30.get(m["id"])},
-                "spark": [{"t": b["time"], "s": b["status"], "l": b["latency"]}
-                          for b in sparks.get(m["id"], [])],
+                "spark": [{"t": b["time"], "s": b["status"], "l": b["latency"]} for b in beats],
+                # 证书/域名到期等结构化结果（来自最近一次心跳），前端据此显示倒计时
+                **self._last_info(beats),
             })
         overall = "down" if down_count else ("degraded" if degraded_count else "up")
         return 200, {

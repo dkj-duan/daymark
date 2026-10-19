@@ -57,10 +57,12 @@ class MonitorStorageMixin:
     # ---------- 心跳 ----------
 
     def insert_heartbeat(self, monitor_id: int, time_ms: int, status: int,
-                         latency: float, msg: str = ""):
+                         latency: float, msg: str = "", info: dict = None):
         self._execute(
-            "INSERT INTO heartbeats (monitor_id, time, status, latency, msg) VALUES (?, ?, ?, ?, ?)",
-            (monitor_id, time_ms, status, latency, msg))
+            "INSERT INTO heartbeats (monitor_id, time, status, latency, msg, info) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (monitor_id, time_ms, status, latency, msg,
+             json.dumps(info, ensure_ascii=False) if info else "{}"))
 
     def get_heartbeats(self, monitor_id: int, since: int = None, until: int = None,
                        limit: int = None):
@@ -87,10 +89,14 @@ class MonitorStorageMixin:
             ") ORDER BY time ASC", (monitor_id, n))
 
     def recent_beats_all(self, n: int = 30):
-        """所有监控各自最近 n 条心跳（用窗口函数一次查完），按监控分组、组内升序。"""
+        """所有监控各自最近 n 条心跳（用窗口函数一次查完），按监控分组、组内升序。
+
+        info 原样带出（JSON 字符串）：overview 只解析每组的最后一条，
+        用来展示证书/域名到期这类结构化结果。
+        """
         rows = self._fetch_all(
-            "SELECT monitor_id, time, status, latency, msg FROM ("
-            "  SELECT monitor_id, time, status, latency, msg,"
+            "SELECT monitor_id, time, status, latency, msg, info FROM ("
+            "  SELECT monitor_id, time, status, latency, msg, info,"
             "         ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY time DESC) AS rn"
             "  FROM heartbeats"
             ") WHERE rn <= ? ORDER BY monitor_id, time ASC", (n,))
