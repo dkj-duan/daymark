@@ -47,6 +47,28 @@ def _is_executable_content(ctype: str, name: str) -> bool:
     return os.path.splitext(str(name or ""))[1].lower() in _EXECUTABLE_EXTS
 
 
+# Vite 产物形如 main-CODhFZ02.js / useBreakpoint-C6NxL4-W.js：文件名带内容 hash，
+# 内容一变名字就变。只认 assets/ 下的——手写静态文件（favicon、logo）是**同名覆盖**，
+# 用 immutable 会让用户发版后一年都看不到新图标。hash 段按 8 位宽松匹配（可能含 - _）。
+_HASHED_ASSET = re.compile(r"^assets/.+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$")
+
+
+def _static_cache_policy(rel: str, ext: str) -> tuple:
+    """静态资源的 (Cache-Control, 是否支持 ETag/304)。
+
+    三档，对应三种失效语义：
+    - HTML 入口 no-store：绝不能缓存，否则发版后旧 HTML 会继续引用已删除的
+      hash 资源，表现成「改了没生效」或白屏。
+    - 带 hash 的产物 immutable：名字即内容指纹，可以缓存到天荒地老。
+    - 其余 no-cache：每次用 ETag 回源校验，没变就 304，而不是每次重传。
+    """
+    if ext == ".html":
+        return "no-store", False
+    if _HASHED_ASSET.match(rel):
+        return "public, max-age=31536000, immutable", True
+    return "no-cache", True
+
+
 class FileStreamsMixin:
     """文件与二进制响应路由；依赖 Handler 提供的 send_response/end_headers/wfile/_send_html 等。"""
 
@@ -1001,24 +1023,33 @@ class FileStreamsMixin:
         rel = rel.lstrip("/").replace("\\", "/")
         base = os.path.abspath(STATIC_DIR)
         full = os.path.abspath(os.path.join(base, rel))
-        if not full.startswith(base + os.sep):
+        if not full.startswith(base + os.sep) or not os.path.isfile(full):
             return self._send_html(404, "not found")
-        if not os.path.isfile(full):
-            return self._send_html(404, "not found")
+
+        ext = os.path.splitext(full)[1].lower()
+        cache, use_etag = _static_cache_policy(rel, ext)
+        st = os.stat(full)
+        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        if use_etag and self.headers.get("If-None-Match") == etag:
+            # 内容没变就别再传一遍：本地回环虽然快，16MB 资源全量重发 + 重新解析
+            # 依然是每次启动实打实的等待。304 不带 body，Content-Length 发 0 与
+            # _note_file 保持一致（个别客户端会按它等数据）。
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
         with open(full, "rb") as f:
             data = f.read()
-        ext = os.path.splitext(full)[1].lower()
         self.send_response(200)
         self.send_header("Content-Type",
                          CONTENT_TYPES.get(ext, "application/octet-stream"))
         self.send_header("Content-Length", str(len(data)))
-        if ext == ".html":
-            # 页面入口绝不缓存：发版后 WebView2/浏览器必须拿到新 HTML，
-            # 否则会引用旧的 hash 资源，用户看到的就是"改了没生效"
-            self.send_header("Cache-Control", "no-store")
-        else:
-            # 带 hash 的构建产物可长期缓存；未带 hash 的其它静态文件每次校验
-            self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", cache)
+        if use_etag:
+            self.send_header("ETag", etag)
         self.end_headers()
         self.wfile.write(data)
 
