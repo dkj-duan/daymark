@@ -1082,7 +1082,10 @@ class SnipTool:
 
             margin = int(round(8 * ui_scale))
             gap = int(round(10 * ui_scale))
-            tx = int(round(s["x"] + s["w"] / 2 - tb["w"] / 2))
+            # 工具条右对齐选区的右边缘（2026-10 用户要求「放最右边」，原来居中）：
+            # 手在右下角收框时工具条不会横在选区正中挡内容；选区太窄/靠边时
+            # 再夹到屏幕留白内，避免被裁出可视区
+            tx = int(round(s["x"] + s["w"] - tb["w"]))
             tx = min(max(margin, tx), vw - tb["w"] - margin)
             # 优先贴在选区下方；下方放不下就贴屏幕底部，**不再翻到选区上方**
             # ——翻上去会挡住用户正在看的内容（2026-10 用户要求「尽量放下面」）

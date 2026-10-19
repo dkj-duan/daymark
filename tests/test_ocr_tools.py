@@ -522,6 +522,15 @@ class SnipTkThreadCleanupContractTest(unittest.TestCase):
         self.assertNotIn('s["y"] - tb["h"] - gap', block)
         self.assertIn('vh - tb["h"] - margin', block)
 
+    def test_toolbar_right_aligned_to_selection(self):
+        # 2026-10 用户要求工具条「放最右边」：原来按选区水平居中，收框时横在
+        # 选区正中挡内容；现在右对齐选区右边缘，仍夹在屏幕留白内。
+        src = self._src(ocr_tools.SnipTool._snip_overlay)
+        block = src[src.index("def layout_toolbar"):src.index("def hit_toolbar")]
+        self.assertIn('s["x"] + s["w"] - tb["w"]', block)
+        self.assertNotIn('s["w"] / 2 - tb["w"] / 2', block)
+        self.assertIn('vw - tb["w"] - margin', block)
+
 
 if __name__ == "__main__":
     unittest.main()
