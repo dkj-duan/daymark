@@ -318,6 +318,16 @@ class RenewTest(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertEqual(r["code"], 3)
 
+    def test_timeout_kills_process_tree(self):
+        """超时要把子进程树收掉并如实回报，而不是留个孤儿进程继续跑。
+
+        平台差异（Windows 的 CREATE_NO_WINDOW / POSIX 的 start_new_session）在
+        _exec_shell 里收成一张参数表，这里直接打静态方法，覆盖那条分支。"""
+        code, output = Scheduler._exec_shell(
+            f'"{sys.executable}" -c "import time; time.sleep(30)"', 1)
+        self.assertEqual(code, -1)
+        self.assertIn("超时", output)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1211,14 +1211,14 @@ class Scheduler:
     @staticmethod
     def _exec_shell(cmd: str, timeout: int) -> tuple:
         """跑一条 shell 命令，超时连子进程树一起杀。返回 (退出码, 尾部输出)。"""
-        if os.name == "nt":
-            proc = subprocess.Popen(
-                cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                creationflags=0x08000000)  # CREATE_NO_WINDOW
-        else:
-            # 独立进程组：超时才能把 shell 及其子进程一起收掉
-            proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
+        # 平台差异收进参数表、只留一个 spawn 点：Windows 必须戴 CREATE_NO_WINDOW
+        # （否则打包版每跑一次续期命令就闪一次黑框），POSIX 没这个参数，改用独立
+        # 进程组——超时时才能把 shell 及其子进程一起收掉。拆成两个 Popen 会让
+        # tests/test_auto_engine 的控制台守卫只看到 POSIX 分支、判成漏戴帽子。
+        spawn_kw = ({"creationflags": 0x08000000} if os.name == "nt"
+                    else {"start_new_session": True})
+        proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, **spawn_kw)
         try:
             out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
