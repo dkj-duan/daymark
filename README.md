@@ -90,10 +90,10 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 ![工具箱](docs/screenshots/toolbox.png)
 
 - **截图 OCR**（微信式自由截图）：
-  - `Ctrl+Shift+S`（可在设置改）或工具箱进入，全屏压暗、亮区框选，8 手柄缩放、区内拖动、区外重框；
-  - 悬浮工具条：矩形 / 椭圆 / 箭头 / 画笔 / 马赛克 / 文字标注 + 红黄蓝色板 + 撤销，标注随导出烙进成图；
-  - 标注可编辑（微信手感）：点标注选中、拖动移动、Delete 删除；文字点击别处即提交、双击已有文字再编辑；
-  - **识字**：RapidOCR（PaddleOCR 模型 + onnxruntime）离线识别，中英效果远好于系统引擎；未安装时页内一键安装（走国内 pip 镜像链，模型随包）；
+  - `Ctrl+Shift+S`（可在设置改）或工具箱进入，全屏压暗、亮区框选，8 手柄缩放、区内拖动、区外重框；**鼠标悬停自动高亮应用窗口，单击直接截整个窗口**（拖开仍自由框选，多屏/负坐标虚拟原点已折算）；
+  - 双行悬浮工具条：矩形 / 椭圆 / 箭头 / 画笔 / 马赛克 / 文字 + 撤销/钉住/识字/保存；第二行是 8 色板与文字小中大，每个工具独立配色；**马赛克是画笔涂抹**（带笔刷大小提示），不是拉矩形；
+  - 标注可编辑（微信手感）：点标注选中、拖动移动、Delete 删除；文字**在画布位置直接输入/编辑**（透明键控输入，不弹独立白框），点击别处或 Enter 提交、双击已有文字再编辑；
+  - **识字**：RapidOCR（PaddleOCR 模型 + onnxruntime）离线识别，中英效果远好于系统引擎；未安装时页内一键安装（走国内 pip 镜像链，模型随包）；识别结果自动**合并 OCR 视觉折行并按句断行**（`ocr_text.py`），结果窗带字数统计，可编辑/翻译/复制；
   - **AI 翻译**：识别文字一键翻译（默认中英互译，可指定译成中文/英文），识字结果窗与截图页都有「翻译」按钮；连接与语种在「设置 → 报告与 AI → 翻译 AI」；
   - **钉到桌面**：无边框置顶悬浮，拖动移位、双击 / 右键 / Esc 关闭；
   - 从页面发起的框选完成后，截图与识别文字自动回传页面，可编辑后复制。
@@ -529,7 +529,7 @@ GET    /api/qr/status · POST /api/qr/install|generate|decode|save
 GET    /api/lan/status · POST /api/lan/start|stop|shared/add|shared/remove|received/delete
 
 # 文件管理（流式预览走 /api/files/raw 与 /api/files/pdf-page，Range / 按页渲染）
-GET    /api/files/list|info|text|xlsx|zip · POST /api/files/mkdir|rename|copy|move|delete|open|reveal
+GET    /api/files/list|info|text|table|xlsx|archive|zip · POST /api/files/mkdir|rename|copy|move|delete|open|reveal
 POST   /api/files/rename-plan|rename-apply|rename-ai        # 批量重命名：预览 / 应用 / AI 起名
 GET    /api/files/clipboard · POST /api/files/clipboard       # 系统剪贴板读写（CF_HDROP，与资源管理器互通）
 GET    /api/files/search?q=ext:pdf%20size:%3E10M            # 本地索引搜索（名称/拼音/语法）
@@ -628,7 +628,10 @@ vigil/
 │   ├── compare.py      #   对比引擎：文本行级+行内字符级 diff、图片像素差分（纯标准库）
 │   ├── pdf_tools.py    #   PDF 转 Word/PPT        ├── pdf2cad.py  # PDF → DXF/DWG
 │   ├── ocr_tools.py    #   截图 OCR：RapidOCR→winocr→系统引擎链 + 微信式框选遮罩
+│   ├── ocr_text.py     #   OCR 结果排版：合并视觉折行 + 按句断行（纯函数）
 │   ├── snip_annot.py   #   截图标注几何模型：命中/包围盒/位移/文字收尾（纯函数）
+│   ├── snip_toolbar.py #   截图双行工具条：圆角/阴影/图标/色板/字号（PIL 纯函数）
+│   ├── snip_windows.py #   截图窗口快选：可见窗口枚举 + Z 序命中（复用录屏）
 │   ├── qr_tools.py     #   二维码生成 / 识别
 │   └── *.py            #   colorizer/restorer/face_restorer/lama/cutout/perler/pixelate
 │                       #   —— 可选 ONNX AI 引擎族
@@ -679,7 +682,7 @@ tools/
 - **全文检索**：`search_index`（FTS5）统一索引日报条目/笔记/待办/剪贴板/开发日志/存档报告六类内容。索引侧逐字符切分（unicode61 默认把整串中文当一个 token，拆成单字后查询侧包成短语，才得到与 LIKE 一致的子串语义）；同步靠建表触发器，任何写路径（含 sync 的裸 SQL）行改即重索引；查询词带标点时回落 LIKE 字面匹配，SQLite 未编入 FTS5 模块时整体降级 LIKE，不拖垮启动。
 - **报告双保险**：模板汇总为底，LLM 润色带结构校验（日期锚点/章节保留率），跑偏自动带纠错提示重试一次，仍失败回落模板文本。
 - **OCR 引擎链**：rapidocr（模型随包，离线）→ winocr → pytesseract → Windows.Media.OCR 兜底。系统 OCR 在部分机器上"引擎可建但识别恒空"，所以主引擎必须是自带模型的 RapidOCR；引擎按可用性动态探测，页内一键安装走镜像链。
-- **截图遮罩（tkinter）**：全屏截图打底 + 暗化图层 + 选区亮块双图层叠加；tkinter 颜色不支持 8 位 alpha、PhotoImage 必须显式绑 master（跨线程 `_default_root` 陷阱）、工具条重画要全量登记删除——这三条都有源码级测试锁定。框选经 API 发起时是长轮询，用户点「确认」后截图与文字一并回传页面。标注几何判定（命中/包围盒/位移/文字收尾策略）收在 `snip_annot.py` 纯函数里，遮罩只做事件接线——文字输入失焦即提交（点别处/确认/保存前都先落盘，只有 Esc 丢弃）。
+- **截图遮罩（tkinter + PIL）**：全屏截图打底 + 暗化图层 + 选区亮块双图层叠加；工具条视觉（双行：主条 + 上下文色板 / 文字小中大；浅色圆角、阴影、抗锯齿图标、hover/选中态、DPI 缩放）由 `snip_toolbar.py` 用 PIL 超采样渲染，Tk 只负责贴图与命中盒接线——别再退回 Tk 原语硬画。tkinter 颜色不支持 8 位 alpha、PhotoImage 必须显式绑 master（跨线程 `_default_root` 陷阱）、工具条重画要全量登记删除——这三条都有源码级测试锁定。框选经 API 发起时是长轮询，用户点「确认」后截图与文字一并回传页面。标注几何判定（命中/包围盒/位移/文字收尾策略）收在 `snip_annot.py` 纯函数里，遮罩只做事件接线——文字输入失焦即提交（点别处/确认/保存前都先落盘，只有 Esc 丢弃）。
 - **设置契约**：`settings_contract.py` 是设置项默认值/前端形状/敏感字段脱敏的唯一来源；读写副作用（热键热重载等）仍留在 `vigil/api/settings.py`。
 - **长会话自动压缩**：小说会话、SSH AI、自动化编排、报告精修四条带记忆的链每轮都要把历史一起发出去，越聊越长迟早撞模型上下文上限。`context_budget.py` 是唯一实现：按 UTF-8 字节粗估 token，越过「设置 → AI 设置 → 压缩临界」就把**最早**的若干轮压成一段中文摘要拼进 system（近期原文保底留住），滚动 memo 只压新滑出去的那几轮；摘要失败退回直接截断并写日志。窗口与临界都留 0 = 完全不压，行为与没有这个设置时一致。
 - **图表降采样**：7 天原始心跳可能上万点，接口按 300 桶聚合（延迟取均值、状态取最坏）；图表为手写 SVG（平滑贝塞尔 + 渐变面积），不引图表库。
