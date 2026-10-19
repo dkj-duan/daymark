@@ -35,6 +35,71 @@
 .brand-sub { font-size: 11px; color: var(--text3); }
 
 .nav-group { display: flex; flex-direction: column; gap: 4px; }
+
+/* 导航区可滚动：分组标题占高度后，小窗口（768 高）仍要能摸到底部两项。
+   滚动条隐藏——导航上出现滚动条比少两个像素更难看。 */
+.nav-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.nav-scroll::-webkit-scrollbar { width: 0; height: 0; }
+
+/* 分组标题：11px 弱色，只做层级提示，不做视觉主角 */
+.nav-group-title {
+  font-size: 11px; color: var(--text3); letter-spacing: .04em; user-select: none;
+  padding: 8px 10px 4px; max-height: 24px; overflow: hidden;
+  transition: max-height var(--dur) var(--ease), opacity var(--dur-fast) var(--ease),
+              padding var(--dur) var(--ease);
+}
+.app-side.collapsed .nav-group-title { max-height: 0; opacity: 0; padding: 0 10px; }
+/* 折叠态用分割线代替标题：图标栏不至于挤成一坨 */
+.app-side.collapsed .nav-group + .nav-group {
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border);
+}
+
+/* 「新建」动作项：与导航项同一节奏，只有图标带主色。
+   侧栏是"记录"的底色，主色块留给页面里的主操作——这里做成整条蓝色
+   会把首页计时器的视觉焦点抢走（2026-10-20 真实反馈）。 */
+.nav-new {
+  display: flex; align-items: center; gap: 11px;
+  width: 100%; height: 40px; margin: 0 0 6px; padding: 0 10px;
+  border: none; border-radius: 10px; cursor: pointer;
+  background: transparent; color: var(--text);
+  font-family: inherit; font-size: 13.5px; font-weight: 500;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.nav-new-ico {
+  width: 22px; height: 22px; border-radius: 7px; flex: none;
+  display: grid; place-items: center;
+  background: var(--primary-weak); color: var(--primary); font-size: 12px;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+              transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.nav-new:hover { background: var(--hover); color: var(--primary); }
+.nav-new:hover .nav-new-ico {
+  background: var(--primary); color: #fff;
+  transform: scale(1.06); box-shadow: 0 3px 9px rgba(37, 99, 235, .28);
+}
+/* 菜单展开期间按钮保持"按下"的观感（antd 会给触发器挂 ant-dropdown-open） */
+.nav-new.ant-dropdown-open { background: var(--hover); color: var(--primary); }
+.nav-new.ant-dropdown-open .nav-new-ico { background: var(--primary); color: #fff; }
+.nav-new-label {
+  flex: 1; text-align: left; white-space: nowrap; overflow: hidden;
+  max-width: 120px;
+  transition: max-width var(--dur) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+/* 箭头平时不出现：静态时整行只有"图标 + 文字"，
+   悬停才浮出，提示它是个菜单而不是直达动作 */
+.nav-new-caret {
+  font-size: 9px; opacity: 0; flex: none;
+  transition: opacity var(--dur-fast) var(--ease),
+              width var(--dur) var(--ease);
+}
+.nav-new:hover .nav-new-caret { opacity: .6; }
+/* 折叠态：只留图标（40×40 命中区），文字/箭头让出宽度，避免布局跳动 */
+.app-side.collapsed .nav-new {
+  width: 40px; height: 40px; margin: 0 auto 6px; padding: 0; justify-content: center; gap: 0;
+}
+.app-side.collapsed .nav-new-label { max-width: 0; opacity: 0; }
+.app-side.collapsed .nav-new-caret { width: 0; opacity: 0; overflow: hidden; }
+
 .nav-item {
   display: flex; align-items: center; gap: 11px;
   width: 100%; height: 40px; padding: 0 12px; border-radius: 10px; cursor: pointer;
@@ -46,7 +111,6 @@
 }
 .nav-item:focus-visible,
 .side-user:focus-visible,
-.side-toggle:focus-visible,
 .top-ico:focus-visible,
 .link-btn:focus-visible {
   outline: 2px solid rgba(37, 99, 235, .45);
@@ -60,7 +124,12 @@
 }
 .nav-item.active .anticon { color: var(--primary); }
 
-.nav-side-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
+/* 底部成组：设置/关于/用户卡用一条细线隔开，
+   否则窗口高时这一截会像"掉在"导航下方（2026-10-20 截图反馈） */
+.nav-side-bottom {
+  margin-top: auto; display: flex; flex-direction: column; gap: 4px;
+  padding-top: 8px; border-top: 1px solid var(--border);
+}
 .side-user {
   margin-top: 10px; display: flex; align-items: center; gap: 10px;
   width: 100%; padding: 9px 10px; border-radius: 12px; cursor: pointer;

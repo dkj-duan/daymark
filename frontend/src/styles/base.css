@@ -152,13 +152,13 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
 }
 .ant-btn:not(.ant-btn-loading):not(:disabled):active { transform: scale(.96); }
 /* 自定义交互按钮（mem-item / lc-item / trend-col / rec-mon 等原生 button）；
-   side-toggle 依赖 transform 定位、tb-card 有 3D 倾斜组合，各自处理。
+   tb-card 有 3D 倾斜组合，单独排除。
    ⚠️ 这条会**整条覆盖**元素自己的 transform：凡靠 `left:50% + translateX(-50%)`
    居中的原生按钮，一按就被拽离原位、mouseup 落到别处、click 再也不触发
    （2026-10-15 自动编排胶囊「点好几次打不开」即此）。所以浮层居中**别用 transform**，
    改写 `left/right:0 + margin-inline:auto`。这里不能换成独立 `scale` 属性——
    首页 / 小说 / SSH 另有 6 处自己写 `:active{transform}` 的按压，换了会双重缩放。 */
-button:not(.ant-btn):not(.side-toggle):not(.tb-card):not(:disabled):active {
+button:not(.ant-btn):not(.tb-card):not(:disabled):active {
   transform: scale(.98);
 }
 /* 可见性下限：禁用/加载态最淡也要 0.55——「没点击就看不到」的按钮等于不存在 */
@@ -239,20 +239,20 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
   max-width: 0; opacity: 0;
   transition: max-width var(--dur) var(--ease), opacity 0s;
 }
-.side-toggle {
-  position: absolute; top: 70px; right: -11px; z-index: 30;
-  width: 22px; height: 22px; border-radius: 50%;
-  background: #fff; border: 1px solid var(--border);
-  display: grid; place-items: center; cursor: pointer; padding: 0;
-  color: var(--text3); box-shadow: 0 2px 8px rgba(16, 24, 40, .14);
-  transition: color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+/* ---------- 侧栏开关（顶栏左侧） ---------- */
+/* 曾经是挂在侧栏右边缘的 22px 悬浮圆点：压在导航文字上、命中区太小、
+   折叠后位置还会跟着挪。移到顶栏后位置恒定，折叠与否都能点回来。 */
+.top-side-toggle {
+  flex: none;
+  width: 32px; height: 32px; border-radius: 9px;
+  display: grid; place-items: center; padding: 0;
+  border: 1px solid transparent; background: transparent;
+  color: var(--text3); cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease);
 }
-.app-side.collapsed .side-toggle { transform: translateX(2px); }
-.side-toggle:hover { color: var(--primary); border-color: var(--border); box-shadow: 0 2px 8px rgba(37,99,235,.12); }
-.app-side.collapsed .side-toggle:hover { transform: translateX(2px); }
-/* 折叠箭头：同一个图标旋转代替换组件（换组件＝换节点，切换瞬间重建、闪一下） */
-.side-toggle-ico { transition: transform var(--dur) var(--ease); }
-.side-toggle-ico.flip { transform: rotate(180deg); }
+.top-side-toggle:hover { background: var(--hover); color: var(--text); border-color: var(--border); }
+.top-side-toggle:focus-visible { outline: 2px solid rgba(37, 99, 235, .45); outline-offset: 2px; }
 .app-main { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .topbar { flex: none; }
 .app-content { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 18px 26px 10px; }
@@ -293,20 +293,26 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
   .nav-brand { flex: none; padding: 2px 8px 2px 0; }
   .brand-text { display: none; }
   .nav-group, .nav-side-bottom { flex-direction: row; flex: none; margin-top: 0; }
+  .nav-side-bottom { border-top: none; padding-top: 0; }
+  .nav-new { width: auto; flex: none; margin: 0 6px 0 0; }
+  .nav-new-label { max-width: none; }
   .nav-item { width: auto; white-space: nowrap; padding: 0 12px; }
   .side-user { display: none; }
-  .side-toggle { display: none; }
+  .top-side-toggle { display: none; }
   .app-content { padding: 14px; }
 }
 
 /* ---------- 页面通用 ---------- */
 .page { max-width: 1280px; margin: 0 auto; }
-/* 大屏（最大化后逻辑宽 ≥1600）不留大空白：常规页放宽到 1760，
-   工作台页（page-fit：待办/Git/SSH/记录等满高舞台）完全解除限宽。
-   记录页有自己的宽幅适配（records.css），与此不冲突。 */
+/* 仪表盘 / 工作台（page-fit）任何宽度都铺满：
+   这条以前只在 ≥1600 生效，1280–1599 的窗口下折叠侧栏，
+   内容区明明变宽了，却被 1280 卡住居中——两侧平白多出留白，
+   看起来就是"折叠后没铺满"（2026-10-20 反馈）。 */
+.page.page-fit { max-width: none; }
+/* 大屏（最大化后逻辑宽 ≥1600）不留大空白：常规页放宽到 1760。
+   工作台页已在上面解除限宽。 */
 @media (min-width: 1600px) {
   .page { max-width: 1760px; }
-  .page.page-fit { max-width: none; }
   /* 工具箱首页本身也铺满：不要再给它套 1760——2559 下右侧会空出一大块。
      工具箱里的工作台页（App 外壳带 page-tool）同理，页内根节点也解除限宽。 */
   .page.page-tool > .page { max-width: none; }

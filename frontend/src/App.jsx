@@ -193,10 +193,12 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   return (
     <div className="app-shell">
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} go={go} />
-      <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggle={toggleSide} />
+      <SideNav route={route} profile={profile} go={go} collapsed={collapsed} />
       <div className="app-main">
         <TopBar
           go={go}
+          collapsed={collapsed}
+          onToggleSide={toggleSide}
           incidentCount={incidentCount}
           themeMode={themeMode}
           onToggleTheme={onToggleTheme}
@@ -222,8 +224,8 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             )}
             {page === 'novel' && <NovelPage uid={route.uid} go={go} />}
             {page === 'notes' && (
-              <NotesPage uid={route.uid} focus={route.focus} hl={route.hl} themeMode={themeMode}
-                         setPageGuard={setPageGuard} go={go} />
+              <NotesPage uid={route.uid} focus={route.focus} hl={route.hl} isNew={route.isNew}
+                         themeMode={themeMode} setPageGuard={setPageGuard} go={go} />
             )}
             {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} />}
             {page === 'git' && <GitPage initialQ={route.q} />}

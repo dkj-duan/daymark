@@ -3,12 +3,6 @@
 /* ========== 黑夜模式：覆盖硬编码浅色表面 ========== */
 html[data-theme="dark"] body { background: var(--bg); color: var(--text); }
 
-html[data-theme="dark"] .side-toggle {
-  background: var(--surface);
-  border-color: var(--border);
-  color: var(--text3);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .4);
-}
 html[data-theme="dark"] .side-user:hover {
   background: var(--hover);
   border-color: var(--border);

@@ -59,10 +59,17 @@ export const PAGES = {
   auto: { hash: '#/auto', label: '自动', tip: '自动化任务', icon: ico(ThunderboltOutlined) },
 };
 
-/* 主导航分四段心智：日常记录（首页/记录/待办/笔记）→ 创作（小说）→
-   代码（Git 项目/热榜）→ 运维（SSH/监听）→ 收纳（工具箱收尾）。
-   剪贴板已收进工具箱：热键小窗 + 顶栏搜索是主入口，全量历史页低频。 */
-export const MAIN_NAV_KEYS = ['home', 'records', 'todo', 'notes', 'novel', 'git', 'trending', 'auto', 'ssh', 'sites', 'toolbox'];
+/* 主导航分三段心智：日常（首页/记录/待办/笔记）→ 创作（小说）→
+   工作台（仓库/热榜/自动/终端/站点/工具）。
+   剪贴板已收进工具箱：热键小窗 + 顶栏搜索是主入口，全量历史页低频。
+   分组只在这里定义一次——侧栏渲染、AGENTS 的落点表都读它，别再手写第二份顺序。 */
+export const NAV_GROUPS = [
+  { title: '日常', keys: ['home', 'records', 'todo', 'notes'] },
+  { title: '创作', keys: ['novel'] },
+  { title: '工作台', keys: ['git', 'trending', 'auto', 'ssh', 'sites', 'toolbox'] },
+];
+/* 兼容旧引用：顺序与分组一一对应（面板/测试仍可按扁平列表取） */
+export const MAIN_NAV_KEYS = NAV_GROUPS.flatMap((g) => g.keys);
 /* 底部组：设置 + 关于 */
 export const BOTTOM_NAV_EXTRA = [
   { key: 'settings', hash: '#/settings', label: '设置', icon: ico(SettingOutlined) },
@@ -117,7 +124,9 @@ export function parseHashRoute() {
     const sp = new URLSearchParams(nl[1] || '');
     /* 旧深链 focus=note-<uid>：直接进编辑页 */
     const fm = (sp.get('focus') || '').match(/^note-([\w\-]{8,64})$/);
-    return { page: 'notes', uid: fm ? fm[1] : null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
+    /* new=1：侧栏「新建 → 笔记」入口，进页即建一篇空笔记（NotesTab 只消费一次） */
+    return { page: 'notes', uid: fm ? fm[1] : null, focus: sp.get('focus') || null,
+             hl: sp.get('hl') || null, isNew: sp.get('new') === '1' };
   }
   /* 旧入口（首页卡片 / 命令面板 / 通知时间线）映射到记录页对应标签 */
   const dm = h.match(/^#\/daily(?:\?(.*))?$/);

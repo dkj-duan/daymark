@@ -1,12 +1,22 @@
 import React from 'react';
-import { Tooltip } from 'antd';
-import { LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { Dropdown, Tooltip } from 'antd';
+import {
+  CheckSquareOutlined, DownOutlined, EditOutlined, FileTextOutlined,
+  PlusOutlined, RightOutlined,
+} from '@ant-design/icons';
 import BrandMark from './BrandMark.jsx';
-import { PAGES, MAIN_NAV_KEYS, BOTTOM_NAV_EXTRA } from '../lib/routes.js';
+import { PAGES, NAV_GROUPS, BOTTOM_NAV_EXTRA } from '../lib/routes.js';
 
-export default function SideNav({ route, profile, go, collapsed, onToggle }) {
+/* 侧栏「新建」的三个去向。待办复用 #/todo?new=1（页面已有入口），
+   笔记走 #/notes?new=1（NotesTab 进页即建），记录落到日报标签页。 */
+const NEW_ACTIONS = [
+  { key: 'todo', label: '新建待办', icon: <CheckSquareOutlined />, hash: '#/todo?new=1' },
+  { key: 'note', label: '新建笔记', icon: <EditOutlined />, hash: '#/notes?new=1' },
+  { key: 'entry', label: '记一笔', icon: <FileTextOutlined />, hash: '#/records?tab=daily' },
+];
+
+export default function SideNav({ route, profile, go, collapsed }) {
   const name = profile?.name || '本地用户';
-  const mainNav = MAIN_NAV_KEYS.map((key) => ({ key, ...PAGES[key] }));
   const bottomNav = [...BOTTOM_NAV_EXTRA];
   /* 菜单项常驻包一层 Tooltip，折叠/展开只改 title：节点类型不变。
      以前折叠才包 Tooltip、展开退回裸 button——React 会把整棵按钮重建一遍，
@@ -25,6 +35,12 @@ export default function SideNav({ route, profile, go, collapsed, onToggle }) {
       </button>
     </Tooltip>
   );
+
+  const onNew = ({ key }) => {
+    const hit = NEW_ACTIONS.find((a) => a.key === key);
+    if (hit) go(hit.hash);
+  };
+
   return (
     <aside className={`app-side${collapsed ? ' collapsed' : ''}`}>
       <button type="button" className="nav-brand" onClick={() => go('#/')}>
@@ -35,8 +51,34 @@ export default function SideNav({ route, profile, go, collapsed, onToggle }) {
         </div>
       </button>
 
-      <div className="nav-group">
-        {mainNav.map(item)}
+      <Dropdown
+        trigger={['click']}
+        placement="bottomLeft"
+        menu={{
+          items: NEW_ACTIONS.map((a) => ({ key: a.key, icon: a.icon, label: a.label })),
+          onClick: onNew,
+        }}
+      >
+        <button
+          type="button"
+          className="nav-new"
+          title={collapsed ? '新建' : undefined}
+          aria-label="新建"
+          aria-haspopup="menu"
+        >
+          <span className="nav-new-ico"><PlusOutlined /></span>
+          <span className="nav-new-label">新建</span>
+          <DownOutlined className="nav-new-caret" />
+        </button>
+      </Dropdown>
+
+      <div className="nav-scroll">
+        {NAV_GROUPS.map((group) => (
+          <div className="nav-group" key={group.title}>
+            <div className="nav-group-title">{group.title}</div>
+            {group.keys.map((key) => item({ key, ...PAGES[key] }))}
+          </div>
+        ))}
       </div>
 
       <div className="nav-side-bottom">
@@ -56,16 +98,6 @@ export default function SideNav({ route, profile, go, collapsed, onToggle }) {
           <RightOutlined className="chev" style={{ fontSize: 11 }} />
         </button>
       </div>
-
-      <button
-        type="button"
-        className="side-toggle"
-        onClick={onToggle}
-        title={collapsed ? '展开侧边栏' : '收起侧边栏'}
-        aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
-      >
-        <LeftOutlined className={`side-toggle-ico${collapsed ? ' flip' : ''}`} style={{ fontSize: 10 }} />
-      </button>
     </aside>
   );
 }

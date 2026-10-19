@@ -152,7 +152,7 @@ function SyncChip({ syncInfo, syncBusy, onRun, small = false }) {
  * 编辑器是 TipTap（ProseMirror 文档模型），滚动仍由 .ne-editor 外层容器接管，
  * 未保存改动由导航守卫 + 卸载兜底保存保护；AI 写入走 TipTap 原生命令。
  */
-export default function NotesTab({ openUid = null, focus = null, hl = '', themeMode = 'light', setGuard, onProceed }) {
+export default function NotesTab({ openUid = null, focus = null, hl = '', isNew = false, themeMode = 'light', setGuard, onProceed }) {
   const { message, modal } = AntApp.useApp();
   const [items, setItems] = useState(null);
   const [tags, setTags] = useState([]);
@@ -791,6 +791,15 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', themeM
       setTimeout(() => editorRef.current?.focus?.(), 800);
     } catch (e) { message.error(e.message); }
   };
+
+  /* 侧栏「新建 → 笔记」走 #/notes?new=1：进页即建一篇空笔记，只消费一次。
+     建完会跳到 #/notes/<uid>、参数自然消失；失败也置位，避免反复重试刷屏。 */
+  const autoNewRef = useRef(false);
+  useEffect(() => {
+    if (!isNew || openUid || autoNewRef.current) return;
+    autoNewRef.current = true;
+    createNote();
+  }, [isNew, openUid]);   // createNote 每次渲染重建，进依赖会重复触发
 
   const doDelete = () => {
     if (!current) return;

@@ -3,8 +3,8 @@ import { Badge, Dropdown, Spin } from 'antd';
 import {
   ApiOutlined, BellOutlined, BookOutlined, BulbFilled, BulbOutlined,
   CalendarOutlined, CameraOutlined, CheckSquareOutlined, CodeOutlined, EditOutlined, GlobalOutlined,
-  GithubOutlined, HistoryOutlined, ProfileOutlined, SearchOutlined, SettingOutlined,
-  SnippetsOutlined, ThunderboltOutlined,
+  GithubOutlined, HistoryOutlined, MenuFoldOutlined, MenuUnfoldOutlined, ProfileOutlined,
+  SearchOutlined, SettingOutlined, SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { fmtTime } from '../lib/util.js';
@@ -19,7 +19,7 @@ const FILE_TYPE_COLOR = {
   zip: 'var(--orange)', other: 'var(--text3)',
 };
 
-export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, paletteHint = '' }) {
+export default function TopBar({ go, collapsed = false, onToggleSide, incidentCount, themeMode, onToggleTheme, onOpenPalette, paletteHint = '' }) {
   const [q, setQ] = useState('');
   const [panel, setPanel] = useState(null);
   const [notices, setNotices] = useState(null);
@@ -135,6 +135,16 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
 
   return (
     <div className="topbar">
+      <button
+        type="button"
+        className="top-side-toggle"
+        onClick={onToggleSide}
+        title={collapsed ? '展开侧栏' : '收起侧栏'}
+        aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+        aria-expanded={!collapsed}
+      >
+        {collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+      </button>
       <div className="top-search" ref={boxRef}>
         <SearchOutlined className="search-ico" />
         <input
