@@ -32,10 +32,16 @@ class TrendingStorageMixin:
             (str(key), json.dumps(payload, ensure_ascii=False), now_ms()))
 
     def gh_trending_recent(self, limit: int = 60) -> list[dict]:
-        """按抓取时间倒序取缓存行 [{key, payload}]；搜索与启动器共用。"""
+        """按抓取时间倒序取缓存行 [{key, payload}]；搜索与启动器共用。
+
+        `fetched_at` 是毫秒级写入时间，一次批量刷新会把几十行写进同一毫秒——
+        只按它排序时同毫秒的行顺序由 SQLite 扫描顺序决定，同样的数据两次查询
+        可能给出不同结果（搜索/启动器列表会莫名跳动）。补一个 `key DESC` 兜底：
+        key 形如 `<日期>|<scope>`，倒序即「新的日期优先」，既是确定性的，也符合
+        「同一 repo 留最近一天」的语义。"""
         cur = self._execute(
             "SELECT key, payload FROM gh_trending "
-            "ORDER BY fetched_at DESC LIMIT ?", (max(1, int(limit)),))
+            "ORDER BY fetched_at DESC, key DESC LIMIT ?", (max(1, int(limit)),))
         out = []
         for r in cur.fetchall():
             try:
