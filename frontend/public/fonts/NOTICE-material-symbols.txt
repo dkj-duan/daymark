@@ -1,0 +1,9 @@
+Material Symbols
+Copyright 2022 Google LLC
+Licensed under the Apache License, Version 2.0 (see LICENSE-material-symbols.txt).
+
+Bundled file: snip-icons.ttf
+
+Modifications: instanced and subset from the Material Symbols Outlined
+variable font (FILL=0, GRAD=0, opsz=24, wght=300) with fontTools, keeping
+only the 15 glyphs used by the screenshot toolbar.

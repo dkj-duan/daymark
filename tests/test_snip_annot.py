@@ -10,8 +10,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil.tools.snip_annot import (
-    TEXT_LINE_PX, annot_bbox, annot_hit, annot_move_to, annot_snapshot,
-    shift_annot, text_commit_action, text_line_px, text_width)
+    ARROW_STROKE, NUMBER_RADIUS, TEXT_LINE_PX, annot_bbox, annot_hit,
+    annot_move_to, annot_snapshot, arrow_polygon, measure_layout, shift_annot,
+    text_commit_action, text_line_px, text_width)
 
 
 def _rect(x0=10, y0=10, x1=100, y1=80):
@@ -89,12 +90,121 @@ class AnnotHitTest(unittest.TestCase):
         self.assertEqual(annot_hit(a, 50, 3), 0)
         self.assertEqual(annot_hit(a, 50, 30), -1)
 
-    def test_mosaic_brush_path(self):
+    def test_mosaic_is_not_selectable(self):
+        # 打码是破坏性操作：轨迹上也不能被点中/拖动（撤销仍可用）
         a = [{"type": "mosaic", "pts": [(10, 10), (60, 60)], "size": 20}]
-        self.assertEqual(annot_hit(a, 35, 35), 0)     # 笔刷轨迹上
-        self.assertEqual(annot_hit(a, 35, 80), -1)    # 远离轨迹
+        self.assertEqual(annot_hit(a, 35, 35), -1)
+        self.assertEqual(annot_hit(a, 35, 80), -1)
         bb = annot_bbox(a[0])
         self.assertEqual(bb, (0, 0, 70, 70))          # 路径外扩笔刷半径
+
+
+class ArrowGeometryTest(unittest.TestCase):
+    """箭头外观：实心三角头 + 直杆；画布与成图导出共用同一份几何。"""
+
+    def test_polygon_is_seven_points_tip_at_end(self):
+        pts = arrow_polygon(0, 0, 120, 0)
+        self.assertEqual(len(pts), 7)
+        self.assertEqual(pts[3], (120, 0))
+        # 三角比杆身宽（实心头的可见轮廓）
+        self.assertGreater(abs(pts[2][1]), ARROW_STROKE / 2)
+        self.assertGreater(abs(pts[2][1]), abs(pts[0][1]))
+
+    def test_direction_is_kept(self):
+        pts = arrow_polygon(100, 100, 20, 30)
+        # 从右下往左上拖：尖端仍在终点，不能被 bbox 归一翻个方向
+        self.assertEqual(pts[3], (20, 30))
+
+    def test_short_arrow_scales_head(self):
+        pts = arrow_polygon(0, 0, 9, 0)
+        self.assertEqual(len(pts), 7)
+        self.assertGreater(pts[2][0], 0)
+        self.assertLess(pts[2][0], 9)    # 头基落在杆身内，短箭头不会被头吃光
+
+    def test_bbox_covers_head_width(self):
+        bb = annot_bbox({"type": "arrow", "x0": 0, "y0": 0, "x1": 100, "y1": 0})
+        self.assertEqual(bb[2], 100)
+        self.assertLess(bb[1], 0)
+        self.assertGreater(bb[3], 0)
+
+    def test_hit_near_head(self):
+        a = [{"type": "arrow", "x0": 0, "y0": 0, "x1": 100, "y1": 0}]
+        self.assertEqual(annot_hit(a, 90, 6), 0)
+        self.assertEqual(annot_hit(a, 90, 9), -1)
+
+
+class MeasureLayoutTest(unittest.TestCase):
+    """测距：像素长度、两端刻线、文字始终在线条上方（方向反转也不倒置）。"""
+
+    def test_horizontal(self):
+        lay = measure_layout(0, 0, 100, 0)
+        self.assertAlmostEqual(lay["length"], 100)
+        self.assertEqual(lay["normal"], (0.0, -1.0))
+        self.assertAlmostEqual(lay["text"][0], 50)
+        self.assertLess(lay["text"][1], 0)             # 文字在线上方
+        (ax, ay), (bx, by) = lay["ticks"][0]
+        self.assertAlmostEqual(ax, 0)
+        self.assertAlmostEqual(ay, 7)                  # 端点两侧各 7px
+        self.assertAlmostEqual(by, -7)
+
+    def test_reverse_direction_keeps_label_above(self):
+        a = measure_layout(100, 0, 0, 0)
+        b = measure_layout(0, 0, 100, 0)
+        self.assertEqual(a["normal"], b["normal"])
+        self.assertLess(a["text"][1], 0)
+
+    def test_zero_length_is_none(self):
+        self.assertIsNone(measure_layout(10, 10, 10, 10))
+
+
+class NewAnnotBboxHitTest(unittest.TestCase):
+    def test_spotlight_bbox_and_border_hit(self):
+        # 聚光灯不画进图里（只是压暗遮罩），亮区内部要留给其它标注，点边才选中
+        a = {"type": "spotlight", "x0": 10, "y0": 20, "x1": 110, "y1": 70}
+        self.assertEqual(annot_bbox(a), (10, 20, 110, 70))
+        self.assertEqual(annot_hit([a], 10, 45), 0)    # 边框
+        self.assertEqual(annot_hit([a], 60, 45), -1)   # 亮区内部
+        self.assertEqual(annot_hit([a], 200, 45), -1)
+
+    def test_number_bbox_and_hit(self):
+        a = {"type": "number", "x": 50, "y": 60, "n": 3}
+        bb = annot_bbox(a)
+        self.assertEqual(bb, (50 - NUMBER_RADIUS, 60 - NUMBER_RADIUS,
+                              50 + NUMBER_RADIUS, 60 + NUMBER_RADIUS))
+        self.assertEqual(annot_hit([a], 50, 60), 0)
+        self.assertEqual(annot_hit([a], 90, 60), -1)
+
+    def test_measure_bbox_covers_ticks_and_label(self):
+        a = {"type": "measure", "x0": 0, "y0": 100, "x1": 100, "y1": 100}
+        bb = annot_bbox(a)
+        self.assertLess(bb[1], 100)                    # 上方文字
+        self.assertGreater(bb[2], 100)                 # 末端刻线
+        self.assertEqual(annot_hit([a], 50, 100), 0)
+        self.assertEqual(annot_hit([a], 50, 40), -1)
+
+    def test_number_move_like_text(self):
+        a = {"type": "number", "x": 10, "y": 20, "n": 1}
+        shift_annot(a, 5, -5)
+        self.assertEqual((a["x"], a["y"]), (15, 15))
+        base = annot_snapshot(a)
+        annot_move_to(a, base, 10, 10)
+        self.assertEqual((a["x"], a["y"]), (25, 25))
+
+
+class WidthGeometryTest(unittest.TestCase):
+    """线宽可调：箭头三角随杆宽放大，包围盒也跟着变。"""
+
+    def test_arrow_head_scales_with_stroke(self):
+        thin = arrow_polygon(0, 0, 200, 0, stroke=2)
+        thick = arrow_polygon(0, 0, 200, 0, stroke=6)
+        self.assertGreater(abs(thick[2][1]), abs(thin[2][1]))
+
+    def test_arrow_bbox_respects_width(self):
+        thin = annot_bbox({"type": "arrow", "x0": 0, "y0": 0,
+                           "x1": 100, "y1": 0, "width": 2})
+        thick = annot_bbox({"type": "arrow", "x0": 0, "y0": 0,
+                            "x1": 100, "y1": 0, "width": 6})
+        self.assertGreater(thick[3] - thick[1], thin[3] - thin[1])
 
 
 class AnnotMoveTest(unittest.TestCase):

@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -23,8 +24,9 @@ import time
 
 from .ocr_text import normalize_ocr_text
 from .snip_annot import (
-    MOSAIC_BRUSH, TEXT_FONT_PX, annot_bbox, annot_hit, annot_move_to,
-    annot_snapshot, shift_annot, text_commit_action, text_line_px, text_width)
+    ARROW_STROKE, MOSAIC_BRUSH, NUMBER_RADIUS, TEXT_FONT_PX, annot_bbox,
+    annot_hit, annot_move_to, annot_snapshot, arrow_polygon, measure_layout,
+    shift_annot, text_commit_action, text_line_px, text_width)
 
 log = logging.getLogger("vigil.ocr")
 
@@ -241,6 +243,57 @@ _pin_lock = threading.Lock()
 _pin_windows: list = []
 
 
+def pin_resize_box(w0, h0, rx, ry, dx, dy, aspect, corner, min_w, max_w):
+    """钉图四角拖拽的纯几何：等比缩放、固定对角、按主轴取尺寸。
+
+    w0/h0 是图像区尺寸（不含 highlight 的 2px 边框），rx/ry 是窗口左上角；
+    返回 (图像宽, 图像高, 窗口 x, 窗口 y)。Tk 闭包里只调它，便于单测。
+    """
+    if abs(dx) >= abs(dy):
+        w = w0 + dx if corner in ("ne", "se") else w0 - dx
+    else:
+        h = h0 + dy if corner in ("sw", "se") else h0 - dy
+        w = h * aspect
+    w = max(min_w, min(max_w, int(round(w))))
+    h = max(1, int(round(w / aspect)))
+    ww, wh = w + 2, h + 2
+    ww0, wh0 = w0 + 2, h0 + 2
+    x, y = rx, ry
+    if corner in ("sw", "nw"):
+        x = rx + ww0 - ww    # 右边固定
+    if corner in ("ne", "nw"):
+        y = ry + wh0 - wh    # 下边固定
+    return w, h, x, y
+
+
+PIN_MAX_PIXELS = 16_000_000    # 钉图单帧缩放上限（约 16MP），再大只是卡顿
+PIN_SETTLE_MS = 120            # 滚轮停下后再做一次 LANCZOS 高质量重采样
+
+
+def pin_max_scale(width, height, fit_scale, hard_max=4.0):
+    """钉图滚轮最大倍率：硬顶 4×，且整帧不超过 PIN_MAX_PIXELS。
+
+    4K 截图放到 4× 是 1.3 亿像素，PIL 一帧要几秒、PhotoImage 还要再复制
+    几百 MB——表现为滚轮一顿一顿地闪。屏幕本来就看不全，按像素预算收窄
+    比让用户卡在「假死」里更合理；至少保留初始适配倍率，不能比打开时还小。
+    """
+    if width <= 0 or height <= 0:
+        return float(hard_max)
+    cap = (PIN_MAX_PIXELS / float(width * height)) ** 0.5
+    return max(float(fit_scale), min(float(hard_max), cap))
+
+
+def _pin_edge_color(image):
+    """取图像四角均色作为窗口底色：缩放露出的边缘与画面接近，不闪白。"""
+    rgb = image.convert("RGB")
+    w, h = rgb.size
+    picks = ((0, 0), (max(0, w - 1), 0),
+             (0, max(0, h - 1)), (max(0, w - 1), max(0, h - 1)))
+    colors = [rgb.getpixel(p) for p in picks]
+    return "#%02x%02x%02x" % tuple(
+        sum(c[i] for c in colors) // max(1, len(colors)) for i in range(3))
+
+
 def pin_image(png: bytes, title: str = "截图钉住") -> dict:
     try:
         import tkinter as tk
@@ -248,7 +301,7 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
     except ImportError as e:
         raise OcrError(f"钉图需要 tkinter 与 Pillow：{e}", 400) from e
 
-    img = Image.open(io.BytesIO(png))
+    orig = Image.open(io.BytesIO(png))
     try:
         import ctypes
         user32 = ctypes.windll.user32
@@ -256,10 +309,14 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
     except Exception:
         sw, sh = 1920, 1080
     max_w, max_h = int(sw * 0.45), int(sh * 0.6)
-    w, h = img.size
+    w, h = orig.size
     scale = min(1.0, max_w / max(w, 1), max_h / max(h, 1))
+    img = orig
     if scale < 1.0:
-        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+        img = orig.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+    # 滚轮缩放范围：相对原图 5%~400%；最长边至少 48px，且下限不超过初始适配比例
+    min_scale = min(scale, max(0.05, 48.0 / max(orig.width, orig.height, 1)))
+    max_scale = pin_max_scale(orig.width, orig.height, scale)
 
     def _open():
         import gc
@@ -270,31 +327,211 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
             root.overrideredirect(True)
             root.attributes("-topmost", True)
             root.resizable(False, False)
+            bg = _pin_edge_color(orig)
+            root.configure(bg=bg)
             ph = ImageTk.PhotoImage(img, master=root)
-            lbl = tk.Label(root, image=ph, cursor="fleur",
+            lbl = tk.Label(root, image=ph, cursor="fleur", bg=bg,
                            highlightthickness=1, highlightbackground="#3a3f4b",
                            highlightcolor="#3a3f4b")
             lbl.image = ph
             lbl.pack()
+            state = {"scale": scale, "resize": None, "drag": False, "last": 0.0,
+                     "box": None, "fast": False, "wheel_job": None,
+                     "settle_job": None, "pending": None}
+
+            def cancel(job_key):
+                job = state.get(job_key)
+                if not job:
+                    return
+                try:
+                    root.after_cancel(job)
+                except Exception:
+                    log.debug("钉图定时器取消失败", exc_info=True)
+                state[job_key] = None
+
+            def render_size(nw, nh, x, y, fast=False):
+                """重采样并落位；先定窗口再换图，缩放时不留中间尺寸的残帧。"""
+                resized = orig.resize((max(1, nw), max(1, nh)),
+                                      Image.BILINEAR if fast else Image.LANCZOS)
+                pic = ImageTk.PhotoImage(resized, master=root)
+                # highlightthickness=1 两边各 1px：窗口比图像大 2px，别裁掉边缘
+                root.geometry(f"{nw + 2}x{nh + 2}+{x}+{y}")
+                # 先换控件 image，再替换 Python 引用（反过来会先删 Tcl 图片）
+                lbl.configure(image=pic)
+                lbl.image = pic
+                state["box"] = (x, y, nw + 2, nh + 2)
+                state["scale"] = nw / max(1, orig.width)
+                state["fast"] = bool(fast)
+
+            def settle():
+                """滚轮停下后补一拍 LANCZOS，把快速预览的毛边收干净。"""
+                state["settle_job"] = None
+                render_scale(state["scale"], fast=False)
+
+            def schedule_settle():
+                cancel("settle_job")
+                state["settle_job"] = root.after(PIN_SETTLE_MS, settle)
+
+            def render_scale(new_scale, fast=True):
+                """按原图等比缩放，以窗口中心为锚点（滚轮缩放）。"""
+                new_scale = max(min_scale, min(max_scale, float(new_scale)))
+                if abs(new_scale - state["scale"]) < 1e-4 and state["fast"] == fast:
+                    return
+                nw = max(1, int(round(orig.width * new_scale)))
+                nh = max(1, int(round(orig.height * new_scale)))
+                ww, wh = nw + 2, nh + 2
+                # 用自己记的矩形做锚点：滚轮连发时 winfo_* 还停在上一拍，
+                # 拿它算中心会让窗口在贴边夹取后越缩越偏，看起来像在抖。
+                box = state.get("box")
+                if box is None:
+                    box = (root.winfo_x(), root.winfo_y(),
+                           root.winfo_width(), root.winfo_height())
+                cx = box[0] + box[2] // 2
+                cy = box[1] + box[3] // 2
+                x = max(24 - ww, min(cx - ww // 2, sw - 24))
+                y = max(24 - wh, min(cy - wh // 2, sh - 24))
+                render_size(nw, nh, x, y, fast=fast)
+
+            def flush_wheel():
+                state["wheel_job"] = None
+                target = state["pending"]
+                state["pending"] = None
+                if target is None:
+                    return
+                render_scale(target, fast=True)
+                # 注意别让 render_scale ↔ schedule_settle ↔ settle 互相引用：
+                # 嵌套函数成环后 Tk 对象要等别的线程 GC，会在错误线程析构
+                # Tcl 解释器（Tcl_AsyncDelete → 进程直接闪退）。
+                if state["fast"]:
+                    schedule_settle()
+
+            def on_wheel(e):
+                delta = getattr(e, "delta", 0)
+                if not delta:   # X11 用 Button-4/5
+                    n = getattr(e, "num", 0)
+                    delta = 120 if n == 4 else -120 if n == 5 else 0
+                if not delta:
+                    return "break"
+                cancel("settle_job")
+                steps = max(1, abs(int(delta)) // 120)
+                factor = 1.1 ** steps if delta > 0 else 1.1 ** -steps
+                # 一帧内收到多格滚轮只重采样一次：连发时不做十几次全图缩放
+                base = state["pending"] if state["pending"] is not None else state["scale"]
+                state["pending"] = max(min_scale, min(max_scale, base * factor))
+                if state["wheel_job"] is None:
+                    state["wheel_job"] = root.after(16, flush_wheel)
+                return "break"
+
+            CORNER_PX = 14
+            CORNER_CURSOR = {"nw": "size_nw_se", "se": "size_nw_se",
+                             "ne": "size_ne_sw", "sw": "size_ne_sw"}
+
+            def corner_at(e):
+                """指针落在四角 14px 内就返回角名（用于边角拖拽缩放）。"""
+                px = e.x_root - root.winfo_rootx()
+                py = e.y_root - root.winfo_rooty()
+                W, H = root.winfo_width(), root.winfo_height()
+                if px <= CORNER_PX and py <= CORNER_PX:
+                    return "nw"
+                if px >= W - CORNER_PX and py <= CORNER_PX:
+                    return "ne"
+                if px <= CORNER_PX and py >= H - CORNER_PX:
+                    return "sw"
+                if px >= W - CORNER_PX and py >= H - CORNER_PX:
+                    return "se"
+                return ""
+
+            def set_cursor(corner):
+                try:
+                    lbl.configure(cursor=CORNER_CURSOR.get(corner, "fleur"))
+                except Exception:
+                    log.debug("钉图光标切换失败", exc_info=True)
 
             def start(e):
-                root._dx, root._dy = e.x, e.y
+                # Windows 把滚轮事件投给焦点窗口：点一下钉图后滚轮才稳定生效
+                try:
+                    root.focus_force()
+                    lbl.focus_set()
+                except Exception:
+                    log.debug("钉图抢焦点失败", exc_info=True)
+                cancel("wheel_job")
+                state["pending"] = None
+                corner = corner_at(e)
+                if corner:
+                    cancel("settle_job")   # 尺寸要变，旧的锐化拍子作废
+                    state["resize"] = {
+                        "corner": corner,
+                        "x": e.x_root, "y": e.y_root,
+                        "w": root.winfo_width() - 2,
+                        "h": root.winfo_height() - 2,
+                        "rx": root.winfo_rootx(), "ry": root.winfo_rooty(),
+                    }
+                    state["last"] = 0.0
+                else:
+                    root._dx, root._dy = e.x, e.y
+                    state["drag"] = True
 
-            def drag(e):
-                x = root.winfo_x() + (e.x - getattr(root, "_dx", 0))
-                y = root.winfo_y() + (e.y - getattr(root, "_dy", 0))
-                root.geometry(f"+{x}+{y}")
+            def on_motion(e):
+                if state.get("resize") or state.get("drag"):
+                    return
+                set_cursor(corner_at(e))
+
+            def on_drag(e, fast=True):
+                r = state.get("resize")
+                if r is None:
+                    if not state.get("drag"):
+                        return
+                    x = root.winfo_x() + (e.x - getattr(root, "_dx", 0))
+                    y = root.winfo_y() + (e.y - getattr(root, "_dy", 0))
+                    root.geometry(f"+{x}+{y}")
+                    box = state.get("box")
+                    if box:
+                        state["box"] = (x, y, box[2], box[3])
+                    return
+                now = time.monotonic()
+                if fast and now - state["last"] < 0.03:
+                    return          # 拖拽中 ~33fps；收尾那一下不限流
+                state["last"] = now
+                aspect = orig.width / max(1, orig.height)
+                dx = e.x_root - r["x"]
+                dy = e.y_root - r["y"]
+                w, h, x, y = pin_resize_box(
+                    r["w"], r["h"], r["rx"], r["ry"], dx, dy, aspect,
+                    r["corner"],
+                    max(1, int(orig.width * min_scale)),
+                    max(1, int(orig.width * max_scale)))
+                render_size(w, h, x, y, fast=fast)
+
+            def end_drag(e):
+                if state.get("resize"):
+                    state["last"] = 0.0
+                    on_drag(e, fast=True)      # 松手先落位，别在事件里跑 LANCZOS
+                    schedule_settle()          # 停手后再补高质量重采样
+                    state["resize"] = None
+                state["drag"] = False
+                set_cursor(corner_at(e))
 
             lbl.bind("<Button-1>", start)
-            lbl.bind("<B1-Motion>", drag)
+            lbl.bind("<Motion>", on_motion)
+            lbl.bind("<B1-Motion>", on_drag)
+            lbl.bind("<ButtonRelease-1>", end_drag)
             lbl.bind("<Double-Button-1>", lambda e: root.destroy())
             lbl.bind("<Button-3>", lambda e: root.destroy())
             root.bind("<Escape>", lambda e: root.destroy())
+            for wdg in (lbl, root):   # 指针在图上还是边框上都能滚轮缩放
+                wdg.bind("<MouseWheel>", on_wheel)
+                wdg.bind("<Button-4>", on_wheel)
+                wdg.bind("<Button-5>", on_wheel)
             with _pin_lock:
                 _pin_windows.append(root)
 
             def _ready():
                 # 无边框窗不进任务栏，也常抢不到焦点——显式置顶抢焦，Esc 才有靶子
+                if state.get("box") is None:
+                    ww = max(1, root.winfo_width())
+                    state["box"] = (root.winfo_x(), root.winfo_y(),
+                                    ww, root.winfo_height())
+                    state["scale"] = max(1, ww - 2) / max(1, orig.width)
                 root.lift()
                 root.focus_force()
                 lbl.focus_set()
@@ -342,11 +579,17 @@ _SNIP_COLORS = ["#ffffff", "#9aa0a6", "#e5484d", "#f5b609",
 _SNIP_DEFAULT_COLOR = "#e5484d"
 _SNIP_TEXT_SIZES = [("小", 14), ("中", 18), ("大", 26)]
 _SNIP_TEXT_SIZE = 18
+# 线宽档位（矩形/椭圆/箭头/画笔/测距）与马赛克笔刷档位
+_SNIP_WIDTH_SIZES = [("2", 2), ("3", 3), ("4", 4), ("6", 6)]
+_SNIP_BRUSH_SIZES = [("16", 16), ("28", 28), ("40", 40)]
+_TYPE_STROKE = {"rect": 3, "ellipse": 3, "arrow": 4, "pen": 3, "measure": 2}
 _SNIP_FONT = "Microsoft YaHei UI"
 MOSAIC_BLOCK = 10          # 马赛克像素块边长（预览与导出同口径）
 
 _SNIP_TOOLS = [("矩形", "rect"), ("椭圆", "ellipse"), ("箭头", "arrow"),
-               ("画笔", "pen"), ("马赛克", "mosaic"), ("文字", "text")]
+               ("画笔", "pen"), ("高亮（区域外压暗）", "highlight"),
+               ("测距", "measure"), ("序号", "number"),
+               ("马赛克", "mosaic"), ("文字", "text")]
 _SNIP_ACTIONS = [("撤销", "undo"), ("钉住", "pin"), ("识字", "ocr"),
                  ("保存", "save"), ("关闭", "close"), ("确认", "done")]
 
@@ -654,12 +897,254 @@ def _virtual_origin():
         return 0, 0
 
 
+def _arrow_rgba(x0, y0, x1, y1, color: str, stroke: int = ARROW_STROKE,
+                scale: int = 3):
+    """箭头栅格化（超采样抗锯齿）→ (RGBA 图像, 左上角 x, y)。
+
+    Tk 画布没有抗锯齿，直接画多边形在斜线上全是硬台阶；画布预览与成图导出
+    都走这里，形状与边缘才能一致。图只覆盖箭头包围盒（含 2px 余量）。
+    """
+    from PIL import Image, ImageDraw
+    pts = arrow_polygon(x0, y0, x1, y1, stroke=stroke)
+    if not pts:
+        return None, 0, 0
+    pad = stroke + 2
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    left = int(math.floor(min(xs))) - pad
+    top = int(math.floor(min(ys))) - pad
+    w = int(math.ceil(max(xs))) + pad - left
+    h = int(math.ceil(max(ys))) + pad - top
+    # 超大箭头降倍率：拖动预览别为几百万像素做无效功（常见箭头远低于阈值）
+    if w * h > 1_200_000:
+        scale = 1
+    elif w * h > 400_000:
+        scale = min(scale, 2)
+    layer = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
+    ImageDraw.Draw(layer).polygon(
+        [((px - left) * scale, (py - top) * scale) for px, py in pts], fill=color)
+    if scale == 1:   # 大图已降级到 1×：同尺寸再过一遍 LANCZOS 是白烧 CPU
+        return layer, left, top
+    return layer.resize((w, h), Image.LANCZOS), left, top
+
+
+def _ellipse_rgba(x0, y0, x1, y1, color: str, width: int = 3, scale: int = 3):
+    """椭圆描边栅格化（超采样抗锯齿）→ (RGBA 图像, 左上角 x, y)。
+
+    与箭头同一套思路：Tk 画布不做抗锯齿，圆形/椭圆的弧线全是硬台阶。
+    只覆盖椭圆包围盒（含线宽余量）；太小/退化的框返回空。
+    """
+    from PIL import Image, ImageDraw
+    # 拖动方向任意：PIL 的 ellipse 要求 x1>=x0、y1>=y0（从右往左拖会 ValueError）
+    x0, x1 = sorted((x0, x1))
+    y0, y1 = sorted((y0, y1))
+    if x1 - x0 < 1 or y1 - y0 < 1:
+        return None, 0, 0
+    pad = width + 1
+    left = int(math.floor(x0)) - pad
+    top = int(math.floor(y0)) - pad
+    w = int(math.ceil(x1)) + pad - left
+    h = int(math.ceil(y1)) + pad - top
+    if w < 2 or h < 2:
+        return None, 0, 0
+    if w * h > 1_200_000:
+        scale = 1
+    elif w * h > 400_000:
+        scale = min(scale, 2)
+    layer = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
+    ImageDraw.Draw(layer).ellipse(
+        [(x0 - left) * scale, (y0 - top) * scale,
+         (x1 - left) * scale, (y1 - top) * scale],
+        outline=color, width=max(1, width * scale))
+    if scale == 1:   # 大图已降级到 1×：同尺寸再过一遍 LANCZOS 是白烧 CPU
+        return layer, left, top
+    return layer.resize((w, h), Image.LANCZOS), left, top
+
+
+def _rect_rgba(x0, y0, x1, y1, color: str, width: int = 3, scale: int = 3):
+    """矩形描边栅格化（超采样抗锯齿）→ (RGBA 图像, 左上角 x, y)。"""
+    from PIL import Image, ImageDraw
+    # 拖动方向任意：PIL 的 rectangle/ellipse 要求 x1>=x0、y1>=y0，
+    # 从右往左/从下往上拖时这里必须自己归一（2026-10 真实报错）
+    x0, x1 = sorted((x0, x1))
+    y0, y1 = sorted((y0, y1))
+    if x1 - x0 < 1 or y1 - y0 < 1:
+        return None, 0, 0
+    pad = width + 1
+    left = int(math.floor(x0)) - pad
+    top = int(math.floor(y0)) - pad
+    w = int(math.ceil(x1)) + pad - left
+    h = int(math.ceil(y1)) + pad - top
+    if w * h > 1_200_000:
+        scale = 1
+    elif w * h > 400_000:
+        scale = min(scale, 2)
+    layer = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
+    ImageDraw.Draw(layer).rectangle(
+        [(x0 - left) * scale, (y0 - top) * scale,
+         (x1 - left) * scale, (y1 - top) * scale],
+        outline=color, width=max(1, width * scale))
+    if scale == 1:   # 大图已降级到 1×：同尺寸再过一遍 LANCZOS 是白烧 CPU
+        return layer, left, top
+    return layer.resize((w, h), Image.LANCZOS), left, top
+
+
+def _path_rgba(points, color: str, width: int = 3, scale: int = 3):
+    """自由笔迹栅格化（超采样抗锯齿）→ (RGBA 图像, 左上角 x, y)。
+
+    与导出同一套画法（round join + 圆头）；单点退化成圆点。
+    拖动预览按「小段」调用，笔迹再长也不会每帧重画整条。
+    """
+    from PIL import Image, ImageDraw
+    if not points:
+        return None, 0, 0
+    pad = width + 1
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    left = int(math.floor(min(xs))) - pad
+    top = int(math.floor(min(ys))) - pad
+    w = int(math.ceil(max(xs))) + pad - left
+    h = int(math.ceil(max(ys))) + pad - top
+    if w < 2 or h < 2:
+        return None, 0, 0
+    if w * h > 1_200_000:
+        scale = 1
+    elif w * h > 400_000:
+        scale = min(scale, 2)
+    layer = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    pts = [((x - left) * scale, (y - top) * scale) for x, y in points]
+    r = max(1.0, width * scale / 2.0)
+    if len(pts) == 1:
+        px, py = pts[0]
+        d.ellipse([px - r, py - r, px + r, py + r], fill=color)
+    else:
+        d.line(pts, fill=color, width=max(1, width * scale), joint="curve")
+        # 圆头：分段预览时相邻两段叠起来才不会有接缝
+        for px, py in (pts[0], pts[-1]):
+            d.ellipse([px - r, py - r, px + r, py + r], fill=color)
+    if scale == 1:   # 大图已降级到 1×：同尺寸再过一遍 LANCZOS 是白烧 CPU
+        return layer, left, top
+    return layer.resize((w, h), Image.LANCZOS), left, top
+
+
+def _annot_font(size: int, bold: bool = False):
+    """标注用字体（与工具条同一套 fallback：msyh 系 → PIL 默认）。"""
+    from PIL import ImageFont
+    names = ("msyhbd.ttc", "msyh.ttc") if bold else ("msyh.ttc", "msyhbd.ttc")
+    for name in names:
+        try:
+            return ImageFont.truetype(name, max(8, int(size)))
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+SPOTLIGHT_ALPHA = 118      # 聚光灯遮罩浓度（0~255）：亮区外压一层半透明黑
+
+
+def _spotlight_shade(w, h, spots, sx, sy):
+    """聚光灯遮罩：整块黑 + 若干透明矩形（坐标相对 sx,sy）。"""
+    from PIL import Image, ImageDraw
+    w, h = max(1, int(w)), max(1, int(h))
+    alpha = Image.new("L", (w, h), SPOTLIGHT_ALPHA)
+    d = ImageDraw.Draw(alpha)
+    for a in spots:
+        x0 = max(0, min(w, int(round(a["x0"] - sx))))
+        x1 = max(0, min(w, int(round(a["x1"] - sx))))
+        y0 = max(0, min(h, int(round(a["y0"] - sy))))
+        y1 = max(0, min(h, int(round(a["y1"] - sy))))
+        if x1 > x0 and y1 > y0:
+            d.rectangle([x0, y0, x1, y1], fill=0)
+    shade = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    shade.putalpha(alpha)
+    return shade
+
+
+def _measure_rgba(x0, y0, x1, y1, color: str, width: int = 2,
+                  scale: int = 3, downscale: bool = True):
+    """测距标注（线 + 两端刻线 + 「N px」）：超采样抗锯齿。"""
+    from PIL import Image, ImageDraw
+    lay = measure_layout(x0, y0, x1, y1)
+    if lay is None:
+        return None, 0, 0
+    label = f"{int(round(lay['length']))} px"
+    font = _annot_font(12 * scale)
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    tb = probe.textbbox((0, 0), label, font=font)
+    tw, th = max(1, tb[2] - tb[0]), max(1, tb[3] - tb[1])
+    tx, ty = lay["text"]
+    pad = max(3, width + 1)
+    xs = [x0, x1, tx - tw / (2.0 * scale), tx + tw / (2.0 * scale)]
+    ys = [y0, y1, ty - th / float(scale), ty]
+    for (ax, ay), (bx, by) in lay["ticks"]:
+        xs += [ax, bx]
+        ys += [ay, by]
+    left = int(math.floor(min(xs))) - pad
+    top = int(math.floor(min(ys))) - pad
+    w = int(math.ceil(max(xs))) + pad - left
+    h = int(math.ceil(max(ys))) + pad - top
+    layer = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+
+    def pt(x, y):
+        return ((x - left) * scale, (y - top) * scale)
+
+    line_w = max(1, int(round(width * scale)))
+    d.line([pt(x0, y0), pt(x1, y1)], fill=color, width=line_w)
+    for (ax, ay), (bx, by) in lay["ticks"]:
+        d.line([pt(ax, ay), pt(bx, by)], fill=color, width=line_w)
+    d.text(pt(tx, ty), label, font=font, fill=color, anchor="mb")
+    if not downscale:
+        return layer, left, top
+    if scale == 1:
+        return layer, left, top
+    return layer.resize((w, h), Image.LANCZOS), left, top
+
+
+def _number_rgba(x, y, number, color: str = "#1f2328", scale: int = 3,
+                 downscale: bool = True):
+    """序号标记：实心圆 + 白色数字（超采样抗锯齿）。"""
+    from PIL import Image, ImageDraw
+    r = NUMBER_RADIUS
+    pad = 2
+    left = int(math.floor(x - r)) - pad
+    top = int(math.floor(y - r)) - pad
+    w = int(math.ceil(x + r)) + pad - left
+    h = int(math.ceil(y + r)) + pad - top
+    layer = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    cx, cy = (x - left) * scale, (y - top) * scale
+    rr = r * scale
+    d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=color)
+    d.text((cx, cy), str(number), font=_annot_font(12 * scale, bold=True),
+           fill="#ffffff", anchor="mm")
+    if not downscale:
+        return layer, left, top
+    return layer.resize((w, h), Image.LANCZOS), left, top
+
+
+def _alpha_paste(dst, stamp, x, y):
+    """把 RGBA 小图安全合成到 dst：越界（含负坐标）自动裁剪，不抛异常。"""
+    x, y = int(round(x)), int(round(y))
+    sx0, sy0 = max(0, -x), max(0, -y)
+    sx1 = min(stamp.width, dst.width - x)
+    sy1 = min(stamp.height, dst.height - y)
+    if sx1 <= sx0 or sy1 <= sy0:
+        return
+    dst.alpha_composite(stamp.crop((sx0, sy0, sx1, sy1)), (x + sx0, y + sy0))
+
+
 def _render_annotations(img, annots: list, ox: int, oy: int):
-    """把画布上的标注烙进成图。annots 坐标为屏幕坐标，ox/oy 为裁剪原点。"""
+    """把画布上的标注烙进成图。annots 坐标为屏幕坐标，ox/oy 为裁剪原点。
+
+    形状（矩形/椭圆/箭头/画笔）先画在 2~3 倍透明层再缩回：PIL 直接画也没有
+    抗锯齿，斜线边缘全是硬台阶（2026-10 用户反馈箭头「没别人的好看」）。
+    文字仍按 1 倍画（缩放会让字形发虚）；马赛克要取样原图，直接烙在底图上。
+    """
     from PIL import Image, ImageDraw, ImageFont
     src = img.convert("RGB")
     out = src.copy()
-    d = ImageDraw.Draw(out)
     fonts = {}
 
     def text_font(size):
@@ -674,49 +1159,89 @@ def _render_annotations(img, annots: list, ox: int, oy: int):
         return f
 
     for a in annots:
-        t, c = a["type"], a.get("color", "#e5484d")
-        if t == "rect":
-            d.rectangle([a["x0"] - ox, a["y0"] - oy, a["x1"] - ox, a["y1"] - oy],
-                        outline=c, width=3)
-        elif t == "ellipse":
-            d.ellipse([a["x0"] - ox, a["y0"] - oy, a["x1"] - ox, a["y1"] - oy],
-                      outline=c, width=3)
-        elif t == "arrow":
-            x0, y0, x1, y1 = a["x0"] - ox, a["y0"] - oy, a["x1"] - ox, a["y1"] - oy
-            d.line([x0, y0, x1, y1], fill=c, width=3)
-            import math
-            ang = math.atan2(y1 - y0, x1 - x0)
-            L, spread = 16, 0.5
-            pts = [(x1, y1),
-                   (x1 - L * math.cos(ang - spread), y1 - L * math.sin(ang - spread)),
-                   (x1 - L * math.cos(ang + spread), y1 - L * math.sin(ang + spread))]
-            d.polygon(pts, fill=c)
-        elif t == "pen":
-            pts = [(x - ox, y - oy) for x, y in a["pts"]]
-            if len(pts) > 1:
-                d.line(pts, fill=c, width=3, joint="curve")
-        elif t == "mosaic":
-            pts = [(x - ox, y - oy) for x, y in (a.get("pts") or [])]
-            if pts:
-                w, h = out.size
-                mask = Image.new("L", (w, h), 0)
-                md = ImageDraw.Draw(mask)
-                brush = max(2, int(a.get("size") or MOSAIC_BRUSH))
-                r = brush / 2.0
-                if len(pts) == 1:
-                    px, py = pts[0]
-                    md.ellipse([px - r, py - r, px + r, py + r], fill=255)
-                else:
-                    md.line(pts, fill=255, width=brush, joint="curve")
+        if a["type"] != "mosaic":
+            continue
+        pts = [(x - ox, y - oy) for x, y in (a.get("pts") or [])]
+        if not pts:
+            continue
+        w, h = out.size
+        mask = Image.new("L", (w, h), 0)
+        md = ImageDraw.Draw(mask)
+        brush = max(2, int(a.get("size") or MOSAIC_BRUSH))
+        r = brush / 2.0
+        if len(pts) == 1:
+            px, py = pts[0]
+            md.ellipse([px - r, py - r, px + r, py + r], fill=255)
+        else:
+            md.line(pts, fill=255, width=brush, joint="curve")
+            for px, py in (pts[0], pts[-1]):
+                md.ellipse([px - r, py - r, px + r, py + r], fill=255)
+        block = max(2, int(a.get("block") or MOSAIC_BLOCK))
+        small = src.resize(
+            (max(1, w // block), max(1, h // block)),
+            Image.NEAREST)
+        out.paste(small.resize((w, h), Image.NEAREST), (0, 0), mask)
+
+    spots = [a for a in annots if a["type"] == "spotlight"]
+    if spots:
+        # 聚光灯：先把亮区外整体压暗，再画其它标注（标注保持明亮）
+        out = Image.alpha_composite(
+            out.convert("RGBA"),
+            _spotlight_shade(out.width, out.height, spots, ox, oy)).convert("RGB")
+    shapes = [a for a in annots
+              if a["type"] in ("rect", "ellipse", "arrow", "pen",
+                               "measure", "number")]
+    if shapes:
+        # 3 倍层在 2560×1440 上要 132MB——按画面大小降倍率；2 倍已足够平滑
+        pixels = out.width * out.height
+        ss = 1 if pixels > 8_000_000 else (2 if pixels > 1_500_000 else 3)
+        layer = Image.new("RGBA", (out.width * ss, out.height * ss), (0, 0, 0, 0))
+        ld = ImageDraw.Draw(layer)
+        for a in shapes:
+            t, c = a["type"], a.get("color", "#e5484d")
+            if t == "rect":
+                ld.rectangle([(a["x0"] - ox) * ss, (a["y0"] - oy) * ss,
+                              (a["x1"] - ox) * ss, (a["y1"] - oy) * ss],
+                             outline=c, width=int(a.get("width") or 3) * ss)
+            elif t == "ellipse":
+                ld.ellipse([(a["x0"] - ox) * ss, (a["y0"] - oy) * ss,
+                            (a["x1"] - ox) * ss, (a["y1"] - oy) * ss],
+                           outline=c, width=int(a.get("width") or 3) * ss)
+            elif t == "arrow":
+                pts = arrow_polygon(a["x0"] - ox, a["y0"] - oy,
+                                    a["x1"] - ox, a["y1"] - oy,
+                                    stroke=int(a.get("width") or ARROW_STROKE))
+                if pts:
+                    ld.polygon([(px * ss, py * ss) for px, py in pts], fill=c)
+            elif t == "pen":
+                pts = [((x - ox) * ss, (y - oy) * ss) for x, y in a["pts"]]
+                pen_w = int(a.get("width") or 3)
+                if len(pts) > 1:
+                    ld.line(pts, fill=c, width=pen_w * ss, joint="curve")
+                    r = pen_w * ss / 2.0    # 圆头：与画布预览的分段笔迹同一画法
                     for px, py in (pts[0], pts[-1]):
-                        md.ellipse([px - r, py - r, px + r, py + r], fill=255)
-                block = max(2, int(a.get("block") or MOSAIC_BLOCK))
-                small = src.resize(
-                    (max(1, w // block), max(1, h // block)),
-                    Image.NEAREST)
-                out.paste(small.resize((w, h), Image.NEAREST), (0, 0), mask)
-        elif t == "text":
-            d.text((a["x"] - ox, a["y"] - oy), a.get("text", ""), fill=c,
+                        ld.ellipse([px - r, py - r, px + r, py + r], fill=c)
+            elif t == "measure":
+                stamp, sx, sy = _measure_rgba(
+                    a["x0"] - ox, a["y0"] - oy, a["x1"] - ox, a["y1"] - oy,
+                    c, width=int(a.get("width") or 2),
+                    scale=ss, downscale=False)
+                if stamp is not None:
+                    _alpha_paste(layer, stamp, sx * ss, sy * ss)
+            elif t == "number":
+                stamp, sx, sy = _number_rgba(
+                    a["x"] - ox, a["y"] - oy, a.get("n", 1), c,
+                    scale=ss, downscale=False)
+                if stamp is not None:
+                    _alpha_paste(layer, stamp, sx * ss, sy * ss)
+        layer = layer.resize(out.size, Image.LANCZOS)
+        out = Image.alpha_composite(out.convert("RGBA"), layer).convert("RGB")
+
+    d = ImageDraw.Draw(out)
+    for a in annots:
+        if a["type"] == "text":
+            d.text((a["x"] - ox, a["y"] - oy), a.get("text", ""),
+                   fill=a.get("color", "#e5484d"),
                    font=text_font(a.get("size")))
     return out
 
@@ -734,7 +1259,7 @@ class SnipTool:
     """微信式自由截图。
 
     全屏展示截图 → 外侧压暗、框选区保持高亮 → 8 手柄缩放、区内拖动移位、
-    区外拖拽重选 → 选区旁悬浮工具条：矩形/椭圆/箭头/画笔/马赛克/文字/撤销 +
+    区外拖拽重选 → 选区旁悬浮工具条：矩形/椭圆/箭头/画笔/高亮（区域外压暗）/测距/序号/马赛克/文字/撤销 +
     钉住/识字/保存/完成/关闭。标注随导出烙进成图。Esc/右键取消。
 
     标注编辑对齐微信：点标注选中（虚线框）、拖动移动、Delete/Backspace 删除；
@@ -844,11 +1369,17 @@ class SnipTool:
         st = {"sel": None, "mode": None, "anchor": None, "tool": None,
               "colors": {"rect": _SNIP_DEFAULT_COLOR, "ellipse": "#f5b609",
                          "arrow": "#3b82f6", "pen": _SNIP_DEFAULT_COLOR,
+                         "highlight": "#f5b609", "measure": "#3b82f6",
+                         "number": "#1f2328",
                          "mosaic": _SNIP_DEFAULT_COLOR,
                          "text": _SNIP_DEFAULT_COLOR},
+              "strokes": {**_TYPE_STROKE, "mosaic": MOSAIC_BRUSH},
               "color_tool": "rect", "text_size": _SNIP_TEXT_SIZE,
               "annots": [], "draw_start": None,
-              "draw_item": None, "pen_pts": None, "ocr_busy": False,
+              "draw_item": None, "draw_ph": None, "pen_pts": None, "ocr_busy": False,
+              "pen_items": [], "pen_phs": [], "pen_head": None,
+              "pen_merge_timer": None, "pen_last_draw": 0.0,
+              "spot_item": None, "spot_ph": None, "spot_last": 0.0,
               "bright_ph": None, "panel": None,   # panel=识别结果窗句柄
               "text_prompt": None, "sel_annot": None, "sel_box": None,
               "move_base": None, "hover": None, "mosaic": None,
@@ -875,18 +1406,37 @@ class SnipTool:
                     return int(a.get("size") or _SNIP_TEXT_SIZE)
             return int(st.get("text_size") or _SNIP_TEXT_SIZE)
 
-        def toolbar_context():
-            """双行工具条第二行显示什么：文字=字号+色板，其它可着色=色板。"""
+        def tool_stroke(tool=None):
+            """当前工具的线宽/笔刷：按工具各自记忆（与颜色同一套思路）。"""
+            t = tool or st.get("tool") or st.get("color_tool") or "rect"
+            return int((st.get("strokes") or {}).get(t, _TYPE_STROKE.get(t, 3)))
+
+        def active_stroke():
             i = st.get("sel_annot")
             if i is not None and 0 <= i < len(st["annots"]):
-                t = st["annots"][i].get("type")
-                if t == "text":
-                    return "text"
-                return "none" if t == "mosaic" else "color"
-            t = st.get("tool") or st.get("color_tool") or "rect"
+                a = st["annots"][i]
+                t = a.get("type")
+                if t in _TYPE_STROKE:
+                    return int(a.get("width") or _TYPE_STROKE[t])
+            return tool_stroke()
+
+        def toolbar_context():
+            """第二行：文字=字号+色板；可调线宽=线宽+色板；马赛克=笔刷；聚光灯不显示。"""
+            i = st.get("sel_annot")
+            selected = i is not None and 0 <= i < len(st["annots"])
+            t = st["annots"][i].get("type") if selected else st.get("tool")
+            if not t:
+                return "none"
             if t == "text":
                 return "text"
-            return "none" if t == "mosaic" else "color"
+            if t == "mosaic":
+                # 已画的马赛克块不重建像素化结果，笔刷档位只对之后涂抹生效
+                return "none" if selected else "brush"
+            if t in _TYPE_STROKE:
+                return "width"
+            if t == "number":
+                return "color"
+            return "none"
 
         # ---------- 窗口快选（悬停高亮，单击截整窗） ----------
 
@@ -1021,6 +1571,7 @@ class SnipTool:
                 canvas.itemconfig(size_t, state="hidden")
                 for it in handle_items:
                     canvas.itemconfig(it, state="hidden")
+                refresh_spotlight(force=True)   # 选区没了，遮罩也收掉
                 layout_toolbar()
                 return
             crop = full.crop((s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"]))
@@ -1038,6 +1589,7 @@ class SnipTool:
             for it, (px, py) in zip(handle_items, handle_pts(s)):
                 canvas.coords(it, px - 4, py - 4, px + 4, py + 4)
                 canvas.itemconfig(it, state="normal")
+            refresh_spotlight()   # 选区移动/缩放时遮罩跟着走（50ms 节流）
             layout_toolbar()
 
         # ---------- 工具条 ----------
@@ -1060,9 +1612,17 @@ class SnipTool:
             undo_enabled = bool(st["annots"])
             color = active_color()
             context = toolbar_context()
-            text_size = active_text_size() if context == "text" else None
+            if context == "text":
+                sizes, size_value = _SNIP_TEXT_SIZES, active_text_size()
+            elif context == "width":
+                sizes, size_value = _SNIP_WIDTH_SIZES, active_stroke()
+            elif context == "brush":
+                sizes = _SNIP_BRUSH_SIZES
+                size_value = int(st["strokes"].get("mosaic", MOSAIC_BRUSH))
+            else:
+                sizes, size_value = None, None
             state_key = (st["tool"], color, st.get("hover"),
-                         undo_enabled, round(ui_scale, 2), context, text_size)
+                         undo_enabled, round(ui_scale, 2), context, size_value)
             if state_key != tb_cache["key"] or tb_cache["tb"] is None:
                 tb_cache["tb"] = snip_toolbar.build(
                     [act for _label, act in _SNIP_TOOLS],
@@ -1075,8 +1635,8 @@ class SnipTool:
                     undo_enabled=undo_enabled,
                     scale=ui_scale,
                     context=context,
-                    text_sizes=_SNIP_TEXT_SIZES if context == "text" else None,
-                    text_size=text_size)
+                    text_sizes=sizes,
+                    text_size=size_value)
                 tb_cache["key"] = state_key
             tb = tb_cache["tb"]
 
@@ -1135,7 +1695,9 @@ class SnipTool:
 
         # ---------- 标注绘制 ----------
 
-        mosaic_brush = max(8, int(round(MOSAIC_BRUSH * ui_scale)))
+        def mosaic_px():
+            """马赛克笔刷的物理像素（设置里存逻辑像素，画布/导出都是物理像素）。"""
+            return max(8, int(round(tool_stroke("mosaic") * ui_scale)))
         mosaic_block = max(4, int(round(MOSAIC_BLOCK * ui_scale)))
 
         def mosaic_add(state, px, py):
@@ -1200,7 +1762,7 @@ class SnipTool:
                               Image.NEAREST).resize((w, h), Image.NEAREST)
             mask = Image.new("L", (w, h), 0)
             state = {"pts": [], "sel": (s["x"], s["y"], s["w"], s["h"]),
-                     "brush": mosaic_brush, "block": block,
+                     "brush": mosaic_px(), "block": block,
                      "base": base, "pix": pix, "mask": mask,
                      "md": ImageDraw.Draw(mask), "item": None, "ph": None,
                      "last": 0.0}
@@ -1228,7 +1790,7 @@ class SnipTool:
                                        width=1, dash=(3, 3)),
                 ]
                 st["brush_ring"] = ring
-            r = mosaic_brush / 2.0
+            r = mosaic_px() / 2.0
             for it in ring:
                 if visible:
                     canvas.coords(it, x - r, y - r, x + r, y + r)
@@ -1237,32 +1799,231 @@ class SnipTool:
                 else:
                     canvas.itemconfig(it, state="hidden")
 
+        def blank_photo():
+            """1×1 透明占位图：位图标注在拿到第一个坐标前先占住画布 item。"""
+            img = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+            return ImageTk.PhotoImage(img, master=root)
+
+        def arrow_photo(x0, y0, x1, y1, color, stroke=ARROW_STROKE):
+            """箭头位图（超采样抗锯齿）。返回 (PhotoImage, 左上角 x, y)。"""
+            layer, px, py = _arrow_rgba(x0, y0, x1, y1, color, stroke=stroke)
+            if layer is None:
+                return None, 0, 0
+            return ImageTk.PhotoImage(layer, master=root), px, py
+
+        def ellipse_photo(x0, y0, x1, y1, color, width=3):
+            """椭圆位图（超采样抗锯齿）。返回 (PhotoImage, 左上角 x, y)。"""
+            layer, px, py = _ellipse_rgba(x0, y0, x1, y1, color, width=width)
+            if layer is None:
+                return None, 0, 0
+            return ImageTk.PhotoImage(layer, master=root), px, py
+
+        def rect_photo(x0, y0, x1, y1, color, width=3):
+            """矩形位图（超采样抗锯齿）。返回 (PhotoImage, 左上角 x, y)。"""
+            layer, px, py = _rect_rgba(x0, y0, x1, y1, color, width=width)
+            if layer is None:
+                return None, 0, 0
+            return ImageTk.PhotoImage(layer, master=root), px, py
+
+        def pen_photo(points, color, width=3):
+            """自由笔迹位图（超采样抗锯齿）。返回 (PhotoImage, 左上角 x, y)。"""
+            layer, px, py = _path_rgba(points, color, width=width)
+            if layer is None:
+                return None, 0, 0
+            return ImageTk.PhotoImage(layer, master=root), px, py
+
+        def measure_photo(x0, y0, x1, y1, color, width=2):
+            layer, px, py = _measure_rgba(x0, y0, x1, y1, color, width=width)
+            if layer is None:
+                return None, 0, 0
+            return ImageTk.PhotoImage(layer, master=root), px, py
+
+        def number_photo(x, y, number, color):
+            layer, px, py = _number_rgba(x, y, number, color)
+            if layer is None:
+                return None, 0, 0
+            return ImageTk.PhotoImage(layer, master=root), px, py
+
+        def refresh_spotlight(force=False):
+            """聚光灯：亮区外整体压暗。遮罩置于底图上方、其它标注下方。"""
+            spots = [a for a in (st.get("annots") or [])
+                     if a.get("type") == "spotlight"]
+            sel = st.get("sel")
+            if not spots or not sel:
+                if st.get("spot_item") is not None:
+                    canvas.delete(st["spot_item"])
+                    st["spot_item"] = None
+                    st["spot_ph"] = None
+                return
+            now = time.monotonic()
+            if not force and now - st.get("spot_last", 0.0) < 0.05:
+                return
+            st["spot_last"] = now
+            shade = _spotlight_shade(sel["w"], sel["h"], spots,
+                                     sel["x"], sel["y"])
+            ph = ImageTk.PhotoImage(shade, master=root)
+            it = st.get("spot_item")
+            if it is None:
+                it = canvas.create_image(sel["x"], sel["y"], image=ph,
+                                         anchor="nw")
+                st["spot_item"] = it
+            else:
+                canvas.coords(it, sel["x"], sel["y"])
+                canvas.itemconfig(it, image=ph)
+            st["spot_ph"] = ph
+            canvas.tag_raise(it, bright_item)   # 底图之上、所有标注之下
+
+        def set_raster(a, ph, px, py):
+            """登记位图锚点：标注平移时只改画布坐标，不必重新栅格化。"""
+            a["ph"] = ph
+            a["ph_at"] = (px, py)
+            if a.get("type") == "pen" and a.get("pts"):
+                a["ph_ref"] = tuple(a["pts"][0])
+            elif a.get("type") == "number":
+                a["ph_ref"] = (a.get("x", 0), a.get("y", 0))
+            else:
+                a["ph_ref"] = (a.get("x0", 0), a.get("y0", 0))
+
+        def rerender_raster(a):
+            """重画位图标注（改色等会改变像素的场景）；纯平移不走这里。"""
+            t = a["type"]
+            color = a.get("color", _SNIP_DEFAULT_COLOR)
+            if t == "arrow":
+                ph, px, py = arrow_photo(a["x0"], a["y0"], a["x1"], a["y1"], color,
+                                         a.get("width") or ARROW_STROKE)
+            elif t == "ellipse":
+                ph, px, py = ellipse_photo(a["x0"], a["y0"], a["x1"], a["y1"], color,
+                                           a.get("width") or 3)
+            elif t == "rect":
+                ph, px, py = rect_photo(a["x0"], a["y0"], a["x1"], a["y1"], color,
+                                        a.get("width") or 3)
+            elif t == "measure":
+                ph, px, py = measure_photo(a["x0"], a["y0"], a["x1"], a["y1"], color,
+                                           a.get("width") or 2)
+            elif t == "number":
+                ph, px, py = number_photo(a["x"], a["y"], a.get("n", 1), color)
+            else:
+                ph, px, py = pen_photo(a.get("pts") or [], color,
+                                       a.get("width") or 3)
+            items = a.get("items") or []
+            if ph is None or not items:
+                return
+            it = items[0]
+            canvas.coords(it, px, py)
+            canvas.itemconfig(it, image=ph)
+            set_raster(a, ph, px, py)
+
+        def place_number(x, y):
+            """序号工具：点击即落一个编号（下一个号 = 已有最大号 + 1）。"""
+            nums = [int(a.get("n") or 0) for a in st["annots"]
+                    if a.get("type") == "number"]
+            n = (max(nums) if nums else 0) + 1
+            color = tool_color("number")
+            ph, px, py = number_photo(x, y, n, color)
+            if ph is None:
+                return
+            it = canvas.create_image(px, py, image=ph, anchor="nw")
+            a = {"type": "number", "x": x, "y": y, "n": n,
+                 "color": color, "items": [it]}
+            set_raster(a, ph, px, py)
+            st["annots"].append(a)
+            layout_toolbar()
+
         def start_draw(x, y):
             st["draw_start"] = (x, y)
             st["pen_pts"] = [(x, y)]
             tool = st["tool"]
-            color = tool_color(tool)
-            if tool == "rect":
+            if tool in ("rect", "ellipse", "arrow", "measure"):
+                # 这几种标注走超采样位图：Tk 矢量的斜线/圆弧全是硬台阶
+                blank = blank_photo()
+                st["draw_item"] = canvas.create_image(
+                    x, y, image=blank, anchor="nw")
+                st["draw_ph"] = blank
+            elif tool == "highlight":
+                # 聚光灯：拖框时只画虚线预览，松手后才生成压暗遮罩
                 st["draw_item"] = canvas.create_rectangle(
-                    x, y, x, y, outline=color, width=3)
-            elif tool == "ellipse":
-                st["draw_item"] = canvas.create_oval(
-                    x, y, x, y, outline=color, width=3)
-            elif tool == "arrow":
-                st["draw_item"] = canvas.create_line(
-                    x, y, x, y, fill=color, width=3, arrow="last",
-                    arrowshape=(14, 16, 5))
+                    x, y, x, y, outline=_SNIP_BORDER, width=1, dash=(4, 4))
+                st["draw_ph"] = None
             elif tool == "pen":
-                st["draw_item"] = canvas.create_line(
-                    x, y, x, y, fill=color, width=3, smooth=True,
-                    splinesteps=18)
+                # 笔迹分段增量：每段一张小位图，长笔迹不再每帧重画整条
+                st["draw_item"] = None
+                st["pen_items"] = []
+                st["pen_phs"] = []
+                st["pen_head"] = (x, y)
+                st["pen_last_draw"] = time.monotonic()
+            elif tool == "number":
+                st["draw_item"] = None
+                place_number(x, y)
             elif tool == "mosaic":
                 start_mosaic(x, y)
             elif tool == "text":
                 open_text_editor(x, y)
 
+        PEN_MERGE_EVERY = 800       # 硬上限：连续不断画太久时才合成一次
+        PEN_IDLE_MERGE_MS = 300     # 停笔片刻再合并；绘制过程中不整条重绘
+        PEN_IDLE_MERGE_MIN = 80     # 分段太少不值得合并（短笔迹收笔时本来就会整条渲染）
+
+        def pen_cancel_merge():
+            tid = st.get("pen_merge_timer")
+            if tid is not None:
+                try:
+                    root.after_cancel(tid)
+                except Exception:
+                    log.debug("取消笔迹合并定时器失败", exc_info=True)
+                st["pen_merge_timer"] = None
+
+        def pen_draw_segment(x, y):
+            """把「上一段终点 → 当前点」单独栅格化贴上去（增量预览，不重画整条）。"""
+            head = st.get("pen_head")
+            if head is None:
+                return
+            hx, hy = head
+            dx, dy = x - hx, y - hy
+            if dx * dx + dy * dy < 2.25:   # <1.5px 的抖动不生成碎片
+                return
+            now = time.monotonic()
+            # ≤125fps 且位移 ≥6px 才落一张小图：Tk image item 不按鼠标事件数疯长
+            if now - st.get("pen_last_draw", 0.0) < 0.008 and dx * dx + dy * dy < 36:
+                return
+            st["pen_last_draw"] = now
+            ph, px, py = pen_photo([(hx, hy), (x, y)], tool_color("pen"),
+                                   tool_stroke("pen"))
+            if ph is None:
+                return
+            it = canvas.create_image(px, py, image=ph, anchor="nw")
+            st["pen_items"].append(it)
+            st["pen_phs"].append(ph)
+            st["pen_head"] = (x, y)
+            pen_cancel_merge()
+            if len(st["pen_items"]) >= PEN_IDLE_MERGE_MIN:
+                st["pen_merge_timer"] = root.after(PEN_IDLE_MERGE_MS, pen_merge)
+            if len(st["pen_items"]) >= PEN_MERGE_EVERY:
+                pen_merge()
+
+        def pen_merge():
+            """合并分段（空闲/超上限时一次）：绘制中不合并，避免周期性卡顿。"""
+            pen_cancel_merge()
+            pts = list(st.get("pen_pts") or [])
+            if len(pts) < 2:
+                return
+            ph, px, py = pen_photo(pts, tool_color("pen"), tool_stroke("pen"))
+            if ph is None:
+                return
+            for piece in st.get("pen_items") or []:
+                canvas.delete(piece)
+            st["pen_items"] = []
+            st["pen_phs"] = []
+            it = canvas.create_image(px, py, image=ph, anchor="nw")
+            st["pen_items"].append(it)
+            st["pen_phs"].append(ph)
+            st["pen_head"] = tuple(pts[-1])
+
         def move_draw(x, y):
             tool, it = st["tool"], st["draw_item"]
+            if tool == "pen":
+                st["pen_pts"].append((x, y))
+                pen_draw_segment(x, y)
+                return
             if not it:
                 return
             x0, y0 = st["draw_start"]
@@ -1271,16 +2032,65 @@ class SnipTool:
                 if state:
                     mosaic_add(state, x, y)
                     mosaic_render(state)
-            elif tool == "pen":
-                st["pen_pts"].append((x, y))
-                flat = [c for p in st["pen_pts"] for c in p]
-                canvas.coords(it, *flat)
-            else:
+            elif tool == "arrow":
+                ph, px, py = arrow_photo(x0, y0, x, y, tool_color(tool), tool_stroke(tool))
+                if ph is not None:
+                    # 先换 item 的 image，再放掉旧的 Python 引用：反过来会先删
+                    # Tcl 图片（image "pyimageN" doesn't exist）
+                    canvas.coords(it, px, py)
+                    canvas.itemconfig(it, image=ph)
+                    st["draw_ph"] = ph
+            elif tool == "ellipse":
+                ph, px, py = ellipse_photo(x0, y0, x, y, tool_color(tool), tool_stroke(tool))
+                if ph is not None:
+                    canvas.coords(it, px, py)
+                    canvas.itemconfig(it, image=ph)
+                    st["draw_ph"] = ph
+            elif tool == "rect":
+                ph, px, py = rect_photo(x0, y0, x, y, tool_color(tool), tool_stroke(tool))
+                if ph is not None:
+                    canvas.coords(it, px, py)
+                    canvas.itemconfig(it, image=ph)
+                    st["draw_ph"] = ph
+            elif tool == "highlight":
                 canvas.coords(it, x0, y0, x, y)
+            elif tool == "measure":
+                ph, px, py = measure_photo(x0, y0, x, y, tool_color(tool), tool_stroke(tool))
+                if ph is not None:
+                    canvas.coords(it, px, py)
+                    canvas.itemconfig(it, image=ph)
+                    st["draw_ph"] = ph
 
         def commit_draw(x, y):
             tool, it = st["tool"], st["draw_item"]
             st["draw_item"] = None
+            if tool == "pen":
+                pts = list(st["pen_pts"] or [])
+                st["pen_pts"] = None
+                pen_cancel_merge()
+                if pts and pts[-1] != (x, y):
+                    pts.append((x, y))
+                for piece in st.get("pen_items") or []:
+                    canvas.delete(piece)
+                st["pen_items"] = []
+                st["pen_phs"] = []
+                st["pen_head"] = None
+                if len(pts) < 2:
+                    return
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                if max(xs) - min(xs) < 2 and max(ys) - min(ys) < 2:
+                    return   # 原地点击不留一条不可见的标注
+                ph, px, py = pen_photo(pts, tool_color("pen"), tool_stroke("pen"))
+                if ph is None:
+                    return
+                it = canvas.create_image(px, py, image=ph, anchor="nw")
+                a = {"type": "pen", "pts": pts, "color": tool_color("pen"),
+                     "width": tool_stroke("pen"), "items": [it]}
+                set_raster(a, ph, px, py)
+                st["annots"].append(a)
+                layout_toolbar()
+                return
             if not it:
                 return
             x0, y0 = st["draw_start"]
@@ -1301,27 +2111,87 @@ class SnipTool:
                     "origin": state.get("pos") or (state["sel"][0], state["sel"][1]),
                     "origin_pt": tuple(pts[0]),
                     "items": [it], "ph": state["ph"]})
-                select_annot(len(st["annots"]) - 1)
-            elif tool == "pen":
-                pts = list(st["pen_pts"])
-                st["pen_pts"] = None
-                if len(pts) < 2:
-                    canvas.delete(it)
-                    return
-                st["annots"].append({"type": "pen", "pts": pts,
-                                     "color": tool_color(tool), "items": [it]})
-                select_annot(len(st["annots"]) - 1)
             elif tool == "text":
                 return
-            else:
+            elif tool == "arrow":
+                # 箭头按「长度」判误点（横/竖拖的 bbox 有一边是 0，用 bbox 会
+                # 把水平箭头当无效删掉）；方向保留绘制方向，不做 bbox 归一
+                if (x - x0) ** 2 + (y - y0) ** 2 < 36:
+                    canvas.delete(it)
+                    st["draw_ph"] = None
+                    return
+                ph, px, py = arrow_photo(x0, y0, x, y, tool_color(tool), tool_stroke(tool))
+                if ph is not None:
+                    canvas.coords(it, px, py)
+                    canvas.itemconfig(it, image=ph)
+                a = {"type": "arrow", "x0": x0, "y0": y0, "x1": x, "y1": y,
+                     "color": tool_color(tool), "width": tool_stroke(tool),
+                     "items": [it]}
+                set_raster(a, ph or st.get("draw_ph"), px, py)
+                st["annots"].append(a)
+                st["draw_ph"] = None
+            elif tool == "ellipse":
+                if abs(x - x0) < 3 or abs(y - y0) < 3:
+                    canvas.delete(it)
+                    st["draw_ph"] = None
+                    return
+                bx0, by0, bx1, by1 = (min(x0, x), min(y0, y),
+                                      max(x0, x), max(y0, y))
+                ph, px, py = ellipse_photo(bx0, by0, bx1, by1, tool_color(tool), tool_stroke(tool))
+                if ph is not None:
+                    canvas.coords(it, px, py)
+                    canvas.itemconfig(it, image=ph)
+                a = {"type": "ellipse", "x0": bx0, "y0": by0,
+                     "x1": bx1, "y1": by1,
+                     "color": tool_color(tool), "width": tool_stroke(tool),
+                     "items": [it]}
+                set_raster(a, ph or st.get("draw_ph"), px, py)
+                st["annots"].append(a)
+                st["draw_ph"] = None
+            elif tool == "rect":
                 box = (min(x0, x), min(y0, y), max(x0, x), max(y0, y))
                 if box[2] - box[0] < 3 or box[3] - box[1] < 3:
                     canvas.delete(it)
+                    st["draw_ph"] = None
                     return
-                st["annots"].append({"type": tool, "x0": box[0], "y0": box[1],
-                                     "x1": box[2], "y1": box[3],
-                                     "color": tool_color(tool), "items": [it]})
-                select_annot(len(st["annots"]) - 1)
+                ph, px, py = rect_photo(box[0], box[1], box[2], box[3],
+                                        tool_color(tool), tool_stroke(tool))
+                if ph is not None:
+                    canvas.coords(it, px, py)
+                    canvas.itemconfig(it, image=ph)
+                a = {"type": "rect", "x0": box[0], "y0": box[1],
+                     "x1": box[2], "y1": box[3],
+                     "color": tool_color(tool), "width": tool_stroke(tool),
+                     "items": [it]}
+                set_raster(a, ph or st.get("draw_ph"), px, py)
+                st["annots"].append(a)
+                st["draw_ph"] = None
+            elif tool == "highlight":
+                canvas.delete(it)          # 虚线预览不进画布
+                box = (min(x0, x), min(y0, y), max(x0, x), max(y0, y))
+                if box[2] - box[0] < 3 or box[3] - box[1] < 3:
+                    return
+                a = {"type": "spotlight", "x0": box[0], "y0": box[1],
+                     "x1": box[2], "y1": box[3], "items": []}
+                st["annots"].append(a)
+                refresh_spotlight(force=True)
+                layout_toolbar()
+                return
+            elif tool == "measure":
+                if (x - x0) ** 2 + (y - y0) ** 2 < 36:
+                    canvas.delete(it)
+                    st["draw_ph"] = None
+                    return
+                ph, px, py = measure_photo(x0, y0, x, y, tool_color(tool), tool_stroke(tool))
+                if ph is not None:
+                    canvas.coords(it, px, py)
+                    canvas.itemconfig(it, image=ph)
+                a = {"type": "measure", "x0": x0, "y0": y0, "x1": x, "y1": y,
+                     "color": tool_color(tool), "width": tool_stroke(tool),
+                     "items": [it]}
+                set_raster(a, ph or st.get("draw_ph"), px, py)
+                st["annots"].append(a)
+                st["draw_ph"] = None
             layout_toolbar()   # 有标注后撤销按钮从灰变亮
 
         # ---------- 标注选中/移动/删除（微信手感） ----------
@@ -1352,14 +2222,39 @@ class SnipTool:
             if not t or a.get("color") == color:
                 return
             a["color"] = color
-            if t == "mosaic":
+            if t in ("mosaic", "spotlight"):
                 return
-            opt = "fill" if t in ("pen", "text", "arrow") else "outline"
+            if t in ("arrow", "ellipse", "rect", "pen", "measure", "number"):
+                rerender_raster(a)   # 位图不能 itemconfig 填充，按新颜色重画
+                return
+            opt = "fill" if t in ("pen", "text") else "outline"
             for it in a.get("items") or []:
                 try:
                     canvas.itemconfig(it, **{opt: color})
                 except tk.TclError:
                     log.debug("标注重着色失败（条目已不存在）", exc_info=True)
+
+        def apply_stroke(value):
+            """线宽：选中同类标注时直接改它，否则作为该工具下一次的默认。"""
+            v = max(1, min(20, int(value or 3)))
+            i = st.get("sel_annot")
+            if i is not None and 0 <= i < len(st["annots"]):
+                a = st["annots"][i]
+                t = a.get("type")
+                if t in _TYPE_STROKE:
+                    a["width"] = v
+                    st["strokes"][t] = v
+                    rerender_raster(a)
+                    update_sel_box()
+                    return
+            t = st.get("tool")
+            if t in _TYPE_STROKE:
+                st["strokes"][t] = v
+
+        def apply_brush(value):
+            """马赛克笔刷大小：只影响之后的涂抹（已画块的像素化结果不重建）。"""
+            v = max(8, min(80, int(value or MOSAIC_BRUSH)))
+            st["strokes"]["mosaic"] = v
 
         def apply_text_size(size):
             """字号只作用于文字：选中已有文字时直接改它，否则作为下次默认。"""
@@ -1397,15 +2292,32 @@ class SnipTool:
 
         def sync_annot_canvas(a):
             """标注坐标写回画布——dict 与画布不同步会「人走了图没走」。"""
+            if a.get("type") == "spotlight":
+                refresh_spotlight()      # 遮罩是整块重绘，按 50ms 节流
+                return
             items = a.get("items") or []
             if not items:
                 return
             it = items[0]
             t = a["type"]
-            if t == "pen":
-                flat = [c for p in a["pts"] for c in p]
-                if len(flat) >= 4:
-                    canvas.coords(it, *flat)
+            if t in ("arrow", "ellipse", "rect", "pen", "measure", "number"):
+                if t == "pen":
+                    pts = a.get("pts") or []
+                    if not pts:
+                        return
+                    cur = pts[0]
+                elif t == "number":
+                    cur = (a["x"], a["y"])
+                else:
+                    cur = (a["x0"], a["y0"])
+                at = a.get("ph_at")
+                ref = a.get("ph_ref")
+                if at is not None and ref is not None:
+                    # 纯平移：位图内容不变，只改画布坐标——长笔迹拖动也不重画
+                    canvas.coords(it, at[0] + cur[0] - ref[0],
+                                  at[1] + cur[1] - ref[1])
+                else:
+                    rerender_raster(a)
             elif t == "text":
                 canvas.coords(it, a["x"], a["y"])
             elif t == "mosaic":
@@ -1416,8 +2328,6 @@ class SnipTool:
                     canvas.coords(it,
                                   origin[0] + pts[0][0] - origin_pt[0],
                                   origin[1] + pts[0][1] - origin_pt[1])
-            else:
-                canvas.coords(it, a["x0"], a["y0"], a["x1"], a["y1"])
 
         def remove_annot(a):
             try:
@@ -1426,6 +2336,8 @@ class SnipTool:
                 return
             for it in a.get("items", []):
                 canvas.delete(it)
+            if a.get("type") == "spotlight":
+                refresh_spotlight(force=True)
             deselect_annot()
             layout_toolbar()   # 撤到没有标注时按钮变灰
 
@@ -1542,7 +2454,6 @@ class SnipTool:
                         "type": "text", "x": x, "y": y,
                         "text": text.strip(), "color": color,
                         "size": size, "items": [item]})
-                    select_annot(len(st["annots"]) - 1)
                     layout_toolbar()
 
             def discard(_e=None):
@@ -1729,8 +2640,12 @@ class SnipTool:
             if act:
                 if kind == "tool":
                     deselect_annot()
-                    st["tool"] = act
-                    st["color_tool"] = act
+                    if st.get("tool") == act:      # 再点一次 = 取消选中（回到只浏览）
+                        st["tool"] = None
+                        st["color_tool"] = None
+                    else:
+                        st["tool"] = act
+                        st["color_tool"] = act
                     layout_toolbar()
                 elif kind == "chip":
                     color = act.split(":")[1]
@@ -1746,7 +2661,14 @@ class SnipTool:
                                      or st.get("color_tool") or "rect"] = color
                     layout_toolbar()
                 elif kind == "size":
-                    apply_text_size(int(act.split(":")[1]))
+                    raw = act.split(":", 1)[1]
+                    value = int(raw)
+                    if act.startswith("width:"):
+                        apply_stroke(value)
+                    elif act.startswith("brush:"):
+                        apply_brush(value)
+                    else:
+                        apply_text_size(value)
                     layout_toolbar()
                 else:
                     deselect_annot()
@@ -1768,11 +2690,9 @@ class SnipTool:
                 return
             if in_sel(e.x, e.y):
                 hit = annot_hit(st["annots"], e.x, e.y)
-                # 马赛克是画笔：落在旧标注上也要继续涂，不抢去拖动标注。
-                # 想选中/移动马赛克时先换一个非画笔工具。
-                if hit >= 0 and st.get("tool") != "mosaic":
-                    # 标注点选优先于画新标注（微信手感）：命中即选中、拖动即移动，
-                    # 描边类只认边线，圈内空白照常画新标注
+                if hit >= 0:
+                    # 标注点选优先于画新标注（微信手感）：命中即选中、拖动即移动；
+                    # 描边类只认边线，圈内空白照常画新标注。马赛克不参与命中。
                     select_annot(hit)
                     st["mode"] = ("move_annot", e.x, e.y)
                     st["move_base"] = annot_snapshot(st["annots"][hit])
@@ -1865,12 +2785,14 @@ class SnipTool:
                 hide_window_hover()
                 hide_hint()
                 update_selection()
+                refresh_spotlight(force=True)
                 return
             if mode and mode[0] == "new":
                 s = st["sel"]
                 if s["w"] < 4 or s["h"] < 4:
                     st["sel"] = None
                 update_selection()
+            refresh_spotlight(force=True)
 
         def show_tooltip(act, kind, bbox):
             """图标按钮悬停提示：深色圆角气泡浮在按钮上方（色板不提示）。"""
@@ -2018,9 +2940,11 @@ class SnipTool:
                         pr[0].destroy()
                 except tk.TclError:
                     log.debug("文字编辑窗已随遮罩销毁", exc_info=True)
-            st.update(panel=None, mosaic=None, draw_item=None, pen_pts=None,
-                      annots=[], bright_ph=None, brush_ring=None, sel=None,
-                      hover_win=None, sel_annot=None, sel_box=None)
+            st.update(panel=None, mosaic=None, draw_item=None, draw_ph=None,
+                      pen_pts=None, pen_items=[], pen_phs=[], pen_head=None,
+                      pen_merge_timer=None, spot_item=None, spot_ph=None,
+                      annots=[], bright_ph=None, brush_ring=None,
+                      sel=None, hover_win=None, sel_annot=None, sel_box=None)
             # 先清画布项再放掉 PhotoImage 引用：canvas 项还引用着 Tcl 图片时
             # 直接置 None，后续任何 itemconfig 都会报 image doesn't exist。
             try:

@@ -532,5 +532,246 @@ class SnipTkThreadCleanupContractTest(unittest.TestCase):
         self.assertIn('vw - tb["w"] - margin', block)
 
 
+class PinResizeBoxTest(unittest.TestCase):
+    """钉图四角缩放：等比、固定对角、主轴跟手（Tk 闭包外的纯几何）。"""
+
+    def _box(self, **kw):
+        args = dict(w0=100, h0=50, rx=300, ry=200, dx=0, dy=0,
+                    aspect=2.0, corner="se", min_w=10, max_w=1000)
+        args.update(kw)
+        return ocr_tools.pin_resize_box(**args)
+
+    def test_se_keeps_topleft(self):
+        w, h, x, y = self._box(dx=40)
+        self.assertEqual((x, y), (300, 200))
+        self.assertEqual((w, h), (140, 70))      # 2:1 等比
+
+    def test_sw_keeps_right_edge(self):
+        w, h, x, y = self._box(corner="sw", dx=-40)
+        self.assertEqual(w, 140)
+        self.assertEqual(x + w + 2, 300 + 100 + 2)
+
+    def test_ne_keeps_bottom_edge(self):
+        w, h, x, y = self._box(corner="ne", dy=-30)
+        self.assertEqual((w, h), (160, 80))
+        self.assertEqual(y + h + 2, 200 + 50 + 2)
+
+    def test_nw_keeps_bottom_right(self):
+        w, h, x, y = self._box(corner="nw", dx=-20, dy=-10)   # 主轴 dx
+        self.assertEqual((w, h), (120, 60))
+        self.assertEqual(x + w + 2, 300 + 100 + 2)
+        self.assertEqual(y + h + 2, 200 + 50 + 2)
+
+    def test_vertical_drag_follows_height(self):
+        w, h, x, y = self._box(dx=0, dy=40)      # se 向下拖：主轴是 dy
+        self.assertEqual((w, h), (180, 90))
+
+    def test_size_is_clamped(self):
+        self.assertEqual(self._box(dx=10000)[0], 1000)
+        self.assertEqual(self._box(dx=-10000)[0], 10)
+
+
+class PinZoomBudgetTest(unittest.TestCase):
+    """钉图滚轮上限：硬顶 4×，超大图按像素预算收窄（避免大图缩放卡顿/闪烁）。"""
+
+    def test_hard_cap_for_small_images(self):
+        self.assertEqual(ocr_tools.pin_max_scale(800, 600, 0.8), 4.0)
+
+    def test_large_images_respect_pixel_budget(self):
+        for w, h, fit in ((1920, 1080, 0.6), (3840, 2160, 0.45),
+                          (7680, 4320, 0.11)):
+            scale = ocr_tools.pin_max_scale(w, h, fit)
+            self.assertGreaterEqual(scale, fit)
+            self.assertLessEqual(scale, 4.0)
+            if fit * fit * w * h <= ocr_tools.PIN_MAX_PIXELS:
+                self.assertLessEqual(
+                    scale * scale * w * h,
+                    ocr_tools.PIN_MAX_PIXELS * 1.0001)
+
+    def test_never_shrinks_below_fit(self):
+        self.assertGreaterEqual(ocr_tools.pin_max_scale(10000, 10000, 0.5), 0.5)
+
+
+class PinZoomRenderContractTest(unittest.TestCase):
+    """滚轮缩放不能每格都跑 LANCZOS 并同步改窗口：4K 图单帧要 0.2~0.4 秒，
+    连发滚轮时会整窗一顿一顿地闪。钉图必须真线程 mainloop，没有无头 Tk
+    可跑行为断言，所以这里锁源码里的关键路径。
+    """
+
+    def test_zoom_preview_is_fast_and_settles(self):
+        import inspect
+        src = inspect.getsource(ocr_tools.pin_image)
+        self.assertIn("Image.BILINEAR if fast else Image.LANCZOS", src)
+        self.assertIn("render_scale(target, fast=True)", src)
+        self.assertIn("root.after(16, flush_wheel)", src)
+        self.assertIn("PIN_SETTLE_MS, settle", src)
+
+    def test_zoom_anchors_on_tracked_rect(self):
+        import inspect
+        src = inspect.getsource(ocr_tools.pin_image)
+        self.assertIn('state["box"]', src)
+        self.assertIn("box[0] + box[2] // 2", src)
+
+    def test_zoom_callbacks_do_not_form_closure_cycle(self):
+        """render_scale ↔ schedule_settle ↔ settle 成环会把 Tk root 拖到别的
+        线程才被 GC，Tcl 解释器在错误线程析构 → Tcl_AsyncDelete 闪退
+        （2026-10 收尾时用真实钉图复现）。settle 只能单向挂在 flush_wheel
+        与 end_drag 上。"""
+        import inspect
+        src = inspect.getsource(ocr_tools.pin_image)
+        render_block = src[src.index("def render_scale"):src.index("def flush_wheel")]
+        settle_block = src[src.index("def settle"):src.index("def schedule_settle")]
+        self.assertNotIn("schedule_settle()", render_block)
+        self.assertNotIn("schedule_settle(", settle_block)
+
+
+class ArrowRenderingTest(unittest.TestCase):
+    """箭头观感契约：超采样抗锯齿（Tk 画布 / PIL 直画都是硬台阶）。"""
+
+    def test_rgba_has_antialiased_edges(self):
+        img, left, top = ocr_tools._arrow_rgba(0, 0, 200, 80, "#3b82f6")
+        self.assertIsNotNone(img)
+        self.assertLessEqual(left, 0)
+        self.assertLessEqual(top, 0)
+        values = list(img.getchannel("A").getdata())
+        self.assertTrue(any(0 < v < 255 for v in values),
+                        "边缘没有半透明像素＝没有抗锯齿")
+        self.assertTrue(any(v == 255 for v in values))
+
+    def test_path_rgba_has_antialiased_edges(self):
+        img, left, top = ocr_tools._path_rgba(
+            [(0, 0), (60, 50), (120, 20)], "#3b82f6")
+        self.assertIsNotNone(img)
+        values = list(img.getchannel("A").getdata())
+        self.assertTrue(any(0 < v < 255 for v in values),
+                        "笔迹斜边没有半透明像素＝没有抗锯齿")
+        self.assertTrue(any(v == 255 for v in values))
+
+    def test_rect_rgba_renders_outline(self):
+        img, left, top = ocr_tools._rect_rgba(0, 0, 160, 90, "#22c55e")
+        self.assertIsNotNone(img)
+        values = list(img.getchannel("A").getdata())
+        self.assertTrue(any(v == 255 for v in values))
+        self.assertIsNone(ocr_tools._rect_rgba(0, 0, 0, 0, "#22c55e")[0])
+
+    def test_reversed_drag_coords_do_not_raise(self):
+        # 从右往左 / 从下往上拖：PIL 的 rectangle/ellipse 要求 x1>=x0，
+        # 入口必须自己归一，否则拖动每一帧都抛 ValueError（2026-10 真实报错）
+        for fn in (ocr_tools._rect_rgba, ocr_tools._ellipse_rgba):
+            self.assertIsNotNone(fn(160, 90, 0, 0, "#22c55e")[0])
+            self.assertIsNotNone(fn(0, 90, 160, 0, "#22c55e")[0])
+            self.assertIsNotNone(fn(160, 0, 0, 90, "#22c55e")[0])
+
+    def test_ellipse_rgba_has_antialiased_edges(self):
+        img, left, top = ocr_tools._ellipse_rgba(0, 0, 200, 120, "#f5b609")
+        self.assertIsNotNone(img)
+        values = list(img.getchannel("A").getdata())
+        self.assertTrue(any(0 < v < 255 for v in values),
+                        "椭圆弧线没有半透明像素＝没有抗锯齿")
+        self.assertTrue(any(v == 255 for v in values))
+        # 退化的框不生成位图（拖动刚开始时不出「小点」）
+        self.assertIsNone(ocr_tools._ellipse_rgba(0, 0, 0, 0, "#f5b609")[0])
+
+    def test_export_is_antialiased(self):
+        from PIL import Image
+        base = Image.new("RGB", (260, 120), "white")
+        ann = {"type": "arrow", "x0": 20, "y0": 20, "x1": 240, "y1": 100,
+               "color": "#3b82f6"}
+        out = ocr_tools._render_annotations(base, [ann], 0, 0)
+        colors = set(out.getdata())
+        self.assertIn((255, 255, 255), colors)
+        # 直画多边形只有蓝/白两种颜色；抗锯齿会产生一串过渡色
+        self.assertGreater(len(colors), 20)
+        # 椭圆同理（与箭头共用超采样层）
+        oval = {"type": "ellipse", "x0": 20, "y0": 20, "x1": 240, "y1": 100,
+                "color": "#f5b609"}
+        out2 = ocr_tools._render_annotations(base, [oval], 0, 0)
+        self.assertGreater(len(set(out2.getdata())), 20)
+
+
+class NewAnnotationRenderingTest(unittest.TestCase):
+    """高亮 / 测距 / 序号：渲染存在、抗锯齿、导出不炸。"""
+
+    def test_measure_rgba_antialiased(self):
+        img, left, top = ocr_tools._measure_rgba(0, 0, 200, 80, "#3b82f6")
+        self.assertIsNotNone(img)
+        values = list(img.getchannel("A").getdata())
+        self.assertTrue(any(0 < v < 255 for v in values))
+        self.assertTrue(any(v == 255 for v in values))
+
+    def test_number_rgba_has_dark_circle_and_white_number(self):
+        img, left, top = ocr_tools._number_rgba(40, 40, 3)
+        self.assertIsNotNone(img)
+        colors = list(img.convert("RGB").getdata())
+        self.assertTrue(any(r > 240 and g > 240 and b > 240
+                            for r, g, b in colors), "缺白色数字")
+        self.assertTrue(any(r < 60 and g < 60 and b < 60
+                            for r, g, b in colors), "缺深色圆底")
+
+    def test_export_clips_annotations_at_edges(self):
+        # 测距文字会在线条上方、序号可能贴着选区边缘：越界部分裁剪而不是报错
+        from PIL import Image
+        base = Image.new("RGB", (100, 60), "white")
+        annots = [
+            {"type": "measure", "x0": 10, "y0": 5, "x1": 90, "y1": 5,
+             "color": "#3b82f6"},
+            {"type": "number", "x": 5, "y": 5, "n": 1, "color": "#1f2328"},
+            {"type": "spotlight", "x0": -20, "y0": -10, "x1": 50, "y1": 50},
+        ]
+        out = ocr_tools._render_annotations(base, annots, 0, 0)
+        self.assertEqual(out.size, (100, 60))
+
+    def test_export_spotlight_dims_outside_only(self):
+        from PIL import Image
+        base = Image.new("RGB", (240, 150), "white")
+        annots = [
+            {"type": "spotlight", "x0": 50, "y0": 30, "x1": 150, "y1": 90},
+            {"type": "measure", "x0": 20, "y0": 120, "x1": 210, "y1": 120,
+             "color": "#3b82f6"},
+            {"type": "number", "x": 170, "y": 100, "n": 1, "color": "#1f2328"},
+        ]
+        out = ocr_tools._render_annotations(base, annots, 0, 0)
+        self.assertEqual(out.getpixel((100, 60)), (255, 255, 255))  # 亮区不变
+        self.assertLess(out.getpixel((10, 10))[0], 200)             # 周围压暗
+        self.assertGreater(len(set(out.getdata())), 20)
+
+
+    def test_export_respects_stroke_width(self):
+        from PIL import Image
+        base = Image.new("RGB", (120, 60), "white")
+        thin = ocr_tools._render_annotations(base, [
+            {"type": "rect", "x0": 20, "y0": 20, "x1": 100, "y1": 40,
+             "color": "#000000", "width": 2}], 0, 0)
+        thick = ocr_tools._render_annotations(base, [
+            {"type": "rect", "x0": 20, "y0": 20, "x1": 100, "y1": 40,
+             "color": "#000000", "width": 6}], 0, 0)
+        inked = lambda im: sum(1 for p in im.getdata() if p != (255, 255, 255))
+        self.assertGreater(inked(thick), inked(thin))
+
+    def test_tool_toggle_and_stroke_controls_source_contract(self):
+        # 这些是 Tk 闭包行为：没有无头断言，锁住关键入口防止被删/改回去
+        import inspect
+        src = inspect.getsource(ocr_tools)
+        self.assertIn('if st.get("tool") == act', src)   # 再点已选工具=取消
+        self.assertIn("def apply_stroke", src)
+        self.assertIn("def apply_brush", src)
+        self.assertIn('return "width"', src)
+        self.assertIn('"brush"', src)
+        # 画完不要自动选中新标注（用户明确不要每次出现虚线框）
+        self.assertNotIn('select_annot(len(st["annots"]) - 1)', src)
+
+
+class SnipToolIconsTest(unittest.TestCase):
+    def test_new_tools_registered_and_toolbar_renders(self):
+        acts = [act for _label, act in ocr_tools._SNIP_TOOLS]
+        for act in ("highlight", "measure", "number"):
+            self.assertIn(act, acts)
+        from vigil.tools import snip_toolbar
+        tb = snip_toolbar.build(acts, ocr_tools._SNIP_COLORS,
+                                [a for _l, a in ocr_tools._SNIP_ACTIONS])
+        self.assertGreater(tb["w"], 0)
+        self.assertIsNotNone(tb["image"])
+
+
 if __name__ == "__main__":
     unittest.main()

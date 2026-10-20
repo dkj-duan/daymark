@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Popconfirm, Space, Spin, Tag, Tooltip } from 'antd';
 import {
-  AimOutlined, CameraOutlined, CopyOutlined, FileImageOutlined,
+  AimOutlined, CameraOutlined, CloseCircleOutlined, CopyOutlined, FileImageOutlined,
   PushpinOutlined, ReloadOutlined, ScissorOutlined, TranslationOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
@@ -24,6 +24,9 @@ export default function ScreenshotPage() {
   const [snipping, setSnipping] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);
+  /* 本页钉出去的钉图数量：钉图窗是独立 Toplevel，页面不知道用户有没有双击关掉，
+     所以只做「这次钉过」的提示与一键清空（关闭回执以接口返回的 closed 为准） */
+  const [pinnedCount, setPinnedCount] = useState(0);
   const [ocrErr, setOcrErr] = useState('');
   const [trans, setTrans] = useState('');       // AI 译文（空 = 未翻译）
   const [transBusy, setTransBusy] = useState(false);
@@ -168,11 +171,23 @@ export default function ScreenshotPage() {
     setPinBusy(true);
     try {
       await api('POST', '/api/ocr/pin', { image: img.split(',')[1] || '', title: '截图钉住' });
-      message.success('已钉到桌面（双击图可关闭）');
+      setPinnedCount((n) => n + 1);
+      message.success('已钉到桌面（拖拽边角或滚轮缩放，双击图可关闭，也可在这里一键关闭全部钉图）');
     } catch (e) {
       message.error(e.message || '钉图失败');
     } finally {
       setPinBusy(false);
+    }
+  };
+
+  const closePins = async () => {
+    try {
+      const r = await api('POST', '/api/ocr/pin/close', {});
+      setPinnedCount(0);
+      if (r.closed) message.success(`已关闭 ${r.closed} 张桌面钉图`);
+      else message.info('桌面已没有钉图');
+    } catch (e) {
+      message.error(e.message || '关闭钉图失败');
     }
   };
 
@@ -221,12 +236,19 @@ export default function ScreenshotPage() {
         onClick={() => fileRef.current?.click()}>
         选择图片
       </Button>
-      <Tooltip title="把当前截图钉在桌面最顶层，双击关闭">
+      <Tooltip title="把当前截图钉在桌面最顶层，拖拽边角或滚轮缩放，双击关闭">
         <Button size={size} icon={<PushpinOutlined />} loading={pinBusy}
           disabled={!img} onClick={pinToDesktop}>
           钉到桌面
         </Button>
       </Tooltip>
+      {pinnedCount > 0 && (
+        <Tooltip title="一键关闭本次钉到桌面的全部截图（双击单张也能关）">
+          <Button size={size} icon={<CloseCircleOutlined />} onClick={closePins}>
+            关闭钉图
+          </Button>
+        </Tooltip>
+      )}
     </>
   );
 

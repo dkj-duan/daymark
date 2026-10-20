@@ -9,7 +9,11 @@ PIL 超采样绘制，Tk 侧只贴图和接线。
 """
 from __future__ import annotations
 
+import os
+
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from ..paths import static_dir
 
 # ---------- 逻辑尺寸（会再乘 DPI scale） ----------
 TB_H = 46              # 主工具条高度
@@ -79,69 +83,193 @@ def _font(size: int, bold: bool = False):
     return ImageFont.load_default()
 
 
+_ICON_FONTS: dict = {}
+_GLYPH_INK_CACHE: dict = {}
+# 字形按墨迹最长边统一到字号的 84%：Material 字形在同一字号下墨迹宽度从
+# 10px 到 18px 不等（关闭/勾选很小、扫描框很大），只居中不缩放会看起来
+# 大小不一（用户反馈）。取 84% 是 34px 按钮里留出均匀呼吸感的经验值。
+_ICON_INK_RATIO = 0.84
+# 现成图标：Material Symbols Outlined（Apache-2.0）子集。
+# 实例化参数 FILL=0 / wght=300 / opsz=24，源文件在
+# frontend/public/fonts/snip-icons.ttf（构建时复制到 vigil/static/fonts）。
+# 只子集化用到的 15 个字形（约 3KB），缺文件时回退到手绘线稿。
+_ICON_FONT_REL = ("fonts", "snip-icons.ttf")
+_ICON_GLYPHS = {
+    "rect": 0xEB36,       # square
+    "ellipse": 0xEF4A,    # circle
+    "arrow": 0xF8CE,      # arrow_outward
+    "pen": 0xF097,        # edit（铅笔）
+    "highlight": 0xE3DC,  # filter_center_focus（聚光灯）
+    "measure": 0xE41C,    # straighten（标尺）
+    "number": 0xE242,     # format_list_numbered
+    "mosaic": 0xE3EC,     # grid_on
+    "text": 0xE262,       # text_fields
+    "undo": 0xE166,
+    "pin": 0xF10D,        # push_pin
+    "ocr": 0xE5FA,        # document_scanner
+    "save": 0xF090,       # download
+    "close": 0xE5CD,
+    "done": 0xE668,
+}
+# X / 勾选墨迹的视觉重量偏大，等比归一后会压过工具图标，略收；
+# 标尺与图钉本身又窄又扁，略放。其余统一按 _ICON_INK_RATIO。
+_ICON_INK_RATIOS = {
+    _ICON_GLYPHS["close"]: 0.74,
+    _ICON_GLYPHS["done"]: 0.78,
+    _ICON_GLYPHS["measure"]: 0.90,
+    _ICON_GLYPHS["pin"]: 0.90,
+}
+
+
+def _icon_font(size: int):
+    """加载随包的 Material Symbols 子集；缺文件返回 None（调用方回退手绘）。"""
+    key = max(8, int(size))
+    if key in _ICON_FONTS:
+        return _ICON_FONTS[key] or None
+    path = os.path.join(static_dir(), *_ICON_FONT_REL)
+    try:
+        font = ImageFont.truetype(path, key)
+    except Exception:
+        font = None
+    _ICON_FONTS[key] = font or False
+    return font
+
+
+def _glyph_ink(code: int, s):
+    """取字形墨迹图，最长边缩放到字号的固定比例；字体缺席返回 None。"""
+    ratio = _ICON_INK_RATIOS.get(code, _ICON_INK_RATIO)
+    target = max(1, int(round(s * ratio)))
+    key = (code, target)
+    cached = _GLYPH_INK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    render_px = max(16, int(round(s * 2)))
+    font = _icon_font(render_px)
+    if font is None:
+        return None
+    box = render_px * 2
+    raw = Image.new("L", (box, box), 0)
+    ImageDraw.Draw(raw).text((render_px * 0.4, render_px * 0.4), chr(code),
+                             font=font, fill=255)
+    bbox = raw.getbbox()
+    if not bbox:
+        return None
+    ink = raw.crop(bbox)
+    ratio = target / max(ink.size)
+    size = (max(1, round(ink.width * ratio)), max(1, round(ink.height * ratio)))
+    if size != ink.size:
+        ink = ink.resize(size, Image.LANCZOS)
+    _GLYPH_INK_CACHE[key] = ink
+    return ink
+
+
+def _draw_glyph(d, code: int, cx, cy, s, color) -> bool:
+    """用随包图标字体画一枚字形（墨迹等比归一后居中）；字体缺席返回 False。"""
+    ink = _glyph_ink(code, s)
+    if ink is None:
+        return False
+    x = int(round(cx - ink.width / 2))
+    y = int(round(cy - ink.height / 2))
+    d.bitmap((x, y), ink, fill=color)
+    return True
+
+
 def _draw_icon(d, act, cx, cy, s, color):
-    """在 (cx, cy) 画 s×s 的线性图标（坐标已乘超采样倍率）。"""
-    w = max(1, int(round(s * 0.105)))
+    """在 (cx, cy) 画 s×s 的图标（坐标已乘超采样倍率）。
+
+    通用动作优先用系统 Fluent 图标字体（造型成熟统一），字体缺席/无对应
+    字形时回退到手绘线稿（圆头线帽、统一描边）。
+    """
+    glyph = _ICON_GLYPHS.get(act)
+    if glyph and _draw_glyph(d, glyph, cx, cy, s, color):
+        return
+    w = max(1, int(round(s * 0.082)))
 
     def p(x, y):
         return (cx + x * s, cy + y * s)
 
+    def seg(a, b, width=None, fill=None):
+        """圆头线段：PIL 的 line 是方头，端点补圆才不显生硬。"""
+        c = fill or color
+        wd = width or w
+        d.line([a, b], fill=c, width=wd)
+        r = wd / 2.0
+        for x, y in (a, b):
+            d.ellipse([x - r, y - r, x + r, y + r], fill=c)
+
     if act == "rect":
         d.rounded_rectangle([cx - .42 * s, cy - .32 * s, cx + .42 * s, cy + .32 * s],
-                            radius=.09 * s, outline=color, width=w)
+                            radius=.1 * s, outline=color, width=w)
     elif act == "ellipse":
-        d.ellipse([cx - .42 * s, cy - .33 * s, cx + .42 * s, cy + .33 * s],
+        d.ellipse([cx - .42 * s, cy - .34 * s, cx + .42 * s, cy + .34 * s],
                   outline=color, width=w)
     elif act == "arrow":
-        d.line([p(-.42, .36), p(.22, -.22)], fill=color, width=w)
-        d.polygon([p(.44, -.44), p(.04, -.22), p(.28, .02)], fill=color)
+        seg(p(-.4, .36), p(.2, -.2))
+        d.polygon([p(.44, -.44), p(.04, -.24), p(.26, .0)], fill=color)
     elif act == "pen":
-        # 铅笔剪影：粗笔身 + 圆锥笔尖 + 分界线
-        a = p(.435, -.265)
-        b = p(.265, -.435)
-        c = p(-.165, -.005)
-        dd = p(.005, .165)
-        d.polygon([a, b, c, dd], fill=color)
-        d.polygon([dd, c, p(-.45, .45)], fill=color)
-        d.line([dd, c], fill=(255, 255, 255, 130),
-               width=max(1, int(round(.06 * s))))
+        # 线稿铅笔：笔身轮廓 + 实心笔尖（斜向右上）
+        a, b = p(-.16, .32), p(-.30, .18)      # 笔尖一侧的两角
+        c, dd = p(.30, -.18), p(.16, -.32)     # 尾部两角
+        d.polygon([a, c, dd, b], outline=color, width=w)
+        d.polygon([b, a, p(-.46, .46)], fill=color)
+    elif act == "highlight":
+        # 聚光灯：外圈框 + 中间亮块
+        d.rounded_rectangle([cx - .42 * s, cy - .3 * s, cx + .42 * s, cy + .3 * s],
+                            radius=.08 * s, outline=color, width=w)
+        d.rectangle([cx - .18 * s, cy - .12 * s, cx + .18 * s, cy + .12 * s],
+                    fill=color)
+    elif act == "measure":
+        seg(p(-.42, -.08), p(.42, -.08))
+        seg(p(-.42, -.3), p(-.42, .14))
+        seg(p(.42, -.3), p(.42, .14))
+    elif act == "number":
+        d.ellipse([cx - .3 * s, cy - .3 * s, cx + .3 * s, cy + .3 * s],
+                  fill=color)
+        seg(p(-.08, -.11), p(.01, -.19), fill=WHITE)
+        seg(p(.01, -.19), p(.01, .15), fill=WHITE)
+        seg(p(-.08, .15), p(.1, .15), fill=WHITE)   # 数字 1 的底座
     elif act == "mosaic":
-        cell = .09 * s
+        cell, step = .075 * s, .24 * s
         for gy in (-1, 0, 1):
             for gx in (-1, 0, 1):
-                x, y = cx + gx * .25 * s, cy + gy * .25 * s
+                x, y = cx + gx * step, cy + gy * step
                 d.rectangle([x - cell, y - cell, x + cell, y + cell], fill=color)
     elif act == "text":
-        d.line([p(-.38, -.34), p(.38, -.34)], fill=color, width=w)
-        d.line([p(0, -.34), p(0, .38)], fill=color, width=w)
+        # 带衬线的 T
+        seg(p(-.36, -.32), p(.36, -.32))
+        seg(p(0, -.32), p(0, .36))
+        seg(p(-.14, .36), p(.14, .36))
     elif act == "undo":
-        d.arc([cx - .38 * s, cy - .3 * s, cx + .38 * s, cy + .42 * s],
-              start=35, end=320, fill=color, width=w)
-        d.polygon([p(-.44, -.2), p(-.12, -.36), p(-.12, -.02)], fill=color)
+        d.arc([cx - .4 * s, cy - .32 * s, cx + .4 * s, cy + .42 * s],
+              start=40, end=320, fill=color, width=w)
+        d.polygon([p(-.46, -.2), p(-.12, -.36), p(-.12, -.02)], fill=color)
     elif act == "pin":
-        d.rounded_rectangle([cx - .29 * s, cy - .42 * s,
-                             cx + .29 * s, cy - .15 * s],
-                            radius=.07 * s, fill=color)
-        d.line([p(0, -.15), p(0, .28)], fill=color, width=w)
-        d.polygon([p(0, .44), p(-.09, .28), p(.09, .28)], fill=color)
+        # 图钉：顶帽 + 颈 + 底盘 + 针
+        seg(p(-.2, -.34), p(.2, -.34))
+        seg(p(-.13, -.34), p(-.13, -.08))
+        seg(p(.13, -.34), p(.13, -.08))
+        seg(p(-.24, -.08), p(.24, -.08))
+        seg(p(0, -.08), p(0, .4))
     elif act == "ocr":
-        for sx, sy, dx, dy in ((-.42, -.42, 1, 1), (.42, -.42, -1, 1),
-                               (-.42, .42, 1, -1), (.42, .42, -1, -1)):
-            d.line([p(sx, sy), p(sx + .2 * dx, sy)], fill=color, width=w)
-            d.line([p(sx, sy), p(sx, sy + .2 * dy)], fill=color, width=w)
-        d.line([p(-.18, -.08), p(.18, -.08)], fill=color, width=w)
-        d.line([p(0, -.08), p(0, .3)], fill=color, width=w)
+        for sx, sy, dx, dy in ((-.4, -.4, 1, 1), (.4, -.4, -1, 1),
+                               (-.4, .4, 1, -1), (.4, .4, -1, -1)):
+            seg(p(sx, sy), p(sx + .18 * dx, sy))
+            seg(p(sx, sy), p(sx, sy + .18 * dy))
+        seg(p(-.14, .12), p(0, -.14))
+        seg(p(0, -.14), p(.14, .12))
+        seg(p(-.08, .02), p(.08, .02))
     elif act == "save":
-        d.line([p(0, -.4), p(0, .1)], fill=color, width=w)
-        d.polygon([p(0, .28), p(-.22, .04), p(.22, .04)], fill=color)
-        d.line([p(-.38, .16), p(-.38, .38), p(.38, .38), p(.38, .16)],
-               fill=color, width=w)
+        seg(p(0, -.38), p(0, .1))
+        d.polygon([p(0, .28), p(-.2, .02), p(.2, .02)], fill=color)
+        seg(p(-.36, .14), p(-.36, .36))
+        seg(p(-.36, .36), p(.36, .36))
+        seg(p(.36, .36), p(.36, .14))
     elif act == "close":
-        d.line([p(-.3, -.3), p(.3, .3)], fill=color, width=w)
-        d.line([p(.3, -.3), p(-.3, .3)], fill=color, width=w)
+        seg(p(-.3, -.3), p(.3, .3))
+        seg(p(.3, -.3), p(-.3, .3))
     elif act == "done":
-        d.line([p(-.36, 0), p(-.08, .3), p(.38, -.3)], fill=color, width=w,
-               joint="curve")
+        seg(p(-.36, 0), p(-.08, .28))
+        seg(p(-.08, .28), p(.38, -.3))
 
 
 def _main_items(tools, actions):
@@ -156,12 +284,14 @@ def _main_items(tools, actions):
 
 def _ctx_items(colors, text_sizes, context):
     items = []
-    if context == "text":
+    prefix = {"text": "size", "width": "width", "brush": "brush"}.get(context)
+    if prefix:
         for label, value in text_sizes or []:
-            items.append((f"size:{int(value)}", "size", SIZE_W, str(label)))
+            items.append((f"{prefix}:{int(value)}", "size", SIZE_W, str(label)))
         items.append(("sep", "sep", 0, None))
-    for color in colors:
-        items.append((f"chip:{color}", "chip", CHIP_BOX, color))
+    if context != "brush":      # 马赛克只有笔刷大小，颜色对它没有意义
+        for color in colors:
+            items.append((f"chip:{color}", "chip", CHIP_BOX, color))
     return items
 
 
@@ -188,6 +318,13 @@ def _text_center(d, text, cx, cy, font, fill):
             cy - (box[3] - box[1]) / 2 - box[1]), text, font=font, fill=fill)
 
 
+def _size_dot_radius(kind, value):
+    """宽度/笔刷档位的圆点半径（逻辑 px）：点径随粗细放大，代替数字。"""
+    if kind == "brush":
+        return max(2.5, min(9.0, float(value) * 0.225))
+    return max(2.0, min(7.5, float(value) + 0.5))
+
+
 def build(tools, colors, actions, *, selected_tool=None, selected_color=None,
           hover=None, undo_enabled=True, scale=1.0, context="color",
           text_sizes=None, text_size=None):
@@ -198,7 +335,7 @@ def build(tools, colors, actions, *, selected_tool=None, selected_color=None,
     """
     scale = max(1.0, min(2.5, float(scale or 1.0)))
     main_w, main_items = _layout(_main_items(tools, actions), TB_H)
-    has_ctx = context in ("text", "color")
+    has_ctx = context in ("text", "color", "width", "brush")
     ctx_w, ctx_items = (_layout(_ctx_items(colors, text_sizes, context), CTX_H)
                         if has_ctx else (0, []))
     width_l = max(main_w, ctx_w)
@@ -305,8 +442,8 @@ def build(tools, colors, actions, *, selected_tool=None, selected_color=None,
 
         if is_selected or is_done:
             icon_color = ACCENT
-        elif is_close and is_hover:
-            icon_color = DANGER
+        elif is_close:
+            icon_color = DANGER      # 关闭固定红、确认固定绿（参考主流截图工具）
         elif disabled:
             icon_color = MUTED
         else:
@@ -355,7 +492,14 @@ def build(tools, colors, actions, *, selected_tool=None, selected_color=None,
             fill = TEXT
         else:
             fill = TEXT2
-        _text_center(d, it["label"], cx, cy, size_font, fill)
+        if act.startswith(("width:", "brush:")):
+            prefix = act.split(":", 1)[0]
+            r = _size_dot_radius(prefix, value) * scale * SS
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=fill,
+                      outline=SWATCH_BORDER,
+                      width=max(1, int(round(scale * SS))))
+        else:
+            _text_center(d, it["label"], cx, cy, size_font, fill)
 
     image = canvas.resize((width + pad * 2, height + pad * 2), Image.LANCZOS)
     return {"w": width, "h": height, "pad": pad, "image": image,

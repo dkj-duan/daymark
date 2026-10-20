@@ -45,6 +45,46 @@ class ToolbarLayoutTest(unittest.TestCase):
             self.assertIn(f"size:{value}", acts)
         self.assertEqual(len([a for a in acts if a.startswith("chip:")]), 8)
 
+    def test_width_context_adds_width_buttons(self):
+        tb = T.build(TOOLS, COLORS, ACTIONS, scale=1.0, context="width",
+                     text_sizes=[("2", 2), ("3", 3), ("6", 6)], text_size=3)
+        acts = [b["act"] for b in tb["buttons"]]
+        for _label, value in [("2", 2), ("3", 3), ("6", 6)]:
+            self.assertIn(f"width:{value}", acts)
+        self.assertEqual(len([a for a in acts if a.startswith("chip:")]), 8)
+
+    def test_brush_context_hides_color_chips(self):
+        tb = T.build(TOOLS, COLORS, ACTIONS, scale=1.0, context="brush",
+                     text_sizes=[("16", 16), ("28", 28)], text_size=28)
+        acts = [b["act"] for b in tb["buttons"]]
+        self.assertIn("brush:28", acts)
+        self.assertEqual(len([a for a in acts if a.startswith("chip:")]), 0)
+
+    def test_width_and_brush_use_size_dots_not_numbers(self):
+        """线宽/笔刷档位用圆点大小表达，不再画数字；文字档仍画小/中/大。"""
+        labels = []
+        orig = T._text_center
+        T._text_center = lambda *args, **kw: labels.append(args[1])
+        try:
+            T.build(TOOLS, COLORS, ACTIONS, scale=1.0, context="width",
+                    text_sizes=[("2", 2), ("3", 3), ("6", 6)], text_size=3)
+            T.build(TOOLS, COLORS, ACTIONS, scale=1.0, context="brush",
+                    text_sizes=[("16", 16), ("28", 28)], text_size=28)
+            T.build(TOOLS, COLORS, ACTIONS, scale=1.0, context="text",
+                    text_sizes=SIZES, text_size=18)
+        finally:
+            T._text_center = orig
+        self.assertEqual(labels, ["小", "中", "大"])
+
+    def test_size_dot_radius_grows_and_fits_button(self):
+        widths = [T._size_dot_radius("width", v) for v in (2, 3, 4, 6)]
+        brushes = [T._size_dot_radius("brush", v) for v in (16, 28, 40)]
+        self.assertEqual(widths, sorted(widths))
+        self.assertEqual(brushes, sorted(brushes))
+        self.assertLess(widths[0], widths[-1])
+        self.assertLess(brushes[0], brushes[-1])
+        self.assertLessEqual(max(widths + brushes) * 2, T.SIZE_H - 4)
+
     def test_buttons_inside_and_not_overlapping(self):
         tb = _build()
         self.assertGreater(tb["w"], 0)
@@ -80,11 +120,49 @@ class ToolbarLayoutTest(unittest.TestCase):
         self.assertGreaterEqual(scale, 1.0)
         self.assertLessEqual(scale, 2.5)
 
+    def test_bundled_material_icon_font(self):
+        # 工具条图标来自随包的 Material Symbols 子集，字体/许可证缺一不可
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        font_path = os.path.join(root, "frontend", "public", "fonts", "snip-icons.ttf")
+        license_path = os.path.join(
+            root, "frontend", "public", "fonts", "LICENSE-material-symbols.txt")
+        self.assertTrue(os.path.isfile(font_path), font_path)
+        self.assertGreater(os.path.getsize(font_path), 1000)
+        self.assertTrue(os.path.isfile(license_path), license_path)
+        font = T._icon_font(36)
+        self.assertIsNotNone(font)
+        self.assertTrue(
+            str(getattr(font, "path", "")).replace("\\", "/")
+            .endswith("fonts/snip-icons.ttf"))
+
     def test_tooltip_renders(self):
         img = T.render_tooltip("识字", 1.0)
         self.assertGreater(img.width, 1)
         self.assertGreater(img.height, 1)
         self.assertEqual(img.mode, "RGBA")
+
+    def test_glyph_ink_is_optically_normalized(self):
+        """图标墨迹按最长边归一，避免同一字号下看起来大小不一。"""
+        s = 36
+        for act, code in T._ICON_GLYPHS.items():
+            ink = T._glyph_ink(code, s)
+            self.assertIsNotNone(ink, act)
+            ratio = T._ICON_INK_RATIOS.get(code, T._ICON_INK_RATIO)
+            self.assertAlmostEqual(max(ink.size), s * ratio, delta=1.0, msg=act)
+            self.assertIs(T._glyph_ink(code, s), ink, "同尺寸应命中缓存")
+
+    def test_glyph_is_drawn_centered_on_ink(self):
+        from PIL import Image, ImageDraw
+        size = 80
+        for act, code in T._ICON_GLYPHS.items():
+            img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            drawn = T._draw_glyph(ImageDraw.Draw(img), code, size / 2, size / 2,
+                                  36, (20, 20, 20, 255))
+            self.assertTrue(drawn, act)
+            box = img.getbbox()
+            self.assertIsNotNone(box, act)
+            self.assertLessEqual(abs((box[0] + box[2]) / 2 - size / 2), 1.0, act)
+            self.assertLessEqual(abs((box[1] + box[3]) / 2 - size / 2), 1.0, act)
 
 
 class ToolbarContractTest(unittest.TestCase):
