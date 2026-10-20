@@ -29,7 +29,7 @@
 .brand-mark svg { display: none; }
 .brand-name {
   font-family: var(--font-brand-cn);
-  font-size: 18px; font-weight: 500; line-height: 1.25; letter-spacing: .04em;
+  font-size: 18px; font-weight: 700; line-height: 1.25; letter-spacing: .04em;
   color: var(--text);
 }
 .brand-sub { font-size: 11px; color: var(--text3); }
@@ -93,9 +93,10 @@
               width var(--dur) var(--ease);
 }
 .nav-new:hover .nav-new-caret { opacity: .6; }
-/* 折叠态：只留图标（40×40 命中区），文字/箭头让出宽度，避免布局跳动 */
+/* 折叠态：只留图标（40×40 命中区），文字/箭头让出宽度，避免布局跳动；
+   竖排里居中，与下方折叠开关的间距由 .side-actions 的 gap 负责 */
 .app-side.collapsed .nav-new {
-  width: 40px; height: 40px; margin: 0 auto 6px; padding: 0; justify-content: center; gap: 0;
+  width: 40px; height: 40px; margin: 0 auto; padding: 0; justify-content: center; gap: 0;
 }
 .app-side.collapsed .nav-new-label { max-width: 0; opacity: 0; }
 .app-side.collapsed .nav-new-caret { width: 0; opacity: 0; overflow: hidden; }
