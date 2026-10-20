@@ -147,6 +147,8 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
       }
       onCancel={onClose}
       width={640}
+      /* 表单体限高内部滚动：高级选项全展开也不超出视口（之前展开后续期命令被顶出屏幕） */
+      styles={{ body: { maxHeight: 'calc(100vh - 240px)', overflowY: 'auto', paddingRight: 6 } }}
       footer={
         <Space style={{ justifyContent: 'space-between', width: '100%' }}>
           <Button icon={<ThunderboltOutlined />} onClick={doTest} loading={testing}>测试一下</Button>
@@ -202,7 +204,10 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
             </Form.Item>
           </Col>
           <Col span={8}>
-            <Form.Item name="timeout" label="超时" rules={[{ required: true }]}>
+            <Form.Item
+              name="timeout" label="超时" rules={[{ required: true }]}
+              extra={type === 'domain' ? 'WHOIS 查询较慢，建议 8 秒以上' : undefined}
+            >
               <InputNumber min={1} max={300} style={{ width: '100%' }} addonAfter="秒" />
             </Form.Item>
           </Col>
@@ -283,7 +288,7 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
                 </Form.Item>
                 <Form.Item
                   name="renew_cmd" label="续期命令（可选）"
-                  extra='详情页的「立即续期」按钮会以当前用户身份在本机执行它，输出会回执到界面；留空则不显示该按钮'
+                  extra='详情页会出现「立即续期」按钮，以当前用户身份在本机执行并回执输出'
                 >
                   <Input placeholder='certbot renew --deploy-hook "nginx -s reload"' />
                 </Form.Item>

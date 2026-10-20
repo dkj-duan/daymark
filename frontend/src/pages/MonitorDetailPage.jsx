@@ -35,6 +35,19 @@ const fmtInterval = (sec) => {
 function useRedraw(draw, data) {
   const ref = useRef(null);
   const prev = useRef('');
+  /* 图表尺寸取自容器实测宽高：窗口/全屏切换后按最新尺寸重画（防抖），
+     否则最大化窗口后曲线还是旧尺寸，右侧留一条空白 */
+  const latest = useRef(draw);
+  latest.current = draw;
+  useEffect(() => {
+    let timer = null;
+    const onResize = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (ref.current) latest.current(ref.current); }, 150);
+    };
+    window.addEventListener('resize', onResize);
+    return () => { window.removeEventListener('resize', onResize); clearTimeout(timer); };
+  }, []);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;

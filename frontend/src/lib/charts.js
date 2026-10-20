@@ -99,7 +99,9 @@ export function sparkline(container, points, opts = {}) {
 export function lineChart(container, points, opts = {}) {
   container.innerHTML = '';
   const w = Math.max(container.clientWidth || 640, 240);
-  const h = opts.height || 260;
+  /* 高度优先取容器实际高度（详情页一屏布局让图表随窗口伸缩），
+     没量到（初次挂载/隐藏）再落回 260，并夹在合理区间防极端窗口 */
+  const h = opts.height || Math.max(170, Math.min(340, container.clientHeight || 260));
   const padL = 52, padR = 14, padT = 16, padB = 28;
   const svg = el('svg', { viewBox: `0 0 ${w} ${h}`, width: '100%', height: h });
   container.style.position = 'relative';
