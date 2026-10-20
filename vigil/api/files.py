@@ -503,6 +503,8 @@ class FilesApiMixin:
         return 200, {
             "ok": True,
             "running": bool(state["running"]),
+            # 已收到停止请求、扫描线程还没退：前端据此显示「正在停止」而不是继续报进度
+            "stopping": bool(state.get("stop")) and bool(state["running"]),
             "phase": state.get("phase", ""),
             "scanned": state.get("scanned", 0),
             "current": state.get("current", ""),
@@ -754,7 +756,8 @@ class FilesApiMixin:
             if out["errors"]:
                 err = f"{len(out['errors'])} 个目录读取失败（示例：{out['errors'][0]}）"
             with _dupes_lock:
-                _dupes_state.update(running=False, phase="done",
+                _dupes_state.update(running=False,
+                                    phase="stopped" if out["stopped"] else "done",
                                     groups=out["groups"],
                                     group_total=out["group_total"],
                                     wasted=out["wasted"], scanned=out["scanned"],
@@ -772,6 +775,8 @@ class FilesApiMixin:
             with _dupes_lock:
                 _dupes_state.update(running=False, phase="done")
             state["running"] = False
+        # 已收到停止请求、线程还没退：前端据此把按钮切成「停止中」
+        state["stopping"] = bool(state.get("stop")) and bool(state["running"])
         return 200, {"ok": True, **state}
 
     def files_dupes_stop(self, match, query, body):

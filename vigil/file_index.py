@@ -27,6 +27,9 @@ log = logging.getLogger("vigil.file_index")
 
 BATCH_ROWS = 800          # 每批落库条数
 BATCH_TOUCH = 400         # seen 集合写入批次
+# 目录内也查停止：一个目录可能有十万级条目（缓存/资源目录），只在目录
+# 边界查会让「停止」看起来完全没反应（2026-10 用户反馈重建时停不下来）
+STOP_CHECK_EVERY = 200
 MAX_ROOTS = 20
 MAX_ERRORS = 50           # 扫描错误回执的条数上限（超出只计数）
 
@@ -123,7 +126,8 @@ def scan(storage, roots, custom_excludes=(), on_progress=None, should_stop=None,
     content_budget_mb 正文索引全局预算（MB，0 = 不限）：到顶本轮停止摄取并置
                       stats["content_capped"]（明示，不静默）
     on_progress(scanned, current_dir)  节流回调（扫描线程里调用）
-    should_stop() -> bool              返回 True 时在当前目录边界收尾；中断的
+    should_stop() -> bool              返回 True 时在当前条目批次边界收尾
+                                       （目录内最多再扫 STOP_CHECK_EVERY 条）；中断的
                                        这一轮跳过陈旧行清理并置 stats["aborted"]
                                        （语义见 _scan_root 收尾注释）
     """
@@ -198,7 +202,12 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
         except OSError as e:
             _note_error(stats, f"无法读取：{current}（{e}）")
             continue
-        for entry in entries:
+        for pos, entry in enumerate(entries):
+            # 目录内分段查停止（目录边界刚查过，pos=0 不重复调）：
+            # 一次 scandir 的条目可能非常多，不能等整目录走完才响应
+            if should_stop and pos and pos % STOP_CHECK_EVERY == 0 and should_stop():
+                aborted = True
+                break
             try:
                 st = entry.stat(follow_symlinks=False)
                 is_dir = entry.is_dir(follow_symlinks=False)
@@ -249,6 +258,8 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
                 seen = []
             if on_progress and stats["scanned"] % 400 == 0:
                 on_progress(stats["scanned"], current)
+        if aborted:
+            break
     if rows:
         stats["updated"] += storage.file_index_upsert_batch(rows)
     if seen:

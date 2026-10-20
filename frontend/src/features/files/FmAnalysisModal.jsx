@@ -2,7 +2,7 @@
 
    查重结果里的「保留 1 个，其余回收站」走既有删除接口（进回收站可还原），
    删完就地修剪结果列表，不用重扫。 */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Input, InputNumber, Modal, Radio } from 'antd';
 import { FolderOpenOutlined } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
@@ -18,6 +18,8 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
   const [large, setLarge] = useState(null);
   const [sizes, setSizes] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);  // 停止请求已发出、线程还没退
+  const stopNoticeRef = useRef(false);
   const [barsIn, setBarsIn] = useState(false);
 
   /* 占比条入场：先 0 宽、挂载后再放到目标宽，过渡才能真正播出来
@@ -38,6 +40,8 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
     setDupes(null);
     setLarge(null);
     setSizes(null);
+    setStopping(false);
+    stopNoticeRef.current = false;
     // 先取一次残留状态（比如上次没关就退出，任务其实还在跑）
     api('GET', '/api/files/dupes/status').then(setDupes).catch(() => {});
   }, [open, initialDir]);
@@ -64,6 +68,16 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
     }, 1200);
     return () => clearInterval(t);
   }, [dupes?.running]);
+
+  /* 停止请求发出后等轮询确认收尾：线程真正退出（phase=stopped）才给回执 */
+  useEffect(() => {
+    if (dupes?.running) return;
+    if (stopping) setStopping(false);
+    if (stopNoticeRef.current) {
+      stopNoticeRef.current = false;
+      if (dupes?.phase === 'stopped') message.success('查重已停止，已找到的结果会保留');
+    }
+  }, [dupes?.running, dupes?.phase, stopping, message]);
 
   /* 大文件 / 目录占用：切到页签时惰性拉取一次 */
   useEffect(() => {
@@ -97,8 +111,16 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
   };
 
   const stopDupes = () => {
+    if (stopping) return;
+    setStopping(true);
+    stopNoticeRef.current = true;
     api('POST', '/api/files/dupes/stop', {})
-      .catch(() => message.warning('停止请求失败，可稍后再试'));
+      .then(() => message.info('正在停止：当前目录 / 文件收尾后退出，已找到的结果会保留'))
+      .catch(() => {
+        setStopping(false);
+        stopNoticeRef.current = false;
+        message.warning('停止请求失败，可稍后再试');
+      });
   };
 
   const pickDupesDir = async () => {
@@ -189,7 +211,11 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
               onChange={(v) => setMinKb(v ?? 16)} />
             <span className="fm-muted">KB</span>
             {dupes?.running ? (
-              <Button size="small" danger onClick={stopDupes}>停止</Button>
+              <Button size="small" danger onClick={stopDupes}
+                loading={stopping || dupes.stopping}
+                disabled={stopping || dupes.stopping}>
+                {stopping || dupes.stopping ? '停止中' : '停止'}
+              </Button>
             ) : (
               <Button size="small" type="primary" loading={busy} onClick={startDupes}>
                 开始查重
@@ -199,9 +225,18 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
           {dupes?.running ? <div className="fm-an-pulse" aria-hidden="true" /> : null}
           <div className="fm-status">
             {dupes?.running ? (
-              <span>
-                扫描中：已检查 {dupes.scanned} 个文件、哈希 {dupes.hashed} 个
-                {dupes.current ? `（${dupes.current}）` : ''}
+              (stopping || dupes.stopping) ? (
+                <span>正在停止查重：当前目录 / 文件收尾后退出（已找到的结果会保留）…</span>
+              ) : (
+                <span>
+                  扫描中：已检查 {dupes.scanned} 个文件、哈希 {dupes.hashed} 个
+                  {dupes.current ? `（${dupes.current}）` : ''}
+                </span>
+              )
+            ) : dupes?.phase === 'stopped' ? (
+              <span className="fm-warn">
+                扫描已停止（结果不完整） · 已找到 {dupes.group_total || 0} 组
+                {dupes.group_total ? ` · 可回收 ${fmtBytes(dupes.wasted || 0)}` : ''}
               </span>
             ) : (dupes?.phase === 'done' || dupes?.group_total) ? (
               <span>
@@ -243,7 +278,9 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
             ))}
             {dupes && !dupGroups.length && !dupes.running ? (
               <div className="fm-empty">
-                {dupes.phase === 'done' ? '没有发现重复文件' : '选择目录后点「开始查重」'}
+                {dupes.phase === 'done' ? '没有发现重复文件'
+                  : dupes.phase === 'stopped' ? '扫描已停止，未找到重复文件'
+                    : '选择目录后点「开始查重」'}
               </div>
             ) : null}
           </div>

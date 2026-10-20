@@ -223,6 +223,27 @@ class ScanStopSafetyTest(ScanBase):
         self.assertFalse(stats2["aborted"])
         self.assertFalse(stats2["stopped"])
 
+    def test_stop_inside_large_directory(self):
+        """大目录内部也要能及时停：目录边界之外，每 STOP_CHECK_EVERY 条再查一次。
+
+        只按目录边界查停止时，一个十万级条目的目录要整棵走完才响应，
+        用户点「停止」看到进度继续涨，体感就是「根本没停」（2026-10 反馈）。
+        """
+        total = FI.STOP_CHECK_EVERY * 3
+        for i in range(total):
+            _write(os.path.join(self.root, f"f{i:04}.txt"), "x")
+        calls = {"n": 0}
+
+        def should_stop():
+            calls["n"] += 1
+            return calls["n"] >= 2     # 第 1 次是目录边界；第 2 次在目录内 pos=200
+
+        stats = self._scan(should_stop=should_stop)
+        self.assertTrue(stats["stopped"])
+        self.assertTrue(stats["aborted"])
+        self.assertLess(stats["scanned"], total)
+        self.assertLessEqual(stats["scanned"], FI.STOP_CHECK_EVERY)
+
     def test_exception_mid_scan_never_cleans_stale(self):
         """中途抛异常同样不许拿不完整的 seen 去清行（异常直接抛出、走不到收尾
         的 finish）。锁住的是「安全方向」：哪天收尾被改成 try/finally 里顺手
@@ -497,6 +518,43 @@ class DupeScanTest(unittest.TestCase):
                 _write(os.path.join(d, rel), "tiny")
             out = FM.scan_duplicates(d, excludes=["node_modules"], min_size=1024)
         self.assertEqual(out["group_total"], 0)     # 小文件与排除目录都不看
+
+    def test_stop_inside_large_directory(self):
+        """查重大目录内部也要能及时停：目录边界之外每 STOP_CHECK_EVERY 条查一次。
+
+        只在目录边界查时，十万级条目的目录要走完才响应，用户点「停止」看到
+        计数一直涨，体感就是没停（2026-10 反馈，同索引扫描）。
+        """
+        from vigil.tools import file_manager as FM
+        with tempfile.TemporaryDirectory() as d:
+            total = FM.STOP_CHECK_EVERY * 3
+            for i in range(total):
+                open(os.path.join(d, f"f{i:04}.txt"), "w").close()
+            calls = {"n": 0}
+
+            def should_stop():
+                calls["n"] += 1
+                return calls["n"] >= 2     # 第 1 次目录边界；第 2 次目录内 pos=200
+
+            out = FM.scan_duplicates(d, min_size=1024, should_stop=should_stop)
+        self.assertTrue(out["stopped"])
+        self.assertLess(out["scanned"], total)
+        self.assertLessEqual(out["scanned"], FM.STOP_CHECK_EVERY)
+
+    def test_full_hash_stops_between_chunks(self):
+        """全量哈希按 1MB 分块查停止：几 GB 的大文件不能等整份算完才退。"""
+        from vigil.tools import file_manager as FM
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "big.bin")
+            with open(p, "wb") as f:
+                f.write(b"x" * (3 * 1024 * 1024))
+            calls = {"n": 0}
+
+            def should_stop():
+                calls["n"] += 1
+                return calls["n"] >= 2
+
+            self.assertEqual(FM._file_sha1(p, should_stop=should_stop), "")
 
 
 class AnalysisApiTest(unittest.TestCase):

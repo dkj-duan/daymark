@@ -1405,6 +1405,8 @@ DUPE_MIN_SIZE = 16 * 1024
 MAX_DUPE_GROUPS = 100      # 查重下发给前端的组数上限（列表已按可回收空间降序）
 _PARTIAL_CHUNK = 64 * 1024
 _SCAN_ERR_MAX = 50
+# 目录内每多少条查一次停止：十万级条目的目录要能及时收尾（2026-10 停止无响应反馈）
+STOP_CHECK_EVERY = 200
 
 
 def content_exts() -> frozenset:
@@ -1433,7 +1435,9 @@ def read_text_snippet(path, max_chars: int = CONTENT_SNIPPET_CHARS) -> str:
     return text[:max_chars]
 
 
-def _file_sha1(path: str, head_tail: bool = False) -> str:
+def _file_sha1(path: str, head_tail: bool = False, should_stop=None) -> str:
+    """算 SHA1；should_stop 命中时返回空串（空文件的 sha1 也非空，空串只能表示未算完）。
+    全量哈希按 1MB 分块查停止，几 GB 的大文件也能在用户点停止后很快退出。"""
     import hashlib
     h = hashlib.sha1()
     with open(path, "rb") as f:
@@ -1447,6 +1451,8 @@ def _file_sha1(path: str, head_tail: bool = False) -> str:
                 h.update(f.read())
         else:
             while True:
+                if should_stop and should_stop():
+                    return ""
                 block = f.read(1024 * 1024)
                 if not block:
                     break
@@ -1478,7 +1484,11 @@ def scan_duplicates(directory, excludes=(), min_size: int = DUPE_MIN_SIZE,
             if len(stats["errors"]) < _SCAN_ERR_MAX:
                 stats["errors"].append(f"{current}：{e}")
             continue
-        for entry in entries:
+        for pos, entry in enumerate(entries):
+            # 目录边界之外再分段查停止：大目录不能整棵走完才响应（同索引扫描口径）
+            if should_stop and pos and pos % STOP_CHECK_EVERY == 0 and should_stop():
+                stats["stopped"] = True
+                break
             try:
                 if entry.is_dir(follow_symlinks=False):
                     if entry.name.lower() not in names_excl:
@@ -1492,17 +1502,25 @@ def scan_duplicates(directory, excludes=(), min_size: int = DUPE_MIN_SIZE,
             stats["scanned"] += 1
             if size >= min_size:
                 by_size.setdefault(size, []).append(entry.path)
+            # 大目录的进度也要走（只在目录收尾时回报会让计数看着卡住）
+            if on_progress and stats["scanned"] % 400 == 0:
+                on_progress(stats["scanned"], current)
+        if stats["stopped"]:
+            break
         if on_progress:
             on_progress(stats["scanned"], current)
     groups = []
     for size, paths in by_size.items():
-        if should_stop and should_stop():
+        if stats["stopped"] or (should_stop and should_stop()):
             stats["stopped"] = True
             break
         if len(paths) < 2:
             continue
         partial = {}
         for p in paths:
+            if should_stop and should_stop():
+                stats["stopped"] = True
+                break
             try:
                 digest = _file_sha1(p, head_tail=True)
                 stats["hashed"] += 1
@@ -1511,18 +1529,31 @@ def scan_duplicates(directory, excludes=(), min_size: int = DUPE_MIN_SIZE,
             partial.setdefault(digest, []).append(p)
             if on_progress and stats["hashed"] % 50 == 0:
                 on_progress(stats["scanned"], p)
+        if stats["stopped"]:
+            break
         for same in partial.values():
             if len(same) < 2:
                 continue
             by_full = {}
             for p in same:
+                if should_stop and should_stop():
+                    stats["stopped"] = True
+                    break
                 try:
-                    by_full.setdefault(_file_sha1(p), []).append(p)
+                    digest = _file_sha1(p, should_stop=should_stop)
                 except OSError:
                     continue
+                if not digest:          # 大文件哈希读到一半被停止
+                    stats["stopped"] = True
+                    break
+                by_full.setdefault(digest, []).append(p)
+            if stats["stopped"]:
+                break
             for digest, dup_paths in by_full.items():
                 if len(dup_paths) >= 2:
                     groups.append({"size": size, "hash": digest, "paths": dup_paths})
+        if stats["stopped"]:
+            break
     groups.sort(key=lambda g: -(g["size"] * (len(g["paths"]) - 1)))
     wasted = sum(g["size"] * (len(g["paths"]) - 1) for g in groups)
     return {
