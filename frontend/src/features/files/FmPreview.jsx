@@ -62,6 +62,41 @@ function ImagePane({ file, large }) {
   );
 }
 
+/* ---------- 音视频 ---------- */
+
+/* 空格播放/暂停，不需要先点一下播放器。
+   文件页浮层的键盘处理会吞掉空格（防止透传去滚动背后的列表），所以这里在
+   **捕获阶段**接住并 preventDefault，否则事件到不了媒体；焦点在按钮/输入框等
+   可交互元素上时放行（空格该激活按钮），按住不放的 repeat 事件忽略。 */
+function MediaPane({ file, kind }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== ' ' || e.repeat) return;
+      const t = e.target;
+      const tag = String((t && t.tagName) || '').toLowerCase();
+      if (tag === 'button' || tag === 'a' || tag === 'input' || tag === 'textarea'
+          || tag === 'select' || (t && t.isContentEditable)) return;
+      const el = ref.current;
+      if (!el) return;
+      e.preventDefault();
+      if (el.paused) el.play().catch((err) => console.warn('媒体播放失败：', err));
+      else el.pause();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, []);
+  const Tag = kind === 'video' ? 'video' : 'audio';
+  return (
+    <Tag
+      ref={ref}
+      className={kind === 'video' ? 'fm-media' : 'fm-audio'}
+      src={rawUrl(file.path)}
+      controls
+    />
+  );
+}
+
 /* ---------- 文本 / Markdown / Office（提取文本） ---------- */
 
 function useDarkTheme() {
@@ -610,8 +645,8 @@ export default function FmPreview({ file, large = false, onOpen, onReveal, onCop
       </div>
       <div className="fm-prev-body">
         {kind === 'image' && <ImagePane file={file} large={large} />}
-        {kind === 'video' && <video className="fm-media" src={rawUrl(file.path)} controls />}
-        {kind === 'audio' && <audio className="fm-audio" src={rawUrl(file.path)} controls />}
+        {kind === 'video' && <MediaPane key={file.path} file={file} kind="video" />}
+        {kind === 'audio' && <MediaPane key={file.path} file={file} kind="audio" />}
         {kind === 'office' && ext === '.docx' && <DocxPane file={file} />}
         {kind === 'office' && ext === '.pptx' && <PptxPane file={file} />}
         {kind === 'office' && ext === '.xlsx' && <XlsxPane file={file} />}

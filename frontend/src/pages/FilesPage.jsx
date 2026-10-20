@@ -895,7 +895,14 @@ export default function FilesPage({ go }) {
         e.preventDefault();
         setViewer(null);
       } else if (e.key === ' ') {
-        e.preventDefault();   // 空格开着时不关也不透传（挡掉背后的滚动/列表滚动）
+        /* 空格不关浮层（用户口径：只 Esc 关）。音视频的播放/暂停由 FmPreview
+           在捕获阶段接住（先 preventDefault，这里会被上面的守卫跳过）；
+           这里只负责挡掉背后的滚动，焦点在按钮/输入框上时放行——空格应激活控件。 */
+        const tag = String((e.target && e.target.tagName) || '').toLowerCase();
+        const interactive = tag === 'button' || tag === 'a' || tag === 'input'
+          || tag === 'textarea' || tag === 'select'
+          || (e.target && e.target.isContentEditable);
+        if (!interactive) e.preventDefault();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setViewer((v) => Math.max(0, (v ?? 0) - 1));
