@@ -193,12 +193,10 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   return (
     <div className="app-shell">
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} go={go} />
-      <SideNav route={route} profile={profile} go={go} collapsed={collapsed} />
+      <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggleSide={toggleSide} />
       <div className="app-main">
         <TopBar
           go={go}
-          collapsed={collapsed}
-          onToggleSide={toggleSide}
           incidentCount={incidentCount}
           themeMode={themeMode}
           onToggleTheme={onToggleTheme}

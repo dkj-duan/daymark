@@ -2,7 +2,7 @@ import React from 'react';
 import { Dropdown, Tooltip } from 'antd';
 import {
   CheckSquareOutlined, DownOutlined, EditOutlined, FileTextOutlined,
-  PlusOutlined, RightOutlined,
+  MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, RightOutlined,
 } from '@ant-design/icons';
 import BrandMark from './BrandMark.jsx';
 import { PAGES, NAV_GROUPS, BOTTOM_NAV_EXTRA } from '../lib/routes.js';
@@ -15,7 +15,7 @@ const NEW_ACTIONS = [
   { key: 'entry', label: '记一笔', icon: <FileTextOutlined />, hash: '#/records?tab=daily' },
 ];
 
-export default function SideNav({ route, profile, go, collapsed }) {
+export default function SideNav({ route, profile, go, collapsed, onToggleSide }) {
   const name = profile?.name || '本地用户';
   const bottomNav = [...BOTTOM_NAV_EXTRA];
   /* 菜单项常驻包一层 Tooltip，折叠/展开只改 title：节点类型不变。
@@ -51,26 +51,41 @@ export default function SideNav({ route, profile, go, collapsed }) {
         </div>
       </button>
 
-      <Dropdown
-        trigger={['click']}
-        placement="bottomLeft"
-        menu={{
-          items: NEW_ACTIONS.map((a) => ({ key: a.key, icon: a.icon, label: a.label })),
-          onClick: onNew,
-        }}
-      >
+      {/* 折叠开关与「新建」同行收尾（2026-10-20 四轮反馈后的定稿）：
+          两者都是侧栏级动作，聚在一行既贴近菜单、又不挤品牌区；
+          收起时头部转竖排，开关掉到「新建」图标正下方，仍在菜单本体上。 */}
+      <div className="side-actions">
+        <Dropdown
+          trigger={['click']}
+          placement="bottomLeft"
+          menu={{
+            items: NEW_ACTIONS.map((a) => ({ key: a.key, icon: a.icon, label: a.label })),
+            onClick: onNew,
+          }}
+        >
+          <button
+            type="button"
+            className="nav-new"
+            title={collapsed ? '新建' : undefined}
+            aria-label="新建"
+            aria-haspopup="menu"
+          >
+            <span className="nav-new-ico"><PlusOutlined /></span>
+            <span className="nav-new-label">新建</span>
+            <DownOutlined className="nav-new-caret" />
+          </button>
+        </Dropdown>
         <button
           type="button"
-          className="nav-new"
-          title={collapsed ? '新建' : undefined}
-          aria-label="新建"
-          aria-haspopup="menu"
+          className="side-toggle"
+          onClick={onToggleSide}
+          title={collapsed ? '展开侧栏' : '收起侧栏'}
+          aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+          aria-expanded={!collapsed}
         >
-          <span className="nav-new-ico"><PlusOutlined /></span>
-          <span className="nav-new-label">新建</span>
-          <DownOutlined className="nav-new-caret" />
+          {collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
         </button>
-      </Dropdown>
+      </div>
 
       <div className="nav-scroll">
         {NAV_GROUPS.map((group) => (

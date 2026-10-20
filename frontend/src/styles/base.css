@@ -239,20 +239,26 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
   max-width: 0; opacity: 0;
   transition: max-width var(--dur) var(--ease), opacity 0s;
 }
-/* ---------- 侧栏开关（顶栏左侧） ---------- */
-/* 曾经是挂在侧栏右边缘的 22px 悬浮圆点：压在导航文字上、命中区太小、
-   折叠后位置还会跟着挪。移到顶栏后位置恒定，折叠与否都能点回来。 */
-.top-side-toggle {
-  flex: none;
-  width: 32px; height: 32px; border-radius: 9px;
-  display: grid; place-items: center; padding: 0;
+/* ---------- 侧栏开关（与「新建」同行，紧贴菜单顶部） ---------- */
+/* 变迁史：边缘悬浮圆点（压文字、命中区小）→ 顶栏左侧（离菜单太远）→
+   骑边框圆钮（压线）→ 品牌行右端（挤到品牌字，2026-10-20 四轮反馈）
+   → 定稿：与「新建」动作同一行、右端收尾——两者都是侧栏级动作，
+   聚在一行既贴近菜单又不打扰品牌区；收起时掉到「新建」图标正下方。 */
+.side-actions { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
+.side-actions .nav-new { flex: 1; min-width: 0; margin: 0; }
+.side-toggle {
+  flex: none; width: 30px; height: 30px; border-radius: 9px; padding: 0;
+  display: grid; place-items: center;
   border: 1px solid transparent; background: transparent;
   color: var(--text3); cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
               border-color var(--dur-fast) var(--ease);
 }
-.top-side-toggle:hover { background: var(--hover); color: var(--text); border-color: var(--border); }
-.top-side-toggle:focus-visible { outline: 2px solid rgba(37, 99, 235, .45); outline-offset: 2px; }
+.side-toggle:hover { background: var(--hover); color: var(--text); border-color: var(--border); }
+.side-toggle:focus-visible { outline: 2px solid rgba(37, 99, 235, .45); outline-offset: 2px; }
+/* 收起态：头部转竖排——「新建」图标在上、开关在下，都居中 */
+.app-side.collapsed .side-actions { flex-direction: column; gap: 4px; }
+.app-side.collapsed .side-toggle { margin: 0 auto; }
 .app-main { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .topbar { flex: none; }
 .app-content { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 18px 26px 10px; }
@@ -296,9 +302,11 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
   .nav-side-bottom { border-top: none; padding-top: 0; }
   .nav-new { width: auto; flex: none; margin: 0 6px 0 0; }
   .nav-new-label { max-width: none; }
+  /* 窄屏侧栏变横向条：动作行不抢宽度，折叠开关本就隐藏 */
+  .side-actions { flex: none; margin: 0 6px 0 0; }
   .nav-item { width: auto; white-space: nowrap; padding: 0 12px; }
   .side-user { display: none; }
-  .top-side-toggle { display: none; }
+  .side-toggle { display: none; }
   .app-content { padding: 14px; }
 }
 

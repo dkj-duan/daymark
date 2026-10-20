@@ -883,7 +883,10 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   overflow: hidden;
 }
 .app-content:has(.ssh-screen) {
-  padding: 0;
+  /* 外边距与其他页面一致（2026-10-20 反馈：SSH 页内容贴着侧栏）。
+     满高舞台的高度链不受影响：app-content 定高 + overflow hidden，
+     padding 只让舞台内缩一圈；底部 10px 让命令输入条不贴窗口底。 */
+  padding: 18px 26px 10px;
 }
 .ssh-ai-panel:not(.open) {
   width: 0; opacity: 0; visibility: hidden; pointer-events: none;
