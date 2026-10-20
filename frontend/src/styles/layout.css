@@ -28,7 +28,7 @@
 }
 .brand-mark svg { display: none; }
 .brand-name {
-  font-family: var(--font-brand-cn);
+  /* 楷体（--font-brand-cn）在这台机器上合成加粗不生效，2026-10-20 改回全局 UI 字体 */
   font-size: 18px; font-weight: 700; line-height: 1.25; letter-spacing: .04em;
   color: var(--text);
 }
