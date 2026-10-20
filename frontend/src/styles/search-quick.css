@@ -98,6 +98,43 @@ html, body {
   line-height: 1.9;
 }
 
+/* 空态：范围说明 + 上次搜索 + 快速筛选 + 语法速查（把空白铺满，也让语法可发现） */
+.fq-empty { padding-bottom: 8px; }
+.fq-empty-hero { padding: 12px 10px 4px; }
+.fq-empty-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.fq-empty-sub {
+  margin-top: 4px; font-size: 11.5px; line-height: 1.7; color: var(--text3);
+}
+.fq-last { display: flex; align-items: center; gap: 8px; padding: 8px 10px 0; }
+.fq-last-label { font-size: 11.5px; color: var(--text3); }
+.fq-preset { display: inline-flex; align-items: center; gap: 6px; }
+.fq-preset code { font-family: inherit; font-size: 11px; color: var(--text3); }
+.fq-preset:hover code { color: var(--primary); }
+.fq-guide {
+  margin: 0 4px;
+  padding: 5px 9px;
+  border: 1px solid var(--soft-border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.fq-guide-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 1px;
+}
+.fq-guide-label { font-size: 11.5px; font-weight: 600; color: var(--text3); }
+.fq-guide-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fq-guide-note { font-size: 11px; color: var(--text3); white-space: nowrap; }
+.fq-guide-foot {
+  padding: 6px 10px 4px; font-size: 11px; line-height: 1.7; color: var(--text3);
+}
+@media (max-width: 620px) {
+  .fq-guide-note { display: none; }
+  .fq-guide-row { grid-template-columns: 38px minmax(0, 1fr); }
+}
+
 /* 空态：索引提示条 + 最近打开 + 语法示例 */
 .fq-sec { padding: 8px 10px 4px; font-size: 11.5px; color: var(--text3); }
 .fq-notice {

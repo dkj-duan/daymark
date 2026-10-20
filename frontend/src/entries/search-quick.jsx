@@ -98,7 +98,22 @@ async function sendToTools(base, hit) {
   else window.alert('「发去工具」需在桌面端运行');
 }
 
-const SYNTAX_CHIPS = ['ext:pdf', 'size:>10M', 'mtime:>2026-01-01', 'path:下载', '内容:预算'];
+const SYNTAX_ROWS = [
+  { key: 'name', label: '名称', chips: ['报告', 'xmbg'], note: '文件名 / 拼音首字母' },
+  { key: 'ext', label: '类型', chips: ['ext:pdf', 'ext:png,jpg'], note: '逗号分隔多个' },
+  { key: 'size', label: '大小', chips: ['size:>10M', 'size:<500K'], note: '> < >= <= · K/M/G/T' },
+  { key: 'mtime', label: '时间', chips: ['mtime:>2026-01-01', 'mtime:<2025-06-01'], note: '日期 YYYY-MM-DD' },
+  { key: 'path', label: '路径', chips: ['path:下载'], note: '路径里包含' },
+  { key: 'content', label: '正文', chips: ['内容:预算'], note: '文本 / 代码正文（content: 同义）' },
+  { key: 'mix', label: '组合', chips: ['ext:pdf 内容:预算 size:>1M'], note: '空格分隔，同时满足' },
+];
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const isoDaysAgo = (days) => {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
 
 function SearchQuick() {
   const [q, setQ] = useState('');
@@ -110,6 +125,9 @@ function SearchQuick() {
   const [count, setCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [lastQuery, setLastQuery] = useState(() => {
+    try { return localStorage.getItem(LAST_KEY) || ''; } catch { return ''; }
+  });
   const [acts, setActs] = useState(null);         // 动作面板的目标项
   const [actSel, setActSel] = useState(0);
   const [flash, setFlash] = useState('');
@@ -121,8 +139,21 @@ function SearchQuick() {
   const searching = q.trim().length > 0;
   const list = searching ? items : recents;
   const nameTokens = useMemo(() => nameTokensOf(q), [q]);
+  const quickFilters = useMemo(() => ([
+    ['文档', 'ext:docx,xlsx,pptx'],
+    ['图片', 'ext:png,jpg'],
+    ['今天', `mtime:>${isoDaysAgo(0)}`],
+    ['近 7 天', `mtime:>${isoDaysAgo(6)}`],
+    ['大文件', 'size:>100M'],
+  ]), []);
 
   const focusInput = useCallback(() => inputRef.current?.focus(), []);
+
+  /* 点示例 / 预设：空输入时直接填入，已有条件往后追加（空格 = AND） */
+  const fillQuery = useCallback((text) => {
+    setQ((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+    focusInput();
+  }, [focusInput]);
 
   const showFlash = useCallback((msg) => {
     setFlash(msg);
@@ -157,6 +188,7 @@ function SearchQuick() {
       setActs(null);
       loadRecents();
       loadStatus();
+      try { setLastQuery(localStorage.getItem(LAST_KEY) || ''); } catch { /* 无所谓 */ }
       focusInput();
     };
     window.addEventListener('vigil-reshow', onReshow);
@@ -179,6 +211,7 @@ function SearchQuick() {
       setItems(d.results || []);
       setTotal(d.total || 0);
       setSel(0);
+      setLastQuery(key);
       try { localStorage.setItem(LAST_KEY, key); } catch { /* 无所谓 */ }
     } catch (e) {
       setItems([]);
@@ -399,27 +432,69 @@ function SearchQuick() {
                 <button type="button" onClick={goIndex}>去文件管理页</button>
               </div>
             ) : null}
+
+            <div className="fq-empty-hero">
+              <div className="fq-empty-title">直接输入就搜，整台电脑都能找</div>
+              <div className="fq-empty-sub">
+                名称 / 拼音首字母 / ext: 类型 / size: 大小 / mtime: 日期 / path: 路径 / 内容: 正文
+              </div>
+            </div>
+
+            {lastQuery ? (
+              <div className="fq-last">
+                <span className="fq-last-label">上次搜索</span>
+                <button type="button" className="fq-chip"
+                        onClick={() => { setQ(lastQuery); focusInput(); }}>
+                  {lastQuery}
+                </button>
+              </div>
+            ) : null}
+
             {recents.length ? (
               <>
                 <div className="fq-sec">最近打开</div>
                 {recents.map(renderRow)}
               </>
             ) : null}
-            <div className="fq-sec">语法示例（点一下填进搜索框）</div>
+
+            <div className="fq-sec">快速筛选（点一下填进搜索框）</div>
             <div className="fq-chips">
-              {SYNTAX_CHIPS.map((chip) => (
+              {quickFilters.map(([label, chip]) => (
                 <button
                   type="button"
                   key={chip}
-                  className="fq-chip"
-                  onClick={() => {
-                    setQ((prev) => (prev.trim() ? `${prev.trim()} ${chip}` : chip));
-                    focusInput();
-                  }}
+                  className="fq-chip fq-preset"
+                  title={chip}
+                  onClick={() => fillQuery(chip)}
                 >
-                  {chip}
+                  {label}<code>{chip}</code>
                 </button>
               ))}
+            </div>
+
+            <div className="fq-sec">语法速查（点示例填进搜索框，空格组合需同时满足）</div>
+            <div className="fq-guide">
+              {SYNTAX_ROWS.map((row) => (
+                <div className="fq-guide-row" key={row.key}>
+                  <span className="fq-guide-label">{row.label}</span>
+                  <span className="fq-guide-chips">
+                    {row.chips.map((chip) => (
+                      <button
+                        type="button"
+                        key={chip}
+                        className="fq-chip"
+                        onClick={() => fillQuery(chip)}
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </span>
+                  <span className="fq-guide-note">{row.note}</span>
+                </div>
+              ))}
+            </div>
+            <div className="fq-guide-foot">
+              不认识的词按文件名搜；结果按名称前缀 &gt; 包含 &gt; 其他排序，打开过的文件更靠前。
             </div>
           </div>
         )}

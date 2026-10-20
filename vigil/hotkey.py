@@ -166,8 +166,10 @@ FEATURE_IP = HotkeyFeature(
 
 FEATURE_SEARCH = HotkeyFeature(
     "search", "文件搜索", _files_hotkey_config, "ctrl+alt+f",
-    # 搜索小窗：输入即搜（本地索引）、↑↓ 选择、Enter 打开、Esc 关闭
-    "/search-quick", "日迹 · 文件搜索", 720, 560, True)
+    # 搜索小窗：输入即搜（本地索引）、↑↓ 选择、Enter 打开、Esc 关闭。
+    # 700 高：空态要完整放下「快速筛选 + 7 行语法速查 + 上次搜索」——560 时
+    # 底部示例和排序说明会被截掉（2026-10-20 用户反馈）。
+    "/search-quick", "日迹 · 文件搜索", 720, 700, True)
 
 FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
             FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD, FEATURE_SSH,
