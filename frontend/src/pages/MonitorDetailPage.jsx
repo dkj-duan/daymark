@@ -340,7 +340,9 @@ export default function MonitorDetailPage({ monitorId, go }) {
         />
       )}
 
-      <div className={`md-grid${expiry ? ' has-expiry' : ''}`}>
+      {/* 内容区独立滚动：顶部标题/操作固定不动，页面本身不出全局滚动条 */}
+      <div className="md-scroll">
+        <div className={`md-grid${expiry ? ' has-expiry' : ''}`}>
         <Panel
           className="md-chart"
           icon={<ClockCircleOutlined />}
@@ -467,6 +469,7 @@ export default function MonitorDetailPage({ monitorId, go }) {
             />
           )}
         </Panel>
+        </div>
       </div>
 
       <div className="md-foot">
