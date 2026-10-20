@@ -92,6 +92,7 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
   const { message } = AntApp.useApp();
   const [meta, setMeta] = useState(metaCache);    // {scopes, langs}：后端注册表给的
   const [tab, setTab] = useState('board');        // board=榜单 | __ai__ | __favs__
+  const [scope, setScope] = useState('hot');      // 榜单口径（仅 board 视图使用）
   const [lang, setLang] = useState(initialLang || '');
   const [date, setDate] = useState(() => initialDate || dayjs().format('YYYY-MM-DD'));
   const [data, setData] = useState(null);
