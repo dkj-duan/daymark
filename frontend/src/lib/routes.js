@@ -78,8 +78,132 @@ export const BOTTOM_NAV_EXTRA = [
   { key: 'about', hash: '#/about', label: '关于', icon: ico(InfoCircleOutlined) },
 ];
 
-/* 工具箱入口页：从工具箱进入时顶部显示返回条，Esc 也可返回 */
-export const TOOLBOX_TOOLS = ['clipboard', 'images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare', 'ip', 'files', 'json', 'passwords', 'decision', 'countdown', 'life'];
+/* 工具箱分组与卡片文案的唯一真源（2026-10 收口）：
+   以前 ToolboxPage 里还手写了一份 hash 清单，加工具要同步两处、必然漂移。
+   现在卡片 = PAGES[key] 的 icon/hash + 这里的 title/tone/desc；
+   TOOLBOX_TOOLS 由分组派生，App 的工具页判定与 Esc 返回都读它——
+   新增工具只改 routes.js（PAGES 加页面 + 这里加一张卡）。 */
+export const TOOLBOX_GROUPS = [
+  {
+    title: '记录与捕捉',
+    tools: [
+      {
+        key: 'countdown', title: '倒数日', tone: 'amber',
+        desc: '纪念日与倒数日卡片墙：封面、剩余天数、到点提醒，跨设备经 OSS 同步',
+      },
+      {
+        key: 'clipboard', title: '剪贴板历史', tone: 'blue',
+        desc: '文字 / 图片 / 文件全在这，热键 Ctrl+Alt+V 小窗更快，支持置顶与全量搜索',
+      },
+      {
+        key: 'passwords', title: '密码管理', tone: 'indigo',
+        desc: '主密码解锁，AES-256-GCM 本地加密保存网站账号与密码；支持搜索、复制、生成强密码，仅存本机',
+      },
+      {
+        key: 'screenshot', title: '截图 OCR', tone: 'rose',
+        desc: '框选标注、离线识字一键复制，截图可钉到桌面置顶',
+      },
+      {
+        key: 'record', title: '屏幕录制', tone: 'indigo',
+        desc: '全屏 / 多屏 / 框选区域，倒计时与悬浮条控制，输出 H.264 MP4',
+      },
+      {
+        key: 'memory', title: '屏幕记忆', tone: 'blue',
+        desc: '后台截存画面可搜「看过的任何东西」，时间追踪自动写进日报',
+      },
+    ],
+  },
+  {
+    title: '媒体处理',
+    tools: [
+      {
+        key: 'images', title: '图片处理', tone: 'blue',
+        desc: '批量压缩 / 转格式 / 水印 / 合并，AI 去水印、物体消除、旧照修复',
+      },
+      {
+        key: 'videos', title: '视频处理', tone: 'purple',
+        desc: '压缩、裁剪、转格式、封面、GIF、音频提取、抽帧（需 FFmpeg）',
+      },
+      {
+        key: 'audio', title: '音频处理', tone: 'indigo',
+        desc: '人声分离、降噪、剪辑合并、均衡器、转码导出（需 FFmpeg）',
+      },
+    ],
+  },
+  {
+    title: '文档与对比',
+    tools: [
+      {
+        key: 'compare', title: '内容对比', tone: 'green',
+        desc: '文本 / 图片 / Office / PDF 逐行对比，目录树对比找差异文件',
+      },
+      {
+        key: 'pdftools', title: 'PDF 工具集', tone: 'red',
+        desc: '合并、拆分、压缩、转图片、提取文字、加密解密，全程本地处理',
+      },
+      {
+        key: 'pdf2cad', title: 'PDF 转 CAD', tone: 'rose',
+        desc: '矢量图纸还原可编辑 DXF：圆弧微米级拟合、文字与图层线型保留',
+      },
+      {
+        key: 'files', title: '文件管理', tone: 'blue',
+        desc: '任意目录浏览整理，空格快速预览，索引秒搜（Ctrl+Alt+F），批量重命名与空间分析，删除进回收站',
+      },
+      {
+        key: 'json', title: 'JSON 处理', tone: 'teal',
+        desc: '格式化 / 压缩 / 校验、树视图编辑、JSONPath 查询、YAML / CSV / TS / Schema 转换、结构对比与批量处理，全程本地',
+      },
+    ],
+  },
+  {
+    title: '网络与传输',
+    tools: [
+      {
+        key: 'ports', title: '端口监听', tone: 'amber',
+        desc: '本机 TCP LISTEN 一键扫描，找到占用端口的进程并结束它',
+      },
+      {
+        key: 'ip', title: 'IP 工具', tone: 'cyan',
+        desc: '内网 / 国内外双出口 / 站点延迟 / DNS 出口，点 IP 复制（Ctrl+Alt+I）',
+      },
+      {
+        key: 'mshare', title: '手机传文件', tone: 'indigo',
+        desc: '扫码手机浏览器直传，局域网直连不经云端',
+      },
+      {
+        key: 'qr', title: '二维码', tone: 'teal',
+        desc: '链接 / 文本生成二维码；图片、拖放或截图粘贴识别内容',
+      },
+      {
+        key: 'upload', title: '文件上传', tone: 'cyan',
+        desc: '大文件直传你自己的阿里云 OSS，分片上传并生成分享链接',
+      },
+    ],
+  },
+  {
+    title: '趣味与决策',
+    tools: [
+      {
+        key: 'life', title: '人生进度', tone: 'teal',
+        desc: '一年一格的点阵轴 + 今天 / 本周 / 本月 / 本年，生日可按农历录入，还有退休倒计时与「紧迫感模式」，纯本地不联网',
+      },
+      {
+        key: 'decision', title: '决策器', tone: 'purple',
+        desc: '抛硬币 / 掷骰子 / 转盘：硬币两面能自己写字，转盘选项随填随转，纯本地不联网',
+      },
+    ],
+  },
+];
+
+/* 工具箱入口页：从工具箱进入时顶部显示返回条，Esc 也可返回。
+   扁平清单由分组派生，别再手写第二份。 */
+export const TOOLBOX_TOOLS = TOOLBOX_GROUPS.flatMap((g) => g.tools.map((t) => t.key));
+
+/* 详情页：不在导航 / 工具箱 / 启动器静态动作里（必须带 id 由列表点进来），
+   但必须有页面元数据，避免被当成「路由漏注册」。 */
+export const DETAIL_PAGES = {
+  monitor: { label: '站点详情', icon: ico(GlobalOutlined) },
+};
 
 export function parseHash() {
   const base = parseHashRoute();

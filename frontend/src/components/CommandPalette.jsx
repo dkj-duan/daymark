@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AimOutlined, AudioOutlined, CalendarOutlined, BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FilePdfOutlined,
+  AimOutlined, ApiOutlined, AudioOutlined, CalendarOutlined, BookOutlined, CameraOutlined,
+  CheckSquareOutlined, CloudUploadOutlined, CopyOutlined, DiffOutlined, EditOutlined, FilePdfOutlined,
   FileTextOutlined, FolderOpenOutlined,
   CodeOutlined, FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
   HomeOutlined, HourglassOutlined, LockOutlined, MobileOutlined, PictureOutlined, QrcodeOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
-  ProfileOutlined, VideoCameraOutlined, WifiOutlined,
+  ProfileOutlined, VideoCameraAddOutlined, VideoCameraOutlined, WifiOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
@@ -29,6 +30,7 @@ const ACTIONS = [
   { id: 'go-clipboard', title: '打开剪贴板', sub: '历史与置顶', icon: <SnippetsOutlined />, href: '#/clipboard' },
   { id: 'go-images', title: '打开图片处理', sub: '压缩 / 变换 / 水印 / 合并', icon: <PictureOutlined />, href: '#/images' },
   { id: 'go-videos', title: '打开视频处理', sub: '压缩 / 裁剪 / 转码 / GIF', icon: <VideoCameraOutlined />, href: '#/videos' },
+  { id: 'go-compare', title: '打开内容对比', sub: '文本 / 图片 / Office / PDF 逐行对比', icon: <DiffOutlined />, href: '#/compare' },
   { id: 'go-pdf2cad', title: '打开 PDF 转 CAD', sub: '矢量图纸 → 可编辑 DXF', icon: <FilePdfOutlined />, href: '#/pdf2cad' },
   { id: 'go-pdftools', title: '打开 PDF 工具集', sub: '合并 / 拆分 / 压缩 / 提取文字', icon: <FilePdfOutlined />, href: '#/pdftools' },
   { id: 'go-audio', title: '打开音频处理', sub: '剪辑 / 转换 / 合并 / 分离 / 降噪', icon: <AudioOutlined />, href: '#/audio' },
@@ -40,11 +42,15 @@ const ACTIONS = [
   { id: 'go-passwords', title: '打开密码管理', sub: '主密码 · 本地加密保存账号密码', icon: <LockOutlined />, href: '#/passwords' },
   { id: 'go-mshare', title: '打开手机传文件', sub: '扫码局域网直传，不经云端', icon: <MobileOutlined />, href: '#/mshare' },
   { id: 'go-files', title: '打开文件管理', sub: '浏览 · 预览 · 整理本地文件', icon: <FolderOpenOutlined />, href: '#/files' },
+  { id: 'go-upload', title: '打开文件上传', sub: '大文件直传 OSS · 分享链接', icon: <CloudUploadOutlined />, href: '#/upload' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
   { id: 'go-trending', title: '打开 GitHub 热榜', sub: '新贵榜 / 总榜 · AI 解读', icon: <GithubOutlined />, href: '#/trending' },
   { id: 'go-auto', title: '打开自动化任务', sub: '定时取数 · AI 生成报告并提交', icon: <ThunderboltOutlined />, href: '#/auto' },
   { id: 'go-ip', title: '打开 IP 工具', sub: '内网 / 公网 / 延迟 / DNS 出口', icon: <WifiOutlined />, href: '#/ip' },
+  { id: 'go-ports', title: '打开端口监听', sub: '进程 · 端口 · CPU / 内存', icon: <ApiOutlined />, href: '#/ports' },
   { id: 'go-sites', title: '打开网站监听', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
+  { id: 'go-screenshot', title: '打开截图 OCR', sub: '框选标注 · 离线识字 · 钉桌面', icon: <CameraOutlined />, href: '#/screenshot' },
+  { id: 'go-record', title: '打开屏幕录制', sub: '全屏 / 窗口 / 区域 · 录制文件库', icon: <VideoCameraAddOutlined />, href: '#/record' },
   { id: 'go-memory', title: '打开屏幕记忆', sub: '搜索看过的画面 · 时间分布', icon: <HistoryOutlined />, href: '#/memory' },
   { id: 'go-ssh', title: '打开 SSH 终端', sub: '多标签远程终端 · SFTP · 端口转发', icon: <CodeOutlined />, href: '#/ssh' },
   { id: 'new-todo', title: '新建待办', sub: '跳转到待办并打开表单', icon: <PlusOutlined />, href: '#/todo?new=1' },
@@ -137,7 +143,8 @@ export default function CommandPalette({ open, onClose, go }) {
         out.push({
           id: `mon-${m.id}`, type: 'monitor', title: m.name || m.target,
           sub: '网站监听', icon: <GlobalOutlined />, detail: m.target,
-          href: '#/sites',
+          // 直达监控详情（与启动器同一口径）；落到列表还要再找一次
+          href: `#/m/${m.id}`,
         });
       }
       for (const c of (d.clips || []).slice(0, 3)) {

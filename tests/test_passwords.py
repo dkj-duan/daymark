@@ -210,7 +210,9 @@ class PasswordsFrontendContractTest(unittest.TestCase):
         self.assertIn("if (h.startsWith('#/passwords'))", routes)
         self.assertIn("PasswordsPage", self._read("frontend", "src", "App.jsx"))
         self.assertIn("page === 'passwords'", self._read("frontend", "src", "App.jsx"))
-        self.assertIn("#/passwords", self._read("frontend", "src", "pages", "ToolboxPage.jsx"))
+        self.assertIn("key: 'passwords'", routes)
+        self.assertIn("TOOLBOX_GROUPS",
+                      self._read("frontend", "src", "pages", "ToolboxPage.jsx"))
         self.assertIn("act-passwords", self._read("vigil", "launcher.py"))
         self.assertIn("go-passwords",
                       self._read("frontend", "src", "components", "CommandPalette.jsx"))

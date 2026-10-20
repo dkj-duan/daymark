@@ -147,11 +147,15 @@ class JsonWorkspaceContractTest(unittest.TestCase):
     def test_route_and_toolbox_registration(self):
         routes = read("frontend", "src", "lib", "routes.js")
         self.assertIn("json: { hash: '#/json'", routes)
-        self.assertIn("TOOLBOX_TOOLS = [", routes)
-        self.assertIn("'json'", routes)
+        # 工具箱清单收口后：分组是唯一真源，扁平列表由它派生
+        self.assertIn("TOOLBOX_GROUPS = [", routes)
+        self.assertIn("TOOLBOX_TOOLS = TOOLBOX_GROUPS.flatMap", routes)
+        self.assertIn("key: 'json'", routes)
         self.assertIn("startsWith('#/json')", routes)
         toolbox = read("frontend", "src", "pages", "ToolboxPage.jsx")
-        self.assertIn("hash: '#/json'", toolbox)
+        self.assertIn("TOOLBOX_GROUPS", toolbox)
+        self.assertIn("PAGES[t.key]", toolbox)
+        self.assertNotIn("const GROUPS = [", toolbox)
         app = read("frontend", "src", "App.jsx")
         self.assertIn("pages/JsonPage.jsx", app)
         self.assertIn("page === 'json'", app)
