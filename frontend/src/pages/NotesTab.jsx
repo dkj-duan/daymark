@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   App as AntApp, Alert, Button, Dropdown, Empty, Modal, Segmented, Select,
   Space, Spin, Tag, Tooltip,
@@ -57,6 +57,17 @@ const fmtBytes = (n) => {
   if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)}MB`;
   return `${Math.max(1, Math.round(n / 1024))}KB`;
 };
+
+/* 笔记列表按「更新月份」分组，置顶单独成组放最前。
+   刻意不按天/相对时间切：笔记不像剪贴板一天几十条，逐天会碎成一堆只有
+   一张卡的分组（右侧大片留白）；今天 / 近 7 天已经有上面的筛选。 */
+function noteMonthLabel(ms) {
+  if (!ms) return '更早';
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) return '本月';
+  return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月`;
+}
 
 /* 列表卡片：memo 化，列表滚动/悬停预取不重渲染全部卡片 */
 const NoteCard = React.memo(function NoteCard({ n, hit, hl, onOpen, onHover, onLeave }) {
@@ -856,6 +867,26 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
       : savedAt ? `已保存 ${dayjs(savedAt).format('HH:mm:ss')}`
         : current ? '已保存' : '';
 
+  /* 置顶单独成组放最前；其余按更新月份分组。
+     接口已按 pinned DESC, updated_at DESC 排好，这里只切段不重排。 */
+  const sections = useMemo(() => {
+    const list = items || [];
+    const out = [];
+    const pinned = list.filter((n) => n.pinned);
+    if (pinned.length) out.push({ key: 'pinned', label: '置顶', pinned: true, items: pinned });
+    let cur = null;
+    for (const n of list) {
+      if (n.pinned) continue;
+      const label = noteMonthLabel(n.updated_at || n.created_at);
+      if (!cur || cur.label !== label) {
+        cur = { key: `g-${out.length}`, label, items: [] };
+        out.push(cur);
+      }
+      cur.items.push(n);
+    }
+    return out;
+  }, [items]);
+
   /* ================= 列表页 ================= */
   if (!openUid) {
     return (
@@ -921,13 +952,26 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
               <Empty description={tag || q.trim() ? '没有匹配的笔记' : '还没有笔记，点右上角「新建」开始'} />
             </div>
           )}
-          {items && items.map((n) => (
-            <NoteCard key={n.uid} n={n}
-              hit={focusNow === `note-${n.uid}`}
-              hl={listHl}
-              onOpen={(uid) => onProceed?.(`#/notes/${uid}`)}
-              onHover={hoverPrefetch} onLeave={cancelHover}
-            />
+          {sections.map((sec) => (
+            <section className="notes-group" key={sec.key}>
+              <div className="notes-group-head">
+                <span className="notes-group-title">
+                  {sec.pinned ? <PushpinOutlined /> : null}
+                  {sec.label}
+                </span>
+                <span className="notes-group-count">{sec.items.length} 篇</span>
+              </div>
+              <div className="notes-group-grid">
+                {sec.items.map((n) => (
+                  <NoteCard key={n.uid} n={n}
+                    hit={focusNow === `note-${n.uid}`}
+                    hl={listHl}
+                    onOpen={(uid) => onProceed?.(`#/notes/${uid}`)}
+                    onHover={hoverPrefetch} onLeave={cancelHover}
+                  />
+                ))}
+              </div>
+            </section>
           ))}
         </div>
 
