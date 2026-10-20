@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, DatePicker, Modal, Select, Space, Tag, Tooltip } from 'antd';
+import { App as AntApp, Button, DatePicker, Input, Modal, Select, Space, Tag, Tooltip } from 'antd';
 import dayjs from 'dayjs';
 import {
-  GithubOutlined, ReloadOutlined, StarOutlined, ThunderboltOutlined,
+  GithubOutlined, ReloadOutlined, SearchOutlined, StarOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
@@ -46,6 +46,9 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
   const [busy, setBusy] = useState(false);          // 刷新
   const [aiRepo, setAiRepo] = useState(null);       // 正在解读的 repo
   const [view, setView] = useState(null);           // 弹窗展示的项目（含 ai）
+  const [aiQuery, setAiQuery] = useState('');       // AI 找项目：一句话需求
+  const [aiRes, setAiRes] = useState(null);         // null=看榜单；对象=AI 搜索结果
+  const [aiSearching, setAiSearching] = useState(false);
   const bodyRef = useRef(null);                     // 列表滚动容器（返回顶部监听它）
   const showSkeleton = useSkeleton(loading, { delay: 200, minShow: 260 });
   const today = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
@@ -133,6 +136,31 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
     await genAi(item, false);
   };
 
+  /* AI 找项目：一句话 → 后端翻译成检索条件 → GitHub 结果（覆盖榜单视图）。
+     没配 AI Key 后端自动降级为原文直搜，功能永远可用。 */
+  const runAiSearch = async () => {
+    const q = aiQuery.trim();
+    if (!q) {
+      message.info('先描述一下想找什么，比如「自托管网盘」');
+      return;
+    }
+    setAiSearching(true);
+    setAiRes(null);
+    try {
+      const d = await api('POST', '/api/trending/ai-search', { q, limit: 20 });
+      setAiRes(d);
+      if (d.llm === 'no_key') {
+        message.info('还没配 AI（设置 → 报告与 AI → GitHub 热榜 AI），本次按原文关键词直搜');
+      } else if (d.ok && d.items?.length) {
+        message.success(`命中 ${d.total} 个项目，展示前 ${d.items.length} 个`);
+      }
+    } catch (e) {
+      setAiRes({ ok: false, items: [], error: e.message, plan: null });
+      message.error(e.message || '搜索失败');
+    }
+    setAiSearching(false);
+  };
+
   const copyAi = async () => {
     try {
       await navigator.clipboard.writeText(view?.ai || '');
@@ -197,7 +225,78 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
         )}
       />
 
-      {showSkeleton ? (
+      {/* AI 找项目：一句话描述 → 后端用 AI 翻译成检索条件 → GitHub 结果（覆盖榜单视图）。
+          没配 AI Key 后端自动降级为原文直搜，这条入口永远可用。 */}
+      <div className="trend-ai-bar card">
+        <SearchOutlined className="trend-ai-ico" />
+        <Input
+          className="trend-ai-input"
+          value={aiQuery}
+          placeholder="用一句话找项目：如「自托管网盘」「AI 代码审查 TypeScript」"
+          maxLength={120}
+          onChange={(e) => setAiQuery(e.target.value)}
+          onPressEnter={runAiSearch}
+          allowClear
+        />
+        <Button type="primary" icon={<ThunderboltOutlined />}
+                loading={aiSearching} onClick={runAiSearch}>
+          AI 找项目
+        </Button>
+        {aiRes && <Button onClick={() => setAiRes(null)}>返回榜单</Button>}
+      </div>
+
+      {aiSearching ? (
+        <div className="trend-skel">
+          {[0, 1, 2].map((i) => <div key={i} className="trend-skel-row" />)}
+        </div>
+      ) : aiRes ? (
+        <div className="trend-body" ref={bodyRef}>
+          {aiRes.plan?.note && <div className="trend-note">🧭 {aiRes.plan.note}</div>}
+          {aiRes.llm === 'no_key' && (
+            <div className="trend-note">未配置 AI（设置 → 报告与 AI → GitHub 热榜 AI），本次按原文关键词直搜</div>
+          )}
+          {!!aiRes.error && <div className="trend-note">搜索失败：{aiRes.error}</div>}
+          <section className="trend-list">
+            {(aiRes.items || []).map((it) => (
+              <div key={it.full_name} className="trend-card card">
+                <div className="trend-row">
+                  <a className="trend-item" href={it.url || 'https://github.com'}
+                     target="_blank" rel="noreferrer">
+                    <span className="trend-main">
+                      <span className="trend-name">
+                        <GithubOutlined className="trend-gh" />
+                        {it.full_name}
+                      </span>
+                      {it.desc && <span className="trend-desc">{it.desc}</span>}
+                      <span className="trend-meta">
+                        {it.lang && <Tag className="trend-lang">{it.lang}</Tag>}
+                        {(it.topics || []).slice(0, 4).map((t) => (
+                          <Tag key={t} className="trend-topic">{t}</Tag>
+                        ))}
+                        {it.created_at && <span className="trend-created">{it.created_at} 创建</span>}
+                      </span>
+                    </span>
+                  </a>
+                  <div className="trend-side">
+                    <span className="trend-stars" title={`${it.stars} stars`}>
+                      <StarOutlined /> {fmtStars(it.stars || 0)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+            {!(aiRes.items || []).length && (
+              <div className="trend-empty-wrap">
+                <PageEmpty
+                  description={aiRes.error || '没有找到匹配的项目，换个说法再试'}
+                  minHeight={64}
+                />
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        showSkeleton ? (
         <div className="trend-skel">
           {[0, 1, 2].map((i) => <div key={i} className="trend-skel-row" />)}
         </div>
@@ -303,7 +402,7 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
             )}
           </section>
         </div>
-      )}
+      ))}
 
       {/* 解读弹窗卡片：生成成功与查看都从这里出 */}
       <Modal

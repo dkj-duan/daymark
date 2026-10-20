@@ -54,6 +54,22 @@ class TrendingApiMixin:
                                       regen=bool(body.get("regen")), lang=lang)
         return 200, out
 
+    def trending_ai_search(self, match, query, body):
+        """POST /api/trending/ai-search {q, limit?}：自然语言找 GitHub 项目。
+
+        AI 把一句话翻译成检索条件（github 场景 LLM，与榜单解读共用连接），
+        没配 Key 自动降级为原文直搜——功能永远可用。错误放 body 内由页面展示，
+        与榜单接口「永远 200」的口径一致。"""
+        from .. import trending_search
+        b = body or {}
+        limit = b.get("limit")
+        try:
+            limit = int(limit) if limit is not None else 20
+        except (TypeError, ValueError):
+            limit = 20
+        return 200, trending_search.ai_search(self.storage, str(b.get("q") or ""),
+                                              limit=limit)
+
     def trending_github_device_code(self, match, query, body):
         """POST /api/trending/github/device-code：发起 GitHub 设备授权，回授权码。"""
         from .. import trending

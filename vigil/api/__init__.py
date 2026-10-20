@@ -207,6 +207,7 @@ class Api(
             ("GET", re.compile(r"^/api/trending$"), self.trending_get),
             ("POST", re.compile(r"^/api/trending/item-summarize$"),
              self.trending_item_summarize),
+            ("POST", re.compile(r"^/api/trending/ai-search$"), self.trending_ai_search),
             ("POST", re.compile(r"^/api/trending/github/device-code$"),
              self.trending_github_device_code),
             ("POST", re.compile(r"^/api/trending/github/device-token$"),

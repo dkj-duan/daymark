@@ -142,3 +142,11 @@
   0% { background-position: 120% 0; }
   100% { background-position: -120% 0; }
 }
+
+/* ---------- AI 找项目 ---------- */
+.trend-ai-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; margin-bottom: 12px;
+}
+.trend-ai-ico { font-size: 16px; color: var(--primary); flex: none; }
+.trend-ai-input { flex: 1; min-width: 0; }
