@@ -72,6 +72,7 @@ class PasswordVaultTest(unittest.TestCase):
         # 列表不回密码 / 备注；查看与编辑才解出秘密
         listed = pw.list_entries(self.storage)["items"][0]
         self.assertTrue(listed["has_password"])
+        self.assertTrue(listed["has_notes"])
         self.assertNotIn("password", listed)
         self.assertNotIn("notes", listed)
         full = pw.get_entry(self.storage, item["id"])
@@ -232,10 +233,24 @@ class PasswordsFrontendContractTest(unittest.TestCase):
         src = self._read("vigil", "passwords.py")
         block = src.split("def _public_entry", 1)[1].split("def _read_entry", 1)[0]
         self.assertIn("has_password", block)
+        self.assertIn("has_notes", block)
         self.assertIn("include_secret", block)
         # 列表默认不带 password；只有编辑路径显式打开 include_secret
         listed = src.split("def list_entries", 1)[1].split("def get_entry", 1)[0]
         self.assertNotIn("include_secret=True", listed)
+
+    def test_vault_split_view_and_on_demand_notes(self):
+        """保险库 = 左条目 + 右详情；备注只在显式点击后才 GET 整条。"""
+        page = self._read("frontend", "src", "pages", "PasswordsPage.jsx")
+        self.assertIn("pw-vault", page)
+        self.assertIn("PasswordRailItem", page)
+        self.assertIn("PasswordDetail", page)
+        self.assertIn("openNotes", page)
+        self.assertIn("/api/passwords/items/${item.id}", page)
+        detail = self._read("frontend", "src", "features", "passwords", "PasswordDetail.jsx")
+        self.assertIn("onLoadNotes", detail)
+        self.assertIn("••••••••", detail)
+        self.assertNotIn("item.password", detail)
 
 
 if __name__ == "__main__":

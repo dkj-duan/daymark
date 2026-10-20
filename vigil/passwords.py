@@ -288,6 +288,7 @@ def _public_entry(entry_id: str, payload: dict, created_at: int,
         "url": payload.get("url", ""),
         "tags": payload.get("tags", []),
         "has_password": bool(payload.get("password")),
+        "has_notes": bool(payload.get("notes")),
         "created_at": created_at,
         "updated_at": updated_at,
     }

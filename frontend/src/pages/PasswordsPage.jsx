@@ -17,7 +17,8 @@ import SearchInput from '../components/SearchInput.jsx';
 import AuthPanel from '../features/passwords/AuthPanel.jsx';
 import ChangeMasterModal from '../features/passwords/ChangeMasterModal.jsx';
 import EntryModal from '../features/passwords/EntryModal.jsx';
-import PasswordRow from '../features/passwords/PasswordRow.jsx';
+import PasswordDetail from '../features/passwords/PasswordDetail.jsx';
+import PasswordRailItem from '../features/passwords/PasswordRailItem.jsx';
 import { MASTER_MIN, REVEAL_MS } from '../features/passwords/constants.js';
 import { PageEmpty, useSkeleton } from '../lib/ui.jsx';
 import '../styles/passwords.css';
@@ -59,8 +60,12 @@ export default function PasswordsPage() {
   const [editing, setEditing] = useState(null);     // 编辑时含 password / notes
   const [saving, setSaving] = useState(false);
   const [revealed, setRevealed] = useState({});     // id -> 明文（20 秒后移除）
+  const [selectedId, setSelectedId] = useState(null);
+  const [notes, setNotes] = useState(null);         // { id, text }，只存按需查看的备注
+  const [notesBusy, setNotesBusy] = useState(false);
   const [changeOpen, setChangeOpen] = useState(false);
   const revealTimers = useRef({});
+  const notesReq = useRef(0);
   const unlockedRef = useRef(false);
   const showSkeleton = useSkeleton(loadingItems, { delay: 150, minShow: 220 });
 
@@ -129,6 +134,10 @@ export default function PasswordsPage() {
         if (d.locked) {
           setItems(null);
           setRevealed({});
+          setSelectedId(null);
+          notesReq.current += 1;
+          setNotesBusy(false);
+          setNotes(null);
           message.info('密码库已自动锁定，请重新解锁');
         }
       } catch { /* 状态轮询失败不打断当前操作 */ }
@@ -153,6 +162,30 @@ export default function PasswordsPage() {
       delete revealTimers.current[id];
     }
   }, []);
+
+  const selectEntry = useCallback((item) => {
+    if (!item || item.id === selectedId) return;
+    clearReveals();
+    notesReq.current += 1;
+    setNotesBusy(false);
+    setNotes(null);
+    setSelectedId(item.id);
+  }, [selectedId, clearReveals]);
+
+  const openNotes = useCallback(async (item) => {
+    if (!item) return;
+    const req = ++notesReq.current;
+    setNotesBusy(true);
+    try {
+      const d = await api('GET', `/api/passwords/items/${item.id}`);
+      // 只保留备注：密码仍走 reveal，不在详情状态里留整条明文
+      if (req === notesReq.current) setNotes({ id: item.id, text: d.item?.notes || '' });
+    } catch (e) {
+      if (req === notesReq.current) message.error(e.message || '读取备注失败');
+    } finally {
+      if (req === notesReq.current) setNotesBusy(false);
+    }
+  }, [message]);
 
   const submitAuth = async (e) => {
     e?.preventDefault?.();
@@ -198,6 +231,10 @@ export default function PasswordsPage() {
     clearReveals();
     setStatus((s) => ({ ...(s || {}), has_vault: true, locked: true }));
     setItems(null);
+    setSelectedId(null);
+    notesReq.current += 1;
+    setNotesBusy(false);
+    setNotes(null);
     setAuthError('');
     setModalOpen(false);
     setEditing(null);
@@ -258,13 +295,26 @@ export default function PasswordsPage() {
     const isEdit = !!editing?.id;
     setSaving(true);
     try {
-      if (isEdit) await api('PUT', `/api/passwords/items/${editing.id}`, payload);
-      else await api('POST', '/api/passwords/items', payload);
+      const saved = isEdit
+        ? await api('PUT', `/api/passwords/items/${editing.id}`, payload)
+        : await api('POST', '/api/passwords/items', payload);
       setModalOpen(false);
       setEditing(null);
       message.success(isEdit ? '已保存' : '已添加');
+      clearReveals();          // 密码可能改了：旧明文/旧备注不留在详情里
+      notesReq.current += 1;
+      setNotesBusy(false);
+      setNotes(null);
+      if (!isEdit) {
+        setQ('');
+        setTag(null);
+      }
       await loadItems();
       await refreshStatus();
+      if (!isEdit && saved?.item?.id) {
+        setNotes(null);
+        setSelectedId(saved.item.id);
+      }
     } catch (e) {
       message.error(e.message || '保存失败');
     } finally {
@@ -321,42 +371,130 @@ export default function PasswordsPage() {
     });
   }, [items, q, tag]);
 
-  const renderList = () => (
-    <div className="pw-body">
-      {listError ? <Alert type="error" showIcon message={listError} /> : null}
-      {showSkeleton ? (
-        <div className="pw-skel" aria-label="加载中">
-          {[0, 1, 2, 3].map((i) => <div key={i} className="pw-skel-row" />)}
+  const groups = useMemo(() => {
+    const map = new Map();
+    visible.forEach((it) => {
+      const name = (it.tags || [])[0] || '未分类';
+      if (!map.has(name)) map.set(name, []);
+      map.get(name).push(it);
+    });
+    const names = [...map.keys()].sort((a, b) => {
+      if (a === '未分类') return 1;
+      if (b === '未分类') return -1;
+      return a.localeCompare(b, 'zh-Hans-CN');
+    });
+    return names.map((name) => ({ name, items: map.get(name) }));
+  }, [visible]);
+
+  const activeId = selectedId != null && visible.some((it) => it.id === selectedId)
+    ? selectedId
+    : (visible[0]?.id ?? null);
+  const selected = useMemo(
+    () => visible.find((it) => it.id === activeId) || null,
+    [visible, activeId],
+  );
+  const hasFilter = !!q.trim() || !!tag;
+
+  /* 筛选/删除后选中项可能消失：自动落到第一条；换条目时收起明文与备注。
+     只在「原来的选中项不见了」时清，纯滚动/切标签不会误关当前详情。 */
+  useEffect(() => {
+    if (!unlocked) return;
+    const exists = selectedId != null && visible.some((it) => it.id === selectedId);
+    if (exists) return;
+    if (selectedId != null) {
+      clearReveals();
+      notesReq.current += 1;
+      setNotesBusy(false);
+      setNotes(null);
+    }
+    setSelectedId(visible[0]?.id ?? null);
+  }, [unlocked, visible, selectedId, clearReveals]);
+
+  const renderVault = () => {
+    if (showSkeleton) {
+      return (
+        <div className="pw-vault pw-vault-skel" aria-label="加载中">
+          <div className="pw-rail">
+            <div className="pw-skel-rail-head" />
+            {[0, 1, 2, 3, 4].map((i) => <div key={i} className="pw-skel-rail-row" />)}
+          </div>
+          <div className="pw-detail">
+            <div className="pw-skel-detail-head" />
+            {[0, 1, 2].map((i) => <div key={i} className="pw-skel-field" />)}
+          </div>
         </div>
-      ) : items === null ? (
+      );
+    }
+    if (items === null && loadingItems) {
+      return <div className="pw-loading"><Spin size="small" /> 正在读取密码库…</div>;
+    }
+    if (items === null) {
+      return (
         <div className="pw-empty">
           <PageEmpty description={listError || '密码库读取失败'} minHeight={64} />
         </div>
-      ) : visible.length === 0 ? (
-        <div className="pw-empty">
-          <PageEmpty
-            description={q.trim() || tag ? '没有匹配的密码' : '还没有保存密码，点右上角「新建」开始'}
-            minHeight={64}
+      );
+    }
+    const showGroups = groups.length > 1
+      || (groups.length === 1 && groups[0].name !== '未分类');
+    return (
+      <div className="pw-body">
+        {listError ? <Alert type="error" showIcon message={listError} /> : null}
+        <div className="pw-vault">
+          <aside className="pw-rail" aria-label="密码条目">
+            <div className="pw-rail-head">
+              <span className="pw-rail-title">{tag ? `标签 · ${tag}` : '全部密码'}</span>
+              <span className="pw-rail-count">
+                {visible.length}{visible.length !== items.length ? ` / ${items.length}` : ''} 条
+              </span>
+            </div>
+            <div className="pw-rail-scroll">
+              {groups.length === 0 ? (
+                <div className="pw-rail-empty">
+                  {hasFilter ? '没有匹配的密码' : '还没有保存密码'}
+                </div>
+              ) : groups.map((g) => (
+                <div key={g.name} className="pw-group">
+                  {showGroups ? (
+                    <div className="pw-group-label">
+                      <span>{g.name}</span><em>{g.items.length}</em>
+                    </div>
+                  ) : null}
+                  {g.items.map((it) => (
+                    <PasswordRailItem
+                      key={it.id}
+                      item={it}
+                      active={it.id === activeId}
+                      onSelect={selectEntry}
+                      onEdit={openEdit}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+          </aside>
+
+          <PasswordDetail
+            item={selected}
+            secret={selected ? revealed[selected.id] : undefined}
+            notes={selected && notes?.id === selected.id ? notes.text : null}
+            notesBusy={notesBusy}
+            filtered={hasFilter && items.length > 0}
+            onCopyUser={(it) => copyValue('账号', it.username)}
+            onCopyUrl={(it) => copyValue('网址', it.url)}
+            onCopyPassword={copyPassword}
+            onToggleReveal={toggleReveal}
+            onLoadNotes={openNotes}
+            onHideNotes={() => setNotes(null)}
+            onEdit={openEdit}
+            onDelete={deleteEntry}
+            onCreate={openCreate}
+            onClearFilters={() => { setQ(''); setTag(null); }}
           />
         </div>
-      ) : (
-        <div className="pw-list">
-          {visible.map((item) => (
-            <PasswordRow
-              key={item.id}
-              item={item}
-              secret={revealed[item.id]}
-              onCopyUser={(it) => copyValue('账号', it.username)}
-              onCopyPassword={copyPassword}
-              onToggleReveal={toggleReveal}
-              onEdit={openEdit}
-              onDelete={deleteEntry}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
+      </div>
+    );
+  };
 
   const renderBody = () => {
     if (!status) {
@@ -376,7 +514,7 @@ export default function PasswordsPage() {
           master={authMaster} onMaster={setAuthMaster} onSubmit={submitAuth} />
       );
     }
-    return renderList();
+    return renderVault();
   };
 
   return (
