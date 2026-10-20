@@ -244,6 +244,17 @@ DeepSeek 还有三条硬要求，都在代码里兜住了：① **prompt 必须�
 - **AI 助手只有一个入口：对话框。** 现成能力做成「斜杠指令表」——在输入框里打 `/` 弹出，↑↓ 选、Enter 执行（`NovelSessionChat` + `CommandBar` 的 `onKeyDown` 透传）。指令表由 `NovelWorkspace` 的 `commands` 传入，**每一条都必须对应 `novels.agent` 里真实的工具**，没有工具支撑的功能不许加（不做假入口、不铺一片按钮）。命令条的液体填充与面板同色会看不见，故 `.nws-inputbar .cmd-root` 照 SSH 助手同一招垫一块 `--surface-3` 凹槽。消息区用 `@chatui/core` 的 `<Chat>`（消息列表/气泡/打字指示/回到底部，ChatUI 令牌在 novel.css 映射到本项目变量，别用它的默认橙色与 CDN 字体）；**输入条是自定义的 DeepSeek Harness 风格卡**（`.nws-composer`：圆角卡 + 底部工具行「/ 指令 · 模型/思考选择 · 圆形发送键」，`Composer={() => null}` 藏掉 ChatUI 自带输入），斜杠指令表浮在输入条上方（`.nws-slash`），`onKeyDown` 直接透传（返回 true = 指令表已吃掉该键）。**ChatUI 的两个坑必须绕开**：① `isTyping` 每次变化都无条件 `scrollToEnd()`（流式期间会反复翻转 → 用户往上翻会被一直拽回底部），所以固定 `isTyping={false}`，指示器用自有气泡；② 自带 `BackBottom` 的 `newCount` 首帧 ref 未同步会粘住（一进会话就显示「1 条新消息」），所以 CSS 隐藏 `.BackBottom`，贴底跟随 + 「回到最新」由 `.nws-jump2` 自己控制（`stickRef` 由 `onScroll` 维护，只在真的离开底部且新增了消息时才计数）。
 - 改这块先读这段；旧 `.nw-rail`/`.nw-body`/`.nw-ai-fab`/`.nw-ai-panel`（已随 `NovelAiDock` 删除）样式是遗留件，别再往回改。
 
+## 密码管理（`#/passwords`）
+
+工具箱工具页。领域在 `vigil/passwords.py`（scrypt KDF + AES-256-GCM、解锁会话、空闲锁定、条目编解码），存储是 `vigil/storage/passwords.py` 的 `password_vault` / `password_entries` 两表（**库里没有明文**），HTTP 在 `vigil/api/passwords.py`，页面 `frontend/src/pages/PasswordsPage.jsx` + `frontend/src/features/passwords/`（`EntryModal` / `PasswordRow` / `passwordGen.js`），样式 `styles/passwords.css`。
+
+- **安全边界不许破**：主密码经 `hashlib.scrypt` 派生 256-bit 密钥，密钥只存 `_SESSION` 进程内存（`IDLE_SEC=600` 空闲清除，进程重启即锁）；主密码不落库、不写日志。每条条目 JSON（标题 / 账号 / 密码 / 网址 / 备注 / 标签）整体 AES-GCM 加密后存 blob，AAD 绑定条目 id；换主密码用 `Storage.transaction()` 整批重加密，任何一条解不开就中止、不半途改库。
+- **明文接口收窄**：`GET /api/passwords/items` 只下发标题 / 账号 / 网址 / 标签，不含密码与备注；复制 / 查看走 `POST …/<id>/reveal`，编辑才 `GET …/<id>`；前端明文显示 20 秒后自动隐藏。**别把 password 加回列表**。密码库**故意不接 `/api/search`**（页面搜索只在解锁后的内存列表里做），别把它加进全局搜索。
+- **只允许本机**：`app.py` 的 `_api` 对 `/api/passwords` 前缀做回环守卫（`127.*` / `::1`），即使 `--host 0.0.0.0` 也不放行——否则已解锁会话会被同网段读走。改路由前缀时连这条一起看。
+- **缺依赖不降级成明文**：`cryptography` 是密码库的硬依赖（`requirements.txt`），缺包时 status `crypto:false` + setup/unlock 503 + 页面给安装提示；KDF 仍只用标准库。**绝不允许 fallback 到 base64 / DPAPI-only 或明文落库**。
+- **会话生命周期**：离开页面主动 `POST /lock`；页面重载 / 重进时若 status 仍是解锁态，先 `POST /lock` 再要求输入主密码（刷新不能绕过「离开即锁」）；解锁期间每 60s 查 status，后端空闲锁定后切回解锁页；错误解锁统一 401「主密码不正确」（不区分损坏 / 密码错），日志不带任何秘密。自动化 / 同步等域不许直接调 `passwords` 的条目接口。
+- **注册清单**（新增页面固定七步）：`routes.js` 的 PAGES / TOOLBOX_TOOLS / parseHashRoute、`App.jsx` 的 lazy+fit+render、`ToolboxPage` 卡片、`launcher.ACTIONS`、`CommandPalette` 的 `go-passwords`、`AboutPage`、README；后端路由在 `api/__init__.py` 的 routes 表；`tests/test_passwords.py` 锁加密边界、API 与前端注册契约。
+
 ## JSON 工作台（`#/json`）
 
 工具箱里的本地 JSON 工作台：左 CodeMirror 编辑、右「树 / 查询 / 转换 / 校验 / 统计」，另有「结构对比」「批量处理」两个模式。页面 `frontend/src/pages/JsonPage.jsx` + `frontend/src/features/json/`，样式 `styles/json.css`（骨架/编辑器）与 `styles/json-panels.css`（右栏面板/对比/批量）。
