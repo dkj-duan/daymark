@@ -252,6 +252,7 @@ class Api(
             ("POST", re.compile(r"^/api/record/stop$"), self.record_stop),
             ("GET", re.compile(r"^/api/record/status$"), self.record_status),
             ("GET", re.compile(r"^/api/record/list$"), self.record_list),
+            ("POST", re.compile(r"^/api/record/open$"), self.record_open),
             ("POST", re.compile(r"^/api/record/delete$"), self.record_delete),
             ("POST", re.compile(r"^/api/record/reveal$"), self.record_reveal),
             ("GET", re.compile(r"^/api/clipboard/list$"), self.clipboard_list),

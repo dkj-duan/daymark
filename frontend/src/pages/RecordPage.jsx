@@ -1,19 +1,25 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Checkbox, Input, Select, Tag, Tooltip } from 'antd';
 import {
-  CameraOutlined, CloseCircleOutlined, FolderOpenOutlined, PlayCircleOutlined,
-  ReloadOutlined, SoundOutlined, StopOutlined, VideoCameraAddOutlined, WindowsOutlined,
+  CameraOutlined, CloseCircleOutlined, DeleteOutlined, FolderOpenOutlined, HistoryOutlined,
+  PlayCircleOutlined, ReloadOutlined, SoundOutlined, StopOutlined, VideoCameraAddOutlined,
+  WindowsOutlined,
 } from '@ant-design/icons';
+import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
 import { prettyHotkey } from '../components/HotkeyInput.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
+import { fmtBytes } from './upload/constants.jsx';
 import '../styles/record.css';
 
 const fmtDur = (ms) => {
   const s = Math.max(0, Math.round((ms || 0) / 1000));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 };
+
+const MODE_LABEL = { screen: '全屏', window: '窗口', region: '区域' };
+const fmtWhen = (ms) => (ms ? dayjs(ms).format('MM-DD HH:mm') : '');
 
 /** 结束录制：录制浮层内写死 F10（VK_F10） */
 const STOP_KEY_LABEL = 'F10';
@@ -23,6 +29,9 @@ const MODES = [
   { key: 'window', label: '窗口', icon: <WindowsOutlined /> },
   { key: 'region', label: '区域', icon: <CameraOutlined /> },
 ];
+
+/* 录制文件库是页签而不是页面下方的一块：列表不该把录制工作区挤矮/挤滚 */
+const LIB_TAB = { key: 'library', label: '录制文件', icon: <HistoryOutlined /> };
 
 const QUALITY_OPTS = [
   { value: 'fast', label: '省空间' },
@@ -48,7 +57,7 @@ const HW_ENCODERS = [
 
 /** 工具箱 · 屏幕录制工作台：模式 + 预览/参数 双栏（与截图 OCR 同构） */
 export default function RecordPage() {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const [cfg, setCfg] = useState(null);
   const [state, setState] = useState({ state: 'idle' });
   const [starting, setStarting] = useState(false);
@@ -59,12 +68,39 @@ export default function RecordPage() {
   const [winData, setWinData] = useState([]);
   const [winLoading, setWinLoading] = useState(false);
   const [mode, setMode] = useState('fullscreen');
+  const [showLib, setShowLib] = useState(false);
   const [selMonitor, setSelMonitor] = useState(0);
   const [selHwnd, setSelHwnd] = useState(0);
+  const [lib, setLib] = useState({ files: [], total: 0, total_bytes: 0 });
+  const [libLoading, setLibLoading] = useState(false);
   const outDirTimer = useRef(null);
   const modeRef = useRef('fullscreen');
 
   modeRef.current = mode;
+
+  const loadLibrary = useCallback(async () => {
+    setLibLoading(true);
+    try {
+      const d = await api('GET', '/api/record/list');
+      setLib({ files: d.files || [], total: d.total || 0, total_bytes: d.total_bytes || 0 });
+    } catch (e) {
+      // 列表加载失败不许静默：录完却看不到成品，用户会以为录丢了
+      message.error(`录制文件列表加载失败：${e?.message || '请稍后重试'}`);
+    } finally {
+      setLibLoading(false);
+    }
+  }, [message]);
+
+  /* 页签：全屏/窗口/区域 = 录制工作区；「录制文件」= 历史列表（换视图而不是往下堆） */
+  const switchView = (v) => {
+    if (v === 'library') {
+      setShowLib(true);
+      loadLibrary();
+      return;
+    }
+    setShowLib(false);
+    setMode(v);
+  };
 
   const loadMonitors = useCallback(async () => {
     try {
@@ -97,7 +133,7 @@ export default function RecordPage() {
     }
   }, [loadMonitors, message]);
 
-  useEffect(() => { load(); loadMonitors(); }, [load, loadMonitors]);
+  useEffect(() => { load(); loadMonitors(); loadLibrary(); }, [load, loadMonitors, loadLibrary]);
   useEffect(() => { if (mode === 'window') loadWindows(); }, [mode, loadWindows]);
 
   useEffect(() => {
@@ -108,12 +144,14 @@ export default function RecordPage() {
         const d = await api('GET', '/api/record/status');
         fails = 0;
         setState(d);
+        if (d.state !== 'idle') setShowLib(false);   // 热键开录：回到录制视图看状态
         if (d.state === 'idle') {
           if (d.check && d.check.ok === false) {
             message.error('录制产物校验未通过：没有有效画面');
           } else {
             message.success('录制已保存 · 已打开所在目录');
           }
+          loadLibrary();
         }
       } catch (e) {
         // 轮询失败不许静默（对照 FilesPage/AutoPage 的口径）：连续 3 次
@@ -127,7 +165,7 @@ export default function RecordPage() {
       }
     }, 1000);
     return () => clearInterval(t);
-  }, [state.state, message]);
+  }, [state.state, message, loadLibrary]);
 
   const patch = (fields) => setCfg((c) => ({ ...c, record: { ...c.record, ...fields } }));
   const persist = (fields) => {
@@ -230,6 +268,52 @@ export default function RecordPage() {
     }
   };
 
+  const openCapture = async (row) => {
+    try {
+      await api('POST', '/api/record/open', { id: row.id });
+    } catch (e) {
+      message.error(e.message || '无法打开录像');
+    }
+  };
+
+  const revealCapture = async (row) => {
+    try {
+      await api('POST', '/api/record/reveal', { path: row.path });
+    } catch (e) {
+      message.error(e.message || '无法定位文件');
+    }
+  };
+
+  const removeCapture = (row) => {
+    const run = async (permanent) => {
+      try {
+        const r = await api('POST', '/api/record/delete',
+          { id: row.id, file: true, permanent: !!permanent });
+        if ((r.blocked || []).length) {
+          modal.confirm({
+            title: '这个位置不支持回收站',
+            content: `${r.blocked[0]?.reason || '无法移入回收站'}。永久删除后无法恢复，确定继续？`,
+            okText: '永久删除',
+            okButtonProps: { danger: true },
+            onOk: () => run(true),
+          });
+          return;
+        }
+        message.success(r.file_removed ? '记录已删除，录像已移入回收站' : '记录已删除');
+        loadLibrary();
+      } catch (e) {
+        message.error(e.message || '删除失败');
+      }
+    };
+    modal.confirm({
+      title: '删除这条录制记录？',
+      content: `${row.name || row.id}${row.exists ? '：录像文件会移到回收站' : '（文件已不在磁盘上，只删记录）'}`,
+      okText: '删除',
+      okButtonProps: { danger: true },
+      onOk: () => run(false),
+    });
+  };
+
   const installFfmpeg = async () => {
     if (installing) return;
     setInstalling(true);
@@ -306,12 +390,12 @@ export default function RecordPage() {
           : <Tag color="orange" className="rec-engine-tag">缺少 FFmpeg</Tag>}
         tools={(
           <SegTabs
-            items={MODES.map((m) => ({
+            items={[...MODES, LIB_TAB].map((m) => ({
               value: m.key, label: m.label, icon: m.icon, disabled: active,
             }))}
-            value={mode}
-            onChange={setMode}
-            ariaLabel="录制模式"
+            value={showLib ? 'library' : mode}
+            onChange={switchView}
+            ariaLabel="录制模式与录制文件"
           />
         )}
       />
@@ -348,6 +432,7 @@ export default function RecordPage() {
         </div>
       )}
 
+      {!showLib && (
       <div className="rec-split">
         <section className="rec-preview card">
           <div className="rec-card-head">
@@ -577,6 +662,61 @@ export default function RecordPage() {
           </div>
         </section>
       </div>
+      )}
+
+      {showLib && (
+        <section className="rec-lib-screen">
+        <div className="rec-lib card">
+        <div className="rec-card-head">
+          <span className="rec-card-title">录制文件</span>
+          <span className="rec-lib-stats">
+            {lib.total > 0
+              ? <>共 <b>{lib.total}</b> 个 · {fmtBytes(lib.total_bytes)}</>
+              : '还没有录制文件'}
+            {lib.total > lib.files.length && lib.files.length > 0
+              ? ` · 仅列出最近 ${lib.files.length} 个` : ''}
+          </span>
+          <Button size="small" type="text" icon={<ReloadOutlined />}
+            loading={libLoading} onClick={loadLibrary}>刷新</Button>
+        </div>
+        {lib.files.length === 0 && !libLoading && (
+          <div className="rec-empty">录完一段后成品会自动出现在这里，可播放、定位或删除（删除进回收站）</div>
+        )}
+        {lib.files.length > 0 && (
+          <div className="rec-lib-list">
+            {lib.files.map((f) => (
+              <div key={f.id} className={`rec-lib-row${f.exists ? '' : ' missing'}`}>
+                <span className="rec-lib-ico"><VideoCameraAddOutlined /></span>
+                <span className="rec-lib-main">
+                  <span className="rec-lib-name" title={f.path}>{f.name || f.id}</span>
+                  <span className="rec-lib-meta">
+                    {fmtDur(f.duration_ms)} · {fmtBytes(f.size)}
+                    {' · '}{MODE_LABEL[f.mode] || '录制'}
+                    {f.created_at ? ` · ${fmtWhen(f.created_at)}` : ''}
+                  </span>
+                </span>
+                {!f.exists && <Tag className="rec-lib-tag">文件已不在</Tag>}
+                <span className="rec-lib-acts">
+                  <Tooltip title="用系统播放器打开">
+                    <Button size="small" type="text" icon={<PlayCircleOutlined />}
+                      disabled={!f.exists} onClick={() => openCapture(f)} />
+                  </Tooltip>
+                  <Tooltip title="在资源管理器中定位">
+                    <Button size="small" type="text" icon={<FolderOpenOutlined />}
+                      disabled={!f.exists} onClick={() => revealCapture(f)} />
+                  </Tooltip>
+                  <Tooltip title="删除记录（录像移入回收站）">
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                      onClick={() => removeCapture(f)} />
+                  </Tooltip>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        </div>
+        </section>
+      )}
     </div>
   );
 }

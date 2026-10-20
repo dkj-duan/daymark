@@ -390,9 +390,75 @@ class CaptureStorageTest(unittest.TestCase):
         st.add_capture("a.mp4", r"C:\x\a.mp4", 2048, 6000, "region")   # 覆盖同 id
         self.assertEqual(len(st.list_captures()), 1)
         self.assertEqual(st.list_captures()[0]["size"], 2048)
+        # 总量按全表算（列表只取最近 100 条，页头不能用列表长度代替）
+        st.add_capture("b.mp4", r"C:\x\b.mp4", 4096, 1000, "window")
+        self.assertEqual(st.capture_stats(), {"total": 2, "total_bytes": 6144})
         self.assertTrue(st.delete_capture("a.mp4"))
+        self.assertEqual(st.capture_stats(), {"total": 1, "total_bytes": 4096})
+        st.delete_capture("b.mp4")
         self.assertEqual(st.list_captures(), [])
         st.close()
+
+
+class RecordLibraryApiTest(unittest.TestCase):
+    """录制文件库：删除默认回收站、blocked 时保留记录等用户确认，open 只认 id。"""
+
+    def setUp(self):
+        import tempfile
+        from vigil.api import Api
+        from vigil.storage import Storage
+        self.storage = Storage(os.path.join(tempfile.mkdtemp(), "vigil.db"))
+        self.api = Api(self.storage, None, None)
+        d = tempfile.mkdtemp()
+        self.path = os.path.join(d, "rec.mp4")
+        with open(self.path, "wb") as f:
+            f.write(b"x")
+        self.storage.add_capture("rec.mp4", self.path, 1, 1000, "screen")
+
+    def tearDown(self):
+        self.storage.close()
+
+    def _delete(self, **body):
+        status, data = self.api.handle(
+            "POST", "/api/record/delete", {}, {"id": "rec.mp4", "file": True, **body})
+        return status, data
+
+    def test_delete_file_goes_to_recycle_bin(self):
+        import unittest.mock as mock
+        from vigil.tools import file_manager as fm
+        out = {"deleted": [self.path], "failed": [], "blocked": []}
+        with mock.patch.object(fm, "delete_items", return_value=out) as called:
+            status, data = self._delete()
+        self.assertEqual(status, 200)
+        self.assertTrue(data["file_removed"])
+        self.assertEqual(data["blocked"], [])
+        called.assert_called_once_with([self.path], permanent=False)
+        self.assertIsNone(self.storage.get_capture("rec.mp4"))
+
+    def test_blocked_file_keeps_record(self):
+        import unittest.mock as mock
+        from vigil.tools import file_manager as fm
+        blocked = [{"path": self.path, "reason": "网络位置不支持回收站"}]
+        out = {"deleted": [], "failed": [], "blocked": blocked}
+        with mock.patch.object(fm, "delete_items", return_value=out):
+            status, data = self._delete()
+        self.assertEqual(status, 200)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["blocked"], blocked)
+        self.assertIsNotNone(self.storage.get_capture("rec.mp4"))
+
+    def test_open_only_accepts_capture_id(self):
+        import unittest.mock as mock
+        from vigil.api.common import ApiError
+        from vigil.tools import file_manager as fm
+        with mock.patch.object(fm, "open_default") as opened:
+            status, data = self.api.handle(
+                "POST", "/api/record/open", {}, {"id": "rec.mp4"})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        opened.assert_called_once_with(self.path)
+        with self.assertRaises(ApiError):
+            self.api.handle("POST", "/api/record/open", {}, {"path": self.path})
 
 
 class RecordRouteTest(unittest.TestCase):
@@ -403,7 +469,8 @@ class RecordRouteTest(unittest.TestCase):
         for path in ("/api/record/config", "/api/record/monitors",
                      "/api/record/start", "/api/record/stop",
                      "/api/record/status", "/api/record/list",
-                     "/api/record/delete", "/api/record/reveal",
+                     "/api/record/open", "/api/record/delete",
+                     "/api/record/reveal",
                      "/api/record/install-speaker", "/api/record/monitors",
                      "/api/record/windows"):
             self.assertIn(path, src, path)

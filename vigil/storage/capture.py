@@ -43,3 +43,11 @@ class CaptureStorageMixin:
             "UPDATE captures SET deleted_at = ? WHERE id = ? AND deleted_at = 0",
             (int(time.time() * 1000), cid))
         return cur.rowcount > 0
+
+    def capture_stats(self) -> dict:
+        """录制库总量：列表只取最近 100 条，页头「共 N 个 · 共 X」要走全表。"""
+        row = self._fetch_one(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(size), 0) AS bytes "
+            "FROM captures WHERE deleted_at = 0") or {}
+        return {"total": int(row.get("total") or 0),
+                "total_bytes": int(row.get("bytes") or 0)}

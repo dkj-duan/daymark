@@ -131,23 +131,54 @@ class RecordApiMixin:
         return 200, rt.status()
 
     def record_list(self, match, query, body):
-        return 200, {"files": self.storage.list_captures(100)}
+        """录制文件库：列表只回最近 100 条，总数/总大小按全表算（页头用）。"""
+        return 200, {"files": self.storage.list_captures(100),
+                     **self.storage.capture_stats()}
 
-    def record_delete(self, match, query, body):
-        """删除历史记录；body.file=true 连同 mp4 文件一起删。"""
-        cid = str(body.get("id") or "")
+    def _capture_or_404(self, body):
+        cid = str((body or {}).get("id") or "")
         row = self.storage.get_capture(cid) if cid else None
         if not row:
             raise ApiError(404, "记录不存在")
-        self.storage.delete_capture(cid)
+        return row
+
+    def record_open(self, match, query, body):
+        """用系统播放器打开录像。只认库里的 id，不接受任意路径。"""
+        row = self._capture_or_404(body)
+        path = str(row.get("path") or "")
+        if not path or not os.path.exists(path):
+            raise ApiError(404, "录像文件已不在磁盘上，可在列表里移除这条记录")
+        from ..tools import file_manager as fm
+        try:
+            fm.open_default(path)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, {"ok": True}
+
+    def record_delete(self, match, query, body):
+        """删除历史记录；body.file=true 连同 mp4 一起删（默认进回收站）。
+
+        文件所在卷不支持回收站时返回 blocked，由前端确认后带 permanent=true
+        重发——与文件管理同一套删除语义，不做「删一半」。
+        """
+        row = self._capture_or_404(body)
         removed_file = False
-        if body.get("file") and row.get("path") and os.path.exists(row["path"]):
+        path = str(row.get("path") or "")
+        if (body or {}).get("file") and path and os.path.exists(path):
+            from ..tools import file_manager as fm
             try:
-                os.remove(row["path"])
-                removed_file = True
-            except OSError as e:
-                raise ApiError(500, f"文件删除失败：{e}") from e
-        return 200, {"ok": True, "file_removed": removed_file}
+                out = fm.delete_items([path], permanent=bool((body or {}).get("permanent")))
+            except fm.FileManagerError as e:
+                raise ApiError(e.status, e.message) from e
+            if out.get("blocked"):
+                return 200, {"ok": False, "file_removed": False,
+                             "blocked": out["blocked"]}
+            failed = out.get("failed") or []
+            if failed:
+                raise ApiError(500, f"文件删除失败：{failed[0].get('error') or '未知错误'}")
+            removed_file = bool(out.get("deleted"))
+        self.storage.delete_capture(row["id"])
+        return 200, {"ok": True, "file_removed": removed_file, "blocked": []}
 
 
 
