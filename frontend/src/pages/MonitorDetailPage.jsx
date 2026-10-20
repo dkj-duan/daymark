@@ -226,12 +226,37 @@ export default function MonitorDetailPage({ monitorId, go }) {
   const domain = monitor.domain;
   const warnDays = cfg.warn_days ?? 30;
   const expiry = cert || domain;
+  const expiryColor = !expiry || expiry.days == null ? undefined
+    : expiry.days <= 7 ? 'var(--red)'
+      : expiry.days <= warnDays ? 'var(--orange)' : 'var(--green)';
+  /* 最近 100 次的构成：绿/黄/红各几次，比数格子更直观 */
+  const beatStats = { up: 0, degraded: 0, down: 0 };
+  beats.forEach((b) => {
+    beatStats[b.status === 1 ? 'up' : b.status === 2 ? 'degraded' : 'down'] += 1;
+  });
+  const beatsExtra = [
+    beatStats.up ? `正常 ${beatStats.up}` : '',
+    beatStats.degraded ? `缓慢 ${beatStats.degraded}` : '',
+    beatStats.down ? `异常 ${beatStats.down}` : '',
+  ].filter(Boolean).join(' · ');
   /* 页头副标题：目标地址 + 检查节奏（原来的 .md-hero-url / .md-hero-meta 两行并成一行） */
   const headSub = [
     monitor.target,
     `最近检查 ${monitor.last_check ? fmtAgo(monitor.last_check) : '未检查'}`,
     fmtInterval(cfg.interval),
   ].filter(Boolean).join(' · ');
+
+  /* 当前范围成功探测的延迟统计（avg/P95/max）：比只看曲线更容易回答"最近到底慢不慢" */
+  const okLats = (hb?.points ?? [])
+    .filter((p) => p.s !== 0 && p.l > 0).map((p) => p.l).sort((a, b) => a - b);
+  const latStats = okLats.length ? {
+    avg: okLats.reduce((a, b) => a + b, 0) / okLats.length,
+    p95: okLats[Math.min(okLats.length - 1, Math.floor(okLats.length * 0.95))],
+    max: okLats[okLats.length - 1],
+  } : null;
+  const latStatsText = latStats
+    ? `平均 ${fmtLatency(latStats.avg)} · P95 ${fmtLatency(latStats.p95)} · 最大 ${fmtLatency(latStats.max)}`
+    : '';
 
   return (
     <div className="md-detail page-enter">
@@ -302,37 +327,25 @@ export default function MonitorDetailPage({ monitorId, go }) {
         />
       )}
 
-      <div className="md-grid">
+      <div className={`md-grid${expiry ? ' has-expiry' : ''}`}>
         <Panel
           className="md-chart"
           icon={<ClockCircleOutlined />}
           color="ico-blue"
           title="延迟趋势"
-          extra={
-            <Segmented
-              size="small"
-              value={range}
-              onChange={setRange}
-              options={Object.entries(RANGES).map(([k, v]) => ({ label: v.label, value: k }))}
-            />
-          }
+          extra={(
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              {latStatsText && <span className="md-panel-extra">{latStatsText}</span>}
+              <Segmented
+                size="small"
+                value={range}
+                onChange={setRange}
+                options={Object.entries(RANGES).map(([k, v]) => ({ label: v.label, value: k }))}
+              />
+            </span>
+          )}
         >
           <div ref={chartRef} />
-        </Panel>
-
-        <Panel
-          icon={<ThunderboltOutlined />}
-          color="ico-green"
-          title={`最近检查 · ${beats.length} 次`}
-          extra={
-            <span className="md-panel-extra">
-              最近一次 {monitor.last_check ? fmtAgo(monitor.last_check) : '未检查'}
-            </span>
-          }
-        >
-          {beats.length === 0
-            ? <Empty imageStyle={{ height: 56 }} description="暂无检查记录" />
-            : <BeatStrip beats={beats} />}
         </Panel>
 
         {expiry && (
@@ -346,19 +359,21 @@ export default function MonitorDetailPage({ monitorId, go }) {
               </Button>
             ) : null}
           >
-            <div className="md-kv">
-              <div><span>到期时间</span><b>{fmtDay(expiry.expire_at)}</b></div>
-              <div>
-                <span>剩余天数</span>
-                <b style={{
-                  color: expiry.days <= 7 ? 'var(--red)'
-                    : expiry.days <= warnDays ? 'var(--orange)' : 'var(--green)',
-                }}>
+            <div className="md-cert-hero">
+              <div className="md-metric">
+                <div className="md-metric-v" style={{ color: expiryColor }}>
                   {expiry.days < 0
-                    ? `已过期 ${Math.abs(Math.round(expiry.days))} 天`
+                    ? `过期 ${Math.abs(Math.round(expiry.days))} 天`
                     : `${Math.round(expiry.days)} 天`}
-                </b>
+                </div>
+                <div className="md-metric-k">{expiry.days < 0 ? '当前状态' : '剩余天数'}</div>
               </div>
+              <div className="md-metric">
+                <div className="md-metric-v">{fmtDay(expiry.expire_at)}</div>
+                <div className="md-metric-k">到期日期</div>
+              </div>
+            </div>
+            <div className="md-kv">
               {cert?.issuer && <div><span>颁发者</span><b>{cert.issuer}</b></div>}
               {cert?.subject && <div><span>证书主体</span><b>{cert.subject}</b></div>}
               {cert?.sans?.length > 0 && (
@@ -378,6 +393,23 @@ export default function MonitorDetailPage({ monitorId, go }) {
             </div>
           </Panel>
         )}
+
+        <Panel
+          className="md-span2"
+          icon={<ThunderboltOutlined />}
+          color="ico-green"
+          title={`最近检查 · ${beats.length} 次`}
+          extra={
+            <span className="md-panel-extra">
+              {beatsExtra ? `${beatsExtra} · ` : ''}
+              最近一次 {monitor.last_check ? fmtAgo(monitor.last_check) : '未检查'}
+            </span>
+          }
+        >
+          {beats.length === 0
+            ? <Empty imageStyle={{ height: 56 }} description="暂无检查记录" />
+            : <BeatStrip beats={beats} />}
+        </Panel>
 
         <Panel icon={<SettingOutlined />} color="ico-purple" title="监控配置">
           <div className="md-kv">

@@ -135,11 +135,19 @@ svg .chart-fail-band {
 
 .md-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* 有证书/域名卡时左宽右窄：图表吃宽度，到期卡信息行窄点刚好 */
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
   gap: 12px;
 }
 .md-grid .md-chart { grid-column: 1 / -1; }
+/* 有到期卡时图表退回左列、与证书卡并排——之前「最近检查」被证书卡拉出大空白 */
+.md-grid.has-expiry .md-chart { grid-column: auto; }
+.md-grid .md-span2 { grid-column: 1 / -1; }
 .md-panel { min-width: 0; overflow: hidden; animation: fadeUp var(--dur-slow) var(--ease) both; }
+.md-cert-hero {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  margin-bottom: 8px;
+}
 .md-grid .md-panel:nth-child(2) { animation-delay: .05s; }
 .md-grid .md-panel:nth-child(3) { animation-delay: .09s; }
 .md-grid .md-panel:nth-child(4) { animation-delay: .13s; }
