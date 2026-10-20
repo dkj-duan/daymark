@@ -4,7 +4,7 @@ import {
   CloudUploadOutlined, CameraOutlined, VideoCameraAddOutlined, HistoryOutlined,
   PartitionOutlined, FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined,
   SnippetsOutlined, WifiOutlined, ToolOutlined, FolderOpenOutlined, AimOutlined, CalendarOutlined,
-  HourglassOutlined, CodeOutlined,
+  HourglassOutlined, CodeOutlined, LockOutlined,
 } from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
 import '../styles/toolbox.css';
@@ -23,6 +23,12 @@ const GROUPS = [
       icon: <SnippetsOutlined />, tone: 'blue',
       title: '剪贴板历史',
       desc: '文字 / 图片 / 文件全在这，热键 Ctrl+Alt+V 小窗更快，支持置顶与全量搜索',
+    },
+    {
+      hash: '#/passwords',
+      icon: <LockOutlined />, tone: 'indigo',
+      title: '密码管理',
+      desc: '主密码解锁，AES-256-GCM 本地加密保存网站账号与密码；支持搜索、复制、生成强密码，仅存本机',
     },
     {
       hash: '#/screenshot',

@@ -43,6 +43,7 @@ const DecisionPage = lazy(() => import('./pages/DecisionPage.jsx'));
 const CountdownPage = lazy(() => import('./pages/CountdownPage.jsx'));
 const LifePage = lazy(() => import('./pages/LifePage.jsx'));
 const JsonPage = lazy(() => import('./pages/JsonPage.jsx'));
+const PasswordsPage = lazy(() => import('./pages/PasswordsPage.jsx'));
 const FilesPage = lazy(() => import('./pages/FilesPage.jsx'));
 const MSharePage = lazy(() => import('./pages/MSharePage.jsx'));
 const IpPage = lazy(() => import('./pages/IpPage.jsx'));
@@ -187,6 +188,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
     || page === 'pdftools' || page === 'qr' || page === 'audio' || page === 'files'
     || page === 'decision' || page === 'countdown' || page === 'life' || page === 'json'
+    || page === 'passwords'
     || page === 'mshare' || page === 'ssh' || page === 'trending' || page === 'ip'
     || page === 'auto';
 
@@ -247,6 +249,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'countdown' && <CountdownPage />}
             {page === 'life' && <LifePage profile={profile} onProfileSaved={refreshProfile} go={go} />}
             {page === 'json' && <JsonPage initialIn={route.in} initialIns={route.ins} />}
+            {page === 'passwords' && <PasswordsPage />}
             {page === 'files' && <FilesPage go={go} />}
             {page === 'audio' && <AudioPage initialIns={route.ins} />}
             {page === 'mshare' && <MSharePage />}

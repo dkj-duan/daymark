@@ -21,6 +21,7 @@ from .memory import MemoryStorageMixin
 from .monitor import MonitorStorageMixin
 from .novels import NovelStorageMixin
 from .notes import NotesStorageMixin
+from .passwords import PasswordsStorageMixin
 from .report import ReportStorageMixin
 from .stats import StatsStorageMixin
 from .ssh import SshStorageMixin
@@ -44,6 +45,7 @@ class Storage(
     TodoStorageMixin,
     StatsStorageMixin,
     NotesStorageMixin,
+    PasswordsStorageMixin,
     BlobStorageMixin,
     SyncStorageMixin,
     UploadStorageMixin,

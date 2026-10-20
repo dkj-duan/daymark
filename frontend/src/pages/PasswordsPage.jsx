@@ -1,0 +1,443 @@
+/* 密码管理（工具箱）：主密码解锁 + 本地加密库。
+ *
+ * 安全边界：
+ * - 列表 API 不返回密码/备注；复制或查看才请求 reveal，明文 20 秒后自动隐藏；
+ * - 主密码输入只在本页短暂停留，提交后立即清空；离开页面会主动锁定后端会话；
+ * - 后端只允许本机访问（app.py 的 /api/passwords 前缀守卫），局域网也读不到。
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { App as AntApp, Alert, Button, Select, Spin, Tooltip } from 'antd';
+import {
+  KeyOutlined, LockOutlined, PlusOutlined, SafetyCertificateOutlined,
+  UnlockOutlined,
+} from '@ant-design/icons';
+import { api } from '../lib/api.js';
+import PageHead from '../components/PageHead.jsx';
+import SearchInput from '../components/SearchInput.jsx';
+import AuthPanel from '../features/passwords/AuthPanel.jsx';
+import ChangeMasterModal from '../features/passwords/ChangeMasterModal.jsx';
+import EntryModal from '../features/passwords/EntryModal.jsx';
+import PasswordRow from '../features/passwords/PasswordRow.jsx';
+import { MASTER_MIN, REVEAL_MS } from '../features/passwords/constants.js';
+import { PageEmpty, useSkeleton } from '../lib/ui.jsx';
+import '../styles/passwords.css';
+
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch { /* WebView2 偶尔拒绝剪贴板 API，走 execCommand 兜底 */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export default function PasswordsPage() {
+  const { message, modal } = AntApp.useApp();
+  const [status, setStatus] = useState(null);       // has_vault / locked / crypto / count
+  const [items, setItems] = useState(null);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [listError, setListError] = useState('');
+  const [q, setQ] = useState('');
+  const [tag, setTag] = useState(null);
+  const [authMaster, setAuthMaster] = useState('');
+  const [authConfirm, setAuthConfirm] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState(null);     // 编辑时含 password / notes
+  const [saving, setSaving] = useState(false);
+  const [revealed, setRevealed] = useState({});     // id -> 明文（20 秒后移除）
+  const [changeOpen, setChangeOpen] = useState(false);
+  const revealTimers = useRef({});
+  const unlockedRef = useRef(false);
+  const showSkeleton = useSkeleton(loadingItems, { delay: 150, minShow: 220 });
+
+  const unlocked = !!status?.has_vault && !status?.locked;
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const d = await api('GET', '/api/passwords/status');
+      setStatus(d);
+      return d;
+    } catch (e) {
+      setStatus({ has_vault: false, locked: true, crypto: true, error: e.message });
+      return null;
+    }
+  }, []);
+
+  const loadItems = useCallback(async () => {
+    setLoadingItems(true);
+    setListError('');
+    try {
+      const d = await api('GET', '/api/passwords/items');
+      setItems(d.items || []);
+      if (d.corrupt) message.warning(`${d.corrupt} 条密码数据无法解密，已跳过`);
+    } catch (e) {
+      setItems(null);
+      setListError(e.message || '读取密码库失败');
+      if (/锁定/.test(String(e.message))) {
+        setStatus((s) => ({ ...(s || {}), has_vault: true, locked: true }));
+      }
+    } finally {
+      setLoadingItems(false);
+    }
+  }, [message]);
+
+  /* 页面重载 / 从别的页面回来时不继承遗留的解锁会话：先锁掉，强制重新输入主密码。
+     否则刷新一次就绕过了「离开页面要锁定」（后端会话是进程级的）。 */
+  useEffect(() => {
+    let alive = true;
+    refreshStatus().then(async (d) => {
+      if (!alive || !d?.has_vault) return;
+      if (!d.locked) {
+        try {
+          await api('POST', '/api/passwords/lock', {});
+        } catch { /* 收不掉也不影响本地锁定，下一次读取会报锁定 */ }
+        if (alive) setStatus({ ...d, locked: true, idle_left: 0 });
+      }
+    });
+    return () => { alive = false; };
+  }, [refreshStatus]);
+
+  useEffect(() => { unlockedRef.current = unlocked; }, [unlocked]);
+
+  /* 离开页面就锁：后端会话是进程级的，不主动清会让下一次进来仍是解锁态 */
+  useEffect(() => () => {
+    if (unlockedRef.current) api('POST', '/api/passwords/lock', {}).catch(() => {});
+    Object.values(revealTimers.current).forEach(clearTimeout);
+  }, []);
+
+  /* 解锁期间每分钟问一次状态：后端空闲锁定后把界面切回解锁页 */
+  useEffect(() => {
+    if (!unlocked) return undefined;
+    const t = setInterval(async () => {
+      try {
+        const d = await api('GET', '/api/passwords/status');
+        setStatus(d);
+        if (d.locked) {
+          setItems(null);
+          setRevealed({});
+          message.info('密码库已自动锁定，请重新解锁');
+        }
+      } catch { /* 状态轮询失败不打断当前操作 */ }
+    }, 60_000);
+    return () => clearInterval(t);
+  }, [unlocked, message]);
+
+  const clearReveals = useCallback(() => {
+    Object.values(revealTimers.current).forEach(clearTimeout);
+    revealTimers.current = {};
+    setRevealed({});
+  }, []);
+
+  const hideReveal = useCallback((id) => {
+    setRevealed((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (revealTimers.current[id]) {
+      clearTimeout(revealTimers.current[id]);
+      delete revealTimers.current[id];
+    }
+  }, []);
+
+  const submitAuth = async (e) => {
+    e?.preventDefault?.();
+    if (authBusy) return;
+    const setup = !status?.has_vault;
+    setAuthError('');
+    if (setup) {
+      if (authMaster.length < MASTER_MIN) {
+        setAuthError(`主密码至少 ${MASTER_MIN} 位`);
+        return;
+      }
+      if (authMaster !== authConfirm) {
+        setAuthError('两次输入的主密码不一致');
+        return;
+      }
+    } else if (!authMaster) {
+      setAuthError('请输入主密码');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const d = await api('POST', setup ? '/api/passwords/setup' : '/api/passwords/unlock',
+        { master: authMaster });
+      setStatus(d);
+      setAuthMaster('');
+      setAuthConfirm('');
+      setAuthError('');
+      if (setup) message.success('密码库已建立，请记牢主密码');
+      await loadItems();
+    } catch (err) {
+      setAuthError(err.message || '操作失败');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLock = useCallback(async () => {
+    try {
+      await api('POST', '/api/passwords/lock', {});
+    } catch {
+      message.warning('锁定请求失败，已退出当前页面');
+    }
+    clearReveals();
+    setStatus((s) => ({ ...(s || {}), has_vault: true, locked: true }));
+    setItems(null);
+    setAuthError('');
+    setModalOpen(false);
+    setEditing(null);
+    setChangeOpen(false);
+    message.success('密码库已锁定');
+  }, [clearReveals, message]);
+
+  const copyValue = useCallback(async (label, value) => {
+    if (!value) {
+      message.info(`没有${label}`);
+      return;
+    }
+    const ok = await copyText(value);
+    if (ok) message.success(`已复制${label}（用完请清理剪贴板）`);
+    else message.error('复制失败');
+  }, [message]);
+
+  const copyPassword = useCallback(async (item) => {
+    try {
+      const d = await api('POST', `/api/passwords/items/${item.id}/reveal`, {});
+      await copyValue('密码', d.password);
+    } catch (e) {
+      message.error(e.message || '读取密码失败');
+    }
+  }, [copyValue, message]);
+
+  const toggleReveal = useCallback(async (item) => {
+    if (typeof revealed[item.id] === 'string') {
+      hideReveal(item.id);
+      return;
+    }
+    try {
+      const d = await api('POST', `/api/passwords/items/${item.id}/reveal`, {});
+      setRevealed((prev) => ({ ...prev, [item.id]: d.password }));
+      if (revealTimers.current[item.id]) clearTimeout(revealTimers.current[item.id]);
+      revealTimers.current[item.id] = setTimeout(() => hideReveal(item.id), REVEAL_MS);
+    } catch (e) {
+      message.error(e.message || '读取密码失败');
+    }
+  }, [revealed, hideReveal, message]);
+
+  const openCreate = () => {
+    setEditing(null);
+    setModalOpen(true);
+  };
+
+  const openEdit = useCallback(async (item) => {
+    try {
+      const d = await api('GET', `/api/passwords/items/${item.id}`);
+      setEditing(d.item);
+      setModalOpen(true);
+    } catch (e) {
+      message.error(e.message || '打开条目失败');
+    }
+  }, [message]);
+
+  const handleSave = async (payload) => {
+    const isEdit = !!editing?.id;
+    setSaving(true);
+    try {
+      if (isEdit) await api('PUT', `/api/passwords/items/${editing.id}`, payload);
+      else await api('POST', '/api/passwords/items', payload);
+      setModalOpen(false);
+      setEditing(null);
+      message.success(isEdit ? '已保存' : '已添加');
+      await loadItems();
+      await refreshStatus();
+    } catch (e) {
+      message.error(e.message || '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteEntry = useCallback((item) => {
+    modal.confirm({
+      title: `删除「${item.title}」？`,
+      content: '删除后不可恢复；如果只是想暂时隐藏，直接关闭页面即可。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api('DELETE', `/api/passwords/items/${item.id}`);
+          hideReveal(item.id);
+          message.success('已删除');
+          await loadItems();
+          await refreshStatus();
+        } catch (e) {
+          message.error(e.message || '删除失败');
+        }
+      },
+    });
+  }, [hideReveal, loadItems, message, modal, refreshStatus]);
+
+  const handleChangeMaster = async ({ current, next }) => {
+    try {
+      const d = await api('POST', '/api/passwords/master', { current, new: next });
+      setStatus(d);
+      setChangeOpen(false);
+      message.success('主密码已更换，全部密码已用新密钥重新加密');
+      return true;
+    } catch (e) {
+      message.error(e.message || '修改主密码失败');
+      return false;
+    }
+  };
+
+  const tagOptions = useMemo(() => {
+    const set = new Set();
+    (items || []).forEach((it) => (it.tags || []).forEach((t) => set.add(t)));
+    return [...set].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+  }, [items]);
+
+  const visible = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    return (items || []).filter((it) => {
+      if (tag && !(it.tags || []).includes(tag)) return false;
+      if (!term) return true;
+      return [it.title, it.username, it.url, (it.tags || []).join(' ')]
+        .some((v) => String(v || '').toLowerCase().includes(term));
+    });
+  }, [items, q, tag]);
+
+  const renderList = () => (
+    <div className="pw-body">
+      {listError ? <Alert type="error" showIcon message={listError} /> : null}
+      {showSkeleton ? (
+        <div className="pw-skel" aria-label="加载中">
+          {[0, 1, 2, 3].map((i) => <div key={i} className="pw-skel-row" />)}
+        </div>
+      ) : items === null ? (
+        <div className="pw-empty">
+          <PageEmpty description={listError || '密码库读取失败'} minHeight={64} />
+        </div>
+      ) : visible.length === 0 ? (
+        <div className="pw-empty">
+          <PageEmpty
+            description={q.trim() || tag ? '没有匹配的密码' : '还没有保存密码，点右上角「新建」开始'}
+            minHeight={64}
+          />
+        </div>
+      ) : (
+        <div className="pw-list">
+          {visible.map((item) => (
+            <PasswordRow
+              key={item.id}
+              item={item}
+              secret={revealed[item.id]}
+              onCopyUser={(it) => copyValue('账号', it.username)}
+              onCopyPassword={copyPassword}
+              onToggleReveal={toggleReveal}
+              onEdit={openEdit}
+              onDelete={deleteEntry}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderBody = () => {
+    if (!status) {
+      return <div className="pw-loading"><Spin size="small" /> 正在读取密码库…</div>;
+    }
+    if (!status.crypto) return <AuthPanel mode="crypto" />;
+    if (!status.has_vault) {
+      return (
+        <AuthPanel mode="setup" busy={authBusy} error={authError}
+          master={authMaster} confirm={authConfirm}
+          onMaster={setAuthMaster} onConfirm={setAuthConfirm} onSubmit={submitAuth} />
+      );
+    }
+    if (status.locked) {
+      return (
+        <AuthPanel mode="lock" count={status.count} busy={authBusy} error={authError}
+          master={authMaster} onMaster={setAuthMaster} onSubmit={submitAuth} />
+      );
+    }
+    return renderList();
+  };
+
+  return (
+    <div className="page pw-screen">
+      <PageHead
+        icon={<KeyOutlined />}
+        title="密码管理"
+        sub="主密码解锁 · AES-256-GCM 本地加密 · 不上传 · 忘记主密码无法找回"
+        stats={status?.has_vault ? (<><b>{status.count || 0}</b> 条</>) : null}
+        tools={unlocked ? (
+          <>
+            <SearchInput
+              value={q}
+              onChange={(e) => setQ(typeof e === 'string' ? e : e.target.value)}
+              placeholder="搜索标题 / 账号 / 网址 / 标签…"
+              aria-label="搜索密码"
+              style={{ width: 280, maxWidth: '100%' }}
+            />
+            <Select
+              size="small"
+              allowClear
+              placeholder="标签"
+              value={tag || undefined}
+              onChange={(v) => setTag(v || null)}
+              style={{ minWidth: 130 }}
+              options={tagOptions.map((t) => ({ value: t, label: t }))}
+            />
+          </>
+        ) : null}
+        acts={unlocked ? (
+          <>
+            <Tooltip title={`最近一次操作后 ${Math.max(1, Math.ceil((status.idle_left || 0) / 60))} 分钟无操作将自动锁定`}>
+              <span className="pw-state on"><UnlockOutlined /> 已解锁</span>
+            </Tooltip>
+            <Button icon={<SafetyCertificateOutlined />} onClick={() => setChangeOpen(true)}>
+              修改主密码
+            </Button>
+            <Button icon={<LockOutlined />} onClick={handleLock}>锁定</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建</Button>
+          </>
+        ) : status?.has_vault ? (
+          <span className="pw-state"><LockOutlined /> 已锁定</span>
+        ) : null}
+      />
+
+      {renderBody()}
+
+      <EntryModal
+        open={modalOpen}
+        item={editing}
+        tagOptions={tagOptions}
+        saving={saving}
+        onClose={() => { if (!saving) { setModalOpen(false); setEditing(null); } }}
+        onSave={handleSave}
+      />
+
+      <ChangeMasterModal
+        open={changeOpen}
+        onCancel={() => setChangeOpen(false)}
+        onSubmit={handleChangeMaster}
+      />
+    </div>
+  );
+}

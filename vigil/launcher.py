@@ -236,6 +236,8 @@ ACTIONS = [
      "href": "#/life"},
     {"id": "act-json", "kind": "page", "title": "打开 JSON 处理", "sub": "格式化 · 查询 · 转换 · 结构对比，全程本地",
      "href": "#/json"},
+    {"id": "act-passwords", "kind": "page", "title": "打开密码管理",
+     "sub": "主密码解锁 · AES-256-GCM 本地加密", "href": "#/passwords"},
     {"id": "act-mshare", "kind": "page", "title": "打开手机传文件", "sub": "扫码局域网直传，不经云端",
      "href": "#/mshare"},
     {"id": "act-ip", "kind": "page", "title": "打开 IP 工具", "sub": "内网 / 公网 / 延迟 / DNS 出口",

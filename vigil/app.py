@@ -195,7 +195,19 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
                 return True
         return False
 
+    @staticmethod
+    def _is_loopback(host: str) -> bool:
+        host = str(host or "")
+        return (host == "::1" or host.startswith("127.")
+                or host.startswith("::ffff:127."))
+
     def _api(self, method: str, path: str, query: dict):
+        # 密码库只允许本机访问：即使开了 --host 0.0.0.0 / 局域网访问，
+        # 也不能让同网段的人读到已解锁会话里的秘密（主密码只保护解锁动作）。
+        if path.startswith("/api/passwords"):
+            client = self.client_address[0] if self.client_address else ""
+            if not self._is_loopback(client):
+                return self._send_json(403, {"error": "密码库只允许本机访问"})
         if method != "GET" and self._cross_site():
             return self._send_json(403, {"error": "跨站请求被拒绝"})
         authed = (not self.app.auth_required()) or self.app.is_authed(self.headers)

@@ -31,6 +31,11 @@ ezdxf>=1.1
 # 缺包时拼音搜索自动消失（名称搜索照常），不报错不挡索引。
 pypinyin>=0.50
 
+# 密码管理（vigil/passwords.py）：AES-256-GCM 加密库。缺包时密码库整体不可用
+# （页面明确提示安装，绝不退化为明文保存）；主密码 KDF 用标准库 hashlib.scrypt，
+# 不依赖它。凭据备份导出 tools/secrets_backup.py 也复用同一套实现。
+cryptography>=42
+
 # 7z 压缩包预览（file_manager._seven_zip_entries）：可选，未随包安装；
 # 需要时执行 pip install py7zr。缺包只影响 .7z 清单预览（给安装提示），
 # zip / tar 系 / gz / bz2 / xz 走标准库，不受影响。

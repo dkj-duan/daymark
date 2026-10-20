@@ -18,6 +18,7 @@ import {
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined, FireOutlined, CalendarOutlined,
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
   ThunderboltOutlined, FolderOpenOutlined, AimOutlined, HourglassOutlined,
+  LockOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -51,6 +52,7 @@ export const PAGES = {
   life: { hash: '#/life', label: '人生', tip: '人生进度', icon: ico(HourglassOutlined) },
   files: { hash: '#/files', label: '文件', tip: '文件管理', icon: ico(FolderOpenOutlined) },
   json: { hash: '#/json', label: 'JSON', tip: 'JSON 处理', icon: ico(CodeOutlined) },
+  passwords: { hash: '#/passwords', label: '密码', tip: '密码管理', icon: ico(LockOutlined) },
   audio: { hash: '#/audio', label: '音频处理', icon: ico(AudioOutlined) },
   mshare: { hash: '#/mshare', label: '手机传文件', icon: ico(MobileOutlined) },
   ip: { hash: '#/ip', label: 'IP', tip: 'IP 工具', icon: ico(WifiOutlined) },
@@ -77,7 +79,7 @@ export const BOTTOM_NAV_EXTRA = [
 ];
 
 /* 工具箱入口页：从工具箱进入时顶部显示返回条，Esc 也可返回 */
-export const TOOLBOX_TOOLS = ['clipboard', 'images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare', 'ip', 'files', 'json', 'decision', 'countdown', 'life'];
+export const TOOLBOX_TOOLS = ['clipboard', 'images', 'videos', 'compare', 'ports', 'upload', 'screenshot', 'record', 'memory', 'pdf2cad', 'pdftools', 'qr', 'audio', 'mshare', 'ip', 'files', 'json', 'passwords', 'decision', 'countdown', 'life'];
 
 export function parseHash() {
   const base = parseHashRoute();
@@ -153,6 +155,7 @@ export function parseHashRoute() {
   if (h.startsWith('#/compare')) return { page: 'compare' };
   if (h.startsWith('#/files')) return { page: 'files' };
   if (h.startsWith('#/json')) return { page: 'json' };
+  if (h.startsWith('#/passwords')) return { page: 'passwords' };
   if (h.startsWith('#/toolbox')) return { page: 'toolbox' };
   if (h.startsWith('#/upload')) {
     const qi = h.indexOf('?');

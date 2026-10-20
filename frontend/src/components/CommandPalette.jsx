@@ -3,7 +3,7 @@ import {
   AimOutlined, AudioOutlined, CalendarOutlined, BookOutlined, CheckSquareOutlined, CopyOutlined, EditOutlined, FilePdfOutlined,
   FileTextOutlined, FolderOpenOutlined,
   CodeOutlined, FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
-  HomeOutlined, HourglassOutlined, MobileOutlined, PictureOutlined, QrcodeOutlined,
+  HomeOutlined, HourglassOutlined, LockOutlined, MobileOutlined, PictureOutlined, QrcodeOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
   ProfileOutlined, VideoCameraOutlined, WifiOutlined,
 } from '@ant-design/icons';
@@ -37,6 +37,7 @@ const ACTIONS = [
   { id: 'go-countdown', title: '打开倒数日', sub: '纪念日 / 倒数日 · 封面与提醒', icon: <CalendarOutlined />, href: '#/countdown' },
   { id: 'go-life', title: '打开人生进度', sub: '一年一格 · 今天 / 本周 / 本月 / 本年', icon: <HourglassOutlined />, href: '#/life' },
   { id: 'go-json', title: '打开 JSON 处理', sub: '格式化 · 查询 · 转换 · 结构对比 · 全程本地', icon: <CodeOutlined />, href: '#/json' },
+  { id: 'go-passwords', title: '打开密码管理', sub: '主密码 · 本地加密保存账号密码', icon: <LockOutlined />, href: '#/passwords' },
   { id: 'go-mshare', title: '打开手机传文件', sub: '扫码局域网直传，不经云端', icon: <MobileOutlined />, href: '#/mshare' },
   { id: 'go-files', title: '打开文件管理', sub: '浏览 · 预览 · 整理本地文件', icon: <FolderOpenOutlined />, href: '#/files' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },

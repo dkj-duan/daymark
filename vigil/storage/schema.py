@@ -661,6 +661,24 @@ CREATE TABLE IF NOT EXISTS countdowns (
     deleted_at  INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_cd_day ON countdowns (day);
+
+-- 密码库：单行元信息（salt/KDF/校验块）+ 条目密文。
+-- 主密码永不落库；条目整体（标题/账号/密码/网址/备注/标签）由应用层 AES-GCM
+-- 加密后只写 blob，未解锁时服务端也拿不到明文。新增表只走 CREATE IF NOT EXISTS。
+CREATE TABLE IF NOT EXISTS password_vault (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    salt       TEXT NOT NULL,
+    kdf        TEXT NOT NULL,
+    check_blob TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS password_entries (
+    id         TEXT PRIMARY KEY,
+    blob       TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA

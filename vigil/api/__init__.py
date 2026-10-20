@@ -40,6 +40,7 @@ from .monitor import MonitorApiMixin
 from .notes import NotesApiMixin
 from .novels import NovelApiMixin
 from .ocr import OcrApiMixin
+from .passwords import PasswordsApiMixin
 from .pdf2cad import Pdf2CadApiMixin
 from .pdfs import PdfsApiMixin
 from .qr import QrApiMixin
@@ -85,6 +86,7 @@ class Api(
     LifeApiMixin,
     NotesApiMixin,
     NovelApiMixin,
+    PasswordsApiMixin,
     SyncApiMixin,
     AuthApiMixin,
     UploadApiMixin,
@@ -290,6 +292,22 @@ class Api(
             ("POST", re.compile(r"^/api/notes/att/([\w\-]{8,64})/fetch$"), self.note_att_fetch),
             ("PUT", re.compile(r"^/api/notes/att/([\w\-]{8,64})$"), self.note_att_update),
             ("DELETE", re.compile(r"^/api/notes/att/([\w\-]{8,64})$"), self.note_att_delete),
+            # 密码库：仅本机回环（app.py 有 /api/passwords 前缀守卫）；钥匙只存进程内存
+            ("GET", re.compile(r"^/api/passwords/status$"), self.passwords_status),
+            ("POST", re.compile(r"^/api/passwords/setup$"), self.passwords_setup),
+            ("POST", re.compile(r"^/api/passwords/unlock$"), self.passwords_unlock),
+            ("POST", re.compile(r"^/api/passwords/lock$"), self.passwords_lock),
+            ("POST", re.compile(r"^/api/passwords/master$"), self.passwords_change_master),
+            ("GET", re.compile(r"^/api/passwords/items$"), self.passwords_items),
+            ("POST", re.compile(r"^/api/passwords/items$"), self.passwords_item_create),
+            ("GET", re.compile(r"^/api/passwords/items/([0-9a-f]{32})$"),
+             self.passwords_item_get),
+            ("PUT", re.compile(r"^/api/passwords/items/([0-9a-f]{32})$"),
+             self.passwords_item_update),
+            ("DELETE", re.compile(r"^/api/passwords/items/([0-9a-f]{32})$"),
+             self.passwords_item_delete),
+            ("POST", re.compile(r"^/api/passwords/items/([0-9a-f]{32})/reveal$"),
+             self.passwords_item_reveal),
             ("GET", re.compile(r"^/api/sync/status$"), self.sync_status),
             ("POST", re.compile(r"^/api/sync/push$"), self.sync_push),
             ("POST", re.compile(r"^/api/sync/pull$"), self.sync_pull),
