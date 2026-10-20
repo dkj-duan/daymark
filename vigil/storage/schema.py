@@ -447,6 +447,21 @@ CREATE TABLE IF NOT EXISTS gh_trending (
     fetched_at INTEGER NOT NULL
 );
 
+-- GitHub 项目收藏：热榜 / AI 找项目的结果都能收。repo 唯一（重复收藏 = 更新元数据）。
+-- ai 存收藏时（或之后）生成的解读，收藏视图里直接看，不用重新花钱生成。
+CREATE TABLE IF NOT EXISTS gh_favs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo       TEXT NOT NULL UNIQUE,
+    name       TEXT NOT NULL DEFAULT '',
+    desc       TEXT NOT NULL DEFAULT '',
+    url        TEXT NOT NULL DEFAULT '',
+    stars      INTEGER NOT NULL DEFAULT 0,
+    lang       TEXT NOT NULL DEFAULT '',
+    topics     TEXT NOT NULL DEFAULT '[]',
+    ai         TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
 -- 自动化任务的 AI 编排会话（flow-chat 落库）：一个任务一份「最近会话」，
 -- task_id 可空 = 画布还没保存成任务（第一句话往往发生在那之前，之后随
 -- auto_chat_touch 挂到任务上）。任务删除时级联清掉，不留孤儿会话。

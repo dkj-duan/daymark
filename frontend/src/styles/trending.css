@@ -150,3 +150,8 @@
 }
 .trend-ai-ico { font-size: 16px; color: var(--primary); flex: none; }
 .trend-ai-input { flex: 1; min-width: 0; }
+
+/* 收藏星标：默认描边弱色，已收藏实心主色——不用打开收藏页也能看出收过 */
+.trend-fav { color: var(--text3); }
+.trend-fav.on { color: var(--warn, #faad14); }
+.trend-fav.on, .trend-fav:hover { border-color: var(--warn, #faad14); color: var(--warn, #faad14); }

@@ -20,6 +20,8 @@ from .trending import API_URL, FETCH_TIMEOUT_S, _gh_token, _headers
 
 log = logging.getLogger("vigil.trending")
 
+REPO_URL = "https://api.github.com/repos/{repo}"
+
 # 只输出 JSON（llm_call json_mode 会带 response_format，DeepSeek 还硬要求
 # prompt 出现 json 字样——这里"只输出 JSON"四个字就是给它的）。
 _SEARCH_SYSTEM = (
@@ -174,3 +176,94 @@ def ai_search(storage: object, query: str, limit: int = 20) -> dict:
         "llm": llm_state,
         "error": None,
     }
+
+
+# ---------- 搜索结果的 AI 解读 ----------
+
+def summarize_search_item(storage: object, repo: str, regen: bool = False) -> dict:
+    """搜索/收藏结果的 AI 解读：单仓库元数据 + README → LLM（与榜单解读同一提示词）。
+
+    结果缓存到 gh_trending 表（key = 'search:<repo>'），重复查看不重复花钱；
+    regen=True 强制重新生成。已收藏的项目生成后会把解读同步回收藏行——
+    收藏视图直接看，不触发第二次生成。
+    """
+    from .trending import _ITEM_SYSTEM, fetch_readme   # 提示词唯一真源在 trending
+
+    repo = str(repo or "").strip()
+    if not repo or "/" not in repo:
+        return {"ok": False, "repo": repo, "item": None, "llm": "",
+                "cached": False, "error": "缺少 repo（owner/name）"}
+    key = f"search:{repo}"
+    cached = storage.gh_trending_get(key)
+    item = ((cached or {}).get("items") or [None])[0] if cached else None
+    if item and isinstance(item, dict) and item.get("ai") and not regen:
+        return {"ok": True, "repo": repo, "item": item,
+                "llm": cached.get("llm", "ok"), "cached": True, "error": None}
+
+    cfg = llm_config(storage, "github")
+    if not (cfg.get("api_key") and cfg.get("base_url")):
+        return {"ok": False, "repo": repo, "item": item, "llm": "no_key",
+                "cached": bool(item), "error":
+                    "还没配置 AI：到「设置 → 报告与 AI → GitHub 热榜 AI」添加模型连接"}
+
+    token = _gh_token(storage)
+    try:
+        req = urllib.request.Request(REPO_URL.format(repo=repo), headers=_headers(token))
+        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
+            meta = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        msg = ("仓库不存在或已转私有" if e.code == 404
+               else f"GitHub 仓库信息获取失败（HTTP {e.code}）")
+        if e.code == 403:
+            msg = "GitHub 限流（可在设置里配 GitHub Token 提额）"
+        return {"ok": False, "repo": repo, "item": item, "llm": "",
+                "cached": bool(item), "error": msg}
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return {"ok": False, "repo": repo, "item": item, "llm": "",
+                "cached": bool(item), "error": f"GitHub 不可达：{e}"}
+
+    owner = meta.get("owner") or {}
+    item = {
+        "full_name": str(meta.get("full_name") or repo),
+        "desc": str(meta.get("description") or "")[:300],
+        "stars": int(meta.get("stargazers_count") or 0),
+        "forks": int(meta.get("forks_count") or 0),
+        "lang": str(meta.get("language") or ""),
+        "topics": [str(t) for t in (meta.get("topics") or [])][:6],
+        "url": str(meta.get("html_url") or ""),
+        "avatar": str(owner.get("avatar_url") or ""),
+        "created_at": str(meta.get("created_at") or "")[:10],
+        "updated_at": str(meta.get("updated_at") or "")[:10],
+    }
+
+    # README：404 是常态（debug），限流/断网才 warning
+    readme = ""
+    try:
+        readme = fetch_readme(repo, token=token)
+    except Exception as e:   # noqa: BLE001 - 网络/404 都不阻止解读
+        missing = isinstance(e, urllib.error.HTTPError) and e.code == 404
+        (log.debug if missing else log.warning)(
+            "README 抓取失败（降级）%s：%s", repo, e)
+
+    from . import reports
+    text, err = reports.llm_call(
+        [{"role": "system", "content": _ITEM_SYSTEM},
+         {"role": "user", "content":
+          f"项目数据（JSON）：\n{json.dumps(item, ensure_ascii=False)}"
+          + (f"\n\nREADME（「是什么/怎么使用/部署方式」的主要依据）：\n{readme}"
+             if readme else "\n\n（README 不可用，仅凭以上数据解读；信息不足时点到为止，别编造。）")}],
+        cfg, temperature=0.6, max_tokens=6000)
+    if err:
+        log.warning("搜索项目解读失败（%s）：%s", repo, err)
+        return {"ok": False, "repo": repo, "item": item, "llm": "error",
+                "cached": bool(item), "error": f"AI 解读失败：{err}"}
+    item["ai"] = (text or "").strip()
+    storage.gh_trending_set(key, {"items": [item], "summary": "",
+                                  "llm": "ok", "fetched_at": 0})
+    # 已收藏则同步解读进收藏行：收藏视图直接看
+    fav = storage.gh_fav_get(repo)
+    if fav:
+        fav["ai"] = item["ai"]
+        storage.gh_fav_add(fav)
+    return {"ok": True, "repo": repo, "item": item, "llm": "ok",
+            "cached": False, "error": None}

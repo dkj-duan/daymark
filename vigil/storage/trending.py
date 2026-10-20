@@ -49,3 +49,49 @@ class TrendingStorageMixin:
             except ValueError:
                 continue
         return out
+
+    # ---------- GitHub 项目收藏 ----------
+
+    @staticmethod
+    def _fav_row(r) -> dict:
+        try:
+            topics = json.loads(r["topics"] or "[]")
+        except ValueError:
+            topics = []
+        return {
+            "repo": r["repo"], "name": r["name"], "desc": r["desc"],
+            "url": r["url"], "stars": r["stars"], "lang": r["lang"],
+            "topics": topics if isinstance(topics, list) else [],
+            "ai": r["ai"], "created_at": r["created_at"],
+        }
+
+    def gh_fav_add(self, meta: dict) -> None:
+        """收藏（upsert）：重复收藏同 repo 只更新元数据，已生成的解读保留。"""
+        self._execute(
+            "INSERT INTO gh_favs (repo, name, desc, url, stars, lang, topics, ai, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(repo) DO UPDATE SET name = excluded.name, desc = excluded.desc, "
+            "url = excluded.url, stars = excluded.stars, lang = excluded.lang, "
+            "topics = excluded.topics, ai = CASE WHEN excluded.ai != '' "
+            "THEN excluded.ai ELSE gh_favs.ai END",
+            (str(meta.get("repo") or ""), str(meta.get("name") or ""),
+             str(meta.get("desc") or ""), str(meta.get("url") or ""),
+             int(meta.get("stars") or 0), str(meta.get("lang") or ""),
+             json.dumps(meta.get("topics") or [], ensure_ascii=False),
+             str(meta.get("ai") or ""), now_ms()))
+
+    def gh_fav_remove(self, repo: str) -> None:
+        self._execute("DELETE FROM gh_favs WHERE repo = ?", (str(repo),))
+
+    def gh_fav_get(self, repo: str) -> dict | None:
+        row = self._fetch_one("SELECT * FROM gh_favs WHERE repo = ?", (str(repo),))
+        return self._fav_row(row) if row else None
+
+    def gh_fav_list(self) -> list[dict]:
+        rows = self._fetch_all("SELECT * FROM gh_favs ORDER BY created_at DESC, id DESC")
+        return [self._fav_row(r) for r in rows]
+
+    def gh_fav_repos(self) -> set:
+        """已收藏 repo 集合：前端一次拉走做卡片上的收藏状态标记。"""
+        rows = self._fetch_all("SELECT repo FROM gh_favs")
+        return {r["repo"] for r in rows}

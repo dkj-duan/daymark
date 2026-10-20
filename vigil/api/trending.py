@@ -70,6 +70,45 @@ class TrendingApiMixin:
         return 200, trending_search.ai_search(self.storage, str(b.get("q") or ""),
                                               limit=limit)
 
+    def trending_search_summarize(self, match, query, body):
+        """POST /api/trending/search-summarize {repo, regen?}：
+        AI 找项目 / 收藏条目的 AI 解读（结果缓存到 search:<repo>，
+        已收藏则同步回收藏行）。"""
+        from .. import trending_search
+        b = body or {}
+        repo = str(b.get("repo") or "").strip()
+        if not repo or "/" not in repo:
+            raise ApiError(400, "缺少 repo（owner/name）")
+        return 200, trending_search.summarize_search_item(
+            self.storage, repo, regen=bool(b.get("regen")))
+
+    def trending_fav_add(self, match, query, body):
+        """POST /api/trending/fav {repo, name?, desc?, url?, stars?, lang?, topics?, ai?}：
+        收藏（upsert）。"""
+        from .. import trending
+        meta = body or {}
+        repo = str(meta.get("repo") or "").strip()
+        if not repo or "/" not in repo:
+            raise ApiError(400, "缺少 repo（owner/name）")
+        self.storage.gh_fav_add({**meta, "repo": repo})
+        return 200, {"ok": True, "repo": repo,
+                     "favs": sorted(self.storage.gh_fav_repos())}
+
+    def trending_fav_remove(self, match, query, body):
+        """POST /api/trending/fav/remove {repo}：取消收藏。"""
+        repo = str((body or {}).get("repo") or "").strip()
+        if not repo:
+            raise ApiError(400, "缺少 repo")
+        self.storage.gh_fav_remove(repo)
+        return 200, {"ok": True, "repo": repo,
+                     "favs": sorted(self.storage.gh_fav_repos())}
+
+    def trending_fav_list(self, match, query, body):
+        """GET /api/trending/favs：收藏列表 + repo 集合（卡片状态标记用）。"""
+        favs = self.storage.gh_fav_list()
+        return 200, {"ok": True, "items": favs,
+                     "favs": sorted(f["repo"] for f in favs)}
+
     def trending_github_device_code(self, match, query, body):
         """POST /api/trending/github/device-code：发起 GitHub 设备授权，回授权码。"""
         from .. import trending

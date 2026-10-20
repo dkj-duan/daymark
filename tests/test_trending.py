@@ -873,7 +873,9 @@ class TrendingFrontendContractTest(unittest.TestCase):
         self.assertNotIn("const SCOPES = [", src,
                          "前端又手写了一份口径清单（真源是 trending._SCOPE_SPECS）")
         self.assertIn("res.scopes", src)
-        self.assertIn("meta.scopes", src)
+        # meta.scopes 现在走可选链（meta?.scopes）：锁的仍是「scopes 来自接口给的
+        # meta，不是前端硬编码」，写法变化时同步改这里而不是删断言
+        self.assertIn("meta?.scopes", src)
         for kw in ("delta_stars", "new_entry", "suspect", "rank_change",
                    "streak_days", "gained", "data.note"):
             self.assertIn(kw, src, f"前端缺少 {kw} 的展示")
