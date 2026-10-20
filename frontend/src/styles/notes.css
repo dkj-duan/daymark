@@ -430,7 +430,7 @@
 }
 
 /* 黑夜模式微调：vditor 内部工具栏跟随主题 */
-html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #171a21; }
+html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #1f1f1f; }
 
 
 /* ---------- AI 写作助手浮层（NoteAiBar） ---------- */

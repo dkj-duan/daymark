@@ -27,7 +27,7 @@ log = logging.getLogger("vigil.desktop.ocr_panel")
 PANEL_WIDTH = 480          # 与 Tk 兜底一致的默认宽（CSS px）
 PANEL_MAX_H = 440
 BG_LIGHT = "#ffffff"       # base.css [data-theme=light] --card（防渲染前露白）
-BG_DARK = "#171a21"        # base.css [data-theme=dark] --card
+BG_DARK = "#1f1f1f"        # base.css [data-theme=dark] --card
 
 
 class _PanelApi:

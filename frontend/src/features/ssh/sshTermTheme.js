@@ -13,7 +13,7 @@ export const TERM_THEMES = {
     cursor: '#2563eb', selectionBackground: 'rgba(37, 99, 235, 0.25)',
   },
   dark: {
-    background: '#171a21', foreground: '#e8eaed',
+    background: '#1f1f1f', foreground: '#e8e8e8',
     cursor: '#3b82f6', selectionBackground: 'rgba(59, 130, 246, 0.4)',
   },
 };

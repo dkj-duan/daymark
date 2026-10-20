@@ -464,14 +464,14 @@
   --term-bar-border: var(--soft-border, #eef0f4);
 }
 html[data-theme="dark"] .page-screen.ssh-screen {
-  --term-bg: #171a21;
-  --term-fg: #e8eaed;
+  --term-bg: #1f1f1f;
+  --term-fg: #e8e8e8;
   --term-cursor: #3b82f6;
   --term-selection: rgba(59, 130, 246, 0.4);
-  --term-muted: #56585b;
-  --term-icon: #2f3644;
-  --term-bar-bg: #12151b;
-  --term-bar-border: #262b36;
+  --term-muted: #6b6b6b;
+  --term-icon: #333333;
+  --term-bar-bg: #1a1a1a;
+  --term-bar-border: #2d2d2d;
 }
 .ssh-term-area {
   flex: 1;
@@ -493,7 +493,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-term-area .ssh-term.active .xterm .xterm-screen { height: 100%; }
 
 /* xterm.css 默认把滚动视口涂成纯黑，浅色主题下会露出一截黑带；
-   用主题令牌覆盖（深色主题值同为 #171a21，无感） */
+   用主题令牌覆盖（深色主题值同为 #1f1f1f，无感） */
 .ssh-term-area .ssh-term.active .xterm-viewport {
   background-color: var(--term-bg) !important;
 }
@@ -614,9 +614,9 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   gap: 9px;
   min-height: 34px;
   padding: 5px 12px;
-  background: #12151b;
-  border-top: 1px solid #262b36;
-  color: #7d8590;
+  background: #1a1a1a;
+  border-top: 1px solid #2d2d2d;
+  color: #8a8a8a;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -624,7 +624,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #56585b;
+  background: #6b6b6b;
   flex: none;
 }
 .ssh-status-dot.on { background: #28c840; box-shadow: 0 0 6px rgba(40, 200, 64, 0.6); }
@@ -643,16 +643,16 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   max-width: 46%;
   height: 24px;
   padding: 0 10px;
-  border: 1px solid #262b36;
+  border: 1px solid #2d2d2d;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.05);
-  color: #9aa3b2;
+  color: #9a9a9a;
   font: inherit;
   font-size: 11.5px;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.ssh-status-chip:hover { background: rgba(255, 255, 255, 0.1); color: #e8eaed; }
+.ssh-status-chip:hover { background: rgba(255, 255, 255, 0.1); color: #e8e8e8; }
 .ssh-status-chip span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -700,7 +700,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   padding: 3px 10px;
   border-radius: 999px;
   font-size: 11.5px;
-  color: #9aa3b2;
+  color: #9a9a9a;
   background: rgba(255, 255, 255, 0.06);
   cursor: pointer;
   user-select: none;
@@ -708,7 +708,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   flex: none;
 }
-.ssh-status-ai:hover { background: rgba(255, 255, 255, 0.12); color: #e8eaed; }
+.ssh-status-ai:hover { background: rgba(255, 255, 255, 0.12); color: #e8e8e8; }
 
 /* ---------- SFTP 面板（右坞「SFTP」页签体） ---------- */
 .ssh-sftp-pane {

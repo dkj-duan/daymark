@@ -178,7 +178,7 @@ def post_close(win) -> bool:
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 _DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
 # Win11 起还能直接给标题栏/文字/边框上色——不加这三条的话系统给的是近黑色，
-# 比项目深色底（--bg #0f1115）更黑，看着就不是一套（真实反馈："窗口更黑"）。
+# 比项目深色底（--bg #181818）更黑，看着就不是一套（真实反馈："窗口更黑"）。
 _DWMWA_BORDER_COLOR = 34
 _DWMWA_CAPTION_COLOR = 35
 _DWMWA_TEXT_COLOR = 36
@@ -240,7 +240,7 @@ def set_titlebar_theme(hwnd, dark: bool, caption: str = "", text: str = "", bord
 def apply_theme_to_windows(theme: str, colors: dict | None = None) -> int:
     """把主题应用到**所有已打开的窗口**的原生标题栏，返回处理成功的窗口数。
 
-    `colors` 形如 `{"caption": "#0f1115", "text": "#e8eaed", "border": "#2a2f3a"}`
+    `colors` 形如 `{"caption": "#181818", "text": "#e8e8e8", "border": "#2e2e2e"}`
     （前端从 CSS 令牌里读出来，保证标题栏与页面同一套颜色）。
     浏览器模式（没有 pywebview）直接返回 0，调用方不需要分支。
     """

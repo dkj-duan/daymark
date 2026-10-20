@@ -293,7 +293,7 @@ class ApiTest(unittest.TestCase):
             self.call("POST", "/api/app/theme", {})
         # 标题栏颜色：只收 #RRGGBB（会直接进 DWM），非法值被丢掉而不是原样下发
         status, data = self.call("POST", "/api/app/theme", {
-            "theme": "dark", "caption": "#0f1115", "text": "#e8eaed", "border": "red"})
+            "theme": "dark", "caption": "#181818", "text": "#e8e8e8", "border": "red"})
         self.assertEqual(status, 200)
         self.assertEqual(data["theme"], "dark")
         # 保存设置那条路也要认 theme（设置页用同一份契约）

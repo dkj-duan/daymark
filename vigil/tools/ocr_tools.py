@@ -601,14 +601,14 @@ _SNIP_LABELS = {act: label for label, act in _SNIP_TOOLS + _SNIP_ACTIONS}
 # ---------- 识别结果窗：日迹设计令牌（对齐 frontend/src/styles/base.css） ----------
 # 面板悬浮在压暗截图上，取 [data-theme="dark"] 令牌；改色两处一起改
 # （契约测试锁定，见 tests/test_ocr_tools.py::OcrPanelDesignTokenTest）。
-_PN_CARD = "#171a21"           # --card
-_PN_BORDER = "#2a2f3a"         # --border
-_PN_TEXT = "#e8eaed"           # --text
-_PN_TEXT2 = "#b0b6c1"          # --text2
-_PN_TEXT3 = "#7d8590"          # --text3
+_PN_CARD = "#1f1f1f"           # --card
+_PN_BORDER = "#2e2e2e"         # --border
+_PN_TEXT = "#e8e8e8"           # --text
+_PN_TEXT2 = "#b3b3b3"          # --text2
+_PN_TEXT3 = "#8a8a8a"          # --text3
 _PN_PRIMARY = "#3b82f6"        # --primary
 _PN_PRIMARY_HOVER = "#60a5fa"  # --primary-hover
-_PN_HOVER = "#222733"          # --hover
+_PN_HOVER = "#272727"          # --hover
 _PN_RADIUS = 12                # 卡片圆角（screenshot.css .card 12px）
 _PN_KEY = "#010203"            # -transparentcolor 角料透传色，别与面板配色撞车
 
@@ -1355,7 +1355,7 @@ class SnipTool:
                                      font=(_SNIP_FONT, 10, "bold"), state="hidden")
         hint_bg = canvas.create_rectangle(0, 0, 0, 0, fill="#1d2129",
                                           outline="#3a3f4b", state="hidden")
-        hint_text = canvas.create_text(0, 0, text="", fill="#e8eaed", anchor="nw",
+        hint_text = canvas.create_text(0, 0, text="", fill="#e8e8e8", anchor="nw",
                                        font=(_SNIP_FONT, 10), state="hidden")
         win_ph = {"ph": None}
         tb_items = {"items": [], "btns": [], "key": None,

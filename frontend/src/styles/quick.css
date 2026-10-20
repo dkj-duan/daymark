@@ -230,40 +230,40 @@ body {
 
 /* 暗色：变量取主应用同一套色值，再覆盖 quick.css 里写死的浅色底与渐变 */
 html[data-theme="dark"] {
-  --bg: #0f1115;
-  --card: #171a21;
-  --border: #2a2f3a;
-  --text: #e8eaed;
-  --text2: #b0b6c1;
-  --text3: #7d8590;
+  --bg: #181818;
+  --card: #1f1f1f;
+  --border: #2e2e2e;
+  --text: #e8e8e8;
+  --text2: #b3b3b3;
+  --text3: #8a8a8a;
   --primary: #3b82f6;
   --primary-hover: #60a5fa;
   --primary-weak: #1a2740;
-  --surface-2: #1e222b;
-  --surface-3: #262b36;
-  --hover: #222733;
+  --surface-2: #252525;
+  --surface-3: #2d2d2d;
+  --hover: #272727;
   color-scheme: dark;
 }
 html[data-theme="dark"] .qn-root {
   background:
     radial-gradient(480px 160px at 50% -20%, rgba(59, 130, 246, .18), transparent 70%),
-    linear-gradient(180deg, #12151c 0%, #0f1115 42%, #0c0e13 100%);
+    linear-gradient(180deg, #1c1c1c 0%, #181818 42%, #141414 100%);
 }
 html[data-theme="dark"] .qn-shell {
   border-color: var(--border);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 12px 32px rgba(0, 0, 0, .45);
 }
 html[data-theme="dark"] .qn-header {
-  background: linear-gradient(180deg, rgba(26, 30, 39, .95), rgba(23, 26, 33, .6));
+  background: linear-gradient(180deg, rgba(31, 31, 31, .95), rgba(25, 25, 25, .6));
 }
 html[data-theme="dark"] .qn-kbd,
 html[data-theme="dark"] .qn-editor,
 html[data-theme="dark"] .qn-footer { background: var(--card); }
-html[data-theme="dark"] .qn-input.ant-input-affix-wrapper { background: #1e222b !important; }
-html[data-theme="dark"] .qn-input.ant-input-affix-wrapper:hover { background: #262b36 !important; }
-html[data-theme="dark"] .qn-input.ant-input-affix-wrapper-focused { background: #1e222b !important; }
-html[data-theme="dark"] .qn-textarea::placeholder { color: #5f6773; }
-html[data-theme="dark"] .qn-chip { background: #1e222b !important; }
+html[data-theme="dark"] .qn-input.ant-input-affix-wrapper { background: #252525 !important; }
+html[data-theme="dark"] .qn-input.ant-input-affix-wrapper:hover { background: #2d2d2d !important; }
+html[data-theme="dark"] .qn-input.ant-input-affix-wrapper-focused { background: #252525 !important; }
+html[data-theme="dark"] .qn-textarea::placeholder { color: #626262; }
+html[data-theme="dark"] .qn-chip { background: #252525 !important; }
 html[data-theme="dark"] .qn-chip:not(.ant-tag-checkable-checked):hover {
   border-color: var(--primary) !important;
   background: var(--primary-weak) !important;

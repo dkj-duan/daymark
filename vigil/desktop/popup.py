@@ -152,7 +152,7 @@ class DesktopPopupManager:
                 resizable=False, frameless=True, on_top=True,
                 hidden=True, js_api=NotifyPopupApi(self, popup_id),
                 # 窗口底色跟随主题：内容渲染前/圆角边角处不再露白
-                background_color="#0f1115" if self._main_theme() == "dark" else "#ffffff",
+                background_color="#181818" if self._main_theme() == "dark" else "#ffffff",
                 **extra)
             entry = {"id": popup_id, "win": win, "link": link or "", "timer": None}
             self._popups.append(entry)

@@ -159,13 +159,13 @@ html[data-theme="dark"] .note-card .e-content {
 }
 html[data-theme="dark"] .note-card .e-foot { color: var(--note-meta); }
 html[data-theme="dark"] .note-card.is-git {
-  --note-title: #e8eef8;
-  --note-body: #c5cedc;
-  --note-meta: #9aa6b8;
+  --note-title: #e8e8e8;
+  --note-body: #c7c7c7;
+  --note-meta: #999999;
   --note-tag-bg: rgba(255, 255, 255, .08);
-  --note-tag-fg: #b6c2d4;
-  background: #2a3140;
-  border-color: #343c4d;
+  --note-tag-fg: #b8b8b8;
+  background: #292929;
+  border-color: #363636;
 }
 html[data-theme="dark"] .note-card.is-git .e-tag {
   border-color: rgba(255, 255, 255, .06);
@@ -175,9 +175,9 @@ html[data-theme="dark"] .note-card:hover {
 }
 /* 彩色便签在暗色下略提亮，保证标题正文可读 */
 html[data-theme="dark"] .note-card[data-source="manual"] {
-  --note-title: #1f2a3a;
-  --note-body: #3d4d63;
-  --note-meta: #66788f;
+  --note-title: #1f1f1f;
+  --note-body: #3d3d3d;
+  --note-meta: #666666;
   filter: saturate(.92) brightness(.97);
 }
 
@@ -262,7 +262,7 @@ html[data-theme="dark"] .ant-picker {
 html[data-theme="dark"] .ant-input-affix-wrapper:hover,
 html[data-theme="dark"] .ant-input:hover,
 html[data-theme="dark"] .ant-select-selector:hover {
-  border-color: #3d4a5c !important;
+  border-color: #3b3b3b !important;
 }
 html[data-theme="dark"] .ant-input-affix-wrapper:focus,
 html[data-theme="dark"] .ant-input-affix-wrapper-focused,

@@ -71,12 +71,12 @@
 }
 
 html[data-theme="dark"] {
-  --bg: #0f1115;
-  --card: #171a21;
-  --border: #2a2f3a;
-  --text: #e8eaed;
-  --text2: #b0b6c1;
-  --text3: #7d8590;
+  --bg: #181818;
+  --card: #1f1f1f;
+  --border: #2e2e2e;
+  --text: #e8e8e8;
+  --text2: #b3b3b3;
+  --text3: #8a8a8a;
   --primary: #3b82f6;
   --primary-hover: #60a5fa;
   --primary-weak: #1a2740;
@@ -87,21 +87,21 @@ html[data-theme="dark"] {
   --cyan: #22d3ee;    --cyan-bg: #0f2430;
   --gold: #eab308;    --gold-bg: #2a2410;
   --pink: #f472b6;    --pink-bg: #2a1520;
-  --surface: #171a21;
-  --surface-2: #1e222b;
-  --surface-3: #262b36;
-  --hover: #222733;
-  --soft: #1a1e27;
-  --soft-border: #2a303c;
-  --sidebar-bg: #14171e;
-  --banner-bg: #171a21;
-  --banner-border: #2a2f3a;
-  --note-git: #2a3140;
-  --note-title: #1a2433;
-  --note-body: #334155;
-  --note-meta: #5b6b84;
+  --surface: #1f1f1f;
+  --surface-2: #252525;
+  --surface-3: #2d2d2d;
+  --hover: #272727;
+  --soft: #1d1d1d;
+  --soft-border: #2d2d2d;
+  --sidebar-bg: #141414;
+  --banner-bg: #1f1f1f;
+  --banner-border: #2e2e2e;
+  --note-git: #292929;
+  --note-title: #1c1c1c;
+  --note-body: #363636;
+  --note-meta: #5c5c5c;
   --note-tag-bg: rgba(255, 255, 255, .7);
-  --note-tag-fg: #44546a;
+  --note-tag-fg: #484848;
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .25);
   --shadow-2: 0 6px 20px rgba(0, 0, 0, .35);
   --shadow-3: 0 16px 40px rgba(0, 0, 0, .45);
@@ -167,7 +167,7 @@ button:not(.ant-btn):not(.tb-card):not(:disabled):active {
    antd 的样式是运行时注入的 <style>，排在样式表之后——不用 !important
    同优先级打不过它，这里必须钉死 */
 .ant-btn-ghost { background: var(--card) !important; }
-html[data-theme="dark"] .ant-btn-ghost { background: rgba(23, 26, 33, .55) !important; }
+html[data-theme="dark"] .ant-btn-ghost { background: rgba(31, 31, 31, .55) !important; }
 /* 键盘导航焦点环：只在 focus-visible（键盘）出现，不打扰鼠标点击 */
 button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 [role='listitem']:focus-visible, [role='option']:focus-visible {

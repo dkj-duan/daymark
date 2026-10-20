@@ -362,8 +362,8 @@ _PAGE = """<!DOCTYPE html>
   --brand:linear-gradient(135deg,#60a5fa,#7c5cfc);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#0f1115; --card:#171a21; --line:#2a2f3a; --sub:#7d8590; --txt:#e8eaed;
-    --txt2:#b0b6c1; --pri:#3b82f6; --pri-weak:#1a2740; }
+  :root { --bg:#181818; --card:#1f1f1f; --line:#2e2e2e; --sub:#8a8a8a; --txt:#e8e8e8;
+    --txt2:#b3b3b3; --pri:#3b82f6; --pri-weak:#1a2740; }
 }
 * { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
 body { background:var(--bg); color:var(--txt);

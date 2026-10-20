@@ -12,13 +12,13 @@
 }
 
 html[data-theme="dark"] {
-  --cb-bg: #0f1115;
-  --cb-card: #171a21;
-  --cb-border: #2a2f3a;
-  --cb-text: #e8eaed;
-  --cb-text2: #b0b6c1;
-  --cb-text3: #7d8590;
-  --cb-hover: #222733;
+  --cb-bg: #181818;
+  --cb-card: #1f1f1f;
+  --cb-border: #2e2e2e;
+  --cb-text: #e8e8e8;
+  --cb-text2: #b3b3b3;
+  --cb-text3: #8a8a8a;
+  --cb-hover: #272727;
   --cb-primary: #3b82f6;
 }
 

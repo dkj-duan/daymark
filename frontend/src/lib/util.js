@@ -167,8 +167,11 @@ export function antdTheme(mode, { algorithm } = {}) {
     token: {
       colorPrimary: isDark ? '#3b82f6' : '#2563eb',
       borderRadius: 10,
-      colorBgLayout: isDark ? '#0f1115' : '#ffffff',
-      colorBgContainer: isDark ? '#171a21' : '#ffffff',
+      colorBgLayout: isDark ? '#181818' : '#ffffff',
+      colorBgContainer: isDark ? '#1f1f1f' : '#ffffff',
+      colorBgElevated: isDark ? '#232323' : '#ffffff',
+      colorBorder: isDark ? '#2e2e2e' : '#e8ecf4',
+      colorBorderSecondary: isDark ? '#2d2d2d' : '#eef0f4',
       fontFamily: BRAND_FONT,
     },
     components: {
