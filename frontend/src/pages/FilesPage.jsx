@@ -11,7 +11,7 @@ import {
   ArrowUpOutlined, CloseOutlined, DatabaseOutlined, DeleteOutlined, DiffOutlined,
   DownOutlined, FolderAddOutlined,
   FolderOpenOutlined, FolderOutlined, MoreOutlined, PieChartOutlined, ReloadOutlined,
-  SearchOutlined,
+  SearchOutlined, SortAscendingOutlined,
   StarFilled, StarOutlined, EditOutlined,
   HddOutlined, DesktopOutlined, FileOutlined, FilePdfOutlined,
 } from '@ant-design/icons';
@@ -23,7 +23,7 @@ import FmPreview from '../features/files/FmPreview.jsx';
 import FmRenameModal from '../features/files/FmRenameModal.jsx';
 import FmAnalysisModal from '../features/files/FmAnalysisModal.jsx';
 import {
-  baseName, cmpSlotEmpty, fmIcon, fmtStamp, joinPath, loadCmpSlots, loadMarks,
+  baseName, cmpSlotEmpty, fmIcon, fmKindLabel, fmtStamp, joinPath, loadCmpSlots, loadMarks,
   nameTokensOf, placeCmpSlots, saveCmpSlots, saveMarks, segmentsOf, tailPath,
   addPdfInbox, pdfInboxCounts,
 } from '../features/files/fmShared.jsx';
@@ -33,6 +33,9 @@ import '../styles/files.css';
 
 const samePath = (a, b) => String(a || '').toLowerCase().replace(/[\\/]+$/, '')
   === String(b || '').toLowerCase().replace(/[\\/]+$/, '');
+
+const SORT_LABELS = { name: '名称', size: '大小', mtime: '修改时间' };
+const sortArrow = (dir) => (dir > 0 ? '↑' : '↓');
 
 export default function FilesPage({ go }) {
   const { message, modal } = AntApp.useApp();
@@ -64,6 +67,8 @@ export default function FilesPage({ go }) {
   const [sSel, setSSel] = useState(() => new Set()); // 搜索结果选中（path 为键，跨目录重名不冲突）
   const [clip, setClip] = useState(null);          // 文件剪贴板 {op:'copy'|'cut', items:[{path,name,is_dir}]}
   const [idx, setIdx] = useState(null);            // /api/files/index/status 快照
+  const [stopping, setStopping] = useState(false); // 停止请求已发出、线程还没退
+  const stopNoticeRef = useRef(false);
   const [rootsOpen, setRootsOpen] = useState(false);
   const [rootDraft, setRootDraft] = useState([]);
   const [rootInput, setRootInput] = useState('');
@@ -153,6 +158,16 @@ export default function FilesPage({ go }) {
     }, 1200);
     return () => clearInterval(t);
   }, [idx?.running]);
+
+  /* 停止请求发出后等轮询确认收尾：线程真正退出（phase=stopped）才给回执 */
+  useEffect(() => {
+    if (idx?.running) return;
+    if (stopping) setStopping(false);
+    if (stopNoticeRef.current) {
+      stopNoticeRef.current = false;
+      if (idx?.phase === 'stopped') message.success('索引已停止，已扫描的部分会保留');
+    }
+  }, [idx?.running, idx?.phase, stopping, message]);
 
   const runSearch = useCallback(async (text) => {
     const q = String(text || '').trim();
@@ -257,9 +272,17 @@ export default function FilesPage({ go }) {
   }, [browseTo, message]);
 
   const stopIndex = useCallback(() => {
+    if (stopping) return;
+    setStopping(true);
+    stopNoticeRef.current = true;
     api('POST', '/api/files/index/stop', {})
-      .catch(() => message.warning('停止请求失败，可稍后重试'));
-  }, [message]);
+      .then(() => message.info('正在停止：当前目录收尾后退出，已扫描的部分会保留'))
+      .catch(() => {
+        setStopping(false);
+        stopNoticeRef.current = false;
+        message.warning('停止请求失败，可稍后重试');
+      });
+  }, [message, stopping]);
 
   /* 删除整个索引（后台 job：清行 + 压缩索引库释放磁盘；进度走 status 轮询） */
   const clearIndex = useCallback(() => {
@@ -339,6 +362,10 @@ export default function FilesPage({ go }) {
   const searchFiles = useMemo(
     () => (searchRes?.results || []).filter((r) => !r.is_dir), [searchRes]);
   const viewerList = searchRes ? searchFiles : visibleFiles;
+  /* 过滤词 / 隐藏项一变，部分选中行就看不见了；留着「隐藏的选中项」会让工具栏
+     仍然可点、状态条还报「已选 N 项」——直接清掉，和切目录的口径一致 */
+  useEffect(() => { setSel(new Set()); setActiveName(null); }, [q, showHidden]);
+
   const selectedEntries = useMemo(() => visible.filter((e) => sel.has(e.name)), [visible, sel]);
   const selectedSearch = useMemo(
     () => (searchRes?.results || []).filter((h) => sSel.has(h.path)), [searchRes, sSel]);
@@ -1271,7 +1298,9 @@ export default function FilesPage({ go }) {
               placeholder="全盘搜索：名称 / 拼音 / ext:pdf size:>10M path:下载"
               value={searchQ} onChange={(e) => setSearchQ(e.target.value)}
               onKeyDown={onSearchHeadKey} />
-            <Button icon={<DatabaseOutlined />} onClick={() => openRoots(false)}
+            <button type="button"
+              className={`fm-idx-chip${idx?.running ? ' running' : ''}${idx?.count ? '' : ' empty'}`}
+              onClick={() => openRoots(false)}
               title={idx?.count
                 ? `索引共 ${idx.count} 项 · 建立于 ${fmtStamp(idx.last_at)}`
                   + (idx.last_error_count
@@ -1280,12 +1309,15 @@ export default function FilesPage({ go }) {
                 : (idx?.last_at
                   ? `上次索引（${fmtStamp(idx.last_at)}）没有扫到文件——点开检查目录设置`
                   : '一键全盘或自选目录建立本地索引，完成即可全盘秒搜（Ctrl+Alt+F）')}>
-              {idx?.running ? (idx.phase === 'clearing'
-                ? '正在删除索引…'
-                : `索引中 ${Number(idx.scanned || 0).toLocaleString()}`)
-                : (idx?.count ? `索引 ${Number(idx.count).toLocaleString()} 项`
-                  : (idx?.last_at ? '索引为空' : '建立索引'))}
-            </Button>
+              <DatabaseOutlined />
+              <span>
+                {idx?.running ? (idx.phase === 'clearing'
+                  ? '删除索引中…'
+                  : `索引中 ${Number(idx.scanned || 0).toLocaleString()}`)
+                  : (idx?.count ? `索引 ${Number(idx.count).toLocaleString()}`
+                    : (idx?.last_at ? '索引为空' : '建立索引'))}
+              </span>
+            </button>
           </div>
         )}
       />
@@ -1294,6 +1326,8 @@ export default function FilesPage({ go }) {
         <div className="fm-index-bar">
           {idx.phase === 'clearing' ? (
             <span>正在删除索引并压缩数据库（大索引约需数分钟，期间搜索暂不可用）…</span>
+          ) : (stopping || idx.stopping) ? (
+            <span>正在停止索引：当前目录收尾后退出（已扫描的部分会保留）…</span>
           ) : (
             <span>
               正在建立索引：已扫描 {idx.scanned} 项
@@ -1301,7 +1335,11 @@ export default function FilesPage({ go }) {
             </span>
           )}
           {idx.phase !== 'clearing' && (
-            <Button size="small" onClick={stopIndex}>停止</Button>
+            <Button size="small" onClick={stopIndex}
+              loading={stopping || idx.stopping}
+              disabled={stopping || idx.stopping}>
+              {stopping || idx.stopping ? '停止中' : '停止'}
+            </Button>
           )}
         </div>
       ) : (idx && idx.error && !searchRes) ? (
@@ -1385,6 +1423,7 @@ export default function FilesPage({ go }) {
                   <span className="fm-rail-name">{m.name}</span>
                 </button>
                 <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                  className="fm-mark-del"
                   title="移除书签" onClick={() => removeMarkAt(m.path)} />
               </div>
             ))}
@@ -1507,7 +1546,8 @@ export default function FilesPage({ go }) {
               </div>
 
               <div className="fm-bar">
-                <Button icon={<FolderAddOutlined />} onClick={() => setMkdirOpen(true)}>新建</Button>
+                <Button type="primary" icon={<FolderAddOutlined />}
+                  onClick={() => setMkdirOpen(true)}>新建</Button>
                 <span className="fm-spacer" />
                 {/* 操作按钮统一靠右；「预览 / 复制到… / 移动到…」不再单独占位——
                     空格、Ctrl+C/V、右键菜单都有，按钮纯冗余（2026-10 用户口径：保证一行放得下） */}
@@ -1525,34 +1565,20 @@ export default function FilesPage({ go }) {
                 </Dropdown>
                 <Button icon={<PieChartOutlined />} disabled={!loc}
                   onClick={() => setAnalysisOpen(true)}>分析</Button>
-                <Input size="small" allowClear className="fm-filter" placeholder="过滤当前目录"
-                  value={q} onChange={(e) => setQ(e.target.value)} />
-                <Tooltip title="显示隐藏 / 系统文件">
-                  <span className="fm-hidden-toggle">
-                    <Switch size="small" checked={showHidden}
-                      onChange={setShowHidden} />
-                    <span className="fm-hidden-label">隐藏项</span>
-                  </span>
-                </Tooltip>
-              </div>
-
-              <div className="fm-cols" aria-hidden="true">
-                <span className="fm-c-ico" />
-                <button type="button"
-                  className={`fm-c fm-c-name${sortKey === 'name' ? ' on' : ''}`}
-                  onClick={() => { if (sortKey === 'name') setSortDir(-sortDir); else { setSortKey('name'); setSortDir(1); } }}>
-                  名称 {sortKey === 'name' ? (sortDir > 0 ? '↑' : '↓') : ''}
-                </button>
-                <button type="button"
-                  className={`fm-c fm-c-size${sortKey === 'size' ? ' on' : ''}`}
-                  onClick={() => { if (sortKey === 'size') setSortDir(-sortDir); else { setSortKey('size'); setSortDir(-1); } }}>
-                  大小 {sortKey === 'size' ? (sortDir > 0 ? '↑' : '↓') : ''}
-                </button>
-                <button type="button"
-                  className={`fm-c fm-c-time${sortKey === 'mtime' ? ' on' : ''}`}
-                  onClick={() => { if (sortKey === 'mtime') setSortDir(-sortDir); else { setSortKey('mtime'); setSortDir(-1); } }}>
-                  修改时间 {sortKey === 'mtime' ? (sortDir > 0 ? '↑' : '↓') : ''}
-                </button>
+                {/* 过滤 + 隐藏项作为一个组换行：窄窗第二行是这两项，别让开关单独掉下去 */}
+                <span className="fm-bar-end">
+                  <Input size="small" allowClear className="fm-filter"
+                    prefix={<SearchOutlined />}
+                    placeholder="过滤当前目录"
+                    value={q} onChange={(e) => setQ(e.target.value)} />
+                  <Tooltip title="显示隐藏 / 系统文件">
+                    <span className="fm-hidden-toggle">
+                      <Switch size="small" checked={showHidden}
+                        onChange={setShowHidden} />
+                      <span className="fm-hidden-label">隐藏项</span>
+                    </span>
+                  </Tooltip>
+                </span>
               </div>
 
               <div className="fm-listwrap">
@@ -1573,10 +1599,22 @@ export default function FilesPage({ go }) {
                     }}>
                     {visible.length === 0 ? (
                       <div className="fm-empty">
-                        {q ? '没有匹配的文件' : '这个目录是空的'}
+                        <span className="fm-empty-ico">
+                          {q ? <SearchOutlined /> : <FolderOpenOutlined />}
+                        </span>
+                        <span className="fm-empty-title">
+                          {q ? '没有匹配的文件' : '这个目录是空的'}
+                        </span>
+                        <span className="fm-empty-sub">
+                          {q ? '换个关键词，或清空过滤条件'
+                            : '把文件拖进来，或点「新建」创建文件夹'}
+                        </span>
                       </div>
                     ) : visible.map((entry) => {
                       const [icon, tone] = fmIcon(entry.kind, entry.ext);
+                      const meta = entry.is_dir
+                        ? `文件夹 · ${fmtStamp(entry.mtime)}`
+                        : `${fmKindLabel(entry.kind, entry.ext)} · ${fmtBytes(entry.size)} · ${fmtStamp(entry.mtime)}`;
                       return (
                         <Dropdown key={entry.name} trigger={['contextMenu']}
                           overlayClassName="fm-menu"
@@ -1596,32 +1634,33 @@ export default function FilesPage({ go }) {
                             <span className={`fm-ico fm-t-${tone}`}>{icon}</span>
                             <span className="fm-name"
                               title={renaming?.key === entry.name ? undefined : entry.name}>
-                              {renaming?.key === entry.name ? (
-                                <Input
-                                  size="small"
-                                  className="fm-rename-input"
-                                  autoFocus
-                                  value={renaming.value}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onDoubleClick={(e) => e.stopPropagation()}
-                                  onChange={(e) => setRenaming({ key: entry.name, value: e.target.value })}
-                                  onPressEnter={() => commitRename(entry, renaming.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Escape') {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      setRenaming(null);
-                                      listRef.current?.focus({ preventScroll: true });
-                                    }
-                                  }}
-                                  onBlur={() => commitRename(entry, renaming.value)}
-                                />
-                              ) : (
-                                <>{entry.name}{entry.is_link ? ' ↗' : ''}</>
-                              )}
+                              <span className="fm-nm">
+                                {renaming?.key === entry.name ? (
+                                  <Input
+                                    size="small"
+                                    className="fm-rename-input"
+                                    autoFocus
+                                    value={renaming.value}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onDoubleClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => setRenaming({ key: entry.name, value: e.target.value })}
+                                    onPressEnter={() => commitRename(entry, renaming.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        setRenaming(null);
+                                        listRef.current?.focus({ preventScroll: true });
+                                      }
+                                    }}
+                                    onBlur={() => commitRename(entry, renaming.value)}
+                                  />
+                                ) : (
+                                  <>{entry.name}{entry.is_link ? ' ↗' : ''}</>
+                                )}
+                              </span>
+                              <span className="fm-sub">{meta}</span>
                             </span>
-                            <span className="fm-size">{entry.is_dir ? '' : fmtBytes(entry.size)}</span>
-                            <span className="fm-time">{fmtStamp(entry.mtime)}</span>
                           </div>
                         </Dropdown>
                       );
@@ -1633,11 +1672,34 @@ export default function FilesPage({ go }) {
               <div className="fm-status">
                 <span>共 {visible.length} 项</span>
                 {sel.size ? <span> · 已选 {sel.size} 项</span> : null}
+                <Dropdown trigger={['click']} overlayClassName="fm-menu"
+                  menu={{
+                    selectable: true,
+                    selectedKeys: [sortKey],
+                    items: Object.keys(SORT_LABELS).map((k) => ({
+                      key: k,
+                      label: `${SORT_LABELS[k]}${sortKey === k ? ` ${sortArrow(sortDir)}` : ''}`,
+                    })),
+                    onClick: ({ key }) => {
+                      if (sortKey === key) setSortDir(-sortDir);
+                      else { setSortKey(key); setSortDir(key === 'name' ? 1 : -1); }
+                    },
+                  }}>
+                  <button type="button" className="fm-sort-btn" title="排序当前目录">
+                    <SortAscendingOutlined /> {SORT_LABELS[sortKey]} {sortArrow(sortDir)}
+                  </button>
+                </Dropdown>
                 {loc.truncated ? (
                   <span className="fm-warn"> · 单目录最多显示前 5000 项，还有 {loc.truncated} 项未列出（用过滤缩小范围）</span>
                 ) : null}
                 <span className="fm-spacer" />
-                <span className="fm-status-tip">双击打开 · 空格预览 · Ctrl / Shift 多选 · 再单击改名 · 右键更多</span>
+                <span className="fm-status-tip fm-keys">
+                  <span><kbd>双击</kbd>打开</span>
+                  <span><kbd>空格</kbd>预览</span>
+                  <span><kbd>Ctrl</kbd>/<kbd>Shift</kbd>多选</span>
+                  <span><kbd>F2</kbd>改名</span>
+                  <span><kbd>右键</kbd>更多</span>
+                </span>
               </div>
             </>
           ) : (
@@ -1741,13 +1803,20 @@ export default function FilesPage({ go }) {
         footer={[
           <Button key="cancel" onClick={() => setRootsOpen(false)}>取消</Button>,
           <Button key="clear" danger type="text" onClick={clearIndex}
+            title="清空全部索引数据并压缩索引库（可随时重建）"
             disabled={idx?.running || (!idx?.count && !idx?.last_at)}>
             删除索引
           </Button>,
-          <Button key="save" onClick={() => saveIndexCfg(false)} loading={busy}>保存</Button>,
+          <Button key="save" onClick={() => saveIndexCfg(false)} loading={busy}
+            title="只保存设置，不立即扫描；下一轮增量扫描生效">
+            保存
+          </Button>,
           <Button key="start" type="primary" onClick={() => saveIndexCfg(true)} loading={busy}
+            title={idx?.count
+              ? '保存设置并立即增量扫描（不清空已有索引）'
+              : '保存设置并开始建立索引'}
             disabled={idx?.running}>
-            {idx?.count ? '重新建立' : '建立索引'}
+            {idx?.count ? '保存并扫描' : '建立索引'}
           </Button>,
         ]}>
         <div className="fm-idx-modal">
@@ -1763,18 +1832,21 @@ export default function FilesPage({ go }) {
                 <div className="fm-idx-root" key={r}>
                   <FolderOutlined className="fm-idx-root-ico" />
                   <span className="fm-idx-path" title={r}>{r}</span>
-                  <Switch
-                    checked={contentRoots.some(
-                      (c) => c.toLowerCase() === r.toLowerCase())}
-                    onChange={(on) => setContentRoots((p) => {
-                      const k = r.toLowerCase();
-                      const has = p.some((x) => x.toLowerCase() === k);
-                      if (on && !has) return [...p, r];
-                      if (!on && has) return p.filter((x) => x.toLowerCase() !== k);
-                      return p;
-                    })} />
+                  <Tooltip title="开：索引该目录下文本文件的正文（占空间，供「内容:」检索）；关：只索引名称 / 路径 / 大小 / 时间">
+                    <Switch
+                      checked={contentRoots.some(
+                        (c) => c.toLowerCase() === r.toLowerCase())}
+                      onChange={(on) => setContentRoots((p) => {
+                        const k = r.toLowerCase();
+                        const has = p.some((x) => x.toLowerCase() === k);
+                        if (on && !has) return [...p, r];
+                        if (!on && has) return p.filter((x) => x.toLowerCase() !== k);
+                        return p;
+                      })} />
+                  </Tooltip>
                   <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                    title="移除" onClick={() => setRootDraft((p) => p.filter((x) => x !== r))} />
+                    title="从索引目录移除（点保存后生效）"
+                    onClick={() => setRootDraft((p) => p.filter((x) => x !== r))} />
                 </div>
               ))}
             </div>
@@ -1843,6 +1915,10 @@ export default function FilesPage({ go }) {
               ) : null}
             </div>
           ) : null}
+          <div className="fm-confirm-note">
+            右侧开关只决定「哪些目录建正文」；「保存」下一轮扫描生效，
+            「保存并扫描」立即开始增量扫描（不清空已有索引；要彻底重建先「删除索引」）。
+          </div>
           <div className="fm-confirm-note">
             索引只把文件名 / 路径 / 大小 / 时间存进本地数据库
             （正文仅对开启的根、按预算摄取）；建立期间可以正常浏览其它目录。

@@ -36,6 +36,25 @@ export function fmIcon(kind, ext) {
   return [<FileUnknownOutlined />, 'other'];
 }
 
+/* 列表第二行的人类可读类型（图标已经有了形状，这里补文字） */
+const KIND_LABEL = {
+  dir: '文件夹', image: '图片', video: '视频', audio: '音频', pdf: 'PDF 文档',
+  archive: '压缩包', zip: '压缩包', markdown: 'Markdown', text: '文本',
+  office: 'Office 文档', table: '表格', unknown: '文件',
+};
+const OFFICE_LABEL = { docx: 'Word 文档', xlsx: 'Excel 表格', pptx: 'PPT 演示' };
+
+export function fmKindLabel(kind, ext) {
+  const e = String(ext || '').toLowerCase().replace(/^\./, '');
+  if (kind === 'office') return OFFICE_LABEL[e] || KIND_LABEL.office;
+  if (kind === 'table') {
+    if (e === 'csv') return 'CSV 表格';
+    if (e === 'tsv' || e === 'tab') return 'TSV 表格';
+  }
+  if (kind === 'text' && CODE_EXTS.has(e)) return '代码';
+  return KIND_LABEL[kind] || KIND_LABEL.unknown;
+}
+
 export function baseName(p) {
   const s = String(p || '').replace(/[\\/]+$/, '');
   const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
