@@ -730,10 +730,15 @@ def summarize_item(storage, scope: str, repo: str,
     else:
         user += "\n\n（README 不可用，仅凭以上数据解读；信息不足时点到为止，别编造。）"
     from . import reports
+    from .settings_contract import scene_llm_params
+    # 解读参数走场景设置：用户在「GitHub 热榜 AI」设的输出上限（如 120000）优先，
+    # 未设才回落内置 6000；温度 -1 = 内置 0.6（2026-10-20 用户反馈「一切按照设置」）
+    temperature, max_tokens = scene_llm_params(
+        storage, "github", temp_fallback=0.6, tokens_fallback=6000)
     text, err = reports.llm_call(
         [{"role": "system", "content": system},
          {"role": "user", "content": user}],
-        cfg, temperature=0.6, max_tokens=6000)   # 四节详解要留足输出额度
+        cfg, temperature=temperature, max_tokens=max_tokens)
     if err:
         log.warning("GitHub 热榜单项解读失败（%s）：%s", repo, err)
         return {"ok": False, "date": date, "scope": scope, "lang": lang,

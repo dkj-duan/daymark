@@ -52,17 +52,20 @@ def _plan_with_llm(storage: object, query: str) -> tuple[dict | None, str]:
     if not (cfg.get("api_key") and cfg.get("base_url")):
         return None, "no_key"
     from . import reports   # 延迟导入：reports 体量大，且与热榜无反向依赖
-    from .settings_contract import ai_scene_settings
+    from .settings_contract import ai_scene_settings, scene_llm_params
     extra = ""
     try:
         extra = str(ai_scene_settings(storage, "github").get("system_extra") or "").strip()
     except Exception as e:   # noqa: BLE001 - 追加要求读不到只影响提示词，不阻止检索
         log.debug("读取 github 场景追加要求失败（忽略）：%s", e)
     system = _SEARCH_SYSTEM + (f"\n\n【追加要求】\n{extra}" if extra else "")
+    # 温度/输出上限全部走场景设置（用户设 120000 就用 120000），调用方不再写死
+    temperature, max_tokens = scene_llm_params(
+        storage, "github", temp_fallback=0.3, tokens_fallback=400)
     text, err = reports.llm_call(
         [{"role": "system", "content": system},
          {"role": "user", "content": query}],
-        cfg, json_mode=True, temperature=0.3, max_tokens=400)
+        cfg, json_mode=True, temperature=temperature, max_tokens=max_tokens)
     if err:
         log.warning("AI 找项目：意图解析失败（降级直搜）：%s", err)
         return None, "error"
@@ -246,13 +249,17 @@ def summarize_search_item(storage: object, repo: str, regen: bool = False) -> di
             "README 抓取失败（降级）%s：%s", repo, e)
 
     from . import reports
+    from .settings_contract import scene_llm_params
+    # 解读参数走场景设置（温度 -1 = 内置 0.6；输出上限用户设 120000 就用 120000）
+    temperature, max_tokens = scene_llm_params(
+        storage, "github", temp_fallback=0.6, tokens_fallback=6000)
     text, err = reports.llm_call(
         [{"role": "system", "content": _ITEM_SYSTEM},
          {"role": "user", "content":
           f"项目数据（JSON）：\n{json.dumps(item, ensure_ascii=False)}"
           + (f"\n\nREADME（「是什么/怎么使用/部署方式」的主要依据）：\n{readme}"
              if readme else "\n\n（README 不可用，仅凭以上数据解读；信息不足时点到为止，别编造。）")}],
-        cfg, temperature=0.6, max_tokens=6000)
+        cfg, temperature=temperature, max_tokens=max_tokens)
     if err:
         log.warning("搜索项目解读失败（%s）：%s", repo, err)
         return {"ok": False, "repo": repo, "item": item, "llm": "error",

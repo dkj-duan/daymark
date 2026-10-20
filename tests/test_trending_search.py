@@ -11,7 +11,11 @@ from vigil import trending_search
 
 
 class _FakeStorage:
-    """llm_config 只被 _plan_with_llm 使用，打桩后 storage 不会真被读。"""
+    """llm_config / ai_scene_settings 都会读 storage，这里返回空配置 =
+    「场景未做任何覆盖」——降级链测的正是这条路径。"""
+
+    def get_setting(self, key, default=None):
+        return default
 
 
 def _gh_raw(n=2):

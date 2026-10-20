@@ -1005,3 +1005,26 @@ def ai_scene_settings(storage, scene: str) -> dict:
     if g > 0:
         out["max_tokens"] = max(int(out.get("max_tokens") or 0), g)
     return out
+
+
+def scene_llm_params(storage, scene: str, *, temp_fallback: float,
+                     tokens_fallback: int) -> tuple:
+    """场景 → llm_call 的 (temperature, max_tokens)。
+
+    温度 -1 / 未设 = 用调用方的内置默认（设置页 hint 承诺的「跟随内置」）；
+    输出上限走 ai_scene_settings（已含「只抬高不压低全局」），场景没给有效值
+    才回落调用方内置。返回值直接透传 llm_call 的同名参数——用户设什么用什么，
+    调用方不许再写死盖掉（2026-10-20 用户反馈「一切按照我的设置来」）。
+    """
+    s = ai_scene_settings(storage, scene)
+    try:
+        t = float(s.get("temperature"))
+    except (TypeError, ValueError):
+        t = -1.0
+    temperature = temp_fallback if t < 0 else t
+    try:
+        n = int(s.get("max_tokens") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    max_tokens = tokens_fallback if n <= 0 else n
+    return temperature, max_tokens
