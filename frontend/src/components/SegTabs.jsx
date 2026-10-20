@@ -37,7 +37,11 @@ export default function SegTabs({
             onClick={() => onChange(it.value)}
           >
             {it.icon ? <span className="seg-ico">{it.icon}</span> : null}
-            <span className="seg-label">{it.label}</span>
+            {/* data-text 给 CSS 留一个「加粗后」的隐藏副本：选中项 font-weight 600
+                会把标签撑宽，容器是内容驱动的 inline-grid，切一次 tab 整条就变长变短 */}
+            <span className="seg-label" data-text={typeof it.label === 'string' ? it.label : undefined}>
+              {it.label}
+            </span>
             {it.badge != null ? (
               <i
                 className={`seg-badge${it.warn ? ' warn' : ''}`}

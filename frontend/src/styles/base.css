@@ -453,6 +453,17 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 .seg-tab.on { color: #fff; font-weight: 600; }
 .seg-tab:disabled { opacity: .5; cursor: not-allowed; }
 .seg-tab .seg-ico { display: inline-flex; font-size: 14px; opacity: .9; }
+/* 标签宽度钉死在「加粗后」的尺寸：隐藏副本叠在下方占位（height:0 不参与高度），
+   选中时只换颜色/字重，容器宽度不动（否则整条 tab 会随选中项变长变短） */
+.seg-label { display: inline-flex; flex-direction: column; align-items: center; }
+.seg-label::after {
+  content: attr(data-text);
+  font-weight: 600;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
 .seg-badge {
   font-style: normal; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
   min-width: 17px; height: 15px; padding: 0 5px; border-radius: 99px;

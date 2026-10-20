@@ -80,12 +80,15 @@
   border-color: var(--primary);
   box-shadow: var(--shadow-1);
 }
-/* 右侧列：星标在上、AI 按钮在下 */
+/* 右侧：统计（星标 + 涨星）一行、动作（AI + 收藏）一行。
+   原先三行按钮 + 单独一行涨星，把卡片白白撑高 ~40px，左侧只有一小段内容 */
 .trend-side {
   flex: none; display: flex; flex-direction: column;
-  align-items: flex-end; justify-content: center; gap: 8px;
-  padding: 12px 14px 12px 4px;
+  align-items: flex-end; justify-content: flex-start; gap: 8px;
+  padding: 12px 14px 12px 8px;
 }
+.trend-stats { display: flex; align-items: center; gap: 8px; }
+.trend-acts { display: flex; align-items: center; gap: 6px; }
 .trend-rank {
   flex: none; width: 24px; height: 24px; border-radius: 8px;
   display: flex; align-items: center; justify-content: center;
@@ -99,7 +102,9 @@
 .trend-name {
   font-weight: 700; font-size: 14px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease);
 }
+.trend-item:hover .trend-name { color: var(--primary); }
 .trend-gh { color: var(--text3); margin-right: 6px; }
 .trend-desc {
   font-size: 12.5px; color: var(--text2); line-height: 1.55;
@@ -130,17 +135,44 @@
 .trend-empty-wrap { padding-top: 8px; }
 .trend-empty-actions { display: flex; justify-content: center; margin-top: 4px; }
 
-.trend-skel { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; }
-.trend-skel-row {
-  height: 76px; border-radius: 10px;
-  background: var(--surface-2);
-  animation: trend-shim 1.2s ease-in-out infinite;
-  background-image: linear-gradient(90deg, transparent, rgba(255, 255, 255, .35), transparent);
-  background-size: 200% 100%;
+/* ---- 骨架：与真实卡片同构（排名块 / 标题 / 描述 / 标签 / 右侧星标 + 按钮） ----
+   微光走项目统一口径（surface 令牌渐变），浅色深色都看得见；6 行铺满首屏，
+   骨架撤掉换列表时不至于整页跳一下。 */
+.trend-skel {
+  display: flex; flex-direction: column; gap: 10px; padding-top: 4px;
+  pointer-events: none;
+  animation: fadeIn var(--dur) var(--ease-out) both;
 }
+.trend-skel-card { display: flex; align-items: flex-start; gap: 12px; padding: 14px; }
+.trend-skel-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.trend-skel-side {
+  flex: none; display: flex; flex-direction: column;
+  align-items: flex-end; gap: 10px;
+}
+.trend-skel .skl {
+  display: block; border-radius: 6px;
+  background: linear-gradient(90deg,
+    var(--surface-3) 25%, var(--surface-2) 37%, var(--surface-3) 63%);
+  background-size: 400% 100%;
+  animation: trend-shim 1.5s var(--ease) infinite;
+}
+.trend-skel-rank { width: 24px; height: 24px; border-radius: 8px; flex: none; }
+.trend-skel-name { width: 34%; height: 13px; }
+.trend-skel-desc { width: 68%; height: 11px; }
+.trend-skel-chips { display: flex; gap: 6px; }
+.trend-skel-chips .skl { width: 46px; height: 16px; border-radius: 7px; }
+.trend-skel-chips .skl:nth-child(2) { width: 38px; }
+.trend-skel-chips .skl:nth-child(3) { width: 56px; }
+.trend-skel-stars { width: 46px; height: 12px; }
+.trend-skel-btn { width: 86px; height: 24px; border-radius: 8px; }
+/* 逐行错开尺寸，像真实标题/描述，别六行一模一样 */
+.trend-skel-card:nth-child(2n) .trend-skel-name { width: 42%; }
+.trend-skel-card:nth-child(3n) .trend-skel-name { width: 28%; }
+.trend-skel-card:nth-child(2n) .trend-skel-desc { width: 58%; }
+.trend-skel-card:nth-child(3n) .trend-skel-desc { width: 74%; }
 @keyframes trend-shim {
-  0% { background-position: 120% 0; }
-  100% { background-position: -120% 0; }
+  from { background-position: 100% 50%; }
+  to { background-position: 0 50%; }
 }
 
 /* ---------- AI 找项目 ---------- */
@@ -150,6 +182,73 @@
 }
 .trend-ai-ico { font-size: 16px; color: var(--primary); flex: none; }
 .trend-ai-input { flex: 1; min-width: 0; }
+
+/* AI 找项目空态：灵感分组 + 最近搜索（点一下就搜，不逼用户先想关键词）。
+   只放一句提示时整块太空，四组示例卡把「能问什么」直接摊开。 */
+.trend-ai-empty {
+  width: 100%; max-width: 880px;
+  /* 上下 auto：空间富余时整块居中，窗口矮时自动退化成顶对齐（flex 里负剩余空间按 0 处理） */
+  margin: auto;
+  padding: 22px 0 8px;
+  display: flex; flex-direction: column; gap: 20px;
+}
+.trend-ai-lead { display: flex; align-items: flex-start; gap: 14px; }
+.trend-ai-lead-ico {
+  flex: none; width: 40px; height: 40px; border-radius: 12px;
+  display: grid; place-items: center; font-size: 19px;
+  color: var(--primary); background: var(--primary-weak);
+}
+.trend-ai-lead h3 { margin: 1px 0 5px; font-size: 17px; color: var(--text); }
+.trend-ai-lead p { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text2); }
+.trend-ai-ideas {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+}
+.trend-ai-idea {
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 12px 13px; border-radius: 12px;
+  background: var(--surface-2); border: 1px solid var(--soft-border);
+}
+.trend-ai-idea-t {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 600; color: var(--text3);
+}
+.trend-ai-pick {
+  appearance: none; border: none; background: transparent; font: inherit;
+  padding: 0; text-align: left; cursor: pointer;
+  font-size: 12.5px; color: var(--text2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: color var(--dur-fast) var(--ease);
+}
+.trend-ai-pick:hover { color: var(--primary); }
+.trend-ai-recent {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.trend-ai-recent-t {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  font-size: 12px; font-weight: 600; color: var(--text3);
+}
+.trend-ai-recent-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.trend-ai-pick.recent {
+  padding: 3px 10px; border-radius: 99px;
+  background: var(--surface-3);
+}
+.trend-ai-pick.recent:hover { color: var(--primary); }
+.trend-ai-foot { margin: 0; font-size: 12px; line-height: 1.7; color: var(--text3); }
+@media (max-width: 1100px) {
+  .trend-ai-ideas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* AI 解读：淡主色底代替每张卡一枚亮蓝实心按钮——仍是唯一动作入口，但不抢列表视线 */
+.trend-side .trend-ai-btn.ant-btn {
+  color: var(--primary);
+  background: var(--primary-weak);
+  border-color: transparent;
+}
+.trend-side .trend-ai-btn.ant-btn:not(:disabled):hover {
+  color: var(--primary);
+  background: var(--primary-weak);
+  border-color: var(--primary);
+}
 
 /* 收藏星标：默认描边弱色，已收藏实心主色——不用打开收藏页也能看出收过 */
 .trend-fav { color: var(--text3); }
