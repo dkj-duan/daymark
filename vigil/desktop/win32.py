@@ -153,6 +153,24 @@ def window_hwnd(win):
     return _handle_to_int(handle)
 
 
+def post_close(win) -> bool:
+    """从任意线程请求关闭窗口（WM_CLOSE），不经过 pywebview 的 Control.Invoke。
+
+    Window.destroy() 靠 Invoke 把关闭投给 GUI 线程；消息泵已退出/正在退出时
+    Invoke 会永久阻塞。退出路径需要一条不依赖消息泵**投递**的兜底：WM_CLOSE
+    由 WinForms 自己在泵里处理，同样会走 closing 事件（quitting 标记已置位时放行）。
+    """
+    hwnd = window_hwnd(win)
+    if not hwnd:
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0))  # WM_CLOSE
+    except Exception:  # noqa: BLE001 - 非 Windows / 句柄失效按失败返回
+        log.debug("PostMessage(WM_CLOSE) 失败", exc_info=True)
+        return False
+
+
 # ── 原生标题栏深浅（DWM immersive dark mode）─────────────────────────────
 # 标题栏是 Windows 画的，页面 CSS 令牌管不到：浅色主题下是白条，深色主题下
 # 如果不设这个属性就**还是白条**（真实反馈：深色模式"上面的工具条不会变"）。

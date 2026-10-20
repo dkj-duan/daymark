@@ -71,10 +71,24 @@ from .win32 import (
     _restore_focus_and_paste,
     _send_ctrl_v,
     _steal_foreground,
+    post_close,
     window_hwnd,
 )
 
 log = logging.getLogger("vigil.desktop")
+
+
+def _arm_force_exit(seconds: float) -> None:
+    """退出兜底：到点硬退出，任何收尾环节卡住都不让进程留在后台。
+
+    解释器退出时会等 ThreadPoolExecutor 的在途任务（监控 / 同步 / AI），
+    pywebview 的窗口销毁也可能卡在 Control.Invoke —— 这两条都不是
+    「点了退出」时用户该等的事。os._exit 之前各退出路径已经做过 cleanup
+    （storage.close 已调用；WAL 本身可崩溃恢复）。
+    """
+    timer = threading.Timer(seconds, lambda: os._exit(0))
+    timer.daemon = True
+    timer.start()
 
 
 # ---------- 托盘图标 ----------
@@ -298,9 +312,58 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             w.evaluate_js(f"location.hash = {_json.dumps(str(hash_path))}")
     _JsApi.navigate_main = _navigate_main
 
+    def force_close_popups():
+        """把功能小窗与提醒卡片真正关掉（先置 _force_close 放行）。
+
+        小窗的 closing 处理器默认把关闭改成「隐藏复用」；Application.Exit 关闭
+        其它窗口时，只要有**任意一个**小窗还活着（通常是隐藏着的），它返回
+        cancel 就会中止整个退出流程，wv.start() 永远不返回——表现为托盘图标
+        没了、进程却还挂在后台（2026-10 真实反馈）。所以退出前必须先关小窗。
+        """
+        for key, popup in feature_popups.items():
+            if isinstance(popup, WebviewFeaturePopup):
+                try:
+                    popup.destroy()
+                except Exception:
+                    log.exception("退出时销毁 %s 小窗失败", key)
+        try:
+            popup_mgr.close_all()   # 提醒卡片同样是 pywebview 窗口
+        except Exception:
+            log.exception("退出时关闭提醒弹窗失败")
+
+    def force_close_windows():
+        """退出路径的统一收尾：先所有辅助窗口、后主窗。"""
+        force_close_popups()
+        w = win_holder.get("win")
+        # 兜底：识别结果窗这类临时 pywebview 窗口可能没被任何管理器持有，
+        # 它们同样占着 BrowserView.instances，不关则主窗销毁也不触发退出
+        try:
+            import webview as _wv
+            main_uid = getattr(w, "uid", None)
+            for extra in list(getattr(_wv, "windows", []) or []):
+                if extra is w or (main_uid is not None
+                                  and getattr(extra, "uid", None) == main_uid):
+                    continue
+                try:
+                    extra.destroy()
+                except Exception:
+                    log.exception("退出时销毁临时窗口失败")
+        except Exception:
+            log.exception("退出时枚举临时窗口失败")
+        if w is None:
+            return
+        try:
+            w.destroy()
+        except Exception:
+            # pywebview 的 destroy 在 GUI 消息泵退出后会卡在 Invoke；走到这里
+            # 说明投递失败，改用不依赖消息泵投递的 WM_CLOSE 兜底
+            log.exception("退出时主窗口销毁失败，改用 WM_CLOSE")
+            if not post_close(w):
+                log.error("退出时主窗口未能关闭，等待硬退出兜底")
+
     from .popup import DesktopPopupManager
-    notifier.desktop_popup = DesktopPopupManager(
-        url, win_holder, focus_main=_focus_main_panel).notify
+    popup_mgr = DesktopPopupManager(url, win_holder, focus_main=_focus_main_panel)
+    notifier.desktop_popup = popup_mgr.notify
 
     cleanup_done = []
     quitting = []  # 真退出标记：升级/托盘退出时置位，on_closing 不再把关闭拦截成隐藏
@@ -309,12 +372,16 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         if cleanup_done:
             return
         cleanup_done.append(True)
+        # 收尾本身也可能卡（server.shutdown / 解释器 atexit 等线程池任务）：
+        # 清理开始时就上硬退出兜底，正常路径会先返回、计时器随进程消失
+        _arm_force_exit(3.0)
         stop_event.set()
-        for popup in feature_popups.values():
-            if isinstance(popup, WebviewFeaturePopup):
-                popup.destroy()   # 退出要真销毁：别让"关闭=隐藏"的拦截卡住收尾
+        # 功能小窗不在这里销毁：cleanup 只在 GUI 消息泵退出后执行，此时
+        # pywebview 的 Control.Invoke 没有人处理，再销毁小窗会永久阻塞。
+        # 各退出路径都已在关主窗之前调用 force_close_popups()。
         if server is not None:
             server.shutdown()
+        log.info("退出清理：HTTP 服务已停止")
         scheduler.stop()
         for listener in hotkey_listeners:
             try:
@@ -322,6 +389,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             except Exception:
                 log.exception("退出时注销热键失败（可能残留 Win32 线程）")
         storage.close()
+        log.info("退出清理：数据库已关闭")
         lock.release()
         log.info("已退出，数据已保存。")
 
@@ -378,16 +446,13 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         app.api.restart_callback = _do_restart
 
         def _exit_for_update():
-            """自更新：本应用完全退出，升级脚本随后弹出安装向导。"""
+            """自更新 / 主动退出：本应用完全退出，升级脚本随后弹出安装向导。"""
             quitting.append(True)  # 否则 destroy 触发 closing 事件被 on_closing 拦成隐藏
             stop_event.set()
-            try:
-                win.destroy()
-            except Exception:
-                # 旧进程赖着不走，安装器就会去覆盖正在运行的 exe —— 这是最难复现的
-                # 升级故障，销毁失败必须强退兜底
-                log.exception("自更新：主窗口销毁失败，1.5 秒后强制退出")
-                threading.Timer(1.5, lambda: os._exit(0)).start()
+            log.info("应用退出：关闭窗口")
+            # 旧进程赖着不走，安装器就会去覆盖正在运行的 exe —— 先上硬退出兜底
+            _arm_force_exit(2.5)
+            force_close_windows()
 
         app.api.app_exit_callback = _exit_for_update
         try:
@@ -461,7 +526,12 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 return False
             except Exception:
                 return None
-        return None  # 无托盘：允许正常关闭退出
+        # 无托盘：关闭即退出。必须先强制关掉功能小窗——它们的 FormClosing
+        # 默认 cancel（隐藏复用），会把这次 Application.Exit 整条中止
+        quitting.append(True)
+        _arm_force_exit(3.0)
+        force_close_popups()
+        return None
 
     win.events.closing += on_closing
 
@@ -479,11 +549,11 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
 
             def quit_app(icon, item):
                 quitting.append(True)
-                try:
-                    win.destroy()
-                except Exception:
-                    pass
+                log.info("托盘退出：关闭窗口")
+                # 先撤托盘给即时反馈；后面任何一步卡住都有硬退出兜底
                 icon.stop()
+                _arm_force_exit(4.0)
+                force_close_windows()
 
             tray = pystray.Icon("daymark", image, "日迹 Daymark",
                                 menu=pystray.Menu(

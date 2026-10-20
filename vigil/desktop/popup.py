@@ -87,6 +87,17 @@ class DesktopPopupManager:
             self._close_locked(popup_id)
         self._relayout()   # 下面那张立刻补上来，别在屏幕上留空洞
 
+    def close_all(self):
+        """退出前关掉全部提醒卡片。
+
+        卡片也是 pywebview 窗口，算在 BrowserView.instances 里；主窗销毁时
+        只要还有一张卡片在，Application.Exit 就不会触发（进程退不出去）。
+        """
+        with self._lock:
+            ids = [e["id"] for e in self._popups]
+        for popup_id in ids:
+            self.close(popup_id)
+
     def _find(self, popup_id):
         """不加锁的查找，供已持锁或需要避免重入的地方使用（_lock 非可重入）。"""
         return next((e for e in self._popups if e["id"] == popup_id), None)
