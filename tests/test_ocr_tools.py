@@ -752,7 +752,7 @@ class NewAnnotationRenderingTest(unittest.TestCase):
         # 这些是 Tk 闭包行为：没有无头断言，锁住关键入口防止被删/改回去
         import inspect
         src = inspect.getsource(ocr_tools)
-        self.assertIn('if st.get("tool") == act', src)   # 再点已选工具=取消
+        self.assertIn('if prev == act', src)   # 再点已选工具=取消
         self.assertIn("def apply_stroke", src)
         self.assertIn("def apply_brush", src)
         self.assertIn('return "width"', src)
@@ -764,13 +764,75 @@ class NewAnnotationRenderingTest(unittest.TestCase):
 class SnipToolIconsTest(unittest.TestCase):
     def test_new_tools_registered_and_toolbar_renders(self):
         acts = [act for _label, act in ocr_tools._SNIP_TOOLS]
-        for act in ("highlight", "measure", "number"):
+        for act in ("highlight", "measure", "number", "color"):
             self.assertIn(act, acts)
         from vigil.tools import snip_toolbar
         tb = snip_toolbar.build(acts, ocr_tools._SNIP_COLORS,
                                 [a for _l, a in ocr_tools._SNIP_ACTIONS])
         self.assertGreater(tb["w"], 0)
         self.assertIsNotNone(tb["image"])
+
+    @unittest.skipUnless(HAS_PIL, "需要 Pillow")
+    def test_bundled_icon_font_has_colorize_glyph(self):
+        # 取色图标必须和其余工具一样来自随包 Material Symbols 子集；
+        # 字体被重新子集化时漏掉 E3B8 会静默退回手绘图标（风格不一致）。
+        from PIL import Image, ImageDraw, ImageFont
+        from vigil.paths import static_dir
+        path = os.path.join(static_dir(), "fonts", "snip-icons.ttf")
+        font = ImageFont.truetype(path, 64)
+        img = Image.new("L", (96, 96), 0)
+        ImageDraw.Draw(img).text((8, 8), chr(0xE3B8), font=font, fill=255)
+        self.assertIsNotNone(img.getbbox())
+
+
+class ColorPickTest(unittest.TestCase):
+    """取色纯函数：HEX/RGB 口径与异常像素的安全回落。"""
+
+    def test_hex_uppercase(self):
+        self.assertEqual(ocr_tools.pixel_hex((26, 43, 60)), "#1A2B3C")
+        self.assertEqual(ocr_tools.pixel_hex((0, 0, 0)), "#000000")
+        self.assertEqual(ocr_tools.pixel_hex((255, 255, 255)), "#FFFFFF")
+
+    def test_rgb_css(self):
+        self.assertEqual(ocr_tools.pixel_css((26, 43, 60)), "rgb(26, 43, 60)")
+
+    def test_accepts_rgba_grayscale_and_clamps(self):
+        self.assertEqual(ocr_tools.pixel_hex((1, 2, 3, 128)), "#010203")
+        self.assertEqual(ocr_tools.pixel_hex(128), "#808080")
+        self.assertEqual(ocr_tools.pixel_hex((300, -5, 7)), "#FF0007")
+
+    def test_bad_pixel_falls_back_to_black(self):
+        self.assertEqual(ocr_tools.pixel_hex(None), "#000000")
+        self.assertEqual(ocr_tools.pixel_hex((1, 2)), "#000000")
+
+
+class SnipColorPickerContractTest(unittest.TestCase):
+    """遮罩是后台线程里的 Tk 巨型闭包，没有无头行为测试可跑。
+
+    这里锁住取色接线本身：原始截图像素取样、系统剪贴板复制、C 快捷键与
+    两段式 Esc 退出——它们都是「改坏了也构建通过、只有真机点才暴露」的路径。
+    """
+
+    def _src(self):
+        import inspect
+        return inspect.getsource(ocr_tools.SnipTool._snip_overlay)
+
+    def test_picker_uses_raw_screenshot_and_clipboard(self):
+        src = self._src()
+        self.assertIn("def pick_color_at", src)
+        self.assertIn("full.getpixel", src)
+        self.assertIn("_copy_text_clipboard(text)", src)
+        self.assertIn("已复制 ", src)
+        self.assertIn("复制失败", src)
+
+    def test_shortcuts_and_two_stage_escape(self):
+        src = self._src()
+        self.assertIn('root.bind("<KeyPress-c>", on_key_color)', src)
+        self.assertIn('root.bind("<KeyPress-C>", on_key_color)', src)
+        cancel = src[src.index("def on_cancel"):src.index("canvas.bind(")]
+        self.assertIn("if exit_color_mode():", cancel)
+        self.assertLess(cancel.index("if exit_color_mode():"),
+                        cancel.index("finish({"))
 
 
 if __name__ == "__main__":

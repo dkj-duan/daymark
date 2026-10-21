@@ -258,7 +258,7 @@ export default function ScreenshotPage() {
       <PageHead
         icon={<CameraOutlined />}
         title="截图 OCR"
-        sub="微信式框选截图 · 支持标注 · 离线识别文字 · 可钉到桌面置顶"
+        sub="微信式框选截图 · 标注与取色 · 离线识别文字 · 可钉到桌面置顶"
         stats={probed ? (
           <Tag className="ocr-engine-tag" color={engines.length ? 'blue' : 'red'}>
             {engineLabel}

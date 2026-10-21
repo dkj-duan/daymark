@@ -5,7 +5,7 @@
   （Windows.Media.Ocr 在部分机器上引擎可建但识别恒为空，只作兜底）
 - pin_image：置顶悬浮窗显示截图（tkinter）
 - SnipTool：微信式自由截图——全屏压暗、亮区框选、8 手柄缩放、区内拖动、
-  悬浮工具条（标注/撤销/钉住/识字/保存/完成/关闭）
+  悬浮工具条（标注/取色/撤销/钉住/识字/保存/完成/关闭）
 - 识字结果窗：desktop GUI 注入的 antd 小窗优先（desktop_ocr_panel），
   pywebview 缺席/打开失败时回退 Tk 面板（_show_result_panel_tk）
 """
@@ -584,12 +584,43 @@ _SNIP_WIDTH_SIZES = [("2", 2), ("3", 3), ("4", 4), ("6", 6)]
 _SNIP_BRUSH_SIZES = [("16", 16), ("28", 28), ("40", 40)]
 _TYPE_STROKE = {"rect": 3, "ellipse": 3, "arrow": 4, "pen": 3, "measure": 2}
 _SNIP_FONT = "Microsoft YaHei UI"
+
+
+def _rgb_parts(rgb) -> tuple:
+    """取色结果归一成 0~255 的 (r, g, b)。
+
+    ImageGrab 正常给 RGB 元组，但灰度图会返回单个整数；越界/坏值也不能让
+    取色中断（宁可回到黑色，也不要抛异常把遮罩的事件回调打成引用环）。
+    """
+    if isinstance(rgb, (int, float)):
+        v = max(0, min(255, int(rgb)))
+        return v, v, v
+    try:
+        parts = list(rgb)[:3]
+        if len(parts) < 3:
+            raise ValueError("rgb")
+        return tuple(max(0, min(255, int(v))) for v in parts)
+    except (TypeError, ValueError):
+        return 0, 0, 0
+
+
+def pixel_hex(rgb) -> str:
+    r, g, b = _rgb_parts(rgb)
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def pixel_css(rgb) -> str:
+    r, g, b = _rgb_parts(rgb)
+    return f"rgb({r}, {g}, {b})"
+
+
 MOSAIC_BLOCK = 10          # 马赛克像素块边长（预览与导出同口径）
 
 _SNIP_TOOLS = [("矩形", "rect"), ("椭圆", "ellipse"), ("箭头", "arrow"),
                ("画笔", "pen"), ("高亮（区域外压暗）", "highlight"),
                ("测距", "measure"), ("序号", "number"),
-               ("马赛克", "mosaic"), ("文字", "text")]
+               ("马赛克", "mosaic"), ("文字", "text"),
+               ("取色", "color")]
 _SNIP_ACTIONS = [("撤销", "undo"), ("钉住", "pin"), ("识字", "ocr"),
                  ("保存", "save"), ("关闭", "close"), ("确认", "done")]
 
@@ -1259,8 +1290,9 @@ class SnipTool:
     """微信式自由截图。
 
     全屏展示截图 → 外侧压暗、框选区保持高亮 → 8 手柄缩放、区内拖动移位、
-    区外拖拽重选 → 选区旁悬浮工具条：矩形/椭圆/箭头/画笔/高亮（区域外压暗）/测距/序号/马赛克/文字/撤销 +
-    钉住/识字/保存/完成/关闭。标注随导出烙进成图。Esc/右键取消。
+    区外拖拽重选 → 选区旁悬浮工具条：矩形/椭圆/箭头/画笔/高亮（区域外压暗）/测距/序号/马赛克/文字/取色/撤销 +
+    钉住/识字/保存/完成/关闭。标注随导出烙进成图，取色单击复制 HEX（Shift 复制 RGB）。
+    Esc 先退出取色、再按才取消；右键始终直接取消。
 
     标注编辑对齐微信：点标注选中（虚线框）、拖动移动、Delete/Backspace 删除；
     文字点击别处即提交、Enter 提交、Esc 才丢弃、双击已有文字就地再编辑。
@@ -1363,6 +1395,18 @@ class SnipTool:
                     "ph": None, "img": None, "img_key": None,
                     "tip_ph": None, "bar": None}   # 画布元素 / 布局签名 / 悬停提示
         tb_cache = {"key": None, "tb": None}
+        # 取色浮标：跟随鼠标的色块 + HEX/RGB；after 用于「已复制」提示回落后
+        # 自动恢复成常驻预览（不复用工具条，鼠标在哪里都能看见取色结果）。
+        pick_items = {"bg": canvas.create_rectangle(0, 0, 0, 0, fill="#1d2129",
+                                                     outline="#3a3f4b", state="hidden"),
+                      "sw": canvas.create_rectangle(0, 0, 0, 0, fill="#000000",
+                                                     outline="#ffffff", width=1,
+                                                     state="hidden"),
+                      "text": canvas.create_text(0, 0, text="", anchor="nw",
+                                                  fill="#f0f0f0",
+                                                  font=(_SNIP_FONT, 9, "bold"),
+                                                  state="hidden"),
+                      "after": None, "rgb": None, "pos": None}
 
         # 每个工具各自记颜色：文字/箭头/矩形互不影响（选中已有标注时色板
         # 改的是那条标注，同时记回该工具的下次默认色）
@@ -1445,6 +1489,7 @@ class SnipTool:
         # 打进 Tcl_AsyncDelete panic（与 release_tk_refs 里记的是同一类坑）。
         hover_font = (_SNIP_FONT, 10, "bold")
         hint_font = (_SNIP_FONT, 10)
+        pick_font = (_SNIP_FONT, 9, "bold")
 
         def font_measure(spec, text):
             return int(root.tk.call("font", "measure", spec, text))
@@ -1452,18 +1497,25 @@ class SnipTool:
         def font_linespace(spec):
             return int(root.tk.call("font", "metrics", spec, "-linespace"))
 
+        pick_line_h = font_linespace(pick_font)
         tag_h = font_linespace(hover_font) + 8
         hint_h = font_linespace(hint_font) + 8
         hint_pad = 8
-        hint_str = ("单击窗口快截 · 拖动框选" if win_candidates
-                    else "拖动框选截图")
-        hint_w = font_measure(hint_font, hint_str) + hint_pad * 2
-        hint_x = max(8, (vw - hint_w) // 2)
         hint_y = 16
-        canvas.coords(hint_bg, hint_x, hint_y, hint_x + hint_w, hint_y + hint_h)
-        canvas.coords(hint_text, hint_x + hint_pad,
-                      hint_y + (hint_h - font_linespace(hint_font)) // 2)
-        canvas.itemconfig(hint_text, text=hint_str)
+        base_hint_str = ("单击窗口快截 · 拖动框选 · C 取色" if win_candidates
+                         else "拖动框选截图 · C 取色")
+        color_hint_str = ("取色：移动预览 · 单击复制 HEX · Shift+单击复制 RGB"
+                          " · C/Esc 退出")
+
+        def set_hint(text):
+            w = font_measure(hint_font, text) + hint_pad * 2
+            x = max(8, (vw - w) // 2)
+            canvas.coords(hint_bg, x, hint_y, x + w, hint_y + hint_h)
+            canvas.coords(hint_text, x + hint_pad,
+                          hint_y + (hint_h - font_linespace(hint_font)) // 2)
+            canvas.itemconfig(hint_text, text=text)
+
+        set_hint(base_hint_str)
 
         def _fit_title(title, max_w):
             text = " ".join(str(title or "").split())
@@ -1492,13 +1544,158 @@ class SnipTool:
             canvas.itemconfig(hint_bg, state="hidden")
             canvas.itemconfig(hint_text, state="hidden")
 
-        def show_hint():
-            if st.get("sel") is not None or st.get("hover_win") is not None:
+        def show_hint(force=False):
+            if not force and (st.get("sel") is not None
+                              or st.get("hover_win") is not None):
                 return
             canvas.itemconfig(hint_bg, state="normal")
             canvas.itemconfig(hint_text, state="normal")
             canvas.tag_raise(hint_bg)
             canvas.tag_raise(hint_text)
+
+        # ---------- 取色 ----------
+
+        def sample_color(x, y):
+            """从原始截图取像素；坐标是画布坐标（与选区裁剪同一口径）。"""
+            try:
+                return full.getpixel((max(0, min(vw - 1, int(x))),
+                                      max(0, min(vh - 1, int(y)))))
+            except Exception:
+                log.debug("截图取色取样失败", exc_info=True)
+                return None
+
+        def cancel_picker_toast():
+            aid = pick_items.get("after")
+            if aid is not None:
+                try:
+                    root.after_cancel(aid)
+                except Exception:
+                    log.debug("取色提示定时器已失效", exc_info=True)
+                pick_items["after"] = None
+
+        def hide_color_picker():
+            cancel_picker_toast()
+            for key in ("bg", "sw", "text"):
+                canvas.itemconfig(pick_items[key], state="hidden")
+            pick_items["rgb"] = None
+
+        def show_color_picker(x, y, note="", rgb=None):
+            """鼠标旁的小浮标：色块 + HEX + RGB；note 用于「已复制」反馈。"""
+            if rgb is None:
+                rgb = sample_color(x, y)
+            if rgb is None:
+                hide_color_picker()
+                return
+            hex_v, css_v = pixel_hex(rgb), pixel_css(rgb)
+            label = f"{note} · {hex_v}  {css_v}" if note else f"{hex_v}  {css_v}"
+            line_h = pick_line_h
+            pad = max(4, int(round(7 * ui_scale)))
+            gap = max(4, int(round(7 * ui_scale)))
+            sw = max(10, int(round(16 * ui_scale)))
+            panel_w = pad * 2 + sw + gap + font_measure(pick_font, label)
+            panel_h = max(sw, line_h) + pad * 2
+            off = max(12, int(round(18 * ui_scale)))
+            px = x + off
+            py = y + off
+            if px + panel_w > vw - 4:
+                px = x - off - panel_w
+            if py + panel_h > vh - 4:
+                py = y - off - panel_h
+            px = max(4, min(px, max(4, vw - panel_w - 4)))
+            py = max(4, min(py, max(4, vh - panel_h - 4)))
+            canvas.coords(pick_items["bg"], px, py, px + panel_w, py + panel_h)
+            canvas.coords(pick_items["sw"], px + pad, py + (panel_h - sw) // 2,
+                          px + pad + sw, py + (panel_h - sw) // 2 + sw)
+            canvas.coords(pick_items["text"], px + pad + sw + gap,
+                          py + (panel_h - line_h) // 2)
+            canvas.itemconfig(pick_items["sw"], fill=hex_v)
+            canvas.itemconfig(pick_items["text"], text=label,
+                              fill=("#34d399" if note.startswith("已复制")
+                                    else "#f87171" if note else "#f0f0f0"))
+            canvas.itemconfig(pick_items["bg"],
+                              outline="#10b981" if note else "#3a3f4b")
+            for key in ("bg", "sw", "text"):
+                canvas.itemconfig(pick_items[key], state="normal")
+                canvas.tag_raise(pick_items[key])
+            pick_items["rgb"] = rgb
+            pick_items["pos"] = (x, y)
+
+        def pick_color_at(x, y, css=False):
+            """单击取色：HEX（或 Shift+单击取 RGB），进系统剪贴板并留可见回执。"""
+            rgb = sample_color(x, y)
+            if rgb is None:
+                return
+            text = pixel_css(rgb) if css else pixel_hex(rgb)
+            ok = _copy_text_clipboard(text)
+            log.info("截图取色：%s @ (%s,%s)%s", text, x, y,
+                     "" if ok else "（复制失败）")
+            note = f"已复制 {'RGB' if css else 'HEX'}" if ok else "复制失败"
+            show_color_picker(x, y, note=note, rgb=rgb)
+            cancel_picker_toast()
+
+            def restore():
+                pick_items["after"] = None
+                pos = pick_items.get("pos")
+                if st.get("tool") == "color" and pos:
+                    show_color_picker(pos[0], pos[1])
+
+            pick_items["after"] = root.after(1500, restore)
+
+        def enter_color_mode():
+            hide_window_hover()
+            hide_tooltip()
+            update_brush_ring(0, 0, False)
+            set_hint(color_hint_str)
+            show_hint(force=True)
+            canvas.configure(cursor="crosshair")
+            try:
+                px = root.winfo_pointerx() - vx
+                py = root.winfo_pointery() - vy
+            except Exception:
+                px = py = -1
+            if 0 <= px < vw and 0 <= py < vh:
+                show_color_picker(px, py)
+
+        def leave_color_mode():
+            hide_color_picker()
+            set_hint(base_hint_str)
+            if st.get("sel") is None:
+                show_hint()
+            else:
+                hide_hint()
+
+        def exit_color_mode():
+            """Esc / C 的第一段：只退出取色，不直接关掉整块遮罩。"""
+            if st.get("tool") != "color":
+                return False
+            st["tool"] = None
+            st["color_tool"] = None
+            leave_color_mode()
+            layout_toolbar()
+            return True
+
+        def toggle_color_mode():
+            if exit_color_mode():
+                return
+            deselect_annot()
+            st["tool"] = "color"
+            st["color_tool"] = None
+            enter_color_mode()
+            layout_toolbar()
+
+        def on_key_color(e=None):
+            # 文字输入框里的 c 是普通字符；Ctrl+C 等组合键也不抢
+            if st.get("text_prompt") or st.get("ocr_busy"):
+                return
+            if e is not None and (getattr(e, "state", 0) & 0x4):
+                return
+            try:
+                focus = root.focus_get()
+            except Exception:
+                focus = None
+            if isinstance(focus, (tk.Entry, tk.Text)):
+                return
+            toggle_color_mode()
 
         def show_window_hover(win):
             if st.get("sel") is not None or not win:
@@ -2636,16 +2833,25 @@ class SnipTool:
             flush_text_prompt()          # 正在输入的文字先落盘，绝不静默丢
             act, kind, _bbox = hit_toolbar(e.x, e.y)
             if kind == "bar":
+                if st.get("tool") == "color":
+                    hide_color_picker()
                 return                   # 工具条底色/分隔缝：吞掉，别开始新框选
             if act:
+                if kind != "tool" and st.get("tool") == "color":
+                    hide_color_picker()
                 if kind == "tool":
+                    prev = st.get("tool")
                     deselect_annot()
-                    if st.get("tool") == act:      # 再点一次 = 取消选中（回到只浏览）
+                    if prev == act:      # 再点一次 = 取消选中（回到只浏览）
                         st["tool"] = None
                         st["color_tool"] = None
                     else:
                         st["tool"] = act
                         st["color_tool"] = act
+                    if prev == "color" and st.get("tool") != "color":
+                        leave_color_mode()
+                    if st.get("tool") == "color":
+                        enter_color_mode()
                     layout_toolbar()
                 elif kind == "chip":
                     color = act.split(":")[1]
@@ -2673,6 +2879,10 @@ class SnipTool:
                 else:
                     deselect_annot()
                     on_action(act)
+                return
+            if st.get("tool") == "color":
+                # 取色模式优先于框选/移动：屏幕任意位置单击都是一次取色
+                pick_color_at(e.x, e.y, css=bool(e.state & 0x1))
                 return
             win = st.get("hover_win")
             if (st.get("sel") is None and win
@@ -2837,6 +3047,8 @@ class SnipTool:
                     st["hover"] = None
                     layout_toolbar()
                 hide_tooltip()
+                if st.get("tool") == "color":
+                    hide_color_picker()
                 return
             if act:
                 canvas.configure(cursor="hand2")
@@ -2847,6 +3059,18 @@ class SnipTool:
                     hide_tooltip()
                 else:
                     show_tooltip(act, kind, bbox)
+                if st.get("tool") == "color":
+                    hide_color_picker()
+                return
+            if st.get("tool") == "color":
+                hide_window_hover()
+                if st.get("hover") is not None:
+                    st["hover"] = None
+                    layout_toolbar()
+                hide_tooltip()
+                cancel_picker_toast()       # 移动即恢复常驻预览，别停在「已复制」
+                canvas.configure(cursor="crosshair")
+                show_color_picker(e.x, e.y)
                 return
             if st.get("sel") is None:
                 update_window_hover(e.x, e.y)
@@ -2878,6 +3102,8 @@ class SnipTool:
             双击第二下只触发 <Double-Button-1>、不会再走 on_press（同 bindtag
             最具体的序列独占，实测确认）——所以编辑器不会被 flush_text_prompt
             秒提交，可以放心在 press 里落盘。"""
+            if st.get("tool") == "color":
+                return
             hit = annot_hit(st["annots"], e.x, e.y) if in_sel(e.x, e.y) else -1
             if hit >= 0 and st["annots"][hit]["type"] == "text":
                 a = st["annots"][hit]
@@ -2892,6 +3118,13 @@ class SnipTool:
 
         def on_cancel(_e=None):
             flush_text_prompt()          # 失焦语义一致：点别处落盘的文字不随取消丢
+            if exit_color_mode():
+                return                   # 第一段 Esc 只退出取色，再按才关遮罩
+            finish({"ok": False, "cancelled": True})
+
+        def on_right_click(_e=None):
+            # 右键保持「一键取消」的老手感，不跟着 Esc 走两段式
+            flush_text_prompt()
             finish({"ok": False, "cancelled": True})
 
         canvas.bind("<ButtonPress-1>", on_press)
@@ -2899,8 +3132,10 @@ class SnipTool:
         canvas.bind("<ButtonRelease-1>", on_release)
         canvas.bind("<Double-Button-1>", on_double)
         canvas.bind("<Motion>", on_motion)
-        canvas.bind("<Button-3>", on_cancel)
+        canvas.bind("<Button-3>", on_right_click)
         root.bind("<Escape>", on_cancel)
+        root.bind("<KeyPress-c>", on_key_color)
+        root.bind("<KeyPress-C>", on_key_color)
         root.bind("<Delete>", on_delete)
         root.bind("<BackSpace>", on_delete)
         root.focus_force()
@@ -2940,6 +3175,8 @@ class SnipTool:
                         pr[0].destroy()
                 except tk.TclError:
                     log.debug("文字编辑窗已随遮罩销毁", exc_info=True)
+            cancel_picker_toast()
+            pick_items.update(after=None, rgb=None, pos=None)
             st.update(panel=None, mosaic=None, draw_item=None, draw_ph=None,
                       pen_pts=None, pen_items=[], pen_phs=[], pen_head=None,
                       pen_merge_timer=None, spot_item=None, spot_ph=None,

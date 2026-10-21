@@ -92,7 +92,7 @@ _ICON_INK_RATIO = 0.84
 # 现成图标：Material Symbols Outlined（Apache-2.0）子集。
 # 实例化参数 FILL=0 / wght=300 / opsz=24，源文件在
 # frontend/public/fonts/snip-icons.ttf（构建时复制到 vigil/static/fonts）。
-# 只子集化用到的 15 个字形（约 3KB），缺文件时回退到手绘线稿。
+# 只子集化用到的 16 个字形（约 3.4KB），缺文件时回退到手绘线稿。
 _ICON_FONT_REL = ("fonts", "snip-icons.ttf")
 _ICON_GLYPHS = {
     "rect": 0xEB36,       # square
@@ -104,6 +104,7 @@ _ICON_GLYPHS = {
     "number": 0xE242,     # format_list_numbered
     "mosaic": 0xE3EC,     # grid_on
     "text": 0xE262,       # text_fields
+    "color": 0xE3B8,      # colorize（吸管取色）
     "undo": 0xE166,
     "pin": 0xF10D,        # push_pin
     "ocr": 0xE5FA,        # document_scanner
@@ -258,6 +259,14 @@ def _draw_icon(d, act, cx, cy, s, color):
         seg(p(-.14, .12), p(0, -.14))
         seg(p(0, -.14), p(.14, .12))
         seg(p(-.08, .02), p(.08, .02))
+    elif act == "color":
+        # 取色吸管（随包图标子集没有 colorize 字形）：右上胶头 + 斜置管身 + 左下针尖。
+        # 管身画成四边形而不是细线：18px 下细线+圆头会被读成「图钉」。
+        d.ellipse([cx + .14 * s, cy - .44 * s, cx + .40 * s, cy - .18 * s],
+                  fill=color)
+        d.polygon([p(.10, -.20), p(.20, -.10), p(-.24, .24), p(-.34, .14)],
+                  fill=color)
+        d.polygon([p(-.50, .50), p(-.24, .32), p(-.32, .24)], fill=color)
     elif act == "save":
         seg(p(0, -.38), p(0, .1))
         d.polygon([p(0, .28), p(-.2, .02), p(.2, .02)], fill=color)
