@@ -153,6 +153,33 @@ def window_hwnd(win):
     return _handle_to_int(handle)
 
 
+def hide_caption_brand(win) -> bool:
+    """主窗原生标题栏不再重复品牌名/图标（侧栏已有品牌，标题栏只留系统按钮）。
+
+    只关 WinForms 的 ShowIcon 并清空 Text：最小化/最大化/关闭与拖动都保留。
+    标题栏图标与文字是同一套原生绘制，CSS 改不到，只能在这里处理。
+    事件回调可能不在 GUI 线程，WinForms 属性要用 Invoke 回国 UI 线程。
+    """
+    native = getattr(win, "native", None)
+    if native is None:
+        return False
+
+    def apply():
+        native.ShowIcon = False
+        native.Text = ""
+
+    try:
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+            native.Invoke(Action(apply))
+        else:
+            apply()
+        return True
+    except Exception:  # noqa: BLE001 - 非 Windows / 窗口已销毁时保留默认标题栏
+        log.warning("隐藏主窗口标题栏品牌失败（保留默认标题栏）", exc_info=True)
+        return False
+
+
 def post_close(win) -> bool:
     """从任意线程请求关闭窗口（WM_CLOSE），不经过 pywebview 的 Control.Invoke。
 
