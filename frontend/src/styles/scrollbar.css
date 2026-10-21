@@ -1,0 +1,28 @@
+/* 全站滚动条：6px 细条 + 透明轨道，深浅两档各自一色。
+   主窗与小窗共用；小窗是独立样式包，必须显式 import 本文件。
+   注意别再给滚动容器写 scrollbar-width —— Chromium 一旦看到它就会换成
+   系统原生滚动条（白底 + 上下箭头），既不受这里控制也不跟主题。 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, .2);
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, .36);
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track { background: transparent; }
+html[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, .18);
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, .32);
+  border: 1px solid transparent;
+  background-clip: content-box;
+}

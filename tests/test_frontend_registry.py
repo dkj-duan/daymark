@@ -48,6 +48,38 @@ class MonitorDetailEntryTest(unittest.TestCase):
         self.assertIn("href: `#/m/${m.id}`", palette)
 
 
+class ScrollbarStyleContractTest(unittest.TestCase):
+    """滚动条样式单源：小窗样式包独立，必须在入口显式引用共享文件。
+
+    2026-10 真实反馈：启动器 / 剪贴板小窗仍是系统粗滚动条——它们的入口
+    没加载 base.css。前端没有测试运行器，这里用文本契约锁住引用关系。
+    """
+
+    def test_shared_scrollbar_is_single_source(self):
+        base = read("frontend", "src", "styles", "base.css")
+        shared = read("frontend", "src", "styles", "scrollbar.css")
+        self.assertIn("@import './scrollbar.css';", base)
+        self.assertIn("::-webkit-scrollbar { width: 6px; height: 6px; }", shared)
+        self.assertNotIn("::-webkit-scrollbar", base)
+        for name in ("quick.css", "clipboard-popup.css",
+                     "todo-quick.css", "ssh-quick.css"):
+            self.assertNotIn("::-webkit-scrollbar", read(
+                "frontend", "src", "styles", name), name)
+
+    def test_every_independent_entry_imports_scrollbar(self):
+        entries = os.path.join(ROOT, "frontend", "src", "entries")
+        checked = 0
+        for name in sorted(os.listdir(entries)):
+            if not name.endswith(".jsx"):
+                continue
+            src = read("frontend", "src", "entries", name)
+            if "../styles/base.css" in src:
+                continue        # base.css 已经 @import 共享滚动条
+            self.assertIn("import '../styles/scrollbar.css';", src, name)
+            checked += 1
+        self.assertGreaterEqual(checked, 4)
+
+
 class RecordLibraryContractTest(unittest.TestCase):
     def test_api_and_ui_wired(self):
         api = read("vigil", "api", "__init__.py")

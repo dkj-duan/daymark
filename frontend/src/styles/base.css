@@ -1,5 +1,7 @@
 /* 日迹 · 基础：设计语言变量、全局元素、滚动条、视口骨架、通用态与进出场动画 */
 
+@import './scrollbar.css';
+
 /* ====== 日迹 Daymark · 设计语言 ======
    浅色纯白底、白卡片、圆角、柔和边框；主色 #2563eb；
    彩色圆角小图标块（蓝/紫/橙/绿）贯穿全站。黑夜模式用 [data-theme="dark"]。 */
@@ -117,30 +119,7 @@ body {
   overflow: hidden;
   transition: background-color var(--dur-slow) var(--ease), color var(--dur) var(--ease);
 }
-/* 内容区保留细滚动条，便于发现可滚动区域；弹层内也可见 */
-/* 全站滚动条：6px 细条 + 透明轨道，深浅两档各自一色。
-   注意别再给滚动容器写 scrollbar-width —— Chromium 一旦看到它就会换成
-   系统原生滚动条（白底 + 上下箭头），既不受这里控制也不跟主题。 */
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-corner { background: transparent; }
-::-webkit-scrollbar-thumb {
-  background: rgba(15, 23, 42, .2);
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background-clip: content-box;
-}
-::-webkit-scrollbar-thumb:hover { background: rgba(15, 23, 42, .36); border: 1px solid transparent; background-clip: content-box; }
-::-webkit-scrollbar-track { background: transparent; }
-html[data-theme="dark"] ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, .18);
-  border: 1px solid transparent;
-  background-clip: content-box;
-}
-html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, .32);
-  border: 1px solid transparent;
-  background-clip: content-box;
-}
+/* 内容区保留细滚动条，便于发现可滚动区域；弹层内也可见（样式见 scrollbar.css） */
 
 /* ---------- iOS 式交互层：按压反馈 / 键盘焦点环 ----------
    按压缩放是「点了有回应」的最低成本表达；减动效偏好由下方全局

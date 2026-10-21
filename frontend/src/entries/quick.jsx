@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import 'antd/dist/reset.css';
+import '../styles/scrollbar.css';
 import '../styles/quick.css';
 import Launcher from '../components/Launcher.jsx';
 import ThemeRoot from '../components/ThemeRoot.jsx';

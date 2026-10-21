@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import 'antd/dist/reset.css';
+import '../styles/scrollbar.css';
 import '../styles/clipboard-popup.css';
 import ClipboardPopup from '../components/ClipboardPopup.jsx';
 import ThemeRoot from '../components/ThemeRoot.jsx';
