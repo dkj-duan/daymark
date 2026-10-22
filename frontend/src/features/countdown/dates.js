@@ -11,7 +11,7 @@ import dayjs from 'dayjs';
 
 /** 今天就是正日子（倒数日当天 / 纪念日的今年同日） */
 export function isToday(item) {
-  return item?.days_left === 0;
+  return item?.days_left === 0 && !(item.kind === 'anniversary' && item.days_since < 0);
 }
 
 /** 卡片上的大数字与单位：纪念日看「已经 N 天」，其余看「还有 N 天」 */
@@ -39,8 +39,37 @@ export function leftNumber(item) {
 
 /** 下次发生的日期文本（循环条目用；一次性条目就是它自己那天） */
 export function nextDayText(item) {
-  const day = item?.next_day || item?.day;
+  const day = item?.kind === 'anniversary' && item.days_since < 0
+    ? item.day : item?.next_day || item?.day;
   return day && dayjs(day).isValid() ? dayjs(day).format('YYYY年M月D日') : '';
 }
 
 export const REPEAT_LABEL = { none: '', week: '每周', month: '每月', year: '每年' };
+
+const WEEKDAY_CN = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+/** 「2026年11月15日 · 星期日」 */
+export function fullDayText(day) {
+  if (!day) return '';
+  const d = dayjs(day);
+  if (!d.isValid()) return '';
+  return `${d.format('YYYY年M月D日')} · ${WEEKDAY_CN[d.day()]}`;
+}
+
+export function progressOf(item) {
+  const progress = item?.progress;
+  if (!progress) return null;
+  const { mode, pct, start_day: start, end_day: end, elapsed_days: elapsed,
+    total_days: total, remaining_days: remaining } = progress;
+  return {
+    pct,
+    title: mode === 'cycle' ? '本轮进度' : mode === 'passed' ? '时光足迹' : '倒数进度',
+    fromText: dayjs(start).format('YYYY.MM.DD'),
+    toText: dayjs(end).format('YYYY.MM.DD'),
+    fromLabel: mode === 'cycle' ? '本轮起点' : mode === 'passed' ? '那一天' : '开始记录',
+    toLabel: mode === 'passed' ? '今天' : mode === 'cycle' ? '本次到来' : '目标日',
+    caption: mode === 'passed' ? `这一天已经过去 ${elapsed} 天`
+      : `已走过 ${elapsed} 天 · ${remaining === 0 ? '今天就是这一天' : `还剩 ${remaining} 天`}`,
+    totalText: mode === 'passed' ? '已留在回忆里' : `全程 ${total} 天`,
+  };
+}

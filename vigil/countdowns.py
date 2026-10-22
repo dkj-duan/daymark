@@ -187,7 +187,8 @@ def lunar_year_of(day=None) -> int:
 def lunar_next_solar(month: int, day: int, today=None):
     """明年/今年的农历月日 → 下一次对应的公历日期（今天算下一次）。"""
     t = today or date.today()
-    for y in (t.year, t.year + 1, t.year + 2):
+    year = lunar_year_of(t)
+    for y in (year, year + 1, year + 2):
         cand = lunar_to_solar(y, month, day)
         if cand and cand >= t:
             return cand
@@ -199,11 +200,7 @@ def _lunar_next(item, today: date):
     d = int((item or {}).get("lunar_d") or 0)
     if not m or not d:
         return None
-    for y in (today.year, today.year + 1):
-        cand = lunar_to_solar(y, m, d)
-        if cand and cand >= today:
-            return cand
-    return None
+    return lunar_next_solar(m, d, today)
 
 
 def next_occurrence(item, today=None):
@@ -238,3 +235,52 @@ def days_until(item, today=None):
     if got is None:
         return None
     return (got - (today or date.today())).days
+
+
+def _previous_occurrence(item, occurrence):
+    repeat = effective_repeat(item)
+    base = parse_day(item.get("day"))
+    if item.get("lunar") and repeat == "year":
+        return lunar_to_solar(lunar_year_of(occurrence) - 1,
+                              item.get("lunar_m"), item.get("lunar_d"))
+    if repeat == "week":
+        return occurrence - timedelta(days=7)
+    if repeat == "month":
+        month_end = occurrence.replace(day=1) - timedelta(days=1)
+        return _solar_next(base, repeat, month_end.replace(day=1))
+    return _solar_next(base, repeat, date(occurrence.year - 1, 1, 1))
+
+
+def progress(item, today=None):
+    """循环按两次发生日，一次性按创建日到目标日；只返回视图数据。"""
+    t = today or date.today()
+    base = parse_day(item.get("day"))
+    if base is None or (item.get("lunar") and not lunar_available()):
+        return None
+    repeat = effective_repeat(item)
+    if repeat == "none" and base < t:
+        start, end, mode = base, t, "passed"
+    elif repeat != "none" and not (item.get("kind") == "anniversary" and base > t):
+        end = next_occurrence(item, t)
+        start = _previous_occurrence(item, end) if end else None
+        if start is None:
+            return None
+        if item.get("kind") == "anniversary":
+            start = max(start, base)
+        mode = "cycle"
+    else:
+        created = item.get("created_at")
+        if not created:
+            return None
+        start = date.fromtimestamp(created / 1000)
+        end, mode = base, "countdown"
+        if start > end:
+            return None
+    total = (end - start).days
+    elapsed = max(0, min(total, (t - start).days))
+    return {
+        "mode": mode, "start_day": start.isoformat(), "end_day": end.isoformat(),
+        "elapsed_days": elapsed, "total_days": total,
+        "remaining_days": max(0, (end - t).days),
+        "pct": round(100 * elapsed / total, 1) if total else 100,
+    }

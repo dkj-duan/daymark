@@ -9,7 +9,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  overflow: hidden;
+  /* 不能 hidden：下面 .cd-scroll 要在右侧多伸 6px 放滚动条，见该规则 */
+  overflow: visible;
 }
 .cd-scroll {
   flex: 1 1 auto;
@@ -17,6 +18,12 @@
   overflow-y: auto;
   overflow-x: hidden;
   padding-bottom: 8px;
+  /* 滚动条不许挤占卡片宽度：卡片左右贴齐页面（与页头/返回键同一列），
+     多出的滚动条整块移进页面右侧留白（先留 6px 呼吸 → 再 6px 滚动条槽），
+     两边留白完全一致，也不会因滚动条出现/消失而左右跳。 */
+  scrollbar-gutter: stable;
+  margin-right: -12px;
+  padding-right: 6px;
 }
 
 .cd-group { margin-bottom: 20px; }
@@ -267,27 +274,134 @@ html[data-theme="dark"] .cd-cover-prev {
 .cd-lunar-preview { display: block; color: var(--text3); }
 
 
-/* ---------- 详情弹层 ---------- */
-.cd-detail { display: flex; flex-direction: column; gap: 14px; }
-.cd-detail .cd-banner { min-height: 160px; }
-.cd-detail .cd-banner-img { max-height: 360px; }
-.cd-detail-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
-.cd-detail-head h3 { margin: 0; font-size: 18px; font-weight: 800; color: var(--text); min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cd-detail-num { display: flex; align-items: baseline; gap: 4px; flex: none; }
-.cd-detail-num b { font-size: 34px; font-weight: 800; line-height: 1; color: var(--text);
-  font-variant-numeric: tabular-nums; }
-.cd-detail-num span { font-size: 12.5px; color: var(--text3); }
-.cd-detail-meta {
+.cd-detail-modal .ant-modal-content {
+  padding: 0;
+  border-radius: 20px;
+  overflow: hidden;
+}
+.cd-detail-modal .ant-modal-close { top: 12px; right: 12px; }
+.cd-detail {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--surface-2);
+  gap: 24px;
+  padding: 28px;
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
 }
-.cd-detail-meta > div { display: flex; gap: 12px; font-size: 13px; }
-.cd-detail-meta span { flex: none; width: 44px; color: var(--text3); }
-.cd-detail-meta b { color: var(--text); font-weight: 600; word-break: break-word; }
-.cd-detail-acts { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.cd-detail-right { display: flex; gap: 10px; }
+.cd-detail > * { flex: none; }
+.cd-detail-hero { display: flex; gap: 28px; align-items: stretch; min-width: 0; }
+.cd-detail-cover {
+  position: relative;
+  flex: none;
+  width: 300px;
+  min-height: 252px;
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: hsl(var(--hue, 210) 62% 92%);
+  border: 1px solid var(--border);
+}
+.cd-detail-cover.has-cover { background: var(--surface-2); padding: 10px; }
+.cd-detail-cover-img {
+  width: 100%;
+  height: 100%;
+  max-height: 300px;
+  object-fit: contain;
+  display: block;
+}
+.cd-detail-cover-icon { font-size: 28px; color: hsl(var(--hue, 210) 52% 38%); opacity: .55; }
+.cd-detail-cover .cd-initial { font-size: 46px; }
+.cd-detail-main { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 8px; padding-right: 12px; }
+.cd-detail-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cd-kind-tag, .cd-repeat-tag, .cd-lunar-tag {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 600;
+}
+.cd-kind-tag { background: var(--primary-weak); color: var(--primary); }
+.cd-repeat-tag { background: var(--surface-3); color: var(--text2); }
+.cd-lunar-tag { background: var(--purple-bg); color: var(--purple); }
+.cd-detail-title { margin: 0; font-size: 24px; font-weight: 750; color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
+.cd-detail-count-label { margin-top: 12px; font-size: 12px; color: var(--text3); }
+.cd-detail-count { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.cd-detail-count b { font-size: clamp(44px, 5vw, 68px); font-weight: 750; letter-spacing: -.045em; line-height: 1; color: var(--primary); font-variant-numeric: tabular-nums; }
+.cd-detail-count span { font-size: 15px; color: var(--text3); }
+.cd-detail-date { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.cd-detail-date > span { color: var(--text3); }
+.cd-detail-date em { color: var(--primary); font-size: 11px; font-style: normal; }
+.cd-detail-note { margin: 0; padding-left: 14px; border-left: 3px solid var(--primary-weak); font-size: 13px; line-height: 1.8; color: var(--text2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cd-progress { padding: 18px 22px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--border); }
+.cd-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cd-progress-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.cd-progress-caption { margin: 4px 0 0; font-size: 12px; color: var(--text3); }
+.cd-progress-pct { flex: none; font-size: 26px; font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+.cd-progress-pct small { margin-left: 3px; font-size: 12px; font-weight: 500; }
+.cd-progress-track { position: relative; height: 8px; margin: 18px 0 14px; border-radius: 999px; background: var(--surface-3); }
+.cd-progress-fill { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--primary); transition: width var(--dur-slow) var(--ease); }
+.cd-progress-tick { position: absolute; top: 2px; bottom: 2px; width: 1px; background: var(--card); opacity: .6; }
+.cd-progress-now { position: absolute; top: 50%; width: 12px; height: 12px; border-radius: 50%; background: var(--card); border: 3px solid var(--primary); transform: translate(-50%, -50%); box-shadow: 0 0 0 3px var(--surface-2); }
+.cd-progress-scale { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text3); font-variant-numeric: tabular-nums; }
+.cd-progress-scale > span { display: flex; flex-direction: column; gap: 4px; }
+.cd-progress-scale > span:last-child { text-align: right; }
+.cd-progress-scale b { font-size: 12px; color: var(--text2); font-weight: 600; }
+.cd-detail-acts { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--border); padding-top: 18px; }
+.cd-detail-reminder { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text3); }
+.cd-detail-right { display: flex; gap: 8px; margin-left: auto; }
+
+@media (max-width: 700px) {
+  .cd-detail { padding: 24px 20px 20px; gap: 20px; }
+  .cd-detail-hero { flex-direction: column; gap: 18px; }
+  .cd-detail-cover { width: 100%; min-height: 160px; }
+  .cd-detail-cover-img { height: 180px; }
+  .cd-detail-main { padding: 0; }
+  .cd-detail-title { font-size: 22px; }
+  .cd-detail-count-label { margin-top: 6px; }
+  .cd-detail-count { margin-bottom: 4px; }
+  .cd-progress { padding: 16px; }
+}
+@media (max-width: 420px) {
+  .cd-progress-scale .cd-progress-total { display: none; }
+}
+
+/* 卡片进度：信息区里的一行（轨道 + 百分比）。
+   别再贴卡片底边——16px 圆角 + overflow:hidden 会把 3px 的条裁成一段断续细线，
+   看着像没渲染完（2026-10-23 真实反馈）。 */
+.cd-prog { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.cd-prog-track {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.cd-prog-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width var(--dur-slow) var(--ease);
+}
+.cd-prog-pct {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 深色主题：详情封面同样换成深底浅字 */
+html[data-theme="dark"] .cd-detail-cover:not(.has-cover) {
+  background: hsl(var(--hue, 210) 26% 20%);
+}
+html[data-theme="dark"] .cd-detail-cover-icon,
+html[data-theme="dark"] .cd-detail-cover .cd-initial {
+  color: hsl(var(--hue, 210) 58% 72%);
+  text-shadow: none;
+}

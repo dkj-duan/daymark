@@ -10,7 +10,8 @@ import os
 import shutil
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
+from unittest.mock import patch
 
 from vigil import countdowns as cd
 from vigil import notes as notes_mod
@@ -80,6 +81,91 @@ class DateMathTest(unittest.TestCase):
         self.assertEqual(cd.normalize_day("2026-01-02"), "2026-01-02")
         self.assertEqual(cd.normalize_remind_at("8:5"), "08:05")
         self.assertEqual(cd.normalize_remind_at("25:00"), cd.DEFAULT_REMIND_AT)
+
+
+class ProgressTest(unittest.TestCase):
+    def test_one_off_uses_created_day_across_years(self):
+        item = {"day": "2027-01-10", "created_at": int(datetime(2026, 12, 21).timestamp() * 1000)}
+        self.assertEqual(cd.progress(item, date(2026, 12, 31)), {
+            "mode": "countdown", "start_day": "2026-12-21", "end_day": "2027-01-10",
+            "elapsed_days": 10, "total_days": 20, "remaining_days": 10, "pct": 50.0,
+        })
+        self.assertEqual(cd.progress(item, date(2026, 12, 21))["pct"], 0)
+        self.assertEqual(cd.progress(item, date(2027, 1, 10))["pct"], 100)
+
+    def test_same_day_and_passed(self):
+        item = {"day": "2026-10-22", "created_at": int(datetime(2026, 10, 22, 12).timestamp() * 1000)}
+        self.assertEqual(cd.progress(item, date(2026, 10, 22))["pct"], 100)
+        got = cd.progress(item, date(2026, 10, 25))
+        self.assertEqual((got["mode"], got["pct"], got["elapsed_days"]), ("passed", 100, 3))
+
+    def test_missing_dates_or_baseline_do_not_invent_progress(self):
+        self.assertIsNone(cd.progress({}, date(2026, 10, 22)))
+        self.assertIsNone(cd.progress({"day": "2026-12-01"}, date(2026, 10, 22)))
+
+    def test_weekly_boundary_and_reset(self):
+        item = {"day": "2026-10-01", "repeat": "week"}
+        got = cd.progress(item, date(2026, 10, 22))
+        self.assertEqual((got["start_day"], got["end_day"], got["pct"]),
+                         ("2026-10-15", "2026-10-22", 100))
+        got = cd.progress(item, date(2026, 10, 23))
+        self.assertEqual((got["start_day"], got["end_day"], got["elapsed_days"]),
+                         ("2026-10-22", "2026-10-29", 1))
+
+    def test_monthly_uses_anchor_not_clamped_next_day(self):
+        item = {"day": "2026-01-31", "repeat": "month"}
+        got = cd.progress(item, date(2026, 2, 14))
+        self.assertEqual((got["start_day"], got["end_day"], got["pct"]),
+                         ("2026-01-31", "2026-02-28", 50))
+        got = cd.progress(item, date(2026, 3, 1))
+        self.assertEqual((got["start_day"], got["end_day"]), ("2026-02-28", "2026-03-31"))
+
+    def test_anniversary_uses_real_leap_year_boundary(self):
+        item = {"day": "2020-02-29", "kind": "anniversary"}
+        got = cd.progress(item, date(2024, 3, 1))
+        self.assertEqual((got["start_day"], got["end_day"], got["elapsed_days"]),
+                         ("2024-02-29", "2025-02-28", 1))
+
+    def test_future_anniversary_does_not_claim_previous_occurrence(self):
+        item = {"day": "2026-12-01", "kind": "anniversary",
+                "created_at": int(datetime(2026, 10, 1).timestamp() * 1000)}
+        got = cd.progress(item, date(2026, 10, 22))
+        self.assertEqual((got["mode"], got["start_day"]), ("countdown", "2026-10-01"))
+
+    def test_lunar_cycle_uses_lunar_years(self):
+        item = {"day": "2026-02-17", "repeat": "year", "lunar": 1, "lunar_m": 1, "lunar_d": 1}
+        dates = {2025: date(2025, 1, 29), 2026: date(2026, 2, 17)}
+        with patch.object(cd, "lunar_available", return_value=True), \
+                patch.object(cd, "lunar_year_of", side_effect=lambda day: 2026 if str(day) == "2026-02-17" else 2025), \
+                patch.object(cd, "lunar_to_solar", side_effect=lambda y, m, d: dates.get(y)):
+            got = cd.progress(item, date(2026, 2, 1))
+        self.assertEqual((got["start_day"], got["end_day"], got["total_days"]),
+                         ("2025-01-29", "2026-02-17", 384))
+
+    def test_lunar_end_of_year_does_not_skip_upcoming_day(self):
+        item = {"day": "2026-01-26", "repeat": "year", "lunar": 1, "lunar_m": 12, "lunar_d": 8}
+        dates = {2024: date(2025, 1, 7), 2025: date(2026, 1, 26), 2026: date(2027, 1, 15)}
+        with patch.object(cd, "lunar_available", return_value=True), \
+                patch.object(cd, "lunar_year_of", return_value=2025), \
+                patch.object(cd, "lunar_to_solar", side_effect=lambda y, m, d: dates.get(y)):
+            got = cd.progress(item, date(2026, 1, 10))
+            self.assertEqual(cd.next_occurrence(item, date(2026, 1, 10)), date(2026, 1, 26))
+        self.assertEqual((got["start_day"], got["end_day"]), ("2025-01-07", "2026-01-26"))
+
+    def test_lunar_unavailable_has_no_fake_solar_progress(self):
+        item = {"day": "2026-02-17", "repeat": "year", "lunar": 1, "lunar_m": 1, "lunar_d": 1}
+        with patch.object(cd, "lunar_available", return_value=False):
+            self.assertIsNone(cd.progress(item, date(2026, 10, 22)))
+
+    def test_api_exposes_progress_without_persisting_it(self):
+        from vigil.api.countdowns import CountdownApiMixin
+        item = {"uid": "test", "day": "2026-10-22", "repeat": "week"}
+        with patch("vigil.api.countdowns.date") as clock:
+            clock.today.return_value = date(2026, 10, 22)
+            got = CountdownApiMixin._countdown_view(item)
+        self.assertEqual(got["progress"]["pct"], 100)
+        self.assertEqual(got["days_left"], 0)
+        self.assertNotIn("progress", item)
 
 
 class StorageTest(unittest.TestCase):
@@ -242,6 +328,24 @@ class RouteAndPageContractTest(unittest.TestCase):
             self.assertIn("features/countdown/dates.js", src,
                           f"{page} 没有复用统一的显示口径")
             self.assertNotIn("daysOf(", src, f"{page} 还在自己算天数")
+
+    def test_detail_progress_contract(self):
+        """无 DOM 运行器，用源码守卫锁后端进度入口、完整封面与单一关闭入口。"""
+        page = self._read("frontend", "src", "pages", "CountdownPage.jsx")
+        shared = self._read("frontend", "src", "features", "countdown", "dates.js")
+        style = self._read("frontend", "src", "styles", "countdown.css")
+        self.assertIn('role="progressbar"', page)
+        self.assertIn("cd-prog-track", page)
+        self.assertNotIn("cd-card-prog", page)   # 贴底边的薄条会被圆角裁断，已改成信息区内一行
+        self.assertIn("item?.progress", shared)
+        self.assertNotIn("subtract(", shared)
+        self.assertNotIn("cd-detail-close", page)
+        cover = style.split(".cd-detail-cover-img {", 1)[1].split("}", 1)[0]
+        self.assertIn("object-fit: contain", cover)
+        # 滚动条伸进页面右侧留白，不再挤占卡片宽度（否则左右留白不齐、有无滚动条还左右跳）
+        self.assertIn("scrollbar-gutter: stable", style)
+        self.assertIn("margin-right: -12px", style)
+        self.assertIn('value: 1, label: \'提前 1 天\'', page)
 
     def test_repeat_and_lunar_wired(self):
         page = self._read("frontend", "src", "pages", "CountdownPage.jsx")

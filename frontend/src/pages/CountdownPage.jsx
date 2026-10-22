@@ -16,7 +16,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
-import { bigNumber, isToday as isTodayItem, nextDayText, REPEAT_LABEL } from '../features/countdown/dates.js';
+import { bigNumber, fullDayText, isToday as isTodayItem, nextDayText, progressOf, REPEAT_LABEL } from '../features/countdown/dates.js';
 import PageHead from '../components/PageHead.jsx';
 import { BackToTop } from '../lib/ui.jsx';
 import '../styles/countdown.css';
@@ -27,9 +27,9 @@ const KINDS = [
 ];
 const REMIND = [
   { value: 0, label: '不提醒' },
-  { value: 1, label: '当天' },
-  { value: 2, label: '提前 1 天' },
-  { value: 3, label: '提前 2 天' },
+  { value: 1, label: '提前 1 天' },
+  { value: 2, label: '提前 2 天' },
+  { value: 3, label: '提前 3 天' },
   { value: 7, label: '提前 7 天' },
 ];
 const REMIND_LABEL = Object.fromEntries(REMIND.map((r) => [r.value, r.label]));
@@ -86,6 +86,92 @@ const lunarYearOptions = (info) => {
   const top = (info.lunar_year || new Date().getFullYear()) + 1;
   return Array.from({ length: 121 }, (_, i) => ({ value: top - i, label: `${top - i} 年` }));
 };
+
+function CountdownProgress({ progress }) {
+  if (!progress) return null;
+  return (
+    <div className="cd-progress">
+      <div className="cd-progress-head">
+        <div>
+          <span className="cd-progress-title">{progress.title}</span>
+          <p className="cd-progress-caption">{progress.caption}</p>
+        </div>
+        <b className="cd-progress-pct">{progress.pct}<small>%</small></b>
+      </div>
+      <div className="cd-progress-track" role="progressbar" aria-label={progress.title}
+        aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.pct}
+        aria-valuetext={`${progress.pct}% · ${progress.caption}`}>
+        <span className="cd-progress-fill" style={{ width: `${progress.pct}%` }} />
+        {[25, 50, 75].map((mark) => (
+          <i key={mark} className="cd-progress-tick" style={{ left: `${mark}%` }} />
+        ))}
+        <i className="cd-progress-now" style={{ left: `${progress.pct}%` }} title="今天" />
+      </div>
+      <div className="cd-progress-scale">
+        <span><b>{progress.fromText}</b>{progress.fromLabel}</span>
+        <span className="cd-progress-total">{progress.totalText}</span>
+        <span><b>{progress.toText}</b>{progress.toLabel}</span>
+      </div>
+    </div>
+  );
+}
+
+function CountdownDetail({ item, onEdit, onDelete }) {
+  const { big } = bigNumber(item);
+  const isAnniversary = item.kind === 'anniversary';
+  const hasStarted = isAnniversary && item.days_since != null && item.days_since >= 0;
+  const isPast = !isAnniversary && item.days_left == null;
+  const repeat = item.repeat && item.repeat !== 'none' ? item.repeat : isAnniversary ? 'year' : 'none';
+  const targetDay = isAnniversary ? item.day : item.next_day || item.day;
+  const countLabel = hasStarted ? '从那一天起，已经' : isPast ? '这一天已过去' : isTodayItem(item) ? '就是今天' : '距离这一天还有';
+  const reminder = item.remind ? `${REMIND_LABEL[item.remind]} · ${item.remind_at || ''}` : '不提醒';
+  return (
+    <div className="cd-detail">
+      <div className="cd-detail-hero">
+        <div className={`cd-detail-cover${item.cover_url ? ' has-cover' : ''}`}
+          style={{ '--hue': hueOf(item.title) }}>
+          {item.cover_url ? (
+            <img className="cd-detail-cover-img" src={item.cover_url} alt={item.title} />
+          ) : (
+            <><CalendarOutlined className="cd-detail-cover-icon" />
+              <span className="cd-initial">{(item.title || '·').slice(0, 2)}</span></>
+          )}
+        </div>
+        <div className="cd-detail-main">
+          <div className="cd-detail-tags">
+            <span className="cd-kind-tag">{isAnniversary ? '纪念日' : '倒数日'}</span>
+            <span className="cd-repeat-tag">{REPEAT_LABEL[repeat] || '不循环'}</span>
+            {item.lunar_text ? <span className="cd-lunar-tag">农历{item.lunar_text}</span> : null}
+          </div>
+          <h3 id="cd-detail-title" className="cd-detail-title">{item.title}</h3>
+          <div className="cd-detail-count-label">{countLabel}</div>
+          <div className="cd-detail-count"><b>{big}</b><span>天</span></div>
+          <div className="cd-detail-date">
+            <span>{hasStarted ? '起始' : '日期'}</span>{fullDayText(targetDay)}
+          </div>
+          {hasStarted && item.next_day ? (
+            <div className="cd-detail-date">
+              <span>下次</span>{fullDayText(item.next_day)}
+              <em>{item.days_left === 0 ? '今天' : `还有 ${item.days_left} 天`}</em>
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <CountdownProgress progress={progressOf(item)} />
+      {item.note ? <p className="cd-detail-note">{item.note}</p> : null}
+      <div className="cd-detail-acts">
+        <span className="cd-detail-reminder"><ThunderboltOutlined />{reminder}</span>
+        <div className="cd-detail-right">
+          <Popconfirm title="删除这个日子？" description="同步后其它设备也会消失"
+            okText="删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={onDelete}>
+            <Button danger icon={<DeleteOutlined />}>删除</Button>
+          </Popconfirm>
+          <Button type="primary" icon={<EditOutlined />} onClick={onEdit}>编辑</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function CountdownPage() {
   const { message } = AntApp.useApp();
@@ -292,12 +378,14 @@ export default function CountdownPage() {
   const card = (it) => {
     const isToday = isTodayItem(it);
     const { big, unit } = bigNumber(it);
+    const prog = progressOf(it);
     return (
       <div key={it.uid} className={`cd-card${isToday ? ' is-today' : ''}`}
         style={{ '--hue': hueOf(it.title) }}
         role="button" tabIndex={0}
         onClick={() => setDetail(it)}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetail(it); }
         }}>
         <Cover url={it.cover_url} hue={hueOf(it.title)} title={it.title}>
@@ -319,6 +407,14 @@ export default function CountdownPage() {
             {it.lunar_text ? ` · 农历${it.lunar_text}` : ''}
             {it.note ? ` · ${it.note}` : ''}
           </div>
+          {/* 卡片进度：与详情页同一口径，扫一眼就知道「过到哪儿了」 */}
+          {prog ? (
+            <div className="cd-prog" title={prog.caption} role="progressbar"
+              aria-label="进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={prog.pct}>
+              <span className="cd-prog-track"><i style={{ width: `${prog.pct}%` }} /></span>
+              <span className="cd-prog-pct">{prog.pct}%</span>
+            </div>
+          ) : null}
         </div>
         {/* 操作区统一拦冒泡：Popconfirm 的确认按钮虽是 portal 渲染在 body 下，
             React 事件仍沿组件树冒回卡片 → 删除完会把编辑弹窗又弹出来（真实反馈） */}
@@ -377,55 +473,14 @@ export default function CountdownPage() {
       </div>
       <BackToTop containerRef={scrollRef} threshold={240} />
 
-      {/* 查看详情：封面完整大图 + 全部字段；编辑/删除从这里进 */}
-      <Modal open={!!detail} footer={null} width={560} className="cd-detail-modal"
-        onCancel={() => setDetail(null)} destroyOnClose>
+      <Modal open={!!detail} footer={null} title={null} width={880} className="cd-detail-modal"
+        centered aria-labelledby="cd-detail-title" onCancel={() => setDetail(null)} destroyOnClose>
         {detail ? (
-          <div className="cd-detail">
-            <div className={`cd-banner${detail.cover_url ? ' has' : ''}`}
-              style={{ '--hue': hueOf(detail.title) }}>
-              {detail.cover_url ? (
-                <img className="cd-banner-img" src={detail.cover_url} alt="" />
-              ) : (
-                <span className="cd-initial">{(detail.title || '·').slice(0, 2)}</span>
-              )}
-            </div>
-            <div className="cd-detail-head">
-              <h3>{detail.title}</h3>
-              <div className="cd-detail-num">
-                <b>{bigNumber(detail).big}</b>
-                <span>{bigNumber(detail).unit}</span>
-              </div>
-            </div>
-            <div className="cd-detail-meta">
-              <div><span>日期</span><b>{nextDayText(detail)}</b></div>
-              {detail.repeat && detail.repeat !== 'none' ? (
-                <div><span>循环</span><b>{REPEAT_LABEL[detail.repeat]}</b></div>
-              ) : null}
-              {detail.lunar_text ? <div><span>农历</span><b>{detail.lunar_text}</b></div> : null}
-              <div>
-                <span>提醒</span>
-                <b>{detail.remind
-                  ? `${REMIND_LABEL[detail.remind] || ''} ${detail.remind_at}`.trim()
-                  : '不提醒'}</b>
-              </div>
-              {detail.note ? <div><span>备注</span><b>{detail.note}</b></div> : null}
-            </div>
-            <div className="cd-detail-acts">
-              <Popconfirm title="删除这个日子？" description="同步后其它设备也会消失"
-                okText="删除" okButtonProps={{ danger: true }} cancelText="取消"
-                onConfirm={() => { const it = detail; setDetail(null); remove(it); }}>
-                <Button danger>删除</Button>
-              </Popconfirm>
-              <div className="cd-detail-right">
-                <Button onClick={() => setDetail(null)}>关闭</Button>
-                <Button type="primary" icon={<EditOutlined />}
-                  onClick={() => { const it = detail; setDetail(null); openEdit(it); }}>
-                  编辑
-                </Button>
-              </div>
-            </div>
-          </div>
+          <CountdownDetail
+            item={detail}
+            onEdit={() => { const it = detail; setDetail(null); openEdit(it); }}
+            onDelete={() => { const it = detail; setDetail(null); remove(it); }}
+          />
         ) : null}
       </Modal>
 

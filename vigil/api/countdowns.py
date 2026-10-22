@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import date
 
 from .common import ApiError
 from .. import countdowns as cd_mod
@@ -31,10 +32,12 @@ class CountdownApiMixin:
         out["cover_url"] = f"/api/countdowns/{row['uid']}/cover?v={sha[:12]}" if sha else ""
         # 「下次发生」与天数一律后端算：循环（周/月/年）与农历换算都在 countdowns.py 里，
         # 前端不重复实现一遍日期数学（农历还要 lunar_python，JS 侧根本没有）
-        occ = cd_mod.next_occurrence(row)
+        today = date.today()
+        occ = cd_mod.next_occurrence(row, today)
         out["next_day"] = occ.isoformat() if occ else ""
-        out["days_left"] = cd_mod.days_until(row) if occ else None
-        out["days_since"] = cd_mod.days_since(row)
+        out["days_left"] = (occ - today).days if occ else None
+        out["days_since"] = cd_mod.days_since(row, today)
+        out["progress"] = cd_mod.progress(row, today)
         out["lunar_text"] = cd_mod.lunar_text(row.get("lunar_m"), row.get("lunar_d")) \
             if row.get("lunar") else ""
         return out
