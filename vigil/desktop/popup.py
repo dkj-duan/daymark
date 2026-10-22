@@ -47,6 +47,20 @@ def stack_layout(plan: list, margin: int = MARGIN, gap: int = GAP) -> list:
     return out
 
 
+def hash_target(link: str) -> str:
+    """把通知链接归一成主窗可用的 hash 路由。
+
+    Notifier 的 dashboard_url 拼出来的是完整地址（http://127.0.0.1:8686/#/todo），
+    直接赋给 location.hash 会把整串 URL 塞进 hash、路由解析不到——只取 fragment；
+    没有 fragment 的首页地址落到 "#/"。
+    """
+    raw = str(link or "").strip()
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return "#" + (parsed.fragment or "/")
+    return raw
+
+
 class NotifyPopupApi:
     """每张弹窗窗口各自的 js_api：前端点击/关闭时经 window.pywebview.api 调到这里。"""
 
@@ -115,11 +129,12 @@ class DesktopPopupManager:
                     self._focus_main()
                 except Exception:
                     log.exception("唤回主面板失败")
-            if link:
+            target = hash_target(link) if link else ""
+            if target:
                 try:
-                    win.evaluate_js(f"window.location.hash = {json.dumps(link)}")
+                    win.evaluate_js(f"window.location.hash = {json.dumps(target)}")
                 except Exception:
-                    log.exception("弹窗跳转 %s 失败", link)
+                    log.exception("弹窗跳转 %s 失败", target)
 
     # ---------- 内部 ----------
 

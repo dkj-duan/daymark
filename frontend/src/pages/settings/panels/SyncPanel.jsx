@@ -9,15 +9,15 @@ import { GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty, syncSk, setSyncSk, setSyncSkDirty, syncBusy, syncAction, doDiscover, doCleanCloud, syncStatus }) {
   return (
     <div className="set-panel card">
-      <PanelHead icon={<CloudServerOutlined />} color="ico-cyan" title="云同步（多设备）" desc="笔记与附件存到你自己的阿里云 OSS 桶，日迹官方不经手数据" />
+      <PanelHead icon={<CloudServerOutlined />} color="ico-cyan" title="云同步（多设备）" desc="笔记、附件与热榜收藏存到你自己的阿里云 OSS 桶，日迹官方不经手数据" />
       <SettingRows>
-        <SettingRow label="启用云同步" hint="同一空间的多台设备互相同步笔记；换新电脑填好密钥点「检测云端空间」即可一键恢复">
+        <SettingRow label="启用云同步" hint="同一空间的多台设备互相同步笔记、附件与热榜收藏；换新电脑填好密钥点「检测云端空间」即可一键恢复">
           <div className="sf-switch-row">
             <Switch checked={!!sync.enabled} onChange={(v) => set({ sync: { ...sync, enabled: v } })} />
             <span className="sf-switch-note">
-              开启「自动同步」后无需手动操作；未开启时：改完笔记点「立即上传」，别的电脑点「立即拉取」拿最新。
+              开启「自动同步」后无需手动操作；未开启时：改完笔记或收藏点「立即上传」，别的电脑点「立即拉取」拿最新。
               小图（≤{sync.image_pull_max_mb ?? 20}MB）拉取时自动补，视频在笔记里手动点「拉取」才下载，省下行流量。
-              也可以在笔记页顶栏的「云同步」角标上直接上传 / 拉取。
+              也可以在任意页面右上角的「云同步」按钮上直接上传 / 拉取。
             </span>
           </div>
         </SettingRow>

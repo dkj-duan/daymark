@@ -236,59 +236,58 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- 顶栏同步胶囊（动态岛） ----------
-   平时不存在；同步进行中/刚完成时出现在日期旁，点击展开详情。
-   深底胶囊与浅色 top-date 形成对照，脉冲点表示进行中。 */
-.sync-pill {
-  position: relative;
-  margin-left: 12px;
+/* ---------- 顶栏全局云同步（右上角，紧挨设置） ----------
+   常驻图标：就绪/运行中/刚完成/失败各一态；展开是状态 + 上传/拉取面板。
+   取代原来只在同步时出现的「动态岛」，同步不再只属于笔记页。 */
+.global-sync-ico.on { color: var(--primary); }
+.global-sync-ico.ok { color: var(--green); }
+.global-sync-ico.err { color: var(--red); }
+.global-sync-ico .ant-badge { line-height: 1; }
+.global-sync-pop {
+  width: 324px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow-3);
 }
-.sync-pill-main {
-  display: flex; align-items: center; gap: 8px;
-  border: none; cursor: pointer;
-  background: var(--text); color: var(--bg);
-  border-radius: 999px; padding: 7px 14px;
-  font-size: 12.5px; font-weight: 600;
-  box-shadow: var(--shadow-2);
-  animation: syncPillIn var(--dur-slow) var(--ease-out) both;
+.gs-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
 }
-html[data-theme="dark"] .sync-pill-main { background: var(--surface-3); color: var(--text); }
-@keyframes syncPillIn {
-  from { opacity: 0; transform: translateY(-8px) scale(.92); }
-  to { opacity: 1; transform: none; }
+.gs-title {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 13.5px; font-weight: 700; color: var(--text);
 }
-.sync-pill-ico { font-size: 13px; }
-.sync-pill-ico.spin { animation: syncSpin 1s linear infinite; }
-@keyframes syncSpin { to { transform: rotate(360deg); } }
-.sync-pill-ico.ok { color: var(--green); }
-.sync-pill-ico.err { color: var(--red); }
-.sync-pill-main.err { background: var(--red-bg); color: var(--red); }
-html[data-theme="dark"] .sync-pill-main.err { background: var(--red-bg); color: var(--red); }
-.sync-pill-text {
-  max-width: 220px; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap;
+.gs-state {
+  flex: none; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-3); color: var(--text3);
+  font-size: 11px; font-weight: 600;
 }
-.sync-pop {
-  position: absolute;
-  top: calc(100% + 10px);
-  right: 0;
-  width: 280px;
-  padding: 12px 14px;
-  z-index: 90;
-  animation: syncPillIn var(--dur) var(--ease-out) both;
-}
-.sync-pop-row {
-  display: flex; justify-content: space-between; gap: 10px;
+.gs-state.on { background: var(--primary-weak); color: var(--primary); }
+.gs-state.err { background: var(--red-bg); color: var(--red); }
+.gs-rows { margin-top: 10px; display: flex; flex-direction: column; gap: 1px; }
+.gs-row {
+  display: flex; justify-content: space-between; gap: 12px;
   font-size: 12.5px; padding: 3px 0;
 }
-.sync-pop-row span { color: var(--text3); flex: none; }
-.sync-pop-row b { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sync-pop-row.err b { color: var(--red); }
-.sync-pop .ant-btn { margin-top: 6px; }
-@media (prefers-reduced-motion: reduce) {
-  .sync-pill-main, .sync-pop { animation: none; }
-  .sync-pill-ico.spin { animation: none; }
+.gs-row span { flex: none; color: var(--text3); }
+.gs-row b {
+  min-width: 0; font-weight: 500; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.gs-row.err b { color: var(--red); }
+.gs-progress { margin-top: 10px; }
+.gs-progress .ant-progress { margin: 0; }
+.gs-msg {
+  margin-top: 4px; font-size: 12px; line-height: 1.55; color: var(--text2);
+  word-break: break-word;
+}
+.gs-msg.err { color: var(--red); }
+.gs-hint {
+  margin-top: 10px; font-size: 12px; line-height: 1.65; color: var(--text3);
+}
+.gs-actions {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-top: 12px;
+}
+.gs-actions .ant-btn { margin: 0; }
 .top-actions { display: flex; align-items: center; gap: 4px; }
 .top-ico {
   width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;

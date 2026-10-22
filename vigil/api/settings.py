@@ -939,10 +939,61 @@ class SettingsApiMixin:
 
     # ---------- 通知测试 / 登录 ----------
 
+    def _notify_test_settings(self, body):
+        """把设置页草稿并进已存通知配置（只在内存里用，不落库）。
+
+        设置页只有一个全局保存键，用户填完 SMTP 往往先点「发测试」；
+        直接用已存配置会测到旧服务器/旧地址。密码按掩码约定：请求里
+        没带 password 就沿用已存的，null 表示草稿里已清除，非空覆盖。
+        """
+        saved = self.notifier.settings()
+        draft = body.get("notify") if isinstance(body, dict) else None
+        if not isinstance(draft, dict):
+            return saved
+        merged = dict(saved)
+        if "toast" in draft:
+            merged["toast"] = bool(draft["toast"])
+        if "desktop_popup" in draft:
+            merged["desktop_popup"] = bool(draft["desktop_popup"])
+        if isinstance(draft.get("webhooks"), list):
+            webhooks = []
+            for w in draft["webhooks"][:10]:
+                if not isinstance(w, dict):
+                    continue
+                url = str(w.get("url") or "").strip()
+                if not url:
+                    continue
+                if not url.lower().startswith(("http://", "https://")):
+                    raise ApiError(400, f"Webhook 地址必须以 http:// 或 https:// 开头：{url[:60]}")
+                webhooks.append({"type": str(w.get("type") or "generic")[:32],
+                                 "url": url[:2000],
+                                 "enabled": bool(w.get("enabled", True))})
+            merged["webhooks"] = webhooks
+        if isinstance(draft.get("email"), dict):
+            mail = dict(saved.get("email") or {})
+            email_in = draft["email"]
+            for k in ("enabled", "ssl"):
+                if k in email_in:
+                    mail[k] = bool(email_in[k])
+            for k in ("host", "user", "from", "to"):
+                if k in email_in:
+                    mail[k] = str(email_in[k] or "").strip()[:500]
+            if "port" in email_in:
+                mail["port"] = email_in["port"]
+            if "password" in email_in:
+                if email_in["password"] is None:
+                    mail.pop("password", None)
+                elif str(email_in["password"]):
+                    mail["password"] = str(email_in["password"])
+            merged["email"] = mail
+        return merged
+
     def notify_test(self, match, query, body):
         mon = {"id": 0, "name": "日迹 测试通知", "type": "http", "target": "-",
                "config": {}, "notify": True, "active": True}
-        results = self.notifier.dispatch(mon, "test", "这是一条测试通知。收到它说明该渠道配置正确。", None)
+        results = self.notifier.dispatch(
+            mon, "test", "这是一条测试通知。收到它说明该渠道配置正确。", None,
+            settings=self._notify_test_settings(body))
         return 200, {"results": results}
 
     # ---------- 日报 / 周报 ----------

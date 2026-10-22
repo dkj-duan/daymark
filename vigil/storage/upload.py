@@ -21,10 +21,10 @@ class UploadStorageMixin:
         u = self._hlc_next()
         self._execute(
             "INSERT INTO uploads (id, name, desc, type, key, size, done,"
-            " progress, state, tmp, created_at, updated_at, deleted_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'uploading', ?, ?, ?, 0)",
+            " progress, state, tmp, device_id, created_at, updated_at, deleted_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'uploading', ?, ?, ?, ?, 0)",
             (uid, str(name or "")[:200], desc or "", ftype or "", key or "",
-             int(size or 0), tmp or "", u, u))
+             int(size or 0), tmp or "", self.sync_device_id(), u, u))
         return self.get_upload(uid)
 
     def get_upload(self, uid: str):
@@ -48,21 +48,26 @@ class UploadStorageMixin:
             (*args, max(1, int(limit))))
 
     def update_upload(self, uid: str, **fields) -> bool:
-        return self._patch_row(
+        changed = self._patch_row(
             "uploads", uid, fields,
             {"key": None, "name": None, "desc": None, "type": None,
              "size": int, "done": int, "progress": int, "state": None,
              "url": None, "error": None, "tmp": None},
             touch="updated_at", touch_value=self._hlc_next())
+        if changed:
+            # 本地改写：盖本机戳，is_dirty 才不会把别机拉来的行算成待上传
+            self._execute("UPDATE uploads SET device_id = ? WHERE id = ?",
+                          (self.sync_device_id(), uid))
+        return changed
 
     def transition_upload_if_uploading(self, uid: str, state: str,
                                        error: str = "") -> bool:
         """条件迁移：仅当行仍是 uploading 才改写。中断回收/取消必须走它——
         无条件覆盖会跟线程刚写入的 done/error 打架（读-改竞态）。"""
         cur = self._execute(
-            "UPDATE uploads SET state = ?, error = ?, updated_at = ? "
+            "UPDATE uploads SET state = ?, error = ?, updated_at = ?, device_id = ? "
             "WHERE id = ? AND state = 'uploading'",
-            (state, error, self._hlc_next(), uid))
+            (state, error, self._hlc_next(), self.sync_device_id(), uid))
         return cur.rowcount > 0
 
     def delete_upload(self, uid: str):
@@ -73,8 +78,8 @@ class UploadStorageMixin:
             return None
         u = self._hlc_next()
         self._execute(
-            "UPDATE uploads SET deleted_at = ?, updated_at = ? WHERE id = ?",
-            (now_ms(), u, uid))
+            "UPDATE uploads SET deleted_at = ?, updated_at = ?, device_id = ? WHERE id = ?",
+            (now_ms(), u, self.sync_device_id(), uid))
         return row
 
     def merge_remote_uploads(self, rows: list) -> int:
@@ -111,17 +116,20 @@ class UploadStorageMixin:
                             l_del = to_int(local["deleted_at"])
                             if not (r_del and not l_del):
                                 continue
+                    # 老快照没有 device_id：拉来的行一律不是本机写，给个
+                    # 本机 ID（hostname-uuid）不会撞上的哨兵
+                    origin = str(r.get("device_id") or "remote")
                     self._db.execute(
                         "INSERT OR REPLACE INTO uploads (id, name, desc, type, key,"
-                        " size, done, progress, state, url, error, tmp,"
+                        " size, done, progress, state, url, error, tmp, device_id,"
                         " created_at, updated_at, deleted_at)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)",
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)",
                         (rid, str(r.get("name") or ""), str(r.get("desc") or ""),
                          str(r.get("type") or ""), str(r.get("key") or ""),
                          to_int(r.get("size")), to_int(r.get("done")),
                          to_int(r.get("progress")),
                          str(r.get("state") or "done"), str(r.get("url") or ""),
-                         str(r.get("error") or ""),
+                         str(r.get("error") or ""), origin,
                          to_int(r.get("created_at")), r_updated,
                          to_int(r.get("deleted_at"))))
                 except (TypeError, ValueError) as e:

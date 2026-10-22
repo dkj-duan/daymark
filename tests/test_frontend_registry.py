@@ -38,6 +38,30 @@ class ToolboxRegistryTest(unittest.TestCase):
             self.assertIn(f"key: '{key}'", self.routes, key)
 
 
+class GlobalSyncEntryContractTest(unittest.TestCase):
+    """云同步入口单源：顶栏常驻，任何页面都能上传/拉取；单页不再各放一枚。"""
+
+    def test_global_sync_is_the_only_entry(self):
+        topbar = read("frontend", "src", "components", "TopBar.jsx")
+        self.assertIn("import GlobalSync from './GlobalSync.jsx';", topbar)
+        self.assertIn("<GlobalSync go={go} />", topbar)
+        self.assertNotIn("SyncPill", topbar)
+        self.assertFalse(
+            os.path.exists(os.path.join(ROOT, "frontend", "src", "components",
+                                        "SyncPill.jsx")),
+            "旧的 SyncPill 动态岛已由顶栏常驻入口取代")
+        notes = read("frontend", "src", "pages", "NotesTab.jsx")
+        self.assertNotIn("SyncIcon", notes)
+        self.assertNotIn("runSync", notes)
+        sync = read("frontend", "src", "components", "GlobalSync.jsx")
+        for token in ("/api/sync/status", "/api/sync/${kind}",
+                      "run('pull')", "run('push')", "vigil-sync-done"):
+            self.assertIn(token, sync, token)
+        for name in ("NotesTab.jsx", "TrendingPage.jsx", "CountdownPage.jsx",
+                     "HomePage.jsx"):
+            self.assertIn("vigil-sync-done", read("frontend", "src", "pages", name), name)
+
+
 class MonitorDetailEntryTest(unittest.TestCase):
     def test_detail_page_registered_and_search_deep_links(self):
         routes = read("frontend", "src", "lib", "routes.js")
@@ -78,6 +102,63 @@ class ScrollbarStyleContractTest(unittest.TestCase):
             self.assertIn("import '../styles/scrollbar.css';", src, name)
             checked += 1
         self.assertGreaterEqual(checked, 4)
+
+
+class NoteEditorCodeContractTest(unittest.TestCase):
+    """前端没有测试运行器：锁住 TipTap 代码块、Mermaid 预览与安全设置。"""
+
+    def test_tiptap_uses_shared_code_block(self):
+        editor = read("frontend", "src", "components", "TiptapEditor.jsx")
+        self.assertIn("NoteCodeBlock.configure({ lowlight })", editor)
+        self.assertIn("codeBlock: false", editor)
+        block = read("frontend", "src", "components", "NoteCodeBlock.jsx")
+        self.assertIn("createLowlight(common)", block)
+        self.assertIn("import('mermaid')", block)
+        self.assertIn("securityLevel: 'strict'", block)
+        self.assertIn("ReactNodeViewRenderer", block)
+
+    def test_notes_css_has_highlight_and_mermaid(self):
+        css = read("frontend", "src", "styles", "notes.css")
+        for token in (".ntt-codeblock", ".hljs-keyword", ".ntt-mermaid"):
+            self.assertIn(token, css, token)
+
+    def test_markdown_paste_is_wired(self):
+        editor = read("frontend", "src", "components", "TiptapEditor.jsx")
+        self.assertIn("looksLikeMarkdown(text)", editor)
+        self.assertIn("editor.storage.markdown.parser.parse(text)", editor)
+        self.assertIn("parseSlice", editor)
+        helper = read("frontend", "src", "lib", "markdownPaste.js")
+        self.assertIn("export function looksLikeMarkdown", helper)
+
+    def test_ai_insert_keeps_block_structure(self):
+        """AI 生成的内容按「完整块」插入笔记：行内插入会把标题/列表压进上一段
+        （列表首项掉成普通段落），代码块与 Mermaid 也会跟着掉格式。
+        流式切块只在空行切，围栏代码块（``` 与 ~~~）内部不切。"""
+        notes = read("frontend", "src", "pages", "NotesTab.jsx")
+        self.assertIn("new Slice(parsedDoc.content, 0, 0)", notes)
+        self.assertIn("insertBlock(md, streamPos)", notes)
+        bar = read("frontend", "src", "components", "NoteAiBar.jsx")
+        self.assertIn("fences(buffer.slice(0, hard))", bar)
+        self.assertIn("(?:```|~~~)", bar)
+
+
+class NotesSplitContractTest(unittest.TestCase):
+    """笔记页是双栏工作台：左分组列表 + 右编辑，别再拆回两个路由页面。"""
+
+    def test_notes_split_and_groups_are_wired(self):
+        page = read("frontend", "src", "pages", "NotesTab.jsx")
+        rail = read("frontend", "src", "features", "notes", "NotesRail.jsx")
+        self.assertIn("<NotesRail", page)
+        self.assertIn("/api/notes/groups", page)
+        self.assertIn("folder", page)
+        self.assertIn("markdownHeadings", page)
+        self.assertIn("notes-outline", page)
+        self.assertIn("notes-rail-resizer", page)
+        self.assertIn("NotesRail", rail)
+        self.assertIn("note-folder", rail)
+        self.assertIn("onCreateInGroup", rail)
+        outline = read("frontend", "src", "lib", "markdownOutline.js")
+        self.assertIn("export function markdownHeadings", outline)
 
 
 class RecordLibraryContractTest(unittest.TestCase):

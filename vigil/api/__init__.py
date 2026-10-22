@@ -280,6 +280,8 @@ class Api(
             ("GET", re.compile(r"^/api/life$"), self.life_overview),
             ("GET", re.compile(r"^/api/life/quote$"), self.life_quote),
             ("GET", re.compile(r"^/api/notes/tags$"), self.note_tags_list),
+            ("POST", re.compile(r"^/api/notes/groups$"), self.note_group_create),
+            ("DELETE", re.compile(r"^/api/notes/groups$"), self.note_group_delete),
             ("GET", re.compile(r"^/api/notes/blobs/orphans$"), self.note_orphan_stats),
             ("POST", re.compile(r"^/api/notes/blobs/purge$"), self.note_orphan_purge),
             ("GET", re.compile(r"^/api/notes$"), self.note_list),

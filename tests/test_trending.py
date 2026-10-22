@@ -5,7 +5,9 @@
 import datetime
 import json
 import os
+import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -272,6 +274,95 @@ class FetchAndCacheTest(unittest.TestCase):
                            return_value=("## 是什么\nok", None)):
             trending.summarize_item(self.storage, "new", "a/b", "2026-10-13")
         self.assertEqual(fr.call_args.kwargs.get("token"), "ghp_setting")
+
+
+class FavoritesStorageTest(unittest.TestCase):
+    """收藏的本地写纪律：upsert 保留 AI、删除写墓碑、重新收藏可复活。"""
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+
+    def tearDown(self):
+        self.storage.close()
+
+    def test_favorite_upsert_tombstone_and_resurrect(self):
+        self.storage.gh_fav_add({
+            "repo": "acme/demo", "name": "acme/demo", "desc": "演示",
+            "stars": 10, "lang": "Python", "topics": ["ai"], "ai": "解读",
+        })
+        row = self.storage.gh_fav_get("acme/demo")
+        self.assertEqual(row["stars"], 10)
+        self.assertIn("acme/demo", self.storage.gh_fav_repos())
+        first = {r["repo"]: r for r in self.storage.snapshot_rows()["gh_favs"]}[
+            "acme/demo"]
+        self.assertTrue(first["device_id"])
+        self.assertTrue(first["rev_at"])
+
+        # 重复收藏：更新元数据但保留已花钱生成的解读，rev_at 前进
+        self.storage.gh_fav_add({"repo": "acme/demo", "name": "acme/demo!",
+                                 "stars": 12, "topics": ["ai"]})
+        row = self.storage.gh_fav_get("acme/demo")
+        self.assertEqual(row["name"], "acme/demo!")
+        self.assertEqual(row["ai"], "解读")
+        second = {r["repo"]: r for r in self.storage.snapshot_rows()["gh_favs"]}[
+            "acme/demo"]
+        self.assertGreater(second["rev_at"], first["rev_at"])
+
+        # 删除是墓碑：列表/查找看不到，但快照里还在（供对端同步删除）
+        self.assertTrue(self.storage.gh_fav_remove("acme/demo"))
+        self.assertIsNone(self.storage.gh_fav_get("acme/demo"))
+        self.assertEqual(self.storage.gh_fav_list(), [])
+        self.assertNotIn("acme/demo", self.storage.gh_fav_repos())
+        grave = self.storage.snapshot_rows()["gh_favs"][0]
+        self.assertIsNotNone(grave["deleted_at"])
+
+        # 重新收藏 = 清墓碑复活，旧 AI 仍保留
+        self.storage.gh_fav_add({"repo": "acme/demo", "name": "回来了"})
+        row = self.storage.gh_fav_get("acme/demo")
+        self.assertEqual(row["name"], "回来了")
+        self.assertEqual(row["ai"], "解读")
+        self.assertFalse(self.storage.gh_fav_remove("missing/repo"))
+
+    def test_remote_metadata_update_keeps_local_ai(self):
+        """对端只改元数据、没带解读时，不能把本机花钱生成的 AI 清空。"""
+        self.storage.gh_fav_add({"repo": "acme/demo", "ai": "本机解读"})
+        self.storage.apply_remote_fav({
+            "repo": "acme/demo", "name": "远端改名", "ai": "",
+            "rev_at": 9_999_999_999_999, "updated_at": 9_999_999_999_999,
+            "device_id": "devB",
+        })
+        row = self.storage.gh_fav_get("acme/demo")
+        self.assertEqual(row["name"], "远端改名")
+        self.assertEqual(row["ai"], "本机解读")
+
+    def test_old_fav_table_migrates_into_sync(self):
+        """老库没有同步列：启动迁移补列，并把存量收藏标成待推送一次。"""
+        path = os.path.join(tempfile.mkdtemp(), "old.db")
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "CREATE TABLE gh_favs ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL UNIQUE, "
+            "name TEXT NOT NULL DEFAULT '', desc TEXT NOT NULL DEFAULT '', "
+            "url TEXT NOT NULL DEFAULT '', stars INTEGER NOT NULL DEFAULT 0, "
+            "lang TEXT NOT NULL DEFAULT '', topics TEXT NOT NULL DEFAULT '[]', "
+            "ai TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)")
+        conn.execute(
+            "INSERT INTO gh_favs (repo, name, created_at) VALUES (?, ?, ?)",
+            ("old/repo", "old/repo", 1234567890))
+        conn.commit()
+        conn.close()
+
+        st = Storage(path)
+        try:
+            row = st.snapshot_rows()["gh_favs"][0]
+            self.assertEqual(row["repo"], "old/repo")
+            self.assertIsNone(row["deleted_at"])
+            self.assertEqual(row["device_id"], "")       # 出端由 build_snapshot 盖戳
+            self.assertGreater(row["updated_at"], 0)     # 标记为待推送
+            self.assertGreater(row["rev_at"], 0)
+            self.assertTrue(st.get_sync_state("gh_favs_sync_v1"))
+        finally:
+            st.close()
 
 
 class MultiScopeTest(unittest.TestCase):
@@ -839,6 +930,29 @@ class TrendingApiTest(unittest.TestCase):
             (self.storage.get_setting("github", {}) or {})["fetch_time"], "09:05")
         with self.assertRaises(ApiError):
             self.api._save_github_settings({"fetch_time": "明天早上"})
+
+    def test_favorite_routes_and_tombstone(self):
+        """收藏/取消收藏走墓碑：接口回 repo 集合，列表不再出现已删项。"""
+        status, data = self.call("POST", "/api/trending/fav", {
+            "repo": "acme/demo", "name": "acme/demo", "stars": 3,
+            "topics": ["ai"], "ai": "解读",
+        })
+        self.assertEqual(status, 200)
+        self.assertIn("acme/demo", data["favs"])
+        status, data = self.call("GET", "/api/trending/favs")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["items"][0]["repo"], "acme/demo")
+        self.assertEqual(data["items"][0]["ai"], "解读")
+
+        status, data = self.call("POST", "/api/trending/fav/remove",
+                                 {"repo": "acme/demo"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("acme/demo", data["favs"])
+        _, data = self.call("GET", "/api/trending/favs")
+        self.assertEqual(data["items"], [])
+        self.assertIsNone(self.storage.gh_fav_get("acme/demo"))
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/trending/fav", {"repo": "bad"})
 
     def test_github_device_auth_routes(self):
         """一键授权两条路由：发码回码 / 轮询缺 device_code 要 400。"""

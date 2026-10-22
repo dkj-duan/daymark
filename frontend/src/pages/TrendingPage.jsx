@@ -120,7 +120,8 @@ function AiSearchEmpty({ onPick, recent, onClearRecent }) {
   );
 }
 
-function RepoCard({ it, index, fav, onToggleFav, aiBusy, onAi, extraTags = null, delta = null }) {
+function RepoCard({ it, index, fav, onToggleFav, aiBusy, onAi, extraTags = null,
+  delta = null, createdLabel = '' }) {
   return (
     <div className="trend-card card">
       <div className="trend-row">
@@ -139,7 +140,9 @@ function RepoCard({ it, index, fav, onToggleFav, aiBusy, onAi, extraTags = null,
               {(it.topics || []).slice(0, 4).map((t) => (
                 <Tag key={t} className="trend-topic">{t}</Tag>
               ))}
-              {it.created_at && <span className="trend-created">{it.created_at} 创建</span>}
+              {createdLabel
+                ? <span className="trend-created">{createdLabel}</span>
+                : (it.created_at && <span className="trend-created">{it.created_at} 创建</span>)}
             </span>
           </span>
         </a>
@@ -263,6 +266,19 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
   }, []);
 
   useEffect(() => { loadFavs(); }, [loadFavs]);
+  // 收藏会随云同步在后台变化：切到收藏页或回到窗口时重拉一次，避免旧列表一直挂着
+  useEffect(() => {
+    if (tab === '__favs__') loadFavs();
+  }, [tab, loadFavs]);
+  useEffect(() => {
+    const refreshFavs = () => loadFavs();
+    window.addEventListener('focus', refreshFavs);
+    window.addEventListener('vigil-sync-done', refreshFavs);
+    return () => {
+      window.removeEventListener('focus', refreshFavs);
+      window.removeEventListener('vigil-sync-done', refreshFavs);
+    };
+  }, [loadFavs]);
 
   const refresh = async () => {
     if (!isToday) return;                          // 历史只读，别覆盖
@@ -545,6 +561,8 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
             {favItems.map((it) => (
               <RepoCard key={it.repo} it={{ ...it, full_name: it.repo, url: it.url }}
                         fav onToggleFav={toggleFav} aiBusy={aiRepo === it.repo}
+                        createdLabel={it.created_at
+                          ? `收藏于 ${dayjs(it.created_at).format('MM-DD HH:mm')}` : ''}
                         onAi={() => (it.ai ? setView({ ...it, full_name: it.repo }) : summarizeSearch(it.repo))} />
             ))}
             {!favItems.length && (

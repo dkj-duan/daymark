@@ -140,6 +140,15 @@ class DesktopPopupManagerTest(unittest.TestCase):
         self.assertEqual(placed["c"], (1280 - 400 - MARGIN, 100 + MARGIN),
                          "另一块显示器的工作区要独立起算")
 
+    def test_hash_target_normalizes_absolute_urls(self):
+        """Notifier 给的是完整地址；赋给 location.hash 前必须只取 fragment。"""
+        from vigil.desktop.popup import hash_target
+
+        self.assertEqual(hash_target("http://127.0.0.1:8686/#/todo"), "#/todo")
+        self.assertEqual(hash_target("http://127.0.0.1:8686"), "#/")
+        self.assertEqual(hash_target("#/m/3"), "#/m/3")
+        self.assertEqual(hash_target(""), "")
+
     def test_close_relayouts_remaining(self):
         from vigil.desktop.popup import DesktopPopupManager
 

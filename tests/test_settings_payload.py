@@ -180,6 +180,21 @@ class SettingsPayloadContractTest(unittest.TestCase):
             .read_text(encoding="utf-8")
         self.assertIn("onPassClear", panel, "MailPanel 没有「清除」按钮")
 
+    def test_notify_test_uses_page_draft(self):
+        """测试通知要把页面草稿（含未保存的 SMTP 密码）一起发出去：
+        只读已存配置会让「刚填完点测试」走旧服务器，首次配置必然测不通。"""
+        src = JS.read_text(encoding="utf-8")
+        self.assertIn("mailPass={mailPass}", src, "SettingsPage 没把密码草稿传给通知面板")
+        self.assertIn("passClear={mailPassClear}", src,
+                      "SettingsPage 没把「清除密码」标记传给通知面板")
+        panel = (JS.parent / "settings" / "panels" / "NotifyPanel.jsx") \
+            .read_text(encoding="utf-8")
+        self.assertIn("/api/notify/test", panel, "通知面板没有调用测试接口")
+        self.assertIn("buildTestDraft", panel, "测试通知没有带页面草稿")
+        self.assertIn("mailPass", panel, "测试通知没带未保存的 SMTP 密码")
+        self.assertIn("email.password = null", panel,
+                      "测试通知没表达「草稿里已清除密码」")
+
     def test_beforeunload_guard_registered_once(self):
         """beforeunload 守卫只挂一份（曾复制粘贴连排两个相同 effect）。"""
         src = JS.read_text(encoding="utf-8")

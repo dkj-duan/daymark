@@ -125,6 +125,8 @@ class Storage(
         # 各节点完整产出缓存：失败续跑复用上游产出（steps 里只有 300 字摘要）
         self._add_column("auto_runs", "node_outputs", "TEXT NOT NULL DEFAULT '{}'")
         self._add_column("report_projects", "author_filter", "TEXT NOT NULL DEFAULT ''")
+        # 笔记分组：老库补列；新表 note_groups 由 SCHEMA 的 IF NOT EXISTS 建
+        self._add_column("notes", "folder", "TEXT NOT NULL DEFAULT ''")
         for col in ("style", "length_type", "agent_note", "pov"):
             self._add_column("novels", col, "TEXT NOT NULL DEFAULT ''")
         # 倒数日：循环与农历（老库补列后默认不循环、公历，行为与之前一致）
@@ -158,7 +160,9 @@ class Storage(
         # 文件库元数据列：老库（这些列进 CREATE 之前建的）补列
         for col, ddl in (("desc", "TEXT NOT NULL DEFAULT ''"),
                          ("type", "TEXT NOT NULL DEFAULT ''"),
-                         ("deleted_at", "INTEGER NOT NULL DEFAULT 0")):
+                         ("deleted_at", "INTEGER NOT NULL DEFAULT 0"),
+                         # 文件库同步：远端拉来的行不能被 is_dirty 当成本机待上传
+                         ("device_id", "TEXT NOT NULL DEFAULT ''")):
             self._add_column("uploads", col, ddl)
         self._add_column("novel_chapters", "facts", "TEXT NOT NULL DEFAULT ''")
         # 生成中会把半截正文写进 body：覆盖前先留一份上一版，可还原
@@ -174,6 +178,30 @@ class Storage(
         # SSH 转发方向与公网绑定（内网穿透 -R）：老库补列
         self._add_column("ssh_forwards", "direction", "TEXT NOT NULL DEFAULT 'L'")
         self._add_column("ssh_forwards", "public", "INTEGER NOT NULL DEFAULT 0")
+        # 热榜收藏进入云同步（2026-10）：老库补同步列。第一次升级时把存量
+        # 收藏标记为「刚更新」，否则 auto push 只看 updated_at 会漏掉它们。
+        for col, ddl in (("device_id", "TEXT NOT NULL DEFAULT ''"),
+                         ("rev", "INTEGER NOT NULL DEFAULT 1"),
+                         ("rev_at", "INTEGER NOT NULL DEFAULT 0"),
+                         ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+                         ("deleted_at", "INTEGER")):
+            self._add_column("gh_favs", col, ddl)
+        try:
+            marker = self._db.execute(
+                "SELECT 1 FROM sync_state WHERE key = 'gh_favs_sync_v1'").fetchone()
+            if not marker:
+                t = now_ms()
+                self._db.execute(
+                    "UPDATE gh_favs SET rev_at = CASE WHEN rev_at = 0 THEN ? ELSE rev_at END, "
+                    "updated_at = CASE WHEN updated_at = 0 THEN ? ELSE updated_at END",
+                    (t, t))
+                self._db.execute(
+                    "INSERT INTO sync_state (key, value) VALUES ('gh_favs_sync_v1', '1') "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+                self._db.commit()
+        except sqlite3.Error as e:
+            logging.getLogger("vigil.storage").warning(
+                "收藏同步元数据迁移失败：%s", e)
         if self._fts_ok and not self.get_setting("search_index_v1"):
             self._rebuild_search_index()
             self.set_setting("search_index_v1", True)

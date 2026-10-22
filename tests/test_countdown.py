@@ -172,7 +172,7 @@ class StorageTest(unittest.TestCase):
         # 本机写（device_id 空）出端要盖上设备戳，LWW 平局才有 tie-break
         self.storage.add_countdown("考试", "2026-11-20", "countdown", device_id="")
         snap = sync.build_snapshot(self.storage, "devA", "default")
-        self.assertEqual(snap["format"], 2)
+        self.assertEqual(snap["format"], sync.SNAPSHOT_FORMAT)
         self.assertEqual(snap["countdowns"][0]["device_id"], "devA")
         back = sync.parse_snapshot(sync.snapshot_bytes(snap))
         self.assertEqual(back["countdowns"][0]["title"], "考试")

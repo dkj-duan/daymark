@@ -113,6 +113,11 @@ export default function CountdownPage() {
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
+    const onSyncDone = () => load();
+    window.addEventListener('vigil-sync-done', onSyncDone);
+    return () => window.removeEventListener('vigil-sync-done', onSyncDone);
+  }, [load]);
+  useEffect(() => {
     api('GET', '/api/countdowns/status')
       .then((d) => setLunarInfo({
         available: !!d.lunar_available,

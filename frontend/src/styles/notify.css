@@ -1,7 +1,11 @@
 /* 桌面提醒卡片（notify.html 独立入口）。
    窗口无边框、尺寸由 Python 端按 .notify-card 实际高度精确贴合（+2px 边距），
    所以卡片必须 100% 铺满、圆角外露出的底色由 html/body 的 --bg 承担。
-   配色全部走 base.css 的设计变量（--red/--green/... 与暗色模式）。 */
+   配色全部走 base.css 的设计变量（--red/--green/... 与暗色模式）。
+
+   结构：事件胶囊（文字标签，不只靠颜色区分）→ 图标 + 标题/正文 →
+   可点击时的「查看详情」→ 底部倒计时。窗口只比卡片大 2px，阴影会被
+   裁出硬边，所以层次靠底色微染 + 边框，不用 box-shadow。 */
 
 html, body, #root {
   height: 100%;
@@ -16,60 +20,119 @@ html, body, #root {
   position: relative;
   box-sizing: border-box;
   width: 100%;
-  /* 高度由内容决定：Python 量 .notify-card 高度后把窗口缩到贴合，
-     定高会让测量结果永远等于窗口高度，缩不下去 */
   display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 13px 34px 15px 14px;
-  background: var(--card);
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 14px 14px;
+  /* 事件色只在顶部轻微晕开，下方仍是卡片底色：既区分类型又不花 */
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--nc-color) 7%, var(--card)) 0%,
+    var(--card) 62%);
   border: 1px solid var(--border);
   border-radius: 12px;
-  /* 无阴影：窗口只比卡片大 2px，阴影会被裁出硬边 */
   cursor: pointer;
   overflow: hidden;
   user-select: none;
   animation: ncIn var(--dur-slow) var(--ease-out) both;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+.notify-card:hover {
+  border-color: color-mix(in srgb, var(--nc-color) 38%, var(--border));
 }
 
-/* 事件配色：故障红 / 恢复绿 / 待办紫 / 提醒蓝 / 测试青 */
-.notify-card.evt-down   { --nc-color: var(--red);    --nc-bg: var(--red-bg); }
-.notify-card.evt-up     { --nc-color: var(--green);  --nc-bg: var(--green-bg); }
-.notify-card.evt-todo   { --nc-color: var(--purple); --nc-bg: var(--purple-bg); }
-.notify-card.evt-remind { --nc-color: var(--primary); --nc-bg: var(--primary-weak); }
-.notify-card.evt-test   { --nc-color: var(--cyan);   --nc-bg: var(--cyan-bg); }
+/* 事件配色：故障红 / 恢复绿 / 待办紫 / 提醒蓝 / 倒数日金 / 自动化青 / 到期橙 / 测试中性 */
+.notify-card.evt-down      { --nc-color: var(--red);    --nc-bg: var(--red-bg); }
+.notify-card.evt-up        { --nc-color: var(--green);  --nc-bg: var(--green-bg); }
+.notify-card.evt-todo      { --nc-color: var(--purple); --nc-bg: var(--purple-bg); }
+.notify-card.evt-remind    { --nc-color: var(--primary); --nc-bg: var(--primary-weak); }
+.notify-card.evt-countdown { --nc-color: var(--gold);   --nc-bg: var(--gold-bg); }
+.notify-card.evt-auto      { --nc-color: var(--cyan);   --nc-bg: var(--cyan-bg); }
+.notify-card.evt-expiry    { --nc-color: var(--orange); --nc-bg: var(--orange-bg); }
+.notify-card.evt-test      { --nc-color: var(--text2);  --nc-bg: var(--surface-3); }
 
-@keyframes ncIn {
-  from { opacity: 0; transform: translateX(26px); }
-  to   { opacity: 1; transform: none; }
+/* ---------- 事件胶囊 + 关闭 ---------- */
+.nc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 20px;
+  margin-right: -4px;
 }
-@media (prefers-reduced-motion: reduce) {
-  .notify-card { animation: none; }
+.nc-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--nc-bg);
+  color: var(--nc-color);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: .05em;
+}
+.nc-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
+.nc-close {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: .55;
+  transition: background var(--dur-fast) var(--ease),
+              color var(--dur-fast) var(--ease),
+              opacity var(--dur-fast) var(--ease);
+}
+.notify-card:hover .nc-close { opacity: 1; }
+.nc-close:hover { background: var(--hover); color: var(--text); }
+.nc-close:focus-visible {
+  outline: 2px solid var(--nc-color);
+  outline-offset: 1px;
+  opacity: 1;
+}
+
+/* ---------- 图标 + 文案 ---------- */
+.nc-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
 .nc-icon {
   flex: none;
+  width: 36px;
+  height: 36px;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  margin-top: 1px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--nc-bg);
   color: var(--nc-color);
+  border: 1px solid color-mix(in srgb, var(--nc-color) 16%, transparent);
 }
-
 .nc-main {
   flex: 1;
   min-width: 0;
-  padding-top: 3px;
+  padding-top: 1px;
 }
 
 .nc-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
-  line-height: 1.4;
+  line-height: 1.42;
   color: var(--text);
   overflow: hidden;
   display: -webkit-box;
@@ -80,9 +143,9 @@ html, body, #root {
 
 /* 正文最多三行，超出省略：高度由内容决定，长文本不能无限撑高 */
 .nc-body {
-  margin-top: 3px;
+  margin-top: 2px;
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.6;
   color: var(--text2);
   overflow: hidden;
   display: -webkit-box;
@@ -92,34 +155,45 @@ html, body, #root {
   white-space: pre-wrap;
 }
 
-.nc-close {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text3);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+/* ---------- 查看详情（仅当通知带跳转链接） ---------- */
+.nc-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -1px;
 }
-.nc-close:hover {
-  background: var(--hover);
-  color: var(--text);
+.nc-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text3);
+  transition: color var(--dur-fast) var(--ease);
+}
+.nc-go svg { transition: transform var(--dur-fast) var(--ease); }
+.notify-card:hover .nc-go { color: var(--nc-color); }
+.notify-card:hover .nc-go svg { transform: translateX(2px); }
+
+/* ---------- 进场与倒计时 ---------- */
+@keyframes ncIn {
+  from { opacity: 0; transform: translateX(16px); }
+  to   { opacity: 1; transform: none; }
 }
 
-/* 自动消失倒计时：时长与 Python 端 desktop_popup.AUTO_CLOSE_SECS（10 秒）一致 */
+/* 自动消失倒计时：时长与 Python 端 desktop_popup.AUTO_CLOSE_SECS（10 秒）一致。
+   轨道常驻、进度条缩短——比一条越来越短的实色条更容易看出「还剩多久」。 */
 .nc-progress {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
   height: 3px;
+  background: color-mix(in srgb, var(--nc-color) 13%, transparent);
+}
+.nc-progress::after {
+  content: '';
+  position: absolute;
+  inset: 0;
   background: var(--nc-color);
   transform-origin: left center;
   animation: ncCountdown 10s linear both;
@@ -128,6 +202,9 @@ html, body, #root {
   from { transform: scaleX(1); }
   to   { transform: scaleX(0); }
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .nc-progress { animation: none; }
+  .notify-card { animation: none; }
+  .nc-progress::after { animation: none; }
+  .nc-go svg { transition: none; }
 }

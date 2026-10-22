@@ -9,7 +9,7 @@ import {
 import { api } from '../lib/api.js';
 import { fmtTime } from '../lib/util.js';
 import { debounce } from '../hooks/index.js';
-import SyncPill from './SyncPill.jsx';
+import GlobalSync from './GlobalSync.jsx';
 import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
 import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
 
@@ -405,8 +405,6 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
 
       <span className="top-date"><CalendarOutlined /> {dateText}</span>
 
-      <SyncPill go={go} />
-
       <div className="top-actions">
         <Dropdown
           trigger={['click']}
@@ -468,6 +466,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
             ? <BulbFilled style={{ fontSize: 16, color: 'var(--orange)' }} />
             : <BulbOutlined style={{ fontSize: 16 }} />}
         </button>
+        <GlobalSync go={go} />
         <button type="button" className="top-ico" onClick={() => go('#/settings')} aria-label="设置">
           <SettingOutlined style={{ fontSize: 16, color: 'var(--text2)' }} />
         </button>

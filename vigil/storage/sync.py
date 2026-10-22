@@ -20,6 +20,7 @@ _SNAPSHOT_INT_COLS = {
     "uploads": ("size", "done", "progress", "created_at", "updated_at", "deleted_at"),
     "countdowns": ("remind", "lunar", "lunar_m", "lunar_d", "sort", "rev", "rev_at",
                    "created_at", "updated_at", "deleted_at"),
+    "gh_favs": ("stars", "rev", "rev_at", "created_at", "updated_at", "deleted_at"),
 }
 
 
@@ -91,18 +92,18 @@ class SyncStorageMixin:
         raw_deleted = row.get("deleted_at")
         deleted_ms = None if raw_deleted is None else to_int(raw_deleted)
         self._execute(
-            "INSERT INTO notes (uid, title, body, tags, day, pinned, word_count, "
+            "INSERT INTO notes (uid, title, body, tags, folder, day, pinned, word_count, "
             "device_id, rev, rev_at, created_at, updated_at, deleted_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(uid) DO UPDATE SET title = excluded.title, "
-            "body = excluded.body, tags = excluded.tags, day = excluded.day, "
-            "pinned = excluded.pinned, word_count = excluded.word_count, "
-            "device_id = excluded.device_id, rev = excluded.rev, "
-            "rev_at = excluded.rev_at, updated_at = excluded.updated_at, "
-            "deleted_at = excluded.deleted_at",
+            "body = excluded.body, tags = excluded.tags, folder = excluded.folder, "
+            "day = excluded.day, pinned = excluded.pinned, "
+            "word_count = excluded.word_count, device_id = excluded.device_id, "
+            "rev = excluded.rev, rev_at = excluded.rev_at, "
+            "updated_at = excluded.updated_at, deleted_at = excluded.deleted_at",
             (row["uid"], row.get("title") or "", row.get("body") or "",
-             row.get("tags") or "", row.get("day") or "",
-             1 if to_int(row.get("pinned")) else 0,
+             row.get("tags") or "", self._note_folder_name(row.get("folder") or ""),
+             row.get("day") or "", 1 if to_int(row.get("pinned")) else 0,
              self._note_word_count(row.get("body") or ""),
              row.get("device_id") or "", to_int(row.get("rev")) or 1,
              to_int(row.get("rev_at")), to_int(row.get("created_at")) or t, t,
@@ -190,7 +191,7 @@ class SyncStorageMixin:
         `int()` 同样会炸。"""
         with self._lock:
             notes = [dict(r) for r in self._db.execute(
-                "SELECT uid, title, body, tags, day, pinned, device_id, rev, rev_at, "
+                "SELECT uid, title, body, tags, folder, day, pinned, device_id, rev, rev_at, "
                 "created_at, updated_at, deleted_at FROM notes").fetchall()]
             atts = [dict(r) for r in self._db.execute(
                 "SELECT a.id, a.note_uid, a.sha256, a.kind, a.name, a.caption, "
@@ -201,7 +202,7 @@ class SyncStorageMixin:
                 "SELECT sha256, size, mime, ext FROM blobs").fetchall()]
             files = [dict(r) for r in self._db.execute(
                 "SELECT id, name, desc, type, key, size, done, progress, state, "
-                "url, error, created_at, updated_at, deleted_at FROM uploads "
+                "url, error, device_id, created_at, updated_at, deleted_at FROM uploads "
                 "WHERE state != 'uploading'").fetchall()]
             # reminded_on 不进快照：它是本机的"今天推过了"标记，跟着走会让另一台
             # 设备以为自己也提醒过了（跨设备漏提醒）
@@ -209,8 +210,13 @@ class SyncStorageMixin:
                 "SELECT uid, title, day, kind, note, cover_sha, remind, remind_at, repeat, "
                 "lunar, lunar_m, lunar_d, sort, device_id, rev, rev_at, created_at, "
                 "updated_at, deleted_at FROM countdowns").fetchall()]
+            # 收藏的跨设备身份是 repo（id 是各机自增），墓碑也进快照。
+            favs = [dict(r) for r in self._db.execute(
+                "SELECT repo, name, desc, url, stars, lang, topics, ai, created_at, "
+                "device_id, rev, rev_at, updated_at, deleted_at FROM gh_favs").fetchall()]
         return {"notes": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["notes"]) for r in notes],
                 "countdowns": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["countdowns"]) for r in cds],
+                "gh_favs": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["gh_favs"]) for r in favs],
                 "attachments": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["attachments"])
                                 for r in atts],
                 "blobs": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["blobs"]) for r in blobs],

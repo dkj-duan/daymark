@@ -147,6 +147,13 @@ export default function HomePage({ profile, go }) {
     return () => { clearInterval(fast); clearInterval(slow); };
   }, [load, loadHome, loadLists]);
 
+  /* 顶栏全局同步拉下来的倒数日/记录，回到首页时立即反映 */
+  useEffect(() => {
+    const onSyncDone = () => loadLists();
+    window.addEventListener('vigil-sync-done', onSyncDone);
+    return () => window.removeEventListener('vigil-sync-done', onSyncDone);
+  }, [loadLists]);
+
   const saveQuick = async () => {
     const content = quick.trim();
     if (!content || saving) return;

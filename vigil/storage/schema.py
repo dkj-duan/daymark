@@ -174,6 +174,7 @@ CREATE TABLE IF NOT EXISTS notes (
     title      TEXT NOT NULL DEFAULT '',
     body       TEXT NOT NULL DEFAULT '',         -- Markdown 正文
     tags       TEXT NOT NULL DEFAULT '',         -- 逗号分隔
+    folder     TEXT NOT NULL DEFAULT '',         -- 分组名（空 = 未分组）
     day        TEXT NOT NULL DEFAULT '',         -- 归属日 YYYY-MM-DD（可空，笔记不必挂到某天）
     pinned     INTEGER NOT NULL DEFAULT 0,
     word_count INTEGER NOT NULL DEFAULT 0,
@@ -185,6 +186,13 @@ CREATE TABLE IF NOT EXISTS notes (
     deleted_at INTEGER                            -- 非空即墓碑；参与 LWW 且永不清理
 );
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes (updated_at);
+
+-- 笔记分组（平铺文件夹）：name 即身份，笔记用 notes.folder 引用。
+-- 空分组也保留（用户可以先建组，再把笔记移进去）；删除分组时笔记移回未分组。
+CREATE TABLE IF NOT EXISTS note_groups (
+    name       TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
 
 -- 附件内容寻址存储：sha256 即身份，同内容全局只有一份
 CREATE TABLE IF NOT EXISTS blobs (
@@ -260,6 +268,7 @@ CREATE TABLE IF NOT EXISTS uploads (
     url        TEXT NOT NULL DEFAULT '',      -- 签名链接（24 小时）
     error      TEXT NOT NULL DEFAULT '',
     tmp        TEXT NOT NULL DEFAULT '',      -- 接收中的临时文件路径（崩溃后可清理）
+    device_id  TEXT NOT NULL DEFAULT '',      -- 最后写入设备；远端拉来的行不参与本机 dirty
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER NOT NULL DEFAULT 0   -- 删除墓碑（跨设备同步删除用，0=未删）
@@ -449,6 +458,8 @@ CREATE TABLE IF NOT EXISTS gh_trending (
 
 -- GitHub 项目收藏：热榜 / AI 找项目的结果都能收。repo 唯一（重复收藏 = 更新元数据）。
 -- ai 存收藏时（或之后）生成的解读，收藏视图里直接看，不用重新花钱生成。
+-- 同步元数据与笔记/倒数日同一套 LWW；repo 是跨设备身份（id 不参与同步），
+-- 删除写墓碑（deleted_at 非空），否则离线设备复活时会把已删收藏推回来。
 CREATE TABLE IF NOT EXISTS gh_favs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     repo       TEXT NOT NULL UNIQUE,
@@ -459,7 +470,12 @@ CREATE TABLE IF NOT EXISTS gh_favs (
     lang       TEXT NOT NULL DEFAULT '',
     topics     TEXT NOT NULL DEFAULT '[]',
     ai         TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    device_id  TEXT NOT NULL DEFAULT '',
+    rev        INTEGER NOT NULL DEFAULT 1,
+    rev_at     INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    deleted_at INTEGER
 );
 
 -- 自动化任务的 AI 编排会话（flow-chat 落库）：一个任务一份「最近会话」，

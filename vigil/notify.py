@@ -112,9 +112,14 @@ class Notifier:
             traceback.print_exc()
             return []
 
-    def dispatch(self, mon: dict, event: str, message: str, duration_ms=None) -> list:
-        """向所有已启用渠道发送，返回 [(渠道名, 结果), ...]。"""
-        s = self.settings()
+    def dispatch(self, mon: dict, event: str, message: str, duration_ms=None,
+                 settings: dict = None) -> list:
+        """向所有已启用渠道发送，返回 [(渠道名, 结果), ...]。
+
+        settings 只给设置页的「测试通知」用：把页面上还没保存的草稿传进来，
+        避免用户刚填完 SMTP 点测试却走着旧配置（不传则读已存设置）。
+        """
+        s = settings if isinstance(settings, dict) else self.settings()
         title, body = self._compose(mon, event, message, duration_ms)
         ctx = self._build_context(mon, event, message, duration_ms, title, body)
         results = []

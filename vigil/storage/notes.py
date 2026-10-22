@@ -12,6 +12,11 @@ class NotesStorageMixin:
         return len(re.sub(r"\s", "", body or ""))
 
     @staticmethod
+    def _note_folder_name(name) -> str:
+        """分组名归一：折叠空白、限长；空串表示未分组。"""
+        return " ".join(str(name or "").split())[:60]
+
+    @staticmethod
     def _note_row(row) -> dict:
         d = dict(row)
         d["pinned"] = bool(d.get("pinned"))
@@ -22,8 +27,8 @@ class NotesStorageMixin:
         return d
 
     def add_note(self, title: str = "", body: str = "", tags="", day: str = "",
-                 pinned: bool = False, device_id: str = None, uid=None,
-                 rev=None, rev_at=None, created_at=None, updated_at=None,
+                 pinned: bool = False, folder: str = "", device_id: str = None,
+                 uid=None, rev=None, rev_at=None, created_at=None, updated_at=None,
                  deleted_at=None) -> dict:
         """新建笔记。rev/rev_at/uid/device_id 参数供同步按远端原样落库；
         本地创建不用传（自动盖本机设备戳）。"""
@@ -38,13 +43,14 @@ class NotesStorageMixin:
             if rev_at is None:
                 rev_at = self._hlc_next()
             self._db.execute(
-                "INSERT INTO notes (uid, title, body, tags, day, pinned, word_count, "
+                "INSERT INTO notes (uid, title, body, tags, folder, day, pinned, word_count, "
                 "device_id, rev, rev_at, created_at, updated_at, deleted_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (note_uid, (title or "").strip()[:200], body or "",
-                 (tags or "").strip()[:500], (day or "").strip(), 1 if pinned else 0,
-                 self._note_word_count(body or ""), device_id or "",
-                 rev if rev is not None else 1, rev_at,
+                 (tags or "").strip()[:500],
+                 self._note_folder_name(folder), (day or "").strip(),
+                 1 if pinned else 0, self._note_word_count(body or ""),
+                 device_id or "", rev if rev is not None else 1, rev_at,
                  created_at or t, updated_at or t, deleted_at))
             self._db.commit()
         return self.get_note(note_uid)
@@ -54,7 +60,7 @@ class NotesStorageMixin:
                                (uid,), self._note_row)
 
     def update_note(self, uid: str, title=None, body=None, tags=None,
-                    day=None, pinned=None) -> dict:
+                    day=None, pinned=None, folder=None) -> dict:
         """本地编辑：rev+1、rev_at 走混合逻辑钟。返回更新后的笔记，不存在返回 None。"""
         sets, args = [], []
         if title is not None:
@@ -76,6 +82,9 @@ class NotesStorageMixin:
         if pinned is not None:
             sets.append("pinned = ?")
             args.append(1 if pinned else 0)
+        if folder is not None:
+            sets.append("folder = ?")
+            args.append(self._note_folder_name(folder))
         if not sets:
             return self.get_note(uid)
         with self._lock:
@@ -156,6 +165,64 @@ class NotesStorageMixin:
         row = self._fetch_one(
             f"SELECT COUNT(*) AS n FROM notes WHERE deleted_at IS NULL{where}", args)
         return row["n"] if row else 0
+
+    # ---------- 笔记分组 ----------
+
+    def note_group_list(self) -> list:
+        """分组清单（含空分组），并补上远端笔记带来的、尚未本地建组的分组名。"""
+        rows = self._fetch_all(
+            "SELECT name FROM note_groups ORDER BY created_at ASC, name ASC")
+        counts = {
+            r["folder"]: int(r["n"] or 0)
+            for r in self._fetch_all(
+                "SELECT folder, COUNT(*) AS n FROM notes "
+                "WHERE deleted_at IS NULL AND folder != '' GROUP BY folder")
+        }
+        names = [r["name"] for r in rows]
+        for name in sorted(counts):
+            if name not in names:
+                names.append(name)
+        return [{"name": n, "count": counts.get(n, 0)} for n in names]
+
+    def note_ungrouped_count(self) -> int:
+        row = self._fetch_one(
+            "SELECT COUNT(*) AS n FROM notes WHERE deleted_at IS NULL AND folder = ''")
+        return int(row["n"] or 0) if row else 0
+
+    def create_note_group(self, name: str):
+        name = self._note_folder_name(name)
+        if not name:
+            return None
+        with self._lock:
+            self._db.execute(
+                "INSERT OR IGNORE INTO note_groups (name, created_at) VALUES (?, ?)",
+                (name, now_ms()))
+            self._db.commit()
+            row = self._db.execute(
+                "SELECT COUNT(*) AS n FROM notes "
+                "WHERE deleted_at IS NULL AND folder = ?", (name,)).fetchone()
+        return {"name": name, "count": int(row["n"] or 0) if row else 0}
+
+    def delete_note_group(self, name: str) -> int:
+        """删分组：组内笔记移回未分组（作为一次本地写，rev/rev_at 正常推进）。"""
+        name = self._note_folder_name(name)
+        if not name:
+            return 0
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT uid FROM notes WHERE folder = ? AND deleted_at IS NULL",
+                (name,)).fetchall()
+            if rows:
+                rev_at = self._hlc_next()
+                t = now_ms()
+                device = self.sync_device_id()
+                self._db.executemany(
+                    "UPDATE notes SET folder = '', rev = rev + 1, rev_at = ?, "
+                    "updated_at = ?, device_id = ? WHERE uid = ?",
+                    [(rev_at, t, device, r["uid"]) for r in rows])
+            self._db.execute("DELETE FROM note_groups WHERE name = ?", (name,))
+            self._db.commit()
+            return len(rows)
 
     def note_file_counts(self) -> dict:
         """各笔记的非图片附件数（列表徽标用）：一条聚合查询替代逐篇 N+1。"""

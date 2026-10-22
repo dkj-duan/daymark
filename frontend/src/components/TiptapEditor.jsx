@@ -4,6 +4,7 @@
 import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Mark } from '@tiptap/core';
+import { DOMParser as PMDOMParser } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
 import Image from '@tiptap/extension-image';
@@ -15,6 +16,8 @@ import TableHeader from '@tiptap/extension-table-header';
 import TableCell from '@tiptap/extension-table-cell';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Markdown } from 'tiptap-markdown';
+import { NoteCodeBlock, lowlight } from './NoteCodeBlock.jsx';
+import { looksLikeMarkdown } from '../lib/markdownPaste.js';
 import {
   BoldOutlined, ItalicOutlined, StrikethroughOutlined, UndoOutlined, RedoOutlined,
   MenuOutlined, OrderedListOutlined, CheckSquareOutlined, BlockOutlined,
@@ -68,7 +71,8 @@ export default function TiptapEditor({
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
+      StarterKit.configure({ heading: { levels: [1, 2, 3] }, codeBlock: false }),
+      NoteCodeBlock.configure({ lowlight }),
       Link.configure({ openOnClick: false, autolink: true }),
       Image.configure({ inline: false }),
       TaskList,
@@ -118,7 +122,40 @@ export default function TiptapEditor({
         return true;                    // 吞掉空格（不进文档）
       },
       handlePaste: (view, event) => {
-        const files = [...(event.clipboardData?.files || [])];
+        const data = event.clipboardData;
+        const files = [...(data?.files || [])];
+        if (!files.length && data) {
+          const text = data.getData('text/plain') || '';
+          const html = data.getData('text/html') || '';
+          // 富 HTML 里已有结构（标题/列表/代码…）就交给 ProseMirror 原生粘贴；
+          // 纯文本或只有包装层的 HTML 才按 Markdown 识别。代码块内永远原样粘贴。
+          const richHtml = /<(h[1-6]|ul|ol|li|pre|code|table|blockquote|img|strong|em|a|hr)\b/i.test(html);
+          const inCode = view.state.selection.$from.parent.type.name === 'codeBlock';
+          if (!inCode && !richHtml && text && editor?.storage.markdown
+              && looksLikeMarkdown(text)) {
+            let parsed = '';
+            try {
+              parsed = editor.storage.markdown.parser.parse(text);
+            } catch {
+              return false;               // 解析失败回落原生纯文本粘贴
+            }
+            event.preventDefault();
+            try {
+              const dom = new window.DOMParser().parseFromString(
+                `<body>${parsed}</body>`, 'text/html');
+              const slice = PMDOMParser.fromSchema(view.state.schema).parseSlice(
+                dom.body, {
+                  preserveWhitespace: true,
+                  context: view.state.selection.$from,
+                });
+              view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
+            } catch {
+              // 解析成功但插入失败（如表格单元格等特殊位置）：宁可退回纯文本
+              view.dispatch(view.state.tr.insertText(text));
+            }
+            return true;
+          }
+        }
         if (!files.length) return false;
         if (!onImages) return true;     // 无上传通道：拦下图片粘贴，防 base64 撑爆正文
         event.preventDefault();

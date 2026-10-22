@@ -192,6 +192,58 @@ html[data-theme="dark"] .hotkey-row {
 .webhook-row .ant-input { flex: 1; min-width: 160px; }
 /* webhook 类型下拉：定宽 + 不收缩——否则「通用 JSON」↔「钉钉」切换时宽度抖动，会把地址输入框推来推去 */
 .webhook-row .ant-select { width: 120px; min-width: 120px; flex: none; }
+/* 通知渠道：测试通知（草稿直接发，不需要先保存） */
+.notify-test {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin: 10px 8px 16px;
+  padding: 14px 16px;
+  border: 1px dashed color-mix(in srgb, var(--primary) 26%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--primary) 3%, var(--soft));
+}
+.notify-test-main { flex: 1 1 320px; min-width: 0; }
+.nt-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.nt-desc {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text3);
+}
+.nt-empty { margin-top: 8px; font-size: 12px; line-height: 1.6; color: var(--orange); }
+.nt-results {
+  list-style: none;
+  margin: 9px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.nt-results li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text2);
+}
+.nt-results li b { flex: none; font-weight: 600; color: var(--text); }
+.nt-dot {
+  flex: none;
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.nt-results li.bad .nt-dot { background: var(--red); }
+.nt-res { min-width: 0; color: var(--text3); word-break: break-word; }
+.nt-results li.bad .nt-res { color: var(--red); }
+.notify-test > .ant-btn { flex: none; margin-top: 1px; }
 /* .settings-savebar 已删除：保存入口只留页头那一个（页头常驻，底部浮条是重复的 primary） */
 .set-field { animation: fadeUp var(--dur-slow) var(--ease) both; }
 .set-field:nth-child(1) { animation-delay: .03s; }

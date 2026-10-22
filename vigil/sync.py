@@ -30,7 +30,7 @@ from .storage import now_ms, to_int
 
 log = logging.getLogger("vigil.sync")
 
-SNAPSHOT_FORMAT = 2      # 2 = 快照里多了 countdowns 域（1 时代只有笔记/附件/文件）
+SNAPSHOT_FORMAT = 3      # 3 = 多了 gh_favs（收藏）；2 = countdowns；1 = 只有笔记/附件/文件
 CONFLICT_WINDOW_MS = 120_000          # 2 分钟内的跨设备互写按"并发冲突"处理
 PROGRESS_STALE_MS = 5 * 60_000
 
@@ -172,6 +172,12 @@ def build_snapshot(storage, device: str, space_id: str) -> dict:
     for c in snap.get("countdowns") or []:
         if not c.get("device_id"):
             c["device_id"] = device
+    for f in snap.get("gh_favs") or []:
+        if not f.get("device_id"):
+            f["device_id"] = device
+    for u in snap.get("uploads") or []:
+        if not u.get("device_id"):
+            u["device_id"] = device
     return snap
 
 
@@ -204,7 +210,7 @@ def parse_snapshot(data: bytes) -> dict:
 def note_content(row: dict) -> tuple:
     """参与冲突判定的用户可见内容。"""
     return (row.get("title") or "", row.get("body") or "", row.get("tags") or "",
-            row.get("day") or "", bool(row.get("pinned")))
+            row.get("folder") or "", row.get("day") or "", bool(row.get("pinned")))
 
 
 def countdown_content(row: dict) -> tuple:
@@ -214,6 +220,13 @@ def countdown_content(row: dict) -> tuple:
             int(row.get("remind") or 0), row.get("remind_at") or "")
 
 
+def fav_content(row: dict) -> tuple:
+    """收藏的冲突判定内容：元数据与 AI 解读都算用户可见内容。"""
+    return (row.get("name") or "", row.get("desc") or "", row.get("url") or "",
+            to_int(row.get("stars")), row.get("lang") or "",
+            row.get("topics") or "[]", row.get("ai") or "")
+
+
 def _lww_key(row: dict) -> tuple:
     # rev_at 过 to_int：对端/本机脏行可能是日期字符串，直接 int() 会让
     # merge_rows（纯函数、拉取第一步）抛 ValueError 打死整轮 pull
@@ -221,19 +234,22 @@ def _lww_key(row: dict) -> tuple:
 
 
 def merge_rows(local_by_uid: dict, remote_rows: list, my_device: str = "",
-               content=note_content) -> dict:
+               content=note_content, id_key: str = "uid") -> dict:
     """LWW 合并计划（纯函数，不碰 storage）。
 
     my_device：本机在同步空间的设备 ID；device_id 为空串的行也视为本机写
     （本地编辑会清空 device_id）。冲突只在"本机写 vs 别的设备写"之间判定——
     两台远端设备的时间线差异会在它们各自的拉取里判，不归我操心。
 
+    id_key：行的跨设备身份字段。笔记/倒数日/附件是 uid；收藏用 repo
+    （id 是各机自增，不能当身份）。
+
     返回 {"apply": [远端行]， "conflicts": [{uid, local, remote}], "skipped": n}。
     调用方（apply_merge）先把冲突的本地版写进 note_revisions，再逐条落远端行。
     """
     plan = {"apply": [], "conflicts": [], "skipped": 0}
     for rem in remote_rows:
-        uid = rem.get("uid")
+        uid = rem.get(id_key)
         if not uid:
             continue
         loc = local_by_uid.get(uid)
@@ -262,6 +278,21 @@ def merge_rows(local_by_uid: dict, remote_rows: list, my_device: str = "",
     return plan
 
 
+def merge_remote_favorites(storage, remote_rows: list, local_by_repo: dict,
+                           device: str) -> int:
+    """收藏逐条 LWW 落库（与倒数日同口径：远端更新者胜，不留版本历史）。
+    返回应用条数；local_by_repo 随应用结果更新，供下一台设备的快照比较。"""
+    applied = 0
+    for fav in remote_rows or []:
+        plan = merge_rows(local_by_repo, [fav], my_device=device,
+                          content=fav_content, id_key="repo")
+        for row in plan["apply"]:
+            storage.apply_remote_fav(row)
+            local_by_repo[row["repo"]] = row
+            applied += 1
+    return applied
+
+
 def apply_merge(storage, plan: dict) -> tuple:
     """把 merge_rows 的计划落库：冲突本地版进 note_revisions，远端行覆盖。
     返回 (应用行数, 冲突摘要列表)。"""
@@ -284,19 +315,33 @@ def apply_merge(storage, plan: dict) -> tuple:
 # ---------- 推 / 拉 ----------
 
 def is_dirty(storage) -> bool:
-    """本机是否有没推上去的改动（笔记行/待上传附件/文件库记录）。"""
+    """本机是否有没推上去的改动（笔记/附件/文件库/倒数日/收藏）。
+
+    只算「本机写」：拉取落库的远端行（device_id 是别的设备）已经在云端，
+    再按它的 updated_at 判脏会让刚拉完的界面一直显示待上传。附件另有坑：
+    远端只带元数据的 blob 是 upload_state=local / download_state=missing，
+    本机没有字节可传，必须和 blob_state_counts 一样加 present 条件。
+    """
     last = int(storage.get_sync_state("last_push_at") or 0)
+    my_device = storage.sync_device_id()
     with storage._lock:
         r1 = storage._db.execute(
-            "SELECT COUNT(*) AS n FROM notes WHERE updated_at > ?", (last,)).fetchone()
+            "SELECT COUNT(*) AS n FROM notes WHERE updated_at > ? "
+            "AND (device_id = '' OR device_id = ?)", (last, my_device)).fetchone()
         r2 = storage._db.execute(
             "SELECT COUNT(*) AS n FROM blobs WHERE upload_state IN ('local', 'error') "
-            "AND refs > 0").fetchone()
+            "AND refs > 0 AND download_state = 'present'").fetchone()
         r3 = storage._db.execute(
-            "SELECT COUNT(*) AS n FROM uploads WHERE updated_at > ?", (last,)).fetchone()
+            "SELECT COUNT(*) AS n FROM uploads WHERE updated_at > ? "
+            "AND (device_id = '' OR device_id = ?)", (last, my_device)).fetchone()
         r4 = storage._db.execute(
-            "SELECT COUNT(*) AS n FROM countdowns WHERE updated_at > ?", (last,)).fetchone()
-    return r1["n"] > 0 or r2["n"] > 0 or r3["n"] > 0 or r4["n"] > 0
+            "SELECT COUNT(*) AS n FROM countdowns WHERE updated_at > ? "
+            "AND (device_id = '' OR device_id = ?)", (last, my_device)).fetchone()
+        r5 = storage._db.execute(
+            "SELECT COUNT(*) AS n FROM gh_favs WHERE updated_at > ? "
+            "AND (device_id = '' OR device_id = ?)", (last, my_device)).fetchone()
+    return (r1["n"] > 0 or r2["n"] > 0 or r3["n"] > 0
+            or r4["n"] > 0 or r5["n"] > 0)
 
 
 def run_push(storage, client, cfg: dict) -> dict:
@@ -326,14 +371,17 @@ def run_push(storage, client, cfg: dict) -> dict:
     storage.set_sync_state("last_push_bytes", len(data))
     storage.set_sync_state("last_error", "")
     n_files = len(snap.get("uploads") or [])
+    n_favs = sum(1 for f in snap.get("gh_favs") or []
+                 if f.get("deleted_at") is None)
     push_msg = (f"{len(snap['notes'])} 篇笔记"
                 + (f"、{n_files} 条文件记录" if n_files else "")
+                + (f"、{n_favs} 个收藏" if n_favs else "")
                 + f" · {len(data)} 字节")
     set_progress(kind="push", status="done", phase="done", percent=100,
                  bytes_done=len(data), bytes_total=len(data), message=push_msg)
-    log.info("快照已推送：%s（%s 篇笔记、%s 条文件记录，gzip %s 字节）",
-             key, len(snap["notes"]), n_files, len(data))
-    return {"notes": len(snap["notes"]), "files": n_files,
+    log.info("快照已推送：%s（%s 篇笔记、%s 条文件记录、%s 个收藏，gzip %s 字节）",
+             key, len(snap["notes"]), n_files, n_favs, len(data))
+    return {"notes": len(snap["notes"]), "files": n_files, "favs": n_favs,
             "bytes": len(data), "key": key}
 
 
@@ -343,7 +391,7 @@ def run_pull(storage, client, cfg: dict) -> dict:
     root = f"{root_prefix(cfg)}/devices"
     keys = [k for k in client.list_keys(root) if k.endswith(".json")]
     others = [k for k in keys if os.path.basename(k)[:-len(".json")] != device]
-    applied = conflict_total = att_changed = cd_applied = 0
+    applied = conflict_total = att_changed = cd_applied = fav_applied = 0
     files_merged = 0
     infos_all = []
     for i, key in enumerate(others):
@@ -366,6 +414,11 @@ def run_pull(storage, client, cfg: dict) -> dict:
                 storage.apply_remote_countdown(row)
                 local_cd[row["uid"]] = row
                 cd_applied += 1
+        # 收藏按 repo 合并；冲突策略与倒数日一致——远端更新者胜，不做版本历史
+        if snap.get("gh_favs"):
+            local_fav = {r["repo"]: r for r in storage.snapshot_rows()["gh_favs"]}
+            fav_applied += merge_remote_favorites(
+                storage, snap["gh_favs"], local_fav, device)
         for a in snap.get("attachments") or []:
             storage.apply_remote_attachment(a)
             att_changed += 1
@@ -381,16 +434,18 @@ def run_pull(storage, client, cfg: dict) -> dict:
     pull_msg = f"合并 {applied} 篇"
     if cd_applied:
         pull_msg += f"、{cd_applied} 个倒数日"
+    if fav_applied:
+        pull_msg += f"、{fav_applied} 个收藏"
     if files_merged:
         pull_msg += f"、{files_merged} 个文件"
     if conflict_total:
         pull_msg += f"，{conflict_total} 处冲突已保留旧版本"
     set_progress(kind="pull", status="done", phase="done", percent=100,
                  message=pull_msg)
-    log.info("快照拉取完成：%d 台设备，合并 %d 篇笔记 %d 条文件，冲突 %d",
-             len(others), applied, files_merged, conflict_total)
+    log.info("快照拉取完成：%d 台设备，合并 %d 篇笔记、%d 个收藏、%d 条文件，冲突 %d",
+             len(others), applied, fav_applied, files_merged, conflict_total)
     return {"devices": len(others), "applied": applied, "conflicts": conflict_total,
-            "files": files_merged}
+            "files": files_merged, "favs": fav_applied}
 
 
 def enqueue_missing_downloads(storage, cfg: dict):

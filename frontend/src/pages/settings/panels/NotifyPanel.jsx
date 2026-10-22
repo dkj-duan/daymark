@@ -1,10 +1,68 @@
-import React from 'react';
-import { Button, Input, Select, Switch } from 'antd';
-import { BellOutlined, DeleteOutlined } from '@ant-design/icons';
+import React, { useEffect, useState } from 'react';
+import { App as AntApp, Button, Input, Select, Switch } from 'antd';
+import { BellOutlined, DeleteOutlined, SendOutlined } from '@ant-design/icons';
 import { WEBHOOK_TYPES } from '../settingsMeta.js';
 import { GroupHead, FieldSwitch, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { api } from '../../../lib/api.js';
 
-export default function NotifyPanel({ notify, setNotify }) {
+const CHANNEL_LABELS = { popup: '桌面弹窗', toast: '系统通知', email: '邮件' };
+
+function channelLabel(name) {
+  const raw = String(name || '');
+  const m = /^webhook\((.+)\)$/.exec(raw);
+  if (m) {
+    const type = WEBHOOK_TYPES.find((t) => t.value === m[1])?.label || m[1];
+    return `Webhook · ${type}`;
+  }
+  return CHANNEL_LABELS[raw] || raw;
+}
+
+export default function NotifyPanel({ notify, setNotify, mailPass, passClear }) {
+  const { message } = AntApp.useApp();
+  const [testing, setTesting] = useState(false);
+  const [testResults, setTestResults] = useState(null);
+
+  // 渠道一改动，旧结果就不再代表当前配置——直接收起，别留着误导
+  useEffect(() => { setTestResults(null); }, [notify]);
+
+  /** 测试用页面草稿，而不是已存配置：用户填完 SMTP 往往先点测试，
+      走旧配置会得到「明明配了却发不出去」的假故障。 */
+  const buildTestDraft = () => {
+    const email = { ...(notify.email || {}) };
+    delete email.has_password;
+    if (mailPass) email.password = mailPass;
+    else if (passClear) email.password = null;   // null = 草稿里已清除，不沿用旧密码
+    return {
+      desktop_popup: notify.desktop_popup !== false,
+      toast: notify.toast !== false,
+      webhooks: (notify.webhooks || []).map(({ type, url, enabled }) => ({ type, url, enabled })),
+      email,
+    };
+  };
+
+  const runTest = async () => {
+    setTesting(true);
+    setTestResults(null);
+    try {
+      const r = await api('POST', '/api/notify/test', { notify: buildTestDraft() });
+      const list = Array.isArray(r.results)
+        ? r.results.map(([name, res]) => ({ name, res: String(res ?? '') }))
+        : [];
+      setTestResults(list);
+      if (!list.length) {
+        message.warning('没有已启用的通知渠道：请开启桌面提醒弹窗，或配置 Webhook / 邮件');
+      } else if (list.every((x) => x.res === 'ok')) {
+        message.success(`测试通知已发送：${list.map((x) => channelLabel(x.name)).join('、')}`);
+      } else {
+        message.warning('部分渠道发送失败，结果见下方');
+      }
+    } catch (e) {
+      setTestResults(null);
+      message.error(e.message);
+    }
+    setTesting(false);
+  };
+
   return (
     <div className="set-panel card">
       <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知渠道" desc="桌面提醒弹窗与 Webhook 推送" />
@@ -45,6 +103,37 @@ export default function NotifyPanel({ notify, setNotify }) {
             ＋ 添加 Webhook
           </Button>
         </div>
+      </div>
+
+      <GroupHead title="测试通知" desc="按当前页面配置立即发送，改动无需先保存" />
+      <div className="notify-test">
+        <div className="notify-test-main">
+          <div className="nt-title">发送一条测试通知</div>
+          <div className="nt-desc">
+            会发往已启用的桌面弹窗、Webhook 与邮件；邮件使用「邮件」页的 SMTP 配置。
+            桌面弹窗会直接出现在屏幕右上角。
+          </div>
+          {testResults && testResults.length === 0 && (
+            <div className="nt-empty">没有已启用的渠道：请开启桌面提醒弹窗，或配置 Webhook / 邮件</div>
+          )}
+          {testResults && testResults.length > 0 && (
+            <ul className="nt-results">
+              {testResults.map((r, i) => {
+                const ok = r.res === 'ok';
+                return (
+                  <li key={`${r.name}-${i}`} className={ok ? '' : 'bad'}>
+                    <span className="nt-dot" aria-hidden />
+                    <b>{channelLabel(r.name)}</b>
+                    <span className="nt-res">{ok ? '已送达' : r.res}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+        <Button icon={<SendOutlined />} loading={testing} onClick={runTest}>
+          发送测试通知
+        </Button>
       </div>
     </div>
   );

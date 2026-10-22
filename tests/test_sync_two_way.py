@@ -162,8 +162,11 @@ class TwoWaySyncTest(unittest.TestCase):
         self.assertEqual([r["name"] for r in rows], ["发布会成片.mp4"])
         self.assertEqual(rows[0]["key"], "daymark/home/uploads/x.mp4")
         self.assertEqual(rows[0]["tmp"], "")    # 别机的临时路径永不同步
+        # 拉下来的文件行已经在云端，不算本机待上传；本地改名才算
+        self.assertFalse(sync_mod.is_dirty(self.b))
         # B 端改名 → 推 → A 拉，改名收敛
         self.b.update_upload(uid, name="发布会-终版.mp4")
+        self.assertTrue(sync_mod.is_dirty(self.b))
         self._push(self.b)
         self._pull(self.a)
         self.assertEqual(self.a.get_upload(uid)["name"], "发布会-终版.mp4")

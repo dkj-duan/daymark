@@ -223,9 +223,10 @@ const NoteAiBar = forwardRef(function NoteAiBar({
     let streamed = false;
     let failed = null;
 
-    /* 流式切块：空行=硬边界；下一行是列表/标题/引用标记=软边界；
-       围栏代码块内不切（fences 计数奇偶保护），防代码/表格被拆碎 */
-    const fences = (s) => (s.match(/^[ \t]*```/gm) || []).length;
+    /* 流式切块：只在空行切；围栏代码块内不切（fences 计数奇偶保护）。
+       不按「列表/标题/引用标记」逐行软切——那会把同一个列表拆成多个
+       ProseMirror 块，合并后首项会掉成普通段落。 */
+    const fences = (s) => (s.match(/^[ \t]*(?:```|~~~)/gm) || []).length;
     const flushBlock = (md) => {
       const b = md.trim();
       if (!b) return;
@@ -233,21 +234,10 @@ const NoteAiBar = forwardRef(function NoteAiBar({
     };
     const tryFlush = () => {
       for (;;) {
-        let cut = -1;
-        let take = 0;
         const hard = buffer.indexOf('\n\n');
-        if (hard >= 0 && fences(buffer.slice(0, hard)) % 2 === 0) {
-          cut = hard; take = 2;
-        }
-        if (cut < 0) {
-          const m = buffer.match(/\n(?=(?:[-*+]\s|\d{1,9}[.)]\s|>\s|#{1,6}\s))/);
-          if (m && m.index > 0 && fences(buffer.slice(0, m.index)) % 2 === 0) {
-            cut = m.index; take = 1;
-          }
-        }
-        if (cut < 0) break;
-        flushBlock(buffer.slice(0, cut));
-        buffer = buffer.slice(cut + take);
+        if (hard < 0 || fences(buffer.slice(0, hard)) % 2 !== 0) break;
+        flushBlock(buffer.slice(0, hard));
+        buffer = buffer.slice(hard + 2);
       }
     };
 

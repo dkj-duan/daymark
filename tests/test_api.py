@@ -201,6 +201,50 @@ class ApiTest(unittest.TestCase):
         self.call("POST", "/api/settings", {"ui_password": None})
         self.assertFalse(self.api.verify_password("pw123"))
 
+    def test_notify_test_uses_draft_without_persisting(self):
+        """测试通知要能测「还没保存」的渠道开关，且不得把草稿写进设置。"""
+        self.call("POST", "/api/settings", {"notify": {"desktop_popup": False, "toast": False}})
+        seen = []
+        self.notifier.desktop_popup = lambda title, body, link="", event="remind": (
+            seen.append((title, event)) or True)
+        status, data = self.call("POST", "/api/notify/test", {
+            "notify": {"desktop_popup": True, "toast": False, "webhooks": [],
+                       "email": {"enabled": False}},
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(data["results"], [("popup", "ok")])
+        self.assertEqual(seen[0][1], "test")
+        _, saved = self.call("GET", "/api/settings")
+        self.assertFalse(saved["notify"]["desktop_popup"])  # 草稿没落库
+
+    def test_notify_test_merges_saved_email_password(self):
+        """草稿没带密码时沿用已存密码；主机/收件人按草稿发。"""
+        self.call("POST", "/api/settings", {"notify": {"email": {
+            "enabled": False, "host": "smtp.old", "to": "old@x", "password": "s3cret",
+        }}})
+        captured = {}
+
+        def fake_send(mail, subject, text, html):
+            captured.update(mail)
+            return "ok"
+
+        self.notifier._smtp_send = fake_send
+        status, data = self.call("POST", "/api/notify/test", {"notify": {
+            "desktop_popup": False, "toast": False, "webhooks": [],
+            "email": {"enabled": True, "host": "smtp.new", "to": "new@x"},
+        }})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["results"], [("email", "ok")])
+        self.assertEqual(captured["host"], "smtp.new")
+        self.assertEqual(captured["to"], "new@x")
+        self.assertEqual(captured["password"], "s3cret")
+
+    def test_notify_test_rejects_non_http_webhook(self):
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/notify/test", {
+                "notify": {"webhooks": [{"url": "file:///etc/passwd"}]},
+            })
+
     def test_github_token_mask_and_save(self):
         """GitHub 抓取 Token：出口只回 has_token + 保存三态（掩码约定）。"""
         from vigil.settings_contract import github_token

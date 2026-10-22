@@ -39,8 +39,8 @@ class NotesApiMixin:
         rows = self.storage.notes(view=view, q=q or None, tag=tag or None,
                                   limit=page_size, offset=(page - 1) * page_size)
         file_counts = self.storage.note_file_counts()
-        slim_keys = ("uid", "title", "tags", "pinned", "word_count", "device_id",
-                     "rev", "rev_at", "created_at", "updated_at")
+        slim_keys = ("uid", "title", "tags", "folder", "pinned", "word_count",
+                     "device_id", "rev", "rev_at", "created_at", "updated_at")
         # 列表只发摘要与计数，不发全量正文/附件明细（点击时详情接口按需加载），
         # 100 篇的 payload 从 ~300KB 降到 ~20KB
         items = []
@@ -54,6 +54,8 @@ class NotesApiMixin:
             "items": items,
             "total": self.storage.count_notes(view=view, q=q or None, tag=tag or None),
             "tags": self.storage.note_tags(),
+            "groups": self.storage.note_group_list(),
+            "ungrouped": self.storage.note_ungrouped_count(),
             "blob_states": self.storage.blob_state_counts(),
         }
 
@@ -62,6 +64,7 @@ class NotesApiMixin:
             title=str(body.get("title") or ""),
             body=str(body.get("body") or ""),
             tags=body.get("tags") or "",
+            folder=body.get("folder") or "",
             day=str(body.get("day") or ""))
         return 200, {"note": self._note_full(note)}
 
@@ -79,7 +82,8 @@ class NotesApiMixin:
             body=body.get("body") if "body" in body else None,
             tags=body.get("tags") if "tags" in body else None,
             day=body.get("day") if "day" in body else None,
-            pinned=body.get("pinned") if "pinned" in body else None)
+            pinned=body.get("pinned") if "pinned" in body else None,
+            folder=body.get("folder") if "folder" in body else None)
         if note is None:
             raise ApiError(404, "笔记不存在")
         return 200, {"note": self._note_full(note)}
@@ -92,6 +96,29 @@ class NotesApiMixin:
 
     def note_tags_list(self, match, query, body):
         return 200, {"tags": self.storage.note_tags()}
+
+    @staticmethod
+    def _note_group_name(body) -> str:
+        name = str(body.get("name") or "").strip()
+        if not name:
+            raise ApiError(400, "分组名称不能为空")
+        if len(name) > 60:
+            raise ApiError(400, "分组名称最多 60 个字")
+        if name == "未分组":
+            raise ApiError(400, "「未分组」是内置分组，请换一个名称")
+        return name
+
+    def note_group_create(self, match, query, body):
+        name = self._note_group_name(body)
+        group = self.storage.create_note_group(name)
+        return 200, {"group": group, "groups": self.storage.note_group_list()}
+
+    def note_group_delete(self, match, query, body):
+        name = self._note_group_name(body)
+        moved = self.storage.delete_note_group(name)
+        return 200, {"ok": True, "moved": moved,
+                     "groups": self.storage.note_group_list(),
+                     "ungrouped": self.storage.note_ungrouped_count()}
 
     def note_rev_list(self, match, query, body):
         return 200, {"items": self.storage.note_revisions(match.group(1), limit=20)}

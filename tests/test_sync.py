@@ -17,8 +17,8 @@ from vigil.cloud import CloudError
 from vigil.storage import Storage, to_int
 from vigil.sync import (SNAPSHOT_FORMAT, SnapshotError, auto_sync_on,
                         build_snapshot, cfg_ready, discover_spaces, device_id,
-                        merge_rows, note_content, parse_snapshot, run_once,
-                        settings, snapshot_bytes)
+                        fav_content, is_dirty, merge_rows, note_content,
+                        parse_snapshot, run_once, settings, snapshot_bytes)
 
 # 真实事故里的两种脏时间格式（rookie-f09505 快照 16 行 created_at 就长这样）
 DIRTY_DT = "2026-10-14 23:52:36"
@@ -112,6 +112,19 @@ class MergeRowsTest(unittest.TestCase):
         b["rev"] = 9
         self.assertEqual(note_content(a), note_content(b))
 
+    def test_favorites_merge_by_repo(self):
+        """收藏没有 uid：LWW 的身份字段是 repo，AI 解读算用户可见内容。"""
+        loc = {"repo": "acme/demo", "name": "旧", "desc": "", "url": "",
+               "stars": 1, "lang": "", "topics": "[]", "ai": "",
+               "rev_at": 1000, "device_id": ""}
+        rem = dict(loc, name="新", ai="解读", rev_at=1_000_000, device_id="B")
+        plan = merge_rows({"acme/demo": loc}, [rem], my_device="A",
+                          content=fav_content, id_key="repo")
+        self.assertEqual(plan["apply"], [rem])
+        plan2 = merge_rows({"acme/demo": rem}, [dict(loc, rev_at=900_000)],
+                           my_device="A", content=fav_content, id_key="repo")
+        self.assertEqual(plan2["apply"], [])       # 远端更旧，跳过
+
 
 class SnapshotTest(unittest.TestCase):
     def test_roundtrip_gzip(self):
@@ -134,6 +147,19 @@ class SnapshotTest(unittest.TestCase):
     def test_accept_plain_json(self):
         snap = parse_snapshot(b'{"format": 1, "notes": []}')
         self.assertEqual(snap["notes"], [])
+
+    def test_snapshot_includes_favorites_and_stamps_device(self):
+        s = Storage(os.path.join(tempfile.mkdtemp(), "t.db"))
+        self.addCleanup(s.close)
+        s.gh_fav_add({"repo": "acme/demo", "name": "acme/demo",
+                      "topics": ["ai"], "ai": "解读"})
+        # 模拟老库迁移出来的收藏（没有设备戳）；出端必须补上
+        s._db.execute("UPDATE gh_favs SET device_id = ''")
+        s._db.commit()
+        snap = build_snapshot(s, "devA", "default")
+        self.assertEqual(snap["format"], SNAPSHOT_FORMAT)
+        self.assertEqual(snap["gh_favs"][0]["repo"], "acme/demo")
+        self.assertEqual(snap["gh_favs"][0]["device_id"], "devA")
 
 
 class PushPullTest(unittest.TestCase):
@@ -229,6 +255,32 @@ class PushPullTest(unittest.TestCase):
         keys = [k for k in self.cloud.store if "/files/" in k]
         self.assertEqual(len(keys), 1)
 
+    def test_pulled_rows_are_not_upload_dirty(self):
+        """拉下来的行已经在云端：不能因为它们的 updated_at 比本机上次推送新
+        就一直显示「待上传」（全局同步菜单会一直亮着）。"""
+        n = self.a.add_note(title="A 写的")
+        run_once(self.a, "push", client=self.cloud)
+        run_once(self.b, "pull", client=self.cloud)
+        self.assertFalse(is_dirty(self.b))
+        self.b.update_note(n["uid"], title="B 改")
+        self.assertTrue(is_dirty(self.b))
+
+    def test_remote_blob_metadata_is_not_upload_dirty(self):
+        """远端只有元数据、本机没有字节的 blob：download_state=missing，
+        不是待上传（upload_state 的 local 只是列默认值，不能单独判脏）。"""
+        s = Storage(os.path.join(tempfile.mkdtemp(), "t.db"))
+        self.addCleanup(s.close)
+        s.set_sync_state("last_push_at", 1)
+        sha = "a" * 64
+        s.ensure_blob(sha, size=10)          # upload=local / download=missing
+        s._blob_ref(sha, 1)
+        s._db.commit()
+        self.assertFalse(is_dirty(s))
+        s._db.execute("UPDATE blobs SET download_state = 'present' WHERE sha256 = ?",
+                      (sha,))
+        s._db.commit()
+        self.assertTrue(is_dirty(s))         # 真有本机字节且没上云才算脏
+
     def test_pull_rejects_newer_format(self):
         dev = "ghost-device"
         key = f"daymark/sp1/v1/devices/{dev}.json"
@@ -237,6 +289,52 @@ class PushPullTest(unittest.TestCase):
         with self.assertRaises(SnapshotError):
             run_once(self.b, "pull", client=self.cloud)
         self.assertIn("升级", self.b.get_sync_state("last_error"))
+
+    def test_favorite_push_pull_update_and_tombstone(self):
+        """收藏跟快照跨设备同步：AI 解读保留，元数据 LWW，删除写墓碑。"""
+        self.a.gh_fav_add({
+            "repo": "acme/demo", "name": "acme/demo", "desc": "演示",
+            "stars": 10, "lang": "Python", "topics": ["ai"], "ai": "解读",
+        })
+        self.assertTrue(is_dirty(self.a))
+        a_rev = self.a.snapshot_rows()["gh_favs"][0]["rev_at"]
+        res = run_once(self.a, "push", client=self.cloud)
+        self.assertEqual(res["favs"], 1)
+        self.assertFalse(is_dirty(self.a))
+
+        out = run_once(self.b, "pull", client=self.cloud)
+        self.assertEqual(out["favs"], 1)
+        self.assertFalse(is_dirty(self.b))    # 刚拉下来的收藏不算本机待上传
+        got = self.b.gh_fav_get("acme/demo")
+        self.assertEqual(got["ai"], "解读")
+        self.assertEqual(got["topics"], ["ai"])
+
+        # B 更新元数据：只改字段，已生成的 AI 解读不能被清掉。
+        # 跨机 HLC 不可控，测试里显式把 B 的版本推到 A 之后（确定性 LWW）。
+        self.b.gh_fav_add({"repo": "acme/demo", "name": "acme/demo-b",
+                           "stars": 99, "topics": ["ai"]})
+        self.assertEqual(self.b.gh_fav_get("acme/demo")["ai"], "解读")
+        b_rev = int(a_rev) + 1_000_000
+        self.b._db.execute(
+            "UPDATE gh_favs SET rev_at = ?, updated_at = ? WHERE repo = ?",
+            (b_rev, b_rev, "acme/demo"))
+        self.b._db.commit()
+        run_once(self.b, "push", client=self.cloud)
+        out = run_once(self.a, "pull", client=self.cloud)
+        self.assertEqual(out["favs"], 1)
+        self.assertEqual(self.a.gh_fav_get("acme/demo")["stars"], 99)
+
+        # A 删除：墓碑晚于 B 的更新，B 拉取后也消失（墓碑参与 LWW）
+        self.a.gh_fav_remove("acme/demo")
+        self.a._db.execute(
+            "UPDATE gh_favs SET rev_at = ?, updated_at = ? WHERE repo = ?",
+            (b_rev + 1000, b_rev + 1000, "acme/demo"))
+        self.a._db.commit()
+        self.assertTrue(is_dirty(self.a))
+        run_once(self.a, "push", client=self.cloud)
+        out = run_once(self.b, "pull", client=self.cloud)
+        self.assertEqual(out["favs"], 1)
+        self.assertIsNone(self.b.gh_fav_get("acme/demo"))
 
     def test_push_failure_records_error(self):
         self.a.add_note(title="x")

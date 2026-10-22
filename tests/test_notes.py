@@ -54,6 +54,38 @@ class NoteStorageTest(unittest.TestCase):
         self.assertEqual(self.s.count_notes(), 0)
         self.assertIsNone(self.s.delete_note(n["uid"]))   # 再删幂等
 
+    def test_note_groups_and_folder(self):
+        a = self.s.add_note(title="A", folder="  运维  ")
+        b = self.s.add_note(title="B")
+        self.assertEqual(a["folder"], "运维")
+        self.assertEqual(b["folder"], "")
+        self.assertEqual([(g["name"], g["count"]) for g in self.s.note_group_list()],
+                         [("运维", 1)])
+        empty = self.s.create_note_group("项目")
+        self.assertEqual(empty, {"name": "项目", "count": 0})
+        moved = self.s.update_note(a["uid"], folder="项目")
+        self.assertEqual(moved["folder"], "项目")
+        groups = {g["name"]: g["count"] for g in self.s.note_group_list()}
+        self.assertEqual(groups, {"项目": 1})
+        self.assertEqual(self.s.note_ungrouped_count(), 1)
+
+        # 删分组：组内笔记移回未分组，且作为一次本地写推进 rev
+        before_rev = self.s.get_note(a["uid"])["rev"]
+        self.assertEqual(self.s.delete_note_group("项目"), 1)
+        after = self.s.get_note(a["uid"])
+        self.assertEqual(after["folder"], "")
+        self.assertEqual(after["rev"], before_rev + 1)
+        self.assertEqual(self.s.note_group_list(), [])
+        self.assertEqual(self.s.note_ungrouped_count(), 2)
+
+    def test_folder_participates_in_sync_rows(self):
+        n = self.s.add_note(title="同步分组", folder="运维")
+        row = next(r for r in self.s.snapshot_rows()["notes"] if r["uid"] == n["uid"])
+        self.assertEqual(row["folder"], "运维")
+        self.s.update_note(n["uid"], folder="")
+        self.s.apply_remote_note(row)
+        self.assertEqual(self.s.get_note(n["uid"])["folder"], "运维")
+
     def test_views_and_tags(self):
         import datetime
         a = self.s.add_note(title="老", tags="git,效率")
@@ -192,6 +224,29 @@ class NoteApiTest(unittest.TestCase):
         self.assertTrue(d["ok"])
         with self.assertRaises(ApiError):
             self.call("GET", f"/api/notes/{uid}")
+
+    def test_note_groups_api(self):
+        _, d = self.call("POST", "/api/notes", {"title": "A", "folder": "运维"})
+        uid = d["note"]["uid"]
+        _, d = self.call("GET", "/api/notes")
+        self.assertEqual(d["items"][0]["folder"], "运维")
+        self.assertEqual(d["groups"], [{"name": "运维", "count": 1}])
+        self.assertEqual(d["ungrouped"], 0)
+
+        _, d = self.call("POST", "/api/notes/groups", {"name": "项目"})
+        self.assertEqual(d["group"], {"name": "项目", "count": 0})
+        _, d = self.call("PUT", f"/api/notes/{uid}", {"folder": "项目"})
+        self.assertEqual(d["note"]["folder"], "项目")
+        _, d = self.call("DELETE", "/api/notes/groups", {"name": "项目"})
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["moved"], 1)
+        self.assertEqual(d["groups"], [])
+        self.assertEqual(d["ungrouped"], 1)
+        _, d = self.call("GET", f"/api/notes/{uid}")
+        self.assertEqual(d["note"]["folder"], "")
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", "/api/notes/groups", {"name": " "})
+        self.assertEqual(ctx.exception.status, 400)
 
     def test_search_includes_notes(self):
         self.call("POST", "/api/notes", {"title": "量子波动速读", "body": "笔记正文"})

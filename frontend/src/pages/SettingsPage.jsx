@@ -951,6 +951,8 @@ export default function SettingsPage({
       <NotifyPanel
         notify={s.notify}
         setNotify={setNotify}
+        mailPass={mailPass}
+        passClear={mailPassClear}
       />
     ),
     mail: () => (
