@@ -62,6 +62,17 @@ class GlobalSyncEntryContractTest(unittest.TestCase):
             self.assertIn("vigil-sync-done", read("frontend", "src", "pages", name), name)
 
 
+class TopBarCalendarEntryTest(unittest.TestCase):
+    """顶栏日期胶囊和首页日期徽章共用同一套日历弹层。"""
+
+    def test_topbar_date_opens_calendar(self):
+        topbar = read("frontend", "src", "components", "TopBar.jsx")
+        self.assertIn("import('./CalendarPanel.jsx')", topbar)
+        self.assertIn("className=\"top-date\"", topbar)
+        self.assertIn("setCalSeen(true); setCalOpen(true)", topbar)
+        self.assertIn("<CalendarPanel open={calOpen}", topbar)
+
+
 class MonitorDetailEntryTest(unittest.TestCase):
     def test_detail_page_registered_and_search_deep_links(self):
         routes = read("frontend", "src", "lib", "routes.js")

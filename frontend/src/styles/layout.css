@@ -231,9 +231,20 @@
 
 .top-date {
   margin-left: auto; display: flex; align-items: center; gap: 8px;
+  flex: none; white-space: nowrap;
   background: var(--card); border: 1px solid var(--border); border-radius: 19px;
   padding: 7px 15px; font-size: 13px; color: var(--text2);
   font-variant-numeric: tabular-nums;
+  font-family: inherit; line-height: 1.6; cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  transition: background var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease),
+              color var(--dur-fast) var(--ease);
+}
+.top-date:hover { background: var(--hover); border-color: var(--soft-border); color: var(--text); }
+.top-date:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  outline-offset: 2px;
 }
 
 /* ---------- 顶栏全局云同步（右上角，紧挨设置） ----------

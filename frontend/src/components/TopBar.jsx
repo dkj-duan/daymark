@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import { Badge, Dropdown, Spin } from 'antd';
 import {
   ApiOutlined, BellOutlined, BookOutlined, BulbFilled, BulbOutlined,
@@ -13,6 +13,9 @@ import GlobalSync from './GlobalSync.jsx';
 import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
 import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
 
+/* 日历弹层按需加载：只有点顶栏日期时才拉，不拖慢首屏 */
+const CalendarPanel = React.lazy(() => import('./CalendarPanel.jsx'));
+
 /* 搜索结果里文件条目的图标配色，与文件库磁贴的类型色一致 */
 const FILE_TYPE_COLOR = {
   doc: 'var(--primary)', img: 'var(--green)', video: 'var(--purple)',
@@ -24,6 +27,8 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
   const [panel, setPanel] = useState(null);
   const [notices, setNotices] = useState(null);
   const [open, setOpen] = useState(false);
+  const [calOpen, setCalOpen] = useState(false);
+  const [calSeen, setCalSeen] = useState(false);   // 首次打开后保持挂载，关闭动画才在
   const boxRef = useRef(null);
   const now = new Date();
   const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
@@ -403,7 +408,15 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
         )}
       </div>
 
-      <span className="top-date"><CalendarOutlined /> {dateText}</span>
+      <button
+        type="button"
+        className="top-date"
+        title="打开日历"
+        aria-label="打开日历"
+        onClick={() => { setCalSeen(true); setCalOpen(true); }}
+      >
+        <CalendarOutlined /> {dateText}
+      </button>
 
       <div className="top-actions">
         <Dropdown
@@ -471,6 +484,12 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
           <SettingOutlined style={{ fontSize: 16, color: 'var(--text2)' }} />
         </button>
       </div>
+
+      {calSeen && (
+        <Suspense fallback={null}>
+          <CalendarPanel open={calOpen} onClose={() => setCalOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }
