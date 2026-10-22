@@ -14,7 +14,8 @@ import ProfilePanel from './settings/panels/ProfilePanel.jsx';
 import AppearancePanel from './settings/panels/AppearancePanel.jsx';
 import HotkeysPanel from './settings/panels/HotkeysPanel.jsx';
 import DailyPanel from './settings/panels/DailyPanel.jsx';
-import ReportAiPanel from './settings/panels/ReportAiPanel.jsx';
+import DevlogPanel from './settings/panels/DevlogPanel.jsx';
+import ReportsPanel from './settings/panels/ReportsPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
 import { SshAiPanel, NotesAiPanel, NovelAiPanel, GithubAiPanel, FilesAiPanel, TranslateAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
@@ -26,7 +27,7 @@ import SyncPanel from './settings/panels/SyncPanel.jsx';
 import SecurityPanel from './settings/panels/SecurityPanel.jsx';
 
 /** 深链 section → 合法页签名。
- *  旧键走别名（devlog/weekly → report-ai、report → daily）；
+ *  旧键走别名（report-ai/weekly → reports、report → daily）；
  *  不认识的键（包括已删除的功能页，如 snips）一律回落「个人资料」——
  *  以前这里只校验初始值、effect 里直接 setSection，旧链接会落到 panels[未知]()
  *  直接白屏「页面出错了」（2026-10 删截图库时踩到）。 */
@@ -105,7 +106,6 @@ export default function SettingsPage({
   const [avatarUrl, setAvatarUrl] = useState('');
   const [avatarBusy, setAvatarBusy] = useState(false);
   const avatarInputRef = useRef(null);
-  const [tpl, setTpl] = useState('');
   const [providers, setProviders] = useState([]);
   const [saving, setSaving] = useState(false);
   const [hotkeySaving, setHotkeySaving] = useState(false);
@@ -134,11 +134,9 @@ export default function SettingsPage({
         snip_hotkey_enabled: d.app?.snip_hotkey_enabled !== false,
         snip_hotkey: d.app?.snip_hotkey || 'ctrl+shift+s',
       });
-      setTpl(d.report?.weekly_template || '');
       setBaseline({
         data: JSON.stringify(d),
         name: d.profile?.name || '',
-        tpl: d.report?.weekly_template || '',
       });
     }).catch((e) => message.error(e.message));
     api('GET', '/api/data-dir').then(setDataDir).catch(() => {});
@@ -149,11 +147,10 @@ export default function SettingsPage({
     if (!s || !baseline) return false;
     return JSON.stringify(s) !== baseline.data
       || name !== baseline.name
-      || tpl !== baseline.tpl
       || !!mailPass || mailPassClear || !!uiPass
       || !!ghToken.trim() || ghTokenClear
       || syncAkDirty || syncSkDirty;
-  }, [s, baseline, name, tpl, mailPass, mailPassClear, uiPass, ghToken, ghTokenClear,
+  }, [s, baseline, name, mailPass, mailPassClear, uiPass, ghToken, ghTokenClear,
       syncAkDirty, syncSkDirty]);
 
   const loadSyncStatus = useCallback(() => {
@@ -188,7 +185,6 @@ export default function SettingsPage({
   const setMail = (patch) => setS((old) => ({ ...old, notify: { ...old.notify, email: { ...old.notify.email, ...patch } } }));
   const setReport = (patch) => setS((old) => ({ ...old, report: { ...old.report, ...patch } }));
   /** 报告提示词侧（report.llm） */
-  const setReportLlm = (patch) => setS((old) => ({ ...old, report: { ...old.report, llm: { ...(old.report.llm ?? {}), ...patch } } }));
   /** LLM 连接注册表（llm 域）：多厂商多 key + 全局调用参数 */
   const setLlmReg = (patch) => setS((old) => ({ ...old, llm: { ...(old.llm ?? {}), ...patch } }));
   /** 删除模型连接后联动清空各场景对它的引用（ai.<scene>.connection_id /
@@ -570,6 +566,7 @@ export default function SettingsPage({
           draft_template: devlog.draft_template || '',
           prompt: devlog.prompt || '',
           examples: devlog.examples || '',
+          llm: devlog.llm || {},
         },
         sync: buildSyncPayload(),
         llm: {
@@ -600,7 +597,18 @@ export default function SettingsPage({
           weekly_day: report.weekly_day ?? 5,
           weekly_time: report.weekly_time || '18:00',
           email_enabled: !!report.email_enabled,
-          weekly_template: tpl,
+          weekly_enabled: report.weekly_enabled !== false,
+          weekly_template: report.weekly_template || '',
+          monthly_enabled: report.monthly_enabled !== false,
+          monthly_time: report.monthly_time || '09:00',
+          monthly_template: report.monthly_template || '',
+          quarterly_enabled: report.quarterly_enabled !== false,
+          quarterly_time: report.quarterly_time || '09:00',
+          quarterly_template: report.quarterly_template || '',
+          annual_enabled: report.annual_enabled !== false,
+          annual_time: report.annual_time || '09:00',
+          annual_template: report.annual_template || '',
+          llm_by_kind: report.llm_by_kind || {},
           llm: {
             enabled: !!reportLlm.enabled,
             connection_id: reportLlm.connection_id || '',
@@ -725,11 +733,9 @@ export default function SettingsPage({
         snip_hotkey_enabled: d.app?.snip_hotkey_enabled !== false,
         snip_hotkey: d.app?.snip_hotkey || 'ctrl+shift+s',
       });
-      setTpl(d.report?.weekly_template || '');
       setBaseline({
         data: JSON.stringify(d),
         name: d.profile?.name || '',
-        tpl: d.report?.weekly_template || '',
       });
       onSaved?.();
     } catch (e) { message.error(e.message); }
@@ -862,16 +868,18 @@ export default function SettingsPage({
     daily: () => (
       <DailyPanel report={report} setReport={setReport} />
     ),
-    'report-ai': () => (
-      <ReportAiPanel
+    devlog: () => (
+      <DevlogPanel
         devlog={devlog}
         setDevlog={setDevlog}
+        legacyLlm={reportLlm}
+        connections={llmReg.connections ?? []}
+      />
+    ),
+    reports: () => (
+      <ReportsPanel
         report={report}
         setReport={setReport}
-        tpl={tpl}
-        setTpl={setTpl}
-        reportLlm={reportLlm}
-        setReportLlm={setReportLlm}
         connections={llmReg.connections ?? []}
       />
     ),

@@ -18,7 +18,7 @@ import {
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined, FireOutlined, CalendarOutlined,
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
   ThunderboltOutlined, FolderOpenOutlined, AimOutlined, HourglassOutlined,
-  LockOutlined,
+  LockOutlined, FundProjectionScreenOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -29,6 +29,7 @@ const ico = (C) => createElement(C);
 export const PAGES = {
   home: { hash: '#/', label: '首页', icon: ico(HomeOutlined) },
   records: { hash: '#/records', label: '记录', icon: ico(FileTextOutlined) },
+  reports: { hash: '#/reports', label: '报告', tip: '周期报告', icon: ico(FundProjectionScreenOutlined) },
   notes: { hash: '#/notes', label: '笔记', icon: ico(EditOutlined) },
   novel: { hash: '#/novel', label: '小说', icon: ico(BookOutlined) },
   todo: { hash: '#/todo', label: '待办', icon: ico(CheckSquareOutlined) },
@@ -66,7 +67,7 @@ export const PAGES = {
    剪贴板已收进工具箱：热键小窗 + 顶栏搜索是主入口，全量历史页低频。
    分组只在这里定义一次——侧栏渲染、AGENTS 的落点表都读它，别再手写第二份顺序。 */
 export const NAV_GROUPS = [
-  { title: '日常', keys: ['home', 'records', 'todo', 'notes'] },
+  { title: '日常', keys: ['home', 'records', 'reports', 'todo', 'notes'] },
   { title: '创作', keys: ['novel'] },
   { title: '工作台', keys: ['git', 'trending', 'auto', 'ssh', 'sites', 'toolbox'] },
 ];
@@ -232,6 +233,12 @@ export function parseHashRoute() {
       const fm = (sp.get('focus') || '').match(/^note-([\w\-]{8,64})$/);
       return { page: 'notes', uid: fm ? fm[1] : null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
     }
+    /* 周报曾是记录页的标签：独立报告页上线后旧链一律迁移过去 */
+    if (sp.get('tab') === 'weekly' || sp.get('tab') === 'reports') {
+      return { page: 'reports', kind: 'weekly', period: sp.get('day') || null,
+               refine: sp.get('refine') === '1', current: !sp.get('day'),
+               q: sp.get('q') || null, hl: sp.get('hl') || null };
+    }
     return { page: 'records', tab: sp.get('tab') || null, day: sp.get('day') || null,
              q: sp.get('q') || null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
   }
@@ -335,11 +342,33 @@ export function parseHashRoute() {
   }
   const gm = h.match(/^#\/git\?q=([^&]+)/);
   if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };
-  if (h.startsWith('#/generate') || h.startsWith('#/reports')) {
+  /* 报告独立菜单：kind/period 由左侧报告库与周期导航共同决定 */
+  const rp = h.match(/^#\/reports(?:\?(.*))?$/);
+  if (rp) {
+    const sp = new URLSearchParams(rp[1] || '');
+    return {
+      page: 'reports',
+      kind: sp.get('kind') || null,
+      period: sp.get('period') || sp.get('day') || null,
+      current: sp.get('current') === '1',
+      refine: sp.get('refine') === '1',
+      q: sp.get('q') || null,
+      hl: sp.get('hl') || null,
+    };
+  }
+  /* 旧「生成周报」入口：落到报告页的本期周报 */
+  if (h.startsWith('#/generate')) {
     const qi = h.indexOf('?');
     const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
-    return { page: 'records', tab: 'weekly', refine: sp.get('refine') === '1',
-             q: sp.get('q'), focus: sp.get('focus') };
+    return {
+      page: 'reports',
+      kind: sp.get('kind') || 'weekly',
+      period: sp.get('period') || null,
+      current: !sp.get('period'),
+      refine: sp.get('refine') === '1',
+      q: sp.get('q') || null,
+      hl: sp.get('hl') || null,
+    };
   }
   const mm = h.match(/^#\/m\/(\d+)/);
   if (mm) return { page: 'monitor', monitorId: Number(mm[1]) };

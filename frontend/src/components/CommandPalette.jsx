@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
+import { kindLabel } from '../lib/reportPeriod.js';
 import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
 
 const TYPE_LABEL = {
@@ -25,7 +26,7 @@ const ACTIONS = [
   { id: 'go-notes', title: '打开笔记', sub: '图文记录 · 跨设备同步', icon: <FileTextOutlined />, href: '#/notes' },
   { id: 'go-novel', title: '打开小说', sub: '书架 · 写作台 · AI 搭子', icon: <BookOutlined />, href: '#/novel' },
   { id: 'go-devlog', title: '打开开发日志', sub: '按天写长文与自动总结', icon: <BookOutlined />, href: '#/devlog' },
-  { id: 'go-generate', title: '打开周报', sub: '生成与精修', icon: <FundProjectionScreenOutlined />, href: '#/generate' },
+  { id: 'go-generate', title: '打开报告', sub: '周报 / 月报 / 季报 / 年报', icon: <FundProjectionScreenOutlined />, href: '#/reports' },
   { id: 'go-todo', title: '打开待办', sub: '任务管理', icon: <CheckSquareOutlined />, href: '#/todo' },
   { id: 'go-clipboard', title: '打开剪贴板', sub: '历史与置顶', icon: <SnippetsOutlined />, href: '#/clipboard' },
   { id: 'go-images', title: '打开图片处理', sub: '压缩 / 变换 / 水印 / 合并', icon: <PictureOutlined />, href: '#/images' },
@@ -56,7 +57,7 @@ const ACTIONS = [
   { id: 'new-todo', title: '新建待办', sub: '跳转到待办并打开表单', icon: <PlusOutlined />, href: '#/todo?new=1' },
   { id: 'new-note', title: '速记今日工作', sub: '回到首页随手记', icon: <FileTextOutlined />, href: '#/' },
   { id: 'open-settings', title: '打开设置', sub: '热键 / 通知 / 数据', icon: <ThunderboltOutlined />, href: '#/settings' },
-  { id: 'refine-report', title: '周报 AI 精修', sub: '压缩 / 补成果 / 拆结构', icon: <RobotOutlined />, href: '#/generate?refine=1' },
+  { id: 'refine-report', title: '报告 AI 精修', sub: '压缩 / 补成果 / 拆结构', icon: <RobotOutlined />, href: '#/reports?refine=1' },
   { id: 'export-data', title: '导出数据', sub: '设置 → 数据与隐私', icon: <CopyOutlined />, href: '#/settings?section=data' },
 ];
 
@@ -127,9 +128,9 @@ export default function CommandPalette({ open, onClose, go }) {
       for (const r of (d.reports || []).slice(0, 3)) {
         out.push({
           id: `report-${r.kind}-${r.period}`, type: 'report', icon: <ProfileOutlined />,
-          title: `${r.kind === 'weekly' ? '周报' : '日报'} · ${r.period}`,
+          title: `${kindLabel(r.kind)} · ${r.period}`,
           sub: '报告归档', detail: searchSnippet(r.excerpt, key, 110),
-          href: `#/records?tab=weekly&day=${r.period}`,
+          href: `#/reports?kind=${r.kind}&period=${encodeURIComponent(r.period)}`,
         });
       }
       for (const p of (d.projects || []).slice(0, 3)) {

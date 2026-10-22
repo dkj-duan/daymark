@@ -296,7 +296,7 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
         { scope, lang, date, repo, ...(regen ? { regen: true } : {}) });
       const mine = (d.items || []).find((x) => x.full_name === repo);
       if (d.llm === 'no_key') {
-        message.info('还没配置 AI：到「设置 → 报告与 AI → GitHub 热榜 AI」添加模型连接');
+        message.info('还没配置 AI：到「设置 → AI 设置 → GitHub 热榜 AI」添加模型连接');
       } else if (mine?.ai) {
         setData((prev) => ({ ...(prev || {}), ...d }));
         setView(mine);                   // 生成成功 → 弹窗卡片展示
@@ -328,7 +328,7 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
       const d = await api('POST', '/api/trending/search-summarize',
         { repo, ...(regen ? { regen: true } : {}) });
       if (d.llm === 'no_key') {
-        message.info('还没配置 AI：到「设置 → 报告与 AI → GitHub 热榜 AI」添加模型连接');
+        message.info('还没配置 AI：到「设置 → AI 设置 → GitHub 热榜 AI」添加模型连接');
       } else if (d.ok && d.item) {
         setView(d.item);
         // 解读结果就地更新：AI 结果列表与收藏列表同步，收藏行后端也已写入
@@ -418,7 +418,7 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
       const d = await api('POST', '/api/trending/ai-search', { q, limit: 20 });
       setAiRes(d);
       if (d.llm === 'no_key') {
-        message.info('还没配 AI（设置 → 报告与 AI → GitHub 热榜 AI），本次按原文关键词直搜');
+        message.info('还没配 AI（设置 → AI 设置 → GitHub 热榜 AI），本次按原文关键词直搜');
       } else if (d.ok && d.items?.length) {
         message.success(`命中 ${d.total} 个项目，展示前 ${d.items.length} 个`);
       }
@@ -535,7 +535,7 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
             <div className="trend-body switch-enter" ref={bodyRef}>
               {aiRes?.plan?.note && <div className="trend-note">🧭 {aiRes.plan.note}</div>}
               {aiRes?.llm === 'no_key' && (
-                <div className="trend-note">未配置 AI（设置 → 报告与 AI → GitHub 热榜 AI），本次按原文关键词直搜</div>
+                <div className="trend-note">未配置 AI（设置 → AI 设置 → GitHub 热榜 AI），本次按原文关键词直搜</div>
               )}
               {!!aiRes?.error && <div className="trend-note">搜索失败：{aiRes.error}</div>}
               {aiItems.length ? (

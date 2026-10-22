@@ -20,6 +20,8 @@ import traceback
 import urllib.error
 import urllib.request
 
+from . import report_period
+
 
 GIT_FIELD_SEP = "\x1f"      # git log 字段分隔
 
@@ -42,9 +44,32 @@ def week_start(d: datetime.date) -> datetime.date:
 
 # ---------- report 设置 ----------
 
+# 默认值单源：定时任务/设置页/构建层都读这里，避免调用点各写一份 09:00/18:00
+REPORT_DEFAULTS = {
+    "daily_time": "22:00",
+    "weekly_enabled": True,
+    "weekly_day": 5,
+    "weekly_time": "18:00",
+    "monthly_enabled": True,
+    "monthly_time": "09:00",
+    "quarterly_enabled": True,
+    "quarterly_time": "09:00",
+    "annual_enabled": True,
+    "annual_time": "09:00",
+    "email_enabled": False,
+    "weekly_template": "",
+    "monthly_template": "",
+    "quarterly_template": "",
+    "annual_template": "",
+}
+
+
 def report_settings(storage) -> dict:
     value = storage.get_setting("report", {})
-    return value if isinstance(value, dict) else {}
+    out = dict(REPORT_DEFAULTS)
+    if isinstance(value, dict):
+        out.update(value)
+    return out
 
 
 # ---------- git 收集 ----------
@@ -393,11 +418,12 @@ def build_daily(storage, day: str) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
-def _weekly_work_md(entries: list) -> str:
-    """一周工作正文：按项目/主题归纳，**不要**按天罗列流水账。
+def _grouped_work_md(entries: list, *, per_project_cap=None, total_cap=None,
+                     with_counts=False, empty_text="本周暂无工作记录。") -> str:
+    """按项目/主题归纳工作正文；长周期只做确定性压缩，不按天罗列流水账。
 
-    手动记录归「工作记录」，git 提交按项目分组；同项目多条保留要点行，
-    供 LLM 再合并，也保证无模型时仍是「周总结」而不是「七篇日记」。
+    周报保持原有输出（无上限、无计数）；月/季/年与缺口摘要通过 cap 控制进
+    LLM 的体量，超出部分显式写「另有 N 条」，不静默丢数据。
     """
     from collections import OrderedDict
     groups: "OrderedDict[str, list]" = OrderedDict()
@@ -411,12 +437,13 @@ def _weekly_work_md(entries: list) -> str:
             key = "工作记录"
         groups.setdefault(key, []).append(e)
     if not groups:
-        return "本周暂无工作记录。"
+        return empty_text
     parts = []
+    used = 0
     for name, items in groups.items():
-        parts.append(f"**{name}**")
         # 同主题提交按内容去重（同一句话别重复三遍）
         seen = set()
+        lines = []
         for e in items:
             line = _entry_line(e)
             # 分组标题已是项目名，行内不再重复「**项目**：」
@@ -427,22 +454,154 @@ def _weekly_work_md(entries: list) -> str:
             if key in seen:
                 continue
             seen.add(key)
-            parts.append(line if line.startswith("- ") else f"- {line}")
+            lines.append(line if line.startswith("- ") else f"- {line}")
+        heading = f"**{name}**（{len(lines)} 条）" if with_counts else f"**{name}**"
+        parts.append(heading)
+        if per_project_cap is not None:
+            extra = max(0, len(lines) - per_project_cap)
+            lines = lines[:per_project_cap]
+        else:
+            extra = 0
+        for line in lines:
+            if total_cap is not None and used >= total_cap:
+                parts.append("- （其余记录未展开）")
+                return "\n".join(parts).strip()
+            parts.append(line)
+            used += 1
+        if extra:
+            parts.append(f"- （另有 {extra} 条未展开）")
         parts.append("")
     return "\n".join(parts).strip()
 
 
-def build_weekly(storage, start: datetime.date, template: str = None) -> str:
+def _weekly_work_md(entries: list) -> str:
+    """一周工作正文：保持原有输出，供既有测试/调用方使用。"""
+    return _grouped_work_md(entries)
+
+
+# ---------- 生成范围（工作/个人项目） ----------
+
+def _resolve_scope(storage, scope=None, project_ids=None) -> dict:
+    """把 scope 参数解析成稳定的项目集合。
+
+    mode:
+    - work（默认/自动报告）：所有工作项目 + 未归属记录
+    - all：所有项目（含个人）
+    - custom：仅勾选项目 + 未归属记录
+    项目被删除后遗留的条目按「未归属」保留，避免删项目导致历史报告少内容。
+    """
+    projects = storage.list_report_projects()
+    by_id = {p["id"]: p for p in projects}
+    mode = str(scope or "work").strip().lower()
+    if mode not in ("work", "all", "custom"):
+        mode = "work"
+    if mode == "all":
+        selected = sorted(by_id)
+    elif mode == "custom":
+        chosen = set()
+        for raw in project_ids or []:
+            try:
+                pid = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if pid in by_id:
+                chosen.add(pid)
+        selected = sorted(chosen)
+    else:
+        mode = "work"
+        selected = sorted(
+            pid for pid, p in by_id.items()
+            if (p.get("category") or "work") != "personal")
+    return {
+        "mode": mode,
+        "project_ids": selected,
+        "all_project_ids": sorted(by_id),
+        "projects": [
+            {"id": pid, "name": by_id[pid]["name"],
+             "category": by_id[pid].get("category") or "work"}
+            for pid in selected
+        ],
+        "include_untracked": True,
+    }
+
+
+def scope_meta(resolved: dict) -> dict:
+    """对外落库的 scope（不含内部全量 id 列表）。"""
+    return {
+        "mode": resolved.get("mode") or "work",
+        "project_ids": list(resolved.get("project_ids") or []),
+        "projects": list(resolved.get("projects") or []),
+        "include_untracked": True,
+    }
+
+
+def _scope_entries(storage, start_day: str, end_day: str, resolved: dict) -> list:
+    rows = storage.report_entries(start_day=start_day, end_day=end_day)
+    all_ids = set(resolved.get("all_project_ids") or [])
+    selected = set(resolved.get("project_ids") or [])
+    out = []
+    for e in rows:
+        pid = e.get("project_id")
+        # 未归属（含已删除项目的孤儿条目）始终保留
+        if not pid or pid not in all_ids or pid in selected:
+            out.append(e)
+    return out
+
+
+def _parse_report_meta(raw) -> dict:
+    try:
+        data = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _scope_compatible(saved_scope, resolved: dict, projects_by_id: dict) -> bool:
+    """已存档子报告的范围是否可直接引用。
+
+    work/all 比较的是「口径」而不只是 id 快照：后来新增的工作项目不影响旧月报
+    被引用；但旧月报里若已有项目被改成 personal，就不能再进自动季报。
+    """
+    if not isinstance(saved_scope, dict):
+        return False
+    saved_mode = str(saved_scope.get("mode") or "")
+    cur_mode = str(resolved.get("mode") or "")
+    if saved_mode == cur_mode == "all":
+        return True
+    if saved_mode == cur_mode == "custom":
+        try:
+            return (sorted(int(x) for x in (saved_scope.get("project_ids") or []))
+                    == sorted(int(x) for x in (resolved.get("project_ids") or [])))
+        except (TypeError, ValueError):
+            return False
+    if saved_mode == cur_mode == "work":
+        ids = saved_scope.get("project_ids") or []
+        for pid in ids:
+            try:
+                pid = int(pid)
+            except (TypeError, ValueError):
+                continue
+            project = projects_by_id.get(pid)
+            if project and (project.get("category") or "work") == "personal":
+                return False
+        return True
+    return False
+
+
+def build_weekly(storage, start: datetime.date, template: str = None,
+                 scope=None, project_ids=None) -> str:
     """start 为周一。周报 = **一周的总结**（按项目归纳），不是每天的日记。
 
     占位符：{{range}} 周期 · {{overview}} 概览 · {{work}} 本周工作（按项目）·
     {{todos}} 完成待办 · {{monitor}} 监控概况。
     兼容旧模板：{{days}} 等价 {{work}}+{{todos}}。
     template 为空时回落到设置里保存的 weekly_template，再回落到内置模板。
+    scope/project_ids：手动生成时的项目范围；默认 work（个人项目不进自动报告）。
     """
     end = start + datetime.timedelta(days=6)
     s_day, e_day = day_str(start), day_str(end)
-    entries = storage.report_entries(start_day=s_day, end_day=e_day)
+    resolved = _resolve_scope(storage, scope=scope, project_ids=project_ids)
+    entries = _scope_entries(storage, s_day, e_day, resolved)
 
     n_git = sum(1 for e in entries if e["source"] == "git")
     n_manual = sum(1 for e in entries if e["source"] == "manual")
@@ -582,8 +741,14 @@ def md_to_html(md: str) -> str:
 
 def report_email_html(kind: str, md: str) -> str:
     body = md_to_html(md)
-    title = "工作日报" if kind == "daily" else "工作周报"
-    sub = "今日工作记录汇总" if kind == "daily" else "本周工作记录汇总"
+    title = f"工作{report_period.kind_label(kind)}"
+    sub = {
+        "daily": "今日工作记录汇总",
+        "weekly": "本周工作记录汇总",
+        "monthly": "本月工作记录汇总",
+        "quarterly": "本季度工作记录汇总",
+        "annual": "本年度工作记录汇总",
+    }.get(kind, "工作记录汇总")
     # 单色深底页头（不用渐变）；正文各节间距、配色随 md_to_html 一并重写
     return f"""<!doctype html><html><body style="margin:0;padding:0;background:#f4f6f9;">
 <div style="padding:24px 12px;">

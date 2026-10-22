@@ -44,6 +44,18 @@ class SettingsPayloadContractTest(unittest.TestCase):
                     f"{scene} 的 payload 既没有 ...spread 又漏了字段 {missing}"
                     "（漏了就会「保存后还是旧值」）")
 
+    def test_period_report_settings_are_sent(self):
+        """月/季/年开关、时刻与模板不在手写 payload 里就保存不生效。"""
+        src = JS.read_text(encoding="utf-8")
+        for token in ("weekly_enabled:", "monthly_enabled:", "quarterly_enabled:",
+                      "annual_enabled:", "monthly_time:", "quarterly_time:",
+                      "annual_time:", "monthly_template:", "quarterly_template:",
+                      "annual_template:", "llm_by_kind:"):
+            self.assertIn(token, src, f"report payload 漏了 {token}")
+        # 开发日志自己的 AI 连接/模型/文风也必须进 devlog payload
+        self.assertIn("llm: devlog.llm || {}", src,
+                      "devlog payload 漏了 llm（日志独立 AI 配置不会保存）")
+
     def test_new_agent_limits_are_sent(self):
         """四个智能体上限必须显式在 payload 里（这次踩过的坑）。"""
         parts = re.split(r"\n          (ssh|notes|novel|github|files|translate|auto): \{",

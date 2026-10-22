@@ -266,7 +266,7 @@ class GenerateLlmTest(DevlogBase):
         self.assertIn("真实的一条工作", seen["md"])
 
     def test_structure_broken_falls_back_to_template(self):
-        reports.llm_refine = lambda md, ins, cfg, history=None: ("随便写点别的", None)
+        reports.llm_refine = lambda md, ins, cfg, history=None, **kw: ("随便写点别的", None)
         res = devlog.generate(self.st, self.today)
         self.assertEqual(res["source"], "template")
         self.assertIn("四段结构", res["llm_error"])
@@ -290,7 +290,7 @@ class GenerateLlmTest(DevlogBase):
         self.assertIn("纠错", seen[1], "重试必须带上结构纠错提示")
 
     def test_llm_error_falls_back(self):
-        reports.llm_refine = lambda md, ins, cfg, history=None: (None, "429 Too Many Requests")
+        reports.llm_refine = lambda md, ins, cfg, history=None, **kw: (None, "429 Too Many Requests")
         res = devlog.generate(self.st, self.today)
         self.assertEqual(res["source"], "template")
         self.assertEqual(res["llm_error"], "429 Too Many Requests")

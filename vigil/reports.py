@@ -52,9 +52,26 @@ from .reports_build import (
     _weekly_work_md,
     build_weekly,
     DEFAULT_WEEKLY_TEMPLATE,
+    REPORT_DEFAULTS,
+    scope_meta,
     md_to_html,
     report_email_html,
 )
+from .reports_periodic import (
+    build_periodic_report,
+    period_has_data,
+    build_monthly,
+    build_quarterly,
+    build_annual,
+    DEFAULT_MONTHLY_TEMPLATE,
+    DEFAULT_QUARTERLY_TEMPLATE,
+    DEFAULT_ANNUAL_TEMPLATE,
+)
+from . import report_period
+from .reports_prompts import (
+    DEFAULT_EXAMPLES, DEFAULT_WEEKLY_EXAMPLE, SYSTEM_BASE as _SYSTEM_BASE,
+)
+from .report_llm import report_kind_llm_config
 
 
 # 读超时默认：30s 对 gen_bible/整章生成不够（输出还没吐完就被掐）。
@@ -150,54 +167,6 @@ HARD_RULE = (
 )
 
 
-# 三套 system：weekly（周报润色）/ refine（精修与开发日志成文）/ test（连通测试）。
-# 日报固定走模板，不进 LLM。
-_SYSTEM_BASE = {
-    "weekly": (
-        "你是工作汇报助手。把给定的**一周素材**改写成面向汇报的中文**周总结**"
-        "（不是按天流水账的日记）。\n"
-        "写作方式：\n"
-        "1. 以「这一周做成了什么」为主线，按项目或主题归纳，同一件事的多条提交/记录合并成要点；\n"
-        "2. 禁止输出「周一/周二」或「M月D日」作为正文主结构，也禁止「已完成/进行中」"
-        "「下周计划」「本周目标」等模板未要求的小节；\n"
-        "3. 保持输入模板的章节骨架与全部事实，不得新增事实、不得编造进度或结论；\n"
-        "4. 只输出完整 Markdown 正文，不要解释过程。"
-    ),
-    "refine": (
-        "你是日迹 Daymark 的工作汇报助手。根据用户指令改写给定的报告正文。"
-        "只输出改写后的完整 Markdown 报告，不要解释过程、不要前后缀说明。"
-        "保留真实事实，不要编造未出现的工作；除非指令明确要求，否则保持章节结构。"
-        "不要自行增加「已完成 / 进行中」等状态分组小节；周报应是周维度总结，而非按天罗列。"
-    ),
-    "test": "你是连接测试助手。只回复两个字：成功",
-}
-
-
-# few-shot 参考样例（用户可在设置里改）：教模型「周总结」长什么样，而不是日记。
-DEFAULT_WEEKLY_EXAMPLE = """# 工作周报 · 2026-01-05 ~ 2026-01-11
-
-**概览**：12 个提交 · 覆盖 3 个项目 · 完成 3 项待办
-
-## 本周工作
-**日迹桌面端**
-- 完成文件库 2.0：双视图、全局上传进度、跨设备同步与分享签名链接
-- 主包体积通过路由级代码分割从 919KB 降到 205KB
-- 修复打包依赖与提醒弹窗焦点问题，桌面版 AI 模型可用
-
-**灵藤元境**
-- 审核链路加固：溯源、缩略图、机审配置与 Docker 卷持久化
-
-**数字花艺**
-- 调整 OSS 下载链接策略：匿名可访问 / 凭证访问需登录
-
-## 完成待办
-- 灵藤元境二期：开发审核功能
-
-## 运行与风险
-期间无故障事件，核心站点近 24h 在线率 100%。
-"""
-
-
 def _clamp_cfg_num(value, lo, hi, default):
     try:
         v = float(value)
@@ -227,7 +196,7 @@ def llm_params(cfg: dict) -> dict:
 
 
 def build_system(kind: str, cfg: dict) -> str:
-    """按场景 + 用户画像拼 system prompt。kind: weekly|refine|test。"""
+    """按场景 + 用户画像拼 system prompt。kind: 周期报告|refine|test。"""
     cfg = cfg or {}
     parts = [_SYSTEM_BASE.get(kind, _SYSTEM_BASE["weekly"])]
     role = str(cfg.get("persona_role") or "").strip()[:80]
@@ -261,11 +230,12 @@ def strip_code_fence(text: str) -> str:
     return body.strip("\r\n").strip()
 
 
-def keeps_report_structure(template: str, result: str) -> bool:
+def keeps_report_structure(template: str, result: str, kind: str = "weekly") -> bool:
     """润色结果必须保住模板骨架：H1 + 足够多的 ## 章节，且不能短得离谱。
 
     同时拒绝「自创状态小节」：模板没有的 ##（如 已完成 / 进行中 / 下周计划）
-    出现且原章节标题大量丢失时，视为跑偏。"""
+    出现且原章节标题大量丢失时，视为跑偏。周报额外要求标题日期锚点仍在；
+    月/季/年标题允许改写，只看章节骨架。"""
     if not result or not result.strip():
         return False
     t = (template or "").strip()
@@ -275,8 +245,8 @@ def keeps_report_structure(template: str, result: str) -> bool:
     t_h1 = re.search(r"^#\s+(.+)$", t, re.M)
     if t_h1:
         title = t_h1.group(1).strip()
-        # 标题允许改写措辞，但日期/主关键词应还在
-        date_m = re.search(r"\d{4}-\d{2}-\d{2}", title)
+        # 周报标题的日期锚点是硬要求；长周期允许改写标题，只校验章节骨架
+        date_m = re.search(r"\d{4}-\d{2}-\d{2}", title) if kind == "weekly" else None
         if date_m and date_m.group(0) not in r:
             return False
         if not date_m and title and title not in r and len(title) >= 4:
@@ -910,13 +880,14 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
     return None, _error_text(last_err) if last_err else "LLM 调用失败"
 
 
-def _few_shot_block(cfg: dict) -> str:
+def _few_shot_block(cfg: dict, kind: str = "weekly") -> str:
     """设置里的参考样例 → user 消息前缀（few-shot 比空描述有效得多）。
 
-    未自定义时回落 DEFAULT_WEEKLY_EXAMPLE，让模型默认学会「周总结」而非日记。"""
+    每类报告有自己的内置样例；用户覆盖为空时按 kind 回落，不再拿周报样例
+    去教月报/季报/年报。"""
     ex = str((cfg or {}).get("examples") or "").strip()[:8000]
     if not ex:
-        ex = DEFAULT_WEEKLY_EXAMPLE.strip()
+        ex = str(DEFAULT_EXAMPLES.get(kind) or DEFAULT_WEEKLY_EXAMPLE).strip()
     if not ex:
         return ""
     return f"【参考范例（只学结构与语气，禁止照抄事实）】\n{ex}\n\n"
@@ -937,8 +908,9 @@ def _split_segments(md: str) -> list:
     return segs or [md]
 
 
-def _polish_once(md: str, system: str, cfg: dict, note: str = "") -> tuple:
-    user = f"{_few_shot_block(cfg)}【当前报告】\n{md}{note}"
+def _polish_once(md: str, system: str, cfg: dict, note: str = "",
+                 kind: str = "weekly") -> tuple:
+    user = f"{_few_shot_block(cfg, kind)}【当前报告】\n{md}{note}"
     return llm_call(
         [{"role": "system", "content": system},
          {"role": "user", "content": user}],
@@ -1063,14 +1035,14 @@ def llm_polish(md: str, cfg: dict, kind: str = "weekly") -> tuple:
     if kind == "daily":
         return None, None  # 日报固定走模板，不进 LLM
     system = build_system(kind if kind in _SYSTEM_BASE else "weekly", cfg)
-    # 分段润色：周报按 ## 拆开，单段失败保留原文，整体更稳
-    if cfg.get("segmented") and kind == "weekly" and len(md) > 1200:
+    # 分段润色：周期报告按 ## 拆开，单段失败保留原文，整体更稳
+    if cfg.get("segmented") and kind in report_period.REPORT_KINDS and len(md) > 1200:
         segs = _split_segments(md)
         if len(segs) >= 3:
             out_parts, any_ok, first_err = [], False, None
             for seg in segs:
-                polished, err = _polish_once(seg, system, cfg)
-                if polished and keeps_report_structure(seg, polished):
+                polished, err = _polish_once(seg, system, cfg, kind=kind)
+                if polished and keeps_report_structure(seg, polished, kind=kind):
                     out_parts.append(polished)
                     any_ok = True
                 else:
@@ -1081,13 +1053,13 @@ def llm_polish(md: str, cfg: dict, kind: str = "weekly") -> tuple:
                 # 粘在上一行行尾，Markdown 不再当标题，内容会塌进上一个标题里
                 return "\n\n".join(p.strip() for p in out_parts), None
             return None, first_err or "分段润色均未通过结构校验"
-    text, err = _polish_once(md, system, cfg)
+    text, err = _polish_once(md, system, cfg, kind=kind)
     if err or not text:
         return None, err
-    if keeps_report_structure(md, text):
+    if keeps_report_structure(md, text, kind=kind):
         return text, None
-    retry, rerr = _polish_once(md, system, cfg, note=_STRUCT_FIX_NOTE)
-    if retry and keeps_report_structure(md, retry):
+    retry, rerr = _polish_once(md, system, cfg, note=_STRUCT_FIX_NOTE, kind=kind)
+    if retry and keeps_report_structure(md, retry, kind=kind):
         return retry, None
     return None, rerr or "两次润色均未通过结构校验"
 
@@ -1115,7 +1087,8 @@ REFINE_CONTENT_MAX = 8000   # 单条历史正文上限
 
 
 def llm_refine(md: str, instruction: str, cfg: dict, history: list = None,
-               *, storage=None, chat_key: str = "") -> tuple:
+               *, storage=None, chat_key: str = "", few_shot: bool = True,
+               few_shot_kind: str = "weekly") -> tuple:
     """对话式精修报告。history: [{role, content}]；返回 (结果|None, 错误|None)。
 
     带 `storage` 时走统一上下文预算（`context_budget`）：越过临界就把最早的几轮
@@ -1127,7 +1100,8 @@ def llm_refine(md: str, instruction: str, cfg: dict, history: list = None,
     if not (instruction or "").strip():
         return None, "请填写精修要求"
     system = build_system("refine", cfg)
-    body = f"{_few_shot_block(cfg)}【当前报告】\n{md}\n\n【精修要求】\n{instruction.strip()}"
+    few = _few_shot_block(cfg, few_shot_kind) if few_shot else ""
+    body = f"{few}【当前报告】\n{md}\n\n【精修要求】\n{instruction.strip()}"
     hist = []
     for h in (history or [])[-REFINE_HISTORY_MAX:]:
         if not isinstance(h, dict):
@@ -1154,25 +1128,36 @@ def llm_refine(md: str, instruction: str, cfg: dict, history: list = None,
 
 
 def generate(storage, kind: str, period: str, save: bool = True,
-             use_llm=None) -> dict:
-    """生成报告（kind: daily|weekly，period: 日期/周一日期）。
+             use_llm=None, scope=None, project_ids=None,
+             generated_by: str = "manual") -> dict:
+    """生成报告（daily|weekly|monthly|quarterly|annual）。
 
-    返回 {md, template_md, source, llm_error}。
-    - template_md：模板原文，供前端 Diff 对比；
-    - source：template | llm；结构校验失败自动回落 template；
-    - save=False 时不落库（预览确认流）。
-    - 日报（daily）固定走模板，不进 LLM；润色只用于周报。
-
-    use_llm：None 跟随设置里的 llm.enabled；False 本次强制不用润色；
-    True 在已配置 api_key 时尝试润色。
+    - 日报固定模板；周/月/季/年可走 LLM，结构校验失败自动回落模板；
+    - scope/project_ids 控制生成范围（默认 work，个人项目不进自动报告）；
+    - save=False 时不落库（预览确认流）；meta 记录范围、覆盖与来源；
+    - 返回 {md, template_md, source, llm_error, meta}。
     """
-    template_md = build_daily(storage, period) if kind == "daily" else \
-        build_weekly(storage, datetime.date.fromisoformat(period))
+    if kind != "daily" and kind not in report_period.REPORT_KINDS:
+        raise ValueError("不支持的报告类型")
+    meta = {}
+    if kind == "daily":
+        period = str(period or "").strip()
+        template_md = build_daily(storage, period)
+        meta = {"scope": None, "source": "template", "coverage": [],
+                "generated_by": generated_by}
+    else:
+        period = report_period.normalize_period(kind, period)
+        built = build_periodic_report(
+            storage, kind, period, scope=scope, project_ids=project_ids,
+            generated_by=generated_by)
+        template_md = built["template_md"]
+        meta = built["meta"]
     md = template_md
     source = "template"
     err = None
     from .settings_contract import llm_config
-    cfg = llm_config(storage, "report")
+    cfg = llm_config(storage, "report",
+                     scene_cfg=report_kind_llm_config(storage, kind))
     if use_llm is False:
         cfg["enabled"] = False
     elif use_llm is True:
@@ -1181,12 +1166,17 @@ def generate(storage, kind: str, period: str, save: bool = True,
         cfg["enabled"] = False  # 日报固定走模板，不进 LLM
     if cfg.get("enabled") and cfg.get("api_key"):
         polished, err = llm_polish(template_md, cfg, kind=kind)
-        if polished and keeps_report_structure(template_md, polished):
+        if polished and keeps_report_structure(template_md, polished, kind=kind):
             md, source = polished, "llm"
         else:
             err = err or "LLM 输出未通过结构校验，已使用模板"
             print(f"[vigil] LLM 润色失败，使用模板文本：{err}")
+    # source 记「这次是模板还是 LLM 出的稿」；build_source 保留素材来源
+    # （raw / reports / mixed / digest），两个口径别互相覆盖
+    meta["build_source"] = meta.get("source") or "raw"
+    meta["source"] = source
     if save:
-        storage.save_report(kind, period, md)
+        storage.save_report(kind, period, md,
+                            meta=json.dumps(meta, ensure_ascii=False))
     return {"md": md, "template_md": template_md, "source": source,
-            "llm_error": err}
+            "llm_error": err, "meta": meta}

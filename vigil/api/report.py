@@ -8,6 +8,7 @@ import datetime
 import os
 import re
 
+from .. import report_period
 from .common import (
     ApiError,
     _clamp_int,
@@ -23,6 +24,64 @@ class ReportApiMixin:
         if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
             raise ApiError(400, f"{key} 格式应为 YYYY-MM-DD")
         return v or datetime.date.today().strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _report_kind(value=None, default="weekly") -> str:
+        kind = str(value or default).strip().lower()
+        if kind != "daily" and kind not in report_period.REPORT_KINDS:
+            raise ApiError(400, "kind 必须是 daily/weekly/monthly/quarterly/annual")
+        return kind
+
+    @staticmethod
+    def _period_of(kind: str, value=None) -> str:
+        text = str(value or "").strip()
+        if kind == "daily":
+            if text and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+                raise ApiError(400, "period 格式应为 YYYY-MM-DD")
+            return text or datetime.date.today().strftime("%Y-%m-%d")
+        try:
+            return report_period.normalize_period(
+                kind, text or report_period.current_period(kind))
+        except ValueError as e:
+            raise ApiError(400, str(e))
+
+    @staticmethod
+    def _project_ids(query, body=None) -> list:
+        raw = None
+        if isinstance(body, dict) and "project_ids" in body:
+            raw = body.get("project_ids")
+        elif query:
+            raw = query.get("project_ids")
+        if raw is None:
+            return []
+        if not isinstance(raw, (list, tuple)):
+            raw = [raw]
+        out = []
+        for item in raw:
+            for part in str(item or "").split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                try:
+                    out.append(int(part))
+                except ValueError:
+                    raise ApiError(400, "project_ids 必须是整数")
+        return sorted(set(out))
+
+    @staticmethod
+    def _scope_value(value) -> str:
+        scope = str(value or "work").strip().lower()
+        if scope not in ("work", "all", "custom"):
+            raise ApiError(400, "scope 必须是 work/all/custom")
+        return scope
+
+    @staticmethod
+    def _category_value(value) -> str:
+        from ..storage import normalize_project_category
+        cat = str(value or "work").strip().lower()
+        if cat not in ("work", "personal"):
+            raise ApiError(400, "项目类型必须是 work/personal")
+        return normalize_project_category(cat)
 
     def report_entries(self, match, query, body):
         import datetime as _dt
@@ -135,25 +194,38 @@ class ReportApiMixin:
         name = str(body.get("name") or "").strip() or os.path.basename(path) or path
         from ..storage import normalize_author_filter
         author_filter = normalize_author_filter(body.get("author_filter"))
+        category = self._category_value(body.get("category"))
         pid = self.storage.add_report_project(
             name, path, active=bool(body.get("active", True)),
-            author_filter=author_filter)
+            author_filter=author_filter, category=category)
         return 200, {"project": self.storage.get_report_project(pid)}
 
     def report_update_project(self, match, query, body):
         pid = int(match.group(1))
-        if not self.storage.get_report_project(pid):
+        project = self.storage.get_report_project(pid)
+        if not project:
             raise ApiError(404, "项目不存在")
         fields = {}
         if "name" in body:
             fields["name"] = str(body["name"] or "").strip() or None
         if "path" in body:
-            fields["path"] = str(body["path"] or "").strip().strip('"')
+            path = str(body["path"] or "").strip().strip('"')
+            if not path:
+                raise ApiError(400, "仓库路径不能为空")
+            # 只改分类/名称时不重新校验旧路径（网络盘/移动硬盘可能暂时离线）
+            if path != (project.get("path") or ""):
+                if not os.path.isdir(path):
+                    raise ApiError(400, f"目录不存在：{path}")
+                if not os.path.exists(os.path.join(path, ".git")):
+                    raise ApiError(400, "该目录不是 git 仓库（未找到 .git）")
+            fields["path"] = path
         if "active" in body:
             fields["active"] = bool(body["active"])
         if "author_filter" in body:
             from ..storage import normalize_author_filter
             fields["author_filter"] = normalize_author_filter(body.get("author_filter"))
+        if "category" in body:
+            fields["category"] = self._category_value(body.get("category"))
         if fields.get("name") is None and "name" in fields:
             fields.pop("name")
         self.storage.update_report_project(pid, **fields)
@@ -175,54 +247,90 @@ class ReportApiMixin:
         return 200, {"added": added, "error": err,
                      "project": self.storage.get_report_project(pid)}
 
+    @staticmethod
+    def _meta_of(raw) -> dict:
+        try:
+            import json
+            data = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _period_meta(kind: str, period: str) -> dict:
+        try:
+            start, end = report_period.period_bounds(kind, period)
+            label = (report_period.period_title(kind, period) if kind != "daily"
+                     else period)
+        except ValueError:
+            start = end = period
+            label = period
+        return {"label": label, "start_day": start, "end_day": end}
+
     def report_list(self, match, query, body):
         kind = (query.get("kind") or [None])[0]
-        if kind not in (None, "daily", "weekly"):
-            raise ApiError(400, "kind 必须是 daily/weekly")
-        limit = _clamp_int((query.get("limit") or [50])[0], 1, 200, 50)
+        if kind:
+            kind = self._report_kind(kind)
+        limit = _clamp_int((query.get("limit") or [100])[0], 1, 1000, 100)
+        offset = _clamp_int((query.get("offset") or [0])[0], 0, 10 ** 6, 0)
         q = (query.get("q") or [""])[0].strip() or None
-        rows = [{"kind": r["kind"], "period": r["period"], "created_at": r["created_at"],
-                 "excerpt": (r["content_md"] or "")[:220]}
-                for r in self.storage.list_reports(kind=kind, limit=limit, q=q)]
-        return 200, {"reports": rows}
+        rows = []
+        for r in self.storage.list_reports(kind=kind, limit=limit, q=q, offset=offset):
+            item = {"kind": r["kind"], "period": r["period"],
+                    "created_at": r["created_at"],
+                    "excerpt": (r["content_md"] or "")[:220],
+                    "kind_label": report_period.kind_label(r["kind"]),
+                    "meta": self._meta_of(r.get("meta"))}
+            item.update(self._period_meta(r["kind"], r["period"]))
+            rows.append(item)
+        return 200, {"reports": rows,
+                     "counts": self.storage.report_kind_counts()}
 
     def report_view(self, match, query, body):
         from .. import reports as reports_mod
-        kind = (query.get("kind") or ["daily"])[0]
-        if kind not in ("daily", "weekly"):
-            raise ApiError(400, "kind 必须是 daily/weekly")
-        period = self._day_of(query, key="period")
+        kind = self._report_kind((query.get("kind") or ["daily"])[0], default="daily")
+        period = self._period_of(kind, (query.get("period") or [""])[0])
+        scope = self._scope_value((query.get("scope") or ["work"])[0])
+        project_ids = self._project_ids(query)
         saved = self.storage.get_report(kind, period)
         if saved:
+            meta = self._meta_of(saved.get("meta"))
             return 200, {"kind": kind, "period": period, "md": saved["content_md"],
-                         "exists": True, "source": "saved"}
-        md = reports_mod.build_daily(self.storage, period) if kind == "daily" else \
-            reports_mod.build_weekly(self.storage, datetime.date.fromisoformat(period))
-        return 200, {"kind": kind, "period": period, "md": md,
-                     "exists": False, "source": "template"}
+                         "exists": True, "source": "saved", "meta": meta,
+                         **self._period_meta(kind, period)}
+        res = reports_mod.generate(
+            self.storage, kind, period, save=False, use_llm=False,
+            scope=scope, project_ids=project_ids, generated_by="preview")
+        return 200, {"kind": kind, "period": period, "md": res["md"],
+                     "exists": False, "source": res["source"],
+                     "meta": res.get("meta") or {},
+                     **self._period_meta(kind, period)}
 
     def report_generate(self, match, query, body):
         from .. import reports as reports_mod
-        kind = str(body.get("kind") or "daily")
-        if kind not in ("daily", "weekly"):
-            raise ApiError(400, "kind 必须是 daily/weekly")
-        period = self._day_of(None, body, key="period")
+        kind = self._report_kind(body.get("kind"), default="daily")
+        period = self._period_of(kind, body.get("period"))
+        scope = self._scope_value(body.get("scope"))
+        project_ids = self._project_ids(None, body)
         use_llm = body.get("use_llm", None)
         if use_llm is not None:
             use_llm = bool(use_llm)
         # preview：先出稿不落库，前端 Diff 确认后再 /api/report/save
         preview = bool(body.get("preview"))
-        res = reports_mod.generate(self.storage, kind, period,
-                                   save=not preview, use_llm=use_llm)
+        try:
+            res = reports_mod.generate(
+                self.storage, kind, period, save=not preview, use_llm=use_llm,
+                scope=scope, project_ids=project_ids,
+                generated_by=str(body.get("generated_by") or "manual")[:20])
+        except ValueError as e:
+            raise ApiError(400, str(e))
         return 200, {"kind": kind, "period": period, "preview": preview, **res}
 
     def report_refine(self, match, query, body):
         """对话式精修：基于当前报告正文 + 指令生成新稿（不自动覆盖存档）。"""
         from .. import reports as reports_mod
-        kind = str(body.get("kind") or "weekly")
-        if kind not in ("daily", "weekly"):
-            raise ApiError(400, "kind 必须是 daily/weekly")
-        period = self._day_of(None, body, key="period")
+        kind = self._report_kind(body.get("kind"), default="weekly")
+        period = self._period_of(kind, body.get("period"))
         instruction = str(body.get("instruction") or "").strip()
         preset = str(body.get("preset") or "").strip()
         if not instruction and preset in reports_mod.REFINE_PRESETS:
@@ -235,18 +343,23 @@ class ReportApiMixin:
             if saved:
                 md = saved["content_md"]
             else:
-                md = (reports_mod.build_daily(self.storage, period)
-                      if kind == "daily"
-                      else reports_mod.build_weekly(
-                          self.storage, datetime.date.fromisoformat(period)))
+                scope = self._scope_value(body.get("scope"))
+                project_ids = self._project_ids(None, body)
+                md = reports_mod.generate(
+                    self.storage, kind, period, save=False, use_llm=False,
+                    scope=scope, project_ids=project_ids,
+                    generated_by="preview")["md"]
         history = body.get("history")
         if not isinstance(history, list):
             history = []
+        from ..report_llm import report_kind_llm_config
         from ..settings_contract import llm_config
-        cfg = llm_config(self.storage, "report")
+        cfg = llm_config(
+            self.storage, "report",
+            scene_cfg=report_kind_llm_config(self.storage, kind))
         cfg["enabled"] = True
         result, err = reports_mod.llm_refine(
-            str(md), instruction, cfg, history,
+            str(md), instruction, cfg, history, few_shot_kind=kind,
             storage=self.storage, chat_key=f"report:{kind}:{period}")
         if err and not result:
             return 200, {"ok": False, "error": err, "md": None}
@@ -258,29 +371,36 @@ class ReportApiMixin:
                      "kind": kind, "period": period}
 
     def report_save(self, match, query, body):
-        """手动保存报告正文（精修稿应用到存档）。"""
-        kind = str(body.get("kind") or "daily")
-        if kind not in ("daily", "weekly"):
-            raise ApiError(400, "kind 必须是 daily/weekly")
-        period = self._day_of(None, body, key="period")
+        """手动保存报告正文（精修稿应用到存档）。meta 不传=保留旧范围。"""
+        kind = self._report_kind(body.get("kind"), default="daily")
+        period = self._period_of(kind, body.get("period"))
         md = str(body.get("md") or "").strip()
         if not md:
             raise ApiError(400, "报告内容不能为空")
-        self.storage.save_report(kind, period, md)
+        raw_meta = body.get("meta")
+        meta = None
+        if isinstance(raw_meta, dict):
+            import json
+            meta = json.dumps(raw_meta, ensure_ascii=False)
+        elif isinstance(raw_meta, str):
+            meta = raw_meta[:20000]
+        self.storage.save_report(kind, period, md, meta=meta)
         return 200, {"ok": True, "kind": kind, "period": period, "exists": True}
 
     def report_send(self, match, query, body):
         from .. import reports as reports_mod
-        kind = str(body.get("kind") or "daily")
-        if kind not in ("daily", "weekly"):
-            raise ApiError(400, "kind 必须是 daily/weekly")
-        period = self._day_of(None, body, key="period")
+        kind = self._report_kind(body.get("kind"), default="daily")
+        period = self._period_of(kind, body.get("period"))
         rep = self.storage.get_report(kind, period)
         if not rep:  # 未生成过就先生成再发
             reports_mod.generate(self.storage, kind, period)
             rep = self.storage.get_report(kind, period)
-        title = "工作日报" if kind == "daily" else "工作周报"
-        subject = f"【日迹 {title}】{period}"
+        if not rep:
+            raise ApiError(400, "报告生成失败，无法发送")
+        title = f"工作{report_period.kind_label(kind)}"
+        period_text = (period if kind == "daily"
+                       else report_period.period_title(kind, period))
+        subject = f"【日迹 {title}】{period_text}"
         result = self.notifier.send_custom(
             subject, rep["content_md"],
             reports_mod.report_email_html(kind, rep["content_md"]))

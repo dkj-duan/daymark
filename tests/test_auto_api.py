@@ -669,7 +669,7 @@ class AutoApiTest(unittest.TestCase):
         self.call("POST", "/api/auto/tasks/delete", {"id": task["id"]})
         self.assertIsNone(self.storage.get_auto_run(run_id))
 
-    # ---------- AI 场景（设置 → 报告与 AI → 自动化 AI） ----------
+    # ---------- AI 场景（设置 → AI 设置 → 自动化 AI） ----------
 
     def test_auto_ai_scene_contract(self):
         """auto 场景五件套：DEFAULTS / ai_view / llm_config / 保存 / 读回。"""

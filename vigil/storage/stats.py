@@ -5,6 +5,7 @@
 """
 import json
 
+from ..report_period import kind_label
 from .util import now_ms
 
 
@@ -116,14 +117,15 @@ class StatsStorageMixin:
             for r in self._db.execute(
                     "SELECT kind, period, created_at FROM reports "
                     "ORDER BY created_at DESC LIMIT ?", (max(8, limit // 3),)).fetchall():
-                what = "日报" if r["kind"] == "daily" else "周报"
+                what = kind_label(r["kind"])
                 items.append({
                     "id": f"rep-{r['kind']}-{r['period']}",
                     "kind": "report",
                     "title": f"{what}已生成 · {r['period']}",
                     "body": "",
                     "time": r["created_at"],
-                    "href": "#/generate",
+                    "href": (f"#/reports?kind={r['kind']}"
+                             f"&period={r['period']}"),
                     "status": "processing",
                 })
             now = now_ms()
@@ -164,13 +166,14 @@ class StatsStorageMixin:
                 "SELECT * FROM report_entries ORDER BY day, created_at").fetchall()]
             reports = [{
                 "kind": r["kind"], "period": r["period"],
-                "content_md": r["content_md"], "created_at": r["created_at"],
+                "content_md": r["content_md"], "meta": r["meta"] or "",
+                "created_at": r["created_at"],
             } for r in self._db.execute(
                 "SELECT * FROM reports ORDER BY created_at").fetchall()]
             todos = [self._todo_row(r) for r in self._db.execute(
                 "SELECT * FROM todos ORDER BY created_at").fetchall()]
             projects = [dict(r) for r in self._db.execute(
-                "SELECT id, name, path, active, author_filter, created_at "
+                "SELECT id, name, path, active, author_filter, category, created_at "
                 "FROM report_projects ORDER BY id").fetchall()]
             incidents = [dict(r) for r in self._db.execute(
                 "SELECT * FROM incidents ORDER BY start_time DESC LIMIT 500").fetchall()]
@@ -280,7 +283,7 @@ class StatsStorageMixin:
             if reps:
                 lines.append("## 报告存档")
                 for r in reps:
-                    what = "日报" if r["kind"] == "daily" else "周报"
+                    what = kind_label(r["kind"])
                     lines.append(f"- {what} · {r['period']}")
                 lines.append("")
         return "\n".join(lines).strip() + "\n"

@@ -116,10 +116,8 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     scheduleSave();
   };
 
-  /* LLM 开关与设置页共用 report.llm.enabled：进来读一次，切换即写回。
-     「AI 是否已配置」一律以连接注册表为准（/api/ai/status → has_any_key）：
-     report.llm.has_key 只是旧版单连接字段的脱敏标记，用户在「AI 设置」里
-     新增的连接落在 llm.connections，读旧字段会永远显示「未配置」。
+  /* 开发日志有自己的 AI 开关（devlog.llm.enabled）；旧库未拆分时回落
+     report.llm.enabled。是否配好 Key 仍以连接注册表为准。
      页面每次挂载都重读，所以在设置页配好 Key 后返回本页即生效。 */
   useEffect(() => {
     Promise.all([
@@ -127,9 +125,17 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
       api('GET', '/api/ai/status').catch(() => null),
     ])
       .then(([d, st]) => {
-        const llm = (d && d.report && d.report.llm) || {};
-        setLlmCfg(st ? !!st.has_key : !!(llm.has_key || llm.api_key));
-        setUseLlm(!!llm.enabled);
+        const own = d?.devlog?.llm || {};
+        const legacy = d?.report?.llm || {};
+        const conns = d?.llm?.connections || [];
+        const connId = own.connection_id || legacy.connection_id || '';
+        const conn = conns.find((c) => c.id === connId)
+          || conns.find((c) => c.id === (d?.llm?.default_id || ''))
+          || conns.find((c) => c.enabled && c.has_key)
+          || null;
+        setLlmCfg(conn ? !!conn.has_key
+          : (st ? !!st.has_key : !!(legacy.has_key || legacy.api_key)));
+        setUseLlm('enabled' in own ? !!own.enabled : !!legacy.enabled);
       })
       .catch((e) => console.warn('读取 LLM 配置失败', e));
   }, []);
@@ -139,7 +145,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     setUseLlm(next);
     setLlmSaving(true);
     try {
-      await api('POST', '/api/settings', { report: { llm: { enabled: next } } });
+      await api('POST', '/api/settings', { devlog: { llm: { enabled: next } } });
     } catch (e) {
       setUseLlm(!next);
       message.error(e.message || '保存失败');
@@ -250,7 +256,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
         />
         <div className="dl-actions-r">
           <span className={`dl-status${dirty ? ' dirty' : ''}`}>{status}</span>
-          <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（与「AI 设置」里的开关同步）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
+          <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（日志独立开关）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
             <Button
               size="small"
               type={useLlm && llmCfg ? 'primary' : 'default'}

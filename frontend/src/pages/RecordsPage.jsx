@@ -2,27 +2,21 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, DatePicker, Segmented } from 'antd';
 import { BookOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import TabSearch, { useFocusScroll } from '../components/TabSearch.jsx';
 import { Hi, searchSnippet } from '../lib/search.jsx';
 import DailyPage from './DailyPage.jsx';
 import DevlogPage from './DevlogPage.jsx';
-import GeneratePage from './GeneratePage.jsx';
-
-dayjs.extend(isoWeek);
 
 const TABS = [
   { value: 'daily', label: '日报' },
   { value: 'devlog', label: '开发日志' },
-  { value: 'weekly', label: '周报' },
 ];
 const TAB_KEY = 'vigil.records.tab';
 const SEARCH_LABEL = {
   daily: '搜索日报记录',
   devlog: '搜索开发日志',
-  weekly: '搜索周报归档',
 };
 
 /* 每个标签页的搜索接口与结果字段映射 */
@@ -47,23 +41,11 @@ const SEARCH_SOURCE = {
       tag: `${v.word_count} 字`,
     }),
   },
-  weekly: {
-    url: (q) => `/api/report/list?kind=weekly&limit=60&q=${q}`,
-    rows: (d) => d.reports,
-    row: (r) => ({
-      key: `weekly-${r.period}`, day: r.period, focus: null,
-      title: `周报 · ${r.period}`, sub: r.excerpt, tag: '归档',
-    }),
-  },
 };
 
-/* 把某天归到它所在周的周一，周报按周导航 */
-const mondayOf = (d) => d.startOf('isoWeek');
-
-export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusProp,
-                                      hl: hlProp, openRefine }) {
+export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusProp, hl: hlProp }) {
   const [tab, setTab] = useState(() => {
-    /* sessionStorage 可能残留「笔记」还是标签页时期的值，不在 TABS 里就回落日报 */
+    /* sessionStorage 可能残留已迁移的周报标签，不在 TABS 里就回落日报 */
     const saved = tabProp || sessionStorage.getItem(TAB_KEY) || 'daily';
     return TABS.some((t) => t.value === saved) ? saved : 'daily';
   });
@@ -76,7 +58,6 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
   const [hlTerm, setHlTerm] = useState(hlProp || '');
   const hitTimer = useRef(null);
 
-  const week = mondayOf(day);
   const dayKey = day.format('YYYY-MM-DD');
   const searching = !!q.trim();
 
@@ -84,7 +65,7 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
 
   /* 从首页卡片 / 全局搜索 / 命令面板再次进来时，跟随新的标签、日期与目标条目 */
   useEffect(() => {
-    if (tabProp) setTab(tabProp);
+    if (tabProp && TABS.some((t) => t.value === tabProp)) setTab(tabProp);
     if (dayProp) setDay(dayjs(dayProp));
     setFocusId(focusProp || null);
     setHlTerm(hlProp || '');
@@ -107,25 +88,11 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     return () => clearTimeout(t);
   }, [focusId, hits]);
 
-  /* 切走前问一下当前标签页（日志/周报有未保存改动时会静默自动保存再放行） */
+  /* 切走前问一下当前标签页（开发日志有未保存改动时会静默自动保存再放行） */
   const guardRef = useRef(null);
   const setGuard = useCallback((fn) => { guardRef.current = fn; }, []);
-  /* 周报按周锚定周一，但「天」视图的日期要单独记账：
-     切去周报前记住，切回来还原，否则日期会停在周一 */
-  const dayRef = useRef(day);
-  dayRef.current = day;
-  const lastDayRef = useRef(null);
   const proceed = useCallback((target) => {
-    if (target.tab) {
-      setTab(target.tab);
-      if (target.tab === 'weekly') {
-        lastDayRef.current = dayRef.current;
-        setDay((d) => mondayOf(d));
-      } else if (lastDayRef.current) {
-        setDay(lastDayRef.current);
-        lastDayRef.current = null;
-      }
-    }
+    if (target.tab) setTab(target.tab);
     if (target.day) setDay(target.day);
   }, []);
   const request = useCallback((target) => {
@@ -138,8 +105,8 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     setQ(''); setHits(null); setHlTerm('');
     request({ tab: next });
   };
-  const step = (dir) => request({ day: day.add(dir, tab === 'weekly' ? 'week' : 'day') });
-  const backToNow = () => request({ day: tab === 'weekly' ? mondayOf(dayjs()) : dayjs() });
+  const step = (dir) => request({ day: day.add(dir, 'day') });
+  const backToNow = () => request({ day: dayjs() });
 
   const runSearch = useCallback((term) => {
     const t = String(term || '').trim();
@@ -168,15 +135,14 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     request({ tab, day: dayjs(it.day) });
   };
 
-  const navLabel = `${week.format('MM-DD')} ~ ${week.add(6, 'day').format('MM-DD')}`;
-  const isNow = tab === 'weekly' ? day.isSame(mondayOf(dayjs()), 'day') : day.isSame(dayjs(), 'day');
+  const isNow = day.isSame(dayjs(), 'day');
 
   return (
     <div className="page-screen records-page">
       <PageHead
         icon={<BookOutlined />}
         title="记录"
-        sub="日报 / 开发日志 / 周报"
+        sub="日报 / 开发日志"
         tools={(
           <>
             <Segmented className="rec-tabs" options={TABS} value={tab} onChange={pickTab} />
@@ -184,13 +150,12 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
               <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => step(-1)} aria-label="上一天" />
               <DatePicker
                 size="small" variant="borderless" allowClear={false} value={day}
-                picker={tab === 'weekly' ? 'week' : 'date'}
-                format={tab === 'weekly' ? 'YYYY-[W]WW' : 'YYYY-MM-DD'}
-                onChange={(v) => v && request({ day: tab === 'weekly' ? mondayOf(v) : v })}
+                picker="date"
+                format="YYYY-MM-DD"
+                onChange={(v) => v && request({ day: v })}
               />
-              {tab === 'weekly' && <span className="rec-nav-text">{navLabel}</span>}
               <Button size="small" type="text" icon={<RightOutlined />} onClick={() => step(1)} aria-label="下一天" />
-              {!isNow && <Button size="small" type="link" onClick={backToNow}>{tab === 'weekly' ? '本周' : '今天'}</Button>}
+              {!isNow && <Button size="small" type="link" onClick={backToNow}>今天</Button>}
             </div>
             <TabSearch
               q={q}
@@ -222,10 +187,6 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
         {tab === 'devlog' && (
           <DevlogPage day={day} setGuard={setGuard} onProceed={proceed}
                       focus={focusId} hl={hlTerm} />
-        )}
-        {tab === 'weekly' && (
-          <GeneratePage embedded week={week} openRefine={!!openRefine} hl={hlTerm}
-                        setGuard={setGuard} onProceed={proceed} />
         )}
       </div>
     </div>

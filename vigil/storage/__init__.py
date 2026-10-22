@@ -20,6 +20,7 @@ from .util import (
     write_data_dir_marker,
 )
 from .core import Storage
+from .report import PROJECT_CATEGORIES, normalize_project_category
 
 # 保持 from vigil.storage import <名字> 与拆分前完全一致
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "SCHEMA",
     "STATUS_DOWN", "STATUS_UP", "STATUS_DEGRADED",
     "now_ms", "to_int", "normalize_author_filter", "parse_author_filter",
+    "PROJECT_CATEGORIES", "normalize_project_category",
     "_like_token", "like_all", "next_repeat_due",
     "data_dir_marker", "read_data_dir_marker", "write_data_dir_marker",
 ]

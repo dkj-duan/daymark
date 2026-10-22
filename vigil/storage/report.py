@@ -5,23 +5,34 @@ import sqlite3
 from .util import bool_int, normalize_author_filter, now_ms
 
 
+PROJECT_CATEGORIES = ("work", "personal")
+
+
+def normalize_project_category(value) -> str:
+    """项目分类：personal 才按个人项目处理，其余一律 work（老数据/脏值不丢）。"""
+    v = str(value or "").strip().lower()
+    return "personal" if v == "personal" else "work"
+
+
 class ReportStorageMixin:
     # ---------- 日报：项目（本地 git 仓库） ----------
 
     def add_report_project(self, name: str, path: str, active: bool = True,
-                           author_filter=None) -> int:
+                           author_filter=None, category: str = "work") -> int:
         t = now_ms()
         cur = self._execute(
             "INSERT INTO report_projects (name, path, active, author_filter, "
-            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (name, path, 1 if active else 0,
-             normalize_author_filter(author_filter), t, t))
+             normalize_author_filter(author_filter),
+             normalize_project_category(category), t, t))
         return cur.lastrowid
 
     def _report_project_row(self, row) -> dict:
         data = {"id": row["id"], "name": row["name"], "path": row["path"],
                 "active": bool(row["active"]), "last_sync": row["last_sync"],
                 "author_filter": row["author_filter"] or "",
+                "category": normalize_project_category(row["category"]),
                 "created_at": row["created_at"], "updated_at": row["updated_at"]}
         try:
             data["last_commit_at"] = int(row["last_commit_at"] or 0)
@@ -48,6 +59,7 @@ class ReportStorageMixin:
             "report_projects", pid, fields,
             {"name": None, "path": None,
              "author_filter": normalize_author_filter,
+             "category": normalize_project_category,
              "active": bool_int, "last_sync": int},
             touch="updated_at")
 
@@ -239,19 +251,37 @@ class ReportStorageMixin:
 
     # ---------- 报告（生成结果） ----------
 
-    def save_report(self, kind: str, period: str, content_md: str) -> int:
-        cur = self._execute(
-            "INSERT INTO reports (kind, period, content_md, created_at) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(kind, period) DO UPDATE SET content_md = excluded.content_md, "
-            "created_at = excluded.created_at",
-            (kind, period, content_md, now_ms()))
+    def save_report(self, kind: str, period: str, content_md: str,
+                    meta: str = None) -> int:
+        """保存报告。meta=None 保留旧元数据（手动改正文不该丢范围），空串则清空。"""
+        t = now_ms()
+        if meta is None:
+            cur = self._execute(
+                "INSERT INTO reports (kind, period, content_md, meta, created_at) "
+                "VALUES (?, ?, ?, '', ?) "
+                "ON CONFLICT(kind, period) DO UPDATE SET content_md = excluded.content_md, "
+                "created_at = excluded.created_at",
+                (kind, period, content_md, t))
+        else:
+            cur = self._execute(
+                "INSERT INTO reports (kind, period, content_md, meta, created_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(kind, period) DO UPDATE SET content_md = excluded.content_md, "
+                "meta = excluded.meta, created_at = excluded.created_at",
+                (kind, period, content_md, str(meta), t))
         return cur.lastrowid
 
     def get_report(self, kind: str, period: str):
         return self._fetch_one("SELECT * FROM reports WHERE kind = ? AND period = ?",
                                (kind, period))
 
-    def list_reports(self, kind: str = None, limit: int = 50, q: str = None):
+    def report_kind_counts(self) -> dict:
+        rows = self._fetch_all(
+            "SELECT kind, COUNT(*) AS n FROM reports GROUP BY kind")
+        return {r["kind"]: int(r["n"] or 0) for r in rows}
+
+    def list_reports(self, kind: str = None, limit: int = 50, q: str = None,
+                     offset: int = 0):
         sql = "SELECT * FROM reports WHERE 1=1"
         args = []
         if kind is not None:
@@ -262,8 +292,10 @@ class ReportStorageMixin:
         if cond:
             sql += " AND " + cond
             args += cond_args
-        sql += " ORDER BY period DESC LIMIT ?"
-        args.append(limit)
+        # 同一类型内 period 的字典序就是时间序；混合类型按生成时间更直观
+        sql += " ORDER BY period DESC" if kind is not None else " ORDER BY created_at DESC"
+        sql += " LIMIT ? OFFSET ?"
+        args += [limit, max(0, int(offset or 0))]
         return self._fetch_all(sql, args)
 
     # ---------- 开发日志（一天一篇 Markdown） ----------

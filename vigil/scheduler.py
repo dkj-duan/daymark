@@ -721,48 +721,12 @@ class Scheduler:
             log.exception("Git 提交收集异常")
 
     def _auto_generate_reports(self):
-        """到达配置时刻自动生成日报/周报（可配置邮件发送）。"""
-        try:
-            from . import reports
-            cfg = reports.report_settings(self.storage)
-            now = datetime.datetime.now()
-            today = now.strftime("%Y-%m-%d")
-            jobs = [("daily", today, _parse_hhmm(cfg.get("daily_time"), 22, 0))]
-            # 生成日是本周 weekly_day，上一完整周（周一～周日）此时已结束，
-            # 周期取上周一；取本周一会变成"本周至今"，与设置页承诺不符
-            week_start = (now.date() - datetime.timedelta(days=now.date().weekday())
-                          - datetime.timedelta(days=7))
-            # 0=周一 ... 6=周日。不能写 `or 5`：0 是假值，会把"周一"错当成周五，
-            # 于是周报生成日选周一的人永远收不到周报（test_weekly_period_is_last_complete_week 守这个）
-            weekly_day = cfg.get("weekly_day")
-            weekly_day = 5 if weekly_day is None else max(0, min(6, int(weekly_day)))
-            if now.date().weekday() == weekly_day:
-                jobs.append(("weekly", week_start.strftime("%Y-%m-%d"),
-                             _parse_hhmm(cfg.get("weekly_time"), 18, 0)))
-            for kind, period, (hh, mm) in jobs:
-                due_at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-                if now < due_at:
-                    continue
-                key = (kind, period, today)
-                if key in self._report_fired:
-                    continue
-                # 先打标再干活：generate 可能跑 LLM 数十秒，两轮调度叠在一起会双生成/双发信
-                self._report_fired.add(key)
-                what = "日报" if kind == "daily" else "周报"
-                if self.storage.get_report(kind, period):
-                    # 已存在（多半是白天手动生成过）就不再覆盖正文，但到点仍要按设置发信，
-                    # 否则"自动生成并发送"在手动生成过的日子里会静默不发这封信
-                    log.info("%s已存在，跳过生成只发信（%s）", what, period)
-                else:
-                    res = reports.generate(self.storage, kind, period)
-                    log.info("已自动生成%s（%s，%s）", what, period,
-                             "LLM" if res["source"] == "llm" else "模板")
-                if cfg.get("email_enabled") and not self._mail_already_sent(kind, period):
-                    # 先记已发再发信：发信中途再来一轮只会跳过，不会双发
-                    self._mark_mail_sent(kind, period)
-                    self._send_report_email(kind, period)
-        except Exception:
-            log.exception("自动生成报告失败")
+        """到达配置时刻自动生成日报/周/月/季/年报告（可配置邮件发送）。"""
+        from .report_auto import auto_generate_reports
+        auto_generate_reports(
+            self.storage, self._report_fired, _parse_hhmm,
+            self._mail_already_sent, self._mark_mail_sent,
+            self._send_report_email)
 
     def _check_auto_tasks(self):
         """到点执行用户配置的自动化任务。
@@ -1034,8 +998,11 @@ class Scheduler:
             rep = self.storage.get_report(kind, period)
             if not rep:
                 return
-            title = "工作日报" if kind == "daily" else "工作周报"
-            subject = f"【日迹 {title}】{period}"
+            from . import report_period
+            title = f"工作{report_period.kind_label(kind)}"
+            period_text = (period if kind == "daily"
+                           else report_period.period_title(kind, period))
+            subject = f"【日迹 {title}】{period_text}"
             res = self.notifier.send_custom(subject, rep["content_md"],
                                             reports.report_email_html(kind, rep["content_md"]))
             log.info("%s邮件发送：%s", title, res)

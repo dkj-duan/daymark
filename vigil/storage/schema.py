@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS report_projects (
     active     INTEGER NOT NULL DEFAULT 1,
     last_sync  INTEGER NOT NULL DEFAULT 0,
     author_filter TEXT NOT NULL DEFAULT '',
+    -- work | personal：个人项目不进自动周/月/季/年报，手动生成仍可选
+    category   TEXT NOT NULL DEFAULT 'work',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -79,6 +81,8 @@ CREATE TABLE IF NOT EXISTS reports (
     kind       TEXT NOT NULL,
     period     TEXT NOT NULL,
     content_md TEXT NOT NULL,
+    -- 生成范围/覆盖情况/来源（JSON）：旧报告为空，前端显示「范围未记录」
+    meta       TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     UNIQUE(kind, period)
 );

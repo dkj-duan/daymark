@@ -404,7 +404,9 @@ class FrontendContractTest(unittest.TestCase):
         self.assertIn("'#/life'", routes)
         self.assertIn("page: 'life'", routes)
         self.assertIn("'life'", routes)
-        self.assertIn("#/life", self._read("frontend", "src", "pages", "ToolboxPage.jsx"))
+        # 工具箱卡片已收口到 routes.js 的 TOOLBOX_GROUPS；ToolboxPage 只按 key 渲染，
+        # 不再出现 #/life 字面量（旧的文本断言会误伤单源实现）
+        self.assertIn("key: 'life'", routes)
         self.assertIn("go-life", self._read("frontend", "src", "components", "CommandPalette.jsx"))
         self.assertIn('"#/life"', self._read("vigil", "launcher.py"))
         self.assertIn("page === 'life'", self._read("frontend", "src", "App.jsx"))

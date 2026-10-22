@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   App as AntApp, Button, Checkbox, DatePicker, Input, Modal,
-  Select, Space, Switch, Tooltip, Typography,
+  Segmented, Select, Space, Switch, Tooltip, Typography,
 } from 'antd';
 import {
-  DeleteOutlined, FolderOpenOutlined, GithubOutlined, PlusOutlined,
+  DeleteOutlined, EditOutlined, FolderOpenOutlined, GithubOutlined, PlusOutlined,
   SearchOutlined, SyncOutlined, UserOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -74,6 +74,7 @@ function AddProjectModal({ open, onClose, onAdded }) {
   const { message } = AntApp.useApp();
   const [name, setName] = useState('');
   const [path, setPath] = useState('');
+  const [category, setCategory] = useState('work');
   const [authorFilter, setAuthorFilter] = useState([]);
   const [globalAuthors, setGlobalAuthors] = useState([]);
   const [repoAuthors, setRepoAuthors] = useState([]);
@@ -120,6 +121,7 @@ function AddProjectModal({ open, onClose, onAdded }) {
       const d = await api('POST', '/api/report/projects', {
         path: path.trim(),
         name: name.trim() || undefined,
+        category,
         author_filter: picked.length ? picked : undefined,
       });
       const s = await api('POST', `/api/report/projects/${d.project.id}/sync`);
@@ -165,6 +167,20 @@ function AddProjectModal({ open, onClose, onAdded }) {
           />
         </div>
         <div>
+          <div className="set-field-lbl">项目类型</div>
+          <Segmented
+            value={category}
+            onChange={setCategory}
+            options={[
+              { label: '工作项目', value: 'work' },
+              { label: '个人项目', value: 'personal' },
+            ]}
+          />
+          <div className="sf-note" style={{ marginTop: 6 }}>
+            个人项目不进自动周报 / 月报 / 季报 / 年报；手动生成报告时仍可勾选。
+          </div>
+        </div>
+        <div>
           <div className="set-field-lbl">只同步上传人（可多选）</div>
           <AuthorFilterSelect
             value={authorFilter}
@@ -176,6 +192,95 @@ function AddProjectModal({ open, onClose, onAdded }) {
           </div>
         </div>
         <div className="sf-note">添加后立即同步历史提交，之后每 5 分钟自动收集。</div>
+      </Space>
+    </Modal>
+  );
+}
+
+function EditProjectModal({ open, project, onClose, onSaved }) {
+  const { message } = AntApp.useApp();
+  const [name, setName] = useState('');
+  const [path, setPath] = useState('');
+  const [category, setCategory] = useState('work');
+  const [busy, setBusy] = useState(false);
+  const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
+
+  useEffect(() => {
+    if (!open || !project) return;
+    setName(project.name || '');
+    setPath(project.path || '');
+    setCategory(project.category || 'work');
+  }, [open, project]);
+
+  const pick = async () => {
+    try {
+      const p = await window.pywebview.api.pick_folder();
+      if (p) setPath(p);
+    } catch { message.error('打开文件夹选择器失败'); }
+  };
+
+  const submit = async () => {
+    if (!project) return;
+    if (!path.trim()) { message.warning('仓库路径不能为空'); return; }
+    setBusy(true);
+    try {
+      await api('PUT', `/api/report/projects/${project.id}`, {
+        name: name.trim() || undefined,
+        path: path.trim(),
+        category,
+      });
+      message.success('项目已更新');
+      onSaved?.();
+      onClose();
+    } catch (e) { message.error(e.message); }
+    setBusy(false);
+  };
+
+  return (
+    <Modal
+      open={open} onCancel={onClose} width={560} title="编辑项目"
+      footer={(
+        <Space>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" onClick={submit} loading={busy}>保存</Button>
+        </Space>
+      )}
+    >
+      <Space direction="vertical" size={14} style={{ width: '100%', marginTop: 10 }}>
+        <div>
+          <div className="set-field-lbl">项目名</div>
+          <Input value={name} onChange={(e) => setName(e.target.value)}
+                 placeholder="留空则保留原名称" maxLength={50} />
+        </div>
+        <div>
+          <div className="set-field-lbl">
+            仓库路径
+            {hasPicker && (
+              <Button size="small" style={{ marginLeft: 8 }} icon={<FolderOpenOutlined />} onClick={pick}>
+                选择文件夹
+              </Button>
+            )}
+          </div>
+          <Input value={path} onChange={(e) => setPath(e.target.value)}
+                 placeholder="本地 git 仓库绝对路径" onPressEnter={submit} />
+          <div className="sf-note" style={{ marginTop: 6 }}>
+            改路径后建议点一次「同步」，按新仓库重新收集提交。
+          </div>
+        </div>
+        <div>
+          <div className="set-field-lbl">项目类型</div>
+          <Segmented
+            value={category}
+            onChange={setCategory}
+            options={[
+              { label: '工作项目', value: 'work' },
+              { label: '个人项目', value: 'personal' },
+            ]}
+          />
+          <div className="sf-note" style={{ marginTop: 6 }}>
+            个人项目不进自动周报 / 月报 / 季报 / 年报；手动生成报告时仍可勾选。
+          </div>
+        </div>
       </Space>
     </Modal>
   );
@@ -216,6 +321,7 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
   const [authorEditVal, setAuthorEditVal] = useState([]);
   const [authorEditBusy, setAuthorEditBusy] = useState(false);
   const [editAuthors, setEditAuthors] = useState([]);
+  const [editTarget, setEditTarget] = useState(null);
 
   const list = projects ?? [];
   const expandable = list.length > 4;
@@ -362,6 +468,7 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
                 <i className={`gt-proj-dot${today > 0 ? ' hot' : ''}`} aria-hidden="true" />
                 <GithubOutlined className="gt-proj-ico" />
                 <span className="gt-proj-name" title={p.path}>{p.name}</span>
+                {(p.category || 'work') === 'personal' && <span className="gt-proj-cat">个人</span>}
                 {!p.active && <span className="gt-proj-off">停</span>}
                 {today > 0 && (
                   <span className="gt-proj-today" title={`今日 ${today} 条提交`}>{today}</span>
@@ -383,6 +490,9 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
           <>
             <div className="gt-rail-panel-top">
               <span className="gt-rail-panel-name" title={sel.path}>{sel.name}</span>
+              <span className={`gt-proj-cat${(sel.category || 'work') === 'personal' ? ' personal' : ''}`}>
+                {(sel.category || 'work') === 'personal' ? '个人' : '工作'}
+              </span>
               {selAuthorNames && (
                 <Tooltip title={sel.author_filter}>
                   <span className="proj-author-badge">↑ {selAuthorNames}</span>
@@ -393,6 +503,14 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
               </span>
             </div>
             <div className="gt-proj-acts">
+              <button
+                type="button"
+                className="proj-mini"
+                onClick={() => setEditTarget(sel)}
+                aria-label="编辑项目"
+              >
+                <EditOutlined /> 编辑
+              </button>
               <button
                 type="button"
                 className="proj-mini"
@@ -429,6 +547,12 @@ function ProjectRail({ projects, activeId, onSelect, onChanged, onRefresh }) {
         open={addOpen}
         onClose={() => setAddOpen(false)}
         onAdded={() => { loadCounts(); onSelect(null); onRefresh?.(); }}
+      />
+      <EditProjectModal
+        open={!!editTarget}
+        project={editTarget}
+        onClose={() => setEditTarget(null)}
+        onSaved={() => { loadCounts(); onRefresh?.(); }}
       />
       <Modal
         open={!!authorEdit}

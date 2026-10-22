@@ -23,6 +23,8 @@ import threading
 import time
 import urllib.parse
 
+from . import report_period
+
 log = __import__("logging").getLogger("vigil.launcher")
 
 SCAN_TTL_SEC = 600          # 开始菜单/桌面扫描缓存
@@ -184,8 +186,10 @@ def safe_open_app(path: str) -> dict:
 ACTIONS = [
     {"id": "act-home", "kind": "page", "title": "打开首页", "sub": "工作台",
      "href": "#/"},
-    {"id": "act-records", "kind": "page", "title": "打开记录", "sub": "日报 / 开发日志 / 周报",
+    {"id": "act-records", "kind": "page", "title": "打开记录", "sub": "日报 / 开发日志",
      "href": "#/records"},
+    {"id": "act-reports", "kind": "page", "title": "打开报告", "sub": "周报 / 月报 / 季报 / 年报 · 生成与归档",
+     "href": "#/reports"},
     {"id": "act-notes", "kind": "page", "title": "打开笔记", "sub": "图文记录 · 跨设备同步",
      "href": "#/notes"},
     {"id": "act-novel", "kind": "page", "title": "打开小说", "sub": "书架 / 写作台 / AI 搭子",
@@ -246,8 +250,8 @@ ACTIONS = [
      "href": "#/trending"},
     {"id": "act-auto", "kind": "page", "title": "打开自动化任务", "sub": "一句话编排节点图 · 定时执行 · 逐节点留痕",
      "href": "#/auto"},
-    {"id": "act-refine", "kind": "page", "title": "周报 AI 精修", "sub": "压缩 / 补成果 / 拆结构",
-     "href": "#/generate?refine=1"},
+    {"id": "act-refine", "kind": "page", "title": "报告 AI 精修", "sub": "压缩 / 补成果 / 拆结构",
+     "href": "#/reports?refine=1"},
     {"id": "act-todo-new", "kind": "todo-new", "title": "新建待办",
      "sub": "跳到待办并打开表单", "href": "#/todo?new=1"},
     {"id": "act-quick-form", "kind": "form", "title": "速记工作内容",
@@ -517,9 +521,16 @@ def build_results(storage, q: str, limit: int = 18) -> list:
                         "sub": f"开发日志 · {v.get('day', '')}",
                         "href": f"#/records?tab=devlog&day={v.get('day', '')}"})
         for r in storage.list_reports(q=q, limit=3):
-            out.append({"id": f"report-{r['kind']}-{r['period']}", "kind": "report",
-                        "title": f"{'周报' if r['kind'] == 'weekly' else '日报'} · {r['period']}",
-                        "sub": "报告归档", "href": f"#/records?tab=weekly&day={r['period']}"})
+            kind = r["kind"]
+            try:
+                label = (r["period"] if kind == "daily"
+                         else report_period.period_title(kind, r["period"]))
+            except ValueError:
+                label = r["period"]
+            out.append({"id": f"report-{kind}-{r['period']}", "kind": "report",
+                        "title": f"{report_period.kind_label(kind)} · {label}",
+                        "sub": "报告归档",
+                        "href": f"#/reports?kind={kind}&period={r['period']}"})
         for p in storage.list_report_projects():
             if k in p["name"].lower() or k in p["path"].lower():
                 out.append({"id": f"proj-{p['id']}", "kind": "project", "title": p["name"],

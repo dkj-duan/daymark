@@ -375,6 +375,9 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 .card-pad { padding: 18px 20px; }
 .card-head { display: flex; align-items: center; gap: 10px; padding: 16px 20px 0; }
 .card-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 9px; }
+/* 图标方块：默认就居中。以前只有 .card-title .ico 定义了 grid，报告头这类
+   独立使用的 .ico 会把图标晾在方块左上角（2026-10-23 反馈）。 */
+.ico { display: inline-grid; place-items: center; }
 .card-title .ico {
   width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-size: 15px;
   transition: transform var(--dur) var(--ease);

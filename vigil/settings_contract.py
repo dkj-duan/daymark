@@ -502,14 +502,14 @@ def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) ->
     review = scene == "novel_review"
     key = "novel" if review else str(scene or "report")
 
+    base_cfg = legacy if key in ("report", "devlog") else {}
     if key in ("report", "devlog"):
-        s_cfg = {"connection_id": legacy.get("connection_id"),
-                 "model": ""}
+        s_cfg = scene_cfg if isinstance(scene_cfg, dict) else base_cfg
     elif scene_cfg is not None:
         s_cfg = scene_cfg
     else:
         s_cfg = ai.get(key) or {}
-    conn_id = str(s_cfg.get("connection_id") or "")
+    conn_id = str(s_cfg.get("connection_id") or base_cfg.get("connection_id") or "")
     if review:
         conn_id = str(s_cfg.get("review_connection_id") or "") or conn_id
     conn = pick_connection(reg, conn_id)
@@ -534,9 +534,9 @@ def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) ->
 
     params = _global_llm_params(storage, legacy)
     cfg = {
-        # 报告侧「启用」沿用旧语义（未存 = 关）；ssh/笔记/小说认「有没有 key」
-        "enabled": bool(legacy.get("enabled")) if key in ("report", "devlog")
-        else True,
+        # 报告/日志各类型自己的 enabled；老配置未存 = 关（保持旧语义）
+        "enabled": (bool(s_cfg.get("enabled", base_cfg.get("enabled")))
+                    if key in ("report", "devlog") else True),
         "provider": str(conn.get("provider") or "custom"),
         "base_url": str(conn.get("base_url") or ""),
         "api_key": str(conn.get("api_key") or ""),
@@ -549,8 +549,8 @@ def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) ->
     if key in ("report", "devlog"):
         for f in ("persona_role", "persona_audience", "persona_style",
                   "system_extra", "examples"):
-            cfg[f] = str(legacy.get(f) or "")[:8000]
-        cfg["segmented"] = bool(legacy.get("segmented"))
+            cfg[f] = str(s_cfg.get(f, base_cfg.get(f)) or "")[:8000]
+        cfg["segmented"] = bool(s_cfg.get("segmented", base_cfg.get("segmented")))
     return cfg
 
 

@@ -17,6 +17,8 @@ import datetime
 import logging
 import re
 
+from .report_llm import normalize_llm_overlay
+
 log = logging.getLogger("vigil.devlog")
 
 WEEKDAYS = "一二三四五六日"
@@ -97,6 +99,8 @@ def settings(storage) -> dict:
         "draft_template": str(raw.get("draft_template") or ""),
         "prompt": str(raw.get("prompt") or ""),
         "examples": str(raw.get("examples") or ""),
+        # 日志自己的模型/连接/文风；mock 模式下也允许直接存 dict
+        "llm": dict(raw.get("llm")) if isinstance(raw.get("llm"), dict) else {},
     }
 
 
@@ -117,6 +121,8 @@ def normalize_settings(value) -> dict:
         out["prompt"] = str(v.get("prompt") or "").strip()[:PROMPT_MAX_CHARS]
     if "examples" in v:
         out["examples"] = str(v.get("examples") or "").strip()[:EXAMPLE_MAX_CHARS]
+    if "llm" in v:
+        out["llm"] = normalize_llm_overlay(v.get("llm"))
     return out
 
 
@@ -240,11 +246,12 @@ def generate(storage, day: str, use_llm=None, save: bool = True) -> dict:
     仍跑偏或调用失败都回落模板文本，不阻断保存。template_md 供前端 Diff 确认。
     """
     from . import reports
+    from .report_llm import devlog_llm_config
     from .settings_contract import llm_config
     template_md = build_draft(storage, day)
     md = template_md
     source, err = "template", None
-    cfg = llm_config(storage, "devlog")
+    cfg = llm_config(storage, "devlog", scene_cfg=devlog_llm_config(storage))
     if use_llm is False:
         cfg["enabled"] = False
     elif use_llm is True:
@@ -257,10 +264,11 @@ def generate(storage, day: str, use_llm=None, save: bool = True) -> dict:
             instruction = (
                 f"【参考范例（只学结构与语气，禁止照抄事实）】\n{ex}\n\n{instruction}"
             )
-        polished, err = reports.llm_refine(md, instruction, cfg)
+        # 日志的 few-shot 已拼进 instruction，不能再让 llm_refine 塞一份报告样例
+        polished, err = reports.llm_refine(md, instruction, cfg, few_shot=False)
         if polished and not _keeps_structure(polished, template_md):
             polished, err = reports.llm_refine(
-                md, f"{instruction}\n{_STRUCT_FIX_NOTE}", cfg)
+                md, f"{instruction}\n{_STRUCT_FIX_NOTE}", cfg, few_shot=False)
         if polished and _keeps_structure(polished, template_md):
             md, source = polished, "llm"
         else:

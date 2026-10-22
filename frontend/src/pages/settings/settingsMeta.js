@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import {
   ApiOutlined, BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
   CameraOutlined, EditOutlined, FileTextOutlined, FolderOpenOutlined, GithubOutlined,
-  HistoryOutlined, LockOutlined,
+  FundProjectionScreenOutlined, HistoryOutlined, LockOutlined,
   MailOutlined, ReadOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined,
   TranslationOutlined, UserOutlined,
 } from '@ant-design/icons';
@@ -26,9 +26,9 @@ const WEEKDAY_OPTIONS = [
 
 /* 设置分类：先分大组，组内再细分小类；左侧导航按组渲染。
  *
- * 「报告与 AI」一组是 AI 设置的归属：开发日志/周报只管自己的提示词与模板，
- * 模型连接与密钥集中在「AI 设置」，SSH / 笔记 / 小说 / 热榜 / 文件命名 /
- * 翻译 / 自动化各有一个独立场景面板。 */
+ * 设置分三段心智：通用 / 记录与报告（日报、开发日志、周期报告）/
+ * AI 设置（连接与各场景面板）/ 内容与工具 / 通知 / 数据。
+ * 周期报告与开发日志各自成页，避免四类报告和日志挤在一个长面板里。 */
 
 const SECTION_GROUPS = [
   { label: '通用', items: [
@@ -36,8 +36,12 @@ const SECTION_GROUPS = [
     { key: 'appearance', label: '外观与启动', icon: ico(BulbOutlined), desc: '黑夜模式、开机自启动' },
     { key: 'hotkeys', label: '全局热键', icon: ico(ThunderboltOutlined), desc: '主面板与快捷小窗' },
   ]},
-  { label: '报告与 AI', items: [
-    { key: 'report-ai', label: '开发日志与周报', icon: ico(BookOutlined), desc: '提醒、模板与报告文风提示词' },
+  { label: '记录与报告', items: [
+    { key: 'daily', label: '日报', icon: ico(EditOutlined), desc: '每天汇总入库（结构固定）' },
+    { key: 'devlog', label: '开发日志', icon: ico(BookOutlined), desc: '提醒、草稿与日志自己的 AI 成文' },
+    { key: 'reports', label: '周期报告', icon: ico(FundProjectionScreenOutlined), desc: '周/月/季/年报各自的时刻、模板与 AI 要求' },
+  ]},
+  { label: 'AI 设置', items: [
     { key: 'llm', label: 'AI 设置', icon: ico(RobotOutlined), desc: '多厂商模型连接、密钥与全局参数' },
     { key: 'ai-ssh', label: 'SSH AI', icon: ico(ApiOutlined), desc: 'SSH 运维助手的提示词与参数' },
     { key: 'ai-notes', label: '笔记 AI', icon: ico(ReadOutlined), desc: '笔记写作助手的提示词与参数' },
@@ -47,8 +51,7 @@ const SECTION_GROUPS = [
     { key: 'ai-translate', label: '翻译 AI', icon: ico(TranslationOutlined), desc: '识别文字的 AI 翻译语种与参数' },
     { key: 'ai-auto', label: '自动化 AI', icon: ico(ThunderboltOutlined), desc: '自动化任务的编排与节点生成参数' },
   ]},
-  { label: '记录', items: [
-    { key: 'daily', label: '日报', icon: ico(EditOutlined), desc: '每天汇总入库（结构固定）' },
+  { label: '内容', items: [
     { key: 'clipboard', label: '剪贴板', icon: ico(SnippetsOutlined), desc: '监听与历史保留' },
     { key: 'memory', label: '屏幕记忆', icon: ico(HistoryOutlined), desc: '画面截存与时间追踪' },
   ]},
@@ -64,11 +67,11 @@ const SECTION_GROUPS = [
 ];
 const SECTIONS = SECTION_GROUPS.flatMap((g) => g.items);
 
-/* 旧分类键重定向（深链别删）：devlog/weekly 合并进「开发日志与周报」，
- * report 是更早的旧键，一直指日报。 */
+/* 旧分类键重定向（深链别删）：旧的合并面板报 -> 新的「周期报告」，
+ * devlog 现在是独立页；report 是更早的旧键，一直指日报。 */
 const SECTION_ALIASES = {
-  devlog: 'report-ai',
-  weekly: 'report-ai',
+  'report-ai': 'reports',
+  weekly: 'reports',
   report: 'daily',
 };
 

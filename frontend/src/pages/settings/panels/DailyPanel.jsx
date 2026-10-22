@@ -32,7 +32,7 @@ export default function DailyPanel({ report, setReport }) {
             onPick={(t) => setReport({ daily_time: t.value })}
           />
         </SettingRow>
-        <SettingRow label="入库结构" hint="AI 不改写日报；长文用开发日志，周总结用周报">
+        <SettingRow label="入库结构" hint="AI 不改写日报；长文用开发日志，周期总结用报告">
           <div className="set-readonly">
             今日工作 · 代码提交 · 完成待办 · 服务运行情况
           </div>

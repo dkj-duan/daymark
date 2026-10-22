@@ -379,9 +379,9 @@ export default function HomePage({ profile, go }) {
         </div>
 
         <div className="v4-head-acts">
-          <button type="button" className="v4-btn ghost" onClick={() => go('#/generate')}>
+          <button type="button" className="v4-btn ghost" onClick={() => go('#/reports')}>
             <FundProjectionScreenOutlined />
-            <span>周报</span>
+            <span>报告</span>
           </button>
           <button type="button" className="v4-btn primary" onClick={() => go('#/daily')}>
             <FileTextOutlined />
@@ -440,8 +440,8 @@ export default function HomePage({ profile, go }) {
                   </span>
                 </p>
               </div>
-              <button type="button" className="v4-link" onClick={() => go('#/generate')}>
-                周报 <ArrowRightOutlined />
+              <button type="button" className="v4-link" onClick={() => go('#/reports?kind=weekly&current=1')}>
+                报告 <ArrowRightOutlined />
               </button>
             </div>
 

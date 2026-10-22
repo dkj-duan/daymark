@@ -38,6 +38,60 @@ class ToolboxRegistryTest(unittest.TestCase):
             self.assertIn(f"key: '{key}'", self.routes, key)
 
 
+class ReportsMenuRegistryTest(unittest.TestCase):
+    """报告是独立菜单：记录只留日报/开发日志，旧链接必须有出口。"""
+
+    def test_menu_page_and_legacy_links(self):
+        routes = read("frontend", "src", "lib", "routes.js")
+        self.assertIn("reports: {", routes)
+        self.assertIn("FundProjectionScreenOutlined", routes)
+        self.assertIn("'records', 'reports'", routes)
+        self.assertIn("page: 'reports'", routes)
+        self.assertIn("h.startsWith('#/generate')", routes)
+        self.assertIn("sp.get('tab') === 'weekly'", routes)
+        app = read("frontend", "src", "App.jsx")
+        self.assertIn("const ReportsPage = lazy", app)
+        self.assertIn("page === 'reports'", app)
+        page = read("frontend", "src", "pages", "ReportsPage.jsx")
+        self.assertIn("<ReportLibrary", page)
+        self.assertIn("<ReportWorkbench", page)
+        self.assertIn("#/reports?", page)
+        records = read("frontend", "src", "pages", "RecordsPage.jsx")
+        self.assertNotIn("GeneratePage", records)
+        self.assertNotIn("value: 'weekly'", records)
+        self.assertFalse(os.path.exists(os.path.join(
+            ROOT, "frontend", "src", "pages", "GeneratePage.jsx")),
+            "旧 GeneratePage 已由报告页工作台取代")
+
+    def test_entries_and_settings_are_wired(self):
+        palette = read("frontend", "src", "components", "CommandPalette.jsx")
+        self.assertIn("href: '#/reports'", palette)
+        self.assertIn("#/reports?refine=1", palette)
+        launcher = read("vigil", "launcher.py")
+        self.assertIn('"act-reports"', launcher)
+        self.assertIn('"sub": "日报 / 开发日志"', launcher)
+        settings = read("frontend", "src", "pages", "SettingsPage.jsx")
+        for token in ("weekly_enabled:", "monthly_time:", "monthly_template:",
+                      "quarterly_time:", "annual_template:", "llm_by_kind:"):
+            self.assertIn(token, settings, token)
+        meta = read("frontend", "src", "pages", "settings", "settingsMeta.js")
+        for token in ("key: 'devlog'", "key: 'reports'", "'report-ai': 'reports'"):
+            self.assertIn(token, meta, token)
+        panel = read("frontend", "src", "pages", "settings", "panels",
+                     "ReportsPanel.jsx")
+        for token in ("周期报告", "llm_by_kind", "月报", "季报", "年报",
+                      "REPORT_FOCUS_PRESETS"):
+            self.assertIn(token, panel, token)
+        devlog = read("frontend", "src", "pages", "settings", "panels",
+                      "DevlogPanel.jsx")
+        for token in ("开发日志", "const llm = devlog.llm", "AI 成文"):
+            self.assertIn(token, devlog, token)
+        self.assertFalse(os.path.exists(os.path.join(
+            ROOT, "frontend", "src", "pages", "settings", "panels",
+            "ReportAiPanel.jsx")),
+            "旧的合并报告/日志面板已拆成 DevlogPanel + ReportsPanel")
+
+
 class GlobalSyncEntryContractTest(unittest.TestCase):
     """云同步入口单源：顶栏常驻，任何页面都能上传/拉取；单页不再各放一枚。"""
 

@@ -8,6 +8,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { fmtTime } from '../lib/util.js';
+import { kindLabel } from '../lib/reportPeriod.js';
 import { debounce } from '../hooks/index.js';
 import GlobalSync from './GlobalSync.jsx';
 import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
@@ -86,8 +87,11 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
         }));
         (d.reports || []).forEach((r) => items.push({
           id: `rep-${r.kind}-${r.period}`,
-          title: `${r.kind === 'daily' ? '日报' : '周报'}已生成 · ${r.period}`,
-          body: '', time: r.created_at, href: '#/generate', status: 'processing',
+          kind: r.kind, period: r.period,
+          title: `${kindLabel(r.kind)}已生成 · ${r.period}`,
+          body: '', time: r.created_at,
+          href: `#/reports?kind=${r.kind}&period=${encodeURIComponent(r.period)}`,
+          status: 'processing',
         }));
         items.sort((a, b) => (b.time || 0) - (a.time || 0));
         setNotices({ items });
@@ -114,7 +118,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
       if (query) sp.set('hl', query);
       go(`#/notes?${sp.toString()}`);
     }
-    else if (kind === 'report') go(rec('weekly', { day: item.period }));
+    else if (kind === 'report') go(`#/reports?kind=${item.kind}&period=${encodeURIComponent(item.period)}`);
     else if (kind === 'todo') go(query ? `#/todo?q=${encodeURIComponent(query)}` : '#/todo');
     else if (kind === 'clip') go(query ? `#/clipboard?q=${encodeURIComponent(query)}` : '#/clipboard');
     else if (kind === 'project') go(query ? `#/git?q=${encodeURIComponent(query)}` : '#/git');
@@ -250,7 +254,7 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
                 <ProfileOutlined style={{ color: 'var(--cyan)', marginTop: 3 }} />
                 <div className="search-item-body">
                   <div className="search-item-title">
-                    <span className="si-title">{r.kind === 'weekly' ? '周报' : '日报'} · {r.period}</span>
+                    <span className="si-title">{kindLabel(r.kind)} · {r.period}</span>
                   </div>
                   <div className="search-item-content">
                     <Hi text={searchSnippet(r.excerpt, q)} q={q} />

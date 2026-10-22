@@ -17,6 +17,7 @@ import TopBar from './components/TopBar.jsx';
    ErrorBoundary 兜底。新增页面见 routes.js 顶部步骤。 */
 const HomePage = lazy(() => import('./pages/HomePage.jsx'));
 const RecordsPage = lazy(() => import('./pages/RecordsPage.jsx'));
+const ReportsPage = lazy(() => import('./pages/ReportsPage.jsx'));
 const NotesPage = lazy(() => import('./pages/NotesPage.jsx'));
 const NovelPage = lazy(() => import('./pages/NovelPage.jsx'));
 const TodoPage = lazy(() => import('./pages/TodoPage.jsx'));
@@ -180,7 +181,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   }
 
   const page = route.page;
-  const fit = page === 'home' || page === 'git' || page === 'records'
+  const fit = page === 'home' || page === 'git' || page === 'records' || page === 'reports'
     || page === 'notes' || page === 'novel'
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
@@ -220,7 +221,12 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
             {page === 'records' && (
               <RecordsPage tab={route.tab} day={route.day}
-                           focus={route.focus} hl={route.hl} openRefine={!!route.refine} />
+                           focus={route.focus} hl={route.hl} />
+            )}
+            {page === 'reports' && (
+              <ReportsPage kind={route.kind} period={route.period}
+                           current={!!route.current} refine={!!route.refine}
+                           q={route.q} hl={route.hl} />
             )}
             {page === 'novel' && <NovelPage uid={route.uid} go={go} />}
             {page === 'notes' && (

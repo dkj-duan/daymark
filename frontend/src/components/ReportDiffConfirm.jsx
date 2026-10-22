@@ -4,7 +4,7 @@ import { CheckOutlined } from '@ant-design/icons';
 import { Markdown } from '../lib/markdown.jsx';
 
 /**
- * LLM 润色结果 Diff 确认弹窗（周报 / 开发日志 / 预览弹窗共用）：
+ * LLM 润色结果 Diff 确认弹窗（周/月/季/年报告与开发日志共用）：
  * 左模板原文、右 LLM 润色稿，用户点「保存润色稿 / 改用模板 / 取消」才落库。
  * 受控组件：状态与保存动作都由父级持有。
  */

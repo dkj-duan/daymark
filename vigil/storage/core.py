@@ -76,6 +76,7 @@ class Storage(
         self._fts_ok = self._create_fts_schema()
         self._migrate()
         self._migrate_secrets()
+        self._migrate_report_llm_split()
         self._db.commit()
 
     def _create_fts_schema(self) -> bool:
@@ -117,6 +118,54 @@ class Storage(
                 logging.getLogger("vigil.storage").warning(
                     "迁移补列失败 %s.%s：%s", table, col, e)
 
+    def _migrate_report_llm_split(self):
+        """把旧版共享 report.llm 一次性复制到四类报告与开发日志。
+
+        2026-10-22 设置页拆分：四类报告和开发日志各自拥有 AI 配置，不再互相
+        覆盖。marker 放在 report.llm_split_v1，用户之后清空某一类也不会被
+        下次启动重新灌回去；旧 model 字段此前对报告不生效，不复制。
+        """
+        from ..report_llm import REPORT_LLM_FIELDS, REPORT_LLM_KINDS
+        try:
+            report = self.get_setting("report", {})
+            if not isinstance(report, dict) or report.get("llm_split_v1"):
+                return
+            legacy = report.get("llm") if isinstance(report.get("llm"), dict) else {}
+            base = {k: legacy[k] for k in REPORT_LLM_FIELDS
+                    if k in legacy and k != "model"}
+            if not base:
+                # 新库没有旧共享配置：不写 marker、不造空的 devlog.llm，
+                # 以后若通过旧接口补了 report.llm 仍能正常迁移
+                return
+            by_kind = report.get("llm_by_kind")
+            by_kind = dict(by_kind) if isinstance(by_kind, dict) else {}
+            for kind in REPORT_LLM_KINDS:
+                if not isinstance(by_kind.get(kind), dict):
+                    by_kind[kind] = dict(base)
+            # 先写 devlog，再写带 marker 的 report：任何一步失败下次启动还能重试，
+            # 不会出现「report 已标记迁移、日志却没复制」的半成品
+            devlog = self.get_setting("devlog", {})
+            if not isinstance(devlog, dict):
+                devlog = {}
+            if not isinstance(devlog.get("llm"), dict):
+                dev_llm = dict(base)
+                dev_llm.pop("examples", None)
+                devlog["llm"] = dev_llm
+                if (not str(devlog.get("examples") or "").strip()
+                        and base.get("examples")):
+                    # 旧日志实际会吃到报告 few-shot；迁移到日志自己的样例，
+                    # 避免拆分后突然没有参考样例
+                    devlog["examples"] = str(base["examples"])[:8000]
+                self.set_setting("devlog", devlog)
+            report["llm_by_kind"] = by_kind
+            report["llm_split_v1"] = True
+            self.set_setting("report", report)
+            logging.getLogger("vigil.storage").info(
+                "报告 AI 配置已拆分：四类周期报告与开发日志各自独立")
+        except Exception:
+            logging.getLogger("vigil.storage").exception(
+                "报告 AI 配置拆分迁移失败（保留旧配置继续运行）")
+
     def _migrate(self):
         """轻量迁移：给老库补新列（IF NOT EXISTS 建表只对新建库生效）。"""
         # 自动化任务从「AI 现场编排」改成「节点图」：老库补 graph 列，
@@ -125,6 +174,10 @@ class Storage(
         # 各节点完整产出缓存：失败续跑复用上游产出（steps 里只有 300 字摘要）
         self._add_column("auto_runs", "node_outputs", "TEXT NOT NULL DEFAULT '{}'")
         self._add_column("report_projects", "author_filter", "TEXT NOT NULL DEFAULT ''")
+        # 项目分类：个人项目不进自动周期报告；老项目默认 work，行为不变
+        self._add_column("report_projects", "category", "TEXT NOT NULL DEFAULT 'work'")
+        # 报告生成范围与覆盖情况（JSON）：老报告为空，界面显示「范围未记录」
+        self._add_column("reports", "meta", "TEXT NOT NULL DEFAULT ''")
         # 笔记分组：老库补列；新表 note_groups 由 SCHEMA 的 IF NOT EXISTS 建
         self._add_column("notes", "folder", "TEXT NOT NULL DEFAULT ''")
         for col in ("style", "length_type", "agent_note", "pov"):

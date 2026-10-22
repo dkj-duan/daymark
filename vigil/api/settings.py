@@ -626,7 +626,8 @@ class SettingsApiMixin:
             return
         old = reports_mod.report_settings(self.storage)
         new = dict(old)
-        for k in ("hotkey_enabled", "email_enabled"):
+        for k in ("hotkey_enabled", "email_enabled", "weekly_enabled",
+                  "monthly_enabled", "quarterly_enabled", "annual_enabled"):
             if k in r_in:
                 new[k] = bool(r_in[k])
         if "hotkey" in r_in:
@@ -637,7 +638,8 @@ class SettingsApiMixin:
             if not valid_combo(combo):
                 raise ApiError(400, "热键格式无效（组合键 / F1-F24 单键 / 双击修饰键如 double-ctrl）")
             new["hotkey"] = combo
-        for k in ("daily_time", "weekly_time"):
+        for k in ("daily_time", "weekly_time", "monthly_time",
+                  "quarterly_time", "annual_time"):
             if k in r_in:
                 v = str(r_in[k] or "").strip()
                 if not re.fullmatch(r"\d{1,2}:\d{2}", v):
@@ -645,11 +647,10 @@ class SettingsApiMixin:
                 new[k] = v
         if "weekly_day" in r_in:
             new["weekly_day"] = _clamp_int(r_in["weekly_day"], 0, 6, 5)
-        if "weekly_template" in r_in:
-            if r_in["weekly_template"] is None:
-                new["weekly_template"] = ""
-            else:
-                new["weekly_template"] = str(r_in["weekly_template"])[:8000]
+        for k in ("weekly_template", "monthly_template",
+                  "quarterly_template", "annual_template"):
+            if k in r_in:
+                new[k] = "" if r_in[k] is None else str(r_in[k])[:8000]
         if "llm" in r_in and isinstance(r_in["llm"], dict):
             llm = dict(old.get("llm") or {})
             llm_in = r_in["llm"]
@@ -686,6 +687,20 @@ class SettingsApiMixin:
             if "connection_id" in llm_in:  # 报告场景（开发日志/周报）用哪条连接
                 llm["connection_id"] = self._valid_conn_id(llm_in.get("connection_id"))
             new["llm"] = llm
+        if "llm_by_kind" in r_in and isinstance(r_in["llm_by_kind"], dict):
+            from ..report_llm import REPORT_LLM_KINDS, normalize_llm_overlay
+            old_by = new.get("llm_by_kind")
+            old_by = dict(old_by) if isinstance(old_by, dict) else {}
+            for kind in REPORT_LLM_KINDS:
+                if kind not in r_in["llm_by_kind"]:
+                    continue
+                patch = normalize_llm_overlay(r_in["llm_by_kind"][kind])
+                if "connection_id" in patch:
+                    patch["connection_id"] = self._valid_conn_id(patch.get("connection_id"))
+                current = old_by.get(kind)
+                old_by[kind] = {**(current if isinstance(current, dict) else {}),
+                                **patch}
+            new["llm_by_kind"] = old_by
         self.storage.set_setting("report", new)
 
     def _save_ai_settings(self, a_in):
@@ -824,12 +839,19 @@ class SettingsApiMixin:
         return 200, {"hotkeys": out}
 
     def _save_devlog_settings(self, d_in):
-        """开发日志设置：提醒开关 / 提醒时刻（HH:mm:ss）/ 是否自动生成草稿。"""
+        """开发日志设置：提醒 / 草稿 / 成文 prompt / 日志自己的 AI 配置。"""
         from .. import devlog as devlog_mod
         patch = devlog_mod.normalize_settings(d_in)
         if not patch:
             return
-        new = {**devlog_mod.settings(self.storage), **patch}
+        current = devlog_mod.settings(self.storage)
+        if isinstance(d_in.get("llm"), dict):
+            llm_patch = patch.get("llm") or {}
+            if "connection_id" in llm_patch:
+                llm_patch["connection_id"] = self._valid_conn_id(
+                    llm_patch.get("connection_id"))
+            patch["llm"] = {**(current.get("llm") or {}), **llm_patch}
+        new = {**current, **patch}
         self.storage.set_setting("devlog", new)
 
     def _save_memory_settings(self, m_in):
