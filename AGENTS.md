@@ -1,6 +1,8 @@
 # AGENTS.md — 日迹 Daymark / vigil 开发约定
 
-给后续迭代者（人和 Agent）看的「新代码放哪、怎么写、怎么加」速查。架构总览见 `README.md`。
+给后续迭代者（人和 Agent）看的「新代码放哪、怎么写、怎么加」速查。架构总览见 `README.md`，
+分层/目录/关键数据流/扩展落点表见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)（技术文档），
+各子系统的实现细节见 [`docs/SUBSYSTEMS.md`](docs/SUBSYSTEMS.md)（子系统技术详解）。
 
 **动手写代码前先读「开发规则」一节**——那是代码质量 / 设计模式 / 架构演进的硬要求；本节其余部分是各域的落点与形状细节。
 
@@ -174,7 +176,7 @@ DeepSeek 还有三条硬要求，都在代码里兜住了：① **prompt 必须�
 **结构校验**：`reports.validate_json(data, schema)` + `_JSON_SCHEMAS`（按动作登记：review/archive…）——装了 `jsonschema` 用它，没装走内置子集（type/required/properties/items/enum）。**只做诊断不拒绝**（不通过也照样用，因为下游各有缺字段兜底；但会写日志），符合文档「重试强化提示词 / 业务降级」的建议。
   
 **会话上下文预算与自动压缩（唯一实现 `vigil/context_budget.py`）**：带会话记忆的链有四条——小说会话（`novels/session.py`）、SSH AI（`api/ssh.py`）、自动化编排（`auto_engine.flow_chat_turn`）、报告精修（`reports.llm_refine`）——每轮都要把历史一起发出去，越聊越长迟早撞上限报 400。设置落在 `llm` 域两个字段：`max_context`（模型上下文窗口 token）与 `compress_at`（压缩临界；留 0 = 按窗口取八成 `AUTO_RATIO`），入口是「设置 → AI 设置 → 全局调用参数」两行输入，**只有 `context_settings` 一个读者**，各域不许自己读 `max_context`（`tests/test_context_budget.py::ChainsContractTest` 用文本契约钉住「四条链都走 fit_history」且「没有第二个读者」）。`fit_history(history, cfg=…, storage=…, overhead_tokens=…, cache_key=…)` 返回 `(保留的近期消息, 摘要)`：越过临界只折**最早**的几轮，摘要一律拼进 **system**（`summary_block()`，各家接口对「消息序列中间的 system」支持不一致，头部才是每轮必发的位置），近期原文保底留住 `MIN_KEEP_TAIL` 条；`overhead_tokens` 要把本轮固定开销算进去（system 头 + 终端屏/诊断快照/报告全文），否则「历史没到临界但整包已经超限」照样炸。滚动 memo 是**进程内派生缓存**（键带前缀指纹，会话被改写即失效重算；重启只是重压一次，不丢用户内容——所以这里不建表、不动 storage）。**降级不许静默**：摘要调用失败 → 退回直接截断 + WARNING；压完仍超 `max_context` → `_trim_to_window` 从最早端继续丢到装得下 + WARNING（发出去必然 400 的请求没有意义）。**默认两个值都 0 = 完全不压**，行为与没有这个设置时一模一样；新增带记忆的对话链时接 `fit_history`，别在域里各写一份截断（历史上限常量如 `SSH_HISTORY_MAX` / `FLOW_CHAT_MAX_HISTORY` 只是防超长的护栏，真闸门是预算，前端也不许再各掐一个更小的条数）。
-**LLM 连接与密钥**：多厂商多 key 的连接注册表在 `llm` 域（每条连接＝厂商+接口+密钥+默认模型，各场景任选一条）；调用方一律 `settings_contract.llm_config(storage, scene)` 取扁平配置，别再读 `report.llm` 的旧连接字段（provider/base_url/model/api_key 只作迁移来源与回滚兼容）。`report.llm` 只剩报告提示词侧（persona / few-shot / 分段 / 启用）。api_key 保存走掩码约定：不传＝保持、null＝清除、非空＝覆盖。**思考开关**三级值 `auto/on/off`（连接默认 + 小说写手 `thinking` / 评审 `review_thinking` 覆盖，`off` 才发 `thinking.type=disabled`），用户显式配置优先于 `novels._ACTIONS` 的动作内置值。设置页布局：「报告与 AI」组＝`ReportAiPanel`（开发日志+周报合并，只管提示词）/ `LlmPanel`（连接与密钥）/ `AiScenePanel.jsx` 的 SSH AI、笔记 AI、小说 AI、GitHub 热榜 AI、文件命名 AI、翻译 AI、自动化 AI 七个独立场景面板（场景 = settings_contract `DEFAULTS["ai"]` 里的 key，新增场景按五步契约走全）。
+**LLM 连接与密钥**：多厂商多 key 的连接注册表在 `llm` 域（每条连接＝厂商+接口+密钥+默认模型，各场景任选一条）；调用方一律 `settings_contract.llm_config(storage, scene)` 取扁平配置，别再读旧单连接字段（provider/base_url/model/api_key 只作迁移来源与回滚兼容）。报告与日志的提示词/AI 配置分别在 `report.llm_by_kind[kind]` 与 `devlog.llm`（由 `report_llm.report_kind_llm_config` / `devlog_llm_config` 合并后传给 `llm_config`）；**legacy `report.llm` 只作迁移兜底，设置 UI 不再编辑它**。api_key 保存走掩码约定：不传＝保持、null＝清除、非空＝覆盖。**思考开关**三级值 `auto/on/off`（连接默认 + 小说写手 `thinking` / 评审 `review_thinking` 覆盖，`off` 才发 `thinking.type=disabled`），用户显式配置优先于 `novels._ACTIONS` 的动作内置值。设置页布局：「记录与报告」组＝`DailyPanel` / `DevlogPanel` / `ReportsPanel`（周期报告按类型页签切换）；「AI 设置」组＝`LlmPanel` + `AiScenePanel.jsx` 的 SSH AI、笔记 AI、小说 AI、GitHub 热榜 AI、文件命名 AI、翻译 AI、自动化 AI 七个独立场景面板（场景 = settings_contract `DEFAULTS["ai"]` 里的 key，新增场景按五步契约走全）。
 
 
 ## 前端约定
@@ -250,6 +252,17 @@ DeepSeek 还有三条硬要求，都在代码里兜住了：① **prompt 必须�
 - **笔记/日报/小说的代码块统一走 `components/NoteCodeBlock.jsx`**：lowlight 语法着色 + Mermaid 代码块预览（`mermaid` 动态 import、`securityLevel:'strict'`）；`TiptapEditor` 里关掉 StarterKit 的 `codeBlock` 再注册它，别在各页另写第二套 Markdown 代码块渲染。Mermaid 源码保持纯文本，不做 highlight.js 上色。**粘贴纯文本时**由 `lib/markdownPaste.js` 判断是否像 Markdown（标题/列表/围栏/表格/链接等）；像就交给 TipTap 的 Markdown parser 转成文档，代码块内粘贴与带结构 HTML 的富文本粘贴都跳过，避免把普通文本/代码注释误当 Markdown。
 - **AI 助手只有一个入口：对话框。** 现成能力做成「斜杠指令表」——在输入框里打 `/` 弹出，↑↓ 选、Enter 执行（`NovelSessionChat` + `CommandBar` 的 `onKeyDown` 透传）。指令表由 `NovelWorkspace` 的 `commands` 传入，**每一条都必须对应 `novels.agent` 里真实的工具**，没有工具支撑的功能不许加（不做假入口、不铺一片按钮）。命令条的液体填充与面板同色会看不见，故 `.nws-inputbar .cmd-root` 照 SSH 助手同一招垫一块 `--surface-3` 凹槽。消息区用 `@chatui/core` 的 `<Chat>`（消息列表/气泡/打字指示/回到底部，ChatUI 令牌在 novel.css 映射到本项目变量，别用它的默认橙色与 CDN 字体）；**输入条是自定义的 DeepSeek Harness 风格卡**（`.nws-composer`：圆角卡 + 底部工具行「/ 指令 · 模型/思考选择 · 圆形发送键」，`Composer={() => null}` 藏掉 ChatUI 自带输入），斜杠指令表浮在输入条上方（`.nws-slash`），`onKeyDown` 直接透传（返回 true = 指令表已吃掉该键）。**ChatUI 的两个坑必须绕开**：① `isTyping` 每次变化都无条件 `scrollToEnd()`（流式期间会反复翻转 → 用户往上翻会被一直拽回底部），所以固定 `isTyping={false}`，指示器用自有气泡；② 自带 `BackBottom` 的 `newCount` 首帧 ref 未同步会粘住（一进会话就显示「1 条新消息」），所以 CSS 隐藏 `.BackBottom`，贴底跟随 + 「回到最新」由 `.nws-jump2` 自己控制（`stickRef` 由 `onScroll` 维护，只在真的离开底部且新增了消息时才计数）。
 - 改这块先读这段；旧 `.nw-rail`/`.nw-body`/`.nw-ai-fab`/`.nw-ai-panel`（已随 `NovelAiDock` 删除）样式是遗留件，别再往回改。
+
+## 周期报告（`#/reports`）与 Git 项目分类
+
+- **导航与页面职责**：报告是一级菜单（日常组，紧跟记录），**记录页只留日报 / 开发日志**。旧 `#/generate`、`#/records?tab=weekly` 在 `routes.js.parseHashRoute` 重定向到 `#/reports?kind=weekly...`；报告页是 `pages/ReportsPage.jsx` + `features/reports/`（报告库 / 工作台 / AI 精修 / 范围选择），不要再把周报塞回记录页，也不要新增第二套报告预览弹窗。周期类型、报告库、生成/精修/邮件/归档都只在这个菜单里。
+- **周期唯一口径 `vigil/report_period.py`**：周报 period=周一日期，月报=`YYYY-MM`，季报=`YYYY-Qn`，年报=`YYYY`；区间、归一化、上一期、下级周期全从这里取，API/构建/调度不许自己算月份天数或季度边界。旧链接带完整日期时归一到所属周期。构建实现落在 `reports_periodic.py`（月/季/年）、`reports_prompts.py`（提示词文本），`reports.py` 只保留 LLM 调用与编排；`reports_build.py` 保持日/周与 git 收集，不反向 import 周期模块。
+- **项目分类**：`report_projects.category` 只接受 `work | personal`（默认 `work`，老库迁移不变）。个人项目**仍同步提交、仍出现在 Git 页与日报**，但默认不进自动周/月/季/年报；手动生成可选任意项目（含个人）。未归属项目（含已删除项目的孤儿条目）的手动记录**始终计入**，否则用户随手记会莫名消失。
+- **范围与元数据**：生成接口支持 `scope=work|all|custom` + `project_ids`；默认 `work`。自动报告固定 `work`。`reports.meta` 存本次范围、实际引用的下级报告、覆盖缺口、渲染来源（`llm/template`）与素材来源（`raw/reports/mixed/digest`）；旧报告 meta 为空时界面显示“范围未记录”，不要假装当时选过范围。分类变更不回溯已存档报告，重新生成才按新分类。
+- **长周期分层汇总**：月报用当月原始条目（按项目去重、确定性 cap）；季报优先引用 **3 份范围一致的月报**、年报优先引用 **4 份季报**（只取下级报告的「工作正文」段，不把概览/待办/风险再嵌一遍）；缺失或范围不一致（含项目后来改成 personal）时用原始记录摘要兜底，并在 `meta.coverage` / 界面标出。`_scope_compatible` 对 work/all 比较口径、对 custom 比较精确 id 集合，别只比 id 快照。
+- **自动生成**：周报沿用 `weekly_day/weekly_time`；月报次月 1 日、季报下季首日、年报次年 1 月 1 日，默认 09:00。四类各有 `*_enabled` 开关，默认开；月/季/年按「当前周期首日 + 时刻」判定并支持启动补跑，已有存档不覆盖，邮件沿用 `email_enabled`。周报原有「上一完整周」口径不变。**调度编排在 `vigil/report_auto.py`**（scheduler 只注入 fired/mail 回调），没有数据的周期不造空归档；新增报告周期时同步这里与 `report_period.sub_periods`。
+- **设置五步契约**：`report_settings` 合并 `REPORT_DEFAULTS`（周/月/季/年的 enabled/time/template + 邮件），`api/settings._save_report_settings` 校验时刻与模板长度，`SettingsPage.doSave` 的 `report` 段是手写清单，新增字段必须同时补。**设置页已拆成 `DevlogPanel` + `ReportsPanel`**：周期报告页顶部类型切换只显示当前类型，自动生成/模板/`llm_by_kind[kind]`（连接、模型、文风、写作要求、样例、分段）全部按类型独立；开发日志走 `devlog.llm`，不再复用 `report.llm`。旧的共享 `report.llm` 由 `Storage._migrate_report_llm_split` 一次性复制到四类报告与开发日志（marker `llm_split_v1`，旧 `model` 不复制），UI 深链 `report-ai`/`weekly` 别名到 `reports`。按类型的合并/归一化在 `vigil/report_llm.py`（`report_kind_llm_config` / `devlog_llm_config` / `normalize_llm_overlay`），`settings_contract.llm_config` 只负责连接解析；新增类型时同步 `REPORT_LLM_KINDS`、`reports_prompts.DEFAULT_EXAMPLES` 与设置页类型表。
+- **测试**：周期边界/闰年/季度跨年、分类过滤、自定义范围含个人、月报→季报分层与 personal 回退、自动补跑、API counts/meta、设置 payload 与前端注册契约分别在 `tests/test_report_period.py`、`tests/test_reports.py`、`tests/test_scheduler.py`、`tests/test_settings_payload.py`、`tests/test_frontend_registry.py`。
 
 ## 密码管理（`#/passwords`）
 

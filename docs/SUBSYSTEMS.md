@@ -1,0 +1,420 @@
+# 日迹 Daymark · 子系统技术详解
+
+> 配套：[ARCHITECTURE.md](ARCHITECTURE.md)（架构分层、目录、数据流、落点表）· [README](../README.md)（用户视角）· [AGENTS.md](../AGENTS.md)（开发硬规矩）。
+> 本卷逐个讲清「这个子系统是干什么的、入口在哪、数据落哪张表、依赖什么、有什么坑」。
+> **读法**：架构卷讲「骨架长什么样」，本卷讲「每块肉怎么长的」；改某个子系统前先在 §0 速查表定位，再读对应小节。
+> 路径相对仓库根；行号会漂移，一律以**符号名**为准。
+
+---
+
+## 0. 速查：子系统 → 入口 → 后端 → 数据
+
+| 子系统 | 入口 | 后端 | 主要数据 | 必需 / 可选依赖 |
+| --- | --- | --- | --- | --- | 
+| 日报与记录 | `#/records` | `api/report.py`、`reports_build.py` | `report_entries` | 纯标准库 / git |
+| 开发日志 | `#/records?tab=devlog` | `api/devlog.py`、`devlog.py` | `devlogs` | 标准库 |
+| 周期报告 | `#/reports` | `api/report.py`、`reports*.py` | `reports`、`report_projects` | 标准库 / LLM 可选 |
+| 笔记 | `#/notes` | `api/notes.py`、`notes.py` | `notes`、`note_groups`、`blobs`、`attachments` | 标准库 |
+| 小说 | `#/novel` | `api/novels.py`、`novels/*` | `novels*` 8 张表 | 标准库 / LLM 可选 |
+| 待办 | `#/todo` | `api/todo.py` | `todos` | 标准库 |
+| 自动化 | `#/auto` | `api/auto.py`、`auto_engine.py`、`auto_graph.py`、`auto_sql.py` | `auto_tasks`、`auto_runs`、`auto_chat_*` | 标准库 / LLM 可选 |
+| Git 仓库 | `#/git` | `api/report.py` | `report_projects` | git 命令 |
+| 热榜 | `#/trending` | `api/trending.py`、`trending.py` | `gh_trending`、`gh_favs` | 标准库 / LLM 可选 |
+| 站点监听 | `#/sites` | `api/monitor.py`、`checker.py` | `monitors`、`heartbeats`、`incidents` | 标准库 |
+| SSH | `#/ssh` | `api/ssh.py`、`ssh_tools.py` | `ssh_*` | paramiko 可选 |
+| 截图 OCR | `#/screenshot` | `api/ocr.py`、`tools/ocr_tools.py` | — | Pillow / RapidOCR 可选 |
+| 屏幕录制 | `#/record` | `api/record.py`、`record_tools.py` | `captures` | ffmpeg 可选 |
+| 屏幕记忆 | `#/memory` | `api/memory.py`、`memory_tools.py` | `screen_frames`、`activity_events` | Pillow / OCR 可选 |
+| 剪贴板 | 小窗 / `#/clipboard` | `api/clipboard.py`、`clipboard.py` | `clipboard_items` | Pillow 可选 |
+| 启动器 | 小窗 `quick` | `api/launcher.py`、`launcher.py`、`launcher_content.py` | `launcher_usage` | 标准库 |
+| 文件管理 | `#/files` | `api/files.py`、`tools/file_manager.py`、`file_index.py` | `file_usage`、独立索引库 | pypinyin / PyMuPDF 可选 |
+| 图片 / 视频 / 音频 | `#/images` `#/videos` `#/audio` | `api/images.py` `api/video.py` `api/audio.py` | `uploads` 等 | Pillow / ffmpeg / onnxruntime 可选 |
+| PDF / PDF→CAD | `#/pdftools` `#/pdf2cad` | `api/pdfs.py` `api/pdf2cad.py` | — | PyMuPDF / ezdxf 可选 |
+| 对比 | `#/compare` | `api/compare.py`、`tools/compare.py` | — | Pillow / PyMuPDF 可选 |
+| JSON 工作台 | `#/json` | `api/json_tools.py`、`tools/json_tools.py` | — | 标准库 |
+| 密码库 | `#/passwords` | `api/passwords.py`、`passwords.py` | `password_vault`、`password_entries` | cryptography 必需（缺则整功能不可用） |
+| 云同步 | 顶栏 | `api/sync.py`、`sync.py`、`cloud.py` | `sync_state`、`uploads` | oss2 可选 |
+| 通知 | 设置 | `api/settings.py`、`notify.py` | `settings.notify` | 标准库 |
+| 前端壳与组件库 | 全站 | `App.jsx`、`lib/routes.js`、`components/`、`styles/` | — | React 18 / antd 5 |
+
+---
+
+# A. 基础平台
+
+## A1. 应用骨架与运行形态
+
+- **CLI 模式**：`vigil.py` 组装 `Storage` → `Scheduler` → `Notifier` → `VigilApp` → `ThreadingHTTPServer`（默认 8686）。`--host/--port/--data-dir/--no-browser`。
+- **桌面模式**：`desktop.py` → `vigil/desktop/__init__.py:run_desktop`；数据目录默认 `%APPDATA%/vigil`（首次启动迁移旧 `data/vigil.db`），端口自动挑空闲端口，关窗=隐藏到托盘。
+- **小窗 / 启动器**：`frontend/src/entries/*.jsx` 各自独立 HTML 入口；后端 `vigil/web_pages.py` 提供页面与状态徽章（构建产物缺失时用内联 HTML 兜底）。
+- 桌面依赖（pywebview / pystray / keyboard）缺任一个 → 自动降级成 CLI 行为（开浏览器）。
+
+## A2. HTTP 服务与 API 框架
+
+- `vigil/app.py`：`VigilApp` 持有 storage/scheduler/notifier/api；Handler 负责路由、静态托管、访问密码会话、跨站校验。
+- `vigil/api/__init__.py`：**显式路由表** `self.routes`（约 370 条），每域一个 Mixin 方法，签名 `(match, query, body) -> (status, dict)`；参数非法抛 `ApiError`，HTTP 层转错误响应。
+- 裸字节流（上传 / Range / 预览 / 附件 / 头像）在 `vigil/web_streams.py`；用户内容统一带 `nosniff` + CSP sandbox，可执行内容（svg/xml/html）强制 `Content-Disposition: attachment`。
+- 静态缓存三档在 `web_streams._static_cache_policy`：`index.html` no-store；带 hash 的 `assets/*` immutable 长缓存；其余 no-cache + ETag。
+
+## A3. 存储层
+
+- `vigil/storage/core.py`：`Storage` 组合类 —— **单连接 + `RLock`**、WAL、`SCHEMA` 建表、`_migrate()` 幂等补列、`_migrate_secrets()` 迁移旧明文密钥、`_migrate_report_llm_split()` 拆分旧报告 AI 配置。
+- `vigil/storage/schema.py`：**主库全部表与 FTS 触发器的唯一真源**。
+- 全文检索：`search_index`（日报条目 / 笔记 / 待办 / 剪贴板 / 开发日志 / 报告归档六类）、`memory_fts`、`novel_fts`。
+- 独立索引库：`file_index.db`（`storage/index_store.py`）—— 百万行文件索引不占主库锁；索引可重建，不进备份。
+- 加密边界：`Storage.get_setting/set_setting` 调 `vigil/secrets.py`（Windows DPAPI，密文带 `dpapi:v1:` 前缀），调用方拿到的仍是明文。
+
+## A4. 设置系统（五步契约）
+
+1. `settings_contract.DEFAULTS` 补默认值；2. `*_view` 决定前端可见形状；3. `api/settings.py` 的 `_save_*` 校验；4. 前端面板 + `settingsMeta.js` 分组；5. 调用方 `storage.get_setting(domain)` 回落 `DEFAULTS`。
+- 域视图：`report_view` / `llm_registry_view` / `ai_view` / `devlog.settings` / `memory_view` / `todo_view` / `clipboard_view` …
+- 脱敏：敏感字段只回 `has_*`，明文永不回前端。
+- 前端硬约束：`SettingsPage.doSave` 是**手写字段清单**（`tests/test_settings_payload.py` 盯住）。
+
+## A5. 运行时基础设施
+
+| 模块 | 职责 | 关键点 |
+| --- | --- | --- |
+| `vigil/paths.py` | 路径唯一真源 | `repo_root/app_dir/static_dir/models_dir/model_dirs`；禁止自己数 `__file__` |
+| `vigil/net.py` | 出网代理 | 每次请求前刷新代理快照，解决「先开程序后开代理不生效」 |
+| `vigil/secrets.py` | 凭据加密 | `protect/unprotect`、`encrypt_tree/decrypt_tree`、跨机备份包（scrypt+AES-GCM） |
+| `vigil/vigil_logging.py` | 日志装配 | stderr + `<data>/logs/vigil.log` 轮转；密钥过滤 |
+| `vigil/deps.py` | 可选依赖安装 | pip 镜像链（清华/阿里优先），FFmpeg、PDF 支持共用 |
+| `vigil/autostart.py` | 开机自启 | 读写 `HKCU\...\Run` 键 `Vigil`，与安装器同一键 |
+| `vigil/updater.py` | 应用内更新 | 拉 `update.json` → 下载 → 退出生效导 |
+| `vigil/context_budget.py` | 长会话上下文预算 | 四条带记忆的 AI 链共用；按 UTF-8 字节粗估 token，超限折最早几轮成摘要拼 system |
+
+## A6. 调度与任务模型
+
+- `vigil/scheduler.py`：`TICK 0.5s` 主循环；`reload` 3s、待办提醒 30s、报告检查 60s、git 收集 300s、心跳清理 3600s。
+- 长任务一律走 job：状态可查、归属靠 `meta`、停止只置标志（任务在轮次/节点边界收尾）。
+- 报告自动生成编排抽到 `vigil/report_auto.py`：周/月/季/年各按自己的周期口径取「上一完整周期」，支持补跑；**没有数据的周期不造空归档**。
+- 桌面退出纪律：托盘退出 / 应用内更新 / 无托盘关窗，都**先关功能小窗**再关主窗，否则 pywebview 不返回、进程残留。
+
+---
+
+# B. 记录与报告
+
+## B1. 日报与 Git 提交收集
+
+- `vigil/reports_build.py:sync_project/sync_all`：`git log --all` 增量拉取（按 `--since` 水位 + 1 天容差），作者过滤用 `git --author` + Python 子串双保险；提交按 `committed_at` 落 `report_entries(source='git')`。
+- 收集节奏：调度器每 300s 全量扫活跃项目；`report_projects.active` 只控**采集**，不控报告范围。
+- 日报构建：`build_daily` 把当天 manual/git/todo 条目拼成「今日工作 / 代码提交 / 完成待办 / 服务运行情况」；**日报固定模板，不进 LLM**。
+- Git 项目分类：`report_projects.category` ∈ `work|personal`，默认 `work`（老库迁移不变）。
+
+## B2. 开发日志
+
+- `vigil/devlog.py`：按天一篇长 Markdown（`devlogs` 表，day 唯一）。
+- 草稿骨架 `draft_template`（占位符 `{{title}}` + 四个事实块）；AI 成文指令 `prompt`；参考样例 `examples`。
+- AI 配置独立在 `devlog.llm`（连接 / 模型 / 文风 / 附加要求 / 启用），**不再复用** `report.llm`；few-shot 由日志自己的样例提供（`llm_refine(..., few_shot=False)`）。
+- 提醒与自动草稿：调度器到点检查；草稿拼装用当天条目 + 完成待办 + 故障事件。
+
+## B3. 周期报告（周 / 月 / 季 / 年）
+
+| 模块 | 职责 |
+| --- | --- |
+| `report_period.py` | 周期唯一口径：格式、区间、归一化、上一期、下级周期 |
+| `reports_build.py` | git 采集、范围过滤、日报/周报构建、HTML 渲染 |
+| `reports_periodic.py` | 月/季/年分层汇总：季报引用 3 份范围一致的月报、年报引用 4 份季报，缺失回退原始摘要 |
+| `reports_prompts.py` | 每类 system prompt + 内置 few-shot 样例（纯数据） |
+| `report_llm.py` | 每类 / 每日志的 AI 配置合并与归一化（`llm_by_kind[kind]`、`devlog.llm`） |
+| `reports.py` | LLM 调用与编排：`llm_call` / `llm_polish` / `llm_refine` / `generate()` |
+| `report_auto.py` | 自动生成的到点判定、补跑、去重 |
+
+- 模板占位符：`{{range}} {{overview}} {{work}} {{todos}} {{monitor}} {{trend}}`。
+- 范围（scope）：`work`（自动默认）/ `all` / `custom` + `project_ids`；**未归属条目始终计入**。
+- 存档元数据 `reports.meta`：scope / coverage / source / build_source / generated_by。
+- 手动生成与自动生成走**同一条链**；自动固定 `work`。
+
+## B4. 报告的前端工作台
+
+- `frontend/src/pages/ReportsPage.jsx`（页壳、URL 同步、范围状态）+ `features/reports/ReportLibrary.jsx`（左）/ `ReportWorkbench.jsx`（中）/ `RefinePanel.jsx`（右）/ `ProjectScopePicker.jsx`（范围弹层）。
+- 周期展示口径在前端 `frontend/src/lib/reportPeriod.js`（与后端 `report_period.py` 对齐）。
+- AI 精修用**类型对应的 few-shot**；生成的润色稿先 Diff 确认再落库。
+
+---
+
+# C. 知识与创作
+
+## C1. 笔记
+
+- 前端：三段式工作台（`features/notes/`）——左分组列表（可拖宽/收起）、中编辑器、右大纲（≥1600 显示）。
+- 编辑器：TipTap + `NoteCodeBlock`（lowlight 高亮 + Mermaid 渲染）；粘贴纯文本先过 `lib/markdownPaste.js` 判断是否像 Markdown。
+- 附件：`vigil/notes.py` 内容寻址（sha256 即身份），落 `blobs` + `attachments`（附件按笔记计数）。
+- 版本历史：`note_revisions`；搜索：FTS `search_index`。
+- 同步：随云同步走（见 G1）。
+
+## C2. 小说创作域
+
+- `vigil/novels/`：`__init__.py`（数据模型与提示词）、`flow.py`（生成闭环）、`agent.py`（会话工具循环 + 角色卡）、`session.py`（会话上下文与历史重建）、`run.py`（批量续写）、`quality.py`（质检）。
+- 关键约束：只输出四种 JSON 动作；正文上限 2000 字；`apply_archive` 只接受动作白名单里的字段；重名/摘要等未支持动作原样丢弃。
+- 前端：`features/novel/`（封面、预设、规则）+ `components/NovelWorkspace.jsx`（三栏写作台）。
+- 数据：`novels` `novel_styles` `novel_runs` `novel_chapters` `novel_bibles` `novel_tool_writes` `novel_sessions` `novel_session_msgs`。
+- 停止语义：停止只置标志，生成在轮次边界收尾；被停止的半截 JSON 用 `_partial_reply()` 抠正文再存。
+
+## C3. 待办与提醒
+
+- `api/todo.py` + `todos` 表：优先级 / 标签 / 子任务 / 截止 / 重复。
+- 重复任务：滚动写入 `report_entries(source='todo')`，月末 31 号有防漂移处理。
+- 到点提醒：调度器 30s 扫一次 → `notify.py` 分发（桌面卡片 / Webhook / 邮件）。
+- 完成项自动进日报/周报的「完成待办」段。
+
+---
+
+# D. 自动化与外部数据
+
+## D1. 自动化任务（AI 编译节点图）
+
+- `vigil/auto_graph.py`：**节点类型注册表**（`NODE_TYPES`）——校验、编译提示词、前端表单三处同时生效。
+- `vigil/auto_engine.py`：`compile_graph()`（一句话 → 节点图）、`run_task()`（按图执行）。
+- `vigil/auto_sql.py`：只读 SQL 工具面（`list_tables` / `describe_table` / `query`），**AI 只能读业务数据，看不到凭据**；另开连接，不复用 `Storage`。
+- 节点类型：取数 / 本地命令 / 脚本 / AI 生成 / 条件分支 / HTTP / 写文件 / 通知等。
+- 安全：`auto_graph.command_reject_reason` 是危险命令判定的**唯一实现**，落图与执行两道门都调它；工作目录拒写凭据区与日迹数据目录。
+- 自愈：失败重试耗尽后把「错误 + 参数 + 上游摘要」喂模型出修正参数，过 `clean_params` + 危险命令闸才重跑一次。
+- 聊天式编排：`auto_chat_sessions` / `auto_chat_msgs`；只有「开始执行」类措辞才提交图。
+
+## D2. GitHub 热榜与 AI 找项目
+
+- `vigil/trending.py`：口径注册表 `_SCOPE_SPECS`（今日 / 本周 / 本月 / 新贵 / AI 主题）+ `LANGS`；缓存按「日期 | scope | 语言」落 `gh_trending`。
+- 官方 Trending 页无 API，只能解析 `article.Box-row`；解析条数不足则**降级让 AI 读页面**，且 AI 抽出的仓库必须在原始 HTML 里出现过，否则丢弃（防编造）。
+- 「数据存疑」标注：只标注不排除（疑似刷星、官方增量与本地快照对不上等）。
+- `vigil/trending_search.py`：自然语言 → 检索条件 → Search API；无 AI Key 时降级为原文直搜。
+- 收藏：`gh_favs`（repo 跨设备身份、墓碑删除、LWW 合并），随云同步。
+
+## D3. 站点与端口监听
+
+- `vigil/checker.py`：HTTP / TCP / Ping / WHOIS 纯标准库探测；`CheckResult` 给出 ok/degraded/down 与延迟；WHOIS 失败不判 down。
+- `vigil/api/monitor.py` + `monitors/heartbeats/incidents`：去抖状态机、故障事件、恢复通知。
+- `vigil/ports.py`：本机 TCP LISTEN 扫描（netstat + tasklist/taskkill）；杀进程前 API 复查 PID 仍在 LISTEN，UI 二次确认。
+
+## D4. 轻量工具组
+
+| 模块 | 能力 | 依赖 |
+| --- | --- | --- |
+| `vigil/countdowns.py` | 倒数日 / 纪念日日期算术（农历转换唯一实现） | 标准库 / `lunar_python` 可选 |
+| `vigil/life.py` | 人生主轴、四条节奏、退休倒计时、农历生日、每日一句 | 同上 |
+| `vigil/ip_tools.py` | 内网/公网归属、站点延迟、DNS 出口分流探测 | 标准库 |
+| `vigil/lan_share.py` | 手机传文件：临时端口起独立服务，只服务手机页/上传/下载 | 标准库 |
+| `vigil/process_mgr.py` | 进程列表（CPU/内存差分）、TCP 连接聚合、结束进程 | PowerShell |
+| `vigil/translate.py` | 一次性 AI 翻译（识字结果窗等共用） | LLM 可选 |
+| `vigil/cal_tools.py` | 节假日/调休抓取缓存 + 本地黄历 | `lunar_python` 可选 |
+
+---
+
+# E. 远程与桌面
+
+## E1. SSH 运维
+
+- `vigil/ssh_tools.py`：paramiko 会话（`invoke_shell` PTY）、终端输出长轮询、SFTP、端口转发（本地/远程）、主机密钥 TOFU。
+- 终端字节流：`bytearray + Condition`，API 用 `since` 增量拉；全屏/Ctrl+R 走原始字节，Tab 补全走 shell。
+- 会话只在内存；关闭即断；保活 `set_keepalive(30)`。
+- 前端 `features/ssh/`：多标签终端、SFTP 面板、转发表单、AI 助手（`ssh_ai_*` 三张表记会话与记忆）。
+- 数据：`ssh_hosts` `ssh_snips` `ssh_ai_sessions` `ssh_ai_messages` `ssh_ai_memory` `ssh_forwards`。
+
+## E2. 截图 OCR 与桌面钉图
+
+- `vigil/tools/ocr_tools.py`：截屏（Pillow ImageGrab）、微信式自由截图（压暗 + 亮区框选 + 8 手柄 + 悬浮工具条）、标注、取色、钉图（tkinter 置顶）、识字结果窗。
+- OCR 引擎链：`rapidocr → winocr → pytesseract → Windows.Media.Ocr`，逐级降级。
+- 工具条视觉在 `tools/snip_toolbar.py`（PIL 纯函数，双行浮动面板，布局/命中盒都收在这里）。
+- 识字结果小窗：`desktop/ocr_panel.py`（antd 小窗），pywebview 不可用时回退 Tk 面板。
+
+## E3. 屏幕录制
+
+- `vigil/record_tools.py`（进程/UI/收尾）+ `vigil/tools/record_capture.py`（采集源与 ffmpeg 参数组装的唯一实现）。
+- 采集优先 DXGI 桌面复制（`ddagrab`），老 ffmpeg 回落 `gdigrab`；编码器按本机实测探测（`-encoders` 列表里有 ≠ 能用）。
+- 长录制三件套：分段 `-f segment` + 碎片化 MP4（`frag_keyframe+empty_moov`）、采集进程意外退出自动续录、磁盘守卫。
+- 收尾只做 concat + 视频流 copy（音频重编 AAC），一小时录制也是秒级。
+- 数据：`captures`（录制文件库，删除走回收站）。
+
+## E4. 屏幕记忆与时间追踪
+
+- `vigil/memory_tools.py`：后台截存（dhash 去重、JPEG 压缩落 `memory/frames/` + `screen_frames`）与前台应用时间采样（`activity_events`）。
+- OCR 异步补字，失败只记前台应用名与标题。
+- 「时间分布」段会自动写进日报与周报。
+
+## E5. 剪贴板与全局启动器
+
+- `vigil/clipboard.py`：daemon 轮询 `GetClipboardSequenceNumber`；按「文件 > 图片 > 文本」识别；系统剪贴板为主源，应用内 `clip` 为兜底。
+- `vigil/launcher.py`：uTools 式聚合搜索（本机应用 + 日迹内容 + 自动化任务匹配）。
+- `vigil/launcher_content.py`：剪贴板/拖入内容识别（JSON/JSONL/CSV/图片/代码/URL/文件），暂存到系统 temp 目录并**自动清理**。
+- 启动器内容识别只做工具分流，不猜自动化任务输入（自动化只按任务名/需求/节点标题匹配）。
+
+## E6. 桌面壳
+
+- `vigil/desktop/__init__.py`：pywebview 窗口 + 托盘 + 三个热键小窗（速记 / 剪贴板 / 待办）。
+- `desktop/runtime.py`：数据目录、单实例锁、端口挑选（无 GUI 依赖）。
+- `desktop/win32.py`：句柄读取、前台抢焦点、置顶居中、关窗自动粘贴（函数都带注入参数，便于单测打假件）。
+- `desktop/feature_windows.py`：**隐藏复用**小窗（destroy 会拆掉 WebView2 控制器，下次呼出要全额重建）。
+- `desktop/popup.py`：右上角桌面提醒卡片，不抢焦点、多条堆叠、10 秒自毁。
+- `desktop/jsapi.py`：`window.pywebview.api` 桥（速记 / 剪贴板 / 待办 / 附件 / 对话框）。
+- 原生标题栏不显示品牌（`win32.hide_caption_brand`），侧栏才有「日迹 / Daymark」。
+
+## E7. 通知渠道
+
+- `vigil/notify.py`：Windows Toast（PowerShell）/ Webhook（钉钉、飞书、企微、Discord、Slack、通用）/ SMTP 邮件（multipart + HTML）。
+- 配置落 `settings.notify`；桌面卡片走 `desktop/popup.py`。
+- 发送失败只记录，不抛给调用方。
+
+---
+
+# F. 工具箱（重依赖区）
+
+## F1. 图片处理与 ONNX AI 引擎
+
+- `vigil/tools/image_tools.py`：缩放 / 转格式 / 压缩 / 去 EXIF / 水印 / 裁剪旋转（Pillow 可选）。
+- AI 引擎族（`tools/colorizer.py` `restorer.py` `face_restorer.py` `cutout.py` `lama.py` `pixelate.py` `perler.py`）：onnxruntime + 模型文件，缺包或缺模型都只影响对应功能。
+- 模型放 `models/`，随安装包分发；轻量包会剔除（`VIGIL_PACK_MODE`）。
+
+## F2. 视频与音频
+
+- `vigil/tools/video_tools.py`：FFmpeg 探测与参数构建（不经 shell，argv 列表交给 subprocess）；缺 ffmpeg 给安装提示。
+- `vigil/tools/audio_tools.py`：转码 / 裁剪 / 合并 / 渐变音量 / 均衡器 / 降噪 / 人声伴奏分离（中置声道相位抵消，**不是 AI 分离**，界面如实说明）。
+
+## F3. PDF 工具与 PDF→CAD
+
+- `vigil/tools/pdf_tools.py`：合并 / 拆分 / 压缩 / 转图片 / 提取文字 / 加密解密 / 页级编辑 / 图片转 PDF（PyMuPDF 可选）。产物落调用方指定目录，**不塞 base64 进 JSON**。
+- `vigil/tools/pdf2cad.py`：只处理矢量 PDF（路径/文字对象）；扫描件在 detect 阶段直接拒绝。四阶段：extract → fit（贝塞尔→图元）→ 变换 → 输出 DXF（ezdxf 可选）。
+
+## F4. 内容对比引擎
+
+- `vigil/tools/compare.py`：任意内容先解析成规范结构，再进唯一 diff 引擎。
+  - 文本：行级 LCS（difflib，关 autojunk）+ 成对变更行的字符级行内高亮（CJK 无空格，词级即字符级）。
+  - 图片：Pillow 像素差分，差异热区图 + 变更占比。
+- 加新格式 = 只写一个解析函数，不动比对逻辑。
+
+## F5. JSON 工作台与大文件流式
+
+- 前端 `features/json/`：自研解析器（重复键、>2^53 整数、精确行列号），路径语法 `core/path.js`、查询 `core/jsonpath.js`、转换 `core/convert.js`、结构对比 `core/diff.js`；文档超过约 150 万字符切 Web Worker，超过 3200 万字符只回统计与错误。
+- 超大文件走 `vigil/tools/json_tools.py`：逐块读逐字符写，内存与文件大小无关；同目录临时文件 + `os.replace` 原子替换；自动产物不覆盖已有文件（追加 `(1)`）。
+
+## F6. 文件管理与本地搜索索引
+
+- `vigil/tools/file_manager.py`：目录浏览 / 预览读取 / 新建 / 改名 / 复制 / 移动 / 回收站删除（业务层，不含 HTTP 与放行名单）。
+- `vigil/file_index.py`：目录扫描 / 增量同步 / 中文拼音 / 语法查询（`ext:` `size:` `mtime:` `path:` `内容:`）；扫描单飞（`try_begin_scan/end_scan`）避免并发全盘扫。
+- 索引库独立（见 A3）；正文索引按根开关 + 字节预算（`content_roots` / `content_budget_mb`），到顶显式报告，不静默。
+- 敏感路径（凭据区、日迹数据目录）拒写；删除默认进回收站。
+
+## F7. 二维码 / 密码库
+
+- `vigil/tools/qr_tools.py`：生成（segno，可选）与识别（OpenCV QRCodeDetector，可选）**各自独立降级**。
+- `vigil/passwords.py`：scrypt 派生 256-bit 密钥（只在进程内存，`IDLE_SEC` 空闲清除）；条目 JSON 整体 AES-256-GCM 加密，AAD 绑定条目 id；**缺 cryptography 则整功能不可用，绝不退化为明文**；`/api/passwords` 只允许回环访问。
+
+---
+
+# G. 跨域机制
+
+## G1. 云同步（OSS）
+
+- `vigil/sync.py`：快照 push/pull + LWW 合并 + 附件队列。
+  - 目录布局：`<prefix>/<space_id>/v1/meta.json`（格式版本）、`devices/<device_id>.json`（设备全量快照，gzip）、`files/<aa>/<bb>/<sha>`（内容寻址附件）。
+  - 合并口径：按 `(rev_at, device_id)` 取新，**NTP 偏差也不丢数据**。
+- `vigil/cloud.py`：只在这里碰 oss2；SDK 异常统一翻成 `CloudError`；**绝不 log 签名内容**。
+
+## G2. LLM 连接注册表与场景配置
+
+- `llm` 域是多厂商多 key 的连接注册表（每条连接 = 厂商 + 接口 + 密钥 + 默认模型）。
+- 场景配置：`ai` 域（ssh / notes / novel / github / files / translate / auto）+ 报告与日志各自域。
+- 取配置的**唯一入口**：`settings_contract.llm_config(storage, scene, scene_cfg=None)`；连接选择、思考开关、全局参数（温度 / 输出上限 / 超时 / 上下文预算）都在这里合并。
+- 思考开关三级：`auto/on/off`（连接默认 → 场景覆盖 → `off` 才显式发 `thinking.type=disabled`）。
+
+## G3. 上下文预算与自动压缩
+
+- `vigil/context_budget.py` 是全仓唯一实现，服务四条带记忆的链：小说会话、SSH AI、自动化编排、报告精修。
+- `estimate_tokens()` 按 UTF-8 字节粗估（汉字 1 字 ≈ 1 token），宁可估保守。
+- 摘要一律拼进 **system**（各家对「消息序列中间的 system」支持不一致）；近期原文保底留住若干条；压完仍超限再从最早端丢弃并记 WARNING。
+
+## G4. 打包、发布与更新
+
+- 前端：`cd frontend && npm run build` = `check-jsx` 门禁 → vite build（路由级代码分割）→ 复制 vditor → 产物写 `vigil/static/`（**进 git**）。
+- 桌面：`build_desktop.bat` / `python tools/release.py` → PyInstaller **onedir**（`vigil_desktop.spec`）+ 内嵌 Python 3.11 + Inno Setup（`installer/vigil.iss`）。
+- 两个发布通道：完整包与轻量包（`--lite`，剔除 ONNX 模型），`update.json` / `update-lite.json` 不可混用。
+
+## G5. 测试体系与质量门禁
+
+| 层 | 手段 |
+| --- | --- |
+| 后端 | `tests/` 下 124 个模块、2400+ 用例，`python -m unittest tests.test_xxx` 按域跑 |
+| 前端 | 无运行器 → **文本契约**（`test_frontend_registry.py` / `test_settings_payload.py`）锁注册与 payload |
+| 构建门禁 | `frontend/scripts/check-jsx.mjs`（TDZ 引用、多余自闭合收尾等） |
+| 手工 | GUI 改动必须真机走查；门禁过了不代表渲染对了 |
+
+## G6. 安全模型
+
+- 默认只监听 `127.0.0.1`；开放局域网需访问密码（PBKDF2 + Cookie 会话）。
+- `/api/passwords` 仅回环；换主密码整批重加密，任一条解不开即中止。
+- 自动化命令：危险判定唯一实现在 `auto_graph.command_reject_reason`，落图与执行两道门；工作目录拒写凭据区与日迹数据目录。
+- 用户内容响应统一 `nosniff` + CSP sandbox；可执行内容强制下载。
+- 密钥：DPAPI 落库、日志脱敏、导出包口令加密。
+
+## G7. 性能与资源画像
+
+- 主库单连接：长查询会排队；大体量数据（文件索引）已拆独立库。
+- 前端路由级代码分割：主包 gzip 约 50–60KB；大依赖（mermaid / codemirror / xterm / pdf 预览）各自动态加载。
+- 录屏 / OCR / 图像 AI 是 CPU 与内存大户，均在后台线程或子进程里跑，不阻塞 UI。
+- 模型体积是安装包体积主要来源（轻量包剔除）。
+
+## G8. 故障排查手册（症状 → 定位）
+
+| 症状 | 先看哪里 |
+| --- | --- |
+| 页面报「Failed to fetch dynamically imported module」 | 静态产物与 `index.html` 不同步 → 重跑 `npm run build` |
+| 保存设置没生效 | `SettingsPage.doSave` 的手写 payload 清单；后端 `_save_*` 白名单 |
+| 报告里少了某个项目的提交 | `report_projects.category`（个人项目默认被排除）与 `reports.meta.scope` |
+| 季报内容偏空 | `meta.coverage`：下级月报缺失或范围不一致 → 重新生成月报 |
+| 自动报告没生成 | `report_auto` 的到点时刻与 `*_enabled`；无数据周期会跳过 |
+| 桌面退出后进程还在 | 小窗未关闭（`force_close_popups`）→ 桌面壳退出纪律 |
+| 出网不走代理 | `vigil/net.py` 的 opener 刷新逻辑；`net.install()` 是否在入口调用 |
+| 剪贴板/OCR/录屏没反应 | 对应可选依赖是否装（状态接口会回报） |
+
+---
+
+## H. 前端基础设施
+
+## H1. 应用壳与路由
+
+- `frontend/src/App.jsx`：应用壳 —— 会话（未登录进 `Login`）、路由（按 `routes.js` 解析的 hash）、页面级守卫（未保存改动拦截）、页面装配（每页 `React.lazy` 分包）。
+- `frontend/src/lib/routes.js`：**路由唯一真源** —— `PAGES`（hash/标签/图标）、`NAV_GROUPS`（侧栏分组）、`TOOLBOX_GROUPS`（工具箱卡片来源）、`parseHashRoute`（含旧链接重定向）。
+- `components/SideNav.jsx`（分组导航 + 折叠 + 「新建」下拉）、`components/TopBar.jsx`（全局搜索 / 通知 / 日历 / 主题 / 云同步 / 设置）、`components/CommandPalette.jsx`（`Ctrl+K` 命令面板，手写动作清单）。
+- 页面状态不进全局 store：**需要跨页或可分享的状态写进 hash**。
+
+## H2. 设计令牌与主题
+
+- `styles/base.css`：设计令牌（颜色 / 圆角 / 阴影 / 时长 / 缓动）与全局元素样式；`styles/dark.css`：暗色覆盖（中性灰阶，不偏蓝）。
+- 选色语言：主操作 `type="primary"`；破坏性操作一律 `danger`；选中态分「选择类（主色实底白字）」与「导航类（主色淡底 + 左 3px 主色条）」两套。
+- 动效只认令牌（`--dur-fast/--dur/--ease/--ease-out/--enter-y`），`prefers-reduced-motion` 全局兜底。
+- 通用 `PageHead`（页面级头：图标 / 标题 / 副标题 / 动作 / 统计 / 第二行工具）是全站唯一页头实现。
+
+## H3. 通用组件库（`frontend/src/components/`）
+
+| 组件 | 用途 |
+| --- | --- |
+| `PageHead` | 页头（唯一实现） |
+| `SegTabs` | 槽式分段控件（视图切换，带计数徽标） |
+| `SearchInput` / `TabSearch` | 搜索输入 / 带结果下拉的页内搜索 |
+| `TiptapEditor` + `NoteCodeBlock` | Markdown 编辑器；代码块 lowlight 高亮 + Mermaid 渲染 |
+| `AiText` / `AiProgress` / `AiTimeline` / `AiChatBubble` | AI 正文渲染（Markdown）、进度、工具轨迹、对话气泡 |
+| `ReportDiffConfirm` | LLM 润色稿的左右对照确认（确认后才落库） |
+| `BackToTop` / `useSkeleton` / `PageEmpty` | 返回顶部、延迟骨架屏、空态 |
+| `GlobalSync` / `DesktopNotify` / `CommandBar` | 云同步入口、桌面通知卡片、斜杠命令条 |
+
+## H4. 前端性能与体积约定
+
+- 路由级代码分割：主包 gzip 约 50–60KB；mermaid / codemirror / xterm / pdf 预览 / docx 预览各自动态 `import()`。
+- 大文档走 Web Worker（JSON 工作台）：超过约 150 万字符切 Worker，超过 3200 万字符只回统计与错误。
+- 列表虚拟化与分页在长列表页（提交、文件、笔记）各自实现，滚动容器统一走 `styles/scrollbar.css`（6px 细条）。
+- 骨架屏用 `useSkeleton(loading, {delay, minShow})`：**先出现结构、至少停 460ms**，避免「加载太快一闪而过」比白屏更像故障。
+
+## H5. 小窗与桌面复用
+
+- 每个小窗是独立 HTML + `src/entries/*.jsx` 入口，构建产物在 `vigil/static/*.html`。
+- 后端 `vigil/web_pages.py` 提供兜底内联 HTML（构建产物缺失时页面不至于白屏）与状态徽章 SVG。
+- 桌面模式复用同一批页面：隐藏的小窗不销毁（`desktop/feature_windows.py`），唤出只切可见性。
+
+---
+
+## 附录 A · 子系统索引（按字母）
+
+automation 自动化任务（D1）· ai 引擎族（F1）· clipboard 剪贴板（E5）· cloud 云存储（G1）· compare 对比（F4）· context budget 上下文预算（G3）· countdown 倒数日（D4）· devlog 开发日志（B2）· files 文件管理与索引（F6）· Git 提交收集（B1）· hotkey 全局热键（A5/E1）· ip 工具（D4）· JSON 工作台（F5）· launcher 启动器（E5）· life 人生进度（D4）· memory 屏幕记忆（E4）· notes 笔记（C1）· novels 小说（C2）· notify 通知（E7）· OCR 截图识字（E2）· passwords 密码库（F7）· ports 端口监听（D3）· record 屏幕录制（E3）· reports 周期报告（B3/B4）· secrets 凭据加密（A5）· sites 站点监听（D3）· ssh SSH（E1）· sync 云同步（G1）· todo 待办（C3）· trending 热榜（D2）· updater 自更新（A5）· video/audio 视频音频（F2）· PDF 与 CAD（F3）
+
+## 附录 B · 术语
+
+见 [ARCHITECTURE.md §14](ARCHITECTURE.md#14-术语)。
