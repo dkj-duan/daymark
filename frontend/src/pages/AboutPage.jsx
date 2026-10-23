@@ -3,7 +3,8 @@ import { InfoCircleOutlined } from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
 
 /* 功能全景：按域分组，直接展开（不再折叠藏起来）。
-   描述与 README「功能总览」同口径，新增功能记得两边一起补。 */
+   描述与 README「功能总览」同口径；新增功能要同时补这里、README 与
+   features/changelog/releases.js 的更新日志条目（三处是用户看到的发布面）。 */
 const FEATURE_GROUPS = [
   ['记录与报告', [
     ['日报随手记', '首页与全局热键速记，支持主题、标签；首页日历回看每天做了什么'],
@@ -42,6 +43,7 @@ const FEATURE_GROUPS = [
   ['效率入口', [
     ['全局热键', '主面板 H · 速记 D · 剪贴板 V · 待办 T · 截图 Shift+S · 录制 R · SSH S（均可改）'],
     ['启动器 / 命令面板', 'uTools 式聚合搜索与页面直达（Ctrl+Alt+D）、全局命令面板（Ctrl+K）'],
+    ['更新日志', '右上角历史图标随时打开：从 1.0 到当前版本的功能与修复按版本归档，发版后有新版本会亮红点提醒'],
     ['通知渠道', '桌面提醒弹窗、钉钉 / 飞书 / 企业微信 / Discord / Slack Webhook、SMTP 邮件'],
   ]],
 ];
@@ -60,6 +62,10 @@ export default function AboutPage({ version }) {
         <div className="kv-row">
           <span className="k">当前版本</span>
           <span>v{version || '…'}</span>
+        </div>
+        <div className="kv-row">
+          <span className="k">更新记录</span>
+          <span><a className="about-link" href="#/changelog">查看完整更新日志 →</a></span>
         </div>
         <div className="kv-row">
           <span className="k">定位</span>

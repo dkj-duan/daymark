@@ -38,6 +38,47 @@ class ToolboxRegistryTest(unittest.TestCase):
             self.assertIn(f"key: '{key}'", self.routes, key)
 
 
+class ChangelogRegistryTest(unittest.TestCase):
+    """更新日志：页面/入口/数据单源 + 首条版本号与 __version__ 同步。
+
+    发版改了版本号却忘写日志时，这条会先红——更新日志是用户能看到的发布面，
+    不能靠"下次想起来再补"。"""
+
+    def test_page_and_entries_registered(self):
+        routes = read("frontend", "src", "lib", "routes.js")
+        self.assertIn("changelog: { hash: '#/changelog'", routes)
+        self.assertIn("page: 'changelog'", routes)
+        app = read("frontend", "src", "App.jsx")
+        self.assertIn("const ChangelogPage = lazy", app)
+        self.assertIn("page === 'changelog'", app)
+        topbar = read("frontend", "src", "components", "TopBar.jsx")
+        self.assertIn("go('#/changelog')", topbar)
+        self.assertIn("vigil_changelog_seen", topbar)
+        palette = read("frontend", "src", "components", "CommandPalette.jsx")
+        self.assertIn("href: '#/changelog'", palette)
+        launcher = read("vigil", "launcher.py")
+        self.assertIn('"act-changelog"', launcher)
+        about = read("frontend", "src", "pages", "AboutPage.jsx")
+        self.assertIn('href="#/changelog"', about)
+        self.assertIn("更新日志", about)
+
+    def test_latest_entry_matches_app_version(self):
+        init = read("vigil", "__init__.py")
+        app_version = re.search(r'__version__\s*=\s*"([^"]+)"', init).group(1)
+        releases = read("frontend", "src", "features", "changelog", "releases.js")
+        versions = re.findall(r"version:\s*'([0-9]+\.[0-9]+\.[0-9]+)'", releases)
+        self.assertGreaterEqual(len(versions), 30, "更新日志应覆盖全部版本")
+        self.assertEqual(versions[0], app_version, "更新日志首条必须等于当前版本号")
+        self.assertEqual(versions[-1], "1.0.0", "最早要追到项目起点")
+        key = lambda v: tuple(int(x) for x in v.split("."))
+        self.assertEqual(versions, sorted(versions, key=key, reverse=True), "版本必须倒序")
+        kinds = set(re.findall(r"kind:\s*'([a-z]+)'", releases))
+        self.assertEqual(kinds - {"new", "improve", "fix"}, set())
+        page = read("frontend", "src", "pages", "ChangelogPage.jsx")
+        self.assertIn("from '../features/changelog/releases.js'", page)
+        self.assertNotIn("version: '1.0.0'", page, "页面不许再抄一份版本清单")
+
+
 class ReportsMenuRegistryTest(unittest.TestCase):
     """报告是独立菜单：记录只留日报/开发日志，旧链接必须有出口。"""
 

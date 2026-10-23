@@ -157,6 +157,7 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 | `Ctrl+Alt+F` | 文件搜索小窗（本地索引即时搜索：名称 / 拼音 / 语法） |
 
 - **应用内自更新**：启动时检查 update.json，有新版在「关于」页一键下载（带进度条、sha256 校验），点「立即安装」退出并拉起安装向导。
+- **更新日志**：右上角历史图标打开 `#/changelog`——从 1.0 到当前版本的功能与修复按版本归档（最新版本概览、版本速览、按月时间线，标注当前版本与里程碑）；发版后有新版本会在右上角亮红点，进过页面即标记已读。
 - **开机自启**：设置里开关，写 HKCU Run 注册表键（默认打开主窗口），与安装器选项互通。
 - **安装包**：`build_desktop.bat` 一键产出 Inno Setup 安装包（快捷方式/卸载器/可选开机自启，per-user 免管理员）。
 
@@ -391,7 +392,7 @@ build_desktop_lite.bat     # 轻量包：剔除旧照修复的上色(436MB)与�
 | `dist/VigilSetup-<版本>.exe` | 完整安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
 | `dist/VigilSetup-lite-<版本>.exe` | 轻量安装包（`release.py --lite`）：剔除上色/人脸增强模型 |
 
-版本号取自 `vigil/__init__.py` 的 `__version__`（当前 2.2.0）。
+版本号取自 `vigil/__init__.py` 的 `__version__`（当前 2.3.1）。
 
 模型分发分两类：`models/*.onnx`（去水印/修复/抠图/上色 AI 模型）不入 git，发布前放到仓库 `models/` 目录，spec 按文件存在与否条件打包、缺失自动降级；**RapidOCR 识别模型随 pip 包自带**，装了依赖就自动进安装包。**录屏/视频 FFmpeg**：构建环境装了 `imageio-ffmpeg` 时，spec 会把自带的 `ffmpeg.exe` 打进包内 `bin/`，目标机开箱可录；**扬声器采集** `PyAudioWPatch` 一并收包，缺包会在构建日志里告警。
 
@@ -415,11 +416,15 @@ python tools/release.py 2.2.0 --lite      # 轻量包：独立安装包 + update
 
 ```bash
 # 1. 改 vigil/__init__.py 的 __version__，然后跑 build_desktop.bat
-# 2. 生成带 sha256 的 update.json
+# 2. 补更新日志：frontend/src/features/changelog/releases.js 最前面加当前版本条目，
+#    同步 README「功能总览」与关于页功能全景（release.py 不会替你写）
+# 3. 生成带 sha256 的 update.json
 python tools/make_manifest.py dist/VigilSetup-<版本>.exe --notes "本次更新说明"
-# 3. Gitee 发发行版：标签 v<版本>，附件上传 dist/VigilSetup-<版本>.exe
-# 4. 确认附件就位后，提交并推送 update.json 与版本号改动
+# 4. Gitee 发发行版：标签 v<版本>，附件上传 dist/VigilSetup-<版本>.exe
+# 5. 确认附件就位后，提交并推送 update.json 与版本号改动
 ```
+
+> 更新日志条目要写「用户看到的变化」，不要写提交号与内部重构；首条版本号必须与 `__version__` 一致（`tests/test_frontend_registry.py` 会校验）。
 
 > 顺序不能反：update.json 一推出去，所有已装应用立刻能看到新版本并开始下载，附件没传好就是 404。清单里的 sha256 用于升级包完整性校验，请确认 Release 附件与本地构建是同一次产物。
 
@@ -683,7 +688,7 @@ frontend/               # 前端源码（Vite + React 18 + Ant Design 5，路由
     ├── lib/            # api.js · routes.js · reportPeriod.js · ui.jsx · util.js · charts.js · markdown.jsx · search.jsx
     ├── components/     # 通用组件（55 个）
     ├── pages/          # 页面组件（56 个，按域分子目录）
-    ├── features/       # 域内逻辑：ssh/（终端主题·命令守卫·片段）· novel/（封面·预设·规则）· reports/（报告库·工作台·范围选择）
+    ├── features/       # 域内逻辑：ssh/（终端主题·命令守卫·片段）· novel/（封面·预设·规则）· reports/（报告库·工作台·范围选择）· changelog/（全量版本更新日志数据，页面唯一来源）
     ├── hooks/          # 复用 hooks
     └── styles/         # 样式与设计令牌（54 个）
 installer/vigil.iss     # Inno Setup 安装包脚本（含 WebView2 引导安装）

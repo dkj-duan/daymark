@@ -262,6 +262,8 @@ ACTIONS = [
      "href": "#/settings"},
     {"id": "act-about", "kind": "page", "title": "打开关于", "sub": "版本与开源信息",
      "href": "#/about"},
+    {"id": "act-changelog", "kind": "page", "title": "打开更新日志",
+     "sub": "从第一个版本到现在的功能与修复", "href": "#/changelog"},
 ]
 
 _KIND_LABEL = {

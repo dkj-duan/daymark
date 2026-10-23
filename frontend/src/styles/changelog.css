@@ -1,0 +1,288 @@
+/* 更新日志（#/changelog）：最新版本 hero + 按月时间线。
+   数据来自 features/changelog/releases.js；这里只管观感，别再写第二份版本清单。 */
+
+.clg-page {
+  max-width: 1060px;
+  margin: 0 auto;
+  padding-bottom: 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ---------- 最新版本 ---------- */
+.clg-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 28px;
+  margin-top: 4px;
+  padding: 28px 30px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background:
+    radial-gradient(120% 180% at 0% 0%, var(--primary-weak) 0%, transparent 58%),
+    var(--card);
+  box-shadow: var(--shadow-1);
+}
+/* 右上角点阵纹理：纯装饰，别盖住统计数字 */
+.clg-hero::before {
+  content: '';
+  position: absolute;
+  right: -30px;
+  top: -40px;
+  width: 300px;
+  height: 240px;
+  background-image: radial-gradient(var(--border) 1px, transparent 1px);
+  background-size: 14px 14px;
+  -webkit-mask-image: radial-gradient(circle at 70% 30%, #000, transparent 72%);
+  mask-image: radial-gradient(circle at 70% 30%, #000, transparent 72%);
+  opacity: .55;
+  pointer-events: none;
+}
+.clg-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--primary), var(--purple) 62%, transparent);
+  opacity: .6;
+}
+.clg-hero-main { position: relative; z-index: 1; min-width: 0; }
+.clg-hero-kicker {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .16em;
+  color: var(--text3);
+}
+.clg-hero-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+.clg-hero-ver {
+  font-size: 42px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -.03em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.clg-hero-date { font-size: 12.5px; color: var(--text3); font-variant-numeric: tabular-nums; }
+.clg-hero-title {
+  margin: 10px 0 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text2);
+}
+.clg-hero-counts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.clg-hero-side {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding-left: 26px;
+  border-left: 1px solid var(--border);
+}
+.clg-stat { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.clg-stat b {
+  font-size: 25px;
+  font-weight: 800;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.clg-stat span { font-size: 11.5px; color: var(--text3); }
+
+/* ---------- 月份分隔 ---------- */
+.clg-month { display: flex; flex-direction: column; }
+.clg-month-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 0 6px;
+}
+.clg-month-num {
+  font-size: 34px;
+  font-weight: 800;
+  line-height: .9;
+  letter-spacing: -.04em;
+  color: var(--text);
+  opacity: .12;
+  font-variant-numeric: tabular-nums;
+}
+.clg-month-title { font-size: 13px; font-weight: 750; color: var(--text2); }
+.clg-month-count { font-size: 11.5px; color: var(--text3); }
+.clg-month-head i {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, var(--border), transparent);
+}
+
+/* ---------- 时间线 ---------- */
+.clg-list { position: relative; display: flex; flex-direction: column; }
+.clg-list::before {
+  content: '';
+  position: absolute;
+  left: 65px;
+  top: 16px;
+  bottom: 26px;
+  width: 1px;
+  background: var(--border);
+}
+.clg-rel {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  column-gap: 26px;
+}
+.clg-rail { position: relative; }
+.clg-rel-date {
+  display: block;
+  padding-top: 16px;
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.clg-rel-dot {
+  position: absolute;
+  top: 19px;
+  left: calc(100% + 8.5px);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--text3);
+  background: var(--bg);
+  box-sizing: border-box;
+  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+.clg-rel.is-milestone .clg-rel-dot { border-color: var(--purple); background: var(--purple); }
+.clg-rel.is-current .clg-rel-dot {
+  border-color: var(--primary);
+  background: var(--primary);
+  box-shadow: 0 0 0 4px var(--primary-weak);
+}
+
+.clg-rel-body { min-width: 0; padding: 10px 0 22px; }
+.clg-rel:not(:last-child) .clg-rel-body { border-bottom: 1px solid var(--soft-border); }
+
+.clg-rel-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.clg-rel-ver {
+  padding: 2px 9px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text2);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.clg-rel.is-milestone .clg-rel-ver { color: var(--purple); background: var(--purple-bg); }
+.clg-rel.is-current .clg-rel-ver { color: #fff; background: var(--primary); }
+.clg-rel-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 750;
+  line-height: 1.4;
+  color: var(--text);
+}
+.clg-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.clg-badge.now { color: var(--green); background: var(--green-bg); }
+.clg-badge.mile { color: var(--purple); background: var(--purple-bg); }
+
+/* ---------- 分组：新增 / 优化 / 修复 ---------- */
+.clg-sec {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 10px;
+}
+.clg-sec-tag {
+  align-self: start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.clg-sec-tag .anticon { font-size: 11px; }
+.clg-sec-tag.new { color: var(--green); background: var(--green-bg); }
+.clg-sec-tag.improve { color: var(--primary); background: var(--primary-weak); }
+.clg-sec-tag.fix { color: var(--orange); background: var(--orange-bg); }
+html[data-theme="dark"] .clg-sec-tag.fix { color: var(--gold); background: var(--gold-bg); }
+.clg-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.clg-items li {
+  position: relative;
+  padding-left: 13px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text2);
+}
+.clg-items li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: .82em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text3);
+  opacity: .55;
+}
+
+.clg-foot {
+  padding-top: 18px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text3);
+}
+
+@media (max-width: 900px) {
+  .clg-hero { flex-direction: column; gap: 18px; }
+  .clg-hero-side {
+    align-self: stretch;
+    justify-content: space-around;
+    padding: 14px 0 0;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+}
+
+@media (max-width: 640px) {
+  .clg-hero { padding: 22px 18px; border-radius: 16px; }
+  .clg-hero-ver { font-size: 34px; }
+  .clg-hero::before { display: none; }
+  .clg-list::before { left: 49px; }
+  .clg-rel { grid-template-columns: 40px minmax(0, 1fr); column-gap: 18px; }
+  .clg-rel-dot { left: calc(100% + 4.5px); }
+  .clg-rel-date { font-size: 10.5px; }
+  .clg-sec { grid-template-columns: 1fr; gap: 6px; }
+}

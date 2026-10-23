@@ -51,6 +51,7 @@ const IpPage = lazy(() => import('./pages/IpPage.jsx'));
 const SshPage = lazy(() => import('./pages/SshPage.jsx'));
 const TrendingPage = lazy(() => import('./pages/TrendingPage.jsx'));
 const AudioPage = lazy(() => import('./pages/AudioPage.jsx'));
+const ChangelogPage = lazy(() => import('./pages/ChangelogPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
   const [authed, setAuthed] = useState(false);
@@ -200,6 +201,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
       <div className="app-main">
         <TopBar
           go={go}
+          appVersion={appVersion}
           incidentCount={incidentCount}
           themeMode={themeMode}
           onToggleTheme={onToggleTheme}
@@ -281,6 +283,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
               />
             )}
             {page === 'about' && <AboutPage version={appVersion} />}
+            {page === 'changelog' && <ChangelogPage version={appVersion} />}
             </Suspense>
             </ErrorBoundary>
           </div>

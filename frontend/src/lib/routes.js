@@ -8,7 +8,8 @@
  * 6. 启动器 launcher.py 的 ACTIONS 加一条 page 动作 + 命令面板 CommandPalette.jsx
  *    加 go-* 条目（两张手写清单，漏了就搜不到——真实反馈踩过两次）；
  * 7. 有「可搜的内容数据」才接全局搜索 /api/search（纯页面入口不用）；
- * 8. AboutPage.jsx 功能全景补一行，README 功能总览同步（两边口径一致）。
+ * 8. 关于页 / README / 更新日志三处同步：AboutPage 功能全景补一行、
+ *    README 功能总览同口径、features/changelog/releases.js 当前版本补条目。
  */
 import { createElement } from 'react';
 import {
@@ -60,6 +61,7 @@ export const PAGES = {
   ssh: { hash: '#/ssh', label: '终端', tip: 'SSH 终端', icon: ico(CodeOutlined) },
   trending: { hash: '#/trending', label: '热榜', tip: 'GitHub 热榜', icon: ico(FireOutlined) },
   auto: { hash: '#/auto', label: '自动', tip: '自动化任务', icon: ico(ThunderboltOutlined) },
+  changelog: { hash: '#/changelog', label: '更新日志', icon: ico(HistoryOutlined) },
 };
 
 /* 主导航分三段心智：日常（首页/记录/待办/笔记）→ 创作（小说）→
@@ -388,5 +390,6 @@ export function parseHashRoute() {
     return { page: 'settings', section: sp.get('section') || null };
   }
   if (h.startsWith('#/about')) return { page: 'about' };
+  if (h.startsWith('#/changelog')) return { page: 'changelog' };
   return { page: 'home' };
 }

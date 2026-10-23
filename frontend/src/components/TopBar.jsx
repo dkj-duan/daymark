@@ -17,19 +17,23 @@ import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
 /* 日历弹层按需加载：只有点顶栏日期时才拉，不拖慢首屏 */
 const CalendarPanel = React.lazy(() => import('./CalendarPanel.jsx'));
 
+/* 更新日志已读标记：当前版本没看过就在右上角亮红点，进过页面即置为已读 */
+const CHANGELOG_SEEN_KEY = 'vigil_changelog_seen';
+
 /* 搜索结果里文件条目的图标配色，与文件库磁贴的类型色一致 */
 const FILE_TYPE_COLOR = {
   doc: 'var(--primary)', img: 'var(--green)', video: 'var(--purple)',
   zip: 'var(--orange)', other: 'var(--text3)',
 };
 
-export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, onOpenPalette, paletteHint = '' }) {
+export default function TopBar({ go, appVersion = '', incidentCount, themeMode, onToggleTheme, onOpenPalette, paletteHint = '' }) {
   const [q, setQ] = useState('');
   const [panel, setPanel] = useState(null);
   const [notices, setNotices] = useState(null);
   const [open, setOpen] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
   const [calSeen, setCalSeen] = useState(false);   // 首次打开后保持挂载，关闭动画才在
+  const [hasNewRelease, setHasNewRelease] = useState(false);
   const boxRef = useRef(null);
   const now = new Date();
   const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
@@ -51,6 +55,22 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
 
   const debouncedSearch = useRef(debounce((v) => runSearch(v), 280)).current;
   useEffect(() => () => debouncedSearch.cancel(), [debouncedSearch]);
+
+  /* 红点跟着 hash 与版本号走：从启动器 / 命令面板进来也算已读，不只顶栏按钮那一条路 */
+  useEffect(() => {
+    const sync = () => {
+      const onChangelog = location.hash.startsWith('#/changelog');
+      if (onChangelog && appVersion) {
+        try { localStorage.setItem(CHANGELOG_SEEN_KEY, appVersion); } catch { /* ignore */ }
+      }
+      let seen = '';
+      try { seen = localStorage.getItem(CHANGELOG_SEEN_KEY) || ''; } catch { /* ignore */ }
+      setHasNewRelease(!!appVersion && !onChangelog && seen !== appVersion);
+    };
+    sync();
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, [appVersion]);
 
   const onQueryChange = (v) => {
     setQ(v);
@@ -482,6 +502,17 @@ export default function TopBar({ go, incidentCount, themeMode, onToggleTheme, on
           {themeMode === 'dark'
             ? <BulbFilled style={{ fontSize: 16, color: 'var(--orange)' }} />
             : <BulbOutlined style={{ fontSize: 16 }} />}
+        </button>
+        <button
+          type="button"
+          className="top-ico"
+          onClick={() => go('#/changelog')}
+          aria-label="更新日志"
+          title={hasNewRelease ? `更新日志 · 新版本 v${appVersion}` : '更新日志'}
+        >
+          <Badge dot={hasNewRelease} size="small" offset={[2, 4]}>
+            <HistoryOutlined style={{ fontSize: 16 }} />
+          </Badge>
         </button>
         <GlobalSync go={go} />
         <button type="button" className="top-ico" onClick={() => go('#/settings')} aria-label="设置">

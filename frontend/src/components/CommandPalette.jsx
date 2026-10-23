@@ -57,6 +57,7 @@ const ACTIONS = [
   { id: 'new-todo', title: '新建待办', sub: '跳转到待办并打开表单', icon: <PlusOutlined />, href: '#/todo?new=1' },
   { id: 'new-note', title: '速记今日工作', sub: '回到首页随手记', icon: <FileTextOutlined />, href: '#/' },
   { id: 'open-settings', title: '打开设置', sub: '热键 / 通知 / 数据', icon: <ThunderboltOutlined />, href: '#/settings' },
+  { id: 'go-changelog', title: '打开更新日志', sub: '版本历史 · 功能与修复', icon: <HistoryOutlined />, href: '#/changelog' },
   { id: 'refine-report', title: '报告 AI 精修', sub: '压缩 / 补成果 / 拆结构', icon: <RobotOutlined />, href: '#/reports?refine=1' },
   { id: 'export-data', title: '导出数据', sub: '设置 → 数据与隐私', icon: <CopyOutlined />, href: '#/settings?section=data' },
 ];
