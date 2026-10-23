@@ -219,6 +219,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   useEffect(() => { dirtyRef.current = dirty; }, [dirty]);
 
   const openSeqRef = useRef(0);
+  const autoOpenTriedRef = useRef('');      // 最近一次自动打开尝试的 uid（打开成功即清空）：失败时挡住反复重试
   const noteCacheRef = useRef(new Map());   // uid -> Promise<note>：悬停预加载，点击秒开
   const savingPromisesRef = useRef(new Map());   // uid -> 保存中的 Promise：快速切回同一篇时先等落盘
   const MAX_NOTE_CACHE = 12;
@@ -292,9 +293,22 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
       setGroup(note.folder || '');
       setDirty(false);
       setSavedAt(0);
+      autoOpenTriedRef.current = '';
     })().catch((e) => { message.error(e.message); onProceedRef.current?.(LIST_HASH); });
     return () => { cancelled = true; };
   }, [openUid, notePromise, message]);
+
+  /* 列表页默认打开第一篇：后端按「置顶优先 + 最近更新」排序，items[0] 就是列表最前，
+     进页即落到有内容的编辑区，不停在空面板上。筛选（搜索/标签）期间不抢焦点；
+     自动打开失败的那篇不再重试——已被别处删掉的笔记会让页面在列表与编辑页间来回弹。 */
+  useEffect(() => {
+    if (openUid || isNew || !items?.length) return;
+    if (q.trim() || tag) return;
+    const first = items[0];
+    if (!first?.uid || first.uid === autoOpenTriedRef.current) return;
+    autoOpenTriedRef.current = first.uid;
+    onProceedRef.current?.(`#/notes/${first.uid}`);
+  }, [items, openUid, isNew, q, tag]);
 
   /* 离开编辑页（返回列表 / 浏览器返回 / 切别的菜单页）兜底：
      有没落盘的改动就尽力保存——fetch keepalive 能穿过页面卸载。
@@ -873,6 +887,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           await api('DELETE', `/api/notes/${current.uid}`);
           noteCacheRef.current.delete(current.uid);
           flushTimer();
+          // 先从列表摘掉再回列表页：否则自动打开会先抓到这篇已删的，弹一次 404 再跳回
+          setItems((old) => (old ? old.filter((n) => n.uid !== current.uid) : old));
           setCurrent(null); curUidRef.current = null;
           setTitle(''); setBody(''); setNoteTags(''); setGroup(''); setDirty(false);
           onProceedRef.current?.(LIST_HASH);
@@ -981,6 +997,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     </div>
   );
 
+  /* 列表已回来但自动打开还没落地时先显示加载：空面板一闪而过反而像没打开成功 */
+  const autoPending = !openUid && !isNew && !q.trim() && !tag
+    && (items == null
+      || (items.length > 0 && items[0]?.uid !== autoOpenTriedRef.current));
+
   const editorPane = openUid ? (
     <div className={`notes-full${focusNow === `note-${openUid}` ? ' focus-hit' : ''}`}>
       <div className="fit-none nf-top">
@@ -1077,6 +1098,10 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         {imgCount > 0 && (
           <span className="sb-item" title="正文图片"><PictureOutlined /> {imgCount}</span>)}
       </div>
+    </div>
+  ) : autoPending ? (
+    <div className="notes-main-empty" aria-label="正在打开笔记">
+      <Spin size="large" />
     </div>
   ) : emptyPane;
 
