@@ -224,7 +224,7 @@ def _make_js_api_class(storage, api_holder=None):
                 start = ""
             exts = "".join(
                 f";*{e}" for e in (*video_tools.VIDEO_EXTS,
-                                   *video_tools.AUDIO_EXTS,
+                                   *video_tools.AUDIO_INPUT_EXTS,
                                    *video_tools.IMAGE_EXTS))
             return self._pick_paths(
                 what="视频/音频", start_dir=start, multiple=True,

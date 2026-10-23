@@ -13,7 +13,7 @@ import os
 import re
 
 from .video_tools import (
-    AUDIO_EXTS,
+    AUDIO_INPUT_EXTS,
     AUDIO_FORMATS,
     VideoToolsError,
     ffprobe_meta,
@@ -40,7 +40,7 @@ def _clamp_num(v, lo, hi, default, label="参数"):
 
 
 def validate_srcs(srcs, min_files: int = 1) -> list[str]:
-    """仅音频扩展名；去重保序。"""
+    """仅音频扩展名（含需先解密的 .ncm）；去重保序。"""
     if not isinstance(srcs, list) or len(srcs) < min_files:
         raise VideoToolsError(400, f"请至少选择 {min_files} 个音频文件")
     if len(srcs) > MAX_SRCS:
@@ -54,11 +54,28 @@ def validate_srcs(srcs, min_files: int = 1) -> list[str]:
         if not os.path.isfile(p):
             raise VideoToolsError(400, f"文件不存在：{p}")
         ext = os.path.splitext(p)[1].lower()
-        if ext not in AUDIO_EXTS:
+        if ext not in AUDIO_INPUT_EXTS:
             raise VideoToolsError(400, f"不支持的音频格式：{ext or '（无扩展名）'}")
         if os.path.normcase(p) not in {os.path.normcase(x) for x in out}:
             out.append(p)
     return out
+
+
+def _prepare_sources(srcs: list[str], work_dir: str) -> list[tuple[str, str]]:
+    """网易云 .ncm 先解密成普通音频。
+
+    返回 [(交给 ffmpeg 的路径, 原始路径)]：解密产物名带哈希，产物名要用
+    原始文件名（不然输出会变成「歌名-8位哈希-转码.mp3」）。
+    """
+    from .ncm_tools import NCM_EXT, decode
+    items: list[tuple[str, str]] = []
+    for src in srcs:
+        if os.path.splitext(src)[1].lower() == NCM_EXT:
+            info = decode(src, work_dir)
+            items.append((info["path"], src))
+        else:
+            items.append((src, src))
+    return items
 
 
 def _out_name(src: str, suffix: str, ext: str) -> str:
@@ -335,17 +352,25 @@ def _suffix_of(tool: str, options: dict) -> str:
 
 
 def run(tool: str, options: dict, srcs: list[str], out_dir: str,
-        progress_cb=None) -> dict:
-    """入口：校验 → 逐文件处理 → 返回落盘清单。out_dir 由 API 层保证存在且唯一。"""
+        progress_cb=None, ctx: dict | None = None) -> dict:
+    """入口：校验 → 逐文件处理 → 返回落盘清单。out_dir 由 API 层保证存在且唯一。
+
+    ctx: {"work_dir": 中间产物目录（.ncm 解密后的中间音频）,
+          "data_dir": 数据目录（找模型用）}
+    """
+    ctx = ctx or {}
+    work_dir = ctx.get("work_dir") or out_dir
+    data_dir = ctx.get("data_dir") or ""
     if tool not in TOOLS:
         raise VideoToolsError(400, f"不支持的工具：{tool}")
     options = options or {}
     min_files = 2 if tool == "merge" else 1
     srcs = validate_srcs(srcs, min_files=min_files)
+    items = _prepare_sources(srcs, work_dir)
     fmt = _fmt(options)
     from .video_tools import require_ffmpeg
     ffmpeg = require_ffmpeg()
-    if tool == "merge" and len(srcs) > MAX_MERGE_FILES:
+    if tool == "merge" and len(items) > MAX_MERGE_FILES:
         raise VideoToolsError(400, f"合并最多 {MAX_MERGE_FILES} 个音频")
 
     total = len(srcs) if tool != "separate" \
@@ -367,8 +392,8 @@ def run(tool: str, options: dict, srcs: list[str], out_dir: str,
 
     if tool == "trim" and str(options.get("mode") or "range") == "split":
         # 分段：segment muxer 一次跑完，按 pattern 收割结果
-        src = srcs[0]
-        stem = os.path.splitext(os.path.basename(src))[0]
+        src, origin = items[0]
+        stem = os.path.splitext(os.path.basename(origin))[0]
         stem = re.sub(r"[^\w.\-一-鿿]+", "_", stem).strip("._") or "audio"
         pattern = os.path.join(out_dir, f"{stem}-%03d.{fmt}")
         argv = build_args(tool, options, [src], pattern, ffmpeg)
@@ -380,33 +405,59 @@ def run(tool: str, options: dict, srcs: list[str], out_dir: str,
             files.append({"name": name, "path": os.path.join(out_dir, name)})
             _bump()
     elif tool == "merge":
-        first_stem = os.path.splitext(os.path.basename(srcs[0]))[0]
+        first_stem = os.path.splitext(os.path.basename(items[0][1]))[0]
         first_stem = re.sub(r"[^\w.\-一-鿿]+", "_", first_stem).strip("._") or "audio"
         name = f"{first_stem}-合并.{fmt}"
         out_path = unique_output_path(os.path.join(out_dir, name))
         name = os.path.basename(out_path)
-        argv = build_args(tool, options, srcs, out_path, ffmpeg)
+        argv = build_args(tool, options, [s for s, _ in items], out_path, ffmpeg)
         run_ffmpeg(argv)
         files.append({"name": name, "path": out_path})
         _bump()
     elif tool == "separate":
         mode = str(options.get("mode") or "both")
-        spec = _separate_filters(mode)
-        for src in srcs:
-            for item in spec.values():
-                name = _out_name(src, item["suffix"], fmt)
-                # 输出名只带源 basename：不同目录同名源会撞名，argv 又带 -y
-                # 会无声互覆——统一走 video_tools.unique_output_path 唯一化
-                out_path = unique_output_path(os.path.join(out_dir, name))
-                name = os.path.basename(out_path)
-                argv = [ffmpeg, "-y", "-hide_banner", "-nostdin",
-                        "-i", src, "-af", item["filter"], "-vn"]
-                argv += _codec_args(fmt, str(options.get("bitrate") or ""))
-                argv += [out_path]
-                _encode(argv, name)
+        method = str(options.get("method") or "model")
+        if method == "model":
+            # 真分离（AI 源分离模型）：人声与伴奏真的拆开
+            from . import separate_tools
+            if not separate_tools.available(data_dir):
+                raise VideoToolsError(
+                    400, "未找到人声分离模型，请在「人声伴奏分离」页签下载模型后重试")
+            for idx, (src, origin) in enumerate(items):
+                stem = os.path.splitext(os.path.basename(origin))[0]
+
+                def _frac(frac, _idx=idx):
+                    # 分块进度按「第几个文件 + 该文件进度」折算成整体比例
+                    if progress_cb:
+                        progress_cb((_idx + max(0.0, min(1.0, frac))) / len(items))
+
+                res = separate_tools.separate(
+                    src, out_dir, mode=mode, fmt=fmt,
+                    bitrate=str(options.get("bitrate") or ""),
+                    data_dir=data_dir, progress_cb=_frac,
+                    name_hint=stem)
+                for item in res.get("results") or []:
+                    files.append(item)
+                if progress_cb:
+                    progress_cb((idx + 1) / len(items))
+        else:
+            # 相位抵消兜底：只拆得开中置/侧向声道，分不出人声与伴奏
+            spec = _separate_filters(mode)
+            for src, origin in items:
+                for item in spec.values():
+                    name = _out_name(origin, item["suffix"], fmt)
+                    # 输出名只带源 basename：不同目录同名源会撞名，argv 又带 -y
+                    # 会无声互覆——统一走 video_tools.unique_output_path 唯一化
+                    out_path = unique_output_path(os.path.join(out_dir, name))
+                    name = os.path.basename(out_path)
+                    argv = [ffmpeg, "-y", "-hide_banner", "-nostdin",
+                            "-i", src, "-af", item["filter"], "-vn"]
+                    argv += _codec_args(fmt, str(options.get("bitrate") or ""))
+                    argv += [out_path]
+                    _encode(argv, name)
     else:
-        for src in srcs:
-            name = _out_name(src, _suffix_of(tool, options), fmt)
+        for src, origin in items:
+            name = _out_name(origin, _suffix_of(tool, options), fmt)
             # 同上：批量里同名源的输出不许互覆
             out_path = unique_output_path(os.path.join(out_dir, name))
             name = os.path.basename(out_path)

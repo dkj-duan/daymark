@@ -64,6 +64,8 @@ VSVersionInfo(
 #          （colorize.onnx 上色 436MB + gfpgan_v1.4.onnx 人脸增强 325MB），
 #          安装包小 ~760MB。运行时表现：旧照修复仍可用（LaMa 修损伤），
 #          仅无人脸增强；上色模型可用设置内的模型下载功能按需补装。
+#   注意：人声分离模型 htdemucs.onnx（158MB）**任何包都不带**——用户选了
+#          「应用内按需下载」，不占安装包体积（界面下载后落 <数据目录>/bin/）。
 PACK_MODE = os.environ.get("VIGIL_PACK_MODE", "full").strip().lower() or "full"
 _LITE = PACK_MODE == "lite"
 print(f"[spec] 打包模式：{PACK_MODE.upper()}"

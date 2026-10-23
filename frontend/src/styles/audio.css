@@ -117,6 +117,7 @@
   overflow: hidden;
 }
 .aud-wave-holder {
+  position: relative;
   flex: 1;
   min-height: 96px;
   display: flex;
@@ -126,10 +127,16 @@
 .aud-wave-holder > * { width: 100%; }
 .aud-wave-holder ::part(scroll) { max-height: 118px; }
 .aud-wave-failed {
-  padding: 48px 0;
+  /* 盖在波形区上，不占布局（容器必须常驻，否则换地址重建波形会找不到容器） */
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   text-align: center;
   font-size: 13px;
   opacity: 0.6;
+  pointer-events: none;
 }
 .aud-wave-ctrl {
   flex: none;

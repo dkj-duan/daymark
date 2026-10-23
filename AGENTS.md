@@ -388,6 +388,20 @@ DeepSeek 还有三条硬要求，都在代码里兜住了：① **prompt 必须�
 - 设置走五步契约：`record` 域新增 `engine` / `encoder` / `quality` / `segment_sec`（值域收在 `settings_contract.record_view`，调用方别各自兜底）；`status()` 回显 `pipeline`（实际用了哪条链）+ `segments` + `restarts` + `note`，录制页状态条直接显示——用户问"录出来怎么这么糊/少了开头"时先看这里。
 - **录制文件库（2026-10 补齐 UI）**：`captures` 表 + `GET /api/record/list`（最近 100 条 + 全表 `total` / `total_bytes`，列表长度不能代替总量）、`POST /api/record/open`（**只认 capture id**，不接受任意路径）、`/api/record/reveal`、`/api/record/delete`。**删除默认走回收站**（`file_manager.delete_items`；所在卷不支持回收站时返回 `blocked`，前端确认后带 `permanent=true` 重发），**别再用 `os.remove` 直接删**；录制文件在录制页是**页头页签**（与全屏 / 窗口 / 区域同一排，`LIB_TAB`），**不许堆在录制工作区下面挤矮/挤滚页面**；录制完成与删除后自动刷新，热键开录时自动切回录制视图。
 
+## 音频处理（`#/audio`）与网易云 `.ncm`
+
+工具链在 `vigil/tools/audio_tools.py`（滤镜/参数/成片命名），HTTP 在 `vigil/api/audio.py`，页面 `frontend/src/pages/AudioPage.jsx`。**`.ncm` 是网易云的加密容器，ffmpeg 解不了**，所以进 ffmpeg 之前先由 `vigil/tools/ncm_tools.py` 解一次。
+
+- **字节布局（对着真机文件核对过，别凭记忆改）**：头 `b"CTENFDAM"` + 2 字节 + uint32 密钥长度 + 密钥块（每字节 XOR 0x64）→ AES-128-ECB（固定密钥 `hzHRAmso5kInbaxW`）→ 去 PKCS7 → 去掉 17 字节 `neteasecloudmusic` 前缀 = 音频密钥；meta 段每字节 XOR 0x63 → 前 22 字节是 `163 key(Don't modify):` → 剩下 base64 → AES（密钥 `#14ljk_!\\]&0U<'(`）→ 去填充 → 前 6 字节 `music:` → JSON（曲名/艺术家/格式/时长）；音频段在封面块之后，逐字节与一段 **256 字节周期**的密钥流异或。
+- **音频密钥流有两套公开实现**（网易云换过算法）：`_pad_rc4_std`（标准 RC4 KSA + 不换盒的 PRGA）与 `_pad_mbox`（KSA 用 `last_byte` 累加 + 静态 S 盒）。**两套都算，用解密后文件头的魔数（ID3/fLaC/OggS/RIFF…）判定用哪套**——选错一套解出来全是噪声，界面上看不出所以然。音频起点同理：先按已知布局试（封面长度字段各家实现不一致），试不中就**按 `魔数 ^ pad[0:L]` 这个模式全文件 find**（起点处密钥流下标必为 0，一次 find 定位）。
+- **AES 有内置兜底**：优先 `cryptography`，缺包走模块里的纯 Python AES-128（只解几十字节的头部，够快）。内置实现有 NIST 已知答案向量 + 与 `cryptography` 对拍，**改它先跑 `tests/test_ncm_tools.py`**——当初行移位方向写反就是靠这条向量抓到的。
+- **接入点**：`video_tools.AUDIO_INPUT_EXTS` 是「可接受的输入」（含 `.ncm`），`AUDIO_EXTS` 仍是 ffmpeg 能直接吃的（**视频页的「提取音频」不许收 `.ncm`**）；`audio_tools.validate_srcs` 放行 `.ncm`；`audio_tools.run` 先 `_prepare_sources` 解密并**保留原始路径用于产物命名**（解密产物名带哈希，直接拿来命名会变成「歌名-8位哈希-转码.mp3」）；`audio_tools.run(..., ctx=)` 传 `{"work_dir": 中间产物目录, "data_dir": 数据目录}`（API 传 `<data>/tmp/audio-results/ncm` 与数据目录，.ncm 解密按源文件 mtime 缓存，不重复解密）。
+- **前端契约**：`POST /api/audio/probe` 对 `.ncm` 解密后探测，并回 **`play_path`**（解密后的文件路径）——浏览器也解不了 `.ncm`，波形与试听必须用它（`AudioPage` 的 `convInfo[p].playPath`，`decodeAudio`/`WaveEditor`/合并轨试听都走它）。解密产物在数据目录内，`/api/videos/file` 放行 ✓。
+- **入口**：音频页「添加」的系统对话框过滤器（`desktop/jsapi.py` 用 `AUDIO_INPUT_EXTS`）、拖放导入（`video_tools.safe_import_name` 放行 `.ncm`）、启动器内容识别（`launcher_content.AUDIO_EXTS`）都认 `.ncm`。**文件管理页不认**（`file_manager._AUDIO_EXTS` 没加）——那里预览是 `<audio>` 直接播，`.ncm` 播不了；别为了「能发去音频页」把它塞进文件管理的音频分类。
+- **人声/伴奏分离是 AI 源分离，不是相位抵消**（2026-10-23 换掉）：老实现是中置/侧声道提取，**数学上就分不出人声与伴奏**（用户实测：人声带伴奏、伴奏没声音）。现在走 `vigil/tools/separate_tools.py` 的 **HT-Demucs ONNX**（四轨 drums/bass/other/vocals，fp16 权重 158MB，MIT；`models/htdemucs.manifest.json` + 界面按需下载，**不随包分发**）。要点：① 模型吃 **7.8 秒（343980 采样 @44.1kHz）立体声**，长音频按 **25% 重叠**切块 + 线性渐变 **加权** overlap-add（对齐上游参考实现 infer.py）；② 「人声」= vocals 轨，「伴奏」= drums+bass+other；③ **依赖 numpy + onnxruntime**（桌面端已装，浏览器模式缺则按钮禁用并说明）；④ **模型没装必须报错，不许悄悄退回相位抵消**（`method=model` vs `method=phase` 是用户显式选择，界面写清楚「分不出人声与伴奏」）；⑤ 本机实测 1.6 秒/片段 → 4 分钟的歌约 50–70 秒，进度按「第几个文件 + 块进度」上报。
+- **模型下载只有一份实现**：`vigil/tools/model_download.py`（清单拉取 + 后台下载 + 进度状态 + sha256 校验 + 原子替换），上色模型（`colorizer`）与分离模型共用，别再给第三个模型抄一遍。模型查找顺序统一走 `paths.model_dirs(data_dir)`：`<data>/bin` → 打包资源 → 仓库 `models/`。
+- **模型下载的界面契约（2026-10-23 用户投诉后定的，两条都是踩过的坑）**：① **下载入口必须渲染在舞台外的参数条里**（`AudioPage` 的 `.aud-sep-params`），放空态分支里的话，用户没加文件时只看到一句提示、连下载按钮都没有，会以为「点了没反应」——真实投诉：装完轻量包点下载模型没反应；② **下载状态是进程级单例**，「点下载」那次接口返回的快照可能还是上一轮的 `idle`——前端若拿快照决定要不要轮询进度，就会整个不轮询（后台其实在下，模型文件悄悄出现）。所以接口要在起线程**前**同步把状态置成 `downloading`（`ModelDownloader.mark_started`），前端也别只看那次快照（开着分离页签就定期查，下载中加密轮询）。
+
 ## 后端约定
 
 - **依赖策略（2026-10 起放宽）**：**不再要求"核心零第三方依赖"**，可以引入依赖（含纯 Python 库，如 `jsonschema`）。仍然遵守两条：① **可选能力必须降级**——用 `try: import x except ImportError:` 包住，缺包时用内置实现或跳过该能力，绝不让主路径挂掉（桌面/ONNX/oss2/FFmpeg/`jsonschema` 都是这个模式）；② 新增依赖要写进 `requirements.txt`（或 `requirements-desktop.txt`）并说明用途，别只在自己机器上跑得起来。

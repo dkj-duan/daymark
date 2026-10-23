@@ -25,7 +25,8 @@ log = logging.getLogger("vigil.launcher.content")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".ico", ".svg"}
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".mpg",
               ".mpeg", ".ts", ".3gp", ".rmvb", ".rm"}
-AUDIO_EXTS = {".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".opus", ".wma", ".aiff", ".ape"}
+AUDIO_EXTS = {".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".opus", ".wma", ".aiff", ".ape",
+              ".ncm"}
 JSON_EXTS = {".json", ".jsonl", ".ndjson", ".jsonc"}
 COMPARE_EXTS = {".txt", ".md", ".log", ".csv", ".tsv", ".xml", ".yml", ".yaml", ".ini",
                 ".html", ".htm", ".css", ".js", ".jsx", ".ts", ".tsx", ".py", ".java",

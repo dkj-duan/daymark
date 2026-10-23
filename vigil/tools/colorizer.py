@@ -9,6 +9,7 @@
 import os
 
 from ..paths import model_dirs, models_dir
+from .model_download import ModelDownloader
 
 _MODEL_NAME = "colorize.onnx"
 _sess_obj = None
@@ -199,32 +200,12 @@ MANIFEST_URLS = [
     "https://gitee.com/api/v5/repos/duan_kangjia/vigil/contents/models/colorize.manifest.json",
 ]
 
-import hashlib
-import json
-import threading
-import time
-import urllib.request
-
-_DL_LOCK = threading.Lock()
-_DL = {
-    "status": "idle",   # idle | downloading | done | error
-    "percent": 0,
-    "downloaded": 0,
-    "total": 0,
-    "error": "",
-    "path": "",
-    "message": "",
-}
+# 下载流程与音频分离模型共用 tools/model_download.py（同一件事只留一份实现）
+_DL = ModelDownloader(_MODEL_NAME, MANIFEST_URLS, label="上色模型")
 
 
 def download_state() -> dict:
-    with _DL_LOCK:
-        return dict(_DL)
-
-
-def _dl_update(**kw) -> None:
-    with _DL_LOCK:
-        _DL.update(kw)
+    return _DL.state()
 
 
 def fetch_manifest(url: str = "", timeout: int = 10) -> dict:
@@ -232,33 +213,7 @@ def fetch_manifest(url: str = "", timeout: int = 10) -> dict:
 
     兼容：裸 JSON、Gitee/GitHub contents API（dict 含 base64 content）。
     """
-    import base64 as _b64
-    candidates = [url] if url.strip() else list(MANIFEST_URLS)
-    last = None
-    for u in candidates:
-        try:
-            req = urllib.request.Request(u, headers={"User-Agent": "Daymark-ModelDl"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read(262144)
-            data = json.loads(raw.decode("utf-8", "replace"))
-            # contents API 可能返回 list（目录）→ 取第一个 JSON 文件
-            if isinstance(data, list):
-                data = next((x for x in data if isinstance(x, dict)), {})
-            if isinstance(data, dict) and data.get("encoding") == "base64" and "content" in data:
-                data = json.loads(_b64.b64decode(data["content"]).decode("utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError("清单格式不是 JSON 对象")
-            return {
-                "url": str(data.get("url") or "").strip(),
-                "sha256": str(data.get("sha256") or "").strip().lower(),
-                "size": int(data.get("size") or 0),
-                "source": str(data.get("source") or "").strip(),
-                "license": str(data.get("license") or "").strip(),
-                "notes": str(data.get("notes") or "").strip(),
-            }
-        except Exception as e:
-            last = e
-    raise ValueError(f"上色模型清单拉取失败：{last or '无可用地址'}")
+    return _DL.fetch_manifest(url, timeout)
 
 
 def dest_model_path(data_dir: str = "") -> str:
@@ -280,80 +235,5 @@ def download_model(url: str = "", sha256: str = "", data_dir: str = "",
 
     url 为空时先拉清单。线程安全状态见 download_state()。
     """
-    dest = dest_model_path(data_dir)
-    url = (url or "").strip()
-    sha = (sha256 or "").strip().lower()
-    if not url:
-        try:
-            m = fetch_manifest()
-        except Exception as e:
-            _dl_update(status="error", error=str(e), message=str(e))
-            raise
-        url = m["url"]
-        sha = sha or m["sha256"]
-        if not url:
-            err = "清单里没有可用下载地址，请粘贴模型直链"
-            _dl_update(status="error", error=err, message=err)
-            raise ValueError(err)
-
-    _dl_update(status="downloading", percent=0, downloaded=0, total=0,
-               error="", path="", message="正在下载上色模型…")
-    part = dest + ".part"
-    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-    try:
-        req = urllib.request.Request(
-            url, headers={"User-Agent": "Daymark-ModelDl"})
-        with urllib.request.urlopen(req, timeout=30) as resp, open(part, "wb") as f:
-            total = int(resp.headers.get("Content-Length") or 0)
-            done = 0
-            while True:
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if total > 0:
-                    pct = min(100, int(done * 100 / total))
-                else:
-                    pct = 0
-                _dl_update(percent=pct, downloaded=done, total=total)
-                if progress_cb:
-                    try:
-                        progress_cb(done, total)
-                    except Exception:
-                        pass
-        if sha:
-            h = hashlib.sha256()
-            with open(part, "rb") as f:
-                for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                    h.update(chunk)
-            if h.hexdigest().lower() != sha:
-                os.remove(part)
-                err = "模型校验失败（sha256 不匹配），已删除下载文件"
-                _dl_update(status="error", error=err, message=err)
-                raise ValueError(err)
-        # 原子替换
-        if os.path.isfile(dest):
-            os.remove(dest)
-        os.replace(part, dest)
-        reset_session()
-        # 旁路写一份来源说明（便于用户知情；LICENSE 可另放）
-        note = dest + ".SOURCE.txt"
-        try:
-            with open(note, "w", encoding="utf-8") as f:
-                f.write(f"source_url: {url}\nsha256: {sha or '(未提供)'}\n"
-                        f"downloaded_at: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
-        except OSError:
-            pass
-        _dl_update(status="done", percent=100, path=dest, error="",
-                   message="上色模型已就绪")
-        return dest
-    except Exception as e:
-        try:
-            if os.path.isfile(part):
-                os.remove(part)
-        except OSError:
-            pass
-        msg = str(e) or "下载失败"
-        _dl_update(status="error", error=msg, message=msg)
-        raise
+    return _DL.download(dest_model_path(data_dir), url, sha256,
+                        progress_cb=progress_cb, after_install=reset_session)

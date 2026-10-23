@@ -325,11 +325,20 @@ class EndToEndTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(r["path"]),
                             f"产物丢失：{r['path']}")
         # separate 链同样只带源 basename，也要唯一化
+        # 相位抵消（免模型）：任何环境都能跑
         out = self._out()
-        res = at.run("separate", {"mode": "vocal", "format": "wav"},
+        res = at.run("separate", {"mode": "vocal", "format": "wav", "method": "phase"},
                      [a, b], out)
         self.assertEqual(res["count"], 2)
         self.assertEqual(len({r["name"] for r in res["results"]}), 2)
+        # 模型分离路径：同样要唯一化（没模型就跳过）
+        if os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "models", "htdemucs.onnx")):
+            out = self._out()
+            res = at.run("separate", {"mode": "vocal", "format": "wav",
+                                      "method": "model"}, [a, b], out)
+            self.assertEqual(res["count"], 2)
+            self.assertEqual(len({r["name"] for r in res["results"]}), 2)
 
 
 class AudioApiTest(unittest.TestCase):

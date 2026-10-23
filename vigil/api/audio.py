@@ -17,6 +17,7 @@ from datetime import date
 
 from .common import ApiError
 from ..tools import audio_tools
+from ..tools import ncm_tools
 from ..tools import video_tools
 
 _RESULT_TTL_SEC = 24 * 3600     # 临时结果保留一天，超期在下次处理前清理
@@ -54,6 +55,10 @@ class AudioApiMixin:
         base = self.images_data_base_dir()
         return os.path.join(base, "tmp", "audio-results")
 
+    def _audio_ncm_dir(self) -> str:
+        """网易云 .ncm 解密后的中间音频目录（按源文件缓存，不重复解密）。"""
+        return os.path.join(self._audio_tmp_root(), "ncm")
+
     def _audio_cleanup_tmp(self) -> None:
         """清理超期临时结果目录（mtime 早于 TTL）。失败不打扰主流程。"""
         try:
@@ -72,15 +77,31 @@ class AudioApiMixin:
             pass
 
     def audio_probe(self, match, query, body):
-        """音频元信息（时长/编码/体积），供前端裁剪/渐变的默认值。"""
+        """音频元信息（时长/编码/体积），供前端裁剪/渐变的默认值。
+
+        .ncm 是加密容器，ffmpeg 探不了：先解密再探，并把解密后的路径
+        作为 play_path 回前端——浏览器也解不了 .ncm，波形/试听要用它。
+        """
         body = body or {}
         src = str(body.get("src") or "").strip()
         try:
             paths = audio_tools.validate_srcs([src])
         except video_tools.VideoToolsError as e:
             raise ApiError(e.status, e.message) from e
-        meta = video_tools.ffprobe_meta(paths[0])
-        return 200, {"src": paths[0], **meta}
+        probe_path = paths[0]
+        play_path = ""
+        if ncm_tools.is_ncm(probe_path):
+            try:
+                info = ncm_tools.decode(probe_path, self._audio_ncm_dir())
+            except video_tools.VideoToolsError as e:
+                raise ApiError(e.status, e.message) from e
+            probe_path = info["path"]
+            play_path = info["path"]
+        try:
+            meta = video_tools.ffprobe_meta(probe_path)
+        except Exception as e:
+            raise ApiError(422, f"无法读取音频信息：{e}") from e
+        return 200, {"src": paths[0], "play_path": play_path, **meta}
 
     def audio_process(self, match, query, body):
         """启动异步任务；立即返回 job_id。校验错误仍同步 4xx。"""
@@ -117,7 +138,9 @@ class AudioApiMixin:
 
             try:
                 result = audio_tools.run(
-                    tool, options, paths, out_dir, progress_cb=on_progress)
+                    tool, options, paths, out_dir, progress_cb=on_progress,
+                    ctx={"work_dir": self._audio_ncm_dir(),
+                         "data_dir": self.images_data_base_dir()})
                 _job_update(job_id, status="done", percent=100,
                             result=result, path=result.get("path") or out_dir)
             except video_tools.VideoToolsError as e:
@@ -191,6 +214,59 @@ class AudioApiMixin:
         if job.get("result") is not None:
             out["result"] = job["result"]
         return 200, out
+
+    # ---------- 人声分离模型（应用内下载，与上色模型同一套流程） ----------
+
+    def audio_separate_status(self, match, query, body):
+        """分离模型状态：装没装、引擎在不在、下载到哪了。"""
+        from ..tools import separate_tools
+        return 200, {"ok": True, **separate_tools.status(self.images_data_base_dir())}
+
+    def audio_separate_manifest(self, match, query, body):
+        """分离模型清单（下载地址/校验/来源/协议）。"""
+        from ..tools import separate_tools
+        url = str((query.get("manifest_url") or [""])[0] or "").strip()
+        try:
+            m = separate_tools.fetch_manifest(url)
+        except Exception as e:
+            raise ApiError(502, str(e)) from e
+        return 200, {"ok": True, "manifest": m,
+                     **separate_tools.status(self.images_data_base_dir())}
+
+    def audio_separate_download(self, match, query, body):
+        """应用内下载人声分离模型（后台线程 + 进度轮询）。"""
+        from ..tools import separate_tools
+        body = dict(body or {})
+        st = separate_tools.download_state()
+        if st.get("status") == "downloading":
+            return 200, {"ok": True, "started": False,
+                         "message": "已在下载中", **separate_tools.status(
+                             self.images_data_base_dir())}
+        if separate_tools.available(self.images_data_base_dir()) and not body.get("force"):
+            return 200, {"ok": True, "started": False,
+                         "message": "分离模型已就绪", **separate_tools.status(
+                             self.images_data_base_dir())}
+        url = str(body.get("url") or "").strip()
+        sha = str(body.get("sha256") or "").strip()
+        data_dir = self.images_data_base_dir()
+        # 先同步置成 downloading 再起线程：接口返回的快照才是"正在下载"，
+        # 前端据此显示进度条（否则快照还是上一轮 idle，界面看着像没反应）
+        separate_tools.mark_started("正在下载分离模型…")
+
+        def _work():
+            try:
+                separate_tools.download_model(url, sha, data_dir=data_dir)
+            except Exception:
+                pass  # 状态里已有 error
+
+        threading.Thread(target=_work, daemon=True).start()
+        return 200, {"ok": True, "started": True,
+                     "message": "开始下载分离模型…",
+                     **separate_tools.status(data_dir)}
+
+    def audio_separate_progress(self, match, query, body):
+        from ..tools import separate_tools
+        return 200, {"ok": True, **separate_tools.status(self.images_data_base_dir())}
 
     def audio_extract(self, match, query, body):
         """从视频里抽出音轨 → 落到**临时工作目录**，直接当音频页的素材用。

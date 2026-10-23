@@ -1,0 +1,8 @@
+{
+  "url": "https://hf-mirror.com/Best-Practice/htdemucs-onnx/resolve/main/htdemucs_fp16weights.onnx",
+  "sha256": "d05c269d0178d2a72ad484b10b11dd370193fc923201c3b27a99f848745db70a",
+  "size": 165612636,
+  "source": "https://huggingface.co/Best-Practice/htdemucs-onnx",
+  "license": "MIT",
+  "notes": "HT-Demucs 四轨（鼓/贝斯/其它/人声）ONNX 导出（fp16 权重，158MB）。随包不分发，界面按需下载。需 numpy + onnxruntime；CPU 上约 3 倍实时。"
+}

@@ -18,6 +18,7 @@ import '../styles/audio.css';
 
 const baseName = (p) => String(p || '').split(/[\\/]/).pop();
 const fileUrl = (p) => `/api/videos/file?path=${encodeURIComponent(p)}`;
+const isNcm = (p) => String(p || '').toLowerCase().endsWith('.ncm');
 const fmtTime = (s) => {
   const t = Math.max(0, Number(s) || 0);
   const m = Math.floor(t / 60);
@@ -121,6 +122,8 @@ function WaveEditor({ url, selection, onSelection, cutMode }) {
     setDuration(0);
     setHasSel(false);
     appliedKey.current = '';
+    // 还没有可播放地址（.ncm 要先解密）：先不建波形，等地址到了再建
+    if (!url) return undefined;
     const ws = WaveSurfer.create({
       container: holderRef.current,
       url,
@@ -232,11 +235,11 @@ function WaveEditor({ url, selection, onSelection, cutMode }) {
 
   return (
     <div className="card aud-wave-card">
-      {failed ? (
-        <div className="aud-wave-failed">波形加载失败：文件可能不存在或无法解码</div>
-      ) : (
-        <div className="aud-wave-holder" ref={holderRef} />
-      )}
+      {/* 波形容器常驻 DOM：ref 一旦被卸载，之后换个地址重建波形就找不到容器了 */}
+      <div className="aud-wave-holder" ref={holderRef}>
+        {failed && <div className="aud-wave-failed">波形加载失败：文件可能不存在或无法解码</div>}
+        {!url && <div className="aud-wave-failed">正在解密音频…</div>}
+      </div>
       <div className="aud-wave-ctrl">
         <Button type="primary" shape="circle" icon={playing ? <PauseOutlined /> : <PlayCircleOutlined />}
           onClick={togglePlay} disabled={!duration} />
@@ -600,6 +603,46 @@ export default function AudioPage({ initialIns }) {
   const [dnStrength, setDnStrength] = useState(24);
   const [dnRumble, setDnRumble] = useState(true);
   const [sepMode, setSepMode] = useState('both');
+  // 分离方式：model = 本地 AI 源分离（真的拆人声/伴奏）；phase = 快速相位抵消兜底
+  const [sepMethod, setSepMethod] = useState('model');
+  const [sepModel, setSepModel] = useState({ installed: false, engine: true, size: 0, download: {} });
+  const [sepDlBusy, setSepDlBusy] = useState(false);
+
+  // 分离模型状态：装没装、引擎在不在、下载到哪
+  useEffect(() => {
+    let alive = true;
+    api('GET', '/api/audio/separate/status')
+      .then((d) => { if (alive) setSepModel(d || {}); })
+      .catch(() => { /* 状态拿不到不挡页面 */ });
+    return () => { alive = false; };
+  }, []);
+
+  // 分离模型状态轮询。**不能只看"点下载那次的返回快照"**——那是进程级状态，
+  // 可能还停在上一轮的 idle，据此决定要不要轮询就会整个不轮询（用户点了下载
+  // 看不到进度，后台却在下）。所以：开着分离页签就定期看，下载中再加密。
+  useEffect(() => {
+    const downloading = sepModel.download?.status === 'downloading';
+    if (!downloading && tab !== 'separate') return undefined;
+    const t = setInterval(() => {
+      api('GET', '/api/audio/separate/status')
+        .then((d) => setSepModel(d || {}))
+        .catch(() => { /* 轮询失败下次再说 */ });
+    }, downloading ? 1000 : 2000);
+    return () => clearInterval(t);
+  }, [sepModel.download?.status, sepModel.installed, tab]);
+
+  const downloadSepModel = async () => {
+    setSepDlBusy(true);
+    try {
+      const d = await api('POST', '/api/audio/separate/download', {});
+      if (d?.download) setSepModel((prev) => ({ ...prev, ...d }));
+      message.success(d?.message || '开始下载分离模型…');
+    } catch (e) {
+      message.error(e.message || '下载失败');
+    } finally {
+      setSepDlBusy(false);
+    }
+  };
 
   // 合并轨试听（共享一个 Audio，切轨即停上一轨）
   const [playingTrack, setPlayingTrack] = useState('');
@@ -613,7 +656,7 @@ export default function AudioPage({ initialIns }) {
     if (!trackAudioRef.current) trackAudioRef.current = new Audio();
     const el = trackAudioRef.current;
     el.pause();
-    el.src = fileUrl(path);
+    el.src = fileUrl(convInfo[path]?.playPath || path);
     el.onended = () => setPlayingTrack('');
     el.play().catch(() => message.warning('试听失败：文件无法解码'));
     setPlayingTrack(path);
@@ -626,6 +669,8 @@ export default function AudioPage({ initialIns }) {
 
   const ffmpegReady = !!ffmpeg?.available;
   const active = srcs[activeIdx] || '';
+  // .ncm 浏览器解不了：波形要等后端解密出可播放地址再挂
+  const activeWavePath = convInfo[active]?.playPath || (isNcm(active) ? '' : active);
 
   useEffect(() => {
     const remembered = (() => {
@@ -677,13 +722,16 @@ export default function AudioPage({ initialIns }) {
         if (convInfo[p]) continue;   // eslint-disable-line no-await-in-loop
         try {
           const meta = await api('POST', '/api/audio/probe', { src: p });
-          const dec = await decodeAudio(p);
+          // .ncm 浏览器解不了：波形/试听走后端解密后的文件
+          const playPath = meta.play_path || p;
+          const dec = await decodeAudio(playPath).catch(() => null);
           if (!alive) return;
           setConvInfo((prev) => ({
             ...prev,
             [p]: {
-              duration: meta.duration || dec.duration,
-              size: meta.size, sampleRate: dec.sampleRate,
+              duration: meta.duration || dec?.duration || 0,
+              size: meta.size, sampleRate: dec?.sampleRate,
+              playPath,
             },
           }));
         } catch { /* 单个失败不拖垮整页 */ }
@@ -700,7 +748,7 @@ export default function AudioPage({ initialIns }) {
       let cursor = 0;
       for (const p of srcs) {
         // eslint-disable-next-line no-await-in-loop
-        const dec = await decodeAudio(p).catch(() => null);
+        const dec = await decodeAudio(convInfo[p]?.playPath || p).catch(() => null);
         const start = starts[p] ?? cursor;
         const duration = dec?.duration ?? convInfo[p]?.duration ?? 0;
         cursor = start + duration;
@@ -847,8 +895,11 @@ export default function AudioPage({ initialIns }) {
     },
     separate: {
       label: '开始分离', icon: <CustomerServiceOutlined />,
+      // 模型没装/引擎缺失时不许发起（发起也是白跑），相位抵消随时可用
+      disabled: sepMethod === 'model' && (!sepModel.installed || !sepModel.engine),
       onClick: () => runJob('separate', {
-        mode: sepMode, format: fmt, bitrate: losslessFmt ? '' : bitrate,
+        mode: sepMode, method: sepMethod,
+        format: fmt, bitrate: losslessFmt ? '' : bitrate,
       }, [active]),
     },
     denoise: {
@@ -905,10 +956,10 @@ export default function AudioPage({ initialIns }) {
   };
 
   const EMPTY_TEXT = {
-    edit: ['请先添加音频', 'MP3 / M4A / WAV / FLAC / OPUS / OGG / AAC / WMA，也可直接拖入（视频可点右上角「从视频提取音频」）'],
+    edit: ['请先添加音频', 'MP3 / M4A / WAV / FLAC / OPUS / OGG / AAC / WMA / NCM（网易云加密格式，自动解密），也可直接拖入（视频可点右上角「从视频提取音频」）'],
     convert: ['添加要转换的音频', '为每个文件单独选格式、采样率与码率，然后一键全部转换'],
     merge: ['添加至少两段音频进行合并', '拖动时间线上的波形块：首尾相接即拼接，重叠即混音'],
-    separate: ['请先添加音频', '相位抵消法分离人声 / 伴奏，对居中人声效果最好'],
+    separate: ['请先添加音频', 'AI 源分离会真的把人声与伴奏拆开；首次使用需先在上方下载分离模型（约 158MB，音频不出本机）'],
     denoise: ['请先添加音频', '轻度 / 中度 / 强力三档降噪，可先切掉 80Hz 以下隆隆声'],
   }[tab];
   const EmptyIcon = { edit: AudioOutlined, convert: SwapOutlined, merge: BlockOutlined,
@@ -918,6 +969,7 @@ export default function AudioPage({ initialIns }) {
     <div className="card aud-filebar">
       <AudioOutlined className="file-ico" />
       <span className="fname" title={active}>{baseName(active)}</span>
+      {isNcm(active) && <span className="aud-hint">NCM 加密格式，已自动解密</span>}
       <Button size="small" onClick={pickFiles}>重选文件</Button>
       <div className="spacer" />
       {extra}
@@ -1048,7 +1100,7 @@ export default function AudioPage({ initialIns }) {
       />
 
       <input ref={inputRef} type="file" multiple hidden
-        accept=".mp3,.m4a,.aac,.wav,.flac,.opus,.ogg,.wma,audio/*"
+        accept=".mp3,.m4a,.aac,.wav,.flac,.opus,.ogg,.wma,.ncm,audio/*"
         onChange={(e) => { onFiles(e.target.files); e.target.value = ''; }} />
 
       {ffmpeg && !ffmpeg.available && !installing && (
@@ -1062,6 +1114,72 @@ export default function AudioPage({ initialIns }) {
               选择本地 ffmpeg.exe
             </Button>
           </Space>
+        </div>
+      )}
+
+      {/* 分离参数条：放在舞台外——空态（还没加文件）时也得看得见，
+          否则用户进「人声伴奏分离」只看到一句提示，不知道还要先下模型 */}
+      {tab === 'separate' && (
+        <div className="card aud-params aud-sep-params">
+          <div className="aud-params-row">
+            <span className="aud-param-label">要哪几轨</span>
+            <Radio.Group value={sepMode} onChange={(e) => setSepMode(e.target.value)}
+              optionType="button" buttonStyle="solid"
+              options={[
+                { value: 'vocal', label: '只出人声' },
+                { value: 'instrumental', label: '只出伴奏' },
+                { value: 'both', label: '两者都要' },
+              ]} />
+            <span className="aud-param-label">方式</span>
+            <Radio.Group value={sepMethod} onChange={(e) => setSepMethod(e.target.value)}
+              optionType="button" buttonStyle="solid"
+              options={[
+                { value: 'model', label: 'AI 模型分离' },
+                { value: 'phase', label: '快速相位抵消' },
+              ]} />
+          </div>
+          <div className="aud-params-row">
+            {sepMethod === 'model' ? (
+              sepModel.installed ? (
+                <span className="aud-hint">
+                  已就绪：本地 AI 源分离（HT-Demucs），音频不出本机
+                </span>
+              ) : !sepModel.engine ? (
+                <span className="aud-hint">
+                  缺少推理引擎（numpy / onnxruntime），请用桌面版或在命令行安装 onnxruntime
+                </span>
+              ) : sepModel.download?.status === 'downloading' ? (
+                <>
+                  <Progress percent={sepModel.download.percent || 0}
+                    size="small" style={{ width: 200 }} />
+                  <span className="aud-hint">
+                    正在下载分离模型（约 {fmtSize(sepModel.size)}，MIT 协议）…
+                  </span>
+                </>
+              ) : sepModel.download?.status === 'error' ? (
+                <>
+                  <span className="aud-hint" style={{ color: 'var(--danger, #e5484d)' }}>
+                    下载失败：{sepModel.download.error || '未知错误'}
+                  </span>
+                  <Button size="small" type="primary" loading={sepDlBusy}
+                    onClick={downloadSepModel}>重试</Button>
+                </>
+              ) : (
+                <>
+                  <span className="aud-hint">
+                    需下载分离模型（约 {fmtSize(sepModel.size)}，MIT 协议）· 装好后本地推理，音频不上传
+                  </span>
+                  <Button size="small" type="primary" loading={sepDlBusy}
+                    onClick={downloadSepModel}>下载模型</Button>
+                </>
+              )
+            ) : (
+              <span className="aud-hint">
+                快速相位抵消（中置 / 侧向声道提取）：免模型、瞬时完成，但只拆得开声道关系，
+                分不出人声与伴奏
+              </span>
+            )}
+          </div>
         </div>
       )}
 
@@ -1093,7 +1211,7 @@ export default function AudioPage({ initialIns }) {
                   <Button size="small" icon={<UndoOutlined />} onClick={resetEdit}>重置</Button>
                 ))}
                 <WaveEditor
-                  url={fileUrl(active)}
+                  url={activeWavePath ? fileUrl(activeWavePath) : ''}
                   selection={tab === 'edit' ? sel : null}
                   onSelection={setSel}
                   cutMode={tab === 'edit' ? (keep === 'middle' ? 'keep' : 'cut') : null}
@@ -1102,15 +1220,9 @@ export default function AudioPage({ initialIns }) {
                 {tab === 'separate' && (
                   <div className="card aud-params">
                     <div className="aud-params-row">
-                      <Radio.Group value={sepMode} onChange={(e) => setSepMode(e.target.value)}
-                        optionType="button" buttonStyle="solid"
-                        options={[
-                          { value: 'vocal', label: '只出人声' },
-                          { value: 'instrumental', label: '只出伴奏' },
-                          { value: 'both', label: '两者都要' },
-                        ]} />
                       <span className="aud-hint">
-                        相位抵消法（中置声道提取）：对居中人声效果最好，宽立体声混音会有残留
+                        AI 源分离会真的把人声与伴奏拆开（本地模型推理，音频不出本机）；
+                        相位抵消只拆得开声道关系，分不出人声与伴奏
                       </span>
                     </div>
                   </div>
@@ -1154,8 +1266,8 @@ export default function AudioPage({ initialIns }) {
                           <div className="meta">
                             <div className="name" title={p}>{baseName(p)}</div>
                             <div className="sub">
-                              格式 {baseName(p).split('.').pop()}
-                              {' · '}采样率 {info ? `${(info.sampleRate / 1000).toFixed(1)} kHz` : '读取中'}
+                              格式 {isNcm(p) ? 'NCM（自动解密）' : baseName(p).split('.').pop()}
+                              {' · '}采样率 {info?.sampleRate ? `${(info.sampleRate / 1000).toFixed(1)} kHz` : '读取中'}
                               {' · '}时长 {info ? fmtTime(info.duration) : '…'}
                               {' · '}{fmtSize(info?.size)}
                             </div>

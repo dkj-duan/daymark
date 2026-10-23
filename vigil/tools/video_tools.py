@@ -21,6 +21,10 @@ MAX_SRCS = 20
 VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".ts")
 # 音频文件可作为输入（仅音频转码工具）：同一条 -vn + 编码器链对纯音频源成立
 AUDIO_EXTS = (".mp3", ".m4a", ".aac", ".wav", ".flac", ".opus", ".ogg", ".wma")
+# 网易云加密容器：ffmpeg 解不了，进音频处理链前先由 tools/ncm_tools 解密，
+# 所以它只算「可接受的输入」，不算 ffmpeg 能直接吃的音频格式
+NCM_EXT = ".ncm"
+AUDIO_INPUT_EXTS = AUDIO_EXTS + (NCM_EXT,)
 # 封面图 / 拖放导入也可带图片
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
 IMPORT_EXTS = VIDEO_EXTS + IMAGE_EXTS
@@ -329,7 +333,7 @@ def safe_import_name(name: str) -> str:
     if not base:
         raise VideoToolsError(400, "缺少文件名")
     ext = os.path.splitext(base)[1].lower()
-    if ext not in IMPORT_EXTS and ext not in AUDIO_EXTS:
+    if ext not in IMPORT_EXTS and ext not in AUDIO_INPUT_EXTS:
         raise VideoToolsError(400, f"不支持的格式：{ext or '（无扩展名）'}")
     stem = os.path.splitext(base)[0][:120] or "import"
     return f"{stem}{ext}"
