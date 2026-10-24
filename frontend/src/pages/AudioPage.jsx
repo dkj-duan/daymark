@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Checkbox, Input, InputNumber, Progress, Radio, Select, Slider, Space, Tag, Tooltip } from 'antd';
 import {
-  AudioOutlined, BlockOutlined, ClearOutlined, CustomerServiceOutlined, FileAddOutlined,
-  FolderOpenOutlined, PauseOutlined, PlayCircleOutlined, SaveOutlined, ScissorOutlined,
-  SlidersOutlined, SwapOutlined, UndoOutlined, VideoCameraOutlined,
+  AudioOutlined, BlockOutlined, CheckCircleFilled, ClearOutlined, CloudDownloadOutlined,
+  CustomerServiceOutlined, DownloadOutlined, ExclamationCircleFilled, FileAddOutlined,
+  FolderOpenOutlined, LoadingOutlined, PauseOutlined, PlayCircleOutlined, SaveOutlined,
+  ScissorOutlined, SlidersOutlined, SwapOutlined, UndoOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import WaveSurfer from 'wavesurfer.js';
 import TimelinePlugin from 'wavesurfer.js/dist/plugins/timeline.esm.js';
@@ -1130,6 +1131,7 @@ export default function AudioPage({ initialIns }) {
                 { value: 'instrumental', label: '只出伴奏' },
                 { value: 'both', label: '两者都要' },
               ]} />
+            <span className="aud-div" aria-hidden="true" />
             <span className="aud-param-label">方式</span>
             <Radio.Group value={sepMethod} onChange={(e) => setSepMethod(e.target.value)}
               optionType="button" buttonStyle="solid"
@@ -1138,48 +1140,66 @@ export default function AudioPage({ initialIns }) {
                 { value: 'phase', label: '快速相位抵消' },
               ]} />
           </div>
-          <div className="aud-params-row">
-            {sepMethod === 'model' ? (
-              sepModel.installed ? (
-                <span className="aud-hint">
-                  已就绪：本地 AI 源分离（HT-Demucs），音频不出本机
-                </span>
-              ) : !sepModel.engine ? (
-                <span className="aud-hint">
-                  缺少推理引擎（numpy / onnxruntime），请用桌面版或在命令行安装 onnxruntime
-                </span>
-              ) : sepModel.download?.status === 'downloading' ? (
-                <>
-                  <Progress percent={sepModel.download.percent || 0}
-                    size="small" style={{ width: 200 }} />
-                  <span className="aud-hint">
-                    正在下载分离模型（约 {fmtSize(sepModel.size)}，MIT 协议）…
+
+          {/* 模型状态单独成条：只有需要动手时才占一块，避免提示挤在控件行里 */}
+          {sepMethod === 'model' ? (
+            sepModel.installed ? (
+              <div className="aud-sep-ready">
+                <CheckCircleFilled />
+                <span>已就绪：本地 AI 源分离（HT-Demucs），音频不出本机</span>
+              </div>
+            ) : !sepModel.engine ? (
+              <div className="aud-sep-note is-error">
+                <ExclamationCircleFilled className="ico" />
+                <div className="aud-sep-note-main">
+                  <span className="aud-sep-note-title">缺少推理引擎</span>
+                  <span className="aud-sep-note-sub">
+                    需要 numpy / onnxruntime；请用桌面版，或在命令行安装 onnxruntime 后重开
                   </span>
-                </>
-              ) : sepModel.download?.status === 'error' ? (
-                <>
-                  <span className="aud-hint" style={{ color: 'var(--danger, #e5484d)' }}>
-                    下载失败：{sepModel.download.error || '未知错误'}
-                  </span>
-                  <Button size="small" type="primary" loading={sepDlBusy}
-                    onClick={downloadSepModel}>重试</Button>
-                </>
-              ) : (
-                <>
-                  <span className="aud-hint">
-                    需下载分离模型（约 {fmtSize(sepModel.size)}，MIT 协议）· 装好后本地推理，音频不上传
-                  </span>
-                  <Button size="small" type="primary" loading={sepDlBusy}
-                    onClick={downloadSepModel}>下载模型</Button>
-                </>
-              )
+                </div>
+              </div>
+            ) : sepModel.download?.status === 'downloading' ? (
+              <div className="aud-sep-note is-info">
+                <LoadingOutlined className="ico" />
+                <div className="aud-sep-note-main">
+                  <span className="aud-sep-note-title">正在下载分离模型</span>
+                  <span className="aud-sep-note-sub">约 {fmtSize(sepModel.size)} · MIT 协议 · 音频不上传</span>
+                </div>
+                <Progress
+                  className="aud-sep-progress"
+                  percent={sepModel.download.percent || 0}
+                  size="small" showInfo={false}
+                />
+                <span className="aud-sep-pct">{sepModel.download.percent || 0}%</span>
+              </div>
+            ) : sepModel.download?.status === 'error' ? (
+              <div className="aud-sep-note is-error">
+                <ExclamationCircleFilled className="ico" />
+                <div className="aud-sep-note-main">
+                  <span className="aud-sep-note-title">模型下载失败</span>
+                  <span className="aud-sep-note-sub">{sepModel.download.error || '未知错误'}</span>
+                </div>
+                <Button size="small" type="primary" loading={sepDlBusy}
+                  onClick={downloadSepModel}>重试</Button>
+              </div>
             ) : (
-              <span className="aud-hint">
-                快速相位抵消（中置 / 侧向声道提取）：免模型、瞬时完成，但只拆得开声道关系，
-                分不出人声与伴奏
-              </span>
-            )}
-          </div>
+              <div className="aud-sep-note is-warn">
+                <CloudDownloadOutlined className="ico" />
+                <div className="aud-sep-note-main">
+                  <span className="aud-sep-note-title">分离模型未下载</span>
+                  <span className="aud-sep-note-sub">
+                    约 {fmtSize(sepModel.size)} · MIT 协议 · 装好后本地推理，音频不上传
+                  </span>
+                </div>
+                <Button size="small" type="primary" icon={<DownloadOutlined />}
+                  loading={sepDlBusy} onClick={downloadSepModel}>下载模型</Button>
+              </div>
+            )
+          ) : (
+            <div className="aud-sep-plain">
+              快速相位抵消（中置 / 侧向声道提取）：免模型、瞬时完成，但只拆得开声道关系，分不出人声与伴奏
+            </div>
+          )}
         </div>
       )}
 

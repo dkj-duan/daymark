@@ -156,6 +156,63 @@
   flex-wrap: wrap;
 }
 
+/* 分离模型状态：只有需要用户动手（未下载 / 下载中 / 失败 / 缺引擎）时才单独成条，
+   不再把整句提醒塞进控件行末尾。 */
+.aud-sep-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.aud-sep-note .ico { flex: none; font-size: 15px; color: var(--text3); }
+.aud-sep-note-main {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.aud-sep-note-title { font-size: 12.5px; font-weight: 650; color: var(--text); }
+.aud-sep-note-sub { font-size: 12px; line-height: 1.55; color: var(--text2); }
+.aud-sep-note .ant-btn { flex: none; }
+.aud-sep-note.is-warn { background: var(--orange-bg); }
+.aud-sep-note.is-warn .ico { color: var(--orange); }
+.aud-sep-note.is-error { background: var(--red-bg); }
+.aud-sep-note.is-error .ico { color: var(--red); }
+.aud-sep-note.is-info { background: var(--primary-weak); }
+.aud-sep-note.is-info .ico { color: var(--primary); }
+.aud-sep-progress { flex: 0 1 220px; min-width: 120px; margin: 0; }
+.aud-sep-progress .ant-progress-inner { margin: 0; }
+.aud-sep-pct {
+  flex: none;
+  min-width: 36px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+.aud-sep-ready {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--green);
+}
+.aud-sep-ready .anticon { font-size: 13px; }
+.aud-sep-plain {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text3);
+}
+
 /* ---------- 编辑参数坞：剪切/选区/音量 一行 + 均衡器 ---------- */
 .aud-editdock {
   flex: 0 1 auto;   /* 矮窗口下可收缩，内部滚动由 aud-scroll 承担 */
