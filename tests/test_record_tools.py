@@ -8,6 +8,18 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vigil import record_tools as rt
 
 
+def _package_source() -> str:
+    """record_tools 拆包后的全包源码（源码文本契约用）。
+
+    这些断言锁的是实现结构（收尾契约/防护在场），不锁文件布局——
+    拆包前 inspect.getsource(rt) 读单文件，现在把包内全部模块拼起来。"""
+    import inspect
+    return "\n".join(
+        inspect.getsource(mod) for mod in (
+            rt._base, rt.windows, rt.capture, rt.picker,
+            rt.recorder, rt.overlay))
+
+
 class BuildCmdTest(unittest.TestCase):
     def test_screen_only(self):
         cmd = rt.build_ffmpeg_cmd("ffmpeg", r"C:\x\a.mp4",
@@ -151,17 +163,20 @@ class PickRegionContractTest(unittest.TestCase):
         self.assertTrue(callable(rt._pick_region_overlay))
 
     def test_pick_region_flow_handles_cancel(self):
-        """框选取消/失败 → 状态回 idle，不拉起录制。"""
+        """框选取消/失败 → 状态回 idle，不拉起录制。
+
+        拆包后 pick_region 由 picker 模块全局解析、_begin_countdown 由
+        recorder 模块属性解析，monkeypatch 要打到定义处（不是门面）。"""
         import threading
         rt._st["state"] = "selecting"
         rt._st["abort"] = threading.Event()
         rt._st["meta"] = {"delay": 0}
-        orig = rt.pick_region
-        rt.pick_region = lambda **kw: None
+        orig = rt.picker.pick_region
+        rt.picker.pick_region = lambda **kw: None
         try:
             rt._pick_region_flow()
         finally:
-            rt.pick_region = orig
+            rt.picker.pick_region = orig
             rt._st["state"] = "idle"
             rt._st["abort"] = None
         self.assertEqual(rt._st["state"], "idle")
@@ -171,8 +186,8 @@ class PickRegionContractTest(unittest.TestCase):
         rt._st["state"] = "selecting"
         rt._st["abort"] = threading.Event()
         rt._st["meta"] = {"delay": 0, "fps": 30}
-        orig = rt.pick_region
-        orig_begin = rt._begin_countdown
+        orig = rt.picker.pick_region
+        orig_begin = rt.recorder._begin_countdown
         captured = {}
 
         def fake_pick(**kw):
@@ -184,13 +199,13 @@ class PickRegionContractTest(unittest.TestCase):
             rt._st["state"] = "countdown"
             return {"ok": True}
 
-        rt.pick_region = fake_pick
-        rt._begin_countdown = fake_begin
+        rt.picker.pick_region = fake_pick
+        rt.recorder._begin_countdown = fake_begin
         try:
             rt._pick_region_flow()
         finally:
-            rt.pick_region = orig
-            rt._begin_countdown = orig_begin
+            rt.picker.pick_region = orig
+            rt.recorder._begin_countdown = orig_begin
             rt._st["state"] = "idle"
             rt._st["abort"] = None
         self.assertEqual(captured.get("rect"), (10, 20, 200, 100))
@@ -327,25 +342,26 @@ class RevealTest(unittest.TestCase):
         with open(p, "wb") as f:
             f.write(b"x")
         calls = []
-        orig = rt.subprocess.Popen
+        # reveal_in_explorer 拆包后在 recorder 子模块，subprocess 也是它的
+        # 模块全局——patch 要打在定义处
+        orig = rt.recorder.subprocess.Popen
 
         def fake_popen(cmd, **kw):
             calls.append(list(cmd))
             raise RuntimeError("boom")     # 打开失败也不许抛给录制收尾
 
-        rt.subprocess.Popen = fake_popen
+        rt.recorder.subprocess.Popen = fake_popen
         try:
             self.assertFalse(rt.reveal_in_explorer(p))
         finally:
-            rt.subprocess.Popen = orig
+            rt.recorder.subprocess.Popen = orig
         self.assertEqual(calls[0][0], "explorer")
         self.assertEqual(calls[0][1], "/select,")
         self.assertEqual(calls[0][2], os.path.normpath(p))
 
     def test_worker_opens_folder_after_successful_save(self):
         """收尾契约：成功保存（ok 且未丢弃）必须调用 reveal_in_explorer。"""
-        import inspect
-        src = inspect.getsource(rt)
+        src = _package_source()
         self.assertIn("reveal_in_explorer(out_path)", src)
         # 调用点在 discard 判定之内：取消/丢弃不许弹目录
         i = src.index("reveal_in_explorer(out_path)")
@@ -481,10 +497,11 @@ class CapturePipelineTest(unittest.TestCase):
 
     def _pipeline(self, meta, rect, capture_size=None, dda=None):
         import unittest.mock as mock
-        with mock.patch.object(rt, "_dda_map", lambda ff: dda or {}), \
-                mock.patch.object(rt, "_pick_encoder",
+        # 拆包后这些名字定义在 capture 子模块，patch 门面影响不到实现
+        with mock.patch.object(rt.capture, "_dda_map", lambda ff: dda or {}), \
+                mock.patch.object(rt.capture, "_pick_encoder",
                                   lambda *a, **k: "libx264"):
-            return rt._pipeline_for("ffmpeg", meta, rect, capture_size)
+            return rt.capture._pipeline_for("ffmpeg", meta, rect, capture_size)
 
     def test_region_inside_mapped_monitor_uses_ddagrab(self):
         p = self._pipeline({"mode": "region", "fps": 30}, (0, 0, 800, 600),
@@ -534,7 +551,7 @@ class CapturePipelineTest(unittest.TestCase):
         rt._probe_cache["encoders"].clear()
         with mock.patch.object(cap, "pick_encoder",
                                side_effect=lambda *a, **k: "h264_nvenc") as pe, \
-                mock.patch.object(rt.threading, "Thread") as th:
+                mock.patch.object(rt.capture.threading, "Thread") as th:
             got = rt._pick_encoder("ffmpeg", src, "auto", 30, "balanced",
                                    block=False)
         self.assertEqual(got, "libx264")
@@ -559,8 +576,7 @@ class LongRecordContractTest(unittest.TestCase):
     """长录制三件事的防回归：分段、自动续录、收尾不重编码。"""
 
     def _src(self):
-        import inspect
-        return inspect.getsource(rt)
+        return _package_source()
 
     def test_finalize_copies_video_stream(self):
         from vigil.tools import record_capture as cap
