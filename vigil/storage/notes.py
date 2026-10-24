@@ -100,7 +100,11 @@ class NotesStorageMixin:
         return self.get_note(uid)
 
     def delete_note(self, uid: str):
-        """删除 = 写墓碑（参与 LWW，同步到哪台都不会复活）。"""
+        """删除 = 写墓碑（参与 LWW，同步到哪台都不会复活）。
+
+        笔记 + 附件 + blob 引用计数是三个表的联动写，收进 transaction()：
+        中途失败整体回滚，不留「笔记没了附件还在」的半截（裸写法异常时
+        半截事务会被下一个无关 commit 冲进库）。"""
         with self._lock:
             row = self._db.execute(
                 "SELECT rev FROM notes WHERE uid = ? AND deleted_at IS NULL", (uid,)).fetchone()
@@ -108,23 +112,23 @@ class NotesStorageMixin:
                 return None
             rev_at = self._hlc_next()
             t = now_ms()
-            self._db.execute(
-                "UPDATE notes SET deleted_at = ?, rev = rev + 1, rev_at = ?, "
-                "updated_at = ?, device_id = ? WHERE uid = ?",
-                (t, rev_at, t, self.sync_device_id(), uid))
-            # 附件跟着笔记一起走：不递减 refs 的话这些字节永远被当作还在用，回收不掉
-            atts = self._db.execute(
-                "SELECT sha256 FROM attachments "
-                "WHERE note_uid = ? AND deleted_at IS NULL", (uid,)).fetchall()
-            if atts:
-                att_rev = self._hlc_next()
+            with self.transaction():
                 self._db.execute(
-                    "UPDATE attachments SET deleted_at = ?, rev_at = ?, device_id = ? "
-                    "WHERE note_uid = ? AND deleted_at IS NULL",
-                    (t, att_rev, self.sync_device_id(), uid))
-                for a in atts:
-                    self._blob_ref(a["sha256"], -1)
-            self._db.commit()
+                    "UPDATE notes SET deleted_at = ?, rev = rev + 1, rev_at = ?, "
+                    "updated_at = ?, device_id = ? WHERE uid = ?",
+                    (t, rev_at, t, self.sync_device_id(), uid))
+                # 附件跟着笔记一起走：不递减 refs 的话这些字节永远被当作还在用，回收不掉
+                atts = self._db.execute(
+                    "SELECT sha256 FROM attachments "
+                    "WHERE note_uid = ? AND deleted_at IS NULL", (uid,)).fetchall()
+                if atts:
+                    att_rev = self._hlc_next()
+                    self._db.execute(
+                        "UPDATE attachments SET deleted_at = ?, rev_at = ?, device_id = ? "
+                        "WHERE note_uid = ? AND deleted_at IS NULL",
+                        (t, att_rev, self.sync_device_id(), uid))
+                    for a in atts:
+                        self._blob_ref(a["sha256"], -1)
         return self.get_note(uid)
 
     def _note_filters(self, view: str, q: str, tag: str, args: list) -> str:

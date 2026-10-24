@@ -137,45 +137,48 @@ class TodoStorageMixin:
         return self.get_todo(tid)
 
     def toggle_todo(self, tid: int):
-        """切换完成状态。重复任务完成时不落定，而是滚动到下一次截止。"""
+        """切换完成状态。重复任务完成时不落定，而是滚动到下一次截止。
+
+        滚动分支要同时写 todos 与 report_entries 两张表，收进 transaction()
+        保证原子（半截写会让日报少一条但截止已滚走，静默丢记录）。"""
         with self._lock:
             row = self._db.execute("SELECT * FROM todos WHERE id = ?", (tid,)).fetchone()
             if not row:
                 return None
             t = now_ms()
-            if row["repeat"] and not row["done"]:
-                # 重复任务：滚动截止 + 提醒，保持未完成并重置提醒标记。
-                # 逾期多日时一次只加一档会让「下一次」仍在过去，故滚到未来。
-                base = row["due_at"] or t
-                # 月度：把「每月几号」记在 repeat_dom，避免 1/31→2/28 后永久变成 28
-                dom = int(row["repeat_dom"] or 0) if "repeat_dom" in row.keys() else 0
-                if row["repeat"] == "monthly" and not dom:
-                    import datetime as _dt
-                    dom = _dt.datetime.fromtimestamp(base / 1000).day
+            with self.transaction():
+                if row["repeat"] and not row["done"]:
+                    # 重复任务：滚动截止 + 提醒，保持未完成并重置提醒标记。
+                    # 逾期多日时一次只加一档会让「下一次」仍在过去，故滚到未来。
+                    base = row["due_at"] or t
+                    # 月度：把「每月几号」记在 repeat_dom，避免 1/31→2/28 后永久变成 28
+                    dom = int(row["repeat_dom"] or 0) if "repeat_dom" in row.keys() else 0
+                    if row["repeat"] == "monthly" and not dom:
+                        import datetime as _dt
+                        dom = _dt.datetime.fromtimestamp(base / 1000).day
+                        self._db.execute(
+                            "UPDATE todos SET repeat_dom = ? WHERE id = ?", (dom, tid))
+                    next_due = advance_repeat(row["repeat"], base, t, dom=dom)
+                    next_remind = None
+                    if row["remind_at"]:
+                        next_remind = advance_repeat(row["repeat"], row["remind_at"], t, dom=dom)
+                        if next_due and next_remind and next_remind > next_due:
+                            next_remind = next_due
                     self._db.execute(
-                        "UPDATE todos SET repeat_dom = ? WHERE id = ?", (dom, tid))
-                next_due = advance_repeat(row["repeat"], base, t, dom=dom)
-                next_remind = None
-                if row["remind_at"]:
-                    next_remind = advance_repeat(row["repeat"], row["remind_at"], t, dom=dom)
-                    if next_due and next_remind and next_remind > next_due:
-                        next_remind = next_due
-                self._db.execute(
-                    "UPDATE todos SET due_at = ?, remind_at = ?, done = 0, reminded = 0, "
-                    "completed_at = NULL, updated_at = ? WHERE id = ?",
-                    (next_due, next_remind, t, tid))
-                # 重复滚动：completed_at 为空进不了「完成待办」，用 source=todo 条目补日报
-                self._log_todo_report_locked(row, t)
-            elif row["done"]:
-                self._db.execute(
-                    "UPDATE todos SET done = 0, completed_at = NULL, updated_at = ? "
-                    "WHERE id = ?", (t, tid))
-            else:
-                # 普通完成：只靠 todos 表进「完成待办」，不写 manual 条目（避免双显）
-                self._db.execute(
-                    "UPDATE todos SET done = 1, completed_at = ?, reminded = 1, "
-                    "updated_at = ? WHERE id = ?", (t, t, tid))
-            self._db.commit()
+                        "UPDATE todos SET due_at = ?, remind_at = ?, done = 0, reminded = 0, "
+                        "completed_at = NULL, updated_at = ? WHERE id = ?",
+                        (next_due, next_remind, t, tid))
+                    # 重复滚动：completed_at 为空进不了「完成待办」，用 source=todo 条目补日报
+                    self._log_todo_report_locked(row, t)
+                elif row["done"]:
+                    self._db.execute(
+                        "UPDATE todos SET done = 0, completed_at = NULL, updated_at = ? "
+                        "WHERE id = ?", (t, tid))
+                else:
+                    # 普通完成：只靠 todos 表进「完成待办」，不写 manual 条目（避免双显）
+                    self._db.execute(
+                        "UPDATE todos SET done = 1, completed_at = ?, reminded = 1, "
+                        "updated_at = ? WHERE id = ?", (t, t, tid))
         return self.get_todo(tid)
 
     def _log_todo_report_locked(self, row, at_ms: int) -> None:

@@ -162,24 +162,27 @@ class SyncStorageMixin:
             return "tombstoned" if not remote_alive else "updated"
 
     def merge_remote_blobs(self, rows: list) -> int:
-        """快照里的 blob 元数据：INSERT OR IGNORE，本机的上传/下载状态不动。"""
+        """快照里的 blob 元数据：INSERT OR IGNORE，本机的上传/下载状态不动。
+
+        整批收进 transaction()：同步快照一行行插到一半失败时整体回滚，
+        重拉是干净的全量或全无，不会留下半批 blob。"""
         added = 0
         with self._lock:
-            for r in rows:
-                sha = r.get("sha256") or ""
-                if not sha:
-                    continue
-                cur = self._db.execute(
-                    "SELECT 1 FROM blobs WHERE sha256 = ?", (sha,)).fetchone()
-                if cur:
-                    continue
-                self._db.execute(
-                    "INSERT INTO blobs (sha256, size, mime, ext, download_state, created_at) "
-                    "VALUES (?, ?, ?, ?, 'missing', ?)",
-                    (sha, to_int(r.get("size")), r.get("mime") or "",
-                     r.get("ext") or "", now_ms()))
-                added += 1
-            self._db.commit()
+            with self.transaction():
+                for r in rows:
+                    sha = r.get("sha256") or ""
+                    if not sha:
+                        continue
+                    cur = self._db.execute(
+                        "SELECT 1 FROM blobs WHERE sha256 = ?", (sha,)).fetchone()
+                    if cur:
+                        continue
+                    self._db.execute(
+                        "INSERT INTO blobs (sha256, size, mime, ext, download_state, created_at) "
+                        "VALUES (?, ?, ?, ?, 'missing', ?)",
+                        (sha, to_int(r.get("size")), r.get("mime") or "",
+                         r.get("ext") or "", now_ms()))
+                    added += 1
         return added
 
     def snapshot_rows(self) -> dict:
