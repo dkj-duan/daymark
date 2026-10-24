@@ -1107,12 +1107,14 @@ def restore_damage_mask(arr: "object", sensitivity: int = 28) -> "object":
     return mask
 
 
-def process_cutout(files: list[tuple[str, bytes]], strokes: list = None) -> tuple[list, list]:
+def process_cutout(files: list[tuple[str, bytes]], strokes: list = None,
+                   on_progress=None) -> tuple[list, list]:
     """人像抠图：自动识别人物主体，输出透明背景 PNG。批量逐张检测。
 
     strokes：前端手动补充的笔画（[{points:[[x,y],...], size:40}]，原图
     像素坐标）——逐张图：AI alpha ∪ 手动笔画 = 最终保留区（AI 漏抠的
-    部分手动补上，例如半透明裙摆、手臂边缘）。"""
+    部分手动补上，例如半透明裙摆、手臂边缘）。
+    on_progress(done, total)：每完成一张回调一次（API job 进度用，可不给）。"""
     import numpy as np
     import cv2
     from . import cutout
@@ -1151,12 +1153,15 @@ def process_cutout(files: list[tuple[str, bytes]], strokes: list = None) -> tupl
             failed.append({"name": os.path.basename(name), "error": e.message})
         except Exception as e:
             failed.append({"name": os.path.basename(name), "error": str(e) or "抠图失败"})
+        if on_progress:
+            on_progress(i + 1, len(files))
     if not outputs and failed:
         raise ImageToolsError(422, f"全部失败：{failed[0]['error']}")
     return outputs, failed
 
 
-def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> tuple[list, list]:
+def process_watermark_remove(files: list[tuple[str, bytes]], options: dict,
+                             on_progress=None) -> tuple[list, list]:
     """AI 消除/旧照修复共用的处理入口。
 
     - options.auto=true（旧照修复）：不接收选区，逐张自动检测损伤
@@ -1166,7 +1171,8 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
         color    强制上色 + 清晰化（跳过损伤检测，适合已干净的黑白照）
       灵敏度 options.sensitivity，锐化 options.sharpen（无 ESRGAN 时用）。
     - 默认（去水印/物体消除）：首图上取的选区套用到全部图——相同坐标仅对
-      同尺寸图有意义，尺寸不同的图明确失败（提示单独处理），不做静默错位修补。"""
+      同尺寸图有意义，尺寸不同的图明确失败（提示单独处理），不做静默错位修补。
+    - on_progress(done, total)：每完成一张回调一次（API job 进度用，可不给）。"""
     # 用户输入校验优先于引擎可用性：缺选区应 400，而不是没装 OpenCV 的 503
     auto_mode = bool((options or {}).get("auto"))
     if not auto_mode:
@@ -1267,6 +1273,8 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
                 log.warning("旧照修复单张失败 %s：%s", name, e)
                 failed.append({"name": os.path.basename(name),
                                "error": str(e) or "处理失败"})
+            if on_progress:
+                on_progress(i + 1, len(files))
         if not outputs and failed:
             raise ImageToolsError(422, f"全部失败：{failed[0]['error']}")
         return outputs, failed
@@ -1293,6 +1301,8 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
     (spec,), algo, radius = validate_inpaint_options(options, sizes)
     for i, (name, data) in enumerate(files):
         if sizes[i] is None:
+            if on_progress:
+                on_progress(i + 1, len(files))
             continue    # 预扫已记 failed
         try:
             w, h = sizes[i]
@@ -1326,6 +1336,8 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict) -> t
             log.warning("去水印单张失败 %s：%s", name, e)
             failed.append({"name": os.path.basename(name),
                            "error": str(e) or "处理失败"})
+        if on_progress:
+            on_progress(i + 1, len(files))
     if not outputs and failed:
         raise ImageToolsError(422, f"全部失败：{failed[0]['error']}")
     return outputs, failed

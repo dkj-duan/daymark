@@ -529,10 +529,28 @@ export default function ImagesPage({ initialIn, initialIns }) {
     setBusyLabel(AI_LABELS[kind] || 'AI 处理中…');
     try {
       const endpoint = isCutout ? '/api/images/cutout' : '/api/images/remove-watermark';
-      const d = await api('POST', endpoint, {
+      const start = await api('POST', endpoint, {
         files: items.map((it) => ({ name: it.name, data: it.data })),
         options: isCutout ? cutoutOptions : options,
       });
+      if (!start.job_id) throw new Error('任务启动失败');
+      /* 重推理在后端是 job（LaMa/U²-Net 一批要跑几十秒）：600ms 轮询进度，
+         busyLabel 带百分比；轮询抖动继续，终态 error 才失败 */
+      const baseLabel = AI_LABELS[kind] || 'AI 处理中…';
+      let d = null;
+      let jobErr = '';
+      for (let i = 0; i < 1500; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((r) => { setTimeout(r, 600); });
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const p = await api('GET', `/api/images/result?job_id=${encodeURIComponent(start.job_id)}`);
+          if (p.status === 'error') { jobErr = p.error || '处理失败'; break; }
+          if (p.status === 'done' && p.result) { d = p.result; break; }
+          if (p.percent) setBusyLabel(`${baseLabel} ${Math.min(99, p.percent)}%`);
+        } catch { /* 轮询抖动继续 */ }
+      }
+      if (!d) throw new Error(jobErr || '任务超时或结果丢失（后端可能重启过）');
       const results = (d.results || []).map((r, i) => ({
         key: `${kind}-${Date.now()}-${i}`,
         name: r.name,

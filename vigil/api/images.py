@@ -2,12 +2,23 @@
 
 从 api_settings 拆出：设置保存与图片处理是两类职责，路由都在 /api/images/*。
 方法定义在 Mixin 上，由 vigil.api.Api 继承，对外仍是 Api 实例方法。
+
+重推理（去水印/旧照修复 LaMa、人像抠图 U²-Net）走异步 job：POST 立即
+返回 job_id，产出经 GET /api/images/result 轮询——与音频/PDF/视频同款
+（台账在 api/jobs.py）。同步跑会把 handler 线程占死几十秒、前端无进度，
+fetch 超时即断。
 """
 from __future__ import annotations
 
 import os
+import threading
+import time
+import uuid
 
 from .common import ApiError
+from .jobs import job_get as _job_get
+from .jobs import job_put as _job_put
+from .jobs import job_update as _job_update
 
 
 class ImagesApiMixin:
@@ -58,20 +69,33 @@ class ImagesApiMixin:
         except image_tools.ImageToolsError as e:
             raise ApiError(e.status, e.message) from e
 
-    def images_remove_watermark(self, match, query, body):
-        """AI 去水印/物体消除/旧照修复共用的处理端点。
+    # ---------- 重推理 job（去水印 / 抠图） ----------
 
-        处理与保存分离：只返回内联结果（base64），不落盘——
-        用户在页面上确认效果后，再调 /api/images/save-results 保存。"""
+    def _images_ai_job_start(self, work) -> dict:
+        """AI 重推理统一启动器：立即返回 job_id，work(job_id) 在后台线程跑。
+
+        work 内部负责把 percent / error / result 写进台账（api/jobs.py）；
+        这里只兜 work 自身没料到的异常，保证 job 永远有终态。"""
+        job_id = uuid.uuid4().hex
+        _job_put(job_id, {"status": "running", "percent": 0, "error": None,
+                          "result": None, "started": time.time()})
+
+        def _work():
+            try:
+                work(job_id)
+            except Exception as e:   # noqa: BLE001 - job 线程必须有终态
+                _job_update(job_id, status="error", percent=100,
+                            error=str(e) or "处理失败")
+
+        threading.Thread(target=_work, name=f"images-ai-{job_id[:6]}",
+                         daemon=True).start()
+        return {"ok": True, "job_id": job_id, "started": True}
+
+    @staticmethod
+    def _images_ai_payload(outputs, failed) -> dict:
+        """结果载荷：与 job 化前的同步响应同构（前端少改）。"""
         import base64
-        from ..tools import image_tools
-        body = dict(body or {})
-        files, options, _delivery, _target_dir = image_tools.validate_request(body)
-        try:
-            outputs, failed = image_tools.process_watermark_remove(files, options)
-        except image_tools.ImageToolsError as e:
-            raise ApiError(e.status, e.message) from e
-        return 200, {
+        return {
             "ok": True,
             "count": len(outputs),
             "failed": failed,
@@ -81,12 +105,56 @@ class ImagesApiMixin:
             ],
         }
 
+    def images_result(self, match, query, body):
+        """重推理 job 进度/结果轮询（与 /api/audio/progress 同构）。"""
+        job_id = (query.get("job_id") or [""])[0]
+        if not job_id:
+            raise ApiError(400, "缺少 job_id")
+        job = _job_get(job_id)
+        if not job:
+            raise ApiError(404, "任务不存在或已过期")
+        out = {"job_id": job_id, "status": job.get("status"),
+               "percent": job.get("percent", 0)}
+        if job.get("error"):
+            out["error"] = job["error"]
+        if job.get("result") is not None:
+            out["result"] = job["result"]
+        return 200, out
+
+    def images_remove_watermark(self, match, query, body):
+        """AI 去水印/物体消除/旧照修复共用的处理端点（异步 job）。
+
+        处理与保存分离：结果经轮询返回内联 base64，不落盘——用户在页面上
+        确认效果后，再调 /api/images/save-results 保存。参数校验仍同步 4xx。"""
+        from ..tools import image_tools
+        body = dict(body or {})
+        files, options, _delivery, _target_dir = image_tools.validate_request(body)
+        # 用户输入错误保持同步 4xx（与 audio_process 同口径）：缺选区不该
+        # 让前端白开一个 job 再轮询到 error。工具函数内部还有同款兜底。
+        if not bool((options or {}).get("auto")):
+            areas = (options or {}).get("areas")
+            if not isinstance(areas, list) or not areas:
+                raise ApiError(400, "请先在图上框选或涂抹水印区域")
+
+        def _work(job_id: str):
+            def _progress(done: int, total: int):
+                _job_update(job_id, percent=int(done * 100 / max(1, total)))
+            try:
+                outputs, failed = image_tools.process_watermark_remove(
+                    files, options, on_progress=_progress)
+            except image_tools.ImageToolsError as e:
+                _job_update(job_id, status="error", percent=100, error=e.message)
+                return
+            _job_update(job_id, status="done", percent=100,
+                        result=self._images_ai_payload(outputs, failed))
+
+        return 200, self._images_ai_job_start(_work)
+
     def images_cutout(self, match, query, body):
-        """人像抠图：自动识别人物，输出透明背景 PNG（处理与保存分离）。
+        """人像抠图：自动识别人物，输出透明背景 PNG（异步 job，处理与保存分离）。
 
         options.strokes 为前端手动补充的笔画（点数组，原图像素坐标）——
-        逐张图：AI alpha ∪ 手动笔画 = 最终保留区。"""
-        import base64
+        逐张图：AI alpha ∪ 手动笔画 = 最终保留区。参数校验仍同步 4xx。"""
         from ..tools import image_tools
         body = dict(body or {})
         options = body.get("options") or {}
@@ -97,18 +165,22 @@ class ImagesApiMixin:
             raise ApiError(400, "笔画参数无效")
         try:
             files, _o, _dl, _td = image_tools.validate_request(body)
-            outputs, failed = image_tools.process_cutout(files, strokes)
         except image_tools.ImageToolsError as e:
             raise ApiError(e.status, e.message) from e
-        return 200, {
-            "ok": True,
-            "count": len(outputs),
-            "failed": failed,
-            "results": [
-                {"name": name, "data": base64.b64encode(data).decode("ascii")}
-                for name, data in outputs
-            ],
-        }
+
+        def _work(job_id: str):
+            def _progress(done: int, total: int):
+                _job_update(job_id, percent=int(done * 100 / max(1, total)))
+            try:
+                outputs, failed = image_tools.process_cutout(
+                    files, strokes, on_progress=_progress)
+            except image_tools.ImageToolsError as e:
+                _job_update(job_id, status="error", percent=100, error=e.message)
+                return
+            _job_update(job_id, status="done", percent=100,
+                        result=self._images_ai_payload(outputs, failed))
+
+        return 200, self._images_ai_job_start(_work)
 
     def images_cutout_preview(self, match, query, body):
         """人像分割预览：单图 U²-Net alpha 掩膜（base64 PNG），

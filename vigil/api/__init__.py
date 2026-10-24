@@ -147,6 +147,7 @@ class Api(
             ("POST", re.compile(r"^/api/images/save-results$"), self.images_save_results),
             ("POST", re.compile(r"^/api/images/cutout$"), self.images_cutout),
             ("POST", re.compile(r"^/api/images/cutout-preview$"), self.images_cutout_preview),
+            ("GET", re.compile(r"^/api/images/result$"), self.images_result),
             ("GET", re.compile(r"^/api/images/cv$"), self.images_cv_status),
             ("POST", re.compile(r"^/api/images/cv/install$"), self.images_cv_install),
             ("GET", re.compile(r"^/api/images/colorize/manifest$"), self.images_colorize_manifest),

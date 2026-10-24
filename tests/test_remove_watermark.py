@@ -306,7 +306,8 @@ class RemoveWatermarkTest(unittest.TestCase):
 
 
 class RemoveWatermarkApiContractTest(unittest.TestCase):
-    """API 契约：无 cv2 时 503、缺选区 400、正常路径 200。"""
+    """API 契约：缺选区同步 400、正常路径 job 化（POST 拿 job_id、
+    GET /api/images/result 轮询到 result，载荷与旧同步响应同构）。"""
 
     @classmethod
     def setUpClass(cls):
@@ -330,6 +331,21 @@ class RemoveWatermarkApiContractTest(unittest.TestCase):
         cls.storage.close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
+    @staticmethod
+    def _poll_result(api, start: dict, timeout: float = 30.0) -> dict:
+        """轮询 job 直到终态，返回 result 载荷；error 终态抛断言。"""
+        import time as _time
+        deadline = _time.time() + timeout
+        while _time.time() < deadline:
+            code, p = api.images_result(None, {"job_id": [start["job_id"]]}, {})
+            assert code == 200
+            if p.get("status") == "error":
+                raise AssertionError(f"job 失败：{p.get('error')}")
+            if p.get("status") == "done":
+                return p["result"]
+            _time.sleep(0.05)
+        raise AssertionError("job 轮询超时")
+
     def test_cv_status_shape(self):
         code, d = self.api.images_cv_status(None, {}, {})
         self.assertEqual(code, 200)
@@ -347,9 +363,18 @@ class RemoveWatermarkApiContractTest(unittest.TestCase):
             self.api.images_remove_watermark(None, {}, body)
         self.assertEqual(ctx.exception.status, 400)
 
+    def test_unknown_job_404_and_missing_job_id_400(self):
+        from vigil.app import ApiError
+        with self.assertRaises(ApiError) as ctx:
+            self.api.images_result(None, {}, {})
+        self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(ApiError) as ctx:
+            self.api.images_result(None, {"job_id": ["nope"]}, {})
+        self.assertEqual(ctx.exception.status, 404)
+
     @unittest.skipUnless(_HAS_CV2, "需要 OpenCV")
     def test_remove_watermark_no_longer_saves(self):
-        """处理与保存分离：remove-watermark 只返回内联结果，不再落盘。"""
+        """处理与保存分离：remove-watermark 结果经轮询返回，不再落盘。"""
         img = _gradient(120, 180)
         wm, mask = _stamp(img, scale=1.0)
         body = {
@@ -360,8 +385,10 @@ class RemoveWatermarkApiContractTest(unittest.TestCase):
                  "png": base64.b64encode(_png_bytes(mask)).decode()},
             ]},
         }
-        code, d = self.api.images_remove_watermark(None, {}, body)
+        code, start = self.api.images_remove_watermark(None, {}, body)
         self.assertEqual(code, 200)
+        self.assertTrue(start["job_id"])
+        d = self._poll_result(self.api, start)
         self.assertEqual(d["count"], 1)
         self.assertNotIn("path", d)   # 不落盘
         saved_dirs = [n for n in os.listdir(self.tmp) if n.startswith("daymark-images")]
@@ -403,8 +430,9 @@ class RemoveWatermarkApiContractTest(unittest.TestCase):
                  "png": base64.b64encode(_png_bytes(mask)).decode()},
             ]},
         }
-        code, d = self.api.images_remove_watermark(None, {}, body)
+        code, start = self.api.images_remove_watermark(None, {}, body)
         self.assertEqual(code, 200)
+        d = self._poll_result(self.api, start)
         self.assertEqual(d["count"], 1)
         self.assertEqual(d["failed"], [])
         out = base64.b64decode(d["results"][0]["data"])
