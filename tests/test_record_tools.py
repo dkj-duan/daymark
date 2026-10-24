@@ -63,6 +63,57 @@ class PackageImportDepthContractTest(unittest.TestCase):
         self.assertGreaterEqual(checked, 12)
 
 
+class EncoderProbeRaceTest(unittest.TestCase):
+    """开录竞态（2026-10-25 真实翻车）：探测缓存把画质编进 key，换档即
+    冷缓存，开录先落 libx264、探测一秒后才完成——N 卡全程没用上。
+    修复口径：画质退出缓存键；冷缓存 + wait>0 时等在途探测出结论。"""
+
+    def setUp(self):
+        rt.capture._probe_cache["encoders"].clear()
+        rt.capture._PROBE_EVENTS.clear()
+        self.addCleanup(rt.capture._probe_cache["encoders"].clear)
+        self.addCleanup(rt.capture._PROBE_EVENTS.clear)
+
+    def test_quality_not_in_cache_key(self):
+        src = rt.capture.gdigrab_stub()
+        rt.capture._probe_cache["encoders"][("auto", "gdigrab", 30)] = "h264_nvenc"
+        for quality in ("fast", "balanced", "high", "ultra"):
+            self.assertEqual(
+                rt.capture._pick_encoder("ffmpeg", src, "auto", 30, quality),
+                "h264_nvenc", quality)
+
+    def test_wait_returns_inflight_probe_result(self):
+        import time as _time
+        import unittest.mock as mock
+        src = rt.capture.gdigrab_stub()
+        def slow_probe(*a, **kw):
+            _time.sleep(0.3)
+            return "h264_nvenc"
+
+        with mock.patch.object(rt.capture.cap, "pick_encoder", slow_probe):
+            got = rt.capture._pick_encoder("ffmpeg", src, "auto", 30,
+                                           "balanced", block=False, wait=2.0)
+        self.assertEqual(got, "h264_nvenc")
+        # 探测结论进缓存：下一次直接命中
+        self.assertEqual(
+            rt.capture._probe_cache["encoders"].get(("auto", "gdigrab", 30)),
+            "h264_nvenc")
+
+    def test_no_wait_falls_back_immediately(self):
+        import time as _time
+        import unittest.mock as mock
+        src = rt.capture.gdigrab_stub()
+
+        def slow_probe(*a, **kw):
+            _time.sleep(0.3)
+            return "h264_nvenc"
+
+        with mock.patch.object(rt.capture.cap, "pick_encoder", slow_probe):
+            got = rt.capture._pick_encoder("ffmpeg", src, "auto", 30,
+                                           "balanced", block=False)
+        self.assertEqual(got, "libx264")   # 老口径：不等，先软压
+
+
 class ClickRingFrameTest(unittest.TestCase):
     """点击涟漪帧（纯函数）的形状与节奏契约。
 

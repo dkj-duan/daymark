@@ -27,7 +27,9 @@ class RecordApiMixin:
         if ff_ok and ff_path:
             # 打开录制页就把探测预热（显示器映射 / 硬件编码器）：这些每次要
             # 一两秒，留在「点开始录制」那一刻做，等于把用户开头几秒录丢了
-            rt.warm_capture_probe(ff_path)
+            rt.warm_capture_probe(ff_path, fps=int(
+                record_view(self.storage.get_setting("record", {}))
+                .get("fps") or 30))
         return 200, {
             "ffmpeg": {"ok": ff_ok, "path": ff_path},
             "monitors": rt.monitors() if os.name == "nt" else [],

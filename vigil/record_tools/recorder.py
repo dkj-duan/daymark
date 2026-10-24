@@ -114,6 +114,26 @@ def _output_path(output_dir: str) -> str:
     return path
 
 
+def _warm_encoder_for_start(ffmpeg: str, cfg: dict) -> None:
+    """倒计时/框选窗口里把编码器探测跑掉（2026-10-25 竞态修复的第三道保险）。
+
+    冷缓存时开录路径的口径是「先落 libx264、探测丢后台」；这里在用户还
+    没真正开录时就把这次要用的键（偏好/源种类/帧率）探完，开录一刻
+    直接命中缓存拿到 NVENC。"""
+    try:
+        from . import capture as cap_mod
+        prefer = str(cfg.get("encoder") or "auto")
+        fps = int(cfg.get("fps") or 30)
+        if str(cfg.get("mode") or "screen") != "window" and cap_mod._dda_map(ffmpeg):
+            out = sorted(cap_mod._dda_map(ffmpeg))[0]
+            src = cap_mod.ddagrab_stub(out)
+        else:
+            src = cap_mod.gdigrab_stub()
+        cap_mod._pick_encoder(ffmpeg, src, prefer, fps, "balanced", block=True)
+    except Exception:
+        log.debug("开录前编码器预热失败（开录时按需探测兜底）", exc_info=True)
+
+
 def start_record(cfg: dict, ffmpeg: str) -> dict:
     """开始录制。mode=region 且未带 region 时先弹框选遮罩（返回 selecting）。"""
     with _record_lock:
@@ -121,6 +141,9 @@ def start_record(cfg: dict, ffmpeg: str) -> dict:
             raise RecordError("已有录制任务进行中", 409)
         if not ffmpeg:
             raise RecordError("未找到 FFmpeg：请到「视频处理」页一键安装")
+        threading.Thread(target=_warm_encoder_for_start,
+                         args=(ffmpeg, dict(cfg or {})),
+                         name="vigil-enc-warm", daemon=True).start()
         fps = int(cfg.get("fps") or 30)
         if fps not in (15, 24, 25, 30, 60):
             fps = 30

@@ -86,6 +86,16 @@ def build_ffmpeg_cmd(ffmpeg: str, out_path: str, *, x: int = 0, y: int = 0,
                                 start_number=start_number)
 
 
+def ddagrab_stub(output_idx: int) -> dict:
+    """预热/探测用的小块 ddagrab 替身源（键种类真实、开销最小）。"""
+    return cap.ddagrab_source(output_idx, 0, 0, 640, 360)
+
+
+def gdigrab_stub() -> dict:
+    """预热/探测用的小块 gdigrab 替身源。"""
+    return cap.gdigrab_source(0, 0, 640, 360)
+
+
 _probe_cache: dict = {"key": "", "dda_map": {}, "encoders": {}}
 
 
@@ -104,43 +114,72 @@ def _dda_map(ffmpeg: str) -> dict[int, int]:
     return _probe_cache["dda_map"]
 
 
-def _pick_encoder(ffmpeg: str, src: dict, prefer: str, fps: int,
-                  quality: str, block: bool = True) -> str:
-    """编码器探测缓存：同一（偏好, 源类型, 画质, 帧率）只探一次（每个候选 1 秒）。
+_PROBE_EVENTS: dict = {}
+_PROBE_EVENTS_LOCK = threading.Lock()
 
-    block=False 时**绝不等探测**：拿不到缓存就先用 libx264 开录，同时把探测
-    丢到后台线程——探测三个硬件候选要 3 秒，卡在开录前就是把用户开头 3 秒
-    录丢了（长录制改造首先不能丢内容）。用户显式点名硬件编码器时（block=True）
-    才同步等，那是他选的，等一秒也要照办。"""
-    key = (prefer, src["kind"], quality, fps)
-    cached = _probe_cache["encoders"].get(key)
-    if cached:
-        return cached
-    if not block:
-        threading.Thread(target=_pick_encoder,
-                         args=(ffmpeg, src, prefer, fps, quality),
-                         name="vigil-enc-probe", daemon=True).start()
-        return "libx264"
+
+def _probe_and_set(ffmpeg: str, src: dict, prefer: str, fps: int,
+                   quality: str, key: tuple, ev: threading.Event) -> None:
+    """后台探测并写缓存；无论如何都放行等待者（失败落 libx264）。"""
     try:
         _probe_cache["encoders"][key] = cap.pick_encoder(
             ffmpeg, src, prefer, fps, quality)
     except Exception:
         log.warning("编码器探测异常，用 libx264", exc_info=True)
         _probe_cache["encoders"][key] = "libx264"
-    return _probe_cache["encoders"][key]
+    finally:
+        ev.set()
 
 
-def warm_capture_probe(ffmpeg: str) -> None:
-    """录制页加载时预热探测：显示器映射 + 自动档编码器，都缓存起来。"""
+def _pick_encoder(ffmpeg: str, src: dict, prefer: str, fps: int,
+                  quality: str, block: bool = True, wait: float = 0.0) -> str:
+    """编码器探测缓存：同一（偏好, 源类型, 帧率）只探一次（每个候选 1 秒）。
+
+    画质档**不进缓存键**——硬件编码器可用性只取决于编码器与帧格式，与
+    cq/crf 数值无关（2026-10-25 真实翻车：换画质档 = 冷缓存 = 开录先落
+    libx264，一秒后探测才完成，N 卡全程没用上）。
+
+    block=False 时**不等完整探测**：拿不到缓存就先用 libx264，同时把探测
+    丢到后台线程——探测三个硬件候选要 3 秒，卡在开录前就是把用户开头几秒
+    录丢了。但 wait>0 时会给在途探测一个短等待（开录路径传 2.5s，配合
+    倒计时窗口里的预热，正常情况一进等待就有结论）。用户显式点名硬件
+    编码器时（block=True）同步等到底，那是他选的。"""
+    key = (prefer, src["kind"], int(fps))
+    cached = _probe_cache["encoders"].get(key)
+    if cached:
+        return cached
+    with _PROBE_EVENTS_LOCK:
+        ev = _PROBE_EVENTS.setdefault(key, threading.Event())
+    if not block:
+        threading.Thread(target=_probe_and_set,
+                         args=(ffmpeg, src, prefer, fps, quality, key, ev),
+                         name="vigil-enc-probe", daemon=True).start()
+        if wait > 0:
+            ev.wait(wait)
+            return _probe_cache["encoders"].get(key) or "libx264"
+        return "libx264"
+    _probe_and_set(ffmpeg, src, prefer, fps, quality, key, ev)
+    return _probe_cache["encoders"].get(key) or "libx264"
+
+
+def warm_capture_probe(ffmpeg: str, fps: int = 30) -> None:
+    """录制页加载时预热探测：显示器映射 + 自动档编码器，都缓存起来。
+
+    必须按**真实源种类与帧率**预热：ddagrab 与 gdigrab 是不同的缓存键
+    （帧格式不同、探测结论不同），只探 gdigrab/30fps 的话，ddagrab 机器
+    或 60fps 设置下真正开录那次仍是冷缓存。"""
     if not ffmpeg:
         return
 
     def _warm():
         try:
-            _dda_map(ffmpeg)
-            # 只预热默认档：硬件支持与否与画质参数无关，三档都探一遍是白烧 CPU
-            _pick_encoder(ffmpeg, cap.gdigrab_source(0, 0, 640, 360),
-                          "auto", 30, "balanced")
+            mapped = _dda_map(ffmpeg)
+            f = max(1, int(fps or 30))
+            if mapped:
+                src = cap.ddagrab_source(sorted(mapped)[0], 0, 0, 640, 360)
+            else:
+                src = cap.gdigrab_source(0, 0, 640, 360)
+            _pick_encoder(ffmpeg, src, "auto", f, "balanced", block=True)
         except Exception:
             log.info("采集能力预热失败（录制时再按需探测）", exc_info=True)
 
@@ -190,7 +229,8 @@ def _pipeline_for(ffmpeg: str, meta: dict, rect: tuple, capture_size) -> dict:
                               {} if engine == "gdigrab" else _dda_map(ffmpeg),
                               engine=engine)
     encoder = _pick_encoder(ffmpeg, src, prefer, fps, quality,
-                            block=(prefer != "auto"))
+                            block=(prefer != "auto"),
+                            wait=(0.0 if prefer != "auto" else 2.5))
     info = {"source": src["kind"], "output_idx": src.get("output_idx"),
             "encoder": encoder, "quality": quality, "segment_sec": seg_sec,
             "fps": fps}
