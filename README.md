@@ -311,8 +311,9 @@ python desktop.py --tray     # 启动即隐藏到托盘（可选；开机自启�
 ├── logs/vigil.log    # 运行日志
 ├── clipboard/        # 剪贴板图片
 ├── bin/              # ffmpeg.exe（一键安装的 pip 路线装完复制进来，不跟 Python 环境走）
-├── images/           # 图片处理另存（默认 daymark-images-日期/）
-├── videos/           # 视频处理另存（需 FFmpeg）
+├── images/           # 图片处理另存（直接写入；同名自动加 -1）
+├── videos/           # 视频处理另存（需 FFmpeg；直接写入）
+├── audio/            # 音频处理保存（直接写入）
 └── notes/files/      # 笔记附件（按 sha256 内容寻址）
 ```
 

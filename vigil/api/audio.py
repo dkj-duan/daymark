@@ -2,7 +2,7 @@
 
 处理与保存分离（对齐图片 AI 工具）：处理产物只落临时目录
 <data>/tmp/audio-results/<job>/ 供前端试听预览；用户点「保存」时
-经 /api/audio/save 复制进输出目录的 daymark-audio-日期 子文件夹，
+经 /api/audio/save 直接复制进输出目录（不按日期建子文件夹，同名加序号），
 "下载才真正落入数据目录"。任务台账与 api_video 同款（job_id+线程+TTL）。
 """
 from __future__ import annotations
@@ -13,7 +13,6 @@ import shutil
 import threading
 import time
 import uuid
-from datetime import date
 
 from .common import ApiError
 from ..tools import audio_tools
@@ -156,8 +155,8 @@ class AudioApiMixin:
 
     def audio_save(self, match, query, body):
         """把临时处理结果真正写入数据目录：items[].path 必须位于
-        tmp/audio-results 之下（防任意文件复制），落到输出目录的
-        daymark-audio-日期/ 子文件夹，同名自动加序号。"""
+        tmp/audio-results 之下（防任意文件复制），直接写入输出目录，
+        同名自动加 -1/-2 序号。"""
         body = body or {}
         items = body.get("items")
         if not isinstance(items, list) or not items:
@@ -171,9 +170,6 @@ class AudioApiMixin:
                 os.makedirs(target_dir, exist_ok=True)
             except OSError as e:
                 raise ApiError(500, f"无法创建输出目录：{e}") from e
-        dest_dir = os.path.join(target_dir, f"daymark-audio-{date.today().isoformat()}")
-        os.makedirs(dest_dir, exist_ok=True)
-
         saved = []
         for i, item in enumerate(items):
             if not isinstance(item, dict):
@@ -185,15 +181,10 @@ class AudioApiMixin:
                 raise ApiError(404, f"临时结果已过期或不存在：{os.path.basename(src)}")
             name = re.sub(r'[<>:"|?*\x00-\x1f]', "_",
                           os.path.basename(str(item.get("name") or os.path.basename(src))))
-            stem, ext = os.path.splitext(name)
-            dest = os.path.join(dest_dir, name)
-            n = 2
-            while os.path.exists(dest):
-                dest = os.path.join(dest_dir, f"{stem}-{n}{ext}")
-                n += 1
+            dest = video_tools.unique_output_path(os.path.join(target_dir, name))
             shutil.copyfile(src, dest)
             saved.append({"name": os.path.basename(dest), "path": dest})
-        return 200, {"ok": True, "path": dest_dir, "saved": saved,
+        return 200, {"ok": True, "path": target_dir, "saved": saved,
                      "saved_bytes": sum(os.path.getsize(s["path"]) for s in saved)}
 
     def audio_progress(self, match, query, body):

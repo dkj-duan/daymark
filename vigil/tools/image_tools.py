@@ -9,6 +9,8 @@ import re
 import zipfile
 from datetime import date
 
+from .video_tools import unique_output_path
+
 # 单张失败降级进 failed 时留痕（静默吞错的失败迟早变成玄学 bug）
 log = logging.getLogger("vigil.images")
 
@@ -758,23 +760,17 @@ def build_zip(outputs: list[tuple[str, bytes]]) -> tuple[str, bytes]:
 
 
 def write_folder(target_dir: str, outputs: list[tuple[str, bytes]]) -> tuple[str, int]:
-    day = date.today().isoformat()
-    sub = f"daymark-images-{day}"
-    dest = os.path.join(target_dir, sub)
-    # avoid clobber: if exists, append counter
-    base_dest = dest
-    n = 2
-    while os.path.isdir(dest):
-        dest = f"{base_dest}-{n}"
-        n += 1
+    """直接写入目标目录（不再每次导出建 daymark-images-日期 子目录）；
+    同名文件自动加 -1 / -2，绝不覆盖已有结果。"""
     try:
-        os.makedirs(dest, exist_ok=True)
+        os.makedirs(target_dir, exist_ok=True)
         total = 0
         for name, data in outputs:
-            path = os.path.join(dest, name)
+            path = os.path.join(target_dir, name)
             # re-sanitize against join tricks
-            if os.path.dirname(os.path.abspath(path)) != os.path.abspath(dest):
+            if os.path.dirname(os.path.abspath(path)) != os.path.abspath(target_dir):
                 raise ImageToolsError(400, "非法输出文件名")
+            path = unique_output_path(path)
             with open(path, "wb") as f:
                 f.write(data)
             total += len(data)
@@ -782,7 +778,7 @@ def write_folder(target_dir: str, outputs: list[tuple[str, bytes]]) -> tuple[str
         raise
     except OSError as e:
         raise ImageToolsError(500, f"写入失败：{e.strerror or e}") from e
-    return dest, total
+    return target_dir, total
 
 
 def run(body: dict) -> dict:

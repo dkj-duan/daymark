@@ -299,6 +299,11 @@ class EndToEndTest(unittest.TestCase):
                    [self.wav_a], self._out())
 
     def test_separate_both(self):
+        # 模型不随包分发：没下载时这条只能跳过（与下面批量用例同口径）
+        model = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "models", "htdemucs.onnx")
+        if not os.path.isfile(model):
+            self.skipTest("需要 HT-Demucs 模型（不随包分发）")
         out = self._out()
         res = at.run("separate", {"mode": "both", "format": "wav"},
                      [self.wav_a], out)
@@ -400,7 +405,8 @@ class AudioApiTest(unittest.TestCase):
             "items": [{"name": "demo-人声.mp3", "path": src}],
         })
         self.assertEqual(status, 200)
-        self.assertIn("daymark-audio-", data["path"])
+        self.assertEqual(os.path.abspath(data["path"]),
+                         os.path.abspath(os.path.join(self.api.images_data_base_dir(), "audio")))
         import os as _os
         saved = data["saved"][0]
         self.assertTrue(_os.path.isfile(saved["path"]))
@@ -409,7 +415,7 @@ class AudioApiTest(unittest.TestCase):
         status, data2 = self._call("POST", "/api/audio/save", {
             "items": [{"name": "demo-人声.mp3", "path": src}],
         })
-        self.assertEqual(data2["saved"][0]["name"], "demo-人声-2.mp3")
+        self.assertEqual(data2["saved"][0]["name"], "demo-人声-1.mp3")
 
         # 安全校验：临时目录之外的路径拒绝
         from vigil.api import ApiError as _E

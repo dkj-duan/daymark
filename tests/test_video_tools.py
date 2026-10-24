@@ -610,18 +610,21 @@ class VideoApiContractTest(unittest.TestCase):
             self.call("GET", "/api/videos/progress", {}, {"job_id": ["nope"]})
         self.assertEqual(ctx.exception.status, 404)
 
-    def test_resolve_out_dir_unique_subfolder(self):
-        """每次处理新建 daymark-videos-* 子目录，不覆盖上一批。"""
+    def test_resolve_out_dir_is_flat(self):
+        """导出直接写目标目录（不再每次建 daymark-videos-* 子目录）；
+        同名输出由 unique_output_path 加序号，不覆盖上一批。"""
         import tempfile
         base = tempfile.mkdtemp()
         try:
             d1 = self.api._resolve_out_dir({"target_dir": base})
             d2 = self.api._resolve_out_dir({"target_dir": base})
-            self.assertTrue(os.path.isdir(d1))
-            self.assertTrue(os.path.isdir(d2))
-            self.assertNotEqual(d1, d2)
-            self.assertIn("daymark-videos-", os.path.basename(d1))
-            self.assertTrue(os.path.abspath(d1).startswith(os.path.abspath(base)))
+            self.assertEqual(os.path.abspath(d1), os.path.abspath(base))
+            self.assertEqual(os.path.abspath(d2), os.path.abspath(base))
+            first = os.path.join(base, "clip-compress.mp4")
+            with open(first, "wb") as f:
+                f.write(b"x")
+            second = vt.unique_output_path(first)
+            self.assertEqual(os.path.basename(second), "clip-compress-1.mp4")
         finally:
             import shutil
             shutil.rmtree(base, ignore_errors=True)

@@ -1124,7 +1124,7 @@ def process_one(
     if os.path.abspath(out_path) == os.path.abspath(src):
         stem, ext = os.path.splitext(out_path)
         out_path = f"{stem}-out{ext}"
-    # 同名已存在：加序号，避免覆盖上一批（目录已按时间戳隔离时一般不触发）
+    # 所有导出共用一个目录：同名已存在就加 -1/-2，绝不覆盖上一批
     out_path = unique_output_path(out_path)
     name = os.path.basename(out_path)
     os.makedirs(out_dir, exist_ok=True)
@@ -1159,8 +1159,9 @@ def process_merge(options: dict, srcs: list[str], out_dir: str, progress_cb=None
         raise VideoToolsError(400, "合并至少需要两个视频")
     os.makedirs(out_dir, exist_ok=True)
     stamp = date.today().strftime("%Y%m%d")
-    # 同日多次合并避免互相覆盖
-    out_path = os.path.join(out_dir, f"merged-{stamp}-{int(time.time())}.mp4")
+    # 同日同一秒的两次合并也要唯一，不覆盖已有结果
+    out_path = unique_output_path(
+        os.path.join(out_dir, f"merged-{stamp}-{int(time.time())}.mp4"))
     metas = [ffprobe_meta(p) for p in srcs]
     duration = 0.0
     for m in metas:

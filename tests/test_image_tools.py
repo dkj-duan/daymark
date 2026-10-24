@@ -442,6 +442,23 @@ class ImageToolsApiTest(unittest.TestCase):
             self.assertTrue(names[0].endswith(".jpg"))
             self.assertGreater(d["saved_bytes"], 0)
 
+    def test_folder_exports_share_one_flat_dir(self):
+        """导出不再建日期子目录：同一目标目录连续导出，同名文件自动加 -1。"""
+        with tempfile.TemporaryDirectory() as td:
+            body = {
+                "files": self._files(_png_bytes(10, 10)),
+                "options": {"format": "png"},
+                "delivery": "folder",
+                "target_dir": td,
+            }
+            status, d1 = self.call("POST", "/api/images/process", body)
+            self.assertEqual(status, 200)
+            status, d2 = self.call("POST", "/api/images/process", body)
+            self.assertEqual(status, 200)
+            self.assertEqual(os.path.abspath(d1["path"]), os.path.abspath(td))
+            self.assertEqual(os.path.abspath(d2["path"]), os.path.abspath(td))
+            self.assertEqual(sorted(os.listdir(td)), ["img0-1.png", "img0.png"])
+
     def test_folder_invalid_target(self):
         # data_dir 外且父目录不存在：不得自动创建 → 400
         bad = os.path.join(tempfile.gettempdir(), f"vigil-no-such-{os.getpid()}", "child")
@@ -454,7 +471,7 @@ class ImageToolsApiTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 400)
 
     def test_folder_default_to_data_dir_images(self):
-        """留空 target_dir → 写入 <data_dir>/images/daymark-images-*。"""
+        """留空 target_dir → 直接写入 <data_dir>/images/。"""
         with tempfile.TemporaryDirectory() as td:
             storage = Storage(os.path.join(td, "vigil.db"))
             notifier = Notifier(storage)

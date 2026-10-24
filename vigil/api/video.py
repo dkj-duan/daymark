@@ -183,8 +183,9 @@ class VideoApiMixin:
         return 200, {"src": paths[0], **meta}
 
     def _resolve_out_dir(self, body, kind: str = "videos") -> str:
-        """每次处理在目标目录下新建子文件夹，避免覆盖历史结果（对齐图片 daymark-images-日期）。
-        kind 是产出域标识（videos / audio），只影响子目录命名与默认落点。"""
+        """返回本次导出要写入的目录：不再按时间建子文件夹，所有结果直接落在
+        目标目录（同名文件由 unique_output_path 加 -1/-2 唯一化）。
+        kind 是产出域标识（videos / audio），只影响默认落点。"""
         target_dir = str((body or {}).get("target_dir") or "").strip().strip('"')
         if not target_dir:
             target_dir = os.path.join(self.images_data_base_dir(), kind)
@@ -193,19 +194,7 @@ class VideoApiMixin:
                 os.makedirs(target_dir, exist_ok=True)
             except OSError as e:
                 raise ApiError(500, f"无法创建输出目录：{e}") from e
-        from datetime import datetime
-        # 同一秒多次处理时加序号，保证目录唯一
-        stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
-        out = os.path.join(target_dir, f"daymark-{kind}-{stamp}")
-        n = 1
-        while os.path.isdir(out):
-            out = os.path.join(target_dir, f"daymark-{kind}-{stamp}-{n}")
-            n += 1
-        try:
-            os.makedirs(out, exist_ok=True)
-        except OSError as e:
-            raise ApiError(500, f"无法创建输出子目录：{e}") from e
-        return out
+        return target_dir
 
     def videos_process(self, match, query, body):
         """启动异步任务；立即返回 job_id。校验错误仍同步 4xx。"""

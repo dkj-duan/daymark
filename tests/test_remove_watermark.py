@@ -369,7 +369,7 @@ class RemoveWatermarkApiContractTest(unittest.TestCase):
 
     @unittest.skipUnless(_HAS_CV2, "需要 OpenCV")
     def test_save_results_endpoint(self):
-        """保存端点：写入 daymark-images-日期 子目录并返回路径。"""
+        """保存端点：直接写入目标目录并返回路径，同名自动加序号。"""
         img = _gradient(60, 90)
         out_dir = os.path.join(self.tmp, "images")
         body = {

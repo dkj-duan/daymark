@@ -193,7 +193,7 @@ class ImagesApiMixin:
 
     def images_save_results(self, match, query, body):
         """保存 AI 工具的处理结果到目录（处理与保存分离的保存端点）。
-        空目录默认数据目录/images；写入 daymark-images-日期 子目录防覆盖。"""
+        空目录默认数据目录/images；直接写入目标目录，同名自动加序号防覆盖。"""
         import base64
         from ..tools import image_tools
         body = dict(body or {})
