@@ -7,36 +7,14 @@ import time
 import uuid
 
 from .common import ApiError
+from .jobs import job_get as _job_get
+from .jobs import job_put as _job_put
+from .jobs import job_update as _job_update
 from ..tools import video_tools
-
-# job_id -> {status, percent, error, result, tool, started}
-_JOBS: dict = {}
-_JOBS_LOCK = threading.Lock()
-_JOB_TTL = 3600 * 6
 
 # 安装状态（同步轮询 GET /api/videos/ffmpeg）
 _INSTALL_LOCK = threading.Lock()
 _INSTALL = {"status": "idle", "message": "", "method": "", "log": "", "started": 0}
-
-
-def _job_put(job_id: str, data: dict) -> None:
-    with _JOBS_LOCK:
-        now = time.time()
-        dead = [k for k, v in _JOBS.items() if now - v.get("started", now) > _JOB_TTL]
-        for k in dead:
-            _JOBS.pop(k, None)
-        _JOBS[job_id] = data
-
-
-def _job_get(job_id: str):
-    with _JOBS_LOCK:
-        return _JOBS.get(job_id)
-
-
-def _job_update(job_id: str, **kw) -> None:
-    with _JOBS_LOCK:
-        if job_id in _JOBS:
-            _JOBS[job_id].update(kw)
 
 
 class VideoApiMixin:
