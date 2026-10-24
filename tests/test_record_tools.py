@@ -702,10 +702,12 @@ class SettingsContractTest(unittest.TestCase):
         self.assertEqual(v["encoder"], "auto")
         self.assertEqual(v["quality"], "balanced")
         self.assertEqual(v["segment_sec"], 300)
-        bad = record_view({"engine": "bogus", "quality": "ultra",
+        bad = record_view({"engine": "bogus", "quality": "max",
                            "segment_sec": -5})
         self.assertEqual(bad["engine"], "auto")          # 非法回落
         self.assertEqual(bad["quality"], "balanced")
+        # ultra 是 2026-10 新增的合法档（N 卡显存直达 + 恒定质量）
+        self.assertEqual(record_view({"quality": "ultra"})["quality"], "ultra")
         self.assertEqual(bad["segment_sec"], 0)          # 夹到下限（0=单文件）
         big = record_view({"encoder": "nvenc", "segment_sec": 99999})
         self.assertEqual(big["encoder"], "nvenc")

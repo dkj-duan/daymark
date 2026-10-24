@@ -37,6 +37,7 @@ const QUALITY_OPTS = [
   { value: 'fast', label: '省空间' },
   { value: 'balanced', label: '标准' },
   { value: 'high', label: '高画质' },
+  { value: 'ultra', label: '极致' },
 ];
 const ENGINE_OPTS = [
   { value: 'auto', label: '采集：自动' },
@@ -353,8 +354,9 @@ export default function RecordPage() {
   ];
   const qualityHint = {
     fast: '码率较低，适合长时间录屏后自己再剪',
-    balanced: '默认：清晰且体积可控，1080p 约 12 Mbps（CRF 21）',
-    high: '最高压缩质量与码率，适合要发出去或放大看的素材（约 20 Mbps）',
+    balanced: '默认：清晰且体积可控（恒定质量 CRF/CQ 21）',
+    high: '高压缩质量，适合要发出去或放大看的素材（CRF/CQ 18-20）',
+    ultra: '接近无损：N 卡显存直达 + 恒定质量 CQ 17（体积大，弱 CPU 慎选）',
   }[r.quality || 'balanced'];
   const captureHint = !ffmpegOk ? '安装 FFmpeg 后才能探测采集能力'
     : cfg.capture?.ddagrab_available

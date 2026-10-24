@@ -30,14 +30,17 @@ _PROBE_TIMEOUT = 20
 # 硬件编码器候选：都输出 H.264，Windows 自带播放器直接能放
 _HW_ENCODERS = ("h264_nvenc", "h264_amf", "h264_qsv")
 _SOFT_ENCODER = "libx264"
-# 画质档：软件档给 crf，硬件档给码率（bps）——硬件编码器对 crf 的支持各家不一。
-# 2026-10 提档：屏幕内容以文字边缘/纯色块为主，crf 23 在文字边缘有可感知的
-# 蚊噪，21 是体积与清晰的甜点位；high 到 crf 18 + fast（压缩效率更好的档，
-# 现代桌面 CPU 实时跟得上），硬件档码率同步上调（1440p 屏幕内容 20M 才够）。
+# 画质档：软件档给 crf；NVENC 给 cq（恒定质量，等价 x264 的 CRF——ShadowPlay
+# 观感的关键：静止桌面不浪费码、快速滚动不欠码）；AMD/Intel 硬件档给码率
+# （bps）——这两家对恒定质量的支持参差，码率是最大公约数。
+# 2026-10 提档 + 新增极致档：屏幕内容以文字边缘/纯色块为主，crf/cq 23 在
+# 文字边缘有可感知蚊噪，21 是体积与清晰的甜点位；high 到 18；ultra 到
+# 16/17（x264 用 medium 压缩效率更好，现代桌面 CPU 实时跟得上，弱机别选）。
 _QUALITY = {
-    "fast": {"preset": "veryfast", "crf": 26, "bitrate": 6_000_000},
-    "balanced": {"preset": "veryfast", "crf": 21, "bitrate": 12_000_000},
-    "high": {"preset": "fast", "crf": 18, "bitrate": 20_000_000},
+    "fast": {"preset": "veryfast", "crf": 26, "cq": 28, "bitrate": 6_000_000},
+    "balanced": {"preset": "veryfast", "crf": 21, "cq": 23, "bitrate": 12_000_000},
+    "high": {"preset": "fast", "crf": 18, "cq": 20, "bitrate": 20_000_000},
+    "ultra": {"preset": "medium", "crf": 16, "cq": 17, "bitrate": 28_000_000},
 }
 MIN_SEGMENT_SEC = 5
 DEFAULT_SEGMENT_SEC = 300
@@ -65,9 +68,11 @@ def _ffmpeg(ffmpeg: str, *args: str) -> list[str]:
 
 def ddagrab_source(output_idx: int, offset_x: int, offset_y: int,
                    w: int, h: int) -> dict:
+    """宽高一律偶数化：显存直达路径不过软件滤镜，没有 crop=trunc(iw/2)*2
+    兜底，而 NVENC 的 yuv420p 输出要求偶数（奇数直接打不开编码器）。"""
     return {"kind": "ddagrab", "output_idx": int(output_idx),
             "offset_x": int(offset_x), "offset_y": int(offset_y),
-            "w": int(w), "h": int(h)}
+            "w": max(2, int(w) & ~1), "h": max(2, int(h) & ~1)}
 
 
 def gdigrab_source(x: int, y: int, w: int, h: int) -> dict:
@@ -209,10 +214,13 @@ def encoder_args(encoder: str, quality: str, fps: int) -> list[str]:
     if encoder == _SOFT_ENCODER:
         return ["-c:v", _SOFT_ENCODER, "-preset", q["preset"], "-crf", str(q["crf"])]
     if encoder == "h264_nvenc":
-        nvenc_preset = "p6" if quality == "high" else "p4"
+        # 恒定质量码控：-rc vbr -cq N -b:v 0 = 按质量目标分码（ICQ）。
+        # 固定码率在静止桌面浪费、快速滚动欠码，观感"时清楚时糊"的根源。
+        # preset：p1-p7 自 ffmpeg 4.4，ddagrab 本就要求 5.0+；gdigrab+旧
+        # ffmpeg 的保守组合由 probe_encoder 的回落保证不会拿到这些参数。
+        nvenc_preset = {"high": "p6", "ultra": "p7"}.get(quality, "p4")
         return ["-c:v", encoder, "-preset", nvenc_preset, "-tune", "hq",
-                "-rc", "vbr", "-b:v", str(q["bitrate"]),
-                "-maxrate", str(int(q["bitrate"] * 1.5)),
+                "-rc", "vbr", "-cq", str(q["cq"]), "-b:v", "0",
                 "-profile:v", "high"]
     if encoder == "h264_amf":
         return ["-c:v", encoder, "-quality", "balanced", "-rc", "cbr",
@@ -276,17 +284,41 @@ def segment_args(pattern: str, seg_sec: int, start_number: int = 0) -> list[str]
             pattern]
 
 
+# NVENC 显存直达是否可用：None=未探测（默认按可用走，探测失败由
+# probe_encoder 置 False 并回落回内存管线）。机器差异在探测期收口，
+# 不进运行时。
+_HW_DIRECT: dict = {"nvenc": None}
+
+
+def hw_direct_allowed(encoder: str) -> bool:
+    """该编码器当前是否允许显存直达（ddagrab 帧不下载回内存直接编码）。"""
+    return encoder == "h264_nvenc" and _HW_DIRECT.get("nvenc") is not False
+
+
 def build_record_cmd(ffmpeg: str, out_path: str, src: dict, *, fps: int = 30,
                      encoder: str = _SOFT_ENCODER, quality: str = "balanced",
                      segment_sec: int = DEFAULT_SEGMENT_SEC,
-                     start_number: int = 0) -> list[str]:
-    """录制命令。segment_sec<=0 时退回单文件输出（老行为，便于对比与排障）。"""
+                     start_number: int = 0,
+                     hw_direct: bool | None = None) -> list[str]:
+    """录制命令。segment_sec<=0 时退回单文件输出（老行为，便于对比与排障）。
+
+    hw_direct=None 时自动判定：ddagrab 源 + NVENC 走**显存直达**——不过
+    任何软件滤镜、不设 -pix_fmt（两者都会把帧拽回系统内存再传回去，
+    ShadowPlay 观感的两根支柱之一）；其余编码器/源保持 hwdownload 回
+    内存的管线。probe_encoder 会先用真实源试跑直达路径，这台机器跑不通
+    就置 _HW_DIRECT 且回落——所以运行期拿到的自动判定总是探测过的。"""
+    if hw_direct is None:
+        hw_direct = hw_direct_allowed(encoder) and src["kind"] == "ddagrab"
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
     cmd += source_input_args(src, fps)
     f = max(1, int(fps))
-    cmd += ["-fps_mode", "cfr", "-r", str(f), "-vf", source_filter(src)]
+    cmd += ["-fps_mode", "cfr", "-r", str(f)]
+    if not hw_direct:
+        cmd += ["-vf", source_filter(src)]
     cmd += encoder_args(encoder, quality, f)
-    cmd += ["-pix_fmt", "yuv420p", "-g", str(f * 2)]
+    if not hw_direct:
+        cmd += ["-pix_fmt", "yuv420p"]
+    cmd += ["-g", str(f * 2)]
     if segment_sec and int(segment_sec) > 0:
         cmd += ["-y"] + segment_args(segment_pattern(out_path, segment_sec),
                                      segment_sec, start_number)
@@ -329,6 +361,15 @@ def probe_encoder(ffmpeg: str, src: dict, encoder: str, fps: int = 30,
         cmd = build_record_cmd(ffmpeg, path, probe_source(src), fps=fps,
                                encoder=encoder, quality=quality, segment_sec=0)
         rc_code, _o, err = _run(cmd[:-1] + ["-t", "1", cmd[-1]])
+        if rc_code != 0 and src["kind"] == "ddagrab"                 and encoder == "h264_nvenc" and hw_direct_allowed(encoder):
+            # 显存直达没跑通（老 ffmpeg / 驱动组合）：置回内存管线再试同
+            # 一个编码器——别因为直达路径不行就把 NVENC 整个丢掉
+            _HW_DIRECT["nvenc"] = False
+            log.info("NVENC 显存直达试跑未通过，回落回内存管线重试")
+            cmd = build_record_cmd(ffmpeg, path, probe_source(src), fps=fps,
+                                   encoder=encoder, quality=quality,
+                                   segment_sec=0, hw_direct=False)
+            rc_code, _o, err = _run(cmd[:-1] + ["-t", "1", cmd[-1]])
         ok = rc_code == 0 and os.path.exists(path) and os.path.getsize(path) > 2048
         if not ok:
             log.info("编码器 %s 试跑未通过：%s", encoder,

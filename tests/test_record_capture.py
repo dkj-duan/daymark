@@ -115,10 +115,70 @@ class BuildCmdTest(unittest.TestCase):
         soft = rc.encoder_args("libx264", "high", 30)
         self.assertEqual(soft[:2], ["-c:v", "libx264"])
         self.assertIn("18", soft)   # 2026-10 提档：high = crf18/fast
-        self.assertIn("20000000", rc.encoder_args("h264_nvenc", "high", 30))
-        # NVENC high 用更慢更好的 p6，其余档保持 p4（旧 ffmpeg 兼容）
-        self.assertIn("p6", rc.encoder_args("h264_nvenc", "high", 30))
+        # NVENC 走恒定质量（-cq，ICQ），不再按固定码率
+        nvenc_high = rc.encoder_args("h264_nvenc", "high", 30)
+        self.assertIn("p6", nvenc_high)
+        self.assertIn("-cq", nvenc_high)
+        self.assertIn("20", nvenc_high)
+        self.assertNotIn("maxrate", nvenc_high)
         self.assertIn("p4", rc.encoder_args("h264_nvenc", "balanced", 30))
+        # 极致档：NVENC p7 + cq17；x264 medium + crf16；AMD/Intel 仍按码率
+        self.assertIn("p7", rc.encoder_args("h264_nvenc", "ultra", 30))
+        self.assertIn("17", rc.encoder_args("h264_nvenc", "ultra", 30))
+        self.assertIn("16", rc.encoder_args("libx264", "ultra", 30))
+        self.assertIn("medium", rc.encoder_args("libx264", "ultra", 30))
+        self.assertIn("20000000", rc.encoder_args("h264_amf", "high", 30))
+        # 不认识的编码器一律回落软件档，不能拼出跑不起来的命令
+        self.assertEqual(rc.encoder_args("mystery", "fast", 30)[:2],
+                         ["-c:v", "libx264"])
+
+    def test_ddagrab_nvenc_uses_vram_direct_pipeline(self):
+        """ddagrab+NVENC 显存直达：不过软件滤镜、不设 -pix_fmt（任一都会
+        把帧拽回系统内存）；显式 hw_direct=False 或探测否决后回老管线。"""
+        src = rc.ddagrab_source(0, 0, 0, 100, 101)   # 奇数高自动偶数化
+        self.assertEqual((src["w"], src["h"]), (100, 100))
+        cmd = rc.build_record_cmd("ffmpeg", "/tmp/a.mp4", src, fps=30,
+                                  encoder="h264_nvenc", quality="high",
+                                  segment_sec=0)
+        joined = " ".join(cmd)
+        self.assertNotIn("hwdownload", joined)
+        self.assertNotIn("-vf", joined)
+        self.assertNotIn("-pix_fmt", joined)
+        self.assertIn("-cq", joined)
+        # 显式回内存管线：滤镜 + pix_fmt 回来
+        cmd2 = rc.build_record_cmd("ffmpeg", "/tmp/a.mp4", src, fps=30,
+                                   encoder="h264_nvenc", quality="high",
+                                   segment_sec=0, hw_direct=False)
+        joined2 = " ".join(cmd2)
+        self.assertIn("hwdownload", joined2)
+        self.assertIn("-pix_fmt", joined2)
+        # 探测否决（老 ffmpeg/驱动）后，自动判定也走回内存管线
+        rc._HW_DIRECT["nvenc"] = False
+        try:
+            cmd3 = rc.build_record_cmd("ffmpeg", "/tmp/a.mp4", src, fps=30,
+                                       encoder="h264_nvenc", quality="high",
+                                       segment_sec=0)
+            self.assertIn("hwdownload", " ".join(cmd3))
+        finally:
+            rc._HW_DIRECT["nvenc"] = None
+
+    def test_other_encoders_keep_cpu_pipeline(self):
+        """非 NVENC 编码器不直达（d3d11 帧只有 NVENC 消费最成熟），
+        gdigrab/pipe 源与软件编码器维持 hwdownload 管线。"""
+        dda = rc.ddagrab_source(0, 0, 0, 640, 360)
+        self.assertIn("hwdownload", " ".join(
+            rc.build_record_cmd("ffmpeg", "/tmp/a.mp4", dda, fps=30,
+                                encoder="h264_amf", quality="high",
+                                segment_sec=0)))
+        self.assertIn("hwdownload", " ".join(
+            rc.build_record_cmd("ffmpeg", "/tmp/a.mp4", dda, fps=30,
+                                encoder="libx264", quality="high",
+                                segment_sec=0)))
+        gdi = rc.gdigrab_source(0, 0, 640, 360)
+        self.assertIn("-pix_fmt", " ".join(
+            rc.build_record_cmd("ffmpeg", "/tmp/a.mp4", gdi, fps=30,
+                                encoder="h264_nvenc", quality="high",
+                                segment_sec=0)))
         # 不认识的编码器一律回落软件档，不能拼出跑不起来的命令
         self.assertEqual(rc.encoder_args("mystery", "fast", 30)[:2],
                          ["-c:v", "libx264"])
