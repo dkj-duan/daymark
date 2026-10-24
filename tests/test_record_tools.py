@@ -20,6 +20,49 @@ def _package_source() -> str:
             rt.recorder, rt.overlay))
 
 
+class PackageImportDepthContractTest(unittest.TestCase):
+    """包内相对导入的层级契约：所有 from ./.. 目标必须真实可解析。
+
+    为什么静态扫描而不是只靠跑测试：函数内的懒导入只在执行到才解析，
+    拆包把「.」的语义从 vigil 换成 vigil.record_tools——层级差一的
+    from .xxx 在 pyflakes（不解析导入目标）与全量测试（未覆盖该函数）
+    下都是绿的，2026-10-25 真实翻车：F10 呼出录制窗时才
+    ModuleNotFoundError（vigil.record_tools.settings_contract 不存在）。"""
+
+    def test_all_relative_imports_resolve(self):
+        import ast
+        import importlib
+        import importlib.util
+        import pathlib
+        pkg_name = rt.__name__                 # vigil.record_tools
+        parent = pkg_name.rsplit(".", 1)[0]    # vigil
+        checked = 0
+        for py in sorted(pathlib.Path(rt.__file__).parent.glob("*.py")):
+            for node in ast.walk(ast.parse(py.read_text(encoding="utf-8"))):
+                if not isinstance(node, ast.ImportFrom) or not node.level:
+                    continue
+                base = pkg_name if node.level == 1 else parent
+                if node.module:
+                    targets = [f"{base}.{node.module}"]
+                    strict = True
+                else:
+                    targets = [f"{base}.{a.name}" for a in node.names]
+                    strict = False   # from . import X：子模块或包属性再导出都合法
+                for full in targets:
+                    ok = importlib.util.find_spec(full) is not None
+                    if not ok and not strict:
+                        try:
+                            ok = hasattr(importlib.import_module(base),
+                                         full.rsplit(".", 1)[-1])
+                        except Exception:
+                            ok = False
+                    self.assertTrue(
+                        ok, f"{py.name}:{node.lineno} 相对导入目标不存在：{full}")
+                    checked += 1
+        # 防扫描空转：包内相对导入（兄弟模块 + 上层依赖）至少这个量级
+        self.assertGreaterEqual(checked, 12)
+
+
 class BuildCmdTest(unittest.TestCase):
     def test_screen_only(self):
         cmd = rt.build_ffmpeg_cmd("ffmpeg", r"C:\x\a.mp4",

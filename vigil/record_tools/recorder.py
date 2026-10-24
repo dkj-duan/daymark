@@ -684,7 +684,7 @@ def _default_records_dir() -> str:
 
 def hotkey_cfg() -> dict:
     """热键启动参数 = 设置里的 record 域（含保存目录）+ 页面上次的临时覆盖。"""
-    from .settings_contract import record_view
+    from ..settings_contract import record_view
     base = record_view(_storage.get_setting("record", {})) if _storage is not None else {}
     cfg = {
         "mode": base.get("mode") or "screen",
@@ -716,7 +716,7 @@ class RecordHotkey:
     def show(self):
         if _st["state"] == "idle":
             cfg = hotkey_cfg()
-            from .tools import video_tools
+            from ..tools import video_tools
             try:
                 ffmpeg = video_tools.find_ffmpeg()
             except Exception as e:
