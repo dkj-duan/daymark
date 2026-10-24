@@ -335,8 +335,11 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
             log.exception("点击涟漪帧渲染失败（本次点击无高亮）")
             return
         half = _FX_SIZE // 2
-        item = canvas.create_image(cx - half, cy - half, anchor="nw",
-                                   image=frames[0])
+        try:
+            item = canvas.create_image(cx - half, cy - half, anchor="nw",
+                                       image=frames[0])
+        except tk.TclError:
+            return       # 点下的瞬间层正被销毁
 
         def step(i):
             if i >= len(frames):
@@ -349,7 +352,10 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
                 canvas.itemconfig(item, image=frames[i])
             except tk.TclError:
                 return
-            act.after(_FX_STEP_MS, lambda: step(i + 1))
+            try:
+                act.after(_FX_STEP_MS, lambda: step(i + 1))
+            except tk.TclError:
+                return      # 排下一帧时层已销毁
         step(0)
 
     def poll_action():
@@ -510,6 +516,10 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
         _bf = None
         stop_btn = None
         dot_item = None
+        # 点击涟漪的 PhotoImage 缓存同样绑本线程 Tk：不清掉的话线程退出后
+        # 闭包变垃圾，被其它线程的 GC 回收就是 Tcl_AsyncDelete 闪退
+        # （2026-10-25 真实事故：录完 7 秒后进程无声消失，日志无任何痕迹）
+        _fx_frames_cache["frames"] = None
         # 嵌套函数本身引用上述单元格；先丢掉控件再 GC，确保 dealloc 落在本线程
         import gc as _gc
         _gc.collect()
