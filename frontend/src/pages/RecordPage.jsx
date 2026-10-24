@@ -353,8 +353,8 @@ export default function RecordPage() {
   ];
   const qualityHint = {
     fast: '码率较低，适合长时间录屏后自己再剪',
-    balanced: '默认：清晰且体积可控，1080p 约 10 Mbps',
-    high: '高码率，适合要发出去或放大看的素材',
+    balanced: '默认：清晰且体积可控，1080p 约 12 Mbps（CRF 21）',
+    high: '最高压缩质量与码率，适合要发出去或放大看的素材（约 20 Mbps）',
   }[r.quality || 'balanced'];
   const captureHint = !ffmpegOk ? '安装 FFmpeg 后才能探测采集能力'
     : cfg.capture?.ddagrab_available

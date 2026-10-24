@@ -114,8 +114,11 @@ class BuildCmdTest(unittest.TestCase):
     def test_quality_maps_to_encoder_args(self):
         soft = rc.encoder_args("libx264", "high", 30)
         self.assertEqual(soft[:2], ["-c:v", "libx264"])
-        self.assertIn("20", soft)
-        self.assertIn("16000000", rc.encoder_args("h264_nvenc", "high", 30))
+        self.assertIn("18", soft)   # 2026-10 提档：high = crf18/fast
+        self.assertIn("20000000", rc.encoder_args("h264_nvenc", "high", 30))
+        # NVENC high 用更慢更好的 p6，其余档保持 p4（旧 ffmpeg 兼容）
+        self.assertIn("p6", rc.encoder_args("h264_nvenc", "high", 30))
+        self.assertIn("p4", rc.encoder_args("h264_nvenc", "balanced", 30))
         # 不认识的编码器一律回落软件档，不能拼出跑不起来的命令
         self.assertEqual(rc.encoder_args("mystery", "fast", 30)[:2],
                          ["-c:v", "libx264"])

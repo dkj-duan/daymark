@@ -30,11 +30,14 @@ _PROBE_TIMEOUT = 20
 # 硬件编码器候选：都输出 H.264，Windows 自带播放器直接能放
 _HW_ENCODERS = ("h264_nvenc", "h264_amf", "h264_qsv")
 _SOFT_ENCODER = "libx264"
-# 画质档：软件档给 crf，硬件档给码率（bps）——硬件编码器对 crf 的支持各家不一
+# 画质档：软件档给 crf，硬件档给码率（bps）——硬件编码器对 crf 的支持各家不一。
+# 2026-10 提档：屏幕内容以文字边缘/纯色块为主，crf 23 在文字边缘有可感知的
+# 蚊噪，21 是体积与清晰的甜点位；high 到 crf 18 + fast（压缩效率更好的档，
+# 现代桌面 CPU 实时跟得上），硬件档码率同步上调（1440p 屏幕内容 20M 才够）。
 _QUALITY = {
     "fast": {"preset": "veryfast", "crf": 26, "bitrate": 6_000_000},
-    "balanced": {"preset": "veryfast", "crf": 23, "bitrate": 10_000_000},
-    "high": {"preset": "faster", "crf": 20, "bitrate": 16_000_000},
+    "balanced": {"preset": "veryfast", "crf": 21, "bitrate": 12_000_000},
+    "high": {"preset": "fast", "crf": 18, "bitrate": 20_000_000},
 }
 MIN_SEGMENT_SEC = 5
 DEFAULT_SEGMENT_SEC = 300
@@ -206,7 +209,8 @@ def encoder_args(encoder: str, quality: str, fps: int) -> list[str]:
     if encoder == _SOFT_ENCODER:
         return ["-c:v", _SOFT_ENCODER, "-preset", q["preset"], "-crf", str(q["crf"])]
     if encoder == "h264_nvenc":
-        return ["-c:v", encoder, "-preset", "p4", "-tune", "hq",
+        nvenc_preset = "p6" if quality == "high" else "p4"
+        return ["-c:v", encoder, "-preset", nvenc_preset, "-tune", "hq",
                 "-rc", "vbr", "-b:v", str(q["bitrate"]),
                 "-maxrate", str(int(q["bitrate"] * 1.5)),
                 "-profile:v", "high"]
