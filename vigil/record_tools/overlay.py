@@ -11,24 +11,20 @@ from .capture import REC_BORDER, _exclude_from_capture
 from .windows import desktop_rect
 
 # ---- 点击涟漪（录进成片的点击高亮）----
-# 设计取向「自然不抢戏」：中性白（高饱和黄在成片里是"教学盗版录像"的
-# 既视感）、PIL 预渲染抗锯齿（Tk canvas 的 create_oval 没有抗锯齿，硬边
-# 圆环正是廉价感的来源）、缓出扩张 + 中心微光淡出，全程约 360ms。
-_FX_SIZE = 72       # 帧画布边长（物理 px）：最大环半径 26 + 羽化余量
-_FX_STEPS = 11      # 帧数：11 × 33ms ≈ 360ms
-_FX_STEP_MS = 33
+# 设计取向「只告诉看的人点了一下，不做动画表演」：小尺寸微涟漪 + 小圆点，
+# 中性白配深色衬底（深底上衬底隐形、浅底上衬底提供对比，任意底色可见），
+# PIL 预渲染抗锯齿（Tk canvas 的 create_oval 没有抗锯齿），全程约 240ms。
+_FX_SIZE = 48       # 帧画布边长（物理 px）：最大环半径 15 + 羽化余量
+_FX_STEPS = 8       # 帧数：8 × 30ms ≈ 240ms
+_FX_STEP_MS = 30
 
 
 def _click_ring_frame(step: int, total: int):
     """点击涟漪的第 step/total 帧（RGBA、4 倍超采样抗锯齿）。
 
-    纯函数、不碰 Tk，可无头单测：环半径按缓出曲线（ease-out cubic）
-    从 9 扩到 26，环透明度 235→150，中心微光点在前 70% 进度内淡出。
-    末帧中心全透明、环仍留一点尾巴，避免"啪一下消失"的生硬感。
-
-    配色是「白主体 + 深色衬底」双层（鼠标指针同款对比手法）：深色背景
-    上衬底近乎隐形、白环负责可见性；浅色背景上白环会融入背景，衬底
-    反过来提供对比——一套帧在任意底色上都可见且不刺眼。"""
+    纯函数、不碰 Tk，可无头单测：细环按缓出曲线（ease-out cubic）从
+    7 扩到 15、透明度峰值 150（克制，不抢画面），小圆点在前 55% 进度
+    内淡出。配色「白主体 + 深色衬底」双层（鼠标指针同款对比手法）。"""
     from PIL import Image, ImageDraw
     t = 0.0 if total <= 1 else step / (total - 1)
     ease = 1.0 - (1.0 - t) ** 3
@@ -37,24 +33,24 @@ def _click_ring_frame(step: int, total: int):
     img = Image.new("RGBA", (size * s, size * s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     cx = cy = size * s / 2
-    r = (9.0 + 17.0 * ease) * s
-    ring_w = max(1.0, 3.0 - 1.4 * t) * s
-    ring_a = int(235 - 85 * t)
+    r = (7.0 + 8.0 * ease) * s
+    ring_w = max(1.0, 2.2 - 0.9 * t) * s
+    ring_a = int(150 - 70 * t)
     halo_a = int(ring_a * 0.38)
     # 深色衬底层：略粗、略大，垫在白环下面
-    hr = r + 1.5 * s
+    hr = r + 1.2 * s
     d.ellipse([cx - hr, cy - hr, cx + hr, cy + hr],
-              outline=(18, 22, 30, halo_a), width=int(round(ring_w + 2.5 * s)))
+              outline=(18, 22, 30, halo_a), width=int(round(ring_w + 2.0 * s)))
     d.ellipse([cx - r, cy - r, cx + r, cy + r],
               outline=(245, 248, 252, ring_a), width=int(round(ring_w)))
-    dot_fade = max(0.0, 1.0 - t / 0.7)
+    dot_fade = max(0.0, 1.0 - t / 0.55)
     if dot_fade > 0:
-        dr = 4.2 * s * (0.9 + 0.1 * dot_fade)
-        d.ellipse([cx - dr - 1.5 * s, cy - dr - 1.5 * s,
-                   cx + dr + 1.5 * s, cy + dr + 1.5 * s],
+        dr = 3.4 * s
+        d.ellipse([cx - dr - 1.2 * s, cy - dr - 1.2 * s,
+                   cx + dr + 1.2 * s, cy + dr + 1.2 * s],
                   fill=(18, 22, 30, int(halo_a * 0.75 * dot_fade)))
         d.ellipse([cx - dr, cy - dr, cx + dr, cy + dr],
-                  fill=(245, 248, 252, int(215 * dot_fade)))
+                  fill=(245, 248, 252, int(190 * dot_fade)))
     return img.resize((size, size), Image.LANCZOS)
 
 _VK_NAMES = {
