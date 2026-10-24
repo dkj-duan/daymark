@@ -620,5 +620,64 @@ class AiApiTest(unittest.TestCase):
         self.assertIsNone(jobs.get("f0" + "0" * 30), "最旧的已完成任务应被淘汰")
 
 
+class RouteIndexTest(unittest.TestCase):
+    """路由分桶索引（handle 的查找结构）的形状契约。
+
+    分桶的前提是「每条路由的首段都是字面量 ^/api/<seg>」——出现非字面量
+    首段（字符类/可选段/交替）会静默落 "*" 兜底桶退回全扫，这里直接红掉，
+    让新增者有意识地处理形状或更新本契约。"""
+
+    def setUp(self):
+        self.storage = Storage(":memory:")
+        self.notifier = Notifier(self.storage)
+        self.scheduler = Scheduler(self.storage, self.notifier, threading.Event())
+        self.api = Api(self.storage, self.scheduler, self.notifier, self_port=8686)
+
+    def tearDown(self):
+        self.scheduler.stop()
+        self.storage.close()
+
+    def test_all_routes_bucketed_no_fallback(self):
+        import re as _re
+        idx = self.api._route_index
+        self.assertNotIn("*", idx, "存在首段非字面量的路由，分桶退化为兜底全扫")
+        self.assertEqual(sum(len(v) for v in idx.values()), len(self.api.routes))
+        for (_method, seg), entries in idx.items():
+            for pattern, _fn in entries:
+                pm = _re.match(r"\^/api/([A-Za-z0-9_.-]+)", pattern.pattern)
+                self.assertIsNotNone(pm, pattern.pattern)
+                self.assertEqual(pm.group(1), seg, pattern.pattern)
+
+    def test_dispatch_same_result_as_linear_scan(self):
+        """桶化选择与原线性扫描对同一 (method, path) 选中的 handler 一致。"""
+        cases = [
+            ("GET", "/api/monitors"), ("POST", "/api/monitors"),
+            ("GET", "/api/ssh/output"), ("GET", "/api/ssh/output/multi"),
+            ("GET", "/api/images/result"), ("POST", "/api/images/cutout"),
+            ("GET", "/api/nope-404"), ("GET", "/api"), ("GET", "/notapi/x"),
+        ]
+        for method, path in cases:
+            with self.subTest(path=path):
+                parts = path.split("/", 3)
+                key = ((method, parts[2])
+                       if len(parts) > 2 and parts[1] == "api" else None)
+                bucket_fn = None
+                for pattern, fn in self.api._route_index.get(key) or ():
+                    if pattern.match(path):
+                        bucket_fn = fn
+                        break
+                else:
+                    for pattern, fn in self.api._route_index.get("*", ()):
+                        if pattern.match(path):
+                            bucket_fn = fn
+                            break
+                linear_fn = None
+                for m, pattern, fn in self.api.routes:
+                    if m == method and pattern.match(path):
+                        linear_fn = fn
+                        break
+                self.assertIs(bucket_fn, linear_fn, path)
+
+
 if __name__ == "__main__":
     unittest.main()

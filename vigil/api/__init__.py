@@ -519,11 +519,42 @@ class Api(
         # 上一次 /api/update/check 从清单里读到的下载地址与校验和：
         # 下载只认这两个值，客户端传什么都不作数（防被指到别处的 exe）
         self._update_target = {"url": "", "sha256": ""}
+        self._route_index = self._build_route_index(self.routes)
+
+    @staticmethod
+    def _build_route_index(routes: list) -> dict:
+        """路由分桶索引：(method, 路径首段) -> [(pattern, fn)，保序]。
+
+        376 条路由线性 re.match，每个请求最坏要扫同 method 的上百条正则；
+        全部路由的首段都是字面量 `^/api/<seg>`（tests/test_api.py 的形状
+        契约锁住），按首段分桶后每次请求只匹配本桶的十几条。首段解析不出
+        字面量的路由整体落 "*" 兜底桶最后扫——未来真出现这种形状也不至于
+        静默 404。"""
+        index: dict = {}
+        fallback = []
+        for m, pattern, fn in routes:
+            pm = re.match(r"\^/api/([A-Za-z0-9_.-]+)(?=[/\\$([(])",
+                          pattern.pattern)
+            if pm:
+                index.setdefault((m, pm.group(1)), []).append((pattern, fn))
+            else:
+                fallback.append((pattern, fn))
+        if fallback:
+            index["*"] = fallback
+        return index
 
     def handle(self, method: str, path: str, query: dict, body: dict):
-        for m, pattern, fn in self.routes:
-            if m != method:
-                continue
+        # "/api/ssh/output" → 首段 "ssh"；桶内保序匹配，跨桶不可能命中
+        # （首段字面量不同则正则必不匹配）
+        parts = path.split("/", 3)
+        bucket = self._route_index.get(
+            (method, parts[2]) if len(parts) > 2 and parts[1] == "api" else None)
+        if bucket:
+            for pattern, fn in bucket:
+                match = pattern.match(path)
+                if match:
+                    return fn(match, query, body or {})
+        for pattern, fn in self._route_index.get("*", ()):
             match = pattern.match(path)
             if match:
                 return fn(match, query, body or {})
