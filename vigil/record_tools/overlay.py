@@ -20,46 +20,66 @@ _FX_STEP_MS = 30
 
 
 def _click_ring_frame(step: int, total: int):
-    """点击涟漪的第 step/total 帧（4 倍超采样抗锯齿、全不透明像素）。
+    """点击涟漪的第 step/total 帧（两色量化：纯白 / 纯深 / 全透明）。
 
     纯函数、不碰 Tk，可无头单测。环按缓出曲线（ease-out cubic）从 7 扩
     到 15、线宽 2.4→1.2 递减，圆点 3.4px 在前 55% 进度内缩到 0。
 
-    为什么全不透明（没有 alpha 渐隐）：注解层靠 -transparentcolor 色键
-    透明，Tk 渲染时会把 PhotoImage 的 alpha 先与色键色（近黑 #010203）
-    混合、再按「等于色键色才算透明」抠键——半透明白必然被混成灰、半
-    透明深色必然留暗渍，白底上整体就是一块黑斑（2026-10-25 真机验证，
-    深底灰白/浅底黑渍）。所以可见性靠「白主体 + 深描边」双层对比（鼠标
-    指针同款手法）：深底上白环发光、深边隐形；浅底上白环融入背景、深
-    边变成细线环——两色都不透明，通过色键后颜色原样进成片。淡出不能
-    用 alpha，用线宽收细 + 圆点缩小到 0 模拟。"""
+    为什么两色量化（没有中间亮度、没有部分 alpha）：注解层靠
+    -transparentcolor 色键透明，Tk 抠键前会把 PhotoImage 的 alpha 与
+    色键色（近黑 #010203）混合——任何部分透明的像素都会被混浊。细线
+    条的抗锯齿恰恰全是部分透明像素（2026-10-25 两次真机验证：灰白环
+    →黑渍→脏边，都是它）。所以只用不透明像素，中间亮度的过渡交给
+    「深色包边」承担：白芯硬边 + 深色描边，边界位置由 4 倍超采样
+    蒙版阈值决定（亚像素精度，肉眼平滑）。深底上白芯醒目、深边隐形；
+    浅底上白芯隐去、深边是干净的单根细环——没有第三种颜色可发脏。"""
+    import numpy as np
     from PIL import Image, ImageDraw
     t = 0.0 if total <= 1 else step / (total - 1)
     ease = 1.0 - (1.0 - t) ** 3
     size = _FX_SIZE
-    s = 4                                  # 超采样倍数
-    img = Image.new("RGBA", (size * s, size * s), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    cx = cy = size * s / 2
-    # 深描边环（略大略粗，垫底）→ 白主体环（盖上）
+    s = 4                                  # 超采样倍数（决定边界定位精度）
+    ss = size * s
+    cx = cy = ss / 2
+
+    def _mask(draw_rim, draw_core):
+        rim_img = Image.new("L", (ss, ss), 0)
+        core_img = Image.new("L", (ss, ss), 0)
+        draw_rim(ImageDraw.Draw(rim_img))
+        draw_core(ImageDraw.Draw(core_img))
+        small = (size, size)
+        rim_c = np.asarray(rim_img.resize(small, Image.LANCZOS)) / 255.0
+        core_c = np.asarray(core_img.resize(small, Image.LANCZOS)) / 255.0
+        return rim_c, core_c
+
     r = (7.0 + 8.0 * ease) * s
     ring_w = max(1.0, 2.4 - 1.2 * t) * s
     rim = 1.1 * s
-    d.ellipse([cx - r - rim, cy - r - rim, cx + r + rim, cy + r + rim],
-              outline=(24, 28, 36, 255), width=int(round(ring_w + 2 * rim)))
-    d.ellipse([cx - r, cy - r, cx + r, cy + r],
-              outline=(245, 248, 252, 255), width=int(round(ring_w)))
-    # 圆点：白芯 + 深描边，随进度缩小到 0（模拟淡出）
+    rr = r + rim
     dot_scale = max(0.0, 1.0 - t / 0.55)
-    if dot_scale > 0:
-        dr = 3.4 * s * dot_scale
+    dr = 3.4 * s * dot_scale if dot_scale > 0 else 0.0
+
+    def rim_shapes(d):
+        d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=255,
+                  width=int(round(ring_w + 2 * rim)))
         if dr >= 0.75 * s:
             d.ellipse([cx - dr - rim, cy - dr - rim,
-                       cx + dr + rim, cy + dr + rim],
-                      outline=(24, 28, 36, 255), width=int(round(2 * rim)))
-            d.ellipse([cx - dr, cy - dr, cx + dr, cy + dr],
-                      fill=(245, 248, 252, 255))
-    return img.resize((size, size), Image.LANCZOS)
+                       cx + dr + rim, cy + dr + rim], outline=255,
+                      width=int(round(2 * rim)))
+
+    def core_shapes(d):
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=255,
+                  width=int(round(ring_w)))
+        if dr >= 0.75 * s:
+            d.ellipse([cx - dr, cy - dr, cx + dr, cy + dr], fill=255)
+
+    rim_c, core_c = _mask(rim_shapes, core_shapes)
+    out = np.zeros((size, size, 4), np.uint8)
+    white_px = core_c >= 0.55
+    dark_px = (rim_c >= 0.5) & ~white_px
+    out[white_px] = (245, 248, 252, 255)
+    out[dark_px] = (24, 28, 36, 255)
+    return Image.fromarray(out)
 
 _VK_NAMES = {
     0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x10: "Shift", 0x11: "Ctrl",
