@@ -10,7 +10,9 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -129,6 +131,39 @@ class StaticCacheHttpTest(unittest.TestCase):
         self.assertEqual(status, 404)
         status, _, _ = self._get("/static/../vigil.py")
         self.assertEqual(status, 404)
+
+
+class PageHtmlReadCacheTest(unittest.TestCase):
+    """小窗入口 HTML 的进程内读缓存：命中不读盘、文件变了自动重读、
+    缺文件回落内联兜底页。"""
+
+    def _with_dir(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return tmp.name
+
+    def test_cache_hit_and_invalidate_on_change(self):
+        import vigil.web_pages as wp
+        td = self._with_dir()
+        path = os.path.join(td, "x.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("v1")
+        with mock.patch.object(wp, "STATIC_DIR", td):
+            wp._PAGE_CACHE.clear()
+            self.addCleanup(wp._PAGE_CACHE.clear)
+            self.assertEqual(wp._page_html("x.html", "fb"), "v1")
+            self.assertEqual(wp._page_html("x.html", "fb"), "v1")
+            time.sleep(0.02)     # 保证 mtime_ns 推进
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("v2")
+            self.assertEqual(wp._page_html("x.html", "fb"), "v2")
+
+    def test_missing_file_returns_fallback(self):
+        import vigil.web_pages as wp
+        td = self._with_dir()
+        with mock.patch.object(wp, "STATIC_DIR", td):
+            wp._PAGE_CACHE.clear()
+            self.assertEqual(wp._page_html("nope.html", "FALLBACK"), "FALLBACK")
 
 
 if __name__ == "__main__":

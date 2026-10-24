@@ -58,14 +58,31 @@ def search_quick_page_html() -> str:
 
 
 def _page_html(name: str, fallback: str) -> str:
+    """读构建产物页面 HTML，按 (mtime, size) 签名做进程内缓存。
+
+    这些页面是热键小窗入口，呼出即读；文件本身是构建产物、进程内基本
+    不变，每次读盘纯属浪费。签名变化（升级/重新构建）自动重读。缓存
+    写入不做锁——最坏情况两个线程各读一次，结果一致，无害。"""
     path = os.path.join(STATIC_DIR, name)
-    if os.path.isfile(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return f.read()
-        except OSError:
-            log.warning("读取 %s 失败，回退内联页", name)
-    return fallback
+    try:
+        st = os.stat(path)
+    except OSError:
+        return fallback
+    sig = (st.st_mtime_ns, st.st_size)
+    cached = _PAGE_CACHE.get(name)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            html_text = f.read()
+    except OSError:
+        log.warning("读取 %s 失败，回退内联页", name)
+        return fallback
+    _PAGE_CACHE[name] = (sig, html_text)
+    return html_text
+
+
+_PAGE_CACHE: dict = {}
 
 
 # 构建产物缺失时的兜底（仍可用，样式从简）

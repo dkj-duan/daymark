@@ -745,17 +745,19 @@ class FileStreamsMixin:
         self._send_json(200, {"ok": True, "path": final, "name": name})
 
     def _pdf2cad_file(self, name: str):
-        """下载转换结果 DXF。"""
+        """下载转换结果 DXF（1MiB 分块流式）。
+
+        大图纸可达数百 MB，不能整包 read 进内存（峰值 = 文件大小 ×2）；
+        与上传侧 _pdf2cad_upload 的恒定内存设计对称。"""
         safe = os.path.basename(str(name))
         data_dir = os.path.dirname(os.path.abspath(self.app.storage.path))
         full = os.path.join(data_dir, "tmp", "pdf2cad", safe)
         if not os.path.isfile(full):
             return self._send_html(404, "not found")
-        with open(full, "rb") as f:
-            data = f.read()
+        size = os.path.getsize(full)
         self.send_response(200)
         self.send_header("Content-Type", "application/dxf")
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(size))
         # 转换结果是下载语义（强制 attachment）；文件名走共用的 RFC 5987 编码
         self.send_header(
             "Content-Disposition",
@@ -763,7 +765,21 @@ class FileStreamsMixin:
                                        force_attachment=True))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            with open(full, "rb") as f:
+                remaining = size
+                while remaining > 0:
+                    block = f.read(min(1024 * 1024, remaining))
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    remaining -= len(block)
+        except Exception as e:
+            if self._is_client_abort(e):
+                self._client_abort = True
+                self.close_connection = True   # 用户取消下载属正常
+                return
+            raise
 
     def _launcher_import(self, query: dict):
         """启动器拖放：任意文件落 temp/vigil-import，返回路径。
