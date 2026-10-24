@@ -130,35 +130,36 @@ class SyncStorageMixin:
                     "SELECT 1 FROM attachments WHERE id = ?", (aid,)).fetchone()
                 if clash:
                     aid = str(uuid.uuid4())  # id 撞了（几乎不可能）换新 id，键才是身份
-                self.ensure_blob(key_sha, size=row.get("size"),
-                                 mime=row.get("mime") or "", ext=row.get("ext") or "")
-                self._db.execute(
-                    "INSERT INTO attachments (id, note_uid, sha256, kind, name, caption, "
-                    "position, device_id, rev_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (aid, note_uid, key_sha, row.get("kind") or "file",
-                     row.get("name") or "", row.get("caption") or "",
-                     to_int(row.get("position")), row.get("device_id") or "",
-                     to_int(row.get("rev_at")),
-                     to_int(row.get("created_at")) or now_ms()))
-                self._blob_ref(key_sha, 1)
-                self._db.commit()
+                # blob 行 + 附件行 + 引用计数是联动写，收进 transaction()
+                with self.transaction():
+                    self.ensure_blob(key_sha, size=row.get("size"),
+                                     mime=row.get("mime") or "", ext=row.get("ext") or "")
+                    self._db.execute(
+                        "INSERT INTO attachments (id, note_uid, sha256, kind, name, caption, "
+                        "position, device_id, rev_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (aid, note_uid, key_sha, row.get("kind") or "file",
+                         row.get("name") or "", row.get("caption") or "",
+                         to_int(row.get("position")), row.get("device_id") or "",
+                         to_int(row.get("rev_at")),
+                         to_int(row.get("created_at")) or now_ms()))
+                    self._blob_ref(key_sha, 1)
                 return "added"
             if to_int(row.get("rev_at")) <= to_int(local["rev_at"]):
                 return "unchanged"
-            # 远端更新：应用内容；活跃状态变化要修 refs
-            if bool(local["deleted_at"] is None) != remote_alive:
-                self._blob_ref(key_sha, 1 if remote_alive else -1)
-            upd_deleted = (None if row.get("deleted_at") is None
-                           else to_int(row.get("deleted_at")))
-            self._db.execute(
-                "UPDATE attachments SET kind = ?, name = ?, caption = ?, position = ?, "
-                "device_id = ?, rev_at = ?, deleted_at = ? WHERE id = ?",
-                (row.get("kind") or "file", row.get("name") or "",
-                 row.get("caption") or "", to_int(row.get("position")),
-                 row.get("device_id") or "", to_int(row.get("rev_at")),
-                 upd_deleted, local["id"]))
-            self.ensure_blob(key_sha, size=row.get("size"))
-            self._db.commit()
+            # 远端更新：应用内容；活跃状态变化要修 refs（与内容更新同事务）
+            with self.transaction():
+                if bool(local["deleted_at"] is None) != remote_alive:
+                    self._blob_ref(key_sha, 1 if remote_alive else -1)
+                upd_deleted = (None if row.get("deleted_at") is None
+                               else to_int(row.get("deleted_at")))
+                self._db.execute(
+                    "UPDATE attachments SET kind = ?, name = ?, caption = ?, position = ?, "
+                    "device_id = ?, rev_at = ?, deleted_at = ? WHERE id = ?",
+                    (row.get("kind") or "file", row.get("name") or "",
+                     row.get("caption") or "", to_int(row.get("position")),
+                     row.get("device_id") or "", to_int(row.get("rev_at")),
+                     upd_deleted, local["id"]))
+                self.ensure_blob(key_sha, size=row.get("size"))
             return "tombstoned" if not remote_alive else "updated"
 
     def merge_remote_blobs(self, rows: list) -> int:

@@ -22,7 +22,7 @@ class BlobStorageMixin:
                     "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (sha256, to_int(size), mime or "", ext or "", rel_path or "",
                      download_state or "missing", now_ms()))
-                self._db.commit()
+                self._commit()   # 深度感知：transaction() 块内不提前收口
                 return self.get_blob(sha256)
             fixes = {}
             if not row["size"] and size:
@@ -37,7 +37,7 @@ class BlobStorageMixin:
                 self._db.execute(
                     f"UPDATE blobs SET {', '.join(k + ' = ?' for k in fixes)} WHERE sha256 = ?",
                     (*fixes.values(), sha256))
-                self._db.commit()
+                self._commit()
                 return self.get_blob(sha256)
             return dict(row)
 
