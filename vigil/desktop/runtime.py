@@ -171,15 +171,15 @@ def _system_dpi() -> int:
             ctypes.byref(dpi_x), ctypes.byref(dpi_y))
         if hr == 0 and dpi_x.value:
             return int(dpi_x.value)
-    except Exception:   # noqa: BLE001 - 老系统无 shcore 导出
-        pass
+    except Exception as e:   # noqa: BLE001 - 老系统无 shcore 导出
+        log.debug("shcore 取 DPI 失败（回落旧 API）：%s", e)
     try:
         import ctypes
         dpi = ctypes.windll.user32.GetDpiForSystem()
         if dpi and int(dpi) > 0:
             return int(dpi)
-    except Exception:   # noqa: BLE001
-        pass
+    except Exception as e:   # noqa: BLE001
+        log.debug("GetDpiForSystem 失败（回落 GDI）：%s", e)
     try:
         import ctypes
         hdc = ctypes.windll.user32.GetDC(0)
@@ -187,8 +187,8 @@ def _system_dpi() -> int:
         ctypes.windll.user32.ReleaseDC(0, hdc)
         if dpi and int(dpi) > 0:
             return int(dpi)
-    except Exception:   # noqa: BLE001
-        pass
+    except Exception as e:   # noqa: BLE001
+        log.debug("GDI 取 DPI 失败（用默认缩放）：%s", e)
     return 96
 
 

@@ -100,14 +100,15 @@ class UploadApiMixin:
             if client is not None and d.get("state") == "done" and d.get("key"):
                 try:
                     d["url"] = client.sign_get_url(d["key"]) or d.get("url") or ""
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug("重签下载链接失败（保留旧链接）：%s", e)
                 if _row_is_image(d):
                     try:
                         d["thumb_url"] = client.sign_get_url(
                             d["key"], params=dict(THUMB_PARAMS))
-                    except Exception:
-                        pass    # 缩略图失败不影响主链接，前端回退字形磁贴
+                    except Exception as e:
+                        # 缩略图失败不影响主链接，前端回退字形磁贴
+                        log.debug("重签缩略图链接失败（前端回退磁贴）：%s", e)
                 # 下载专用链接：签 response-content-disposition，点击即存盘
                 # （文件名整体百分号编码，既保中文完整也杜绝头注入）
                 try:
@@ -116,8 +117,9 @@ class UploadApiMixin:
                         "response-content-disposition":
                             f"attachment; filename*=UTF-8''{fname}"
                     })
-                except Exception:
-                    pass    # 下载链接失败不影响主链接，前端回退用 url
+                except Exception as e:
+                    # 下载链接失败不影响主链接，前端回退用 url
+                    log.debug("重签附件下载链接失败（前端回退 url）：%s", e)
             out.append(d)
         return out
     def _upload_ready(self):
@@ -207,8 +209,8 @@ class UploadApiMixin:
                 url = ""
                 try:
                     url = client.sign_get_url(key)
-                except Exception:               # 链接生成失败不否定上传本身
-                    pass
+                except Exception as e:          # 链接生成失败不否定上传本身
+                    log.debug("上传后签名下载链接失败（上传本身成功）：%s", e)
                 self.storage.update_upload(
                     uid, state="done", done=size, progress=100, url=url,
                     tmp="")

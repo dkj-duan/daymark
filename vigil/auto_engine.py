@@ -986,8 +986,8 @@ def _exec_http(node: dict, inputs: list | None = None) -> str:
         detail = ""
         try:
             detail = exc.read(300).decode("utf-8", "replace").strip()
-        except Exception:  # noqa: BLE001 - 读错误正文失败不影响报错
-            pass
+        except Exception as e:  # noqa: BLE001 - 读错误正文失败不影响报错
+            log.debug("读 HTTP 错误正文失败（只报状态码）：%s", e)
         raise RuntimeError(f"HTTP {exc.code}：{detail[:200] or '请求被拒绝'}") from None
     except Exception as exc:  # noqa: BLE001 - 网络类异常统一成可读错误
         raise RuntimeError(f"请求失败：{exc}") from None
@@ -1409,8 +1409,8 @@ def deliver(task: dict, report_md: str) -> tuple:
         detail = ""
         try:
             detail = exc.read(300).decode("utf-8", "replace")
-        except Exception:  # noqa: BLE001 - 读错误正文失败不影响报错
-            pass
+        except Exception as e:  # noqa: BLE001 - 读错误正文失败不影响报错
+            log.debug("读 HTTP 错误正文失败（只报状态码）：%s", e)
         log.warning("投递失败 HTTP %s", exc.code)
         return False, f"HTTP {exc.code} {detail}".strip()
     except Exception as exc:  # noqa: BLE001 - 网络类异常统一成一句可读说明

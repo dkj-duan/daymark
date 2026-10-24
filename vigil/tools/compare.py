@@ -6,12 +6,15 @@
 
 diff 引擎只认 IR；加新格式 = 只写一个解析函数，不动本文件的比对逻辑。
 """
+import logging
 import difflib
 import hashlib
 import os
 import re
 import zipfile
 import xml.etree.ElementTree as ET
+
+log = logging.getLogger("vigil.compare")
 
 MAX_TEXT_CHARS = 2_000_000     # 单侧字符上限（约一本小说）
 MAX_TEXT_LINES = 50_000        # 单侧行数上限
@@ -279,8 +282,9 @@ def xlsx_sheets(path: str) -> list[tuple[str, list[tuple[int, list[str]]]]]:
                 out.append((ws.title, rows))
             wb.close()
             return out
-        except Exception:
-            pass  # 损坏/加密等：落标准库兜底
+        except Exception as e:
+            # 损坏/加密等：落标准库兜底
+            log.debug("openpyxl 读 xlsx 失败（标准库兜底）：%s", e)
     with zipfile.ZipFile(path) as zf:
         names = zf.namelist()
         shared: list[str] = []

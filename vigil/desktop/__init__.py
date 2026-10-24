@@ -38,10 +38,11 @@ def _enable_per_monitor_dpi() -> None:
             # Win10 1703 前没有该 API：退回 per-monitor v1（Win8.1+）
             try:
                 ctypes.windll.shcore.SetProcessDpiAwareness(2)
-            except Exception:  # noqa: BLE001 - Win7/8 无 shcore
+            except Exception as e:  # noqa: BLE001 - Win7/8 无 shcore
+                log.debug("SetProcessDpiAwareness(2) 失败（回落旧 API）：%s", e)
                 ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:  # noqa: BLE001 - 非 Windows/调用失败按原样跑
-        pass
+    except Exception as e:  # noqa: BLE001 - 非 Windows/调用失败按原样跑
+        log.debug("DPI 感知设置失败（按系统默认跑）：%s", e)
 
 
 _enable_per_monitor_dpi()
@@ -558,8 +559,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             def open_panel(icon, item):
                 try:
                     win.show()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug("托盘菜单打开面板失败（忽略）：%s", e)
 
             def quit_app(icon, item):
                 quitting.append(True)

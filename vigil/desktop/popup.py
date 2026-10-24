@@ -214,8 +214,8 @@ class DesktopPopupManager:
                         # +2：边框余量
                         return (int(h) + 2, float(dpr or 1),
                                 int(w) + 2 if w.isdigit() and int(w) > 0 else None)
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("解析弹出窗截图尺寸失败（用原始尺寸）：%s", e)
             _time.sleep(0.1)
         return None, 1, None
 
@@ -348,5 +348,5 @@ class DesktopPopupManager:
             entry["timer"].cancel()
         try:
             entry["win"].destroy()
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("销毁弹窗失败（收尾兜底）：%s", e)

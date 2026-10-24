@@ -185,5 +185,5 @@ def _round_corners(hwnd):
         ctypes.windll.dwmapi.DwmSetWindowAttribute(
             ctypes.c_void_p(hwnd), ctypes.c_uint(DWMWA_WINDOW_CORNER_PREFERENCE),
             ctypes.byref(pref), ctypes.sizeof(pref))
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("设置 Win11 圆角失败（老系统无此属性，忽略）：%s", e)

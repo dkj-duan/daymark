@@ -357,8 +357,8 @@ def run_tool_loop(ctx: ToolContext, role: str, messages: list, cfg: dict,
         if on_activity:
             try:
                 on_activity(a)
-            except Exception:   # noqa: BLE001
-                pass
+            except Exception as e:   # noqa: BLE001
+                log.debug("活动回调抛错（不中断工具循环）：%s", e)
 
     for _turn in range(max_turns):
         if should_stop and should_stop():

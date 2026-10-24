@@ -13,9 +13,12 @@ import shutil
 import subprocess
 import sys
 import time
+import logging
 from datetime import date
 
 from ..paths import package_root
+
+log = logging.getLogger("vigil.video")
 
 MAX_SRCS = 20
 VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".ts")
@@ -125,8 +128,8 @@ def find_ffmpeg(custom: str = "") -> str:
         cand = get_ffmpeg_exe()
         if cand and os.path.isfile(cand):
             return cand
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("imageio_ffmpeg 自带的 ffmpeg 不可用：%s", e)
     return ""
 
 
@@ -842,8 +845,8 @@ def run_ffmpeg(
                 stderr_tail.append(line)
                 if len(stderr_tail) > 40:
                     del stderr_tail[: len(stderr_tail) - 40]
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("读取 ffmpeg stderr 失败（进程可能已退出）：%s", e)
 
     t_err = threading.Thread(target=_drain_stderr, daemon=True)
     t_err.start()
@@ -881,23 +884,23 @@ def run_ffmpeg(
                     last_pct = ip
                     try:
                         progress_cb(pct)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log.debug("进度回调抛错（不中断编码）：%s", e)
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired as e:
         proc.kill()
         try:
             proc.wait(timeout=5)
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("kill 后等待 ffmpeg 退出失败（忽略）：%s", e)
         raise VideoToolsError(500, f"处理超时（{timeout}s）") from e
     finally:
         finished.set()
         if proc.stdout:
             try:
                 proc.stdout.close()
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("关闭 ffmpeg stdout 失败（收尾兜底）：%s", e)
         t_err.join(timeout=1)
 
     if deadline_hit.is_set():

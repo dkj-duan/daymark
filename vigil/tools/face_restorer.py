@@ -8,9 +8,12 @@
 GFPGAN 输入输出均为 1×3×512×512 RGB float（0-1）。检测后按框裁剪对齐，
 增强再羽化贴回，保留原图背景与光照。
 """
+import logging
 import os
 
 from ..paths import model_dirs
+
+log = logging.getLogger("vigil.face")
 
 _GFP_NAME = "gfpgan_v1.4.onnx"
 _YU_NAME = "yunet_face.onnx"
@@ -84,8 +87,8 @@ def _detect_faces(arr_rgb, data_dir: str = "", conf: float = 0.65):
                     x, y, fw, fh = f[:4]
                     boxes.append((int(x), int(y), int(fw), int(fh)))
             return boxes
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("人脸检测失败（跳过人脸增强）：%s", e)
     # OpenCV Haar 兜底（无额外模型，召回略低）
     cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
     cascade = cv2.CascadeClassifier(cascade_path)
@@ -168,6 +171,6 @@ def enhance_faces(arr_rgb, data_dir: str = "", max_faces: int = 12,
         if progress_cb:
             try:
                 progress_cb(i + 1, min(len(boxes), max_faces))
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("人脸进度回调抛错（不中断修复）：%s", e)
     return out

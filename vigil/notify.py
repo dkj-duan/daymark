@@ -11,6 +11,7 @@
 故障详情、最近检查记录与面板入口；全部内联样式，兼容常见邮件客户端。
 所有发送动作失败都不会抛异常（通知不该拖垮监控本身），只记录结果。
 """
+import logging
 import html
 import json
 import os
@@ -23,6 +24,8 @@ import urllib.request
 from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+
+log = logging.getLogger("vigil.notify")
 
 WEBHOOK_TYPES = [
     ("generic", "通用 JSON"),
@@ -194,8 +197,8 @@ class Notifier:
             try:
                 recent = self.storage.recent_beats(mid, 10)
                 uptime24 = self.storage.uptime_map(now_ms - 86_400_000).get(mid)
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("取监控近期数据失败（邮件里省略该段）：%s", e)
         url = ""
         if self.dashboard_url:
             if event == "todo":

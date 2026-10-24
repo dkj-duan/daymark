@@ -729,8 +729,8 @@ def _nearest_aci(r: int, g: int, b: int) -> int:
             try:
                 cr, cg, cb = aci2rgb(aci)
                 pal.append((aci, int(cr), int(cg), int(cb)))
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("索引色 %s 解析失败（跳过该色）：%s", aci, e)
         _ACI_CACHE = pal
     best, bestd = 7, None
     for aci, cr, cg, cb in _ACI_CACHE:
@@ -913,8 +913,8 @@ def dwg_converter() -> str | None:
         from ezdxf.addons import odafc
         if odafc.is_installed():
             return "odafc"
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("ODA 转换器探测失败（不启用 odafc）：%s", e)
     import shutil
     return "libredwg" if shutil.which("dwg2dxf") else None
 

@@ -12,12 +12,15 @@
 """
 from __future__ import annotations
 
+import logging
 import hashlib
 import json
 import os
 import threading
 import time
 import urllib.request
+
+log = logging.getLogger("vigil.modeldl")
 
 
 class ModelDownloader:
@@ -144,8 +147,8 @@ class ModelDownloader:
                     if progress_cb:
                         try:
                             progress_cb(done, total)
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            log.debug("下载进度回调抛错（不中断下载）：%s", e)
             if sha:
                 h = hashlib.sha256()
                 with open(part, "rb") as f:
@@ -169,8 +172,8 @@ class ModelDownloader:
             if after_install:
                 try:
                     after_install()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug("下载后钩子抛错（不影响安装结果）：%s", e)
             self._update(status="done", percent=100, path=dest, error="",
                          message=f"{self.label}已就绪")
             return dest

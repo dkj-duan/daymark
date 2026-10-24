@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -21,6 +22,8 @@ from .jobs import job_update as _job_update
 from ..tools import audio_tools
 from ..tools import ncm_tools
 from ..tools import video_tools
+
+log = logging.getLogger("vigil.audio")
 
 _RESULT_TTL_SEC = 24 * 3600     # 临时结果保留一天，超期在下次处理前清理
 
@@ -50,8 +53,8 @@ class AudioApiMixin:
                         shutil.rmtree(full, ignore_errors=True)
                 except OSError:
                     continue
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("清理音频临时结果目录失败（忽略）：%s", e)
 
     def audio_probe(self, match, query, body):
         """音频元信息（时长/编码/体积），供前端裁剪/渐变的默认值。

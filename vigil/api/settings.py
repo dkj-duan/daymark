@@ -472,8 +472,8 @@ class SettingsApiMixin:
                     webp_data = webp_buf.getvalue()
                     if webp_data and len(webp_data) < len(png_data):
                         return webp_data, "webp"
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug("头像转 WebP 失败（保留 PNG）：%s", e)
             return png_data, "png"
         except Exception:
             return data, "png"
@@ -834,8 +834,8 @@ class SettingsApiMixin:
                 continue
             try:
                 out.append(state())
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("热键监听器健康探针抛错（跳过该项）：%s", e)
         return 200, {"hotkeys": out}
 
     def _save_devlog_settings(self, d_in):

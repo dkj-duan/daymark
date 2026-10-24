@@ -784,8 +784,8 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
             try:
                 on_activity({"kind": "tool",
                              "name": str(act.get("kind") or "?")})
-            except Exception:   # noqa: BLE001
-                pass
+            except Exception as e:   # noqa: BLE001
+                log.debug("工具活动回调抛错（不中断会话）：%s", e)
         t0 = time.monotonic()
         brief = json.dumps(
             {k: (str(act.get(k))[:80] if k == "prompt" else act.get(k))
@@ -806,8 +806,8 @@ def run_session_turn(storage, novel_uid: str, session_id: int,
         if on_event:
             try:
                 on_event(events[-1])
-            except Exception:   # noqa: BLE001
-                pass
+            except Exception as e:   # noqa: BLE001
+                log.debug("事件回调抛错（不中断会话）：%s", e)
 
     if deferred:
         done = "、".join(sorted(ctx.stages_used)) or "当前阶段"

@@ -55,6 +55,8 @@ class _RedactFilter(logging.Filter):
             record.msg = redact(record.getMessage())
             record.args = ()
         except Exception:
+            # 这里不能打日志：Filter 在日志发射路径上，递归发日志会自我放大。
+            # 脱敏失败最坏结果是原文通过——可接受，静默跳过是刻意取舍。
             pass
         return True
 

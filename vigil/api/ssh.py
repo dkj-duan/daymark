@@ -648,8 +648,8 @@ class SshApiMixin:
         for session in list(self._ssh_manager().sessions.values()):
             try:
                 session.stop_forward(fid)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                log.debug("停会话隧道 %s 失败（忽略）：%s", fid, e)
         self.storage.delete_ssh_forward(fid)
         return 200, {"ok": True,
                      "forwards": self.storage.list_ssh_forwards(row["host_key"])}

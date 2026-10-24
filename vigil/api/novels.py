@@ -506,8 +506,8 @@ class NovelApiMixin:
                         str(x.get("item") or x.get("detail") or "")) not in seen]
                 if extra:
                     its_in = list(its_in) + extra
-            except Exception:   # noqa: BLE001 - 扫描失败不影响保存
-                pass
+            except Exception as e:   # noqa: BLE001 - 扫描失败不影响保存
+                log.debug("保存时扫描套话/重复失败（跳过）：%s", e)
         ch = self.storage.update_chapter(
             ch_id,
             title=body.get("title") if "title" in body else None,

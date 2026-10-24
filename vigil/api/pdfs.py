@@ -8,6 +8,7 @@ daymark-pdfs-日期 子文件夹。处理为异步任务（job_id + 轮询，与
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -20,6 +21,8 @@ from .common import ApiError
 from .jobs import job_get as _job_get
 from .jobs import job_put as _job_put
 from .jobs import job_update as _job_update
+
+log = logging.getLogger("vigil.pdfs")
 
 _RESULT_TTL_SEC = 24 * 3600     # 临时结果保留一天，超期在下次处理前清理
 
@@ -53,8 +56,8 @@ class PdfsApiMixin:
                         shutil.rmtree(full, ignore_errors=True)
                 except OSError:
                     continue
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("清理 PDF 临时结果目录失败（忽略）：%s", e)
 
     def pdfs_status(self, match, query, body):
         """PyMuPDF 可用性 + 安装提示（页面据此显示一键安装条）。"""

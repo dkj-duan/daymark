@@ -13,9 +13,12 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date
 from typing import Any
+
+log = logging.getLogger("vigil.settings")
 
 # 各 domain 的默认形状。get_setting 读出的是用户已存的子集；
 # 与 DEFAULTS 合并后才是完整配置。
@@ -419,8 +422,8 @@ def llm_registry(storage) -> dict:
             if key not in raw and legacy.get(key) is not None:
                 stored[key] = legacy[key]
         storage.set_setting("llm", stored)
-    except Exception:  # noqa: BLE001 - 迁移写失败不挡读路径
-        pass
+    except Exception as e:  # noqa: BLE001 - 迁移写失败不挡读路径
+        log.warning("LLM 旧配置迁移失败（下次启动会再试）：%s", e)
     return out
 
 

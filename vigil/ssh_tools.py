@@ -17,8 +17,11 @@ import os
 import re
 import secrets
 import socket
+import logging
 import threading
 import time
+
+log = logging.getLogger("vigil.ssh")
 
 READ_WAIT_SEC = 8            # output long-poll 最长阻塞
 BUFFER_MAX = 4 * 1024 * 1024  # 每会话输出缓冲上限（超出丢最旧的）
@@ -118,13 +121,13 @@ def _pipe_pair(a, b) -> None:
                 if not data:
                     break
                 dst.sendall(data)
-        except Exception:  # noqa: BLE001 - 断开由 EOF 体现
-            pass
+        except Exception as e:  # noqa: BLE001 - 断开由 EOF 体现
+            log.debug("隧道转发结束（EOF/断开）：%s", e)
         for c in (src, dst):
             try:
                 c.close()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                log.debug("关闭隧道 socket 失败（收尾兜底）：%s", e)
 
     threading.Thread(target=one_way, args=(a, b), daemon=True).start()
     threading.Thread(target=one_way, args=(b, a), daemon=True).start()
@@ -227,8 +230,8 @@ class SshSession:
     def resize(self, cols: int, rows: int) -> None:
         try:
             self.channel.resize_pty(width=max(20, cols), height=max(10, rows))
-        except Exception:   # noqa: BLE001 - 少数服务器不支持 resize，忽略
-            pass
+        except Exception as e:   # noqa: BLE001 - 少数服务器不支持 resize，忽略
+            log.debug("终端 resize 不被服务器支持（忽略）：%s", e)
 
     def close(self) -> None:
         for fid in list(self.forwards):
@@ -238,12 +241,12 @@ class SshSession:
             self.cond.notify_all()
         try:
             self.channel.close()
-        except Exception:   # noqa: BLE001
-            pass
+        except Exception as e:   # noqa: BLE001
+            log.debug("关闭终端 channel 失败（收尾兜底）：%s", e)
         try:
             self.client.close()
-        except Exception:   # noqa: BLE001
-            pass
+        except Exception as e:   # noqa: BLE001
+            log.debug("关闭 SSH client 失败（收尾兜底）：%s", e)
 
     # ---------- 端口转发（本地 -L 隧道 + 内网穿透 -R 隧道） ----------
 
@@ -341,8 +344,8 @@ class SshSession:
                 info["error"] = f"本地服务 {remote_host}:{remote_port} 连不上：{e}"
                 try:
                     chan.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as e:  # noqa: BLE001
+                    log.debug("关闭转发 channel 失败（收尾兜底）：%s", e)
                 return
             info["clients"].append((chan, local))
             _pipe_pair(chan, local)
@@ -371,8 +374,8 @@ class SshSession:
                 try:
                     transport.cancel_port_forward(
                         info.get("bind", "127.0.0.1"), int(info["listen_port"]))
-                except Exception:  # noqa: BLE001 - 连接已死也照样收尾
-                    pass
+                except Exception as e:  # noqa: BLE001 - 连接已死也照样收尾
+                    log.debug("取消端口转发失败（连接可能已死）：%s", e)
         else:
             try:
                 info["sock"].close()           # 关监听，accept_loop 随之退出
@@ -382,8 +385,8 @@ class SshSession:
             for c in (client, chan):
                 try:
                     c.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as e:  # noqa: BLE001
+                    log.debug("关闭存量隧道连接失败（收尾兜底）：%s", e)
         return True
 
     # ---- 内网穿透公网可用性探测（GatewayPorts 静默降级的唯一可靠判据是实际绑定） ----

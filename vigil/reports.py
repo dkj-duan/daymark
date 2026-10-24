@@ -302,8 +302,8 @@ def _http_body(err: Exception) -> str:
         body = ""
     try:
         err._dsh_body = body
-    except Exception:   # noqa: BLE001
-        pass
+    except Exception as e:   # noqa: BLE001
+        log.debug("缓存错误体到异常对象失败（友好文案退化）：%s", e)
     return body
 
 
@@ -569,8 +569,8 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
             raw = ""
         try:
             e._dsh_body = raw        # 与 _http_body 的缓存约定对齐：上层照样能读到
-        except Exception:   # noqa: BLE001
-            pass
+        except Exception as e:   # noqa: BLE001
+            log.debug("缓存错误体到异常对象失败（友好文案退化）：%s", e)
         # 网关不认 JSON 模式：记住它，去掉字段重试（下次这颗配置不再发）
         if "response_format" in body and ("response_format" in raw
                                           or "json_object" in raw):
@@ -797,16 +797,16 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                         if on_reasoning:
                             try:
                                 on_reasoning("".join(reason_parts))
-                            except Exception:   # noqa: BLE001
-                                pass
+                            except Exception as e:   # noqa: BLE001
+                                log.debug("思考流回调抛错（不中断流式）：%s", e)
                     content = delta.get("content") or delta.get("text")
                     if content:
                         content_parts.append(content)
                         if on_content:
                             try:
                                 on_content("".join(content_parts))
-                            except Exception:   # noqa: BLE001
-                                pass
+                            except Exception as e:   # noqa: BLE001
+                                log.debug("内容流回调抛错（不中断流式）：%s", e)
                     # 流式 tool_calls：按 index 聚合 id/name/arguments 片段
                     for tc in (delta.get("tool_calls") or []):
                         if not isinstance(tc, dict):

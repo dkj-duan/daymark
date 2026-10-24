@@ -14,6 +14,7 @@ update.json 格式：
   "sha256": "可选，安装包校验值"                  // 提供则下载后校验
 }
 """
+import logging
 import hashlib
 import json
 import os
@@ -21,6 +22,8 @@ import re
 import sys
 import tempfile
 import urllib.request
+
+log = logging.getLogger("vigil.updater")
 
 MANIFEST_URL = "https://gitee.com/duan_kangjia/vigil/raw/master/update.json"
 MANIFEST_FALLBACK_URL = "https://gitee.com/api/v5/repos/duan_kangjia/vigil/contents/update.json"
@@ -99,8 +102,8 @@ def download_installer(url: str, dest: str = None, sha256: str = "",
             if progress_cb:
                 try:
                     progress_cb(done, total)
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug("下载进度回调抛错（不中断下载）：%s", e)
     if sha256:
         h = hashlib.sha256()
         with open(dest, "rb") as f:

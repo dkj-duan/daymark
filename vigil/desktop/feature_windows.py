@@ -99,8 +99,8 @@ class WebviewFeaturePopup:
                 self._cancel_idle_locked()
                 try:  # 已打开/藏着：ShowWindow 由 _force_topmost 兜底，跨线程更可靠
                     win.show()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug("show() 唤起小窗失败（交给 _force_topmost 兜底）：%s", e)
                 self._force_topmost(win)
                 self._onscreen = True
                 self._shown_at = time.monotonic()

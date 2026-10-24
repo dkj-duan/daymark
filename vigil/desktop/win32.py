@@ -66,15 +66,15 @@ def _dpi_for_monitor(hmon) -> int:
             ctypes.byref(dpi_x), ctypes.byref(dpi_y))
         if hr == 0 and dpi_x.value:
             return int(dpi_x.value)
-    except Exception:   # noqa: BLE001 - 老系统无 shcore 导出
-        pass
+    except Exception as e:   # noqa: BLE001 - 老系统无 shcore 导出
+        log.debug("shcore 取 DPI 失败（回落旧 API）：%s", e)
     try:
         import ctypes
         d = ctypes.windll.user32.GetDpiForSystem()
         if d and int(d) > 0:
             return int(d)
-    except Exception:   # noqa: BLE001
-        pass
+    except Exception as e:   # noqa: BLE001
+        log.debug("GetDpiForSystem 失败（用默认缩放）：%s", e)
     return 96
 
 

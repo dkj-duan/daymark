@@ -553,8 +553,8 @@ class HotkeyListener:
                 log.info("忽略热键 %s → %s：与程序自身合成按键过近（防误弹出）",
                          combo, self.label)
                 return
-        except Exception:  # noqa: BLE001 - 非桌面模式/导入失败都不该拦住热键
-            pass
+        except Exception as e:  # noqa: BLE001 - 非桌面模式/导入失败都不该拦住热键
+            log.debug("合成按键检测不可用（跳过防误弹判定）：%s", e)
         log.info("热键触发：%s → %s", combo, self.label)
         try:
             popup.show()

@@ -78,18 +78,18 @@ def ocr_status() -> dict:
     try:
         import rapidocr_onnxruntime  # noqa: F401
         engines.append("rapidocr")
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("rapidocr 引擎不可用：%s", e)
     try:
         import winocr  # noqa: F401
         engines.append("winocr")
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("winocr 引擎不可用：%s", e)
     try:
         import pytesseract  # noqa: F401
         engines.append("pytesseract")
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("pytesseract 引擎不可用：%s", e)
     if sys.platform.startswith("win"):
         engines.append("windows-media-ocr")
     return {"available": bool(engines), "engines": engines, "platform": sys.platform}
@@ -563,8 +563,8 @@ def close_all_pins() -> dict:
     for w in wins:
         try:
             w.after(0, w.destroy)
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("关闭钉图窗口失败（收尾兜底）：%s", e)
     return {"ok": True, "closed": len(wins)}
 
 
@@ -855,8 +855,9 @@ def _show_result_panel_tk(text, err, geom):
 
             try:
                 win.after(0, done)
-            except Exception:
-                pass   # 窗口已销毁，翻译结果丢弃（关闭即结束，不是失败）
+            except Exception as e:
+                # 窗口已销毁，翻译结果丢弃（关闭即结束，不是失败）
+                log.debug("译文回填时窗口已销毁（丢弃）：%s", e)
 
         threading.Thread(target=work, name="vigil-ocr-trans",
                          daemon=True).start()
@@ -910,13 +911,14 @@ def _ensure_dpi_aware():
         import ctypes
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except Exception:
+        except Exception as e:
+            log.debug("SetProcessDpiAwareness(2) 失败（回落旧 API）：%s", e)
             try:
                 ctypes.windll.user32.SetProcessDPIAware()
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as e2:
+                log.debug("SetProcessDPIAware 也失败（保持默认 DPI 行为）：%s", e2)
+    except Exception as e:
+        log.debug("DPI 感知设置整体失败（保持默认行为）：%s", e)
 
 
 def _virtual_origin():
@@ -2736,8 +2738,8 @@ class SnipTool:
             if old is not None:
                 try:
                     old.close()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug("关闭旧 OCR 面板失败（重开前兜底）：%s", e)
             st["panel"] = _open_result_panel(text, err, {
                 "x": px + vx, "y": py + vy, "w": w, "h": h,
                 "parent": root})
@@ -2775,8 +2777,8 @@ class SnipTool:
             if panel is not None:
                 try:
                     panel.close()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug("关闭 OCR 结果面板失败（收尾兜底）：%s", e)
             root.destroy()
 
         def on_action(act):
