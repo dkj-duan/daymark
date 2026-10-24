@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import threading
 import time
@@ -16,6 +17,8 @@ from .common import ApiError
 from .. import ssh_tools
 from ..context_budget import estimate_tokens, fit_history, summary_block
 from ..ssh_tools import SshError
+
+log = logging.getLogger("vigil.ssh")
 
 # 一次请求最多携带的历史条数（真源是上下文预算，这里只是防超长会话每轮全量估算）
 SSH_HISTORY_MAX = 60
@@ -386,7 +389,7 @@ class SshApiMixin:
         # 流式 job：立即返回 job_id，产出经 /api/ssh/ai/result 增量拉取
         job_id = uuid.uuid4().hex
         job = {"text": "", "reasoning": "", "done": False, "error": None,
-               "lock": threading.Lock()}
+               "lock": threading.Lock(), "created": time.time()}
         self._ssh_ai_jobs()[job_id] = job
 
         def _work():
@@ -404,18 +407,43 @@ class SshApiMixin:
                     job["error"] = err
                 job["done"] = True
 
-        threading.Thread(target=_work, name=f"ssh-ai-{job_id[:6]}",
-                         daemon=True).start()
+        worker = threading.Thread(target=_work, name=f"ssh-ai-{job_id[:6]}",
+                                  daemon=True)
+        job["thread"] = worker
+        worker.start()
         return 200, {"ok": True, "job_id": job_id}
 
     def _ssh_ai_jobs(self) -> dict:
-        """AI 生成任务注册表（保留最近 20 个）。"""
+        """AI 生成任务注册表：保留最近 20 个，按插入顺序淘汰最旧的已完成任务。
+
+        不能按 job_id 排序淘汰——uuid 字典序与新旧无关，会误删正在生成、
+        前端正在轮询的任务（同款事故与修正口径见 api/ai.py::_ai_jobs）。
+        未完成但线程已死且超 2 小时无心跳的僵尸任务兜底淘汰。
+        """
         jobs = getattr(self, "_ssh_ai_job_store", None)
         if jobs is None:
             jobs = {}
             self._ssh_ai_job_store = jobs
         elif len(jobs) > 20:
-            for k in sorted(jobs, key=lambda k: k)[:len(jobs) - 20]:
+            # dict 保持插入顺序：从最旧开始踢；只踢已完成的（进行中的正被轮询）
+            excess = len(jobs) - 20
+            for k in list(jobs):
+                if excess <= 0:
+                    break
+                if jobs[k].get("done"):
+                    jobs.pop(k, None)
+                    excess -= 1
+        stale = time.time() - 2 * 3600
+        for k in list(jobs):
+            j = jobs[k]
+            if j.get("done"):
+                continue
+            t = j.get("thread")
+            if t is not None and t.is_alive():
+                continue      # 在跑就绝不能淘汰，长任务可能跑几小时
+            last = max(float(j.get("created") or 0), float(j.get("touch") or 0))
+            if last and last < stale:
+                log.warning("淘汰僵尸 SSH AI 任务 %s（超 2 小时无心跳、线程已死）", k[:8])
                 jobs.pop(k, None)
         return jobs
 
@@ -426,6 +454,7 @@ class SshApiMixin:
         if not job:
             raise ApiError(404, "任务不存在或已过期")
         with job["lock"]:
+            job["touch"] = time.time()
             out = {"text": job["text"], "reasoning": job["reasoning"],
                    "done": job["done"], "error": job["error"]}
         return 200, {"ok": True, **out}

@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -13,6 +14,62 @@ from vigil.scheduler import Scheduler  # noqa: E402
 from vigil.ssh_tools import (SshSession, SshSessionManager,  # noqa: E402
                              scan_dangerous_command)
 from vigil.storage import Storage  # noqa: E402
+
+
+class JobStoreEvictionTest(unittest.TestCase):
+    """淘汰口径（旧实现按 uuid 字典序踢、不看 done，必挂这几条）：
+    进行中的任务绝不因超量被踢；已完成按插入顺序淘汰最旧；僵尸靠
+    「线程已死 + 超 2 小时无心跳」判定。"""
+
+    def _mixin(self):
+        from vigil.api.ssh import SshApiMixin
+        return SshApiMixin()
+
+    def _running_job(self):
+        release = threading.Event()
+        t = threading.Thread(target=release.wait, daemon=True)
+        t.start()
+        self.addCleanup(release.set)
+        return {"text": "", "reasoning": "", "done": False, "error": None,
+                "lock": threading.Lock(), "created": time.time(), "thread": t}
+
+    def test_running_jobs_survive_overflow(self):
+        api = self._mixin()
+        jobs = api._ssh_ai_jobs()
+        for _ in range(25):
+            jobs[uuid_hex()] = self._running_job()
+        self.assertEqual(len(api._ssh_ai_jobs()), 25)
+
+    def test_done_evicted_by_insertion_order_not_lexical(self):
+        api = self._mixin()
+        jobs = api._ssh_ai_jobs()
+        # 插入序 z1 最旧，字典序 a1 最小：旧实现会错踢 a1
+        jobs["z1"] = {"done": True}
+        for i in range(19):
+            jobs[f"a{i:02d}"] = {"done": True}
+        newest = uuid_hex()
+        jobs[newest] = self._running_job()
+        after = api._ssh_ai_jobs()
+        self.assertNotIn("z1", after)
+        self.assertIn("a00", after)
+        self.assertIn(newest, after)
+
+    def test_zombie_evicted_by_age_and_dead_thread(self):
+        api = self._mixin()
+        jobs = api._ssh_ai_jobs()
+        dead = threading.Thread(target=lambda: None)   # 未 start：is_alive() 恒 False
+        jobs["z-old"] = {"done": False, "created": time.time() - 3 * 3600,
+                         "thread": dead}
+        jobs["z-fresh"] = {"done": False, "created": time.time(),
+                           "thread": dead}
+        after = api._ssh_ai_jobs()
+        self.assertNotIn("z-old", after)
+        self.assertIn("z-fresh", after)
+
+
+def uuid_hex() -> str:
+    import uuid
+    return uuid.uuid4().hex
 
 
 class DangerScanTest(unittest.TestCase):
