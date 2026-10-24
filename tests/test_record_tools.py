@@ -63,6 +63,27 @@ class PackageImportDepthContractTest(unittest.TestCase):
         self.assertGreaterEqual(checked, 12)
 
 
+class ClickRingFrameTest(unittest.TestCase):
+    """点击涟漪帧（纯函数）的形状与节奏契约。
+
+    旧的实现是 canvas.create_oval 画高饱和黄环：Tk 无抗锯齿 + 硬边 +
+    三帧大步跳变，成片里是「教学盗版录像」的既视感。新实现锁三件事：
+    RGBA 帧带真实 alpha、中心微光单调淡出（末帧为 0）、每帧都有内容。"""
+
+    def test_frames_shape_and_fade(self):
+        from vigil.record_tools import overlay
+        frames = [overlay._click_ring_frame(i, overlay._FX_STEPS)
+                  for i in range(overlay._FX_STEPS)]
+        for f in frames:
+            self.assertEqual(f.mode, "RGBA")
+            self.assertEqual(f.size, (overlay._FX_SIZE, overlay._FX_SIZE))
+            self.assertIsNotNone(f.getbbox())     # 没有空帧（含末帧的环尾巴）
+        c = overlay._FX_SIZE // 2
+        center = [f.getpixel((c, c))[3] for f in frames]
+        self.assertGreater(center[0], center[len(center) // 2])
+        self.assertEqual(center[-1], 0)           # 中心微光在末帧前淡完
+
+
 class BuildCmdTest(unittest.TestCase):
     def test_screen_only(self):
         cmd = rt.build_ffmpeg_cmd("ffmpeg", r"C:\x\a.mp4",

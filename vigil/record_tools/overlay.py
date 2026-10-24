@@ -10,6 +10,53 @@ from ._base import (_SNIP_FONT, log)
 from .capture import REC_BORDER, _exclude_from_capture
 from .windows import desktop_rect
 
+# ---- 点击涟漪（录进成片的点击高亮）----
+# 设计取向「自然不抢戏」：中性白（高饱和黄在成片里是"教学盗版录像"的
+# 既视感）、PIL 预渲染抗锯齿（Tk canvas 的 create_oval 没有抗锯齿，硬边
+# 圆环正是廉价感的来源）、缓出扩张 + 中心微光淡出，全程约 360ms。
+_FX_SIZE = 72       # 帧画布边长（物理 px）：最大环半径 26 + 羽化余量
+_FX_STEPS = 11      # 帧数：11 × 33ms ≈ 360ms
+_FX_STEP_MS = 33
+
+
+def _click_ring_frame(step: int, total: int):
+    """点击涟漪的第 step/total 帧（RGBA、4 倍超采样抗锯齿）。
+
+    纯函数、不碰 Tk，可无头单测：环半径按缓出曲线（ease-out cubic）
+    从 9 扩到 26，环透明度 235→150，中心微光点在前 70% 进度内淡出。
+    末帧中心全透明、环仍留一点尾巴，避免"啪一下消失"的生硬感。
+
+    配色是「白主体 + 深色衬底」双层（鼠标指针同款对比手法）：深色背景
+    上衬底近乎隐形、白环负责可见性；浅色背景上白环会融入背景，衬底
+    反过来提供对比——一套帧在任意底色上都可见且不刺眼。"""
+    from PIL import Image, ImageDraw
+    t = 0.0 if total <= 1 else step / (total - 1)
+    ease = 1.0 - (1.0 - t) ** 3
+    size = _FX_SIZE
+    s = 4                                  # 超采样倍数
+    img = Image.new("RGBA", (size * s, size * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    cx = cy = size * s / 2
+    r = (9.0 + 17.0 * ease) * s
+    ring_w = max(1.0, 3.0 - 1.4 * t) * s
+    ring_a = int(235 - 85 * t)
+    halo_a = int(ring_a * 0.38)
+    # 深色衬底层：略粗、略大，垫在白环下面
+    hr = r + 1.5 * s
+    d.ellipse([cx - hr, cy - hr, cx + hr, cy + hr],
+              outline=(18, 22, 30, halo_a), width=int(round(ring_w + 2.5 * s)))
+    d.ellipse([cx - r, cy - r, cx + r, cy + r],
+              outline=(245, 248, 252, ring_a), width=int(round(ring_w)))
+    dot_fade = max(0.0, 1.0 - t / 0.7)
+    if dot_fade > 0:
+        dr = 4.2 * s * (0.9 + 0.1 * dot_fade)
+        d.ellipse([cx - dr - 1.5 * s, cy - dr - 1.5 * s,
+                   cx + dr + 1.5 * s, cy + dr + 1.5 * s],
+                  fill=(18, 22, 30, int(halo_a * 0.75 * dot_fade)))
+        d.ellipse([cx - dr, cy - dr, cx + dr, cy + dr],
+                  fill=(245, 248, 252, int(215 * dot_fade)))
+    return img.resize((size, size), Image.LANCZOS)
+
 _VK_NAMES = {
     0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x10: "Shift", 0x11: "Ctrl",
     0x12: "Alt", 0x13: "Pause", 0x14: "Caps", 0x1B: "Esc", 0x20: "Space",
@@ -241,32 +288,41 @@ def _record_ui_thread(cmd_q: queue.Queue, abort: threading.Event):
         key_label.config(text="")
         ks["shown_at"] = 0.0
 
-    _FX_RADII = (12, 20, 29)          # 三帧扩散半径（px，物理像素）
-    _FX_STEP_MS = 110                 # 每帧停留：总共约 0.33s，跟手又不糊
+    _fx_frames_cache = {"frames": None}   # 涟漪帧（PhotoImage 绑定本线程 Tk，按会话缓存）
+
+    def _fx_frames():
+        """懒构建涟漪帧序列：PhotoImage 必须在本 UI 线程创建并保持引用，
+        否则被 GC 后画布上的图像会消失。"""
+        if _fx_frames_cache["frames"] is None:
+            from PIL import ImageTk
+            _fx_frames_cache["frames"] = [
+                ImageTk.PhotoImage(_click_ring_frame(i, _FX_STEPS))
+                for i in range(_FX_STEPS)]
+        return _fx_frames_cache["frames"]
 
     def _show_click_ring(cx: int, cy: int) -> None:
-        """点击高亮：在注解层上画一圈扩散环，三帧后消失。
+        """点击高亮：白色涟漪（PIL 预渲染帧，抗锯齿 + 缓出淡出）。
 
         画在这里就会被录进画面（色键层是被合成进桌面的），所以收尾不需要
         再整条重编码贴光斑——那是长录像等几分钟的根源。"""
-        ring = canvas.create_oval(cx - _FX_RADII[0], cy - _FX_RADII[0],
-                                  cx + _FX_RADII[0], cy + _FX_RADII[0],
-                                  outline="#ffe08a", width=4)
-        dot = canvas.create_oval(cx - 5, cy - 5, cx + 5, cy + 5,
-                                 fill="#f5c343", outline="")
+        try:
+            frames = _fx_frames()
+        except Exception:
+            log.exception("点击涟漪帧渲染失败（本次点击无高亮）")
+            return
+        half = _FX_SIZE // 2
+        item = canvas.create_image(cx - half, cy - half, anchor="nw",
+                                   image=frames[0])
 
         def step(i):
-            if i >= len(_FX_RADII):
-                for it in (ring, dot):
-                    try:
-                        canvas.delete(it)
-                    except tk.TclError:
-                        return      # 层已随录制结束销毁
+            if i >= len(frames):
+                try:
+                    canvas.delete(item)
+                except tk.TclError:
+                    return      # 层已随录制结束销毁
                 return
-            r = _FX_RADII[i]
             try:
-                canvas.coords(ring, cx - r, cy - r, cx + r, cy + r)
-                canvas.itemconfig(ring, width=max(1, 4 - i))
+                canvas.itemconfig(item, image=frames[i])
             except tk.TclError:
                 return
             act.after(_FX_STEP_MS, lambda: step(i + 1))
