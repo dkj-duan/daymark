@@ -2712,11 +2712,28 @@ class SnipTool:
                          f"（{err}）" if err else "")
                 try:
                     root.after(0, lambda: show_ocr_panel(text, err))
-                except Exception:
-                    # 结果回不到主线程 = 结果窗永远不弹 + 按钮永久卡死：
-                    # 必须自愈 ocr_busy 并留痕，绝不静默吞掉
-                    log.exception("识字结果未能回到主线程，结果窗不会弹出")
+                except Exception as e:
+                    # 遮罩 mainloop 已退出（用户点了识字后、识别完成前就确认/
+                    # 关闭了截图）：root.after 送不回去，但识别本身已经完成，
+                    # 结果不能跟着遮罩一起消失。桌面模式直接在本线程开结果窗
+                    # （webview 打开器在正常流程里也是被后台线程调用的，
+                    # 线程语境等价）；无桌面注入时把文本放进剪贴板兜底。
+                    # parent 必须给 None：遮罩 root 已死，Tk 兜底不能再挂它。
+                    log.warning("识字结果经遮罩回送失败（遮罩已退出：%s），"
+                                "改为直接开结果窗", e)
                     st["ocr_busy"] = False
+                    s = st.get("sel") or {}
+                    w, h = 480, min(440, max(200, int(vh * 0.42)))
+                    px = min(max(8, s.get("x", vw // 2) + s.get("w", 0) + 16),
+                             vw - w - 8)
+                    py = max(8, min(s.get("y", 0), vh - h - 8))
+                    if _panel_opener is not None:
+                        _open_result_panel(text, err, {
+                            "x": px + vx, "y": py + vy, "w": w, "h": h,
+                            "parent": None})
+                    elif text:
+                        _copy_text_clipboard(text)
+                        log.warning("无桌面结果窗可用，识别文本已尝试放入剪贴板")
             threading.Thread(target=work, name="vigil-ocr-snip",
                              daemon=True).start()
 

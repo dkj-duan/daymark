@@ -89,6 +89,25 @@ class OcrImageNormalizationTest(unittest.TestCase):
                          "模型图片审核的时候删除、流程优化\n10-19")
 
 
+class SnipOcrResultDeliveryContractTest(unittest.TestCase):
+    """识字结果回送失败（遮罩 mainloop 已退出）不许丢结果。
+
+    为什么读源码而不是跑行为断言：竞态发生在「截图遮罩的 Tk root 退出后、
+    OCR worker 仍调 root.after」这一拍，需要真实 GUI 线程时序才能复现，
+    无头环境造不出来（历史上 96bb6617 修过同区域的另一形态）。锁的关键字：
+    except 分支必须直接开结果窗（桌面）/落剪贴板（无注入），并自愈 ocr_busy。"""
+
+    def test_fallback_delivers_result_when_overlay_gone(self):
+        import inspect
+        from vigil.tools import ocr_tools
+        src = inspect.getsource(ocr_tools)
+        self.assertIn("改为直接开结果窗", src)
+        self.assertIn('_open_result_panel(text, err, {', src)
+        self.assertIn('"parent": None})', src)
+        self.assertIn("_copy_text_clipboard(text)", src)
+        self.assertIn('st["ocr_busy"] = False', src)
+
+
 class SnipWindowPickContractTest(unittest.TestCase):
     """遮罩打开时枚举窗口，悬停高亮、单击截整窗；拖动仍走自由框选。"""
 
