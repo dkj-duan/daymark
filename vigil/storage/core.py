@@ -35,6 +35,10 @@ from .upload import UploadStorageMixin
 from .capture import CaptureStorageMixin
 from .util import fts_match, fts_seg_text, like_all, now_ms
 
+# get_setting 读缓存的「没缓存」哨兵：要把「键不存在（缓存 None）」和
+# 「还没查过」区分开，否则缺失键每次都要再打一趟数据库
+_SETTING_UNSET = object()
+
 
 class Storage(
     CountdownStorageMixin,
@@ -62,6 +66,9 @@ class Storage(
         self.path = os.path.abspath(path)
         self._lock = threading.RLock()
         self._txn_depth = 0   # >0 表示正处在 transaction() 块内，写操作不单独提交
+        # settings 读缓存（键 -> 原始 JSON 串或 None）：必须在 _migrate 之前就绪，
+        # 迁移链里就有 get_setting 调用
+        self._setting_cache: dict = {}
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         # 文件索引独立库（file_index.db）：惰性创建，见 FilesStorageMixin._index_store
@@ -378,6 +385,7 @@ class Storage(
             for t in ("file_fts", "file_content_fts", "file_index"):
                 self._db.execute(f"DROP TABLE IF EXISTS {t}")
             self._db.execute("DELETE FROM settings WHERE key = 'files_index_meta'")
+            self._setting_cache.pop("files_index_meta", None)
             self._db.commit()
         logging.getLogger("vigil.storage").warning(
             "文件索引已迁往独立库 file_index.db：主库旧表已清除，索引随后自动重建")
@@ -569,18 +577,36 @@ class Storage(
     # ---------- 设置 ----------
 
     def get_setting(self, key: str, default=None):
-        with self._lock:
-            row = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-        if row is None:
+        raw = self._setting_raw(key)
+        if raw is None:
             return default
         try:
-            value = json.loads(row["value"])
+            value = json.loads(raw)
         except ValueError:
             return default
         # 凭据域：落盘是密文，对调用方永远给明文（老库的明文原样返回）
         if key in secrets.SECRET_DOMAINS:
             value = secrets.decrypt_tree(value)
         return value
+
+    def _setting_raw(self, key: str):
+        """settings 表读路径的进程内缓存：键 -> 原始 JSON 串（或 None）。
+
+        缓存**序列化串**而不是解析后的对象——get_setting 的返回值被大量
+        调用方原地改再回写（cfg = get_setting(...); cfg[k] = v; set_setting），
+        缓存共享 dict 会把半成品改动泄漏给下一个读者；str 不可变天然安全，
+        json.loads 每次重 parse 的开销远小于持锁走一趟 SQLite。写侧
+        set_setting 逐键失效（pop 而非预填：事务回滚后不能留下没落库的值）。
+        """
+        unset = _SETTING_UNSET
+        with self._lock:
+            raw = self._setting_cache.get(key, unset)
+            if raw is unset:
+                row = self._db.execute(
+                    "SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+                raw = row["value"] if row is not None else None
+                self._setting_cache[key] = raw
+        return raw
 
     def set_setting(self, key: str, value):
         stored = (secrets.encrypt_tree(value)
@@ -591,3 +617,4 @@ class Storage(
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, json.dumps(stored, ensure_ascii=False)))
             self._commit()
+            self._setting_cache.pop(key, None)

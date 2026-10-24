@@ -244,5 +244,46 @@ class HlcNextConcurrencyTest(unittest.TestCase):
             st.close()
 
 
+class SettingReadCacheTest(unittest.TestCase):
+    """get_setting 读缓存（2026-10 性能优化）的语义锁：
+
+    - 写后立即可见（逐键失效生效），事务回滚后回到旧值；
+    - 返回值不得与缓存共享对象——调用方惯用「get 出来原地改再 set 回去」，
+      缓存若共享 dict 会把半成品泄漏给下一个读者；
+    - 缺失键的默认值语义不受缓存影响。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.storage = Storage(os.path.join(self.tmp.name, "t.db"))
+        self.addCleanup(self.storage.close)
+
+    def test_write_invalidates(self):
+        self.storage.set_setting("todo", {"a": 1})
+        self.assertEqual(self.storage.get_setting("todo")["a"], 1)
+        self.storage.set_setting("todo", {"a": 2})
+        self.assertEqual(self.storage.get_setting("todo")["a"], 2)
+
+    def test_returned_dict_not_shared_with_cache(self):
+        self.storage.set_setting("todo", {"a": 1})
+        got = self.storage.get_setting("todo")
+        got["a"] = 999                      # 模拟调用方原地改
+        got["injected"] = True
+        self.assertEqual(self.storage.get_setting("todo"), {"a": 1})
+
+    def test_missing_key_default_stable(self):
+        self.assertIsNone(self.storage.get_setting("nope"))
+        self.assertEqual(self.storage.get_setting("nope", 7), 7)
+
+    def test_rollback_restores_old_value(self):
+        self.storage.set_setting("todo", {"a": 1})
+        with self.assertRaises(RuntimeError):
+            with self.storage.transaction():
+                self.storage.set_setting("todo", {"a": 2})
+                raise RuntimeError("boom")
+        self.assertEqual(self.storage.get_setting("todo")["a"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
