@@ -91,6 +91,12 @@ def mark_started(message: str = "") -> None:
     _DL.mark_started(message)
 
 
+def mark_failed(message: str = "") -> None:
+    """下载线程兜底：download_model 在进入 _DL.download 之前抛错
+    （如清单没地址）时把状态从 downloading 捞出来，界面才有错误出口。"""
+    _DL.mark_failed(message)
+
+
 def default_manifest() -> dict:
     """内置清单（项目仓库那份没推上去时的兜底，界面照样拿得到信息）。"""
     return {

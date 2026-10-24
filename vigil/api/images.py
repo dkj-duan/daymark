@@ -280,8 +280,11 @@ class ImagesApiMixin:
         def _work():
             try:
                 colorizer_mod.download_model(url, sha, data_dir=data_dir)
-            except Exception:
-                pass  # 状态里已有 error
+            except Exception as e:
+                # download() 内部各失败路径都写 error 状态；这里兜的是
+                # wrapper 在进入 download() 之前抛错的口子——不捞出来的话
+                # 界面永远停在"正在下载"且无错误出口
+                colorizer_mod.mark_failed(str(e) or "下载失败")
 
         t = threading.Thread(target=_work, daemon=True)
         t.start()

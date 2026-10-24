@@ -61,6 +61,13 @@ class ModelDownloader:
         self._update(status="downloading", percent=0, downloaded=0, total=0,
                      error="", path="", message=message or f"正在下载{self.label}…")
 
+    def mark_failed(self, message: str = "") -> None:
+        """下载线程的兜底收口：download() 之外的异常（如 wrapper 在进
+        download() 前就抛错）也得把状态从 downloading 里捞出来——
+        否则线程已死、界面永远停在"正在下载"，且没有任何错误出口。"""
+        msg = str(message).strip() or "下载失败"
+        self._update(status="error", error=msg, message=msg)
+
     # ---------- 清单 ----------
 
     def fetch_manifest(self, url: str = "", timeout: int = 10) -> dict:

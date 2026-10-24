@@ -208,6 +208,12 @@ def download_state() -> dict:
     return _DL.state()
 
 
+def mark_failed(message: str = "") -> None:
+    """下载线程兜底：download_model 在进入 _DL.download 之前抛错时
+    把状态从 downloading 捞出来，界面才有错误出口。"""
+    _DL.mark_failed(message)
+
+
 def fetch_manifest(url: str = "", timeout: int = 10) -> dict:
     """拉取上色模型清单：{url, sha256, size, source, license}。
 
