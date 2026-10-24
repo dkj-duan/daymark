@@ -20,11 +20,19 @@ _FX_STEP_MS = 30
 
 
 def _click_ring_frame(step: int, total: int):
-    """点击涟漪的第 step/total 帧（RGBA、4 倍超采样抗锯齿）。
+    """点击涟漪的第 step/total 帧（4 倍超采样抗锯齿、全不透明像素）。
 
-    纯函数、不碰 Tk，可无头单测：细环按缓出曲线（ease-out cubic）从
-    7 扩到 15、透明度峰值 150（克制，不抢画面），小圆点在前 55% 进度
-    内淡出。配色「白主体 + 深色衬底」双层（鼠标指针同款对比手法）。"""
+    纯函数、不碰 Tk，可无头单测。环按缓出曲线（ease-out cubic）从 7 扩
+    到 15、线宽 2.4→1.2 递减，圆点 3.4px 在前 55% 进度内缩到 0。
+
+    为什么全不透明（没有 alpha 渐隐）：注解层靠 -transparentcolor 色键
+    透明，Tk 渲染时会把 PhotoImage 的 alpha 先与色键色（近黑 #010203）
+    混合、再按「等于色键色才算透明」抠键——半透明白必然被混成灰、半
+    透明深色必然留暗渍，白底上整体就是一块黑斑（2026-10-25 真机验证，
+    深底灰白/浅底黑渍）。所以可见性靠「白主体 + 深描边」双层对比（鼠标
+    指针同款手法）：深底上白环发光、深边隐形；浅底上白环融入背景、深
+    边变成细线环——两色都不透明，通过色键后颜色原样进成片。淡出不能
+    用 alpha，用线宽收细 + 圆点缩小到 0 模拟。"""
     from PIL import Image, ImageDraw
     t = 0.0 if total <= 1 else step / (total - 1)
     ease = 1.0 - (1.0 - t) ** 3
@@ -33,24 +41,24 @@ def _click_ring_frame(step: int, total: int):
     img = Image.new("RGBA", (size * s, size * s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     cx = cy = size * s / 2
+    # 深描边环（略大略粗，垫底）→ 白主体环（盖上）
     r = (7.0 + 8.0 * ease) * s
-    ring_w = max(1.0, 2.2 - 0.9 * t) * s
-    ring_a = int(150 - 70 * t)
-    halo_a = int(ring_a * 0.38)
-    # 深色衬底层：略粗、略大，垫在白环下面
-    hr = r + 1.2 * s
-    d.ellipse([cx - hr, cy - hr, cx + hr, cy + hr],
-              outline=(18, 22, 30, halo_a), width=int(round(ring_w + 2.0 * s)))
+    ring_w = max(1.0, 2.4 - 1.2 * t) * s
+    rim = 1.1 * s
+    d.ellipse([cx - r - rim, cy - r - rim, cx + r + rim, cy + r + rim],
+              outline=(24, 28, 36, 255), width=int(round(ring_w + 2 * rim)))
     d.ellipse([cx - r, cy - r, cx + r, cy + r],
-              outline=(245, 248, 252, ring_a), width=int(round(ring_w)))
-    dot_fade = max(0.0, 1.0 - t / 0.55)
-    if dot_fade > 0:
-        dr = 3.4 * s
-        d.ellipse([cx - dr - 1.2 * s, cy - dr - 1.2 * s,
-                   cx + dr + 1.2 * s, cy + dr + 1.2 * s],
-                  fill=(18, 22, 30, int(halo_a * 0.75 * dot_fade)))
-        d.ellipse([cx - dr, cy - dr, cx + dr, cy + dr],
-                  fill=(245, 248, 252, int(190 * dot_fade)))
+              outline=(245, 248, 252, 255), width=int(round(ring_w)))
+    # 圆点：白芯 + 深描边，随进度缩小到 0（模拟淡出）
+    dot_scale = max(0.0, 1.0 - t / 0.55)
+    if dot_scale > 0:
+        dr = 3.4 * s * dot_scale
+        if dr >= 0.75 * s:
+            d.ellipse([cx - dr - rim, cy - dr - rim,
+                       cx + dr + rim, cy + dr + rim],
+                      outline=(24, 28, 36, 255), width=int(round(2 * rim)))
+            d.ellipse([cx - dr, cy - dr, cx + dr, cy + dr],
+                      fill=(245, 248, 252, 255))
     return img.resize((size, size), Image.LANCZOS)
 
 _VK_NAMES = {
