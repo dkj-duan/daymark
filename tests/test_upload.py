@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil import cloud
 from vigil.api import Api, ApiError
+from vigil.api import upload as vigil_api_upload
 from vigil.api.upload import UPLOAD_MAX, upload_key
 from vigil.app import VigilApp, VigilServer
 from vigil.notify import Notifier
@@ -173,6 +174,9 @@ class UploadLibraryTest(unittest.TestCase):
         self.storage, self.scheduler, self.api = make_api()
         self.addCleanup(self.scheduler.stop)
         self.addCleanup(self.storage.close)
+        # 僵尸回收有 60s 节流（挂在上传秒级轮询上）：不复位的话，前面用例
+        # 刚回收过一次，本用例的回收会被节流跳过
+        vigil_api_upload._REAP_LAST = 0.0
         self.storage.set_setting("sync", dict(SYNC_OK))
         # 列表/编辑响应会给 done 行重签下载链接（本地签名）：统一走内存桩，
         # 断言不随真实 oss2 SDK 的签名结果漂移

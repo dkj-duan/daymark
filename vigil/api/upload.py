@@ -45,6 +45,13 @@ THUMB_PARAMS = {"x-oss-process": "image/resize,m_lfit,w_480"}
 _LIVE: dict = {}
 _LIVE_LOCK = threading.Lock()
 
+# 僵尸回收节流：这条路也挂在 upload_progress 的秒级轮询上，不节流的话
+# 每次轮询都全表扫 500 行——uploads 表只增不减，成本线性上涨。
+# 首调立即执行（覆盖「应用重启后第一次轮询就把中断行归位」的语义）。
+_REAP_INTERVAL = 60.0
+_REAP_LOCK = threading.Lock()
+_REAP_LAST = 0.0
+
 
 def upload_key(cfg: dict, name: str, when=None) -> str:
     """对象键：前缀与空间跟随云同步配置，日期分桶 + uuid 防重名。"""
@@ -235,7 +242,14 @@ class UploadApiMixin:
 
     def _reap_stale_uploads(self):
         """把「uploading 但已无存活线程」的行归为中断（应用重启过），顺手
-        清掉残留临时文件。条件更新防覆盖线程刚写入的终态。"""
+        清掉残留临时文件。条件更新防覆盖线程刚写入的终态。
+        60 秒内最多跑一次（见 _REAP_INTERVAL 注释）。"""
+        global _REAP_LAST
+        with _REAP_LOCK:
+            now = time.time()
+            if now - _REAP_LAST < _REAP_INTERVAL:
+                return
+            _REAP_LAST = now
         with _LIVE_LOCK:
             live = set(_LIVE)
         for row in self.storage.list_uploads(limit=500):
