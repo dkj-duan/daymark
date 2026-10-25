@@ -299,6 +299,10 @@ def _make_js_api_class(storage, api_holder=None):
         def close_quick(self):
             _JsApi._dismiss_feature("quick")
 
+        def close_peek(self):
+            """Quick Look 预览小窗 Esc 关闭（隐藏复用）。"""
+            _JsApi._dismiss_feature("peek")
+
         def close_launcher(self):
             """启动器窗口的 Esc/执行后隐藏（与 close_quick 同一窗口）。"""
             _JsApi._dismiss_feature("quick")

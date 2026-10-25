@@ -63,9 +63,21 @@ function PreviewApp() {
 
   useEffect(() => {
     load();
-    // Esc 挂捕获阶段：焦点在 iframe（PDF）/代码高亮层里时 window 冒泡监听收不到
+    // Esc 挂捕获阶段（焦点在 iframe/PDF 里时冒泡监听收不到）。
+    // 关闭必须走 pywebview 桥（close_peek = 隐藏复用）——无边框小窗里
+    // window.close() 对 WebView2 无效，这是「按 Esc 没反应」的根因；
+    // 浏览器直接打开时降级 window.close()。
+    const close = () => {
+      try {
+        const api = window.pywebview?.api;
+        if (api?.close_peek) api.close_peek();
+        else window.close();
+      } catch {
+        window.close();
+      }
+    };
     const onKey = (e) => {
-      if (e.key === 'Escape') window.close();
+      if (e.key === 'Escape') close();
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('vigil-reshow', load);
