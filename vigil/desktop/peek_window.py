@@ -37,16 +37,14 @@ class PeekPopup:
             if same:
                 self._inner.hide()       # 同文件再按一次空格 = 收起（Quake 切换）
                 return
-            # 换了文件：不经过 show()（它对在屏窗口是切换语义），直接让页面
-            # 重取当前目标；evaluate_js 不可用时退回 hide+show（webview 还
-            # 活着，重显接近零等待）
-            try:
-                self._inner._win.evaluate_js(
-                    "window.dispatchEvent(new Event('vigil-reshow'))")
-                self._inner._force_topmost()
-                return
-            except Exception:
-                self._inner.hide()
+            # 换了文件：不经过 show()（它对在屏窗口是切换语义）。**不走
+            # evaluate_js 派发事件**——pywebview 隐藏/复用窗上 evaluate_js
+            # 可能丢包或永不返回（96bb6617 同族事故），第二次换文件就会
+            # 表现成「Esc 也没反应」（页面还停在旧文件/旧监听状态）。
+            # 统一退回 hide + show：窗还活着，重显接近零等待，页面走完整
+            # 的 reshow 流程重新拉数据。
+            self._inner.hide()
+            time.sleep(0.05)             # 让 hide 的 ShowWindow 落定，避免闪烁竞态
         self._inner.show()
 
     def __getattr__(self, name):

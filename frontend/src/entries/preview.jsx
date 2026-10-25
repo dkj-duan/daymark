@@ -65,8 +65,7 @@ function PreviewApp() {
     load();
     // Esc 挂捕获阶段（焦点在 iframe/PDF 里时冒泡监听收不到）。
     // 关闭必须走 pywebview 桥（close_peek = 隐藏复用）——无边框小窗里
-    // window.close() 对 WebView2 无效，这是「按 Esc 没反应」的根因；
-    // 浏览器直接打开时降级 window.close()。
+    // window.close() 对 WebView2 无效；浏览器直接打开时降级 window.close()。
     const close = () => {
       try {
         const api = window.pywebview?.api;
@@ -77,7 +76,10 @@ function PreviewApp() {
       }
     };
     const onKey = (e) => {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') { close(); return; }
+      // 空格在本页只代表「收起」（与顶栏提示一致）：捕获级吃掉——
+      // 可滚动区获得焦点后空格是浏览器原生「向下翻页」，会漏进来
+      if (e.key === ' ') { e.preventDefault(); e.stopPropagation(); close(); }
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('vigil-reshow', load);
