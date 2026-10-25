@@ -33,6 +33,15 @@ _dismiss_cb = None
 # 钩子会按「前台是 Explorer」吞键触发 Quake 收起（2026-10-25 真机）。
 _OWN_HWND = {"hwnd": None}
 
+# 预览窗是否活着（desktop 注入）：活着时空格无条件放行——预览在屏期间
+# 钩子完全不参与空格，媒体控制 100% 归页面，物理消除「空格关窗」。
+_alive_fn = None
+
+
+def set_alive_fn(fn) -> None:
+    global _alive_fn
+    _alive_fn = fn
+
 
 def set_own_hwnd(hwnd) -> None:
     _OWN_HWND["hwnd"] = hwnd
@@ -103,12 +112,21 @@ class _GUI_THREAD_INFO(ctypes.Structure):
 def should_swallow(fg: int, fg_class: str, focus_class: str) -> bool:
     """钩子侧吞键判定（纯函数，peek_context 组装实参）。
 
-    吞掉空格 = 触发预览，只在「前台是资源管理器文件列表」时成立：
-    - 前台是自己的预览窗：放行——空格归页面（媒体播放暂停/翻页），
-      钩子绝不吃它（否则预览开着按空格永远到不了视频）；
+    吞掉空格 = 触发预览，只在「前台是资源管理器文件列表」且
+    **预览窗不在屏** 时成立：
+    - 预览窗活着：无条件放行——预览在屏期间空格 100% 归页面（媒体
+      播放暂停/翻页），物理消除「空格关窗」；刷新/换文件走 Esc 关掉
+      再按空格（macOS Quick Look 同交互）；
     - 焦点控件是编辑类（搜索框/重命名/地址栏）：放行——空格在打字；
     - 拿不到焦点细节：按前台是资源管理器吞（宁可多触发一次空预览，
       也不能让 Space 永远没反应）。"""
+    alive = _alive_fn
+    if alive is not None:
+        try:
+            if alive():
+                return False
+        except Exception:
+            log.debug("预览存活探测失败（按不在屏处理）", exc_info=True)
     if fg_class not in _EXPLORER_CLASSES:
         return False
     if fg and fg == _OWN_HWND["hwnd"]:

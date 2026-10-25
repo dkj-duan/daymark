@@ -62,6 +62,20 @@ class ShouldSwallowTest(unittest.TestCase):
         self.assertFalse(peek.should_swallow(222, "Chrome_WidgetWin_1", ""))
         self.assertFalse(peek.should_swallow(222, "Notepad", "Edit"))
 
+    def test_preview_alive_releases_space_unconditionally(self):
+        """预览在屏时钩子对空格完全不参与：无论前台是什么（包括
+        Explorer），空格都放行——媒体控制 100% 归页面，物理消除
+        「空格关窗」。这是用户口径的硬保证。"""
+        peek.set_alive_fn(lambda: True)
+        self.addCleanup(peek.set_alive_fn, None)
+        self.assertFalse(peek.should_swallow(111, "CabinetWClass", ""))
+        self.assertFalse(peek.should_swallow(111, "CabinetWClass", "DirectUIHWND"))
+
+    def test_preview_dead_normal_swallow(self):
+        peek.set_alive_fn(lambda: False)
+        self.addCleanup(peek.set_alive_fn, None)
+        self.assertTrue(peek.should_swallow(111, "CabinetWClass", "DirectUIHWND"))
+
     def test_own_preview_window_released(self):
         """前台是自己的预览窗：空格归页面（媒体播放暂停），不吞。"""
         peek.set_own_hwnd(333)

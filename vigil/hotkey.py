@@ -461,6 +461,8 @@ class _WinPeekThread:
                     kb = ct.cast(l_param, ct.POINTER(KBDLLHOOKSTRUCT)).contents
                     if kb.vkCode == self.VK_SPACE and not (kb.flags & self.LLKHF_INJECTED):
                         if peek_mod.peek_context():
+                            log.info("空格触发文件预览（判定吞键：fg=%s）",
+                                     u32.GetForegroundWindow())
                             now = time.monotonic()
                             if now - self._last_fire >= self.FIRE_DEBOUNCE:
                                 self._last_fire = now
