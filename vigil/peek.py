@@ -121,7 +121,12 @@ def selected_file() -> str | None:
     if os.name != "nt":
         return None
     try:
+        import comtypes
         import comtypes.client
+        # 逐线程 COM 公寓：comtypes 只在 import 它的线程自动 CoInitialize，
+        # 触发路径每次都是新工作线程——不显式初始化 CoCreateInstance 必炸
+        # CO_E_NOTINITIALIZED（2026-10-25 真机线程场景复现）。幂等可重入。
+        comtypes.CoInitialize()
     except ImportError:
         log.debug("comtypes 未安装，文件预览取不到选中项（pip install comtypes）")
         return None

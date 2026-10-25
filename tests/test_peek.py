@@ -50,6 +50,32 @@ class ClassifyTest(unittest.TestCase):
             self.assertNotIn("text", d)      # 超限只给元信息
 
 
+class SelectedFileThreadTest(unittest.TestCase):
+    """comtypes 只在 import 它的线程自动 CoInitialize：Space 触发每次都是
+    新工作线程，selected_file 必须自己初始化 COM——否则 CoCreateInstance
+    必炸 CO_E_NOTINITIALIZED（2026-10-25 真机：首次成功、之后全部空转的
+    元凶）。断言「新线程里不抛错」；返回值不定（无头环境前台不是
+    资源管理器，None 是预期）。"""
+
+    def test_selected_file_in_fresh_thread_does_not_raise(self):
+        import threading
+        try:
+            import comtypes  # noqa: F401
+        except ImportError:
+            self.skipTest("需要 comtypes")
+        err = {}
+
+        def run():
+            try:
+                peek.selected_file()
+            except Exception as e:   # noqa: BLE001 - 测试就是要抓这个
+                err["e"] = e
+        t = threading.Thread(target=run)
+        t.start()
+        t.join()
+        self.assertNotIn("e", err)
+
+
 class PeekApiTest(unittest.TestCase):
 
     def setUp(self):
