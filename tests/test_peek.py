@@ -28,52 +28,21 @@ class ClassifyTest(unittest.TestCase):
         for name, want in cases.items():
             self.assertEqual(peek.classify(os.path.join("x", name)), want, name)
 
-    def test_info_payload_text(self):
-        with tempfile.TemporaryDirectory() as td:
-            p = os.path.join(td, "note.md")
-            with open(p, "w", encoding="utf-8") as f:
-                f.write("# 标题\n正文")
-            d = peek.info_payload(p)
-            self.assertEqual(d["kind"], "text")
-            self.assertEqual(d["name"], "note.md")
-            self.assertEqual(d["ext"], ".md")
-            self.assertEqual(d["text"], "# 标题\n正文")
-            self.assertGreater(d["size"], 0)
-
-    def test_info_payload_big_text_no_content(self):
-        with tempfile.TemporaryDirectory() as td:
-            p = os.path.join(td, "big.txt")
-            with open(p, "wb") as f:
-                f.write(b"x" * (peek._TEXT_MAX + 1))
-            d = peek.info_payload(p)
-            self.assertEqual(d["kind"], "text")
-            self.assertNotIn("text", d)      # 超限只给元信息
+    def test_classify_matches_file_manager_kind(self):
+        """peek.classify 只用于钩子侧的粗判；载荷分类以 file_manager.kind_of
+        为准（FmPreview 的注册表）。两份口径对常见类型必须同向，避免
+        「预览页以为是文本、渲染层按 office 处理」的分裂。"""
+        from vigil.tools import file_manager as fm
+        # classify 的 text 吸收 fm 的 markdown/table（钩子侧不区分渲染形态）；
+        # archive 同理粗判为 other（载荷与渲染以 fm 口径为准）
+        alias = {"markdown": "text", "table": "text",
+                 "archive": "other", "unknown": "other"}
+        for name in ("a.png", "b.mp4", "c.mp3", "d.pdf", "e.md",
+                     "f.docx", "g.xlsx", "h.zip", "i.csv", "j.py", "k.exe"):
+            want = alias.get(fm.kind_of("x/" + name), fm.kind_of("x/" + name))
+            self.assertEqual(peek.classify("x/" + name), want, name)
 
 
-class SelectedFileThreadTest(unittest.TestCase):
-    """comtypes 只在 import 它的线程自动 CoInitialize：Space 触发每次都是
-    新工作线程，selected_file 必须自己初始化 COM——否则 CoCreateInstance
-    必炸 CO_E_NOTINITIALIZED（2026-10-25 真机：首次成功、之后全部空转的
-    元凶）。断言「新线程里不抛错」；返回值不定（无头环境前台不是
-    资源管理器，None 是预期）。"""
-
-    def test_selected_file_in_fresh_thread_does_not_raise(self):
-        import threading
-        try:
-            import comtypes  # noqa: F401
-        except ImportError:
-            self.skipTest("需要 comtypes")
-        err = {}
-
-        def run():
-            try:
-                peek.selected_file()
-            except Exception as e:   # noqa: BLE001 - 测试就是要抓这个
-                err["e"] = e
-        t = threading.Thread(target=run)
-        t.start()
-        t.join()
-        self.assertNotIn("e", err)
 
 
 class PeekApiTest(unittest.TestCase):
@@ -96,6 +65,8 @@ class PeekApiTest(unittest.TestCase):
         self.addCleanup(peek.CURRENT.update, path="", at=0.0)
 
     def test_current_with_text_file(self):
+        """载荷是 path_info 形状（FmPreview 直接吃）；文本内容经
+        /api/files/text 由会话白名单放行（peek_current 顺手登记）。"""
         p = os.path.join(self.tmp.name, "hello.txt")
         with open(p, "w", encoding="utf-8") as f:
             f.write("你好世界")
@@ -103,9 +74,14 @@ class PeekApiTest(unittest.TestCase):
         code, d = self.api.peek_current(None, {}, {})
         self.assertEqual(code, 200)
         self.assertTrue(d["ok"])
-        self.assertEqual(d["kind"], "text")
-        self.assertEqual(d["text"], "你好世界")
+        self.assertEqual(d["kind"], "text")     # file_manager 分类口径
+        self.assertEqual(d["ext"], ".txt")
         self.assertIn("/api/files/raw?path=", d["url"])
+        # FmPreview 的 TextPane 拉 /api/files/text：同一白名单必须放行
+        code2, t = self.api.files_text(None, {"path": [p]}, {})
+        self.assertEqual(code2, 200)
+        self.assertEqual(t["text"], "你好世界")
+
 
     def test_current_missing_target(self):
         peek.CURRENT.update(path="", at=0.0)

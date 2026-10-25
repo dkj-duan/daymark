@@ -810,18 +810,26 @@ class FilesApiMixin:
     def peek_current(self, match, query, body):
         """预览页取当前目标（桌面壳按 Space 时写入 vigil.peek.CURRENT）。
 
-        顺手把这一个文件登记进会话媒体白名单：预览页的 <img>/<video>/
-        <iframe> 走 /api/files/raw 流式加载（Range/206，视频拖进度可用）。
+        载荷用 file_manager.path_info 的形状——预览页直接复用文件页的
+        FmPreview 全格式渲染（docx/pptx 前端库、xlsx 网格、PDF 按页、
+        压缩包清单），与文件管理页同一套能力，不再各自维护一份。
+        顺手把这一个文件登记进会话白名单（allow_user_path 进
+        files_read_allowed 口径）：FmPreview 的 /api/files/read、
+        /api/files/xlsx、/api/files/pdf-page、/api/files/raw 全部由此放行。
         只登记该文件本身，不登记父目录（一次空格不该交出整个目录的读权限）。"""
         from urllib.parse import quote
 
         from .. import peek as peek_mod
+        from ..tools import file_manager as fm
         from ..web_streams import FileStreamsMixin
         path = peek_mod.CURRENT.get("path") or ""
         if not path or not os.path.isfile(path):
             return 200, {"ok": False, "reason": "no-target"}
-        data = peek_mod.info_payload(path)
-        FileStreamsMixin.allow_user_path(os.path.abspath(path))
-        data["ok"] = True
-        data["url"] = "/api/files/raw?path=" + quote(os.path.abspath(path))
-        return 200, data
+        full = os.path.abspath(path)
+        FileStreamsMixin.allow_user_path(full)
+        info = fm.path_info(full)
+        info["ok"] = True
+        # FmPreview 的媒体窗格按 ext 判断走 <video>/<audio>，URL 统一给
+        # /api/files/raw（已放行；Range/206，视频拖进度可用）
+        info["url"] = "/api/files/raw?path=" + quote(full)
+        return 200, info

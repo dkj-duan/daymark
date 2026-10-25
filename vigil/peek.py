@@ -4,7 +4,7 @@
 comtypes 缺失时 selected_file() 返回 None（热键空转），主路径不受影响。
 
 三段职责：
-- classify / info_payload：纯函数，预览类型判定与信息载荷（API 与桌面共用）；
+- classify：预览类型判定（纯函数）；
 - peek_context：Space 该不该触发的**微秒级**前台判定（ctypes，跑在低级
   键盘钩子回调里，绝不许碰 COM/磁盘——阻塞钩子会拖慢全系统键盘）；
 - selected_file：COM 读资源管理器选中项（comtypes 懒加载，只在触发后的
@@ -37,11 +37,14 @@ _TEXT_EXTS = {".txt", ".log", ".md", ".markdown", ".json", ".py", ".js", ".jsx",
               ".ini", ".toml", ".cfg", ".conf", ".csv", ".tsv", ".bat", ".cmd",
               ".ps1", ".sh", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".go",
               ".rs", ".rb", ".php", ".sql", ".vue", ".dart", ".lua"}
-_TEXT_MAX = 512 * 1024
 
 
 def classify(path: str) -> str:
-    """文件 → 预览类型：image/video/audio/pdf/text/office/other。纯函数。"""
+    """文件 → 预览粗类型：image/video/audio/pdf/text/office/other。
+
+    钩子侧粗判用（决定 CURRENT 是否值得记）；预览页的真实分类以
+    file_manager.kind_of 为准（载荷里给，FmPreview 的注册表）。text
+    吸收 fm 的 markdown/table——空格触发不需要区分渲染形态。"""
     ext = os.path.splitext(path)[1].lower()
     if ext in _IMAGE_EXTS:
         return "image"
@@ -51,28 +54,12 @@ def classify(path: str) -> str:
         return "video"
     if ext in _AUDIO_EXTS:
         return "audio"
-    if ext in _TEXT_EXTS:
+    if ext in _TEXT_EXTS or ext in (".csv", ".tsv", ".srt", ".ass"):
         return "text"
     if ext in (".docx", ".xlsx", ".pptx"):
         return "office"
     return "other"
 
-
-def info_payload(path: str) -> dict:
-    """预览信息载荷（API 与桌面共用的唯一拼装处）。文本类顺带读出内容
-    （限 512KB——超过就只给元信息，前端按大文件提示）。"""
-    st = os.stat(path)
-    kind = classify(path)
-    out = {"path": path, "name": os.path.basename(path),
-           "ext": os.path.splitext(path)[1].lower(),
-           "size": st.st_size, "mtime": int(st.st_mtime), "kind": kind}
-    if kind == "text" and st.st_size <= _TEXT_MAX:
-        try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                out["text"] = f.read()
-        except OSError as e:
-            log.debug("读文本预览失败 %s：%s", path, e)
-    return out
 
 
 class _GUI_THREAD_INFO(ctypes.Structure):
