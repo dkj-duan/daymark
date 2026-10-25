@@ -86,11 +86,11 @@ class FeatureRegistryTest(unittest.TestCase):
         self.assertEqual(FEATURE_SEARCH.path, "/search-quick")
         self.assertTrue(FEATURE_PALETTE.is_main_panel)  # 走主窗口 + 前端事件
         self.assertIs(FEATURES[10], FEATURE_PEEK)
-        self.assertEqual(FEATURE_PEEK.path, "/preview")
+        self.assertEqual(FEATURE_PEEK.path, "/preview?v=2")   # ?v 破 WebView2 缓存
         self.assertEqual(FEATURE_PEEK.default_hotkey, "space")
         paths = {f.path for f in FEATURES if not f.is_main_panel}
         self.assertEqual(paths, {"/quick", "/clipboard", "/todo-quick", "/ssh-quick",
-                                 "/ip-quick", "/search-quick", "/preview"})
+                                 "/ip-quick", "/search-quick", "/preview?v=2"})
 
     def test_fire_without_popup_is_noop(self):
         class DummyStorage:

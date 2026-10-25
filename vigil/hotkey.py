@@ -184,7 +184,9 @@ FEATURE_PEEK = HotkeyFeature(
     "peek", "文件预览", _peek_hotkey_config, "space",
     # 资源管理器里选中文件按空格 = Quick Look 预览（PowerToys Peek 同款）。
     # 920×640：图片/视频 contain 预览 + 底部一条文件名/大小信息栏。
-    "/preview", "日迹 · 预览", 920, 640, True)
+    # ?v=2：URL 带版本破 WebView2 磁盘缓存——/preview 曾无缓存头，旧版
+    # 页面（空格=关闭）被缓存复活过（2026-10-25）；页面本身已补 no-store
+    "/preview?v=2", "日迹 · 预览", 920, 640, True)
 
 FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
             FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD, FEATURE_SSH,

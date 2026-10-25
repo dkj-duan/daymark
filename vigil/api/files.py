@@ -842,7 +842,13 @@ class FilesApiMixin:
         本端点同时是探针——日志有 dismiss 而用户观感没关＝关窗动作问题；
         没出现＝键盘事件没进页面（焦点问题实锤）。"""
         from .. import peek as peek_mod
+        src_tag = str((query.get("src") or ["?"])[0])
         ok = peek_mod.dismiss()
         if ok:
-            log.info("peek dismiss（HTTP 通道）")
+            log.info("peek dismiss（HTTP 通道，src=%s）", src_tag)
         return 200, {"ok": ok}
+
+    def peek_note(self, match, query, body):
+        """页面按键探针：与钩子日志对账用（事件进没进页面一目了然）。"""
+        log.info("peek 页面收到按键：%s", str((query.get("k") or ["?"])[0]))
+        return 200, {"ok": True}

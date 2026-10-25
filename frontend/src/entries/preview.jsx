@@ -63,16 +63,23 @@ function PreviewApp() {
 
   useEffect(() => {
     load();
-    // 关闭走 HTTP（fetch 不经过 WebView 输入焦点与 pywebview 桥——复用窗
-    // 焦点丢失时桥整个失效，HTTP 是独立通道；dismiss 同时是日志探针）
-    const close = () => {
-      fetch('/api/peek/dismiss', { method: 'POST' }).catch(() => {});
+    // 启动静默期：开窗瞬间用户往往还按着空格（触发开窗的那一下），键盘
+    // 自动连发会在新窗抢到焦点后涌进来——600ms 内的按键一律忽略，不然
+    // 「按空格开预览」会被自己的连发立刻关掉（2026-10-25 真机时序：
+    // 日志 吞键→show→1s 内 dismiss）
+    const bornAt = Date.now();
+    // Esc 走 HTTP（fetch 不经过 WebView 输入焦点，是独立通道）；src 标记
+    // 供服务端日志区分来源。空格放行：视频/音频的原生播放暂停、文本的
+    // 向下翻页都在这里发生（探针 k=space 供日志对账）
+    const close = (src) => {
+      fetch(`/api/peek/dismiss?src=${src}`, { method: 'POST' }).catch(() => {});
     };
     const onKey = (e) => {
-      if (e.key === 'Escape') { close(); return; }
-      // 空格在本页只代表「收起」（与顶栏提示一致）：捕获级吃掉——
-      // 可滚动区获得焦点后空格是浏览器原生「向下翻页」，会漏进来
-      if (e.key === ' ') { e.preventDefault(); e.stopPropagation(); close(); }
+      if (Date.now() - bornAt < 600) return;
+      if (e.key === 'Escape') { close('esc'); return; }
+      if (e.key === ' ') {
+        fetch('/api/peek/note?k=space', { method: 'POST' }).catch(() => {});
+      }
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('vigil-reshow', load);
