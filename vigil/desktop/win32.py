@@ -312,6 +312,50 @@ def _focus_page_input(win):
         log.debug("小窗输入框聚焦失败", exc_info=True)
 
 
+def _focus_webview_child(raw):
+    """把 Win32 键盘焦点显式设到 WebView2 的子控件（Chrome_WidgetWin_*）。
+
+    顶层窗抢到前台 ≠ 浏览器控件有键盘焦点：hide→show 复用后 WebView2
+    的焦点会丢，按键停在顶层窗不进页面——页面的键盘监听（Esc/空格/
+    打字）全部哑掉（2026-10-25 文件预览窗真机：第一次新建好用（初始化
+    自带焦点），复用后全失灵）。跨线程 SetFocus 必须 AttachThreadInput
+    借前台线程的输入队列。失败静默——最坏退回「点一下窗口才有焦点」。"""
+    if os.name != "nt":
+        return
+    import ctypes
+    u32 = ctypes.windll.user32
+    k32 = ctypes.windll.kernel32
+    try:
+        found = []
+
+        @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+        def _cb(hwnd_child, _lparam):
+            buf = ctypes.create_unicode_buffer(64)
+            u32.GetClassNameW(ctypes.c_void_p(hwnd_child), buf, 64)
+            if buf.value.startswith("Chrome_WidgetWin"):
+                found.append(hwnd_child)
+                return 0            # 找到即停
+            return 1
+        EnumChildWindows = u32.EnumChildWindows
+        EnumChildWindows.argtypes = [ctypes.c_void_p,
+                                     type(_cb), ctypes.c_void_p]
+        EnumChildWindows(ctypes.c_void_p(raw), _cb, None)
+        if not found:
+            return
+        fg = u32.GetForegroundWindow()
+        fg_tid = u32.GetWindowThreadProcessId(ctypes.c_void_p(fg), None) if fg else 0
+        cur_tid = k32.GetCurrentThreadId()
+        attached = bool(fg_tid and fg_tid != cur_tid
+                        and u32.AttachThreadInput(cur_tid, fg_tid, True))
+        try:
+            u32.SetFocus(ctypes.c_void_p(found[0]))
+        finally:
+            if attached:
+                u32.AttachThreadInput(cur_tid, fg_tid, False)
+    except Exception:
+        log.debug("WebView2 子控件聚焦失败（键盘可能需要点一下窗口）", exc_info=True)
+
+
 def _foreground_hwnd():
     """当前前台窗口句柄；非 Windows / 失败返回 None。"""
     if os.name != "nt":
@@ -509,6 +553,9 @@ def _force_topmost(win_target):
             # 落在别的程序上），必须校验重试，见 _steal_foreground
             if not _steal_foreground(raw):
                 log.debug("小窗未抢到前台焦点（前台可能被高权限/全屏程序锁住）")
+            # 顶层前台 ≠ 浏览器控件有焦点：hide→show 复用后 WebView2 焦点
+            # 丢失，按键停在顶层窗，页面键盘监听全哑——必须推进子控件
+            _focus_webview_child(raw)
             _focus_page_input(win_target)  # DOM 焦点再钉一次输入框
             return
         # 3 秒还没等到句柄：兜底也要把窗显示出来，别让热键看起来毫无反应
