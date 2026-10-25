@@ -326,7 +326,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         没了、进程却还挂在后台（2026-10 真实反馈）。所以退出前必须先关小窗。
         """
         for key, popup in feature_popups.items():
-            if isinstance(popup, WebviewFeaturePopup):
+            # peek 预览窗是真销毁生命周期（PeekPopup 自管），同样要收
+            if isinstance(popup, WebviewFeaturePopup) or hasattr(popup, "destroy"):
                 try:
                     popup.destroy()
                 except Exception:

@@ -1,8 +1,15 @@
-"""Space 文件预览的热键弹窗适配器：取选中项 → 记 CURRENT → 委托隐藏复用小窗。
+"""Space 文件预览窗：**真销毁**生命周期（不做隐藏复用）。
 
-包一层 WebviewFeaturePopup（隐藏复用 + Quake 切换 + vigil-reshow 都是它
-的既定语义）：HotkeyListener 只会 popup.show()，预览特有的「取资源管理器
-选中项 / 同文件再按收起 / 换文件刷新」都收在这个适配器里。
+为什么放弃隐藏复用（其余小窗仍是复用，peek 是刻意的例外）：
+- 预览内嵌媒体（视频/音频），隐藏复用时 WebView2 还活着——Esc「关闭」
+  后视频继续出声（2026-10-25 用户实测）；用户要的关闭是整个没了；
+- 复用窗的焦点丢失 / evaluate_js 丢包 / 状态残留是连环坑（本窗连修
+  三轮的真机记录），真销毁一次清零；
+- 成本：每次空格全新建——WebView2 运行时已热（进程池共享），单窗
+  重建几百毫秒，Quick Look「看完就走」的场景完全可接受。
+
+关闭语义：Esc（HTTP /api/peek/dismiss）与标题栏 X 都是真销毁；空格
+永不关闭（前台是预览窗时钩子放行给页面做媒体播放暂停，见 peek.py）。
 """
 from __future__ import annotations
 
@@ -16,25 +23,27 @@ log = logging.getLogger("vigil.desktop.peek")
 
 
 class PeekPopup:
+    """HotkeyListener 的 popup 口子（show）；_JsApi 的 hide 口子（dismiss）。"""
 
     def __init__(self, base_url, feature, js_api_factory, force_topmost):
-        from .feature_windows import WebviewFeaturePopup
-        self._inner = WebviewFeaturePopup(base_url, feature, js_api_factory,
-                                          force_topmost)
+        self._url = base_url.rstrip("/") + feature.path
+        self._feature = feature
+        self._js_api_factory = js_api_factory
+        self._force_topmost = force_topmost
+        self._win = None
         self._lock = threading.Lock()
-        # HTTP 关闭通道（api/peek_dismiss → peek.dismiss）：预览页 Esc/空格
-        # 的独立保险，绕开复用窗焦点丢失时的桥失效
-        peek_mod.set_dismiss(self._inner.hide)
+        # HTTP 关闭通道（api/peek_dismiss → peek.dismiss）：预览页 Esc 的
+        # 独立保险，绕开 WebView 输入焦点与 pywebview 桥
+        peek_mod.set_dismiss(self.dismiss)
+
+    @property
+    def key(self):
+        return self._feature.key
 
     def show(self):
-        # 注册自己的窗口句柄：peek_context 据此放行「前台是预览窗」的
-        # 空格（媒体播放暂停归页面，钩子绝不吃）。
-        try:
-            from ..desktop.win32 import window_hwnd
-            peek_mod.set_own_hwnd(
-                window_hwnd(self._inner._win) if self._inner._win else None)
-        except Exception:
-            log.debug("注册预览窗句柄失败", exc_info=True)
+        # 注册自己的句柄：peek_context 据此放行「前台是预览窗」的空格
+        # （媒体播放暂停归页面，钩子绝不吃）
+        self._register_own_hwnd()
         path = peek_mod.selected_file()
         if not path:
             # 钩子层已确认在资源管理器文件列表里——这里拿不到多半是选中为空
@@ -44,21 +53,76 @@ class PeekPopup:
         with self._lock:
             same = peek_mod.CURRENT.get("path") == path
             peek_mod.CURRENT.update(path=path, at=time.time())
-        if self._inner._onscreen:
-            if same:
-                return       # 同文件：空格在 Explorer 侧本无副作用，吞掉即止
-                             # （收起只留 Esc——空格是媒体播放暂停，用户口径）
-            # 换了文件：不经过 show()（它对在屏窗口是切换语义）。**不走
-            # evaluate_js 派发事件**——pywebview 隐藏/复用窗上 evaluate_js
-            # 可能丢包或永不返回（96bb6617 同族事故），第二次换文件就会
-            # 表现成「Esc 也没反应」（页面还停在旧文件/旧监听状态）。
-            # 统一退回 hide + show：窗还活着，重显接近零等待，页面走完整
-            # 的 reshow 流程重新拉数据。
-            self._inner.hide()
-            time.sleep(0.05)             # 让 hide 的 ShowWindow 落定，避免闪烁竞态
-        self._inner.show()
+            onscreen = self._win is not None
+        if onscreen and same:
+            # 同文件且在屏：空格在 Explorer 侧本无副作用，吞掉即止
+            # （收起只留 Esc；换文件才刷新）
+            return
+        self._rebuild()
 
-    def __getattr__(self, name):
-        # HotkeyListener / 桌面收尾只认 show()，但保险起见其余属性全部
-        # 透传内层（hide / stop / force_close 等如果被调用到）
-        return getattr(self._inner, name)
+    def _rebuild(self):
+        """全新建预览窗；旧窗（换文件/过期场景）先真销毁。"""
+        with self._lock:
+            self._destroy_locked()
+            import webview as wv
+            win = wv.create_window(
+                self._feature.title, self._url,
+                width=self._feature.width, height=self._feature.height,
+                resizable=self._feature.resizable, on_top=True,
+                hidden=True, easy_drag=False,
+                js_api=self._js_api_factory())
+            self._win = win
+            wins = self._js_api_factory.feature_windows.setdefault(
+                self._feature.key, [])
+            wins.append(win)
+
+            def _closed():
+                if win in wins:
+                    wins.remove(win)
+                if self._win is win:
+                    self._win = None
+                    peek_mod.set_own_hwnd(None)
+            win.events.closed += _closed
+        # show/居中/置顶/前台焦点都在 _force_topmost 的线程里做
+        self._force_topmost(win)
+
+    def _register_own_hwnd(self):
+        try:
+            from .win32 import window_hwnd
+            peek_mod.set_own_hwnd(
+                window_hwnd(self._win) if self._win else None)
+        except Exception:
+            log.debug("注册预览窗句柄失败", exc_info=True)
+
+    def _destroy_locked(self):
+        win = self._win
+        self._win = None
+        peek_mod.set_own_hwnd(None)
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                log.exception("销毁预览窗失败")
+
+    def dismiss(self):
+        """真销毁：窗口与内嵌媒体一起终止（Esc 的唯一关闭语义）。"""
+        with self._lock:
+            win = self._win
+            self._win = None
+            peek_mod.set_own_hwnd(None)
+        if win is None:
+            return False
+        try:
+            win.destroy()
+            log.info("预览窗已销毁（媒体随窗终止）")
+            return True
+        except Exception:
+            log.exception("销毁预览窗失败")
+            return False
+
+    # _JsApi._dismiss_feature 调 hide()；返回 True 即不走真销毁兜底
+    hide = dismiss
+    # 桌面退出收尾（force_close_popups）与热键重载的口子
+    force_close = dismiss
+    destroy = dismiss
+    stop = dismiss

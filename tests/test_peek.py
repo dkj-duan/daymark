@@ -110,8 +110,8 @@ class PeekApiTest(unittest.TestCase):
 
 
     def test_dismiss_via_http_channel(self):
-        """Esc/空格的 HTTP 关闭通道：桌面壳未注入时 no-op（ok=False），
-        注入后调到回调（隐藏复用 hide 的返回值透传）。"""
+        """Esc 的 HTTP 关闭通道：桌面壳未注入时 no-op（ok=False），
+        注入后调到回调（PeekPopup.dismiss 真销毁的返回值透传）。"""
         peek.CURRENT.update(path="", at=0.0)
         called = {}
         peek.set_dismiss(lambda: called.setdefault("hit", True) or True)
