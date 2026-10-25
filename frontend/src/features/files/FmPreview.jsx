@@ -628,7 +628,8 @@ function MetaPane({ file }) {
 
 /* ---------- 顶层分发 ---------- */
 
-export default function FmPreview({ file, large = false, onOpen, onReveal, onCopyPath }) {
+export default function FmPreview({ file, large = false, chrome = true,
+                                    onOpen, onReveal, onCopyPath }) {
   if (!file) {
     return <PaneMsg>选中文件后在这里预览</PaneMsg>;
   }
@@ -658,7 +659,7 @@ export default function FmPreview({ file, large = false, onOpen, onReveal, onCop
         {(kind === 'archive' || kind === 'zip') && <ArchivePane file={file} />}
         {(kind === 'unknown' || kind === 'dir') && <MetaPane file={file} />}
       </div>
-      {!file.is_dir ? (
+      {chrome && !file.is_dir ? (
         <div className="fm-prev-foot">
           <Button size="small" icon={<FolderOpenOutlined />} onClick={() => onOpen?.(file)}>
             打开
