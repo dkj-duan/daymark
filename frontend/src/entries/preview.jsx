@@ -118,7 +118,7 @@ function PreviewApp() {
             {KIND_LABEL[info.kind] || '文件'} · {fmtSize(info.size)}
           </span>
         )}
-        <span className="pk-tip">空格 收起 · Esc 关闭</span>
+        <span className="pk-tip">空格 播放/暂停 · Esc 关闭</span>
       </header>
       {body}
     </div>
