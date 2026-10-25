@@ -473,12 +473,15 @@ class _WinPeekThread:
                 return u32.CallNextHookEx(None, n_code, w_param, l_param)
 
         self._proc = HOOKPROC(proc)
-        hook = u32.SetWindowsHookExW(self.WH_KEYBOARD_LL, self._proc,
-                                     k32.GetModuleHandleW(None), 0)
+        # hMod 传 None（与双击热键同款）：LL 钩子不依赖模块句柄；而
+        # GetModuleHandleW 不设 restype 会被 ctypes 按 32 位截断，传出去的
+        # 非法句柄让钩子必装失败（2026-10-25 真机翻车，别再传它）
+        hook = u32.SetWindowsHookExW(self.WH_KEYBOARD_LL, self._proc, None, 0)
         if not hook:
             self._failed = True
             self._ready.set()
-            log.warning("文件预览空格钩子安装失败（被安全软件拦截？）")
+            log.warning("文件预览空格钩子安装失败（错误码 %s）",
+                        k32.GetLastError())
             return
         self._ready.set()
 
