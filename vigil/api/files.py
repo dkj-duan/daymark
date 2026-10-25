@@ -833,3 +833,16 @@ class FilesApiMixin:
         # /api/files/raw（已放行；Range/206，视频拖进度可用）
         info["url"] = "/api/files/raw?path=" + quote(full)
         return 200, info
+
+    def peek_dismiss(self, match, query, body):
+        """预览页 Esc/空格的关闭通道（HTTP）。
+
+        走这里而不是 pywebview 桥：桥依赖 WebView 输入管线，复用窗焦点
+        丢失时整个失效；fetch 是独立通道，事件只要进了页面就一定到达。
+        本端点同时是探针——日志有 dismiss 而用户观感没关＝关窗动作问题；
+        没出现＝键盘事件没进页面（焦点问题实锤）。"""
+        from .. import peek as peek_mod
+        ok = peek_mod.dismiss()
+        if ok:
+            log.info("peek dismiss（HTTP 通道）")
+        return 200, {"ok": ok}

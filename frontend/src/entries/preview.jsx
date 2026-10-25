@@ -63,17 +63,10 @@ function PreviewApp() {
 
   useEffect(() => {
     load();
-    // Esc 挂捕获阶段（焦点在 iframe/PDF 里时冒泡监听收不到）。
-    // 关闭必须走 pywebview 桥（close_peek = 隐藏复用）——无边框小窗里
-    // window.close() 对 WebView2 无效；浏览器直接打开时降级 window.close()。
+    // 关闭走 HTTP（fetch 不经过 WebView 输入焦点与 pywebview 桥——复用窗
+    // 焦点丢失时桥整个失效，HTTP 是独立通道；dismiss 同时是日志探针）
     const close = () => {
-      try {
-        const api = window.pywebview?.api;
-        if (api?.close_peek) api.close_peek();
-        else window.close();
-      } catch {
-        window.close();
-      }
+      fetch('/api/peek/dismiss', { method: 'POST' }).catch(() => {});
     };
     const onKey = (e) => {
       if (e.key === 'Escape') { close(); return; }
@@ -83,9 +76,18 @@ function PreviewApp() {
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('vigil-reshow', load);
+    // WebView2 复用显示时 evaluate_js 派发的 reshow 可能丢包（丢包家族）：
+    // 浏览器层的 focus/visibilitychange 是可靠信号——重显即重取当前目标，
+    // 换文件显示旧内容的问题一并兜住
+    const onWake = () => load();
+    const onVis = () => { if (!document.hidden) onWake(); };
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onVis);
     return () => {
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('vigil-reshow', load);
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, [load]);
 

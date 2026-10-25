@@ -23,6 +23,27 @@ log = logging.getLogger("vigil.peek")
 
 CURRENT: dict = {"path": "", "at": 0.0}
 
+# 关闭回调：桌面壳注入（PeekPopup 的隐藏复用 hide）；预览页的 Esc/空格
+# 走 HTTP /api/peek/dismiss → 这里 → hide——fetch 不经过 WebView 输入
+# 焦点与 pywebview 桥，是复用窗焦点丢失时仍然可靠的独立通道。
+_dismiss_cb = None
+
+
+def set_dismiss(fn) -> None:
+    global _dismiss_cb
+    _dismiss_cb = fn
+
+
+def dismiss() -> bool:
+    fn = _dismiss_cb
+    if fn is None:
+        return False
+    try:
+        return bool(fn())
+    except Exception:
+        log.exception("关闭预览窗失败")
+        return False
+
 # 前台窗口类 → 是不是资源管理器（主窗口 / 旧式窗口两种）
 _EXPLORER_CLASSES = {"CabinetWClass", "ExploreWClass"}
 # 焦点控件是这些「编辑类」时空格是在打字（搜索框/重命名/地址栏），别抢

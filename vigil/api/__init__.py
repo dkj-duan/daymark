@@ -384,6 +384,7 @@ class Api(
             ("POST", re.compile(r"^/api/pdf2cad/save$"), self.pdf2cad_save),
             ("POST", re.compile(r"^/api/paths/allow$"), self.paths_allow),
             ("GET", re.compile(r"^/api/peek/current$"), self.peek_current),
+            ("POST", re.compile(r"^/api/peek/dismiss$"), self.peek_dismiss),
             ("GET", re.compile(r"^/api/pdfs/status$"), self.pdfs_status),
             ("POST", re.compile(r"^/api/pdfs/install$"), self.pdfs_install),
             ("POST", re.compile(r"^/api/pdfs/process$"), self.pdfs_process),

@@ -22,6 +22,9 @@ class PeekPopup:
         self._inner = WebviewFeaturePopup(base_url, feature, js_api_factory,
                                           force_topmost)
         self._lock = threading.Lock()
+        # HTTP 关闭通道（api/peek_dismiss → peek.dismiss）：预览页 Esc/空格
+        # 的独立保险，绕开复用窗焦点丢失时的桥失效
+        peek_mod.set_dismiss(self._inner.hide)
 
     def show(self):
         path = peek_mod.selected_file()

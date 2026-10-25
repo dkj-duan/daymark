@@ -83,6 +83,23 @@ class PeekApiTest(unittest.TestCase):
         self.assertEqual(t["text"], "你好世界")
 
 
+    def test_dismiss_via_http_channel(self):
+        """Esc/空格的 HTTP 关闭通道：桌面壳未注入时 no-op（ok=False），
+        注入后调到回调（隐藏复用 hide 的返回值透传）。"""
+        peek.CURRENT.update(path="", at=0.0)
+        called = {}
+        peek.set_dismiss(lambda: called.setdefault("hit", True) or True)
+        self.addCleanup(peek.set_dismiss, None)
+        code, d = self.api.peek_dismiss(None, {}, {})
+        self.assertEqual(code, 200)
+        self.assertTrue(d["ok"])
+        self.assertTrue(called.get("hit"))
+
+    def test_dismiss_without_callback_is_noop(self):
+        code, d = self.api.peek_dismiss(None, {}, {})
+        self.assertEqual(code, 200)
+        self.assertFalse(d["ok"])
+
     def test_current_missing_target(self):
         peek.CURRENT.update(path="", at=0.0)
         code, d = self.api.peek_current(None, {}, {})
