@@ -389,6 +389,7 @@ class Api(
             ("GET", re.compile(r"^/api/peek/current$"), self.peek_current),
             ("POST", re.compile(r"^/api/peek/dismiss$"), self.peek_dismiss),
             ("POST", re.compile(r"^/api/peek/note$"), self.peek_note),
+            ("GET", re.compile(r"^/api/peek/step$"), self.peek_step),
             ("GET", re.compile(r"^/api/pdfs/status$"), self.pdfs_status),
             ("POST", re.compile(r"^/api/pdfs/install$"), self.pdfs_install),
             ("POST", re.compile(r"^/api/pdfs/process$"), self.pdfs_process),

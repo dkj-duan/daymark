@@ -364,6 +364,9 @@
   border-radius: 10px;
   background: var(--surface-2);
 }
+.fm-img-pan { cursor: grab; }
+.fm-img-pan:active { cursor: grabbing; }
+
 .fm-img {
   max-width: 100%;
   max-height: 100%;

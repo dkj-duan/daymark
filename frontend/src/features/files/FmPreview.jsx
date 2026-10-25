@@ -29,11 +29,18 @@ function PaneMsg({ children }) {
 /* ---------- 图片（浮层里支持滚轮缩放） ---------- */
 
 function ImagePane({ file, large }) {
+  // 缩放 + 平移：transform: translate(x,y) scale(s)。放大（>1）后可拖动
+  // 查看局部；缩放以鼠标位置为锚点（指哪放大哪）；双击复位。
   const [scale, setScale] = useState(1);
+  const [off, setOff] = useState({ x: 0, y: 0 });
   const [err, setErr] = useState(false);
   const wrapRef = useRef(null);
+  const dragRef = useRef(null);     // {sx, sy, ox, oy} 拖动起点
 
-  useEffect(() => { setScale(1); setErr(false); }, [file.path]);
+  useEffect(() => { setScale(1); setOff({ x: 0, y: 0 }); setErr(false); }, [file.path]);
+
+  const reset = () => { setScale(1); setOff({ x: 0, y: 0 }); };
+  const clampOff = (s, o) => (s <= 1 ? { x: 0, y: 0 } : o);
 
   /* 浮层里用原生监听：React 的 onWheel 在根节点是 passive，preventDefault 无效 */
   useEffect(() => {
@@ -41,21 +48,71 @@ function ImagePane({ file, large }) {
     if (!el || !large) return undefined;
     const onWheel = (e) => {
       e.preventDefault();
-      setScale((s) => Math.min(5, Math.max(0.2, s * (e.deltaY > 0 ? 0.9 : 1.1))));
+      const factor = e.deltaY > 0 ? 0.9 : 1.1;
+      setScale((s0) => {
+        const s1 = Math.min(5, Math.max(0.2, s0 * factor));
+        setOff((o0) => {
+          // 以光标为锚点：光标指向的图像点在缩放前后保持在屏幕同一位置
+          const rect = el.getBoundingClientRect();
+          const cx = e.clientX - (rect.left + rect.width / 2);
+          const cy = e.clientY - (rect.top + rect.height / 2);
+          const k = s1 / s0;
+          return clampOff(s1, {
+            x: cx - (cx - o0.x) * k,
+            y: cy - (cy - o0.y) * k,
+          });
+        });
+        return s1;
+      });
     };
+    const onDown = (e) => {
+      if (e.button !== 0) return;
+      dragRef.current = { sx: e.clientX, sy: e.clientY };
+    };
+    const onMove = (e) => {
+      const d = dragRef.current;
+      if (!d) return;
+      setOff((o) => {
+        const nx = o.x + (e.clientX - d.sx);
+        const ny = o.y + (e.clientY - d.sy);
+        d.sx = e.clientX;
+        d.sy = e.clientY;
+        return { x: nx, y: ny };      // 放大后自由拖动，不设边界（比回弹手软）
+      });
+    };
+    const onUp = () => {
+      dragRef.current = null;
+      setScale((s) => { if (s <= 1) setOff({ x: 0, y: 0 }); return s; });
+    };
+    const onDbl = () => reset();
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    el.addEventListener('mousedown', onDown);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    el.addEventListener('dblclick', onDbl);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('mousedown', onDown);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      el.removeEventListener('dblclick', onDbl);
+    };
   }, [large]);
 
+  const zoomed = large && scale > 1;
   if (err) return <PaneMsg>图片加载失败</PaneMsg>;
   return (
-    <div className="fm-img-wrap" ref={wrapRef}>
+    <div className={`fm-img-wrap${zoomed ? ' fm-img-pan' : ''}`} ref={wrapRef}
+         title={zoomed ? '拖动查看 · 双击复位' : undefined}>
       <img
         className="fm-img"
         src={rawUrl(file.path)}
         alt={file.name}
         draggable={false}
-        style={large ? { transform: `scale(${scale})` } : undefined}
+        style={large
+          ? { transform: `translate(${off.x}px, ${off.y}px) scale(${scale})`,
+              transition: dragRef.current ? 'none' : undefined }
+          : undefined}
         onError={() => setErr(true)}
       />
     </div>

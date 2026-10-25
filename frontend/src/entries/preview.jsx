@@ -79,6 +79,15 @@ function PreviewApp() {
       if (e.key === 'Escape') { close('esc'); return; }
       if (e.key === ' ') {
         fetch('/api/peek/note?k=space', { method: 'POST' }).catch(() => {});
+        return;                       // 空格放行：媒体播放暂停 / 文本翻页
+      }
+      // ←/→ 切换同目录的上一个/下一个文件（同一窗内换内容，不重建）
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const dir = e.key === 'ArrowRight' ? 'next' : 'prev';
+        fetch(`/api/peek/step?dir=${dir}`).then((r) => r.json())
+          .then((d) => { if (d.ok && !d.edge) load(); })
+          .catch(() => {});
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -125,7 +134,7 @@ function PreviewApp() {
             {KIND_LABEL[info.kind] || '文件'} · {fmtSize(info.size)}
           </span>
         )}
-        <span className="pk-tip">空格 播放/暂停 · Esc 关闭</span>
+        <span className="pk-tip">←→ 切换 · 空格 播放/暂停 · Esc 关闭</span>
       </header>
       {body}
     </div>

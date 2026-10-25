@@ -834,6 +834,28 @@ class FilesApiMixin:
         info["url"] = "/api/files/raw?path=" + quote(full)
         return 200, info
 
+    def peek_step(self, match, query, body):
+        """预览窗内 ←/→ 切换到同目录的下一个/上一个文件。
+
+        同一 WebView 实例内换内容（不重建窗口）；切到哪个文件就放行哪个
+        （会话白名单），权限面不因「能切换」而变大。到头返回 same=true。"""
+        from urllib.parse import quote
+
+        from .. import peek as peek_mod
+        from ..tools import file_manager as fm
+        from ..web_streams import FileStreamsMixin
+        direction = 1 if str((query.get("dir") or ["next"])[0]) != "prev" else -1
+        nxt = peek_mod.step_file(direction)
+        if not nxt:
+            return 200, {"ok": True, "edge": True}
+        peek_mod.CURRENT.update(path=nxt, at=__import__("time").time())
+        full = os.path.abspath(nxt)
+        FileStreamsMixin.allow_user_path(full)
+        info = fm.path_info(full)
+        info["ok"] = True
+        info["url"] = "/api/files/raw?path=" + quote(full)
+        return 200, info
+
     def peek_dismiss(self, match, query, body):
         """预览页 Esc/空格的关闭通道（HTTP）。
 

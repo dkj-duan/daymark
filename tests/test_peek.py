@@ -85,6 +85,31 @@ class ShouldSwallowTest(unittest.TestCase):
         self.assertTrue(peek.should_swallow(111, "CabinetWClass", ""))
 
 
+class NeighborTest(unittest.TestCase):
+    """←/→ 切换的邻项计算（纯函数）：名称排序、首尾停住不循环、
+    当前文件不在清单（刚被改名）时就近定位。"""
+
+    def test_next_prev_and_edges(self):
+        j = lambda n: os.path.join("/d", n)      # 邻项用平台分隔符拼回
+        listing = [j("a.png"), j("c.txt"), j("e.mp4")]
+        self.assertEqual(peek.neighbor(j("a.png"), listing, 1), j("c.txt"))
+        self.assertEqual(peek.neighbor(j("c.txt"), listing, 1), j("e.mp4"))
+        self.assertIsNone(peek.neighbor(j("e.mp4"), listing, 1))    # 尾部停住
+        self.assertEqual(peek.neighbor(j("e.mp4"), listing, -1), j("c.txt"))
+        self.assertIsNone(peek.neighbor(j("a.png"), listing, -1))   # 首部停住
+
+    def test_unsorted_listing_and_missing_current(self):
+        j = lambda n: os.path.join("/d", n)
+        listing = [j("e.mp4"), j("a.png"), j("c.txt")]              # 乱序入参
+        self.assertEqual(peek.neighbor(j("a.png"), listing, 1), j("c.txt"))
+        # 当前文件刚被改名：next 就近取字母序靠后的
+        self.assertEqual(peek.neighbor(j("b.txt"), listing, 1), j("c.txt"))
+        self.assertEqual(peek.neighbor(j("b.txt"), listing, -1), j("a.png"))
+
+    def test_empty_listing(self):
+        self.assertIsNone(peek.neighbor("/d/a.png", [], 1))
+
+
 class PeekApiTest(unittest.TestCase):
 
     def setUp(self):
@@ -139,6 +164,40 @@ class PeekApiTest(unittest.TestCase):
         code, d = self.api.peek_dismiss(None, {}, {})
         self.assertEqual(code, 200)
         self.assertFalse(d["ok"])
+
+    def test_step_switches_and_allows_new_file(self):
+        """←/→ 切换：CURRENT 更新、载荷为新文件、白名单放行新文件
+        （切到哪放行哪，权限面不因可切换而变大）。"""
+        d = os.path.join(self.tmp.name, "stepdir")
+        os.makedirs(d)
+        for name, body in (("a.txt", "AAA"), ("b.txt", "BBB"), ("c.txt", "CCC")):
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(body)
+        peek.CURRENT.update(path=os.path.join(d, "a.txt"), at=1.0)
+        code, info = self.api.peek_step(None, {"dir": ["next"]}, {})
+        self.assertEqual(code, 200)
+        self.assertFalse(info.get("edge"))
+        self.assertEqual(info["name"], "b.txt")
+        self.assertEqual(info["kind"], "text")
+        # 新文件已被放行：/api/files/text 直读成功
+        code2, t = self.api.files_text(
+            None, {"path": [info["path"].replace('/', os.sep)]}, {})
+        self.assertEqual(code2, 200)
+        self.assertEqual(t["text"], "BBB")
+        # CURRENT 已跟进：下一次 step 从 b 继续
+        _, info2 = self.api.peek_step(None, {"dir": ["next"]}, {})
+        self.assertEqual(info2["name"], "c.txt")
+
+    def test_step_edge_at_ends(self):
+        d = os.path.join(self.tmp.name, "edgedir")
+        os.makedirs(d)
+        with open(os.path.join(d, "only.txt"), "w", encoding="utf-8") as f:
+            f.write("only")
+        peek.CURRENT.update(path=os.path.join(d, "only.txt"), at=1.0)
+        _, d1 = self.api.peek_step(None, {"dir": ["next"]}, {})
+        self.assertTrue(d1.get("edge"))
+        _, d2 = self.api.peek_step(None, {"dir": ["prev"]}, {})
+        self.assertTrue(d2.get("edge"))
 
     def test_current_missing_target(self):
         peek.CURRENT.update(path="", at=0.0)

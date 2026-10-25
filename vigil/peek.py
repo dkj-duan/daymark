@@ -163,6 +163,49 @@ def peek_context() -> bool:
         return False
 
 
+def neighbor(path: str, listing: list[str], direction: int) -> str | None:
+    """当前文件在目录清单里的邻项（纯函数，可单测）。
+
+    listing 应为已排序的文件名清单；首尾停住不循环（Quick Look 同款）。
+    当前文件不在清单里（刚被改名/删除）时按字母序就近定位，保证能继续切。"""
+    if not listing or not path:
+        return None
+    import os as _os
+    name = _os.path.basename(path)
+    names = sorted(_os.path.basename(x) for x in listing)
+    try:
+        i = names.index(name)
+    except ValueError:
+        # 当前文件不在清单（刚被改名/删除）：next 取第一个字母序靠后的，
+        # prev 取最后一个靠前的——就近定位本身就是目标，不再 ±1
+        later = [n for n in names if n > name]
+        earlier = [n for n in names if n < name]
+        if direction > 0:
+            return _os.path.join(_os.path.dirname(path), later[0]) if later else None
+        return _os.path.join(_os.path.dirname(path), earlier[-1]) if earlier else None
+    j = i + (1 if direction > 0 else -1)
+    if j < 0 or j >= len(names):
+        return None
+    return _os.path.join(_os.path.dirname(path), names[j])
+
+
+def step_file(direction: int) -> str | None:
+    """取当前预览文件的同目录邻项（工作线程/HTTP 上下文调用）。
+
+    清单 = 父目录下全部文件（目录不列，与 Explorer 的文件行对齐），
+    名称排序；预览窗的会话白名单在调用方按需登记新文件。"""
+    path = CURRENT.get("path") or ""
+    if not path or not os.path.isfile(path):
+        return None
+    parent = os.path.dirname(path)
+    try:
+        listing = [os.path.join(parent, n) for n in os.listdir(parent)
+                   if os.path.isfile(os.path.join(parent, n))]
+    except OSError:
+        return None
+    return neighbor(path, listing, direction)
+
+
 def selected_file() -> str | None:
     """前台资源管理器里选中的第一个文件（多选取第一个）。
 
