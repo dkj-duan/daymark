@@ -27,6 +27,14 @@ class PeekPopup:
         peek_mod.set_dismiss(self._inner.hide)
 
     def show(self):
+        # 注册自己的窗口句柄：peek_context 据此放行「前台是预览窗」的
+        # 空格（媒体播放暂停归页面，钩子绝不吃）。
+        try:
+            from ..desktop.win32 import window_hwnd
+            peek_mod.set_own_hwnd(
+                window_hwnd(self._inner._win) if self._inner._win else None)
+        except Exception:
+            log.debug("注册预览窗句柄失败", exc_info=True)
         path = peek_mod.selected_file()
         if not path:
             # 钩子层已确认在资源管理器文件列表里——这里拿不到多半是选中为空
@@ -38,8 +46,8 @@ class PeekPopup:
             peek_mod.CURRENT.update(path=path, at=time.time())
         if self._inner._onscreen:
             if same:
-                self._inner.hide()       # 同文件再按一次空格 = 收起（Quake 切换）
-                return
+                return       # 同文件：空格在 Explorer 侧本无副作用，吞掉即止
+                             # （收起只留 Esc——空格是媒体播放暂停，用户口径）
             # 换了文件：不经过 show()（它对在屏窗口是切换语义）。**不走
             # evaluate_js 派发事件**——pywebview 隐藏/复用窗上 evaluate_js
             # 可能丢包或永不返回（96bb6617 同族事故），第二次换文件就会

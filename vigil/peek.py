@@ -28,6 +28,15 @@ CURRENT: dict = {"path": "", "at": 0.0}
 # 焦点与 pywebview 桥，是复用窗焦点丢失时仍然可靠的独立通道。
 _dismiss_cb = None
 
+# 自己预览窗的句柄（PeekPopup 注册）：前台是它时空格必须放行给页面
+# （视频/音频的播放暂停）——不注册这条，预览悬浮在资源管理器上方时
+# 钩子会按「前台是 Explorer」吞键触发 Quake 收起（2026-10-25 真机）。
+_OWN_HWND = {"hwnd": None}
+
+
+def set_own_hwnd(hwnd) -> None:
+    _OWN_HWND["hwnd"] = hwnd
+
 
 def set_dismiss(fn) -> None:
     global _dismiss_cb
@@ -91,13 +100,29 @@ class _GUI_THREAD_INFO(ctypes.Structure):
                 ("rcCaret", ctypes.c_long * 4)]
 
 
+def should_swallow(fg: int, fg_class: str, focus_class: str) -> bool:
+    """钩子侧吞键判定（纯函数，peek_context 组装实参）。
+
+    吞掉空格 = 触发预览，只在「前台是资源管理器文件列表」时成立：
+    - 前台是自己的预览窗：放行——空格归页面（媒体播放暂停/翻页），
+      钩子绝不吃它（否则预览开着按空格永远到不了视频）；
+    - 焦点控件是编辑类（搜索框/重命名/地址栏）：放行——空格在打字；
+    - 拿不到焦点细节：按前台是资源管理器吞（宁可多触发一次空预览，
+      也不能让 Space 永远没反应）。"""
+    if fg_class not in _EXPLORER_CLASSES:
+        return False
+    if fg and fg == _OWN_HWND["hwnd"]:
+        return False
+    if focus_class and focus_class in _EDIT_CLASSES:
+        return False
+    return True
+
+
 def peek_context() -> bool:
     """Space 该不该触发预览：前台是资源管理器，且焦点在文件列表。
 
     只做 ctypes 级判定（微秒级）——这个函数跑在低级键盘钩子回调里，
-    阻塞会拖慢全系统的键盘响应；COM 取选中项在触发后的工作线程做。
-    拿不到焦点细节时按「前台是资源管理器」放行（宁可多触发一次空预览，
-    也不能因为判定失败让 Space 永远没反应）。"""
+    阻塞会拖慢全系统的键盘响应；COM 取选中项在触发后的工作线程做。"""
     if os.name != "nt":
         return False
     try:
@@ -107,16 +132,15 @@ def peek_context() -> bool:
             return False
         cls = ctypes.create_unicode_buffer(64)
         u32.GetClassNameW(hwnd, cls, 64)
-        if cls.value not in _EXPLORER_CLASSES:
-            return False
         gti = _GUI_THREAD_INFO()
         gti.cbSize = ctypes.sizeof(gti)
         tid = u32.GetWindowThreadProcessId(hwnd, None)
-        if not u32.GetGUIThreadInfo(tid, ctypes.byref(gti)) or not gti.hwndFocus:
-            return True
-        fcls = ctypes.create_unicode_buffer(64)
-        u32.GetClassNameW(gti.hwndFocus, fcls, 64)
-        return fcls.value not in _EDIT_CLASSES
+        focus_cls = ""
+        if u32.GetGUIThreadInfo(tid, ctypes.byref(gti)) and gti.hwndFocus:
+            fcls = ctypes.create_unicode_buffer(64)
+            u32.GetClassNameW(gti.hwndFocus, fcls, 64)
+            focus_cls = fcls.value
+        return should_swallow(hwnd, cls.value, focus_cls)
     except Exception:
         return False
 

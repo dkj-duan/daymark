@@ -45,6 +45,32 @@ class ClassifyTest(unittest.TestCase):
 
 
 
+class ShouldSwallowTest(unittest.TestCase):
+    """钩子吞键判定（纯函数）：只吞「资源管理器文件列表」的空格。
+
+    预览窗自己的前台必须放行——否则预览悬浮在 Explorer 上方时钩子按
+    「前台是 Explorer」吞键触发 Quake 收起，空格永远到不了视频
+    （2026-10-25 真机）。收起只留 Esc（用户口径）。"""
+
+    def test_explorer_file_list_swallowed(self):
+        self.assertTrue(peek.should_swallow(111, "CabinetWClass", "DirectUIHWND"))
+
+    def test_explorer_edit_focus_released(self):
+        self.assertFalse(peek.should_swallow(111, "CabinetWClass", "Edit"))
+
+    def test_other_app_released(self):
+        self.assertFalse(peek.should_swallow(222, "Chrome_WidgetWin_1", ""))
+        self.assertFalse(peek.should_swallow(222, "Notepad", "Edit"))
+
+    def test_own_preview_window_released(self):
+        """前台是自己的预览窗：空格归页面（媒体播放暂停），不吞。"""
+        peek.set_own_hwnd(333)
+        self.addCleanup(peek.set_own_hwnd, None)
+        self.assertFalse(peek.should_swallow(333, "CabinetWClass", ""))
+        # 别的 Explorer 照常吞
+        self.assertTrue(peek.should_swallow(111, "CabinetWClass", ""))
+
+
 class PeekApiTest(unittest.TestCase):
 
     def setUp(self):
