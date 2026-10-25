@@ -1,12 +1,60 @@
-import React from 'react';
-import { Button, Input, InputNumber, Progress, Switch } from 'antd';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Button, Input, InputNumber, Popconfirm, Progress, Switch, message } from 'antd';
+import { DeleteOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
   CloudDownloadOutlined, CloudServerOutlined, CloudUploadOutlined,
 } from '@ant-design/icons';
+import { api } from '../../../lib/api.js';
 import { GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 
+/* 云端设备列表 + 失效附件清理（本组件自治：不动 SettingsPage 的状态线） */
+function useSyncMaintenance(configured) {
+  const [devices, setDevices] = useState(null);   // null = 未加载
+  const [busy, setBusy] = useState('');
+  const loadDevices = useCallback(async () => {
+    setBusy('devices');
+    try {
+      const d = await api('GET', '/api/sync/devices');
+      setDevices(d.devices || []);
+    } catch (e) {
+      message.error(e.message || '列举云端设备失败');
+    } finally {
+      setBusy('');
+    }
+  }, []);
+  useEffect(() => { if (configured) loadDevices(); }, [configured, loadDevices]);
+  const deleteDevice = useCallback(async (device) => {
+    setBusy(device);
+    try {
+      await api('POST', '/api/sync/devices/delete', { device });
+      message.success(`已删除 ${device} 的云端快照`);
+      await loadDevices();
+    } catch (e) {
+      message.error(e.message || '删除失败');
+    } finally {
+      setBusy('');
+    }
+  }, [loadDevices]);
+  const giveUpBlobs = useCallback(async () => {
+    setBusy('giveup');
+    try {
+      const d = await api('POST', '/api/sync/blobs/give-up');
+      message.success(d.marked
+        ? `已标记 ${d.marked} 个失效附件，不再重试`
+        : '没有可标记的失效附件');
+    } catch (e) {
+      message.error(e.message || '操作失败');
+    } finally {
+      setBusy('');
+    }
+  }, []);
+  return { devices, busy, loadDevices, deleteDevice, giveUpBlobs };
+}
+
 export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty, syncSk, setSyncSk, setSyncSkDirty, syncBusy, syncAction, doDiscover, doCleanCloud, syncStatus }) {
+  const { devices, busy, loadDevices, deleteDevice, giveUpBlobs } =
+    useSyncMaintenance(!!syncStatus?.configured);
   return (
     <div className="set-panel card">
       <PanelHead icon={<CloudServerOutlined />} color="ico-cyan" title="云同步（多设备）" desc="笔记、附件与热榜收藏存到你自己的阿里云 OSS 桶，日迹官方不经手数据" />
@@ -66,6 +114,49 @@ export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty
                           onChange={(e) => { setSyncSk(e.target.value); setSyncSkDirty(true); }} />
         </SettingRow>
       </SettingRows>
+
+      {!!syncStatus?.configured && (
+        <>
+          <GroupHead title="失效附件" desc="云端已不存在的附件记录（来源文件被删除或从未上传成功），不会影响其它数据" />
+          <SettingRows>
+            <SettingRow label="补拉失败清理" hint="每轮同步都在重试的 404 附件；标记后不再重试，附件卡片会显示「云端已不存在」（手动点「拉取」仍可救回）">
+              <Button size="small" loading={busy === 'giveup'} onClick={giveUpBlobs}>
+                标记失效附件（{(syncStatus?.blob_states?.gone ?? 0)} 个已标记）
+              </Button>
+            </SettingRow>
+          </SettingRows>
+          <GroupHead title="云端设备" desc="同一空间 ID 下有过快照的设备；换机 / 重装后可删除旧设备的快照" />
+          <SettingRows>
+            <SettingRow label="设备列表">
+              <Button size="small" loading={busy === 'devices'} onClick={loadDevices}>刷新</Button>
+            </SettingRow>
+            {!!devices?.length && (
+              <SettingRow label="">
+                <div className="sf-note" style={{ width: '100%' }}>
+                  {devices.map((d) => (
+                    <div key={d.device} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '2px 0' }}>
+                      <span style={{ fontWeight: d.self ? 600 : 400 }}>
+                        {d.device}{d.self ? '（本机）' : ''}
+                      </span>
+                      <span style={{ flex: 1 }} />
+                      {!d.self && (
+                        <Popconfirm title={`删除 ${d.device} 的云端快照？`}
+                                    description="该设备的同步历史将不再对其它设备可见；设备下次上传时会重建。"
+                                    okText="删除" cancelText="取消"
+                                    okButtonProps={{ danger: true }}
+                                    onConfirm={() => deleteDevice(d.device)}>
+                          <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                                  loading={busy === d.device} title="删除该设备的云端快照" />
+                        </Popconfirm>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </SettingRow>
+            )}
+          </SettingRows>
+        </>
+      )}
 
       <GroupHead title="手动同步" desc="不等自动同步间隔，点一次传一次" />
       <SettingRows>

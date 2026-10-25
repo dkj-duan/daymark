@@ -36,6 +36,51 @@ def mkrow(uid, rev_at, device, title="t", body="b", deleted=None):
             "created_at": rev_at, "updated_at": rev_at, "deleted_at": deleted}
 
 
+class BlobGoneTerminalTest(unittest.TestCase):
+    """补拉 404 的收敛：gone 终态不再进补拉队列、快照不再携带（孤儿
+    元数据此前在设备间无限传染重试）；手动点「拉取」仍可救回。"""
+
+    def _st(self):
+        import tempfile
+        from vigil.storage import Storage
+        td = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(td, True))
+        return Storage(td + "/t.db")
+
+    def test_gone_excluded_from_pending_and_snapshot(self):
+        st = self._st()
+        st.ensure_blob("aa" * 32, size=10)
+        st.blob_mark_gone("aa" * 32, "云端下载 404 （…）：对象或桶不存在")
+        self.assertEqual(st.pending_download_blobs(), [])
+        self.assertEqual([b["sha256"] for b in st.snapshot_rows()["blobs"]], [])
+        counts = st.blob_state_counts()
+        self.assertEqual(counts["gone"], 1)
+
+    def test_gone_recoverable_by_manual_request(self):
+        st = self._st()
+        st.ensure_blob("bb" * 32, size=10)
+        st.blob_mark_gone("bb" * 32, "404")
+        self.assertTrue(st.request_blob_download("bb" * 32))
+        self.assertEqual(len(st.pending_download_blobs()), 1)
+
+    def test_give_up_marks_only_404_errors(self):
+        st = self._st()
+        for sha, err in (("cc" * 32, "云端下载 404 （…）：对象或桶不存在"),
+                         ("dd" * 32, "连接超时")):
+            st.ensure_blob(sha, size=1)
+            st.blob_download_fail(sha, err)
+        n = st.blob_give_up_missing()
+        self.assertEqual(n, 1)               # 只有 404 被标记，超时继续退避
+        # 404 行已是 gone：不进补拉队列、不进快照（不再传染）；
+        # 超时行保持 error 退避（退避到期后回队列重试）
+        self.assertEqual([b["sha256"] for b in st.snapshot_rows()["blobs"]],
+                         ["dd" * 32])
+        row = st._fetch_one(
+            "SELECT download_state FROM blobs WHERE sha256 = ?", ("dd" * 32,))
+        self.assertEqual(row["download_state"], "error")
+        self.assertEqual(st.blob_state_counts()["gone"], 1)
+
+
 class MergeRowsTest(unittest.TestCase):
     U = "note-uid-1"
 

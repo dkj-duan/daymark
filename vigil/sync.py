@@ -522,7 +522,7 @@ def process_download_queue(storage, client, cfg: dict) -> dict:
         return {}
     total = sum((b["size"] or 0) for b in blobs)
     done = 0
-    fetched = failed = 0
+    fetched = failed = gone = 0
     data_dir = notes_mod.data_dir_of(storage)
     tmp_dir = os.path.join(data_dir, "notes", "tmp")
     os.makedirs(tmp_dir, exist_ok=True)
@@ -559,9 +559,19 @@ def process_download_queue(storage, client, cfg: dict) -> dict:
             fetched += 1
             log.info("附件已补拉 %s（%s 字节）", b["sha256"][:12], b["size"])
         except Exception as e:
-            storage.blob_download_fail(b["sha256"], str(e))
+            msg = str(e)
+            # 云端明确 404（对象从没传上去过或已被删除）：落 gone 终态，
+            # 不再进补拉队列、不再随快照传染给别的设备——这批孤儿元数据
+            # 之前每轮同步都重试一遍并 404，指数退避到 1 小时也永不收敛
+            if "404" in msg or "对象或桶不存在" in msg:
+                storage.blob_mark_gone(b["sha256"], msg)
+                gone += 1
+                log.warning("附件补拉 404，标记失效不再重试 %s：%s",
+                            b["sha256"][:12], msg)
+            else:
+                storage.blob_download_fail(b["sha256"], msg)
             failed += 1
-            log.warning("附件补拉失败 %s：%s", b["sha256"][:12], e)
+            log.warning("附件补拉失败 %s：%s", b["sha256"][:12], msg)
             try:
                 os.remove(tmp)
             except OSError as e:
@@ -570,8 +580,11 @@ def process_download_queue(storage, client, cfg: dict) -> dict:
         done = base + (b["size"] or 0)
     set_progress(kind="download", status="done", phase="done", percent=100,
                  bytes_done=total, bytes_total=max(total, 1),
-                 message=f"补拉完成 {fetched} 个" + (f"，失败 {failed} 个" if failed else ""))
-    return {"downloaded": fetched, "download_failed": failed}
+                 message=(f"补拉完成 {fetched} 个"
+                 + (f"，失败 {failed} 个" if failed else "")
+                 + (f"，失效标记 {gone} 个" if gone else "")))
+    return {"downloaded": fetched, "download_failed": failed,
+            "download_gone": gone}
 
 
 def run_once(storage, kind: str, client=None) -> dict:

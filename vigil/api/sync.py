@@ -5,12 +5,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from .common import (
     ApiError,
     _clamp_int,
 )
+
+log = logging.getLogger("vigil.syncapi")
 
 
 class SyncApiMixin:
@@ -158,6 +161,65 @@ class SyncApiMixin:
             raise ApiError(400, str(e))
         n = sync_mod.clean_cloud(client, cfg)
         return 200, {"ok": True, "deleted": n}
+
+    def sync_blobs_cleanup(self, match, query, body):
+        """把「补拉 404」的失效附件记录标记为 gone（不再重试/不再传染）。
+
+        只动元数据不动任何用户内容：这些 blob 的字节在云端已不存在，
+        补拉永远失败；gone 行在附件卡片显示「云端已不存在」，手动点
+        「拉取」仍可救回。"""
+        from .. import sync as sync_mod
+        cfg = sync_mod.settings(self.storage)
+        if not sync_mod.cfg_ready(cfg)[0]:
+            raise ApiError(400, "请先配置云同步")
+        n = self.storage.blob_give_up_missing()
+        return 200, {"ok": True, "marked": n}
+
+    def sync_devices(self, match, query, body):
+        """云端设备快照列表（本机标注），供同步页的设备管理。"""
+        from .. import cloud
+        from .. import sync as sync_mod
+        cfg = self._sync_cfg_or_400()
+        try:
+            client = cloud.build_client(cfg)
+        except cloud.CloudError as e:
+            raise ApiError(400, str(e))
+        prefix = f"{sync_mod.root_prefix(cfg)}/devices/"
+        items = []
+        try:
+            for k in client.list_keys(prefix, limit=200):
+                device = k[len(prefix):]
+                items.append({
+                    "device": device,
+                    "self": device == sync_mod.device_id(self.storage),
+                })
+        except cloud.CloudError as e:
+            raise ApiError(502, f"列举云端设备失败：{e}")
+        items.sort(key=lambda x: (not x["self"], x["device"]))
+        return 200, {"ok": True, "devices": items}
+
+    def sync_device_delete(self, match, query, body):
+        """删除某台设备的云端快照（设备报废/重装后清册用）。本机快照不可删——
+        删了会在下次 push 重建，且本机同步游标会混乱。"""
+        from .. import cloud
+        from .. import sync as sync_mod
+        cfg = self._sync_cfg_or_400()
+        device = str(body.get("device") or "").strip()
+        if not device or "/" in device or ".." in device:
+            raise ApiError(400, "设备名无效")
+        if device == sync_mod.device_id(self.storage):
+            raise ApiError(400, "不能删除本机设备（先在其它设备上操作，或直接清空云端）")
+        try:
+            client = cloud.build_client(cfg)
+        except cloud.CloudError as e:
+            raise ApiError(400, str(e))
+        key = sync_mod.device_key(cfg, device)
+        try:
+            client.delete_object(key)
+        except cloud.CloudError as e:
+            raise ApiError(502, f"删除云端快照失败：{e}")
+        log.info("已删除云端设备快照：%s", device)
+        return 200, {"ok": True}
 
     def _submit_sync_job(self, kind: str) -> bool:
         """交给调度器的单飞同步线程。CLI 直跑模式没有调度器时同步执行。"""

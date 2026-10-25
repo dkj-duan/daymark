@@ -79,6 +79,35 @@ class BlobStorageMixin:
         self._execute("UPDATE blobs SET download_state = ?, last_error = ? WHERE sha256 = ?",
                       (state, error, sha256))
 
+    def blob_give_up_missing(self) -> int:
+        """一键清理：把补拉 404（云端已不存在）的失效行标记为 gone。
+        只认 404 特征错误——网络/签名等其它失败继续走退避重试。"""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT sha256, last_error FROM blobs "
+                "WHERE download_state IN ('pending', 'error', 'requested') "
+                "AND (last_error LIKE '%404%' OR last_error LIKE '%对象或桶不存在%')"
+            ).fetchall()
+            for r in rows:
+                self._db.execute(
+                    "UPDATE blobs SET download_state = 'gone', last_error = last_error, "
+                    "attempts = 0, next_at = 0 WHERE sha256 = ?", (r["sha256"],))
+            self._commit()
+            return len(rows)
+
+    def blob_mark_gone(self, sha256: str, error: str):
+        """补拉终态「云端已不存在」：OSS 明确 404 的行不再进补拉队列
+        （pending_download_blobs 只取 pending/error），快照也不再携带
+        （snapshot_rows 过滤 gone）——孤儿元数据不再在设备间传染重试。
+        行本身保留（附件卡片显示「云端已不存在」）；用户手动点「拉取」
+        可重置回 pending（request_blob_download 允许从 gone 恢复）。"""
+        with self._lock:
+            self._db.execute(
+                "UPDATE blobs SET download_state = 'gone', last_error = ?, "
+                "attempts = 0, next_at = 0 WHERE sha256 = ?",
+                (error[:500], sha256))
+            self._commit()
+
     def blob_download_fail(self, sha256: str, error: str):
         with self._lock:
             row = self._db.execute(
@@ -110,7 +139,8 @@ class BlobStorageMixin:
     def request_blob_download(self, sha256: str) -> bool:
         cur = self._execute(
             "UPDATE blobs SET download_state = 'pending', next_at = 0 "
-            "WHERE sha256 = ? AND download_state IN ('missing', 'error')", (sha256,))
+            "WHERE sha256 = ? AND download_state IN ('missing', 'error', 'gone')",
+            (sha256,))
         return cur.rowcount > 0
 
     def blob_state_counts(self) -> dict:
@@ -131,9 +161,13 @@ class BlobStorageMixin:
             r3 = self._db.execute(
                 "SELECT COUNT(*) AS n FROM blobs WHERE upload_state = 'remote'").fetchone()
             r4 = self._db.execute("SELECT COUNT(*) AS n FROM blobs").fetchone()
+            r5 = self._db.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM blobs "
+                "WHERE download_state = 'gone'").fetchone()
         return {"to_upload": r1["n"], "to_upload_bytes": r1["b"],
                 "to_download": r2["n"], "to_download_bytes": r2["b"],
-                "remote_ok": r3["n"], "total": r4["n"]}
+                "remote_ok": r3["n"], "total": r4["n"],
+                "gone": r5["n"], "gone_bytes": r5["b"]}
 
     def unreferenced_blobs(self) -> list:
         """refs 归零的 blob：附件或笔记删掉后留下的、还占着本机磁盘的孤儿。"""
