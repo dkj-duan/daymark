@@ -260,6 +260,9 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             popup = SnipTool()
         elif feature.key == "record":
             popup = RecordHotkey()
+        elif feature.key == "peek":
+            from .peek_window import PeekPopup
+            popup = PeekPopup(url, feature, _JsApi, _force_topmost)
         elif feature.is_main_panel:
             popup = MainPanelPopup(win_holder, _force_topmost, url=url)
         elif use_webview_gui:

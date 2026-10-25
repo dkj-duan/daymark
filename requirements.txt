@@ -41,4 +41,7 @@ cryptography>=42
 # zip / tar 系 / gz / bz2 / xz 走标准库，不受影响。
 # py7zr>=0.21
 
+
+comtypes>=1.4            # Quick Look 文件预览：读资源管理器选中项（缺包时该热键空转）
+
 # 桌面壳与可选能力见 requirements-desktop.txt（PySide/pywebview/ONNX/oss2…）

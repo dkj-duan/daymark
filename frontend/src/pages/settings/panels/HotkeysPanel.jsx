@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Tag } from 'antd';
+import { Switch, Tag } from 'antd';
 import { ThunderboltOutlined } from '@ant-design/icons';
 import { api } from '../../../lib/api.js';
 import { HotkeyRow, PanelHead } from '../fields.jsx';
@@ -151,6 +151,24 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
             onEnabled={(v) => applyHotkeyChange('files', { hotkey_enabled: v })}
             onCombo={(v) => applyHotkeyChange('files', { hotkey: v })}
           />
+          <div className="hotkey-row">
+            <div className="hotkey-row-label">
+              <div className="hotkey-row-title">文件预览</div>
+              <div className="hotkey-row-hint">
+                资源管理器里选中文件按空格 = Quick Look 预览（图片/视频/音频/PDF/文本；固定 Space）
+              </div>
+            </div>
+            <div className="hotkey-row-ctrl">
+              <Switch
+                size="small"
+                checked={filesCfg.peek_enabled !== false}
+                disabled={hotkeySaving}
+                onChange={(v) => applyHotkeyChange('files', { peek_enabled: v })}
+              />
+              <span className="hotkey-fixed">Space</span>
+              {hotkeySaving && <span style={{ fontSize: 12, color: 'var(--text3)' }}>保存中…</span>}
+            </div>
+          </div>
         </div>
         <div className="sf-note">
           支持组合键 / 单键 / 双击修饰键。改动后立即保存并生效，无需点击「保存设置」，重启桌面端也会保留；小窗需在桌面端运行。

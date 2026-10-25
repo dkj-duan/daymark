@@ -25,6 +25,7 @@ export default defineConfig({
         searchQuick: resolve(__dirname, 'search-quick.html'),
         notify: resolve(__dirname, 'notify.html'),
         ocrPanel: resolve(__dirname, 'ocr-panel.html'),
+        preview: resolve(__dirname, 'preview.html'),
       },
     },
   },

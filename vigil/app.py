@@ -15,6 +15,7 @@ from .web_pages import (  # noqa: F401  历史导入路径仍从 vigil.app 可�
     badge_svg,
     clipboard_page_html,
     ip_quick_page_html,
+    preview_page_html,
     quick_page_html,
     todo_quick_page_html,
     ssh_quick_page_html,
@@ -157,6 +158,8 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
                 return self._send_html(200, ip_quick_page_html())
             if path == "/search-quick":
                 return self._send_html(200, search_quick_page_html())
+            if path == "/preview":
+                return self._send_html(200, preview_page_html())
             if path in ("/", "/index.html"):
                 return self._static_file("index.html")
             if path == "/favicon.svg":

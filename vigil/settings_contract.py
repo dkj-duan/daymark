@@ -229,6 +229,8 @@ DEFAULTS: dict[str, Any] = {
         "content_budget_mb": 1024,
         "hotkey_enabled": True,
         "hotkey": "ctrl+alt+f",
+        # 资源管理器里选中文件按空格 = Quick Look 预览（PowerToys Peek 同款）
+        "peek_enabled": True,
     },
     # 人生进度页（#/life）。只存输入，全部计算在 vigil/life.py：
     # birth_day 空 = 还没填（页面给设置态，不画半条进度）；lifespan 只是「按人均
@@ -788,6 +790,7 @@ def files_view(stored: dict | None) -> dict:
         "roots": roots[:20],
         "auto_interval_min": _clamp_field(raw, "auto_interval_min", 0, 1440, 60),
         "custom_excludes": excludes,
+        "peek_enabled": bool(raw.get("peek_enabled", True)),
         "content_roots": content_roots[:20],
         "content_budget_mb": _clamp_field(raw, "content_budget_mb", 0, 65536, 1024),
         # 热键字段原样透传：files 域是整域覆盖保存，view 不带就会被静默抹掉

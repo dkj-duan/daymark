@@ -32,6 +32,11 @@ def quick_page_html() -> str:
     return _page_html("quick.html", _FALLBACK_QUICK_HTML)
 
 
+def preview_page_html() -> str:
+    """Quick Look 文件预览小窗：优先构建产物 static/preview.html。"""
+    return _page_html("preview.html", _FALLBACK_PREVIEW_HTML)
+
+
 def clipboard_page_html() -> str:
     """剪贴板历史小窗页：优先后端构建产物 static/clipboard.html（Ant Design）。"""
     return _page_html("clipboard.html", _FALLBACK_CLIPBOARD_HTML)
@@ -332,3 +337,11 @@ def badge_svg(label: str, state: str) -> str:
             f'fill="#344054">{html.escape(label)}</text>'
             f'<text x="{status_x}" y="18" font-family="system-ui,Segoe UI,sans-serif" font-size="12" '
             f'font-weight="600" fill="{color}">{text}</text></svg>')
+
+
+_FALLBACK_PREVIEW_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>日迹 · 预览</title>
+<style>body{font-family:system-ui,sans-serif;background:#fff;color:#1d2129;
+display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+.p{color:#86909c;font-size:13px}</style></head>
+<body><div class="p">预览组件未就绪（重新安装或重启应用）</div></body></html>"""

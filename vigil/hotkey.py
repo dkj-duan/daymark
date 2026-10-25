@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import threading
+import time
 from datetime import datetime
 
 log = logging.getLogger("vigil.hotkey")
@@ -62,6 +63,14 @@ def _record_hotkey_config(storage) -> tuple:
     enabled = bool(cfg.get("record_hotkey_enabled", True))
     combo = str(cfg.get("record_hotkey") or "ctrl+alt+r").strip().lower()
     return enabled, combo
+
+
+def _peek_hotkey_config(storage) -> tuple:
+    """文件预览热键（固定 Space，不可改组合——Space 就是 Quick Look 的肌肉
+    记忆；可关）。开关在「设置 → 文件」里。"""
+    cfg = storage.get_setting("files", {}) or {}
+    enabled = bool(cfg.get("peek_enabled", True))
+    return enabled, "space"
 
 
 def _ssh_hotkey_config(storage) -> tuple:
@@ -171,9 +180,15 @@ FEATURE_SEARCH = HotkeyFeature(
     # 底部示例和排序说明会被截掉（2026-10-20 用户反馈）。
     "/search-quick", "日迹 · 文件搜索", 720, 700, True)
 
+FEATURE_PEEK = HotkeyFeature(
+    "peek", "文件预览", _peek_hotkey_config, "space",
+    # 资源管理器里选中文件按空格 = Quick Look 预览（PowerToys Peek 同款）。
+    # 920×640：图片/视频 contain 预览 + 底部一条文件名/大小信息栏。
+    "/preview", "日迹 · 预览", 920, 640, True)
+
 FEATURES = (FEATURE_MAIN, FEATURE_QUICK, FEATURE_CLIPBOARD, FEATURE_TODO,
             FEATURE_PALETTE, FEATURE_SNIP, FEATURE_RECORD, FEATURE_SSH,
-            FEATURE_IP, FEATURE_SEARCH)
+            FEATURE_IP, FEATURE_SEARCH, FEATURE_PEEK)
 
 
 class QuickEntryPopup:
@@ -367,6 +382,121 @@ class _WinHotkeyThread:
     def stop(self):
         if self._tid:
             self._user32.PostThreadMessageW(self._tid, self.WM_QUIT, 0, 0)
+
+
+class _WinPeekThread:
+    """WH_KEYBOARD_LL 低级键盘钩子：Space 触发文件预览（ctypes，免 keyboard 库）。
+
+    空格是打字键，**条件吞键**：只有「前台是资源管理器且焦点在文件列表」
+    （peek_context 的微秒级判定）才吞掉并触发；其余场景一律
+    CallNextHookEx 原样放行——全局吞键是灾难。钩子回调里绝不碰 COM/磁盘
+    （阻塞钩子 = 拖慢全系统键盘）：取选中项与开窗都在工作线程。
+    长按空格的自动重复按 400ms 去抖（PowerToys Peek 是按住预览，我们是
+    点按切换，连发不该连触发）。
+    """
+
+    WH_KEYBOARD_LL = 13
+    WM_KEYDOWN = 0x0100
+    WM_SYSKEYDOWN = 0x0104
+    WM_QUIT = 0x0012
+    VK_SPACE = 0x20
+    LLKHF_INJECTED = 0x10
+    FIRE_DEBOUNCE = 0.4
+
+    def __init__(self, on_fire):
+        import ctypes
+        self._ct = ctypes
+        self._on_fire = on_fire
+        self._tid = None
+        self._failed = False
+        self._ready = threading.Event()
+        self._proc = None
+        self._last_fire = 0.0
+
+    @property
+    def ok(self) -> bool:
+        return True
+
+    def start(self) -> bool:
+        t = threading.Thread(target=self._run, name="vigil-hotkey-peek", daemon=True)
+        t.start()
+        if not self._ready.wait(3.0):
+            self._failed = True
+            log.warning("文件预览空格钩子 3 秒未就绪，按注册失败处理")
+        return not self._failed
+
+    def stop(self):
+        if self._tid:
+            self._ct.windll.user32.PostThreadMessageW(self._tid, self.WM_QUIT, 0, 0)
+
+    def _run(self):
+        ct = self._ct
+        from ctypes import wintypes
+        from . import peek as peek_mod
+        u32 = ct.windll.user32
+        k32 = ct.windll.kernel32
+        self._tid = k32.GetCurrentThreadId()
+
+        LRESULT = ct.c_ssize_t
+        HOOKPROC = ct.WINFUNCTYPE(LRESULT, ct.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+        class KBDLLHOOKSTRUCT(ct.Structure):
+            _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ct.c_size_t)]
+
+        u32.SetWindowsHookExW.restype = ct.c_void_p
+        u32.SetWindowsHookExW.argtypes = [ct.c_int, HOOKPROC, ct.c_void_p, wintypes.DWORD]
+        u32.UnhookWindowsHookEx.argtypes = [ct.c_void_p]
+        u32.CallNextHookEx.restype = LRESULT
+        u32.CallNextHookEx.argtypes = [ct.c_void_p, ct.c_int, wintypes.WPARAM, wintypes.LPARAM]
+
+        def _fire_async():
+            threading.Thread(target=self._safe_fire, daemon=True,
+                             name="vigil-peek-fire").start()
+
+        def proc(n_code, w_param, l_param):
+            try:
+                if n_code >= 0 and w_param in (self.WM_KEYDOWN, self.WM_SYSKEYDOWN):
+                    kb = ct.cast(l_param, ct.POINTER(KBDLLHOOKSTRUCT)).contents
+                    if kb.vkCode == self.VK_SPACE and not (kb.flags & self.LLKHF_INJECTED):
+                        if peek_mod.peek_context():
+                            now = time.monotonic()
+                            if now - self._last_fire >= self.FIRE_DEBOUNCE:
+                                self._last_fire = now
+                                _fire_async()
+                            return 1          # 吞掉：Explorer 列表里空格无原生行为
+                return u32.CallNextHookEx(None, n_code, w_param, l_param)
+            except Exception:
+                # 钩子回调异常绝不能外抛（外抛 = 键盘全僵），放行并留痕
+                log.debug("空格预览钩子回调异常（放行本次按键）", exc_info=True)
+                return u32.CallNextHookEx(None, n_code, w_param, l_param)
+
+        self._proc = HOOKPROC(proc)
+        hook = u32.SetWindowsHookExW(self.WH_KEYBOARD_LL, self._proc,
+                                     k32.GetModuleHandleW(None), 0)
+        if not hook:
+            self._failed = True
+            self._ready.set()
+            log.warning("文件预览空格钩子安装失败（被安全软件拦截？）")
+            return
+        self._ready.set()
+
+        class _MSG(ct.Structure):
+            _fields_ = [("hwnd", wintypes.HANDLE), ("message", wintypes.UINT),
+                        ("wParam", wintypes.WPARAM), ("lParam", wintypes.LPARAM),
+                        ("time", wintypes.DWORD),
+                        ("pt", wintypes.POINT), ("lPrivate", wintypes.LONG)]
+        msg = _MSG()
+        while u32.GetMessageW(ct.byref(msg), None, 0, 0) > 0:
+            pass
+        u32.UnhookWindowsHookEx(hook)
+
+    def _safe_fire(self):
+        try:
+            self._on_fire()
+        except Exception:
+            log.exception("文件预览触发失败")
 
 
 class _WinDoubleTapThread:
@@ -575,7 +705,12 @@ class HotkeyListener:
                 log.info("全局热键未启用（设置里可开启）")
                 return
             if os.name == "nt":
-                if is_double_combo(combo):
+                if combo == "space":
+                    # Space 不是组合键（RegisterHotKey 会全局吞键），走专用钩子
+                    impl = _WinPeekThread(self._fire)
+                    ok = impl.start()
+                    verb = "空格触发"
+                elif is_double_combo(combo):
                     impl = _WinDoubleTapThread(combo, self._fire)
                     ok = impl.start()
                     verb = "双击触发"

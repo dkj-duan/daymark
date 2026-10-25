@@ -60,12 +60,13 @@ class FeatureRegistryTest(unittest.TestCase):
     """功能热键定义：主面板 + 三个小窗 + 命令面板 + 截图/录制，默认热键彼此独立。"""
 
     def test_features_distinct_hotkeys(self):
-        from vigil.hotkey import FEATURE_PALETTE, FEATURE_RECORD, FEATURE_SEARCH
-        self.assertEqual(len(FEATURES), 10)
+        from vigil.hotkey import FEATURE_PALETTE, FEATURE_PEEK, FEATURE_RECORD, FEATURE_SEARCH
+        self.assertEqual(len(FEATURES), 11)
         combos = {f.default_hotkey for f in FEATURES}
         self.assertEqual(combos, {
             "ctrl+alt+h", "ctrl+alt+d", "ctrl+alt+v", "ctrl+alt+t", "ctrl+k",
             "ctrl+shift+s", "ctrl+alt+r", "ctrl+alt+s", "ctrl+alt+i", "ctrl+alt+f",
+            "space",
         })
         self.assertIs(FEATURES[0], FEATURE_MAIN)
         self.assertTrue(FEATURE_MAIN.is_main_panel)
@@ -84,9 +85,12 @@ class FeatureRegistryTest(unittest.TestCase):
         self.assertIs(FEATURES[9], FEATURE_SEARCH)
         self.assertEqual(FEATURE_SEARCH.path, "/search-quick")
         self.assertTrue(FEATURE_PALETTE.is_main_panel)  # 走主窗口 + 前端事件
+        self.assertIs(FEATURES[10], FEATURE_PEEK)
+        self.assertEqual(FEATURE_PEEK.path, "/preview")
+        self.assertEqual(FEATURE_PEEK.default_hotkey, "space")
         paths = {f.path for f in FEATURES if not f.is_main_panel}
         self.assertEqual(paths, {"/quick", "/clipboard", "/todo-quick", "/ssh-quick",
-                                 "/ip-quick", "/search-quick"})
+                                 "/ip-quick", "/search-quick", "/preview"})
 
     def test_fire_without_popup_is_noop(self):
         class DummyStorage:
