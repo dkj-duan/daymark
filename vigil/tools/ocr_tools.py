@@ -294,6 +294,22 @@ def _pin_edge_color(image):
         sum(c[i] for c in colors) // max(1, len(colors)) for i in range(3))
 
 
+def pin_copy_to_clipboard(image) -> bool:
+    """钉图同时写进系统剪贴板（钉住后可直接粘到别的应用，也进剪贴板历史）。
+
+    失败只记日志、不影响钉图本身；这里刻意不做「存文件兜底」——用户要的是
+    钉在桌面，悄悄往 Pictures 多写一张反而是惊吓（截图确认路径才需要那个兜底）。
+    """
+    from .. import clipboard
+    try:
+        if clipboard.write_image(image):
+            return True
+        log.warning("钉图写入剪贴板失败（钉图不受影响）")
+    except Exception:
+        log.warning("钉图写入剪贴板异常（钉图不受影响）", exc_info=True)
+    return False
+
+
 def pin_image(png: bytes, title: str = "截图钉住") -> dict:
     try:
         import tkinter as tk
@@ -302,6 +318,9 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
         raise OcrError(f"钉图需要 tkinter 与 Pillow：{e}", 400) from e
 
     orig = Image.open(io.BytesIO(png))
+    # 产品口径：钉住 = 钉到桌面 + 进剪贴板（两个入口——截图页与框选工具条——共用这里）；
+    # 剪贴板是否写成功回给界面，失败时别让用户以为复制好了
+    copied = pin_copy_to_clipboard(orig)
     try:
         import ctypes
         user32 = ctypes.windll.user32

@@ -412,6 +412,34 @@ class SnipClipboardNativeTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(len(saved), 1)
 
+    def test_pin_also_writes_clipboard(self):
+        """钉图 = 钉到桌面 + 进剪贴板（截图页与框选工具条共用 pin_image）。"""
+        from vigil import clipboard
+        calls = []
+        with unittest.mock.patch.object(
+                clipboard, "write_image",
+                side_effect=lambda img: calls.append(img) or True):
+            ok = ocr_tools.pin_copy_to_clipboard(object())
+        self.assertTrue(ok)
+        self.assertEqual(len(calls), 1)
+
+    def test_pin_clipboard_failure_does_not_save_file(self):
+        """钉图写剪贴板失败只记日志：不许像截图确认那样悄悄往 Pictures 落盘。"""
+        from vigil import clipboard
+        saved = []
+        with unittest.mock.patch.object(clipboard, "write_image", return_value=False), \
+                unittest.mock.patch.object(
+                    ocr_tools, "_save_image_file",
+                    side_effect=lambda img: saved.append(img) or "C:/x.png"):
+            ok = ocr_tools.pin_copy_to_clipboard(object())
+        self.assertFalse(ok)
+        self.assertEqual(saved, [])
+
+    def test_pin_image_contract_copies_to_clipboard(self):
+        import inspect
+        self.assertIn("pin_copy_to_clipboard(orig)",
+                      inspect.getsource(ocr_tools.pin_image))
+
     def test_copy_text_delegates_without_subprocess(self):
         from vigil import clipboard
         calls = []

@@ -170,9 +170,11 @@ export default function ScreenshotPage() {
     if (!img) return;
     setPinBusy(true);
     try {
-      await api('POST', '/api/ocr/pin', { image: img.split(',')[1] || '', title: '截图钉住' });
+      const r = await api('POST', '/api/ocr/pin', { image: img.split(',')[1] || '', title: '截图钉住' });
       setPinnedCount((n) => n + 1);
-      message.success('已钉到桌面（拖拽边角或滚轮缩放，双击图可关闭，也可在这里一键关闭全部钉图）');
+      message.success(r.clipboard
+        ? '已钉到桌面并复制到剪贴板（拖拽边角或滚轮缩放，双击图可关闭，也可在这里一键关闭全部钉图）'
+        : '已钉到桌面（剪贴板被占用，图片未复制；拖拽边角或滚轮缩放，双击图可关闭）');
     } catch (e) {
       message.error(e.message || '钉图失败');
     } finally {
