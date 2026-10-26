@@ -382,6 +382,79 @@ class OcrInstallApiTest(unittest.TestCase):
         self.assertIn("^/api/ocr/install$", inspect.getsource(api.Api.__init__))
 
 
+class OcrWarmUpTest(unittest.TestCase):
+    """桌面启动后台预热 RapidOCR：首个识字不再等引擎冷加载。
+    缺包/失败都只返回 False，绝不触发系统引擎兜底（会起 PowerShell）。"""
+
+    def test_skips_without_rapidocr(self):
+        with unittest.mock.patch.object(ocr_tools, "rapid_ocr_available",
+                                        return_value=False), \
+                unittest.mock.patch.object(
+                    ocr_tools, "_ocr_rapidocr",
+                    side_effect=AssertionError("缺包时不该调用识别引擎")):
+            self.assertFalse(ocr_tools.warm_up())
+
+    def test_prewarms_engine(self):
+        calls = []
+        with unittest.mock.patch.object(ocr_tools, "rapid_ocr_available",
+                                        return_value=True), \
+                unittest.mock.patch.object(
+                    ocr_tools, "_ocr_rapidocr",
+                    side_effect=lambda png: calls.append(png) or ""):
+            self.assertTrue(ocr_tools.warm_up())
+        self.assertEqual(len(calls), 1)
+        self.assertGreater(len(calls[0]), 8)      # 真的喂了一张 PNG
+
+    def test_failure_is_quiet(self):
+        with unittest.mock.patch.object(ocr_tools, "rapid_ocr_available",
+                                        return_value=True), \
+                unittest.mock.patch.object(ocr_tools, "_ocr_rapidocr",
+                                           side_effect=RuntimeError("boom")):
+            self.assertFalse(ocr_tools.warm_up())
+
+
+class OcrPanelStartupContractTest(unittest.TestCase):
+    """启动早期的识字结果窗契约（2026-10 用户反馈「启动后一段时间内点识字不出窗」）：
+
+    ① wv.start 还没跑起来时不许建 pywebview 子窗——它只会排进 children 队列，
+       等主窗 shown 才创建，摆位线程等不到句柄会让窗口永远隐藏；这时必须返回
+       None 走 Tk 兜底，保证文字一定显示出来。
+    ② 句柄等待要覆盖冷启动（主窗/WebView2 初始化慢），不许死守 5 秒。
+    ③ 桌面启动要后台预热 OCR 引擎，首个识字不再吃冷加载延迟。"""
+
+    def _read(self, *parts):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_opener_waits_for_gui_loop(self):
+        src = self._read("vigil", "desktop", "ocr_panel.py")
+        self.assertIn("_gui_loop_ready(webview)", src)
+        self.assertIn("return None", src)
+
+    def test_handle_wait_covers_cold_start(self):
+        import re
+        src = self._read("vigil", "desktop", "ocr_panel.py")
+        self.assertIn("int(PANEL_HANDLE_WAIT_SEC / 0.05)", src)
+        m = re.search(r"PANEL_HANDLE_WAIT_SEC\s*=\s*(\d+)", src)
+        self.assertIsNotNone(m, "句柄等待时长常量缺失")
+        self.assertGreaterEqual(int(m.group(1)), 20)
+
+    def test_desktop_warms_up_ocr_engine(self):
+        src = self._read("vigil", "desktop", "__init__.py")
+        self.assertIn("_ocr_tools.warm_up()", src)
+        self.assertIn("vigil-ocr-warm", src)
+
+    def test_show_panel_never_silently_drops_text(self):
+        """Tk 回调异常会被 Tkinter 吞进 stderr：show_ocr_panel 必须自己留痕，
+        并在结果窗不可用时把文字放进剪贴板。"""
+        src = self._read("vigil", "tools", "ocr_tools.py")
+        block = src.split("def show_ocr_panel", 1)[1].split("\n        def ", 1)[0]
+        self.assertIn("except Exception", block)
+        self.assertIn("_copy_text_clipboard(text)", block)
+        self.assertIn("log.exception", block)
+
+
 class SnipClipboardNativeTest(unittest.TestCase):
     """截图/识字的剪贴板写入必须走原生直写（clipboard.write_*），不许起子进程：
     曾经拉起 powershell.exe 写剪贴板，启动 + 加载 WinForms/Drawing 实测 0.5~1.5s，

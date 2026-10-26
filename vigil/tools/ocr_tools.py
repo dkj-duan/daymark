@@ -136,6 +136,28 @@ def rapid_ocr_text(data: bytes) -> str:
     return _ocr_rapidocr(data)
 
 
+def warm_up() -> bool:
+    """后台预热 RapidOCR（桌面启动后调一次）：首个识字不再等模型加载。
+
+    冷启动首调用要 import onnxruntime + 建三个 session（实测约 1s，机械盘/杀软
+    扫描时更久），而识字面板要等 OCR 完成才创建——启动早期第一次点识字会像
+    「没反应」（2026-10 用户反馈）。这里提前把引擎建好。
+    缺包/失败只记日志、返回 False，绝不触发系统引擎兜底（那会起 PowerShell）。"""
+    if not rapid_ocr_available():
+        log.info("未安装 RapidOCR，跳过 OCR 预热（首字仍会尝试系统引擎）")
+        return False
+    try:
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (12, 12), "white").save(buf, format="PNG")
+        _ocr_rapidocr(buf.getvalue())
+        log.info("OCR 引擎预热完成")
+        return True
+    except Exception:
+        log.warning("OCR 引擎预热失败（首次识字可能变慢）", exc_info=True)
+        return False
+
+
 def _ocr_winocr(png: bytes) -> str:
     import winocr
     from PIL import Image
@@ -572,7 +594,7 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
             gc.collect()
 
     threading.Thread(target=_open, name="vigil-pin", daemon=True).start()
-    return {"ok": True, "w": img.size[0], "h": img.size[1]}
+    return {"ok": True, "w": img.size[0], "h": img.size[1], "clipboard": copied}
 
 
 def close_all_pins() -> dict:
@@ -2721,13 +2743,20 @@ class SnipTool:
             canvas.itemconfig(size_t, text="识别中…")
 
             def work():
+                t0 = time.perf_counter()
+                sel = st.get("sel") or {}
                 try:
                     r = ocr_image(_img_bytes(render_final()))
                     text, err = r.get("text") or "", ""
+                    engine = r.get("engine") or "?"
                 except Exception as e:
                     log.exception("识字识别失败")
-                    text, err = "", str(e)
-                log.info("识字完成：chars=%d%s", len(text),
+                    text, err, engine = "", str(e), "-"
+                # 引擎/耗时/选区尺寸都记上：只写 chars 时「为什么没字」无从排查
+                # （2026-10 启动早期识字失败，日志只有一行 chars=0）
+                log.info("识字完成：chars=%d engine=%s 耗时=%.2fs 选区=%sx%s%s",
+                         len(text), engine, time.perf_counter() - t0,
+                         sel.get("w", 0), sel.get("h", 0),
                          f"（{err}）" if err else "")
                 try:
                     root.after(0, lambda: show_ocr_panel(text, err))
@@ -2757,28 +2786,40 @@ class SnipTool:
                              daemon=True).start()
 
         def show_ocr_panel(text, err):
-            st["ocr_busy"] = False
-            s = st["sel"]
-            if s:
-                canvas.itemconfig(size_t,
-                                  text=f"{s['w']} × {s['h']}")
-            w, h = 480, min(440, max(200, int(vh * 0.42)))
-            px = min(max(8, (s or {}).get("x", vw // 2) + (s or {}).get("w", 0) + 16),
-                     vw - w - 8)
-            py = max(8, min((s or {}).get("y", 0), vh - h - 8))
-            # 选区坐标是画布坐标（相对虚拟屏原点），结果窗要屏幕坐标——
-            # 多显示器虚拟原点 (vx,vy) 可能为负（副屏在主屏左/上），漏加偏移
-            # 结果窗就不跟着截图走，直接被甩到另一块屏（与 open_text_editor
-            # 同一约定）。坐标在这一处折算，antd 小窗 / Tk 兜底两条路共用。
-            old = st.get("panel")
-            if old is not None:
-                try:
-                    old.close()
-                except Exception as e:
-                    log.debug("关闭旧 OCR 面板失败（重开前兜底）：%s", e)
-            st["panel"] = _open_result_panel(text, err, {
-                "x": px + vx, "y": py + vy, "w": w, "h": h,
-                "parent": root})
+            try:
+                st["ocr_busy"] = False
+                s = st["sel"]
+                if s:
+                    canvas.itemconfig(size_t,
+                                      text=f"{s['w']} × {s['h']}")
+                w, h = 480, min(440, max(200, int(vh * 0.42)))
+                px = min(max(8, (s or {}).get("x", vw // 2) + (s or {}).get("w", 0) + 16),
+                         vw - w - 8)
+                py = max(8, min((s or {}).get("y", 0), vh - h - 8))
+                # 选区坐标是画布坐标（相对虚拟屏原点），结果窗要屏幕坐标——
+                # 多显示器虚拟原点 (vx,vy) 可能为负（副屏在主屏左/上），漏加偏移
+                # 结果窗就不跟着截图走，直接被甩到另一块屏（与 open_text_editor
+                # 同一约定）。坐标在这一处折算，antd 小窗 / Tk 兜底两条路共用。
+                old = st.get("panel")
+                if old is not None:
+                    try:
+                        old.close()
+                    except Exception as e:
+                        log.debug("关闭旧 OCR 面板失败（重开前兜底）：%s", e)
+                st["panel"] = _open_result_panel(text, err, {
+                    "x": px + vx, "y": py + vy, "w": w, "h": h,
+                    "parent": root})
+                if st["panel"] is None and text:
+                    # antd 小窗与 Tk 兜底都没成：文字放进剪贴板，绝不静默丢结果
+                    _copy_text_clipboard(text)
+                    log.warning("识字结果窗不可用，识别文本已放入剪贴板")
+            except Exception:
+                # Tk 回调里的异常会被 Tkinter 吞进 stderr（日志里什么都没有），
+                # 用户看到的就是「点了识字没反应」——必须留痕并把文字兜底交付
+                log.exception("识字结果窗显示失败")
+                st["ocr_busy"] = False
+                if text:
+                    _copy_text_clipboard(text)
 
         def do_pin():
             if not has_sel():

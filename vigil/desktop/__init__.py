@@ -245,6 +245,19 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     _ocr_tools.set_translator(
         lambda text: _translate.translate_text(storage, text))
 
+    # OCR 引擎后台预热：启动早期第一次识字不必再等 RapidOCR/onnxruntime 冷加载
+    # （冷加载期间点识字，结果窗要等 OCR 完才创建，看起来就是「没反应」）。
+    # 延后两秒再起，别和 WebView2/主窗初始化抢 CPU。
+    def _warm_ocr_engine():
+        time.sleep(2.0)
+        try:
+            _ocr_tools.warm_up()
+        except Exception:
+            log.warning("OCR 预热线程异常（不影响识字功能）", exc_info=True)
+
+    threading.Thread(target=_warm_ocr_engine, name="vigil-ocr-warm",
+                     daemon=True).start()
+
     # 功能热键：主面板呼出 + 三个小窗；popup 先于 start 注入
     hotkey_listeners = []
     feature_popups = {}

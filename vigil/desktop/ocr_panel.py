@@ -26,8 +26,19 @@ log = logging.getLogger("vigil.desktop.ocr_panel")
 
 PANEL_WIDTH = 480          # 与 Tk 兜底一致的默认宽（CSS px）
 PANEL_MAX_H = 440
+PANEL_HANDLE_WAIT_SEC = 30  # 等窗口句柄：冷启动主窗/WebView2 初始化可能远超 5s
 BG_LIGHT = "#ffffff"       # base.css [data-theme=light] --card（防渲染前露白）
 BG_DARK = "#1f1f1f"        # base.css [data-theme=dark] --card
+
+
+def _gui_loop_ready(webview) -> bool:
+    """pywebview 的 GUI 循环是否已经跑起来（wv.start 内部才会设置 guilib）。
+
+    启动早期（还没执行到 wv.start）创建的窗口只会被排进 children 队列，等主窗
+    shown 后才真正创建；这段时间 _place 等不到句柄，窗就永远隐藏——用户看到
+    的是「点识字没反应」（2026-10 用户反馈：启动后一段时间内识字都不出窗）。
+    没就绪时返回 False，让调用方改用 Tk 兜底，先把文字显示出来。"""
+    return getattr(webview, "guilib", None) is not None
 
 
 class _PanelApi:
@@ -92,6 +103,12 @@ def open_ocr_panel(base_url, theme_getter=None):
     def opener(text, err, geom):
         import webview
 
+        if not _gui_loop_ready(webview):
+            # 主窗口/WebView2 还在初始化：这时建子窗要等主窗 shown 才真正创建，
+            # 摆位线程等不到句柄会让窗口永远隐藏。直接退回 Tk 面板，文字不丢。
+            log.warning("桌面 GUI 循环尚未就绪，识字结果窗改用 Tk 兜底")
+            return None
+
         try:
             theme = "dark" if (theme_getter and theme_getter() == "dark") else "light"
         except Exception:
@@ -135,7 +152,10 @@ def _place(panel, win, x, y, w, h):
         u32 = ctypes.windll.user32
 
         raw = None
-        for _ in range(100):          # 最多等 5 秒：覆盖 wv.start() 尚未执行的启动竞态
+        # 冷启动时主窗/WebView2 初始化会拖慢子窗创建，原来只等 5 秒：
+        # 超时后窗口永远隐藏，日志只有一条 warning（用户看到「识字没反应」）。
+        # 改成等 30 秒——多等一会总比把识别结果丢了强。
+        for _ in range(int(PANEL_HANDLE_WAIT_SEC / 0.05)):
             if panel._closed:
                 return                # 等句柄期间已被收尾关掉
             raw = window_hwnd(win)
@@ -143,7 +163,8 @@ def _place(panel, win, x, y, w, h):
                 break
             _time.sleep(0.05)
         if not raw:
-            log.warning("识别结果窗句柄未就绪，放弃摆位（窗不会显示）")
+            log.warning("识别结果窗句柄 %.0fs 内未就绪，放弃摆位（窗不会显示）",
+                        PANEL_HANDLE_WAIT_SEC)
             return
         # 物理尺寸 = CSS × dpr（页面按 CSS px 设计，窗口按 dpr 放大）。
         # dpr 必须走 Win32 GetDpiForWindow——pywebview 的 evaluate_js 在隐藏窗上

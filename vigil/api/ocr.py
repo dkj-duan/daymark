@@ -4,7 +4,20 @@
 """
 from __future__ import annotations
 
+import logging
+import time
+
 from .common import ApiError, _clamp_int
+
+log = logging.getLogger("vigil.api.ocr")
+
+
+def _log_ocr(tag: str, png: bytes, r: dict, t0: float) -> None:
+    """页面侧 OCR 留痕（引擎/耗时/图大小）：截图页此前完全没有日志，
+    「识字没效果」时无从判断是没识别、还是根本没跑到 OCR。"""
+    log.info("%s：chars=%d engine=%s 耗时=%.2fs 图=%dB", tag,
+             len(r.get("text") or ""), r.get("engine") or "?",
+             time.perf_counter() - t0, len(png or b""))
 
 
 def _q_str(query: dict, key: str, default: str = "") -> str:
@@ -44,10 +57,13 @@ class OcrApiMixin:
             raise ApiError(e.status, e.message) from e
         out = {"ok": True, "image": ocr_tools.png_to_base64(png), "bytes": len(png)}
         if do_ocr:
+            t0 = time.perf_counter()
             try:
                 r = ocr_tools.ocr_image(png)
+                _log_ocr("截全屏识字", png, r, t0)
                 out.update({"text": r.get("text") or "", "engine": r.get("engine")})
             except ocr_tools.OcrError as e:
+                log.warning("截全屏识字失败：%s", e.message)
                 out.update({"text": "", "ocr_error": e.message})
         return 200, out
 
@@ -57,7 +73,9 @@ class OcrApiMixin:
         raw = body.get("image") or body.get("data") or ""
         try:
             png = ocr_tools.base64_to_bytes(raw)
+            t0 = time.perf_counter()
             r = ocr_tools.ocr_image(png)
+            _log_ocr("图片识字", png, r, t0)
         except ocr_tools.OcrError as e:
             raise ApiError(e.status, e.message) from e
         return 200, {"ok": True, **r}
@@ -90,12 +108,14 @@ class OcrApiMixin:
             return 200, {"ok": False, "cancelled": True}
         png = r["png"]
         out = {"ok": True, "image": ocr_tools.png_to_base64(png), "bytes": len(png)}
-        text, engine, ocr_ms = "", "", 0
+        t0 = time.perf_counter()
         try:
             rr = ocr_tools.ocr_image(png)
-            text, engine = rr.get("text") or "", rr.get("engine") or ""
-            out.update({"text": text, "engine": engine})
+            _log_ocr("框选识字", png, rr, t0)
+            out.update({"text": rr.get("text") or "",
+                        "engine": rr.get("engine") or ""})
         except ocr_tools.OcrError as e:
+            log.warning("框选识字失败：%s", e.message)
             out.update({"text": "", "ocr_error": e.message})
         return 200, out
 
