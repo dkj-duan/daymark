@@ -23,7 +23,7 @@ import threading
 import time
 import urllib.parse
 
-from . import report_period
+from . import pinyin_text, report_period
 
 log = __import__("logging").getLogger("vigil.launcher")
 
@@ -95,8 +95,10 @@ def scan_apps(roots=None, force=False) -> list:
                     key = stem.lower()
                     if key in seen:
                         continue
+                    py_initials, pinyin = pinyin_text.pinyin_forms(stem)
                     seen[key] = {"name": stem, "path": os.path.join(dirpath, name),
-                                 "initials": _initials(stem)}
+                                 "initials": _initials(stem),
+                                 "pinyin": pinyin, "pinyin_initials": py_initials}
         except OSError:
             continue
     items = sorted(seen.values(), key=lambda a: a["name"].lower())
@@ -106,10 +108,13 @@ def scan_apps(roots=None, force=False) -> list:
     return items
 
 
-def _score(name: str, q: str, initials: str = ""):
-    """简单匹配评分：前缀 > 词首 > 子串 > 首字母缩写；不命中返回 None。小写比较。
+def _score(name: str, q: str, initials: str = "",
+           pinyin: str = "", pinyin_initials: str = ""):
+    """简单匹配评分：前缀 > 词首 > 子串 > 英文缩写 > 拼音；不命中返回 None。小写比较。
 
-    缩写档要求 q 纯 ASCII 字母数字且 ≥2 位（单字母子串已能命中，缩写太泛）。
+    缩写档要求 q 纯 ASCII 字母数字且 ≥2 位（单字母子串已能命中，缩写太泛）；
+    拼音档同口径（单字母会把所有中文应用刷进结果），全拼前缀 4 / 全拼子串 5 /
+    拼音首字母 6——「微信」输入 wx 或 weixin 都能中，但真实名称命中永远更靠前。
     """
     n, k = name.lower(), q.lower()
     if not k:
@@ -124,13 +129,21 @@ def _score(name: str, q: str, initials: str = ""):
     if initials and len(k) >= 2 and k.isascii() and k.isalnum() \
             and initials.startswith(k):
         return 3
+    if pinyin and len(k) >= 2 and k.isascii() and k.isalnum():
+        if pinyin.startswith(k):
+            return 4
+        if k in pinyin:
+            return 5
+        if pinyin_initials and pinyin_initials.startswith(k):
+            return 6
     return None
 
 
 def search_apps(q: str, limit: int = APP_RESULT_MAX) -> list:
     hits = []
     for app in scan_apps():
-        s = _score(app["name"], q, app.get("initials") or "")
+        s = _score(app["name"], q, app.get("initials") or "",
+                   app.get("pinyin") or "", app.get("pinyin_initials") or "")
         if s is None:
             continue
         hits.append((s, app["name"], app))

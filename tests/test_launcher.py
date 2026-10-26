@@ -69,6 +69,26 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(launcher._score("Google Chrome", "hro"), 2)      # 子串
         self.assertIsNone(launcher._score("Google Chrome", "edge"))
 
+    def test_scan_apps_pinyin_columns(self):
+        if not launcher.pinyin_text.available():
+            self.skipTest("未安装 pypinyin，拼音搜索按设计降级")
+        root = os.path.join(self._td.name, "menu-py")
+        _touch(os.path.join(root, "微信.lnk"))
+        _touch(os.path.join(root, "网易云音乐.lnk"))
+        apps = {a["name"]: a for a in launcher.scan_apps(roots=[root], force=True)}
+        self.assertEqual(apps["微信"]["pinyin"], "weixin")
+        self.assertEqual(apps["微信"]["pinyin_initials"], "wx")
+        self.assertEqual(apps["网易云音乐"]["pinyin"], "wangyiyunyinyue")
+
+    def test_scan_apps_pinyin_degrades_without_pypinyin(self):
+        """缺 pypinyin 只少拼音列，扫描本身照常（主路径不许挂）。"""
+        root = os.path.join(self._td.name, "menu-nopy")
+        _touch(os.path.join(root, "微信.lnk"))
+        with patch.object(launcher.pinyin_text, "pinyin_forms", return_value=("", "")):
+            apps = launcher.scan_apps(roots=[root], force=True)
+        self.assertEqual([a["name"] for a in apps], ["微信"])
+        self.assertEqual(apps[0]["pinyin"], "")
+
     def test_search_apps_prefix_first(self):
         fake = [{"name": "MyNotes", "path": "a.lnk"},
                 {"name": "NotePad++", "path": "b.lnk"}]
@@ -386,6 +406,34 @@ class MruAndInitialsTest(unittest.TestCase):
         with patch.object(launcher, "scan_apps", return_value=fake):
             hits = launcher.search_apps("vim")
         self.assertEqual([h["name"] for h in hits][0], "Vim")
+
+    def test_score_pinyin_ranks(self):
+        if not launcher.pinyin_text.available():
+            self.skipTest("未安装 pypinyin，拼音搜索按设计降级")
+        self.assertEqual(launcher._score("微信", "weixin", "", "weixin", "wx"), 4)  # 全拼前缀
+        self.assertEqual(launcher._score("网易云音乐", "yinyue", "", "wangyiyunyinyue", "wyyyy"), 5)
+        self.assertEqual(launcher._score("微信", "wx", "", "weixin", "wx"), 6)  # 拼音首字母
+        # 单字母不参与拼音档（否则一敲 w 满屏中文应用）
+        self.assertIsNone(launcher._score("微信", "w", "", "weixin", "wx"))
+        # 真实名称命中永远优先于拼音
+        self.assertEqual(launcher._score("微信 WeChat", "wechat", "", "weixinwechat", "wxw"), 1)
+
+    def test_search_apps_by_pinyin(self):
+        if not launcher.pinyin_text.available():
+            self.skipTest("未安装 pypinyin，拼音搜索按设计降级")
+        fake = []
+        for name in ("微信", "网易云音乐", "NotePad++"):
+            py_initials, pinyin = launcher.pinyin_text.pinyin_forms(name)
+            fake.append({"name": name, "path": f"{name}.lnk",
+                         "initials": launcher._initials(name),
+                         "pinyin": pinyin, "pinyin_initials": py_initials})
+        with patch.object(launcher, "scan_apps", return_value=fake):
+            self.assertEqual([h["name"] for h in launcher.search_apps("weixin")], ["微信"])
+            self.assertEqual([h["name"] for h in launcher.search_apps("wx")], ["微信"])
+            self.assertEqual([h["name"] for h in launcher.search_apps("wangyiyun")],
+                             ["网易云音乐"])
+            self.assertEqual([h["name"] for h in launcher.search_apps("note")],
+                             ["NotePad++"])
 
     def test_rescan_action(self):
         items = launcher.build_results(self.storage, "")

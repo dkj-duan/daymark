@@ -20,7 +20,7 @@ import re
 import threading
 import time
 
-from .storage.util import is_hanzi
+from . import pinyin_text
 from .tools import file_manager as _fm
 
 log = logging.getLogger("vigil.file_index")
@@ -69,35 +69,18 @@ def end_scan():
 
 
 def pinyin_available() -> bool:
-    try:
-        import pypinyin  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    return pinyin_text.available()
 
 
 def _has_hanzi(name: str) -> bool:
-    return any(is_hanzi(ch) for ch in name)
+    return pinyin_text.has_hanzi(name)
 
 
 def _pinyin_columns(name: str) -> tuple:
-    """(首字母, 全拼)。仅对含汉字的名称计算；缺 pypinyin / 计算异常都返回空串
-    （降级为纯名称匹配，不挡索引）。全拼/首字母都取名字主名（去扩展名）。"""
+    """(首字母, 全拼)。全拼/首字母都取名字主名（去扩展名）；
+    拼音实现本身就是唯一一份（pinyin_text），这里只做扩展名口径的薄包装。"""
     stem = os.path.splitext(str(name or ""))[0]
-    if not _has_hanzi(stem):
-        return "", ""
-    try:
-        from pypinyin import lazy_pinyin
-    except ImportError:
-        return "", ""
-    try:
-        syllables = lazy_pinyin(stem)
-    except Exception:
-        # pypinyin 对极端输入可能抛内部异常：单个文件降级为无拼音，不中断扫描
-        log.warning("拼音计算失败：%s", name, exc_info=True)
-        return "", ""
-    return ("".join(s[0] for s in syllables if s).lower(),
-            "".join(syllables).lower())
+    return pinyin_text.pinyin_forms(stem)
 
 
 def _ext_of(name: str) -> str:
