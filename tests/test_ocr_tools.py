@@ -2,6 +2,8 @@
 import importlib.util
 import os
 import sys
+import threading
+import time
 import unittest
 import unittest.mock
 
@@ -10,6 +12,47 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vigil.tools import ocr_tools
 
 HAS_PIL = importlib.util.find_spec("PIL") is not None
+
+
+class SnipSessionTest(unittest.TestCase):
+    """连按热键以最后一次为准：旧会话收到 stop，新会话登记为当前。
+
+    历史 bug：全局锁硬互斥，旧遮罩一旦卡在 Win32/Tk 调用里就永久占锁，
+    用户再按热键只会得到「截图框选已在进行中」。
+    """
+
+    def tearDown(self):
+        with ocr_tools._snip_state_lock:
+            cur = ocr_tools._snip_current
+            ocr_tools._snip_current = None
+        if cur is not None:
+            cur["done"].set()
+
+    def test_new_session_preempts_previous(self):
+        a = ocr_tools._begin_snip_session()
+        b = ocr_tools._begin_snip_session()
+        self.assertTrue(a["stop"].is_set())
+        self.assertFalse(ocr_tools._snip_is_current(a))
+        self.assertTrue(ocr_tools._snip_is_current(b))
+        self.assertGreater(b["gen"], a["gen"])
+
+    def test_stuck_previous_does_not_block_new_session(self):
+        ocr_tools._begin_snip_session()          # done 永不 set，模拟卡死会话
+        t0 = time.monotonic()
+        b = ocr_tools._begin_snip_session()
+        elapsed = time.monotonic() - t0
+        self.assertLessEqual(elapsed, ocr_tools.SNIP_PREEMPT_WAIT_SEC + 0.3)
+        self.assertTrue(ocr_tools._snip_is_current(b))
+
+    def test_finished_session_clears_current(self):
+        session = ocr_tools._begin_snip_session()
+        holder = {}
+        with unittest.mock.patch.object(ocr_tools.SnipTool, "_snip_overlay",
+                                        side_effect=RuntimeError("boom")):
+            ocr_tools.SnipTool()._run(holder, threading.Event(), session)
+        self.assertIsNone(ocr_tools._snip_current)
+        self.assertTrue(session["done"].is_set())
+        self.assertEqual(holder["result"], {"ok": False, "cancelled": True})
 
 
 class OcrToolsTest(unittest.TestCase):

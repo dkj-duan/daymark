@@ -611,7 +611,14 @@ def close_all_pins() -> dict:
 
 # ============================ 微信式自由截图 ============================
 
-_snip_lock = threading.Lock()      # 全屏遮罩全局只允许一个（热键与 API 共用）
+# 全屏遮罩不做硬互斥，而是「最新一次呼出为准」：上一张收到 stop 后自行收尾，
+# 新遮罩照常打开。硬锁的代价是旧会话一旦卡在 Win32/Tk 调用里就永远占着锁，
+# 用户看到的是「热键没反应、日志一直说框选进行中」（2026-10-27 真实反馈）。
+_snip_state_lock = threading.Lock()
+_snip_seq = 0
+_snip_current = None          # 当前框选会话：{gen, stop, done}
+SNIP_PREEMPT_WAIT_SEC = 0.35  # 新呼出时给旧遮罩的收尾时间（超时也继续开新的）
+SNIP_WATCH_MS = 120           # 遮罩内轮询「是否已被新呼出取代」的间隔
 
 _SNIP_BORDER = "#10b981"
 # 参考主流截图工具：白/灰/红/黄/绿/蓝/黑/粉，白与黑在浅色/深色内容上都能用
@@ -1329,6 +1336,35 @@ def _drag_target(base, press, cur, extent, limit):
     return max(0, min(base + cur - press, limit - extent))
 
 
+def _begin_snip_session() -> dict:
+    """登记新一代框选会话；旧会话收到 stop 后自己销毁窗口。
+
+    互斥从「全局锁」换成「代号 + 停止旗标」：旧会话卡在 Win32 调用里时不可能
+    响应 stop，但它醒来后会发现代号已过期并直接放弃——新遮罩不会因此打不开。
+    这里只等一小会儿让还活着的旧遮罩先消失，避免两张遮罩叠着闪一下。
+    """
+    global _snip_seq, _snip_current
+    with _snip_state_lock:
+        prev = _snip_current
+        _snip_seq += 1
+        session = {"gen": _snip_seq, "stop": threading.Event(),
+                   "done": threading.Event()}
+        _snip_current = session
+    if prev is not None and prev is not session:
+        prev["stop"].set()
+        if prev["done"].wait(SNIP_PREEMPT_WAIT_SEC):
+            log.info("截图：旧遮罩已收尾，打开最新一次呼出")
+        else:
+            log.warning("截图：旧遮罩 %.2fs 内未收尾（可能卡在系统调用），"
+                        "先打开最新一次呼出", SNIP_PREEMPT_WAIT_SEC)
+    return session
+
+
+def _snip_is_current(session) -> bool:
+    with _snip_state_lock:
+        return _snip_current is session
+
+
 class SnipTool:
     """微信式自由截图。
 
@@ -1343,31 +1379,37 @@ class SnipTool:
     """
 
     def __init__(self):
-        self._lock = threading.Lock()   # 兼容旧字段；互斥实际用模块级 _snip_lock
+        self._lock = threading.Lock()   # 兼容旧字段；会话互斥见 _begin_snip_session
 
     def show(self):
-        """热键入口：立即返回，截图流程在后台线程跑。"""
-        if not _snip_lock.acquire(blocking=False):
-            log.info("截图框选已在进行中，忽略本次热键/呼出")
-            return
-        threading.Thread(target=self._run, args=(None, None),
-                         name="vigil-snip", daemon=True).start()
+        """热键入口：立即返回，截图流程在后台线程跑。
+
+        连按热键以最后一次为准：上一张遮罩收到 stop 自行收尾，新遮罩照常打开。
+        """
+        session = _begin_snip_session()
+        threading.Thread(target=self._run, args=(None, None, session),
+                         name=f"vigil-snip-{session['gen']}", daemon=True).start()
 
     def show_and_wait(self, timeout: float = 300) -> dict:
-        """API 入口：阻塞到用户完成/取消。{ok,png} / {cancelled} / {timeout} / {busy}。"""
-        if not _snip_lock.acquire(blocking=False):
-            return {"ok": False, "busy": True}
+        """API 入口：阻塞到用户完成/取消。{ok,png} / {cancelled} / {timeout}。
+
+        被热键或其他请求取代时，本会话按「取消」返回（不再有 busy 卡死）。
+        """
+        session = _begin_snip_session()
         done = threading.Event()
         holder = {}
-        threading.Thread(target=self._run, args=(holder, done),
-                         name="vigil-snip", daemon=True).start()
+        threading.Thread(target=self._run, args=(holder, done, session),
+                         name=f"vigil-snip-{session['gen']}", daemon=True).start()
         if not done.wait(timeout):
             return {"ok": False, "timeout": True}
         return holder.get("result") or {"ok": False, "cancelled": True}
 
-    def _run(self, holder, done):
+    def _run(self, holder, done, session):
         try:
-            result = self._snip_overlay()
+            if session["stop"].is_set() or not _snip_is_current(session):
+                result = {"ok": False, "cancelled": True}
+            else:
+                result = self._snip_overlay(session)
             if holder is not None:
                 holder["result"] = result
         except Exception:
@@ -1375,18 +1417,33 @@ class SnipTool:
             if holder is not None:
                 holder["result"] = {"ok": False, "cancelled": True}
         finally:
-            _snip_lock.release()
+            # _snip_overlay 的栈帧已经释放：这时才看得见残留的 Tk 引用环。
+            # 必须在**本线程**把它们收掉再放行下一张遮罩——否则新会话线程的
+            # GC 会去 dealloc 旧 Tcl 解释器，Tcl_AsyncDelete 直接闪退
+            # （2026-10-27 预取代实测：进程 0x80000003）。
+            import gc
+            gc.collect()
+            global _snip_current
+            with _snip_state_lock:
+                if _snip_current is session:
+                    _snip_current = None
+            session["done"].set()
             if done is not None:
                 done.set()
 
     # ---------- 主遮罩 ----------
 
-    def _snip_overlay(self) -> dict:
+    def _snip_overlay(self, session) -> dict:
         import gc
         import tkinter as tk
         from PIL import Image, ImageDraw, ImageEnhance, ImageGrab, ImageTk
 
         from . import snip_toolbar, snip_windows
+
+        result = {"ok": False, "cancelled": True}
+        if session["stop"].is_set() or not _snip_is_current(session):
+            log.info("框选遮罩：本次呼出已被更新的会话取代，跳过截屏")
+            return result
 
         _ensure_dpi_aware()
         ui_scale = snip_toolbar.dpi_scale()
@@ -1398,7 +1455,6 @@ class SnipTool:
         dim = ImageEnhance.Brightness(full).enhance(0.45)
         log.info("框选遮罩：截屏就绪 %sx%s（虚拟屏原点 %s,%s，窗口候选 %d 个）",
                  vw, vh, vx, vy, len(win_candidates))
-        result = {"ok": False, "cancelled": True}
 
         root = tk.Tk()
         root.overrideredirect(True)
@@ -3273,9 +3329,22 @@ class SnipTool:
                             bar=None)
             tb_cache.update(key=None, tb=None)
 
-        root.after(50, _shown)
+        def watch_stop():
+            """轮询「是否已被新的呼出取代」；只在本线程读旗标，跨线程碰 Tk 会闪退。"""
+            if session["stop"].is_set() or not _snip_is_current(session):
+                log.info("框选遮罩：已被新的呼出取代，自动收尾")
+                finish({"ok": False, "cancelled": True})
+                return
+            root.after(SNIP_WATCH_MS, watch_stop)
+
         try:
-            root.mainloop()
+            # 搭建期间可能已被再次呼出：这时绝不显示，直接把窗口收干净
+            if session["stop"].is_set() or not _snip_is_current(session):
+                log.info("框选遮罩：呼出已被更新的会话取代，跳过显示")
+            else:
+                root.after(SNIP_WATCH_MS, watch_stop)
+                root.after(50, _shown)
+                root.mainloop()
         finally:
             release_tk_refs()
             try:
