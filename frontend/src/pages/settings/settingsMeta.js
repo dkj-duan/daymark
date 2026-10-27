@@ -4,7 +4,7 @@ import {
   CameraOutlined, EditOutlined, FileTextOutlined, FolderOpenOutlined, GithubOutlined,
   FundProjectionScreenOutlined, HistoryOutlined, LockOutlined,
   MailOutlined, ReadOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined,
-  TranslationOutlined, UserOutlined,
+  TranslationOutlined, UserOutlined, ShareAltOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -54,6 +54,9 @@ const SECTION_GROUPS = [
   { label: '内容', items: [
     { key: 'clipboard', label: '剪贴板', icon: ico(SnippetsOutlined), desc: '监听与历史保留' },
     { key: 'memory', label: '屏幕记忆', icon: ico(HistoryOutlined), desc: '画面截存与时间追踪' },
+  ]},
+  { label: '网络与传输', items: [
+    { key: 'lan', label: '局域网传输', icon: ico(ShareAltOutlined), desc: '设备互传：设备名、收件目录、随应用启动' },
   ]},
   { label: '通知', items: [
     { key: 'notify', label: '通知渠道', icon: ico(BellOutlined), desc: '桌面提醒弹窗与 Webhook' },

@@ -29,6 +29,7 @@ from ..settings_contract import (
     files_view,
     github_view,
     life_view,
+    lan_view,
     llm_registry,
     llm_registry_view,
     pdfs_view,
@@ -97,6 +98,7 @@ class SettingsApiMixin:
             "life": life_view(self.storage.get_setting("life", {})),
             "github": github_view(self.storage.get_setting("github", {})),
             "files": files_view(self.storage.get_setting("files", {})),
+            "lan": lan_view(self.storage.get_setting("lan", {})),
             "ai": ai_view(self.storage.get_setting("ai", {})),
             "llm": llm_registry_view(llm_registry(self.storage)),
         }
@@ -184,6 +186,7 @@ class SettingsApiMixin:
         self._save_github_settings(body.get("github"))
         self._save_files_settings(body.get("files"))
         self._save_life_settings(body.get("life"))
+        self._save_lan_settings(body.get("lan"))
         if isinstance(body.get("images"), dict):
             img_cfg = self.storage.get_setting("images", {}) or {}
             if "output_dir" in body["images"]:
@@ -958,6 +961,33 @@ class SettingsApiMixin:
             **l_in,
         })
         self.storage.set_setting("life", new)
+
+    def _save_lan_settings(self, l_in):
+        """lan 域（局域网设备直传）：设备名 / 收件目录 / 随应用启动。
+
+        device_id 是本机身份，首启生成后**不许被前端覆盖**——配对关系靠它认人，
+        换掉等于所有已配对设备失效。服务的开与关不在这里（那是运行态，
+        由 /api/lan/service 起停）。
+        """
+        if not isinstance(l_in, dict):
+            return
+        stored = lan_view(self.storage.get_setting("lan", {}))
+        new = {**stored}
+        if "auto_start" in l_in:
+            new["auto_start"] = bool(l_in.get("auto_start"))
+        if "device_name" in l_in:
+            new["device_name"] = str(l_in.get("device_name") or "").strip()[:60]
+        if "inbox" in l_in:
+            new["inbox"] = str(l_in.get("inbox") or "").strip()[:512]
+        new["device_id"] = stored.get("device_id") or ""
+        self.storage.set_setting("lan", new)
+        # 正在跑的服务同步改名/改收件目录，不用重启
+        svc = getattr(self, "_lan_transfer", None)
+        if svc is not None:
+            if new["device_name"]:
+                svc.device_name = new["device_name"]
+            if new["inbox"]:
+                svc.inbox_root = os.path.abspath(new["inbox"])
 
     # ---------- 通知测试 / 登录 ----------
 

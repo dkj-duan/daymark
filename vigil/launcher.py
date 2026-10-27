@@ -257,6 +257,8 @@ ACTIONS = [
      "sub": "主密码解锁 · AES-256-GCM 本地加密", "href": "#/passwords"},
     {"id": "act-mshare", "kind": "page", "title": "打开手机传文件", "sub": "扫码局域网直传，不经云端",
      "href": "#/mshare"},
+    {"id": "act-lan", "kind": "page", "title": "打开局域网传输", "sub": "配对码互认 · 电脑之间直传文件",
+     "href": "#/lan"},
     {"id": "act-ip", "kind": "page", "title": "打开 IP 工具", "sub": "内网 / 公网 / 延迟 / DNS 出口",
      "href": "#/ip"},
     {"id": "act-trending", "kind": "page", "title": "打开 GitHub 热榜", "sub": "新贵榜 / 总榜 · AI 总结",

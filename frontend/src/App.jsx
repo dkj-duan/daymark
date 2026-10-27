@@ -47,6 +47,7 @@ const JsonPage = lazy(() => import('./pages/JsonPage.jsx'));
 const PasswordsPage = lazy(() => import('./pages/PasswordsPage.jsx'));
 const FilesPage = lazy(() => import('./pages/FilesPage.jsx'));
 const MSharePage = lazy(() => import('./pages/MSharePage.jsx'));
+const LanPage = lazy(() => import('./pages/LanPage.jsx'));
 const IpPage = lazy(() => import('./pages/IpPage.jsx'));
 const SshPage = lazy(() => import('./pages/SshPage.jsx'));
 const TrendingPage = lazy(() => import('./pages/TrendingPage.jsx'));
@@ -192,6 +193,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'decision' || page === 'countdown' || page === 'life' || page === 'json'
     || page === 'passwords'
     || page === 'mshare' || page === 'ssh' || page === 'trending' || page === 'ip'
+    || page === 'lan'
     || page === 'auto';
 
   return (
@@ -261,6 +263,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'files' && <FilesPage go={go} />}
             {page === 'audio' && <AudioPage initialIns={route.ins} />}
             {page === 'mshare' && <MSharePage />}
+            {page === 'lan' && <LanPage />}
             {page === 'ip' && <IpPage />}
             {page === 'ssh' && <SshPage />}
             {page === 'trending' && (

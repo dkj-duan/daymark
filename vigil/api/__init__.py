@@ -6,8 +6,11 @@ handle(method, path, query, body) -> (status:int, data:dict)
 """
 from __future__ import annotations
 
+import logging
 import re
 import threading
+
+log = logging.getLogger("vigil.api")
 
 from .common import (
     ApiError,
@@ -31,7 +34,7 @@ from .home import HomeApiMixin
 from .images import ImagesApiMixin
 from .ip import IpApiMixin
 from .json_tools import JsonToolsApiMixin
-from .lan import LanApiMixin
+from .lan import LanApiMixin, LanTransferApiMixin
 from .ssh import SshApiMixin
 from .launcher import LauncherApiMixin
 from .life import LifeApiMixin
@@ -97,6 +100,7 @@ class Api(
     PdfsApiMixin,
     QrApiMixin,
     LanApiMixin,
+    LanTransferApiMixin,
     AiApiMixin,
     SshApiMixin,
     TrendingApiMixin,
@@ -116,6 +120,11 @@ class Api(
         # 登录失败退避（见 api_auth）：纯内存计数，进程重启即清零
         self._login_lock = threading.Lock()
         self._login_state = {"fails": 0, "until": 0.0}
+        # 局域网传输：auto_start 开着就随应用拉起服务（默认关 = 不开端口）
+        try:
+            self._lan_svc()
+        except Exception as e:
+            log.warning("局域网传输：启动自检失败：%s", e)
         self.routes = [
             ("GET", re.compile(r"^/api/overview$"), self.overview),
             ("POST", re.compile(r"^/api/seed$"), self.seed),
@@ -405,6 +414,15 @@ class Api(
             ("POST", re.compile(r"^/api/lan/start$"), self.lan_start),
             ("POST", re.compile(r"^/api/lan/stop$"), self.lan_stop),
             ("POST", re.compile(r"^/api/lan/received/delete$"), self.lan_received_delete),
+            # 局域网设备直传（设备 ↔ 电脑）：服务开关 / 配对 / 发送 / 进度
+            ("GET", re.compile(r"^/api/lan/service$"), self.lan_service),
+            ("POST", re.compile(r"^/api/lan/service$"), self.lan_service_set),
+            ("POST", re.compile(r"^/api/lan/pair$"), self.lan_pair),
+            ("POST", re.compile(r"^/api/lan/peers/remove$"), self.lan_peers_remove),
+            ("POST", re.compile(r"^/api/lan/send$"), self.lan_send),
+            ("GET", re.compile(r"^/api/lan/transfer/([A-Za-z0-9_-]+)$"), self.lan_transfer_status),
+            ("POST", re.compile(r"^/api/lan/transfer/cancel$"), self.lan_transfer_cancel),
+            ("GET", re.compile(r"^/api/lan/transfers$"), self.lan_transfers),
             ("GET", re.compile(r"^/api/ssh/status$"), self.ssh_status),
             ("GET", re.compile(r"^/api/ssh/hosts$"), self.ssh_hosts),
             ("POST", re.compile(r"^/api/ssh/host/save$"), self.ssh_host_save),

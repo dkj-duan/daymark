@@ -22,6 +22,7 @@ import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
 import MemoryPanel from './settings/panels/MemoryPanel.jsx';
+import LanPanel from './settings/panels/LanPanel.jsx';
 import DataPanel from './settings/panels/DataPanel.jsx';
 import SyncPanel from './settings/panels/SyncPanel.jsx';
 import SecurityPanel from './settings/panels/SecurityPanel.jsx';
@@ -213,6 +214,7 @@ export default function SettingsPage({
   const setClip = (patch) => setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
   const setMem = (patch) => setS((old) => ({ ...old, memory: { ...(old.memory ?? {}), ...patch } }));
   const setTodoCfg = (patch) => setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
+  const setLan = (patch) => setS((old) => ({ ...old, lan: { ...(old.lan ?? {}), ...patch } }));
   const setDevlog = (patch) => setS((old) => ({ ...old, devlog: { ...(old.devlog ?? {}), ...patch } }));
   const setNotify = (patch) => set({ notify: { ...s.notify, ...patch } });
   const mail = s.notify.email ?? {};
@@ -221,6 +223,7 @@ export default function SettingsPage({
   const llmReg = s.llm ?? {};
   const clip = s.clipboard ?? {};
   const mem = s.memory ?? {};
+  const lan = s.lan ?? {};
   const todoCfg = s.todo ?? {};
   const recordCfg = s.record ?? {};
   const devlog = s.devlog ?? {};
@@ -536,6 +539,12 @@ export default function SettingsPage({
           hotkey_enabled: clip.hotkey_enabled !== false,
           hotkey: clip.hotkey || 'ctrl+alt+v',
           keep_days: clip.keep_days ?? 7,
+        },
+        lan: {
+          ...(s.lan ?? {}),
+          auto_start: !!lan.auto_start,
+          device_name: (lan.device_name || '').trim(),
+          inbox: (lan.inbox || '').trim(),
         },
         memory: {
           screen_enabled: !!mem.screen_enabled,
@@ -981,6 +990,9 @@ export default function SettingsPage({
     ),
     memory: () => (
       <MemoryPanel mem={mem} setMem={setMem} />
+    ),
+    lan: () => (
+      <LanPanel lan={lan} setLan={setLan} />
     ),
     data: () => (
       <DataPanel

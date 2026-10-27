@@ -249,6 +249,17 @@ DEFAULTS: dict[str, Any] = {
         "retire_age": 60,
         "work_days": 5,
     },
+    # 局域网设备直传（#/lan）。**服务的开与关是运行态，不落库**——用户要求
+    # 「不用的时候关闭」，所以关掉就是真关（不留监听端口），下次要用再开。
+    # 这里只记需要跨重启活下来的项：auto_start = 随应用启动自动开启服务；
+    # device_name = 设备列表里显示的名字；device_id = 本机身份（首次生成后
+    # 不变，配对关系靠它认人）；inbox = 收件目录（空 = 数据目录/lan-inbox）。
+    "lan": {
+        "auto_start": False,
+        "device_name": "",
+        "device_id": "",
+        "inbox": "",
+    },
 }
 
 # report.llm 的提示词侧默认形状（report 是顶层 domain，llm 是它里面的子块）。
@@ -803,6 +814,27 @@ def files_view(stored: dict | None) -> dict:
 def files_settings(storage) -> dict:
     """文件索引设置的读取口径（调用方统一走这里，别再各自读 storage）。"""
     return files_view(storage.get_setting("files", {}))
+
+
+def lan_view(stored: dict | None) -> dict:
+    """lan 域（局域网设备直传）输出形状与钳制。
+
+    服务的开与关不在这里——那是运行态（vigil/lan_transfer.LanTransfer.running），
+    设置只管跨重启要记住的项。set_setting 是整域覆盖，所以每次保存都先过这里。
+    """
+    raw = dict(DEFAULTS["lan"])
+    raw.update(stored or {})
+    return {
+        "auto_start": bool(raw.get("auto_start", False)),
+        "device_name": str(raw.get("device_name") or "").strip()[:60],
+        "device_id": str(raw.get("device_id") or "").strip()[:64],
+        "inbox": str(raw.get("inbox") or "").strip()[:512],
+    }
+
+
+def lan_settings(storage) -> dict:
+    """局域网传输设置的读取口径（调用方统一走这里）。"""
+    return lan_view(storage.get_setting("lan", {}))
 
 
 def github_view(stored: dict | None) -> dict:

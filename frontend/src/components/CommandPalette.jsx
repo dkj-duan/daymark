@@ -7,6 +7,7 @@ import {
   HomeOutlined, HourglassOutlined, LockOutlined, MobileOutlined, PictureOutlined, QrcodeOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
   ProfileOutlined, VideoCameraAddOutlined, VideoCameraOutlined, WifiOutlined,
+  ShareAltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
@@ -42,6 +43,7 @@ const ACTIONS = [
   { id: 'go-json', title: '打开 JSON 处理', sub: '格式化 · 查询 · 转换 · 结构对比 · 全程本地', icon: <CodeOutlined />, href: '#/json' },
   { id: 'go-passwords', title: '打开密码管理', sub: '主密码 · 本地加密保存账号密码', icon: <LockOutlined />, href: '#/passwords' },
   { id: 'go-mshare', title: '打开手机传文件', sub: '扫码局域网直传，不经云端', icon: <MobileOutlined />, href: '#/mshare' },
+  { id: 'go-lan', title: '打开局域网传输', sub: '配对码互认 · 电脑之间直传文件', icon: <ShareAltOutlined />, href: '#/lan' },
   { id: 'go-files', title: '打开文件管理', sub: '浏览 · 预览 · 整理本地文件', icon: <FolderOpenOutlined />, href: '#/files' },
   { id: 'go-upload', title: '打开文件上传', sub: '大文件直传 OSS · 分享链接', icon: <CloudUploadOutlined />, href: '#/upload' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },

@@ -699,6 +699,33 @@ CREATE TABLE IF NOT EXISTS password_entries (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+-- 局域网设备直传：配对设备（secret 是 DPAPI 加密的共享密钥，不进云同步）
+-- 与传输流水（收发两个方向都记，便于页面回看）。
+CREATE TABLE IF NOT EXISTS lan_peers (
+    device_id  TEXT PRIMARY KEY,
+    name       TEXT NOT NULL DEFAULT '',
+    secret     TEXT NOT NULL DEFAULT '',
+    last_ip    TEXT NOT NULL DEFAULT '',
+    last_port  INTEGER NOT NULL DEFAULT 0,
+    paired_at  INTEGER NOT NULL,
+    last_seen  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lan_transfers (
+    id         TEXT PRIMARY KEY,
+    direction  TEXT NOT NULL DEFAULT '',
+    peer_id    TEXT NOT NULL DEFAULT '',
+    peer_name  TEXT NOT NULL DEFAULT '',
+    file_name  TEXT NOT NULL DEFAULT '',
+    size       INTEGER NOT NULL DEFAULT 0,
+    state      TEXT NOT NULL DEFAULT '',
+    local_path TEXT NOT NULL DEFAULT '',
+    error      TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lan_transfers_created
+    ON lan_transfers (created_at DESC);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA

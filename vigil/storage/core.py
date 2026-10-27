@@ -16,6 +16,7 @@ from .cal import CalStorageMixin
 from .clipboard import ClipboardStorageMixin
 from .countdowns import CountdownStorageMixin
 from .files import FilesStorageMixin
+from .lan import LanStorageMixin
 from .launcher import LauncherStorageMixin
 from .memory import MemoryStorageMixin
 from .monitor import MonitorStorageMixin
@@ -61,6 +62,7 @@ class Storage(
     LauncherStorageMixin,
     TrendingStorageMixin,
     FilesStorageMixin,
+    LanStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)

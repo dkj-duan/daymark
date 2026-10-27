@@ -19,7 +19,7 @@ import {
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined, FireOutlined, CalendarOutlined,
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
   ThunderboltOutlined, FolderOpenOutlined, AimOutlined, HourglassOutlined,
-  LockOutlined, FundProjectionScreenOutlined,
+  LockOutlined, FundProjectionScreenOutlined, ShareAltOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -57,6 +57,7 @@ export const PAGES = {
   passwords: { hash: '#/passwords', label: '密码', tip: '密码管理', icon: ico(LockOutlined) },
   audio: { hash: '#/audio', label: '音频处理', icon: ico(AudioOutlined) },
   mshare: { hash: '#/mshare', label: '手机传文件', icon: ico(MobileOutlined) },
+  lan: { hash: '#/lan', label: '局域网传输', tip: '设备直传', icon: ico(ShareAltOutlined) },
   ip: { hash: '#/ip', label: 'IP', tip: 'IP 工具', icon: ico(WifiOutlined) },
   ssh: { hash: '#/ssh', label: '终端', tip: 'SSH 终端', icon: ico(CodeOutlined) },
   trending: { hash: '#/trending', label: '热榜', tip: 'GitHub 热榜', icon: ico(FireOutlined) },
@@ -172,6 +173,10 @@ export const TOOLBOX_GROUPS = [
       {
         key: 'mshare', title: '手机传文件', tone: 'indigo',
         desc: '扫码手机浏览器直传，局域网直连不经云端',
+      },
+      {
+        key: 'lan', title: '局域网传输', tone: 'cyan',
+        desc: '配对码互认，把文件直接推给同网段的另一台电脑，不开就不占端口',
       },
       {
         key: 'qr', title: '二维码', tone: 'teal',
@@ -313,6 +318,7 @@ export function parseHashRoute() {
     return { page: 'decision', tool: sp.get('tool') };   // #/decision?tool=dice 直达某个签
   }
   if (h.startsWith('#/mshare')) return { page: 'mshare' };
+  if (h.startsWith('#/lan')) return { page: 'lan' };
   if (h.startsWith('#/countdown')) return { page: 'countdown' };
   if (h.startsWith('#/life')) return { page: 'life' };
   if (h.startsWith('#/ip')) return { page: 'ip' };
