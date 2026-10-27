@@ -30,6 +30,19 @@ export const fmtTime = (ts) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
+/** 相对时间：设备带上「上次见到」用这个，比绝对时间省地方。 */
+export const fmtAgo = (ts) => {
+  const t = Number(ts) || 0;
+  if (!t) return '';
+  const d = Date.now() - t;
+  if (d < 0) return fmtTime(t);
+  if (d < 60000) return '刚刚';
+  if (d < 3600000) return `${Math.floor(d / 60000)} 分钟前`;
+  if (d < 86400000) return `${Math.floor(d / 3600000)} 小时前`;
+  if (d < 7 * 86400000) return `${Math.floor(d / 86400000)} 天前`;
+  return fmtTime(t);
+};
+
 export const fileTone = (name) => {
   const ext = String(name || '').toLowerCase().split('.').pop() || '';
   if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'heic'].includes(ext)) return 'image';

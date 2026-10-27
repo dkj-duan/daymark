@@ -47,6 +47,8 @@ SIG_SKEW_SEC = 300          # 签名时间戳允许的偏移（秒）
 CHUNK = 1 << 20             # 1MB：读写块越大，Python 层调用越少
 SOCK_BUF = 4 << 20          # socket 收发缓冲（Windows 默认 64KB 是慢的主因）
 PUSH_TIMEOUT = 3600         # 单次推送超时（秒）：大文件慢也要给足
+DEFAULT_PORT = 45301        # 固定监听端口：配对关系要跨重启活着，端口就不能变
+KEY_VER = 1                 # 凭据推导版本：推导方式变了就 +1，老 peer 需重新配对
 
 # Windows 保留名 + 危险字符：落地文件名一律过这一道
 _RESERVED = {
@@ -161,6 +163,47 @@ class LanTransfer:
                 log.warning("局域网传输：设备号落库失败（本次运行内仍可用）：%s", e)
         return did
 
+    # ---------- 长期凭据 ----------
+
+    def _cfg(self) -> dict:
+        """跨重启要记住的项：固定端口 + 固定配对码。
+
+        这两个必须是**长期**的。对方重启后若端口或码变了，本机存的地址与
+        密钥就全废了——而地址只在「传输成功后」才刷新，连不上就永远更新
+        不了（死锁，不是降级）。固定之后，对方重启后地址与密钥都不变，
+        配对关系自动延续。
+        """
+        try:
+            from .settings_contract import lan_settings
+            return lan_settings(self.storage)
+        except Exception as e:
+            log.warning("局域网传输：读取设置失败，用默认端口：%s", e)
+            return {"port": DEFAULT_PORT, "pair_code": ""}
+
+    def _store_setting(self, patch: dict) -> None:
+        try:
+            stored = self.storage.get_setting("lan", {}) or {}
+            self.storage.set_setting("lan", {**(stored or {}), **patch})
+        except Exception as e:
+            log.warning("局域网传输：设置落库失败：%s", e)
+
+    def _pair_code(self) -> str:
+        """取配对码：没有就生成一个并落库，之后一直复用（不再每次启动换）。"""
+        code = str(self._cfg().get("pair_code") or "").strip()
+        if len(code) == 6 and code.isdigit():
+            return code
+        code = gen_code()
+        self._store_setting({"pair_code": code})
+        return code
+
+    def reset_code(self) -> str:
+        """重置配对码：旧码立刻失效，已配对设备需要重新配对一次。"""
+        code = gen_code()
+        self._store_setting({"pair_code": code})
+        self.code = code
+        log.info("局域网传输：配对码已重置")
+        return code
+
     # ---------- 生命周期 ----------
 
     def start(self) -> dict:
@@ -168,8 +211,17 @@ class LanTransfer:
             if self._server is not None:
                 return self.status()
             os.makedirs(self.inbox_root, exist_ok=True)
-            self.code = gen_code()
-            server = ThreadingHTTPServer((self.bind_host, 0), _Handler)
+            self.code = self._pair_code()
+            port = int(self._cfg().get("port") or DEFAULT_PORT)
+            try:
+                server = ThreadingHTTPServer((self.bind_host, port), _Handler)
+            except OSError as e:
+                # 端口被占：明确报出来，**不静默回退随机端口**——
+                # 回退就等于又回到「每次重启都失效」的老问题
+                raise OSError(
+                    f"端口 {port} 被占用，无法开启局域网传输。"
+                    "请关掉占用它的程序，或到「设置 → 局域网传输」换一个端口"
+                ) from e
             server.daemon_threads = True
             server.transfer = self
             thread = threading.Thread(target=server.serve_forever,
@@ -203,6 +255,22 @@ class LanTransfer:
         with self._lock:
             running = self._server is not None
             code, port = self.code, self.port
+            # 正在收的文件（前端要显示「接收中 + 进度」）；
+            # 终态条目留 10 分钟让 /lt/status 还能查到，之后清掉，别让字典无限长
+            now = time.time()
+            for tid in [k for k, v in self._recv.items()
+                        if v.get("state") != "receiving"
+                        and now - float(v.get("at") or 0) > 600]:
+                self._recv.pop(tid, None)
+            receiving = [
+                {"tid": tid, "file_name": v.get("file_name") or "",
+                 "size": int(v.get("size") or 0),
+                 "received": int(v.get("received") or 0),
+                 "peer_name": v.get("peer_name") or "",
+                 "peer_id": v.get("peer_id") or ""}
+                for tid, v in self._recv.items()
+                if v.get("state") == "receiving"
+            ]
         return {
             "running": running,
             "port": port,
@@ -212,6 +280,7 @@ class LanTransfer:
             "device_name": self.device_name,
             "inbox": self.inbox_root,
             "proto": PROTO,
+            "receiving": receiving,
         }
 
     # ---------- 配对 ----------
@@ -264,7 +333,7 @@ class LanTransfer:
         from . import secrets as secret_box
         try:
             self.storage.save_lan_peer(peer_id, name, secret_box.protect(key),
-                                       ip, port)
+                                       ip, port, key_ver=KEY_VER)
         except Exception as e:
             log.warning("局域网传输：配对信息落库失败：%s", e)
 
@@ -277,6 +346,8 @@ class LanTransfer:
             "last_port": int(row.get("last_port") or 0),
             "paired_at": int(row.get("paired_at") or 0),
             "last_seen": int(row.get("last_seen") or 0),
+            # 凭据版本对不上 = 这行是按老规则配的，密钥已经用不了了
+            "needs_repair": int(row.get("key_ver") or 0) != KEY_VER,
         }
 
     def peers(self) -> list:
@@ -308,6 +379,8 @@ class LanTransfer:
         key = self._peer_key(peer_id)
         if not key:
             raise ValueError("设备未配对")
+        if int(peer.get("key_ver") or 0) != KEY_VER:
+            raise ValueError("对方需要重新配对（凭据已升级），点「重新配对」再来一次")
         src = os.path.abspath(os.path.expanduser(str(path or "").strip().strip('"')))
         if not os.path.isfile(src):
             raise ValueError("文件不存在或已被移动")
@@ -564,7 +637,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             svc.storage.save_lan_peer(peer_id, peer_name or peer_id,
                                       secret_box.protect(key),
-                                      str(self.client_address[0]), peer_port)
+                                      str(self.client_address[0]), peer_port,
+                                      key_ver=KEY_VER)
         except Exception as e:
             log.warning("局域网传输：保存配对设备失败：%s", e)
         log.info("局域网传输：已与设备 %s（%s）配对", peer_id, peer_name or peer_id)
@@ -597,7 +671,8 @@ class _Handler(BaseHTTPRequestHandler):
         state = {"tid": tid, "size": total or length, "received": 0,
                  "state": "receiving", "peer_id": peer_id,
                  "peer_name": peer_name, "file_name": os.path.basename(final),
-                 "path": "", "error": "", "cancel": False}
+                 "path": "", "error": "", "cancel": False,
+                 "at": time.time()}
         with svc._lock:
             svc._recv[tid] = state
         svc.storage.add_lan_transfer(

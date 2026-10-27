@@ -166,6 +166,39 @@ def _action(tool: str, title: str, sub: str, **extra) -> dict:
     }
 
 
+def _lan_targets(storage) -> list:
+    """可作为发送目标的已配对设备（凭据版本对得上的才算）。
+
+    凭据版本对不上 = 密钥已作废，发过去也连不上，那条设备由「局域网传输」
+    页面提示重新配对，启动器这里直接不列。
+    """
+    if storage is None:
+        return []
+    try:
+        from .lan_transfer import KEY_VER
+        rows = storage.list_lan_peers() or []
+    except Exception:
+        return []
+    out = []
+    for row in rows:
+        try:
+            if int(row.get("key_ver") or 0) != KEY_VER:
+                continue
+            did = str(row.get("device_id") or "").strip()
+            if not did:
+                continue
+            port = int(row.get("last_port") or 0)
+            out.append({
+                "peer_id": did,
+                "peer_name": str(row.get("name") or did),
+                "addr": f"{row.get('last_ip') or '地址未知'}:{port}" if port
+                        else str(row.get("last_ip") or "地址未知"),
+            })
+        except Exception:
+            continue
+    return out
+
+
 def _tool_for_path(path: str):
     ext = os.path.splitext(str(path or ""))[1].lower()
     if ext in IMAGE_EXTS:
@@ -251,6 +284,13 @@ def _file_content(storage, paths) -> dict | None:
         preview = " / ".join(names[:3]) + ("…" if len(names) > 3 else "")
         kind = "images" if groups.get("images") and len(groups["images"]) == len(files) else "files"
     actions = []
+    # 局域网直传排最前：它是「直接把文件送到另一台电脑」，比「发去某个工具处理」
+    # 更贴近「我想把这个文件给对面」这个意图
+    for target in _lan_targets(storage):
+        actions.append(_action(
+            "lan", f"局域网 · {target['peer_name']}",
+            f"直传到 {target['peer_name']}（{target['addr']}）",
+            paths=files, peer_id=target["peer_id"], peer_name=target["peer_name"]))
     for tool in _TOOL_ORDER:
         items = groups.get(tool) or []
         if not items:

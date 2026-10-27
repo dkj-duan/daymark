@@ -151,6 +151,24 @@ def _make_js_api_class(storage, api_holder=None):
                 log.exception("打开路径失败: %s", p)
                 return {"ok": False, "error": str(e)}
 
+        def open_file(self, path):
+            """用系统默认程序打开一个文件（open_path 对文件只是在资源管理器里选中它）。"""
+            p = str(path or "").strip().strip('"')
+            if not p:
+                return {"ok": False, "error": "路径为空"}
+            p = os.path.abspath(os.path.expanduser(p))
+            if not os.path.isfile(p):
+                return {"ok": False, "error": "文件不存在"}
+            try:
+                if os.name == "nt":
+                    os.startfile(p)  # noqa: S606
+                else:
+                    subprocess.Popen(["xdg-open", p])  # noqa: S603
+                return {"ok": True, "path": p}
+            except Exception as e:
+                log.exception("打开文件失败: %s", p)
+                return {"ok": False, "error": str(e)}
+
         def pick_avatar_file(self):
             """原生图片选择对话框，返回绝对路径（取消返回空串）。"""
             paths = self._pick_paths(
@@ -333,7 +351,8 @@ def _make_js_api_class(storage, api_holder=None):
             if not isinstance(item, dict):
                 return {"ok": False, "error": "无效的结果"}
             api = (api_holder or {}).get("api")
-            r = launcher.execute(storage, item, scheduler=getattr(api, "scheduler", None))
+            r = launcher.execute(storage, item, scheduler=getattr(api, "scheduler", None),
+                                 lan_send=getattr(api, "_lan_send_files", None))
             nav = str(r.get("navigate") or "")
             if nav and r.get("ok"):
                 navigate = type(self).navigate_main

@@ -52,6 +52,9 @@ class TransferLoopTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="vigil-lan-test-")
         self.st_a = _storage()
         self.st_b = _storage()
+        # 两台「设备」跑在同一台物理机上，端口必须错开：生产上一台机器只有
+        # 一个实例（端口固定，配对关系跨重启活着），测试里要模拟两台就得两个端口
+        self.st_b.set_setting("lan", {"port": 45302})
         self.a = lan_transfer.LanTransfer(self.st_a, os.path.join(self.tmp, "a"),
                                           "机器A", bind_host="127.0.0.1")
         self.b = lan_transfer.LanTransfer(self.st_b, os.path.join(self.tmp, "b"),
@@ -133,7 +136,8 @@ class TransferLoopTest(unittest.TestCase):
     def test_send_to_self_is_refused(self):
         """地址指向自己时要直接说清楚，别等传了 1MB 才断。"""
         self.a.storage.save_lan_peer("fake-peer", "假设备", "x",
-                                     "127.0.0.1", self.a.port)
+                                     "127.0.0.1", self.a.port,
+                                     key_ver=lan_transfer.KEY_VER)
         src = os.path.join(self.tmp, "s.txt")
         with open(src, "wb") as fh:
             fh.write(b"x")
@@ -164,6 +168,138 @@ class TransferLoopTest(unittest.TestCase):
         with self.assertRaises(OSError):
             with socket.create_connection(("127.0.0.1", port), timeout=1):
                 pass
+
+
+class PersistentCredentialTest(unittest.TestCase):
+    """凭据必须跨重启活着：端口与配对码都是长期项。
+
+    老实现两样都每次重开就换（bind 0 随机端口 + 每次 gen_code），
+    于是对方重启后本机存的地址与密钥全废——而地址只在「传输成功后」才刷新，
+    连不上就永远更新不了，死锁。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vigil-lan-cred-")
+
+    def tearDown(self):
+        try:
+            import shutil
+            shutil.rmtree(self.tmp, ignore_errors=True)
+        except Exception:
+            pass
+
+    def _svc(self, storage, name="机器"):
+        return lan_transfer.LanTransfer(storage, os.path.join(self.tmp, name),
+                                        name, bind_host="127.0.0.1")
+
+    def test_port_and_code_survive_restart(self):
+        st = _storage()
+        first = self._svc(st)
+        first.start()
+        port, code = first.port, first.code
+        self.assertTrue(port)
+        self.assertEqual(len(code), 6)
+        first.stop()
+
+        # 重开（新实例＝应用重启）：端口与码都必须是原来那个
+        again = self._svc(st)
+        again.start()
+        try:
+            self.assertEqual(again.port, port)
+            self.assertEqual(again.code, code)
+        finally:
+            again.stop()
+
+    def test_code_persists_across_stop_start(self):
+        st = _storage()
+        svc = self._svc(st)
+        svc.start()
+        code = svc.code
+        svc.stop()
+        svc.start()
+        try:
+            self.assertEqual(svc.code, code)
+        finally:
+            svc.stop()
+
+    def test_reset_code_changes_and_persists(self):
+        st = _storage()
+        svc = self._svc(st)
+        svc.start()
+        old = svc.code
+        new = svc.reset_code()
+        try:
+            self.assertNotEqual(new, old)
+            self.assertEqual(len(new), 6)
+            svc.stop()
+            svc.start()
+            self.assertEqual(svc.code, new)
+        finally:
+            svc.stop()
+
+    def test_old_peer_marked_needs_repair(self):
+        """按老规则配出来的行（key_ver=0）要标成需重新配对，而不是静默发不出去。"""
+        st = _storage()
+        svc = self._svc(st)
+        svc.start()
+        try:
+            svc.storage.save_lan_peer("old-dev", "老设备", "secret",
+                                      "192.168.1.20", 45301)
+            rows = svc.peers()
+            self.assertEqual(len(rows), 1)
+            self.assertTrue(rows[0]["needs_repair"])
+            # 新配的（key_ver 对得上）不该被标
+            svc._save_peer("new-dev", "新设备", "k", "192.168.1.21", 45301)
+            rows = {r["device_id"]: r for r in svc.peers()}
+            self.assertFalse(rows["new-dev"]["needs_repair"])
+            # 需重配的设备发文件要给出人话，而不是莫名失败
+            with self.assertRaises(ValueError) as ctx:
+                svc.send_file("old-dev", os.path.join(self.tmp, "x.txt"))
+            self.assertIn("重新配对", str(ctx.exception))
+        finally:
+            svc.stop()
+
+    def test_peer_restart_keeps_pairing_alive(self):
+        """**对方重启后配对关系必须还在**（这是本次修复的核心）。
+
+        老实现端口随机、配对码每次重开就换 → 对方重启后本机存的地址与密钥
+        全废，而地址只在「传输成功后」才刷新，连不上就永远更新不了（死锁）。
+        端口与码都固定之后，对方重启 → 地址不变、密钥不变 → 直接能传。
+        """
+        st_a = _storage()
+        st_b = _storage()
+        st_b.set_setting("lan", {"port": 45302})
+        a = lan_transfer.LanTransfer(st_a, os.path.join(self.tmp, "a"),
+                                     "机器A", bind_host="127.0.0.1")
+        b = lan_transfer.LanTransfer(st_b, os.path.join(self.tmp, "b"),
+                                     "机器B", bind_host="127.0.0.1")
+        a.start()
+        b.start()
+        try:
+            peer_id = a.pair_with("127.0.0.1", b.port, b.code)["peer"]["device_id"]
+            src = os.path.join(self.tmp, "cross.txt")
+            with open(src, "wb") as fh:
+                fh.write(b"before restart" * 64)
+
+            # 对方重启：同一个存储 → 同一个配对码、同一个固定端口
+            b_code = b.code
+            b_port = b.port
+            b.stop()
+            b2 = lan_transfer.LanTransfer(st_b, os.path.join(self.tmp, "b"),
+                                          "机器B", bind_host="127.0.0.1")
+            b2.start()
+            try:
+                self.assertEqual(b2.code, b_code)
+                self.assertEqual(b2.port, b_port)
+                # 我方**没有重新配对**，直接就能发过去
+                res = a.send_file(peer_id, src)
+                self.assertTrue(res["ok"])
+                self.assertTrue(os.path.isfile(res["saved_path"]))
+            finally:
+                b2.stop()
+        finally:
+            a.stop()
+            b.stop()
 
 
 if __name__ == "__main__":

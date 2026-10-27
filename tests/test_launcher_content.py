@@ -187,6 +187,80 @@ class ClipboardTest(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class LanSendActionTest(unittest.TestCase):
+    """启动器里的「局域网发送」：识别阶段出动作，执行阶段走 api 注入的回调。
+
+    锁三件事：① 有已配对设备时文件内容卡要出现局域网动作；② 凭据版本对不上的
+    设备不列（密钥已作废，发过去也连不上）；③ 执行时必须有回调，回调缺失/
+    失败都要给中文错误，不许静默。
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="vigil-launcher-lan-")
+        self.storage = Storage(os.path.join(self.dir, "vigil.db"))
+        self.file = os.path.join(self.dir, "季度报表.xlsx")
+        with open(self.file, "wb") as fp:
+            fp.write(b"x" * 1024)
+
+    def tearDown(self):
+        self.storage.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _peer(self, device_id="dev-a", name="张三的电脑", key_ver=None):
+        from vigil import lan_transfer
+        ver = lan_transfer.KEY_VER if key_ver is None else key_ver
+        self.storage.save_lan_peer(device_id, name, "secret",
+                                   "192.168.1.20", 45301, key_ver=ver)
+
+    def test_file_content_lists_lan_action_per_peer(self):
+        self._peer("dev-a", "张三的电脑")
+        self._peer("dev-b", "办公室台式机")
+        got = lc.detect_content(self.storage, paths=[self.file])
+        lan_actions = [a for a in got["actions"] if a["tool"] == "lan"]
+        self.assertEqual(len(lan_actions), 2)
+        self.assertEqual([a["peer_name"] for a in lan_actions],
+                         ["张三的电脑", "办公室台式机"])
+        self.assertEqual(lan_actions[0]["paths"], [self.file])
+        # 局域网动作排在工具动作前面（它更贴近「把文件给对面」的意图）
+        self.assertEqual(got["actions"][0]["tool"], "lan")
+
+    def test_stale_peer_is_not_listed(self):
+        from vigil import lan_transfer
+        self._peer("old", "老设备", key_ver=0)
+        got = lc.detect_content(self.storage, paths=[self.file])
+        self.assertEqual([a for a in got["actions"] if a["tool"] == "lan"], [])
+
+    def test_no_peer_means_no_lan_action(self):
+        got = lc.detect_content(self.storage, paths=[self.file])
+        self.assertEqual([a for a in got["actions"] if a["tool"] == "lan"], [])
+
+    def test_execute_dispatches_to_injected_sender(self):
+        from vigil import launcher
+        self._peer("dev-a", "张三的电脑")
+        got = lc.detect_content(self.storage, paths=[self.file])
+        action = next(a for a in got["actions"] if a["tool"] == "lan")
+        seen = {}
+
+        def fake_send(peer_id, paths):
+            seen["peer_id"] = peer_id
+            seen["paths"] = paths
+            return {"ok": True, "message": "正在发送"}
+
+        r = launcher.execute(self.storage, action, lan_send=fake_send)
+        self.assertTrue(r["ok"])
+        self.assertEqual(seen["peer_id"], "dev-a")
+        self.assertEqual(len(seen["paths"]), 1)
+
+    def test_execute_without_sender_gives_chinese_error(self):
+        from vigil import launcher
+        self._peer("dev-a", "张三的电脑")
+        got = lc.detect_content(self.storage, paths=[self.file])
+        action = next(a for a in got["actions"] if a["tool"] == "lan")
+        r = launcher.execute(self.storage, action)
+        self.assertFalse(r["ok"])
+        self.assertIn("局域网", r["error"])
+
+
 class LauncherContentContractTest(unittest.TestCase):
     def test_routes_and_bridge(self):
         from pathlib import Path

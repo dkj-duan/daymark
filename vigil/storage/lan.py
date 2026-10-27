@@ -9,7 +9,7 @@ from .util import now_ms
 log = logging.getLogger("vigil.storage.lan")
 
 LAN_PEER_FIELDS = ("device_id", "name", "secret", "last_ip", "last_port",
-                   "paired_at", "last_seen")
+                   "paired_at", "last_seen", "key_ver")
 LAN_TRANSFER_FIELDS = ("id", "direction", "peer_id", "peer_name", "file_name",
                        "size", "state", "local_path", "error",
                        "created_at", "updated_at")
@@ -19,20 +19,25 @@ class LanStorageMixin:
     # ---------- 配对设备 ----------
 
     def save_lan_peer(self, device_id: str, name: str, secret: str,
-                      ip: str = "", port: int = 0) -> dict:
-        """新增或更新配对设备（同 device_id 覆盖：密钥换了也只留一份）。"""
+                      ip: str = "", port: int = 0, key_ver: int = 0) -> dict:
+        """新增或更新配对设备（同 device_id 覆盖：密钥换了也只留一份）。
+
+        key_ver 记的是「这行密钥按哪版规则推出来的」——凭据推导方式变更后
+        老行对不上，读取方据此标成「需重新配对」。
+        """
         did = str(device_id or "").strip()
         if not did:
             return {}
         now = now_ms()
         self._execute(
             "INSERT INTO lan_peers (device_id, name, secret, last_ip,"
-            " last_port, paired_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)"
+            " last_port, paired_at, last_seen, key_ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(device_id) DO UPDATE SET name=excluded.name,"
             " secret=excluded.secret, last_ip=excluded.last_ip,"
-            " last_port=excluded.last_port, last_seen=excluded.last_seen",
+            " last_port=excluded.last_port, key_ver=excluded.key_ver,"
+            " last_seen=excluded.last_seen",
             (did, str(name or "")[:60], str(secret or ""), str(ip or "")[:64],
-             int(port or 0), now, now))
+             int(port or 0), now, now, int(key_ver or 0)))
         return self.get_lan_peer(did) or {}
 
     def get_lan_peer(self, device_id: str):
@@ -86,6 +91,11 @@ class LanStorageMixin:
     def get_lan_transfer(self, tid: str):
         return self._fetch_one(
             "SELECT * FROM lan_transfers WHERE id = ?", (str(tid or ""),))
+
+    def delete_lan_transfer(self, tid: str) -> bool:
+        """删掉一条传输记录（文件被用户删了，记录跟着走，别留打不开的僵尸行）。"""
+        self._execute("DELETE FROM lan_transfers WHERE id = ?", (str(tid or ""),))
+        return True
 
     def list_lan_transfers(self, limit: int = 50, direction: str = "") -> list:
         sql = "SELECT * FROM lan_transfers"

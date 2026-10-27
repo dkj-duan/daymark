@@ -665,12 +665,35 @@ def _execute_auto_task(storage, item: dict, scheduler) -> dict:
     }
 
 
-def execute(storage, item: dict, scheduler=None) -> dict:
+def _execute_lan_send(item: dict, lan_send) -> dict:
+    """「局域网发送」：由 api 层注入的回调执行（要能开服务、起后台推送）。
+
+    推送本身在后台线程跑（同步推大文件会把前台卡死），这里只负责挑目标、
+    挑文件；失败一律给中文人话，不许静默。
+    """
+    if not callable(lan_send):
+        return {"ok": False, "error": "局域网传输不可用"}
+    peer_id = str((item or {}).get("peer_id") or "").strip()
+    if not peer_id:
+        return {"ok": False, "error": "没有指定发送目标"}
+    paths = [str(p).strip().strip('"')
+             for p in ((item or {}).get("paths") or []) if str(p or "").strip()]
+    if not paths:
+        return {"ok": False, "error": "没有可发送的文件"}
+    try:
+        return lan_send(peer_id, paths)
+    except Exception as e:
+        return {"ok": False, "error": str(e) or "发送失败"}
+
+
+def execute(storage, item: dict, scheduler=None, lan_send=None) -> dict:
     """执行一条结果。返回 {ok, navigate?, message?}：
     navigate 非空表示要「唤起主窗口并跳 hash」，由调用方完成窗口层动作。"""
     kind = str((item or {}).get("kind") or "")
     if kind == "content-open":
         from . import launcher_content
+        if str((item or {}).get("tool") or "") == "lan":
+            return _execute_lan_send(item, lan_send)
         return launcher_content.execute_content(storage, item)
     if kind == "auto-run":
         return _execute_auto_task(storage, item, scheduler)

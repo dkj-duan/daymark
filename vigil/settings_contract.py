@@ -259,6 +259,8 @@ DEFAULTS: dict[str, Any] = {
         "device_name": "",
         "device_id": "",
         "inbox": "",
+        "port": 45301,
+        "pair_code": "",
     },
 }
 
@@ -829,7 +831,24 @@ def lan_view(stored: dict | None) -> dict:
         "device_name": str(raw.get("device_name") or "").strip()[:60],
         "device_id": str(raw.get("device_id") or "").strip()[:64],
         "inbox": str(raw.get("inbox") or "").strip()[:512],
+        "port": _lan_port(raw.get("port")),
+        "pair_code": _lan_pair_code(raw.get("pair_code")),
     }
+
+
+def _lan_port(value) -> int:
+    """监听端口钳制：必须是能绑的端口，越界回落默认值。"""
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        port = 0
+    return port if 1024 <= port <= 65535 else int(DEFAULTS["lan"]["port"])
+
+
+def _lan_pair_code(value) -> str:
+    """配对码钳制：6 位数字，空 = 还没生成（由服务首次开启时生成并落库）。"""
+    code = str(value or "").strip()
+    return code if len(code) == 6 and code.isdigit() else ""
 
 
 def lan_settings(storage) -> dict:

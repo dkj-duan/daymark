@@ -1,20 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, Input, Modal, Spin, Switch, Tag, Tooltip } from 'antd';
+import { App as AntApp, Button, Input, Modal, Spin, Switch, Tooltip } from 'antd';
 import {
-  CloudUploadOutlined, CopyOutlined, DesktopOutlined, LinkOutlined,
-  ReloadOutlined, WifiOutlined,
+  CloudUploadOutlined, HistoryOutlined,
+  ReloadOutlined, ShareAltOutlined, WifiOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
+import SegTabs from '../components/SegTabs.jsx';
 import {
-  DropZone, IdentityCard, PeerCard, ReceivedRow, SendRow,
+  DeviceStrip, DropZone, InboxBar, TransferRow,
 } from '../features/lan/LanCards.jsx';
-import { basename, parsePairText } from '../features/lan/lanFormat.js';
+import { basename, fmtSize, parsePairText } from '../features/lan/lanFormat.js';
 import '../styles/lan.css';
 
 /** 工具箱 · 局域网传输（设备 ↔ 设备）：
- *  左侧是本机身份与配对码，右侧是目标设备、投放区与收发队列。
- *  服务默认关闭——不用就真关（不留监听端口），页头开关随手开。 */
+ *  横向设备带（本机凭证 + 已配对设备 + 添加）选接收方，
+ *  左侧大投放区负责送文件，右侧传输记录汇总收发。
+ *  服务默认关闭——不用就真关（不留监听端口）。 */
 export default function LanPage() {
   const { message } = AntApp.useApp();
   const [st, setSt] = useState(null);
@@ -23,9 +25,11 @@ export default function LanPage() {
   const [target, setTarget] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [pairOpen, setPairOpen] = useState(false);
+  const [pairMode, setPairMode] = useState('add');
   const [pairForm, setPairForm] = useState({ ip: '', port: '', code: '' });
   const [pairing, setPairing] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [tab, setTab] = useState('all');
   const speedRef = useRef({});
   const jobsRef = useRef({});
   const stRef = useRef(null);
@@ -95,37 +99,73 @@ export default function LanPage() {
 
   const running = !!st?.running;
   const peers = st?.peers || [];
-  const incoming = useMemo(
-    () => (st?.transfers || []).filter((t) => t.direction === 'in'),
-    [st],
-  );
-  const sentRows = useMemo(() => {
-    // 历史（库里落过的发送记录）与本次会话的实时任务合并：
-    // 只放内存里的 jobs 的话，刷新一次页面队列就空了。
-    const rows = (st?.transfers || [])
-      .filter((t) => t.direction === 'out')
-      .map((t) => {
-        const live = jobs[t.id] || {};
-        const state = t.state === 'sending' ? 'running' : t.state;
-        const done = state === 'done';
-        return {
-          tid: t.id,
-          file_name: t.file_name,
-          size: t.size,
-          // 库里已是终态（done）就以它为准：实时任务可能还没被轮询到，
-          // 不能让「已完成」又显示成进行中
-          status: done ? 'done' : (live.status || state),
-          percent: done ? 100 : (live.percent || 0),
-          sent: done ? (live.sent || t.size) : (live.sent || 0),
-          speed: live.speed || 0,
-          error: live.error || t.error,
-        };
+  // 凭据升级过的设备不能当接收方（密钥对不上，发过去也是白搭）
+  const targetPeer = peers.find((p) => p.device_id === target && !p.needs_repair);
+
+  /** 收发合并成一条流：库里的记录 + 内存里的实时任务 + 服务端的接收中状态 */
+  const rows = useMemo(() => {
+    const recvById = {};
+    for (const r of st?.receiving || []) recvById[r.tid] = r;
+
+    const list = [];
+    const seen = new Set();
+    for (const t of st?.transfers || []) {
+      const live = jobs[t.id] || {};
+      const rec = recvById[t.id] || {};
+      const isRunning = t.state === 'sending' || t.state === 'receiving';
+      const isDone = t.state === 'done';
+      const size = Number(t.size) || Number(rec.size) || 0;
+      const sent = isDone ? (live.sent ?? size)
+        : (live.sent ?? Number(rec.received) ?? 0);
+      const percent = isDone ? 100
+        : (live.percent ?? (size ? Math.round((sent * 100) / size) : 0));
+      let state = 'done';
+      if (isRunning) state = 'running';
+      else if (live.status === 'failed' || t.state === 'failed') state = 'failed';
+      else if (live.status === 'cancelled' || t.state === 'cancelled') state = 'cancelled';
+      list.push({
+        id: t.id,
+        direction: t.direction,
+        file_name: t.file_name,
+        size,
+        sent,
+        percent,
+        speed: live.speed || 0,
+        peer_name: t.peer_name || rec.peer_name || '',
+        state,
+        error: live.error || t.error || '',
+        local_path: t.local_path || '',
+        created_at: Number(t.created_at) || 0,
       });
-    for (const [tid, j] of Object.entries(jobs)) {
-      if (!rows.some((r) => r.tid === tid)) rows.push({ ...j, percent: j.percent ?? 0 });
+      seen.add(t.id);
     }
-    return rows;
+    // 刚发起、库里还没落行的实时任务
+    for (const [tid, j] of Object.entries(jobs)) {
+      if (seen.has(tid)) continue;
+      list.push({
+        id: tid,
+        direction: 'out',
+        file_name: j.file_name || '',
+        size: Number(j.size) || 0,
+        sent: Number(j.sent) || 0,
+        percent: Number(j.percent) || 0,
+        speed: j.speed || 0,
+        peer_name: j.peer_name || '',
+        state: j.status || 'running',
+        error: j.error || '',
+        local_path: '',
+        created_at: Number(j.created_at) || 0,
+      });
+    }
+    list.sort((a, b) => b.created_at - a.created_at);
+    return list;
   }, [st, jobs]);
+
+  const shown = tab === 'all' ? rows : rows.filter((r) => r.direction === tab);
+  const runningCount = rows.filter((r) => r.state === 'running').length;
+  const totalBytes = rows.reduce((sum, r) => sum + (Number(r.size) || 0), 0);
+  const received = rows.filter((r) => r.direction === 'in');
+  const receivedBytes = received.reduce((sum, r) => sum + (Number(r.size) || 0), 0);
 
   const toggle = async (on) => {
     setSwitching(true);
@@ -160,7 +200,7 @@ export default function LanPage() {
       return;
     }
     if (!target) {
-      message.warning('请先选择要发送到的设备');
+      message.warning('请先在设备带里选一台接收设备');
       return;
     }
     for (const p of paths) {
@@ -171,7 +211,8 @@ export default function LanPage() {
             ...old,
             [r.tid]: {
               tid: r.tid, status: 'running', percent: 0, sent: 0, size: 0,
-              file_name: basename(p), peer_name: peers.find((x) => x.device_id === target)?.name || '',
+              file_name: basename(p), created_at: Date.now(),
+              peer_name: peers.find((x) => x.device_id === target)?.name || '',
             },
           }));
         }
@@ -258,6 +299,21 @@ export default function LanPage() {
     }
   };
 
+  /** 重新配对：端口留空，让用户把对方页面上的整段凭证粘进来（会自动拆开）。
+   *  旧记录的端口是历史随机端口，预填反而会连错地方。 */
+  const openRepair = (peer) => {
+    setTarget('');
+    setPairMode('repair');
+    setPairForm({ ip: peer.last_ip || '', port: '', code: '' });
+    setPairOpen(true);
+  };
+
+  const openAdd = () => {
+    setPairMode('add');
+    setPairForm({ ip: '', port: '', code: '' });
+    setPairOpen(true);
+  };
+
   const cancelSend = async (tid) => {
     try {
       const r = await api('POST', '/api/lan/transfer/cancel', { tid });
@@ -277,7 +333,31 @@ export default function LanPage() {
     else message.info(path);
   };
 
-  const targetPeer = peers.find((p) => p.device_id === target);
+  const openFile = async (path) => {
+    if (!path) return;
+    const bridge = window.pywebview?.api;
+    if (bridge?.open_file) {
+      const r = await bridge.open_file(path);
+      if (r && r.ok === false) message.error(r.error || '打不开这个文件');
+      return;
+    }
+    await openDir(path);
+  };
+
+  const deleteReceived = async (row) => {
+    try {
+      await api('POST', '/api/lan/inbox/delete', { tid: row.id });
+      setJobs((old) => {
+        const next = { ...old };
+        delete next[row.id];
+        return next;
+      });
+      await load();
+      message.success('已删除该文件');
+    } catch (e) {
+      message.error(e.message);
+    }
+  };
 
   const head = (
     <PageHead
@@ -286,6 +366,9 @@ export default function LanPage() {
       sub="同一网络下把文件直接推给另一台电脑，全程不经过云端"
       acts={(
         <>
+          <Tooltip title="刷新">
+            <Button size="small" icon={<ReloadOutlined />} onClick={load} />
+          </Tooltip>
           <Tooltip title={running ? '关闭后立即释放监听端口' : '开启后会监听一个局域网端口'}>
             <span className="ln-switch">
               <Switch
@@ -296,9 +379,6 @@ export default function LanPage() {
               />
               <span className="ln-switch-text">{running ? '传输已开启' : '传输已关闭'}</span>
             </span>
-          </Tooltip>
-          <Tooltip title="刷新">
-            <Button size="small" icon={<ReloadOutlined />} onClick={load} />
           </Tooltip>
         </>
       )}
@@ -314,111 +394,102 @@ export default function LanPage() {
     );
   }
 
-  if (!running) {
-    return (
-      <div className="page ln-screen">
-        {head}
-        <div className="ln-center">
-          <div className="ln-off-card">
-            <div className="ln-off-icon"><WifiOutlined /></div>
-            <div className="ln-off-title">局域网传输已关闭</div>
-            <div className="ln-off-sub">
-              开启后本机会监听一个局域网端口用于接收文件；不用的时候关掉，
-              端口立即释放，不对外暴露任何东西。
-            </div>
-            <Button type="primary" icon={<LinkOutlined />} onClick={() => toggle(true)}>
-              开启传输
-            </Button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const dropMode = !running ? 'off' : (target ? 'ready' : 'no-target');
 
   return (
     <div className="page ln-screen">
       {head}
-      <div className="ln-body">
-        <div className="ln-col ln-col-left">
-          <IdentityCard svc={st} onCopyCode={copyCode} />
-          <div className="ln-card ln-peers">
-            <div className="ln-card-label">
-              <DesktopOutlined />
-              已配对设备
-              <span className="ln-count">{peers.length}</span>
-            </div>
-            <div className="ln-peer-list">
-              {peers.length ? peers.map((p) => (
-                <PeerCard
-                  key={p.device_id}
-                  peer={p}
-                  active={target === p.device_id}
-                  onSelect={(x) => setTarget((cur) => (cur === x.device_id ? '' : x.device_id))}
-                  onRemove={removePeer}
-                />
-              )) : (
-                <div className="ln-empty">
-                  还没有配对设备。点下面的「添加设备」，把对方页面上的 IP 与配对码填进来。
-                </div>
-              )}
-            </div>
-            <Button
-              block
-              icon={<LinkOutlined />}
-              onClick={() => setPairOpen(true)}
-            >
-              添加设备
-            </Button>
-          </div>
-        </div>
 
-        <div className="ln-col ln-col-right">
-          <div className="ln-card ln-send">
+      <div className="ln-body">
+        <DeviceStrip
+          svc={st}
+          peers={peers}
+          target={target}
+          onSelect={(p) => setTarget((cur) => (cur === p.device_id ? '' : p.device_id))}
+          onRemove={removePeer}
+          onAdd={openAdd}
+          onCopy={copyCode}
+          onRepair={openRepair}
+        />
+
+        <div className="ln-main">
+          <section className="ln-card ln-send">
             <div className="ln-card-label">
               <CloudUploadOutlined />
               发送文件
               {targetPeer ? (
-                <Tag color="blue" className="ln-target-tag">发给 {targetPeer.name}</Tag>
-              ) : (
-                <span className="ln-target-hint">先在左侧选一台设备</span>
-              )}
+                <span className="ln-target-chip">发给 {targetPeer.name}</span>
+              ) : null}
             </div>
             <DropZone
+              mode={dropMode}
+              targetName={targetPeer?.name || targetPeer?.device_id || ''}
               dragOver={dragOver}
-              disabled={!target}
               onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
               onDragLeave={() => setDragOver(false)}
               onDrop={onDrop}
               onPick={pickFiles}
+              onEnable={() => toggle(true)}
+              onAdd={openAdd}
             />
-            <div className="ln-queue">
-              {sentRows.length ? sentRows.map((j) => (
-                <SendRow key={j.tid} job={j} onCancel={cancelSend} />
-              )) : (
-                <div className="ln-empty">还没有发送任务</div>
-              )}
-            </div>
-          </div>
+            <InboxBar
+              inbox={st?.inbox}
+              count={received.length}
+              bytes={receivedBytes}
+              onOpen={() => openDir(st?.inbox)}
+            />
+          </section>
 
-          <div className="ln-card ln-recv">
+          <section className="ln-card ln-log">
             <div className="ln-card-label">
-              收到的文件
-              <span className="ln-count">{incoming.length}</span>
+              <HistoryOutlined />
+              传输记录
+              <span className="ln-count">{shown.length}</span>
+              <span className="ln-card-label-r">
+                {runningCount ? <span className="ln-live">传输中 {runningCount}</span> : null}
+                {totalBytes ? <span className="ln-total">共 {fmtSize(totalBytes)}</span> : null}
+              </span>
             </div>
-            <div className="ln-recv-list">
-              {incoming.length ? incoming.map((t) => (
-                <ReceivedRow key={t.id} row={t} onOpenDir={openDir} />
+            <SegTabs
+              size="sm"
+              value={tab}
+              onChange={setTab}
+              ariaLabel="按方向筛选传输记录"
+              items={[
+                { value: 'all', label: '全部', badge: rows.length || null },
+                { value: 'out', label: '发送', badge: rows.filter((r) => r.direction === 'out').length || null },
+                { value: 'in', label: '接收', badge: rows.filter((r) => r.direction === 'in').length || null },
+              ]}
+            />
+            <div className="ln-log-list">
+              {shown.length ? shown.map((r) => (
+                <TransferRow
+                  key={r.id}
+                  row={r}
+                  onCancel={cancelSend}
+                  onOpen={openFile}
+                  onOpenDir={openDir}
+                  onDelete={deleteReceived}
+                />
               )) : (
-                <div className="ln-empty">还没有收到文件</div>
+                <div className="ln-log-empty">
+                  <ShareAltOutlined />
+                  <div className="ln-log-empty-title">
+                    {tab === 'in' ? '还没有收到文件' : (tab === 'out' ? '还没有发出文件' : '还没有传输记录')}
+                  </div>
+                  <div className="ln-log-empty-sub">
+                    在上方设备带里选一台设备，把文件拖进去就能直接推过去。
+                  </div>
+                </div>
               )}
             </div>
-          </div>
+          </section>
         </div>
       </div>
 
       <Modal
         open={pairOpen}
-        title="添加设备"
+        title={pairMode === 'repair' ? '重新配对' : '添加设备'}
         okText="配对"
         cancelText="取消"
         confirmLoading={pairing}
@@ -429,8 +500,9 @@ export default function LanPage() {
         <div className="ln-pair-form">
           <div className="ln-pair-tip">
             在对方电脑上打开「局域网传输」，把它页面上的 <b>IP</b>、<b>端口</b> 与
-            <b> 配对码</b> 填到这里。端口是每次开启都会变的随机端口，必须照抄——
-            直接点对方的「复制」把整段粘进 IP 框也行，会自动拆开。
+            <b> 配对码</b> 填到这里。端口与配对码在对方那边是长期有效的
+            （重启也不变），照抄即可——直接点对方的「复制」把整段粘进 IP 框也行，
+            会自动拆开。
           </div>
           <div className="ln-pair-row">
             <Input
@@ -439,7 +511,7 @@ export default function LanPage() {
               onChange={(e) => onPairIpChange(e.target.value)}
             />
             <Input
-              placeholder="对方端口，例如 53165"
+              placeholder="对方端口"
               value={pairForm.port}
               onChange={(e) => setPairForm({
                 ...pairForm, port: e.target.value.replace(/\D/g, ''),

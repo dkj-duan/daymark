@@ -1,6 +1,6 @@
-/* 局域网传输页（ln- 前缀）：左本机身份 | 右设备与收发。
+/* 局域网传输页（ln- 前缀）：设备带 + 大投放区 + 传输记录。
    视觉口径：卡片用 --card/--border/--shadow-1，圆角 14px，强调色只取 --primary，
-   动效只认 --dur/--ease 令牌；页面固定视口高度，左右栏各自内滚。 */
+   动效只认 --dur/--ease 令牌；页面固定视口高度，内容区各自内滚。 */
 .app-content:has(.ln-screen) { overflow: hidden; }
 
 .page.ln-screen {
@@ -15,22 +15,302 @@
 .ln-body {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(300px, 0.85fr) minmax(0, 1.15fr);
-  gap: 12px;
-}
-@media (max-width: 980px) {
-  .ln-body { grid-template-columns: 1fr; overflow-y: auto; }
-}
-
-.ln-col {
-  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
-.ln-col-left { overflow-y: auto; }
-.ln-col-right { overflow: hidden; }
+
+/* ---------- 设备带 ---------- */
+.ln-strip {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ln-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.ln-strip-label {
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text3);
+}
+.ln-strip-hint {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ln-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-content: flex-start;
+}
+
+.ln-tile {
+  position: relative;
+  width: 208px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--shadow-1);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  color: inherit;
+  font-family: inherit;
+}
+.ln-tile-peer {
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease),
+              background var(--dur-fast) var(--ease);
+}
+.ln-tile-peer:hover { border-color: var(--primary); }
+.ln-tile-peer.on {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+}
+.ln-tile-peer.on::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--primary);
+}
+/* 凭据升级过、要重新配对的设备：琥珀色左边条 + 明确的去配对入口 */
+.ln-tile-peer.stale {
+  border-color: color-mix(in srgb, var(--gold) 45%, var(--border));
+}
+.ln-tile-peer.stale::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--gold);
+}
+.ln-tile-stale {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.ln-tile-stale-txt {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gold);
+}
+.ln-tile-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ln-tile-ico {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  color: var(--text2);
+  background: var(--surface-3);
+}
+.ln-tile-self .ln-tile-ico {
+  color: var(--primary);
+  background: var(--primary-weak);
+}
+.ln-tile-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ln-tile-addr {
+  font-size: 11.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ln-tile-code,
+.ln-tile-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.ln-tile-code-k {
+  font-size: 11px;
+  color: var(--text3);
+  flex: none;
+}
+.ln-tile-code-v {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.ln-tile-seen {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ln-tile-add {
+  width: 132px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-style: dashed;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text3);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease),
+              color var(--dur-fast) var(--ease);
+}
+.ln-tile-add:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.ln-tile-add-ico { font-size: 13px; line-height: 1; }
+
+/* 解除配对按钮默认弱化，别在每张卡上挂一只红桶。
+   不用 antd 的 danger prop——它的 variant 背景色由 antd 控制，
+   压不掉；改成普通 text 按钮，颜色自己管，hover 才转红。 */
+.ln-tile-peer .ln-peer-del.ant-btn { color: var(--text3); }
+.ln-tile-peer:hover .ln-peer-del.ant-btn { color: var(--red); }
+
+/* 三步指引：设备带标题行右侧的一行摘要 */
+.ln-guide-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12px;
+  color: var(--text3);
+}
+.ln-guide-steps span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ln-guide-steps i {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-weak);
+}
+
+/* ---------- 收件状态条 ---------- */
+.ln-inbox-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--soft-border);
+  background: var(--soft);
+  min-width: 0;
+}
+.ln-inbox-k {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text3);
+}
+.ln-inbox-path {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ln-inbox-stat {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+
+.ln-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text3);
+}
+.ln-dot.on {
+  background: var(--green);
+  animation: lnBreath 2s var(--ease) infinite;
+}
+@keyframes lnBreath {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--green) 45%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 18%, transparent); }
+}
+
+/* ---------- 主体两栏 ---------- */
+.ln-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px;
+}
+@media (max-width: 1040px) {
+  /* 单列：两块上下排。矮窗口放不下就整体滚，别把传输记录裁到屏幕外 */
+  .ln-main {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    overflow-y: auto;
+  }
+}
 
 /* ---------- 卡片 ---------- */
 .ln-card {
@@ -46,13 +326,19 @@
 }
 .ln-card-label {
   flex: none;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.04em;
   color: var(--text3);
+}
+.ln-card-label-r {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
 .ln-count {
   min-width: 20px;
@@ -67,158 +353,51 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
-.ln-empty {
-  color: var(--text3);
-  font-size: 12.5px;
-  line-height: 1.7;
-  padding: 10px 2px;
-}
-
-/* ---------- 本机身份卡 ---------- */
-.ln-id-main {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.ln-id-avatar {
-  width: 42px;
-  height: 42px;
-  flex: none;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  font-size: 20px;
+.ln-target-chip {
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
   color: var(--primary);
   background: var(--primary-weak);
 }
-.ln-id-text { min-width: 0; flex: 1; }
-.ln-id-name {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ln-id-meta {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--text3);
-  font-variant-numeric: tabular-nums;
-}
-.ln-dot {
-  width: 9px;
-  height: 9px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--text3);
-}
-.ln-dot.on {
-  background: var(--green);
-  animation: lnBreath 2s var(--ease) infinite;
-}
-@keyframes lnBreath {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--green) 45%, transparent); }
-  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 18%, transparent); }
-}
-
-.ln-code-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--soft);
-  border: 1px solid var(--soft-border);
-}
-.ln-code-box { flex: 1; min-width: 0; }
-.ln-code-label {
-  font-size: 11px;
-  color: var(--text3);
-  letter-spacing: 0.06em;
-}
-.ln-code {
-  margin-top: 2px;
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: 0.28em;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
-.ln-hint {
-  font-size: 12px;
-  line-height: 1.7;
-  color: var(--text3);
-}
-
-/* ---------- 已配对设备 ---------- */
-.ln-peers { flex: 1; }
-.ln-peer-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.ln-peer {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--soft-border);
-  background: var(--soft);
-  cursor: pointer;
-  transition: border-color var(--dur-fast) var(--ease),
-              background var(--dur-fast) var(--ease);
-}
-.ln-peer:hover { border-color: var(--primary); }
-.ln-peer.on {
-  border-color: var(--primary);
-  background: var(--primary-weak);
-}
-.ln-peer-avatar {
-  width: 30px;
-  height: 30px;
-  flex: none;
-  border-radius: 9px;
-  display: grid;
-  place-items: center;
-  color: var(--text2);
-  background: var(--surface-3);
-}
-.ln-peer-main { flex: 1; min-width: 0; }
-.ln-peer-name {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ln-peer-meta {
-  margin-top: 1px;
+.ln-live {
   font-size: 11.5px;
-  color: var(--text3);
-  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--primary);
 }
-
-/* ---------- 发送区 ---------- */
-.ln-send { flex: 1.15; min-height: 0; }
-.ln-recv { flex: 1; min-height: 0; }
-.ln-target-tag { margin-left: 4px; }
-.ln-target-hint {
+.ln-total {
+  font-size: 11.5px;
   font-weight: 500;
   letter-spacing: 0;
   color: var(--text3);
+  font-variant-numeric: tabular-nums;
 }
 
+/* ---------- 投放区（页面主角） ---------- */
+.ln-send { flex: 1; }
 .ln-drop {
-  flex: none;
+  /* basis 用 auto 而不是 0：单列时卡片高度是 auto，basis 0 的子项不贡献高度，
+     投放区会被自己的 min-height 顶出卡片外（内容压到下一张卡上）。 */
+  flex: 1 1 auto;
+  min-height: 190px;
+  min-width: 0;
+  /* 超宽高窗口下别把拖放区拉成一个 900px 的空框：限高居中，
+     剩下的留白留在卡片里（干净），比撑满更像一个明确的投放目标 */
+  max-height: 640px;
+  margin: auto;
+  width: 100%;
+  max-width: 760px;
   border: 1.5px dashed var(--border);
   border-radius: 12px;
-  padding: 20px 16px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   text-align: center;
   cursor: pointer;
   background: var(--soft);
@@ -232,32 +411,64 @@
   background: var(--primary-weak);
   transform: translateY(-1px);
 }
-.ln-drop.disabled { opacity: 0.55; cursor: not-allowed; }
-.ln-drop-icon {
-  font-size: 26px;
-  color: var(--primary);
-  line-height: 1;
+.ln-drop-off,
+.ln-drop-no-target {
+  cursor: default;
 }
+.ln-drop-off:hover,
+.ln-drop-no-target:hover { border-color: var(--border); }
+.ln-drop-icon {
+  font-size: 34px;
+  line-height: 1;
+  color: var(--primary);
+}
+.ln-drop-off .ln-drop-icon,
+.ln-drop-no-target .ln-drop-icon { color: var(--text3); }
 .ln-drop-title {
-  margin-top: 8px;
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 700;
   color: var(--text);
 }
 .ln-drop-sub {
-  margin-top: 3px;
-  font-size: 12px;
+  max-width: 420px;
+  font-size: 12.5px;
+  line-height: 1.8;
   color: var(--text3);
+  text-wrap: pretty;
 }
 
-.ln-queue,
-.ln-recv-list {
+/* ---------- 传输记录 ---------- */
+.ln-log { flex: 1; }
+.ln-log-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.ln-log-empty {
+  flex: 1;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  font-size: 26px;
+  color: var(--text3);
+}
+.ln-log-empty-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text2);
+}
+.ln-log-empty-sub {
+  max-width: 280px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text3);
 }
 
 /* ---------- 传输行 ---------- */
@@ -290,13 +501,25 @@
 .ln-row-icon.tone-archive { background: var(--gold-bg); color: var(--gold); }
 .ln-row-main { flex: 1; min-width: 0; }
 .ln-row-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
+}
+.ln-row-fname {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ln-row-dir {
+  flex: none;
+  font-size: 12px;
+}
+.ln-row-dir.out { color: var(--primary); }
+.ln-row-dir.in { color: var(--green); }
 .ln-row-meta {
   margin-top: 2px;
   font-size: 11.5px;
@@ -307,53 +530,44 @@
   white-space: nowrap;
 }
 .ln-row-bar { margin-top: 5px; line-height: 1; }
-.ln-row-state {
+.ln-indet {
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--primary) 50%,
+    transparent 100%
+  );
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: lnSlide 1.2s var(--ease) infinite;
+}
+@keyframes lnSlide {
+  0% { background-position: -40% 0; }
+  100% { background-position: 140% 0; }
+}
+.ln-row-acts {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.ln-row-state {
   font-size: 12px;
   font-weight: 600;
 }
 .ln-row-state.ok { color: var(--green); }
 .ln-row-state.bad { color: var(--red); }
 
-/* ---------- 关闭态 ---------- */
+/* ---------- 加载态 ---------- */
 .ln-center {
   flex: 1;
   min-height: 0;
   display: grid;
   place-items: center;
   padding: 24px;
-}
-.ln-off-card {
-  max-width: 520px;
-  text-align: center;
-  background: var(--card);
-  border: 1.5px dashed var(--border);
-  border-radius: 18px;
-  padding: 40px 32px;
-  box-shadow: var(--shadow-1);
-}
-.ln-off-icon {
-  width: 56px;
-  height: 56px;
-  margin: 0 auto 14px;
-  border-radius: 16px;
-  display: grid;
-  place-items: center;
-  font-size: 24px;
-  color: var(--primary);
-  background: var(--primary-weak);
-}
-.ln-off-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--text);
-}
-.ln-off-sub {
-  margin: 8px auto 18px;
-  max-width: 420px;
-  font-size: 12.5px;
-  line-height: 1.8;
-  color: var(--text3);
 }
 
 /* ---------- 配对弹窗 ---------- */
@@ -375,4 +589,14 @@
   font-size: 12.5px;
   color: var(--text2);
   font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 窄屏断点（放文件末尾：同权重的规则按顺序生效，
+   放在前面会被后面的 .ln-card / .ln-tile 基础规则盖掉） ---------- */
+@media (max-width: 1040px) {
+  .ln-send,
+  .ln-log { min-height: 300px; }
+  /* 瓦片收窄一点，让三台设备 + 「添加」排得下一行，别占掉两行高度 */
+  .ln-tile { width: 176px; }
+  .ln-tile-add { width: 120px; }
 }

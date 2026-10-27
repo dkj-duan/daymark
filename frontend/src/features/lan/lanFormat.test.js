@@ -1,7 +1,7 @@
 /* 局域网传输页的纯函数测试：node --test src/features/lan/lanFormat.test.js */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePairText, fmtSize, fileTone } from './lanFormat.js';
+import { parsePairText, fmtSize, fileTone, fmtAgo } from './lanFormat.js';
 
 test('parsePairText 拆出对方复制的整段文本', () => {
   const got = parsePairText('192.168.1.20:53165\n配对码 339934');
@@ -42,4 +42,13 @@ test('fileTone 认常见扩展名', () => {
   assert.equal(fileTone('b.mp4'), 'video');
   assert.equal(fileTone('c.zip'), 'archive');
   assert.equal(fileTone('d.unknown'), 'other');
+});
+
+test('fmtAgo 近的报相对、远的报绝对', () => {
+  const now = Date.now();
+  assert.equal(fmtAgo(now - 30 * 1000), '刚刚');
+  assert.equal(fmtAgo(now - 5 * 60000), '5 分钟前');
+  assert.equal(fmtAgo(now - 3 * 3600000), '3 小时前');
+  assert.equal(fmtAgo(now - 2 * 86400000), '2 天前');
+  assert.equal(fmtAgo(0), '');
 });

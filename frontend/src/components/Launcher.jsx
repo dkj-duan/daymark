@@ -5,7 +5,8 @@ import {
   DesktopOutlined, DiffOutlined, EditOutlined, FilePdfOutlined, FileTextOutlined,
   FolderOpenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
   PictureOutlined, ProfileOutlined, QrcodeOutlined, ReloadOutlined, SearchOutlined,
-  SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined, CloseOutlined,
+  ShareAltOutlined, SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
+  CloseOutlined,
 } from '@ant-design/icons';
 import QuickNote from './QuickNote.jsx';
 
@@ -46,6 +47,7 @@ const CONTENT_TOOL_META = {
   url: { icon: <GlobalOutlined />, label: '链接' },
   open: { icon: <FolderOpenOutlined />, label: '打开' },
   reveal: { icon: <FolderOpenOutlined />, label: '定位' },
+  lan: { icon: <ShareAltOutlined />, label: '局域网' },
 };
 
 const CLIP_DISMISS_KEY = 'vigil_launcher_clip_dismiss';

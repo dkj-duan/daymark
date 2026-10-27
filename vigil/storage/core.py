@@ -227,6 +227,9 @@ class Storage(
                          ("device_id", "TEXT NOT NULL DEFAULT ''")):
             self._add_column("uploads", col, ddl)
         self._add_column("novel_chapters", "facts", "TEXT NOT NULL DEFAULT ''")
+        # 局域网配对凭据版本：凭据推导方式变了就 +1，老行 key_ver=0
+        # 表示「按旧规则配的」，前端据此提示需要重新配对一次
+        self._add_column("lan_peers", "key_ver", "INTEGER NOT NULL DEFAULT 0")
         # 生成中会把半截正文写进 body：覆盖前先留一份上一版，可还原
         self._add_column("novel_chapters", "body_prev", "TEXT NOT NULL DEFAULT ''")
         # 会话历史存思考：跨轮回传 reasoning_content（DeepSeek tools 口径）

@@ -168,10 +168,20 @@ class LanTransferApiMixin:
             cfg = lan_settings(self.storage)
             if cfg.get("device_name"):
                 svc.device_name = cfg["device_name"]
-            svc.start()
+            try:
+                svc.start()
+            except OSError as e:
+                # 端口被占这类事要给中文人话，不是 OSError 栈
+                raise ApiError(400, str(e)) from e
         elif not want and svc.running:
             svc.stop()
         return 200, self._lan_payload()
+
+    def lan_code_reset(self, match, query, body):
+        """重置配对码：旧码立刻失效，已配对设备需要重新配对一次。"""
+        svc = self._lan_svc()
+        code = svc.reset_code()
+        return 200, {"ok": True, "code": code, "peers": svc.peers()}
 
     # ---- 配对 ----
 
@@ -214,6 +224,15 @@ class LanTransferApiMixin:
             raise ApiError(400, "请选择要发送到的设备")
         if not path or not os.path.isfile(path):
             raise ApiError(400, "文件不存在或已被移动")
+        tid = self._start_lan_send(peer_id, path)
+        return 200, {"ok": True, "tid": tid}
+
+    def _start_lan_send(self, peer_id: str, path: str) -> str:
+        """登记一个发送任务并起后台线程推送，返回 tid。
+
+        推送是同步的大文件流式传输，所以**一律放后台线程**——启动器这类
+        前台入口要是直接调 send_file，大文件会把界面卡死。
+        """
         peer = self.storage.get_lan_peer(peer_id) or {}
         size = os.path.getsize(path)
         tid = uuid.uuid4().hex[:12]
@@ -227,7 +246,36 @@ class LanTransferApiMixin:
         threading.Thread(target=self._lan_send_worker,
                          args=(tid, peer_id, path),
                          name=f"vigil-lan-send-{tid}", daemon=True).start()
-        return 200, {"ok": True, "tid": tid}
+        return tid
+
+    def _lan_send_files(self, peer_id: str, paths: list) -> dict:
+        """启动器「局域网发送」：把剪贴板/选中的文件直推到已配对设备。
+
+        服务默认关闭，但用户点了「局域网发送」就是明确意图——顺手把服务开起来
+        （不开的话这一步必然失败，用户还得自己再跑一趟）。失败要给中文人话。
+        """
+        svc = self._lan_svc()
+        if not svc.running:
+            try:
+                svc.start()
+            except OSError as e:
+                raise ApiError(400, str(e)) from e
+        peer_id = str(peer_id or "").strip()
+        peer = self.storage.get_lan_peer(peer_id) or {}
+        name = str(peer.get("name") or peer_id)
+        tids = []
+        for raw in paths or []:
+            path = str(raw or "").strip().strip('"')
+            if not path or not os.path.isfile(path):
+                continue
+            try:
+                tids.append(self._start_lan_send(peer_id, path))
+            except OSError as e:
+                log.warning("局域网传输：启动器发送准备失败：%s", e)
+        if not tids:
+            raise ApiError(400, "没有可发送的文件")
+        return {"ok": True,
+                "message": f"正在发送到 {name}（{len(tids)} 个文件）"}
 
     def _lan_send_worker(self, tid: str, peer_id: str, path: str):
         svc = getattr(self, "_lan_transfer", None)
@@ -251,6 +299,15 @@ class LanTransferApiMixin:
             log.warning("局域网传输：发送失败：%s", e)
             job_update(tid, status="failed", error=str(e))
             self.storage.update_lan_transfer(tid, state="failed", error=str(e))
+            # 发送失败必须让用户看见：启动器里点完只提示「正在发送」，
+            # 没有后继通知就等于静默失败（对方没开服务/端口不通都走这里）
+            popup = getattr(self.notifier, "desktop_popup", None)
+            if popup:
+                try:
+                    name = os.path.basename(path)
+                    popup(f"局域网发送失败 · {name}", str(e), "", "remind")
+                except Exception:
+                    log.debug("局域网发送失败提醒弹窗失败（跳过）", exc_info=True)
 
     def lan_transfer_status(self, match, query, body):
         tid = str(match.group(1) or "")
@@ -279,4 +336,32 @@ class LanTransferApiMixin:
     def lan_transfers(self, match, query, body):
         return 200, {"ok": True,
                      "transfers": self.storage.list_lan_transfers(100)}
+
+    def lan_inbox_delete(self, match, query, body):
+        """删掉一条已收文件：路径必须严格位于局域网收件根内（防任意删除）。
+
+        记录跟着文件一起删——文件没了记录还留着，列表里就是一行点不开的僵尸。
+        """
+        body = body or {}
+        tid = str(body.get("tid") or "").strip()
+        if not tid:
+            raise ApiError(400, "缺少传输编号")
+        row = self.storage.get_lan_transfer(tid) or {}
+        if not row:
+            raise ApiError(404, "没有这条记录")
+        path = str(row.get("local_path") or "").strip()
+        if not path:
+            raise ApiError(400, "这条记录没有对应的文件")
+        svc = self._lan_svc()
+        root = os.path.abspath(svc.inbox_root)
+        full = os.path.abspath(os.path.expanduser(path))
+        if full != root and not full.startswith(root + os.sep):
+            raise ApiError(403, "只能删除局域网收件目录内的文件")
+        if os.path.isfile(full):
+            try:
+                os.remove(full)
+            except OSError as e:
+                raise ApiError(500, f"删除失败：{e}") from e
+        self.storage.delete_lan_transfer(tid)
+        return 200, {"ok": True, "transfers": self.storage.list_lan_transfers(50)}
 

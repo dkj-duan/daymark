@@ -709,7 +709,8 @@ CREATE TABLE IF NOT EXISTS lan_peers (
     last_ip    TEXT NOT NULL DEFAULT '',
     last_port  INTEGER NOT NULL DEFAULT 0,
     paired_at  INTEGER NOT NULL,
-    last_seen  INTEGER NOT NULL
+    last_seen  INTEGER NOT NULL,
+    key_ver    INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS lan_transfers (
     id         TEXT PRIMARY KEY,

@@ -1,14 +1,30 @@
-import React from 'react';
-import { Button, Input } from 'antd';
-import { ShareAltOutlined } from '@ant-design/icons';
+import React, { useState } from 'react';
+import { App as AntApp, Button, Input, Popconfirm } from 'antd';
+import { ReloadOutlined, ShareAltOutlined } from '@ant-design/icons';
+import { api } from '../../../lib/api.js';
 import { FieldSwitch, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 
 export default function LanPanel({ lan, setLan }) {
+  const { message } = AntApp.useApp();
+  const [resetting, setResetting] = useState(false);
+
   const pickInbox = async () => {
     const bridge = window.pywebview?.api;
     if (!bridge?.pick_folder) return;
     const dir = await bridge.pick_folder();
     if (dir) setLan({ inbox: dir });
+  };
+
+  const resetCode = async () => {
+    setResetting(true);
+    try {
+      await api('POST', '/api/lan/code/reset', {});
+      message.success('配对码已重置；对方需要重新配对一次');
+    } catch (e) {
+      message.error(e.message);
+    } finally {
+      setResetting(false);
+    }
   };
 
   return (
@@ -43,6 +59,35 @@ export default function LanPanel({ lan, setLan }) {
             onChange={(e) => setLan({ inbox: e.target.value })}
           />
           <Button size="small" onClick={pickInbox}>选择</Button>
+        </SettingRow>
+        <SettingRow
+          label="监听端口"
+          hint="固定端口：对方配对一次后长期有效，两边重启都不用重新配对；被占用时换一个"
+        >
+          <Input
+            className="w-num"
+            placeholder="45301"
+            maxLength={5}
+            value={lan.port ?? ''}
+            onChange={(e) => setLan({ port: e.target.value.replace(/\D/g, '') })}
+          />
+        </SettingRow>
+        <SettingRow
+          label="配对码"
+          hint="长期有效的凭据，页面上能看到；重置后对方的旧配对立即失效，需要重新配对一次"
+        >
+          <Popconfirm
+            title="重置配对码？"
+            description="旧码立刻失效，已配对的设备需要重新配对一次。"
+            okText="重置"
+            cancelText="取消"
+            okButtonProps={{ danger: true }}
+            onConfirm={resetCode}
+          >
+            <Button size="small" danger icon={<ReloadOutlined />} loading={resetting}>
+              重置配对码
+            </Button>
+          </Popconfirm>
         </SettingRow>
         <SettingRow
           label="随应用启动"

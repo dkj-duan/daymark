@@ -545,6 +545,7 @@ export default function SettingsPage({
           auto_start: !!lan.auto_start,
           device_name: (lan.device_name || '').trim(),
           inbox: (lan.inbox || '').trim(),
+          port: Number(lan.port) || 45301,
         },
         memory: {
           screen_enabled: !!mem.screen_enabled,

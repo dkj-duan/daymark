@@ -963,10 +963,11 @@ class SettingsApiMixin:
         self.storage.set_setting("life", new)
 
     def _save_lan_settings(self, l_in):
-        """lan 域（局域网设备直传）：设备名 / 收件目录 / 随应用启动。
+        """lan 域（局域网设备直传）：设备名 / 收件目录 / 监听端口 / 随应用启动。
 
         device_id 是本机身份，首启生成后**不许被前端覆盖**——配对关系靠它认人，
-        换掉等于所有已配对设备失效。服务的开与关不在这里（那是运行态，
+        换掉等于所有已配对设备失效；pair_code 同理（配对码改了密钥就变了，
+        只由服务端在「重置配对码」时改）。服务的开与关不在这里（那是运行态，
         由 /api/lan/service 起停）。
         """
         if not isinstance(l_in, dict):
@@ -979,7 +980,10 @@ class SettingsApiMixin:
             new["device_name"] = str(l_in.get("device_name") or "").strip()[:60]
         if "inbox" in l_in:
             new["inbox"] = str(l_in.get("inbox") or "").strip()[:512]
+        if "port" in l_in:
+            new["port"] = lan_view({"port": l_in.get("port")})["port"]
         new["device_id"] = stored.get("device_id") or ""
+        new["pair_code"] = stored.get("pair_code") or ""
         self.storage.set_setting("lan", new)
         # 正在跑的服务同步改名/改收件目录，不用重启
         svc = getattr(self, "_lan_transfer", None)
@@ -988,6 +992,14 @@ class SettingsApiMixin:
                 svc.device_name = new["device_name"]
             if new["inbox"]:
                 svc.inbox_root = os.path.abspath(new["inbox"])
+            # 端口改了要重开服务才生效（关掉再开：端口与配对码都不变，
+            # 配对关系照样活着）
+            if svc.running and int(new.get("port") or 0) != int(svc.port):
+                try:
+                    svc.stop()
+                    svc.start()
+                except Exception as e:
+                    log.warning("局域网传输：换端口后重启服务失败：%s", e)
 
     # ---------- 通知测试 / 登录 ----------
 
