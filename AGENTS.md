@@ -563,6 +563,7 @@ python -m unittest tests.test_devlog tests.test_reports
     icacls "D:\project\vigil" /setintegritylevel M /T /C      # 先递归改现有 6 万+文件
     icacls "D:\project\vigil" /setintegritylevel "(OI)(CI)M"  # 后给根目录补继承标志（前一条会把根的标志剥掉）
     ```
+  - **必须用管理员终端跑，且 `icacls` 的退出码会骗人**（2026-10-27 实测）：Agent 进程是**过滤过的管理员令牌**（`BUILTIN\Administrators` 是 deny-only，token 里没有 `SeRelabelPrivilege`），非提权跑这两条 → 递归那步**每个文件都「拒绝访问」**，但 `icacls` 照样**返回 0**。别看退出码，看输出里的「已成功处理 N 个文件; 处理 M 个文件时失败」——M 是 8 万多就等于没改。提权做法：把两条命令写进 `.cmd`，`Start-Process -FilePath <cmd> -Verb RunAs -Wait`（会弹 UAC，用户点「是」），日志重定向到 `%TEMP%` 再读。改完的判据是 `icacls <路径>` 出现 `Mandatory Label\Medium Mandatory Level:(NW)`，根目录那条还要带 `(OI)(CI)`（继承标志，前一条递归会把它剥掉）。**只信 `icacls` 的 `Mandatory Label` 行**——`Get-Acl`/`.Sddl` 默认不读 SACL 看不到标签，`-Audit` 又要 `SeSecurityPrivilege`（Agent 令牌没有）。
   - **复发**：只要又让沙箱智能体碰这个目录就可能再打上。打包后双击安装前先 `icacls` 看一眼；见到 Low 重跑上面两条。沙箱那套 DACL（自定义 SID、`Everyone` deny DeleteChild）与标签是配套的，改标签不影响它。
 
 ## 已知可选依赖基线
