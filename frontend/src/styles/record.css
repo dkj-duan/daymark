@@ -25,12 +25,62 @@
   margin: 0;
 }
 
-.rec-loading {
-  padding: 64px 0;
-  text-align: center;
-  color: var(--text3);
-  font-size: 13px;
+/* ---------- 首屏骨架（替代孤零零的「加载中…」）：按真实工作区结构铺，
+   JSX 复用 .rec-preview/.rec-config/.rec-mon 真实布局类保证同构；
+   这里只管微光与占位尺寸。进出由 useSkeleton 把关（minShow 防眨眼） ---------- */
+.rec-skel {
+  pointer-events: none;
+  animation: rec-skel-fade var(--dur) var(--ease-out) both;
 }
+@keyframes rec-skel-fade { from { opacity: 0; } to { opacity: 1; } }
+.rec-skel .skl {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(90deg,
+    var(--surface-3) 25%, var(--surface-2) 37%, var(--surface-3) 63%);
+  background-size: 400% 100%;
+  animation: rec-skel-shim 1.5s var(--ease) infinite;
+}
+@keyframes rec-skel-shim {
+  from { background-position: 100% 50%; }
+  to { background-position: 0 50%; }
+}
+/* 页头：图标块 + 标题/副标题 + 右侧模式页签（与 PageHead + SegTabs 同位） */
+.rec-skel-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 2px;
+}
+.rec-skel-ico { width: 32px; height: 32px; border-radius: 10px; flex: none; }
+.rec-skel-headmain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+.rec-skel-title { width: 132px; height: 17px; }
+.rec-skel-sub { width: 42%; height: 11px; }
+.rec-skel-tabs {
+  width: 236px;
+  height: 30px;
+  border-radius: 10px;
+  flex: none;
+  align-self: center;
+}
+/* 卡片标题条 / 预览卡（16:9 截图块 + 说明行） */
+.rec-skel-cardtitle { width: 64px; height: 13px; }
+.rec-skel-shot { position: absolute; inset: 0; border-radius: 0; }
+.rec-skel-cap1 { width: 92px; height: 12px; }
+.rec-skel-cap2 { width: 64px; height: 11px; }
+/* 参数卡：字段行（标签 + 分段条）逐行错宽更像真实表单，末尾主按钮 + 提示行 */
+.rec-skel-label { width: 52px; height: 11px; }
+.rec-skel-row { height: 30px; border-radius: 10px; }
+.rec-skel-btn { height: 44px; border-radius: 10px; }
+.rec-skel-hint { width: 56%; height: 11px; align-self: center; }
 
 /* ---------- 页头：已统一到 components/PageHead.jsx（base.css 的 .page-head）
    原 .rec-head / .rec-head-main h3(18px/700) / .rec-head-icon(靛蓝渐变) /

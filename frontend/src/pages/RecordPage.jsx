@@ -7,6 +7,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
+import { useSkeleton } from '../lib/ui.jsx';
 import { prettyHotkey } from '../components/HotkeyInput.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
@@ -55,6 +56,53 @@ const HW_ENCODERS = [
   { value: 'amf', label: '编码：AMF' },
   { value: 'qsv', label: '编码：QSV' },
 ];
+
+/* 首屏骨架：按真实工作区结构铺（页头 + 左预览卡 + 右参数卡），配置一到按位接上，
+   不再是一行孤零零的「加载中…」。复用 .rec-preview/.rec-config/.rec-mon 真实布局类
+   保证同构；微光动画与进出控制见 record.css 的 .rec-skel-*（useSkeleton 防眨眼）。 */
+function RecSkeleton() {
+  return (
+    <div className="rec-skel" aria-hidden="true">
+      <header className="rec-skel-head">
+        <span className="skl rec-skel-ico" />
+        <span className="rec-skel-headmain">
+          <span className="skl rec-skel-title" />
+          <span className="skl rec-skel-sub" />
+        </span>
+        <span className="skl rec-skel-tabs" />
+      </header>
+      <div className="rec-split">
+        <section className="rec-preview card">
+          <div className="rec-card-head"><span className="skl rec-skel-cardtitle" /></div>
+          <div className="rec-mon-list">
+            <div className="rec-mon">
+              <div className="rec-mon-shot"><span className="skl rec-skel-shot" /></div>
+              <div className="rec-mon-cap">
+                <span className="skl rec-skel-cap1" />
+                <span className="skl rec-skel-cap2" />
+              </div>
+            </div>
+          </div>
+        </section>
+        <section className="rec-config card">
+          <div className="rec-card-head"><span className="skl rec-skel-cardtitle" /></div>
+          <div className="rec-fields">
+            {[52, 40, 58, 44].map((w, i) => (
+              <div className="rec-field" key={i}>
+                <span className="skl rec-skel-label" />
+                <span className="skl rec-skel-row" style={{ width: `${w}%` }} />
+              </div>
+            ))}
+          </div>
+          <div className="rec-actions">
+            <span className="skl rec-skel-btn" />
+            <span className="skl rec-skel-hint" />
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
 
 /** 工具箱 · 屏幕录制工作台：模式 + 预览/参数 双栏（与截图 OCR 同构） */
 export default function RecordPage() {
@@ -167,6 +215,10 @@ export default function RecordPage() {
     }, 1000);
     return () => clearInterval(t);
   }, [state.state, message, loadLibrary]);
+
+  /* 首屏骨架防闪（同 NovelWorkspace）：/api/record/config 首次要探测 ffmpeg +
+     枚举显示器截图，几百毫秒很正常；一旦铺出来至少停 460ms，不再眨眼 */
+  const cfgSkel = useSkeleton(!cfg, { minShow: 460 });
 
   const patch = (fields) => setCfg((c) => ({ ...c, record: { ...c.record, ...fields } }));
   const persist = (fields) => {
@@ -333,10 +385,10 @@ export default function RecordPage() {
     }
   };
 
-  if (!cfg) {
+  if (!cfg || cfgSkel) {
     return (
       <div className="page rec-screen">
-        <div className="rec-loading">加载中…</div>
+        <RecSkeleton />
       </div>
     );
   }
