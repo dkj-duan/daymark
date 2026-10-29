@@ -32,13 +32,24 @@ function PreviewApp() {
   const idleTimer = React.useRef(null);
 
   const load = useCallback(async () => {
-    setState((s) => ({ ...s, loading: true }));
+    // 后台刷新（focus / visibilitychange / reshow）绝不能先置 loading：
+    // 那会把 FmPreview 整个卸载、数据回来再重挂，滚动位置被拍回顶部
+    // （用户实测：预览文本滚到一半，点一下窗口就跳回最顶）。已有内容时
+    // 保留旧内容继续显示，新数据到了再换；刷新失败也不炸掉已显示的内容。
+    setState((s) => (s.info ? s : { ...s, loading: true }));
     try {
       const d = await fetch('/api/peek/current').then((r) => r.json());
-      if (!d.ok) setState({ empty: true });
-      else setState({ info: d });
+      setState((s) => {
+        if (s.info) {
+          // 窗口存续期目标不变是常态（点击窗口的 focus 每次都触发一轮）：
+          // 同文件连对象身份都不换，下游零重渲染、滚动原样；←/→ 换文件
+          // 走 path 变化，key={info.path} 随之变 → 正常重挂、从顶部看新文件
+          return !d.ok || d.path === s.info.path ? s : { info: d };
+        }
+        return d.ok ? { info: d } : { empty: true };
+      });
     } catch {
-      setState({ empty: true });
+      setState((s) => (s.info ? s : { empty: true }));
     }
   }, []);
 
