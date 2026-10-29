@@ -67,6 +67,32 @@ _EXPLORER_CLASSES = {"CabinetWClass", "ExploreWClass"}
 # 焦点控件是这些「编辑类」时空格是在打字（搜索框/重命名/地址栏），别抢
 _EDIT_CLASSES = {"Edit", "RICHEDIT50W", "SEARCHBOX", "msctls_textbox32"}
 
+# 这些修饰键按着时空格是组合键的一部分（Ctrl+Alt+Space 召唤启动器、
+# Ctrl+Space 输入法中英切换、Shift+Space 全半角、Alt+Space 窗口菜单），
+# 钩子必须放行：低级键盘钩子先于 RegisterHotKey 看到按键，吞掉空格后
+# 组合永远凑不齐，对方的快捷键就废了（2026-10-28 用户实撞：设置了
+# Ctrl+Alt+Space 呼出启动器，在资源管理器里按它弹出的是预览）。
+_MODIFIER_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)  # Shift Ctrl Alt LWin RWin
+
+
+def modifier_keys_down() -> bool:
+    """任一修饰键（Shift/Ctrl/Alt/Win）正处于物理按下状态。
+
+    GetAsyncKeyState 是纳秒级查询，跑在低级键盘钩子回调里安全
+    （与 peek_context 的 GetGUIThreadInfo 同级别，不碰 COM/磁盘）。"""
+    if os.name != "nt":
+        return False
+    try:
+        u32 = ctypes.windll.user32
+        for vk in _MODIFIER_VKS:
+            if u32.GetAsyncKeyState(vk) & 0x8000:
+                return True
+    except Exception:
+        # 查询失败按「未按下」处理：宁可误触发预览，不能让空格在
+        # 资源管理器里彻底没反应（与 should_swallow 拿不到焦点细节同口径）
+        log.debug("修饰键状态查询失败（按未按下处理）", exc_info=True)
+    return False
+
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico",
                ".avif", ".tif", ".tiff", ".svg"}
 _VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi", ".ts"}
@@ -109,17 +135,23 @@ class _GUI_THREAD_INFO(ctypes.Structure):
                 ("rcCaret", ctypes.c_long * 4)]
 
 
-def should_swallow(fg: int, fg_class: str, focus_class: str) -> bool:
+def should_swallow(fg: int, fg_class: str, focus_class: str,
+                   modifier_down: bool = False) -> bool:
     """钩子侧吞键判定（纯函数，peek_context 组装实参）。
 
     吞掉空格 = 触发预览，只在「前台是资源管理器文件列表」且
     **预览窗不在屏** 时成立：
+    - 修饰键按着（modifier_down）：无条件放行——空格在打组合键
+      （Ctrl+Alt+Space 召唤启动器 / Ctrl+Space 输入法切换 / Alt+Space
+      窗口菜单），吞掉 = 对方快捷键永远触发不了；
     - 预览窗活着：无条件放行——预览在屏期间空格 100% 归页面（媒体
       播放暂停/翻页），物理消除「空格关窗」；刷新/换文件走 Esc 关掉
       再按空格（macOS Quick Look 同交互）；
     - 焦点控件是编辑类（搜索框/重命名/地址栏）：放行——空格在打字；
     - 拿不到焦点细节：按前台是资源管理器吞（宁可多触发一次空预览，
       也不能让 Space 永远没反应）。"""
+    if modifier_down:
+        return False
     alive = _alive_fn
     if alive is not None:
         try:
@@ -158,7 +190,8 @@ def peek_context() -> bool:
             fcls = ctypes.create_unicode_buffer(64)
             u32.GetClassNameW(gti.hwndFocus, fcls, 64)
             focus_cls = fcls.value
-        return should_swallow(hwnd, cls.value, focus_cls)
+        return should_swallow(hwnd, cls.value, focus_cls,
+                              modifier_down=modifier_keys_down())
     except Exception:
         return False
 

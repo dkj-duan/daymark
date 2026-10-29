@@ -84,6 +84,16 @@ class ShouldSwallowTest(unittest.TestCase):
         # 别的 Explorer 照常吞
         self.assertTrue(peek.should_swallow(111, "CabinetWClass", ""))
 
+    def test_modifier_down_releases_space(self):
+        """修饰键按着时空格是组合键的一部分：无条件放行。
+
+        Ctrl+Alt+Space 召唤启动器这类组合键必须能凑齐——低级钩子先于
+        RegisterHotKey 看到按键，吞了空格对方的快捷键就永远触发不了
+        （2026-10-28 用户实撞：资源管理器里按 Ctrl+Alt+Space 弹出的是预览）。
+        Ctrl+Space 输入法切换 / Shift+Space 全半角 / Alt+Space 窗口菜单同理。"""
+        self.assertFalse(peek.should_swallow(
+            111, "CabinetWClass", "DirectUIHWND", modifier_down=True))
+
 
 class NeighborTest(unittest.TestCase):
     """←/→ 切换的邻项计算（纯函数）：名称排序、首尾停住不循环、
