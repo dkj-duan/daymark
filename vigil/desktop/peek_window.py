@@ -70,6 +70,10 @@ class PeekPopup:
                 width=self._feature.width, height=self._feature.height,
                 resizable=self._feature.resizable, on_top=True,
                 hidden=True, easy_drag=False,
+                # text_select 必须显式开：pywebview 默认 False 时往页面注入
+                # body{user-select:none}，预览的文本/Markdown 全都选不中、
+                # 复制不了——「看」之外用户还要摘内容，这是预览窗的高频动作。
+                text_select=True,
                 js_api=self._js_api_factory())
             self._win = win
             wins = self._js_api_factory.feature_windows.setdefault(
