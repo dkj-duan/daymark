@@ -423,6 +423,7 @@ class Api(
             ("POST", re.compile(r"^/api/lan/send$"), self.lan_send),
             ("GET", re.compile(r"^/api/lan/transfer/([A-Za-z0-9_-]+)$"), self.lan_transfer_status),
             ("POST", re.compile(r"^/api/lan/transfer/cancel$"), self.lan_transfer_cancel),
+            ("POST", re.compile(r"^/api/lan/transfer/delete$"), self.lan_transfer_delete),
             ("GET", re.compile(r"^/api/lan/transfers$"), self.lan_transfers),
             ("POST", re.compile(r"^/api/lan/inbox/delete$"), self.lan_inbox_delete),
             ("GET", re.compile(r"^/api/ssh/status$"), self.ssh_status),

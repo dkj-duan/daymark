@@ -250,7 +250,7 @@ export function DropZone({
 }
 
 /** 传输记录的一行（收发共用一条，按方向标图标） */
-export function TransferRow({ row, onCancel, onOpen, onOpenDir, onDelete }) {
+export function TransferRow({ row, onCancel, onOpen, onOpenDir, onDelete, onDeleteRecord }) {
   const out = row.direction === 'out';
   const running = row.state === 'running';
   const failed = row.state === 'failed';
@@ -338,6 +338,22 @@ export function TransferRow({ row, onCancel, onOpen, onOpenDir, onDelete }) {
               </Tooltip>
             </Popconfirm>
           </>
+        ) : null}
+        {/* 传输中的不能删（先取消）；接收完成的上面已经有「删文件+记录」。
+            其余（失败/已取消/已完成的发送、没落成文件的接收）只清记录不动文件。 */}
+        {!running && !(done && !out) ? (
+          <Popconfirm
+            title="删除这条记录？"
+            description="只清掉传输记录，不会动文件。"
+            okText="删除"
+            cancelText="取消"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => onDeleteRecord?.(row)}
+          >
+            <Tooltip title="删除记录">
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+            </Tooltip>
+          </Popconfirm>
         ) : null}
       </div>
     </div>

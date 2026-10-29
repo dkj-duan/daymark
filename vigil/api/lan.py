@@ -337,6 +337,25 @@ class LanTransferApiMixin:
         return 200, {"ok": True,
                      "transfers": self.storage.list_lan_transfers(100)}
 
+    def lan_transfer_delete(self, match, query, body):
+        """删掉一条传输记录：**只清记录，不动文件**。
+
+        发送记录的文件是用户自己的源文件（绝不能碰），接收记录想连文件
+        一起删走 lan_inbox_delete。失败/取消的旧记录没有文件可指，
+        不给删除入口就一直躺在列表里变僵尸行（2026-10-28 用户实撞）。
+        """
+        body = body or {}
+        tid = str(body.get("tid") or "").strip()
+        if not tid:
+            raise ApiError(400, "缺少传输编号")
+        row = self.storage.get_lan_transfer(tid) or {}
+        if not row:
+            raise ApiError(404, "没有这条记录")
+        if str(row.get("state") or "") in ("sending", "receiving"):
+            raise ApiError(400, "传输还在进行中，请先取消再删除记录")
+        self.storage.delete_lan_transfer(tid)
+        return 200, {"ok": True, "transfers": self.storage.list_lan_transfers(50)}
+
     def lan_inbox_delete(self, match, query, body):
         """删掉一条已收文件：路径必须严格位于局域网收件根内（防任意删除）。
 

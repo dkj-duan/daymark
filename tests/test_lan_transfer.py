@@ -302,5 +302,75 @@ class PersistentCredentialTest(unittest.TestCase):
             b.stop()
 
 
+class TransferRecordDeleteTest(unittest.TestCase):
+    """删除传输记录的 API：只清记录、不动文件。
+
+    handler 只依赖 self.storage，所以用最小 stub 直接调 Mixin 方法——
+    不用拉起整个 Api（同 tests/test_countdown.py 的先例）。
+    """
+
+    class _Api:
+        def __init__(self, storage):
+            self.storage = storage
+
+    def setUp(self):
+        from vigil.api.lan import LanTransferApiMixin
+        self.mixin = LanTransferApiMixin
+        self.storage = _storage()
+
+    def tearDown(self):
+        self.storage.close()
+
+    def _delete(self, tid):
+        api = self._Api(self.storage)
+        return self.mixin.lan_transfer_delete(api, None, None, {"tid": tid})
+
+    def test_failed_out_record_is_removed_without_touching_files(self):
+        self.storage.add_lan_transfer("t1", "out", "dev-a", "机器B",
+                                      "big.bin", 200, "failed", error="WinError 10053")
+        status, body = self._delete("t1")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(self.storage.list_lan_transfers(), [])
+
+    def test_done_out_record_is_removed(self):
+        self.storage.add_lan_transfer("t2", "out", "dev-a", "机器B",
+                                      "big.bin", 200, "done")
+        _, body = self._delete("t2")
+        self.assertTrue(body["ok"])
+        self.assertEqual(self.storage.list_lan_transfers(), [])
+
+    def test_in_record_is_removed(self):
+        self.storage.add_lan_transfer("t3", "in", "dev-a", "机器A",
+                                      "big.bin", 200, "cancelled")
+        _, body = self._delete("t3")
+        self.assertTrue(body["ok"])
+        self.assertEqual(self.storage.list_lan_transfers(), [])
+
+    def test_missing_tid_is_400(self):
+        from vigil.api.common import ApiError
+        with self.assertRaises(ApiError) as ctx:
+            self._delete("  ")
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_unknown_tid_is_404(self):
+        from vigil.api.common import ApiError
+        with self.assertRaises(ApiError) as ctx:
+            self._delete("no-such-tid")
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_running_record_is_refused(self):
+        """还在传的记录不能直接删——先取消，否则发送线程收不了尾。"""
+        from vigil.api.common import ApiError
+        self.storage.add_lan_transfer("t4", "out", "dev-a", "机器B",
+                                      "big.bin", 200, "sending")
+        with self.assertRaises(ApiError) as ctx:
+            self._delete("t4")
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertIn("取消", ctx.exception.message)
+        # 记录还在
+        self.assertEqual(len(self.storage.list_lan_transfers()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -359,6 +359,22 @@ export default function LanPage() {
     }
   };
 
+  /** 只删传输记录（不动文件）：清掉失败/取消/已完成的历史行 */
+  const deleteRecord = async (row) => {
+    try {
+      await api('POST', '/api/lan/transfer/delete', { tid: row.id });
+      setJobs((old) => {
+        const next = { ...old };
+        delete next[row.id];
+        return next;
+      });
+      await load();
+      message.success('已删除记录');
+    } catch (e) {
+      message.error(e.message);
+    }
+  };
+
   const head = (
     <PageHead
       icon={<WifiOutlined />}
@@ -470,6 +486,7 @@ export default function LanPage() {
                   onOpen={openFile}
                   onOpenDir={openDir}
                   onDelete={deleteReceived}
+                  onDeleteRecord={deleteRecord}
                 />
               )) : (
                 <div className="ln-log-empty">
