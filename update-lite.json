@@ -2,5 +2,5 @@
   "version": "2.3.3",
   "notes": "局域网传输重做：设备带 + 大投放区新界面，端口与配对码长期有效（对方重启不用重配对），启动器里剪贴板是文件可直接推给已配对设备，收到的文件可打开或删除；另含启动器拼音搜本机软件、截图识字启动修复、云同步 404 收敛",
   "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.3.3/VigilSetup-lite-2.3.3.exe",
-  "sha256": "80924e44bb2e2d9a7235ca63c479efe2f78397e89d0a985fe3dae2473079ee00"
+  "sha256": "3ee325496cd18dd5406d46a66919b264b1f989357c78dcb2cdf9ed3a4d6a2fc3"
 }
