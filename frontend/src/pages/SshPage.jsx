@@ -50,6 +50,11 @@ export default function SshPage({ go }) {
   const [snipForm, setSnipForm] = useState(null);      // {name, command} | {id...}
   const [sftpList, setSftpList] = useState(null);      // {path, entries}
   const [sftpBusy, setSftpBusy] = useState(false);
+  const [sftpDrag, setSftpDrag] = useState(false);     // 拖放高亮
+  const [uploadJob, setUploadJob] = useState(null);    // 批量上传 job 快照
+  const uploadPollRef = useRef(null);
+  const uploadJobRef = useRef(null);
+  uploadJobRef.current = uploadJob;
   const [aiOpen, setAiOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
@@ -559,29 +564,112 @@ export default function SshPage({ go }) {
     }
   };
 
-  const sftpUpload = async () => {
+  /* 批量上传：起 job → 轮询进度 → 完成后刷新目录。
+     单文件/多文件/整夹/拖放共用这一条链（后端 collect_upload_items 展开）。 */
+  const stopUploadPoll = useCallback(() => {
+    if (uploadPollRef.current) {
+      clearTimeout(uploadPollRef.current);
+      uploadPollRef.current = null;
+    }
+  }, []);
+
+  const pollUploadJob = useCallback((jobId) => {
+    stopUploadPoll();
+    const tick = async () => {
+      try {
+        const d = await api('GET',
+          `/api/ssh/sftp/upload/status?job_id=${encodeURIComponent(jobId)}`);
+        setUploadJob(d);
+        if (d.status === 'running') {
+          uploadPollRef.current = setTimeout(tick, 400);
+          return;
+        }
+        // 收尾
+        if (d.status === 'done') {
+          const ok = (d.files_done || 0) + (d.files_skipped || 0);
+          message.success(
+            d.files_skipped
+              ? `上传完成：成功 ${d.files_done || 0}，跳过 ${d.files_skipped}`
+              : `已上传 ${ok} 个文件`);
+        } else if (d.status === 'error') {
+          message.error(d.error || '上传失败');
+        } else if (d.status === 'cancelled') {
+          message.info('上传已取消');
+        }
+        const dir = (sftpList?.path || '').replace(/\/+$/, '');
+        sftpLoad(dir);
+      } catch (e) {
+        message.error(e.message || '上传状态查询失败');
+        setUploadJob((j) => (j ? { ...j, status: 'error', error: e.message } : j));
+      }
+    };
+    uploadPollRef.current = setTimeout(tick, 300);
+  }, [sftpList?.path, stopUploadPoll]);
+
+  const startSftpUpload = useCallback(async (paths) => {
+    if (!activeRef.current) { message.warning('请先连接服务器'); return; }
+    const list = (paths || []).map(String).filter(Boolean);
+    if (!list.length) return;
+    const dir = (sftpList?.path || '').replace(/\/+$/, '');
+    try {
+      const d = await api('POST', '/api/ssh/sftp/upload', {
+        session_id: activeRef.current,
+        paths: list,
+        remote_dir: dir,
+        mode: 'overwrite',
+      });
+      setUploadJob({
+        status: 'running', percent: 0, job_id: d.job_id,
+        files_total: d.files_total, files_done: 0,
+        bytes_total: d.bytes_total, bytes_sent: 0,
+        current: '', errors: [],
+      });
+      pollUploadJob(d.job_id);
+    } catch (e) {
+      message.error(e.message || '上传启动失败');
+    }
+  }, [sftpList?.path, pollUploadJob]);
+
+  const sftpUploadFiles = async () => {
     const bridge = window.pywebview?.api?.pick_any_files;
     if (!bridge) { message.info('上传需在桌面端使用'); return; }
     const picked = await bridge();
     if (!picked?.length) return;
-    const dir = (sftpList?.path || '').replace(/\/+$/, '');
-    const hide = message.loading(`上传 ${picked.length} 个文件…`, 0);
-    let ok = 0;
-    for (const p of picked) {
-      try {
-        await api('POST', '/api/ssh/sftp/upload',
-          { session_id: activeRef.current, local_path: p, remote_dir: dir });
-        ok += 1;
-      } catch (e) {
-        message.error(e.message);
-      }
+    await startSftpUpload(picked);
+  };
+
+  const sftpUploadFolder = async () => {
+    const bridge = window.pywebview?.api?.pick_folder;
+    if (!bridge) { message.info('上传文件夹需在桌面端使用'); return; }
+    const dir = await bridge();
+    if (!dir) return;
+    await startSftpUpload([dir]);
+  };
+
+  const cancelSftpUpload = async (dismiss) => {
+    const job = uploadJobRef.current;
+    if (dismiss || !job?.job_id || job.status !== 'running') {
+      setUploadJob(null);
+      stopUploadPoll();
+      return;
     }
-    hide();
-    if (ok) {
-      message.success(`已上传 ${ok} 个文件`);
-      sftpLoad(dir);
+    try {
+      await api('POST', '/api/ssh/sftp/upload/cancel', { job_id: job.job_id });
+      message.info('正在取消…');
+    } catch (e) {
+      message.warning(e.message || '取消失败');
     }
   };
+
+  const onSftpDropPaths = (paths, meta) => {
+    if (meta?.hint || !paths?.length) {
+      message.warning('拿不到本机文件路径，请用「选择文件 / 文件夹」按钮');
+      return;
+    }
+    startSftpUpload(paths);
+  };
+
+  useEffect(() => () => stopUploadPoll(), [stopUploadPoll]);
 
   /* ---------- Ctrl+K 搜索（终端内不抢：Ctrl+K 是 bash 的 kill-line） ---------- */
   useEffect(() => {
@@ -806,9 +894,16 @@ export default function SshPage({ go }) {
                 {dockTab === 'sftp' && activeSess && (
                   <SshSftpPanel
                     list={sftpList} busy={sftpBusy} connected={!!activeId}
+                    sessionId={activeId}
                     onNavigate={sftpLoad}
                     onReload={() => sftpLoad(sftpList?.path || '')}
-                    onUpload={sftpUpload}
+                    onUploadFiles={sftpUploadFiles}
+                    onUploadFolder={sftpUploadFolder}
+                    onCancelUpload={cancelSftpUpload}
+                    onDropPaths={onSftpDropPaths}
+                    uploadJob={uploadJob}
+                    dragOver={sftpDrag}
+                    onDragStateChange={setSftpDrag}
                     onDownload={sftpDownload}
                   />
                 )}

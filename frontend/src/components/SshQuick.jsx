@@ -10,6 +10,7 @@ import { BUILTIN_SNIPS } from '../features/ssh/sshSnips.js';
 import TermStreamSanitizer from '../features/ssh/ssh-sanitizer.js';
 import { getStoredTheme } from '../lib/util.js';
 import { termTheme, watchTermTheme } from '../features/ssh/sshTermTheme.js';
+import { bindTermContextMenu } from '../features/ssh/termCopy.js';
 import { Markdown } from '../lib/markdown.jsx';
 import SshCommandCards from './SshCommandCards.jsx';
 
@@ -717,11 +718,13 @@ export default function SshQuick() {
    （改字号对已存在的 term 生效，不重建实例） */
 function SshTerm({ sid, active, onReady, onDispose, sendRef, resizeRef, fontRef }) {
   const boxRef = useRef(null);
+  const termRef = useRef(null);
   useEffect(() => {
     let term;
     let fit;
     let ro;
     let unwatchTheme;
+    let unbindCtx;
     (async () => {
       const [{ Terminal }, { FitAddon }] = await Promise.all([
         import('@xterm/xterm'), import('@xterm/addon-fit'),
@@ -734,6 +737,7 @@ function SshTerm({ sid, active, onReady, onDispose, sendRef, resizeRef, fontRef 
         fontSize: fontRef?.current ?? FONT_DEF, cursorBlink: true, scrollback: 3000,
         theme: termTheme(getStoredTheme()),
       });
+      termRef.current = term;
       fit = new FitAddon();
       term.loadAddon(fit);
       term.open(boxRef.current);
@@ -744,10 +748,13 @@ function SshTerm({ sid, active, onReady, onDispose, sendRef, resizeRef, fontRef 
       unwatchTheme = watchTermTheme(() => [term]);
       ro = new ResizeObserver(() => { try { fit.fit(); } catch { /* ignore */ } });
       ro.observe(boxRef.current);
+      unbindCtx = bindTermContextMenu(boxRef.current, () => termRef.current);
     })();
     return () => {
+      unbindCtx?.();
       unwatchTheme?.();
       ro?.disconnect();
+      termRef.current = null;
       try { term?.dispose(); } catch { /* ignore */ }
       onDispose(sid);
     };

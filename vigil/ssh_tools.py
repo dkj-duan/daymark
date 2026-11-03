@@ -837,7 +837,9 @@ class SshSessionManager:
                 entries.append({
                     "name": entry.filename, "is_dir": is_dir,
                     "size": 0 if is_dir else (entry.st_size or 0),
-                    "mtime": int(entry.st_mtime or 0)})
+                    "mtime": int(entry.st_mtime or 0),
+                    # 权限位（如 0o644），供权限对话框初值；仅取低 12 位
+                    "mode": int(entry.st_mode or 0) & 0o7777})
             entries.sort(key=lambda x: (-x["is_dir"], x["name"].lower()))
             return {"path": path, "entries": entries}
         except IOError as e:
@@ -872,26 +874,454 @@ class SshSessionManager:
         finally:
             sftp.close()
 
-    def sftp_upload(self, sid: str, local_path: str, remote_dir: str) -> dict:
+    @staticmethod
+    def _sftp_safe_name(name: str, kind: str = "名称") -> str:
+        """新建/删除用的单段名字：禁空、禁路径分隔与相对路径穿越。"""
+        n = str(name or "").strip()
+        if not n:
+            raise SshError(400, f"{kind}不能为空")
+        if n in (".", ".."):
+            raise SshError(400, f"{kind}不能是 . 或 ..")
+        if "/" in n or "\\" in n or "\x00" in n:
+            raise SshError(400, f"{kind}不能包含路径分隔符")
+        if len(n) > 255:
+            raise SshError(400, f"{kind}过长（最多 255 字符）")
+        return n
+
+    @staticmethod
+    def _sftp_join(dir_path: str, name: str) -> str:
+        base = str(dir_path or "").replace("\\", "/").rstrip("/")
+        if not base:
+            base = "."
+        return f"{base}/{name}"
+
+    def sftp_mkdir(self, sid: str, parent: str, name: str) -> dict:
+        """在 parent 下创建单级目录。"""
+        name = self._sftp_safe_name(name, "文件夹名")
+        session = self.get(sid)
+        sftp = self._sftp(session)
+        try:
+            path = self._sftp_join(parent, name)
+            if self._sftp_exists(sftp, path):
+                raise SshError(409, f"已存在同名项：{name}")
+            sftp.mkdir(path)
+            return {"path": path, "name": name}
+        except SshError:
+            raise
+        except IOError as e:
+            raise SshError(400, f"创建文件夹失败：{e}") from e
+        finally:
+            sftp.close()
+
+    def sftp_touch(self, sid: str, parent: str, name: str) -> dict:
+        """在 parent 下创建空文件（已存在则报 409，避免误覆盖）。"""
+        name = self._sftp_safe_name(name, "文件名")
+        session = self.get(sid)
+        sftp = self._sftp(session)
+        try:
+            path = self._sftp_join(parent, name)
+            if self._sftp_exists(sftp, path):
+                raise SshError(409, f"已存在同名项：{name}")
+            with sftp.open(path, "w"):
+                pass
+            return {"path": path, "name": name}
+        except SshError:
+            raise
+        except IOError as e:
+            raise SshError(400, f"创建文件失败：{e}") from e
+        finally:
+            sftp.close()
+
+    def sftp_delete(self, sid: str, remote_path: str) -> dict:
+        """删除远端文件或目录（目录递归）。不提供「部分成功」——
+        先预检再删，删到一半失败会把已删内容报在 error 里。"""
+        import stat as stat_mod
+        session = self.get(sid)
+        path = str(remote_path or "").replace("\\", "/").rstrip("/")
+        if not path or path in ("/", "."):
+            raise SshError(400, "不能删除根目录或当前目录占位")
+        # 已知系统目录整棵拒绝（即使有权限也不该从 SFTP 面板一键删）
+        parts = [p for p in path.split("/") if p]
+        if not parts:
+            raise SshError(400, "路径无效")
+        top = parts[0].lower()
+        if top in ("etc", "usr", "bin", "sbin", "lib", "lib64", "boot",
+                   "proc", "sys", "dev", "run", "var", "root") and len(parts) <= 2:
+            raise SshError(400, f"拒绝删除系统目录：/{ '/'.join(parts) }")
+
+        sftp = self._sftp(session)
+        try:
+            try:
+                st = sftp.stat(path)
+            except IOError as e:
+                raise SshError(404, f"路径不存在或无权限：{path}") from e
+            is_dir = bool(stat_mod.S_ISDIR(st.st_mode or 0))
+            removed = 0
+            if is_dir:
+                removed = self._sftp_rmtree(sftp, path)
+            else:
+                sftp.remove(path)
+                removed = 1
+            return {"path": path, "is_dir": is_dir, "removed": removed}
+        finally:
+            sftp.close()
+
+    def _sftp_rmtree(self, sftp, path: str) -> int:
+        """递归删除远端目录，返回删除的条目数（含子项）。"""
+        import stat as stat_mod
+        count = 0
+        try:
+            entries = sftp.listdir_attr(path)
+        except IOError as e:
+            raise SshError(404, f"无法列出目录：{path}（{e}）") from e
+        for entry in entries:
+            if entry.filename in (".", ".."):
+                continue
+            child = f"{path.rstrip('/')}/{entry.filename}"
+            if stat_mod.S_ISDIR(entry.st_mode or 0):
+                count += self._sftp_rmtree(sftp, child)
+            else:
+                try:
+                    sftp.remove(child)
+                    count += 1
+                except IOError as e:
+                    raise SshError(
+                        400,
+                        f"删除失败（已删 {count} 项后中断）"
+                        f"{child}：{e}") from e
+        try:
+            sftp.rmdir(path)
+            count += 1
+        except IOError as e:
+            raise SshError(
+                400,
+                f"删除目录失败（已删 {count} 项后中断）{path}：{e}") from e
+        return count
+
+    def sftp_rename(self, sid: str, remote_path: str, new_name: str) -> dict:
+        """重命名（同目录改名）。新名禁止路径分隔符与空名。"""
+        name = self._sftp_safe_name(new_name, "新名称")
+        session = self.get(sid)
+        old = str(remote_path or "").replace("\\", "/").rstrip("/")
+        if not old or old in ("/", "."):
+            raise SshError(400, "路径无效")
+        parent = os.path.dirname(old) or "."
+        # dirname 对 "/a/b" 给 "/a"，对 "a/b" 给 "a"；裸文件名给 ""
+        if not parent:
+            parent = "."
+        new_path = (parent.rstrip("/") + "/" + name) if parent != "/" else f"/{name}"
+        sftp = self._sftp(session)
+        try:
+            if not self._sftp_exists(sftp, old):
+                raise SshError(404, f"源不存在：{old}")
+            if old != new_path and self._sftp_exists(sftp, new_path):
+                raise SshError(409, f"已存在同名项：{name}")
+            sftp.posix_rename(old, new_path) if hasattr(
+                sftp, "posix_rename") else sftp.rename(old, new_path)
+            return {"path": new_path, "name": name, "old_path": old}
+        except SshError:
+            raise
+        except IOError as e:
+            raise SshError(400, f"重命名失败：{e}") from e
+        finally:
+            sftp.close()
+
+    @staticmethod
+    def _mode_int(mode) -> int:
+        """接受 755 / 0o755 / 493 等形式，收敛为 0..0o7777。"""
+        if isinstance(mode, str):
+            s = mode.strip().lower()
+            if s.startswith("0o"):
+                s = s[2:]
+            try:
+                v = int(s, 8) if all(c in "01234567" for c in s) and s else int(s)
+            except ValueError as e:
+                raise SshError(400, f"权限值无效：{mode}") from e
+        else:
+            v = int(mode)
+        if not 0 <= v <= 0o7777:
+            raise SshError(400, f"权限超出范围：{mode}")
+        return v
+
+    def sftp_chmod(self, sid: str, remote_path: str, mode,
+                   *, recursive: bool = False,
+                   apply_to: str = "all") -> dict:
+        """修改权限。recursive=True 时按 apply_to 递归：
+        all=文件+目录 / files=仅文件 / dirs=仅目录（含自身）。"""
+        import stat as stat_mod
+        mode_i = self._mode_int(mode)
+        path = str(remote_path or "").replace("\\", "/").rstrip("/")
+        if not path or path in ("/", "."):
+            raise SshError(400, "路径无效")
+        apply_to = str(apply_to or "all").lower()
+        if apply_to not in ("all", "files", "dirs"):
+            raise SshError(400, "apply_to 必须是 all / files / dirs")
+
+        session = self.get(sid)
+        sftp = self._sftp(session)
+        changed = 0
+
+        def _chmod_one(p: str, is_dir: bool) -> None:
+            nonlocal changed
+            want = apply_to == "all" or (
+                apply_to == "files" and not is_dir) or (
+                apply_to == "dirs" and is_dir)
+            if not want:
+                return
+            sftp.chmod(p, mode_i)
+            changed += 1
+
+        def _walk(p: str) -> None:
+            try:
+                st = sftp.stat(p)
+            except IOError as e:
+                raise SshError(404, f"路径不存在或无权限：{p}（{e}）") from e
+            is_dir = bool(stat_mod.S_ISDIR(st.st_mode or 0))
+            _chmod_one(p, is_dir)
+            if not recursive or not is_dir:
+                return
+            for entry in sftp.listdir_attr(p):
+                if entry.filename in (".", ".."):
+                    continue
+                child = f"{p.rstrip('/')}/{entry.filename}"
+                _walk(child)
+
+        try:
+            _walk(path)
+            return {"path": path, "mode": mode_i, "changed": changed,
+                    "recursive": bool(recursive), "apply_to": apply_to}
+        finally:
+            sftp.close()
+
+    def sftp_upload(self, sid: str, local_path: str, remote_dir: str,
+                    *, mode: str = "overwrite",
+                    remote_rel: str = "",
+                    on_progress=None, should_stop=None) -> dict:
+        """上传单个本地文件到 remote_dir[/remote_rel]。
+
+        mode：overwrite 覆盖 / skip 已存在则跳过 / rename 冲突时改名 -1/-2…
+        on_progress(sent, total)：paramiko put 回调（大文件进度）。
+        should_stop() -> bool：True 时中止（抛 SshError 499）。
+        remote_rel：相对远端子路径（目录上传时保留结构），空则用文件名。
+        """
         session = self.get(sid)
         full = os.path.abspath(os.path.expanduser(str(local_path or "")))
         if not os.path.isfile(full):
             raise SshError(404, "本地文件不存在")
+        size = os.path.getsize(full)
         sftp = self._sftp(session)
         try:
             if not remote_dir:
                 _, stdout, _ = session.client.exec_command("pwd")
                 remote_dir = stdout.read().decode("utf-8", "replace").strip()
-            remote_path = remote_dir.rstrip("/") + "/" + \
-                os.path.basename(full)
-            sftp.put(full, remote_path)
-            session.bytes_out += os.path.getsize(full)
-            return {"remote_path": remote_path,
-                    "size": os.path.getsize(full)}
+            base = (remote_rel or "").strip().lstrip("/") or os.path.basename(full)
+            # Windows 路径分隔符统一成 /（远端是 POSIX）
+            base = base.replace("\\", "/")
+            remote_path = remote_dir.rstrip("/") + "/" + base
+            self._sftp_mkdirs(sftp, os.path.dirname(remote_path) or remote_dir)
+
+            exists = self._sftp_exists(sftp, remote_path)
+            if exists and mode == "skip":
+                return {"remote_path": remote_path, "size": size,
+                        "skipped": True}
+            if exists and mode == "rename":
+                remote_path = self._sftp_unique_path(sftp, remote_path)
+
+            def _cb(sent, total):
+                if should_stop is not None and should_stop():
+                    raise SshError(499, "上传已取消")
+                if on_progress is not None:
+                    on_progress(sent, total or size)
+
+            sftp.put(full, remote_path, callback=_cb if (
+                on_progress is not None or should_stop is not None) else None)
+            session.bytes_out += size
+            return {"remote_path": remote_path, "size": size,
+                    "skipped": False}
+        except SshError:
+            raise
         except IOError as e:
             raise SshError(400, f"上传失败（远端路径不存在或无权限）：{e}") from e
         finally:
             sftp.close()
+
+    @staticmethod
+    def _sftp_exists(sftp, path: str) -> bool:
+        try:
+            sftp.stat(path)
+            return True
+        except (IOError, OSError):
+            return False
+
+    @staticmethod
+    def _sftp_mkdirs(sftp, path: str) -> None:
+        """递归创建远端目录（已存在则忽略）。path 可为文件的父目录。"""
+        norm = str(path or "").replace("\\", "/").rstrip("/")
+        if not norm or norm in (".", "/"):
+            return
+        is_abs = norm.startswith("/")
+        parts = [p for p in norm.split("/") if p and p != "."]
+        cur = "/" if is_abs else ""
+        for part in parts:
+            if cur == "/":
+                cur = "/" + part
+            elif cur:
+                cur = f"{cur}/{part}"
+            else:
+                cur = part
+            try:
+                sftp.mkdir(cur)
+            except (IOError, OSError):
+                pass  # 已存在或无权限建中间层——后续 put 会给出真实错误
+
+    @staticmethod
+    def _sftp_unique_path(sftp, path: str) -> str:
+        stem, ext = os.path.splitext(path)
+        i = 1
+        while True:
+            cand = f"{stem}-{i}{ext}"
+            if not SshSessionManager._sftp_exists(sftp, cand):
+                return cand
+            i += 1
+            if i > 9999:
+                return f"{stem}-{int(time.time())}{ext}"
+
+    def collect_upload_items(self, paths: list, remote_dir: str) -> list[dict]:
+        """把本地路径列表展开成待传文件项。
+
+        - 普通文件 → {local, remote_rel=文件名}
+        - 目录 → 递归收集，remote_rel = 目录名/相对路径（保留一层结构）
+        单次上限 5000 个文件，防误选整个盘。
+        """
+        items: list[dict] = []
+        limit = 5000
+        for raw in paths or []:
+            if len(items) >= limit:
+                break
+            full = os.path.abspath(os.path.expanduser(str(raw or "")))
+            if not os.path.exists(full):
+                continue
+            if os.path.isfile(full):
+                items.append({"local": full,
+                              "remote_rel": os.path.basename(full),
+                              "size": os.path.getsize(full)})
+                continue
+            if not os.path.isdir(full):
+                continue
+            root_name = os.path.basename(full.rstrip("\\/")) or "folder"
+            for dirpath, dirnames, filenames in os.walk(full):
+                # 跳过常见垃圾目录
+                dirnames[:] = [d for d in dirnames
+                               if d not in (".git", "__pycache__", "node_modules")]
+                for fn in filenames:
+                    if len(items) >= limit:
+                        break
+                    fp = os.path.join(dirpath, fn)
+                    if not os.path.isfile(fp):
+                        continue
+                    rel = os.path.relpath(fp, full).replace("\\", "/")
+                    items.append({
+                        "local": fp,
+                        "remote_rel": f"{root_name}/{rel}",
+                        "size": os.path.getsize(fp)})
+        return items
+
+    def sftp_upload_batch(self, sid: str, paths: list, remote_dir: str,
+                          *, mode: str = "overwrite",
+                          on_update=None, should_stop=None) -> dict:
+        """批量上传（目录展开 + 逐个 put）。on_update(job_partial) 由 API 层
+        写进 job 注册表；should_stop 中止后续文件。返回汇总 dict。"""
+        items = self.collect_upload_items(paths, remote_dir)
+        total_bytes = sum(it["size"] for it in items)
+        done = failed = skipped = 0
+        sent_bytes = 0
+        errors: list[str] = []
+        results: list[dict] = []
+
+        def _emit(current="", cur_sent=0, cur_total=0):
+            if on_update is None:
+                return
+            on_update({
+                "files_total": len(items),
+                "files_done": done,
+                "files_failed": failed,
+                "files_skipped": skipped,
+                "bytes_total": total_bytes,
+                "bytes_sent": sent_bytes + cur_sent,
+                "current": current,
+                "current_bytes": cur_sent,
+                "current_total": cur_total,
+                "results": results[-30:],
+                "errors": errors[-10:],
+            })
+
+        _emit()
+        for idx, it in enumerate(items):
+            if should_stop is not None and should_stop():
+                break
+            name = os.path.basename(it["local"])
+            _emit(current=it["remote_rel"], cur_total=it["size"])
+
+            def _prog(sent, total, _base=sent_bytes, _it=it):
+                if on_update is None:
+                    return
+                on_update({
+                    "files_total": len(items),
+                    "files_done": done,
+                    "files_failed": failed,
+                    "files_skipped": skipped,
+                    "bytes_total": total_bytes,
+                    "bytes_sent": _base + sent,
+                    "current": _it["remote_rel"],
+                    "current_bytes": sent,
+                    "current_total": total or _it["size"],
+                    "results": results[-30:],
+                    "errors": errors[-10:],
+                })
+
+            try:
+                r = self.sftp_upload(
+                    sid, it["local"], remote_dir, mode=mode,
+                    remote_rel=it["remote_rel"],
+                    on_progress=_prog, should_stop=should_stop)
+                if r.get("skipped"):
+                    skipped += 1
+                else:
+                    done += 1
+                    sent_bytes += it["size"]
+                results.append({"name": name, "ok": True,
+                                "skipped": bool(r.get("skipped")),
+                                "remote_path": r.get("remote_path", ""),
+                                "size": it["size"]})
+            except SshError as e:
+                if e.status == 499:  # 取消：不计入失败，直接收尾
+                    break
+                failed += 1
+                msg = f"{name}: {e.message}"
+                errors.append(msg)
+                results.append({"name": name, "ok": False,
+                                "error": e.message, "size": it["size"]})
+            except Exception as e:  # noqa: BLE001 - 单文件失败不拖垮整批
+                failed += 1
+                msg = f"{name}: {e}"
+                errors.append(msg)
+                log.warning("SFTP 批量上传单文件失败：%s", msg)
+                results.append({"name": name, "ok": False,
+                                "error": str(e), "size": it["size"]})
+            _emit(current="")
+
+        cancelled = bool(should_stop is not None and should_stop())
+        return {
+            "files_total": len(items),
+            "files_done": done,
+            "files_failed": failed,
+            "files_skipped": skipped,
+            "bytes_total": total_bytes,
+            "bytes_sent": sent_bytes,
+            "cancelled": cancelled,
+            "errors": errors,
+            "results": results,
+        }
 
     def probe_all(self) -> None:
         with self.lock:

@@ -14,6 +14,9 @@ import time
 import uuid
 
 from .common import ApiError
+from .jobs import job_get as _job_get
+from .jobs import job_put as _job_put
+from .jobs import job_update as _job_update
 from .. import ssh_tools
 from ..context_budget import estimate_tokens, fit_history, summary_block
 from ..ssh_tools import SshError
@@ -722,10 +725,212 @@ class SshApiMixin:
                            self._ssh_inbox())
         return 200, {"ok": True, **r}
 
-    def ssh_sftp_upload(self, match, query, body):
+    def _sftp_parent_and_name(self, body) -> tuple:
+        """右键新建/删除共用：parent + name（或直接 remote_path）。"""
         body = body or {}
-        r = self._ssh_call(self._ssh_manager().sftp_upload,
-                           str(body.get("session_id") or ""),
-                           str(body.get("local_path") or ""),
-                           str(body.get("remote_dir") or ""))
+        sid = str(body.get("session_id") or "")
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        parent = str(body.get("parent") or body.get("remote_dir") or "")
+        name = str(body.get("name") or "").strip()
+        return sid, parent, name
+
+    def ssh_sftp_mkdir(self, match, query, body):
+        sid, parent, name = self._sftp_parent_and_name(body)
+        r = self._ssh_call(self._ssh_manager().sftp_mkdir, sid, parent, name)
         return 200, {"ok": True, **r}
+
+    def ssh_sftp_touch(self, match, query, body):
+        sid, parent, name = self._sftp_parent_and_name(body)
+        r = self._ssh_call(self._ssh_manager().sftp_touch, sid, parent, name)
+        return 200, {"ok": True, **r}
+
+    def ssh_sftp_delete(self, match, query, body):
+        body = body or {}
+        sid = str(body.get("session_id") or "")
+        path = str(body.get("remote_path") or "").strip()
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        if not path:
+            raise ApiError(400, "remote_path 不能为空")
+        r = self._ssh_call(self._ssh_manager().sftp_delete, sid, path)
+        return 200, {"ok": True, **r}
+
+    def ssh_sftp_rename(self, match, query, body):
+        body = body or {}
+        sid = str(body.get("session_id") or "")
+        path = str(body.get("remote_path") or "").strip()
+        name = str(body.get("name") or "").strip()
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        if not path:
+            raise ApiError(400, "remote_path 不能为空")
+        if not name:
+            raise ApiError(400, "name 不能为空")
+        r = self._ssh_call(self._ssh_manager().sftp_rename, sid, path, name)
+        return 200, {"ok": True, **r}
+
+    def ssh_sftp_chmod(self, match, query, body):
+        body = body or {}
+        sid = str(body.get("session_id") or "")
+        path = str(body.get("remote_path") or "").strip()
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        if not path:
+            raise ApiError(400, "remote_path 不能为空")
+        if "mode" not in body:
+            raise ApiError(400, "mode 不能为空")
+        recursive = bool(body.get("recursive"))
+        apply_to = str(body.get("apply_to") or "all")
+        r = self._ssh_call(
+            self._ssh_manager().sftp_chmod, sid, path, body.get("mode"),
+            recursive=recursive, apply_to=apply_to)
+        return 200, {"ok": True, **r}
+
+    def ssh_sftp_upload(self, match, query, body):
+        """批量上传：paths 数组（可含目录）→ 后台 job，立即回 job_id。
+
+        兼容旧单文件字段 local_path（同样走 job，前端统一轮询进度）。
+        mode：overwrite / skip / rename。
+        """
+        body = body or {}
+        sid = str(body.get("session_id") or "")
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        # 先确保存在，避免起线程后才 404
+        self._ssh_call(self._ssh_manager().get, sid)
+
+        paths: list[str] = []
+        raw_paths = body.get("paths")
+        if isinstance(raw_paths, list):
+            paths = [str(p) for p in raw_paths if str(p or "").strip()]
+        single = str(body.get("local_path") or "").strip()
+        if single:
+            paths.append(single)
+        if not paths:
+            raise ApiError(400, "请选择要上传的文件或文件夹")
+
+        mode = str(body.get("mode") or "overwrite")
+        if mode not in ("overwrite", "skip", "rename"):
+            raise ApiError(400, "mode 必须是 overwrite / skip / rename")
+        remote_dir = str(body.get("remote_dir") or "")
+
+        # 展开目录（同步、很快），让前端立刻知道文件总数
+        items = self._ssh_call(
+            self._ssh_manager().collect_upload_items, paths, remote_dir)
+        if not items:
+            raise ApiError(400, "没有可上传的文件（路径无效或目录为空）")
+
+        job_id = uuid.uuid4().hex
+        cancel_flag = {"on": False}
+        job = {
+            "status": "running",
+            "percent": 0,
+            "error": None,
+            "session_id": sid,
+            "remote_dir": remote_dir,
+            "mode": mode,
+            "cancel": cancel_flag,
+            "files_total": len(items),
+            "files_done": 0,
+            "files_failed": 0,
+            "files_skipped": 0,
+            "bytes_total": sum(it.get("size", 0) for it in items),
+            "bytes_sent": 0,
+            "current": "",
+            "current_bytes": 0,
+            "current_total": 0,
+            "results": [],
+            "errors": [],
+            "started": time.time(),
+        }
+        _job_put(job_id, job)
+
+        manager = self._ssh_manager()
+
+        def _on_update(partial: dict):
+            done_bytes = int(partial.get("bytes_sent") or 0)
+            total_b = int(partial.get("bytes_total") or 0) or 1
+            pct = min(100, int(done_bytes * 100 / total_b))
+            _job_update(
+                job_id,
+                files_done=partial.get("files_done", 0),
+                files_failed=partial.get("files_failed", 0),
+                files_skipped=partial.get("files_skipped", 0),
+                bytes_sent=done_bytes,
+                bytes_total=partial.get("bytes_total", job["bytes_total"]),
+                current=partial.get("current", ""),
+                current_bytes=partial.get("current_bytes", 0),
+                current_total=partial.get("current_total", 0),
+                results=partial.get("results", []),
+                errors=partial.get("errors", []),
+                percent=pct)
+
+        def _should_stop() -> bool:
+            return bool(cancel_flag["on"])
+
+        def _work():
+            try:
+                summary = manager.sftp_upload_batch(
+                    sid, paths, remote_dir, mode=mode,
+                    on_update=_on_update, should_stop=_should_stop)
+                status = "cancelled" if summary.get("cancelled") else "done"
+                if summary.get("files_failed") and not summary.get("files_done") \
+                        and not summary.get("files_skipped"):
+                    status = "error"
+                pct = 100 if status != "error" else int(
+                    (summary.get("bytes_sent") or 0) * 100
+                    / (summary.get("bytes_total") or 1))
+                _job_update(
+                    job_id,
+                    status=status,
+                    percent=min(100, pct),
+                    files_done=summary.get("files_done", 0),
+                    files_failed=summary.get("files_failed", 0),
+                    files_skipped=summary.get("files_skipped", 0),
+                    bytes_sent=summary.get("bytes_sent", 0),
+                    bytes_total=summary.get("bytes_total", 0),
+                    current="",
+                    current_bytes=0,
+                    current_total=0,
+                    results=summary.get("results", []),
+                    errors=summary.get("errors", []),
+                    error=(summary.get("errors") or [None])[0]
+                    if status == "error" else None)
+            except SshError as e:
+                _job_update(job_id, status="error", error=e.message,
+                            current="")
+            except Exception as e:  # noqa: BLE001 - 任务失败必须可见
+                log.exception("SFTP 批量上传任务崩溃")
+                _job_update(job_id, status="error", error=str(e),
+                            current="")
+
+        worker = threading.Thread(
+            target=_work, name=f"sftp-up-{job_id[:6]}", daemon=True)
+        job["thread"] = worker
+        worker.start()
+        return 200, {"ok": True, "job_id": job_id,
+                     "files_total": len(items),
+                     "bytes_total": job["bytes_total"]}
+
+    def ssh_sftp_upload_status(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+        job = _job_get(q("job_id"))
+        if not job:
+            raise ApiError(404, "任务不存在或已过期")
+        # 不把 cancel 布尔旗标/线程句柄泄给前端
+        out = {k: v for k, v in job.items()
+               if k not in ("cancel", "thread", "lock")}
+        return 200, {"ok": True, **out}
+
+    def ssh_sftp_upload_cancel(self, match, query, body):
+        body = body or {}
+        job = _job_get(str(body.get("job_id") or ""))
+        if not job:
+            raise ApiError(404, "任务不存在或已过期")
+        flag = job.get("cancel")
+        if isinstance(flag, dict):
+            flag["on"] = True
+        # 已结束的任务取消是幂等成功
+        return 200, {"ok": True, "status": job.get("status")}

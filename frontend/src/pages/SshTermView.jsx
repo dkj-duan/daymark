@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { getStoredTheme } from '../lib/util.js';
 import { termTheme, watchTermTheme } from '../features/ssh/sshTermTheme.js';
+import { bindTermContextMenu } from '../features/ssh/termCopy.js';
 
 /* 单个终端：只在挂载时创建一次（放在内联 ref 里会被每次重渲染销毁重建，
    表现为终端空白、打字无效）；send/resize 经父级 ref 转发，避免依赖变更重建。
@@ -11,6 +12,7 @@ import { termTheme, watchTermTheme } from '../features/ssh/sshTermTheme.js';
 export default function SshTermView({ sid, active, onReady, onDispose, sendRef, resizeRef }) {
   const boxRef = useRef(null);
   const fitRef = useRef(null);
+  const termRef = useRef(null);
 
   useEffect(() => {
     const term = new Terminal({
@@ -19,6 +21,7 @@ export default function SshTermView({ sid, active, onReady, onDispose, sendRef, 
       theme: termTheme(getStoredTheme()),
       scrollback: 5000,
     });
+    termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     fitRef.current = fit;
@@ -41,9 +44,13 @@ export default function SshTermView({ sid, active, onReady, onDispose, sendRef, 
     const unwatchTheme = watchTermTheme(() => [term]);
     const ro = new ResizeObserver(sync);
     ro.observe(boxRef.current);
+    // 右键复制选中文本（与快捷终端共用 termCopy）
+    const unbindCtx = bindTermContextMenu(boxRef.current, () => termRef.current);
     return () => {
+      unbindCtx();
       unwatchTheme();
       ro.disconnect();
+      termRef.current = null;
       try { term.dispose(); } catch { /* ignore */ }
       onDispose(sid);
     };

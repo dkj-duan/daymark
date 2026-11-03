@@ -17,8 +17,8 @@ const loadHist = () => {
  * 底部命令中心：辅助输入（Enter 发到终端）+ 联想面板（快捷命令 / 历史）。
  * 与终端的分工（界面文案也照此说破）：终端里直接打字、Tab 补全与控制键
  * 原样透传；本条适合粘贴长命令、中文输入、复用快捷命令与历史——
- * 聚焦或点「历史」出联想（按钮的开合在 mousedown 里原子完成，见 onMouseDown），
- * 点击条目即填入，Esc 关闭；面板开着时 ↑↓ 移动、Enter 填入。
+ * **只点「历史」才出面板**（聚焦不自动弹，避免抢输入）；点条目填入，
+ * Esc 关闭；面板开着时 ↑↓ 移动、Enter 填入、输入即过滤。
  */
 export default function SshCommandBar({ sessionId, snips = [], sendToTerminal }) {
   const { message, modal } = AntApp.useApp();
@@ -87,9 +87,10 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
   useEffect(() => clearCloseTimer, []);
 
   const kw = val.trim().toLowerCase();
+  // 面板克制：少列几条，高度也压过（见 ssh.css .ssh-cmdsug）
   const snipItems = (snips || []).filter((s) =>
-    !kw || `${s.name || ''} ${s.command || ''}`.toLowerCase().includes(kw)).slice(0, 6);
-  const histItems = hist.filter((c) => !kw || c.toLowerCase().includes(kw)).slice(0, 8);
+    !kw || `${s.name || ''} ${s.command || ''}`.toLowerCase().includes(kw)).slice(0, 4);
+  const histItems = hist.filter((c) => !kw || c.toLowerCase().includes(kw)).slice(0, 6);
 
   /* 只要开着就渲染面板：有关键字没命中时也留住面板（否则关键字打到一半面板消失，
      想按 Esc/回删都没地方）；空态与「无匹配」在面板里各有一行可读文案。 */
@@ -163,7 +164,8 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
         autoSize={{ minRows: 1, maxRows: 4 }}
         disabled={!sessionId}
         onChange={(e) => setVal(e.target.value)}
-        onFocus={() => { clearCloseTimer(); setOpen(true); }}
+        /* 聚焦不弹面板：只点「历史」才开（onMouseDown 原子开合，见下） */
+        onFocus={clearCloseTimer}
         onKeyDown={onKeyDown}
       />
       <Button size="small" type="text" icon={<HistoryOutlined />} title="快捷命令与历史"
@@ -173,6 +175,8 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
           e.preventDefault();
           clearCloseTimer();
           setOpen((v) => !v);
+          // 打开后聚焦输入框，方便立刻打字过滤
+          if (!open) requestAnimationFrame(() => inputRef.current?.focus());
         }}
         onClick={() => { clearCloseTimer(); inputRef.current?.focus(); }}>历史</Button>
       <Button size="small" type="primary" icon={<SendOutlined />}
