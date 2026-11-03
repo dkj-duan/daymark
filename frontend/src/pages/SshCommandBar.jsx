@@ -89,8 +89,8 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
   const kw = val.trim().toLowerCase();
   // 面板克制：少列几条，高度也压过（见 ssh.css .ssh-cmdsug）
   const snipItems = (snips || []).filter((s) =>
-    !kw || `${s.name || ''} ${s.command || ''}`.toLowerCase().includes(kw)).slice(0, 4);
-  const histItems = hist.filter((c) => !kw || c.toLowerCase().includes(kw)).slice(0, 6);
+    !kw || `${s.name || ''} ${s.command || ''}`.toLowerCase().includes(kw)).slice(0, 6);
+  const histItems = hist.filter((c) => !kw || c.toLowerCase().includes(kw)).slice(0, 14);
 
   /* 只要开着就渲染面板：有关键字没命中时也留住面板（否则关键字打到一半面板消失，
      想按 Esc/回删都没地方）；空态与「无匹配」在面板里各有一行可读文案。 */
@@ -116,7 +116,15 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
   /* 鼠标划过只作视觉反馈：高亮可以跟随，但不算「用户选过」 */
   const hoverPick = (i) => { kbNav.current = false; setActive(i); };
 
-  const pick = (text) => { setVal(text); inputRef.current?.focus(); };
+  /* 选中即收面板：填进输入框后把焦点还给输入框（此时 Enter 直接发送），
+     面板留着只会挡住终端——用户点历史本意是「用这条」，不是「继续浏览」。 */
+  const pick = (text) => {
+    setVal(text);
+    setOpen(false);
+    setActive(-1);
+    kbNav.current = false;
+    inputRef.current?.focus();
+  };
   const removeHist = (cmd) => persistHist(loadHist().filter((x) => x !== cmd));
 
   const onBarBlur = (e) => {
@@ -196,7 +204,9 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
                       onMouseLeave={() => setActive((v) => (v === i ? -1 : v))}
                       onClick={() => pick(s.command || '')}>
                       <span className="nm">{s.name || '未命名'}</span>
-                      <span className="cmd">{s.command}</span>
+                      {/* 类名别用 .cmd：启动器命令栏有全局 .cmd（padding 0 54px 0 20px），
+                          会把这里的行撑到 58px（2026-11 实测，历史面板一次只能看 5 条） */}
+                      <span className="cmdt">{s.command}</span>
                     </button>
                   </div>
                 ))}
@@ -215,7 +225,7 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
                     onMouseEnter={() => hoverPick(snipItems.length + i)}
                     onMouseLeave={() => setActive((v) => (v === snipItems.length + i ? -1 : v))}
                     onClick={() => pick(c)}>
-                    <span className="cmd">{c}</span>
+                    <span className="cmdt">{c}</span>
                   </button>
                   <Button size="small" type="text" danger icon={<DeleteOutlined />}
                     title="删除这条历史"
@@ -226,7 +236,7 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
             </div>
           </div>
           {canSug && (
-            <div className="sug-foot">↑↓ 选择 · Enter 填入 · Esc 关闭（不选择则 Enter 直接发送）</div>
+            <div className="sug-foot">↑↓ 选择 · Enter 填入并收起 · Esc 关闭</div>
           )}
         </div>
       )}

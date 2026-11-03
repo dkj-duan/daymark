@@ -1,23 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   App as AntApp, Button, Checkbox, Dropdown, Input, Modal,
-  Progress, Radio, Space, Tooltip,
+  Radio, Space, Tooltip,
 } from 'antd';
 import {
-  CloseOutlined, DeleteOutlined, DownloadOutlined, EnterOutlined,
-  EditOutlined, FileAddOutlined, FileOutlined, FolderAddOutlined,
-  FolderFilled, FolderOpenOutlined, InboxOutlined, PauseOutlined,
-  KeyOutlined, PlusOutlined, ReloadOutlined, SearchOutlined,
-  UploadOutlined,
+  DeleteOutlined, DownloadOutlined, EditOutlined, EnterOutlined,
+  FileAddOutlined, FileOutlined, FolderAddOutlined, FolderFilled,
+  FolderOpenOutlined, InboxOutlined, KeyOutlined, PlusOutlined,
+  ReloadOutlined, SearchOutlined, UploadOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import SshFileTree from '../features/ssh/SshFileTree.jsx';
+import TransferBar from '../features/ssh/TransferBar.jsx';
+import {
+  bitsToMode, fmtMode, fmtModeFull, fmtMtime, fmtSize, joinRemote,
+  looksLikePath, modeToBits, normRemote, typeLabel,
+} from '../features/ssh/sftpFs.js';
 
-const fmtSize = (n) => {
-  if (n == null) return '';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+/** 速度：字节/秒 → 「1.8 MB/s」 */
+const fmtSpeed = (bps) => (bps > 0 ? `${fmtSize(bps)}/s` : '');
+
+/** 剩余时间：秒 → 「12s」/「1 分 30 秒」/「1 小时」 */
+const fmtEta = (sec) => {
+  const s = Math.max(1, Math.round(sec));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+  return `${Math.floor(s / 3600)} 小时 ${Math.round((s % 3600) / 60)} 分`;
 };
 
 const STATUS_TEXT = {
@@ -27,79 +35,24 @@ const STATUS_TEXT = {
   cancelled: '已取消',
 };
 
-/** 归一化远端路径：去尾斜杠；空 → '/' */
-function normRemote(p) {
-  const s = String(p || '').trim().replace(/\/+$/, '');
-  return s || '/';
-}
-
-/** 疑似绝对/相对远端路径（用于「路径直达」）：含 / 或以 ~ 开头 */
-function looksLikePath(q) {
-  const s = q.trim();
-  if (!s) return false;
-  if (s.startsWith('/') || s.startsWith('~')) return true;
-  return s.includes('/');
-}
-
-function joinRemote(dir, name) {
-  const base = normRemote(dir);
-  return base === '/' ? `/${name}` : `${base}/${name}`;
-}
-
-/** mtime（秒）→ 「MM-DD HH:mm」；无效则空串 */
-function fmtMtime(sec) {
-  const n = Number(sec);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  const d = new Date(n * 1000);
-  if (Number.isNaN(d.getTime())) return '';
-  const p = (x) => String(x).padStart(2, '0');
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-/** 权限位 → {u,g,o} 三组 {r,w,x}；mode 缺省按类型给 644/755 */
-function modeToBits(mode, isDir) {
-  let m = Number(mode);
-  if (!Number.isFinite(m) || m <= 0) m = isDir ? 0o755 : 0o644;
-  m &= 0o777;
-  const g = (shift) => ({
-    r: !!(m & (4 << shift)),
-    w: !!(m & (2 << shift)),
-    x: !!(m & (1 << shift)),
-  });
-  return { u: g(6), g: g(3), o: g(0) };
-}
-
-function bitsToMode(bits) {
-  const one = (b) => (b.r ? 4 : 0) + (b.w ? 2 : 0) + (b.x ? 1 : 0);
-  return (one(bits.u) << 6) | (one(bits.g) << 3) | one(bits.o);
-}
-
-/** 权限位 → 「rwxr-xr-x」展示 */
-function fmtMode(m) {
-  let v = Number(m);
-  if (!Number.isFinite(v) || v < 0) return '--------';
-  v &= 0o777;
-  const one = (shift) => {
-    const n = (v >> shift) & 7;
-    return `${n & 4 ? 'r' : '-'}${n & 2 ? 'w' : '-'}${n & 1 ? 'x' : '-'}`;
-  };
-  return one(6) + one(3) + one(0);
-}
-
 /**
- * SFTP 面板：右坞「文件」页签。
- * 能力：拖放/多选/整夹上传与进度；搜索过滤 + 路径直达；
- *       右键新建文件/文件夹、删除（二次确认）。
+ * SFTP 面板：底坞「文件」页签（FinalShell 式双栏）。
+ *   左：远端目录树（懒加载，见 SshFileTree）
+ *   右：文件表格（文件名 / 大小 / 类型 / 修改时间 / 权限）
+ * 能力不变：拖放/多选/整夹上传与进度；搜索过滤 + 路径直达；
+ *          右键新建文件/文件夹、重命名、改权限、删除（二次确认）。
+ * 纯函数（路径/格式化）在 features/ssh/sftpFs.js，树在 features/ssh/SshFileTree.jsx。
  */
 export default function SshSftpPanel({
   list, busy, connected, sessionId,
-  onNavigate, onReload, onUploadFiles, onUploadFolder, onCancelUpload,
-  onDropPaths, uploadJob, dragOver, onDragStateChange,
+  onNavigate, onReload, onUploadFiles, onUploadFolder,
+  onDropPaths, transfers, onCancelTransfer, dragOver, onDragStateChange,
   onDownload,
 }) {
   const { message } = AntApp.useApp();
-  const jobActive = uploadJob && (uploadJob.status === 'running');
-  const showJob = uploadJob && uploadJob.status && uploadJob.status !== 'idle';
+  const jobs = (transfers || []).filter((j) => j && j.status && j.status !== 'idle');
+  // 上传是单槽（后端一次一个上传任务），进行中就别再点；下载不受影响
+  const uploadActive = jobs.some((j) => j.kind === 'up' && j.status === 'running');
   const [query, setQuery] = useState('');
   const [nameModal, setNameModal] = useState(null); // { kind: 'dir'|'file' }
   const [nameDraft, setNameDraft] = useState('');
@@ -108,14 +61,13 @@ export default function SshSftpPanel({
   const [renameDraft, setRenameDraft] = useState('');
   const [chmodFor, setChmodFor] = useState(null);    // { entry, path, bits, recursive, applyTo }
   const [chmodBusy, setChmodBusy] = useState(false);
-
   const curPath = normRemote(list?.path || '/');
+  const entries = list?.entries || [];
 
   // 换目录时清空过滤与选中，避免残留
   useEffect(() => { setQuery(''); setActiveName(''); }, [curPath]);
 
   const visible = useMemo(() => {
-    const entries = list?.entries || [];
     const q = query.trim().toLowerCase();
     if (!q) return entries;
     return entries.filter((e) => {
@@ -128,7 +80,9 @@ export default function SshSftpPanel({
       }
       return false;
     });
-  }, [list?.entries, query, curPath]);
+  }, [entries, query, curPath]);
+
+  const selected = entries.find((e) => e.name === activeName) || null;
 
   const submitSearch = () => {
     const q = query.trim();
@@ -308,7 +262,8 @@ export default function SshSftpPanel({
     });
   };
 
-  /** antd 菜单配置：entry=null 表示空白区（只留新建） */
+  /** antd 菜单配置：entry=null 表示空白区（只留新建）。
+      不用 divider——antd 分隔线在窄面板里会撑出大空隙，看起来像断层。 */
   const menuFor = (entry) => ({
     items: (() => {
       const items = [
@@ -316,10 +271,12 @@ export default function SshSftpPanel({
         { key: 'new-file', icon: <FileAddOutlined />, label: '新建文件' },
       ];
       if (entry) {
-        items.push({ type: 'divider' });
         if (entry.is_dir) {
           items.push({
             key: 'open', icon: <FolderOpenOutlined />, label: '打开文件夹',
+          });
+          items.push({
+            key: 'dl', icon: <DownloadOutlined />, label: '下载整个文件夹到电脑',
           });
         } else {
           items.push({
@@ -332,7 +289,6 @@ export default function SshSftpPanel({
         items.push({
           key: 'chmod', icon: <KeyOutlined />, label: '修改权限…',
         });
-        items.push({ type: 'divider' });
         items.push({
           key: 'del', icon: <DeleteOutlined />,
           label: entry.is_dir ? '删除文件夹…' : '删除文件…',
@@ -349,7 +305,7 @@ export default function SshSftpPanel({
         onNavigate(joinRemote(curPath, entry.name));
         return;
       }
-      if (key === 'dl' && !entry.is_dir) {
+      if (key === 'dl') {          // 文件与目录都走后台下载
         onDownload(entry);
         return;
       }
@@ -358,6 +314,17 @@ export default function SshSftpPanel({
       if (key === 'del') askDelete(entry);
     },
   });
+
+  const crumbs = (() => {
+    const parts = curPath.split('/').filter(Boolean);
+    const out = [{ name: '根目录', path: '/' }];
+    let acc = '';
+    for (const part of parts) {
+      acc += `/${part}`;
+      out.push({ name: part, path: acc });
+    }
+    return out;
+  })();
 
   return (
     <div
@@ -375,55 +342,10 @@ export default function SshSftpPanel({
       }}
       onDrop={handleDrop}
     >
-      <div className="ssh-grp">
-        <span>SFTP 文件</span>
-        <Space size={0}>
-          <Tooltip title="刷新">
-            <Button size="small" type="text" icon={<ReloadOutlined />}
-              onClick={onReload} />
-          </Tooltip>
-          <Tooltip title="上传文件到当前目录（可多选）">
-            <Button size="small" type="text" icon={<PlusOutlined />}
-              disabled={!connected || jobActive}
-              onClick={onUploadFiles} />
-          </Tooltip>
-          <Tooltip title="上传整个文件夹（保留目录结构）">
-            <Button size="small" type="text" icon={<FolderAddOutlined />}
-              disabled={!connected || jobActive}
-              onClick={onUploadFolder} />
-          </Tooltip>
-        </Space>
-      </div>
-
-      <div className="ssh-sftp-search">
-        <Input
-          size="small"
-          allowClear
-          prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
-          placeholder="过滤本目录 · 输 /路径 回车直达"
-          value={query}
-          disabled={!connected && !list?.entries?.length}
-          onChange={(e) => setQuery(e.target.value)}
-          onPressEnter={submitSearch}
-        />
-        {query.trim() && looksLikePath(query) && (
-          <Tooltip title="按路径跳转">
-            <Button size="small" type="text" icon={<EnterOutlined />}
-              onClick={submitSearch} />
-          </Tooltip>
-        )}
-      </div>
-
-      <div className="ssh-sftp-crumbs">
-        {(() => {
-          const parts = curPath.split('/').filter(Boolean);
-          const crumbs = [{ name: '根目录', path: '/' }];
-          let acc = '';
-          for (const part of parts) {
-            acc += '/' + part;
-            crumbs.push({ name: part, path: acc });
-          }
-          return crumbs.map((c, i) => (
+      {/* 工具条：面包屑 + 搜索 + 动作（FinalShell 顶部一行） */}
+      <div className="ssh-fm-bar">
+        <div className="ssh-sftp-crumbs">
+          {crumbs.map((c, i) => (
             <span key={c.path} className="crumb">
               {i > 0 && <span className="sep">/</span>}
               <button type="button"
@@ -432,173 +354,217 @@ export default function SshSftpPanel({
                 {c.name}
               </button>
             </span>
-          ));
-        })()}
+          ))}
+        </div>
+        <div className="ssh-fm-acts">
+          <Input
+            size="small"
+            allowClear
+            className="ssh-fm-search"
+            prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+            placeholder="过滤本目录 · 输 /路径 回车直达"
+            value={query}
+            disabled={!connected && !entries.length}
+            onChange={(e) => setQuery(e.target.value)}
+            onPressEnter={submitSearch}
+          />
+          {query.trim() && looksLikePath(query) && (
+            <Tooltip title="按路径跳转">
+              <Button size="small" type="text" icon={<EnterOutlined />}
+                onClick={submitSearch} />
+            </Tooltip>
+          )}
+          <span className="divider" />
+          <Tooltip title="刷新">
+            <Button size="small" type="text" icon={<ReloadOutlined />}
+              onClick={onReload} />
+          </Tooltip>
+          <Tooltip title="上传文件到当前目录（可多选）">
+            <Button size="small" type="text" icon={<UploadOutlined />}
+              disabled={!connected || uploadActive}
+              onClick={onUploadFiles} />
+          </Tooltip>
+          <Tooltip title="上传整个文件夹（保留目录结构）">
+            <Button size="small" type="text" icon={<FolderAddOutlined />}
+              disabled={!connected || uploadActive}
+              onClick={onUploadFolder} />
+          </Tooltip>
+          <Tooltip title="新建">
+            <Dropdown trigger={['click']} menu={menuFor(null)} disabled={!connected}>
+              <Button size="small" type="text" icon={<PlusOutlined />} />
+            </Dropdown>
+          </Tooltip>
+        </div>
       </div>
 
-      {showJob && (
-        <div className={`ssh-sftp-job${jobActive ? ' on' : ''}`}>
-          <div className="job-head">
-            <span className="job-status">
-              {jobActive ? '⬆' : uploadJob.status === 'done' ? '✓'
-                : uploadJob.status === 'error' ? '✕' : '■'}
-              {' '}{STATUS_TEXT[uploadJob.status] || uploadJob.status}
-              {uploadJob.files_total
-                ? ` · ${uploadJob.files_done || 0}/${uploadJob.files_total}`
-                : ''}
-            </span>
-            <span className="job-bytes">
-              {fmtSize(uploadJob.bytes_sent || 0)}
-              {uploadJob.bytes_total
-                ? ` / ${fmtSize(uploadJob.bytes_total)}` : ''}
-            </span>
-            {jobActive && (
-              <Tooltip title="取消上传">
-                <Button size="small" type="text" danger
-                  icon={<PauseOutlined />}
-                  onClick={onCancelUpload} />
-              </Tooltip>
-            )}
-            {!jobActive && (
-              <Tooltip title="收起">
-                <Button size="small" type="text"
-                  icon={<CloseOutlined />}
-                  onClick={() => onCancelUpload?.(true)} />
-              </Tooltip>
-            )}
-          </div>
-          <Progress
-            percent={Math.min(100, Math.round(uploadJob.percent || 0))}
-            size="small"
-            status={uploadJob.status === 'error' ? 'exception'
-              : uploadJob.status === 'cancelled' ? 'normal'
-                : jobActive ? 'active' : 'success'}
-          />
-          {uploadJob.current && (
-            <div className="job-cur" title={uploadJob.current}>
-              正在传：{uploadJob.current}
-              {uploadJob.current_total
-                ? ` · ${fmtSize(uploadJob.current_bytes || 0)} / ${fmtSize(uploadJob.current_total)}`
-                : ''}
-            </div>
-          )}
-          {uploadJob.status === 'error' && uploadJob.error && (
-            <div className="job-err" title={uploadJob.error}>{uploadJob.error}</div>
-          )}
-          {Array.isArray(uploadJob.errors) && uploadJob.errors.length > 0
-            && uploadJob.status !== 'running' && (
-              <div className="job-err">
-                失败 {uploadJob.files_failed || uploadJob.errors.length} 个：
-                {uploadJob.errors[0]}
-                {uploadJob.errors.length > 1 ? ` 等 ${uploadJob.errors.length} 条` : ''}
-              </div>
-            )}
+      {jobs.length > 0 && (
+        <div className="ssh-transfers">
+          {jobs.map((j) => (
+            <TransferBar key={j.kind} job={j} onCancel={onCancelTransfer} />
+          ))}
         </div>
       )}
 
-      {/* 空白区右键：antd 原生 contextMenu（挂到列表容器，弹层进 body，宽度正常） */}
-      <Dropdown
-        trigger={['contextMenu']}
-        menu={menuFor(null)}
-        overlayClassName="ssh-sftp-ctx-menu"
-        disabled={!connected}
-        getPopupContainer={() => document.body}
-      >
-        <div className="ssh-sftp-list ssh-scroll">
-          {busy ? (
-            <div className="ssh-sftp-empty">读取中…</div>
-          ) : !list?.entries?.length ? (
-            <div className="ssh-sftp-empty">
-              {dragOver ? (
-                <>
-                  <InboxOutlined className="ico" />
-                  <span>松开即上传到当前目录</span>
-                </>
-              ) : (
-                <>
-                  <FolderFilled className="ico" />
-                  <span>
-                    {connected
-                      ? '目录为空 · 右键可新建 · 可拖入上传'
-                      : '连接后可浏览远端文件'}
-                  </span>
-                  {connected && (
-                    <Space size={8}>
-                      <Button size="small" type="primary" ghost
-                        icon={<UploadOutlined />}
-                        onClick={onUploadFiles}>选择文件</Button>
-                      <Button size="small" icon={<FolderAddOutlined />}
-                        onClick={onUploadFolder}>文件夹</Button>
-                    </Space>
+      {/* 双栏主体：左目录树 / 右文件表格 */}
+      <div className="ssh-fm-body">
+        <div className="ssh-fm-tree-wrap">
+          <div className="ssh-fm-col-t">目录</div>
+          <SshFileTree
+            sessionId={sessionId}
+            curPath={curPath}
+            onNavigate={(p) => { setQuery(''); onNavigate(p); }}
+          />
+        </div>
+
+        <div className="ssh-fm-main">
+          <div className="ssh-fm-thead">
+            <span className="c-name">文件名</span>
+            <span className="c-size">大小</span>
+            <span className="c-type">类型</span>
+            <span className="c-time">修改时间</span>
+            <span className="c-mode">权限</span>
+            <span className="c-acts" />
+          </div>
+
+          {/* 空白区右键：antd 原生 contextMenu（挂到列表容器，弹层进 body，宽度正常） */}
+          <Dropdown
+            trigger={['contextMenu']}
+            menu={menuFor(null)}
+            overlayClassName="ssh-sftp-ctx-menu"
+            disabled={!connected}
+            getPopupContainer={() => document.body}
+          >
+            <div className="ssh-fm-rows ssh-scroll">
+              {busy ? (
+                <div className="ssh-sftp-empty">读取中…</div>
+              ) : !entries.length ? (
+                <div className="ssh-sftp-empty">
+                  {dragOver ? (
+                    <>
+                      <InboxOutlined className="ico" />
+                      <span>松开即上传到当前目录</span>
+                    </>
+                  ) : (
+                    <>
+                      <FolderFilled className="ico" />
+                      <span>
+                        {connected
+                          ? '目录为空 · 右键可新建 · 可拖入上传'
+                          : '连接后可浏览远端文件'}
+                      </span>
+                      {connected && (
+                        <Space size={8}>
+                          <Button size="small" type="primary" ghost
+                            icon={<UploadOutlined />}
+                            onClick={onUploadFiles}>选择文件</Button>
+                          <Button size="small" icon={<FolderAddOutlined />}
+                            onClick={onUploadFolder}>文件夹</Button>
+                        </Space>
+                      )}
+                    </>
                   )}
-                </>
+                </div>
+              ) : !visible.length ? (
+                <div className="ssh-sftp-empty">
+                  <SearchOutlined className="ico" />
+                  <span>没有匹配「{query.trim()}」的项</span>
+                  <Button size="small" onClick={() => setQuery('')}>清空过滤</Button>
+                </div>
+              ) : (
+                visible.map((e) => (
+                  /* 行级右键菜单必须和外层「空白区」菜单隔离：
+                     直接嵌套两个 Dropdown 时事件会一路冒泡，行菜单和
+                     空白菜单会同时弹出（用户实拍：两份菜单叠在一起）。
+                     这层 wrapper 只做冒泡截断，不承担布局。 */
+                  <div key={e.name} className="ssh-fm-rowwrap"
+                    onContextMenu={(ev) => ev.stopPropagation()}>
+                  <Dropdown
+                    trigger={['contextMenu']}
+                    menu={menuFor(e)}
+                    overlayClassName="ssh-sftp-ctx-menu"
+                    disabled={!connected}
+                    getPopupContainer={() => document.body}
+                  >
+                    <div
+                      className={`ssh-fm-row${e.is_dir ? ' dir' : ''}${activeName === e.name ? ' act' : ''}`}
+                      onClick={() => setActiveName(e.name)}
+                      onDoubleClick={() => {
+                        // 双击进入文件夹（单击只选中，与资源管理器一致）
+                        if (e.is_dir) {
+                          setQuery('');
+                          onNavigate(joinRemote(curPath, e.name));
+                        }
+                      }}
+                    >
+                      <span className="c-name">
+                        <span className={`ico${e.is_dir ? ' dir' : ''}`}>
+                          {e.is_dir ? <FolderFilled /> : <FileOutlined />}
+                        </span>
+                        <span className="nm" title={e.name}>{e.name}</span>
+                      </span>
+                      <span className="c-size">{e.is_dir ? '—' : fmtSize(e.size)}</span>
+                      <span className="c-type">{typeLabel(e)}</span>
+                      <span className="c-time">{fmtMtime(e.mtime)}</span>
+                      <span className="c-mode">{fmtModeFull(e.mode, e.is_dir)}</span>
+                      <span className="c-acts">
+                        {e.is_dir && (
+                          <Tooltip title="下载整个文件夹（后台任务，可继续操作）">
+                            <Button size="small" type="text"
+                              icon={<DownloadOutlined />}
+                              onClick={(ev) => { ev.stopPropagation(); onDownload(e); }} />
+                          </Tooltip>
+                        )}
+                        {!e.is_dir && (
+                          <>
+                            <Tooltip title="下载到电脑（后台任务，完成后自动打开目录）">
+                              <Button size="small" type="text"
+                                icon={<DownloadOutlined />}
+                                onClick={(ev) => { ev.stopPropagation(); onDownload(e); }} />
+                            </Tooltip>
+                            <Tooltip title="删除">
+                              <Button size="small" type="text" danger
+                                icon={<DeleteOutlined />}
+                                onClick={(ev) => { ev.stopPropagation(); askDelete(e); }} />
+                            </Tooltip>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  </Dropdown>
+                  </div>
+                ))
+              )}
+              {query.trim() && visible.length > 0 && entries.length > 0 && (
+                <div className="ssh-sftp-filterbar">
+                  {visible.length}/{entries.length} 项匹配
+                  <button type="button" onClick={() => setQuery('')}>清空</button>
+                </div>
+              )}
+              {dragOver && entries.length > 0 && (
+                <div className="ssh-sftp-drophint">
+                  <InboxOutlined /> 松开上传到当前目录
+                </div>
               )}
             </div>
-          ) : !visible.length ? (
-            <div className="ssh-sftp-empty">
-              <SearchOutlined className="ico" />
-              <span>没有匹配「{query.trim()}」的项</span>
-              <Button size="small" onClick={() => setQuery('')}>清空过滤</Button>
-            </div>
-          ) : (
-            visible.map((e) => (
-              <Dropdown
-                key={e.name}
-                trigger={['contextMenu']}
-                menu={menuFor(e)}
-                overlayClassName="ssh-sftp-ctx-menu"
-                disabled={!connected}
-                getPopupContainer={() => document.body}
-              >
-                <div
-                  className={`ssh-sftp-row${e.is_dir ? ' is-dir' : ''}${activeName === e.name ? ' act' : ''}`}
-                  title={`${e.name}${e.is_dir ? ' · 文件夹' : ` · ${fmtSize(e.size)}`}${fmtMtime(e.mtime) ? ` · ${fmtMtime(e.mtime)}` : ''}`}
-                  onClick={() => setActiveName(e.name)}
-                  onDoubleClick={() => {
-                    // 双击进入文件夹（单击只选中，与资源管理器一致）
-                    if (e.is_dir) onNavigate(joinRemote(curPath, e.name));
-                  }}
-                >
-                  <span className={`ssh-sftp-ico${e.is_dir ? ' dir' : ''}`}>
-                    {e.is_dir ? <FolderFilled /> : <FileOutlined />}
-                  </span>
-                  <span className="nm">{e.name}</span>
-                  <span className="mt">{fmtMtime(e.mtime)}</span>
-                  <span className="sz">{e.is_dir ? '文件夹' : fmtSize(e.size)}</span>
-                  <span className="row-acts">
-                    {!e.is_dir && (
-                      <>
-                        <Tooltip title="下载到电脑（数据目录/ssh-files）">
-                          <Button size="small" type="text" className="row-dl"
-                            icon={<DownloadOutlined />}
-                            onClick={(ev) => { ev.stopPropagation(); onDownload(e); }} />
-                        </Tooltip>
-                        <Tooltip title="删除">
-                          <Button size="small" type="text" className="row-del"
-                            danger
-                            icon={<DeleteOutlined />}
-                            onClick={(ev) => { ev.stopPropagation(); askDelete(e); }} />
-                        </Tooltip>
-                      </>
-                    )}
-                  </span>
-                </div>
-              </Dropdown>
-            ))
-          )}
-          {query.trim() && visible.length > 0 && list?.entries?.length > 0 && (
-            <div className="ssh-sftp-filterbar">
-              {visible.length}/{list.entries.length} 项匹配
-              <button type="button" onClick={() => setQuery('')}>清空</button>
-            </div>
-          )}
-          {dragOver && list?.entries?.length > 0 && (
-            <div className="ssh-sftp-drophint">
-              <InboxOutlined /> 松开上传到当前目录
-            </div>
-          )}
+          </Dropdown>
         </div>
-      </Dropdown>
+      </div>
+
+      {/* 面板状态条：当前路径 / 项数 / 选中详情（FinalShell 底部那行） */}
+      <div className="ssh-fm-status">
+        <span className="p" title={curPath}>{curPath}</span>
+        <span className="sep">·</span>
+        <span>{entries.length} 项</span>
+        <span className="spacer" />
+        {selected ? (
+          <span className="sel" title={selected.name}>
+            {selected.name} · {selected.is_dir ? '文件夹' : fmtSize(selected.size)}
+            {' · '}{fmtModeFull(selected.mode, selected.is_dir)}
+          </span>
+        ) : (
+          <span className="dim">双击文件夹进入 · 右键更多操作</span>
+        )}
+      </div>
 
       <Modal
         open={!!nameModal}

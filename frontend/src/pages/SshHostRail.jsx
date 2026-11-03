@@ -14,7 +14,8 @@ const fmtAgo = (ms) => {
 
 /* 主机列表（连接选择器与资源侧栏共用）：搜索 + 分组树，行内带
    「最近连接」时间与编辑/删除。折叠/搜索词为会话级，不持久化。
-   原来树下那块独立的「最近连接」已删——同一批主机在一张表里只出现一次。 */
+   原来树下那块独立的「最近连接」已删——同一批主机在一张表里只出现一次。
+   connecting 是「连接中的主机 id 集合」：选择器一次连多台时每台各转各的。 */
 export default function SshHostRail({
   hosts, sessions, connecting, onConnect, onEdit, onDelete, onNew, showNew = true,
 }) {
@@ -49,6 +50,7 @@ export default function SshHostRail({
 
   const isOnline = (h) => onlineLabels.has(h.name)
     || onlineLabels.has(`${h.username}@${h.host}`);
+  const isBusy = (h) => (connecting?.has ? connecting.has(h.id) : connecting === h.id);
 
   return (
     <>
@@ -73,7 +75,7 @@ export default function SshHostRail({
             </button>
             {!collapsed[g] && list.map((h, i) => (
               <div key={h.id}
-                className={`ssh-tree-host${isOnline(h) ? ' online' : ''}${connecting === h.id ? ' busy' : ''}`}
+                className={`ssh-tree-host${isOnline(h) ? ' online' : ''}${isBusy(h) ? ' busy' : ''}`}
                 style={{ '--stagger-i': gi * 2 + i }}
                 onClick={() => onConnect(h)}
                 title={`${h.username}@${h.host}:${h.port}`}>
@@ -82,9 +84,11 @@ export default function SshHostRail({
                   <span className="nm">{h.name || h.host}</span>
                   <span className="addr">{h.host}:{h.port}</span>
                 </span>
-                {h.last_connected_at
-                  ? <span className="ago">{fmtAgo(h.last_connected_at)}</span>
-                  : null}
+                {isBusy(h) ? <span className="ago busy-tx">连接中…</span>
+                  : isOnline(h) ? <span className="on-tag">已连接</span>
+                    : h.last_connected_at
+                      ? <span className="ago">{fmtAgo(h.last_connected_at)}</span>
+                      : null}
                 {h.os && <em className="os">{h.os.includes('Windows') ? 'Win' : 'Linux'}</em>}
                 <span className="acts" onClick={(e) => e.stopPropagation()}>
                   <Tooltip title="编辑">
@@ -100,7 +104,11 @@ export default function SshHostRail({
             ))}
           </div>
         ))}
-        {!groups.length && <div className="ssh-side-empty">没有匹配的主机</div>}
+        {!groups.length && (
+          <div className="ssh-side-empty">
+            {hosts.length ? '没有匹配的主机' : '还没有主机 · 点 ＋ 新建一台'}
+          </div>
+        )}
       </div>
     </>
   );
