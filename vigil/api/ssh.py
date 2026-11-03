@@ -27,6 +27,9 @@ log = logging.getLogger("vigil.ssh")
 SSH_HISTORY_MAX = 60
 SSH_CONTENT_MAX = 6000
 
+# 下载完成后自动打开目录的去重时间戳（同目录 3 秒内只弹一次资源管理器）
+_REVEAL_AT: dict[str, float] = {}
+
 
 class SshApiMixin:
 
@@ -718,12 +721,170 @@ class SshApiMixin:
         return 200, {"ok": True, **r}
 
     def ssh_sftp_download(self, match, query, body):
+        """批量下载：remote_paths 数组（可含目录）→ 后台 job，立即回 job_id。
+
+        兼容旧单文件字段 remote_path。目录递归展开、保留顶层结构；完成后
+        自动在资源管理器里打开下载目录（用户明确要「下完直接看到文件」）。
+        """
         body = body or {}
-        r = self._ssh_call(self._ssh_manager().sftp_download,
-                           str(body.get("session_id") or ""),
-                           str(body.get("remote_path") or ""),
-                           self._ssh_inbox())
-        return 200, {"ok": True, **r}
+        sid = str(body.get("session_id") or "")
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        self._ssh_call(self._ssh_manager().get, sid)   # 先确保会话在，别等起线程才 404
+
+        paths: list[str] = []
+        raw_paths = body.get("remote_paths")
+        if isinstance(raw_paths, list):
+            paths = [str(p) for p in raw_paths if str(p or "").strip()]
+        single = str(body.get("remote_path") or "").strip()
+        if single:
+            paths.append(single)
+        if not paths:
+            raise ApiError(400, "请选择要下载的文件或文件夹")
+
+        local_dir = self._ssh_inbox()
+        # 展开目录（同步、只读属性），让前端立刻拿到文件数与总字节
+        items = self._ssh_call(
+            self._ssh_manager().collect_download_items, sid, paths, local_dir)
+        if not items:
+            raise ApiError(400, "没有可下载的文件（路径无效或目录为空）")
+
+        job_id = uuid.uuid4().hex
+        cancel_flag = {"on": False}
+        bytes_total = sum(it.get("size", 0) for it in items if not it.get("is_dir"))
+        job = {
+            "status": "running",
+            "direction": "down",
+            "percent": 0,
+            "error": None,
+            "session_id": sid,
+            "local_dir": local_dir,
+            "cancel": cancel_flag,
+            "files_total": len(items),
+            "files_done": 0,
+            "files_failed": 0,
+            "bytes_total": bytes_total,
+            "bytes_done": 0,
+            "current": "",
+            "current_bytes": 0,
+            "current_total": 0,
+            "results": [],
+            "errors": [],
+            "started": time.time(),
+        }
+        _job_put(job_id, job)
+
+        manager = self._ssh_manager()
+
+        def _on_update(partial: dict):
+            done_b = int(partial.get("bytes_done") or 0)
+            total_b = int(partial.get("bytes_total") or 0) or 1
+            _job_update(
+                job_id,
+                files_done=partial.get("files_done", 0),
+                files_failed=partial.get("files_failed", 0),
+                bytes_done=done_b,
+                bytes_total=partial.get("bytes_total", bytes_total),
+                current=partial.get("current", ""),
+                current_bytes=partial.get("current_bytes", 0),
+                current_total=partial.get("current_total", 0),
+                results=partial.get("results", []),
+                errors=partial.get("errors", []),
+                percent=min(100, int(done_b * 100 / total_b)))
+
+        def _should_stop() -> bool:
+            return bool(cancel_flag["on"])
+
+        def _work():
+            try:
+                summary = manager.sftp_download_batch(
+                    sid, paths, local_dir,
+                    on_update=_on_update, should_stop=_should_stop)
+                status = "cancelled" if summary.get("cancelled") else "done"
+                if summary.get("files_failed") and not summary.get("files_done"):
+                    status = "error"
+                _job_update(
+                    job_id,
+                    status=status,
+                    percent=100 if status != "error" else int(
+                        (summary.get("bytes_done") or 0) * 100
+                        / (summary.get("bytes_total") or 1)),
+                    files_done=summary.get("files_done", 0),
+                    files_failed=summary.get("files_failed", 0),
+                    bytes_done=summary.get("bytes_done", 0),
+                    bytes_total=summary.get("bytes_total", bytes_total),
+                    current="", current_bytes=0, current_total=0,
+                    results=summary.get("results", []),
+                    errors=summary.get("errors", []),
+                    local_dir=summary.get("local_dir") or local_dir,
+                    error=(summary.get("errors") or [None])[0]
+                    if status == "error" else None)
+                if status == "done":
+                    self._ssh_reveal_download(local_dir, summary)
+            except SshError as e:
+                # 499 = 传输中途被取消：是用户意图，不算失败
+                if getattr(e, "status", 0) == 499:
+                    _job_update(job_id, status="cancelled", current="")
+                else:
+                    _job_update(job_id, status="error", error=e.message, current="")
+            except Exception as e:  # noqa: BLE001 - 任务失败必须可见
+                log.exception("SFTP 批量下载任务崩溃")
+                _job_update(job_id, status="error", error=str(e), current="")
+
+        worker = threading.Thread(
+            target=_work, name=f"sftp-down-{job_id[:6]}", daemon=True)
+        job["thread"] = worker
+        worker.start()
+        return 200, {"ok": True, "job_id": job_id,
+                     "files_total": len(items), "bytes_total": bytes_total,
+                     "local_dir": local_dir}
+
+    @staticmethod
+    def _ssh_reveal_download(local_dir: str, summary: dict) -> None:
+        """下载完自动打开本地目录（用户明确要求）。
+
+        - 单个文件：资源管理器定位并选中它（比只开目录更好找）；
+        - 目录/多文件：直接打开下载根目录。
+        同一目录 3 秒内只开一次——连点多个文件时不会连弹十几个窗口。
+        """
+        if os.name != "nt":
+            return
+        try:
+            from .. import record_tools
+            results = summary.get("results") or []
+            one_file = (len(results) == 1 and summary.get("files_total", 0) == 1
+                        and os.path.isfile(results[0].get("path") or ""))
+            target = results[0]["path"] if one_file else local_dir
+            last = _REVEAL_AT.get(local_dir, 0)
+            if time.time() - last < 3:
+                return
+            _REVEAL_AT[local_dir] = time.time()
+            if one_file:
+                record_tools.reveal_in_explorer(target)
+            else:
+                os.startfile(local_dir)      # noqa: S606 - Windows 固定用法
+        except Exception:  # noqa: BLE001 - 打开失败绝不影响下载结果
+            log.warning("打开下载目录失败：%s", local_dir, exc_info=True)
+
+    def ssh_sftp_download_status(self, match, query, body):
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+        job = _job_get(q("job_id"))
+        if not job:
+            raise ApiError(404, "任务不存在或已过期")
+        out = {k: v for k, v in job.items()
+               if k not in ("cancel", "thread", "lock")}
+        return 200, {"ok": True, **out}
+
+    def ssh_sftp_download_cancel(self, match, query, body):
+        body = body or {}
+        job = _job_get(str(body.get("job_id") or ""))
+        if not job:
+            raise ApiError(404, "任务不存在或已过期")
+        flag = job.get("cancel")
+        if isinstance(flag, dict):
+            flag["on"] = True
+        return 200, {"ok": True, "status": job.get("status")}
 
     def _sftp_parent_and_name(self, body) -> tuple:
         """右键新建/删除共用：parent + name（或直接 remote_path）。"""

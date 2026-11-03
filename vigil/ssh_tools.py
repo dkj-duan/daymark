@@ -874,6 +874,165 @@ class SshSessionManager:
         finally:
             sftp.close()
 
+    # ---- 后台下载（文件 + 目录，进度回调） ----
+
+    @staticmethod
+    def _local_unique(path: str, taken: set) -> str:
+        """本地目标去重：同名已存在（或本批已占用）就 -2/-3… 不覆盖用户已有文件。"""
+        if not os.path.exists(path) and path not in taken:
+            return path
+        stem, ext = os.path.splitext(path)
+        i = 2
+        while True:
+            cand = f"{stem}-{i}{ext}"
+            if not os.path.exists(cand) and cand not in taken:
+                return cand
+            i += 1
+            if i > 9999:
+                return f"{stem}-{int(time.time())}{ext}"
+
+    def _walk_remote(self, sftp, remote_dir: str, rel_dir: str,
+                     out: list, limit: int) -> None:
+        """递归收集远端目录下的文件（rel 保留顶层结构）。"""
+        import stat as stat_mod
+        try:
+            attrs = sftp.listdir_attr(remote_dir)
+        except IOError as e:
+            raise SshError(404, f"目录不可读：{remote_dir}（{e}）") from e
+        for a in attrs:
+            if len(out) >= limit:
+                return
+            name = a.filename
+            if name in (".", ".."):
+                continue
+            rpath = f"{remote_dir.rstrip('/')}/{name}"
+            rel = f"{rel_dir}/{name}"
+            if stat_mod.S_ISDIR(a.st_mode or 0):
+                before = len(out)
+                self._walk_remote(sftp, rpath, rel, out, limit)
+                if len(out) == before:
+                    # 空目录也要建出来：记一条 0 字节的占位项
+                    out.append({"remote": rpath, "rel": rel, "size": 0,
+                                "is_dir": True})
+            else:
+                out.append({"remote": rpath, "rel": rel,
+                            "size": int(a.st_size or 0), "is_dir": False})
+
+    def collect_download_items(self, sid: str, remote_paths: list,
+                               local_dir: str) -> list[dict]:
+        """把远端路径展开成待下载文件项（目录递归）。
+
+        单次上限 5000 个文件，防误下整棵树；顶层同名自动 -2 去重。"""
+        import stat as stat_mod
+        session = self.get(sid)
+        sftp = self._sftp(session)
+        limit = 5000
+        items: list[dict] = []
+        taken: set = set()
+        try:
+            for raw in remote_paths or []:
+                if len(items) >= limit:
+                    break
+                path = str(raw or "").replace("\\", "/").rstrip("/")
+                if not path:
+                    continue
+                try:
+                    st = sftp.stat(path)
+                except IOError as e:
+                    raise SshError(404, f"远端路径不存在或无权限：{path}") from e
+                base = os.path.basename(path) or "download"
+                top = self._local_unique(os.path.join(local_dir, base), taken)
+                taken.add(top)
+                top_rel = os.path.basename(top)
+                if stat_mod.S_ISDIR(st.st_mode or 0):
+                    self._walk_remote(sftp, path, top_rel, items, limit)
+                    # 目录本身作为占位项（用于「下载完打开目录」）
+                    items.append({"remote": path, "rel": top_rel, "size": 0,
+                                  "is_dir": True, "root": True})
+                else:
+                    items.append({"remote": path, "rel": top_rel,
+                                  "size": int(st.st_size or 0), "is_dir": False,
+                                  "root": True})
+            return items
+        finally:
+            sftp.close()
+
+    def sftp_download_batch(self, sid: str, remote_paths: list, local_dir: str,
+                            *, on_update=None, should_stop=None) -> dict:
+        """批量下载（文件 + 目录递归）。on_update(job_partial) 由 API 层写进
+        job 注册表；should_stop 中止后续文件（抛 499 结束）。"""
+        session = self.get(sid)
+        os.makedirs(local_dir, exist_ok=True)
+        sftp = self._sftp(session)
+        items: list[dict] = []
+        done = failed = 0
+        done_bytes = 0
+        errors: list[str] = []
+        results: list[dict] = []
+        cancelled = False
+        try:
+            items = self.collect_download_items(sid, remote_paths, local_dir)
+            total_bytes = sum(it["size"] for it in items if not it.get("is_dir"))
+
+            def _emit(current="", cur_sent=0, cur_total=0):
+                if on_update is None:
+                    return
+                on_update({
+                    "files_total": len(items),
+                    "files_done": done,
+                    "files_failed": failed,
+                    "bytes_total": total_bytes,
+                    "bytes_done": done_bytes,
+                    "current": current,
+                    "current_bytes": cur_sent,
+                    "current_total": cur_total,
+                    "results": list(results),
+                    "errors": list(errors),
+                })
+
+            _emit()
+            for it in items:
+                if should_stop is not None and should_stop():
+                    cancelled = True
+                    break
+                rel = str(it["rel"]).replace("\\", "/")
+                local_path = os.path.join(local_dir, *rel.split("/"))
+                if it.get("is_dir"):
+                    os.makedirs(local_path, exist_ok=True)
+                    continue
+                os.makedirs(os.path.dirname(local_path) or local_dir, exist_ok=True)
+
+                def _cb(sent, total, _name=rel):
+                    if should_stop is not None and should_stop():
+                        raise SshError(499, "下载已取消")
+                    _emit(_name, sent, total)
+
+                try:
+                    sftp.get(it["remote"], local_path,
+                             callback=_cb if on_update is not None
+                             or should_stop is not None else None)
+                    size = os.path.getsize(local_path) if os.path.exists(local_path) \
+                        else it["size"]
+                    done += 1
+                    done_bytes += size
+                    session.bytes_in += size
+                    results.append({"rel": rel, "path": local_path, "size": size})
+                    _emit()
+                except SshError:
+                    raise
+                except Exception as e:      # noqa: BLE001 - 单个文件失败不影响其余
+                    failed += 1
+                    errors.append(f"{rel}: {e}")
+                    _emit()
+            return {
+                "files_total": len(items), "files_done": done,
+                "files_failed": failed, "bytes_total": total_bytes,
+                "bytes_done": done_bytes, "cancelled": cancelled,
+                "results": results, "errors": errors, "local_dir": local_dir,
+            }
+        finally:
+            sftp.close()
+
     @staticmethod
     def _sftp_safe_name(name: str, kind: str = "名称") -> str:
         """新建/删除用的单段名字：禁空、禁路径分隔与相对路径穿越。"""
