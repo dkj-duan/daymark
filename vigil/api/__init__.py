@@ -166,6 +166,7 @@ class Api(
             ("POST", re.compile(r"^/api/videos/ffmpeg$"), self.videos_ffmpeg_set_path),
             ("POST", re.compile(r"^/api/videos/ffmpeg/install$"), self.videos_ffmpeg_install),
             ("POST", re.compile(r"^/api/videos/probe$"), self.videos_probe),
+            ("GET", re.compile(r"^/api/videos/frames$"), self.videos_frames),
             ("POST", re.compile(r"^/api/videos/process$"), self.videos_process),
             ("GET", re.compile(r"^/api/videos/progress$"), self.videos_progress),
             ("POST", re.compile(r"^/api/notify/test$"), self.notify_test),

@@ -160,6 +160,31 @@ class VideoApiMixin:
             meta["size"] = 0
         return 200, {"src": paths[0], **meta}
 
+    def videos_frames(self, match, query, body):
+        """剪辑页胶片条：后端 ffmpeg 均匀抽帧（JPEG data URL）。
+
+        以前是前端再开一个 <video> 对它 seek 十几次，大视频等于让 WebView
+        整段解码，渲染线程被拖住；现在只让浏览器显示图片，解码交给 ffmpeg
+        子进程——顺带解决浏览器不支持的编码（HEVC 等）取不到缩略图的问题。
+        """
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+
+        self._videos_sync_ffmpeg_override()
+        src = str(q("path") or "").strip().strip('"')
+        try:
+            paths = video_tools.validate_srcs([src], allow_audio=True)
+            video_tools.require_ffmpeg()
+        except video_tools.VideoToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        try:
+            count = int(q("count") or 12)
+        except ValueError:
+            count = 12
+        frames = video_tools.extract_frames(
+            paths[0], count=max(1, min(16, count)))
+        return 200, {"src": paths[0], "frames": frames}
+
     def _resolve_out_dir(self, body, kind: str = "videos") -> str:
         """返回本次导出要写入的目录：不再按时间建子文件夹，所有结果直接落在
         目标目录（同名文件由 unique_output_path 加 -1/-2 唯一化）。

@@ -177,52 +177,20 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
     message.success(`已应用预设：${p.label}`);
   };
 
-  /* ---------- filmstrip frame capture ---------- */
-  const captureFrames = useCallback(async (url) => {
-    if (!url) {
+  /* 胶片条：改由后端 ffmpeg 抽帧（/api/videos/frames），前端只负责显示图片。
+     以前这里另开一个 <video> 设 preload=auto 再 seek 十几次——大视频等于让
+     WebView 反复解码整段，渲染线程被按死（导入大文件就「卡死」的根源）。 */
+  const captureFrames = useCallback(async (path) => {
+    if (!path) {
       setFrames([]);
       return;
     }
     setFramesLoading(true);
     setFrames([]);
     try {
-      const v = document.createElement('video');
-      v.preload = 'auto';
-      v.muted = true;
-      v.crossOrigin = 'anonymous';
-      v.src = url;
-      await new Promise((resolve, reject) => {
-        v.onloadedmetadata = () => resolve();
-        v.onerror = () => reject(new Error('无法读取视频元数据'));
-      });
-      const dur = v.duration;
-      if (!Number.isFinite(dur) || dur <= 0) {
-        setFrames([]);
-        return;
-      }
-      const canvas = document.createElement('canvas');
-      const scale = Math.min(1, 96 / (v.videoWidth || 96));
-      canvas.width = Math.max(1, Math.round((v.videoWidth || 96) * scale));
-      canvas.height = Math.max(1, Math.round((v.videoHeight || 96) * scale));
-      const ctx = canvas.getContext('2d');
-      const out = [];
-      for (let i = 0; i < FRAME_COUNT; i += 1) {
-        const t = (dur * i) / FRAME_COUNT + 0.01;
-        v.currentTime = Math.min(t, Math.max(0, dur - 0.05));
-        await new Promise((resolve) => {
-          const done = () => { v.removeEventListener('seeked', done); resolve(); };
-          v.addEventListener('seeked', done);
-          setTimeout(done, 400);
-        });
-        try {
-          ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-          out.push({ t, url: canvas.toDataURL('image/jpeg', 0.7) });
-        } catch {
-          /* tainted or decode fail */
-        }
-      }
-      v.src = '';
-      setFrames(out);
+      const d = await api('GET',
+        `/api/videos/frames?path=${encodeURIComponent(path)}&count=${FRAME_COUNT}`);
+      setFrames(Array.isArray(d?.frames) ? d.frames : []);
     } catch {
       setFrames([]);
     } finally {
@@ -282,7 +250,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
         });
       }
       if (tool === 'trim') {
-        captureFrames(videoUrl);
+        captureFrames(active);
       }
     }
   };

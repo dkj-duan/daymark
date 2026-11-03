@@ -1018,6 +1018,67 @@ def ffprobe_meta(src: str) -> dict:
     return out
 
 
+def frame_timestamps(duration: float, count: int = 12) -> list[float]:
+    """把时长均分成 count 段，取每段中点作为抽帧时间点（秒）。
+
+    用中点而不是起点：起点常是黑场/片头，中点采样更能代表这一段画面。"""
+    try:
+        dur = float(duration or 0)
+    except (TypeError, ValueError):
+        return []
+    if dur <= 0:
+        return []
+    n = max(1, min(24, int(count or 1)))
+    return [round(dur * (i + 0.5) / n, 3) for i in range(n)]
+
+
+def build_frame_args(ffmpeg: str, src: str, ts: float, width: int = 96) -> list[str]:
+    """单帧抽取命令：-ss 放在 -i 之前（输入定位，走索引，大文件也快）。"""
+    w = max(32, min(480, int(width or 96)))
+    return [
+        ffmpeg, "-v", "error",
+        "-ss", f"{max(0.0, float(ts)):.3f}",
+        "-i", src,
+        "-frames:v", "1",
+        "-vf", f"scale={w}:-2",
+        "-f", "image2pipe", "-vcodec", "mjpeg", "-",
+    ]
+
+
+def extract_frames(src: str, count: int = 12, width: int = 96,
+                   duration: float | None = None) -> list[dict]:
+    """按时间轴均匀抽 N 帧缩略图（JPEG data URL），给剪辑页的胶片条用。
+
+    以前这一步在浏览器里做：再开一个 <video> 对它 seek 十几次——大视频
+    等于让 WebView 整段解码，主线程直接被拖死。改由 ffmpeg 用输入定位
+    逐帧抓，既不占渲染线程，也不依赖浏览器能不能解这个编码。
+    单帧失败跳过（不因某一段抓不到就让整条胶片空掉）。"""
+    import base64
+    ffmpeg = require_ffmpeg()
+    if duration is None:
+        duration = ffprobe_meta(src).get("duration") or 0
+    out: list[dict] = []
+    # 总预算：个别容器没有关键帧索引时，-ss 可能退化成「从头解码」，一次
+    # 就要几十秒；与其让入口一直转圈，不如抓到几帧就先返回（够做胶片了）。
+    deadline = time.monotonic() + 8.0
+    for ts in frame_timestamps(duration, count):
+        if time.monotonic() > deadline:
+            break
+        try:
+            r = subprocess.run(
+                build_frame_args(ffmpeg, src, ts, width),
+                capture_output=True, timeout=8, **_child_kwargs())
+        except Exception:      # noqa: BLE001 - 单帧超时/失败不影响其余
+            continue
+        if r.returncode != 0 or not r.stdout:
+            continue
+        out.append({
+            "t": ts,
+            "url": "data:image/jpeg;base64," + base64.b64encode(r.stdout).decode("ascii"),
+        })
+    return out
+
+
 def _parse_rate(s):
     """ffprobe '30000/1001' 或 '30' → float fps；无效返回 None。"""
     if not s:
