@@ -1,6 +1,6 @@
 {
-  "version": "2.3.3",
-  "notes": "局域网传输重做：设备带 + 大投放区新界面，端口与配对码长期有效（对方重启不用重配对），启动器里剪贴板是文件可直接推给已配对设备，收到的文件可打开或删除；另含启动器拼音搜本机软件、截图识字启动修复、云同步 404 收敛",
-  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.3.3/VigilSetup-lite-2.3.3.exe",
-  "sha256": "3ee325496cd18dd5406d46a66919b264b1f989357c78dcb2cdf9ed3a4d6a2fc3"
+  "version": "2.3.4",
+  "notes": "SSH 终端页重做为工作台：双栏文件管理器、大文件与整夹后台下载；文件预览窗可选中复制；修复导入超大视频卡死、修复截图识字后结果弹窗不出现（被全屏遮罩盖住）、修复启动器组合键唤不出",
+  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.3.4/VigilSetup-lite-2.3.4.exe",
+  "sha256": "71d2cd12908fc6e42237a760db1cd27fc7d93a4f57ff57af494b1b7e73ef2558"
 }
