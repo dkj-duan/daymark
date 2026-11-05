@@ -13,6 +13,10 @@
        （与 build_desktop.bat 相同步骤）；
     3. 调 make_manifest.py 生成 update.json（自动按安装包算 sha256）。
 
+打包解释器优先 `.venv-desktop\Scripts\python.exe`（与 build_desktop.bat 同一
+环境，keyboard 等桌面依赖都在里面），没有 venv 才退回当前解释器——用全局
+Python 调它打出来的包会静默缺桌面依赖（2026-11-06 真实踩坑）。
+
 `--lite` 与完整包并列：安装包命名 VigilSetup-lite-<版本>.exe，清单写
 update-lite.json；**不会改动 update.json**，应用内自动更新仍指向完整包。
 轻量包只是独立分发/留档，不会把已装完整版自动换成轻量版。
@@ -75,7 +79,19 @@ def set_version(new_ver: str):
     print(f"✓ 版本号已写入 vigil/__init__.py：{new_ver}")
 
 
-def _missing_distributions(req_path: str) -> list:
+def pack_python() -> str:
+    """打包用的解释器：优先 .venv-desktop（与 build_desktop.bat 同一环境），
+    没有 venv 才退回当前解释器。
+
+    PyInstaller 步骤拿「调用它的解释器」跑——2026-11-06 用全局 Python 调过
+    一次：全局缺 keyboard（打出来的包热键静默退化，日志只有一行「未安装
+    keyboard」），依赖口径也与 build_desktop.bat 不一致。venv 是打包的正源，
+    存在就必须用；venv 缺依赖由 ensure_build_env 按同一口径补装。"""
+    venv_py = os.path.join(ROOT, ".venv-desktop", "Scripts", "python.exe")
+    return venv_py if os.path.isfile(venv_py) else sys.executable
+
+
+def _missing_distributions(req_path: str, py: str) -> list:
     """返回依赖清单里「没装」的发行包名单（空 = 全就绪）。
 
     用 pip show 而不是 import 探测——发行名与导入名不一致的包（PyMuPDF→fitz、
@@ -93,7 +109,7 @@ def _missing_distributions(req_path: str) -> list:
                 names.append(name)
     if not names:
         return []
-    r = subprocess.run([sys.executable, "-m", "pip", "show", *names],
+    r = subprocess.run([py, "-m", "pip", "show", *names],
                        capture_output=True)
     # pip show 的退出码不可靠（「部分命中、部分缺失」时仍返回 0），
     # 缺失名单只能从它的 WARNING 文本里解析
@@ -118,17 +134,22 @@ def ensure_build_env(dry_run: bool = False) -> None:
        拼音搜索……）：与 build_desktop.bat 同一口径补装——漏装 = 打出来的包
        静默降级（拼音搜索这类能力直接消失），而且单看桌面那份探测不出来；
     4. npm：前端构建的前提，缺失直接给出带安装命令的中文提示。
+
+    补装/预检都打在 pack_python() 选出的解释器里（venv 优先），不是当前
+    解释器——不然 venv 存在时探的是调用方环境，装也装错地方。
     """
+    py = pack_python()
     probe = ("import importlib.util, sys; ok = all("
              "importlib.util.find_spec(m) for m in ('PyInstaller', 'packaging')); "
              "sys.exit(0 if ok else 1)")
-    missing = subprocess.run([sys.executable, "-c", probe]).returncode != 0
+    missing = subprocess.run([py, "-c", probe]).returncode != 0
     req = os.path.join(ROOT, "requirements-desktop.txt")
     base_req = os.path.join(ROOT, "requirements.txt")
-    miss_desktop = _missing_distributions(req)
-    miss_base = _missing_distributions(base_req)
+    miss_desktop = _missing_distributions(req, py)
+    miss_base = _missing_distributions(base_req, py)
     has_npm = which("npm") is not None
     if dry_run:
+        print(f"[dry] 打包解释器：{py}")
         print(f"[dry] 构建依赖预检：PyInstaller/packaging "
               f"{'缺失' if missing else '就绪'}；"
               f"桌面依赖 {'需补装（' + '、'.join(miss_desktop) + '）' if miss_desktop else '就绪'}；"
@@ -137,16 +158,16 @@ def ensure_build_env(dry_run: bool = False) -> None:
         return
     if missing:
         print("⚠ 构建依赖缺失（PyInstaller / packaging），自动补装…")
-        run([sys.executable, "-m", "pip", "install", "--quiet",
+        run([py, "-m", "pip", "install", "--quiet",
              "pyinstaller", "packaging"])
     if miss_desktop:
         print(f"⚠ 桌面依赖缺失（{'、'.join(miss_desktop)}），"
               "自动补装 requirements-desktop.txt …")
-        run([sys.executable, "-m", "pip", "install", "--quiet", "-r", req])
+        run([py, "-m", "pip", "install", "--quiet", "-r", req])
     if miss_base:
         print(f"⚠ 基础可选依赖缺失（{'、'.join(miss_base)}），"
               "自动补装 requirements.txt …")
-        run([sys.executable, "-m", "pip", "install", "--quiet", "-r", base_req])
+        run([py, "-m", "pip", "install", "--quiet", "-r", base_req])
     if not has_npm:
         sys.exit("✗ 未找到 npm（Node.js），前端构建需要它："
                  "winget install -e --id OpenJS.NodeJS.LTS（装完重开终端再跑）")
@@ -355,7 +376,10 @@ def main() -> int:
         print(f"[dry] {' '.join(iscc_cmd)}")
     else:
         run("npm run build", cwd=os.path.join(ROOT, "frontend"))
-        run([sys.executable, "-m", "PyInstaller", "vigil_desktop.spec", "--noconfirm"])
+        # PyInstaller 必须用打包解释器（venv 优先）：应用依赖都装在 venv 里，
+        # 拿调用方解释器分析 import 会缺 keyboard 这类桌面依赖（2026-11-06）
+        run([pack_python(), "-m", "PyInstaller", "vigil_desktop.spec",
+             "--noconfirm"])
         ensure_embedded_python(os.path.join(ROOT, "dist", "Vigil"))
         run(iscc_cmd)
         if not os.path.isfile(installer):
