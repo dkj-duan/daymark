@@ -187,6 +187,15 @@ def _place(panel, win, x, y, w, h):
         if panel._closed:
             return
         win.show()                    # pywebview 显示：同步 WebView2 可见性
+        # show 之后再钉一次 TOPMOST：WinForms 的 Show/Activate 不会把「hidden
+        # 建好再显示」的窗抬到既有 TOPMOST 窗之上——截图遮罩（TkTopLevel，
+        # 全屏置顶）一直开着，结果窗就整块被压在遮罩下面：日志说已显示、探针
+        # vis=True，屏幕上却什么都看不到（2026-11-05 真机抓现行：EnumWindows
+        # Z 序 TkTopLevel 在 WindowsForms「识别文字」之前；show 后重设
+        # TOPMOST 面板立刻浮出）。只重设 Z 序，不动位置尺寸、不抢焦点——
+        # 用户点面板时自然拿焦点（Ctrl+A/C 还能用）。
+        u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0,
+                         0x0001 | 0x0002 | 0x0010)  # SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE
         log.info("识别结果窗已显示 %sx%s @%s,%s（dpr %.2f）", w, h, x, y, dpr)
     except Exception:
         log.exception("识别结果窗摆位失败")
