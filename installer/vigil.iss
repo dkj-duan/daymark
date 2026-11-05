@@ -75,6 +75,12 @@ Source: "..\dist\Vigil\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Type: files; Name: "{autodesktop}\日报助手.lnk"
 Type: files; Name: "{commondesktop}\日报助手.lnk"
 Type: files; Name: "{autoprograms}\日报助手.lnk"
+; PyInstaller 运行库整目录先清再装：Inno 升级只覆盖新包里有的文件，旧版本
+; 遗留的运行库子目录会留下来。2026-11-06 真实事故：Python 3.10 时代残留的
+; _internal\backports\zstd 被 urllib3 2.8 的兜底 import 撞上（本包并不携带
+; backports），AttributeError 打断 oss2/requests 整条 import 链，设置/同步
+; 接口全部 500。整个 _internal 删掉再装，任何化石残留都活不下来。
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Icons]
 ; IconFilename 显式指向 exe：快捷方式图标与 Vigil.exe 内嵌图标（assets/vigil.ico，由
