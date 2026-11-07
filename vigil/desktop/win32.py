@@ -154,10 +154,9 @@ def window_hwnd(win):
 
 
 def hide_caption_brand(win) -> bool:
-    """主窗原生标题栏不再重复品牌名/图标（侧栏已有品牌，标题栏只留系统按钮）。
+    """清空主窗原生标题文字，保留供任务栏和窗口切换使用的图标。
 
-    只关 WinForms 的 ShowIcon 并清空 Text：最小化/最大化/关闭与拖动都保留。
-    标题栏图标与文字是同一套原生绘制，CSS 改不到，只能在这里处理。
+    WinForms 的 ShowIcon=False 也会影响系统窗口图标，因此保持开启。
     事件回调可能不在 GUI 线程，WinForms 属性要用 Invoke 回国 UI 线程。
     """
     native = getattr(win, "native", None)
@@ -165,7 +164,7 @@ def hide_caption_brand(win) -> bool:
         return False
 
     def apply():
-        native.ShowIcon = False
+        native.ShowIcon = True
         native.Text = ""
 
     try:

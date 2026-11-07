@@ -95,9 +95,8 @@ def _arm_force_exit(seconds: float) -> None:
 
 # ---------- 托盘图标 ----------
 
-def _daymark_icon_path():
+def _daymark_icon_path(names=("daymark-icon.png", "vigil.ico")):
     """定位日迹应用图标（开发目录 / 打包目录 / static 兜底）。"""
-    names = ("daymark-icon.png", "vigil.ico")
     roots = []
     if getattr(sys, "frozen", False):
         exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
@@ -520,7 +519,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     if cx is not None and cy is not None:
         pos = {"x": cx, "y": cy}
     # 原生标题栏不重复品牌：侧栏已有「日迹 / Daymark」，标题栏只留系统按钮。
-    # 标题在创建时就是空串（避免启动闪一下品牌名），图标在窗口就绪后再摘。
+    # 标题在创建时就是空串；保留窗口图标供任务栏和 Alt+Tab 使用。
     win = wv.create_window("", url, width=main_w, height=main_h,
                            min_size=(980, 640), js_api=_JsApi(),
                            hidden=bool(start_hidden and tray_ready),
@@ -613,13 +612,16 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         # private_mode 默认是 True＝WebView2 的 InPrivate：**localStorage 与 cookie 都不保留**，
         # 于是每次启动界面状态全丢（真实反馈：「深色模式不会自动保存」就是它）。
         # 关掉并把网站数据落在数据目录里，localStorage 才真正跨启动留存。
+        icon_path = _daymark_icon_path(("vigil.ico",))
+        if not icon_path:
+            log.warning("窗口图标 vigil.ico 未找到，将使用系统默认图标")
         try:
             store = os.path.join(os.path.dirname(storage.path), "webview")
             os.makedirs(store, exist_ok=True)
-            wv.start(gui=None, private_mode=False, storage_path=store)
+            wv.start(gui=None, private_mode=False, storage_path=store, icon=icon_path)
         except Exception:  # noqa: BLE001 - 建目录/换存储失败就退回原行为，不让启动挂掉
             log.warning("持久化 WebView 存储失败，退回 InPrivate 模式", exc_info=True)
-            wv.start(gui=None)
+            wv.start(gui=None, icon=icon_path)
     finally:
         cleanup(server_holder.get("s"))
     return 0

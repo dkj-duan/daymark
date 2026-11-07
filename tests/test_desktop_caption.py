@@ -1,4 +1,4 @@
-"""主窗口标题栏去品牌：原生标题文字/图标在 WinForms 层摘掉，只留系统按钮。"""
+"""主窗口标题文字清空，同时保留系统窗口图标。"""
 import inspect
 import os
 import sys
@@ -19,10 +19,11 @@ class _Native:
 
 
 class HideCaptionBrandTest(unittest.TestCase):
-    def test_clears_caption_icon_and_text(self):
+    def test_clears_caption_and_keeps_icon(self):
         native = _Native()
+        native.ShowIcon = False
         self.assertTrue(hide_caption_brand(SimpleNamespace(native=native)))
-        self.assertFalse(native.ShowIcon)
+        self.assertTrue(native.ShowIcon)
         self.assertEqual(native.Text, "")
 
     def test_missing_native_is_safe(self):
@@ -51,7 +52,8 @@ class MainWindowCaptionContractTest(unittest.TestCase):
     """主窗标题栏由 WinForms 原生绘制，无头测试建不了真窗；这里锁接线本身。
 
     创建时标题必须为空串（否则启动会闪一下品牌名），并在 loaded/shown
-    两个事件上调用 hide_caption_brand 摘掉图标（含 hidden 启动的首显）。
+    两个事件上调用 hide_caption_brand 清空文字（含 hidden 启动的首显）；
+    两条启动路径都要传 ICO，避免窗口从宿主 EXE 提取错误的图标。
     """
 
     def test_main_window_created_without_caption_brand(self):
@@ -60,3 +62,6 @@ class MainWindowCaptionContractTest(unittest.TestCase):
         self.assertIn("win.events.loaded += _strip_caption_brand", src)
         self.assertIn("win.events.shown += _strip_caption_brand", src)
         self.assertIn("hide_caption_brand(win)", src)
+        self.assertIn('_daymark_icon_path(("vigil.ico",))', src)
+        self.assertIn('storage_path=store, icon=icon_path', src)
+        self.assertIn('wv.start(gui=None, icon=icon_path)', src)

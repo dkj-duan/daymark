@@ -20,6 +20,8 @@
 #define AppNameEn "Vigil"
 #define AppExe "Vigil.exe"
 #define AppMutexName "VigilDesktopMutex"
+; 更换图标时递增：不同路径绕开 Explorer 对旧图标文件的缓存。
+#define IconRevision "calendar-1"
 
 #ifndef APP_VERSION
 #define APP_VERSION "0.0.0"
@@ -68,6 +70,7 @@ Name: "autostart"; Description: "开机自动启动{#AppName}并打开主窗口(
 [Files]
 ; 整个程序目录（Vigil.exe + _internal 运行库），递归打包
 Source: "..\dist\Vigil\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\assets\vigil.ico"; DestDir: "{app}"; DestName: "daymark-icon-{#IconRevision}.ico"; Flags: ignoreversion
 
 [InstallDelete]
 ; 品牌更名（原名「日报助手」）遗留的快捷方式：Inno 只删除安装日志里记录过的文件，
@@ -83,13 +86,11 @@ Type: files; Name: "{autoprograms}\日报助手.lnk"
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Icons]
-; IconFilename 显式指向 exe：快捷方式图标与 Vigil.exe 内嵌图标（assets/vigil.ico，由
-; PyInstaller 写入）绑定。升级/重装后 exe 更新，新旧快捷方式都会显示新图标，
-; 避免 Windows 从「安装器 SetupIconFile」或陈旧缓存取错图。
+; 带修订号的图标路径避免 Explorer 继续使用旧 EXE 路径的缓存。
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; \
-    IconFilename: "{app}\{#AppExe}"; IconIndex: 0; WorkingDir: "{app}"
+    IconFilename: "{app}\daymark-icon-{#IconRevision}.ico"; IconIndex: 0; WorkingDir: "{app}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; \
-    IconFilename: "{app}\{#AppExe}"; IconIndex: 0; WorkingDir: "{app}"; Tasks: desktopicon
+    IconFilename: "{app}\daymark-icon-{#IconRevision}.ico"; IconIndex: 0; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
 ; 仅勾选"开机自动启动"任务时写入（卸载时自动删除）。
@@ -120,6 +121,16 @@ const
 
 procedure Sleep(MS: LongInt);
   external 'Sleep@kernel32.dll stdcall';
+
+procedure SHChangeNotify(EventId: LongInt; Flags: LongWord; Item1, Item2: LongInt);
+  external 'SHChangeNotify@shell32.dll stdcall';
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    // 快捷方式已创建；通知资源管理器重新读取图标关联。
+    SHChangeNotify($08000000, 0, 0, 0);
+end;
 
 function OpenMutexW(DWAccess: LongInt; BInherit: LongBool; SName: String): LongInt;
   external 'OpenMutexW@kernel32.dll stdcall';
