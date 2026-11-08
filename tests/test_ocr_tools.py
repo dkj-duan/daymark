@@ -684,6 +684,21 @@ class SnipTkThreadCleanupContractTest(unittest.TestCase):
         self.assertIn('snip_toolbar.toolbar_position(', block)
 
 
+class PinOriginalSizeTest(unittest.TestCase):
+    def test_large_image_starts_at_original_pixel_size(self):
+        import io
+        from unittest import mock
+        from PIL import Image
+        image = Image.new('RGB', (2400, 1400), 'white')
+        stream = io.BytesIO()
+        image.save(stream, format='PNG')
+        with mock.patch.object(ocr_tools, 'pin_copy_to_clipboard', return_value=True), \
+             mock.patch.object(ocr_tools.threading, 'Thread') as thread:
+            result = ocr_tools.pin_image(stream.getvalue())
+        self.assertEqual((result['w'], result['h']), (2400, 1400))
+        thread.return_value.start.assert_called_once()
+
+
 class PinResizeBoxTest(unittest.TestCase):
     """钉图四角缩放：等比、固定对角、主轴跟手（Tk 闭包外的纯几何）。"""
 
@@ -763,6 +778,22 @@ class PinZoomRenderContractTest(unittest.TestCase):
         src = inspect.getsource(ocr_tools.pin_image)
         self.assertIn('state["box"]', src)
         self.assertIn("box[0] + box[2] // 2", src)
+
+    def test_frame_updates_image_before_geometry_and_skips_unchanged_geometry(self):
+        from unittest import mock
+        root = mock.Mock()
+        label = mock.Mock()
+        calls = mock.Mock()
+        calls.attach_mock(root, 'root')
+        calls.attach_mock(label, 'label')
+        photo = object()
+        ocr_tools._pin_apply_frame(root, label, photo, (10, 20, 302, 202), None)
+        self.assertEqual(calls.mock_calls[0], mock.call.label.configure(image=photo))
+        self.assertEqual(calls.mock_calls[1], mock.call.root.geometry('302x202+10+20'))
+        self.assertIs(label.image, photo)
+        calls.reset_mock()
+        ocr_tools._pin_apply_frame(root, label, photo, (10, 20, 302, 202), (10, 20, 302, 202))
+        root.geometry.assert_not_called()
 
     def test_zoom_callbacks_do_not_form_closure_cycle(self):
         """render_scale ↔ schedule_settle ↔ settle 成环会把 Tk root 拖到别的

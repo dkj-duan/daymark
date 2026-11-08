@@ -335,6 +335,15 @@ def pin_copy_to_clipboard(image) -> bool:
     return False
 
 
+def _pin_apply_frame(root, label, photo, box, previous_box):
+    """一次事件中切图与落位，尺寸未变时不触发 Windows 重排。"""
+    label.configure(image=photo)
+    label.image = photo
+    if box != previous_box:
+        x, y, width, height = box
+        root.geometry(f"{width}x{height}{x:+d}{y:+d}")
+
+
 def pin_image(png: bytes, title: str = "截图钉住") -> dict:
     try:
         import tkinter as tk
@@ -352,13 +361,10 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
         sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
     except Exception:
         sw, sh = 1920, 1080
-    max_w, max_h = int(sw * 0.45), int(sh * 0.6)
-    w, h = orig.size
-    scale = min(1.0, max_w / max(w, 1), max_h / max(h, 1))
+    # 钉图初始显示原始像素，尺寸超过屏幕时允许用户拖动或滚轮缩小。
+    scale = 1.0
     img = orig
-    if scale < 1.0:
-        img = orig.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
-    # 滚轮缩放范围：相对原图 5%~400%；最长边至少 48px，且下限不超过初始适配比例
+    # 滚轮缩放范围：相对原图 5%~400%；最长边至少 48px。
     min_scale = min(scale, max(0.05, 48.0 / max(orig.width, orig.height, 1)))
     max_scale = pin_max_scale(orig.width, orig.height, scale)
 
@@ -378,7 +384,9 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                            highlightthickness=1, highlightbackground="#3a3f4b",
                            highlightcolor="#3a3f4b")
             lbl.image = ph
-            lbl.pack()
+            root.geometry(f"{img.width + 2}x{img.height + 2}")
+            root.pack_propagate(False)
+            lbl.pack(fill="both", expand=True)
             state = {"scale": scale, "resize": None, "drag": False, "last": 0.0,
                      "box": None, "fast": False, "wheel_job": None,
                      "settle_job": None, "pending": None}
@@ -394,16 +402,15 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                 state[job_key] = None
 
             def render_size(nw, nh, x, y, fast=False):
-                """重采样并落位；先定窗口再换图，缩放时不留中间尺寸的残帧。"""
+                """重采样并落位，在同一轮界面事件中更新图片和窗口。"""
                 resized = orig.resize((max(1, nw), max(1, nh)),
                                       Image.BILINEAR if fast else Image.LANCZOS)
                 pic = ImageTk.PhotoImage(resized, master=root)
                 # highlightthickness=1 两边各 1px：窗口比图像大 2px，别裁掉边缘
-                root.geometry(f"{nw + 2}x{nh + 2}+{x}+{y}")
-                # 先换控件 image，再替换 Python 引用（反过来会先删 Tcl 图片）
-                lbl.configure(image=pic)
-                lbl.image = pic
-                state["box"] = (x, y, nw + 2, nh + 2)
+                box = (x, y, nw + 2, nh + 2)
+                # 先切换 image 再释放旧引用，避免 Tcl 引用已删除的图片。
+                _pin_apply_frame(root, lbl, pic, box, state.get("box"))
+                state["box"] = box
                 state["scale"] = nw / max(1, orig.width)
                 state["fast"] = bool(fast)
 
