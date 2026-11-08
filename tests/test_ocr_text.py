@@ -23,7 +23,7 @@ class NormalizeOcrTextTest(unittest.TestCase):
     def test_english_wrap(self):
         self.assertEqual(
             normalize_ocr_text("This is a long\nsentence. Another one! And a third"),
-            "This is a long sentence. Another one!\nAnd a third")
+            "This is a long sentence.\nAnother one!\nAnd a third")
 
     def test_closing_quote_kept_with_sentence(self):
         self.assertEqual(
@@ -55,6 +55,29 @@ class NormalizeOcrTextTest(unittest.TestCase):
         self.assertEqual(
             normalize_ocr_text("版本 2.2.5 已发布。下一项"),
             "版本 2.2.5 已发布。\n下一项")
+
+    def test_common_abbreviations_do_not_break_sentences_or_visual_lines(self):
+        self.assertEqual(
+            normalize_ocr_text('Dr. Smith lives in the U.S. today. He works here.'),
+            'Dr. Smith lives in the U.S. today.\nHe works here.')
+        self.assertEqual(normalize_ocr_text('Contact Dr.\nSmith today.'),
+                         'Contact Dr. Smith today.')
+        self.assertEqual(normalize_ocr_text('Use e.g. a notebook. Then continue.'),
+                         'Use e.g. a notebook.\nThen continue.')
+
+    def test_repeated_punctuation_and_ellipsis_stay_together(self):
+        self.assertEqual(normalize_ocr_text('真的吗？！当然！然后呢……继续。'),
+                         '真的吗？！\n当然！\n然后呢……\n继续。')
+        self.assertEqual(normalize_ocr_text('Wait... Really?! Yes.'),
+                         'Wait...\nReally?!\nYes.')
+
+    def test_numbered_list_and_decimal_wrapped_line(self):
+        self.assertEqual(normalize_ocr_text('总价为\n1.25 元。\n1. 第一项\n2. 第二项'),
+                         '总价为1.25 元。\n1. 第一项\n2. 第二项')
+
+    def test_url_query_does_not_split(self):
+        self.assertEqual(normalize_ocr_text('访问 https://example.com/a?x=1;y=2 然后继续。'),
+                         '访问 https://example.com/a?x=1;y=2 然后继续。')
 
     def test_empty(self):
         self.assertEqual(normalize_ocr_text(""), "")

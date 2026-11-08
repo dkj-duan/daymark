@@ -17,7 +17,7 @@ _CJK_RANGES = (
     ("\uff00", "\uffef"),      # 全角标点
 )
 _CLOSERS = "”’\"'）)]】》」』"
-_LIST_RE = re.compile(r"^\s*(?:[-*•·▪◦]|\(?\d{1,3}[.、)）]|[①-⑳])\s*")
+_LIST_RE = re.compile(r"^\s*(?:[-*•·▪◦]|\(?\d{1,3}\.(?=\s|$)|\(?\d{1,3}[、)）]|[①-⑳])\s*")
 _DATE_RE = re.compile(
     r"^\s*(?:"
     r"\d{4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2})?日?"
@@ -25,7 +25,23 @@ _DATE_RE = re.compile(
     r"|\d{1,2}:\d{2}(?::\d{2})?"
     r")\s*$")
 # 中文句末标点无条件断；英文句点只在空格/行尾/右引号前断，避免 3.14 / 1.2.3 被切开
-_SENT_RE = re.compile(r"[。！？!?；;]|\.(?=[\s" + _CLOSERS + r"]|$)")
+_SENT_RE = re.compile(r"[。！？!?；;]+|…{2,}|\.{3,}|\.(?=[\s" + re.escape(_CLOSERS) + r"]|$)")
+_ABBREV_RE = re.compile(r"(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc)\.|(?:\b[a-z]\.){2,})$", re.I)
+
+
+def _is_abbreviation(text: str) -> bool:
+    return bool(_ABBREV_RE.search(text))
+
+
+def _inside_url(text: str, start: int, end: int) -> bool:
+    """URL 内的问号、分号是内容；紧随链接的句末标点仍参与断句。"""
+    token_start = start
+    while token_start and not text[token_start - 1].isspace():
+        token_start -= 1
+    prefix = text[token_start:start]
+    return bool(re.search(r"(?:https?://|www\.)\S*", prefix, re.I)
+                and end < len(text) and not text[end].isspace()
+                and text[end] not in _CLOSERS + "。！？；")
 
 
 def _is_cjk(ch: str) -> bool:
@@ -44,6 +60,8 @@ def _ends_sentence(s: str) -> bool:
     if core[-1] in "。！？!?；;：:":
         return True
     if core[-1] == ".":
+        if _is_abbreviation(core):
+            return False
         # 版本号/小数/域名末尾的点不算断句
         return not (len(core) > 1 and core[-2].isdigit())
     return False
@@ -71,7 +89,14 @@ def _split_sentences(paragraph: str) -> list:
         return [p] if p else []
     out = []
     start = 0
+    marker = _LIST_RE.match(p)
     for m in _SENT_RE.finditer(p):
+        if marker and m.start() < marker.end():
+            continue
+        if _inside_url(p, m.start(), m.end()):
+            continue
+        if m.group() == "." and _is_abbreviation(p[start:m.end()]):
+            continue
         end = m.end()
         while end < len(p) and p[end] in _CLOSERS:
             end += 1

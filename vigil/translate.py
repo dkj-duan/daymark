@@ -69,3 +69,35 @@ def translate_text(storage, text: str, target: str = "") -> tuple:
     if err or not (out or "").strip():
         return None, f"翻译失败：{err or '模型返回为空'}"
     return out.strip(), None
+
+
+def translate_segments(storage, texts: list[str]) -> tuple:
+    """批量翻译带序号的截图文字，返回原始 JSON 与错误。"""
+    import json
+    from .settings_contract import _target_lang_val, ai_scene_settings, llm_config
+    from . import reports
+
+    if not texts or sum(len(text) for text in texts) > MAX_INPUT_CHARS:
+        return None, "没有可翻译的文字或文字过长"
+    scene = ai_scene_settings(storage, "translate")
+    cfg = llm_config(storage, "translate")
+    if not (cfg and cfg.get("api_key")):
+        return None, "还没有可用的 AI 连接：到设置中配置翻译 AI"
+    lang = _target_lang_val(scene.get("target_lang") or "auto")
+    rows = [{"id": i, "text": text} for i, text in enumerate(texts)]
+    system = ("你是翻译引擎。保留每个 id，翻译 text，只返回 JSON 数组，"
+              "每项包含原 id 和译文 text。不要合并、遗漏或添加条目。"
+              "翻译文件路径中的普通词语，保留斜杠、下划线和扩展名；"
+              "真正的产品专名可保留，相邻条目可作为上下文。")
+    if scene.get("system_extra"):
+        system += "\n" + scene["system_extra"]
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": target_instruction(lang) + "：\n" +
+                 json.dumps(rows, ensure_ascii=False)}]
+    temp = scene.get("temperature")
+    out, err = reports.llm_call(messages, cfg,
+                                temperature=temp if temp is not None and temp >= 0 else TEMPERATURE,
+                                max_tokens=scene.get("max_tokens"))
+    if err or not (out or "").strip():
+        return None, f"翻译失败：{err or '模型返回为空'}"
+    return out.strip(), None

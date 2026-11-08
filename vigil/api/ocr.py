@@ -42,6 +42,14 @@ def _excerpt(text: str, q: str, width: int = 72) -> str:
 
 class OcrApiMixin:
 
+    def _format_ocr(self, result):
+        from ..ocr_format import format_ocr_result
+        try:
+            return format_ocr_result(self.storage, result)
+        except Exception:
+            log.exception("AI 断句异常，保留本地识字结果")
+            return {**result, "format_warning": "AI 断句失败，已保留本地结果"}
+
     def ocr_status(self, match, query, body):
         from ..tools import ocr_tools
         return 200, ocr_tools.ocr_status()
@@ -59,9 +67,10 @@ class OcrApiMixin:
         if do_ocr:
             t0 = time.perf_counter()
             try:
-                r = ocr_tools.ocr_image(png)
+                r = self._format_ocr(ocr_tools.ocr_image(png))
                 _log_ocr("截全屏识字", png, r, t0)
-                out.update({"text": r.get("text") or "", "engine": r.get("engine")})
+                out.update({"text": r.get("text") or "", "engine": r.get("engine"),
+                            "format_warning": r.get("format_warning") or ""})
             except ocr_tools.OcrError as e:
                 log.warning("截全屏识字失败：%s", e.message)
                 out.update({"text": "", "ocr_error": e.message})
@@ -74,7 +83,7 @@ class OcrApiMixin:
         try:
             png = ocr_tools.base64_to_bytes(raw)
             t0 = time.perf_counter()
-            r = ocr_tools.ocr_image(png)
+            r = self._format_ocr(ocr_tools.ocr_image(png))
             _log_ocr("图片识字", png, r, t0)
         except ocr_tools.OcrError as e:
             raise ApiError(e.status, e.message) from e
@@ -110,10 +119,11 @@ class OcrApiMixin:
         out = {"ok": True, "image": ocr_tools.png_to_base64(png), "bytes": len(png)}
         t0 = time.perf_counter()
         try:
-            rr = ocr_tools.ocr_image(png)
+            rr = self._format_ocr(ocr_tools.ocr_image(png))
             _log_ocr("框选识字", png, rr, t0)
             out.update({"text": rr.get("text") or "",
-                        "engine": rr.get("engine") or ""})
+                        "engine": rr.get("engine") or "",
+                        "format_warning": rr.get("format_warning") or ""})
         except ocr_tools.OcrError as e:
             log.warning("框选识字失败：%s", e.message)
             out.update({"text": "", "ocr_error": e.message})

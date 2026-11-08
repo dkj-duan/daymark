@@ -16,7 +16,7 @@ from vigil.scheduler import Scheduler
 from vigil.settings_contract import ai_scene_settings
 from vigil.storage import Storage
 from vigil.translate import (
-    MAX_INPUT_CHARS, build_messages, target_instruction, translate_text)
+    MAX_INPUT_CHARS, build_messages, target_instruction, translate_text, translate_segments)
 
 
 class PromptBuildTest(unittest.TestCase):
@@ -56,6 +56,27 @@ class TranslateTextTest(unittest.TestCase):
         out, err = translate_text(self.storage, "hello")
         self.assertIsNone(out)
         self.assertIn("连接", err)
+
+    def test_segments_use_scene_and_preserve_ids(self):
+        self._cfg()
+        self.storage.set_setting("ai", {"translate": {"target_lang": "zh"}})
+        with mock.patch("vigil.reports.llm_call", return_value=('[{"id":0,"text":"你好"}]', None)) as call:
+            result, error = translate_segments(self.storage, ["hello"])
+        self.assertIsNone(error)
+        self.assertIn('"id": 0', call.call_args.args[0][1]["content"])
+        self.assertIn("译成中文", call.call_args.args[0][1]["content"])
+        self.assertIn("你好", result)
+
+    def test_thinking_default_off_and_scene_override_for_both_paths(self):
+        self._cfg(thinking="on")
+        for mode, expected in ((None, False), ("on", True), ("off", False)):
+            if mode is not None:
+                self.storage.set_setting("ai", {"translate": {"thinking": mode}})
+            with mock.patch("vigil.reports.llm_call", return_value=("译文", None)) as call:
+                translate_text(self.storage, "hello")
+                self.assertIs(call.call_args.args[1]["thinking"], expected)
+                translate_segments(self.storage, ["hello"])
+                self.assertIs(call.call_args.args[1]["thinking"], expected)
 
     def test_empty_and_too_long_rejected(self):
         self._cfg()
@@ -116,6 +137,17 @@ class TranslateApiTest(unittest.TestCase):
     def tearDown(self):
         self.scheduler.stop()
         self.storage.close()
+
+    def test_thinking_setting_roundtrip(self):
+        for requested, expected in (("on", "on"), ("off", "off"), ("invalid", "off")):
+            self.api._save_ai_settings({"translate": {"thinking": requested}})
+            self.assertEqual(ai_scene_settings(self.storage, "translate")["thinking"], expected)
+
+    def test_ocr_format_setting_roundtrip(self):
+        self.api._save_ai_settings({"translate": {"ocr_format": True}})
+        self.assertTrue(ai_scene_settings(self.storage, "translate")["ocr_format"])
+        self.api._save_ai_settings({"translate": {"ocr_format": False}})
+        self.assertFalse(ai_scene_settings(self.storage, "translate")["ocr_format"])
 
     def test_route_registered(self):
         import inspect

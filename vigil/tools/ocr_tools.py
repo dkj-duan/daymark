@@ -95,8 +95,8 @@ def ocr_status() -> dict:
     return {"available": bool(engines), "engines": engines, "platform": sys.platform}
 
 
-def _ocr_rapidocr(png: bytes) -> str:
-    """PaddleOCR 模型 + onnxruntime，离线本地识别，中英效果远好于系统引擎。"""
+def _rapidocr_rows(png: bytes):
+    """返回原始识别行，保留坐标；与全文识别共用模型和锁。"""
     from rapidocr_onnxruntime import RapidOCR
     global _rapid_ocr
     with _rapid_lock:
@@ -110,9 +110,12 @@ def _ocr_rapidocr(png: bytes) -> str:
     arr = np.asarray(img)[:, :, ::-1]          # RGB → BGR（cv2 口径）
     with _rapid_lock:
         result, _elapse = _rapid_ocr(arr)
-    if not result:
-        return ""
-    return "\n".join(str(line[1]) for line in result if len(line) > 1).strip()
+    return result or []
+
+
+def _ocr_rapidocr(png: bytes) -> str:
+    """PaddleOCR 模型 + onnxruntime，离线本地识别。"""
+    return "\n".join(str(line[1]) for line in _rapidocr_rows(png) if len(line) > 1).strip()
 
 
 _rapid_ocr = None
@@ -669,7 +672,7 @@ _SNIP_TOOLS = [("矩形", "rect"), ("椭圆", "ellipse"), ("箭头", "arrow"),
                ("测距", "measure"), ("序号", "number"),
                ("马赛克", "mosaic"), ("文字", "text"),
                ("取色", "color")]
-_SNIP_ACTIONS = [("撤销", "undo"), ("钉住", "pin"), ("识字", "ocr"),
+_SNIP_ACTIONS = [("撤销", "undo"), ("钉住", "pin"), ("识字", "ocr"), ("原位翻译 / 切换原文", "translate"),
                  ("保存", "save"), ("关闭", "close"), ("确认", "done")]
 
 _HANDLE_CURSORS = ["top_left_corner", "top_side", "top_right_corner", "right_side",
@@ -766,6 +769,20 @@ def _snip_icon(cv, act, cx, cy, c):
 
 _panel_opener = None   # desktop GUI 启动时注入 webview 打开器；None = 走 Tk 兜底
 _translator = None     # desktop GUI 注入 AI 翻译；None = 翻译不可用（按钮隐藏）
+_segment_translator = None
+_ocr_formatter = None
+
+
+def set_ocr_formatter(fn):
+    """注入桌面端可选的 OCR 文本整理函数。"""
+    global _ocr_formatter
+    _ocr_formatter = fn
+
+
+def set_segment_translator(fn):
+    """注入截图分段翻译，复用桌面端配置。"""
+    global _segment_translator
+    _segment_translator = fn
 
 
 def set_panel_opener(fn):
@@ -942,6 +959,8 @@ def _show_result_panel_tk(text, err, geom):
     status = tk.Label(foot, text="", bg=_PN_CARD,
                       fg=_PN_TEXT3, font=(_SNIP_FONT, 9))
     status.pack(side="right", padx=14)
+    if text and err:
+        status.configure(text=err)
 
     content = text if text else (f"[识别失败] {err}" if err else "未识别到文字")
     txt.insert("1.0", content)
@@ -1520,10 +1539,10 @@ class SnipTool:
               "color_tool": "rect", "text_size": _SNIP_TEXT_SIZE,
               "annots": [], "draw_start": None,
               "draw_item": None, "draw_ph": None, "pen_pts": None, "ocr_busy": False,
-              "pen_items": [], "pen_phs": [], "pen_head": None,
-              "pen_merge_timer": None, "pen_last_draw": 0.0,
+              "pen_preview": None,
               "spot_item": None, "spot_ph": None, "spot_last": 0.0,
-              "bright_ph": None, "panel": None,   # panel=识别结果窗句柄
+              "bright_ph": None, "panel": None, "translation": None,
+              "translation_visible": False,   # panel=识别结果窗句柄
               "text_prompt": None, "sel_annot": None, "sel_box": None,
               "move_base": None, "hover": None, "mosaic": None,
               "brush_ring": None, "hover_win": None}
@@ -1862,6 +1881,8 @@ class SnipTool:
                 hide_window_hover()
                 show_hint()
             if not s:
+                st["translation"] = None
+                st["translation_visible"] = False
                 canvas.itemconfig(bright_item, state="hidden")
                 canvas.itemconfig(border, state="hidden")
                 canvas.itemconfig(size_t, state="hidden")
@@ -1870,7 +1891,11 @@ class SnipTool:
                 refresh_spotlight(force=True)   # 选区没了，遮罩也收掉
                 layout_toolbar()
                 return
-            crop = full.crop((s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"]))
+            if st["translation"] and st["translation"]["sel"] != s:
+                st["translation"] = None
+                st["translation_visible"] = False
+            crop = (st["translation"]["image"] if st["translation"] and st["translation_visible"]
+                    else full.crop((s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"])))
             ph = ImageTk.PhotoImage(crop, master=root)
             # 先切画布再替换引用：提前释放旧 PhotoImage 会让 bright_item
             # 短暂指向已删除的 Tcl 图片，后续任何 itemconfig 都可能报错。
@@ -1888,13 +1913,18 @@ class SnipTool:
             refresh_spotlight()   # 选区移动/缩放时遮罩跟着走（50ms 节流）
             layout_toolbar()
 
+        from .snip_refresh import CoalescedRefresh
+        # 合并同一轮事件队列里的过期坐标，不人为增加一帧等待。
+        selection_refresh = CoalescedRefresh(root, update_selection, delay_ms=1)
+
         # ---------- 工具条 ----------
 
         def layout_toolbar():
             # 贴图只在视觉状态变化时重渲染；拖选区/缩放只移动已有图片——
             # 否则每个 mousemove 都过一次 PIL 超采样 + 阴影模糊，拖动会卡
             s = st["sel"]
-            if not s:
+            mode = st.get("mode")
+            if not s or (mode and mode[0] in ("new", "move", "resize")):
                 st["hover"] = None
                 if not tb_items.get("items") and not tb_items.get("tip"):
                     return
@@ -1938,17 +1968,8 @@ class SnipTool:
 
             margin = int(round(8 * ui_scale))
             gap = int(round(10 * ui_scale))
-            # 工具条右对齐选区的右边缘（2026-10 用户要求「放最右边」，原来居中）：
-            # 手在右下角收框时工具条不会横在选区正中挡内容；选区太窄/靠边时
-            # 再夹到屏幕留白内，避免被裁出可视区
-            tx = int(round(s["x"] + s["w"] - tb["w"]))
-            tx = min(max(margin, tx), vw - tb["w"] - margin)
-            # 优先贴在选区下方；下方放不下就贴屏幕底部，**不再翻到选区上方**
-            # ——翻上去会挡住用户正在看的内容（2026-10 用户要求「尽量放下面」）
-            ty = int(round(s["y"] + s["h"] + gap))
-            if ty + tb["h"] > vh - margin:
-                ty = vh - tb["h"] - margin
-            ty = max(margin, ty)
+            tx, ty = snip_toolbar.toolbar_position(
+                s, (tb["w"], tb["h"]), (vw, vh), margin, gap)
             key = (tx, ty, state_key)
             if key == tb_items.get("key") and tb_items.get("items"):
                 return
@@ -2241,12 +2262,19 @@ class SnipTool:
                     x, y, x, y, outline=_SNIP_BORDER, width=1, dash=(4, 4))
                 st["draw_ph"] = None
             elif tool == "pen":
-                # 笔迹分段增量：每段一张小位图，长笔迹不再每帧重画整条
+                # 拖动中只更新固定长度的画布线段，松笔再生成抗锯齿位图。
+                from .snip_pen import PenPreview, clamp_pen_point, pen_margin
+                if min(st["sel"]["w"], st["sel"]["h"]) < 2 * pen_margin(tool_stroke("pen")):
+                    st["draw_start"] = None
+                    st["pen_pts"] = None
+                    set_hint("选区太小，请放大选区后使用画笔")
+                    show_hint(force=True)
+                    return
+                x, y = clamp_pen_point(x, y, st["sel"], tool_stroke("pen"))
+                st["pen_pts"] = [(x, y)]
                 st["draw_item"] = None
-                st["pen_items"] = []
-                st["pen_phs"] = []
-                st["pen_head"] = (x, y)
-                st["pen_last_draw"] = time.monotonic()
+                st["pen_preview"] = PenPreview(canvas, (x, y), tool_color("pen"),
+                                               tool_stroke("pen"))
             elif tool == "number":
                 st["draw_item"] = None
                 place_number(x, y)
@@ -2255,70 +2283,13 @@ class SnipTool:
             elif tool == "text":
                 open_text_editor(x, y)
 
-        PEN_MERGE_EVERY = 800       # 硬上限：连续不断画太久时才合成一次
-        PEN_IDLE_MERGE_MS = 300     # 停笔片刻再合并；绘制过程中不整条重绘
-        PEN_IDLE_MERGE_MIN = 80     # 分段太少不值得合并（短笔迹收笔时本来就会整条渲染）
-
-        def pen_cancel_merge():
-            tid = st.get("pen_merge_timer")
-            if tid is not None:
-                try:
-                    root.after_cancel(tid)
-                except Exception:
-                    log.debug("取消笔迹合并定时器失败", exc_info=True)
-                st["pen_merge_timer"] = None
-
-        def pen_draw_segment(x, y):
-            """把「上一段终点 → 当前点」单独栅格化贴上去（增量预览，不重画整条）。"""
-            head = st.get("pen_head")
-            if head is None:
-                return
-            hx, hy = head
-            dx, dy = x - hx, y - hy
-            if dx * dx + dy * dy < 2.25:   # <1.5px 的抖动不生成碎片
-                return
-            now = time.monotonic()
-            # ≤125fps 且位移 ≥6px 才落一张小图：Tk image item 不按鼠标事件数疯长
-            if now - st.get("pen_last_draw", 0.0) < 0.008 and dx * dx + dy * dy < 36:
-                return
-            st["pen_last_draw"] = now
-            ph, px, py = pen_photo([(hx, hy), (x, y)], tool_color("pen"),
-                                   tool_stroke("pen"))
-            if ph is None:
-                return
-            it = canvas.create_image(px, py, image=ph, anchor="nw")
-            st["pen_items"].append(it)
-            st["pen_phs"].append(ph)
-            st["pen_head"] = (x, y)
-            pen_cancel_merge()
-            if len(st["pen_items"]) >= PEN_IDLE_MERGE_MIN:
-                st["pen_merge_timer"] = root.after(PEN_IDLE_MERGE_MS, pen_merge)
-            if len(st["pen_items"]) >= PEN_MERGE_EVERY:
-                pen_merge()
-
-        def pen_merge():
-            """合并分段（空闲/超上限时一次）：绘制中不合并，避免周期性卡顿。"""
-            pen_cancel_merge()
-            pts = list(st.get("pen_pts") or [])
-            if len(pts) < 2:
-                return
-            ph, px, py = pen_photo(pts, tool_color("pen"), tool_stroke("pen"))
-            if ph is None:
-                return
-            for piece in st.get("pen_items") or []:
-                canvas.delete(piece)
-            st["pen_items"] = []
-            st["pen_phs"] = []
-            it = canvas.create_image(px, py, image=ph, anchor="nw")
-            st["pen_items"].append(it)
-            st["pen_phs"].append(ph)
-            st["pen_head"] = tuple(pts[-1])
-
         def move_draw(x, y):
             tool, it = st["tool"], st["draw_item"]
             if tool == "pen":
+                from .snip_pen import clamp_pen_point
+                x, y = clamp_pen_point(x, y, st["sel"], tool_stroke("pen"))
                 st["pen_pts"].append((x, y))
-                pen_draw_segment(x, y)
+                st["pen_preview"].append(x, y)
                 return
             if not it:
                 return
@@ -2361,16 +2332,15 @@ class SnipTool:
             tool, it = st["tool"], st["draw_item"]
             st["draw_item"] = None
             if tool == "pen":
+                from .snip_pen import clamp_pen_point
+                x, y = clamp_pen_point(x, y, st["sel"], tool_stroke("pen"))
                 pts = list(st["pen_pts"] or [])
                 st["pen_pts"] = None
-                pen_cancel_merge()
                 if pts and pts[-1] != (x, y):
                     pts.append((x, y))
-                for piece in st.get("pen_items") or []:
-                    canvas.delete(piece)
-                st["pen_items"] = []
-                st["pen_phs"] = []
-                st["pen_head"] = None
+                preview = st.pop("pen_preview", None)
+                if preview:
+                    preview.clear()
                 if len(pts) < 2:
                     return
                 xs = [p[0] for p in pts]
@@ -2382,7 +2352,8 @@ class SnipTool:
                     return
                 it = canvas.create_image(px, py, image=ph, anchor="nw")
                 a = {"type": "pen", "pts": pts, "color": tool_color("pen"),
-                     "width": tool_stroke("pen"), "items": [it]}
+                     "width": tool_stroke("pen"), "items": [it],
+                     "_hit_bbox": (min(xs), min(ys), max(xs), max(ys))}
                 set_raster(a, ph, px, py)
                 st["annots"].append(a)
                 layout_toolbar()
@@ -2781,7 +2752,10 @@ class SnipTool:
 
         def render_final():
             s = st["sel"]
-            crop = full.crop((s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"]))
+            translated = st.get("translation")
+            crop = (translated["image"].copy() if translated and st["translation_visible"]
+                    and translated["sel"] == s else
+                    full.crop((s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"])))
             return _render_annotations(crop, st["annots"], s["x"], s["y"])
 
         def has_sel():
@@ -2791,6 +2765,107 @@ class SnipTool:
             a = st["annots"]
             if a:
                 remove_annot(a[-1])
+
+        scan = {"after": None, "item": None, "photo": None}
+
+        def stop_translate_glow():
+            timer = scan.pop("after", None)
+            if timer:
+                try:
+                    root.after_cancel(timer)
+                except tk.TclError:
+                    log.debug("翻译扫光计时器已停止", exc_info=True)
+            item = scan.pop("item", None)
+            if item:
+                try:
+                    canvas.delete(item)
+                except tk.TclError:
+                    log.debug("翻译扫光画布已销毁", exc_info=True)
+            scan["photo"] = None
+
+        def start_translate_glow(crop, selected):
+            from .snip_translate import scan_glow, scan_position
+            started = time.monotonic()
+            glow = scan_glow(crop.size)
+            scan["photo"] = ImageTk.PhotoImage(glow, master=root)
+            scan["item"] = canvas.create_image(selected["x"], selected["y"],
+                                               anchor="nw", image=scan["photo"])
+            canvas.tag_lower(scan["item"], border)
+
+            def tick():
+                scan["after"] = None
+                if not st["ocr_busy"] or st.get("sel") != selected:
+                    stop_translate_glow()
+                    return
+                left = scan_position(crop.width, glow.width, time.monotonic() - started)
+                canvas.coords(scan["item"], selected["x"] + left, selected["y"])
+                scan["after"] = root.after(33, tick)
+
+            tick()
+
+        def do_inline_translate():
+            if st["ocr_busy"] or not has_sel():
+                return
+            if st["translation"] and st["translation"]["sel"] == st["sel"]:
+                st["translation_visible"] = not st["translation_visible"]
+                update_selection()
+                return
+            if _segment_translator is None:
+                set_hint("原位翻译需要桌面端 AI 连接，请先配置翻译 AI")
+                show_hint(force=True)
+                return
+            import queue
+            from . import snip_translate
+            selected = dict(st["sel"])
+            crop = full.crop((selected["x"], selected["y"],
+                              selected["x"] + selected["w"], selected["y"] + selected["h"]))
+            replies = queue.Queue(maxsize=1)
+            st["ocr_busy"] = True
+            canvas.itemconfig(size_t, text="识别并翻译中…")
+            start_translate_glow(crop, selected)
+
+            def work():
+                try:
+                    if not rapid_ocr_available():
+                        raise ValueError("原位翻译需要 RapidOCR，请先安装截图识字依赖")
+                    rows = snip_translate.ocr_rows(_rapidocr_rows(_img_bytes(crop)), crop.size)
+                    if not rows:
+                        raise ValueError("未识别到文字，请调整选区")
+                    raw, err = _segment_translator([row["text"] for row in rows])
+                    if err:
+                        raise ValueError(err)
+                    translations = snip_translate.parse_translations(raw, len(rows))
+                    image, overflow = snip_translate.render_translation(crop, rows, translations)
+                    replies.put((image, translations, overflow, None))
+                except Exception as exc:
+                    log.exception("截图原位翻译失败")
+                    replies.put((None, None, None, str(exc)))
+
+            def poll():
+                try:
+                    image, translations, overflow, error = replies.get_nowait()
+                except queue.Empty:
+                    root.after(100, poll)
+                    return
+                st["ocr_busy"] = False
+                stop_translate_glow()
+                if st.get("sel") != selected:
+                    log.info("选区已变更，丢弃过期的原位翻译结果")
+                    return
+                if error:
+                    update_selection()
+                    set_hint("原位翻译失败：" + error)
+                    show_hint(force=True)
+                    return
+                st["translation"] = {"sel": selected, "image": image}
+                st["translation_visible"] = True
+                update_selection()
+                if overflow:
+                    set_hint(f"{len(overflow)} 处译文空间不足，已保留原文")
+                    show_hint(force=True)
+
+            threading.Thread(target=work, name="vigil-inline-translate", daemon=True).start()
+            root.after(100, poll)
 
         def do_ocr():
             if st["ocr_busy"] or not has_sel():
@@ -2803,7 +2878,13 @@ class SnipTool:
                 sel = st.get("sel") or {}
                 try:
                     r = ocr_image(_img_bytes(render_final()))
-                    text, err = r.get("text") or "", ""
+                    if _ocr_formatter is not None:
+                        try:
+                            r = _ocr_formatter(r)
+                        except Exception:
+                            log.exception("AI 断句异常，保留本地识字结果")
+                            r = {**r, "format_warning": "AI 断句失败，已保留本地结果"}
+                    text, err = r.get("text") or "", r.get("format_warning") or ""
                     engine = r.get("engine") or "?"
                 except Exception as e:
                     log.exception("识字识别失败")
@@ -2904,6 +2985,8 @@ class SnipTool:
                 finish({"ok": True, "png": _img_bytes(img)})
 
         def finish(res):
+            stop_translate_glow()
+            selection_refresh.cancel()
             result.clear()
             result.update(res)
             panel = st.get("panel")     # 结果窗随遮罩收尾（旧 Tk 面板是 root 子窗）
@@ -2922,6 +3005,8 @@ class SnipTool:
                 do_pin()
             elif act == "ocr":
                 do_ocr()
+            elif act == "translate":
+                do_inline_translate()
             elif act == "save":
                 do_save()
             elif act == "done":
@@ -3032,6 +3117,7 @@ class SnipTool:
                 deselect_annot()
                 st["mode"] = ("resize", i)
                 st["anchor"] = (e.x, e.y)
+                layout_toolbar()
                 return
             if in_sel(e.x, e.y):
                 hit = annot_hit(st["annots"], e.x, e.y)
@@ -3059,6 +3145,7 @@ class SnipTool:
                 st["mode"] = ("new",)
                 st["sel"] = {"x": e.x, "y": e.y, "w": 0, "h": 0}
             st["anchor"] = (e.x, e.y)
+            layout_toolbar()
 
         def shift_annots(dx, dy):
             for a in st["annots"]:
@@ -3083,14 +3170,14 @@ class SnipTool:
                              "w": abs(e.x - px), "h": abs(e.y - py)}
                 hide_window_hover()
                 hide_hint()
-                update_selection()
+                selection_refresh.request()
                 return
             if mode[0] == "new":
                 x0, y0 = st["anchor"]
                 s = {"x": min(x0, e.x), "y": min(y0, e.y),
                      "w": abs(e.x - x0), "h": abs(e.y - y0)}
                 st["sel"] = s
-                update_selection()
+                selection_refresh.request()
             elif mode[0] == "move_annot":
                 i = st["sel_annot"]
                 if i is None or not (0 <= i < len(st["annots"])):
@@ -3110,10 +3197,10 @@ class SnipTool:
                 s["x"], s["y"] = nx, ny
                 if dx or dy:
                     shift_annots(dx, dy)
-                update_selection()
+                selection_refresh.request()
             elif mode[0] == "resize":
                 st["sel"] = resize_sel(st["sel"], mode[1], e.x, e.y)
-                update_selection()
+                selection_refresh.request()
 
         def on_release(e):
             if st["draw_start"]:
@@ -3121,8 +3208,14 @@ class SnipTool:
                 st["draw_start"] = None
                 return
             mode = st["mode"]
+            if mode and mode[0] in ("new", "move", "resize"):
+                # 最后一条 Motion 可能被合并；以松手坐标更新后立即刷新。
+                on_drag(e)
+                selection_refresh.flush()
             st["mode"] = None
             st["move_base"] = None
+            if mode and mode[0] in ("new", "move", "resize"):
+                layout_toolbar()
             if mode and mode[0] == "window":
                 win = mode[1]
                 st["sel"] = {"x": win["x"], "y": win["y"],
@@ -3136,7 +3229,7 @@ class SnipTool:
                 s = st["sel"]
                 if s["w"] < 4 or s["h"] < 4:
                     st["sel"] = None
-                update_selection()
+                    update_selection()
             refresh_spotlight(force=True)
 
         def show_tooltip(act, kind, bbox):
@@ -3302,6 +3395,11 @@ class SnipTool:
             dump 落在 tcl86t!Tcl_PanicVA）——2026-10 真实故障，必须在截图
             线程收干净。
             """
+            try:
+                selection_refresh.cancel()
+            except tk.TclError:
+                log.debug("选区刷新计时器已停止", exc_info=True)
+            stop_translate_glow()
             pr = st.get("text_prompt")
             st["text_prompt"] = None
             if pr:
@@ -3313,8 +3411,7 @@ class SnipTool:
             cancel_picker_toast()
             pick_items.update(after=None, rgb=None, pos=None)
             st.update(panel=None, mosaic=None, draw_item=None, draw_ph=None,
-                      pen_pts=None, pen_items=[], pen_phs=[], pen_head=None,
-                      pen_merge_timer=None, spot_item=None, spot_ph=None,
+                      pen_pts=None, pen_preview=None, spot_item=None, spot_ph=None,
                       annots=[], bright_ph=None, brush_ring=None,
                       sel=None, hover_win=None, sel_annot=None, sel_box=None)
             # 先清画布项再放掉 PhotoImage 引用：canvas 项还引用着 Tcl 图片时

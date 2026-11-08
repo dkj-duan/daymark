@@ -112,7 +112,7 @@ DEFAULTS: dict[str, Any] = {
         # zh = 译成中文 / en = 译成英文。
         "translate": {"connection_id": "", "model": "",
                       "system_extra": "", "temperature": -1, "max_tokens": 4000,
-                      "target_lang": "auto"},
+                      "target_lang": "auto", "thinking": "off", "ocr_format": False},
         # auto 场景：自动化任务的 AI 编排（compile_graph）与节点生成（ai_generate）。
         # temperature -1 = 跟随引擎内置（编排 0.2、生成 0.4）；max_tokens 只抬高
         # 节点自身 max_chars 推出的额度，不压低（见 auto_engine._llm_cfg）。
@@ -942,6 +942,11 @@ def _target_lang_val(v) -> str:
     return v if v in ("auto", "zh", "en") else "auto"
 
 
+def _translate_thinking_val(raw) -> str:
+    """翻译只提供开启/关闭，旧设置和非法值回落契约默认值。"""
+    return "on" if _thinking_val(raw) == "on" else DEFAULTS["ai"]["translate"]["thinking"]
+
+
 def ai_view(stored: dict | None) -> dict:
     """ai 域（SSH / 笔记 / 小说 / GitHub 热榜 / 文件命名 / 翻译 / 自动化七个场景）
     输出形状：类型归一 + 区间钳制。
@@ -1009,7 +1014,11 @@ def ai_view(stored: dict | None) -> dict:
             "files": scene(raw.get("files") or {}, "files"),
             "translate": dict(scene(raw.get("translate") or {}, "translate"),
                               target_lang=_target_lang_val(
-                                  (raw.get("translate") or {}).get("target_lang"))),
+                                  (raw.get("translate") or {}).get("target_lang")),
+                              thinking=_translate_thinking_val(
+                                  (raw.get("translate") or {}).get("thinking")),
+                              ocr_format=bool((raw.get("translate") or {}).get(
+                                  "ocr_format", DEFAULTS["ai"]["translate"]["ocr_format"]))),
             "auto": auto}
 
 

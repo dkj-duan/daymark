@@ -214,6 +214,8 @@
 
 - `vigil/tools/ocr_tools.py`：截屏（Pillow ImageGrab）、微信式自由截图（压暗 + 亮区框选 + 8 手柄 + 悬浮工具条）、标注、取色、钉图（tkinter 置顶）、识字结果窗。
 - OCR 引擎链：`rapidocr → winocr → pytesseract → Windows.Media.Ocr`，逐级降级。
+- 「翻译 AI」面板可选开启 OCR AI 断句（默认关闭），主动截图识字使用该场景连接；以原文字符为准对齐 AI 结果，只采纳可可靠对应的空格和换行，差异过大或调用失败时保留本地结果并提示。屏幕记忆后台 OCR 不走此功能。
+- 截图工具栏「原位翻译」使用 RapidOCR 坐标及翻译 AI，按编号校验译文后覆盖纯色背景，并按原图估算文字颜色、大小和字重；再次点击切换原文，区域放不下的译文保留原文并在截图界面提示。复杂背景和混色文字只能近似，缺依赖或翻译失败时显示错误。
 - 工具条视觉在 `tools/snip_toolbar.py`（PIL 纯函数，双行浮动面板，布局/命中盒都收在这里）。
 - 识字结果小窗：`desktop/ocr_panel.py`（antd 小窗），pywebview 不可用时回退 Tk 面板。
 

@@ -27,6 +27,18 @@ def _build(**kw):
 
 @unittest.skipUnless(HAS_PIL, "需要 Pillow")
 class ToolbarLayoutTest(unittest.TestCase):
+    def test_toolbar_avoids_small_selection_near_bottom(self):
+        sel = {"x": 500, "y": 900, "w": 250, "h": 70}
+        x, y = T.toolbar_position(sel, (600, 50), (1000, 1000), 8, 10)
+        self.assertEqual((x, y), (150, 840))
+        self.assertLessEqual(y + 50, sel["y"])
+
+    def test_toolbar_prefers_below_and_full_screen_falls_back(self):
+        self.assertEqual(T.toolbar_position(
+            {"x": 400, "y": 200, "w": 300, "h": 100}, (400, 50), (1000, 800), 8, 10), (300, 310))
+        self.assertEqual(T.toolbar_position(
+            {"x": 0, "y": 0, "w": 1000, "h": 800}, (400, 50), (1000, 800), 8, 10), (592, 742))
+
     def test_buttons_cover_all_actions(self):
         tb = _build(selected_tool="rect", selected_color="#e5484d",
                     undo_enabled=False)

@@ -42,7 +42,7 @@ function ConnectionSelect({ value, onChange, connections, placeholder }) {
 function SceneRows({
   scene, setScene, connections, tempHint, tokensHint, personaHint, personaPlaceholder,
   onThinking, thinkingLabel = '思考开关', thinkingHint, screenKb = false,
-  targetLang = false,
+  targetLang = false, translateThinking = false,
 }) {
   return (
     <SettingRows>
@@ -62,6 +62,18 @@ function SceneRows({
             options={THINKING_OPTIONS}
             onChange={(v) => onThinking(v)} />
         </SettingRow>
+      )}
+      {translateThinking && (
+        <>
+          <SettingRow label="思考模式" hint="默认关闭，减少翻译等待时间；开启后的效果取决于所选模型">
+            <FieldSwitch checked={scene.thinking === 'on'}
+                         onChange={(v) => setScene({ thinking: v ? 'on' : 'off' })} />
+          </SettingRow>
+          <SettingRow label="OCR AI 断句" hint="默认关闭；开启后识字结果发送至此处的 AI 连接，仅调整空格和换行，失败时保留本地结果">
+            <FieldSwitch checked={scene.ocr_format === true}
+                         onChange={(v) => setScene({ ocr_format: v })} />
+          </SettingRow>
+        </>
       )}
       <SettingRow label="人设追加" hint={personaHint}>
         <Input.TextArea
@@ -184,6 +196,7 @@ export function TranslateAiPanel({ scene, setScene, connections }) {
         personaPlaceholder="例如 保留产品名不译；技术文档用书面语"
         tempHint="-1 = 跟随内置值（0.2）；翻译要稳定，不建议调高"
         tokensHint="跟随全局 Max Tokens；填更高则以更高者为准"
+        translateThinking
         targetLang
       />
     </div>

@@ -50,7 +50,8 @@ export default function ScreenshotPage() {
     setTrans('');   // 原文换了，旧译文跟着作废（别挂着上一张图的译文）
     setEngine(r.engine || '');
     setOcrErr(r.ocr_error || '');
-    if (r.text) message.success('已识别文字');
+    if (r.format_warning) message.warning(r.format_warning);
+    else if (r.text) message.success('已识别文字');
     else if (r.ocr_error) message.warning(r.ocr_error);
   };
 
@@ -121,11 +122,7 @@ export default function ScreenshotPage() {
     setBusy(true);
     try {
       const r = await api('POST', '/api/ocr/image', { image: img.split(',')[1] || '' });
-      setEngine(r.engine || '');
-      setText(r.text || '');
-      setTrans('');
-      setOcrErr('');
-      if (r.text) message.success('已识别文字');
+      applyOcr(r);
     } catch (e) {
       message.error(e.message || '识别失败');
     } finally {

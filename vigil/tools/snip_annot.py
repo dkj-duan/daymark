@@ -177,6 +177,16 @@ def _annot_hit_one(a, x, y, pad) -> bool:
     if t == "pen":
         pts = a.get("pts") or []
         r = pad + 2
+        if not pts:
+            return False
+        # 笔迹落笔后不变；移动时清除缓存，避免每次鼠标悬停都遍历整条路径。
+        bounds = a.get("_hit_bbox")
+        if bounds is None:
+            bounds = annot_bbox(a)
+            a["_hit_bbox"] = bounds
+        if not (bounds[0] - r <= x <= bounds[2] + r and
+                bounds[1] - r <= y <= bounds[3] + r):
+            return False
         for i in range(len(pts) - 1):
             if _seg_dist(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], x, y) <= r:
                 return True
@@ -218,6 +228,7 @@ def shift_annot(a, dx, dy) -> None:
         # 马赛克的画布贴图由 ocr_tools 单独 move；这里只改路径点。
         # origin/origin_pt 保持创建时的基准，sync_annot_canvas 用它算绝对位移。
         a["pts"] = [(px + dx, py + dy) for px, py in (a.get("pts") or [])]
+        a.pop("_hit_bbox", None)
     elif a.get("type") in ("text", "number"):
         a["x"] += dx
         a["y"] += dy
@@ -245,6 +256,7 @@ def annot_move_to(a, base, dx, dy) -> None:
     教训）：把增量累计到当前位置会越拖越快、甩开鼠标。"""
     if base.get("type") in ("pen", "mosaic"):
         a["pts"] = [tuple(p) for p in (base.get("pts") or [])]
+        a.pop("_hit_bbox", None)
     elif base.get("type") in ("text", "number"):
         a["x"], a["y"] = base["x"], base["y"]
     else:

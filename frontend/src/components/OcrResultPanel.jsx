@@ -138,6 +138,7 @@ export default function OcrResultPanel() {
       if (!alive) return;
       setValue(r.text || (r.err ? `[识别失败] ${r.err}` : '未识别到文字'));
       setDim(!r.text);
+      if (r.text && r.err) message.warning(r.err);
     };
     load();
     return () => { alive = false; };

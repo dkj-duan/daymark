@@ -20,6 +20,7 @@ from .common import (
 from ..settings_contract import (
     _ai_temperature,
     _target_lang_val,
+    _translate_thinking_val,
     _thinking_val,
     ai_view,
     app_view,
@@ -738,6 +739,10 @@ class SettingsApiMixin:
                 # 翻译目标语种：auto（中英互译）/ zh / en
                 if "target_lang" in s_in:
                     cur["target_lang"] = _target_lang_val(s_in.get("target_lang"))
+                if "thinking" in s_in:
+                    cur["thinking"] = _translate_thinking_val(s_in.get("thinking"))
+                if "ocr_format" in s_in:
+                    cur["ocr_format"] = bool(s_in["ocr_format"])
             if scene == "auto":
                 # 自动化 AI 的超时与几道上限（0 = 用引擎内置值，见 auto_engine.limit_of）
                 if "timeout_sec" in s_in and s_in["timeout_sec"] is not None:

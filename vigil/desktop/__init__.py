@@ -243,6 +243,10 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     from .. import translate as _translate
     _ocr_tools.set_translator(
         lambda text: _translate.translate_text(storage, text))
+    _ocr_tools.set_segment_translator(
+        lambda texts: _translate.translate_segments(storage, texts))
+    from ..ocr_format import format_ocr_result
+    _ocr_tools.set_ocr_formatter(lambda result: format_ocr_result(storage, result))
 
     # OCR 引擎后台预热：启动早期第一次识字不必再等 RapidOCR/onnxruntime 冷加载
     # （冷加载期间点识字，结果窗要等 OCR 完才创建，看起来就是「没反应」）。

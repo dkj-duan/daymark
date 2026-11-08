@@ -53,6 +53,24 @@ SWATCH_BORDER = (0, 0, 0, 40)
 SHADOW = (15, 23, 42, 45)
 
 
+def toolbar_position(selection, toolbar_size, screen_size, margin, gap):
+    """优先放选区下方，否则放上方；无足够空白时尽量保持在屏幕内。"""
+    x, y, w, h = (selection[k] for k in ("x", "y", "w", "h"))
+    tw, th = toolbar_size
+    sw, sh = screen_size
+    tx = max(margin, min(round(x + w - tw), max(margin, sw - tw - margin)))
+    below = round(y + h + gap)
+    above = round(y - th - gap)
+    if below + th <= sh - margin:
+        ty = below
+    elif above >= margin:
+        ty = above
+    else:
+        # 选区几乎占满屏幕时不可避免重叠，沿用贴底的操作习惯。
+        ty = max(margin, sh - th - margin)
+    return tx, ty
+
+
 def dpi_scale() -> float:
     """系统 DPI / 96，限制在 1.0~2.5；拿不到就按 100%。"""
     try:
@@ -259,6 +277,14 @@ def _draw_icon(d, act, cx, cy, s, color):
         seg(p(-.14, .12), p(0, -.14))
         seg(p(0, -.14), p(.14, .12))
         seg(p(-.08, .02), p(.08, .02))
+    elif act == "translate":
+        seg(p(-.42, -.25), p(.12, -.25))
+        seg(p(-.15, -.4), p(-.15, -.25))
+        seg(p(-.35, -.12), p(.05, .18))
+        seg(p(.03, -.22), p(-.32, .18))
+        seg(p(.08, .38), p(.25, -.08))
+        seg(p(.25, -.08), p(.43, .38))
+        seg(p(.15, .2), p(.35, .2))
     elif act == "color":
         # 取色吸管（随包图标子集没有 colorize 字形）：右上胶头 + 斜置管身 + 左下针尖。
         # 管身画成四边形而不是细线：18px 下细线+圆头会被读成「图钉」。

@@ -90,6 +90,23 @@ class AnnotHitTest(unittest.TestCase):
         self.assertEqual(annot_hit(a, 50, 3), 0)
         self.assertEqual(annot_hit(a, 50, 30), -1)
 
+    def test_pen_hit_bounds_follow_shift_and_absolute_move(self):
+        a = {"type": "pen", "pts": [(0, 0), (100, 0)]}
+        self.assertEqual(annot_hit([a], 50, 0), 0)
+        shift_annot(a, 1000, 30)
+        self.assertEqual(annot_hit([a], 50, 0), -1)
+        self.assertEqual(annot_hit([a], 1050, 30), 0)
+        base = annot_snapshot(a)
+        annot_move_to(a, base, -500, 20)
+        self.assertEqual(annot_hit([a], 550, 50), 0)
+        self.assertEqual(annot_hit([a], 1050, 30), -1)
+
+    def test_pen_far_hit_skips_segment_distance(self):
+        from unittest import mock
+        with mock.patch('vigil.tools.snip_annot._seg_dist') as distance:
+            self.assertEqual(annot_hit([{"type": "pen", "pts": [(0, 0), (100, 0)]}], 500, 500), -1)
+        distance.assert_not_called()
+
     def test_mosaic_is_not_selectable(self):
         # 打码是破坏性操作：轨迹上也不能被点中/拖动（撤销仍可用）
         a = [{"type": "mosaic", "pts": [(10, 10), (60, 60)], "size": 20}]
