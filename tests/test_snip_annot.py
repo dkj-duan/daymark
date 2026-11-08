@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vigil.tools.snip_annot import (
     ARROW_STROKE, NUMBER_RADIUS, TEXT_LINE_PX, annot_bbox, annot_hit,
     annot_move_to, annot_snapshot, arrow_polygon, measure_layout, shift_annot,
-    text_commit_action, text_line_px, text_width)
+    text_commit_action, text_line_px, text_width, shape_layer_bounds)
 
 
 def _rect(x0=10, y0=10, x1=100, y1=80):
@@ -20,6 +20,11 @@ def _rect(x0=10, y0=10, x1=100, y1=80):
 
 
 class AnnotBboxTest(unittest.TestCase):
+    def test_shape_layer_bounds_are_local_and_clipped(self):
+        shapes = [{'type': 'pen', 'pts': [(110, 110), (120, 120)], 'width': 3}]
+        self.assertEqual(shape_layer_bounds(shapes, (4000, 3000), 100, 100), (0, 0, 52, 52))
+        self.assertIsNone(shape_layer_bounds(shapes, (50, 50), 1000, 1000))
+
     def test_rect_coords_normalized(self):
         bb = annot_bbox(_rect(x0=100, y0=80, x1=10, y1=10))
         self.assertEqual(bb, (10, 10, 100, 80))

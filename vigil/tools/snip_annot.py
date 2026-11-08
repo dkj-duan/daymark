@@ -157,6 +157,21 @@ def annot_bbox(a) -> tuple | None:
     return None
 
 
+def shape_layer_bounds(shapes, size, ox, oy):
+    """求标注联合区域并裁到图片，给粗线及文字留安全边距。"""
+    import math
+    boxes = [(annot_bbox(shape), max(32, int(shape.get('width') or 0) + 4))
+             for shape in shapes]
+    boxes = [(box, pad) for box, pad in boxes if box is not None]
+    if not boxes:
+        return None
+    x0 = max(0, math.floor(min(box[0] - pad for box, pad in boxes) - ox))
+    y0 = max(0, math.floor(min(box[1] - pad for box, pad in boxes) - oy))
+    x1 = min(size[0], math.ceil(max(box[2] + pad for box, pad in boxes) - ox))
+    y1 = min(size[1], math.ceil(max(box[3] + pad for box, pad in boxes) - oy))
+    return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
+
+
 def _seg_dist(x0, y0, x1, y1, x, y) -> float:
     """点到线段的距离。"""
     import math
@@ -170,7 +185,7 @@ def _seg_dist(x0, y0, x1, y1, x, y) -> float:
 
 def _annot_hit_one(a, x, y, pad) -> bool:
     t = a.get("type")
-    if t == "mosaic":
+    if t in ("mosaic", "redact"):
         # 打码是破坏性操作：不参与选中/拖动（否则误拖会把已抹掉的内容又露出来）。
         # 撤销仍然按标注栈回退，不受影响。
         return False

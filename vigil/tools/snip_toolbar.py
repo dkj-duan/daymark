@@ -253,6 +253,20 @@ def _draw_icon(d, act, cx, cy, s, color):
             for gx in (-1, 0, 1):
                 x, y = cx + gx * step, cy + gy * step
                 d.rectangle([x - cell, y - cell, x + cell, y + cell], fill=color)
+    elif act == "redact":
+        d.rounded_rectangle([cx - .4 * s, cy - .27 * s, cx + .4 * s, cy + .27 * s],
+                            radius=.08 * s, fill=color)
+    elif act == "sensitive":
+        d.rounded_rectangle([cx - .35 * s, cy - .15 * s, cx + .35 * s, cy + .36 * s],
+                            radius=.08 * s, outline=color, width=w)
+        d.arc([cx - .21 * s, cy - .43 * s, cx + .21 * s, cy + .08 * s],
+              start=180, end=360, fill=color, width=w)
+    elif act == "scroll":
+        d.rounded_rectangle([cx - .27 * s, cy - .4 * s, cx + .27 * s, cy + .4 * s],
+                            radius=.08 * s, outline=color, width=w)
+        seg(p(0, -.24), p(0, .18))
+        seg(p(-.12, .06), p(0, .18))
+        seg(p(.12, .06), p(0, .18))
     elif act == "text":
         # 带衬线的 T
         seg(p(-.36, -.32), p(.36, -.32))

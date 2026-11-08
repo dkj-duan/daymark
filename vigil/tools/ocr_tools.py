@@ -23,10 +23,11 @@ import threading
 import time
 
 from .ocr_text import normalize_ocr_text
+from .snip_sensitive import REDACTION_FILL, REDACTION_EDGE
 from .snip_annot import (
     ARROW_STROKE, MOSAIC_BRUSH, NUMBER_RADIUS, TEXT_FONT_PX, annot_bbox,
     annot_hit, annot_move_to, annot_snapshot, arrow_polygon, measure_layout,
-    shift_annot, text_commit_action, text_line_px, text_width)
+    shift_annot, shape_layer_bounds, text_commit_action, text_line_px, text_width)
 
 log = logging.getLogger("vigil.ocr")
 
@@ -677,9 +678,9 @@ MOSAIC_BLOCK = 10          # 马赛克像素块边长（预览与导出同口径
 _SNIP_TOOLS = [("矩形", "rect"), ("椭圆", "ellipse"), ("箭头", "arrow"),
                ("画笔", "pen"), ("高亮（区域外压暗）", "highlight"),
                ("测距", "measure"), ("序号", "number"),
-               ("马赛克", "mosaic"), ("文字", "text"),
+               ("马赛克", "mosaic"), ("矩形遮挡", "redact"), ("文字", "text"),
                ("取色", "color")]
-_SNIP_ACTIONS = [("撤销", "undo"), ("钉住", "pin"), ("识字", "ocr"), ("原位翻译 / 切换原文", "translate"),
+_SNIP_ACTIONS = [("撤销", "undo"), ("钉住", "pin"), ("识字", "ocr"), ("长截图", "scroll"), ("敏感信息检测", "sensitive"), ("原位翻译 / 切换原文", "translate"),
                  ("保存", "save"), ("关闭", "close"), ("确认", "done")]
 
 _HANDLE_CURSORS = ["top_left_corner", "top_side", "top_right_corner", "right_side",
@@ -1298,11 +1299,16 @@ def _render_annotations(img, annots: list, ox: int, oy: int):
     shapes = [a for a in annots
               if a["type"] in ("rect", "ellipse", "arrow", "pen",
                                "measure", "number")]
-    if shapes:
+    bounds = shape_layer_bounds(shapes, out.size, ox, oy)
+    if bounds:
         # 3 倍层在 2560×1440 上要 132MB——按画面大小降倍率；2 倍已足够平滑
         pixels = out.width * out.height
         ss = 1 if pixels > 8_000_000 else (2 if pixels > 1_500_000 else 3)
-        layer = Image.new("RGBA", (out.width * ss, out.height * ss), (0, 0, 0, 0))
+        left, top, right, bottom = bounds
+        layer_size = (right - left, bottom - top)
+        layer = Image.new("RGBA", (layer_size[0] * ss, layer_size[1] * ss), (0, 0, 0, 0))
+        ox += left
+        oy += top
         ld = ImageDraw.Draw(layer)
         for a in shapes:
             t, c = a["type"], a.get("color", "#e5484d")
@@ -1341,8 +1347,12 @@ def _render_annotations(img, annots: list, ox: int, oy: int):
                     scale=ss, downscale=False)
                 if stamp is not None:
                     _alpha_paste(layer, stamp, sx * ss, sy * ss)
-        layer = layer.resize(out.size, Image.LANCZOS)
-        out = Image.alpha_composite(out.convert("RGBA"), layer).convert("RGB")
+        if ss != 1:
+            layer = layer.resize(layer_size, Image.LANCZOS)
+        region = out.crop(bounds).convert("RGBA")
+        out.paste(Image.alpha_composite(region, layer).convert("RGB"), (left, top))
+        ox -= left
+        oy -= top
 
     d = ImageDraw.Draw(out)
     for a in annots:
@@ -1350,6 +1360,12 @@ def _render_annotations(img, annots: list, ox: int, oy: int):
             d.text((a["x"] - ox, a["y"] - oy), a.get("text", ""),
                    fill=a.get("color", "#e5484d"),
                    font=text_font(a.get("size")))
+    # 不论标注顺序如何，实心遮挡必须最后绘制，避免后续标注暴露内容。
+    for a in annots:
+        if a["type"] == "redact":
+            d.rectangle((a["x0"] - ox, a["y0"] - oy,
+                         a["x1"] - ox - 1, a["y1"] - oy - 1),
+                        fill=REDACTION_FILL, outline=REDACTION_EDGE)
     return out
 
 
@@ -1427,6 +1443,8 @@ class SnipTool:
         threading.Thread(target=self._run, args=(holder, done, session),
                          name=f"vigil-snip-{session['gen']}", daemon=True).start()
         if not done.wait(timeout):
+            # 等待方已返回时主动通知遮罩收尾，避免留下一张无人管理的置顶窗口。
+            session["stop"].set()
             return {"ok": False, "timeout": True}
         return holder.get("result") or {"ok": False, "cancelled": True}
 
@@ -1549,6 +1567,7 @@ class SnipTool:
               "pen_preview": None,
               "spot_item": None, "spot_ph": None, "spot_last": 0.0,
               "bright_ph": None, "panel": None, "translation": None,
+              "sensitive_confirm": None,
               "translation_visible": False,   # panel=识别结果窗句柄
               "text_prompt": None, "sel_annot": None, "sel_box": None,
               "move_base": None, "hover": None, "mosaic": None,
@@ -2268,6 +2287,9 @@ class SnipTool:
                 st["draw_item"] = canvas.create_rectangle(
                     x, y, x, y, outline=_SNIP_BORDER, width=1, dash=(4, 4))
                 st["draw_ph"] = None
+            elif tool == "redact":
+                st["draw_item"] = canvas.create_rectangle(
+                    x, y, x, y, fill=REDACTION_FILL, outline=REDACTION_EDGE, width=1)
             elif tool == "pen":
                 # 拖动中只更新固定长度的画布线段，松笔再生成抗锯齿位图。
                 from .snip_pen import PenPreview, clamp_pen_point, pen_margin
@@ -2306,6 +2328,11 @@ class SnipTool:
                 if state:
                     mosaic_add(state, x, y)
                     mosaic_render(state)
+            elif tool == "redact":
+                s = st["sel"]
+                x = max(s["x"], min(x, s["x"] + s["w"]))
+                y = max(s["y"], min(y, s["y"] + s["h"]))
+                canvas.coords(it, min(x0, x), min(y0, y), max(x0, x), max(y0, y))
             elif tool == "arrow":
                 ph, px, py = arrow_photo(x0, y0, x, y, tool_color(tool), tool_stroke(tool))
                 if ph is not None:
@@ -2385,6 +2412,19 @@ class SnipTool:
                     "origin": state.get("pos") or (state["sel"][0], state["sel"][1]),
                     "origin_pt": tuple(pts[0]),
                     "items": [it], "ph": state["ph"]})
+            elif tool == "redact":
+                s = st["sel"]
+                x = max(s["x"], min(x, s["x"] + s["w"]))
+                y = max(s["y"], min(y, s["y"] + s["h"]))
+                box = (min(x0, x), min(y0, y), max(x0, x), max(y0, y))
+                if box[2] - box[0] < 3 or box[3] - box[1] < 3:
+                    canvas.delete(it)
+                    return
+                canvas.coords(it, *box)
+                st["annots"].append(dict(type="redact", x0=box[0], y0=box[1],
+                                         x1=box[2], y1=box[3], items=[it]))
+                layout_toolbar()
+                return
             elif tool == "text":
                 return
             elif tool == "arrow":
@@ -2773,6 +2813,97 @@ class SnipTool:
             if a:
                 remove_annot(a[-1])
 
+        def do_sensitive():
+            if st["ocr_busy"] or not has_sel():
+                return
+            import queue
+            from . import snip_sensitive, snip_translate
+            selected = dict(st["sel"])
+            crop = full.crop((selected["x"], selected["y"],
+                              selected["x"] + selected["w"], selected["y"] + selected["h"]))
+            replies = queue.Queue(maxsize=1)
+            st["ocr_busy"] = True
+            canvas.itemconfig(size_t, text="检测敏感信息中…")
+
+            def work():
+                try:
+                    if not rapid_ocr_available():
+                        raise ValueError("需要安装 RapidOCR 才能检测")
+                    rows = snip_translate.ocr_rows(_rapidocr_rows(_img_bytes(crop)), crop.size)
+                    replies.put((snip_sensitive.sensitive_rows(rows), None))
+                except Exception as exc:
+                    log.exception("敏感信息检测失败")
+                    replies.put((None, str(exc)))
+
+            def poll():
+                try:
+                    boxes, error = replies.get_nowait()
+                except queue.Empty:
+                    root.after(100, poll)
+                    return
+                st["ocr_busy"] = False
+                if st.get("sel") != selected:
+                    log.info("选区已变更，丢弃过期的敏感信息检测结果")
+                    return
+                update_selection()
+                if error or not boxes:
+                    set_hint("检测失败：" + error if error else "未发现候选信息，请自行检查；可能存在漏检")
+                    show_hint(force=True)
+                    return
+                confirm_sensitive_boxes(boxes, selected)
+
+            threading.Thread(target=work, name="vigil-snip-sensitive", daemon=True).start()
+            root.after(100, poll)
+
+        def confirm_sensitive_boxes(boxes, selected):
+            from .snip_sensitive import confirmation_position
+            items = []
+            x0, y0, width, height = (selected[k] for k in ("x", "y", "w", "h"))
+            areas = [(x0 + max(0, a - 3), y0 + max(0, b - 3),
+                      x0 + min(width, c + 3), y0 + min(height, d + 3))
+                     for a, b, c, d in boxes]
+            for area in areas:
+                items.append(canvas.create_rectangle(*area, outline="#ff9f0a", width=2, dash=(5, 3)))
+            w = min(vw, int(round(430 * ui_scale)))
+            h = min(vh, int(round(146 * ui_scale)))
+            px, py = confirmation_position(selected, (vw, vh), (w, h))
+            # 卡片作为遮罩画布的一部分，避免独立置顶窗口在多屏/Z 序下被遮罩盖住。
+            frame = tk.Frame(canvas, bg="#ffffff", highlightbackground="#dfe5ed", highlightthickness=1)
+            card = canvas.create_window(px, py, anchor="nw", window=frame, width=w, height=h)
+            tk.Label(frame, text="敏感信息检测", anchor="w", bg="#ffffff", fg="#1f2937",
+                     font=(_SNIP_FONT, 11, "bold")).pack(fill="x", padx=18, pady=(12, 2))
+            tk.Label(frame, text=f"发现 {len(areas)} 处候选，将遮挡对应整行。",
+                     anchor="w", bg="#ffffff", fg="#334155",
+                     font=(_SNIP_FONT, 10)).pack(fill="x", padx=18)
+            tk.Label(frame, text="检测可能漏检，导出前请自行检查。", anchor="w",
+                     bg="#ffffff", fg="#7c8798", font=(_SNIP_FONT, 9)).pack(fill="x", padx=18)
+            actions = tk.Frame(frame, bg="#ffffff")
+            actions.pack(side="bottom", fill="x", padx=14, pady=(4, 12))
+
+            def complete(approved):
+                st["sensitive_confirm"] = None
+                canvas.delete(card)
+                frame.destroy()
+                for item in items:
+                    canvas.delete(item)
+                if approved and not session["stop"].is_set() and st.get("sel") == selected:
+                    for a, b, c, d in areas:
+                        item = canvas.create_rectangle(a, b, c, d, fill=REDACTION_FILL,
+                                                       outline=REDACTION_EDGE, width=1)
+                        st["annots"].append(dict(type="redact", x0=a, y0=b, x1=c, y1=d, items=[item]))
+                    layout_toolbar()
+
+            st["sensitive_confirm"] = complete
+
+            tk.Button(actions, text="全部遮挡", command=lambda: complete(True),
+                      bg="#2563eb", fg="#ffffff", activebackground="#1d4ed8",
+                      activeforeground="#ffffff", relief="flat", bd=0,
+                      font=(_SNIP_FONT, 10), padx=14, pady=4, cursor="hand2").pack(side="right")
+            tk.Button(actions, text="取消", command=lambda: complete(False),
+                      bg="#f1f5f9", fg="#334155", relief="flat", bd=0,
+                      font=(_SNIP_FONT, 10), padx=14, pady=4, cursor="hand2").pack(side="right", padx=(0, 8))
+            canvas.tag_raise(card)
+
         scan = {"after": None, "item": None, "photo": None}
 
         def stop_translate_glow():
@@ -2975,16 +3106,43 @@ class SnipTool:
             except Exception:
                 log.exception("钉住失败")
 
+        def do_scroll_capture():
+            if not has_sel() or st["ocr_busy"]:
+                return
+            if st["annots"] or st["translation_visible"]:
+                set_hint("长截图请先撤销标注并切回原图，避免遗漏遮挡")
+                show_hint(force=True)
+                return
+            from .snip_scroll import StitchError
+            from .snip_scroll_window import start_scroll_capture
+            s = st["sel"]
+            first = full.crop((s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"]))
+            box = (s["x"] + vx, s["y"] + vy,
+                   s["x"] + s["w"] + vx, s["y"] + s["h"] + vy)
+
+            def complete(image, copy_only):
+                if copy_only and not _copy_image_clipboard(image):
+                    return False
+                finish({"ok": True, "png": _img_bytes(image)})
+                return True
+
+            try:
+                start_scroll_capture(root, first, box, complete,
+                                     lambda: finish({"ok": False, "cancelled": True}))
+            except (StitchError, tk.TclError) as exc:
+                log.warning("长截图启动失败：%s", exc)
+                root.deiconify()
+                set_hint(f"长截图启动失败：{exc}")
+                show_hint(force=True)
+
         def do_save():
             if not has_sel():
                 return
-            import datetime
             try:
-                from tkinter import filedialog
-                path = filedialog.asksaveasfilename(
-                    parent=root, defaultextension=".png", initialfile=f"snip-{datetime.datetime.now():%Y%m%d-%H%M%S}.png",
-                    filetypes=[("PNG 图片", "*.png")])
+                from .snip_save import choose_screenshot_save_path
+                path = choose_screenshot_save_path(root)
             except Exception:
+                log.exception("截图保存对话框打开失败")
                 path = None
             if path:
                 img = render_final()
@@ -3012,6 +3170,10 @@ class SnipTool:
                 do_pin()
             elif act == "ocr":
                 do_ocr()
+            elif act == "scroll":
+                do_scroll_capture()
+            elif act == "sensitive":
+                do_sensitive()
             elif act == "translate":
                 do_inline_translate()
             elif act == "save":
@@ -3057,6 +3219,8 @@ class SnipTool:
             return {"x": nx, "y": ny, "w": nw, "h": nh}
 
         def on_press(e):
+            if st.get("sensitive_confirm"):
+                return
             flush_text_prompt()          # 正在输入的文字先落盘，绝不静默丢
             act, kind, _bbox = hit_toolbar(e.x, e.y)
             if kind == "bar":
@@ -3352,6 +3516,9 @@ class SnipTool:
                 remove_annot(st["annots"][i])
 
         def on_cancel(_e=None):
+            if st.get("sensitive_confirm"):
+                st["sensitive_confirm"](False)
+                return "break"
             flush_text_prompt()          # 失焦语义一致：点别处落盘的文字不随取消丢
             if exit_color_mode():
                 return                   # 第一段 Esc 只退出取色，再按才关遮罩
@@ -3369,6 +3536,8 @@ class SnipTool:
         canvas.bind("<Motion>", on_motion)
         canvas.bind("<Button-3>", on_right_click)
         root.bind("<Escape>", on_cancel)
+        root.bind("<Return>", lambda _e: st["sensitive_confirm"](True)
+                  if st.get("sensitive_confirm") else None)
         root.bind("<KeyPress-c>", on_key_color)
         root.bind("<KeyPress-C>", on_key_color)
         root.bind("<Delete>", on_delete)
@@ -3417,7 +3586,7 @@ class SnipTool:
                     log.debug("文字编辑窗已随遮罩销毁", exc_info=True)
             cancel_picker_toast()
             pick_items.update(after=None, rgb=None, pos=None)
-            st.update(panel=None, mosaic=None, draw_item=None, draw_ph=None,
+            st.update(panel=None, sensitive_confirm=None, mosaic=None, draw_item=None, draw_ph=None,
                       pen_pts=None, pen_preview=None, spot_item=None, spot_ph=None,
                       annots=[], bright_ph=None, brush_ring=None,
                       sel=None, hover_win=None, sel_annot=None, sel_box=None)

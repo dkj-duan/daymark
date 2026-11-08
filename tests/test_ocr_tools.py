@@ -54,6 +54,12 @@ class SnipSessionTest(unittest.TestCase):
         self.assertTrue(session["done"].is_set())
         self.assertEqual(holder["result"], {"ok": False, "cancelled": True})
 
+    def test_api_timeout_requests_overlay_cleanup(self):
+        with unittest.mock.patch.object(ocr_tools.threading, 'Thread'):
+            result = ocr_tools.SnipTool().show_and_wait(timeout=0)
+        self.assertTrue(result['timeout'])
+        self.assertTrue(ocr_tools._snip_current['stop'].is_set())
+
 
 class OcrToolsTest(unittest.TestCase):
     def test_status_shape(self):
@@ -810,6 +816,21 @@ class PinZoomRenderContractTest(unittest.TestCase):
 
 class ArrowRenderingTest(unittest.TestCase):
     """箭头观感契约：超采样抗锯齿（Tk 画布 / PIL 直画都是硬台阶）。"""
+
+    def test_large_screenshot_small_pen_uses_local_alpha_layer(self):
+        from unittest import mock
+        from PIL import Image
+        base = Image.new('RGB', (2200, 1200), 'white')
+        pen = {'type': 'pen', 'pts': [(500, 400), (540, 420)],
+               'width': 3, 'color': '#ff0000'}
+        with mock.patch.object(Image, 'new', wraps=Image.new) as create:
+            result = ocr_tools._render_annotations(base, [pen], 0, 0)
+        layers = [call.args[1] for call in create.call_args_list
+                  if call.args and call.args[0] == 'RGBA']
+        self.assertTrue(layers)
+        self.assertTrue(all(w * h < 100_000 for w, h in layers))
+        self.assertNotEqual(result.getpixel((520, 410)), (255, 255, 255))
+        self.assertEqual(result.getpixel((0, 0)), (255, 255, 255))
 
     def test_rgba_has_antialiased_edges(self):
         img, left, top = ocr_tools._arrow_rgba(0, 0, 200, 80, "#3b82f6")
