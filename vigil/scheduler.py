@@ -148,6 +148,7 @@ class Scheduler:
     TRENDING_CHECK_EVERY = 600   # 热榜自动落库的检查周期（每天一轮，失败按退避再来）
     TRENDING_RETRY_AFTER = 1800  # 抓取失败后的退避（秒）——别每 10 分钟重打一次 API
     FILES_INDEX_CHECK_EVERY = 60  # 文件索引增量刷新的检查周期（秒）
+    MODEL_IDLE_CHECK_EVERY = 2    # 图片/音频模型会话空闲释放的检查周期（秒）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         self.storage = storage
@@ -180,6 +181,7 @@ class Scheduler:
         self._last_trending_check = time.time()
         self._files_index_retry_at = 0.0   # 增量扫描失败后的退避截止（秒）
         self._last_files_index_check = time.time()
+        self._last_model_idle_check = time.time()
         self._trending_retry_at = 0.0
         self._trending_fired = set()  # 本次运行已自动落库的日期（防重复打 API）
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
@@ -321,9 +323,24 @@ class Scheduler:
                 if now - self._last_files_index_check >= self.FILES_INDEX_CHECK_EVERY:
                     self._last_files_index_check = now
                     self._pool.submit(self._files_index_incremental)
+                if now - self._last_model_idle_check >= self.MODEL_IDLE_CHECK_EVERY:
+                    self._last_model_idle_check = now
+                    self._release_idle_models()
             except Exception:
                 log.exception("调度循环异常")
             self.stop_event.wait(self.TICK)
+
+    def _release_idle_models(self):
+        """图片/音频 ONNX 会话空闲 10 秒即卸载（下次用时由各引擎重新加载）。
+
+        直接在本线程跑：只遍历几个槽，真正释放时才 gc（丢几百 MB 引用后
+        回收是毫秒级），不值得再占一个 worker。推理中的会话由槽的 in_use
+        计数保护，绝不会被卸载。"""
+        try:
+            from .tools import model_slot
+            model_slot.release_idle_all()
+        except Exception:
+            log.warning("模型会话空闲释放失败", exc_info=True)
 
     def _files_index_incremental(self):
         """文件索引的定时增量：间隔到了才扫（间隔 = 设置 files.auto_interval_min，0 关）。

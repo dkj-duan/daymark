@@ -10,9 +10,9 @@
 import os
 
 from ..paths import model_dirs
+from .model_slot import ModelSlot
 
 _MODEL_NAME = "lama_fp32.onnx"
-_sess_obj = None
 
 
 class LamaUnavailable(Exception):
@@ -41,16 +41,16 @@ def available(data_dir: str = "") -> bool:
         return False
 
 
-def _session(data_dir: str = ""):
-    global _sess_obj
-    if _sess_obj is None:
-        import onnxruntime
-        path = model_path(data_dir)
-        if not path:
-            raise LamaUnavailable("未找到 LaMa 模型文件")
-        _sess_obj = onnxruntime.InferenceSession(
-            path, providers=["CPUExecutionProvider"])
-    return _sess_obj
+def _load_session(data_dir: str = ""):
+    import onnxruntime
+    path = model_path(data_dir)
+    if not path:
+        raise LamaUnavailable("未找到 LaMa 模型文件")
+    return onnxruntime.InferenceSession(
+        path, providers=["CPUExecutionProvider"])
+
+
+_slot = ModelSlot("AI 修补", _load_session)
 
 
 def run(arr_rgb, mask, data_dir: str = ""):
@@ -65,7 +65,8 @@ def run(arr_rgb, mask, data_dir: str = ""):
     smask = cv2.resize(mask, (512, 512), interpolation=cv2.INTER_NEAREST)
     x = small.astype(np.float32).transpose(2, 0, 1)[None] / 255.0
     m = (smask > 0).astype(np.float32)[None, None]
-    out = _session(data_dir).run(None, {"image": x, "mask": m})[0][0]
+    with _slot.use(data_dir) as sess:
+        out = sess.run(None, {"image": x, "mask": m})[0][0]
     out = out.transpose(1, 2, 0)
     out = np.clip(out, 0, 255).astype(np.uint8)
     if (h, w) != (512, 512):

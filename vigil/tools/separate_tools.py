@@ -20,6 +20,7 @@ import wave
 
 from ..paths import model_dirs, models_dir
 from .model_download import ModelDownloader
+from .model_slot import ModelSlot
 from .video_tools import VideoToolsError, find_ffmpeg, run_ffmpeg, unique_output_path
 
 MODEL_NAME = "htdemucs.onnx"
@@ -38,7 +39,6 @@ SEGMENT = 343_980            # 7.8 秒 @44.1kHz（模型固定输入长度）
 SOURCES = ("drums", "bass", "other", "vocals")
 
 _DL = ModelDownloader(MODEL_NAME, MANIFEST_URLS, label="分离模型")
-_sess_obj = None
 
 
 # ---------- 可用性 ----------
@@ -127,8 +127,7 @@ def dest_model_path(data_dir: str = "") -> str:
 
 def reset_session() -> None:
     """换模型后清掉旧 session，否则仍用旧权重。"""
-    global _sess_obj
-    _sess_obj = None
+    _slot.reset()
 
 
 def download_model(url: str = "", sha256: str = "", data_dir: str = "",
@@ -156,25 +155,25 @@ def download_model(url: str = "", sha256: str = "", data_dir: str = "",
 
 # ---------- 推理 ----------
 
-def _session(data_dir: str = ""):
-    global _sess_obj
-    if _sess_obj is None:
-        try:
-            import onnxruntime
-        except ImportError as e:
-            raise VideoToolsError(
-                400, "缺少推理引擎 onnxruntime，无法做 AI 人声分离"
-                     "（桌面版随包安装；命令行环境请 pip install onnxruntime）") from e
-        path = model_path(data_dir)
-        if not path:
-            raise VideoToolsError(400, "未找到人声分离模型，请先在界面下载模型")
-        so = onnxruntime.SessionOptions()
-        so.log_severity_level = 3
-        so.graph_optimization_level = (
-            onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL)
-        _sess_obj = onnxruntime.InferenceSession(
-            path, sess_options=so, providers=["CPUExecutionProvider"])
-    return _sess_obj
+def _load_session(data_dir: str = ""):
+    try:
+        import onnxruntime
+    except ImportError as e:
+        raise VideoToolsError(
+            400, "缺少推理引擎 onnxruntime，无法做 AI 人声分离"
+                 "（桌面版随包安装；命令行环境请 pip install onnxruntime）") from e
+    path = model_path(data_dir)
+    if not path:
+        raise VideoToolsError(400, "未找到人声分离模型，请先在界面下载模型")
+    so = onnxruntime.SessionOptions()
+    so.log_severity_level = 3
+    so.graph_optimization_level = (
+        onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL)
+    return onnxruntime.InferenceSession(
+        path, sess_options=so, providers=["CPUExecutionProvider"])
+
+
+_slot = ModelSlot("人声分离", _load_session)
 
 
 def _ramp(n: int, overlap: int):
@@ -193,7 +192,6 @@ def separate_stems(mix, progress_cb=None, data_dir: str = ""):
     分块推理 + 加权 overlap-add（对齐上游参考实现）。
     """
     import numpy as np
-    sess = _session(data_dir)
     mix = np.asarray(mix, dtype=np.float32)
     if mix.ndim != 2 or mix.shape[0] not in (1, 2):
         raise VideoToolsError(400, "分离输入必须是单声道或立体声")
@@ -208,21 +206,22 @@ def separate_stems(mix, progress_cb=None, data_dir: str = ""):
     out = np.zeros((len(SOURCES), 2, total), dtype=np.float32)
     weight = np.zeros(total, dtype=np.float32)
 
-    for i in range(n_chunks):
-        start = i * stride
-        end = min(start + SEGMENT, total)
-        chunk = mix[:, start:end]
-        if chunk.shape[1] < SEGMENT:
-            chunk = np.pad(chunk, ((0, 0), (0, SEGMENT - chunk.shape[1])),
-                           mode="constant")
-        stems = sess.run(["stems"], {"mix": chunk[np.newaxis, ...]
-                                     .astype(np.float32, copy=False)})[0][0]
-        clen = end - start
-        w = window[:clen]
-        out[:, :, start:end] += stems[:, :, :clen] * w
-        weight[start:end] += w
-        if progress_cb:
-            progress_cb((i + 1) / n_chunks)
+    with _slot.use(data_dir) as sess:
+        for i in range(n_chunks):
+            start = i * stride
+            end = min(start + SEGMENT, total)
+            chunk = mix[:, start:end]
+            if chunk.shape[1] < SEGMENT:
+                chunk = np.pad(chunk, ((0, 0), (0, SEGMENT - chunk.shape[1])),
+                               mode="constant")
+            stems = sess.run(["stems"], {"mix": chunk[np.newaxis, ...]
+                                         .astype(np.float32, copy=False)})[0][0]
+            clen = end - start
+            w = window[:clen]
+            out[:, :, start:end] += stems[:, :, :clen] * w
+            weight[start:end] += w
+            if progress_cb:
+                progress_cb((i + 1) / n_chunks)
 
     out /= np.maximum(weight, 1e-8)
     return {name: out[i] for i, name in enumerate(SOURCES)}

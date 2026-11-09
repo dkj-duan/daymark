@@ -13,9 +13,9 @@ import os
 import numpy as np
 
 from ..paths import model_dirs
+from .model_slot import ModelSlot
 
 _MODEL_NAME = "u2net_human_seg.onnx"
-_sess_obj = None
 
 _MEAN = (0.485, 0.456, 0.406)
 _STD = (0.229, 0.224, 0.225)
@@ -47,16 +47,16 @@ def available(data_dir: str = "") -> bool:
         return False
 
 
-def _session(data_dir: str = ""):
-    global _sess_obj
-    if _sess_obj is None:
-        import onnxruntime
-        path = model_path(data_dir)
-        if not path:
-            raise CutoutUnavailable("未找到人像分割模型文件")
-        _sess_obj = onnxruntime.InferenceSession(
-            path, providers=["CPUExecutionProvider"])
-    return _sess_obj
+def _load_session(data_dir: str = ""):
+    import onnxruntime
+    path = model_path(data_dir)
+    if not path:
+        raise CutoutUnavailable("未找到人像分割模型文件")
+    return onnxruntime.InferenceSession(
+        path, providers=["CPUExecutionProvider"])
+
+
+_slot = ModelSlot("人像抠图", _load_session)
 
 
 def _infer_matte(arr_rgb):
@@ -71,7 +71,8 @@ def _infer_matte(arr_rgb):
     x = (x - np.array(_MEAN, dtype=np.float32)) / np.array(_STD, dtype=np.float32)
     x = x.transpose(2, 0, 1)[None]
 
-    outs = _session().run(None, {"input.1": x})
+    with _slot.use() as sess:
+        outs = sess.run(None, {"input.1": x})
     # 取第一张（最精细）显著图
     d1 = outs[0][0, 0]
     d1 = np.clip(d1, 0, 1)

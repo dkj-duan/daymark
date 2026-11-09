@@ -10,9 +10,9 @@ import os
 
 from ..paths import model_dirs, models_dir
 from .model_download import ModelDownloader
+from .model_slot import ModelSlot
 
 _MODEL_NAME = "colorize.onnx"
-_sess_obj = None
 
 
 class ColorizerUnavailable(Exception):
@@ -43,18 +43,18 @@ def _onnx_ok() -> bool:
         return False
 
 
-def _session(data_dir: str = ""):
-    global _sess_obj
-    if _sess_obj is None:
-        import onnxruntime
-        path = model_path(data_dir)
-        if not path:
-            raise ColorizerUnavailable("未找到上色模型文件")
-        so = onnxruntime.SessionOptions()
-        so.log_severity_level = 3  # 屏蔽 constant folding 噪音
-        _sess_obj = onnxruntime.InferenceSession(
-            path, sess_options=so, providers=["CPUExecutionProvider"])
-    return _sess_obj
+def _load_session(data_dir: str = ""):
+    import onnxruntime
+    path = model_path(data_dir)
+    if not path:
+        raise ColorizerUnavailable("未找到上色模型文件")
+    so = onnxruntime.SessionOptions()
+    so.log_severity_level = 3  # 屏蔽 constant folding 噪音
+    return onnxruntime.InferenceSession(
+        path, sess_options=so, providers=["CPUExecutionProvider"])
+
+
+_slot = ModelSlot("上色", _load_session)
 
 
 def _is_grayish(arr_rgb) -> bool:
@@ -67,16 +67,20 @@ def _is_grayish(arr_rgb) -> bool:
 
 
 def _colorize_onnx(arr_rgb, data_dir: str = ""):
-    """ONNX 语义上色（DDColor 等）。
+    """ONNX 语义上色（DDColor 等），会话按闲释放，进槽后不再常驻。
 
     兼容两类导出：
     1) 输入 RGB NCHW（常见 512×512），输出 ab 两通道（LAB，约 -110..110）
     2) 输入灰度 L，输出 ab 或 RGB
     自动按 shape 归一化；只把色度合回原图亮度，保留修复后的细节。
     """
+    with _slot.use(data_dir) as sess:
+        return _colorize_with_session(arr_rgb, sess)
+
+
+def _colorize_with_session(arr_rgb, sess):
     import numpy as np
     import cv2
-    sess = _session(data_dir)
     inp = sess.get_inputs()[0]
     name = inp.name
     shape = [d if isinstance(d, int) else 512 for d in inp.shape]
@@ -231,8 +235,7 @@ def dest_model_path(data_dir: str = "") -> str:
 
 def reset_session() -> None:
     """换模型后必须清掉旧 session，否则仍加载旧权重。"""
-    global _sess_obj
-    _sess_obj = None
+    _slot.reset()
 
 
 def download_model(url: str = "", sha256: str = "", data_dir: str = "",

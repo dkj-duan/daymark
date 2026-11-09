@@ -12,12 +12,12 @@ import logging
 import os
 
 from ..paths import model_dirs
+from .model_slot import ModelSlot
 
 log = logging.getLogger("vigil.face")
 
 _GFP_NAME = "gfpgan_v1.4.onnx"
 _YU_NAME = "yunet_face.onnx"
-_gfp_sess = None
 _yu_sess = None
 
 
@@ -56,18 +56,18 @@ def _onnx_ok() -> bool:
         return False
 
 
-def _gfp_session(data_dir: str = ""):
-    global _gfp_sess
-    if _gfp_sess is None:
-        import onnxruntime
-        path = gfpgan_path(data_dir)
-        if not path:
-            raise FaceRestoreUnavailable("未找到 GFPGAN 模型文件")
-        so = onnxruntime.SessionOptions()
-        so.log_severity_level = 3  # 屏蔽 constant folding 噪音
-        _gfp_sess = onnxruntime.InferenceSession(
-            path, sess_options=so, providers=["CPUExecutionProvider"])
-    return _gfp_sess
+def _load_session(data_dir: str = ""):
+    import onnxruntime
+    path = gfpgan_path(data_dir)
+    if not path:
+        raise FaceRestoreUnavailable("未找到 GFPGAN 模型文件")
+    so = onnxruntime.SessionOptions()
+    so.log_severity_level = 3  # 屏蔽 constant folding 噪音
+    return onnxruntime.InferenceSession(
+        path, sess_options=so, providers=["CPUExecutionProvider"])
+
+
+_slot = ModelSlot("人脸修复", _load_session)
 
 
 def _detect_faces(arr_rgb, data_dir: str = "", conf: float = 0.65):
@@ -101,11 +101,11 @@ def _restore_face_crop(face_rgb):
     """单张人脸 512×512 → 增强后 512×512 RGB uint8。"""
     import numpy as np
     import cv2
-    sess = _gfp_session()
-    name = sess.get_inputs()[0].name
-    x = cv2.resize(face_rgb, (512, 512), interpolation=cv2.INTER_CUBIC)
-    x = (x.astype("float32") / 255.0).transpose(2, 0, 1)[None]
-    out = sess.run(None, {name: x})[0][0]
+    with _slot.use() as sess:
+        name = sess.get_inputs()[0].name
+        x = cv2.resize(face_rgb, (512, 512), interpolation=cv2.INTER_CUBIC)
+        x = (x.astype("float32") / 255.0).transpose(2, 0, 1)[None]
+        out = sess.run(None, {name: x})[0][0]
     out = np.clip(out.transpose(1, 2, 0) * 255.0, 0, 255).astype("uint8")
     return out
 

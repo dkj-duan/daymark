@@ -8,9 +8,9 @@ float32，输出 4 倍分辨率。为避免大图内存爆炸与超长耗时，�
 import os
 
 from ..paths import model_dirs
+from .model_slot import ModelSlot
 
 _MODEL_NAME = "realesrgan_x4.onnx"
-_sess_obj = None
 
 _TILE = 192        # 瓦片边长（输入像素）
 _OVERLAP = 16      # 相邻瓦片重叠，消除接缝
@@ -42,16 +42,16 @@ def available(data_dir: str = "") -> bool:
         return False
 
 
-def _session(data_dir: str = ""):
-    global _sess_obj
-    if _sess_obj is None:
-        import onnxruntime
-        path = model_path(data_dir)
-        if not path:
-            raise RestorerUnavailable("未找到 Real-ESRGAN 模型文件")
-        _sess_obj = onnxruntime.InferenceSession(
-            path, providers=["CPUExecutionProvider"])
-    return _sess_obj
+def _load_session(data_dir: str = ""):
+    import onnxruntime
+    path = model_path(data_dir)
+    if not path:
+        raise RestorerUnavailable("未找到 Real-ESRGAN 模型文件")
+    return onnxruntime.InferenceSession(
+        path, providers=["CPUExecutionProvider"])
+
+
+_slot = ModelSlot("老照片增强", _load_session)
 
 
 def _run_tile(session, tile: "object") -> "object":
@@ -67,10 +67,14 @@ def enhance(arr_rgb, data_dir: str = "", progress_cb=None):
 
     分块 4x 推理（瓦片带重叠防接缝），块结果缩回原尺寸后按重叠区羽化拼回。
     progress_cb(done, total) 可选。"""
+    with _slot.use(data_dir) as sess:
+        return _enhance_with_session(arr_rgb, sess, progress_cb)
+
+
+def _enhance_with_session(arr_rgb, sess, progress_cb=None):
     import numpy as np
     import cv2
     h, w = arr_rgb.shape[:2]
-    sess = _session(data_dir)
     f = arr_rgb.astype(np.float32) / 255.0
 
     t = _TILE
