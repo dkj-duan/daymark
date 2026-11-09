@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Empty, Input, Spin } from 'antd';
 import SearchInput from './SearchInput.jsx';
 import {
-  FileOutlined, FileTextOutlined, PictureOutlined, SearchOutlined,
-  VideoCameraOutlined,
+  DownOutlined, FileOutlined, FileTextOutlined, PictureOutlined,
+  SearchOutlined, UpOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { useInfiniteScroll } from '../hooks/index.js';
 
@@ -82,6 +82,7 @@ export default function ClipboardPopup() {
   const [kind, setKind] = useState('');
   const [items, setItems] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
+  const [sel, setSel] = useState(-1);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const inputRef = useRef(null);
@@ -97,10 +98,12 @@ export default function ClipboardPopup() {
       const list = await loadItems(kw, k, 1);
       if (rid !== reqRef.current) return; // 打字/切筛选产生的过期响应直接丢弃
       setItems(list);
+      setSel(list.length ? 0 : -1);   // 每次搜索/筛选后默认选中最新一条，回车即可复制
       setHasMore(list.length === PAGE);
     } catch (e) {
       if (rid !== reqRef.current) return;
       setItems([]);
+      setSel(-1);
       setHasMore(false);
       message.error(e.message || '读取剪贴板历史失败');
     }
@@ -158,12 +161,6 @@ export default function ClipboardPopup() {
     };
   }, []);
 
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') closeWin(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, []);
-
   const onPick = async (it) => {
     if (copiedId != null) return;
     setCopiedId(it.id);
@@ -178,12 +175,59 @@ export default function ClipboardPopup() {
     }
   };
 
+  const moveSel = useCallback((delta) => {
+    const list = items || [];
+    if (!list.length) return;
+    const cur = sel < 0 ? (delta > 0 ? -1 : 0) : sel;
+    const next = Math.max(0, Math.min(list.length - 1, cur + delta));
+    setSel(next);
+    // 选到已加载的最后一条时顺手续一页，别让 ↓ 停在半截
+    if (next === list.length - 1 && hasMore) loadMore();
+  }, [items, sel, hasMore, loadMore]);
+
+  // 选中项始终保持在列表可视区内
+  useEffect(() => {
+    if (sel < 0) return;
+    listRef.current
+      ?.querySelector(`.cb-item[data-idx="${sel}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [sel]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      // 输入法组合中（拼音选词）上下键归候选词、回车是上屏，不能劫持
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') { closeWin(); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        // 搜索框里上下键没有光标语义，统一用来选条目
+        e.preventDefault();
+        moveSel(e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
+      if (e.key !== 'Enter') return;
+      // 焦点在筛选/上下按钮上时让按钮自己响应，避免一次回车触发两个动作
+      if (e.target instanceof HTMLElement && e.target.tagName === 'BUTTON') return;
+      const it = (items || [])[sel];
+      if (!it) return;
+      e.preventDefault();
+      onPick(it);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [items, sel, moveSel, onPick]);
+
+  const stepSel = (delta) => {
+    moveSel(delta);
+    // 点完上下按钮把焦点还给搜索框：紧接着按回车才是复制，而不是再点一次按钮
+    inputRef.current?.focus?.();
+  };
+
   return (
     <div className="cb-root">
       <div className="cb-shell">
         <header className="cb-header">
           {/* 不再放品牌标与「剪贴板历史」标题：原生标题栏已经有「日迹 · 剪贴板历史」 */}
-          <span className="cb-sub">点击条目复制并粘回原窗口</span>
+          <span className="cb-sub">↑↓ 选择 · 回车复制并粘回原窗口</span>
           <span className="cb-kbd">Esc 关闭</span>
         </header>
 
@@ -221,11 +265,12 @@ export default function ClipboardPopup() {
                 ? '没有匹配的记录'
                 : '还没有记录：复制任意内容都会出现在这里'}
             />
-          ) : items.map((it) => (
+          ) : items.map((it, i) => (
             <button
               key={it.id}
               type="button"
-              className={`cb-item${copiedId === it.id ? ' copied' : ''}${it.pinned ? ' pinned' : ''}`}
+              data-idx={i}
+              className={`cb-item${sel === i ? ' sel' : ''}${copiedId === it.id ? ' copied' : ''}${it.pinned ? ' pinned' : ''}`}
               onClick={() => onPick(it)}
               disabled={copiedId != null}
             >
@@ -268,7 +313,31 @@ export default function ClipboardPopup() {
         </main>
 
         <footer className="cb-footer">
-          <span className="cb-hint">↑ 点击即复制并自动粘贴 · 记录保留 7 天</span>
+          <div className="cb-nav" role="group" aria-label="选择条目">
+            <button
+              type="button"
+              className="cb-navbtn"
+              title="上一条（↑）"
+              aria-label="上一条"
+              disabled={!items?.length}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => stepSel(-1)}
+            >
+              <UpOutlined />
+            </button>
+            <button
+              type="button"
+              className="cb-navbtn"
+              title="下一条（↓）"
+              aria-label="下一条"
+              disabled={!items?.length}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => stepSel(1)}
+            >
+              <DownOutlined />
+            </button>
+          </div>
+          <span className="cb-hint">Enter 复制并自动粘贴 · 记录保留 7 天</span>
         </footer>
       </div>
     </div>
