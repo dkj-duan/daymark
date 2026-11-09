@@ -247,7 +247,7 @@
 - `vigil/desktop/__init__.py`：pywebview 窗口 + 托盘 + 三个热键小窗（速记 / 剪贴板 / 待办）。
 - `desktop/runtime.py`：数据目录、单实例锁、端口挑选（无 GUI 依赖）。
 - `desktop/win32.py`：句柄读取、前台抢焦点、置顶居中、关窗自动粘贴（函数都带注入参数，便于单测打假件）。
-- `desktop/feature_windows.py`：**隐藏复用**小窗（destroy 会拆掉 WebView2 控制器，下次呼出要全额重建）。
+- `desktop/feature_windows.py`：**隐藏复用**小窗（destroy 会拆掉 WebView2 控制器，下次呼出要全额重建）；隐藏超过 `HIDE_TTL`（3 分钟）由 Timer 真销毁，回收该窗口的 WebView2 渲染器（每个 60~130MB），回收/销毁前先摘掉 `_win` 引用，避免与热键呼出并发。
 - `desktop/popup.py`：右上角桌面提醒卡片，不抢焦点、多条堆叠、10 秒自毁。
 - `desktop/jsapi.py`：`window.pywebview.api` 桥（速记 / 剪贴板 / 待办 / 附件 / 对话框）。
 - 原生标题栏不显示品牌（`win32.hide_caption_brand`），侧栏才有「日迹 / Daymark」。

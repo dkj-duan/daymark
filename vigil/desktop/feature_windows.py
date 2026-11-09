@@ -27,7 +27,10 @@ class WebviewFeaturePopup:
     长期占着内存。复用时必须给页面派发 vigil-reshow，让它自己刷新数据。
     """
 
-    HIDE_TTL = 600.0
+    # 隐藏后保留窗口的时长：期间再按热键零等待；超时就真销毁，回收该窗口的
+    # WebView2 渲染器（每个 60~130MB）。用户口径（2026-11-09）：别留 10 分钟
+    # 那么久——3 分钟没再用就还内存，下次呼出重建（运行时已热，几百毫秒）。
+    HIDE_TTL = 180.0
 
     # 同一方向的重复触发去抖：热键「刚开就又被关」时窗口会闪一下（用户看到的是
     # 一个空白/近黑的窗一闪而过）。RegisterHotKey 的热键在长按/连发、以及某些
@@ -181,11 +184,16 @@ class WebviewFeaturePopup:
         """真正销毁（退出或超时回收时用）。"""
         with self._lock:
             win = self._win
+            # 先摘掉引用再销毁：销毁与热键呼出并发时，show() 绝不能拿到
+            # 一个正在拆的窗口去 show()/evaluate_js（会抛「窗口已销毁」）
+            self._win = None
             self._force_close = True
             self._pending_paste = False
             self._cancel_idle_locked()
-        if win is None:
-            return
+        if win is not None:
+            self._destroy_win(win)
+
+    def _destroy_win(self, win):
         try:
             win.destroy()
         except Exception:
@@ -204,11 +212,18 @@ class WebviewFeaturePopup:
             self._idle = None
 
     def _reclaim(self, win):
+        """隐藏超时：真销毁并回收 WebView2 渲染器；期间被呼出则让 show() 接管。"""
         with self._lock:
             if self._win is not win or self._idle is None:
                 return          # 期间又被呼出了，不回收
             self._idle = None
-        self.destroy()
+            self._win = None
+            self._onscreen = False
+            self._force_close = True
+            self._pending_paste = False
+        log.info("回收 %s 小窗（隐藏超过 %.0f 秒，释放 WebView2 渲染器）",
+                 self.key, self.HIDE_TTL)
+        self._destroy_win(win)
 
     @staticmethod
     def _notify_reshow(win):
