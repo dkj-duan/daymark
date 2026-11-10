@@ -72,6 +72,28 @@ def _static_cache_policy(rel: str, ext: str) -> tuple:
 class FileStreamsMixin:
     """文件与二进制响应路由；依赖 Handler 提供的 send_response/end_headers/wfile/_send_html 等。"""
 
+    def _note_export_download(self, job_id):
+        from .api.note_exports import export_job
+        try:
+            job = export_job(self.app.storage, job_id)
+        except ApiError as exc:
+            return self._send_json(exc.status, {"error": exc.message})
+        path = job["path"]
+        if job["status"] != "done" or not os.path.isfile(path):
+            return self._send_json(404, {"error": "导出文件尚未完成或已过期"})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Length", str(os.path.getsize(path)))
+        self.send_header("Content-Disposition", self._attachment_header("daymark-notes.zip"))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with open(path, "rb") as source:
+            while True:
+                block = source.read(1024 * 1024)
+                if not block:
+                    break
+                self.wfile.write(block)
+
     # ---------- 用户内容安全头（唯一实现，各分支调用）----------
 
     @staticmethod

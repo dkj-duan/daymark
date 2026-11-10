@@ -4,7 +4,6 @@
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 
@@ -85,10 +84,7 @@ class SyncApiMixin:
         from .. import sync as sync_mod
         cfg = sync_mod.settings(self.storage)
         st = lambda k, d=None: self.storage.get_sync_state(k, d)
-        try:
-            conflicts = json.loads(st("conflict_notice", "") or "[]")
-        except ValueError:
-            conflicts = []
+        conflicts = self.storage.sync_conflicts()
         return 200, {
             **self._sync_settings_masked(),
             "device_id": sync_mod.device_id(self.storage),
@@ -104,6 +100,10 @@ class SyncApiMixin:
             "blob_states": self.storage.blob_state_counts(),
             "dirty": sync_mod.is_dirty(self.storage),
         }
+
+    def sync_conflict_ack(self, match, query, body):
+        self.storage.ack_sync_conflict(int(match.group(1)))
+        return 200, {"conflicts": self.storage.sync_conflicts()}
 
     def sync_push(self, match, query, body):
         self._sync_cfg_or_400()

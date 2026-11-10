@@ -156,6 +156,16 @@ class SnipOcrResultDeliveryContractTest(unittest.TestCase):
         self.assertIn("_copy_text_clipboard(text)", src)
         self.assertIn('st["ocr_busy"] = False', src)
 
+    def test_result_panel_receives_same_screenshot_as_recognition(self):
+        """Tk 截图闭包没有无头窗口测试；锁定截图字节在识别与两条结果窗路径之间的传递。"""
+        import inspect
+        from vigil.tools import ocr_tools
+        src = inspect.getsource(ocr_tools)
+        block = src.split("        def do_ocr():", 1)[1].split("        def do_pin():", 1)[0]
+        self.assertIn("image = _img_bytes(render_final())", block)
+        self.assertIn("ocr_image(image)", block)
+        self.assertEqual(block.count('"image": image'), 2)
+
 
 class SnipWindowPickContractTest(unittest.TestCase):
     """遮罩打开时枚举窗口，悬停高亮、单击截整窗；拖动仍走自由框选。"""
@@ -300,6 +310,25 @@ class OcrPanelDispatchTest(unittest.TestCase):
         with unittest.mock.patch.object(ocr_tools, "_show_result_panel_tk") as tk:
             ocr_tools._open_result_panel("你好", "", {})
         tk.assert_called_once()
+
+    def test_panel_save_passes_original_image_and_edited_text(self):
+        from vigil.desktop.ocr_panel import _PanelApi
+        image = b"\x89PNG\r\n\x1a\nscreenshot"
+        saver = unittest.mock.Mock(return_value={"uid": "note-123"})
+        ocr_tools.set_ocr_note_saver(saver)
+        self.addCleanup(ocr_tools.set_ocr_note_saver, None)
+        api = _PanelApi("原文", "", image)
+        self.assertTrue(api.get_result()["has_image"])
+        self.assertEqual(api.save_note("编辑后的文字"), {"ok": True, "uid": "note-123"})
+        saver.assert_called_once_with(image, "编辑后的文字")
+
+    def test_panel_save_reports_failure(self):
+        from vigil.desktop.ocr_panel import _PanelApi
+        ocr_tools.set_ocr_note_saver(unittest.mock.Mock(side_effect=OSError("磁盘不可写")))
+        self.addCleanup(ocr_tools.set_ocr_note_saver, None)
+        result = _PanelApi("文字", "", b"image").save_note("文字")
+        self.assertFalse(result["ok"])
+        self.assertIn("磁盘不可写", result["error"])
 
 
 class OcrPanelDesignTokenTest(unittest.TestCase):

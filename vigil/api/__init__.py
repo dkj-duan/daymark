@@ -41,6 +41,7 @@ from .life import LifeApiMixin
 from .memory import MemoryApiMixin
 from .monitor import MonitorApiMixin
 from .notes import NotesApiMixin
+from .note_exports import NoteExportsApiMixin
 from .novels import NovelApiMixin
 from .ocr import OcrApiMixin
 from .passwords import PasswordsApiMixin
@@ -88,6 +89,7 @@ class Api(
     CountdownApiMixin,
     LifeApiMixin,
     NotesApiMixin,
+    NoteExportsApiMixin,
     NovelApiMixin,
     PasswordsApiMixin,
     SyncApiMixin,
@@ -250,6 +252,7 @@ class Api(
             ("GET", re.compile(r"^/api/ocr/status$"), self.ocr_status),
             ("POST", re.compile(r"^/api/ocr/capture$"), self.ocr_capture),
             ("POST", re.compile(r"^/api/ocr/image$"), self.ocr_image),
+            ("POST", re.compile(r"^/api/ocr/save-note$"), self.ocr_save_note),
             ("POST", re.compile(r"^/api/ocr/pin$"), self.ocr_pin),
             ("POST", re.compile(r"^/api/ocr/pin/close$"), self.ocr_pin_close),
             ("POST", re.compile(r"^/api/ocr/snip$"), self.ocr_snip_start),
@@ -295,9 +298,19 @@ class Api(
             ("DELETE", re.compile(r"^/api/notes/groups$"), self.note_group_delete),
             ("GET", re.compile(r"^/api/notes/blobs/orphans$"), self.note_orphan_stats),
             ("POST", re.compile(r"^/api/notes/blobs/purge$"), self.note_orphan_purge),
+            ("GET", re.compile(r"^/api/notes/trash$"), self.note_trash_list),
+            ("GET", re.compile(r"^/api/notes/recent$"), self.note_recent),
+            ("POST", re.compile(r"^/api/notes/export$"), self.note_export_start),
+            ("GET", re.compile(r"^/api/notes/export/([0-9a-f]{32})$"), self.note_export_status),
+            ("POST", re.compile(r"^/api/notes/export/([0-9a-f]{32})/cancel$"), self.note_export_cancel),
+            ("POST", re.compile(r"^/api/notes/([\w\-]{8,64})/trash/restore$"), self.note_trash_restore),
+            ("POST", re.compile(r"^/api/notes/([\w\-]{8,64})/draft/restore$"), self.note_draft_restore),
             ("GET", re.compile(r"^/api/notes$"), self.note_list),
             ("POST", re.compile(r"^/api/notes$"), self.note_create),
             ("GET", re.compile(r"^/api/notes/([\w\-]{8,64})$"), self.note_get),
+            ("GET", re.compile(r"^/api/notes/([\w\-]{8,64})/backlinks$"), self.note_backlinks),
+            ("POST", re.compile(r"^/api/notes/([\w\-]{8,64})/visit$"), self.note_visit),
+            ("POST", re.compile(r"^/api/notes/([\w\-]{8,64})/todos$"), self.note_create_todo),
             ("PUT", re.compile(r"^/api/notes/([\w\-]{8,64})$"), self.note_update),
             ("DELETE", re.compile(r"^/api/notes/([\w\-]{8,64})$"), self.note_delete),
             ("GET", re.compile(r"^/api/notes/([\w\-]{8,64})/revisions$"), self.note_rev_list),
@@ -323,6 +336,7 @@ class Api(
             ("POST", re.compile(r"^/api/passwords/items/([0-9a-f]{32})/reveal$"),
              self.passwords_item_reveal),
             ("GET", re.compile(r"^/api/sync/status$"), self.sync_status),
+            ("POST", re.compile(r"^/api/sync/conflicts/(\d+)/ack$"), self.sync_conflict_ack),
             ("POST", re.compile(r"^/api/sync/push$"), self.sync_push),
             ("POST", re.compile(r"^/api/sync/pull$"), self.sync_pull),
             ("GET", re.compile(r"^/api/sync/progress$"), self.sync_progress),

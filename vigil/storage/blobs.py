@@ -71,7 +71,10 @@ class BlobStorageMixin:
 
     def pending_upload_blobs(self) -> list:
         return self._fetch_all(
-            "SELECT * FROM blobs WHERE refs > 0 AND upload_state IN ('local', 'error') "
+            "SELECT * FROM blobs b WHERE (refs > 0 OR EXISTS ("
+            "SELECT 1 FROM attachments a JOIN notes n ON n.uid = a.note_uid "
+            "WHERE a.sha256 = b.sha256 AND n.deleted_at IS NOT NULL "
+            "AND a.deleted_at = n.deleted_at)) AND upload_state IN ('local', 'error') "
             "AND download_state = 'present' AND next_at <= ? ORDER BY size ASC",
             (now_ms(),))
 
@@ -170,10 +173,13 @@ class BlobStorageMixin:
                 "gone": r5["n"], "gone_bytes": r5["b"]}
 
     def unreferenced_blobs(self) -> list:
-        """refs 归零的 blob：附件或笔记删掉后留下的、还占着本机磁盘的孤儿。"""
+        """回收站关联的附件仍可恢复，不能当成孤儿清理。"""
         return self._fetch_all(
-            "SELECT sha256, size, rel_path FROM blobs "
-            "WHERE refs <= 0 AND rel_path <> '' ORDER BY size DESC")
+            "SELECT b.sha256, b.size, b.rel_path FROM blobs b "
+            "WHERE b.refs <= 0 AND b.rel_path <> '' AND NOT EXISTS ("
+            "SELECT 1 FROM attachments a JOIN notes n ON n.uid = a.note_uid "
+            "WHERE a.sha256 = b.sha256 AND n.deleted_at IS NOT NULL "
+            "AND a.deleted_at = n.deleted_at) ORDER BY b.size DESC")
 
     def delete_blobs(self, shas: list) -> int:
         if not shas:
@@ -227,7 +233,7 @@ class BlobStorageMixin:
                         "UPDATE attachments SET deleted_at = NULL, rev_at = ?, "
                         "device_id = ? WHERE id = ?", (rev_at, device_id, exist["id"]))
                     self._blob_ref(sha256, 1)
-                    self._db.commit()
+                    self._commit()
                     return self.get_attachment(exist["id"])
                 return dict(exist)
             rev_at = rev_at or self._hlc_next()
@@ -239,7 +245,7 @@ class BlobStorageMixin:
                  (name or "")[:255], (caption or "")[:500], int(position or 0),
                  device_id or "", rev_at, created_at or t))
             self._blob_ref(sha256, 1)
-            self._db.commit()
+            self._commit()
             return self.get_attachment(new_id)
 
     def update_attachment(self, aid: str, caption=None, position=None):

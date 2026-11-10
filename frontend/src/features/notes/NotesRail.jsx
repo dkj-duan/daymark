@@ -9,6 +9,7 @@ import {
 import { fmtTime } from '../../lib/util.js';
 import { Hi } from '../../lib/search.jsx';
 import SearchInput from '../../components/SearchInput.jsx';
+import RecentNotes from './RecentNotes.jsx';
 
 const NoteRow = React.memo(function NoteRow({
   n, hit, hl, selected, onOpen, onHover, onLeave,
@@ -56,7 +57,8 @@ const NoteRow = React.memo(function NoteRow({
 
 export default function NotesRail({
   items, groups, q, tag, tags, hl, selectedUid, focusNow,
-  loading, bodyRef, onSearch, onTag, onOpen, onHover, onLeave,
+  loading, moreLoading, hasMore, total, error, bodyRef, onSearch, onTag, onOpen, onHover, onLeave,
+  onLoadMore, onRetry,
   onCreateInGroup, onDeleteGroup,
 }) {
   const [collapsed, setCollapsed] = useState(() => new Set());
@@ -144,13 +146,18 @@ export default function NotesRail({
             virtual={false}
           />
         </div>
+        <div className="notes-rail-recent"><RecentNotes onOpen={onOpen} /></div>
       </div>
       <div className="notes-rail-body" ref={bodyRef}>
         {loading && <div className="notes-loading">加载中…</div>}
-        {!loading && empty && (
+        {!loading && error && <div className="notes-empty" role="alert">
+          <p>加载笔记失败：{error}</p><Button size="small" onClick={onRetry}>重试</Button>
+        </div>}
+        {!loading && !error && empty && (
           <div className="notes-empty">
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
                    description={filtering ? '没有匹配的笔记' : '还没有笔记'} />
+            {filtering && <Button size="small" onClick={() => { onSearch(''); onTag(null); }}>清除筛选</Button>}
           </div>
         )}
         {!loading && !empty && sections.map((sec) => {
@@ -175,7 +182,7 @@ export default function NotesRail({
                 </span>
                 <FolderOpenOutlined className="note-folder-ico" />
                 <span className="note-folder-name">{sec.label}</span>
-                <span className="note-folder-count">{sec.items.length}</span>
+                <span className="note-folder-count" title="当前已加载的笔记数">{sec.items.length}</span>
                 <span className="note-folder-acts" onClick={(e) => e.stopPropagation()}>
                   <Tooltip title="在此分组新建笔记">
                     <Button
@@ -219,6 +226,10 @@ export default function NotesRail({
             </section>
           );
         })}
+        {!loading && !empty && <div className="notes-list-more">
+          <span>已显示 {items.length} / {total} 篇</span>
+          {hasMore && <Button size="small" loading={moreLoading} onClick={onLoadMore}>加载更多</Button>}
+        </div>}
       </div>
     </aside>
   );

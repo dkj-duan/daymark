@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { App as AntApp, Button, Input } from 'antd';
-import { CopyOutlined, ScanOutlined, TranslationOutlined } from '@ant-design/icons';
+import { CopyOutlined, FileTextOutlined, ScanOutlined, TranslationOutlined } from '@ant-design/icons';
 
 /* 识别结果窗（pywebview 无边框小窗加载，入口 ocr-panel.html，desktop_ocr_panel
    摆位）。识别文字经 window.pywebview.api.get_result() 取——不塞 URL，识别
@@ -45,7 +45,7 @@ async function fetchResult() {
       if (a.get_result) {
         try {
           const r = await callWithTimeout(() => a.get_result(), CALL_TIMEOUT_MS);
-          if (isResult(r)) return { text: r.text, err: r.err };
+          if (isResult(r)) return { text: r.text, err: r.err, hasImage: !!r.has_image };
         } catch { /* 桥还没热：下一轮再试 */ }
       }
     }
@@ -70,6 +70,9 @@ export default function OcrResultPanel() {
   const [dim, setDim] = useState(false);   // 空态/失败态占位文字（次级文字色）
   const [trans, setTrans] = useState('');  // 译文（空 = 未翻译/已收起）
   const [transBusy, setTransBusy] = useState(false);
+  const [hasImage, setHasImage] = useState(false);
+  const [noteBusy, setNoteBusy] = useState(false);
+  const [noteSaved, setNoteSaved] = useState(false);
 
   const close = () => {
     const a = bridge();
@@ -98,6 +101,20 @@ export default function OcrResultPanel() {
     } catch {
       message.error('复制失败，请手动选中译文');
     }
+  };
+
+  const saveNote = async () => {
+    const a = bridge();
+    if (!hasImage || noteBusy || noteSaved) return;
+    if (!a?.save_note) { message.error('笔记保存功能尚未就绪，请稍后重试'); return; }
+    setNoteBusy(true);
+    try {
+      const result = await a.save_note(dim ? '' : value);
+      if (!result?.ok) throw new Error(result?.error || '保存失败');
+      setNoteSaved(true);
+      message.success('截图和文字已存入笔记');
+    } catch (e) { message.error(`保存笔记失败：${e.message || e}`); }
+    finally { setNoteBusy(false); }
   };
 
   const doTranslate = async () => {
@@ -138,6 +155,7 @@ export default function OcrResultPanel() {
       if (!alive) return;
       setValue(r.text || (r.err ? `[识别失败] ${r.err}` : '未识别到文字'));
       setDim(!r.text);
+      setHasImage(!!r.hasImage);
       if (r.text && r.err) message.warning(r.err);
     };
     load();
@@ -177,7 +195,8 @@ export default function OcrResultPanel() {
           className={`ocrp-ta${dim ? ' dim' : ''}`}
           variant="borderless"
           value={value}
-          onChange={(e) => { setValue(e.target.value); setEdited(true); }}
+          readOnly={noteBusy}
+          onChange={(e) => { setValue(e.target.value); setEdited(true); setDim(false); setNoteSaved(false); }}
           autoFocus
         />
         {trans && (
@@ -200,6 +219,10 @@ export default function OcrResultPanel() {
         <span>Ctrl+A 全选 · Ctrl+C 复制所选</span>
         <span className="ocrp-foot-spacer" />
         {!dim && charCount ? <span>{charCount} 字</span> : null}
+        <Button size="small" icon={<FileTextOutlined />} loading={noteBusy}
+          disabled={!hasImage || noteSaved} onClick={saveNote}>
+          {noteSaved ? '已存笔记' : '截图存笔记'}
+        </Button>
       </div>
     </div>
   );

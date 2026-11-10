@@ -47,7 +47,8 @@ class NotesApiMixin:
         for n in rows:
             it = {k: n.get(k) for k in slim_keys}
             from .. import notes as notes_mod
-            it["excerpt"] = notes_mod.md_excerpt(n.get("body"), 160)
+            it["excerpt"] = (self._snippet(n.get("body"), q, 160) if q
+                             else notes_mod.md_excerpt(n.get("body"), 160))
             it["file_count"] = file_counts.get(n["uid"], 0)
             items.append(it)
         return 200, {
@@ -74,16 +75,48 @@ class NotesApiMixin:
             raise ApiError(404, "笔记不存在或已删除")
         return 200, {"note": self._note_full(note)}
 
+    def note_backlinks(self, match, query, body):
+        uid = match.group(1)
+        note = self.storage.get_note(uid)
+        if not note or note["deleted"]:
+            raise ApiError(404, "笔记不存在或已删除")
+        return 200, {"items": self.storage.note_backlinks(uid)}
+
+    def note_recent(self, match, query, body):
+        return 200, {"items": self.storage.recent_notes()}
+
+    def note_visit(self, match, query, body):
+        if not self.storage.touch_note_visit(match.group(1)):
+            raise ApiError(404, "笔记不存在或已删除")
+        return 200, {"ok": True}
+
+    def note_create_todo(self, match, query, body):
+        uid = match.group(1)
+        fields = self._todo_input(body)
+        title = fields.pop("title", "")
+        if not title:
+            raise ApiError(400, "待办标题不能为空")
+        with self.storage.transaction():
+            note = self.storage.get_note(uid)
+            if not note or note["deleted"]:
+                raise ApiError(404, "来源笔记不存在或已删除")
+            tid = self.storage.add_todo(title, source="note", source_note_uid=uid, **fields)
+        return 200, {"item": self.storage.get_todo(tid)}
+
     def note_update(self, match, query, body):
         uid = match.group(1)
-        note = self.storage.update_note(
-            uid,
-            title=body.get("title") if "title" in body else None,
-            body=body.get("body") if "body" in body else None,
-            tags=body.get("tags") if "tags" in body else None,
-            day=body.get("day") if "day" in body else None,
-            pinned=body.get("pinned") if "pinned" in body else None,
-            folder=body.get("folder") if "folder" in body else None)
+        try:
+            note = self.storage.update_note(
+                uid,
+                title=body.get("title") if "title" in body else None,
+                body=body.get("body") if "body" in body else None,
+                tags=body.get("tags") if "tags" in body else None,
+                day=body.get("day") if "day" in body else None,
+                pinned=body.get("pinned") if "pinned" in body else None,
+                folder=body.get("folder") if "folder" in body else None,
+                expected=self._note_expected(body))
+        except ValueError as exc:
+            raise ApiError(409, str(exc)) from exc
         if note is None:
             raise ApiError(404, "笔记不存在")
         return 200, {"note": self._note_full(note)}
@@ -93,6 +126,18 @@ class NotesApiMixin:
         if note is None:
             raise ApiError(404, "笔记不存在")
         return 200, {"ok": True, "note": note}
+
+    def note_trash_list(self, match, query, body):
+        items = self.storage.trashed_notes()
+        return 200, {"items": [{key: n[key] for key in
+                               ("uid", "title", "deleted_at", "folder")}
+                              for n in items]}
+
+    def note_trash_restore(self, match, query, body):
+        note = self.storage.restore_deleted_note(match.group(1))
+        if note is None:
+            raise ApiError(404, "回收站中没有这篇笔记")
+        return 200, {"note": self._note_full(note)}
 
     def note_tags_list(self, match, query, body):
         return 200, {"tags": self.storage.note_tags()}
@@ -123,12 +168,43 @@ class NotesApiMixin:
     def note_rev_list(self, match, query, body):
         return 200, {"items": self.storage.note_revisions(match.group(1), limit=20)}
 
+    @staticmethod
+    def _note_expected(body, required=False):
+        expected = {}
+        for key in ("rev", "rev_at", "device_id"):
+            value = body.get(f"expected_{key}")
+            if value is None and not required:
+                continue
+            wanted = str if key == "device_id" else int
+            if isinstance(value, bool) or not isinstance(value, wanted):
+                raise ApiError(400, "笔记版本标记无效")
+            expected[key] = value
+        return expected
+
+    def note_draft_restore(self, match, query, body):
+        expected = self._note_expected(body, required=True)
+        keys = ("title", "body", "tags", "folder")
+        if any(not isinstance(body.get(key), str) for key in keys):
+            raise ApiError(400, "草稿内容无效")
+        try:
+            note = self.storage.recover_note_draft(
+                match.group(1), {key: body[key] for key in keys}, expected)
+        except ValueError as exc:
+            raise ApiError(409, str(exc)) from exc
+        if note is None:
+            raise ApiError(404, "笔记不存在或已删除")
+        return 200, {"note": self._note_full(note)}
+
     def note_rev_restore(self, match, query, body):
         uid, rid = match.group(1), int(match.group(2))
         rev = self.storage.get_note_revision(rid)
         if not rev or rev["note_uid"] != uid:
             raise ApiError(404, "版本不存在")
-        note = self.storage.restore_note_revision(rid)
+        expected = self._note_expected(body)
+        try:
+            note = self.storage.restore_note_revision(rid, expected=expected)
+        except ValueError as exc:
+            raise ApiError(409, str(exc)) from exc
         if note is None:
             raise ApiError(404, "版本不存在")
         return 200, {"note": self._note_full(note)}

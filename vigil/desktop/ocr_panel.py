@@ -42,17 +42,27 @@ def _gui_loop_ready(webview) -> bool:
 
 
 class _PanelApi:
-    """结果窗的 js_api：取文本 / 复制 / 关闭（前端 window.pywebview.api.*）。"""
+    """结果窗的 js_api：取文本、保存笔记、复制和关闭。"""
 
-    def __init__(self, text, err):
+    def __init__(self, text, err, image=None):
         self._text = text or ""
         self._err = err or ""
+        self._image = image
         self._panel = None          # create_window 后回填（关闭要走句柄）
         self._close_requested = False
 
     def get_result(self):
         """识别结果：text 为空时 err 非空即识别失败（前端据此渲染空态）。"""
-        return {"text": self._text, "err": self._err}
+        return {"text": self._text, "err": self._err, "has_image": bool(self._image)}
+
+    def save_note(self, text):
+        from ..tools.ocr_tools import save_result_note
+        try:
+            note = save_result_note(self._image, str(text or ""))
+            return {"ok": True, "uid": note["uid"]}
+        except Exception as exc:
+            log.exception("识字结果保存笔记失败")
+            return {"ok": False, "error": str(exc) or "保存失败"}
 
     def copy_text(self, text):
         """复制到系统剪贴板：走后端实现（WebView2 clipboard API 权限不可控）。"""
@@ -113,7 +123,7 @@ def open_ocr_panel(base_url, theme_getter=None):
             theme = "dark" if (theme_getter and theme_getter() == "dark") else "light"
         except Exception:
             theme = "light"
-        api = _PanelApi(text, err)
+        api = _PanelApi(text, err, geom.get("image"))
         w = max(280, int(geom.get("w") or PANEL_WIDTH))
         h = max(160, int(geom.get("h") or PANEL_MAX_H))
         win = webview.create_window(

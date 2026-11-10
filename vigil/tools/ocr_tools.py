@@ -797,10 +797,25 @@ def set_panel_opener(fn):
     """注入识别结果窗打开器（桌面端用，见 desktop_ocr_panel.open_ocr_panel）。
 
     签名 fn(text, err, geom) -> 句柄（有 close()）或 None（打开失败）。
-    geom = {"x","y","w","h","parent"}：x/y 已折算屏幕坐标（含虚拟屏原点）。
+    geom 包含 x/y/w/h/parent 和识别时的 image 字节；x/y 已折算屏幕坐标。
     浏览器/CLI 模式不注入，识字面板自动走 Tk 兜底。"""
     global _panel_opener
     _panel_opener = fn
+
+
+_ocr_note_saver = None
+
+
+def set_ocr_note_saver(fn):
+    """注入截图笔记保存器，结果窗与 Tk 兜底共用。"""
+    global _ocr_note_saver
+    _ocr_note_saver = fn
+
+
+def save_result_note(image, text):
+    if _ocr_note_saver is None:
+        raise RuntimeError("笔记保存功能不可用，请在桌面端使用")
+    return _ocr_note_saver(image, text)
 
 
 def set_translator(fn):
@@ -967,6 +982,20 @@ def _show_result_panel_tk(text, err, geom):
     status = tk.Label(foot, text="", bg=_PN_CARD,
                       fg=_PN_TEXT3, font=(_SNIP_FONT, 9))
     status.pack(side="right", padx=14)
+
+    if _ocr_note_saver is not None and geom.get("image"):
+        def save_note():
+            value = txt.get("1.0", "end-1c")
+            if not text and value == (f"[识别失败] {err}" if err else "未识别到文字"):
+                value = ""
+            try:
+                save_result_note(geom["image"], value)
+                status.configure(text="截图与文字已存入笔记")
+            except Exception as exc:
+                log.exception("识字结果保存笔记失败")
+                status.configure(text=f"保存失败：{exc}")
+        tk.Button(foot, text="存笔记", command=save_note, relief="flat",
+                  bg=_PN_CARD, fg=_PN_PRIMARY, cursor="hand2").pack(side="right")
     if text and err:
         status.configure(text=err)
 
@@ -3010,12 +3039,20 @@ class SnipTool:
                 return
             st["ocr_busy"] = True
             canvas.itemconfig(size_t, text="识别中…")
+            try:
+                image = _img_bytes(render_final())
+            except Exception:
+                st["ocr_busy"] = False
+                log.exception("截图生成失败，无法识字")
+                set_hint("截图生成失败，请重试")
+                show_hint(force=True)
+                return
 
             def work():
                 t0 = time.perf_counter()
                 sel = st.get("sel") or {}
                 try:
-                    r = ocr_image(_img_bytes(render_final()))
+                    r = ocr_image(image)
                     if _ocr_formatter is not None:
                         try:
                             r = _ocr_formatter(r)
@@ -3034,7 +3071,7 @@ class SnipTool:
                          sel.get("w", 0), sel.get("h", 0),
                          f"（{err}）" if err else "")
                 try:
-                    root.after(0, lambda: show_ocr_panel(text, err))
+                    root.after(0, lambda: show_ocr_panel(text, err, image))
                 except Exception as e:
                     # 遮罩 mainloop 已退出（用户点了识字后、识别完成前就确认/
                     # 关闭了截图）：root.after 送不回去，但识别本身已经完成，
@@ -3053,6 +3090,7 @@ class SnipTool:
                     if _panel_opener is not None:
                         _open_result_panel(text, err, {
                             "x": px + vx, "y": py + vy, "w": w, "h": h,
+                            "image": image,
                             "parent": None})
                     elif text:
                         _copy_text_clipboard(text)
@@ -3060,7 +3098,7 @@ class SnipTool:
             threading.Thread(target=work, name="vigil-ocr-snip",
                              daemon=True).start()
 
-        def show_ocr_panel(text, err):
+        def show_ocr_panel(text, err, image):
             try:
                 st["ocr_busy"] = False
                 s = st["sel"]
@@ -3083,6 +3121,7 @@ class SnipTool:
                         log.debug("关闭旧 OCR 面板失败（重开前兜底）：%s", e)
                 st["panel"] = _open_result_panel(text, err, {
                     "x": px + vx, "y": py + vy, "w": w, "h": h,
+                    "image": image,
                     "parent": root})
                 if st["panel"] is None and text:
                     # antd 小窗与 Tk 兜底都没成：文字放进剪贴板，绝不静默丢结果

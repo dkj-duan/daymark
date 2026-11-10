@@ -393,18 +393,19 @@ def run_pull(storage, client, cfg: dict) -> dict:
     others = [k for k in keys if os.path.basename(k)[:-len(".json")] != device]
     applied = conflict_total = att_changed = cd_applied = fav_applied = 0
     files_merged = 0
-    infos_all = []
     for i, key in enumerate(others):
         set_progress(kind="pull", phase="download", percent=int(i * 90 / max(len(others), 1)),
                      message=os.path.basename(key))
         raw = client.get_object(key)
         snap = parse_snapshot(raw)   # 格式过新会抛 SnapshotError，本轮中止不落库
-        local = {r["uid"]: r for r in storage.snapshot_rows()["notes"]}
-        plan = merge_rows(local, snap.get("notes") or [], my_device=device)
-        n, infos = apply_merge(storage, plan)
+        # 计划与落库必须连续持锁；否则本机编辑可插在两者之间被旧计划覆盖。
+        with storage.transaction():
+            local = {r["uid"]: r for r in storage.snapshot_rows()["notes"]}
+            plan = merge_rows(local, snap.get("notes") or [], my_device=device)
+            n, infos = apply_merge(storage, plan)
+            storage.append_sync_conflicts(infos)
         applied += n
         conflict_total += len(infos)
-        infos_all.extend(infos)
         # 倒数日：同一台设备的快照里一次取本地表，逐条 LWW 落库（冲突不写版本历史，
         # 字段少且没有正文，远端为准就够；两边的编辑冲突会自然以时间新者胜）
         local_cd = {r["uid"]: r for r in storage.snapshot_rows()["countdowns"]}
@@ -429,8 +430,6 @@ def run_pull(storage, client, cfg: dict) -> dict:
     storage.set_sync_state("last_pull_at", t)
     storage.set_sync_state("last_pull_count", applied)
     storage.set_sync_state("last_error", "")
-    storage.set_sync_state("conflict_notice",
-                           json.dumps(infos_all, ensure_ascii=False) if infos_all else "")
     pull_msg = f"合并 {applied} 篇"
     if cd_applied:
         pull_msg += f"、{cd_applied} 个倒数日"

@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -238,6 +239,45 @@ class PushPullTest(unittest.TestCase):
         # 快照给本机写盖了设备戳：对端知道这篇是谁写的
         self.assertEqual(got["device_id"], device_id(self.a))
 
+    def test_pull_does_not_overwrite_edit_during_merge_planning(self):
+        note = self.a.add_note(body="远端")
+        run_once(self.a, "push", client=self.cloud)
+        planned = threading.Event()
+        release = threading.Event()
+        edited = threading.Event()
+        errors = []
+        original = merge_rows
+        def delayed_merge(*args, **kwargs):
+            result = original(*args, **kwargs)
+            planned.set()
+            if not release.wait(5):
+                raise RuntimeError("测试等待超时")
+            return result
+        def pull():
+            try:
+                run_once(self.b, "pull", client=self.cloud)
+            except Exception as exc:
+                errors.append(exc)
+        def edit():
+            self.b.update_note(note["uid"], body="本机编辑")
+            edited.set()
+        self.b.add_note(uid=note["uid"], body="旧版", rev_at=1)
+        with mock.patch("vigil.sync.merge_rows", side_effect=delayed_merge):
+            reader = threading.Thread(target=pull)
+            reader.start()
+            self.assertTrue(planned.wait(5))
+            writer = threading.Thread(target=edit)
+            writer.start()
+            try:
+                self.assertFalse(edited.wait(0.2))
+            finally:
+                release.set()
+                reader.join(5)
+                writer.join(5)
+        self.assertEqual(errors, [])
+        self.assertTrue(edited.is_set())
+        self.assertEqual(self.b.get_note(note["uid"])["body"], "本机编辑")
+
     def test_tombstone_sync(self):
         n = self.a.add_note(title="要删")
         run_once(self.a, "push", client=self.cloud)
@@ -247,6 +287,33 @@ class PushPullTest(unittest.TestCase):
         run_once(self.b, "pull", client=self.cloud)
         self.assertTrue(self.b.get_note(n["uid"])["deleted"])
         self.assertEqual(self.b.count_notes(), 0)
+
+    def test_conflict_notice_survives_later_pull_until_acknowledged(self):
+        note = self.a.add_note(body="初始")
+        run_once(self.a, "push", client=self.cloud)
+        run_once(self.b, "pull", client=self.cloud)
+        local = self.b.update_note(note["uid"], body="本机")
+        self.a.update_note(note["uid"], body="远端")
+        self.a._db.execute("UPDATE notes SET rev_at = ? WHERE uid = ?",
+                           (local["rev_at"] + 10, note["uid"]))
+        self.a._db.commit()
+        run_once(self.a, "push", client=self.cloud)
+        self.assertEqual(run_once(self.b, "pull", client=self.cloud)["conflicts"], 1)
+        first = self.b.sync_conflicts()
+        self.assertEqual(len(first), 1)
+        run_once(self.b, "pull", client=self.cloud)
+        self.assertEqual(self.b.sync_conflicts(), first)
+        self.b.ack_sync_conflict(first[0]["revision_id"])
+        self.assertEqual(self.b.sync_conflicts(), [])
+        self.assertIsNotNone(self.b.get_note_revision(first[0]["revision_id"]))
+
+    def test_pull_rolls_back_note_when_conflict_notice_write_fails(self):
+        note = self.a.add_note(body="远端内容")
+        run_once(self.a, "push", client=self.cloud)
+        with mock.patch.object(self.b, "append_sync_conflicts", side_effect=RuntimeError("写入失败")):
+            with self.assertRaises(RuntimeError):
+                run_once(self.b, "pull", client=self.cloud)
+        self.assertIsNone(self.b.get_note(note["uid"]))
 
     def test_attachment_metadata_sync_and_download(self):
         from vigil import notes as notes_mod

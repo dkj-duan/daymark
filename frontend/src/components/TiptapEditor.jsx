@@ -59,6 +59,7 @@ const Btn = ({ on, onClick, title, children }) => (
 export default function TiptapEditor({
   value, editable = true, placeholder = '', onReady, onChange, onImages,
   onSpaceSummon, onContextMenuRelay, onAiToggle, onPickImages, onSaveShortcut,
+  onOpenNote,
   toolbar = true,
 }) {
   const [, force] = useReducer((x) => x + 1, 0);
@@ -67,6 +68,8 @@ export default function TiptapEditor({
   const skipUpdateRef = useRef(false);   // setMarkdown 回灌时不再外发 onChange
   const lastMdRef = useRef(value || ''); // 最近一次进/出编辑器的 markdown，免全篇序列化比对
   const placeholderRef = useRef(placeholder);   // 占位文案走 ref：扩展数组保持稳定不重建
+  const openNoteRef = useRef(onOpenNote);
+  openNoteRef.current = onOpenNote;
   placeholderRef.current = placeholder;
 
   const editor = useEditor({
@@ -88,6 +91,15 @@ export default function TiptapEditor({
     editorProps: {
       attributes: { class: 'ntt-prose' },
       handleDOMEvents: {
+        click: (view, event) => {
+          if (!event.ctrlKey && !event.metaKey) return false;
+          const link = event.target.closest?.('a');
+          const match = link?.getAttribute('href')?.match(/^#\/notes\/([\w-]{8,64})$/);
+          if (!match || !openNoteRef.current) return false;
+          event.preventDefault();
+          openNoteRef.current(match[1]);
+          return true;
+        },
         // ProseMirror 没有 handleContextMenu prop（写了会被静默忽略），
         // 右键拦截必须走通用的 handleDOMEvents
         contextmenu: (view, event) => {

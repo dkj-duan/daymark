@@ -21,6 +21,7 @@ const KIND_TEXT = { push: '上传', pull: '拉取', download: '补拉附件', up
 export default function GlobalSync({ go }) {
   const { message } = AntApp.useApp();
   const [st, setSt] = useState(null);
+  const [statusError, setStatusError] = useState('');
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(null);      // 'push' | 'pull'：本次点击发起的任务
   const aliveRef = useRef(true);
@@ -45,8 +46,8 @@ export default function GlobalSync({ go }) {
   }, []);
 
   const load = useCallback(async () => {
-    try { applyStatus(await api('GET', '/api/sync/status')); }
-    catch { /* 本地接口失败下轮再试 */ }
+    try { applyStatus(await api('GET', '/api/sync/status')); setStatusError(''); }
+    catch (e) { setStatusError(e.message || '无法读取同步状态'); }
   }, [applyStatus]);
 
   useEffect(() => {
@@ -75,6 +76,7 @@ export default function GlobalSync({ go }) {
       try {
         const s = await api('GET', '/api/sync/status');
         applyStatus(s);
+        setStatusError('');
         if (s.progress?.status === 'running') continue;
         if (s.progress?.status === 'done') {
           message.success(s.progress.message || '同步完成');
@@ -82,7 +84,7 @@ export default function GlobalSync({ go }) {
           message.error(`同步失败：${s.progress?.message || s.last_error || '未知错误'}`);
         }
         return s;
-      } catch { /* 本地接口短暂失败，继续等下一拍 */ }
+      } catch (e) { setStatusError(e.message || '无法读取同步状态'); }
     }
     message.warning('同步仍在进行，可稍后打开云同步查看结果');
     return null;
@@ -111,21 +113,23 @@ export default function GlobalSync({ go }) {
     go('#/settings?section=sync');
   };
 
-  const tip = !st ? '云同步'
+  const tip = statusError ? `无法读取云同步状态：${statusError}`
+    : !st ? '云同步'
     : !on ? (st.configured ? '云同步未启用：点击查看设置' : '云同步未配置：点击查看设置')
       : running ? `正在${kindText}${p.status === 'running' && percent ? ` ${percent}%` : ''}`
         : justDone ? '同步完成'
           : (justError || st.last_error) ? `同步失败：${st.last_error || p.message || '未知错误'}`
-            : `云同步 · ${dirty || pending ? '有内容待同步' : '已同步'} · 点击上传或拉取`;
+            : `云同步 · ${dirty || pending ? '有内容待上传或下载' : '本机无待上传改动'} · 点击上传或拉取`;
 
-  const icon = running ? <LoadingOutlined spin />
+  const icon = statusError ? <ExclamationCircleOutlined /> : running ? <LoadingOutlined spin />
     : justDone ? <CheckCircleOutlined />
       : justError ? <ExclamationCircleOutlined />
         : <CloudSyncOutlined />;
-  const tone = justDone ? ' ok' : justError ? ' err' : on ? ' on' : '';
+  const tone = statusError ? ' err' : justDone ? ' ok' : justError ? ' err' : on ? ' on' : '';
 
   const panel = (
     <div className="card global-sync-pop" role="dialog" aria-label="云同步">
+      {statusError && <div className="gs-hint" role="alert">无法读取同步状态：{statusError}，正在重试。</div>}
       <div className="gs-head">
         <span className="gs-title"><CloudSyncOutlined /> 云同步</span>
         <span className={`gs-state${on ? ' on' : ''}${justError || st?.last_error ? ' err' : ''}`}>

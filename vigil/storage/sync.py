@@ -6,6 +6,8 @@ _hlc_next / sync_device_id 是同步语义（被 notes/blobs 域经 self 调用�
 日期字符串会把整轮 pull 打死（见 to_int 的 2026-10-15 事故注释），出端
 snapshot_rows 同样归一，别把脏值推上云给老版本对端埋雷。
 """
+import json
+import logging
 import sqlite3
 
 from .util import now_ms, to_int
@@ -83,6 +85,36 @@ class SyncStorageMixin:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, str(value)))
 
+    def sync_conflicts(self):
+        raw = self.get_sync_state("conflict_notice", "")
+        if not raw:
+            return []
+        try:
+            rows = json.loads(raw)
+            if not isinstance(rows, list):
+                raise ValueError("冲突通知格式不是列表")
+            return rows
+        except (TypeError, ValueError):
+            logging.getLogger("vigil.sync").exception("无法读取同步冲突通知，保留原记录")
+            raise
+
+    def append_sync_conflicts(self, items):
+        if not items:
+            return
+        with self.transaction():
+            rows = self.sync_conflicts()
+            known = {row.get("revision_id") for row in rows if isinstance(row, dict)}
+            rows.extend(row for row in items if row.get("revision_id") not in known)
+            self.set_sync_state("conflict_notice", json.dumps(rows, ensure_ascii=False))
+
+    def ack_sync_conflict(self, revision_id):
+        with self.transaction():
+            rows = self.sync_conflicts()
+            remaining = [row for row in rows if not isinstance(row, dict)
+                         or row.get("revision_id") != revision_id]
+            self.set_sync_state("conflict_notice", json.dumps(remaining, ensure_ascii=False))
+            return len(rows) != len(remaining)
+
     def apply_remote_note(self, row: dict) -> str:
         """远端笔记按原样落库（保留它的 rev/rev_at，后续比较才稳定）。
         返回 'applied'。调用方保证已经过 merge_rows 判定。
@@ -123,7 +155,10 @@ class SyncStorageMixin:
                 (note_uid, key_sha)).fetchone()
             if local is None:
                 if not remote_alive:
-                    return "unchanged"  # 远端墓碑、本地从来没有：不必留痕
+                    note = self._db.execute(
+                        "SELECT deleted_at FROM notes WHERE uid = ?", (note_uid,)).fetchone()
+                    if not note or note["deleted_at"] != row.get("deleted_at"):
+                        return "unchanged"
                 import uuid
                 aid = row.get("id") or str(uuid.uuid4())
                 clash = self._db.execute(
@@ -136,13 +171,15 @@ class SyncStorageMixin:
                                      mime=row.get("mime") or "", ext=row.get("ext") or "")
                     self._db.execute(
                         "INSERT INTO attachments (id, note_uid, sha256, kind, name, caption, "
-                        "position, device_id, rev_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "position, device_id, rev_at, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (aid, note_uid, key_sha, row.get("kind") or "file",
                          row.get("name") or "", row.get("caption") or "",
                          to_int(row.get("position")), row.get("device_id") or "",
                          to_int(row.get("rev_at")),
-                         to_int(row.get("created_at")) or now_ms()))
-                    self._blob_ref(key_sha, 1)
+                         to_int(row.get("created_at")) or now_ms(),
+                         None if remote_alive else to_int(row.get("deleted_at"))))
+                    if remote_alive:
+                        self._blob_ref(key_sha, 1)
                 return "added"
             if to_int(row.get("rev_at")) <= to_int(local["rev_at"]):
                 return "unchanged"

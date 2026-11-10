@@ -14,14 +14,15 @@ class TodoStorageMixin:
     def add_todo(self, title: str, notes: str = "", subtasks: str = "[]",
                  priority: int = 1, tags: str = "", due_at=None,
                  remind_at=None, repeat: str = "", pinned: bool = False,
-                 source: str = "manual") -> int:
+                 source: str = "manual", source_note_uid: str = "") -> int:
         t = now_ms()
         cur = self._execute(
             "INSERT INTO todos (title, notes, subtasks, priority, tags, due_at, "
-            "remind_at, repeat, pinned, source, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "remind_at, repeat, pinned, source, source_note_uid, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (title, notes or "", subtasks or "[]", int(priority or 1), tags or "",
-             due_at, remind_at, repeat or "", 1 if pinned else 0, source, t, t))
+             due_at, remind_at, repeat or "", 1 if pinned else 0, source,
+             source_note_uid or "", t, t))
         return cur.lastrowid
 
     def _todo_row(self, row) -> dict:
@@ -32,6 +33,7 @@ class TodoStorageMixin:
             "due_at": row["due_at"], "remind_at": row["remind_at"],
             "reminded": bool(row["reminded"]), "repeat": row["repeat"],
             "pinned": bool(row["pinned"]), "source": row["source"],
+            "source_note_uid": row["source_note_uid"],
             "created_at": row["created_at"], "updated_at": row["updated_at"],
             "completed_at": row["completed_at"],
         }

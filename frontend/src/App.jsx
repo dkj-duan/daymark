@@ -237,7 +237,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
               <NotesPage uid={route.uid} focus={route.focus} hl={route.hl} isNew={route.isNew}
                          themeMode={themeMode} setPageGuard={setPageGuard} go={go} />
             )}
-            {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} />}
+            {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} go={go} />}
             {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage go={go} />}
             {page === 'ports' && (
@@ -249,7 +249,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'compare' && <ComparePage initialIn={route.in} initialIns={route.ins} />}
             {page === 'toolbox' && <ToolboxPage go={go} />}
             {page === 'upload' && <UploadPage go={go} focus={route.focus} />}
-            {page === 'screenshot' && <ScreenshotPage />}
+            {page === 'screenshot' && <ScreenshotPage go={go} />}
             {page === 'record' && <RecordPage />}
             {page === 'memory' && <MemoryPage />}
             {page === 'pdf2cad' && <Pdf2CadPage />}

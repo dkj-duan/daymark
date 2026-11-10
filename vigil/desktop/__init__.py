@@ -227,6 +227,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
 
     # 识字结果窗走 antd 小窗（pywebview）；不注入时 ocr_tools 自动 Tk 兜底
     from ..tools import ocr_tools as _ocr_tools
+    from ..ocr_notes import save_ocr_note as _save_ocr_note
+    _ocr_tools.set_ocr_note_saver(lambda image, text: _save_ocr_note(storage, image, text))
     if use_webview_gui:
         from .ocr_panel import open_ocr_panel
 

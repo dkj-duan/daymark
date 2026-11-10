@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  App as AntApp, Alert, Button, Empty, Input, Modal, Select,
+  App as AntApp, Alert, Button, Empty, Input, Modal, Popconfirm, Select,
   Space, Spin, Tooltip,
 } from 'antd';
 import {
   CloseOutlined, DeleteOutlined, DownloadOutlined, ExclamationCircleFilled,
   FileOutlined, FileTextOutlined, FolderAddOutlined, FolderOpenOutlined,
   MenuFoldOutlined, PictureOutlined, PlayCircleOutlined, PlusOutlined,
-  ProfileOutlined, TagOutlined,
+  CheckSquareOutlined, HistoryOutlined, LinkOutlined, ProfileOutlined, TagOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { DOMParser as PMDOMParser, Slice } from '@tiptap/pm/model';
@@ -20,6 +20,14 @@ import NoteAiBar from '../components/NoteAiBar.jsx';
 import PageHead from '../components/PageHead.jsx';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 import NotesRail from '../features/notes/NotesRail.jsx';
+import NoteExport from '../features/notes/NoteExport.jsx';
+import NoteHistory from '../features/notes/NoteHistory.jsx';
+import NoteLinks from '../features/notes/NoteLinks.jsx';
+import NoteToTodo from '../features/notes/NoteToTodo.jsx';
+import DraftRecovery from '../features/notes/DraftRecovery.jsx';
+import { isSameNoteSnapshot } from '../features/notes/saveSnapshot.js';
+import { clearDraft, readDraft, writeDraft } from '../features/notes/drafts.js';
+import { findInNote } from '../features/notes/findInNote.js';
 import { markdownHeadings } from '../lib/markdownOutline.js';
 
 const AUTOSAVE_MS = 1500;
@@ -97,6 +105,12 @@ const fmtBytes = (n) => {
 export default function NotesTab({ openUid = null, focus = null, hl = '', isNew = false, themeMode = 'light', setGuard, onProceed }) {
   const { message, modal } = AntApp.useApp();
   const [items, setItems] = useState(null);
+  const [listTotal, setListTotal] = useState(0);
+  const [listPage, setListPage] = useState(1);
+  const [listLoading, setListLoading] = useState(false);
+  const [moreLoading, setMoreLoading] = useState(false);
+  const [listHasMore, setListHasMore] = useState(false);
+  const [listError, setListError] = useState('');
   const [tags, setTags] = useState([]);
   const [groups, setGroups] = useState([]);          // [{name,count}]（含空分组）
   const [tag, setTag] = useState(null);
@@ -104,6 +118,14 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [noteTags, setNoteTags] = useState('');      // 当前笔记的标签（逗号串，随自动保存落盘）
+  const [trash, setTrash] = useState(null);
+  const [trashBusy, setTrashBusy] = useState(false);
+  const [historyUid, setHistoryUid] = useState(null);
+  const [linksOpen, setLinksOpen] = useState(false);
+  const [todoSelection, setTodoSelection] = useState(null);
+  const [recovery, setRecovery] = useState(null);
+  const [draftError, setDraftError] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [group, setGroup] = useState('');            // 当前笔记的分组名，'' = 未分组
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [groupName, setGroupName] = useState('');
@@ -114,6 +136,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     () => prefNum('vigil_notes_rail_width', RAIL_DEFAULT, RAIL_MIN, RAIL_MAX));
   const [outlineOpen, setOutlineOpen] = useState(
     () => prefBool('vigil_notes_outline', true));
+  const [compactOutline, setCompactOutline] = useState(false);
   const wideOutline = useMediaQuery('(min-width: 1600px)');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -121,9 +144,13 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const [busyAtt, setBusyAtt] = useState(false);
   const [video, setVideo] = useState(null);          // 正在播放的附件
   const [syncInfo, setSyncInfo] = useState(null);    // /api/sync/status（冲突横幅）
+  const [syncStatusError, setSyncStatusError] = useState('');
+  const [remoteChanged, setRemoteChanged] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [q, setQ] = useState('');                    // 页内搜索（列表标题/正文过滤）
   const [edReady, setEdReady] = useState(false);     // 编辑器就绪（决定加载遮罩）
+  const [editorUid, setEditorUid] = useState(null);
+  const [findRequest, setFindRequest] = useState(null);
   // 笔记页打开即编辑（2026-10-07 用户定稿）：不再有预览/编辑双态与「编辑」「完成」按钮
   const [aiOpen, setAiOpen] = useState(false);       // AI 写作助手浮层（仅编辑态）
   const [aiPos, setAiPos] = useState(null);          // 召唤点（视口坐标），面板贴它出现
@@ -135,6 +162,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const timerRef = useRef(null);
   const targetRef = useRef(null);
   const snapRef = useRef({ title: '', body: '', tags: '', folder: '' });
+  const baseRef = useRef(null);
+  const savedBasesRef = useRef(new Map());
   const curUidRef = useRef(null);
   const fileInputRef = useRef(null);
   const imgInputRef = useRef(null);
@@ -170,19 +199,39 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
 
   /* ---------- 列表 ---------- */
 
+  const listSeqRef = useRef(0);
+  const listContextRef = useRef({ q: '', tag: null });
   const loadList = useCallback(async (opts = {}) => {
     const t = opts.tag ?? tag;
     const kw = opts.q ?? qRef.current;
+    const page = opts.page || 1;
+    const seq = page === 1 ? ++listSeqRef.current : listSeqRef.current;
+    if (page === 1) listContextRef.current = { q: kw, tag: t };
+    setListLoading(true);
+    setMoreLoading(page > 1);
+    setListError('');
     try {
-      const sp = new URLSearchParams({ page_size: '200' });
+      const sp = new URLSearchParams({ page_size: '100', page: String(page) });
       if (t) sp.set('tag', t);
       if (kw.trim()) sp.set('q', kw.trim());
       const d = await api('GET', `/api/notes?${sp.toString()}`);
-      setItems(d.items || []);
+      if (seq !== listSeqRef.current) return [];
+      const rows = d.items || [];
+      setItems((old) => {
+        if (page === 1) return rows;
+        const existing = new Set((old || []).map((item) => item.uid));
+        return [...(old || []), ...rows.filter((item) => !existing.has(item.uid))];
+      });
+      setListTotal(d.total || 0);
+      setListHasMore(rows.length > 0 && page * 100 < d.total);
+      setListPage(page);
       setTags(d.tags || []);
       setGroups(d.groups || []);
       return d.items || [];
-    } catch (e) { message.error(e.message); return []; }
+    } catch (e) {
+      if (seq === listSeqRef.current) { setListError(e.message || '加载失败'); message.error(e.message); }
+      return [];
+    } finally { if (seq === listSeqRef.current) setListLoading(false); }
   }, [tag, message]);
 
   const loadListRef = useRef(loadList);
@@ -203,11 +252,15 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     const s = typeof v === 'string' ? v : v.target.value;
     setQ(s);
     qRef.current = s;
+    listSeqRef.current += 1;
+    setListLoading(true);
+    setMoreLoading(false);
     runListSearch(s);
   }, [runListSearch]);
 
   const loadSyncInfo = useCallback(async () => {
-    try { setSyncInfo(await api('GET', '/api/sync/status')); } catch { /* ignore */ }
+    try { setSyncInfo(await api('GET', '/api/sync/status')); setSyncStatusError(''); }
+    catch (e) { setSyncStatusError(e.message || '未知错误'); }
   }, []);
 
   useEffect(() => { loadList(); }, [loadList]);
@@ -227,10 +280,19 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   /* 顶栏全局同步完成：刷新列表与冲突提示，并清掉详情缓存，下次打开笔记
      能拿到刚拉下来的附件与正文；正在编辑的草稿不在这里覆盖。 */
   useEffect(() => {
-    const onSyncDone = () => {
+    const onSyncDone = async () => {
       loadListRef.current({});
       loadSyncInfo();
       noteCacheRef.current.clear();
+      const uid = curUidRef.current;
+      if (!uid) return;
+      try {
+        const { note } = await api('GET', `/api/notes/${uid}`);
+        const base = savedBasesRef.current.get(uid);
+        if (curUidRef.current === uid && base) {
+          setRemoteChanged(['rev', 'rev_at', 'device_id'].some((key) => base[key] !== note[key]));
+        }
+      } catch (e) { setSyncStatusError(`无法检查当前笔记：${e.message}`); }
     };
     window.addEventListener('vigil-sync-done', onSyncDone);
     return () => window.removeEventListener('vigil-sync-done', onSyncDone);
@@ -287,12 +349,30 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
       if (cancelled || seq !== openSeqRef.current) return;
       setCurrent(note);
       curUidRef.current = note.uid;
+      baseRef.current = { rev: note.rev, rev_at: note.rev_at, device_id: note.device_id };
+      savedBasesRef.current.set(note.uid, baseRef.current);
+      const serverSnapshot = { title: note.title || '', body: note.body || '',
+        tags: note.tags || '', folder: note.folder || '' };
+      snapRef.current = serverSnapshot;
+      dirtyRef.current = false;
       setTitle(note.title || '');
       setBody(note.body || '');
       setNoteTags(note.tags || '');
       setGroup(note.folder || '');
       setDirty(false);
       setSavedAt(0);
+      setSaveError('');
+      setRemoteChanged(false);
+      try {
+        const draft = readDraft(localStorage, note.uid);
+        if (draft && isSameNoteSnapshot(draft.snapshot, serverSnapshot)) {
+          clearDraft(localStorage, note.uid);
+          setRecovery(null);
+        } else setRecovery(draft ? { draft, note } : null);
+      } catch (e) { setDraftError(`本地草稿读取失败：${e.message}`); }
+      api('POST', `/api/notes/${note.uid}/visit`, {}).catch((e) => {
+        if (!cancelled) message.warning(`无法记录最近访问：${e.message}`);
+      });
       autoOpenTriedRef.current = '';
     })().catch((e) => { message.error(e.message); onProceedRef.current?.(LIST_HASH); });
     return () => { cancelled = true; };
@@ -310,25 +390,16 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     onProceedRef.current?.(`#/notes/${first.uid}`);
   }, [items, openUid, isNew, q, tag]);
 
-  /* 离开编辑页（返回列表 / 浏览器返回 / 切别的菜单页）兜底：
-     有没落盘的改动就尽力保存——fetch keepalive 能穿过页面卸载。
-     正常返回路径先过守卫弹窗，这里是保险网，不作为主路径。 */
+  /* 窗口关闭时不能绕过保存队列发送 PUT；草稿已在每次编辑时写入本机。 */
   useEffect(() => {
     if (!openUid) return undefined;
-    return () => {
-      const uid = curUidRef.current;
-      if (uid && (dirtyRef.current || timerRef.current)) {
-        const snap = { ...snapRef.current };
-        flushTimer();
-        try {
-          fetch(`/api/notes/${uid}`, {
-            method: 'PUT', keepalive: true,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(snap),
-          }).catch(() => { /* 兜底失败不打扰 */ });
-        } catch { /* ignore */ }
-      }
+    const beforeUnload = (event) => {
+      if (!dirtyRef.current && !timerRef.current && !savingPromisesRef.current.size) return;
+      event.preventDefault();
+      event.returnValue = '';
     };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => { window.removeEventListener('beforeunload', beforeUnload); flushTimer(); };
   }, [openUid]);
 
   /* 离开编辑页（回列表）：TipTap 实例随 TiptapEditor 卸载自毁，无需手动清理 */
@@ -348,23 +419,37 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     const prev = savingPromisesRef.current.get(uid) || Promise.resolve();
     const run = prev.then(async () => {
       try {
-        const r = await api('PUT', `/api/notes/${uid}`, snapshot);
+        const base = savedBasesRef.current.get(uid);
+        const r = await api('PUT', `/api/notes/${uid}`, {
+          ...snapshot, ...(base ? { expected_rev: base.rev, expected_rev_at: base.rev_at,
+            expected_device_id: base.device_id } : {}),
+        });
+        savedBasesRef.current.set(uid, { rev: r.note.rev, rev_at: r.note.rev_at,
+          device_id: r.note.device_id });
+        if (curUidRef.current === uid) setRemoteChanged(false);
+        setSaveError('');
         noteCacheRef.current?.delete(uid);   // 缓存的详情已过期
         setCurrent((old) => (old && old.uid === uid ? { ...old, ...r.note } : old));
         // 就地把这一篇合并进列表（标题/摘要/字数/附件数都随 r.note 更新），不整表重拉
         setItems((old) => (old ? old.map((n) => (n.uid === uid ? { ...n, ...r.note } : n)) : old));
         // 只有快照仍是当前编辑内容时才清 dirty，避免旧 PUT 成功把未保存状态误清
-        const stillSame = snapRef.current
-          && snapRef.current.uid === snapshot.uid
-          && snapRef.current.body === snapshot.body
-          && snapRef.current.title === snapshot.title
-          && (snapRef.current.folder || '') === (snapshot.folder || '');
+        const stillSame = isSameNoteSnapshot(snapRef.current, snapshot);
+        if (curUidRef.current === uid) {
+          baseRef.current = { rev: r.note.rev, rev_at: r.note.rev_at, device_id: r.note.device_id };
+          try {
+            if (stillSame) clearDraft(localStorage, uid, snapshot);
+            else writeDraft(localStorage, uid, snapRef.current, baseRef.current);
+            setDraftError('');
+          } catch (e) { setDraftError(`本地草稿保存失败：${e.message}`); }
+        }
         if (curUidRef.current === uid && stillSame) {
+          dirtyRef.current = false;
           setDirty(false);
           setSavedAt(Date.now());
         }
-        return true;
+        return curUidRef.current === uid && stillSame;
       } catch (e) {
+        setSaveError(e.message || '未知错误');
         message.error(`保存失败：${e.message}`);
         return false;
       }
@@ -393,11 +478,24 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     }, AUTOSAVE_MS);
   }, [flush]);
 
+  const markEdit = useCallback((change) => {
+    snapRef.current = { ...snapRef.current, ...change };
+    dirtyRef.current = true;
+    setDirty(true);
+    try {
+      if (curUidRef.current) writeDraft(localStorage, curUidRef.current, snapRef.current, baseRef.current);
+      setDraftError('');
+    } catch (e) { setDraftError(`本地草稿保存失败：${e.message}`); }
+    scheduleSave();
+  }, [scheduleSave]);
+
   /* ---------- 打开另一篇 / 导航守卫 ---------- */
 
   /* 左栏切换笔记：有未保存改动时复用「保存并离开」弹窗，不让脏稿静默丢失 */
   const openNote = useCallback((uid) => {
-    if (!uid || uid === openUid) return;
+    if (!uid) return;
+    if (qRef.current.trim()) setFindRequest({ uid, query: qRef.current.trim() });
+    if (uid === openUid) return;
     if (dirty || timerRef.current) {
       targetRef.current = `#/notes/${uid}`;
       setLeaving(true);
@@ -434,6 +532,9 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         if (!ok) return;
       } else {
         flushTimer();
+        try { clearDraft(localStorage, curUidRef.current); }
+        catch (e) { message.error(`无法清除本地草稿：${e.message}`); return; }
+        dirtyRef.current = false;
         setDirty(false);
       }
       onProceed?.(target);
@@ -461,21 +562,19 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const onTagsChange = useCallback((arr) => {
     const s = (arr || []).map((t) => String(t).trim()).filter(Boolean).join(',');
     setNoteTags(s);
-    setDirty(true);
-    scheduleSave();
-  }, [scheduleSave]);
+    markEdit({ tags: s });
+  }, [markEdit]);
 
   /* 分组移动：立即更新左栏（不等保存回包），正文仍走 1.5s 自动保存 */
   const onGroupChange = useCallback((value) => {
     const next = value || '';
     if (next === group) return;
     setGroup(next);
-    setDirty(true);
+    markEdit({ folder: next });
     setCurrent((old) => (old ? { ...old, folder: next } : old));
     setItems((old) => (old ? old.map((n) => (
       n.uid === curUidRef.current ? { ...n, folder: next } : n)) : old));
-    scheduleSave();
-  }, [group, scheduleSave]);
+  }, [group, markEdit]);
 
   const openGroupModal = useCallback((assignUid = null) => {
     setGroupAssignUid(assignUid);
@@ -524,8 +623,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             ? { ...old, folder: '' } : old));
           if ((group || '') === name) {
             setGroup('');
-            setDirty(true);
-            scheduleSave();
+            markEdit({ folder: '' });
           }
           message.success(`已删除分组「${name}」，笔记已移到未分组`);
         } catch (e) {
@@ -533,7 +631,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         }
       },
     });
-  }, [modal, message, group, scheduleSave]);
+  }, [modal, message, group, markEdit]);
 
   /* ---------- TipTap 编辑器（打开即编辑，Markdown 进出） ---------- */
 
@@ -543,13 +641,30 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const onEditorReady = useCallback((ed) => {
     editorRef.current = ed;
     setEdReady(true);
-  }, []);
+    setEditorUid(openUid);
+  }, [openUid]);
+
+  useEffect(() => {
+    if (openUid && hl) setFindRequest({ uid: openUid, query: hl });
+  }, [openUid, hl]);
+  useEffect(() => {
+    if (!findRequest || findRequest.uid !== openUid || editorUid !== openUid
+        || current?.uid !== openUid) return undefined;
+    const timer = setTimeout(() => {
+      const ed = editorRef.current;
+      if (!ed || ed.isDestroyed) return;
+      const match = findInNote(ed.state.doc, findRequest.query);
+      if (match) ed.chain().focus().setTextSelection(match).scrollIntoView().run();
+      else message.info('正文中没有直接匹配，结果可能命中标题或标签');
+      setFindRequest(null);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [findRequest, openUid, editorUid, current?.uid, message]);
 
   const onEditorChange = useCallback((md) => {
     setBody(md);
-    setDirty(true);
-    scheduleSave();
-  }, [scheduleSave]);
+    markEdit({ body: md });
+  }, [markEdit]);
 
   /* 换笔记的正文换装由 TiptapEditor 的 key={uid} 重挂载 + value 同步负责，
      不再需要 vditor 时代的 lastSet/switching 防抖逻辑 */
@@ -693,9 +808,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   /* AI 流式撤销：恢复快照正文（编辑器经 value 同步全量重解析） */
   const resetBodyText = useCallback((text) => {
     setBody(text);
-    setDirty(true);
-    scheduleSave();
-  }, [scheduleSave]);
+    markEdit({ body: text });
+  }, [markEdit]);
 
   /* 召唤点：光标在屏幕上的位置，AI 面板贴着它出现。
      用 ProseMirror 的 coordsAtPos 而不是 DOM getSelection——面板一打开编辑器就失焦，
@@ -879,11 +993,12 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     if (!current) return;
     modal.confirm({
       title: '删除这篇笔记？',
-      content: `「${current.title || '无标题'}」将从所有设备删除（保留 20 条历史可找回）。`,
+      content: `「${current.title || '无标题'}」将移入回收站，并同步到其他设备。`,
       okText: '删除',
       okButtonProps: { danger: true },
       onOk: async () => {
         try {
+          if ((dirty || timerRef.current || saving) && !await saveNow()) return;
           await api('DELETE', `/api/notes/${current.uid}`);
           noteCacheRef.current.delete(current.uid);
           flushTimer();
@@ -903,13 +1018,66 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   /* ---------- 冲突横幅 ---------- */
 
   const conflicts = syncInfo?.conflicts || [];
-  const dismissConflict = async (uid, rid) => {
+  const openHistory = async (revisionId = null) => {
+    const uid = curUidRef.current;
+    if (!uid) return;
+    if ((dirty || timerRef.current || saving) && !await saveNow()) return;
+    if (uid === curUidRef.current) setHistoryUid({ uid, revisionId });
+  };
+  const openTodoFromNote = async () => {
+    const ed = editorRef.current;
+    const uid = curUidRef.current;
+    if (!ed || ed.isDestroyed || !uid) return;
+    const { from, to } = ed.state.selection;
+    const selectedText = ed.state.doc.textBetween(from, to, '\n');
+    if ((dirty || timerRef.current || saving) && !await saveNow()) return;
+    if (curUidRef.current === uid) setTodoSelection({ uid, selectedText, noteTitle: snapRef.current.title });
+  };
+  const acknowledgeConflict = async (revisionId) => {
     try {
-      await api('POST', `/api/notes/${uid}/revisions/${rid}/restore`);
-      message.success('已恢复旧版本');
-      loadSyncInfo();
-      onProceedRef.current?.(`#/notes/${uid}`);
-    } catch (e) { message.error(e.message); }
+      const result = await api('POST', `/api/sync/conflicts/${revisionId}/ack`);
+      setSyncInfo((old) => ({ ...old, conflicts: result.conflicts }));
+      return true;
+    } catch (e) { message.error(`无法标记冲突已处理：${e.message}`); return false; }
+  };
+  const applyRestoredNote = (note) => {
+    noteCacheRef.current.delete(note.uid);
+    if (curUidRef.current === note.uid) {
+      flushTimer();
+      baseRef.current = { rev: note.rev, rev_at: note.rev_at, device_id: note.device_id };
+      savedBasesRef.current.set(note.uid, baseRef.current);
+      snapRef.current = { title: note.title || '', body: note.body || '',
+        tags: note.tags || '', folder: note.folder || '' };
+      dirtyRef.current = false;
+      setCurrent(note); setTitle(note.title || ''); setBody(note.body || '');
+      setNoteTags(note.tags || ''); setGroup(note.folder || '');
+      setDirty(false); setSavedAt(Date.now());
+      setSaveError('');
+      setRemoteChanged(false);
+    }
+    setHistoryUid(null);
+    loadListRef.current({});
+  };
+  const compareSaved = async () => {
+    const uid = curUidRef.current;
+    if (!uid) return;
+    try {
+      const result = await api('GET', `/api/notes/${uid}`);
+      setRecovery({ note: result.note, draft: { snapshot: { ...snapRef.current },
+        base: baseRef.current, savedAt: Date.now() } });
+    } catch (e) { message.error(`读取已保存版本失败：${e.message}`); }
+  };
+  const loadLatest = async () => {
+    const uid = curUidRef.current;
+    if (!uid) return;
+    if (dirtyRef.current || savingPromisesRef.current.has(uid)) return compareSaved();
+    try {
+      const { note } = await api('GET', `/api/notes/${uid}`);
+      if (curUidRef.current !== uid) return;
+      if (dirtyRef.current || savingPromisesRef.current.has(uid)) return compareSaved();
+      applyRestoredNote(note);
+      message.success('已加载本机最新版本');
+    } catch (e) { message.error(`加载最新版本失败：${e.message}`); }
   };
 
   /* ---------- 派生 ---------- */
@@ -929,13 +1097,14 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
 
   const status = saving ? '保存中…'
     : dirty ? '有改动未保存'
-      : savedAt ? `已保存 ${dayjs(savedAt).format('HH:mm:ss')}`
-        : current ? '已保存' : '';
+      : savedAt ? `已保存到本机 ${dayjs(savedAt).format('HH:mm:ss')}`
+        : current ? '已保存到本机' : '';
 
   /* ================= 双栏：左列表 + 右编辑 ================= */
   const headings = useMemo(() => markdownHeadings(body), [body]);
-  const outlineVisible = !!openUid && !loadingNote && wideOutline
-    && outlineOpen && headings.length > 0;
+  const outlineVisible = !!openUid && !loadingNote && headings.length > 0
+    && (wideOutline ? outlineOpen : compactOutline);
+  const toggleOutline = () => wideOutline ? setOutlineOpen((v) => !v) : setCompactOutline((v) => !v);
 
   const startRailResize = useCallback((e) => {
     if (e.button !== 0) return;
@@ -1002,6 +1171,30 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     && (items == null
       || (items.length > 0 && items[0]?.uid !== autoOpenTriedRef.current));
 
+  const openTrash = async () => {
+    setTrashBusy(true);
+    setTrash([]);
+    try {
+      const result = await api('GET', '/api/notes/trash');
+      setTrash((old) => old === null ? null : (result.items || []));
+    } catch (e) {
+      setTrash(null);
+      message.error(`回收站加载失败：${e.message}`);
+    } finally { setTrashBusy(false); }
+  };
+
+  const restoreTrashNote = async (uid) => {
+    setTrashBusy(true);
+    try {
+      await api('POST', `/api/notes/${uid}/trash/restore`);
+      setTrash((old) => old && old.filter((item) => item.uid !== uid));
+      noteCacheRef.current.delete(uid);
+      await loadListRef.current({});
+      message.success('笔记已恢复，附件可在笔记中查看');
+    } catch (e) { message.error(`恢复失败：${e.message}`); }
+    finally { setTrashBusy(false); }
+  };
+
   const editorPane = openUid ? (
     <div className={`notes-full${focusNow === `note-${openUid}` ? ' focus-hit' : ''}`}>
       <div className="fit-none nf-top">
@@ -1010,19 +1203,31 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           placeholder="无标题"
           value={title}
           maxLength={200}
-          onChange={(e) => { setTitle(e.target.value); setDirty(true); scheduleSave(); }}
+          onChange={(e) => { setTitle(e.target.value); markEdit({ title: e.target.value }); }}
           onBlur={() => { if (dirty) saveNow(); }}
         />
         <div className="nf-ops">
-          {!loadingNote && wideOutline && headings.length > 0 && (
-            <Tooltip title={outlineOpen ? '隐藏大纲' : '显示大纲'}>
+          <Tooltip title="从选中文字创建待办">
+            <Button size="small" type="text" icon={<CheckSquareOutlined />}
+              onClick={openTodoFromNote} aria-label="从笔记创建待办" />
+          </Tooltip>
+          <Tooltip title="插入链接或查看反向引用">
+            <Button size="small" type="text" icon={<LinkOutlined />}
+              onClick={() => setLinksOpen(true)} aria-label="关联笔记" />
+          </Tooltip>
+          <Tooltip title="查看版本历史">
+            <Button size="small" type="text" icon={<HistoryOutlined />}
+              onClick={() => openHistory()} aria-label="查看版本历史" />
+          </Tooltip>
+          {!loadingNote && headings.length > 0 && (
+            <Tooltip title={outlineVisible ? '隐藏大纲' : '显示大纲'}>
               <Button
                 size="small"
-                className={`icon-only notes-outline-toggle${outlineOpen ? ' is-on' : ''}`}
+                className={`icon-only notes-outline-toggle${outlineVisible ? ' is-on' : ''}`}
                 type="text"
                 icon={<ProfileOutlined />}
-                onClick={() => setOutlineOpen((v) => !v)}
-                aria-label={outlineOpen ? '隐藏大纲' : '显示大纲'}
+                onClick={toggleOutline}
+                aria-label={outlineVisible ? '隐藏大纲' : '显示大纲'}
               />
             </Tooltip>
           )}
@@ -1081,6 +1286,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           key={`ntt-${openUid}`}
           value={body}
           onReady={onEditorReady}
+          onOpenNote={openNote}
           onChange={onEditorChange}
           onImages={handleFiles}
           onSpaceSummon={summonAi}
@@ -1111,9 +1317,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         className="fit-none"
         icon={<FileTextOutlined />}
         title="笔记"
-        sub={items ? `${items.length} 篇笔记` : null}
+        sub={items ? `${listTotal} 篇笔记` : null}
         acts={(
           <>
+            <NoteExport beforeStart={() => (dirty || timerRef.current || saving) ? saveNow() : Promise.resolve(true)} />
+            <Button onClick={openTrash}>回收站</Button>
             <Button icon={<FolderAddOutlined />} onClick={() => openGroupModal()}>
               新建分组
             </Button>
@@ -1130,19 +1338,35 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           type="warning" showIcon icon={<ExclamationCircleFilled />}
           message={`同步检测到 ${conflicts.length} 处并发修改，已保留本机旧版本`}
           description={conflicts.map((c) => (
-            <div key={c.uid} className="conflict-row">
+            <div key={c.revision_id} className="conflict-row">
               <span className="conflict-title">{c.title}</span>
               <Space size={6}>
                 <Button size="small" onClick={() => openNote(c.uid)}>打开</Button>
-                <Button size="small" type="primary" onClick={() => dismissConflict(c.uid, c.revision_id)}>
-                  恢复本机版
-                </Button>
+                {openUid === c.uid && <Button size="small" type="primary" onClick={() => openHistory(c.revision_id)}>比较版本</Button>}
+                <Popconfirm title="标记为已处理？" description="冲突提醒将移除，历史版本仍会保留。"
+                  onConfirm={() => acknowledgeConflict(c.revision_id)} okText="确认" cancelText="取消">
+                  <Button size="small">已处理</Button>
+                </Popconfirm>
               </Space>
             </div>
           ))}
-          closable onClose={() => setSyncInfo((s) => ({ ...s, conflicts: [] }))}
         />
       )}
+      {(saveError || draftError) && <Alert className="fit-none" type="error" showIcon
+        message={saveError ? `笔记保存失败：${saveError}` : draftError}
+        description={saveError && draftError ? draftError : undefined}
+        action={saveError && <Space>
+          <Button size="small" onClick={compareSaved}>对照已保存版本</Button>
+          <Button size="small" loading={saving} onClick={saveNow}>重试保存</Button>
+        </Space>} />}
+      {syncStatusError && <Alert className="fit-none" type="warning" showIcon
+        message={`无法读取云同步状态：${syncStatusError}`}
+        action={<Button size="small" onClick={loadSyncInfo}>重试</Button>} />}
+      {remoteChanged && <Alert className="fit-none" type="warning" showIcon
+        message="这篇笔记在其他地方有更新，当前编辑内容尚未替换。"
+        action={<Button size="small" onClick={dirty ? compareSaved : loadLatest}>
+          {dirty ? '比较并处理' : '加载最新版本'}
+        </Button>} />}
 
       <div
         ref={splitRef}
@@ -1159,10 +1383,19 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             hl={listHl}
             selectedUid={openUid}
             focusNow={focusNow}
-            loading={!items}
+            loading={(listLoading && !moreLoading) || (!items && !listError)}
+            moreLoading={moreLoading && listLoading}
+            hasMore={listHasMore}
+            error={listError}
+            total={listTotal}
+            onRetry={() => loadList({})}
+            onLoadMore={() => loadList({ ...listContextRef.current, page: listPage + 1 })}
             bodyRef={cardsRef}
             onSearch={onSearch}
-            onTag={setTag}
+            onTag={(value) => {
+              if (value === tag) return;
+              listSeqRef.current += 1; setListLoading(true); setMoreLoading(false); setTag(value);
+            }}
             onOpen={openNote}
             onHover={hoverPrefetch}
             onLeave={cancelHover}
@@ -1194,12 +1427,12 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           <BackToTop containerRef={editorScrollRef} threshold={160} />
         </main>
         {outlineVisible && (
-          <aside className="notes-outline">
+          <aside className={`notes-outline${wideOutline ? '' : ' compact'}`}>
             <div className="notes-outline-head">
               <span>大纲</span>
               <Button
                 size="small" type="text" icon={<CloseOutlined />}
-                onClick={() => setOutlineOpen(false)}
+                onClick={() => { if (wideOutline) setOutlineOpen(false); else setCompactOutline(false); }}
                 aria-label="隐藏大纲"
               />
             </div>
@@ -1210,7 +1443,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
                   type="button"
                   className="notes-outline-item"
                   style={{ paddingLeft: `${8 + (h.level - 1) * 12}px` }}
-                  onClick={() => jumpToHeading(i)}
+                  onClick={() => { jumpToHeading(i); if (!wideOutline) setCompactOutline(false); }}
                   title={h.text}
                 >
                   {h.text}
@@ -1226,6 +1459,57 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         accept="image/*"
         onChange={onPickFiles}
       />
+
+      <Modal open={trash !== null} title="笔记回收站" footer={null}
+             onCancel={() => setTrash(null)}>
+        <p>恢复会同步到其他设备。旧笔记中此前已清理的附件可能需要重新下载。</p>
+        {trashBusy && <Spin />}
+        {!trashBusy && !trash?.length && <Empty description="回收站为空" />}
+        {(trash || []).map((item) => (
+          <div key={item.uid} className="conflict-row">
+            <span className="conflict-title">{item.title || '无标题'} · {dayjs(item.deleted_at).format('YYYY-MM-DD HH:mm')}</span>
+            <Button size="small" disabled={trashBusy} onClick={() => restoreTrashNote(item.uid)}>恢复</Button>
+          </div>
+        ))}
+      </Modal>
+
+      {historyUid && <NoteHistory uid={historyUid.uid} revisionId={historyUid.revisionId}
+        onClose={() => setHistoryUid(null)}
+        onRestored={async (note, revisionId) => {
+          applyRestoredNote(note);
+          message.success('已恢复所选版本，恢复前的内容已保留在历史中');
+          if (conflicts.some((item) => item.revision_id === revisionId)) await acknowledgeConflict(revisionId);
+        }} />}
+
+      {linksOpen && current && <NoteLinks uid={current.uid} onClose={() => setLinksOpen(false)}
+        onNavigate={(uid) => { setLinksOpen(false); openNote(uid); }}
+        onInsert={(note) => {
+          const ed = editorRef.current;
+          if (!ed || ed.isDestroyed) { message.error('编辑器尚未准备好'); return; }
+          const href = `#/notes/${note.uid}`;
+          if (ed.state.selection.empty) {
+            ed.chain().focus().insertContent({ type: 'text', text: note.title || '无标题',
+              marks: [{ type: 'link', attrs: { href } }] }).run();
+          } else ed.chain().focus().setLink({ href }).run();
+          setLinksOpen(false);
+        }} />}
+
+      {todoSelection && <NoteToTodo {...todoSelection} onClose={() => setTodoSelection(null)}
+        onCreated={() => { setTodoSelection(null); message.success('待办已创建，可从待办详情返回来源笔记'); }} />}
+
+      {recovery && <DraftRecovery {...recovery}
+        onDiscard={(note) => {
+          clearDraft(localStorage, recovery.note.uid);
+          setRecovery(null);
+          applyRestoredNote(note);
+        }}
+        onRestored={(note, snapshot) => {
+          try { clearDraft(localStorage, note.uid, snapshot); }
+          catch (e) { setDraftError(`草稿已恢复，但本地清理失败：${e.message}`); }
+          setRecovery(null);
+          applyRestoredNote(note);
+          message.success('草稿已恢复，恢复前的内容已保留在历史中');
+        }} />}
 
       {openUid && current && (
         <NoteAiBar

@@ -153,6 +153,7 @@ CREATE TABLE IF NOT EXISTS todos (
     repeat_dom   INTEGER NOT NULL DEFAULT 0, -- 月度目标日 1-31，0=随截止日
     pinned       INTEGER NOT NULL DEFAULT 0, -- 置顶
     source       TEXT NOT NULL DEFAULT 'manual', -- 来源（manual 等）
+    source_note_uid TEXT NOT NULL DEFAULT '',     -- 从笔记创建时的来源，笔记可能已删除
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL,
     completed_at INTEGER                     -- 完成时间
@@ -190,6 +191,12 @@ CREATE TABLE IF NOT EXISTS notes (
     deleted_at INTEGER                            -- 非空即墓碑；参与 LWW 且永不清理
 );
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes (updated_at);
+
+-- 最近访问属于当前设备的使用记录，不参与笔记同步和版本号。
+CREATE TABLE IF NOT EXISTS note_visits (
+    note_uid TEXT PRIMARY KEY,
+    visited_at INTEGER NOT NULL
+);
 
 -- 笔记分组（平铺文件夹）：name 即身份，笔记用 notes.folder 引用。
 -- 空分组也保留（用户可以先建组，再把笔记移进去）；删除分组时笔记移回未分组。
@@ -241,6 +248,7 @@ CREATE TABLE IF NOT EXISTS note_revisions (
     title      TEXT NOT NULL DEFAULT '',
     body       TEXT NOT NULL DEFAULT '',
     tags       TEXT NOT NULL DEFAULT '',
+    folder     TEXT,
     day        TEXT NOT NULL DEFAULT '',
     rev        INTEGER NOT NULL DEFAULT 0,
     rev_at     INTEGER NOT NULL DEFAULT 0,

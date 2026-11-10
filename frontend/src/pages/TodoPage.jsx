@@ -509,7 +509,7 @@ function leadLabel(remindAt, dueAt) {
   return null;
 }
 
-function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, onEndRepeat, busy }) {
+function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, onEndRepeat, onOpenSource, busy }) {
   if (!it) return null;
   const subs = parseSubtasks(it);
   const subDone = subs.filter((s) => s.done).length;
@@ -596,6 +596,9 @@ function TodoDetailDrawer({ it, onClose, onToggle, onEdit, onDelete, onPin, onEn
           <div className="todo-detail-notes">{it.notes}</div>
         </DetailSec>
       )}
+      {it.source_note_uid && <DetailSec label="来源">
+        <Button size="small" onClick={() => onOpenSource(it.source_note_uid)}>打开来源笔记</Button>
+      </DetailSec>}
 
       {subs.length > 0 && (
         <DetailSec label={`子任务 ${subDone}/${subs.length}`}>
@@ -629,7 +632,7 @@ const VIEW_KEYS = [
   { value: 'done', label: '已完成' },
 ];
 
-export default function TodoPage({ initialQ = '', openNew = false }) {
+export default function TodoPage({ initialQ = '', openNew = false, go }) {
   const { message, modal } = AntApp.useApp();
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
@@ -1175,6 +1178,10 @@ export default function TodoPage({ initialQ = '', openNew = false }) {
         onDelete={deleteItem}
         onPin={pinItem}
         onEndRepeat={endRepeatItem}
+        onOpenSource={async (uid) => {
+          try { await api('GET', `/api/notes/${uid}`); go?.(`#/notes/${uid}`); }
+          catch (e) { message.error(`无法打开来源笔记：${e.message}`); }
+        }}
         busy={busy}
       />
     </div>

@@ -2,10 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Popconfirm, Space, Spin, Tag, Tooltip } from 'antd';
 import {
   AimOutlined, CameraOutlined, CloseCircleOutlined, CopyOutlined, FileImageOutlined,
-  PushpinOutlined, ReloadOutlined, ScissorOutlined, TranslationOutlined,
+  FileTextOutlined, PushpinOutlined, ReloadOutlined, ScissorOutlined, TranslationOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
+import { ocrNotePayload } from '../features/notes/ocrNote.js';
 import '../styles/screenshot.css';
 
 /** 工具箱 · 截图 OCR：微信式框选 → 识别文字 → 复制；可把截图钉到桌面置顶。 */
@@ -14,7 +15,7 @@ import '../styles/screenshot.css';
    二次进入直接渲染上次终态、接口回来再校准——进场不闪「不可用」/安装条 */
 let enginesCached = null;
 
-export default function ScreenshotPage() {
+export default function ScreenshotPage({ go }) {
   const { message } = AntApp.useApp();
   const [img, setImg] = useState('');           // data URL
   const [text, setText] = useState('');
@@ -30,6 +31,9 @@ export default function ScreenshotPage() {
   const [ocrErr, setOcrErr] = useState('');
   const [trans, setTrans] = useState('');       // AI 译文（空 = 未翻译）
   const [transBusy, setTransBusy] = useState(false);
+  const [noteBusy, setNoteBusy] = useState(false);
+  const [savedNote, setSavedNote] = useState(null);
+  const savedNoteUid = savedNote?.image === img && savedNote?.text === text ? savedNote.uid : '';
   // null = 未知（首进且接口未回），[] = 确认无引擎
   const [engines, setEngines] = useState(enginesCached);
   const applyEngines = (list) => { enginesCached = list; setEngines(list); };
@@ -47,6 +51,7 @@ export default function ScreenshotPage() {
 
   const applyOcr = (r) => {
     setText(r.text || '');
+    setSavedNote(null);
     setTrans('');   // 原文换了，旧译文跟着作废（别挂着上一张图的译文）
     setEngine(r.engine || '');
     setOcrErr(r.ocr_error || '');
@@ -99,10 +104,12 @@ export default function ScreenshotPage() {
         bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
       }
       const b64 = btoa(bin);
-      const r = await api('POST', '/api/ocr/image', { image: b64 });
-      const url = `data:image/png;base64,${b64}`;
+      const mime = f.type?.startsWith('image/') ? f.type : 'image/png';
+      const url = `data:${mime};base64,${b64}`;
       setImg(url);
+      setText(''); setTrans(''); setSavedNote(null); setOcrErr('');
       readSize(url);
+      const r = await api('POST', '/api/ocr/image', { image: b64 });
       applyOcr(r);
     } catch (err) {
       message.error(err.message || '识别失败');
@@ -138,6 +145,17 @@ export default function ScreenshotPage() {
     } catch {
       message.warning('复制失败，请手动选中');
     }
+  };
+
+  const saveTextAsNote = async () => {
+    if (!img || busy || snipping || noteBusy || savedNoteUid) return;
+    setNoteBusy(true);
+    try {
+      const result = await api('POST', '/api/ocr/save-note', ocrNotePayload(img, text));
+      setSavedNote({ uid: result.note.uid, image: img, text });
+      message.success('截图和识别文字已保存为笔记');
+    } catch (e) { message.error(`保存笔记失败：${e.message}`); }
+    finally { setNoteBusy(false); }
   };
 
   const translateText = async () => {
@@ -336,7 +354,10 @@ export default function ScreenshotPage() {
         <div className="ocr-text card">
           <div className="ocr-text-head">
             <span><FileImageOutlined /> 识别结果</span>
-            <Space size={4}>
+            <Space size={4} wrap>
+              <Button size="small" type="text" icon={<FileTextOutlined />}
+                disabled={!img || busy || snipping || !!savedNoteUid} loading={noteBusy} onClick={saveTextAsNote}>截图存笔记</Button>
+              {savedNoteUid && <Button size="small" type="link" onClick={() => go?.(`#/notes/${savedNoteUid}`)}>打开笔记</Button>}
               <Button size="small" type="text" icon={<TranslationOutlined />}
                 disabled={!text.trim() || transBusy} loading={transBusy}
                 onClick={translateText}>
@@ -355,7 +376,7 @@ export default function ScreenshotPage() {
           <textarea
             className="ocr-textarea"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => { setText(e.target.value); setSavedNote(null); }}
             placeholder="识别出的文字会出现在这里，可编辑后复制"
             spellCheck={false}
           />

@@ -137,11 +137,17 @@
 
 ## C1. 笔记
 
-- 前端：三段式工作台（`features/notes/`）——左分组列表（可拖宽/收起）、中编辑器、右大纲（≥1600 显示）。
+- 前端：三段式工作台（`features/notes/`）——左分组列表（可拖宽/收起、分页加载）、中编辑器、右大纲（宽屏常驻，窄屏按需浮层）。
 - 编辑器：TipTap + `NoteCodeBlock`（lowlight 高亮 + Mermaid 渲染）；粘贴纯文本先过 `lib/markdownPaste.js` 判断是否像 Markdown。
 - 附件：`vigil/notes.py` 内容寻址（sha256 即身份），落 `blobs` + `attachments`（附件按笔记计数）。
-- 版本历史：`note_revisions`；搜索：FTS `search_index`。
+- 版本历史：`note_revisions`，恢复前将当前版本写入历史，并在事务中校验预览的 rev/rev_at/device_id；搜索：FTS `search_index`。
+- 未保存草稿：`features/notes/drafts.js` 按笔记保存在当前 WebView 的本地存储；草稿恢复与当前版本快照在事务中执行，需校验版本标记。旧历史无分组时恢复保留现有分组。
+- 笔记链接：正文使用 `#/notes/<uid>` Markdown 链接，`note_links.py` 跳过代码区提取目标；反向引用按已保存正文查询，导出时转成归档内相对路径。
+- 最近访问存在本机 `note_visits`，不参与同步；笔记创建待办时在 `todos.source_note_uid` 保留来源。截图 OCR 页与识字结果窗复用 `ocr_notes.py`，把截图原图和识别文字一同保存，笔记与附件关联在同一事务中写入。
+- 回收站：笔记墓碑保留正文；与笔记同次删除的附件墓碑受孤儿清理保护，恢复时推进笔记与附件时钟并重计引用。删除前单独移除的附件不恢复；旧版本已清理的字节仍需云端补拉。
+- 导出：`note_export.py` 生成 Markdown、去重附件和元数据/缺失清单，`api/note_exports.py` 负责可取消的后台任务；临时压缩包在下次导出时清理 24 小时前的文件。
 - 同步：随云同步走（见 G1）。
+- 冲突提醒：与远端笔记及历史快照同事务写入 `sync_state`，普通拉取不会清除；用户可按版本 ID 确认处理，历史仍受每篇 20 条上限约束。
 
 ## C2. 小说创作域
 

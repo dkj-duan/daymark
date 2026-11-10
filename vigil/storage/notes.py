@@ -52,7 +52,7 @@ class NotesStorageMixin:
                  1 if pinned else 0, self._note_word_count(body or ""),
                  device_id or "", rev if rev is not None else 1, rev_at,
                  created_at or t, updated_at or t, deleted_at))
-            self._db.commit()
+            self._commit()
         return self.get_note(note_uid)
 
     def get_note(self, uid: str, row_by: str = "uid"):
@@ -60,7 +60,7 @@ class NotesStorageMixin:
                                (uid,), self._note_row)
 
     def update_note(self, uid: str, title=None, body=None, tags=None,
-                    day=None, pinned=None, folder=None) -> dict:
+                    day=None, pinned=None, folder=None, expected=None) -> dict:
         """本地编辑：rev+1、rev_at 走混合逻辑钟。返回更新后的笔记，不存在返回 None。"""
         sets, args = [], []
         if title is not None:
@@ -88,16 +88,19 @@ class NotesStorageMixin:
         if not sets:
             return self.get_note(uid)
         with self._lock:
-            rev_at = self._hlc_next()
-            row = self._db.execute("SELECT rev FROM notes WHERE uid = ?", (uid,)).fetchone()
+            row = self._db.execute(
+                "SELECT rev, rev_at, device_id FROM notes WHERE uid = ? AND deleted_at IS NULL", (uid,)).fetchone()
             if row is None:
                 return None
+            if expected and any(row[key] != value for key, value in expected.items()):
+                raise ValueError("笔记已在别处更新，请比较后再保存")
+            rev_at = self._hlc_next()
             sets += ["rev = ?", "rev_at = ?", "updated_at = ?", "device_id = ?"]
             args += [row["rev"] + 1, rev_at, now_ms(), self.sync_device_id()]
             self._db.execute(f"UPDATE notes SET {', '.join(sets)} WHERE uid = ?",
                              (*args, uid))
-            self._db.commit()
-        return self.get_note(uid)
+            self._commit()
+            return self.get_note(uid)
 
     def delete_note(self, uid: str):
         """删除 = 写墓碑（参与 LWW，同步到哪台都不会复活）。
@@ -111,7 +114,11 @@ class NotesStorageMixin:
             if row is None:
                 return None
             rev_at = self._hlc_next()
-            t = now_ms()
+            last_deleted = self._db.execute(
+                "SELECT MAX(deleted_at) AS t FROM attachments WHERE note_uid = ?", (uid,)
+            ).fetchone()["t"]
+            # 同毫秒单独删除的附件不属于这次删除，恢复时不能误复活。
+            t = max(now_ms(), (last_deleted or 0) + 1)
             with self.transaction():
                 self._db.execute(
                     "UPDATE notes SET deleted_at = ?, rev = rev + 1, rev_at = ?, "
@@ -129,6 +136,42 @@ class NotesStorageMixin:
                         (t, att_rev, self.sync_device_id(), uid))
                     for a in atts:
                         self._blob_ref(a["sha256"], -1)
+        return self.get_note(uid)
+
+    def trashed_notes(self):
+        return self._fetch_all(
+            "SELECT * FROM notes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC",
+            (), self._note_row)
+
+    def restore_deleted_note(self, uid: str):
+        """恢复删除时仍属于笔记的附件；之前单独删除的附件不复活。"""
+        with self.transaction():
+            row = self._db.execute(
+                "SELECT deleted_at FROM notes WHERE uid = ? AND deleted_at IS NOT NULL",
+                (uid,)).fetchone()
+            if row is None:
+                return None
+            deleted_at = row["deleted_at"]
+            device = self.sync_device_id()
+            rev_at = self._hlc_next()
+            t = now_ms()
+            self._db.execute(
+                "UPDATE notes SET deleted_at = NULL, rev = rev + 1, rev_at = ?, "
+                "updated_at = ?, device_id = ? WHERE uid = ?", (rev_at, t, device, uid))
+            attachments = self._db.execute(
+                "SELECT sha256, name FROM attachments WHERE note_uid = ? AND deleted_at = ?",
+                (uid, deleted_at)).fetchall()
+            if attachments:
+                self._db.execute(
+                    "UPDATE attachments SET deleted_at = NULL, rev_at = ?, device_id = ? "
+                    "WHERE note_uid = ? AND deleted_at = ?",
+                    (self._hlc_next(), device, uid, deleted_at))
+                for attachment in attachments:
+                    # 老版本可能已清理 blob 行；重建缺失状态以允许用户从云端拉取。
+                    import os
+                    self.ensure_blob(attachment["sha256"],
+                                     ext=os.path.splitext(attachment["name"] or "")[1])
+                    self._blob_ref(attachment["sha256"], 1)
         return self.get_note(uid)
 
     def _note_filters(self, view: str, q: str, tag: str, args: list) -> str:
@@ -160,7 +203,7 @@ class NotesStorageMixin:
         where = self._note_filters(view, q, tag, args)
         return self._fetch_all(
             f"SELECT * FROM notes WHERE deleted_at IS NULL{where} "
-            "ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?",
+            "ORDER BY pinned DESC, updated_at DESC, uid ASC LIMIT ? OFFSET ?",
             (*args, max(1, int(limit)), max(0, int(offset))), self._note_row)
 
     def count_notes(self, view: str = "all", q: str = None, tag: str = None) -> int:
@@ -261,16 +304,45 @@ class NotesStorageMixin:
             f"SELECT * FROM notes WHERE deleted_at IS NULL AND {cond} "
             "ORDER BY updated_at DESC LIMIT ?", (*cond_args, *args, limit), self._note_row)
 
+    def note_backlinks(self, uid):
+        from ..note_links import linked_note_ids
+        candidates = self._fetch_all(
+            "SELECT uid, title, folder, updated_at, body FROM notes "
+            "WHERE deleted_at IS NULL AND uid != ? AND instr(body, ?) > 0 "
+            "ORDER BY updated_at DESC, uid ASC", (uid, f"#/notes/{uid}"))
+        return [{key: row[key] for key in ("uid", "title", "folder", "updated_at")}
+                for row in candidates if uid in linked_note_ids(row["body"])]
+
+    def touch_note_visit(self, uid):
+        with self.transaction():
+            last = self._db.execute("SELECT MAX(visited_at) AS t FROM note_visits").fetchone()["t"]
+            visited_at = max(now_ms(), (last or 0) + 1)
+            cur = self._db.execute(
+                "INSERT INTO note_visits (note_uid, visited_at) "
+                "SELECT uid, ? FROM notes WHERE uid = ? AND deleted_at IS NULL "
+                "ON CONFLICT(note_uid) DO UPDATE SET visited_at = excluded.visited_at",
+                (visited_at, uid))
+            self._db.execute(
+                "DELETE FROM note_visits WHERE note_uid NOT IN "
+                "(SELECT note_uid FROM note_visits ORDER BY visited_at DESC, note_uid LIMIT 100)")
+            return cur.rowcount > 0
+
+    def recent_notes(self, limit=20):
+        return self._fetch_all(
+            "SELECT n.uid, n.title, n.folder, v.visited_at FROM note_visits v "
+            "JOIN notes n ON n.uid = v.note_uid WHERE n.deleted_at IS NULL "
+            "ORDER BY v.visited_at DESC, v.note_uid LIMIT ?", (limit,))
+
 
     # ---------- 笔记版本（冲突副本） ----------
 
     def add_note_revision(self, note: dict, reason: str = "conflict") -> int:
         with self._lock:
             cur = self._db.execute(
-                "INSERT INTO note_revisions (note_uid, title, body, tags, day, rev, rev_at, "
-                "device_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO note_revisions (note_uid, title, body, tags, folder, day, rev, rev_at, "
+                "device_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (note.get("uid") or "", note.get("title") or "", note.get("body") or "",
-                 note.get("tags") or "", note.get("day") or "",
+                 note.get("tags") or "", note.get("folder"), note.get("day") or "",
                  int(note.get("rev") or 0), int(note.get("rev_at") or 0),
                  note.get("device_id") or "", reason, now_ms()))
             # 每篇上限 20 条，超出删最旧
@@ -279,7 +351,7 @@ class NotesStorageMixin:
                 "SELECT id FROM note_revisions WHERE note_uid = ? "
                 "ORDER BY created_at DESC, id DESC LIMIT 20)",
                 (note.get("uid") or "", note.get("uid") or ""))
-            self._db.commit()
+            self._commit()
             return cur.lastrowid
 
     def note_revisions(self, uid: str, limit: int = 20) -> list:
@@ -295,11 +367,29 @@ class NotesStorageMixin:
     def get_note_revision(self, rid: int):
         return self._fetch_one("SELECT * FROM note_revisions WHERE id = ?", (rid,))
 
-    def restore_note_revision(self, rid: int):
+    def recover_note_draft(self, uid, snapshot, expected):
+        """以预览时的版本为前提恢复草稿，保留被替换的已保存内容。"""
+        with self.transaction():
+            current = self.get_note(uid)
+            if not current or current["deleted"]:
+                return None
+            if any(current[key] != value for key, value in expected.items()):
+                raise ValueError("笔记在预览后发生变化，请刷新后重新比较")
+            self.add_note_revision(current, reason="before_draft_recovery")
+            return self.update_note(uid, **snapshot)
+
+    def restore_note_revision(self, rid: int, expected=None):
         """把旧版本内容恢复为一次新的本地编辑（rev/rev_at 继续走本机时钟）。"""
-        rev = self.get_note_revision(rid)
-        if not rev:
-            return None
-        return self.update_note(rev["note_uid"], title=rev["title"], body=rev["body"],
-                                tags=rev["tags"], day=rev["day"])
+        with self.transaction():
+            rev = self.get_note_revision(rid)
+            if not rev:
+                return None
+            current = self.get_note(rev["note_uid"])
+            if not current or current["deleted"]:
+                return None
+            if expected and any(current[key] != value for key, value in expected.items()):
+                raise ValueError("笔记在预览后发生变化，请刷新后重新比较")
+            self.add_note_revision(current, reason="before_restore")
+            return self.update_note(rev["note_uid"], title=rev["title"], body=rev["body"],
+                                    tags=rev["tags"], folder=rev["folder"], day=rev["day"])
 

@@ -7,12 +7,14 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.fixture_http import Fixture
 from vigil import notes as notes_mod
+from vigil import note_export
 from vigil.api import Api, ApiError
 from vigil.app import VigilApp, VigilServer
 from vigil.notify import Notifier
@@ -53,6 +55,8 @@ class NoteStorageTest(unittest.TestCase):
         self.assertTrue(self.s.get_note(n["uid"])["deleted"])
         self.assertEqual(self.s.count_notes(), 0)
         self.assertIsNone(self.s.delete_note(n["uid"]))   # 再删幂等
+        self.assertIsNone(self.s.update_note(n["uid"], body="迟到的保存"))
+        self.assertEqual(self.s.get_note(n["uid"])["body"], "")
 
     def test_note_groups_and_folder(self):
         a = self.s.add_note(title="A", folder="  运维  ")
@@ -109,8 +113,40 @@ class NoteStorageTest(unittest.TestCase):
         self.assertEqual(restored["title"], "v24")
         self.assertEqual(restored["rev"], 2)   # 恢复是一次新的本机写
 
-    def test_delete_note_releases_refs_and_purge_frees_disk(self):
-        """删笔记要递减附件 refs；设置页的"清理未引用附件"要能把本机字节放掉。"""
+    def test_old_revision_without_folder_keeps_current_folder(self):
+        note = self.s.add_note(folder="现有分组")
+        rid = self.s.add_note_revision({"uid": note["uid"], "body": "旧内容"})
+        restored = self.s.restore_note_revision(rid)
+        self.assertEqual(restored["folder"], "现有分组")
+
+    def test_restore_preserves_current_content_as_revision(self):
+        note = self.s.add_note(title="当前", body="不可丢失")
+        rid = self.s.add_note_revision({**note, "title": "旧版", "body": "旧内容"})
+        self.s.restore_note_revision(rid)
+        revisions = self.s.note_revisions(note["uid"])
+        self.assertEqual((revisions[0]["title"], revisions[0]["body"], revisions[0]["reason"]),
+                         ("当前", "不可丢失", "before_restore"))
+        self.s.restore_note_revision(revisions[0]["id"])
+        self.assertEqual(self.s.get_note(note["uid"])["body"], "不可丢失")
+
+    def test_restore_rolls_back_snapshot_if_update_fails(self):
+        note = self.s.add_note(body="当前")
+        rid = self.s.add_note_revision({**note, "body": "旧版"})
+        with mock.patch.object(self.s, "update_note", side_effect=RuntimeError("写入失败")):
+            with self.assertRaises(RuntimeError):
+                self.s.restore_note_revision(rid)
+        self.assertEqual(len(self.s.note_revisions(note["uid"])), 1)
+        self.assertEqual(self.s.get_note(note["uid"])["body"], "当前")
+
+    def test_restore_revision_does_not_modify_deleted_note(self):
+        note = self.s.add_note(body="当前")
+        rid = self.s.add_note_revision({**note, "body": "旧版"})
+        deleted = self.s.delete_note(note["uid"])
+        self.assertIsNone(self.s.restore_note_revision(rid))
+        self.assertEqual(self.s.get_note(note["uid"])["rev"], deleted["rev"])
+
+    def test_trash_keeps_attachments_and_restore(self):
+        """回收站附件不能被孤儿清理删除；恢复后重新计引用。"""
         n = self.s.add_note(title="带图")
         data = b"PNGDATA" * 10
         blob, _ = notes_mod.ingest_bytes(self.s, data, "a.png")
@@ -121,16 +157,97 @@ class NoteStorageTest(unittest.TestCase):
 
         self.s.delete_note(n["uid"])
         self.assertEqual(self.s.get_blob(blob["sha256"])["refs"], 0, "删笔记必须递减 refs")
+        self.assertIn(blob["sha256"], [b["sha256"] for b in self.s.pending_upload_blobs()])
         self.assertEqual(self.s.note_attachments(n["uid"]), [], "附件跟着笔记进墓碑")
-        self.assertEqual(notes_mod.orphan_stats(self.s),
-                         {"count": 1, "bytes": len(data)})
+        self.assertEqual(notes_mod.orphan_stats(self.s), {"count": 0, "bytes": 0})
 
         r = notes_mod.purge_orphans(self.s)
-        self.assertEqual(r["count"], 1)
-        self.assertEqual(r["bytes"], len(data))
-        self.assertIsNone(self.s.get_blob(blob["sha256"]), "清完不该留孤儿行")
-        self.assertFalse(os.path.isfile(path), "本机字节要真的删掉")
-        self.assertEqual(notes_mod.orphan_stats(self.s), {"count": 0, "bytes": 0})
+        self.assertEqual(r["count"], 0)
+        self.assertTrue(os.path.isfile(path))
+        self.assertEqual([row["uid"] for row in self.s.trashed_notes()], [n["uid"]])
+        restored = self.s.restore_deleted_note(n["uid"])
+        self.assertFalse(restored["deleted"])
+        self.assertEqual(self.s.get_blob(blob["sha256"])["refs"], 1)
+        self.assertEqual(len(self.s.note_attachments(n["uid"])), 1)
+
+    def test_trash_does_not_restore_previously_deleted_attachment(self):
+        note = self.s.add_note()
+        blob, _ = notes_mod.ingest_bytes(self.s, b"old attachment", "old.png")
+        att = self.s.add_attachment(note["uid"], blob["sha256"])
+        with mock.patch("vigil.storage.notes.now_ms", return_value=1), \
+             mock.patch("vigil.storage.blobs.now_ms", return_value=1):
+            self.s.delete_attachment(att["id"])
+            self.s.delete_note(note["uid"])
+        self.s.restore_deleted_note(note["uid"])
+        self.assertEqual(self.s.note_attachments(note["uid"]), [])
+
+    def test_trash_arriving_on_new_device_keeps_attachment_metadata(self):
+        note = self.s.add_note(title="跨设备")
+        blob, _ = notes_mod.ingest_bytes(self.s, b"image bytes", "a.png")
+        self.s.add_attachment(note["uid"], blob["sha256"], kind="image")
+        self.s.delete_note(note["uid"])
+        snapshot = self.s.snapshot_rows()
+        other = Storage(os.path.join(self.d, "other.db"))
+        try:
+            other.apply_remote_note(snapshot["notes"][0])
+            other.apply_remote_attachment(snapshot["attachments"][0])
+            self.assertEqual(len(other.note_attachments(note["uid"], include_deleted=True)), 1)
+            other.restore_deleted_note(note["uid"])
+            self.assertEqual(len(other.note_attachments(note["uid"])), 1)
+            self.assertEqual(other.get_blob(blob["sha256"])["refs"], 1)
+            self.assertNotEqual(other.get_blob(blob["sha256"])["download_state"], "present")
+        finally:
+            other.close()
+
+    def test_restore_recreates_previously_purged_blob_metadata(self):
+        note = self.s.add_note()
+        blob, _ = notes_mod.ingest_bytes(self.s, b"old image", "old.png")
+        self.s.add_attachment(note["uid"], blob["sha256"], name="old.png")
+        self.s.delete_note(note["uid"])
+        self.s.delete_blobs([blob["sha256"]])  # 模拟升级前已执行的清理
+        self.s.restore_deleted_note(note["uid"])
+        restored_blob = self.s.get_blob(blob["sha256"])
+        self.assertEqual((restored_blob["refs"], restored_blob["download_state"], restored_blob["ext"]),
+                         (1, "missing", ".png"))
+
+    def test_export_markdown_with_deduplicated_and_missing_attachments(self):
+        import zipfile
+        from urllib.parse import quote
+        blob, _ = notes_mod.ingest_bytes(self.s, b"shared image", "a.png")
+        missing, _ = notes_mod.ingest_bytes(self.s, b"missing image", "b.png")
+        one = self.s.add_note(title="同名/标题", folder="项目", tags="工作",
+                              body=f"![图](/api/notes/file/{blob['sha256']})")
+        two = self.s.add_note(title="同名/标题", body="正文")
+        three = self.s.add_note(title="同名/标题", body="另一篇")
+        self.s.update_note(one["uid"], body=one["body"] + f"\n[关联](#/notes/{three['uid']})")
+        for n in (one, two, three):
+            self.s.add_attachment(n["uid"], blob["sha256"], name="a.png")
+        self.s.add_attachment(one["uid"], missing["sha256"], name="b.png")
+        os.remove(notes_mod.blob_abspath(self.s, missing))
+        self.s.delete_note(two["uid"])
+        out = os.path.join(self.d, "notes.zip")
+        report = note_export.export_notes(self.s, out)
+        with zipfile.ZipFile(out) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(len(manifest["notes"]), 2)
+            exported = next(n for n in manifest["notes"] if n["uid"] == one["uid"])
+            self.assertEqual(exported["folder"], "项目")
+            self.assertEqual(len({n["path"] for n in manifest["notes"]}), 2)
+            self.assertEqual(len(manifest["missing_attachments"]), 1)
+            self.assertIn(f"attachments/{blob['sha256']}.png", archive.namelist())
+            content = archive.read(exported["path"]).decode("utf-8")
+            self.assertIn(f"attachments/{blob['sha256']}.png", content)
+            self.assertNotIn("/api/notes/file/", content)
+            target = next(n for n in manifest["notes"] if n["uid"] == three["uid"])
+            self.assertIn(f"[关联]({quote(target['path'])})", content)
+        self.assertEqual(report["missing"], 1)
+        self.assertEqual(report["attachments"], 1)
+
+    def test_export_can_be_cancelled(self):
+        self.s.add_note(body="内容")
+        with self.assertRaises(InterruptedError):
+            note_export.export_notes(self.s, os.path.join(self.d, "cancel.zip"),
+                                     should_stop=lambda: True)
 
     def test_purge_keeps_referenced_and_survives_resync(self):
         """还在用的附件一个字节都不能动；同名内容从别的设备同步回来要能重建行。"""
@@ -139,8 +256,8 @@ class NoteStorageTest(unittest.TestCase):
         self.s.add_attachment(keep["uid"], kb["sha256"])
         gone = self.s.add_note(title="要删")
         gb, _ = notes_mod.ingest_bytes(self.s, b"gone-gone", "g.png")
-        self.s.add_attachment(gone["uid"], gb["sha256"])
-        self.s.delete_note(gone["uid"])
+        att = self.s.add_attachment(gone["uid"], gb["sha256"])
+        self.s.delete_attachment(att["id"])
 
         r = notes_mod.purge_orphans(self.s)
         self.assertEqual(r["count"], 1)
@@ -207,6 +324,240 @@ class NoteApiTest(unittest.TestCase):
 
         _, d = self.call("POST", f"/api/notes/{uid_a}/revisions/{rev_id}/restore")
         self.assertEqual(d["note"]["body"], "a1")
+
+    def test_restore_revision_rejects_stale_preview(self):
+        note = self.storage.add_note(body="预览时")
+        rid = self.storage.add_note_revision({**note, "body": "历史"})
+        self.storage.update_note(note["uid"], body="其他设备的新内容")
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", f"/api/notes/{note['uid']}/revisions/{rid}/restore",
+                      {"expected_rev": note["rev"]})
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(self.storage.get_note(note["uid"])["body"], "其他设备的新内容")
+        self.assertEqual(len(self.storage.note_revisions(note["uid"])), 1)
+
+    def test_restore_checks_revision_clock_even_when_revision_number_matches(self):
+        note = self.storage.add_note(body="预览时")
+        rid = self.storage.add_note_revision({**note, "body": "历史"})
+        self.storage.update_note(note["uid"], body="并发内容")
+        self.storage._db.execute("UPDATE notes SET rev = ? WHERE uid = ?", (note["rev"], note["uid"]))
+        self.storage._db.commit()
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", f"/api/notes/{note['uid']}/revisions/{rid}/restore", {
+                "expected_rev": note["rev"], "expected_rev_at": note["rev_at"],
+                "expected_device_id": note["device_id"]})
+        self.assertEqual(ctx.exception.status, 409)
+
+    def test_recover_draft_saves_current_and_rejects_stale_base(self):
+        note = self.storage.add_note(title="当前", body="服务端", folder="原分组")
+        uid = note["uid"]
+        payload = {"title": "草稿", "body": "本机未保存", "tags": "", "folder": "",
+                   "expected_rev": note["rev"], "expected_rev_at": note["rev_at"],
+                   "expected_device_id": note["device_id"]}
+        self.storage.update_note(uid, body="新内容")
+        with self.assertRaises(ApiError) as ctx:
+            self.call("POST", f"/api/notes/{uid}/draft/restore", payload)
+        self.assertEqual(ctx.exception.status, 409)
+        latest = self.storage.get_note(uid)
+        payload.update(expected_rev=latest["rev"], expected_rev_at=latest["rev_at"],
+                       expected_device_id=latest["device_id"])
+        _, result = self.call("POST", f"/api/notes/{uid}/draft/restore", payload)
+        self.assertEqual(result["note"]["body"], "本机未保存")
+        self.assertEqual(self.storage.note_revisions(uid)[0]["body"], "新内容")
+        self.assertEqual(self.storage.note_revisions(uid)[0]["folder"], "原分组")
+        restored = self.storage.restore_note_revision(self.storage.note_revisions(uid)[0]["id"])
+        self.assertEqual(restored["folder"], "原分组")
+
+    def test_save_rejects_newer_remote_version(self):
+        note = self.storage.add_note(body="打开时")
+        self.storage.update_note(note["uid"], body="同步的新内容")
+        with self.assertRaises(ApiError) as ctx:
+            self.call("PUT", f"/api/notes/{note['uid']}", {
+                "body": "未保存的编辑", "expected_rev": note["rev"],
+                "expected_rev_at": note["rev_at"], "expected_device_id": note["device_id"]})
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(self.storage.get_note(note["uid"])["body"], "同步的新内容")
+
+    def test_trash_restore_api(self):
+        _, result = self.call("POST", "/api/notes", {"title": "恢复测试"})
+        uid = result["note"]["uid"]
+        self.call("DELETE", f"/api/notes/{uid}")
+        _, result = self.call("GET", "/api/notes/trash")
+        self.assertEqual([n["uid"] for n in result["items"]], [uid])
+        _, result = self.call("POST", f"/api/notes/{uid}/trash/restore")
+        self.assertFalse(result["note"]["deleted"])
+        self.assertEqual(self.call("GET", "/api/notes/trash")[1]["items"], [])
+
+    def test_export_job_completes_and_exposes_result(self):
+        from vigil.api.jobs import job_get
+        self.storage.add_note(title="导出", body="内容")
+        _, result = self.call("POST", "/api/notes/export")
+        job_id = result["job_id"]
+        job_get(job_id)["thread"].join(timeout=10)
+        _, status = self.call("GET", f"/api/notes/export/{job_id}")
+        self.assertEqual(status["status"], "done")
+        self.assertEqual(status["result"]["notes"], 1)
+        self.assertTrue(os.path.isfile(job_get(job_id)["path"]))
+        with self.assertRaises(ApiError):
+            self.call("GET", "/api/notes/export/00000000000000000000000000000000")
+
+    def test_export_job_cancellation_removes_partial_file(self):
+        from vigil.api.jobs import job_get
+        entered = threading.Event()
+        release = threading.Event()
+        def slow_export(storage, path, should_stop, progress):
+            with open(path, "wb") as output:
+                output.write(b"partial")
+            entered.set()
+            self.assertTrue(release.wait(5))
+            self.assertTrue(should_stop())
+            raise InterruptedError("取消")
+        with mock.patch("vigil.api.note_exports.note_export.export_notes", side_effect=slow_export):
+            _, result = self.call("POST", "/api/notes/export")
+            job_id = result["job_id"]
+            self.assertTrue(entered.wait(5))
+            self.call("POST", f"/api/notes/export/{job_id}/cancel")
+            release.set()
+            job_get(job_id)["thread"].join(timeout=5)
+        self.assertEqual(job_get(job_id)["status"], "cancelled")
+        self.assertFalse(os.path.exists(job_get(job_id)["path"]))
+
+    def test_search_excerpt_includes_late_match_and_code(self):
+        body = "前文 " * 100 + "\n```python\nrare_needle = 42\n```"
+        self.storage.add_note(title="代码笔记", body=body)
+        _, result = self.call("GET", "/api/notes", query={"q": ["rare_needle"]})
+        self.assertEqual(result["total"], 1)
+        self.assertIn("rare_needle", result["items"][0]["excerpt"])
+
+    def test_backlinks_follow_uid_ignore_code_and_deleted_sources(self):
+        target = self.storage.add_note(title="目标")
+        uid = target["uid"]
+        source = self.storage.add_note(title="来源", body=f"[旧标题](#/notes/{uid})")
+        self.storage.add_note(title="代码", body=f"```md\n[目标](#/notes/{uid})\n```\n`[目标](#/notes/{uid})`")
+        deleted = self.storage.add_note(title="已删除", body=f"[目标](#/notes/{uid})")
+        self.storage.delete_note(deleted["uid"])
+        self.storage.update_note(uid, title="新标题")
+        _, result = self.call("GET", f"/api/notes/{uid}/backlinks")
+        self.assertEqual([item["uid"] for item in result["items"]], [source["uid"]])
+        self.storage.update_note(source["uid"], body="链接已移除")
+        self.assertEqual(self.call("GET", f"/api/notes/{uid}/backlinks")[1]["items"], [])
+
+    def test_note_link_parser_skips_images_and_fenced_or_inline_code(self):
+        from vigil.note_links import linked_note_ids
+        uid = "12345678-1234-1234-1234-123456789abc"
+        text = (f"![图片](#/notes/{uid})\n~~~md\n[围栏](#/notes/{uid})\n~~~\n"
+                f"`[行内](#/notes/{uid})`\n")
+        self.assertEqual(linked_note_ids(text), set())
+        self.assertEqual(linked_note_ids(text + f"[带\\]括号](#/notes/{uid})"), {uid})
+
+    def test_note_list_paginates_without_omitting_large_library(self):
+        for i in range(205):
+            self.storage.add_note(title=f"笔记 {i}")
+        pages = [self.call("GET", "/api/notes", query={"page": [str(page)], "page_size": ["100"]})[1]
+                 for page in (1, 2, 3)]
+        self.assertEqual([len(page["items"]) for page in pages], [100, 100, 5])
+        self.assertEqual(pages[0]["total"], 205)
+        self.assertEqual(len({n["uid"] for page in pages for n in page["items"]}), 205)
+
+    def test_recent_notes_are_local_reads_not_edits_and_exclude_deleted(self):
+        note = self.storage.add_note(title="最初标题")
+        uid = note["uid"]
+        self.call("POST", f"/api/notes/{uid}/visit")
+        self.assertEqual(self.storage.get_note(uid)["rev"], note["rev"])
+        self.storage.update_note(uid, title="新标题")
+        _, recent = self.call("GET", "/api/notes/recent")
+        self.assertEqual([(n["uid"], n["title"]) for n in recent["items"]], [(uid, "新标题")])
+        self.storage.delete_note(uid)
+        self.assertEqual(self.call("GET", "/api/notes/recent")[1]["items"], [])
+        with self.assertRaises(ApiError):
+            self.call("POST", f"/api/notes/{uid}/visit")
+
+    def test_recent_visits_remain_ordered_in_same_millisecond(self):
+        first = self.storage.add_note(title="第一篇")
+        second = self.storage.add_note(title="第二篇")
+        with mock.patch("vigil.storage.notes.now_ms", return_value=42):
+            self.storage.touch_note_visit(first["uid"])
+            self.storage.touch_note_visit(second["uid"])
+            self.storage.touch_note_visit(first["uid"])
+        self.assertEqual([n["uid"] for n in self.storage.recent_notes()],
+                         [first["uid"], second["uid"]])
+
+    def test_create_todo_from_note_retains_source(self):
+        note = self.storage.add_note(title="项目纪要", body="准备材料")
+        uid = note["uid"]
+        _, result = self.call("POST", f"/api/notes/{uid}/todos", {
+            "title": "准备材料", "notes": "准备材料的细节"})
+        item = result["item"]
+        self.assertEqual((item["source"], item["source_note_uid"], item["notes"]),
+                         ("note", uid, "准备材料的细节"))
+        self.assertEqual(self.storage.get_todo(item["id"])["source_note_uid"], uid)
+        self.storage.delete_note(uid)
+        with self.assertRaises(ApiError):
+            self.call("POST", f"/api/notes/{uid}/todos", {"title": "不能创建"})
+
+    def test_ocr_note_saves_image_and_full_edited_text(self):
+        import base64
+        image = b"\x89PNG\r\n\x1a\nexample-image"
+        text = "修改后的文字\n第二行"
+        _, result = self.call("POST", "/api/ocr/save-note", {
+            "image": base64.b64encode(image).decode("ascii"), "text": text})
+        note = self.storage.get_note(result["note"]["uid"])
+        attachments = self.storage.note_attachments(note["uid"])
+        self.assertEqual(len(attachments), 1)
+        self.assertIn(text, note["body"])
+        self.assertIn(f"/api/notes/file/{attachments[0]['sha256']}", note["body"])
+        with open(notes_mod.blob_abspath(self.storage, self.storage.get_blob(attachments[0]["sha256"])), "rb") as saved:
+            self.assertEqual(saved.read(), image)
+
+    def test_ocr_note_rolls_back_note_if_attachment_fails(self):
+        from vigil import ocr_notes
+        with mock.patch.object(self.storage, "add_attachment", side_effect=RuntimeError("附件失败")):
+            with self.assertRaises(RuntimeError):
+                ocr_notes.save_ocr_note(self.storage, b"\x89PNG\r\n\x1a\nimage", "文字")
+        self.assertEqual(self.storage.count_notes(), 0)
+
+    def test_ocr_note_rejects_invalid_image(self):
+        import base64
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/ocr/save-note", {
+                "image": base64.b64encode(b"not-image").decode("ascii"), "text": "文字"})
+
+    def test_ocr_note_can_save_image_without_recognized_text(self):
+        import base64
+        image = b"\x89PNG\r\n\x1a\nempty-result-image"
+        _, result = self.call("POST", "/api/ocr/save-note", {
+            "image": base64.b64encode(image).decode("ascii"), "text": ""})
+        self.assertEqual(result["note"]["title"], "截图识字")
+        self.assertEqual(len(result["note"]["attachments"]), 1)
+
+    def test_desktop_ocr_bridge_saves_real_note(self):
+        from vigil import ocr_notes
+        from vigil.desktop.ocr_panel import _PanelApi
+        from vigil.tools import ocr_tools
+        ocr_tools.set_ocr_note_saver(lambda image, text: ocr_notes.save_ocr_note(self.storage, image, text))
+        self.addCleanup(ocr_tools.set_ocr_note_saver, None)
+        result = _PanelApi("原文", "", b"\x89PNG\r\n\x1a\nbridge-image").save_note("编辑后")
+        self.assertTrue(result["ok"])
+        note = self.storage.get_note(result["uid"])
+        self.assertIn("编辑后", note["body"])
+        self.assertEqual(len(self.storage.note_attachments(note["uid"])), 1)
+
+    def test_ocr_note_preserves_large_original_and_recreates_missing_blob(self):
+        from vigil import ocr_notes
+        image = b"\x89PNG\r\n\x1a\n" + b"x" * (600 * 1024)
+        with mock.patch.object(notes_mod, "_convert_webp_inplace") as convert:
+            first = ocr_notes.save_ocr_note(self.storage, image, "首次")
+            blob = self.storage.get_blob(self.storage.note_attachments(first["uid"])[0]["sha256"])
+            path = notes_mod.blob_abspath(self.storage, blob)
+            os.remove(path)
+            self.storage.set_blob_download(blob["sha256"], "missing")
+            second = ocr_notes.save_ocr_note(self.storage, image, "再次")
+            convert.assert_not_called()
+        self.assertEqual(self.storage.get_blob(blob["sha256"])["download_state"], "present")
+        self.assertEqual(self.storage.get_blob(blob["sha256"])["refs"], 2)
+        self.assertEqual(len(self.storage.note_attachments(second["uid"])), 1)
+        with open(path, "rb") as saved:
+            self.assertEqual(saved.read(), image)
 
     def test_note_crud_flow(self):
         _, d = self.call("POST", "/api/notes", {"title": "会议", "body": "要点",
@@ -281,6 +632,13 @@ class NoteApiTest(unittest.TestCase):
         with self.assertRaises(ApiError):
             self.call("POST", "/api/settings", {"sync": {"space_id": "bad space!"}})
 
+    def test_conflict_ack_is_scoped_to_revision(self):
+        self.storage.append_sync_conflicts([
+            {"uid": "a", "title": "A", "revision_id": 1},
+            {"uid": "b", "title": "B", "revision_id": 2}])
+        self.call("POST", "/api/sync/conflicts/1/ack")
+        self.assertEqual([c["revision_id"] for c in self.call("GET", "/api/sync/status")[1]["conflicts"]], [2])
+
     def test_export_includes_notes(self):
         self.call("POST", "/api/notes", {"title": "导出我"})
         _, d = self.call("GET", "/api/export", query={"format": ["json"]})
@@ -305,6 +663,7 @@ class NoteHttpTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.scheduler.stop()
         cls.storage.close()
 
@@ -322,6 +681,35 @@ class NoteHttpTest(unittest.TestCase):
             headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req) as r:
             return r.status, json.load(r)
+
+    def test_export_download_http(self):
+        import zipfile
+        from vigil.api.jobs import job_get
+        req = urllib.request.Request(self.url("/api/notes/export"), method="POST",
+                                     data=b"{}", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as response:
+            job_id = json.load(response)["job_id"]
+        job_get(job_id)["thread"].join(timeout=10)
+        with urllib.request.urlopen(self.url(f"/api/notes/export/{job_id}/download")) as response:
+            self.assertEqual(response.headers.get_content_type(), "application/zip")
+            self.assertIn("attachment", response.headers["Content-Disposition"])
+            with zipfile.ZipFile(io.BytesIO(response.read())) as archive:
+                self.assertIn("manifest.json", archive.namelist())
+
+    def test_ocr_note_image_round_trip_over_http(self):
+        import base64
+        image = b"\x89PNG\r\n\x1a\nocr-http-image"
+        payload = json.dumps({"image": base64.b64encode(image).decode("ascii"),
+                              "text": "识别后修改的文字"}).encode("utf-8")
+        request = urllib.request.Request(self.url("/api/ocr/save-note"), method="POST", data=payload,
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request) as response:
+            result = json.load(response)
+        note = result["note"]
+        self.assertIn("识别后修改的文字", note["body"])
+        self.assertEqual(len(note["attachments"]), 1)
+        with urllib.request.urlopen(self.url(note["attachments"][0]["url"])) as response:
+            self.assertEqual(response.read(), image)
 
     def test_upload_download_range_flow(self):
         data = bytes(range(256)) * 64            # 16KB，跨多个 1MiB 块以下的普通量

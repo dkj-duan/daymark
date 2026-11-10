@@ -103,7 +103,7 @@
 .ocr-preview-foot .ant-tag { margin: 0 !important; }
 
 .ocr-text-head {
-  flex: none; display: flex; align-items: center; justify-content: space-between;
+  flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px;
   padding: 6px 10px 6px 12px; font-weight: 600; font-size: 13px;
   border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
 }

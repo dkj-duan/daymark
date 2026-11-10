@@ -124,17 +124,19 @@ def purge_orphans(storage) -> dict:
     sha256 推出来，不依赖这里被删掉的行，所以清完不会让云端变成孤儿。
     """
     freed, removed = 0, []
-    for r in storage.unreferenced_blobs():
-        path = blob_abspath(storage, r)
-        try:
-            if path and os.path.isfile(path):
-                freed += os.path.getsize(path)
-                os.remove(path)
-        except OSError:
-            log.exception("删除未引用附件失败：%s", path)
-            continue          # 文件没删成就别把行也删了，否则下次再也扫不到
-        removed.append(r["sha256"])
-    return {"count": storage.delete_blobs(removed), "bytes": freed}
+    # 防止扫描后、删文件前，另一线程恢复笔记或重新引用同一附件。
+    with storage._lock:
+        for r in storage.unreferenced_blobs():
+            path = blob_abspath(storage, r)
+            try:
+                if path and os.path.isfile(path):
+                    freed += os.path.getsize(path)
+                    os.remove(path)
+            except OSError:
+                log.exception("删除未引用附件失败：%s", path)
+                continue          # 文件没删成就别把行也删了，否则下次再也扫不到
+            removed.append(r["sha256"])
+        return {"count": storage.delete_blobs(removed), "bytes": freed}
 
 
 def tmp_dir(storage) -> str:
@@ -202,11 +204,11 @@ def _convert_webp_inplace(tmp_path: str, name: str) -> str:
     return f"{root or 'image'}.webp"
 
 
-def ingest_tmp(storage, tmp_path: str, name: str = "") -> tuple:
+def ingest_tmp(storage, tmp_path: str, name: str = "", convert_images=True) -> tuple:
     """把 app.py 流式落盘的临时文件收进库：hash -> 去重 -> os.replace 归位。
     返回 (blob_dict, created)。tmp 是服务自己写的临时文件，replace 搬走没有副作用。"""
     name = os.path.basename(str(name or ""))[:255]
-    if _webp_eligible(tmp_path, name):    # 大图默认转 WebP：tmp 是服务自己的文件，可改写
+    if convert_images and _webp_eligible(tmp_path, name):
         name = _convert_webp_inplace(tmp_path, name)
     size = os.path.getsize(tmp_path)
     sha = hash_file(tmp_path)
@@ -217,12 +219,19 @@ def ingest_tmp(storage, tmp_path: str, name: str = "") -> tuple:
     mime = sniff_mime(head, name)
     rel = blob_rel_path(sha, ext)
     full = safe_abspath(data_dir_of(storage), rel)
-    if not exist or not exist["rel_path"]:
+    if exist and exist["rel_path"]:
+        rel = exist["rel_path"]
+        full = safe_abspath(data_dir_of(storage), rel)
+    if not full:
+        raise ValueError("附件路径无效")
+    if not os.path.isfile(full):
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        if not os.path.isfile(full):
-            os.replace(tmp_path, full)   # 归位后 tmp 就不存在了，size 要在替换前取
+        os.replace(tmp_path, full)   # 已登记但缺字节时也要恢复文件
     blob = storage.ensure_blob(sha, size=size, mime=mime, ext=ext, rel_path=rel,
                                download_state="present")
+    if blob["download_state"] != "present":
+        storage.set_blob_download(sha, "present")
+        blob = storage.get_blob(sha)
     if os.path.isfile(tmp_path):
         try:
             os.remove(tmp_path)   # 命中去重时 tmp 还在，清掉
@@ -234,13 +243,13 @@ def ingest_tmp(storage, tmp_path: str, name: str = "") -> tuple:
     return blob, created
 
 
-def ingest_bytes(storage, data: bytes, name: str = "") -> tuple:
+def ingest_bytes(storage, data: bytes, name: str = "", convert_images=True) -> tuple:
     """内存里的小文件（测试 / 桥接口）：先落 tmp 再走统一管道。"""
     import uuid
     tmp = os.path.join(tmp_dir(storage), f"up-{uuid.uuid4().hex}.part")
     with open(tmp, "wb") as f:
         f.write(data)
-    return ingest_tmp(storage, tmp, name)
+    return ingest_tmp(storage, tmp, name, convert_images=convert_images)
 
 
 def ingest_path(storage, path: str, name: str = None) -> tuple:

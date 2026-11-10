@@ -189,6 +189,8 @@ class Storage(
         self._add_column("reports", "meta", "TEXT NOT NULL DEFAULT ''")
         # 笔记分组：老库补列；新表 note_groups 由 SCHEMA 的 IF NOT EXISTS 建
         self._add_column("notes", "folder", "TEXT NOT NULL DEFAULT ''")
+        # 旧历史没有分组快照，NULL 表示恢复时保留当前分组。
+        self._add_column("note_revisions", "folder", "TEXT")
         for col in ("style", "length_type", "agent_note", "pov"):
             self._add_column("novels", col, "TEXT NOT NULL DEFAULT ''")
         # 倒数日：循环与农历（老库补列后默认不循环、公历，行为与之前一致）
@@ -218,6 +220,7 @@ class Storage(
         # _rebuild_entry_ref_index（探测重复后才建，绝不删用户数据）。
         self._rebuild_entry_ref_index()
         self._add_column("todos", "repeat_dom", "INTEGER NOT NULL DEFAULT 0")
+        self._add_column("todos", "source_note_uid", "TEXT NOT NULL DEFAULT ''")
         self._backfill_clipboard_image_kind()
         # 文件库元数据列：老库（这些列进 CREATE 之前建的）补列
         for col, ddl in (("desc", "TEXT NOT NULL DEFAULT ''"),
