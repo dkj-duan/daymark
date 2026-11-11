@@ -4,7 +4,7 @@ import { Button, Empty, Popover, Spin } from 'antd';
 import { HistoryOutlined } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 
-export default function RecentNotes({ onOpen }) {
+export default function RecentNotes({ onOpen, size = "small" }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -27,7 +27,7 @@ export default function RecentNotes({ onOpen }) {
           <span>{item.title || '无标题'}</span><small>{item.folder || '未分组'}</small>
         </button>)}
       </div>}>
-      <Button size="small" icon={<HistoryOutlined />}>最近访问</Button>
+      <Button size={size} icon={<HistoryOutlined />}>最近访问</Button>
     </Popover>
   );
 }

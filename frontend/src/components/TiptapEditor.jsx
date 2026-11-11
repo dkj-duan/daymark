@@ -18,6 +18,8 @@ import Placeholder from '@tiptap/extension-placeholder';
 import { Markdown } from 'tiptap-markdown';
 import { NoteCodeBlock, lowlight } from './NoteCodeBlock.jsx';
 import { looksLikeMarkdown } from '../lib/markdownPaste.js';
+import { handleEditorLinkClick } from '../lib/editorLinks.js';
+import { message } from 'antd';
 import {
   BoldOutlined, ItalicOutlined, StrikethroughOutlined, UndoOutlined, RedoOutlined,
   MenuOutlined, OrderedListOutlined, CheckSquareOutlined, BlockOutlined,
@@ -91,15 +93,17 @@ export default function TiptapEditor({
     editorProps: {
       attributes: { class: 'ntt-prose' },
       handleDOMEvents: {
-        click: (view, event) => {
-          if (!event.ctrlKey && !event.metaKey) return false;
-          const link = event.target.closest?.('a');
-          const match = link?.getAttribute('href')?.match(/^#\/notes\/([\w-]{8,64})$/);
-          if (!match || !openNoteRef.current) return false;
-          event.preventDefault();
-          openNoteRef.current(match[1]);
-          return true;
-        },
+        click: (view, event) => handleEditorLinkClick(event, openNoteRef.current, (url) => {
+          const bridge = window.pywebview?.api?.open_external_url;
+          if (!bridge) {
+            window.open(url, '_blank', 'noopener,noreferrer');
+            // noopener 可让浏览器返回 null，即使新标签已经打开，不能据此报失败。
+            return;
+          }
+          bridge(url).then((result) => {
+            if (!result?.ok) message.error(result?.error || '无法打开网页链接');
+          }).catch((error) => message.error(`打开网页失败：${error.message || error}`));
+        }),
         // ProseMirror 没有 handleContextMenu prop（写了会被静默忽略），
         // 右键拦截必须走通用的 handleDOMEvents
         contextmenu: (view, event) => {

@@ -378,6 +378,27 @@ class NoteApiTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 409)
         self.assertEqual(self.storage.get_note(note["uid"])["body"], "同步的新内容")
 
+    def test_trash_permanent_delete_keeps_sync_tombstone(self):
+        note = self.storage.add_note(title="删除", body="正文")
+        uid = note["uid"]
+        with self.assertRaises(ApiError):
+            self.call("DELETE", f"/api/notes/{uid}/trash")
+        self.call("DELETE", f"/api/notes/{uid}")
+        self.call("DELETE", f"/api/notes/{uid}/trash")
+        self.assertEqual(self.call("GET", "/api/notes/trash")[1]["items"], [])
+        tombstone = self.storage.get_note(uid)
+        self.assertEqual((tombstone["deleted_at"], tombstone["body"]), (-1, ""))
+        with self.assertRaises(ApiError):
+            self.call("POST", f"/api/notes/{uid}/trash/restore")
+        self.assertIn(uid, [row["uid"] for row in self.storage.snapshot_rows()["notes"]])
+        peer = Storage(os.path.join(self.d, "peer.db"))
+        try:
+            peer.apply_remote_note(tombstone)
+            self.assertEqual(peer.trashed_notes(), [])
+            self.assertIsNone(peer.restore_deleted_note(uid))
+        finally:
+            peer.close()
+
     def test_trash_restore_api(self):
         _, result = self.call("POST", "/api/notes", {"title": "恢复测试"})
         uid = result["note"]["uid"]
@@ -387,6 +408,24 @@ class NoteApiTest(unittest.TestCase):
         _, result = self.call("POST", f"/api/notes/{uid}/trash/restore")
         self.assertFalse(result["note"]["deleted"])
         self.assertEqual(self.call("GET", "/api/notes/trash")[1]["items"], [])
+
+    def test_note_list_filters_folder_before_pagination_and_search(self):
+        for index in range(105):
+            self.storage.add_note(title=f"目标 {index}", folder="工作", tags="重点")
+        self.storage.add_note(title="目标 其他组", folder="生活", tags="重点")
+        self.storage.add_note(title="目标 未分组", tags="重点")
+        query = {"folder": ["工作"], "q": ["目标"], "tag": ["重点"],
+                 "page_size": ["100"], "page": ["2"]}
+        _, result = self.call("GET", "/api/notes", query=query)
+        self.assertEqual(result["total"], 105)
+        self.assertEqual(len(result["items"]), 5)
+        self.assertTrue(all(note["folder"] == "工作" for note in result["items"]))
+        self.assertEqual({g["name"] for g in result["groups"]}, {"工作", "生活"})
+        _, ungrouped = self.call("GET", "/api/notes", query={"folder": [""]})
+        self.assertEqual(ungrouped["total"], 1)
+        self.assertEqual(ungrouped["items"][0]["folder"], "")
+        _, all_notes = self.call("GET", "/api/notes")
+        self.assertEqual(all_notes["total"], 107)
 
     def test_export_job_completes_and_exposes_result(self):
         from vigil.api.jobs import job_get
@@ -400,6 +439,55 @@ class NoteApiTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(job_get(job_id)["path"]))
         with self.assertRaises(ApiError):
             self.call("GET", "/api/notes/export/00000000000000000000000000000000")
+
+    def test_export_saves_to_preselected_directory_before_completion(self):
+        from vigil.api.jobs import job_get
+        note = self.storage.add_note(title="先选目录", body="正文")
+        _, result = self.call("POST", "/api/notes/export", {
+            "note_uids": [note["uid"]], "format": "markdown", "target_dir": self.d})
+        job_id = result["job_id"]
+        job_get(job_id)["thread"].join(timeout=10)
+        _, status = self.call("GET", f"/api/notes/export/{job_id}")
+        self.assertEqual(status["status"], "done")
+        self.assertTrue(os.path.isfile(status["result"]["path"]))
+        with open(status["result"]["path"], encoding="utf-8") as exported:
+            self.assertEqual(exported.read(), "正文")
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/notes/export", {"target_dir": "不存在的目录"})
+
+    def test_single_markdown_export_and_desktop_save(self):
+        from vigil.api.jobs import job_get
+        note = self.storage.add_note(title="单篇", body="正文\n![图片](/api/notes/file/example)")
+        _, result = self.call("POST", "/api/notes/export", {
+            "note_uids": [note["uid"]], "format": "markdown"})
+        job_id = result["job_id"]
+        job_get(job_id)["thread"].join(timeout=10)
+        _, status = self.call("GET", f"/api/notes/export/{job_id}")
+        self.assertEqual(status["status"], "done")
+        _, saved = self.call("POST", f"/api/notes/export/{job_id}/save", {"target_dir": self.d})
+        self.assertTrue(saved["path"].endswith(".md"))
+        with open(saved["path"], encoding="utf-8") as exported:
+            self.assertEqual(exported.read(), note["body"])
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/notes/export", {"format": "markdown"})
+
+    def test_selected_export_and_desktop_save(self):
+        from vigil.api.jobs import job_get
+        import zipfile
+        first = self.storage.add_note(title="保留", body="保留正文")
+        self.storage.add_note(title="排除", body="不应导出")
+        _, result = self.call("POST", "/api/notes/export", {"note_uids": [first["uid"]]})
+        job_id = result["job_id"]
+        job_get(job_id)["thread"].join(timeout=10)
+        _, saved = self.call("POST", f"/api/notes/export/{job_id}/save", {"target_dir": self.d})
+        with zipfile.ZipFile(saved["path"]) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual([note["uid"] for note in manifest["notes"]], [first["uid"]])
+            self.assertEqual(archive.read(manifest["notes"][0]["path"]).decode(), "保留正文")
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/notes/export", {"note_uids": []})
+        with self.assertRaises(ApiError):
+            self.call("POST", f"/api/notes/export/{job_id}/save", {"target_dir": "不存在的目录"})
 
     def test_export_job_cancellation_removes_partial_file(self):
         from vigil.api.jobs import job_get

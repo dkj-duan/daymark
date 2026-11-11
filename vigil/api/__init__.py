@@ -303,6 +303,8 @@ class Api(
             ("POST", re.compile(r"^/api/notes/export$"), self.note_export_start),
             ("GET", re.compile(r"^/api/notes/export/([0-9a-f]{32})$"), self.note_export_status),
             ("POST", re.compile(r"^/api/notes/export/([0-9a-f]{32})/cancel$"), self.note_export_cancel),
+            ("POST", re.compile(r"^/api/notes/export/([0-9a-f]{32})/save$"), self.note_export_save),
+            ("DELETE", re.compile(r"^/api/notes/([\w\-]{8,64})/trash$"), self.note_trash_delete),
             ("POST", re.compile(r"^/api/notes/([\w\-]{8,64})/trash/restore$"), self.note_trash_restore),
             ("POST", re.compile(r"^/api/notes/([\w\-]{8,64})/draft/restore$"), self.note_draft_restore),
             ("GET", re.compile(r"^/api/notes$"), self.note_list),

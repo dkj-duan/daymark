@@ -125,6 +125,24 @@ def _make_js_api_class(storage, api_holder=None):
                 log.exception("选择保存位置失败")
                 return ""
 
+        def open_external_url(self, url):
+            """在系统默认浏览器打开网页，拒绝文件和系统协议。"""
+            import webbrowser
+            from urllib.parse import urlsplit
+
+            address = str(url or "").strip()
+            try:
+                parsed = urlsplit(address)
+                if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                    return {"ok": False, "error": "仅支持打开 HTTP 或 HTTPS 网页链接"}
+                if not webbrowser.open(address, new=2):
+                    log.warning("系统浏览器未能打开链接")
+                    return {"ok": False, "error": "系统浏览器未能打开链接"}
+                return {"ok": True}
+            except (OSError, ValueError, webbrowser.Error):
+                log.exception("打开网页链接失败")
+                return {"ok": False, "error": "无法打开系统浏览器"}
+
         def open_path(self, path):
             """在系统资源管理器中打开目录；若为文件则定位到该文件。"""
             import subprocess

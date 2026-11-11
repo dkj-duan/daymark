@@ -18,14 +18,17 @@ import { debounce } from '../hooks/index.js';
 import { BackToTop } from '../lib/ui.jsx';
 import NoteAiBar from '../components/NoteAiBar.jsx';
 import PageHead from '../components/PageHead.jsx';
+import SearchInput from '../components/SearchInput.jsx';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 import NotesRail from '../features/notes/NotesRail.jsx';
 import NoteExport from '../features/notes/NoteExport.jsx';
+import RecentNotes from '../features/notes/RecentNotes.jsx';
 import NoteHistory from '../features/notes/NoteHistory.jsx';
 import NoteLinks from '../features/notes/NoteLinks.jsx';
 import NoteToTodo from '../features/notes/NoteToTodo.jsx';
 import DraftRecovery from '../features/notes/DraftRecovery.jsx';
 import { isSameNoteSnapshot } from '../features/notes/saveSnapshot.js';
+import { hasNewNoteContent } from '../features/notes/newNote.js';
 import { clearDraft, readDraft, writeDraft } from '../features/notes/drafts.js';
 import { findInNote } from '../features/notes/findInNote.js';
 import { markdownHeadings } from '../lib/markdownOutline.js';
@@ -114,6 +117,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const [tags, setTags] = useState([]);
   const [groups, setGroups] = useState([]);          // [{name,count}]（含空分组）
   const [tag, setTag] = useState(null);
+  const [folderFilter, setFolderFilter] = useState(null);
+  const [ungrouped, setUngrouped] = useState(0);
   const [current, setCurrent] = useState(null);      // 当前打开的笔记（含 attachments）
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -131,6 +136,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const [groupName, setGroupName] = useState('');
   const [groupAssignUid, setGroupAssignUid] = useState(null);
   const [groupBusy, setGroupBusy] = useState(false);
+  const [newNoteDraft, setNewNoteDraft] = useState(null);
+  const [newNoteBusy, setNewNoteBusy] = useState(false);
   const [railOpen, setRailOpen] = useState(() => prefBool('vigil_notes_rail_open', true));
   const [railWidth, setRailWidth] = useState(
     () => prefNum('vigil_notes_rail_width', RAIL_DEFAULT, RAIL_MIN, RAIL_MAX));
@@ -200,19 +207,21 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   /* ---------- 列表 ---------- */
 
   const listSeqRef = useRef(0);
-  const listContextRef = useRef({ q: '', tag: null });
+  const listContextRef = useRef({ q: '', tag: null, folder: null });
   const loadList = useCallback(async (opts = {}) => {
     const t = opts.tag ?? tag;
     const kw = opts.q ?? qRef.current;
+    const folder = Object.hasOwn(opts, 'folder') ? opts.folder : folderFilter;
     const page = opts.page || 1;
     const seq = page === 1 ? ++listSeqRef.current : listSeqRef.current;
-    if (page === 1) listContextRef.current = { q: kw, tag: t };
+    if (page === 1) listContextRef.current = { q: kw, tag: t, folder };
     setListLoading(true);
     setMoreLoading(page > 1);
     setListError('');
     try {
       const sp = new URLSearchParams({ page_size: '100', page: String(page) });
       if (t) sp.set('tag', t);
+      if (folder !== null && !kw.trim()) sp.set('folder', folder);
       if (kw.trim()) sp.set('q', kw.trim());
       const d = await api('GET', `/api/notes?${sp.toString()}`);
       if (seq !== listSeqRef.current) return [];
@@ -227,12 +236,13 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
       setListPage(page);
       setTags(d.tags || []);
       setGroups(d.groups || []);
+      setUngrouped(d.ungrouped || 0);
       return d.items || [];
     } catch (e) {
       if (seq === listSeqRef.current) { setListError(e.message || '加载失败'); message.error(e.message); }
       return [];
     } finally { if (seq === listSeqRef.current) setListLoading(false); }
-  }, [tag, message]);
+  }, [tag, folderFilter, message]);
 
   const loadListRef = useRef(loadList);
   useEffect(() => { loadListRef.current = loadList; }, [loadList]);
@@ -257,6 +267,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     setMoreLoading(false);
     runListSearch(s);
   }, [runListSearch]);
+
+  const onTagFilter = useCallback((value) => {
+    if (value === tag) return;
+    listSeqRef.current += 1; setListLoading(true); setMoreLoading(false); setTag(value);
+  }, [tag]);
 
   const loadSyncInfo = useCallback(async () => {
     try { setSyncInfo(await api('GET', '/api/sync/status')); setSyncStatusError(''); }
@@ -572,9 +587,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     setGroup(next);
     markEdit({ folder: next });
     setCurrent((old) => (old ? { ...old, folder: next } : old));
-    setItems((old) => (old ? old.map((n) => (
-      n.uid === curUidRef.current ? { ...n, folder: next } : n)) : old));
-  }, [group, markEdit]);
+    setItems((old) => (old ? old.flatMap((n) => {
+      if (n.uid !== curUidRef.current) return [n];
+      return folderFilter !== null && !qRef.current.trim() && next !== folderFilter ? [] : [{ ...n, folder: next }];
+    }) : old));
+  }, [group, markEdit, folderFilter]);
 
   const openGroupModal = useCallback((assignUid = null) => {
     setGroupAssignUid(assignUid);
@@ -617,6 +634,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         try {
           const d = await api('DELETE', '/api/notes/groups', { name });
           setGroups(d.groups || []);
+          if (folderFilter === name) setFolderFilter(null);
           setItems((old) => (old ? old.map((n) => (
             n.folder === name ? { ...n, folder: '' } : n)) : old));
           setCurrent((old) => (old && (old.folder || '') === name
@@ -631,7 +649,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         }
       },
     });
-  }, [modal, message, group, markEdit]);
+  }, [modal, message, group, markEdit, folderFilter]);
 
   /* ---------- TipTap 编辑器（打开即编辑，Markdown 进出） ---------- */
 
@@ -966,28 +984,45 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
 
   /* ---------- 新建 / 删除 ---------- */
 
-  const createNote = async (folder = group || '') => {
-    // 页头/分组 + 在编辑中也能点：先把当前脏稿落盘，不能为了新建丢内容
+  const createNote = async (folder = folderFilter ?? group ?? '') => {
+    // 先保存当前笔记；新建窗口取消或不填写时不产生空记录。
     if (openUid && (dirty || timerRef.current)) {
       const ok = await saveNow();
       if (!ok) return;
     }
-    try {
-      const r = await api('POST', '/api/notes', { title: '', body: '', folder });
-      loadList({});
-      onProceedRef.current?.(`#/notes/${r.note.uid}`);
-      setTimeout(() => editorRef.current?.focus?.(), 800);
-    } catch (e) { message.error(e.message); }
+    setNewNoteDraft({ title: '', body: '', folder });
   };
 
-  /* 侧栏「新建 → 笔记」走 #/notes?new=1：进页即建一篇空笔记，只消费一次。
-     建完会跳到 #/notes/<uid>、参数自然消失；失败也置位，避免反复重试刷屏。 */
+  const cancelNewNote = () => {
+    setNewNoteDraft(null);
+    if (isNew && !openUid) onProceedRef.current?.(LIST_HASH);
+  };
+
+  const submitNewNote = async () => {
+    if (!newNoteDraft || newNoteBusy) return;
+    if (!hasNewNoteContent(newNoteDraft)) {
+      message.warning('请先输入标题或正文');
+      return;
+    }
+    setNewNoteBusy(true);
+    try {
+      const result = await api('POST', '/api/notes', newNoteDraft);
+      setNewNoteDraft(null);
+      loadList({});
+      onProceedRef.current?.(`#/notes/${result.note.uid}`);
+      setTimeout(() => editorRef.current?.focus?.(), 800);
+    } catch (e) { message.error(`创建笔记失败：${e.message}`); }
+    finally { setNewNoteBusy(false); }
+  };
+
+  /* 外部新建入口只打开草稿窗口；未确认时不写入数据库。 */
   const autoNewRef = useRef(false);
   useEffect(() => {
-    if (!isNew || openUid || autoNewRef.current) return;
+    if (!isNew) { autoNewRef.current = false; return; }
+    if (openUid || autoNewRef.current) return;
     autoNewRef.current = true;
     createNote();
-  }, [isNew, openUid]);   // createNote 每次渲染重建，进依赖会重复触发
+  }, [isNew, openUid]);
 
   const doDelete = () => {
     if (!current) return;
@@ -1115,7 +1150,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     const prevSelect = document.body.style.userSelect;
     document.body.style.userSelect = 'none';
     const onMove = (ev) => {
-      const w = Math.max(RAIL_MIN, Math.min(RAIL_MAX, ev.clientX - left));
+      const w = Math.max(RAIL_MIN, Math.min(RAIL_MAX, ev.clientX - left - 152));
       railWidthRef.current = w;
       split.style.setProperty('--notes-rail-w', `${w}px`);
     };
@@ -1195,6 +1230,24 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     finally { setTrashBusy(false); }
   };
 
+  const deleteTrashNote = (item) => {
+    modal.confirm({
+      title: '永久删除这篇笔记？',
+      content: `「${item.title || '无标题'}」将无法从回收站恢复，此操作会同步到其他设备。`,
+      okText: '永久删除', okButtonProps: { danger: true }, cancelText: '取消',
+      onOk: async () => {
+        setTrashBusy(true);
+        try {
+          await api('DELETE', `/api/notes/${item.uid}/trash`);
+          setTrash((old) => old && old.filter((note) => note.uid !== item.uid));
+          noteCacheRef.current.delete(item.uid);
+          message.success('已永久删除');
+        } catch (e) { message.error(`删除失败：${e.message}`); }
+        finally { setTrashBusy(false); }
+      },
+    });
+  };
+
   const editorPane = openUid ? (
     <div className={`notes-full${focusNow === `note-${openUid}` ? ' focus-hit' : ''}`}>
       <div className="fit-none nf-top">
@@ -1207,6 +1260,9 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           onBlur={() => { if (dirty) saveNow(); }}
         />
         <div className="nf-ops">
+          <Tooltip title="导出这篇笔记">
+            <NoteExport noteUid={openUid} beforeStart={() => (dirty || timerRef.current || saving) ? saveNow() : Promise.resolve(true)} />
+          </Tooltip>
           <Tooltip title="从选中文字创建待办">
             <Button size="small" type="text" icon={<CheckSquareOutlined />}
               onClick={openTodoFromNote} aria-label="从笔记创建待办" />
@@ -1231,9 +1287,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
               />
             </Tooltip>
           )}
+          <span className="nf-ops-sep" aria-hidden="true" />
           <Button
             size="small"
             className="icon-only"
+            title="删除这篇笔记"
             danger
             type="text"
             icon={<DeleteOutlined />}
@@ -1320,6 +1378,13 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         sub={items ? `${listTotal} 篇笔记` : null}
         acts={(
           <>
+            <SearchInput className="notes-head-search" value={q} onChange={onSearch}
+              placeholder="搜索全部笔记…" aria-label="搜索全部笔记" />
+            <Select className="notes-head-tag" allowClear placeholder="标签" value={tag || undefined}
+              onChange={(value) => onTagFilter(value || null)}
+              options={(tags || []).map((t) => ({ value: t.tag, label: `${t.tag} (${t.count})` }))}
+              aria-label="筛选笔记标签" virtual={false} />
+            <RecentNotes onOpen={openNote} size="middle" />
             <NoteExport beforeStart={() => (dirty || timerRef.current || saving) ? saveNow() : Promise.resolve(true)} />
             <Button onClick={openTrash}>回收站</Button>
             <Button icon={<FolderAddOutlined />} onClick={() => openGroupModal()}>
@@ -1377,9 +1442,17 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           <NotesRail
             items={items}
             groups={groups}
+            folderFilter={folderFilter}
+            ungrouped={ungrouped}
+            onFolderFilter={(folder) => {
+              if (qRef.current.trim()) onSearch('');
+              if (folder === folderFilter) return;
+              listSeqRef.current += 1; setListLoading(true); setMoreLoading(false);
+              setFolderFilter(folder);
+              cardsRef.current?.scrollTo({ top: 0 });
+            }}
             q={q}
             tag={tag}
-            tags={tags}
             hl={listHl}
             selectedUid={openUid}
             focusNow={focusNow}
@@ -1392,10 +1465,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             onLoadMore={() => loadList({ ...listContextRef.current, page: listPage + 1 })}
             bodyRef={cardsRef}
             onSearch={onSearch}
-            onTag={(value) => {
-              if (value === tag) return;
-              listSeqRef.current += 1; setListLoading(true); setMoreLoading(false); setTag(value);
-            }}
+            onTag={onTagFilter}
             onOpen={openNote}
             onHover={hoverPrefetch}
             onLeave={cancelHover}
@@ -1460,17 +1530,37 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         onChange={onPickFiles}
       />
 
+      <Modal open={newNoteDraft !== null} title="新建笔记" onCancel={cancelNewNote}
+        onOk={submitNewNote} okText="创建笔记" cancelText="取消" confirmLoading={newNoteBusy}
+        maskClosable={!newNoteBusy} closable={!newNoteBusy} keyboard={!newNoteBusy}
+        cancelButtonProps={{ disabled: newNoteBusy }}>
+        <p className="notes-new-hint">先写下标题或正文，创建后可继续编辑和添加图片。</p>
+        <Input value={newNoteDraft?.title || ''} maxLength={200} placeholder="笔记标题（可选）"
+          aria-label="新笔记标题" onChange={(e) => setNewNoteDraft((old) => old && { ...old, title: e.target.value })} />
+        <Input.TextArea className="notes-new-body" value={newNoteDraft?.body || ''} rows={7}
+          placeholder="写点什么…（支持 Markdown）" aria-label="新笔记正文"
+          onChange={(e) => setNewNoteDraft((old) => old && { ...old, body: e.target.value })} />
+      </Modal>
+
       <Modal open={trash !== null} title="笔记回收站" footer={null}
-             onCancel={() => setTrash(null)}>
-        <p>恢复会同步到其他设备。旧笔记中此前已清理的附件可能需要重新下载。</p>
-        {trashBusy && <Spin />}
-        {!trashBusy && !trash?.length && <Empty description="回收站为空" />}
-        {(trash || []).map((item) => (
-          <div key={item.uid} className="conflict-row">
-            <span className="conflict-title">{item.title || '无标题'} · {dayjs(item.deleted_at).format('YYYY-MM-DD HH:mm')}</span>
-            <Button size="small" disabled={trashBusy} onClick={() => restoreTrashNote(item.uid)}>恢复</Button>
-          </div>
-        ))}
+             width={600} onCancel={() => setTrash(null)}>
+        <p className="notes-trash-hint">恢复或永久删除会同步到其他设备。旧笔记的附件可能需要重新下载。</p>
+        <div className="notes-trash-list">
+          {trashBusy && !trash?.length && <div className="notes-trash-empty"><Spin /></div>}
+          {!trashBusy && !trash?.length && <div className="notes-trash-empty"><Empty description="回收站为空" /></div>}
+          {(trash || []).map((item) => (
+            <div key={item.uid} className="notes-trash-row">
+              <div className="notes-trash-details">
+                <div className="notes-trash-title" title={item.title || '无标题'}>{item.title || '无标题'}</div>
+                <div className="notes-trash-date">删除于 {dayjs(item.deleted_at).format('YYYY-MM-DD HH:mm')}</div>
+              </div>
+              <div className="notes-trash-actions">
+                <Button size="small" disabled={trashBusy} onClick={() => restoreTrashNote(item.uid)}>恢复</Button>
+                <Button size="small" danger disabled={trashBusy} onClick={() => deleteTrashNote(item)}>删除</Button>
+              </div>
+            </div>
+          ))}
+        </div>
       </Modal>
 
       {historyUid && <NoteHistory uid={historyUid.uid} revisionId={historyUid.revisionId}

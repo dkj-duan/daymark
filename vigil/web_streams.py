@@ -82,9 +82,10 @@ class FileStreamsMixin:
         if job["status"] != "done" or not os.path.isfile(path):
             return self._send_json(404, {"error": "导出文件尚未完成或已过期"})
         self.send_response(200)
-        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Type", "text/markdown; charset=utf-8" if job.get("single") else "application/zip")
         self.send_header("Content-Length", str(os.path.getsize(path)))
-        self.send_header("Content-Disposition", self._attachment_header("daymark-notes.zip"))
+        filename = job["result"]["filename"] if job.get("single") else "daymark-notes.zip"
+        self.send_header("Content-Disposition", self._attachment_header(filename))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         with open(path, "rb") as source:

@@ -17,7 +17,7 @@ export default function NoteToTodo({ uid, selectedText, noteTitle, onClose, onCr
     } catch (e) { setError(e.message || '创建失败'); }
     finally { setBusy(false); }
   };
-  return <Modal open title="从笔记创建待办" onCancel={onClose} onOk={submit}
+  return <Modal open className="notes-todo-modal" width={520} title="从笔记创建待办" onCancel={onClose} onOk={submit}
     okText="创建待办" cancelText="取消" confirmLoading={busy} maskClosable={!busy} closable={!busy}>
     <p>待办会保留来源笔记，可从待办详情返回。</p>
     {selectedText.length > 2000 && <Alert type="warning" showIcon message="选中文字超过 2000 字，备注只带入前 2000 字。" />}

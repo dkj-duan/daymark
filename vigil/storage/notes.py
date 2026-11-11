@@ -140,14 +140,29 @@ class NotesStorageMixin:
 
     def trashed_notes(self):
         return self._fetch_all(
-            "SELECT * FROM notes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC",
+            "SELECT * FROM notes WHERE deleted_at > 0 ORDER BY deleted_at DESC",
             (), self._note_row)
+
+    def purge_deleted_note(self, uid: str):
+        """保留同步墓碑，清除回收站内容；负时间戳标记不可恢复。"""
+        with self.transaction():
+            row = self._db.execute(
+                "SELECT 1 FROM notes WHERE uid = ? AND deleted_at > 0", (uid,)
+            ).fetchone()
+            if row is None:
+                return False
+            self._db.execute(
+                "UPDATE notes SET title = '', body = '', tags = '', folder = '', day = '', "
+                "pinned = 0, word_count = 0, deleted_at = -1, rev = rev + 1, "
+                "rev_at = ?, updated_at = ?, device_id = ? WHERE uid = ?",
+                (self._hlc_next(), now_ms(), self.sync_device_id(), uid))
+        return True
 
     def restore_deleted_note(self, uid: str):
         """恢复删除时仍属于笔记的附件；之前单独删除的附件不复活。"""
         with self.transaction():
             row = self._db.execute(
-                "SELECT deleted_at FROM notes WHERE uid = ? AND deleted_at IS NOT NULL",
+                "SELECT deleted_at FROM notes WHERE uid = ? AND deleted_at > 0",
                 (uid,)).fetchone()
             if row is None:
                 return None
@@ -174,7 +189,7 @@ class NotesStorageMixin:
                     self._blob_ref(attachment["sha256"], 1)
         return self.get_note(uid)
 
-    def _note_filters(self, view: str, q: str, tag: str, args: list) -> str:
+    def _note_filters(self, view: str, q: str, tag: str, args: list, folder=None) -> str:
         conds = []
         view = view or "all"
         if view == "today":
@@ -186,6 +201,9 @@ class NotesStorageMixin:
         elif view == "recent7":
             conds.append("updated_at >= ?")
             args.append(now_ms() - 7 * 86_400_000)
+        if folder is not None:
+            conds.append("folder = ?")
+            args.append(folder)
         if tag:
             # 标签独立于 view 生效：任意视图（全部/今天/近7天）下都可叠加标签筛选
             conds.append("(',' || tags || ',') LIKE ?")
@@ -198,17 +216,18 @@ class NotesStorageMixin:
         return (" AND " + " AND ".join(conds)) if conds else ""
 
     def notes(self, view: str = "all", q: str = None, tag: str = None,
-              limit: int = 50, offset: int = 0) -> list:
+              limit: int = 50, offset: int = 0, folder=None) -> list:
         args: list = []
-        where = self._note_filters(view, q, tag, args)
+        where = self._note_filters(view, q, tag, args, folder)
         return self._fetch_all(
             f"SELECT * FROM notes WHERE deleted_at IS NULL{where} "
             "ORDER BY pinned DESC, updated_at DESC, uid ASC LIMIT ? OFFSET ?",
             (*args, max(1, int(limit)), max(0, int(offset))), self._note_row)
 
-    def count_notes(self, view: str = "all", q: str = None, tag: str = None) -> int:
+    def count_notes(self, view: str = "all", q: str = None, tag: str = None,
+                    folder=None) -> int:
         args: list = []
-        where = self._note_filters(view, q, tag, args)
+        where = self._note_filters(view, q, tag, args, folder)
         row = self._fetch_one(
             f"SELECT COUNT(*) AS n FROM notes WHERE deleted_at IS NULL{where}", args)
         return row["n"] if row else 0

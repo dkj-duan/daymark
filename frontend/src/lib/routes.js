@@ -264,7 +264,7 @@ export function parseHashRoute() {
     const sp = new URLSearchParams(nl[1] || '');
     /* 旧深链 focus=note-<uid>：直接进编辑页 */
     const fm = (sp.get('focus') || '').match(/^note-([\w\-]{8,64})$/);
-    /* new=1：侧栏「新建 → 笔记」入口，进页即建一篇空笔记（NotesTab 只消费一次） */
+    /* new=1：侧栏新建入口，先打开草稿窗口，填写后再创建。 */
     return { page: 'notes', uid: fm ? fm[1] : null, focus: sp.get('focus') || null,
              hl: sp.get('hl') || null, isNew: sp.get('new') === '1' };
   }

@@ -21,7 +21,7 @@ def _note_filename(title, uid):
     return f"{stem}-{safe_uid}.md"
 
 
-def _snapshot(storage):
+def _snapshot(storage, note_uids=None):
     """一次持锁取正文与附件清单，避免分页时遗漏并发修改的笔记。"""
     with storage._lock:
         notes = [dict(row) for row in storage._db.execute(
@@ -32,12 +32,28 @@ def _snapshot(storage):
             "FROM attachments a JOIN notes n ON n.uid = a.note_uid "
             "LEFT JOIN blobs b ON b.sha256 = a.sha256 "
             "WHERE n.deleted_at IS NULL AND a.deleted_at IS NULL")]
+    if note_uids is not None:
+        selected = set(note_uids)
+        notes = [note for note in notes if note["uid"] in selected]
+        attachments = [item for item in attachments if item["note_uid"] in selected]
     return notes, attachments
 
 
-def export_notes(storage, target, should_stop=None, progress=None):
+def export_single_note(storage, target, uid):
+    """导出原始 Markdown；附件仍使用应用内地址。"""
+    notes, attachments = _snapshot(storage, [uid])
+    if not notes:
+        raise ValueError("笔记不存在或已删除")
+    note = notes[0]
+    with open(target, "w", encoding="utf-8", newline="\n") as output:
+        output.write(note["body"] or "")
+    return {"notes": 1, "attachments": len(attachments), "missing": 0,
+            "filename": _note_filename(note["title"], uid)}
+
+
+def export_notes(storage, target, should_stop=None, progress=None, note_uids=None):
     """写入归档并返回统计；缺字节写入清单，读写错误则让调用方报失败。"""
-    notes, attachments = _snapshot(storage)
+    notes, attachments = _snapshot(storage, note_uids)
     assets, missing, links = {}, [], {}
     for attachment in attachments:
         sha = attachment["sha256"]

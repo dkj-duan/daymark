@@ -1,15 +1,13 @@
 /* 笔记左栏：分组分区 + 紧凑笔记行。列表只负责显示与回调，
    打开/保存/分组等状态仍由 NotesTab 统一管理。 */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Dropdown, Empty, Select, Tooltip } from 'antd';
+import { Button, Dropdown, Empty, Tooltip } from 'antd';
 import {
-  DownOutlined, FileTextOutlined, FolderOpenOutlined, MoreOutlined,
+  AppstoreOutlined, DownOutlined, FileTextOutlined, FolderOpenOutlined, MoreOutlined,
   PlusOutlined, PushpinOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { fmtTime } from '../../lib/util.js';
 import { Hi } from '../../lib/search.jsx';
-import SearchInput from '../../components/SearchInput.jsx';
-import RecentNotes from './RecentNotes.jsx';
 
 const NoteRow = React.memo(function NoteRow({
   n, hit, hl, selected, onOpen, onHover, onLeave,
@@ -56,7 +54,7 @@ const NoteRow = React.memo(function NoteRow({
 });
 
 export default function NotesRail({
-  items, groups, q, tag, tags, hl, selectedUid, focusNow,
+  items, groups, folderFilter, ungrouped, onFolderFilter, q, tag, hl, selectedUid, focusNow,
   loading, moreLoading, hasMore, total, error, bodyRef, onSearch, onTag, onOpen, onHover, onLeave,
   onLoadMore, onRetry,
   onCreateInGroup, onDeleteGroup,
@@ -109,11 +107,13 @@ export default function NotesRail({
     return sections
       .map((s) => ({ ...s, items: byFolder.get(s.name) || [] }))
       .filter((s) => {
+        if (q.trim()) return s.items.length > 0;
+        if (folderFilter !== null) return s.name === folderFilter;
         if (filtering) return s.items.length > 0;
         if (s.name === '') return s.items.length > 0 || known.length === 0;
         return true;
       });
-  }, [items, groups, filtering]);
+  }, [items, groups, filtering, folderFilter, q]);
 
   const toggle = (name) => {
     setCollapsed((old) => {
@@ -123,30 +123,47 @@ export default function NotesRail({
     });
   };
 
+  const goToFolder = (name) => {
+    setCollapsed((old) => {
+      const next = new Set(old);
+      next.delete(name);
+      return next;
+    });
+    onFolderFilter(name);
+  };
+
   const empty = (items || []).length === 0;
 
   return (
-    <aside className="notes-rail">
-      <div className="notes-rail-tools">
-        <div className="notes-rail-toolrow">
-          <SearchInput
-            size="small"
-            value={q}
-            onChange={onSearch}
-            placeholder="搜标题或正文…"
-            aria-label="搜索笔记"
-            className="notes-rail-search"
-          />
-          <Select
-            size="small" allowClear placeholder="标签"
-            value={tag || undefined}
-            onChange={(v) => onTag(v || null)}
-            options={(tags || []).map((t) => ({ value: t.tag, label: `${t.tag} (${t.count})` }))}
-            className="notes-rail-tag"
-            virtual={false}
-          />
+    <div className="notes-rail-layout">
+      <nav className="notes-folders-nav" aria-label="笔记分组导航">
+        <div className="notes-folders-heading">笔记空间</div>
+        <button className={`notes-folders-link${folderFilter === null && !q.trim() ? ' active' : ''}`}
+          onClick={() => onFolderFilter(null)}>
+          <AppstoreOutlined /><span>全部笔记</span>
+        </button>
+        <div className="notes-folders-label">分组</div>
+        <div className="notes-folders-list">
+          {[{ name: '', label: '未分组', count: ungrouped }, ...(groups || []).map((g) => ({ ...g, label: g.name }))].map((sec) => <div className="notes-folders-entry" key={sec.name || 'ungrouped'}>
+            <button className={`notes-folders-link${folderFilter === sec.name && !q.trim() ? ' active' : ''}`}
+              onClick={() => goToFolder(sec.name)} title={sec.label}>
+              <FolderOpenOutlined /><span>{sec.label}</span><small>{sec.count}</small>
+            </button>
+            {sec.name && <Dropdown trigger={['click']} menu={{
+              items: [{ key: 'delete', danger: true, label: '删除分组' }],
+              onClick: () => onDeleteGroup(sec.name),
+            }}>
+              <Button className="notes-folders-menu" type="text" size="small"
+                icon={<MoreOutlined />} aria-label={`${sec.label} 分组操作`} />
+            </Dropdown>}
+          </div>)}
         </div>
-        <div className="notes-rail-recent"><RecentNotes onOpen={onOpen} /></div>
+      </nav>
+      <aside className="notes-rail">
+      <div className="notes-rail-tools">
+        <div className="notes-rail-heading">
+          <span>{q.trim() ? '搜索全部笔记' : folderFilter === null ? '全部笔记' : (folderFilter || '未分组')}</span><span className="notes-rail-total">{total || 0} 篇</span>
+        </div>
       </div>
       <div className="notes-rail-body" ref={bodyRef}>
         {loading && <div className="notes-loading">加载中…</div>}
@@ -156,7 +173,7 @@ export default function NotesRail({
         {!loading && !error && empty && (
           <div className="notes-empty">
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-                   description={filtering ? '没有匹配的笔记' : '还没有笔记'} />
+                   description={filtering ? '没有匹配的笔记' : folderFilter !== null ? '此分组暂无笔记' : '还没有笔记'} />
             {filtering && <Button size="small" onClick={() => { onSearch(''); onTag(null); }}>清除筛选</Button>}
           </div>
         )}
@@ -231,6 +248,7 @@ export default function NotesRail({
           {hasMore && <Button size="small" loading={moreLoading} onClick={onLoadMore}>加载更多</Button>}
         </div>}
       </div>
-    </aside>
+      </aside>
+    </div>
   );
 }

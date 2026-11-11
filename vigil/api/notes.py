@@ -34,10 +34,12 @@ class NotesApiMixin:
         view = self._q1(query, "view", "all")
         q = self._q1(query, "q").strip()
         tag = self._q1(query, "tag").strip()
+        folder = self._q1(query, "folder") if "folder" in query else None
         page = _clamp_int(self._q1(query, "page", "1"), 1, 10 ** 9, 1)
         page_size = _clamp_int(self._q1(query, "page_size", "50"), 1, 200, 50)
         rows = self.storage.notes(view=view, q=q or None, tag=tag or None,
-                                  limit=page_size, offset=(page - 1) * page_size)
+                                  limit=page_size, offset=(page - 1) * page_size,
+                                  folder=folder)
         file_counts = self.storage.note_file_counts()
         slim_keys = ("uid", "title", "tags", "folder", "pinned", "word_count",
                      "device_id", "rev", "rev_at", "created_at", "updated_at")
@@ -53,7 +55,7 @@ class NotesApiMixin:
             items.append(it)
         return 200, {
             "items": items,
-            "total": self.storage.count_notes(view=view, q=q or None, tag=tag or None),
+            "total": self.storage.count_notes(view=view, q=q or None, tag=tag or None, folder=folder),
             "tags": self.storage.note_tags(),
             "groups": self.storage.note_group_list(),
             "ungrouped": self.storage.note_ungrouped_count(),
@@ -132,6 +134,11 @@ class NotesApiMixin:
         return 200, {"items": [{key: n[key] for key in
                                ("uid", "title", "deleted_at", "folder")}
                               for n in items]}
+
+    def note_trash_delete(self, match, query, body):
+        if not self.storage.purge_deleted_note(match.group(1)):
+            raise ApiError(404, "回收站中没有这篇笔记")
+        return 200, {"ok": True}
 
     def note_trash_restore(self, match, query, body):
         note = self.storage.restore_deleted_note(match.group(1))
