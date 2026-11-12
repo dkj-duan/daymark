@@ -62,7 +62,8 @@ html[data-theme="dark"] .hotkey-row {
 
 /* ---------- 设置：左栏分类 + 右栏表单（视口内布局，仅右栏滚动） ---------- */
 .settings-page {
-  max-width: 1080px; margin: 0 auto;
+  /* 不再限宽：窗口多宽铺多宽（2026-11-13 用户口径，全屏适配）；
+     阅读宽度不是设置页的目标，表单控件自己有宽度约束 */
   height: 100%; min-height: 0;
   display: flex; flex-direction: column;
 }

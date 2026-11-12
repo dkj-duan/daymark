@@ -72,8 +72,8 @@ from .win32 import (
     _restore_focus_and_paste,
     _send_ctrl_v,
     _steal_foreground,
-    hide_caption_brand,
     post_close,
+    set_caption_title,
     window_hwnd,
 )
 
@@ -524,24 +524,24 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     pos = {}
     if cx is not None and cy is not None:
         pos = {"x": cx, "y": cy}
-    # 原生标题栏不重复品牌：侧栏已有「日迹 / Daymark」，标题栏只留系统按钮。
-    # 标题在创建时就是空串；保留窗口图标供任务栏和 Alt+Tab 使用。
+    # 标题栏显示「日迹 Daymark」+ 窗口图标（2026-11-13 用户口径：只有图标太单调）。
+    # 创建时仍用空串避免启动闪默认标题，loaded/shown 事件里再写回品牌。
     win = wv.create_window("", url, width=main_w, height=main_h,
                            min_size=(980, 640), js_api=_JsApi(),
                            hidden=bool(start_hidden and tray_ready),
                            **pos)
     win_holder["win"] = win
 
-    caption_clean = []
+    caption_ready = []
 
-    def _strip_caption_brand():
-        if caption_clean:
+    def _apply_caption_brand():
+        if caption_ready:
             return
-        if hide_caption_brand(win):
-            caption_clean.append(True)
+        if set_caption_title(win):
+            caption_ready.append(True)
 
-    win.events.loaded += _strip_caption_brand
-    win.events.shown += _strip_caption_brand
+    win.events.loaded += _apply_caption_brand
+    win.events.shown += _apply_caption_brand
     log.info("主窗口已创建，功能热键可呼出主面板")
     for f, l in zip(FEATURES, hotkey_listeners):
         log.info("  · %s：%s", f.label, l.combo or "未注册")

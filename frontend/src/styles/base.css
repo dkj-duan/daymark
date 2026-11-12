@@ -296,6 +296,9 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
    内容区明明变宽了，却被 1280 卡住居中——两侧平白多出留白，
    看起来就是"折叠后没铺满"（2026-10-20 反馈）。 */
 .page.page-fit { max-width: none; }
+/* 宽页（App 的 WIDE_PAGES）：纯信息/配置页任何宽度都铺满，
+   不在超宽屏两侧留大块空白（2026-11-13 用户口径：设置/关于要全屏适配）。 */
+.page.page-wide { max-width: none; }
 /* 大屏（最大化后逻辑宽 ≥1600）不留大空白：常规页放宽到 1760。
    工作台页已在上面解除限宽。 */
 @media (min-width: 1600px) {

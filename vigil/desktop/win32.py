@@ -153,10 +153,12 @@ def window_hwnd(win):
     return _handle_to_int(handle)
 
 
-def hide_caption_brand(win) -> bool:
-    """清空主窗原生标题文字，保留供任务栏和窗口切换使用的图标。
+def set_caption_title(win, title: str = "日迹 Daymark") -> bool:
+    """给主窗原生标题栏写回品牌名（保留系统窗口图标）。
 
-    WinForms 的 ShowIcon=False 也会影响系统窗口图标，因此保持开启。
+    标题栏是 Windows 原生绘制的，CSS 改不到；创建窗口时仍用空串避免启动
+    闪出默认标题，loaded/shown 事件里再调用这里写回「日迹 Daymark」
+    （2026-11-13 用户口径：只显示一个图标太单调）。
     事件回调可能不在 GUI 线程，WinForms 属性要用 Invoke 回国 UI 线程。
     """
     native = getattr(win, "native", None)
@@ -165,7 +167,7 @@ def hide_caption_brand(win) -> bool:
 
     def apply():
         native.ShowIcon = True
-        native.Text = ""
+        native.Text = str(title or "")
 
     try:
         if getattr(native, "InvokeRequired", False):
@@ -175,7 +177,7 @@ def hide_caption_brand(win) -> bool:
             apply()
         return True
     except Exception:  # noqa: BLE001 - 非 Windows / 窗口已销毁时保留默认标题栏
-        log.warning("隐藏主窗口标题栏品牌失败（保留默认标题栏）", exc_info=True)
+        log.warning("设置主窗口标题栏品牌失败（保留默认标题栏）", exc_info=True)
         return False
 
 

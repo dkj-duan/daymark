@@ -11,6 +11,9 @@ import { parseHash, TOOLBOX_TOOLS } from './lib/routes.js';
 import SideNav from './components/SideNav.jsx';
 import TopBar from './components/TopBar.jsx';
 
+/* 宽页（纯信息/配置页）：任何窗口宽度都铺满，不跟常规页的阅读限宽走 */
+const WIDE_PAGES = new Set(['about']);
+
 /* ---------- 路由页面按需加载 ----------
    每个页面单独一个 chunk，切到才拉；主包只留壳 + 常驻组件
    （搜索面板 / 上传浮层 / 登录 / 命令面板）。chunk 加载失败由
@@ -211,7 +214,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : '（已关闭）'}
         />
         <div className="app-content">
-          <div className={`page page-enter${fit ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}`} key={page}>
+          <div className={`page page-enter${fit ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}${WIDE_PAGES.has(page) ? ' page-wide' : ''}`} key={page}>
             <ErrorBoundary key={page}>
             {TOOLBOX_TOOLS.includes(page) && (
               <div className="tb-backbar">
