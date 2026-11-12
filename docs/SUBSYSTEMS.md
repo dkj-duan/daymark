@@ -214,6 +214,7 @@
 - 终端字节流：`bytearray + Condition`，API 用 `since` 增量拉；全屏/Ctrl+R 走原始字节，Tab 补全走 shell。
 - 会话只在内存；关闭即断；保活 `set_keepalive(30)`。
 - 前端 `features/ssh/`：多标签终端、SFTP 面板、转发表单、AI 助手（`ssh_ai_*` 三张表记会话与记忆）。
+- 远端文件编辑：双击 = 内置编辑器（CodeMirror，Ctrl+S 写回）；右键 = 系统编辑器打开 + 保存自动回传。只接 UTF-8 文本 / 2MB 内，写回带 mtime 冲突检测、临时文件 + posix-rename 原子替换并保留权限；系统编辑器由 `sftp-edit-watch` 线程监听本地副本（稳定一拍再传），前端轮询 `edit/watches` 提示。
 - 数据：`ssh_hosts` `ssh_snips` `ssh_ai_sessions` `ssh_ai_messages` `ssh_ai_memory` `ssh_forwards`。
 
 ## E2. 截图 OCR 与桌面钉图
@@ -256,7 +257,7 @@
 - `desktop/feature_windows.py`：**隐藏复用**小窗（destroy 会拆掉 WebView2 控制器，下次呼出要全额重建）；隐藏超过 `HIDE_TTL`（3 分钟）由 Timer 真销毁，回收该窗口的 WebView2 渲染器（每个 60~130MB），回收/销毁前先摘掉 `_win` 引用，避免与热键呼出并发。
 - `desktop/popup.py`：右上角桌面提醒卡片，不抢焦点、多条堆叠、10 秒自毁。
 - `desktop/jsapi.py`：`window.pywebview.api` 桥（速记 / 剪贴板 / 待办 / 附件 / 对话框）。
-- 原生标题栏不显示品牌（`win32.hide_caption_brand`），侧栏才有「日迹 / Daymark」。
+- 原生标题栏显示「日迹 Daymark」+ 窗口图标（`win32.set_caption_title`），侧栏品牌照旧。
 
 ## E7. 通知渠道
 
