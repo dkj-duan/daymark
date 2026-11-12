@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from http.client import HTTPConnection
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -30,6 +31,8 @@ class FakeSftp:
         self.dirs: set[str] = set()
         self.put_calls: list[str] = []
         self.fail_names: set[str] = set()
+        self.mtimes: dict[str, int] = {}
+        self.modes: dict[str, int] = {}
         for p in list(self.files):
             self._ensure_parents(p)
 
@@ -67,12 +70,33 @@ class FakeSftp:
 
     def stat(self, path):
         if path in self.files:
-            return mock.Mock(st_size=len(self.files[path]), st_mode=0o100644)
+            return mock.Mock(st_size=len(self.files[path]), st_mode=0o100644,
+                             st_mtime=self.mtimes.get(path, 0))
         # 目录：dirs 里有，或是某文件的父路径
         if path in self.dirs or any(
                 f.startswith(path.rstrip("/") + "/") for f in self.files):
-            return mock.Mock(st_size=0, st_mode=0o040755)
+            return mock.Mock(st_size=0, st_mode=0o040755, st_mtime=0)
         raise IOError("no such file")
+
+    def chmod(self, path, mode):
+        self.modes[path] = mode
+
+    def _move(self, old, new):
+        if old in self.files:
+            self.files[new] = self.files.pop(old)
+            self._ensure_parents(new)
+            if old in self.modes:
+                self.modes[new] = self.modes.pop(old)
+            if old in self.mtimes:
+                self.mtimes[new] = self.mtimes.pop(old)
+            return
+        raise IOError("no such file")
+
+    def posix_rename(self, old, new):
+        self._move(old, new)
+
+    def rename(self, old, new):
+        self._move(old, new)
 
     def listdir_attr(self, path):
         base = str(path).rstrip("/")
@@ -385,6 +409,36 @@ class SshSftpFsApiTest(unittest.TestCase):
             self.api.handle("POST", "/api/ssh/sftp/delete", {}, {
                 "session_id": sid, "remote_path": ""})
 
+    def test_read_write_and_watches_routes(self):
+        sid = self.session.id
+        self.fake.files["/data/e.txt"] = b"hi"
+        st, d = self.api.handle("POST", "/api/ssh/sftp/read", {}, {
+            "session_id": sid, "remote_path": "/data/e.txt"})
+        self.assertEqual(st, 200)
+        self.assertEqual(d["content"], "hi")
+        st, d2 = self.api.handle("POST", "/api/ssh/sftp/write", {}, {
+            "session_id": sid, "remote_path": "/data/e.txt",
+            "content": "bye", "expect_mtime": d["mtime"]})
+        self.assertEqual(st, 200)
+        self.assertEqual(self.fake.files["/data/e.txt"], b"bye")
+        st, d3 = self.api.handle(
+            "GET", "/api/ssh/sftp/edit/watches", {"session_id": [sid]}, {})
+        self.assertEqual(st, 200)
+        self.assertIn("watches", d3)
+
+    def test_edit_open_route(self):
+        from vigil import ssh_tools
+        sid = self.session.id
+        self.fake.files["/data/open.txt"] = b"v1"
+        with mock.patch.object(ssh_tools.os, "startfile", create=True):
+            st, d = self.api.handle("POST", "/api/ssh/sftp/edit/open", {}, {
+                "session_id": sid, "remote_path": "/data/open.txt"})
+        self.assertEqual(st, 200)
+        self.assertTrue(os.path.isfile(d["local_path"]))
+        with ssh_tools._EDIT_WATCH_LOCK:
+            ssh_tools._EDIT_WATCHES.pop(d["watch_id"], None)
+        os.remove(d["local_path"])
+
 
 class SftpRenameChmodTest(unittest.TestCase):
     def setUp(self):
@@ -511,6 +565,45 @@ class SshSftpUploadApiTest(unittest.TestCase):
         self.assertNotIn("cancel", snap)
         self.assertNotIn("thread", snap)
 
+    def test_staged_drop_upload_then_cleanup(self):
+        """拖放暂存整链：暂存目录进 job 能按结构上传，收尾清掉副本。"""
+        from vigil.ssh_tools import ssh_stage_root
+        stage = os.path.join(ssh_stage_root(self.tmp.name), "abc12345", "drop")
+        os.makedirs(os.path.join(stage, "sub"))
+        with open(os.path.join(stage, "a.txt"), "w", encoding="utf-8") as fh:
+            fh.write("A")
+        with open(os.path.join(stage, "sub", "b.py"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("B")
+        status, d = self.api.handle("POST", "/api/ssh/sftp/upload", {}, {
+            "session_id": self.session.id,
+            "paths": [stage],
+            "remote_dir": "/data",
+            "mode": "overwrite",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(d["files_total"], 2)
+        job_id = d["job_id"]
+        deadline = time.time() + 5
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.api.handle(
+                "GET", "/api/ssh/sftp/upload/status",
+                {"job_id": [job_id]}, {})
+            if snap.get("status") in ("done", "error", "cancelled"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(snap["status"], "done", snap)
+        self.assertIn("/data/drop/a.txt", self.fake.files)
+        self.assertIn("/data/drop/sub/b.py", self.fake.files)
+        # 收尾清理可能在 status 落 done 之后一拍才跑完
+        drop_root = os.path.join(ssh_stage_root(self.tmp.name), "abc12345")
+        for _ in range(100):
+            if not os.path.exists(drop_root):
+                break
+            time.sleep(0.02)
+        self.assertFalse(os.path.exists(drop_root))
+
     def test_upload_requires_paths(self):
         with self.assertRaises(Exception):
             self.api.handle("POST", "/api/ssh/sftp/upload", {}, {
@@ -533,5 +626,268 @@ class SshSftpUploadApiTest(unittest.TestCase):
         self.assertTrue(job["cancel"]["on"])
 
 
+class StageHelpersTest(unittest.TestCase):
+    """WebView2 拖放暂存：路径净化与清理只碰暂存树。"""
+
+    def test_safe_rel_blocks_escape_and_keeps_dotfiles(self):
+        from vigil.ssh_tools import safe_stage_rel
+        self.assertEqual(safe_stage_rel("docs/a.txt"), "docs/a.txt")
+        self.assertEqual(safe_stage_rel("a/../b.txt"), "a/b.txt")
+        self.assertEqual(safe_stage_rel("..\\..\\windows\\system32\\x.dll"),
+                         "windows/system32/x.dll")
+        self.assertEqual(safe_stage_rel("C:\\tmp\\x.txt"), "C_/tmp/x.txt")
+        self.assertEqual(safe_stage_rel("/etc/passwd"), "etc/passwd")
+        self.assertEqual(safe_stage_rel(".env"), ".env")
+        self.assertEqual(safe_stage_rel(""), "")
+
+    def test_cleanup_only_stage_tree(self):
+        from vigil.ssh_tools import cleanup_stage_paths, ssh_stage_root
+        with tempfile.TemporaryDirectory() as data:
+            root = ssh_stage_root(data)
+            staged = os.path.join(root, "abcdef12", "drop", "a.txt")
+            os.makedirs(os.path.dirname(staged))
+            with open(staged, "w", encoding="utf-8") as fh:
+                fh.write("x")
+            keep = os.path.join(data, "keep.txt")
+            with open(keep, "w", encoding="utf-8") as fh:
+                fh.write("keep")
+            # 前缀相同但不是暂存树：commonpath 判定必须拦住
+            prefix_twin = os.path.join(data, "tmp", "ssh-drop-keep")
+            os.makedirs(prefix_twin, exist_ok=True)
+            removed = cleanup_stage_paths(data, [staged, keep, prefix_twin])
+            self.assertEqual(removed, 1)
+            self.assertFalse(os.path.exists(os.path.join(root, "abcdef12")))
+            self.assertTrue(os.path.exists(keep))
+            self.assertTrue(os.path.isdir(prefix_twin))
+
+
+class SshStageHttpTest(unittest.TestCase):
+    """端到端：拖放暂存的裸流路由真实落盘、清理、拒绝路径穿越。
+
+    用临时数据目录 + 随机端口起真 HTTP 服务（与 test_static_cache 同款
+    夹具），不依赖 WebView2——前端那半靠契约测试钉住。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from vigil.app import VigilApp, VigilServer
+        cls.d = tempfile.mkdtemp()
+        cls.storage = Storage(os.path.join(cls.d, "vigil.db"))
+        cls.notifier = Notifier(cls.storage)
+        cls.scheduler = Scheduler(cls.storage, cls.notifier, threading.Event())
+        cls.app = VigilApp(cls.storage, cls.scheduler, cls.notifier,
+                           self_port=0)
+        cls.server = VigilServer(("127.0.0.1", 0), cls.app)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.scheduler.stop()
+        cls.storage.close()
+
+    def _req(self, method, path, body=None):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            headers = {}
+            if body is not None:
+                headers["Content-Length"] = str(len(body))
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            return resp.status, data
+        finally:
+            conn.close()
+
+    def test_stage_then_cleanup(self):
+        root = "abcdef1234"
+        status, data = self._req(
+            "POST", f"/api/ssh/sftp/stage?root={root}&name=docs%2Fa.txt",
+            b"hello")
+        self.assertEqual(status, 200, data)
+        import json
+        d = json.loads(data)
+        self.assertTrue(d["path"].endswith(os.path.join("docs", "a.txt")))
+        self.assertTrue(os.path.isfile(d["path"]))
+        with open(d["path"], "rb") as fh:
+            self.assertEqual(fh.read(), b"hello")
+        status, _ = self._req("DELETE", f"/api/ssh/sftp/stage?root={root}")
+        self.assertEqual(status, 200)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.d, "tmp", "ssh-drop", root)))
+
+    def test_traversal_lands_inside_stage_root(self):
+        root = "ffffffffff"
+        status, data = self._req(
+            "POST",
+            f"/api/ssh/sftp/stage?root={root}&name=..%2F..%2Fevil.txt", b"x")
+        self.assertEqual(status, 200)
+        import json
+        full = os.path.abspath(json.loads(data)["path"])
+        stage = os.path.join(os.path.abspath(self.d), "tmp", "ssh-drop", root)
+        self.assertTrue(
+            os.path.normcase(full).startswith(os.path.normcase(stage) + os.sep),
+            full)
+        self.assertTrue(os.path.isfile(full))
+        self._req("DELETE", f"/api/ssh/sftp/stage?root={root}")
+
+    def test_bad_root_rejected(self):
+        status, _ = self._req(
+            "POST", "/api/ssh/sftp/stage?root=..%2Fx&name=a.txt", b"x")
+        self.assertEqual(status, 400)
+
+
+class SshDropStageContractTest(unittest.TestCase):
+    """拖放暂存没有无头可跑的行为端点（要真 WebView2 的 drop 事件），
+    所以读源码钉住接线：裸流路由 + 清理接线 + 前端暂存调用链，
+    锁的关键字见各断言；能跑行为断言的纯函数/路由已在上面两个类覆盖。"""
+
+    def test_routes_and_frontend_wiring(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        app = root.joinpath("vigil", "app.py").read_text(encoding="utf-8")
+        self.assertIn('"/api/ssh/sftp/stage"', app)
+        streams = root.joinpath("vigil", "web_streams.py").read_text(encoding="utf-8")
+        self.assertIn("_ssh_sftp_stage", streams)
+        self.assertIn("safe_stage_rel", streams)
+        api_ssh = root.joinpath("vigil", "api", "ssh.py").read_text(encoding="utf-8")
+        self.assertIn("cleanup_stage_paths", api_ssh)
+        panel = root.joinpath(
+            "frontend", "src", "pages", "SshSftpPanel.jsx"
+        ).read_text(encoding="utf-8")
+        self.assertIn("stageDroppedItems", panel)
+        # 旧的假路径兜底（webkitGetAsEntry 的虚拟 fullPath）必须已删除
+        self.assertNotIn("en.fullPath || en.name", panel)
+        stage_js = root.joinpath(
+            "frontend", "src", "features", "ssh", "dropStage.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("/api/ssh/sftp/stage", stage_js)
+        self.assertIn("webkitGetAsEntry", stage_js)
+
+
+class SftpEditTest(unittest.TestCase):
+    """远端文件在线编辑：读写 / 冲突 / 权限保持 / 系统编辑器自动回传。"""
+
+    def setUp(self):
+        from vigil import ssh_tools
+        self.ssh_tools = ssh_tools
+        self.mgr = SshSessionManager()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.session = SshSession(client=mock.Mock(), channel=mock.Mock(),
+                                  label="t")
+        self.fake = FakeSftp(existing={"/data/app.conf": b"a=1\n"})
+        self.fake.dirs.add("/data")
+        self.mgr.sessions[self.session.id] = self.session
+        patcher = mock.patch.object(
+            SshSessionManager, "_sftp", return_value=self.fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self._old_poll = ssh_tools.SSH_EDIT_WATCH_POLL
+        ssh_tools.SSH_EDIT_WATCH_POLL = 0.02
+        self.addCleanup(setattr, ssh_tools, "SSH_EDIT_WATCH_POLL",
+                        self._old_poll)
+
+    def tearDown(self):
+        with self.ssh_tools._EDIT_WATCH_LOCK:
+            for wid, w in list(self.ssh_tools._EDIT_WATCHES.items()):
+                if w.get("manager") is self.mgr:
+                    self.ssh_tools._EDIT_WATCHES.pop(wid, None)
+
+    def test_read_text_file(self):
+        r = self.mgr.sftp_read_file(self.session.id, "/data/app.conf")
+        self.assertEqual(r["content"], "a=1\n")
+        self.assertEqual(r["mode"], 0o644)
+        self.assertEqual(r["mtime"], 0)
+
+    def test_read_rejects_binary_and_invalid_utf8(self):
+        self.fake.files["/data/bin"] = b"\x00\x01"
+        with self.assertRaises(SshError) as ctx:
+            self.mgr.sftp_read_file(self.session.id, "/data/bin")
+        self.assertEqual(ctx.exception.status, 415)
+        self.fake.files["/data/gbk.txt"] = "中文".encode("gbk")
+        with self.assertRaises(SshError) as ctx:
+            self.mgr.sftp_read_file(self.session.id, "/data/gbk.txt")
+        self.assertEqual(ctx.exception.status, 415)
+
+    def test_read_rejects_oversize(self):
+        self.fake.files["/data/big.txt"] = b"x" * (
+            self.ssh_tools.SSH_EDIT_MAX_BYTES + 1)
+        with self.assertRaises(SshError) as ctx:
+            self.mgr.sftp_read_file(self.session.id, "/data/big.txt")
+        self.assertEqual(ctx.exception.status, 413)
+
+    def test_write_replaces_and_keeps_mode(self):
+        self.fake.modes.clear()
+        r = self.mgr.sftp_write_file(
+            self.session.id, "/data/app.conf", "a=2\n", expect_mtime=0)
+        self.assertEqual(self.fake.files["/data/app.conf"], b"a=2\n")
+        self.assertEqual(self.fake.modes.get("/data/app.conf"), 0o644)
+        self.assertFalse([p for p in self.fake.files if ".vigil-edit-" in p])
+        self.assertEqual(r["size"], 4)
+
+    def test_write_conflict_and_force(self):
+        self.fake.mtimes["/data/app.conf"] = 99
+        with self.assertRaises(SshError) as ctx:
+            self.mgr.sftp_write_file(
+                self.session.id, "/data/app.conf", "a=3\n", expect_mtime=0)
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(self.fake.files["/data/app.conf"], b"a=1\n")
+        self.mgr.sftp_write_file(
+            self.session.id, "/data/app.conf", "a=3\n",
+            expect_mtime=0, force=True)
+        self.assertEqual(self.fake.files["/data/app.conf"], b"a=3\n")
+
+    def test_system_editor_watch_uploads_on_save(self):
+        with mock.patch.object(self.ssh_tools.os, "startfile", create=True):
+            r = self.mgr.open_sftp_edit(
+                self.session.id, "/data/app.conf", self.tmp.name)
+        self.assertTrue(os.path.isfile(r["local_path"]))
+        with open(r["local_path"], "w", encoding="utf-8", newline="") as f:
+            f.write("b=9\n")
+        deadline = time.time() + 3
+        rev = 0
+        while time.time() < deadline:
+            w = next((x for x in self.mgr.sftp_edit_watches(self.session.id)
+                      if x["watch_id"] == r["watch_id"]), None)
+            if w and w["rev"] > 0:
+                rev = w["rev"]
+                break
+            time.sleep(0.02)
+        self.assertGreater(rev, 0)
+        self.assertEqual(self.fake.files["/data/app.conf"], b"b=9\n")
+
+
+class SshEditContractTest(unittest.TestCase):
+    """远端文件编辑：后端路由 + 前端双击/菜单接线。真实编辑交互要
+    CodeMirror + 真 SFTP，无头环境跑不了，所以读源码钉住接线关键字。"""
+
+    def test_routes_and_frontend_wiring(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        api_init = root.joinpath(
+            "vigil", "api", "__init__.py").read_text(encoding="utf-8")
+        for route in ("/api/ssh/sftp/read", "/api/ssh/sftp/write",
+                      "/api/ssh/sftp/edit/open", "/api/ssh/sftp/edit/watches"):
+            self.assertIn(route, api_init)
+        api_ssh = root.joinpath(
+            "vigil", "api", "ssh.py").read_text(encoding="utf-8")
+        self.assertIn("ssh_sftp_write", api_ssh)
+        panel = root.joinpath(
+            "frontend", "src", "pages", "SshSftpPanel.jsx"
+        ).read_text(encoding="utf-8")
+        self.assertIn("SshFileEditor", panel)
+        self.assertIn("/api/ssh/sftp/edit/open", panel)
+        self.assertIn("setEditFile", panel)
+        editor = root.joinpath(
+            "frontend", "src", "features", "ssh", "SshFileEditor.jsx"
+        ).read_text(encoding="utf-8")
+        self.assertIn("/api/ssh/sftp/write", editor)
+        self.assertIn("expect_mtime", editor)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+

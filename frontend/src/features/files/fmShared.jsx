@@ -7,12 +7,7 @@ import {
   FileUnknownOutlined, FileWordOutlined, FileZipOutlined, FolderFilled,
   VideoCameraOutlined,
 } from '@ant-design/icons';
-
-const CODE_EXTS = new Set(['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'vue', 'svelte',
-  'astro', 'mdx', 'py', 'java', 'kt', 'kts', 'dart', 'lua', 'swift', 'scala', 'r', 'pl',
-  'c', 'cpp', 'h', 'hpp', 'go', 'rs', 'cs', 'php', 'rb', 'sql', 'sh', 'zsh', 'fish',
-  'bat', 'ps1', 'psm1', 'cmd', 'html', 'htm', 'css', 'json', 'xml', 'yml', 'yaml',
-  'gradle', 'groovy', 'tex', 'graphql', 'gql', 'proto', 'cmake', 'mk']);
+import { CODE_EXTS } from '../../lib/fileIcons.jsx';
 
 const DOC_ICON = {
   docx: <FileWordOutlined />,

@@ -1,18 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   App as AntApp, Button, Checkbox, Dropdown, Input, Modal,
   Radio, Space, Tooltip,
 } from 'antd';
 import {
   DeleteOutlined, DownloadOutlined, EditOutlined, EnterOutlined,
-  FileAddOutlined, FileOutlined, FolderAddOutlined, FolderFilled,
+  FileAddOutlined, FolderAddOutlined, FolderFilled,
   FolderOpenOutlined, InboxOutlined, KeyOutlined, PlusOutlined,
   ReloadOutlined, SearchOutlined, UploadOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import SshFileTree from '../features/ssh/SshFileTree.jsx';
 import TransferBar from '../features/ssh/TransferBar.jsx';
-import {
+import { nativePaths, stageDroppedItems } from '../features/ssh/dropStage.js';
+import { FileTypeIcon } from '../lib/fileIcons.jsx';import {
   bitsToMode, fmtMode, fmtModeFull, fmtMtime, fmtSize, joinRemote,
   looksLikePath, modeToBits, normRemote, typeLabel,
 } from '../features/ssh/sftpFs.js';
@@ -34,6 +35,9 @@ const STATUS_TEXT = {
   error: '失败',
   cancelled: '已取消',
 };
+
+/* 内置编辑器按需加载：CodeMirror + 语言包很大，不打开文件就不该进主包 */
+const SshFileEditor = React.lazy(() => import('../features/ssh/SshFileEditor.jsx'));
 
 /**
  * SFTP 面板：底坞「文件」页签（FinalShell 式双栏）。
@@ -61,6 +65,10 @@ export default function SshSftpPanel({
   const [renameDraft, setRenameDraft] = useState('');
   const [chmodFor, setChmodFor] = useState(null);    // { entry, path, bits, recursive, applyTo }
   const [chmodBusy, setChmodBusy] = useState(false);
+  const [editFile, setEditFile] = useState(null);    // { name, path } 内置编辑器
+  const watchSeenRef = useRef({});                   // watch_id -> { rev, err }
+  const onReloadRef = useRef(onReload);
+  onReloadRef.current = onReload;
   const curPath = normRemote(list?.path || '/');
   const entries = list?.entries || [];
 
@@ -96,30 +104,53 @@ export default function SshSftpPanel({
     }
   };
 
-  const handleDrop = (e) => {
+  const handleDrop = async (e) => {
     e.preventDefault();
     e.stopPropagation();
     onDragStateChange?.(false);
     const dt = e.dataTransfer;
     if (!dt) return;
-    const files = Array.from(dt.files || []);
-    const paths = files
-      .map((f) => f?.path)
-      .filter((p) => p && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(p));
-    const items = paths.length
-      ? paths
-      : Array.from(dt.items || [])
-        .filter((it) => it.kind === 'file')
-        .map((it) => (typeof it.webkitGetAsEntry === 'function'
-          ? it.webkitGetAsEntry() : null))
-        .filter(Boolean)
-        .map((en) => en.fullPath || en.name)
-        .filter(Boolean);
-    if (!items.length && !paths.length) {
+    const native = nativePaths(dt);
+    if (native.length) {
+      onDropPaths?.(native);
+      return;
+    }
+    const hasPayload = (dt.files && dt.files.length)
+      || Array.from(dt.items || []).some((it) => it.kind === 'file');
+    if (!hasPayload) {
       onDropPaths?.([], { hint: true });
       return;
     }
-    onDropPaths?.(paths.length ? paths : items);
+    /* WebView2 的 drop 事件没有 File.path（Electron 才有），webkitGetAsEntry
+       的 fullPath 是页面内虚拟路径、后端根本找不到——所以把字节流到
+       /api/ssh/sftp/stage 换回真实暂存路径，再走既有批量上传 job。 */
+    const stageKey = 'ssh-drop-stage';
+    let lastTick = 0;
+    const timer = setTimeout(() => {
+      message.loading({ content: '正在暂存拖入的文件…', key: stageKey, duration: 0 });
+    }, 250);
+    try {
+      const { paths, emptyTops } = await stageDroppedItems(dt, ({ count }) => {
+        const now = Date.now();
+        if (now - lastTick < 400) return;
+        lastTick = now;
+        message.loading({
+          content: `正在暂存拖入的文件… 已处理 ${count} 个`,
+          key: stageKey, duration: 0,
+        });
+      });
+      if (!paths.length) {
+        message.info(emptyTops ? '拖入的目录里没有文件' : '没有可上传的文件');
+        return;
+      }
+      if (emptyTops) message.info(`已跳过 ${emptyTops} 个空目录`);
+      onDropPaths?.(paths);
+    } catch (err) {
+      message.error(err.message || '拖入文件暂存失败');
+    } finally {
+      clearTimeout(timer);
+      message.destroy(stageKey);
+    }
   };
 
   const openCreate = (kind) => {
@@ -262,6 +293,73 @@ export default function SshSftpPanel({
     });
   };
 
+  /* 系统编辑器自动回传：后端下载副本 → 默认程序打开 → 监听保存写回。
+     这里只轮询保存事件做提示与目录刷新（上传本身在服务端线程里跑）。 */
+  useEffect(() => {
+    if (!connected || !sessionId) return undefined;
+    let alive = true;
+    let fails = 0;
+    let stopping = false;
+    let timer = null;
+    const tick = async () => {
+      try {
+        const d = await api('GET',
+          `/api/ssh/sftp/edit/watches?session_id=${encodeURIComponent(sessionId)}`);
+        fails = 0;
+        for (const w of d.watches || []) {
+          const seen = watchSeenRef.current;
+          const key = w.watch_id;
+          if (seen[key] === undefined) {
+            /* 首次见到只记基线：页面刷新后不该把历史事件当成本次保存刷一遍 toast */
+            seen[key] = { rev: w.rev, err: w.error || '' };
+            if (w.status === 'error' && w.error) {
+              message.error(`自动回传失败：${w.error}`);
+            }
+            continue;
+          }
+          if (w.rev > seen[key].rev) {
+            seen[key].rev = w.rev;
+            seen[key].err = '';
+            message.success(
+              `已自动回传：${String(w.remote_path || '').split('/').pop()}`);
+            onReloadRef.current?.();
+          }
+          if (w.error && w.error !== seen[key].err) {
+            seen[key].err = w.error;
+            message.error(`自动回传失败：${w.error}`);
+          }
+        }
+      } catch (e) {
+        fails += 1;
+        if (fails >= 3 && !stopping) {
+          stopping = true;
+          message.warning(`保存监听状态查询失败：${e.message || '请检查连接'}`);
+          return;
+        }
+      }
+      if (alive && !stopping) timer = setTimeout(tick, 2000);
+    };
+    timer = setTimeout(tick, 2000);
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [connected, sessionId, message]);
+
+  const openSystemEdit = async (entry) => {
+    if (!sessionId) { message.warning('请先连接服务器'); return; }
+    try {
+      await api('POST', '/api/ssh/sftp/edit/open', {
+        session_id: sessionId,
+        remote_path: joinRemote(curPath, entry.name),
+      });
+      message.info(
+        `已用系统编辑器打开 ${entry.name}；保存后自动回传（需保持连接）`);
+    } catch (e) {
+      message.error(e.message || '打开失败');
+    }
+  };
+
   /** antd 菜单配置：entry=null 表示空白区（只留新建）。
       不用 divider——antd 分隔线在窄面板里会撑出大空隙，看起来像断层。 */
   const menuFor = (entry) => ({
@@ -281,6 +379,10 @@ export default function SshSftpPanel({
         } else {
           items.push({
             key: 'dl', icon: <DownloadOutlined />, label: '下载到电脑',
+          });
+          items.push({
+            key: 'edit', icon: <EditOutlined />,
+            label: '用系统编辑器打开（自动回传）',
           });
         }
         items.push({
@@ -309,6 +411,7 @@ export default function SshSftpPanel({
         onDownload(entry);
         return;
       }
+      if (key === 'edit' && !entry.is_dir) { openSystemEdit(entry); return; }
       if (key === 'rename') { openRename(entry); return; }
       if (key === 'chmod') { openChmod(entry); return; }
       if (key === 'del') askDelete(entry);
@@ -471,7 +574,8 @@ export default function SshSftpPanel({
                   <Button size="small" onClick={() => setQuery('')}>清空过滤</Button>
                 </div>
               ) : (
-                visible.map((e) => (
+                visible.map((e) => {
+                  return (
                   /* 行级右键菜单必须和外层「空白区」菜单隔离：
                      直接嵌套两个 Dropdown 时事件会一路冒泡，行菜单和
                      空白菜单会同时弹出（用户实拍：两份菜单叠在一起）。
@@ -489,16 +593,19 @@ export default function SshSftpPanel({
                       className={`ssh-fm-row${e.is_dir ? ' dir' : ''}${activeName === e.name ? ' act' : ''}`}
                       onClick={() => setActiveName(e.name)}
                       onDoubleClick={() => {
-                        // 双击进入文件夹（单击只选中，与资源管理器一致）
                         if (e.is_dir) {
+                          // 双击进入文件夹（单击只选中，与资源管理器一致）
                           setQuery('');
                           onNavigate(joinRemote(curPath, e.name));
+                          return;
                         }
+                        // 双击文件 → 内置编辑器（Ctrl+S 写回远端）
+                        setEditFile({ name: e.name, path: joinRemote(curPath, e.name) });
                       }}
                     >
                       <span className="c-name">
-                        <span className={`ico${e.is_dir ? ' dir' : ''}`}>
-                          {e.is_dir ? <FolderFilled /> : <FileOutlined />}
+                        <span className={`ico${e.is_dir ? ' dir' : ' plain'}`}>
+                          {e.is_dir ? <FolderFilled /> : <FileTypeIcon name={e.name} />}
                         </span>
                         <span className="nm" title={e.name}>{e.name}</span>
                       </span>
@@ -532,7 +639,8 @@ export default function SshSftpPanel({
                     </div>
                   </Dropdown>
                   </div>
-                ))
+                  );
+                })
               )}
               {query.trim() && visible.length > 0 && entries.length > 0 && (
                 <div className="ssh-sftp-filterbar">
@@ -683,6 +791,19 @@ export default function SshSftpPanel({
           </div>
         )}
       </Modal>
+
+      {/* 内置编辑器：双击文件打开，Ctrl+S 写回远端（按需加载，不打开不下载） */}
+      {editFile && (
+        <React.Suspense fallback={null}>
+          <SshFileEditor
+            open
+            sessionId={sessionId}
+            file={editFile}
+            onClose={() => setEditFile(null)}
+            onSaved={() => onReload()}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 }

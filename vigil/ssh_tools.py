@@ -16,16 +16,90 @@ import hashlib
 import os
 import re
 import secrets
+import shutil
 import socket
 import logging
 import threading
 import time
+import uuid
 
 log = logging.getLogger("vigil.ssh")
 
 READ_WAIT_SEC = 8            # output long-poll 最长阻塞
 BUFFER_MAX = 4 * 1024 * 1024  # 每会话输出缓冲上限（超出丢最旧的）
 KEEPALIVE_SEC = 30
+
+# 拖放暂存：WebView2 的 drop 事件不暴露本机路径（File.path 恒 undefined），
+# 前端只能按 webkitGetAsEntry 的相对结构把字节流上来，落到这里换回真实路径。
+SSH_STAGE_MAX_FILE = 2 * 1024 ** 3   # 单文件暂存上限（与启动器导入同口径）
+SSH_STAGE_MAX_FILES = 800            # 单次拖放文件数上限（再多就该走「选择文件夹」）
+
+# 远端文本文件在线编辑：读/写共用的单文件上限，以及系统编辑器监视线程参数。
+SSH_EDIT_MAX_BYTES = 2 * 1024 * 1024   # 内置编辑器 / 系统编辑器都只接 2MB 内文本
+SSH_EDIT_WATCH_TTL = 2 * 3600          # 监视超过 2 小时自动收摊（删除本地副本）
+SSH_EDIT_WATCH_POLL = 1.0              # 轮询本地文件签名的间隔（秒）
+
+_EDIT_WATCHES: dict[str, dict] = {}
+_EDIT_WATCH_LOCK = threading.Lock()
+_EDIT_WATCHER: dict = {"thread": None}
+
+
+def ssh_stage_root(data_dir: str) -> str:
+    """拖放暂存根目录：<数据目录>/tmp/ssh-drop。
+
+    上传 job 收尾后由 cleanup_stage_paths 整批删除；中间失败由前端
+    DELETE /api/ssh/sftp/stage 兜底清理，避免碎文件堆在数据目录里。
+    """
+    return os.path.join(os.path.abspath(data_dir), "tmp", "ssh-drop")
+
+
+def safe_stage_rel(raw: str) -> str:
+    """前端给的相对路径 → 暂存目录内的安全相对路径。
+
+    逐段过滤：`..`/`.` 丢弃、盘符与保留字符换成下划线、单段 ≤120 字、
+    最多 32 层。结果永远落在暂存根内部，不可能借 `../` 逃逸。
+    """
+    parts: list[str] = []
+    for seg in str(raw or "").replace("\\", "/").split("/"):
+        seg = seg.rstrip(" .")
+        if not seg or seg in (".", ".."):
+            continue
+        seg = re.sub(r'[<>:"|?*\x00-\x1f]', "_", seg)[:120]
+        if seg:
+            parts.append(seg)
+        if len(parts) >= 32:
+            break
+    return "/".join(parts)[:240].rstrip("/ .")
+
+
+def cleanup_stage_paths(data_dir: str, paths: list) -> int:
+    """删掉这批上传路径对应的拖放暂存树，返回删除的目录数。
+
+    只认 `<数据目录>/tmp/ssh-drop/<root>` 之下的路径（commonpath 判定，
+    不做字符串前缀比较），用户真实文件一律不碰。
+    """
+    root = ssh_stage_root(data_dir)
+    root_key = os.path.normcase(root)
+    removed = 0
+    seen: set[str] = set()
+    for p in paths or []:
+        try:
+            full = os.path.abspath(str(p))
+            if os.path.normcase(os.path.commonpath([full, root])) != root_key:
+                continue
+            rel = os.path.relpath(full, root)
+            top = rel.split(os.sep)[0]
+            if not top or top in (".", "..") or top in seen:
+                continue
+            seen.add(top)
+            target = os.path.join(root, top)
+            if os.path.isdir(target):
+                shutil.rmtree(target)
+                removed += 1
+        except (ValueError, OSError) as e:
+            log.warning("清理拖放暂存失败（%s）：%s", p, e)
+    return removed
+
 
 
 class SshError(Exception):
@@ -1482,9 +1556,289 @@ class SshSessionManager:
             "results": results,
         }
 
+    # ---------- 远端文本文件在线编辑（内置编辑器 / 系统编辑器自动回传） ----------
+
+    def sftp_read_file(self, sid: str, remote_path: str,
+                       limit: int = SSH_EDIT_MAX_BYTES) -> dict:
+        """读远端文本文件给编辑器（UTF-8、大小上限 2MB）。
+
+        二进制（含 NUL）与非 UTF-8 文件明确拒绝——直接替换字符解码再存回去
+        会把用户文件写坏，宁可不给编辑、让他走「下载到电脑」。
+        """
+        session = self.get(sid)
+        path = str(remote_path or "").replace("\\", "/").strip()
+        if not path:
+            raise SshError(400, "remote_path 不能为空")
+        sftp = self._sftp(session)
+        try:
+            try:
+                st = sftp.stat(path)
+            except (IOError, OSError) as e:
+                raise SshError(404, f"路径不存在或无权限：{path}") from e
+            mode = int(getattr(st, "st_mode", 0) or 0)
+            if mode and (mode & 0o170000) == 0o040000:
+                raise SshError(400, "这是目录，不能编辑")
+            size = int(getattr(st, "st_size", 0) or 0)
+            if size > limit:
+                raise SshError(
+                    413, f"文件 {size // 1024}KB 超过在线编辑上限 "
+                         f"{limit // 1024 // 1024}MB，请下载到电脑编辑")
+            with sftp.open(path, "rb") as f:
+                data = f.read(limit + 1)
+            if len(data) > limit:
+                raise SshError(413, "文件超过在线编辑上限，请下载到电脑编辑")
+            if b"\x00" in data:
+                raise SshError(415, "这是二进制文件，不能在线编辑；请下载到电脑")
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError as e:
+                raise SshError(
+                    415, "文件不是 UTF-8 文本（可能是 GBK 编码），请下载后用本地编辑器处理") from e
+            return {"path": path, "content": text, "size": size,
+                    "mtime": int(getattr(st, "st_mtime", 0) or 0),
+                    "mode": mode & 0o7777}
+        finally:
+            sftp.close()
+
+    def sftp_write_file(self, sid: str, remote_path: str, content: str,
+                        *, expect_mtime=None, force: bool = False) -> dict:
+        """把编辑器内容写回远端：临时文件 + posix-rename 原子替换，保留权限。
+
+        expect_mtime 是打开时读到的远端 mtime；与现状不一致且未 force 时
+        抛 409，让前端提示「远端已被改动」——编辑器里点保存不该静默盖掉
+        别人（或另一个终端）刚改的内容。
+        """
+        session = self.get(sid)
+        path = str(remote_path or "").replace("\\", "/").strip()
+        if not path:
+            raise SshError(400, "remote_path 不能为空")
+        data = str(content).encode("utf-8")
+        if len(data) > SSH_EDIT_MAX_BYTES:
+            raise SshError(413, "内容超过 2MB 在线编辑上限，请下载到电脑编辑")
+        sftp = self._sftp(session)
+        tmp = ""
+        try:
+            st = None
+            try:
+                st = sftp.stat(path)
+            except (IOError, OSError):
+                st = None
+            if st is not None and expect_mtime is not None and not force:
+                cur = int(getattr(st, "st_mtime", 0) or 0)
+                if cur != int(expect_mtime):
+                    raise SshError(
+                        409, "远端文件已被修改，请重新打开确认后再保存（或强制覆盖）")
+            mode = int(getattr(st, "st_mode", 0) or 0) & 0o7777 if st else 0o644
+            tmp = f"{path}.vigil-edit-{secrets.token_hex(4)}"
+            with sftp.open(tmp, "wb") as f:
+                f.write(data)
+            try:
+                sftp.chmod(tmp, mode or 0o644)
+            except (IOError, OSError, AttributeError) as e:
+                log.warning("SFTP 写回保留权限失败（%s）：%s", path, e)
+            try:
+                sftp.posix_rename(tmp, path)
+            except (IOError, OSError, AttributeError):
+                # 服务器不支持 posix-rename：退化为「删旧 + 改名」，极短窗口内
+                # 远端没有这个文件，但至少不会留下半截内容
+                try:
+                    sftp.remove(path)
+                except (IOError, OSError):
+                    pass
+                sftp.rename(tmp, path)
+            tmp = ""
+            new_st = sftp.stat(path)
+            return {"path": path, "size": len(data),
+                    "mtime": int(getattr(new_st, "st_mtime", 0) or 0)}
+        except SshError:
+            raise
+        except (IOError, OSError) as e:
+            raise SshError(400, f"写回失败（远端路径不存在或无权限）：{e}") from e
+        finally:
+            if tmp:
+                try:
+                    sftp.remove(tmp)
+                except (IOError, OSError):
+                    pass
+            sftp.close()
+
+    def open_sftp_edit(self, sid: str, remote_path: str, data_dir: str) -> dict:
+        """下载远端文件到本地临时副本，用系统默认程序打开并监听保存回传。
+
+        WebView2 里没有可靠的本地编辑器宿主，交给用户惯用的 VSCode/记事本；
+        保存（含 VS Code 的原子替换）由后台线程按文件签名变化检测，稳定一拍
+        再回传，避免把写了一半的内容传上去。
+        """
+        info = self.sftp_read_file(sid, remote_path)
+        local_dir = os.path.join(os.path.abspath(data_dir), "tmp", "ssh-edit")
+        os.makedirs(local_dir, exist_ok=True)
+        local = os.path.join(
+            local_dir, f"{secrets.token_hex(6)}-{_edit_local_name(info['path'])}")
+        with open(local, "w", encoding="utf-8", newline="") as f:
+            f.write(info["content"])
+        st = os.stat(local)
+        watch = {
+            "id": uuid.uuid4().hex,
+            "sid": sid,
+            "remote_path": info["path"],
+            "local_path": local,
+            "expect_mtime": info["mtime"],
+            "local_sig": [int(st.st_mtime_ns), int(st.st_size)],
+            "pending_sig": None,
+            "rev": 0,
+            "saved_at": 0.0,
+            "error": "",
+            "status": "watching",
+            "created": time.time(),
+            "manager": self,
+        }
+        with _EDIT_WATCH_LOCK:
+            _EDIT_WATCHES[watch["id"]] = watch
+        _ensure_edit_watcher()
+        try:
+            if not hasattr(os, "startfile"):
+                raise OSError("当前系统不支持用默认程序打开文件")
+            os.startfile(local)  # noqa: S606 - Windows 桌面端
+        except OSError as e:
+            with _EDIT_WATCH_LOCK:
+                _EDIT_WATCHES.pop(watch["id"], None)
+            try:
+                os.remove(local)
+            except OSError:
+                pass
+            raise SshError(500, f"无法用系统默认程序打开：{e}") from e
+        return {"watch_id": watch["id"], "local_path": local,
+                "remote_path": info["path"]}
+
+    def sftp_edit_watches(self, sid: str = "") -> list:
+        """当前进程里的编辑监视列表（前端轮询拿保存/错误事件）。"""
+        with _EDIT_WATCH_LOCK:
+            items = [dict(w) for w in _EDIT_WATCHES.values()
+                     if not sid or w["sid"] == sid]
+        out = []
+        for w in items:
+            out.append({
+                "watch_id": w["id"], "remote_path": w["remote_path"],
+                "status": w["status"], "rev": w["rev"],
+                "saved_at": w["saved_at"], "error": w["error"],
+            })
+        return out
+
     def probe_all(self) -> None:
         with self.lock:
             sessions = list(self.sessions.values())
         for s in sessions:
             if not s.closed:
                 s.probe_latency()
+
+
+# ---------- 系统编辑器自动回传：监视线程与本地副本命名 ----------
+
+def _edit_local_name(remote_path: str) -> str:
+    """远端 basename → Windows 本地临时副本文件名（去非法字符，保留扩展名）。"""
+    name = os.path.basename(str(remote_path or "").replace("\\", "/"))
+    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).rstrip(" .")[:120]
+    return name or "remote.txt"
+
+
+def _drop_edit_watch(watch_id: str, reason: str, remove_local: bool = False) -> None:
+    with _EDIT_WATCH_LOCK:
+        w = _EDIT_WATCHES.get(watch_id)
+        if w is None:
+            return
+        w["status"] = "closed"
+        if not w["error"]:
+            w["error"] = reason
+        w["closed_at"] = time.time()
+    if remove_local:
+        try:
+            os.remove(w["local_path"])
+        except OSError as e:
+            log.info("删除编辑临时副本失败（%s）：%s", w["local_path"], e)
+
+
+def _ensure_edit_watcher() -> None:
+    """确保进程内只有一个监视线程（所有 watch 共用，1s 一拍）。
+
+    不吃某个 manager 实例：watch 里自带创建它的 manager（生产只有一个，
+    测试里每个用例一个），线程按 watch 分派，别把第一台 manager 钉死。"""
+    with _EDIT_WATCH_LOCK:
+        th = _EDIT_WATCHER.get("thread")
+        if th is not None and th.is_alive():
+            return
+        th = threading.Thread(target=_edit_watch_loop,
+                              name="sftp-edit-watch", daemon=True)
+        _EDIT_WATCHER["thread"] = th
+    th.start()
+
+
+def _edit_watch_loop() -> None:
+    """系统编辑器保存 → 本地文件签名稳定一拍 → sftp_write_file 回传。
+
+    只认「签名变化且连续两拍相同」的改动：VS Code 走原子替换、记事本就地写，
+    都会在保存过程中出现中间态；稳定后才是完整内容。回传失败（远端被改 /
+    断线）把 watch 标成 error 并记原因，由前端轮询提示，不静默重试。
+    """
+    while True:
+        time.sleep(SSH_EDIT_WATCH_POLL)
+        now = time.time()
+        with _EDIT_WATCH_LOCK:
+            watches = [w for w in _EDIT_WATCHES.values()
+                       if w["status"] == "watching"]
+        for w in watches:
+            if now - max(w["saved_at"], w["created"]) > SSH_EDIT_WATCH_TTL:
+                _drop_edit_watch(w["id"], "编辑已闲置到期", remove_local=True)
+                continue
+            try:
+                st = os.stat(w["local_path"])
+            except OSError:
+                _drop_edit_watch(w["id"], "本地副本已被删除")
+                continue
+            sig = [int(st.st_mtime_ns), int(st.st_size)]
+            if sig == w["local_sig"]:
+                continue
+            if sig != w["pending_sig"]:
+                w["pending_sig"] = sig      # 等一拍确认写完了
+                continue
+            try:
+                with open(w["local_path"], "rb") as f:
+                    raw = f.read(SSH_EDIT_MAX_BYTES + 1)
+                if len(raw) > SSH_EDIT_MAX_BYTES:
+                    raise ValueError("文件超过 2MB 在线编辑上限，已停止回传")
+                if b"\x00" in raw:
+                    raise ValueError("保存后不是文本文件，已停止回传")
+                text = raw.decode("utf-8")
+                manager = w.get("manager")
+                if manager is None:
+                    raise ValueError("监视线程已丢失会话管理器")
+                r = manager.sftp_write_file(
+                    w["sid"], w["remote_path"], text,
+                    expect_mtime=w["expect_mtime"])
+            except SshError as e:
+                w.update(status="error", error=e.message, local_sig=sig,
+                         pending_sig=None)
+                log.warning("系统编辑器自动回传失败（%s）：%s",
+                            w["remote_path"], e.message)
+                continue
+            except (OSError, ValueError) as e:
+                w.update(status="error", error=str(e), local_sig=sig,
+                         pending_sig=None)
+                log.warning("系统编辑器自动回传失败（%s）：%s",
+                            w["remote_path"], e)
+                continue
+            with _EDIT_WATCH_LOCK:
+                cur = _EDIT_WATCHES.get(w["id"])
+                if cur is None:
+                    continue
+                cur.update(local_sig=sig, pending_sig=None,
+                           expect_mtime=r["mtime"], rev=cur["rev"] + 1,
+                           saved_at=time.time(), status="watching", error="")
+            log.info("系统编辑器保存已回传：%s（%s 字节）",
+                     w["remote_path"], r["size"])
+        # 已结束/出错的 watch 留一段时间给前端轮询到，再清掉
+        with _EDIT_WATCH_LOCK:
+            for wid, w in list(_EDIT_WATCHES.items()):
+                if w["status"] == "watching":
+                    continue
+                if now - w.get("closed_at", now) > 600:
+                    _EDIT_WATCHES.pop(wid, None)

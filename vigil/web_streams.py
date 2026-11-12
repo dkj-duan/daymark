@@ -853,6 +853,85 @@ class FileStreamsMixin:
             "ok": True, "path": final, "name": name, "bytes": received,
         })
 
+    def _ssh_sftp_stage(self, query: dict):
+        """POST /api/ssh/sftp/stage?root=<hex>&name=<rel> — SFTP 面板拖放暂存。
+
+        WebView2 的 drop 事件不暴露本机路径（File.path 恒 undefined，Electron
+        才有），前端按 webkitGetAsEntry 的相对结构把每个文件字节流上来，
+        这里落到 <数据目录>/tmp/ssh-drop/<root>/<rel> 换回真实路径，随后走
+        既有批量上传 job；job 收尾（或前端 DELETE）会整棵删掉暂存树。
+        """
+        from .ssh_tools import SSH_STAGE_MAX_FILE, safe_stage_rel, ssh_stage_root
+        root = str((query.get("root") or [""])[0]).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{8,32}", root):
+            self.close_connection = True
+            return self._send_json(400, {"error": "暂存会话标识不合法"})
+        rel = safe_stage_rel(str((query.get("name") or [""])[0]))
+        if not rel:
+            self.close_connection = True
+            return self._send_json(400, {"error": "缺少文件名"})
+        if "Content-Length" not in self.headers:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少 Content-Length"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > SSH_STAGE_MAX_FILE:
+            self.close_connection = True
+            return self._send_json(
+                413, {"error": "单个文件超过 2GB，请用「选择文件」按钮上传"})
+        data_dir = os.path.dirname(os.path.abspath(self.app.storage.path))
+        base = os.path.join(ssh_stage_root(data_dir), root)
+        final = os.path.join(base, *rel.split("/"))
+        try:
+            os.makedirs(os.path.dirname(final), exist_ok=True)
+        except OSError as e:
+            self.close_connection = True
+            return self._send_json(500, {"error": f"无法创建暂存目录：{e}"})
+        received = 0
+        try:
+            with open(final, "wb") as f:
+                while received < length:
+                    block = self.rfile.read(min(1024 * 1024, length - received))
+                    if not block:
+                        raise ConnectionError("客户端中断了上传")
+                    f.write(block)
+                    received += len(block)
+        except (ConnectionError, OSError) as e:
+            self.close_connection = True
+            try:
+                os.remove(final)
+            except OSError:
+                pass
+            return self._send_json(400, {"error": f"暂存接收失败：{e}"})
+        return self._send_json(200, {
+            "ok": True, "path": final, "root_dir": base,
+            "name": rel, "bytes": received,
+        })
+
+    def _ssh_sftp_stage_cleanup(self, query: dict):
+        """DELETE /api/ssh/sftp/stage?root=<hex> — 放弃拖放时清掉暂存树。
+
+        前端在暂存中途失败（超过文件数上限 / 网络错误）时调用，避免半棵
+        目录留在数据目录里；root 只接受 8~32 位十六进制，防路径穿越。
+        """
+        import shutil
+        from .ssh_tools import ssh_stage_root
+        root = str((query.get("root") or [""])[0]).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{8,32}", root):
+            self.close_connection = True
+            return self._send_json(400, {"error": "暂存会话标识不合法"})
+        data_dir = os.path.dirname(os.path.abspath(self.app.storage.path))
+        target = os.path.join(ssh_stage_root(data_dir), root)
+        try:
+            shutil.rmtree(target)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            return self._send_json(500, {"error": f"清理暂存失败：{e}"})
+        return self._send_json(200, {"ok": True})
+
     def _compare_upload(self, query: dict):
         """拖放上传：WebView2 的 drop 事件拿不到文件路径，前端把文件字节
         流上来，落盘到数据目录换回路径供对比使用。"""

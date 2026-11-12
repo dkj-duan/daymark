@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { App as AntApp, Button, Popover, Tooltip } from 'antd';
 import {
   CloudServerOutlined, CloseOutlined, CodeOutlined,
-  PlusOutlined, RobotOutlined,
+  PlusOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { BUILTIN_SNIPS } from '../features/ssh/sshSnips.js';
@@ -21,6 +21,8 @@ import SshSidePanel from './SshSidePanel.jsx';
 import SshSnipCard from './SshSnipCard.jsx';
 import SshSnipModal from './SshSnipModal.jsx';
 import SshTermView from './SshTermView.jsx';
+import TermContextMenu from '../features/ssh/TermContextMenu.jsx';
+import { readClipboardText, writeClipboard } from '../features/ssh/termCopy.js';
 import '../styles/ssh.css';
 
 const DOCK_TABS = [
@@ -187,9 +189,9 @@ export default function SshPage({ go }) {
 
   /* 底坞高度：拖分隔条改高度（逻辑在 features/ssh/useDockResize.js），记忆到 localStorage */
   const [dockH, dockDragging, onDockResizeStart] = useDockResize(screenRef);
-  const [selChip, setSelChip] = useState(null);        // 终端选中即问浮标 {x,y,text}
   const [errAlert, setErrAlert] = useState(null);      // 报错感知提示 {text}
   const [askReq, setAskReq] = useState(null);          // 唤起 AI 面板 {n,text,mode}
+  const [termMenu, setTermMenu] = useState(null);      // 终端右键菜单 {x,y,selection}
 
   const openDock = (tab) => {
     setDockOpen(true);
@@ -211,6 +213,41 @@ export default function SshPage({ go }) {
 
   sessionsRef.current = sessions;
   activeRef.current = activeId;
+
+  /* ---------- 终端右键菜单：复制 / 粘贴 / 问 AI / 解释这段 ----------
+     右键不再直接复制（用户口径 2026-11-13）：先弹菜单，复制只是其中一项。
+     问 AI / 解释这段复用「选中即问」的 askReq 通道，落到右侧 AI 面板。 */
+  const closeTermMenu = useCallback(() => setTermMenu(null), []);
+  const termMenuCopy = async () => {
+    const text = termMenu?.selection || '';
+    closeTermMenu();
+    const ok = await writeClipboard(text);
+    message[ok ? 'success' : 'warning'](ok ? '已复制' : '写剪贴板被系统拒绝');
+  };
+  const termMenuPaste = async () => {
+    closeTermMenu();
+    const text = await readClipboardText();
+    if (!text) { message.warning('剪贴板里没有文字'); return; }
+    const sid = activeRef.current;
+    if (!sid) { message.warning('请先连接服务器'); return; }
+    sendRef.current?.(sid, text);
+    termsRef.current[sid]?.term?.focus?.();
+  };
+  const termMenuAsk = () => {
+    const text = termMenu?.selection || '';
+    closeTermMenu();
+    setAskReq({ n: Date.now(), mode: 'fill', text: `> 选中的终端内容：\n${text}\n` });
+    setAiOpen(true);
+  };
+  const termMenuExplain = () => {
+    const text = termMenu?.selection || '';
+    closeTermMenu();
+    setAskReq({
+      n: Date.now(), mode: 'ask',
+      text: `解释这段终端输出（可能截断）：\n\`\`\`\n${text}\n\`\`\``,
+    });
+    setAiOpen(true);
+  };
 
   // 页签滑动指示器：跟随激活页签平移（项目统一弹性曲线）
   useEffect(() => {
@@ -470,15 +507,19 @@ export default function SshPage({ go }) {
     && (s.label === host.name
         || s.label === `${host.username}@${host.host}`));
 
-  const connectHost = (host) => {
+  const connectHost = (host, opts = {}) => {
     if (host.auth_type === 'password' && !host.has_password) {
       message.warning('该主机未保存密码，请先编辑补全'); return;
     }
-    // 已连接 → 直接复用会话进面板，不重复握手
+    // 已连接 → 默认复用会话；显式「新开窗口」时才再握一次手
     const exist = hostSession(host);
-    if (exist) { setActiveId(exist.id); setDockOpen(false); return; }
-    doConnect({ host_id: host.id }, host.id);
+    if (exist && !opts.newWindow) {
+      setActiveId(exist.id); setDockOpen(false); return;
+    }
+    doConnect({ host_id: host.id }, host.id);   // 在途防重：连点不会连开两个
   };
+
+  const connectNewWindow = (host) => connectHost(host, { newWindow: true });
 
   /* ---------- 主机表单 ---------- */
   const openHostModal = (host) => {
@@ -741,7 +782,7 @@ export default function SshPage({ go }) {
 
   const onSftpDropPaths = (paths, meta) => {
     if (meta?.hint || !paths?.length) {
-      message.warning('拿不到本机文件路径，请用「选择文件 / 文件夹」按钮');
+      message.warning('没有检测到可上传的文件，请拖入文件/文件夹或用上传按钮选择');
       return;
     }
     startSftpUpload(paths);
@@ -797,32 +838,30 @@ export default function SshPage({ go }) {
           icon={<CodeOutlined />}
           title="SSH 终端"
           sub="多主机多会话 · Tab 补全与控制键透传 · 会话保活 · SFTP 互传"
-          acts={(
-            <>
-              {activeSess?.closed && (
-                <Button size="small" type="text" onClick={() => reconnect(activeId)}>重连</Button>
-              )}
-              <Tooltip title="AI 运维助手">
-                <Button size="small" type="text" className={aiOpen ? 'on' : ''}
-                  icon={<RobotOutlined />} onClick={openAiPanel} />
-              </Tooltip>
-            </>
-          )}
+          acts={activeSess?.closed ? (
+            <Button size="small" type="text" onClick={() => reconnect(activeId)}>重连</Button>
+          ) : null}
         />
         {sessions.length > 0 && (
         <div className="ssh-topbar">
           <div className="ssh-tab-list">
-            {sessions.map((s) => (
+            {sessions.map((s) => {
+              /* 同一台服务器可以开多个终端：重名标签加序号，否则分不清 */
+              const same = sessions.filter((x) => x.label === s.label);
+              const seq = same.findIndex((x) => x.id === s.id) + 1;
+              const name = same.length > 1 ? `${s.label} · ${seq}` : s.label;
+              return (
               <span key={s.id} className={`ssh-tab${activeId === s.id ? ' on' : ''}${s.closed ? ' closed' : ''}`}
                 onClick={() => setActiveId(s.id)}>
                 <span className={`ssh-tab-dot${s.closed ? '' : ' live'}`} />
-                <span className="t">{s.closed ? `${s.label}（已断开）` : s.label}</span>
+                <span className="t">{s.closed ? `${name}（已断开）` : name}</span>
                 <CloseOutlined className="x" onClick={(e) => {
                   e.stopPropagation();
                   closeSession(s.id);
                 }} />
               </span>
-            ))}
+              );
+            })}
             {connecting.size > 0 && (
               <span className="ssh-tab connecting">
                 <span className="ssh-tab-dot pulse" />
@@ -866,6 +905,7 @@ export default function SshPage({ go }) {
                       <SshHostRail
                         hosts={hosts} sessions={sessions} connecting={connecting}
                         onConnect={connectHost}
+                        onNewWindow={connectNewWindow}
                         onEdit={(h) => { setPickOpen(false); openHostModal(h); }}
                         onDelete={deleteHost}
                         onNew={() => { setPickOpen(false); openHostModal(null); }}
@@ -881,7 +921,7 @@ export default function SshPage({ go }) {
                   )}
 
                   <div className="ssh-hostpick-foot">
-                    点主机即连接，面板不关 · 已连接的会直接切到该会话
+                    点主机即连接，面板不关 · 已连接的切到该会话 · 行尾 ⧉ 新开窗口
                   </div>
                 </div>
               )}>
@@ -893,27 +933,12 @@ export default function SshPage({ go }) {
           </div>
         </div>
         )}
-        <div className="ssh-term-area"
-          onMouseUp={(e) => {
-            if (e.target.closest('.ssh-sel-chip')) return;
-            const sel = String(
-              termsRef.current[activeId]?.term?.getSelection() || '').trim();
-            if (!sel) { setSelChip(null); return; }
-            const rect = screenRef.current?.getBoundingClientRect();
-            if (!rect) return;
-            setSelChip({
-              x: Math.min(e.clientX - rect.left + 8, rect.width - 150),
-              y: Math.min(e.clientY - rect.top + 8, rect.height - 40),
-              text: sel,
-            });
-          }}
-          onMouseDown={(e) => {
-            if (!e.target.closest('.ssh-sel-chip')) setSelChip(null);
-          }}>
+        <div className="ssh-term-area">
           {sessions.map((s) => (
             <SshTermView key={s.id} sid={s.id} active={activeId === s.id}
               onReady={onTermReady} onDispose={onTermDispose}
-              sendRef={sendRef} resizeRef={resizeRef} />
+              sendRef={sendRef} resizeRef={resizeRef}
+              onContextMenu={({ x, y, selection }) => setTermMenu({ x, y, selection })} />
           ))}
           {!sessions.length && (
             <div className="ssh-pick">
@@ -947,6 +972,7 @@ export default function SshPage({ go }) {
                     <SshHostRail
                       hosts={hosts} sessions={sessions} connecting={connecting}
                       onConnect={connectHost} onEdit={openHostModal}
+                      onNewWindow={connectNewWindow}
                       onDelete={deleteHost} onNew={() => openHostModal(null)}
                       showNew={false}
                     />
@@ -1108,28 +1134,15 @@ export default function SshPage({ go }) {
           <Button size="small" type="text" onClick={() => setErrAlert(null)}>忽略</Button>
         </div>
       )}
-      {selChip && (
-        <div className="ssh-sel-chip" style={{ left: selChip.x, top: selChip.y }}>
-          <button type="button" onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              setAskReq({ n: Date.now(), mode: 'fill',
-                text: `> 选中的终端内容：\n${selChip.text}\n` });
-              setAiOpen(true);
-              setSelChip(null);
-            }}>
-            问 AI
-          </button>
-          <button type="button" onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              setAskReq({ n: Date.now(), mode: 'ask',
-                text: `解释这段终端输出（可能截断）：\n\`\`\`\n${selChip.text}\n\`\`\`` });
-              setAiOpen(true);
-              setSelChip(null);
-            }}>
-            解释这段
-          </button>
-        </div>
-      )}
+      {/* 终端右键菜单：复制 / 粘贴 / 问 AI / 解释这段 */}
+      <TermContextMenu
+        menu={termMenu}
+        onClose={closeTermMenu}
+        onCopy={termMenuCopy}
+        onPaste={termMenuPaste}
+        onAsk={termMenuAsk}
+        onExplain={termMenuExplain}
+      />
 
       {/* AI 悬浮球（右下角）：不跟鼠标，自带随机意识四处看；可拖动挪位（位置记忆） */}
       <button type="button"

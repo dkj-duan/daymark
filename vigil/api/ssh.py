@@ -19,7 +19,7 @@ from .jobs import job_put as _job_put
 from .jobs import job_update as _job_update
 from .. import ssh_tools
 from ..context_budget import estimate_tokens, fit_history, summary_block
-from ..ssh_tools import SshError
+from ..ssh_tools import SshError, cleanup_stage_paths
 
 log = logging.getLogger("vigil.ssh")
 
@@ -948,6 +948,57 @@ class SshApiMixin:
             recursive=recursive, apply_to=apply_to)
         return 200, {"ok": True, **r}
 
+    def ssh_sftp_read(self, match, query, body):
+        """读远端文本文件给在线编辑器（UTF-8、2MB 内；二进制/超大明确拒绝）。"""
+        body = body or {}
+        sid = str(body.get("session_id") or "")
+        path = str(body.get("remote_path") or "").strip()
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        if not path:
+            raise ApiError(400, "remote_path 不能为空")
+        r = self._ssh_call(self._ssh_manager().sftp_read_file, sid, path)
+        return 200, {"ok": True, **r}
+
+    def ssh_sftp_write(self, match, query, body):
+        """编辑器内容写回远端：expect_mtime 冲突检测 + 原子替换 + 保留权限。"""
+        body = body or {}
+        sid = str(body.get("session_id") or "")
+        path = str(body.get("remote_path") or "").strip()
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        if not path:
+            raise ApiError(400, "remote_path 不能为空")
+        if "content" not in body:
+            raise ApiError(400, "content 不能为空")
+        expect = body.get("expect_mtime")
+        r = self._ssh_call(
+            self._ssh_manager().sftp_write_file, sid, path,
+            str(body.get("content") or ""),
+            expect_mtime=None if expect is None else int(expect),
+            force=bool(body.get("force")))
+        return 200, {"ok": True, **r}
+
+    def ssh_sftp_edit_open(self, match, query, body):
+        """系统编辑器：下载到本地副本 → 默认程序打开 → 监听保存自动回传。"""
+        body = body or {}
+        sid = str(body.get("session_id") or "")
+        path = str(body.get("remote_path") or "").strip()
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        if not path:
+            raise ApiError(400, "remote_path 不能为空")
+        data_dir = os.path.dirname(os.path.abspath(self.storage.path))
+        r = self._ssh_call(
+            self._ssh_manager().open_sftp_edit, sid, path, data_dir)
+        return 200, {"ok": True, **r}
+
+    def ssh_sftp_edit_watches(self, match, query, body):
+        """系统编辑器保存事件：前端轮询拿 rev/error，成功即刷新目录并提示。"""
+        sid = str((query.get("session_id") or [""])[0] or "")
+        return 200, {"ok": True,
+                     "watches": self._ssh_manager().sftp_edit_watches(sid)}
+
     def ssh_sftp_upload(self, match, query, body):
         """批量上传：paths 数组（可含目录）→ 后台 job，立即回 job_id。
 
@@ -1065,6 +1116,15 @@ class SshApiMixin:
                 log.exception("SFTP 批量上传任务崩溃")
                 _job_update(job_id, status="error", error=str(e),
                             current="")
+            finally:
+                # 拖放暂存的字节副本只在本次 job 里有用，收尾（含取消/失败）
+                # 一律清掉；真实用户路径由 cleanup_stage_paths 自行排除。
+                try:
+                    data_dir = os.path.dirname(
+                        os.path.abspath(self.storage.path))
+                    cleanup_stage_paths(data_dir, paths)
+                except Exception as e:  # noqa: BLE001 - 清理失败不影响上传结果
+                    log.warning("拖放暂存清理失败：%s", e)
 
         worker = threading.Thread(
             target=_work, name=f"sftp-up-{job_id[:6]}", daemon=True)

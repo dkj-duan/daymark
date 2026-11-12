@@ -270,6 +270,12 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         # 启动器拖放：任意文件流式落到临时导入目录，换回可交给各工具读取的路径
         if path == "/api/launcher/import" and method == "POST":
             return self._launcher_import(query)
+        # SSH 文件面板拖放：WebView2 不暴露 file.path，字节流到暂存目录换真实路径；
+        # DELETE 用于暂存中途放弃时清掉半棵目录
+        if path == "/api/ssh/sftp/stage" and method == "POST":
+            return self._ssh_sftp_stage(query)
+        if path == "/api/ssh/sftp/stage" and method == "DELETE":
+            return self._ssh_sftp_stage_cleanup(query)
         # PDF 转 CAD：PDF 上传与 DXF 结果下载（裸字节流分支）
         if path == "/api/pdf2cad/upload" and method == "POST":
             return self._pdf2cad_upload(query)

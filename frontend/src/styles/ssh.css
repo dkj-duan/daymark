@@ -1992,16 +1992,27 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   display: block; margin-top: 2px; font-style: normal; font-size: 10.5px;
   color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ssh-sel-chip {
-  position: absolute; z-index: 60; display: flex; gap: 2px;
-  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-  box-shadow: var(--shadow-2, 0 10px 28px rgba(0, 0, 0, .16)); padding: 3px;
+.ssh-ai-fab.alert { animation: fabAlert 1.6s var(--ease) infinite; }
+
+/* ---------- 终端右键菜单（复制 / 粘贴 / 问 AI / 解释这段） ---------- */
+.ssh-ctx-menu {
+  position: fixed; z-index: 1200; min-width: 148px;
+  padding: 4px; background: var(--card);
+  border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow-2, 0 6px 20px rgba(16, 24, 40, .06));
 }
-.ssh-sel-chip button {
-  border: none; background: none; cursor: pointer; font: inherit; font-size: 11.5px;
-  color: var(--text2); padding: 5px 10px; border-radius: 7px;
+.ssh-ctx-menu button {
+  display: block; width: 100%; border: none; background: none; cursor: pointer;
+  text-align: left; font: inherit; font-size: 12.5px; color: var(--text);
+  padding: 7px 10px; border-radius: 7px;
 }
-.ssh-sel-chip button:hover { background: var(--primary-weak); color: var(--primary); }
+.ssh-ctx-menu button:hover:not(:disabled) {
+  background: var(--primary-weak); color: var(--primary);
+}
+.ssh-ctx-menu button:disabled {
+  color: var(--text3); opacity: .5; cursor: default;
+}
+.ssh-ctx-sep { height: 1px; margin: 4px 6px; background: var(--border); }
 .ssh-ai-fab.alert { animation: fabAlert 1.6s var(--ease) infinite; }
 @keyframes fabAlert {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--red, #dc2626) 45%, transparent); }
@@ -2180,6 +2191,33 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   color: var(--text3);
 }
 .ssh-fm-row .c-name .ico.dir { background: var(--primary-weak); color: var(--primary); }
+/* 文件类型图标：文件轮廓 + 格式徽标（自绘 SVG；颜色由徽标自身带） */
+.ssh-fm-row .c-name .ico.plain {
+  background: transparent;
+  color: var(--text3);
+  width: 22px;
+  height: 22px;
+}
+.ssh-fm-row .c-name .ico.plain svg.ft-text { color: var(--text2); }
+.ssh-fm-row .c-name .ico.plain svg { display: block; width: 21px; height: 21px; }
+.ssh-fm-row .c-name .ico.plain .ft-page,
+.ssh-fm-row .c-name .ico.plain .ft-fold {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+}
+.ssh-fm-row .c-name .ico.plain .ft-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+}
+.ssh-fm-row .c-name .ico.plain .ft-label {
+  fill: #fff;
+  font-weight: 700;
+  letter-spacing: .2px;
+}
 .ssh-fm-row .c-name .nm {
   min-width: 0;
   overflow: hidden;
@@ -2310,3 +2348,25 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 
 
+
+/* ---------- 远端文件内置编辑器（双击 SFTP 文件打开，Ctrl+S 写回） ---------- */
+.ssh-edit-loading { padding: 40px 0; text-align: center; color: var(--text2); }
+.ssh-edit-error { padding: 18px 4px; color: var(--text2); }
+.ssh-edit-error p { margin: 0 0 8px; }
+.ssh-edit-meta {
+  display: flex; gap: 10px; align-items: center;
+  margin-bottom: 8px; font-size: 12px; color: var(--text3);
+}
+.ssh-edit-meta .path {
+  flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.ssh-edit-meta .size { flex: none; }
+.ssh-edit-body {
+  height: min(60vh, 620px);
+  border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+}
+.ssh-edit-body .cm-editor { height: 100%; }
+.ssh-edit-body .cm-scroller { overflow: auto; }
+.ssh-edit-foot { display: flex; align-items: center; gap: 8px; }
+.ssh-edit-foot .ssh-edit-hint { margin-right: auto; }

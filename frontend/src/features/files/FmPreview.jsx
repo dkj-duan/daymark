@@ -10,6 +10,7 @@ import {
   CopyOutlined, FolderOpenOutlined, LeftOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
+import { useLanguageExtension } from '../../lib/codeLang.js';
 import { Markdown } from '../../lib/markdown.jsx';
 import { useSkeleton } from '../../lib/ui.jsx';
 import { fmtBytes } from '../../pages/upload/constants.jsx';
@@ -168,35 +169,10 @@ function useDarkTheme() {
   return dark;
 }
 
-/* 按文件名匹配 CodeMirror 语言；匹配不到（纯文本 / 日志 / 字幕）返回 null，
-   调用方回落 <pre>。语言包在 load() 时才按需下载，不进主包。 */
-function useLanguageExtension(file) {
-  const [lang, setLang] = useState(null);
-  useEffect(() => {
-    let alive = true;
-    setLang(null);
-    const name = String(file.name || '');
-    if (!name) return undefined;
-    import('@codemirror/language-data').then(async ({ languages }) => {
-      const lower = name.toLowerCase();
-      const desc = languages.find((d) =>
-        (d.extensions || []).some((e) => lower.endsWith(`.${String(e).toLowerCase()}`))
-        || (d.filename && d.filename.test(name)));
-      if (!desc) return;
-      const support = await desc.load();
-      if (alive) setLang(support.extension || null);
-    }).catch((e) => {
-      console.warn('代码高亮加载失败，回退纯文本：', e);
-    });
-    return () => { alive = false; };
-  }, [file.path, file.name]);
-  return lang;
-}
-
 function TextPane({ file }) {
   const [state, setState] = useState({ loading: true, data: null, error: '' });
   const dark = useDarkTheme();
-  const lang = useLanguageExtension(file);
+  const lang = useLanguageExtension(file.name);
   const showLoading = useSkeleton(state.loading, { delay: 160, minShow: 200 });
 
   useEffect(() => {

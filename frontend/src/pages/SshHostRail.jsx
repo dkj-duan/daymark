@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Button, Tooltip } from 'antd';
 import SearchInput from '../components/SearchInput.jsx';
-import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
+import {
+  DeleteOutlined, EditOutlined, PlusOutlined, SplitCellsOutlined,
+} from '@ant-design/icons';
 
 const fmtAgo = (ms) => {
   if (!ms) return '';
@@ -18,13 +20,10 @@ const fmtAgo = (ms) => {
    connecting 是「连接中的主机 id 集合」：选择器一次连多台时每台各转各的。 */
 export default function SshHostRail({
   hosts, sessions, connecting, onConnect, onEdit, onDelete, onNew, showNew = true,
+  onNewWindow,
 }) {
   const [q, setQ] = useState('');
   const [collapsed, setCollapsed] = useState({});   // {组名: bool}
-
-  const onlineLabels = useMemo(
-    () => new Set(sessions.filter((s) => !s.closed).map((s) => s.label)),
-    [sessions]);
 
   const matched = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -48,8 +47,9 @@ export default function SshHostRail({
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh'));
   }, [matched]);
 
-  const isOnline = (h) => onlineLabels.has(h.name)
-    || onlineLabels.has(`${h.username}@${h.host}`);
+  const openCount = (h) => sessions.filter((s) => !s.closed
+    && (s.label === h.name || s.label === `${h.username}@${h.host}`)).length;
+  const isOnline = (h) => openCount(h) > 0;
   const isBusy = (h) => (connecting?.has ? connecting.has(h.id) : connecting === h.id);
 
   return (
@@ -85,12 +85,23 @@ export default function SshHostRail({
                   <span className="addr">{h.host}:{h.port}</span>
                 </span>
                 {isBusy(h) ? <span className="ago busy-tx">连接中…</span>
-                  : isOnline(h) ? <span className="on-tag">已连接</span>
+                  : isOnline(h) ? (
+                    <span className="on-tag">
+                      已连接{openCount(h) > 1 ? ` ×${openCount(h)}` : ''}
+                    </span>
+                  )
                     : h.last_connected_at
                       ? <span className="ago">{fmtAgo(h.last_connected_at)}</span>
                       : null}
                 {h.os && <em className="os">{h.os.includes('Windows') ? 'Win' : 'Linux'}</em>}
                 <span className="acts" onClick={(e) => e.stopPropagation()}>
+                  {onNewWindow && (
+                    <Tooltip title="新开一个终端窗口（同一台服务器多会话）">
+                      <Button size="small" type="text"
+                        icon={<SplitCellsOutlined />}
+                        onClick={() => onNewWindow(h)} />
+                    </Tooltip>
+                  )}
                   <Tooltip title="编辑">
                     <Button size="small" type="text" icon={<EditOutlined />}
                       onClick={() => onEdit(h)} />

@@ -9,10 +9,16 @@ import { bindTermContextMenu } from '../features/ssh/termCopy.js';
 /* 单个终端：只在挂载时创建一次（放在内联 ref 里会被每次重渲染销毁重建，
    表现为终端空白、打字无效）；send/resize 经父级 ref 转发，避免依赖变更重建。
    配色来自共用的 sshTermTheme（创建时取一次，之后由 watchTermTheme 跟随主题刷新）。 */
-export default function SshTermView({ sid, active, onReady, onDispose, sendRef, resizeRef }) {
+export default function SshTermView({
+  sid, active, onReady, onDispose, sendRef, resizeRef, onContextMenu,
+}) {
   const boxRef = useRef(null);
   const fitRef = useRef(null);
   const termRef = useRef(null);
+  /* 右键菜单回调放进 ref：终端实例只在挂载时创建一次，直接用 props 会
+     永远拿着首次渲染的闭包（activeId 等状态会过期）。 */
+  const ctxRef = useRef(onContextMenu);
+  ctxRef.current = onContextMenu;
 
   useEffect(() => {
     const term = new Terminal({
@@ -44,8 +50,10 @@ export default function SshTermView({ sid, active, onReady, onDispose, sendRef, 
     const unwatchTheme = watchTermTheme(() => [term]);
     const ro = new ResizeObserver(sync);
     ro.observe(boxRef.current);
-    // 右键复制选中文本（与快捷终端共用 termCopy）
-    const unbindCtx = bindTermContextMenu(boxRef.current, () => termRef.current);
+    // 右键菜单（复制 / 粘贴 / 问 AI / 解释这段），与快捷终端共用 termCopy
+    const unbindCtx = bindTermContextMenu(
+      boxRef.current, () => termRef.current,
+      (payload) => ctxRef.current?.({ ...payload, sid }));
     return () => {
       unbindCtx();
       unwatchTheme();
