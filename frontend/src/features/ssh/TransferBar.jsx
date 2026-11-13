@@ -32,6 +32,7 @@ const fmtEta = (s) => {
  * 多条传输（一上一下）会各自占一行，互不挤占文件表格。
  */
 export default function TransferBar({ job, onCancel }) {
+  const queued = job?.status === 'queued' || job?.status === 'starting';
   const running = job?.status === 'running';
   const done = job?.status === 'done';
   const failedCnt = job?.files_failed || (Array.isArray(job?.errors) ? job.errors.length : 0);
@@ -63,14 +64,18 @@ export default function TransferBar({ job, onCancel }) {
     sampleRef.current = { t: now, bytes: transferred };
   }, [running, transferred]);
 
-  /* 成功不占地方：2.2s 后自动收起；失败/取消保留，等人看清原因 */
+  /* 成功不占地方：2.2s 后自动收起；失败/取消保留，等人看清原因。
+     job 对象每次进度更新都是新引用，定时器只按稳定字段重置，
+     否则上传还没结束、下载一刷新就把倒计时续上了。 */
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
+  const jobRef = useRef(job);
+  jobRef.current = job;
   useEffect(() => {
     if (!done) return undefined;
-    const t = setTimeout(() => cancelRef.current?.(job.kind, true), 2200);
+    const t = setTimeout(() => cancelRef.current?.(jobRef.current, true), 2200);
     return () => clearTimeout(t);
-  }, [done, job.kind]);
+  }, [done, job.kind, job.localId]);
 
   if (!job || !job.status || job.status === 'idle') return null;
 
@@ -78,11 +83,14 @@ export default function TransferBar({ job, onCancel }) {
   const eta = running && speed > 0 && remain > 0 ? remain / speed : 0;
   const tone = job.status === 'error' ? ' err'
     : done ? ' done'
-      : job.status === 'cancelled' ? ' muted' : ' on';
+      : job.status === 'cancelled' ? ' muted'
+        : queued ? ' muted' : ' on';
   const errText = job.error || (job.errors && job.errors[0]) || '';
   const label = job.kind === 'down' ? '下载' : '上传';
   const statusText = {
     running: `${job.kind === 'down' ? '下载中' : '上传中'}`,
+    queued: '排队中',
+    starting: '准备中',
     done: `${label}完成`,
     error: `${label}失败`,
     cancelled: '已取消',
@@ -91,7 +99,7 @@ export default function TransferBar({ job, onCancel }) {
   return (
     <div className={`ssh-up${tone}`} title={errText || undefined}>
       <span className="ico">
-        {running ? <LoadingOutlined />
+        {running || queued ? <LoadingOutlined />
           : done ? <CheckCircleFilled /> : <CloseCircleFilled />}
       </span>
       <b className="st">
@@ -107,7 +115,7 @@ export default function TransferBar({ job, onCancel }) {
         {job.bytes_total ? (
           <i>{fmtSize(transferred)} / {fmtSize(job.bytes_total)}</i>
         ) : null}
-        <b className="pct">{pct}%</b>
+        {queued ? null : <b className="pct">{pct}%</b>}
       </span>
       {failedCnt > 0 && !running ? (
         <span className="bad">失败 {failedCnt}</span>
@@ -115,16 +123,16 @@ export default function TransferBar({ job, onCancel }) {
       {running ? (
         <Tooltip title={job.kind === 'down' ? '取消下载' : '取消上传'}>
           <Button size="small" type="text" danger
-            icon={<PauseOutlined />} onClick={() => onCancel?.(job.kind)} />
+            icon={<PauseOutlined />} onClick={() => onCancel?.(job)} />
         </Tooltip>
       ) : (
-        <Tooltip title="收起">
+        <Tooltip title={queued ? '移出队列' : '收起'}>
           <Button size="small" type="text" icon={<CloseOutlined />}
-            onClick={() => onCancel?.(job.kind, true)} />
+            onClick={() => onCancel?.(job, true)} />
         </Tooltip>
       )}
       <span className="bar" aria-hidden>
-        <i style={{ width: `${pct}%` }} />
+        <i style={{ width: `${queued ? 0 : pct}%` }} />
       </span>
     </div>
   );

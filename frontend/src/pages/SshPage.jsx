@@ -61,12 +61,18 @@ export default function SshPage({ go }) {
   const [customSnips, setCustomSnips] = useState([]);
   const [snipForm, setSnipForm] = useState(null);      // {name, command} | {id...}
   const [sftpList, setSftpList] = useState(null);      // {path, entries}
+  const sftpPathRef = useRef('');
+  sftpPathRef.current = sftpList?.path || '';
   const [sftpBusy, setSftpBusy] = useState(false);
   const [sftpDrag, setSftpDrag] = useState(false);     // 拖放高亮
-  const [uploadJob, setUploadJob] = useState(null);    // 批量上传 job 快照
+  const [uploadJobs, setUploadJobs] = useState([]);    // 上传队列（排队/运行/完成）
   const uploadPollRef = useRef(null);
-  const uploadJobRef = useRef(null);
-  uploadJobRef.current = uploadJob;
+  const uploadJobsRef = useRef([]);
+  uploadJobsRef.current = uploadJobs;
+  const uploadRunningRef = useRef(null);               // 正在跑的上传 localId
+  const uploadSeqRef = useRef(0);
+  const uploadPumpRef = useRef(null);
+  const uploadPollFnRef = useRef(null);
   const [downloadJob, setDownloadJob] = useState(null);  // 批量下载 job 快照
   const downloadPollRef = useRef(null);
   const downloadJobRef = useRef(null);
@@ -683,8 +689,12 @@ export default function SshPage({ go }) {
     }
   };
 
-  /* 批量上传：起 job → 轮询进度 → 完成后刷新目录。
-     单文件/多文件/整夹/拖放共用这一条链（后端 collect_upload_items 展开）。 */
+  /* 批量上传：本地串行队列（一次只跑一个 job）。
+     后端每个 job 本来就独立，但前端以前只有一个 uploadJob 槽位：第二次上传
+     会把第一条的轮询停掉——后端还在传，界面却丢了进度、也取消不到它。
+     现在后加的任务进队列显示「排队中」，前一个完成/取消后自动接上。
+     串行而非并发：同一台服务器共用一条 SSH/TCP，并发上传互相抢带宽，
+     列目录会更慢。 */
   const stopUploadPoll = useCallback(() => {
     if (uploadPollRef.current) {
       clearTimeout(uploadPollRef.current);
@@ -692,18 +702,35 @@ export default function SshPage({ go }) {
     }
   }, []);
 
-  const pollUploadJob = useCallback((jobId) => {
+  const patchUpload = useCallback((localId, patch) => {
+    uploadJobsRef.current = uploadJobsRef.current.map((j) => (
+      j.localId === localId ? { ...j, ...patch } : j));
+    setUploadJobs(uploadJobsRef.current);
+  }, []);
+
+  const removeUpload = useCallback((localId) => {
+    uploadJobsRef.current = uploadJobsRef.current.filter(
+      (j) => j.localId !== localId);
+    setUploadJobs(uploadJobsRef.current);
+  }, []);
+
+  const refreshAfterUpload = useCallback(() => {
+    // 用「当前」路径而不是发起任务时的路径：上传期间用户可能已经进别的目录，
+    // 完成后把旧目录的 listing 塞回去会把人拽走
+    sftpLoad((sftpPathRef.current || '').replace(/\/+$/, ''));
+  }, []);
+
+  const pollUploadJob = useCallback((jobId, localId) => {
     stopUploadPoll();
     const tick = async () => {
       try {
         const d = await api('GET',
           `/api/ssh/sftp/upload/status?job_id=${encodeURIComponent(jobId)}`);
-        setUploadJob(d);
+        patchUpload(localId, d);
         if (d.status === 'running') {
-          uploadPollRef.current = setTimeout(tick, 400);
+          uploadPollRef.current = setTimeout(tick, 700);
           return;
         }
-        // 收尾
         if (d.status === 'done') {
           const ok = (d.files_done || 0) + (d.files_skipped || 0);
           message.success(
@@ -715,39 +742,77 @@ export default function SshPage({ go }) {
         } else if (d.status === 'cancelled') {
           message.info('上传已取消');
         }
-        const dir = (sftpList?.path || '').replace(/\/+$/, '');
-        sftpLoad(dir);
+        uploadRunningRef.current = null;
+        refreshAfterUpload();
+        uploadPumpRef.current?.();   // 队列里还有就接着跑下一个
       } catch (e) {
         message.error(e.message || '上传状态查询失败');
-        setUploadJob((j) => (j ? { ...j, status: 'error', error: e.message } : j));
+        patchUpload(localId, { status: 'error', error: e.message });
+        uploadRunningRef.current = null;
+        uploadPumpRef.current?.();
       }
     };
     uploadPollRef.current = setTimeout(tick, 300);
-  }, [sftpList?.path, stopUploadPoll]);
+  }, [patchUpload, refreshAfterUpload, stopUploadPoll, message]);
 
-  const startSftpUpload = useCallback(async (paths) => {
+  const pumpUploadQueue = useCallback(async () => {
+    if (uploadRunningRef.current) return;
+    const next = uploadJobsRef.current.find((j) => j.status === 'queued');
+    if (!next) return;
+    uploadRunningRef.current = next.localId;
+    patchUpload(next.localId, { status: 'starting' });
+    try {
+      const d = await api('POST', '/api/ssh/sftp/upload', {
+        session_id: next.session_id,
+        paths: next.paths,
+        remote_dir: next.remote_dir,
+        mode: 'overwrite',
+      });
+      // 启动请求返回前用户已把这条移除（移出队列/收起）→ 顺手取消刚建的任务
+      if (!uploadJobsRef.current.some((j) => j.localId === next.localId)) {
+        try {
+          await api('POST', '/api/ssh/sftp/upload/cancel', { job_id: d.job_id });
+        } catch (e) {
+          message.warning(e.message || '取消已移除的上传失败');
+        }
+        uploadRunningRef.current = null;
+        uploadPumpRef.current?.();
+        return;
+      }
+      patchUpload(next.localId, {
+        status: 'running', job_id: d.job_id, percent: 0,
+        files_total: d.files_total, files_done: 0,
+        bytes_total: d.bytes_total, bytes_sent: 0, current: '', errors: [],
+      });
+      uploadPollFnRef.current?.(d.job_id, next.localId);
+    } catch (e) {
+      patchUpload(next.localId, {
+        status: 'error', error: e.message || '上传启动失败' });
+      uploadRunningRef.current = null;
+      uploadPumpRef.current?.();
+    }
+  }, [patchUpload, message]);
+
+  uploadPollFnRef.current = pollUploadJob;
+  uploadPumpRef.current = pumpUploadQueue;
+
+  const startSftpUpload = (paths) => {
     if (!activeRef.current) { message.warning('请先连接服务器'); return; }
     const list = (paths || []).map(String).filter(Boolean);
     if (!list.length) return;
-    const dir = (sftpList?.path || '').replace(/\/+$/, '');
-    try {
-      const d = await api('POST', '/api/ssh/sftp/upload', {
-        session_id: activeRef.current,
-        paths: list,
-        remote_dir: dir,
-        mode: 'overwrite',
-      });
-      setUploadJob({
-        status: 'running', percent: 0, job_id: d.job_id,
-        files_total: d.files_total, files_done: 0,
-        bytes_total: d.bytes_total, bytes_sent: 0,
-        current: '', errors: [],
-      });
-      pollUploadJob(d.job_id);
-    } catch (e) {
-      message.error(e.message || '上传启动失败');
-    }
-  }, [sftpList?.path, pollUploadJob]);
+    const entry = {
+      localId: `up-${Date.now()}-${++uploadSeqRef.current}`,
+      session_id: activeRef.current,
+      paths: list,
+      remote_dir: (sftpList?.path || '').replace(/\/+$/, ''),
+      status: 'queued', percent: 0, files_total: 0, files_done: 0,
+      bytes_total: 0, bytes_sent: 0, current: '', errors: [],
+    };
+    // ref 同步追加：pump 立刻读 ref，不能等下一次渲染
+    uploadJobsRef.current = [...uploadJobsRef.current, entry];
+    setUploadJobs(uploadJobsRef.current);
+    uploadPumpRef.current?.();
+  };
 
   const sftpUploadFiles = async () => {
     const bridge = window.pywebview?.api?.pick_any_files;
@@ -765,11 +830,12 @@ export default function SshPage({ go }) {
     await startSftpUpload([dir]);
   };
 
-  const cancelSftpUpload = async (dismiss) => {
-    const job = uploadJobRef.current;
-    if (dismiss || !job?.job_id || job.status !== 'running') {
-      setUploadJob(null);
-      stopUploadPoll();
+  const cancelSftpUpload = async (job) => {
+    if (!job) return;
+    // 排队中 / 已结束 / 刚启动还没拿到 job_id：直接从队列里拿掉；
+    // 最后一种由 pump 在 POST 返回后补发一次取消
+    if (job.status !== 'running' || !job.job_id) {
+      removeUpload(job.localId);
       return;
     }
     try {
@@ -822,13 +888,13 @@ export default function SshPage({ go }) {
     ] : []),
   ];
 
-  /* 传输条数据源：上传/下载各自一条（可同时在跑），互不覆盖 */
+  /* 传输条数据源：下载一条 + 上传队列（排队/运行/完成各自一行） */
   const transfers = [
     downloadJob ? { ...downloadJob, kind: 'down' } : null,
-    uploadJob ? { ...uploadJob, kind: 'up' } : null,
+    ...uploadJobs.map((j) => ({ ...j, kind: 'up' })),
   ].filter(Boolean);
-  const cancelTransfer = (kind, dismiss) => (
-    kind === 'down' ? cancelSftpDownload(dismiss) : cancelSftpUpload(dismiss));
+  const cancelTransfer = (job, dismiss) => (
+    job.kind === 'down' ? cancelSftpDownload(dismiss) : cancelSftpUpload(job));
 
   return (
     <div ref={screenRef}

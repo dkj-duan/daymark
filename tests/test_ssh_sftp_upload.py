@@ -887,6 +887,163 @@ class SshEditContractTest(unittest.TestCase):
         self.assertIn("expect_mtime", editor)
 
 
+class PriorityIoTest(unittest.TestCase):
+    """上传与列目录共用一条 SSH/TCP：交互操作期间上传要让路。
+
+    门闩由 _priority_io 置位/清除；嵌套交互操作要等最后一个结束才解除。
+    行为断言用假 session（只要 Event + 计数 + 锁），不碰真实 SSH。
+    """
+
+    @staticmethod
+    def _session():
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            io_priority=threading.Event(),
+            io_priority_count=0,
+            io_priority_lock=threading.Lock())
+
+    def test_gate_set_and_cleared(self):
+        mgr = SshSessionManager()
+        sess = self._session()
+        with mgr._priority_io(sess, drain=0):
+            self.assertTrue(sess.io_priority.is_set())
+        self.assertFalse(sess.io_priority.is_set())
+        self.assertEqual(sess.io_priority_count, 0)
+
+    def test_nested_keeps_gate_until_last(self):
+        mgr = SshSessionManager()
+        sess = self._session()
+        with mgr._priority_io(sess, drain=0):
+            with mgr._priority_io(sess, drain=0):
+                self.assertTrue(sess.io_priority.is_set())
+            self.assertTrue(sess.io_priority.is_set())
+        self.assertFalse(sess.io_priority.is_set())
+
+    def test_list_and_read_use_browse_channel(self):
+        import inspect
+        for fn in (SshSessionManager.sftp_list, SshSessionManager.sftp_read_head):
+            self.assertIn("_browse_channel", inspect.getsource(fn), fn.__name__)
+
+
+class UploadQueueContractTest(unittest.TestCase):
+    """上传队列：后加的任务排队，不把正在跑的那条进度顶掉。
+
+    前端没有组件测试环境，这里锁接线——单槽 uploadJob 换成了 uploadJobs
+    队列 + pumpUploadQueue；TransferBar 必须认识「排队中」这个状态。
+    """
+
+    def test_frontend_queues_uploads(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        page = root.joinpath(
+            "frontend", "src", "pages", "SshPage.jsx"
+        ).read_text(encoding="utf-8")
+        self.assertIn("uploadJobs", page)
+        self.assertIn("pumpUploadQueue", page)
+        self.assertNotIn("setUploadJob(", page)
+        bar = root.joinpath(
+            "frontend", "src", "features", "ssh", "TransferBar.jsx"
+        ).read_text(encoding="utf-8")
+        self.assertIn("排队中", bar)
+        self.assertIn("job.localId", bar)
+
+
+class BrowseConnectionTest(unittest.TestCase):
+    """专用浏览连接：优先独立 TCP；建不起来回落主连接并退避。
+
+    只替换 dial 与 _sftp，不碰真实服务器：这里锁的是「浏览走哪条连接」，
+    传输那条连接（_sftp 主连接）只在回落时才会被用到。
+    """
+
+    @staticmethod
+    def _session():
+        sess = SshSession(client=mock.Mock(), channel=mock.Mock(), label="b")
+        sess.host_fp = ""
+        return sess
+
+    @staticmethod
+    def _client(serial=b"k"):
+        key = mock.Mock()
+        key.asbytes.return_value = serial
+        transport = mock.Mock()
+        transport.get_remote_server_key.return_value = key
+        transport.is_active.return_value = True
+        client = mock.Mock()
+        client.get_transport.return_value = transport
+        client.open_sftp.return_value = mock.Mock()
+        return client
+
+    def test_dedicated_connection_is_lazy_and_cached(self):
+        mgr = SshSessionManager()
+        sess = self._session()
+        calls = []
+
+        def dial():
+            calls.append(1)
+            return self._client()
+
+        sess._browse_dial = dial
+        self.assertEqual(calls, [])
+        first = mgr._browse_client(sess)
+        second = mgr._browse_client(sess)
+        self.assertIs(first, second)
+        self.assertEqual(len(calls), 1)
+        self.assertIs(sess.browse_client, first)
+
+    def test_dial_failure_falls_back_and_backs_off(self):
+        mgr = SshSessionManager()
+        sess = self._session()
+        calls = []
+
+        def dial():
+            calls.append(1)
+            raise RuntimeError("server refuses a second session")
+
+        sess._browse_dial = dial
+        self.assertIsNone(mgr._browse_client(sess))
+        self.assertIsNone(mgr._browse_client(sess))   # 退避期内不反复重连
+        self.assertEqual(len(calls), 1)
+
+    def test_host_key_mismatch_keeps_main_connection(self):
+        mgr = SshSessionManager()
+        sess = self._session()
+        sess.host_fp = "SHA256:expected"
+        sess._browse_dial = lambda: self._client(b"other-key")
+        self.assertIsNone(mgr._browse_client(sess))
+        self.assertIsNone(sess.browse_client)
+
+    def test_browse_channel_prefers_dedicated(self):
+        mgr = SshSessionManager()
+        sess = self._session()
+        dedicated = self._client()
+        sess._browse_dial = lambda: dedicated
+        with mgr._browse_channel(sess) as (sftp, is_dedicated):
+            self.assertTrue(is_dedicated)
+            self.assertIs(sftp, dedicated.open_sftp.return_value)
+            # 独立 TCP 不需要让上传让路
+            self.assertFalse(sess.io_priority.is_set())
+        dedicated.open_sftp.return_value.close.assert_called_once()
+
+    def test_fallback_uses_main_connection_under_priority_gate(self):
+        mgr = SshSessionManager()
+        sess = self._session()
+        sess._browse_dial = None
+        fake = FakeSftp()
+        seen = {}
+
+        def fake_sftp(_session):
+            seen["gate"] = sess.io_priority.is_set()
+            return fake
+
+        with mock.patch.object(SshSessionManager, "_sftp",
+                               side_effect=fake_sftp):
+            with mgr._browse_channel(sess) as (sftp, is_dedicated):
+                self.assertFalse(is_dedicated)
+                self.assertIs(sftp, fake)
+        self.assertTrue(seen.get("gate"))
+        self.assertFalse(sess.io_priority.is_set())
+
+
 if __name__ == "__main__":
     unittest.main()
 

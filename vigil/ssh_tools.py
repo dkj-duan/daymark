@@ -22,6 +22,7 @@ import logging
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 log = logging.getLogger("vigil.ssh")
 
@@ -38,6 +39,9 @@ SSH_STAGE_MAX_FILES = 800            # 单次拖放文件数上限（再多就�
 SSH_EDIT_MAX_BYTES = 2 * 1024 * 1024   # 内置编辑器 / 系统编辑器都只接 2MB 内文本
 SSH_EDIT_WATCH_TTL = 2 * 3600          # 监视超过 2 小时自动收摊（删除本地副本）
 SSH_EDIT_WATCH_POLL = 1.0              # 轮询本地文件签名的间隔（秒）
+# 交互操作（列目录/读文件）优先时，先让上传暂停这么久把 TCP 发送缓冲排空，
+# 小请求才不用排在一整窗数据后面；每次列目录只让路一次，对总吞吐影响很小。
+PRIORITY_IO_DRAIN_SEC = 0.08
 
 _EDIT_WATCHES: dict[str, dict] = {}
 _EDIT_WATCH_LOCK = threading.Lock()
@@ -249,6 +253,20 @@ class SshSession:
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.closed = False
+        # 交互操作（列目录/读文件）进行中：上传线程让路（见
+        # SshSessionManager._priority_io 与 sftp_upload 的 _cb）。
+        # 上传与列目录共用同一条 SSH/TCP，大块数据会把这个小请求排在
+        # 一整窗发送缓冲后面——上传中打开目录要等几秒就是这么来的。
+        self.io_priority = threading.Event()
+        self.io_priority_count = 0
+        self.io_priority_lock = threading.Lock()
+        # 专用浏览连接（懒建）：列目录/读文件单独一条 TCP，不和上传抢
+        # 同一条连接的发送缓冲。建不起来就回落主连接（见 _browse_client）
+        self.browse_client = None
+        self.browse_lock = threading.Lock()
+        self.browse_retry_at = 0.0
+        self.host_fp = ""      # 主连接握手时记录，浏览连接复验用
+        self._browse_dial = None   # 用同一套凭据重连的闭包（只在内存）
 
     def append(self, data: bytes) -> None:
         with self.cond:
@@ -317,6 +335,14 @@ class SshSession:
             self.channel.close()
         except Exception as e:   # noqa: BLE001
             log.debug("关闭终端 channel 失败（收尾兜底）：%s", e)
+        browse = self.browse_client
+        self.browse_client = None
+        self._browse_dial = None   # 别让闭包里的凭据跟着会话对象一直活着
+        if browse is not None:
+            try:
+                browse.close()
+            except Exception as e:   # noqa: BLE001
+                log.debug("关闭浏览连接失败（收尾兜底）：%s", e)
         try:
             self.client.close()
         except Exception as e:   # noqa: BLE001
@@ -641,6 +667,10 @@ DIAG_SNAPSHOT_CMDS = (
 class SshSessionManager:
     """会话注册表：连接 / 输入输出 / SFTP / 关闭。挂在 Api 实例上。"""
 
+    # 专用浏览连接建不起来时的退避（秒）：服务器限会话数/2FA 拒绝只留一条记录，
+    # 别每列一次目录就重连一次
+    BROWSE_RETRY_SEC = 60.0
+
     def __init__(self):
         self.sessions: dict[str, SshSession] = {}
         self.lock = threading.Lock()
@@ -649,16 +679,12 @@ class SshSessionManager:
 
     # ---- 连接 ----
 
-    def connect(self, host: str, port: int, username: str, auth_type: str,
-                password: str = "", key_path: str = "",
-                key_passphrase: str = "", label: str = "",
-                stored_host_key: str = "", cols: int = 100, rows: int = 30,
-                on_host_key=None) -> dict:
-        """建立 SSH 会话。on_host_key(fingerprint) 在 TOFU 首次记录时被调用。"""
+    @staticmethod
+    def _dial_client(host: str, port: int, username: str, auth_type: str,
+                     password: str, key_path: str, key_passphrase: str,
+                     timeout: float = 12):
+        """建立一条已认证的 SSHClient（主连接与专用浏览连接共用）。"""
         paramiko = _require_paramiko()
-        harden_paramiko_send()
-        if not host or not username:
-            raise SshError(400, "主机与用户名不能为空")
         client = paramiko.SSHClient()
         # 主机密钥信任不走 paramiko 的 known_hosts（Reject 会让首连必失败），
         # 由我们自己的指纹表做 TOFU：AutoAdd 接受后立刻比对 ssh_hosts.host_key
@@ -670,7 +696,8 @@ class SshSessionManager:
                 pkey=(_load_pkey(paramiko, key_path, key_passphrase)
                       if auth_type == "key" else None),
                 look_for_keys=False, allow_agent=False,
-                timeout=12, banner_timeout=12, auth_timeout=12)
+                timeout=timeout, banner_timeout=timeout,
+                auth_timeout=timeout)
         except paramiko.AuthenticationException as e:
             client.close()
             # 403 而非 401：401 被前端当作「应用会话过期」弹登录页，
@@ -682,6 +709,20 @@ class SshSessionManager:
         except OSError as e:
             client.close()
             raise SshError(502, f"无法连接 {host}:{port}（{e}）") from e
+        return client
+
+    def connect(self, host: str, port: int, username: str, auth_type: str,
+                password: str = "", key_path: str = "",
+                key_passphrase: str = "", label: str = "",
+                stored_host_key: str = "", cols: int = 100, rows: int = 30,
+                on_host_key=None) -> dict:
+        """建立 SSH 会话。on_host_key(fingerprint) 在 TOFU 首次记录时被调用。"""
+        paramiko = _require_paramiko()
+        harden_paramiko_send()
+        if not host or not username:
+            raise SshError(400, "主机与用户名不能为空")
+        client = self._dial_client(host, port, username, auth_type,
+                                   password, key_path, key_passphrase)
 
         # 主机密钥 TOFU：首次记录指纹，之后不一致明确报错
         host_key = client.get_transport().get_remote_server_key()
@@ -700,6 +741,13 @@ class SshSessionManager:
                                       width=max(20, cols),
                                       height=max(10, rows))
         session = SshSession(client, channel, label or f"{username}@{host}")
+        session.host_fp = fp
+        # 专用浏览连接用同一套凭据重连（闭包只在内存，不落任何日志/接口）。
+        # 超时压到 6s：主连接已在，二次连接要么很快成功、要么被 sshd 拒绝，
+        # 不值得让第一次打开目录干等 12 秒。
+        session._browse_dial = lambda: self._dial_client(
+            host, int(port), username, auth_type,
+            password, key_path, key_passphrase, timeout=6)
         session._probe_target = (host, int(port))
         session._activity = self.activity
         session._manager_ref = self   # send() 写死时收尸用
@@ -882,44 +930,149 @@ class SshSessionManager:
         except Exception as e:   # noqa: BLE001
             raise SshError(502, f"SFTP 通道打开失败：{e}") from e
 
+    @contextmanager
+    def _priority_io(self, session: SshSession,
+                     drain: float = PRIORITY_IO_DRAIN_SEC):
+        """交互操作优先：让本会话的上传线程暂停片刻。
+
+        只在回落主连接时用（专用浏览连接走独立 TCP，不需要让路）。
+        上传和列目录共用一条 TCP 时，channel-open / listdir 这些小包会
+        排在发送缓冲里的大块数据后面，表现就是「上传中打开文件目录很慢」。
+        暂停一拍让缓冲排空，小请求就能及时往返。多个交互操作并发时用
+        计数保证最后一个结束才解除暂停。"""
+        with session.io_priority_lock:
+            session.io_priority_count += 1
+            if session.io_priority_count == 1:
+                session.io_priority.set()
+        try:
+            if drain:
+                time.sleep(drain)
+            yield
+        finally:
+            with session.io_priority_lock:
+                session.io_priority_count = max(
+                    0, session.io_priority_count - 1)
+                if session.io_priority_count == 0:
+                    session.io_priority.clear()
+
+    def _browse_client(self, session: SshSession):
+        """取专用浏览连接（懒建）。建不起来返回 None，调用方回落主连接。
+
+        为什么单独一条连接：上传/下载与列目录共用一条 SSH/TCP 时，大块
+        数据会把交互请求堵在发送缓冲后面；多开一条 TCP 是最稳的解法
+        （FileZilla / WinSCP 同思路），且不依赖任何协议层优先级。
+        失败退避 BROWSE_RETRY_SEC：服务器限会话数或不允许二次认证时，
+        浏览继续走主连接，只留一条 WARNING。"""
+        dial = getattr(session, "_browse_dial", None)
+        if dial is None or session.closed:
+            return None
+        with session.browse_lock:
+            client = session.browse_client
+            if client is not None:
+                tr = client.get_transport()
+                if tr is not None and tr.is_active():
+                    return client
+                try:
+                    client.close()
+                except Exception as e:   # noqa: BLE001
+                    log.debug("关闭失效浏览连接失败：%s", e)
+                session.browse_client = None
+            if time.time() < session.browse_retry_at:
+                return None
+            try:
+                client = dial()
+                fp = fingerprint_of_key(
+                    client.get_transport().get_remote_server_key())
+                if session.host_fp and fp != session.host_fp:
+                    client.close()
+                    raise SshError(400, "浏览器连接的主机密钥与会话不一致")
+                client.get_transport().set_keepalive(KEEPALIVE_SEC)
+                session.browse_client = client
+                session.browse_retry_at = 0.0
+                log.info("[%s] 专用浏览连接已建立", session.id[:6])
+                return client
+            except Exception as e:   # noqa: BLE001 - 必须回落主连接
+                session.browse_retry_at = time.time() + self.BROWSE_RETRY_SEC
+                log.warning(
+                    "[%s] 专用浏览连接建立失败，%.0fs 内回落主连接：%s",
+                    session.id[:6], self.BROWSE_RETRY_SEC, e)
+                return None
+
+    @contextmanager
+    def _browse_channel(self, session: SshSession):
+        """浏览类操作的 SFTP 通道：优先专用浏览连接，失败回落主连接。
+
+        专用连接走独立 TCP，开通道 + 列目录都不在传输那条连接上；
+        回落主连接时整段操作（开通道到收尾）都在交互优先门闩内，
+        上传暂停让路。退出时自动关闭 SFTP 通道。
+        """
+        client = self._browse_client(session)
+        if client is not None:
+            try:
+                sftp = client.open_sftp()
+            except Exception as e:   # noqa: BLE001 - 连接半死：下一次重建
+                log.warning("浏览连接开 SFTP 失败，本次回落主连接：%s", e)
+                with session.browse_lock:
+                    try:
+                        client.close()
+                    except Exception as ce:   # noqa: BLE001
+                        log.debug("关闭半死的浏览连接失败：%s", ce)
+                    if session.browse_client is client:
+                        session.browse_client = None
+            else:
+                try:
+                    yield sftp, True
+                finally:
+                    try:
+                        sftp.close()
+                    except Exception as ce:   # noqa: BLE001
+                        log.debug("关闭浏览 SFTP 通道失败：%s", ce)
+                return
+        with self._priority_io(session):
+            sftp = self._sftp(session)
+            try:
+                yield sftp, False
+            finally:
+                try:
+                    sftp.close()
+                except Exception as ce:   # noqa: BLE001
+                    log.debug("关闭回落 SFTP 通道失败：%s", ce)
+
     def sftp_read_head(self, sid: str, remote_path: str,
                        limit: int = 8192) -> str:
         """读远端文件开头一小段给 AI 当上下文：只读、限长（默认 8KB）、
         二进制被替换字符占位，失败给中文可执行提示。"""
         session = self.get(sid)
         try:
-            sftp = self._sftp(session)
-            with sftp.open(str(remote_path), "rb") as f:
-                data = f.read(max(256, int(limit)))
-            sftp.close()
+            with self._browse_channel(session) as (sftp, _dedicated):
+                with sftp.open(str(remote_path), "rb") as f:
+                    data = f.read(max(256, int(limit)))
         except Exception as e:  # noqa: BLE001 - 路径错/无权限
             raise SshError(400, f"读取文件失败（{remote_path}）：{e}") from e
         return data.decode("utf-8", "replace")
 
     def sftp_list(self, sid: str, path: str) -> dict:
         session = self.get(sid)
-        sftp = self._sftp(session)
-        try:
-            if not path:
-                path = "."
-            entries = []
-            for entry in sftp.listdir_attr(path):
-                if entry.filename in (".", ".."):
-                    continue
-                import stat as stat_mod
-                is_dir = stat_mod.S_ISDIR(entry.st_mode or 0)
-                entries.append({
-                    "name": entry.filename, "is_dir": is_dir,
-                    "size": 0 if is_dir else (entry.st_size or 0),
-                    "mtime": int(entry.st_mtime or 0),
-                    # 权限位（如 0o644），供权限对话框初值；仅取低 12 位
-                    "mode": int(entry.st_mode or 0) & 0o7777})
-            entries.sort(key=lambda x: (-x["is_dir"], x["name"].lower()))
-            return {"path": path, "entries": entries}
-        except IOError as e:
-            raise SshError(404, f"路径不存在或无权限：{path}") from e
-        finally:
-            sftp.close()
+        with self._browse_channel(session) as (sftp, _dedicated):
+            try:
+                if not path:
+                    path = "."
+                entries = []
+                for entry in sftp.listdir_attr(path):
+                    if entry.filename in (".", ".."):
+                        continue
+                    import stat as stat_mod
+                    is_dir = stat_mod.S_ISDIR(entry.st_mode or 0)
+                    entries.append({
+                        "name": entry.filename, "is_dir": is_dir,
+                        "size": 0 if is_dir else (entry.st_size or 0),
+                        "mtime": int(entry.st_mtime or 0),
+                        # 权限位（如 0o644），供权限对话框初值；仅取低 12 位
+                        "mode": int(entry.st_mode or 0) & 0o7777})
+                entries.sort(key=lambda x: (-x["is_dir"], x["name"].lower()))
+                return {"path": path, "entries": entries}
+            except IOError as e:
+                raise SshError(404, f"路径不存在或无权限：{path}") from e
 
     def sftp_download(self, sid: str, remote_path: str,
                       local_dir: str) -> dict:
@@ -1132,38 +1285,34 @@ class SshSessionManager:
         """在 parent 下创建单级目录。"""
         name = self._sftp_safe_name(name, "文件夹名")
         session = self.get(sid)
-        sftp = self._sftp(session)
-        try:
-            path = self._sftp_join(parent, name)
-            if self._sftp_exists(sftp, path):
-                raise SshError(409, f"已存在同名项：{name}")
-            sftp.mkdir(path)
-            return {"path": path, "name": name}
-        except SshError:
-            raise
-        except IOError as e:
-            raise SshError(400, f"创建文件夹失败：{e}") from e
-        finally:
-            sftp.close()
+        with self._browse_channel(session) as (sftp, _dedicated):
+            try:
+                path = self._sftp_join(parent, name)
+                if self._sftp_exists(sftp, path):
+                    raise SshError(409, f"已存在同名项：{name}")
+                sftp.mkdir(path)
+                return {"path": path, "name": name}
+            except SshError:
+                raise
+            except IOError as e:
+                raise SshError(400, f"创建文件夹失败：{e}") from e
 
     def sftp_touch(self, sid: str, parent: str, name: str) -> dict:
         """在 parent 下创建空文件（已存在则报 409，避免误覆盖）。"""
         name = self._sftp_safe_name(name, "文件名")
         session = self.get(sid)
-        sftp = self._sftp(session)
-        try:
-            path = self._sftp_join(parent, name)
-            if self._sftp_exists(sftp, path):
-                raise SshError(409, f"已存在同名项：{name}")
-            with sftp.open(path, "w"):
-                pass
-            return {"path": path, "name": name}
-        except SshError:
-            raise
-        except IOError as e:
-            raise SshError(400, f"创建文件失败：{e}") from e
-        finally:
-            sftp.close()
+        with self._browse_channel(session) as (sftp, _dedicated):
+            try:
+                path = self._sftp_join(parent, name)
+                if self._sftp_exists(sftp, path):
+                    raise SshError(409, f"已存在同名项：{name}")
+                with sftp.open(path, "w"):
+                    pass
+                return {"path": path, "name": name}
+            except SshError:
+                raise
+            except IOError as e:
+                raise SshError(400, f"创建文件失败：{e}") from e
 
     def sftp_delete(self, sid: str, remote_path: str) -> dict:
         """删除远端文件或目录（目录递归）。不提供「部分成功」——
@@ -1182,22 +1331,22 @@ class SshSessionManager:
                    "proc", "sys", "dev", "run", "var", "root") and len(parts) <= 2:
             raise SshError(400, f"拒绝删除系统目录：/{ '/'.join(parts) }")
 
-        sftp = self._sftp(session)
-        try:
+        with self._browse_channel(session) as (sftp, _dedicated):
             try:
-                st = sftp.stat(path)
-            except IOError as e:
-                raise SshError(404, f"路径不存在或无权限：{path}") from e
-            is_dir = bool(stat_mod.S_ISDIR(st.st_mode or 0))
-            removed = 0
-            if is_dir:
-                removed = self._sftp_rmtree(sftp, path)
-            else:
-                sftp.remove(path)
-                removed = 1
-            return {"path": path, "is_dir": is_dir, "removed": removed}
-        finally:
-            sftp.close()
+                try:
+                    st = sftp.stat(path)
+                except IOError as e:
+                    raise SshError(404, f"路径不存在或无权限：{path}") from e
+                is_dir = bool(stat_mod.S_ISDIR(st.st_mode or 0))
+                removed = 0
+                if is_dir:
+                    removed = self._sftp_rmtree(sftp, path)
+                else:
+                    sftp.remove(path)
+                    removed = 1
+                return {"path": path, "is_dir": is_dir, "removed": removed}
+            except SshError:
+                raise
 
     def _sftp_rmtree(self, sftp, path: str) -> int:
         """递归删除远端目录，返回删除的条目数（含子项）。"""
@@ -1243,21 +1392,19 @@ class SshSessionManager:
         if not parent:
             parent = "."
         new_path = (parent.rstrip("/") + "/" + name) if parent != "/" else f"/{name}"
-        sftp = self._sftp(session)
-        try:
-            if not self._sftp_exists(sftp, old):
-                raise SshError(404, f"源不存在：{old}")
-            if old != new_path and self._sftp_exists(sftp, new_path):
-                raise SshError(409, f"已存在同名项：{name}")
-            sftp.posix_rename(old, new_path) if hasattr(
-                sftp, "posix_rename") else sftp.rename(old, new_path)
-            return {"path": new_path, "name": name, "old_path": old}
-        except SshError:
-            raise
-        except IOError as e:
-            raise SshError(400, f"重命名失败：{e}") from e
-        finally:
-            sftp.close()
+        with self._browse_channel(session) as (sftp, _dedicated):
+            try:
+                if not self._sftp_exists(sftp, old):
+                    raise SshError(404, f"源不存在：{old}")
+                if old != new_path and self._sftp_exists(sftp, new_path):
+                    raise SshError(409, f"已存在同名项：{name}")
+                sftp.posix_rename(old, new_path) if hasattr(
+                    sftp, "posix_rename") else sftp.rename(old, new_path)
+                return {"path": new_path, "name": name, "old_path": old}
+            except SshError:
+                raise
+            except IOError as e:
+                raise SshError(400, f"重命名失败：{e}") from e
 
     @staticmethod
     def _mode_int(mode) -> int:
@@ -1291,7 +1438,6 @@ class SshSessionManager:
             raise SshError(400, "apply_to 必须是 all / files / dirs")
 
         session = self.get(sid)
-        sftp = self._sftp(session)
         changed = 0
 
         def _chmod_one(p: str, is_dir: bool) -> None:
@@ -1319,12 +1465,10 @@ class SshSessionManager:
                 child = f"{p.rstrip('/')}/{entry.filename}"
                 _walk(child)
 
-        try:
+        with self._browse_channel(session) as (sftp, _dedicated):
             _walk(path)
             return {"path": path, "mode": mode_i, "changed": changed,
                     "recursive": bool(recursive), "apply_to": apply_to}
-        finally:
-            sftp.close()
 
     def sftp_upload(self, sid: str, local_path: str, remote_dir: str,
                     *, mode: str = "overwrite",
@@ -1363,11 +1507,16 @@ class SshSessionManager:
             def _cb(sent, total):
                 if should_stop is not None and should_stop():
                     raise SshError(499, "上传已取消")
+                # 列目录/读文件等交互操作优先：暂停下一块，等它往返完成，
+                # 否则小请求要排在一整窗上传数据后面（上传中打开目录很慢）
+                while session.io_priority.is_set():
+                    if should_stop is not None and should_stop():
+                        raise SshError(499, "上传已取消")
+                    time.sleep(0.01)
                 if on_progress is not None:
                     on_progress(sent, total or size)
 
-            sftp.put(full, remote_path, callback=_cb if (
-                on_progress is not None or should_stop is not None) else None)
+            sftp.put(full, remote_path, callback=_cb)
             session.bytes_out += size
             return {"remote_path": remote_path, "size": size,
                     "skipped": False}
@@ -1569,8 +1718,7 @@ class SshSessionManager:
         path = str(remote_path or "").replace("\\", "/").strip()
         if not path:
             raise SshError(400, "remote_path 不能为空")
-        sftp = self._sftp(session)
-        try:
+        with self._browse_channel(session) as (sftp, _dedicated):
             try:
                 st = sftp.stat(path)
             except (IOError, OSError) as e:
@@ -1597,8 +1745,6 @@ class SshSessionManager:
             return {"path": path, "content": text, "size": size,
                     "mtime": int(getattr(st, "st_mtime", 0) or 0),
                     "mode": mode & 0o7777}
-        finally:
-            sftp.close()
 
     def sftp_write_file(self, sid: str, remote_path: str, content: str,
                         *, expect_mtime=None, force: bool = False) -> dict:
@@ -1615,52 +1761,51 @@ class SshSessionManager:
         data = str(content).encode("utf-8")
         if len(data) > SSH_EDIT_MAX_BYTES:
             raise SshError(413, "内容超过 2MB 在线编辑上限，请下载到电脑编辑")
-        sftp = self._sftp(session)
-        tmp = ""
-        try:
-            st = None
-            try:
-                st = sftp.stat(path)
-            except (IOError, OSError):
-                st = None
-            if st is not None and expect_mtime is not None and not force:
-                cur = int(getattr(st, "st_mtime", 0) or 0)
-                if cur != int(expect_mtime):
-                    raise SshError(
-                        409, "远端文件已被修改，请重新打开确认后再保存（或强制覆盖）")
-            mode = int(getattr(st, "st_mode", 0) or 0) & 0o7777 if st else 0o644
-            tmp = f"{path}.vigil-edit-{secrets.token_hex(4)}"
-            with sftp.open(tmp, "wb") as f:
-                f.write(data)
-            try:
-                sftp.chmod(tmp, mode or 0o644)
-            except (IOError, OSError, AttributeError) as e:
-                log.warning("SFTP 写回保留权限失败（%s）：%s", path, e)
-            try:
-                sftp.posix_rename(tmp, path)
-            except (IOError, OSError, AttributeError):
-                # 服务器不支持 posix-rename：退化为「删旧 + 改名」，极短窗口内
-                # 远端没有这个文件，但至少不会留下半截内容
-                try:
-                    sftp.remove(path)
-                except (IOError, OSError):
-                    pass
-                sftp.rename(tmp, path)
+        with self._browse_channel(session) as (sftp, _dedicated):
             tmp = ""
-            new_st = sftp.stat(path)
-            return {"path": path, "size": len(data),
-                    "mtime": int(getattr(new_st, "st_mtime", 0) or 0)}
-        except SshError:
-            raise
-        except (IOError, OSError) as e:
-            raise SshError(400, f"写回失败（远端路径不存在或无权限）：{e}") from e
-        finally:
-            if tmp:
+            try:
+                st = None
                 try:
-                    sftp.remove(tmp)
+                    st = sftp.stat(path)
                 except (IOError, OSError):
-                    pass
-            sftp.close()
+                    st = None
+                if st is not None and expect_mtime is not None and not force:
+                    cur = int(getattr(st, "st_mtime", 0) or 0)
+                    if cur != int(expect_mtime):
+                        raise SshError(
+                            409, "远端文件已被修改，请重新打开确认后再保存（或强制覆盖）")
+                mode = int(getattr(st, "st_mode", 0) or 0) & 0o7777 if st else 0o644
+                tmp = f"{path}.vigil-edit-{secrets.token_hex(4)}"
+                with sftp.open(tmp, "wb") as f:
+                    f.write(data)
+                try:
+                    sftp.chmod(tmp, mode or 0o644)
+                except (IOError, OSError, AttributeError) as e:
+                    log.warning("SFTP 写回保留权限失败（%s）：%s", path, e)
+                try:
+                    sftp.posix_rename(tmp, path)
+                except (IOError, OSError, AttributeError):
+                    # 服务器不支持 posix-rename：退化为「删旧 + 改名」，极短窗口内
+                    # 远端没有这个文件，但至少不会留下半截内容
+                    try:
+                        sftp.remove(path)
+                    except (IOError, OSError):
+                        pass
+                    sftp.rename(tmp, path)
+                tmp = ""
+                new_st = sftp.stat(path)
+                return {"path": path, "size": len(data),
+                        "mtime": int(getattr(new_st, "st_mtime", 0) or 0)}
+            except SshError:
+                raise
+            except (IOError, OSError) as e:
+                raise SshError(400, f"写回失败（远端路径不存在或无权限）：{e}") from e
+            finally:
+                if tmp:
+                    try:
+                        sftp.remove(tmp)
+                    except (IOError, OSError):
+                        pass
 
     def open_sftp_edit(self, sid: str, remote_path: str, data_dir: str) -> dict:
         """下载远端文件到本地临时副本，用系统默认程序打开并监听保存回传。

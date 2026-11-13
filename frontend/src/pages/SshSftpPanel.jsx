@@ -55,8 +55,6 @@ export default function SshSftpPanel({
 }) {
   const { message } = AntApp.useApp();
   const jobs = (transfers || []).filter((j) => j && j.status && j.status !== 'idle');
-  // 上传是单槽（后端一次一个上传任务），进行中就别再点；下载不受影响
-  const uploadActive = jobs.some((j) => j.kind === 'up' && j.status === 'running');
   const [query, setQuery] = useState('');
   const [nameModal, setNameModal] = useState(null); // { kind: 'dir'|'file' }
   const [nameDraft, setNameDraft] = useState('');
@@ -482,14 +480,14 @@ export default function SshSftpPanel({
             <Button size="small" type="text" icon={<ReloadOutlined />}
               onClick={onReload} />
           </Tooltip>
-          <Tooltip title="上传文件到当前目录（可多选）">
+          <Tooltip title="上传文件到当前目录（可多选；进行中会排队）">
             <Button size="small" type="text" icon={<UploadOutlined />}
-              disabled={!connected || uploadActive}
+              disabled={!connected}
               onClick={onUploadFiles} />
           </Tooltip>
-          <Tooltip title="上传整个文件夹（保留目录结构）">
+          <Tooltip title="上传整个文件夹（保留目录结构；进行中会排队）">
             <Button size="small" type="text" icon={<FolderAddOutlined />}
-              disabled={!connected || uploadActive}
+              disabled={!connected}
               onClick={onUploadFolder} />
           </Tooltip>
           <Tooltip title="新建">
@@ -503,7 +501,7 @@ export default function SshSftpPanel({
       {jobs.length > 0 && (
         <div className="ssh-transfers">
           {jobs.map((j) => (
-            <TransferBar key={j.kind} job={j} onCancel={onCancelTransfer} />
+            <TransferBar key={j.localId || j.kind} job={j} onCancel={onCancelTransfer} />
           ))}
         </div>
       )}

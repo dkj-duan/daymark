@@ -893,13 +893,17 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .ssh-up.done .bar i { background: var(--green, #16a34a); }
 .ssh-up.err .bar i { background: var(--red, #dc2626); }
-/* 传输条容器：上传与下载可同时存在（各占一行），不互相覆盖也不挡表格 */
+/* 传输条容器：上传队列 + 下载可同时存在（各占一行），不互相覆盖也不挡表格；
+   多条排队时容器内滚动，别把下面的文件表格挤没 */
 .ssh-transfers {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 6px;
   margin-bottom: 2px;
+  max-height: 168px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .ssh-transfers .ssh-up { margin-bottom: 0; }
 /* 窄屏：速度/剩余时间先让位，保留总量与百分比 */
