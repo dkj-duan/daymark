@@ -1,6 +1,6 @@
 {
-  "version": "2.3.4",
+  "version": "2.3.5",
   "notes": "SSH 终端页重做为工作台：双栏文件管理器、大文件与整夹后台下载；文件预览窗可选中复制；修复导入超大视频卡死、修复截图识字后结果弹窗不出现（被全屏遮罩盖住）、修复启动器组合键唤不出",
-  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.3.4/VigilSetup-lite-2.3.4.exe",
-  "sha256": "1a867b00d007fbd45feb201d1218972273ea4b7da6948c169f1866f18ea68212"
+  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.3.5/VigilSetup-lite-2.3.5.exe",
+  "sha256": "5f42b302d85c4b392c2b3ede38ec97fb89f79ae369474615ff5691e798faa385"
 }
