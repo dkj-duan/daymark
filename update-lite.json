@@ -1,6 +1,6 @@
 {
-  "version": "2.3.5",
-  "notes": "SSH 终端支持远端文件在线编辑与系统编辑器自动回传、右键菜单、同机多开窗口与文件格式图标；笔记新增草稿恢复、回收站、批量导出、双链与反向引用；截图识字可存为笔记；剪贴板小窗支持 ↑↓ 选择与 Enter 复制；设置/关于页全屏适配，标题栏显示品牌；隐藏小窗 3 分钟回收、AI 模型空闲 10 秒释放内存；修复 SSH 拖放上传提示无文件与任务栏图标偶发错误",
-  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.3.5/VigilSetup-lite-2.3.5.exe",
-  "sha256": "9c1a1e3b8ad20e9d7ed360eba4edf4a741eed8ef38d956acf342ee9b54e1ec3b"
+  "version": "2.3.6",
+  "notes": "修复 SSH 远端文件编辑器打开长文件时无法滚动的问题",
+  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.3.6/VigilSetup-lite-2.3.6.exe",
+  "sha256": "ae4b7111fa5ccbdb72280dfc19b08946f9a5bd1e867ee227bc50ac7a799555bd"
 }

@@ -10,6 +10,16 @@ export const CHANGELOG_START = '2026-09-10';
 
 export const RELEASES = [
   {
+    version: '2.3.6',
+    date: '2026-11-15',
+    title: 'SSH 编辑器长文件滚动修复',
+    sections: [
+      { kind: 'fix', items: [
+        '修复 SSH 远端文件在线编辑器打开行数多的文件时无法滚动的问题：编辑器被内容撑到全文高度后被裁掉，滚轮和滚动条都不出现',
+      ] },
+    ],
+  },
+  {
     version: '2.3.5',
     date: '2026-11-13',
     title: 'SSH 在线编辑与多开 · 笔记保护与导出',
