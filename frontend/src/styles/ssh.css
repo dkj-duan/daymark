@@ -2370,6 +2370,10 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   height: min(60vh, 620px);
   border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
 }
+/* @uiw 在外壳与 .cm-editor 之间还包一层 .cm-theme-*（height:auto）——
+   不给它定高，.cm-editor 的 100% 就没有参照，长文件把编辑器撑到全文高、
+   被 .ssh-edit-body 裁掉，滚轮失效（与 files.css .fm-code 同一坑） */
+.ssh-edit-body > .cm-theme-dark, .ssh-edit-body > .cm-theme-light { height: 100%; }
 .ssh-edit-body .cm-editor { height: 100%; }
 .ssh-edit-body .cm-scroller { overflow: auto; }
 .ssh-edit-foot { display: flex; align-items: center; gap: 8px; }
