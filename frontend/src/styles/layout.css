@@ -1,13 +1,91 @@
-/* 日迹 · 布局壳：侧边栏、顶栏（搜索/通知）、弹窗/抽屉、页头动作条 */
+/* 日迹 · 布局壳：自定义标题栏、侧边栏、顶栏（搜索/通知）、弹窗/抽屉、页头动作条 */
 
-/* ---------- 侧边栏 ---------- */
-.nav-brand {
-  display: flex; align-items: center; gap: 11px;
-  width: 100%; padding: 2px 8px 16px; cursor: pointer;
-  border: none; background: transparent; text-align: left; font-family: inherit; color: inherit;
-  transition: padding var(--dur) var(--ease);
+/* ---------- 无边框主窗 · 自定义标题栏（components/TitleBar.jsx）----------
+   替代 Windows 原生标题栏：左品牌（图标 + 日迹 Daymark）、中拖动空档、
+   右最小化/最大化/关闭。只在桌面桥就绪时挂载；浏览器模式无此节点。
+   高度压到 ~36px：它只是窗口 chrome，不是第二条应用工具栏。 */
+.tt-bar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 0 0 10px;
+  background: var(--bg);
+  /* 不要底边线：与下方内容区之间不画分隔（2026-11-26 用户口径） */
+  border-bottom: none;
+  user-select: none;          /* 拖窗时别把品牌字选起来 */
+  -webkit-user-select: none;
 }
-.nav-brand:focus-visible { outline: 2px solid rgba(37, 99, 235, .45); outline-offset: 2px; }
+/* 侧栏右边线延伸到窗顶：侧栏在 .app-body 里，border-right 只从标题栏底开始；
+   这里在同一 x 画一段贯通标题栏的竖线，接成一条。窄屏侧栏横排时隐藏。
+   对齐口径：全局 border-box，.app-side width=224 含 1px 右框 → 框在 x=223..224；
+   ::after 必须画在 calc(--side-w - 1px)，画在 224 会与 border 叠成 2px 双线。 */
+.tt-bar::after {
+  content: '';
+  position: absolute;
+  top: 0; bottom: 0;
+  left: calc(var(--side-w, 224px) - 1px);
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
+  transition: left var(--dur) var(--ease);
+}
+@media (max-width: 920px) {
+  .tt-bar::after { display: none; }
+}
+.tt-brand {
+  position: relative;
+  z-index: 1;                 /* 压过 ::after 竖线，字不被线切断 */
+  display: flex; align-items: center; gap: 8px;
+  flex: none; height: 100%;
+  padding: 0 8px 0 0; margin: 0;
+  border: none; background: var(--bg);
+  color: var(--text); cursor: default;
+  font-family: inherit;
+}
+.tt-brand .brand-mark {
+  width: 18px; height: 18px; border-radius: 5px;
+  box-shadow: none;
+}
+.tt-brand:hover .brand-mark { transform: none; box-shadow: none; }
+.tt-name {
+  font-size: 12.5px; font-weight: 600;
+  letter-spacing: .01em;
+  color: var(--text2);
+  white-space: nowrap;
+}
+/* 侧栏收起：竖线在 64px，完整「日迹 Daymark」会被切断——只留「日迹」 */
+.app-shell:has(.app-side.collapsed) .tt-en { display: none; }
+.tt-grip {
+  flex: 1 1 auto;
+  min-width: 24px;
+  align-self: stretch;        /* 空 span 高度必须非 0，否则拖动手势命中不到 */
+  cursor: default;
+}
+.tt-ctl {
+  display: flex; align-items: stretch;
+  flex: none; height: 100%;
+}
+.tt-btn {
+  width: 46px; height: 100%;
+  display: grid; place-items: center;
+  border: none; background: transparent;
+  color: var(--text2); font-size: 12px;
+  cursor: default; padding: 0;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.tt-btn:hover { background: var(--hover); color: var(--text); }
+.tt-btn:active { background: var(--soft-border); }
+.tt-close:hover { background: #e81123; color: #fff; }
+.tt-close:active { background: #c50f1f; color: #fff; }
+/* 品牌字在深浅主题下都保持可读；关闭钮 hover 红底不跟主题走（系统约定） */
+html[data-theme="dark"] .tt-bar { background: var(--bg); }
+
+/* ---------- 侧边栏 ----------
+   品牌区已上移到 TitleBar；侧栏从「新建」行开始，不再画 .nav-brand。
+   .brand-mark 仍给 BrandMark（标题栏/登录/速记）用。 */
 .brand-mark {
   width: 40px; height: 40px; border-radius: 12px; flex: none;
   background: transparent;
@@ -16,10 +94,6 @@
   box-shadow: 0 5px 14px rgba(37, 99, 235, .28);
   transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
-.nav-brand:hover .brand-mark {
-  transform: scale(1.04);
-  box-shadow: 0 8px 20px rgba(37, 99, 235, .32);
-}
 .brand-mark-img {
   width: 100%; height: 100%;
   object-fit: cover;
@@ -27,12 +101,6 @@
   display: block;
 }
 .brand-mark svg { display: none; }
-.brand-name {
-  /* 楷体（--font-brand-cn）在这台机器上合成加粗不生效，2026-10-20 改回全局 UI 字体 */
-  font-size: 18px; font-weight: 700; line-height: 1.25; letter-spacing: .04em;
-  color: var(--text);
-}
-.brand-sub { font-size: 11px; color: var(--text3); }
 
 .nav-group { display: flex; flex-direction: column; gap: 4px; }
 

@@ -1,14 +1,32 @@
-"""主窗口原生标题栏显示「日迹 Daymark」，同时保留系统窗口图标。"""
+"""主窗无边框自定义标题栏：品牌写回 + 边缘缩放 + 前端接线契约。
+
+背景：2026-11 参考「灵动岛」把原生标题栏换成页面顶栏（图标 + 日迹 Daymark +
+最小化/最大化/关闭）。无边框后原生标题没了，但 native.Text 仍是任务栏/Alt+Tab
+的窗口名，所以 set_caption_title 仍要写；边缘缩放靠 WM_NCHITTEST 子类
+（FormBorderStyle.None 没有原生缩放边）。
+"""
 import inspect
 import os
 import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil import desktop
-from vigil.desktop.win32 import set_caption_title
+from vigil.desktop import win32 as desktop_win32
+from vigil.desktop.win32 import (
+    HTBOTTOM,
+    HTBOTTOMRIGHT,
+    HTCLIENT,
+    HTRIGHT,
+    HTLEFT,
+    HTTOP,
+    HTTOPLEFT,
+    set_caption_title,
+    _nchittest_hit,
+)
 
 
 class _Native:
@@ -48,12 +66,61 @@ class CaptionTitleTest(unittest.TestCase):
         self.assertTrue(any("标题栏品牌" in line for line in logs.output))
 
 
-class MainWindowCaptionContractTest(unittest.TestCase):
-    """主窗标题栏由 WinForms 原生绘制，无头测试建不了真窗；这里锁接线本身。
+class NCHitTestPureTest(unittest.TestCase):
+    """WM_NCHITTEST 边缘判定是纯函数；真窗口装钩子另由真机启动验证。"""
 
-    创建时标题必须为空串（否则启动会闪一下默认标题），并在 loaded/shown
-    两个事件上调用 set_caption_title 写回「日迹 Daymark」（含 hidden 启动
-    的首显）；两条启动路径都要传 ICO，避免窗口从宿主 EXE 提取错误的图标。
+    RECT = (100, 100, 500, 400)  # left, top, right, bottom
+    BORDER = 6
+
+    def test_edges_and_corners(self):
+        r, b = self.RECT[2], self.RECT[3]
+        self.assertEqual(_nchittest_hit(100, 200, self.RECT, self.BORDER), HTLEFT)
+        self.assertEqual(_nchittest_hit(r, 200, self.RECT, self.BORDER), HTRIGHT)
+        self.assertEqual(_nchittest_hit(300, 100, self.RECT, self.BORDER), HTTOP)
+        self.assertEqual(_nchittest_hit(300, b, self.RECT, self.BORDER), HTBOTTOM)
+        self.assertEqual(_nchittest_hit(100, 100, self.RECT, self.BORDER), HTTOPLEFT)
+        self.assertEqual(_nchittest_hit(r, b, self.RECT, self.BORDER), HTBOTTOMRIGHT)
+
+    def test_interior_and_maximized_are_client(self):
+        self.assertEqual(_nchittest_hit(300, 250, self.RECT, self.BORDER), HTCLIENT)
+        # 最大化即使贴边也不缩放（与系统标题栏一致）
+        self.assertEqual(_nchittest_hit(100, 200, self.RECT, self.BORDER,
+                                        maximized=True), HTCLIENT)
+
+    def test_fnpointer_cast_uses_void_p_not_ssize(self):
+        """回归：cast 第二参 c_ssize_t 会 TypeError（2026-11-26 真机日志）。"""
+        import ctypes
+
+        @ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_void_p)
+        def _cb(_h):
+            return 0
+
+        ptr = ctypes.cast(_cb, ctypes.c_void_p)  # 必须能 cast，不抛
+        self.assertIsNotNone(ptr)
+
+    def test_resize_hook_does_not_mutate_shared_user32_argtypes(self):
+        """回归：install_frameless_resize 不许改 windll.user32 全局 argtypes。
+
+        2026-11-26 真机：给共享 GetWindowRect 设 POINTER(wintypes.RECT) 后，
+        _poll 里自定义 RECT + byref 被类型检查打回
+        （ArgumentError: expected LP_RECT instance…），剪贴板小窗呼出线程崩。
+        钩子必须用私有 WinDLL 绑定。
+        """
+        src = Path(desktop_win32.__file__).read_text(encoding="utf-8")
+        fn = src.split("def install_frameless_resize", 1)[1].split("\ndef ", 1)[0]
+        self.assertNotIn("ctypes.windll.user32", fn,
+                         "缩放钩子应使用私有 WinDLL，别碰共享 windll.user32")
+        self.assertIn('ctypes.WinDLL("user32"', fn,
+                      "缩放钩子应通过私有 WinDLL 绑定 user32")
+
+
+class MainWindowCaptionContractTest(unittest.TestCase):
+    """主窗创建与标题栏接线（无头建不了真窗，锁源码契约）。
+
+    - 创建时标题空串（防启动闪默认标题），loaded/shown 写回品牌；
+    - frameless=True + easy_drag=False（拖动交给页面 jsapi，easy_drag 会整窗变拖区）；
+    - shown 后装一次边缘缩放 install_frameless_resize；
+    - jsapi 注入 main_win_holder，供标题栏 min/max/close/move。
     """
 
     def test_main_window_shows_brand_caption(self):
@@ -65,6 +132,42 @@ class MainWindowCaptionContractTest(unittest.TestCase):
         self.assertIn('_daymark_icon_path(("vigil.ico",))', src)
         self.assertIn('storage_path=store, icon=icon_path', src)
         self.assertIn('wv.start(gui=None, icon=icon_path)', src)
+
+    def test_main_window_is_frameless_with_resize_hook(self):
+        src = inspect.getsource(desktop)
+        self.assertIn("frameless=True", src)
+        self.assertIn("easy_drag=False", src)
+        self.assertIn("install_frameless_resize", src)
+        self.assertIn("_JsApi.main_win_holder = win_holder", src)
+
+
+class TitleBarFrontendContractTest(unittest.TestCase):
+    """前端标题栏组件与布局壳的文本契约。"""
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parent.parent
+        cls.titlebar = (root / "frontend" / "src" / "components" / "TitleBar.jsx") \
+            .read_text(encoding="utf-8")
+        cls.app = (root / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
+        cls.css = (root / "frontend" / "src" / "styles" / "layout.css") \
+            .read_text(encoding="utf-8")
+
+    def test_titlebar_brand_and_controls(self):
+        self.assertIn("日迹 Daymark", self.titlebar)
+        self.assertIn("move_main_window", self.titlebar)
+        self.assertIn("minimize_main", self.titlebar)
+        self.assertIn("toggle_max_main", self.titlebar)
+        self.assertIn("close_main", self.titlebar)
+
+    def test_app_shell_hosts_titlebar_and_body(self):
+        self.assertIn("<TitleBar", self.app)
+        self.assertIn('className="app-body"', self.app)
+
+    def test_css_has_titlebar_drag_grip(self):
+        # 拖动区必须 stretch（高度 0 命中不到——SSH 小窗踩过）
+        self.assertIn(".tt-grip", self.css)
+        self.assertIn("align-self: stretch", self.css)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import { PageLoadingDeferred } from './lib/ui.jsx';
 import { parseHash, TOOLBOX_TOOLS } from './lib/routes.js';
 import SideNav from './components/SideNav.jsx';
 import TopBar from './components/TopBar.jsx';
+import TitleBar from './components/TitleBar.jsx';
 
 /* 宽页（纯信息/配置页）：任何窗口宽度都铺满，不跟常规页的阅读限宽走 */
 const WIDE_PAGES = new Set(['about']);
@@ -201,47 +202,50 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   return (
     <div className="app-shell">
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} go={go} />
-      <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggleSide={toggleSide} />
-      <div className="app-main">
-        <TopBar
-          go={go}
-          appVersion={appVersion}
-          incidentCount={incidentCount}
-          themeMode={themeMode}
-          onToggleTheme={onToggleTheme}
-          onOpenPalette={() => setPaletteOpen(true)}
-          paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : '（已关闭）'}
-        />
-        <div className="app-content">
-          <div className={`page page-enter${fit ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}${WIDE_PAGES.has(page) ? ' page-wide' : ''}`} key={page}>
-            <ErrorBoundary key={page}>
-            {TOOLBOX_TOOLS.includes(page) && (
-              <div className="tb-backbar">
-                <Button size="small" icon={<ArrowLeftOutlined />}
-                  onClick={() => go('#/toolbox')}>
-                  返回工具箱
-                </Button>
-              </div>
-            )}
-            <Suspense fallback={<PageLoadingDeferred minHeight={160} />}>
-            {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
-            {page === 'records' && (
-              <RecordsPage tab={route.tab} day={route.day}
-                           focus={route.focus} hl={route.hl} />
-            )}
-            {page === 'reports' && (
-              <ReportsPage kind={route.kind} period={route.period}
-                           current={!!route.current} refine={!!route.refine}
-                           q={route.q} hl={route.hl} />
-            )}
-            {page === 'novel' && <NovelPage uid={route.uid} go={go} />}
-            {page === 'notes' && (
-              <NotesPage uid={route.uid} focus={route.focus} hl={route.hl} isNew={route.isNew}
-                         themeMode={themeMode} setPageGuard={setPageGuard} go={go} />
-            )}
-            {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} go={go} />}
-            {page === 'git' && <GitPage initialQ={route.q} />}
+      {/* 无边框主窗的自定义标题栏（桌面桥就绪才渲染；浏览器模式自动隐藏） */}
+      <TitleBar go={go} />
+      <div className="app-body">
+        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} go={go} />
+        <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggleSide={toggleSide} />
+        <div className="app-main">
+          <TopBar
+            go={go}
+            appVersion={appVersion}
+            incidentCount={incidentCount}
+            themeMode={themeMode}
+            onToggleTheme={onToggleTheme}
+            onOpenPalette={() => setPaletteOpen(true)}
+            paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : '（已关闭）'}
+          />
+          <div className="app-content">
+            <div className={`page page-enter${fit ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}${WIDE_PAGES.has(page) ? ' page-wide' : ''}`} key={page}>
+              <ErrorBoundary key={page}>
+              {TOOLBOX_TOOLS.includes(page) && (
+                <div className="tb-backbar">
+                  <Button size="small" icon={<ArrowLeftOutlined />}
+                    onClick={() => go('#/toolbox')}>
+                    返回工具箱
+                  </Button>
+                </div>
+              )}
+              <Suspense fallback={<PageLoadingDeferred minHeight={160} />}>
+              {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
+              {page === 'records' && (
+                <RecordsPage tab={route.tab} day={route.day}
+                             focus={route.focus} hl={route.hl} />
+              )}
+              {page === 'reports' && (
+                <ReportsPage kind={route.kind} period={route.period}
+                             current={!!route.current} refine={!!route.refine}
+                             q={route.q} hl={route.hl} />
+              )}
+              {page === 'novel' && <NovelPage uid={route.uid} go={go} />}
+              {page === 'notes' && (
+                <NotesPage uid={route.uid} focus={route.focus} hl={route.hl} isNew={route.isNew}
+                           themeMode={themeMode} setPageGuard={setPageGuard} go={go} />
+              )}
+              {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} go={go} />}
+              {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage go={go} />}
             {page === 'ports' && (
               <PortsPage initialQ={route.q || ''} selectedPid={route.pid ?? null} />
@@ -298,6 +302,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           <span className="slogan">坚持记录，未来的你会感谢现在的自己 <b><StarFilled /></b></span>
           <span>本地存储 <span className="footer-sep">|</span> v{appVersion || '…'}</span>
         </footer>
+        </div>
       </div>
       {/* 全局上传进度浮层：任意页面可见，切菜单进度不丢 */}
       <UploadProgressOverlay />

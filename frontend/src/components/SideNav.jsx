@@ -4,7 +4,6 @@ import {
   CheckSquareOutlined, DownOutlined, EditOutlined, FileTextOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, RightOutlined,
 } from '@ant-design/icons';
-import BrandMark from './BrandMark.jsx';
 import { PAGES, NAV_GROUPS, BOTTOM_NAV_EXTRA } from '../lib/routes.js';
 
 /* 侧栏「新建」的三个去向。待办复用 #/todo?new=1（页面已有入口），
@@ -43,17 +42,12 @@ export default function SideNav({ route, profile, go, collapsed, onToggleSide })
 
   return (
     <aside className={`app-side${collapsed ? ' collapsed' : ''}`}>
-      <button type="button" className="nav-brand" onClick={() => go('#/')}>
-        <BrandMark />
-        <div className="brand-text">
-          <div className="brand-name">日迹</div>
-          <div className="brand-sub">Daymark · 记录每一天</div>
-        </div>
-      </button>
+      {/* 品牌区已上移到自定义标题栏（TitleBar），侧栏不再画第二份「日迹」——
+          回首页点标题栏品牌即可。这里直接从「新建」行开始。 */}
 
       {/* 折叠开关与「新建」同行收尾（2026-10-20 四轮反馈后的定稿）：
-          两者都是侧栏级动作，聚在一行既贴近菜单、又不挤品牌区；
-          收起时头部转竖排，开关掉到「新建」图标正下方，仍在菜单本体上。 */}
+          两者都是侧栏级动作，聚在一行既贴近菜单；收起时头部转竖排，
+          开关掉到「新建」图标正下方，仍在菜单本体上。 */}
       <div className="side-actions">
         <Dropdown
           trigger={['click']}

@@ -154,8 +154,18 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
   outline-offset: 2px;
 }
 
-/* ---------- 骨架：固定视口，全局不滚动，内容区内部滚动 ---------- */
-.app-shell { display: flex; height: 100vh; overflow: hidden; }
+/* ---------- 骨架：固定视口，全局不滚动，内容区内部滚动 ----------
+   app-shell 纵向：顶＝无边框自定义标题栏（.tt-bar，桌面才有），
+   下＝.app-body 横向（侧栏 + 主内容）。浏览器模式没有 .tt-bar 时
+   app-body 仍占满剩余高度，布局不塌。 */
+.app-shell {
+  display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+  /* 侧栏右缘参考宽（border-box，含 1px 右框）：标题栏 ::after 竖线对齐用。
+     画线时取 calc(--side-w - 1px)，见 layout.css .tt-bar::after。 */
+  --side-w: 224px;
+}
+.app-shell:has(.app-side.collapsed) { --side-w: 64px; }
+.app-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .page-screen {
   height: 100%;
   min-height: 0;
@@ -177,12 +187,8 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 .app-side.collapsed { width: 64px; padding: 18px 9px 14px; }
 /* 文字不参与宽度动画：收起瞬间隐藏、展开等容器到位（var(--dur)）再淡入——
    消除渐进裁剪的「长短不一」与逐帧重排的字体抖动（2026-10 真实反馈）。
-   max-width 过渡让文字在折叠时不占位（0 宽），折叠态图标靠 padding 居中。 */
-.brand-text {
-  max-width: 320px; opacity: 1; overflow: hidden; white-space: nowrap; min-width: 0;
-  transition: max-width var(--dur) var(--ease),
-              opacity var(--dur-fast) var(--ease) var(--dur);
-}
+   max-width 过渡让文字在折叠时不占位（0 宽），折叠态图标靠 padding 居中。
+   品牌 .brand-text 已随侧栏品牌区删除（品牌只在 TitleBar）。 */
 .nav-label {
   max-width: 160px; opacity: 1; overflow: hidden; min-width: 0;
   /* nowrap 必须有：CJK 可在任意字间断行，宽度过渡中途文字会换行再换回来
@@ -202,11 +208,6 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
               opacity var(--dur-fast) var(--ease) var(--dur);
 }
 /* 折叠态：flex-start + padding 居中（justify-content 不可过渡，避免展开瞬间图标跳位） */
-.app-side.collapsed .nav-brand { justify-content: flex-start; padding: 2px 0 14px 3px; }
-.app-side.collapsed .brand-text {
-  max-width: 0; opacity: 0;
-  transition: max-width var(--dur) var(--ease), opacity 0s;
-}
 .app-side.collapsed .nav-item { justify-content: flex-start; padding: 0 0 0 15px; gap: 0; }
 .app-side.collapsed .nav-label {
   max-width: 0; opacity: 0;
@@ -221,8 +222,8 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 /* ---------- 侧栏开关（与「新建」同行，紧贴菜单顶部） ---------- */
 /* 变迁史：边缘悬浮圆点（压文字、命中区小）→ 顶栏左侧（离菜单太远）→
    骑边框圆钮（压线）→ 品牌行右端（挤到品牌字，2026-10-20 四轮反馈）
-   → 定稿：与「新建」动作同一行、右端收尾——两者都是侧栏级动作，
-   聚在一行既贴近菜单又不打扰品牌区；收起时掉到「新建」图标正下方。 */
+   → 定稿：与「新建」动作同一行、右端收尾——两者都是侧栏级动作；
+   收起时掉到「新建」图标正下方。品牌区已上移 TitleBar，侧栏从此行起。 */
 .side-actions { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
 .side-actions .nav-new { flex: 1; min-width: 0; margin: 0; }
 .side-toggle {
@@ -268,15 +269,14 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 }
 
 @media (max-width: 920px) {
-  .app-shell { flex-direction: column; }
+  /* 窄屏：侧栏在 .app-body 内变横向条（app-shell 本身已是纵向） */
+  .app-body { flex-direction: column; }
   .app-side {
     width: auto; height: auto; position: static; flex-direction: row;
     align-items: center; gap: 6px; padding: 10px 14px;
     border-right: none; border-bottom: 1px solid var(--border);
     overflow-x: auto; overflow-y: hidden;
   }
-  .nav-brand { flex: none; padding: 2px 8px 2px 0; }
-  .brand-text { display: none; }
   .nav-group, .nav-side-bottom { flex-direction: row; flex: none; margin-top: 0; }
   .nav-side-bottom { border-top: none; padding-top: 0; }
   .nav-new { width: auto; flex: none; margin: 0 6px 0 0; }

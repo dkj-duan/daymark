@@ -386,6 +386,102 @@ def _make_js_api_class(storage, api_holder=None):
             return r
 
         navigate_main = None  # desktop.run_desktop 注入：fn(hash)
+        main_win_holder = None  # desktop.run_desktop 注入：{"win": 主窗}（无边框标题栏用）
+
+        @classmethod
+        def _main_win(cls):
+            holder = cls.main_win_holder
+            if not holder:
+                return None
+            return holder.get("win")
+
+        def move_main_window(self, dx, dy):
+            """无边框主窗标题栏拖动：按位移移动（与 move_ssh_quick 同口径）。
+
+            pywebview 的 drag-region 在这版是断的（见 move_ssh_quick 注释）；
+            位移在一次手势里累计，隔久没动重新以窗口真实位置为基准。
+            """
+            import time as _time
+            win = type(self)._main_win()
+            if win is None:
+                return {"ok": False, "error": "窗口不在"}
+            try:
+                step = (int(round(float(dx))), int(round(float(dy))))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "位移无效"}
+            now = _time.monotonic()
+            fresh = now - float(_JsApi.drag_at.get("main") or 0) > 1.2
+            base = None if fresh else _JsApi.drag_pos.get("main")
+            if base is None:
+                try:
+                    base = (int(win.x), int(win.y))
+                except Exception:  # noqa: BLE001 - 读不到位置就这一手势不动
+                    log.debug("读取主窗位置失败", exc_info=True)
+                    return {"ok": False, "error": "读不到窗口位置"}
+            x, y = base[0] + step[0], base[1] + step[1]
+            try:
+                win.move(x, y)
+            except Exception as e:  # noqa: BLE001 - 移动失败只回执，不打断前端
+                log.debug("移动主窗失败", exc_info=True)
+                return {"ok": False, "error": str(e) or "移动失败"}
+            _JsApi.drag_pos["main"] = (x, y)
+            _JsApi.drag_at["main"] = now
+            return {"ok": True, "x": x, "y": y}
+
+        def minimize_main(self):
+            """标题栏最小化。"""
+            win = type(self)._main_win()
+            if win is None:
+                return {"ok": False, "error": "窗口不在"}
+            try:
+                win.minimize()
+                return {"ok": True}
+            except Exception as e:  # noqa: BLE001
+                log.debug("最小化主窗失败", exc_info=True)
+                return {"ok": False, "error": str(e) or "最小化失败"}
+
+        def toggle_max_main(self):
+            """标题栏最大化/还原切换；返回 {ok, maximized}。"""
+            win = type(self)._main_win()
+            if win is None:
+                return {"ok": False, "error": "窗口不在"}
+            try:
+                from .win32 import is_window_zoomed, window_hwnd
+                hwnd = window_hwnd(win)
+                if is_window_zoomed(hwnd):
+                    win.restore()
+                    zoomed = False
+                else:
+                    win.maximize()
+                    zoomed = True
+                return {"ok": True, "maximized": zoomed}
+            except Exception as e:  # noqa: BLE001
+                log.debug("切换主窗最大化失败", exc_info=True)
+                return {"ok": False, "error": str(e) or "切换失败"}
+
+        def close_main(self):
+            """标题栏关闭：走 WM_CLOSE → closing 事件（有托盘则隐藏到托盘）。"""
+            win = type(self)._main_win()
+            if win is None:
+                return {"ok": False, "error": "窗口不在"}
+            from .win32 import post_close
+            if post_close(win):
+                return {"ok": True}
+            # 兜底：句柄取不到时退回 pywebview hide（等价托盘隐藏）
+            try:
+                win.hide()
+                return {"ok": True}
+            except Exception as e:  # noqa: BLE001
+                log.debug("关闭主窗失败", exc_info=True)
+                return {"ok": False, "error": str(e) or "关闭失败"}
+
+        def main_window_state(self):
+            """标题栏按钮图标状态：{ok, maximized}。"""
+            win = type(self)._main_win()
+            if win is None:
+                return {"ok": False, "maximized": False}
+            from .win32 import is_window_zoomed, window_hwnd
+            return {"ok": True, "maximized": is_window_zoomed(window_hwnd(win))}
 
         def list_clipboard(self, q="", kind="", limit=60, offset=0):
             """小窗读历史（免鉴权，本地进程直读）。"""

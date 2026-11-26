@@ -248,8 +248,7 @@ html[data-theme="dark"] .gt-dot {
   box-shadow: 0 0 0 3px rgba(167, 139, 250, .2);
 }
 
-/* 通知铃铛未读点、侧栏品牌区 */
-html[data-theme="dark"] .nav-brand:hover .brand-mark { box-shadow: 0 8px 20px rgba(0, 0, 0, .4); }
+/* 通知铃铛未读点、侧栏 */
 html[data-theme="dark"] .app-side { background: var(--sidebar-bg); border-right-color: var(--border); }
 
 /* 输入框：统一圆角，避免 antd 暗色覆盖成直角 */

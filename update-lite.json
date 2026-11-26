@@ -2,5 +2,5 @@
   "version": "2.3.6",
   "notes": "修复 SSH 远端文件编辑器打开长文件时无法滚动的问题",
   "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.3.6/VigilSetup-lite-2.3.6.exe",
-  "sha256": "ae4b7111fa5ccbdb72280dfc19b08946f9a5bd1e867ee227bc50ac7a799555bd"
+  "sha256": "2c61ea3fa6da855be5ac0949b77aabc49196a0fb4307def721b1976bfe1eab4e"
 }

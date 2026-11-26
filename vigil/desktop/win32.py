@@ -160,6 +160,8 @@ def set_caption_title(win, title: str = "日迹 Daymark") -> bool:
     闪出默认标题，loaded/shown 事件里再调用这里写回「日迹 Daymark」
     （2026-11-13 用户口径：只显示一个图标太单调）。
     事件回调可能不在 GUI 线程，WinForms 属性要用 Invoke 回国 UI 线程。
+    无边框主窗没有可见标题栏，但 native.Text 仍是任务栏 / Alt+Tab 的窗口名，
+    所以同样要写。
     """
     native = getattr(win, "native", None)
     if native is None:
@@ -178,6 +180,147 @@ def set_caption_title(win, title: str = "日迹 Daymark") -> bool:
         return True
     except Exception:  # noqa: BLE001 - 非 Windows / 窗口已销毁时保留默认标题栏
         log.warning("设置主窗口标题栏品牌失败（保留默认标题栏）", exc_info=True)
+        return False
+
+
+# ── 无边框主窗：边缘缩放（WM_NCHITTEST 子类）─────────────────────────────
+# FormBorderStyle.None 没有原生缩放边框；主窗必须能拖边改尺寸，只能自己
+# 在 WndProc 里对窗口矩形边缘返回 HTLEFT/HTRIGHT/…（WinForms 限制，AGENTS 同口径）。
+# 标题栏区域保持 HTCLIENT，交给页面自己接拖动/按钮——返回 HTCAPTION 会让
+# HTML 按钮收不到鼠标。
+_RESIZE_BORDER_PX = 6
+_resize_procs: dict = {}   # hwnd -> 原 WndProc 指针（防 GC / 还原）
+_resize_cbs: dict = {}     # hwnd -> 回调对象（必须钉住，否则被 GC 后窗口消息炸）
+
+# WM_NCHITTEST 命中码（与 winuser.h 一致）
+HTCLIENT = 1
+HTLEFT, HTRIGHT = 10, 11
+HTTOP, HTTOPLEFT, HTTOPRIGHT = 12, 13, 14
+HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT = 15, 16, 17
+
+
+def _nchittest_hit(x: int, y: int, rect, border: int, maximized: bool = False) -> int:
+    """按光标屏幕坐标与窗口矩形算 WM_NCHITTEST 返回值（纯函数，可单测）。
+
+    rect = (left, top, right, bottom)；maximized 时恒 HTCLIENT（与系统一致）。
+    """
+    if maximized:
+        return HTCLIENT
+    left, top, right, bottom = rect
+    on_left = x <= left + border
+    on_right = x >= right - border
+    on_top = y <= top + border
+    on_bottom = y >= bottom - border
+    if on_top and on_left:
+        return HTTOPLEFT
+    if on_top and on_right:
+        return HTTOPRIGHT
+    if on_bottom and on_left:
+        return HTBOTTOMLEFT
+    if on_bottom and on_right:
+        return HTBOTTOMRIGHT
+    if on_left:
+        return HTLEFT
+    if on_right:
+        return HTRIGHT
+    if on_top:
+        return HTTOP
+    if on_bottom:
+        return HTBOTTOM
+    return HTCLIENT
+
+
+def install_frameless_resize(hwnd, border: int = _RESIZE_BORDER_PX) -> bool:
+    """给无边框窗口装边缘缩放命中；失败返回 False（保留可启动，只是拖不了边）。"""
+    if not hwnd or os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        # 私有绑定：绝不能改 windll.user32 的全局 argtypes——那是整进程共享的，
+        # _poll 等处用自定义 RECT + byref 会被 POINTER(wintypes.RECT) 的类型检查
+        # 打回（2026-11-26 真机：ArgumentError expected LP_RECT …）。
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        GWLP_WNDPROC = -4
+        WM_NCHITTEST = 0x0084
+        WM_DESTROY = 0x0002
+
+        # 64 位下必须钉 restype/argtypes：默认 c_int 会把句柄/函数指针截成 32 位
+        # （GetWindowLongPtrW 截断后 CallWindowProc 必炸或静默走错 proc）。
+        try:
+            get_ptr = user32.GetWindowLongPtrW
+            set_ptr = user32.SetWindowLongPtrW
+        except AttributeError:
+            get_ptr, set_ptr = user32.GetWindowLongW, user32.SetWindowLongW
+        get_ptr.argtypes = [wintypes.HWND, ctypes.c_int]
+        get_ptr.restype = ctypes.c_void_p
+        set_ptr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        set_ptr.restype = ctypes.c_void_p
+        user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND,
+                                           ctypes.c_uint, wintypes.WPARAM,
+                                           wintypes.LPARAM]
+        user32.CallWindowProcW.restype = ctypes.c_ssize_t
+        user32.IsZoomed.argtypes = [wintypes.HWND]
+        user32.IsZoomed.restype = wintypes.BOOL
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+
+        hwnd_i = int(hwnd)
+        if hwnd_i in _resize_procs:
+            return True
+
+        orig = get_ptr(wintypes.HWND(hwnd_i), GWLP_WNDPROC)
+        if not orig:
+            return False
+
+        @ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND,
+                            ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM)
+        def _proc(h, msg, wparam, lparam):
+            if msg == WM_NCHITTEST:
+                try:
+                    rect = wintypes.RECT()
+                    user32.GetWindowRect(h, ctypes.byref(rect))
+                    # WM_NCHITTEST 的 lparam 低/高字是**屏幕坐标**（MSDN），
+                    # 直接与 GetWindowRect 比；不要再 ClientToScreen（会二次偏移）
+                    x = ctypes.c_short(lparam & 0xFFFF).value
+                    y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                    return _nchittest_hit(
+                        x, y,
+                        (rect.left, rect.top, rect.right, rect.bottom),
+                        border,
+                        maximized=bool(user32.IsZoomed(h)),
+                    )
+                except Exception:  # noqa: BLE001 - 判定失败退回客户区，不打断消息
+                    log.debug("无边框缩放命中判定失败", exc_info=True)
+                return HTCLIENT
+            if msg == WM_DESTROY:
+                _resize_procs.pop(int(h), None)
+                _resize_cbs.pop(int(h), None)
+            return user32.CallWindowProcW(orig, h, msg, wparam, lparam)
+
+        # 先钉回调再子类化，避免中间被 GC。
+        # cast 的第二参必须是指针类型：c_ssize_t 会 TypeError（2026-11-26 真机日志），
+        # SetWindowLongPtrW 收 LONG_PTR，用 c_void_p 传函数指针。
+        # user32 与 _proc 一起钉在 _resize_cbs，防止 WinDLL 被 GC 后消息里用到死库。
+        _resize_cbs[hwnd_i] = (_proc, user32)
+        proc_ptr = ctypes.cast(_proc, ctypes.c_void_p)
+        set_ptr(wintypes.HWND(hwnd_i), GWLP_WNDPROC, proc_ptr)
+        _resize_procs[hwnd_i] = orig
+        return True
+    except Exception:  # noqa: BLE001 - 非 Windows / 权限不足：主窗仍可用，只是不能拖边
+        log.warning("安装无边框缩放失败（窗口仍可使用）", exc_info=True)
+        return False
+
+
+def is_window_zoomed(hwnd) -> bool:
+    """窗口是否处于最大化（IsZoomed）；取不到句柄返回 False。"""
+    if not hwnd or os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.IsZoomed(int(hwnd)))
+    except Exception:  # noqa: BLE001
         return False
 
 
