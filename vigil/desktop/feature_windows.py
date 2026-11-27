@@ -31,6 +31,7 @@ class WebviewFeaturePopup:
     # WebView2 渲染器（每个 60~130MB）。用户口径（2026-11-09）：别留 10 分钟
     # 那么久——3 分钟没再用就还内存，下次呼出重建（运行时已热，几百毫秒）。
     HIDE_TTL = 180.0
+    LOAD_TIMEOUT = 8.0
 
     # 同一方向的重复触发去抖：热键「刚开就又被关」时窗口会闪一下（用户看到的是
     # 一个空白/近黑的窗一闪而过）。RegisterHotKey 的热键在长按/连发、以及某些
@@ -48,7 +49,7 @@ class WebviewFeaturePopup:
         self._onscreen = False   # 热键 Quake 切换的在屏标志
         self._lock = threading.Lock()
         self._idle = None
-        self._force_close = False
+        self._load_timer = None
         self._shown_at = 0.0     # 上次「呼出」的单调时刻（同方向去抖用）
         # 剪贴板小窗：呼出前记下用户所在窗口；点条目复制后关窗时粘回去
         self._prev_hwnd = None
@@ -68,91 +69,106 @@ class WebviewFeaturePopup:
             self._pending_paste = True
 
     def show(self):
-        feat = self._feature
         # 抢前台之前记下"用户刚才在哪个窗口"——关窗粘贴要还回去
         cur_fg = _foreground_hwnd()
-        own = window_hwnd(self._win) if self._win is not None else None
         with self._lock:
+            if self._load_timer is not None:
+                return  # 正在加载，热键连按不能去操作尚未就绪的 WebView2
+            win = self._win
+            own = window_hwnd(win) if win is not None else None
             if cur_fg and cur_fg != own:
                 self._prev_hwnd = cur_fg
             # 每次呼出是新一轮，上次的复制标记不能带过来（Esc 关窗不该粘贴）
             self._pending_paste = False
-            if self._win is not None:
-                win = self._win
-                # 热键再按一次 = 隐藏（Quake 式切换）：在屏时呼出即收起，
-                # 会话在服务端保活，收起不影响运行中的终端。
-                # 注意必须内联隐藏、不能调 self.hide()——它会同线程重入
-                # 这把 _lock 直接死锁（热键线程冻结、窗口永远关不上）。
-                if self._onscreen:
-                    # 去抖：刚呼出就又来一发「呼出」＝热键连发/注入的重复信号，
-                    # 不是用户想收起。直接忽略，否则窗口开一下就被关（闪黑窗）。
-                    now = time.monotonic()
-                    if (now - self._shown_at) * 1000.0 < self.DUP_SHOW_MS:
-                        log.info("忽略 %s 小窗的重复呼出（间隔 %.0fms < %dms，防闪窗）",
-                                 self.key, (now - self._shown_at) * 1000.0, self.DUP_SHOW_MS)
-                        return
-                    self._onscreen = False
-                    try:
-                        win.hide()
-                    except Exception:
-                        log.exception("隐藏 %s 小窗失败", self.key)
-                    self._arm_idle_locked(win)
-                    log.info("热键再按：隐藏 %s 小窗", self.key)
-                    return
-                self._cancel_idle_locked()
-                try:  # 已打开/藏着：ShowWindow 由 _force_topmost 兜底，跨线程更可靠
-                    win.show()
-                except Exception as e:
-                    log.debug("show() 唤起小窗失败（交给 _force_topmost 兜底）：%s", e)
-                self._force_topmost(win)
-                self._onscreen = True
-                self._shown_at = time.monotonic()
-                self._notify_reshow(win)
-                log.info("呼出 %s 小窗（复用已存在的窗口）", self.key)
+            if win is None:
+                self._create_locked()
                 return
-            # 复用路径不碰 webview；只有真要新建窗口才 import（缺包时也只影响新建）
-            import webview as wv
-            windows_registry = self._js_api_factory.feature_windows
-            self._force_close = False   # 新建的窗口要重新拦截 X（上一次的销毁标记不能带过来）
-            win = wv.create_window(
-                feat.title, self._url, width=feat.width, height=feat.height,
-                resizable=feat.resizable, on_top=True,
-                # 先隐藏创建、由 _force_topmost 在 WebView2 就绪后调 pywebview 的
-                # show() 显示：可见创建的窗在首帧绘制前就已在屏上，用户看到的是一块
-                # 空白/近黑的窗一闪（本文件顶注与 desktop_popup._place 都记着这个坑：
-                # hidden 窗里 WebView2 渲染挂起，也绝不能靠原生 ShowWindow 显示）。
-                hidden=True,
-                frameless=bool(getattr(feat, "frameless", False)),
-                # easy_drag 会把整窗都变成拖动区（终端里选字就废了）；无边框窗改由
-                # 页面里标了 .pywebview-drag-region 的元素拖动，见前端的 .sshq-bar。
-                easy_drag=False,
-                js_api=self._js_api_factory())
-            self._win = win
-
-            # 闭包必须捕获这一个窗口：热键连按时旧窗的 closed 若读 self._win，
-            # 会把刚建好的新窗引用抹掉，导致后续 show/destroy 找不到它
-            def _closed():
-                wins = windows_registry.get(feat.key, [])
-                if win in wins:
-                    wins.remove(win)
-                if self._win is win:
-                    self._win = None
-            win.events.closed += _closed
-
-            def _closing(_event=None):
-                # 点标题栏 X 与前端 close_* 走同一条路：隐藏而不是销毁。
-                # 程序化销毁（退出、_close_feature）会先置 _force_close 放行。
-                if self._force_close:
-                    return None
-                self.hide()
-                return False
-            win.events.closing += _closing
-
-            windows_registry.setdefault(feat.key, []).append(win)
+            if self._onscreen:
+                # 热键连发可能在窗口刚显示时重复触发，按收起处理会把小窗闪一下就隐藏。
+                elapsed_ms = (time.monotonic() - self._shown_at) * 1000.0
+                if elapsed_ms < self.DUP_SHOW_MS:
+                    log.info("忽略 %s 小窗的重复呼出（间隔 %.0fms < %dms，防闪窗）",
+                             self.key, elapsed_ms, self.DUP_SHOW_MS)
+                    return
+                self._onscreen = False
+                try:
+                    win.hide()
+                except Exception:
+                    log.exception("隐藏 %s 小窗失败", self.key)
+                self._arm_idle_locked(win)
+                log.info("热键再按：隐藏 %s 小窗", self.key)
+                return
+            self._cancel_idle_locked()
+            try:
+                win.show()
+            except Exception as e:
+                log.debug("show() 唤起小窗失败（交给 _force_topmost 兜底）：%s", e)
             self._force_topmost(win)
             self._onscreen = True
             self._shown_at = time.monotonic()
-            log.info("呼出 %s 小窗（新建窗口，隐藏创建后由 _force_topmost 显示）", self.key)
+            self._notify_reshow(win)
+            log.info("呼出 %s 小窗（复用已存在的窗口）", self.key)
+
+    def _create_locked(self):
+        import webview as wv
+
+        feat = self._feature
+        win = wv.create_window(
+            feat.title, self._url, width=feat.width, height=feat.height,
+            # 首帧就绪后交给 _force_topmost 显示，避免空白窗闪现。
+            resizable=feat.resizable, on_top=True, hidden=True,
+            frameless=bool(getattr(feat, "frameless", False)),
+            # 整窗拖动会干扰终端选字，无边框窗只允许从页面指定区域拖动。
+            easy_drag=False, js_api=self._js_api_factory())
+        self._win = win
+        wins = self._js_api_factory.feature_windows.setdefault(feat.key, [])
+        wins.append(win)
+
+        def _closed():
+            with self._lock:
+                if win in wins:
+                    wins.remove(win)
+                if self._win is win:
+                    self._detach_locked()
+
+        def _closing():
+            # 销毁前已摘掉引用；另一个小窗即使同时创建也不会拦截这个旧窗。
+            if self._win is win and self._load_timer is None:
+                self.hide()
+                return False
+
+        def _loaded():
+            self._finish_open(win)
+
+        win.events.closed += _closed
+        win.events.closing += _closing
+        win.events.loaded += _loaded
+        if win.events.loaded.is_set():
+            self._show_loaded_locked(win)
+            return
+        timer = threading.Timer(self.LOAD_TIMEOUT, self._finish_open, (win, True))
+        timer.daemon = True
+        self._load_timer = timer
+        timer.start()
+
+    def _finish_open(self, win, timed_out=False):
+        with self._lock:
+            if self._win is not win or self._load_timer is None:
+                return
+            if not timed_out or win.events.loaded.is_set():
+                self._cancel_load_locked()
+                self._show_loaded_locked(win)
+                return
+            self._detach_locked()
+        log.warning("%s 小窗在 %.0f 秒内未就绪，销毁后可重新呼出",
+                    self.key, self.LOAD_TIMEOUT)
+        self._destroy_win(win)
+
+    def _show_loaded_locked(self, win):
+        self._force_topmost(win)
+        self._onscreen = True
+        self._shown_at = time.monotonic()
+        log.info("呼出 %s 小窗（新建窗口，页面已就绪）", self.key)
 
     def hide(self) -> bool:
         """隐藏当前窗口并起超时销毁；没有窗口可隐藏时返回 False。
@@ -162,7 +178,7 @@ class WebviewFeaturePopup:
         """
         with self._lock:
             win = self._win
-            if win is None:
+            if win is None or self._load_timer is not None:
                 return False
             do_paste = bool(self._pending_paste) and self._feature.key == "clipboard"
             prev = self._prev_hwnd
@@ -173,7 +189,7 @@ class WebviewFeaturePopup:
                 log.exception("隐藏 %s 小窗失败", self.key)
                 return False
             self._arm_idle_locked(win)
-        self._onscreen = False
+            self._onscreen = False
         if do_paste:
             threading.Thread(
                 target=_restore_focus_and_paste, args=(prev,),
@@ -184,14 +200,22 @@ class WebviewFeaturePopup:
         """真正销毁（退出或超时回收时用）。"""
         with self._lock:
             win = self._win
-            # 先摘掉引用再销毁：销毁与热键呼出并发时，show() 绝不能拿到
-            # 一个正在拆的窗口去 show()/evaluate_js（会抛「窗口已销毁」）
-            self._win = None
-            self._force_close = True
-            self._pending_paste = False
-            self._cancel_idle_locked()
+            self._detach_locked()
         if win is not None:
             self._destroy_win(win)
+
+    def _detach_locked(self):
+        # 热键可能与拆窗并发，先摘引用才能让下一次呼出安全地新建。
+        self._win = None
+        self._onscreen = False
+        self._pending_paste = False
+        self._cancel_idle_locked()
+        self._cancel_load_locked()
+
+    def _cancel_load_locked(self):
+        if self._load_timer is not None:
+            self._load_timer.cancel()
+            self._load_timer = None
 
     def _destroy_win(self, win):
         try:
@@ -216,11 +240,7 @@ class WebviewFeaturePopup:
         with self._lock:
             if self._win is not win or self._idle is None:
                 return          # 期间又被呼出了，不回收
-            self._idle = None
-            self._win = None
-            self._onscreen = False
-            self._force_close = True
-            self._pending_paste = False
+            self._detach_locked()
         log.info("回收 %s 小窗（隐藏超过 %.0f 秒，释放 WebView2 渲染器）",
                  self.key, self.HIDE_TTL)
         self._destroy_win(win)

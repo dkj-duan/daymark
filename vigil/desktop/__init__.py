@@ -336,7 +336,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     _JsApi.navigate_main = _navigate_main
 
     def force_close_popups():
-        """把功能小窗与提醒卡片真正关掉（先置 _force_close 放行）。
+        """把功能小窗与提醒卡片真正关掉（小窗先摘掉引用再销毁）。
 
         小窗的 closing 处理器默认把关闭改成「隐藏复用」；Application.Exit 关闭
         其它窗口时，只要有**任意一个**小窗还活着（通常是隐藏着的），它返回

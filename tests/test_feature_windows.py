@@ -5,7 +5,9 @@
 观察，没法断言。这里用假窗口 + 缩短的 TTL 锁住：隐藏会起定时器、到点真销毁、
 期间再呼出会取消回收、销毁前先从 self._win 摘掉（避免并发呼出复用正在销毁的窗口）。
 """
+import sys
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -29,6 +31,24 @@ class _FakeWin:
 
     def evaluate_js(self, _js):
         pass
+
+
+class _WindowEvent:
+    def __init__(self):
+        self.handlers = []
+        self.is_ready = False
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def is_set(self):
+        return self.is_ready
+
+    def set(self):
+        self.is_ready = True
+        for handler in self.handlers:
+            handler()
 
 
 class _Feature:
@@ -117,6 +137,36 @@ class IdleReclaimTest(unittest.TestCase):
         popup.destroy()
         self.assertEqual(win.destroyed, 1)
         self.assertIsNone(popup._win)
+
+    def test_init_timeout_discards_window_before_next_hotkey(self):
+        popup = self._popup(10)
+        popup._force_topmost = mock.Mock()
+        failed, replacement = _FakeWin(), _FakeWin()
+        for win in (failed, replacement):
+            win.events = types.SimpleNamespace(
+                loaded=_WindowEvent(), closed=_WindowEvent(), closing=_WindowEvent())
+        create = mock.Mock(side_effect=[failed, replacement])
+        with mock.patch.dict(sys.modules, webview=types.SimpleNamespace(create_window=create)), \
+                mock.patch.object(fw.threading, "Timer") as timer:
+            popup.show()
+            popup.show()
+            self.assertEqual(create.call_count, 1)
+            popup._force_topmost.assert_not_called()
+            _, expire, args = timer.call_args.args
+            expire(*args)
+            self.assertEqual(failed.destroyed, 1)
+            self.assertIsNone(popup._win)
+
+            popup.show()
+            failed.events.loaded.set()
+            failed.events.closed.set()
+            popup._force_topmost.assert_not_called()
+            replacement.events.loaded.set()
+            popup._force_topmost.assert_called_once_with(replacement)
+            _, expire, args = timer.call_args.args
+            expire(*args)
+            self.assertIs(popup._win, replacement)
+            self.assertEqual(replacement.destroyed, 0)
 
 
 if __name__ == "__main__":
