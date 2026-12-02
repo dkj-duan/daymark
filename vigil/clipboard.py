@@ -212,7 +212,6 @@ def _make_thumb(data_dir: str, src_path: str) -> str:
     失败返回空串。同名同改动时间的源文件复用同一张预览，避免磁盘无限涨。"""
     try:
         import hashlib
-        from PIL import Image
         st = os.stat(src_path)
         key = hashlib.sha1(
             f"{os.path.abspath(src_path).lower()}|{st.st_size}|{st.st_mtime_ns}".encode()
@@ -223,13 +222,29 @@ def _make_thumb(data_dir: str, src_path: str) -> str:
         full = os.path.join(data_dir, rel)
         if os.path.isfile(full):
             return rel
-        with Image.open(src_path) as im:
-            im.thumbnail((_THUMB_MAX, _THUMB_MAX))
-            im.save(full, "PNG")
+        preview_bytes = thumbnail_bytes(src_path, (_THUMB_MAX, _THUMB_MAX))
+        with open(full, "wb") as f:
+            f.write(preview_bytes)
         return rel
     except Exception:
         log.exception("剪贴板图片预览生成失败")
         return ""
+
+
+def thumbnail_bytes(path, size=(360, 240)):
+    """为小窗列表生成有界缩略图，避免下载剪贴板原图。"""
+    import io
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            image.thumbnail(size)
+            stream = io.BytesIO()
+            image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info
+                          else "RGB").save(stream, "PNG")
+            return stream.getvalue()
+    except Image.DecompressionBombError as exc:
+        raise ValueError("图片过大，无法生成缩略图") from exc
 
 
 def dib_bytes_from_image(img) -> bytes:
@@ -357,10 +372,10 @@ def _active_monitor_ref():
         return _active_monitor
 
 
-def _put_formats(*pairs) -> bool:
+def _put_formats(*pairs, required=None) -> bool:
     """清空剪贴板后依次写入 (格式, 字节) 组；至少一组写成功返回 True。
 
-    全失败时剪贴板是空的（EmptyClipboard 已清），调用方必须降级兜底，
+    指定 required 时以该格式写入为准。全失败时剪贴板是空的，调用方必须降级兜底，
     别让用户以为复制成功了。"""
     import ctypes
     u, k = _win()
@@ -368,10 +383,11 @@ def _put_formats(*pairs) -> bool:
         return False
     try:
         u.EmptyClipboard()
-        ok = False
+        written = set()
         for fmt, data in pairs:
-            ok = _set_clip_data(u, k, ctypes, fmt, data) or ok
-        return ok
+            if _set_clip_data(u, k, ctypes, fmt, data):
+                written.add(fmt)
+        return required in written if required is not None else bool(written)
     finally:
         u.CloseClipboard()
 

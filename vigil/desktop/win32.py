@@ -615,6 +615,13 @@ def _steal_foreground(raw, u32=None, k32=None, sleep=None, attempts=6):
     return False
 
 
+def _raise_popup(u32, hwnd):
+    # 层级与前台激活分开设置，避免激活请求使 HWND_TOPMOST 被忽略。
+    import ctypes
+    if not u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0013):
+        log.debug("设置热键小窗置顶失败")
+
+
 def _force_topmost(win_target):
     """热键呼出的小窗：屏幕居中 + 置顶 + 抢到前台键盘焦点。
 
@@ -672,31 +679,25 @@ def _force_topmost(win_target):
                 continue
             hwnd = ctypes.c_void_p(raw)
             rect = RECT()
-            if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                _reveal()
-                return
             pt = POINT()
-            u32.GetCursorPos(ctypes.byref(pt))
+            has_cursor = u32.GetCursorPos(ctypes.byref(pt))
             mon = u32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
             mi = MONITORINFO()
             mi.cbSize = ctypes.sizeof(MONITORINFO)
-            if not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
-                _reveal()
-                return
-            w, h = rect.right - rect.left, rect.bottom - rect.top
-            x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) // 2
-            y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) // 2
-            # NOSIZE —— 不能带 SWP_NOMOVE，否则算好的居中坐标会被 Windows 忽略，
-            # 双屏下小窗永远停在创建时那块屏；也不要 NOACTIVATE：热键小窗就是要
-            # 抢激活，显示时顺手激活比事后补更可靠。
-            # 这里不带 SWP_SHOWWINDOW：先把位置/置顶摆好，再用 pywebview 的
-            # show() 露出来，避免「原生显示但未绘制」的空白窗。
-            u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, 0, 0, 0x0001)
+            if (has_cursor and u32.GetWindowRect(hwnd, ctypes.byref(rect))
+                    and u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi))):
+                w, h = rect.right - rect.left, rect.bottom - rect.top
+                x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) // 2
+                y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) // 2
+                # 先移动隐藏窗；显示必须走 pywebview，才能唤醒 WebView2。
+                u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, 0, 0, 0x0011)
             _reveal()
+            _raise_popup(u32, hwnd)
             # 前台锁下 SetForegroundWindow 静默失败是常态（窗口弹出来了、打字还
             # 落在别的程序上），必须校验重试，见 _steal_foreground
             if not _steal_foreground(raw):
                 log.debug("小窗未抢到前台焦点（前台可能被高权限/全屏程序锁住）")
+            _raise_popup(u32, hwnd)
             # 顶层前台 ≠ 浏览器控件有焦点：hide→show 复用后 WebView2 焦点
             # 丢失，按键停在顶层窗，页面键盘监听全哑——必须推进子控件
             _focus_webview_child(raw)

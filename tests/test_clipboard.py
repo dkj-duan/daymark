@@ -198,6 +198,18 @@ class ClipboardApiTest(unittest.TestCase):
         self.assertEqual(data["cleared"], 0)  # 无图片文件时 cleared 记录的是图片数
         self.assertEqual(self.st.count_clipboard_items(), 0)
 
+    def test_merge_note_route_returns_note_uid(self):
+        first = self.st.add_clipboard_item("text", "发票信息")
+        second = self.st.add_clipboard_item("text", "报销记录")
+        status, reply = self.api.handle("POST", "/api/clipboard/merge-note", {}, {"ids": [second, first]})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.st.get_note(reply["uid"])["body"], "报销记录\n\n发票信息")
+
+    def test_merge_route_rejects_invalid_records(self):
+        with self.assertRaises(ApiError) as caught:
+            self.api.handle("POST", "/api/clipboard/merge-note", {}, {"ids": [True]})
+        self.assertEqual(caught.exception.status, 400)
+
 
 class HdropTest(unittest.TestCase):
     def test_hdrop_bytes_structure(self):

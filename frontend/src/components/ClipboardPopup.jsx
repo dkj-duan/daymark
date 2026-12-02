@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Empty, Input, Spin } from 'antd';
+import { App as AntApp, Dropdown, Empty, Spin } from 'antd';
+import ClipboardImagePreview from './ClipboardImagePreview.jsx';
 import SearchInput from './SearchInput.jsx';
 import {
-  DownOutlined, FileOutlined, FileTextOutlined, PictureOutlined,
-  SearchOutlined, UpOutlined, VideoCameraOutlined,
+  CheckOutlined, DownOutlined, FileOutlined, FileTextOutlined, PictureOutlined,
+  UpOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { useInfiniteScroll } from '../hooks/index.js';
 
@@ -28,15 +29,6 @@ function timeText(ms) {
   const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
   if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
   return `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
-}
-
-function fileNames(it) {
-  try {
-    const arr = JSON.parse(it.content || '[]');
-    return Array.isArray(arr) ? arr : [];
-  } catch {
-    return [];
-  }
 }
 
 function closeWin() {
@@ -75,6 +67,22 @@ async function copyBack(id) {
   }
 }
 
+async function mergeItems(ids, saveAsNote) {
+  const bridge = window.pywebview?.api;
+  if (bridge?.merge_clipboard) {
+    const reply = await bridge.merge_clipboard(ids, saveAsNote);
+    if (!reply?.ok) throw new Error(reply?.error || '合并失败');
+    return reply;
+  }
+  const action = saveAsNote ? 'merge-note' : 'merge';
+  const response = await fetch(`/api/clipboard/${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }),
+  });
+  const reply = await response.json();
+  if (!response.ok || !reply.ok) throw new Error(reply.error || '合并失败');
+  return reply;
+}
+
 /** 全局热键呼出的剪贴板历史小窗：点击条目复制后自动关窗 */
 export default function ClipboardPopup() {
   const { message } = AntApp.useApp();
@@ -85,10 +93,17 @@ export default function ClipboardPopup() {
   const [sel, setSel] = useState(-1);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [multi, setMulti] = useState(false);
+  const [checked, setChecked] = useState([]);
+  const [previewId, setPreviewId] = useState(null);
+  const [merging, setMerging] = useState(false);
+  const [savedUid, setSavedUid] = useState(null);
   const inputRef = useRef(null);
   const listRef = useRef(null);
   const pageRef = useRef(1);
   const reqRef = useRef(0);
+  const busyRef = useRef(false);
+  const shownRef = useRef(0);
 
   const load = useCallback(async (kw, k) => {
     const rid = ++reqRef.current;
@@ -114,9 +129,14 @@ export default function ClipboardPopup() {
   // 窗口关闭改成隐藏复用：组件不再重新挂载，呼出时要自己复位状态
   useEffect(() => {
     const onReshow = () => {
+      shownRef.current += 1;
       // copiedId 是"点一下就锁住整列"的闸门，只在失败时清过；复用它不重置
       // 的话第二次点击全被吞掉——看起来就是"只有第一次能复制"
       setCopiedId(null);
+      setMulti(false);
+      setChecked([]);
+      setPreviewId(null);
+      setSavedUid(null);
       // 搜索框按"新窗口"语义：上次的搜索词不能残留。q 变化会让上面的 [q] 效果
       // 再载一次列表（请求带序号、后到赢），与这里补的这一次重复也无害
       setQ('');
@@ -162,16 +182,67 @@ export default function ClipboardPopup() {
   }, []);
 
   const onPick = async (it) => {
-    if (copiedId != null) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const shown = shownRef.current;
     setCopiedId(it.id);
     try {
       await copyBack(it.id);
+      if (shown !== shownRef.current) return;
       // 写回已成功，立刻关窗（关窗本身就是反馈），不为动画多等一帧
       closeWin();
       setCopiedId(null);   // 关不掉窗（浏览器模式）时也不能把点击永久锁死
     } catch (e) {
       message.error(e.message || '复制失败');
       setCopiedId(null);
+    } finally {
+      busyRef.current = false;
+    }
+  };
+
+  const toggleChecked = (id) => {
+    setMulti(true);
+    setSavedUid(null);
+    setChecked((old) => old.includes(id) ? old.filter((value) => value !== id) : [...old, id]);
+  };
+
+  const onMerge = async (saveAsNote) => {
+    if (!checked.length || busyRef.current) return;
+    busyRef.current = true;
+    const shown = shownRef.current;
+    setMerging(true);
+    try {
+      const reply = await mergeItems(checked, saveAsNote);
+      if (shown !== shownRef.current) return;
+      if (saveAsNote) {
+        setSavedUid(reply.uid);
+        setChecked([]);
+        message.success('已存为一条笔记');
+      } else {
+        setChecked([]);
+        setMulti(false);
+        if (!reply.dismissed) message.success('已合并复制');
+      }
+    } catch (e) {
+      message.error(e.message || '合并失败');
+    } finally {
+      busyRef.current = false;
+      setMerging(false);
+    }
+  };
+
+  const openNote = async () => {
+    const route = `#/notes/${encodeURIComponent(savedUid)}`;
+    if (!window.pywebview?.api?.nav_main) {
+      window.location.assign(`/${route}`);
+      return;
+    }
+    try {
+      const reply = await window.pywebview.api.nav_main(route);
+      if (!reply?.ok) throw new Error(reply?.error || '打开笔记失败');
+      closeWin();
+    } catch (e) {
+      message.error(e.message || '打开笔记失败');
     }
   };
 
@@ -196,17 +267,28 @@ export default function ClipboardPopup() {
   useEffect(() => {
     const onKey = (e) => {
       // 输入法组合中（拼音选词）上下键归候选词、回车是上屏，不能劫持
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') { closeWin(); return; }
+      if (e.isComposing || e.keyCode === 229 || previewId != null) return;
+      if (e.key === 'Escape') {
+        if (busyRef.current) return;
+        if (multi) { setMulti(false); setChecked([]); }
+        else closeWin();
+        return;
+      }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         // 搜索框里上下键没有光标语义，统一用来选条目
         e.preventDefault();
         moveSel(e.key === 'ArrowDown' ? 1 : -1);
         return;
       }
+      if (multi && e.code === 'Space' && e.target === document.body) {
+        const it = (items || [])[sel];
+        if (it) { e.preventDefault(); toggleChecked(it.id); }
+        return;
+      }
       if (e.key !== 'Enter') return;
       // 焦点在筛选/上下按钮上时让按钮自己响应，避免一次回车触发两个动作
       if (e.target instanceof HTMLElement && e.target.tagName === 'BUTTON') return;
+      if (multi) { e.preventDefault(); onMerge(false); return; }
       const it = (items || [])[sel];
       if (!it) return;
       e.preventDefault();
@@ -214,7 +296,7 @@ export default function ClipboardPopup() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [items, sel, moveSel, onPick]);
+  }, [items, sel, moveSel, onPick, onMerge, multi, previewId]);
 
   const stepSel = (delta) => {
     moveSel(delta);
@@ -227,8 +309,11 @@ export default function ClipboardPopup() {
       <div className="cb-shell">
         <header className="cb-header">
           {/* 不再放品牌标与「剪贴板历史」标题：原生标题栏已经有「日迹 · 剪贴板历史」 */}
-          <span className="cb-sub">↑↓ 选择 · 回车复制并粘回原窗口</span>
-          <span className="cb-kbd">Esc 关闭</span>
+          <span className="cb-sub">{multi ? '按点击顺序合并 · Esc 退出多选' : '↑↓ 选择 · 回车粘贴 · 图片右键预览'}</span>
+          <button type="button" className="cb-action" aria-pressed={multi} disabled={merging}
+            onClick={() => { setMulti(!multi); setChecked([]); setSavedUid(null); }}>
+            {multi ? '退出多选' : '多选'}
+          </button>
         </header>
 
         <div className="cb-search">
@@ -265,40 +350,38 @@ export default function ClipboardPopup() {
                 ? '没有匹配的记录'
                 : '还没有记录：复制任意内容都会出现在这里'}
             />
-          ) : items.map((it, i) => (
-            <button
+          ) : items.map((it, i) => {
+            const isChecked = checked.includes(it.id);
+            const row = <button
               key={it.id}
               type="button"
               data-idx={i}
-              className={`cb-item${sel === i ? ' sel' : ''}${copiedId === it.id ? ' copied' : ''}${it.pinned ? ' pinned' : ''}`}
-              onClick={() => onPick(it)}
-              disabled={copiedId != null}
+              className={`cb-item${sel === i ? ' sel' : ''}${isChecked ? ' checked' : ''}${it.pinned ? ' pinned' : ''}`}
+              aria-pressed={multi ? isChecked : undefined}
+              onClick={(event) => {
+                setSel(i);
+                if (multi || event.ctrlKey || event.metaKey) toggleChecked(it.id);
+                else onPick(it);
+              }}
+              disabled={copiedId != null || merging}
             >
               <span className={`cb-kind cb-kind-${it.kind}`}>
-                {it.kind === 'image'
+                {isChecked ? <CheckOutlined /> : it.kind === 'image'
                   ? <PictureOutlined />
                   : it.kind === 'video' ? <VideoCameraOutlined />
                     : it.kind === 'files' ? <FileOutlined /> : <FileTextOutlined />}
               </span>
               <span className="cb-item-body">
-                {it.kind === 'image' && it.file ? (
+                {it.file ? (
                   <img
                     className="cb-thumb"
-                    src={`/api/clipboard/image/${it.id}.png`}
-                    alt="图片"
+                    src={`/api/clipboard/image/${it.id}.png?size=thumb`}
+                    alt="剪贴板图片缩略图"
                     loading="lazy"
+                    decoding="async"
                   />
                 ) : it.kind === 'files' || it.kind === 'video' || it.kind === 'image' ? (
-                  it.file ? (
-                    <img
-                      className="cb-thumb"
-                      src={`/api/clipboard/image/${it.id}.png`}
-                      alt="图片预览"
-                      loading="lazy"
-                    />
-                  ) : (
-                    <span className="cb-text">{(it.text_preview || '').split('\n').slice(0, 3).join('；')}</span>
-                  )
+                  <span className="cb-text">{(it.text_preview || '').split('\n').slice(0, 3).join('；')}</span>
                 ) : (
                   <span className="cb-text">{String(it.content || '').slice(0, 200)}</span>
                 )}
@@ -307,12 +390,29 @@ export default function ClipboardPopup() {
                   {it.pinned ? ' · 置顶' : ''}
                 </span>
               </span>
-            </button>
-          ))}
+            </button>;
+            return it.file ? (
+              <Dropdown key={it.id} trigger={['contextMenu']} menu={{
+                items: [{ key: 'preview', label: '查看大图' }],
+                onClick: () => setPreviewId(it.id),
+              }}>{row}</Dropdown>
+            ) : row;
+          })}
           {loadingMore && <div className="cb-more">加载中…</div>}
         </main>
 
-        <footer className="cb-footer">
+        {multi ? (
+          <footer className="cb-footer cb-batch">
+            <span className="cb-hint" aria-live="polite">已选 {checked.length} 条</span>
+            {savedUid ? <button type="button" className="cb-action primary" onClick={openNote}>打开笔记</button> : <>
+              <button type="button" className="cb-action" disabled={!checked.length || merging}
+                onClick={() => onMerge(true)}>合并存笔记</button>
+              <button type="button" className="cb-action primary" disabled={!checked.length || merging}
+                title="图文混合时，支持富文本的应用可接收图片；纯文本只接收文字和路径"
+                onClick={() => onMerge(false)}>{merging ? '正在处理…' : '合并粘贴'}</button>
+            </>}
+          </footer>
+        ) : <footer className="cb-footer">
           <div className="cb-nav" role="group" aria-label="选择条目">
             <button
               type="button"
@@ -337,9 +437,11 @@ export default function ClipboardPopup() {
               <DownOutlined />
             </button>
           </div>
-          <span className="cb-hint">Enter 复制并自动粘贴 · 记录保留 7 天</span>
-        </footer>
+          <span className="cb-hint">Ctrl + 单击可多选</span>
+        </footer>}
       </div>
+      {previewId != null && <ClipboardImagePreview key={previewId} imageId={previewId}
+        onClose={() => setPreviewId(null)} />}
     </div>
   );
 }

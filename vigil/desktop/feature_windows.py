@@ -63,10 +63,15 @@ class WebviewFeaturePopup:
     def label(self):
         return self._feature.label
 
+    def copy_session(self):
+        with self._lock:
+            return self._shown_at if self._onscreen else None
+
     def mark_copied(self):
         """前端点条目写回剪贴板成功后打标；仅剪贴板小窗关窗时自动粘贴。"""
-        if self._feature.key == "clipboard":
-            self._pending_paste = True
+        with self._lock:
+            if self._feature.key == "clipboard":
+                self._pending_paste = True
 
     def show(self):
         # 抢前台之前记下"用户刚才在哪个窗口"——关窗粘贴要还回去
@@ -76,6 +81,12 @@ class WebviewFeaturePopup:
                 return  # 正在加载，热键连按不能去操作尚未就绪的 WebView2
             win = self._win
             own = window_hwnd(win) if win is not None else None
+            if self._onscreen:
+                elapsed_ms = (time.monotonic() - self._shown_at) * 1000.0
+                if elapsed_ms < self.DUP_SHOW_MS:
+                    log.info("忽略 %s 小窗的重复呼出（间隔 %.0fms < %dms，防闪窗）",
+                             self.key, elapsed_ms, self.DUP_SHOW_MS)
+                    return
             if cur_fg and cur_fg != own:
                 self._prev_hwnd = cur_fg
             # 每次呼出是新一轮，上次的复制标记不能带过来（Esc 关窗不该粘贴）
@@ -84,11 +95,9 @@ class WebviewFeaturePopup:
                 self._create_locked()
                 return
             if self._onscreen:
-                # 热键连发可能在窗口刚显示时重复触发，按收起处理会把小窗闪一下就隐藏。
-                elapsed_ms = (time.monotonic() - self._shown_at) * 1000.0
-                if elapsed_ms < self.DUP_SHOW_MS:
-                    log.info("忽略 %s 小窗的重复呼出（间隔 %.0fms < %dms，防闪窗）",
-                             self.key, elapsed_ms, self.DUP_SHOW_MS)
+                if self._feature.key == "clipboard" and own and cur_fg and cur_fg != own:
+                    self._force_topmost(win)
+                    self._shown_at = time.monotonic()
                     return
                 self._onscreen = False
                 try:
@@ -170,17 +179,19 @@ class WebviewFeaturePopup:
         self._shown_at = time.monotonic()
         log.info("呼出 %s 小窗（新建窗口，页面已就绪）", self.key)
 
-    def hide(self) -> bool:
+    def hide(self, *, paste_session=None) -> bool:
         """隐藏当前窗口并起超时销毁；没有窗口可隐藏时返回 False。
 
         剪贴板小窗若刚复制过，隐藏成功后在后台线程把焦点还给原窗口并
-        发一次 Ctrl+V，省掉用户再按一次粘贴。
+        发一次 Ctrl+V。合并结束时校验呼出代号，避免关闭更新一轮的小窗。
         """
         with self._lock:
             win = self._win
             if win is None or self._load_timer is not None:
                 return False
-            do_paste = bool(self._pending_paste) and self._feature.key == "clipboard"
+            if paste_session is not None and (not self._onscreen or self._shown_at != paste_session):
+                return False
+            do_paste = self._feature.key == "clipboard" and (self._pending_paste or paste_session is not None)
             prev = self._prev_hwnd
             self._pending_paste = False
             try:

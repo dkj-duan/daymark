@@ -226,7 +226,8 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             return self._send_json(401, {"error": "需要登录"})
         m = re.match(r"^/api/clipboard/image/(\d+)\.png$", path)
         if m and method == "GET":
-            return self._clipboard_image(int(m.group(1)))
+            variant = (query.get("size") or [""])[0]
+            return self._clipboard_image(int(m.group(1)), variant)
         # 屏幕记忆帧 JPEG（内容不可变，允许缓存）
         m = re.match(r"^/api/memory/frame/(\d+)\.jpg$", path)
         if m and method == "GET":

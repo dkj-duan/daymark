@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import logging
+import io
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -119,24 +121,43 @@ class FileStreamsMixin:
 
     # ---------- 剪贴板图片 ----------
 
-    def _clipboard_image(self, cid: int):
+    def _clipboard_image(self, cid: int, variant=""):
         item = self.app.storage.get_clipboard_item(cid)
         # kind=image 是捕获的图片副本；files/video 条目的 file 字段是图片文件的预览图
         if not item or not item["file"]:
             return self._send_html(404, "not found")
-        from .clipboard import clipboard_file_abspath
+        from .clipboard import _path_payload, clipboard_file_abspath, thumbnail_bytes
         full = clipboard_file_abspath(self.app.storage, item["file"])
+        mime = "image/png"
+        if variant == "original" and item["kind"] == "image":
+            import mimetypes
+            paths = _path_payload(item)
+            if paths and len(paths) == 1:
+                original = paths[0]
+                original_mime = mimetypes.guess_type(original)[0]
+                if (original_mime in {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"}
+                        and os.path.isabs(original) and os.path.isfile(original)):
+                    full, mime = original, original_mime
         if not full or not os.path.isfile(full):
             return self._send_html(404, "not found")
+        if variant == "thumb":
+            try:
+                data = thumbnail_bytes(full)
+            except (ImportError, OSError, ValueError):
+                log.debug("剪贴板缩略图不可用，使用已有预览", exc_info=True)
+            else:
+                return self._send_clipboard_preview(io.BytesIO(data), len(data), mime)
         with open(full, "rb") as f:
-            data = f.read()
+            return self._send_clipboard_preview(f, os.fstat(f.fileno()).st_size, mime)
+
+    def _send_clipboard_preview(self, stream, length, mime):
         self.send_response(200)
-        self.send_header("Content-Type", "image/png")
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
-        self._user_content_headers("image/png")
+        self._user_content_headers(mime)
         self.end_headers()
-        self.wfile.write(data)
+        shutil.copyfileobj(stream, self.wfile)
 
     def _memory_frame(self, fid: int):
         """屏幕记忆帧 JPEG。帧文件不可变（清理只会整文件删除），

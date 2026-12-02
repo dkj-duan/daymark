@@ -245,6 +245,7 @@
 ## E5. 剪贴板与全局启动器
 
 - `vigil/clipboard.py`：daemon 轮询 `GetClipboardSequenceNumber`；按「文件 > 图片 > 文本」识别；系统剪贴板为主源，应用内 `clip` 为兜底。
+- 剪贴板小窗按需请求缩略图，右键预览时再读取原图。`vigil/clipboard_merge.py` 按多选顺序处理 `POST /api/clipboard/merge`、`POST /api/clipboard/merge-note` 与桌面桥请求。文本分段，多张位图纵向拼接，文件成组写回系统剪贴板。图文混合同时提供 HTML 和纯文本格式。笔记复用已有附件存储，历史图片过期后仍可查看笔记里的位图。
 - `vigil/launcher.py`：uTools 式聚合搜索（本机应用 + 日迹内容 + 自动化任务匹配）。
 - `vigil/launcher_content.py`：剪贴板/拖入内容识别（JSON/JSONL/CSV/图片/代码/URL/文件），暂存到系统 temp 目录并**自动清理**。
 - 启动器内容识别只做工具分流，不猜自动化任务输入（自动化只按任务名/需求/节点标题匹配）。

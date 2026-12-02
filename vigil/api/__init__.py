@@ -271,6 +271,8 @@ class Api(
             ("POST", re.compile(r"^/api/record/reveal$"), self.record_reveal),
             ("GET", re.compile(r"^/api/clipboard/list$"), self.clipboard_list),
             ("POST", re.compile(r"^/api/clipboard/clear$"), self.clipboard_clear),
+            ("POST", re.compile(r"^/api/clipboard/merge$"), self.clipboard_merge),
+            ("POST", re.compile(r"^/api/clipboard/merge-note$"), self.clipboard_merge_note),
             ("POST", re.compile(r"^/api/clipboard/(\d+)/copy$"), self.clipboard_copy),
             ("POST", re.compile(r"^/api/clipboard/(\d+)/pin$"), self.clipboard_pin),
             ("DELETE", re.compile(r"^/api/clipboard/(\d+)$"), self.clipboard_delete),

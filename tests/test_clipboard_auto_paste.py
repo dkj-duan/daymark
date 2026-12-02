@@ -4,6 +4,7 @@ import sys
 import threading
 import types
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -109,6 +110,54 @@ class RestoreFocusAndPasteTest(unittest.TestCase):
 
 
 class ClipboardAutoPasteTest(unittest.TestCase):
+    def test_covered_clipboard_is_raised_again_and_keeps_latest_paste_target(self):
+        popup = make_popup()
+        win = FakeWin()
+        popup._win = win
+        popup._onscreen = True
+        raised = []
+        popup._force_topmost = raised.append
+        with patch("vigil.desktop.feature_windows._foreground_hwnd", return_value=22), \
+                patch("vigil.desktop.feature_windows.window_hwnd", return_value=11):
+            popup.show()
+        self.assertEqual(raised, [win])
+        self.assertFalse(win.hidden)
+        self.assertEqual(popup._prev_hwnd, 22)
+        popup.destroy()
+
+    def test_merge_dismisses_only_when_same_popup_session_is_still_open(self):
+        api_cls = _make_js_api_class(object())
+        popup = make_popup()
+        win = FakeWin()
+        popup._win = win
+        popup._onscreen = True
+        popup._shown_at = 1.0
+        popup._prev_hwnd = 123
+        api_cls.popups = {"clipboard": popup}
+        self.addCleanup(popup.destroy)
+
+        def reopen_during_merge(*args):
+            popup._shown_at = 2.0
+            return True
+
+        with patch("vigil.clipboard_merge.paste_items", side_effect=reopen_during_merge):
+            self.assertEqual(api_cls().merge_clipboard([7]), {"ok": True, "dismissed": False})
+        self.assertFalse(win.hidden)
+        self.assertFalse(popup._pending_paste)
+
+        pasted = threading.Event()
+        targets = []
+
+        def restore(hwnd):
+            targets.append(hwnd)
+            pasted.set()
+
+        with patch("vigil.clipboard_merge.paste_items", return_value=True), \
+                patch("vigil.desktop.feature_windows._restore_focus_and_paste", side_effect=restore):
+            self.assertEqual(api_cls().merge_clipboard([7]), {"ok": True, "dismissed": True})
+            self.assertTrue(pasted.wait(1.0))
+        self.assertEqual(targets, [123])
+
     def test_mark_copied_only_for_clipboard_feature(self):
         cb = make_popup("clipboard")
         quick = make_popup("quick")

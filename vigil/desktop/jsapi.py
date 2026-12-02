@@ -513,6 +513,24 @@ def _make_js_api_class(storage, api_holder=None):
         def close_clipboard(self):
             _JsApi._dismiss_feature("clipboard")
 
+        def merge_clipboard(self, ids, save_as_note=False):
+            from ..clipboard_merge import paste_items, save_note
+
+            popup = type(self).popups.get("clipboard")
+            shown = popup.copy_session() if popup is not None else None
+            try:
+                if save_as_note:
+                    return {"ok": True, "uid": save_note(storage, ids)["uid"]}
+                if not paste_items(storage, ids):
+                    return {"ok": False, "error": "剪贴板写入失败，请重试"}
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            except OSError:
+                log.exception("剪贴板合并操作失败")
+                return {"ok": False, "error": "合并失败，请检查所选内容是否仍可读取"}
+            dismissed = shown is not None and popup.hide(paste_session=shown)
+            return {"ok": True, "dismissed": dismissed}
+
         def close_todo(self):
             _JsApi._dismiss_feature("todo")
 

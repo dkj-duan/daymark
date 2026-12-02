@@ -50,6 +50,24 @@ class ClipboardApiMixin:
         self.storage.set_clipboard_pinned(cid, pinned)
         return 200, {"ok": True, "pinned": pinned}
 
+    def clipboard_merge(self, match, query, body):
+        from ..clipboard_merge import paste_items
+        try:
+            ok = paste_items(self.storage, body.get("ids"))
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        if not ok:
+            raise ApiError(500, "剪贴板写入失败，请重试")
+        return 200, {"ok": True}
+
+    def clipboard_merge_note(self, match, query, body):
+        from ..clipboard_merge import save_note
+        try:
+            note = save_note(self.storage, body.get("ids"))
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, {"ok": True, "uid": note["uid"]}
+
     def clipboard_delete(self, match, query, body):
         from ..clipboard import remove_clipboard_file
         rel = self.storage.delete_clipboard_item(int(match.group(1)))

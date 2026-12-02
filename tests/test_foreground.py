@@ -11,6 +11,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil.desktop import _FOCUS_INPUT_JS, _focus_page_input, _steal_foreground
+from vigil.desktop.win32 import _raise_popup
 
 
 class _Fn:
@@ -107,6 +108,19 @@ class StealForegroundTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(u32.SetForegroundWindow.calls, [], "已在前台就不该再折腾窗口")
         self.assertEqual(sleeps, [])
+
+
+class PopupTopmostTest(unittest.TestCase):
+    def test_topmost_pass_does_not_activate_or_move_the_window(self):
+        calls = []
+        class User32:
+            def SetWindowPos(self, hwnd, z_order, *args):
+                calls.append((hwnd, z_order.value, args))
+                return True
+
+        import ctypes
+        _raise_popup(User32(), 51)
+        self.assertEqual(calls, [(51, ctypes.c_void_p(-1).value, (0, 0, 0, 0, 0x0013))])
 
 
 class FakeWin:
