@@ -143,6 +143,10 @@ python -m unittest tests.test_auto_engine.ChildConsoleGuardTest
 - **桌面退出必须先关功能小窗（2026-10 修复「托盘退出后进程还在」）**：`WebviewFeaturePopup` 的 `closing` 默认 cancel（隐藏复用），而 pywebview 只在 `len(BrowserView.instances) == 0` 时才 `Application.Exit()`——只要有一个隐藏小窗活着，主窗关掉后 `wv.start()` 永不返回，而托盘已经 `icon.stop()`，用户看到的就是「图标没了、进程还在后台」。所有退出路径（托盘退出 / 应用内退出与自更新 / 无托盘关窗）都必须**先 `force_close_popups()`（先摘掉小窗引用，再销毁原窗口）再关主窗**；**`cleanup` 里不许再销毁小窗**——它只在 GUI 消息泵退出后执行，`Control.Invoke` 会永久阻塞。托盘退出顺序是「先 `icon.stop()` 给反馈 → `_arm_force_exit(4s)` → 关窗」；硬退出兜底还覆盖解释器 atexit 等待线程池在途任务（监控 / 同步 / AI）那条路。契约在 `tests/test_desktop_quit.py`。
 - **小窗隐藏超时要真销毁（`HIDE_TTL`，2026-11-09 收到 3 分钟）**：隐藏复用不是永久常驻——每个隐藏小窗＝一个 60~130MB 的 WebView2 渲染器。`WebviewFeaturePopup.hide()` 起 `threading.Timer(HIDE_TTL)`，到点 `_reclaim()` 真销毁；期间再按热键 `show()` 会取消定时器（复用零等待）。**回收与销毁必须先摘引用再拆窗口**（`_reclaim`/`destroy` 在锁内置 `self._win = None`，再调 `win.destroy()`）——否则热键恰好在回收瞬间呼出，`show()` 会拿到正在拆的窗口去 `show()/evaluate_js`。`PeekPopup` 是刻意的例外（真销毁生命周期，媒体不能后台出声）。契约在 `tests/test_feature_windows.py`。
 
+- **截图大选区预览**：`tools/snip_preview.py` 在遮罩自己的 Tcl 解释器中复用原图和选区位图，画布项释放后再清引用。窗口快选亮块可以晚于首帧，按下时必须用鼠标坐标命中窗口候选，避免首帧单击漏选。
+- **截图快选**：`tools/snip_windows.py` 在遮罩显示前快照顶层窗口顺序、独立 Chromium 渲染区和显示器范围。按顶层 Z 序先判遮挡，再匹配该窗口内的内容区；悬停与单击共用命中规则，矩形的右边和下边不含在区域内。
+- **长截图工具栏**：`tools/snip_scroll_toolbar.py` 用 `snip_toolbar.build` 的贴图和命中盒；确认导出缺少最新画面的长图时在工具栏提示，固定区域的残留风险随导出状态提示。
+
 ### 提交
 
 - 一次提交 = 一个主题；提交信息写**为什么**（"修复 X 导致的 Y"），而不是"改了 A 文件"。

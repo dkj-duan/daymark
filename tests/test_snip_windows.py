@@ -11,11 +11,16 @@ from vigil.tools import snip_windows as SW
 
 
 class WindowCandidatesTest(unittest.TestCase):
-    def _candidates(self, wins, rects, vx=0, vy=0, vw=1000, vh=800):
+    def _candidates(self, wins, rects, vx=0, vy=0, *, children=None, monitors=()):
+        children = children or {}
         with mock.patch.object(RT, "list_windows", return_value=wins), \
-                mock.patch.object(RT, "window_frame_rect",
-                                  side_effect=lambda hwnd: rects[hwnd]):
-            return SW.window_candidates(vx, vy, vw, vh)
+                mock.patch.object(RT, "window_frame_rect", side_effect=rects.__getitem__), \
+                mock.patch.object(RT, "window_rect", side_effect=rects.__getitem__), \
+                mock.patch.object(RT, "monitors", return_value=monitors), \
+                mock.patch.object(SW.sys, "platform", "win32"), \
+                mock.patch.object(SW, "_chromium_viewports",
+                                  side_effect=lambda hwnd: children.get(hwnd, [])):
+            return SW.window_candidates(vx, vy, 1000, 800)
 
     def test_clip_offscreen_and_tiny(self):
         wins = [{"hwnd": 1, "title": "A"}, {"hwnd": 2, "title": "B"},
@@ -41,11 +46,46 @@ class WindowCandidatesTest(unittest.TestCase):
         self.assertEqual((out[0]["x"], out[0]["y"]), (20, 20))
 
     def test_enumeration_failure_is_soft(self):
-        with mock.patch.object(RT, "list_windows", side_effect=OSError("no")):
+        with mock.patch.object(RT, "list_windows", side_effect=OSError("no")), \
+                mock.patch.object(RT, "monitors", return_value=[]):
             self.assertEqual(SW.window_candidates(0, 0, 100, 100), [])
+
+    def test_nested_viewport_is_clipped_and_full_window_webview_is_ignored(self):
+        wins = [{"hwnd": 10, "title": "Browser"}, {"hwnd": 20, "title": "App"}]
+        rects = {
+            10: {"x": -90, "y": -20, "w": 500, "h": 400},
+            11: {"x": -90, "y": 80, "w": 520, "h": 300},
+            20: {"x": 0, "y": 450, "w": 300, "h": 300},
+            21: {"x": 0, "y": 450, "w": 300, "h": 300},
+        }
+        browser, app = self._candidates(wins, rects, vx=-50, vy=-25,
+                                        children={10: [11], 20: [21]})
+        self.assertEqual(browser["children"], [{"hwnd": 11, "title": "内容区 · Browser",
+                                                "x": 0, "y": 105, "w": 460, "h": 300}])
+        self.assertNotIn("children", app)
+
+    def test_desktop_hits_the_monitor_under_pointer(self):
+        monitors = [{"x": -500, "y": 0, "w": 500, "h": 800},
+                    {"x": 0, "y": 0, "w": 500, "h": 800}]
+        candidates = self._candidates([], {}, vx=-500, monitors=monitors)
+        primary = SW.window_at(candidates, 500, 790)
+        secondary = SW.window_at(candidates, 499, 790)
+        self.assertEqual((primary["x"], primary["w"]), (500, 500))
+        self.assertEqual((secondary["x"], secondary["w"]), (0, 500))
 
 
 class WindowAtTest(unittest.TestCase):
+    def test_browser_content_cannot_steal_the_foreground_window(self):
+        content = {"hwnd": 2, "x": 0, "y": 80, "w": 400, "h": 280}
+        browser = {"hwnd": 1, "x": 0, "y": 0, "w": 400, "h": 360, "children": [content]}
+        floating = {"hwnd": 3, "x": 70, "y": 130, "w": 200, "h": 100}
+        screen = {"hwnd": None, "x": 0, "y": 0, "w": 400, "h": 400}
+        wins = [floating, browser, screen]
+        self.assertIs(SW.window_at(wins, 100, 160), floating)
+        self.assertIs(SW.window_at(wins, 50, 80), content)
+        self.assertIs(SW.window_at(wins, 50, 79), browser)
+        self.assertIs(SW.window_at(wins, 50, 360), screen)
+
     def test_topmost_wins(self):
         top = {"hwnd": 1, "x": 0, "y": 0, "w": 100, "h": 100}
         bottom = {"hwnd": 2, "x": 0, "y": 0, "w": 200, "h": 200}

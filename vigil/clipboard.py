@@ -254,22 +254,12 @@ def dib_bytes_from_image(img) -> bytes:
         img = img.convert("RGBA")
     w, h = img.size
     bpp = 4 if img.mode == "RGBA" else 3
-    row = w * bpp
-    pixels = img.tobytes()
-
-    def pack_row(r):
-        # RGBA->BGRA / RGB->BGR：切片交换 R 与 B（bytes(生成器产出 tuple) 会直接 TypeError）
-        b = bytearray(r)
-        b[0::bpp], b[2::bpp] = r[2::bpp], r[0::bpp]
-        return bytes(b)
-
-    stride = (row + 3) // 4 * 4
-    pad = b"\x00" * (stride - row)
-    out = bytearray()
-    for y in range(h - 1, -1, -1):  # DIB 自下而上
-        out += pack_row(pixels[y * row:(y + 1) * row]) + pad
-    header = struct.pack("<IiiHHIIiiII", 40, w, h, 1, bpp * 8, 0, len(out), 0, 0, 0, 0)
-    return header + bytes(out)
+    stride = (w * bpp + 3) // 4 * 4
+    raw_mode = "BGRA" if bpp == 4 else "BGR"
+    # Pillow 的原始编码器一次完成通道顺序、行对齐和 DIB 自下而上的行序。
+    pixels = img.tobytes("raw", raw_mode, stride, -1)
+    header = struct.pack("<IiiHHIIiiII", 40, w, h, 1, bpp * 8, 0, len(pixels), 0, 0, 0, 0)
+    return header + pixels
 
 
 def dib_bytes_from_png(png_path: str) -> bytes:
@@ -401,16 +391,18 @@ def write_text(text: str) -> bool:
     return _put_formats((CF_UNICODETEXT, text.encode("utf-16-le") + b"\x00\x00"))
 
 
-def write_image(img) -> bool:
+def write_image(img, *, png=None) -> bool:
     """PIL Image -> 系统剪贴板（CF_DIB + 注册 "PNG" 双格式，微信/QQ/Office 兼容）。
 
     与历史回写 write_to_clipboard 共用 _set_clip_data 原语；不抑制监听（截图/OCR
     复制是新内容，该进历史）。刻意不起 PowerShell 子进程：截图确认卡 1s 就是它。"""
     if os.name != "nt":
         return False
-    import io
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    if png is None:
+        import io
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png = buf.getvalue()
     pairs = []
     try:
         dib = dib_bytes_from_image(img)
@@ -418,7 +410,7 @@ def write_image(img) -> bool:
             pairs.append((CF_DIB, dib))
     except Exception:
         log.debug("CF_DIB 转换失败，仅 PNG 格式可用", exc_info=True)
-    pairs.append((_png_format_id(), buf.getvalue()))
+    pairs.append((_png_format_id(), png))
     return _put_formats(*pairs)
 
 

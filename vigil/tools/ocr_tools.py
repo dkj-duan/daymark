@@ -162,6 +162,23 @@ def warm_up() -> bool:
         return False
 
 
+def _load_snip_ui():
+    import tkinter as tk
+    from PIL import Image, ImageDraw, ImageGrab, ImageTk
+
+    from . import snip_toolbar, snip_windows
+
+    return tk, Image, ImageDraw, ImageGrab, ImageTk, snip_toolbar, snip_windows
+
+
+def warm_up_snip():
+    """桌面后台预载截图依赖；不创建 Tk 解释器，也不读取屏幕。"""
+    try:
+        _load_snip_ui()
+    except (ImportError, OSError):
+        log.debug("截图依赖未能预载，呼出时会重新加载", exc_info=True)
+
+
 def _ocr_winocr(png: bytes) -> str:
     import winocr
     from PIL import Image
@@ -1508,16 +1525,16 @@ class SnipTool:
 
     def _snip_overlay(self, session) -> dict:
         import gc
-        import tkinter as tk
-        from PIL import Image, ImageDraw, ImageEnhance, ImageGrab, ImageTk
 
-        from . import snip_toolbar, snip_windows
+        from .snip_preview import SelectionPreview, dim_screen
 
+        started = time.perf_counter()
         result = {"ok": False, "cancelled": True}
         if session["stop"].is_set() or not _snip_is_current(session):
             log.info("框选遮罩：本次呼出已被更新的会话取代，跳过截屏")
             return result
 
+        tk, Image, ImageDraw, ImageGrab, ImageTk, snip_toolbar, snip_windows = _load_snip_ui()
         _ensure_dpi_aware()
         ui_scale = snip_toolbar.dpi_scale()
         full = ImageGrab.grab(all_screens=True)
@@ -1525,7 +1542,6 @@ class SnipTool:
         vw, vh = full.size
         # 必须在创建遮罩前枚举：遮罩是全屏置顶窗口，WindowFromPoint 永远命中自己
         win_candidates = snip_windows.window_candidates(vx, vy, vw, vh)
-        dim = ImageEnhance.Brightness(full).enhance(0.45)
         log.info("框选遮罩：截屏就绪 %sx%s（虚拟屏原点 %s,%s，窗口候选 %d 个）",
                  vw, vh, vx, vy, len(win_candidates))
 
@@ -1538,7 +1554,10 @@ class SnipTool:
                            highlightthickness=0, bd=0, cursor="crosshair")
         canvas.pack(fill="both", expand=True)
 
+        dim = dim_screen(full)
         dim_ph = ImageTk.PhotoImage(dim, master=root)
+        del dim
+        selection_preview = SelectionPreview(root, full, tk, ImageTk)
         canvas.create_image(0, 0, image=dim_ph, anchor="nw")
         bright_item = canvas.create_image(0, 0, anchor="nw", state="hidden")
         border = canvas.create_rectangle(0, 0, 0, 0, outline=_SNIP_BORDER, width=2,
@@ -1875,7 +1894,7 @@ class SnipTool:
                 hide_window_hover()
                 show_hint()
                 return
-            if st.get("hover_win") and st["hover_win"].get("hwnd") == win.get("hwnd"):
+            if st.get("hover_win") is win:
                 return
             x, y, w, h = win["x"], win["y"], win["w"], win["h"]
             try:
@@ -1894,7 +1913,10 @@ class SnipTool:
             canvas.coords(win_frame, x, y, x + w, y + h)
             canvas.itemconfig(win_frame, state="normal")
 
-            title = _fit_title(win["title"], max(120, min(w - 16, 420)))
+            size_text = f"{w} × {h}"
+            title_width = max(0, min(w - 16, 420) - font_measure(hover_font, size_text + " · "))
+            name = _fit_title(win["title"], title_width)
+            title = f"{name} · {size_text}" if name else size_text
             tw = font_measure(hover_font, title) + 16
             lx = min(max(8, x + 8), max(8, vw - tw - 8))
             ly = y + 8
@@ -1949,9 +1971,11 @@ class SnipTool:
             if st["translation"] and st["translation"]["sel"] != s:
                 st["translation"] = None
                 st["translation_visible"] = False
-            crop = (st["translation"]["image"] if st["translation"] and st["translation_visible"]
-                    else full.crop((s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"])))
-            ph = ImageTk.PhotoImage(crop, master=root)
+            if st["translation"] and st["translation_visible"]:
+                ph = ImageTk.PhotoImage(st["translation"]["image"], master=root)
+            else:
+                x, y = s["x"], s["y"]
+                ph = selection_preview.render((x, y, x + s["w"], y + s["h"]))
             # 先切画布再替换引用：提前释放旧 PhotoImage 会让 bright_item
             # 短暂指向已删除的 Tcl 图片，后续任何 itemconfig 都可能报错。
             canvas.itemconfig(bright_item, image=ph, state="normal")
@@ -3159,15 +3183,13 @@ class SnipTool:
             box = (s["x"] + vx, s["y"] + vy,
                    s["x"] + s["w"] + vx, s["y"] + s["h"] + vy)
 
-            def complete(image, copy_only):
-                if copy_only and not _copy_image_clipboard(image):
-                    return False
-                finish({"ok": True, "png": _img_bytes(image)})
-                return True
+            def complete(png, _copied):
+                finish({"ok": True, "png": png})
 
             try:
                 start_scroll_capture(root, first, box, complete,
-                                     lambda: finish({"ok": False, "cancelled": True}))
+                                     lambda: finish({"ok": False, "cancelled": True}),
+                                     copy_image=_copy_image_clipboard)
             except (StitchError, tk.TclError) as exc:
                 log.warning("长截图启动失败：%s", exc)
                 root.deiconify()
@@ -3314,11 +3336,10 @@ class SnipTool:
                 # 取色模式优先于框选/移动：屏幕任意位置单击都是一次取色
                 pick_color_at(e.x, e.y, css=bool(e.state & 0x1))
                 return
-            win = st.get("hover_win")
-            if (st.get("sel") is None and win
-                    and win["x"] <= e.x <= win["x"] + win["w"]
-                    and win["y"] <= e.y <= win["y"] + win["h"]):
-                # 单击/拖动由 release/drag 判定：原地松开=截整窗，拖开=自由框选
+            win = (snip_windows.window_at(win_candidates, e.x, e.y)
+                   if st["sel"] is None else None)
+            if win:
+                # 按下时锁定快选目标：短点击选中区域，拖开则自由框选。
                 st["mode"] = ("window", win, e.x, e.y)
                 st["anchor"] = (e.x, e.y)
                 return
@@ -3404,12 +3425,16 @@ class SnipTool:
                 nx = _drag_target(mode[3], mode[1], e.x, s["w"], vw)
                 ny = _drag_target(mode[4], mode[2], e.y, s["h"], vh)
                 dx, dy = nx - s["x"], ny - s["y"]
+                if dx == 0 and dy == 0:
+                    return
                 s["x"], s["y"] = nx, ny
-                if dx or dy:
-                    shift_annots(dx, dy)
+                shift_annots(dx, dy)
                 selection_refresh.request()
             elif mode[0] == "resize":
-                st["sel"] = resize_sel(st["sel"], mode[1], e.x, e.y)
+                resized = resize_sel(st["sel"], mode[1], e.x, e.y)
+                if resized == st["sel"]:
+                    return
+                st["sel"] = resized
                 selection_refresh.request()
 
         def on_release(e):
@@ -3581,23 +3606,38 @@ class SnipTool:
         root.bind("<KeyPress-C>", on_key_color)
         root.bind("<Delete>", on_delete)
         root.bind("<BackSpace>", on_delete)
-        root.focus_force()
-        try:
-            px = root.winfo_pointerx() - vx
-            py = root.winfo_pointery() - vy
-        except Exception:
-            px = py = -1
-        if 0 <= px < vw and 0 <= py < vh:
-            update_window_hover(px, py)
-        else:
-            show_hint()
+        show_hint()
+
+        def prime_window_hover():
+            if (session["stop"].is_set() or st["sel"] is not None
+                    or st["mode"] or st["tool"] == "color"):
+                return
+            try:
+                px, py = root.winfo_pointerxy()
+            except tk.TclError:
+                log.debug("无法读取截图初始指针位置，等待鼠标移动", exc_info=True)
+                return
+            px, py = px - vx, py - vy
+            if 0 <= px < vw and 0 <= py < vh:
+                update_window_hover(px, py)
+
         def _shown():
-            # 全屏游戏/控制台在前时 focus_force 可能抢不到，再顶一次并留痕
             root.deiconify()
             root.lift()
             root.attributes("-topmost", True)
             root.focus_force()
-            log.info("框选遮罩：窗口已显示，等待框选")
+            log.info("框选遮罩：窗口已显示，等待框选（耗时 %.0f ms）",
+                     (time.perf_counter() - started) * 1000)
+            # 首帧先画出遮罩，窗口快选亮块在下一轮空闲时再准备。
+            root.after_idle(prime_window_hover)
+            root.after(50, retry_focus)
+
+        def retry_focus():
+            # 全屏游戏/控制台可能在首次映射时抢走焦点。
+            if root.focus_displayof() is None:
+                root.lift()
+                root.attributes("-topmost", True)
+                root.focus_force()
 
         def release_tk_refs():
             """断开 Tk 引用环，并在本线程把解释器回收掉。
@@ -3635,6 +3675,7 @@ class SnipTool:
                 canvas.delete("all")
             except tk.TclError:
                 log.debug("画布已随遮罩销毁", exc_info=True)
+            selection_preview.clear()
             win_ph["ph"] = None
             tb_items.update(items=[], btns=[], key=None, tip=None, tip_act=None,
                             tip_ph=None, ph=None, img=None, img_key=None,
@@ -3655,7 +3696,7 @@ class SnipTool:
                 log.info("框选遮罩：呼出已被更新的会话取代，跳过显示")
             else:
                 root.after(SNIP_WATCH_MS, watch_stop)
-                root.after(50, _shown)
+                root.after_idle(_shown)
                 root.mainloop()
         finally:
             release_tk_refs()
@@ -3712,32 +3753,37 @@ def _ps_quote(path: str) -> str:
     return "'" + path.replace("'", "''") + "'"
 
 
-def _copy_image_clipboard(img) -> bool:
+def _copy_image_clipboard(img, *, png=None) -> bool:
     """Windows：图片写入系统剪贴板（原生直写 CF_DIB + "PNG" 双格式，clipboard.write_image）。
 
     不起 PowerShell 子进程：截图确认卡的那 ~1s 就是 powershell.exe 启动 +
     加载 WinForms/Drawing（实测热启动 0.5s+，冷启动 1s+），且它阻塞 Tk 主线程。
     失败则保存文件兜底，绝不让截图静默丢失。"""
     from .. import clipboard
+    options = {} if png is None else {"png": png}
     try:
-        if clipboard.write_image(img):
+        if clipboard.write_image(img, **options):
             return True
         log.warning("剪贴板写入失败，改存图片文件")
     except Exception as e:
         log.warning("写剪贴板异常：%s", e)
     try:
-        _save_image_file(img)
+        _save_image_file(img, **options)
     except Exception:
         log.exception("剪贴板不可用且存文件也失败")
     return False
 
 
-def _save_image_file(img) -> str:
+def _save_image_file(img, *, png=None) -> str:
     import datetime as _dt
     from pathlib import Path as _P
     pics = _P.home() / "Pictures" / "Daymark"
     pics.mkdir(parents=True, exist_ok=True)
     name = f"snip-{_dt.datetime.now():%Y%m%d-%H%M%S}.png"
     path = pics / name
-    img.save(path, format="PNG")
+    if png is None:
+        img.save(path, format="PNG")
+    else:
+        from .snip_save import write_screenshot_png
+        write_screenshot_png(path, png)
     return str(path)

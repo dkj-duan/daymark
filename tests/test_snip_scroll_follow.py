@@ -1,16 +1,30 @@
 """跟随滚动采集：模拟计时器、控制窗和图像采集，不访问真实桌面。"""
 import random
+import sys
 import unittest
+from io import BytesIO
 from unittest import mock
 from PIL import Image, ImageDraw
-from vigil.tools.snip_scroll_window import start_scroll_capture, control_position
+from vigil.tools.snip_scroll_window import start_scroll_capture as open_capture, control_position
+
+
+def start_scroll_capture(root, first, box, complete, cancel, *, copy_image=lambda *_args, **_kw: True):
+    def decoded(png, copied):
+        with Image.open(BytesIO(png)) as image:
+            complete(image.copy(), copied)
+
+    return open_capture(root, first, box, decoded, cancel, copy_image=copy_image)
 
 
 class Root:
-    def __init__(self): self.jobs = []
+    def __init__(self): self.jobs = {}; self.next_job = 0
     def withdraw(self): pass
-    def after(self, delay, fn): self.jobs.append(fn)
-    def run_next(self): self.jobs.pop(0)()
+    def after(self, delay, fn):
+        self.next_job += 1
+        self.jobs[self.next_job] = fn
+        return self.next_job
+    def after_cancel(self, job): del self.jobs[job]
+    def run_next(self): self.jobs.pop(next(iter(self.jobs)))()
 
 
 class Widget:
@@ -35,6 +49,7 @@ class Widget:
     def winfo_rootx(self): return self.x
     def winfo_rooty(self): return self.y
     def winfo_id(self): return 0
+    def winfo_exists(self): return True
     def geometry(self, value):
         self.geometry_value = value
         coords = value.split('+', 1)[-1]
@@ -45,6 +60,24 @@ class Widget:
     def withdraw(self): pass
     def deiconify(self): pass
     def after_idle(self, callback): pass
+
+
+class FakeToolbar:
+    def __init__(self, window, actions):
+        self.status = Widget(text='长截图')
+        labels = {'save': '保存', 'done': '完成', 'close': '取消', 'scroll': '自动滚动'}
+        self.buttons = {action: Widget(text=labels[action], command=callback)
+                        for action, callback in actions.items()}
+
+    def set_status(self, text):
+        self.status.config(text=text)
+
+    def set_auto(self, is_auto):
+        if 'scroll' in self.buttons:
+            self.buttons['scroll'].config(text='暂停自动' if is_auto else '自动滚动')
+
+    def set_exporting(self, is_exporting):
+        self.buttons['close'].config(state='disabled' if is_exporting else 'normal')
 
 
 class ImmediateThread:
@@ -59,10 +92,9 @@ class FollowTest(unittest.TestCase):
         self.preview = patcher.start().return_value
         self.preview.needs_hide = False
         self.addCleanup(patcher.stop)
-        icons = mock.patch('vigil.tools.snip_scroll_window._action_icons',
-                           return_value={'save': 'save', 'close': 'close', 'done': 'done'})
-        icons.start()
-        self.addCleanup(icons.stop)
+        toolbar = mock.patch('vigil.tools.snip_scroll_window.ScrollToolbar', FakeToolbar)
+        toolbar.start()
+        self.addCleanup(toolbar.stop)
 
     def test_position_uses_negative_monitor_coordinates_and_avoids_selection(self):
         self.assertEqual(control_position((-1800, 100, -500, 800), (200, 50),
@@ -136,22 +168,211 @@ class FollowTest(unittest.TestCase):
             self.assertEqual(self.preview.append.call_args.args[0].size, (320, 90))
             self.assertEqual(len(root.jobs), 1)  # 继续监听下一次滚动
 
-    def test_finish_does_not_copy_when_last_frame_cannot_be_matched(self):
+    @unittest.skipUnless(sys.platform == 'win32', '自动滚动需要 Windows')
+    def test_auto_scroll_stops_at_unchanged_view_and_exports_bottom(self):
+        page = Image.new('RGB', (320, 600), 'white')
+        draw = ImageDraw.Draw(page)
+        rng = random.Random(80)
+        for _ in range(500):
+            x, y = rng.randrange(320), rng.randrange(600)
+            draw.rectangle((x, y, x + 5, y + 3), fill=(rng.randrange(256), 20, 70))
+        first = page.crop((0, 0, 320, 400))
+        bottom = page.crop((0, 200, 320, 600))
+        root, completed = Root(), []
+        with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
+             mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
+             mock.patch('PIL.ImageGrab.grab', side_effect=(first, *([bottom] * 6))), \
+             mock.patch('vigil.tools.snip_scroll_window.bind_scroll_target') as bind, \
+             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+            start_scroll_capture(root, first, (100, 150, 420, 550),
+                                 lambda result, copy: completed.append(result) or True,
+                                 lambda: None)
+            auto = next(w for w in Widget.instances if w.options.get('text') == '自动滚动')
+            auto.options['command']()
+            for _ in range(25):
+                if auto.options.get('text') == '自动滚动':
+                    break
+                root.run_next()
+            self.assertEqual(auto.options['text'], '自动滚动')
+            self.assertEqual(bind.return_value.call_count, 2)
+            finish = next(w for w in Widget.instances if w.options.get('text') == '完成')
+            finish.options['command']()
+            for _ in range(5):
+                if completed:
+                    break
+                root.run_next()
+            self.assertEqual(completed[0].tobytes(), page.tobytes())
+            self.assertEqual(bind.return_value.call_count, 2)
+
+    def test_rejected_tail_requires_confirmation_before_exporting(self):
         first = Image.new('RGB', (320, 400), 'white')
         second = Image.new('RGB', (320, 400), 'black')
         root, completed = Root(), []
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', return_value=second), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread), \
+             mock.patch('tkinter.messagebox.askyesno', side_effect=AssertionError('长截图不应弹窗')) as confirm:
             start_scroll_capture(root, first, (100, 100, 420, 500),
                                  lambda *args: completed.append(args) or True, lambda: None)
             button = next(w for w in Widget.instances if w.options.get('text') == '完成')
             button.options['command']()
-            root.run_next()  # Previously scheduled capture sees the in-flight request.
-            root.run_next()  # The capture result reports a rejected seam.
+            for _ in range(5):
+                if any('再次点' in w.options.get('text', '') for w in Widget.instances):
+                    break
+                root.run_next()
             self.assertFalse(completed)
+            confirm.assert_not_called()
+            self.assertTrue(any('再次点' in w.options.get('text', '') for w in Widget.instances))
+            button.options['command']()
+            for _ in range(5):
+                if completed:
+                    break
+                root.run_next()
+            confirm.assert_not_called()
+            self.assertTrue(completed[0][1])
+            self.assertEqual(completed[0][0].tobytes(), first.tobytes())
+
+    def test_reaching_capture_limit_exports_confirmed_rows_without_retrying(self):
+        page = Image.new('RGB', (320, 900), 'white')
+        draw = ImageDraw.Draw(page)
+        rng = random.Random(14)
+        for _ in range(500):
+            x, y = rng.randrange(320), rng.randrange(900)
+            draw.rectangle((x, y, x + 8, y + 4), fill=(rng.randrange(256), 70, 90))
+        first, second, third = (page.crop((0, offset, 320, offset + 400))
+                                for offset in (0, 120, 240))
+        root, completed = Root(), []
+        with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
+             mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
+             mock.patch('PIL.ImageGrab.grab', side_effect=(second, third)) as grab, \
+             mock.patch('vigil.tools.snip_scroll.MAX_FRAMES', 2), \
+             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+            start_scroll_capture(root, first, (100, 150, 420, 550),
+                                 lambda result, copy: completed.append((result, copy)) or True,
+                                 lambda: None)
+            for _ in range(4):
+                root.run_next()
+            self.assertTrue(any('上限' in w.options.get('text', '') for w in Widget.instances))
+            button = next(w for w in Widget.instances if w.options.get('text') == '完成')
+            button.options['command']()
+            for _ in range(4):
+                if completed:
+                    break
+                root.run_next()
+            self.assertEqual(grab.call_count, 2)
+            self.assertTrue(completed[0][1])
+            self.assertEqual(completed[0][0].tobytes(), page.crop((0, 0, 320, 520)).tobytes())
+
+    def test_rollback_recovers_after_skipping_past_overlap(self):
+        page = Image.new('RGB', (320, 1260), 'white')
+        draw = ImageDraw.Draw(page)
+        rng = random.Random(15)
+        for _ in range(700):
+            x, y = rng.randrange(320), rng.randrange(page.height)
+            draw.rectangle((x, y, x + 8, y + 4), fill=(rng.randrange(256), 70, 90))
+        first, second, jumped, third = (
+            page.crop((0, offset, 320, offset + 400)) for offset in (0, 120, 760, 240))
+        root, completed = Root(), []
+        with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
+             mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
+             mock.patch('PIL.ImageGrab.grab', side_effect=(second, jumped, second, third, third)), \
+             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread), \
+             mock.patch('tkinter.messagebox.askyesno') as confirm:
+            start_scroll_capture(root, first, (100, 150, 420, 550),
+                                 lambda result, copy: completed.append(result) or True,
+                                 lambda: None)
+            for _ in range(4):
+                root.run_next()
+            self.assertEqual(self.preview.append.call_count, 1)
             self.assertTrue(any('未拼接' in w.options.get('text', '') for w in Widget.instances))
+            for _ in range(4):
+                root.run_next()
+            self.assertEqual(self.preview.append.call_count, 2)
+            finish = next(w for w in Widget.instances if w.options.get('text') == '完成')
+            finish.options['command']()
+            for _ in range(5):
+                if completed:
+                    break
+                root.run_next()
+            confirm.assert_not_called()
+            self.assertEqual(completed[0].tobytes(), page.crop((0, 0, 320, 640)).tobytes())
+
+    def test_fixed_content_warning_does_not_block_export(self):
+        first = Image.new('RGB', (320, 400), 'white')
+        root, completed = Root(), []
+
+        def render(stitcher):
+            stitcher.unresolved = 1
+            return first
+
+        with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
+             mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
+             mock.patch('PIL.ImageGrab.grab', return_value=first), \
+             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread), \
+             mock.patch('vigil.tools.snip_scroll_window.ScrollStitcher.image',
+                        autospec=True, side_effect=render), \
+             mock.patch('tkinter.messagebox.askyesno', side_effect=AssertionError('遮挡提示不应弹窗')) as confirm:
+            start_scroll_capture(root, first, (100, 150, 420, 550),
+                                 lambda *args: completed.append(args) or True, lambda: None)
+            finish = next(w for w in Widget.instances if w.options.get('text') == '完成')
+            finish.options['command']()
+            for _ in range(6):
+                if completed:
+                    break
+                root.run_next()
+            confirm.assert_not_called()
+            self.assertTrue(completed)
+            self.assertTrue(any('可能残留' in w.options.get('text', '') for w in Widget.instances))
+
+    def test_copy_and_completion_share_one_background_png(self):
+        from vigil.tools.snip_scroll_compose import encode_frame
+
+        first = Image.new('RGB', (320, 400), 'white')
+        root, completed = Root(), []
+        copy_image = mock.Mock(return_value=True)
+        with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
+             mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
+             mock.patch('PIL.ImageGrab.grab', return_value=first), \
+             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread), \
+             mock.patch('vigil.tools.snip_scroll_window.encode_frame', wraps=encode_frame) as encoder:
+            open_capture(root, first, (100, 150, 420, 550),
+                         lambda *args: completed.append(args), lambda: None, copy_image=copy_image)
+            finish = next(w for w in Widget.instances if w.options.get('text') == '完成')
+            finish.options['command']()
+            for _ in range(5):
+                if completed:
+                    break
+                root.run_next()
+            encoder.assert_called_once()
+            copy_image.assert_called_once()
+            self.assertIs(copy_image.call_args.kwargs['png'], completed[0][0])
+            self.assertTrue(completed[0][1])
+
+    def test_failed_copy_keeps_preview_ready_for_another_export(self):
+        first = Image.new('RGB', (320, 400), 'white')
+        root, completed = Root(), []
+        copy_image = mock.Mock(side_effect=(False, True))
+        with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
+             mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
+             mock.patch('PIL.ImageGrab.grab', return_value=first), \
+             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+            start_scroll_capture(root, first, (100, 150, 420, 550),
+                                 lambda *args: completed.append(args), lambda: None,
+                                 copy_image=copy_image)
+            finish = next(w for w in Widget.instances if w.options.get('text') == '完成')
+            close = next(w for w in Widget.instances if w.options.get('text') == '取消')
+            finish.options['command']()
+            for _ in range(3):
+                root.run_next()
+            self.assertFalse(completed)
+            self.preview.close.assert_not_called()
+            self.assertEqual(close.options['state'], 'normal')
+            finish.options['command']()
+            for _ in range(3):
+                root.run_next()
+            self.preview.close.assert_called_once()
+            self.assertEqual(completed[0][0].tobytes(), first.tobytes())
 
     def test_overlapping_preview_is_hidden_during_screen_capture(self):
         first = Image.new('RGB', (320, 400), 'white')
@@ -186,3 +407,4 @@ class FollowTest(unittest.TestCase):
             dialog.assert_called_once()
             self.preview.suspend.assert_called_once()
             self.preview.resume.assert_called_once()
+            self.assertEqual(len(root.jobs), 1)

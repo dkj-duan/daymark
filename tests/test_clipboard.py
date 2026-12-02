@@ -310,6 +310,33 @@ class ClipboardRoundtripTest(unittest.TestCase):
         dib = dict(captured["pairs"])[cb.CF_DIB]
         self.assertEqual(dib[:4], b"\x28\x00\x00\x00")  # BITMAPINFOHEADER 40 字节
 
+    def test_existing_png_is_reused_and_dib_keeps_pixel_order_and_padding(self):
+        import io
+        import struct
+        from unittest.mock import patch
+        from PIL import Image
+        from vigil import clipboard as cb
+
+        for mode in ("RGB", "RGBA"):
+            with self.subTest(mode=mode):
+                img = Image.new(mode, (5, 7), "#283c66")
+                img.putpixel((4, 0), (170, 25, 65) if mode == "RGB" else (170, 25, 65, 200))
+                buffer = io.BytesIO()
+                img.save(buffer, format="PNG", compress_level=1)
+                png = buffer.getvalue()
+                with patch.object(img, "save", side_effect=AssertionError("PNG was already encoded")), \
+                     patch.object(cb, "_put_formats", return_value=True) as put, \
+                     patch.object(cb, "_png_format_id", return_value=49508):
+                    self.assertTrue(cb.write_image(img, png=png))
+                formats = dict(put.call_args.args)
+                self.assertIs(formats[49508], png)
+                dib = formats[cb.CF_DIB]
+                if mode == "RGBA":
+                    self.assertEqual(dib[40 + 6 * 20 + 4 * 4 + 3], 200)
+                bmp = struct.pack("<2sIHHI", b"BM", 14 + len(dib), 0, 0, 54) + dib
+                with Image.open(io.BytesIO(bmp)) as decoded:
+                    self.assertEqual(decoded.convert("RGB").tobytes(), img.convert("RGB").tobytes())
+
 
 @unittest.skipIf(os.name != "nt", "仅 Windows")
 class ClipboardMonitorTest(unittest.TestCase):

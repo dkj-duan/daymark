@@ -15,7 +15,7 @@ from vigil.tools.snip_scroll_window import start_scroll_capture, control_positio
 root = tk.Tk(); root.withdraw()
 box = (800, 200, 1400, 700)
 bar = start_scroll_capture(root, Image.new('RGB', (600, 500), 'white'), box,
-                           lambda *_: True, lambda: None)
+                           lambda *_: True, lambda: None, copy_image=lambda *_a, **_kw: True)
 expected = control_position(box, (bar.winfo_reqwidth(), bar.winfo_reqheight()), _virtual_bounds(bar))
 def check():
     actual = (bar.winfo_rootx(), bar.winfo_rooty())
@@ -40,6 +40,7 @@ root.mainloop()
 import gc, threading, time, tkinter as tk
 from PIL import Image, ImageGrab
 from vigil.tools.snip_scroll_window import start_scroll_capture
+from vigil.tools import snip_toolbar
 
 main = tk.Tk(); main.withdraw()
 errors = []
@@ -55,13 +56,18 @@ def run(action):
             root.destroy()
             return True
         bar = start_scroll_capture(root, Image.new('RGB', (120, 120), 'white'),
-                                   (100, 100, 220, 220), close, close)
-        bar.withdraw()
-        button = next(child for group in bar.winfo_children()
-                      for child in group.winfo_children() if child.cget('text') == action)
-        root.after(400, button.invoke)
+                                   (100, 100, 220, 220), close, close,
+                                   copy_image=lambda *_a, **_kw: True)
+        canvas, = bar.winfo_children()
+        ribbon = snip_toolbar.build(('scroll',), (), ('save',), context='none',
+                                    caption='长截图', scale=snip_toolbar.dpi_scale())
+        name = 'close' if action == '取消' else 'done'
+        button = next(item for item in ribbon['buttons'] if item['act'] == name)
+        x = ribbon['pad'] + button['x'] + button['w'] // 2
+        y = ribbon['pad'] + button['y'] + button['h'] // 2
+        root.after(400, lambda: canvas.event_generate('<Button-1>', x=x, y=y))
         root.mainloop()
-        del button, bar, root
+        del canvas, bar, root
         gc.collect()
     except Exception as exc:
         errors.append(repr(exc))

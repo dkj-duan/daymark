@@ -10,6 +10,7 @@ PIL 超采样绘制，Tk 侧只贴图和接线。
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -321,9 +322,12 @@ def _draw_icon(d, act, cx, cy, s, color):
         seg(p(-.08, .28), p(.38, -.3))
 
 
-def _main_items(tools, actions):
-    items = [(act, "tool", BTN, None) for act in tools]
-    items.append(("sep", "sep", 0, None))
+def _main_items(tools, actions, caption):
+    # 状态变化时保持动作图标的位置，避免鼠标落在移动的按钮上。
+    items = [("caption", "caption", 236, None)] if caption else []
+    items += [(act, "tool", BTN, None) for act in tools]
+    if tools or not caption:
+        items.append(("sep", "sep", 0, None))
     items += [(act, "action", BTN, None) for act in actions]
     items.append(("sep", "sep", 0, None))
     items.append(("close", "action", BTN, None))
@@ -367,6 +371,22 @@ def _text_center(d, text, cx, cy, font, fill):
             cy - (box[3] - box[1]) / 2 - box[1]), text, font=font, fill=fill)
 
 
+def _draw_caption(draw, caption, x, cy, width, scale):
+    font = _font(round(11 * scale))
+    limit = width - 12 * scale
+    lines = caption.splitlines()[:2]
+    spacing = round(15 * scale)
+    for index, line in enumerate(lines):
+        if draw.textlength(line, font=font) > limit:
+            while line and draw.textlength(line + "…", font=font) > limit:
+                line = line[:-1]
+            line += "…"
+        y = cy + (index - (len(lines) - 1) / 2) * spacing
+        box = draw.textbbox((0, 0), line, font=font)
+        draw.text((x + 6 * scale, y - (box[1] + box[3]) / 2),
+                  line, font=font, fill=TEXT)
+
+
 def _size_dot_radius(kind, value):
     """宽度/笔刷档位的圆点半径（逻辑 px）：点径随粗细放大，代替数字。"""
     if kind == "brush":
@@ -374,16 +394,55 @@ def _size_dot_radius(kind, value):
     return max(2.0, min(7.5, float(value) + 0.5))
 
 
+@lru_cache(maxsize=1)
+def _panel_background(size, pad, scale, main_panel, context_panel):
+    """同一布局的按钮高亮共用阴影和底色，只保留最近一张超采样底图。"""
+    main_x, main_w = main_panel
+    canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+    shadow = Image.new("RGBA", size, (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow)
+    sd.rounded_rectangle([(pad + main_x * scale) * SS,
+                          (pad + 2 * scale) * SS,
+                          (pad + (main_x + main_w) * scale) * SS,
+                          (pad + (TB_H + 2 * scale)) * SS],
+                         radius=RADIUS * scale * SS, fill=SHADOW)
+    if context_panel:
+        ctx_x, ctx_y, ctx_w = context_panel
+        sd.rounded_rectangle([(pad + ctx_x * scale) * SS,
+                              (pad + (ctx_y + 2 * scale)) * SS,
+                              (pad + (ctx_x + ctx_w) * scale) * SS,
+                              (pad + (ctx_y + CTX_H + 2 * scale)) * SS],
+                             radius=CTX_RADIUS * scale * SS, fill=SHADOW)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(max(2, 5 * scale * SS)))
+    canvas.alpha_composite(shadow)
+
+    d = ImageDraw.Draw(canvas)
+    d.rounded_rectangle([(pad + main_x * scale) * SS, pad * SS,
+                         (pad + (main_x + main_w) * scale) * SS,
+                         (pad + TB_H * scale) * SS],
+                        radius=RADIUS * scale * SS, fill=BG, outline=BORDER,
+                        width=max(1, int(round(scale * SS))))
+    if context_panel:
+        d.rounded_rectangle([(pad + ctx_x * scale) * SS,
+                             (pad + ctx_y * scale) * SS,
+                             (pad + (ctx_x + ctx_w) * scale) * SS,
+                             (pad + (ctx_y + CTX_H) * scale) * SS],
+                            radius=CTX_RADIUS * scale * SS, fill=BG,
+                            outline=BORDER,
+                            width=max(1, int(round(scale * SS))))
+    return canvas
+
+
 def build(tools, colors, actions, *, selected_tool=None, selected_color=None,
           hover=None, undo_enabled=True, scale=1.0, context="color",
-          text_sizes=None, text_size=None):
-    """渲染双行工具条。
+          text_sizes=None, text_size=None, caption="", disabled_actions=()):
+    """渲染单行或双行截图工具条。
 
     context: text = 第二行「小中大 + 色板」；color = 只有色板；none = 不显示
     第二行。返回 {w, h, pad, image, buttons}，buttons 坐标相对整体左上角。
     """
     scale = max(1.0, min(2.5, float(scale or 1.0)))
-    main_w, main_items = _layout(_main_items(tools, actions), TB_H)
+    main_w, main_items = _layout(_main_items(tools, actions, caption), TB_H)
     has_ctx = context in ("text", "color", "width", "brush")
     ctx_w, ctx_items = (_layout(_ctx_items(colors, text_sizes, context), CTX_H)
                         if has_ctx else (0, []))
@@ -411,7 +470,8 @@ def build(tools, colors, actions, *, selected_tool=None, selected_color=None,
                 "x": phys(main_x + it["x"]), "y": phys(it["y"]),
                 "w": phys(it["w"]), "h": phys(it["h"])}
         draw_main.append(item)
-        buttons.append(dict(item))
+        if it["kind"] != "caption":
+            buttons.append(dict(item))
     for it in ctx_items:
         if it["kind"] == "sep":
             draw_ctx.append({"kind": "sep", "x": phys(ctx_x + it["x"]),
@@ -424,39 +484,13 @@ def build(tools, colors, actions, *, selected_tool=None, selected_color=None,
         draw_ctx.append(item)
         buttons.append({k: item[k] for k in ("act", "kind", "x", "y", "w", "h")})
 
-    W = (width + pad * 2) * SS
-    H = (height + pad * 2) * SS
-    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shadow)
-    sd.rounded_rectangle([(pad + main_x * scale) * SS,
-                          (pad + 2 * scale) * SS,
-                          (pad + (main_x + main_w) * scale) * SS,
-                          (pad + (TB_H + 2 * scale)) * SS],
-                         radius=RADIUS * scale * SS, fill=SHADOW)
-    if has_ctx:
-        sd.rounded_rectangle([(pad + ctx_x * scale) * SS,
-                              (pad + (ctx_y + 2 * scale)) * SS,
-                              (pad + (ctx_x + ctx_w) * scale) * SS,
-                              (pad + (ctx_y + CTX_H + 2 * scale)) * SS],
-                             radius=CTX_RADIUS * scale * SS, fill=SHADOW)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(max(2, 5 * scale * SS)))
-    canvas.alpha_composite(shadow)
-
+    image_size = (width + pad * 2, height + pad * 2)
+    render_size = tuple(side * SS for side in image_size)
+    context_panel = (ctx_x, ctx_y, ctx_w) if has_ctx else None
+    background = _panel_background(render_size, pad, scale,
+                                   (main_x, main_w), context_panel)
+    canvas = background.copy()  # 悬停与选中态只画在副本上
     d = ImageDraw.Draw(canvas)
-    d.rounded_rectangle([(pad + main_x * scale) * SS, pad * SS,
-                         (pad + (main_x + main_w) * scale) * SS,
-                         (pad + TB_H * scale) * SS],
-                        radius=RADIUS * scale * SS, fill=BG, outline=BORDER,
-                        width=max(1, int(round(scale * SS))))
-    if has_ctx:
-        d.rounded_rectangle([(pad + ctx_x * scale) * SS,
-                             (pad + ctx_y * scale) * SS,
-                             (pad + (ctx_x + ctx_w) * scale) * SS,
-                             (pad + (ctx_y + CTX_H) * scale) * SS],
-                            radius=CTX_RADIUS * scale * SS, fill=BG,
-                            outline=BORDER,
-                            width=max(1, int(round(scale * SS))))
 
     icon_size = 18 * scale * SS
     for it in draw_main:
@@ -471,30 +505,29 @@ def build(tools, colors, actions, *, selected_tool=None, selected_color=None,
         by = (pad + it["y"]) * SS
         bw, bh = it["w"] * SS, it["h"] * SS
         cx, cy = bx + bw / 2, by + bh / 2
+        if kind == "caption":
+            _draw_caption(d, caption, bx, cy, bw, scale * SS)
+            continue
         is_hover = hover == act
         is_selected = (kind == "tool" and selected_tool == act)
         is_done = act == "done"
         is_close = act == "close"
-        disabled = act == "undo" and not undo_enabled
+        disabled = act in disabled_actions or (act == "undo" and not undo_enabled)
 
-        if is_selected:
+        if is_selected and not disabled:
             d.rounded_rectangle([bx, by, bx + bw, by + bh],
                                 radius=9 * scale * SS, fill=ACCENT_WEAK)
-        elif is_done:
-            if is_hover:
-                d.rounded_rectangle([bx, by, bx + bw, by + bh],
-                                    radius=9 * scale * SS, fill=ACCENT_WEAK)
         elif is_hover and not disabled:
-            fill = DANGER_HOVER if is_close else HOVER
+            fill = ACCENT_WEAK if is_done else DANGER_HOVER if is_close else HOVER
             d.rounded_rectangle([bx, by, bx + bw, by + bh],
                                 radius=9 * scale * SS, fill=fill)
 
-        if is_selected or is_done:
+        if disabled:
+            icon_color = MUTED
+        elif is_selected or is_done:
             icon_color = ACCENT
         elif is_close:
             icon_color = DANGER      # 关闭固定红、确认固定绿（参考主流截图工具）
-        elif disabled:
-            icon_color = MUTED
         else:
             icon_color = TEXT2
         _draw_icon(d, act, cx, cy, icon_size, icon_color)
@@ -550,7 +583,7 @@ def build(tools, colors, actions, *, selected_tool=None, selected_color=None,
         else:
             _text_center(d, it["label"], cx, cy, size_font, fill)
 
-    image = canvas.resize((width + pad * 2, height + pad * 2), Image.LANCZOS)
+    image = canvas.resize(image_size, Image.LANCZOS)
     return {"w": width, "h": height, "pad": pad, "image": image,
             "buttons": buttons}
 

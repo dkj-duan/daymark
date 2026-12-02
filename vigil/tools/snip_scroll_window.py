@@ -4,9 +4,12 @@ import queue
 import threading
 import sys
 
-from .snip_scroll import ScrollStitcher, StitchError
+from .snip_scroll import ScrollStitcher, StitchError, StitchLimitError
+from .snip_scroll_auto import AutoScroll, bind_scroll_target
+from .snip_scroll_compose import encode_frame
 from .snip_scroll_preview import ScrollPreview
-from .snip_save import choose_screenshot_save_path
+from .snip_scroll_toolbar import ScrollToolbar
+from .snip_save import choose_screenshot_save_path, write_screenshot_png
 
 log = logging.getLogger('vigil.snip_scroll')
 
@@ -17,22 +20,6 @@ def control_position(box, size, bounds):
     width, height = size
     vx, vy, vr, vb = bounds
     return max(vx, min(right - width, vr - width)), max(vy, top - height - 8)
-
-
-def _action_icons(win):
-    """复用截图工具栏图标与颜色，避免长截图出现第二套图标风格。"""
-    from PIL import Image, ImageDraw, ImageTk
-    from . import snip_toolbar
-    scale = snip_toolbar.dpi_scale()
-    size = max(20, round(24 * scale))
-    icons = {}
-    for action, color in (('save', snip_toolbar.TEXT2), ('close', snip_toolbar.DANGER),
-                          ('done', snip_toolbar.ACCENT)):
-        image = Image.new('RGBA', (size * 2, size * 2), (255, 255, 255, 0))
-        snip_toolbar._draw_icon(ImageDraw.Draw(image), action, size, size, size * 1.5, color)
-        image = image.resize((size, size), Image.Resampling.LANCZOS)
-        icons[action] = ImageTk.PhotoImage(image, master=win)
-    return icons
 
 
 def _virtual_bounds(win):
@@ -63,48 +50,43 @@ def _exclude_from_capture(win):
     return False
 
 
-def _round_toolbar(win):
-    """与截图工具栏保持圆角；Windows 接管成功后负责释放区域。"""
-    if sys.platform != 'win32':
-        return
-    import ctypes
-    from ctypes import wintypes
-    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
-    user32.GetAncestor.restype = wintypes.HWND
-    user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
-    gdi32.CreateRoundRectRgn.restype = wintypes.HRGN
-    gdi32.CreateRoundRectRgn.argtypes = (ctypes.c_int,) * 6
-    user32.SetWindowRgn.argtypes = (wintypes.HWND, wintypes.HRGN, wintypes.BOOL)
-    gdi32.DeleteObject.argtypes = (wintypes.HGDIOBJ,)
-    hwnd = user32.GetAncestor(win.winfo_id(), 2)
-    if not hwnd:
-        return
-    radius = max(12, round(12 * win.winfo_fpixels('1i') / 96))
-    region = gdi32.CreateRoundRectRgn(0, 0, win.winfo_width() + 1,
-                                      win.winfo_height() + 1, radius * 2, radius * 2)
-    if region and not user32.SetWindowRgn(hwnd, region, True):
-        gdi32.DeleteObject(region)
-        log.debug('无法设置长截图工具栏圆角')
-
-
-def start_scroll_capture(root, first, screen_box, complete, cancel):
-    import tkinter as tk
+def _capture_sample(stitch, rejected, box):
     from PIL import ImageChops, ImageGrab
 
+    image = None
+    try:
+        image = ImageGrab.grab(bbox=box, all_screens=True).convert('RGB')
+        if ImageChops.difference(stitch.previous, image).getbbox() is None:
+            return 'unchanged', '', None
+        if rejected is not None and ImageChops.difference(rejected, image).getbbox() is None:
+            return 'waiting', '', None
+        height = stitch.height
+        stitch.add(image)
+        added = stitch.height - height
+        return 'ok', '', image.crop((0, image.height - added, image.width, image.height))
+    except StitchLimitError as exc:
+        return 'limit', str(exc), None
+    except StitchError as exc:
+        return 'error', str(exc), image
+    except Exception as exc:
+        log.exception('长截图采集发生异常')
+        return 'error', str(exc), image
+
+
+def start_scroll_capture(root, first, screen_box, complete, cancel, *, copy_image):
+    import tkinter as tk
+
     stitch = ScrollStitcher(first)
+    auto = AutoScroll()
+    scroll_target = None
     root.withdraw()
     win = tk.Toplevel(root)
     win.overrideredirect(True)
     win.attributes('-topmost', True)
-    panel = tk.Frame(win, bg='#ffffff', padx=8, pady=5,
-                     highlightbackground='#d8e0e9', highlightthickness=1)
-    panel.pack(fill='both', expand=True)
-    status = tk.Label(panel, text='滚动页面截取更多内容', bg='#ffffff', fg='#64748b',
-                      font=('Microsoft YaHei UI', 9), width=24, anchor='w')
-    status.pack(side='left', padx=(4, 8))
-    state = {'busy': False, 'closed': False, 'rejected': None, 'drag': None,
+    state = {'busy': False, 'closed': False, 'rejected': None,
              'finish': None, 'finish_after_busy': False, 'hidden': False,
-             'capture_excluded': False, 'last_error': None, 'preview_hidden': False}
+             'capture_excluded': False, 'last_error': None, 'preview_hidden': False,
+             'follow_job': None, 'limit': None, 'exporting': False, 'partial': None}
     try:
         preview = ScrollPreview(root, first, screen_box, _virtual_bounds(win), _exclude_from_capture)
     except Exception:
@@ -113,104 +95,195 @@ def start_scroll_capture(root, first, screen_box, complete, cancel):
         root.deiconify()
         raise
 
+    def cancel_follow():
+        if state['follow_job'] is not None:
+            root.after_cancel(state['follow_job'])
+            state['follow_job'] = None
+
+    def schedule_follow(delay=120):
+        if state['closed'] or state['limit']:
+            return
+        cancel_follow()
+
+        def tick():
+            state['follow_job'] = None
+            follow_tick()
+
+        state['follow_job'] = root.after(delay, tick)
+
     def stop():
-        if not state['closed']:
+        if not state['closed'] and not state['exporting']:
             state['closed'] = True
+            cancel_follow()
             preview.close()
             win.destroy()
             cancel()
 
+    def pause_auto():
+        auto.pause()
+        toolbar.set_auto(False)
+
+    def toggle_auto():
+        nonlocal scroll_target
+        if state['closed'] or state['finish'] is not None or state['limit']:
+            return
+        if auto.is_running:
+            pause_auto()
+            toolbar.set_status('自动滚动已暂停，可手动继续')
+            return
+        if scroll_target is None:
+            try:
+                scroll_target = bind_scroll_target(screen_box)
+            except OSError as exc:
+                log.info('长截图自动滚动不可用：%s', exc)
+                toolbar.set_status(str(exc))
+                return
+        auto.start()
+        state['partial'] = None
+        toolbar.set_auto(True)
+        toolbar.set_status('正在自动滚动…')
+        if not state['busy']:
+            schedule_follow(0)
+
     def finish(save):
         if state['closed'] or state['finish'] is not None:
             return
+        pause_auto()
         state['finish'] = save
         state['finish_after_busy'] = state['busy']
-        status.config(text='正在采集最后画面…')
+        if state['limit']:
+            start_composition(save)
+            return
+        toolbar.set_status('正在采集最后画面…')
         if not state['busy']:
+            cancel_follow()
             follow_tick()
 
-    def complete_capture(save, image):
-        nonlocal preview
-        if save:
-            # Native dialogs run a nested Tk event loop; keep the periodic
-            # capture timer from sampling the dialog or changing stitch state.
-            state['busy'] = True
+    def run_dialog(open_dialog):
+        # Tk 对话框有嵌套事件循环，暂停采集并移开高亮、预览和置顶工具条。
+        state['busy'] = True
+        try:
             preview.suspend()
+            win.attributes('-topmost', False)
+            return open_dialog(win)
+        finally:
+            state['busy'] = False
             try:
-                win.attributes('-topmost', False)
-                path = choose_screenshot_save_path(win)
+                if win.winfo_exists():
+                    preview.resume()
+                    win.attributes('-topmost', True)
+                    win.lift()
+            except tk.TclError:
+                log.debug('对话框已随长截图关闭', exc_info=True)
+
+    def begin_export(save, image):
+        path = None
+        if save:
+            try:
+                path = run_dialog(choose_screenshot_save_path)
             except tk.TclError:
                 log.exception('长截图保存对话框打开失败')
-                status.config(text='保存窗口打开失败，请重试')
+                toolbar.set_status('保存窗口打开失败，请重试')
                 state['finish'] = None
                 return
-            finally:
-                preview.resume()
-                win.attributes('-topmost', True)
-                win.lift()
-                state['busy'] = False
             if not path:
+                toolbar.set_status(state['limit'] or '继续滚动，或选择复制与保存')
                 state['finish'] = None
                 return
-            try:
-                image.save(path, format='PNG')
-            except OSError as exc:
-                log.exception('保存长截图失败')
-                status.config(text=f'保存失败：{exc}')
-                state['finish'] = None
-                return
-        preview.close()
-        if not complete(image, not save):
-            old_buffer = preview.buffer
-            preview = ScrollPreview(root, first, screen_box, _virtual_bounds(win), _exclude_from_capture)
-            preview.buffer = old_buffer
-            preview.refresh()
-            status.config(text='复制失败，请保存')
-            state['finish'] = None
-            return
-        state['closed'] = True
 
-    def start_composition(save):
-        """PNG decoding and compositing can be expensive; keep Tk responsive."""
+        state['exporting'] = True
+        toolbar.set_exporting(True)
+        action = '保存' if save else '复制'
+        warning = '\n部分固定区域可能残留' if stitch.unresolved else ''
+        toolbar.set_status(f'正在{action}长图…{warning}')
+
+        def export():
+            png = encode_frame(image)
+            if save:
+                write_screenshot_png(path, png)
+            elif not copy_image(image, png=png):
+                return None
+            return png
+
+        def finish_export(png, error):
+            if png is None:
+                state['exporting'] = False
+                toolbar.set_exporting(False)
+                state['finish'] = None
+                toolbar.set_status(f'{action}失败：{error}' if error else '复制失败，请保存')
+                schedule_follow()
+                return
+            state['closed'] = True
+            preview.close()
+            if warning:
+                toolbar.set_status(f'已{action}长图{warning}')
+                root.after(1500, lambda: complete(png, not save))
+            else:
+                complete(png, not save)
+
+        run_background('export', f'{action}长截图', export, finish_export)
+
+    def run_background(job, action, operation, on_done):
+        """结果回到 Tk 线程，后台只持有图像和文件数据。"""
         state['busy'] = True
-        status.config(text='正在生成长图…')
         replies = queue.Queue(maxsize=1)
 
         def work():
             try:
-                replies.put((stitch.image(), ''))
+                replies.put((operation(), None))
             except Exception as exc:
-                log.exception('长截图合成失败')
+                log.exception('%s失败', action)
                 replies.put((None, str(exc)))
 
         def poll():
             if state['closed']:
                 return
             try:
-                image, error = replies.get_nowait()
+                result, error = replies.get_nowait()
             except queue.Empty:
                 root.after(60, poll)
                 return
             state['busy'] = False
+            on_done(result, error)
+
+        threading.Thread(target=work, name=f'vigil-scroll-{job}', daemon=True).start()
+        root.after(60, poll)
+
+    def start_composition(save):
+        toolbar.set_status('正在生成长图…')
+
+        def composed(image, error):
             if error:
                 state['finish'] = None
-                status.config(text=f'长图生成失败：{error}')
-                root.after(120, follow_tick)
+                toolbar.set_status(f'长图生成失败：{error}')
+                schedule_follow()
                 return
             if stitch.unresolved:
                 log.warning('长截图中部分固定区域无法从其他画面恢复，可能出现重复')
-            complete_capture(save, image)
-            if not state['closed']:
-                root.after(120, follow_tick)
+            begin_export(save, image)
+            if state['finish'] is None:
+                schedule_follow()
 
-        threading.Thread(target=work, name='vigil-scroll-compose', daemon=True).start()
-        root.after(60, poll)
+        run_background('compose', '合成长截图', stitch.image, composed)
 
     def follow_tick():
-        if state['closed']:
+        if state['closed'] or state['busy'] or state['limit']:
             return
-        if state['busy']:
-            root.after(300, follow_tick)
+        try:
+            delay = auto.prepare_capture(scroll_target)
+        except OSError as exc:
+            log.info('长截图自动滚动已暂停：%s', exc)
+            pause_auto()
+            toolbar.set_status(str(exc))
+            delay = 0
+        state['busy'] = True
+        if delay:
+            root.after(delay, capture_frame)
+        else:
+            capture_frame()
+
+    def capture_frame():
+        if state['closed']:
             return
         left, top, right, bottom = screen_box
         wx, wy = win.winfo_rootx(), win.winfo_rooty()
@@ -221,35 +294,17 @@ def start_scroll_capture(root, first, screen_box, complete, cancel):
         if preview.needs_hide:
             preview.hide()
             state['preview_hidden'] = True
-        state['busy'] = True
         replies = queue.Queue(maxsize=1)
+        rejected = state['rejected']
 
         def work():
-            image = None
-            try:
-                image = ImageGrab.grab(bbox=screen_box, all_screens=True).convert('RGB')
-                if ImageChops.difference(stitch.previous, image).getbbox() is None:
-                    replies.put(('unchanged', '', None))
-                    return
-                if state['rejected'] is not None and ImageChops.difference(state['rejected'], image).getbbox() is None:
-                    replies.put(('waiting', '', None))
-                    return
-                previous_height = stitch.height
-                stitch.add(image)
-                added = stitch.height - previous_height
-                strip = image.crop((0, image.height - added, image.width, image.height))
-                replies.put(('ok', '', strip))
-            except StitchError as exc:
-                replies.put(('error', str(exc), image))
-            except Exception as exc:
-                log.exception('长截图采集发生异常')
-                replies.put(('error', str(exc), image))
+            replies.put(_capture_sample(stitch, rejected, screen_box))
 
         def poll():
             if state['closed']:
                 return
             try:
-                result, error, rejected = replies.get_nowait()
+                result, error, payload = replies.get_nowait()
             except queue.Empty:
                 root.after(60, poll)
                 return
@@ -260,35 +315,64 @@ def start_scroll_capture(root, first, screen_box, complete, cancel):
             if state['preview_hidden']:
                 preview.show()
                 state['preview_hidden'] = False
+            if result == 'limit':
+                pause_auto()
+                state['limit'] = error
+                state['rejected'] = None
+                log.info('长截图停止采集：%s', error)
+                toolbar.set_status(error)
+                if state['finish'] is not None:
+                    start_composition(state['finish'])
+                return
             if result == 'error':
-                state['rejected'] = rejected
+                state['rejected'] = payload
                 if error != state['last_error']:
                     log.warning('长截图采集或拼接失败：%s', error)
                     state['last_error'] = error
-                status.config(text=f'未拼接：{error}')
+                if state['partial'] is None:
+                    toolbar.set_status(f'未拼接：{error}')
             elif result == 'ok':
+                state['partial'] = None
                 state['rejected'] = None
                 state['last_error'] = None
-                preview.append(rejected)
-                warning = ' · 固定区域请检查' if (stitch.regions[-1] or not stitch.has_fixed_detection) else ''
-                status.config(text=f'滚动页面截取更多内容 · {stitch.frames} 屏{warning}')
-            elif result == 'unchanged' and state['rejected'] is not None:
+                preview.append(payload)
+                warning = '' if stitch.has_fixed_detection else ' · 基础拼接'
+                mode = '正在自动滚动' if auto.is_running else '滚动页面截取更多内容'
+                toolbar.set_status(f'{mode} · {stitch.frames} 屏{warning}')
+            elif result == 'unchanged' and (state['rejected'] is not None or state['partial'] is not None):
+                state['partial'] = None
                 state['rejected'] = None
                 state['last_error'] = None
-                status.config(text='↓ 继续缓慢滚动')
+                toolbar.set_status('↓ 继续缓慢滚动')
             if state['finish'] is not None:
                 if result in ('error', 'waiting'):
+                    save = state['finish']
+                    if state['partial'] is save:
+                        state['partial'] = None
+                        start_composition(save)
+                        return
+                    state['partial'] = save
                     state['finish'] = None
-                    if result == 'waiting':
-                        status.config(text='当前画面未能拼接，请回滚后重试')
+                    action = '保存' if save else '完成'
+                    toolbar.set_status(f'最新画面未拼接，可回滚续拼\n再次点「{action}」导出已拼接部分')
+                    schedule_follow()
+                    return
                 elif state['finish_after_busy']:
                     state['finish_after_busy'] = False
-                    root.after(0, follow_tick)
+                    schedule_follow(0)
                     return
                 else:
                     start_composition(state['finish'])
                     return
-            root.after(120, follow_tick)
+            if auto.is_running:
+                delay, hint = auto.observe(result)
+                if not auto.is_running:
+                    pause_auto()
+                if hint:
+                    toolbar.set_status(hint)
+                schedule_follow(120 if delay is None else delay)
+            else:
+                schedule_follow()
 
         def start_worker():
             if state['closed']:
@@ -302,15 +386,13 @@ def start_scroll_capture(root, first, screen_box, complete, cancel):
         else:
             start_worker()
 
-    icons = _action_icons(win)
-    win._scroll_icons = icons  # Tk 只保存图片名，窗口存活期间需保留 Python 引用。
-    tk.Button(panel, text='保存', command=lambda: finish(True), relief='flat',
-              image=icons['save'], bg='#ffffff', activebackground='#f3f6f9', padx=8).pack(side='left')
-    tk.Button(panel, text='取消', command=stop, relief='flat',
-              image=icons['close'], bg='#ffffff', activebackground='#fee2e2', padx=8).pack(side='left')
-    tk.Button(panel, text='完成', command=lambda: finish(False), relief='flat',
-              image=icons['done'], bg='#ffffff', activebackground='#d1fae5', padx=8).pack(side='left')
-    win.bind('<Escape>', lambda _e: stop())
+    actions = {'save': lambda: finish(True), 'close': stop, 'done': lambda: finish(False)}
+    if sys.platform == 'win32':
+        actions['scroll'] = toggle_auto
+    toolbar = ScrollToolbar(win, actions)
+    win.bind('<Escape>', lambda _event: stop())
+    win.bind('<Return>', lambda _event: finish(False))
+    win.bind('<Control-s>', lambda _event: finish(True))
     win.update_idletasks()
     width, height = win.winfo_reqwidth(), win.winfo_reqheight()
     x, y = control_position(screen_box, (width, height), _virtual_bounds(win))
@@ -321,10 +403,9 @@ def start_scroll_capture(root, first, screen_box, complete, cancel):
     win.geometry(f'{width}x{height}+{x}+{y}')
     win.lift()
     win.update_idletasks()
-    _round_toolbar(win)
     state['capture_excluded'] = _exclude_from_capture(win)
     # Tk/Windows may reset the first geometry when the window is mapped after
     # the other topmost overlays. Reapply it once the mapping has completed.
     win.after_idle(lambda: (win.geometry(f'{width}x{height}+{x}+{y}'), win.lift()))
-    root.after(300, follow_tick)
+    schedule_follow(300)
     return win

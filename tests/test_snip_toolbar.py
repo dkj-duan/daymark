@@ -7,6 +7,7 @@ import importlib.util
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -126,6 +127,34 @@ class ToolbarLayoutTest(unittest.TestCase):
         selected = _build(selected_tool="text", selected_color="#f5b609")
         self.assertNotEqual(idle["image"].tobytes(), hover["image"].tobytes())
         self.assertNotEqual(idle["image"].tobytes(), selected["image"].tobytes())
+
+    def test_hover_reuses_background_without_leaving_highlight(self):
+        def render(hover):
+            return T.build(TOOLS, COLORS, ACTIONS, scale=2.0,
+                           context="none", hover=hover)
+
+        T._panel_background.cache_clear()
+        self.addCleanup(T._panel_background.cache_clear)
+        with patch.object(T.ImageFilter, "GaussianBlur",
+                          wraps=T.ImageFilter.GaussianBlur) as blur:
+            idle = render(None)
+            hovered = render("pin")
+            restored = render(None)
+            self.assertEqual(blur.call_count, 1)
+        self.assertNotEqual(idle["image"].tobytes(), hovered["image"].tobytes())
+        self.assertEqual(idle["image"].tobytes(), restored["image"].tobytes())
+        self.assertEqual(idle["buttons"], restored["buttons"])
+
+    def test_long_capture_caption_keeps_action_hitboxes_stable(self):
+        caption = T.build(('scroll',), (), ('save',), context='none',
+                          caption='长截图 · 向下滚动')
+        warning = T.build(('scroll',), (), ('save',), context='none',
+                          caption='最新画面未拼接\n再次点完成导出已拼接部分')
+        self.assertEqual(caption['h'], T.TB_H)
+        self.assertEqual(caption['buttons'], warning['buttons'])
+        self.assertEqual([button['act'] for button in warning['buttons']],
+                         ['scroll', 'save', 'close', 'done'])
+        self.assertNotEqual(caption['image'].tobytes(), warning['image'].tobytes())
 
     def test_dpi_scale_is_bounded(self):
         scale = T.dpi_scale()
