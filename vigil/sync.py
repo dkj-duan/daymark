@@ -12,8 +12,8 @@
 storage 的纯函数，用表驱动测试覆盖）：
 - 胜出 = max((rev_at, device_id))，LWW；rev_at 是混合逻辑钟，本机时钟被
   NTP 回拨也不会把新写"退回"旧写之前；
-- 跨设备 |Δrev_at| ≤ 120s 且内容不同 → 判并发冲突：远端为准落库，本地版本
-  写进 note_revisions，UI 顶栏提示"已保留旧版本"；
+- 跨设备写入覆盖本机编辑时，用版本历史识别已包含本机编辑的后续版本。
+  无法确认历史时先保存本机旧版本，UI 顶栏提供版本对照入口；
 - 删除是一次普通写（墓碑参与同一 LWW 比较），墓碑永不清理——宁可多存
   几十字节，也不赌"离线机器复活已删笔记"这类经典坑。
 
@@ -27,11 +27,11 @@ import os
 import threading
 
 from .storage import now_ms, to_int
+from .storage.note_lineage import read_ancestry
 
 log = logging.getLogger("vigil.sync")
 
 SNAPSHOT_FORMAT = 3      # 3 = 多了 gh_favs（收藏）；2 = countdowns；1 = 只有笔记/附件/文件
-CONFLICT_WINDOW_MS = 120_000          # 2 分钟内的跨设备互写按"并发冲突"处理
 PROGRESS_STALE_MS = 5 * 60_000
 
 DEFAULT_SYNC = {
@@ -266,13 +266,10 @@ def merge_rows(local_by_uid: dict, remote_rows: list, my_device: str = "",
             continue
         loc_mine = (loc.get("device_id") or "") in ("", my_device)
         rem_mine = (rem.get("device_id") or "") == my_device
-        delta = abs(_lww_key(rem)[0] - _lww_key(loc)[0])
-        concurrent = (delta <= CONFLICT_WINDOW_MS
-                      and loc_mine and not rem_mine
-                      and not same_state
-                      and loc.get("deleted_at") is None
-                      and rem.get("deleted_at") is None)
-        if concurrent:
+        preserve = (content is note_content and loc_mine and not rem_mine
+                    and not same_state and loc.get("deleted_at") is None
+                    and list(_lww_key(loc)) not in read_ancestry(rem.get("ancestry")))
+        if preserve:
             plan["conflicts"].append({"uid": uid, "local": loc, "remote": rem})
         plan["apply"].append(rem)
     return plan
@@ -322,26 +319,8 @@ def is_dirty(storage) -> bool:
     远端只带元数据的 blob 是 upload_state=local / download_state=missing，
     本机没有字节可传，必须和 blob_state_counts 一样加 present 条件。
     """
-    last = int(storage.get_sync_state("last_push_at") or 0)
-    my_device = storage.sync_device_id()
-    with storage._lock:
-        r1 = storage._db.execute(
-            "SELECT COUNT(*) AS n FROM notes WHERE updated_at > ? "
-            "AND (device_id = '' OR device_id = ?)", (last, my_device)).fetchone()
-        r2 = storage._db.execute(
-            "SELECT COUNT(*) AS n FROM blobs WHERE upload_state IN ('local', 'error') "
-            "AND refs > 0 AND download_state = 'present'").fetchone()
-        r3 = storage._db.execute(
-            "SELECT COUNT(*) AS n FROM uploads WHERE updated_at > ? "
-            "AND (device_id = '' OR device_id = ?)", (last, my_device)).fetchone()
-        r4 = storage._db.execute(
-            "SELECT COUNT(*) AS n FROM countdowns WHERE updated_at > ? "
-            "AND (device_id = '' OR device_id = ?)", (last, my_device)).fetchone()
-        r5 = storage._db.execute(
-            "SELECT COUNT(*) AS n FROM gh_favs WHERE updated_at > ? "
-            "AND (device_id = '' OR device_id = ?)", (last, my_device)).fetchone()
-    return (r1["n"] > 0 or r2["n"] > 0 or r3["n"] > 0
-            or r4["n"] > 0 or r5["n"] > 0)
+    last = to_int(storage.get_sync_state("last_push_at"))
+    return storage.has_sync_changes(last, storage.sync_device_id())
 
 
 def run_push(storage, client, cfg: dict) -> dict:
@@ -385,46 +364,48 @@ def run_push(storage, client, cfg: dict) -> dict:
             "bytes": len(data), "key": key}
 
 
+def _pull_snapshot(storage, snap, device):
+    """读取、对照和落库在同一事务内，网络等待留在调用方。"""
+    notes = snap.get("notes") or []
+    countdowns = snap.get("countdowns") or []
+    favorites = snap.get("gh_favs") or []
+    with storage.transaction():
+        local = storage.sync_snapshot_lookup("notes", notes)
+        plan = merge_rows(local, notes, my_device=device)
+        applied, conflicts = apply_merge(storage, plan)
+        storage.append_sync_conflicts(conflicts)
+        local_cd = storage.sync_snapshot_lookup("countdowns", countdowns)
+        cd_rows = merge_rows(local_cd, countdowns, my_device=device, content=countdown_content)["apply"]
+        for row in cd_rows:
+            storage.apply_remote_countdown(row)
+        local_fav = storage.sync_snapshot_lookup("gh_favs", favorites)
+        fav_applied = merge_remote_favorites(storage, favorites, local_fav, device)
+        for attachment in snap.get("attachments") or []:
+            storage.apply_remote_attachment(attachment)
+        storage.merge_remote_blobs(snap.get("blobs") or [])
+        files = storage.merge_remote_uploads(snap.get("uploads") or [])
+    return applied, len(conflicts), len(cd_rows), fav_applied, files
+
+
 def run_pull(storage, client, cfg: dict) -> dict:
     set_progress(kind="pull", phase="list", percent=2)
     device = device_id(storage)
     root = f"{root_prefix(cfg)}/devices"
     keys = [k for k in client.list_keys(root) if k.endswith(".json")]
     others = [k for k in keys if os.path.basename(k)[:-len(".json")] != device]
-    applied = conflict_total = att_changed = cd_applied = fav_applied = 0
+    applied = conflict_total = cd_applied = fav_applied = 0
     files_merged = 0
     for i, key in enumerate(others):
         set_progress(kind="pull", phase="download", percent=int(i * 90 / max(len(others), 1)),
                      message=os.path.basename(key))
         raw = client.get_object(key)
         snap = parse_snapshot(raw)   # 格式过新会抛 SnapshotError，本轮中止不落库
-        # 计划与落库必须连续持锁；否则本机编辑可插在两者之间被旧计划覆盖。
-        with storage.transaction():
-            local = {r["uid"]: r for r in storage.snapshot_rows()["notes"]}
-            plan = merge_rows(local, snap.get("notes") or [], my_device=device)
-            n, infos = apply_merge(storage, plan)
-            storage.append_sync_conflicts(infos)
+        n, conflicts, countdowns, favorites, files = _pull_snapshot(storage, snap, device)
         applied += n
-        conflict_total += len(infos)
-        # 倒数日：同一台设备的快照里一次取本地表，逐条 LWW 落库（冲突不写版本历史，
-        # 字段少且没有正文，远端为准就够；两边的编辑冲突会自然以时间新者胜）
-        local_cd = {r["uid"]: r for r in storage.snapshot_rows()["countdowns"]}
-        for c in snap.get("countdowns") or []:
-            plan_cd = merge_rows(local_cd, [c], my_device=device, content=countdown_content)
-            for row in plan_cd["apply"]:
-                storage.apply_remote_countdown(row)
-                local_cd[row["uid"]] = row
-                cd_applied += 1
-        # 收藏按 repo 合并；冲突策略与倒数日一致——远端更新者胜，不做版本历史
-        if snap.get("gh_favs"):
-            local_fav = {r["repo"]: r for r in storage.snapshot_rows()["gh_favs"]}
-            fav_applied += merge_remote_favorites(
-                storage, snap["gh_favs"], local_fav, device)
-        for a in snap.get("attachments") or []:
-            storage.apply_remote_attachment(a)
-            att_changed += 1
-        storage.merge_remote_blobs(snap.get("blobs") or [])
-        files_merged += storage.merge_remote_uploads(snap.get("uploads") or [])
+        conflict_total += conflicts
+        cd_applied += countdowns
+        fav_applied += favorites
+        files_merged += files
     enqueue_missing_downloads(storage, cfg)
     t = now_ms()
     storage.set_sync_state("last_pull_at", t)

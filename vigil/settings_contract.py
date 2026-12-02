@@ -173,6 +173,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "memory": {
         "screen_enabled": False,       # 屏幕截存总开关（默认关：全屏截图+OCR 很吃 CPU）
+        "capture_scope": "desktop",    # desktop = 所有屏幕，window = 仅当前窗口
         "activity_enabled": False,     # 时间追踪总开关（默认关：两项采集都由用户按需开启）
         "paused": False,               # 一键暂停（应急/隐私，两项采集都停）
         "interval_sec": 120,           # 截屏间隔 2-300 秒（默认 2 分钟：OCR 单帧数秒，太密追不上）
@@ -678,6 +679,7 @@ def memory_view(stored: dict | None) -> dict:
             excluded.append(s)
     return {
         "screen_enabled": bool(raw.get("screen_enabled", False)),
+        "capture_scope": "window" if raw.get("capture_scope") == "window" else DEFAULTS["memory"]["capture_scope"],
         "activity_enabled": bool(raw.get("activity_enabled", False)),
         "paused": bool(raw.get("paused")),
         "interval_sec": _clamp_field(raw, "interval_sec", 2, 300, 120),

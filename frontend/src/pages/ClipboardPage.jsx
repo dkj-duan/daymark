@@ -4,7 +4,7 @@ import SearchInput from '../components/SearchInput.jsx';
 import {
   CopyOutlined, DeleteOutlined, FileOutlined, FileTextOutlined,
   PictureOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SearchOutlined,
-  SnippetsOutlined, VideoCameraOutlined,
+  InboxOutlined, SnippetsOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
@@ -82,7 +82,7 @@ const dirName = (p) => {
  * 单条剪贴板记录：一行一条——左缩略图 / 中内容 / 右元信息。
  * 文本直接两行预览当主内容；图片文件露文件名 + 文件夹；位图截图露尺寸。
  */
-function ClipCard({ it, onCopy, onPin, onDelete, onRead }) {
+function ClipCard({ it, onCopy, onPin, onDelete, onRead, onCollect }) {
   const names = fileNames(it);
   const thumb = !!it.file;
   const isText = it.kind === 'text';
@@ -95,6 +95,9 @@ function ClipCard({ it, onCopy, onPin, onDelete, onRead }) {
       <div className="clip-acts" onClick={(e) => e.stopPropagation()}>
         <Tooltip title="复制到剪贴板">
           <Button size="small" type="text" icon={<SnippetsOutlined />} onClick={() => onCopy(it)} />
+        </Tooltip>
+        <Tooltip title="存入收件箱">
+          <Button size="small" type="text" icon={<InboxOutlined />} aria-label="存入收件箱" onClick={() => onCollect(it)} />
         </Tooltip>
         <Tooltip title={it.pinned ? '取消置顶' : '置顶'}>
           <Button
@@ -302,6 +305,13 @@ export default function ClipboardPage({ initialQ = '' }) {
     }
   };
 
+  const collectItem = async (it) => {
+    try {
+      await api('POST', '/api/inbox', { source: 'clipboard', ids: [it.id] });
+      message.success('已存入收件箱');
+    } catch (error) { message.error(error.message); }
+  };
+
   const deleteItem = async (it) => {
     try {
       await api('DELETE', `/api/clipboard/${it.id}`);
@@ -409,6 +419,7 @@ export default function ClipboardPage({ initialQ = '' }) {
                     it={it}
                     onCopy={copyItem}
                     onPin={pinItem}
+                    onCollect={collectItem}
                     onDelete={deleteItem}
                     onRead={setReader}
                   />

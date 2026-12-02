@@ -1,8 +1,9 @@
-/* SSH 终端页（ssh- 前缀）：FinalShell 式纵向舞台。
+/* SSH 终端页（ssh- 前缀）。
    结构：顶栏页签 → 终端（弹性）→ 命令栏 → 底部通栏坞（信息/文件/命令/转发）
    + 右侧 AI 常驻栏。铁律：固定视口高度、无全局滚动——内部各自滚动。 */
 
 .page-screen.ssh-screen {
+  --ssh-ai-width: clamp(345px, 34%, 424px);
   position: relative;
   height: 100%;
   min-height: 0;
@@ -34,7 +35,7 @@
   width: 100%;
   height: min(42vh, 440px);
   min-height: 200px;
-  max-height: 62%;
+  max-height: 52%;
   display: flex;
   flex-direction: column;
   background: var(--card, #fff);
@@ -65,7 +66,7 @@
   transform: translateX(-50%);
   border-radius: 2px;
   background: var(--soft-border, rgba(128, 128, 128, 0.3));
-  opacity: 0;
+  opacity: .65;
   transition: opacity var(--dur-fast) var(--ease);
 }
 .ssh-panel:hover .ssh-dock-resizer::after,
@@ -77,6 +78,7 @@
    ③ 展开——页签栏 + 面板（高度可拖）。
    页签栏常驻是为了不再需要「去右上角找开关」那种反直觉操作。 */
 .ssh-screen.no-dock .ssh-panel { display: none; }
+.ssh-screen.term-focused :is(.ssh-panel, .ssh-cmdbar-slot) { display: none; }
 .ssh-screen.dock-collapsed .ssh-panel {
   height: auto;
   min-height: 0;
@@ -185,9 +187,10 @@
 .ssh-topbar {
   flex: none;
   display: flex;
-  align-items: flex-end;
-  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
-  background: var(--bg);
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 12px 12px 0 0;
+  background: var(--surface-2);
 }
 .ssh-tab-list {
   flex: 1;
@@ -195,7 +198,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 8px 6px 6px 10px;
+  padding: 5px 8px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -212,21 +215,49 @@
 /* .ssh-toolbar / -sep 已随「工具按钮进统一页头 acts」删除；
    顶部只剩标签页，动效与选中态沿用标签自身规则 */
 .ssh-cmdbar-slot { flex: none; }
+.ssh-screen:not(.no-dock) .ssh-main > :is(.ssh-term-area, .ssh-cmdbar-slot, .ssh-panel, .ssh-term-search) {
+  border-inline: 1px solid var(--border);
+}
+.ssh-workspace-tools {
+  flex: none; display: flex; align-items: center; gap: 2px; margin-inline: 0 6px;
+  padding-inline-start: 6px; border-inline-start: 1px solid var(--border);
+}
+.ssh-workspace-tools .ant-btn { color: var(--text2); }
+.ssh-workspace-tools .ant-btn[aria-pressed="true"],
+.ssh-workspace-tools .ant-btn[aria-expanded="true"] { color: var(--primary); background: var(--primary-weak); }
+.ssh-term-search {
+  flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  padding: 5px 8px; background: var(--card); border-bottom: 1px solid var(--border);
+}
+.ssh-term-search .ant-input-affix-wrapper { flex: 1 1 160px; max-width: 380px; }
+.ssh-term-search-count {
+  min-width: 58px; color: var(--text2); padding-inline: 4px; font-size: 11px;
+  text-align: center; font-variant-numeric: tabular-nums;
+}
 
 .ssh-tab {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 11px;
+  gap: 3px;
+  padding: 3px 4px;
   border-radius: 8px;
   font-size: 12.5px;
   color: var(--text3);
-  cursor: pointer;
   background: transparent;
   white-space: nowrap;
   user-select: none;
   flex: none;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.ssh-tab-select, .ssh-tab .x {
+  border: 0; background: transparent; color: inherit; font: inherit;
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  border-radius: 5px; padding: 2px 5px;
+}
+.ssh-tab-select .t { max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+.ssh-tab.connecting { padding-inline: 8px; }
+.ssh-tab :is(.ssh-tab-select, .x):focus-visible, .ssh-fm-sort:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: -1px;
 }
 .ssh-tab:hover { background: var(--hover, #f5f6f8); color: var(--text2); }
 .ssh-tab.on {
@@ -249,14 +280,11 @@
 .ssh-tab-dot.pulse { background: var(--primary, #2563eb); animation: sshPulse 1.1s var(--ease) infinite; }
 .ssh-tab .x {
   font-size: 10px;
-  opacity: 0;
-  padding: 3px;
-  margin-right: -4px;
-  border-radius: 5px;
+  opacity: .55;
   transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
-.ssh-tab:hover .x, .ssh-tab.on .x { opacity: 0.5; }
-.ssh-tab .x:hover { opacity: 1; background: var(--hover, rgba(128, 128, 128, 0.12)); color: var(--text); }
+.ssh-tab:is(:hover, .on) .x, .ssh-tab .x:focus-visible { opacity: .9; }
+.ssh-tab .x:hover { opacity: 1; background: var(--hover); color: var(--text); }
 
 /* ---------- 坞「服务器」页签：搜索 / 分组树 / 最近连接 ---------- */
 .ssh-rail-search {
@@ -428,6 +456,11 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   display: flex;
   background: var(--term-bg);
   transition: background-color var(--dur-slow) var(--ease);
+}
+.ssh-screen:not(.no-dock) .ssh-term-area { min-height: 128px; }
+@media (max-height: 720px) {
+  .ssh-screen:not(.no-dock) .ssh-term-area { min-height: 88px; }
+  .ssh-screen:not(.dock-collapsed) .ssh-panel { min-height: 140px; max-height: 44%; }
 }
 .ssh-term-area .ssh-term {
   display: none;
@@ -713,6 +746,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 
 /* ---------- SFTP 面板（右坞「SFTP」页签体） ---------- */
 .ssh-sftp-pane {
+  container: sftp-pane / inline-size;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -721,38 +755,12 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .ssh-sftp-pane .ssh-grp { padding-left: 4px; }
 
-/* 搜索过滤 + 路径直达 */
-.ssh-sftp-filterbar {
-  flex: none;
-  margin-top: 4px;
-  padding: 4px 8px;
-  border-radius: 7px;
-  background: var(--surface-2, #f7f8fa);
-  color: var(--text3);
-  font-size: 11.5px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.ssh-sftp-filterbar button {
-  border: none;
-  background: transparent;
-  color: var(--primary, #2563eb);
-  font: inherit;
-  cursor: pointer;
-  padding: 0;
-}
-
 .ssh-sftp-crumbs {
-  flex: none;
+  flex: 1; min-width: 0;
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
   gap: 2px;
-  padding: 5px 8px;
-  border-radius: 8px;
-  background: var(--surface-2, #f7f8fa);
   font-size: 12px;
   overflow-x: auto;
   overflow-y: hidden;
@@ -941,25 +949,13 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   margin: 1px 0;
   border-color: var(--soft-border, rgba(128, 128, 128, 0.12));
 }
-.ssh-sftp-create-hint {
-  margin-top: 8px;
-  font-size: 11.5px;
-  color: var(--text3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ssh-fm-target {
+  margin-bottom: 14px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); color: var(--text2); overflow-wrap: anywhere;
+  font: 12px/1.5 ui-monospace, Consolas, monospace;
 }
-
-/* 重命名 / 修改权限弹窗 */
-.ssh-sftp-rename-src,
-.ssh-sftp-chmod .chmod-target {
-  margin-bottom: 8px;
-  font-size: 12px;
-  color: var(--text2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.ssh-fm-field { display: grid; gap: 5px; color: var(--text2); font-size: 13px; }
+.ssh-fm-field-error { margin: 6px 0 0; color: var(--red); font-size: 12px; }
 .ssh-sftp-chmod .chmod-cur {
   margin-bottom: 10px;
   font-size: 12px;
@@ -973,16 +969,15 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   color: var(--text2);
 }
 .ssh-sftp-chmod .chmod-group {
-  margin-bottom: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px; align-items: center;
+  margin-bottom: 6px; padding: 8px 10px;
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 .ssh-sftp-chmod .grp-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--text2);
-  margin-bottom: 4px;
 }
 .ssh-sftp-chmod .grp-checks {
   display: flex;
@@ -1043,10 +1038,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   width: var(--eyt-size, 44px);
   height: var(--eyt-size, 44px);
 }
-.ssh-ai-avatar .eyt {
-  width: var(--eyt-size, 30px);
-  height: var(--eyt-size, 30px);
-}
 .ssh-ai-fab:hover { transform: translateY(-2px) scale(1.04); }
 .ssh-ai-fab.dragging:hover { transform: none; }
 
@@ -1065,18 +1056,19 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-ai-panel {
   position: relative;
   flex: none;
-  width: 384px;
+  width: var(--ssh-ai-width);
   height: 100%;
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--card, #fff);
-  border-left: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  border: 1px solid var(--border);
+  border-radius: 12px;
   overflow: hidden;
   transition: width var(--dur-slow) var(--ease-out),
               opacity var(--dur) var(--ease-out),
-              visibility 0s linear var(--dur-slow) var(--ease);
+              visibility 0s;
 }
 /* 满高舞台：内容区别再整页滚动/留白边，否则开合 AI 栏会把高度链搅乱 */
 .app-content:has(.ssh-screen),
@@ -1091,7 +1083,13 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .ssh-ai-panel:not(.open) {
   width: 0; opacity: 0; visibility: hidden; pointer-events: none;
-  border-left: none;
+  border-color: transparent; border-width: 0;
+  transition-delay: 0s, 0s, var(--dur-slow);
+}
+.ssh-ai-panel.open { visibility: visible; margin-inline-start: 10px; }
+@media (max-width: 1100px) {
+  .ssh-ai-panel { position: absolute; inset: 0 0 0 auto; z-index: 25; }
+  .ssh-ai-panel.open { width: min(100%, 400px); margin-inline-start: 0; box-shadow: var(--shadow-3); }
 }
 
 .ssh-ai-head {
@@ -1103,18 +1101,16 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   user-select: none;
 }
 .ssh-ai-avatar {
-  flex: none; width: 34px; height: 34px;
-  border-radius: 11px; display: grid; place-items: center;
-  background: transparent;   /* target: white rounded-square body, no gradient ring */
+  flex: none; width: 32px; height: 32px;
+  border-radius: 9px; display: grid; place-items: center;
+  background: var(--primary-weak); color: var(--primary); font-size: 17px;
 }
-.ssh-ai-avatar .eyt { width: var(--eyt-size, 30px); height: var(--eyt-size, 30px); }
 .ssh-ai-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .ssh-ai-title b { font-size: 13px; font-weight: 700; }
 .ssh-ai-title span {
   font-size: 10.5px; color: var(--text3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.ssh-ai-head .ant-checkbox-wrapper { font-size: 11px; color: var(--text3); }
 .ssh-ai-head .ant-btn { border-radius: 7px; color: var(--text3); }
 .ssh-ai-head .ant-btn:hover { color: var(--text); background: var(--hover); }
 
@@ -1128,14 +1124,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .bubble-row { display: flex; gap: 8px; align-items: flex-end; }
 .bubble-row.user { justify-content: flex-end; }
-.bubble-row.assistant .bub-avatar {
-  flex: none; width: 30px; height: 30px;
-  border-radius: 9px; display: grid; place-items: center;
-  background: var(--surface-2, rgba(128, 128, 128, 0.08));
-}
-.bubble-row.assistant .bub-avatar .eyt {
-  width: var(--eyt-size, 24px); height: var(--eyt-size, 24px);
-}
 /* 气泡：助手侧放宽到 84%（384px 栏里长句子少折两三行，是「更流畅」的主要来源）；
    助手侧留出头像 30 + gap 8，故实际可用约 84%。用户侧仍是 78%——
    短句右对齐时太宽反而失去「一句话」的形态。`overflow-wrap: anywhere` 保留不动。 */
@@ -1156,7 +1144,9 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .bubble-row.user .txt { white-space: pre-wrap; }
 .bubble-row.assistant .bubble {
-  background: var(--surface-2, rgba(128, 128, 128, 0.07));
+  max-width: 100%; min-width: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   color: var(--text);
   border-bottom-left-radius: 5px;
 }
@@ -1240,112 +1230,76 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .dot-pulse i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes aiPulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 
-/* 欢迎与 chips */
+/* 会话空态与底部输入区 */
 .ssh-ai-welcome {
-  display: flex; flex-direction: column; align-items: center;
-  gap: 6px; padding: 22px 16px; text-align: center; color: var(--text3);
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
+  padding: 12px 2px; color: var(--text);
 }
-.ssh-ai-welcome .icon { font-size: 40px; }
-.ssh-ai-welcome p { font-size: 14px; font-weight: 700; color: var(--text); margin: 2px 0 0; }
-.ssh-ai-welcome span { font-size: 12px; line-height: 1.8; max-width: 300px; }
-/* 快捷提问行（空会话时出现）：它是 `.ssh-ai-panel` 的**第 3 个直接子项**，
-   夹在可伸缩的 `.ssh-ai-list` 与钉底的 `.ssh-ai-input` 之间。
-   这里必须显式 `flex: none`：不写就是 CSS 默认的 `flex: 0 1 auto`
-   （`flex-shrink: 1`），空间紧张时它会被压扁，而屏内是 `flex-wrap` 的按钮，
-   内容不会跟着缩、只会溢出自己的盒子 → 视觉上压住下面的输入区，再叠加
-   面板的 `overflow: hidden`，底部就表现为「半截文字压在窗口水印上」。
-   （`.ssh-ai-head` / `.ssh-ai-input` 早就写了 `flex: none`，唯独这里漏了。）
-   同时把「换行两行」改成**一行横向滚动**：384px 里 6 个问题排两行要 ~62px，
-   收成一行约 31px，直接省下 31px 给消息流——与工具行同一套做法，
-   既不隐藏任何提问入口，也不缩字号。 */
-.ssh-ai-chips {
-  flex: none;
-  display: flex; flex-wrap: nowrap; gap: 6px;
-  padding: 0 14px 10px;
-  overflow-x: auto; overflow-y: hidden;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+.ssh-ai-welcome .icon {
+  display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px;
+  background: var(--primary-weak); color: var(--primary); font-size: 21px;
 }
-.ssh-ai-chips button {
-  flex: none; white-space: nowrap;
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.2));
-  background: none; cursor: pointer;
-  border-radius: 999px; padding: 5px 12px;
-  font-size: 11.5px; color: var(--text3);
-  transition: all var(--dur-fast) var(--ease);
+.ssh-ai-welcome p { font-weight: 700; margin: 0; }
+.ssh-ai-starters {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; gap: 6px;
 }
-.ssh-ai-chips button:hover:not(:disabled) {
-  color: var(--primary); border-color: var(--primary);
-  background: var(--primary-weak, rgba(59, 130, 246, 0.08));
+.ssh-ai-starters .ant-btn {
+  height: auto; min-height: 33px; padding: 4px 7px; white-space: normal; font-size: 11px;
 }
-.ssh-ai-chips button:disabled { opacity: 0.5; cursor: default; }
-
-/* 输入区（CommandBar 液体输入条）——面板里**最不能被裁**的一段。
-   面板的直接子项共 4 个，**全部**显式 `flex: none`（head 55 / list / chips 23 /
-   input 144，高度为 Chromium 实测值，900px 视口）：剩余高度整块给
-   `.ssh-ai-list`（`flex: 1; min-height: 0`），所以「内容多了先压列表、
-   绝不反推下段固定项」这条链是闭合的——面板 `overflow: hidden` 下若真有一段
-   超预算，被裁的只会是可滚动的列表，输入区永远完整。
-   `max-height: 100%` 是双保险：将来若有人给某个子项加内边距把它顶高，
-   它会先撑到面板高度再自己内部收，而不是溢出到面板外被裁。
-   注：`.ssh-ai-input` 自身**不设** overflow，否则 Popover/液态发送键会被切。 */
 .ssh-ai-input {
-  flex: none;
-  flex-basis: auto;
-  max-height: 100%;
-  padding: 10px 12px 12px;
-  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
-  background: var(--card, #fff);   /* 与面板同色：列表滚上来时不透字 */
+  flex: none; padding: 8px 10px 10px;
+  background: var(--card); border-top: 1px solid var(--border);
 }
-/* goo 的填充就是 --card，与面板同色——给一块略深的凹槽当
-   「地面」，液体 bar 才读得出来。这是刻意设计，别推翻：
-   这里只把凹槽**内缩 1px 并加一圈极淡的内描边**，让「地面」的边界
-   读得更清楚（原来凹槽与面板同宽，边缘几乎看不出来，液体条的
-   起始位置因此显得飘）。颜色全走令牌，深浅两主题自动对齐。 */
-.ssh-ai-input .cmd-root {
-  background: var(--surface-2, rgba(128, 128, 128, 0.06));
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
-  border-radius: 999px;
-  padding: 6px 7px;
-  transition: border-color var(--dur-fast) var(--ease),
-              background var(--dur-fast) var(--ease);
+.ssh-ai-composer {
+  display: flex; flex-direction: column; min-width: 0; padding: 6px 7px 5px;
+  border: 1px solid var(--border); border-radius: 11px; background: var(--surface-2);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
-/* 聚焦时凹槽微微加深 + 描边提亮：这一栏是「正在输入」的唯一反馈 */
-.ssh-ai-input .cmd-root:focus-within {
-  border-color: var(--primary);
-  background: var(--surface-3, rgba(128, 128, 128, 0.09));
+.ssh-ai-composer:focus-within { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-weak); }
+.ssh-ai-composer textarea {
+  width: 100%; min-height: 47px; max-height: 132px; padding: 5px 6px;
+  border: 0; outline: none; resize: none; field-sizing: content;
+  background: transparent; color: var(--text); font: inherit; font-size: 13px; line-height: 1.5;
 }
-/* 提示行：**只允许整行显示或整行不显示，绝不允许半截**。
-   它是输入区最后一行，一旦被压就会变成截图里那种「半行文字压在窗口水印上」。
-   三道闸：
-   ① `flex: none` + 固定高度（显式 16px，不随窗口变——只要它是固定高度，
-      就永远不会出现「高度够放 12px 却渲染出 5px」的半截状态）；
-   ② 矮窗口按两档 media 直接 `display: none` 整行摘掉（宁可没有）；
-   ③ `overflow: hidden` 兜底——`display: none` 之外任何意外都只裁这一行，
-      不会把上面的输入条一起推出去。 */
-.ssh-ai-hint {
-  flex: none;
-  height: 16px;
-  margin-top: 6px;
-  overflow: hidden;
-  font-size: 10.5px; line-height: 16px; color: var(--text3);
-  text-align: center;
-  white-space: nowrap; text-overflow: ellipsis;
+.ssh-ai-composer textarea::placeholder { color: var(--text3); }
+.ssh-ai-attachments, .ssh-ai-composer-actions {
+  display: flex; align-items: center; gap: 4px; min-width: 0;
 }
-/* 矮窗口：先收提示行（信息量最低），保住输入条与工具行。
-   阈值的来由：900 是设计基准高度；768 = head 55 + 工具行 31 + 输入区 165
-   + 列表最小可读 240 + SSH 页自身占的 ~277，再往下就到「列表只剩一两行」，
-   那时提示行的 22px 比它值钱。 */
-@media (max-height: 780px) {
-  .ssh-ai-hint { display: none; }
+.ssh-ai-attachments { flex-wrap: wrap; padding: 1px 3px 5px; }
+.ssh-ai-attachment {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0;
+  padding: 2px 4px 2px 6px; border-radius: 6px; background: var(--primary-weak);
+  color: var(--primary); font-size: 11px; line-height: 1.35;
 }
-/* 更矮：列表已经很局促，连凹槽与工具行间距也一并收紧，把高度让给消息流 */
+.ssh-ai-attachment > span:not(.anticon) {
+  max-width: 165px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ssh-ai-attachment button {
+  display: grid; place-items: center; flex: none; width: 17px; height: 17px; padding: 0;
+  border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; font-size: 9px;
+}
+.ssh-ai-attachment button:hover { background: var(--border); }
+.ssh-ai-screen-toggle {
+  min-height: 22px; padding: 2px 6px; border: 1px solid transparent; cursor: pointer;
+}
+.ssh-ai-screen-toggle[data-attached="false"] {
+  border-color: var(--border); background: var(--card); color: var(--text2);
+}
+.ssh-ai-screen-toggle[data-attached="false"]:hover { border-color: var(--primary); color: var(--primary); }
+.ssh-ai-screen-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.ssh-ai-screen-remove { margin-inline-start: 1px; font-size: 9px; }
+.ssh-ai-composer-actions { padding: 5px 1px 0; border-top: 1px solid var(--border); }
+.ssh-ai-composer-hint { flex: 1; min-width: 0; padding-inline: 3px; color: var(--text3); font-size: 10.5px; }
+.ssh-ai-composer .ssh-ai-send { margin-inline-start: auto; border-radius: 7px; white-space: nowrap; }
+.ssh-ai-context-picker {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+  width: min(288px, calc(100vw - 46px)); max-width: 100%; font-size: 12px;
+}
+.ssh-ai-context-picker > label:not(.ant-checkbox-wrapper) { margin-top: 2px; color: var(--text2); }
+.ssh-ai-context-picker .ssh-ai-filepop { width: 100%; }
 @media (max-height: 640px) {
-  .ssh-ai-input { padding: 8px 10px 8px; }
-  .ssh-ai-input .cmd-root { padding: 5px 6px; }
-  .ssh-ai-tools { margin-bottom: 4px; }
+  .ssh-ai-composer-hint { visibility: hidden; }
+  .ssh-ai-input { padding: 6px 8px 8px; }
 }
 
 /* 会话列表（历史）换皮 */
@@ -1372,8 +1326,8 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   overflow: hidden;
 }
 .ssh-ai-hist-item .pick span { font-size: 11px; color: var(--text3); }
-.ssh-ai-hist-item .ant-btn { display: none; }
-.ssh-ai-hist-item:hover .ant-btn { display: inline-flex; }
+.ssh-ai-hist-item .ant-btn { opacity: .7; }
+.ssh-ai-hist-item:is(:hover, :focus-within) .ant-btn { opacity: 1; }
 .ssh-ai-hist-empty {
   padding: 36px 12px; text-align: center; font-size: 12.5px; color: var(--text3);
 }
@@ -1891,28 +1845,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   from { background-position: 0 0; }
   to { background-position: 28px 0; }
 }
-/* 每个 chip 不许被压扁：横向滚动的前提是 flex 子项 `flex: none`，
-   否则它们会先尝试收缩、文字换行，反而长高成两行。 */
-.ssh-ai-tools .chip {
-  flex: none;
-  display: inline-flex; align-items: center; gap: 4px;
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, .2));
-  background: transparent; color: var(--text2);
-  font-size: 11px; line-height: 1; padding: 5px 9px; border-radius: 999px;
-  cursor: pointer; white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
-              border-color var(--dur-fast) var(--ease);
-}
-.ssh-ai-tools .chip:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-.ssh-ai-tools .chip:disabled { opacity: .45; cursor: not-allowed; }
-.ssh-ai-tools .chip.on {
-  background: var(--primary-weak); border-color: transparent;
-  color: var(--primary); font-weight: 600;
-}
-/* 键盘可达性：横向滚动容器里 Tab 到屏幕外的 chip 要能自己滚进来 */
-.ssh-ai-tools .chip:focus-visible {
-  outline: 2px solid var(--primary); outline-offset: 1px;
-}
 .ssh-ai-filepop { display: flex; gap: 6px; width: 320px; }
 .ssh-ai-filepop .ant-input { flex: 1; min-width: 0; }
 
@@ -1962,7 +1894,8 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .code-head .run-st.err { color: var(--red, #dc2626); }
 
 /* ---- AI 视野预览弹层（透明化：AI 这次会看到什么） ---- */
-.ssh-ai-ctx { width: 360px; max-height: 320px; overflow-y: auto; }
+.ssh-ai-ctx { width: min(360px, calc(100vw - 46px)); max-height: 320px; overflow-y: auto; }
+.ssh-ai-ctx > strong { display: block; margin-bottom: 8px; }
 .ssh-ai-ctx .ctx-sec { margin-bottom: 8px; }
 .ssh-ai-ctx .ctx-sec b {
   display: block; font-size: 11px; color: var(--text3); margin-bottom: 3px;
@@ -1990,7 +1923,8 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   box-shadow: var(--shadow-2, 0 10px 28px rgba(0, 0, 0, .16));
   font-size: 12px;
 }
-.ssh-ai-alert.shift { right: 402px; }   /* AI 栏展开时让开右栏 */
+.ssh-ai-alert.shift { right: calc(var(--ssh-ai-width) + 15px); }
+@media (max-width: 1100px) { .ssh-ai-alert.shift { display: none; } }
 .ssh-ai-alert .txt { min-width: 0; color: var(--text); }
 .ssh-ai-alert .txt em {
   display: block; margin-top: 2px; font-style: normal; font-size: 10.5px;
@@ -2027,26 +1961,42 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-fm-bar {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding-bottom: 8px;
   min-width: 0;
 }
-.ssh-fm-bar .ssh-sftp-crumbs { flex: 1; min-width: 0; }
+.ssh-fm-address {
+  flex: 1 1 210px; min-width: min(150px, 100%); display: flex; align-items: center; gap: 3px;
+  min-height: 32px; padding: 2px 3px 2px 7px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+}
+.ssh-fm-address:focus-within { border-color: var(--primary); }
+.ssh-fm-address-icon { flex: none; color: var(--text3); margin-inline: 1px; }
+.ssh-fm-address .ant-input-affix-wrapper {
+  flex: 1; min-width: 0; background: transparent; padding: 1px 4px;
+}
+.ssh-fm-address .ant-input { font-size: 12px; }
+.ssh-fm-address > .ant-btn { flex: none; color: var(--text2); }
 .ssh-fm-acts {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
-.ssh-fm-acts .divider {
-  width: 1px;
-  height: 16px;
-  margin: 0 4px;
-  background: var(--soft-border, rgba(128, 128, 128, 0.2));
+.ssh-fm-acts .ant-btn { border-radius: 7px; }
+.ssh-fm-acts .anticon-down { font-size: 9px; color: var(--text3); }
+.ssh-fm-error {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 2px 8px; margin-bottom: 6px; border-radius: 7px;
+  background: var(--surface-2); color: var(--red); font-size: 12px;
 }
-.ssh-fm-search { width: 216px; }
-.ssh-fm-search.ant-input-affix-wrapper { border-radius: 8px; font-size: 12.5px; }
+.ssh-fm-sort {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0;
+  border: 0; border-radius: 4px; padding: 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; white-space: nowrap; cursor: pointer;
+}
+.ssh-fm-sort:is(:hover, .on) { color: var(--primary); }
 
 .ssh-fm-body {
   flex: 1;
@@ -2152,7 +2102,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-fm-thead,
 .ssh-fm-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 92px 88px 104px 92px 60px;
+  grid-template-columns: minmax(0, 1fr) 92px 88px 104px 92px;
   align-items: center;
   gap: 6px;
   padding: 0 10px;
@@ -2169,8 +2119,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-fm-rows { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 3px 0; }
 /* 行菜单的冒泡截断层：只截事件、不参与布局（display:contents 让它没有盒子） */
 .ssh-fm-rowwrap { display: contents; }
-/* 行菜单的冒泡截断层：只截事件、不参与布局（display:contents 让它没有盒子） */
-.ssh-fm-rowwrap { display: contents; }
 .ssh-fm-row {
   height: 30px;
   border-radius: 6px;
@@ -2180,6 +2128,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   transition: background var(--dur-fast) var(--ease);
 }
 .ssh-fm-row:hover { background: var(--surface-2); }
+.ssh-fm-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .ssh-fm-row.act { background: var(--primary-weak); }
 .ssh-fm-row.act .c-name .nm { color: var(--primary); font-weight: 600; }
 .ssh-fm-row .c-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -2244,43 +2193,15 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   font-family: ui-monospace, Consolas, monospace;
   white-space: nowrap;
 }
-.ssh-fm-row .c-acts {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0;
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease);
+.ssh-fm-selection {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 4px 10px; flex-wrap: wrap; min-height: 36px; padding: 4px 9px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
 }
-.ssh-fm-row:hover .c-acts,
-.ssh-fm-row.act .c-acts { opacity: 1; }
-.ssh-fm-row .c-acts .ant-btn { padding-inline: 4px; }
-
-/* 面板状态条：当前路径 · 项数 · 选中详情 */
-.ssh-fm-status {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-top: 6px;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--text3);
-}
-.ssh-fm-status .p {
-  max-width: 46%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: ui-monospace, Consolas, monospace;
-}
-.ssh-fm-status .spacer { flex: 1; }
-.ssh-fm-status .sel {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text2);
-}
+.ssh-fm-selection-info { flex: 1; display: flex; align-items: baseline; gap: 8px; min-width: 110px; }
+.ssh-fm-selection-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.ssh-fm-selection-info span { color: var(--text3); font-size: 11px; white-space: nowrap; }
+.ssh-fm-selection-actions { display: flex; margin-inline-start: auto; align-items: center; gap: 4px; }
 
 /* ---------- 页面底部状态栏（连接 / 目录 / 快捷键） ---------- */
 .ssh-statusbar {
@@ -2294,6 +2215,9 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   background: var(--bg);
   font-size: 11px;
   color: var(--text3);
+}
+.ssh-screen:not(.no-dock) .ssh-statusbar {
+  border: 1px solid var(--border); border-radius: 0 0 12px 12px; background: var(--surface-2);
 }
 .ssh-statusbar .sb-dot {
   flex: none;
@@ -2334,11 +2258,24 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 /* 窄屏：目录树让位（终端优先） */
 @media (max-width: 1180px) {
   .ssh-fm-tree-wrap { width: 168px; }
-  .ssh-fm-search { width: 160px; }
   .ssh-fm-thead,
-  .ssh-fm-row { grid-template-columns: minmax(0, 1fr) 84px 76px 96px 40px; }
+  .ssh-fm-row { grid-template-columns: minmax(0, 1fr) 70px 68px 84px; }
   .ssh-fm-thead .c-mode,
   .ssh-fm-row .c-mode { display: none; }
+}
+
+/* AI 助手展开时，按文件面板自己的宽度排版，给文件名留下空间。 */
+@container sftp-pane (max-width: 850px) {
+  .ssh-fm-tree-wrap { width: min(160px, 26%); }
+  .ssh-fm-thead, .ssh-fm-row { grid-template-columns: minmax(0, 1fr) 64px 72px 88px; }
+  .ssh-fm-thead .c-mode, .ssh-fm-row .c-mode { display: none; }
+}
+@container sftp-pane (max-width: 640px) {
+  .ssh-fm-thead, .ssh-fm-row { grid-template-columns: minmax(0, 1fr) 64px 86px; }
+  .ssh-fm-thead .c-type, .ssh-fm-row .c-type { display: none; }
+}
+@container sftp-pane (max-width: 460px) {
+  .ssh-fm-tree-wrap { display: none; }
 }
 
 /* 信息页签窄屏：先并到两栏（连接+统计同行、系统卡换行），再窄就单列 */
@@ -2355,26 +2292,39 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 
 /* ---------- 远端文件内置编辑器（双击 SFTP 文件打开，Ctrl+S 写回） ---------- */
 .ssh-edit-loading { padding: 40px 0; text-align: center; color: var(--text2); }
-.ssh-edit-error { padding: 18px 4px; color: var(--text2); }
-.ssh-edit-error p { margin: 0 0 8px; }
+.ssh-edit-title { display: flex; gap: 9px; align-items: baseline; padding-inline-end: 22px; overflow-wrap: anywhere; }
+.ssh-edit-title .anticon { color: var(--primary); flex: none; }
 .ssh-edit-meta {
-  display: flex; gap: 10px; align-items: center;
+  display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 4px 7px 4px 9px;
   margin-bottom: 8px; font-size: 12px; color: var(--text3);
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
 }
 .ssh-edit-meta .path {
-  flex: 1; min-width: 0; overflow: hidden;
+  flex: 1 1 130px; min-width: 0; overflow: hidden; font-family: ui-monospace, Consolas, monospace;
   text-overflow: ellipsis; white-space: nowrap;
 }
 .ssh-edit-meta .size { flex: none; }
+.ssh-edit-tools, .ssh-edit-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ssh-edit-tools { margin-inline-start: auto; }
+.ssh-edit-tools [aria-pressed="true"] { background: var(--primary-weak); color: var(--primary); }
+.ssh-edit-notice { margin-bottom: 8px; }
+.ssh-edit-notice .ant-alert-action { flex-shrink: 0; }
 .ssh-edit-body {
-  height: min(60vh, 620px);
+  height: min(58vh, 660px);
   border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
 }
+.ssh-file-editor.is-expanded .ssh-edit-body { height: min(72vh, calc(100dvh - 190px)); }
 /* @uiw 在外壳与 .cm-editor 之间还包一层 .cm-theme-*（height:auto）——
    不给它定高，.cm-editor 的 100% 就没有参照，长文件把编辑器撑到全文高、
    被 .ssh-edit-body 裁掉，滚轮失效（与 files.css .fm-code 同一坑） */
 .ssh-edit-body > .cm-theme-dark, .ssh-edit-body > .cm-theme-light { height: 100%; }
 .ssh-edit-body .cm-editor { height: 100%; }
 .ssh-edit-body .cm-scroller { overflow: auto; }
-.ssh-edit-foot { display: flex; align-items: center; gap: 8px; }
-.ssh-edit-foot .ssh-edit-hint { margin-right: auto; }
+.ssh-edit-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.ssh-edit-status { margin-inline-end: auto; color: var(--text2); font-size: 12px; }
+.ssh-edit-status[data-dirty="true"] { color: var(--orange); }
+.ssh-edit-hint { color: var(--text3); font-size: 11px; white-space: nowrap; }
+@media (max-width: 620px) {
+  .ssh-edit-notice { flex-wrap: wrap; }
+  .ssh-edit-notice .ant-alert-action { margin-inline-start: auto; }
+}

@@ -1,0 +1,17 @@
+// Keep tool names consistent between their editors and the persisted task history.
+export const MEDIA_TOOL_LABELS = {
+  audio: {
+    edit: '音频编辑', convert: '格式转换', merge: '音频合并', separate: '人声伴奏分离',
+    denoise: '音频降噪', trim: '时长截取', fade: '淡入淡出', eq: '音频均衡',
+  },
+  video: {
+    compress: '视频压缩', trim: '时长截取', crop: '画面裁剪', format: '格式转换',
+    resize: '修改尺寸', transform: '旋转/翻转', cover: '视频封面', gif: '转为动图',
+    merge: '视频合并', audio: '音频提取', frames: '帧提取',
+  },
+  pdf: {
+    merge: '合并', split: '拆分', pages: '页面编辑', compress: '压缩',
+    'to-images': '转图片', text: '提取文字', protect: '加密', unlock: '解密',
+    images: '图片转 PDF', 'to-word': '转 Word', 'to-ppt': '转 PPT',
+  },
+};

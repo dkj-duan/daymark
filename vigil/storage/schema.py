@@ -186,6 +186,7 @@ CREATE TABLE IF NOT EXISTS notes (
     device_id  TEXT NOT NULL DEFAULT '',         -- 最后一次写入来自哪台设备
     rev        INTEGER NOT NULL DEFAULT 1,
     rev_at     INTEGER NOT NULL DEFAULT 0,       -- 混合逻辑钟（毫秒）：本机写入单调递增
+    ancestry   TEXT NOT NULL DEFAULT '[]',
     created_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0,
     deleted_at INTEGER                            -- 非空即墓碑；参与 LWW 且永不清理
@@ -224,6 +225,47 @@ CREATE TABLE IF NOT EXISTS blobs (
     refs           INTEGER NOT NULL DEFAULT 0,   -- 引用该 blob 的附件数（含墓碑不计）
     created_at     INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS inbox_items (
+    id          TEXT PRIMARY KEY,
+    source      TEXT NOT NULL,
+    source_ref  TEXT NOT NULL DEFAULT '',
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL DEFAULT '',
+    state       TEXT NOT NULL DEFAULT 'pending',
+    target_kind TEXT NOT NULL DEFAULT '',
+    target_id   TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_inbox_state_created ON inbox_items (state, created_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS inbox_assets (
+    item_id  TEXT NOT NULL REFERENCES inbox_items(id),
+    position INTEGER NOT NULL,
+    sha256   TEXT NOT NULL REFERENCES blobs(sha256),
+    name     TEXT NOT NULL,
+    PRIMARY KEY (item_id, position)
+);
+CREATE INDEX IF NOT EXISTS idx_inbox_assets_sha ON inbox_assets (sha256);
+
+CREATE TABLE IF NOT EXISTS media_tasks (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    tool        TEXT NOT NULL,
+    request     TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'queued',
+    percent     INTEGER NOT NULL DEFAULT 0,
+    path        TEXT NOT NULL DEFAULT '',
+    result      TEXT,
+    error       TEXT,
+    created_at  INTEGER NOT NULL,
+    started_at  INTEGER,
+    finished_at INTEGER,
+    retry_id    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_media_tasks_created ON media_tasks (created_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_media_tasks_status ON media_tasks (status, created_at DESC, id);
 
 CREATE TABLE IF NOT EXISTS attachments (
     id         TEXT PRIMARY KEY,

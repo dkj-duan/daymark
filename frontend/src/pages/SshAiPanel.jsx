@@ -1,13 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Checkbox, Input, Popconfirm, Popover, Tooltip } from 'antd';
+import { App as AntApp, Button, Input, Popconfirm, Popover } from 'antd';
 import {
   BookOutlined, CloseOutlined, DeleteOutlined, ExportOutlined,
-  HistoryOutlined, PlusOutlined, RobotOutlined, SelectOutlined,
+  HistoryOutlined, PlusOutlined, RobotOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
-import { EyeTracker } from '../components/EyeTracker.jsx';
-import CommandBar from '../components/CommandBar.jsx';
+import SshAiComposer from '../features/ssh/SshAiComposer.jsx';
 import SshCommandCards from '../components/SshCommandCards.jsx';
 
 /* SSH 页 AI 运维助手：右侧常驻分栏（与终端并排、不遮挡），流式问答、
@@ -25,12 +24,9 @@ export default function SshAiPanel({
   const [aiCtx, setAiCtx] = useState(true);            // 附终端输出
   const [aiSnap, setAiSnap] = useState(false);         // 附体检快照（整机只读命令采集）
   const [aiFile, setAiFile] = useState('');            // 附远端文件（开头约 8KB）
-  const [fileOpen, setFileOpen] = useState(false);
-  const [fileDraft, setFileDraft] = useState('');
   const [memory, setMemory] = useState([]);            // 主机画像 + 全局偏好
   const [memDraft, setMemDraft] = useState('');
   const [memScope, setMemScope] = useState('host');    // host 本机画像 | global 全局偏好
-  const [ctxOpen, setCtxOpen] = useState(false);      // AI 视野预览弹层
   const [ctxView, setCtxView] = useState(null);
   const [ctxLoading, setCtxLoading] = useState(false);
   const [view, setView] = useState('chat');     // 'chat' 聊天 | 'hist' 会话列表
@@ -39,26 +35,9 @@ export default function SshAiPanel({
   const [chatSid, setChatSid] = useState(null); // 当前聊天对应的存档会话 id
   const listRef = useRef(null);
   const aiInputRef = useRef(null);
+  const sending = useRef(false);
+  const contextRequest = useRef(null);
   const stickRef = useRef(true);                       // 贴底自动滚动
-
-  /* 一行横向滚动的 chips（工具行 / 快捷提问行）：普通鼠标滚轮只发 deltaY，
-     而 Chrome 不会把它映射到 `overflow-x: auto` 的横向容器上（实测：
-     deltaY 滚动 scrollLeft 恒为 0，只有触控板横滑 / Shift+滚轮 的 deltaX 有效）。
-     这一条把「竖直滚轮」转成横向滚动，保证任何一个 chip 都用普通鼠标够得着。
-     只在真的能横滚（内容溢出）时才接管，且到边界后放行——不吞页面滚动。 */
-  const onChipsWheel = (e) => {
-    const el = e.currentTarget;
-    const max = el.scrollWidth - el.clientWidth;
-    if (max <= 0) return;                        // 没溢出：保持默认行为
-    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-    if (!d) return;
-    // 边界只看「是否真的还能往那个方向滚」，不能拿未 clamp 的 next 去比：
-    // 大 delta（触控板一次几百）会让 next 直接越过 max，若据此放行就永远滚不到底。
-    if (d < 0 && el.scrollLeft <= 0) return;     // 已到最左，继续往上滚不拦
-    if (d > 0 && el.scrollLeft >= max) return;   // 已到最右，放行给祖先
-    e.preventDefault();
-    el.scrollLeft = Math.max(0, Math.min(max, el.scrollLeft + d));
-  };
 
   const AI_CHIPS = [
     { label: '一键体检', snap: true,
@@ -78,20 +57,20 @@ export default function SshAiPanel({
     if (!stickRef.current) return;
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [chat, aiBusy]);
+  }, [chat, aiBusy, open, view]);
   const onListScroll = () => {
     const el = listRef.current;
     if (!el) return;
     stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
   };
 
-  // 开窗后恢复贴底并聚焦输入框（等开窗动画 ~200ms）
+  // 开窗或返回对话时恢复贴底，并把焦点交给原生输入框。
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || view !== 'chat') return undefined;
     stickRef.current = true;
-    const t = setTimeout(() => aiInputRef.current?.focus(), 200);
-    return () => clearTimeout(t);
-  }, [open]);
+    const frame = requestAnimationFrame(() => aiInputRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [open, view]);
 
   // 面板已是右侧常驻分栏（方案 A）：拖拽与浮层定位已退役，无需坐标管理
 
@@ -133,7 +112,7 @@ export default function SshAiPanel({
 
   // 面板打开或切换终端主机时刷新列表与记忆
   useEffect(() => {
-    if (open) { loadHist(); loadMemory(); }
+    if (open) loadMemory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, hostKey]);
 
@@ -143,6 +122,13 @@ export default function SshAiPanel({
     setChatSid(null);
     chatSidRef.current = null;
   }, [hostKey]);
+  useEffect(() => {
+    setAiFile('');
+    setAiSnap(false);
+    setCtxView(null);
+    setCtxLoading(false);
+    return () => contextRequest.current?.abort();
+  }, [sessionId]);
 
   // 面板打开 / 切主机：**默认载入最新一条存档会话**（列表按 updated_at DESC，
   // 第一条就是最新）——不再让面板打开是一片空白（真实反馈：希望默认接着上次聊）。
@@ -335,17 +321,25 @@ export default function SshAiPanel({
 
   /* ---------- AI 视野预览：这次提问 AI 实际会看到什么 ---------- */
   const loadCtx = async () => {
+    contextRequest.current?.abort();
+    if (!sessionId || (!aiCtx && !aiSnap && !aiFile)) {
+      setCtxView(null);
+      setCtxLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    contextRequest.current = controller;
     setCtxLoading(true);
     try {
       const d = await api('GET',
         `/api/ssh/ai/context?session_id=${encodeURIComponent(sessionId || '')}`
         + `&snapshot=${aiSnap ? '1' : '0'}`
-        + `&file=${encodeURIComponent(aiFile || '')}`);
-      setCtxView(d);
+        + `&file=${encodeURIComponent(aiFile || '')}`, undefined, { signal: controller.signal });
+      if (!controller.signal.aborted) setCtxView(d);
     } catch (e) {
-      setCtxView({ error: e.message || '加载失败' });
+      if (!controller.signal.aborted) setCtxView({ error: e.message || '加载失败' });
     } finally {
-      setCtxLoading(false);
+      if (!controller.signal.aborted) setCtxLoading(false);
     }
   };
 
@@ -384,7 +378,7 @@ export default function SshAiPanel({
     const prompt = (opt.prompt ?? aiInput).trim();
     const snap = opt.snap ?? aiSnap;            // 快捷提问可临时指定体检快照
     const fpath = opt.file ?? aiFile;
-    if (!prompt || aiBusy) return;
+    if (!prompt || sending.current) return;
     if (llmHasKey === false) {
       message.warning('未配置 AI API Key，请到「设置 → AI 设置」填写'); return;
     }
@@ -395,7 +389,8 @@ export default function SshAiPanel({
     setChat((prev) => [...prev,
       { role: 'user', content: prompt },
       { role: 'assistant', content: '', reasoning: '', streaming: true }]);
-    setAiInput('');
+    if (opt.prompt == null) setAiInput('');
+    sending.current = true;
     setAiBusy(true);
     stickRef.current = true;   // 主动提问后恢复贴底跟滚
     // 存档用户消息（首条消息会建会话拿回 session_id）；流式中间态不落库
@@ -455,46 +450,54 @@ export default function SshAiPanel({
       });
       setChatSid(sid);
     } finally {
+      sending.current = false;
       setAiBusy(false);
     }
   };
 
-  // Esc 关闭 AI 聊天窗（capture 阶段，先于页面级 Esc 处理；带动画退场）
-  useEffect(() => {
-    if (!open) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
-        e.preventDefault();
-        e.stopPropagation();
-        onOpenChange(false);
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, onOpenChange]);
+  const preview = (
+    <div className="ssh-ai-ctx">
+      <strong>本次附带的上下文</strong>
+      {ctxLoading ? <div className="ctx-empty">正在读取…</div>
+        : ctxView?.error ? <div className="ctx-empty">{ctxView.error}</div>
+          : <>
+            {aiCtx && <div className="ctx-sec"><b>终端最近输出</b><pre>{ctxView?.screen || '无可用输出'}</pre></div>}
+            {aiSnap && <div className="ctx-sec"><b>体检快照</b><pre>{ctxView?.snapshot || '无可用快照'}</pre></div>}
+            {aiFile && <div className="ctx-sec"><b>{aiFile}</b><pre>{ctxView?.file || '无可用内容'}</pre></div>}
+            {!aiCtx && !aiSnap && !aiFile && <div className="ctx-empty">当前没有附带终端内容</div>}
+          </>}
+    </div>
+  );
 
   return (
-    <div className={`ssh-ai-panel${open ? ' open' : ''}`} aria-hidden={!open}>
+    <aside className={`ssh-ai-panel${open ? ' open' : ''}`} aria-hidden={!open} aria-label="AI 运维助手"
+      onKeyDown={(event) => {
+        if (!open || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenChange(false);
+      }}>
       <div className="ssh-ai-head">
         <span className="ssh-ai-avatar">
-          <EyeTracker size={30} shape="Cube" eyes="Slant" follow={70} />
+          <RobotOutlined />
         </span>
         <div className="ssh-ai-title">
           <b>AI 运维助手</b>
-          <span>{sessionLabel || '未连接终端'}</span>
+          <span title={sessionLabel || '未连接终端'}>{sessionLabel || '未连接终端'}</span>
         </div>
-        <Tooltip title="附带当前终端最近输出，AI 排查时参考">
-          <Checkbox checked={aiCtx} disabled={!sessionId}
-            onChange={(e) => setAiCtx(e.target.checked)}>
-            附终端输出
-          </Checkbox>
-        </Tooltip>
+        <Popover trigger="click" placement="bottomRight" content={memPopover}
+          onOpenChange={(visible) => { if (visible) loadMemory(); }}>
+          <Button size="small" type="text" icon={<BookOutlined />} title="主机画像和全局偏好" aria-label="主机画像和全局偏好" />
+        </Popover>
+        <Button size="small" type="text" icon={<ExportOutlined />} disabled={!chat.length}
+          title="导出排障报告" aria-label="导出排障报告" onClick={exportReport} />
         <Button size="small" type="text" className={view === 'hist' ? 'on' : ''}
           icon={<HistoryOutlined />} onClick={toggleHist}
-          title={view === 'hist' ? '返回聊天' : '会话记录'} />
+          title={view === 'hist' ? '返回聊天' : '会话记录'}
+          aria-label={view === 'hist' ? '返回聊天' : '会话记录'} />
         <Button size="small" type="text" className="x"
           icon={<CloseOutlined />} onClick={() => onOpenChange(false)}
-          title="关闭 (Esc)" />
+          title="关闭 AI 助手" aria-label="关闭 AI 助手" />
       </div>
       {view === 'hist' ? (
         <div className="ssh-ai-hist ssh-scroll">
@@ -537,11 +540,11 @@ export default function SshAiPanel({
             {!chat.length && (
               <div className="ssh-ai-welcome">
                 <span className="icon"><RobotOutlined /></span>
-                <p>遇到问题，先问 AI</p>
-                <span>
-                  描述现象让 AI 帮你排查；「附终端输出 / 体检快照 / 附文件」让 AI 看见现场；
-                  命令卡可一键发送（自动过危险命令护栏）、存为快捷命令、预判影响
-                </span>
+                <p>从一个排查问题开始</p>
+                <div className="ssh-ai-starters">
+                  {AI_CHIPS.map((item) => <Button key={item.label} size="small"
+                    disabled={aiBusy || llmHasKey === false} onClick={() => sendAi(item)}>{item.label}</Button>)}
+                </div>
               </div>
             )}
             {chat.map((m, i) => (m.role === 'exec' ? (
@@ -555,11 +558,6 @@ export default function SshAiPanel({
               </div>
             ) : (
               <div key={i} className={`bubble-row ${m.role}${m.error ? ' err' : ''}`}>
-                {m.role === 'assistant' && (
-                  <span className="bub-avatar">
-                    <EyeTracker size={26} shape="Cube" eyes="Slant" follow={70} />
-                  </span>
-                )}
                 <div className="bubble">
                   {m.reasoning ? (
                     <details className="think" open={!!m.streaming}>
@@ -589,122 +587,19 @@ export default function SshAiPanel({
             )}
             {aiBusy && !chat.some((m) => m.streaming) && (
               <div className="bubble-row assistant">
-                <span className="bub-avatar">
-                  <EyeTracker size={26} shape="Cube" eyes="Slant" follow={70} />
-                </span>
                 <div className="bubble typing">
                   <span className="dot-pulse"><i /><i /><i /></span>思考中…
                 </div>
               </div>
             )}
           </div>
-          {/* 快捷提问：空会话时显示常用排查问题，一点即问 */}
-          {!chat.length && (
-            <div className="ssh-ai-chips" onWheel={onChipsWheel}>
-              {AI_CHIPS.map((c) => (
-                <button key={c.label} type="button" disabled={aiBusy || llmHasKey === false}
-                  onClick={() => sendAi(c)}>{c.label}</button>
-              ))}
-            </div>
-          )}
-          <div className="ssh-ai-input">
-            <div className="ssh-ai-tools" onWheel={onChipsWheel}>
-              <Popover trigger="click" placement="topLeft"
-                open={ctxOpen}
-                onOpenChange={(v) => { setCtxOpen(v); if (v) loadCtx(); }}
-                content={(
-                  <div className="ssh-ai-ctx">
-                    {ctxLoading ? <div className="ctx-empty">加载中…</div> : ctxView?.error
-                      ? <div className="ctx-empty">{ctxView.error}</div> : (
-                        <>
-                          <div className="ctx-sec">
-                            <b>
-                              屏幕尾部（约 {ctxView?.screen_kb || 32}KB
-                              ，可在「AI 设置 → SSH AI」里调）
-                            </b>
-                            <pre>{ctxView?.screen || '（空）'}</pre>
-                          </div>
-                          {aiSnap && (
-                            <div className="ctx-sec">
-                              <b>体检快照</b>
-                              <pre>{ctxView?.snapshot || '（空）'}</pre>
-                            </div>
-                          )}
-                          {aiFile && (
-                            <div className="ctx-sec">
-                              <b>附文件：{aiFile}</b>
-                              <pre>{ctxView?.file || '（空）'}</pre>
-                            </div>
-                          )}
-                          <div className="ctx-foot">这就是这次提问 AI 会看到的全部内容</div>
-                        </>
-                      )}
-                  </div>
-                )}>
-                <button type="button" className="chip" disabled={!sessionId}
-                  title="预览这次提问 AI 实际会看到的内容">
-                  AI 视野
-                </button>
-              </Popover>
-              <button type="button" className={`chip${aiSnap ? ' on' : ''}`}
-                disabled={!sessionId}
-                title="附带整机诊断快照（一组只读命令采集），体检/排查更准"
-                onClick={() => setAiSnap((v) => !v)}>体检快照</button>
-              <button type="button" className="chip" disabled={!sessionId}
-                title="把终端里选中的文字作为上下文引用"
-                onClick={quoteSelection}>
-                <SelectOutlined /> 选区
-              </button>
-              <Popover trigger="click" placement="topLeft"
-                open={fileOpen} onOpenChange={setFileOpen}
-                content={(
-                  <div className="ssh-ai-filepop">
-                    <Input size="small" value={fileDraft}
-                      placeholder="远端文件路径，如 /var/log/nginx/error.log"
-                      onChange={(e) => setFileDraft(e.target.value)}
-                      onPressEnter={() => { setAiFile(fileDraft.trim()); setFileOpen(false); }} />
-                    <Button size="small" type="primary"
-                      onClick={() => { setAiFile(fileDraft.trim()); setFileOpen(false); }}>
-                      附上
-                    </Button>
-                  </div>
-                )}>
-                <button type="button" className={`chip${aiFile ? ' on' : ''}`}
-                  disabled={!sessionId}
-                  title={aiFile ? `已附：${aiFile}（点击更换）` : '附带远端文件开头内容（约 8KB）'}
-                  onClick={() => setFileDraft(aiFile)}>附文件</button>
-              </Popover>
-              {aiFile && (
-                <button type="button" className="chip" title="移除已附文件"
-                  onClick={() => { setAiFile(''); setFileDraft(''); }}>×</button>
-              )}
-              <Popover trigger="click" placement="topLeft" content={memPopover}
-                onOpenChange={(v) => v && loadMemory()}>
-                <button type="button" className="chip" title="主机画像与全局偏好（每次问答自动带上）">
-                  <BookOutlined /> 画像{memory.length ? ` ${memory.length}` : ''}
-                </button>
-              </Popover>
-              <button type="button" className="chip" disabled={!chat.length}
-                title="导出当前对话为 Markdown 排障报告"
-                onClick={exportReport}>
-                <ExportOutlined /> 导出
-              </button>
-            </div>
-            <CommandBar
-              value={aiInput}
-              onChange={setAiInput}
-              onSend={() => sendAi()}
-              busy={aiBusy}
-              disabled={llmHasKey === false}
-              inputRef={aiInputRef}
-              placeholder={llmHasKey === false
-                ? '未配置 AI API Key，到「设置 → AI 设置」填写'
-                : '描述问题，如：磁盘占用过高怎么排查'}
-            />
-            <div className="ssh-ai-hint">Enter 发送 · Esc 关闭 · 命令发送前自动过危险命令护栏</div>
-          </div>
+          <SshAiComposer inputRef={aiInputRef} value={aiInput} onInput={setAiInput}
+            onSend={() => sendAi()} busy={aiBusy} disabled={llmHasKey === false} connected={!!sessionId}
+            attached={{ screen: aiCtx, snapshot: aiSnap, file: aiFile }}
+            onChange={{ screen: setAiCtx, snapshot: setAiSnap, file: setAiFile }}
+            onQuote={quoteSelection} preview={preview} onPreview={loadCtx} />
         </>
       )}
-    </div>
+    </aside>
   );
 }

@@ -335,6 +335,18 @@ class SftpMkdirTouchDeleteTest(unittest.TestCase):
             self.mgr.sftp_touch(self.session.id, "/home", "a.txt")
         self.assertEqual(ctx.exception.status, 409)
 
+    def test_join_explicit_root_keeps_create_target_at_root(self):
+        self.assertEqual(self.mgr._sftp_join("/", "config.yml"), "/config.yml")
+        self.assertEqual(self.mgr._sftp_join("", "config.yml"), "./config.yml")
+
+    def test_list_home_returns_usable_remote_address(self):
+        self.fake.files["/home/config.yml"] = b"config"
+        self.fake.dirs.add("/home")
+        with mock.patch.object(self.fake, "normalize", create=True, return_value="/home"):
+            listing = self.mgr.sftp_list(self.session.id, ".")
+        self.assertEqual(listing["path"], "/home")
+        self.assertEqual([entry["name"] for entry in listing["entries"]], ["config.yml"])
+
     def test_safe_name_rejects_traversal(self):
         for bad in ("", "..", ".", "a/b", "a\\b", "x" * 300):
             with self.assertRaises(SshError):
@@ -839,6 +851,14 @@ class SftpEditTest(unittest.TestCase):
             expect_mtime=0, force=True)
         self.assertEqual(self.fake.files["/data/app.conf"], b"a=3\n")
 
+    def test_write_with_baseline_does_not_recreate_deleted_file(self):
+        del self.fake.files["/data/app.conf"]
+        with self.assertRaises(SshError) as ctx:
+            self.mgr.sftp_write_file(
+                self.session.id, "/data/app.conf", "a=3\n", expect_mtime=0)
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertNotIn("/data/app.conf", self.fake.files)
+
     def test_system_editor_watch_uploads_on_save(self):
         with mock.patch.object(self.ssh_tools.os, "startfile", create=True):
             r = self.mgr.open_sftp_edit(
@@ -877,13 +897,17 @@ class SshEditContractTest(unittest.TestCase):
         panel = root.joinpath(
             "frontend", "src", "pages", "SshSftpPanel.jsx"
         ).read_text(encoding="utf-8")
-        self.assertIn("SshFileEditor", panel)
         self.assertIn("/api/ssh/sftp/edit/open", panel)
-        self.assertIn("setEditFile", panel)
-        editor = root.joinpath(
-            "frontend", "src", "features", "ssh", "SshFileEditor.jsx"
+        self.assertIn("onEditFile", panel)
+        workspace = root.joinpath(
+            "frontend", "src", "pages", "SshPage.jsx"
         ).read_text(encoding="utf-8")
-        self.assertIn("/api/ssh/sftp/write", editor)
+        self.assertIn("SshFileEditor", workspace)
+        editor = root.joinpath(
+            "frontend", "src", "features", "ssh", "useRemoteFile.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("/api/ssh/sftp/${op}", editor)
+        self.assertIn("perform('write'", editor)
         self.assertIn("expect_mtime", editor)
 
 
@@ -1046,5 +1070,4 @@ class BrowseConnectionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
 

@@ -73,6 +73,7 @@ export default function OcrResultPanel() {
   const [hasImage, setHasImage] = useState(false);
   const [noteBusy, setNoteBusy] = useState(false);
   const [noteSaved, setNoteSaved] = useState(false);
+  const [inboxSaved, setInboxSaved] = useState(false);
 
   const close = () => {
     const a = bridge();
@@ -114,6 +115,20 @@ export default function OcrResultPanel() {
       setNoteSaved(true);
       message.success('截图和文字已存入笔记');
     } catch (e) { message.error(`保存笔记失败：${e.message || e}`); }
+    finally { setNoteBusy(false); }
+  };
+
+  const saveInbox = async () => {
+    if (!hasImage || noteBusy || inboxSaved) return;
+    const a = bridge();
+    if (!a?.save_inbox) { message.error('收件箱保存功能尚未就绪'); return; }
+    setNoteBusy(true);
+    try {
+      const reply = await a.save_inbox(dim ? '' : value);
+      if (!reply?.ok) throw new Error(reply?.error || '保存失败');
+      setInboxSaved(true);
+      message.success('截图和文字已存入收件箱');
+    } catch (error) { message.error(error.message); }
     finally { setNoteBusy(false); }
   };
 
@@ -196,7 +211,7 @@ export default function OcrResultPanel() {
           variant="borderless"
           value={value}
           readOnly={noteBusy}
-          onChange={(e) => { setValue(e.target.value); setEdited(true); setDim(false); setNoteSaved(false); }}
+          onChange={(e) => { setValue(e.target.value); setEdited(true); setDim(false); setNoteSaved(false); setInboxSaved(false); }}
           autoFocus
         />
         {trans && (
@@ -219,6 +234,9 @@ export default function OcrResultPanel() {
         <span>Ctrl+A 全选 · Ctrl+C 复制所选</span>
         <span className="ocrp-foot-spacer" />
         {!dim && charCount ? <span>{charCount} 字</span> : null}
+        <Button size="small" disabled={!hasImage || noteBusy || inboxSaved} onClick={saveInbox}>
+          {inboxSaved ? '已存收件箱' : '存收件箱'}
+        </Button>
         <Button size="small" icon={<FileTextOutlined />} loading={noteBusy}
           disabled={!hasImage || noteSaved} onClick={saveNote}>
           {noteSaved ? '已存笔记' : '截图存笔记'}

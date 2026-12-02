@@ -33,7 +33,9 @@ export default function ScreenshotPage({ go }) {
   const [transBusy, setTransBusy] = useState(false);
   const [noteBusy, setNoteBusy] = useState(false);
   const [savedNote, setSavedNote] = useState(null);
+  const [savedInbox, setSavedInbox] = useState(null);
   const savedNoteUid = savedNote?.image === img && savedNote?.text === text ? savedNote.uid : '';
+  const savedInboxId = savedInbox?.image === img && savedInbox?.text === text ? savedInbox.id : '';
   // null = 未知（首进且接口未回），[] = 确认无引擎
   const [engines, setEngines] = useState(enginesCached);
   const applyEngines = (list) => { enginesCached = list; setEngines(list); };
@@ -155,6 +157,17 @@ export default function ScreenshotPage({ go }) {
       setSavedNote({ uid: result.note.uid, image: img, text });
       message.success('截图和识别文字已保存为笔记');
     } catch (e) { message.error(`保存笔记失败：${e.message}`); }
+    finally { setNoteBusy(false); }
+  };
+
+  const saveToInbox = async () => {
+    if (!img || busy || snipping || noteBusy || savedInboxId) return;
+    setNoteBusy(true);
+    try {
+      const { item } = await api('POST', '/api/ocr/save-inbox', ocrNotePayload(img, text));
+      setSavedInbox({ id: item.id, image: img, text });
+      message.success('截图和识别文字已存入收件箱');
+    } catch (error) { message.error(error.message); }
     finally { setNoteBusy(false); }
   };
 
@@ -358,6 +371,9 @@ export default function ScreenshotPage({ go }) {
               <Button size="small" type="text" icon={<FileTextOutlined />}
                 disabled={!img || busy || snipping || !!savedNoteUid} loading={noteBusy} onClick={saveTextAsNote}>截图存笔记</Button>
               {savedNoteUid && <Button size="small" type="link" onClick={() => go?.(`#/notes/${savedNoteUid}`)}>打开笔记</Button>}
+              <Button size="small" disabled={!img || busy || snipping || noteBusy || !!savedInboxId}
+                onClick={saveToInbox}>存入收件箱</Button>
+              {savedInboxId && <Button size="small" type="link" onClick={() => go?.(`#/inbox/${savedInboxId}`)}>打开原件</Button>}
               <Button size="small" type="text" icon={<TranslationOutlined />}
                 disabled={!text.trim() || transBusy} loading={transBusy}
                 onClick={translateText}>

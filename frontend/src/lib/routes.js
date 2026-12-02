@@ -19,7 +19,7 @@ import {
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined, FireOutlined, CalendarOutlined,
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
   ThunderboltOutlined, FolderOpenOutlined, AimOutlined, HourglassOutlined,
-  LockOutlined, FundProjectionScreenOutlined, ShareAltOutlined,
+  LockOutlined, FundProjectionScreenOutlined, ShareAltOutlined, InboxOutlined, ProfileOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -32,6 +32,8 @@ export const PAGES = {
   records: { hash: '#/records', label: '记录', icon: ico(FileTextOutlined) },
   reports: { hash: '#/reports', label: '报告', tip: '周期报告', icon: ico(FundProjectionScreenOutlined) },
   notes: { hash: '#/notes', label: '笔记', icon: ico(EditOutlined) },
+  inbox: { hash: '#/inbox', label: '收件', tip: '统一收件箱', icon: ico(InboxOutlined) },
+  mediaTasks: { hash: '#/media-tasks', label: '任务', tip: '后台任务中心', icon: ico(ProfileOutlined) },
   novel: { hash: '#/novel', label: '小说', icon: ico(BookOutlined) },
   todo: { hash: '#/todo', label: '待办', icon: ico(CheckSquareOutlined) },
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: ico(SnippetsOutlined) },
@@ -70,9 +72,9 @@ export const PAGES = {
    剪贴板已收进工具箱：热键小窗 + 顶栏搜索是主入口，全量历史页低频。
    分组只在这里定义一次——侧栏渲染、AGENTS 的落点表都读它，别再手写第二份顺序。 */
 export const NAV_GROUPS = [
-  { title: '日常', keys: ['home', 'records', 'reports', 'todo', 'notes'] },
+  { title: '日常', keys: ['home', 'inbox', 'records', 'reports', 'todo', 'notes'] },
   { title: '创作', keys: ['novel'] },
-  { title: '工作台', keys: ['git', 'trending', 'auto', 'ssh', 'sites', 'toolbox'] },
+  { title: '工作台', keys: ['git', 'trending', 'auto', 'mediaTasks', 'ssh', 'sites', 'toolbox'] },
 ];
 /* 兼容旧引用：顺序与分组一一对应（面板/测试仍可按扁平列表取） */
 export const MAIN_NAV_KEYS = NAV_GROUPS.flatMap((g) => g.keys);
@@ -232,6 +234,10 @@ export function parseHash() {
 
 export function parseHashRoute() {
   const h = location.hash;
+  const inbox = h.match(/^#\/inbox(?:\/([a-f0-9]{32}))?$/);
+  if (inbox) return { page: 'inbox', id: inbox[1] || null };
+  const mediaTask = h.match(/^#\/media-tasks(?:\/([a-f0-9]{32}))?$/);
+  if (mediaTask) return { page: 'mediaTasks', id: mediaTask[1] || null };
   const rm = h.match(/^#\/records(?:\?(.*))?$/);
   if (rm) {
     const sp = new URLSearchParams(rm[1] || '');
@@ -284,7 +290,9 @@ export function parseHashRoute() {
   if (h.startsWith('#/todo')) {
     const qi = h.indexOf('?');
     const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
-    return { page: 'todo', q: sp.get('q') || '', openNew: sp.get('new') === '1' };
+    const focus = sp.get('focus') || '';
+    return { page: 'todo', q: sp.get('q') || '', openNew: sp.get('new') === '1',
+             focus: /^[0-9]{1,19}$/.test(focus) ? focus : '' };
   }
   const cm2 = h.match(/^#\/clipboard\?q=([^&]+)/);
   if (h.startsWith('#/clipboard')) {

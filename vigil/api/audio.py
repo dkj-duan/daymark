@@ -16,9 +16,7 @@ import time
 import uuid
 
 from .common import ApiError
-from .jobs import job_get as _job_get
-from .jobs import job_put as _job_put
-from .jobs import job_update as _job_update
+from ..media_tasks import MediaWork
 from ..tools import audio_tools
 from ..tools import ncm_tools
 from ..tools import video_tools
@@ -46,10 +44,11 @@ class AudioApiMixin:
             if not os.path.isdir(root):
                 return
             now = time.time()
+            active = self.storage.active_media_paths('audio')
             for name in os.listdir(root):
                 full = os.path.join(root, name)
                 try:
-                    if now - os.path.getmtime(full) > _RESULT_TTL_SEC:
+                    if full not in active and now - os.path.getmtime(full) > _RESULT_TTL_SEC:
                         shutil.rmtree(full, ignore_errors=True)
                 except OSError:
                     continue
@@ -83,7 +82,7 @@ class AudioApiMixin:
             raise ApiError(422, f"无法读取音频信息：{e}") from e
         return 200, {"src": paths[0], "play_path": play_path, **meta}
 
-    def audio_process(self, match, query, body):
+    def audio_process(self, match, query, body, *, retry_of=None):
         """启动异步任务；立即返回 job_id。校验错误仍同步 4xx。"""
         body = body or {}
         tool = str(body.get("tool") or "").strip()
@@ -102,37 +101,17 @@ class AudioApiMixin:
         self._audio_cleanup_tmp()
         job_id = uuid.uuid4().hex
         out_dir = os.path.join(self._audio_tmp_root(), job_id)
-        os.makedirs(out_dir, exist_ok=True)
-        _job_put(job_id, {
-            "status": "running", "percent": 5, "error": None,
-            "result": None, "tool": tool, "started": time.time(),
-            "path": out_dir,
-        })
+        request = {"tool": tool, "srcs": paths, "options": options}
 
-        def _worker():
-            _job_update(job_id, percent=15)
+        def process(progress):
+            os.makedirs(out_dir, exist_ok=True)
+            return audio_tools.run(
+                tool, options, paths, out_dir,
+                progress_cb=lambda frac: progress(int(15 + 80 * frac)),
+                ctx={"work_dir": self._audio_ncm_dir(),
+                     "data_dir": self.images_data_base_dir()})
 
-            def on_progress(frac):
-                pct = int(max(15, min(95, 15 + 80.0 * frac)))
-                _job_update(job_id, percent=pct)
-
-            try:
-                result = audio_tools.run(
-                    tool, options, paths, out_dir, progress_cb=on_progress,
-                    ctx={"work_dir": self._audio_ncm_dir(),
-                         "data_dir": self.images_data_base_dir()})
-                _job_update(job_id, status="done", percent=100,
-                            result=result, path=result.get("path") or out_dir)
-            except video_tools.VideoToolsError as e:
-                _job_update(job_id, status="error", percent=100, error=e.message)
-            except Exception as e:
-                _job_update(job_id, status="error", percent=100,
-                            error=str(e) or "处理失败")
-
-        threading.Thread(target=_worker, name=f"aud-job-{job_id[:8]}",
-                         daemon=True).start()
-        return 200, {"job_id": job_id, "status": "running",
-                     "percent": 5, "async": True, "path": out_dir}
+        return self._submit_media_work(MediaWork(job_id, "audio", tool, request, out_dir), process, retry_of=retry_of)
 
     def audio_save(self, match, query, body):
         """把临时处理结果真正写入数据目录：items[].path 必须位于
@@ -145,7 +124,7 @@ class AudioApiMixin:
         tmp_root = os.path.abspath(self._audio_tmp_root())
         target_dir = str(body.get("target_dir") or "").strip().strip('"')
         if not target_dir:
-            target_dir = os.path.join(self.images_data_base_dir(), "audio")
+            target_dir = self.configured_output_dir("audio")
         if not os.path.isdir(target_dir):
             try:
                 os.makedirs(target_dir, exist_ok=True)
@@ -169,23 +148,7 @@ class AudioApiMixin:
                      "saved_bytes": sum(os.path.getsize(s["path"]) for s in saved)}
 
     def audio_progress(self, match, query, body):
-        job_id = (query.get("job_id") or [""])[0]
-        if not job_id:
-            raise ApiError(400, "缺少 job_id")
-        job = _job_get(job_id)
-        if not job:
-            raise ApiError(404, "任务不存在或已过期")
-        out = {
-            "job_id": job_id,
-            "status": job.get("status"),
-            "percent": job.get("percent", 0),
-            "path": job.get("path"),
-        }
-        if job.get("error"):
-            out["error"] = job["error"]
-        if job.get("result") is not None:
-            out["result"] = job["result"]
-        return 200, out
+        return self._media_progress(query, "audio")
 
     # ---------- 人声分离模型（应用内下载，与上色模型同一套流程） ----------
 

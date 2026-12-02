@@ -17,9 +17,12 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 
 REPO = "duan_kangjia/vigil"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RELEASE_DATA = os.path.join(ROOT, "frontend", "scripts", "release-data.mjs")
 
 
 def sha256_file(path: str) -> str:
@@ -30,10 +33,19 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def read_release_notes(version: str) -> str:
+    try:
+        result = subprocess.run(["node", RELEASE_DATA, "notes", version], check=True,
+                                capture_output=True, encoding="utf-8", timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("无法读取更新日志，请安装 Node.js 或显式传入 --notes") from exc
+    return result.stdout.strip()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="生成 update.json 发布清单")
     ap.add_argument("installer", help="安装包路径（VigilSetup-[lite-]<版本>.exe）")
-    ap.add_argument("--notes", default=None, help="更新说明（缺省沿用旧清单）")
+    ap.add_argument("--notes", default=None, help="更新说明（缺省使用本版更新日志标题）")
     ap.add_argument("--url", default=None, help="下载地址（默认按 Gitee Release 约定生成）")
     ap.add_argument("--out", default=None, help="输出路径（默认仓库根 update.json）")
     args = ap.parse_args()
@@ -52,15 +64,14 @@ def main() -> int:
     url = args.url or (
         f"https://gitee.com/{REPO}/releases/download/v{version}/{os.path.basename(path)}")
 
-    out = args.out or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                   "update.json")
+    out = args.out or os.path.join(ROOT, "update.json")
     notes = args.notes
-    if notes is None and os.path.isfile(out):  # 未指定时沿用旧清单的说明
+    if notes is None:
         try:
-            with open(out, encoding="utf-8") as f:
-                notes = json.load(f).get("notes", "")
-        except (OSError, ValueError):
-            notes = ""
+            notes = read_release_notes(version)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
 
     manifest = {
         "version": version,

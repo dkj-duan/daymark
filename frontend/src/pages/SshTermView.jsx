@@ -13,7 +13,7 @@ export default function SshTermView({
   sid, active, onReady, onDispose, sendRef, resizeRef, onContextMenu,
 }) {
   const boxRef = useRef(null);
-  const fitRef = useRef(null);
+  const scheduleFitRef = useRef(null);
   const termRef = useRef(null);
   /* 右键菜单回调放进 ref：终端实例只在挂载时创建一次，直接用 props 会
      永远拿着首次渲染的闭包（activeId 等状态会过期）。 */
@@ -26,25 +26,36 @@ export default function SshTermView({
       fontSize: 13, cursorBlink: true,
       theme: termTheme(getStoredTheme()),
       scrollback: 5000,
+      allowProposedApi: true, // xterm 6 的官方搜索扩展用它注册匹配标记。
     });
     termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
-    fitRef.current = fit;
     term.open(boxRef.current);
     // 尺寸同步必须无条件上报：xterm 6 在未指定 cols/rows 时会自适应容器
     // 但不触发 onResize，只靠 onResize 转发会让 pty 停在服务端默认尺寸
     //（vim/htop 按错误行列渲染）。fit 后主动把当前行列发给后端。
+    let frame = 0;
+    let lastSize = '';
     const sync = () => {
-      try { fit.fit(); } catch { /* 隐藏容器时跳过 */ }
-      resizeRef.current?.(sid, term.cols, term.rows);
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const box = boxRef.current;
+        if (!box?.clientWidth || !box.clientHeight) return;
+        fit.fit();
+        const size = `${term.cols}x${term.rows}`;
+        if (size === lastSize) return;
+        lastSize = size;
+        resizeRef.current?.(sid, term.cols, term.rows);
+      });
     };
+    scheduleFitRef.current = sync;
     sync();
     term.onData((data) => sendRef.current?.(sid, data));
     // 非 UTF8 鼠标上报等二进制数据（v6 没有 onResponse，终端对 DA/DSR
     // 的应答也走 onData，已覆盖；onBinary 单独转发防丢）
     term.onBinary?.((data) => sendRef.current?.(sid, data));
-    term.onResize(({ cols, rows }) => resizeRef.current?.(sid, cols, rows));
     onReady(sid, term, fit);
     // 切主题后把新配色写回这个实例（xterm 不会自己重绘）
     const unwatchTheme = watchTermTheme(() => [term]);
@@ -58,6 +69,8 @@ export default function SshTermView({
       unbindCtx();
       unwatchTheme();
       ro.disconnect();
+      cancelAnimationFrame(frame);
+      scheduleFitRef.current = null;
       termRef.current = null;
       try { term.dispose(); } catch { /* ignore */ }
       onDispose(sid);
@@ -65,9 +78,7 @@ export default function SshTermView({
   }, []);   // 仅挂载一次
 
   useEffect(() => {
-    if (!active) return;
-    const t = setTimeout(() => { try { fitRef.current?.fit(); } catch { /* ignore */ } }, 60);
-    return () => clearTimeout(t);
+    if (active) scheduleFitRef.current?.();
   }, [active]);
 
   return <div ref={boxRef} className={`ssh-term${active ? ' active' : ''}`} />;

@@ -64,6 +64,15 @@ class _PanelApi:
             log.exception("识字结果保存笔记失败")
             return {"ok": False, "error": str(exc) or "保存失败"}
 
+    def save_inbox(self, text):
+        from ..tools.ocr_tools import save_result_inbox
+        try:
+            item = save_result_inbox(self._image, str(text or ""))
+            return {"ok": True, "id": item["id"]}
+        except (ValueError, RuntimeError, OSError) as exc:
+            log.exception("识字结果保存到收件箱失败")
+            return {"ok": False, "error": str(exc) or "保存失败"}
+
     def copy_text(self, text):
         """复制到系统剪贴板：走后端实现（WebView2 clipboard API 权限不可控）。"""
         from ..tools.ocr_tools import _copy_text_clipboard

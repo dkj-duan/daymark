@@ -380,7 +380,8 @@ body {
   color: transparent;
   font-size: 11px;
   padding: 0;
-  transition: all var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
 }
 .tqw-check:hover { border-color: var(--primary); }
 .tqw-check:disabled { opacity: 0.5; cursor: default; }

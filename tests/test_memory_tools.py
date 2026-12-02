@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -213,6 +214,50 @@ class GameSkipCaptureTest(unittest.TestCase):
                 self.assertEqual(len(svc2._ocr_queue), 1)
             finally:
                 storage.close()
+
+
+class OcrBackfillTest(unittest.TestCase):
+    def test_pause_during_recognition_keeps_frame_pending(self):
+        with tempfile.TemporaryDirectory() as root:
+            storage = Storage(":memory:")
+            self.addCleanup(storage.close)
+            service = mt.MemoryService(storage)
+            storage.set_setting("memory", {"ocr_enabled": True})
+            path = os.path.join(root, "frame.jpg")
+            with open(path, "wb") as frame:
+                frame.write(b"fixture")
+            frame_id = storage.add_screen_frame(1, "2026-12-02", "app", "", "frame.jpg", "")
+
+            def pause_capture(_image):
+                storage.set_setting("memory", {"ocr_enabled": True, "paused": True})
+                return "不能写入的文字"
+
+            with patch.object(service, "_ocr_engine_ready", return_value=True), \
+                    patch("vigil.tools.ocr_tools.rapid_ocr_text", side_effect=pause_capture):
+                service._ocr_frame(frame_id, path)
+            self.assertEqual(storage.get_screen_frame(frame_id)["ocr_state"], "pending")
+
+    def test_idle_queue_runs_backfill(self):
+        service = mt.MemoryService(Mock())
+        service._backfill_pass = Mock(side_effect=service.stop)
+        with patch.object(service._ocr_cond, 'wait_for', return_value=False), \
+                patch.object(service._ocr_cond, 'wait', side_effect=lambda _: service.stop()):
+            service._ocr_loop()
+        service._backfill_pass.assert_called_once_with()
+
+    def test_rechecks_engine_after_installing(self):
+        service = mt.MemoryService(Mock())
+        with patch('vigil.tools.ocr_tools.rapid_ocr_available', side_effect=[False, True]) as available, \
+                patch('vigil.memory_tools.time.monotonic', side_effect=[0, 1, 31]):
+            self.assertFalse(service._ocr_engine_ready())
+            self.assertFalse(service._ocr_engine_ready())
+            self.assertTrue(service._ocr_engine_ready())
+        self.assertEqual(available.call_count, 2)
+
+    def test_window_capture_passes_only_the_window_handle_to_pillow(self):
+        with patch('PIL.ImageGrab.grab', return_value=_solid(20, 12, 'white')) as grab:
+            mt.capture_and_hash(window=123)
+        grab.assert_called_once_with(window=123)
 
 
 class CleanupTest(unittest.TestCase):

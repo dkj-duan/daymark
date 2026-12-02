@@ -1,0 +1,63 @@
+"""HTTP entry points for the local inbox."""
+from .. import inbox
+from .common import ApiError, _clamp_int
+
+
+class InboxApiMixin:
+    def inbox_list(self, match, query, body):
+        state = (query.get('state') or ['pending'])[0]
+        if state not in ('pending', 'processed', 'archived'):
+            raise ApiError(400, '无效的收件状态')
+        text = (query.get('q') or [''])[0].strip()[:200]
+        page = _clamp_int((query.get('page') or [1])[0], 1, 1_000_000, 1)
+        return 200, self.storage.list_inbox_items(state, text, 30, (page - 1) * 30)
+
+    def inbox_detail(self, match, query, body):
+        item = self.storage.get_inbox_item(match.group(1))
+        if item is None:
+            raise ApiError(404, '收件记录不存在')
+        return 200, {'item': item}
+
+    def inbox_create(self, match, query, body):
+        source = body.get('source')
+        if source not in ('quick', 'clipboard'):
+            raise ApiError(400, '不支持的收件来源')
+        try:
+            if source == 'quick':
+                item = inbox.capture_text(self.storage, body.get('text'))
+            else:
+                item = inbox.capture_clipboard(self.storage, body.get('ids'))
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 201, {'item': item}
+
+    def inbox_convert(self, match, query, body):
+        try:
+            result = inbox.convert(self.storage, match.group(1), body.get('target'))
+        except LookupError as exc:
+            raise ApiError(404, str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, result
+
+    def inbox_archive(self, match, query, body):
+        item_id = match.group(1)
+        with self.storage.transaction():
+            item = self.storage.get_inbox_item(item_id)
+            if item is None:
+                raise ApiError(404, '收件记录不存在')
+            if item['state'] == 'processed':
+                raise ApiError(409, '这条记录已转存')
+            if item['state'] == 'pending':
+                self.storage.finish_inbox_item(item_id, 'archived')
+        return 200, {'ok': True}
+
+    def inbox_delete(self, match, query, body):
+        self.storage.delete_inbox_item(match.group(1))
+        return 200, {'ok': True}
+
+    def inbox_asset_save(self, match, query, body):
+        asset = inbox.attachment_file(self.storage, match.group(1), int(match.group(2)))
+        if asset is None:
+            raise ApiError(404, '收件图片已不存在')
+        return self.save_download_output('images', *asset)

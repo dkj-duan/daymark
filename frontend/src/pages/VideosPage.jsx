@@ -1,3 +1,4 @@
+import { mediaTaskError, useMediaTaskPoll } from '../hooks/useMediaTaskPoll.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   App as AntApp, Button, Input,
@@ -8,6 +9,7 @@ import {
   CloudDownloadOutlined, CheckCircleOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { revealSavedPath } from '../lib/downloads.js';
 import { allowUserPath } from '../lib/util.js';
 import Particles from '../components/Particles.jsx';
 import PageHead from '../components/PageHead.jsx';
@@ -270,42 +272,25 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   });
 
 
+  const pollMedia = useMediaTaskPoll();
   const pollJob = useCallback(async (id) => {
-    for (let i = 0; i < 600; i += 1) {
-      await new Promise((r) => { setTimeout(r, 800); });
-      try {
-        const p = await api('GET', `/api/videos/progress?job_id=${encodeURIComponent(id)}`);
-        setProgress(p.percent || 0);
-        if (p.status === 'done') {
-          const d = p.result || {};
-          setResults(d.results || []);
-          setPreviewKey((k) => k + 1);
-          if (d.failed?.length) {
-            message.warning(`${d.count} 成功，${d.failed.length} 失败：${d.failed[0].error}`);
-          } else {
-            message.success(`已处理 ${d.count} 个结果 → ${d.path || p.path || ''}`);
-          }
-          const openDir = d.path || p.path;
-          setBusyLabel('已完成');
-          if (window.pywebview?.api?.open_path && openDir) {
-            try { window.pywebview.api.open_path(openDir); } catch { /* ignore */ }
-          }
-          await new Promise((r) => { setTimeout(r, 420); });
-          return;
-        }
-        if (p.status === 'error') {
-          message.error(p.error || '处理失败');
-          setBusyLabel('失败');
-          await new Promise((r) => { setTimeout(r, 500); });
-          return;
-        }
-      } catch (e) {
-        message.error(e.message);
-        return;
-      }
+    const task = await pollMedia('/api/videos/progress', id, (p) => {
+      setProgress(p.percent || 0);
+      if (p.status === 'queued' || p.status === 'running') setBusyLabel(p.status === 'queued' ? '已排队' : '处理中');
+    });
+    if (task.status !== 'done') throw new Error(mediaTaskError(task));
+    const result = task.result || {};
+    setResults(result.results || []);
+    setPreviewKey((k) => k + 1);
+    if (result.failed?.length) {
+      message.warning(`${result.count} 成功，${result.failed.length} 失败：${result.failed[0].error}`);
+    } else {
+      message.success(`已处理 ${result.count} 个结果 → ${result.path || task.path || ''}`);
     }
-    message.warning('任务超时，请稍后刷新查看输出目录');
-  }, [message]);
+    const openDir = result.path || task.path;
+    setBusyLabel('已完成');
+    await revealSavedPath(openDir, message);
+  }, [message, pollMedia]);
 
   const process = async () => {
     if (!srcs.length) {
@@ -346,12 +331,11 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
         setPreviewKey((k) => k + 1);
         message.success(`已处理 ${d.count} 个结果 → ${d.path || ''}`);
         setBusyLabel('已完成');
-        if (window.pywebview?.api?.open_path && d.path) {
-          try { window.pywebview.api.open_path(d.path); } catch { /* ignore */ }
-        }
+        await revealSavedPath(d.path, message);
         await new Promise((r) => { setTimeout(r, 420); });
       }
     } catch (e) {
+      if (e.name === 'AbortError') return;
       message.error(e.message);
       setProgress(0);
       setBusyLabel('失败');
@@ -641,7 +625,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
             <div className="vid-busy-label">
               {busyLabel === '已完成' ? '处理完成'
                 : busyLabel === '失败' ? '处理失败'
-                  : '正在处理视频'}
+                  : busyLabel === '已排队' ? '等待后台队列' : '正在处理视频'}
             </div>
             <div className="vid-busy-sub">
               {busyLabel === '已完成'
@@ -650,6 +634,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
                   ? '请查看错误提示后重试'
                   : progress > 0 ? `进度 ${progress}%` : '正在调用 FFmpeg，请稍候…'}
             </div>
+            {jobId && <Button type="link" href={`#/media-tasks/${jobId}`}>在后台任务中心查看</Button>}
             <div className="vid-busy-ticks" aria-hidden="true">
               {Array.from({ length: 24 }, (_, i) => (
                 <i key={i} className={i < Math.round((progress || 0) / 100 * 24) ? ' on' : ''} />

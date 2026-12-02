@@ -11,7 +11,6 @@
 """
 import concurrent.futures
 import datetime
-import glob
 import logging
 import os
 import re
@@ -151,7 +150,10 @@ class Scheduler:
     MODEL_IDLE_CHECK_EVERY = 2    # 图片/音频模型会话空闲释放的检查周期（秒）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
+        from .media_tasks import MediaTaskRunner
+
         self.storage = storage
+        self.media_tasks = MediaTaskRunner(storage)
         self.notifier = notifier
         self.stop_event = stop_event
         self._pool = concurrent.futures.ThreadPoolExecutor(
@@ -221,6 +223,7 @@ class Scheduler:
             self.memory.stop()
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._sync_pool.shutdown(wait=False, cancel_futures=True)
+        self.media_tasks.shutdown()
 
     def _start_memory(self):
         """屏幕记忆 + 时间追踪采集线程。失败只记日志——不能拖垮监控主路径。"""
@@ -702,24 +705,10 @@ class Scheduler:
         """每周一次全库备份到 <data_dir>/backups/，保留最近 4 份。
         同步冲突/误删的最后一道兜底——一行几十字节的墓碑换不来这个安心。"""
         try:
-            data_dir = os.path.dirname(os.path.abspath(self.storage.path))
-            bdir = os.path.join(data_dir, "backups")
-            os.makedirs(bdir, exist_ok=True)
-            files = sorted(glob.glob(os.path.join(bdir, "vigil-*.db")),
-                           key=os.path.getmtime)
-            if any(time.time() - os.path.getmtime(f) < 7 * 86400 for f in files):
-                return
-            name = f"vigil-{datetime.datetime.now():%Y%m%d-%H%M%S}.db"
-            self.storage.backup_to(os.path.join(bdir, name))
-            files = sorted(glob.glob(os.path.join(bdir, "vigil-*.db")),
-                           key=os.path.getmtime)
-            for old in files[:-4]:
-                try:
-                    os.remove(old)
-                except OSError as e:
-                    # 保留策略失败不影响本次备份，但必须留痕：旧备份会一直堆着
-                    log.warning("清理旧备份失败 %s：%s", old, e)
-            log.info("已创建每周备份 %s", name)
+            from .data_snapshots import scheduled_backup
+            backup = scheduled_backup(self.storage)
+            if backup is not None:
+                log.info("已创建每周备份 %s", backup.name)
         except Exception:
             log.exception("每周备份失败")
 

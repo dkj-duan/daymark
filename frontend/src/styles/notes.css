@@ -87,6 +87,9 @@
 .notes-split.rail-closed .notes-rail-slot {
   width: 0; margin-right: 0; opacity: 0; pointer-events: none;
 }
+.notes-split[data-rail-resizing] :is(.notes-rail-slot, .notes-rail-resizer, .notes-rail-handle) {
+  transition: none;
+}
 .notes-rail-resizer {
   position: absolute; top: 0; bottom: 0;
   left: calc(var(--notes-rail-w, 292px) + var(--notes-folders-w, 152px) - 2px);
@@ -147,36 +150,55 @@
   border-radius: 14px; overflow: hidden; box-shadow: var(--shadow-1);
 }
 .notes-rail-tools {
-  flex: none; padding: 14px 12px 10px; border-bottom: 1px solid var(--border);
+  flex: none; padding: 12px 14px; border-bottom: 1px solid var(--border);
   background: var(--card);
 }
-.notes-rail-heading { display: flex; align-items: center; justify-content: space-between; margin: 0 2px; font-size: 13px; font-weight: 650; color: var(--text); }
-.notes-rail-total { font-size: 11px; font-weight: 400; color: var(--text3); }
-/* 搜索与常用操作同属页面级入口；窄窗口沿用页头的自动换行。 */
-.notes-head-search.search-input { width: 200px; }
+.notes-rail-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 650; color: var(--text); }
+.notes-rail-heading > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notes-rail-total {
+  flex: none; padding: 2px 7px; border-radius: 999px;
+  background: var(--surface-2); color: var(--text3);
+  font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums;
+}
+/* 搜索和标签筛选独占一行，保留页头右侧的常用操作。 */
+.notes-head-search.search-input { width: min(340px, 57vw); }
 .notes-head-tag { width: 100px; }
-.note-recent-menu { width: 260px; max-height: 360px; overflow-y: auto; }
-.note-recent-item { display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  width: 100%; padding: 7px; border: 0; border-radius: 6px; background: transparent;
-  color: var(--text); text-align: left; cursor: pointer; }
-.note-recent-item:hover { background: var(--hover); }
-.note-recent-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note-recent-item small { flex: none; max-width: 80px; overflow: hidden; text-overflow: ellipsis; color: var(--text3); }
+.note-switch-results {
+  display: flex; flex-direction: column; min-height: 68px; max-height: min(42vh, 350px);
+  overflow: auto; gap: 3px; margin: 10px 0; overscroll-behavior: contain;
+}
+.note-switch-results > .ant-spin, .note-switch-results > p { align-self: center; margin-block: 18px; }
+.note-switch-results > p { color: var(--text2); }
+.note-switch-item {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 125px); align-items: center; gap: 9px;
+  width: 100%; padding: 9px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent;
+  color: var(--text); text-align: left; cursor: pointer; font: inherit;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.note-switch-item:hover { background: var(--hover); }
+.note-switch-item[aria-selected="true"] { background: var(--primary-weak); border-color: var(--border); }
+.note-switch-item span, .note-switch-item small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-switch-item small { color: var(--text2); text-align: right; }
+.note-switch-keys { color: var(--text2); font-size: 12px; }
+.note-switch-keys kbd { margin-inline: 4px; padding: 2px 4px; border-radius: 4px; background: var(--surface-2); }
 .notes-rail-body {
+  --notes-folder-head-height: 32px;
   flex: 1; min-height: 0; overflow-y: auto;
-  overscroll-behavior: contain; padding: 8px 8px 12px;
+  overscroll-behavior: contain; scroll-padding-block-start: var(--notes-folder-head-height);
+  padding-block-end: 12px;
 }
 .notes-rail .notes-loading, .notes-rail .notes-empty { padding: 32px 6px; }
 .notes-list-more { display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  padding: 12px 6px; color: var(--text3); font-size: 11px; }
+  padding: 12px 14px; color: var(--text3); font-size: 11px; }
 .note-links-list { max-height: 210px; overflow-y: auto; margin-top: 8px; }
 .note-links-list small { color: var(--text3); }
-.note-folder { display: flex; flex-direction: column; gap: 1px; margin-top: 3px; }
-.note-folder:first-child { margin-top: 0; }
+.note-folder { display: flex; flex-direction: column; }
+/* 让吸顶行紧贴滚动边界，避免上一条笔记从上缘或圆角透出来。 */
 .note-folder-head {
   position: sticky; top: 0; z-index: 2;
   display: flex; align-items: center; gap: 5px;
-  padding: 6px 7px 4px; border-radius: 7px;
+  min-height: var(--notes-folder-head-height); padding: 4px 14px;
+  border-bottom: 1px solid var(--border);
   background: var(--card); color: var(--text3); cursor: pointer;
   transition: background var(--dur-fast) var(--ease);
 }
@@ -205,7 +227,7 @@
   width: 22px; min-width: 22px; height: 22px; padding: 0; color: var(--text3);
 }
 .note-folder-act.ant-btn:hover { color: var(--primary); background: var(--hover); }
-.note-folder-items { display: flex; flex-direction: column; gap: 1px; padding-bottom: 3px; }
+.note-folder-items { display: flex; flex-direction: column; gap: 1px; padding-inline: 8px; }
 .note-folder-empty { padding: 6px 12px 8px 36px; font-size: 11px; color: var(--text3); }
 .note-row {
   display: flex; gap: 10px; padding: 10px; border-radius: 9px;
@@ -264,7 +286,7 @@
 }
 .notes-main .ntt-root { max-width: none; }
 .notes-main .ntt-toolbar { background: var(--surface-2); border-radius: 9px; }
-.notes-main .ntt-root .ntt-prose { padding: 16px 4px 48px; }
+.notes-main .ntt-root .ntt-prose { padding: 12px 4px 48px; }
 .notes-main .notes-statusbar { max-width: none; padding: 10px 2px 12px; border-top: 1px solid var(--border); }
 .notes-outline {
   flex: none; width: 224px; margin-left: 12px;
@@ -276,6 +298,7 @@
   max-width: calc(100% - 24px); margin: 0; padding: 10px;
   border: 1px solid var(--border); border-radius: 12px;
   background: var(--card); box-shadow: var(--shadow-1);
+  animation: pageIn var(--dur) var(--ease-out) both;
 }
 .notes-outline-head {
   flex: none; height: 28px; display: flex; align-items: center;
@@ -291,15 +314,13 @@
   font-size: 12px; line-height: 1.45; color: var(--text2);
   padding: 4px 6px; border-radius: 6px; cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .notes-outline-item:hover { background: var(--hover); color: var(--text); }
+.notes-outline-item[aria-current="location"] { background: var(--primary-weak); color: var(--primary); }
 .notes-outline-toggle.ant-btn.is-on {
   color: var(--primary); background: var(--primary-weak);
 }
-.nf-group { width: 132px; flex: none; margin-left: 2px; }
-.nf-group-add.ant-btn { flex: none; color: var(--text3); }
-.nf-group-add.ant-btn:hover { color: var(--primary); background: var(--hover); }
-.nf-meta-sep { width: 1px; height: 13px; flex: none; background: var(--border); margin: 0 4px; }
 @media (max-width: 1200px) {
   .notes-split { --notes-folders-w: 0px; }
   .notes-folders-nav { display: none; }
@@ -309,9 +330,11 @@
   .notes-rail-resizer { display: none; }
 }
 
-/* ---- 全屏编辑页：顶栏 / 附件条 / 编辑器 / 状态条 ---- */
-.notes-full { animation: nfEnter var(--dur-fast) var(--ease) both; }
-@keyframes nfEnter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* 位移动画会给 fixed 编辑器建立定位容器，笔记页只淡入，确保全屏基于视口。 */
+.page-enter:has(.notes-page) { animation-name: fadeIn; animation-fill-mode: backwards; }
+/* 淡入期间页面会形成独立层，全屏时也要盖住全局搜索栏。 */
+.page-enter:has(.ntt-notes.ntt-full) { position: relative; z-index: 80; }
+.notes-full { animation: fadeIn var(--dur-fast) var(--ease); }
 .notes-full.focus-hit { animation: noteRing 1.2s var(--ease) 2; }
 .nf-top { display: flex; align-items: center; gap: 16px; min-height: 34px; }
 .nf-title {
@@ -352,12 +375,40 @@
   flex: none;
 }
 
-/* 标签行：tags 模式 Select，可选可选可输 */
-.nf-tags-row { display: flex; align-items: center; gap: 6px; min-height: 36px; margin: 6px 0 12px; }
-.nf-tags-row .nft-ico { font-size: 12px; color: var(--text3); flex: none; }
-.nf-tags { flex: 1; min-width: 0; }
-.nf-tags .ant-select-selector { border: none !important; box-shadow: none !important; padding-left: 0 !important; background: transparent !important; }
-.nf-tags .ant-select-selection-placeholder { padding-left: 0 !important; color: var(--text3) !important; }
+/* 标题下平时显示归属信息，操作控件在编辑时展开。 */
+.nf-metadata {
+  flex: none; min-height: 36px; margin: 6px 0 10px; padding: 4px 0;
+  display: flex; align-items: flex-start; gap: 8px;
+}
+.nf-meta-preview, .nf-meta-fields {
+  flex: 1; min-width: 0; min-height: 26px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px;
+}
+.nf-meta-folder {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  color: var(--text2); font-size: 12px;
+}
+.nf-meta-folder .anticon { flex: none; color: var(--text3); }
+.nf-meta-folder > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nf-meta-tag-list {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  min-width: 0; max-width: 100%; margin: 0; padding: 0; list-style: none;
+}
+.nf-meta-tag {
+  max-width: 100%; padding: 1px 8px; border-radius: 999px;
+  background: var(--surface-2); color: var(--text2); font-size: 11px; overflow-wrap: anywhere;
+}
+.nf-meta-toggle.ant-btn { flex: none; height: 26px; border-radius: 7px; font-size: 12px; }
+.nf-meta-toggle.ant-btn-text { color: var(--text3); }
+.nf-metadata.is-editing {
+  padding: 4px 6px; border: 1px solid var(--border); border-radius: 9px;
+  background: var(--surface-2);
+}
+.nf-meta-fields { gap: 6px; }
+.nf-meta-group-field { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+.nf-group { width: 132px; min-width: 0; }
+.nf-group-add.ant-btn { flex: none; color: var(--text3); }
+.nf-tags { flex: 1 1 145px; min-width: 0; max-width: 100%; }
 
 /* 附件紧凑条：一行圆角 chip */
 .np-atts { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -446,7 +497,8 @@
 
 /* ---------- TipTap 编辑器（.ntt-*）：接替 vditor 的滚动/宽度/吸顶约定 ---------- */
 .ntt-root {
-  width: 100%; max-width: 900px; margin: 0 auto;
+  --ntt-writing-width: 900px;
+  width: 100%; max-width: var(--ntt-writing-width); margin: 0 auto;
   flex: 1 0 auto; display: flex; flex-direction: column;
   min-width: 0;
 }
@@ -601,14 +653,35 @@ html[data-theme="dark"] .ntt-codeblock .hljs-deletion { color: #fca5a5; }
 }
 .ntt-root .ntt-prose .ProseMirror-gapcursor::after { border-top-color: var(--text); }
 
-/* 工具栏：吸顶（滚动仍由 .ne-editor 接管） */
-.ntt-toolbar {
+/* 编辑工具和篇内查找一起吸顶，正文仍由 .ne-editor 滚动。 */
+.ntt-controls {
   position: sticky; top: 0; z-index: 6;
+  background: var(--card);
+}
+.ntt-compact-tools {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 4px; padding: 3px 4px;
+  border: 1px solid var(--border); border-radius: 9px;
+  background: var(--surface-2);
+}
+.ntt-compact-tools .ntt-btn {
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+.ntt-compact-tools .ntt-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.ntt-compact-tools > .ntt-btn { gap: 5px; padding-inline: 8px; white-space: nowrap; }
+.ntt-format-chevron { font-size: 9px; transition: transform var(--dur-fast) var(--ease); }
+.ntt-compact-tools > .ntt-btn[aria-expanded="true"] .ntt-format-chevron { transform: rotate(180deg); }
+.ntt-compact-tools + :is(.ntt-toolbar, .ntt-find-bar) { margin-top: 4px; }
+.ntt-compact-tools + .ntt-toolbar { animation: fadeIn var(--dur-fast) var(--ease) both; }
+.ntt-toolbar {
   display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
   padding: 6px 8px; margin-bottom: 4px;
   background: var(--card); border-radius: 10px;
   border: 1px solid var(--border);
 }
+.ntt-tool-group { display: flex; align-items: center; gap: 2px; flex: none; }
+.ntt-toolbar > .ntt-tool-group + .ntt-tool-group { border-inline-start: 1px solid var(--border); padding-inline-start: 4px; }
+.ntt-toolbar > .ntt-end-tools { margin-inline-start: auto; }
 .ntt-btn {
   min-width: 28px; height: 28px; padding: 0 6px;
   display: inline-flex; align-items: center; justify-content: center; gap: 2px;
@@ -618,8 +691,52 @@ html[data-theme="dark"] .ntt-codeblock .hljs-deletion { color: #fca5a5; }
 .ntt-btn:hover { background: var(--surface-3); color: var(--text); }
 .ntt-btn.on { background: var(--primary-weak); color: var(--primary); }
 .ntt-btn .ntt-ai-spark { color: var(--primary); }
-.ntt-sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; flex: none; }
-.ntt-flex { flex: 1; }
+.ntt-selection-tools {
+  display: flex; align-items: center; gap: 2px;
+  padding: 4px; border: 1px solid var(--border); border-radius: 9px;
+  background: var(--card); box-shadow: var(--shadow-3);
+}
+.ntt-block-insert {
+  position: fixed; z-index: 400; transform: translateY(-50%);
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border: 1px solid transparent; border-radius: 6px;
+  background: var(--card); color: var(--text3); font-size: 11px; cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+.ntt-block-insert:hover {
+  color: var(--primary); background: var(--primary-weak); border-color: var(--border);
+}
+.ntt-find-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  padding: 6px 8px; margin-bottom: 4px; border: 1px solid var(--border);
+  border-radius: 9px; background: var(--surface-2);
+  animation: fadeIn var(--dur-fast) var(--ease) both;
+}
+.ntt-find-input { flex: 1; min-width: min(165px, 100%); }
+.ntt-find-counter { min-width: 53px; text-align: center; color: var(--text2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ntt-find-hit { background: var(--gold-bg); border-radius: 2px; }
+.ntt-find-active { background: color-mix(in srgb, var(--gold) 28%, var(--gold-bg)); box-shadow: inset 0 -2px var(--gold); }
+.ntt-slash-menu {
+  position: fixed; z-index: 400;
+  width: 245px; max-width: calc(100vw - 16px); overflow: auto;
+  padding: 5px; border: 1px solid var(--border); border-radius: 10px;
+  color: var(--text); background: var(--card); box-shadow: var(--shadow-3);
+  animation: fadeIn var(--dur-fast) var(--ease) both;
+  overscroll-behavior: contain;
+}
+.ntt-slash-menu[data-above="true"] { transform: translateY(-100%); }
+.ntt-slash-menu button {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 8px;
+  border: 0; border-radius: 7px; background: transparent;
+  color: inherit; cursor: pointer; font: inherit; text-align: left;
+}
+.ntt-slash-menu button:hover { background: var(--hover); }
+.ntt-slash-menu button[aria-selected="true"] { background: var(--primary-weak); color: var(--primary); }
+.ntt-slash-menu button > span {
+  display: grid; place-items: center; flex: none; min-width: 27px; min-height: 25px;
+  border-radius: 5px; background: var(--surface-2); color: var(--text2); font-size: 12px;
+}
+.ntt-slash-menu > p { margin: 6px; color: var(--text2); font-size: 13px; }
 .ntt-table-wrap { position: relative; display: inline-flex; }
 .ntt-table-menu {
   position: absolute; top: 32px; left: 0; z-index: 30;
@@ -640,7 +757,11 @@ html[data-theme="dark"] .ntt-codeblock .hljs-deletion { color: #fca5a5; }
   max-width: none; background: var(--card);
   padding: 12px 16px; overflow-y: auto;
 }
-.ntt-root.ntt-full .ntt-prose { max-width: 900px; margin: 0 auto; }
+.ntt-root.ntt-full .ntt-prose { max-width: var(--ntt-writing-width); margin: 0 auto; }
+.ntt-notes.ntt-full :is(.ntt-controls, .ntt-content) {
+  width: min(100%, var(--ntt-writing-width)); margin-inline: auto;
+}
+.ntt-notes.ntt-full .ntt-prose { margin-inline: 0; padding-inline-start: 30px; }
 
 /* 预览态：只读渲染正文，不进编辑器 */
 .nf-preview {
@@ -897,7 +1018,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #1f1f1f; }
 .nf-ops,
 .page-head,
 .notes-statusbar,
-.nf-tags-row,
+.nf-meta-fields,
 .np-atts {
   -webkit-user-select: none;
   user-select: none;
@@ -934,7 +1055,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #1f1f1f; }
   .nf-top { align-items: flex-start; flex-wrap: wrap; gap: 6px; }
   .nf-title { flex-basis: 100%; }
   .nf-ops { margin-left: auto; }
-  .nf-tags-row { margin: 4px 0 8px; }
+  .nf-metadata { margin: 4px 0 8px; }
 }
 
 .notes-new-hint { margin: 0 0 14px; color: var(--text3); font-size: 13px; }

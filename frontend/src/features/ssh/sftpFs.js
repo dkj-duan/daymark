@@ -22,6 +22,20 @@ export function parentRemote(p) {
   return i <= 0 ? '/' : s.slice(0, i);
 }
 
+const fileNameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const fileSortKeys = { size: 'size', time: 'mtime' };
+
+export function sortRemoteFiles(entries, key, direction) {
+  const field = fileSortKeys[key];
+  return [...entries].sort((left, right) => {
+    const directoryOrder = Number(!!right.is_dir) - Number(!!left.is_dir);
+    if (directoryOrder) return directoryOrder;
+    const byName = fileNameOrder.compare(left.name, right.name);
+    const result = field ? (Number(left[field]) || 0) - (Number(right[field]) || 0) : byName;
+    return direction * result || byName;
+  });
+}
+
 /** 字节数 → 「1.2 MB」；目录不传 size */
 export function fmtSize(n) {
   if (n == null) return '';
@@ -86,7 +100,13 @@ export function typeLabel(entry) {
 /** 疑似绝对/相对远端路径（用于「路径直达」）：含 / 或以 ~ 开头 */
 export function looksLikePath(q) {
   const s = String(q || '').trim();
-  if (!s) return false;
-  if (s.startsWith('/') || s.startsWith('~')) return true;
-  return s.includes('/');
+  return s.includes('/') || s === '~' || s === '.' || s === '..';
+}
+
+export function resolveRemoteAddress(input, current) {
+  const address = input.trim();
+  if (!address) return '';
+  if (address === '~' || address.startsWith('~/')) return normRemote(`.${address.slice(1)}`);
+  if (address.startsWith('/')) return normRemote(address);
+  return normRemote(joinRemote(current, address));
 }

@@ -176,7 +176,8 @@ class BlobStorageMixin:
         """回收站关联的附件仍可恢复，不能当成孤儿清理。"""
         return self._fetch_all(
             "SELECT b.sha256, b.size, b.rel_path FROM blobs b "
-            "WHERE b.refs <= 0 AND b.rel_path <> '' AND NOT EXISTS ("
+            "WHERE b.refs <= 0 AND b.rel_path <> '' "
+            "AND NOT EXISTS (SELECT 1 FROM inbox_assets i WHERE i.sha256 = b.sha256) AND NOT EXISTS ("
             "SELECT 1 FROM attachments a JOIN notes n ON n.uid = a.note_uid "
             "WHERE a.sha256 = b.sha256 AND n.deleted_at IS NOT NULL "
             "AND a.deleted_at = n.deleted_at) ORDER BY b.size DESC")

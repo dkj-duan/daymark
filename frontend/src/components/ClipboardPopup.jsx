@@ -231,6 +231,24 @@ export default function ClipboardPopup() {
     }
   };
 
+  const collect = async (ids) => {
+    if (!ids.length || busyRef.current) return;
+    busyRef.current = true;
+    setMerging(true);
+    try {
+      const bridge = window.pywebview?.api;
+      const reply = bridge?.capture_clipboard_inbox
+        ? await bridge.capture_clipboard_inbox(ids)
+        : await fetch('/api/inbox', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source: 'clipboard', ids }),
+        }).then(async (response) => ({ ...await response.json(), ok: response.ok }));
+      if (!reply?.ok) throw new Error(reply?.error || '存入收件箱失败');
+      message.success('已存入收件箱');
+    } catch (error) { message.error(error.message); }
+    finally { busyRef.current = false; setMerging(false); }
+  };
+
   const openNote = async () => {
     const route = `#/notes/${encodeURIComponent(savedUid)}`;
     if (!window.pywebview?.api?.nav_main) {
@@ -391,12 +409,18 @@ export default function ClipboardPopup() {
                 </span>
               </span>
             </button>;
-            return it.file ? (
+            return (
               <Dropdown key={it.id} trigger={['contextMenu']} menu={{
-                items: [{ key: 'preview', label: '查看大图' }],
-                onClick: () => setPreviewId(it.id),
+                items: [
+                  ...(it.file ? [{ key: 'preview', label: '查看大图' }] : []),
+                  { key: 'inbox', label: '存入收件箱' },
+                ],
+                onClick: ({ key }) => {
+                  if (key === 'preview') setPreviewId(it.id);
+                  else collect([it.id]);
+                },
               }}>{row}</Dropdown>
-            ) : row;
+            );
           })}
           {loadingMore && <div className="cb-more">加载中…</div>}
         </main>
@@ -407,6 +431,8 @@ export default function ClipboardPopup() {
             {savedUid ? <button type="button" className="cb-action primary" onClick={openNote}>打开笔记</button> : <>
               <button type="button" className="cb-action" disabled={!checked.length || merging}
                 onClick={() => onMerge(true)}>合并存笔记</button>
+              <button type="button" className="cb-action" disabled={!checked.length || merging}
+                onClick={() => collect(checked)}>存收件箱</button>
               <button type="button" className="cb-action primary" disabled={!checked.length || merging}
                 title="图文混合时，支持富文本的应用可接收图片；纯文本只接收文字和路径"
                 onClick={() => onMerge(false)}>{merging ? '正在处理…' : '合并粘贴'}</button>

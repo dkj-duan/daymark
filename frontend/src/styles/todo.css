@@ -258,7 +258,8 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   color: transparent;
   font-size: 11px;
   padding: 0;
-  transition: all var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
 }
 .todo-check-btn:hover { border-color: var(--primary); }
 .todo-check-btn:disabled { opacity: 0.5; cursor: default; }

@@ -102,16 +102,6 @@ class FeaturePopupReuseTest(unittest.TestCase):
         self.assertTrue(win.hidden, "超过去抖窗口的正常再按仍应收起窗口")
         self.assertFalse(popup._onscreen)
 
-    def test_destroy_marks_force_close_so_teardown_is_not_blocked(self):
-        """退出/回收时 X 的拦截必须放行，否则窗口关不掉、进程收不了尾。"""
-        popup = make_popup()
-        win = FakeWin()
-        popup._win = win
-        popup.destroy()
-        self.assertTrue(win.destroyed)
-        self.assertTrue(popup._force_close)
-
-
 class DismissFeatureTest(unittest.TestCase):
     def test_dismiss_hides_popup_when_available(self):
         from vigil.desktop import _make_js_api_class

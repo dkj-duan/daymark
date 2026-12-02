@@ -12,15 +12,12 @@ import logging
 import os
 import re
 import shutil
-import threading
 import time
 import uuid
 from datetime import date
 
 from .common import ApiError
-from .jobs import job_get as _job_get
-from .jobs import job_put as _job_put
-from .jobs import job_update as _job_update
+from ..media_tasks import MediaWork
 
 log = logging.getLogger("vigil.pdfs")
 
@@ -31,10 +28,7 @@ class PdfsApiMixin:
 
     def _pdfs_default_output_dir(self) -> str:
         """保存位置默认目录：<data_dir>/pdfs（与 images/videos/audio 同级）。"""
-        path = getattr(self.storage, "path", "") or ""
-        base = (os.path.dirname(os.path.abspath(path))
-                if path != ":memory:" else os.path.join(os.path.expanduser("~"), ".daymark"))
-        out = os.path.join(base, "pdfs")
+        out = self.configured_output_dir("pdfs")
         os.makedirs(out, exist_ok=True)
         return out
 
@@ -49,10 +43,11 @@ class PdfsApiMixin:
             if not os.path.isdir(root):
                 return
             now = time.time()
+            active = self.storage.active_media_paths('pdf')
             for name in os.listdir(root):
                 full = os.path.join(root, name)
                 try:
-                    if now - os.path.getmtime(full) > _RESULT_TTL_SEC:
+                    if full not in active and now - os.path.getmtime(full) > _RESULT_TTL_SEC:
                         shutil.rmtree(full, ignore_errors=True)
                 except OSError:
                     continue
@@ -112,7 +107,7 @@ class PdfsApiMixin:
                         else f"安装失败，请手动执行：{manual}"),
         }
 
-    def pdfs_process(self, match, query, body):
+    def pdfs_process(self, match, query, body, *, retry_of=None):
         """启动异步任务；立即返回 job_id。参数级错误同步 4xx。"""
         from ..tools import pdf_tools
         body = body or {}
@@ -123,55 +118,32 @@ class PdfsApiMixin:
         if not isinstance(paths, list) or not paths:
             min_files = 2 if tool == "merge" else 1
             raise ApiError(400, f"请至少选择 {min_files} 个文件")
+        options = body.get("options") or {}
+        if not isinstance(options, dict):
+            raise ApiError(400, "处理参数无效")
         self._pdfs_cleanup_tmp()
-        out_dir = os.path.join(self._pdfs_tmp_root(), uuid.uuid4().hex)
-        os.makedirs(out_dir, exist_ok=True)
         job_id = uuid.uuid4().hex
-        _job_put(job_id, {
-            "status": "running", "percent": 5, "error": None,
-            "result": None, "tool": tool, "started": time.time(),
-            "path": out_dir,
-        })
+        out_dir = os.path.join(self._pdfs_tmp_root(), job_id)
+        work_body = {"tool": tool, "paths": paths, "options": options}
+        safe_options = {key: value for key, value in options.items()
+                        if key in {"mode", "ranges", "dpi", "format", "pages", "allow_print", "allow_copy"}}
+        request = {**work_body, "options": safe_options}
 
-        def _worker():
-            def on_progress(frac):
-                pct = int(max(15, min(95, 15 + 80.0 * max(0.0, min(1.0, frac)))))
-                _job_update(job_id, percent=pct)
-
+        def process(progress):
             try:
-                result = pdf_tools.run(body, out_dir, progress=on_progress)
-                _job_update(job_id, status="done", percent=100, result=result)
-            except pdf_tools.PdfToolsError as e:
-                shutil.rmtree(out_dir, ignore_errors=True)
-                _job_update(job_id, status="error", percent=100, error=e.message)
-            except Exception as e:  # noqa: BLE001
-                shutil.rmtree(out_dir, ignore_errors=True)
-                _job_update(job_id, status="error", percent=100,
-                            error=str(e) or "处理失败")
+                return pdf_tools.run(work_body, out_dir, progress=lambda frac: progress(int(15 + 80 * frac)))
+            except Exception:
+                if os.path.isdir(out_dir):
+                    try:
+                        shutil.rmtree(out_dir)
+                    except OSError:
+                        log.warning("无法清理失败的 PDF 任务目录 %s", out_dir, exc_info=True)
+                raise
 
-        threading.Thread(target=_worker, name=f"pdf-job-{job_id[:8]}",
-                         daemon=True).start()
-        return 200, {"job_id": job_id, "status": "running",
-                     "percent": 5, "async": True, "path": out_dir}
+        return self._submit_media_work(MediaWork(job_id, "pdf", tool, request, out_dir), process, retry_of=retry_of)
 
     def pdfs_progress(self, match, query, body):
-        job_id = (query.get("job_id") or [""])[0]
-        if not job_id:
-            raise ApiError(400, "缺少 job_id")
-        job = _job_get(job_id)
-        if not job:
-            raise ApiError(404, "任务不存在或已过期")
-        out = {
-            "job_id": job_id,
-            "status": job.get("status"),
-            "percent": job.get("percent", 0),
-            "path": job.get("path"),
-        }
-        if job.get("error"):
-            out["error"] = job["error"]
-        if job.get("result") is not None:
-            out["result"] = job["result"]
-        return 200, out
+        return self._media_progress(query, "pdf")
 
     def pdfs_thumbs(self, match, query, body):
         """页级编辑缩略图：逐页渲染 JPEG 落临时目录，返回路径清单（同步）。"""

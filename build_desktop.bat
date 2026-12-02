@@ -39,6 +39,10 @@ if not exist "%VENV_PY%" (
 echo [1/4] Building frontend...
 cd frontend && call npm run build || goto :err
 cd ..
+set "APPVER="
+for /f %%v in ('"%VENV_PY%" -c "import vigil; print(vigil.__version__)"') do set APPVER=%%v
+if not defined APPVER goto :err
+node frontend\scripts\release-data.mjs verify "%APPVER%" || goto :err
 
 echo [2/4] Ensuring desktop deps in isolated venv...
 rem onnxruntime ships with the package for AI features at runtime.
@@ -51,8 +55,8 @@ rem 不在 requirements-desktop.txt 里，漏装 = 打出来的包静默降级�
 
 echo [3/4] Packaging exe...
 "%VENV_PY%" -m PyInstaller vigil_desktop.spec --noconfirm || goto :err
-
-for /f %%v in ('"%VENV_PY%" -c "import vigil; print(vigil.__version__)"') do set APPVER=%%v
+node frontend\scripts\release-data.mjs verify "%APPVER%" "dist\Vigil\_internal\vigil\static" || goto :err
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\verify_package_version.ps1" -Path "dist\Vigil\Vigil.exe" -Expected "%APPVER%" || goto :err
 
 echo [4/4] Building installer version %APPVER%...
 set "ISCC="
@@ -66,6 +70,7 @@ if not defined ISCC (
     goto :eof
 )
 "%ISCC%" /DAPP_VERSION=%APPVER% %PACK_TAG_ARG% installer\vigil.iss || goto :err
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\verify_package_version.ps1" -Path "dist\VigilSetup%PACK_TAG%-%APPVER%.exe" -Expected "%APPVER%" || goto :err
 
 echo.
 echo Done:

@@ -74,6 +74,38 @@ def _static_cache_policy(rel: str, ext: str) -> tuple:
 class FileStreamsMixin:
     """文件与二进制响应路由；依赖 Handler 提供的 send_response/end_headers/wfile/_send_html 等。"""
 
+    def _media_task_download(self, task_id, index):
+        from .api.media_tasks import media_result_path
+
+        task = self.app.storage.get_media_task(task_id)
+        path = media_result_path(task, index) if task else None
+        if path is None or not path.is_file():
+            return self._send_json(404, {'error': '任务文件已过期或不存在'})
+        return self._attachment_download(path, path.name)
+
+    def _inbox_asset_download(self, item_id, position):
+        from .inbox import attachment_file
+        asset = attachment_file(self.app.storage, item_id, position)
+        if asset is None:
+            return self._send_json(404, {'error': '收件图片已不存在'})
+        return self._attachment_download(*asset)
+
+    def _attachment_download(self, path, name):
+        try:
+            source = path.open('rb')
+        except OSError:
+            log.debug('打开下载文件失败：%s', path, exc_info=True)
+            return self._send_json(404, {'error': '文件无法读取'})
+        with source:
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(os.fstat(source.fileno()).st_size))
+            self.send_header('Content-Disposition', self._user_content_headers(
+                'application/octet-stream', name, force_attachment=True))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            shutil.copyfileobj(source, self.wfile, 1024 * 1024)
+
     def _note_export_download(self, job_id):
         from .api.note_exports import export_job
         try:

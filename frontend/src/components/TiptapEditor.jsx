@@ -3,7 +3,7 @@
    预览只读态/全屏内置。ProseMirror 有真文档模型，程序化编辑不再走 DOM 旁路。 */
 import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Mark } from '@tiptap/core';
+import { getMarkAttributes, Mark } from '@tiptap/core';
 import { DOMParser as PMDOMParser } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
@@ -17,14 +17,20 @@ import TableCell from '@tiptap/extension-table-cell';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Markdown } from 'tiptap-markdown';
 import { NoteCodeBlock, lowlight } from './NoteCodeBlock.jsx';
+import { EditorButton as Btn, EditorFormatButtons } from './EditorFormatButtons.jsx';
 import { looksLikeMarkdown } from '../lib/markdownPaste.js';
 import { handleEditorLinkClick } from '../lib/editorLinks.js';
+import NoteFindBar from '../features/notes/NoteFindBar.jsx';
+import NoteSlashMenu from '../features/notes/NoteSlashMenu.jsx';
+import { hasNoteTextSelection, NoteLinkDialog, NoteSelectionTools } from '../features/notes/NoteSelectionTools.jsx';
+import { NoteFindExtension, noteFindState, showNoteMatch } from '../features/notes/noteFindExtension.js';
+import { applyNoteBlock } from '../features/notes/noteBlockCommands.js';
 import { message } from 'antd';
 import {
-  BoldOutlined, ItalicOutlined, StrikethroughOutlined, UndoOutlined, RedoOutlined,
+  UndoOutlined, RedoOutlined,
   MenuOutlined, OrderedListOutlined, CheckSquareOutlined, BlockOutlined,
-  CodeOutlined, CodeSandboxOutlined, LinkOutlined, TableOutlined, PictureOutlined,
-  ExpandOutlined, CompressOutlined,
+  CodeSandboxOutlined, TableOutlined, PictureOutlined,
+  ExpandOutlined, CompressOutlined, DownOutlined, SearchOutlined,
 } from '@ant-design/icons';
 
 /* AI 修复预览标记（Git 式内联 diff）：fixDel=原文待删（红），fixIns=改写（绿） */
@@ -45,34 +51,30 @@ const FixInsMark = Mark.create({
   },
 });
 
-const Btn = ({ on, onClick, title, children }) => (
-  <button
-    type="button"
-    className={`ntt-btn${on ? ' on' : ''}`}
-    onMouseDown={(e) => e.preventDefault()}   // 防止点击工具栏抢走编辑器选区
-    onClick={onClick}
-    title={title}
-    aria-label={title}
-  >
-    {children}
-  </button>
-);
-
 export default function TiptapEditor({
   value, editable = true, placeholder = '', onReady, onChange, onImages,
   onSpaceSummon, onContextMenuRelay, onAiToggle, onPickImages, onSaveShortcut,
-  onOpenNote,
+  onOpenNote, noteTools = false,
   toolbar = true,
 }) {
   const [, force] = useReducer((x) => x + 1, 0);
   const [full, setFull] = useState(false);
+  const [formatOpen, setFormatOpen] = useState(false);
+  const [linkRequest, setLinkRequest] = useState(null);
   const [tableOpen, setTableOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findRequest, focusFind] = useReducer((value) => value + 1, 0);
+  const slashKeys = useRef(null);
   const skipUpdateRef = useRef(false);   // setMarkdown 回灌时不再外发 onChange
   const lastMdRef = useRef(value || ''); // 最近一次进/出编辑器的 markdown，免全篇序列化比对
   const placeholderRef = useRef(placeholder);   // 占位文案走 ref：扩展数组保持稳定不重建
   const openNoteRef = useRef(onOpenNote);
   openNoteRef.current = onOpenNote;
   placeholderRef.current = placeholder;
+  const openNoteLink = (state) => {
+    const { href = '' } = getMarkAttributes(state, 'link');
+    setLinkRequest({ href, canRemove: Boolean(href) });
+  };
 
   const editor = useEditor({
     extensions: [
@@ -87,6 +89,7 @@ export default function TiptapEditor({
       Placeholder.configure({ placeholder: () => placeholderRef.current || '' }),
       FixDelMark, FixInsMark,
       Markdown.configure({ html: true, linkify: true, breaks: false }),
+      ...(noteTools ? [NoteFindExtension] : []),
     ],
     content: value || '',
     editable,
@@ -116,6 +119,17 @@ export default function TiptapEditor({
         },
       },
       handleKeyDown: (view, event) => {
+        if (view.editable && !event.isComposing && event.keyCode !== 229
+          && !event.ctrlKey && !event.metaKey && !event.altKey && slashKeys.current?.(event)) return true;
+        if (noteTools && view.editable && (event.ctrlKey || event.metaKey)
+          && !event.altKey && !event.shiftKey && !event.isComposing
+          && event.key.toLowerCase() === 'k' && hasNoteTextSelection(view.state)) {
+          event.preventDefault();
+          // 未选中文字时，此快捷键仍由全局命令面板处理。
+          event.stopPropagation();
+          openNoteLink(view.state);
+          return true;
+        }
         // Ctrl+S / Cmd+S：交给宿主页面保存（周报/日志页有自己的保存管道）
         if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
             && event.key.toLowerCase() === 's') {
@@ -204,8 +218,37 @@ export default function TiptapEditor({
   useEffect(() => {
     if (!editor) return undefined;
     editor.on('transaction', force);
-    return () => { editor.off('transaction', force); };
-  }, [editor]);
+    if (noteTools) {
+      editor.on('focus', force);
+      editor.on('blur', force);
+    }
+    return () => {
+      editor.off('transaction', force);
+      if (noteTools) {
+        editor.off('focus', force);
+        editor.off('blur', force);
+      }
+    };
+  }, [editor, noteTools]);
+
+  useEffect(() => {
+    if (!noteTools || !editor) return undefined;
+    const onKey = (event) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey
+        || event.target?.closest?.('[aria-modal="true"]')) return;
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        setFindOpen(true);
+        focusFind();
+      } else if (findOpen && event.key === 'F3') {
+        event.preventDefault();
+        const { index, matches } = noteFindState(editor);
+        if (matches.length) showNoteMatch(editor, { index: index + (event.shiftKey ? -1 : 1) });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editor, noteTools, findOpen]);
 
   /* 预览/编辑切换：同一个实例改 editable，内容不动。
      第二参必须传 false：setEditable 默认 emitUpdate=true，会无条件发 update 事件，
@@ -234,73 +277,125 @@ export default function TiptapEditor({
   if (!editor) return <div className="ntt-root" />;
 
   const chain = () => editor.chain().focus();
+  const block = (id) => applyNoteBlock(chain(), id);
+  const closeFind = () => {
+    showNoteMatch(editor, { query: '' }, false);
+    setFindOpen(false);
+    editor.commands.focus(undefined, { scrollIntoView: false });
+  };
 
-  const setLink = () => {
+  const editLink = () => {
+    if (noteTools) { openNoteLink(editor.state); return; }
     if (editor.isActive('link')) { chain().unsetLink().run(); return; }
     const url = window.prompt('链接地址（留空取消）');
     if (!url) return;
     chain().extendMarkRange('link').setLink({ href: url }).run();
   };
 
+  const applyLink = () => {
+    const href = linkRequest?.href.trim();
+    if (!href) return;
+    if (!chain().extendMarkRange('link').setLink({ href }).run()) {
+      message.error('请输入有效的链接地址');
+      return;
+    }
+    setLinkRequest(null);
+  };
+  const closeLink = () => {
+    setLinkRequest(null);
+    editor.commands.focus(undefined, { scrollIntoView: false });
+  };
+  const aiButton = onAiToggle && (
+    <Btn title="AI 写作（续写 / 总结 / 摘要 / 解释 / 翻译）" onClick={() => onAiToggle()}>
+      <svg className="ntt-ai-spark" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+        <path d="M12 2.5l2.3 6.4 6.2 2.6-6.2 2.6L12 20.5l-2.3-6.4-6.2-2.6 6.2-2.6L12 2.5z" />
+      </svg>
+    </Btn>
+  );
+  const fullButton = (
+    <Btn title={full ? '退出全屏' : '全屏'} on={full} onClick={() => setFull((v) => !v)}>
+      {full ? <CompressOutlined /> : <ExpandOutlined />}
+    </Btn>
+  );
+
   return (
-    <div className={`ntt-root${full ? ' ntt-full' : ''}`}>
-      {editable && toolbar && (
-        <div className="ntt-toolbar">
-          <Btn title="正文" on={!editor.isActive('heading')} onClick={() => chain().setParagraph().run()}>P</Btn>
-          {[1, 2, 3].map((l) => (
-            <Btn key={l} title={`标题 ${l}`} on={editor.isActive('heading', { level: l })}
-                 onClick={() => chain().toggleHeading({ level: l }).run()}>
-              H{l}
+    <div className={`ntt-root${noteTools ? ' ntt-notes' : ''}${full ? ' ntt-full' : ''}`}>
+      {((editable && toolbar) || findOpen) && <div className="ntt-controls">
+        {editable && toolbar && noteTools && (
+          <div className="ntt-compact-tools">
+            <Btn title={formatOpen ? '收起格式工具' : '展开格式工具'} on={formatOpen} expanded={formatOpen}
+              onClick={() => { setFormatOpen(!formatOpen); setTableOpen(false); }}>
+              格式<DownOutlined className="ntt-format-chevron" />
             </Btn>
-          ))}
-          <span className="ntt-sep" />
-          <Btn title="加粗" on={editor.isActive('bold')} onClick={() => chain().toggleBold().run()}><BoldOutlined /></Btn>
-          <Btn title="斜体" on={editor.isActive('italic')} onClick={() => chain().toggleItalic().run()}><ItalicOutlined /></Btn>
-          <Btn title="删除线" on={editor.isActive('strike')} onClick={() => chain().toggleStrike().run()}><StrikethroughOutlined /></Btn>
-          <span className="ntt-sep" />
-          <Btn title="无序列表" on={editor.isActive('bulletList')} onClick={() => chain().toggleBulletList().run()}><MenuOutlined /></Btn>
-          <Btn title="有序列表" on={editor.isActive('orderedList')} onClick={() => chain().toggleOrderedList().run()}><OrderedListOutlined /></Btn>
-          <Btn title="任务列表" on={editor.isActive('taskList')} onClick={() => chain().toggleTaskList().run()}><CheckSquareOutlined /></Btn>
-          <Btn title="引用" on={editor.isActive('blockquote')} onClick={() => chain().toggleBlockquote().run()}><BlockOutlined /></Btn>
-          <span className="ntt-sep" />
-          <Btn title="行内代码" on={editor.isActive('code')} onClick={() => chain().toggleCode().run()}><CodeOutlined /></Btn>
-          <Btn title="代码块" on={editor.isActive('codeBlock')} onClick={() => chain().toggleCodeBlock().run()}><CodeSandboxOutlined /></Btn>
-          <Btn title="链接" on={editor.isActive('link')} onClick={setLink}><LinkOutlined /></Btn>
-          <span className="ntt-table-wrap">
-            <Btn title="表格" on={editor.isActive('table')} onClick={() => setTableOpen((v) => !v)}><TableOutlined /></Btn>
-            {tableOpen && (
-              <div className="ntt-table-menu">
-                <button onClick={() => { chain().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(); setTableOpen(false); }}>插入 3×3 表格</button>
-                <button onClick={() => { chain().addRowAfter().run(); setTableOpen(false); }}>在下方插入行</button>
-                <button onClick={() => { chain().addColumnAfter().run(); setTableOpen(false); }}>在右侧插入列</button>
-                <button onClick={() => { chain().deleteRow().run(); setTableOpen(false); }}>删除当前行</button>
-                <button onClick={() => { chain().deleteColumn().run(); setTableOpen(false); }}>删除当前列</button>
-                <button className="danger" onClick={() => { chain().deleteTable().run(); setTableOpen(false); }}>删除表格</button>
-              </div>
-            )}
-          </span>
-          {onPickImages && (
-            <Btn title="插入图片（也可粘贴 / 拖入）" onClick={() => onPickImages()}>
-              <PictureOutlined />
-            </Btn>
-          )}
-          {onAiToggle && (
-            <Btn title="AI 写作（续写 / 总结 / 摘要 / 解释 / 翻译）" onClick={() => onAiToggle()}>
-              <svg className="ntt-ai-spark" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
-                <path d="M12 2.5l2.3 6.4 6.2 2.6-6.2 2.6L12 20.5l-2.3-6.4-6.2-2.6 6.2-2.6L12 2.5z" />
-              </svg>
-            </Btn>
-          )}
-          <span className="ntt-sep" />
-          <Btn title="撤销" onClick={() => chain().undo().run()}><UndoOutlined /></Btn>
-          <Btn title="重做" onClick={() => chain().redo().run()}><RedoOutlined /></Btn>
-          <span className="ntt-flex" />
-          <Btn title={full ? '退出全屏' : '全屏'} on={full} onClick={() => setFull((v) => !v)}>
-            {full ? <CompressOutlined /> : <ExpandOutlined />}
-          </Btn>
-        </div>
-      )}
+            <div className="ntt-tool-group">
+              {aiButton}
+              <Btn title="篇内查找（Ctrl+F）" on={findOpen} expanded={findOpen}
+                onClick={() => { if (findOpen) closeFind(); else { setFindOpen(true); focusFind(); } }}>
+                <SearchOutlined />
+              </Btn>
+              {fullButton}
+            </div>
+          </div>
+        )}
+        {editable && toolbar && (!noteTools || formatOpen) && (
+          <div className="ntt-toolbar">
+            <div className="ntt-tool-group">
+              <Btn title="正文" on={!editor.isActive('heading')} onClick={() => chain().setParagraph().run()}>P</Btn>
+              {[1, 2, 3].map((l) => (
+                <Btn key={l} title={`标题 ${l}`} on={editor.isActive('heading', { level: l })}
+                     onClick={() => block(`h${l}`)}>
+                  H{l}
+                </Btn>
+              ))}
+            </div>
+            <div className="ntt-tool-group">
+              <EditorFormatButtons editor={editor} onLink={editLink} />
+            </div>
+            <div className="ntt-tool-group">
+              <Btn title="无序列表" on={editor.isActive('bulletList')} onClick={() => block('bullet')}><MenuOutlined /></Btn>
+              <Btn title="有序列表" on={editor.isActive('orderedList')} onClick={() => block('ordered')}><OrderedListOutlined /></Btn>
+              <Btn title="任务列表" on={editor.isActive('taskList')} onClick={() => block('todo')}><CheckSquareOutlined /></Btn>
+              <Btn title="引用" on={editor.isActive('blockquote')} onClick={() => block('quote')}><BlockOutlined /></Btn>
+            </div>
+            <div className="ntt-tool-group">
+              <Btn title="代码块" on={editor.isActive('codeBlock')} onClick={() => block('code')}><CodeSandboxOutlined /></Btn>
+              <span className="ntt-table-wrap">
+                <Btn title="表格" on={editor.isActive('table')} onClick={() => setTableOpen((v) => !v)}><TableOutlined /></Btn>
+                {tableOpen && (
+                  <div className="ntt-table-menu">
+                    <button onClick={() => { block('table'); setTableOpen(false); }}>插入 3×3 表格</button>
+                    <button onClick={() => { chain().addRowAfter().run(); setTableOpen(false); }}>在下方插入行</button>
+                    <button onClick={() => { chain().addColumnAfter().run(); setTableOpen(false); }}>在右侧插入列</button>
+                    <button onClick={() => { chain().deleteRow().run(); setTableOpen(false); }}>删除当前行</button>
+                    <button onClick={() => { chain().deleteColumn().run(); setTableOpen(false); }}>删除当前列</button>
+                    <button className="danger" onClick={() => { chain().deleteTable().run(); setTableOpen(false); }}>删除表格</button>
+                  </div>
+                )}
+              </span>
+              {onPickImages && (
+                <Btn title="插入图片（也可粘贴 / 拖入）" onClick={() => onPickImages()}>
+                  <PictureOutlined />
+                </Btn>
+              )}
+              {!noteTools && aiButton}
+            </div>
+            <div className="ntt-tool-group">
+              <Btn title="撤销" onClick={() => chain().undo().run()}><UndoOutlined /></Btn>
+              <Btn title="重做" onClick={() => chain().redo().run()}><RedoOutlined /></Btn>
+            </div>
+            {!noteTools && <div className="ntt-tool-group ntt-end-tools">{fullButton}</div>}
+          </div>
+        )}
+        {findOpen && <NoteFindBar editor={editor} focusRequest={findRequest} onClose={closeFind} />}
+      </div>}
       <EditorContent editor={editor} className="ntt-content" />
+      {noteTools && <>
+        <NoteSlashMenu editor={editor} keys={slashKeys} onPickImages={onPickImages} />
+        <NoteSelectionTools editor={editor} onLink={editLink} />
+        <NoteLinkDialog request={linkRequest} onChange={(href) => setLinkRequest({ ...linkRequest, href })}
+          onClose={closeLink} onApply={applyLink}
+          onRemove={() => { chain().extendMarkRange('link').unsetLink().run(); setLinkRequest(null); }} />
+      </>}
     </div>
   );
 }

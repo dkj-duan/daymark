@@ -224,6 +224,12 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
                                          "authed": authed, "version": __version__})
         if not authed and path != "/api/login":
             return self._send_json(401, {"error": "需要登录"})
+        m = re.fullmatch(r"/api/media-tasks/([a-f0-9]{32})/files/(\d{1,7})", path)
+        if m and method == 'GET':
+            return self._media_task_download(m.group(1), int(m.group(2)))
+        m = re.fullmatch(r"/api/inbox/([a-f0-9]{32})/assets/([0-9]{1,7})/download", path)
+        if m and method == 'GET':
+            return self._inbox_asset_download(m.group(1), int(m.group(2)))
         m = re.match(r"^/api/clipboard/image/(\d+)\.png$", path)
         if m and method == "GET":
             variant = (query.get("size") or [""])[0]

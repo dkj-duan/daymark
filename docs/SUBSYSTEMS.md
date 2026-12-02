@@ -57,6 +57,8 @@
 
 ## A3. 存储层
 
+- 数据迁移与周备份共用 `vigil/data_snapshots.py`。先在目标磁盘写临时快照，校验 SQLite 和本地引用，再发布完整目录。备份清单记录文件大小和 SHA-256，恢复时把文件校验和复制放在同一轮读取中，并重写数据目录内的录像、工具保存目录及媒体任务路径。
+
 - `vigil/storage/core.py`：`Storage` 组合类 —— **单连接 + `RLock`**、WAL、`SCHEMA` 建表、`_migrate()` 幂等补列、`_migrate_secrets()` 迁移旧明文密钥、`_migrate_report_llm_split()` 拆分旧报告 AI 配置。
 - `vigil/storage/schema.py`：**主库全部表与 FTS 触发器的唯一真源**。
 - 全文检索：`search_index`（日报条目 / 笔记 / 待办 / 剪贴板 / 开发日志 / 报告归档六类）、`memory_fts`、`novel_fts`。
@@ -137,7 +139,7 @@
 
 ## C1. 笔记
 
-- 前端：三段式工作台（`features/notes/`）——左分组列表（可拖宽/收起、分页加载）、中编辑器、右大纲（宽屏常驻，窄屏按需浮层）。
+- 前端：三段式工作台（`features/notes/`）——左分组列表（可拖宽/收起、分页加载）、中编辑器、右大纲（宽屏常驻，窄屏按需浮层，随正文滚动高亮当前章节）。快速打开复用最近访问及笔记搜索，选中后走现有导航守卫。
 - 编辑器：TipTap + `NoteCodeBlock`（lowlight 高亮 + Mermaid 渲染）；粘贴纯文本先过 `lib/markdownPaste.js` 判断是否像 Markdown。
 - 附件：`vigil/notes.py` 内容寻址（sha256 即身份），落 `blobs` + `attachments`（附件按笔记计数）。
 - 版本历史：`note_revisions`，恢复前将当前版本写入历史，并在事务中校验预览的 rev/rev_at/device_id；搜索：FTS `search_index`。
@@ -148,6 +150,7 @@
 - 导出：`note_export.py` 生成 Markdown、去重附件和元数据/缺失清单，`api/note_exports.py` 负责可取消的后台任务；临时压缩包在下次导出时清理 24 小时前的文件。
 - 同步：随云同步走（见 G1）。
 - 冲突提醒：与远端笔记及历史快照同事务写入 `sync_state`，普通拉取不会清除；用户可按版本 ID 确认处理，历史仍受每篇 20 条上限约束。
+- 收件箱：`vigil/inbox.py` 接收速记、截图 OCR 与剪贴板内容，使用笔记附件存储保留原图。转换到笔记、待办或日报和收件标记在同一事务内提交，收件箱条目留在本机。
 
 ## C2. 小说创作域
 
@@ -249,6 +252,8 @@
 
 ## E5. 剪贴板与全局启动器
 
+- `vigil/inbox.py` 统一处理速记、剪贴板与截图识字的主动收件。`inbox_items` 保存来源和转存状态，`inbox_assets` 复用现有内容寻址文件。仅收件箱引用的原件保存在本机，仍受孤儿清理保护。转存业务记录与标记「已转存」放在同一事务中。
+
 - `vigil/clipboard.py`：daemon 轮询 `GetClipboardSequenceNumber`；按「文件 > 图片 > 文本」识别；系统剪贴板为主源，应用内 `clip` 为兜底。
 - 剪贴板小窗按需请求缩略图，右键预览时再读取原图。`vigil/clipboard_merge.py` 按多选顺序处理 `POST /api/clipboard/merge`、`POST /api/clipboard/merge-note` 与桌面桥请求。文本分段，多张位图纵向拼接，文件成组写回系统剪贴板。图文混合同时提供 HTML 和纯文本格式。笔记复用已有附件存储，历史图片过期后仍可查看笔记里的位图。
 - `vigil/launcher.py`：uTools 式聚合搜索（本机应用 + 日迹内容 + 自动化任务匹配）。
@@ -323,7 +328,7 @@
 
 - `vigil/sync.py`：快照 push/pull + LWW 合并 + 附件队列。
   - 目录布局：`<prefix>/<space_id>/v1/meta.json`（格式版本）、`devices/<device_id>.json`（设备全量快照，gzip）、`files/<aa>/<bb>/<sha>`（内容寻址附件）。
-  - 合并口径：按 `(rev_at, device_id)` 取新，**NTP 偏差也不丢数据**。
+  - 合并口径：按 `(rev_at, device_id)` 取新。笔记修改的逻辑时钟也参考父版本，并携带最近 32 层版本关系。覆盖独立编辑时保留本机历史，缺少版本关系的旧客户端仍可互通。
 - `vigil/cloud.py`：只在这里碰 oss2；SDK 异常统一翻成 `CloudError`；**绝不 log 签名内容**。
 
 ## G2. LLM 连接注册表与场景配置
@@ -343,6 +348,7 @@
 
 - 前端：`cd frontend && npm run build` = `check-jsx` 门禁 → vite build（路由级代码分割）→ 复制 vditor → 产物写 `vigil/static/`（**进 git**）。
 - 桌面：`build_desktop.bat` / `python tools/release.py` → PyInstaller **onedir**（`vigil_desktop.spec`）+ 内嵌 Python 3.11 + Inno Setup（`installer/vigil.iss`）。
+- 门禁校验前端构建和包内实际入口引用的更新日志，并读取桌面程序与安装包资源中的产品版本。清单缺省说明取本版日志标题。
 - 两个发布通道：完整包与轻量包（`--lite`，剔除 ONNX 模型），`update.json` / `update-lite.json` 不可混用。
 
 ## G5. 测试体系与质量门禁

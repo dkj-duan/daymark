@@ -7,9 +7,7 @@ import time
 import uuid
 
 from .common import ApiError
-from .jobs import job_get as _job_get
-from .jobs import job_put as _job_put
-from .jobs import job_update as _job_update
+from ..media_tasks import MediaWork
 from ..tools import video_tools
 
 # 安装状态（同步轮询 GET /api/videos/ffmpeg）
@@ -191,7 +189,8 @@ class VideoApiMixin:
         kind 是产出域标识（videos / audio），只影响默认落点。"""
         target_dir = str((body or {}).get("target_dir") or "").strip().strip('"')
         if not target_dir:
-            target_dir = os.path.join(self.images_data_base_dir(), kind)
+            target_dir = self.configured_output_dir(kind)
+        target_dir = os.path.abspath(os.path.expanduser(target_dir))
         if not os.path.isdir(target_dir):
             try:
                 os.makedirs(target_dir, exist_ok=True)
@@ -199,7 +198,7 @@ class VideoApiMixin:
                 raise ApiError(500, f"无法创建输出目录：{e}") from e
         return target_dir
 
-    def videos_process(self, match, query, body):
+    def videos_process(self, match, query, body, *, retry_of=None):
         """启动异步任务；立即返回 job_id。校验错误仍同步 4xx。"""
         body = body or {}
         self._videos_sync_ffmpeg_override()
@@ -224,66 +223,22 @@ class VideoApiMixin:
             raise ApiError(e.status, e.message) from e
         out_dir = self._resolve_out_dir(body)
         job_id = uuid.uuid4().hex
-        _job_put(job_id, {
-            "status": "running",
-            "percent": 5,
-            "error": None,
-            "result": None,
-            "tool": tool,
-            "started": time.time(),
-            "path": out_dir,
-        })
+        request = {"tool": tool, "srcs": paths, "options": options,
+                   "delivery": delivery, "target_dir": out_dir}
 
-        def _worker():
-            _job_update(job_id, percent=15)
-            max(1, len(paths))
-            last = {"p": 15}
+        def process(progress):
+            last = 0
 
-            def on_progress(i, n, frac):
-                # 15% 起步 → 95% 封顶，避免与 done=100 抢跳变
-                base = 15 + (80.0 * i) / n
-                span = 80.0 / n
-                pct = int(max(15, min(95, base + span * max(0.0, min(1.0, frac)))))
-                if pct >= last["p"] + 1 or pct >= 95:
-                    last["p"] = pct
-                    _job_update(job_id, percent=pct)
+            def on_progress(index, count, frac):
+                nonlocal last
+                pct = int(15 + 80 * (index + max(0.0, min(1.0, frac))) / max(count, 1))
+                if pct > last:
+                    last = pct
+                    progress(pct)
 
-            try:
-                result = video_tools.run(
-                    tool, options, paths, out_dir, progress_cb=on_progress,
-                )
-                _job_update(job_id, status="done", percent=100, result=result,
-                            path=result.get("path") or out_dir)
-            except video_tools.VideoToolsError as e:
-                _job_update(job_id, status="error", percent=100, error=e.message)
-            except Exception as e:
-                _job_update(job_id, status="error", percent=100,
-                            error=str(e) or "处理失败")
+            return video_tools.run(tool, options, paths, out_dir, progress_cb=on_progress)
 
-        threading.Thread(target=_worker, name=f"vid-job-{job_id[:8]}", daemon=True).start()
-        return 200, {
-            "job_id": job_id,
-            "status": "running",
-            "percent": 5,
-            "async": True,
-            "path": out_dir,
-        }
+        return self._submit_media_work(MediaWork(job_id, "video", tool, request, out_dir), process, retry_of=retry_of)
 
     def videos_progress(self, match, query, body):
-        job_id = (query.get("job_id") or [""])[0]
-        if not job_id:
-            raise ApiError(400, "缺少 job_id")
-        job = _job_get(job_id)
-        if not job:
-            raise ApiError(404, "任务不存在或已过期")
-        out = {
-            "job_id": job_id,
-            "status": job.get("status"),
-            "percent": job.get("percent", 0),
-            "path": job.get("path"),
-        }
-        if job.get("error"):
-            out["error"] = job["error"]
-        if job.get("result") is not None:
-            out["result"] = job["result"]
-        return 200, out
+        return self._media_progress(query, "video")

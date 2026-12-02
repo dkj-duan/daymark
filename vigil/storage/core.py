@@ -16,9 +16,11 @@ from .cal import CalStorageMixin
 from .clipboard import ClipboardStorageMixin
 from .countdowns import CountdownStorageMixin
 from .files import FilesStorageMixin
+from .inbox import InboxStorageMixin
 from .lan import LanStorageMixin
 from .launcher import LauncherStorageMixin
 from .memory import MemoryStorageMixin
+from .media_tasks import MediaTaskStorageMixin
 from .monitor import MonitorStorageMixin
 from .novels import NovelStorageMixin
 from .notes import NotesStorageMixin
@@ -50,12 +52,14 @@ class Storage(
     TodoStorageMixin,
     StatsStorageMixin,
     NotesStorageMixin,
+    InboxStorageMixin,
     PasswordsStorageMixin,
     BlobStorageMixin,
     SyncStorageMixin,
     UploadStorageMixin,
     CaptureStorageMixin,
     MemoryStorageMixin,
+    MediaTaskStorageMixin,
     SshStorageMixin,
     NovelStorageMixin,
     CalStorageMixin,
@@ -189,6 +193,13 @@ class Storage(
         self._add_column("reports", "meta", "TEXT NOT NULL DEFAULT ''")
         # 笔记分组：老库补列；新表 note_groups 由 SCHEMA 的 IF NOT EXISTS 建
         self._add_column("notes", "folder", "TEXT NOT NULL DEFAULT ''")
+        self._add_column("notes", "ancestry", "TEXT NOT NULL DEFAULT '[]'")
+        self._add_column("media_tasks", "retry_id", "TEXT")
+        try:
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_media_tasks_retry "
+                             "ON media_tasks (retry_id) WHERE retry_id IS NOT NULL")
+        except sqlite3.Error:
+            logging.getLogger("vigil.storage").warning("后台任务重试索引创建失败", exc_info=True)
         # 旧历史没有分组快照，NULL 表示恢复时保留当前分组。
         self._add_column("note_revisions", "folder", "TEXT")
         for col in ("style", "length_type", "agent_note", "pov"):

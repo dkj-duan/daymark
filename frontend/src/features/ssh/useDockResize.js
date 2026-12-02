@@ -6,18 +6,22 @@
 import { useEffect, useRef, useState } from 'react';
 
 export function useDockResize(screenRef, {
-  min = 200, maxRatio = 0.62, initial = 320, storageKey = 'vigil_ssh_dock_h',
+  min = 200, maxRatio = 0.52, initial = 300, storageKey = 'vigil_ssh_dock_h',
 } = {}) {
   const [height, setHeight] = useState(() => {
-    const n = Number(localStorage.getItem(storageKey));
-    return Number.isFinite(n) && n >= min ? n : initial;
+    try {
+      const n = Number(localStorage.getItem(storageKey));
+      return Number.isFinite(n) && n >= min ? n : initial;
+    } catch {
+      return initial;
+    }
   });
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef(null);
 
   const startDrag = (e) => {
     e.preventDefault();
-    dragRef.current = { y: e.clientY, h: height };
+    dragRef.current = { y: e.clientY, h: e.currentTarget.parentElement.getBoundingClientRect().height };
     setDragging(true);
   };
 

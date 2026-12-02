@@ -121,25 +121,13 @@ body {
 }
 /* 内容区保留细滚动条，便于发现可滚动区域；弹层内也可见（样式见 scrollbar.css） */
 
-/* ---------- iOS 式交互层：按压反馈 / 键盘焦点环 ----------
-   按压缩放是「点了有回应」的最低成本表达；减动效偏好由下方全局
-   prefers-reduced-motion 兜底（transition 归零后缩放瞬时完成，无晕动）。 */
+/* 按压只改变反馈色，避免连续点击时移动工具栏和菜单的命中区域。 */
 .ant-btn {
-  transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease),
-              border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
-              transform var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease),
+              filter var(--dur-fast) var(--ease);
 }
-.ant-btn:not(.ant-btn-loading):not(:disabled):active { transform: scale(.96); }
-/* 自定义交互按钮（mem-item / lc-item / trend-col / rec-mon 等原生 button）；
-   tb-card 有 3D 倾斜组合，单独排除。
-   ⚠️ 这条会**整条覆盖**元素自己的 transform：凡靠 `left:50% + translateX(-50%)`
-   居中的原生按钮，一按就被拽离原位、mouseup 落到别处、click 再也不触发
-   （2026-10-15 自动编排胶囊「点好几次打不开」即此）。所以浮层居中**别用 transform**，
-   改写 `left/right:0 + margin-inline:auto`。这里不能换成独立 `scale` 属性——
-   首页 / 小说 / SSH 另有 6 处自己写 `:active{transform}` 的按压，换了会双重缩放。 */
-button:not(.ant-btn):not(.tb-card):not(:disabled):active {
-  transform: scale(.98);
-}
+.ant-btn:not(.ant-btn-loading, .ant-btn-disabled, :disabled):active { filter: brightness(.94); }
 /* 可见性下限：禁用/加载态最淡也要 0.55——「没点击就看不到」的按钮等于不存在 */
 .ant-btn:disabled { opacity: .55; }
 /* ghost 按钮透明底，落在浅色页面上只剩文字：统一兜一层卡片底。
@@ -271,21 +259,15 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 @media (max-width: 920px) {
   /* 窄屏：侧栏在 .app-body 内变横向条（app-shell 本身已是纵向） */
   .app-body { flex-direction: column; }
-  .app-side {
+  .app-side, .app-side.collapsed {
     width: auto; height: auto; position: static; flex-direction: row;
     align-items: center; gap: 6px; padding: 10px 14px;
     border-right: none; border-bottom: 1px solid var(--border);
     overflow-x: auto; overflow-y: hidden;
   }
-  .nav-group, .nav-side-bottom { flex-direction: row; flex: none; margin-top: 0; }
-  .nav-side-bottom { border-top: none; padding-top: 0; }
-  .nav-new { width: auto; flex: none; margin: 0 6px 0 0; }
-  .nav-new-label { max-width: none; }
-  /* 窄屏侧栏变横向条：动作行不抢宽度，折叠开关本就隐藏 */
-  .side-actions { flex: none; margin: 0 6px 0 0; }
-  .nav-item { width: auto; white-space: nowrap; padding: 0 12px; }
-  .side-user { display: none; }
+  .side-actions, .app-side.collapsed .side-actions { flex: none; flex-direction: row; margin: 0; }
   .side-toggle { display: none; }
+  .app-main { height: auto; min-height: 0; }
   .app-content { padding: 14px; }
 }
 
@@ -561,7 +543,7 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
    原先 pageIn/fadeUp/fadeIn/heroIn/popIn 定义在 monitor.css（站点详情页的样式表）里，
    base.css 反而引用它们；小窗只引 base.css 时就拿不到这几个动画。收口到这里。 */
 @keyframes pageIn {
-  from { opacity: 0; transform: translateY(var(--enter-y)) scale(.997); }
+  from { opacity: .82; transform: translateY(calc(var(--enter-y) / 2)); }
   to { opacity: 1; transform: none; }
 }
 @keyframes fadeUp {
@@ -582,10 +564,10 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 }
 
 /* ---------- 页面与列表进场动画 ---------- */
-.page-enter { animation: pageIn var(--dur-slow) var(--ease-out) both; }
+.page-enter { animation: pageIn var(--dur) var(--ease-out) both; }
 /* 切菜单/页签时让内容重放一次进场：元素从 display:none 变可见时关键帧会自动重放，
    所以常驻隐藏的视图（记忆页）只要挂这个类即可，不必改成条件渲染 */
-.switch-enter { animation: fadeUp var(--dur) var(--ease-out) both; }
+.switch-enter { animation: pageIn var(--dur) var(--ease-out) both; }
 
 /* 首页卡片错落入场 */
 .home-body .card { animation: fadeUp var(--dur-slow) var(--ease) both; }
@@ -631,25 +613,6 @@ button:focus-visible, a:focus-visible, [role='tab']:focus-visible,
 .drawer-cards .card:nth-child(1) { animation-delay: .04s; }
 .drawer-cards .card:nth-child(2) { animation-delay: .08s; }
 .drawer-cards .card:nth-child(3) { animation-delay: .12s; }
-
-/* 主按钮呼吸反馈 */
-.ant-btn-primary {
-  transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
-}
-.ant-btn-primary:hover:not(:disabled) {
-  background: var(--primary-hover);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(37, 99, 235, .25);
-}
-.ant-btn-primary:active:not(:disabled) { transform: scale(.98); }
-
-/* 次要按钮：轻量按压反馈 */
-.ant-btn:not(.ant-btn-primary):not(:disabled) {
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
-              color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease),
-              box-shadow var(--dur-fast) var(--ease);
-}
-.ant-btn:not(.ant-btn-primary):not(:disabled):active { transform: scale(.97); }
 
 /* 故障点脉冲保留，缓慢点轻微强调 */
 .dot.degraded { animation: softPulse 2s var(--ease) infinite; }

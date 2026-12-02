@@ -1351,7 +1351,9 @@
 .nwc-chip {
   border: 1px solid var(--border, #e5e7eb); background: var(--card, #fff);
   color: var(--text2); font-size: 12.5px; border-radius: 999px;
-  padding: 5px 12px; cursor: pointer; transition: all var(--dur-fast) var(--ease); font-family: inherit;
+  padding: 5px 12px; cursor: pointer; font-family: inherit;
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease);
 }
 .nwc-chip:hover { border-color: var(--primary); color: var(--primary); }
 .nwc-chip.on {

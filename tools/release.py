@@ -40,6 +40,8 @@ from shutil import which
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INIT_PY = os.path.join(ROOT, "vigil", "__init__.py")
 MANIFEST_PY = os.path.join(ROOT, "tools", "make_manifest.py")
+RELEASE_DATA = os.path.join(ROOT, "frontend", "scripts", "release-data.mjs")
+PACKAGE_VERSION = os.path.join(ROOT, "tools", "verify_package_version.ps1")
 
 # 脚本节点捆绑的内嵌 Python（与应用同 3.11 系；PSF 许可允许再分发）。
 # zip 缓存在 build/ 下，重复打包不重复下载。
@@ -55,6 +57,11 @@ def run(cmd, cwd=None):
     r = subprocess.run(cmd, cwd=cwd or ROOT, shell=isinstance(cmd, str))
     if r.returncode != 0:
         sys.exit(f"✗ 命令失败（退出码 {r.returncode}）：{printable}")
+
+
+def verify_package_version(path: str, version: str) -> None:
+    run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+         PACKAGE_VERSION, "-Path", path, "-Expected", version])
 
 
 def read_current_version() -> str:
@@ -320,7 +327,7 @@ def main() -> int:
     _force_utf8_console()
     ap = argparse.ArgumentParser(description="一键发布：改版本 → 打包 → 生成更新清单")
     ap.add_argument("version", help="新版本号，如 1.0.4")
-    ap.add_argument("--notes", default=None, help="更新说明（缺省沿用旧清单）")
+    ap.add_argument("--notes", default=None, help="更新说明（缺省使用本版更新日志标题）")
     ap.add_argument("--lite", action="store_true",
                     help="轻量包：剔除上色/人脸增强模型，产物与清单独立命名")
     ap.add_argument("--dry-run", action="store_true", help="只打印步骤，不执行构建、不改版本号")
@@ -370,26 +377,32 @@ def main() -> int:
     iscc_cmd.append(os.path.join("installer", "vigil.iss"))
     if args.dry_run:
         print("[dry] cd frontend && npm run build")
+        print(f"[dry] 校验更新日志、桌面程序和安装包中的版本 {args.version}")
         print("[dry] python -m PyInstaller vigil_desktop.spec --noconfirm"
               f"（VIGIL_PACK_MODE={'lite' if lite else 'full'}）")
         print("[dry] 捆绑内嵌 Python 到 dist/Vigil/python（缓存下载 + 解压 + pip 装 requests）")
         print(f"[dry] {' '.join(iscc_cmd)}")
     else:
         run("npm run build", cwd=os.path.join(ROOT, "frontend"))
+        run(["node", RELEASE_DATA, "verify", args.version])
         # PyInstaller 必须用打包解释器（venv 优先）：应用依赖都装在 venv 里，
         # 拿调用方解释器分析 import 会缺 keyboard 这类桌面依赖（2026-11-06）
         run([pack_python(), "-m", "PyInstaller", "vigil_desktop.spec",
              "--noconfirm"])
+        packaged_static = os.path.join(ROOT, "dist", "Vigil", "_internal", "vigil", "static")
+        run(["node", RELEASE_DATA, "verify", args.version, packaged_static])
+        verify_package_version(os.path.join(ROOT, "dist", "Vigil", "Vigil.exe"), args.version)
         ensure_embedded_python(os.path.join(ROOT, "dist", "Vigil"))
         run(iscc_cmd)
         if not os.path.isfile(installer):
             sys.exit(f"✗ 编译完成但找不到安装包：{installer}")
+        verify_package_version(installer, args.version)
 
     # 3. 更新清单（版本号取自安装包文件名，sha256 自动计算）
     # 轻量包写独立清单，绝不覆盖应用内更新读取的 update.json。
     manifest_cmd = [sys.executable, MANIFEST_PY, installer,
                     "--out", manifest_out]
-    if args.notes:
+    if args.notes is not None:
         manifest_cmd += ["--notes", args.notes]
     if args.dry_run:
         print(f"[dry] {' '.join(manifest_cmd[1:])}")

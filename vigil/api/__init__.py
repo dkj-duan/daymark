@@ -32,6 +32,7 @@ from .devlog import DevlogApiMixin
 from .files import FilesApiMixin
 from .home import HomeApiMixin
 from .images import ImagesApiMixin
+from .inbox import InboxApiMixin
 from .ip import IpApiMixin
 from .json_tools import JsonToolsApiMixin
 from .lan import LanApiMixin, LanTransferApiMixin
@@ -39,6 +40,7 @@ from .ssh import SshApiMixin
 from .launcher import LauncherApiMixin
 from .life import LifeApiMixin
 from .memory import MemoryApiMixin
+from .media_tasks import MediaTasksApiMixin
 from .monitor import MonitorApiMixin
 from .notes import NotesApiMixin
 from .note_exports import NoteExportsApiMixin
@@ -82,6 +84,7 @@ class Api(
     CalendarApiMixin,
     AppApiMixin,
     ClipboardApiMixin,
+    InboxApiMixin,
     CompareApiMixin,
     FilesApiMixin,
     JsonToolsApiMixin,
@@ -97,6 +100,7 @@ class Api(
     UploadApiMixin,
     VideoApiMixin,
     MemoryApiMixin,
+    MediaTasksApiMixin,
     LauncherApiMixin,
     Pdf2CadApiMixin,
     PdfsApiMixin,
@@ -110,9 +114,12 @@ class Api(
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
         from .. import record_tools
+        from ..media_tasks import MediaTaskRunner
         record_tools.bind_storage(storage)   # 录制结束线程异步落历史
         self.storage = storage
         self.scheduler = scheduler
+        runner = getattr(scheduler, 'media_tasks', None)
+        self._media_tasks = runner if isinstance(runner, MediaTaskRunner) else MediaTaskRunner(storage)
         self.notifier = notifier
         self.self_port = self_port
         self.sessions = {}  # token -> 最近一次使用时间（毫秒）；重启需重新登录
@@ -144,6 +151,14 @@ class Api(
             ("GET", re.compile(r"^/api/notices$"), self.notices),
             ("GET", re.compile(r"^/api/notices/timeline$"), self.notices_timeline),
             ("GET", re.compile(r"^/api/stats$"), self.stats),
+            ("GET", re.compile(r"^/api/media-tasks$"), self.media_tasks_list),
+            ("GET", re.compile(r"^/api/media-tasks/([a-f0-9]{32})$"), self.media_task_detail),
+            ("DELETE", re.compile(r"^/api/media-tasks/([a-f0-9]{32})$"), self.media_task_delete),
+            ("POST", re.compile(r"^/api/media-tasks/history/clear$"), self.media_task_clear_history),
+            ("POST", re.compile(r"^/api/media-tasks/([a-f0-9]{32})/cancel$"), self.media_task_cancel),
+            ("POST", re.compile(r"^/api/media-tasks/([a-f0-9]{32})/retry$"), self.media_task_retry),
+            ("POST", re.compile(r"^/api/media-tasks/([a-f0-9]{32})/save$"), self.media_task_save),
+            ("POST", re.compile(r"^/api/media-tasks/([a-f0-9]{32})/files/([0-9]{1,7})/save$"), self.media_task_file_save),
             ("GET", re.compile(r"^/api/export$"), self.export_data),
             ("POST", re.compile(r"^/api/export/save$"), self.export_save),
             ("POST", re.compile(r"^/api/test$"), self.test_check),
@@ -243,6 +258,16 @@ class Api(
             ("POST", re.compile(r"^/api/processes/kill$"), self.kill_process),
             ("GET", re.compile(r"^/api/data-dir$"), self.get_data_dir),
             ("POST", re.compile(r"^/api/data-dir/move$"), self.move_data_dir),
+            ("GET", re.compile(r"^/api/data-dir/backups$"), self.get_backups),
+            ("GET", re.compile(r"^/api/data-dir/backups/check$"), self.check_backup),
+            ("POST", re.compile(r"^/api/data-dir/backups/restore$"), self.restore_data_backup),
+            ("GET", re.compile(r"^/api/inbox$"), self.inbox_list),
+            ("POST", re.compile(r"^/api/inbox$"), self.inbox_create),
+            ("GET", re.compile(r"^/api/inbox/([a-f0-9]{32})$"), self.inbox_detail),
+            ("DELETE", re.compile(r"^/api/inbox/([a-f0-9]{32})$"), self.inbox_delete),
+            ("POST", re.compile(r"^/api/inbox/([a-f0-9]{32})/assets/([0-9]{1,7})/save$"), self.inbox_asset_save),
+            ("POST", re.compile(r"^/api/inbox/([a-f0-9]{32})/convert$"), self.inbox_convert),
+            ("POST", re.compile(r"^/api/inbox/([a-f0-9]{32})/archive$"), self.inbox_archive),
             ("POST", re.compile(r"^/api/app/restart$"), self.restart_app),
             ("POST", re.compile(r"^/api/app/theme$"), self.app_theme),
             ("GET", re.compile(r"^/api/update/check$"), self.update_check),
@@ -253,6 +278,7 @@ class Api(
             ("POST", re.compile(r"^/api/ocr/capture$"), self.ocr_capture),
             ("POST", re.compile(r"^/api/ocr/image$"), self.ocr_image),
             ("POST", re.compile(r"^/api/ocr/save-note$"), self.ocr_save_note),
+            ("POST", re.compile(r"^/api/ocr/save-inbox$"), self.ocr_save_inbox),
             ("POST", re.compile(r"^/api/ocr/pin$"), self.ocr_pin),
             ("POST", re.compile(r"^/api/ocr/pin/close$"), self.ocr_pin_close),
             ("POST", re.compile(r"^/api/ocr/snip$"), self.ocr_snip_start),
@@ -277,6 +303,7 @@ class Api(
             ("POST", re.compile(r"^/api/clipboard/(\d+)/pin$"), self.clipboard_pin),
             ("DELETE", re.compile(r"^/api/clipboard/(\d+)$"), self.clipboard_delete),
             ("GET", re.compile(r"^/api/todos$"), self.todo_list),
+            ("GET", re.compile(r"^/api/todos/([0-9]{1,19})$"), self.todo_detail),
             ("POST", re.compile(r"^/api/todos/clear-done$"), self.todo_clear_done),
             ("POST", re.compile(r"^/api/todos$"), self.todo_create),
             ("PUT", re.compile(r"^/api/todos/(\d+)$"), self.todo_update),

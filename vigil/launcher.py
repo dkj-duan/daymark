@@ -205,6 +205,10 @@ ACTIONS = [
      "href": "#/reports"},
     {"id": "act-notes", "kind": "page", "title": "打开笔记", "sub": "图文记录 · 跨设备同步",
      "href": "#/notes"},
+    {"id": "go-inbox", "kind": "page", "title": "统一收件箱", "sub": "整理截图、剪贴板与速记",
+     "href": "#/inbox"},
+    {"id": "go-media-tasks", "kind": "page", "title": "后台任务中心", "sub": "音频、视频与 PDF 的进度和结果",
+     "href": "#/media-tasks"},
     {"id": "act-novel", "kind": "page", "title": "打开小说", "sub": "书架 / 写作台 / AI 搭子",
      "href": "#/novel"},
     {"id": "act-todo", "kind": "page", "title": "打开待办", "sub": "任务管理",
@@ -619,8 +623,8 @@ def build_results(storage, q: str, limit: int = 18) -> list:
     except Exception:   # noqa: BLE001
         log.debug("启动器使用加权失败（跳过）", exc_info=True)
     # 自由文本出口固定沉底：有真命中时第一行让给命中项（回车＝打开/跳转）；
-    # 没有命中时列表就这两条、它们自然排在第 0 位（回车＝速记，口播照旧）
-    cap = max(4, int(limit or 18)) - 2
+    # 没有命中时第一项仍是速记，Enter 会继续直接记录日报。
+    cap = max(4, int(limit or 18)) - 3
     # 副标题与 _default_todo_due 同口径：18:00 后新建顺延到明天
     _now = datetime.datetime.now()
     _due_day = "今天" if _now.hour < 18 else "明天"
@@ -629,6 +633,8 @@ def build_results(storage, q: str, limit: int = 18) -> list:
          "sub": "保存为今天的工作记录", "href": "", "text": q},
         {"id": "q-todo", "kind": "todo-add", "title": f"新建待办：{_clip1(q, 40)}",
          "sub": f"截止{_due_day} 18:00 · 提前 2 小时提醒", "href": "", "text": q},
+        {"id": "q-inbox", "kind": "inbox-capture", "title": f"稍后整理：{_clip1(q, 40)}",
+         "sub": "存入统一收件箱", "href": "", "text": q},
     ]
 
 
@@ -697,6 +703,13 @@ def execute(storage, item: dict, scheduler=None, lan_send=None) -> dict:
         return launcher_content.execute_content(storage, item)
     if kind == "auto-run":
         return _execute_auto_task(storage, item, scheduler)
+    if kind == "inbox-capture":
+        from .inbox import capture_text
+        try:
+            capture_text(storage, item.get("text"))
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "message": "已存入收件箱"}
     if kind == "quick-save":
         text = str(item.get("text") or item.get("title") or "").strip()
         text = text.removeprefix("速记：").strip() if text.startswith("速记：") else text

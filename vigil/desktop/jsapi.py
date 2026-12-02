@@ -531,6 +531,17 @@ def _make_js_api_class(storage, api_holder=None):
             dismissed = shown is not None and popup.hide(paste_session=shown)
             return {"ok": True, "dismissed": dismissed}
 
+        def capture_clipboard_inbox(self, ids):
+            from ..inbox import capture_clipboard
+            try:
+                item = capture_clipboard(storage, ids)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            except OSError as exc:
+                log.exception("剪贴板存入收件箱失败")
+                return {"ok": False, "error": str(exc) or "存入收件箱失败"}
+            return {"ok": True, "id": item['id']}
+
         def close_todo(self):
             _JsApi._dismiss_feature("todo")
 

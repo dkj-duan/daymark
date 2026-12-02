@@ -1,3 +1,4 @@
+import { mediaTaskError, useMediaTaskPoll } from '../hooks/useMediaTaskPoll.js';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   App as AntApp, Button, Checkbox, Input, InputNumber, Progress, Radio, Select, Space, Tag, Tooltip,
@@ -8,18 +9,16 @@ import {
   ReloadOutlined, UndoOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { revealSavedPath } from '../lib/downloads.js';
 import PageHead from '../components/PageHead.jsx';
+import { MEDIA_TOOL_LABELS } from '../features/media/toolLabels.js';
 import { clearPdfInbox, loadPdfInbox, stripInParam } from '../features/files/fmShared.jsx';
 import '../styles/pdfs.css';
 
 const baseName = (p) => String(p || '').split(/[\\/]/).pop();
 const fileUrl = (p) => `/api/videos/file?path=${encodeURIComponent(p)}`;
 
-const TOOL_ITEMS = [
-  ['merge', '合并'], ['split', '拆分'], ['pages', '页面编辑'], ['compress', '压缩'],
-  ['to-images', '转图片'], ['text', '提取文字'], ['protect', '加密'], ['unlock', '解密'],
-  ['images', '图片转PDF'], ['to-word', '转 Word'], ['to-ppt', '转 PPT'],
-];
+const TOOL_ITEMS = Object.entries(MEDIA_TOOL_LABELS.pdf);
 
 const fmtBytes = (n) => {
   if (n == null) return '';
@@ -227,30 +226,15 @@ export default function PdfToolsPage({ initialIn, initialIns }) {
     return {};
   };
 
+  const pollMedia = useMediaTaskPoll();
+  const [mediaJobId, setMediaJobId] = useState('');
   const pollJob = async (id) => {
-    for (let i = 0; i < 1800; i += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((r) => { setTimeout(r, 700); });
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        const p = await api('GET', `/api/pdfs/progress?job_id=${encodeURIComponent(id)}`);
-        setPercent(p.percent || 0);
-        if (p.status === 'done') {
-          setResult(p.result || { files: [] });
-          setRunning(false);
-          setPercent(100);
-          message.success('处理完成，预览满意后点「保存」');
-          return;
-        }
-        if (p.status === 'error') {
-          setRunning(false);
-          message.error(p.error || '处理失败');
-          return;
-        }
-      } catch { /* 轮询抖动继续 */ }
-    }
+    const task = await pollMedia('/api/pdfs/progress', id, (p) => setPercent(p.percent || 0));
+    if (task.status !== 'done') throw new Error(mediaTaskError(task));
+    setResult(task.result || { files: [] });
     setRunning(false);
-    message.error('任务超时');
+    setPercent(100);
+    message.success('处理完成，预览满意后点「保存」');
   };
 
   const run = async () => {
@@ -279,6 +263,7 @@ export default function PdfToolsPage({ initialIn, initialIns }) {
         tool, paths, options: buildOptions(),
       });
       if (d.job_id) {
+        setMediaJobId(d.job_id);
         await pollJob(d.job_id);
       } else {
         // 兼容：后端若未异步直接回结果
@@ -287,6 +272,7 @@ export default function PdfToolsPage({ initialIn, initialIns }) {
         message.success('处理完成');
       }
     } catch (e) {
+      if (e.name === 'AbortError') return;
       setRunning(false);
       message.error(e.message);
     }
@@ -315,6 +301,7 @@ export default function PdfToolsPage({ initialIn, initialIns }) {
         return next;
       });
       message.success(`已保存 ${d.saved.length} 个文件 → ${d.path}`);
+      await revealSavedPath(d.saved.length === 1 ? d.saved[0].path : d.path, message);
     } catch (e) {
       message.error(e.message || '保存失败');
     } finally {
@@ -763,7 +750,8 @@ export default function PdfToolsPage({ initialIn, initialIns }) {
         <div className="pdfs-stage">
           {running && (
             <div className="pdfs-running">
-              <span className="pdfs-hint">处理中 {percent}%，大文件需要一些时间…</span>
+              <span className="pdfs-hint">{percent ? `处理中 ${percent}%` : "已排队"}</span>
+              {mediaJobId && <Button size="small" type="link" href={`#/media-tasks/${mediaJobId}`}>任务详情</Button>}
               <Progress percent={percent} size="small" showInfo={false}
                 className="pdfs-running-bar" />
             </div>

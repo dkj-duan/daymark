@@ -245,7 +245,7 @@ def foreground_info() -> dict | None:
                 and rect_covers((rect.left, rect.top, rect.right, rect.bottom),
                                 (m.left, m.top, m.right, m.bottom))
             )
-        return {"process": process, "title": title, "pid": pid.value,
+        return {"process": process, "title": title, "pid": pid.value, "hwnd": hwnd,
                 "fullscreen": fullscreen, "game": game_process(exe_path)}
     except Exception:
         log.debug("读取前台窗口失败", exc_info=True)
@@ -303,17 +303,16 @@ def hamming_hex(a: str, b: str) -> int:
         return 64  # 坏值当成完全不同，宁可多存一帧
 
 
-def capture_and_hash(max_width: int = 1680, jpeg_quality: int = 45) -> tuple:
-    """截整个虚拟桌面 → 缩到 max_width 存档宽 → (JPEG 字节, 16 位 hex 哈希)。"""
+def capture_and_hash(max_width: int = 1680, jpeg_quality: int = 45, *, window: int | None = None) -> tuple:
+    """截指定窗口或虚拟桌面，返回缩放后的 JPEG 和感知哈希。"""
     from PIL import ImageGrab
-    img = ImageGrab.grab(all_screens=True)
-    ph = f"{dhash(img):016x}"
-    if img.width > max_width:
-        h = max(1, round(img.height * max_width / img.width))
-        img = img.resize((max_width, h))
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="JPEG", quality=int(jpeg_quality))
-    return buf.getvalue(), ph
+    options = {"window": window} if window else {"all_screens": True}
+    with ImageGrab.grab(**options) as image, io.BytesIO() as buffer:
+        ph = f"{dhash(image):016x}"
+        with image.convert("RGB") as scaled:
+            scaled.thumbnail((max_width, scaled.height))
+            scaled.save(buffer, format="JPEG", quality=int(jpeg_quality))
+        return buffer.getvalue(), ph
 
 
 # ---------- 时间区间合并（纯逻辑，可单测） ----------
@@ -413,6 +412,8 @@ class MemoryService:
     POLL_SEC = 0.5
     ERROR_BACKOFF_SEC = 30.0
     OCR_QUEUE_MAX = 4   # OCR 跟不上时丢最旧的帧（画面仍保留，只是那帧没文字）
+    OCR_IDLE_SECONDS = 5.0
+    OCR_PROBE_SECONDS = 30.0
 
     def __init__(self, storage):
         self.storage = storage
@@ -426,8 +427,8 @@ class MemoryService:
         self._stats_lock = threading.Lock()
         self.stats = {"frames": 0, "ocr_done": 0, "events": 0, "last_frame_ts": 0}
         self._ocr_available: bool | None = None
-        self._ocr_warned = False
-        self._backfill_tried: set = set()   # 回填中反复失败的帧（坏图/文件消失），本会话跳过
+        self._ocr_probe_after = 0.0
+        self._backfill_before = None
         self._started = False
 
     # -- 生命周期 --
@@ -510,7 +511,12 @@ class MemoryService:
         info = foreground_info() or {}
         if app_excluded(info.get("process", ""), cfg):
             return
-        jpeg, phash = capture_and_hash(int(cfg["max_width"]), int(cfg["jpeg_quality"]))
+        window = None
+        if cfg["capture_scope"] == "window":
+            window = info.get("hwnd")
+            if not window or not info.get("process"):
+                return  # 无法确定窗口身份时跳过，窗口模式不得回退到全屏。
+        jpeg, phash = capture_and_hash(int(cfg["max_width"]), int(cfg["jpeg_quality"]), window=window)
         if self._last_phash and hamming_hex(self._last_phash, phash) <= int(cfg["dedupe_threshold"]):
             return
         ts = now_ms()
@@ -543,8 +549,8 @@ class MemoryService:
         while not self._stop.is_set():
             item = None
             with self._ocr_cond:
-                while not self._ocr_queue and not self._stop.is_set():
-                    self._ocr_cond.wait(1.0)
+                self._ocr_cond.wait_for(
+                    lambda: self._ocr_queue or self._stop.is_set(), self.OCR_IDLE_SECONDS)
                 if self._stop.is_set():
                     return
                 if self._ocr_queue:
@@ -556,55 +562,68 @@ class MemoryService:
             # 队列空闲：低频回填历史帧（引擎装好前的 off / 失败 error / 遗留 pending），
             # 把 memory_fts 里的"哑帧"补成可搜的全文
             self._backfill_pass()
-            self._stop.wait(5.0)
+
+    def _ocr_engine_ready(self) -> bool:
+        if self._ocr_available:
+            return True
+        now = time.monotonic()
+        if now < self._ocr_probe_after:
+            return False
+        from .tools import ocr_tools
+        self._ocr_probe_after = now + self.OCR_PROBE_SECONDS
+        try:
+            available = ocr_tools.rapid_ocr_available()
+        except (ImportError, OSError):
+            log.warning("屏幕记忆 OCR 引擎探测失败，稍后重试", exc_info=True)
+            available = False
+        if not available and self._ocr_available is None:
+            log.info("RapidOCR 未安装：屏幕记忆只记录画面与窗口标题")
+        self._ocr_available = available
+        return available
 
     def _backfill_pass(self, batch: int = 16):
         """一轮回填：新帧永远优先（此处只在实时队列为空时被调）。
-        帧间 0.25s 让路前台；单帧反复失败记入 _backfill_tried 不再重试。"""
-        if self._ocr_available is None:
-            from .tools import ocr_tools
-            try:
-                self._ocr_available = ocr_tools.rapid_ocr_available()
-            except Exception:
-                self._ocr_available = False
-        if self._ocr_available is not True:
+        游标越过坏图，避免最新几张坏图长期阻挡旧帧。"""
+        cfg = settings(self.storage)
+        if cfg["paused"] or not cfg["ocr_enabled"] or not self._ocr_engine_ready():
             return
         try:
-            rows = self.storage.ocr_backlog_ids(batch)
+            rows = self.storage.ocr_backlog_ids(batch, before_id=self._backfill_before)
         except Exception:
             log.exception("OCR 回填取帧失败")
             return
+        if not rows:
+            self._backfill_before = None
+            return
         for row in rows:
-            if self._stop.is_set():
+            with self._ocr_cond:
+                if self._stop.is_set() or self._ocr_queue:
+                    return
+            cfg = settings(self.storage)
+            if cfg["paused"] or not cfg["ocr_enabled"]:
                 return
             fid = int(row["id"])
-            if fid in self._backfill_tried:
-                continue
-            full = os.path.join(memory_root(self.storage),
-                                *str(row["file"] or "").split("/"))
-            if not os.path.isfile(full):
-                self._backfill_tried.add(fid)   # 文件已被保留期清理，别再扫
-                continue
-            state = self._ocr_frame(fid, full)
-            if len(self._backfill_tried) > 5000:
-                self._backfill_tried.clear()
-            if state != "done":
-                self._backfill_tried.add(fid)
+            self._backfill_before = fid
+            full = frame_abspath(self.storage, fid)
+            if full:
+                self._ocr_frame(fid, full)
             self._stop.wait(0.25)
 
-    def _ocr_frame(self, fid: int, path: str) -> str:
-        """识别一帧并回填；返回落库的 ocr_state（done/off/error）。"""
+    def _ocr_allowed(self) -> bool:
+        if self._stop.is_set():
+            return False
+        cfg = settings(self.storage)
+        return cfg["ocr_enabled"] and not cfg["paused"]
+
+    def _ocr_frame(self, fid: int, path: str) -> str | None:
+        """识别一帧并回填。暂停时保留原状态，启用后可以继续回填。"""
         from .tools import ocr_tools
+        if not self._ocr_allowed():
+            return None
         if not os.path.isfile(path):
             self.storage.update_frame_ocr(fid, "", 0, "error")
             return "error"
-        if self._ocr_available is None:
-            self._ocr_available = ocr_tools.rapid_ocr_available()
-            if not self._ocr_available and not self._ocr_warned:
-                self._ocr_warned = True
-                log.info("RapidOCR 未安装：屏幕记忆只记录画面与窗口标题；"
-                         "可在 设置 → 截图 OCR 一键安装本地识别引擎")
-        if not self._ocr_available:
+        if not self._ocr_engine_ready():
             self.storage.update_frame_ocr(fid, "", 0, "off")
             return "off"
         t0 = time.perf_counter()
@@ -612,14 +631,20 @@ class MemoryService:
             with open(path, "rb") as f:
                 data = f.read()
             text = ocr_tools.rapid_ocr_text(data)
-            self.storage.update_frame_ocr(
-                fid, text, int((time.perf_counter() - t0) * 1000), "done")
-            self._bump("ocr_done")
-            return "done"
         except Exception:
             log.exception("帧 OCR 失败（id=%s）", fid)
-            self.storage.update_frame_ocr(fid, "", 0, "error")
-            return "error"
+            if self._ocr_allowed():
+                self.storage.update_frame_ocr(fid, "", 0, "error")
+                return "error"
+            return None
+        with self.storage.transaction():
+            # 推理期间可能切换隐私设置，写入前与设置更新用同一把数据库锁。
+            if not self._ocr_allowed():
+                return None
+            self.storage.update_frame_ocr(
+                fid, text, int((time.perf_counter() - t0) * 1000), "done")
+        self._bump("ocr_done")
+        return "done"
 
     # -- 时间追踪 --
 

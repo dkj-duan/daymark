@@ -1,0 +1,1 @@
+async function t(n,e){var o;const a=(o=window.pywebview)==null?void 0:o.api;if(!(!n||!(a!=null&&a.open_path)))try{const r=await a.open_path(n);if(!(r!=null&&r.ok))throw new Error((r==null?void 0:r.error)||"资源管理器未能打开")}catch(r){e.warning(`文件已保存，打开所在位置失败：${r.message}`)}}export{t as r};

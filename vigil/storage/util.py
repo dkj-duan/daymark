@@ -183,10 +183,24 @@ def read_data_dir_marker():
 
 
 def write_data_dir_marker(path: str):
+    import tempfile
+
     marker = data_dir_marker()
-    os.makedirs(os.path.dirname(marker), exist_ok=True)
-    with open(marker, "w", encoding="utf-8") as f:
-        f.write(path)
+    directory = os.path.dirname(marker)
+    os.makedirs(directory, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as f:
+            temporary = f.name
+            f.write(path)
+        os.replace(temporary, marker)
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                os.remove(temporary)
+            except OSError:
+                log.warning("清理未发布的数据目录标记失败", exc_info=True)
 
 
 

@@ -11,6 +11,7 @@ import logging
 import sqlite3
 
 from .util import now_ms, to_int
+from .note_lineage import encode_ancestry
 
 # 快照出端要归一的数字/时间列（按表）。deleted_at 只对值非 NULL 时归一——
 # notes/attachments 活 = NULL、uploads 活 = 0，两种约定都靠"NULL/0 原样过"
@@ -25,6 +26,28 @@ _SNAPSHOT_INT_COLS = {
     "gh_favs": ("stars", "rev", "rev_at", "created_at", "updated_at", "deleted_at"),
 }
 
+_SNAPSHOT_QUERIES = {
+    "notes": "SELECT uid, title, body, tags, folder, day, pinned, device_id, rev, rev_at, "
+             "ancestry, created_at, updated_at, deleted_at FROM notes",
+    "attachments": "SELECT a.id, a.note_uid, a.sha256, a.kind, a.name, a.caption, "
+                   "a.position, a.device_id, a.rev_at, a.created_at, a.deleted_at, "
+                   "b.size, b.mime, b.ext FROM attachments a LEFT JOIN blobs b ON b.sha256 = a.sha256",
+    # 云上已不存在的孤儿文件与传输中记录不应传播到其他设备。
+    "blobs": "SELECT sha256, size, mime, ext FROM blobs WHERE download_state <> 'gone' "
+             "AND (refs > 0 OR upload_state = 'remote' OR NOT EXISTS "
+             "(SELECT 1 FROM inbox_assets i WHERE i.sha256 = blobs.sha256))",
+    "uploads": "SELECT id, name, desc, type, key, size, done, progress, state, "
+               "url, error, device_id, created_at, updated_at, deleted_at FROM uploads WHERE state != 'uploading'",
+    # reminded_on 是本机提醒状态，保留各设备独立触发提醒的能力。
+    "countdowns": "SELECT uid, title, day, kind, note, cover_sha, remind, remind_at, repeat, "
+                  "lunar, lunar_m, lunar_d, sort, device_id, rev, rev_at, created_at, "
+                  "updated_at, deleted_at FROM countdowns",
+    "gh_favs": "SELECT repo, name, desc, url, stars, lang, topics, ai, created_at, "
+               "device_id, rev, rev_at, updated_at, deleted_at FROM gh_favs",
+}
+_PULL_KEYS = {"notes": "uid", "countdowns": "uid", "gh_favs": "repo"}
+_PULL_BATCH_SIZE = 500
+
 
 def _coerce_out_row(row: dict, cols: tuple) -> dict:
     """出端护栏：脏（非 int）数字列过 to_int；NULL 原样保留 NULL 语义。"""
@@ -36,8 +59,8 @@ def _coerce_out_row(row: dict, cols: tuple) -> dict:
 
 
 class SyncStorageMixin:
-    def _hlc_next(self) -> int:
-        """混合逻辑钟：max(当前毫秒, 上次值+1)。本机时钟被 NTP 回拨也不会产生倒退的 rev_at。
+    def _hlc_next(self, after=0) -> int:
+        """时钟回拨时仍然排在本机上一笔写入以及本次修改的远端版本之后。
 
         读-改-写全程持锁（RLock 可重入，锁内调用点不受影响）：锁外并发时两个
         线程会读到同一个 prev、算出同一个 rev_at——LWW 同毫秒裁决会静默丢掉
@@ -52,7 +75,7 @@ class SyncStorageMixin:
                     prev = int(row["value"] or 0)
             except (sqlite3.Error, ValueError):
                 prev = 0
-            val = max(now_ms(), prev + 1)
+            val = max(now_ms(), prev + 1, to_int(after) + 1)
             self._db.execute(
                 "INSERT INTO sync_state (key, value) VALUES ('hlc_last', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(val),))
@@ -62,14 +85,15 @@ class SyncStorageMixin:
         """本机在同步空间的身份：主机名 + 随机尾巴，生成一次永久使用。
         每次本机写入都盖上它——空 device_id 在 LWW 平局（同一毫秒）裁决里
         必输给任何非空串，会导致"自己的写在自己的库里被静默丢掉"。"""
-        v = self.get_sync_state("device_id")
-        if v:
-            return v
         import socket
         import uuid
-        name = f"{socket.gethostname() or 'device'}-{uuid.uuid4().hex[:6]}"
-        self.set_sync_state("device_id", name)
-        return name
+        with self._lock:
+            current = self.get_sync_state("device_id")
+            if current:
+                return current
+            name = f"{socket.gethostname() or 'device'}-{uuid.uuid4().hex[:6]}"
+            self.set_sync_state("device_id", name)
+            return name
 
 
     # ---------- 同步：远端行落库 / 快照读取 / 游标 ----------
@@ -84,6 +108,18 @@ class SyncStorageMixin:
             "INSERT INTO sync_state (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, str(value)))
+
+    def has_sync_changes(self, last_push: int, device: str) -> bool:
+        """Use existence checks so status polling never counts all changed rows."""
+        predicate = "updated_at > ? AND (device_id = '' OR device_id = ?)"
+        return self._fetch_one(
+            f"SELECT EXISTS(SELECT 1 FROM notes WHERE {predicate}) "
+            "OR EXISTS(SELECT 1 FROM blobs WHERE upload_state IN ('local', 'error') "
+            "AND refs > 0 AND download_state = 'present') "
+            f"OR EXISTS(SELECT 1 FROM uploads WHERE {predicate}) "
+            f"OR EXISTS(SELECT 1 FROM countdowns WHERE {predicate}) "
+            f"OR EXISTS(SELECT 1 FROM gh_favs WHERE {predicate})",
+            (last_push, device) * 4, lambda row: bool(row[0]))
 
     def sync_conflicts(self):
         raw = self.get_sync_state("conflict_notice", "")
@@ -125,21 +161,21 @@ class SyncStorageMixin:
         deleted_ms = None if raw_deleted is None else to_int(raw_deleted)
         self._execute(
             "INSERT INTO notes (uid, title, body, tags, folder, day, pinned, word_count, "
-            "device_id, rev, rev_at, created_at, updated_at, deleted_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "device_id, rev, rev_at, ancestry, created_at, updated_at, deleted_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(uid) DO UPDATE SET title = excluded.title, "
             "body = excluded.body, tags = excluded.tags, folder = excluded.folder, "
             "day = excluded.day, pinned = excluded.pinned, "
             "word_count = excluded.word_count, device_id = excluded.device_id, "
-            "rev = excluded.rev, rev_at = excluded.rev_at, "
+            "rev = excluded.rev, rev_at = excluded.rev_at, ancestry = excluded.ancestry, "
             "updated_at = excluded.updated_at, deleted_at = excluded.deleted_at",
             (row["uid"], row.get("title") or "", row.get("body") or "",
              row.get("tags") or "", self._note_folder_name(row.get("folder") or ""),
              row.get("day") or "", 1 if to_int(row.get("pinned")) else 0,
              self._note_word_count(row.get("body") or ""),
              row.get("device_id") or "", to_int(row.get("rev")) or 1,
-             to_int(row.get("rev_at")), to_int(row.get("created_at")) or t, t,
-             deleted_ms))
+             to_int(row.get("rev_at")), encode_ancestry(row.get("ancestry")),
+             to_int(row.get("created_at")) or t, t, deleted_ms))
         return "applied"
 
     def apply_remote_attachment(self, row: dict) -> str:
@@ -223,45 +259,23 @@ class SyncStorageMixin:
                     added += 1
         return added
 
+    def sync_snapshot_lookup(self, domain, remote_rows) -> dict:
+        """拉取只读即将合并的行，数据库锁留给当前快照的事务。"""
+        key = _PULL_KEYS[domain]
+        ids = list(dict.fromkeys(row[key] for row in remote_rows if row.get(key)))
+        local = {}
+        for offset in range(0, len(ids), _PULL_BATCH_SIZE):
+            batch = ids[offset:offset + _PULL_BATCH_SIZE]
+            placeholders = ", ".join("?" for _ in batch)
+            sql = f"{_SNAPSHOT_QUERIES[domain]} WHERE {key} IN ({placeholders})"
+            rows = self._fetch_all(sql, batch, dict)
+            local.update((row[key], _coerce_out_row(row, _SNAPSHOT_INT_COLS[domain])) for row in rows)
+        return local
+
     def snapshot_rows(self) -> dict:
-        """全量快照行：笔记含墓碑，附件含墓碑，blob 只带元数据（gone=云端已不存在的孤儿元数据不携带，防止设备间传染）。
-        文件库记录含墓碑但不含 uploading 瞬态（还在传的行等终态再同步，
-        也避免把本机临时文件路径带给别的设备）。
-        出端护栏：数字/时间列过 to_int 归一（NULL 保留），本机库里若混进
-        日期字符串（仓库外脚本直写库），也绝不带上云——对端老版本的
-        `int()` 同样会炸。"""
+        """获取推送用的一致快照，在锁外归一化行数据。"""
         with self._lock:
-            notes = [dict(r) for r in self._db.execute(
-                "SELECT uid, title, body, tags, folder, day, pinned, device_id, rev, rev_at, "
-                "created_at, updated_at, deleted_at FROM notes").fetchall()]
-            atts = [dict(r) for r in self._db.execute(
-                "SELECT a.id, a.note_uid, a.sha256, a.kind, a.name, a.caption, "
-                "a.position, a.device_id, a.rev_at, a.created_at, a.deleted_at, "
-                "b.size, b.mime, b.ext FROM attachments a "
-                "LEFT JOIN blobs b ON b.sha256 = a.sha256").fetchall()]
-            blobs = [dict(r) for r in self._db.execute(
-                "SELECT sha256, size, mime, ext FROM blobs "
-                "WHERE download_state <> 'gone'").fetchall()]
-            files = [dict(r) for r in self._db.execute(
-                "SELECT id, name, desc, type, key, size, done, progress, state, "
-                "url, error, device_id, created_at, updated_at, deleted_at FROM uploads "
-                "WHERE state != 'uploading'").fetchall()]
-            # reminded_on 不进快照：它是本机的"今天推过了"标记，跟着走会让另一台
-            # 设备以为自己也提醒过了（跨设备漏提醒）
-            cds = [dict(r) for r in self._db.execute(
-                "SELECT uid, title, day, kind, note, cover_sha, remind, remind_at, repeat, "
-                "lunar, lunar_m, lunar_d, sort, device_id, rev, rev_at, created_at, "
-                "updated_at, deleted_at FROM countdowns").fetchall()]
-            # 收藏的跨设备身份是 repo（id 是各机自增），墓碑也进快照。
-            favs = [dict(r) for r in self._db.execute(
-                "SELECT repo, name, desc, url, stars, lang, topics, ai, created_at, "
-                "device_id, rev, rev_at, updated_at, deleted_at FROM gh_favs").fetchall()]
-        return {"notes": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["notes"]) for r in notes],
-                "countdowns": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["countdowns"]) for r in cds],
-                "gh_favs": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["gh_favs"]) for r in favs],
-                "attachments": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["attachments"])
-                                for r in atts],
-                "blobs": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["blobs"]) for r in blobs],
-                "uploads": [_coerce_out_row(r, _SNAPSHOT_INT_COLS["uploads"])
-                            for r in files]}
+            tables = {domain: self._db.execute(sql).fetchall() for domain, sql in _SNAPSHOT_QUERIES.items()}
+        return {domain: [_coerce_out_row(dict(row), _SNAPSHOT_INT_COLS[domain]) for row in rows]
+                for domain, rows in tables.items()}
 

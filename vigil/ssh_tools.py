@@ -1055,8 +1055,12 @@ class SshSessionManager:
         session = self.get(sid)
         with self._browse_channel(session) as (sftp, _dedicated):
             try:
-                if not path:
-                    path = "."
+                path = path or "."
+                if not path.startswith("/") or any(part in (".", "..") for part in path.split("/")):
+                    try:
+                        path = sftp.normalize(path)
+                    except (IOError, AttributeError) as error:
+                        log.warning("SFTP 路径规范化失败，按原地址读取目录：%s", error)
                 entries = []
                 for entry in sftp.listdir_attr(path):
                     if entry.filename in (".", ".."):
@@ -1276,9 +1280,7 @@ class SshSessionManager:
 
     @staticmethod
     def _sftp_join(dir_path: str, name: str) -> str:
-        base = str(dir_path or "").replace("\\", "/").rstrip("/")
-        if not base:
-            base = "."
+        base = str(dir_path or ".").replace("\\", "/").rstrip("/")
         return f"{base}/{name}"
 
     def sftp_mkdir(self, sid: str, parent: str, name: str) -> dict:
@@ -1769,7 +1771,9 @@ class SshSessionManager:
                     st = sftp.stat(path)
                 except (IOError, OSError):
                     st = None
-                if st is not None and expect_mtime is not None and not force:
+                if expect_mtime is not None and not force:
+                    if st is None:
+                        raise SshError(409, "远端原文件已删除或无法读取，请确认后再保存")
                     cur = int(getattr(st, "st_mtime", 0) or 0)
                     if cur != int(expect_mtime):
                         raise SshError(

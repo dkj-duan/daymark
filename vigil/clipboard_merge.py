@@ -27,7 +27,7 @@ def load_items(storage, ids):
     return items
 
 
-def _read_parts(storage, items):
+def read_parts(storage, items):
     parts = []
     total = 0
     for item in items:
@@ -85,7 +85,7 @@ def _join_images(parts):
         raise ValueError("有图片无法解码或尺寸过大") from exc
 
 
-def _plain(kind, content):
+def plain_part(kind, content):
     if kind == "files":
         return "\n".join(content)
     return "（图片）" if kind == "image" else content
@@ -110,7 +110,7 @@ def _rich_parts(parts):
             encoded = base64.b64encode(part).decode("ascii")
             output.append(f'<p><img src="data:image/png;base64,{encoded}" alt="剪贴板图片"></p>')
         else:
-            output.append('<p style="white-space:pre-wrap">' + html.escape(_plain(kind, part)) + "</p>")
+            output.append('<p style="white-space:pre-wrap">' + html.escape(plain_part(kind, part)) + "</p>")
     return _html_bytes("".join(output))
 
 
@@ -118,7 +118,7 @@ def paste_items(storage, ids):
     items = load_items(storage, ids)
     if os.name != "nt":
         raise ValueError("系统剪贴板写入需要 Windows")
-    parts = _read_parts(storage, items)
+    parts = read_parts(storage, items)
     kinds = {kind for kind, _ in parts}
     if kinds == {"files"}:
         paths = list(dict.fromkeys(path for _, group in parts for path in group))
@@ -128,7 +128,7 @@ def paste_items(storage, ids):
             return clipboard.write_to_clipboard(items[0], clipboard.data_dir_of(storage))
         with _join_images(parts) as combined:
             return clipboard.write_image(combined)
-    text = "\n\n".join(_plain(kind, part) for kind, part in parts)
+    text = "\n\n".join(plain_part(kind, part) for kind, part in parts)
     formats = [(clipboard.CF_UNICODETEXT, text.encode("utf-16-le") + b"\0\0")]
     if "image" in kinds:
         rich = clipboard._win()[0].RegisterClipboardFormatW("HTML Format")
@@ -139,11 +139,11 @@ def paste_items(storage, ids):
 
 
 def save_note(storage, ids):
-    parts = _read_parts(storage, load_items(storage, ids))
+    parts = read_parts(storage, load_items(storage, ids))
     blocks, attachments = [], {}
     for kind, part in parts:
         if kind != "image":
-            blocks.append(_plain(kind, part))
+            blocks.append(plain_part(kind, part))
             continue
         name = f"剪贴板图片 {len(attachments) + 1}.png"
         blob, _ = notes.ingest_bytes(storage, part, name, convert_images=False)

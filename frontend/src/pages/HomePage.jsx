@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp } from 'antd';
 import {
   ArrowRightOutlined, CalendarOutlined, CheckOutlined, CheckSquareOutlined,
@@ -74,6 +74,9 @@ export default function HomePage({ profile, go }) {
   const [calOpen, setCalOpen] = useState(false);
   const [cDays, setCDays] = useState([]);          // 倒数日：最近要到的几个
   const [lifeData, setLifeData] = useState(null);  // 人生进度：迷你那一条
+  const homeRequest = useRef(null);
+  const listRequest = useRef(null);
+  const refreshAfterToggle = useRef(null);
 
   const now = dayjs();
   const monday = now.startOf('isoWeek');
@@ -102,49 +105,64 @@ export default function HomePage({ profile, go }) {
 
   /* /api/home 是首页的硬依赖（失败＝整页错误）；列表类数据慢变，单独拉、失败只降级 */
   const loadHome = useCallback(async () => {
+    homeRequest.current?.abort();
+    const controller = new AbortController();
+    homeRequest.current = controller;
     try {
-      const h = await api('GET', '/api/home');
+      const h = await api('GET', '/api/home', undefined, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setHome(h);
       setLoadError(false);
       setReady(true);
     } catch {
-      setLoadError(true);
+      if (!controller.signal.aborted) setLoadError(true);
     }
   }, []);
 
-  const loadLists = useCallback(async () => {
-    const [git, td, st, de, cds, lf] = await Promise.all([
-      api('GET', '/api/report/entries?source=git&order=desc&page_size=40').catch(() => null),
-      api('GET', '/api/todos?view=today&page_size=5').catch(() => null),
-      api('GET', '/api/stats?range=week').catch(() => null),
-      api('GET', `/api/report/entries?source=manual&day=${dayjs().format('YYYY-MM-DD')}&order=desc&page_size=30`).catch(() => null),
-      api('GET', '/api/countdowns').catch(() => null),
-      api('GET', '/api/life').catch(() => null),
-    ]);
-    if (git) {
+  const loadLists = useCallback(() => {
+    listRequest.current?.abort();
+    const controller = new AbortController();
+    listRequest.current = controller;
+    const read = async (path, update) => {
+      try {
+        const result = await api('GET', path, undefined, { signal: controller.signal });
+        if (!controller.signal.aborted) update(result);
+      } catch (error) {
+        if (!controller.signal.aborted) console.warn('首页卡片刷新失败', path, error.message);
+      }
+    };
+    // 首页各卡片只依赖各自的数据，慢接口返回前其他卡片可以先显示。
+    read('/api/report/entries?source=git&order=desc&page_size=40', (git) => {
       setGitCommits(git.entries || []);
       setGitTotal(git.total ?? 0);
-    }
-    if (td) {
+    });
+    read('/api/todos?view=today&page_size=5', (td) => {
       setTodos(td.items || []);
       setTodoCounts(td.counts || null);
       setTodoTotal(td.total ?? 0);
-    }
-    if (st) setStats(st);
-    if (de) setDailyEntries(de.entries || []);
-    if (cds) setCDays(cds.items || []);
-    if (lf) setLifeData(lf);
+    });
+    read('/api/stats?range=week', setStats);
+    read(`/api/report/entries?source=manual&day=${dayjs().format('YYYY-MM-DD')}&order=desc&page_size=30`,
+      (entries) => setDailyEntries(entries.entries || []));
+    read('/api/countdowns', (countdowns) => setCDays(countdowns.items || []));
+    read('/api/life', setLifeData);
   }, []);
 
   /* 用户操作后要立刻看到结果：两类都刷新一次 */
-  const load = useCallback(() => Promise.all([loadHome(), loadLists()]), [loadHome, loadLists]);
+  const load = useCallback(() => { loadHome(); loadLists(); }, [loadHome, loadLists]);
 
   useEffect(() => {
     load();
     /* 监听状态值得高频看；列表/统计 60s 一轮就够，别每 12 秒打五个接口 */
     const fast = setInterval(() => { if (!document.hidden) loadHome(); }, 12000);
     const slow = setInterval(() => { if (!document.hidden) loadLists(); }, 60000);
-    return () => { clearInterval(fast); clearInterval(slow); };
+    return () => {
+      clearInterval(fast);
+      clearInterval(slow);
+      clearTimeout(refreshAfterToggle.current);
+      homeRequest.current?.abort();
+      listRequest.current?.abort();
+    };
   }, [load, loadHome, loadLists]);
 
   /* 顶栏全局同步拉下来的倒数日/记录，回到首页时立即反映 */
@@ -194,7 +212,8 @@ export default function HomePage({ profile, go }) {
       await api('POST', `/api/todos/${t.id}/toggle`, {});
       if (!t.done && t.repeat) message.success('已完成，滚动到下一次');
       setRemovingTodoId(t.id);
-      setTimeout(() => { setRemovingTodoId(null); load(); }, 340);
+      clearTimeout(refreshAfterToggle.current);
+      refreshAfterToggle.current = setTimeout(() => { setRemovingTodoId(null); load(); }, 340);
     } catch (e) { message.error(e.message); }
   };
 

@@ -103,6 +103,13 @@ class TodoApiMixin:
                      "page_size": page_size,
                      "counts": self.storage.todo_counts(day_start, day_end)}
 
+    def todo_detail(self, match, query, body):
+        todo_id = int(match.group(1))
+        item = self.storage.get_todo(todo_id) if todo_id <= (1 << 63) - 1 else None
+        if item is None:
+            raise ApiError(404, "待办不存在或已被删除")
+        return 200, {"item": item}
+
     def todo_create(self, match, query, body):
         fields = self._todo_input(body)
         title = fields.pop("title", "")

@@ -632,7 +632,7 @@ const VIEW_KEYS = [
   { value: 'done', label: '已完成' },
 ];
 
-export default function TodoPage({ initialQ = '', openNew = false, go }) {
+export default function TodoPage({ initialQ = '', openNew = false, focusId = '', go }) {
   const { message, modal } = AntApp.useApp();
   const [items, setItems] = useState(null);
   const [total, setTotal] = useState(0);
@@ -650,6 +650,7 @@ export default function TodoPage({ initialQ = '', openNew = false, go }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [detailId, setDetailId] = useState(null);
+  const [linkedTodo, setLinkedTodo] = useState(null);
   const [expanded, setExpanded] = useState(() => new Set());
   const [removing, setRemoving] = useState(() => new Set());
   const [now, setNow] = useState(() => Date.now());
@@ -710,6 +711,18 @@ export default function TodoPage({ initialQ = '', openNew = false, go }) {
   useEffect(() => {
     if (openNew) { setEditing(null); setModalOpen(true); }
   }, [openNew]);
+  useEffect(() => {
+    if (!focusId) return undefined;
+    const controller = new AbortController();
+    api('GET', `/api/todos/${focusId}`, undefined, { signal: controller.signal }).then(({ item }) => {
+      if (controller.signal.aborted) return;
+      setLinkedTodo(item);
+      setDetailId(item.id);
+    }).catch((error) => {
+      if (!controller.signal.aborted) message.error(error.message);
+    });
+    return () => controller.abort();
+  }, [focusId, message]);
 
   const loadMore = useCallback(async () => {
     if (loadingMore || pageRef.current * PAGE_SIZE >= total) return;
@@ -739,8 +752,9 @@ export default function TodoPage({ initialQ = '', openNew = false, go }) {
 
   // 详情抽屉：数据实时取自列表（完成/编辑后抽屉内容同步刷新；条目没了就关）
   const detail = useMemo(
-    () => (detailId == null ? null : (items || []).find((x) => x.id === detailId) || null),
-    [detailId, items],
+    () => (detailId == null ? null : (items || []).find((x) => x.id === detailId)
+      || (linkedTodo?.id === detailId ? linkedTodo : null)),
+    [detailId, items, linkedTodo],
   );
   useEffect(() => {
     if (detailId != null && !detail) setDetailId(null);
@@ -755,6 +769,7 @@ export default function TodoPage({ initialQ = '', openNew = false, go }) {
 
   const patchItem = (it, fields) => {
     setItems((prev) => (prev || []).map((x) => (x.id === it.id ? { ...x, ...fields } : x)));
+    setLinkedTodo((current) => current?.id === it.id ? { ...current, ...fields } : current);
   };
 
   const refreshCounts = useCallback(async () => {
@@ -785,7 +800,8 @@ export default function TodoPage({ initialQ = '', openNew = false, go }) {
         });
         if (leave) {
           setItems((prev) => (prev || []).filter((x) => x.id !== it.id));
-          setTotal((t) => Math.max(0, t - 1));
+          if (items?.some((row) => row.id === it.id)) setTotal((t) => Math.max(0, t - 1));
+          setLinkedTodo((current) => current?.id === it.id ? next : current);
         } else {
           patchItem(it, next);
         }
@@ -813,7 +829,8 @@ export default function TodoPage({ initialQ = '', openNew = false, go }) {
     try {
       await api('DELETE', `/api/todos/${it.id}`);
       setItems((prev) => (prev || []).filter((x) => x.id !== it.id));
-      setTotal((t) => Math.max(0, t - 1));
+      if (items?.some((row) => row.id === it.id)) setTotal((t) => Math.max(0, t - 1));
+      setLinkedTodo((current) => current?.id === it.id ? null : current);
       // 顶部统计与页签计数是服务端真值，删完必须重拉——
       // 只本地过滤列表会留下旧计数（真实反馈：删光了还显示「1 未完成」）
       refreshCounts();
@@ -1172,7 +1189,7 @@ export default function TodoPage({ initialQ = '', openNew = false, go }) {
 
       <TodoDetailDrawer
         it={detail}
-        onClose={() => setDetailId(null)}
+        onClose={() => { setDetailId(null); setLinkedTodo(null); }}
         onToggle={toggleItem}
         onEdit={(t) => { setEditing(t); setModalOpen(true); }}
         onDelete={deleteItem}

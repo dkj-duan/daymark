@@ -3,6 +3,7 @@ import { Button, InputNumber } from 'antd';
 import { DatabaseOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import { PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 import SlideConfirm from '../../../components/SlideConfirm.jsx';
+import BackupSettings from './BackupSettings.jsx';
 
 export default function DataPanel({ dataDir, changeFolder, moving, exporting, downloadExport, retentionDays, set, orphans, purging, doPurge, fmtMb }) {
   return (
@@ -18,6 +19,8 @@ export default function DataPanel({ dataDir, changeFolder, moving, exporting, do
             迁移会把全部数据完整复制到新文件夹并校验；旧目录保留作备份，桌面端校验通过后会自动重启生效
           </div>
         </SettingRow>
+
+        <BackupSettings />
 
         <SettingRow label="导出归档" hint="先选保存文件夹，日报、周报、待办、监听配置会导出为 daymark-export-日期 文件">
           <Button size="small" loading={exporting} onClick={() => downloadExport('json')}>

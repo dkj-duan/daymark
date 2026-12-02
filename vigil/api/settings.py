@@ -869,6 +869,10 @@ class SettingsApiMixin:
             return
         old = memory_view(self.storage.get_setting("memory", {}))
         new = dict(old)
+        if "capture_scope" in m_in:
+            if m_in["capture_scope"] not in ("desktop", "window"):
+                raise ApiError(400, "无效的屏幕采集范围")
+            new["capture_scope"] = m_in["capture_scope"]
         for k in ("screen_enabled", "activity_enabled", "paused", "idle_skip",
                   "ocr_enabled", "ocr_game_skip"):
             if k in m_in:

@@ -221,6 +221,32 @@ html[data-theme="dark"] .tt-bar { background: var(--bg); }
 .side-user .u-sub { font-size: 11px; color: var(--text3); }
 .side-user .chev { margin-left: auto; color: var(--text3); }
 
+@media (min-width: 921px) and (min-height: 650px) {
+  .app-side { --side-item-height: clamp(25px, calc((100dvh - 315px) / 16), 40px); }
+  .nav-item, .nav-new, .app-side.collapsed .nav-new { height: var(--side-item-height); }
+  .nav-scroll { overflow: clip; }
+}
+
+@media (min-width: 921px) and (min-height: 650px) and (max-height: 1020px) {
+  .nav-group { gap: 2px; }
+  .nav-group-title { padding-block: 4px 2px; }
+  .app-side.collapsed .nav-group + .nav-group { margin-top: 4px; padding-top: 4px; }
+  .side-user { margin-top: 5px; }
+}
+
+@media (max-width: 920px) {
+  /* 整条导航负责横向滚动。内部容器延展到全部菜单项的实际宽度。 */
+  .app-side .nav-scroll { display: flex; flex: none; gap: 6px; overflow: visible; }
+  .app-side .nav-group, .app-side .nav-side-bottom {
+    flex: none; flex-direction: row; align-items: center; margin: 0; padding: 0; border: 0;
+  }
+  .app-side.collapsed .nav-group + .nav-group { margin: 0; padding: 0; border: 0; }
+  .app-side .nav-group-title, .app-side .side-user { display: none; }
+  .app-side .nav-item, .app-side.collapsed .nav-item { width: auto; gap: 7px; padding: 0 10px; white-space: nowrap; }
+  .app-side.collapsed .nav-label { max-width: 160px; opacity: 1; }
+  .app-side .nav-new { width: auto; white-space: nowrap; }
+}
+
 /* ---------- 顶栏 ---------- */
 .topbar {
   /* fadeIn 动画会让顶栏成为层叠上下文，不显式抬 z-index 的话

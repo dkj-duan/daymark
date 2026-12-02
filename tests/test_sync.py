@@ -119,12 +119,19 @@ class MergeRowsTest(unittest.TestCase):
         self.assertEqual(plan["apply"], [rem])
         self.assertEqual(plan["conflicts"][0]["local"]["title"], "本地版")
 
-    def test_no_conflict_beyond_window(self):
+    def test_offline_edit_is_preserved_beyond_two_minutes(self):
         loc = mkrow(self.U, 100_000, "")
-        rem = mkrow(self.U, 100_000 + 121_000, "B", title="远端版")
-        plan = merge_rows({self.U: loc}, [rem])
-        self.assertEqual(plan["conflicts"], [])
+        rem = mkrow(self.U, 100_000 + 600_000, "B", title="远端版")
+        plan = merge_rows({self.U: loc}, [rem], my_device="A")
+        self.assertEqual(plan["conflicts"], [{"uid": self.U, "local": loc, "remote": rem}])
         self.assertEqual(plan["apply"], [rem])
+
+    def test_remote_delete_keeps_local_live_version(self):
+        loc = mkrow(self.U, 1000, "A", title="本机改动")
+        rem = mkrow(self.U, 2000, "B", deleted=2000)
+        plan = merge_rows({self.U: loc}, [rem], my_device="A")
+        self.assertEqual(plan["apply"], [rem])
+        self.assertEqual(plan["conflicts"][0]["local"], loc)
 
     def test_delete_is_normal_write(self):
         """远端墓碑更新 → 应用（删除生效）；本地更新的墓碑不被旧写复活。"""
@@ -238,6 +245,22 @@ class PushPullTest(unittest.TestCase):
         self.assertEqual(got["title"], "A 写的")
         # 快照给本机写盖了设备戳：对端知道这篇是谁写的
         self.assertEqual(got["device_id"], device_id(self.a))
+
+    def test_follow_up_edits_with_older_clock_do_not_create_conflicts(self):
+        first = self.a.add_note(body="A 的原文")
+        run_once(self.a, "push", client=self.cloud)
+        run_once(self.b, "pull", client=self.cloud)
+
+        with mock.patch("vigil.storage.sync.now_ms", return_value=first["rev_at"] - 10000):
+            self.b.update_note(first["uid"], body="B 第一次编辑")
+            latest = self.b.update_note(first["uid"], body="B 第二次编辑")
+        self.assertGreater(latest["rev_at"], first["rev_at"])
+
+        run_once(self.b, "push", client=self.cloud)
+        pulled = run_once(self.a, "pull", client=self.cloud)
+        self.assertEqual(pulled["conflicts"], 0)
+        self.assertEqual(self.a.get_note(first["uid"])["body"], latest["body"])
+        self.assertEqual(self.a.note_revisions(first["uid"]), [])
 
     def test_pull_does_not_overwrite_edit_during_merge_planning(self):
         note = self.a.add_note(body="远端")

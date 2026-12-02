@@ -42,7 +42,7 @@ def _excerpt(text: str, q: str, width: int = 72) -> str:
 
 class OcrApiMixin:
 
-    def ocr_save_note(self, match, query, body):
+    def _save_ocr_capture(self, body, saver):
         import base64
         import binascii
         from .. import ocr_notes
@@ -54,10 +54,19 @@ class OcrApiMixin:
             raise ApiError(413, "截图超过 64 MB")
         try:
             image = base64.b64decode(encoded, validate=True)
-            note = ocr_notes.save_ocr_note(self.storage, image, text)
+            result = saver(self.storage, image, text)
         except (ValueError, binascii.Error) as exc:
             raise ApiError(400, str(exc) or "截图数据无效") from exc
+        return result
+
+    def ocr_save_note(self, match, query, body):
+        from ..ocr_notes import save_ocr_note
+        note = self._save_ocr_capture(body, save_ocr_note)
         return 200, {"note": self._note_full(note)}
+
+    def ocr_save_inbox(self, match, query, body):
+        from ..inbox import capture_ocr
+        return 201, {"item": self._save_ocr_capture(body, capture_ocr)}
 
     def _format_ocr(self, result):
         from ..ocr_format import format_ocr_result

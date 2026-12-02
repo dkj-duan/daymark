@@ -8,6 +8,9 @@ import { api } from '../lib/api.js';
 import { BUILTIN_SNIPS } from '../features/ssh/sshSnips.js';
 import TermStreamSanitizer from '../features/ssh/ssh-sanitizer.js';
 import { useDockResize } from '../features/ssh/useDockResize.js';
+import { useSftpListing } from '../features/ssh/useSftpListing.js';
+import TerminalSearchBar from '../features/ssh/TerminalSearchBar.jsx';
+import TerminalWorkspaceToolbar from '../features/ssh/TerminalWorkspaceToolbar.jsx';
 import PageHead from '../components/PageHead.jsx';
 import { EyeTracker } from '../components/EyeTracker.jsx';
 import SshAiPanel from './SshAiPanel.jsx';
@@ -23,7 +26,10 @@ import SshSnipModal from './SshSnipModal.jsx';
 import SshTermView from './SshTermView.jsx';
 import TermContextMenu from '../features/ssh/TermContextMenu.jsx';
 import { readClipboardText, writeClipboard } from '../features/ssh/termCopy.js';
+import { joinRemote } from '../features/ssh/sftpFs.js';
 import '../styles/ssh.css';
+
+const SshFileEditor = React.lazy(() => import('../features/ssh/SshFileEditor.jsx'));
 
 const DOCK_TABS = [
   { key: 'info', label: '信息' },
@@ -60,11 +66,8 @@ export default function SshPage({ go }) {
   const [hostModal, setHostModal] = useState(null);    // 编辑中的主机表单
   const [customSnips, setCustomSnips] = useState([]);
   const [snipForm, setSnipForm] = useState(null);      // {name, command} | {id...}
-  const [sftpList, setSftpList] = useState(null);      // {path, entries}
-  const sftpPathRef = useRef('');
-  sftpPathRef.current = sftpList?.path || '';
-  const [sftpBusy, setSftpBusy] = useState(false);
   const [sftpDrag, setSftpDrag] = useState(false);     // 拖放高亮
+  const [editingFile, setEditingFile] = useState(null);
   const [uploadJobs, setUploadJobs] = useState([]);    // 上传队列（排队/运行/完成）
   const uploadPollRef = useRef(null);
   const uploadJobsRef = useRef([]);
@@ -178,7 +181,9 @@ export default function SshPage({ go }) {
     };
   })();
 
-  // 右侧悬浮坞：唯一的信息/操作聚合区。终端优先 → 记住用户的开合选择
+  // 专注态独立于底坞开合，退出后恢复进入前的工作区。
+  const [termFocused, setTermFocused] = useState(false);
+  const [termSearchId, setTermSearchId] = useState('');
   const [dockOpen, setDockOpen] = useState(
     () => localStorage.getItem('vigil_ssh_panel') !== '0');
   const [pickOpen, setPickOpen] = useState(false);  // ＋ 服务器选择器（可连续连多台）
@@ -186,6 +191,14 @@ export default function SshPage({ go }) {
     const saved = localStorage.getItem('vigil_ssh_docktab') || '';
     return DOCK_TABS.some((t) => t.key === saved) ? saved : 'info';   // 旧值 servers → info
   });
+  const { list: sftpList, busy: sftpBusy, error: sftpError, load: loadSftp, refresh: refreshSftp, forget: forgetSftp } =
+    useSftpListing(activeId, dockOpen && dockTab === 'sftp' && !termFocused);
+  useEffect(() => {
+    setTermSearchId('');
+  }, [activeId]);
+  useEffect(() => {
+    if (!sessions.length) setTermFocused(false);
+  }, [sessions.length]);
   useEffect(() => {
     try { localStorage.setItem('vigil_ssh_panel', dockOpen ? '1' : '0'); } catch { /* ignore */ }
   }, [dockOpen]);
@@ -200,9 +213,9 @@ export default function SshPage({ go }) {
   const [termMenu, setTermMenu] = useState(null);      // 终端右键菜单 {x,y,selection}
 
   const openDock = (tab) => {
+    setTermFocused(false);
     setDockOpen(true);
     setDockTab(tab);
-    if (tab === 'sftp' && !sftpList) sftpLoad('');
   };
 
   const termsRef = useRef({});                         // id -> {term, fit}
@@ -382,8 +395,10 @@ export default function SshPage({ go }) {
   const dropSession = useCallback((sid) => {
     sessionsRef.current = sessionsRef.current.filter((x) => x.id !== sid);
     setSessions(sessionsRef.current);
-    setActiveId((cur) => (cur === sid ? '' : cur));
-  }, []);
+    forgetSftp(sid);
+    const next = sessionsRef.current[0]?.id || '';
+    setActiveId((cur) => (cur === sid ? next : cur));
+  }, [forgetSftp]);
 
   const closeSession = useCallback(async (sid) => {
     try { await api('POST', '/api/ssh/close', { session_id: sid }); } catch { /* ignore */ }
@@ -600,22 +615,6 @@ export default function SshPage({ go }) {
     }
   };
 
-  /* ---------- SFTP ---------- */
-  const sftpLoad = async (path) => {
-    const sid = activeRef.current;
-    if (!sid) { message.warning('请先连接服务器'); return; }
-    setSftpBusy(true);
-    try {
-      const d = await api('GET',
-        `/api/ssh/sftp/list?session_id=${encodeURIComponent(sid)}&path=${encodeURIComponent(path || '')}`);
-      setSftpList(d);
-    } catch (e) {
-      message.error(e.message);
-    } finally {
-      setSftpBusy(false);
-    }
-  };
-
   /* 下载：起后台 job → 轮询进度（服务端线程在跑，大文件不占前端）。
      文件与目录都走这条：目录由后端递归展开、保留结构；完成后后端
      自动在资源管理器里打开下载目录，前端只负责提示与进度。 */
@@ -653,25 +652,26 @@ export default function SshPage({ go }) {
     downloadPollRef.current = setTimeout(tick, 300);
   }, [stopDownloadPoll, message]);
 
-  const sftpDownload = async (entry) => {
-    if (!activeRef.current) { message.warning('请先连接服务器'); return; }
-    const dir = (sftpList?.path || '').replace(/\/+$/, '');
-    const remote = `${dir}/${entry.name}`;
+  const downloadRemote = async ({ sessionId, path, name }) => {
     try {
       const d = await api('POST', '/api/ssh/sftp/download', {
-        session_id: activeRef.current,
-        remote_paths: [remote],
+        session_id: sessionId,
+        remote_paths: [path],
       });
       setDownloadJob({
         status: 'running', percent: 0, job_id: d.job_id,
         files_total: d.files_total, files_done: 0,
         bytes_total: d.bytes_total, bytes_done: 0,
-        current: entry.name, errors: [], local_dir: d.local_dir,
+        current: name, errors: [], local_dir: d.local_dir,
       });
       pollDownloadJob(d.job_id);
     } catch (e) {
       message.error(e.message || '下载启动失败');
     }
+  };
+  const sftpDownload = (entry) => {
+    if (!activeId || !sftpList) { message.warning('请先打开远程目录'); return; }
+    downloadRemote({ sessionId: activeId, path: joinRemote(sftpList.path, entry.name), name: entry.name });
   };
 
   const cancelSftpDownload = async (dismiss) => {
@@ -714,12 +714,6 @@ export default function SshPage({ go }) {
     setUploadJobs(uploadJobsRef.current);
   }, []);
 
-  const refreshAfterUpload = useCallback(() => {
-    // 用「当前」路径而不是发起任务时的路径：上传期间用户可能已经进别的目录，
-    // 完成后把旧目录的 listing 塞回去会把人拽走
-    sftpLoad((sftpPathRef.current || '').replace(/\/+$/, ''));
-  }, []);
-
   const pollUploadJob = useCallback((jobId, localId) => {
     stopUploadPoll();
     const tick = async () => {
@@ -742,8 +736,9 @@ export default function SshPage({ go }) {
         } else if (d.status === 'cancelled') {
           message.info('上传已取消');
         }
+        const sid = uploadJobsRef.current.find((job) => job.localId === localId)?.session_id;
+        if (sid) refreshSftp(sid, { onlyLoaded: true });
         uploadRunningRef.current = null;
-        refreshAfterUpload();
         uploadPumpRef.current?.();   // 队列里还有就接着跑下一个
       } catch (e) {
         message.error(e.message || '上传状态查询失败');
@@ -753,7 +748,7 @@ export default function SshPage({ go }) {
       }
     };
     uploadPollRef.current = setTimeout(tick, 300);
-  }, [patchUpload, refreshAfterUpload, stopUploadPoll, message]);
+  }, [patchUpload, refreshSftp, stopUploadPoll, message]);
 
   const pumpUploadQueue = useCallback(async () => {
     if (uploadRunningRef.current) return;
@@ -797,14 +792,14 @@ export default function SshPage({ go }) {
   uploadPumpRef.current = pumpUploadQueue;
 
   const startSftpUpload = (paths) => {
-    if (!activeRef.current) { message.warning('请先连接服务器'); return; }
+    if (!activeId || !sftpList) { message.warning('请先打开远程目录'); return; }
     const list = (paths || []).map(String).filter(Boolean);
     if (!list.length) return;
     const entry = {
       localId: `up-${Date.now()}-${++uploadSeqRef.current}`,
-      session_id: activeRef.current,
+      session_id: activeId,
       paths: list,
-      remote_dir: (sftpList?.path || '').replace(/\/+$/, ''),
+      remote_dir: sftpList.path.replace(/\/+$/, ''),
       status: 'queued', percent: 0, files_total: 0, files_done: 0,
       bytes_total: 0, bytes_sent: 0, current: '', errors: [],
     };
@@ -875,6 +870,18 @@ export default function SshPage({ go }) {
   /* ---------- 渲染 ---------- */
   const activeSess = sessions.find((s) => s.id === activeId);
   const live = !!activeId && !activeSess?.closed;
+  const termSearching = !!activeId && termSearchId === activeId;
+  const aiInToolbar = sessions.length > 0 && (termFocused || (dockOpen && dockTab === 'sftp'));
+  const closeTermSearch = () => {
+    setTermSearchId('');
+    requestAnimationFrame(() => {
+      if (activeRef.current === activeId) termsRef.current[activeId]?.term.focus();
+    });
+  };
+  const toggleTermSearch = () => {
+    if (termSearching) closeTermSearch();
+    else if (termsRef.current[activeId]) setTermSearchId(activeId);
+  };
   const paletteActions = [
     { ...SSH_ACTIONS.newHost, run: () => openHostModal(null) },
     { ...SSH_ACTIONS.info, run: () => openDock('info') },
@@ -898,12 +905,20 @@ export default function SshPage({ go }) {
 
   return (
     <div ref={screenRef}
-      className={`page-screen ssh-screen${sessions.length ? (dockOpen ? '' : ' dock-collapsed') : ' no-dock'}`}>
-      <main className="ssh-main">
+      className={`page-screen ssh-screen${sessions.length ? (dockOpen ? '' : ' dock-collapsed') : ' no-dock'}${termFocused ? ' term-focused' : ''}`}>
+      <main className="ssh-main" onKeyDownCapture={(event) => {
+        if (!activeId || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)
+          || !event.shiftKey || event.key.toLowerCase() !== 'f'
+          || !event.target.closest?.('.ssh-main')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (termSearching) event.currentTarget.querySelector('.ssh-term-search input')?.focus();
+        else toggleTermSearch();
+      }}>
         <PageHead
           icon={<CodeOutlined />}
           title="SSH 终端"
-          sub="多主机多会话 · Tab 补全与控制键透传 · 会话保活 · SFTP 互传"
+          sub="多会话终端与远程文件"
           acts={activeSess?.closed ? (
             <Button size="small" type="text" onClick={() => reconnect(activeId)}>重连</Button>
           ) : null}
@@ -917,14 +932,14 @@ export default function SshPage({ go }) {
               const seq = same.findIndex((x) => x.id === s.id) + 1;
               const name = same.length > 1 ? `${s.label} · ${seq}` : s.label;
               return (
-              <span key={s.id} className={`ssh-tab${activeId === s.id ? ' on' : ''}${s.closed ? ' closed' : ''}`}
-                onClick={() => setActiveId(s.id)}>
-                <span className={`ssh-tab-dot${s.closed ? '' : ' live'}`} />
-                <span className="t">{s.closed ? `${name}（已断开）` : name}</span>
-                <CloseOutlined className="x" onClick={(e) => {
-                  e.stopPropagation();
-                  closeSession(s.id);
-                }} />
+              <span key={s.id} className={`ssh-tab${activeId === s.id ? ' on' : ''}${s.closed ? ' closed' : ''}`}>
+                <button type="button" className="ssh-tab-select" title={name}
+                  aria-pressed={activeId === s.id} onClick={() => setActiveId(s.id)}>
+                  <span className={`ssh-tab-dot${s.closed ? '' : ' live'}`} />
+                  <span className="t">{s.closed ? `${name}（已断开）` : name}</span>
+                </button>
+                <button type="button" className="x" title={`关闭 ${name}`} aria-label={`关闭 ${name}`}
+                  onClick={() => closeSession(s.id)}><CloseOutlined /></button>
               </span>
               );
             })}
@@ -997,7 +1012,13 @@ export default function SshPage({ go }) {
               </button>
             </Popover>
           </div>
+          <TerminalWorkspaceToolbar focused={termFocused} onFocusToggle={() => setTermFocused(!termFocused)}
+            searching={termSearching} onSearch={toggleTermSearch} onFiles={() => openDock('sftp')}
+            onAi={aiInToolbar ? openAiPanel : undefined} />
         </div>
+        )}
+        {termSearching && (
+          <TerminalSearchBar key={activeId} terminal={termsRef.current[activeId]?.term} onClose={closeTermSearch} />
         )}
         <div className="ssh-term-area">
           {sessions.map((s) => (
@@ -1117,10 +1138,10 @@ export default function SshPage({ go }) {
               )}
               {dockTab === 'sftp' && activeSess && (
                 <SshSftpPanel
-                  list={sftpList} busy={sftpBusy} connected={!!activeId}
+                  key={activeId} list={sftpList} busy={sftpBusy} error={sftpError} connected={live}
                   sessionId={activeId}
-                  onNavigate={sftpLoad}
-                  onReload={() => sftpLoad(sftpList?.path || '')}
+                  onNavigate={(path) => loadSftp(activeId, path)}
+                  onReload={() => refreshSftp(activeId)}
                   onUploadFiles={sftpUploadFiles}
                   onUploadFolder={sftpUploadFolder}
                   onDropPaths={onSftpDropPaths}
@@ -1129,6 +1150,7 @@ export default function SshPage({ go }) {
                   dragOver={sftpDrag}
                   onDragStateChange={setSftpDrag}
                   onDownload={sftpDownload}
+                  onEditFile={(file) => setEditingFile({ ...file, sessionId: activeId })}
                 />
               )}
               {dockTab === 'cmds' && (
@@ -1182,6 +1204,15 @@ export default function SshPage({ go }) {
       <SshHostModal form={hostModal} hosts={hosts} onChange={setHostModal}
         onSave={saveHost} onClose={() => setHostModal(null)} />
 
+      {editingFile && (
+        <React.Suspense fallback={null}>
+          <SshFileEditor sessionId={editingFile.sessionId}
+            key={`${editingFile.sessionId}:${editingFile.path}`} file={editingFile}
+            onClose={() => setEditingFile(null)} onDownload={() => downloadRemote(editingFile)}
+            onSaved={() => refreshSftp(editingFile.sessionId, { onlyLoaded: true })} />
+        </React.Suspense>
+      )}
+
       {/* 报错感知提示条 + 选中即问浮标（都贴 AI 悬浮球一侧出现） */}
       {errAlert && (
         <div className={`ssh-ai-alert${aiOpen ? ' shift' : ''}`}>
@@ -1211,7 +1242,7 @@ export default function SshPage({ go }) {
       />
 
       {/* AI 悬浮球（右下角）：不跟鼠标，自带随机意识四处看；可拖动挪位（位置记忆） */}
-      <button type="button"
+      {!aiInToolbar && <button type="button"
         className={`ssh-ai-fab${aiOpen ? ' hide' : ''}${fabDragging ? ' dragging' : ''}${errAlert ? ' alert' : ''}`}
         style={fabStyle}
         onPointerDown={onFabPointerDown} onPointerMove={onFabPointerMove}
@@ -1220,7 +1251,7 @@ export default function SshPage({ go }) {
         aria-label="AI 运维助手" aria-hidden={aiOpen}
         tabIndex={aiOpen ? -1 : 0}>
         <EyeTracker size={44} shape="Cube" eyes="Slant" idle />
-      </button>
+      </button>}
 
       {/* AI 运维助手：右侧常驻分栏；会话/历史逻辑在组件内 */}
       <SshAiPanel

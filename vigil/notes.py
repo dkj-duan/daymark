@@ -10,10 +10,12 @@ import logging
 import mimetypes
 import os
 import re
+import threading
 
 from .clipboard import VIDEO_EXTS
 
 log = logging.getLogger("vigil.notes")
+attachment_import_lock = threading.RLock()  # 摄取到关联之间，孤儿清理不能抢先删掉文件。
 
 NOTE_FILE_MAX = 2 * 1024 * 1024 * 1024        # 单附件上限 2GiB（流量费的大头由拉取侧控制）
 AUTO_IMAGE_PULL_MAX = 20 * 1024 * 1024        # 图片自动补拉上限，超过/视频都要手动
@@ -125,7 +127,7 @@ def purge_orphans(storage) -> dict:
     """
     freed, removed = 0, []
     # 防止扫描后、删文件前，另一线程恢复笔记或重新引用同一附件。
-    with storage._lock:
+    with attachment_import_lock, storage._lock:
         for r in storage.unreferenced_blobs():
             path = blob_abspath(storage, r)
             try:

@@ -821,18 +821,26 @@ def set_panel_opener(fn):
 
 
 _ocr_note_saver = None
+_ocr_inbox_saver = None
 
 
-def set_ocr_note_saver(fn):
+def set_ocr_note_saver(fn, *, inbox=None):
     """注入截图笔记保存器，结果窗与 Tk 兜底共用。"""
-    global _ocr_note_saver
+    global _ocr_note_saver, _ocr_inbox_saver
     _ocr_note_saver = fn
+    _ocr_inbox_saver = inbox
 
 
 def save_result_note(image, text):
     if _ocr_note_saver is None:
         raise RuntimeError("笔记保存功能不可用，请在桌面端使用")
     return _ocr_note_saver(image, text)
+
+
+def save_result_inbox(image, text):
+    if _ocr_inbox_saver is None:
+        raise RuntimeError("收件箱保存功能不可用，请在桌面端使用")
+    return _ocr_inbox_saver(image, text)
 
 
 def set_translator(fn):
@@ -1000,19 +1008,22 @@ def _show_result_panel_tk(text, err, geom):
                       fg=_PN_TEXT3, font=(_SNIP_FONT, 9))
     status.pack(side="right", padx=14)
 
-    if _ocr_note_saver is not None and geom.get("image"):
-        def save_note():
+    if geom.get("image"):
+        def save_capture(saver, label):
             value = txt.get("1.0", "end-1c")
             if not text and value == (f"[识别失败] {err}" if err else "未识别到文字"):
                 value = ""
             try:
-                save_result_note(geom["image"], value)
-                status.configure(text="截图与文字已存入笔记")
+                saver(geom["image"], value)
+                status.configure(text=f"已存入{label}")
             except Exception as exc:
-                log.exception("识字结果保存笔记失败")
+                log.exception("识字结果保存失败：%s", label)
                 status.configure(text=f"保存失败：{exc}")
-        tk.Button(foot, text="存笔记", command=save_note, relief="flat",
-                  bg=_PN_CARD, fg=_PN_PRIMARY, cursor="hand2").pack(side="right")
+        for available, saver, label in ((_ocr_note_saver, save_result_note, "笔记"),
+                                        (_ocr_inbox_saver, save_result_inbox, "收件箱")):
+            if available is not None:
+                tk.Button(foot, text=f"存{label}", command=lambda fn=saver, title=label: save_capture(fn, title),
+                          relief="flat", bg=_PN_CARD, fg=_PN_PRIMARY, cursor="hand2").pack(side="right")
     if text and err:
         status.configure(text=err)
 

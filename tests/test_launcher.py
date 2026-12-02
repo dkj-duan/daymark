@@ -189,9 +189,14 @@ class ResultsAndExecTest(unittest.TestCase):
         self.assertEqual(len(todo_hits), 1)
         self.assertIn("验证码", todo_hits[0]["title"])
         self.assertTrue(todo_hits[0]["href"].startswith("#/todo"))
-        self.assertEqual(items[-2]["kind"], "quick-save")
-        self.assertEqual(items[-1]["kind"], "todo-add")
-        self.assertLess(items.index(todo_hits[0]), len(items) - 2)
+        self.assertEqual([item['kind'] for item in items[-3:]], ['quick-save', 'todo-add', 'inbox-capture'])
+        self.assertLess(items.index(todo_hits[0]), len(items) - 3)
+
+    def test_exec_inbox_capture_preserves_explicit_quick_text(self):
+        result = launcher.execute(self.storage, {'kind': 'inbox-capture', 'text': '以后再处理'})
+        self.assertTrue(result['ok'])
+        pending = self.storage.list_inbox_items('pending', '', 20, 0)
+        self.assertEqual([entry['title'] for entry in pending['items']], ['以后再处理'])
 
     def test_exec_quick_save(self):
         r = launcher.execute(self.storage, {"kind": "quick-save",
@@ -298,8 +303,7 @@ class AutoTaskMatchTest(unittest.TestCase):
         # 命中项置顶，自由文本出口仍然沉底
         items = launcher.build_results(self.storage, "开发日志")
         self.assertEqual(items[0]["kind"], "auto-run")
-        self.assertEqual(items[-2]["kind"], "quick-save")
-        self.assertEqual(items[-1]["kind"], "todo-add")
+        self.assertEqual([item['kind'] for item in items[-3:]], ['quick-save', 'todo-add', 'inbox-capture'])
 
     def test_single_char_only_matches_name_prefix(self):
         other = self.storage.add_auto_task("截图归档", goal="整理图片")
@@ -382,7 +386,7 @@ class MruAndInitialsTest(unittest.TestCase):
         items = launcher.build_results(self.storage, "图片")
         self.assertGreater(len(items), 3)
         self.assertEqual(items[0]["href"], "#/compare")
-        self.assertEqual(items[-2]["kind"], "quick-save")   # 自由文本出口仍沉底
+        self.assertEqual([item['kind'] for item in items[-3:]], ['quick-save', 'todo-add', 'inbox-capture'])
 
     def test_initials_helpers(self):
         self.assertEqual(launcher._initials("Visual Studio Code"), "vsc")

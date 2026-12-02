@@ -559,6 +559,7 @@ export default function SettingsPage({
           dedupe_threshold: mem.dedupe_threshold ?? 4,
           ocr_enabled: mem.ocr_enabled !== false,
           ocr_game_skip: mem.ocr_game_skip !== false,
+          capture_scope: mem.capture_scope,
           image_keep_days: mem.image_keep_days ?? 1,
           text_keep_days: mem.text_keep_days ?? 1,
           activity_interval_sec: mem.activity_interval_sec ?? 120,

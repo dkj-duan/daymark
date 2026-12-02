@@ -297,7 +297,7 @@ class PdfApiContractTest(unittest.TestCase):
         status, data = self._call("POST", "/api/pdfs/process",
                                   {"tool": "text", "paths": [self.pdf]})
         self.assertEqual(status, 200)
-        self.assertEqual(data["status"], "running")
+        self.assertEqual(data["status"], "queued")
         self.assertTrue(data["job_id"])
         job = self._wait_job(data["job_id"])
         self.assertEqual(job["status"], "done")

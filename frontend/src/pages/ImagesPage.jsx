@@ -9,6 +9,7 @@ import {
   SwapOutlined, PlusOutlined, StopOutlined, CheckOutlined, UndoOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { revealSavedPath } from '../lib/downloads.js';
 import { stripInParam } from '../features/files/fmShared.jsx';
 import ImageCompare from '../components/ImageCompare.jsx';
 import PageHead from '../components/PageHead.jsx';
@@ -610,9 +611,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
       setLastResult((prev) => (prev ? { ...prev, path: d.path, saved: true }
                                   : { count: d.count, path: d.path, failed: 0 }));
       message.success(`已保存 ${d.count} 张 → ${d.path}`);
-      if (window.pywebview?.api?.open_path) {
-        try { window.pywebview.api.open_path(d.path); } catch { /* ignore */ }
-      }
+      await revealSavedPath(d.path, message);
     } catch (e) {
       message.error(e.message);
     } finally {
@@ -1113,11 +1112,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
         downloadBlob(base64ToBlob(d.zip, 'application/zip'), d.filename);
       }
       // 成功后自动打开所在文件夹
-      if (mode === 'folder' && d.path && window.pywebview?.api?.open_path) {
-        try {
-          window.pywebview.api.open_path(d.path);
-        } catch { /* 用户可手动打开 */ }
-      }
+      if (mode === 'folder') await revealSavedPath(d.path, message);
       setBusyLabel(mode === 'folder' ? '已保存' : '处理完成');
     } catch (e) {
       message.error(e.message);

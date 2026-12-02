@@ -86,7 +86,7 @@ review 时直接打回——这几个数字只允许往下走。碰到下面这�
 
 | 已知问题 | 现状 | 动它时的口径 |
 | --- | --- | --- |
-| **三份 job store 复制粘贴** | `api/audio.py` / `api/pdfs.py` / `api/video.py` 的 `_JOBS` + `_job_put/_job_get/_job_update` + `_JOB_TTL` **逐字相同** | **新增第四个任务域前必须先抽 `api/jobs.py`**，不许复制第四份；只改其中一个域时三份要同步（或顺手抽公共，单独一个 commit）。漏改一处 = 「任务状态偶尔查不到」的玄学 bug |
+| **后台任务状态** | 音频、视频、PDF 共用 `media_tasks.MediaTaskRunner` 与 SQLite 状态；图片、临时传输和笔记导出共用 `api/jobs.py` | 媒体任务通过统一队列提交，保留历史、排队取消和重试链。临时任务从终态开始计算保留期；新入口复用现有队列或注册表。 |
 | **同名不同义的工具函数** | `_clamp_int` 三套口径（`api/common` 走 `_clamp`、`settings_contract` 收 `"3.7"`、`tools/perler` 只收 `int`）；`_clip` 的 `limit=0` 含义各不同。合计约 140 个调用点 | **不许为了「去重」直接合并**——会悄悄改边界行为（`"3.7"`、`None`、`0`）。要合就先写特征测试把边界钉死，再逐个换调用点；新代码按层取用：API 层 `api/common._clamp_int`、设置层 `settings_contract._clamp_int`，别跨层 import |
 | **巨型 Tk 闭包** | `SnipTool._snip_overlay` 1263 行，十几个嵌套函数共享同一批局部状态（canvas / 选区 / 标注 / 悬浮窗 photo 引用）；`tests/test_ocr_tools.py` 有 5 条用例**读源码文本**断言（`inspect.getsource` + `src.index("def layout_toolbar")`） | **不做整体重构**。只允许「抽纯函数」：工具条布局计算、命中判定、文本断句这类不碰 Tk 的数学先搬出去（可单测）；Tk 管线与闭包状态不动——它没有无头测试，改完只能手点，而截图是高频功能。动了内部结构必须同步那 5 条源码契约 |
 | **源码文本断言** | 除截图外，`test_net_proxy.InstallTest.test_entrypoints_call_install`、`test_paths` 的「包内不许数层数」、`test_auto_engine.ChildConsoleGuardTest` 也是这种写法 | 这是**故意**的：安全 / 性能 / 架构契约没法跑行为断言时才读源码。新增此类用例必须在 docstring 写清「为什么不能跑行为断言」+ 锁的是哪几个关键字；能跑行为就别读源码。移动被断言函数时，记得一起改这些用例，否则是「代码对、测试红」 |

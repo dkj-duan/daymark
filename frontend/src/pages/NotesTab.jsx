@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  App as AntApp, Alert, Button, Empty, Input, Modal, Popconfirm, Select,
+  App as AntApp, Alert, Button, Dropdown, Empty, Input, Modal, Popconfirm, Select,
   Space, Spin, Tooltip,
 } from 'antd';
 import {
-  CloseOutlined, DeleteOutlined, DownloadOutlined, ExclamationCircleFilled,
-  FileOutlined, FileTextOutlined, FolderAddOutlined, FolderOpenOutlined,
-  MenuFoldOutlined, PictureOutlined, PlayCircleOutlined, PlusOutlined,
-  CheckSquareOutlined, HistoryOutlined, LinkOutlined, ProfileOutlined, TagOutlined,
+  DeleteOutlined, DownloadOutlined, ExclamationCircleFilled,
+  FileOutlined, FileTextOutlined, FolderAddOutlined,
+  MenuFoldOutlined, MoreOutlined, PictureOutlined, PlayCircleOutlined, PlusOutlined,
+  CheckSquareOutlined, HistoryOutlined, LinkOutlined, ProfileOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { DOMParser as PMDOMParser, Slice } from '@tiptap/pm/model';
@@ -22,7 +22,9 @@ import SearchInput from '../components/SearchInput.jsx';
 import TiptapEditor from '../components/TiptapEditor.jsx';
 import NotesRail from '../features/notes/NotesRail.jsx';
 import NoteExport from '../features/notes/NoteExport.jsx';
-import RecentNotes from '../features/notes/RecentNotes.jsx';
+import NoteQuickOpen from '../features/notes/NoteQuickOpen.jsx';
+import NoteOutline from '../features/notes/NoteOutline.jsx';
+import NoteMetadata from '../features/notes/NoteMetadata.jsx';
 import NoteHistory from '../features/notes/NoteHistory.jsx';
 import NoteLinks from '../features/notes/NoteLinks.jsx';
 import NoteToTodo from '../features/notes/NoteToTodo.jsx';
@@ -158,7 +160,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const [edReady, setEdReady] = useState(false);     // 编辑器就绪（决定加载遮罩）
   const [editorUid, setEditorUid] = useState(null);
   const [findRequest, setFindRequest] = useState(null);
-  // 笔记页打开即编辑（2026-10-07 用户定稿）：不再有预览/编辑双态与「编辑」「完成」按钮
+  // 正文打开即可编辑，分组和标签有独立的编辑入口。
   const [aiOpen, setAiOpen] = useState(false);       // AI 写作助手浮层（仅编辑态）
   const [aiPos, setAiPos] = useState(null);          // 召唤点（视口坐标），面板贴它出现
   const editorRef = useRef(null);                    // TipTap 实例
@@ -178,6 +180,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const noteAiRef = useRef(null);                    // NoteAiBar 暴露的右键菜单入口
   const splitRef = useRef(null);                     // 三栏容器（拖拽调左栏宽度）
   const railWidthRef = useRef(railWidth);
+  const finishRailResize = useRef(null);
 
   const flushTimer = () => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
@@ -187,6 +190,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     snapRef.current = { title, body, tags: noteTags, folder: group };
   }, [title, body, noteTags, group]);
   useEffect(() => { railWidthRef.current = railWidth; }, [railWidth]);
+  useEffect(() => () => finishRailResize.current?.(false), []);
   useEffect(() => {
     try { localStorage.setItem('vigil_notes_rail_open', railOpen ? '1' : '0'); } catch { /* ignore */ }
   }, [railOpen]);
@@ -1149,38 +1153,36 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     const left = split.getBoundingClientRect().left;
     const prevSelect = document.body.style.userSelect;
     document.body.style.userSelect = 'none';
+    split.setAttribute('data-rail-resizing', '');
     const onMove = (ev) => {
       const w = Math.max(RAIL_MIN, Math.min(RAIL_MAX, ev.clientX - left - 152));
       railWidthRef.current = w;
       split.style.setProperty('--notes-rail-w', `${w}px`);
     };
-    const onUp = () => {
+    const finish = (commit) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+      split.removeAttribute('data-rail-resizing');
       document.body.style.userSelect = prevSelect;
+      finishRailResize.current = null;
+      if (!commit) return;
       const w = railWidthRef.current;
       setRailWidth(w);
       try { localStorage.setItem('vigil_notes_rail_width', String(w)); } catch { /* ignore */ }
     };
+    const onUp = () => finish(true);
+    finishRailResize.current = finish;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
   }, []);
 
   const resetRailWidth = useCallback(() => {
     setRailWidth(RAIL_DEFAULT);
     try { localStorage.setItem('vigil_notes_rail_width', String(RAIL_DEFAULT)); } catch { /* ignore */ }
-  }, []);
-
-  const jumpToHeading = useCallback((index) => {
-    const ed = editorRef.current;
-    if (!ed || ed.isDestroyed) return;
-    const el = ed.view.dom.querySelectorAll('h1,h2,h3,h4,h5,h6')[index];
-    if (!el) return;
-    try {
-      const pos = ed.view.posAtDOM(el, 0);
-      ed.commands.setTextSelection(Math.min(pos + 1, ed.state.doc.content.size));
-    } catch { /* 大纲仍然滚动；不因定位失败挡住导航 */ }
-    el.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }, []);
 
   const groupOptions = useMemo(() => {
@@ -1283,6 +1285,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
                 type="text"
                 icon={<ProfileOutlined />}
                 onClick={toggleOutline}
+                aria-expanded={outlineVisible}
+                aria-controls={outlineVisible ? 'notes-outline' : undefined}
                 aria-label={outlineVisible ? '隐藏大纲' : '显示大纲'}
               />
             </Tooltip>
@@ -1301,38 +1305,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         </div>
       </div>
 
-      {/* 分组 + 标签行：分组单选，标签可多选可输入；两者都走自动保存 */}
-      <div className="nf-tags-row">
-        <FolderOpenOutlined className="nft-ico" />
-        <Select
-          size="small" className="nf-group"
-          value={group || ''} onChange={onGroupChange}
-          options={groupOptions} placeholder="分组"
-          aria-label="笔记分组"
-          virtual={false}
-        />
-        <Tooltip title="新建分组并放入当前笔记">
-          <Button
-            size="small" type="text" className="nf-group-add"
-            icon={<FolderAddOutlined />}
-            onClick={() => openGroupModal(current?.uid || null)}
-            aria-label="新建分组"
-          />
-        </Tooltip>
-        <span className="nf-meta-sep" aria-hidden="true" />
-        <TagOutlined className="nft-ico" />
-        <Select
-          mode="tags" size="small"
-          placeholder="添加标签，回车确认"
-          value={noteTags ? noteTags.split(',').map((t) => t.trim()).filter(Boolean) : []}
-          onChange={onTagsChange}
-          options={(tags || []).map((t) => ({ value: t.tag, label: t.tag }))}
-          className="nf-tags"
-          tokenSeparators={[',']}
-          aria-label="笔记标签"
-          virtual={false}
-        />
-      </div>
+      {current?.uid === openUid ? (
+        <NoteMetadata key={openUid} value={{ group, tags: noteTags }}
+          groups={groupOptions} availableTags={tags} onGroupChange={onGroupChange}
+          onTagsChange={onTagsChange} onCreateGroup={() => openGroupModal(openUid)} />
+      ) : <div className="nf-metadata" aria-hidden="true" />}
 
       <div className="ne-editor" ref={editorScrollRef} onScroll={onEditorScroll}>
         {loadingNote && (
@@ -1343,9 +1320,12 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         <TiptapEditor
           key={`ntt-${openUid}`}
           value={body}
+          noteTools
+          placeholder="开始写笔记，输入 / 插入常用内容"
           onReady={onEditorReady}
           onOpenNote={openNote}
           onChange={onEditorChange}
+          onSaveShortcut={saveNow}
           onImages={handleFiles}
           onSpaceSummon={summonAi}
           onContextMenuRelay={onCtxRelay}
@@ -1376,7 +1356,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         icon={<FileTextOutlined />}
         title="笔记"
         sub={items ? `${listTotal} 篇笔记` : null}
-        acts={(
+        tools={(
           <>
             <SearchInput className="notes-head-search" value={q} onChange={onSearch}
               placeholder="搜索全部笔记…" aria-label="搜索全部笔记" />
@@ -1384,12 +1364,18 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
               onChange={(value) => onTagFilter(value || null)}
               options={(tags || []).map((t) => ({ value: t.tag, label: `${t.tag} (${t.count})` }))}
               aria-label="筛选笔记标签" virtual={false} />
-            <RecentNotes onOpen={openNote} size="middle" />
+          </>
+        )}
+        acts={(
+          <>
+            <NoteQuickOpen onOpen={openNote} />
             <NoteExport beforeStart={() => (dirty || timerRef.current || saving) ? saveNow() : Promise.resolve(true)} />
-            <Button onClick={openTrash}>回收站</Button>
-            <Button icon={<FolderAddOutlined />} onClick={() => openGroupModal()}>
-              新建分组
-            </Button>
+            <Dropdown trigger={['click']} menu={{ items: [
+              { key: 'group', label: '新建分组', icon: <FolderAddOutlined />, onClick: () => openGroupModal() },
+              { key: 'trash', label: '回收站', icon: <DeleteOutlined />, onClick: openTrash },
+            ] }}>
+              <Button icon={<MoreOutlined />}>管理</Button>
+            </Dropdown>
             <Button type="primary" icon={<PlusOutlined />} onClick={() => createNote()}>
               新建
             </Button>
@@ -1496,32 +1482,9 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           {editorPane}
           <BackToTop containerRef={editorScrollRef} threshold={160} />
         </main>
-        {outlineVisible && (
-          <aside className={`notes-outline${wideOutline ? '' : ' compact'}`}>
-            <div className="notes-outline-head">
-              <span>大纲</span>
-              <Button
-                size="small" type="text" icon={<CloseOutlined />}
-                onClick={() => { if (wideOutline) setOutlineOpen(false); else setCompactOutline(false); }}
-                aria-label="隐藏大纲"
-              />
-            </div>
-            <div className="notes-outline-body">
-              {headings.map((h, i) => (
-                <button
-                  key={`${i}-${h.text}`}
-                  type="button"
-                  className="notes-outline-item"
-                  style={{ paddingLeft: `${8 + (h.level - 1) * 12}px` }}
-                  onClick={() => { jumpToHeading(i); if (!wideOutline) setCompactOutline(false); }}
-                  title={h.text}
-                >
-                  {h.text}
-                </button>
-              ))}
-            </div>
-          </aside>
-        )}
+        {outlineVisible && <NoteOutline key={openUid} headings={headings} compact={!wideOutline}
+          editorRef={editorRef} scrollRef={editorScrollRef}
+          onClose={() => { if (wideOutline) setOutlineOpen(false); else setCompactOutline(false); }} />}
       </div>
 
       <input

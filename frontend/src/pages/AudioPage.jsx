@@ -1,3 +1,5 @@
+import { mediaTaskError, useMediaTaskPoll } from '../hooks/useMediaTaskPoll.js';
+import { MEDIA_TOOL_LABELS } from '../features/media/toolLabels.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Checkbox, Input, InputNumber, Progress, Radio, Select, Slider, Space, Tag, Tooltip } from 'antd';
 import {
@@ -10,6 +12,7 @@ import WaveSurfer from 'wavesurfer.js';
 import TimelinePlugin from 'wavesurfer.js/dist/plugins/timeline.esm.js';
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js';
 import { api } from '../lib/api.js';
+import { revealSavedPath } from '../lib/downloads.js';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import { useFfmpeg } from './videos/useFfmpeg.js';
@@ -304,6 +307,7 @@ function ResultCard({ item, message, savedDir }) {
       const d = await api('POST', '/api/audio/save', { items: [item] });
       setSavedPath(d.saved?.[0]?.path || '');
       message.success(`已保存 → ${d.path}`);
+      await revealSavedPath(d.saved[0]?.path || d.path, message);
     } catch (e) {
       message.error(e.message || '保存失败');
     } finally {
@@ -550,12 +554,12 @@ function MergeTimeline({ tracks, onMoveTrack }) {
 
 /* ---------- 页面 ---------- */
 const TABS = [
-  { key: 'edit', label: '音频编辑', icon: <ScissorOutlined /> },
-  { key: 'convert', label: '格式转换', icon: <SwapOutlined /> },
-  { key: 'merge', label: '音频合并', icon: <BlockOutlined /> },
-  { key: 'separate', label: '人声伴奏分离', icon: <CustomerServiceOutlined /> },
-  { key: 'denoise', label: '音频降噪', icon: <SlidersOutlined /> },
-];
+  { key: 'edit', icon: <ScissorOutlined /> },
+  { key: 'convert', icon: <SwapOutlined /> },
+  { key: 'merge', icon: <BlockOutlined /> },
+  { key: 'separate', icon: <CustomerServiceOutlined /> },
+  { key: 'denoise', icon: <SlidersOutlined /> },
+].map((tab) => ({ ...tab, label: MEDIA_TOOL_LABELS.audio[tab.key] }));
 const SINGLE_TABS = ['edit', 'separate', 'denoise'];
 
 export default function AudioPage({ initialIns }) {
@@ -765,34 +769,19 @@ export default function AudioPage({ initialIns }) {
     setTracks((prev) => prev.map((t) => (t.path === path ? { ...t, start: v } : t)));
   };
 
+  const pollMedia = useMediaTaskPoll();
+  const [mediaJobId, setMediaJobId] = useState('');
   const pollJob = async (id, accumulate) => {
-    for (let i = 0; i < 900; i += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((r) => { setTimeout(r, 800); });
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        const p = await api('GET', `/api/audio/progress?job_id=${encodeURIComponent(id)}`);
-        setPercent(p.percent || 0);
-        if (p.status === 'done') {
-          const r = p.result || { results: [] };
-          setResults((prev) => (accumulate
-            ? { path: r.path || p.path, results: [...(prev?.results || []), ...r.results] }
-            : r));
-          setRunning(false);
-          setPercent(100);
-          message.success(`已处理 ${r.count ?? (r.results?.length ?? 0)} 个结果 → ${r.path || p.path || ''}`);
-          return true;
-        }
-        if (p.status === 'error') {
-          setRunning(false);
-          message.error(p.error || '处理失败');
-          return false;
-        }
-      } catch { /* 轮询抖动继续 */ }
-    }
+    const task = await pollMedia('/api/audio/progress', id, (p) => setPercent(p.percent || 0));
+    if (task.status !== 'done') throw new Error(mediaTaskError(task));
+    const result = task.result || { results: [] };
+    setResults((prev) => (accumulate
+      ? { path: result.path || task.path, results: [...(prev?.results || []), ...(result.results || [])] }
+      : result));
     setRunning(false);
-    message.error('任务超时');
-    return false;
+    setPercent(100);
+    message.success(`已处理 ${result.count ?? (result.results?.length ?? 0)} 个结果 → ${result.path || task.path || ''}`);
+    return true;
   };
 
   const runJob = async (tool, options, jobSrcs, accumulate = false) => {
@@ -802,8 +791,10 @@ export default function AudioPage({ initialIns }) {
     try {
       const d = await api('POST', '/api/audio/process', { tool, srcs: jobSrcs, options });
       if (!d.job_id) throw new Error('任务启动失败');
+      setMediaJobId(d.job_id);
       await pollJob(d.job_id, accumulate);
     } catch (e) {
+      if (e.name === 'AbortError') return;
       setRunning(false);
       message.error(e.message);
     }
@@ -1432,6 +1423,7 @@ export default function AudioPage({ initialIns }) {
             {bitrateCtl}
           </>
         )}
+        {mediaJobId && <Button type="link" href={`#/media-tasks/${mediaJobId}`}>任务详情</Button>}
         <Button type="primary" icon={primaryAction.icon} loading={running}
           disabled={runDisabled} onClick={primaryAction.onClick}>
           {primaryAction.label}

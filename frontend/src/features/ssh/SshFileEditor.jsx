@@ -1,176 +1,124 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { App as AntApp, Button, Modal, Spin } from 'antd';
-import CodeMirror from '@uiw/react-codemirror';
-import { api } from '../../lib/api.js';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Alert, Button, Modal, Spin } from 'antd';
+import { CompressOutlined, DownloadOutlined, ExpandOutlined, FileTextOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
+import CodeMirror, { EditorView } from '@uiw/react-codemirror';
 import { useLanguageExtension } from '../../lib/codeLang.js';
 import { getStoredTheme, watchTheme } from '../../lib/util.js';
+import { fmtSize } from './sftpFs.js';
+import { useRemoteFile } from './useRemoteFile.js';
 
-/**
- * SSH 远端文本文件内置编辑器：双击 SFTP 文件打开，Ctrl+S / 保存写回远端。
- *
- * 错误口径：二进制 / 非 UTF-8 / 超 2MB 由后端明确拒绝并给「请下载」的提示，
- * 这里原样展示，不尝试兜底转码（把文件写坏比不能编辑更糟）。
- * 冲突：写回时带打开时的 mtime，后端发现远端已变回 409（err.status），
- * 这里弹确认让用户决定是否强制覆盖。
- */
-export default function SshFileEditor({ open, sessionId, file, onClose, onSaved }) {
-  const { message, modal } = AntApp.useApp();
-  const [state, setState] = useState({
-    loading: false, error: '', content: '', mtime: 0, size: 0,
-  });
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+const confirmations = {
+  close: { title: '放弃未保存的修改？', label: '放弃并关闭' },
+  reload: { title: '重新读取并替换当前草稿？', label: '重新读取' },
+  overwrite: { title: '用当前草稿覆盖远端文件？', label: '确认覆盖' },
+};
+const editorSetup = { lineNumbers: true, foldGutter: true, highlightActiveLine: true, autocompletion: true };
+
+function RemoteFileNotice({ remote, confirming, setConfirming, onConfirm, onReload, onDownload }) {
+  const { saved, pending, error, conflict, dirty, read } = remote;
+  if (confirming) {
+    return <Alert className="ssh-edit-notice" type="warning" showIcon message={confirmations[confirming].title}
+      action={<div className="ssh-edit-confirm">
+        <Button size="small" onClick={() => setConfirming(null)}>继续编辑</Button>
+        <Button size="small" danger type="primary" onClick={onConfirm}>{confirmations[confirming].label}</Button>
+      </div>} />;
+  }
+  if (conflict) {
+    return <Alert className="ssh-edit-notice" type="warning" showIcon message="远端文件在编辑期间发生了变化"
+      description={error || '当前修改仍在编辑器中。'}
+      action={<div className="ssh-edit-confirm">
+        <Button size="small" onClick={onReload} disabled={!!pending}>重新读取</Button>
+        <Button size="small" danger onClick={() => setConfirming('overwrite')} disabled={!!pending || !dirty}>覆盖远端</Button>
+      </div>} />;
+  }
+  if (!error) return null;
+  return <Alert className="ssh-edit-notice" type="error" showIcon message={error}
+    action={!saved && <div className="ssh-edit-confirm">
+      <Button size="small" onClick={read}>重试</Button>
+      <Button size="small" icon={<DownloadOutlined />} onClick={onDownload}>下载到电脑</Button>
+    </div>} />;
+}
+
+export default function SshFileEditor({ sessionId, file, onClose, onSaved, onDownload }) {
+  const remote = useRemoteFile(sessionId, file.path, onSaved);
+  const { saved, draft, setDraft, pending, error, conflict, dirty, read, save } = remote;
   const [themeMode, setThemeMode] = useState(getStoredTheme);
-  const lang = useLanguageExtension(file?.name);
-  const dark = themeMode === 'dark';
-
+  const [wrap, setWrap] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [confirming, setConfirming] = useState(null);
+  const language = useLanguageExtension(file.name);
+  const extensions = useMemo(() => [language, wrap ? EditorView.lineWrapping : null].filter(Boolean), [language, wrap]);
   useEffect(() => watchTheme(setThemeMode), []);
 
-  useEffect(() => {
-    if (!open || !file?.path || !sessionId) return undefined;
-    let alive = true;
-    setState({ loading: true, error: '', content: '', mtime: 0, size: 0 });
-    setDirty(false);
-    api('POST', '/api/ssh/sftp/read', {
-      session_id: sessionId, remote_path: file.path,
-    }).then((d) => {
-      if (alive) {
-        setState({
-          loading: false, error: '',
-          content: d.content || '', mtime: d.mtime || 0, size: d.size || 0,
-        });
-      }
-    }).catch((e) => {
-      if (alive) {
-        setState({ loading: false, error: e.message || '读取失败', content: '', mtime: 0, size: 0 });
-      }
-    });
-    return () => { alive = false; };
-  }, [open, sessionId, file?.path]);
-
-  const doSave = useCallback(async (force = false) => {
-    if (!file?.path || saving) return;
-    setSaving(true);
-    try {
-      const d = await api('POST', '/api/ssh/sftp/write', {
-        session_id: sessionId,
-        remote_path: file.path,
-        content: state.content,
-        expect_mtime: force ? undefined : state.mtime,
-        force,
-      });
-      setState((s) => ({ ...s, mtime: d.mtime || 0, size: d.size || 0 }));
-      setDirty(false);
-      message.success('已保存到远端');
-      onSaved?.(file);
-    } catch (e) {
-      if (e.status === 409 && !force) {
-        modal.confirm({
-          title: '远端文件已被修改',
-          content: '打开之后远端内容变过（可能被别的终端或其他人改过）。仍要用当前编辑器内容覆盖吗？',
-          okText: '强制覆盖',
-          okButtonProps: { danger: true },
-          cancelText: '放弃保存',
-          onOk: () => doSave(true),
-        });
-      } else {
-        message.error(e.message || '保存失败');
-      }
-    } finally {
-      setSaving(false);
-    }
-  }, [file, saving, sessionId, state.content, state.mtime, message, modal, onSaved]);
-
-  const requestClose = useCallback(() => {
-    if (saving) return;
-    if (!dirty) { onClose?.(); return; }
-    modal.confirm({
-      title: '放弃未保存的修改？',
-      content: '编辑器里还有没写回远端的内容。',
-      okText: '放弃',
-      okButtonProps: { danger: true },
-      cancelText: '继续编辑',
-      onOk: onClose,
-    });
-  }, [saving, dirty, modal, onClose]);
-
-  /* Esc 必须在捕获阶段截住：工具页有全局「Esc 返回工具箱」兜底，
-     不拦的话关弹窗会连带跳页（与 life 的 ProfileModal 同一坑）。 */
-  useEffect(() => {
-    if (!open) return undefined;
-    const onKey = (e) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
+  const requestClose = () => {
+    if (pending === 'write') return;
+    if (confirming) { setConfirming(null); return; }
+    if (dirty) setConfirming('close');
+    else onClose();
+  };
+  const requestReload = () => {
+    if (dirty) setConfirming('reload');
+    else read();
+  };
+  const confirm = () => {
+    const action = confirming;
+    setConfirming(null);
+    if (action === 'close') onClose();
+    if (action === 'reload') read();
+    if (action === 'overwrite') save(true);
+  };
+  const onKey = (event) => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
       requestClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, requestClose]);
-
-  const onEditorKeyDown = (e) => {
-    if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
-      e.preventDefault();
-      doSave();
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (!event.repeat && !confirming) save();
     }
   };
 
-  const footer = (
-    <div className="ssh-edit-foot">
-      <span className="ssh-edit-hint">Ctrl+S 保存 · 写回后立即生效</span>
-      <Button onClick={requestClose}>取消</Button>
-      <Button type="primary" loading={saving} disabled={!dirty || !!state.error}
-        onClick={() => doSave()}>
-        保存
-      </Button>
-    </div>
-  );
-
+  const status = pending === 'write' ? '正在写回远端' : pending === 'read' ? '正在读取'
+    : conflict ? '远端已更新' : error ? (saved ? '操作未完成' : '读取失败')
+      : dirty ? '有未保存修改' : '与远端一致';
   return (
-    <Modal
-      open={open}
-      title={file ? `编辑 · ${file.name}` : '编辑远端文件'}
-      onCancel={requestClose}
-      footer={footer}
-      width={980}
-      destroyOnHidden
-      maskClosable={false}
-    >
-      {state.loading && (
-        <div className="ssh-edit-loading"><Spin size="small" /> 读取中…</div>
-      )}
-      {state.error && (
-        <div className="ssh-edit-error">
-          <p>{state.error}</p>
-          <p className="ssh-edit-hint">二进制 / 非 UTF-8 / 超过 2MB 的文件请用「下载到电脑」编辑。</p>
+    <Modal open className={`ssh-file-editor${expanded ? ' is-expanded' : ''}`}
+      title={<span className="ssh-edit-title"><FileTextOutlined />{file.name}</span>}
+      onCancel={requestClose} width={expanded ? 'calc(100vw - 32px)' : 1000}
+      keyboard={false} closable={pending !== 'write'} maskClosable={false}
+      modalRender={(node) => <div onKeyDown={onKey}>{node}</div>}
+      footer={(
+        <div className="ssh-edit-foot">
+          <span className="ssh-edit-status" role="status" data-dirty={dirty}>{status}</span>
+          <span className="ssh-edit-hint">Ctrl+S</span>
+          <Button onClick={requestClose} disabled={pending === 'write'}>关闭</Button>
+          <Button type="primary" icon={<SaveOutlined />} loading={pending === 'write'}
+            disabled={!dirty || !!pending || conflict || !!confirming} onClick={() => save()}>保存到远端</Button>
         </div>
-      )}
-      {!state.loading && !state.error && (
-        <>
-          <div className="ssh-edit-meta">
-            <span className="path" title={file?.path}>{file?.path}</span>
-            <span className="size">{(state.size / 1024).toFixed(1)} KB</span>
-          </div>
-          <div className="ssh-edit-body" onKeyDown={onEditorKeyDown}>
-            <CodeMirror
-              value={state.content}
-              height="100%"
-              theme={dark ? 'dark' : 'light'}
-              extensions={lang ? [lang] : []}
-              autoFocus
-              onChange={(v) => {
-                setState((s) => ({ ...s, content: v }));
-                setDirty(true);
-              }}
-              basicSetup={{
-                lineNumbers: true,
-                foldGutter: true,
-                highlightActiveLine: true,
-                autocompletion: true,
-              }}
-            />
-          </div>
-        </>
+      )}>
+      <div className="ssh-edit-meta">
+        <span className="path" title={file.path}>{file.path}</span>
+        {saved && <span className="size">{fmtSize(saved.size)}</span>}
+        <div className="ssh-edit-tools" role="toolbar" aria-label="在线编辑工具">
+          <Button size="small" type="text" aria-pressed={wrap} disabled={!saved}
+            onClick={() => setWrap(!wrap)}>自动换行</Button>
+          <Button size="small" type="text" icon={<ReloadOutlined />} title="重新读取远端"
+            aria-label="重新读取远端" disabled={!!pending || !!confirming} onClick={requestReload} />
+          <Button size="small" type="text" icon={expanded ? <CompressOutlined /> : <ExpandOutlined />}
+            title={expanded ? '还原编辑器' : '放大编辑器'} aria-label={expanded ? '还原编辑器' : '放大编辑器'}
+            onClick={() => setExpanded(!expanded)} />
+        </div>
+      </div>
+      <RemoteFileNotice remote={remote} confirming={confirming} setConfirming={setConfirming}
+        onConfirm={confirm} onReload={requestReload} onDownload={onDownload} />
+      {!saved && pending === 'read' && <div className="ssh-edit-loading"><Spin size="small" /> 读取中…</div>}
+      {saved && (
+        <div className="ssh-edit-body">
+          <CodeMirror value={draft} height="100%" theme={themeMode} extensions={extensions} autoFocus
+            readOnly={pending === 'read'} onChange={setDraft} basicSetup={editorSetup} />
+        </div>
       )}
     </Modal>
   );

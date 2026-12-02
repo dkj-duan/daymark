@@ -20,6 +20,11 @@ export default function MemoryPanel({ mem, setMem }) {
             note="可在「屏幕记忆」页面一键暂停或清空；空闲（无键鼠输入）期间自动跳过"
           />
         </SettingRow>
+        <SettingRow label="截屏范围" hint="选择仅采集当前窗口，可避免其他屏幕的内容入画">
+          <Select className="w-md" value={mem.capture_scope ?? 'desktop'}
+            onChange={(value) => setMem({ capture_scope: value })}
+            options={[{ value: 'desktop', label: '所有屏幕' }, { value: 'window', label: '仅当前窗口' }]} />
+        </SettingRow>
         <SettingRow label="时间追踪" hint="记录前台应用与窗口标题，生成每日时间分布">
           <FieldSwitch
             checked={!!mem.activity_enabled}
@@ -91,7 +96,7 @@ export default function MemoryPanel({ mem, setMem }) {
           />
           <span className="sf-unit">天</span>
         </SettingRow>
-        <SettingRow label="排除应用" hint="进程名子串匹配、不区分大小写；命中期间不截屏也不计时">
+        <SettingRow label="排除应用" hint="按前台进程名匹配。采集所有屏幕时，其他屏幕仍可能显示排除应用">
           <Select
             mode="tags"
             className="w-full"

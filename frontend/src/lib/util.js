@@ -176,13 +176,14 @@ export function antdTheme(mode, { algorithm } = {}) {
     },
     components: {
       Button: {
-        // 质感层：主操作按钮带品牌色投影（按压时 antd 自动撤掉，配合全局
-        // scale 按压是完整的 iOS 手感）；次/危险按钮去掉默认灰底影更干净；
-        // 字重 500 对齐 iOS 的 semibold
+        // 不同尺寸按按钮高度分配圆角，其他表单控件沿用全局圆角。
+        borderRadius: 8,
+        borderRadiusSM: 6,
+        borderRadiusLG: 10,
         fontWeight: 500,
         primaryShadow: isDark
-          ? '0 2px 10px rgba(59, 130, 246, .35)'
-          : '0 2px 6px rgba(37, 99, 235, .28)',
+          ? '0 2px 5px rgba(0, 0, 0, .24)'
+          : '0 1px 3px rgba(37, 99, 235, .17)',
         defaultShadow: 'none',
         dangerShadow: 'none',
       },

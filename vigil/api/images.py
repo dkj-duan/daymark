@@ -41,9 +41,23 @@ class ImagesApiMixin:
             return False
         return rel != "." and not rel.startswith("..") and not os.path.isabs(rel)
 
+    def configured_output_dir(self, domain: str) -> str:
+        config = self.storage.get_setting(domain, {}) or {}
+        configured = str(config.get("output_dir") or "").strip().strip('"') if isinstance(config, dict) else ""
+        return os.path.abspath(os.path.expanduser(configured or os.path.join(self.images_data_base_dir(), domain)))
+
+    def save_download_output(self, domain, source, name):
+        from ..tools.output_files import save_output_file
+        try:
+            saved = save_output_file(source, self.configured_output_dir(domain), name)
+        except OSError as exc:
+            log.warning("保存输出文件失败：%s", name, exc_info=True)
+            raise ApiError(500, f"无法保存到输出目录：{exc}") from exc
+        return 200, {"ok": True, "path": str(saved)}
+
     def images_default_output_dir(self) -> str:
         """图片另存默认目录：<data_dir>/images（与 clipboard/notes 同级）。"""
-        out = os.path.join(self.images_data_base_dir(), "images")
+        out = self.configured_output_dir("images")
         os.makedirs(out, exist_ok=True)
         return out
 

@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sqlite3
@@ -15,6 +16,7 @@ from .common import (
 
 # 标题栏颜色只收 #RRGGBB（会直接塞进 DWM，不能让前端随便传）
 _HEX6 = re.compile(r"^#[0-9a-fA-F]{6}$")
+log = logging.getLogger('vigil.app')
 
 
 class AppApiMixin:
@@ -66,61 +68,57 @@ class AppApiMixin:
         }
 
     def move_data_dir(self, match, query, body):
-        """把当前数据完整迁移到新文件夹（在线备份，不中断监控）。"""
+        """校验完整快照后登记新数据目录。"""
+        from ..data_snapshots import SnapshotError, move_snapshot
         from ..storage import write_data_dir_marker
         target = str(body.get("target") or "").strip().strip('"')
         if not target:
             raise ApiError(400, "请选择新的数据文件夹")
-        target = os.path.abspath(target)
-        src_dir = os.path.dirname(self.storage.path)
-        if target == src_dir:
-            raise ApiError(400, "新目录与当前目录相同")
-        if src_dir.startswith(target):
-            raise ApiError(400, "新目录不能是当前数据目录的上级目录")
         try:
-            os.makedirs(target, exist_ok=True)
-        except OSError as e:
-            raise ApiError(400, f"无法创建目标文件夹：{e}")
+            result = move_snapshot(self.storage, target)
+            write_data_dir_marker(result['target'])
+        except SnapshotError as exc:
+            raise ApiError(400, str(exc)) from exc
+        except (OSError, sqlite3.Error) as exc:
+            log.exception('数据目录迁移失败')
+            raise ApiError(500, f"迁移失败：{exc}") from exc
+        return 200, {"ok": True, **result, "can_restart": self.restart_callback is not None}
 
-        dst_db = os.path.join(target, "vigil.db")
-        if os.path.exists(dst_db):
-            raise ApiError(400, "目标文件夹里已有 vigil.db，请换一个空文件夹")
+    def _backup_result(self, operation):
+        from ..data_snapshots import SnapshotError
+
         try:
-            self.storage.backup_to(dst_db)
-        except Exception as e:
-            try:
-                os.remove(dst_db)
-            except OSError:
-                pass
-            raise ApiError(500, f"迁移失败：{e}")
+            return 200, operation()
+        except SnapshotError as exc:
+            raise ApiError(400, str(exc)) from exc
+        except (OSError, sqlite3.Error) as exc:
+            log.exception('读取或恢复数据备份失败')
+            raise ApiError(500, f'备份操作失败：{exc}') from exc
 
-        # 校验新库可读且数据完整
-        try:
-            check = sqlite3.connect(dst_db)
-            n = check.execute("SELECT COUNT(*) FROM monitors").fetchone()[0]
-            check.close()
-        except Exception as e:
-            raise ApiError(500, f"迁移校验失败：{e}")
+    def get_backups(self, match, query, body):
+        from ..data_snapshots import list_backups
+        return self._backup_result(lambda: {'items': list_backups(self.storage)})
 
-        # 附件类子目录跟着搬：剪贴板图片 / 头像 / 笔记附件 / 周备份。
-        # 老逻辑只迁 DB，剪贴板历史图片会失联；笔记附件落地后这坑更碰不得。
-        import shutil
-        copied = {}
-        for sub in ("clipboard", "avatars", "notes", "backups"):
-            src_sub = os.path.join(src_dir, sub)
-            if not os.path.isdir(src_sub):
-                continue
-            try:
-                shutil.copytree(src_sub, os.path.join(target, sub), dirs_exist_ok=True)
-                copied[sub] = sum(len(files) for _, _, files in
-                                  os.walk(os.path.join(target, sub)))
-            except (OSError, shutil.Error) as e:
-                raise ApiError(500, f"迁移 {sub}/ 文件失败：{e}")
+    def check_backup(self, match, query, body):
+        from ..data_snapshots import preview_backup
+        backup_id = (query.get('id') or [''])[0]
+        return self._backup_result(lambda: preview_backup(self.storage, backup_id))
 
-        write_data_dir_marker(target)
-        return 200, {"ok": True, "target": target, "monitors": n,
-                     "copied": copied,
-                     "old_dir": src_dir, "can_restart": self.restart_callback is not None}
+    def restore_data_backup(self, match, query, body):
+        from ..data_snapshots import restore_backup
+        from ..storage import write_data_dir_marker
+        target = str(body.get('target') or '').strip().strip('"')
+        if not target:
+            raise ApiError(400, '请选择一个空的恢复目录')
+
+        def restore():
+            result = restore_backup(self.storage, body.get('id'), target)
+            activate = body.get('activate') is True
+            if activate:
+                write_data_dir_marker(result['target'])
+            return {**result, 'activated': activate, 'can_restart': self.restart_callback is not None}
+
+        return self._backup_result(restore)
 
     def restart_app(self, match, query, body):
         if not self.restart_callback:

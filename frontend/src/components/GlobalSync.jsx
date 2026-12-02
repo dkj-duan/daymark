@@ -13,8 +13,11 @@ import { fmtTime } from '../lib/util.js';
    后台自动同步也在轮询里；完成后派发 vigil-sync-done，页面各自决定刷新什么。
    原来的「动态岛」只在同步时出现，没法发起同步，已由本组件取代。 */
 
-const POLL_MS = 3000;
-const FRESH_MS = 6000;
+const ACTIVE_POLL_MS = 1000;
+const PANEL_POLL_MS = 3000;
+const IDLE_POLL_MS = 30000;
+const HIDDEN_POLL_MS = 60000;
+const FRESH_MS = 9000;
 const DONE_EVENT = 'vigil-sync-done';
 const KIND_TEXT = { push: '上传', pull: '拉取', download: '补拉附件', upload: '上传附件' };
 
@@ -26,41 +29,72 @@ export default function GlobalSync({ go }) {
   const [busy, setBusy] = useState(null);      // 'push' | 'pull'：本次点击发起的任务
   const aliveRef = useRef(true);
   const doneStampRef = useRef('');
+  const hasStatusRef = useRef(false);
 
-  useEffect(() => () => { aliveRef.current = false; }, []);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   const applyStatus = useCallback((next) => {
     if (!aliveRef.current) return;
     setSt(next);
+    const firstStatus = !hasStatusRef.current;
+    hasStatusRef.current = true;
     const p = next?.progress || {};
     if (p.status !== 'done' || !p.updated_at) return;
     // 同一轮完成只广播一次（手动轮询与顶部定时轮询都会看到它）
     const stamp = `${p.kind || ''}|${p.updated_at}|${p.message || ''}`;
     if (stamp === doneStampRef.current) return;
-    // 页面刚打开时看到的「几天前完成」不需要再刷新一遍
-    if (Date.now() - p.updated_at > 10_000) return;
     doneStampRef.current = stamp;
+    // 空闲轮询可能晚于提示时效，后续发现的新结果仍要通知订阅页刷新。
+    if (firstStatus && Date.now() - p.updated_at > FRESH_MS) return;
     window.dispatchEvent(new CustomEvent(DONE_EVENT, {
       detail: { kind: p.kind || '', status: 'done', message: p.message || '' },
     }));
   }, []);
 
-  const load = useCallback(async () => {
-    try { applyStatus(await api('GET', '/api/sync/status')); setStatusError(''); }
-    catch (e) { setStatusError(e.message || '无法读取同步状态'); }
-  }, [applyStatus]);
-
   useEffect(() => {
-    load();
-    const id = window.setInterval(load, POLL_MS);
-    return () => window.clearInterval(id);
-  }, [load]);
+    if (busy) return undefined;
+    let disposed = false;
+    let fetching = false;
+    let timer;
+    const poll = async () => {
+      if (fetching || disposed) return;
+      window.clearTimeout(timer);
+      fetching = true;
+      let delay = document.hidden ? HIDDEN_POLL_MS : open ? PANEL_POLL_MS : IDLE_POLL_MS;
+      try {
+        const next = await api('GET', '/api/sync/status');
+        if (disposed) return;
+        applyStatus(next);
+        setStatusError('');
+        const progress = next?.progress || {};
+        if (!document.hidden && progress.status === 'running') delay = ACTIVE_POLL_MS;
+        const age = Date.now() - (progress.updated_at || 0);
+        if (!document.hidden && age >= 0 && age < FRESH_MS) delay = Math.min(delay, FRESH_MS - age + 1);
+      } catch (error) {
+        if (!disposed) setStatusError(error.message || '无法读取同步状态');
+      } finally {
+        fetching = false;
+        if (!disposed) timer = window.setTimeout(poll, delay);
+      }
+    };
+    const onVisibility = () => { if (!document.hidden) poll(); };
+    poll();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [applyStatus, busy, open]);
 
   const on = !!(st?.enabled && st?.configured);
   const p = st?.progress || {};
   const running = p.status === 'running' || !!busy;
   const percent = Math.max(0, Math.min(100, Number(p.percent) || 0));
-  const fresh = (p.updated_at || 0) > Date.now() - FRESH_MS - POLL_MS;
+  const fresh = (p.updated_at || 0) > Date.now() - FRESH_MS;
   const justDone = p.status === 'done' && fresh;
   const justError = (p.status === 'error' || p.status === 'stale') && fresh;
   const pending = (st?.blob_states?.to_upload || 0) + (st?.blob_states?.to_download || 0);

@@ -23,6 +23,8 @@ const HomePage = lazy(() => import('./pages/HomePage.jsx'));
 const RecordsPage = lazy(() => import('./pages/RecordsPage.jsx'));
 const ReportsPage = lazy(() => import('./pages/ReportsPage.jsx'));
 const NotesPage = lazy(() => import('./pages/NotesPage.jsx'));
+const InboxPage = lazy(() => import('./pages/InboxPage.jsx'));
+const MediaTasksPage = lazy(() => import('./pages/MediaTasksPage.jsx'));
 const NovelPage = lazy(() => import('./pages/NovelPage.jsx'));
 const TodoPage = lazy(() => import('./pages/TodoPage.jsx'));
 const GitPage = lazy(() => import('./pages/GitPage.jsx'));
@@ -188,7 +190,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   const page = route.page;
   const fit = page === 'home' || page === 'git' || page === 'records' || page === 'reports'
-    || page === 'notes' || page === 'novel'
+    || page === 'notes' || page === 'novel' || page === 'mediaTasks' || page === 'inbox'
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
@@ -244,7 +246,9 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
                 <NotesPage uid={route.uid} focus={route.focus} hl={route.hl} isNew={route.isNew}
                            themeMode={themeMode} setPageGuard={setPageGuard} go={go} />
               )}
-              {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} go={go} />}
+              {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} focusId={route.focus} go={go} />}
+              {page === 'inbox' && <InboxPage itemId={route.id} go={go} />}
+              {page === 'mediaTasks' && <MediaTasksPage taskId={route.id} go={go} />}
               {page === 'git' && <GitPage initialQ={route.q} />}
             {page === 'sites' && <SitesPage go={go} />}
             {page === 'ports' && (

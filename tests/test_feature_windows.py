@@ -133,8 +133,20 @@ class IdleReclaimTest(unittest.TestCase):
     def test_destroy_detaches_before_teardown(self):
         popup = self._popup(10)
         win = _FakeWin()
-        popup._win = win
-        popup.destroy()
+        win.events = types.SimpleNamespace(
+            loaded=_WindowEvent(), closed=_WindowEvent(), closing=_WindowEvent())
+        win.events.loaded.set()
+        destroy = win.destroy
+
+        def close_with_browser_hook():
+            self.assertIsNone(popup._win)
+            self.assertIsNot(win.events.closing.handlers[0](), False)
+            destroy()
+
+        win.destroy = close_with_browser_hook
+        with mock.patch.dict(sys.modules, webview=types.SimpleNamespace(create_window=lambda *a, **k: win)):
+            popup.show()
+            popup.destroy()
         self.assertEqual(win.destroyed, 1)
         self.assertIsNone(popup._win)
 
