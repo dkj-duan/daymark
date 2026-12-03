@@ -8,7 +8,7 @@ export default function ClipboardPanel({ clip, setClip }) {
     <div className="set-panel card">
       <PanelHead icon={<SnippetsOutlined />} color="ico-blue" title="剪贴板历史" desc="自动记录复制过的内容（热键见「全局热键」）" />
       <SettingRows>
-        <SettingRow label="监听剪贴板" hint="桌面模式下自动记录复制过的文字 / 图片 / 文件（仅本机存储）">
+        <SettingRow label="监听剪贴板">
           <FieldSwitch
             checked={clip.enabled !== false}
             onChange={(v) => setClip({ enabled: v })}
@@ -24,7 +24,7 @@ export default function ClipboardPanel({ clip, setClip }) {
           />
           <span className="sf-unit">天</span>
         </SettingRow>
-        <SettingRow label="浏览器模式" hint="浏览器模式不监听，历史页面仍可查看与复制">
+        <SettingRow label="浏览器模式">
           <div className="sf-note">
             置顶的条目不会被自动清理；清空历史请在「剪贴板」页面右上角操作
           </div>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Input, Select, TimePicker } from 'antd';
+import { AutoComplete, Button, Input, Select, TimePicker } from 'antd';
 import { BookOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
@@ -8,6 +8,9 @@ import {
 import {
   DEVLOG_DRAFT_PRESETS, DEVLOG_PROMPT_PRESETS, DEVLOG_EXAMPLE_PRESETS,
 } from '../devlogPresets.js';
+
+const ROLE_SUGGESTIONS = ['软件工程师', '后端工程师', '前端工程师', '全栈工程师', '产品经理', '设计师', '运维工程师'];
+const AUDIENCE_SUGGESTIONS = ['直属领导', '技术负责人', '项目团队', '产品与研发团队', '自己复盘'];
 
 /**
  * 开发日志是独立场景：提醒、草稿骨架、成文指令、样例和 AI 连接都只服务日志，
@@ -109,14 +112,16 @@ export default function DevlogPanel({
       <GroupHead title="日志文风" desc="角色、汇报对象与附加要求只作用于开发日志" />
       <SettingRows>
         <SettingRow label="角色">
-          <Input className="w-lg" placeholder="例如 后端工程师" maxLength={80}
+          <AutoComplete className="w-lg" options={ROLE_SUGGESTIONS.map((value) => ({ value }))}
+                 placeholder="选择或输入角色" maxLength={80}
                  value={llm.persona_role ?? ''}
-                 onChange={(e) => setLlm({ persona_role: e.target.value })} />
+                 onChange={(value) => setLlm({ persona_role: value })} />
         </SettingRow>
         <SettingRow label="汇报对象">
-          <Input className="w-lg" placeholder="例如 技术负责人" maxLength={80}
+          <AutoComplete className="w-lg" options={AUDIENCE_SUGGESTIONS.map((value) => ({ value }))}
+                 placeholder="选择或输入汇报对象" maxLength={80}
                  value={llm.persona_audience ?? ''}
-                 onChange={(e) => setLlm({ persona_audience: e.target.value })} />
+                 onChange={(value) => setLlm({ persona_audience: value })} />
         </SettingRow>
         <SettingRow label="文风">
           <Input placeholder="例如 简洁、第一人称、少形容词" maxLength={200}

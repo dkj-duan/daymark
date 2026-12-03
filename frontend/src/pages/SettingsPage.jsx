@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   App as AntApp, Button, Input, Modal, Space,
 } from 'antd';
-import { SaveOutlined, SettingOutlined } from '@ant-design/icons';
+import { SaveOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { PageLoadingDeferred } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
@@ -76,6 +76,16 @@ export default function SettingsPage({
   const [s, setS] = useState(null);
   const [baseline, setBaseline] = useState(null);
   const [section, setSection] = useState(() => resolveSection(initialSection));
+  const [sectionQuery, setSectionQuery] = useState('');
+  const visibleGroups = useMemo(() => {
+    const query = sectionQuery.trim().toLocaleLowerCase();
+    if (!query) return SECTION_GROUPS;
+    return SECTION_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter((item) => `${group.label} ${item.label} ${item.desc}`
+        .toLocaleLowerCase().includes(query)),
+    })).filter((group) => group.items.length > 0);
+  }, [sectionQuery]);
 
   /* 深链/切分类后把当前项滚进导航可视区（分组变多后可能折叠在下面） */
   useEffect(() => {
@@ -1062,7 +1072,17 @@ export default function SettingsPage({
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">
-          {SECTION_GROUPS.map((group) => (
+          <div className="settings-nav-search">
+            <Input
+              allowClear
+              prefix={<SearchOutlined />}
+              aria-label="搜索设置分类"
+              placeholder="搜索设置…"
+              value={sectionQuery}
+              onChange={(event) => setSectionQuery(event.target.value)}
+            />
+          </div>
+          {visibleGroups.map((group) => (
             <div key={group.label} className="settings-nav-group">
               <div className="sng-label">{group.label}</div>
               {group.items.map((sec) => (
@@ -1082,6 +1102,9 @@ export default function SettingsPage({
               ))}
             </div>
           ))}
+          {visibleGroups.length === 0 && (
+            <div className="settings-nav-empty">没有匹配的设置分类</div>
+          )}
         </nav>
 
         <div className="settings-main page-enter" key={section}>

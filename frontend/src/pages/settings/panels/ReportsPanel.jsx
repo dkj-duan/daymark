@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Button, Input, Segmented, Select, TimePicker } from 'antd';
+import { AutoComplete, Button, Input, Segmented, Select, TimePicker } from 'antd';
 import { FundProjectionScreenOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { WEEKDAY_OPTIONS } from '../settingsMeta.js';
@@ -11,6 +11,9 @@ import {
   REPORT_FOCUS_PRESETS, WEEKLY_TEMPLATES,
 } from '../reportPresets.js';
 import { REPORT_EXAMPLE_PRESETS } from '../reportExamplePresets.js';
+
+const ROLE_SUGGESTIONS = ['软件工程师', '后端工程师', '前端工程师', '全栈工程师', '产品经理', '设计师', '运维工程师'];
+const AUDIENCE_SUGGESTIONS = ['直属领导', '技术负责人', '项目团队', '产品与研发团队', '自己复盘'];
 
 const KINDS = [
   {
@@ -182,14 +185,16 @@ export default function ReportsPanel({ report, setReport, connections }) {
       <GroupHead title="文风与参考样例" desc="高级选项；只作用于当前类型" />
       <SettingRows>
         <SettingRow label="角色">
-          <Input className="w-lg" placeholder="例如 后端工程师" maxLength={80}
+          <AutoComplete className="w-lg" options={ROLE_SUGGESTIONS.map((value) => ({ value }))}
+                 placeholder="选择或输入角色" maxLength={80}
                  value={kindCfg.persona_role ?? ''}
-                 onChange={(e) => setKindCfg({ persona_role: e.target.value })} />
+                 onChange={(value) => setKindCfg({ persona_role: value })} />
         </SettingRow>
         <SettingRow label="汇报对象">
-          <Input className="w-lg" placeholder="例如 技术负责人" maxLength={80}
+          <AutoComplete className="w-lg" options={AUDIENCE_SUGGESTIONS.map((value) => ({ value }))}
+                 placeholder="选择或输入汇报对象" maxLength={80}
                  value={kindCfg.persona_audience ?? ''}
-                 onChange={(e) => setKindCfg({ persona_audience: e.target.value })} />
+                 onChange={(value) => setKindCfg({ persona_audience: value })} />
         </SettingRow>
         <SettingRow label="文风">
           <Input placeholder="例如 结论先行、少形容词、每条带结果" maxLength={200}

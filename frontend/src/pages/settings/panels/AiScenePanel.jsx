@@ -324,7 +324,7 @@ export function GithubAiPanel({
         </SettingRow>
         <SettingRow
           label="每日落榜"
-          hint="到点自动抓一次各口径榜单存进本地库——星标增量、排名升降、连续在榜都靠这份连续历史；关掉就只有打开过页面的那天有数据。时刻过了还没抓到（应用没开、抓取失败），当天之后会自动补"
+          hint="每日快照用于比较榜单变化；错过时刻后会在下次运行补抓"
         >
           <FieldSwitch checked={autoFetch !== false}
                        onChange={(v) => setAutoFetch?.(v)} />

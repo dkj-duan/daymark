@@ -1,7 +1,15 @@
 import React from 'react';
-import { Button, Input, InputNumber, Switch } from 'antd';
+import { AutoComplete, Button, Input, InputNumber, Segmented, Switch } from 'antd';
 import { MailOutlined } from '@ant-design/icons';
 import { PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+
+const SMTP_PRESETS = [
+  { value: 'smtp.qq.com', label: 'QQ 邮箱 · SSL 465', port: 465, ssl: true },
+  { value: 'smtp.163.com', label: '网易 163 · SSL 465', port: 465, ssl: true },
+  { value: 'smtp.126.com', label: '网易 126 · SSL 465', port: 465, ssl: true },
+  { value: 'smtp.gmail.com', label: 'Gmail · STARTTLS 587', port: 587, ssl: false },
+  { value: 'smtp.office365.com', label: 'Microsoft 365 · STARTTLS 587', port: 587, ssl: false },
+];
 
 export default function MailPanel({ mail, setMail, mailPass, passClear, onPassChange, onPassClear }) {
   return (
@@ -11,12 +19,29 @@ export default function MailPanel({ mail, setMail, mailPass, passClear, onPassCh
         <SettingRow label="启用邮件">
           <Switch checked={!!mail.enabled} onChange={(v) => setMail({ enabled: v })} />
         </SettingRow>
-        <SettingRow label="SMTP 服务器">
-          <Input placeholder="例如 smtp.example.com" value={mail.host} onChange={(e) => setMail({ host: e.target.value })} />
+        <SettingRow label="SMTP 服务器" hint="可选常用邮箱服务商，自动填入服务器、端口和加密方式">
+          <AutoComplete
+            className="w-lg"
+            options={SMTP_PRESETS.map(({ value, label }) => ({ value, label }))}
+            placeholder="选择服务商或输入服务器地址"
+            value={mail.host ?? ''}
+            onChange={(value) => setMail({ host: value })}
+            onSelect={(value) => {
+              const preset = SMTP_PRESETS.find((item) => item.value === value);
+              if (preset) setMail({ host: preset.value, port: preset.port, ssl: preset.ssl });
+            }}
+          />
         </SettingRow>
         <SettingRow label="端口">
           <InputNumber className="w-num" min={1} max={65535} placeholder="例如 465"
                        value={mail.port ?? 465} onChange={(v) => setMail({ port: v })} />
+        </SettingRow>
+        <SettingRow label="连接加密" hint="选择常用方式会同步切换默认端口，也可以再手动修改端口">
+          <Segmented
+            value={(mail.ssl ?? Number(mail.port ?? 465) === 465) ? 'ssl' : 'starttls'}
+            options={[{ label: 'SSL · 465', value: 'ssl' }, { label: 'STARTTLS · 587', value: 'starttls' }]}
+            onChange={(value) => setMail({ ssl: value === 'ssl', port: value === 'ssl' ? 465 : 587 })}
+          />
         </SettingRow>
         <SettingRow label="账号">
           <Input placeholder="例如 user@example.com" value={mail.user} onChange={(e) => setMail({ user: e.target.value })} />

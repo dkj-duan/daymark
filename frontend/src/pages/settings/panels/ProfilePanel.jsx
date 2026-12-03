@@ -47,7 +47,7 @@ export default function ProfilePanel({ name, setName, avatarUrl, avatarBusy, ava
       </div>
 
       <SettingRows>
-        <SettingRow label="用户名" hint="显示在首页问候语与侧边栏">
+        <SettingRow label="用户名">
           <Input placeholder="请输入用户名" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} allowClear />
         </SettingRow>
       </SettingRows>
