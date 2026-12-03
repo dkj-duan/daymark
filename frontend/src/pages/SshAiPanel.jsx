@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Input, Popconfirm, Popover } from 'antd';
 import {
   BookOutlined, CloseOutlined, DeleteOutlined, ExportOutlined,
@@ -8,6 +8,53 @@ import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
 import SshAiComposer from '../features/ssh/SshAiComposer.jsx';
 import SshCommandCards from '../components/SshCommandCards.jsx';
+
+const SshAiMessage = React.memo(function SshAiMessage({
+  item, sendToTerminal, terminalReady, onRunAnalyze, onAskImpact, onRemember,
+}) {
+  if (item.role === 'exec') {
+    return (
+      <div className="exec-row">
+        <span className="cmd">▶ {item.content}</span>
+        <span className={`st${item.status === 'error' ? ' err' : ''}`}>
+          {item.status === 'running' ? '执行中…'
+            : item.status === 'capturing' ? '等待输出…'
+              : item.status === 'error' ? '执行失败' : '✓ 已回传分析'}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className={`bubble-row ${item.role}${item.error ? ' err' : ''}`}>
+      <div className="bubble">
+        {item.reasoning ? (
+          <details className="think" open={!!item.streaming}>
+            <summary>思考过程 ▸</summary>
+            <div className="think-body">{item.reasoning}</div>
+          </details>
+        ) : null}
+        {item.role === 'assistant'
+          ? <SshCommandCards
+            text={item.content}
+            sendToTerminal={sendToTerminal}
+            terminalReady={terminalReady}
+            onRunAnalyze={terminalReady ? onRunAnalyze : undefined}
+            onAskImpact={onAskImpact}
+          />
+          : <span className="txt">{item.content}</span>}
+        {item.streaming && <span className="cursor">▍</span>}
+        {item.role === 'assistant' && !item.streaming && !item.error
+          && String(item.content || '').trim() && (
+          <div className="bubble-acts">
+            <Button size="small" type="text" icon={<BookOutlined />}
+              title="把这条结论记入主机画像，之后问答自动带上"
+              onClick={() => onRemember(item.content)}>记入画像</Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 /* SSH 页 AI 运维助手：右侧常驻分栏（与终端并排、不遮挡），流式问答、
    执行回传闭环、快捷提问、会话历史、主机画像。终端经 props 注入
@@ -37,6 +84,9 @@ export default function SshAiPanel({
   const aiInputRef = useRef(null);
   const sending = useRef(false);
   const contextRequest = useRef(null);
+  const rememberRef = useRef(null);
+  const sendAiRef = useRef(null);
+  const runAnalyzeRef = useRef(null);
   const stickRef = useRef(true);                       // 贴底自动滚动
 
   const AI_CHIPS = [
@@ -73,20 +123,6 @@ export default function SshAiPanel({
   }, [open, view]);
 
   // 面板已是右侧常驻分栏（方案 A）：拖拽与浮层定位已退役，无需坐标管理
-
-  // 回复渲染：共用 SshCommandCards（命令卡带危险护栏 / 存为快捷命令 / 预判影响）
-  const renderReply = (text) => (
-    <SshCommandCards
-      text={text}
-      sendToTerminal={sendToTerminal}
-      terminalReady={!!sessionId}
-      onRunAnalyze={sessionId ? runAnalyze : undefined}
-      onAskImpact={(cmd) => sendAi({
-        prompt: '先别执行。分析这条命令：会改动什么、影响面多大、有什么风险、'
-          + '如何回退？\n```bash\n' + cmd + '\n```',
-      })}
-    />
-  );
 
   /* ---------- 会话记录 ---------- */
   const loadHist = async () => {
@@ -222,6 +258,10 @@ export default function SshAiPanel({
       message.warning(e.message || '记忆保存失败');
     }
   };
+  rememberRef.current = remember;
+  const rememberMessage = useCallback((content) => (
+    rememberRef.current?.(content, 'host')
+  ), []);
 
   const forgetMemory = async (id) => {
     try {
@@ -318,6 +358,10 @@ export default function SshAiPanel({
         + cmd + '\n```\n输出（可能截断）：\n```\n' + out.slice(-12000) + '\n```',
     });
   };
+  runAnalyzeRef.current = runAnalyze;
+  const runAnalyzeMessage = useCallback((cmd, onStage) => (
+    runAnalyzeRef.current?.(cmd, onStage)
+  ), []);
 
   /* ---------- AI 视野预览：这次提问 AI 实际会看到什么 ---------- */
   const loadCtx = async () => {
@@ -454,6 +498,11 @@ export default function SshAiPanel({
       setAiBusy(false);
     }
   };
+  sendAiRef.current = sendAi;
+  const askImpact = useCallback((cmd) => sendAiRef.current?.({
+    prompt: '先别执行。分析这条命令：会改动什么、影响面多大、有什么风险、'
+      + '如何回退？\n```bash\n' + cmd + '\n```',
+  }), []);
 
   const preview = (
     <div className="ssh-ai-ctx">
@@ -547,39 +596,17 @@ export default function SshAiPanel({
                 </div>
               </div>
             )}
-            {chat.map((m, i) => (m.role === 'exec' ? (
-              <div key={i} className="exec-row">
-                <span className="cmd">▶ {m.content}</span>
-                <span className={`st${m.status === 'error' ? ' err' : ''}`}>
-                  {m.status === 'running' ? '执行中…'
-                    : m.status === 'capturing' ? '等待输出…'
-                    : m.status === 'error' ? '执行失败' : '✓ 已回传分析'}
-                </span>
-              </div>
-            ) : (
-              <div key={i} className={`bubble-row ${m.role}${m.error ? ' err' : ''}`}>
-                <div className="bubble">
-                  {m.reasoning ? (
-                    <details className="think" open={!!m.streaming}>
-                      <summary>思考过程 ▸</summary>
-                      <div className="think-body">{m.reasoning}</div>
-                    </details>
-                  ) : null}
-                  {m.role === 'assistant'
-                    ? renderReply(m.content)
-                    : <span className="txt">{m.content}</span>}
-                  {m.streaming && <span className="cursor">▍</span>}
-                  {m.role === 'assistant' && !m.streaming && !m.error
-                    && String(m.content || '').trim() && (
-                    <div className="bubble-acts">
-                      <Button size="small" type="text" icon={<BookOutlined />}
-                        title="把这条结论记入主机画像，之后问答自动带上"
-                        onClick={() => remember(m.content, 'host')}>记入画像</Button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )))}
+            {chat.map((item, i) => (
+              <SshAiMessage
+                key={i}
+                item={item}
+                sendToTerminal={sendToTerminal}
+                terminalReady={!!sessionId}
+                onRunAnalyze={runAnalyzeMessage}
+                onAskImpact={askImpact}
+                onRemember={rememberMessage}
+              />
+            ))}
             {sessionDown && (
               <div className="sys-row">
                 ⚠ 会话已断开——对话与分析继续可用，重连后可接着操作终端

@@ -652,11 +652,11 @@ export default function SshPage({ go }) {
     downloadPollRef.current = setTimeout(tick, 300);
   }, [stopDownloadPoll, message]);
 
-  const downloadRemote = async ({ sessionId, path, name }) => {
+  const downloadRemote = async ({ sessionId, path, paths, name }) => {
     try {
       const d = await api('POST', '/api/ssh/sftp/download', {
         session_id: sessionId,
-        remote_paths: [path],
+        remote_paths: paths || [path],
       });
       setDownloadJob({
         status: 'running', percent: 0, job_id: d.job_id,
@@ -669,9 +669,16 @@ export default function SshPage({ go }) {
       message.error(e.message || '下载启动失败');
     }
   };
-  const sftpDownload = (entry) => {
+  const sftpDownload = (selection) => {
     if (!activeId || !sftpList) { message.warning('请先打开远程目录'); return; }
-    downloadRemote({ sessionId: activeId, path: joinRemote(sftpList.path, entry.name), name: entry.name });
+    const entries = Array.isArray(selection) ? selection : [selection];
+    const paths = entries.map((entry) => joinRemote(sftpList.path, entry.name));
+    downloadRemote({
+      sessionId: activeId,
+      path: paths[0],
+      paths,
+      name: entries.length > 1 ? `${entries.length} 项` : entries[0]?.name,
+    });
   };
 
   const cancelSftpDownload = async (dismiss) => {
@@ -902,6 +909,12 @@ export default function SshPage({ go }) {
   ].filter(Boolean);
   const cancelTransfer = (job, dismiss) => (
     job.kind === 'down' ? cancelSftpDownload(dismiss) : cancelSftpUpload(job));
+  const sendAiToTerminal = useCallback((cmd) => (
+    sendRef.current?.(activeId, `${cmd}\n`)
+  ), [activeId]);
+  const getTerminalSelection = useCallback(() => (
+    termsRef.current[activeId]?.term?.getSelection() || ''
+  ), [activeId]);
 
   return (
     <div ref={screenRef}
@@ -1261,8 +1274,8 @@ export default function SshPage({ go }) {
         hostKey={activeSess?.host_key || ''}
         hostLabel={activeSess?.label || ''}
         llmHasKey={llmHasKey}
-        sendToTerminal={(cmd) => sendRef.current?.(activeId, `${cmd}\n`)}
-        getSelection={() => termsRef.current[activeId]?.term?.getSelection() || ''}
+        sendToTerminal={sendAiToTerminal}
+        getSelection={getTerminalSelection}
         askReq={askReq}
         sessionDown={!!activeSess?.closed}
         go={go}

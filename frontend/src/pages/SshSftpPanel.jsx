@@ -56,7 +56,7 @@ function FileSortButton({ column, label, sort, onSort }) {
  * SFTP 面板：底坞「文件」页签（FinalShell 式双栏）。
  *   左：远端目录树（懒加载，见 SshFileTree）
  *   右：文件表格（文件名 / 大小 / 类型 / 修改时间 / 权限）
- * 能力不变：拖放/多选/整夹上传与进度；搜索过滤 + 路径直达；
+ * 拖放/整夹上传与进度；Ctrl/Shift 多选；搜索过滤 + 路径直达；
  *          右键新建文件/文件夹、重命名、改权限、删除（二次确认）。
  * 纯函数（路径/格式化）在 features/ssh/sftpFs.js，树在 features/ssh/SshFileTree.jsx。
  */
@@ -71,7 +71,9 @@ export default function SshSftpPanel({
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState(null);
   const [nameTarget, setNameTarget] = useState(null);
-  const [activeName, setActiveName] = useState('');   // 单击选中（双击才进目录）
+  const [activeName, setActiveName] = useState('');
+  const [selectedNames, setSelectedNames] = useState([]);
+  const selectionAnchor = useRef('');
   const [chmodFor, setChmodFor] = useState(null);    // { entry, path, bits, recursive, applyTo }
   const [chmodBusy, setChmodBusy] = useState(false);
   const chmodInFlight = useRef(false);
@@ -83,7 +85,16 @@ export default function SshSftpPanel({
   const canAct = connected && !!list && !busy;
 
   // 换目录时清空过滤与选中，避免残留
-  useEffect(() => { setQuery(''); setActiveName(''); }, [curPath]);
+  useEffect(() => {
+    setQuery('');
+    setActiveName('');
+    setSelectedNames([]);
+    selectionAnchor.current = '';
+  }, [curPath]);
+  useEffect(() => {
+    setSelectedNames([]);
+    selectionAnchor.current = '';
+  }, [query]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -92,7 +103,41 @@ export default function SshSftpPanel({
     return sort ? sortRemoteFiles(matching, sort.key, sort.direction) : matching;
   }, [entries, query, sort]);
 
-  const selected = canAct ? visible.find((e) => e.name === activeName) : null;
+  const selectedEntries = canAct
+    ? visible.filter((entry) => selectedNames.includes(entry.name)) : [];
+  const selected = selectedEntries.find((entry) => entry.name === activeName)
+    || selectedEntries[0] || null;
+
+  const selectEntry = (entry, event) => {
+    const names = visible.map((item) => item.name);
+    const savedAnchor = selectionAnchor.current || activeName;
+    const anchor = names.includes(savedAnchor) ? savedAnchor : entry.name;
+    if (event?.shiftKey) {
+      const from = names.indexOf(anchor);
+      const to = names.indexOf(entry.name);
+      const range = names.slice(Math.min(from, to), Math.max(from, to) + 1);
+      setSelectedNames((current) => (event.ctrlKey || event.metaKey
+        ? [...new Set([...current, ...range])]
+        : range));
+    } else if (event?.ctrlKey || event?.metaKey) {
+      setSelectedNames((current) => (current.includes(entry.name)
+        ? current.filter((name) => name !== entry.name)
+        : [...current, entry.name]));
+      selectionAnchor.current = entry.name;
+    } else {
+      setSelectedNames([entry.name]);
+      selectionAnchor.current = entry.name;
+    }
+    setActiveName(entry.name);
+  };
+
+  const selectContextEntry = (entry) => {
+    if (!selectedNames.includes(entry.name)) {
+      setSelectedNames([entry.name]);
+      selectionAnchor.current = entry.name;
+    }
+    setActiveName(entry.name);
+  };
 
   const submitSearch = () => {
     if (query.trim() && visible.length === 1 && visible[0].is_dir) {
@@ -213,37 +258,53 @@ export default function SshSftpPanel({
     }));
   };
 
-  const askDelete = (entry) => {
-    if (!sessionId || !entry) return;
-    const path = joinRemote(curPath, entry.name);
-    const isDir = !!entry.is_dir;
+  const askDelete = (entriesToDelete) => {
+    const targets = (Array.isArray(entriesToDelete) ? entriesToDelete : [entriesToDelete])
+      .filter(Boolean);
+    if (!sessionId || !targets.length) return;
+    const paths = targets.map((entry) => joinRemote(curPath, entry.name));
+    const isDir = targets.length === 1 && !!targets[0].is_dir;
     modal.confirm({
-      title: isDir ? '删除整个文件夹？' : '删除这个文件？',
+      title: targets.length > 1 ? `删除所选 ${targets.length} 项？`
+        : isDir ? '删除整个文件夹？' : '删除这个文件？',
       className: 'ssh-fm-dialog',
       content: (
         <div>
-          <div className="ssh-fm-target">{path}</div>
-          <p>{isDir ? '文件夹及其内容将永久删除。' : '此文件将永久删除。'}</p>
+          <div className="ssh-fm-target">
+            {paths.slice(0, 5).map((path) => <div key={path}>{path}</div>)}
+            {paths.length > 5 && <div>以及另外 {paths.length - 5} 项</div>}
+          </div>
+          <p>{targets.length > 1
+            ? '所选文件和文件夹将永久删除。'
+            : isDir ? '文件夹及其内容将永久删除。' : '此文件将永久删除。'}</p>
         </div>
       ),
       okText: '确认删除',
       okButtonProps: { danger: true },
       cancelText: '取消',
       onOk: async () => {
-        try {
-          const r = await api('POST', '/api/ssh/sftp/delete', {
-            session_id: sessionId,
-            remote_path: path,
-          });
-          message.success(
-            isDir
-              ? `已删除文件夹（${r.removed ?? 0} 项）`
-              : '已删除文件');
-          onReload();
-        } catch (e) {
-          message.error(e.message || '删除失败');
-          onReload();
+        let removed = 0;
+        const failures = [];
+        for (const remote_path of paths) {
+          try {
+            await api('POST', '/api/ssh/sftp/delete', { session_id: sessionId, remote_path });
+            removed += 1;
+          } catch (error) {
+            failures.push(error);
+          }
         }
+        if (failures.length) {
+          message.error(`已删除 ${removed} 项，${failures.length} 项失败：${failures[0].message || '请检查连接'}`);
+        } else if (targets.length > 1) {
+          message.success(`已删除 ${removed} 项`);
+        } else if (isDir) {
+          message.success('已删除文件夹');
+        } else {
+          message.success('已删除文件');
+        }
+        setSelectedNames([]);
+        setActiveName('');
+        onReload();
       },
     });
   };
@@ -319,14 +380,19 @@ export default function SshSftpPanel({
 
   /** antd 菜单配置：entry=null 表示空白区（只留新建）。
       不用 divider——antd 分隔线在窄面板里会撑出大空隙，看起来像断层。 */
-  const menuFor = (entry) => ({
+  const menuFor = (entry, targetEntries = entry ? [entry] : []) => ({
     items: (() => {
       const items = [
         { key: 'new-dir', icon: <FolderAddOutlined />, label: '新建文件夹' },
         { key: 'new-file', icon: <FileAddOutlined />, label: '新建文件' },
       ];
       if (entry) {
-        if (entry.is_dir) {
+        if (targetEntries.length > 1) {
+          items.push(
+            { key: 'dl', icon: <DownloadOutlined />, label: `下载 ${targetEntries.length} 项` },
+            { key: 'del', icon: <DeleteOutlined />, label: `删除 ${targetEntries.length} 项…`, danger: true },
+          );
+        } else if (entry.is_dir) {
           items.push({
             key: 'open', icon: <FolderOpenOutlined />, label: '打开文件夹',
           });
@@ -362,15 +428,16 @@ export default function SshSftpPanel({
       if (key === 'new-dir') { openCreate('dir'); return; }
       if (key === 'new-file') { openCreate('file'); return; }
       if (!entry || !canAct) return;
-      if (key === 'open') { selectOpen(entry); return; }
-      if (key === 'dl') {          // 文件与目录都走后台下载
-        onDownload(entry);
+      if (key === 'dl') {
+        onDownload(targetEntries.length > 1 ? targetEntries : entry);
         return;
       }
+      if (key === 'del') { askDelete(targetEntries); return; }
+      if (targetEntries.length > 1) return;
+      if (key === 'open') { selectOpen(entry); return; }
       if (key === 'edit' && !entry.is_dir) { openSystemEdit(entry); return; }
       if (key === 'rename') { openRename(entry); return; }
       if (key === 'chmod') { openChmod(entry); return; }
-      if (key === 'del') askDelete(entry);
     },
   });
 
@@ -425,8 +492,11 @@ export default function SshSftpPanel({
         </div>
       )}
 
-      <SftpSelectionBar entry={selected} shown={visible.length} total={entries.length}
-        menu={menuFor(selected)} onOpen={() => selectOpen(selected)} onDownload={() => onDownload(selected)} />
+      <SftpSelectionBar entry={selected} count={selectedEntries.length}
+        shown={visible.length} total={entries.length}
+        menu={menuFor(selected, selectedEntries)}
+        onOpen={() => selectedEntries.length === 1 && selectOpen(selected)}
+        onDownload={() => onDownload(selectedEntries)} />
 
       {/* 双栏主体：左目录树 / 右文件表格 */}
       <div className="ssh-fm-body">
@@ -457,7 +527,22 @@ export default function SshSftpPanel({
             disabled={!canAct}
             getPopupContainer={() => document.body}
           >
-            <div className="ssh-fm-rows ssh-scroll">
+            <div className="ssh-fm-rows ssh-scroll" onKeyDown={(event) => {
+              if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+                event.preventDefault();
+                const names = visible.map((entry) => entry.name);
+                setSelectedNames(names);
+                setActiveName(names[names.length - 1] || '');
+                selectionAnchor.current = names[0] || '';
+              } else if (event.key === 'Delete' && selectedEntries.length) {
+                event.preventDefault();
+                askDelete(selectedEntries);
+              } else if (event.key === 'Escape') {
+                setSelectedNames([]);
+                setActiveName('');
+                selectionAnchor.current = '';
+              }
+            }}>
               {busy ? (
                 <div className="ssh-sftp-empty">读取中…</div>
               ) : error && !list ? null : !entries.length ? (
@@ -501,24 +586,30 @@ export default function SshSftpPanel({
                      空白菜单会同时弹出（用户实拍：两份菜单叠在一起）。
                      这层 wrapper 只做冒泡截断，不承担布局。 */
                   <div key={e.name} className="ssh-fm-rowwrap"
-                    onContextMenu={(ev) => { ev.stopPropagation(); setActiveName(e.name); }}>
+                    onContextMenu={(ev) => { ev.stopPropagation(); selectContextEntry(e); }}>
                   <Dropdown
                     trigger={['contextMenu']}
-                    menu={menuFor(e)}
+                    menu={menuFor(e, selectedNames.includes(e.name) ? selectedEntries : [e])}
                     overlayClassName="ssh-sftp-ctx-menu"
                     disabled={!canAct}
                     getPopupContainer={() => document.body}
                   >
                     <div
-                      className={`ssh-fm-row${e.is_dir ? ' dir' : ''}${activeName === e.name ? ' act' : ''}`}
-                      role="button" tabIndex={canAct ? 0 : -1} aria-pressed={activeName === e.name}
-                      onClick={() => setActiveName(e.name)}
+                      className={`ssh-fm-row${e.is_dir ? ' dir' : ''}${selectedNames.includes(e.name) ? ' act' : ''}`}
+                      role="button" tabIndex={canAct ? 0 : -1} aria-pressed={selectedNames.includes(e.name)}
+                      aria-selected={selectedNames.includes(e.name)}
+                      onClick={(event) => selectEntry(e, event)}
                       onDoubleClick={() => selectOpen(e)}
                       onKeyDown={(event) => {
+                        if (event.key === ' ' && (event.ctrlKey || event.metaKey)) {
+                          event.preventDefault();
+                          selectEntry(e, { ctrlKey: true });
+                          return;
+                        }
                         if (!['Enter', ' ', 'F2'].includes(event.key)) return;
                         event.preventDefault();
                         if (event.key === 'Enter') selectOpen(e);
-                        if (event.key === ' ') setActiveName(e.name);
+                        if (event.key === ' ') selectEntry(e, event);
                         if (event.key === 'F2') openRename(e);
                       }}
                     >

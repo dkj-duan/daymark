@@ -1066,9 +1066,8 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
-  transition: width var(--dur-slow) var(--ease-out),
-              opacity var(--dur) var(--ease-out),
-              visibility 0s;
+  /* 不动画宽度：主区含 xterm，宽度每帧变化会触发 ResizeObserver + fit 重排终端网格。 */
+  transition: opacity var(--dur) var(--ease-out), visibility 0s;
 }
 /* 满高舞台：内容区别再整页滚动/留白边，否则开合 AI 栏会把高度链搅乱 */
 .app-content:has(.ssh-screen),
@@ -1084,7 +1083,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-ai-panel:not(.open) {
   width: 0; opacity: 0; visibility: hidden; pointer-events: none;
   border-color: transparent; border-width: 0;
-  transition-delay: 0s, 0s, var(--dur-slow);
+  transition-delay: 0s, var(--dur);
 }
 .ssh-ai-panel.open { visibility: visible; margin-inline-start: 10px; }
 @media (max-width: 1100px) {
