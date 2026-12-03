@@ -143,7 +143,7 @@ FEATURE_QUICK = HotkeyFeature(
     "/quick", "日迹 · 启动器", 660, 540, False)
 FEATURE_CLIPBOARD = HotkeyFeature(
     "clipboard", "剪贴板历史", _clipboard_hotkey_config, "ctrl+alt+v",
-    "/clipboard", "日迹 · 剪贴板历史", 460, 680, True)
+    "/clipboard", "日迹 · 剪贴板历史", 600, 680, False, True)
 FEATURE_TODO = HotkeyFeature(
     "todo", "今日待办", _todo_hotkey_config, "ctrl+alt+t",
     # 560 宽是下限：截止时间用 antd 的日期+时间合并面板，实测 510px，

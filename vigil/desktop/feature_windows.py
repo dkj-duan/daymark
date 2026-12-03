@@ -128,7 +128,8 @@ class WebviewFeaturePopup:
             resizable=feat.resizable, on_top=True, hidden=True,
             frameless=bool(getattr(feat, "frameless", False)),
             # 整窗拖动会干扰终端选字，无边框窗只允许从页面指定区域拖动。
-            easy_drag=False, js_api=self._js_api_factory())
+            easy_drag=False, shadow=bool(getattr(feat, "frameless", False)),
+            js_api=self._js_api_factory())
         self._win = win
         wins = self._js_api_factory.feature_windows.setdefault(feat.key, [])
         wins.append(win)

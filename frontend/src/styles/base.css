@@ -128,6 +128,9 @@ body {
               filter var(--dur-fast) var(--ease);
 }
 .ant-btn:not(.ant-btn-loading, .ant-btn-disabled, :disabled):active { filter: brightness(.94); }
+/* 普通 HTML 按钮沿用相同的轻量按压反馈；:where 保持零权重，不盖掉各组件自己的动效。 */
+:where(button:not(.ant-btn):not(:disabled)) { transition: filter var(--dur-fast) var(--ease); }
+:where(button:not(.ant-btn):not(:disabled)):active { filter: brightness(.96); }
 /* 可见性下限：禁用/加载态最淡也要 0.55——「没点击就看不到」的按钮等于不存在 */
 .ant-btn:disabled { opacity: .55; }
 /* ghost 按钮透明底，落在浅色页面上只剩文字：统一兜一层卡片底。

@@ -513,6 +513,37 @@ def _make_js_api_class(storage, api_holder=None):
         def close_clipboard(self):
             _JsApi._dismiss_feature("clipboard")
 
+        def move_clipboard_popup(self, dx, dy):
+            """无边框剪贴板小窗拖动：只接受页面顶部的拖动手势。"""
+            import time as _time
+            key = "clipboard"
+            wins = list(_JsApi.feature_windows.get(key, []))
+            win = next((item for item in reversed(wins) if item is not None), None)
+            if win is None:
+                return {"ok": False, "error": "窗口不在"}
+            try:
+                step = (int(round(float(dx))), int(round(float(dy))))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "位移无效"}
+            now = _time.monotonic()
+            fresh = now - float(_JsApi.drag_at.get(key) or 0) > 1.2
+            base = None if fresh else _JsApi.drag_pos.get(key)
+            if base is None:
+                try:
+                    base = (int(win.x), int(win.y))
+                except Exception:  # noqa: BLE001 - 读不到位置就取消本次拖动
+                    log.debug("读取剪贴板小窗位置失败", exc_info=True)
+                    return {"ok": False, "error": "读不到窗口位置"}
+            x, y = base[0] + step[0], base[1] + step[1]
+            try:
+                win.move(x, y)
+            except Exception as exc:  # noqa: BLE001 - 移动失败仅回执，不打断前端
+                log.exception("移动剪贴板小窗失败")
+                return {"ok": False, "error": str(exc) or "移动失败"}
+            _JsApi.drag_pos[key] = (x, y)
+            _JsApi.drag_at[key] = now
+            return {"ok": True, "x": x, "y": y}
+
         def merge_clipboard(self, ids, save_as_note=False):
             from ..clipboard_merge import paste_items, save_note
 

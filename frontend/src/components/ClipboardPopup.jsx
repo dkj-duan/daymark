@@ -3,7 +3,7 @@ import { App as AntApp, Dropdown, Empty, Spin } from 'antd';
 import ClipboardImagePreview from './ClipboardImagePreview.jsx';
 import SearchInput from './SearchInput.jsx';
 import {
-  CheckOutlined, DownOutlined, FileOutlined, FileTextOutlined, PictureOutlined,
+  CheckOutlined, CloseOutlined, DownOutlined, FileOutlined, FileTextOutlined, PictureOutlined,
   UpOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { useInfiniteScroll } from '../hooks/index.js';
@@ -166,6 +166,20 @@ export default function ClipboardPopup() {
 
   useInfiniteScroll(listRef, { onLoadMore: loadMore, hasMore, loading: loadingMore });
 
+  // 快捷窗失去焦点通常意味着用户点到了别的应用；没有勾选项时收起小窗。
+  // 多选期间允许切去别的应用查看内容，单条点击则仍由 onPick 完成复制并关闭。
+  useEffect(() => {
+    const dismissWhenBlurred = () => {
+      if (checked.length || busyRef.current || previewId != null) return;
+      if (!window.pywebview?.api?.close_clipboard) return;
+      window.setTimeout(() => {
+        if (!document.hasFocus() && !busyRef.current) closeWin();
+      }, 80);
+    };
+    window.addEventListener('blur', dismissWhenBlurred);
+    return () => window.removeEventListener('blur', dismissWhenBlurred);
+  }, [checked.length, previewId]);
+
   useEffect(() => {
     const focus = () => inputRef.current?.focus?.();
     const onReady = () => setTimeout(focus, 50);
@@ -322,25 +336,51 @@ export default function ClipboardPopup() {
     inputRef.current?.focus?.();
   };
 
+  const startWindowDrag = (event) => {
+    const bridge = window.pywebview?.api;
+    if (!bridge?.move_clipboard_popup || event.button !== 0) return;
+    event.preventDefault();
+    let x = event.screenX;
+    let y = event.screenY;
+    let dx = 0;
+    let dy = 0;
+    let frame = 0;
+    const flush = () => {
+      frame = 0;
+      if (dx || dy) { bridge.move_clipboard_popup(dx, dy); dx = 0; dy = 0; }
+    };
+    const move = (next) => {
+      dx += next.screenX - x;
+      dy += next.screenY - y;
+      x = next.screenX;
+      y = next.screenY;
+      if (!frame) frame = requestAnimationFrame(flush);
+    };
+    const stop = () => {
+      if (frame) { cancelAnimationFrame(frame); flush(); }
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', stop);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', stop);
+  };
+
   return (
     <div className="cb-root">
       <div className="cb-shell">
-        <header className="cb-header">
-          {/* 不再放品牌标与「剪贴板历史」标题：原生标题栏已经有「日迹 · 剪贴板历史」 */}
-          <span className="cb-sub">{multi ? '按点击顺序合并 · Esc 退出多选' : '↑↓ 选择 · 回车粘贴 · 图片右键预览'}</span>
-          <button type="button" className="cb-action" aria-pressed={multi} disabled={merging}
-            onClick={() => { setMulti(!multi); setChecked([]); setSavedUid(null); }}>
-            {multi ? '退出多选' : '多选'}
+        <div className="cb-grip" onMouseDown={startWindowDrag} aria-hidden="true"><span /></div>
+        <div className="cb-topline">
+          <div className="cb-search">
+            <SearchInput
+              ref={inputRef}
+              placeholder="搜索剪贴板历史…"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </div>
+          <button type="button" className="cb-close" onClick={closeWin} title="关闭（Esc）" aria-label="关闭剪贴板窗口">
+            <CloseOutlined />
           </button>
-        </header>
-
-        <div className="cb-search">
-          <SearchInput
-            ref={inputRef}
-            placeholder="搜索复制过的内容…"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
         </div>
 
         <div className="cb-filters" aria-label="按类型筛选">
@@ -428,6 +468,10 @@ export default function ClipboardPopup() {
         {multi ? (
           <footer className="cb-footer cb-batch">
             <span className="cb-hint" aria-live="polite">已选 {checked.length} 条</span>
+            <button type="button" className="cb-action"
+              onClick={() => { setMulti(false); setChecked([]); setSavedUid(null); }}>
+              退出多选
+            </button>
             {savedUid ? <button type="button" className="cb-action primary" onClick={openNote}>打开笔记</button> : <>
               <button type="button" className="cb-action" disabled={!checked.length || merging}
                 onClick={() => onMerge(true)}>合并存笔记</button>
@@ -463,7 +507,7 @@ export default function ClipboardPopup() {
               <DownOutlined />
             </button>
           </div>
-          <span className="cb-hint">Ctrl + 单击可多选</span>
+          <span className="cb-shortcuts">Ctrl 多选 · Enter 粘贴 · Esc 关闭</span>
         </footer>}
       </div>
       {previewId != null && <ClipboardImagePreview key={previewId} imageId={previewId}
