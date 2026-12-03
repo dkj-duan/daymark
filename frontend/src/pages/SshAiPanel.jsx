@@ -306,7 +306,7 @@ export default function SshAiPanel({
   );
 
   /* ---------- 导出排障报告 / 引用终端选区 ---------- */
-  const exportReport = () => {
+  const exportReport = async () => {
     const lines = [
       `# 排障记录 · ${sessionLabel || 'SSH'} · ${dayjs().format('YYYY-MM-DD HH:mm')}`, '',
     ];
@@ -314,11 +314,24 @@ export default function SshAiPanel({
       lines.push(m.role === 'user' ? `**问：** ${m.content}` : `**AI：** ${m.content}`);
       lines.push('');
     });
-    const blob = new Blob([lines.join('\n')],
+    const content = lines.join('\n');
+    const filename = `ssh-ai-${dayjs().format('YYYYMMDD-HHmm')}.md`;
+    const desktop = window.pywebview?.api;
+    if (desktop?.save_text_file) {
+      try {
+        const result = await desktop.save_text_file(content, filename);
+        if (result?.ok) message.success(`已导出到 ${result.path}`);
+        else if (!result?.cancelled) message.error(result?.error || '导出失败');
+      } catch (error) {
+        message.error(error.message || '桌面导出失败');
+      }
+      return;
+    }
+    const blob = new Blob([content],
       { type: 'text/markdown;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `ssh-ai-${dayjs().format('YYYYMMDD-HHmm')}.md`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(a.href);
     message.success('已导出 Markdown 排障报告');

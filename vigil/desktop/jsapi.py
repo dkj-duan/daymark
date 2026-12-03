@@ -125,6 +125,21 @@ def _make_js_api_class(storage, api_holder=None):
                 log.exception("选择保存位置失败")
                 return ""
 
+        def save_text_file(self, content, default_name="export.txt"):
+            """打开原生另存为对话框并写入 UTF-8 文本，供桌面导出使用。"""
+            text = str(content or "")
+            path = self.pick_save_path(default_name=default_name)
+            if not path:
+                return {"ok": False, "cancelled": True}
+            try:
+                with open(path, "w", encoding="utf-8", newline="\n") as output:
+                    output.write(text)
+            except OSError as exc:
+                log.exception("桌面文本导出失败：%s", path)
+                return {"ok": False, "error": exc.strerror or str(exc)}
+            log.info("桌面文本已导出：%s", path)
+            return {"ok": True, "path": path, "bytes": len(text.encode("utf-8"))}
+
         def open_external_url(self, url):
             """在系统默认浏览器打开网页，拒绝文件和系统协议。"""
             import webbrowser
