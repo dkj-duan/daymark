@@ -9,6 +9,7 @@ import {
   CloseOutlined,
 } from '@ant-design/icons';
 import QuickNote from './QuickNote.jsx';
+import { startPopupWindowDrag } from '../lib/popupWindow.js';
 
 /* 结果类型 → 图标与徽标色（与主应用命令面板同语言） */
 const KIND_META = {
@@ -426,7 +427,7 @@ export default function Launcher() {
       onDragLeave={() => setDragOver(false)}
       onDrop={onDrop}
     >
-      <div className="lc-inputbar">
+      <div className="lc-inputbar" onMouseDown={(event) => startPopupWindowDrag('quick', event)}>
         <div className="lc-query">
           <SearchOutlined className="lc-search-ico" />
           <input

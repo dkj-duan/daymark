@@ -11,13 +11,14 @@ body { background: var(--bg); }
   background: var(--bg); color: var(--text);
   font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
-/* 瘦头：不画产品名（原生标题栏已是「日迹 · IP 工具」），只留提示 */
+/* 窄头只保留提示；拖这里可移动无边框小窗。 */
 .ipq-head {
   flex: none;
   display: flex; align-items: center; justify-content: space-between;
   padding: 7px 12px;
   font-size: 11px; color: var(--text3);
   border-bottom: 1px solid var(--border);
+  cursor: grab;
 }
 .ipq-hint { font-variant-numeric: tabular-nums; }
 .ipq-body {

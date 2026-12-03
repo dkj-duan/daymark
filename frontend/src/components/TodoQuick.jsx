@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, DatePicker, Empty, Spin } from 'antd';
 import { CheckOutlined, ClockCircleOutlined, PlusOutlined, BellOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
+import { startPopupWindowDrag } from '../lib/popupWindow.js';
 
 const PRIORITY = [
   { v: 0, label: '低' },
@@ -237,7 +238,7 @@ export default function TodoQuick() {
 
   return (
     <div className="tqw">
-      <header className="tqw-head">
+      <header className="tqw-head" onMouseDown={(event) => startPopupWindowDrag('todo', event)}>
         {/* 不再放品牌标与「待办」二字：原生标题栏已经有「日迹 · 待办」，小窗要的是快 */}
         <span className="tqw-head-sub">
           {data

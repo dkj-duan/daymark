@@ -1,11 +1,11 @@
 /* 速记小窗：quick.html 独立入口，不加载主 app.css */
 :root {
-  --bg: #eef2f8;
+  --bg: #FDFDFC;
   --card: #ffffff;
-  --border: #e4eaf3;
+  --border: #e5eaf2;
   --text: #1d2129;
   --text2: #4e5969;
-  --text3: #86909c;
+  --text3: #657184;
   --primary: #2563eb;
   --primary-hover: #1d4ed8;
   --primary-weak: #eef4ff;
@@ -37,9 +37,7 @@ body {
   display: flex;
   flex-direction: column;
   min-height: 100%;
-  background:
-    radial-gradient(480px 160px at 50% -20%, rgba(37, 99, 235, .14), transparent 70%),
-    linear-gradient(180deg, #eef4ff 0%, #eef2f8 42%, #e8edf5 100%);
+  background: var(--bg);
   user-select: none;
 }
 
@@ -52,12 +50,10 @@ body {
   display: flex;
   flex-direction: column;
   background: var(--card);
-  border: 1px solid rgba(255, 255, 255, .85);
-  border-radius: 16px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
   overflow: hidden;
-  box-shadow:
-    0 1px 2px rgba(16, 24, 40, .04),
-    0 12px 32px rgba(16, 24, 40, .10);
+  box-shadow: 0 8px 24px rgba(22, 34, 58, .075);
 }
 
 .qn-header {
@@ -67,8 +63,7 @@ body {
   gap: 11px;
   padding: 14px 16px 12px;
   border-bottom: 1px solid var(--border);
-  background:
-    linear-gradient(180deg, rgba(238, 244, 255, .95), rgba(255, 255, 255, .6));
+  background: var(--card);
 }
 .qn-brand { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .qn-title {
@@ -228,40 +223,32 @@ body {
 /* antd 消息居中靠上，避免遮住底部按钮 */
 .ant-message { top: 12px !important; }
 
-/* 暗色：变量取主应用同一套色值，再覆盖 quick.css 里写死的浅色底与渐变 */
+/* 暗色：与主应用共享同一套表面层级。 */
 html[data-theme="dark"] {
   --bg: #181818;
-  --card: #1f1f1f;
-  --border: #2e2e2e;
-  --text: #e8e8e8;
-  --text2: #b3b3b3;
-  --text3: #8a8a8a;
+  --card: #1e2127;
+  --border: #30353e;
+  --text: #eff1f5;
+  --text2: #bac1cd;
+  --text3: #929aa8;
   --primary: #3b82f6;
   --primary-hover: #60a5fa;
-  --primary-weak: #1a2740;
-  --surface-2: #252525;
-  --surface-3: #2d2d2d;
-  --hover: #272727;
+  --primary-weak: #1d2b42;
+  --surface-2: #22262d;
+  --surface-3: #292e36;
+  --hover: #292e36;
   color-scheme: dark;
-}
-html[data-theme="dark"] .qn-root {
-  background:
-    radial-gradient(480px 160px at 50% -20%, rgba(59, 130, 246, .18), transparent 70%),
-    linear-gradient(180deg, #1c1c1c 0%, #181818 42%, #141414 100%);
 }
 html[data-theme="dark"] .qn-shell {
   border-color: var(--border);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 12px 32px rgba(0, 0, 0, .45);
-}
-html[data-theme="dark"] .qn-header {
-  background: linear-gradient(180deg, rgba(31, 31, 31, .95), rgba(25, 25, 25, .6));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
 }
 html[data-theme="dark"] .qn-kbd,
 html[data-theme="dark"] .qn-editor,
 html[data-theme="dark"] .qn-footer { background: var(--card); }
-html[data-theme="dark"] .qn-input.ant-input-affix-wrapper { background: #252525 !important; }
-html[data-theme="dark"] .qn-input.ant-input-affix-wrapper:hover { background: #2d2d2d !important; }
-html[data-theme="dark"] .qn-input.ant-input-affix-wrapper-focused { background: #252525 !important; }
+html[data-theme="dark"] .qn-input.ant-input-affix-wrapper { background: var(--surface-2) !important; }
+html[data-theme="dark"] .qn-input.ant-input-affix-wrapper:hover { background: var(--surface-3) !important; }
+html[data-theme="dark"] .qn-input.ant-input-affix-wrapper-focused { background: var(--surface-2) !important; }
 html[data-theme="dark"] .qn-textarea::placeholder { color: #626262; }
 html[data-theme="dark"] .qn-chip { background: #252525 !important; }
 html[data-theme="dark"] .qn-chip:not(.ant-tag-checkable-checked):hover {
@@ -288,6 +275,7 @@ html[data-theme="dark"] .qn-chip:not(.ant-tag-checkable-checked):hover {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
+  cursor: grab;
 }
 .lc-query {
   display: flex;
@@ -322,6 +310,7 @@ html[data-theme="dark"] .qn-chip:not(.ant-tag-checkable-checked):hover {
   color: var(--text);
   min-width: 0;
 }
+.lc-query .lc-input:focus-visible { outline: none; box-shadow: none; }
 .lc-input::placeholder { color: var(--text3); }
 .lc-loading-dot {
   width: 13px; height: 13px;

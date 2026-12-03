@@ -3,33 +3,33 @@
    终端区恒深色（与主窗口 SSH 页一致）。 */
 
 :root {
-  --bg: #ffffff;
+  --bg: #FDFDFC;
   --card: #ffffff;
-  --border: #e8ecf4;
+  --border: #e5eaf2;
   --text: #1d2129;
   --text2: #4e5969;
-  --text3: #86909c;
+  --text3: #657184;
   --primary: #2563eb;
   --green: #16a34a;
-  --surface-2: #f7f8fa;
-  --hover: #f5f6f8;
-  --soft-border: #eef0f4;
+  --surface-2: #f7f9fc;
+  --hover: #f1f4f9;
+  --soft-border: #e9edf4;
   --term-bg: #ffffff;
   color-scheme: light;
 }
 
 html[data-theme="dark"] {
   --bg: #181818;
-  --card: #1f1f1f;
-  --border: #2e2e2e;
-  --text: #e8e8e8;
-  --text2: #b3b3b3;
-  --text3: #8a8a8a;
+  --card: #1e2127;
+  --border: #30353e;
+  --text: #eff1f5;
+  --text2: #bac1cd;
+  --text3: #929aa8;
   --primary: #3b82f6;
   --green: #34d399;
-  --surface-2: #252525;
-  --hover: #272727;
-  --soft-border: #2d2d2d;
+  --surface-2: #22262d;
+  --hover: #292e36;
+  --soft-border: #292e36;
   --term-bg: #1f1f1f;
   color-scheme: dark;
 }

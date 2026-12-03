@@ -6,6 +6,7 @@ import '../styles/ip.css';
 import '../styles/ip-quick.css';
 import IpPanel from '../components/IpPanel.jsx';
 import ThemeRoot from '../components/ThemeRoot.jsx';
+import { startPopupWindowDrag } from '../lib/popupWindow.js';
 
 document.title = '日迹 · IP 工具';
 
@@ -45,9 +46,16 @@ function useHotkeyLabel() {
 
 function IpQuickShell() {
   const hotkey = useHotkeyLabel();
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === 'Escape') window.pywebview?.api?.close_ip?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   return (
     <div className="ipq-shell">
-      <header className="ipq-head">
+      <header className="ipq-head" onMouseDown={(event) => startPopupWindowDrag('ip', event)}>
         <span>点击 IP 一键复制</span>
         <span className="ipq-hint">{hotkey} 切换</span>
       </header>

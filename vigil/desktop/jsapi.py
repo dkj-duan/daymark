@@ -582,6 +582,42 @@ def _make_js_api_class(storage, api_holder=None):
         def close_search(self):
             _JsApi._dismiss_feature("search")
 
+        def close_ip(self):
+            _JsApi._dismiss_feature("ip")
+
+        def move_feature_popup(self, key, dx, dy):
+            """Move a frameless feature popup from its header drag area."""
+            import time as _time
+            key = str(key or "")
+            if key not in {"quick", "todo", "ip", "search", "peek"}:
+                return {"ok": False, "error": "窗口不支持拖动"}
+            wins = list(_JsApi.feature_windows.get(key, []))
+            win = next((item for item in reversed(wins) if item is not None), None)
+            if win is None:
+                return {"ok": False, "error": "窗口不在"}
+            try:
+                step = (int(round(float(dx))), int(round(float(dy))))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "位移无效"}
+            now = _time.monotonic()
+            fresh = now - float(_JsApi.drag_at.get(key) or 0) > 1.2
+            base = None if fresh else _JsApi.drag_pos.get(key)
+            if base is None:
+                try:
+                    base = (int(win.x), int(win.y))
+                except Exception:
+                    log.debug("读取 %s 小窗位置失败", key, exc_info=True)
+                    return {"ok": False, "error": "读不到窗口位置"}
+            x, y = base[0] + step[0], base[1] + step[1]
+            try:
+                win.move(x, y)
+            except Exception as exc:
+                log.exception("移动 %s 小窗失败", key)
+                return {"ok": False, "error": str(exc) or "移动失败"}
+            _JsApi.drag_pos[key] = (x, y)
+            _JsApi.drag_at[key] = now
+            return {"ok": True, "x": x, "y": y}
+
         def nav_main(self, target=""):
             """小窗请求唤起主窗口并跳到指定 hash（搜索小窗「发去工具 / 去建立索引」）。
 

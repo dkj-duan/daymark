@@ -40,19 +40,21 @@ class PeekPopup:
     def key(self):
         return self._feature.key
 
-    def show(self):
+    def show(self, foreground=None):
         # 注册自己的句柄：peek_context 据此放行「前台是预览窗」的空格
         # （媒体播放暂停归页面，钩子绝不吃）
         self._register_own_hwnd()
-        path = peek_mod.selected_file()
-        if not path:
+        paths = peek_mod.selected_files(foreground)
+        if not paths:
             # 钩子层已确认在资源管理器文件列表里——这里拿不到多半是选中为空
             # 或 comtypes 缺席；静默但留痕，不打扰用户
             log.info("文件预览：未取到选中文件（选中为空或 comtypes 未安装）")
             return
+        path = paths[0]
         with self._lock:
-            same = peek_mod.CURRENT.get("path") == path
-            peek_mod.CURRENT.update(path=path, at=time.time())
+            same = (peek_mod.CURRENT.get("path") == path
+                    and peek_mod.CURRENT.get("paths", []) == paths)
+            peek_mod.CURRENT.update(path=path, paths=paths, index=0, at=time.time())
             onscreen = self._win is not None
         if onscreen and same:
             # 同文件且在屏：空格在 Explorer 侧本无副作用，吞掉即止
@@ -69,7 +71,7 @@ class PeekPopup:
                 self._feature.title, self._url,
                 width=self._feature.width, height=self._feature.height,
                 resizable=self._feature.resizable, on_top=True,
-                hidden=True, easy_drag=False,
+                hidden=True, frameless=True, shadow=True, easy_drag=False,
                 # text_select 必须显式开：pywebview 默认 False 时往页面注入
                 # body{user-select:none}，预览的文本/Markdown 全都选不中、
                 # 复制不了——「看」之外用户还要摘内容，这是预览窗的高频动作。
@@ -86,7 +88,17 @@ class PeekPopup:
                 if self._win is win:
                     self._win = None
                     peek_mod.set_own_hwnd(None)
+
+            def _loaded():
+                if not self._feature.resizable:
+                    return
+                from .win32 import install_frameless_resize, window_hwnd
+                hwnd = window_hwnd(win)
+                if hwnd:
+                    install_frameless_resize(hwnd)
+
             win.events.closed += _closed
+            win.events.loaded += _loaded
         # show/居中/置顶/前台焦点都在 _force_topmost 的线程里做
         self._force_topmost(win)
 

@@ -6,6 +6,7 @@ import '../styles/search-quick.css';
 import ThemeRoot from '../components/ThemeRoot.jsx';
 import { fmIcon, nameTokensOf, tailPath } from '../features/files/fmShared.jsx';
 import { Hi } from '../lib/search.jsx';
+import { startPopupWindowDrag } from '../lib/popupWindow.js';
 
 document.title = '日迹 · 文件搜索';
 
@@ -394,7 +395,7 @@ function SearchQuick() {
 
   return (
     <div className="fq-shell">
-      <header className="fq-head">
+      <header className="fq-head" onMouseDown={(event) => startPopupWindowDrag('search', event)}>
         <input
           ref={inputRef}
           className="fq-input"

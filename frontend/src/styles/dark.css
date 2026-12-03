@@ -10,13 +10,13 @@ html[data-theme="dark"] .side-user:hover {
 html[data-theme="dark"] .top-search { background: transparent; }
 html[data-theme="dark"] .top-search input {
   background: var(--surface-2) !important;
-  border-radius: 19px !important;
+  border-radius: 13px !important;
   border-color: transparent !important;
   color: var(--text) !important;
 }
 html[data-theme="dark"] .top-search input:focus {
   background: var(--surface) !important;
-  border-radius: 19px !important;
+  border-radius: 13px !important;
   box-shadow: 0 0 0 2px rgba(59, 130, 246, .28);
 }
 html[data-theme="dark"] .top-search input:focus { background: var(--surface); }
@@ -181,10 +181,10 @@ html[data-theme="dark"] .note-card[data-source="manual"] {
   filter: saturate(.92) brightness(.97);
 }
 
-/* 全局搜索：暗色下始终圆角胶囊 */
+/* 全局搜索：暗色下与全站控件统一为柔和圆角 */
 html[data-theme="dark"] .top-search,
 html[data-theme="dark"] .top-search input {
-  border-radius: 19px !important;
+  border-radius: 13px !important;
 }
 html[data-theme="dark"] .search-sec { color: var(--text3); }
 html[data-theme="dark"] .search-item-title { color: var(--text); }

@@ -27,6 +27,7 @@ html, body {
   padding: 8px 12px;
   background: var(--card);
   border-bottom: 1px solid var(--border);
+  cursor: grab;
 }
 .fq-input {
   flex: 1;

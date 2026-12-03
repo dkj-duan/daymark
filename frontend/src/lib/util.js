@@ -166,20 +166,23 @@ export function antdTheme(mode, { algorithm } = {}) {
     ...(algorithm ? { algorithm } : {}),
     token: {
       colorPrimary: isDark ? '#3b82f6' : '#2563eb',
-      borderRadius: 10,
-      colorBgLayout: isDark ? '#181818' : '#ffffff',
-      colorBgContainer: isDark ? '#1f1f1f' : '#ffffff',
-      colorBgElevated: isDark ? '#232323' : '#ffffff',
-      colorBorder: isDark ? '#2e2e2e' : '#e8ecf4',
-      colorBorderSecondary: isDark ? '#2d2d2d' : '#eef0f4',
+      borderRadius: 12,
+      colorBgLayout: isDark ? '#181818' : '#FDFDFC',
+      colorBgContainer: isDark ? '#1e2127' : '#ffffff',
+      colorBgElevated: isDark ? '#23272e' : '#ffffff',
+      colorBorder: isDark ? '#30353e' : '#e5eaf2',
+      colorBorderSecondary: isDark ? '#292e36' : '#e9edf4',
+      colorText: isDark ? '#eff1f5' : '#1d2129',
+      colorTextSecondary: isDark ? '#bac1cd' : '#4e5969',
+      colorTextTertiary: isDark ? '#929aa8' : '#657184',
       fontFamily: BRAND_FONT,
     },
     components: {
       Button: {
         // 不同尺寸按按钮高度分配圆角，其他表单控件沿用全局圆角。
-        borderRadius: 8,
-        borderRadiusSM: 6,
-        borderRadiusLG: 10,
+        borderRadius: 10,
+        borderRadiusSM: 8,
+        borderRadiusLG: 12,
         fontWeight: 500,
         primaryShadow: isDark
           ? '0 2px 5px rgba(0, 0, 0, .24)'

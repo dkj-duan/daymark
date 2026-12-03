@@ -21,7 +21,7 @@ import os
 
 log = logging.getLogger("vigil.peek")
 
-CURRENT: dict = {"path": "", "at": 0.0}
+CURRENT: dict = {"path": "", "paths": [], "index": 0, "at": 0.0}
 
 # 关闭回调：桌面壳注入（PeekPopup 的隐藏复用 hide）；预览页的 Esc/空格
 # 走 HTTP /api/peek/dismiss → 这里 → hide——fetch 不经过 WebView 输入
@@ -168,7 +168,21 @@ def should_swallow(fg: int, fg_class: str, focus_class: str,
     return True
 
 
-def peek_context() -> bool:
+def foreground_hwnd() -> int | None:
+    """读取完整宽度的前台 HWND，供钩子捕获触发窗口。"""
+    if os.name != "nt":
+        return None
+    try:
+        u32 = ctypes.windll.user32
+        u32.GetForegroundWindow.restype = ctypes.c_void_p
+        hwnd = u32.GetForegroundWindow()
+        return int(hwnd) if hwnd else None
+    except Exception:
+        log.debug("读取预览触发窗口失败", exc_info=True)
+        return None
+
+
+def peek_context(hwnd: int | None = None) -> bool:
     """Space 该不该触发预览：前台是资源管理器，且焦点在文件列表。
 
     只做 ctypes 级判定（微秒级）——这个函数跑在低级键盘钩子回调里，
@@ -177,7 +191,12 @@ def peek_context() -> bool:
         return False
     try:
         u32 = ctypes.windll.user32
-        hwnd = u32.GetForegroundWindow()
+        u32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p,
+                                      ctypes.c_int]
+        u32.GetClassNameW.restype = ctypes.c_int
+        u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        u32.GetWindowThreadProcessId.restype = ctypes.c_ulong
+        hwnd = hwnd or foreground_hwnd()
         if not hwnd:
             return False
         cls = ctypes.create_unicode_buffer(64)
@@ -194,6 +213,75 @@ def peek_context() -> bool:
                               modifier_down=modifier_keys_down())
     except Exception:
         return False
+
+
+def _active_shell_tab(foreground: int) -> int | None:
+    """取 Explorer 前台窗口里可见的标签页 HWND；无标签页时返回 None。"""
+    try:
+        u32 = ctypes.windll.user32
+        u32.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                      ctypes.c_wchar_p, ctypes.c_wchar_p]
+        u32.FindWindowExW.restype = ctypes.c_void_p
+        u32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+        u32.IsWindowVisible.restype = ctypes.c_int
+        child = None
+        first = None
+        while True:
+            raw = u32.FindWindowExW(foreground, child, "ShellTabWindowClass", None)
+            if not raw:
+                return first
+            child = int(raw)
+            first = first or child
+            if u32.IsWindowVisible(child):
+                return child
+    except Exception:
+        log.debug("识别 Explorer 当前标签页失败", exc_info=True)
+        return None
+
+
+def _shell_tab_hwnd(window) -> int | None:
+    """从 ShellWindows 的一个 COM 项查询它对应的标签页 HWND。"""
+    from ctypes import POINTER, c_void_p
+    from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+
+    class IOleWindow(IUnknown):
+        _iid_ = GUID("{00000114-0000-0000-C000-000000000046}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "GetWindow",
+                      (['out', 'retval'], POINTER(c_void_p), "phwnd")),
+            COMMETHOD([], HRESULT, "ContextSensitiveHelp",
+                      (['in'], ctypes.c_int, "fEnterMode")),
+        ]
+
+    class IServiceProvider(IUnknown):
+        _iid_ = GUID("{6D5140C1-7436-11CE-8034-00AA006009FA}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "QueryService",
+                      (['in'], POINTER(GUID), "guidService"),
+                      (['in'], POINTER(GUID), "riid"),
+                      (['out', 'retval'], POINTER(POINTER(IOleWindow)), "ppvObject")),
+        ]
+
+    try:
+        provider = window.QueryInterface(IServiceProvider)
+        service = GUID("{4C96BE40-915C-11CF-99D3-00AA004AE837}")
+        iid = GUID(str(IOleWindow._iid_))
+        browser = provider.QueryService(ctypes.byref(service), ctypes.byref(iid))
+        hwnd = browser.GetWindow()
+        return int(hwnd.value if hasattr(hwnd, "value") else hwnd) if hwnd else None
+    except Exception:
+        log.debug("Shell COM 项未提供标签页句柄", exc_info=True)
+        return None
+
+
+def _window_selected_files(window) -> list[str]:
+    """读取一个 ShellWindows 项的选中文件路径。"""
+    paths = []
+    for item in window.Document.SelectedItems():
+        path = str(item.Path)
+        if path and os.path.isfile(path):
+            paths.append(os.path.abspath(path))
+    return paths
 
 
 def neighbor(path: str, listing: list[str], direction: int) -> str | None:
@@ -222,30 +310,46 @@ def neighbor(path: str, listing: list[str], direction: int) -> str | None:
     return _os.path.join(_os.path.dirname(path), names[j])
 
 
-def step_file(direction: int) -> str | None:
-    """取当前预览文件的同目录邻项（工作线程/HTTP 上下文调用）。
-
-    清单 = 父目录下全部文件（目录不列，与 Explorer 的文件行对齐），
-    名称排序；预览窗的会话白名单在调用方按需登记新文件。"""
+def file_sequence() -> list[str]:
+    """当前预览可切换序列：多选时仅限已选项，否则取同目录文件。"""
     path = CURRENT.get("path") or ""
     if not path or not os.path.isfile(path):
-        return None
+        return []
+    paths = [p for p in CURRENT.get("paths", []) if os.path.isfile(p)]
+    if len(paths) > 1:
+        return paths
     parent = os.path.dirname(path)
     try:
-        listing = [os.path.join(parent, n) for n in os.listdir(parent)
-                   if os.path.isfile(os.path.join(parent, n))]
+        listing = [os.path.join(parent, name) for name in os.listdir(parent)
+                   if os.path.isfile(os.path.join(parent, name))]
     except OSError:
+        log.warning("读取预览目录失败：%s", parent, exc_info=True)
+        return [path]
+    return sorted(listing, key=lambda item: os.path.basename(item).casefold())
+
+
+def step_file(direction: int) -> str | None:
+    """取当前可切换序列的邻项；首尾停住，由调用方登记新文件权限。"""
+    path = CURRENT.get("path") or ""
+    paths = file_sequence()
+    try:
+        index = paths.index(path)
+    except ValueError:
+        index = int(CURRENT.get("index", 0))
+    target = index + (1 if direction > 0 else -1)
+    if not 0 <= target < len(paths):
         return None
-    return neighbor(path, listing, direction)
+    CURRENT.update(index=target)
+    return paths[target]
 
 
-def selected_file() -> str | None:
-    """前台资源管理器里选中的第一个文件（多选取第一个）。
+def selected_files(foreground: int | None = None) -> list[str]:
+    """前台资源管理器里选中的文件（排除文件夹）。
 
     comtypes 懒加载（缺包 → None，热键安全空转）；只在触发后的工作线程
     调用——COM 调用有毫秒级开销，不进键盘钩子回调。"""
     if os.name != "nt":
-        return None
+        return []
     try:
         import comtypes
         import comtypes.client
@@ -255,22 +359,38 @@ def selected_file() -> str | None:
         comtypes.CoInitialize()
     except ImportError:
         log.debug("comtypes 未安装，文件预览取不到选中项（pip install comtypes）")
-        return None
+        return []
     try:
-        u32 = ctypes.windll.user32
-        fg = u32.GetForegroundWindow()
+        fg = foreground or foreground_hwnd()
+        if not fg:
+            return []
         shell = comtypes.client.CreateObject("Shell.Application")
+        active_tab = _active_shell_tab(fg)
+        candidates = []
         for w in shell.Windows():
             try:
-                if int(w.HWND) != fg:
-                    continue
-                for item in w.Document.SelectedItems():
-                    p = str(item.Path)
-                    if p and os.path.isfile(p):
-                        return p
+                if int(w.HWND) == fg:
+                    candidates.append((w, _shell_tab_hwnd(w)))
             except Exception:
-                continue        # 桌面/无 Document 的窗口直接跳过
-        return None
+                log.debug("枚举 Explorer 窗口失败", exc_info=True)
+        known_tabs = any(tab is not None for _, tab in candidates)
+        if active_tab and known_tabs:
+            candidates = [(window, tab) for window, tab in candidates
+                          if tab == active_tab]
+        for window, _ in candidates:
+            try:
+                paths = _window_selected_files(window)
+                if paths:
+                    return paths
+            except Exception:
+                log.debug("读取 Explorer 标签页选中项失败", exc_info=True)
+        return []
     except Exception:
         log.debug("读取资源管理器选中项失败", exc_info=True)
-        return None
+        return []
+
+
+def selected_file() -> str | None:
+    """兼容旧调用方：返回当前 Explorer 选中的首个文件。"""
+    paths = selected_files()
+    return paths[0] if paths else None

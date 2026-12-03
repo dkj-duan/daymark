@@ -1,32 +1,32 @@
 /* 快捷剪贴板：无边框浮层，沿用主程序的浅色/深色层级。 */
 :root {
-  --cb-bg: #ffffff;
+  --cb-bg: #FDFDFC;
   --cb-card: #ffffff;
-  --cb-border: #e8ecf4;
+  --cb-border: #e5eaf2;
   --cb-text: #1d2129;
   --cb-text2: #4e5969;
-  --cb-text3: #86909c;
-  --cb-hover: #f5f7fb;
+  --cb-text3: #657184;
+  --cb-hover: #f1f4f9;
   --cb-primary: #2563eb;
   --cb-primary-ink: #2563eb;
   --cb-primary-weak: #eef4ff;
-  --cb-shadow: 0 16px 48px rgba(16, 24, 40, .18), 0 2px 8px rgba(16, 24, 40, .08);
+  --cb-shadow: 0 20px 52px rgba(22, 34, 58, .13), 0 2px 8px rgba(22, 34, 58, .05);
   --cb-dur-fast: .15s;
   --cb-ease: cubic-bezier(.22, .61, .36, 1);
 }
 
 html[data-theme="dark"] {
   --cb-bg: #181818;
-  --cb-card: #1f1f1f;
-  --cb-border: #2e2e2e;
-  --cb-text: #e8e8e8;
-  --cb-text2: #b3b3b3;
-  --cb-text3: #8a8a8a;
-  --cb-hover: #272727;
+  --cb-card: #1e2127;
+  --cb-border: #30353e;
+  --cb-text: #eff1f5;
+  --cb-text2: #bac1cd;
+  --cb-text3: #929aa8;
+  --cb-hover: #292e36;
   --cb-primary: #3b82f6;
   --cb-primary-ink: #93c5fd;
-  --cb-primary-weak: #1a2740;
-  --cb-shadow: 0 16px 48px rgba(0, 0, 0, .44), 0 2px 8px rgba(0, 0, 0, .24);
+  --cb-primary-weak: #1d2b42;
+  --cb-shadow: 0 20px 52px rgba(0, 0, 0, .42);
 }
 
 html, body, #root { width: 100%; height: 100%; margin: 0; }

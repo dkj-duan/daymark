@@ -115,7 +115,7 @@ class HotkeyFeature:
                  "path", "title", "width", "height", "resizable", "frameless")
 
     def __init__(self, key, label, config_fn, default_hotkey,
-                 path, title, width, height, resizable=False, frameless=False):
+                 path, title, width, height, resizable=False, frameless=True):
         self.key = key
         self.label = label
         self.config_fn = config_fn
@@ -125,8 +125,7 @@ class HotkeyFeature:
         self.width = width
         self.height = height
         self.resizable = resizable
-        # 无边框（去掉原生标题栏那条）：只有「进来就用」的终端小窗要它——
-        # 终端要的是整窗面积。拖动改由页面里的 .pywebview-drag-region 区域负责。
+        # 功能小窗统一去掉原生标题栏；页面负责关闭，窗口尺寸仍由各功能配置。
         self.frameless = frameless
 
     @property
@@ -209,16 +208,37 @@ class QuickEntryPopup:
         try:
             import tkinter as tk
             root = tk.Tk()
-            root.title("日迹 速记 · 工作日报")
+            root.overrideredirect(True)
+            root.configure(bg="#e5eaf2")
             root.attributes("-topmost", True)
             root.resizable(False, False)
             root.geometry("+{}+{}".format(
                 max(0, root.winfo_screenwidth() // 2 - 210),
                 max(0, root.winfo_screenheight() // 3)))
-            frame = tk.Frame(root, padx=12, pady=10, bg="#f4f6f9")
+            shell = tk.Frame(root, padx=1, pady=1, bg="#e5eaf2")
+            shell.pack(fill="both", expand=True)
+            frame = tk.Frame(shell, padx=12, pady=9, bg="#FDFDFC")
             frame.pack(fill="both", expand=True)
-            tk.Label(frame, text="记录一条工作内容", bg="#f4f6f9", fg="#17212b",
-                     font=("Microsoft YaHei", 10, "bold")).pack(anchor="w")
+            head = tk.Frame(frame, bg="#FDFDFC")
+            head.pack(fill="x")
+            title = tk.Label(head, text="记录一条工作内容", bg="#FDFDFC", fg="#17212b",
+                             font=("Microsoft YaHei", 10, "bold"), cursor="fleur")
+            title.pack(side="left", anchor="w")
+
+            def start_drag(event):
+                head.drag_offset = (event.x_root - root.winfo_x(), event.y_root - root.winfo_y())
+
+            def move_drag(event):
+                offset = getattr(head, "drag_offset", None)
+                if offset:
+                    root.geometry(f"+{event.x_root - offset[0]}+{event.y_root - offset[1]}")
+
+            for grip in (head, title):
+                grip.bind("<Button-1>", start_drag)
+                grip.bind("<B1-Motion>", move_drag)
+            tk.Button(head, text="×", command=root.destroy, relief="flat", bd=0,
+                      bg="#FDFDFC", fg="#657184", activebackground="#f1f4f9",
+                      font=("Segoe UI", 12), cursor="hand2").pack(side="right")
             text = tk.Text(frame, width=52, height=4, font=("Microsoft YaHei", 10),
                            relief="solid", bd=1, wrap="word")
             text.pack(pady=8)
@@ -453,8 +473,8 @@ class _WinPeekThread:
         u32.CallNextHookEx.restype = LRESULT
         u32.CallNextHookEx.argtypes = [ct.c_void_p, ct.c_int, wintypes.WPARAM, wintypes.LPARAM]
 
-        def _fire_async():
-            threading.Thread(target=self._safe_fire, daemon=True,
+        def _fire_async(foreground):
+            threading.Thread(target=self._safe_fire, args=(foreground,), daemon=True,
                              name="vigil-peek-fire").start()
 
         def proc(n_code, w_param, l_param):
@@ -462,13 +482,14 @@ class _WinPeekThread:
                 if n_code >= 0 and w_param in (self.WM_KEYDOWN, self.WM_SYSKEYDOWN):
                     kb = ct.cast(l_param, ct.POINTER(KBDLLHOOKSTRUCT)).contents
                     if kb.vkCode == self.VK_SPACE and not (kb.flags & self.LLKHF_INJECTED):
-                        if peek_mod.peek_context():
+                        foreground = peek_mod.foreground_hwnd()
+                        if foreground and peek_mod.peek_context(foreground):
                             log.info("空格触发文件预览（判定吞键：fg=%s）",
-                                     u32.GetForegroundWindow())
+                                     foreground)
                             now = time.monotonic()
                             if now - self._last_fire >= self.FIRE_DEBOUNCE:
                                 self._last_fire = now
-                                _fire_async()
+                                _fire_async(foreground)
                             return 1          # 吞掉：Explorer 列表里空格无原生行为
                 return u32.CallNextHookEx(None, n_code, w_param, l_param)
             except Exception:
@@ -499,9 +520,9 @@ class _WinPeekThread:
             pass
         u32.UnhookWindowsHookEx(hook)
 
-    def _safe_fire(self):
+    def _safe_fire(self, foreground):
         try:
-            self._on_fire()
+            self._on_fire(foreground)
         except Exception:
             log.exception("文件预览触发失败")
 
@@ -674,7 +695,7 @@ class HotkeyListener:
                 "enabled": bool(enabled), "registered": self.registered,
                 "retrying": self._retry_timer is not None}
 
-    def _fire(self):
+    def _fire(self, *args):
         """热键触发入口：间接引用当前弹窗，运行中替换弹窗实现也生效。"""
         popup = self.popup
         combo = self._combo or (self.config_fn(self.storage)[1] if self.config_fn else "?")
@@ -694,7 +715,7 @@ class HotkeyListener:
             log.debug("合成按键检测不可用（跳过防误弹判定）：%s", e)
         log.info("热键触发：%s → %s", combo, self.label)
         try:
-            popup.show()
+            popup.show(*args)
         except Exception:
             log.exception("热键呼出目标窗口失败：%s", self.label)
 

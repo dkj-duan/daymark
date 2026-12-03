@@ -1,0 +1,19 @@
+/* Shared interaction accessibility for the main UI and self-contained desktop windows. */
+:where(button, a, [role='button'], [role='tab'], [role='menuitem'], [role='listitem'], [role='option']):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary, #2563eb) 48%, transparent);
+  outline-offset: 2px;
+}
+
+:where(input, textarea, select):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary, #2563eb) 42%, transparent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

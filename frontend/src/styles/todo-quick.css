@@ -1,7 +1,7 @@
 /* 日迹 · 待办热键小窗（todo-quick 独立入口的全量样式：全局变量 + .tqw） */
 
 /* ====== 日迹 Daymark · 设计语言 ======
-   浅色纯白底、白卡片、圆角、柔和边框；主色 #2563eb；
+   浅灰画布、白色卡片、柔和边界；主色 #2563eb；
    彩色圆角小图标块（蓝/紫/橙/绿）贯穿全站。黑夜模式用 [data-theme="dark"]。 */
 
 /* 主界面入场动画（.app-shell / @keyframes appShellIn）原先在这里抄了一份，
@@ -9,12 +9,12 @@
    小窗的原则：**进来就能用**，不加多余动效。 */
 
 :root {
-  --bg: #ffffff;
+  --bg: #FDFDFC;
   --card: #ffffff;
-  --border: #e8ecf4;
+  --border: #e5eaf2;
   --text: #1d2129;
   --text2: #4e5969;
-  --text3: #86909c;
+  --text3: #657184;
   --primary: #2563eb;
   --primary-hover: #1d4ed8;
   --primary-weak: #eef4ff;
@@ -24,23 +24,23 @@
   --purple: #7c5cfc;  --purple-bg: #f1edff;
   --cyan: #0aa5c2;    --cyan-bg: #e6f7fb;
   --surface: #ffffff;
-  --surface-2: #f7f8fa;
-  --surface-3: #f0f2f5;
-  --hover: #f5f6f8;
-  --soft: #fafbfc;
-  --soft-border: #eef0f4;
+  --surface-2: #f7f9fc;
+  --surface-3: #eef2f7;
+  --hover: #f1f4f9;
+  --soft: #f8fafd;
+  --soft-border: #e9edf4;
   --sidebar-bg: #ffffff;
   --banner-bg: #ffffff;
-  --banner-border: #e8ecf4;
+  --banner-border: #e5eaf2;
   --note-git: #eef2f7;
   --note-title: #243044;
   --note-body: #4a5a70;
   --note-meta: #6b7a8e;
   --note-tag-bg: rgba(255, 255, 255, .72);
   --note-tag-fg: #5b6b84;
-  --shadow-1: 0 1px 2px rgba(16, 24, 40, .03);
-  --shadow-2: 0 6px 20px rgba(16, 24, 40, .06);
-  --shadow-3: 0 16px 40px rgba(16, 24, 40, .10);
+  --shadow-1: 0 1px 2px rgba(22, 34, 58, .025), 0 4px 12px rgba(22, 34, 58, .025);
+  --shadow-2: 0 8px 24px rgba(22, 34, 58, .075);
+  --shadow-3: 0 20px 52px rgba(22, 34, 58, .13);
   --ease: cubic-bezier(.22, .61, .36, 1);
   --ease-out: cubic-bezier(.16, 1, .3, 1);
   --ease-slide: cubic-bezier(.645, .045, .355, 1);
@@ -48,43 +48,43 @@
   --dur: .22s;
   --dur-slow: .3s;
   --enter-y: 8px;
-  --radius: 14px;
+  --radius: 18px;
   color-scheme: light;
 }
 
 html[data-theme="dark"] {
   --bg: #181818;
-  --card: #1f1f1f;
-  --border: #2e2e2e;
-  --text: #e8e8e8;
-  --text2: #b3b3b3;
-  --text3: #8a8a8a;
+  --card: #1e2127;
+  --border: #30353e;
+  --text: #eff1f5;
+  --text2: #bac1cd;
+  --text3: #929aa8;
   --primary: #3b82f6;
   --primary-hover: #60a5fa;
-  --primary-weak: #1a2740;
+  --primary-weak: #1d2b42;
   --green: #34d399;   --green-bg: #0f2a1e;
   --orange: #fbbf24;  --orange-bg: #2a220f;
   --red: #f87171;     --red-bg: #2a1518;
   --purple: #a78bfa;  --purple-bg: #1f1a33;
   --cyan: #22d3ee;    --cyan-bg: #0f2430;
-  --surface: #1f1f1f;
-  --surface-2: #252525;
-  --surface-3: #2d2d2d;
-  --hover: #272727;
-  --soft: #1d1d1d;
-  --soft-border: #2d2d2d;
-  --sidebar-bg: #141414;
-  --banner-bg: #1f1f1f;
-  --banner-border: #2e2e2e;
-  --note-git: #292929;
-  --note-title: #1c1c1c;
-  --note-body: #363636;
-  --note-meta: #5c5c5c;
+  --surface: #1e2127;
+  --surface-2: #22262d;
+  --surface-3: #292e36;
+  --hover: #292e36;
+  --soft: #1a1d22;
+  --soft-border: #292e36;
+  --sidebar-bg: #1b1e23;
+  --banner-bg: #1e2127;
+  --banner-border: #30353e;
+  --note-git: #292e36;
+  --note-title: #20242a;
+  --note-body: #3b414a;
+  --note-meta: #646d7a;
   --note-tag-bg: rgba(255, 255, 255, .7);
   --note-tag-fg: #484848;
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, .25);
-  --shadow-2: 0 6px 20px rgba(0, 0, 0, .35);
-  --shadow-3: 0 16px 40px rgba(0, 0, 0, .45);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .18), 0 4px 12px rgba(0, 0, 0, .12);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, .28);
+  --shadow-3: 0 20px 52px rgba(0, 0, 0, .42);
   color-scheme: dark;
 }
 
@@ -133,7 +133,7 @@ body {
   background: var(--bg);
   overflow: hidden;
 }
-/* 头部瘦条：只留状态与 Esc 提示（品牌标与「待办」二字已删——原生标题栏已有） */
+/* 头部瘦条：只留状态与 Esc 提示；作为无边框小窗的拖动区。 */
 .tqw-head {
   flex: none;
   display: flex;
@@ -142,6 +142,7 @@ body {
   padding: 7px 14px;
   background: var(--card);
   border-bottom: 1px solid var(--border);
+  cursor: grab;
 }
 .tqw-head-sub { flex: 1; min-width: 0; font-size: 12px; color: var(--text3); }
 .tqw-overdue-num { font-style: normal; color: var(--red); }

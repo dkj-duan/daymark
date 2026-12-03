@@ -176,6 +176,11 @@ class WebviewFeaturePopup:
 
     def _show_loaded_locked(self, win):
         self._force_topmost(win)
+        if getattr(self._feature, "frameless", False) and self._feature.resizable:
+            hwnd = window_hwnd(win)
+            if hwnd:
+                from .win32 import install_frameless_resize
+                install_frameless_resize(hwnd)
         self._onscreen = True
         self._shown_at = time.monotonic()
         log.info("呼出 %s 小窗（新建窗口，页面已就绪）", self.key)

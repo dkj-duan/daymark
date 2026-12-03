@@ -5,12 +5,17 @@
    vigil-reshow 事件 = 重新取当前目标（换文件刷新）。 */
 import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { message } from 'antd';
+import { LeftOutlined, RightOutlined } from '@ant-design/icons';
 import 'antd/dist/reset.css';
 import '../styles/scrollbar.css';
+import '../styles/motion.css';
 import '../styles/files.css';
 import '../preview.css';
 import FmPreview from '../features/files/FmPreview.jsx';
 import ThemeRoot from '../components/ThemeRoot.jsx';
+import { startPopupWindowDrag } from '../lib/popupWindow.js';
+import { api } from '../lib/api.js';
 
 const fmtSize = (n) => {
   if (n == null) return '';
@@ -30,6 +35,24 @@ function PreviewApp() {
   const [state, setState] = useState({ loading: true });
   const [idle, setIdle] = useState(false);
   const idleTimer = React.useRef(null);
+  const openCurrent = useCallback(async () => {
+    if (!state.info?.path) return;
+    try {
+      await api('POST', '/api/files/open', { path: state.info.path });
+      fetch('/api/peek/dismiss?src=open', { method: 'POST' }).catch(() => {});
+    } catch (error) {
+      message.error(error.message || '无法打开文件');
+    }
+  }, [state.info]);
+
+  const step = useCallback(async (direction) => {
+    try {
+      const result = await fetch(`/api/peek/step?dir=${direction}`).then((r) => r.json());
+      if (result.ok && !result.edge) setState({ info: result });
+    } catch {
+      message.error('切换文件失败，请稍后重试');
+    }
+  }, []);
 
   const load = useCallback(async () => {
     // 后台刷新（focus / visibilitychange / reshow）绝不能先置 loading：
@@ -44,7 +67,8 @@ function PreviewApp() {
           // 窗口存续期目标不变是常态（点击窗口的 focus 每次都触发一轮）：
           // 同文件连对象身份都不换，下游零重渲染、滚动原样；←/→ 换文件
           // 走 path 变化，key={info.path} 随之变 → 正常重挂、从顶部看新文件
-          return !d.ok || d.path === s.info.path ? s : { info: d };
+          return !d.ok || (d.path === s.info.path
+            && d.position === s.info.position && d.total === s.info.total) ? s : { info: d };
         }
         return d.ok ? { info: d } : { empty: true };
       });
@@ -92,13 +116,17 @@ function PreviewApp() {
         fetch('/api/peek/note?k=space', { method: 'POST' }).catch(() => {});
         return;                       // 空格放行：媒体播放暂停 / 文本翻页
       }
-      // ←/→ 切换同目录的上一个/下一个文件（同一窗内换内容，不重建）
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const interactive = e.target?.closest?.('button, a, input, textarea, select, [contenteditable="true"]');
+      if (e.key === 'Enter' && !interactive) {
         e.preventDefault();
-        const dir = e.key === 'ArrowRight' ? 'next' : 'prev';
-        fetch(`/api/peek/step?dir=${dir}`).then((r) => r.json())
-          .then((d) => { if (d.ok && !d.edge) load(); })
-          .catch(() => {});
+        openCurrent();
+        return;
+      }
+      // Alt+←/→ 始终浏览文件；普通方向键留给 PDF、文本和媒体内容滚动/控制。
+      if ((e.altKey || !e.target?.closest?.('.fm-prev-body'))
+          && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        step(e.key === 'ArrowRight' ? 'next' : 'prev');
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -116,7 +144,7 @@ function PreviewApp() {
       window.removeEventListener('focus', onWake);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [load]);
+  }, [load, openCurrent, step]);
 
   const info = state.info;
   let body;
@@ -130,13 +158,13 @@ function PreviewApp() {
       </div>
     );
   } else {
-    body = <FmPreview key={info.path} file={info} large chrome={false} />;
+    body = <FmPreview key={info.path} file={info} large chrome={false} showMeta={false} />;
   }
 
   return (
     <div className={`pk-root${idle ? ' pk-idle' : ''}`}>
       {/* 顶栏：悬浮渐隐信息条（文件名 + 类型 · 大小 + 键位提示），压在内容上 */}
-      <header className="pk-bar">
+      <header className="pk-bar" onMouseDown={(event) => startPopupWindowDrag('peek', event)}>
         <span className="pk-name" title={info?.path || ''}>
           {info?.name || '预览'}
         </span>
@@ -145,8 +173,27 @@ function PreviewApp() {
             {KIND_LABEL[info.kind] || '文件'} · {fmtSize(info.size)}
           </span>
         )}
-        <span className="pk-tip">←→ 切换 · 空格 播放/暂停 · Esc 关闭</span>
+        {info?.total > 1 && (
+          <span className="pk-count" aria-label={`第 ${info.position} 个，共 ${info.total} 个`}>
+            {info.position} / {info.total}
+          </span>
+        )}
+        <span className="pk-tip">
+          {info?.kind === 'video' || info?.kind === 'audio'
+            ? '空格 播放/暂停 · Alt ← → 浏览'
+            : 'Alt ← → 浏览 · Enter 打开'}
+        </span>
       </header>
+      {info?.total > 1 && (
+        <>
+          <button className="pk-nav pk-nav-prev" type="button" title="上一个文件（Alt+←）"
+            aria-label="上一个文件" disabled={info.position <= 1}
+            onClick={() => step('prev')}><LeftOutlined /></button>
+          <button className="pk-nav pk-nav-next" type="button" title="下一个文件（Alt+→）"
+            aria-label="下一个文件" disabled={info.position >= info.total}
+            onClick={() => step('next')}><RightOutlined /></button>
+        </>
+      )}
       {body}
     </div>
   );

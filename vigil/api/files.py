@@ -829,6 +829,9 @@ class FilesApiMixin:
         FileStreamsMixin.allow_user_path(full)
         info = fm.path_info(full)
         info["ok"] = True
+        paths = peek_mod.file_sequence()
+        info["position"] = paths.index(full) + 1 if full in paths else 1
+        info["total"] = len(paths) if len(paths) > 1 else 0
         # FmPreview 的媒体窗格按 ext 判断走 <video>/<audio>，URL 统一给
         # /api/files/raw（已放行；Range/206，视频拖进度可用）
         info["url"] = "/api/files/raw?path=" + quote(full)
@@ -853,6 +856,9 @@ class FilesApiMixin:
         FileStreamsMixin.allow_user_path(full)
         info = fm.path_info(full)
         info["ok"] = True
+        paths = peek_mod.file_sequence()
+        info["position"] = paths.index(full) + 1 if full in paths else 0
+        info["total"] = len(paths) if len(paths) > 1 else 0
         info["url"] = "/api/files/raw?path=" + quote(full)
         return 200, info
 

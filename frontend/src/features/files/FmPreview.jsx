@@ -662,7 +662,7 @@ function MetaPane({ file }) {
 /* ---------- 顶层分发 ---------- */
 
 export default function FmPreview({ file, large = false, chrome = true,
-                                    onOpen, onReveal, onCopyPath }) {
+                                    onOpen, onReveal, onCopyPath, showMeta = true }) {
   if (!file) {
     return <PaneMsg>选中文件后在这里预览</PaneMsg>;
   }
@@ -671,12 +671,14 @@ export default function FmPreview({ file, large = false, chrome = true,
   const ext = `.${String(file.ext || '').replace(/^\./, '').toLowerCase()}`;
   return (
     <div className={`fm-prev${large ? ' fm-prev-large' : ''}`}>
-      <div className="fm-prev-meta">
-        <span className="fm-prev-name" title={file.name}>{file.name}</span>
-        <span className="fm-prev-dim">
-          {file.is_dir ? '文件夹' : fmtBytes(file.size)} · {fmtStamp(file.mtime)}
-        </span>
-      </div>
+      {showMeta && (
+        <div className="fm-prev-meta">
+          <span className="fm-prev-name" title={file.name}>{file.name}</span>
+          <span className="fm-prev-dim">
+            {file.is_dir ? '文件夹' : fmtBytes(file.size)} · {fmtStamp(file.mtime)}
+          </span>
+        </div>
+      )}
       <div className="fm-prev-body">
         {kind === 'image' && <ImagePane file={file} large={large} />}
         {kind === 'video' && <MediaPane key={file.path} file={file} kind="video" />}
