@@ -16,6 +16,7 @@ import logging
 import re
 import socket
 import struct
+import threading
 import time
 import urllib.request
 
@@ -24,6 +25,8 @@ log = logging.getLogger("vigil.ip")
 UA = "Daymark/1.0 (local-first ip tool)"
 TIMEOUT_S = 6.0
 LATENCY_TIMEOUT_S = 3.0
+LOCAL_NAME_WAIT_S = 0.2
+_LOCAL_NAME_RESOLVE_LOCK = threading.Lock()
 _RACE_BUDGET_S = TIMEOUT_S + 1       # 单类别（国内/国外）双源竞速预算
 _PUB_SRC_BUDGET = _RACE_BUDGET_S + 1  # 双类别合计预算（比竞速宽，竞速必先返回）
 INFO_BUDGET_S = _PUB_SRC_BUDGET + 2   # /api/ip/info 整屏预算：到点返回已有部分
@@ -94,12 +97,42 @@ def local_ips() -> list[dict]:
             s.close()
     except OSError:
         pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None,
-                                       socket.AF_INET, socket.SOCK_STREAM):
-            _add(info[4][0], "本机名")
-    except OSError:
-        pass
+    resolved: list = []
+    finished = threading.Event()
+
+    def _resolve_hostname():
+        try:
+            resolved.extend(socket.getaddrinfo(
+                socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM))
+        except OSError as e:
+            log.debug("本机名地址补充失败：%s", e)
+        finally:
+            finished.set()
+
+    if _LOCAL_NAME_RESOLVE_LOCK.acquire(blocking=False):
+        def _resolve_once():
+            try:
+                _resolve_hostname()
+            finally:
+                _LOCAL_NAME_RESOLVE_LOCK.release()
+
+        try:
+            threading.Thread(
+                target=_resolve_once, name="ip-local-resolve", daemon=True,
+            ).start()
+        except RuntimeError as e:
+            _LOCAL_NAME_RESOLVE_LOCK.release()
+            log.warning("启动本机名解析线程失败：%s", e)
+        else:
+            if finished.wait(LOCAL_NAME_WAIT_S):
+                for info in resolved:
+                    _add(info[4][0], "本机名")
+            else:
+                # getaddrinfo 不支持可靠超时；守护线程避免卡住首屏。
+                log.debug("本机名解析超过 %.1fs，先返回已发现的网卡地址",
+                          LOCAL_NAME_WAIT_S)
+    else:
+        log.debug("本机名解析仍在进行，先返回已发现的网卡地址")
     return [{"ip": ip, "via": via} for ip, via in seen.items()]
 
 
@@ -142,6 +175,11 @@ def _from_domestic() -> dict:
     竞速后总耗时=最快可用源；快线路上归属源先回，归属照样有。
     """
     return _race_sources([_dom_ipip, _dom_3322])
+
+
+def domestic_info() -> dict:
+    """读取境内直连出口，供分块加载的 API 使用。"""
+    return _from_domestic()
 
 
 def _dom_ipip() -> dict:
@@ -216,6 +254,11 @@ def _from_foreign() -> dict:
     0.9s 就回的 ip-api 会被拖到 20s+（2026-10 实测），竞速后=最快可用源。
     """
     return _race_sources([_from_ipwho, _from_ipapi])
+
+
+def foreign_info() -> dict:
+    """读取境外代理出口，供分块加载的 API 使用。"""
+    return _from_foreign()
 
 
 def public_info() -> dict:

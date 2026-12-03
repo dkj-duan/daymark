@@ -14,25 +14,50 @@ const msClass = (ms) => {
 /** IP 工具主面板：页面（#/ip）与快捷小窗（/ip-quick）共用，自包含加载与刷新。 */
 export default function IpPanel() {
   const { message } = AntApp.useApp();
-  const [info, setInfo] = useState(null);
+  const [domestic, setDomestic] = useState(null);
+  const [foreign, setForeign] = useState(null);
+  const [local, setLocal] = useState([]);
+  const [dns, setDns] = useState([]);
   const [lat, setLat] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [domesticBusy, setDomesticBusy] = useState(true);
+  const [foreignBusy, setForeignBusy] = useState(true);
+  const [localBusy, setLocalBusy] = useState(true);
+  const [dnsBusy, setDnsBusy] = useState(true);
+  const [domesticError, setDomesticError] = useState('');
+  const [foreignError, setForeignError] = useState('');
+  const [localError, setLocalError] = useState('');
+  const [dnsError, setDnsError] = useState('');
   const [latBusy, setLatBusy] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+    setDomestic(null);
+    setForeign(null);
+    setLocal([]);
+    setDns([]);
+    setDomesticBusy(true);
+    setForeignBusy(true);
+    setLocalBusy(true);
+    setDnsBusy(true);
+    setDomesticError('');
+    setForeignError('');
+    setLocalError('');
+    setDnsError('');
     setLatBusy(true);
     setLat(null);
-    api('GET', '/api/ip/info')
-      .then((d) => { if (alive) setInfo(d); })
-      .catch((e) => { if (alive) setInfo({ ok: false, error: e.message || '获取失败' }); })
-      .finally(() => { if (alive) setLoading(false); });
-    api('GET', '/api/ip/latency')
-      .then((d) => { if (alive) setLat(d.targets || []); })
-      .catch(() => { if (alive) setLat([]); })
-      .finally(() => { if (alive) setLatBusy(false); });
+
+    const load = (path, apply, fail, finish) => api('GET', path)
+      .then((data) => { if (alive) apply(data); })
+      .catch((error) => { if (alive) fail(error.message || '获取失败'); })
+      .finally(() => { if (alive) finish(false); });
+
+    load('/api/ip/local', (d) => setLocal(d.local || []), setLocalError, setLocalBusy);
+    load('/api/ip/domestic', (d) => setDomestic(d.domestic), setDomesticError, setDomesticBusy);
+    load('/api/ip/foreign', (d) => setForeign(d.foreign), setForeignError, setForeignBusy);
+    load('/api/ip/dns', (d) => setDns(d.dns || []), setDnsError, setDnsBusy);
+    load('/api/ip/latency', (d) => setLat(d.targets || []),
+      () => setLat([]), setLatBusy);
     return () => { alive = false; };
   }, [reloadKey]);
 
@@ -46,19 +71,19 @@ export default function IpPanel() {
     }
   }, [message]);
 
-  const pub = info?.public || {};
-  const dom = pub.domestic;
-  const forx = pub.foreign;
-  const dual = !!pub.dual && !!dom && !!forx;
+  const dom = domestic;
+  const forx = foreign;
+  const pub = {
+    success: !!(dom || forx),
+    error: [domesticError, foreignError].filter(Boolean).join('；'),
+  };
+  const publicBusy = domesticBusy || foreignBusy;
+  const dual = !!dom && !!forx && dom.ip !== forx.ip;
   const placeOf = (o) => (o
     ? [...new Set([o.country, o.region, o.city, o.place].filter(Boolean))].join(' · ')
     : '');
-  const local = info?.local || [];
-  const dns = info?.dns || [];
   const main = forx || (dom ? { ip: dom.ip } : null);
-  // 整个 /api/ip/info 失败（如 502）时也要有失败态：pub 是空对象，
-  // 只判 pub.success === false 会让公网卡片整个空白、看不出发生了什么
-  const apiError = info && info.ok === false ? (info.error || '获取失败') : null;
+  const onlyOneOutlet = !publicBusy && !!(dom || forx) && !(dom && forx);
 
   return (
     <div className="ip-panel">
@@ -69,19 +94,19 @@ export default function IpPanel() {
           <Tooltip title="重新探测">
             <Button
               type="text" size="small" icon={<ReloadOutlined />}
-              loading={loading} onClick={() => setReloadKey((k) => k + 1)}
+              loading={publicBusy} onClick={() => setReloadKey((k) => k + 1)}
               aria-label="重新探测"
             />
           </Tooltip>
         </div>
-        {loading && <div className="ip-lat-loading">正在探测国内/国外出口与 DNS…</div>}
-        {!loading && (pub.success === false || apiError) && (
+        {publicBusy && !pub.success && <div className="ip-lat-loading">正在探测国内/国外出口…</div>}
+        {!publicBusy && !pub.success && (
           <div className="ip-hero-error">
-            <span>{pub.error || apiError || '公网出口查询失败'}</span>
+            <span>{pub.error || '公网出口查询失败'}</span>
             <Button size="small" onClick={() => setReloadKey((k) => k + 1)}>重试</Button>
           </div>
         )}
-        {!loading && pub.success && dual && (
+        {pub.success && dual && (
           <div className="ip-dual">
             <div className="ip-out">
               <div className="ip-out-head">
@@ -108,7 +133,7 @@ export default function IpPanel() {
             <div className="ip-out-note">两源出口不同：境内直连 + 境外代理（分流）</div>
           </div>
         )}
-        {!loading && pub.success && !dual && main && (
+        {pub.success && !dual && main && (
           <>
             <div className="ip-big-row">
               <span className="ip-big">{main.ip}</span>
@@ -141,6 +166,8 @@ export default function IpPanel() {
             </div>
           </>
         )}
+        {publicBusy && pub.success && <div className="ip-lat-loading">正在继续查询另一个出口…</div>}
+        {onlyOneOutlet && pub.error && <div className="ip-out-meta">另一个出口查询失败：{pub.error}</div>}
       </section>
 
       {/* 内网 */}
@@ -149,7 +176,10 @@ export default function IpPanel() {
           <span className="ip-card-title">内网 IP</span>
           <span className="ip-card-sub">点击右侧按钮复制</span>
         </div>
-        {local.length === 0 && <div className="ip-lat-loading">未检测到内网地址</div>}
+        {localBusy && local.length === 0 && <div className="ip-lat-loading">正在读取本机网卡地址…</div>}
+        {!localBusy && local.length === 0 && (
+          <div className="ip-lat-loading">{localError || '未检测到内网地址'}</div>
+        )}
         {local.map((x) => (
           <div className="ip-row" key={x.ip}>
             <span className="ip-row-tag">{x.via}</span>
@@ -193,7 +223,10 @@ export default function IpPanel() {
           <span className="ip-card-title">DNS 出口</span>
           <span className="ip-card-sub">各公共 DNS 看到的你的出口 · 不同即存在分流</span>
         </div>
-        {dns.length === 0 && <div className="ip-lat-loading">未获取到 DNS 探测结果</div>}
+        {dnsBusy && dns.length === 0 && <div className="ip-lat-loading">正在查询公共 DNS…</div>}
+        {!dnsBusy && dns.length === 0 && (
+          <div className="ip-lat-loading">{dnsError || '未获取到 DNS 探测结果'}</div>
+        )}
         {dns.map((d) => (
           <div className="ip-row" key={d.server}>
             <span className="ip-row-tag">{d.label.split(' ')[0]}</span>
