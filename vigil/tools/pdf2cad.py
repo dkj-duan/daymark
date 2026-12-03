@@ -933,7 +933,8 @@ def _read_dwg(path):
         with tempfile.TemporaryDirectory() as td:
             out = os.path.join(td, "conv.dxf")
             r = subprocess.run(["dwg2dxf", "-o", out, path],
-                               capture_output=True, text=True, timeout=600)
+                               capture_output=True, text=True, timeout=600,
+                               creationflags=0x08000000 if os.name == "nt" else 0)
             if r.returncode != 0 or not os.path.isfile(out):
                 raise Pdf2CadError(
                     f"DWG 转换失败：{(r.stderr or r.stdout or '').strip()[:200]}", 422)
