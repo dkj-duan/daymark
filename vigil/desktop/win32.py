@@ -199,6 +199,87 @@ HTTOP, HTTOPLEFT, HTTOPRIGHT = 12, 13, 14
 HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT = 15, 16, 17
 
 
+def _maximized_workarea_bounds(monitor_rect, work_rect):
+    """返回相对显示器原点的最大化位置与工作区尺寸（排除任务栏）。"""
+    left, top, right, bottom = monitor_rect
+    work_left, work_top, work_right, work_bottom = work_rect
+    return ((work_left - left, work_top - top),
+            (work_right - work_left, work_bottom - work_top))
+
+
+def _apply_maximized_workarea(user32, hwnd, lparam):
+    """让无边框窗口最大化到当前显示器工作区，避免覆盖 Windows 任务栏。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class _Point(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    class _Rect(ctypes.Structure):
+        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                    ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+    class _MonitorInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", _Rect),
+                    ("rcWork", _Rect), ("dwFlags", wintypes.DWORD)]
+
+    class _MinMaxInfo(ctypes.Structure):
+        _fields_ = [("ptReserved", _Point), ("ptMaxSize", _Point),
+                    ("ptMaxPosition", _Point), ("ptMinTrackSize", _Point),
+                    ("ptMaxTrackSize", _Point)]
+
+    try:
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.MonitorFromWindow.restype = ctypes.c_void_p
+        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p,
+                                           ctypes.POINTER(_MonitorInfo)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        monitor = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        info = _MonitorInfo()
+        info.cbSize = ctypes.sizeof(_MonitorInfo)
+        if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            log.warning("读取最大化显示器工作区失败，系统将使用默认窗口区域")
+            return False
+        monitor_rect = info.rcMonitor
+        work_rect = info.rcWork
+        pos, size = _maximized_workarea_bounds(
+            (monitor_rect.left, monitor_rect.top,
+             monitor_rect.right, monitor_rect.bottom),
+            (work_rect.left, work_rect.top, work_rect.right, work_rect.bottom),
+        )
+        bounds = ctypes.cast(lparam, ctypes.POINTER(_MinMaxInfo)).contents
+        bounds.ptMaxPosition.x, bounds.ptMaxPosition.y = pos
+        bounds.ptMaxSize.x, bounds.ptMaxSize.y = size
+        return True
+    except Exception:  # noqa: BLE001 - 读取失败时保留系统默认最大化行为
+        log.warning("设置最大化工作区失败，保留系统默认窗口区域", exc_info=True)
+        return False
+
+
+def _enable_frameless_resize_style(user32, hwnd, get_ptr, set_ptr):
+    """恢复无边框 Form 被清掉的系统缩放样式。"""
+    import ctypes
+    from ctypes import wintypes
+
+    style_index = -16  # GWL_STYLE
+    thick_frame = 0x00040000  # WS_THICKFRAME
+    window = wintypes.HWND(hwnd)
+    style = int(get_ptr(window, style_index) or 0)
+    if style & thick_frame:
+        return True
+    ctypes.set_last_error(0)
+    previous_style = set_ptr(window, style_index,
+                             ctypes.c_void_p(style | thick_frame))
+    style_error = ctypes.get_last_error()
+    if previous_style is None and style_error:
+        raise ctypes.WinError(style_error)
+    if user32.SetWindowPos(window, None, 0, 0, 0, 0,
+                           0x0001 | 0x0002 | 0x0004 | 0x0020):
+        return True
+    log.warning("应用主窗缩放样式失败（WinError %d）", ctypes.get_last_error())
+    return False
+
+
 def _nchittest_hit(x: int, y: int, rect, border: int, maximized: bool = False) -> int:
     """按光标屏幕坐标与窗口矩形算 WM_NCHITTEST 返回值（纯函数，可单测）。
 
@@ -244,6 +325,7 @@ def install_frameless_resize(hwnd, border: int = _RESIZE_BORDER_PX) -> bool:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         GWLP_WNDPROC = -4
         WM_NCHITTEST = 0x0084
+        WM_GETMINMAXINFO = 0x0024
         WM_DESTROY = 0x0002
 
         # 64 位下必须钉 restype/argtypes：默认 c_int 会把句柄/函数指针截成 32 位
@@ -265,10 +347,18 @@ def install_frameless_resize(hwnd, border: int = _RESIZE_BORDER_PX) -> bool:
         user32.IsZoomed.restype = wintypes.BOOL
         user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         user32.GetWindowRect.restype = wintypes.BOOL
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND,
+                                        ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        user32.SetWindowPos.restype = wintypes.BOOL
 
         hwnd_i = int(hwnd)
         if hwnd_i in _resize_procs:
             return True
+
+        # FormBorderStyle.None 会清掉 WS_THICKFRAME，影响拖边缩放和任务栏区域。
+        if not _enable_frameless_resize_style(user32, hwnd_i, get_ptr, set_ptr):
+            return False
 
         orig = get_ptr(wintypes.HWND(hwnd_i), GWLP_WNDPROC)
         if not orig:
@@ -277,6 +367,10 @@ def install_frameless_resize(hwnd, border: int = _RESIZE_BORDER_PX) -> bool:
         @ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND,
                             ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM)
         def _proc(h, msg, wparam, lparam):
+            if msg == WM_GETMINMAXINFO:
+                result = user32.CallWindowProcW(orig, h, msg, wparam, lparam)
+                _apply_maximized_workarea(user32, h, lparam)
+                return result
             if msg == WM_NCHITTEST:
                 try:
                     rect = wintypes.RECT()

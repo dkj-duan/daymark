@@ -26,6 +26,7 @@ from vigil.desktop.win32 import (
     HTTOPLEFT,
     set_caption_title,
     _nchittest_hit,
+    _maximized_workarea_bounds,
 )
 
 
@@ -87,6 +88,19 @@ class NCHitTestPureTest(unittest.TestCase):
         self.assertEqual(_nchittest_hit(100, 200, self.RECT, self.BORDER,
                                         maximized=True), HTCLIENT)
 
+    def test_maximized_bounds_leave_taskbar_visible_on_any_monitor(self):
+        # 工作区坐标相对显示器原点设置，兼容任务栏位于顶部和左侧副屏。
+        self.assertEqual(
+            _maximized_workarea_bounds(
+                (-1920, 0, 0, 1080), (-1920, 0, 0, 1040)),
+            ((0, 0), (1920, 1040)),
+        )
+        self.assertEqual(
+            _maximized_workarea_bounds(
+                (0, -1080, 1920, 0), (0, -1040, 1920, 0)),
+            ((0, 40), (1920, 1040)),
+        )
+
     def test_fnpointer_cast_uses_void_p_not_ssize(self):
         """回归：cast 第二参 c_ssize_t 会 TypeError（2026-11-26 真机日志）。"""
         import ctypes
@@ -112,6 +126,17 @@ class NCHitTestPureTest(unittest.TestCase):
                          "缩放钩子应使用私有 WinDLL，别碰共享 windll.user32")
         self.assertIn('ctypes.WinDLL("user32"', fn,
                       "缩放钩子应通过私有 WinDLL 绑定 user32")
+
+    def test_resize_hook_restores_thick_frame_and_workarea_maximize(self):
+        """无头环境无法验证 Win32 窗口样式；锁定缩放样式与工作区消息接线。"""
+        src = Path(desktop_win32.__file__).read_text(encoding="utf-8")
+        fn = src.split("def install_frameless_resize", 1)[1].split("\ndef ", 1)[0]
+        style_fn = src.split("def _enable_frameless_resize_style", 1)[1] \
+            .split("\ndef ", 1)[0]
+        self.assertIn("thick_frame = 0x00040000", style_fn)
+        self.assertIn("style | thick_frame", style_fn)
+        self.assertIn("WM_GETMINMAXINFO", fn)
+        self.assertIn("_apply_maximized_workarea(user32, h, lparam)", fn)
 
 
 class MainWindowCaptionContractTest(unittest.TestCase):
