@@ -20,6 +20,10 @@ export default function MailPanel({ mail, setMail, mailPass, passClear, onPassCh
         <SettingRow label="启用邮件">
           <Switch checked={!!mail.enabled} onChange={(v) => setMail({ enabled: v })} />
         </SettingRow>
+        {editing && <div className="settings-edit-actions">
+          <span>邮件服务器与收件人配置</span>
+          <Button size="small" onClick={() => setEditing(false)}>完成</Button>
+        </div>}
         {editing ? (
           <>
             <SettingRow label="SMTP 服务器" hint="选择常用邮箱会自动填入服务器、端口和加密方式">
@@ -74,9 +78,6 @@ export default function MailPanel({ mail, setMail, mailPass, passClear, onPassCh
             <SettingRow label="收件人" hint="多个地址用逗号分隔">
               <Input placeholder="例如 a@x.com, b@x.com" value={mail.to}
                 onChange={(e) => setMail({ to: e.target.value })} />
-            </SettingRow>
-            <SettingRow label="编辑状态">
-              <Button size="small" onClick={() => setEditing(false)}>完成</Button>
             </SettingRow>
           </>
         ) : (

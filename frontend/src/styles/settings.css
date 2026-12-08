@@ -804,44 +804,62 @@ html[data-theme="dark"] .hotkey-row {
 }
 .settings-main { padding: 0 4px 20px 0; }
 .settings-main > .set-panel {
-  border-radius: 20px;
-  box-shadow: 0 10px 34px rgba(16, 24, 40, .055);
+  border-radius: 16px;
+  box-shadow: 0 8px 26px rgba(16, 24, 40, .05);
   animation: settings-panel-in 220ms cubic-bezier(.2,.8,.2,1) both;
 }
 .settings-main .set-panel-head {
-  padding: 22px 24px 18px;
+  gap: 10px;
+  padding: 15px 20px 12px;
   background: linear-gradient(115deg,
     color-mix(in srgb, var(--primary) 5%, var(--card)), var(--card) 58%);
 }
-.settings-main .set-panel-title { font-size: 17px; }
-.settings-main .set-panel-desc { line-height: 1.55; }
+.settings-main .set-panel-head .ico { width: 32px; height: 32px; }
+.settings-main .set-panel-title { font-size: 16px; }
+.settings-main .set-panel-desc { margin-top: 1px; line-height: 1.45; }
 .settings-main .set-group {
-  margin: 10px 22px 0;
-  padding: 18px 0 5px;
+  margin: 7px 20px 0;
+  padding: 12px 0 3px;
 }
-.settings-main .sg-title { font-size: 14px; }
-.settings-main .set-rows { padding: 10px 24px 20px; gap: 0; }
+.settings-main .sg-title { font-size: 13px; }
+.settings-main .set-rows { padding: 6px 20px 12px; gap: 0; }
 .settings-main .set-row {
-  grid-template-columns: minmax(128px, 20%) minmax(0, 1fr);
-  gap: 12px 24px;
-  padding: 15px 2px;
+  grid-template-columns: minmax(112px, 18%) minmax(0, 1fr);
+  gap: 8px 16px;
+  padding: 9px 2px;
   border-bottom-color: color-mix(in srgb, var(--border) 62%, transparent);
 }
 .settings-main .llm-grid .set-row {
-  grid-template-columns: minmax(108px, 21%) minmax(0, 1fr);
+  grid-template-columns: minmax(104px, 20%) minmax(0, 1fr);
 }
-.settings-main .sr-label { font-size: 13px; line-height: 36px; }
-.settings-main .sr-hint { max-width: 720px; line-height: 1.55; }
-.settings-main .set-grid { gap: 12px; padding: 12px 20px 22px; }
+.settings-main .sr-label { font-size: 12.5px; line-height: 32px; }
+.settings-main .sr-main { gap: 4px; }
+.settings-main .sr-hint { max-width: 720px; line-height: 1.45; }
+.settings-main .sr-control > .ant-select:not(.w-full):not(.w-lg):not(.w-md):not(.w-sm) {
+  width: 220px;
+  min-width: 150px;
+  max-width: min(260px, 100%);
+}
+.settings-main .set-grid { gap: 8px 14px; padding: 8px 16px 14px; }
 .settings-main .set-field {
-  padding: 15px;
+  padding: 11px 12px 5px;
   border: 1px solid var(--soft-border, var(--border));
   border-radius: 14px;
   background: var(--surface-2, color-mix(in srgb, var(--card) 92%, var(--soft)));
 }
-.settings-main .set-block { padding: 18px; border-radius: 16px; }
+.settings-main .set-block { padding: 14px; border-radius: 12px; }
 .settings-main .set-preset-chip { transition: transform 150ms ease, background 150ms ease; }
 .settings-main .set-preset-chip:hover { transform: translateY(-1px); }
+.settings-edit-actions {
+  display: flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 6px;
+  color: var(--text3);
+  font-size: 11px;
+}
 .settings-main :where(.ant-input, .ant-input-affix-wrapper, .ant-select-selector,
   .ant-input-number, .ant-picker, .set-block-area) { border-radius: 10px !important; }
 .settings-main :where(.ant-input, .ant-input-affix-wrapper, .ant-select-selector,
@@ -860,7 +878,7 @@ html[data-theme="dark"] .hotkey-row {
   .settings-nav { position: static; max-height: 150px; }
   .settings-nav-search { top: -12px; min-width: 210px; padding-right: 6px; }
   .settings-nav-group { flex: none; min-width: 0; }
-  .settings-main .set-row { grid-template-columns: minmax(110px, 24%) minmax(0, 1fr); }
+  .settings-main .set-row { grid-template-columns: minmax(104px, 18%) minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
   .settings-layout { gap: 10px; }
@@ -870,11 +888,11 @@ html[data-theme="dark"] .hotkey-row {
   .settings-nav-item .sni-desc { display: none; }
   .settings-main { padding-right: 0; }
   .settings-main > .set-panel { border-radius: 16px; }
-  .settings-main .set-panel-head { padding: 17px 16px 14px; }
-  .settings-main .set-rows { padding: 8px 16px 16px; }
-  .settings-main .set-row { grid-template-columns: 1fr; gap: 5px; padding: 12px 0; }
+  .settings-main .set-panel-head { padding: 14px 16px 11px; }
+  .settings-main .set-rows { padding: 5px 16px 10px; }
+  .settings-main .set-row { grid-template-columns: 1fr; gap: 4px; padding: 9px 0; }
   .settings-main .sr-label { line-height: 1.4; }
-  .settings-main .set-grid { padding: 8px 14px 16px; }
+  .settings-main .set-grid { padding: 8px 14px 12px; }
 }
 
 /* 云同步页：把状态、连接信息和操作并排组织，减少长表单带来的空洞感。 */

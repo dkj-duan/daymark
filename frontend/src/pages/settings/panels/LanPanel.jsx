@@ -37,6 +37,10 @@ export default function LanPanel({ lan, setLan }) {
         desc="同一网络下把文件直接推给另一台电脑；服务默认关闭，不用就不占端口"
       />
       <SettingRows>
+        {editing && <div className="settings-edit-actions">
+          <span>连接参数</span>
+          <Button size="small" onClick={() => setEditing(false)}>完成</Button>
+        </div>}
         {editing ? (
           <>
             <SettingRow label="设备名称" hint="对方配对时看到的就是这个名字，默认取电脑名">
@@ -55,9 +59,6 @@ export default function LanPanel({ lan, setLan }) {
               <Input className="w-num" placeholder="45301" maxLength={5}
                 value={lan.port ?? ''}
                 onChange={(e) => setLan({ port: e.target.value.replace(/\D/g, '') })} />
-            </SettingRow>
-            <SettingRow label="编辑状态">
-              <Button size="small" onClick={() => setEditing(false)}>完成</Button>
             </SettingRow>
           </>
         ) : (
