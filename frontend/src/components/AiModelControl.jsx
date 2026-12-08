@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { App as AntApp, AutoComplete, Button, Input, Modal, Popover, Select, Space, Switch } from 'antd';
-import { RobotOutlined, SettingOutlined } from '@ant-design/icons';
+import { RobotOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { formatTokenCount } from '../lib/aiModelTokens.js';
 
@@ -364,7 +364,7 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
   );
 
   const trigger = (
-    <Button size="small" icon={<SettingOutlined />} loading={saving}
+    <Button size="small" loading={saving}
       onClick={useDialog ? () => setOpen(true) : undefined}>
       <Space size={4}><RobotOutlined />{buttonLabel || label}</Space>
     </Button>

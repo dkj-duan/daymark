@@ -3,7 +3,7 @@ import { App as AntApp, Button, DatePicker, Input, Modal, Select, Space, Tag, To
 import dayjs from 'dayjs';
 import {
   AppstoreOutlined, CloudServerOutlined, GithubOutlined, HistoryOutlined, ReloadOutlined,
-  RobotOutlined, SearchOutlined, StarFilled, StarOutlined, ThunderboltOutlined, ToolOutlined,
+  RobotOutlined, SearchOutlined, StarFilled, StarOutlined, ToolOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
@@ -78,7 +78,7 @@ function AiSearchEmpty({ onPick, recent, onClearRecent }) {
   return (
     <div className="trend-ai-empty">
       <div className="trend-ai-lead">
-        <span className="trend-ai-lead-ico"><ThunderboltOutlined /></span>
+        <span className="trend-ai-lead-ico"><RobotOutlined /></span>
         <div>
           <h3>不用先想关键词</h3>
           <p>说清楚用途、语言或场景，AI 会翻译成 GitHub 检索条件（主题 / 语言 / 星标），再挑出值得看的项目。</p>
@@ -159,7 +159,7 @@ function RepoCard({ it, index, fav, onToggleFav, aiBusy, onAi, extraTags = null,
               <Button
                 size="small"
                 className="trend-ai-btn"
-                icon={<ThunderboltOutlined />}
+                icon={<RobotOutlined />}
                 loading={aiBusy}
                 onClick={onAi}
               >
@@ -526,7 +526,7 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
               onPressEnter={runAiSearch}
               allowClear
             />
-            <Button type="primary" icon={<ThunderboltOutlined />}
+            <Button type="primary" icon={<RobotOutlined />}
                     loading={aiSearching} onClick={runAiSearch}>
               AI 找项目
             </Button>

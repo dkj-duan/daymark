@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button } from 'antd';
-import { BulbOutlined, CompressOutlined, ExpandOutlined, FolderOpenOutlined, SearchOutlined } from '@ant-design/icons';
+import { CompressOutlined, ExpandOutlined, FolderOpenOutlined, RobotOutlined, SearchOutlined } from '@ant-design/icons';
 
 export default function TerminalWorkspaceToolbar({ focused, onFocusToggle, searching, onSearch, onFiles, onAi }) {
   return (
@@ -9,7 +9,7 @@ export default function TerminalWorkspaceToolbar({ focused, onFocusToggle, searc
         aria-label="打开终端搜索" aria-expanded={searching} onClick={onSearch} />
       <Button size="small" type="text" icon={<FolderOpenOutlined />} title="打开远程文件"
         aria-label="打开远程文件" onClick={onFiles} />
-      {onAi && <Button size="small" type="text" icon={<BulbOutlined />} title="AI 运维助手"
+      {onAi && <Button size="small" type="text" icon={<RobotOutlined />} title="AI 运维助手"
         aria-label="AI 运维助手" onClick={onAi} />}
       <Button size="small" type="text" icon={focused ? <CompressOutlined /> : <ExpandOutlined />}
         aria-label={focused ? '退出终端专注' : '终端专注模式'} aria-pressed={focused}

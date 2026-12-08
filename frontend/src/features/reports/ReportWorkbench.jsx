@@ -3,7 +3,6 @@ import { App as AntApp, DatePicker, Tag, Tooltip } from 'antd';
 import {
   CopyOutlined, FileTextOutlined, LeftOutlined, MailOutlined,
   ReloadOutlined, RightOutlined, RobotOutlined, SendOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 import { Markdown } from '../../lib/markdown.jsx';
@@ -366,7 +365,7 @@ export default function ReportWorkbench({
                 onClick={onRefineToggle}
                 aria-pressed={refineOpen}
               >
-                <ThunderboltOutlined />
+                <RobotOutlined />
                 <span>精修</span>
               </button>
             </Tooltip>

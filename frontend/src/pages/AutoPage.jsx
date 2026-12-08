@@ -24,7 +24,7 @@ import dayjs from 'dayjs';
 import {
   ArrowLeftOutlined, ArrowUpOutlined, ClockCircleOutlined, CloseOutlined,
   DeleteOutlined, DownOutlined, HistoryOutlined, MoreOutlined,
-  PlayCircleOutlined, PlusOutlined, RedoOutlined, ReloadOutlined,
+  PlayCircleOutlined, PlusOutlined, RedoOutlined, ReloadOutlined, RobotOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
@@ -1155,7 +1155,7 @@ export default function AutoPage({ route }) {
           <div className={`auto-dock${chatFolded ? ' is-folded' : ''}`}>
             <div className="auto-aibar">
               <div className="auto-aibar-head">
-                <span className="auto-aibar-badge"><ThunderboltOutlined /></span>
+                <span className="auto-aibar-badge"><RobotOutlined /></span>
                 <span className="auto-aibar-title">AI 编排</span>
                 {chatMsgs.length > 0 && (
                   <span className="auto-aibar-count">{chatMsgs.length} 条对话</span>
@@ -1207,7 +1207,7 @@ export default function AutoPage({ route }) {
                     <div key={index}
                       className={`auto-chat-msg ${m.role}${m.isErr ? ' is-err' : ''}`}>
                       {m.role === 'assistant' && (
-                        <span className="auto-chat-ava"><ThunderboltOutlined /></span>
+                        <span className="auto-chat-ava"><RobotOutlined /></span>
                       )}
                       {m.role === 'assistant' ? (
                         // AI 回复走全站共用 Markdown 渲染（**加粗**/列表/代码不再裸露）；
@@ -1229,7 +1229,7 @@ export default function AutoPage({ route }) {
                   ))}
                   {chatBusy && (
                     <div className="auto-chat-msg assistant pending">
-                      <span className="auto-chat-ava"><ThunderboltOutlined /></span>
+                      <span className="auto-chat-ava"><RobotOutlined /></span>
                       <span className="auto-chat-bubble">
                         {chatThink ? (
                           // 思考过程流式展示（默认折叠，点开看灰字原文）
@@ -1279,7 +1279,7 @@ export default function AutoPage({ route }) {
                 />
               </div>
               <div className="auto-aibar-foot">
-                <Button size="small" icon={<ThunderboltOutlined />} disabled={chatBusy}
+                <Button size="small" icon={<RobotOutlined />} disabled={chatBusy}
                         onClick={startExecute}
                         title="让 AI 立即按讨论好的方案提交完整流程图（自动试跑）">
                   开始执行
@@ -1296,7 +1296,7 @@ export default function AutoPage({ route }) {
 
             <button type="button" className="auto-aibar-collapsed" onClick={toggleFold}
                     title={chatBusy ? '正在编排…' : '展开 AI 编排对话'}>
-              <ThunderboltOutlined className="auto-aibar-ico" />
+              <RobotOutlined className="auto-aibar-ico" />
               AI 编排{chatBusy ? ' · 正在编排'
                 : (chatMsgs.length ? ` · ${chatMsgs.length} 条对话` : '')}
               {chatBusy && <i className="auto-aibar-dot" />}

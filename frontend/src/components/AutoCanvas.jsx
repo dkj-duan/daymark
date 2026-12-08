@@ -36,6 +36,7 @@ import {
   MinusOutlined,
   NodeIndexOutlined,
   PlusOutlined,
+  RobotOutlined,
   SaveOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -47,7 +48,7 @@ const MAX_ZOOM = 1.8;
 
 const ICONS = {
   database: <DatabaseOutlined />,
-  sparkles: <ThunderboltOutlined />,
+  sparkles: <RobotOutlined />,
   terminal: <CodeOutlined />,
   function: <FunctionOutlined />,
   branch: <NodeIndexOutlined />,

@@ -16,7 +16,7 @@ import {
 import {
   CloseOutlined, CodeOutlined, DatabaseOutlined, DeleteOutlined,
   FolderOpenOutlined, FunctionOutlined, NodeIndexOutlined,
-  PlayCircleOutlined, ThunderboltOutlined,
+  PlayCircleOutlined, RobotOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import AutoResult from './AutoResult.jsx';
@@ -32,7 +32,7 @@ const TONE = {
 
 const TYPE_ICON = {
   database: <DatabaseOutlined />,
-  sparkles: <ThunderboltOutlined />,
+  sparkles: <RobotOutlined />,
   terminal: <CodeOutlined />,
   function: <FunctionOutlined />,
   branch: <NodeIndexOutlined />,
@@ -452,7 +452,7 @@ export default function AutoNodePanel({
         {/* AI 帮你写：一句话生成本节点参数（带上级卡片上下文） */}
         <div className="auto-aibox">
           <div className="auto-aibox-head">
-            <ThunderboltOutlined className="auto-aibox-ico" />
+            <RobotOutlined className="auto-aibox-ico" />
             <span className="auto-aibox-title">AI 帮你写</span>
             <span className="auto-aibox-sub">一句话生成参数</span>
           </div>
