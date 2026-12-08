@@ -861,7 +861,10 @@ html[data-theme="dark"] .hotkey-row {
   font-size: 11px;
 }
 .settings-main :where(.ant-input, .ant-input-affix-wrapper, .ant-select-selector,
-  .ant-input-number, .ant-picker, .set-block-area) { border-radius: 10px !important; }
+  .ant-input-number, .ant-picker, .set-block-area) { border-radius: 7px !important; }
+.settings-main :where(.ant-input, .ant-input-affix-wrapper, .ant-select-selector,
+  .ant-input-number, .ant-picker) { min-height: 34px; }
+.settings-main :where(.ant-input, .ant-input-affix-wrapper) { line-height: 1.45; }
 .settings-main :where(.ant-input, .ant-input-affix-wrapper, .ant-select-selector,
   .ant-input-number, .ant-picker, .set-block-area):focus-within {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
@@ -895,20 +898,118 @@ html[data-theme="dark"] .hotkey-row {
   .settings-main .set-grid { padding: 8px 14px 12px; }
 }
 
-/* 云同步页：把状态、连接信息和操作并排组织，减少长表单带来的空洞感。 */
+/* 分类型设置页：每个页面按功能分区，每项独立成卡，编辑态沿用相同的信息层级。 */
+.settings-section {
+  margin: 15px 20px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.settings-section + .settings-section { margin-top: 18px; padding-top: 0; border-top: 0; }
+.settings-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 3px; }
+.settings-section-head h3 { margin: 0; color: var(--text); font-size: 13px; font-weight: 650; }
+.settings-section-head p { margin: 3px 0 0; color: var(--text3); font-size: 11px; line-height: 1.45; }
+.settings-section-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+.settings-tile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, min(48%, 360px));
+  min-width: 0;
+  align-items: center;
+  gap: 12px 18px;
+  padding: 9px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.settings-tile.wide { grid-column: 1 / -1; }
+.settings-tile-head { display: grid; gap: 3px; min-width: 0; grid-column: 1; }
+.settings-tile-head b { color: var(--text2); font-size: 12px; font-weight: 650; }
+.settings-tile-head span { color: var(--text3); font-size: 11px; line-height: 1.45; }
+.settings-tile-control { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; grid-column: 2; grid-row: 1; }
+.settings-tile-control > .ant-input,
+.settings-tile-control > .ant-input-affix-wrapper,
+.settings-tile-control > .ant-select { min-width: 0; max-width: 100%; }
+.settings-tile-control > .ant-switch { flex: none; }
+.settings-tile-control > .ant-select:not(.w-full):not(.w-lg):not(.w-md):not(.w-sm) { width: 220px; max-width: 100%; }
+.settings-tile.wide { grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 11px 0; }
+.settings-tile.wide .settings-tile-control { grid-column: 1; grid-row: auto; justify-content: flex-start; }
+.settings-tile:not(.wide) .settings-tile-control > :where(.ant-input, .ant-input-affix-wrapper, .ant-select) { width: min(100%, 260px); }
+.settings-choice-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.settings-choice-list > span {
+  padding: 0;
+  color: var(--text2);
+  font-size: 11px;
+}
+.settings-choice-list > span + span::before { content: '·'; margin: 0 8px 0 2px; color: var(--text3); }
+.settings-section-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; padding-top: 2px; }
+.backup-settings-entry { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-section .set-block { margin: 0; padding: 0; border: 0; background: transparent; }
+.settings-section .set-block-head { margin-bottom: 8px; }
+.settings-section .set-template-summary { border: 0; border-radius: 0; background: transparent; }
+.settings-section .set-template-meta { padding: 6px 0; border-bottom: 0; }
+.settings-section .set-template-preview { max-height: 96px; padding: 8px 0; scrollbar-width: none; }
+.settings-section .set-template-preview::-webkit-scrollbar { display: none; }
+.settings-tile .set-preset-row { width: 100%; }
+.settings-tile .settings-config-summary { width: 100%; }
+.settings-section .hotkey-list { gap: 6px; }
+.settings-section .settings-tile.hotkey-list { display: flex; flex-direction: column; }
+.settings-section .hotkey-row { padding: 8px 0; border: 0; border-radius: 0; background: transparent; }
+.hotkey-settings-content > .settings-section { margin: 0 20px; }
+.hotkey-settings-content > .settings-section .settings-section-grid { grid-template-columns: minmax(0, 1fr); }
+.reports-settings-kindbar { margin: 8px 20px 0; }
+.settings-tile .notify-test { padding: 0; border: 0; background: transparent; }
+.settings-tile .webhook-list { width: 100%; }
+.settings-section .webhook-row-summary { border-radius: 0; border-top: 0; }
+.settings-section .webhook-row,
+.settings-section .webhook-row-summary { border: 0; border-radius: 0; background: transparent; padding-inline: 0; }
+.settings-section .settings-config-summary > div { border-bottom: 0; }
+.settings-tile.notify-test { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 8px 0; border: 0; background: transparent; }
+.llm-settings-section .settings-section-grid { grid-template-columns: minmax(0, 1fr); }
+.llm-settings-section .llm-connections-layout { grid-column: 1 / -1; margin: 0; }
+.llm-connections-layout { border: 0; border-radius: 0; background: transparent; }
+.llm-connection-list { border-right: 0; background: transparent; padding-inline: 0; }
+.llm-connection-option { border: 0; border-radius: 8px; background: transparent; }
+.llm-connection-option.selected { border: 0; box-shadow: none; background: color-mix(in srgb, var(--primary) 8%, var(--card)); }
+.llm-form { padding: 12px 0 12px 14px; }
+.llm-form-head { border-bottom: 0; }
+.llm-connection-summary { padding: 0; border: 0; border-radius: 0; background: transparent; }
+.llm-connection-summary > div { border-bottom: 0; }
+.llm-model-row { padding: 10px 0; border: 0; border-radius: 0; background: transparent; }
+.llm-model-list { gap: 0; }
+.llm-model-row + .llm-model-row { border-top: 0; }
+.sync-toggle-row { border-bottom: 0; }
+.sync-last-status { background: transparent; }
+.sync-card-head .sync-state,
+.sync-section-head .sync-count { border-radius: 5px; }
+.llm-editing-caption,
+.llm-catalog-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin: 0 0 8px; }
+.llm-editing-caption b,
+.llm-catalog-head b { color: var(--text); font-size: 12px; font-weight: 650; }
+.llm-editing-caption span,
+.llm-catalog-head span { color: var(--text3); font-size: 11px; }
+.llm-connection-editor .set-rows { padding: 4px 0 8px; }
+.llm-connection-editor .set-row { padding: 8px 0; }
+.llm-model-modal .set-rows { padding: 4px 0; }
+.llm-model-modal .set-row { padding: 8px 0; }
+.llm-model-modal .ant-modal-body { max-height: min(72vh, 720px); overflow: auto; scrollbar-width: none; }
+.llm-model-modal .ant-modal-body::-webkit-scrollbar { display: none; }
+.llm-model-modal .ant-modal-body :where(.ant-input, .ant-input-affix-wrapper, .ant-select-selector) { border-radius: 7px !important; }
+
+/* 云同步用分栏组织内容，不再给每个分区重复套卡片边框。 */
 .sync-dashboard,
 .sync-maintenance-grid {
   display: grid;
   grid-template-columns: minmax(220px, .82fr) minmax(0, 1.45fr);
-  gap: 12px;
-  margin: 14px 20px;
+  gap: 24px;
+  margin: 16px 20px;
 }
 .sync-card {
   min-width: 0;
-  padding: 14px 16px;
-  border: 1px solid var(--soft-border, var(--border));
-  border-radius: 12px;
-  background: var(--surface-1, var(--card));
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 .sync-card-head,
 .sync-section-head {
@@ -933,14 +1034,14 @@ html[data-theme="dark"] .hotkey-row {
   font-size: 11px;
 }
 .sync-card-head .sync-state.on { background: var(--primary-weak); color: var(--primary); }
-.sync-toggle-list { margin-top: 10px; }
+.sync-toggle-list { margin-top: 4px; }
 .sync-toggle-row {
   display: flex;
-  min-height: 56px;
+  min-height: 48px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 1px solid var(--soft-border, var(--border));
+  border-bottom: 0;
 }
 .sync-toggle-row > div { display: grid; min-width: 0; gap: 3px; }
 .sync-toggle-row b { color: var(--text2); font-size: 12px; font-weight: 600; }
@@ -967,7 +1068,7 @@ html[data-theme="dark"] .hotkey-row {
   min-width: 0;
   gap: 4px;
   padding: 8px 0;
-  border-bottom: 1px solid var(--soft-border, var(--border));
+  border-bottom: 0;
 }
 .sync-oss-summary > div > span { color: var(--text3); font-size: 11px; }
 .sync-oss-summary > div > b {
@@ -990,16 +1091,16 @@ html[data-theme="dark"] .hotkey-row {
 .sync-oss-editor small { color: var(--text3); font-size: 10px; font-weight: 400; }
 .sync-credentials-field { grid-column: 1 / -1; }
 .sync-credential-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.sync-actions-card { margin: 0 20px 12px; }
-.sync-section-head { margin-bottom: 10px; }
+.sync-actions-card { margin: 18px 20px 12px; padding-top: 14px; border-top: 1px solid var(--soft-border, var(--border)); }
+.sync-section-head { margin-bottom: 8px; }
 .sync-actions-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .sync-last-status {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 18px;
   margin-top: 12px;
-  padding: 9px 10px;
-  border-radius: 8px;
+  padding: 7px 0;
+  border-radius: 0;
   background: var(--soft);
   color: var(--text3);
   font-size: 11px;
@@ -1025,16 +1126,23 @@ html[data-theme="dark"] .hotkey-row {
 .sync-empty-state { padding: 14px 0 2px; color: var(--text3); font-size: 12px; }
 .sync-cleanup-card .ant-btn { margin-top: 10px; }
 @media (max-width: 760px) {
+  .settings-section-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-tile { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .settings-tile-head,
+  .settings-tile-control { grid-column: 1; grid-row: auto; }
+  .settings-tile-control { justify-content: flex-start; }
+  .settings-tile.wide { grid-column: auto; }
   .sync-dashboard,
   .sync-maintenance-grid { grid-template-columns: minmax(0, 1fr); }
   .sync-oss-editor { grid-template-columns: minmax(0, 1fr); }
   .sync-credentials-field { grid-column: auto; }
 }
 @media (max-width: 520px) {
+  .settings-section { margin-inline: 12px; }
   .sync-dashboard,
   .sync-maintenance-grid { margin-inline: 12px; }
   .sync-actions-card { margin-inline: 12px; }
-  .sync-card { padding: 12px; }
+  .sync-card { padding: 0; }
   .sync-oss-summary,
   .sync-credential-editor { grid-template-columns: minmax(0, 1fr); }
   .sync-progress { grid-template-columns: minmax(0, 1fr); gap: 4px; }

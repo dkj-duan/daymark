@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { App, Alert, Button, Checkbox, Input, Modal, Select, Space } from 'antd';
 import { api } from '../../../lib/api.js';
-import { SettingRow } from '../fields.jsx';
 
 export default function BackupSettings() {
   const { message } = App.useApp();
@@ -63,7 +62,7 @@ export default function BackupSettings() {
   };
 
   return (
-    <SettingRow label="本地备份" hint="校验备份中的数据库和文件，可恢复到新的数据目录">
+    <div className="backup-settings-entry">
       <Button size="small" onClick={showBackups}>查看备份</Button>
       <Modal title="本地备份" open={open} onCancel={() => setOpen(false)} closable={!restoring}
         maskClosable={!restoring} footer={null} keyboard={!restoring}>
@@ -98,6 +97,6 @@ export default function BackupSettings() {
           </Space>
         ) : <Alert type="info" message="目前没有本地备份" />}
       </Modal>
-    </SettingRow>
+    </div>
   );
 }

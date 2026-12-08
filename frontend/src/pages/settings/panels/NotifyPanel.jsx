@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { App as AntApp, Button, Input, Select, Switch } from 'antd';
 import { BellOutlined, DeleteOutlined, SendOutlined } from '@ant-design/icons';
 import { WEBHOOK_TYPES } from '../settingsMeta.js';
-import { GroupHead, FieldSwitch, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { FieldSwitch, PanelHead, SettingTile, SettingsSection } from '../fields.jsx';
 import { api } from '../../../lib/api.js';
 
 const CHANNEL_LABELS = { popup: '桌面弹窗', toast: '系统通知', email: '邮件' };
@@ -78,18 +78,17 @@ export default function NotifyPanel({ notify, setNotify, mailPass, passClear }) 
   return (
     <div className="set-panel card">
       <PanelHead icon={<BellOutlined />} color="ico-orange" title="通知渠道" desc="桌面提醒弹窗与 Webhook 推送" />
-      <SettingRows>
-        <SettingRow label="桌面提醒弹窗" hint="待办到点、开发日志、监控异常时在桌面右上角弹出提醒卡片，10 秒自动消失，点击可跳到对应页面（默认开启）">
+      <SettingsSection title="桌面提醒" description="待办、开发日志和监控异常会显示桌面提醒卡片">
+        <SettingTile label="桌面弹窗" description="提醒约 10 秒后自动消失，点击可跳转到对应页面">
           <FieldSwitch
             checked={notify.desktop_popup !== false}
             onChange={(v) => setNotify({ desktop_popup: v })}
-            note="待办的到点提醒走以上渠道：重复任务（每天 / 每周 / 工作日 / 每月）完成时自动滚动到下一次；待办本身的增删改在「待办」页面完成"
           />
-        </SettingRow>
-      </SettingRows>
+        </SettingTile>
+      </SettingsSection>
 
-      <GroupHead title="Webhook" desc="支持钉钉 / 飞书 / 企业微信 / Discord / Slack" />
-      <div className="set-grid set-grid-stack">
+      <SettingsSection title="Webhook 渠道" description="支持钉钉、飞书、企业微信、Discord、Slack 与自定义地址">
+        <div className="settings-tile wide">
         <div className="webhook-list">
           {webhooks.map((w, idx) => (
             editingWebhook === idx ? (
@@ -125,10 +124,11 @@ export default function NotifyPanel({ notify, setNotify, mailPass, passClear }) 
             ＋ 添加 Webhook
           </Button>
         </div>
-      </div>
+        </div>
+      </SettingsSection>
 
-      <GroupHead title="测试通知" desc="按当前页面配置立即发送，改动无需先保存" />
-      <div className="notify-test">
+      <SettingsSection title="发送测试" description="使用当前页面草稿立即发送，无需先保存">
+      <div className="notify-test settings-tile wide">
         <div className="notify-test-main">
           <div className="nt-title">发送一条测试通知</div>
           <div className="nt-desc">
@@ -157,6 +157,7 @@ export default function NotifyPanel({ notify, setNotify, mailPass, passClear }) 
           发送测试通知
         </Button>
       </div>
+      </SettingsSection>
     </div>
   );
 }

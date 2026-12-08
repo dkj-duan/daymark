@@ -6,7 +6,7 @@ import {
 import {
   CloudDownloadOutlined, PlusOutlined, RobotOutlined,
 } from '@ant-design/icons';
-import { GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { PanelHead, SettingRow, SettingRows, SettingsSection } from '../fields.jsx';
 import { api } from '../../../lib/api.js';
 import { formatTokenCount, parseTokenCount } from '../../../lib/aiModelTokens.js';
 
@@ -31,6 +31,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
   const [fetching, setFetching] = useState(false);
   const [modelOpts, setModelOpts] = useState({});   // {连接id: [拉取到的模型名]}
   const [modelDraft, setModelDraft] = useState(null);
+  const [customTokenKey, setCustomTokenKey] = useState(null);
 
   const conns = llm.connections ?? [];
   const sel = conns.find((c) => c.id === selId) || conns[0] || null;
@@ -159,6 +160,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
     const models = [...(sel.models || []).filter((item) => item.id !== model.id), model];
     patchConn(sel.id, { models, ...(!sel.model ? { model: model.id } : {}) });
     setModelDraft(null);
+    setCustomTokenKey(null);
   };
 
   return (
@@ -170,13 +172,9 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
         desc="添加模型厂商连接，登记可用模型与能力；各功能页自行选择模型和推理参数"
       />
 
-      <GroupHead
-        title="模型连接"
-        desc={configured.size
-          ? `已配置厂商：${[...configured].map(providerLabel).join('、')}`
-          : '还没有配置任何厂商的 Key；点下方「添加厂商连接」开始'}
-      />
-
+      <SettingsSection className="llm-settings-section" title="模型连接" description={configured.size
+        ? `已配置厂商：${[...configured].map(providerLabel).join('、')}`
+        : '还没有配置任何厂商的 Key；添加厂商连接后可登记模型能力'}>
       <div className="llm-connections-layout">
         <aside className="llm-connection-list" aria-label="模型厂商连接列表">
           {conns.map((conn) => {
@@ -245,6 +243,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
               </div>
               {isEditingConnection ? (
                 <div className="llm-connection-editor">
+                  <div className="llm-editing-caption"><b>连接参数</b><span>修改后自动保存到当前设置草稿</span></div>
                   <SettingRows>
                     <div className="llm-grid">
                       <SettingRow label="厂商" hint="切换自动填接口与模型">
@@ -324,7 +323,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
                   <div><span>API Key</span><b>{sel.has_key || (sel.api_key || '').trim() ? '已配置 · 已脱敏' : '未配置'}</b></div>
                 </div>
               )}
-              <GroupHead title="模型目录" desc="模型能力和上下文信息会显示在各功能页的模型选择器中" />
+              <div className="llm-catalog-head"><b>模型目录</b><span>模型能力和上下文信息会显示在各功能页的模型选择器中</span></div>
               <div className="llm-model-list">
                 {(sel.models || []).map((model) => (
                   <div className="llm-model-row" key={model.id}>
@@ -370,6 +369,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
           )}
         </section>
       </div>
+      </SettingsSection>
 
       <Modal
         className="llm-model-modal"
@@ -377,8 +377,8 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
         title={modelDraft?.id && (sel.models || []).some((item) => item.id === modelDraft.id)
           ? '编辑模型' : '添加模型'}
         open={!!modelDraft}
-        onCancel={() => setModelDraft(null)}
-        onOk={saveModel}
+          onCancel={() => { setModelDraft(null); setCustomTokenKey(null); }}
+          onOk={saveModel}
         okText="保存模型"
         destroyOnClose
       >
@@ -408,25 +408,38 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
                 hint: '未填写时沿用功能页的输出设置' },
             ].map(({ key, textKey, label, presets, hint }) => {
               const current = parseTokenCount(modelDraft[textKey] ?? modelDraft[key]);
+              const hasPreset = presets.some(([, presetValue]) => presetValue === current);
+              const isCustom = customTokenKey === key || (current !== null && current > 0 && !hasPreset);
               return (
                 <div className="llm-token-field" key={key}>
                   <span>{label}</span>
-                  <Input value={modelDraft[textKey] ?? formatTokenCount(modelDraft[key])}
-                    aria-label={label}
-                    suffix="tokens" placeholder="自定义"
-                    onChange={(event) => setModelDraft((old) => ({
-                      ...old, [textKey]: event.target.value,
-                    }))} />
                   <div className="llm-token-presets">
                     {presets.map(([presetLabel, value]) => (
                       <Button key={value} size="small" type={current === value ? 'primary' : 'default'}
-                        onClick={() => setModelDraft((old) => ({
-                          ...old, [key]: value, [textKey]: presetLabel,
-                        }))}>
+                        onClick={() => {
+                          setModelDraft((old) => ({ ...old, [key]: value, [textKey]: presetLabel }));
+                          setCustomTokenKey(null);
+                        }}>
                         {presetLabel}
                       </Button>
                     ))}
+                    <Button size="small" type={current === 0 ? 'primary' : 'default'}
+                      onClick={() => {
+                        setModelDraft((old) => ({ ...old, [key]: 0, [textKey]: '' }));
+                        setCustomTokenKey(null);
+                      }}>不设置</Button>
+                    {hasPreset && customTokenKey !== key && (
+                      <Button size="small" onClick={() => setCustomTokenKey(key)}>自定义</Button>
+                    )}
                   </div>
+                  {isCustom && <div className="llm-custom-token">
+                    <Input value={modelDraft[textKey] ?? formatTokenCount(modelDraft[key])}
+                      aria-label={`${label}自定义值`} suffix="tokens" placeholder="例如 200K 或 200000"
+                      onChange={(event) => setModelDraft((old) => ({
+                        ...old, [textKey]: event.target.value,
+                      }))} />
+                    <Button size="small" type="text" onClick={() => setCustomTokenKey(null)}>完成</Button>
+                  </div>}
                   <small>{hint}</small>
                 </div>
               );

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Button, Input } from 'antd';
 import { DeleteOutlined, UploadOutlined, UserOutlined } from '@ant-design/icons';
-import { PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { PanelHead, SettingTile, SettingsSection } from '../fields.jsx';
 
 export default function ProfilePanel({ name, setName, avatarUrl, avatarBusy, avatarInputRef, startAvatarPick, onPickAvatar, removeAvatar }) {
   const [editingName, setEditingName] = useState(false);
@@ -9,8 +9,8 @@ export default function ProfilePanel({ name, setName, avatarUrl, avatarBusy, ava
   return (
     <div className="set-panel card">
       <PanelHead icon={<UserOutlined />} color="ico-blue" title="个人资料" desc="头像与用户名，只保存在本机" />
-      <SettingRows>
-        <SettingRow label="头像" hint="仅保存在本机，展示于侧栏与登录卡片">
+      <SettingsSection title="本机身份" description="头像和名称用于应用内识别，不会上传到云端">
+        <SettingTile label="头像" description="展示在侧栏与登录卡片" wide>
           <div className="profile-avatar-row">
             <div className={`profile-avatar${avatarUrl ? ' has-img' : ''}`}>
               {avatarUrl ? (
@@ -46,11 +46,9 @@ export default function ProfilePanel({ name, setName, avatarUrl, avatarBusy, ava
               onChange={onPickAvatar}
             />
           </div>
-          <div className="sf-note">
-            支持 PNG / JPEG / WebP，最大 20MB；超限会提示且不会上传，过大图片自动转 WebP
-          </div>
-        </SettingRow>
-        <SettingRow label="用户名">
+          <div className="sf-note">支持 PNG / JPEG / WebP，最大 20MB；过大图片自动转 WebP</div>
+        </SettingTile>
+        <SettingTile label="用户名" description="作为没有头像时的图标文字">
           {editingName ? (
             <div className="profile-name-editor">
               <Input autoFocus placeholder="请输入用户名" value={name}
@@ -63,8 +61,8 @@ export default function ProfilePanel({ name, setName, avatarUrl, avatarBusy, ava
               <Button size="small" onClick={() => setEditingName(true)}>编辑</Button>
             </div>
           )}
-        </SettingRow>
-      </SettingRows>
+        </SettingTile>
+      </SettingsSection>
     </div>
   );
 }

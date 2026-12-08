@@ -4,7 +4,7 @@ import { FundProjectionScreenOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { WEEKDAY_OPTIONS } from '../settingsMeta.js';
 import {
-  FieldSwitch, GroupHead, PanelHead, SettingRow, SettingRows, TemplateBlock,
+  FieldSwitch, PanelHead, SettingTile, SettingsSection, TemplateBlock,
 } from '../fields.jsx';
 import {
   ANNUAL_TEMPLATES, MONTHLY_TEMPLATES, QUARTERLY_TEMPLATES, WEEKLY_TEMPLATES,
@@ -57,7 +57,7 @@ export default function ReportsPanel({ report, setReport }) {
         desc="周报 / 月报 / 季报 / 年报各自独立：自动生成、模板、AI 要求互不影响"
       />
 
-      <div className="reports-settings-switch">
+      <div className="reports-settings-switch reports-settings-kindbar">
         <Segmented
           value={kind}
           onChange={setKind}
@@ -66,36 +66,29 @@ export default function ReportsPanel({ report, setReport }) {
         <span className="reports-settings-hint">下面的配置只作用于{row.label}</span>
       </div>
 
-      <GroupHead title="自动生成" desc="邮件推送与 SMTP 是四类共用的；其它配置按类型独立" />
-      <SettingRows>
-        <SettingRow label="生成" hint={row.hint}>
+      <SettingsSection title={`${row.label}计划`} description={row.hint}>
+        <SettingTile label="自动生成" description="错过计划时间后会在下次运行补生成">
           <FieldSwitch checked={report[enabledKey] !== false}
                        onChange={(v) => setReport({ [enabledKey]: v })} />
+        </SettingTile>
+        <SettingTile label="生成时间">
           <span className="sf-unit">{row.fixed}</span>
           {kind === 'weekly' && (
-            <Select
-              className="w-num"
-              value={report.weekly_day ?? 5}
-              options={WEEKDAY_OPTIONS}
-              onChange={(v) => setReport({ weekly_day: v })}
-            />
+            <Select className="w-num" value={report.weekly_day ?? 5} options={WEEKDAY_OPTIONS}
+              onChange={(v) => setReport({ weekly_day: v })} />
           )}
-          <TimePicker
-            className="w-time"
-            allowClear={false}
-            format="HH:mm"
+          <TimePicker className="w-time" allowClear={false} format="HH:mm"
             value={dayjs(report[timeKey] || row.defaultTime, 'HH:mm')}
-            onChange={(v) => v && setReport({ [timeKey]: v.format('HH:mm') })}
-          />
-        </SettingRow>
-        <SettingRow label="邮件推送" hint="生成后自动发送；SMTP 在「邮件」设置">
+            onChange={(v) => v && setReport({ [timeKey]: v.format('HH:mm') })} />
+        </SettingTile>
+        <SettingTile label="邮件推送" description="生成后自动发送；服务器在“邮件”设置中配置">
           <FieldSwitch checked={!!report.email_enabled}
                        onChange={(v) => setReport({ email_enabled: v })} />
-        </SettingRow>
-      </SettingRows>
+        </SettingTile>
+      </SettingsSection>
 
-      <GroupHead title="报告模板" desc={`只作用于${row.label}；留空则用内置模板`} />
-      <div className="set-grid set-grid-stack">
+      <SettingsSection title={`${row.label}模板`} description={`仅作用于${row.label}；留空时使用内置模板`}>
+        <div className="settings-tile wide">
         <TemplateBlock
           key={kind}
           title="模板正文"
@@ -118,7 +111,8 @@ export default function ReportsPanel({ report, setReport }) {
             </>
           )}
         />
-      </div>
+        </div>
+      </SettingsSection>
 
       <div className="set-note reports-settings-note">
         自动报告只包含工作项目 + 未归属项目的手动记录；个人项目需要在报告页手动生成时勾选。

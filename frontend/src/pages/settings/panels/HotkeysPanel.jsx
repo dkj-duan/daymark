@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Switch, Tag } from 'antd';
 import { ThunderboltOutlined } from '@ant-design/icons';
 import { api } from '../../../lib/api.js';
-import { HotkeyRow, PanelHead } from '../fields.jsx';
+import { HotkeyRow, PanelHead, SettingsSection } from '../fields.jsx';
 
 /* 热键实际注册状态：注册失败的会自动重试，这里只负责把现状亮出来 */
 function useHotkeyStatus() {
@@ -47,10 +47,10 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
   return (
     <div className="set-panel card">
       <PanelHead icon={<ThunderboltOutlined />} color="ico-green" title="全局热键" desc="任意界面唤起主面板、命令面板与各功能小窗" />
-      {/* 热键表是块级表单（每个键位带录制框），保持列表形态，不拆成 SettingRow */}
-      <div className="set-grid set-grid-stack">
+      <div className="set-grid set-grid-stack hotkey-settings-content">
         <HotkeyStatusBar hotkeys={hotkeys} />
-        <div className="hotkey-list">
+        <SettingsSection title="应用与记录" description="主窗口、命令搜索、速记与剪贴板入口">
+        <div className="settings-tile wide hotkey-list">
           <HotkeyRow
             label="呼出主面板"
             hint="任意界面显示/置顶日迹主窗口（默认 Ctrl+Alt+H）"
@@ -91,6 +91,10 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
             onEnabled={(v) => applyHotkeyChange('clipboard', { hotkey_enabled: v })}
             onCombo={(v) => applyHotkeyChange('clipboard', { hotkey: v })}
           />
+        </div>
+        </SettingsSection>
+        <SettingsSection title="截图与录制" description="快速采集当前屏幕内容">
+        <div className="settings-tile wide hotkey-list">
           <HotkeyRow
             label="自由截图"
             hint="全屏框选截图，可钉到桌面或识别文字（默认 Ctrl+Shift+S）"
@@ -111,6 +115,10 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
             onEnabled={(v) => applyHotkeyChange('record', { record_hotkey_enabled: v })}
             onCombo={(v) => applyHotkeyChange('record', { record_hotkey: v })}
           />
+        </div>
+        </SettingsSection>
+        <SettingsSection title="快捷工具窗" description="待办、SSH、IP 与文件工具；小窗热键需要桌面端运行">
+        <div className="settings-tile wide hotkey-list">
           <HotkeyRow
             label="今日待办"
             hint="呼出待办小窗，快速记录与勾选"
@@ -170,6 +178,7 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
             </div>
           </div>
         </div>
+        </SettingsSection>
         <div className="sf-note">
           支持组合键 / 单键 / 双击修饰键。改动后立即保存并生效，无需点击「保存设置」，重启桌面端也会保留；小窗需在桌面端运行。
         </div>

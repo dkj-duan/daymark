@@ -3,7 +3,7 @@ import { Button, Input, TimePicker } from 'antd';
 import { GithubOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../../../lib/api.js';
-import { FieldSwitch, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { FieldSwitch, PanelHead, SettingTile, SettingsSection } from '../fields.jsx';
 
 /** GitHub 热榜的授权与每日快照设置；热榜 AI 模型配置留在热榜页面。 */
 export default function GithubSettingsPanel({
@@ -75,8 +75,8 @@ export default function GithubSettingsPanel({
     <div className="set-panel card ai-panel">
       <PanelHead icon={<GithubOutlined />} color="ico-blue" title="GitHub 热榜"
         desc="配置公开榜单请求配额与每日快照；AI 模型在热榜页面选择" />
-      <SettingRows>
-        <SettingRow label="一键授权" hint="使用 GitHub 官方设备授权，只申请公开读权限">
+      <SettingsSection title="GitHub 授权" description="官方设备授权只申请公开读取权限，可提高榜单请求配额">
+        <SettingTile label="设备授权" description="浏览器确认后自动保存 Token" wide>
           <div className="llm-inline">
             <Button type={auth ? 'default' : 'primary'} danger={!!auth}
               loading={authBusy && !auth}
@@ -87,8 +87,8 @@ export default function GithubSettingsPanel({
               target="_blank" rel="noreferrer">打开授权页</a></span>}
           </div>
           {authMessage && <div className="sf-note">{authMessage}</div>}
-        </SettingRow>
-        <SettingRow label="抓取提额" hint={hasToken
+        </SettingTile>
+        <SettingTile label="访问 Token" description={hasToken
           ? '已保存，留空不修改；「清除」删除已存 Token'
           : '可手动粘贴 Token；一键授权后无需填写'}>
           {editingToken ? (
@@ -105,14 +105,16 @@ export default function GithubSettingsPanel({
               <Button size="small" onClick={() => setEditingToken(true)}>编辑 Token</Button>
             </div>
           )}
-        </SettingRow>
-        <SettingRow label="每日落榜" hint="每日快照用于计算榜单变化；错过时刻后会在下次运行补抓">
+        </SettingTile>
+      </SettingsSection>
+      <SettingsSection title="每日快照" description="用于计算榜单变化；错过时刻后会在下次运行补抓">
+        <SettingTile label="自动抓取">
           <FieldSwitch checked={autoFetch !== false} onChange={(value) => setAutoFetch?.(value)} />
           <TimePicker className="w-time" allowClear={false} format="HH:mm"
             value={dayjs(fetchTime || '09:00', 'HH:mm')}
             onChange={(value) => value && setFetchTime?.(value.format('HH:mm'))} />
-        </SettingRow>
-      </SettingRows>
+        </SettingTile>
+      </SettingsSection>
     </div>
   );
 }

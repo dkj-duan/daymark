@@ -34,6 +34,34 @@ function SettingRows({ children }) {
   return <div className="set-rows">{children}</div>;
 }
 
+function SettingsSection({ title, description, children, className = '' }) {
+  return (
+    <section className={`settings-section${className ? ` ${className}` : ''}`}>
+      {(title || description) && (
+        <header className="settings-section-head">
+          <div>
+            {title && <h3>{title}</h3>}
+            {description && <p>{description}</p>}
+          </div>
+        </header>
+      )}
+      <div className="settings-section-grid">{children}</div>
+    </section>
+  );
+}
+
+function SettingTile({ label, description, children, wide = false, className = '' }) {
+  return (
+    <article className={`settings-tile${wide ? ' wide' : ''}${className ? ` ${className}` : ''}`}>
+      <header className="settings-tile-head">
+        <b>{label}</b>
+        {description && <span>{description}</span>}
+      </header>
+      <div className="settings-tile-control">{children}</div>
+    </article>
+  );
+}
+
 /** 固定范围优先选预设；只有选「自定义」后才展开数字编辑器。 */
 function PresetNumber({ value, options, onChange, min, max, step = 1, suffix = '', disabled = false }) {
   const [editing, setEditing] = useState(false);
@@ -230,4 +258,5 @@ function TemplateBlock({
 export {
   Field, FieldSwitch, PanelHead, GroupHead, HotkeyRow,
   PresetChips, PresetNumber, TemplateBlock, SettingRow, SettingRows,
+  SettingsSection, SettingTile,
 };

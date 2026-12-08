@@ -153,7 +153,7 @@
   .ant-input, .ant-input-affix-wrapper, .ant-select-selector,
   .ant-input-number, .ant-picker, .set-block-area
 ) {
-  border-radius: 8px !important;
+  border-radius: 7px !important;
 }
 
 .settings-about-dialog-settings .settings-main .ant-input-affix-wrapper .ant-input {

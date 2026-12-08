@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
 import { Button, Input } from 'antd';
 import { LockOutlined } from '@ant-design/icons';
-import { PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { PanelHead, SettingTile, SettingsSection } from '../fields.jsx';
 
 export default function SecurityPanel({ uiPasswordSet, uiPass, setUiPass, clearPassword }) {
   const [editing, setEditing] = useState(false);
   return (
     <div className="set-panel card">
       <PanelHead icon={<LockOutlined />} color="ico-red" title="安全" desc="访问密码与会话" />
-      <SettingRows>
-        <SettingRow label="访问密码">
+      <SettingsSection title="本地访问保护" description="访问密码仅在本机验证，密码不会回显">
+        <SettingTile label="访问密码" description={uiPasswordSet ? '已设置访问密码' : '未设置访问密码'}>
           {editing ? (
             <div className="llm-inline">
               <Input.Password className="llm-inline-main"
@@ -26,8 +26,8 @@ export default function SecurityPanel({ uiPasswordSet, uiPass, setUiPass, clearP
               </Button>
             </div>
           )}
-        </SettingRow>
-      </SettingRows>
+        </SettingTile>
+      </SettingsSection>
     </div>
   );
 }

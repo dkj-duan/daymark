@@ -2,7 +2,7 @@ import React from 'react';
 import { TimePicker } from 'antd';
 import dayjs from 'dayjs';
 import { CalendarOutlined } from '@ant-design/icons';
-import { PanelHead, PresetChips, SettingRow, SettingRows } from '../fields.jsx';
+import { PanelHead, PresetChips, SettingTile, SettingsSection } from '../fields.jsx';
 import { TIME_PRESETS } from '../reportPresets.js';
 
 /** 日报：只负责「每天几点汇总入库」，正文结构固定。 */
@@ -15,8 +15,8 @@ export default function DailyPanel({ report, setReport }) {
         title="日报"
         desc="每天到点把当天记录汇总入库 · 正文结构固定"
       />
-      <SettingRows>
-        <SettingRow label="生成" hint="汇总工作记录、Git 提交与完成待办">
+      <SettingsSection title="自动入库" description="日报固定汇总当天内容，不调用 AI 改写">
+        <SettingTile label="生成时间" description="每天在所选时间汇总工作记录并写入日报">
           <span className="sf-unit">每天</span>
           <TimePicker
             className="w-time"
@@ -31,13 +31,17 @@ export default function DailyPanel({ report, setReport }) {
             activeKey={report.daily_time || '22:00'}
             onPick={(t) => setReport({ daily_time: t.value })}
           />
-        </SettingRow>
-        <SettingRow label="入库结构" hint="AI 不改写日报；长文用开发日志，周期总结用报告">
-          <div className="set-readonly">
-            今日工作 · 代码提交 · 完成待办 · 服务运行情况
+        </SettingTile>
+      </SettingsSection>
+      <SettingsSection title="日报内容" description="入库章节由系统固定整理，保持每天结构一致">
+        <SettingTile label="汇总来源" description="不改变原始记录，生成后可在日报页面继续查看">
+          <div className="settings-choice-list">
+            {['今日工作', '代码提交', '完成待办', '服务运行情况'].map((item) => (
+              <span key={item}>{item}</span>
+            ))}
           </div>
-        </SettingRow>
-      </SettingRows>
+        </SettingTile>
+      </SettingsSection>
     </div>
   );
 }

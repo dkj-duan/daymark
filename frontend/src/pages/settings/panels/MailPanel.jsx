@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { AutoComplete, Button, Input, Segmented, Switch } from 'antd';
 import { MailOutlined } from '@ant-design/icons';
-import { PanelHead, PresetNumber, SettingRow, SettingRows } from '../fields.jsx';
+import { PanelHead, PresetNumber, SettingTile, SettingsSection } from '../fields.jsx';
 
 const SMTP_PRESETS = [
   { value: 'smtp.qq.com', label: 'QQ 邮箱 · SSL 465', port: 465, ssl: true },
@@ -16,17 +16,15 @@ export default function MailPanel({ mail, setMail, mailPass, passClear, onPassCh
   return (
     <div className="set-panel card">
       <PanelHead icon={<MailOutlined />} color="ico-orange" title="邮件（SMTP）" desc="异常告警与日报/周报推送共用这一套配置" />
-      <SettingRows>
-        <SettingRow label="启用邮件">
+      <SettingsSection title="发送开关" description="异常告警与日报、周期报告共用此邮件通道">
+        <SettingTile label="邮件发送" description={mail.enabled ? '邮件通道已启用' : '邮件通道已关闭'}>
           <Switch checked={!!mail.enabled} onChange={(v) => setMail({ enabled: v })} />
-        </SettingRow>
-        {editing && <div className="settings-edit-actions">
-          <span>邮件服务器与收件人配置</span>
-          <Button size="small" onClick={() => setEditing(false)}>完成</Button>
-        </div>}
+        </SettingTile>
+      </SettingsSection>
+      <SettingsSection title="邮件连接" description="选择常用服务商会填入服务器预设，账号与密码需使用邮箱授权码">
         {editing ? (
           <>
-            <SettingRow label="SMTP 服务器" hint="选择常用邮箱会自动填入服务器、端口和加密方式">
+            <SettingTile label="SMTP 服务器" description="可选预设服务商，也可输入自定义地址">
               <AutoComplete
                 className="w-lg"
                 options={SMTP_PRESETS.map(({ value, label }) => ({ value, label }))}
@@ -38,26 +36,26 @@ export default function MailPanel({ mail, setMail, mailPass, passClear, onPassCh
                   if (preset) setMail({ host: preset.value, port: preset.port, ssl: preset.ssl });
                 }}
               />
-            </SettingRow>
-            <SettingRow label="端口">
+            </SettingTile>
+            <SettingTile label="端口">
               <PresetNumber value={mail.port ?? 465} min={1} max={65535}
                 options={[25, 465, 587, 2525].map((port) => ({ value: port, label: String(port) }))}
                 onChange={(value) => setMail({ port: value })} />
-            </SettingRow>
-            <SettingRow label="连接加密" hint="选择常用方式会同步切换默认端口">
+            </SettingTile>
+            <SettingTile label="连接加密" description="切换加密方式时同步更新常用端口">
               <Segmented
                 value={(mail.ssl ?? Number(mail.port ?? 465) === 465) ? 'ssl' : 'starttls'}
                 options={[{ label: 'SSL · 465', value: 'ssl' }, { label: 'STARTTLS · 587', value: 'starttls' }]}
                 onChange={(value) => setMail({ ssl: value === 'ssl', port: value === 'ssl' ? 465 : 587 })}
               />
-            </SettingRow>
-            <SettingRow label="账号">
+            </SettingTile>
+            <SettingTile label="账号">
               <Input placeholder="例如 user@example.com" value={mail.user}
                 onChange={(e) => setMail({ user: e.target.value })} />
-            </SettingRow>
-            <SettingRow
+            </SettingTile>
+            <SettingTile
               label="密码"
-              hint={passClear ? '保存后将清除已存密码；输入新密码即撤销'
+              description={passClear ? '保存后将清除已存密码；输入新密码即撤销'
                 : mail.has_password ? '已保存，留空不修改；「清除」删除已存密码'
                 : '仅保存在本机'}
             >
@@ -74,14 +72,15 @@ export default function MailPanel({ mail, setMail, mailPass, passClear, onPassCh
                   </Button>
                 )}
               </div>
-            </SettingRow>
-            <SettingRow label="收件人" hint="多个地址用逗号分隔">
+            </SettingTile>
+            <SettingTile label="收件人" description="多个地址用逗号分隔">
               <Input placeholder="例如 a@x.com, b@x.com" value={mail.to}
                 onChange={(e) => setMail({ to: e.target.value })} />
-            </SettingRow>
+            </SettingTile>
+            <div className="settings-section-actions"><Button size="small" onClick={() => setEditing(false)}>完成编辑</Button></div>
           </>
         ) : (
-          <SettingRow label="邮件配置">
+          <SettingTile label="已保存配置" description="密码只显示配置状态，不会回显">
             <div className="settings-config-summary">
               <div><span>服务器</span><b>{mail.host || '未设置'}</b></div>
               <div><span>账号</span><b>{mail.user || '未设置'}</b></div>
@@ -90,9 +89,9 @@ export default function MailPanel({ mail, setMail, mailPass, passClear, onPassCh
               <div><span>收件人</span><b>{mail.to || '未设置'}</b></div>
               <Button size="small" onClick={() => setEditing(true)}>编辑邮件配置</Button>
             </div>
-          </SettingRow>
+          </SettingTile>
         )}
-      </SettingRows>
+      </SettingsSection>
     </div>
   );
 }

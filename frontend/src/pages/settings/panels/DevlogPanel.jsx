@@ -3,7 +3,7 @@ import { Button, TimePicker } from 'antd';
 import { BookOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
-  FieldSwitch, GroupHead, PanelHead, SettingRow, SettingRows, TemplateBlock,
+  FieldSwitch, PanelHead, SettingTile, SettingsSection, TemplateBlock,
 } from '../fields.jsx';
 import { DEVLOG_DRAFT_PRESETS } from '../devlogPresets.js';
 
@@ -25,9 +25,8 @@ export default function DevlogPanel({ devlog, setDevlog }) {
         desc="按天成文的长篇日志；提醒和草稿骨架在此设置，模型与写作参数在开发日志页面配置"
       />
 
-      <GroupHead title="提醒与草稿" desc="到点提醒走「通知渠道」；草稿骨架不调模型" />
-      <SettingRows>
-        <SettingRow label="到点提醒" hint="当天还没写就提醒（走「通知渠道」）">
+      <SettingsSection title="每日提醒" description="提醒经由通知渠道发送；自动草稿只使用下方模板，不调用模型">
+        <SettingTile label="提醒时间" description="当天还没写开发日志时提醒">
           <FieldSwitch checked={devlog.enabled !== false}
                        onChange={(v) => setDevlog({ enabled: v })} />
           <TimePicker
@@ -37,13 +36,14 @@ export default function DevlogPanel({ devlog, setDevlog }) {
             value={dayjs(devlog.time || '18:00:00', 'HH:mm:ss')}
             onChange={(v) => v && setDevlog({ time: v.format('HH:mm:ss') })}
           />
-        </SettingRow>
-        <SettingRow label="自动草稿" hint="提醒时若当天为空，先按「草稿骨架」出一版">
+        </SettingTile>
+        <SettingTile label="自动草稿" description="提醒时若当天为空，先按草稿骨架生成一版">
           <FieldSwitch checked={!!devlog.auto_generate}
                        onChange={(v) => setDevlog({ auto_generate: v })} />
-        </SettingRow>
-      </SettingRows>
-      <div className="set-grid set-grid-stack">
+        </SettingTile>
+      </SettingsSection>
+      <SettingsSection title="草稿模板" description="模板只负责章节骨架，可选择预设后再编辑" >
+        <div className="settings-tile wide">
         <TemplateBlock
           title="草稿骨架"
           hint={`占位符：${draftPh}`}
@@ -65,7 +65,8 @@ export default function DevlogPanel({ devlog, setDevlog }) {
             </>
           )}
         />
-      </div>
+        </div>
+      </SettingsSection>
 
     </div>
   );
