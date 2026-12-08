@@ -611,11 +611,11 @@ export default function SshSftpPanel({
             ],
             onClick: ({ key }) => (key === 'files' ? onUploadFiles : onUploadFolder)(),
           }}>
-            <Button type="primary" icon={<UploadOutlined />} disabled={!canAct}>
+            <Button size="small" type="primary" icon={<UploadOutlined />} disabled={!canAct}>
               上传 <DownOutlined />
             </Button>
           </Dropdown>
-          <Button icon={<DownloadOutlined />} disabled={!selectedEntries.length || !canAct}
+          <Button size="small" icon={<DownloadOutlined />} disabled={!selectedEntries.length || !canAct}
             onClick={() => onDownload(selectedEntries)}>
             下载{selectedEntries.length ? ` ${selectedEntries.length} 项` : ''}
           </Button>

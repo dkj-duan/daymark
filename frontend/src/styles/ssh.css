@@ -1909,8 +1909,8 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   width: 8px; height: 8px; border-radius: 50%; background: var(--green, #16a34a);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--green, #16a34a) 13%, transparent);
 }
-.ssh-transfer-actions { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 7px; padding: 10px 11px; }
-.ssh-transfer-actions .ant-btn { min-width: 0; padding-inline: 8px; font-size: 12px; }
+.ssh-transfer-actions { flex: none; display: flex; align-items: center; gap: 7px; padding: 8px 11px; }
+.ssh-transfer-actions .ant-btn { flex: none; min-width: 0; height: 28px; padding-inline: 9px; font-size: 11px; }
 .ssh-transfer-selection {
   flex: none; min-width: 0; margin: 0 11px 9px; padding: 8px 9px;
   display: flex; align-items: center; gap: 6px; border-radius: 8px;
