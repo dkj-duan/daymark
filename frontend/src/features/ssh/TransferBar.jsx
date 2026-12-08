@@ -26,7 +26,8 @@ function FileProgress({ file }) {
   const state = file.status === 'running' ? '正在传输'
     : file.status === 'done' ? '完成'
       : file.status === 'skipped' ? '已跳过'
-        : file.status === 'error' ? '失败' : '等待中';
+        : file.status === 'error' ? '失败'
+          : file.status === 'cancelled' ? '已取消' : '等待中';
   return (
     <div className={`ssh-transfer-file ${file.status || 'queued'}`} title={file.error || file.name}>
       <div className="ssh-transfer-file-top">
@@ -46,7 +47,9 @@ export default function TransferBar({ job, onCancel }) {
   const running = job?.status === 'running';
   const done = job?.status === 'done';
   const files = Array.isArray(job?.files) ? job.files : [];
-  const fileDone = files.filter((file) => ['done', 'skipped'].includes(file.status)).length;
+  const [visibleCount, setVisibleCount] = useState(40);
+  useEffect(() => { setVisibleCount(40); }, [job?.localId, job?.job_id]);
+  const fileDone = Number(job?.files_done || 0) + Number(job?.files_skipped || 0);
   const totalFiles = job?.files_total || files.length;
   const pct = Math.max(0, Math.min(100, Math.round(job?.percent || 0)));
   const stateLabel = job?.status === 'done' && Number(job?.files_failed || 0) > 0
@@ -92,9 +95,15 @@ export default function TransferBar({ job, onCancel }) {
       <div className={`ssh-transfer-progress ${job.status}`}><i style={{ width: `${queued ? 0 : pct}%` }} /></div>
       {job.error && <div className="ssh-transfer-error">{job.error}</div>}
       <div className="ssh-transfer-files">
-        {files.length ? files.map((file, index) => (
+        {files.length ? files.slice(0, visibleCount).map((file, index) => (
           <FileProgress key={`${file.name}-${index}`} file={file} />
         )) : <div className="ssh-transfer-empty">{queued ? '任务启动后显示文件明细' : '正在准备文件列表…'}</div>}
+        {files.length > visibleCount && (
+          <button type="button" className="ssh-transfer-more"
+            onClick={() => setVisibleCount((count) => count + 40)}>
+            再显示 40 项 · 还剩 {files.length - visibleCount} 项
+          </button>
+        )}
       </div>
     </section>
   );

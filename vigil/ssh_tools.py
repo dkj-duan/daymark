@@ -42,10 +42,12 @@ SSH_EDIT_WATCH_POLL = 1.0              # 轮询本地文件签名的间隔（秒
 # 交互操作（列目录/读文件）优先时，先让上传暂停这么久把 TCP 发送缓冲排空，
 # 小请求才不用排在一整窗数据后面；每次列目录只让路一次，对总吞吐影响很小。
 PRIORITY_IO_DRAIN_SEC = 0.08
+SFTP_PROGRESS_INTERVAL_SEC = 0.2  # 前端每 700ms 轮询一次，回调限到每秒 5 次
 
 
 def _transfer_file_snapshot(items, results, current="", current_bytes=0,
-                            current_total=0, errors=None):
+                            current_total=0, errors=None,
+                            pending_status="queued"):
     """构造传输卡片需要的逐文件状态快照。"""
     result_by_name = {
         str(result.get("rel") or result.get("remote_rel") or ""): result
@@ -67,7 +69,7 @@ def _transfer_file_snapshot(items, results, current="", current_bytes=0,
         status = ("error" if error or (result and result.get("ok") is False)
                   else "skipped" if result and result.get("skipped")
                   else "done" if result else "running" if is_current
-                  else "queued")
+                  else pending_status)
         files.append({
             "name": name,
             "size": int(item.get("size") or 0),
@@ -1243,7 +1245,7 @@ class SshSessionManager:
             file_items = [item for item in items if not item.get("is_dir")]
             total_bytes = sum(it["size"] for it in items if not it.get("is_dir"))
 
-            def _emit(current="", cur_sent=0, cur_total=0):
+            def _emit(current="", cur_sent=0, cur_total=0, file_update=None):
                 if on_update is None:
                     return
                 on_update({
@@ -1255,10 +1257,7 @@ class SshSessionManager:
                     "current": current,
                     "current_bytes": cur_sent,
                     "current_total": cur_total,
-                    "results": list(results),
-                    "errors": list(errors),
-                    "files": _transfer_file_snapshot(
-                        items, results, current, cur_sent, cur_total, errors),
+                    "file_update": file_update,
                 })
 
             _emit()
@@ -1272,11 +1271,24 @@ class SshSessionManager:
                     os.makedirs(local_path, exist_ok=True)
                     continue
                 os.makedirs(os.path.dirname(local_path) or local_dir, exist_ok=True)
+                _emit(rel, 0, it["size"], {
+                    "name": rel, "status": "running", "bytes_done": 0,
+                    "bytes_total": it["size"],
+                })
+                last_progress_at = 0.0
 
                 def _cb(sent, total, _name=rel):
                     if should_stop is not None and should_stop():
                         raise SshError(499, "下载已取消")
-                    _emit(_name, sent, total)
+                    nonlocal last_progress_at
+                    now = time.monotonic()
+                    if now - last_progress_at < SFTP_PROGRESS_INTERVAL_SEC:
+                        return
+                    last_progress_at = now
+                    _emit(_name, sent, total, {
+                        "name": _name, "status": "running",
+                        "bytes_done": sent, "bytes_total": total,
+                    })
 
                 try:
                     sftp.get(it["remote"], local_path,
@@ -1288,19 +1300,27 @@ class SshSessionManager:
                     done_bytes += size
                     session.bytes_in += size
                     results.append({"rel": rel, "path": local_path, "size": size})
-                    _emit()
+                    _emit(file_update={
+                        "name": rel, "status": "done", "bytes_done": size,
+                        "bytes_total": size,
+                    })
                 except SshError:
                     raise
                 except Exception as e:      # noqa: BLE001 - 单个文件失败不影响其余
                     failed += 1
                     errors.append(f"{rel}: {e}")
-                    _emit()
+                    _emit(file_update={
+                        "name": rel, "status": "error", "bytes_done": 0,
+                        "bytes_total": it["size"], "error": str(e),
+                    })
             return {
                 "files_total": len(file_items), "files_done": done,
                 "files_failed": failed, "bytes_total": total_bytes,
                 "bytes_done": done_bytes, "cancelled": cancelled,
                 "results": results, "errors": errors, "local_dir": local_dir,
-                "files": _transfer_file_snapshot(items, results, errors=errors),
+                "files": _transfer_file_snapshot(
+                    items, results, errors=errors,
+                    pending_status="cancelled" if cancelled else "queued"),
             }
         finally:
             sftp.close()
@@ -1663,7 +1683,7 @@ class SshSessionManager:
         errors: list[str] = []
         results: list[dict] = []
 
-        def _emit(current="", cur_sent=0, cur_total=0):
+        def _emit(current="", cur_sent=0, cur_total=0, file_update=None):
             if on_update is None:
                 return
             on_update({
@@ -1676,10 +1696,7 @@ class SshSessionManager:
                 "current": current,
                 "current_bytes": cur_sent,
                 "current_total": cur_total,
-                "results": results[-30:],
-                "errors": errors[-10:],
-                "files": _transfer_file_snapshot(
-                    items, results, current, cur_sent, cur_total),
+                "file_update": file_update,
             })
 
         _emit()
@@ -1687,11 +1704,22 @@ class SshSessionManager:
             if should_stop is not None and should_stop():
                 break
             name = os.path.basename(it["local"])
-            _emit(current=it["remote_rel"], cur_total=it["size"])
+            rel = it["remote_rel"]
+            _emit(current=rel, cur_total=it["size"], file_update={
+                "name": rel, "status": "running", "bytes_done": 0,
+                "bytes_total": it["size"],
+            })
+            last_progress_at = 0.0
 
             def _prog(sent, total, _base=sent_bytes, _it=it):
+                nonlocal last_progress_at
                 if on_update is None:
                     return
+                now = time.monotonic()
+                if now - last_progress_at < SFTP_PROGRESS_INTERVAL_SEC:
+                    return
+                last_progress_at = now
+                current_total = total or _it["size"]
                 on_update({
                     "files_total": len(items),
                     "files_done": done,
@@ -1701,12 +1729,11 @@ class SshSessionManager:
                     "bytes_sent": _base + sent,
                     "current": _it["remote_rel"],
                     "current_bytes": sent,
-                    "current_total": total or _it["size"],
-                    "results": results[-30:],
-                    "errors": errors[-10:],
-                    "files": _transfer_file_snapshot(
-                        items, results, _it["remote_rel"], sent,
-                        total or _it["size"]),
+                    "current_total": current_total,
+                    "file_update": {
+                        "name": _it["remote_rel"], "status": "running",
+                        "bytes_done": sent, "bytes_total": current_total,
+                    },
                 })
 
             try:
@@ -1738,7 +1765,14 @@ class SshSessionManager:
                 log.warning("SFTP 批量上传单文件失败：%s", msg)
                 results.append({"name": name, "rel": it["remote_rel"], "ok": False,
                                 "error": str(e), "size": it["size"]})
-            _emit(current="")
+            result = results[-1] if results else {}
+            file_status = ("error" if result.get("ok") is False
+                           else "skipped" if result.get("skipped") else "done")
+            _emit(file_update={
+                "name": rel, "status": file_status,
+                "bytes_done": it["size"] if file_status != "error" else 0,
+                "bytes_total": it["size"], "error": result.get("error"),
+            })
 
         cancelled = bool(should_stop is not None and should_stop())
         return {
@@ -1751,7 +1785,9 @@ class SshSessionManager:
             "cancelled": cancelled,
             "errors": errors,
             "results": results,
-            "files": _transfer_file_snapshot(items, results),
+            "files": _transfer_file_snapshot(
+                items, results,
+                pending_status="cancelled" if cancelled else "queued"),
         }
 
     # ---------- 远端文本文件在线编辑（内置编辑器 / 系统编辑器自动回传） ----------

@@ -17,6 +17,7 @@ from .common import ApiError
 from .jobs import job_get as _job_get
 from .jobs import job_put as _job_put
 from .jobs import job_update as _job_update
+from .jobs import job_update_file as _job_update_file
 from .. import ssh_tools
 from ..context_budget import estimate_tokens, fit_history, summary_block
 from ..ssh_tools import SshError, cleanup_stage_paths
@@ -781,6 +782,7 @@ class SshApiMixin:
         manager = self._ssh_manager()
 
         def _on_update(partial: dict):
+            _job_update_file(job_id, partial.get("file_update"))
             done_b = int(partial.get("bytes_done") or 0)
             progress_b = done_b + int(partial.get("current_bytes") or 0)
             total_b = int(partial.get("bytes_total") or 0) or 1
@@ -793,9 +795,6 @@ class SshApiMixin:
                 current=partial.get("current", ""),
                 current_bytes=partial.get("current_bytes", 0),
                 current_total=partial.get("current_total", 0),
-                results=partial.get("results", []),
-                errors=partial.get("errors", []),
-                files=partial.get("files", []),
                 percent=min(100, int(progress_b * 100 / total_b)))
 
         def _should_stop() -> bool:
@@ -831,6 +830,11 @@ class SshApiMixin:
             except SshError as e:
                 # 499 = 传输中途被取消：是用户意图，不算失败
                 if getattr(e, "status", 0) == 499:
+                    current = (_job_get(job_id) or {}).get("current")
+                    if current:
+                        _job_update_file(job_id, {
+                            "name": current, "status": "cancelled",
+                        })
                     _job_update(job_id, status="cancelled", current="")
                 else:
                     _job_update(job_id, status="error", error=e.message, current="")
@@ -1073,6 +1077,7 @@ class SshApiMixin:
         manager = self._ssh_manager()
 
         def _on_update(partial: dict):
+            _job_update_file(job_id, partial.get("file_update"))
             done_bytes = int(partial.get("bytes_sent") or 0)
             total_b = int(partial.get("bytes_total") or 0) or 1
             pct = min(100, int(done_bytes * 100 / total_b))
@@ -1086,9 +1091,6 @@ class SshApiMixin:
                 current=partial.get("current", ""),
                 current_bytes=partial.get("current_bytes", 0),
                 current_total=partial.get("current_total", 0),
-                results=partial.get("results", []),
-                errors=partial.get("errors", []),
-                files=partial.get("files", []),
                 percent=pct)
 
         def _should_stop() -> bool:

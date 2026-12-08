@@ -1968,6 +1968,8 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-transfer-file.error .ssh-transfer-file-progress i { background: var(--red, #dc2626); }
 .ssh-transfer-file-error { margin-top: 3px; color: var(--red, #dc2626); font-size: 9px; overflow-wrap: anywhere; }
 .ssh-transfer-empty { padding: 12px 10px; color: var(--text3); font-size: 10px; text-align: center; }
+.ssh-transfer-more { width: 100%; padding: 7px 8px; border: 0; background: transparent; color: var(--primary); font: inherit; font-size: 10px; cursor: pointer; }
+.ssh-transfer-more:hover { background: var(--primary-weak, rgba(37, 99, 235, 0.08)); }
 @container sftp-pane (max-width: 900px) {
   .ssh-fm-workspace { flex-direction: column; }
   .ssh-fm-workspace > .ssh-fm-body { flex: 1 1 auto; min-height: 120px; }
