@@ -104,6 +104,8 @@ export default function SshSftpPanel({
   [canAct, visible, selectedNames]);
   const selected = selectedEntries.find((entry) => entry.name === activeName)
     || selectedEntries[0] || null;
+  const canShowSelectionActions = selectedEntries.length > 0
+    && selectedEntries.every((entry) => !entry.is_dir);
 
   useEffect(() => {
     onSelectionChange?.(selectedEntries);
@@ -465,7 +467,7 @@ export default function SshSftpPanel({
         <span>{error}</span><Button size="small" type="link" onClick={onReload}>重试</Button>
       </div>}
 
-      {selectedEntries.length > 0 && <div className="ssh-transfer-selection selected">
+      {canShowSelectionActions && <div className="ssh-transfer-selection selected">
         <span>已选择</span>
         <strong title={selectedEntries.map((entry) => entry.name).join('、')}>
           {selectedEntries.length} 个文件
