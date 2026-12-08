@@ -4,10 +4,11 @@
  * webkitGetAsEntry 的相对结构把字节流到 /api/ssh/sftp/stage，换回暂存
  * 目录里的真实路径，再交给既有批量上传 job（collect_upload_items 展开）。
  *
- * 文件数上限与后端 SSH_STAGE_MAX_FILES(800) 对齐：再多就该用
- * 「选择文件夹」按钮（真实路径、零拷贝）。
+ * 文件数上限与选择文件/文件夹上传一致（5000）；拖放内容需要暂存，
+ * 因此用少量并发上传暂存副本，避免逐文件网络往返。
  */
-const STAGE_MAX_FILES = 800;
+const STAGE_MAX_FILES = 5000;
+const STAGE_WORKERS = 4;
 const STAGE_API = '/api/ssh/sftp/stage';
 export const WIN_ABS_PATH_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 
@@ -84,25 +85,16 @@ export async function stageDroppedItems(dt, onProgress) {
   const root = stageRootId();
   const state = { count: 0, bytes: 0, emptyTops: 0 };
   const tops = new Map();   // topKey -> 该顶层项的首个服务端响应（反推净化后路径）
-  const flat = [];          // 无 entries 时的文件路径（暂存路径本身就是顶层）
+  const plans = [];
+  let stagedPaths = [];
   const oversize = () => new Error(
-    `一次最多拖入 ${STAGE_MAX_FILES} 个文件，请用「选择文件夹」按钮上传`);
-
-  const take = async (file, rel, topKey) => {
-    if (state.count >= STAGE_MAX_FILES) throw oversize();
-    const resp = await stageFile(file, rel, root);
-    state.count += 1;
-    state.bytes += file.size || 0;
-    if (topKey === null) flat.push(resp.path);
-    else if (!tops.has(topKey)) tops.set(topKey, resp);
-    onProgress?.({ count: state.count, bytes: state.bytes, name: rel });
-  };
+    `一次最多上传 ${STAGE_MAX_FILES} 个文件`);
 
   const walk = async (entry, prefix, topKey) => {
-    if (state.count >= STAGE_MAX_FILES) throw oversize();
     if (entry.isFile) {
       const file = await entryFile(entry);
-      await take(file, `${prefix}${entry.name}`, topKey);
+      plans.push({ file, rel: `${prefix}${entry.name}`, topKey });
+      if (plans.length > STAGE_MAX_FILES) throw oversize();
       return;
     }
     if (!entry.isDirectory) return;
@@ -126,16 +118,45 @@ export async function stageDroppedItems(dt, onProgress) {
       }
     } else {
       for (const file of files) {
-        await take(file, file.name, null);
+        plans.push({ file, rel: file.name, topKey: null });
+        if (plans.length > STAGE_MAX_FILES) throw oversize();
       }
     }
+    stagedPaths = new Array(plans.length);
+    let nextPlan = 0;
+    let failure = null;
+    // 相同相对路径最终会落到同一个暂存目标，串行写入以保持拖入顺序。
+    const stageWorkers = new Set(plans.map((plan) => plan.rel)).size === plans.length
+      ? STAGE_WORKERS : 1;
+    const stageWorker = async () => {
+      while (!failure) {
+        const index = nextPlan;
+        nextPlan += 1;
+        if (index >= plans.length) return;
+        const plan = plans[index];
+        try {
+          const resp = await stageFile(plan.file, plan.rel, root);
+          state.count += 1;
+          state.bytes += plan.file.size || 0;
+          if (plan.topKey === null) stagedPaths[index] = resp.path;
+          else if (!tops.has(plan.topKey)) tops.set(plan.topKey, resp);
+          onProgress?.({ count: state.count, bytes: state.bytes, name: plan.rel });
+        } catch (err) {
+          failure = err;
+        }
+      }
+    };
+    await Promise.all(Array.from(
+      { length: Math.min(stageWorkers, plans.length) }, stageWorker));
+    if (failure) throw failure;
   } catch (err) {
     await cleanupStage(root);
     throw err;
   }
 
   const paths = [...new Set(entries.length
-    ? [...tops.values()].map(topPathOf).filter(Boolean)
-    : flat)];
+    ? Array.from({ length: entries.length }, (_, i) => tops.get(`t${i}`))
+      .filter(Boolean).map(topPathOf).filter(Boolean)
+    : stagedPaths.filter(Boolean))];
   return { paths, count: state.count, bytes: state.bytes, emptyTops: state.emptyTops };
 }

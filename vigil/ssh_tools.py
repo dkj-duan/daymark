@@ -35,7 +35,7 @@ KEEPALIVE_SEC = 30
 # 拖放暂存：WebView2 的 drop 事件不暴露本机路径（File.path 恒 undefined），
 # 前端只能按 webkitGetAsEntry 的相对结构把字节流上来，落到这里换回真实路径。
 SSH_STAGE_MAX_FILE = 2 * 1024 ** 3   # 单文件暂存上限（与启动器导入同口径）
-SSH_STAGE_MAX_FILES = 800            # 单次拖放文件数上限（再多就该走「选择文件夹」）
+SSH_TRANSFER_MAX_FILES = 5000        # 上传/下载的批量文件数上限
 
 # 远端文本文件在线编辑：读/写共用的单文件上限，以及系统编辑器监视线程参数。
 SSH_EDIT_MAX_BYTES = 2 * 1024 * 1024   # 内置编辑器 / 系统编辑器都只接 2MB 内文本
@@ -1201,7 +1201,7 @@ class SshSessionManager:
         import stat as stat_mod
         session = self.get(sid)
         sftp = self._sftp(session)
-        limit = 5000
+        limit = SSH_TRANSFER_MAX_FILES
         items: list[dict] = []
         taken: set = set()
         try:
@@ -1662,7 +1662,7 @@ class SshSessionManager:
         单次上限 5000 个文件，防误选整个盘。
         """
         items: list[dict] = []
-        limit = 5000
+        limit = SSH_TRANSFER_MAX_FILES
         for raw in paths or []:
             if len(items) >= limit:
                 break
