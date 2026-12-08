@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Button, Input, Popover, Select, Space, Switch } from 'antd';
+import { App as AntApp, AutoComplete, Button, Input, Modal, Popover, Select, Space, Switch } from 'antd';
 import { RobotOutlined, SettingOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { formatTokenCount } from '../lib/aiModelTokens.js';
@@ -19,6 +19,11 @@ const AUTO_LIMIT_OPTIONS = {
   max_repairs: [0, 1, 2, 3, 5, 10],
   max_nodes: [0, 10, 30, 50, 100, 200],
   max_edges: [0, 20, 60, 100, 200, 400],
+};
+const PROFILE_PRESETS = {
+  persona_role: ['软件工程师', '全栈工程师', '产品经理', '项目负责人', '测试工程师', '运维工程师'],
+  persona_audience: ['项目经理 / 团队', '管理层', '开发团队', '客户', '自己留档'],
+  persona_style: ['结论先行、简洁清晰', '正式书面、客观准确', '技术细节充分', '轻松口语、易读易懂'],
 };
 
 function selectOptions(values, unit = '') {
@@ -69,6 +74,7 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
   const [settings, setSettings] = useState(null);
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
+  const useDialog = scene === 'report' || scene === 'devlog';
   const config = sceneConfig(settings, scene, kind);
   const [draft, setDraft] = useState(config);
   const connections = settings?.llm?.connections || [];
@@ -162,6 +168,7 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
         return { ...next, ai: { ...next.ai, [scene]: { ...config, ...scenePatch } } };
       });
       message.success('模型设置已保存');
+      setOpen(false);
     } catch (error) {
       message.error(`保存模型设置失败：${error.message}`);
     } finally {
@@ -178,7 +185,7 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
 
   const label = selectedModel || (connections.length ? '选择模型' : '未配置模型');
   const content = (
-    <div className="ai-model-control-popover">
+    <div className={`ai-model-control-popover${useDialog ? ' ai-model-control-modal-content' : ''}`}>
       <div className="ai-model-control-heading">当前功能使用的模型</div>
       <Select
         className="w-full"
@@ -295,24 +302,23 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
       )}
       {(scene === 'report' || scene === 'devlog') && (
         <>
-          <label className="ai-model-control-prompt">
-            <span>角色</span>
-            <Input value={draft.persona_role || ''} maxLength={80}
-              onChange={(event) => setDraft((old) => ({ ...old, persona_role: event.target.value }))}
-              placeholder="例如：软件工程师" />
-          </label>
-          <label className="ai-model-control-prompt">
-            <span>汇报对象</span>
-            <Input value={draft.persona_audience || ''} maxLength={80}
-              onChange={(event) => setDraft((old) => ({ ...old, persona_audience: event.target.value }))}
-              placeholder="例如：项目团队" />
-          </label>
-          <label className="ai-model-control-prompt">
-            <span>文风</span>
-            <Input value={draft.persona_style || ''} maxLength={200}
-              onChange={(event) => setDraft((old) => ({ ...old, persona_style: event.target.value }))}
-              placeholder="结论先行、少形容词" />
-          </label>
+          {[
+            { key: 'persona_role', label: '角色', placeholder: '例如：软件工程师' },
+            { key: 'persona_audience', label: '汇报对象', placeholder: '例如：项目团队' },
+            { key: 'persona_style', label: '文风', placeholder: '结论先行、少形容词' },
+          ].map(({ key, label, placeholder }) => (
+            <label className="ai-model-control-prompt" key={key}>
+              <span>{label}</span>
+              <AutoComplete
+                className="w-full" allowClear maxLength={key === 'persona_style' ? 200 : 80}
+                value={draft[key] || ''}
+                options={PROFILE_PRESETS[key].map((value) => ({ value }))}
+                onChange={(value) => setDraft((old) => ({ ...old, [key]: value }))}
+                placeholder={placeholder}
+              />
+              <small>可选常用预设，也可以直接输入自定义内容。</small>
+            </label>
+          ))}
           <label className="ai-model-control-prompt">
             <span>{scene === 'devlog' ? 'AI 成文指令' : '参考样例'}</span>
             <Input.TextArea rows={4} maxLength={8000}
@@ -357,12 +363,36 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
     </div>
   );
 
+  const trigger = (
+    <Button size="small" icon={<SettingOutlined />} loading={saving}
+      onClick={useDialog ? () => setOpen(true) : undefined}>
+      <Space size={4}><RobotOutlined />{buttonLabel || label}</Space>
+    </Button>
+  );
+
+  if (useDialog) {
+    return (
+      <>
+        {trigger}
+        <Modal
+          className="ai-model-control-dialog"
+          title={scene === 'devlog' ? '记录 AI 设置' : '报告 AI 设置'}
+          open={open}
+          onCancel={() => setOpen(false)}
+          footer={null}
+          width={720}
+          destroyOnClose
+        >
+          {content}
+        </Modal>
+      </>
+    );
+  }
+
   return (
     <Popover content={content} trigger="click" open={open} onOpenChange={setOpen}
       placement="bottomRight" overlayClassName="ai-model-control-overlay">
-      <Button size="small" icon={<SettingOutlined />} loading={saving}>
-        <Space size={4}><RobotOutlined />{buttonLabel || label}</Space>
-      </Button>
+      {trigger}
     </Popover>
   );
 }

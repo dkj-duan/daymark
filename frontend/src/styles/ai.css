@@ -27,6 +27,27 @@
   padding: 16px;
 }
 .ai-model-control-popover { display: grid; gap: 12px; }
+.ai-model-control-dialog { max-width: calc(100vw - 32px); }
+.ai-model-control-dialog .ant-modal-content {
+  display: flex;
+  max-height: calc(100dvh - 48px);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.ai-model-control-dialog .ant-modal-body { min-height: 0; overflow: auto; }
+.ai-model-control-modal-content { gap: 16px; padding: 2px; }
+.ai-model-control-modal-content .ai-model-control-heading { font-size: 13px; }
+.ai-model-control-modal-content .ai-model-control-row > .ant-select { width: min(240px, 56%); }
+.ai-model-control-modal-content .ai-model-control-prompt { gap: 7px; }
+.ai-model-control-modal-content .ai-model-control-prompt small { color: var(--text3); font-size: 11px; }
+.ai-model-control-modal-content > .ant-btn-primary {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  box-shadow: 0 -8px 16px var(--card);
+}
 .ai-model-control-heading { color: var(--text2); font-size: 12px; font-weight: 600; }
 .ai-model-control-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .ai-model-control-row > span { color: var(--text2); font-size: 13px; }
