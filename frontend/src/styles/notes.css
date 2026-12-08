@@ -868,14 +868,9 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #1f1f1f; }
   border-radius: 8px; padding: 4px 10px;
 }
 .nai-head {
-  display: flex; align-items: center; justify-content: space-between;
+  display: flex; align-items: center;
   font-size: 12px; color: var(--text3); padding: 2px 4px 0;
 }
-.nai-gear {
-  border: none; background: none; cursor: pointer;
-  color: var(--text3); font-size: 13px; padding: 2px; display: inline-flex;
-}
-.nai-gear:hover { color: var(--primary); }
 .nai-actions {
   list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
   max-height: min(52vh, 430px); overflow-y: auto;

@@ -6,16 +6,15 @@
    下一行是新块标记，围栏代码块内不切；撤销恢复快照正文。 */
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Modal, Space, Tooltip } from 'antd';
+import { Button, Modal, Space } from 'antd';
 import {
   ArrowUpOutlined, CheckCircleFilled, CloseOutlined, CopyOutlined, FileTextOutlined,
   FormOutlined, HighlightOutlined, ExpandOutlined, QuestionCircleOutlined,
-  SettingOutlined, ShrinkOutlined, StopOutlined, SwapOutlined,
+  ShrinkOutlined, StopOutlined, SwapOutlined,
   TranslationOutlined, UndoOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import AiText from './AiText.jsx';
-import AiModelControl from './AiModelControl.jsx';
 
 const POLL_MS = 250;   // 与 SSH AI 面板同节奏
 
@@ -404,7 +403,6 @@ const NoteAiBar = forwardRef(function NoteAiBar({
             >
             <div className="nai-inputrow">
               {spark}
-              <AiModelControl scene="notes" />
               <input
                 className="nai-input" autoFocus
                 placeholder="告诉 AI 写什么…"
@@ -438,12 +436,6 @@ const NoteAiBar = forwardRef(function NoteAiBar({
                 )}
                 <div className="nai-head">
                   <span>编辑快捷操作</span>
-                  <Tooltip title="AI 设置">
-                    <button className="nai-gear" aria-label="AI 设置"
-                            onClick={() => go?.(SETTINGS_HASH)}>
-                      <SettingOutlined />
-                    </button>
-                  </Tooltip>
                 </div>
                 <ul className="nai-actions">
                   {ACTIONS.map((a) => (

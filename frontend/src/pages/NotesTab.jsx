@@ -16,6 +16,7 @@ import { api } from '../lib/api.js';
 import { useFocusScroll } from '../components/TabSearch.jsx';
 import { debounce } from '../hooks/index.js';
 import { BackToTop } from '../lib/ui.jsx';
+import AiModelControl from '../components/AiModelControl.jsx';
 import NoteAiBar from '../components/NoteAiBar.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SearchInput from '../components/SearchInput.jsx';
@@ -1368,6 +1369,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         )}
         acts={(
           <>
+            <AiModelControl scene="notes" buttonLabel="笔记 AI 设置" />
             <NoteQuickOpen onOpen={openNote} />
             <NoteExport beforeStart={() => (dirty || timerRef.current || saving) ? saveNow() : Promise.resolve(true)} />
             <Dropdown trigger={['click']} menu={{ items: [

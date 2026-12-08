@@ -64,7 +64,7 @@ function updateBody(scene, kind, patch) {
  * Feature-page model selector. Reads the same connection catalog as Settings and saves
  * only the active scene's patch so unrelated settings cannot be overwritten.
  */
-export default function AiModelControl({ scene, kind = '' }) {
+export default function AiModelControl({ scene, kind = '', buttonLabel }) {
   const { message } = AntApp.useApp();
   const [settings, setSettings] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -361,7 +361,7 @@ export default function AiModelControl({ scene, kind = '' }) {
     <Popover content={content} trigger="click" open={open} onOpenChange={setOpen}
       placement="bottomRight" overlayClassName="ai-model-control-overlay">
       <Button size="small" icon={<SettingOutlined />} loading={saving}>
-        <Space size={4}><RobotOutlined />{label}</Space>
+        <Space size={4}><RobotOutlined />{buttonLabel || label}</Space>
       </Button>
     </Popover>
   );
