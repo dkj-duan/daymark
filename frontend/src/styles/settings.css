@@ -589,44 +589,87 @@ html[data-theme="dark"] .hotkey-row {
 .hk-status .ant-tag { flex: none; }
 .hk-status-text { font-size: 12px; color: var(--text2); line-height: 1.6; }
 
-/* ===== AI 设置：厂商连接列表 + 配置表单（对齐主流 AI 客户端布局） ===== */
-.llm-wrap { display: flex; gap: 14px; align-items: stretch; margin: 4px 0 8px; }
-.llm-side {
-  width: 216px; flex: none; display: flex; flex-direction: column; gap: 8px;
+/* ===== AI 设置：连接列表 + 当前连接详情，照参考图保持稳定左右分栏 ===== */
+.llm-connections-layout {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  align-items: stretch;
+  margin: 4px 0 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
 }
-.llm-vlist { display: flex; flex-direction: column; gap: 4px; }
-.llm-vlist .ant-radio-wrapper {
-  display: flex; align-items: center; margin-right: 0; padding: 6px 8px;
-  border: 1px solid var(--border); border-radius: 10px; background: var(--card);
-  /* 宽度必须写死 100%：auto 会随「厂商名/模型名」文字长短变，一排卡片参差不齐 */
-  width: 100%; box-sizing: border-box;
+.llm-connection-list {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-right: 1px solid var(--border);
+  background: var(--surface-1);
 }
-.llm-vlist .ant-radio-wrapper:hover { border-color: var(--primary); }
-.llm-vlist .ant-radio-wrapper-checked {
-  border-color: var(--primary); background: var(--surface-2);
+.llm-connection-option {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
 }
-.llm-vlabel { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
-.llm-vlabel b {
-  font-size: 12.5px; color: var(--text); font-weight: 600;
-  display: flex; align-items: center; gap: 6px; min-width: 0;
+.llm-connection-option:hover { border-color: color-mix(in srgb, var(--primary) 48%, var(--border)); }
+.llm-connection-option.selected {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 4%, var(--card));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 10%, transparent);
 }
-.llm-vlabel b .nm {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+.llm-connection-radio {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  place-items: center;
+  margin-top: 2px;
+  border: 1px solid var(--border-strong, var(--text3));
+  border-radius: 50%;
 }
-.llm-vlabel b .dft {
-  font-style: normal; font-size: 10px; font-weight: 400; color: var(--primary);
-  border: 1px solid var(--primary); border-radius: 999px; padding: 0 5px; flex: none;
+.llm-connection-option.selected .llm-connection-radio { border: 5px solid var(--primary); }
+.llm-connection-option-copy { display: grid; min-width: 0; flex: 1; gap: 2px; }
+.llm-connection-option-copy > b {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
 }
-.llm-vlabel i {
-  font-style: normal; font-size: 11px; color: var(--text3);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.llm-connection-option-copy > b > span,
+.llm-connection-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.llm-default-badge {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--primary);
+  border-radius: 999px;
+  color: var(--primary);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 400;
 }
-.llm-vlabel em { font-style: normal; font-size: 10.5px; color: var(--text3); }
-.llm-vlabel em.ok { color: var(--green); }
+.llm-connection-model { color: var(--text3); font-size: 11px; }
+.llm-key-status { color: var(--text3); font-size: 10.5px; }
+.llm-key-status.configured { color: var(--green); }
 .llm-empty { font-size: 12px; color: var(--text3); text-align: center; padding: 6px 0; }
 .llm-form {
-  flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 12px;
-  padding: 12px 16px; background: var(--card);
+  min-width: 0;
+  padding: 12px 16px;
+  background: var(--card);
 }
 /* 头部一行放不下才让标签行挤，操作区永远不换行（否则按钮掉到第二行） */
 .llm-form-head {
@@ -652,8 +695,6 @@ html[data-theme="dark"] .hotkey-row {
 .ai-panel .llm-inline-main { flex: 1 1 auto; min-width: 180px; max-width: none; }
 .ai-panel .sr-control > .tpl-textarea { width: 100%; max-width: none; }
 /* 左列连接卡片：内容过长一律省略号，不许把卡片撑宽 */
-.llm-vlist .ant-radio-wrapper > span:last-child { min-width: 0; flex: 1; }
-
 /* 紧凑两列：厂商/备注名一行、模型名/思考模式一行。
    必须 minmax(0, 1fr)——`1fr` 的隐式 min-width 是 min-content，
    长控件会把轨道顶宽，两列就不等宽并溢出容器（「模型这块乱了」的根因之一）。 */
@@ -678,9 +719,11 @@ html[data-theme="dark"] .hotkey-row {
 .reports-settings-hint { font-size: 12px; color: var(--text3); }
 .reports-settings-note { margin-top: 14px; }
 
-@media (max-width: 1080px) {
-  .llm-wrap { flex-direction: column; }
-  .llm-side { width: auto; }
+@media (max-width: 700px) {
+  .llm-connections-layout { grid-template-columns: minmax(0, 1fr); }
+  .llm-connection-list { border-right: 0; border-bottom: 1px solid var(--border); }
+  .llm-connection-option { max-width: none; }
+  .llm-form { padding: 12px; }
   .llm-grid { grid-template-columns: minmax(0, 1fr); }
 }
 

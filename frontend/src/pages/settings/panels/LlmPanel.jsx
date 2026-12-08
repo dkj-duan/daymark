@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   App as AntApp, AutoComplete, Button, Checkbox, Dropdown, Empty, Input,
-  Modal, Radio, Select, Space, Tag,
+  Modal, Select, Space, Tag,
 } from 'antd';
 import {
   CloudDownloadOutlined, PlusOutlined, RobotOutlined,
@@ -19,7 +19,7 @@ const newId = () => `c${Math.random().toString(16).slice(2, 10)}`;
 /**
  * AI 设置：多厂商连接注册表与可复用模型目录；各功能自己的生成参数在对应页面配置。
  *
- * 左侧是厂商连接目录，右侧先展示连接摘要；点击编辑后才展开表单。
+ * 使用连接列表 + 详情的两栏管理布局；右侧默认展示摘要，点击编辑后才展开表单。
  * api_key 走掩码约定：
  * 留空不改、「清除」删除、填了覆盖。
  */
@@ -177,28 +177,30 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
           : '还没有配置任何厂商的 Key；点下方「添加厂商连接」开始'}
       />
 
-      <div className="llm-wrap">
-        <div className="llm-side">
-          <Radio.Group
-            className="llm-vlist"
-            value={sel?.id}
-            onChange={(e) => setSelId(e.target.value)}
-            options={conns.map((c) => ({
-              value: c.id,
-              label: (
-                <span className="llm-vlabel">
+      <div className="llm-connections-layout">
+        <aside className="llm-connection-list" aria-label="模型厂商连接列表">
+          {conns.map((conn) => {
+            const isSelected = sel?.id === conn.id;
+            const hasKey = conn.has_key || (conn.api_key || '').trim();
+            return (
+              <button type="button" key={conn.id}
+                className={`llm-connection-option${isSelected ? ' selected' : ''}`}
+                aria-pressed={isSelected}
+                onClick={() => setSelId(conn.id)}>
+                <span className="llm-connection-radio" aria-hidden="true" />
+                <span className="llm-connection-option-copy">
                   <b>
-                    <span className="nm">{c.name || providerLabel(c.provider)}</span>
-                    {llm.default_id === c.id && <em className="dft">默认</em>}
+                    <span>{conn.name || providerLabel(conn.provider)}</span>
+                    {llm.default_id === conn.id && <em className="llm-default-badge">默认</em>}
                   </b>
-                  <i>{c.model || '未填模型'}</i>
-                  <em className={c.has_key || (c.api_key || '').trim() ? 'ok' : ''}>
-                    {c.has_key || (c.api_key || '').trim() ? 'Key 已配置' : 'Key 未填'}
-                  </em>
+                  <span className="llm-connection-model">{conn.model || '未填模型'}</span>
+                  <span className={`llm-key-status${hasKey ? ' configured' : ''}`}>
+                    Key {hasKey ? '已配置' : '未配置'}
+                  </span>
                 </span>
-              ),
-            }))}
-          />
+              </button>
+            );
+          })}
           {conns.length === 0 && (
             <div className="llm-empty">还没有模型连接</div>
           )}
@@ -213,9 +215,9 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
               添加厂商连接
             </Button>
           </Dropdown>
-        </div>
+        </aside>
 
-        <div className="llm-form">
+        <section className="llm-form" aria-label="连接详情">
           {!sel ? (
             <Empty description="左侧选择一条连接，或点「添加厂商连接」" />
           ) : (
@@ -366,7 +368,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
               </div>
             </>
           )}
-        </div>
+        </section>
       </div>
 
       <Modal
