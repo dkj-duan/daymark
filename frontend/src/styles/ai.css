@@ -36,10 +36,20 @@
   border: 1px solid var(--border);
   border-radius: 14px;
 }
-.ai-model-control-dialog .ant-modal-body { min-height: 0; overflow: auto; }
+.ai-model-control-dialog .ant-modal-body {
+  min-height: 0;
+  overflow: auto;
+}
+.ai-model-control-dialog .ant-modal-body::-webkit-scrollbar,
+.ai-model-control-dialog textarea::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
 .ai-model-control-modal-content { gap: 16px; padding: 2px; }
 .ai-model-control-modal-content .ai-model-control-heading { font-size: 13px; }
-.ai-model-control-modal-content .ai-model-control-row > .ant-select { width: min(240px, 56%); }
+.ai-model-control-modal-content > .ant-select { width: min(220px, 100%); }
+.ai-model-control-modal-content .ai-model-control-row > .ant-select { width: 160px; }
 .ai-model-control-modal-content .ai-model-control-prompt { gap: 7px; }
 .ai-model-control-modal-content .ai-model-control-prompt small { color: var(--text3); font-size: 11px; }
 .ai-model-control-modal-content > .ant-btn-primary {
@@ -54,6 +64,7 @@
 .ai-model-control-row .ant-select { width: 150px; }
 .ai-model-control-switch,
 .ai-model-control-prompt { display: grid; gap: 6px; color: var(--text2); font-size: 13px; }
+.ai-model-control-switch { justify-items: start; }
 .ai-model-control-empty { margin: 0; color: var(--text3); font-size: 12px; }
 .ai-model-control-hint { color: var(--text3); font-size: 11px; }
 
