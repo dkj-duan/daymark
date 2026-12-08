@@ -207,6 +207,27 @@ html[data-theme="dark"] .hotkey-row {
 .webhook-row .ant-input { flex: 1; min-width: 160px; }
 /* webhook 类型下拉：定宽 + 不收缩——否则「通用 JSON」↔「钉钉」切换时宽度抖动，会把地址输入框推来推去 */
 .webhook-row .ant-select { width: 120px; min-width: 120px; flex: none; }
+.webhook-row-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-1);
+}
+.webhook-summary-info { display: grid; min-width: 0; gap: 3px; }
+.webhook-summary-info b { color: var(--text); font-size: 12px; }
+.webhook-summary-info span {
+  overflow: hidden;
+  color: var(--text3);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* 通知渠道：测试通知（草稿直接发，不需要先保存） */
 .notify-test {
   display: flex;

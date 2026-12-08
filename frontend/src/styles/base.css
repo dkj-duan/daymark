@@ -64,9 +64,9 @@
   --ease-out: cubic-bezier(.16, 1, .3, 1);          /* 进场 */
   --ease-slide: cubic-bezier(.645, .045, .355, 1);  /* 滑块位移（= antd easeInOut） */
   --enter-y: 8px;     /* 进场位移，唯一一档 */
-  --radius: 18px;
-  --radius-panel: 20px;
-  --radius-control: 11px;
+  --radius: 16px;
+  --radius-panel: 16px;
+  --radius-control: 8px;
   /* 品牌渐变（侧栏 logo、设置头部、Git 头像等共用，别再各写一份） */
   --brand-gradient: linear-gradient(135deg, #60a5fa, #7c5cfc);
   /* 品牌字：日迹＝楷体，Daymark＝人文衬线（与开屏口径一致） */
@@ -140,16 +140,19 @@ body {
 .ant-btn:disabled { opacity: .55; }
 /* 控件外观与 Bento 表面系统对齐，同时保留 antd 的语义色。 */
 .ant-input-affix-wrapper, .ant-input, .ant-input-number, .ant-select-selector,
-.ant-picker, .ant-input-number-input-wrap {
-  border-radius: var(--radius-control, 11px) !important;
+.ant-picker {
+  border-radius: var(--radius-control, 8px) !important;
 }
+.ant-input-affix-wrapper { padding-inline: 12px; }
+/* Affix input shares the wrapper's border; a second rounded layer clips text selection at both ends. */
+.ant-input-affix-wrapper .ant-input { border-radius: 0 !important; padding-inline: 0; }
 .ant-input-affix-wrapper:focus-within, .ant-input-number-focused,
 .ant-select-focused .ant-select-selector, .ant-picker-focused {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent) !important;
 }
-.ant-btn { border-radius: var(--radius-control, 11px); }
+.ant-btn { border-radius: var(--radius-control, 8px); }
 .ant-modal-content, .ant-drawer-content, .ant-popover-inner,
-.ant-dropdown-menu, .ant-select-dropdown { border-radius: var(--radius-panel, 20px); }
+.ant-dropdown-menu, .ant-select-dropdown { border-radius: var(--radius-panel, 16px); }
 .ant-modal-content, .ant-drawer-content, .ant-popover-inner, .ant-dropdown-menu {
   box-shadow: var(--shadow-3);
 }

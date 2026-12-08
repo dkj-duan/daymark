@@ -21,9 +21,21 @@ export default function NotifyPanel({ notify, setNotify, mailPass, passClear }) 
   const { message } = AntApp.useApp();
   const [testing, setTesting] = useState(false);
   const [testResults, setTestResults] = useState(null);
+  const [editingWebhook, setEditingWebhook] = useState(null);
+  const webhooks = notify.webhooks ?? [];
 
   // 渠道一改动，旧结果就不再代表当前配置——直接收起，别留着误导
   useEffect(() => { setTestResults(null); }, [notify]);
+
+  const patchWebhook = (index, patch) => setNotify({
+    webhooks: webhooks.map((item, itemIndex) => itemIndex === index
+      ? { ...item, ...patch } : item),
+  });
+
+  const removeWebhook = (index) => {
+    setNotify({ webhooks: webhooks.filter((_, itemIndex) => itemIndex !== index) });
+    setEditingWebhook((active) => active === index ? null : active > index ? active - 1 : active);
+  };
 
   /** 测试用页面草稿，而不是已存配置：用户填完 SMTP 往往先点测试，
       走旧配置会得到「明明配了却发不出去」的假故障。 */
@@ -79,27 +91,37 @@ export default function NotifyPanel({ notify, setNotify, mailPass, passClear }) 
       <GroupHead title="Webhook" desc="支持钉钉 / 飞书 / 企业微信 / Discord / Slack" />
       <div className="set-grid set-grid-stack">
         <div className="webhook-list">
-          {(notify.webhooks ?? []).map((w, idx) => (
-            <div key={idx} className="webhook-row">
-              <Select
-                value={w.type}
-                options={WEBHOOK_TYPES}
-                onChange={(v) => setNotify({ webhooks: notify.webhooks.map((x, i) => i === idx ? { ...x, type: v } : x) })}
-              />
-              <Input
-                placeholder="请输入 Webhook 地址"
-                value={w.url}
-                onChange={(e) => setNotify({ webhooks: notify.webhooks.map((x, i) => i === idx ? { ...x, url: e.target.value } : x) })}
-              />
-              <Switch checked={w.enabled !== false}
-                onChange={(v) => setNotify({ webhooks: notify.webhooks.map((x, i) => i === idx ? { ...x, enabled: v } : x) })} />
-              <Button type="text" size="small" danger icon={<DeleteOutlined />}
-                title="删除"
-                aria-label="删除 Webhook"
-                onClick={() => setNotify({ webhooks: notify.webhooks.filter((_, i) => i !== idx) })} />
-            </div>
+          {webhooks.map((w, idx) => (
+            editingWebhook === idx ? (
+              <div key={idx} className="webhook-row">
+                <Select value={w.type} options={WEBHOOK_TYPES}
+                  onChange={(value) => patchWebhook(idx, { type: value })} />
+                <Input placeholder="请输入 Webhook 地址" value={w.url}
+                  onChange={(event) => patchWebhook(idx, { url: event.target.value })} />
+                <Switch checked={w.enabled !== false}
+                  onChange={(value) => patchWebhook(idx, { enabled: value })} />
+                <Button size="small" onClick={() => setEditingWebhook(null)}>完成</Button>
+                <Button type="text" size="small" danger icon={<DeleteOutlined />}
+                  title="删除" aria-label="删除 Webhook" onClick={() => removeWebhook(idx)} />
+              </div>
+            ) : (
+              <div key={idx} className="webhook-row-summary">
+                <div className="webhook-summary-info">
+                  <b>{channelLabel(`webhook(${w.type})`)}</b>
+                  <span title={w.url}>{w.url || '尚未填写地址'}</span>
+                </div>
+                <Switch size="small" checked={w.enabled !== false}
+                  onChange={(value) => patchWebhook(idx, { enabled: value })} />
+                <Button size="small" onClick={() => setEditingWebhook(idx)}>编辑</Button>
+                <Button type="text" size="small" danger icon={<DeleteOutlined />}
+                  title="删除" aria-label="删除 Webhook" onClick={() => removeWebhook(idx)} />
+              </div>
+            )
           ))}
-          <Button size="small" onClick={() => setNotify({ webhooks: [...(notify.webhooks ?? []), { type: 'generic', url: '', enabled: true }] })}>
+          <Button size="small" onClick={() => {
+            setNotify({ webhooks: [...webhooks, { type: 'generic', url: '', enabled: true }] });
+            setEditingWebhook(webhooks.length);
+          }}>
             ＋ 添加 Webhook
           </Button>
         </div>

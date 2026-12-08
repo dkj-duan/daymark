@@ -23,18 +23,30 @@
   width: min(360px, calc(100vw - 32px));
   max-height: min(76vh, 720px);
   overflow-y: auto;
+  border-radius: 14px;
+  padding: 16px;
 }
 .ai-model-control-popover { display: grid; gap: 12px; }
 .ai-model-control-heading { color: var(--text2); font-size: 12px; font-weight: 600; }
 .ai-model-control-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .ai-model-control-row > span { color: var(--text2); font-size: 13px; }
 .ai-model-control-row .ant-select { width: 150px; }
-.ai-model-control-row .ant-input-number { width: 150px; }
 .ai-model-control-switch,
 .ai-model-control-prompt { display: grid; gap: 6px; color: var(--text2); font-size: 13px; }
 .ai-model-control-empty { margin: 0; color: var(--text3); font-size: 12px; }
 .ai-model-control-hint { color: var(--text3); font-size: 11px; }
 
+.llm-model-modal { max-width: calc(100vw - 32px); }
+.llm-model-modal .ant-modal-content { border-radius: 16px; }
+.llm-model-modal .ant-modal-title { font-size: 18px; font-weight: 600; }
+.llm-token-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.llm-token-field { display: grid; min-width: 0; gap: 8px; color: var(--text2); font-size: 13px; }
+.llm-token-field .ant-input-affix-wrapper { min-height: 38px; }
+.llm-token-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.llm-token-presets .ant-btn { min-width: 0; padding-inline: 5px; }
+.llm-token-field small { color: var(--text3); font-size: 11px; line-height: 1.45; }
+
 @media (max-width: 640px) {
   .llm-model-row { align-items: flex-start; flex-direction: column; }
+  .llm-token-grid { grid-template-columns: minmax(0, 1fr); }
 }

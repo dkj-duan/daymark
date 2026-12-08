@@ -1,7 +1,7 @@
 import React from 'react';
-import { Button, InputNumber } from 'antd';
+import { Button } from 'antd';
 import { DatabaseOutlined, FolderOpenOutlined } from '@ant-design/icons';
-import { PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { PanelHead, PresetNumber, SettingRow, SettingRows } from '../fields.jsx';
 import SlideConfirm from '../../../components/SlideConfirm.jsx';
 import BackupSettings from './BackupSettings.jsx';
 
@@ -35,9 +35,11 @@ export default function DataPanel({ dataDir, changeFolder, moving, exporting, do
         </SettingRow>
 
         <SettingRow label="心跳保留">
-          <InputNumber className="w-num" min={1} max={3650}
-                       value={retentionDays} onChange={(v) => set({ retention_days: v })} />
-          <span className="sf-unit">天</span>
+          <PresetNumber value={retentionDays} min={1} max={3650} suffix="天"
+            options={[7, 14, 30, 60, 90, 180, 365].map((days) => ({
+              value: days, label: `${days} 天`,
+            }))}
+            onChange={(value) => set({ retention_days: value })} />
         </SettingRow>
 
         <SettingRow label="本机附件回收">

@@ -97,6 +97,7 @@ export default function ReportsPanel({ report, setReport }) {
       <GroupHead title="报告模板" desc={`只作用于${row.label}；留空则用内置模板`} />
       <div className="set-grid set-grid-stack">
         <TemplateBlock
+          key={kind}
           title="模板正文"
           hint="AI 只改文字，不会改变这里的章节骨架"
           items={tplPresets}

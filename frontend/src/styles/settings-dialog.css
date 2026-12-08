@@ -1,0 +1,382 @@
+/* Settings and About share the same focused, centered application dialog. */
+.ant-modal.settings-about-modal {
+  top: 0;
+  max-width: calc(100vw - 48px);
+  padding-bottom: 0;
+}
+
+.settings-about-modal .ant-modal-content {
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 28px 90px rgba(12, 20, 36, .24), 0 4px 16px rgba(12, 20, 36, .08);
+}
+
+.settings-about-modal .ant-modal-body { padding: 0; }
+.settings-about-modal-wrap .ant-modal-mask {
+  background: rgba(13, 20, 32, .28);
+  backdrop-filter: blur(7px) saturate(.88);
+}
+
+.settings-about-dialog {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: min(84vh, 820px);
+  min-height: min(500px, calc(100vh - 48px));
+  padding: 28px 30px 26px;
+  overflow: hidden;
+  background: var(--card);
+}
+
+.settings-about-close {
+  position: absolute;
+  z-index: 5;
+  top: 18px;
+  right: 20px;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text3);
+  font-size: 15px;
+  cursor: pointer;
+  transition: color 160ms ease, background 160ms ease, border-color 160ms ease;
+}
+
+.settings-about-close:hover {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.settings-about-close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 58%, transparent);
+  outline-offset: 2px;
+}
+
+.settings-about-dialog .page-head {
+  flex: none;
+  margin: 0 0 18px;
+  padding: 0 48px 17px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-about-dialog .page-head-title { font-size: 20px; letter-spacing: -.02em; }
+.settings-about-dialog .page-head-sub { color: var(--text3); }
+.settings-about-dialog .page-head-ico { border-radius: 9px; }
+
+.settings-about-dialog-settings .settings-page {
+  height: 100%;
+  min-height: 0;
+}
+
+.settings-about-dialog-settings .settings-page > .page-head {
+  margin-bottom: 16px;
+}
+
+.settings-about-dialog-settings .settings-layout {
+  grid-template-columns: 244px minmax(0, 1fr);
+  gap: 24px;
+}
+
+.settings-about-dialog-settings .settings-nav {
+  position: static;
+  align-self: stretch;
+  max-height: 100%;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+.settings-about-dialog-settings .settings-nav-search {
+  top: -9px;
+  padding: 2px 0 9px;
+  background: var(--surface-2);
+}
+
+.settings-about-dialog-settings .settings-nav-search .ant-input-affix-wrapper {
+  min-height: 36px;
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.settings-about-dialog-settings .settings-nav-item {
+  min-height: 40px;
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+
+.settings-about-dialog-settings .settings-nav-item.active {
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
+.settings-about-dialog-settings .settings-nav-item.active .sni-ico {
+  transform: none;
+  box-shadow: none;
+}
+
+.settings-about-dialog-settings .settings-main {
+  padding: 0 4px 12px 0;
+}
+
+.settings-about-dialog-settings .settings-main > .set-panel {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(16, 24, 40, .045);
+}
+
+.settings-about-dialog-settings .settings-main .set-panel-head {
+  padding: 18px 20px 15px;
+  background: linear-gradient(110deg,
+    color-mix(in srgb, var(--primary) 4%, var(--card)), var(--card) 66%);
+}
+
+.settings-about-dialog-settings .settings-main .set-group {
+  margin-inline: 20px;
+}
+
+.settings-about-dialog-settings .settings-main .set-rows { padding-inline: 20px; }
+
+.settings-about-dialog-settings .settings-main :where(
+  .ant-input, .ant-input-affix-wrapper, .ant-select-selector,
+  .ant-input-number, .ant-picker, .set-block-area
+) {
+  border-radius: 8px !important;
+}
+
+.settings-about-dialog-settings .settings-main .ant-input-affix-wrapper .ant-input {
+  border-radius: 0 !important;
+}
+
+.set-preset-number,
+.profile-name-summary,
+.profile-name-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.set-preset-number-select { width: 176px; max-width: 100%; }
+.set-preset-number-input { width: 112px; }
+.set-preset-number-value { color: var(--text); font-variant-numeric: tabular-nums; }
+.profile-name-summary > span { min-width: 140px; color: var(--text); }
+.profile-name-editor { width: min(100%, 420px); }
+.profile-name-editor .ant-input { flex: 1 1 auto; min-width: 0; }
+.profile-avatar-summary { display: grid; justify-items: start; gap: 4px; }
+.profile-avatar-summary > span { color: var(--text3); font-size: 12px; }
+.settings-value-summary { display: inline-flex; align-items: center; gap: 12px; color: var(--text2); }
+.sync-credential-editor { display: grid; width: min(100%, 560px); gap: 8px; }
+
+.settings-config-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(150px, 1fr));
+  gap: 8px 18px;
+  width: min(100%, 620px);
+  padding: 2px 0;
+}
+
+.settings-config-summary > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--soft-border, var(--border));
+}
+
+.settings-config-summary > div > span { color: var(--text3); font-size: 11px; }
+.settings-config-summary > div > b {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-config-summary > .ant-btn { justify-self: start; }
+
+.llm-connection-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 22px;
+  margin: 4px 0 18px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+
+.llm-connection-summary > div {
+  display: grid;
+  grid-template-columns: minmax(92px, 128px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  border-bottom: 1px solid var(--soft-border, var(--border));
+}
+
+.llm-connection-summary > div:nth-last-child(-n + 2) { border-bottom: 0; }
+.llm-connection-summary > div > span { color: var(--text3); font-size: 12px; }
+.llm-connection-summary > div > b {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.set-template-summary {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+}
+
+.set-template-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.set-template-meta > span { display: grid; gap: 2px; min-width: 0; }
+.set-template-meta b { color: var(--text); font-size: 12.5px; }
+.set-template-meta small { color: var(--text3); font-size: 11px; }
+.set-template-preview {
+  max-height: 142px;
+  overflow: auto;
+  padding: 11px 12px;
+  color: var(--text2);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.set-block-actions { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: 8px; }
+.llm-connection-editor { margin-bottom: 18px; }
+
+.settings-about-dialog-about {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.settings-about-dialog-about .about-page { gap: 16px; }
+.settings-about-dialog-about .about-page > .page-head {
+  position: sticky;
+  z-index: 3;
+  top: -28px;
+  margin: -4px -4px 0;
+  padding: 4px 52px 16px 4px;
+  background: var(--card);
+}
+
+.settings-about-dialog-about .about-page > .card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-1);
+  box-shadow: 0 8px 24px rgba(16, 24, 40, .04);
+}
+
+.settings-about-dialog-about .about-feat-title { padding-top: 18px; font-size: 15px; }
+.settings-about-dialog-about .about-feat-grid { gap: 18px 28px; padding-bottom: 22px; }
+.settings-about-dialog-about .about-feat-group-name { letter-spacing: .01em; }
+
+html[data-theme="dark"] .settings-about-modal .ant-modal-content {
+  border-color: rgba(255, 255, 255, .12);
+  box-shadow: 0 28px 90px rgba(0, 0, 0, .55), 0 4px 16px rgba(0, 0, 0, .24);
+}
+
+html[data-theme="dark"] .settings-about-modal-wrap .ant-modal-mask {
+  background: rgba(0, 0, 0, .48);
+}
+
+@media (max-width: 900px) {
+  .settings-about-dialog-settings .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .settings-about-dialog-settings .settings-nav {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 8px;
+    max-height: 126px;
+    padding: 7px;
+  }
+
+  .settings-about-dialog-settings .settings-nav-search {
+    position: sticky;
+    left: 0;
+    min-width: 170px;
+    padding: 0 4px 0 0;
+  }
+
+  .settings-about-dialog-settings .settings-nav-group { flex-direction: row; gap: 4px; }
+  .settings-about-dialog-settings .settings-nav-group + .settings-nav-group {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .settings-about-dialog-settings .sng-label,
+  .settings-about-dialog-settings .settings-nav-item .sni-desc { display: none; }
+  .settings-about-dialog-settings .settings-nav-item {
+    min-width: max-content;
+    min-height: 36px;
+    align-items: center;
+    padding: 5px 9px;
+  }
+  .settings-about-dialog-settings .settings-nav-item .sni-ico {
+    width: 25px;
+    height: 25px;
+  }
+}
+
+@media (max-width: 600px) {
+  .ant-modal.settings-about-modal { max-width: calc(100vw - 20px); }
+  .settings-about-dialog {
+    height: calc(100dvh - 24px);
+    min-height: 0;
+    padding: 20px 14px 16px;
+  }
+  .settings-about-close { top: 12px; right: 12px; }
+  .settings-about-dialog .page-head { margin-bottom: 12px; padding-bottom: 13px; }
+  .settings-about-dialog .page-head-title { font-size: 18px; }
+  .settings-about-dialog-settings .settings-page > .page-head { margin-bottom: 12px; }
+  .settings-about-dialog-settings .settings-nav { max-height: 110px; border-radius: 9px; }
+  .settings-about-dialog-settings .settings-main { padding-right: 1px; }
+  .settings-about-dialog-settings .settings-main .set-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .llm-connection-summary { grid-template-columns: minmax(0, 1fr); }
+  .llm-connection-summary > div:nth-last-child(2) { border-bottom: 1px solid var(--soft-border, var(--border)); }
+  .settings-config-summary { grid-template-columns: minmax(0, 1fr); }
+  .settings-about-dialog-about .about-page > .page-head { top: -20px; }
+  .settings-about-dialog-about .about-feat-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-about-dialog-about .kv-row { padding-inline: 14px; }
+  .settings-about-dialog-about .kv-row .k { width: 96px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-about-close { transition: none; }
+}

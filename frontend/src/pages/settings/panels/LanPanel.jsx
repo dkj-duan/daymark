@@ -7,6 +7,7 @@ import { FieldSwitch, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 export default function LanPanel({ lan, setLan }) {
   const { message } = AntApp.useApp();
   const [resetting, setResetting] = useState(false);
+  const [editing, setEditing] = useState(false);
 
   const pickInbox = async () => {
     const bridge = window.pywebview?.api;
@@ -36,42 +37,39 @@ export default function LanPanel({ lan, setLan }) {
         desc="同一网络下把文件直接推给另一台电脑；服务默认关闭，不用就不占端口"
       />
       <SettingRows>
-        <SettingRow
-          label="设备名称"
-          hint="对方配对时看到的就是这个名字，默认取电脑名"
-        >
-          <Input
-            className="w-md"
-            placeholder="例如 工作室台式机"
-            maxLength={60}
-            value={lan.device_name || ''}
-            onChange={(e) => setLan({ device_name: e.target.value })}
-          />
-        </SettingRow>
-        <SettingRow
-          label="收件目录"
-          hint="对方推来的文件落在这里，按来源设备分文件夹；留空则用数据目录下的 lan-inbox"
-        >
-          <Input
-            className="w-lg"
-            placeholder="留空 = 数据目录/lan-inbox"
-            value={lan.inbox || ''}
-            onChange={(e) => setLan({ inbox: e.target.value })}
-          />
-          <Button size="small" onClick={pickInbox}>选择</Button>
-        </SettingRow>
-        <SettingRow
-          label="监听端口"
-          hint="固定端口：对方配对一次后长期有效，两边重启都不用重新配对；被占用时换一个"
-        >
-          <Input
-            className="w-num"
-            placeholder="45301"
-            maxLength={5}
-            value={lan.port ?? ''}
-            onChange={(e) => setLan({ port: e.target.value.replace(/\D/g, '') })}
-          />
-        </SettingRow>
+        {editing ? (
+          <>
+            <SettingRow label="设备名称" hint="对方配对时看到的就是这个名字，默认取电脑名">
+              <Input className="w-md" placeholder="例如 工作室台式机" maxLength={60}
+                value={lan.device_name || ''}
+                onChange={(e) => setLan({ device_name: e.target.value })} />
+            </SettingRow>
+            <SettingRow label="收件目录" hint="对方推来的文件落在这里；留空则用数据目录下的 lan-inbox">
+              <div className="llm-inline">
+                <Input className="llm-inline-main" placeholder="留空 = 数据目录/lan-inbox"
+                  value={lan.inbox || ''} onChange={(e) => setLan({ inbox: e.target.value })} />
+                <Button size="small" onClick={pickInbox}>选择</Button>
+              </div>
+            </SettingRow>
+            <SettingRow label="监听端口" hint="被占用时再调整；设备配对后端口需保持一致">
+              <Input className="w-num" placeholder="45301" maxLength={5}
+                value={lan.port ?? ''}
+                onChange={(e) => setLan({ port: e.target.value.replace(/\D/g, '') })} />
+            </SettingRow>
+            <SettingRow label="编辑状态">
+              <Button size="small" onClick={() => setEditing(false)}>完成</Button>
+            </SettingRow>
+          </>
+        ) : (
+          <SettingRow label="设备与端口">
+            <div className="settings-config-summary">
+              <div><span>设备名称</span><b>{lan.device_name || '使用电脑名'}</b></div>
+              <div><span>收件目录</span><b title={lan.inbox || ''}>{lan.inbox || '数据目录/lan-inbox'}</b></div>
+              <div><span>监听端口</span><b>{lan.port || '45301'}</b></div>
+              <Button size="small" onClick={() => setEditing(true)}>编辑连接信息</Button>
+            </div>
+          </SettingRow>
+        )}
         <SettingRow
           label="配对码"
           hint="长期有效的凭据，页面上能看到；重置后对方的旧配对立即失效，需要重新配对一次"

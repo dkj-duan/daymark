@@ -1,7 +1,6 @@
 import React from 'react';
-import { InputNumber } from 'antd';
 import { SnippetsOutlined } from '@ant-design/icons';
-import { FieldSwitch, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { FieldSwitch, PanelHead, PresetNumber, SettingRow, SettingRows } from '../fields.jsx';
 
 export default function ClipboardPanel({ clip, setClip }) {
   return (
@@ -16,13 +15,11 @@ export default function ClipboardPanel({ clip, setClip }) {
           />
         </SettingRow>
         <SettingRow label="历史保留" hint="超过天数的非置顶记录连同图片副本自动清理">
-          <InputNumber
-            className="w-num"
-            min={1} max={90}
-            value={clip.keep_days ?? 7}
-            onChange={(v) => setClip({ keep_days: v })}
-          />
-          <span className="sf-unit">天</span>
+          <PresetNumber value={clip.keep_days ?? 7} min={1} max={90} suffix="天"
+            options={[1, 3, 7, 14, 30, 60, 90].map((days) => ({
+              value: days, label: `${days} 天`,
+            }))}
+            onChange={(value) => setClip({ keep_days: value })} />
         </SettingRow>
         <SettingRow label="浏览器模式">
           <div className="sf-note">

@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef, Suspense, lazy } from 'react';
-import { Button } from 'antd';
-import { ArrowLeftOutlined, StarFilled } from '@ant-design/icons';
+import { Button, Modal } from 'antd';
+import { ArrowLeftOutlined, CloseOutlined, StarFilled } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './lib/api.js';
 import CommandPalette from './components/CommandPalette.jsx';
 import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
@@ -12,8 +12,7 @@ import SideNav from './components/SideNav.jsx';
 import TopBar from './components/TopBar.jsx';
 import TitleBar from './components/TitleBar.jsx';
 
-/* 宽页（纯信息/配置页）：任何窗口宽度都铺满，不跟常规页的阅读限宽走 */
-const WIDE_PAGES = new Set(['about']);
+const OVERLAY_PAGES = new Set(['settings', 'about']);
 
 /* ---------- 路由页面按需加载 ----------
    每个页面单独一个 chunk，切到才拉；主包只留壳 + 常驻组件
@@ -60,9 +59,20 @@ const AudioPage = lazy(() => import('./pages/AudioPage.jsx'));
 const ChangelogPage = lazy(() => import('./pages/ChangelogPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
+  const initialRouteRef = useRef(null);
+  if (!initialRouteRef.current) initialRouteRef.current = parseHash();
+  const initialRoute = initialRouteRef.current;
   const [authed, setAuthed] = useState(false);
   const [needLogin, setNeedLogin] = useState(false);
-  const [route, setRoute] = useState(parseHash());
+  const [route, setRoute] = useState(() => OVERLAY_PAGES.has(initialRoute.page)
+    ? { page: 'home' } : initialRoute);
+  const [dialogRoute, setDialogRoute] = useState(() =>
+    OVERLAY_PAGES.has(initialRoute.page) ? initialRoute : null);
+  const dialogReturnHash = useRef(null);
+  if (dialogReturnHash.current === null) {
+    dialogReturnHash.current = OVERLAY_PAGES.has(initialRoute.page)
+      ? '#/' : (location.hash || '#/');
+  }
   const [profile, setProfile] = useState(null);
   const [incidentCount, setIncidentCount] = useState(0);
   const [appVersion, setAppVersion] = useState('');
@@ -127,9 +137,24 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   }, []);
 
   useEffect(() => {
-    const onHash = () => setRoute(parseHash());
+    const onHash = () => {
+      const next = parseHash();
+      if (OVERLAY_PAGES.has(next.page)) {
+        setDialogRoute(next);
+        return;
+      }
+      dialogReturnHash.current = location.hash || '#/';
+      setRoute(next);
+      setDialogRoute(null);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const closeSettingsAbout = useCallback(() => {
+    const returnHash = dialogReturnHash.current || '#/';
+    setDialogRoute(null);
+    if (location.hash !== returnHash) location.hash = returnHash;
   }, []);
 
   const refreshProfile = useCallback(async () => {
@@ -191,7 +216,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const fit = page === 'home' || page === 'git' || page === 'records' || page === 'reports'
     || page === 'notes' || page === 'mediaTasks' || page === 'inbox'
     || page === 'sites' || page === 'monitor' || page === 'ports'
-    || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
+    || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo'
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
     || page === 'pdftools' || page === 'qr' || page === 'audio' || page === 'files'
@@ -219,7 +244,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : '（已关闭）'}
           />
           <div className="app-content">
-            <div className={`page page-enter${fit ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}${WIDE_PAGES.has(page) ? ' page-wide' : ''}`} key={page}>
+            <div className={`page page-enter${fit ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}`} key={page}>
               <ErrorBoundary key={page}>
               {TOOLBOX_TOOLS.includes(page) && (
                 <div className="tb-backbar">
@@ -280,21 +305,6 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             )}
             {page === 'auto' && <AutoPage route={route} />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
-            {page === 'settings' && (
-              <SettingsPage
-                profile={profile}
-                onSaved={refreshProfile}
-                themeMode={themeMode}
-                initialSection={route.section}
-                onToggleTheme={(want) => {
-                  if (!onToggleTheme) return;
-                  // want 可为 true/false 或 'dark'/'light'；不能用 !!want（'light' 也是真值）
-                  const nextDark = want === true || want === 'dark';
-                  if ((themeMode === 'dark') !== nextDark) onToggleTheme();
-                }}
-              />
-            )}
-            {page === 'about' && <AboutPage version={appVersion} />}
             {page === 'changelog' && <ChangelogPage version={appVersion} />}
             </Suspense>
             </ErrorBoundary>
@@ -306,6 +316,46 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
         </footer>
         </div>
       </div>
+      <Modal
+        className="settings-about-modal"
+        wrapClassName="settings-about-modal-wrap"
+        open={!!dialogRoute}
+        width={1080}
+        centered
+        title={null}
+        footer={null}
+        closable={false}
+        keyboard
+        maskClosable
+        destroyOnClose={false}
+        onCancel={closeSettingsAbout}
+      >
+        {dialogRoute && (
+          <div className={`settings-about-dialog settings-about-dialog-${dialogRoute.page}`}>
+            <button type="button" className="settings-about-close"
+              onClick={closeSettingsAbout} aria-label="关闭">
+              <CloseOutlined />
+            </button>
+            <Suspense fallback={<PageLoadingDeferred minHeight={240} />}>
+              {dialogRoute.page === 'settings' && (
+                <SettingsPage
+                  profile={profile}
+                  onSaved={refreshProfile}
+                  themeMode={themeMode}
+                  initialSection={dialogRoute.section}
+                  onToggleTheme={(want) => {
+                    if (!onToggleTheme) return;
+                    // want 可为 true/false 或 'dark'/'light'；不能用 !!want（'light' 也是真值）
+                    const nextDark = want === true || want === 'dark';
+                    if ((themeMode === 'dark') !== nextDark) onToggleTheme();
+                  }}
+                />
+              )}
+              {dialogRoute.page === 'about' && <AboutPage version={appVersion} />}
+            </Suspense>
+          </div>
+        )}
+      </Modal>
       {/* 全局上传进度浮层：任意页面可见，切菜单进度不丢 */}
       <UploadProgressOverlay />
     </div>

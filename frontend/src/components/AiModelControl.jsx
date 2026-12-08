@@ -1,9 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Button, Input, InputNumber, Popover, Select, Space, Switch } from 'antd';
+import { App as AntApp, Button, Input, Popover, Select, Space, Switch } from 'antd';
 import { RobotOutlined, SettingOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { formatTokenCount } from '../lib/aiModelTokens.js';
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const TOKEN_CHOICES = [2000, 4000, 8000, 16000, 32000, 64000, 128000];
+const TOKEN_LABEL = (value) => value >= 1000000 ? `${value / 1000000}M`
+  : value >= 1000 ? `${value / 1000}K` : String(value);
+const TEMPERATURE_OPTIONS = [-1, 0, 0.2, 0.3, 0.5, 0.7, 1, 1.5].map((value) => ({
+  value, label: value < 0 ? '功能默认' : value.toFixed(1),
+}));
+const AUTO_LIMIT_OPTIONS = {
+  timeout_sec: [0, 30, 60, 120, 300, 600],
+  flow_turns: [0, 3, 5, 8, 10, 20],
+  tool_calls: [0, 4, 8, 12, 20, 50, 100],
+  tool_turns: [0, 3, 6, 10, 20, 30],
+  max_repairs: [0, 1, 2, 3, 5, 10],
+  max_nodes: [0, 10, 30, 50, 100, 200],
+  max_edges: [0, 20, 60, 100, 200, 400],
+};
+
+function selectOptions(values, unit = '') {
+  return values.map((value) => ({
+    value, label: value === 0 ? '使用默认' : `${value.toLocaleString()}${unit}`,
+  }));
+}
 
 function sceneConfig(settings, scene, kind) {
   if (scene === 'report') return {
@@ -103,6 +125,13 @@ export default function AiModelControl({ scene, kind = '' }) {
   const effortOptions = [...new Set(levels)]
     .filter((value) => EFFORTS.includes(value))
     .map((value) => ({ value, label: value }));
+  const defaultTemperature = scene === 'report' || scene === 'devlog' ? 0.3 : -1;
+  const temperature = draft.temperature ?? defaultTemperature;
+  const temperatureOptions = TEMPERATURE_OPTIONS.filter((option) =>
+    !(scene === 'report' || scene === 'devlog') || option.value >= 0);
+  if (!temperatureOptions.some((option) => option.value === temperature)) {
+    temperatureOptions.push({ value: temperature, label: `${temperature}（当前）` });
+  }
 
   const savePatch = async (patch) => {
     setSaving(true);
@@ -187,22 +216,29 @@ export default function AiModelControl({ scene, kind = '' }) {
       )}
       <div className="ai-model-control-row">
         <span>温度</span>
-        <InputNumber min={scene === 'report' || scene === 'devlog' ? 0 : -1}
-          max={1.5} step={0.1}
-          value={draft.temperature ?? (scene === 'report' || scene === 'devlog' ? 0.3 : -1)}
-          onChange={(value) => setDraft((old) => ({ ...old, temperature: value ?? -1 }))} />
+        <Select value={temperature}
+          options={temperatureOptions}
+          onChange={(value) => setDraft((old) => ({ ...old, temperature: value }))} />
       </div>
       <div className="ai-model-control-row">
         <span>输出上限</span>
-        <InputNumber min={256} max={1000000000} step={256}
-          value={draft.max_tokens ?? (scene === 'report' || scene === 'devlog' ? 4096 : 4000)}
-          onChange={(value) => setDraft((old) => ({ ...old, max_tokens: value ?? 4096 }))} />
+        <Select value={draft.max_tokens ?? (scene === 'report' || scene === 'devlog' ? 4096 : 4000)}
+          options={[...new Set([draft.max_tokens, scene === 'report' || scene === 'devlog'
+            ? 4096 : 4000, ...TOKEN_CHOICES].filter((value) => value > 0))]
+            .sort((a, b) => a - b).map((value) => ({
+              value, label: value === 4000 || value === 4096
+                ? `${value.toLocaleString()}（默认）` : TOKEN_LABEL(value),
+            }))}
+          onChange={(value) => setDraft((old) => ({ ...old, max_tokens: value }))} />
       </div>
       {scene === 'ssh' && (
         <div className="ai-model-control-row">
           <span>终端上下文</span>
-          <InputNumber min={4} max={256} step={4} value={draft.screen_kb ?? 32}
-            addonAfter="KB" onChange={(value) => setDraft((old) => ({ ...old, screen_kb: value ?? 32 }))} />
+          <Select value={draft.screen_kb ?? 32}
+            options={[8, 16, 32, 64, 128, 256].map((value) => ({
+              value, label: `${value} KB`,
+            }))}
+            onChange={(value) => setDraft((old) => ({ ...old, screen_kb: value }))} />
         </div>
       )}
       {scene === 'translate' && (
@@ -222,15 +258,16 @@ export default function AiModelControl({ scene, kind = '' }) {
       )}
       {scene === 'auto' && (
         <div className="ai-model-control-limits">
-          {[['timeout_sec', '请求超时（秒）', 600, 30],
-            ['flow_turns', '编排轮次', 20, 1], ['tool_calls', '查证工具次数', 100, 1],
-            ['tool_turns', '查证轮次', 30, 1], ['max_repairs', '自愈次数', 10, 1],
-            ['max_nodes', '节点上限', 200, 1], ['max_edges', '连线上限', 400, 1]]
-            .map(([key, label, max, step]) => (
+          { [['timeout_sec', '请求超时（秒）'],
+            ['flow_turns', '编排轮次'], ['tool_calls', '查证工具次数'],
+            ['tool_turns', '查证轮次'], ['max_repairs', '自愈次数'],
+            ['max_nodes', '节点上限'], ['max_edges', '连线上限']]
+            .map(([key, label]) => (
               <div className="ai-model-control-row" key={key}>
                 <span>{label}</span>
-                <InputNumber min={0} max={max} step={step} value={draft[key] ?? 0}
-                  onChange={(value) => setDraft((old) => ({ ...old, [key]: value ?? 0 }))} />
+                <Select value={draft[key] ?? 0}
+                  options={selectOptions(AUTO_LIMIT_OPTIONS[key], key === 'timeout_sec' ? ' 秒' : ' 次')}
+                  onChange={(value) => setDraft((old) => ({ ...old, [key]: value }))} />
               </div>
             ))}
           <span className="ai-model-control-hint">填 0 使用自动化引擎内置值。</span>
@@ -238,7 +275,7 @@ export default function AiModelControl({ scene, kind = '' }) {
       )}
       {['ssh', 'auto', 'report'].includes(scene) && (
         <>
-          {currentMeta?.context_tokens > 0 && (
+          {contextWindow > 0 && (
             <div className="ai-model-control-row">
               <span>模型上下文窗口</span>
               <b>{contextWindow.toLocaleString()} tokens</b>
@@ -246,9 +283,12 @@ export default function AiModelControl({ scene, kind = '' }) {
           )}
           <div className="ai-model-control-row">
             <span>自动压缩临界</span>
-            <InputNumber min={0} max={1000000000} step={10000}
-              value={draft.compress_at || 0}
-              onChange={(value) => setDraft((old) => ({ ...old, compress_at: value ?? 0 }))} />
+            <Select value={draft.compress_at || 0}
+              options={[
+                { value: 0, label: '按窗口自动（80%）' },
+                ...selectOptions([16000, 32000, 64000, 128000, 256000, 512000, 1000000], ' tokens'),
+              ]}
+              onChange={(value) => setDraft((old) => ({ ...old, compress_at: value }))} />
           </div>
           <span className="ai-model-control-hint">0 表示按已登记的模型上下文窗口 80% 自动压缩；未登记窗口时不压缩。</span>
         </>

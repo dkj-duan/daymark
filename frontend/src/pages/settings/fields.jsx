@@ -1,5 +1,6 @@
-import React from 'react';
-import { Switch } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { Button, InputNumber, Select, Switch } from 'antd';
+import { CheckOutlined, CloseOutlined } from '@ant-design/icons';
 import HotkeyInput from '../../components/HotkeyInput.jsx';
 
 /* 标签在上、控件在下 —— 适合模板等复杂块；普通选项用 SettingRow */
@@ -31,6 +32,65 @@ function SettingRow({ label, hint, children, htmlFor }) {
 
 function SettingRows({ children }) {
   return <div className="set-rows">{children}</div>;
+}
+
+/** 固定范围优先选预设；只有选「自定义」后才展开数字编辑器。 */
+function PresetNumber({ value, options, onChange, min, max, step = 1, suffix = '', disabled = false }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(Number(value) || min || 0);
+  const numberValue = Number(value);
+  const hasPreset = (options || []).some((option) => option.value === numberValue);
+
+  useEffect(() => {
+    if (!editing) setDraft(Number(value) || min || 0);
+  }, [editing, min, value]);
+
+  const startEditing = () => {
+    setDraft(Number(value) || min || 0);
+    setEditing(true);
+  };
+  const commit = () => {
+    if (Number.isFinite(Number(draft))) onChange(Number(draft));
+    setEditing(false);
+  };
+
+  if (editing || !hasPreset) {
+    return (
+      <div className="set-preset-number">
+        {editing ? (
+          <>
+            <InputNumber size="small" className="set-preset-number-input" disabled={disabled}
+              min={min} max={max} step={step} value={draft}
+              onChange={(next) => setDraft(next)} />
+            {suffix && <span className="sf-unit">{suffix}</span>}
+            <Button size="small" type="text" icon={<CheckOutlined />} disabled={disabled}
+              aria-label="应用自定义值" onClick={commit} />
+            <Button size="small" type="text" icon={<CloseOutlined />} disabled={disabled}
+              aria-label="取消自定义值" onClick={() => setEditing(false)} />
+          </>
+        ) : (
+          <>
+            <span className="set-preset-number-value">{numberValue}{suffix ? ` ${suffix}` : ''}</span>
+            <Button size="small" type="link" disabled={disabled} onClick={startEditing}>编辑</Button>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="set-preset-number">
+      <Select size="small" className="set-preset-number-select"
+        disabled={disabled}
+        value={numberValue}
+        options={[...(options || []), { value: '__custom_number__', label: '自定义…' }]}
+        onChange={(next) => {
+          if (next === '__custom_number__') startEditing();
+          else onChange(next);
+        }} />
+      {suffix && <span className="sf-unit">{suffix}</span>}
+    </div>
+  );
 }
 
 function FieldSwitch({ checked, onChange, disabled, note }) {
@@ -122,28 +182,46 @@ function TemplateBlock({
   value, onChange, placeholder, rows = 7,
   maxLength, actions, extra,
 }) {
+  const [editing, setEditing] = useState(false);
+  const currentText = value || placeholder || '';
+  const matchedPreset = (items || []).find((item) => item.body === value);
+
   return (
     <section className="set-block wide">
       <header className="set-block-head">
         <div className="sb-title">{title}</div>
         {hint && <div className="sb-hint">{hint}</div>}
       </header>
-      {items && items.length > 0 && (
-        <PresetChips items={items} onPick={onPick} activeKey={activeKey} />
-      )}
-      <textarea
-        className="set-block-area tpl-textarea"
-        rows={rows}
-        maxLength={maxLength}
-        value={value ?? ''}
-        placeholder={placeholder}
-        onChange={(e) => onChange && onChange(e.target.value)}
-      />
-      {(actions || extra) && (
-        <footer className="set-block-foot">
-          {actions}
-          {extra}
-        </footer>
+      {editing ? (
+        <>
+          {items && items.length > 0 && (
+            <PresetChips items={items} onPick={onPick} activeKey={activeKey} />
+          )}
+          <textarea
+            autoFocus
+            className="set-block-area tpl-textarea"
+            rows={rows}
+            maxLength={maxLength}
+            value={value ?? ''}
+            placeholder={placeholder}
+            onChange={(e) => onChange && onChange(e.target.value)}
+          />
+          <footer className="set-block-foot">
+            <div className="set-block-actions">{actions}{extra}</div>
+            <Button size="small" type="primary" onClick={() => setEditing(false)}>完成</Button>
+          </footer>
+        </>
+      ) : (
+        <div className="set-template-summary">
+          <div className="set-template-meta">
+            <span>
+              <b>{matchedPreset?.label || (value ? '自定义内容' : '使用内置模板')}</b>
+              {matchedPreset?.desc && <small>{matchedPreset.desc}</small>}
+            </span>
+            <Button size="small" onClick={() => setEditing(true)}>编辑模板</Button>
+          </div>
+          <div className="set-template-preview">{currentText || '未设置内容'}</div>
+        </div>
       )}
     </section>
   );
@@ -151,5 +229,5 @@ function TemplateBlock({
 
 export {
   Field, FieldSwitch, PanelHead, GroupHead, HotkeyRow,
-  PresetChips, TemplateBlock, SettingRow, SettingRows,
+  PresetChips, PresetNumber, TemplateBlock, SettingRow, SettingRows,
 };

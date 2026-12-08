@@ -10,6 +10,7 @@ export default function GithubSettingsPanel({
   hasToken, token, onTokenChange, onTokenClear, onAuthorized,
   autoFetch, setAutoFetch, fetchTime, setFetchTime,
 }) {
+  const [editingToken, setEditingToken] = useState(false);
   const [auth, setAuth] = useState(null);
   const [authMessage, setAuthMessage] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -90,12 +91,20 @@ export default function GithubSettingsPanel({
         <SettingRow label="抓取提额" hint={hasToken
           ? '已保存，留空不修改；「清除」删除已存 Token'
           : '可手动粘贴 Token；一键授权后无需填写'}>
-          <div className="llm-inline">
-            <Input.Password className="llm-inline-main"
-              placeholder={hasToken ? '留空则保持已存 Token' : 'ghp_…（可选）'}
-              value={token ?? ''} onChange={(event) => onTokenChange?.(event.target.value)} />
-            {hasToken && <Button size="small" danger onClick={() => onTokenClear?.()}>清除</Button>}
-          </div>
+          {editingToken ? (
+            <div className="llm-inline">
+              <Input.Password className="llm-inline-main"
+                placeholder={hasToken ? '留空则保持已存 Token' : 'ghp_…（可选）'}
+                value={token ?? ''} onChange={(event) => onTokenChange?.(event.target.value)} />
+              {hasToken && <Button size="small" danger onClick={() => onTokenClear?.()}>清除</Button>}
+              <Button size="small" onClick={() => setEditingToken(false)}>完成</Button>
+            </div>
+          ) : (
+            <div className="settings-value-summary">
+              <span>{hasToken ? '已配置 · Token 已脱敏' : '未配置'}</span>
+              <Button size="small" onClick={() => setEditingToken(true)}>编辑 Token</Button>
+            </div>
+          )}
         </SettingRow>
         <SettingRow label="每日落榜" hint="每日快照用于计算榜单变化；错过时刻后会在下次运行补抓">
           <FieldSwitch checked={autoFetch !== false} onChange={(value) => setAutoFetch?.(value)} />

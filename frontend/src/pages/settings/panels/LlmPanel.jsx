@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import {
-  App as AntApp, AutoComplete, Button, Checkbox, Dropdown, Empty, Input, InputNumber,
+  App as AntApp, AutoComplete, Button, Checkbox, Dropdown, Empty, Input,
   Modal, Radio, Select, Space, Tag,
 } from 'antd';
 import {
@@ -8,6 +8,10 @@ import {
 } from '@ant-design/icons';
 import { GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 import { api } from '../../../lib/api.js';
+import { formatTokenCount, parseTokenCount } from '../../../lib/aiModelTokens.js';
+
+const CONTEXT_PRESETS = [['256K', 256000], ['512K', 512000], ['1M', 1000000]];
+const OUTPUT_PRESETS = [['32K', 32000], ['64K', 64000], ['128K', 128000]];
 
 /** 新连接的客户端 id：保存前就能被场景选中；后端保留传入 id。 */
 const newId = () => `c${Math.random().toString(16).slice(2, 10)}`;
@@ -15,14 +19,14 @@ const newId = () => `c${Math.random().toString(16).slice(2, 10)}`;
 /**
  * AI 设置：多厂商连接注册表与可复用模型目录；各功能自己的生成参数在对应页面配置。
  *
- * 布局对齐主流 AI 客户端（Cherry Studio / Chatbox 一类）：左侧厂商连接
- * 列表（已配 Key 带标记），右侧只编辑选中那条——厂商 / Key / 接口 /
- * 模型（预设 + 拉取的模型列表）。api_key 走掩码约定：
+ * 左侧是厂商连接目录，右侧先展示连接摘要；点击编辑后才展开表单。
+ * api_key 走掩码约定：
  * 留空不改、「清除」删除、填了覆盖。
  */
 export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
   const { message, modal } = AntApp.useApp();
   const [selId, setSelId] = useState(null);
+  const [editingConnectionId, setEditingConnectionId] = useState(null);
   const [testing, setTesting] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [modelOpts, setModelOpts] = useState({});   // {连接id: [拉取到的模型名]}
@@ -30,6 +34,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
 
   const conns = llm.connections ?? [];
   const sel = conns.find((c) => c.id === selId) || conns[0] || null;
+  const isEditingConnection = !!sel && editingConnectionId === sel.id;
   const configured = new Set(conns.filter((c) => c.has_key || (c.api_key || '').trim())
     .map((c) => c.provider));
   const providerLabel = (id) => (providers.find((p) => p.id === id) || {}).label || id;
@@ -48,6 +53,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
       model: p.model || '', api_key: '', has_key: false, thinking: 'auto', enabled: true,
     }] });
     setSelId(id);
+    setEditingConnectionId(id);
   };
 
   const removeConn = (conn) => modal.confirm({
@@ -66,6 +72,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
       // 「所选的模型连接不存在」回滚（删除后设置再也保存不了）
       onConnRemoved?.(conn.id);
       setSelId(rest[0]?.id || null);
+      if (editingConnectionId === conn.id) setEditingConnectionId(null);
     },
   });
 
@@ -128,11 +135,21 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
       message.warning('请填写模型 ID');
       return;
     }
+    const contextTokens = parseTokenCount(
+      modelDraft.context_tokens_text ?? modelDraft.context_tokens,
+    );
+    const outputTokens = parseTokenCount(
+      modelDraft.max_output_tokens_text ?? modelDraft.max_output_tokens,
+    );
+    if (contextTokens === null || outputTokens === null) {
+      message.warning('Token 数量请填写数字，可用 K 或 M 缩写');
+      return;
+    }
     const model = {
       id: modelDraft.id.trim(),
       name: modelDraft.name?.trim() || modelDraft.id.trim(),
-      context_tokens: Number(modelDraft.context_tokens) || 0,
-      max_output_tokens: Number(modelDraft.max_output_tokens) || 0,
+      context_tokens: contextTokens,
+      max_output_tokens: outputTokens,
       input_types: [...new Set(['text', ...(modelDraft.input_types || [])])],
       reasoning_levels: modelDraft.reasoning_mode === 'low_high'
         ? ['low', 'medium', 'high']
@@ -218,80 +235,93 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
                     </Button>
                   )}
                   <Button size="small" loading={testing} onClick={testConn}>测试连接</Button>
+                  <Button size="small" onClick={() => setEditingConnectionId(
+                    isEditingConnection ? null : sel.id,
+                  )}>{isEditingConnection ? '完成' : '编辑连接'}</Button>
                   <Button size="small" danger onClick={() => removeConn(sel)}>删除</Button>
                 </Space>
               </div>
-              <SettingRows>
-                <div className="llm-grid">
-                  <SettingRow label="厂商" hint="切换自动填接口与模型">
-                    <Select
-                      value={sel.provider || 'custom'}
-                      options={providers.map((p) => ({
-                        value: p.id,
-                        label: configured.has(p.id) && p.id !== sel.provider
-                          ? `${p.label}（已配置）` : p.label,
-                      }))}
-                      onChange={(v) => pickProvider(sel, v)}
-                    />
-                  </SettingRow>
-                  <SettingRow label="备注名" hint="给自己看的名字；留空则用厂商名">
-                    <Input
-                      maxLength={60} allowClear
-                      placeholder="请输入备注名"
-                      value={sel.name ?? ''}
-                      onChange={(e) => patchConn(sel.id, { name: e.target.value })} />
-                  </SettingRow>
+              {isEditingConnection ? (
+                <div className="llm-connection-editor">
+                  <SettingRows>
+                    <div className="llm-grid">
+                      <SettingRow label="厂商" hint="切换自动填接口与模型">
+                        <Select
+                          value={sel.provider || 'custom'}
+                          options={providers.map((p) => ({
+                            value: p.id,
+                            label: configured.has(p.id) && p.id !== sel.provider
+                              ? `${p.label}（已配置）` : p.label,
+                          }))}
+                          onChange={(v) => pickProvider(sel, v)}
+                        />
+                      </SettingRow>
+                      <SettingRow label="备注名" hint="给自己看的名字；留空则用厂商名">
+                        <Input
+                          maxLength={60} allowClear
+                          placeholder="请输入备注名"
+                          value={sel.name ?? ''}
+                          onChange={(e) => patchConn(sel.id, { name: e.target.value })} />
+                      </SettingRow>
+                    </div>
+                    <SettingRow
+                      label="API Key"
+                      hint={sel.has_key && !(sel.api_key || '').trim()
+                        ? '已保存，留空不修改；「清除」删除已存 Key'
+                        : '仅保存在本机 SQLite，接口输出一律脱敏'}
+                    >
+                      <div className="llm-inline">
+                        <Input.Password
+                          className="llm-inline-main"
+                          placeholder={sel.has_key ? '留空则保持已存 Key' : '请输入 API Key'}
+                          value={sel.api_key ?? ''}
+                          onChange={(e) => patchConn(sel.id, {
+                            api_key: e.target.value,
+                            has_key: e.target.value ? false : sel.has_key,
+                          })}
+                        />
+                        {sel.has_key && (
+                          <Button size="small" danger onClick={() => patchConn(sel.id, {
+                            api_key: null, has_key: false,
+                          })}>
+                            清除
+                          </Button>
+                        )}
+                      </div>
+                    </SettingRow>
+                    <SettingRow label="接口地址" hint="OpenAI 兼容协议">
+                      <Input
+                        placeholder="例如 https://api.example.com/v1"
+                        value={sel.base_url ?? ''}
+                        onChange={(e) => patchConn(sel.id, { base_url: e.target.value })} />
+                    </SettingRow>
+                    <SettingRow label="默认模型" hint="此连接未在场景页单独选择模型时使用">
+                      <div className="llm-inline">
+                        <AutoComplete
+                          className="llm-inline-main"
+                          allowClear
+                          placeholder="请输入模型 ID"
+                          value={sel.model ?? ''}
+                          options={modelOptions(sel)}
+                          onChange={(v) => patchConn(sel.id, { model: v })}
+                        />
+                        <Button size="small" icon={<CloudDownloadOutlined />}
+                                loading={fetching} onClick={fetchModels}>
+                          拉取模型
+                        </Button>
+                      </div>
+                    </SettingRow>
+                  </SettingRows>
                 </div>
-                <SettingRow
-                  label="API Key"
-                  hint={sel.has_key && !(sel.api_key || '').trim()
-                    ? '已保存，留空不修改；「清除」删除已存 Key'
-                    : '仅保存在本机 SQLite，接口输出一律脱敏'}
-                >
-                  <div className="llm-inline">
-                    <Input.Password
-                      className="llm-inline-main"
-                      placeholder={sel.has_key ? '留空则保持已存 Key' : '请输入 API Key'}
-                      value={sel.api_key ?? ''}
-                      onChange={(e) => patchConn(sel.id, {
-                        api_key: e.target.value,
-                        has_key: e.target.value ? false : sel.has_key,
-                      })}
-                    />
-                    {sel.has_key && (
-                      <Button size="small" danger onClick={() => patchConn(sel.id, {
-                        api_key: null, has_key: false,
-                      })}>
-                        清除
-                      </Button>
-                    )}
-                  </div>
-                </SettingRow>
-                <SettingRow label="接口地址" hint="OpenAI 兼容协议">
-                  <Input
-                    placeholder="例如 https://api.example.com/v1"
-                    value={sel.base_url ?? ''}
-                    onChange={(e) => patchConn(sel.id, { base_url: e.target.value })} />
-                </SettingRow>
-                {/* 模型 ID 很长，独占一行可避免两列布局把输入框挤窄。 */}
-                <SettingRow label="默认模型" hint="此连接未在场景页单独选择模型时使用">
-                  {/* 不用 Space：它的子项 flex:none，配 width:100% 会把输入框压成 0 宽 */}
-                  <div className="llm-inline">
-                    <AutoComplete
-                      className="llm-inline-main"
-                      allowClear
-                      placeholder="请输入模型 ID"
-                      value={sel.model ?? ''}
-                      options={modelOptions(sel)}
-                      onChange={(v) => patchConn(sel.id, { model: v })}
-                    />
-                    <Button size="small" icon={<CloudDownloadOutlined />}
-                            loading={fetching} onClick={fetchModels}>
-                      拉取模型
-                    </Button>
-                  </div>
-                </SettingRow>
-              </SettingRows>
+              ) : (
+                <div className="llm-connection-summary">
+                  <div><span>服务商</span><b>{providerLabel(sel.provider)}</b></div>
+                  <div><span>备注名</span><b>{sel.name || '未设置'}</b></div>
+                  <div><span>默认模型</span><b>{sel.model || '未设置'}</b></div>
+                  <div><span>接口地址</span><b title={sel.base_url || ''}>{sel.base_url || '厂商默认地址'}</b></div>
+                  <div><span>API Key</span><b>{sel.has_key || (sel.api_key || '').trim() ? '已配置 · 已脱敏' : '未配置'}</b></div>
+                </div>
+              )}
               <GroupHead title="模型目录" desc="模型能力和上下文信息会显示在各功能页的模型选择器中" />
               <div className="llm-model-list">
                 {(sel.models || []).map((model) => (
@@ -307,6 +337,8 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
                       {sel.model === model.id && <Tag color="blue">默认</Tag>}
                       <Button size="small" onClick={() => setModelDraft({
                         ...model,
+                        context_tokens_text: formatTokenCount(model.context_tokens),
+                        max_output_tokens_text: formatTokenCount(model.max_output_tokens),
                         reasoning_mode: model.reasoning_levels?.includes('max') ? 'low_max'
                           : model.reasoning_levels?.length ? 'low_high' : 'none',
                       })}>编辑</Button>
@@ -320,11 +352,13 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
                 <Space wrap>
                   <Button icon={<PlusOutlined />} onClick={() => setModelDraft({
                     id: '', name: '', context_tokens: 0, max_output_tokens: 0,
+                    context_tokens_text: '', max_output_tokens_text: '',
                     input_types: ['text'], reasoning_mode: 'none',
                   })}>添加模型</Button>
                   {(modelOpts[sel.id] || []).length > 0 && (
                     <Button icon={<PlusOutlined />} onClick={() => setModelDraft({
                       id: modelOpts[sel.id][0], name: '', context_tokens: 0, max_output_tokens: 0,
+                      context_tokens_text: '', max_output_tokens_text: '',
                       input_types: ['text'], reasoning_mode: 'none',
                     })}>从已拉取模型添加</Button>
                   )}
@@ -336,6 +370,8 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
       </div>
 
       <Modal
+        className="llm-model-modal"
+        width={640}
         title={modelDraft?.id && (sel.models || []).some((item) => item.id === modelDraft.id)
           ? '编辑模型' : '添加模型'}
         open={!!modelDraft}
@@ -357,16 +393,38 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
           </SettingRow>
           <SettingRow label="显示名称"><Input maxLength={100} value={modelDraft.name}
             onChange={(e) => setModelDraft((old) => ({ ...old, name: e.target.value }))} /></SettingRow>
-          <SettingRow label="上下文窗口" hint="token；未填写时使用 AI 的默认预算">
-            <InputNumber min={0} max={1000000000} step={1000} className="w-full"
-              value={modelDraft.context_tokens}
-              onChange={(value) => setModelDraft((old) => ({ ...old, context_tokens: value || 0 }))} />
-          </SettingRow>
-          <SettingRow label="最大输出" hint="token；未填写时沿用场景设置">
-            <InputNumber min={0} max={1000000000} step={256} className="w-full"
-              value={modelDraft.max_output_tokens}
-              onChange={(value) => setModelDraft((old) => ({ ...old, max_output_tokens: value || 0 }))} />
-          </SettingRow>
+          <div className="llm-token-grid">
+            {[
+              { key: 'context_tokens', textKey: 'context_tokens_text', label: '上下文窗口', presets: CONTEXT_PRESETS,
+                hint: '未填写时不启用模型窗口预算' },
+              { key: 'max_output_tokens', textKey: 'max_output_tokens_text', label: '最大输出', presets: OUTPUT_PRESETS,
+                hint: '未填写时沿用功能页的输出设置' },
+            ].map(({ key, textKey, label, presets, hint }) => {
+              const current = parseTokenCount(modelDraft[textKey] ?? modelDraft[key]);
+              return (
+                <div className="llm-token-field" key={key}>
+                  <span>{label}</span>
+                  <Input value={modelDraft[textKey] ?? formatTokenCount(modelDraft[key])}
+                    aria-label={label}
+                    suffix="tokens" placeholder="自定义"
+                    onChange={(event) => setModelDraft((old) => ({
+                      ...old, [textKey]: event.target.value,
+                    }))} />
+                  <div className="llm-token-presets">
+                    {presets.map(([presetLabel, value]) => (
+                      <Button key={value} size="small" type={current === value ? 'primary' : 'default'}
+                        onClick={() => setModelDraft((old) => ({
+                          ...old, [key]: value, [textKey]: presetLabel,
+                        }))}>
+                        {presetLabel}
+                      </Button>
+                    ))}
+                  </div>
+                  <small>{hint}</small>
+                </div>
+              );
+            })}
+          </div>
           <SettingRow label="输入类型">
             <Checkbox.Group value={modelDraft.input_types || ['text']} options={[
               { label: '文本（必需）', value: 'text', disabled: true },

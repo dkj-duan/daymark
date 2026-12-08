@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Input, InputNumber, Popconfirm, Progress, Switch, message } from 'antd';
+import { Button, Input, Popconfirm, Progress, Switch, message } from 'antd';
 import { DeleteOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
   CloudDownloadOutlined, CloudServerOutlined, CloudUploadOutlined,
 } from '@ant-design/icons';
 import { api } from '../../../lib/api.js';
-import { GroupHead, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { GroupHead, PanelHead, PresetNumber, SettingRow, SettingRows } from '../fields.jsx';
 
 /* 云端设备列表 + 失效附件清理（本组件自治：不动 SettingsPage 的状态线） */
 function useSyncMaintenance(configured) {
@@ -53,6 +53,8 @@ function useSyncMaintenance(configured) {
 }
 
 export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty, syncSk, setSyncSk, setSyncSkDirty, syncBusy, syncAction, doDiscover, doCleanCloud, syncStatus }) {
+  const [editingOss, setEditingOss] = useState(null);
+  const showOssEditor = editingOss ?? !syncStatus?.configured;
   const { devices, busy, loadDevices, deleteDevice, giveUpBlobs } =
     useSyncMaintenance(!!syncStatus?.configured);
   return (
@@ -70,42 +72,59 @@ export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty
           </div>
         </SettingRow>
         <SettingRow label="自动同步间隔">
-          <InputNumber
-            className="w-num"
-            min={1} max={60}
-            disabled={!sync.auto_sync}
-            value={Math.max(1, Math.round((sync.auto_sync_sec ?? 300) / 60))}
-            onChange={(v) => set({ sync: { ...sync, auto_sync_sec: Math.max(1, Math.min(60, Number(v) || 5)) * 60 } })}
-          />
-          <span className="sf-unit">分钟</span>
+          <PresetNumber value={Math.max(1, Math.round((sync.auto_sync_sec ?? 300) / 60))}
+            min={1} max={60} suffix="分钟" disabled={!sync.auto_sync}
+            options={[1, 2, 5, 10, 15, 30, 60].map((minutes) => ({
+              value: minutes, label: `${minutes} 分钟`,
+            }))}
+            onChange={(value) => set({ sync: { ...sync, auto_sync_sec: value * 60 } })} />
         </SettingRow>
       </SettingRows>
 
       <GroupHead title="阿里云 OSS" desc="密钥仅保存在本机" />
-      <SettingRows>
-        <SettingRow label="区域">
-          <Input placeholder="例如 oss-cn-hangzhou"
-                 value={sync.region || ''} onChange={(e) => set({ sync: { ...sync, region: e.target.value } })} />
-        </SettingRow>
-        <SettingRow label="存储桶">
-          <Input placeholder="请输入 Bucket 名称"
-                 value={sync.bucket || ''} onChange={(e) => set({ sync: { ...sync, bucket: e.target.value } })} />
-        </SettingRow>
-        <SettingRow label="空间 ID" hint="多台设备填写相同 ID">
-          <Input placeholder="留空则 default"
-                 value={sync.space_id || ''} onChange={(e) => set({ sync: { ...sync, space_id: e.target.value } })} />
-        </SettingRow>
-        <SettingRow label="访问密钥" hint="建议使用仅授权此空间目录的 RAM 子账号">
-          <Input.Password className="w-md" autoComplete="new-password"
-                          placeholder={sync.has_ak ? '留空则不修改（已保存）' : '请输入 AccessKeyId'}
-                          value={syncAk}
-                          onChange={(e) => { setSyncAk(e.target.value); setSyncAkDirty(true); }} />
-          <Input.Password className="w-md" autoComplete="new-password"
-                          placeholder={sync.has_sk ? '留空则不修改（已保存）' : '请输入 AccessKeySecret'}
-                          value={syncSk}
-                          onChange={(e) => { setSyncSk(e.target.value); setSyncSkDirty(true); }} />
-        </SettingRow>
-      </SettingRows>
+      {showOssEditor ? (
+        <SettingRows>
+          <SettingRow label="区域">
+            <Input placeholder="例如 oss-cn-hangzhou"
+                   value={sync.region || ''} onChange={(e) => set({ sync: { ...sync, region: e.target.value } })} />
+          </SettingRow>
+          <SettingRow label="存储桶">
+            <Input placeholder="请输入 Bucket 名称"
+                   value={sync.bucket || ''} onChange={(e) => set({ sync: { ...sync, bucket: e.target.value } })} />
+          </SettingRow>
+          <SettingRow label="空间 ID" hint="多台设备填写相同 ID">
+            <Input placeholder="留空则 default"
+                   value={sync.space_id || ''} onChange={(e) => set({ sync: { ...sync, space_id: e.target.value } })} />
+          </SettingRow>
+          <SettingRow label="访问密钥" hint="建议使用仅授权此空间目录的 RAM 子账号">
+            <div className="sync-credential-editor">
+              <Input.Password autoComplete="new-password"
+                placeholder={sync.has_ak ? '留空则不修改（已保存）' : 'AccessKeyId'}
+                value={syncAk}
+                onChange={(e) => { setSyncAk(e.target.value); setSyncAkDirty(true); }} />
+              <Input.Password autoComplete="new-password"
+                placeholder={sync.has_sk ? '留空则不修改（已保存）' : 'AccessKeySecret'}
+                value={syncSk}
+                onChange={(e) => { setSyncSk(e.target.value); setSyncSkDirty(true); }} />
+            </div>
+          </SettingRow>
+          <SettingRow label="编辑状态">
+            <Button size="small" onClick={() => setEditingOss(false)}>完成</Button>
+          </SettingRow>
+        </SettingRows>
+      ) : (
+        <SettingRows>
+          <SettingRow label="空间配置">
+            <div className="settings-config-summary">
+              <div><span>区域</span><b>{sync.region || '未设置'}</b></div>
+              <div><span>存储桶</span><b>{sync.bucket || '未设置'}</b></div>
+              <div><span>空间 ID</span><b>{sync.space_id || 'default'}</b></div>
+              <div><span>访问密钥</span><b>{sync.has_ak && sync.has_sk ? '已配置 · 已脱敏' : '未完整配置'}</b></div>
+              <Button size="small" onClick={() => setEditingOss(true)}>编辑 OSS 配置</Button>
+            </div>
+          </SettingRow>
+        </SettingRows>
+      )}
 
       {!!syncStatus?.configured && (
         <>

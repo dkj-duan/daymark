@@ -1,15 +1,16 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Button, Input } from 'antd';
 import { DeleteOutlined, UploadOutlined, UserOutlined } from '@ant-design/icons';
-import { Field, PanelHead, SettingRow, SettingRows } from '../fields.jsx';
+import { PanelHead, SettingRow, SettingRows } from '../fields.jsx';
 
 export default function ProfilePanel({ name, setName, avatarUrl, avatarBusy, avatarInputRef, startAvatarPick, onPickAvatar, removeAvatar }) {
+  const [editingName, setEditingName] = useState(false);
+  const [editingAvatar, setEditingAvatar] = useState(false);
   return (
     <div className="set-panel card">
       <PanelHead icon={<UserOutlined />} color="ico-blue" title="个人资料" desc="头像与用户名，只保存在本机" />
-      {/* 头像块控件本身占整行且很高，属于 Field 允许保留的块级编辑器 */}
-      <div className="set-grid set-grid-stack">
-        <Field label="头像" hint="仅保存在本机，展示于侧栏与登录卡片" wide>
+      <SettingRows>
+        <SettingRow label="头像" hint="仅保存在本机，展示于侧栏与登录卡片">
           <div className="profile-avatar-row">
             <div className={`profile-avatar${avatarUrl ? ' has-img' : ''}`}>
               {avatarUrl ? (
@@ -18,20 +19,25 @@ export default function ProfilePanel({ name, setName, avatarUrl, avatarBusy, ava
                 <span>{(name || '本')[0].toUpperCase()}</span>
               )}
             </div>
-            <div className="profile-avatar-actions">
-              <Button
-                icon={<UploadOutlined />}
-                loading={avatarBusy}
-                onClick={startAvatarPick}
-              >
-                上传头像
-              </Button>
-              {avatarUrl && (
-                <Button danger icon={<DeleteOutlined />} loading={avatarBusy} onClick={removeAvatar}>
-                  移除
+            {editingAvatar ? (
+              <div className="profile-avatar-actions">
+                <Button icon={<UploadOutlined />} loading={avatarBusy} onClick={startAvatarPick}>
+                  上传头像
                 </Button>
-              )}
-            </div>
+                {avatarUrl && (
+                  <Button danger icon={<DeleteOutlined />} loading={avatarBusy} onClick={removeAvatar}>
+                    移除
+                  </Button>
+                )}
+                <Button size="small" type="text" onClick={() => setEditingAvatar(false)}>完成</Button>
+              </div>
+            ) : (
+              <div className="profile-avatar-summary">
+                <b>{name || '本地用户'}</b>
+                <span>{avatarUrl ? '已设置头像' : '使用用户名首字作为头像'}</span>
+                <Button size="small" onClick={() => setEditingAvatar(true)}>编辑头像</Button>
+              </div>
+            )}
             <input
               ref={avatarInputRef}
               type="file"
@@ -43,12 +49,20 @@ export default function ProfilePanel({ name, setName, avatarUrl, avatarBusy, ava
           <div className="sf-note">
             支持 PNG / JPEG / WebP，最大 20MB；超限会提示且不会上传，过大图片自动转 WebP
           </div>
-        </Field>
-      </div>
-
-      <SettingRows>
+        </SettingRow>
         <SettingRow label="用户名">
-          <Input placeholder="请输入用户名" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} allowClear />
+          {editingName ? (
+            <div className="profile-name-editor">
+              <Input autoFocus placeholder="请输入用户名" value={name}
+                onChange={(e) => setName(e.target.value)} maxLength={30} allowClear />
+              <Button size="small" onClick={() => setEditingName(false)}>完成</Button>
+            </div>
+          ) : (
+            <div className="profile-name-summary">
+              <span>{name || '未设置'}</span>
+              <Button size="small" onClick={() => setEditingName(true)}>编辑</Button>
+            </div>
+          )}
         </SettingRow>
       </SettingRows>
     </div>
