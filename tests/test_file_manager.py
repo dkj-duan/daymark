@@ -777,13 +777,6 @@ class BatchRenameTest(unittest.TestCase):
         out = FM.rename(e[0]["path"], rows[0]["new"])
         self.assertEqual(out["name"], rows[0]["new"], "预览与实改必须一致")
 
-    def test_ai_mode_uses_given_names(self):
-        e = self._entries("dsc_0001.jpg")
-        rows = FM.plan_renames(
-            e, {"mode": "ai", "names": {e[0]["path"]: "海边日落"}})["rows"]
-        self.assertEqual(rows[0]["new"], "海边日落.jpg")   # 无扩展自动补回
-
-
 class BatchRenameApiTest(unittest.TestCase):
     def setUp(self):
         self.storage = Storage(":memory:")
@@ -826,11 +819,11 @@ class BatchRenameApiTest(unittest.TestCase):
         self.assertTrue(os.path.exists(a))
         self.assertFalse(os.path.exists(os.path.join(self.root, "改过.txt")))
 
-    def test_ai_without_connection_reports_hint(self):
+    def test_removed_rename_ai_endpoint_is_unavailable(self):
         f = _write(os.path.join(self.root, "x.txt"), "x")
         with self.assertRaises(ApiError) as ctx:
             self.api.handle("POST", "/api/files/rename-ai", {}, {"paths": [f]})
-        self.assertIn("AI 连接", ctx.exception.message)
+        self.assertEqual(ctx.exception.status, 404)
 
 
 class KindAndMimeTest(unittest.TestCase):

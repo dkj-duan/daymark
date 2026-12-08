@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button, Input, InputNumber, Select, TimePicker } from 'antd';
 import dayjs from 'dayjs';
 import {
-  ApiOutlined, FileTextOutlined, FolderOpenOutlined, GithubOutlined,
+  ApiOutlined, FileTextOutlined, GithubOutlined,
   ReadOutlined, ThunderboltOutlined, TranslationOutlined,
 } from '@ant-design/icons';
 import { api } from '../../../lib/api.js';
@@ -154,27 +154,6 @@ export function NotesAiPanel({ scene, setScene, connections }) {
         personaPlaceholder="例如 语气轻松些，多用列表；技术名词保留英文"
         tempHint="-1 = 跟随各动作内置值（续写 0.6、翻译 0.2 等）"
         tokensHint="跟随全局 Max Tokens；填更高则以更高者为准"
-      />
-    </div>
-  );
-}
-
-/** 文件命名 AI：文件管理的「AI 批量起名」（只建议、确认后才改名）。 */
-export function FilesAiPanel({ scene, setScene, connections }) {
-  return (
-    <div className="set-panel card ai-panel">
-      <PanelHead
-        icon={<FolderOpenOutlined />}
-        color="ico-blue"
-        title="文件命名 AI"
-        desc="文件管理的「AI 批量起名」：按文件名与内容建议新名字，确认后才落盘"
-      />
-      <SceneRows
-        scene={scene} setScene={setScene} connections={connections}
-        personaHint="追加在内置命名助手人设之后；留空只用内置"
-        personaPlaceholder="例如 按 项目_类型_日期 的格式命名；不要用英文缩写"
-        tempHint="-1 = 跟随内置值（0.3）；命名建议稳定优先，不建议调高"
-        tokensHint="一次最多 50 个文件的建议清单，2000 够用"
       />
     </div>
   );

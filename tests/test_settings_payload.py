@@ -28,11 +28,11 @@ def _ai_block() -> str:
 class SettingsPayloadContractTest(unittest.TestCase):
     def test_scene_payload_covers_all_contract_fields(self):
         # 按场景切段：\n          ssh: { ... \n          },
-        parts = re.split(r"\n          (ssh|notes|github|files|translate|auto): \{",
+        parts = re.split(r"\n          (ssh|notes|github|translate|auto): \{",
                          _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
-        for scene in ("ssh", "notes", "github", "files", "translate", "auto"):
+        for scene in ("ssh", "notes", "github", "translate", "auto"):
             with self.subTest(scene=scene):
                 self.assertIn(scene, bodies, f"payload 里找不到 {scene} 段")
                 body = bodies[scene]
@@ -200,15 +200,6 @@ class SettingsPayloadContractTest(unittest.TestCase):
         src = JS.read_text(encoding="utf-8")
         self.assertEqual(src.count("beforeunload"), 2,
                          "beforeunload 应恰好一对 add/remove，别重复注册")
-
-    def test_files_scene_max_tokens_default_is_2000(self):
-        """files 场景的 max_tokens 回落必须与 DEFAULTS 同值（2000）——
-        三处默认值漂移过：没保存过显示 4000、保存一次变 2000。"""
-        self.assertEqual(DEFAULTS["ai"]["files"]["max_tokens"], 2000)
-        src = JS.read_text(encoding="utf-8")
-        self.assertIn("max_tokens: s.ai?.files?.max_tokens ?? 2000", src,
-                      "files 的 payload 回落不是 2000（与 DEFAULTS 漂移）")
-
 
 if __name__ == "__main__":
     unittest.main()

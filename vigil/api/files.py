@@ -264,62 +264,6 @@ class FilesApiMixin:
         return 200, {"results": results, "failed": failed,
                      "renamed": len([r for r in results if r.get("renamed")])}
 
-    def files_rename_ai(self, match, query, body):
-        """AI 批量起名：文件名（文本类附内容摘录）交给模型，回建议名映射。
-
-        只回建议、不改磁盘——前端把它并进预览（mode=ai），用户确认后走
-        rename_plan/rename_apply。场景配置在「设置 → AI 设置 → 文件命名」。
-        """
-        fm = self._fm()
-        paths = self._clean_list(body)
-        if len(paths) > 50:
-            raise ApiError(400, "AI 起名一次最多 50 个文件（分批更稳）")
-        from .. import reports
-        from ..settings_contract import llm_config
-        cfg = llm_config(self.storage, "files")
-        if not (cfg and cfg.get("api_key")):
-            raise ApiError(400, "还没有可用的 AI 连接：到「设置 → AI 设置」配好连接再试")
-        lines = []
-        for i, full in enumerate(paths):
-            name = os.path.basename(full)
-            hint = ""
-            if fm.kind_of(name) in ("text", "markdown", "table"):
-                try:
-                    data = fm.read_text_preview(full)
-                    excerpt = " ".join(str(data.get("text") or "")[:200].split())
-                    hint = f"（内容开头：{excerpt}）" if excerpt else ""
-                except fm.FileManagerError:
-                    hint = ""   # 提取失败只少一段上下文，不挡起名
-            lines.append(f"{i + 1}. {name}{hint}")
-        prompt = ("给下面每个文件起一个更清晰的名字：主题_关键信息，可含中文，"
-                  "不含扩展名与编号，每个不超过 40 字。\n"
-                  '只输出 JSON：{"names": [{"i": 序号, "name": "新名"}]}\n\n'
-                  + "\n".join(lines))
-        messages = [{"role": "system", "content": "你是文件命名助手，只输出严格 JSON。"},
-                    {"role": "user", "content": prompt}]
-        text, err = reports.llm_call(messages, cfg, json_mode=True)
-        if err or not text:
-            raise ApiError(400, f"AI 起名失败：{err or '空回复'}")
-        try:
-            from ..json_utils import parse_json_object
-            parsed = parse_json_object(text)
-        except Exception:
-            log.warning("AI 起名回包不是 JSON：%s", str(text)[:200])
-            parsed = None
-        names = {}
-        for item in (parsed or {}).get("names") or []:
-            try:
-                idx = int(item.get("i")) - 1
-            except (TypeError, ValueError, AttributeError):
-                continue
-            if 0 <= idx < len(paths):
-                nm = str(item.get("name") or "").strip()
-                if nm:
-                    names[paths[idx]] = nm
-        if not names:
-            raise ApiError(400, "AI 没有给出可用的名称，请重试或调整连接")
-        return 200, {"ok": True, "names": names}
-
     def files_copy(self, match, query, body):
         """复制不删除原件：目标目录过写闸，来源不设写闸（只读）。"""
         fm = self._fm()

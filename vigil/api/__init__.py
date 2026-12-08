@@ -395,7 +395,6 @@ class Api(
             ("POST", re.compile(r"^/api/files/rename$"), self.files_rename),
             ("POST", re.compile(r"^/api/files/rename-plan$"), self.files_rename_plan),
             ("POST", re.compile(r"^/api/files/rename-apply$"), self.files_rename_apply),
-            ("POST", re.compile(r"^/api/files/rename-ai$"), self.files_rename_ai),
             ("POST", re.compile(r"^/api/files/copy$"), self.files_copy),
             ("POST", re.compile(r"^/api/files/move$"), self.files_move),
             ("POST", re.compile(r"^/api/files/delete$"), self.files_delete),

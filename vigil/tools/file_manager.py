@@ -970,8 +970,7 @@ def _render_template(tpl: str, stem: str, ext: str, num: str,
 
 def plan_renames(entries, rule) -> dict:
     """批量重命名的预览计划：entries=[{path, name, mtime?}]，rule：
-    {mode: template|replace|ai, template, find, replace, use_regex,
-     names: {path: 新名字段}, start, step, pad}。
+    {mode: template|replace, template, find, replace, use_regex, start, step, pad}。
 
     纯计算不落盘；批内与磁盘重名按「顺序模拟应用端」处理（应用端逐项落到
     磁盘后再处理下一项，先落盘者自动加「 (2)」），两端口径在
@@ -983,7 +982,6 @@ def plan_renames(entries, rule) -> dict:
     find = str(rule.get("find") or "")
     repl = str(rule.get("replace") or "")
     use_regex = bool(rule.get("use_regex"))
-    ai_names = rule.get("names") if isinstance(rule.get("names"), dict) else {}
     num = _int_or(rule.get("start"), 1)
     step = _int_or(rule.get("step"), 1) or 1
     pad = max(0, min(8, _int_or(rule.get("pad"), 2)))
@@ -994,11 +992,7 @@ def plan_renames(entries, rule) -> dict:
         stem, ext = os.path.splitext(name)
         row = {"path": path, "old": name, "new": "", "error": ""}
         try:
-            if mode == "ai":
-                new_name = str(ai_names.get(path) or "").strip()
-                if not new_name:
-                    raise FileManagerError(400, "AI 未给出这个文件的名称")
-            elif mode == "replace":
+            if mode == "replace":
                 if not find:
                     raise FileManagerError(400, "请填写要查找的内容")
                 if use_regex:

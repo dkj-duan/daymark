@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import {
   ApiOutlined, BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
-  CameraOutlined, EditOutlined, FileTextOutlined, FolderOpenOutlined, GithubOutlined,
+  CameraOutlined, EditOutlined, FileTextOutlined, GithubOutlined,
   FundProjectionScreenOutlined, HistoryOutlined, LockOutlined,
   MailOutlined, ReadOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined,
   TranslationOutlined, UserOutlined, ShareAltOutlined,
@@ -46,7 +46,6 @@ const SECTION_GROUPS = [
     { key: 'ai-ssh', label: 'SSH AI', icon: ico(ApiOutlined), desc: 'SSH 运维助手的提示词与参数' },
     { key: 'ai-notes', label: '笔记 AI', icon: ico(ReadOutlined), desc: '笔记写作助手的提示词与参数' },
     { key: 'ai-github', label: 'GitHub 热榜 AI', icon: ico(GithubOutlined), desc: '热门项目榜单的中文总结参数' },
-    { key: 'ai-files', label: '文件命名 AI', icon: ico(FolderOpenOutlined), desc: 'AI 批量起名的提示词与参数' },
     { key: 'ai-translate', label: '翻译 AI', icon: ico(TranslationOutlined), desc: '识别文字的 AI 翻译语种与参数' },
     { key: 'ai-auto', label: '自动化 AI', icon: ico(ThunderboltOutlined), desc: '自动化任务的编排与节点生成参数' },
   ]},

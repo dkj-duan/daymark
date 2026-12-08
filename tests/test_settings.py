@@ -84,19 +84,17 @@ class SettingsSaveTest(unittest.TestCase):
         _, view = self.call("GET", "/api/settings")
         self.assertTrue(view["notify"]["email"].get("has_password"))
 
-    # ---------- 场景默认值单源（修复：ai.files.max_tokens 三处漂移） ----------
+    # ---------- 场景默认值单源 ----------
 
     def test_scene_max_tokens_defaults_match_contract(self):
-        """各场景 max_tokens 未设时一律回落 DEFAULTS（files=2000）——
-        ai_view 曾写死 4000，「没保存过 4000、保存一次变 2000」。"""
+        """各场景 max_tokens 未设时一律回落 DEFAULTS，显式值按场景保留。"""
         view = ai_view({})
         for scene, cfg in DEFAULTS["ai"].items():
             with self.subTest(scene=scene):
                 self.assertEqual(view[scene]["max_tokens"], cfg["max_tokens"])
-        self.assertEqual(DEFAULTS["ai"]["files"]["max_tokens"], 2000)
         # 显式设置不被默认值顶掉
-        view = ai_view({"files": {"max_tokens": 512}})
-        self.assertEqual(view["files"]["max_tokens"], 512)
+        view = ai_view({"notes": {"max_tokens": 512}})
+        self.assertEqual(view["notes"]["max_tokens"], 512)
 
 
 if __name__ == "__main__":

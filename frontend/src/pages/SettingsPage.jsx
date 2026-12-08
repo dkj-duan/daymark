@@ -17,7 +17,7 @@ import DailyPanel from './settings/panels/DailyPanel.jsx';
 import DevlogPanel from './settings/panels/DevlogPanel.jsx';
 import ReportsPanel from './settings/panels/ReportsPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
-import { SshAiPanel, NotesAiPanel, GithubAiPanel, FilesAiPanel, TranslateAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
+import { SshAiPanel, NotesAiPanel, GithubAiPanel, TranslateAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
@@ -680,14 +680,6 @@ export default function SettingsPage({
             temperature: s.ai?.github?.temperature ?? -1,
             max_tokens: s.ai?.github?.max_tokens ?? 4000,
           },
-          files: {
-            ...(s.ai?.files ?? {}),
-            connection_id: s.ai?.files?.connection_id || '',
-            model: s.ai?.files?.model || '',
-            system_extra: s.ai?.files?.system_extra || '',
-            temperature: s.ai?.files?.temperature ?? -1,
-            max_tokens: s.ai?.files?.max_tokens ?? 2000,
-          },
           translate: {
             ...(s.ai?.translate ?? {}),
             connection_id: s.ai?.translate?.connection_id || '',
@@ -924,13 +916,6 @@ export default function SettingsPage({
         onAuthorized={() => setS((prev) => (prev
           ? { ...prev, github: { ...(prev.github || {}), has_token: true } }
           : prev))}
-      />
-    ),
-    'ai-files': () => (
-      <FilesAiPanel
-        scene={s.ai?.files ?? {}}
-        setScene={setScene('files')}
-        connections={llmReg.connections ?? []}
       />
     ),
     'ai-translate': () => (

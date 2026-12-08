@@ -90,9 +90,6 @@ DEFAULTS: dict[str, Any] = {
         # github 场景：GitHub 热榜的 LLM 中文总结（trending.summarize）。
         "github": {"connection_id": "", "model": "",
                    "system_extra": "", "temperature": -1, "max_tokens": 4000},
-        # files 场景：文件管理的「AI 批量起名」（api.files.files_rename_ai）。
-        "files": {"connection_id": "", "model": "",
-                  "system_extra": "", "temperature": -1, "max_tokens": 2000},
         # translate 场景：AI 翻译（vigil/translate.py，截图识字「翻译」按钮等）。
         # target_lang: auto = 中英互译（原文是中文翻英文，否则翻中文）/
         # zh = 译成中文 / en = 译成英文。
@@ -493,8 +490,7 @@ def _global_llm_params(storage, legacy: dict) -> dict:
 def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) -> dict:
     """调用方统一入口：扁平连接配置（给 reports.llm_call 系列）。
 
-    scene: report / devlog / ssh / notes / github /
-    files / translate / auto。
+    scene: report / devlog / ssh / notes / github / translate / auto。
     = 注册表里选中的连接（厂商/接口/密钥/默认模型）+ 场景的模型覆盖
     + 思考开关（场景→连接→模型默认）+ 全局调用参数 + 报告侧提示词字段。
     scene_cfg 传入时用它代替从存储读场景。
@@ -916,7 +912,7 @@ def _translate_thinking_val(raw) -> str:
 
 
 def ai_view(stored: dict | None) -> dict:
-    """ai 域（SSH / 笔记 / GitHub 热榜 / 文件命名 / 翻译 / 自动化场景）
+    """ai 域（SSH / 笔记 / GitHub 热榜 / 翻译 / 自动化场景）
     输出形状：类型归一 + 区间钳制。
 
     每个场景可选连接（connection_id，空 = 默认连接）与模型覆盖（model，
@@ -929,10 +925,7 @@ def ai_view(stored: dict | None) -> dict:
             "model": str(s_raw.get("model") or "")[:100],
             "system_extra": str(s_raw.get("system_extra") or "")[:4000],
             "temperature": _ai_temperature(s_raw.get("temperature")),
-            # 默认值单源：未设时回落 DEFAULTS（files 是 2000、其余 4000），
-            # 别在 clamp 里再写一份魔法默认——曾写死 4000，
-            # files 场景「没保存过显示 4000、保存一次又按 2000 落库」，
-            # 三处默认值漂移（2026-10）
+            # 默认值单源：未设时回落 DEFAULTS，别在 clamp 里另写魔法默认值。
             "max_tokens": _clamp_field(
                 s_raw, "max_tokens", 256, 10 ** 9,
                 DEFAULTS["ai"][key]["max_tokens"]),
@@ -958,7 +951,6 @@ def ai_view(stored: dict | None) -> dict:
     return {"ssh": ssh,
             "notes": scene(raw.get("notes") or {}, "notes"),
             "github": scene(raw.get("github") or {}, "github"),
-            "files": scene(raw.get("files") or {}, "files"),
             "translate": dict(scene(raw.get("translate") or {}, "translate"),
                               target_lang=_target_lang_val(
                                   (raw.get("translate") or {}).get("target_lang")),
