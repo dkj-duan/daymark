@@ -102,10 +102,6 @@ export default function SshSftpPanel({
   const selectedEntries = useMemo(() => (canAct
     ? visible.filter((entry) => selectedNames.includes(entry.name)) : []),
   [canAct, visible, selectedNames]);
-  const selected = selectedEntries.find((entry) => entry.name === activeName)
-    || selectedEntries[0] || null;
-  const canShowSelectionActions = selectedEntries.length > 0
-    && selectedEntries.every((entry) => !entry.is_dir);
 
   useEffect(() => {
     onSelectionChange?.(selectedEntries);
@@ -465,21 +461,6 @@ export default function SshSftpPanel({
 
       {error && <div className="ssh-fm-error" role="alert">
         <span>{error}</span><Button size="small" type="link" onClick={onReload}>重试</Button>
-      </div>}
-
-      {canShowSelectionActions && <div className="ssh-transfer-selection selected">
-        <span>已选择</span>
-        <strong title={selectedEntries.map((entry) => entry.name).join('、')}>
-          {selectedEntries.length} 个文件
-        </strong>
-        {selectedEntries.length === 1 && !selected.is_dir && (
-          <Button type="link" size="small" onClick={() => selectOpen(selected)}>
-            编辑
-          </Button>
-        )}
-        <Dropdown menu={menuFor(selected, selectedEntries)} trigger={['click']}>
-          <Button type="text" size="small" aria-label="所选文件更多操作">更多</Button>
-        </Dropdown>
       </div>}
 
       <div className="ssh-fm-workspace">
