@@ -47,6 +47,15 @@ export default function TransferBar({ job, onCancel }) {
   const running = job?.status === 'running';
   const done = job?.status === 'done';
   const files = Array.isArray(job?.files) ? job.files : [];
+  const orderedFiles = useMemo(() => {
+    const active = [];
+    const successful = [];
+    files.forEach((file) => {
+      if (file.status === 'done' || file.status === 'skipped') successful.push(file);
+      else active.push(file);
+    });
+    return [...active, ...successful];
+  }, [files]);
   const [visibleCount, setVisibleCount] = useState(40);
   useEffect(() => { setVisibleCount(40); }, [job?.localId, job?.job_id]);
   const fileDone = Number(job?.files_done || 0) + Number(job?.files_skipped || 0);
@@ -95,7 +104,7 @@ export default function TransferBar({ job, onCancel }) {
       <div className={`ssh-transfer-progress ${job.status}`}><i style={{ width: `${queued ? 0 : pct}%` }} /></div>
       {job.error && <div className="ssh-transfer-error">{job.error}</div>}
       <div className="ssh-transfer-files">
-        {files.length ? files.slice(0, visibleCount).map((file, index) => (
+        {orderedFiles.length ? orderedFiles.slice(0, visibleCount).map((file, index) => (
           <FileProgress key={`${file.name}-${index}`} file={file} />
         )) : <div className="ssh-transfer-empty">{queued ? '任务启动后显示文件明细' : '正在准备文件列表…'}</div>}
         {files.length > visibleCount && (
