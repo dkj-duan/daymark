@@ -470,9 +470,9 @@ export default function SshSftpPanel({
         <strong title={selectedEntries.map((entry) => entry.name).join('、')}>
           {selectedEntries.length} 个文件
         </strong>
-        {selectedEntries.length === 1 && (
+        {selectedEntries.length === 1 && !selected.is_dir && (
           <Button type="link" size="small" onClick={() => selectOpen(selected)}>
-            {selected.is_dir ? '打开' : '编辑'}
+            编辑
           </Button>
         )}
         <Dropdown menu={menuFor(selected, selectedEntries)} trigger={['click']}>
