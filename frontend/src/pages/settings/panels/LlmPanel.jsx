@@ -112,7 +112,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
       });
       if ((r.models || []).length) {
         setModelOpts((o) => ({ ...o, [sel.id]: r.models }));
-        message.success(`已拉取 ${r.models.length} 个模型，点「模型名」即可下拉选择`);
+        message.success(`已拉取 ${r.models.length} 个模型，可在模型 ID 下拉列表中选择`);
       } else {
         message.error(`拉取失败：${r.error || '接口没有返回模型列表'}`);
       }
@@ -384,14 +384,19 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
       >
         {modelDraft && <SettingRows>
           <SettingRow label="模型 ID" hint="与厂商 API 中的模型 ID 保持一致">
-            <AutoComplete
-              className="w-full" allowClear
-              value={modelDraft.id}
-              options={(modelOpts[sel?.id] || []).map((value) => ({ value }))}
-              onChange={(id) => setModelDraft((old) => ({ ...old, id }))}
-              onSelect={(id) => setModelDraft((old) => ({ ...old, id }))}
-              placeholder="例如 deepseek-chat"
-            />
+            <div className="llm-inline llm-model-id-picker">
+              <AutoComplete
+                className="llm-inline-main" allowClear
+                value={modelDraft.id}
+                options={(modelOpts[sel?.id] || []).map((value) => ({ value }))}
+                onChange={(id) => setModelDraft((old) => ({ ...old, id }))}
+                onSelect={(id) => setModelDraft((old) => ({ ...old, id }))}
+                placeholder="例如 deepseek-chat"
+              />
+              <Button icon={<CloudDownloadOutlined />} loading={fetching} onClick={fetchModels}>
+                拉取模型列表
+              </Button>
+            </div>
           </SettingRow>
           <SettingRow label="显示名称"><Input maxLength={100} value={modelDraft.name}
             onChange={(e) => setModelDraft((old) => ({ ...old, name: e.target.value }))} /></SettingRow>
