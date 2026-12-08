@@ -171,6 +171,7 @@ function HotkeyRow({ label, hint, enabled, combo, defaultCombo, onEnabled, onCom
           onChange={(v) => onCombo(v || defaultCombo)}
           disabled={enabled === false || busy}
           width={width}
+          compact
         />
         {busy && <span style={{ fontSize: 12, color: 'var(--text3)' }}>保存中…</span>}
       </div>

@@ -103,7 +103,7 @@ function resolveModifierToken(e) {
    只认 300ms，于是「录了却按不出来」。两边同步改。 */
 const DOUBLE_WINDOW_MS = 300;
 
-export default function HotkeyInput({ value, onChange, disabled, width = 220 }) {
+export default function HotkeyInput({ value, onChange, disabled, width = 220, compact = false }) {
   const [recording, setRecording] = useState(false);
   const [draft, setDraft] = useState(null); // { mods: [], key: null }
   const boxRef = useRef(null);
@@ -217,7 +217,7 @@ export default function HotkeyInput({ value, onChange, disabled, width = 220 }) 
     : (value ? prettyHotkey(value) : '未设置');
 
   return (
-    <div className="hotkey-field" style={{ width }}>
+    <div className={`hotkey-field${compact ? ' compact' : ''}`} style={{ width }}>
       <div
         ref={boxRef}
         role="textbox"

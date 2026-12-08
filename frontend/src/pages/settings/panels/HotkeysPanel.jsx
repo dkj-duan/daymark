@@ -50,7 +50,7 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
       <div className="set-grid set-grid-stack hotkey-settings-content">
         <HotkeyStatusBar hotkeys={hotkeys} />
         <SettingsSection title="应用与记录" description="主窗口、命令搜索、速记与剪贴板入口">
-        <div className="settings-tile wide hotkey-list">
+        <div className="hotkey-list">
           <HotkeyRow
             label="呼出主面板"
             hint="任意界面显示/置顶日迹主窗口（默认 Ctrl+Alt+H）"
@@ -94,7 +94,7 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
         </div>
         </SettingsSection>
         <SettingsSection title="截图与录制" description="快速采集当前屏幕内容">
-        <div className="settings-tile wide hotkey-list">
+        <div className="hotkey-list">
           <HotkeyRow
             label="自由截图"
             hint="全屏框选截图，可钉到桌面或识别文字（默认 Ctrl+Shift+S）"
@@ -118,7 +118,7 @@ export default function HotkeysPanel({ appCfg, report, clip, todoCfg, recordCfg,
         </div>
         </SettingsSection>
         <SettingsSection title="快捷工具窗" description="待办、SSH、IP 与文件工具；小窗热键需要桌面端运行">
-        <div className="settings-tile wide hotkey-list">
+        <div className="hotkey-list">
           <HotkeyRow
             label="今日待办"
             hint="呼出待办小窗，快速记录与勾选"

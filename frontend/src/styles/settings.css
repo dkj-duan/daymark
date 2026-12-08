@@ -368,6 +368,10 @@ html[data-theme="dark"] .hotkey-row {
   color: var(--text3);
   line-height: 1.45;
 }
+.hotkey-field.compact { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 6px; }
+.hotkey-field.compact .hotkey-capture { grid-column: 1; min-width: 0; }
+.hotkey-field.compact .hotkey-actions { grid-column: 2; grid-row: 1; align-self: center; }
+.hotkey-field.compact .hotkey-hint { display: none; }
 .hotkey-capture.recording + .hotkey-actions + .hotkey-hint,
 .hotkey-field:has(.hotkey-capture.recording) .hotkey-hint {
   color: var(--primary);
@@ -953,30 +957,32 @@ html[data-theme="dark"] .hotkey-row {
 .settings-tile .set-preset-row { width: 100%; }
 .settings-tile .settings-config-summary { width: 100%; }
 .settings-section .hotkey-list { gap: 6px; }
-.settings-section .settings-tile.hotkey-list { display: flex; flex-direction: column; }
+.settings-section .hotkey-list { grid-column: 1 / -1; width: 100%; min-width: 0; }
 .settings-section .hotkey-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 340px);
+  grid-template-columns: minmax(0, 1fr) 340px;
+  width: 100%;
   align-items: center;
   gap: 14px 20px;
-  padding: 11px 0;
+  padding: 10px 0;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
 .settings-section .hotkey-row-label { min-width: 0; }
 .settings-section .hotkey-row-ctrl {
-  display: grid;
-  grid-template-columns: auto minmax(0, 280px) auto;
-  align-items: start;
-  justify-content: end;
-  gap: 4px 10px;
-  min-width: 0;
+  display: flex;
+  width: 340px;
+  min-width: 340px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
   flex-wrap: nowrap;
 }
-.settings-section .hotkey-row-ctrl > .ant-switch { align-self: start; margin-top: 10px; }
-.settings-section .hotkey-row-ctrl .hotkey-field { width: 280px !important; min-width: 0; max-width: 100%; }
-.settings-section .hotkey-row-ctrl > span { grid-column: 2 / -1; }
+.settings-section .hotkey-row-ctrl > .ant-switch { flex: none; }
+.settings-section .hotkey-row-ctrl .hotkey-field { width: 280px !important; min-width: 0; max-width: 280px; flex: none; }
+.settings-section .hotkey-row-ctrl > span { flex: none; white-space: nowrap; }
+.settings-section .hotkey-row-ctrl > .hotkey-fixed { width: 280px; min-width: 280px; }
 .hotkey-settings-content > .settings-section { margin: 0 20px; }
 .hotkey-settings-content > .settings-section .settings-section-grid { grid-template-columns: minmax(0, 1fr); }
 .reports-settings-kindbar { margin: 8px 20px 0; }
@@ -1155,7 +1161,7 @@ html[data-theme="dark"] .hotkey-row {
   .settings-tile-control { justify-content: flex-start; }
   .settings-tile.wide { grid-column: auto; }
   .settings-section .hotkey-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .settings-section .hotkey-row-ctrl { justify-content: start; }
+  .settings-section .hotkey-row-ctrl { justify-content: flex-start; }
   .sync-dashboard,
   .sync-maintenance-grid { grid-template-columns: minmax(0, 1fr); }
   .sync-oss-editor { grid-template-columns: minmax(0, 1fr); }
