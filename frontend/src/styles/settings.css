@@ -699,10 +699,11 @@ html[data-theme="dark"] .hotkey-row {
    必须 minmax(0, 1fr)——`1fr` 的隐式 min-width 是 min-content，
    长控件会把轨道顶宽，两列就不等宽并溢出容器（「模型这块乱了」的根因之一）。 */
 .llm-grid {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 0 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
 }
-.llm-grid .set-row { min-width: 0; grid-template-columns: 76px minmax(0, 1fr); }
+.llm-grid .set-row { min-width: 0; }
 
 /* 行内「控件 + 小按钮」：控件自己长，按钮不缩。
    别用 antd Space——它的子项 flex:none，配 width:100% 会把输入框压成 0 宽。 */
@@ -825,6 +826,9 @@ html[data-theme="dark"] .hotkey-row {
   gap: 12px 24px;
   padding: 15px 2px;
   border-bottom-color: color-mix(in srgb, var(--border) 62%, transparent);
+}
+.settings-main .llm-grid .set-row {
+  grid-template-columns: minmax(108px, 21%) minmax(0, 1fr);
 }
 .settings-main .sr-label { font-size: 13px; line-height: 36px; }
 .settings-main .sr-hint { max-width: 720px; line-height: 1.55; }
