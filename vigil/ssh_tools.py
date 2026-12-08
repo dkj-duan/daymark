@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -44,6 +46,7 @@ SSH_EDIT_WATCH_POLL = 1.0              # 轮询本地文件签名的间隔（秒
 PRIORITY_IO_DRAIN_SEC = 0.08
 SFTP_PROGRESS_INTERVAL_SEC = 0.2  # 前端每 700ms 轮询一次，回调限到每秒 5 次
 SFTP_UPLOAD_VERIFY_SIZE = 1024 * 1024  # 小文件跳过上传后的额外 stat 往返
+SFTP_UPLOAD_WORKERS = 3  # 有限并发：隐藏小文件逐个等待网络往返的延迟
 
 
 def _transfer_file_snapshot(items, results, current="", current_bytes=0,
@@ -357,7 +360,8 @@ class SshSession:
             except AttributeError:
                 pass
             raise SshError(410, "连接已断开") from e
-        self.bytes_out += len(encoded)
+        with self.lock:
+            self.bytes_out += len(encoded)
 
     def resize(self, cols: int, rows: int) -> None:
         try:
@@ -1593,7 +1597,8 @@ class SshSessionManager:
             if not confirm_remote_size:
                 put_options["confirm"] = False
             sftp.put(full, remote_path, **put_options)
-            session.bytes_out += size
+            with session.lock:
+                session.bytes_out += size
             return {"remote_path": remote_path, "size": size,
                     "skipped": False}
         except SshError:
@@ -1689,134 +1694,162 @@ class SshSessionManager:
                         "size": os.path.getsize(fp)})
         return items
 
+    @staticmethod
+    def _sftp_batch_emit(ctx, current="", current_bytes=0,
+                        current_total=0, file_update=None):
+        if ctx["on_update"] is None:
+            return
+        state = ctx["state"]
+        with ctx["lock"]:
+            bytes_sent = state["sent_bytes"] + sum(state["active_bytes"].values())
+            counters = (state["done"], state["failed"], state["skipped"])
+        ctx["on_update"]({
+            "files_total": len(ctx["items"]), "files_done": counters[0],
+            "files_failed": counters[1], "files_skipped": counters[2],
+            "bytes_total": ctx["total_bytes"], "bytes_sent": bytes_sent,
+            "current": current, "current_bytes": current_bytes,
+            "current_total": current_total, "file_update": file_update,
+        })
+
+    def _sftp_upload_one_batch_item(self, ctx, sftp, created_dirs,
+                                    index, item):
+        state, lock = ctx["state"], ctx["lock"]
+        rel = item["remote_rel"]
+        name = os.path.basename(item["local"])
+        with lock:
+            state["active_bytes"][index] = 0
+        self._sftp_batch_emit(ctx, current=rel, current_total=item["size"],
+                              file_update={"name": rel, "status": "running",
+                                           "bytes_done": 0,
+                                           "bytes_total": item["size"]})
+        last_progress_at = 0.0
+
+        def _progress(sent, total):
+            nonlocal last_progress_at
+            with lock:
+                state["active_bytes"][index] = sent
+            now = time.monotonic()
+            if now - last_progress_at < SFTP_PROGRESS_INTERVAL_SEC:
+                return
+            last_progress_at = now
+            current_total = total or item["size"]
+            self._sftp_batch_emit(
+                ctx, current=rel, current_bytes=sent,
+                current_total=current_total,
+                file_update={"name": rel, "status": "running",
+                             "bytes_done": sent, "bytes_total": current_total})
+
+        result = {"name": name, "rel": rel, "size": item["size"]}
+        try:
+            uploaded = self.sftp_upload(
+                ctx["sid"], item["local"], ctx["remote_dir"],
+                mode=ctx["mode"], remote_rel=rel, on_progress=_progress,
+                should_stop=ctx["should_stop"], upload_context={
+                    "sftp": sftp, "created_dirs": created_dirs,
+                    "confirm_remote_size": (
+                        item["size"] >= SFTP_UPLOAD_VERIFY_SIZE),
+                })
+            result.update(ok=True, skipped=bool(uploaded.get("skipped")),
+                          remote_path=uploaded.get("remote_path", ""))
+        except SshError as e:
+            if e.status == 499:
+                with lock:
+                    state["active_bytes"].pop(index, None)
+                self._sftp_batch_emit(ctx, file_update={
+                    "name": rel, "status": "cancelled", "bytes_done": 0,
+                    "bytes_total": item["size"]})
+                return False
+            result.update(ok=False, error=e.message)
+            log.warning("SFTP 批量上传单文件失败：%s: %s", name, e.message)
+        except Exception as e:  # noqa: BLE001 - 单文件失败记录后继续其他文件
+            result.update(ok=False, error=str(e))
+            log.warning("SFTP 批量上传单文件失败：%s: %s", name, e)
+
+        with lock:
+            state["active_bytes"].pop(index, None)
+            state["results"][index] = result
+            if result.get("ok") is False:
+                state["failed"] += 1
+                state["errors"].append(f"{name}: {result['error']}")
+            elif result.get("skipped"):
+                state["skipped"] += 1
+            else:
+                state["done"] += 1
+                state["sent_bytes"] += item["size"]
+        status = ("error" if result.get("ok") is False else
+                  "skipped" if result.get("skipped") else "done")
+        self._sftp_batch_emit(ctx, file_update={
+            "name": rel, "status": status,
+            "bytes_done": item["size"] if status != "error" else 0,
+            "bytes_total": item["size"], "error": result.get("error"),
+        })
+        return True
+
+    def _sftp_upload_batch_worker(self, ctx, sftp):
+        created_dirs = set()
+        while ctx["should_stop"] is None or not ctx["should_stop"]():
+            try:
+                index, item = ctx["work_queue"].get_nowait()
+            except queue.Empty:
+                return
+            if not self._sftp_upload_one_batch_item(
+                    ctx, sftp, created_dirs, index, item):
+                return
+
     def sftp_upload_batch(self, sid: str, paths: list, remote_dir: str,
                           *, mode: str = "overwrite",
                           on_update=None, should_stop=None) -> dict:
-        """批量上传（目录展开 + 逐个 put）。on_update(job_partial) 由 API 层
-        写进 job 注册表；should_stop 中止后续文件。返回汇总 dict。"""
+        """批量上传；有限并发重叠小文件等待，on_update 写入 job 注册表。"""
         items = self.collect_upload_items(paths, remote_dir)
-        total_bytes = sum(it["size"] for it in items)
-        done = failed = skipped = 0
-        sent_bytes = 0
-        errors: list[str] = []
-        results: list[dict] = []
+        total_bytes = sum(item["size"] for item in items)
+        state = {"done": 0, "failed": 0, "skipped": 0, "sent_bytes": 0,
+                 "active_bytes": {}, "results": [None] * len(items), "errors": []}
+        ctx = {"sid": sid, "remote_dir": remote_dir, "mode": mode,
+               "should_stop": should_stop, "on_update": on_update,
+               "items": items, "total_bytes": total_bytes, "state": state,
+               "lock": threading.Lock(), "work_queue": queue.Queue()}
+        self._sftp_batch_emit(ctx)
+        if not items:
+            return {"files_total": 0, "files_done": 0, "files_failed": 0,
+                    "files_skipped": 0, "bytes_total": 0, "bytes_sent": 0,
+                    "cancelled": False, "errors": [], "results": [], "files": []}
 
-        def _emit(current="", cur_sent=0, cur_total=0, file_update=None):
-            if on_update is None:
-                return
-            on_update({
-                "files_total": len(items),
-                "files_done": done,
-                "files_failed": failed,
-                "files_skipped": skipped,
-                "bytes_total": total_bytes,
-                "bytes_sent": sent_bytes + cur_sent,
-                "current": current,
-                "current_bytes": cur_sent,
-                "current_total": cur_total,
-                "file_update": file_update,
-            })
-
-        _emit()
-        sftp = self._sftp(self.get(sid))
-        created_dirs = set()
-        try:
-            for idx, it in enumerate(items):
-                if should_stop is not None and should_stop():
-                    break
-                name = os.path.basename(it["local"])
-                rel = it["remote_rel"]
-                _emit(current=rel, cur_total=it["size"], file_update={
-                    "name": rel, "status": "running", "bytes_done": 0,
-                    "bytes_total": it["size"],
-                })
-                last_progress_at = 0.0
-
-                def _prog(sent, total, _base=sent_bytes, _it=it):
-                    nonlocal last_progress_at
-                    if on_update is None:
-                        return
-                    now = time.monotonic()
-                    if now - last_progress_at < SFTP_PROGRESS_INTERVAL_SEC:
-                        return
-                    last_progress_at = now
-                    current_total = total or _it["size"]
-                    on_update({
-                        "files_total": len(items),
-                        "files_done": done,
-                        "files_failed": failed,
-                        "files_skipped": skipped,
-                        "bytes_total": total_bytes,
-                        "bytes_sent": _base + sent,
-                        "current": _it["remote_rel"],
-                        "current_bytes": sent,
-                        "current_total": current_total,
-                        "file_update": {
-                            "name": _it["remote_rel"], "status": "running",
-                            "bytes_done": sent, "bytes_total": current_total,
-                        },
-                    })
-
-                try:
-                    r = self.sftp_upload(
-                        sid, it["local"], remote_dir, mode=mode,
-                        remote_rel=it["remote_rel"],
-                        on_progress=_prog, should_stop=should_stop,
-                        upload_context={
-                            "sftp": sftp,
-                            "created_dirs": created_dirs,
-                            "confirm_remote_size": (
-                                it["size"] >= SFTP_UPLOAD_VERIFY_SIZE),
-                        })
-                    if r.get("skipped"):
-                        skipped += 1
-                    else:
-                        done += 1
-                        sent_bytes += it["size"]
-                    results.append({"name": name, "rel": it["remote_rel"], "ok": True,
-                                    "skipped": bool(r.get("skipped")),
-                                    "remote_path": r.get("remote_path", ""),
-                                    "size": it["size"]})
-                except SshError as e:
-                    if e.status == 499:  # 取消：不计入失败，直接收尾
-                        break
-                    failed += 1
-                    msg = f"{name}: {e.message}"
-                    errors.append(msg)
-                    results.append({"name": name, "rel": it["remote_rel"], "ok": False,
-                                    "error": e.message, "size": it["size"]})
-                except Exception as e:  # noqa: BLE001 - 单文件失败不拖垮整批
-                    failed += 1
-                    msg = f"{name}: {e}"
-                    errors.append(msg)
-                    log.warning("SFTP 批量上传单文件失败：%s", msg)
-                    results.append({"name": name, "rel": it["remote_rel"], "ok": False,
-                                    "error": str(e), "size": it["size"]})
-                result = results[-1] if results else {}
-                file_status = ("error" if result.get("ok") is False
-                               else "skipped" if result.get("skipped") else "done")
-                _emit(file_update={
-                    "name": rel, "status": file_status,
-                    "bytes_done": it["size"] if file_status != "error" else 0,
-                    "bytes_total": it["size"], "error": result.get("error"),
-                })
-
-        finally:
+        destinations = [item["remote_rel"] for item in items]
+        unique_destinations = len(set(destinations)) == len(destinations)
+        worker_count = min(SFTP_UPLOAD_WORKERS, len(items)) if unique_destinations else 1
+        if not unique_destinations:
+            log.info("SFTP 上传发现重复远端路径，使用串行模式避免覆盖竞态")
+        channels = [self._sftp(self.get(sid))]
+        for _ in range(1, worker_count):
             try:
-                sftp.close()
-            except Exception as e:  # noqa: BLE001 - 收尾失败不覆盖传输汇总
-                log.debug("关闭批量上传 SFTP 通道失败：%s", e)
+                channels.append(self._sftp(self.get(sid)))
+            except SshError as e:
+                log.warning("额外 SFTP 通道不可用，降为 %s 路上传：%s",
+                            len(channels), e.message)
+                break
+        for index, item in enumerate(items):
+            ctx["work_queue"].put((index, item))
+        try:
+            with ThreadPoolExecutor(max_workers=len(channels),
+                                    thread_name_prefix="ssh-sftp-upload") as pool:
+                futures = [pool.submit(self._sftp_upload_batch_worker, ctx, channel)
+                           for channel in channels]
+                for future in futures:
+                    future.result()
+        finally:
+            for channel in channels:
+                try:
+                    channel.close()
+                except Exception as e:  # noqa: BLE001 - 收尾失败不覆盖传输汇总
+                    log.debug("关闭批量上传 SFTP 通道失败：%s", e)
 
         cancelled = bool(should_stop is not None and should_stop())
+        results = [result for result in state["results"] if result is not None]
         return {
-            "files_total": len(items),
-            "files_done": done,
-            "files_failed": failed,
-            "files_skipped": skipped,
-            "bytes_total": total_bytes,
-            "bytes_sent": sent_bytes,
-            "cancelled": cancelled,
-            "errors": errors,
+            "files_total": len(items), "files_done": state["done"],
+            "files_failed": state["failed"], "files_skipped": state["skipped"],
+            "bytes_total": total_bytes, "bytes_sent": state["sent_bytes"],
+            "cancelled": cancelled, "errors": state["errors"],
             "results": results,
             "files": _transfer_file_snapshot(
                 items, results,
