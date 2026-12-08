@@ -43,6 +43,7 @@ SSH_EDIT_WATCH_POLL = 1.0              # 轮询本地文件签名的间隔（秒
 # 小请求才不用排在一整窗数据后面；每次列目录只让路一次，对总吞吐影响很小。
 PRIORITY_IO_DRAIN_SEC = 0.08
 SFTP_PROGRESS_INTERVAL_SEC = 0.2  # 前端每 700ms 轮询一次，回调限到每秒 5 次
+SFTP_UPLOAD_VERIFY_SIZE = 1024 * 1024  # 小文件跳过上传后的额外 stat 往返
 
 
 def _transfer_file_snapshot(items, results, current="", current_bytes=0,
@@ -1536,7 +1537,8 @@ class SshSessionManager:
     def sftp_upload(self, sid: str, local_path: str, remote_dir: str,
                     *, mode: str = "overwrite",
                     remote_rel: str = "",
-                    on_progress=None, should_stop=None) -> dict:
+                    on_progress=None, should_stop=None,
+                    upload_context: dict | None = None) -> dict:
         """上传单个本地文件到 remote_dir[/remote_rel]。
 
         mode：overwrite 覆盖 / skip 已存在则跳过 / rename 冲突时改名 -1/-2…
@@ -1549,7 +1551,12 @@ class SshSessionManager:
         if not os.path.isfile(full):
             raise SshError(404, "本地文件不存在")
         size = os.path.getsize(full)
-        sftp = self._sftp(session)
+        upload_context = upload_context or {}
+        sftp_client = upload_context.get("sftp")
+        owns_sftp = sftp_client is None
+        sftp = sftp_client or self._sftp(session)
+        created_dirs = upload_context.get("created_dirs")
+        confirm_remote_size = upload_context.get("confirm_remote_size", True)
         try:
             if not remote_dir:
                 _, stdout, _ = session.client.exec_command("pwd")
@@ -1558,9 +1565,12 @@ class SshSessionManager:
             # Windows 路径分隔符统一成 /（远端是 POSIX）
             base = base.replace("\\", "/")
             remote_path = remote_dir.rstrip("/") + "/" + base
-            self._sftp_mkdirs(sftp, os.path.dirname(remote_path) or remote_dir)
+            self._sftp_mkdirs(
+                sftp, os.path.dirname(remote_path) or remote_dir,
+                created_dirs=created_dirs)
 
-            exists = self._sftp_exists(sftp, remote_path)
+            # overwrite 用 put 的 wb 语义直接覆盖；仅 skip/rename 需要额外 STAT。
+            exists = mode != "overwrite" and self._sftp_exists(sftp, remote_path)
             if exists and mode == "skip":
                 return {"remote_path": remote_path, "size": size,
                         "skipped": True}
@@ -1579,7 +1589,10 @@ class SshSessionManager:
                 if on_progress is not None:
                     on_progress(sent, total or size)
 
-            sftp.put(full, remote_path, callback=_cb)
+            put_options = {"callback": _cb}
+            if not confirm_remote_size:
+                put_options["confirm"] = False
+            sftp.put(full, remote_path, **put_options)
             session.bytes_out += size
             return {"remote_path": remote_path, "size": size,
                     "skipped": False}
@@ -1588,7 +1601,8 @@ class SshSessionManager:
         except IOError as e:
             raise SshError(400, f"上传失败（远端路径不存在或无权限）：{e}") from e
         finally:
-            sftp.close()
+            if owns_sftp:
+                sftp.close()
 
     @staticmethod
     def _sftp_exists(sftp, path: str) -> bool:
@@ -1599,7 +1613,7 @@ class SshSessionManager:
             return False
 
     @staticmethod
-    def _sftp_mkdirs(sftp, path: str) -> None:
+    def _sftp_mkdirs(sftp, path: str, created_dirs=None) -> None:
         """递归创建远端目录（已存在则忽略）。path 可为文件的父目录。"""
         norm = str(path or "").replace("\\", "/").rstrip("/")
         if not norm or norm in (".", "/"):
@@ -1614,10 +1628,14 @@ class SshSessionManager:
                 cur = f"{cur}/{part}"
             else:
                 cur = part
+            if created_dirs is not None and cur in created_dirs:
+                continue
             try:
                 sftp.mkdir(cur)
             except (IOError, OSError):
                 pass  # 已存在或无权限建中间层——后续 put 会给出真实错误
+            if created_dirs is not None:
+                created_dirs.add(cur)
 
     @staticmethod
     def _sftp_unique_path(sftp, path: str) -> str:
@@ -1700,79 +1718,94 @@ class SshSessionManager:
             })
 
         _emit()
-        for idx, it in enumerate(items):
-            if should_stop is not None and should_stop():
-                break
-            name = os.path.basename(it["local"])
-            rel = it["remote_rel"]
-            _emit(current=rel, cur_total=it["size"], file_update={
-                "name": rel, "status": "running", "bytes_done": 0,
-                "bytes_total": it["size"],
-            })
-            last_progress_at = 0.0
+        sftp = self._sftp(self.get(sid))
+        created_dirs = set()
+        try:
+            for idx, it in enumerate(items):
+                if should_stop is not None and should_stop():
+                    break
+                name = os.path.basename(it["local"])
+                rel = it["remote_rel"]
+                _emit(current=rel, cur_total=it["size"], file_update={
+                    "name": rel, "status": "running", "bytes_done": 0,
+                    "bytes_total": it["size"],
+                })
+                last_progress_at = 0.0
 
-            def _prog(sent, total, _base=sent_bytes, _it=it):
-                nonlocal last_progress_at
-                if on_update is None:
-                    return
-                now = time.monotonic()
-                if now - last_progress_at < SFTP_PROGRESS_INTERVAL_SEC:
-                    return
-                last_progress_at = now
-                current_total = total or _it["size"]
-                on_update({
-                    "files_total": len(items),
-                    "files_done": done,
-                    "files_failed": failed,
-                    "files_skipped": skipped,
-                    "bytes_total": total_bytes,
-                    "bytes_sent": _base + sent,
-                    "current": _it["remote_rel"],
-                    "current_bytes": sent,
-                    "current_total": current_total,
-                    "file_update": {
-                        "name": _it["remote_rel"], "status": "running",
-                        "bytes_done": sent, "bytes_total": current_total,
-                    },
+                def _prog(sent, total, _base=sent_bytes, _it=it):
+                    nonlocal last_progress_at
+                    if on_update is None:
+                        return
+                    now = time.monotonic()
+                    if now - last_progress_at < SFTP_PROGRESS_INTERVAL_SEC:
+                        return
+                    last_progress_at = now
+                    current_total = total or _it["size"]
+                    on_update({
+                        "files_total": len(items),
+                        "files_done": done,
+                        "files_failed": failed,
+                        "files_skipped": skipped,
+                        "bytes_total": total_bytes,
+                        "bytes_sent": _base + sent,
+                        "current": _it["remote_rel"],
+                        "current_bytes": sent,
+                        "current_total": current_total,
+                        "file_update": {
+                            "name": _it["remote_rel"], "status": "running",
+                            "bytes_done": sent, "bytes_total": current_total,
+                        },
+                    })
+
+                try:
+                    r = self.sftp_upload(
+                        sid, it["local"], remote_dir, mode=mode,
+                        remote_rel=it["remote_rel"],
+                        on_progress=_prog, should_stop=should_stop,
+                        upload_context={
+                            "sftp": sftp,
+                            "created_dirs": created_dirs,
+                            "confirm_remote_size": (
+                                it["size"] >= SFTP_UPLOAD_VERIFY_SIZE),
+                        })
+                    if r.get("skipped"):
+                        skipped += 1
+                    else:
+                        done += 1
+                        sent_bytes += it["size"]
+                    results.append({"name": name, "rel": it["remote_rel"], "ok": True,
+                                    "skipped": bool(r.get("skipped")),
+                                    "remote_path": r.get("remote_path", ""),
+                                    "size": it["size"]})
+                except SshError as e:
+                    if e.status == 499:  # 取消：不计入失败，直接收尾
+                        break
+                    failed += 1
+                    msg = f"{name}: {e.message}"
+                    errors.append(msg)
+                    results.append({"name": name, "rel": it["remote_rel"], "ok": False,
+                                    "error": e.message, "size": it["size"]})
+                except Exception as e:  # noqa: BLE001 - 单文件失败不拖垮整批
+                    failed += 1
+                    msg = f"{name}: {e}"
+                    errors.append(msg)
+                    log.warning("SFTP 批量上传单文件失败：%s", msg)
+                    results.append({"name": name, "rel": it["remote_rel"], "ok": False,
+                                    "error": str(e), "size": it["size"]})
+                result = results[-1] if results else {}
+                file_status = ("error" if result.get("ok") is False
+                               else "skipped" if result.get("skipped") else "done")
+                _emit(file_update={
+                    "name": rel, "status": file_status,
+                    "bytes_done": it["size"] if file_status != "error" else 0,
+                    "bytes_total": it["size"], "error": result.get("error"),
                 })
 
+        finally:
             try:
-                r = self.sftp_upload(
-                    sid, it["local"], remote_dir, mode=mode,
-                    remote_rel=it["remote_rel"],
-                    on_progress=_prog, should_stop=should_stop)
-                if r.get("skipped"):
-                    skipped += 1
-                else:
-                    done += 1
-                    sent_bytes += it["size"]
-                results.append({"name": name, "rel": it["remote_rel"], "ok": True,
-                                "skipped": bool(r.get("skipped")),
-                                "remote_path": r.get("remote_path", ""),
-                                "size": it["size"]})
-            except SshError as e:
-                if e.status == 499:  # 取消：不计入失败，直接收尾
-                    break
-                failed += 1
-                msg = f"{name}: {e.message}"
-                errors.append(msg)
-                results.append({"name": name, "rel": it["remote_rel"], "ok": False,
-                                "error": e.message, "size": it["size"]})
-            except Exception as e:  # noqa: BLE001 - 单文件失败不拖垮整批
-                failed += 1
-                msg = f"{name}: {e}"
-                errors.append(msg)
-                log.warning("SFTP 批量上传单文件失败：%s", msg)
-                results.append({"name": name, "rel": it["remote_rel"], "ok": False,
-                                "error": str(e), "size": it["size"]})
-            result = results[-1] if results else {}
-            file_status = ("error" if result.get("ok") is False
-                           else "skipped" if result.get("skipped") else "done")
-            _emit(file_update={
-                "name": rel, "status": file_status,
-                "bytes_done": it["size"] if file_status != "error" else 0,
-                "bytes_total": it["size"], "error": result.get("error"),
-            })
+                sftp.close()
+            except Exception as e:  # noqa: BLE001 - 收尾失败不覆盖传输汇总
+                log.debug("关闭批量上传 SFTP 通道失败：%s", e)
 
         cancelled = bool(should_stop is not None and should_stop())
         return {

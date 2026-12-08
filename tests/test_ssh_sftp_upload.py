@@ -190,7 +190,7 @@ class FakeSftp:
                 pass
         return _R(self.files[path])
 
-    def put(self, local, remote, callback=None):
+    def put(self, local, remote, callback=None, confirm=True):
         name = os.path.basename(remote)
         if name in self.fail_names or any(
                 f in remote for f in self.fail_names):
