@@ -4,17 +4,16 @@ import {
   Radio, Tooltip,
 } from 'antd';
 import {
-  ArrowUpOutlined, DeleteOutlined, DownloadOutlined, DownOutlined, EditOutlined,
+  ArrowUpOutlined, DeleteOutlined, EditOutlined,
   CaretDownOutlined, CaretUpOutlined,
   FileAddOutlined, FolderAddOutlined, FolderFilled,
   FolderOpenOutlined, InboxOutlined, KeyOutlined, PlusOutlined,
-  ReloadOutlined, SearchOutlined, UploadOutlined,
+  ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import SshFileTree from '../features/ssh/SshFileTree.jsx';
 import { SftpActionDialog, SftpNameDialog } from '../features/ssh/SftpActionDialog.jsx';
 import SftpAddressBar from '../features/ssh/SftpAddressBar.jsx';
-import TransferBar from '../features/ssh/TransferBar.jsx';
 import { nativePaths, stageDroppedItems } from '../features/ssh/dropStage.js';
 import { FileTypeIcon } from '../lib/fileIcons.jsx';
 import {
@@ -61,12 +60,10 @@ function FileSortButton({ column, label, sort, onSort }) {
  */
 export default function SshSftpPanel({
   list, busy, error, connected, sessionId,
-  onNavigate, onReload, onUploadFiles, onUploadFolder,
-  onDropPaths, transfers, onCancelTransfer, dragOver, onDragStateChange,
-  onDownload, onEditFile,
+  onNavigate, onReload, onDropPaths, dragOver, onDragStateChange,
+  onEditFile, onSelectionChange,
 }) {
   const { message, modal } = AntApp.useApp();
-  const jobs = (transfers || []).filter((j) => j && j.status && j.status !== 'idle');
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState(null);
   const [nameTarget, setNameTarget] = useState(null);
@@ -102,10 +99,16 @@ export default function SshSftpPanel({
     return sort ? sortRemoteFiles(matching, sort.key, sort.direction) : matching;
   }, [entries, query, sort]);
 
-  const selectedEntries = canAct
-    ? visible.filter((entry) => selectedNames.includes(entry.name)) : [];
+  const selectedEntries = useMemo(() => (canAct
+    ? visible.filter((entry) => selectedNames.includes(entry.name)) : []),
+  [canAct, visible, selectedNames]);
   const selected = selectedEntries.find((entry) => entry.name === activeName)
     || selectedEntries[0] || null;
+
+  useEffect(() => {
+    onSelectionChange?.(selectedEntries);
+  }, [selectedEntries, onSelectionChange]);
+  useEffect(() => () => onSelectionChange?.([]), [onSelectionChange]);
 
   const selectEntry = (entry, event) => {
     const names = visible.map((item) => item.name);
@@ -462,6 +465,21 @@ export default function SshSftpPanel({
         <span>{error}</span><Button size="small" type="link" onClick={onReload}>重试</Button>
       </div>}
 
+      {selectedEntries.length > 0 && <div className="ssh-transfer-selection selected">
+        <span>已选择</span>
+        <strong title={selectedEntries.map((entry) => entry.name).join('、')}>
+          {selectedEntries.length} 个文件
+        </strong>
+        {selectedEntries.length === 1 && (
+          <Button type="link" size="small" onClick={() => selectOpen(selected)}>
+            {selected.is_dir ? '打开' : '编辑'}
+          </Button>
+        )}
+        <Dropdown menu={menuFor(selected, selectedEntries)} trigger={['click']}>
+          <Button type="text" size="small" aria-label="所选文件更多操作">更多</Button>
+        </Dropdown>
+      </div>}
+
       <div className="ssh-fm-workspace">
       {/* 文件浏览区：目录树 + 文件列表 */}
       <div className="ssh-fm-body">
@@ -595,61 +613,6 @@ export default function SshSftpPanel({
         </div>
       </div>
 
-      <aside className="ssh-transfer-panel" aria-label="文件传输">
-        <div className="ssh-transfer-panel-head">
-          <div>
-            <strong>文件传输</strong>
-            <span>{jobs.length ? `${jobs.length} 个任务` : '上传与下载'}</span>
-          </div>
-          <span className="ssh-transfer-live-dot" />
-        </div>
-        <div className="ssh-transfer-actions">
-          <Dropdown trigger={['click']} disabled={!canAct} menu={{
-            items: [
-              { key: 'files', icon: <UploadOutlined />, label: '选择文件上传' },
-              { key: 'folder', icon: <FolderAddOutlined />, label: '选择文件夹上传' },
-            ],
-            onClick: ({ key }) => (key === 'files' ? onUploadFiles : onUploadFolder)(),
-          }}>
-            <Button size="small" type="primary" icon={<UploadOutlined />} disabled={!canAct}>
-              上传 <DownOutlined />
-            </Button>
-          </Dropdown>
-          <Button size="small" icon={<DownloadOutlined />} disabled={!selectedEntries.length || !canAct}
-            onClick={() => onDownload(selectedEntries)}>
-            下载{selectedEntries.length ? ` ${selectedEntries.length} 项` : ''}
-          </Button>
-        </div>
-        {selectedEntries.length > 0 && <div className="ssh-transfer-selection selected">
-          <span>已选择</span>
-          <strong title={selectedEntries.map((entry) => entry.name).join('、')}>
-            {selectedEntries.length} 个文件
-          </strong>
-          {selectedEntries.length === 1 && (
-            <Button type="link" size="small" onClick={() => selectOpen(selected)}>
-              {selected.is_dir ? '打开' : '编辑'}
-            </Button>
-          )}
-          {selectedEntries.length > 0 && <Dropdown menu={menuFor(selected, selectedEntries)} trigger={['click']}>
-            <Button type="text" size="small" aria-label="所选文件更多操作">更多</Button>
-          </Dropdown>}
-        </div>}
-        <div className="ssh-transfer-list-title">
-          <strong>传输任务</strong>
-          {jobs.length > 0 && <span>{jobs.filter((job) => job.status === 'running').length} 进行中</span>}
-        </div>
-        <div className="ssh-transfers">
-          {jobs.length ? jobs.map((job) => (
-            <TransferBar key={job.localId || job.kind} job={job} onCancel={onCancelTransfer} />
-          )) : (
-            <div className="ssh-transfer-placeholder">
-              <span className="ssh-transfer-placeholder-icon"><UploadOutlined /></span>
-              <strong>传输记录会显示在这里</strong>
-              <span>可上传本地文件，或选择远程文件下载</span>
-            </div>
-          )}
-        </div>
-      </aside>
       </div>
 
       {nameTarget && (

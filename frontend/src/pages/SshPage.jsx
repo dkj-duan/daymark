@@ -10,6 +10,7 @@ import TermStreamSanitizer from '../features/ssh/ssh-sanitizer.js';
 import { useDockResize } from '../features/ssh/useDockResize.js';
 import { useSftpListing } from '../features/ssh/useSftpListing.js';
 import TerminalSearchBar from '../features/ssh/TerminalSearchBar.jsx';
+import SshTransferPopover from '../features/ssh/SshTransferPopover.jsx';
 import TerminalWorkspaceToolbar from '../features/ssh/TerminalWorkspaceToolbar.jsx';
 import PageHead from '../components/PageHead.jsx';
 import { EyeTracker } from '../components/EyeTracker.jsx';
@@ -67,6 +68,7 @@ export default function SshPage({ go }) {
   const [customSnips, setCustomSnips] = useState([]);
   const [snipForm, setSnipForm] = useState(null);      // {name, command} | {id...}
   const [sftpDrag, setSftpDrag] = useState(false);     // 拖放高亮
+  const [sftpSelectedEntries, setSftpSelectedEntries] = useState([]);
   const [editingFile, setEditingFile] = useState(null);
   const [uploadJobs, setUploadJobs] = useState([]);    // 上传队列（排队/运行/完成）
   const uploadPollRef = useRef(null);
@@ -1027,7 +1029,18 @@ export default function SshPage({ go }) {
           </div>
           <TerminalWorkspaceToolbar focused={termFocused} onFocusToggle={() => setTermFocused(!termFocused)}
             searching={termSearching} onSearch={toggleTermSearch} onFiles={() => openDock('sftp')}
-            onAi={aiInToolbar ? openAiPanel : undefined} />
+            onAi={aiInToolbar ? openAiPanel : undefined}
+            transferPanel={dockTab === 'sftp' && activeSess ? (
+              <SshTransferPopover
+                canAct={live && !!sftpList && !sftpBusy}
+                selectedEntries={sftpSelectedEntries}
+                onUploadFiles={sftpUploadFiles}
+                onUploadFolder={sftpUploadFolder}
+                onDownload={sftpDownload}
+                transfers={transfers}
+                onCancelTransfer={cancelTransfer}
+              />
+            ) : null} />
         </div>
         )}
         {termSearching && (
@@ -1155,11 +1168,8 @@ export default function SshPage({ go }) {
                   sessionId={activeId}
                   onNavigate={(path) => loadSftp(activeId, path)}
                   onReload={() => refreshSftp(activeId)}
-                  onUploadFiles={sftpUploadFiles}
-                  onUploadFolder={sftpUploadFolder}
                   onDropPaths={onSftpDropPaths}
-                  transfers={transfers}
-                  onCancelTransfer={cancelTransfer}
+                  onSelectionChange={setSftpSelectedEntries}
                   dragOver={sftpDrag}
                   onDragStateChange={setSftpDrag}
                   onDownload={sftpDownload}

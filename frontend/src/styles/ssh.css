@@ -223,6 +223,7 @@
   padding-inline-start: 6px; border-inline-start: 1px solid var(--border);
 }
 .ssh-workspace-tools .ant-btn { color: var(--text2); }
+.ssh-workspace-tools .ant-badge { line-height: 1; }
 .ssh-workspace-tools .ant-btn[aria-pressed="true"],
 .ssh-workspace-tools .ant-btn[aria-expanded="true"] { color: var(--primary); background: var(--primary-weak); }
 .ssh-term-search {
@@ -1897,6 +1898,17 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
   border-radius: 11px; background: var(--surface-2, #f8f9fb);
 }
+.ssh-transfer-popover .ant-popover-inner { padding: 0; overflow: hidden; border-radius: 13px; }
+.ssh-transfer-popover .ant-popover-inner-content { padding: 0; }
+.ssh-transfer-panel.floating {
+  width: min(330px, calc(100vw - 32px)); height: min(470px, calc(100vh - 96px));
+  min-width: 260px; min-height: 230px; max-height: 72vh; border: 0; border-radius: 13px;
+  background: var(--surface-2, #f8f9fb);
+}
+.ssh-transfer-panel.floating .ssh-transfer-panel-head { padding: 12px 14px 10px; }
+.ssh-transfer-panel.floating .ssh-transfer-actions { padding: 10px 13px 8px; }
+.ssh-transfer-panel.floating .ssh-transfer-list-title { padding-inline: 14px; }
+.ssh-transfer-panel.floating .ssh-transfers { padding: 0 10px 10px; }
 .ssh-transfer-panel-head {
   flex: none; display: flex; align-items: center; justify-content: space-between;
   gap: 10px; padding: 11px 12px 9px;
@@ -1973,7 +1985,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 @container sftp-pane (max-width: 900px) {
   .ssh-fm-workspace { flex-direction: column; }
   .ssh-fm-workspace > .ssh-fm-body { flex: 1 1 auto; min-height: 120px; }
-  .ssh-transfer-panel { flex: 0 1 220px; width: auto; min-width: 0; height: 220px; min-height: 160px; }
 }
 .ssh-fm-error {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
