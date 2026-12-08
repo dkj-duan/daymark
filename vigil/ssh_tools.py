@@ -43,6 +43,43 @@ SSH_EDIT_WATCH_POLL = 1.0              # 轮询本地文件签名的间隔（秒
 # 小请求才不用排在一整窗数据后面；每次列目录只让路一次，对总吞吐影响很小。
 PRIORITY_IO_DRAIN_SEC = 0.08
 
+
+def _transfer_file_snapshot(items, results, current="", current_bytes=0,
+                            current_total=0, errors=None):
+    """构造传输卡片需要的逐文件状态快照。"""
+    result_by_name = {
+        str(result.get("rel") or result.get("remote_rel") or ""): result
+        for result in results
+    }
+    error_by_name = {}
+    for message in errors or []:
+        name, separator, detail = str(message).partition(": ")
+        if separator:
+            error_by_name[name] = detail
+    files = []
+    for item in items:
+        if item.get("is_dir"):
+            continue
+        name = str(item.get("rel") or item.get("remote_rel") or "")
+        result = result_by_name.get(name)
+        error = (result or {}).get("error") or error_by_name.get(name)
+        is_current = name == current
+        status = ("error" if error or (result and result.get("ok") is False)
+                  else "skipped" if result and result.get("skipped")
+                  else "done" if result else "running" if is_current
+                  else "queued")
+        files.append({
+            "name": name,
+            "size": int(item.get("size") or 0),
+            "status": status,
+            "bytes_done": (int(item.get("size") or 0) if result
+                           else int(current_bytes or 0) if is_current else 0),
+            "bytes_total": (int(current_total or 0) if is_current
+                            else int(item.get("size") or 0)),
+            "error": error,
+        })
+    return files
+
 _EDIT_WATCHES: dict[str, dict] = {}
 _EDIT_WATCH_LOCK = threading.Lock()
 _EDIT_WATCHER: dict = {"thread": None}
@@ -1203,13 +1240,14 @@ class SshSessionManager:
         cancelled = False
         try:
             items = self.collect_download_items(sid, remote_paths, local_dir)
+            file_items = [item for item in items if not item.get("is_dir")]
             total_bytes = sum(it["size"] for it in items if not it.get("is_dir"))
 
             def _emit(current="", cur_sent=0, cur_total=0):
                 if on_update is None:
                     return
                 on_update({
-                    "files_total": len(items),
+                    "files_total": len(file_items),
                     "files_done": done,
                     "files_failed": failed,
                     "bytes_total": total_bytes,
@@ -1219,6 +1257,8 @@ class SshSessionManager:
                     "current_total": cur_total,
                     "results": list(results),
                     "errors": list(errors),
+                    "files": _transfer_file_snapshot(
+                        items, results, current, cur_sent, cur_total, errors),
                 })
 
             _emit()
@@ -1256,10 +1296,11 @@ class SshSessionManager:
                     errors.append(f"{rel}: {e}")
                     _emit()
             return {
-                "files_total": len(items), "files_done": done,
+                "files_total": len(file_items), "files_done": done,
                 "files_failed": failed, "bytes_total": total_bytes,
                 "bytes_done": done_bytes, "cancelled": cancelled,
                 "results": results, "errors": errors, "local_dir": local_dir,
+                "files": _transfer_file_snapshot(items, results, errors=errors),
             }
         finally:
             sftp.close()
@@ -1637,6 +1678,8 @@ class SshSessionManager:
                 "current_total": cur_total,
                 "results": results[-30:],
                 "errors": errors[-10:],
+                "files": _transfer_file_snapshot(
+                    items, results, current, cur_sent, cur_total),
             })
 
         _emit()
@@ -1661,6 +1704,9 @@ class SshSessionManager:
                     "current_total": total or _it["size"],
                     "results": results[-30:],
                     "errors": errors[-10:],
+                    "files": _transfer_file_snapshot(
+                        items, results, _it["remote_rel"], sent,
+                        total or _it["size"]),
                 })
 
             try:
@@ -1673,7 +1719,7 @@ class SshSessionManager:
                 else:
                     done += 1
                     sent_bytes += it["size"]
-                results.append({"name": name, "ok": True,
+                results.append({"name": name, "rel": it["remote_rel"], "ok": True,
                                 "skipped": bool(r.get("skipped")),
                                 "remote_path": r.get("remote_path", ""),
                                 "size": it["size"]})
@@ -1683,14 +1729,14 @@ class SshSessionManager:
                 failed += 1
                 msg = f"{name}: {e.message}"
                 errors.append(msg)
-                results.append({"name": name, "ok": False,
+                results.append({"name": name, "rel": it["remote_rel"], "ok": False,
                                 "error": e.message, "size": it["size"]})
             except Exception as e:  # noqa: BLE001 - 单文件失败不拖垮整批
                 failed += 1
                 msg = f"{name}: {e}"
                 errors.append(msg)
                 log.warning("SFTP 批量上传单文件失败：%s", msg)
-                results.append({"name": name, "ok": False,
+                results.append({"name": name, "rel": it["remote_rel"], "ok": False,
                                 "error": str(e), "size": it["size"]})
             _emit(current="")
 
@@ -1705,6 +1751,7 @@ class SshSessionManager:
             "cancelled": cancelled,
             "errors": errors,
             "results": results,
+            "files": _transfer_file_snapshot(items, results),
         }
 
     # ---------- 远端文本文件在线编辑（内置编辑器 / 系统编辑器自动回传） ----------

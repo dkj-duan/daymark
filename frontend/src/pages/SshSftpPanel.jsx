@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   App as AntApp, Button, Checkbox, Dropdown, Input,
-  Radio, Space, Tooltip,
+  Radio, Tooltip,
 } from 'antd';
 import {
   ArrowUpOutlined, DeleteOutlined, DownloadOutlined, DownOutlined, EditOutlined,
@@ -13,7 +13,6 @@ import {
 import { api } from '../lib/api.js';
 import SshFileTree from '../features/ssh/SshFileTree.jsx';
 import { SftpActionDialog, SftpNameDialog } from '../features/ssh/SftpActionDialog.jsx';
-import SftpSelectionBar from '../features/ssh/SftpSelectionBar.jsx';
 import SftpAddressBar from '../features/ssh/SftpAddressBar.jsx';
 import TransferBar from '../features/ssh/TransferBar.jsx';
 import { nativePaths, stageDroppedItems } from '../features/ssh/dropStage.js';
@@ -389,22 +388,14 @@ export default function SshSftpPanel({
       if (entry) {
         if (targetEntries.length > 1) {
           items.push(
-            { key: 'dl', icon: <DownloadOutlined />, label: `下载 ${targetEntries.length} 项` },
             { key: 'del', icon: <DeleteOutlined />, label: `删除 ${targetEntries.length} 项…`, danger: true },
           );
         } else if (entry.is_dir) {
           items.push({
             key: 'open', icon: <FolderOpenOutlined />, label: '打开文件夹',
           });
-          items.push({
-            key: 'dl', icon: <DownloadOutlined />, label: '下载整个文件夹到电脑',
-          });
         } else {
-          items.push({
-            key: 'open', icon: <EditOutlined />, label: '在线编辑',
-          }, {
-            key: 'dl', icon: <DownloadOutlined />, label: '下载到电脑',
-          });
+          items.push({ key: 'open', icon: <EditOutlined />, label: '在线编辑' });
           items.push({
             key: 'edit', icon: <EditOutlined />,
             label: '用系统编辑器打开（自动回传）',
@@ -428,10 +419,6 @@ export default function SshSftpPanel({
       if (key === 'new-dir') { openCreate('dir'); return; }
       if (key === 'new-file') { openCreate('file'); return; }
       if (!entry || !canAct) return;
-      if (key === 'dl') {
-        onDownload(targetEntries.length > 1 ? targetEntries : entry);
-        return;
-      }
       if (key === 'del') { askDelete(targetEntries); return; }
       if (targetEntries.length > 1) return;
       if (key === 'open') { selectOpen(entry); return; }
@@ -465,15 +452,6 @@ export default function SshSftpPanel({
         <div className="ssh-fm-acts" role="toolbar" aria-label="远程目录操作">
           <Button size="small" type="text" icon={<ReloadOutlined />} title="刷新远程目录"
             disabled={!connected || busy} onClick={onReload} aria-label="刷新远程目录" />
-          <Dropdown trigger={['click']} disabled={!canAct} menu={{
-            items: [
-              { key: 'files', icon: <UploadOutlined />, label: '上传文件（可多选）' },
-              { key: 'folder', icon: <FolderAddOutlined />, label: '上传文件夹' },
-            ],
-            onClick: ({ key }) => (key === 'files' ? onUploadFiles : onUploadFolder)(),
-          }}>
-            <Button size="small" icon={<UploadOutlined />} aria-label="上传">上传 <DownOutlined /></Button>
-          </Dropdown>
           <Dropdown trigger={['click']} menu={menuFor(null)} disabled={!canAct}>
             <Button size="small" icon={<PlusOutlined />} aria-label="新建">新建</Button>
           </Dropdown>
@@ -484,21 +462,8 @@ export default function SshSftpPanel({
         <span>{error}</span><Button size="small" type="link" onClick={onReload}>重试</Button>
       </div>}
 
-      {jobs.length > 0 && (
-        <div className="ssh-transfers">
-          {jobs.map((j) => (
-            <TransferBar key={j.localId || j.kind} job={j} onCancel={onCancelTransfer} />
-          ))}
-        </div>
-      )}
-
-      <SftpSelectionBar entry={selected} count={selectedEntries.length}
-        shown={visible.length} total={entries.length}
-        menu={menuFor(selected, selectedEntries)}
-        onOpen={() => selectedEntries.length === 1 && selectOpen(selected)}
-        onDownload={() => onDownload(selectedEntries)} />
-
-      {/* 双栏主体：左目录树 / 右文件表格 */}
+      <div className="ssh-fm-workspace">
+      {/* 文件浏览区：目录树 + 文件列表 */}
       <div className="ssh-fm-body">
         <div className="ssh-fm-tree-wrap">
           <div className="ssh-fm-col-t">目录</div>
@@ -557,18 +522,9 @@ export default function SshSftpPanel({
                       <FolderFilled className="ico" />
                       <span>
                         {connected
-                          ? '目录为空 · 右键可新建 · 可拖入上传'
+                          ? '目录为空 · 可在右侧上传文件或新建目录'
                           : '连接后可浏览远端文件'}
                       </span>
-                      {canAct && (
-                        <Space size={8}>
-                          <Button size="small" type="primary" ghost
-                            icon={<UploadOutlined />}
-                            onClick={onUploadFiles}>选择文件</Button>
-                          <Button size="small" icon={<FolderAddOutlined />}
-                            onClick={onUploadFolder}>文件夹</Button>
-                        </Space>
-                      )}
                     </>
                   )}
                 </div>
@@ -637,6 +593,63 @@ export default function SshSftpPanel({
             </div>
           </Dropdown>
         </div>
+      </div>
+
+      <aside className="ssh-transfer-panel" aria-label="文件传输">
+        <div className="ssh-transfer-panel-head">
+          <div>
+            <strong>文件传输</strong>
+            <span>{jobs.length ? `${jobs.length} 个任务` : '上传与下载'}</span>
+          </div>
+          <span className="ssh-transfer-live-dot" />
+        </div>
+        <div className="ssh-transfer-actions">
+          <Dropdown trigger={['click']} disabled={!canAct} menu={{
+            items: [
+              { key: 'files', icon: <UploadOutlined />, label: '选择文件上传' },
+              { key: 'folder', icon: <FolderAddOutlined />, label: '选择文件夹上传' },
+            ],
+            onClick: ({ key }) => (key === 'files' ? onUploadFiles : onUploadFolder)(),
+          }}>
+            <Button type="primary" icon={<UploadOutlined />} disabled={!canAct}>
+              上传 <DownOutlined />
+            </Button>
+          </Dropdown>
+          <Button icon={<DownloadOutlined />} disabled={!selectedEntries.length || !canAct}
+            onClick={() => onDownload(selectedEntries)}>
+            下载{selectedEntries.length ? ` ${selectedEntries.length} 项` : ''}
+          </Button>
+        </div>
+        {selectedEntries.length > 0 && <div className="ssh-transfer-selection selected">
+          <span>已选择</span>
+          <strong title={selectedEntries.map((entry) => entry.name).join('、')}>
+            {selectedEntries.length} 个文件
+          </strong>
+          {selectedEntries.length === 1 && (
+            <Button type="link" size="small" onClick={() => selectOpen(selected)}>
+              {selected.is_dir ? '打开' : '编辑'}
+            </Button>
+          )}
+          {selectedEntries.length > 0 && <Dropdown menu={menuFor(selected, selectedEntries)} trigger={['click']}>
+            <Button type="text" size="small" aria-label="所选文件更多操作">更多</Button>
+          </Dropdown>}
+        </div>}
+        <div className="ssh-transfer-list-title">
+          <strong>传输任务</strong>
+          {jobs.length > 0 && <span>{jobs.filter((job) => job.status === 'running').length} 进行中</span>}
+        </div>
+        <div className="ssh-transfers">
+          {jobs.length ? jobs.map((job) => (
+            <TransferBar key={job.localId || job.kind} job={job} onCancel={onCancelTransfer} />
+          )) : (
+            <div className="ssh-transfer-placeholder">
+              <span className="ssh-transfer-placeholder-icon"><UploadOutlined /></span>
+              <strong>传输记录会显示在这里</strong>
+              <span>可上传本地文件，或选择远程文件下载</span>
+            </div>
+          )}
+        </div>
+      </aside>
       </div>
 
       {nameTarget && (

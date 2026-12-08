@@ -760,7 +760,7 @@ class SshApiMixin:
             "session_id": sid,
             "local_dir": local_dir,
             "cancel": cancel_flag,
-            "files_total": len(items),
+            "files_total": sum(not it.get("is_dir") for it in items),
             "files_done": 0,
             "files_failed": 0,
             "bytes_total": bytes_total,
@@ -770,6 +770,10 @@ class SshApiMixin:
             "current_total": 0,
             "results": [],
             "errors": [],
+            "files": [{"name": it.get("rel", ""), "size": it.get("size", 0),
+                       "status": "queued", "bytes_done": 0,
+                       "bytes_total": it.get("size", 0)} for it in items
+                      if not it.get("is_dir")],
             "started": time.time(),
         }
         _job_put(job_id, job)
@@ -778,6 +782,7 @@ class SshApiMixin:
 
         def _on_update(partial: dict):
             done_b = int(partial.get("bytes_done") or 0)
+            progress_b = done_b + int(partial.get("current_bytes") or 0)
             total_b = int(partial.get("bytes_total") or 0) or 1
             _job_update(
                 job_id,
@@ -790,7 +795,8 @@ class SshApiMixin:
                 current_total=partial.get("current_total", 0),
                 results=partial.get("results", []),
                 errors=partial.get("errors", []),
-                percent=min(100, int(done_b * 100 / total_b)))
+                files=partial.get("files", []),
+                percent=min(100, int(progress_b * 100 / total_b)))
 
         def _should_stop() -> bool:
             return bool(cancel_flag["on"])
@@ -816,6 +822,7 @@ class SshApiMixin:
                     current="", current_bytes=0, current_total=0,
                     results=summary.get("results", []),
                     errors=summary.get("errors", []),
+                    files=summary.get("files", []),
                     local_dir=summary.get("local_dir") or local_dir,
                     error=(summary.get("errors") or [None])[0]
                     if status == "error" else None)
@@ -836,7 +843,8 @@ class SshApiMixin:
         job["thread"] = worker
         worker.start()
         return 200, {"ok": True, "job_id": job_id,
-                     "files_total": len(items), "bytes_total": bytes_total,
+                     "files_total": sum(not it.get("is_dir") for it in items),
+                     "bytes_total": bytes_total,
                      "local_dir": local_dir}
 
     @staticmethod
@@ -1054,6 +1062,10 @@ class SshApiMixin:
             "current_total": 0,
             "results": [],
             "errors": [],
+            "files": [{"name": it.get("remote_rel", ""),
+                       "size": it.get("size", 0), "status": "queued",
+                       "bytes_done": 0, "bytes_total": it.get("size", 0)}
+                      for it in items],
             "started": time.time(),
         }
         _job_put(job_id, job)
@@ -1076,6 +1088,7 @@ class SshApiMixin:
                 current_total=partial.get("current_total", 0),
                 results=partial.get("results", []),
                 errors=partial.get("errors", []),
+                files=partial.get("files", []),
                 percent=pct)
 
         def _should_stop() -> bool:
@@ -1107,6 +1120,7 @@ class SshApiMixin:
                     current_total=0,
                     results=summary.get("results", []),
                     errors=summary.get("errors", []),
+                    files=summary.get("files", []),
                     error=(summary.get("errors") or [None])[0]
                     if status == "error" else None)
             except SshError as e:
